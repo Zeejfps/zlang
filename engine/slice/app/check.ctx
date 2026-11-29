@@ -1,0 +1,279 @@
+// The script's `expect` lines and the state comparison behind `expect matches_mark`. A failed
+// expect prints `script FILE:LINE: expect failed: ... (actual ...)`.
+namespace app {
+    // The largest differences between two states: positions (Transform, Kinematic targets) and
+    // velocities (Motion, Mover) over every entity, and the player's alone; whether the rows and
+    // every other table are the same.
+    struct Compare { position: f32, position_id: data::Id, velocity: f32, velocity_id: data::Id, player: f32, other_equal: bool, ids_equal: bool }
+
+    fn compare_states { a: game::State, b: game::State, player: data::Id } -> Compare {
+        let mut c = Compare{ position = 0.0, position_id = data::NONE, velocity = 0.0, velocity_id = data::NONE, player = 0.0, other_equal = true, ids_equal = true }
+        if data::count_rows{ table = a.transforms } != data::count_rows{ table = b.transforms } { c.ids_equal = false }
+        for id at i in data::view_ids{ table = a.transforms } {
+            let ta = data::view_rows{ table = a.transforms }[i]
+            let tb = data::get_row{ table = b.transforms, id } ifnull { c.ids_equal = false; continue }
+            let d = world::measure_distance{ a = ta.pos, b = tb.pos }
+            if id == player { c.player = @max(c.player, d) }
+            if d > c.position or (d == c.position and d > 0.0 and id < c.position_id) { c.position = d; c.position_id = id }
+        }
+        for id at i in data::view_ids{ table = a.motions } {
+            let ma = data::view_rows{ table = a.motions }[i]
+            let mb = data::get_row{ table = b.motions, id } ifnull { c.ids_equal = false; continue }
+            let d = math::vec3::length{ v = math::vec3::sub{ a = ma.linear, b = mb.linear } }
+            if d > c.velocity { c.velocity = d; c.velocity_id = id }
+        }
+        for id at i in data::view_ids{ table = a.movers } {
+            let ma = data::view_rows{ table = a.movers }[i]
+            let mb = data::get_row{ table = b.movers, id } ifnull { c.ids_equal = false; continue }
+            let d = math::vec3::length{ v = math::vec3::sub{ a = ma.velocity, b = mb.velocity } }
+            if id == player { c.player = @max(c.player, d) }
+            if d > c.velocity { c.velocity = d; c.velocity_id = id }
+            if ma.grounded != mb.grounded or ma.wish != mb.wish or ma.jump != mb.jump { c.other_equal = false }
+        }
+        for id at i in data::view_ids{ table = a.kinematics } {
+            let ka = data::view_rows{ table = a.kinematics }[i]
+            let kb = data::get_row{ table = b.kinematics, id } ifnull { c.ids_equal = false; continue }
+            let d = world::measure_distance{ a = ka.target, b = kb.target }
+            if d > c.position { c.position = d; c.position_id = id }
+        }
+        c.other_equal = c.other_equal
+            and data::equal_tables{ a = a.bodies, b = b.bodies }
+            and data::equal_tables{ a = a.teleports, b = b.teleports }
+            and data::equal_tables{ a = a.instances, b = b.instances }
+            and data::equal_tables{ a = a.players, b = b.players }
+            and data::equal_tables{ a = a.contained, b = b.contained }
+            and data::equal_tables{ a = a.stacks, b = b.stacks }
+            and data::equal_tables{ a = a.quests, b = b.quests }
+            and data::equal_tables{ a = a.talks, b = b.talks }
+            and data::equal_tables{ a = a.dormant, b = b.dormant }
+            and data::equal_tables{ a = a.followers, b = b.followers }
+            and data::equal_tables{ a = a.occupants, b = b.occupants }
+            and data::equal_tables{ a = a.clocks, b = b.clocks }
+            and data::equal_tables{ a = a.toasts, b = b.toasts }
+            and data::equal_tables{ a = a.cooldowns, b = b.cooldowns }
+            and data::equal_tables{ a = a.origins, b = b.origins }
+            and data::equal_tables{ a = a.volumes, b = b.volumes }
+            and data::equal_tables{ a = a.tombstones, b = b.tombstones }
+            and a.runtime_ids == b.runtime_ids
+        return c
+    }
+
+
+    fn check_expect { mut io: Io, mem: Mem, world: game::World, sync: Sync, run: Runner, line: Line, words: [][]u8, scratch: *mut arena::Arena } -> ! {
+        let what = words[1]
+        let n = words.len
+        if what == "toast" {
+            let want = find_rest{ text = line.text, skip = 2 }
+            let mark = arena::mark{ heap = scratch.* }
+            let hud = try game::describe_hud{ world, heap = scratch }
+            let same = hud.toast == want
+            if not same { _ = fail_expect_t{ &io, run, line, actual = if hud.toast.len == 0 { "no toast" } else { hud.toast } } }
+            arena::restore{ heap = scratch, to = mark }
+            if not same { return script_failed{ line = line.number } }
+            return
+        }
+        if what == "quest" {
+            if n != 4 { return fail_line{ &io, run, line, what = "usage: expect quest NAME STAGE" } }
+            let id = find_named{ world, name = words[2] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+            let want = parse_i32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "STAGE is an integer" } }
+            let got = (data::get_row{ table = world.now.quests, id } ifnull game::Quest{ stage = 0 }).stage
+            if got != want { return fail_expect_i{ &io, run, line, actual = got } }
+            return
+        }
+        if what == "has" or what == "lacks" {
+            if n < 3 or n > 4 or (what == "lacks" and n != 3) { return fail_line{ &io, run, line, what = "usage: expect has NAME [COUNT] | expect lacks NAME" } }
+            let id = find_named{ world, name = words[2] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+            let got = count_held_of{ world, id }
+            if what == "lacks" {
+                if got != 0 { return fail_expect_i{ &io, run, line, actual = got } }
+            } else if n == 4 {
+                let want = parse_i32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "COUNT is an integer" } }
+                if got != want { return fail_expect_i{ &io, run, line, actual = got } }
+            } else if got < 1 {
+                return fail_expect_i{ &io, run, line, actual = got }
+            }
+            return
+        }
+        if what == "awake" or what == "dormant" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect awake|dormant NAME" } }
+            let id = find_named{ world, name = words[2] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+            let dormant = data::has_row{ table = world.now.dormant, id }
+            if dormant != (what == "dormant") { return fail_expect_t{ &io, run, line, actual = if dormant { "dormant" } else { "awake" } } }
+            return
+        }
+        if what == "location" {
+            let want = find_rest{ text = line.text, skip = 2 }
+            let occ = data::get_row{ table = world.now.occupants, id = world.player } ifnull game::Occupant{ interior = data::NONE, trigger = data::NONE, territory = data::NONE }
+            let got = find_location{ world, occ }
+            if got != want { return fail_expect_t{ &io, run, line, actual = got } }
+            return
+        }
+        if what == "near" or what == "moved" {
+            if n != 4 { return fail_line{ &io, run, line, what = "usage: expect near NAME DISTANCE | expect moved NAME MIN_DISTANCE" } }
+            let id = find_named{ world, name = words[2] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+            let d = parse_f32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "DISTANCE is a number" } }
+            let t = data::get_row{ table = world.now.transforms, id } ifnull { return fail_line{ &io, run, line, what = "it has no Transform" } }
+            if what == "near" {
+                let got = world::measure_distance{ a = t.pos, b = find_player_pos{ world } }
+                if got > d { return fail_expect_f{ &io, run, line, actual = got } }
+            } else {
+                let base = data::get_row{ table = world.base.transforms, id } ifnull { return fail_line{ &io, run, line, what = "it has no authored Transform" } }
+                let got = world::measure_distance{ a = t.pos, b = base.pos }
+                if got < d { return fail_expect_f{ &io, run, line, actual = got } }
+            }
+            return
+        }
+        if what == "grounded" {
+            let m = data::get_row{ table = world.now.movers, id = world.player } ifnull { return fail_line{ &io, run, line, what = "the player has no Mover" } }
+            if not m.grounded { return fail_expect_t{ &io, run, line, actual = "in the air" } }
+            return
+        }
+        if what == "origin" {
+            if n != 4 { return fail_line{ &io, run, line, what = "usage: expect origin CX CY" } }
+            let cx = parse_i32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "CX is an integer" } }
+            let cy = parse_i32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "CY is an integer" } }
+            if sync.pw.origin_cx != cx or sync.pw.origin_cy != cy {
+                say_where{ &io, run, line }
+                _ = @fmt(&io, "expect failed: {} (actual ({}, {}))\n", line.text, sync.pw.origin_cx, sync.pw.origin_cy)
+                return script_failed{ line = line.number }
+            }
+            return
+        }
+        if what == "talking" or what == "not_talking" {
+            let talking = data::has_row{ table = world.now.talks, id = world.player }
+            if talking != (what == "talking") { return fail_expect_t{ &io, run, line, actual = if talking { "talking" } else { "not talking" } } }
+            return
+        }
+        if what == "shifts" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect shifts COUNT" } }
+            let want = parse_i32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "COUNT is an integer" } }
+            let got = @as(i32, sync.shifts.len)
+            if got != want { return fail_expect_i{ &io, run, line, actual = got } }
+            return
+        }
+        if what == "speed" or what == "apex" or what == "gap" {
+            if n != 4 { return fail_line{ &io, run, line, what = "usage: expect speed|apex|gap LO HI (of the last measure)" } }
+            let m = run.measure ifnull { return fail_line{ &io, run, line, what = "no measure yet" } }
+            let lo = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "LO is a number" } }
+            let hi = parse_f32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "HI is a number" } }
+            if what == "gap" {
+                if m.gap_min < lo or m.gap_max > hi { return fail_expect_f{ &io, run, line, actual = if m.gap_min < lo { m.gap_min } else { m.gap_max } } }
+                return
+            }
+            let got = if what == "speed" { m.speed } else { m.apex }
+            if got < lo or got > hi { return fail_expect_f{ &io, run, line, actual = got } }
+            return
+        }
+        if what == "drift" or what == "steady" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect drift|steady MAX (of the last measure)" } }
+            let m = run.measure ifnull { return fail_line{ &io, run, line, what = "no measure yet" } }
+            let most = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "MAX is a number" } }
+            let got = if what == "drift" { m.drift } else { m.steadiness }
+            if got > most { return fail_expect_f{ &io, run, line, actual = got } }
+            return
+        }
+        if what == "matches_mark" {
+            if n != 4 { return fail_line{ &io, run, line, what = "usage: expect matches_mark TOLERANCE PLAYER_TOLERANCE (meters and m/s)" } }
+            let tol = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "TOLERANCE is a number" } }
+            let player_tol = parse_f32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "PLAYER_TOLERANCE is a number" } }
+            let mark = run.mark ifnull { return fail_line{ &io, run, line, what = "no mark yet" } }
+            let c = compare_states{ a = mark, b = world.now, player = world.player }
+            _ = @fmt(&io, "tick {}: against the mark: positions {:.6} m ({} {}), velocities {:.6} m/s ({} {}), player {:.6}, rows {}, other tables {}\n",
+                game::find_tick{ world }, c.position, c.position_id, find_name{ world, id = c.position_id }, c.velocity, c.velocity_id, find_name{ world, id = c.velocity_id },
+                c.player, if c.ids_equal { "same" } else { "differ" }, if c.other_equal { "equal" } else { "differ" })
+            if not c.ids_equal or not c.other_equal or c.position > tol or c.velocity > tol or c.player > player_tol {
+                return fail_expect_f{ &io, run, line, actual = if c.player > player_tol { c.player } else { @max(c.position, c.velocity) } }
+            }
+            return
+        }
+        if what == "at" {
+            if n != 7 { return fail_line{ &io, run, line, what = "usage: expect at CX CY X Y RADIUS (the player's feet, horizontally)" } }
+            let cx = parse_i32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "CX is an integer" } }
+            let cy = parse_i32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "CY is an integer" } }
+            let x = parse_f32{ s = words[4] } ifnull { return fail_line{ &io, run, line, what = "X is a number" } }
+            let y = parse_f32{ s = words[5] } ifnull { return fail_line{ &io, run, line, what = "Y is a number" } }
+            let r = parse_f32{ s = words[6] } ifnull { return fail_line{ &io, run, line, what = "RADIUS is a number" } }
+            let got = measure_flat{ a = world::make_pos{ cx, cy, x, y, z = 0.0 }, b = find_player_pos{ world } }
+            if got > r { return fail_expect_f{ &io, run, line, actual = got } }
+            return
+        }
+        if what == "inventory" or what == "no_inventory" {
+            let open = (data::get_row{ table = world.now.players, id = world.player } ifnull game::Player{ yaw = 0.0, pitch = 0.0, inventory_open = false }).inventory_open
+            if open != (what == "inventory") { return fail_expect_t{ &io, run, line, actual = if open { "open" } else { "closed" } } }
+            return
+        }
+        if what == "memory_growth" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect memory_growth MAX_PERCENT (since `memory mark`)" } }
+            let most = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "MAX_PERCENT is a number" } }
+            let base = run.memory_mark ifnull { return fail_line{ &io, run, line, what = "no `memory mark` yet" } }
+            let now = heap::count_live{ mem }.bytes
+            let mut s = sync
+            let box3d = phys::count_bytes{ w = &s.pw }
+            let heap_growth = 100.0 * (@as(f32, now) - @as(f32, base.heap)) / @as(f32, @max(base.heap, 1))
+            let box3d_growth = 100.0 * (@as(f32, box3d) - @as(f32, base.box3d)) / @as(f32, @max(base.box3d, 1))
+            let growth = @max(heap_growth, box3d_growth)
+            _ = @fmt(&io, "tick {}: heap {} -> {} bytes ({:.3} %), Box3D {} -> {} bytes ({:.3} %)\n", game::find_tick{ world }, base.heap, now, heap_growth, base.box3d, box3d, box3d_growth)
+            if growth > most { return fail_expect_f{ &io, run, line, actual = growth } }
+            return
+        }
+        if what == "asleep" {
+            let awake = count_awake_props{ sync }
+            if awake != 0 { return fail_expect_i{ &io, run, line, actual = awake } }
+            return
+        }
+        if what == "idle_stable" or what == "idle_growth" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect idle_stable FACTOR | idle_growth MAX_PERCENT (of the last idle)" } }
+            let r = run.idle ifnull { return fail_line{ &io, run, line, what = "no idle yet" } }
+            let most = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "a number" } }
+            if what == "idle_growth" {
+                if r.growth > most { return fail_expect_f{ &io, run, line, actual = r.growth } }
+                return
+            }
+            // The last tenth's mean tick time against the first tenth's (plus 0.02 ms of timer noise).
+            if r.late_ms > r.early_ms * most + 0.02 { return fail_expect_f{ &io, run, line, actual = r.late_ms / @max(r.early_ms, 0.001) } }
+            return
+        }
+        return fail_line{ &io, run, line, what = "unknown expect" }
+    }
+
+    // How many of `id` the player holds: an item definition (over all its stacks) or an entity.
+    fn count_held_of { world: game::World, id: data::Id } -> i32 {
+        let rec = data::find_record{ set = world.records, id } ifnull { return 0 }
+        if rec.kind == "item" { return game::count_held{ world, owner = world.player, def = id } }
+        let c = data::get_row{ table = world.now.contained, id } ifnull { return 0 }
+        if c.owner != world.player { return 0 }
+        return count_stack{ world, id }
+    }
+
+    // Dynamic bodies Box3D keeps awake (kinematic ones are moved every tick and don't count).
+    fn count_awake_props { sync: Sync } -> i32 {
+        let mut n: i32 = 0
+        let mut s = sync
+        for id in list::items{ list = sync.moving } {
+            let state = phys::read_body{ w = &s.pw, id = @as(u64, id) } ifnull { continue }
+            if not state.awake { continue }
+            let b = phys::find_body{ w = s.pw, id = @as(u64, id) } iferr { continue }
+            if b.kind == phys::BodyKind::dynamic { n = n + 1 }
+        }
+        return n
+    }
+
+
+    fn fail_expect_i { mut io: Io, run: Runner, line: Line, actual: i32 } -> error(script_failed) {
+        say_where{ &io, run, line }
+        _ = @fmt(&io, "expect failed: {} (actual {})\n", find_rest{ text = line.text, skip = 1 }, actual)
+        return script_failed{ line = line.number }
+    }
+
+    fn fail_expect_f { mut io: Io, run: Runner, line: Line, actual: f32 } -> error(script_failed) {
+        say_where{ &io, run, line }
+        _ = @fmt(&io, "expect failed: {} (actual {:.4})\n", find_rest{ text = line.text, skip = 1 }, actual)
+        return script_failed{ line = line.number }
+    }
+
+    fn fail_expect_t { mut io: Io, run: Runner, line: Line, actual: []u8 } -> error(script_failed) {
+        say_where{ &io, run, line }
+        _ = @fmt(&io, "expect failed: {} (actual {})\n", find_rest{ text = line.text, skip = 1 }, actual)
+        return script_failed{ line = line.number }
+    }
+}

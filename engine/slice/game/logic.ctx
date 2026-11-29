@@ -22,6 +22,8 @@ namespace game {
         interact: bool = false,
         choice: i32 = 0,
         toggle_inventory: bool = false,
+        // Esc: leaves the dialogue, else closes the inventory (the shell quits when neither is open).
+        back: bool = false,
     }
 
     // One fixed tick before physics: clears last step's contacts, keeps the transforms as
@@ -42,11 +44,18 @@ namespace game {
         p.yaw = wrap_angle{ a = p.yaw + input.yaw_delta }
         p.pitch = math::clamp{ x = p.pitch + input.pitch_delta, lo = -pdef.pitch_limit, hi = pdef.pitch_limit }
         if input.toggle_inventory { p.inventory_open = not p.inventory_open }
+        let mut leave_talk = false
+        if input.back {
+            if data::has_row{ table = world.now.talks, id = world.player } { leave_talk = true }
+            else { p.inventory_open = false }
+        }
         let yaw = p.yaw
 
         let mut wish = math::vec3::zero{}
         let mut jump = false
-        if data::has_row{ table = world.now.talks, id = world.player } {
+        if leave_talk {
+            _ = data::remove_row{ table = &world.now.talks, id = world.player }
+        } else if data::has_row{ table = world.now.talks, id = world.player } {
             try run_dialogue{ &world, input }           // movement input is ignored while talking
         } else {
             wish = make_wish{ input, yaw, pdef }
@@ -173,7 +182,7 @@ namespace game {
         let dlg = find_dialogue_def{ defs = world.defs, id = def.dialogue } ifnull { return }
         for node at i in dlg.nodes {
             if node.greeting and check_cond{ world, cond = node.when } {
-                try data::put_row{ table = &world.now.talks, id = world.player, row = Talk{ npc, dialogue = dlg.id, node = @as(i32, i) } }
+                try data::put_row{ table = &world.now.talks, id = world.player, row = Talk{ npc, dialogue = dlg.id, node = node.key } }
                 return
             }
         }
@@ -183,8 +192,10 @@ namespace game {
     fn find_talk_node { world: World } -> ?Node {
         let talk = data::get_row{ table = world.now.talks, id = world.player } ifnull { return null }
         let dlg = find_dialogue_def{ defs = world.defs, id = talk.dialogue } ifnull { return null }
-        if talk.node < 0 or talk.node >= @as(i32, dlg.nodes.len) { return null }
-        return dlg.nodes[talk.node]
+        for node in dlg.nodes {
+            if node.key == talk.node { return node }
+        }
+        return null
     }
 
     // The index in node.choices of the n-th choice (from 1) whose condition holds, or null.
@@ -226,7 +237,8 @@ namespace game {
             return
         }
         let t = data::find_row{ table = world.now.talks, id = world.player } ifnull { return }
-        t.node = choice.next
+        let dlg = find_dialogue_def{ defs = world.defs, id = t.dialogue } ifnull { return }
+        t.node = dlg.nodes[choice.next].key
     }
 
     // ---- followers (the sentinel's brain)

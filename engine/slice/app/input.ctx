@@ -21,6 +21,7 @@ namespace app {
         inventory: bool = false,    // Tab
         choice: i32 = 0,            // 1..4
         jump: bool = false,         // Space pressed and released between two ticks still jumps
+        back: bool = false,         // Esc: leave the dialogue or close the inventory
     }
 
     fn make_input { keys: Keys, presses: Presses, yaw_delta: f32, pitch_delta: f32 } -> game::Input {
@@ -29,12 +30,12 @@ namespace app {
         return game::Input{
             move_forward = forward, move_right = right, yaw_delta, pitch_delta,
             jump = keys.jump or presses.jump, run = keys.run, interact = presses.interact,
-            choice = presses.choice, toggle_inventory = presses.inventory,
+            choice = presses.choice, toggle_inventory = presses.inventory, back = presses.back,
         }
     }
 
-    // A script's key name: w a s d space shift e tab 1 2 3 4.
-    enum Key: u8 { w, a, s, d, space, shift, e, tab, one, two, three, four }
+    // A script's key name: w a s d space shift e tab esc 1 2 3 4.
+    enum Key: u8 { w, a, s, d, space, shift, e, tab, esc, one, two, three, four }
 
     fn parse_key { name: []u8 } -> ?Key {
         if name == "w" { return Key::w }
@@ -45,6 +46,7 @@ namespace app {
         if name == "shift" { return Key::shift }
         if name == "e" { return Key::e }
         if name == "tab" { return Key::tab }
+        if name == "esc" { return Key::esc }
         if name == "1" { return Key::one }
         if name == "2" { return Key::two }
         if name == "3" { return Key::three }
@@ -71,6 +73,7 @@ namespace app {
         match key {
             e => { presses.interact = true }
             tab => { presses.inventory = true }
+            esc => { presses.back = true }
             one => { presses.choice = 1 }
             two => { presses.choice = 2 }
             three => { presses.choice = 3 }

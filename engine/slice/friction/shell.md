@@ -67,3 +67,33 @@ Entry form: **Area** · what happened · fix or workaround · suggested real fix
 - **What happened:** editing ctxlang through Python heredocs, `"...\n"` in a replacement became a real newline in one edit and didn't match in another; ctxc reported `unterminated literal`.
 - **Fix:** edits of format strings with the Edit tool only.
 - **Suggested real fix:** none in ctxlang; a habit.
+
+## 12. Entry 9 resolved by the renderer's pacing
+- **Area:** render_vk.
+- **What happened:** with `VK_KHR_present_wait` pacing and the game clock on `render::pace_delta`, 5 × 600-frame runs have max 8.5–8.7 ms (1.25× the 6.94 ms average) and no frame over 1.5×.
+- **Fix:** the window loop feeds its accumulator `pace_delta` (and clamps a frame to 0.25 s, 5 ticks).
+- **Suggested real fix:** none; done.
+
+## 13. A script that the window loop drives needs a state machine
+- **Area:** ctxlang.
+- **What happened:** the first runner ran ticks inside each command (`step`, `goto` loops). Driving it from the window's accumulator, one tick per call, means the runner must stop mid-command and resume: no coroutines or generators, and a bound fn can't be stored to resume later.
+- **Fix:** `app::Active`, a union of the command in progress (ticks left, the walk, the measure, the fuzz, the idle), and `next_action` / `follow_tick` around each tick. Each call copies the payload out of the union (`match run.active { walk{ w } => ... }`) and writes it back (`run.active = Active::walk{ w = state }`): no place binding in a match (entry 5).
+- **Suggested real fix:** place bindings in `match`/`is` (`walk{ &w }`); a generator form for long-running commands would make the runner a plain loop again.
+
+## 14. `heap::count_live` doesn't see a C library's memory
+- **Area:** std / Box3D.
+- **What happened:** the soak's memory check read only std's heap; Box3D allocates through its own `malloc` (2 MB of the program's 2.9 MB). The first soak "grew 14 %": Box3D's arrays reaching their working size after the first steps, not a leak (100 loads in a row leave it flat).
+- **Fix:** `memory` reads `phys::count_bytes` (Box3D's own counter) too; the soak marks after the first fuzz seed.
+- **Suggested real fix:** route Box3D's allocator (`b3SetAllocator`) through a std heap, so one count covers the process.
+
+## 15. Tumbling bodies don't survive a load to the millimetre
+- **Area:** Box3D / plan.
+- **What happened:** saved while a stack falls, the loaded run's crates end up to 3.7 cm (bark test) or 7.4 mm (saveload) from the uninterrupted run's; running into an already toppled heap after a load diverged by 1.4 m. Box3D's contact cache (warm starting) and island sleep state aren't in the data, and stacked contacts are chaotic.
+- **Fix:** tests compare tumbling scenes with a tolerance and assert the events (the bark's tick) exactly; the README states the numbers.
+- **Suggested real fix:** none at the data level short of saving solver state; PLAN should say a load reproduces events and the player exactly, props approximately.
+
+## 16. Python and Bash mangle escapes and encodings
+- **Area:** toolchain (my process).
+- **What happened:** a `\` in a heredoc reached Python as `\`, so `"\n"` became a real newline in ctxlang strings (three times: `unterminated literal`); Python's default encoding on Windows (cp1252) wrote an en dash into README.md as a byte that isn't UTF-8.
+- **Fix:** edit scripts written with the Write tool and run from a file, `encoding='utf-8'` always; an `iconv` pass over every touched file.
+- **Suggested real fix:** none in the engine; a note in the agents' docs.

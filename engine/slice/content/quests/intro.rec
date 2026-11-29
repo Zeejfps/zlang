@@ -1,0 +1,15 @@
+// The first minute's guidance: on a fresh start (stage 0) the intro toast shows once, and the
+// stage moves to 1, a `done` stage, so the quest tracker stays empty until Mara's quest starts.
+// A save carries stage 1: loading one doesn't show the toast again.
+//
+// IDs: quests #1501-#15ff.
+
+quest #1502 quest_intro {
+    title = "Arrival"
+    stages = [
+        { stage = 1, done = true, message = @msg_intro },
+    ]
+    rules = [
+        { when = { stage = 0 }, effects = [ { set_stage = 1 } ] },
+    ]
+}

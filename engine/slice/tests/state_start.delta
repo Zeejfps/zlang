@@ -1,8 +1,9 @@
 // A playtest start state (PLAN.md, Saves: the same format as a save): the quest at stage 20, the
 // lantern in the player's inventory, the player standing by Mara at the outpost, facing her.
 //   bash engine/slice/run.sh --state engine/slice/tests/state_start.delta
-header { schema = 1 runtime_ids = 0 }
+header { schema = 2 runtime_ids = 0 }
 set #1501 quest { stage = 20 }  // lost_lantern
+set #1502 quest { stage = 1 }  // quest_intro: the arrival toast has shown
 set #2001 transform { pos = (0, 0, 40.6, 33.0, 13.75) rot = (1.0, 0.0, 0.0, 0.0) }  // player
 set #2001 player { yaw = -0.8 pitch = -0.1 inventory_open = false }  // player
 remove #2240 transform {}  // lantern

@@ -13,8 +13,9 @@ namespace game {
     struct Body { collision: data::Id }
 
     // The player's character: logic writes `wish` (horizontal velocity, m/s) and `jump`, the sync
-    // writes `velocity` and `grounded`.
-    struct Mover { wish: math::Vec3, jump: bool, velocity: math::Vec3, grounded: bool }
+    // writes `velocity`, `grounded` and `ground` (the entity it stands on, NONE for terrain and
+    // level geometry: a load keeps riding a moving body).
+    struct Mover { wish: math::Vec3, jump: bool, velocity: math::Vec3, grounded: bool, ground: data::Id = data::NONE }
 
     // A kinematic body's goal for the next step, written by logic each tick.
     struct Kinematic { target: world::Pos }
@@ -37,9 +38,10 @@ namespace game {
     // On a quest record's ID: its stage.
     struct Quest { stage: i32 }
 
-    // On the player while talking: the NPC, its dialogue record and the node (index in the
-    // dialogue's `nodes`).
-    struct Talk { npc: data::Id, dialogue: data::Id, node: i32 }
+    // On the player while talking: the NPC, its dialogue record and the node, by its key (the
+    // hash of the node's name, game::make_node_key): a save resumes on the same node after nodes
+    // are added or reordered in the record; an unknown key ends the talk.
+    struct Talk { npc: data::Id, dialogue: data::Id, node: u64 }
 
     // A tag: not started (PLAN.md, Activation). Woken entities lose it, once.
     struct Dormant {}
@@ -62,6 +64,11 @@ namespace game {
 
     // On a bark record: no bark before this tick.
     struct Cooldown { until: u64 }
+
+    // On the session record: the physics frame's origin cell, written by the shell's sync when it
+    // builds the physics world and at each origin shift, read back by a load (so a loaded run
+    // shifts where the uninterrupted one does).
+    struct Origin { cx: i32, cy: i32 }
 
     // ---- codecs
 
@@ -109,6 +116,7 @@ namespace game {
             jump = try data::get_bool_or{ rec, field = "jump", default = false },
             velocity = try data::get_vec3_or{ rec, field = "velocity", default = math::vec3::zero{} },
             grounded = try data::get_bool_or{ rec, field = "grounded", default = false },
+            ground = try data::get_id_or{ rec, field = "ground", default = data::NONE },
         }
     }
     fn write_mover { row: Mover, mut b: data::Builder } -> ! {
@@ -116,6 +124,7 @@ namespace game {
         try data::put_bool{ &b, field = "jump", v = row.jump }
         try data::put_vec3{ &b, field = "velocity", v = row.velocity }
         try data::put_bool{ &b, field = "grounded", v = row.grounded }
+        try data::put_id{ &b, field = "ground", v = row.ground }
     }
     fn make_mover_codec {} -> data::Codec(Mover) {
         return data::Codec{ kind = "mover", read = read_mover, write = write_mover }
@@ -201,13 +210,13 @@ namespace game {
         return Talk{
             npc = try data::get_id{ rec, field = "npc" },
             dialogue = try data::get_id{ rec, field = "dialogue" },
-            node = try data::get_i32{ rec, field = "node" },
+            node = try read_node_key{ rec },
         }
     }
     fn write_talk { row: Talk, mut b: data::Builder } -> ! {
         try data::put_id{ &b, field = "npc", v = row.npc }
         try data::put_id{ &b, field = "dialogue", v = row.dialogue }
-        try data::put_i32{ &b, field = "node", v = row.node }
+        try data::put_int{ &b, field = "node", v = @as(i64, row.node) }
     }
     fn make_talk_codec {} -> data::Codec(Talk) {
         return data::Codec{ kind = "talk", read = read_talk, write = write_talk }
@@ -313,6 +322,31 @@ namespace game {
     }
     fn make_cooldown_codec {} -> data::Codec(Cooldown) {
         return data::Codec{ kind = "cooldown", read = read_cooldown, write = write_cooldown }
+    }
+
+    fn read_origin { rec: data::Record } -> !Origin {
+        return Origin{ cx = try data::get_i32{ rec, field = "cx" }, cy = try data::get_i32{ rec, field = "cy" } }
+    }
+    fn write_origin { row: Origin, mut b: data::Builder } -> ! {
+        try data::put_i32{ &b, field = "cx", v = row.cx }
+        try data::put_i32{ &b, field = "cy", v = row.cy }
+    }
+    fn make_origin_codec {} -> data::Codec(Origin) {
+        return data::Codec{ kind = "origin", read = read_origin, write = write_origin }
+    }
+
+    // A dialogue node's key: FNV-1a 64 of its name, top bit cleared (it is written as an
+    // integer). The same name gives the same key on every machine and in every build.
+    fn make_node_key { name: []u8 } -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325
+        for c in name { h = (h ^ @as(u64, c)) *% 0x100000001b3 }
+        return h >> 1
+    }
+
+    fn read_node_key { rec: data::Record } -> !u64 {
+        let v = try data::get_int{ rec, field = "node" }
+        if v < 0 { return bad_field{ id = rec.id, name = rec.name, field = "node", what = "a node key (0 or more)" } }
+        return @as(u64, v)
     }
 
     // A volume row: its box and, as empty blocks, its property kinds (`interior = {}`). An

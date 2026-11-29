@@ -1,0 +1,110 @@
+// `goto` / `goto_pos`: walk the player with W (Shift if held) and the yaw, one tick at a time,
+// through real physics. Rays ahead find walls and the walk steers around them; where it makes no
+// progress it strafes out for a while; after the timeout the script fails, saying where it stuck.
+namespace app {
+    // `goto`'s defaults.
+    const GOTO_DISTANCE: f32 = 2.0
+    const GOTO_TIMEOUT: u32 = 3600
+    // Steering: rays this far ahead find walls; a hit steeper than walkable (normal z under
+    // cos 50°) blocks.
+    const PROBE_REACH: f32 = 1.6
+    const WALKABLE_NORMAL_Z: f32 = 0.64
+    // No progress (0.25 m closer than the best) for this many ticks: strafe out for a while.
+    const STUCK_TICKS: u32 = 75
+    const UNSTUCK_TICKS: u32 = 45
+
+    struct Walk {
+        target: world::Pos,
+        distance: f32,
+        timeout: u32,
+        k: u32,
+        best: f32,
+        best_at: u32,
+        side: f32,          // +1 left, -1 right: the side that went around the last wall
+        unstuck: u32,       // ticks of strafing left
+        strafe: f32,
+        unstucks: u32,
+    }
+
+    fn start_walk { target: world::Pos, distance: f32, timeout: u32 } -> Walk {
+        return Walk{ target, distance, timeout, k = 0, best = 1.0e9, best_at = 0, side = 1.0, unstuck = 0, strafe = -1.0, unstucks = 0 }
+    }
+
+    // Whether the character can walk `reach` meters along `yaw` from `feet`: rays at knee height
+    // (centre and both shoulders) and chest height meet nothing steeper than walkable.
+    fn is_clear { mut sync: Sync, feet: world::Pos, yaw: f32, reach: f32 } -> bool {
+        let dir = math::Vec3{ x = math::cosf{ x = yaw }, y = math::sinf{ x = yaw }, z = 0.0 }
+        let side = math::Vec3{ x = -dir.y, y = dir.x, z = 0.0 }
+        let offsets: [4]math::Vec3 = [
+            math::Vec3{ x = 0.0, y = 0.0, z = 0.5 },
+            math::Vec3{ x = side.x * 0.3, y = side.y * 0.3, z = 0.5 },
+            math::Vec3{ x = -side.x * 0.3, y = -side.y * 0.3, z = 0.5 },
+            math::Vec3{ x = 0.0, y = 0.0, z = 1.4 },
+        ]
+        for o in offsets {
+            let from = world::offset_pos{ p = feet, d = o }
+            if phys::cast_ray{ w = &sync.pw, from, dir, max = reach } is some{ value = hit } {
+                if hit.normal.z < WALKABLE_NORMAL_Z { return false }
+            }
+        }
+        return true
+    }
+
+    // The heading to walk: the target's, or the nearest clear one beside it, preferring the side
+    // that worked last.
+    fn choose_heading { mut sync: Sync, feet: world::Pos, desired: f32, dist: f32, mut side: f32 } -> f32 {
+        let reach = math::min{ a = PROBE_REACH, b = dist }
+        if is_clear{ &sync, feet, yaw = desired, reach } { return desired }
+        for k in 1..7 {
+            let off = @as(f32, k) * 0.4
+            if is_clear{ &sync, feet, yaw = desired + side * off, reach } { return desired + side * off }
+            if is_clear{ &sync, feet, yaw = desired - side * off, reach } {
+                side = -side
+                return desired + side * off
+            }
+        }
+        return desired + side * 1.6
+    }
+
+    // The walk's next tick, or null once the feet are within `distance` (horizontal) of the
+    // target. Fails after `timeout` ticks.
+    fn steer_walk { mut io: Io, mut sync: Sync, world: game::World, mut run: Runner, mut w: Walk } -> !?game::Input {
+        let feet = find_player_pos{ world }
+        let dist = measure_flat{ a = w.target, b = feet }
+        if dist <= w.distance { return null }
+        if w.k >= w.timeout {
+            say_where{ &io, run, line = run.line }
+            _ = @fmt(&io, "goto timed out after {} ticks: stuck at ", w.timeout)
+            print_pos{ &io, p = feet }
+            _ = @fmt(&io, ", {:.2} m from ", dist)
+            print_pos{ &io, p = w.target }
+            _ = @fmt(&io, " (unstuck tries {}; line: {})\n", w.unstucks, run.line.text)
+            return script_failed{ line = run.line.number }
+        }
+        if dist < w.best - 0.25 {
+            w.best = dist
+            w.best_at = w.k
+        } else if w.unstuck == 0 and w.k - w.best_at > STUCK_TICKS {
+            w.unstuck = UNSTUCK_TICKS
+            w.strafe = -w.strafe
+            w.unstucks = w.unstucks + 1
+            w.best_at = w.k
+        }
+        let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return fail_line{ &io, run, line = run.line, what = "goto: the player has no Player row" } }
+        let d = world::delta_pos{ a = w.target, b = feet }
+        let desired = math::atan2f{ y = d.y, x = d.x }
+        let heading = choose_heading{ &sync, feet, desired, dist, side = &w.side }
+        let mut input = take_input{ &run, keys = run.keys, presses = Presses{ .. } }
+        input.yaw_delta = game::wrap_angle{ a = heading - p.yaw }
+        input.move_forward = 1.0
+        input.move_right = 0.0
+        if w.unstuck > 0 {
+            input.move_forward = 0.25
+            input.move_right = w.strafe
+            input.jump = w.unstuck == UNSTUCK_TICKS
+            w.unstuck = w.unstuck - 1
+        }
+        w.k = w.k + 1
+        return input
+    }
+}

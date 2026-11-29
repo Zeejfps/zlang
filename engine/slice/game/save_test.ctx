@@ -9,7 +9,7 @@ namespace game_tests {
         let d = try game::diff_state{ state = world.now, base = world.base, heap = &scratch }
         @expect(&t, data::count_changes{ delta = d } == 0)
         let text = try game::write_delta_text{ world, heap = &scratch }
-        @expect(&t, text == "header { schema = 1 runtime_ids = 0 }\n")
+        @expect(&t, text == "header { schema = 2 runtime_ids = 0 }\n")
         @expect(&t, game::equal_states{ a = world.now, b = world.base })
     }
 
@@ -73,7 +73,7 @@ namespace game_tests {
         let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
         defer game::free_world{ world = &world }
         let text: []u8 =
-            \\header { schema = 1 runtime_ids = 0 }
+            \\header { schema = 2 runtime_ids = 0 }
             \\set #1501 quest { stage = 10 }
             \\set #1501 mood { calm = true }
             \\set #2fff transform { pos = (0, 0, 1.0, 2.0, 3.0) rot = (1.0, 0.0, 0.0, 0.0) }
@@ -85,7 +85,7 @@ namespace game_tests {
         @expect(&t, find_stage{ world, name = "lost_lantern" } == 10)
         // A playtest start state may name entities: @name resolves.
         let named: []u8 =
-            \\header { schema = 1 runtime_ids = 0 }
+            \\header { schema = 2 runtime_ids = 0 }
             \\set @lost_lantern quest { stage = 20 }
             \\remove @sentinel dormant {}
         _ = try game::apply_delta_text{ &world, file = "start.delta", text = named, heap = &scratch }
@@ -133,5 +133,42 @@ namespace game_tests {
         @expect(&t, dump_a.len > 1000)
         @expect(&t, dump_a == dump_b)
         @expect(&t, game::equal_states{ a = a.now, b = b.now })
+    }
+}
+
+namespace game_tests {
+    // A talk in a save names its node by key (the hash of the node's name), not by its place in
+    // the dialogue record: it resumes on that node whatever the order of the list; an unknown
+    // key ends the talk on the next tick.
+    #test
+    fn a_saved_talk_resumes_on_its_node_by_key { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        try reach_and_use{ &world, id = find_id{ world, name = "mara" }, gap = 2.0 }
+        let talk = data::get_row{ table = world.now.talks, id = world.player }
+        @require(&t, talk != null)
+        @expect(&t, talk.node == game::make_node_key{ name = "offer" })
+        let text = try game::write_delta_text{ world, heap = &scratch }
+        _ = data::remove_row{ table = &world.now.talks, id = world.player }
+        _ = try game::apply_delta_text{ &world, file = "talk.delta", text, heap = &scratch }
+        let node = game::find_talk_node{ world } ifnull { game::Node{ name = "", key = 0, line = "", greeting = false, when = game::Cond{ quest = data::NONE, stage = null, stage_min = null, stage_below = null, has = data::NONE, lacks = data::NONE }, choices = slice::empty(game::Choice){} } }
+        @expect(&t, node.name == "offer")
+        // A key no node has (the node was renamed or removed): the talk ends.
+        let stale: []u8 =
+            \\header { schema = 2 runtime_ids = 0 }
+            \\set #2001 talk { npc = #2003 dialogue = #1601 node = 12345 }
+        _ = try game::apply_delta_text{ &world, file = "stale_talk.delta", text = stale, heap = &scratch }
+        @expect(&t, game::find_talk_node{ world } == null)
+        try run_tick{ &world, input = game::Input{ .. } }
+        @expect(&t, not data::has_row{ table = world.now.talks, id = world.player })
+    }
+
+    #test
+    fn node_keys_are_fixed { mut t: Test } {
+        // FNV-1a 64 of "offer", shifted right one bit: the same on every machine and build.
+        @expect(&t, game::make_node_key{ name = "offer" } == 0x35e4f7ebfb41b6fe)
     }
 }

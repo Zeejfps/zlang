@@ -11,7 +11,15 @@ namespace game_tests {
         let mut b = utf8::builder{ realloc = arena::alloc, heap = recs }
         try! @fmt(&b, "{}/../content", test::dir{ &t })
         let dir = try! list::take{ list = &b.bytes }
-        return try! game::load_world{ &fs, heap, recs, content_dir = dir, ground = measure_flat_ground }
+        let mut world = try! game::load_world{ &fs, heap, recs, content_dir = dir, ground = measure_flat_ground }
+        // The arrival toast (quests/intro.rec) has shown, in the baseline too: the tests watch the
+        // toasts and changes they cause.
+        let intro = find_id{ world, name = "quest_intro" }
+        if intro != data::NONE {
+            try! data::put_row{ table = &world.now.quests, id = intro, row = game::Quest{ stage = 1 } }
+            try! data::put_row{ table = &world.base.quests, id = intro, row = game::Quest{ stage = 1 } }
+        }
+        return world
     }
 
     fn find_id { world: game::World, name: []u8 } -> data::Id {

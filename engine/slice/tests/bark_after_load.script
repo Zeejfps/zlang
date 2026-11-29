@@ -1,0 +1,23 @@
+// A load doesn't change what physics events the game sees (CONFORMANCE.md, hole 1): run into
+// the crate stack, save while it is still falling, and the bark that the falling crates cause
+// fires after a load as in the run that went on. Only the first step after a physics build
+// drops its contact begins (pairs already touching).
+//   bash engine/slice/run.sh --headless --script engine/slice/tests/bark_after_load.script
+step 30
+teleport 0 0 33.8 31 ground
+look 90 -10
+step 30
+hold shift
+hold w
+step 90
+release w
+release shift
+step 40
+save engine/slice/out/bark_after_load/falling.delta
+step 80
+expect toast Mara: "Hey, careful with the supplies!"
+mark
+load engine/slice/out/bark_after_load/falling.delta
+step 80
+expect toast Mara: "Hey, careful with the supplies!"
+expect matches_mark 0.05 0.0

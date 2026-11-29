@@ -6,3 +6,12 @@ message #1401 msg_quest_started { text = "New quest: The Lost Lantern" }
 message #1402 msg_quest_complete { text = "Quest complete: The Lost Lantern" }
 message #1403 msg_careful { text = "Mara: \"Hey, careful with the supplies!\"" }
 message #1404 msg_lantern_found { text = "Objective updated: bring the lantern to Mara" }
+
+// The first minute: where to go (quests/intro.rec).
+message #1405 msg_intro { text = "Someone is by the fire at the outpost." }
+
+// The shell's own toasts (the session record names them): F5, F9.
+message #1406 msg_saved { text = "Saved." }
+message #1407 msg_loaded { text = "Loaded." }
+message #1408 msg_no_save { text = "No save yet." }
+message #1409 msg_load_failed { text = "The save could not be loaded." }

@@ -1,12 +1,13 @@
 // The command line (DESIGN.md, Headless and LLM access):
 //
-//   slice [--headless] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE]
+//   slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE]
 //         [--dump FILE] [--content DIR]
 namespace app {
     error bad_args{ why: []u8 }
 
     struct Options {
         headless: bool = false,
+        fullscreen: bool = false,
         width: u32 = 1280,
         height: u32 = 720,
         state: ?[]u8 = null,
@@ -17,7 +18,7 @@ namespace app {
         content: []u8 = "engine/slice/content",
     }
 
-    const USAGE: []u8 = "slice [--headless] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR]"
+    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR]"
 
     fn parse_u32 { s: []u8 } -> ?u32 {
         if s.len == 0 or s.len > 9 { return null }
@@ -36,6 +37,8 @@ namespace app {
             let a = args[i]
             if a == "--headless" {
                 o.headless = true
+            } else if a == "--fullscreen" {
+                o.fullscreen = true
             } else if a == "--size" or a == "--state" or a == "--script" or a == "--frames" or a == "--shot" or a == "--dump" or a == "--content" {
                 if i + 1 >= args.len { return bad_args{ why = a } }
                 let v = args[i + 1]

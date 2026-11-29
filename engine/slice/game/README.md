@@ -12,7 +12,7 @@ game::step_logic{ &w, input }      clear contacts; PrevTransform = Transform; cl
                                    look; inventory toggle; dialogue choice (talking) or movement wish
                                    + interaction (not talking); followers' Kinematic targets
 shell: apply Teleport rows, Mover wish/jump, Kinematic targets -> physics step
-shell: write back Transform, Motion, Mover.velocity/grounded; push contacts to w.contacts
+shell: write back Transform, Motion, Mover.velocity/grounded/ground, the session's Origin; push contacts to w.contacts
 game::react_to_physics{ &w }       volumes at the player (Occupant), wake records on Trigger entry,
                                    barks from contacts, quest rules
 render prep: describe_hud, collect_drawables, collect_lights, find_interior, describe_eye (read only)
@@ -43,7 +43,7 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - `load_world`: `heap` holds the tables (keep it in `main`, never moved); `recs` holds records and typed definitions for the World's life. `ground` gives the terrain height: `on_ground = true` placements and volumes get z = ground + their z. The trial passes flat 12 m.
 - `save_state`, `dump_world`, `load_state` use `scratch` and give it back on success. On an error the payload may point into `scratch` or `recs`: report it before resetting them.
 - `load_state`: parses the delta, copies the baseline, applies, and only then replaces `world.now`; on an error the world is as it was. `LoadReport { dropped, dropped_ids: [8]data::Id, unused }`: stale changes (authored entities gone) and changes of kinds this game lacks. Not fatal. Resets `prev` to the loaded transforms and clears contacts.
-- `Input { move_forward, move_right: f32 (-1..1), yaw_delta, pitch_delta: f32 (radians), jump, run, interact: bool, choice: i32 (0 none, 1..4), toggle_inventory: bool }`, all fields defaulted: `game::Input{ interact = true, .. }`. `interact` and `toggle_inventory` are presses this tick.
+- `Input { move_forward, move_right: f32 (-1..1), yaw_delta, pitch_delta: f32 (radians), jump, run, interact: bool, choice: i32 (0 none, 1..4), toggle_inventory, back: bool }`, all fields defaulted: `game::Input{ interact = true, .. }`. `interact`, `toggle_inventory` and `back` are presses this tick. `back` (Esc) leaves a dialogue, else closes the inventory; the shell quits on Esc when neither is open.
 - A script's `goto`/`teleport`: `data::put_row{ table = &w.now.teleports, id = w.player, row = game::Teleport{ to } }`.
 - Contacts: `list::push{ list = &w.contacts, item = game::ContactEvent{ a, b, impulse } }` after the step (entity IDs, impulse in N s).
 
@@ -56,7 +56,7 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - `Transform { pos: world::Pos, rot: math::Quat }` `transform`: load; **sync** for entities with a Body (the player's `pos` is its feet); logic removes it on pickup.
 - `Motion { linear, angular: Vec3 }` `motion`: load (zero, dynamic and kinematic bodies); **sync**.
 - `Body { collision: data::Id }` `body`: load (from the definition's collision); logic removes it on pickup. The sync makes and removes physics bodies to match.
-- `Mover { wish: Vec3, jump: bool, velocity: Vec3, grounded: bool }` `mover`: the player. Logic writes `wish` (horizontal m/s) and `jump` (held); **sync** writes `velocity`, `grounded`. Air control (PlayerDef.air_control) and jump speed from `jump_height` are the sync's.
+- `Mover { wish: Vec3, jump: bool, velocity: Vec3, grounded: bool, ground: data::Id }` `mover`: the player. Logic writes `wish` (horizontal m/s) and `jump` (held); **sync** writes `velocity`, `grounded` and `ground` (the entity stood on, NONE for terrain and level geometry: a load keeps riding a moving body). Air control (PlayerDef.air_control) and jump speed from `jump_height` are the sync's.
 - `Kinematic { target: world::Pos }` `kinematic`: logic writes the next position each tick (already speed-limited); the sync moves the body there.
 - `Teleport { to: world::Pos }` `teleport`: a request; the sync applies it before the next step, removes the row, and should set `prev` too (no smear).
 - `Instance { def: data::Id }` `instance`: load; logic for runtime items.
@@ -64,13 +64,14 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - `Contained { owner: data::Id }` `contained`: logic. A held item has no Transform, Body or Motion.
 - `Stack { count: i32 }` `stack`: load (items, `count` default 1); logic.
 - `Quest { stage: i32 }` `quest`, on the quest record's ID: load (0); logic.
-- `Talk { npc, dialogue: data::Id, node: i32 }` `talk`, on the player while talking: logic.
+- `Talk { npc, dialogue: data::Id, node: u64 }` `talk`, on the player while talking: logic. `node` is the node's key, `make_node_key{ name }` (FNV-1a 64 of its name, top bit clear); an unknown key ends the talk.
 - `Dormant {}` `dormant` (tag): load (`dormant = true`); logic removes it, never adds it.
 - `Follower { target: data::Id }` `follower`: load (definitions with `follow`; target = the player).
 - `Occupant { interior, trigger, territory: data::Id }` `occupant`, on the player: logic (innermost volume per kind at the last react).
 - `Clock { tick: u64 }` `clock`, on the session: load (0); logic (+1 per step_logic).
 - `Toast { kind: ToastKind, subject: data::Id, count: i32, since, until: u64 }` `toast`, on the session: logic. `message` names a message record; `picked_up`, `received`, `handed_over` an item definition.
 - `Cooldown { until: u64 }` `cooldown`, on a bark record: logic.
+- `Origin { cx, cy: i32 }` `origin`, on the session: the **shell's sync** (the physics frame's origin cell, written at each build and origin shift; a load builds physics there).
 - `world::Volume { center, half, rot, properties: u32 }` `volume`: load. Properties as empty blocks in saves (`trigger = {}`).
 
 ## Queries for render prep and the sync
@@ -84,7 +85,7 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 ## Conventions
 - Entity frame: origin at the entity's base, +X forward, Z up. `rot` (w, x, y, z).
 - Mesh parts and collision shapes are centred on `at`; `size` is the full extent: box x, y, z; sphere, cylinder, capsule and cone diameters in x and y, height in z (a capsule's z is its whole height; a cone's apex is up). Colours sRGB 0..1; `emissive` scales the colour as emitted light.
-- IDs: game content `#1`-`#9fff` (meshes `#11xx`, collision `#12xx`, definitions `#13xx`, messages `#14xx`, quests `#15xx`, dialogue `#16xx`, wakes `#17xx`, barks `#18xx`, volumes `#19xx`, placements `#20xx` cell (0,0), `#22xx` cell (-1,0)). `content/terrain` (the shell's) uses `#a000` and up: one record set, IDs and names unique across it.
+- IDs: game content `#1`-`#9fff` (meshes `#11xx`, collision `#12xx`, definitions `#13xx`, messages `#14xx`, quests `#15xx`, dialogue `#16xx`, wakes `#17xx`, barks `#18xx`, volumes `#19xx`, placements `#20xx` cell (0,0), `#22xx` cell (-1,0)). `content/terrain` uses `#7000`-`#7fff` (terrain/README.md): one record set, IDs and names unique across it.
 - Text is ASCII (the HUD font).
 
 ## Record kinds (engine/slice/content)
@@ -109,7 +110,9 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - **Toast is one slot; a quest message outranks item toasts of the same tick.** Why: the HUD shows one toast; "Quest complete" must win over the 5 coins.
 - **Toasts and talk refer to records, never strings.** Why: components compare with `==` and must not point into record memory.
 - **Quest rules run every react_to_physics.** Why: state-based and deterministic; a rule's effects make its condition false.
-- **Dialogue nodes are named in records, indexed in Talk.** Why: names for authors, an integer for the save.
+- **Dialogue nodes are named in records, keyed in Talk by their name's hash.** Why: names for authors; a save that points at a node, not a place in the list, survives nodes being added or reordered (an index resumed on the wrong line). Two names of one dialogue whose keys collide are a load error.
+- **The physics origin is data (`Origin`).** Why: with the shell's 16 m hysteresis the running origin can be the neighbour of the player's cell; a load that put it at the player's cell shifted at another tick and rounded differently.
+- **The arrival toast is a quest (`quest_intro`, content/quests/intro.rec):** stage 0 → 1 (`done`) with `msg_intro`. Why: content, not code naming a message; stage 1 is in every save, so a load doesn't show it again; a `done` stage keeps the tracker empty.
 - **Follower hovers 2.2 m above the target's feet, 3 m away on its own side, at most 6 m/s, through walls.** Why: above head height it never blocks the 3 m corridor or traps the player; faster than walking, slower than running.
 - **The player's def kind is `player`, its body `character`.** Why: GAME.md's static/dynamic/kinematic has no character controller.
 - **One record set for all content, terrain's included.** Why: `@name` resolves across files; ID ranges keep agents apart.
@@ -118,4 +121,4 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - Dropping items: GAME.md's controls have no drop key. Reason: nothing calls it; adding the Body back on drop is the inverse of `pick_up`.
 - Quest-stage, location and date wake triggers: only Trigger entry by the player. Reason: the slice has one wake record.
 - Volume shapes other than boxes, and a spatial index. Reason: GAME.md, three volumes.
-- Schema migrations: `SCHEMA` = 1 and a delta of another schema is refused (`wrong_schema`). Reason: one schema version in the slice.
+- Schema migrations: `SCHEMA` = 2 (Talk's node became a key, `Origin` was added) and a delta of another schema is refused (`wrong_schema`). Reason: one schema version in the slice.

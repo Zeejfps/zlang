@@ -1,0 +1,112 @@
+// The places and the edges of play: the sentinel follows out of the mine corridor and into the
+// cabin without ever blocking a doorway; the cabin's door lets the player in and out; the ore
+// cart beside the mine's mouth is solid; Esc leaves a dialogue and closes the inventory; after the
+// quest Mara's small talk works again and again; F5/F9 (`quick_save`/`quick_load`) with no save
+// file, mid-dialogue and mid-air.
+//   bash engine/slice/run.sh --headless --script engine/slice/tests/places.script
+
+// ---- F9 before any save: a toast, nothing else
+step 10
+quick_load engine/slice/out/places/none.delta
+expect toast No save yet.
+
+// ---- the ore cart is solid: walking west into it from the east stops at its east face
+teleport -1 0 77.5 41.1 ground
+look 180 0
+step 5
+hold w
+step 90
+release w
+step 10
+expect at -1 0 75.45 41.1 0.3
+shot engine/slice/out/places/cart.png
+
+// ---- the mouth is clear: in along the rails, wake the sentinel, out with it behind
+goto_pos -1 0 66 44 0.3
+goto_pos -1 0 58 44 0.3
+expect awake sentinel
+step 120
+goto_pos -1 0 66 44 0.3
+goto_pos -1 0 78 44 0.3
+expect location The Valley
+expect near sentinel 6
+
+// ---- the cabin: in through its door, out again; the sentinel follows and isn't in the way
+teleport 0 0 44.5 36.0 ground
+// The sentinel crosses the valley at 6 m/s.
+step 1500
+expect near sentinel 6
+goto_pos 0 0 45.6 37.1 0.3
+goto_pos 0 0 48.5 40.0 0.4 600
+expect at 0 0 48.5 40.0 0.4
+step 60
+shot engine/slice/out/places/cabin_inside.png
+goto_pos 0 0 45.6 37.1 0.3 600
+goto_pos 0 0 43.0 34.5 0.5 600
+expect near sentinel 6
+
+// ---- Esc: leaves a dialogue (Mara at stage 0 offers the quest), closes the inventory
+goto_pos 0 0 40.6 33.0 0.3
+step 20
+face mara
+press e
+expect talking
+quick_save engine/slice/out/places/talking.delta
+expect toast Saved.
+press esc
+expect not_talking
+quick_load engine/slice/out/places/talking.delta
+expect toast Loaded.
+expect talking
+press esc
+expect not_talking
+press tab
+expect inventory
+press esc
+expect no_inventory
+
+// ---- the quest, then small talk three times
+face mara
+press e
+press 1
+expect quest lost_lantern 10
+teleport -1 0 47.2 46.2 ground
+step 30
+face lantern
+press e
+expect quest lost_lantern 20
+teleport 0 0 40.6 33.0 ground
+step 30
+face mara
+press e
+press 1
+expect quest lost_lantern 30
+press 1
+expect not_talking
+face mara
+press e
+expect talking
+press 1
+expect not_talking
+face mara
+press e
+expect talking
+press 1
+expect not_talking
+face mara
+press e
+expect talking
+press esc
+expect not_talking
+
+// ---- F5 in mid-air, F9: the jump goes on where it was
+hold space
+step 8
+release space
+quick_save engine/slice/out/places/midair.delta
+step 60
+quick_load engine/slice/out/places/midair.delta
+expect toast Loaded.
+step 60
+expect grounded
+expect quest lost_lantern 30

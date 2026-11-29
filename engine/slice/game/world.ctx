@@ -118,7 +118,7 @@ namespace game {
                         try data::put_row{ table = &state.kinematics, id = rec.id, row = Kinematic{ target = t.pos } }
                     }
                     if col.body == BodyKind::character {
-                        try data::put_row{ table = &state.movers, id = rec.id, row = Mover{ wish = math::vec3::zero{}, jump = false, velocity = math::vec3::zero{}, grounded = false } }
+                        try data::put_row{ table = &state.movers, id = rec.id, row = Mover{ wish = math::vec3::zero{}, jump = false, velocity = math::vec3::zero{}, grounded = false, ground = data::NONE } }
                     }
                 }
                 if def.kind == DefKind::item {

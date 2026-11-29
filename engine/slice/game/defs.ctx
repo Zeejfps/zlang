@@ -95,7 +95,8 @@ namespace game {
     // `next` is a node index, or -1 to end the conversation.
     struct Choice { text: []u8, when: Cond, effects: []Effect, next: i32 }
 
-    struct Node { name: []u8, line: []u8, greeting: bool, when: Cond, choices: []Choice }
+    // `key` is make_node_key of the name: what Talk keeps, so saves survive edits to the list.
+    struct Node { name: []u8, key: u64, line: []u8, greeting: bool, when: Cond, choices: []Choice }
 
     struct DialogueDef { id: data::Id, quest: data::Id, nodes: []Node }
 
@@ -486,8 +487,10 @@ namespace game {
         // First the names, so a choice may lead to a node further down.
         for b at i in node_blocks {
             nodes[i].name = try data::get_string{ rec = b, field = "name" }
+            nodes[i].key = make_node_key{ name = nodes[i].name }
             for j in 0..i {
                 if nodes[j].name == nodes[i].name { return bad_field{ id = rec.id, name = rec.name, field = "nodes", what = "node names unique within the dialogue" } }
+                if nodes[j].key == nodes[i].key { return bad_field{ id = rec.id, name = rec.name, field = "nodes", what = "node names whose keys differ (two names hash alike: rename one)" } }
             }
         }
         for b at i in node_blocks {
@@ -510,6 +513,7 @@ namespace game {
             }
             nodes[i] = Node{
                 name = nodes[i].name,
+                key = nodes[i].key,
                 line = try data::get_string{ rec = b, field = "line" },
                 greeting = try data::get_bool_or{ rec = b, field = "greeting", default = false },
                 when = try read_cond{ rec = b, field = "when", quest },

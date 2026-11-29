@@ -1,11 +1,17 @@
 // The worldspace and the session record. The session holds world-wide state: the Clock and the
 // Toast showing.
 //
-// IDs: game content uses #1-#9fff; content/terrain (the shell's) uses #a000 and up.
+// IDs: game content uses #1-#6fff; content/terrain uses #7000-#7fff (terrain/README.md).
 
 worldspace #1 valley {
     title = "The Valley"
     cells = [ (-1, -1), (0, -1), (-1, 0), (0, 0) ]
 }
 
-session #2 session {}
+// The session also names the shell's toasts: F5 (save) and F9 (load).
+session #2 session {
+    saved = @msg_saved
+    loaded = @msg_loaded
+    no_save = @msg_no_save
+    load_failed = @msg_load_failed
+}

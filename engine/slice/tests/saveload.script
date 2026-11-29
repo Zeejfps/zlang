@@ -38,3 +38,29 @@ mark
 load engine/slice/out/saveload/tumbling.delta
 step 120
 expect matches_mark 0.05 0.0
+
+// Part 3 (audit 2): a save where the physics origin is not the player's cell (16 m hysteresis):
+// the origin is data, so the loaded run shifts where the uninterrupted one did.
+release w
+release shift
+teleport -1 0 120 30 ground
+look 0 0
+step 30
+expect origin 0 0
+look 180 0
+step 1
+save engine/slice/out/saveload/origin.delta
+hold w
+step 150
+release w
+step 30
+expect origin -1 0
+mark
+load engine/slice/out/saveload/origin.delta
+expect origin 0 0
+hold w
+step 150
+release w
+step 30
+expect origin -1 0
+expect matches_mark 0.001 0.0

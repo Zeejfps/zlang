@@ -53,7 +53,7 @@ namespace game_tests {
         @expect(&t, (count_held{ world, name = "item_lantern" } > 0) == lantern)
         _ = data::remove_row{ table = &world.now.talks, id = world.player }
         try game::start_talk{ &world, npc = mara, def = mara_def }
-        let at = game::find_talk_node{ world } ifnull { game::Node{ name = "", line = "", greeting = false, when = game::Cond{ quest = data::NONE, stage = null, stage_min = null, stage_below = null, has = data::NONE, lacks = data::NONE }, choices = slice::empty(game::Choice){} } }
+        let at = game::find_talk_node{ world } ifnull { game::Node{ name = "", key = 0, line = "", greeting = false, when = game::Cond{ quest = data::NONE, stage = null, stage_min = null, stage_below = null, has = data::NONE, lacks = data::NONE }, choices = slice::empty(game::Choice){} } }
         @expect(&t, at.name == node)
     }
 

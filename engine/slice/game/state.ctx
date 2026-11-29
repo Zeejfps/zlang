@@ -6,7 +6,7 @@
 // component adds a line to each.
 namespace game {
     // The schema version saves carry. Raise it when a component's fields change meaning.
-    const SCHEMA: i64 = 1
+    const SCHEMA: i64 = 2
 
     error wrong_schema{ found: i64, expected: i64 }
 
@@ -29,6 +29,7 @@ namespace game {
         clocks: data::Table(Clock, heap::Heap),
         toasts: data::Table(Toast, heap::Heap),
         cooldowns: data::Table(Cooldown, heap::Heap),
+        origins: data::Table(Origin, heap::Heap),
         volumes: data::Table(world::Volume, heap::Heap),
         tombstones: data::Table(data::Tombstone, heap::Heap),
         runtime_ids: u64,
@@ -54,6 +55,7 @@ namespace game {
             clocks = data::new_table(Clock){ realloc = heap::alloc, heap },
             toasts = data::new_table(Toast){ realloc = heap::alloc, heap },
             cooldowns = data::new_table(Cooldown){ realloc = heap::alloc, heap },
+            origins = data::new_table(Origin){ realloc = heap::alloc, heap },
             volumes = data::new_table(world::Volume){ realloc = heap::alloc, heap },
             tombstones = data::new_table(data::Tombstone){ realloc = heap::alloc, heap },
             runtime_ids = 0,
@@ -79,6 +81,7 @@ namespace game {
         data::free_table{ table = &state.clocks }
         data::free_table{ table = &state.toasts }
         data::free_table{ table = &state.cooldowns }
+        data::free_table{ table = &state.origins }
         data::free_table{ table = &state.volumes }
         data::free_table{ table = &state.tombstones }
     }
@@ -121,6 +124,7 @@ namespace game {
         try copy_rows{ dst = &dst.clocks, src = src.clocks }
         try copy_rows{ dst = &dst.toasts, src = src.toasts }
         try copy_rows{ dst = &dst.cooldowns, src = src.cooldowns }
+        try copy_rows{ dst = &dst.origins, src = src.origins }
         try copy_rows{ dst = &dst.volumes, src = src.volumes }
         try copy_rows{ dst = &dst.tombstones, src = src.tombstones }
         dst.runtime_ids = src.runtime_ids
@@ -145,6 +149,7 @@ namespace game {
             and data::equal_tables{ a = a.clocks, b = b.clocks }
             and data::equal_tables{ a = a.toasts, b = b.toasts }
             and data::equal_tables{ a = a.cooldowns, b = b.cooldowns }
+            and data::equal_tables{ a = a.origins, b = b.origins }
             and data::equal_tables{ a = a.volumes, b = b.volumes }
             and data::equal_tables{ a = a.tombstones, b = b.tombstones }
             and a.runtime_ids == b.runtime_ids
@@ -170,6 +175,7 @@ namespace game {
         _ = data::remove_row{ table = &state.clocks, id }
         _ = data::remove_row{ table = &state.toasts, id }
         _ = data::remove_row{ table = &state.cooldowns, id }
+        _ = data::remove_row{ table = &state.origins, id }
         _ = data::remove_row{ table = &state.volumes, id }
         try data::mark_destroyed{ tombstones = &state.tombstones, id }
     }
@@ -197,6 +203,7 @@ namespace game {
         try data::diff_table{ delta = &d, codec = make_clock_codec{}, current = state.clocks, baseline = base.clocks, tombstones = dead }
         try data::diff_table{ delta = &d, codec = make_toast_codec{}, current = state.toasts, baseline = base.toasts, tombstones = dead }
         try data::diff_table{ delta = &d, codec = make_cooldown_codec{}, current = state.cooldowns, baseline = base.cooldowns, tombstones = dead }
+        try data::diff_table{ delta = &d, codec = make_origin_codec{}, current = state.origins, baseline = base.origins, tombstones = dead }
         try data::diff_table{ delta = &d, codec = make_volume_codec{}, current = state.volumes, baseline = base.volumes, tombstones = dead }
         return d
     }
@@ -222,6 +229,7 @@ namespace game {
         try data::apply_table{ table = &state.clocks, delta = &delta, codec = make_clock_codec{} }
         try data::apply_table{ table = &state.toasts, delta = &delta, codec = make_toast_codec{} }
         try data::apply_table{ table = &state.cooldowns, delta = &delta, codec = make_cooldown_codec{} }
+        try data::apply_table{ table = &state.origins, delta = &delta, codec = make_origin_codec{} }
         try data::apply_table{ table = &state.volumes, delta = &delta, codec = make_volume_codec{} }
         state.runtime_ids = delta.runtime_ids
     }
@@ -248,6 +256,7 @@ namespace game {
         try data::dump_table{ delta = &d, codec = make_clock_codec{}, table = state.clocks }
         try data::dump_table{ delta = &d, codec = make_toast_codec{}, table = state.toasts }
         try data::dump_table{ delta = &d, codec = make_cooldown_codec{}, table = state.cooldowns }
+        try data::dump_table{ delta = &d, codec = make_origin_codec{}, table = state.origins }
         try data::dump_table{ delta = &d, codec = make_volume_codec{}, table = state.volumes }
         return d
     }

@@ -1,0 +1,331 @@
+// `fuzz SEED TICKS` and `idle N`: the "doesn't crash" proof.
+//
+// fuzz: deterministic pseudo-random input (keys held for a while, turning toward a wandering
+// goal, jumps, E, dialogue choices, Esc, Tab), now and then a teleport to the goal and a save
+// followed by a load, through real ticks. After every tick the invariants hold or the script
+// fails naming the seed and the tick: the player's position finite, inside the four cells, not
+// more than 0.5 m below the terrain nor above the rim's crest + 5 m; every transform finite and
+// above z = -50.
+//
+// idle: N ticks standing still, timed (std clock), with the heap's live bytes before and after.
+namespace app {
+    // The highest the player may be: the rim's crest (62.6 m) + 5 m.
+    const FUZZ_MAX_Z: f32 = 68.0
+    const FUZZ_BELOW_TERRAIN: f32 = 0.5
+    const FUZZ_LOWEST_Z: f32 = -50.0
+
+    struct Fuzz {
+        seed: u64,
+        rng: u64,
+        ticks: u32,
+        k: u32,
+        keys: Keys,
+        hold_left: u32,
+        pitch_rate: f32,
+        goal: world::Pos,
+        goal_left: u32,
+        save_at: u32,
+        load_at: u32,
+        saves: u32,
+        loads: u32,
+        teleports: u32,
+        talks: u32,
+        cells: u32,                 // bit per cell visited
+        lowest_gap: f32,
+        lowest_at: world::Pos,
+        highest: f32,
+        path: [64]u8,
+        path_len: usize,
+        trace_was: bool,
+        started: u64,               // std clock, ns
+    }
+
+    // splitmix64.
+    fn next_random { mut state: u64 } -> u64 {
+        state = state +% 0x9e3779b97f4a7c15
+        let mut z = state
+        z = (z ^ (z >> 30)) *% 0xbf58476d1ce4e5b9
+        z = (z ^ (z >> 27)) *% 0x94d049bb133111eb
+        return z ^ (z >> 31)
+    }
+
+    fn random_below { mut state: u64, n: u32 } -> u32 { return @trunc(u32, next_random{ &state } % @as(u64, @max(n, 1))) }
+
+    // In [0, 1).
+    fn random_unit { mut state: u64 } -> f32 { return @as(f32, next_random{ &state } >> 40) / 16777216.0 }
+
+    fn is_finite_pos { p: world::Pos } -> bool {
+        return p.x - p.x == 0.0 and p.y - p.y == 0.0 and p.z - p.z == 0.0
+    }
+
+    fn start_fuzz { mut io: Io, mut fs: Fs, mut clock: Clock, world: game::World, mut trace: Trace, seed: u32, ticks: u32, scratch: *mut arena::Arena } -> !Fuzz {
+        let mut f = Fuzz{
+            seed = @as(u64, seed), rng = @as(u64, seed) *% 0x2545f4914f6cdd1d +% 1, ticks, k = 0,
+            keys = Keys{ .. }, hold_left = 0, pitch_rate = 0.0,
+            goal = find_player_pos{ world }, goal_left = 0, save_at = 700, load_at = 0xffffffff,
+            saves = 0, loads = 0, teleports = 0, talks = 0, cells = 0, lowest_gap = 1.0e9, lowest_at = find_player_pos{ world }, highest = -1.0e9,
+            path = [0; 64], path_len = 0, trace_was = trace.on, started = clock::read_monotonic{ &clock },
+        }
+        let prefix: []u8 = "engine/slice/out/fuzz/seed_"
+        let suffix: []u8 = ".delta"
+        let mut digits: [20]u8
+        let num = utf8::fmt_i64{ n = @as(i64, seed), into = digits[..] }.bytes
+        for c at i in prefix { f.path[i] = c }
+        for c at i in num { f.path[prefix.len + i] = c }
+        for c at i in suffix { f.path[prefix.len + num.len + i] = c }
+        f.path_len = prefix.len + num.len + suffix.len
+        make_parent_dirs{ &fs, path = f.path[..f.path_len] }
+        trace.on = false
+        _ = @fmt(&io, "tick {}: fuzz seed {} for {} ticks (events not printed)\n", game::find_tick{ world }, seed, ticks)
+        return f
+    }
+
+    // Where the fuzz wanders: places that matter (the outpost, the cabin, the crate stack, the
+    // border, the mine's mouth and chamber, the rim) or anywhere in the valley.
+    fn pick_goal { mut rng: u64 } -> world::Pos {
+        let k = random_below{ state = &rng, n = 14 }
+        return match k {
+            7 => world::make_pos{ cx = 0, cy = 0, x = 40.6, y = 33.0, z = 0.0 },
+            8 => world::make_pos{ cx = -1, cy = 0, x = 47.2, y = 46.2, z = 0.0 },
+            0 => world::make_pos{ cx = 0, cy = 0, x = 40.0, y = 30.0, z = 0.0 },
+            1 => world::make_pos{ cx = 0, cy = 0, x = 48.5, y = 40.0, z = 0.0 },
+            2 => world::make_pos{ cx = 0, cy = 0, x = 34.0, y = 36.0, z = 0.0 },
+            3 => world::make_pos{ cx = 0, cy = 0, x = 1.0, y = 31.0, z = 0.0 },
+            4 => world::make_pos{ cx = -1, cy = 0, x = 76.0, y = 44.0, z = 0.0 },
+            5 => world::make_pos{ cx = -1, cy = 0, x = 48.0, y = 44.0, z = 0.0 },
+            6 => world::make_pos{ cx = 0, cy = 0, x = 60.0, y = 104.0, z = 0.0 },
+            else => make_valley_pos{ &rng },
+        }
+    }
+
+    // Anywhere in the valley, 30 m in from its outer edge.
+    fn make_valley_pos { mut rng: u64 } -> world::Pos {
+        let x = 30.0 + 196.0 * random_unit{ state = &rng }
+        let y = 30.0 + 196.0 * random_unit{ state = &rng }
+        return world::make_pos{ cx = -1, cy = -1, x, y, z = 0.0 }
+    }
+
+    fn fuzz_input {
+        mut io: Io, mut fs: Fs, mut world: game::World, mut sync: Sync, mut trace: Trace, mut run: Runner,
+        land: terrain::Loaded, mut f: Fuzz, scratch: *mut arena::Arena,
+    } -> !?game::Input {
+        if f.k >= f.ticks {
+            trace.on = f.trace_was
+            let mut cells: u32 = 0
+            for b in 0..4 { if (f.cells >> @as(u32, b)) & 1 != 0 { cells = cells + 1 } }
+            _ = @fmt(&io, "tick {}: fuzz seed {} done: {} ticks, {} saves, {} loads, {} teleports, {} talks, {} cells, lowest gap {:.3} m, highest z {:.2} m\n",
+                game::find_tick{ world }, f.seed, f.ticks, f.saves, f.loads, f.teleports, f.talks, cells, f.lowest_gap, f.highest)
+            _ = @fmt(&io, "tick {}: fuzz seed {} lowest at ", game::find_tick{ world }, f.seed)
+            print_pos{ &io, p = f.lowest_at }
+            let slope = world::sample_normal{ terrain = land.terrain, pos = f.lowest_at }
+            _ = @fmt(&io, " (terrain normal z {:.3})\n", slope.z)
+            _ = @fmt(&io, "tick {}: fuzz seed {} ends with quests", game::find_tick{ world }, f.seed)
+            for id at i in data::view_ids{ table = world.now.quests } {
+                _ = @fmt(&io, " {} {} = {}", id, find_name{ world, id }, data::view_rows{ table = world.now.quests }[i].stage)
+            }
+            _ = @fmt(&io, "; {} held, {} dormant\n", count_held_rows{ world }, data::count_rows{ table = world.now.dormant })
+            return null
+        }
+        let path = f.path[..f.path_len]
+        if f.k == f.save_at {
+            _ = try game::save_state{ world, &fs, path, scratch }
+            f.saves = f.saves + 1
+            f.load_at = f.k + 20 + random_below{ state = &f.rng, n = 120 }
+            f.save_at = f.k + 1500 + random_below{ state = &f.rng, n = 1500 }
+        }
+        if f.k == f.load_at {
+            try load_game{ &io, &fs, &world, &sync, &trace, land, path, scratch }
+            f.loads = f.loads + 1
+        }
+        if f.goal_left == 0 {
+            f.goal = pick_goal{ rng = &f.rng }
+            f.goal_left = 300 + random_below{ state = &f.rng, n = 900 }
+            if random_below{ state = &f.rng, n = 100 } < 12 {
+                let mut to = f.goal
+                to.z = world::sample_height{ terrain = land.terrain, pos = to } + 0.02
+                try data::put_row{ table = &world.now.teleports, id = world.player, row = game::Teleport{ to } }
+                f.teleports = f.teleports + 1
+            }
+        }
+        f.goal_left = f.goal_left - 1
+        // Now and then a drop from up to 15 m onto anywhere in the valley: onto rocks, trees,
+        // roofs, the mine's hill.
+        if random_below{ state = &f.rng, n = 2500 } == 0 {
+            let mut to = make_valley_pos{ rng = &f.rng }
+            to.z = world::sample_height{ terrain = land.terrain, pos = to } + 15.0 * random_unit{ state = &f.rng }
+            try data::put_row{ table = &world.now.teleports, id = world.player, row = game::Teleport{ to } }
+            f.teleports = f.teleports + 1
+        }
+        if f.hold_left == 0 {
+            let forward = random_below{ state = &f.rng, n = 100 } < 75
+            let back = random_below{ state = &f.rng, n = 100 } < 8
+            let left = random_below{ state = &f.rng, n = 100 } < 15
+            let right = random_below{ state = &f.rng, n = 100 } < 15
+            let jump = random_below{ state = &f.rng, n = 100 } < 8
+            let run_key = random_below{ state = &f.rng, n = 100 } < 40
+            f.keys = Keys{ forward, back, left, right, jump, run = run_key }
+            f.hold_left = 10 + random_below{ state = &f.rng, n = 80 }
+            f.pitch_rate = (random_unit{ state = &f.rng } - 0.5) * 0.03
+        }
+        f.hold_left = f.hold_left - 1
+        let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return fail_line{ &io, run, line = run.line, what = "fuzz: the player has no Player row" } }
+        let d = world::delta_pos{ a = f.goal, b = find_player_pos{ world } }
+        let toward = game::wrap_angle{ a = math::atan2f{ y = d.y, x = d.x } - p.yaw }
+        let mut yaw_delta = math::clamp{ x = toward, lo = -0.06, hi = 0.06 } + (random_unit{ state = &f.rng } - 0.5) * 0.06
+        let mut pitch_delta = f.pitch_rate
+        let mut presses = Presses{ .. }
+        let talking = data::has_row{ table = world.now.talks, id = world.player }
+        if random_below{ state = &f.rng, n = 30 } == 0 { presses.interact = true }
+        // Something to use within reach: look at it (turning at most 0.1 rad a tick), and press E
+        // now and then once the crosshair is on it.
+        if not talking {
+            if find_nearby_use{ world } is some{ value = aim } {
+                yaw_delta = math::clamp{ x = aim.yaw, lo = -0.1, hi = 0.1 }
+                pitch_delta = math::clamp{ x = aim.pitch, lo = -0.1, hi = 0.1 }
+                if game::find_target{ world } != null and random_below{ state = &f.rng, n = 6 } == 0 { presses.interact = true }
+            }
+        }
+        if talking {
+            if random_below{ state = &f.rng, n = 12 } == 0 { presses.choice = 1 + @as(i32, random_below{ state = &f.rng, n = 4 }) }
+            if random_below{ state = &f.rng, n = 300 } == 0 { presses.back = true }
+        }
+        if random_below{ state = &f.rng, n = 400 } == 0 { presses.inventory = true }
+        if random_below{ state = &f.rng, n = 500 } == 0 { presses.back = true }
+        run.look_yaw = 0.0
+        run.look_pitch = 0.0
+        f.k = f.k + 1
+        return make_input{ keys = f.keys, presses, yaw_delta, pitch_delta }
+    }
+
+    // The look deltas toward the nearest thing to use (an item, an NPC with something to say)
+    // within 2.5 m of the eye, or null.
+    struct Aim { yaw: f32, pitch: f32 }
+
+    fn find_nearby_use { world: game::World } -> ?Aim {
+        let eye = game::describe_eye{ world } ifnull { return null }
+        let mut best: ?Aim = null
+        let mut best_dist: f32 = 2.5
+        for id at i in data::view_ids{ table = world.now.instances } {
+            let inst = data::view_rows{ table = world.now.instances }[i]
+            let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
+            if not game::is_interactable{ world, id, def } { continue }
+            let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
+            let focus = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
+            let d = world::delta_pos{ a = focus, b = eye.pos }
+            let dist = math::vec3::length{ v = d }
+            if dist >= best_dist { continue }
+            let flat = math::sqrtf{ x = d.x * d.x + d.y * d.y }
+            best_dist = dist
+            best = Aim{ yaw = game::wrap_angle{ a = math::atan2f{ y = d.y, x = d.x } - eye.yaw }, pitch = math::atan2f{ y = d.z, x = flat } - eye.pitch }
+        }
+        return best
+    }
+
+    // After each fuzz tick: the invariants (the file's header).
+    fn check_invariants { mut io: Io, world: game::World, land: terrain::Loaded, run: Runner, mut f: Fuzz } -> ! {
+        if data::has_row{ table = world.now.talks, id = world.player } { f.talks = f.talks + 1 }
+        let feet = find_player_pos{ world }
+        let mut what: []u8 = ""
+        let mut amount: f32 = 0.0
+        if not is_finite_pos{ p = feet } {
+            what = "the player's position isn't finite"
+        } else if feet.cx < -1 or feet.cx > 0 or feet.cy < -1 or feet.cy > 0 {
+            what = "the player left the four cells"
+        } else {
+            let gap = feet.z - world::sample_height{ terrain = land.terrain, pos = feet }
+            if gap < f.lowest_gap { f.lowest_gap = gap; f.lowest_at = feet }
+            f.highest = @max(f.highest, feet.z)
+            f.cells = f.cells | (@as(u32, 1) << @as(u32, (feet.cx + 1) + 2 * (feet.cy + 1)))
+            if gap < -FUZZ_BELOW_TERRAIN { what = "the player is below the terrain"; amount = gap }
+            else if feet.z > FUZZ_MAX_Z { what = "the player is above the rim's crest"; amount = feet.z }
+        }
+        let mut culprit = world.player
+        if what.len == 0 {
+            for id at i in data::view_ids{ table = world.now.transforms } {
+                let t = data::view_rows{ table = world.now.transforms }[i]
+                let q = t.rot
+                if not is_finite_pos{ p = t.pos } or not (q.w - q.w == 0.0 and q.x - q.x == 0.0 and q.y - q.y == 0.0 and q.z - q.z == 0.0) {
+                    what = "a transform isn't finite"
+                    culprit = id
+                    break
+                }
+                if t.pos.z < FUZZ_LOWEST_Z {
+                    what = "a body fell below z = -50"
+                    culprit = id
+                    amount = t.pos.z
+                    break
+                }
+            }
+        }
+        if what.len == 0 { return }
+        say_where{ &io, run, line = run.line }
+        _ = @fmt(&io, "fuzz seed {} step {} (tick {}): {} ({} {}, {:.3}) at ", f.seed, f.k, game::find_tick{ world }, what, culprit, find_name{ world, id = culprit }, amount)
+        print_pos{ &io, p = feet }
+        _ = @fmt(&io, "\n")
+        return script_failed{ line = run.line.number }
+    }
+
+    // ---- idle
+
+    struct Idle {
+        ticks: u32,
+        k: u32,
+        start_bytes: usize,
+        start_scratch: usize,
+        tick_start: u64,
+        early_sum: f64,
+        early_n: u32,
+        late_sum: f64,
+        late_n: u32,
+        max_ms: f64,
+    }
+
+    struct IdleReport { ticks: u32, early_ms: f32, late_ms: f32, max_ms: f32, growth: f32 }
+
+    fn start_idle { mem: Mem, mut clock: Clock, ticks: u32, scratch: *mut arena::Arena } -> Idle {
+        return Idle{
+            ticks, k = 0, start_bytes = heap::count_live{ mem }.bytes, start_scratch = arena::mark{ heap = scratch.* },
+            tick_start = clock::read_monotonic{ &clock }, early_sum = 0.0, early_n = 0, late_sum = 0.0, late_n = 0, max_ms = 0.0,
+        }
+    }
+
+    fn idle_input { mut io: Io, mem: Mem, mut clock: Clock, world: game::World, sync: Sync, mut run: Runner, mut i: Idle, scratch: *mut arena::Arena } -> !?game::Input {
+        if i.k >= i.ticks {
+            let bytes = heap::count_live{ mem }.bytes
+            let growth = 100.0 * (@as(f32, bytes) - @as(f32, i.start_bytes)) / @as(f32, @max(i.start_bytes, 1))
+            let r = IdleReport{
+                ticks = i.ticks,
+                early_ms = @as(f32, i.early_sum / @as(f64, @max(i.early_n, 1))),
+                late_ms = @as(f32, i.late_sum / @as(f64, @max(i.late_n, 1))),
+                max_ms = @as(f32, i.max_ms),
+                growth,
+            }
+            _ = @fmt(&io, "tick {}: idle {} ticks: tick {:.4} ms (first tenth) -> {:.4} ms (last tenth), max {:.3} ms; heap {} -> {} bytes ({:.3} %); scratch arena {} -> {} bytes; awake props {}\n",
+                game::find_tick{ world }, i.ticks, r.early_ms, r.late_ms, r.max_ms, i.start_bytes, bytes, growth, i.start_scratch, arena::mark{ heap = scratch.* }, count_awake_props{ sync })
+            run.idle = r
+            return null
+        }
+        i.tick_start = clock::read_monotonic{ &clock }
+        run.look_yaw = 0.0
+        run.look_pitch = 0.0
+        return game::Input{ .. }
+    }
+
+    fn follow_idle { mut clock: Clock, mut i: Idle } {
+        let ms = @as(f64, clock::read_monotonic{ &clock } - i.tick_start) / 1000000.0
+        let tenth = @max(i.ticks / 10, 1)
+        if i.k < tenth { i.early_sum = i.early_sum + ms; i.early_n = i.early_n + 1 }
+        if i.k >= i.ticks - tenth { i.late_sum = i.late_sum + ms; i.late_n = i.late_n + 1 }
+        i.max_ms = @max(i.max_ms, ms)
+        i.k = i.k + 1
+    }
+}
+
+namespace app {
+    // How many entities the player holds.
+    fn count_held_rows { world: game::World } -> usize {
+        let mut n: usize = 0
+        for c in data::view_rows{ table = world.now.contained } { if c.owner == world.player { n = n + 1 } }
+        return n
+    }
+}

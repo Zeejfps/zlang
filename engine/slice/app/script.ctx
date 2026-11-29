@@ -2,14 +2,22 @@
 // README.md lists the commands. Every tick a command runs is a real one: game logic, the physics
 // sync with real collisions, reactions, the trace.
 //
-// A line that fails prints `script FILE:LINE: ...` and ends the run with exit code 1. `shot`
-// lines go back to the driver (main.ctx), which owns the renderer.
+// The runner is a state machine its driver calls before each tick: `next_action` gives the next
+// tick's Input, a screenshot to take, or the end. So the same script drives the headless loop and
+// the window's fixed-tick loop (run.ctx). A command that runs ticks (step, goto, measure, fuzz,
+// idle ...) is the `active` one until it is done; commands that run none (hold, look, expect,
+// save ...) run as they are read.
+//
+// A line that fails prints `script FILE:LINE: ...`; the driver then ends the run with exit code 1.
 namespace app {
     error script_failed{ line: usize }
 
     struct Line { number: usize, text: []u8 }
 
-    // What a line leaves for the driver.
+    // What the runner asks of its driver.
+    union Action { tick{ input: game::Input }, shot{ path: []u8 }, done }
+
+    // What a line that runs no ticks leaves for the driver.
     union Outcome { next, shot{ path: []u8 } }
 
     // What `measure N` saw: speeds from each tick's horizontal displacement.
@@ -25,27 +33,43 @@ namespace app {
         gap_max: f32 = 0.0,
     }
 
+    // A measure in progress.
+    struct Measuring { m: Measure, k: u32, start: world::Pos, last: world::Pos, last_speed: f32, print_each: bool }
+
+    // A command that runs ticks, in progress.
+    union Active {
+        none,
+        // `step N`: ticks with the held keys.
+        ticks{ left: u32 },
+        // `press`, `teleport`: one tick of this input; `teleport` prints where it went after it.
+        once{ input: game::Input, used: bool, teleport: bool },
+        walk{ w: Walk },
+        measure{ m: Measuring },
+        fuzz{ f: Fuzz },
+        idle{ i: Idle },
+    }
+
+    // The heap's live bytes (std) and Box3D's own allocations.
+    struct Memory { heap: usize, box3d: i64 }
+
     struct Runner {
         file: []u8,
+        lines: []Line,
+        at: usize,                  // the next line to read
+        line: Line,                 // the active command's line
+        active: Active,
+        // An Action::tick was handed out: the next call follows it up first.
+        ticked: bool,
         keys: Keys,
         // Look not yet ticked (radians), applied by the next tick.
         look_yaw: f32,
         look_pitch: f32,
         mark: ?game::State,
         measure: ?Measure,
-        lines: []Line,
+        idle: ?IdleReport,
+        // `memory mark`: the heap's live bytes and Box3D's then.
+        memory_mark: ?Memory,
     }
-
-    // `goto`'s defaults.
-    const GOTO_DISTANCE: f32 = 2.0
-    const GOTO_TIMEOUT: u32 = 3600
-    // Steering: rays this far ahead find walls; a hit steeper than walkable (normal z under
-    // cos 50°) blocks.
-    const PROBE_REACH: f32 = 1.6
-    const WALKABLE_NORMAL_Z: f32 = 0.64
-    // No progress (0.25 m closer than the best) for this many ticks: strafe out for a while.
-    const STUCK_TICKS: u32 = 75
-    const UNSTUCK_TICKS: u32 = 45
 
     // ---- reading
 
@@ -63,14 +87,16 @@ namespace app {
             }
         }
         if start < text.len { try list::push{ list = &lines, item = Line{ number, text = trim_line{ text = text[start..] } } } }
-        return Runner{
-            file = path, keys = Keys{ .. }, look_yaw = 0.0, look_pitch = 0.0, mark = null, measure = null,
-            lines = try list::take{ list = &lines },
-        }
+        let mut run = new_runner{ file = path }
+        run.lines = try list::take{ list = &lines }
+        return run
     }
 
     fn new_runner { file: []u8 } -> Runner {
-        return Runner{ file, keys = Keys{ .. }, look_yaw = 0.0, look_pitch = 0.0, mark = null, measure = null, lines = slice::empty(Line){} }
+        return Runner{
+            file, lines = slice::empty(Line){}, at = 0, line = Line{ number = 0, text = "" }, active = Active::none, ticked = false,
+            keys = Keys{ .. }, look_yaw = 0.0, look_pitch = 0.0, mark = null, measure = null, idle = null, memory_mark = null,
+        }
     }
 
     fn free_runner { mut run: Runner } {
@@ -171,221 +197,176 @@ namespace app {
         return math::sqrtf{ x = d.x * d.x + d.y * d.y }
     }
 
-    // How many of `id` the player holds: an item definition (over all its stacks) or an entity.
-    fn count_held_of { world: game::World, id: data::Id } -> i32 {
-        let rec = data::find_record{ set = world.records, id } ifnull { return 0 }
-        if rec.kind == "item" { return game::count_held{ world, owner = world.player, def = id } }
-        let c = data::get_row{ table = world.now.contained, id } ifnull { return 0 }
-        if c.owner != world.player { return 0 }
-        return count_stack{ world, id }
-    }
-
     fn print_pos { mut io: Io, p: world::Pos } {
         _ = @fmt(&io, "({}, {}, {:.2}, {:.2}, {:.2})", p.cx, p.cy, p.x, p.y, p.z)
     }
 
-    // ---- ticks
-
-    // One tick with the runner's keys, these presses and the pending look.
-    fn tick_with { mut io: Io, mut world: game::World, mut sync: Sync, mut trace: Trace, mut run: Runner, keys: Keys, presses: Presses, scratch: *mut arena::Arena } -> ! {
+    // One tick's input from these keys and presses and the look not yet ticked (which it takes).
+    fn take_input { mut run: Runner, keys: Keys, presses: Presses } -> game::Input {
         let input = make_input{ keys, presses, yaw_delta = run.look_yaw, pitch_delta = run.look_pitch }
         run.look_yaw = 0.0
         run.look_pitch = 0.0
-        try run_tick{ &io, &world, &sync, &trace, input, scratch }
+        return input
     }
 
-    fn tick_input { mut io: Io, mut world: game::World, mut sync: Sync, mut trace: Trace, mut run: Runner, input: game::Input, scratch: *mut arena::Arena } -> ! {
-        run.look_yaw = 0.0
-        run.look_pitch = 0.0
-        try run_tick{ &io, &world, &sync, &trace, input, scratch }
+    // ---- the state machine
+
+    // What the driver does next. Call it before each tick; after an Action::tick the driver runs
+    // exactly that tick (app::run_tick) before calling again.
+    fn next_action {
+        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut world: game::World, mut sync: Sync, mut trace: Trace,
+        mut run: Runner, land: terrain::Loaded, scratch: *mut arena::Arena,
+    } -> !Action {
+        if run.ticked {
+            run.ticked = false
+            try follow_tick{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, scratch }
+        }
+        while true {
+            if not (run.active is none) {
+                let input = try next_tick_of{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, scratch }
+                if input is some{ value = i } {
+                    run.ticked = true
+                    return Action::tick{ input = i }
+                }
+                run.active = Active::none
+                continue
+            }
+            if run.at >= run.lines.len { return Action::done }
+            let line = run.lines[run.at]
+            run.at = run.at + 1
+            run.line = line
+            let out = try run_line{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, line, scratch }
+            if out is shot{ path } { return Action::shot{ path } }
+        }
+        return Action::done
     }
 
-    // ---- steering for goto
-
-    // Whether the character can walk `reach` meters along `yaw` from `feet`: rays at knee height
-    // (centre and both shoulders) and chest height meet nothing steeper than walkable.
-    fn is_clear { mut sync: Sync, feet: world::Pos, yaw: f32, reach: f32 } -> bool {
-        let dir = math::Vec3{ x = math::cosf{ x = yaw }, y = math::sinf{ x = yaw }, z = 0.0 }
-        let side = math::Vec3{ x = -dir.y, y = dir.x, z = 0.0 }
-        let offsets: [4]math::Vec3 = [
-            math::Vec3{ x = 0.0, y = 0.0, z = 0.5 },
-            math::Vec3{ x = side.x * 0.3, y = side.y * 0.3, z = 0.5 },
-            math::Vec3{ x = -side.x * 0.3, y = -side.y * 0.3, z = 0.5 },
-            math::Vec3{ x = 0.0, y = 0.0, z = 1.4 },
-        ]
-        for o in offsets {
-            let from = world::offset_pos{ p = feet, d = o }
-            if phys::cast_ray{ w = &sync.pw, from, dir, max = reach } is some{ value = hit } {
-                if hit.normal.z < WALKABLE_NORMAL_Z { return false }
+    // The active command's next tick, or null when it is done (it then reports).
+    fn next_tick_of {
+        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut world: game::World, mut sync: Sync, mut trace: Trace,
+        mut run: Runner, land: terrain::Loaded, scratch: *mut arena::Arena,
+    } -> !?game::Input {
+        let keys = run.keys
+        match run.active {
+            none => { return null }
+            ticks{ left } => {
+                if left == 0 { return null }
+                run.active = Active::ticks{ left = left - 1 }
+                return take_input{ &run, keys, presses = Presses{ .. } }
+            }
+            once{ input, used, teleport } => {
+                if used { return null }
+                run.active = Active::once{ input, used = true, teleport }
+                run.look_yaw = 0.0
+                run.look_pitch = 0.0
+                return input
+            }
+            walk{ w } => {
+                let mut state = w
+                let input = try steer_walk{ &io, &sync, world, &run, w = &state }
+                run.active = Active::walk{ w = state }
+                return input
+            }
+            measure{ m } => {
+                if m.k >= m.m.ticks {
+                    try finish_measure{ &io, world, &run, m }
+                    return null
+                }
+                return take_input{ &run, keys, presses = Presses{ .. } }
+            }
+            fuzz{ f } => {
+                let mut state = f
+                let input = try fuzz_input{ &io, &fs, &world, &sync, &trace, &run, land, f = &state, scratch }
+                run.active = Active::fuzz{ f = state }
+                return input
+            }
+            idle{ i } => {
+                let mut state = i
+                let input = try idle_input{ &io, mem, &clock, world, sync, &run, i = &state, scratch }
+                run.active = Active::idle{ i = state }
+                return input
             }
         }
-        return true
     }
 
-    // The heading to walk: the target's, or the nearest clear one beside it, preferring the side
-    // that worked last (`side` +1 left, -1 right).
-    fn choose_heading { mut sync: Sync, feet: world::Pos, desired: f32, dist: f32, mut side: f32 } -> f32 {
-        let reach = math::min{ a = PROBE_REACH, b = dist }
-        if is_clear{ &sync, feet, yaw = desired, reach } { return desired }
-        for k in 1..7 {
-            let off = @as(f32, k) * 0.4
-            if is_clear{ &sync, feet, yaw = desired + side * off, reach } { return desired + side * off }
-            if is_clear{ &sync, feet, yaw = desired - side * off, reach } {
-                side = -side
-                return desired + side * off
+    // After the tick the driver ran for the active command: its bookkeeping.
+    fn follow_tick {
+        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut world: game::World, mut sync: Sync, mut trace: Trace,
+        mut run: Runner, land: terrain::Loaded, scratch: *mut arena::Arena,
+    } -> ! {
+        match run.active {
+            once{ input, used, teleport } => {
+                if teleport {
+                    _ = @fmt(&io, "tick {}: teleported to ", game::find_tick{ world })
+                    print_pos{ &io, p = find_player_pos{ world } }
+                    _ = @fmt(&io, "\n")
+                }
             }
+            measure{ m } => {
+                let mut state = m
+                follow_measure{ &io, world, sync, land, m = &state }
+                run.active = Active::measure{ m = state }
+            }
+            fuzz{ f } => {
+                let mut state = f
+                try check_invariants{ &io, world, land, run, f = &state }
+                run.active = Active::fuzz{ f = state }
+            }
+            idle{ i } => {
+                let mut state = i
+                follow_idle{ &clock, i = &state }
+                run.active = Active::idle{ i = state }
+            }
+            else => {}
         }
-        return desired + side * 1.6
-    }
-
-    // Walks the player (W, Shift if held, real physics) until its feet are within `distance`
-    // (horizontal) of `target`, steering around what the probes find and strafing out where it
-    // makes no progress. Fails after `timeout` ticks, saying where it got stuck.
-    fn walk_to { mut io: Io, mut world: game::World, mut sync: Sync, mut trace: Trace, mut run: Runner, line: Line, target: world::Pos, distance: f32, timeout: u32, scratch: *mut arena::Arena } -> ! {
-        let mut best: f32 = 1.0e9
-        let mut best_at: u32 = 0
-        let mut side: f32 = 1.0
-        let mut unstuck: u32 = 0
-        let mut strafe: f32 = -1.0
-        let mut unstucks: u32 = 0
-        for k in 0..timeout {
-            let feet = find_player_pos{ world }
-            let dist = measure_flat{ a = target, b = feet }
-            if dist <= distance { return }
-            if dist < best - 0.25 {
-                best = dist
-                best_at = k
-            } else if unstuck == 0 and k - best_at > STUCK_TICKS {
-                unstuck = UNSTUCK_TICKS
-                strafe = -strafe
-                unstucks = unstucks + 1
-                best_at = k
-            }
-            let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return fail_line{ &io, run, line, what = "goto: the player has no Player row" } }
-            let d = world::delta_pos{ a = target, b = feet }
-            let desired = math::atan2f{ y = d.y, x = d.x }
-            let heading = choose_heading{ &sync, feet, desired, dist, &side }
-            let yaw_delta = game::wrap_angle{ a = heading - p.yaw }
-            let mut input = make_input{ keys = run.keys, presses = Presses{ .. }, yaw_delta, pitch_delta = 0.0 }
-            input.move_forward = 1.0
-            input.move_right = 0.0
-            if unstuck > 0 {
-                input.move_forward = 0.25
-                input.move_right = strafe
-                input.jump = unstuck == UNSTUCK_TICKS
-                unstuck = unstuck - 1
-            }
-            try tick_input{ &io, &world, &sync, &trace, &run, input, scratch }
-        }
-        let feet = find_player_pos{ world }
-        say_where{ &io, run, line }
-        _ = @fmt(&io, "goto timed out after {} ticks: stuck at ", timeout)
-        print_pos{ &io, p = feet }
-        _ = @fmt(&io, ", {:.2} m from ", measure_flat{ a = target, b = feet })
-        print_pos{ &io, p = target }
-        _ = @fmt(&io, " (unstuck tries {}; line: {})\n", unstucks, line.text)
-        return script_failed{ line = line.number }
     }
 
     // ---- measuring
 
     fn read_speed { a: world::Pos, b: world::Pos } -> f32 { return measure_flat{ a, b } / game::TICK }
 
-    fn measure_ticks { mut io: Io, mut world: game::World, mut sync: Sync, mut trace: Trace, mut run: Runner, land: terrain::Loaded, ticks: u32, print_each: bool, scratch: *mut arena::Arena } -> !Measure {
+    fn start_measure { world: game::World, ticks: u32, print_each: bool } -> Measuring {
         let start = find_player_pos{ world }
-        let mut m = Measure{ ticks, speed_min = 1.0e9, gap_min = 1.0e9, gap_max = -1.0e9, .. }
-        let mut last = start
-        let mut last_speed: f32 = -1.0
-        for k in 0..ticks {
-            try tick_with{ &io, &world, &sync, &trace, &run, keys = run.keys, presses = Presses{ .. }, scratch }
-            let now = find_player_pos{ world }
-            let speed = read_speed{ a = now, b = last }
-            m.speed_min = @min(m.speed_min, speed)
-            m.speed_max = @max(m.speed_max, speed)
-            if last_speed >= 0.0 { m.steadiness = @max(m.steadiness, math::abs{ x = speed - last_speed }) }
-            last_speed = speed
-            m.apex = @max(m.apex, now.z - start.z)
-            m.drift = @max(m.drift, world::measure_distance{ a = now, b = start })
-            let gap = now.z - world::sample_height{ terrain = land.terrain, pos = now }
-            m.gap_min = @min(m.gap_min, gap)
-            m.gap_max = @max(m.gap_max, gap)
-            if print_each {
-                let mv = data::get_row{ table = world.now.movers, id = world.player }
-                let grounded = if mv is some{ value = x } { x.grounded } else { false }
-                let vz: f32 = if mv is some{ value = x } { x.velocity.z } else { 0.0 }
-                _ = @fmt(&io, "tick {}: at ", game::find_tick{ world })
-                print_pos{ &io, p = now }
-                _ = @fmt(&io, " speed {:.3} vz {:.3} gap {:.4} grounded {} origin ({}, {})\n", speed, vz, gap, grounded, sync.pw.origin_cx, sync.pw.origin_cy)
-            }
-            last = now
-        }
-        if ticks > 0 { m.speed = measure_flat{ a = last, b = start } / (@as(f32, ticks) * game::TICK) }
-        return m
+        return Measuring{ m = Measure{ ticks, speed_min = 1.0e9, gap_min = 1.0e9, gap_max = -1.0e9, .. }, k = 0, start, last = start, last_speed = -1.0, print_each }
     }
 
-    // ---- comparing with a mark
+    fn follow_measure { mut io: Io, world: game::World, sync: Sync, land: terrain::Loaded, mut m: Measuring } {
+        let now = find_player_pos{ world }
+        let speed = read_speed{ a = now, b = m.last }
+        m.m.speed_min = @min(m.m.speed_min, speed)
+        m.m.speed_max = @max(m.m.speed_max, speed)
+        if m.last_speed >= 0.0 { m.m.steadiness = @max(m.m.steadiness, math::abs{ x = speed - m.last_speed }) }
+        m.last_speed = speed
+        m.m.apex = @max(m.m.apex, now.z - m.start.z)
+        m.m.drift = @max(m.m.drift, world::measure_distance{ a = now, b = m.start })
+        let gap = now.z - world::sample_height{ terrain = land.terrain, pos = now }
+        m.m.gap_min = @min(m.m.gap_min, gap)
+        m.m.gap_max = @max(m.m.gap_max, gap)
+        if m.print_each {
+            let mv = data::get_row{ table = world.now.movers, id = world.player }
+            let grounded = if mv is some{ value = x } { x.grounded } else { false }
+            let vz: f32 = if mv is some{ value = x } { x.velocity.z } else { 0.0 }
+            _ = @fmt(&io, "tick {}: at ", game::find_tick{ world })
+            print_pos{ &io, p = now }
+            _ = @fmt(&io, " speed {:.3} vz {:.3} gap {:.4} grounded {} origin ({}, {})\n", speed, vz, gap, grounded, sync.pw.origin_cx, sync.pw.origin_cy)
+        }
+        m.last = now
+        m.k = m.k + 1
+    }
 
-    // The largest differences between two states: positions (Transform, Kinematic targets) and
-    // velocities (Motion, Mover) over every entity, and the player's alone; whether the rows and
-    // every other table are the same.
-    struct Compare { position: f32, position_id: data::Id, velocity: f32, velocity_id: data::Id, player: f32, other_equal: bool, ids_equal: bool }
-
-    fn compare_states { a: game::State, b: game::State, player: data::Id } -> Compare {
-        let mut c = Compare{ position = 0.0, position_id = data::NONE, velocity = 0.0, velocity_id = data::NONE, player = 0.0, other_equal = true, ids_equal = true }
-        if data::count_rows{ table = a.transforms } != data::count_rows{ table = b.transforms } { c.ids_equal = false }
-        for id at i in data::view_ids{ table = a.transforms } {
-            let ta = data::view_rows{ table = a.transforms }[i]
-            let tb = data::get_row{ table = b.transforms, id } ifnull { c.ids_equal = false; continue }
-            let d = world::measure_distance{ a = ta.pos, b = tb.pos }
-            if id == player { c.player = @max(c.player, d) }
-            if d > c.position or (d == c.position and d > 0.0 and id < c.position_id) { c.position = d; c.position_id = id }
-        }
-        for id at i in data::view_ids{ table = a.motions } {
-            let ma = data::view_rows{ table = a.motions }[i]
-            let mb = data::get_row{ table = b.motions, id } ifnull { c.ids_equal = false; continue }
-            let d = math::vec3::length{ v = math::vec3::sub{ a = ma.linear, b = mb.linear } }
-            if d > c.velocity { c.velocity = d; c.velocity_id = id }
-        }
-        for id at i in data::view_ids{ table = a.movers } {
-            let ma = data::view_rows{ table = a.movers }[i]
-            let mb = data::get_row{ table = b.movers, id } ifnull { c.ids_equal = false; continue }
-            let d = math::vec3::length{ v = math::vec3::sub{ a = ma.velocity, b = mb.velocity } }
-            if id == player { c.player = @max(c.player, d) }
-            if d > c.velocity { c.velocity = d; c.velocity_id = id }
-            if ma.grounded != mb.grounded or ma.wish != mb.wish or ma.jump != mb.jump { c.other_equal = false }
-        }
-        for id at i in data::view_ids{ table = a.kinematics } {
-            let ka = data::view_rows{ table = a.kinematics }[i]
-            let kb = data::get_row{ table = b.kinematics, id } ifnull { c.ids_equal = false; continue }
-            let d = world::measure_distance{ a = ka.target, b = kb.target }
-            if d > c.position { c.position = d; c.position_id = id }
-        }
-        c.other_equal = c.other_equal
-            and data::equal_tables{ a = a.bodies, b = b.bodies }
-            and data::equal_tables{ a = a.teleports, b = b.teleports }
-            and data::equal_tables{ a = a.instances, b = b.instances }
-            and data::equal_tables{ a = a.players, b = b.players }
-            and data::equal_tables{ a = a.contained, b = b.contained }
-            and data::equal_tables{ a = a.stacks, b = b.stacks }
-            and data::equal_tables{ a = a.quests, b = b.quests }
-            and data::equal_tables{ a = a.talks, b = b.talks }
-            and data::equal_tables{ a = a.dormant, b = b.dormant }
-            and data::equal_tables{ a = a.followers, b = b.followers }
-            and data::equal_tables{ a = a.occupants, b = b.occupants }
-            and data::equal_tables{ a = a.clocks, b = b.clocks }
-            and data::equal_tables{ a = a.toasts, b = b.toasts }
-            and data::equal_tables{ a = a.cooldowns, b = b.cooldowns }
-            and data::equal_tables{ a = a.volumes, b = b.volumes }
-            and data::equal_tables{ a = a.tombstones, b = b.tombstones }
-            and a.runtime_ids == b.runtime_ids
-        return c
+    fn finish_measure { mut io: Io, world: game::World, mut run: Runner, m: Measuring } -> ! {
+        let mut r = m.m
+        if r.ticks > 0 { r.speed = measure_flat{ a = m.last, b = m.start } / (@as(f32, r.ticks) * game::TICK) }
+        _ = @fmt(&io, "tick {}: measured {} ticks: speed {:.3} m/s (min {:.3}, max {:.3}, steadiness {:.4}), apex {:.3} m, drift {:.4} m, ground gap {:.4}..{:.4} m\n",
+            game::find_tick{ world }, r.ticks, r.speed, r.speed_min, r.speed_max, r.steadiness, r.apex, r.drift, r.gap_min, r.gap_max)
+        run.measure = r
     }
 
     // ---- one line
 
     fn run_line {
-        mut io: Io, mut fs: Fs, mut world: game::World, mut sync: Sync, mut trace: Trace, mut run: Runner,
-        land: terrain::Loaded, line: Line, scratch: *mut arena::Arena,
+        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut world: game::World, mut sync: Sync, mut trace: Trace,
+        mut run: Runner, land: terrain::Loaded, line: Line, scratch: *mut arena::Arena,
     } -> !Outcome {
         let mut words: [12][]u8
         let n = split_words{ text = line.text, into = words[..] }
@@ -396,20 +377,20 @@ namespace app {
         if cmd == "step" {
             if n != 2 { return fail_line{ &io, run, line, what = "usage: step N" } }
             let count = parse_count{ s = words[1] } ifnull { return fail_line{ &io, run, line, what = "step N: N is a count" } }
-            for _ in 0..count { try tick_with{ &io, &world, &sync, &trace, &run, keys = run.keys, presses = Presses{ .. }, scratch } }
+            run.active = Active::ticks{ left = count }
             return Outcome::next
         }
         if cmd == "hold" or cmd == "release" or cmd == "press" {
             if n != 2 { return fail_line{ &io, run, line, what = "usage: hold|release|press KEY" } }
-            let key = parse_key{ name = words[1] } ifnull { return fail_line{ &io, run, line, what = "keys: w a s d space shift e tab 1 2 3 4" } }
+            let key = parse_key{ name = words[1] } ifnull { return fail_line{ &io, run, line, what = "keys: w a s d space shift e tab esc 1 2 3 4" } }
             if cmd == "press" {
                 let mut keys = run.keys
                 let mut presses = Presses{ .. }
                 press_key{ &keys, &presses, key }
-                try tick_with{ &io, &world, &sync, &trace, &run, keys, presses, scratch }
+                run.active = Active::once{ input = take_input{ &run, keys, presses }, used = false, teleport = false }
                 return Outcome::next
             }
-            if not set_key{ keys = &run.keys, key, down = cmd == "hold" } { return fail_line{ &io, run, line, what = "e, tab and 1-4 are pressed, not held" } }
+            if not set_key{ keys = &run.keys, key, down = cmd == "hold" } { return fail_line{ &io, run, line, what = "e, tab, esc and 1-4 are pressed, not held" } }
             return Outcome::next
         }
         if cmd == "look" or cmd == "turn" {
@@ -449,7 +430,7 @@ namespace app {
             let t = data::get_row{ table = world.now.transforms, id } ifnull { return fail_line{ &io, run, line, what = "goto: it has no Transform (held, or no entity)" } }
             let distance = if n > 2 { parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "DISTANCE is a number" } } } else { GOTO_DISTANCE }
             let timeout = if n > 3 { parse_count{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "TIMEOUT_TICKS is a count" } } } else { GOTO_TIMEOUT }
-            try walk_to{ &io, &world, &sync, &trace, &run, line, target = t.pos, distance, timeout, scratch }
+            run.active = Active::walk{ w = start_walk{ target = t.pos, distance, timeout } }
             return Outcome::next
         }
         if cmd == "goto_pos" {
@@ -460,7 +441,7 @@ namespace app {
             let y = parse_f32{ s = words[4] } ifnull { return fail_line{ &io, run, line, what = "Y is a number" } }
             let distance = if n > 5 { parse_f32{ s = words[5] } ifnull { return fail_line{ &io, run, line, what = "DISTANCE is a number" } } } else { 0.5 }
             let timeout = if n > 6 { parse_count{ s = words[6] } ifnull { return fail_line{ &io, run, line, what = "TIMEOUT_TICKS is a count" } } } else { GOTO_TIMEOUT }
-            try walk_to{ &io, &world, &sync, &trace, &run, line, target = world::make_pos{ cx, cy, x, y, z = 0.0 }, distance, timeout, scratch }
+            run.active = Active::walk{ w = start_walk{ target = world::make_pos{ cx, cy, x, y, z = 0.0 }, distance, timeout } }
             return Outcome::next
         }
         if cmd == "teleport" {
@@ -475,12 +456,9 @@ namespace app {
             } else {
                 to.z = parse_f32{ s = words[5] } ifnull { return fail_line{ &io, run, line, what = "Z is a number or `ground`" } }
             }
-            try data::put_row{ table = &world.now.teleports, id = world.player, row = game::Teleport{ to } }
             // The request is applied by the next tick's sync: run it, so the player is there.
-            try tick_with{ &io, &world, &sync, &trace, &run, keys = run.keys, presses = Presses{ .. }, scratch }
-            _ = @fmt(&io, "tick {}: teleported to ", game::find_tick{ world })
-            print_pos{ &io, p = to }
-            _ = @fmt(&io, "\n")
+            try data::put_row{ table = &world.now.teleports, id = world.player, row = game::Teleport{ to } }
+            run.active = Active::once{ input = take_input{ &run, keys = run.keys, presses = Presses{ .. } }, used = false, teleport = true }
             return Outcome::next
         }
         if cmd == "shot" {
@@ -504,6 +482,12 @@ namespace app {
             }
             return Outcome::next
         }
+        if cmd == "quick_save" or cmd == "quick_load" {
+            if n != 2 { return fail_line{ &io, run, line, what = "usage: quick_save|quick_load FILE" } }
+            if cmd == "quick_save" { try quick_save{ &io, &fs, &world, path = words[1], scratch } }
+            else { try quick_load{ &io, &fs, &world, &sync, &trace, land, path = words[1], scratch } }
+            return Outcome::next
+        }
         if cmd == "log" {
             _ = @fmt(&io, "tick {}: log {}\n", tick, find_rest{ text = line.text, skip = 1 })
             return Outcome::next
@@ -517,7 +501,7 @@ namespace app {
             _ = @fmt(&io, "tick {}: player at ", tick)
             print_pos{ &io, p = feet }
             if data::get_row{ table = world.now.movers, id = world.player } is some{ value = m } {
-                _ = @fmt(&io, " velocity ({:.3}, {:.3}, {:.3}) grounded {}", m.velocity.x, m.velocity.y, m.velocity.z, m.grounded)
+                _ = @fmt(&io, " velocity ({:.3}, {:.3}, {:.3}) grounded {} on {}", m.velocity.x, m.velocity.y, m.velocity.z, m.grounded, m.ground)
             }
             if data::get_row{ table = world.now.players, id = world.player } is some{ value = p } {
                 _ = @fmt(&io, " yaw {:.1} pitch {:.1}", math::degrees{ radians = p.yaw }, math::degrees{ radians = p.pitch })
@@ -529,10 +513,7 @@ namespace app {
         if cmd == "measure" or cmd == "trace" {
             if n != 2 { return fail_line{ &io, run, line, what = "usage: measure|trace N" } }
             let count = parse_count{ s = words[1] } ifnull { return fail_line{ &io, run, line, what = "N is a count" } }
-            let m = try measure_ticks{ &io, &world, &sync, &trace, &run, land, ticks = count, print_each = cmd == "trace", scratch }
-            _ = @fmt(&io, "tick {}: measured {} ticks: speed {:.3} m/s (min {:.3}, max {:.3}, steadiness {:.4}), apex {:.3} m, drift {:.4} m, ground gap {:.4}..{:.4} m\n",
-                game::find_tick{ world }, m.ticks, m.speed, m.speed_min, m.speed_max, m.steadiness, m.apex, m.drift, m.gap_min, m.gap_max)
-            run.measure = m
+            run.active = Active::measure{ m = start_measure{ world, ticks = count, print_each = cmd == "trace" } }
             return Outcome::next
         }
         if cmd == "mark" {
@@ -541,20 +522,51 @@ namespace app {
             _ = @fmt(&io, "tick {}: marked\n", tick)
             return Outcome::next
         }
+        if cmd == "memory" {
+            let live = heap::count_live{ mem }
+            let box3d = phys::count_bytes{ w = &sync.pw }
+            _ = @fmt(&io, "tick {}: memory: heap {} bytes in {} blocks (peak {}), Box3D {} bytes, scratch arena at {} bytes\n", tick, live.bytes, live.blocks, live.peak, box3d, arena::mark{ heap = scratch.* })
+            if n == 2 and words[1] == "mark" { run.memory_mark = Memory{ heap = live.bytes, box3d } }
+            return Outcome::next
+        }
+        if cmd == "fuzz" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: fuzz SEED TICKS" } }
+            let seed = parse_count{ s = words[1] } ifnull { return fail_line{ &io, run, line, what = "SEED is a count" } }
+            let count = parse_count{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "TICKS is a count" } }
+            run.active = Active::fuzz{ f = try start_fuzz{ &io, &fs, &clock, world, &trace, seed, ticks = count, scratch } }
+            return Outcome::next
+        }
+        if cmd == "idle" {
+            if n != 2 { return fail_line{ &io, run, line, what = "usage: idle N" } }
+            let count = parse_count{ s = words[1] } ifnull { return fail_line{ &io, run, line, what = "N is a count" } }
+            run.active = Active::idle{ i = start_idle{ mem, &clock, ticks = count, scratch } }
+            return Outcome::next
+        }
         if cmd == "expect" {
             if n < 2 { return fail_line{ &io, run, line, what = "usage: expect WHAT ..." } }
-            return try check_expect{ &io, world, sync, run, line, words = words[..n], scratch }
+            try check_expect{ &io, mem, world, sync, run, line, words = words[..n], scratch }
+            return Outcome::next
         }
         return fail_line{ &io, run, line, what = "unknown command" }
     }
 
     // Loads a save or state file: the world from the delta, then physics anew from the data.
+    // Dropped changes (authored entities the records no longer have) are named by ID.
     fn load_game { mut io: Io, mut fs: Fs, mut world: game::World, mut sync: Sync, mut trace: Trace, land: terrain::Loaded, path: []u8, scratch: *mut arena::Arena } -> ! {
         let report = try game::load_state{ &world, &fs, path, scratch }
-        try rebuild_sync{ &sync, world, land }
+        try rebuild_sync{ &sync, &world, land }
         try watch_world{ &trace, world, sync }
         _ = @fmt(&io, "tick {}: loaded {} (dropped {}, unused {}); physics rebuilt at origin ({}, {})\n",
             game::find_tick{ world }, path, report.dropped, report.unused, sync.pw.origin_cx, sync.pw.origin_cy)
+        print_dropped{ &io, world, report }
+    }
+
+    fn print_dropped { mut io: Io, world: game::World, report: game::LoadReport } {
+        if report.dropped == 0 { return }
+        _ = @fmt(&io, "tick {}: dropped changes of", game::find_tick{ world })
+        for i in 0..@min(report.dropped, 8) { _ = @fmt(&io, " {}", report.dropped_ids[i]) }
+        if report.dropped > 8 { _ = @fmt(&io, " and {} more", report.dropped - 8) }
+        _ = @fmt(&io, " (authored entities the records no longer have)\n")
     }
 
     // Makes every directory above `path` that is missing (errors are left to the write).
@@ -564,153 +576,5 @@ namespace app {
                 fs::make_dir{ &fs, path = path[..i] } iferr err{ error } {}
             }
         }
-    }
-
-    fn check_expect { mut io: Io, world: game::World, sync: Sync, run: Runner, line: Line, words: [][]u8, scratch: *mut arena::Arena } -> !Outcome {
-        let what = words[1]
-        let n = words.len
-        if what == "toast" {
-            let want = find_rest{ text = line.text, skip = 2 }
-            let mark = arena::mark{ heap = scratch.* }
-            let hud = try game::describe_hud{ world, heap = scratch }
-            let same = hud.toast == want
-            if not same { _ = fail_expect_t{ &io, run, line, actual = if hud.toast.len == 0 { "no toast" } else { hud.toast } } }
-            arena::restore{ heap = scratch, to = mark }
-            if not same { return script_failed{ line = line.number } }
-            return Outcome::next
-        }
-        if what == "quest" {
-            if n != 4 { return fail_line{ &io, run, line, what = "usage: expect quest NAME STAGE" } }
-            let id = find_named{ world, name = words[2] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
-            let want = parse_i32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "STAGE is an integer" } }
-            let got = (data::get_row{ table = world.now.quests, id } ifnull game::Quest{ stage = 0 }).stage
-            if got != want { return fail_expect_i{ &io, run, line, actual = got } }
-            return Outcome::next
-        }
-        if what == "has" or what == "lacks" {
-            if n < 3 or n > 4 or (what == "lacks" and n != 3) { return fail_line{ &io, run, line, what = "usage: expect has NAME [COUNT] | expect lacks NAME" } }
-            let id = find_named{ world, name = words[2] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
-            let got = count_held_of{ world, id }
-            if what == "lacks" {
-                if got != 0 { return fail_expect_i{ &io, run, line, actual = got } }
-            } else if n == 4 {
-                let want = parse_i32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "COUNT is an integer" } }
-                if got != want { return fail_expect_i{ &io, run, line, actual = got } }
-            } else if got < 1 {
-                return fail_expect_i{ &io, run, line, actual = got }
-            }
-            return Outcome::next
-        }
-        if what == "awake" or what == "dormant" {
-            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect awake|dormant NAME" } }
-            let id = find_named{ world, name = words[2] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
-            let dormant = data::has_row{ table = world.now.dormant, id }
-            if dormant != (what == "dormant") { return fail_expect_t{ &io, run, line, actual = if dormant { "dormant" } else { "awake" } } }
-            return Outcome::next
-        }
-        if what == "location" {
-            let want = find_rest{ text = line.text, skip = 2 }
-            let occ = data::get_row{ table = world.now.occupants, id = world.player } ifnull game::Occupant{ interior = data::NONE, trigger = data::NONE, territory = data::NONE }
-            let got = find_location{ world, occ }
-            if got != want { return fail_expect_t{ &io, run, line, actual = got } }
-            return Outcome::next
-        }
-        if what == "near" or what == "moved" {
-            if n != 4 { return fail_line{ &io, run, line, what = "usage: expect near NAME DISTANCE | expect moved NAME MIN_DISTANCE" } }
-            let id = find_named{ world, name = words[2] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
-            let d = parse_f32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "DISTANCE is a number" } }
-            let t = data::get_row{ table = world.now.transforms, id } ifnull { return fail_line{ &io, run, line, what = "it has no Transform" } }
-            if what == "near" {
-                let got = world::measure_distance{ a = t.pos, b = find_player_pos{ world } }
-                if got > d { return fail_expect_f{ &io, run, line, actual = got } }
-            } else {
-                let base = data::get_row{ table = world.base.transforms, id } ifnull { return fail_line{ &io, run, line, what = "it has no authored Transform" } }
-                let got = world::measure_distance{ a = t.pos, b = base.pos }
-                if got < d { return fail_expect_f{ &io, run, line, actual = got } }
-            }
-            return Outcome::next
-        }
-        if what == "grounded" {
-            let m = data::get_row{ table = world.now.movers, id = world.player } ifnull { return fail_line{ &io, run, line, what = "the player has no Mover" } }
-            if not m.grounded { return fail_expect_t{ &io, run, line, actual = "in the air" } }
-            return Outcome::next
-        }
-        if what == "origin" {
-            if n != 4 { return fail_line{ &io, run, line, what = "usage: expect origin CX CY" } }
-            let cx = parse_i32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "CX is an integer" } }
-            let cy = parse_i32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "CY is an integer" } }
-            if sync.pw.origin_cx != cx or sync.pw.origin_cy != cy {
-                say_where{ &io, run, line }
-                _ = @fmt(&io, "expect failed: {} (actual ({}, {}))\n", line.text, sync.pw.origin_cx, sync.pw.origin_cy)
-                return script_failed{ line = line.number }
-            }
-            return Outcome::next
-        }
-        if what == "talking" or what == "not_talking" {
-            let talking = data::has_row{ table = world.now.talks, id = world.player }
-            if talking != (what == "talking") { return fail_expect_t{ &io, run, line, actual = if talking { "talking" } else { "not talking" } } }
-            return Outcome::next
-        }
-        if what == "shifts" {
-            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect shifts COUNT" } }
-            let want = parse_i32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "COUNT is an integer" } }
-            let got = @as(i32, sync.shifts.len)
-            if got != want { return fail_expect_i{ &io, run, line, actual = got } }
-            return Outcome::next
-        }
-        if what == "speed" or what == "apex" or what == "gap" {
-            if n != 4 { return fail_line{ &io, run, line, what = "usage: expect speed|apex|gap LO HI (of the last measure)" } }
-            let m = run.measure ifnull { return fail_line{ &io, run, line, what = "no measure yet" } }
-            let lo = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "LO is a number" } }
-            let hi = parse_f32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "HI is a number" } }
-            if what == "gap" {
-                if m.gap_min < lo or m.gap_max > hi { return fail_expect_f{ &io, run, line, actual = if m.gap_min < lo { m.gap_min } else { m.gap_max } } }
-                return Outcome::next
-            }
-            let got = if what == "speed" { m.speed } else { m.apex }
-            if got < lo or got > hi { return fail_expect_f{ &io, run, line, actual = got } }
-            return Outcome::next
-        }
-        if what == "drift" or what == "steady" {
-            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect drift|steady MAX (of the last measure)" } }
-            let m = run.measure ifnull { return fail_line{ &io, run, line, what = "no measure yet" } }
-            let most = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "MAX is a number" } }
-            let got = if what == "drift" { m.drift } else { m.steadiness }
-            if got > most { return fail_expect_f{ &io, run, line, actual = got } }
-            return Outcome::next
-        }
-        if what == "matches_mark" {
-            if n != 4 { return fail_line{ &io, run, line, what = "usage: expect matches_mark TOLERANCE PLAYER_TOLERANCE (meters and m/s)" } }
-            let tol = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "TOLERANCE is a number" } }
-            let player_tol = parse_f32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "PLAYER_TOLERANCE is a number" } }
-            let mark = run.mark ifnull { return fail_line{ &io, run, line, what = "no mark yet" } }
-            let c = compare_states{ a = mark, b = world.now, player = world.player }
-            _ = @fmt(&io, "tick {}: against the mark: positions {:.6} m ({} {}), velocities {:.6} m/s ({} {}), player {:.6}, rows {}, other tables {}\n",
-                game::find_tick{ world }, c.position, c.position_id, find_name{ world, id = c.position_id }, c.velocity, c.velocity_id, find_name{ world, id = c.velocity_id },
-                c.player, if c.ids_equal { "same" } else { "differ" }, if c.other_equal { "equal" } else { "differ" })
-            if not c.ids_equal or not c.other_equal or c.position > tol or c.velocity > tol or c.player > player_tol {
-                return fail_expect_f{ &io, run, line, actual = if c.player > player_tol { c.player } else { @max(c.position, c.velocity) } }
-            }
-            return Outcome::next
-        }
-        return fail_line{ &io, run, line, what = "unknown expect" }
-    }
-
-    fn fail_expect_i { mut io: Io, run: Runner, line: Line, actual: i32 } -> error(script_failed) {
-        say_where{ &io, run, line }
-        _ = @fmt(&io, "expect failed: {} (actual {})\n", find_rest{ text = line.text, skip = 1 }, actual)
-        return script_failed{ line = line.number }
-    }
-
-    fn fail_expect_f { mut io: Io, run: Runner, line: Line, actual: f32 } -> error(script_failed) {
-        say_where{ &io, run, line }
-        _ = @fmt(&io, "expect failed: {} (actual {:.4})\n", find_rest{ text = line.text, skip = 1 }, actual)
-        return script_failed{ line = line.number }
-    }
-
-    fn fail_expect_t { mut io: Io, run: Runner, line: Line, actual: []u8 } -> error(script_failed) {
-        say_where{ &io, run, line }
-        _ = @fmt(&io, "expect failed: {} (actual {})\n", find_rest{ text = line.text, skip = 1 }, actual)
-        return script_failed{ line = line.number }
     }
 }

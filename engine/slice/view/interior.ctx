@@ -2,8 +2,9 @@
 // of the sky reaches a point inside one (baked into static meshes, a tint on the rest), and the
 // daylight that comes in at its mouth. All pure functions of the volume rows and a position.
 //
-// Volumes carry no portals yet, so an Interior's mouth is its box's local +X face: the entity
-// frame's forward, and the way the mine's mouth faces (meshes.rec, mesh_mine_kit).
+// An Interior's mouth is its box's local +X face: the entity frame's forward, and the way the
+// mine's mouth faces (meshes.rec, mesh_mine_kit). Portals (PLAN.md, Volumes) are excluded from the
+// slice (README.md, Out of scope): one interior with one opening needs no portal graph.
 namespace view {
     // An Interior fades in over this many meters inside its mouth (at the eye).
     const MOUTH_BLEND: f32 = 2.5

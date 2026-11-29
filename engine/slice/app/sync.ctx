@@ -15,17 +15,19 @@
 // statics). A load (F9, `load`) builds the physics world anew from the data.
 namespace app {
     error no_collision{ id: data::Id, collision: data::Id }
+    // A dynamic or kinematic collision record with more than one shape: phys bodies take one
+    // centred shape (README.md, The sync).
+    error compound_body{ id: data::Id, collision: data::Id, shapes: usize }
 
     // IDs of statics that are no entity (scatter trunks, round parts of fixtures). Authored IDs
     // are far below; runtime IDs have the top bit.
     const STATIC_ID_BASE: u64 = 0x4000000000000000
 
     // A contact begin is reported to logic at this impulse (N s) or more: a 20 kg crate resting
-    // on the ground gives 3.3 N s a tick, a toppled one tens.
+    // on the ground gives 3.3 N s a tick, a toppled one tens. The begins of the first step after
+    // a build aren't reported: that step begins every pair already touching anew (with a stack's
+    // weight as impulse), which the data saw begin long ago.
     const CONTACT_MIN_IMPULSE: f32 = 1.0
-    // Ticks after a physics world is built in which contact begins aren't reported: its first
-    // steps begin every resting contact anew, with the weight of a stack as impulse.
-    const SETTLE_TICKS: u64 = 30
     // The origin follows the player into another cell once it is this far past the origin cell's
     // border (hysteresis: walking along a border doesn't shift back and forth).
     const SHIFT_MARGIN: f32 = 16.0
@@ -58,8 +60,8 @@ namespace app {
         // Dynamic and kinematic entities with a physics body, ascending.
         moving: list::List(data::Id, heap::Heap),
         next_static: u64,
-        // No contacts reported before this tick.
-        settle_until: u64,
+        // The next step is the first since the build: its contact begins are old pairs.
+        fresh: bool,
         shifts: list::List(Shift, heap::Heap),
         statics: u32,
     }
@@ -67,9 +69,9 @@ namespace app {
     // ---- building
 
     // A physics world for the World's data: terrain, statics, bodies, the character. The origin
-    // is the player's cell.
-    fn new_sync { physics: phys::Physics, heap: *mut heap::Heap, world: game::World, land: terrain::Loaded } -> !Sync {
-        let origin = find_player_cell{ world }
+    // is the session's Origin row (a save's), else the player's cell; it is written back.
+    fn new_sync { physics: phys::Physics, heap: *mut heap::Heap, mut world: game::World, land: terrain::Loaded } -> !Sync {
+        let origin = find_origin{ world }
         let mut s = Sync{
             physics,
             pw = phys::new_world{ physics, heap, origin_cx = origin.cx, origin_cy = origin.cy, workers = WORKERS },
@@ -78,7 +80,7 @@ namespace app {
             has_character = false,
             moving = list::new(data::Id){ realloc = heap::alloc, heap },
             next_static = STATIC_ID_BASE,
-            settle_until = 0,
+            fresh = true,
             shifts = list::new(Shift){ realloc = heap::alloc, heap },
             statics = 0,
         }
@@ -86,6 +88,7 @@ namespace app {
             free_sync{ sync = &s }
             return error
         }
+        try write_origin{ sync = s, &world }
         return s
     }
 
@@ -97,15 +100,31 @@ namespace app {
 
     // After a load: the physics world anew from the data (positions, rotations, velocities), the
     // character reset to the player's Transform and Mover.
-    fn rebuild_sync { mut sync: Sync, world: game::World, land: terrain::Loaded } -> ! {
+    fn rebuild_sync { mut sync: Sync, mut world: game::World, land: terrain::Loaded } -> ! {
         phys::free_world{ w = &sync.pw }
         list::clear{ list = &sync.moving }
-        let origin = find_player_cell{ world }
+        let origin = find_origin{ world }
         sync.pw = phys::new_world{ physics = sync.physics, heap = sync.heap, origin_cx = origin.cx, origin_cy = origin.cy, workers = WORKERS }
         sync.next_static = STATIC_ID_BASE
         sync.has_character = false
         sync.statics = 0
         try fill_physics{ &sync, world, land }
+        try write_origin{ sync, &world }
+    }
+
+    // The physics origin the data holds (the session's Origin row), else the player's cell.
+    fn find_origin { world: game::World } -> world::Pos {
+        if data::get_row{ table = world.now.origins, id = world.session } is some{ value = o } {
+            return world::Pos{ cx = o.cx, cy = o.cy, x = 0.0, y = 0.0, z = 0.0 }
+        }
+        return find_player_cell{ world }
+    }
+
+    fn write_origin { sync: Sync, mut world: game::World } -> ! {
+        let o = game::Origin{ cx = sync.pw.origin_cx, cy = sync.pw.origin_cy }
+        if data::get_row{ table = world.now.origins, id = world.session } != o {
+            try data::put_row{ table = &world.now.origins, id = world.session, row = o }
+        }
     }
 
     fn find_player_cell { world: game::World } -> world::Pos {
@@ -114,7 +133,7 @@ namespace app {
     }
 
     fn fill_physics { mut sync: Sync, world: game::World, land: terrain::Loaded } -> ! {
-        sync.settle_until = game::find_tick{ world } + SETTLE_TICKS
+        sync.fresh = true
         // Terrain: one height field a cell; materials per square from the sample at its
         // south-west corner (terrain README, File formats).
         let cells: usize = 256
@@ -208,7 +227,7 @@ namespace app {
     // A dynamic or kinematic body for the entity, with its Motion's velocities. One shape: the
     // record's first (the slice's moving things have one each).
     fn add_moving { mut sync: Sync, world: game::World, id: data::Id, t: game::Transform, col: game::CollisionDef } -> ! {
-        if col.shapes.len == 0 { return }
+        if col.shapes.len != 1 { return compound_body{ id, collision = col.id, shapes = col.shapes.len } }
         let shape = col.shapes[0]
         let pose = find_body_pose{ t, shape }
         let motion = data::get_row{ table = world.now.motions, id } ifnull game::Motion{ linear = math::vec3::zero{}, angular = math::vec3::zero{} }
@@ -236,14 +255,14 @@ namespace app {
     fn reset_character { mut sync: Sync, world: game::World, col: game::CollisionDef } {
         let pdef = world.defs.player
         let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return }
-        let m = data::get_row{ table = world.now.movers, id = world.player } ifnull game::Mover{ wish = math::vec3::zero{}, jump = false, velocity = math::vec3::zero{}, grounded = false }
+        let m = data::get_row{ table = world.now.movers, id = world.player } ifnull game::Mover{ wish = math::vec3::zero{}, jump = false, velocity = math::vec3::zero{}, grounded = false, ground = data::NONE }
         sync.character = phys::Character{
             radius = pdef.radius, height = pdef.height, step_height = STEP_HEIGHT, slope_limit = SLOPE_LIMIT,
             // v² = 2 g h: the speed that rises jump_height.
             jump_speed = math::sqrtf{ x = 2.0 * phys::GRAVITY * pdef.jump_height },
             ground_accel = GROUND_ACCEL, air_accel = GROUND_ACCEL * pdef.air_control,
             mass = if col.mass > 0.0 { col.mass } else { 80.0 },
-            pos = t.pos, velocity = m.velocity, grounded = m.grounded, ..
+            pos = t.pos, velocity = m.velocity, grounded = m.grounded, ground_id = @as(u64, m.ground), ..
         }
         sync.has_character = true
     }
@@ -257,7 +276,7 @@ namespace app {
         let tick = game::find_tick{ world }
         try reconcile_bodies{ &sync, world }
         try apply_teleports{ &sync, &world }
-        try follow_player{ &sync, world, tick }
+        try follow_player{ &sync, &world, tick }
         if sync.has_character {
             if data::get_row{ table = world.now.movers, id = world.player } is some{ value = m } {
                 phys::move_character{ w = &sync.pw, c = &sync.character, wish_velocity = m.wish, jump = m.jump, dt = game::TICK }
@@ -342,7 +361,7 @@ namespace app {
 
     // The origin shift (PLAN.md, Positions): between steps, once the player is SHIFT_MARGIN past
     // the origin cell's border, the origin moves to the player's cell.
-    fn follow_player { mut sync: Sync, world: game::World, tick: u64 } -> ! {
+    fn follow_player { mut sync: Sync, mut world: game::World, tick: u64 } -> ! {
         let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return }
         let local = world::to_local{ p = t.pos, cx = sync.pw.origin_cx, cy = sync.pw.origin_cy }
         let far = world::CELL_SIZE + SHIFT_MARGIN
@@ -350,6 +369,7 @@ namespace app {
         let shift = Shift{ tick, from_cx = sync.pw.origin_cx, from_cy = sync.pw.origin_cy, to_cx = t.pos.cx, to_cy = t.pos.cy }
         phys::shift_origin{ w = &sync.pw, cx = t.pos.cx, cy = t.pos.cy }
         try list::push{ list = &sync.shifts, item = shift }
+        try write_origin{ sync, &world }
     }
 
     // Bodies the step moved: their Transform and Motion.
@@ -373,15 +393,18 @@ namespace app {
         if data::find_row{ table = world.now.movers, id = world.player } is some{ value = m } {
             m.velocity = c.velocity
             m.grounded = c.grounded
+            m.ground = if c.ground_id == phys::NO_ID or is_static_id{ id = c.ground_id } { data::NONE } else { @as(data::Id, c.ground_id) }
         }
     }
 
     // Contact begins hard enough, after the settle ticks, as World.contacts (entity IDs; terrain
     // and statics without an entity as NONE).
     fn push_contacts { mut sync: Sync, mut world: game::World, tick: u64 } -> ! {
+        let first = sync.fresh
+        sync.fresh = false
         for e in phys::drain_events{ w = &sync.pw } {
             if e is contact_begin{ a, b, impulse } {
-                if tick < sync.settle_until or impulse < CONTACT_MIN_IMPULSE { continue }
+                if first or impulse < CONTACT_MIN_IMPULSE { continue }
                 let ea = if is_static_id{ id = a } { data::NONE } else { @as(data::Id, a) }
                 let eb = if is_static_id{ id = b } { data::NONE } else { @as(data::Id, b) }
                 try list::push{ list = &world.contacts, item = game::ContactEvent{ a = ea, b = eb, impulse } }

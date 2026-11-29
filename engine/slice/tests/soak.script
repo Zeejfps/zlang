@@ -1,0 +1,25 @@
+// The "doesn't crash" proof (README.md, Tests): five fuzz seeds of 20 000 ticks each (28 min of
+// game time; random keys, look, jumps, E, dialogue choices, Esc, Tab, teleports, a save and load
+// every 25-50 s), each tick checked against the invariants (app/fuzz.ctx); then 60 000 ticks
+// (17 min) standing still: tick time stable, props asleep, memory not growing.
+//   bash engine/slice/run.sh --headless --script engine/slice/tests/soak.script
+fuzz 1 20000
+// After the first seed Box3D's arrays (contacts, islands) have grown to their working size.
+memory mark
+fuzz 2 20000
+fuzz 3 20000
+fuzz 4 20000
+fuzz 5 20000
+memory
+expect memory_growth 5
+
+// Stand still at the outpost; let what the fuzz knocked over come to rest first.
+teleport 0 0 30 20 ground
+step 1200
+memory mark
+idle 60000
+expect idle_growth 2
+expect idle_stable 1.5
+expect asleep
+expect memory_growth 2
+memory
