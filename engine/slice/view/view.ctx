@@ -23,10 +23,13 @@ namespace view {
     const INTERIOR_EXPOSURE: f32 = 3.2
     // Above this interior factor the eye is inside: static meshes drop their baked sky light.
     const INSIDE: f32 = 0.98
-    // Where a carried light hangs, from the eye: right, forward, down (meters).
-    const HAND_RIGHT: f32 = 0.48
-    const HAND_FORWARD: f32 = 0.80
-    const HAND_DOWN: f32 = 0.50
+    // Where a carried light's handle is, from the eye: right, forward, down (meters); the size it
+    // is drawn at, and its height (the handle's top above its base, at size 1).
+    const HAND_RIGHT: f32 = 0.50
+    const HAND_FORWARD: f32 = 0.95
+    const HAND_DOWN: f32 = 0.33
+    const CARRY_SCALE: f32 = 0.55
+    const CARRY_HEIGHT: f32 = 0.31
 
     // A pure function of the data. alpha in 0..1 blends the previous tick's transforms toward
     // the current ones. The frame's slices live in `scratch`; its text in `scratch` or the World's
@@ -46,7 +49,7 @@ namespace view {
         try add_lights{ world, alpha = t, tick, &lights, scratch }
         try add_mouth_lights{ world, sky = style.sky, &lights }
         try add_carried{ world, assets, eye, tick, alpha = t, &instances, &lights }
-        let hud = try build_hud{ world, alpha = t, size, scratch }
+        let hud = try build_hud{ world, alpha = t, size, carrying = find_carried{ world } != null, scratch }
 
         return render::Frame{
             camera = render::Camera{ pos = eye.pos, rot = eye.rot, fov_y = FOV_Y, near = NEAR, far = FAR },
@@ -85,7 +88,14 @@ namespace view {
         return world::offset_pos{ p = a, d = math::vec3::scale{ v = world::delta_pos{ a = b, b = a }, s = t } }
     }
 
-    // An sRGB 0..1 colour (records' colours) as linear.
+    // A light's colour as the renderer takes it: as written (linear). Decoding it as sRGB, like a
+    // surface colour, made the warm lights near-pure red-orange (the campfire's 0.3 blue became
+    // 0.07), which tinted every dark surface near the fire red.
+    fn make_light_color { c: math::Vec3 } -> render::Color {
+        return render::Color{ r = c.x, g = c.y, b = c.z, a = 1.0 }
+    }
+
+    // An sRGB 0..1 colour (records' surface colours) as linear.
     fn decode_color { c: math::Vec3 } -> render::Color {
         return render::Color{ r = decode_channel{ x = c.x }, g = decode_channel{ x = c.y }, b = decode_channel{ x = c.z }, a = 1.0 }
     }
@@ -147,7 +157,7 @@ namespace view {
         for l in try game::collect_lights{ world, heap = scratch } {
             try list::push{ list = &lights, item = render::PointLight{
                 pos = blend_pos{ a = l.prev_pos, b = l.pos, t = alpha },
-                color = decode_color{ c = l.color },
+                color = make_light_color{ c = l.color },
                 intensity = l.intensity * find_flicker{ world, id = l.id, tick, alpha },
                 radius = l.radius,
             } }
@@ -171,12 +181,8 @@ namespace view {
 
     // ---- what the player carries
 
-    // A held item with a light (the lantern) hangs from the player's hand: drawn there, glowing,
-    // and lighting the way. The first such item by ID; collect_lights has none for held items.
-    fn add_carried {
-        world: game::World, assets: Assets, eye: View, tick: u64, alpha: f32,
-        mut instances: list::List(render::Instance, arena::Arena), mut lights: list::List(render::PointLight, arena::Arena),
-    } -> ! {
+    // The held item with a light (the lantern) the player carries: the lowest such ID, or null.
+    fn find_carried { world: game::World } -> ?data::Id {
         let mut best: ?data::Id = null
         for id at i in data::view_ids{ table = world.now.contained } {
             if data::view_rows{ table = world.now.contained }[i].owner != world.player { continue }
@@ -186,27 +192,54 @@ namespace view {
             if best is some{ value = b } { if b < id { continue } }
             best = id
         }
-        let id = best ifnull { return }
+        return best
+    }
+
+    // A held item with a light hangs from the player's hand, low and right at arm's length,
+    // drawn at CARRY_SCALE (a viewmodel's size), glowing and lighting the way; collect_lights
+    // has none for held items. Walking swings it from its handle: a pure function of the clock
+    // and the Mover's velocity.
+    fn add_carried {
+        world: game::World, assets: Assets, eye: View, tick: u64, alpha: f32,
+        mut instances: list::List(render::Instance, arena::Arena), mut lights: list::List(render::PointLight, arena::Arena),
+    } -> ! {
+        let id = find_carried{ world } ifnull { return }
         let inst = data::get_row{ table = world.now.instances, id } ifnull { return }
         let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { return }
-        // Upright, turned with the view's yaw; hung right of and below the eye.
-        let rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = eye.yaw }
         let forward = math::Vec3{ x = math::cosf{ x = eye.yaw }, y = math::sinf{ x = eye.yaw }, z = 0.0 }
         let right = math::Vec3{ x = forward.y, y = -forward.x, z = 0.0 }
-        let d = math::vec3::add{ a = math::vec3::scale{ v = right, s = HAND_RIGHT }, b = math::vec3::scale{ v = forward, s = HAND_FORWARD } }
-        let pos = world::offset_pos{ p = eye.pos, d = math::Vec3{ x = d.x, y = d.y, z = -HAND_DOWN } }
+        // The walk: 0 standing, 1 at walking speed (more running); the step's phase.
+        let mut walk: f32 = 0.0
+        if data::get_row{ table = world.now.movers, id = world.player } is some{ value = m } {
+            let v = math::sqrtf{ x = m.velocity.x * m.velocity.x + m.velocity.y * m.velocity.y }
+            walk = math::clamp{ x = v / world.defs.player.walk_speed, lo = 0.0, hi = 1.6 }
+        }
+        // 1.9 steps a second: whole cycles in 36000 ticks.
+        let phase = (@as(f32, tick % 36000) + alpha) / 36000.0 * math::TAU * 1140.0
+        let side = HAND_RIGHT + 0.022 * walk * math::sinf{ x = phase }
+        let lift = -HAND_DOWN + 0.014 * walk * math::sinf{ x = 2.0 * phase }
+        let d = math::vec3::add{ a = math::vec3::scale{ v = right, s = side }, b = math::vec3::scale{ v = forward, s = HAND_FORWARD } }
+        // The handle, where the hand holds it; the body swings below it about the view's axis.
+        let handle = world::offset_pos{ p = eye.pos, d = math::Vec3{ x = d.x, y = d.y, z = lift } }
+        let yaw = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = eye.yaw }
+        let swing = math::quat::from_axis_angle{ axis = forward, angle = 0.16 * walk * math::sinf{ x = phase + 0.6 } }
+        let rot = math::quat::mul{ a = swing, b = yaw }
+        let pos = world::offset_pos{ p = handle, d = math::quat::rotate{ q = swing, v = math::Vec3{ x = 0.0, y = 0.0, z = -CARRY_HEIGHT * CARRY_SCALE } } }
         let flicker = find_flicker{ world, id, tick, alpha }
         if def.mesh != data::NONE {
             if find_def_mesh{ assets, mesh_def = def.mesh } is some{ value = dm } {
                 let first = instances.len
                 try add_mesh{ assets, dm, pos, rot, glow = flicker, sky = 1.0, &instances }
                 // In the hand it is too close for the sun's shadow map: it would shade the view.
-                for &x in list::items{ list = instances }[first..] { x.casts_shadow = false }
+                for &x in list::items{ list = instances }[first..] {
+                    x.casts_shadow = false
+                    x.scale = math::vec3::splat{ s = CARRY_SCALE }
+                }
             }
         }
         try list::push{ list = &lights, item = render::PointLight{
-            pos = world::offset_pos{ p = pos, d = math::quat::rotate{ q = rot, v = def.light.at } },
-            color = decode_color{ c = def.light.color },
+            pos = world::offset_pos{ p = pos, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = def.light.at, s = CARRY_SCALE } } },
+            color = make_light_color{ c = def.light.color },
             intensity = def.light.intensity * flicker,
             radius = def.light.radius,
         } }

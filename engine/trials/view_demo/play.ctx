@@ -51,6 +51,15 @@ namespace stage {
         for _ in 0..ticks { try run_tick{ &play, input = game::Input{ .. } } }
     }
 
+    // Idles until no toast shows (at most 300 ticks): shots of the HUD at rest.
+    fn wait_toast { mut play: Play } -> ! {
+        for _ in 0..300 {
+            if not data::has_row{ table = play.world.now.toasts, id = play.world.session } { return }
+            try run_tick{ &play, input = game::Input{ .. } }
+        }
+        return check_failed{ what = "wait_toast: the toast went within 300 ticks" }
+    }
+
     fn find_named { world: game::World, name: []u8 } -> !data::Id {
         return data::find_id_of{ set = world.records, name } ifnull { return check_failed{ what = name } }
     }

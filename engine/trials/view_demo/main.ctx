@@ -4,9 +4,11 @@
 // named state, draws view::build_frame and writes out/NAME.png:
 //
 //   start       the player start, looking at the outpost
+//   outpost_wide 20 m back from the fire: the whole outpost
 //   outpost     at the fire facing Mara: campfire, cabin, crates; the talk prompt
 //   dialogue    talking to Mara: the dialogue panel and its choices
 //   quest       quest accepted: tracker and toast
+//   path        along the path toward the mine, its lamp posts
 //   mine_mouth  in front of the mine, looking in
 //   corridor    inside the corridor (interior light, no sun)
 //   chamber     the chamber: the sentinel awake and glowing, the lantern on its crate, the prompt
@@ -135,10 +137,16 @@ fn play_shots {
     try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "start", alpha = 1.0 }
 
     // outpost: a coin by the fire on the way, then at the fire's east side, facing Mara.
+    // outpost_wide: 20 m south-west of the fire, the whole outpost.
+    try stage::walk_to{ &play, cx = 0, cy = 0, x = 26.5, y = 18.5, run = false }
+    try stage::face_pos{ &play, at = world::make_pos{ cx = 0, cy = 0, x = 41.5, y = 32.0, z = 15.2 } }
+    try stage::run_idle{ &play, ticks = 2 }
+    try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "outpost_wide", alpha = 1.0 }
+
     try stage::walk_to{ &play, cx = 0, cy = 0, x = 37.6, y = 25.4, run = false }
     try stage::interact_with{ &play, id = try stage::find_named{ world = play.world, name = "coin_1" } }
     try stage::walk_to{ &play, cx = 0, cy = 0, x = 41.3, y = 29.3, run = false }
-    try stage::run_idle{ &play, ticks = 30 }
+    try stage::wait_toast{ &play }
     try stage::aim_at{ &play, id = mara }
     try stage::turn_by{ &play, yaw = 0.12, pitch = -0.06 }
     try stage::expect{ ok = game::find_target{ world = play.world } == mara, what = "the crosshair stays on Mara" }
@@ -156,6 +164,13 @@ fn play_shots {
     try stage::run_idle{ &play, ticks = 30 }
     try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "quest", alpha = 1.0 }
 
+    // path: west of the fire, looking along the path to the mine, its lamp posts.
+    try stage::wait_toast{ &play }
+    try stage::walk_to{ &play, cx = 0, cy = 0, x = 33.0, y = 30.6, run = false }
+    try stage::face_pos{ &play, at = world::make_pos{ cx = -1, cy = 0, x = 84.0, y = 40.0, z = 14.6 } }
+    try stage::run_idle{ &play, ticks = 2 }
+    try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "path", alpha = 1.0 }
+
     // mine_mouth: along the path (a coin and an apple on the way), 7 m out from the mouth.
     try stage::walk_to{ &play, cx = 0, cy = 0, x = 14.6, y = 33.8, run = true }
     try stage::interact_with{ &play, id = try stage::find_named{ world = play.world, name = "coin_2" } }
@@ -164,6 +179,7 @@ fn play_shots {
     try stage::walk_to{ &play, cx = -1, cy = 0, x = 100.6, y = 40.0, run = true }
     try stage::interact_with{ &play, id = try stage::find_named{ world = play.world, name = "coin_3" } }
     try stage::walk_to{ &play, cx = -1, cy = 0, x = 82.0, y = 41.0, run = true }
+    try stage::wait_toast{ &play }
     try stage::face_pos{ &play, at = world::make_pos{ cx = -1, cy = 0, x = 66.0, y = 44.0, z = 14.2 } }
     try stage::run_idle{ &play, ticks = 2 }
     try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "mine_mouth", alpha = 1.0 }
@@ -192,7 +208,7 @@ fn play_shots {
     try stage::expect{ ok = stage::find_stage{ world = play.world, quest } == 20, what = "the lantern is held" }
     try stage::face_angles{ &play, yaw = -0.6, pitch = -0.1 }
     try stage::toggle_inventory{ &play }
-    try stage::run_idle{ &play, ticks = 20 }
+    try stage::wait_toast{ &play }
     try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "inventory", alpha = 1.0 }
 
     // return: back out and down the path; turned round to see the sentinel following.

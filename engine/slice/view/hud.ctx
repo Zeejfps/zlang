@@ -98,7 +98,7 @@ namespace view {
         return w
     }
 
-    fn build_hud { world: game::World, alpha: f32, size: render::Size, scratch: *mut arena::Arena } -> ![]render::HudItem {
+    fn build_hud { world: game::World, alpha: f32, size: render::Size, carrying: bool, scratch: *mut arena::Arena } -> ![]render::HudItem {
         let model = try game::describe_hud{ world, heap = scratch }
         let mut hud = Hud{ items = list::new(render::HudItem){ realloc = arena::alloc, heap = scratch }, ui = make_ui{ size } }
         try list::reserve{ list = &hud.items, extra = 96 }
@@ -110,7 +110,7 @@ namespace view {
         } else {
             try put_crosshair{ &hud, on = model.highlight != data::NONE }
             try put_prompt{ &hud, text = model.prompt }
-            try put_hint{ &hud }
+            try put_hint{ &hud, compact = carrying }
         }
         if model.inventory_open { try put_inventory{ &hud, lines = model.inventory } }
         let items = try list::take{ list = &hud.items }
@@ -236,18 +236,23 @@ namespace view {
         return KeyText{ key = "", rest = text }
     }
 
-    // Bottom: the controls, keys in the accent colour, while no dialogue is open.
-    fn put_hint { mut hud: Hud } -> ! {
+    // Bottom: the controls, keys in the accent colour, while no dialogue is open. `compact`
+    // (something carried in the right hand): the movement keys only, from the left margin, so
+    // the hint stays clear of it.
+    fn put_hint { mut hud: Hud, compact: bool } -> ! {
         let ui = hud.ui
-        let keys: [7][]u8 = ["WASD", "Shift", "Space", "E", "Tab", "F5", "F9"]
-        let labels: [7][]u8 = ["move", "run", "jump", "use", "items", "save", "load"]
+        let all_keys: [7][]u8 = ["WASD", "Shift", "Space", "E", "Tab", "F5", "F9"]
+        let all_labels: [7][]u8 = ["move", "run", "jump", "use", "items", "save", "load"]
+        let n: usize = if compact { 5 } else { 7 }
+        let keys = all_keys[..n]
+        let labels = all_labels[..n]
         let size = ui.small
         let scale = @as(f32, render::text_scale{ size })
         let char_w = scale * 8.0
         let mut total: f32 = 0.0
         for k at i in keys { total = total + render::measure_text{ text = k, size } + char_w + render::measure_text{ text = labels[i], size } }
-        total = total + char_w * 2.5 * 6.0
-        let mut x = math::floorf{ x = (ui.w - total) * 0.5 }
+        total = total + char_w * 2.5 * @as(f32, n - 1)
+        let mut x = if compact { ui.pad } else { math::floorf{ x = (ui.w - total) * 0.5 } }
         let y = ui.h - ui.pad - size
         for k at i in keys {
             try put_text{ &hud, x, y, size, color = fade{ c = accent_color{}, k = 0.9 }, text = k }

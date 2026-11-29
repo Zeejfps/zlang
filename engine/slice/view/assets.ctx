@@ -192,14 +192,15 @@ namespace view {
         let rot = math::quat::normalize{ q = part.rot }
         let mut scale = size
         // A big box (a wall, a rock face) is cut into a grid and its vertex colours mottled, so it
-        // doesn't read as one flat slab.
-        let big = part.shape == game::Shape::box and @max(size.x, @max(size.y, size.z)) >= MOTTLE_SIZE
+        // doesn't read as one flat slab; a big sphere (a boulder) is coarser, lumpy and mottled.
+        let big = (part.shape == game::Shape::box or part.shape == game::Shape::sphere) and @max(size.x, @max(size.y, size.z)) >= MOTTLE_SIZE
         let grid = part.shape == game::Shape::box and (step > 0.0 or big)
         let cell = if step > 0.0 { step } else { MOTTLE_STEP }
         if grid { scale = math::vec3::splat{ s = 1.0 } }
         let mesh = match part.shape {
             box => if grid { try make_grid_box{ size, step = cell, color, heap } } else { try render::make_box(heap::Heap){ realloc = heap::alloc, heap, size = math::vec3::splat{ s = 1.0 }, color } },
-            sphere => try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap, radius = 0.5, segments = 20, rings = 12, color },
+            sphere => if big { try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap, radius = 0.5, segments = 11, rings = 7, color } }
+                else { try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap, radius = 0.5, segments = 20, rings = 12, color } },
             cylinder => try render::make_cylinder(heap::Heap){ realloc = heap::alloc, heap, radius = 0.5, height = 1.0, segments = 18, color },
             cone => try terrain::make_cone(heap::Heap){ realloc = heap::alloc, heap, segments = 16, color },
             capsule => {
@@ -209,8 +210,12 @@ namespace view {
         }
         defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap, mesh }
         let base = @as(u32, vertices.len)
+        let lumpy = big and part.shape == game::Shape::sphere
         for p in mesh.vertices {
-            let pos = math::vec3::add{ a = part.at, b = math::quat::rotate{ q = rot, v = math::vec3::mul{ a = p.pos, b = scale } } }
+            // A boulder's vertices move in or out along the radius by a hash of their place on
+            // the unit sphere (the seam's twin vertices move alike).
+            let unit = if lumpy { math::vec3::scale{ v = p.pos, s = 1.0 + LUMP * (find_mottle{ p = math::vec3::scale{ v = p.pos, s = 7.0 } } - 1.0) / MOTTLE } } else { p.pos }
+            let pos = math::vec3::add{ a = part.at, b = math::quat::rotate{ q = rot, v = math::vec3::mul{ a = unit, b = scale } } }
             let n = math::vec3::normalize{ v = math::Vec3{ x = p.normal.x / scale.x, y = p.normal.y / scale.y, z = p.normal.z / scale.z } }
             let c = if big { darken_rgba{ c = p.color, k = find_mottle{ p = pos } } } else { p.color }
             try list::push{ list = &vertices, item = render::Vertex{ pos, normal = math::quat::rotate{ q = rot, v = n }, color = c } }
@@ -223,6 +228,8 @@ namespace view {
     const MOTTLE_SIZE: f32 = 2.5
     const MOTTLE_STEP: f32 = 1.25
     const MOTTLE: f32 = 0.16
+    // A boulder's radius varies by up to this fraction either way.
+    const LUMP: f32 = 0.12
 
     fn find_mottle { p: math::Vec3 } -> f32 {
         let x = @trunc(u32, @round_saturate(i32, p.x * 100.0))

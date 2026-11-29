@@ -67,3 +67,15 @@ Entry form: **Area** · what happened · fix or workaround · suggested real fix
 - **What happened:** a Python edit script fed through a quoted heredoc turned `"\\n"` into a real newline inside a ctxlang string, giving "unterminated literal".
 - **Fix:** edits with backslashes go through a script file or the Edit tool.
 - **Suggested real fix:** none in the repo; a note for agents.
+
+## 12. The tonemap's bloom bleeds bright-surface colour into dark details
+- **Area:** render.
+- **What happened:** Mara's eyes rendered bright red (178, 16, 9) whatever their colour, with no lights at all. The bloom adds every neighbour's `c − 1` within 21 px; sunlit skin is over 1 in red (albedo × sun 3 × exposure), so any small dark detail on a bright surface turns red.
+- **Fix:** content: the eyes a mid blue-grey (the added red makes them read dark neutral), no brows. Light colours are now linear (that changed nothing here; it was the bloom).
+- **Suggested real fix:** bloom from a threshold well above sunlit albedo (or energy-conserving bloom on a downsampled chain), so only emitters and the sun glow.
+
+## 13. Visual parts with no collision on the walkable pad
+- **Area:** plan (content).
+- **What happened:** dressing the mine (ore cart, flank rocks out to x = 1.3 m in front of the face, rail ties) adds mesh parts that `col_mine_kit` doesn't have: the player could walk through the cart.
+- **Fix:** kept clear of the way in (|y| ≥ 2 beside the mouth); ties and rails 4–8 cm high, walked over. Collision records are another agent's and in use.
+- **Suggested real fix:** a mesh-vs-collision check that lists parts taller than a step with no collision shape near them.
