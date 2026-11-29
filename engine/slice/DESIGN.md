@@ -54,7 +54,7 @@ input ─► game logic (data only) ─► requests ─► physics step ─► w
 - Headless: a script says how many ticks to run. Render only when a screenshot is asked for.
 - Render prep is a pure function of data + alpha. It never writes data.
 - Everything interpolates, the camera's position included. The camera's orientation is ahead of the data: mouse motion not yet consumed by a tick is added on top (`view::Look`), so looking is immediate at any frame rate.
-- Extrapolating the camera's position (PLAN, Render smoothing) is excluded: at 60 Hz ticks the one-tick delay did not show in play, and extrapolation overshoots on stops.
+- Extrapolating the camera's position (PLAN, Render smoothing) is excluded. Reason: time. Interpolation is always correct and one tick (16.7 ms) behind; nobody has yet judged in play whether that delay shows.
 
 ## Data (engine/data + slice schema)
 - **ID:** `u64`. Authored IDs: top bit 0, written in records, never change. Runtime IDs: top bit 1, from a counter stored in the save.
