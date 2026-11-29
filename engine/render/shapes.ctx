@@ -8,7 +8,7 @@ namespace render {
     struct MeshBuffers { vertices: []mut Vertex, indices: []mut u32 }
 
     fn view_mesh { mesh: MeshBuffers } -> MeshData from mesh {
-        return MeshData{ vertices = mesh.vertices, indices = mesh.indices }
+        return MeshData{ vertices = mesh.vertices, indices = mesh.indices, .. }
     }
 
     // A mesh under construction: arrays sized up front, filled in order.

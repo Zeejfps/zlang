@@ -76,7 +76,7 @@ namespace rvk {
             center = math::vec3::add{ a = relative_pos{ cam, p = inst.pos }, b = offset },
             radius = m.radius * biggest, casts = inst.casts_shadow,
         }
-        if b.vis.on and row >= b.static_count { write_vis_info{ &b, slot, row, inst } }
+        if b.vis.on and row >= b.static_count { write_vis_info{ &b, slot, row, inst, cam } }
     }
 
     fn rgb { c: render::Color, w: f32 } -> math::Vec4 { return math::Vec4{ x = c.r, y = c.g, z = c.b, w } }
@@ -270,6 +270,7 @@ namespace rvk {
         let mut cells = b.static_cells
         let mut drawn: u32 = 0
         let cam = frame.camera.pos
+        if b.vis.on { begin_poses{ &b } }
         for s in b.statics[..b.static_count] {
             store_instance{ &b, rows = gpu_instances, inst = s.inst, cell = s.cell, row = drawn, cam, slot = b.frame_index }
             drawn = drawn + 1
@@ -285,7 +286,11 @@ namespace rvk {
             gpu_cells[i] = v4{ x = o.x, y = o.y, z = o.z, w = 0.0 }
         }
         let hud_vertices = build_hud{ items = frame.hud, out = hud_vertex_slice{ slot } }
-        if b.vis.on { write_vis_frame{ &b, frame, slot = b.frame_index, count = drawn } }
+        if b.vis.on {
+            end_poses{ &b }
+            try build_light_grid{ &b, frame, slot = b.frame_index }
+            write_vis_frame{ &b, frame, slot = b.frame_index, count = drawn }
+        }
 
         // The frame graph.
         let cmd = slot.cmd

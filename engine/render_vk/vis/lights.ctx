@@ -1,0 +1,194 @@
+// The world-space clustered light grid (PIPELINE.md, Frame: lights; shaders/vis/lights.slang has
+// the layout and the lookup). Built per frame on the CPU from Frame.lights: every light, up to
+// VIS_MAX_LIGHTS (more fail the frame with too_many_lights, never a silent drop), into two
+// levels of GRID_X x GRID_Y x GRID_Z cells around the camera, each level's corner a whole number
+// of its cells from the world's origin (computed in f64 from the camera's cell), so cells don't
+// swim as the camera moves. Why the CPU: the slice has about ten lights and render_demo's
+// lights view 200; the build is two passes over each light's cells (count, then fill: each
+// cell's list in light order, so the same frame gives the same lists), measured in Stats
+// (light_grid_ms). A compute build becomes worth it when lights number in the thousands.
+// The frame slot's host buffer holds the lights, the cells' ranges and the indices; the
+// `lights` pass copies them into the device-local tables (bindings 28, 29, 30).
+namespace rvk {
+    const VIS_MAX_LIGHTS: u32 = 1024
+    const GRID_X: u32 = 32
+    const GRID_Y: u32 = 32
+    const GRID_Z: u32 = 16
+    const GRID_LEVEL_CELLS: u32 = GRID_X * GRID_Y * GRID_Z
+    const GRID_CELLS: u32 = GRID_LEVEL_CELLS * 2
+    const GRID_SIZE0: f64 = 4.0
+    const GRID_SIZE1: f64 = 16.0
+    const VIS_LIGHT_INDICES: u32 = 1 << 20
+    // The slot buffer's regions: lights, cells (uint2), indices.
+    const LIGHTS_BYTES: u64 = 1024 * 32
+    const CELLS_BYTES: u64 = 32768 * 8
+    const INDICES_BYTES: u64 = 1048576 * 4
+
+    error too_many_lights{ count: usize, max: u32 }
+    // The frame's lights touch more cells than the index list holds.
+    error light_grid_full{ capacity: u32 }
+
+    // lights.slang's PointLight.
+    struct GpuPointLight { pos_radius: math::Vec4, color: math::Vec4 }
+
+    // A grid level: its corner in render space and its cell size.
+    struct GridLevel { origin: math::Vec3, size: f32 }
+
+    struct VisLights {
+        lights: Buffer = Buffer{ .. },
+        cells: Buffer = Buffer{ .. },
+        indices: Buffer = Buffer{ .. },
+        counts: []mut u32 = slice::empty(u32){},     // per cell while building
+        levels: [2]GridLevel = [GridLevel{ origin = math::Vec3{ x = 0.0, y = 0.0, z = 0.0 }, size = 4.0 }, GridLevel{ origin = math::Vec3{ x = 0.0, y = 0.0, z = 0.0 }, size = 16.0 }],
+        light_count: u32 = 0,
+        index_count: u32 = 0,
+        build_ms: f32 = 0.0,
+    }
+
+    fn create_vis_lights { mut b: Backend } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        let local = vk::MEMORY_PROPERTY_DEVICE_LOCAL
+        let usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST
+        let l = &b.vis.lights
+        l.lights = try create_buffer{ vkc = &g, d, size = LIGHTS_BYTES, usage, want = local, prefer = 0 }
+        l.cells = try create_buffer{ vkc = &g, d, size = CELLS_BYTES, usage, want = local, prefer = 0 }
+        l.indices = try create_buffer{ vkc = &g, d, size = INDICES_BYTES, usage, want = local, prefer = 0 }
+        l.counts = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, GRID_CELLS) }
+    }
+
+    fn destroy_vis_lights { mut b: Backend } {
+        let mut g = b.gpu
+        let l = b.vis.lights
+        for buf in [l.lights, l.cells, l.indices] { destroy_buffer{ vkc = &g, d = &b.dev, b = buf } }
+        _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.vis.lights.counts, count = 0 }
+    }
+
+    // floor() of an f64, as an i64.
+    fn floor_i64 { x: f64 } -> i64 {
+        let t = @as(i64, x)
+        return if @as(f64, t) > x { t - 1 } else { t }
+    }
+
+    // A level's corner: the camera's cell (of `size` meters, world-anchored) less half the grid.
+    fn place_grid_level { cam: world::Pos, size: f64 } -> GridLevel {
+        let cell = @as(f64, world::CELL_SIZE)
+        let x = @as(f64, cam.cx) * cell + @as(f64, cam.x)
+        let y = @as(f64, cam.cy) * cell + @as(f64, cam.y)
+        let z = @as(f64, cam.z)
+        let ix = floor_i64{ x = x / size } - @as(i64, GRID_X / 2)
+        let iy = floor_i64{ x = y / size } - @as(i64, GRID_Y / 2)
+        let iz = floor_i64{ x = z / size } - @as(i64, GRID_Z / 2)
+        return GridLevel{
+            origin = math::Vec3{ x = @as(f32, @as(f64, ix) * size - x), y = @as(f32, @as(f64, iy) * size - y), z = @as(f32, @as(f64, iz) * size - z) },
+            size = @as(f32, size),
+        }
+    }
+
+    // The cells of `level` a sphere's box covers, clamped to the grid; null when it misses.
+    struct CellBox { lo: [3]u32, hi: [3]u32 }
+
+    fn find_cell_box { level: GridLevel, c: math::Vec3, r: f32 } -> ?CellBox {
+        let dims: [3]u32 = [GRID_X, GRID_Y, GRID_Z]
+        let p: [3]f32 = [c.x - level.origin.x, c.y - level.origin.y, c.z - level.origin.z]
+        let mut out = CellBox{ lo = [0, 0, 0], hi = [0, 0, 0] }
+        for k in 0..3 {
+            let lo = math::floorf{ x = (p[k] - r) / level.size }
+            let hi = math::floorf{ x = (p[k] + r) / level.size }
+            if hi < 0.0 or lo >= @as(f32, dims[k]) { return null }
+            out.lo[k] = @as(u32, @max(lo, 0.0))
+            out.hi[k] = @as(u32, @min(hi, @as(f32, dims[k] - 1)))
+        }
+        return out
+    }
+
+    // Whether the sphere touches cell (i, j, k) of the level (the box's nearest point within r).
+    fn touches_cell { level: GridLevel, c: math::Vec3, r: f32, i: u32, j: u32, k: u32 } -> bool {
+        let s = level.size
+        let x0 = level.origin.x + @as(f32, i) * s
+        let y0 = level.origin.y + @as(f32, j) * s
+        let z0 = level.origin.z + @as(f32, k) * s
+        let dx = c.x - @clamp(c.x, x0, x0 + s)
+        let dy = c.y - @clamp(c.y, y0, y0 + s)
+        let dz = c.z - @clamp(c.z, z0, z0 + s)
+        return dx * dx + dy * dy + dz * dz <= r * r
+    }
+
+    // Builds the frame's light grid into slot `slot`'s buffer.
+    fn build_light_grid { mut b: Backend, frame: render::Frame, slot: u32 } -> ! {
+        if frame.lights.len > @as(usize, VIS_MAX_LIGHTS) { return too_many_lights{ count = frame.lights.len, max = VIS_MAX_LIGHTS } }
+        let mut g = b.gpu
+        let started = plat::read_seconds{ sdl = &g, clock = b.clock }
+        let p = b.vis.slots[slot].lights.mapped ifnull { return no_frame_drawn }
+        let gpu_lights = @slice(@cast(*mut GpuPointLight, p), @as(usize, VIS_MAX_LIGHTS))
+        let cells = @slice(@cast(*mut [2]u32, p + LIGHTS_BYTES), @as(usize, GRID_CELLS))
+        let indices = @slice(@cast(*mut u32, p + LIGHTS_BYTES + CELLS_BYTES), @as(usize, VIS_LIGHT_INDICES))
+        let cam = frame.camera.pos
+        let levels: [2]GridLevel = [place_grid_level{ cam, size = GRID_SIZE0 }, place_grid_level{ cam, size = GRID_SIZE1 }]
+        for l at i in frame.lights {
+            let rel = relative_pos{ cam, p = l.pos }
+            gpu_lights[i] = GpuPointLight{
+                pos_radius = v4{ x = rel.x, y = rel.y, z = rel.z, w = @max(l.radius, 0.01) },
+                color = rgb{ c = scale_color{ c = l.color, s = l.intensity }, w = 0.0 },
+            }
+        }
+        let counts = b.vis.lights.counts
+        slice::fill(u32){ s = counts, v = 0 }
+        // Count each cell's lights, then give each cell its run, then fill the runs.
+        for pass in 0..2 {
+            for i in 0..frame.lights.len {
+                let l = gpu_lights[i]
+                let c = math::Vec3{ x = l.pos_radius.x, y = l.pos_radius.y, z = l.pos_radius.z }
+                let r = l.pos_radius.w
+                for level at n in levels {
+                    let box = find_cell_box{ level, c, r } ifnull { continue }
+                    for k in box.lo[2]..box.hi[2] + 1 {
+                        for j in box.lo[1]..box.hi[1] + 1 {
+                            for x in box.lo[0]..box.hi[0] + 1 {
+                                if not touches_cell{ level, c, r, i = x, j, k } { continue }
+                                let cell = @as(u32, n) * GRID_LEVEL_CELLS + (k * GRID_Y + j) * GRID_X + x
+                                if pass == 0 {
+                                    counts[cell] = counts[cell] + 1
+                                } else {
+                                    indices[counts[cell]] = @as(u32, i)
+                                    counts[cell] = counts[cell] + 1
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if pass == 0 {
+                let mut total: u32 = 0
+                for &n at cell in counts {
+                    cells[cell] = [total, n]
+                    if total + n > VIS_LIGHT_INDICES { return light_grid_full{ capacity = VIS_LIGHT_INDICES } }
+                    total = total + n
+                    n = cells[cell][0]
+                }
+                b.vis.lights.index_count = total
+            }
+        }
+        b.vis.lights.levels = levels
+        b.vis.lights.light_count = @as(u32, frame.lights.len)
+        b.vis.lights.build_ms = @as(f32, (plat::read_seconds{ sdl = &g, clock = b.clock } - started) * 1000.0)
+    }
+
+    // The lights pass: the slot's lights, cells and indices into the device-local tables.
+    fn record_lights { mut b: Backend, cmd: u64, slot: u32 } {
+        let mut g = b.gpu
+        let src = b.vis.slots[slot].lights.buffer
+        let l = b.vis.lights
+        // Last frame's lighting read them.
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_NONE,
+            dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE,
+        }
+        let lights = vk::BufferCopy{ src_offset = 0, dst_offset = 0, size = @max(@as(u64, l.light_count), 1) * 32 }
+        vk::vkCmdCopyBuffer{ vk = &g, cmd, src, dst = l.lights.buffer, region_count = 1, regions = &lights }
+        let cells = vk::BufferCopy{ src_offset = LIGHTS_BYTES, dst_offset = 0, size = CELLS_BYTES }
+        vk::vkCmdCopyBuffer{ vk = &g, cmd, src, dst = l.cells.buffer, region_count = 1, regions = &cells }
+        let indices = vk::BufferCopy{ src_offset = LIGHTS_BYTES + CELLS_BYTES, dst_offset = 0, size = @max(@as(u64, l.index_count), 1) * 4 }
+        vk::vkCmdCopyBuffer{ vk = &g, cmd, src, dst = l.indices.buffer, region_count = 1, regions = &indices }
+    }
+}

@@ -119,12 +119,20 @@ namespace vk {
     const FORMAT_B8G8R8A8_SRGB: i32 = 50
     const FORMAT_A2B10G10R10_UNORM_PACK32: i32 = 64
     const FORMAT_R16G16B16A16_SFLOAT: i32 = 97
+    const FORMAT_R16G16_UNORM: i32 = 77
+    const FORMAT_R16G16_SFLOAT: i32 = 83
+    const FORMAT_R16G16B16A16_UNORM: i32 = 91
     const FORMAT_R32_UINT: i32 = 98
     const FORMAT_R32_SFLOAT: i32 = 100
     const FORMAT_R32G32_SFLOAT: i32 = 103
     const FORMAT_R32G32B32_SFLOAT: i32 = 106
     const FORMAT_R32G32B32A32_SFLOAT: i32 = 109
+    const FORMAT_B10G11R11_UFLOAT_PACK32: i32 = 122
     const FORMAT_D32_SFLOAT: i32 = 126
+    const FORMAT_BC4_UNORM_BLOCK: i32 = 139
+    const FORMAT_BC5_UNORM_BLOCK: i32 = 141
+    const FORMAT_BC7_UNORM_BLOCK: i32 = 145
+    const FORMAT_BC7_SRGB_BLOCK: i32 = 146
 
     // ---- VkImageLayout
     const IMAGE_LAYOUT_UNDEFINED: i32 = 0
@@ -320,6 +328,8 @@ namespace vk {
     const BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: i32 = 7
     const BLEND_OP_ADD: i32 = 0
     const COMPONENT_SWIZZLE_IDENTITY: i32 = 0
+    const COMPONENT_SWIZZLE_ONE: i32 = 2
+    const COMPONENT_SWIZZLE_R: i32 = 3
 
     // ---- small structs
     struct Extent2D { width: u32 = 0, height: u32 = 0 }
@@ -503,6 +513,8 @@ namespace vk {
     const FEATURE_GEOMETRY_SHADER: usize = 4
     const FEATURE_SHADER_SAMPLED_IMAGE_ARRAY_DYNAMIC_INDEXING: usize = 34
     const FEATURE_SHADER_STORAGE_IMAGE_ARRAY_DYNAMIC_INDEXING: usize = 36
+    const FEATURE_SAMPLER_ANISOTROPY: usize = 19
+    const FEATURE_SHADER_STORAGE_IMAGE_EXTENDED_FORMATS: usize = 29
     extern fn vkGetPhysicalDeviceFeatures2 { mut vk: Vk, physical_device: u64, mut features: PhysicalDeviceFeatures2 }
     // A device function the loader doesn't export (an extension's), or null.
     extern fn vkGetDeviceProcAddr { mut vk: Vk, device: u64, name: cstr } -> ?extern fn{}

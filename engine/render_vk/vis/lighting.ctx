@@ -1,0 +1,75 @@
+// Deferred lighting (PIPELINE.md, Frame; shaders/vis/lighting.slang): a compute pass over the
+// output's pixels, 8 x 8 a workgroup: the G-buffer, depth and the light grid -> `hdr` (GENERAL),
+// which the forward path's post pass then tonemaps. One pass for every shading model: tile
+// classification by model is excluded (PIPELINE.md, Frame, has the measurement).
+// Owns the two history images (RGBA16F at the output's size, GENERAL): frame slot i writes
+// history[i] and reads history[1 - i], so a frame reads the one before's. Only the reproject
+// debug view uses them (the motion vectors' test); TAA (render step 4) takes them over as its
+// history.
+namespace rvk {
+    struct VisLighting {
+        pipeline: u64 = 0,
+        history: [2]Image = [Image{ .. }, Image{ .. }],
+    }
+
+    fn create_vis_lighting { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
+        let mut g = b.gpu
+        b.vis.lighting.pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/lighting.comp.spv", layout = b.vis.layout }
+    }
+
+    fn destroy_vis_lighting { mut b: Backend } {
+        let mut g = b.gpu
+        destroy_history{ &b }
+        if b.vis.lighting.pipeline != 0 { vk::vkDestroyPipeline{ vk = &g, device = b.dev.device, pipeline = b.vis.lighting.pipeline, allocator = null } }
+    }
+
+    fn create_history { mut b: Backend } -> ! {
+        let mut g = b.gpu
+        for k in 0..2 {
+            b.vis.lighting.history[k] = try create_image{ vkc = &g, d = &b.dev, width = b.width, height = b.height, format = HDR_FORMAT,
+                usage = vk::IMAGE_USAGE_STORAGE | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        }
+        let cmd = try begin_once{ vkc = &g, d = &b.dev }
+        for im in b.vis.lighting.history {
+            record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+                image = im.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
+                src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
+                dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE, ..
+            } }
+        }
+        try end_once{ vkc = &g, d = &b.dev }
+        for i in 0..FRAMES_IN_FLIGHT {
+            let set = b.vis.slots[i].set
+            let mine = b.vis.lighting.history[i]
+            let other = b.vis.lighting.history[1 - i]
+            write_vis_image{ &b, set, binding = 36, element = 0, kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, view = other.view, layout = vk::IMAGE_LAYOUT_GENERAL, sampler = 0 }
+            write_vis_image{ &b, set, binding = 37, element = 0, kind = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE, view = mine.view, layout = vk::IMAGE_LAYOUT_GENERAL, sampler = 0 }
+        }
+    }
+
+    fn destroy_history { mut b: Backend } {
+        let mut g = b.gpu
+        for &im in b.vis.lighting.history {
+            destroy_image{ vkc = &g, d = &b.dev, im }
+            im = Image{ .. }
+        }
+    }
+
+    // Leaves `hdr` in GENERAL, written by the compute stage.
+    fn record_lighting { mut b: Backend, cmd: u64, set: u64 } {
+        let mut g = b.gpu
+        // The resolve's G-buffer, the lights' copies, last frame's history writes.
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER | vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_TRANSFER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
+        }
+        // Last frame's post pass read `hdr`; its contents are rewritten whole.
+        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+            image = b.hdr.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
+            src_stage = vk::PIPELINE_STAGE_2_FRAGMENT_SHADER, src_access = vk::ACCESS_2_NONE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_WRITE, ..
+        } }
+        bind_vis_compute{ &b, cmd, pipeline = b.vis.lighting.pipeline, set }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.width + 7) / 8, group_count_y = (b.height + 7) / 8, group_count_z = 1 }
+    }
+}

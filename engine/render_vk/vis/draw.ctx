@@ -1,7 +1,7 @@
 // The meshlet draw (PIPELINE.md, Frame; shaders/vis/draw.slang): task + mesh shaders into the ID
 // target (R32_UINT: visible-meshlet index << 7 | triangle; 0xFFFF_FFFF where nothing was drawn)
-// and the depth target (D32, reversed: GREATER, cleared to 0), back faces culled as in the
-// forward path. Every draw is indirect (vkCmdDrawMeshTasksIndirectEXT): one per region of the
+// and the depth target (D32, reversed: GREATER, cleared to 0); back faces culled by the mesh
+// shader, unless the material is double-sided. Every draw is indirect (vkCmdDrawMeshTasksIndirectEXT): one per region of the
 // visible list, its task workgroup count written by the cull pass. Phase 1 clears both targets
 // and draws region 0 (the occluders) then region 1; phase 2 loads them and draws region 2.
 namespace rvk {
@@ -28,8 +28,9 @@ namespace rvk {
             vk::PipelineShaderStageCreateInfo{ stage = vk::SHADER_STAGE_FRAGMENT, module = frag, name = "fs_main", .. },
         ]
         let viewport = vk::PipelineViewportStateCreateInfo{ .. }
-        // As the forward path's mesh pipeline: counter-clockwise fronts, back faces culled.
-        let raster = vk::PipelineRasterizationStateCreateInfo{ cull_mode = vk::CULL_MODE_BACK, front_face = vk::FRONT_FACE_COUNTER_CLOCKWISE, .. }
+        // Nothing culled here: the mesh shader culls back faces itself, except a double-sided
+        // material's (draw.slang).
+        let raster = vk::PipelineRasterizationStateCreateInfo{ cull_mode = vk::CULL_MODE_NONE, front_face = vk::FRONT_FACE_COUNTER_CLOCKWISE, .. }
         let multisample = vk::PipelineMultisampleStateCreateInfo{ .. }
         let depth = vk::PipelineDepthStencilStateCreateInfo{ depth_test_enable = 1, depth_write_enable = 1, depth_compare_op = vk::COMPARE_OP_GREATER, .. }
         let attachment = vk::PipelineColorBlendAttachmentState{ .. }

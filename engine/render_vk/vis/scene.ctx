@@ -1,21 +1,27 @@
 // The visibility path's scene on the GPU (PIPELINE.md, Scene on the GPU): device-local tables
 // written by upload_mesh and set_static_instances, never per frame. shaders/vis/scene.slang
 // declares the same layouts.
-//   vertices            VisVertex[]: 32 bytes (position f32x3, normal f32x3, colour RGBA8 sRGB,
-//                       uv f16x2: room for the material step's textures, 0 until then)
-//   meshlets            VisMeshlet[]: 64 bytes (bounding sphere, normal cone and apex, vertex
-//                       and triangle ranges), meshoptimizer's (at most 64 vertices, 124 triangles)
+//   vertices            VisVertex[]: 32 bytes (position f32x3, normal octahedral snorm16x2,
+//                       colour RGBA8 sRGB, uv f32x2, 4 spare bytes)
+//   meshlets            VisMeshlet[]: 64 bytes (bounding sphere, normal cone and apex, the
+//                       material in apex.w's bits, vertex and triangle ranges), meshoptimizer's
+//                       (at most 64 vertices, 124 triangles), built per mesh section
 //   meshlet vertices    u32[]: global vertex indices, a meshlet's run from its vertex_offset
 //   meshlet triangles   u8[]: three meshlet-local vertex numbers per triangle, read as u32 words
 //                       (each meshlet's run starts at a multiple of 4)
-//   meshes              VisMesh[]: 32 bytes (bounding sphere, meshlet range, triangle count), by MeshId
+//   meshes              VisMesh[]: 32 bytes (bounding sphere, meshlet range, triangle count,
+//                       MESH_* flags), by MeshId
 //   instances           GpuInstance[] (frame.ctx's 64 bytes: rotation, cell-local position and
 //                       emissive, scale and cell, tint): the static rows 0..S, written once by
 //                       set_static_instances; the frame's own rows from S, copied in per frame
 //                       by the tables pass from the frame slot's table (frame.ctx)
 //   instance info       [4]u32 per instance: mesh, flags (INSTANCE_OCCLUDER), 0, 0; the same split
+//   previous transforms PrevInstance[] (48 bytes: last frame's rotation, position in this frame's
+//                       render space, scale) of the frame's rows, for motion vectors (motion.ctx);
+//                       the statics' rows are never read (they don't move)
 //   textures            a runtime array of sampled images (binding 25), 0 a 1x1 white texture;
-//                       two samplers (binding 24): linear repeat, nearest clamp
+//                       three samplers (binding 24): linear repeat with 8x anisotropy, nearest
+//                       clamp, linear clamp; the materials table (material.ctx)
 // Each table has a fixed capacity, generous for the slice (VIS_MAX_*); a mesh that doesn't fit
 // fails upload_mesh with vis_scene_full naming the table.
 namespace rvk {
@@ -25,16 +31,22 @@ namespace rvk {
     const VIS_MAX_TRIANGLE_BYTES: u64 = 32 << 20
     const VIS_TEXTURES: u32 = 4096
     const INSTANCE_OCCLUDER: u32 = 1
+    // VisMesh.flags: a section's material deforms (foliage): culling pads its bounds by the
+    // largest wind sway (VisFrame.times.z).
+    const MESH_DEFORMS: u32 = 1
 
     // A table can't take a mesh: `what`, `needed` entries of `capacity`.
     error vis_scene_full{ what: []u8, needed: u64, capacity: u64 }
 
-    struct VisVertex { pos: math::Vec3, normal: math::Vec3, color: render::Rgba8, uv: u32 }
+    struct VisVertex { pos: math::Vec3, normal: u32, color: render::Rgba8, uv: math::Vec2, spare: u32 }
     struct VisMeshlet {
         sphere: math::Vec4, cone: math::Vec4, apex: math::Vec4,
         vertex_offset: u32, triangle_offset: u32, vertex_count: u32, triangle_count: u32,
     }
-    struct VisMesh { sphere: math::Vec4, first_meshlet: u32, meshlet_count: u32, triangle_count: u32, pad: u32 }
+    struct VisMesh { sphere: math::Vec4, first_meshlet: u32, meshlet_count: u32, triangle_count: u32, flags: u32 }
+
+    // A vertex with its UV, as the vertex optimizations reorder them (position first).
+    struct UvVertex { v: render::Vertex, uv: math::Vec2 }
 
     struct VisScene {
         vertices: Buffer = Buffer{ .. },
@@ -44,12 +56,13 @@ namespace rvk {
         meshes: Buffer = Buffer{ .. },
         instances: Buffer = Buffer{ .. },
         info: Buffer = Buffer{ .. },
+        prev: Buffer = Buffer{ .. },
         vertex_count: u64 = 0,
         meshlet_count: u64 = 0,
         meshlet_vertex_count: u64 = 0,
         triangle_bytes: u64 = 0,
         white: Image = Image{ .. },
-        samplers: [2]u64 = [0, 0],
+        samplers: [3]u64 = [0, 0, 0],
     }
 
     fn create_vis_scene { mut b: Backend } -> ! {
@@ -68,16 +81,20 @@ namespace rvk {
         s.meshes = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_MESHES) * 32, usage, want = local, prefer = 0 }
         s.instances = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * 64, usage, want = local, prefer = 0 }
         s.info = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * 16, usage, want = local, prefer = 0 }
+        s.prev = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * PREV_INSTANCE_BYTES, usage, want = local, prefer = 0 }
 
-        // Linear repeat (material textures), nearest clamp.
+        // Linear repeat with 8x anisotropy (material textures: material.slang's MAX_ANISOTROPY),
+        // nearest clamp, linear clamp (the reproject debug view's history).
         let linear = vk::SamplerCreateInfo{
             mag_filter = vk::FILTER_LINEAR, min_filter = vk::FILTER_LINEAR, mipmap_mode = vk::SAMPLER_MIPMAP_MODE_LINEAR,
             address_mode_u = vk::SAMPLER_ADDRESS_MODE_REPEAT, address_mode_v = vk::SAMPLER_ADDRESS_MODE_REPEAT,
-            address_mode_w = vk::SAMPLER_ADDRESS_MODE_REPEAT, max_lod = 1000.0, ..
+            address_mode_w = vk::SAMPLER_ADDRESS_MODE_REPEAT, anisotropy_enable = 1, max_anisotropy = 8.0, max_lod = 1000.0, ..
         }
         let nearest = vk::SamplerCreateInfo{ .. }
+        let clamped = vk::SamplerCreateInfo{ mag_filter = vk::FILTER_LINEAR, min_filter = vk::FILTER_LINEAR, .. }
         try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ vk = &g, device = d.device, create_info = &linear, allocator = null, sampler = &s.samplers[0] } }
         try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ vk = &g, device = d.device, create_info = &nearest, allocator = null, sampler = &s.samplers[1] } }
+        try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ vk = &g, device = d.device, create_info = &clamped, allocator = null, sampler = &s.samplers[2] } }
 
         // The white texture, textures[0].
         s.white = try create_image{ vkc = &g, d, width = 1, height = 1, format = vk::FORMAT_R8G8B8A8_UNORM,
@@ -103,7 +120,7 @@ namespace rvk {
         let mut g = b.gpu
         let d = &b.dev
         let s = b.vis.scene
-        for buf in [s.vertices, s.meshlets, s.meshlet_vertices, s.meshlet_triangles, s.meshes, s.instances, s.info] {
+        for buf in [s.vertices, s.meshlets, s.meshlet_vertices, s.meshlet_triangles, s.meshes, s.instances, s.info, s.prev] {
             destroy_buffer{ vkc = &g, d, b = buf }
         }
         destroy_image{ vkc = &g, d, im = s.white }
@@ -116,64 +133,132 @@ namespace rvk {
         if used + adding > capacity { return vis_scene_full{ what, needed = used + adding, capacity } }
     }
 
-    // Mesh `id` for the visibility path: vertex cache then fetch order (meshoptimizer), meshlets
-    // of at most 64 vertices and 124 triangles, appended to the tables. `center` and `radius`
-    // are its bounding sphere (backend.ctx's, the forward path's).
+    // A unit normal as two snorm16 (octahedral: x in the low half, y in the high).
+    fn encode_octahedral { n: math::Vec3 } -> u32 {
+        let l1 = math::abs{ x = n.x } + math::abs{ x = n.y } + math::abs{ x = n.z }
+        if l1 <= 0.0 { return 0 }
+        let mut x = n.x / l1
+        let mut y = n.y / l1
+        if n.z < 0.0 {
+            let fx = (1.0 - math::abs{ x = y }) * (if x >= 0.0 { 1.0 } else { -1.0 })
+            let fy = (1.0 - math::abs{ x = x }) * (if y >= 0.0 { 1.0 } else { -1.0 })
+            x = fx
+            y = fy
+        }
+        let qx = @trunc(u16, @round_saturate(i16, @clamp(x, -1.0, 1.0) * 32767.0))
+        let qy = @trunc(u16, @round_saturate(i16, @clamp(y, -1.0, 1.0) * 32767.0))
+        return @as(u32, qx) | (@as(u32, qy) << 16)
+    }
+
+    // A mesh's meshlets as the GPU tables hold them, gathered over its sections.
+    struct MeshletBatch {
+        meshlets: list::List(VisMeshlet, heap::Heap),
+        vertices: list::List(u32, heap::Heap),
+        triangles: list::List(u8, heap::Heap),
+        deforms: bool,
+    }
+
+    // Mesh `id` for the visibility path: per section, vertex cache order, then the whole mesh's
+    // vertex fetch order (meshoptimizer), then each section's meshlets of at most 64 vertices
+    // and 124 triangles, each knowing its section's material; appended to the tables. `center`
+    // and `radius` are its bounding sphere (backend.ctx's, the forward path's). The sections are
+    // valid (backend.ctx's check_mesh_data).
     fn upload_vis_mesh { mut b: Backend, mesh: render::MeshData, id: u32, center: math::Vec3, radius: f32 } -> ! {
         let vcount = mesh.vertices.len
-        let verts = try alloc::make(render::Vertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = vcount }
-        defer _ = alloc::resize(render::Vertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = verts, count = 0 }
-        slice::copy(render::Vertex){ dst = verts, src = mesh.vertices }
+        let verts = try alloc::make(UvVertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = vcount }
+        defer _ = alloc::resize(UvVertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = verts, count = 0 }
+        for v at i in mesh.vertices {
+            let uv = if mesh.uvs.len == vcount { mesh.uvs[i] } else { math::Vec2{ x = 0.0, y = 0.0 } }
+            verts[i] = UvVertex{ v, uv }
+        }
         let indices = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = mesh.indices.len }
         defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = indices, count = 0 }
         slice::copy(u32){ dst = indices, src = mesh.indices }
-        try meshopt::optimize_vertex_cache{ indices, vertex_count = vcount }
-        let used = try meshopt::optimize_vertex_fetch(render::Vertex){ vertices = verts, indices }
-        let ml = try meshopt::build_meshlets(render::Vertex, heap::Heap){
-            realloc = heap::alloc, heap = &b.heap, vertices = verts[..used], indices, options = meshopt::MeshletOptions{ .. },
+        // The sections: the mesh's own, or one of the whole mesh with the default material.
+        let whole: [1]render::MeshSection = [render::MeshSection{ first_index = 0, index_count = @as(u32, mesh.indices.len), material = render::DEFAULT_MATERIAL }]
+        let sections: []render::MeshSection = if mesh.sections.len > 0 { mesh.sections } else { whole[..] }
+        for sec in sections {
+            let run = indices[@as(usize, sec.first_index)..@as(usize, sec.first_index + sec.index_count)]
+            try meshopt::optimize_vertex_cache{ indices = run, vertex_count = vcount }
         }
-        defer meshopt::free_meshlets(heap::Heap){ realloc = heap::alloc, heap = &b.heap, meshlets = ml }
+        let used = try meshopt::optimize_vertex_fetch(UvVertex){ vertices = verts, indices }
 
+        let mut batch = MeshletBatch{
+            meshlets = list::new(VisMeshlet){ realloc = heap::alloc, heap = &b.heap },
+            vertices = list::new(u32){ realloc = heap::alloc, heap = &b.heap },
+            triangles = list::new(u8){ realloc = heap::alloc, heap = &b.heap },
+            deforms = false,
+        }
+        defer {
+            list::free{ list = &batch.meshlets }
+            list::free{ list = &batch.vertices }
+            list::free{ list = &batch.triangles }
+        }
         let s = b.vis.scene
-        try check_room{ what = "vertices", used = s.vertex_count, adding = @as(u64, used), capacity = VIS_MAX_VERTICES }
-        try check_room{ what = "meshlets", used = s.meshlet_count, adding = @as(u64, ml.meshlets.len), capacity = VIS_MAX_MESHLETS }
-        try check_room{ what = "meshlet vertices", used = s.meshlet_vertex_count, adding = @as(u64, ml.vertices.len), capacity = VIS_MAX_MESHLET_VERTICES }
-        try check_room{ what = "meshlet triangle bytes", used = s.triangle_bytes, adding = @as(u64, ml.triangles.len), capacity = VIS_MAX_TRIANGLE_BYTES }
         let vertex_base = @as(u32, s.vertex_count)
+        for sec in sections {
+            let run = indices[@as(usize, sec.first_index)..@as(usize, sec.first_index + sec.index_count)]
+            try add_section_meshlets{ &b, &batch, vertices = verts[..used], indices = run, material = sec.material.index, vertex_base }
+        }
+
+        try check_room{ what = "vertices", used = s.vertex_count, adding = @as(u64, used), capacity = VIS_MAX_VERTICES }
+        try check_room{ what = "meshlets", used = s.meshlet_count, adding = @as(u64, batch.meshlets.len), capacity = VIS_MAX_MESHLETS }
+        try check_room{ what = "meshlet vertices", used = s.meshlet_vertex_count, adding = @as(u64, batch.vertices.len), capacity = VIS_MAX_MESHLET_VERTICES }
+        try check_room{ what = "meshlet triangle bytes", used = s.triangle_bytes, adding = @as(u64, batch.triangles.len), capacity = VIS_MAX_TRIANGLE_BYTES }
         let mv_base = @as(u32, s.meshlet_vertex_count)
         let tri_base = @as(u32, s.triangle_bytes)
+        for &m in list::items{ list = batch.meshlets } {
+            m.vertex_offset = m.vertex_offset + mv_base
+            m.triangle_offset = m.triangle_offset + tri_base
+        }
 
         let gv = try alloc::make(VisVertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = used }
         defer _ = alloc::resize(VisVertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = gv, count = 0 }
-        for v at i in verts[..used] { gv[i] = VisVertex{ pos = v.pos, normal = v.normal, color = v.color, uv = 0 } }
-        let gm = try alloc::make(VisMeshlet, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = ml.meshlets.len }
-        defer _ = alloc::resize(VisMeshlet, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = gm, count = 0 }
-        for m at i in ml.meshlets {
-            let k = ml.bounds[i]
-            gm[i] = VisMeshlet{
-                sphere = v4{ x = k.center[0], y = k.center[1], z = k.center[2], w = k.radius },
-                cone = v4{ x = k.cone_axis[0], y = k.cone_axis[1], z = k.cone_axis[2], w = k.cone_cutoff },
-                apex = v4{ x = k.cone_apex[0], y = k.cone_apex[1], z = k.cone_apex[2], w = 0.0 },
-                vertex_offset = mv_base + m.vertex_offset, triangle_offset = tri_base + m.triangle_offset,
-                vertex_count = m.vertex_count, triangle_count = m.triangle_count,
-            }
+        for v at i in verts[..used] {
+            gv[i] = VisVertex{ pos = v.v.pos, normal = encode_octahedral{ n = v.v.normal }, color = v.v.color, uv = v.uv, spare = 0 }
         }
-        for &x in ml.vertices { x = x + vertex_base }
         let record = VisMesh{
             sphere = v4{ x = center.x, y = center.y, z = center.z, w = radius },
-            first_meshlet = @as(u32, s.meshlet_count), meshlet_count = @as(u32, ml.meshlets.len),
-            triangle_count = @as(u32, mesh.indices.len / 3), pad = 0,
+            first_meshlet = @as(u32, s.meshlet_count), meshlet_count = @as(u32, batch.meshlets.len),
+            triangle_count = @as(u32, mesh.indices.len / 3), flags = if batch.deforms { MESH_DEFORMS } else { 0 },
         }
+        let ms = list::items{ list = batch.meshlets }
+        let mvs = list::items{ list = batch.vertices }
+        let tris = list::items{ list = batch.triangles }
         try upload_bytes{ &b, dst = s.vertices.buffer, dst_offset = s.vertex_count * 32, bytes = @slice(@cast(*u8, gv.ptr), gv.len * 32) }
-        try upload_bytes{ &b, dst = s.meshlets.buffer, dst_offset = s.meshlet_count * 64, bytes = @slice(@cast(*u8, gm.ptr), gm.len * 64) }
-        try upload_bytes{ &b, dst = s.meshlet_vertices.buffer, dst_offset = s.meshlet_vertex_count * 4, bytes = @slice(@cast(*u8, ml.vertices.ptr), ml.vertices.len * 4) }
-        try upload_bytes{ &b, dst = s.meshlet_triangles.buffer, dst_offset = s.triangle_bytes, bytes = ml.triangles }
+        try upload_bytes{ &b, dst = s.meshlets.buffer, dst_offset = s.meshlet_count * 64, bytes = @slice(@cast(*u8, ms.ptr), ms.len * 64) }
+        try upload_bytes{ &b, dst = s.meshlet_vertices.buffer, dst_offset = s.meshlet_vertex_count * 4, bytes = @slice(@cast(*u8, mvs.ptr), mvs.len * 4) }
+        try upload_bytes{ &b, dst = s.meshlet_triangles.buffer, dst_offset = s.triangle_bytes, bytes = tris }
         try upload_bytes{ &b, dst = s.meshes.buffer, dst_offset = @as(u64, id) * 32, bytes = @slice(@cast(*u8, &record), 32) }
         let t = &b.vis.scene
         t.vertex_count = t.vertex_count + @as(u64, used)
-        t.meshlet_count = t.meshlet_count + @as(u64, ml.meshlets.len)
-        t.meshlet_vertex_count = t.meshlet_vertex_count + @as(u64, ml.vertices.len)
-        t.triangle_bytes = t.triangle_bytes + @as(u64, ml.triangles.len)
+        t.meshlet_count = t.meshlet_count + @as(u64, ms.len)
+        t.meshlet_vertex_count = t.meshlet_vertex_count + @as(u64, mvs.len)
+        t.triangle_bytes = t.triangle_bytes + @as(u64, tris.len)
+    }
+
+    // One section's meshlets (meshoptimizer), appended to `batch` with offsets relative to the
+    // batch's start; their vertex indices made global (+ vertex_base) and their material set.
+    fn add_section_meshlets { mut b: Backend, mut batch: MeshletBatch, vertices: []UvVertex, indices: []u32, material: u32, vertex_base: u32 } -> ! {
+        let ml = try meshopt::build_meshlets(UvVertex, heap::Heap){
+            realloc = heap::alloc, heap = &b.heap, vertices, indices, options = meshopt::MeshletOptions{ .. },
+        }
+        defer meshopt::free_meshlets(heap::Heap){ realloc = heap::alloc, heap = &b.heap, meshlets = ml }
+        if is_deforming{ b, material } { batch.deforms = true }
+        let mv_at = @as(u32, batch.vertices.len)
+        let tri_at = @as(u32, batch.triangles.len)
+        for m at i in ml.meshlets {
+            let k = ml.bounds[i]
+            try list::push{ list = &batch.meshlets, item = VisMeshlet{
+                sphere = v4{ x = k.center[0], y = k.center[1], z = k.center[2], w = k.radius },
+                cone = v4{ x = k.cone_axis[0], y = k.cone_axis[1], z = k.cone_axis[2], w = k.cone_cutoff },
+                apex = v4{ x = k.cone_apex[0], y = k.cone_apex[1], z = k.cone_apex[2], w = math::f32_from_bits{ bits = material } },
+                vertex_offset = mv_at + m.vertex_offset, triangle_offset = tri_at + m.triangle_offset,
+                vertex_count = m.vertex_count, triangle_count = m.triangle_count,
+            } }
+        }
+        for x in ml.vertices { try list::push{ list = &batch.vertices, item = x + vertex_base } }
+        for x in ml.triangles { try list::push{ list = &batch.triangles, item = x } }
     }
 
     // The static rows of the instance tables (b.statics), written once.

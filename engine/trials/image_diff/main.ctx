@@ -3,14 +3,17 @@
 // difference is over a threshold. Exits 1 when a limit is passed or the sizes differ, 2 for bad
 // arguments; prints one line either way.
 //
-//   image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT] [--diff OUT.png]
+//   image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT]
+//              [--diff OUT.png] [--mask-magenta]
 //
 // Defaults: threshold 0, every limit 0 (the images must be identical). --diff writes the
-// difference, 16 times brighter, as a PNG.
+// difference, 16 times brighter, as a PNG. --mask-magenta leaves out the pixels A shows as the
+// renderer's "can't tell" magenta (the reproject debug view's off-screen and disoccluded
+// pixels: red and blue over 200, green under 12), and says how many.
 error bad_args{ why: []u8 }
 error not_rgb{ path: []u8 }
 
-const USAGE: []u8 = "image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT] [--diff OUT.png]"
+const USAGE: []u8 = "image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT] [--diff OUT.png] [--mask-magenta]"
 
 struct Options {
     a: []u8 = "",
@@ -20,6 +23,7 @@ struct Options {
     max_diff: u32 = 0,
     max_over: f64 = 0.0,
     diff: ?[]u8 = null,
+    mask_magenta: bool = false,
 }
 
 fn parse_number { s: []u8 } -> ?f64 {
@@ -45,7 +49,9 @@ fn parse_options { args: Args } -> !Options {
     let mut i: usize = 0
     while i < args.len {
         let a = args[i]
-        if a.len > 2 and a[..2] == "--" {
+        if a == "--mask-magenta" {
+            o.mask_magenta = true
+        } else if a.len > 2 and a[..2] == "--" {
             if i + 1 >= args.len { return bad_args{ why = USAGE } }
             let v = args[i + 1]
             i = i + 1
@@ -102,7 +108,14 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     let mut sum: u64 = 0
     let mut largest: u32 = 0
     let mut over: usize = 0
+    let mut masked: usize = 0
     for p in 0..pixels {
+        if opts.mask_magenta and a.data[p * sa] > 200 and a.data[p * sa + 1] < 12 and a.data[p * sa + 2] > 200 {
+            masked = masked + 1
+            for c in 0..3 { out[p * 4 + c] = 0 }
+            out[p * 4 + 3] = 255
+            continue
+        }
         let mut most: u32 = 0
         for c in 0..3 {
             let x = @as(i32, a.data[p * sa + c])
@@ -116,9 +129,13 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
         largest = @max(largest, most)
         if most > opts.threshold { over = over + 1 }
     }
-    let mean = @as(f64, sum) / @as(f64, @max(pixels * 3, 1))
-    let percent = @as(f64, over) * 100.0 / @as(f64, @max(pixels, 1))
+    let compared = pixels - masked
+    let mean = @as(f64, sum) / @as(f64, @max(compared * 3, 1))
+    let percent = @as(f64, over) * 100.0 / @as(f64, @max(compared, 1))
     let ok = mean <= opts.max_mean and largest <= opts.max_diff and percent <= opts.max_over
+    if opts.mask_magenta {
+        _ = @fmt(&io, "image_diff: {:.3}% of pixels masked (magenta in {})\n", @as(f64, masked) * 100.0 / @as(f64, @max(pixels, 1)), opts.a)
+    }
     _ = @fmt(&io, "image_diff: {} vs {}: {}x{}, mean {:.4}, max {}, {:.3}% of pixels over {} (limits mean {:.4}, max {}, {:.3}%): {}\n",
         opts.a, opts.b, a.width, a.height, mean, largest, percent, opts.threshold, opts.max_mean, opts.max_diff, opts.max_over,
         if ok { "PASS" } else { "FAIL" })

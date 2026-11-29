@@ -195,6 +195,8 @@ namespace app {
         _ = @fmt(&io, "slice: culling (total, after instance culling, drawn in phase 1, phase 2): instances {} {} {} {}; meshlets {} {} {} {}; triangles {} {} {} {}\n",
             i.total, i.after_instance_cull, i.phase1, i.phase2, m.total, m.after_instance_cull, m.phase1, m.phase2,
             t.total, t.after_instance_cull, t.phase1, t.phase2)
+        _ = @fmt(&io, "slice: blend meshlets skipped {}; light grid: {} lights, {} cell entries, built in {:.3} ms (CPU)\n",
+            stats.blend_meshlets, stats.lights, stats.light_refs, stats.light_grid_ms)
     }
 
     // ---- F5 / F9: the session record names their notices

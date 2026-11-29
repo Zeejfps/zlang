@@ -1,21 +1,24 @@
-// Reading the visibility buffer: what every pass that reads the ID target shares (the resolve
-// now; the material resolve and the RT passes after it).
-//   fetch_triangle        ID -> visible meshlet -> instance, meshlet, triangle -> its vertices and
-//                         their render-space positions
+// Reading the visibility buffer: what every pass that reads the ID target shares (the material
+// resolve now; the RT passes after it).
+//   fetch_triangle        ID -> visible meshlet -> instance, meshlet, material, triangle -> its
+//                         vertices and their render-space positions, deformed (deform.slang) at
+//                         this frame's time as the mesh shader drew them
 //   compute_barycentrics  a pixel's perspective-correct barycentrics on a triangle, and their
 //                         derivatives per pixel right and down, analytic
 //   interpolate           a vertex attribute at the pixel (and its derivatives)
 #pragma once
 #include "scene.slang"
+#include "deform.slang"
 
 struct VisTriangle {
     uint visible_index;
     uint instance;
     uint meshlet;
     uint triangle;
+    uint material;
     Instance inst;
     VisVertex v[3];
-    float3 p[3];            // render space
+    float3 p[3];            // render space, deformed
 };
 
 VisTriangle fetch_triangle(uint id) {
@@ -27,12 +30,28 @@ VisTriangle fetch_triangle(uint id) {
     t.meshlet = entry.y;
     t.inst = instances[entry.x];
     VisMeshlet m = meshlets[entry.y];
+    t.material = m.material;
+    GpuMaterial mat = materials[m.material];
     uint3 local = load_triangle(m, t.triangle);
     for (uint k = 0; k < 3; k++) {
         t.v[k] = vertices[meshlet_vertices[m.vertex_offset + local[k]]];
-        t.p[k] = instance_position(t.inst, vertex_position(t.v[k]));
+        t.p[k] = instance_position(t.inst, deform_vertex(vertex_position(t.v[k]), t.v[k], t.inst, mat, vf.times.x));
     }
     return t;
+}
+
+// The triangle's vertices where they were last frame, in last frame's render space: deformed at
+// last frame's time, through last frame's transform (a frame instance's PrevInstance row; a
+// static's is its own), moved by the camera's motion.
+void fetch_previous_positions(VisTriangle t, out float3 prev[3]) {
+    GpuMaterial mat = materials[t.material];
+    bool moving = t.instance >= vf.counts.y;
+    PrevInstance pi = prev_instances[moving ? t.instance : 0];
+    for (uint k = 0; k < 3; k++) {
+        float3 p = deform_vertex(vertex_position(t.v[k]), t.v[k], t.inst, mat, vf.times.y);
+        float3 at = moving ? rotate_by(pi.rot, p * pi.scale.xyz) + pi.pos.xyz : instance_position(t.inst, p);
+        prev[k] = at + vf.prev_move.xyz;
+    }
 }
 
 struct Barycentrics {
@@ -71,7 +90,10 @@ Barycentrics compute_barycentrics(float4 c0, float4 c1, float4 c2, float2 pixel,
 float interpolate(Barycentrics b, float a0, float a1, float a2) { return dot(b.b, float3(a0, a1, a2)); }
 float2 interpolate(Barycentrics b, float2 a0, float2 a1, float2 a2) { return a0 * b.b.x + a1 * b.b.y + a2 * b.b.z; }
 float3 interpolate(Barycentrics b, float3 a0, float3 a1, float3 a2) { return a0 * b.b.x + a1 * b.b.y + a2 * b.b.z; }
+float4 interpolate(Barycentrics b, float4 a0, float4 a1, float4 a2) { return a0 * b.b.x + a1 * b.b.y + a2 * b.b.z; }
 
 // An attribute's change one pixel right (ddx) and down (ddy): for texture gradients.
 float2 interpolate_ddx(Barycentrics b, float2 a0, float2 a1, float2 a2) { return a0 * b.ddx.x + a1 * b.ddx.y + a2 * b.ddx.z; }
 float2 interpolate_ddy(Barycentrics b, float2 a0, float2 a1, float2 a2) { return a0 * b.ddy.x + a1 * b.ddy.y + a2 * b.ddy.z; }
+float3 interpolate_ddx(Barycentrics b, float3 a0, float3 a1, float3 a2) { return a0 * b.ddx.x + a1 * b.ddx.y + a2 * b.ddx.z; }
+float3 interpolate_ddy(Barycentrics b, float3 a0, float3 a1, float3 a2) { return a0 * b.ddy.x + a1 * b.ddy.y + a2 * b.ddy.z; }

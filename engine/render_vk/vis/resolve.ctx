@@ -1,11 +1,35 @@
-// The resolve (PIPELINE.md, Frame; shaders/vis/resolve.slang): a compute pass over the output's
-// pixels, 8 x 8 a workgroup. Reads the ID target (or draws the sky where it is empty), fetches
-// the triangle, its barycentrics and their derivatives (shaders/vis/visibility.slang) and shades
-// as the forward path does: sun with the forward path's shadow atlas, hemisphere ambient, the
-// frame's point lights, emissive, fog, the interior factor. Writes `hdr` (layout GENERAL), which
-// the forward path's post pass then tonemaps. Debug views replace the shading.
+// The material resolve (PIPELINE.md, Frame; shaders/vis/resolve.slang): a compute pass over the
+// output's pixels, 8 x 8 a workgroup. Reads the ID target, fetches the triangle (deformed as it
+// was drawn), its barycentrics and their derivatives, runs the material library and writes the
+// thin G-buffer, and the motion vectors (the sky's too). Owns the G-buffer's images, at the
+// output's size, always in GENERAL (storage images; the lighting pass reads them):
+//   albedo    RGBA8 unorm (32 bits): rgb the albedo sRGB-encoded (8 bits spend their steps where
+//             the eye sees them; linear 8-bit bands dark colours), a ambient occlusion
+//   normal    RGBA16 unorm (64 bits): xy the shading normal, zw the geometric one, octahedral
+//             (16 bits a component: under 0.01 degrees of error, where 8 bits would show on
+//             smooth metal's highlights); the geometric normal pushes shadow lookups off the
+//             surface (normal maps would make acne) and is what RT ray origins will need
+//   material  RGBA8 unorm (32 bits): r roughness, g metallic, b the shading model (its number /
+//             255), a the model's parameter (foliage translucency, skin wrap)
+//   emissive  B10G11R11 float (32 bits): linear light, unbounded (flames at 3 x albedo); 6-bit
+//             mantissas: 1.5 % steps, below what the tonemap shows
+//   motion    RG16 float (32 bits): last frame's uv minus this frame's (uv 0..1 across the screen),
+//             what TAA reads; 11-bit mantissas: a step of 1/2048 of the value, 0.05 pixels at
+//             a 100-pixel motion; resolution independent
+// 24 bytes a pixel, with depth (D32) and the ID target (R32) 32. The ID target and depth are
+// the visibility pass's (draw.ctx); depth stays as drawn.
 namespace rvk {
-    struct VisResolve { pipeline: u64 = 0 }
+    const GB_ALBEDO_FORMAT: i32 = vk::FORMAT_R8G8B8A8_UNORM
+    const GB_NORMAL_FORMAT: i32 = vk::FORMAT_R16G16B16A16_UNORM
+    const GB_MATERIAL_FORMAT: i32 = vk::FORMAT_R8G8B8A8_UNORM
+    const GB_EMISSIVE_FORMAT: i32 = vk::FORMAT_B10G11R11_UFLOAT_PACK32
+    const GB_MOTION_FORMAT: i32 = vk::FORMAT_R16G16_SFLOAT
+
+    struct VisResolve {
+        pipeline: u64 = 0,
+        // albedo, normal, material, emissive, motion: bindings 31..35.
+        gbuffer: [5]Image = [Image{ .. }, Image{ .. }, Image{ .. }, Image{ .. }, Image{ .. }],
+    }
 
     fn create_vis_resolve { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
         let mut g = b.gpu
@@ -14,18 +38,50 @@ namespace rvk {
 
     fn destroy_vis_resolve { mut b: Backend } {
         let mut g = b.gpu
+        destroy_gbuffer{ &b }
         if b.vis.resolve.pipeline != 0 { vk::vkDestroyPipeline{ vk = &g, device = b.dev.device, pipeline = b.vis.resolve.pipeline, allocator = null } }
     }
 
-    // Leaves `hdr` in GENERAL, written by the compute stage.
+    // The G-buffer at the output's size, in GENERAL, bound in every slot's set.
+    fn create_gbuffer { mut b: Backend } -> ! {
+        let mut g = b.gpu
+        let formats: [5]i32 = [GB_ALBEDO_FORMAT, GB_NORMAL_FORMAT, GB_MATERIAL_FORMAT, GB_EMISSIVE_FORMAT, GB_MOTION_FORMAT]
+        for f at k in formats {
+            b.vis.resolve.gbuffer[k] = try create_image{ vkc = &g, d = &b.dev, width = b.width, height = b.height, format = f,
+                usage = vk::IMAGE_USAGE_STORAGE, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        }
+        let cmd = try begin_once{ vkc = &g, d = &b.dev }
+        for im in b.vis.resolve.gbuffer {
+            record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+                image = im.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
+                src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
+                dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE, ..
+            } }
+        }
+        try end_once{ vkc = &g, d = &b.dev }
+        for i in 0..FRAMES_IN_FLIGHT {
+            let set = b.vis.slots[i].set
+            for im at k in b.vis.resolve.gbuffer {
+                write_vis_image{ &b, set, binding = 31 + @as(u32, k), element = 0, kind = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE, view = im.view, layout = vk::IMAGE_LAYOUT_GENERAL, sampler = 0 }
+            }
+        }
+    }
+
+    fn destroy_gbuffer { mut b: Backend } {
+        let mut g = b.gpu
+        for &im in b.vis.resolve.gbuffer {
+            destroy_image{ vkc = &g, d = &b.dev, im }
+            im = Image{ .. }
+        }
+    }
+
     fn record_resolve { mut b: Backend, cmd: u64, set: u64 } {
         let mut g = b.gpu
-        // Last frame's post pass read `hdr`; its contents are rewritten whole.
-        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
-            image = b.hdr.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
-            src_stage = vk::PIPELINE_STAGE_2_FRAGMENT_SHADER, src_access = vk::ACCESS_2_NONE,
-            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_WRITE, ..
-        } }
+        // Last frame's lighting read the G-buffer: its reads before these writes.
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
+        }
         bind_vis_compute{ &b, cmd, pipeline = b.vis.resolve.pipeline, set }
         vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.width + 7) / 8, group_count_y = (b.height + 7) / 8, group_count_z = 1 }
     }

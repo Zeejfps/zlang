@@ -133,7 +133,7 @@ namespace view {
                     sky = find_sky_light{ world, p = world::offset_pos{ p = pos, d = math::Vec3{ x = 0.0, y = 0.0, z = 0.4 } } }
                 }
             }
-            try add_mesh{ assets, dm, pos, rot, glow, sky, &instances }
+            try add_mesh{ assets, dm, entity = d.id, pos, rot, glow, sky, &instances }
         }
     }
 
@@ -154,16 +154,22 @@ namespace view {
     }
 
     // `sky` tints the lit mesh (the sky light it gets); the glowing parts keep their colour.
-    fn add_mesh { assets: Assets, dm: DefMesh, pos: world::Pos, rot: math::Quat, glow: f32, sky: f32, mut instances: list::List(render::Instance, arena::Arena) } -> ! {
+    // Each instance's id (motion vectors: the renderer matches last frame's transform by it) is
+    // the entity's, times 64, plus 1 for the lit mesh and 2 + k for its k-th glow.
+    fn add_mesh {
+        assets: Assets, dm: DefMesh, entity: data::Id, pos: world::Pos, rot: math::Quat, glow: f32, sky: f32,
+        mut instances: list::List(render::Instance, arena::Arena),
+    } -> ! {
         let one = math::vec3::splat{ s = 1.0 }
+        let base = @as(u64, entity) *% 64
         if dm.lit is some{ value = mesh } {
-            try list::push{ list = &instances, item = render::Instance{ mesh, pos, rot, scale = one, tint = render::Color{ r = sky, g = sky, b = sky, a = 1.0 }, .. } }
+            try list::push{ list = &instances, item = render::Instance{ mesh, pos, rot, scale = one, tint = render::Color{ r = sky, g = sky, b = sky, a = 1.0 }, id = base + 1, .. } }
         }
-        for g in list::items{ list = assets.glows }[dm.glow_at..dm.glow_at + dm.glow_count] {
+        for g at k in list::items{ list = assets.glows }[dm.glow_at..dm.glow_at + dm.glow_count] {
             // Off (dormant): the glowing parts read as dull glass, not as lit paint.
             let tint = if glow > 0.0 { WHITE } else { render::Color{ r = 0.45, g = 0.45, b = 0.5, a = 1.0 } }
             try list::push{ list = &instances, item = render::Instance{
-                mesh = g.mesh, pos, rot, scale = one, tint, emissive = g.level * glow, casts_shadow = glow <= 0.0, ..
+                mesh = g.mesh, pos, rot, scale = one, tint, emissive = g.level * glow, casts_shadow = glow <= 0.0, id = base + 2 + @as(u64, k), ..
             } }
         }
     }
@@ -248,7 +254,7 @@ namespace view {
         if def.mesh != data::NONE {
             if find_def_mesh{ assets, mesh_def = def.mesh } is some{ value = dm } {
                 let first = instances.len
-                try add_mesh{ assets, dm, pos, rot, glow = flicker, sky = 1.0, &instances }
+                try add_mesh{ assets, dm, entity = id, pos, rot, glow = flicker, sky = 1.0, &instances }
                 // In the hand it is too close for the sun's shadow map: it would shade the view.
                 for &x in list::items{ list = instances }[first..] {
                     x.casts_shadow = false

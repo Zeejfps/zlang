@@ -19,7 +19,85 @@ namespace render {
     struct Vertex { pos: math::Vec3, normal: math::Vec3, color: Rgba8 }
 
     // A triangle list: three indices per triangle, counter-clockwise seen from the front.
-    struct MeshData { vertices: []Vertex, indices: []u32 }
+    // `uvs`: one texture coordinate per vertex (u right, v down the image: row 0 is v = 0), or
+    // none (empty). `sections`: runs of the index list and the material each is drawn with, in
+    // order, together covering every index, each a whole number of triangles; empty: the whole
+    // mesh with DEFAULT_MATERIAL. The forward path draws vertex colours and ignores both.
+    struct MeshData {
+        vertices: []Vertex,
+        indices: []u32,
+        uvs: []math::Vec2 = slice::empty(math::Vec2){},
+        sections: []MeshSection = slice::empty(MeshSection){},
+    }
+
+    // A run of a mesh's index list drawn with one material.
+    struct MeshSection { first_index: u32, index_count: u32, material: MaterialId }
+
+    // ---- textures and materials (render_vk/PIPELINE.md, Frame: materials are data). The
+    // visibility path draws them; the forward path accepts and ignores them.
+
+    // A texture's texels. RGBA8: 4 bytes a texel, sRGB-encoded colour (rgba8_srgb) or data
+    // (rgba8_linear); R8: 1 byte; BC7 (RGBA), BC5 (two channels: a normal map's x and y) and BC4
+    // (one): blocks of 4 x 4 texels, 16, 16 and 8 bytes. One-channel textures (R8, BC4) read as
+    // grey: (r, r, r, 1).
+    enum TextureFormat: u8 { rgba8_srgb, rgba8_linear, r8, bc7_srgb, bc7_linear, bc5, bc4 }
+
+    // A texture: `levels[0]` the full size, each next level half the one before (rounded down,
+    // at least 1), as many as given: one (no mip chain) up to the full chain down to 1 x 1. Each
+    // level's rows top first (v = 0), tightly packed: texel rows, or block rows for BC formats.
+    struct TextureData { width: u32, height: u32, format: TextureFormat, levels: [][]u8 }
+
+    // An uploaded texture. Textures live as long as the renderer.
+    struct TextureId { index: u32 }
+
+    // How a material is lit (the visibility path's deferred lighting, PIPELINE.md, Frame):
+    //   default   Lambert diffuse and GGX specular (metallic-roughness)
+    //   foliage   two-sided: light through the leaf from behind; params x the wind's sway in
+    //             meters at params.z's height (default 4 m), y translucency (0..1); swayed by
+    //             shaders/vis/deform.slang, weighted by the vertex colour's alpha
+    //   skin      wrapped diffuse (params.x the wrap, 0..1; 0 gives 0.5) and a softer specular
+    //   terrain   the terrain step's model: shaded as default until that step
+    //   unlit     its albedo and emission only (flames, screens)
+    // Hair and eye are excluded from the slice (PIPELINE.md says why).
+    enum ShadingModel: u8 { default, foliage, skin, terrain, unlit }
+
+    // opaque; mask: alpha-tested against alpha_cutoff in the ID pass; blend: drawn by the
+    // forward+ transparents pass (render step 3b): the opaque path skips it and counts it
+    // (Stats.blend_meshlets).
+    enum AlphaMode: u8 { opaque, mask, blend }
+
+    // A material: data, read by one material library (shaders/vis/material.slang). The base
+    // colour is base_color x the colour texture x the vertex colour x Instance.tint (linear);
+    // roughness and metallic are the factors times the ORM texture's g and b; its r is ambient
+    // occlusion (its a, height, is unused: parallax is excluded). `emissive` is linear light,
+    // already times its strength, scaled by Instance.emissive. The normal texture is tangent
+    // space, +Y up (toward v = 0), its tangent frame built from the UVs' screen derivatives (no
+    // stored tangents). `triplanar` projects the textures along the world axes by position
+    // (uv = world position x uv_scale, blended by the normal) instead of the mesh's UVs.
+    // `double_sided`: back faces are drawn, lit as the side seen.
+    struct Material {
+        model: ShadingModel = ShadingModel::default,
+        base_color: Color = Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 },
+        roughness: f32 = 0.8,
+        metallic: f32 = 0.0,
+        emissive: Color = Color{ r = 0.0, g = 0.0, b = 0.0, a = 1.0 },
+        color_texture: ?TextureId = null,
+        normal_texture: ?TextureId = null,
+        orm_texture: ?TextureId = null,
+        uv_scale: math::Vec2 = math::Vec2{ x = 1.0, y = 1.0 },
+        alpha: AlphaMode = AlphaMode::opaque,
+        alpha_cutoff: f32 = 0.5,
+        double_sided: bool = false,
+        triplanar: bool = false,
+        params: [4]f32 = [0.0, 0.0, 0.0, 0.0],
+    }
+
+    // An uploaded material. Materials live as long as the renderer.
+    struct MaterialId { index: u32 }
+
+    // Every renderer's material 0: vertex colour x tint, roughness 0.8, not metal, and
+    // Instance.emissive adds albedo x emissive (the forward path's look).
+    const DEFAULT_MATERIAL: MaterialId = MaterialId{ index = 0 }
 
     // An uploaded mesh. Meshes live as long as the renderer.
     struct MeshId { index: u32 }
@@ -57,9 +135,13 @@ namespace render {
         rot: math::Quat,
         scale: math::Vec3,
         tint: Color,                               // multiplies the vertex colours
-        emissive: f32 = 0.0,                       // adds albedo * emissive, unlit
+        emissive: f32 = 0.0,                       // scales its materials' emission; the default material: adds albedo * emissive
         casts_shadow: bool = true,                 // drawn into the sun's shadow map
         occluder: bool = false,                    // big and opaque (terrain): drawn first, to cull what it hides
+        // A stable identity for motion vectors: the visibility path takes last frame's transform
+        // of the frame instance with the same id (0: none; it then moves with the camera only).
+        // The retained statics never move and need none.
+        id: u64 = 0,
     }
 
     // A point light: `color` times `intensity`, reaching zero at `radius` meters.
@@ -121,7 +203,7 @@ namespace render {
         exposure: f32 = 1.0,
         time: f32 = 0.0,                           // seconds, for animated shading
         instances: []Instance,
-        lights: []PointLight,                      // the backend uses the 8 nearest the camera
+        lights: []PointLight,                      // forward: the 8 nearest the camera; visibility: all (up to MAX_LIGHTS)
         hud: []HudItem,
     }
 
@@ -132,16 +214,28 @@ namespace render {
     // What the visibility path shows instead of the shaded picture: each meshlet, instance or
     // triangle in its own colour, the depth buffer, or the phase that drew each pixel (phase 1's
     // occluders blue, phase 1's others green, phase 2 red). The forward path ignores it.
-    enum DebugView: u8 { none, meshlets, instances, triangles, depth, phases }
+    // The G-buffer's views: albedo, normals (world space, 0.5 + n / 2), roughness, metallic,
+    // emissive, motion (the motion vector: grey still, more red to the right, more green down,
+    // 0.05 a pixel), model (default grey, foliage green, skin orange, terrain brown, unlit
+    // white), light_count (the light grid's lights at the pixel: blue 0, green 4, yellow 8, red
+    // 16 and more), mip (the colour texture's mip level the gradients select: grey = level / 16;
+    // dark blue: no colour texture), reproject (last frame's lit picture moved by this frame's
+    // motion vectors; magenta where it can't be: off screen or disoccluded).
+    enum DebugView: u8 {
+        none, meshlets, instances, triangles, depth, phases,
+        albedo, normals, roughness, metallic, emissive, motion, model, light_count, mip, reproject,
+    }
 
-    // The debug view named `name` (DebugView's names), or null.
+    const DEBUG_VIEW_NAMES: [16][]u8 = [
+        "none", "meshlets", "instances", "triangles", "depth", "phases",
+        "albedo", "normals", "roughness", "metallic", "emissive", "motion", "model", "light_count", "mip", "reproject",
+    ]
+
+    // The debug view named `name` (DEBUG_VIEW_NAMES), or null.
     fn parse_debug_view { name: []u8 } -> ?DebugView {
-        if name == "none" { return DebugView::none }
-        if name == "meshlets" { return DebugView::meshlets }
-        if name == "instances" { return DebugView::instances }
-        if name == "triangles" { return DebugView::triangles }
-        if name == "depth" { return DebugView::depth }
-        if name == "phases" { return DebugView::phases }
+        for n at i in DEBUG_VIEW_NAMES {
+            if n == name { return @as(DebugView, @as(u8, i)) }
+        }
         return null
     }
 
@@ -229,6 +323,14 @@ namespace render {
         instances: CullCounts = CullCounts{ .. },
         meshlets: CullCounts = CullCounts{ .. },
         triangles: CullCounts = CullCounts{ .. },
+        // Meshlets of blend-mode materials in instances that passed an instance test: the opaque
+        // path skips them (render step 3b's forward+ pass draws them).
+        blend_meshlets: u32 = 0,
+        // The light grid of the newest frame built (render_vk/vis/lights.ctx): its lights, the
+        // entries of its cells' lists, and the CPU milliseconds the build took.
+        lights: u32 = 0,
+        light_refs: u32 = 0,
+        light_grid_ms: f32 = 0.0,
     }
 
     // ---- frame pacing

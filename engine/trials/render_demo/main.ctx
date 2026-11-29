@@ -5,14 +5,27 @@
 // quits); headless it draws frames and saves a PNG.
 //
 //   render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH]
-//               [--interior] [--empty] [--view N] [--fullscreen] [--fullscreen-at N]...
+//               [--interior] [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N]...
 //               [--minimize-at N]... [--restore-at N]... [--resize-burst N] [--renderer forward|vis]
+//               [--debug-view NAME] [--time T] [--reproject-shots BASE] [--check-mip] [--pan] [--no-occlusion]
 //
 // --resize-to resizes the window (headless: the renderer) halfway through --frames, to test
 // resizing: the shot then has the new size. --interior draws with Frame.interior = 1 (no sun,
 // sky light or fog; the point lights and a small ambient), to test the interior factor. --empty
 // draws frames with no instances, lights or HUD items. --view picks a starting camera: 0 the
-// overview, 1 close to the crates (first-person shadow detail), 2 high above the terrain.
+// overview, 1 close to the crates (first-person shadow detail), 2 high above the terrain;
+// `materials`, `mip` and `tree` the materials scene (materials.ctx) from its three cameras, no HUD.
+// --debug-view shows a render::DebugView (the visibility path). --time T starts the clock at T
+// seconds (headless frames add 1/60 s each). --pan (headless) slides the camera 0.15 m right and
+// turns it 0.006 rad left each frame (for the motion view). --no-occlusion turns the visibility
+// path's depth-pyramid tests off. --reproject-shots BASE (headless, visibility): after
+// the frames, the reproject view's pictures of the camera (BASE_previous.png), of last frame's
+// moved by the vectors after the camera moved 0.3 m right and turned 0.02 rad
+// (BASE_reprojected.png), and of the moved camera (BASE_current.png): reprojected and current
+// must match where nothing was disoccluded (image_diff --mask-magenta), far better than
+// previous and current do. --check-mip (headless, visibility, `mip`): the mip view's levels
+// against the analytic ones; prints the comparison, exits 1 past its limits (mean 0.06, 99 % of
+// pixels within a quarter level).
 //
 // Presentation tests (windowed; N counts loop iterations, skipped frames included):
 // --fullscreen opens borderless fullscreen; --fullscreen-at N toggles it at iteration N;
@@ -22,7 +35,7 @@
 // size, the frames skipped while minimized and render::frame_interval.
 error bad_args{ why: []u8 }
 
-const USAGE: []u8 = "render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH] [--interior] [--empty] [--view N] [--fullscreen] [--fullscreen-at N] [--minimize-at N] [--restore-at N] [--resize-burst N]"
+const USAGE: []u8 = "render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH] [--interior] [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N] [--minimize-at N] [--restore-at N] [--resize-burst N] [--renderer forward|vis] [--debug-view NAME] [--time T] [--reproject-shots BASE] [--check-mip] [--pan] [--no-occlusion]"
 
 // A scripted change to the window at loop iteration `at`.
 union Act { minimize, restore, fullscreen, resize{ w: u32, h: u32 } }
@@ -35,6 +48,31 @@ const BURST: [6]Wh = [Wh{ w = 800, h = 600 }, Wh{ w = 1600, h = 900 }, Wh{ w = 6
 struct Options {
     headless: bool, width: u32, height: u32, frames: ?u32, shot: ?[]u8, resize_to: ?Wh, interior: bool, empty: bool, view: u32,
     fullscreen: bool, actions: [16]Action, action_count: u32, path: render::Path = render::Path::forward,
+    scene_view: ?[]u8 = null,                      // a materials scene camera: materials, mip, tree
+    debug_view: render::DebugView = render::DebugView::none,
+    time: f32 = 0.0,
+    reproject: ?[]u8 = null,
+    check_mip: bool = false,
+    pan: bool = false,                             // headless: the camera turns and slides each frame
+    occlusion: bool = true,                        // --no-occlusion: the visibility path's pyramid tests off
+}
+
+// A decimal number (digits, one point).
+fn parse_f32 { s: []u8 } -> ?f32 {
+    if s.len == 0 { return null }
+    let mut whole: f32 = 0.0
+    let mut scale: f32 = 0.0
+    for c in s {
+        if c == '.' and scale == 0.0 {
+            scale = 1.0
+        } else if c >= '0' and c <= '9' {
+            whole = whole * 10.0 + @as(f32, c - '0')
+            if scale > 0.0 { scale = scale * 10.0 }
+        } else {
+            return null
+        }
+    }
+    return if scale > 0.0 { whole / scale } else { whole }
 }
 
 struct Wh { w: u32, h: u32 }
@@ -88,6 +126,23 @@ fn parse_options { args: Args } -> !Options {
             else { return bad_args{ why = "--renderer forward|vis" } }
         } else if a == "--fullscreen" {
             o.fullscreen = true
+        } else if a == "--check-mip" {
+            o.check_mip = true
+        } else if a == "--pan" {
+            o.pan = true
+        } else if a == "--no-occlusion" {
+            o.occlusion = false
+        } else if a == "--debug-view" or a == "--time" or a == "--reproject-shots" {
+            if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
+            let v = args[i + 1]
+            i = i + 1
+            if a == "--debug-view" {
+                o.debug_view = render::parse_debug_view{ name = v } ifnull { return bad_args{ why = "--debug-view: a render::DebugView name" } }
+            } else if a == "--time" {
+                o.time = parse_f32{ s = v } ifnull { return bad_args{ why = "--time T" } }
+            } else {
+                o.reproject = v
+            }
         } else if a == "--size" or a == "--frames" or a == "--shot" or a == "--resize-to" or a == "--view"
             or a == "--fullscreen-at" or a == "--minimize-at" or a == "--restore-at" or a == "--resize-burst" {
             if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
@@ -98,7 +153,11 @@ fn parse_options { args: Args } -> !Options {
             } else if a == "--shot" {
                 o.shot = v
             } else if a == "--view" {
-                o.view = parse_u32{ s = v } ifnull { return bad_args{ why = "--view N" } }
+                if v == "materials" or v == "mip" or v == "tree" {
+                    o.scene_view = v
+                } else {
+                    o.view = parse_u32{ s = v } ifnull { return bad_args{ why = "--view N|materials|mip|tree" } }
+                }
             } else if a == "--resize-to" {
                 o.resize_to = parse_size{ s = v } ifnull { return bad_args{ why = "--resize-to WxH" } }
             } else if a == "--size" {
@@ -197,14 +256,17 @@ fn move_fly { mut sdl: sdl::Sdl, mut fly: Fly, input: plat::Input, dt: f32 } {
 
 fn make_frame {
     fly: Fly, instances: []render::Instance, lights: []render::PointLight, hud: []render::HudItem, time: f32, interior: f32,
+    materials_scene: bool,
 } -> render::Frame {
     let sky_zenith = render::color_from_srgb{ r = 64, g = 112, b = 190 }
     let sky_horizon = render::color_from_srgb{ r = 200, g = 196, b = 190 }
+    // The materials scene: a higher sun from the side, dimmer, so the lights and the normal map read.
+    let sun_dir = if materials_scene { math::Vec3{ x = -0.6, y = 0.5, z = 0.45 } } else { math::Vec3{ x = -0.75, y = 0.45, z = 0.22 } }
     return render::Frame{
         camera = render::Camera{ pos = fly.pos, rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }, fov_y = 1.1, near = 0.1, far = 2000.0 },
         sun = render::Sun{
-            direction = math::vec3::normalize{ v = math::Vec3{ x = -0.75, y = 0.45, z = 0.22 } },
-            color = render::Color{ r = 1.0, g = 0.78, b = 0.55, a = 1.0 }, intensity = 4.0, ..
+            direction = math::vec3::normalize{ v = sun_dir },
+            color = render::Color{ r = 1.0, g = 0.78, b = 0.55, a = 1.0 }, intensity = if materials_scene { 2.2 } else { 4.0 }, ..
         },
         sky = render::Sky{ zenith = sky_zenith, horizon = sky_horizon, ground = render::color_from_srgb{ r = 80, g = 74, b = 64 } },
         fog = render::Fog{ color = render::color_from_srgb{ r = 190, g = 188, b = 185 }, density = 0.0045, height_falloff = 0.04, base_height = 0.0 },
@@ -220,7 +282,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
     let opts = try parse_options{ args }
     let mut h = heap::new{ &mem }
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
-        width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", fullscreen = opts.fullscreen, path = opts.path, ..
+        width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", fullscreen = opts.fullscreen, path = opts.path,
+        debug_view = opts.debug_view, occlusion = opts.occlusion, ..
     } }
     let result = run_demo{ &io, &fs, &sdl, &r, &h, opts }
     render::destroy{ &r }
@@ -235,18 +298,33 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
     _ = @fmt(&io, "render_demo: {} {}x{}{}{}\n", render::device_name{ r = &r }, r.width, r.height,
         if opts.headless { " headless" } else { "" }, if render::is_fullscreen{ r } { " fullscreen" } else { "" })
 
-    let meshes = try scene::upload_meshes{ &r, &h }
     let mut instances: [96]render::Instance
-    let count = if opts.empty { 0 } else { scene::build{ m = meshes, out = instances[..] } }
     let all_lights = scene::lights{}
-    let lights: []render::PointLight = if opts.empty { all_lights[..0] } else { all_lights[..] }
-    let mut hud: [16]render::HudItem
-    // Cell (0, 0), 2 m in, looking north-north-west across both cells.
-    let mut fly = match opts.view {
-        1 => Fly{ pos = world::make_pos{ cx = 0, cy = 0, x = 7.0, y = 4.5, z = scene::height_at{ cx = 0, cy = 0, x = 7.0, y = 4.5 } + 1.7 }, yaw = 0.55, pitch = -0.35 },
-        2 => Fly{ pos = world::make_pos{ cx = 0, cy = 0, x = 30.0, y = -20.0, z = 45.0 }, yaw = 0.3, pitch = -0.55 },
-        else => Fly{ pos = world::make_pos{ cx = 0, cy = 0, x = 6.0, y = 2.0, z = scene::height_at{ cx = 0, cy = 0, x = 6.0, y = 2.0 } + 2.2 }, yaw = 0.35, pitch = -0.1 },
+    let mut lights: []render::PointLight = if opts.empty { all_lights[..0] } else { all_lights[..] }
+    let mut count: usize = 0
+    let materials_scene = opts.scene_view != null
+    let mut fly = Fly{ pos = world::make_pos{ cx = 0, cy = 0, x = 6.0, y = 2.0, z = 0.0 }, yaw = 0.0, pitch = 0.0 }
+    let mut mat_lights = slice::empty(render::PointLight){}
+    if opts.scene_view is some{ value = name } {
+        let ms = try materials::build_scene{ &r, heap = &h }
+        for k in 0..ms.count { instances[k] = ms.instances[k] }
+        count = ms.count
+        mat_lights = ms.lights
+        lights = mat_lights
+        let eye = materials::find_eye{ name }
+        fly = Fly{ pos = eye.pos, yaw = eye.yaw, pitch = eye.pitch }
+    } else {
+        let meshes = try scene::upload_meshes{ &r, &h }
+        count = if opts.empty { 0 } else { scene::build{ m = meshes, out = instances[..] } }
+        // Cell (0, 0), 2 m in, looking north-north-west across both cells.
+        fly = match opts.view {
+            1 => Fly{ pos = world::make_pos{ cx = 0, cy = 0, x = 7.0, y = 4.5, z = scene::height_at{ cx = 0, cy = 0, x = 7.0, y = 4.5 } + 1.7 }, yaw = 0.55, pitch = -0.35 },
+            2 => Fly{ pos = world::make_pos{ cx = 0, cy = 0, x = 30.0, y = -20.0, z = 45.0 }, yaw = 0.3, pitch = -0.55 },
+            else => Fly{ pos = world::make_pos{ cx = 0, cy = 0, x = 6.0, y = 2.0, z = scene::height_at{ cx = 0, cy = 0, x = 6.0, y = 2.0 } + 2.2 }, yaw = 0.35, pitch = -0.1 },
+        }
     }
+    defer _ = alloc::resize(render::PointLight, heap::Heap){ realloc = heap::alloc, heap = &h, mem = mat_lights, count = 0 }
+    let mut hud: [16]render::HudItem
 
     let clock = plat::start_clock{ &sdl }
     let mut resize_at: ?u32 = null
@@ -307,13 +385,19 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
             paced.max = @max(paced.max, dt)
         }
         if not opts.headless { move_fly{ &sdl, &fly, input, dt = @as(f32, @min(dt, 0.1)) } }
+        if opts.pan and opts.headless {
+            // 0.15 m right and 0.006 rad left a frame: the motion debug view has something to show.
+            let rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }
+            fly.pos = world::offset_pos{ p = fly.pos, d = math::vec3::scale{ v = render::camera_right{ rot }, s = 0.15 } }
+            fly.yaw = fly.yaw + 0.006
+        }
         if render::is_minimized{ r } { skipped = skipped + 1 }
         let size = render::output_size{ r }
-        let hud_count = if opts.empty { 0 } else { scene::build_hud{ width = size.width, height = size.height, frames, out = hud[..] } }
-        let t = if opts.headless { @as(f32, frames) / 60.0 } else { @as(f32, now) }
+        let hud_count = if opts.empty or materials_scene { 0 } else { scene::build_hud{ width = size.width, height = size.height, frames, out = hud[..] } }
+        let t = opts.time + (if opts.headless { @as(f32, frames) / 60.0 } else { @as(f32, now) })
         try render::draw_frame{ &r, frame = make_frame{
             fly, instances = instances[..count], lights, hud = hud[..hud_count], time = t,
-            interior = if opts.interior { 1.0 } else { 0.0 },
+            interior = if opts.interior { 1.0 } else { 0.0 }, materials_scene,
         } }
         if frames > WARMUP or opts.headless { render::add_pass_times{ totals = &gpu_times, times = render::read_pass_times{ &r } } }
         frames = frames + 1
@@ -329,6 +413,9 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
     }
     print_pass_averages{ &io, totals = gpu_times }
     print_cull_stats{ &io, stats = render::read_stats{ &r } }
+    if opts.reproject is some{ value = base } {
+        try take_reproject_shots{ &io, &fs, &r, &h, base, fly, instances = instances[..count], lights, materials_scene, time = opts.time + @as(f32, frames) / 60.0 }
+    }
     if not opts.headless {
         let size = render::output_size{ r }
         _ = @fmt(&io, "render_demo: output {}x{}, fullscreen {}, {} frames skipped while minimized\n", size.width, size.height, render::is_fullscreen{ r }, skipped)
@@ -337,6 +424,46 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         try render::save_screenshot{ &r, &fs, path }
         _ = @fmt(&io, "render_demo: wrote {}\n", path)
     }
+    if opts.check_mip {
+        let eye = materials::find_eye{ name = opts.scene_view ifnull "mip" }
+        let m = materials::check_mip{ px = try render::read_pixels{ &r }, eye }
+        let ok = m.pixels > 1000 and m.mean <= 0.06 and m.within >= 99.0
+        _ = @fmt(&io, "render_demo: mip check: {} plane pixels, mean error {:.4} levels, worst {:.3}, {:.2}% within 0.25 (limits mean 0.06, 99%): {}\n",
+            m.pixels, m.mean, m.worst, m.within, if ok { "PASS" } else { "FAIL" })
+        if not ok { return mip_check_failed }
+    }
+}
+
+error mip_check_failed
+
+// The reproject test's frames (headless), all with the reproject view (render::DebugView): the
+// first camera twice (the second frame shows the first unmoved: BASE_previous.png), then the
+// camera moved, at the next 1/60 s (BASE_reprojected.png: the first camera's picture moved by the
+// motion vectors), then the moved camera again at the same time (unmoved: BASE_current.png).
+fn take_reproject_shots {
+    mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, base: []u8, fly: Fly,
+    instances: []render::Instance, lights: []render::PointLight, materials_scene: bool, time: f32,
+} -> ! {
+    let mut moved = fly
+    let rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }
+    moved.pos = world::offset_pos{ p = fly.pos, d = math::vec3::scale{ v = render::camera_right{ rot }, s = 0.3 } }
+    moved.yaw = fly.yaw + 0.02
+    let none: []render::HudItem = slice::empty(render::HudItem){}
+    let t2 = time + 1.0 / 60.0
+    render::set_debug_view{ &r, view = render::DebugView::reproject }
+    let names: [3][]u8 = ["previous", "reprojected", "current"]
+    for k in 0..4 {
+        let eye = if k < 2 { fly } else { moved }
+        try render::draw_frame{ &r, frame = make_frame{ fly = eye, instances, lights, hud = none, time = if k < 2 { time } else { t2 }, interior = 0.0, materials_scene } }
+        if k > 0 {
+            let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+            defer utf8::free{ b = &b }
+            try @fmt(&b, "{}_{}.png", base, names[k - 1])
+            try render::save_screenshot{ &r, &fs, path = utf8::view{ b }.bytes }
+        }
+    }
+    render::set_debug_view{ &r, view = render::DebugView::none }
+    _ = @fmt(&io, "render_demo: wrote {}_previous.png, {}_reprojected.png and {}_current.png\n", base, base, base)
 }
 
 // One line: each pass's average GPU time, the whole frame's last.
@@ -350,7 +477,8 @@ fn print_pass_averages { mut io: Io, totals: render::PassTotals } {
 // The visibility path's culling counts (nothing on the forward path).
 fn print_cull_stats { mut io: Io, stats: render::Stats } {
     if stats.frame == 0 { return }
-    _ = @fmt(&io, "render_demo: culling (total, after instance culling, phase 1, phase 2): instances {} {} {} {}; meshlets {} {} {} {}\n",
+    _ = @fmt(&io, "render_demo: culling (total, after instance culling, phase 1, phase 2): instances {} {} {} {}; meshlets {} {} {} {}; blend meshlets skipped {}\n",
         stats.instances.total, stats.instances.after_instance_cull, stats.instances.phase1, stats.instances.phase2,
-        stats.meshlets.total, stats.meshlets.after_instance_cull, stats.meshlets.phase1, stats.meshlets.phase2)
+        stats.meshlets.total, stats.meshlets.after_instance_cull, stats.meshlets.phase1, stats.meshlets.phase2, stats.blend_meshlets)
+    _ = @fmt(&io, "render_demo: light grid: {} lights, {} cell entries, built in {:.3} ms (CPU)\n", stats.lights, stats.light_refs, stats.light_grid_ms)
 }

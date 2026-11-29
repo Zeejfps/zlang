@@ -12,8 +12,12 @@
 // sends everything else to phase 2, which tests it against the occluders' pyramid. Phase 2's
 // tests use the pyramid built from phase 1's depth, so anything visible in the final image passes
 // them: the result is the same as drawing everything.
+// Materials: a blend-mode material's meshlets are skipped and counted (STAT_BLEND; forward+
+// draws them, render step 3b); a deforming one's bounds grow by its sway (deform.slang moves a
+// vertex at most that far), and it skips the normal cone test, as a double-sided one does.
 #define VIS_WRITES
 #include "scene.slang"
+#include "material.slang"
 
 static const uint MODE_INSTANCES_1 = 0;
 static const uint MODE_INSTANCES_2 = 1;
@@ -210,6 +214,9 @@ void test_instance(uint i, uint phase) {
         add_stat(STAT_INSTANCES + 2, mesh.triangle_count);
     }
     Sphere s = place_sphere(inst, mesh.sphere);
+    if ((mesh.flags & MESH_DEFORMS) != 0) {
+        s.r += vf.times.z;
+    }
     if (!in_frustum(s)) {
         return;
     }
@@ -276,9 +283,18 @@ bool is_backfacing(Instance inst, VisMeshlet m) {
 void test_meshlet(uint instance, uint meshlet, uint phase, bool late) {
     Instance inst = instances[instance];
     VisMeshlet m = meshlets[meshlet];
+    GpuMaterial mat = materials[m.material];
     Sphere s = place_sphere(inst, m.sphere);
+    bool deforms = material_model(mat) == MODEL_FOLIAGE;
+    if (deforms) {
+        s.r += abs(mat.params.x);
+    }
     if (!late) {
-        if (!in_frustum(s) || is_backfacing(inst, m)) {
+        if (material_alpha(mat) == ALPHA_BLEND) {
+            add_stat(STAT_BLEND, 1);
+            return;
+        }
+        if (!in_frustum(s) || (!deforms && !is_double_sided(mat) && is_backfacing(inst, m))) {
             return;
         }
     }

@@ -1,0 +1,278 @@
+// Materials as data and their textures (PIPELINE.md, Frame: materials are data, one material
+// library). render::upload_texture puts a texture in the bindless array (binding 25, every
+// frame slot's set: update after bind); render::upload_material writes a GpuMaterial row of the
+// materials table (binding 26), read by shaders/vis/material.slang and nothing else. Both paths
+// keep the materials on the CPU (their models decide how meshes are culled); only the
+// visibility path uploads anything: the forward path accepts textures and materials and
+// ignores them.
+//   materials   GpuMaterial[VIS_MAX_MATERIALS]: 80 bytes (material.slang's), row 0 the default
+//               material (vertex colour x tint, roughness 0.8, albedo x Instance.emissive)
+//   textures    an Image per texture, its view swizzled to (r, r, r, 1) for one-channel formats
+namespace rvk {
+    const VIS_MAX_MATERIALS: u32 = 4096
+    const NO_TEXTURE: u32 = 0xFFFFFFFF
+    // GpuMaterial.textures[3]: the shading model, the alpha mode << 8, and flags.
+    const MATERIAL_ALPHA_SHIFT: u32 = 8
+    const MATERIAL_DOUBLE_SIDED: u32 = 1 << 10
+    const MATERIAL_TRIPLANAR: u32 = 1 << 11
+    const MATERIAL_ALBEDO_EMITS: u32 = 1 << 12           // the default material: albedo x Instance.emissive
+
+    error too_many_textures{ max: u32 }
+    error too_many_materials{ max: u32 }
+    error unknown_texture{ index: u32 }
+    error unknown_material{ index: u32 }
+    // A texture's data doesn't match its size and format: which level, its bytes, the bytes wanted.
+    error bad_texture{ level: usize, bytes: usize, expected: usize }
+    // update_material can't change a material's shading model or alpha mode: meshes were culled
+    // and drawn by them (the mesh's MESH_DEFORMS, the ID pass's alpha test).
+    error material_kind_changed{ index: u32 }
+
+    // material.slang's GpuMaterial.
+    struct GpuMaterial {
+        base_color: math::Vec4,                    // linear rgba
+        emissive: math::Vec4,                      // rgb linear emission, w roughness
+        params: math::Vec4,                        // the shading model's
+        misc: math::Vec4,                          // x metallic, y alpha cutoff, z, w uv scale
+        textures: [4]u32,                          // colour, normal, ORM (NO_TEXTURE: none), flags
+    }
+
+    struct VisMaterials {
+        table: Buffer = Buffer{ .. },
+        images: []mut Image = slice::empty(Image){},   // by TextureId; 0 is the scene's white texture
+    }
+
+    fn create_vis_materials { mut b: Backend } -> ! {
+        if @size_of(GpuMaterial) != 80 { return bad_layout{ what = "the materials table (vis/material.ctx)" } }
+        let mut g = b.gpu
+        b.vis.materials.table = try create_buffer{ vkc = &g, d = &b.dev, size = @as(u64, VIS_MAX_MATERIALS) * 80,
+            usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
+        b.vis.materials.images = try alloc::make(Image, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, VIS_TEXTURES) }
+        try write_gpu_material{ &b, index = 0, m = b.materials[0] }
+    }
+
+    fn destroy_vis_materials { mut b: Backend } {
+        let mut g = b.gpu
+        destroy_buffer{ vkc = &g, d = &b.dev, b = b.vis.materials.table }
+        // Image 0 is the scene's white texture, destroyed with the scene.
+        for im at i in b.vis.materials.images {
+            if i > 0 and i < @as(usize, b.texture_count) { destroy_image{ vkc = &g, d = &b.dev, im } }
+        }
+        _ = alloc::resize(Image, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.vis.materials.images, count = 0 }
+    }
+
+    // ---- textures
+
+    fn find_texture_format { f: render::TextureFormat } -> i32 {
+        return match f {
+            rgba8_srgb => vk::FORMAT_R8G8B8A8_SRGB,
+            rgba8_linear => vk::FORMAT_R8G8B8A8_UNORM,
+            r8 => vk::FORMAT_R8_UNORM,
+            bc7_srgb => vk::FORMAT_BC7_SRGB_BLOCK,
+            bc7_linear => vk::FORMAT_BC7_UNORM_BLOCK,
+            bc5 => vk::FORMAT_BC5_UNORM_BLOCK,
+            bc4 => vk::FORMAT_BC4_UNORM_BLOCK,
+        }
+    }
+
+    // A format's unit: texels a side (1, or 4 for block formats) and its bytes.
+    struct TexelUnit { side: u32, bytes: u32 }
+
+    fn find_texel_unit { f: render::TextureFormat } -> TexelUnit {
+        return match f {
+            rgba8_srgb | rgba8_linear => TexelUnit{ side = 1, bytes = 4 },
+            r8 => TexelUnit{ side = 1, bytes = 1 },
+            bc7_srgb | bc7_linear | bc5 => TexelUnit{ side = 4, bytes = 16 },
+            bc4 => TexelUnit{ side = 4, bytes = 8 },
+        }
+    }
+
+    fn find_level_size { size: u32, level: usize } -> u32 { return @max(size >> @as(u32, level), 1) }
+
+    // Checks a texture's levels against its size and format.
+    fn check_texture { t: render::TextureData } -> ! {
+        let mut full: usize = 1
+        while (@max(t.width, t.height) >> @as(u32, full)) > 0 { full = full + 1 }
+        if t.width == 0 or t.height == 0 or t.levels.len == 0 or t.levels.len > full {
+            return bad_texture{ level = t.levels.len, bytes = 0, expected = full }
+        }
+        let u = find_texel_unit{ f = t.format }
+        for data at k in t.levels {
+            let w = find_level_size{ size = t.width, level = k }
+            let h = find_level_size{ size = t.height, level = k }
+            let expected = @as(usize, (w + u.side - 1) / u.side) * @as(usize, (h + u.side - 1) / u.side) * @as(usize, u.bytes)
+            if data.len != expected { return bad_texture{ level = k, bytes = data.len, expected } }
+        }
+    }
+
+    // render::upload_texture.
+    fn upload_texture { mut b: Backend, texture: render::TextureData } -> !render::TextureId {
+        try check_texture{ t = texture }
+        if b.texture_count >= VIS_TEXTURES { return too_many_textures{ max = VIS_TEXTURES } }
+        let id = b.texture_count
+        if b.vis.on {
+            let im = try create_texture_image{ &b, t = texture }
+            b.vis.materials.images[id] = im
+            b.texture_count = b.texture_count + 1
+            try fill_texture{ &b, im, t = texture }
+            for s in b.vis.slots {
+                write_vis_image{ &b, set = s.set, binding = 25, element = id, kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, view = im.view, layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, sampler = 0 }
+            }
+        } else {
+            b.texture_count = b.texture_count + 1
+        }
+        return render::TextureId{ index = id }
+    }
+
+    // The texture's image and a view of all its levels; one-channel formats read as grey.
+    fn create_texture_image { mut b: Backend, t: render::TextureData } -> !Image {
+        let mut g = b.gpu
+        let d = &b.dev
+        let format = find_texture_format{ f = t.format }
+        let levels = @as(u32, t.levels.len)
+        let mut im = Image{ format, width = t.width, height = t.height, levels, .. }
+        let info = vk::ImageCreateInfo{ format, extent = vk::Extent3D{ width = t.width, height = t.height, depth = 1 }, mip_levels = levels,
+            usage = vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST, .. }
+        try vk::check{ call = "vkCreateImage", result = vk::vkCreateImage{ vk = &g, device = d.device, create_info = &info, allocator = null, image = &im.image } }
+        let mut req: vk::MemoryRequirements
+        vk::vkGetImageMemoryRequirements{ vk = &g, device = d.device, image = im.image, requirements = &req }
+        let kind = try find_memory_type{ d, bits = req.memory_type_bits, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
+        let alloc_info = vk::MemoryAllocateInfo{ allocation_size = req.size, memory_type_index = kind, .. }
+        try vk::check{ call = "vkAllocateMemory", result = vk::vkAllocateMemory{ vk = &g, device = d.device, allocate_info = &alloc_info, allocator = null, memory = &im.memory } }
+        try vk::check{ call = "vkBindImageMemory", result = vk::vkBindImageMemory{ vk = &g, device = d.device, image = im.image, memory = im.memory, offset = 0 } }
+        let grey = t.format == render::TextureFormat::r8 or t.format == render::TextureFormat::bc4
+        let components = if grey {
+            vk::ComponentMapping{ r = vk::COMPONENT_SWIZZLE_R, g = vk::COMPONENT_SWIZZLE_R, b = vk::COMPONENT_SWIZZLE_R, a = vk::COMPONENT_SWIZZLE_ONE }
+        } else {
+            vk::ComponentMapping{ .. }
+        }
+        let vinfo = vk::ImageViewCreateInfo{
+            image = im.image, format, components,
+            subresource_range = vk::ImageSubresourceRange{ aspect_mask = vk::IMAGE_ASPECT_COLOR, level_count = levels, .. }, ..
+        }
+        try vk::check{ call = "vkCreateImageView", result = vk::vkCreateImageView{ vk = &g, device = d.device, create_info = &vinfo, allocator = null, view = &im.view } }
+        return im
+    }
+
+    // Copies every level into the image through the staging buffer, as many whole (block) rows
+    // at a time as fit, and leaves it in SHADER_READ_ONLY.
+    fn fill_texture { mut b: Backend, im: Image, t: render::TextureData } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        let cmd = try begin_once{ vkc = &g, d }
+        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+            image = im.image, new_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels = im.levels,
+            src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE, ..
+        } }
+        try end_once{ vkc = &g, d }
+        let u = find_texel_unit{ f = t.format }
+        let staging = mapped_bytes{ b = b.staging }
+        for data at k in t.levels {
+            let w = find_level_size{ size = t.width, level = k }
+            let h = find_level_size{ size = t.height, level = k }
+            let row_bytes = @as(usize, (w + u.side - 1) / u.side) * @as(usize, u.bytes)
+            let rows = @as(usize, (h + u.side - 1) / u.side)
+            let per_copy = @max(staging.len / row_bytes, 1)
+            let mut row: usize = 0
+            while row < rows {
+                let n = @min(per_copy, rows - row)
+                slice::copy(u8){ dst = staging[..n * row_bytes], src = data[row * row_bytes..(row + n) * row_bytes] }
+                let y = @as(u32, row) * u.side
+                let region = vk::BufferImageCopy{
+                    image_subresource = vk::ImageSubresourceLayers{ mip_level = @as(u32, k), .. },
+                    image_offset = vk::Offset3D{ x = 0, y = @as(i32, y), z = 0 },
+                    image_extent = vk::Extent3D{ width = w, height = @min(@as(u32, n) * u.side, h - y), depth = 1 }, ..
+                }
+                let c = try begin_once{ vkc = &g, d }
+                vk::vkCmdCopyBufferToImage{ vk = &g, cmd = c, buffer = b.staging.buffer, image = im.image, image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count = 1, regions = &region }
+                try end_once{ vkc = &g, d }
+                row = row + n
+            }
+        }
+        let done = try begin_once{ vkc = &g, d }
+        record_image_barrier{ vkc = &g, cmd = done, barrier = ImageBarrier{
+            image = im.image, old_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, levels = im.levels,
+            src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, dst_access = vk::ACCESS_2_SHADER_READ, ..
+        } }
+        try end_once{ vkc = &g, d }
+    }
+
+    // ---- materials
+
+    fn check_texture_ref { b: Backend, t: ?render::TextureId } -> ! {
+        if t is some{ value = x } { if x.index >= b.texture_count { return unknown_texture{ index = x.index } } }
+    }
+
+    fn find_texture_index { t: ?render::TextureId } -> u32 {
+        if t is some{ value = x } { return x.index }
+        return NO_TEXTURE
+    }
+
+    // The material's row of the GPU table.
+    fn make_gpu_material { m: render::Material, albedo_emits: bool } -> GpuMaterial {
+        let mut flags = @as(u32, @as(u8, m.model)) | (@as(u32, @as(u8, m.alpha)) << MATERIAL_ALPHA_SHIFT)
+        if m.double_sided { flags = flags | MATERIAL_DOUBLE_SIDED }
+        if m.triplanar { flags = flags | MATERIAL_TRIPLANAR }
+        if albedo_emits { flags = flags | MATERIAL_ALBEDO_EMITS }
+        let c = m.base_color
+        let e = m.emissive
+        return GpuMaterial{
+            base_color = v4{ x = c.r, y = c.g, z = c.b, w = c.a },
+            emissive = v4{ x = e.r, y = e.g, z = e.b, w = @clamp(m.roughness, 0.0, 1.0) },
+            params = v4{ x = m.params[0], y = m.params[1], z = m.params[2], w = m.params[3] },
+            misc = v4{ x = @clamp(m.metallic, 0.0, 1.0), y = m.alpha_cutoff, z = m.uv_scale.x, w = m.uv_scale.y },
+            textures = [find_texture_index{ t = m.color_texture }, find_texture_index{ t = m.normal_texture }, find_texture_index{ t = m.orm_texture }, flags],
+        }
+    }
+
+    fn write_gpu_material { mut b: Backend, index: u32, m: render::Material } -> ! {
+        let row = make_gpu_material{ m, albedo_emits = index == 0 }
+        try upload_bytes{ &b, dst = b.vis.materials.table.buffer, dst_offset = @as(u64, index) * 80, bytes = @slice(@cast(*u8, &row), 80) }
+    }
+
+    // Whether a material's vertices move (deform.slang): foliage. update_material keeps the
+    // model, so a mesh's MESH_DEFORMS stays right.
+    fn is_deforming { b: Backend, material: u32 } -> bool {
+        return material < b.material_count and b.materials[material].model == render::ShadingModel::foliage
+    }
+
+    // How far a material sways its vertices (deform.slang): a foliage material's wind, meters.
+    fn find_material_sway { b: Backend, material: u32 } -> f32 {
+        if material >= b.material_count { return 0.0 }
+        let m = b.materials[material]
+        if m.model != render::ShadingModel::foliage { return 0.0 }
+        return math::abs{ x = m.params[0] }
+    }
+
+    // render::upload_material.
+    fn upload_material { mut b: Backend, material: render::Material } -> !render::MaterialId {
+        if b.material_count >= VIS_MAX_MATERIALS { return too_many_materials{ max = VIS_MAX_MATERIALS } }
+        try check_texture_ref{ b, t = material.color_texture }
+        try check_texture_ref{ b, t = material.normal_texture }
+        try check_texture_ref{ b, t = material.orm_texture }
+        let index = b.material_count
+        b.materials[index] = material
+        b.material_count = b.material_count + 1
+        b.max_sway = @max(b.max_sway, find_material_sway{ b, material = index })
+        if b.vis.on { try write_gpu_material{ &b, index, m = material } }
+        return render::MaterialId{ index }
+    }
+
+    // render::update_material: the same model and alpha mode, anything else new. Frames already
+    // recorded are finished first (the table is rewritten in place).
+    fn update_material { mut b: Backend, id: render::MaterialId, material: render::Material } -> ! {
+        if id.index >= b.material_count { return unknown_material{ index = id.index } }
+        let old = b.materials[id.index]
+        if old.model != material.model or old.alpha != material.alpha { return material_kind_changed{ index = id.index } }
+        try check_texture_ref{ b, t = material.color_texture }
+        try check_texture_ref{ b, t = material.normal_texture }
+        try check_texture_ref{ b, t = material.orm_texture }
+        b.materials[id.index] = material
+        // The largest sway only grows: a mesh's bounds stay padded by it.
+        b.max_sway = @max(b.max_sway, find_material_sway{ b, material = id.index })
+        if b.vis.on {
+            try wait_idle{ &b }
+            try write_gpu_material{ &b, index = id.index, m = material }
+        }
+    }
+}

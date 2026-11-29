@@ -121,26 +121,53 @@ else
     failed=1
 fi
 
-# Each vis shot against its forward twin. Same shading maths; what differs (measured over the 7
-# shots, RTX 4090): a few pixels where the mesh and vertex shaders' rounding meet differently
-# (mean <= 0.005, max up to 230 on single pixels), and the mine chamber's coincident wall faces,
-# whose depth tie the forward path settles by draw order and the visibility path by its meshlet
-# key (render_vk/PIPELINE.md, Frame): mean 0.21, 0.45 % of pixels over 8. Limits: mean 0.5, 1 %
-# of pixels over 8 (about twice the worst measured); a missing object or a wrong light is far
-# more.
+# Each vis shot against its forward twin: a sanity limit, not equality. The visibility path
+# lights through the material library and deferred lighting (Lambert + GGX, ambient specular,
+# windowed point lights without the forward path's Blinn-Phong spot), so every lit pixel differs
+# a little. Measured over the 7 shots (RTX 4090): mean 7.0 to 10.7 a channel, 0.5 to 7.3 % of
+# pixels over 24. Limits: mean 20, 15 % of pixels over 24 (about twice the worst): a black or
+# blown-out frame, a missing sun or a lost light is mean 40 and more.
 twins_ok=1
 twins_worst=""
 for f in engine/slice/out/playthrough/*.png; do
     n=$(basename "$f")
-    line=$("$diff_exe" "$pv/$n" "$f" --threshold 8 --max-mean 0.5 --max-diff 255 --max-over 1.0 2>&1) || { twins_ok=0; echo "    $line"; }
-    twins_worst="$twins_worst $(echo "$line" | grep -o '[0-9.]*% of pixels' | cut -d% -f1)"
+    line=$("$diff_exe" "$pv/$n" "$f" --threshold 24 --max-mean 20 --max-diff 255 --max-over 15 2>&1) || { twins_ok=0; echo "    $line"; }
+    twins_worst="$twins_worst $(echo "$line" | grep -o 'mean [0-9.]*' | head -1 | cut -d' ' -f2)"
 done
 if [ $twins_ok = 1 ]; then
-    echo "PASS vis shots vs forward (% of pixels over 8 per shot:$twins_worst; limit 1)"
+    echo "PASS vis shots vs forward (mean per shot:$twins_worst; limits mean 20, 15 % over 24)"
 else
     echo "FAIL vis shots vs forward (image_diff lines above)"
     failed=1
 fi
+
+# Determinism: the vis playthrough again, in a second run; every shot pixel-identical.
+pv2=engine/slice/out/playthrough_vis_2
+rm -rf "$pv2"
+det_ok=1
+if ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --script "$(vis_script "$tests/playthrough.script" "$pv2")" > "$logs/playthrough_vis_2.log" 2>&1 \
+    && validation_ok "$logs/playthrough_vis_2.log"; then
+    det_n=0
+    for f in "$pv"/*.png; do
+        line=$("$diff_exe" "$f" "$pv2/$(basename "$f")" 2>&1) || { det_ok=0; echo "    $line"; }
+        det_n=$((det_n + 1))
+    done
+else
+    det_ok=0
+fi
+if [ $det_ok = 1 ] && [ "$det_n" -ge 7 ]; then
+    echo "PASS vis determinism ($det_n shots of two runs pixel-identical; $(validated "$logs/playthrough_vis_2.log"))"
+else
+    echo "FAIL vis determinism ($logs/playthrough_vis_2.log; image_diff lines above)"
+    failed=1
+fi
+# The step's comparison pairs (engine/slice/out/compare/step3a/).
+cmp_dir=engine/slice/out/compare/step3a
+mkdir -p "$cmp_dir"
+for n in 02_outpost_mara 05_chamber_sentinel; do
+    cp "engine/slice/out/playthrough/$n.png" "$cmp_dir/${n}_forward.png" 2>/dev/null
+    cp "$pv/$n.png" "$cmp_dir/${n}_vis.png" 2>/dev/null
+done
 
 # Conservative culling: the same shots with the pyramid tests off (--no-occlusion) must be pixel-
 # identical, and so must views.script's (a hill from close, the mine looking out, the cabin from
@@ -231,6 +258,63 @@ else
     grep -h -m3 "error\|panic\|^validation" "$logs/render_demo_vis.log" "$logs/render_demo_vis_windowed.log" | sed 's/^/    /'
     failed=1
 fi
+# The materials view (engine/trials/render_demo/materials.ctx), validated, its shots in
+# $cmp_dir: the scene, its G-buffer views, the tree at two times (they must differ: it sways), the
+# mip check (the mip view's levels against the analytic ones: mean 0.06, 99 % within a quarter
+# level), the 200 lights' timing line, and the same swaying frames with and without occlusion
+# culling.
+rd() { ENGINE_VALIDATE=1 kotor/tools/ctxc run engine/trials/render_demo -- --renderer vis --headless "$@"; }
+mat_ok=1
+: > "$logs/materials.log"
+rd --frames 60 --view materials --shot "$cmp_dir/materials.png" >> "$logs/materials.log" 2>&1 || mat_ok=0
+for v in albedo normals roughness metallic emissive model light_count; do
+    rd --frames 2 --view materials --debug-view $v --shot "$cmp_dir/materials_$v.png" >> "$logs/materials.log" 2>&1 || mat_ok=0
+done
+rd --frames 10 --view materials --pan --debug-view motion --shot "$cmp_dir/materials_motion.png" >> "$logs/materials.log" 2>&1 || mat_ok=0
+rd --frames 1 --view tree --time 0 --shot "$cmp_dir/tree_t0.png" >> "$logs/materials.log" 2>&1 || mat_ok=0
+rd --frames 1 --view tree --time 1.3 --shot "$cmp_dir/tree_t1.3.png" >> "$logs/materials.log" 2>&1 || mat_ok=0
+rd --frames 1 --view tree --time 1.3 --debug-view triangles --shot "$cmp_dir/tree_t1.3_triangles.png" >> "$logs/materials.log" 2>&1 || mat_ok=0
+rd --frames 2 --view mip --debug-view mip --check-mip --shot "$cmp_dir/mip.png" >> "$logs/materials.log" 2>&1 || mat_ok=0
+"$diff_exe" "$cmp_dir/tree_t0.png" "$cmp_dir/tree_t1.3.png" > /dev/null 2>&1 && { mat_ok=0; echo "    the tree didn't move between t = 0 and 1.3"; }
+# Culling stays conservative under deformation: 30 swaying frames, with and without the pyramid
+# tests, pixel-identical (the tree from close, and the whole view).
+for v in tree materials; do
+    rd --frames 30 --view $v --shot "$cmp_dir/${v}_occlusion.png" >> "$logs/materials.log" 2>&1 || mat_ok=0
+    rd --frames 30 --view $v --no-occlusion --shot "$cmp_dir/${v}_no_occlusion.png" >> "$logs/materials.log" 2>&1 || mat_ok=0
+    line=$("$diff_exe" "$cmp_dir/${v}_occlusion.png" "$cmp_dir/${v}_no_occlusion.png" 2>&1) || { mat_ok=0; echo "    $line"; }
+done
+[ "$(grep -c '^validation: 0 errors, 0 warnings' "$logs/materials.log")" = 17 ] || mat_ok=0
+if [ $mat_ok = 1 ]; then
+    echo "PASS materials view (17 runs validated, 0 warnings; swaying views identical without occlusion culling; $(grep -o 'mip check: .*within 0.25' "$logs/materials.log"); $(grep -m1 -o 'light grid: .*(CPU)' "$logs/materials.log"); lighting $(grep -m1 -o 'lighting [0-9.]*' "$logs/materials.log" | cut -d' ' -f2) ms)"
+else
+    echo "FAIL materials view ($logs/materials.log):"
+    grep -m3 "FAIL\|error\|panic\|^validation: [1-9]" "$logs/materials.log" | sed 's/^/    /'
+    failed=1
+fi
+
+# Motion vectors: the reproject view (last frame's picture moved by this frame's vectors) after
+# the camera moved 0.3 m and turned 0.02 rad, against the moved camera's own picture, leaving out
+# what it marks disoccluded. The demo's smooth scene (view 0): measured mean 0.04, 0.18 % of
+# pixels over 8 (not reprojecting: mean 1.9, 3.2 %); limits mean 0.2, 1 %. The materials view's
+# glyph texture blurs under bilinear resampling: measured mean 2.3 against 26.0 unmoved; limit:
+# a fifth of the unmoved error.
+mv_ok=1
+for v in 0 materials; do
+    rd --frames 10 --view $v --reproject-shots "$cmp_dir/reproject_$v" > "$logs/reproject_$v.log" 2>&1 && validation_ok "$logs/reproject_$v.log" || mv_ok=0
+done
+mv0=$("$diff_exe" "$cmp_dir/reproject_0_reprojected.png" "$cmp_dir/reproject_0_current.png" --mask-magenta --threshold 8 --max-mean 0.2 --max-diff 255 --max-over 1 2>&1) || mv_ok=0
+base_m=$("$diff_exe" "$cmp_dir/reproject_materials_previous.png" "$cmp_dir/reproject_materials_current.png" --max-mean 255 --max-diff 255 --max-over 100 2>&1 | grep -o 'mean [0-9.]*' | head -1 | cut -d' ' -f2)
+limit_m=$(awk "BEGIN { print $base_m / 5 }")
+mvm=$("$diff_exe" "$cmp_dir/reproject_materials_reprojected.png" "$cmp_dir/reproject_materials_current.png" --mask-magenta --threshold 8 --max-mean "$limit_m" --max-diff 255 --max-over 100 2>&1) || mv_ok=0
+if [ $mv_ok = 1 ]; then
+    echo "PASS motion vectors (view 0 reprojected: $(echo "$mv0" | tail -1 | grep -o 'mean [0-9.]*, max [0-9]*, [0-9.]*% of pixels over 8'), $(echo "$mv0" | head -1 | grep -o '[0-9.]*% of pixels masked'); materials: $(echo "$mvm" | tail -1 | grep -o 'mean [0-9.]*' | head -1) against $base_m unmoved, limit $limit_m)"
+else
+    echo "FAIL motion vectors ($logs/reproject_*.log):"
+    echo "$mv0" | sed 's/^/    /'
+    echo "$mvm" | sed 's/^/    /'
+    failed=1
+fi
+
 if ENGINE_VALIDATE=1 kotor/tools/ctxc test engine/trials/render_demo render_vk_tests > "$logs/render_vk_tests.log" 2>&1; then
     echo "PASS render_vk tests ($(tail -1 "$logs/render_vk_tests.log"); validated: 0 errors, 0 warnings expected)"
 else

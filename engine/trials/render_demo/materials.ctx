@@ -1,0 +1,428 @@
+// The materials view (`--view materials`, `mip`, `tree`): the visibility path's material
+// library, G-buffer, deferred lighting and light grid on test objects, around ORIGIN in cell
+// (0, 0):
+//   a 200 x 200 m ground plane, textured (a checker with glyphs, mipped; a bevelled normal map
+//     in BC5; an ORM map in BC7) at 4 m a repeat: seen at a grazing angle from `mip`
+//   a sphere grid: roughness 0.05 .. 1 across; dielectric red, then metal gold; then one sphere
+//     per model: skin, unlit, emissive (default), terrain, and a blend sphere the opaque path
+//     skips (Stats.blend_meshlets)
+//   a grate quad (mask, double-sided), a triplanar block (BC7 sRGB bricks, BC5 normals), an R8
+//     and a BC4 tile (one-channel textures read as grey)
+//   a tree: a trunk and leaf cards, foliage (the leaves masked, double-sided, translucent),
+//     swaying in the wind (`tree` looks at it; --time sets the clock)
+//   200 point lights of random colours over the area (the light grid)
+namespace materials {
+    const ORIGIN_X: f32 = 64.0
+    const ORIGIN_Y: f32 = 40.0
+    const PLANE_SIZE: f32 = 200.0
+    const PLANE_REPEAT: f32 = 50.0                 // texture repeats across the plane: 4 m each
+    const GROUND_TEXELS: u32 = 512
+    const LIGHT_COUNT: usize = 200
+    const MAX_INSTANCES: usize = 32
+
+    struct Scene {
+        instances: [32]render::Instance,
+        count: usize,
+        lights: []mut render::PointLight,
+    }
+
+    fn at { x: f32, y: f32, z: f32 } -> world::Pos {
+        return world::make_pos{ cx = 0, cy = 0, x = ORIGIN_X + x, y = ORIGIN_Y + y, z }
+    }
+
+    fn white {} -> render::Rgba8 { return render::Rgba8{ r = 255, g = 255, b = 255, a = 255 } }
+
+    // A mesh being built: vertices, their UVs, indices.
+    struct Builder {
+        vertices: list::List(render::Vertex, heap::Heap),
+        uvs: list::List(math::Vec2, heap::Heap),
+        indices: list::List(u32, heap::Heap),
+    }
+
+    fn new_builder { heap: *mut heap::Heap } -> Builder {
+        return Builder{
+            vertices = list::new(render::Vertex){ realloc = heap::alloc, heap },
+            uvs = list::new(math::Vec2){ realloc = heap::alloc, heap },
+            indices = list::new(u32){ realloc = heap::alloc, heap },
+        }
+    }
+
+    fn free_builder { mut b: Builder } {
+        list::free{ list = &b.vertices }
+        list::free{ list = &b.uvs }
+        list::free{ list = &b.indices }
+    }
+
+    // A quad: corner `o`, edges `u` (uv u from 0 to 1) and `v` (uv v from 1 to 0, up the image),
+    // facing u x v, counter-clockwise from the front.
+    fn add_quad { mut b: Builder, o: math::Vec3, u: math::Vec3, v: math::Vec3, color: render::Rgba8 } -> ! {
+        let n = math::vec3::normalize{ v = math::vec3::cross{ a = u, b = v } }
+        let first = @as(u32, b.vertices.len)
+        let corners: [4]math::Vec3 = [o, math::vec3::add{ a = o, b = u }, math::vec3::add{ a = math::vec3::add{ a = o, b = u }, b = v }, math::vec3::add{ a = o, b = v }]
+        let uvs: [4]math::Vec2 = [math::Vec2{ x = 0.0, y = 1.0 }, math::Vec2{ x = 1.0, y = 1.0 }, math::Vec2{ x = 1.0, y = 0.0 }, math::Vec2{ x = 0.0, y = 0.0 }]
+        for c at k in corners {
+            try list::push{ list = &b.vertices, item = render::Vertex{ pos = c, normal = n, color } }
+            try list::push{ list = &b.uvs, item = uvs[k] }
+        }
+        for i in [0, 1, 2, 0, 2, 3] { try list::push{ list = &b.indices, item = first + @as(u32, i) } }
+    }
+
+    // A mesh's whole index list as one section of `material`.
+    fn upload_with { mut r: render::Renderer, b: Builder, sections: []render::MeshSection } -> !render::MeshId {
+        return render::upload_mesh{ &r, mesh = render::MeshData{
+            vertices = list::items{ list = b.vertices }, indices = list::items{ list = b.indices }, uvs = list::items{ list = b.uvs }, sections,
+        } }
+    }
+
+    fn one_section { count: usize, material: render::MaterialId } -> [1]render::MeshSection {
+        return [render::MeshSection{ first_index = 0, index_count = @as(u32, count), material }]
+    }
+
+    // A generated texture uploaded (its levels freed).
+    fn upload_levels { mut r: render::Renderer, mut h: heap::Heap, levels: textures::Levels, format: render::TextureFormat } -> !render::TextureId {
+        defer textures::free_levels{ &h, levels }
+        return render::upload_texture{ &r, texture = textures::view_texture{ levels, format } }
+    }
+
+    struct Textures {
+        ground: render::TextureId, ground_normal: render::TextureId, ground_orm: render::TextureId,
+        grate: render::TextureId, leaf: render::TextureId, bricks: render::TextureId, ramp: render::TextureId, dot: render::TextureId,
+    }
+
+    fn make_textures { mut r: render::Renderer, mut h: heap::Heap } -> !Textures {
+        let ground = try textures::alloc_levels{ &h, size = GROUND_TEXELS, bytes_per_texel = 4 }
+        textures::draw_ground{ levels = ground }
+        textures::fill_rgba_mips{ levels = ground, srgb = true }
+        let ground_id = try upload_levels{ &r, &h, levels = ground, format = render::TextureFormat::rgba8_srgb }
+
+        let normals = try textures::alloc_levels{ &h, size = GROUND_TEXELS, bytes_per_texel = 4 }
+        defer textures::free_levels{ &h, levels = normals }
+        textures::draw_ground_normals{ levels = normals }
+        textures::fill_normal_mips{ levels = normals }
+        let normal_id = try upload_levels{ &r, &h, levels = try textures::encode_bc45{ &h, src = normals, two = true }, format = render::TextureFormat::bc5 }
+
+        let orm = try textures::alloc_levels{ &h, size = GROUND_TEXELS, bytes_per_texel = 4 }
+        defer textures::free_levels{ &h, levels = orm }
+        textures::draw_ground_orm{ levels = orm }
+        textures::fill_rgba_mips{ levels = orm, srgb = false }
+        let orm_id = try upload_levels{ &r, &h, levels = try textures::encode_bc7{ &h, src = orm }, format = render::TextureFormat::bc7_linear }
+
+        let grate = try textures::alloc_levels{ &h, size = 128, bytes_per_texel = 4 }
+        textures::draw_grate{ levels = grate }
+        textures::fill_rgba_mips{ levels = grate, srgb = true }
+        let grate_id = try upload_levels{ &r, &h, levels = grate, format = render::TextureFormat::rgba8_srgb }
+
+        let leaf = try textures::alloc_levels{ &h, size = 128, bytes_per_texel = 4 }
+        textures::draw_leaf{ levels = leaf }
+        textures::fill_rgba_mips{ levels = leaf, srgb = true }
+        let leaf_id = try upload_levels{ &r, &h, levels = leaf, format = render::TextureFormat::rgba8_srgb }
+
+        let bricks = try textures::alloc_levels{ &h, size = 256, bytes_per_texel = 4 }
+        defer textures::free_levels{ &h, levels = bricks }
+        textures::draw_bricks{ levels = bricks }
+        textures::fill_rgba_mips{ levels = bricks, srgb = true }
+        let bricks_id = try upload_levels{ &r, &h, levels = try textures::encode_bc7{ &h, src = bricks }, format = render::TextureFormat::bc7_srgb }
+
+        let ramp = try textures::alloc_levels{ &h, size = 64, bytes_per_texel = 4 }
+        defer textures::free_levels{ &h, levels = ramp }
+        textures::draw_ramp{ levels = ramp, radial = false }
+        textures::fill_rgba_mips{ levels = ramp, srgb = false }
+        let ramp_id = try upload_levels{ &r, &h, levels = try textures::take_red{ &h, src = ramp }, format = render::TextureFormat::r8 }
+
+        let dot = try textures::alloc_levels{ &h, size = 64, bytes_per_texel = 4 }
+        defer textures::free_levels{ &h, levels = dot }
+        textures::draw_ramp{ levels = dot, radial = true }
+        textures::fill_rgba_mips{ levels = dot, srgb = false }
+        let dot_id = try upload_levels{ &r, &h, levels = try textures::encode_bc45{ &h, src = dot, two = false }, format = render::TextureFormat::bc4 }
+
+        return Textures{ ground = ground_id, ground_normal = normal_id, ground_orm = orm_id, grate = grate_id, leaf = leaf_id, bricks = bricks_id, ramp = ramp_id, dot = dot_id }
+    }
+
+    fn color { r: f32, g: f32, b: f32 } -> render::Color { return render::Color{ r, g, b, a = 1.0 } }
+
+    // Uploads the textures, materials and meshes, and lays out the instances and lights.
+    fn build_scene { mut r: render::Renderer, heap: *mut heap::Heap } -> !Scene {
+        let t = try make_textures{ &r, h = heap }
+        let mut s = Scene{ instances = [render::Instance{ mesh = render::MeshId{ index = 0 }, pos = at{ x = 0.0, y = 0.0, z = 0.0 }, rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = color{ r = 1.0, g = 1.0, b = 1.0 }, .. }; 32], count = 0, lights = slice::empty(render::PointLight){} }
+        let one = math::vec3::splat{ s = 1.0 }
+        let up = math::quat::identity{}
+        let plain = color{ r = 1.0, g = 1.0, b = 1.0 }
+
+        // The ground plane: 16 x 16 quads, uv 0..1 across.
+        let ground_mat = try render::upload_material{ &r, material = render::Material{
+            color_texture = t.ground, normal_texture = t.ground_normal, orm_texture = t.ground_orm,
+            uv_scale = math::Vec2{ x = PLANE_REPEAT, y = PLANE_REPEAT }, roughness = 1.0, metallic = 1.0, ..
+        } }
+        let mut plane = new_builder{ heap }
+        defer free_builder{ b = &plane }
+        let n: u32 = 16
+        let step = PLANE_SIZE / @as(f32, n)
+        for j in 0..n {
+            for i in 0..n {
+                let o = math::Vec3{ x = -PLANE_SIZE * 0.5 + @as(f32, i) * step, y = -PLANE_SIZE * 0.5 + @as(f32, j) * step, z = 0.0 }
+                let first = @as(u32, plane.vertices.len)
+                try add_quad{ b = &plane, o, u = math::Vec3{ x = step, y = 0.0, z = 0.0 }, v = math::Vec3{ x = 0.0, y = step, z = 0.0 }, color = white{} }
+                // add_quad's uvs are the quad's own: make them the plane's.
+                for k in 0..4 {
+                    let p = list::items{ list = plane.vertices }[first + k].pos
+                    list::items{ list = plane.uvs }[first + k] = math::Vec2{ x = (p.x + PLANE_SIZE * 0.5) / PLANE_SIZE, y = (PLANE_SIZE * 0.5 - p.y) / PLANE_SIZE }
+                }
+            }
+        }
+        let plane_sections = one_section{ count = plane.indices.len, material = ground_mat }
+        let plane_mesh = try upload_with{ &r, b = plane, sections = plane_sections[..] }
+        try push_instance{ &s, inst = render::Instance{ mesh = plane_mesh, pos = at{ x = 0.0, y = 0.0, z = 0.0 }, rot = up, scale = one, tint = plain, occluder = true, .. } }
+
+        // The sphere grid.
+        let sphere = try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap, radius = 0.5, segments = 32, rings = 16, color = white{} }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap, mesh = sphere }
+        let roughness: [5]f32 = [0.05, 0.25, 0.5, 0.75, 1.0]
+        for k in 0..5 {
+            let rk = roughness[k]
+            let x = -3.0 + @as(f32, k) * 1.5
+            let dielectric = try render::upload_material{ &r, material = render::Material{ base_color = color{ r = 0.65, g = 0.08, b = 0.05 }, roughness = rk, metallic = 0.0, .. } }
+            let metal = try render::upload_material{ &r, material = render::Material{ base_color = color{ r = 1.0, g = 0.77, b = 0.34 }, roughness = rk, metallic = 1.0, .. } }
+            try push_sphere{ &r, &s, mesh_data = sphere, material = dielectric, pos = at{ x, y = 5.0, z = 0.6 } }
+            try push_sphere{ &r, &s, mesh_data = sphere, material = metal, pos = at{ x, y = 6.5, z = 0.6 } }
+        }
+        let models: [5]render::Material = [
+            render::Material{ model = render::ShadingModel::skin, base_color = color{ r = 0.8, g = 0.55, b = 0.42 }, roughness = 0.5, .. },
+            render::Material{ model = render::ShadingModel::unlit, base_color = color{ r = 1.0, g = 0.45, b = 0.1 }, .. },
+            render::Material{ base_color = color{ r = 0.2, g = 0.2, b = 0.2 }, emissive = color{ r = 4.0, g = 2.0, b = 0.5 }, roughness = 0.4, .. },
+            render::Material{ model = render::ShadingModel::terrain, base_color = color{ r = 0.35, g = 0.5, b = 0.2 }, .. },
+            render::Material{ base_color = render::Color{ r = 0.3, g = 0.6, b = 1.0, a = 0.4 }, alpha = render::AlphaMode::blend, roughness = 0.1, .. },
+        ]
+        for m at k in models {
+            let id = try render::upload_material{ &r, material = m }
+            try push_sphere{ &r, &s, mesh_data = sphere, material = id, pos = at{ x = -3.0 + @as(f32, k) * 1.5, y = 8.0, z = 0.6 } }
+        }
+        // The emissive sphere's emission is scaled by its instance's.
+        s.instances[s.count - 3].emissive = 1.0
+
+        // The grate: a 2 m vertical quad facing the camera (-Y), masked, double-sided.
+        let grate_mat = try render::upload_material{ &r, material = render::Material{
+            color_texture = t.grate, alpha = render::AlphaMode::mask, double_sided = true, uv_scale = math::Vec2{ x = 2.0, y = 2.0 }, roughness = 0.6, ..
+        } }
+        let mut grate = new_builder{ heap }
+        defer free_builder{ b = &grate }
+        try add_quad{ b = &grate, o = math::Vec3{ x = -1.0, y = 0.0, z = 0.0 }, u = math::Vec3{ x = 2.0, y = 0.0, z = 0.0 }, v = math::Vec3{ x = 0.0, y = 0.0, z = 2.0 }, color = white{} }
+        let grate_sections = one_section{ count = grate.indices.len, material = grate_mat }
+        let grate_mesh = try upload_with{ &r, b = grate, sections = grate_sections[..] }
+        try push_instance{ &s, inst = render::Instance{ mesh = grate_mesh, pos = at{ x = -6.5, y = 5.5, z = 0.0 }, rot = render::look_rotation{ yaw = 0.35, pitch = 0.0 }, scale = one, tint = plain, .. } }
+
+        // The triplanar block.
+        let block_mat = try render::upload_material{ &r, material = render::Material{
+            color_texture = t.bricks, normal_texture = t.ground_normal, triplanar = true, uv_scale = math::Vec2{ x = 0.5, y = 0.5 }, roughness = 0.75, ..
+        } }
+        let cube = try render::make_box(heap::Heap){ realloc = heap::alloc, heap, size = math::vec3::splat{ s = 1.6 }, color = white{} }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap, mesh = cube }
+        let cube_sections = one_section{ count = cube.indices.len, material = block_mat }
+        let cube_mesh = try render::upload_mesh{ &r, mesh = render::MeshData{ vertices = cube.vertices, indices = cube.indices, sections = cube_sections[..], .. } }
+        try push_instance{ &s, inst = render::Instance{ mesh = cube_mesh, pos = at{ x = 6.0, y = 5.0, z = 0.8 }, rot = render::look_rotation{ yaw = 0.5, pitch = 0.0 }, scale = one, tint = plain, .. } }
+
+        // The one-channel tiles: R8 (a ramp) and BC4 (a dot), read as grey.
+        for k in 0..2 {
+            let m = try render::upload_material{ &r, material = render::Material{ color_texture = if k == 0 { t.ramp } else { t.dot }, double_sided = true, .. } }
+            let mut tile = new_builder{ heap }
+            defer free_builder{ b = &tile }
+            try add_quad{ b = &tile, o = math::Vec3{ x = -0.5, y = 0.0, z = 0.0 }, u = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 }, v = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, color = white{} }
+            let sections = one_section{ count = tile.indices.len, material = m }
+            let mesh = try upload_with{ &r, b = tile, sections = sections[..] }
+            try push_instance{ &s, inst = render::Instance{ mesh, pos = at{ x = -5.2 + @as(f32, k) * 1.2, y = 2.5, z = 0.05 }, rot = up, scale = one, tint = plain, .. } }
+        }
+
+        // The tree: bark and leaves, both swaying.
+        let bark = try render::upload_material{ &r, material = render::Material{
+            model = render::ShadingModel::foliage, base_color = color{ r = 0.28, g = 0.18, b = 0.1 }, params = [0.25, 0.0, 5.0, 0.0], roughness = 0.9, ..
+        } }
+        let leaves = try render::upload_material{ &r, material = render::Material{
+            model = render::ShadingModel::foliage, color_texture = t.leaf, alpha = render::AlphaMode::mask, double_sided = true,
+            params = [0.25, 0.6, 5.0, 0.0], roughness = 0.6, ..
+        } }
+        let tree = try build_tree{ &r, heap, bark, leaves }
+        try push_instance{ &s, inst = render::Instance{ mesh = tree, pos = at{ x = 9.0, y = 10.0, z = 0.0 }, rot = up, scale = one, tint = plain, .. } }
+
+        s.lights = try make_lights{ heap }
+        return s
+    }
+
+    fn push_instance { mut s: Scene, inst: render::Instance } -> ! {
+        if s.count >= MAX_INSTANCES { return bad_scene }
+        s.instances[s.count] = inst
+        s.count = s.count + 1
+    }
+
+    error bad_scene
+
+    fn push_sphere { mut r: render::Renderer, mut s: Scene, mesh_data: render::MeshBuffers, material: render::MaterialId, pos: world::Pos } -> ! {
+        let sections = one_section{ count = mesh_data.indices.len, material }
+        let mesh = try render::upload_mesh{ &r, mesh = render::MeshData{ vertices = mesh_data.vertices, indices = mesh_data.indices, sections = sections[..], .. } }
+        try push_instance{ &s, inst = render::Instance{ mesh, pos, rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = color{ r = 1.0, g = 1.0, b = 1.0 }, .. } }
+    }
+
+    // A trunk (a tapered 8-sided prism, 3.4 m) and 40 leaf cards (0.9 m quads) around its top,
+    // in two sections: bark, then leaves.
+    fn build_tree { mut r: render::Renderer, heap: *mut heap::Heap, bark: render::MaterialId, leaves: render::MaterialId } -> !render::MeshId {
+        let mut b = new_builder{ heap }
+        defer free_builder{ b = &b }
+        let sides: u32 = 8
+        let height: f32 = 3.4
+        let brown = render::Rgba8{ r = 255, g = 255, b = 255, a = 255 }
+        for k in 0..sides {
+            let a0 = @as(f32, k) / @as(f32, sides) * math::TAU
+            let a1 = @as(f32, k + 1) / @as(f32, sides) * math::TAU
+            let p0 = math::Vec3{ x = 0.18 * math::cosf{ x = a0 }, y = 0.18 * math::sinf{ x = a0 }, z = 0.0 }
+            let p1 = math::Vec3{ x = 0.18 * math::cosf{ x = a1 }, y = 0.18 * math::sinf{ x = a1 }, z = 0.0 }
+            let q1 = math::Vec3{ x = 0.08 * math::cosf{ x = a1 }, y = 0.08 * math::sinf{ x = a1 }, z = height }
+            let q0 = math::Vec3{ x = 0.08 * math::cosf{ x = a0 }, y = 0.08 * math::sinf{ x = a0 }, z = height }
+            let first = @as(u32, b.vertices.len)
+            let mid = (a0 + a1) * 0.5
+            let n = math::Vec3{ x = math::cosf{ x = mid }, y = math::sinf{ x = mid }, z = 0.03 }
+            for p in [p0, p1, q1, q0] {
+                try list::push{ list = &b.vertices, item = render::Vertex{ pos = p, normal = n, color = brown } }
+                try list::push{ list = &b.uvs, item = math::Vec2{ x = 0.0, y = 0.0 } }
+            }
+            for i in [0, 1, 2, 0, 2, 3] { try list::push{ list = &b.indices, item = first + @as(u32, i) } }
+        }
+        let bark_count = b.indices.len
+        let mut seed: u32 = 12345
+        for k in 0..40 {
+            seed = textures::hash{ x = seed + @as(u32, k) }
+            let yaw = @as(f32, seed % 1000) / 1000.0 * math::TAU
+            let tilt = (@as(f32, (seed >> 10) % 1000) / 1000.0 - 0.5) * 1.2
+            let ring = 0.3 + 0.9 * @as(f32, (seed >> 20) % 1000) / 1000.0
+            let z = 2.4 + 1.6 * @as(f32, textures::hash{ x = seed } % 1000) / 1000.0
+            let centre = math::Vec3{ x = ring * math::cosf{ x = yaw }, y = ring * math::sinf{ x = yaw }, z }
+            let rot = render::look_rotation{ yaw, pitch = tilt }
+            let u = math::quat::rotate{ q = rot, v = math::Vec3{ x = 0.9, y = 0.0, z = 0.0 } }
+            let v = math::quat::rotate{ q = rot, v = math::Vec3{ x = 0.0, y = 0.0, z = 0.9 } }
+            let o = math::vec3::sub{ a = centre, b = math::vec3::scale{ v = math::vec3::add{ a = u, b = v }, s = 0.5 } }
+            try add_quad{ b = &b, o, u, v, color = white{} }
+        }
+        let sections: [2]render::MeshSection = [
+            render::MeshSection{ first_index = 0, index_count = @as(u32, bark_count), material = bark },
+            render::MeshSection{ first_index = @as(u32, bark_count), index_count = @as(u32, b.indices.len - bark_count), material = leaves },
+        ]
+        return upload_with{ &r, b, sections = sections[..] }
+    }
+
+    // 200 lights of random hues over the 30 x 30 m in front of the camera, 0.3 to 1.3 m up, 2.5
+    // to 4 m in radius.
+    fn make_lights { heap: *mut heap::Heap } -> ![]mut render::PointLight {
+        let lights = try alloc::make(render::PointLight, heap::Heap){ realloc = heap::alloc, heap, count = LIGHT_COUNT }
+        for &l at i in lights {
+            let h0 = textures::hash{ x = @as(u32, i) * 3 + 1 }
+            let h1 = textures::hash{ x = @as(u32, i) * 3 + 2 }
+            let h2 = textures::hash{ x = @as(u32, i) * 3 + 3 }
+            let hue = @as(f32, h2 % 6000) / 1000.0
+            let c = find_hue{ h = hue }
+            l = render::PointLight{
+                pos = at{ x = -15.0 + 30.0 * @as(f32, h0 % 10000) / 10000.0, y = -2.0 + 30.0 * @as(f32, h1 % 10000) / 10000.0, z = 0.3 + @as(f32, (h0 >> 16) % 1000) / 1000.0 },
+                color = c, intensity = 1.2, radius = 2.5 + 1.5 * @as(f32, (h1 >> 16) % 1000) / 1000.0,
+            }
+        }
+        return lights
+    }
+
+    // A saturated colour of hue h (0..6).
+    fn find_hue { h: f32 } -> render::Color {
+        let x = 1.0 - math::abs{ x = math::fmodf{ x = h, y = 2.0 } - 1.0 }
+        let k = @as(u32, h)
+        return match k {
+            0 => color{ r = 1.0, g = x, b = 0.0 },
+            1 => color{ r = x, g = 1.0, b = 0.0 },
+            2 => color{ r = 0.0, g = 1.0, b = x },
+            3 => color{ r = 0.0, g = x, b = 1.0 },
+            4 => color{ r = x, g = 0.0, b = 1.0 },
+            else => color{ r = 1.0, g = 0.0, b = x },
+        }
+    }
+
+    // ---- cameras
+
+    struct Eye { pos: world::Pos, yaw: f32, pitch: f32 }
+
+    // `materials`: the grid, grate, block and tree from 2 m behind the origin; `mip`: low over
+    // the plane, looking away from everything along it (only plane and sky); `tree`: the tree
+    // from 5 m.
+    fn find_eye { name: []u8 } -> Eye {
+        if name == "mip" { return Eye{ pos = at{ x = 0.0, y = -10.0, z = 3.0 }, yaw = math::PI, pitch = -0.12 } }
+        if name == "tree" { return Eye{ pos = at{ x = 9.5, y = 4.5, z = 2.4 }, yaw = 0.0, pitch = 0.05 } }
+        return Eye{ pos = at{ x = 0.5, y = -2.5, z = 4.2 }, yaw = 0.0, pitch = -0.42 }
+    }
+
+    // ---- the mip check
+
+    // The level the shader's find_texture_lod gives for uv gradients dx, dy on a `texels` texture
+    // of `levels` levels (anisotropy 8).
+    fn find_lod { dx: math::Vec2, dy: math::Vec2, texels: f32, levels: u32 } -> f32 {
+        let rx = math::sqrtf{ x = dx.x * dx.x + dx.y * dx.y } * texels
+        let ry = math::sqrtf{ x = dy.x * dy.x + dy.y * dy.y } * texels
+        let rmax = @max(rx, ry)
+        let rmin = @max(@min(rx, ry), 1e-12)
+        let lod = math::logf{ x = @max(rmax / @min(rmax / rmin, 8.0), 1e-12) } / math::logf{ x = 2.0 }
+        return @clamp(lod, 0.0, @as(f32, levels - 1))
+    }
+
+    // Where the ray through pixel (px, py) meets the plane z = 0, in plane uv (times the repeat);
+    // null above the horizon.
+    fn find_plane_uv { eye: Eye, px: f32, py: f32, width: u32, height: u32 } -> ?math::Vec2 {
+        let rot = render::look_rotation{ yaw = eye.yaw, pitch = eye.pitch }
+        let fwd = render::camera_forward{ rot }
+        let right = render::camera_right{ rot }
+        let upv = render::camera_up{ rot }
+        let ty = math::tanf{ x = 1.1 * 0.5 }
+        let tx = ty * @as(f32, width) / @as(f32, height)
+        let nx = px / @as(f32, width) * 2.0 - 1.0
+        let ny = py / @as(f32, height) * 2.0 - 1.0
+        let dir = math::vec3::add{ a = fwd, b = math::vec3::sub{ a = math::vec3::scale{ v = right, s = nx * tx }, b = math::vec3::scale{ v = upv, s = ny * ty } } }
+        if dir.z >= -1e-6 { return null }
+        let t = -eye.pos.z / dir.z
+        // The eye's offset from the plane's centre (ORIGIN), then the hit's.
+        let x = eye.pos.x - ORIGIN_X + dir.x * t
+        let y = eye.pos.y - ORIGIN_Y + dir.y * t
+        // Past the plane's edge: the sky.
+        if math::abs{ x } > PLANE_SIZE * 0.5 or math::abs{ x = y } > PLANE_SIZE * 0.5 { return null }
+        return math::Vec2{ x = (x + PLANE_SIZE * 0.5) / PLANE_SIZE * PLANE_REPEAT, y = (PLANE_SIZE * 0.5 - y) / PLANE_SIZE * PLANE_REPEAT }
+    }
+
+    // The result of comparing the mip debug view with the analytic level.
+    struct MipCheck { pixels: u32, mean: f64, worst: f32, within: f64 }
+
+    // The `mip` view's pixels (DebugView::mip: grey = level / 16, display-linear) against the
+    // analytic level of every pixel that sees the plane: the uv's change over a pixel (central
+    // difference, half a pixel each way: exact to second order) through find_lod. Pixels within
+    // 2 rows of the horizon (sub-pixel footprints of kilometres) are left out.
+    fn check_mip { px: render::Pixels, eye: Eye } -> MipCheck {
+        let mut n: u32 = 0
+        let mut sum: f64 = 0.0
+        let mut worst: f32 = 0.0
+        let mut good: u32 = 0
+        let levels: u32 = 10
+        for y in 0..px.height {
+            for x in 0..px.width {
+                let fx = @as(f32, x) + 0.5
+                let fy = @as(f32, y) + 0.5
+                let c = find_plane_uv{ eye, px = fx, py = fy, width = px.width, height = px.height } ifnull { continue }
+                let r = find_plane_uv{ eye, px = fx + 0.5, py = fy, width = px.width, height = px.height } ifnull { continue }
+                let l = find_plane_uv{ eye, px = fx - 0.5, py = fy, width = px.width, height = px.height } ifnull { continue }
+                let d = find_plane_uv{ eye, px = fx, py = fy + 0.5, width = px.width, height = px.height } ifnull { continue }
+                let u = find_plane_uv{ eye, px = fx, py = fy - 2.5, width = px.width, height = px.height } ifnull { continue }
+                let upper = find_plane_uv{ eye, px = fx, py = fy - 0.5, width = px.width, height = px.height } ifnull { continue }
+                _ = c
+                _ = u
+                let dx = math::Vec2{ x = r.x - l.x, y = r.y - l.y }
+                let dy = math::Vec2{ x = d.x - upper.x, y = d.y - upper.y }
+                let expected = find_lod{ dx, dy, texels = @as(f32, GROUND_TEXELS), levels }
+                let at = (@as(usize, y) * @as(usize, px.width) + @as(usize, x)) * 4
+                let shown = render::decode_srgb{ c = px.rgba[at] } * 16.0
+                let err = math::abs{ x = shown - expected }
+                n = n + 1
+                sum = sum + @as(f64, err)
+                worst = @max(worst, err)
+                if err <= 0.25 { good = good + 1 }
+            }
+        }
+        return MipCheck{ pixels = n, mean = if n > 0 { sum / @as(f64, n) } else { 0.0 }, worst, within = if n > 0 { @as(f64, good) * 100.0 / @as(f64, n) } else { 0.0 } }
+    }
+}

@@ -111,7 +111,7 @@ namespace view {
             v.color = darken_rgba{ c = v.color, k }
         }
         if darkest > 0.98 { return }
-        let lit = try render::upload_mesh{ &r, mesh = render::MeshData{ vertices = list::items{ list = vertices }, indices = list::items{ list = indices } } }
+        let lit = try render::upload_mesh{ &r, mesh = render::MeshData{ vertices = list::items{ list = vertices }, indices = list::items{ list = indices }, .. } }
         try list::push{ list = &a.baked, item = Baked{ entity = id, pos = t.pos, rot = t.rot, lit } }
     }
 
@@ -166,7 +166,7 @@ namespace view {
         defer list::free{ list = &indices }
         try build_parts{ parts, level, step = 0.0, &vertices, &indices, heap }
         if indices.len == 0 { return null }
-        let id = try render::upload_mesh{ &r, mesh = render::MeshData{ vertices = list::items{ list = vertices }, indices = list::items{ list = indices } } }
+        let id = try render::upload_mesh{ &r, mesh = render::MeshData{ vertices = list::items{ list = vertices }, indices = list::items{ list = indices }, .. } }
         return id
     }
 

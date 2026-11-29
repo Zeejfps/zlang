@@ -1,61 +1,13 @@
-// The resolve (render_vk/vis/resolve.ctx): per pixel, the visibility buffer's triangle and
-// barycentrics (visibility.slang), then shading into the HDR target. The shading is the forward
-// path's (mesh.slang's fragment shader, sky.slang's where nothing was drawn), so both paths give
-// the same picture; step 3 replaces `shade_surface` with the material library and deferred
-// lighting and keeps the rest. Debug views (VisFrame.counts.w) colour by meshlet, instance,
-// triangle, depth or the phase that drew the pixel.
+// The material resolve (render_vk/vis/resolve.ctx; PIPELINE.md, Frame): per pixel, the visibility
+// buffer's triangle (deformed as drawn) and its barycentrics with their screen derivatives
+// (visibility.slang), the vertex attributes interpolated, the material library
+// (material.slang) -> the thin G-buffer. Also the motion vector: where the point was last frame
+// (last frame's transform and deformation time, last frame's camera) minus where it is; for the
+// sky, the camera's turn alone. Debug views that come from the triangle (meshlets, instances,
+// triangles, depth, phases) are written as the albedo; the mip view's level into the motion
+// target.
 #include "visibility.slang"
-
-// What the forward path's vertex shader passes on, interpolated at the pixel.
-struct Surface {
-    float3 rel;             // render-space position
-    float3 normal;          // not normalized
-    float3 albedo;          // linear vertex colour times the tint
-    float emissive;
-};
-
-Surface interpolate_surface(VisTriangle t, Barycentrics b) {
-    float3 scale = t.inst.scale_cell.xyz;
-    float3 n[3];
-    float3 albedo[3];
-    for (uint k = 0; k < 3; k++) {
-        n[k] = normalize(rotate_by(t.inst.rot, vertex_normal(t.v[k]) / scale));
-        albedo[k] = srgb_to_linear(vertex_color(t.v[k]).rgb) * t.inst.tint.rgb;
-    }
-    Surface s;
-    s.rel = interpolate(b, t.p[0], t.p[1], t.p[2]);
-    s.normal = interpolate(b, n[0], n[1], n[2]);
-    s.albedo = interpolate(b, albedo[0], albedo[1], albedo[2]);
-    s.emissive = t.inst.pos_emissive.w;
-    return s;
-}
-
-// The forward path's mesh fragment shader (mesh.slang).
-float3 shade_surface(Surface s) {
-    float3 n = normalize(s.normal);
-    float dist = length(s.rel);
-    float3 view = -s.rel / max(dist, 0.0001);
-    float3 c = shade(s.albedo, s.rel, n, view) + s.albedo * s.emissive;
-    float fog = fog_coverage(s.rel);
-    return lerp(c, fog_tint(-view), fog);
-}
-
-// The forward path's sky fragment shader (sky.slang), at the pixel's centre.
-float3 shade_sky(float2 pixel) {
-    float2 ndc = pixel / g.screen.xy * 2.0 - 1.0;
-    float3 dir = g.cam_fwd.xyz
-        + g.cam_right.xyz * (ndc.x / g.cam_right.w)
-        - g.cam_up.xyz * (ndc.y / g.cam_up.w);
-    float3 c = sky_radiance(normalize(dir));
-    if (g.sun_screen.w > 0.5) {
-        float d = length(pixel - g.sun_screen.xy);
-        float r = g.sun_screen.z;
-        float disc = 1.0 - smoothstep(r - 1.0, r + 1.0, d);
-        float fog = fog_coverage(normalize(dir) * g.cam_params.x);
-        c += g.sun_color.rgb * g.sun_dir.w * disc * 40.0 * (1.0 - g.cam_params.w) * (1.0 - 0.7 * fog);
-    }
-    return c;
-}
+#include "material.slang"
 
 float3 hash_color(uint x) {
     x ^= x >> 16;
@@ -66,10 +18,22 @@ float3 hash_color(uint x) {
     return float3(x & 0xFF, (x >> 8) & 0xFF, (x >> 16) & 0xFF) / 255.0 * 0.8 + 0.2;
 }
 
-// A debug view's colour, lit a little by the sun's direction so shapes read; divided by the
-// exposure, which the tonemap applies.
-float3 shade_debug(uint view, VisTriangle t, Surface s, uint2 pixel) {
-    float3 n = normalize(s.normal);
+// A render-space point of last frame's render space -> last frame's screen uv (0..1).
+float2 project_previous(float3 p) {
+    float x = dot(p, vf.prev_right.xyz) * vf.prev_right.w;
+    float y = -dot(p, vf.prev_up.xyz) * vf.prev_up.w;
+    float d = dot(p, vf.prev_fwd.xyz);
+    return float2(x, y) / d * 0.5 + 0.5;
+}
+
+// The view ray through `pixel`'s centre (render space, not unit).
+float3 find_view_ray(float2 pixel) {
+    float2 ndc = pixel / g.screen.xy * 2.0 - 1.0;
+    return g.cam_fwd.xyz + g.cam_right.xyz * (ndc.x / g.cam_right.w) - g.cam_up.xyz * (ndc.y / g.cam_up.w);
+}
+
+// A debug view drawn from the triangle, lit a little by a fixed direction so shapes read.
+float3 find_triangle_debug(uint view, VisTriangle t, float3 n, uint2 pixel) {
     float light = 0.45 + 0.55 * saturate(dot(n, normalize(float3(0.3, 0.4, 0.85))));
     float3 c;
     if (view == DEBUG_MESHLETS) {
@@ -95,7 +59,7 @@ float3 shade_debug(uint view, VisTriangle t, Surface s, uint2 pixel) {
             c = float3(1.0, 0.2, 0.1);
         }
     }
-    return c * light * 0.6 / max(g.sky_horizon.w, 0.0001);
+    return c * light * 0.8;
 }
 
 [shader("compute")]
@@ -104,17 +68,66 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= uint(g.screen.x) || id.y >= uint(g.screen.y)) {
         return;
     }
-    uint vid = id_image.Load(int3(id.xy, 0));
-    float2 pixel = float2(id.xy) + 0.5;
+    uint2 px = id.xy;
+    float2 pixel = float2(px) + 0.5;
+    float2 uv = pixel / g.screen.xy;
+    uint vid = id_image.Load(int3(px, 0));
     uint view = vf.counts.w;
-    float3 c;
     if (vid == NO_ID) {
-        c = view == DEBUG_NONE ? shade_sky(pixel) : float3(0.02, 0.02, 0.03) / max(g.sky_horizon.w, 0.0001);
-    } else {
-        VisTriangle t = fetch_triangle(vid);
-        Barycentrics b = compute_barycentrics(project(t.p[0]), project(t.p[1]), project(t.p[2]), pixel, g.screen.xy);
-        Surface s = interpolate_surface(t, b);
-        c = view == DEBUG_NONE ? shade_surface(s) : shade_debug(view, t, s, id.xy);
+        // The sky: only the camera's turn moves it.
+        float3 dir = find_view_ray(pixel);
+        gb_motion[px] = project_previous(dir) - uv;
+        return;
     }
-    hdr_out[id.xy] = float4(c, 1.0);
+    VisTriangle t = fetch_triangle(vid);
+    Barycentrics b = compute_barycentrics(project(t.p[0]), project(t.p[1]), project(t.p[2]), pixel, g.screen.xy);
+
+    MaterialInputs i;
+    i.position = interpolate(b, t.p[0], t.p[1], t.p[2]);
+    i.position_ddx = interpolate_ddx(b, t.p[0], t.p[1], t.p[2]);
+    i.position_ddy = interpolate_ddy(b, t.p[0], t.p[1], t.p[2]);
+    float3 geometric = normalize(cross(t.p[1] - t.p[0], t.p[2] - t.p[0]));
+    float3 scale = t.inst.scale_cell.xyz;
+    float3 n[3];
+    float2 uvs[3];
+    float4 colors[3];
+    for (uint k = 0; k < 3; k++) {
+        n[k] = normalize(rotate_by(t.inst.rot, vertex_normal(t.v[k]) / scale));
+        uvs[k] = vertex_uv(t.v[k]);
+        float4 c = vertex_color(t.v[k]);
+        colors[k] = float4(srgb_to_linear(c.rgb), c.a);
+    }
+    float3 normal = normalize(interpolate(b, n[0], n[1], n[2]));
+    // A back face (only drawn for a double-sided material): lit as the side seen.
+    if (dot(geometric, i.position) > 0.0) {
+        geometric = -geometric;
+        normal = -normal;
+    }
+    i.geometric_normal = geometric;
+    i.normal = normal;
+    i.uv = interpolate(b, uvs[0], uvs[1], uvs[2]);
+    i.uv_ddx = interpolate_ddx(b, uvs[0], uvs[1], uvs[2]);
+    i.uv_ddy = interpolate_ddy(b, uvs[0], uvs[1], uvs[2]);
+    i.vertex_color = interpolate(b, colors[0], colors[1], colors[2]);
+    i.tint = t.inst.tint.rgb;
+    i.emissive_scale = t.inst.pos_emissive.w;
+    i.material = t.material;
+
+    Surface s = evaluate_material(i);
+
+    // Where the point was last frame.
+    float3 prev[3];
+    fetch_previous_positions(t, prev);
+    float2 motion = project_previous(interpolate(b, prev[0], prev[1], prev[2])) - uv;
+
+    if (is_resolve_debug_view(view)) {
+        s.albedo = find_triangle_debug(view, t, geometric, px);
+    } else if (view == DEBUG_MIP) {
+        motion = float2(find_color_lod(i), 0.0);
+    }
+    gb_albedo[px] = float4(linear_to_srgb(saturate(s.albedo)), saturate(s.occlusion));
+    gb_normal[px] = float4(encode_octahedral(s.normal) * 0.5 + 0.5, encode_octahedral(geometric) * 0.5 + 0.5);
+    gb_material[px] = float4(saturate(s.roughness), saturate(s.metallic), float(s.model) / 255.0, saturate(s.param));
+    gb_emissive[px] = max(s.emissive, 0.0);
+    gb_motion[px] = motion;
 }

@@ -29,7 +29,7 @@ namespace app {
         occlusion: bool = true,
     }
 
-    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--renderer forward|vis] [--debug-view none|meshlets|instances|triangles|depth|phases] [--no-occlusion]"
+    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--renderer forward|vis] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject] [--no-occlusion]"
 
     fn parse_u32 { s: []u8 } -> ?u32 {
         if s.len == 0 or s.len > 9 { return null }
@@ -61,7 +61,7 @@ namespace app {
                     else if v == "vis" { o.path = render::Path::visibility }
                     else { return bad_args{ why = "--renderer forward|vis" } }
                 } else {
-                    o.debug_view = render::parse_debug_view{ name = v } ifnull { return bad_args{ why = "--debug-view none|meshlets|instances|triangles|depth|phases" } }
+                    o.debug_view = render::parse_debug_view{ name = v } ifnull { return bad_args{ why = "--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject" } }
                 }
             } else if a == "--size" or a == "--state" or a == "--script" or a == "--frames" or a == "--shot" or a == "--dump" or a == "--content" or a == "--frame-trace" or a == "--bench" {
                 if i + 1 >= args.len { return bad_args{ why = a } }

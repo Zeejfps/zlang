@@ -55,7 +55,7 @@ namespace rvk {
     struct Feature { name: []u8, holder: FeatureStruct, offset: usize }
 
     // PIPELINE.md, Device: what both paths may use, enabled once.
-    const FEATURES: [33]Feature = [
+    const FEATURES: [36]Feature = [
         // The visibility path's fragment shader reads SV_PrimitiveID, which slangc declares
         // with the Geometry capability (PIPELINE.md, Frame; friction/pipeline_gpu_driven.md 1).
         Feature{ name = "geometryShader", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_GEOMETRY_SHADER },
@@ -64,6 +64,10 @@ namespace rvk {
         Feature{ name = "shaderStorageImageArrayDynamicIndexing", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_SHADER_STORAGE_IMAGE_ARRAY_DYNAMIC_INDEXING },
         Feature{ name = "multiDrawIndirect", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_MULTI_DRAW_INDIRECT },
         Feature{ name = "textureCompressionBC", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_TEXTURE_COMPRESSION_BC },
+        // Material textures at grazing angles (the linear repeat sampler, 8x).
+        Feature{ name = "samplerAnisotropy", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_SAMPLER_ANISOTROPY },
+        // The G-buffer's storage images: RGBA16 unorm, RG16 float, B10G11R11 float.
+        Feature{ name = "shaderStorageImageExtendedFormats", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_SHADER_STORAGE_IMAGE_EXTENDED_FORMATS },
         Feature{ name = "shaderInt16", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_SHADER_INT16 },
         Feature{ name = "storageBuffer16BitAccess", holder = FeatureStruct::v11, offset = @offset_of(vk::PhysicalDeviceVulkan11Features, storage_buffer_16bit_access) },
         Feature{ name = "uniformAndStorageBuffer16BitAccess", holder = FeatureStruct::v11, offset = @offset_of(vk::PhysicalDeviceVulkan11Features, uniform_and_storage_buffer_16bit_access) },
@@ -87,6 +91,8 @@ namespace rvk {
         Feature{ name = "timelineSemaphore", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, timeline_semaphore) },
         Feature{ name = "bufferDeviceAddress", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, buffer_device_address) },
         Feature{ name = "synchronization2", holder = FeatureStruct::v13, offset = @offset_of(vk::PhysicalDeviceVulkan13Features, synchronization2) },
+        // A mask material's alpha test: slangc compiles `discard` to OpDemoteToHelperInvocation.
+        Feature{ name = "shaderDemoteToHelperInvocation", holder = FeatureStruct::v13, offset = @offset_of(vk::PhysicalDeviceVulkan13Features, shader_demote_to_helper_invocation) },
         Feature{ name = "dynamicRendering", holder = FeatureStruct::v13, offset = @offset_of(vk::PhysicalDeviceVulkan13Features, dynamic_rendering) },
         Feature{ name = "taskShader", holder = FeatureStruct::mesh, offset = @offset_of(vk::PhysicalDeviceMeshShaderFeatures, task_shader) },
         Feature{ name = "meshShader", holder = FeatureStruct::mesh, offset = @offset_of(vk::PhysicalDeviceMeshShaderFeatures, mesh_shader) },

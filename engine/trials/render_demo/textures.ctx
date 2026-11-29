@@ -1,0 +1,448 @@
+// Procedural textures for the materials view (materials.ctx), with full mip chains, and small
+// block encoders so every upload format is exercised: RGBA8 (sRGB and linear), R8, BC4, BC5,
+// BC7 (sRGB and linear). The encoders are simple (bounding-box endpoints, nearest palette
+// entry), enough for test pictures; real assets come from engine/trials/texture_tool.
+namespace textures {
+    // A texture's levels, owned (free_levels frees them).
+    struct Levels { data: []mut []mut u8, count: usize, size: u32 }
+
+    fn alloc_levels { mut h: heap::Heap, size: u32, bytes_per_texel: u32 } -> !Levels {
+        let mut count: usize = 1
+        while (size >> @as(u32, count)) > 0 { count = count + 1 }
+        let data = try alloc::make([]mut u8, heap::Heap){ realloc = heap::alloc, heap = &h, count }
+        for k in 0..count {
+            let s = @as(usize, @max(size >> @as(u32, k), 1))
+            data[k] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = s * s * @as(usize, bytes_per_texel) }
+        }
+        return Levels{ data, count, size }
+    }
+
+    fn free_levels { mut h: heap::Heap, levels: Levels } {
+        for k in 0..levels.count { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = levels.data[k], count = 0 } }
+        _ = alloc::resize([]mut u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = levels.data, count = 0 }
+    }
+
+    fn level_size { levels: Levels, k: usize } -> u32 { return @max(levels.size >> @as(u32, k), 1) }
+
+    // The texture data of `levels` in `format` (its levels' bytes as they are).
+    fn view_texture { levels: Levels, format: render::TextureFormat } -> render::TextureData {
+        // A []mut u8 has a []u8's layout: the levels read as read-only slices.
+        let read = @slice(@cast(*[]u8, levels.data.ptr), levels.count)
+        return render::TextureData{ width = levels.size, height = levels.size, format, levels = read }
+    }
+
+    fn encode_srgb { x: f32 } -> u8 {
+        let c = @clamp(x, 0.0, 1.0)
+        let s = if c <= 0.0031308 { c * 12.92 } else { 1.055 * math::powf{ x = c, y = 1.0 / 2.4 } - 0.055 }
+        return @round_saturate(u8, s * 255.0)
+    }
+
+    // Each level from the one before: 2 x 2 texels averaged (RGBA8; colour in linear light when
+    // `srgb`, alpha as it is).
+    fn fill_rgba_mips { levels: Levels, srgb: bool } {
+        for k in 1..levels.count {
+            let src = levels.data[k - 1]
+            let dst = levels.data[k]
+            let ss = @as(usize, level_size{ levels, k = k - 1 })
+            let ds = @as(usize, level_size{ levels, k })
+            for y in 0..ds {
+                for x in 0..ds {
+                    for c in 0..4 {
+                        let mut sum: f32 = 0.0
+                        for j in 0..2 {
+                            for i in 0..2 {
+                                let sx = @min(x * 2 + i, ss - 1)
+                                let sy = @min(y * 2 + j, ss - 1)
+                                let v = src[(sy * ss + sx) * 4 + c]
+                                sum = sum + (if srgb and c < 3 { render::decode_srgb{ c = v } } else { @as(f32, v) / 255.0 })
+                            }
+                        }
+                        let avg = sum * 0.25
+                        dst[(y * ds + x) * 4 + c] = if srgb and c < 3 { encode_srgb{ x = avg } } else { @round_saturate(u8, avg * 255.0) }
+                    }
+                }
+            }
+        }
+    }
+
+    // A normal map's levels: each from the one before, x and y averaged and the vector made
+    // unit again (r, g = x, y as 0.5 + v / 2).
+    fn fill_normal_mips { levels: Levels } {
+        for k in 1..levels.count {
+            let src = levels.data[k - 1]
+            let dst = levels.data[k]
+            let ss = @as(usize, level_size{ levels, k = k - 1 })
+            let ds = @as(usize, level_size{ levels, k })
+            for y in 0..ds {
+                for x in 0..ds {
+                    let mut n = math::Vec3{ x = 0.0, y = 0.0, z = 0.0 }
+                    for j in 0..2 {
+                        for i in 0..2 {
+                            let at = (@min(y * 2 + j, ss - 1) * ss + @min(x * 2 + i, ss - 1)) * 4
+                            let nx = @as(f32, src[at]) / 127.5 - 1.0
+                            let ny = @as(f32, src[at + 1]) / 127.5 - 1.0
+                            n = math::vec3::add{ a = n, b = math::Vec3{ x = nx, y = ny, z = math::sqrtf{ x = @max(1.0 - nx * nx - ny * ny, 0.0) } } }
+                        }
+                    }
+                    n = math::vec3::normalize{ v = n }
+                    let o = (y * ds + x) * 4
+                    dst[o] = @round_saturate(u8, (n.x * 0.5 + 0.5) * 255.0)
+                    dst[o + 1] = @round_saturate(u8, (n.y * 0.5 + 0.5) * 255.0)
+                    dst[o + 2] = @round_saturate(u8, (n.z * 0.5 + 0.5) * 255.0)
+                    dst[o + 3] = 255
+                }
+            }
+        }
+    }
+
+    fn hash { x: u32 } -> u32 {
+        let mut h = x *% 0x9E3779B9
+        h = (h ^ (h >> 15)) *% 0x2C1B3C6D
+        h = (h ^ (h >> 12)) *% 0x297A2D39
+        return h ^ (h >> 15)
+    }
+
+    fn put_rgba { data: []mut u8, at: usize, r: u8, g: u8, b: u8, a: u8 } {
+        data[at] = r
+        data[at + 1] = g
+        data[at + 2] = b
+        data[at + 3] = a
+    }
+
+    // ---- the pictures (level 0; RGBA8)
+
+    // The ground: a checker of 64-texel tiles with a dark grout line, each tile labelled with two
+    // glyphs of the HUD font at 2 texels a font pixel (text-like detail that blurs away in the
+    // mips).
+    fn draw_ground { levels: Levels } {
+        let size = @as(usize, levels.size)
+        let data = levels.data[0]
+        let chars: []u8 = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        for y in 0..size {
+            for x in 0..size {
+                let tx = x / 64
+                let ty = y / 64
+                let lx = x % 64
+                let ly = y % 64
+                let light = (tx + ty) % 2 == 0
+                let mut r: u8 = if light { 196 } else { 84 }
+                let mut g: u8 = if light { 186 } else { 104 }
+                let mut b: u8 = if light { 166 } else { 126 }
+                if lx < 2 or ly < 2 {
+                    r = 48
+                    g = 46
+                    b = 44
+                }
+                // Two glyphs, 16 x 16 texels each, at (16, 24) in the tile.
+                if ly >= 24 and ly < 40 and lx >= 16 and lx < 48 {
+                    let which = (lx - 16) / 16
+                    let code = chars[@as(usize, hash{ x = @as(u32, tx * 31 + ty * 7 + which) } % 32)]
+                    let gx = ((lx - 16) % 16) / 2
+                    let gy = (ly - 24) / 2
+                    let bits = render::FONT8X8[@as(usize, code) * 8 + gy]
+                    if ((bits >> @as(u8, gx)) & 1) != 0 {
+                        r = if light { 30 } else { 236 }
+                        g = if light { 34 } else { 230 }
+                        b = if light { 40 } else { 210 }
+                    }
+                }
+                put_rgba{ data, at = (y * size + x) * 4, r, g, b, a = 255 }
+            }
+        }
+    }
+
+    // The ground's height (0..1) at texel (x, y): tiles bevelled over 6 texels at their edges,
+    // and four round studs in each.
+    fn find_ground_height { x: i32, y: i32 } -> f32 {
+        let lx = @as(f32, ((x % 64) + 64) % 64) + 0.5
+        let ly = @as(f32, ((y % 64) + 64) % 64) + 0.5
+        let edge = @min(@min(lx, 64.0 - lx), @min(ly, 64.0 - ly))
+        let t = @clamp((edge - 1.0) / 6.0, 0.0, 1.0)
+        let mut h = t * t * (3.0 - 2.0 * t)
+        for c in [16.0, 48.0] {
+            for d in [16.0, 48.0] {
+                let dx = lx - c
+                let dy = ly - d
+                let r2 = (dx * dx + dy * dy) / 25.0
+                if r2 < 1.0 { h = h + 0.8 * math::sqrtf{ x = 1.0 - r2 } }
+            }
+        }
+        return h
+    }
+
+    // The ground's normal map (tangent space, +Y up: toward row 0) from its height.
+    fn draw_ground_normals { levels: Levels } {
+        let size = @as(usize, levels.size)
+        let data = levels.data[0]
+        let strength: f32 = 2.5
+        for y in 0..size {
+            for x in 0..size {
+                let xi = @as(i32, x)
+                let yi = @as(i32, y)
+                let du = (find_ground_height{ x = xi + 1, y = yi } - find_ground_height{ x = xi - 1, y = yi }) * 0.5
+                let dv = (find_ground_height{ x = xi, y = yi + 1 } - find_ground_height{ x = xi, y = yi - 1 }) * 0.5
+                // Y up is toward smaller v: dh/dY = -dh/dv.
+                let n = math::vec3::normalize{ v = math::Vec3{ x = -du * strength, y = dv * strength, z = 1.0 } }
+                put_rgba{ data, at = (y * size + x) * 4, r = @round_saturate(u8, (n.x * 0.5 + 0.5) * 255.0),
+                    g = @round_saturate(u8, (n.y * 0.5 + 0.5) * 255.0), b = @round_saturate(u8, (n.z * 0.5 + 0.5) * 255.0), a = 255 }
+            }
+        }
+    }
+
+    // The ground's ORM: occlusion darker in the grout, roughness glossy on the light tiles and
+    // rough on the dark ones, not metal, height 1.
+    fn draw_ground_orm { levels: Levels } {
+        let size = @as(usize, levels.size)
+        let data = levels.data[0]
+        for y in 0..size {
+            for x in 0..size {
+                let light = (x / 64 + y / 64) % 2 == 0
+                let h = find_ground_height{ x = @as(i32, x), y = @as(i32, y) }
+                let occlusion = @round_saturate(u8, (0.45 + 0.55 * @min(h, 1.0)) * 255.0)
+                put_rgba{ data, at = (y * size + x) * 4, r = occlusion, g = if light { 80 } else { 215 }, b = 0, a = 255 }
+            }
+        }
+    }
+
+    // A grate: rust-coloured, four round holes (alpha 0) per 64 texels.
+    fn draw_grate { levels: Levels } {
+        let size = @as(usize, levels.size)
+        let data = levels.data[0]
+        for y in 0..size {
+            for x in 0..size {
+                let dx = @as(f32, x % 64) + 0.5 - 32.0
+                let dy = @as(f32, y % 64) + 0.5 - 32.0
+                let hole = dx * dx + dy * dy < 22.0 * 22.0
+                let k = @as(u8, hash{ x = @as(u32, x * 7 + y * 131) } % 24)
+                put_rgba{ data, at = (y * size + x) * 4, r = 150 + k, g = 78 + k / 2, b = 40, a = if hole { 0 } else { 255 } }
+            }
+        }
+    }
+
+    // A leaf: an ellipse (alpha 0 outside) with a lighter middle vein, darker toward its edge.
+    fn draw_leaf { levels: Levels } {
+        let size = @as(usize, levels.size)
+        let data = levels.data[0]
+        let half = @as(f32, size) * 0.5
+        for y in 0..size {
+            for x in 0..size {
+                let u = (@as(f32, x) + 0.5 - half) / (half * 0.62)
+                let v = (@as(f32, y) + 0.5 - half) / (half * 0.95)
+                let d = u * u + v * v
+                let inside = d < 1.0
+                let vein = math::abs{ x = u } < 0.06
+                let shade = 1.0 - 0.35 * d
+                let r = if vein { 120 } else { @round_saturate(u8, 70.0 * shade) }
+                let g = if vein { 170 } else { @round_saturate(u8, 140.0 * shade) }
+                put_rgba{ data, at = (y * size + x) * 4, r, g, b = if vein { 70 } else { 40 }, a = if inside { 255 } else { 0 } }
+            }
+        }
+    }
+
+    // Stone bricks: 64 x 32 texel bricks, every other row shifted half a brick, each its own
+    // shade, in 3-texel mortar.
+    fn draw_bricks { levels: Levels } {
+        let size = @as(usize, levels.size)
+        let data = levels.data[0]
+        for y in 0..size {
+            for x in 0..size {
+                let row = y / 32
+                let sx = (x + (row % 2) * 32) % size
+                let col = sx / 64
+                let mortar = y % 32 < 3 or sx % 64 < 3
+                let k = hash{ x = @as(u32, row * 97 + col * 13) } % 40
+                let n = hash{ x = @as(u32, x * 5 + y * 911) } % 16
+                if mortar {
+                    put_rgba{ data, at = (y * size + x) * 4, r = 150, g = 146, b = 136, a = 255 }
+                } else {
+                    put_rgba{ data, at = (y * size + x) * 4, r = @as(u8, 120 + k + n), g = @as(u8, 76 + k / 2 + n), b = @as(u8, 58 + n), a = 255 }
+                }
+            }
+        }
+    }
+
+    // One channel: a ramp across (R8) or out from the middle (BC4's source), in r.
+    fn draw_ramp { levels: Levels, radial: bool } {
+        let size = @as(usize, levels.size)
+        let data = levels.data[0]
+        for y in 0..size {
+            for x in 0..size {
+                let fx = (@as(f32, x) + 0.5) / @as(f32, size)
+                let fy = (@as(f32, y) + 0.5) / @as(f32, size)
+                let v = if radial { 1.0 - @min(math::sqrtf{ x = (fx - 0.5) * (fx - 0.5) + (fy - 0.5) * (fy - 0.5) } * 2.0, 1.0) } else { fx }
+                let b = @round_saturate(u8, v * 255.0)
+                put_rgba{ data, at = (y * size + x) * 4, r = b, g = b, b = b, a = 255 }
+            }
+        }
+    }
+
+    // ---- block encoders (from RGBA8 levels)
+
+    // The 4 x 4 block at (bx, by) of an RGBA8 level `size` texels a side, channel `c`, edges
+    // clamped.
+    fn read_block { data: []u8, size: usize, bx: usize, by: usize, c: usize } -> [16]u8 {
+        let mut v: [16]u8 = [0; 16]
+        for j in 0..4 {
+            for i in 0..4 {
+                let x = @min(bx * 4 + i, size - 1)
+                let y = @min(by * 4 + j, size - 1)
+                v[j * 4 + i] = data[(y * size + x) * 4 + c]
+            }
+        }
+        return v
+    }
+
+    // BC4: the block's largest and smallest values as endpoints, each texel the nearest of the
+    // eight steps between them (3 bits).
+    fn encode_bc4_block { v: [16]u8, out: []mut u8 } {
+        let mut lo: u8 = 255
+        let mut hi: u8 = 0
+        for x in v {
+            lo = @min(lo, x)
+            hi = @max(hi, x)
+        }
+        out[0] = hi
+        out[1] = lo
+        let mut bits: u64 = 0
+        if hi > lo {
+            for x at i in v {
+                // 0 at hi, 7 at lo; palette index: 0 is hi, 1 is lo, 2..7 the steps between.
+                let s = @round(u64, @as(f32, hi - x) * 7.0 / @as(f32, hi - lo))
+                let index: u64 = if s == 0 { 0 } else if s == 7 { 1 } else { s + 1 }
+                bits = bits | (index << @as(u64, i * 3))
+            }
+        }
+        for k in 0..6 { out[2 + k] = @trunc(u8, bits >> @as(u64, k * 8)) }
+    }
+
+    // A level's blocks of `bytes` each, written by block_fn.
+    fn alloc_block_levels { mut h: heap::Heap, size: u32, bytes: u32 } -> !Levels {
+        let mut count: usize = 1
+        while (size >> @as(u32, count)) > 0 { count = count + 1 }
+        let data = try alloc::make([]mut u8, heap::Heap){ realloc = heap::alloc, heap = &h, count }
+        for k in 0..count {
+            let blocks = @as(usize, (@max(size >> @as(u32, k), 1) + 3) / 4)
+            data[k] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = blocks * blocks * @as(usize, bytes) }
+        }
+        return Levels{ data, count, size }
+    }
+
+    // BC4 of channel r, or BC5 of r and g.
+    fn encode_bc45 { mut h: heap::Heap, src: Levels, two: bool } -> !Levels {
+        let block_bytes: u32 = if two { 16 } else { 8 }
+        let out = try alloc_block_levels{ &h, size = src.size, bytes = block_bytes }
+        for k in 0..src.count {
+            let size = @as(usize, level_size{ levels = src, k })
+            let blocks = (size + 3) / 4
+            for by in 0..blocks {
+                for bx in 0..blocks {
+                    let at = (by * blocks + bx) * @as(usize, block_bytes)
+                    encode_bc4_block{ v = read_block{ data = src.data[k], size, bx, by, c = 0 }, out = out.data[k][at..at + 8] }
+                    if two { encode_bc4_block{ v = read_block{ data = src.data[k], size, bx, by, c = 1 }, out = out.data[k][at + 8..at + 16] } }
+                }
+            }
+        }
+        return out
+    }
+
+    // BC7 mode 6 (one subset, RGBA, 7-bit endpoints with a p-bit each, 4-bit indices): the
+    // block's bounding box as endpoints (the low corner rounded down, the high one up), each
+    // texel the nearest of the 16 weights along the line between them.
+    const BC7_WEIGHTS: [16]u32 = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64]
+
+    struct Bits { out: []mut u8, at: u32 }
+
+    fn put_bits { mut b: Bits, value: u32, count: u32 } {
+        for i in 0..count {
+            if ((value >> i) & 1) != 0 {
+                let p = b.at + i
+                b.out[p / 8] = b.out[p / 8] | (@as(u8, 1) << @trunc(u8, p % 8))
+            }
+        }
+        b.at = b.at + count
+    }
+
+    fn encode_bc7_block { px: [16][4]u8, out: []mut u8 } {
+        let mut q0: [4]u32 = [127, 127, 127, 127]
+        let mut q1: [4]u32 = [0, 0, 0, 0]
+        for p in px {
+            for c in 0..4 {
+                q0[c] = @min(q0[c], @as(u32, p[c]) >> 1)
+                q1[c] = @max(q1[c], @as(u32, p[c]) >> 1)
+            }
+        }
+        // Endpoint 0: q0 << 1 | 0 (at or below the box); endpoint 1: q1 << 1 | 1 (at or above).
+        let mut e0: [4]f32 = [0.0; 4]
+        let mut e1: [4]f32 = [0.0; 4]
+        for c in 0..4 {
+            e0[c] = @as(f32, q0[c] << 1)
+            e1[c] = @as(f32, (q1[c] << 1) | 1)
+        }
+        let mut dd: f32 = 0.0
+        for c in 0..4 { dd = dd + (e1[c] - e0[c]) * (e1[c] - e0[c]) }
+        let mut index: [16]u32 = [0; 16]
+        for p at i in px {
+            let mut t: f32 = 0.0
+            if dd > 0.0 {
+                for c in 0..4 { t = t + (@as(f32, p[c]) - e0[c]) * (e1[c] - e0[c]) }
+                t = @clamp(t / dd, 0.0, 1.0) * 64.0
+            }
+            let mut best: u32 = 0
+            for w at k in BC7_WEIGHTS {
+                if math::abs{ x = @as(f32, w) - t } < math::abs{ x = @as(f32, BC7_WEIGHTS[best]) - t } { best = @as(u32, k) }
+            }
+            index[i] = best
+        }
+        let mut p0: u32 = 0
+        let mut p1: u32 = 1
+        // The anchor (texel 0) has 3 bits: its index's top bit must be 0.
+        if index[0] >= 8 {
+            let t = q0
+            q0 = q1
+            q1 = t
+            p0 = 1
+            p1 = 0
+            for &x in index { x = 15 - x }
+        }
+        for &x in out { x = 0 }
+        let mut b = Bits{ out, at = 0 }
+        put_bits{ &b, value = 1 << 6, count = 7 }
+        for c in 0..4 {
+            put_bits{ &b, value = q0[c], count = 7 }
+            put_bits{ &b, value = q1[c], count = 7 }
+        }
+        put_bits{ &b, value = p0, count = 1 }
+        put_bits{ &b, value = p1, count = 1 }
+        put_bits{ &b, value = index[0], count = 3 }
+        for i in 1..16 { put_bits{ &b, value = index[i], count = 4 } }
+    }
+
+    fn encode_bc7 { mut h: heap::Heap, src: Levels } -> !Levels {
+        let out = try alloc_block_levels{ &h, size = src.size, bytes = 16 }
+        for k in 0..src.count {
+            let size = @as(usize, level_size{ levels = src, k })
+            let blocks = (size + 3) / 4
+            for by in 0..blocks {
+                for bx in 0..blocks {
+                    let mut px: [16][4]u8 = [[0; 4]; 16]
+                    for c in 0..4 {
+                        let v = read_block{ data = src.data[k], size, bx, by, c }
+                        for i in 0..16 { px[i][c] = v[i] }
+                    }
+                    let at = (by * blocks + bx) * 16
+                    encode_bc7_block{ px, out = out.data[k][at..at + 16] }
+                }
+            }
+        }
+        return out
+    }
+
+    // R8 from an RGBA8 picture's r.
+    fn take_red { mut h: heap::Heap, src: Levels } -> !Levels {
+        let out = try alloc_levels{ &h, size = src.size, bytes_per_texel = 1 }
+        for k in 0..src.count {
+            for &x at i in out.data[k] { x = src.data[k][i * 4] }
+        }
+        return out
+    }
+}

@@ -32,7 +32,9 @@ fn add_center_line { frame: render::Frame, world: game::World, message: data::Id
 - **Terrain:** one instance per cell mesh, an occluder. **Scatter:** one instance per `land.placements` entry (yaw, uniform scale, ±12 % shade from the yaw's bits). Both are retained by the renderer (above), not in the frame.
 - **NPCs turn to the viewer:** an NPC with a dialogue is drawn turned toward the eye within 6 m, fully within 4 m (smoothstep of the horizontal distance, slerp from its Transform's rotation). Presentation only: the Transform stays as it is (PLAN, Animation: a visual pose never writes data).
 - **Entities:** every `game::collect_drawables` row: a lit instance, plus one instance per distinct emissive level of its mesh record (`emissive` = part level × `Drawable.emissive` × flicker; glowing parts cast no shadow).
-- **Lights:** `game::collect_lights`, blended, colour as written (linear), intensity × flicker; the Interior's mouth daylight; the carried light. The renderer keeps the 8 nearest.
+- **Lights:** `game::collect_lights`, blended, colour as written (linear), intensity × flicker; the Interior's mouth daylight; the carried light. The forward path keeps the 8 nearest; the visibility path all of them (its light grid).
+- **Materials:** none of its own: every mesh (entities, terrain, scatter) has no sections, so it draws with `render::DEFAULT_MATERIAL` (vertex colour × tint, roughness 0.8, not metal: the forward path's look). The GLB step brings materials and textures.
+- **Instance ids** (motion vectors): an entity's instances get `id = entity × 64 + 1` (its lit mesh) and `+ 2 + k` (its k-th glow mesh), the carried light's by its item's ID; the statics (terrain, scatter) none: they never move.
 - **Sun, sky, fog, exposure:** `terrain::make_look{ shadow_distance = 160 }`; exposure blends to 3.2 by the interior factor.
 - **Interior:** `Frame.interior` = smoothstep of the eye's depth inside the Interior's mouth over 2.5 m; `ambient` = the volume record's.
 - **HUD:** from `game::describe_hud` (and the Toast row for its timing).

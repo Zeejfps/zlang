@@ -1,8 +1,8 @@
 // The visibility path's descriptor set: one for every visibility pass (render_vk/vis/vis.ctx
 // lists the bindings). Bindings 0, 1, 2, 4, 5 are common.slang's: the frame's Globals, the
 // instance table (static rows first, then this frame's), the cell offsets, the shadow atlas and
-// its comparison sampler; so the forward path's shading functions work here unchanged.
-// Layouts match render_vk/vis/scene.ctx field for field (float4s, uint4s and scalars only).
+// its comparison sampler; so the forward path's shadow lookup works here unchanged.
+// Layouts match render_vk/vis/*.ctx field for field (float4s, uint4s and scalars only).
 //
 // Lists the cull passes write are read-only elsewhere: a shader that writes them defines
 // VIS_WRITES before including this file (task, mesh and fragment stages may not write storage
@@ -15,9 +15,13 @@ static const uint TRIANGLE_BITS = 7;          // ID = visible-meshlet index << 7
 static const uint MAX_MESHLET_VERTICES = 64;
 static const uint MAX_MESHLET_TRIANGLES = 124;
 static const uint PYRAMID_MAX_LEVELS = 16;
+static const uint NO_TEXTURE = 0xFFFFFFFF;
 
 // Instance flags (instance_info[i].y).
 static const uint INSTANCE_OCCLUDER = 1;
+
+// VisMesh.flags: a section's material deforms (foliage).
+static const uint MESH_DEFORMS = 1;
 
 // VisFrame.counts.z
 static const uint FRAME_HISTORY = 1;          // last frame's pyramid and view are valid
@@ -30,6 +34,22 @@ static const uint DEBUG_INSTANCES = 2;
 static const uint DEBUG_TRIANGLES = 3;
 static const uint DEBUG_DEPTH = 4;
 static const uint DEBUG_PHASES = 5;
+static const uint DEBUG_ALBEDO = 6;
+static const uint DEBUG_NORMALS = 7;
+static const uint DEBUG_ROUGHNESS = 8;
+static const uint DEBUG_METALLIC = 9;
+static const uint DEBUG_EMISSIVE = 10;
+static const uint DEBUG_MOTION = 11;
+static const uint DEBUG_MODEL = 12;
+static const uint DEBUG_LIGHT_COUNT = 13;
+static const uint DEBUG_MIP = 14;
+static const uint DEBUG_REPROJECT = 15;
+
+// The material resolve draws these views itself (from the ID target and the triangle): it
+// writes their colour as the albedo, which the lighting pass shows as it is.
+bool is_resolve_debug_view(uint view) {
+    return view == DEBUG_MESHLETS || view == DEBUG_INSTANCES || view == DEBUG_TRIANGLES || view == DEBUG_DEPTH || view == DEBUG_PHASES;
+}
 
 // The visible-meshlet list's regions: phase 1's occluders, phase 1's others, phase 2.
 static const uint REGION_OCCLUDERS = 0;
@@ -54,6 +74,7 @@ static const uint STAT_PASS1 = 3;             // in instances that passed phase 
 static const uint STAT_PASS2 = 6;             // ... phase 2's
 static const uint STAT_DRAWN1 = 9;            // drawn in phase 1 (instances: 0, only meshlets and triangles count)
 static const uint STAT_DRAWN2 = 12;           // drawn in phase 2
+static const uint STAT_BLEND = 15;            // blend-mode meshlets skipped (forward+'s, render step 3b)
 
 static const uint OVERFLOW_JOBS = 1;
 static const uint OVERFLOW_LATE_INSTANCES = 2;
@@ -70,6 +91,11 @@ struct VisFrame {
     uint4 pyramid;          // x, y mip 0's size, z its levels
     uint4 regions;          // x, y, z each region's first visible index, w the list's capacity
     uint4 capacity;         // x jobs per phase, y late instances, z late meshlets, w a region's capacity
+    float4 times;           // x this frame's time (s), y last frame's, z the largest wind sway (m)
+    float4 grid0;           // the light grid's level 0: xyz its corner (render space), w its cell size (m)
+    float4 grid1;           // level 1
+    uint4 grid_dims;        // xyz cells a side per level, w the frame's lights
+    float4 world;           // xyz the camera's world position modulo 4096 m (triplanar projection)
 };
 
 // A mesh: its bounding sphere (mesh space) and its meshlets.
@@ -78,27 +104,52 @@ struct VisMesh {
     uint first_meshlet;
     uint meshlet_count;
     uint triangle_count;
-    uint pad;
+    uint flags;             // MESH_*
 };
 
-// A meshlet: its bounds (mesh space; meshoptimizer's), where its vertex indices and triangles are.
+// A meshlet: its bounds (mesh space; meshoptimizer's), its material, where its vertex indices
+// and triangles are.
 struct VisMeshlet {
     float4 sphere;          // xyz centre, w radius
     float4 cone;            // xyz axis, w cutoff: back-facing from c when dot(normalize(apex - c), axis) >= cutoff
-    float4 apex;            // xyz
+    float3 apex;
+    uint material;          // its section's material
     uint vertex_offset;     // into meshlet_vertices
     uint triangle_offset;   // byte offset into meshlet_triangles (a multiple of 4)
     uint vertex_count;
     uint triangle_count;
 };
 
-// A vertex, 32 bytes: position, normal, colour (RGBA8 sRGB, r in the low byte), uv (two f16,
-// unused until the material step).
+// A vertex, 32 bytes: position, normal (octahedral snorm16 x 2), colour (RGBA8 sRGB, r in the
+// low byte), uv (u right, v down the image), 4 spare bytes.
 struct VisVertex {
     float px, py, pz;
-    float nx, ny, nz;
+    uint normal;
     uint color;
-    uint uv;
+    float u, v;
+    uint spare;
+};
+
+// A material (render_vk/vis/material.ctx's GpuMaterial): read through material.slang only.
+struct GpuMaterial {
+    float4 base_color;      // linear rgba
+    float4 emissive;        // rgb linear emission, w roughness
+    float4 params;          // the shading model's
+    float4 misc;            // x metallic, y alpha cutoff, zw uv scale
+    uint4 textures;         // x colour, y normal, z ORM (NO_TEXTURE: none), w MATERIAL_* flags
+};
+
+// Last frame's transform of one of this frame's instances (render_vk/vis/motion.ctx).
+struct PrevInstance {
+    float4 rot;             // quaternion
+    float4 pos;             // xyz: its origin in this frame's render space
+    float4 scale;           // xyz
+};
+
+// A point light (render_vk/vis/lights.ctx).
+struct PointLight {
+    float4 pos_radius;      // xyz render space, w radius (m)
+    float4 color;           // rgb linear, times its intensity
 };
 
 #ifdef VIS_WRITES
@@ -124,8 +175,21 @@ struct VisVertex {
 [[vk::binding(21, 0)]] Texture2D<float> pyramid;                 // every mip, layout GENERAL
 [[vk::binding(22, 0)]] [vk::image_format("r32f")] RWTexture2D<float> pyramid_mips[PYRAMID_MAX_LEVELS];
 [[vk::binding(23, 0)]] [vk::image_format("rgba16f")] RWTexture2D<float4> hdr_out;
-[[vk::binding(24, 0)]] SamplerState samplers[2];                 // 0 linear repeat, 1 nearest clamp
-[[vk::binding(25, 0)]] Texture2D<float4> textures[];             // 0: 1x1 white; the material step fills the rest
+[[vk::binding(24, 0)]] SamplerState samplers[3];                 // 0 linear repeat 8x anisotropic, 1 nearest clamp, 2 linear clamp
+[[vk::binding(25, 0)]] Texture2D<float4> textures[];             // 0: 1x1 white; render::upload_texture's
+[[vk::binding(26, 0)]] StructuredBuffer<GpuMaterial> materials;
+[[vk::binding(27, 0)]] StructuredBuffer<PrevInstance> prev_instances; // the frame's rows (from counts.y)
+[[vk::binding(28, 0)]] StructuredBuffer<PointLight> lights;
+[[vk::binding(29, 0)]] StructuredBuffer<uint2> light_cells;      // (first, count) per grid cell, level 0 then 1
+[[vk::binding(30, 0)]] StructuredBuffer<uint> light_indices;
+// The thin G-buffer (render_vk/vis/resolve.ctx says why each format).
+[[vk::binding(31, 0)]] [vk::image_format("rgba8")] RWTexture2D<float4> gb_albedo;     // rgb sRGB-encoded albedo, a occlusion
+[[vk::binding(32, 0)]] [vk::image_format("rgba16")] RWTexture2D<float4> gb_normal;    // xy shading normal, zw geometric (octahedral, 0..1)
+[[vk::binding(33, 0)]] [vk::image_format("rgba8")] RWTexture2D<float4> gb_material;   // r roughness, g metallic, b model / 255, a the model's parameter
+[[vk::binding(34, 0)]] [vk::image_format("r11f_g11f_b10f")] RWTexture2D<float3> gb_emissive;
+[[vk::binding(35, 0)]] [vk::image_format("rg16f")] RWTexture2D<float2> gb_motion;     // last frame's uv - this frame's (uv 0..1 across the screen)
+[[vk::binding(36, 0)]] Texture2D<float4> history_in;             // last frame's lit picture (DEBUG_REPROJECT), rgb, a its view distance
+[[vk::binding(37, 0)]] [vk::image_format("rgba16f")] RWTexture2D<float4> history_out;
 
 // Push constants of every visibility pass: what the pass's draw or dispatch is.
 struct VisPush {
@@ -144,11 +208,41 @@ uint3 load_triangle(VisMeshlet m, uint t) {
     return uint3(load_triangle_byte(k), load_triangle_byte(k + 1), load_triangle_byte(k + 2));
 }
 
+// A unit vector from its octahedral form p (each -1..1).
+float3 decode_octahedral(float2 p) {
+    float3 n = float3(p.x, p.y, 1.0 - abs(p.x) - abs(p.y));
+    float t = saturate(-n.z);
+    n.x += n.x >= 0.0 ? -t : t;
+    n.y += n.y >= 0.0 ? -t : t;
+    return normalize(n);
+}
+
+// A unit vector's octahedral form (each -1..1).
+float2 encode_octahedral(float3 n) {
+    float3 a = n / (abs(n.x) + abs(n.y) + abs(n.z));
+    if (a.z < 0.0) {
+        float2 s = float2(a.x >= 0.0 ? 1.0 : -1.0, a.y >= 0.0 ? 1.0 : -1.0);
+        return (1.0 - abs(a.yx)) * s;
+    }
+    return a.xy;
+}
+
 float3 vertex_position(VisVertex v) { return float3(v.px, v.py, v.pz); }
-float3 vertex_normal(VisVertex v) { return float3(v.nx, v.ny, v.nz); }
+float2 vertex_uv(VisVertex v) { return float2(v.u, v.v); }
+
+// The vertex normal (mesh space, unit).
+float3 vertex_normal(VisVertex v) {
+    int2 q = int2(int(v.normal << 16) >> 16, int(v.normal) >> 16);
+    return decode_octahedral(max(float2(q) / 32767.0, -1.0));
+}
 
 // The vertex colour as the forward path's vertex input reads it (UNORM), sRGB-encoded.
 float4 vertex_color(VisVertex v) {
     uint c = v.color;
     return float4(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF, c >> 24) / 255.0;
+}
+
+// A quaternion's inverse rotation.
+float3 unrotate_by(float4 q, float3 v) {
+    return rotate_by(float4(-q.xyz, q.w), v);
 }

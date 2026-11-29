@@ -15,8 +15,20 @@ namespace render {
     // Waits for the GPU, then frees everything and closes the window.
     fn destroy { mut r: Renderer } { rvk::destroy{ b = &r } }
 
-    // Uploads a mesh; the result names it in Instances until the renderer is destroyed.
+    // Uploads a mesh; the result names it in Instances until the renderer is destroyed. Its
+    // sections' materials must be uploaded already.
     fn upload_mesh { mut r: Renderer, mesh: MeshData } -> !MeshId { return rvk::upload_mesh{ b = &r, mesh } }
+
+    // Uploads a texture into the visibility path's bindless array (the forward path accepts it
+    // and ignores it); the result names it in Materials until the renderer is destroyed.
+    fn upload_texture { mut r: Renderer, texture: TextureData } -> !TextureId { return rvk::upload_texture{ b = &r, texture } }
+
+    // Uploads a material; the result names it in MeshData.sections until the renderer is destroyed.
+    fn upload_material { mut r: Renderer, material: Material } -> !MaterialId { return rvk::upload_material{ b = &r, material } }
+
+    // Changes a material from the next frame on; its shading model and alpha mode stay (an error
+    // otherwise: meshes were culled and drawn by them). Waits for the frames in flight.
+    fn update_material { mut r: Renderer, id: MaterialId, material: Material } -> ! { return rvk::update_material{ b = &r, id, material } }
 
     // Replaces the retained static instances (terrain cells, scatter, fixed kit): every frame draws
     // them before its own `instances`, which then hold only what moves. The visibility path writes
