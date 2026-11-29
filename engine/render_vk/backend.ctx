@@ -157,7 +157,10 @@ namespace rvk {
             readback = Buffer{ .. }, staging = Buffer{ .. }, vertices = Buffer{ .. }, indices = Buffer{ .. },
             vertex_used = 0, index_used = 0, meshes, mesh_count = 0, draws,
             statics = slice::empty(StaticInstance){}, static_count = 0, static_cells = CellTable{ cx = [0; 4096], cy = [0; 4096], count = 0 },
-            vis = Vis{ debug_view = config.debug_view, occlusion = config.occlusion, .. },
+            vis = Vis{
+                debug_view = config.debug_view, occlusion = config.occlusion, shadows = config.shadows,
+                rt = VisRt{ budget = @max(config.blas_budget ifnull BLAS_BUDGET_TRIANGLES, 1), .. }, ..
+            },
             shadow_map = Image{ .. }, shadow_sampler = 0, font = Image{ .. }, descriptor_pool = 0,
             slots = [FrameSlot{ .. }, FrameSlot{ .. }], frame_index = 0, frames_drawn = 0, swap_stale = false,
             clock = plat::start_clock{ sdl = &g }, present_id = 0,

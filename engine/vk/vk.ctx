@@ -2,7 +2,8 @@
 // declares its own externs (slice/FRICTION.md, 3). Every struct matches the C one field for field
 // on 64-bit targets; `check_layout` compares their sizes and a few offsets with those of the
 // headers in G:\Dev\msys64\mingw64\include\vulkan (a reference, never included), once at
-// start-up. Each extension family has its own file: vk_debug.ctx, vk_mesh.ctx, vk_rt.ctx.
+// start-up. Each extension family has its own file: vk_debug.ctx, vk_mesh.ctx, vk_rt.ctx (its
+// structs checked by check_rt_layout, which check_layout calls).
 //
 // Conventions:
 // - Every handle is a `u64`, dispatchable ones too (a pointer and a u64 pass the same way on
@@ -968,6 +969,6 @@ namespace vk {
         if @size_of(PhysicalDeviceRayQueryFeatures) != 24 { return "PhysicalDeviceRayQueryFeatures" }
         if @size_of(DescriptorSetLayoutBindingFlagsCreateInfo) != 32 { return "DescriptorSetLayoutBindingFlagsCreateInfo" }
         if @size_of(DrawMeshTasksIndirectCommand) != 12 { return "DrawMeshTasksIndirectCommand" }
-        return null
+        return check_rt_layout{}
     }
 }

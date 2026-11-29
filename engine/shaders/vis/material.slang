@@ -8,6 +8,7 @@
 //   evaluate_material_coarse  every texture at a fixed mip (SampleLevel): RT hit shading's
 //                             reduced detail
 //   evaluate_opacity, is_alpha_tested_out   the alpha test (mask materials)
+//   is_alpha_tested_out_coarse              the same at a fixed mip: ray hits (rt.slang)
 //   find_color_lod            the mip level the gradients select for the colour texture (the mip
 //                             debug view)
 // Normal maps: tangent space, +Y up (toward v = 0); no stored tangents: the frame comes from the
@@ -245,6 +246,16 @@ bool is_alpha_tested_out(MaterialInputs i) {
         return false;
     }
     return evaluate_opacity(i) < m.misc.y;
+}
+
+// The alpha test with every texture at mip `lod` (a ray hit has no gradients).
+bool is_alpha_tested_out_coarse(MaterialInputs i, float lod) {
+    GpuMaterial m = materials[i.material];
+    if (material_alpha(m) != ALPHA_MASK) {
+        return false;
+    }
+    Lookup look = { true, lod };
+    return find_base_color(m, i, look).a < m.misc.y;
 }
 
 // The level of detail Vulkan's anisotropic filtering selects for texture `tex` at uv gradients

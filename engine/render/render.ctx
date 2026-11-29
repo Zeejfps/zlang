@@ -221,20 +221,44 @@ namespace render {
     // 16 and more), mip (the colour texture's mip level the gradients select: grey = level / 16;
     // dark blue: no colour texture), reproject (last frame's lit picture moved by this frame's
     // motion vectors; magenta where it can't be: off screen or disoccluded).
+    // The RT scene's views: sun_shadow (the sun's visibility term: white lit, black shadowed,
+    // blue where the surface faces away from the sun; with Shadows::atlas, magenta where the
+    // atlas can't tell: past the start of its fade, or everywhere when it is off), rt_primary (a
+    // ray from the camera per pixel into the RT scene, shaded by its hit's geometric normal and
+    // instance: the TLAS seen as the raster sees the scene), rt_depth_error (that ray's distance
+    // against the raster depth: green within the tolerance, red past it, blue left out: sky,
+    // swaying foliage, silhouettes; counted in Stats.depth_*).
     enum DebugView: u8 {
         none, meshlets, instances, triangles, depth, phases,
         albedo, normals, roughness, metallic, emissive, motion, model, light_count, mip, reproject,
+        sun_shadow, rt_primary, rt_depth_error,
     }
 
-    const DEBUG_VIEW_NAMES: [16][]u8 = [
+    const DEBUG_VIEW_NAMES: [19][]u8 = [
         "none", "meshlets", "instances", "triangles", "depth", "phases",
         "albedo", "normals", "roughness", "metallic", "emissive", "motion", "model", "light_count", "mip", "reproject",
+        "sun_shadow", "rt_primary", "rt_depth_error",
     ]
 
     // The debug view named `name` (DEBUG_VIEW_NAMES), or null.
     fn parse_debug_view { name: []u8 } -> ?DebugView {
         for n at i in DEBUG_VIEW_NAMES {
             if n == name { return @as(DebugView, @as(u8, i)) }
+        }
+        return null
+    }
+
+    // Where the visibility path's shadows come from: `ray`, ray queries into the RT scene (the
+    // sun's and the point lights'); `atlas`, the forward path's sun shadow atlas and no
+    // point-light shadows (a reference for tests); `off`, none (the lighting's cost without
+    // shadow rays). The forward path always draws its atlas.
+    enum Shadows: u8 { ray, atlas, off }
+
+    const SHADOWS_NAMES: [3][]u8 = ["ray", "atlas", "off"]
+
+    fn parse_shadows { name: []u8 } -> ?Shadows {
+        for n at i in SHADOWS_NAMES {
+            if n == name { return @as(Shadows, @as(u8, i)) }
         }
         return null
     }
@@ -252,6 +276,10 @@ namespace render {
         path: Path = Path::forward,
         debug_view: DebugView = DebugView::none,   // set_debug_view changes it
         occlusion: bool = true,                    // the visibility path's depth-pyramid tests (set_occlusion)
+        shadows: Shadows = Shadows::ray,           // the visibility path's shadows
+        // Triangles of BLAS the visibility path builds per frame (at least one mesh a frame);
+        // null: the backend's default (render_vk/PIPELINE.md, RT scene, says why).
+        blas_budget: ?u32 = null,
     }
 
     struct Size { width: u32, height: u32 }
@@ -331,6 +359,33 @@ namespace render {
         lights: u32 = 0,
         light_refs: u32 = 0,
         light_grid_ms: f32 = 0.0,
+        // The RT scene (render_vk/vis/rt.ctx), as of the newest frame recorded: BLASes built,
+        // meshes waiting for theirs (is_scene_ready: none), the BLAS pool's live bytes, what
+        // compaction gave back, the TLAS's bytes and its instances.
+        blas_built: u32 = 0,
+        blas_queued: u32 = 0,
+        // Triangles in the BLASes built, and the `blas` passes' GPU milliseconds so far (frames
+        // whose times were read): the build's throughput, for the budget.
+        blas_triangles: u64 = 0,
+        blas_build_ms: f64 = 0.0,
+        blas_build_frames: u32 = 0,                // frames that built one
+        blas_build_ms_max: f64 = 0.0,              // the slowest `blas` pass
+        blas_bytes: u64 = 0,
+        blas_pool_bytes: u64 = 0,                  // the pool's chunks, live structures and free space
+        blas_compaction_saved: u64 = 0,
+        tlas_bytes: u64 = 0,
+        tlas_instances: u32 = 0,
+        // Rays the newest finished frame traced: toward the sun, toward point lights, from the
+        // camera (the rt_* debug views).
+        sun_rays: u32 = 0,
+        light_rays: u32 = 0,
+        camera_rays: u32 = 0,
+        // The rt_depth_error view's count: pixels compared (drawn, not swaying foliage, not a
+        // silhouette) and those whose primary ray's distance is within the tolerance of the
+        // raster depth's; pixels left out.
+        depth_compared: u32 = 0,
+        depth_matched: u32 = 0,
+        depth_excluded: u32 = 0,
     }
 
     // ---- frame pacing

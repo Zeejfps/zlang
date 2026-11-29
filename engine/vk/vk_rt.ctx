@@ -1,12 +1,57 @@
 // VK_KHR_acceleration_structure, VK_KHR_ray_query and VK_KHR_deferred_host_operations (which
-// the first requires): the feature structs create_device enables. The build and query functions
-// come with the ray-traced passes.
+// the first requires): the feature structs create_device enables, buffer device addresses (core
+// 1.2), and the acceleration structures' structs and functions as the visibility path's RT scene
+// uses them (render_vk/vis/rt.ctx). The KHR functions are device functions the loader doesn't
+// export: load_rt_fns loads them with vkGetDeviceProcAddr.
+//
+// VkAccelerationStructureGeometryKHR holds a union (triangles, AABBs or instances): it is
+// declared twice here, once per member the backend fills (GeometryTriangles for a BLAS,
+// GeometryInstances for the TLAS), both 96 bytes as the C struct is.
 namespace vk {
     const KHR_ACCELERATION_STRUCTURE: cstr = "VK_KHR_acceleration_structure"
     const KHR_RAY_QUERY: cstr = "VK_KHR_ray_query"
     const KHR_DEFERRED_HOST_OPERATIONS: cstr = "VK_KHR_deferred_host_operations"
     const STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR: i32 = 1000150013
     const STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR: i32 = 1000348013
+    const STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO: i32 = 1000060000
+    const STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO: i32 = 1000244001
+    const STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR: i32 = 1000150000
+    const STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR: i32 = 1000150002
+    const STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR: i32 = 1000150004
+    const STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR: i32 = 1000150005
+    const STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR: i32 = 1000150006
+    const STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR: i32 = 1000150007
+    const STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR: i32 = 1000150010
+    const STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR: i32 = 1000150017
+    const STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR: i32 = 1000150020
+
+    const MEMORY_ALLOCATE_DEVICE_ADDRESS: u32 = 0x2
+    const BUFFER_USAGE_SHADER_DEVICE_ADDRESS: u32 = 0x20000
+    const BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY: u32 = 0x80000
+    const BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE: u32 = 0x100000
+    const DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR: i32 = 1000150000
+    const QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR: i32 = 1000150000
+    const PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD: u64 = 0x02000000
+    const ACCESS_2_ACCELERATION_STRUCTURE_READ: u64 = 0x00200000
+    const ACCESS_2_ACCELERATION_STRUCTURE_WRITE: u64 = 0x00400000
+
+    const ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL: i32 = 0
+    const ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL: i32 = 1
+    const ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE: i32 = 1
+    const BUILD_ACCELERATION_STRUCTURE_MODE_BUILD: i32 = 0
+    const BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE: i32 = 1
+    const BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE: u32 = 0x1
+    const BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION: u32 = 0x2
+    const BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE: u32 = 0x4
+    const BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD: u32 = 0x8
+    const GEOMETRY_TYPE_TRIANGLES: i32 = 0
+    const GEOMETRY_TYPE_INSTANCES: i32 = 2
+    const GEOMETRY_OPAQUE: u32 = 0x1
+    const GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION: u32 = 0x2
+    const GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE: u32 = 0x1
+    const GEOMETRY_INSTANCE_FORCE_OPAQUE: u32 = 0x4
+    const COPY_ACCELERATION_STRUCTURE_MODE_COMPACT: i32 = 1
+    const QUERY_RESULT_WAIT: u32 = 0x2                // core; the compacted-size queries wait with it
 
     struct PhysicalDeviceAccelerationStructureFeatures {
         s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, next: ?*u8 = null,
@@ -17,5 +62,145 @@ namespace vk {
     struct PhysicalDeviceRayQueryFeatures {
         s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, next: ?*u8 = null,
         ray_query: u32 = 0,
+    }
+
+    // ---- buffer device addresses (core 1.2): a buffer whose address is taken has
+    // BUFFER_USAGE_SHADER_DEVICE_ADDRESS, and its memory MemoryAllocateFlagsInfo's DEVICE_ADDRESS.
+    struct MemoryAllocateFlagsInfo {
+        s_type: i32 = STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, next: ?*u8 = null, flags: u32 = 0, device_mask: u32 = 0,
+    }
+    struct BufferDeviceAddressInfo { s_type: i32 = STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, next: ?*u8 = null, buffer: u64 = 0 }
+    extern fn vkGetBufferDeviceAddress { mut vk: Vk, device: u64, info: *BufferDeviceAddressInfo } -> u64
+
+    // ---- acceleration structures
+    // A BLAS geometry's triangles: positions (vertex_format) every vertex_stride bytes from
+    // vertex_data, u32 indices from index_data; no transform. Addresses are device addresses.
+    struct AccelerationStructureGeometryTrianglesData {
+        s_type: i32 = STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR, next: ?*u8 = null,
+        vertex_format: i32 = 0, vertex_data: u64 = 0, vertex_stride: u64 = 0, max_vertex: u32 = 0,
+        index_type: i32 = 0, index_data: u64 = 0, transform_data: u64 = 0,
+    }
+    // The TLAS's instances: AccelerationStructureInstance records from `data`.
+    struct AccelerationStructureGeometryInstancesData {
+        s_type: i32 = STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR, next: ?*u8 = null,
+        array_of_pointers: u32 = 0, data: u64 = 0,
+    }
+    // VkAccelerationStructureGeometryKHR with its union's triangles member.
+    struct GeometryTriangles {
+        s_type: i32 = STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR, next: ?*u8 = null,
+        geometry_type: i32 = GEOMETRY_TYPE_TRIANGLES,
+        triangles: AccelerationStructureGeometryTrianglesData = AccelerationStructureGeometryTrianglesData{ .. },
+        flags: u32 = 0,
+    }
+    // VkAccelerationStructureGeometryKHR with its union's instances member (padded to the
+    // union's 64 bytes).
+    struct GeometryInstances {
+        s_type: i32 = STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR, next: ?*u8 = null,
+        geometry_type: i32 = GEOMETRY_TYPE_INSTANCES,
+        instances: AccelerationStructureGeometryInstancesData = AccelerationStructureGeometryInstancesData{ .. },
+        pad: [4]u64 = [0; 4],
+        flags: u32 = 0,
+    }
+    // `geometries` points at `geometry_count` GeometryTriangles or one GeometryInstances.
+    struct AccelerationStructureBuildGeometryInfo {
+        s_type: i32 = STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR, next: ?*u8 = null,
+        kind: i32 = 0, flags: u32 = 0, mode: i32 = BUILD_ACCELERATION_STRUCTURE_MODE_BUILD,
+        src: u64 = 0, dst: u64 = 0, geometry_count: u32 = 0, geometries: ?*u8 = null, geometry_pointers: ?*u8 = null,
+        scratch: u64 = 0,
+    }
+    struct AccelerationStructureBuildRangeInfo { primitive_count: u32 = 0, primitive_offset: u32 = 0, first_vertex: u32 = 0, transform_offset: u32 = 0 }
+    struct AccelerationStructureBuildSizesInfo {
+        s_type: i32 = STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR, next: ?*u8 = null,
+        acceleration_structure_size: u64 = 0, update_scratch_size: u64 = 0, build_scratch_size: u64 = 0,
+    }
+    struct AccelerationStructureCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR, next: ?*u8 = null,
+        create_flags: u32 = 0, buffer: u64 = 0, offset: u64 = 0, size: u64 = 0, kind: i32 = 0, device_address: u64 = 0,
+    }
+    struct AccelerationStructureDeviceAddressInfo {
+        s_type: i32 = STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, next: ?*u8 = null, acceleration_structure: u64 = 0,
+    }
+    // Chained to a WriteDescriptorSet of DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR.
+    struct WriteDescriptorSetAccelerationStructure {
+        s_type: i32 = STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, next: ?*u8 = null,
+        count: u32 = 0, structures: ?*u64 = null,
+    }
+    // One TLAS instance: a row-major 3 x 4 transform; custom index (low 24 bits) and mask (high
+    // 8); shader binding table offset (low 24, unused by ray queries) and GEOMETRY_INSTANCE_*
+    // flags (high 8); the BLAS's device address.
+    struct AccelerationStructureInstance {
+        transform: [12]f32 = [0.0; 12],
+        index_mask: u32 = 0,
+        offset_flags: u32 = 0,
+        reference: u64 = 0,
+    }
+    struct CopyAccelerationStructureInfo {
+        s_type: i32 = STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR, next: ?*u8 = null,
+        src: u64 = 0, dst: u64 = 0, mode: i32 = COPY_ACCELERATION_STRUCTURE_MODE_COMPACT,
+    }
+
+    type CreateAccelerationStructureFn = extern fn{ mut vk: Vk, device: u64, create_info: *AccelerationStructureCreateInfo, allocator: ?*u8, mut structure: u64 } -> i32
+    type DestroyAccelerationStructureFn = extern fn{ mut vk: Vk, device: u64, structure: u64, allocator: ?*u8 }
+    type GetAccelerationStructureBuildSizesFn = extern fn{
+        mut vk: Vk, device: u64, build_type: i32, build_info: *AccelerationStructureBuildGeometryInfo,
+        max_primitive_counts: *u32, mut sizes: AccelerationStructureBuildSizesInfo,
+    }
+    // `infos` build infos; `ranges` points at `count` pointers, each to its info's geometries' ranges.
+    type CmdBuildAccelerationStructuresFn = extern fn{ mut vk: Vk, cmd: u64, count: u32, infos: *AccelerationStructureBuildGeometryInfo, ranges: *?*AccelerationStructureBuildRangeInfo }
+    type GetAccelerationStructureDeviceAddressFn = extern fn{ mut vk: Vk, device: u64, info: *AccelerationStructureDeviceAddressInfo } -> u64
+    type CmdWriteAccelerationStructuresPropertiesFn = extern fn{ mut vk: Vk, cmd: u64, count: u32, structures: *u64, query_type: i32, pool: u64, first_query: u32 }
+    type CmdCopyAccelerationStructureFn = extern fn{ mut vk: Vk, cmd: u64, info: *CopyAccelerationStructureInfo }
+
+    // The acceleration structure functions of a device.
+    struct RtFns {
+        create: CreateAccelerationStructureFn,
+        destroy: DestroyAccelerationStructureFn,
+        build_sizes: GetAccelerationStructureBuildSizesFn,
+        cmd_build: CmdBuildAccelerationStructuresFn,
+        address: GetAccelerationStructureDeviceAddressFn,
+        cmd_write_properties: CmdWriteAccelerationStructuresPropertiesFn,
+        cmd_copy: CmdCopyAccelerationStructureFn,
+    }
+
+    // The acceleration structure functions of `device`, or null when the driver lacks one.
+    fn load_rt_fns { mut vk: Vk, device: u64 } -> ?RtFns {
+        let a = vkGetDeviceProcAddr{ &vk, device, name = "vkCreateAccelerationStructureKHR" } ifnull { return null }
+        let b = vkGetDeviceProcAddr{ &vk, device, name = "vkDestroyAccelerationStructureKHR" } ifnull { return null }
+        let c = vkGetDeviceProcAddr{ &vk, device, name = "vkGetAccelerationStructureBuildSizesKHR" } ifnull { return null }
+        let d = vkGetDeviceProcAddr{ &vk, device, name = "vkCmdBuildAccelerationStructuresKHR" } ifnull { return null }
+        let e = vkGetDeviceProcAddr{ &vk, device, name = "vkGetAccelerationStructureDeviceAddressKHR" } ifnull { return null }
+        let f = vkGetDeviceProcAddr{ &vk, device, name = "vkCmdWriteAccelerationStructuresPropertiesKHR" } ifnull { return null }
+        let g = vkGetDeviceProcAddr{ &vk, device, name = "vkCmdCopyAccelerationStructureKHR" } ifnull { return null }
+        return RtFns{
+            create = @cast(CreateAccelerationStructureFn, a), destroy = @cast(DestroyAccelerationStructureFn, b),
+            build_sizes = @cast(GetAccelerationStructureBuildSizesFn, c), cmd_build = @cast(CmdBuildAccelerationStructuresFn, d),
+            address = @cast(GetAccelerationStructureDeviceAddressFn, e),
+            cmd_write_properties = @cast(CmdWriteAccelerationStructuresPropertiesFn, f), cmd_copy = @cast(CmdCopyAccelerationStructureFn, g),
+        }
+    }
+
+    // The sizes and offsets of this file's structs on 64-bit targets (check_layout calls it).
+    fn check_rt_layout {} -> ?[]u8 {
+        if @size_of(MemoryAllocateFlagsInfo) != 24 { return "MemoryAllocateFlagsInfo" }
+        if @size_of(BufferDeviceAddressInfo) != 24 { return "BufferDeviceAddressInfo" }
+        if @size_of(AccelerationStructureGeometryTrianglesData) != 64 { return "AccelerationStructureGeometryTrianglesData" }
+        if @offset_of(AccelerationStructureGeometryTrianglesData, max_vertex) != 40 { return "AccelerationStructureGeometryTrianglesData.max_vertex" }
+        if @offset_of(AccelerationStructureGeometryTrianglesData, index_data) != 48 { return "AccelerationStructureGeometryTrianglesData.index_data" }
+        if @size_of(AccelerationStructureGeometryInstancesData) != 32 { return "AccelerationStructureGeometryInstancesData" }
+        if @size_of(GeometryTriangles) != 96 { return "GeometryTriangles" }
+        if @offset_of(GeometryTriangles, triangles) != 24 or @offset_of(GeometryTriangles, flags) != 88 { return "GeometryTriangles.flags" }
+        if @size_of(GeometryInstances) != 96 { return "GeometryInstances" }
+        if @offset_of(GeometryInstances, instances) != 24 or @offset_of(GeometryInstances, flags) != 88 { return "GeometryInstances.flags" }
+        if @size_of(AccelerationStructureBuildGeometryInfo) != 80 { return "AccelerationStructureBuildGeometryInfo" }
+        if @offset_of(AccelerationStructureBuildGeometryInfo, scratch) != 72 { return "AccelerationStructureBuildGeometryInfo.scratch" }
+        if @size_of(AccelerationStructureBuildRangeInfo) != 16 { return "AccelerationStructureBuildRangeInfo" }
+        if @size_of(AccelerationStructureBuildSizesInfo) != 40 { return "AccelerationStructureBuildSizesInfo" }
+        if @size_of(AccelerationStructureCreateInfo) != 64 { return "AccelerationStructureCreateInfo" }
+        if @offset_of(AccelerationStructureCreateInfo, kind) != 48 { return "AccelerationStructureCreateInfo.kind" }
+        if @size_of(AccelerationStructureDeviceAddressInfo) != 24 { return "AccelerationStructureDeviceAddressInfo" }
+        if @size_of(WriteDescriptorSetAccelerationStructure) != 32 { return "WriteDescriptorSetAccelerationStructure" }
+        if @size_of(AccelerationStructureInstance) != 64 { return "AccelerationStructureInstance" }
+        if @size_of(CopyAccelerationStructureInfo) != 40 { return "CopyAccelerationStructureInfo" }
+        return null
     }
 }

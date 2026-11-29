@@ -1,0 +1,901 @@
+// The visibility path's RT scene (PIPELINE.md, RT scene): a bottom-level acceleration structure
+// (BLAS) per uploaded mesh, built under a per-frame budget, and a top-level one (TLAS) built
+// every frame from the static and frame instances; ray queries read it (shaders/vis/rt.slang).
+//
+//   rt indices     u32[]: three global vertex indices (into scene.ctx's vertex table) per
+//                  triangle, a mesh's sections in order: its BLAS's index buffers, and what a hit
+//                  reads its triangle from
+//   rt geometries  RtGeometry[]: a mesh section: its first index, triangles, material, RT_* flags
+//   rt meshes      RtMesh[] by MeshId: its first geometry, geometry count, its sections' RT_*
+//                  flags or'ed, triangles
+//   BLAS           one per mesh, every section one geometry, so a hit's geometry index names its
+//                  section and material. Opaque sections are OPAQUE; masked, blend and swaying
+//                  (foliage) ones aren't, so ray queries see them as candidates. The vertices are
+//                  the rest pose (no wind: PLAN, Lighting, "foliage uses opaque proxies").
+//                  Queued by upload_mesh; the `blas` pass builds at most the frame's budget of
+//                  triangles (BLAS_BUDGET_TRIANGLES, or Config.blas_budget), at least one mesh,
+//                  PREFER_FAST_TRACE with ALLOW_COMPACTION, and asks each one's compacted size;
+//                  the same slot's next frame (its fence waited, so the size is read) copies it
+//                  compacted and frees the original once no frame in flight reads it. Until a
+//                  mesh's BLAS is built its instances are left out of the TLAS (the frame is
+//                  valid, without them). The BLASes live in pool chunks of BLAS_CHUNK_BYTES
+//                  (more are added as needed, first fit over every chunk's free ranges).
+//   TLAS           made every frame by the `tlas` pass, from AS instance rows: the statics'
+//                  (rewritten only when the anchor moves, the statics change or a BLAS is built
+//                  or compacted), then the frame's. Refit (UPDATE) when every row names the
+//                  same BLAS, mask and flags as last frame's (only transforms moved), else built;
+//                  built at least every TLAS_REBUILD_FRAMES frames, so moving instances don't
+//                  wear the refit tree down. (A refit over rows whose BLAS or mask changed gave
+//                  other shadows than a build: the budget test's shots differed by up to 97 %
+//                  of pixels in the mine.) Measured on the slice (RTX 4090, 180 instances): a build 0.074 to
+//                  0.080 ms (fast trace or fast build alike: its fixed cost), a refit 0.024 ms,
+//                  the copies 0.002 ms. Custom index = the instance table
+//                  row; mask RT_MASK_*; FORCE_OPAQUE for meshes with only opaque, still sections;
+//                  TRIANGLE_FACING_CULL_DISABLE for meshes with a double-sided section. Sized for
+//                  TLAS_FIRST_CAPACITY instances, doubled (waiting idle) when a frame has more.
+//
+// RT space: the world's axes, origin at the anchor cell's south-west corner at z = 0. The anchor
+// is the camera's cell, kept while the camera is within RT_ANCHOR_MARGIN meters of it. Instance
+// translations are (cell - anchor) x CELL_SIZE + the cell-local position, computed in f64 then
+// rounded once to f32; a ray's origin is its render-space origin + VisFrame.rt_eye (the camera
+// in RT space). So no RT-space coordinate is farther from its origin than the view distance plus
+// a cell and a half, whatever the world's size: at the slice's 256 m world under 400 m (f32 steps
+// of 31 um), at a 2 km view distance 2.2 km (0.24 mm); never a world-space f32 (PLAN, Positions).
+namespace rvk {
+    const RT_MAX_TRIANGLES: u64 = 8 << 20             // the rt index table: 96 MB of u32 triples
+    const RT_MAX_GEOMETRIES: u64 = 64 << 10
+    const BLAS_CHUNK_BYTES: u64 = 32 << 20            // a pool chunk (a bigger BLAS gets a chunk of its size)
+    const MAX_BLAS_CHUNKS: u32 = 32
+    const TLAS_FIRST_CAPACITY: u32 = 1024
+    const TLAS_REBUILD_FRAMES: u32 = 30
+    const TLAS_FLAGS: u32 = vk::BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE | vk::BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE
+    const BLAS_ALIGN: u64 = 256                       // VkAccelerationStructureCreateInfo.offset's
+    const SCRATCH_ALIGN: u64 = 256                    // minAccelerationStructureScratchOffsetAlignment is at most 256
+    const BLAS_SCRATCH_BYTES: u64 = 32 << 20          // grows (waiting idle) for a mesh that needs more
+    // The default budget, triangles of BLAS built per frame; PIPELINE.md, RT scene, has the
+    // measurement.
+    const BLAS_BUDGET_TRIANGLES: u32 = 131072
+    const MAX_BLAS_BUILDS: u32 = 64                   // per frame
+    const RT_ANCHOR_MARGIN: f32 = 32.0
+
+    // RtGeometry.flags and RtMesh.flags (shaders/vis/rt.slang's RT_*).
+    const RT_MASKED: u32 = 1                          // alpha-tested (mask) material
+    const RT_BLEND: u32 = 2                           // blend material: shadow and primary rays skip it
+    const RT_DEFORMS: u32 = 4                         // swaying (foliage): the BLAS has its rest pose
+    const RT_DOUBLE_SIDED: u32 = 8
+
+    // Instance masks (8 bits): what each kind of ray sees. Shadow rays (sun, point lights) test
+    // RT_MASK_SHADOW, camera rays (rt_primary, reflections) RT_MASK_CAMERA, GI rays
+    // RT_MASK_BOUNCE. A world instance has all three (less SHADOW when it casts none). Reserved
+    // for the viewmodel step (PIPELINE.md, Viewmodel): a hidden world body is SHADOW | BOUNCE,
+    // not CAMERA; a viewmodel instance (warped in view space, so nowhere in the world) is
+    // RT_MASK_VIEWMODEL alone, which no ray tests.
+    const RT_MASK_SHADOW: u32 = 1
+    const RT_MASK_CAMERA: u32 = 2
+    const RT_MASK_BOUNCE: u32 = 4
+    const RT_MASK_VIEWMODEL: u32 = 8
+
+    // A BLAS's state. queued: waiting for the budget; built: in the TLAS, its compacted size
+    // asked; compacted: copied compacted (or found not to shrink).
+    enum BlasState: u8 { none, queued, built, compacted }
+
+    // rt.slang's tables.
+    struct RtGeometry { first_index: u32, triangle_count: u32, material: u32, flags: u32 }
+    struct RtMesh { first_geometry: u32, geometry_count: u32, flags: u32, triangle_count: u32 }
+
+    struct PoolRange { chunk: u32, offset: u64, size: u64 }
+
+    // What a TLAS row names besides its transform: a refit needs it unchanged.
+    struct RowKey { reference: u64, index_mask: u32, offset_flags: u32 }
+
+    // A mesh's BLAS.
+    struct Blas {
+        state: BlasState,
+        structure: u64,
+        address: u64,
+        chunk: u32,                                    // its pool chunk and offset there
+        offset: u64,
+        size: u64,
+        // The built original after its compacted copy replaced it: destroyed when frame
+        // retire_at starts (no frame in flight reads it then).
+        old_structure: u64,
+        old_chunk: u32,
+        old_offset: u64,
+        old_size: u64,
+        retire_at: u64,
+        build_size: u64,                               // vkGetAccelerationStructureBuildSizesKHR's
+        scratch_size: u64,
+        max_vertex: u32,
+    }
+
+    // Per frame slot: the meshes its last frame built (query k is builds[k]'s compacted size),
+    // and its host copy of the TLAS instance rows.
+    struct RtSlot {
+        builds: [64]u32 = [0; 64],
+        build_count: u32 = 0,
+        queries: u64 = 0,
+        instances: Buffer = Buffer{ .. },
+    }
+
+    // What a frame does to the BLASes: planned by prepare_rt_frame, recorded by record_blas.
+    struct BlasPlan {
+        builds: [64]u32 = [0; 64],
+        build_count: u32 = 0,
+        compacts: [64]u32 = [0; 64],                   // meshes whose old_structure is copied compacted into structure
+        compact_count: u32 = 0,
+        recorded: bool = true,
+    }
+
+    struct VisRt {
+        indices: Buffer = Buffer{ .. },
+        geometries: Buffer = Buffer{ .. },
+        meshes: Buffer = Buffer{ .. },
+        index_count: u64 = 0,                          // u32s in the rt index table
+        geometry_count: u64 = 0,
+        geometry_list: []mut RtGeometry = slice::empty(RtGeometry){},   // the CPU's copy
+        mesh_list: []mut RtMesh = slice::empty(RtMesh){},
+        blas: []mut Blas = slice::empty(Blas){},
+        queue: []mut u32 = slice::empty(u32){},        // mesh ids, FIFO: [queue_head, queue_tail)
+        queue_head: u32 = 0,
+        queue_tail: u32 = 0,
+        budget: u32 = BLAS_BUDGET_TRIANGLES,
+        chunks: [32]Buffer = [Buffer{ .. }; 32],
+        chunk_count: u32 = 0,
+        free: []mut PoolRange = slice::empty(PoolRange){},   // sorted by chunk, then offset
+        free_count: u32 = 0,
+        scratch: Buffer = Buffer{ .. },
+        scratch_address: u64 = 0,
+        vertex_address: u64 = 0,
+        index_address: u64 = 0,
+        tlas: u64 = 0,
+        tlas_capacity: u32 = 0,                        // instances it was sized for
+        tlas_rows: u32 = 0,                            // the rows of its last build or refit
+        tlas_age: u32 = 0,                             // refits since its last build
+        tlas_fresh: bool = false,                      // built since it was made (refits need a build first)
+        tlas_rebuild: bool = true,                     // this frame changed a row's BLAS, mask or flags: build
+        row_keys: []mut RowKey = slice::empty(RowKey){},   // each row's, as last written
+        tlas_buffer: Buffer = Buffer{ .. },
+        tlas_scratch: Buffer = Buffer{ .. },
+        instances: Buffer = Buffer{ .. },              // the TLAS's instance rows, device-local
+        slots: [2]RtSlot = [RtSlot{ .. }, RtSlot{ .. }],
+        plan: BlasPlan = BlasPlan{ .. },
+        frame: u64 = 0,                                // frames prepared
+        anchored: bool = false,
+        anchor_cx: i32 = 0,
+        anchor_cy: i32 = 0,
+        eye: math::Vec3 = math::Vec3{ x = 0.0, y = 0.0, z = 0.0 },   // the camera in RT space
+        statics_version: u64 = 1,                      // bumped when the statics' rows change
+        uploaded_version: u64 = 0,                     // the version in `instances`
+        upload_statics: bool = false,                  // this frame copies the statics' rows
+        static_rows: u32 = 0,                          // the statics' rows in the TLAS (built BLASes only)
+        frame_rows: u32 = 0,
+        retiring: u32 = 0,                             // old structures waiting for retire_at
+        // Statistics.
+        built: u32 = 0,
+        built_triangles: u64 = 0,
+        build_frames: u32 = 0,                         // frames that built a BLAS
+        build_ms_max: f64 = 0.0,                       // the slowest `blas` pass read
+        build_ms: f64 = 0.0,                           // the `blas` passes' GPU time read so far (timing.ctx)
+        blas_bytes: u64 = 0,                           // the pool's live structures
+        pool_bytes: u64 = 0,                           // its chunks' sizes
+        saved_bytes: u64 = 0,                          // what compaction gave back
+        tlas_bytes: u64 = 0,
+    }
+
+    error rt_unavailable
+    // A BLAS doesn't fit in the pool: every chunk is full and there can be no more.
+    error blas_pool_full{ needed: u64, chunks: u32 }
+
+    fn align_up { x: u64, a: u64 } -> u64 { return (x + a - 1) / a * a }
+
+    fn create_vis_rt { mut b: Backend } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        let fns = b.dev.rt ifnull { return rt_unavailable }
+        let local = vk::MEMORY_PROPERTY_DEVICE_LOCAL
+        let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
+        let address = vk::BUFFER_USAGE_SHADER_DEVICE_ADDRESS
+        let input = vk::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY | address
+        let table = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST
+        let rt = &b.vis.rt
+        rt.indices = try create_buffer{ vkc = &g, d, size = RT_MAX_TRIANGLES * 12, usage = table | input, want = local, prefer = 0 }
+        rt.geometries = try create_buffer{ vkc = &g, d, size = RT_MAX_GEOMETRIES * 16, usage = table, want = local, prefer = 0 }
+        rt.meshes = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_MESHES) * 16, usage = table, want = local, prefer = 0 }
+        rt.scratch = try create_buffer{ vkc = &g, d, size = BLAS_SCRATCH_BYTES, usage = vk::BUFFER_USAGE_STORAGE_BUFFER | address, want = local, prefer = 0 }
+        rt.instances = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * 64, usage = input | vk::BUFFER_USAGE_TRANSFER_DST, want = local, prefer = 0 }
+        rt.scratch_address = find_buffer_address{ vkc = &g, d, b = rt.scratch }
+        rt.index_address = find_buffer_address{ vkc = &g, d, b = rt.indices }
+        rt.vertex_address = find_buffer_address{ vkc = &g, d, b = b.vis.scene.vertices }
+        rt.geometry_list = try alloc::make(RtGeometry, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, RT_MAX_GEOMETRIES) }
+        rt.mesh_list = try alloc::make(RtMesh, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, MAX_MESHES) }
+        rt.blas = try alloc::make(Blas, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, MAX_MESHES) }
+        rt.queue = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, MAX_MESHES) }
+        rt.row_keys = try alloc::make(RowKey, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, MAX_INSTANCES) }
+        // A live structure leaves at most one hole, and each chunk one more: two per mesh (a
+        // built one and its copy) and the chunks'.
+        rt.free = try alloc::make(PoolRange, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, MAX_MESHES) * 2 + @as(usize, MAX_BLAS_CHUNKS) + 2 }
+        rt.free_count = 0
+        try create_tlas{ &b, capacity = TLAS_FIRST_CAPACITY }
+
+        let qinfo = vk::QueryPoolCreateInfo{ query_type = vk::QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, query_count = MAX_BLAS_BUILDS, .. }
+        for &s in rt.slots {
+            s.instances = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * 64, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
+            try vk::check{ call = "vkCreateQueryPool", result = vk::vkCreateQueryPool{ vk = &g, device = d.device, create_info = &qinfo, allocator = null, pool = &s.queries } }
+            vk::vkResetQueryPool{ vk = &g, device = d.device, pool = s.queries, first_query = 0, query_count = MAX_BLAS_BUILDS }
+        }
+    }
+
+    fn destroy_vis_rt { mut b: Backend } {
+        let mut g = b.gpu
+        let d = &b.dev
+        let rt = b.vis.rt
+        if b.dev.rt is some{ value = fns } {
+            for k in 0..b.mesh_count {
+                if k < rt.blas.len {
+                    let x = rt.blas[k]
+                    if x.structure != 0 { fns.destroy{ vk = &g, device = d.device, structure = x.structure, allocator = null } }
+                    if x.old_structure != 0 { fns.destroy{ vk = &g, device = d.device, structure = x.old_structure, allocator = null } }
+                }
+            }
+            if rt.tlas != 0 { fns.destroy{ vk = &g, device = d.device, structure = rt.tlas, allocator = null } }
+        }
+        for k in 0..rt.chunk_count { destroy_buffer{ vkc = &g, d, b = rt.chunks[k] } }
+        for s in rt.slots {
+            destroy_buffer{ vkc = &g, d, b = s.instances }
+            if s.queries != 0 { vk::vkDestroyQueryPool{ vk = &g, device = d.device, pool = s.queries, allocator = null } }
+        }
+        for buf in [rt.indices, rt.geometries, rt.meshes, rt.scratch, rt.tlas_buffer, rt.tlas_scratch, rt.instances] {
+            destroy_buffer{ vkc = &g, d, b = buf }
+        }
+        _ = alloc::resize(RtGeometry, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = rt.geometry_list, count = 0 }
+        _ = alloc::resize(RtMesh, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = rt.mesh_list, count = 0 }
+        _ = alloc::resize(Blas, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = rt.blas, count = 0 }
+        _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = rt.queue, count = 0 }
+        _ = alloc::resize(RowKey, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = rt.row_keys, count = 0 }
+        _ = alloc::resize(PoolRange, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = rt.free, count = 0 }
+    }
+
+    // The TLAS (and its scratch) for `capacity` instances.
+    fn create_tlas { mut b: Backend, capacity: u32 } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        let fns = b.dev.rt ifnull { return rt_unavailable }
+        let address = vk::BUFFER_USAGE_SHADER_DEVICE_ADDRESS
+        let local = vk::MEMORY_PROPERTY_DEVICE_LOCAL
+        let geometry = vk::GeometryInstances{ .. }
+        let info = vk::AccelerationStructureBuildGeometryInfo{
+            kind = vk::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, flags = TLAS_FLAGS,
+            geometry_count = 1, geometries = @cast(*u8, &geometry), ..
+        }
+        let most = capacity
+        let mut sizes = vk::AccelerationStructureBuildSizesInfo{ .. }
+        fns.build_sizes{ vk = &g, device = d.device, build_type = vk::ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE, build_info = &info, max_primitive_counts = &most, sizes = &sizes }
+        let rt = &b.vis.rt
+        rt.tlas_buffer = try create_buffer{ vkc = &g, d, size = sizes.acceleration_structure_size, usage = vk::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE | address, want = local, prefer = 0 }
+        rt.tlas_scratch = try create_buffer{ vkc = &g, d, size = @max(sizes.build_scratch_size, sizes.update_scratch_size), usage = vk::BUFFER_USAGE_STORAGE_BUFFER | address, want = local, prefer = 0 }
+        rt.tlas_bytes = sizes.acceleration_structure_size
+        rt.tlas_capacity = capacity
+        rt.tlas_fresh = false
+        let tinfo = vk::AccelerationStructureCreateInfo{ buffer = rt.tlas_buffer.buffer, size = sizes.acceleration_structure_size, kind = vk::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .. }
+        try vk::check{ call = "vkCreateAccelerationStructureKHR", result = fns.create{ vk = &g, device = d.device, create_info = &tinfo, allocator = null, structure = &rt.tlas } }
+    }
+
+    // A TLAS big enough for this frame's instance rows (the statics' and the frame's): doubled,
+    // after waiting for the GPU, when they outgrow it; the sets then name the new one. Called
+    // when the tables are filled, before the frame's command buffer is begun.
+    fn fit_tlas { mut b: Backend } -> ! {
+        let need = b.vis.rt.static_rows + b.vis.rt.frame_rows
+        if need <= b.vis.rt.tlas_capacity { return }
+        let mut capacity = b.vis.rt.tlas_capacity
+        while capacity < need { capacity = capacity * 2 }
+        let mut g = b.gpu
+        try wait_idle{ &b }
+        if b.dev.rt is some{ value = fns } { fns.destroy{ vk = &g, device = b.dev.device, structure = b.vis.rt.tlas, allocator = null } }
+        destroy_buffer{ vkc = &g, d = &b.dev, b = b.vis.rt.tlas_buffer }
+        destroy_buffer{ vkc = &g, d = &b.dev, b = b.vis.rt.tlas_scratch }
+        try create_tlas{ &b, capacity = @min(capacity, MAX_INSTANCES) }
+        for i in 0..FRAMES_IN_FLIGHT { write_tlas_binding{ &b, set = b.vis.slots[i].set } }
+    }
+
+    fn write_tlas_binding { mut b: Backend, set: u64 } {
+        let mut g = b.gpu
+        let structure = b.vis.rt.tlas
+        let as_info = vk::WriteDescriptorSetAccelerationStructure{ count = 1, structures = &structure, .. }
+        let w = vk::WriteDescriptorSet{ next = @cast(*u8, &as_info), dst_set = set, dst_binding = 38, descriptor_type = vk::DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, .. }
+        vk::vkUpdateDescriptorSets{ vk = &g, device = b.dev.device, write_count = 1, writes = &w, copy_count = 0, copies = null }
+    }
+
+    // The descriptor set's RT bindings: 38 the TLAS, 39 rt meshes, 40 rt geometries, 41 rt indices.
+    fn write_rt_bindings { mut b: Backend, set: u64 } {
+        write_tlas_binding{ &b, set }
+        let rt = b.vis.rt
+        let sb = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER
+        write_vis_buffer{ &b, set, binding = 39, kind = sb, buffer = rt.meshes.buffer }
+        write_vis_buffer{ &b, set, binding = 40, kind = sb, buffer = rt.geometries.buffer }
+        write_vis_buffer{ &b, set, binding = 41, kind = sb, buffer = rt.indices.buffer }
+    }
+
+    // ---- the pool: chunks, first fit over a list of free ranges sorted by chunk and offset
+
+    // Whether free range `r` comes before `chunk`'s `offset`.
+    fn is_range_before { r: PoolRange, chunk: u32, offset: u64 } -> bool {
+        return r.chunk < chunk or (r.chunk == chunk and r.offset < offset)
+    }
+
+    // `size` bytes (rounded up to BLAS_ALIGN) from the first free range that holds them.
+    fn take_pool_range { mut rt: VisRt, size: u64 } -> ?PoolRange {
+        let need = align_up{ x = size, a = BLAS_ALIGN }
+        for i in 0..rt.free_count {
+            let r = rt.free[i]
+            if r.size >= need {
+                if r.size == need {
+                    for k in i..rt.free_count - 1 { rt.free[k] = rt.free[k + 1] }
+                    rt.free_count = rt.free_count - 1
+                } else {
+                    rt.free[i] = PoolRange{ chunk = r.chunk, offset = r.offset + need, size = r.size - need }
+                }
+                return PoolRange{ chunk = r.chunk, offset = r.offset, size = need }
+            }
+        }
+        return null
+    }
+
+    // Gives back what take_pool_range gave for `size`, merged with its free neighbours in its chunk.
+    fn give_pool_range { mut rt: VisRt, chunk: u32, offset: u64, size: u64 } {
+        let len = align_up{ x = size, a = BLAS_ALIGN }
+        let mut at = rt.free_count
+        for i in 0..rt.free_count {
+            if at == rt.free_count and not is_range_before{ r = rt.free[i], chunk, offset } { at = i }
+        }
+        let before = at > 0 and rt.free[at - 1].chunk == chunk and rt.free[at - 1].offset + rt.free[at - 1].size == offset
+        let after = at < rt.free_count and rt.free[at].chunk == chunk and offset + len == rt.free[at].offset
+        if before and after {
+            rt.free[at - 1].size = rt.free[at - 1].size + len + rt.free[at].size
+            for k in at..rt.free_count - 1 { rt.free[k] = rt.free[k + 1] }
+            rt.free_count = rt.free_count - 1
+        } else if before {
+            rt.free[at - 1].size = rt.free[at - 1].size + len
+        } else if after {
+            rt.free[at] = PoolRange{ chunk, offset, size = len + rt.free[at].size }
+        } else {
+            let mut k = rt.free_count
+            while k > at {
+                rt.free[k] = rt.free[k - 1]
+                k = k - 1
+            }
+            rt.free[at] = PoolRange{ chunk, offset, size = len }
+            rt.free_count = rt.free_count + 1
+        }
+    }
+
+    // A new pool chunk of at least `size` bytes, its whole range free.
+    fn add_pool_chunk { mut b: Backend, size: u64 } -> ! {
+        let rt = b.vis.rt
+        if rt.chunk_count >= MAX_BLAS_CHUNKS { return blas_pool_full{ needed = size, chunks = rt.chunk_count } }
+        let mut g = b.gpu
+        let bytes = @max(BLAS_CHUNK_BYTES, align_up{ x = size, a = 1 << 20 })
+        let chunk = rt.chunk_count
+        b.vis.rt.chunks[chunk] = try create_buffer{
+            vkc = &g, d = &b.dev, size = bytes, usage = vk::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE | vk::BUFFER_USAGE_SHADER_DEVICE_ADDRESS,
+            want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0,
+        }
+        b.vis.rt.chunk_count = chunk + 1
+        b.vis.rt.pool_bytes = rt.pool_bytes + bytes
+        b.vis.rt.free[rt.free_count] = PoolRange{ chunk, offset = 0, size = bytes }
+        b.vis.rt.free_count = rt.free_count + 1
+    }
+
+    // A BLAS of `size` bytes in the pool (a chunk added when none has room): the structure,
+    // where it is and its device address.
+    struct PlacedStructure { structure: u64, chunk: u32, offset: u64, address: u64 }
+
+    fn place_blas { mut b: Backend, size: u64 } -> !PlacedStructure {
+        let mut g = b.gpu
+        let fns = b.dev.rt ifnull { return rt_unavailable }
+        let mut found = take_pool_range{ rt = &b.vis.rt, size }
+        if found == null {
+            try add_pool_chunk{ &b, size }
+            found = take_pool_range{ rt = &b.vis.rt, size }
+        }
+        let range = found ifnull { return blas_pool_full{ needed = size, chunks = b.vis.rt.chunk_count } }
+        let info = vk::AccelerationStructureCreateInfo{ buffer = b.vis.rt.chunks[range.chunk].buffer, offset = range.offset, size, kind = vk::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .. }
+        let mut structure: u64 = 0
+        let r = fns.create{ vk = &g, device = b.dev.device, create_info = &info, allocator = null, structure = &structure }
+        if r != vk::SUCCESS {
+            give_pool_range{ rt = &b.vis.rt, chunk = range.chunk, offset = range.offset, size }
+            return vk::failed{ call = "vkCreateAccelerationStructureKHR", result = r }
+        }
+        let ainfo = vk::AccelerationStructureDeviceAddressInfo{ acceleration_structure = structure, .. }
+        b.vis.rt.blas_bytes = b.vis.rt.blas_bytes + size
+        return PlacedStructure{ structure, chunk = range.chunk, offset = range.offset, address = fns.address{ vk = &g, device = b.dev.device, info = &ainfo } }
+    }
+
+    fn drop_blas { mut b: Backend, structure: u64, chunk: u32, offset: u64, size: u64 } {
+        let mut g = b.gpu
+        if b.dev.rt is some{ value = fns } { fns.destroy{ vk = &g, device = b.dev.device, structure, allocator = null } }
+        give_pool_range{ rt = &b.vis.rt, chunk, offset, size }
+        b.vis.rt.blas_bytes = b.vis.rt.blas_bytes - size
+    }
+
+    // ---- meshes
+
+    // An RT geometry's flags from its material.
+    fn find_geometry_flags { b: Backend, material: u32 } -> u32 {
+        if material >= b.material_count { return 0 }
+        let m = b.materials[material]
+        let mut f: u32 = 0
+        if m.alpha == render::AlphaMode::mask { f = f | RT_MASKED }
+        if m.alpha == render::AlphaMode::blend { f = f | RT_BLEND }
+        if m.model == render::ShadingModel::foliage { f = f | RT_DEFORMS }
+        if m.double_sided { f = f | RT_DOUBLE_SIDED }
+        return f
+    }
+
+    // Mesh `id`'s RT tables (its sections' triangles, `indices` local to its vertices, which
+    // start at `vertex_base` in the vertex table; `vertex_count` of them), its BLAS's sizes, and
+    // its place in the build queue (upload_vis_mesh calls it).
+    fn add_rt_mesh { mut b: Backend, id: u32, indices: []u32, sections: []render::MeshSection, vertex_base: u32, vertex_count: u32 } -> ! {
+        let rt = b.vis.rt
+        try check_room{ what = "rt indices", used = rt.index_count, adding = @as(u64, indices.len), capacity = RT_MAX_TRIANGLES * 3 }
+        try check_room{ what = "rt geometries", used = rt.geometry_count, adding = @as(u64, sections.len), capacity = RT_MAX_GEOMETRIES }
+        let global = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = indices.len }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = global, count = 0 }
+        for x at i in indices { global[i] = x + vertex_base }
+        let first_geometry = @as(u32, rt.geometry_count)
+        let mut mesh_flags: u32 = 0
+        for s at k in sections {
+            let flags = find_geometry_flags{ b, material = s.material.index }
+            mesh_flags = mesh_flags | flags
+            b.vis.rt.geometry_list[first_geometry + @as(u32, k)] = RtGeometry{
+                first_index = @as(u32, rt.index_count) + s.first_index, triangle_count = s.index_count / 3, material = s.material.index, flags,
+            }
+        }
+        let geos = b.vis.rt.geometry_list[first_geometry..first_geometry + @as(u32, sections.len)]
+        let record = RtMesh{ first_geometry, geometry_count = @as(u32, sections.len), flags = mesh_flags, triangle_count = @as(u32, indices.len / 3) }
+        try upload_bytes{ &b, dst = rt.indices.buffer, dst_offset = rt.index_count * 4, bytes = @slice(@cast(*u8, global.ptr), global.len * 4) }
+        try upload_bytes{ &b, dst = rt.geometries.buffer, dst_offset = @as(u64, first_geometry) * 16, bytes = @slice(@cast(*u8, geos.ptr), geos.len * 16) }
+        try upload_bytes{ &b, dst = rt.meshes.buffer, dst_offset = @as(u64, id) * 16, bytes = @slice(@cast(*u8, &record), 16) }
+        b.vis.rt.mesh_list[id] = record
+        b.vis.rt.index_count = rt.index_count + @as(u64, indices.len)
+        b.vis.rt.geometry_count = rt.geometry_count + @as(u64, sections.len)
+
+        // The BLAS's sizes, then the queue.
+        let max_vertex = vertex_base + @max(vertex_count, 1) - 1
+        let geoms = try alloc::make(vk::GeometryTriangles, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = geos.len }
+        defer _ = alloc::resize(vk::GeometryTriangles, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = geoms, count = 0 }
+        let counts = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = geos.len }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = counts, count = 0 }
+        for x at k in geos {
+            geoms[k] = describe_geometry{ rt = b.vis.rt, geometry = x, max_vertex }
+            counts[k] = x.triangle_count
+        }
+        let info = vk::AccelerationStructureBuildGeometryInfo{
+            kind = vk::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, flags = BLAS_BUILD_FLAGS,
+            geometry_count = @as(u32, geoms.len), geometries = @cast(*u8, geoms.ptr), ..
+        }
+        let mut sizes = vk::AccelerationStructureBuildSizesInfo{ .. }
+        let fns = b.dev.rt ifnull { return rt_unavailable }
+        let mut g = b.gpu
+        fns.build_sizes{ vk = &g, device = b.dev.device, build_type = vk::ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE, build_info = &info, max_primitive_counts = counts.ptr, sizes = &sizes }
+        b.vis.rt.blas[id] = Blas{
+            state = BlasState::queued, structure = 0, address = 0, chunk = 0, offset = 0, size = 0,
+            old_structure = 0, old_chunk = 0, old_offset = 0, old_size = 0, retire_at = 0,
+            build_size = sizes.acceleration_structure_size, scratch_size = sizes.build_scratch_size, max_vertex,
+        }
+        b.vis.rt.queue[b.vis.rt.queue_tail % MAX_MESHES] = id
+        b.vis.rt.queue_tail = b.vis.rt.queue_tail + 1
+    }
+
+    const BLAS_BUILD_FLAGS: u32 = vk::BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE | vk::BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION
+
+    // A section as a BLAS geometry: rest-pose positions from the vertex table, its indices from
+    // the rt index table. Opaque, still sections are OPAQUE (no candidate work); the others are
+    // seen by the ray queries' candidate loops, once each.
+    fn describe_geometry { rt: VisRt, geometry: RtGeometry, max_vertex: u32 } -> vk::GeometryTriangles {
+        let opaque = (geometry.flags & (RT_MASKED | RT_BLEND | RT_DEFORMS)) == 0
+        return vk::GeometryTriangles{
+            triangles = vk::AccelerationStructureGeometryTrianglesData{
+                vertex_format = vk::FORMAT_R32G32B32_SFLOAT, vertex_data = rt.vertex_address, vertex_stride = 32, max_vertex,
+                index_type = vk::INDEX_TYPE_UINT32, index_data = rt.index_address + @as(u64, geometry.first_index) * 4, ..
+            },
+            flags = if opaque { vk::GEOMETRY_OPAQUE } else { vk::GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION }, ..
+        }
+    }
+
+    // render::is_scene_ready: every uploaded mesh's BLAS is built (compaction doesn't change
+    // what rays hit). The forward path has no RT scene: always ready.
+    fn is_rt_ready { b: Backend } -> bool {
+        if not b.vis.on { return true }
+        return b.vis.rt.queue_head == b.vis.rt.queue_tail
+    }
+
+    // ---- per frame, before the tables are filled
+
+    // The frame's BLAS work and RT space, after this slot's fence: the compacted sizes its last
+    // frame asked for; the originals no frame in flight reads any more, freed; the anchor; the
+    // compactions and builds this frame records (record_blas); the statics' rows if they changed.
+    fn prepare_rt_frame { mut b: Backend, cam: world::Pos, slot: u32 } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        undo_unrecorded_plan{ &b }
+        b.vis.rt.frame = b.vis.rt.frame + 1
+        let now = b.vis.rt.frame
+
+        // The compacted sizes this slot's last frame asked for (its fence is waited).
+        let s = b.vis.rt.slots[slot]
+        let mut compact: [64]u64 = [0; 64]
+        if s.build_count > 0 {
+            let r = vk::vkGetQueryPoolResults{
+                vk = &g, device = d.device, pool = s.queries, first_query = 0, query_count = s.build_count,
+                data_size = @as(usize, s.build_count) * 8, data = @cast(*mut u8, &compact[0]), stride = 8, flags = vk::QUERY_RESULT_64 | vk::QUERY_RESULT_WAIT,
+            }
+            try vk::check{ call = "vkGetQueryPoolResults", result = r }
+            vk::vkResetQueryPool{ vk = &g, device = d.device, pool = s.queries, first_query = 0, query_count = MAX_BLAS_BUILDS }
+        }
+        // Originals whose last reader has finished.
+        if b.vis.rt.retiring > 0 {
+            for k in 0..b.mesh_count {
+                let x = b.vis.rt.blas[k]
+                if x.old_structure != 0 and x.retire_at <= now {
+                    drop_blas{ &b, structure = x.old_structure, chunk = x.old_chunk, offset = x.old_offset, size = x.old_size }
+                    b.vis.rt.blas[k].old_structure = 0
+                    b.vis.rt.retiring = b.vis.rt.retiring - 1
+                }
+            }
+        }
+        // The anchor: the camera's cell, kept within RT_ANCHOR_MARGIN of it.
+        let rt = &b.vis.rt
+        let cell = world::CELL_SIZE
+        if rt.anchored {
+            let ex = @as(f32, cam.cx - rt.anchor_cx) * cell + cam.x
+            let ey = @as(f32, cam.cy - rt.anchor_cy) * cell + cam.y
+            if ex < -RT_ANCHOR_MARGIN or ey < -RT_ANCHOR_MARGIN or ex > cell + RT_ANCHOR_MARGIN or ey > cell + RT_ANCHOR_MARGIN { rt.anchored = false }
+        }
+        if not rt.anchored {
+            rt.anchored = true
+            rt.anchor_cx = cam.cx
+            rt.anchor_cy = cam.cy
+            rt.statics_version = rt.statics_version + 1
+        }
+        rt.eye = find_rt_position{ rt = b.vis.rt, p = cam }
+
+        // Compactions: the copy goes where the compacted size says; the original is freed once
+        // this frame and the one before it are done.
+        let mut plan = BlasPlan{ recorded = false, .. }
+        for k in 0..s.build_count {
+            let id = s.builds[k]
+            let x = b.vis.rt.blas[id]
+            if x.state != BlasState::built { continue }
+            let size = compact[k]
+            if size == 0 or align_up{ x = size, a = BLAS_ALIGN } >= align_up{ x = x.size, a = BLAS_ALIGN } {
+                b.vis.rt.blas[id].state = BlasState::compacted
+                continue
+            }
+            let placed = place_blas{ &b, size } iferr { continue }   // a full pool keeps the original
+            let y = &b.vis.rt.blas[id]
+            y.old_structure = x.structure
+            y.old_chunk = x.chunk
+            y.old_offset = x.offset
+            y.old_size = x.size
+            y.retire_at = now + @as(u64, FRAMES_IN_FLIGHT)
+            y.structure = placed.structure
+            y.chunk = placed.chunk
+            y.offset = placed.offset
+            y.address = placed.address
+            y.size = size
+            y.state = BlasState::compacted
+            b.vis.rt.retiring = b.vis.rt.retiring + 1
+            b.vis.rt.saved_bytes = b.vis.rt.saved_bytes + (x.size - size)
+            plan.compacts[plan.compact_count] = id
+            plan.compact_count = plan.compact_count + 1
+        }
+        // Builds: the queue's front, up to the budget's triangles (at least one mesh), as many
+        // as the scratch buffer holds side by side.
+        let mut triangles: u32 = 0
+        let mut scratch: u64 = 0
+        while b.vis.rt.queue_head != b.vis.rt.queue_tail and plan.build_count < MAX_BLAS_BUILDS {
+            let id = b.vis.rt.queue[b.vis.rt.queue_head % MAX_MESHES]
+            let x = b.vis.rt.blas[id]
+            let tris = b.vis.rt.mesh_list[id].triangle_count
+            let need = align_up{ x = x.scratch_size, a = SCRATCH_ALIGN }
+            if plan.build_count > 0 and (triangles + tris > b.vis.rt.budget or scratch + need > b.vis.rt.scratch.size) { break }
+            if need > b.vis.rt.scratch.size { try grow_scratch{ &b, size = need } }
+            let placed = try place_blas{ &b, size = x.build_size }
+            let y = &b.vis.rt.blas[id]
+            y.structure = placed.structure
+            y.chunk = placed.chunk
+            y.offset = placed.offset
+            y.address = placed.address
+            y.size = x.build_size
+            y.state = BlasState::built
+            plan.builds[plan.build_count] = id
+            plan.build_count = plan.build_count + 1
+            b.vis.rt.queue_head = b.vis.rt.queue_head + 1
+            b.vis.rt.built_triangles = b.vis.rt.built_triangles + @as(u64, tris)
+            triangles = triangles + tris
+            scratch = scratch + need
+        }
+        if plan.build_count > 0 or plan.compact_count > 0 { b.vis.rt.statics_version = b.vis.rt.statics_version + 1 }
+        // A refit keeps the tree's shape: build when what is in it changed.
+        b.vis.rt.tlas_rebuild = plan.build_count > 0 or plan.compact_count > 0 or b.vis.rt.uploaded_version != b.vis.rt.statics_version
+        b.vis.rt.built = b.vis.rt.built + plan.build_count
+        if plan.build_count > 0 { b.vis.rt.build_frames = b.vis.rt.build_frames + 1 }
+        b.vis.rt.plan = plan
+        b.vis.rt.slots[slot].build_count = plan.build_count
+        for k in 0..plan.build_count { b.vis.rt.slots[slot].builds[k] = plan.builds[k] }
+
+        // The statics' rows, when they changed.
+        b.vis.rt.upload_statics = b.vis.rt.uploaded_version != b.vis.rt.statics_version
+        if b.vis.rt.upload_statics {
+            let mut n: u32 = 0
+            for st at i in b.statics[..b.static_count] {
+                if write_rt_row{ &b, slot, at = n, inst = st.inst, row = @as(u32, i) } { n = n + 1 }
+            }
+            b.vis.rt.static_rows = n
+            b.vis.rt.uploaded_version = b.vis.rt.statics_version
+        }
+        b.vis.rt.frame_rows = 0
+    }
+
+    // A frame that was prepared but never recorded (draw_frame failed in between): its builds
+    // go back to the queue's front and its compactions are dropped, so no TLAS names a BLAS
+    // whose build never ran.
+    fn undo_unrecorded_plan { mut b: Backend } {
+        let plan = b.vis.rt.plan
+        if plan.recorded { return }
+        b.vis.rt.plan.recorded = true
+        for k in 0..plan.compact_count {
+            let id = plan.compacts[k]
+            let x = b.vis.rt.blas[id]
+            drop_blas{ &b, structure = x.structure, chunk = x.chunk, offset = x.offset, size = x.size }
+            let y = &b.vis.rt.blas[id]
+            y.structure = x.old_structure
+            y.chunk = x.old_chunk
+            y.offset = x.old_offset
+            y.size = x.old_size
+            y.old_structure = 0
+            y.state = BlasState::built
+            b.vis.rt.retiring = b.vis.rt.retiring - 1
+            b.vis.rt.saved_bytes = b.vis.rt.saved_bytes - (x.old_size - x.size)
+            let mut g = b.gpu
+            if b.dev.rt is some{ value = fns } {
+                let ainfo = vk::AccelerationStructureDeviceAddressInfo{ acceleration_structure = x.old_structure, .. }
+                y.address = fns.address{ vk = &g, device = b.dev.device, info = &ainfo }
+            }
+        }
+        let mut k = plan.build_count
+        while k > 0 {
+            k = k - 1
+            let id = plan.builds[k]
+            let x = b.vis.rt.blas[id]
+            drop_blas{ &b, structure = x.structure, chunk = x.chunk, offset = x.offset, size = x.size }
+            let y = &b.vis.rt.blas[id]
+            y.structure = 0
+            y.address = 0
+            y.state = BlasState::queued
+            b.vis.rt.built_triangles = b.vis.rt.built_triangles - @as(u64, b.vis.rt.mesh_list[id].triangle_count)
+            b.vis.rt.queue_head = b.vis.rt.queue_head - 1
+            b.vis.rt.queue[b.vis.rt.queue_head % MAX_MESHES] = id
+        }
+        b.vis.rt.built = b.vis.rt.built - plan.build_count
+        if plan.build_count > 0 { b.vis.rt.build_frames = b.vis.rt.build_frames - 1 }
+        for &s in b.vis.rt.slots { s.build_count = 0 }
+        b.vis.rt.statics_version = b.vis.rt.statics_version + 1
+    }
+
+    // A bigger scratch buffer for a mesh that needs more than the one held (rare: waits idle).
+    fn grow_scratch { mut b: Backend, size: u64 } -> ! {
+        let mut g = b.gpu
+        try wait_idle{ &b }
+        destroy_buffer{ vkc = &g, d = &b.dev, b = b.vis.rt.scratch }
+        b.vis.rt.scratch = try create_buffer{ vkc = &g, d = &b.dev, size = align_up{ x = size, a = 1 << 20 }, usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_SHADER_DEVICE_ADDRESS, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
+        b.vis.rt.scratch_address = find_buffer_address{ vkc = &g, d = &b.dev, b = b.vis.rt.scratch }
+    }
+
+    // `p` in RT space (f64 through the cells, then f32).
+    fn find_rt_position { rt: VisRt, p: world::Pos } -> math::Vec3 {
+        let size = @as(f64, world::CELL_SIZE)
+        let x = @as(f64, @as(i64, p.cx) - @as(i64, rt.anchor_cx)) * size + @as(f64, p.x)
+        let y = @as(f64, @as(i64, p.cy) - @as(i64, rt.anchor_cy)) * size + @as(f64, p.y)
+        return math::Vec3{ x = @as(f32, x), y = @as(f32, y), z = p.z }
+    }
+
+    // The instance's TLAS row `at` in slot `slot`'s host rows (table row `row`): false, nothing
+    // written, while its mesh's BLAS isn't built.
+    fn write_rt_row { mut b: Backend, slot: u32, at: u32, inst: render::Instance, row: u32 } -> bool {
+        let mesh = inst.mesh.index
+        if mesh >= b.mesh_count { return false }
+        let x = b.vis.rt.blas[mesh]
+        if x.state != BlasState::built and x.state != BlasState::compacted { return false }
+        let p = b.vis.rt.slots[slot].instances.mapped ifnull { return false }
+        let rows = @slice(@cast(*mut vk::AccelerationStructureInstance, p), @as(usize, MAX_INSTANCES))
+        let q = inst.rot
+        let s = inst.scale
+        let t = find_rt_position{ rt = b.vis.rt, p = inst.pos }
+        // R(q) x diag(scale), row-major, then the translation.
+        let xx = q.x * q.x
+        let yy = q.y * q.y
+        let zz = q.z * q.z
+        let xy = q.x * q.y
+        let xz = q.x * q.z
+        let yz = q.y * q.z
+        let wx = q.w * q.x
+        let wy = q.w * q.y
+        let wz = q.w * q.z
+        let flags = b.vis.rt.mesh_list[mesh].flags
+        let mut instance_flags: u32 = 0
+        if (flags & (RT_MASKED | RT_BLEND | RT_DEFORMS)) == 0 { instance_flags = instance_flags | vk::GEOMETRY_INSTANCE_FORCE_OPAQUE }
+        if (flags & RT_DOUBLE_SIDED) != 0 { instance_flags = instance_flags | vk::GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE }
+        let key = RowKey{ reference = x.address, index_mask = (row & 0xFFFFFF) | (find_rt_mask{ inst } << 24), offset_flags = instance_flags << 24 }
+        if b.vis.rt.row_keys[at] != key {
+            b.vis.rt.row_keys[at] = key
+            b.vis.rt.tlas_rebuild = true
+        }
+        rows[at] = vk::AccelerationStructureInstance{
+            transform = [
+                (1.0 - 2.0 * (yy + zz)) * s.x, 2.0 * (xy - wz) * s.y, 2.0 * (xz + wy) * s.z, t.x,
+                2.0 * (xy + wz) * s.x, (1.0 - 2.0 * (xx + zz)) * s.y, 2.0 * (yz - wx) * s.z, t.y,
+                2.0 * (xz - wy) * s.x, 2.0 * (yz + wx) * s.y, (1.0 - 2.0 * (xx + yy)) * s.z, t.z,
+            ],
+            index_mask = (row & 0xFFFFFF) | (find_rt_mask{ inst } << 24),
+            offset_flags = instance_flags << 24,
+            reference = x.address,
+        }
+        return true
+    }
+
+    // What rays see an instance (RT_MASK_*).
+    fn find_rt_mask { inst: render::Instance } -> u32 {
+        let mut m = RT_MASK_CAMERA | RT_MASK_BOUNCE
+        if inst.casts_shadow { m = m | RT_MASK_SHADOW }
+        return m
+    }
+
+    // A frame instance's TLAS row (store_instance, through write_vis_info), after the statics'.
+    fn add_rt_frame_row { mut b: Backend, slot: u32, inst: render::Instance, row: u32 } {
+        let at = b.vis.rt.static_rows + b.vis.rt.frame_rows
+        if at >= MAX_INSTANCES { return }
+        if write_rt_row{ &b, slot, at, inst, row } { b.vis.rt.frame_rows = b.vis.rt.frame_rows + 1 }
+    }
+
+    // ---- recording
+
+    // The `blas` pass: this frame's compacting copies and builds (prepare_rt_frame planned them),
+    // then each build's compacted size into the slot's queries. False when there was nothing to do.
+    fn record_blas { mut b: Backend, cmd: u64, slot: u32 } -> !bool {
+        b.vis.rt.plan.recorded = true
+        let plan = b.vis.rt.plan
+        if plan.build_count == 0 and plan.compact_count == 0 { return false }
+        let mut g = b.gpu
+        let fns = b.dev.rt ifnull { return rt_unavailable }
+        // Earlier frames' builds, and last frame's ray queries of what a copy may replace.
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD | vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
+            src_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD,
+            dst_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_READ | vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
+        }
+        for k in 0..plan.compact_count {
+            let x = b.vis.rt.blas[plan.compacts[k]]
+            let info = vk::CopyAccelerationStructureInfo{ src = x.old_structure, dst = x.structure, .. }
+            fns.cmd_copy{ vk = &g, cmd, info = &info }
+        }
+        let n = plan.build_count
+        if n > 0 {
+            let mut geometry_total: usize = 0
+            for k in 0..n { geometry_total = geometry_total + @as(usize, b.vis.rt.mesh_list[plan.builds[k]].geometry_count) }
+            let geoms = try alloc::make(vk::GeometryTriangles, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = geometry_total }
+            defer _ = alloc::resize(vk::GeometryTriangles, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = geoms, count = 0 }
+            let ranges = try alloc::make(vk::AccelerationStructureBuildRangeInfo, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = geometry_total }
+            defer _ = alloc::resize(vk::AccelerationStructureBuildRangeInfo, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = ranges, count = 0 }
+            let mut infos: [64]vk::AccelerationStructureBuildGeometryInfo = [vk::AccelerationStructureBuildGeometryInfo{ .. }; 64]
+            let mut range_at: [64]?*vk::AccelerationStructureBuildRangeInfo = [null; 64]
+            let mut structures: [64]u64 = [0; 64]
+            let mut at: usize = 0
+            let mut scratch: u64 = 0
+            for k in 0..n {
+                let id = plan.builds[k]
+                let m = b.vis.rt.mesh_list[id]
+                let x = b.vis.rt.blas[id]
+                let first = at
+                for gi in 0..m.geometry_count {
+                    let geo = b.vis.rt.geometry_list[m.first_geometry + gi]
+                    geoms[at] = describe_geometry{ rt = b.vis.rt, geometry = geo, max_vertex = x.max_vertex }
+                    ranges[at] = vk::AccelerationStructureBuildRangeInfo{ primitive_count = geo.triangle_count, .. }
+                    at = at + 1
+                }
+                infos[k] = vk::AccelerationStructureBuildGeometryInfo{
+                    kind = vk::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, flags = BLAS_BUILD_FLAGS, dst = x.structure,
+                    geometry_count = m.geometry_count, geometries = @cast(*u8, &geoms[first]), scratch = b.vis.rt.scratch_address + scratch, ..
+                }
+                range_at[k] = &ranges[first]
+                structures[k] = x.structure
+                scratch = scratch + align_up{ x = x.scratch_size, a = SCRATCH_ALIGN }
+            }
+            fns.cmd_build{ vk = &g, cmd, count = n, infos = &infos[0], ranges = &range_at[0] }
+            // The builds, for the size queries, the TLAS build and the ray queries.
+            record_memory_barrier{
+                vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD, src_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
+                dst_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD | vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
+                dst_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_READ,
+            }
+            fns.cmd_write_properties{
+                vk = &g, cmd, count = n, structures = &structures[0], query_type = vk::QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
+                pool = b.vis.rt.slots[slot].queries, first_query = 0,
+            }
+        } else {
+            record_memory_barrier{
+                vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD, src_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
+                dst_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD | vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
+                dst_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_READ,
+            }
+        }
+        return true
+    }
+
+    // The `tlas` pass: the instance rows copied in (the statics' when they changed, the frame's
+    // always), then the TLAS built over them.
+    fn record_tlas { mut b: Backend, cmd: u64, slot: u32 } -> ! {
+        let mut g = b.gpu
+        let fns = b.dev.rt ifnull { return rt_unavailable }
+        let rt = b.vis.rt
+        // Last frame's TLAS build read the rows and wrote the TLAS and its scratch (this build
+        // writes them again), its ray queries read the TLAS.
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD | vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER | vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD,
+            dst_access = vk::ACCESS_2_TRANSFER_WRITE | vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
+        }
+        let src = rt.slots[slot].instances.buffer
+        if rt.upload_statics and rt.static_rows > 0 {
+            let region = vk::BufferCopy{ src_offset = 0, dst_offset = 0, size = @as(u64, rt.static_rows) * 64 }
+            vk::vkCmdCopyBuffer{ vk = &g, cmd, src, dst = rt.instances.buffer, region_count = 1, regions = &region }
+        }
+        if rt.frame_rows > 0 {
+            let at = @as(u64, rt.static_rows) * 64
+            let region = vk::BufferCopy{ src_offset = at, dst_offset = at, size = @as(u64, rt.frame_rows) * 64 }
+            vk::vkCmdCopyBuffer{ vk = &g, cmd, src, dst = rt.instances.buffer, region_count = 1, regions = &region }
+        }
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_ACCELERATION_STRUCTURE_READ,
+        }
+        let geometry = vk::GeometryInstances{
+            instances = vk::AccelerationStructureGeometryInstancesData{ data = find_buffer_address{ vkc = &g, d = &b.dev, b = rt.instances }, .. }, ..
+        }
+        let rows = rt.static_rows + rt.frame_rows
+        let refit = rt.tlas_fresh and not rt.tlas_rebuild and rows == rt.tlas_rows and rt.tlas_age + 1 < TLAS_REBUILD_FRAMES
+        let info = vk::AccelerationStructureBuildGeometryInfo{
+            kind = vk::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, flags = TLAS_FLAGS,
+            mode = if refit { vk::BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE } else { vk::BUILD_ACCELERATION_STRUCTURE_MODE_BUILD },
+            src = if refit { rt.tlas } else { 0 }, dst = rt.tlas,
+            geometry_count = 1, geometries = @cast(*u8, &geometry), scratch = find_buffer_address{ vkc = &g, d = &b.dev, b = rt.tlas_scratch }, ..
+        }
+        b.vis.rt.tlas_rows = rows
+        b.vis.rt.tlas_age = if refit { rt.tlas_age + 1 } else { 0 }
+        b.vis.rt.tlas_fresh = true
+        let range = vk::AccelerationStructureBuildRangeInfo{ primitive_count = rows, .. }
+        let range_at: [1]?*vk::AccelerationStructureBuildRangeInfo = [&range]
+        fns.cmd_build{ vk = &g, cmd, count = 1, infos = &info, ranges = &range_at[0] }
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD, src_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_READ,
+        }
+    }
+
+    // The RT scene's statistics (render::read_stats).
+    fn add_rt_stats { b: Backend, mut s: render::Stats } {
+        let rt = b.vis.rt
+        s.blas_built = rt.built
+        s.blas_queued = rt.queue_tail - rt.queue_head
+        s.blas_triangles = rt.built_triangles
+        s.blas_build_ms = rt.build_ms
+        s.blas_build_frames = rt.build_frames
+        s.blas_build_ms_max = rt.build_ms_max
+        s.blas_bytes = rt.blas_bytes
+        s.blas_pool_bytes = rt.pool_bytes
+        s.blas_compaction_saved = rt.saved_bytes
+        s.tlas_bytes = rt.tlas_bytes
+        s.tlas_instances = rt.static_rows + rt.frame_rows
+    }
+}

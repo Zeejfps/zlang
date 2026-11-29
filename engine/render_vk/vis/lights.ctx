@@ -129,7 +129,7 @@ namespace rvk {
             let rel = relative_pos{ cam, p = l.pos }
             gpu_lights[i] = GpuPointLight{
                 pos_radius = v4{ x = rel.x, y = rel.y, z = rel.z, w = @max(l.radius, 0.01) },
-                color = rgb{ c = scale_color{ c = l.color, s = l.intensity }, w = 0.0 },
+                color = rgb{ c = scale_color{ c = l.color, s = l.intensity }, w = 1.0 },
             }
         }
         let counts = b.vis.lights.counts

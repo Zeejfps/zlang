@@ -74,7 +74,9 @@ namespace rvk {
         let local = vk::MEMORY_PROPERTY_DEVICE_LOCAL
         let usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST
         let s = &b.vis.scene
-        s.vertices = try create_buffer{ vkc = &g, d, size = VIS_MAX_VERTICES * 32, usage, want = local, prefer = 0 }
+        // The vertices are the BLASes' positions too (vis/rt.ctx).
+        let rt_input = vk::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY | vk::BUFFER_USAGE_SHADER_DEVICE_ADDRESS
+        s.vertices = try create_buffer{ vkc = &g, d, size = VIS_MAX_VERTICES * 32, usage = usage | rt_input, want = local, prefer = 0 }
         s.meshlets = try create_buffer{ vkc = &g, d, size = VIS_MAX_MESHLETS * 64, usage, want = local, prefer = 0 }
         s.meshlet_vertices = try create_buffer{ vkc = &g, d, size = VIS_MAX_MESHLET_VERTICES * 4, usage, want = local, prefer = 0 }
         s.meshlet_triangles = try create_buffer{ vkc = &g, d, size = VIS_MAX_TRIANGLE_BYTES, usage, want = local, prefer = 0 }
@@ -230,6 +232,7 @@ namespace rvk {
         try upload_bytes{ &b, dst = s.meshlet_vertices.buffer, dst_offset = s.meshlet_vertex_count * 4, bytes = @slice(@cast(*u8, mvs.ptr), mvs.len * 4) }
         try upload_bytes{ &b, dst = s.meshlet_triangles.buffer, dst_offset = s.triangle_bytes, bytes = tris }
         try upload_bytes{ &b, dst = s.meshes.buffer, dst_offset = @as(u64, id) * 32, bytes = @slice(@cast(*u8, &record), 32) }
+        try add_rt_mesh{ &b, id, indices, sections, vertex_base, vertex_count = @as(u32, used) }
         let t = &b.vis.scene
         t.vertex_count = t.vertex_count + @as(u64, used)
         t.meshlet_count = t.meshlet_count + @as(u64, ms.len)
@@ -263,6 +266,7 @@ namespace rvk {
 
     // The static rows of the instance tables (b.statics), written once.
     fn upload_vis_statics { mut b: Backend } -> ! {
+        b.vis.rt.statics_version = b.vis.rt.statics_version + 1     // the TLAS's rows of them (vis/rt.ctx)
         let n = @as(usize, b.static_count)
         if n == 0 { return }
         let rows = try alloc::make(GpuInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = n }

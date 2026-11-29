@@ -43,6 +43,9 @@ namespace rvk {
         wait_for_present: ?vk::WaitForPresentFn = null,
         // vkCmdDrawMeshTasksIndirect(Count)EXT (VK_EXT_mesh_shader, enabled for both paths).
         mesh_draws: ?vk::MeshDraws = null,
+        // The acceleration structure functions (VK_KHR_acceleration_structure, both paths enable
+        // it; the visibility path's RT scene, vis/rt.ctx, calls them).
+        rt: ?vk::RtFns = null,
         // Validation mode (validation.ctx): the messenger and what it has counted.
         validation: Validation = Validation{ .. },
     }
@@ -299,6 +302,8 @@ namespace rvk {
 
         d.mesh_draws = vk::load_mesh_draws{ vk = &vkc, device = d.device }
         if d.mesh_draws == null { return device_lacks{ what = "vkCmdDrawMeshTasksIndirectEXT", more = 0 } }
+        d.rt = vk::load_rt_fns{ vk = &vkc, device = d.device }
+        if d.rt == null { return device_lacks{ what = "vkCreateAccelerationStructureKHR (or another acceleration structure function)", more = 0 } }
 
         let pci = vk::CommandPoolCreateInfo{ flags = vk::COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER, queue_family_index = d.queue_family, .. }
         try vk::check{ call = "vkCreateCommandPool", result = vk::vkCreateCommandPool{ vk = &vkc, device = d.device, create_info = &pci, allocator = null, pool = &d.pool } }
@@ -388,6 +393,8 @@ namespace rvk {
     }
 
     // A buffer of `size` bytes with `usage`, in memory with `want` flags; mapped if host-visible.
+    // A buffer with BUFFER_USAGE_SHADER_DEVICE_ADDRESS gets memory that has addresses
+    // (find_buffer_address).
     fn create_buffer { mut vkc: vk::Vk, d: *Device, size: u64, usage: u32, want: u32, prefer: u32 } -> !Buffer {
         let mut b = Buffer{ size, .. }
         let info = vk::BufferCreateInfo{ size, usage, .. }
@@ -395,13 +402,21 @@ namespace rvk {
         let mut req: vk::MemoryRequirements
         vk::vkGetBufferMemoryRequirements{ vk = &vkc, device = d.device, buffer = b.buffer, requirements = &req }
         let kind = try find_memory_type{ d, bits = req.memory_type_bits, want, prefer }
-        let alloc_info = vk::MemoryAllocateInfo{ allocation_size = req.size, memory_type_index = kind, .. }
+        let addressed = (usage & vk::BUFFER_USAGE_SHADER_DEVICE_ADDRESS) != 0
+        let flags = vk::MemoryAllocateFlagsInfo{ flags = vk::MEMORY_ALLOCATE_DEVICE_ADDRESS, .. }
+        let alloc_info = vk::MemoryAllocateInfo{ next = if addressed { @cast(*u8, &flags) } else { null }, allocation_size = req.size, memory_type_index = kind, .. }
         try vk::check{ call = "vkAllocateMemory", result = vk::vkAllocateMemory{ vk = &vkc, device = d.device, allocate_info = &alloc_info, allocator = null, memory = &b.memory } }
         try vk::check{ call = "vkBindBufferMemory", result = vk::vkBindBufferMemory{ vk = &vkc, device = d.device, buffer = b.buffer, memory = b.memory, offset = 0 } }
         if (want & vk::MEMORY_PROPERTY_HOST_VISIBLE) != 0 {
             try vk::check{ call = "vkMapMemory", result = vk::vkMapMemory{ vk = &vkc, device = d.device, memory = b.memory, offset = 0, size = vk::WHOLE_SIZE, flags = 0, data = &b.mapped } }
         }
         return b
+    }
+
+    // The device address of a buffer made with BUFFER_USAGE_SHADER_DEVICE_ADDRESS.
+    fn find_buffer_address { mut vkc: vk::Vk, d: *Device, b: Buffer } -> u64 {
+        let info = vk::BufferDeviceAddressInfo{ buffer = b.buffer, .. }
+        return vk::vkGetBufferDeviceAddress{ vk = &vkc, device = d.device, info = &info }
     }
 
     fn destroy_buffer { mut vkc: vk::Vk, d: *Device, b: Buffer } {

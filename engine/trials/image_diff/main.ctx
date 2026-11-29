@@ -4,16 +4,19 @@
 // arguments; prints one line either way.
 //
 //   image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT]
-//              [--diff OUT.png] [--mask-magenta]
+//              [--diff OUT.png] [--mask-magenta] [--mask-edges R]
 //
 // Defaults: threshold 0, every limit 0 (the images must be identical). --diff writes the
 // difference, 16 times brighter, as a PNG. --mask-magenta leaves out the pixels A shows as the
 // renderer's "can't tell" magenta (the reproject debug view's off-screen and disoccluded
-// pixels: red and blue over 200, green under 12), and says how many.
+// pixels: red and blue over 200, green under 12), and says how many. --mask-edges R leaves out
+// the pixels within R pixels (a square) of an edge in either image: a pixel whose first channel
+// differs by more than 64 from its right or lower neighbour's (the sun_shadow debug view's
+// shadow edges, where a filtered atlas and a hard ray differ by design), and says how many.
 error bad_args{ why: []u8 }
 error not_rgb{ path: []u8 }
 
-const USAGE: []u8 = "image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT] [--diff OUT.png] [--mask-magenta]"
+const USAGE: []u8 = "image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT] [--diff OUT.png] [--mask-magenta] [--mask-edges R]"
 
 struct Options {
     a: []u8 = "",
@@ -24,6 +27,7 @@ struct Options {
     max_over: f64 = 0.0,
     diff: ?[]u8 = null,
     mask_magenta: bool = false,
+    mask_edges: ?u32 = null,
 }
 
 fn parse_number { s: []u8 } -> ?f64 {
@@ -63,6 +67,7 @@ fn parse_options { args: Args } -> !Options {
                 else if a == "--max-mean" { o.max_mean = n }
                 else if a == "--max-diff" { o.max_diff = @round_saturate(u32, n) }
                 else if a == "--max-over" { o.max_over = n }
+                else if a == "--mask-edges" { o.mask_edges = @round_saturate(u32, n) }
                 else { return bad_args{ why = USAGE } }
             }
         } else {
@@ -105,11 +110,25 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     let sb = png::bytes_per_pixel{ format = b.format }
     let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = pixels * 4 }
     defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = out, count = 0 }
+    // --mask-edges: each pixel's distance (in a square) to the nearest edge of either image, up to R.
+    let near_edge = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = pixels }
+    defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = &h, mem = near_edge, count = 0 }
+    let mut edge_masked: usize = 0
+    if opts.mask_edges is some{ value = reach } {
+        mark_near_edges{ near = near_edge, a = a.data, sa, b = b.data, sb, width = a.width, height = a.height, reach, heap = &h } iferr err{ error } { return error }
+    }
     let mut sum: u64 = 0
     let mut largest: u32 = 0
     let mut over: usize = 0
     let mut masked: usize = 0
     for p in 0..pixels {
+        if near_edge[p] and not (opts.mask_magenta and a.data[p * sa] > 200 and a.data[p * sa + 1] < 12 and a.data[p * sa + 2] > 200) {
+            edge_masked = edge_masked + 1
+            masked = masked + 1
+            for c in 0..3 { out[p * 4 + c] = 0 }
+            out[p * 4 + 3] = 255
+            continue
+        }
         if opts.mask_magenta and a.data[p * sa] > 200 and a.data[p * sa + 1] < 12 and a.data[p * sa + 2] > 200 {
             masked = masked + 1
             for c in 0..3 { out[p * 4 + c] = 0 }
@@ -134,7 +153,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     let percent = @as(f64, over) * 100.0 / @as(f64, @max(compared, 1))
     let ok = mean <= opts.max_mean and largest <= opts.max_diff and percent <= opts.max_over
     if opts.mask_magenta {
-        _ = @fmt(&io, "image_diff: {:.3}% of pixels masked (magenta in {})\n", @as(f64, masked) * 100.0 / @as(f64, @max(pixels, 1)), opts.a)
+        _ = @fmt(&io, "image_diff: {:.3}% of pixels masked (magenta in {})\n", @as(f64, masked - edge_masked) * 100.0 / @as(f64, @max(pixels, 1)), opts.a)
+    }
+    if opts.mask_edges is some{ value = reach } {
+        _ = @fmt(&io, "image_diff: {:.3}% of pixels masked (within {} of an edge)\n", @as(f64, edge_masked) * 100.0 / @as(f64, @max(pixels, 1)), reach)
     }
     _ = @fmt(&io, "image_diff: {} vs {}: {}x{}, mean {:.4}, max {}, {:.3}% of pixels over {} (limits mean {:.4}, max {}, {:.3}%): {}\n",
         opts.a, opts.b, a.width, a.height, mean, largest, percent, opts.threshold, opts.max_mean, opts.max_diff, opts.max_over,
@@ -143,4 +165,57 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
         try png::save(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path, image = png::Image{ width = a.width, height = a.height, rgba = out }, alpha = false, bottom_up = false }
     }
     return if ok { 0 } else { 1 }
+}
+
+// Whether pixel (x, y) of an image (`stride` bytes a pixel) is an edge: its first channel more
+// than 64 from its right or lower neighbour's.
+fn is_edge { data: []u8, stride: usize, width: u32, height: u32, x: u32, y: u32 } -> bool {
+    let p = @as(usize, y) * @as(usize, width) + @as(usize, x)
+    let v = @as(i32, data[p * stride])
+    if x + 1 < width {
+        let r = @as(i32, data[(p + 1) * stride])
+        if v - r > 64 or r - v > 64 { return true }
+    }
+    if y + 1 < height {
+        let d = @as(i32, data[(p + @as(usize, width)) * stride])
+        if v - d > 64 or d - v > 64 { return true }
+    }
+    return false
+}
+
+// `near` true for the pixels within `reach` (a square) of an edge of `a` or `b`.
+fn mark_near_edges { near: []mut bool, a: []u8, sa: usize, b: []u8, sb: usize, width: u32, height: u32, reach: u32, mut heap: heap::Heap } -> ! {
+    // Rows first: within reach of an edge in the same row; then columns over that.
+    let row = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, &heap, count = near.len }
+    defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, &heap, mem = row, count = 0 }
+    let r = @as(i64, reach)
+    for y in 0..height {
+        let mut last: i64 = -1000000
+        let mut next: i64 = -1
+        for x in 0..width {
+            if is_edge{ data = a, stride = sa, width, height, x, y } or is_edge{ data = b, stride = sb, width, height, x, y } { last = @as(i64, x) }
+            row[@as(usize, y) * @as(usize, width) + @as(usize, x)] = @as(i64, x) - last <= r
+        }
+        // The edges to the right, within reach.
+        let mut k = @as(i64, width) - 1
+        while k >= 0 {
+            let x = @as(u32, k)
+            if is_edge{ data = a, stride = sa, width, height, x, y } or is_edge{ data = b, stride = sb, width, height, x, y } { next = k }
+            if next >= 0 and next - k <= r { row[@as(usize, y) * @as(usize, width) + @as(usize, x)] = true }
+            k = k - 1
+        }
+    }
+    for x in 0..width {
+        for y in 0..height {
+            let lo = @max(@as(i64, y) - r, 0)
+            let hi = @min(@as(i64, y) + r, @as(i64, height) - 1)
+            let mut found = false
+            let mut yy = lo
+            while yy <= hi and not found {
+                if row[@as(usize, yy) * @as(usize, width) + @as(usize, x)] { found = true }
+                yy = yy + 1
+            }
+            near[@as(usize, y) * @as(usize, width) + @as(usize, x)] = found
+        }
+    }
 }

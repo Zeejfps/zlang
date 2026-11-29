@@ -44,6 +44,9 @@ static const uint DEBUG_MODEL = 12;
 static const uint DEBUG_LIGHT_COUNT = 13;
 static const uint DEBUG_MIP = 14;
 static const uint DEBUG_REPROJECT = 15;
+static const uint DEBUG_SUN_SHADOW = 16;
+static const uint DEBUG_RT_PRIMARY = 17;
+static const uint DEBUG_RT_DEPTH_ERROR = 18;
 
 // The material resolve draws these views itself (from the ID target and the triangle): it
 // writes their colour as the albedo, which the lighting pass shows as it is.
@@ -75,6 +78,19 @@ static const uint STAT_PASS2 = 6;             // ... phase 2's
 static const uint STAT_DRAWN1 = 9;            // drawn in phase 1 (instances: 0, only meshlets and triangles count)
 static const uint STAT_DRAWN2 = 12;           // drawn in phase 2
 static const uint STAT_BLEND = 15;            // blend-mode meshlets skipped (forward+'s, render step 3b)
+static const uint CTL_RT = 48;                // the RT words: rays toward the sun, toward point lights, from
+                                              // the camera; rt_depth_error's pixels compared, matched, left out
+static const uint RT_SUN_RAYS = 0;
+static const uint RT_LIGHT_RAYS = 1;
+static const uint RT_CAMERA_RAYS = 2;
+static const uint RT_DEPTH_COMPARED = 3;
+static const uint RT_DEPTH_MATCHED = 4;
+static const uint RT_DEPTH_EXCLUDED = 5;
+
+// VisFrame.rt.x: where shadows come from (render::Config.shadows).
+static const uint RT_SUN_RAY = 1;             // a ray query toward the sun
+static const uint RT_SUN_ATLAS = 2;           // the forward path's shadow atlas (a test reference)
+static const uint RT_LIGHT_RAY = 4;           // ray queries toward point lights
 
 static const uint OVERFLOW_JOBS = 1;
 static const uint OVERFLOW_LATE_INSTANCES = 2;
@@ -96,6 +112,8 @@ struct VisFrame {
     float4 grid1;           // level 1
     uint4 grid_dims;        // xyz cells a side per level, w the frame's lights
     float4 world;           // xyz the camera's world position modulo 4096 m (triplanar projection)
+    float4 rt_eye;          // xyz the camera in RT space (a ray's origin = render space + this), w the far plane
+    uint4 rt;               // x RT_* shadow flags, y point lights shadowed per pixel
 };
 
 // A mesh: its bounding sphere (mesh space) and its meshlets.
@@ -149,7 +167,7 @@ struct PrevInstance {
 // A point light (render_vk/vis/lights.ctx).
 struct PointLight {
     float4 pos_radius;      // xyz render space, w radius (m)
-    float4 color;           // rgb linear, times its intensity
+    float4 color;           // rgb linear, times its intensity; w 1 when it casts shadows
 };
 
 #ifdef VIS_WRITES

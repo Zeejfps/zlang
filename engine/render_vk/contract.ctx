@@ -26,5 +26,6 @@ namespace render_contract {
         let read_stats: fn{ mut r: render::Renderer } -> render::Stats = render::read_stats
         let set_debug_view: fn{ mut r: render::Renderer, view: render::DebugView } = render::set_debug_view
         let set_occlusion: fn{ mut r: render::Renderer, on: bool } = render::set_occlusion
+        let is_scene_ready: fn{ r: render::Renderer } -> bool = render::is_scene_ready
     }
 }

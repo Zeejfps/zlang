@@ -270,7 +270,7 @@ namespace rvk {
         let mut cells = b.static_cells
         let mut drawn: u32 = 0
         let cam = frame.camera.pos
-        if b.vis.on { begin_poses{ &b } }
+        if b.vis.on { try begin_vis_frame{ &b, cam, slot = b.frame_index } }
         for s in b.statics[..b.static_count] {
             store_instance{ &b, rows = gpu_instances, inst = s.inst, cell = s.cell, row = drawn, cam, slot = b.frame_index }
             drawn = drawn + 1
@@ -289,6 +289,7 @@ namespace rvk {
         if b.vis.on {
             end_poses{ &b }
             try build_light_grid{ &b, frame, slot = b.frame_index }
+            try fit_tlas{ &b }
             write_vis_frame{ &b, frame, slot = b.frame_index, count = drawn }
         }
 
@@ -300,13 +301,14 @@ namespace rvk {
         // Each pass in a GPU timing scope (timing.ctx), the whole frame in one around them.
         start_pass_clock{ &b }
         let whole = begin_pass_time{ &b, cmd, name = "frame" }
-        if shadows.on {
+        // The visibility path traces its shadows (Config.shadows `ray` or `off`): no atlas.
+        if shadows.on and (not b.vis.on or b.vis.shadows == render::Shadows::atlas) {
             let t = begin_pass_time{ &b, cmd, name = "shadow" }
             record_shadow{ &b, cmd, slot, shadows, drawn }
             end_pass_time{ &b, cmd, scope = t }
         }
         if b.vis.on {
-            record_vis{ &b, cmd, slot = b.frame_index, count = drawn }
+            try record_vis{ &b, cmd, slot = b.frame_index, count = drawn }
         } else {
             let t_scene = begin_pass_time{ &b, cmd, name = "scene" }
             record_scene{ &b, cmd, slot, view = make_view{ cam = frame.camera, aspect }, drawn }

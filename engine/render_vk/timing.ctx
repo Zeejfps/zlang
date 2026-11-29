@@ -94,6 +94,11 @@ namespace rvk {
             let i = t.ended[k]
             let ticks = (stamps[i * 2 + 1] -% stamps[i * 2]) & mask
             b.pass_times[k] = render::PassTime{ name = t.names[i], ms = @as(f64, ticks) * ms_per_tick }
+            // The RT scene's build time (vis/rt.ctx's statistics).
+            if t.names[i] == "blas" {
+                b.vis.rt.build_ms = b.vis.rt.build_ms + b.pass_times[k].ms
+                b.vis.rt.build_ms_max = @max(b.vis.rt.build_ms_max, b.pass_times[k].ms)
+            }
         }
         b.pass_count = t.ends
         b.pass_frame = t.frame

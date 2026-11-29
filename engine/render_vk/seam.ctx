@@ -122,6 +122,11 @@ namespace render {
     // in the frustum and facing the camera in phase 1.
     fn set_occlusion { mut r: Renderer, on: bool } { r.vis.occlusion = on }
 
+    // Whether the visibility path's RT scene has every uploaded mesh in it (no BLAS waiting for
+    // the per-frame budget): a shot or a test that must not depend on the budget draws frames
+    // until it is. The forward path: always.
+    fn is_scene_ready { r: Renderer } -> bool { return rvk::is_rt_ready{ b = r } }
+
     // The GPU's name, for logs.
     fn device_name { r: *Renderer } -> []u8 { return rvk::device_name{ d = &r.dev } }
 }
