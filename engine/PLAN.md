@@ -58,6 +58,28 @@ Trial before committing (bind to ctxlang, then check):
 
 Any dealbreaker → Jolt (mature, has all three, but C++ with third-party C wrappers).
 
+## Physics and data
+Physics **owns** positions while simulating. Data stays the truth.
+
+```
+Data ──load──► Physics ──step──► Data (positions, velocities, events)
+                                   │
+                                Render (interpolates)
+```
+
+- **Load:** physics builds bodies from data.
+- **Step:** fixed rate (e.g. 60 Hz). Writes positions and velocities back to data.
+- **One writer:** while a body is in physics, only physics writes its position and velocity. Others (teleport, script, quest) send a request, applied next step.
+- **Kinematic bodies:** doors, elevators, animated NPCs. Logic or animation drives them; physics follows and still reports hits.
+- **Events:** hits, landings, contacts are written to data. Game logic reacts to them.
+- **Level changes:** Data → Coarse creates bodies from data. Coarse → Data writes final state back and destroys the bodies. Below Coarse, data simulation owns positions.
+
+Render smoothing:
+- **Interpolate** by default: blend previous and current state. Always correct, one step behind. Data keeps the previous state.
+- **Extrapolate** (current + velocity × time) only where the delay shows, e.g. the player camera.
+
+Why: data stays the single source of truth for saves, tools and agents. Physics only decides motion while it runs.
+
 ## Views
 - **First person**: primary camera, primary controls.
 - **Third person**: for specific pieces (driving, ...), not a second full mode.
@@ -73,19 +95,37 @@ Why: Skyrim/Fallout load doors come from old memory limits, not design. Stalker 
 ## Simulation levels
 The world keeps going away from the player, at less detail.
 
-| Level        | Physics      | Data              | Render |
-|--------------|--------------|-------------------|--------|
-| **Full**     | full         | full              | yes    |
-| **Coarse**   | simplified   | full              | no     |
-| **Data**     | none         | high or low rate  | no     |
-| **Dormant**  | none         | none              | no     |
+| Level        | Physics      | Data              |
+|--------------|--------------|-------------------|
+| **Full**     | full         | full              |
+| **Coarse**   | simplified   | full              |
+| **Data**     | none         | high or low rate  |
 
 - **Full**: what the player experiences.
 - **Coarse**: cheaper physics. Things still move, fall and collide.
 - **Data**: pure data simulation. Two rates: **high** (nearby, important) and **low** (far, background).
-- **Dormant**: not simulated until the player meets or discovers it.
+- **Picked by distance**, with a margin against flip-flopping (e.g. up at 100 m, down at 120 m).
+- **Pins** set a minimum level: companions and quest-critical NPCs stay at least Data high; a running scripted sequence stays Full until it ends.
 
-Why: factions and stories need a living world. Only the player's surroundings need physics and render.
+Why: factions and stories need a living world. Only the player's surroundings need physics.
+
+## Activation
+Separate from level: is it running at all?
+
+- **Dormant**: not started. No clock runs.
+- **Wake trigger** (a data record): player enters an area, discovers a location, quest stage, game date, another entity's event.
+- **One way.** Once awake, never dormant again. It only drops in level.
+- **No trigger = awake from the start.** Faction wars, caravans, trade.
+- **Waking reads the world as it is now.** A story whose faction was wiped out sees that.
+
+Why: a story or scripted sequence doesn't start before the player gets there. No catch-up needed: dormant things haven't started, awake things never stop.
+
+## Visibility
+Separate from level: render draws what the player can see.
+
+- Anything visible is drawn, at a LOD for its distance: full mesh → simplified → impostor → not drawn.
+- **Max view distance per kind**: terrain and landmarks far, buildings mid, actors and props near.
+- Beyond physics range, render draws from data positions.
 
 ## Assets
 - **Development** loads loose files. Hot reload works on them.
@@ -183,10 +223,7 @@ Why: an agent can build content, playtest and debug the same way a person does.
 - **Mod support.** Not a goal. Scripts need no sandbox.
 
 ## Open questions
-- Is physics only a judge, or does it own positions too?
 - Which third-person pieces besides vehicles?
-- What picks an entity's level: distance, importance, quest state?
-- How does a dormant thing catch up when woken: simulate the gap, or generate a plausible state?
 - Large-world precision: per-cell local coordinates, or move the origin with the player?
 - Fast script iteration: run ctxlang in the engine (interpreter), or reload compiled modules while the game runs?
 - Live link: do tools talk to a running game over a local socket, so edits show without a restart?
