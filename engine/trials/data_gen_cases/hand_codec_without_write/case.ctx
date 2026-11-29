@@ -1,0 +1,14 @@
+// Bad: a hand-written codec's read fn marked, without its write_KIND beside it.
+// expect: needs its write fn beside it, `fn write_note { row: Note, mut b: data::Builder } -> !`
+namespace case {
+    const SCHEMA: i64 = 1
+
+    struct Note { length: i32 }
+
+    #data::component{ kind = "note" }
+    fn read_note { rec: data::Record } -> !Note {
+        return Note{ length = try data::get_i32{ rec, field = "length" } }
+    }
+}
+
+fn main {} {}

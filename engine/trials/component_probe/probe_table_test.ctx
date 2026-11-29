@@ -1,0 +1,49 @@
+// The throwaway component's table, which no hand-written line names: the generated State
+// functions take it in, and its migration runs on a save of its old layout.
+namespace probe_tests {
+    #test
+    fn the_probe_table_is_in_every_state_function { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_probe_world{ &t, &fs, heap = &h, recs = &recs, content = "../../slice/content" }
+        defer game::free_world{ world = &world }
+        @require(&t, game::equal_states{ a = world.now, b = world.base })
+        try data::put_row{ table = &world.now.probes, id = world.player, row = game::Probe{ n = 5, .. } }
+        @expect(&t, not game::equal_states{ a = world.now, b = world.base })
+        let mut copy = try game::copy_state{ state = world.now, heap = &h }
+        defer game::free_state{ state = &copy }
+        @expect(&t, (data::get_row{ table = copy.probes, id = world.player } ifnull game::Probe{ n = 0, .. }).n == 5)
+        @expect(&t, game::equal_states{ a = copy, b = world.now })
+        try game::destroy_entity{ state = &world.now, id = world.player }
+        @expect(&t, not data::has_row{ table = world.now.probes, id = world.player })
+    }
+
+    #test
+    fn a_probe_of_its_old_layout_is_migrated { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut world = load_probe_world{ &t, &fs, heap = &h, recs = &recs, content = "../../slice/content" }
+        defer game::free_world{ world = &world }
+        let old = data::Layout{ kind = "probe", hash = data::hash_layout{ fields = "m: i32, owner: data::Id" }, fields = "m: i32, owner: data::Id" }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+        try @fmt(&b, "header {{ schema = 2 runtime_ids = 1 }}\nlayout probe {{ hash = {} fields = \"{}\" }}\nset #8000000000000001 probe {{ m = 7 owner = #2001 }}\n", old.hash, old.fields)
+        let text: []u8 = list::items{ list = b.bytes }
+        let report = try game::apply_delta_text{ &world, file = "old_probe.delta", text, heap = &scratch }
+        @expect(&t, report.unused == 0)
+        let id: data::Id = 0x8000000000000001
+        let row = data::get_row{ table = world.now.probes, id }
+        @require(&t, row != null)
+        @expect(&t, row.n == 7)
+        @expect(&t, row.owner == @as(data::Id, 0x2001))
+        // What the generated stub would have done with it: refused it, naming the field.
+        let refused = data::refuse_layout{ saved = old, current = game::find_probe_layout{} }
+        @expect(&t, refused is data::layout_changed)
+        if refused is data::layout_changed{ field } { @expect(&t, field == "m") }
+        // A layout the migration doesn't know is still refused.
+        let mut c = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+        try @fmt(&c, "header {{ schema = 2 runtime_ids = 1 }}\nlayout probe {{ hash = {} fields = \"k: i32\" }}\nset #8000000000000001 probe {{ k = 7 }}\n", data::hash_layout{ fields = "k: i32" })
+        let other = game::apply_delta_text{ &world, file = "other_probe.delta", text = list::items{ list = c.bytes }, heap = &scratch }
+        @expect(&t, other is data::layout_changed)
+    }
+}

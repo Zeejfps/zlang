@@ -1,0 +1,23 @@
+// The throwaway-component trial: adding a component to the game is one struct and one attribute.
+// probe/ holds only `#data::component{ kind = "probe" } struct Probe` and its #data::migration;
+// the game (engine/slice/game) is compiled as it is, and engine/data_gen gives Probe its codec,
+// table, layout and place in every State function. Its tests:
+//
+//   kotor/tools/ctxc test engine/trials/component_probe probe
+//
+// round_trip/ (a delta's probe applies, saves, loads and dumps through text, naming no table)
+// and this directory's own tests (the table in copy, equal and destroy; the migration of the
+// probe's old layout). engine/trials/component_probe_control runs round_trip/ with Probe
+// unmarked, where it must fail.
+#build::sources{ dir = "../../data_gen" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "component_probe", root = "." }
+    build::add_sources{ &b, exe, dir = "../../data" }
+    build::add_sources{ &b, exe, dir = "../../base" }
+    build::add_sources{ &b, exe, dir = "../../world" }
+    build::add_sources{ &b, exe, dir = "../../slice/game" }
+    build::add_sources{ &b, exe, dir = "probe" }
+    build::add_sources{ &b, exe, dir = "round_trip" }
+    if not data_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+    return 0
+}

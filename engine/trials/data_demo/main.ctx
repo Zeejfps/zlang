@@ -37,11 +37,11 @@ fn run_demo { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena,
 
     // Authored data and the baseline.
     let set = try data::load_records{ &fs, heap = &recs, dir = content }
-    let mut base = demo::new_world{ heap = &h }
-    defer demo::free_world{ w = &base }
+    let mut base = demo::new_state{ heap = &h }
+    defer demo::free_state{ state = &base }
     try demo::load_baseline{ w = &base, set }
-    let mut w = demo::new_world{ heap = &h }
-    defer demo::free_world{ w = &w }
+    let mut w = demo::new_state{ heap = &h }
+    defer demo::free_state{ state = &w }
     try demo::load_baseline{ &w, set }
 
     // Play: each change by name, as a script would.
@@ -69,11 +69,11 @@ fn run_demo { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena,
     try data::put_row{ table = &w.transforms, id = dropped, row = demo::Transform{ pos = world::offset_pos{ p = coins_at.pos, d = math::Vec3{ x = 0.0, y = -0.75, z = -0.1 } }, rot = math::quat::identity{} } }
     try data::put_row{ table = &w.items, id = dropped, row = demo::ItemState{ owner = data::NONE, count = 1 } }
     // The mine's crate is smashed; the sentinel wakes.
-    try demo::destroy_entity{ &w, id = crate_id }
+    try demo::destroy_entity{ state = &w, id = crate_id }
     if not data::remove_row{ table = &w.dormant, id = sentinel } { return check_failed{ what = "the sentinel was dormant" } }
 
     // Save.
-    let delta = try demo::diff_world{ w, base, heap = &scratch }
+    let delta = try demo::diff_state{ state = w, base, heap = &scratch }
     let mut saved = delta
     data::name_changes{ delta = &saved, authored = set }
     let mut text = utf8::builder{ realloc = arena::alloc, heap = &scratch }
@@ -83,17 +83,17 @@ fn run_demo { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena,
 
     // Load: authored data again, then the delta from the file.
     let set2 = try data::load_records{ &fs, heap = &recs, dir = content }
-    let mut loaded = demo::new_world{ heap = &h }
-    defer demo::free_world{ w = &loaded }
+    let mut loaded = demo::new_state{ heap = &h }
+    defer demo::free_state{ state = &loaded }
     try demo::load_baseline{ w = &loaded, set = set2 }
     let mut d = try data::load_delta{ &fs, heap = &scratch, path = save_path }
     try demo::apply_world{ w = &loaded, &d, set = set2 }
     if d.dropped.len != 0 { return check_failed{ what = "nothing is dropped from a fresh save" } }
     if data::count_unused{ delta = d } != 0 { return check_failed{ what = "every change is applied" } }
-    if not demo::equal_worlds{ a = w, b = loaded } { return check_failed{ what = "the loaded world equals the saved one" } }
+    if not demo::equal_states{ a = w, b = loaded } { return check_failed{ what = "the loaded world equals the saved one" } }
 
     // Diffing the loaded world again gives the same text.
-    let mut again = try demo::diff_world{ w = loaded, base, heap = &scratch }
+    let mut again = try demo::diff_state{ state = loaded, base, heap = &scratch }
     data::name_changes{ delta = &again, authored = set2 }
     let mut text2 = utf8::builder{ realloc = arena::alloc, heap = &scratch }
     try data::write_delta{ b = &text2, delta = &again }
@@ -101,11 +101,11 @@ fn run_demo { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena,
     if again_text != saved_text { return check_failed{ what = "a loaded save diffs to the same delta" } }
 
     // An unchanged world saves the header alone.
-    let mut none = try demo::diff_world{ w = base, base, heap = &scratch }
+    let mut none = try demo::diff_state{ state = base, base, heap = &scratch }
     if data::count_changes{ delta = none } != 0 { return check_failed{ what = "an unchanged world has an empty delta" } }
 
     // Dump.
-    let mut dump = try demo::dump_world{ w = loaded, heap = &scratch }
+    let mut dump = try demo::dump_state{ state = loaded, heap = &scratch }
     data::name_changes{ delta = &dump, authored = set2 }
     try data::save_delta{ &fs, path = dump_path, delta = &dump }
 

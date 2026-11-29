@@ -71,7 +71,7 @@ namespace game {
             contacts = list::new(ContactEvent){ realloc = heap::alloc, heap },
             defs, records, heap, player, session,
         }
-        try copy_rows{ dst = &w.prev, src = w.now.transforms }
+        try data::copy_rows{ dst = &w.prev, src = w.now.transforms }
         return w
     }
 
@@ -308,7 +308,7 @@ namespace game {
         }
         free_state{ state = &world.now }
         world.now = fresh
-        try copy_rows{ dst = &world.prev, src = world.now.transforms }
+        try data::copy_rows{ dst = &world.prev, src = world.now.transforms }
         list::clear{ list = &world.contacts }
         let mut report = LoadReport{ dropped = d.dropped.len, dropped_ids = [data::NONE; 8], unused = data::count_unused{ delta = d } }
         for id at i in list::items{ list = d.dropped } {

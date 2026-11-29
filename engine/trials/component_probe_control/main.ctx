@@ -1,0 +1,6 @@
+// The control is its test: `kotor/tools/ctxc test engine/trials/component_probe_control probe`,
+// which must fail (build.ctx says why).
+fn main { mut io: Io } -> i32 {
+    io::println{ &io, s = "component_probe_control: run its test, `kotor/tools/ctxc test engine/trials/component_probe_control probe`, which must fail" }
+    return 0
+}

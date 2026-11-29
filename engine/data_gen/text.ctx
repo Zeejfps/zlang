@@ -18,14 +18,6 @@ namespace data_gen {
         return null
     }
 
-    // What `head(...)` holds: `world::Volume` for `data::Codec(world::Volume)` and head
-    // `data::Codec`.
-    fn find_args { t: []u8, head: []u8 } -> ?[]u8 {
-        if t.len < head.len + 2 or not starts_with{ s = t, prefix = head } { return null }
-        if t[head.len] != '(' or t[t.len - 1] != ')' { return null }
-        return t[head.len + 1..t.len - 1]
-    }
-
     fn starts_with { s: []u8, prefix: []u8 } -> bool {
         return s.len >= prefix.len and s[..prefix.len] == prefix
     }

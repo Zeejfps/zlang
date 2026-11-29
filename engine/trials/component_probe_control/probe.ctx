@@ -1,0 +1,5 @@
+// The control's Probe: the same struct as engine/trials/component_probe/probe/probe.ctx, not
+// marked #data::component, so the game has no table, codec or layout of it.
+namespace game {
+    struct Probe { n: i32, owner: data::Id = data::NONE }
+}

@@ -5,21 +5,14 @@
 // The State and the functions over every table (new_state, free_state, copy_all_rows,
 // equal_states, destroy_entity, diff_state, apply_state, dump_state) are generated from the
 // components in schema.ctx, into components.ctx (engine/data_gen): a new component is a struct
-// there and nothing here. What they need of this file is SCHEMA and copy_rows.
+// there and nothing here. What they need of this file is SCHEMA.
 namespace game {
-    // The schema version saves carry. Raise it when a component's fields change meaning.
+    // The schema version saves carry. Raise it when a component's meaning changes in a way its
+    // layout doesn't show (the layouts in components.ctx catch a renamed, retyped, added or
+    // removed field of a generated codec), or a hand-written codec's fields change.
     const SCHEMA: i64 = 2
 
     error wrong_schema{ found: i64, expected: i64 }
-
-    // `dst` gets `src`'s rows, in `src`'s order, and nothing else.
-    fn copy_rows(T, S) { mut dst: data::Table(T, S), src: data::Table(T, S) } -> ! {
-        data::clear_rows{ table = &dst }
-        for id in data::view_ids{ table = src } {
-            let row = data::get_row{ table = src, id } ifnull { continue }
-            try data::put_row{ table = &dst, id, row }
-        }
-    }
 
     // A state with the same rows as `state`, in its own tables.
     fn copy_state { state: State, heap: *mut heap::Heap } -> !State {

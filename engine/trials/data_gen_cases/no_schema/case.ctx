@@ -1,0 +1,8 @@
+// Bad: no const SCHEMA in the components' namespace, which the generated saves carry.
+// expect: and it has none: declare `const SCHEMA: i64 = 1`
+namespace case {
+    #data::component{ kind = "health" }
+    struct Health { hp: i32 }
+}
+
+fn main {} {}

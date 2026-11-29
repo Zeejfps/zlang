@@ -246,4 +246,105 @@ namespace data_tests {
         _ = try apply_units{ u = &v, heap = &a, text }
         @expect(&t, data::equal_tables{ a = u.now, b = v.now })
     }
+
+    // ---- layouts
+
+    fn make_layout { kind: []u8, fields: []u8 } -> data::Layout {
+        return data::Layout{ kind, hash = data::hash_layout{ fields }, fields }
+    }
+
+    #test
+    fn a_save_carries_the_layouts_of_the_kinds_it_sets { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut u = try load_units{ heap = &h, recs = &a }
+        defer free_units{ &u }
+        try change_units{ &u }
+        let mut d = data::new_delta{ heap = &a, schema = 3, runtime_ids = u.runtime_ids }
+        try data::diff_tombstones{ delta = &d, tombstones = u.dead }
+        try data::diff_table{ delta = &d, codec = make_health_codec{}, current = u.now, baseline = u.base, tombstones = u.dead }
+        let layouts = [make_layout{ kind = "health", fields = "hp: i32, max: i32" }, make_layout{ kind = "mana", fields = "mp: i32" }]
+        try data::add_set_layouts{ delta = &d, layouts = layouts[..] }
+        try data::add_set_layouts{ delta = &d, layouts = layouts[..] }      // a kind once
+        @require(&t, d.layouts.len == 1)                                    // no mana is set
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = &a }
+        try data::write_delta{ &b, delta = &d }
+        let text: []u8 = list::items{ list = b.bytes }
+        let mut want = utf8::builder{ realloc = arena::alloc, heap = &a }
+        try @fmt(&want, "header {{ schema = 3 runtime_ids = 1 }}\nlayout health {{ hash = {} fields = \"hp: i32, max: i32\" }}\n", layouts[0].hash)
+        let head: []u8 = list::items{ list = want.bytes }
+        @expect(&t, text.len > head.len and text[..head.len] == head)
+        // Read back, written again: the same text, the same layout.
+        let mut back = try data::read_delta{ heap = &a, file = "save.delta", text }
+        @require(&t, back.layouts.len == 1)
+        @expect(&t, back.layouts.items[0] == layouts[0])
+        let mut b2 = utf8::builder{ realloc = arena::alloc, heap = &a }
+        try data::write_delta{ b = &b2, delta = &back }
+        @expect(&t, list::items{ list = b2.bytes } == text)
+        // An unchanged world sets nothing, and so carries no layout.
+        let mut none = data::new_delta{ heap = &a, schema = 3, runtime_ids = 0 }
+        try data::add_set_layouts{ delta = &none, layouts = layouts[..] }
+        @expect(&t, none.layouts.len == 0)
+        // A delta without layouts reads as before.
+        let old = try data::read_delta{ heap = &a, file = "old.delta", text = CHANGED }
+        @expect(&t, old.layouts.len == 0)
+        @expect(&t, data::count_changes{ delta = old } == 4)
+    }
+
+    #test
+    fn bad_layouts_are_errors { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let hash = data::hash_layout{ fields = "hp: i32" }
+        let bad = [
+            "layout #1 health { hash = HASH fields = \"hp: i32\" }",       // an ID
+            "layout { hash = HASH fields = \"hp: i32\" }",                 // no kind
+            "layout health { fields = \"hp: i32\" }",                      // no hash
+            "layout health { hash = \"HASH\" fields = \"hp: i32\" }",      // a hash that isn't an integer
+            "layout health { hash = HASH fields = 3 }",                    // fields that aren't a string
+            "layout health { hash = -1 fields = \"hp: i32\" }",            // a negative hash
+            "layout health { hash = HASH fields = \"hp: i64\" }",          // a hash of other fields
+            "layout health { hash = HASH fields = \"hp: i32\" more = 1 }", // a field too many
+            "layout health { hash = HASH fields = \"hp: i32\" }\nlayout health { hash = HASH fields = \"hp: i32\" }",   // a kind twice
+        ]
+        for line in bad {
+            let mut b = utf8::builder{ realloc = arena::alloc, heap = &a }
+            try @fmt(&b, "header {{ schema = 3 runtime_ids = 0 }}\n")
+            let mut i: usize = 0
+            while i < line.len {
+                if i + 4 <= line.len and line[i..i + 4] == "HASH" {
+                    try @fmt(&b, "{}", hash)
+                    i = i + 4
+                } else {
+                    try utf8::push_bytes{ &b, s = line[i..i + 1] }
+                    i = i + 1
+                }
+            }
+            let r = data::read_delta{ heap = &a, file = "x", text = list::items{ list = b.bytes } }
+            @expect(&t, r is data::bad_delta)
+        }
+    }
+
+    // refuse_layout's error: the component, the field, its saved and current types.
+    fn expect_refused { mut t: Test, saved: []u8, current: []u8, field: []u8, was: []u8, now: []u8 } {
+        let r = data::refuse_layout{ saved = make_layout{ kind = "health", fields = saved }, current = make_layout{ kind = "health", fields = current } }
+        @expect(&t, r is data::layout_changed)
+        if r is data::layout_changed{ component, field = got, saved = got_saved, current = got_current } {
+            @expect(&t, component == "health")
+            @expect(&t, got == field)
+            @expect(&t, got_saved == was)
+            @expect(&t, got_current == now)
+        }
+    }
+
+    #test
+    fn a_changed_layout_is_refused_naming_its_field { mut t: Test } {
+        expect_refused{ &t, saved = "hp: i32, max: i32", current = "health: i32, max: i32", field = "hp", was = "i32", now = "" }       // renamed
+        expect_refused{ &t, saved = "hp: i64, max: i32", current = "hp: i32, max: i32", field = "hp", was = "i64", now = "i32" }        // retyped
+        expect_refused{ &t, saved = "hp: i32", current = "hp: i32, max: i32", field = "max", was = "", now = "i32" }                    // added
+        expect_refused{ &t, saved = "hp: i32, max: i32", current = "max: i32", field = "hp", was = "i32", now = "" }                    // removed
+        expect_refused{ &t, saved = "z: i32, b: i32", current = "", field = "b", was = "i32", now = "" }                                // the first by name
+        expect_refused{ &t, saved = "t: data::Table(Health, heap::Heap)", current = "t: data::Table(Health, arena::Arena)", field = "t", was = "data::Table(Health, heap::Heap)", now = "data::Table(Health, arena::Arena)" }   // a type's own ", "
+    }
 }

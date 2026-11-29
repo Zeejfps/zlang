@@ -4,7 +4,9 @@
 // generate.ctx says what it reads). A field's name is its name in records and saves; a field
 // with a default may be left out of a record, one without may not. A component holds numbers,
 // IDs and enums only, so `==` decides "changed" for saves. Who writes each one is in README.md's
-// component list.
+// component list. Renaming, retyping, adding or removing a field changes the component's layout,
+// which saves carry: a save of the old layout is refused unless a #data::migration fn rewrites
+// its records.
 //
 // The components' order here is the order of a save's and a dump's changes.
 namespace game {
@@ -116,10 +118,16 @@ namespace game {
         return h >> 1
     }
 
+    // The last component, its codec hand-written (this fn and write_volume; the generated
+    // make_volume_codec pairs them): world::Volume is engine/world's, which knows nothing of data,
+    // and a volume's record has lists and blocks. Its saves carry no layout: a change to its
+    // fields raises SCHEMA, with a migrate_N_to_M (world.ctx).
+    //
     // A volume row: its box, its cuts (`cuts = [(nx, ny, nz, d), ...]`, the box's frame; none
     // written when it has none) and, as empty blocks, its property kinds (`interior = {}`). An
     // authored volume record has the same fields, with the properties' parameters inside the
     // blocks (read by defs.ctx), or is attached to a placement (world.ctx, read_attached_volume).
+    #data::component{ kind = "volume" }
     fn read_volume { rec: data::Record } -> !world::Volume {
         let mut v = world::Volume{
             center = try data::get_pos{ rec, field = "pos" },
@@ -187,12 +195,5 @@ namespace game {
                 try data::put_block{ &b, field = world::name_property{ property = p }, fields = slice::empty(data::Field){} }
             }
         }
-    }
-
-    // The last component: world::Volume is engine/world's, which knows nothing of data, and a
-    // volume's codec reads lists and blocks, so it is written by hand.
-    #data::component{ kind = "volume" }
-    fn make_volume_codec {} -> data::Codec(world::Volume) {
-        return data::Codec{ kind = "volume", read = read_volume, write = write_volume }
     }
 }

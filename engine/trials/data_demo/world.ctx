@@ -1,43 +1,18 @@
-// The demo's world: a table per component, and the four things a game does with them through
-// engine/data: build the baseline from authored records, save a delta, load one, dump all.
+// The demo's world: the generated State (components.ctx's, from build.ctx's engine/data_gen), a
+// table per component, and the four things a game does with it through engine/data: build the
+// baseline from authored records (here), save a delta (diff_state), load one (apply_world, over
+// apply_state), dump all (dump_state).
 namespace demo {
-    // The schema version saves carry: raise it when a component's fields change meaning.
+    // The schema version saves carry: raise it when a component's meaning changes in a way its
+    // layout (its fields' names and types, which saves carry) doesn't show.
     const SCHEMA: i64 = 1
 
     error missing_def{ id: data::Id, def: data::Id }
     error wrong_schema{ found: i64, expected: i64 }
 
-    struct World {
-        transforms: data::Table(Transform, heap::Heap),
-        items: data::Table(ItemState, heap::Heap),
-        quests: data::Table(QuestState, heap::Heap),
-        dormant: data::Table(Dormant, heap::Heap),
-        tombstones: data::Table(data::Tombstone, heap::Heap),
-        runtime_ids: u64,
-    }
-
-    fn new_world { heap: *mut heap::Heap } -> World {
-        return World{
-            transforms = data::new_table(Transform){ realloc = heap::alloc, heap },
-            items = data::new_table(ItemState){ realloc = heap::alloc, heap },
-            quests = data::new_table(QuestState){ realloc = heap::alloc, heap },
-            dormant = data::new_table(Dormant){ realloc = heap::alloc, heap },
-            tombstones = data::new_table(data::Tombstone){ realloc = heap::alloc, heap },
-            runtime_ids = 0,
-        }
-    }
-
-    fn free_world { mut w: World } {
-        data::free_table{ table = &w.transforms }
-        data::free_table{ table = &w.items }
-        data::free_table{ table = &w.quests }
-        data::free_table{ table = &w.dormant }
-        data::free_table{ table = &w.tombstones }
-    }
-
     // The baseline: every placement has a Transform, a placement of an item an ItemState, a
     // placement marked `dormant` the Dormant tag; every quest a QuestState.
-    fn load_baseline { mut w: World, set: data::RecordSet } -> ! {
+    fn load_baseline { mut w: State, set: data::RecordSet } -> ! {
         let mut at: usize = 0
         while true {
             let rec = data::next_of_kind{ set, kind = "placement", &at } ifnull { break }
@@ -61,56 +36,11 @@ namespace demo {
         }
     }
 
-    // Removes an entity from every table, leaving a tombstone if it is authored.
-    fn destroy_entity { mut w: World, id: data::Id } -> ! {
-        _ = data::remove_row{ table = &w.transforms, id }
-        _ = data::remove_row{ table = &w.items, id }
-        _ = data::remove_row{ table = &w.quests, id }
-        _ = data::remove_row{ table = &w.dormant, id }
-        try data::mark_destroyed{ tombstones = &w.tombstones, id }
-    }
-
-    // The delta of `w` over `base`.
-    fn diff_world { w: World, base: World, heap: *mut arena::Arena } -> !data::Delta {
-        let mut d = data::new_delta{ heap, schema = SCHEMA, runtime_ids = w.runtime_ids }
-        try data::diff_tombstones{ delta = &d, tombstones = w.tombstones }
-        try data::diff_table{ delta = &d, codec = make_transform_codec{}, current = w.transforms, baseline = base.transforms, tombstones = w.tombstones }
-        try data::diff_table{ delta = &d, codec = make_item_state_codec{}, current = w.items, baseline = base.items, tombstones = w.tombstones }
-        try data::diff_table{ delta = &d, codec = make_quest_state_codec{}, current = w.quests, baseline = base.quests, tombstones = w.tombstones }
-        try data::diff_table{ delta = &d, codec = make_dormant_codec{}, current = w.dormant, baseline = base.dormant, tombstones = w.tombstones }
-        return d
-    }
-
     // Applies a delta to `w`, which holds the baseline. Changes to authored entities that no
     // longer exist are dropped and listed in the delta's `dropped`.
-    fn apply_world { mut w: World, mut d: data::Delta, set: data::RecordSet } -> ! {
+    fn apply_world { mut w: State, mut d: data::Delta, set: data::RecordSet } -> ! {
         if d.schema != SCHEMA { return wrong_schema{ found = d.schema, expected = SCHEMA } }
         try data::resolve_delta{ delta = &d, authored = set }
-        try data::apply_tombstones{ tombstones = &w.tombstones, delta = &d }
-        try data::apply_table{ table = &w.transforms, delta = &d, codec = make_transform_codec{} }
-        try data::apply_table{ table = &w.items, delta = &d, codec = make_item_state_codec{} }
-        try data::apply_table{ table = &w.quests, delta = &d, codec = make_quest_state_codec{} }
-        try data::apply_table{ table = &w.dormant, delta = &d, codec = make_dormant_codec{} }
-        w.runtime_ids = d.runtime_ids
-    }
-
-    // Every table in full, as `set` records, and the tombstones.
-    fn dump_world { w: World, heap: *mut arena::Arena } -> !data::Delta {
-        let mut d = data::new_delta{ heap, schema = SCHEMA, runtime_ids = w.runtime_ids }
-        try data::diff_tombstones{ delta = &d, tombstones = w.tombstones }
-        try data::dump_table{ delta = &d, codec = make_transform_codec{}, table = w.transforms }
-        try data::dump_table{ delta = &d, codec = make_item_state_codec{}, table = w.items }
-        try data::dump_table{ delta = &d, codec = make_quest_state_codec{}, table = w.quests }
-        try data::dump_table{ delta = &d, codec = make_dormant_codec{}, table = w.dormant }
-        return d
-    }
-
-    fn equal_worlds { a: World, b: World } -> bool {
-        return data::equal_tables{ a = a.transforms, b = b.transforms }
-            and data::equal_tables{ a = a.items, b = b.items }
-            and data::equal_tables{ a = a.quests, b = b.quests }
-            and data::equal_tables{ a = a.dormant, b = b.dormant }
-            and data::equal_tables{ a = a.tombstones, b = b.tombstones }
-            and a.runtime_ids == b.runtime_ids
+        try apply_state{ state = &w, delta = &d }
     }
 }

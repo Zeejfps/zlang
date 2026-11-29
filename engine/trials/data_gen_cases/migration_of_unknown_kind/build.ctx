@@ -1,0 +1,11 @@
+// A data_gen case (../run_cases.sh says what the cases prove): its components, engine/data and
+// the generator.
+#build::sources{ dir = "../../../data_gen" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "case", root = "." }
+    build::add_sources{ &b, exe, dir = "../../../data" }
+    build::add_sources{ &b, exe, dir = "../../../base" }
+    build::add_sources{ &b, exe, dir = "../../../world" }
+    if not data_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+    return 0
+}

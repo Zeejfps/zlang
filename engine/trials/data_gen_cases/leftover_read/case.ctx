@@ -1,0 +1,14 @@
+// Bad: a hand-written read_KIND left beside the struct whose codec is generated.
+// expect: `read_health` is declared by the generated components.ctx too
+namespace case {
+    const SCHEMA: i64 = 1
+
+    #data::component{ kind = "health" }
+    struct Health { hp: i32 }
+
+    fn read_health { rec: data::Record } -> !Health {
+        return Health{ hp = try data::get_i32{ rec, field = "hp" } }
+    }
+}
+
+fn main {} {}

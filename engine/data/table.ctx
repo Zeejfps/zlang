@@ -132,6 +132,16 @@ namespace data {
         return out
     }
 
+    // `dst` gets `src`'s rows, in `src`'s order, and nothing else: copy_table into a table the
+    // game already has.
+    fn copy_rows(T, S) { mut dst: Table(T, S), src: Table(T, S) } -> ! {
+        clear_rows{ table = &dst }
+        for id in view_ids{ table = src } {
+            let row = get_row{ table = src, id } ifnull { continue }
+            try put_row{ table = &dst, id, row }
+        }
+    }
+
     // Whether both have the same IDs, each with an equal row (`==`): their orders may differ.
     fn equal_tables(T, S) { a: Table(T, S), b: Table(T, S) } -> bool {
         if a.ids.len != b.ids.len { return false }

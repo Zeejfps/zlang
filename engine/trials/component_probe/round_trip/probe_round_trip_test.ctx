@@ -1,0 +1,44 @@
+// The throwaway component's round trip through text alone, naming no table: a delta that sets a
+// probe applies, saves back with the probe's layout, loads into another world to the same text,
+// and dumps. Shared by engine/trials/component_probe, where Probe is marked and it passes, and
+// engine/trials/component_probe_control, where Probe isn't and it must fail at
+// `report.unused == 0`: the change has no table to go to.
+namespace probe_tests {
+    const PROBE_DELTA: []u8 =
+        \\header { schema = 2 runtime_ids = 1 }
+        \\set #8000000000000001 probe { n = 3 owner = #2001 }
+        \\
+
+    const PROBE_LINE: []u8 = "set #8000000000000001 probe { n = 3 owner = #2001 }"
+
+    // The slice's content on flat ground, as game_tests::load_test_world loads it, at `content`
+    // from the running test's directory. Panics (failing the test) if it doesn't load.
+    fn load_probe_world { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, recs: *mut arena::Arena, content: []u8 } -> game::World {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = recs }
+        try! @fmt(&b, "{}/{}", test::dir{ &t }, content)
+        let dir = try! list::take{ list = &b.bytes }
+        return try! game::load_world{ &fs, heap, recs, content_dir = dir, ground = game_tests::measure_flat_ground }
+    }
+
+    #test
+    fn a_probe_row_round_trips_through_text { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut a = load_probe_world{ &t, &fs, heap = &h, recs = &recs, content = "../../../slice/content" }
+        defer game::free_world{ world = &a }
+        let report = try game::apply_delta_text{ world = &a, file = "probe.delta", text = PROBE_DELTA, heap = &scratch }
+        @expect(&t, report.unused == 0)
+        let text = try game::write_delta_text{ world = a, heap = &scratch }
+        @expect(&t, game_tests::contains_text{ text, part = PROBE_LINE })
+        @expect(&t, game_tests::contains_text{ text, part = "layout probe { hash = " })
+        // Into a second world, and written again: the same text.
+        let mut b = load_probe_world{ &t, &fs, heap = &h, recs = &recs, content = "../../../slice/content" }
+        defer game::free_world{ world = &b }
+        _ = try game::apply_delta_text{ world = &b, file = "save.delta", text, heap = &scratch }
+        let again = try game::write_delta_text{ world = b, heap = &scratch }
+        @expect(&t, again == text)
+        let dump = try game::write_dump_text{ world = b, heap = &scratch }
+        @expect(&t, game_tests::contains_text{ text = dump, part = PROBE_LINE })
+    }
+}

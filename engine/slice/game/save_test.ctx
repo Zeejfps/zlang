@@ -214,3 +214,105 @@ namespace game_tests {
         @expect(&t, game::make_node_key{ name = "offer" } == 0x35e4f7ebfb41b6fe)
     }
 }
+
+namespace game_tests {
+    // A save carries the layout of each kind it sets (components.ctx, LAYOUTS); a load of another
+    // layout goes to the kind's migration, the generated stub refusing it.
+
+    fn find_layout { kind: []u8 } -> data::Layout {
+        for l in game::LAYOUTS {
+            if l.kind == kind { return l }
+        }
+        @panic("no layout of that kind")
+    }
+
+    // text with each line that starts with `prefix` replaced by `with` (a line of its own), or
+    // dropped where `with` is empty.
+    fn replace_lines { text: []u8, prefix: []u8, with: []u8, heap: *mut arena::Arena } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        let mut start: usize = 0
+        while start < text.len {
+            let mut end = start
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            let line = text[start..end]
+            if line.len >= prefix.len and line[..prefix.len] == prefix {
+                if with.len > 0 { try @fmt(&b, "{}\n", with) }
+            } else {
+                try @fmt(&b, "{}\n", line)
+            }
+            start = end + 1
+        }
+        let out = try list::take{ list = &b.bytes }
+        return out
+    }
+
+    #test
+    fn every_generated_layout_hash_is_its_fields_hash { mut t: Test } {
+        @expect(&t, game::LAYOUTS.len > 0)
+        for l in game::LAYOUTS {
+            @expect(&t, l.hash == data::hash_layout{ fields = l.fields })
+        }
+        @expect(&t, find_layout{ kind = "quest" }.fields == "stage: i32")
+        @expect(&t, find_layout{ kind = "transform" }.fields == "pos: world::Pos, rot: math::Quat")
+    }
+
+    #test
+    fn a_save_carries_the_layouts_of_what_it_sets { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        try set_stage{ &world, name = "lost_lantern", stage = 10 }
+        let text = try game::write_delta_text{ world, heap = &scratch }
+        let quest = find_layout{ kind = "quest" }
+        let mut want = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+        try @fmt(&want, "header {{ schema = 2 runtime_ids = 0 }}\nlayout quest {{ hash = {} fields = \"stage: i32\" }}\nset #1501 quest {{ stage = 10 }}", quest.hash)
+        @expect(&t, contains_text{ text, part = list::items{ list = want.bytes } })
+        @expect(&t, not contains_text{ text, part = "layout transform" })                 // nothing else set
+        // A dump carries none: it is for reading, and stays as it was.
+        let dump = try game::write_dump_text{ world, heap = &scratch }
+        @expect(&t, not contains_text{ text = dump, part = "layout " })
+        // The save loads, its layout the current one.
+        try set_stage{ &world, name = "lost_lantern", stage = 0 }
+        let report = try game::apply_delta_text{ &world, file = "save.delta", text, heap = &scratch }
+        @expect(&t, report.unused == 0)
+        @expect(&t, find_stage{ world, name = "lost_lantern" } == 10)
+        // Without its layout lines, as every save from before layouts, it loads the same.
+        let old = try replace_lines{ text, prefix = "layout ", with = "", heap = &scratch }
+        @expect(&t, not contains_text{ text = old, part = "layout " })
+        try set_stage{ &world, name = "lost_lantern", stage = 0 }
+        _ = try game::apply_delta_text{ &world, file = "old.delta", text = old, heap = &scratch }
+        @expect(&t, find_stage{ world, name = "lost_lantern" } == 10)
+    }
+
+    #test
+    fn a_save_of_another_layout_is_refused_naming_the_field { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        try set_stage{ &world, name = "lost_lantern", stage = 10 }
+        let text = try game::write_delta_text{ world, heap = &scratch }
+        // The save as a build whose Quest had `level` where this one has `stage` would write it.
+        let mut doctored = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+        try @fmt(&doctored, "layout quest {{ hash = {} fields = \"level: i32\" }}", data::hash_layout{ fields = "level: i32" })
+        let bad = try replace_lines{ text, prefix = "layout quest ", with = list::items{ list = doctored.bytes }, heap = &scratch }
+        @require(&t, bad != text)
+        try set_stage{ &world, name = "lost_lantern", stage = 20 }
+        let mut before = try game::copy_state{ state = world.now, heap = &h }
+        defer game::free_state{ state = &before }
+        let r = game::apply_delta_text{ &world, file = "bad.delta", text = bad, heap = &scratch }
+        @expect(&t, r is data::layout_changed)
+        if r is data::layout_changed{ component, field, saved, current } {
+            @expect(&t, component == "quest")
+            @expect(&t, field == "level")
+            @expect(&t, saved == "i32")
+            @expect(&t, current == "")
+        }
+        // The world is as it was.
+        @expect(&t, game::equal_states{ a = before, b = world.now })
+        @expect(&t, find_stage{ world, name = "lost_lantern" } == 20)
+    }
+}

@@ -1,0 +1,33 @@
+// The good case: a generated codec with an enum and a default row, a tag, a hand-written codec
+// with its own table name, and a migration. It builds, so each bad case fails for its own reason.
+namespace case {
+    const SCHEMA: i64 = 1
+
+    enum Mood: u8 { calm, angry }
+
+    #data::component{ kind = "health" }
+    #data::row_for{ record = "unit" }
+    struct Health { hp: i32 = 10, mood: Mood = Mood::calm }
+
+    #data::component{ kind = "tag" }
+    struct Tag {}
+
+    struct Note { length: i32 }
+
+    #data::component{ kind = "note" }
+    #data::table{ name = "jottings" }
+    fn read_note { rec: data::Record } -> !Note {
+        return Note{ length = try data::get_i32{ rec, field = "length" } }
+    }
+
+    fn write_note { row: Note, mut b: data::Builder } -> ! {
+        try data::put_i32{ &b, field = "length", v = row.length }
+    }
+
+    #data::migration{ kind = "health" }
+    fn migrate_old_health { mut delta: data::Delta, saved: data::Layout } -> ! {
+        if saved.fields != "hp: i32" { return data::refuse_layout{ saved, current = LAYOUTS[0] } }
+    }
+}
+
+fn main {} {}

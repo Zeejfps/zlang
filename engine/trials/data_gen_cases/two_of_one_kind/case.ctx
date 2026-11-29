@@ -1,0 +1,14 @@
+// Bad: two components of one kind, whose changes a save couldn't tell apart.
+// expect: are both components of kind "health"
+namespace case {
+    const SCHEMA: i64 = 1
+
+    #data::component{ kind = "health" }
+    struct Health { hp: i32 }
+
+    #data::component{ kind = "health" }
+    #data::table{ name = "lives" }
+    struct Life { hp: i32 }
+}
+
+fn main {} {}

@@ -1,0 +1,13 @@
+// Bad: a #data::migration for a kind no component has (a misspelt one never runs).
+// expect: no #data::component has that kind
+namespace case {
+    const SCHEMA: i64 = 1
+
+    #data::component{ kind = "health" }
+    struct Health { hp: i32 }
+
+    #data::migration{ kind = "helth" }
+    fn migrate_old_health { mut delta: data::Delta, saved: data::Layout } -> ! {}
+}
+
+fn main {} {}

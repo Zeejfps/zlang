@@ -1,0 +1,10 @@
+// Bad: a field of a type no data accessor reads.
+// expect: has a type the generated codec can't read or write
+namespace case {
+    const SCHEMA: i64 = 1
+
+    #data::component{ kind = "name" }
+    struct Name { text: []u8 }
+}
+
+fn main {} {}

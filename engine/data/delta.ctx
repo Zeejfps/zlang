@@ -2,6 +2,7 @@
 // the **baseline**, the tables as loaded from authored records:
 //
 //   header { schema = 1 runtime_ids = 3 }          // the game's schema version, runtime IDs handed out
+//   layout transform { hash = N fields = "..." }    // a set kind's fields, as the save's code had them
 //   set #2001 transform { pos = (...) rot = (...) } // a component that differs, or is new: whole
 //   remove #2004 quest_state {}                     // a component the entity no longer has
 //   tombstone #2003 {}                              // a destroyed authored entity: all its rows go
@@ -34,9 +35,18 @@ namespace data {
     // the component's for a set.
     struct Change { op: Op, id: Id, kind: []u8, rec: Record, seq: u32, used: bool }
 
+    // A component's **layout**: its fields as `name: type` pairs, sorted by name and joined by
+    // ", ", and their hash (hash_layout). A save carries the layout of each kind it sets, as
+    // `layout quest { hash = N fields = "stage: i32" }` after the header, so a load sees that a
+    // field was renamed, retyped, added or removed since and migrates the kind's records, or
+    // refuses them. Reordering fields changes no layout. A state file without a kind's layout
+    // (a hand-written one, a dump, a save from before layouts) is read as the current layout.
+    struct Layout { kind: []u8, hash: u64, fields: []u8 }
+
     struct Delta {
         schema: i64,
         runtime_ids: u64,
+        layouts: list::List(Layout, arena::Arena),  // in the order added; a kind once
         changes: list::List(Change, arena::Arena),
         dropped: list::List(Id, arena::Arena),      // changes resolve_delta dropped: their entities are gone
         heap: *mut arena::Arena,
@@ -45,10 +55,16 @@ namespace data {
     // A delta file that isn't one: `what` says why, at the record's place.
     error bad_delta{ file: []u8, line: u32, what: []u8 }
 
+    // A save's layout of `component` isn't the code's, and nothing migrates it: `field` is the
+    // first (by name) that the save has and the code lacks or types otherwise, else the first the
+    // code has and the save lacks; `saved` and `current` are its types, "" where it has none.
+    error layout_changed{ component: []u8, field: []u8, saved: []u8, current: []u8 }
+
     fn new_delta { heap: *mut arena::Arena, schema: i64, runtime_ids: u64 } -> Delta {
         return Delta{
             schema,
             runtime_ids,
+            layouts = list::new(Layout){ realloc = arena::alloc, heap },
             changes = list::new(Change){ realloc = arena::alloc, heap },
             dropped = list::new(Id){ realloc = arena::alloc, heap },
             heap,
@@ -108,6 +124,125 @@ namespace data {
         try list::push{ list = &delta.changes, item = Change{ op, id, kind, rec, seq, used = false } }
     }
 
+    // ---- layouts
+
+    // FNV-1a 64 of a layout's fields text, top bit cleared so it is written as an integer. The
+    // components generator (engine/data_gen) computes the same while it builds.
+    fn hash_layout { fields: []u8 } -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325
+        for c in fields { h = (h ^ @as(u64, c)) *% 0x100000001b3 }
+        return h >> 1
+    }
+
+    // Adds each of `layouts` whose kind has a `set` among the delta's changes, once: a save
+    // carries the layouts of what it sets, so an unchanged world's save is still its header.
+    fn add_set_layouts { mut delta: Delta, layouts: []Layout } -> ! {
+        for layout in layouts {
+            if has_layout{ delta, kind = layout.kind } { continue }
+            for change in list::items{ list = delta.changes } {
+                if change.op == Op::set and change.kind == layout.kind {
+                    try list::push{ list = &delta.layouts, item = layout }
+                    break
+                }
+            }
+        }
+    }
+
+    fn has_layout { delta: Delta, kind: []u8 } -> bool {
+        for layout in list::items{ list = delta.layouts } {
+            if layout.kind == kind { return true }
+        }
+        return false
+    }
+
+    // The error a load gives for a saved layout no migration takes: layout_changed, naming the
+    // first field (by name) that `saved` has and `current` lacks or types otherwise, else the
+    // first `current` has and `saved` lacks.
+    fn refuse_layout { saved: Layout, current: Layout } -> ! {
+        let mut field: []u8 = ""
+        let mut was: []u8 = ""
+        let mut now: []u8 = ""
+        let mut found = false
+        let mut at: usize = 0
+        while true {
+            let s = next_layout_field{ text = saved.fields, &at } ifnull { break }
+            let c = find_layout_field{ text = current.fields, name = s.name }
+            let differs = if c is some{ value } { value.ty != s.ty } else { true }
+            if differs and (not found or is_before_bytes{ a = s.name, b = field }) {
+                field = s.name
+                was = s.ty
+                now = if c is some{ value } { value.ty } else { "" }
+                found = true
+            }
+        }
+        if not found {
+            at = 0
+            while true {
+                let c = next_layout_field{ text = current.fields, &at } ifnull { break }
+                if find_layout_field{ text = saved.fields, name = c.name } != null { continue }
+                if not found or is_before_bytes{ a = c.name, b = field } {
+                    field = c.name
+                    was = ""
+                    now = c.ty
+                    found = true
+                }
+            }
+        }
+        return layout_changed{ component = current.kind, field, saved = was, current = now }
+    }
+
+    // One `name: type` of a layout's fields text.
+    struct LayoutField { name: []u8, ty: []u8 }
+
+    // The field of `text` at `at`, moving `at` past it and its ", "; null at the end. A type's
+    // own ", " (inside parentheses) doesn't end it.
+    fn next_layout_field { text: []u8, mut at: usize } -> ?LayoutField {
+        if at >= text.len { return null }
+        let start = at
+        let mut depth: i32 = 0
+        let mut end = text.len
+        let mut i = start
+        while i < text.len {
+            let c = text[i]
+            if c == '(' { depth = depth + 1 }
+            if c == ')' { depth = depth - 1 }
+            if depth == 0 and c == ',' {
+                end = i
+                break
+            }
+            i = i + 1
+        }
+        at = end + 1
+        while at < text.len and text[at] == ' ' { at = at + 1 }
+        let item = text[start..end]
+        for c at k in item {
+            if c == ':' {
+                let mut t = k + 1
+                while t < item.len and item[t] == ' ' { t = t + 1 }
+                return LayoutField{ name = item[..k], ty = item[t..] }
+            }
+        }
+        return LayoutField{ name = item, ty = "" }
+    }
+
+    fn find_layout_field { text: []u8, name: []u8 } -> ?LayoutField {
+        let mut at: usize = 0
+        while true {
+            let f = next_layout_field{ text, &at } ifnull { break }
+            if f.name == name { return f }
+        }
+        return null
+    }
+
+    // Byte order, as the generator sorts a layout's fields.
+    fn is_before_bytes { a: []u8, b: []u8 } -> bool {
+        for c at i in a {
+            if i >= b.len { return false }
+            if c != b[i] { return c < b[i] }
+        }
+        return a.len < b.len
+    }
+
     // Notes each change with its entity's authored name, so a save names records by ID and name
     // (`set #2101 transform { ... }  // lantern_in_mine`).
     fn name_changes { mut delta: Delta, authored: RecordSet } {
@@ -130,9 +265,25 @@ namespace data {
         try put_int{ b = &head, field = "runtime_ids", v = @as(i64, delta.runtime_ids) }
         let header = try finish_record{ b = &head, kind = "header", id = NONE, name = "" }
         try write_record{ &b, rec = header }
+        for layout in list::items{ list = delta.layouts } {
+            try write_layout{ &b, layout }
+        }
         for change in list::items{ list = delta.changes } {
             try write_record{ &b, rec = change.rec }
         }
+    }
+
+    // `layout quest { hash = N fields = "stage: i32" }`, on one line however long, so a tool can
+    // take a save's layouts out by line.
+    fn write_layout(S) { mut b: utf8::Builder(S), layout: Layout } -> ! {
+        try check_name{ what = "a layout's component kind", text = layout.kind }
+        try utf8::push_bytes{ &b, s = "layout " }
+        try utf8::push_bytes{ &b, s = layout.kind }
+        try utf8::push_bytes{ &b, s = " { hash = " }
+        try utf8::push_u64{ &b, n = layout.hash }
+        try utf8::push_bytes{ &b, s = " fields = " }
+        try write_string{ &b, s = layout.fields }
+        try utf8::push_bytes{ &b, s = " }\n" }
     }
 
     fn is_change_before { a: Change, b: Change } -> bool {
@@ -162,6 +313,10 @@ namespace data {
         if runtime_ids < 0 { return bad_delta{ file, line = head.line, what = "runtime_ids is 0 or more" } }
         let mut delta = new_delta{ heap, schema, runtime_ids = @as(u64, runtime_ids) }
         for rec in records[1..] {
+            if rec.kind == "layout" {
+                try read_layout{ &delta, file, rec }
+                continue
+            }
             let op = if rec.kind == "set" { Op::set } else if rec.kind == "remove" { Op::remove } else if rec.kind == "tombstone" { Op::tombstone } else {
                 return bad_delta{ file, line = rec.line, what = "a change is `set`, `remove` or `tombstone`" }
             }
@@ -174,6 +329,23 @@ namespace data {
             try add_change{ &delta, op, id = rec.id, kind = rec.name, rec }
         }
         return delta
+    }
+
+    // A `layout KIND { hash = N fields = "..." }` record into the delta's layouts.
+    fn read_layout { mut delta: Delta, file: []u8, rec: Record } -> ! {
+        let what = "a layout is `layout KIND { hash = N fields = \"name: type, ...\" }`, without an ID"
+        if rec.id != NONE or rec.id_name.len > 0 or rec.name.len == 0 or rec.fields.len != 2 { return bad_delta{ file, line = rec.line, what } }
+        let hash = unpack_int{ v = find_field{ rec, field = "hash" } ifnull { return bad_delta{ file, line = rec.line, what } } } ifnull {
+            return bad_delta{ file, line = rec.line, what }
+        }
+        let fields = unpack_string{ v = find_field{ rec, field = "fields" } ifnull { return bad_delta{ file, line = rec.line, what } } } ifnull {
+            return bad_delta{ file, line = rec.line, what }
+        }
+        if hash < 0 or @as(u64, hash) != hash_layout{ fields } {
+            return bad_delta{ file, line = rec.line, what = "a layout's hash is data::hash_layout of its fields" }
+        }
+        if has_layout{ delta, kind = rec.name } { return bad_delta{ file, line = rec.line, what = "a delta has one layout of a kind" } }
+        try list::push{ list = &delta.layouts, item = Layout{ kind = rec.name, hash = @as(u64, hash), fields } }
     }
 
     fn load_delta { mut fs: Fs, heap: *mut arena::Arena, path: []u8 } -> !Delta {

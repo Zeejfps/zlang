@@ -1,0 +1,18 @@
+// The control of engine/trials/component_probe: its round_trip/ test, with Probe declared but not
+// marked #data::component (probe.ctx). It compiles, since the test names no table, and must fail
+// when it runs, at `report.unused == 0`: without the mark the game has no table for the
+// probe's change, which a load counts unused and a save drops. So the trial's pass is the mark's
+// doing, not the test's.
+//
+//   kotor/tools/ctxc test engine/trials/component_probe_control probe
+#build::sources{ dir = "../../data_gen" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "component_probe_control", root = "." }
+    build::add_sources{ &b, exe, dir = "../../data" }
+    build::add_sources{ &b, exe, dir = "../../base" }
+    build::add_sources{ &b, exe, dir = "../../world" }
+    build::add_sources{ &b, exe, dir = "../../slice/game" }
+    build::add_sources{ &b, exe, dir = "../component_probe/round_trip" }
+    if not data_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+    return 0
+}

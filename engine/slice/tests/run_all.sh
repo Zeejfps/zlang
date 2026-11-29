@@ -57,6 +57,50 @@ else
     failed=1
 fi
 
+# A component is one struct and one attribute (engine/trials/component_probe): a throwaway
+# component's delta applies, saves, loads and dumps, its table is in every State function and its
+# migration runs. Control: the same round-trip test with the struct unmarked
+# (component_probe_control) must fail at its `report.unused == 0` check, not at a build error.
+probe_ok=0; control_ok=0
+kotor/tools/ctxc test engine/trials/component_probe probe > "$logs/component_probe.log" 2>&1 && probe_ok=1
+kotor/tools/ctxc test engine/trials/component_probe_control probe > "$logs/component_probe_control.log" 2>&1
+grep -q "fail: probe_tests::a_probe_row_round_trips_through_text: report.unused == 0: 1 == 0" "$logs/component_probe_control.log" && control_ok=1
+if [ $probe_ok = 1 ] && [ $control_ok = 1 ]; then
+    echo "PASS component probe ($(grep -o "^tests: [0-9]* run, [0-9]* passed" "$logs/component_probe.log" | tail -1); control: unmarked, the round trip fails at report.unused == 0)"
+else
+    echo "FAIL component probe (marked passed: $probe_ok, control failed at report.unused: $control_ok; $logs/component_probe.log, $logs/component_probe_control.log)"
+    failed=1
+fi
+
+# The generator refuses bad declarations (engine/trials/data_gen_cases: each bad case's ctxc check
+# fails with its own expected error). Control: the cases' good one checks clean.
+if bash engine/trials/data_gen_cases/run_cases.sh "$logs" > "$logs/data_gen_cases.log" 2>&1; then
+    echo "PASS generator refusals ($(tail -1 "$logs/data_gen_cases.log"); control: the good case checks clean)"
+else
+    echo "FAIL generator refusals ($logs/data_gen_cases.log):"
+    sed 's/^/    /' "$logs/data_gen_cases.log"
+    failed=1
+fi
+
+# No hand-written table list is left to miss: the slice's generated components.ctx (found with
+# ctxc where) diffs, applies and dumps one table per #data::component mark in game/, and no
+# hand-written file of the game calls those three. Control: the same count on the hand-written
+# state.ctx from before the generator (d5b73367~1) finds its calls, so the grep can fail.
+count_calls() { grep -cE "data::$1\{" "$2"; }
+marks=$(cat engine/slice/game/*.ctx | grep -cE "^\s*#data::component\{")
+gen_file=$(kotor/tools/ctxc where engine/slice game::State 2>/dev/null | head -1 | sed -E 's/:[0-9]+:[0-9]+: .*$//')
+hand=$(grep -rlE "data::(diff|apply|dump)_table\{" engine/slice/game engine/slice/app engine/slice/view engine/slice/terrain)
+git show d5b73367~1:engine/slice/game/state.ctx > "$logs/state_before_generator.ctx" 2>/dev/null
+control_calls=$(count_calls diff_table "$logs/state_before_generator.ctx")
+if [ -f "$gen_file" ] && [ "$marks" -gt 0 ] && [ -z "$hand" ] && [ "$control_calls" -gt 0 ] \
+    && [ "$(count_calls diff_table "$gen_file")" = "$marks" ] && [ "$(count_calls apply_table "$gen_file")" = "$marks" ] \
+    && [ "$(count_calls dump_table "$gen_file")" = "$marks" ]; then
+    echo "PASS tables listed once ($marks #data::component marks, $marks diff/apply/dump_table lines each in the generated file, none by hand; control: the old state.ctx has $control_calls hand-written diff_table calls)"
+else
+    echo "FAIL tables listed once (marks $marks; generated ${gen_file:-not found}: diff $(count_calls diff_table "$gen_file" 2>/dev/null), apply $(count_calls apply_table "$gen_file" 2>/dev/null), dump $(count_calls dump_table "$gen_file" 2>/dev/null); hand-written callers: ${hand:-none}; control calls: $control_calls)"
+    failed=1
+fi
+
 if ! bash engine/slice/run.sh --headless --frames 0 > "$logs/build.log" 2>&1; then
     echo "FAIL build (see $logs/build.log)"
     tail -20 "$logs/build.log"

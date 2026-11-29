@@ -1,7 +1,8 @@
-// data_gen: the program as the generator sees it. `read` finds the components among an
-// executable's declarations, works out how each field of a generated codec is read and written,
-// and collects every way they are wrong for the generator, so that the build reports them
-// rather than generating code that fails to compile, or a save that silently lacks a field.
+// data_gen: the program as the generator sees it. `read` finds the components and their
+// migrations among an executable's declarations, works out how each field of a generated codec
+// is read and written and what its layout is, and collects every way they are wrong for the
+// generator, so that the build reports them rather than generating code that fails to compile,
+// or a save that silently lacks a field.
 
 namespace data_gen {
     type Heap = arena::Arena
@@ -11,16 +12,22 @@ namespace data_gen {
     // writes for one of the program's enums (`enumeration`, its index in Model.enums).
     struct Slot { field: build::Field, accessor: []u8, enumeration: ?usize }
 
-    // A component: its struct, whose codec the file writes, or the fn that makes its codec.
+    // A component: its struct, whose codec the file writes, or the read fn of its hand-written
+    // codec, beside which the program has write_KIND.
     struct Component {
         decl: build::Decl,
         kind: []u8,             // its name in records, saves and dumps
         table: []u8,            // the State's field for its table
         row: []u8,              // its row type, as written
-        codec: []u8,            // the fn that makes its codec
-        generated: bool,        // the file writes its codec: the component is a struct
+        read: []u8,             // the fn that reads its records: read_KIND, or the marked fn
+        codec: []u8,            // make_KIND_codec, which the file writes for every component
+        generated: bool,        // the file writes its read_ and write_ fns: the component is a struct
         slots: []Slot,          // a generated codec's fields, in the struct's order
         record: []u8,           // #data::row_for's kind of record; empty without one
+        layout: []u8,           // a generated codec's fields, `name: type` by name; none for a hand-written one
+        hash: u64,              // the layout's hash, data::hash_layout's
+        hook: []u8,             // what migrates a save's other layout: migrate_KIND_layout, or a #data::migration fn
+        hook_written: bool,     // the hook is the program's, not the generated stub that refuses
     }
 
     // An enum that a component has a field of: the file writes its name_, find_ and get_ fns,
@@ -43,8 +50,9 @@ namespace data_gen {
     // The State's own fields, besides the tables.
     const STATE_FIELDS: [2][]u8 = ["tombstones", "runtime_ids"]
 
-    // What the file declares in the components' namespace, whatever the components.
-    const API: [10][]u8 = ["State", "new_state", "free_state", "copy_all_rows", "equal_states", "destroy_entity", "diff_state", "apply_state", "dump_state", "fill_record_rows"]
+    // What the file declares in the components' namespace, whatever the components; and
+    // fill_record_rows where one has #data::row_for.
+    const API: [11][]u8 = ["State", "new_state", "free_state", "copy_all_rows", "equal_states", "destroy_entity", "diff_state", "apply_state", "dump_state", "LAYOUTS", "migrate_layouts"]
 
     fn read { heap: *mut Heap, found: build::Declarations } -> Model {
         let mut m = Model{
@@ -63,6 +71,9 @@ namespace data_gen {
         }
         if m.comps.len == 0 { return m }
         m.space = m.comps.items[0].decl.path
+        for d in decls {
+            read_migration{ &m, d }
+        }
         check_space{ &m }
         check_unique{ &m }
         check_schema{ &m }
@@ -109,34 +120,133 @@ namespace data_gen {
                     }
                 }
                 if m.errors.len > before { return }
+                let layout = make_layout{ heap = m.heap, slots }
                 add{ &m, c = Component{
-                    decl = d, kind, table, row = d.name, codec = join3{ heap = m.heap, a = "make_", b = kind, c = "_codec" },
-                    generated = true, slots, record,
+                    decl = d, kind, table, row = d.name, read = join3{ heap = m.heap, a = "read_", b = kind, c = "" },
+                    codec = join3{ heap = m.heap, a = "make_", b = kind, c = "_codec" }, generated = true, slots, record,
+                    layout, hash = hash_text{ text = layout }, hook = join3{ heap = m.heap, a = "migrate_", b = kind, c = "_layout" }, hook_written = false,
                 } }
             }
             function => {
-                let row = find_args{ t = d.result, head = "data::Codec" } ifnull {
-                    fail{ &m, d, msg = @fmt("#data::component marks a struct, or a fn that returns a data::Codec(T), and `{}` returns `{}`", d.name, d.result) }
+                if d.result.len < 2 or d.result[0] != '!' {
+                    fail{ &m, d, msg = @fmt("#data::component marks a struct, or the read fn of a hand-written codec, `fn read_{} {{ rec: data::Record }} -> !T`, and `{}` returns `{}`", kind, d.name, d.result) }
                     return
                 }
+                let row = d.result[1..]
                 if d.generics.len > 0 {
-                    fail{ &m, d, msg = @fmt("the codec fn `{}` can't be generic: its component's table holds one type", d.name) }
+                    fail{ &m, d, msg = @fmt("the read fn `{}` can't be generic: its component's table holds one type", d.name) }
                     return
                 }
-                if d.fields.len > 0 {
-                    fail{ &m, d, msg = @fmt("the codec fn `{}` takes no fields: the generated code calls it as `{}{{}}`", d.name, d.name) }
+                if d.fields.len != 1 or d.fields[0].name != "rec" or d.fields[0].ty != "data::Record" or d.fields[0].mutable {
+                    fail{ &m, d, msg = @fmt("the read fn `{}` takes `{{ rec: data::Record }}`, as a data::Codec's read does", d.name) }
                     return
                 }
                 if record.len > 0 {
-                    fail{ &m, d, msg = @fmt("#data::row_for makes a component's default row from its struct's defaults, and `{}` makes a hand-written codec: put that record's rows in by hand", d.name) }
+                    fail{ &m, d, msg = @fmt("#data::row_for makes a component's default row from its struct's defaults, and `{}` reads a hand-written codec's rows: put that record's rows in by hand", d.name) }
                     return
                 }
-                add{ &m, c = Component{ decl = d, kind, table, row, codec = d.name, generated = false, slots = slice::empty(Slot){}, record } }
+                if not check_write{ &m, d, kind, row } { return }
+                add{ &m, c = Component{
+                    decl = d, kind, table, row, read = d.name, codec = join3{ heap = m.heap, a = "make_", b = kind, c = "_codec" },
+                    generated = false, slots = slice::empty(Slot){}, record, layout = "", hash = 0, hook = "", hook_written = false,
+                } }
             }
             else => {
-                fail{ &m, d, msg = @fmt("#data::component marks a struct, or a fn that returns a data::Codec(T), and `{}` is neither", d.name) }
+                fail{ &m, d, msg = @fmt("#data::component marks a struct, or the read fn of a hand-written codec, and `{}` is neither", d.name) }
             }
         }
+    }
+
+    // Whether the hand-written codec whose read fn is d has its write_KIND beside it, as a
+    // data::Codec's write: the generated make_KIND_codec pairs them.
+    fn check_write { mut m: Model, d: build::Decl, kind: []u8, row: []u8 } -> bool {
+        let name = join3{ heap = m.heap, a = "write_", b = kind, c = "" }
+        for w in m.decls {
+            if w.kind != build::Kind::function or w.name != name or w.path != d.path { continue }
+            let f = w.fields
+            if w.generics.len > 0 or f.len != 2 or f[0].name != "row" or f[0].ty != row or f[0].mutable
+                or f[1].name != "b" or f[1].ty != "data::Builder" or not f[1].mutable or w.result != "!" {
+                fail{ &m, d = w, msg = @fmt("`{}` is the write fn of the hand-written codec that `{}` reads, and so is `fn {} {{ row: {}, mut b: data::Builder }} -> !`", name, d.name, name, row) }
+                return false
+            }
+            return true
+        }
+        fail{ &m, d, msg = @fmt("the hand-written codec that `{}` reads needs its write fn beside it, `fn {} {{ row: {}, mut b: data::Builder }} -> !`: the generated make_{}_codec pairs them", d.name, name, row, kind) }
+        return false
+    }
+
+    // d's name as the generated file, in namespace `space`, calls it.
+    fn make_full_name { heap: *mut Heap, d: build::Decl, space: []u8 } -> []u8 {
+        if d.path == space or d.path.len == 0 { return d.name }
+        return join3{ heap, a = d.path, b = "::", c = d.name }
+    }
+
+    // A component's layout: its fields as `name: type`, sorted by name, joined by ", "
+    // (data::Layout). Defaults aren't part of it, nor the fields' order in the struct.
+    fn make_layout { heap: *mut Heap, slots: []Slot } -> []u8 {
+        let order = try! alloc::make(usize, Heap){ realloc = arena::alloc, heap, count = slots.len }
+        for i in 0..slots.len {
+            let mut k = i
+            while k > 0 and is_before_bytes{ a = slots[i].field.name, b = slots[order[k - 1]].field.name } {
+                order[k] = order[k - 1]
+                k = k - 1
+            }
+            order[k] = i
+        }
+        let mut out = utf8::builder{ realloc = arena::alloc, heap }
+        for at at i in order {
+            if i > 0 { try! @fmt(&out, ", ") }
+            try! @fmt(&out, "{}: {}", slots[at].field.name, slots[at].field.ty)
+        }
+        return utf8::view{ b = out }.bytes
+    }
+
+    // FNV-1a 64 of text, top bit cleared: data::hash_layout, while building.
+    fn hash_text { text: []u8 } -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325
+        for c in text { h = (h ^ @as(u64, c)) *% 0x100000001b3 }
+        return h >> 1
+    }
+
+    // Byte order, as data::refuse_layout reads a layout.
+    fn is_before_bytes { a: []u8, b: []u8 } -> bool {
+        for c at i in a {
+            if i >= b.len { return false }
+            if c != b[i] { return c < b[i] }
+        }
+        return a.len < b.len
+    }
+
+    // A `#data::migration{ kind }` fn: the hook that replaces kind's generated stub.
+    fn read_migration { mut m: Model, d: build::Decl } {
+        let mark = find_attr{ attrs = d.attrs, name = "data::migration" } ifnull { return }
+        let shape = "`{ mut delta: data::Delta, saved: data::Layout } -> !`"
+        if d.kind != build::Kind::function {
+            fail{ &m, d, msg = @fmt("#data::migration marks a fn {}, and `{}` isn't one", shape, d.name) }
+            return
+        }
+        let kind = read_string{ &m, d, a = mark, field = "kind" } ifnull { return }
+        let f = d.fields
+        if d.generics.len > 0 or f.len != 2 or f[0].name != "delta" or f[0].ty != "data::Delta" or not f[0].mutable
+            or f[1].name != "saved" or f[1].ty != "data::Layout" or f[1].mutable or d.result != "!" {
+            fail{ &m, d, msg = @fmt("the migration `{}` is a fn {}, as the generated migrate_layouts calls it", d.name, shape) }
+            return
+        }
+        for &c in list::items{ list = m.comps } {
+            if c.kind != kind { continue }
+            if not c.generated {
+                fail{ &m, d, msg = @fmt("#data::migration{{ kind = \"{}\" }}: that component's codec is hand-written, so saves carry no layout of it: a change to it raises SCHEMA, with a migrate_N_to_M", kind) }
+                return
+            }
+            if c.hook_written {
+                fail{ &m, d, msg = @fmt("two #data::migration fns for kind \"{}\": `{}` and `{}`", kind, c.hook, d.name) }
+                return
+            }
+            c.hook = make_full_name{ heap = m.heap, d, space = m.space }
+            c.hook_written = true
+            return
+        }
+        fail{ &m, d, msg = @fmt("#data::migration{{ kind = \"{}\" }} on `{}`: no #data::component has that kind", kind, d.name) }
     }
 
     fn add { mut m: Model, c: Component } {
@@ -175,7 +285,7 @@ namespace data_gen {
             return Slot{ field = f, accessor = "", enumeration = value }
         }
         let space = if d.path.len == 0 { "the top level" } else { d.path }
-        fail{ &m, d, msg = @fmt("the component `{}`'s field `{}: {}` has a type the generated codec can't read or write: it reads bool, i32, i64, u64, f32, f64, data::Id, world::Pos, math::Vec3, math::Quat and the enums of `{}`. Hand-write the codec, and mark its fn, `fn make_{}_codec {{}} -> data::Codec({})`, #data::component instead of the struct", d.name, f.name, f.ty, space, kind, d.name) }
+        fail{ &m, d, msg = @fmt("the component `{}`'s field `{}: {}` has a type the generated codec can't read or write: it reads bool, i32, i64, u64, f32, f64, data::Id, world::Pos, math::Vec3, math::Quat and the enums of `{}`. Hand-write its codec: move the mark to `fn read_{} {{ rec: data::Record }} -> !{}`, beside `fn write_{} {{ row: {}, mut b: data::Builder }} -> !`", d.name, f.name, f.ty, space, kind, d.name, kind, d.name) }
         return Slot{ field = f, accessor = "", enumeration = null }
     }
 
@@ -259,12 +369,26 @@ namespace data_gen {
             try! list::push{ list = &out, item = Name{ name = n, why = "for every program with components" } }
         }
         for c in list::items{ list = m.comps } {
-            if not c.generated { continue }
-            let why = join3{ heap = m.heap, a = "as the codec of the component `", b = c.decl.name, c = "` (to write it by hand, mark its make_..._codec fn #data::component instead of the struct)" }
+            if c.record.len > 0 {
+                try! list::push{ list = &out, item = Name{ name = "fill_record_rows", why = "for the components with #data::row_for" } }
+                break
+            }
+        }
+        for c in list::items{ list = m.comps } {
+            if not c.generated {
+                let why = join3{ heap = m.heap, a = "to pair the hand-written codec's fns of the component `", b = c.decl.name, c = "`" }
+                try! list::push{ list = &out, item = Name{ name = c.codec, why } }
+                continue
+            }
+            let why = join3{ heap = m.heap, a = "as the codec of the component `", b = c.decl.name, c = "` (to write it by hand, mark its read_KIND fn #data::component instead of the struct)" }
             for prefix in ["read_", "write_"] {
                 try! list::push{ list = &out, item = Name{ name = join3{ heap = m.heap, a = prefix, b = c.kind, c = "" }, why } }
             }
             try! list::push{ list = &out, item = Name{ name = c.codec, why } }
+            if not c.hook_written {
+                let stub = join3{ heap = m.heap, a = "as the migration stub of the component `", b = c.decl.name, c = "` (to migrate its saves, mark your fn #data::migration{ kind = ... } instead)" }
+                try! list::push{ list = &out, item = Name{ name = c.hook, why = stub } }
+            }
         }
         for e in list::items{ list = m.enums } {
             let why = join3{ heap = m.heap, a = "for the enum `", b = e.decl.name, c = "` that a component's field has" }

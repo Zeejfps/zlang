@@ -1,0 +1,6 @@
+// The throwaway component: adding one to the game is this struct and its attribute, nothing
+// else (engine/trials/component_probe/build.ctx says what the trial proves).
+namespace game {
+    #data::component{ kind = "probe" }
+    struct Probe { n: i32, owner: data::Id = data::NONE }
+}

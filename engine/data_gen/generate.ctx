@@ -26,19 +26,30 @@
 //   namespace, written as its variant's name (the file writes its name_, find_ and get_ fns).
 //   A struct without fields is a tag. Any other type is an error, which says to hand-write the
 //   codec.
-// - `#data::component{ kind = "volume" }` on a fn without fields that returns a
-//   `data::Codec(T)`: a component whose codec that fn makes by hand, of row type T as written.
+// - `#data::component{ kind = "volume" }` on `fn read_volume { rec: data::Record } -> !T`, the
+//   read fn of a hand-written codec, beside which the program has `fn write_volume { row: T, mut
+//   b: data::Builder } -> !`: a component of row type T as written, whose make_volume_codec the
+//   file writes, pairing them. It has no layout (below): the generator can't see what it reads.
 // - `#data::table{ name = "bodies" }` beside it: the State's field for the table, where it isn't
 //   the kind and an `s`.
 // - `#data::row_for{ record = "quest" }` beside it on a struct: every authored record of that
 //   kind gets the component's row of defaults on its ID, in fill_record_rows, which the program
 //   calls when records load; every field then needs a default.
+// - `#data::migration{ kind = "quest" }` on `fn NAME { mut delta: data::Delta, saved: data::Layout
+//   } -> !`: what a load does with a save whose layout of that generated codec isn't the current
+//   one, in place of the generated stub, migrate_quest_layout, which refuses it.
+//
+// A generated codec's **layout** is its fields as `name: type`, sorted by name, and their hash
+// (data::Layout, data::hash_layout), in the file's LAYOUTS: diff_state adds those of the kinds a
+// save sets, and apply_state first gives each saved layout that differs to its kind's migration
+// (migrate_layouts). Renaming, retyping, adding or removing a field changes it; reordering or a
+// new default doesn't.
 //
 // Every component is in one namespace, the file's, which must declare `const SCHEMA` (the
-// version deltas carry), and the copy_rows the file's copy_all_rows calls. The tables are in the
-// components' declaration order (the files in build::declarations' order, then their place in a
-// file), and so are a save's and a dump's changes: moving a component's declaration reorders
-// them. Nothing the file declares may be the program's too.
+// version deltas carry). The tables are in the components' declaration order (the files in
+// build::declarations' order, then their place in a file), and so are a save's and a dump's
+// changes: moving a component's declaration reorders them. Nothing the file declares may be the
+// program's too.
 
 namespace data_gen {
     // Writes exe's components.ctx from its declarations as they are, or reports to standard

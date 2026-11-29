@@ -1,0 +1,11 @@
+// Bad: #data::row_for on a component with a field that has no default to make the row of.
+// expect: so each of its fields needs a default, and `max` has none
+namespace case {
+    const SCHEMA: i64 = 1
+
+    #data::component{ kind = "health" }
+    #data::row_for{ record = "unit" }
+    struct Health { hp: i32 = 10, max: i32 }
+}
+
+fn main {} {}
