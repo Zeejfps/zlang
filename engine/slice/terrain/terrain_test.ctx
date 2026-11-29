@@ -1,0 +1,399 @@
+// The generated valley (engine/slice/content/terrain) against GAME.md's World layout, through the
+// loader: seams, pads, the floor, the rim (flood fills: what a walker can reach), the start, and
+// scatter. Regenerate the content with the terrain tool before running these after a change.
+namespace slice_terrain_tests {
+    // Everything a test needs, loaded: records in `recs`, the rest on the heap.
+    struct Valley { set: data::RecordSet, loaded: terrain::Loaded }
+
+    fn load_valley { mut t: Test, mut fs: Fs, mut h: heap::Heap, recs: *mut arena::Arena } -> !Valley {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = recs }
+        try @fmt(&b, "{}/../content/terrain", test::dir{ &t })
+        let dir: []u8 = try list::take{ list = &b.bytes }
+        let set = try data::load_records{ &fs, heap = recs, dir }
+        let loaded = try terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set }
+        return Valley{ set, loaded }
+    }
+
+    // The whole world as one 513 x 513 grid of heights, global sample (gi, gj) at
+    // [(gj + 256) * 513 + gi + 256]: gi = 2 * x for x meters east of the origin.
+    const SIDE: i64 = 513
+
+    fn read_grid(S) { realloc: alloc::Fn(S), mut heap: S, terrain: world::Terrain } -> ![]mut f32 {
+        let out = try alloc::make(f32, S){ realloc, &heap, count = @as(usize, SIDE * SIDE) }
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                out[j * SIDE + i] = world::read_sample_height{ terrain, gi = i - 256, gj = j - 256 }
+            }
+        }
+        return out
+    }
+
+    fn index_of { x: f32, y: f32 } -> i64 {
+        return (@as(i64, y * 2.0) + 256) * SIDE + @as(i64, x * 2.0) + 256
+    }
+
+    fn find { terrain: world::Terrain, cx: i32, cy: i32 } -> world::Heightfield {
+        let k = world::find_field{ terrain, cx, cy } ifnull { @panic("a cell is missing") }
+        return terrain.fields[k]
+    }
+
+    #test
+    fn the_cells_load_and_their_shared_edges_match { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let v = try load_valley{ &t, &fs, &h, recs = &recs }
+        let tr = v.loaded.terrain
+        @require(&t, tr.fields.len == 4)
+        let n: usize = 257
+        let mut differ: u32 = 0
+        for cy in -1..1 {
+            let w = find{ terrain = tr, cx = -1, cy }
+            let e = find{ terrain = tr, cx = 0, cy }
+            for j in 0..n {
+                if w.heights[j * n + 256] != e.heights[j * n] { differ = differ + 1 }
+                if w.materials[j * n + 256] != e.materials[j * n] { differ = differ + 1 }
+            }
+        }
+        for cx in -1..1 {
+            let s = find{ terrain = tr, cx, cy = -1 }
+            let nn = find{ terrain = tr, cx, cy = 0 }
+            for i in 0..n {
+                if s.heights[256 * n + i] != nn.heights[i] { differ = differ + 1 }
+                if s.materials[256 * n + i] != nn.materials[i] { differ = differ + 1 }
+            }
+        }
+        @expect(&t, differ == 0)
+        for f in tr.fields {
+            @expect(&t, f.min_z == 0.0)
+            @expect(&t, f.max_z == 80.0)
+        }
+        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        data::release_arena{ &mem, a = &recs }
+    }
+
+    #test
+    fn the_pads_are_flat_and_the_mine_sits_in_a_cutting { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let v = try load_valley{ &t, &fs, &h, recs = &recs }
+        let tr = v.loaded.terrain
+        // Outpost pad: cell (0, 0) local (40, 30), radius 18.
+        let mut lo: f32 = 1e9
+        let mut hi: f32 = -1e9
+        let mut not_gravel: u32 = 0
+        for gj in 0..256 {
+            for gi in 0..256 {
+                let dx = @as(f32, gi) * 0.5 - 40.0
+                let dy = @as(f32, gj) * 0.5 - 30.0
+                if dx * dx + dy * dy <= 18.0 * 18.0 {
+                    let z = world::read_sample_height{ terrain = tr, gi, gj }
+                    lo = @min(lo, z)
+                    hi = @max(hi, z)
+                    if world::read_sample_material{ terrain = tr, gi, gj } != world::MATERIAL_GRAVEL { not_gravel = not_gravel + 1 }
+                }
+            }
+        }
+        @expect(&t, hi - lo <= 0.01)
+        @expect(&t, lo >= 10.0 and hi <= 16.0)
+        @expect(&t, not_gravel == 0)
+        // Mine pad: cell (-1, 0) local x 34..80, y 36..52: global x -94..-48.
+        let mut mlo: f32 = 1e9
+        let mut mhi: f32 = -1e9
+        for gj in 72..105 {
+            for gi in -188..-95 {
+                let z = world::read_sample_height{ terrain = tr, gi, gj }
+                mlo = @min(mlo, z)
+                mhi = @max(mhi, z)
+            }
+        }
+        @expect(&t, mhi - mlo <= 0.01)
+        let pad = mlo
+        // The hill: at least 12 m above the pad to the north, south and west of the chamber
+        // (local (48, 44): global (-80, 44)), within 25 m; level ground to the east.
+        let north = measure_max{ terrain = tr, x0 = -90.0, x1 = -70.0, y0 = 52.0, y1 = 70.0 }
+        let south = measure_max{ terrain = tr, x0 = -90.0, x1 = -70.0, y0 = 18.0, y1 = 36.0 }
+        let west = measure_max{ terrain = tr, x0 = -120.0, x1 = -94.0, y0 = 36.0, y1 = 52.0 }
+        @expect(&t, north >= pad + 12.0)
+        @expect(&t, south >= pad + 12.0)
+        @expect(&t, west >= pad + 12.0)
+        let east_hi = measure_max{ terrain = tr, x0 = -48.0, x1 = -40.0, y0 = 38.0, y1 = 50.0 }
+        let east_lo = -measure_max_neg{ terrain = tr, x0 = -48.0, x1 = -40.0, y0 = 38.0, y1 = 50.0 }
+        @expect(&t, east_hi <= pad + 1.5 and east_lo >= pad - 1.5)
+        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        data::release_arena{ &mem, a = &recs }
+    }
+
+    // The highest sample over a box of global meters.
+    fn measure_max { terrain: world::Terrain, x0: f32, x1: f32, y0: f32, y1: f32 } -> f32 {
+        let mut hi: f32 = -1e9
+        for gj in @as(i64, y0 * 2.0)..@as(i64, y1 * 2.0) + 1 {
+            for gi in @as(i64, x0 * 2.0)..@as(i64, x1 * 2.0) + 1 {
+                hi = @max(hi, world::read_sample_height{ terrain, gi, gj })
+            }
+        }
+        return hi
+    }
+
+    // Minus the lowest sample over the box.
+    fn measure_max_neg { terrain: world::Terrain, x0: f32, x1: f32, y0: f32, y1: f32 } -> f32 {
+        let mut hi: f32 = -1e9
+        for gj in @as(i64, y0 * 2.0)..@as(i64, y1 * 2.0) + 1 {
+            for gi in @as(i64, x0 * 2.0)..@as(i64, x1 * 2.0) + 1 {
+                hi = @max(hi, -world::read_sample_height{ terrain, gi, gj })
+            }
+        }
+        return hi
+    }
+
+    // Meters from global sample (gi, gj) to the nearest edge of the world.
+    fn measure_edge { gi: i64, gj: i64 } -> f32 {
+        let ai = if gi < 0 { -gi } else { gi }
+        let aj = if gj < 0 { -gj } else { gj }
+        return @as(f32, 256 - @max(ai, aj)) * 0.5
+    }
+
+    // Inside the mine's spur (west of x = -40, within 40 m of y = 44): a hill, not floor.
+    fn is_spur { gi: i64, gj: i64 } -> bool {
+        let x = @as(f32, gi) * 0.5
+        let y = @as(f32, gj) * 0.5
+        return x < -40.0 and math::abs{ x = y - 44.0 } < 40.0
+    }
+
+    // Marks every sample reachable from `from` by steps between 4-neighbours that rise or fall at
+    // most `max_step` meters onto samples whose normal's z is at least `min_up` (a slope limit; 0:
+    // none). Returns how many.
+    fn flood { grid: []f32, terrain: world::Terrain, from: i64, max_step: f32, min_up: f32, seen: []mut u8, queue: []mut u32 } -> usize {
+        slice::fill(u8){ s = seen, v = 0 }
+        let mut head: usize = 0
+        let mut tail: usize = 0
+        seen[from] = 1
+        queue[tail] = @as(u32, from)
+        tail = tail + 1
+        while head < tail {
+            let k = @as(i64, queue[head])
+            head = head + 1
+            let i = k % SIDE
+            let j = k / SIDE
+            for d in 0..4 {
+                let ni = i + (if d == 0 { 1 } else if d == 1 { -1 } else { 0 })
+                let nj = j + (if d == 2 { 1 } else if d == 3 { -1 } else { 0 })
+                if ni < 0 or nj < 0 or ni >= SIDE or nj >= SIDE { continue }
+                let nk = nj * SIDE + ni
+                if seen[nk] != 0 { continue }
+                if math::abs{ x = grid[nk] - grid[k] } > max_step { continue }
+                if min_up > 0.0 {
+                    if world::sample_grid_normal{ terrain, gi = ni - 256, gj = nj - 256 }.z < min_up { continue }
+                }
+                seen[nk] = 1
+                queue[tail] = @as(u32, nk)
+                tail = tail + 1
+            }
+        }
+        return tail
+    }
+
+    #test
+    fn the_rim_cannot_be_climbed_and_the_floor_is_walkable { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let v = try load_valley{ &t, &fs, &h, recs = &recs }
+        let tr = v.loaded.terrain
+        let grid = try read_grid(heap::Heap){ realloc = heap::alloc, heap = &h, terrain = tr }
+        let seen = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, SIDE * SIDE) }
+        let queue = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, SIDE * SIDE) }
+        let start = index_of{ x = 24.0, y = 12.0 }
+
+        // A generous walker: stands on any surface up to 52 degrees (the controller's limit is 50;
+        // normal z >= cos 52 = 0.616) and takes steps up to 0.6 m. Never reaches the rim's crest.
+        _ = flood{ grid, terrain = tr, from = start, max_step = 0.6, min_up = 0.616, seen, queue }
+        let mut escaped: u32 = 0
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                if seen[j * SIDE + i] != 0 and measure_edge{ gi = i - 256, gj = j - 256 } < 8.0 { escaped = escaped + 1 }
+            }
+        }
+        @expect(&t, escaped == 0)
+
+        // A careful walker: surfaces under 40 degrees (normal z >= cos 40 = 0.766), steps under
+        // 0.42 m. Reaches the floor everywhere, the pads, the mine's mouth and every path sample.
+        _ = flood{ grid, terrain = tr, from = start, max_step = 0.42, min_up = 0.766, seen, queue }
+        let mut floor_cut_off: u32 = 0
+        let mut path_cut_off: u32 = 0
+        let mut steep_floor: u32 = 0
+        let mut low: f32 = 1e9
+        let mut high: f32 = -1e9
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let gi = i - 256
+                let gj = j - 256
+                let k = j * SIDE + i
+                if measure_edge{ gi, gj } > 50.0 and not is_spur{ gi, gj } {
+                    if seen[k] == 0 { floor_cut_off = floor_cut_off + 1 }
+                    if world::sample_grid_normal{ terrain = tr, gi, gj }.z < 0.906 { steep_floor = steep_floor + 1 }   // 25 degrees
+                    low = @min(low, grid[k])
+                    high = @max(high, grid[k])
+                }
+                if world::read_sample_material{ terrain = tr, gi, gj } == world::MATERIAL_PATH and seen[k] == 0 { path_cut_off = path_cut_off + 1 }
+            }
+        }
+        @expect(&t, floor_cut_off == 0)
+        @expect(&t, path_cut_off == 0)
+        @expect(&t, steep_floor == 0)
+        @expect(&t, low >= 10.0)
+        @expect(&t, high <= 16.5)
+        @expect(&t, seen[index_of{ x = 40.0, y = 30.0 }] != 0)          // outpost pad
+        @expect(&t, seen[index_of{ x = -80.0, y = 44.0 }] != 0)         // the mine chamber's floor
+        @expect(&t, seen[index_of{ x = -56.0, y = 44.0 }] != 0)         // the mine's mouth
+
+        // The crest: 45..60 m on the whole (the mean of the outer 3 m), and no sample over 70.
+        let mut sum: f64 = 0.0
+        let mut count: f64 = 0.0
+        let mut top: f32 = 0.0
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                if measure_edge{ gi = i - 256, gj = j - 256 } <= 3.0 { sum = sum + @as(f64, grid[j * SIDE + i]); count = count + 1.0 }
+                top = @max(top, grid[j * SIDE + i])
+            }
+        }
+        let mean = @as(f32, sum / count)
+        @expect(&t, mean >= 45.0 and mean <= 60.0)
+        @expect(&t, top <= 70.0)
+        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        data::release_arena{ &mem, a = &recs }
+    }
+
+    #test
+    fn the_start_is_gentle_and_sees_the_outpost { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let v = try load_valley{ &t, &fs, &h, recs = &recs }
+        let tr = v.loaded.terrain
+        let start = world::Pos{ cx = 0, cy = 0, x = 24.0, y = 12.0, z = 0.0 }
+        @expect(&t, world::sample_normal{ terrain = tr, pos = start }.z >= 0.985)        // under 10 degrees
+        // The eye, 1.65 m up, sees the pad's centre 1 m up: the ground stays under the line.
+        let eye = world::sample_height{ terrain = tr, pos = start } + 1.65
+        let target = world::sample_height{ terrain = tr, pos = world::Pos{ cx = 0, cy = 0, x = 40.0, y = 30.0, z = 0.0 } } + 1.0
+        let mut blocked: u32 = 0
+        for k in 1..100 {
+            let s = @as(f32, k) / 100.0
+            let p = world::Pos{ cx = 0, cy = 0, x = 24.0 + 16.0 * s, y = 12.0 + 18.0 * s, z = 0.0 }
+            if world::sample_height{ terrain = tr, pos = p } > eye + (target - eye) * s { blocked = blocked + 1 }
+        }
+        @expect(&t, blocked == 0)
+        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        data::release_arena{ &mem, a = &recs }
+    }
+
+    #test
+    fn scatter_is_the_same_each_load_and_keeps_off_the_ways { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let v = try load_valley{ &t, &fs, &h, recs = &recs }
+        let again = try terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set = v.set }
+        let ps = v.loaded.placements
+        @require(&t, ps.len == again.placements.len)
+        let mut same = true
+        for p at i in ps { if p != again.placements[i] { same = false } }
+        @expect(&t, same)
+
+        let tr = v.loaded.terrain
+        let mut pines: u32 = 0
+        let mut rocks: u32 = 0
+        let mut broken: u32 = 0
+        let outpost = world::Pos{ cx = 0, cy = 0, x = 40.0, y = 30.0, z = 0.0 }
+        let start = world::Pos{ cx = 0, cy = 0, x = 24.0, y = 12.0, z = 0.0 }
+        for p in ps {
+            let rec = data::find_record{ set = v.set, id = p.def } ifnull { broken = broken + 1; continue }
+            if rec.name.len >= 4 and rec.name[..4] == "pine" { pines = pines + 1 }
+            if rec.name.len >= 4 and rec.name[..4] == "rock" { rocks = rocks + 1 }
+            let pos = p.instance.pos
+            let d_out = world::delta_pos{ a = pos, b = outpost }
+            if d_out.x * d_out.x + d_out.y * d_out.y < 22.0 * 22.0 { broken = broken + 1 }
+            let d_start = world::delta_pos{ a = pos, b = start }
+            if d_start.x * d_start.x + d_start.y * d_start.y < 6.0 * 6.0 { broken = broken + 1 }
+            // No path sample within 3 m, no gravel within 4 m (pads + margin).
+            let g = world::locate_grid_point{ pos }
+            for dj in -9..10 {
+                for di in -9..10 {
+                    let gi = g.gi + di
+                    let gj = g.gj + dj
+                    let dx = (@as(f32, di) - g.tx) * 0.5
+                    let dy = (@as(f32, dj) - g.ty) * 0.5
+                    let d2 = dx * dx + dy * dy
+                    let m = world::read_sample_material{ terrain = tr, gi, gj }
+                    if m == world::MATERIAL_PATH and d2 < 9.0 { broken = broken + 1 }
+                    if m == world::MATERIAL_GRAVEL and d2 < 16.0 { broken = broken + 1 }
+                }
+            }
+            // Every placed definition is a prop with a mesh and a collision record.
+            if rec.kind != "prop" or not data::has_field{ rec, field = "mesh" } or not data::has_field{ rec, field = "collision" } { broken = broken + 1 }
+        }
+        @expect(&t, broken == 0)
+        @expect(&t, pines >= 60 and pines <= 100)
+        @expect(&t, rocks >= 30 and rocks <= 50)
+        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = again }
+        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        data::release_arena{ &mem, a = &recs }
+    }
+
+    #test
+    fn every_scatter_definition_builds_a_mesh { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let v = try load_valley{ &t, &fs, &h, recs = &recs }
+        let mut at: usize = 0
+        let mut built: u32 = 0
+        while true {
+            let rec = data::next_of_kind{ set = v.set, kind = "prop", &at } ifnull { break }
+            let mesh = try terrain::build_def_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, set = v.set, def = rec.id }
+            @expect(&t, mesh.vertices.len > 0 and mesh.indices.len % 3 == 0)
+            let mut bad_index: u32 = 0
+            for k in mesh.indices { if @as(usize, k) >= mesh.vertices.len { bad_index = bad_index + 1 } }
+            @expect(&t, bad_index == 0)
+            render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh }
+            built = built + 1
+        }
+        @expect(&t, built == 6)
+        // The cell meshes: 257 x 257 vertices, edges equal between neighbours.
+        let tr = v.loaded.terrain
+        let w = world::find_field{ terrain = tr, cx = -1, cy = 0 } ifnull { return }
+        let e = world::find_field{ terrain = tr, cx = 0, cy = 0 } ifnull { return }
+        let mw = try terrain::build_cell_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, terrain = tr, field = w }
+        let me = try terrain::build_cell_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, terrain = tr, field = e }
+        @require(&t, mw.vertices.len == 257 * 257 and me.vertices.len == 257 * 257)
+        let mut seams: u32 = 0
+        for j in 0..257 {
+            let a = mw.vertices[j * 257 + 256]
+            let b = me.vertices[j * 257]
+            if a.pos.z != b.pos.z or a.normal != b.normal or a.color != b.color { seams = seams + 1 }
+        }
+        @expect(&t, seams == 0)
+        render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = mw }
+        render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = me }
+        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        data::release_arena{ &mem, a = &recs }
+    }
+
+    #test
+    fn bad_records_are_errors { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut set = data::new_record_set{ heap = &recs }
+        try data::add_text{ &set, file = "nowhere/terrain.rec", text = "terrain #1 a { cell = (0, 0) heights = \"missing.png\" min_z = 0.0 max_z = 80.0 }" }
+        try data::resolve_names{ &set }
+        @expect(&t, terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set } is terrain::bad_image)
+        let mut set2 = data::new_record_set{ heap = &recs }
+        try data::add_text{ set = &set2, file = "x.rec", text = "terrain #2 b { cell = (0, 0, 1) heights = \"a.png\" min_z = 0.0 max_z = 80.0 }" }
+        try data::resolve_names{ set = &set2 }
+        @expect(&t, terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set = set2 } is terrain::bad_record)
+        let mut set3 = data::new_record_set{ heap = &recs }
+        try data::add_text{ set = &set3, file = "x.rec", text = "terrain #3 c { cell = (0, 0) heights = \"a.png\" min_z = 5.0 max_z = 5.0 }" }
+        try data::resolve_names{ set = &set3 }
+        @expect(&t, terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set = set3 } is terrain::bad_record)
+        let mut set4 = data::new_record_set{ heap = &recs }
+        try data::add_text{ set = &set4, file = "x.rec", text = "scatter #4 d { def = #9 cell = (0, 0) count = -2 seed = 1 }" }
+        try data::resolve_names{ set = &set4 }
+        @expect(&t, terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set = set4 } is terrain::bad_record)
+        data::release_arena{ &mem, a = &recs }
+    }
+}

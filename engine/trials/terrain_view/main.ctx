@@ -1,0 +1,238 @@
+// The terrain viewer: loads the valley through engine/slice/terrain (the terrain and scatter
+// records and their PNGs), builds a mesh per cell and per scatter definition, and draws them with
+// the valley's look (terrain::make_look). Windowed it is a fly camera (WASD, mouse look, Space/C
+// up/down, Shift fast, Esc quits); headless it draws one frame and saves a PNG.
+//
+//   terrain_view [--headless] [--size WxH] [--frames N] [--shot FILE] [--view NAME] [--content DIR]
+//
+// Views: overview (high above, looking down at an angle), start (the player start at eye height,
+// looking north-east at the outpost pad), mine (on the path 25 m east of the mine pad, looking
+// west at it), rim (on the south-east rim, looking along the valley). --content: the directory
+// of records (default engine/slice/content/terrain).
+error bad_args{ why: []u8 }
+error view_failed{ why: []u8 }
+
+struct Options { headless: bool, width: u32, height: u32, frames: ?u32, shot: ?[]u8, view: []u8, content: []u8 }
+
+fn parse_u32 { s: []u8 } -> ?u32 {
+    if s.len == 0 or s.len > 9 { return null }
+    let mut n: u32 = 0
+    for c in s {
+        if c < '0' or c > '9' { return null }
+        n = n * 10 + @as(u32, c - '0')
+    }
+    return n
+}
+
+fn parse_options { args: Args } -> !Options {
+    let mut o = Options{ headless = false, width = 1280, height = 720, frames = null, shot = null, view = "overview", content = "engine/slice/content/terrain" }
+    let mut i: usize = 0
+    while i < args.len {
+        let a = args[i]
+        if a == "--headless" {
+            o.headless = true
+        } else if a == "--size" or a == "--frames" or a == "--shot" or a == "--view" or a == "--content" {
+            if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
+            let v = args[i + 1]
+            i = i + 1
+            if a == "--frames" {
+                o.frames = parse_u32{ s = v } ifnull { return bad_args{ why = "--frames N" } }
+            } else if a == "--shot" {
+                o.shot = v
+            } else if a == "--view" {
+                o.view = v
+            } else if a == "--content" {
+                o.content = v
+            } else {
+                let mut x: ?usize = null
+                for c at k in v { if c == 'x' and x == null { x = k } }
+                let at = x ifnull { return bad_args{ why = "--size WxH" } }
+                o.width = parse_u32{ s = v[..at] } ifnull { return bad_args{ why = "--size WxH" } }
+                o.height = parse_u32{ s = v[at + 1..] } ifnull { return bad_args{ why = "--size WxH" } }
+                if o.width == 0 or o.height == 0 { return bad_args{ why = "--size WxH" } }
+            }
+        } else {
+            return bad_args{ why = "unknown flag (terrain_view [--headless] [--size WxH] [--frames N] [--shot FILE] [--view overview|start|mine|rim] [--content DIR])" }
+        }
+        i = i + 1
+    }
+    return o
+}
+
+// A fly camera: a position and yaw/pitch (render::look_rotation's).
+struct Fly { pos: world::Pos, yaw: f32, pitch: f32 }
+
+// The worldspace position `x, y` meters from the origin (cell (0, 0)'s south-west corner).
+fn locate { x: f32, y: f32, z: f32 } -> world::Pos { return world::make_pos{ cx = 0, cy = 0, x, y, z } }
+
+// A camera at `eye` looking at `target`.
+fn aim { eye: world::Pos, target: world::Pos } -> Fly {
+    let d = world::delta_pos{ a = target, b = eye }
+    let flat = math::sqrtf{ x = d.x * d.x + d.y * d.y }
+    return Fly{ pos = eye, yaw = math::atan2f{ y = -d.x, x = d.y }, pitch = math::atan2f{ y = d.z, x = flat } }
+}
+
+fn stand { terrain: world::Terrain, x: f32, y: f32, above: f32 } -> world::Pos {
+    let p = locate{ x, y, z = 0.0 }
+    return world::Pos{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, z = world::sample_height{ terrain, pos = p } + above }
+}
+
+// The path's middle at world x, between y0 and y1: the centre of the path-material samples there.
+fn find_path_y { terrain: world::Terrain, x: f32, y0: f32, y1: f32 } -> ?f32 {
+    let mut sum: f32 = 0.0
+    let mut n: f32 = 0.0
+    let steps = @as(u32, (y1 - y0) / 0.25)
+    for k in 0..steps {
+        let y = y0 + @as(f32, k) * 0.25
+        if world::sample_material{ terrain, pos = locate{ x, y, z = 0.0 } } == world::MATERIAL_PATH { sum = sum + y; n = n + 1.0 }
+    }
+    if n == 0.0 { return null }
+    return sum / n
+}
+
+fn pick_view { terrain: world::Terrain, view: []u8 } -> !Fly {
+    if view == "overview" {
+        return aim{ eye = locate{ x = 80.0, y = -178.0, z = 150.0 }, target = locate{ x = -10.0, y = 8.0, z = 8.0 } }
+    }
+    if view == "start" {
+        // The player start, cell (0, 0) local (24, 12), eye 1.65 m up; the outpost pad's centre.
+        return aim{ eye = stand{ terrain, x = 24.0, y = 12.0, above = 1.65 }, target = stand{ terrain, x = 40.0, y = 30.0, above = 1.2 } }
+    }
+    if view == "mine" {
+        // 25 m east of the mine pad's east edge (cell (-1, 0) local x 80): world x -23.
+        let y = find_path_y{ terrain, x = -23.0, y0 = 20.0, y1 = 60.0 } ifnull { return view_failed{ why = "no path at x = -23" } }
+        return aim{ eye = stand{ terrain, x = -23.0, y, above = 1.65 }, target = stand{ terrain, x = -66.0, y = 44.0, above = 3.0 } }
+    }
+    if view == "rim" {
+        return aim{ eye = stand{ terrain, x = 110.0, y = -114.0, above = 9.0 }, target = stand{ terrain, x = -40.0, y = 50.0, above = 0.0 } }
+    }
+    return bad_args{ why = "--view overview, start, mine or rim" }
+}
+
+fn move_fly { mut sdl: sdl::Sdl, mut fly: Fly, input: plat::Input, dt: f32 } {
+    fly.yaw = fly.yaw - input.mouse_dx * 0.0025
+    fly.pitch = math::clamp{ x = fly.pitch - input.mouse_dy * 0.0025, lo = -1.5, hi = 1.5 }
+    let rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }
+    let fwd = render::camera_forward{ rot }
+    let right = render::camera_right{ rot }
+    let mut d = math::vec3::zero{}
+    if plat::is_key_down{ &sdl, scancode = sdl::scan::W } { d = math::vec3::add{ a = d, b = fwd } }
+    if plat::is_key_down{ &sdl, scancode = sdl::scan::S } { d = math::vec3::sub{ a = d, b = fwd } }
+    if plat::is_key_down{ &sdl, scancode = sdl::scan::D } { d = math::vec3::add{ a = d, b = right } }
+    if plat::is_key_down{ &sdl, scancode = sdl::scan::A } { d = math::vec3::sub{ a = d, b = right } }
+    if plat::is_key_down{ &sdl, scancode = sdl::scan::SPACE } { d.z = d.z + 1.0 }
+    if plat::is_key_down{ &sdl, scancode = sdl::scan::C } { d.z = d.z - 1.0 }
+    let speed: f32 = if plat::is_key_down{ &sdl, scancode = sdl::scan::LSHIFT } { 40.0 } else { 8.0 }
+    if math::vec3::length{ v = d } > 0.0 {
+        fly.pos = world::offset_pos{ p = fly.pos, d = math::vec3::scale{ v = math::vec3::normalize{ v = d }, s = speed * dt } }
+    }
+}
+
+// A definition's uploaded mesh.
+struct DefMesh { def: data::Id, mesh: render::MeshId }
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: render::Gpu, args: Args } -> !i32 {
+    let opts = try parse_options{ args }
+    let mut h = heap::new{ &mem }
+    let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+    defer data::release_arena{ &mem, a = &recs }
+    // Errors name records by bytes in the arena: report one before it is released.
+    run{ &io, &fs, &mem, &sdl, gpu, &h, &recs, opts } iferr err{ error } {
+        let mut e = io::to_stderr{ &io }
+        _ = @fmt(&e, "error: {}\n", error)
+        return 1
+    }
+    return 0
+}
+
+fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::Gpu, mut h: heap::Heap, mut recs: arena::Arena, opts: Options } -> ! {
+    let set = try data::load_records{ &fs, heap = &recs, dir = opts.content }
+    let loaded = try terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set }
+    defer terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded }
+    let t = loaded.terrain
+    _ = @fmt(&io, "terrain_view: {} cells, {} scatter instances\n", t.fields.len, loaded.placements.len)
+
+    let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
+        width = opts.width, height = opts.height, headless = opts.headless, title = "terrain_view", ..
+    } }
+    defer render::destroy{ &r }
+
+    // Meshes: one per cell, one per scatter definition.
+    let mut instances = list::new(render::Instance){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &instances }
+    let white = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }
+    for f at k in t.fields {
+        let data = try terrain::build_cell_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, terrain = t, field = k }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = data }
+        let mesh = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = data } }
+        try list::push{ list = &instances, item = render::Instance{
+            mesh, pos = world::Pos{ cx = f.cx, cy = f.cy, x = 0.0, y = 0.0, z = 0.0 },
+            rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = white, ..
+        } }
+    }
+    let mut meshes = list::new(DefMesh){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &meshes }
+    let mut counts = map::make(data::Id, u32){ realloc = heap::alloc, heap = &h }
+    defer map::free{ m = &counts }
+    for p in loaded.placements {
+        let mut found: ?render::MeshId = null
+        for m in list::items{ list = meshes } { if m.def == p.def { found = m.mesh } }
+        if found == null {
+            let data = try terrain::build_def_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, set, def = p.def }
+            defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = data }
+            let id = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = data } }
+            try list::push{ list = &meshes, item = DefMesh{ def = p.def, mesh = id } }
+            found = id
+        }
+        let mesh = found ifnull { return view_failed{ why = "a mesh went missing" } }
+        try map::put{ m = &counts, key = p.def, value = (map::get{ m = counts, key = p.def } ifnull 0) + 1 }
+        // A little colour variation per instance, from its yaw's bits.
+        let shade = 0.88 + 0.24 * @as(f32, math::f32_to_bits{ x = p.instance.yaw } & 0xFF) / 255.0
+        try list::push{ list = &instances, item = render::Instance{
+            mesh, pos = p.instance.pos,
+            rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = p.instance.yaw },
+            scale = math::vec3::splat{ s = p.instance.scale },
+            tint = render::Color{ r = shade, g = shade, b = shade, a = 1.0 }, ..
+        } }
+    }
+    for m in list::items{ list = meshes } {
+        let rec = data::find_record{ set, id = m.def } ifnull { continue }
+        _ = @fmt(&io, "terrain_view:   {} x {}\n", map::get{ m = counts, key = m.def } ifnull 0, rec.name)
+    }
+
+    let mut fly = try pick_view{ terrain = t, view = opts.view }
+    let shadow_distance: f32 = if opts.view == "overview" { 400.0 } else { 160.0 }
+    let look = terrain::make_look{ shadow_distance }
+    let clock = plat::start_clock{ &sdl }
+    let mut frames: u32 = 0
+    let mut last = 0.0
+    if not opts.headless { try plat::set_relative_mouse{ &sdl, on = true } }
+    let mut input: plat::Input
+    while true {
+        if opts.frames is some{ value = n } { if frames >= n { break } }
+        else if opts.headless { if frames >= 1 { break } }
+        if not opts.headless {
+            plat::pump_events{ &sdl, &input }
+            if input.quit or input.pressed[sdl::scan::ESCAPE] { break }
+            if input.resized { try render::resize{ &r, width = @as(u32, @max(input.width, 1)), height = @as(u32, @max(input.height, 1)) } }
+        }
+        let now = plat::read_seconds{ &sdl, clock }
+        let dt = now - last
+        last = now
+        if not opts.headless { move_fly{ &sdl, &fly, input, dt = @as(f32, @min(dt, 0.1)) } }
+        let frame = render::Frame{
+            camera = render::Camera{ pos = fly.pos, rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }, fov_y = 1.0, near = 0.1, far = 2000.0 },
+            sun = look.sun, sky = look.sky, fog = look.fog,
+            ambient = render::Color{ r = 0.04, g = 0.04, b = 0.05, a = 1.0 },
+            exposure = look.exposure,
+            instances = list::items{ list = instances }, lights = slice::empty(render::PointLight){}, hud = slice::empty(render::HudItem){},
+            ..
+        }
+        try render::draw_frame{ &r, frame }
+        frames = frames + 1
+    }
+    if opts.shot is some{ value = path } {
+        try render::save_screenshot{ &r, &fs, path }
+        _ = @fmt(&io, "terrain_view: wrote {} ({} view)\n", path, opts.view)
+    }
+}

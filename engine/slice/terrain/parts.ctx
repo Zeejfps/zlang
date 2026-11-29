@@ -1,0 +1,111 @@
+// Render prep for what scatter places: a definition's procedural mesh (GAME.md, Definition record
+// shapes) as one MeshBuffers. A part is centred on `at` in the entity's frame (origin at its base,
+// Z up), `size` its full extent (box x, y, z; sphere, cylinder, capsule and cone: diameters in x
+// and y, height in z; a cone's apex up), turned by `rot` (w, x, y, z); `color` is sRGB 0..1.
+// `emissive` is a draw-time value (Instance.emissive), not a vertex's: it is ignored here.
+//
+//   let mesh = try terrain::build_def_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, set, def }
+//   let id = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh } }
+//   render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh }
+namespace terrain {
+    // The mesh record a definition names: the definition's own `mesh` field, or the definition
+    // itself if it is a mesh record.
+    fn find_mesh_record { set: data::RecordSet, def: data::Id } -> !data::Record {
+        let rec = data::find_record{ set, id = def } ifnull { return bad_record{ id = def, name = "", what = "no record has this ID" } }
+        if rec.kind == "mesh" { return rec }
+        let mesh = try data::get_id{ rec, field = "mesh" }
+        let m = data::find_record{ set, id = mesh } ifnull { return bad_record{ id = rec.id, name = rec.name, what = "its mesh is not in the record set" } }
+        if m.kind != "mesh" { return bad_record{ id = rec.id, name = rec.name, what = "its mesh names a record that isn't a mesh" } }
+        return m
+    }
+
+    fn build_def_mesh(S) { realloc: alloc::Fn(S), mut heap: S, set: data::RecordSet, def: data::Id } -> !render::MeshBuffers {
+        let rec = try find_mesh_record{ set, def }
+        let parts = try data::get_list{ rec, field = "parts" }
+        let mut vertices = list::new(render::Vertex){ realloc, heap = &heap }
+        let mut indices = list::new(u32){ realloc, heap = &heap }
+        add_parts(S){ realloc, &heap, rec, parts, &vertices, &indices } iferr err{ error } {
+            list::free{ list = &vertices }
+            list::free{ list = &indices }
+            return error
+        }
+        let v = try list::take{ list = &vertices }
+        let i = list::take{ list = &indices } iferr err{ error } {
+            _ = alloc::resize(render::Vertex, S){ realloc, &heap, mem = v, count = 0 }
+            return error
+        }
+        return render::MeshBuffers{ vertices = v, indices = i }
+    }
+
+    fn add_parts(S) {
+        realloc: alloc::Fn(S), mut heap: S, rec: data::Record, parts: []data::Value,
+        mut vertices: list::List(render::Vertex, S), mut indices: list::List(u32, S),
+    } -> ! {
+        for v in parts {
+            let b = data::unpack_block{ owner = rec, field = "parts", v } ifnull { return bad_record{ id = rec.id, name = rec.name, what = "parts must be a list of blocks" } }
+            let shape = try data::get_string_or{ rec = b, field = "shape", default = "box" }
+            let size = try data::get_vec3{ rec = b, field = "size" }
+            let at = try data::get_vec3_or{ rec = b, field = "at", default = math::vec3::zero{} }
+            let rot = math::quat::normalize{ q = try data::get_quat_or{ rec = b, field = "rot", default = math::quat::identity{} } }
+            let c = try data::get_vec3_or{ rec = b, field = "color", default = math::vec3::splat{ s = 0.8 } }
+            let color = render::Rgba8{ r = @round_saturate(u8, c.x * 255.0), g = @round_saturate(u8, c.y * 255.0), b = @round_saturate(u8, c.z * 255.0), a = 255 }
+            // The unit shape (1 m across, centred) and the scale that makes it `size`.
+            let mut scale = size
+            let mesh = if shape == "box" {
+                try render::make_box(S){ realloc, &heap, size = math::vec3::splat{ s = 1.0 }, color }
+            } else if shape == "sphere" {
+                try render::make_sphere(S){ realloc, &heap, radius = 0.5, segments = 14, rings = 8, color }
+            } else if shape == "cylinder" {
+                try render::make_cylinder(S){ realloc, &heap, radius = 0.5, height = 1.0, segments = 12, color }
+            } else if shape == "cone" {
+                try make_cone(S){ realloc, &heap, segments = 12, color }
+            } else if shape == "capsule" {
+                let r = size.x * 0.5
+                scale = math::Vec3{ x = 1.0, y = size.y / @max(size.x, 0.0001), z = 1.0 }
+                try render::make_capsule(S){ realloc, &heap, radius = r, length = @max(size.z - size.x, 0.0), segments = 12, rings = 8, color }
+            } else {
+                return bad_record{ id = rec.id, name = rec.name, what = "a part's shape is box, sphere, cylinder, capsule or cone" }
+            }
+            defer render::free_mesh_buffers(S){ realloc, &heap, mesh }
+            let base = @as(u32, vertices.len)
+            for p in mesh.vertices {
+                let pos = math::vec3::add{ a = at, b = math::quat::rotate{ q = rot, v = math::vec3::mul{ a = p.pos, b = scale } } }
+                let n = math::vec3::normalize{ v = math::Vec3{ x = p.normal.x / scale.x, y = p.normal.y / scale.y, z = p.normal.z / scale.z } }
+                try list::push{ list = &vertices, item = render::Vertex{ pos, normal = math::quat::rotate{ q = rot, v = n }, color = p.color } }
+            }
+            for k in mesh.indices { try list::push{ list = &indices, item = base + k } }
+        }
+    }
+
+    // A cone 1 m across and 1 m tall, centred (base at z = -0.5, apex at 0.5), smooth sides (each
+    // side column has its own apex vertex, so the apex isn't lit as one point) and a flat base.
+    fn make_cone(S) { realloc: alloc::Fn(S), mut heap: S, segments: u32, color: render::Rgba8 } -> !render::MeshBuffers {
+        let segs = @max(segments, 3)
+        let mut b = try render::begin_mesh(S){ realloc, &heap, vertex_count = @as(usize, segs * 3 + 2), index_count = @as(usize, segs * 6) }
+        // Side normal: slope of radius 0.5 over height 1.
+        for col in 0..segs + 1 {
+            let lon = math::TAU * @as(f32, col) / @as(f32, segs)
+            let cx = math::cosf{ x = lon }
+            let sy = math::sinf{ x = lon }
+            let n = math::vec3::normalize{ v = math::Vec3{ x = cx, y = sy, z = 0.5 } }
+            _ = render::add_vertex{ &b, pos = math::Vec3{ x = cx * 0.5, y = sy * 0.5, z = -0.5 }, normal = n, color }
+        }
+        for col in 0..segs {
+            let lon = math::TAU * (@as(f32, col) + 0.5) / @as(f32, segs)
+            let n = math::vec3::normalize{ v = math::Vec3{ x = math::cosf{ x = lon }, y = math::sinf{ x = lon }, z = 0.5 } }
+            let apex = render::add_vertex{ &b, pos = math::Vec3{ x = 0.0, y = 0.0, z = 0.5 }, normal = n, color }
+            render::add_triangle{ &b, a = col, c1 = col + 1, c2 = apex }
+        }
+        let down = math::Vec3{ x = 0.0, y = 0.0, z = -1.0 }
+        let centre = render::add_vertex{ &b, pos = math::Vec3{ x = 0.0, y = 0.0, z = -0.5 }, normal = down, color }
+        let first = @as(u32, b.nv)
+        for col in 0..segs {
+            let lon = math::TAU * @as(f32, col) / @as(f32, segs)
+            _ = render::add_vertex{ &b, pos = math::Vec3{ x = math::cosf{ x = lon } * 0.5, y = math::sinf{ x = lon } * 0.5, z = -0.5 }, normal = down, color }
+        }
+        for col in 0..segs {
+            render::add_triangle{ &b, a = centre, c1 = first + (col + 1) % segs, c2 = first + col }
+        }
+        return render::finish_mesh{ b }
+    }
+}

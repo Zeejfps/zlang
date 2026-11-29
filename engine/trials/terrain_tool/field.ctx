@@ -1,0 +1,409 @@
+// The tool's whole-world field and its shaping commands (PLAN.md, Terrain: "brushes are
+// commands"). The field covers the worldspace's 2 x 2 cells as one 513 x 513 grid, so the cells'
+// shared edges are one sample each and can't disagree; main.ctx cuts it into 257 x 257 tiles.
+//
+// Coordinates here are meters from the worldspace origin, the south-west corner of cell (0, 0):
+// x, y in -128..128. Sample (i, j) is at (-128 + i * 0.5, -128 + j * 0.5). Only this tool uses
+// these f32 world coordinates; the data it writes is per cell.
+namespace valley {
+    const SIDE: usize = 513
+    const ORIGIN: f32 = -128.0
+    const STEP: f32 = 0.5
+    const HALF_WORLD: f32 = 128.0
+
+    struct V2 { x: f32, y: f32 }
+
+    struct Field {
+        heights: []mut f32,
+        materials: []mut u8,
+        // Meters from each sample to the path's centreline (carve_path); 1e9 away from it.
+        path_distance: []mut f32,
+        scratch: []mut f32,
+    }
+
+    fn make_field(S) { realloc: alloc::Fn(S), mut heap: S } -> !Field {
+        let n = SIDE * SIDE
+        let heights = try alloc::make(f32, S){ realloc, &heap, count = n }
+        let materials = try alloc::make(u8, S){ realloc, &heap, count = n }
+        let path_distance = try alloc::make(f32, S){ realloc, &heap, count = n }
+        let scratch = try alloc::make(f32, S){ realloc, &heap, count = n }
+        let f = Field{ heights, materials, path_distance, scratch }
+        slice::fill(f32){ s = f.path_distance, v = 1e9 }
+        return f
+    }
+
+    fn locate_x { i: usize } -> f32 { return ORIGIN + @as(f32, i) * STEP }
+
+    fn smoothstep { e0: f32, e1: f32, x: f32 } -> f32 {
+        let t = @clamp((x - e0) / (e1 - e0), 0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    fn lerp { a: f32, b: f32, t: f32 } -> f32 { return a + (b - a) * t }
+
+    // The field's height at (x, y), bilinear.
+    fn sample_field { f: Field, x: f32, y: f32 } -> f32 {
+        let u = @clamp((x - ORIGIN) / STEP, 0.0, @as(f32, SIDE - 1) - 0.001)
+        let v = @clamp((y - ORIGIN) / STEP, 0.0, @as(f32, SIDE - 1) - 0.001)
+        let i = @as(usize, u)
+        let j = @as(usize, v)
+        let tx = u - @as(f32, i)
+        let ty = v - @as(f32, j)
+        let h = f.heights
+        let s = lerp{ a = h[j * SIDE + i], b = h[j * SIDE + i + 1], t = tx }
+        let n = lerp{ a = h[(j + 1) * SIDE + i], b = h[(j + 1) * SIDE + i + 1], t = tx }
+        return lerp{ a = s, b = n, t = ty }
+    }
+
+    // The slope at a sample as rise over run (central differences).
+    fn measure_gradient { f: Field, i: usize, j: usize } -> f32 {
+        let i0 = if i > 0 { i - 1 } else { i }
+        let i1 = @min(i + 1, SIDE - 1)
+        let j0 = if j > 0 { j - 1 } else { j }
+        let j1 = @min(j + 1, SIDE - 1)
+        let dx = (f.heights[j * SIDE + i1] - f.heights[j * SIDE + i0]) / (@as(f32, i1 - i0) * STEP)
+        let dy = (f.heights[j1 * SIDE + i] - f.heights[j0 * SIDE + i]) / (@as(f32, j1 - j0) * STEP)
+        return math::sqrtf{ x = dx * dx + dy * dy }
+    }
+
+    // ---- commands
+
+    // Rolling ground: `base` meters plus three octaves of value noise, the largest `wavelength`
+    // meters across and `amplitude` high.
+    fn add_base_noise { mut f: Field, seed: u64, base: f32, amplitude: f32, wavelength: f32 } {
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let x = locate_x{ i }
+                let y = locate_x{ i = j }
+                let n = amplitude * sample_noise{ seed, x, y, wavelength }
+                    + amplitude * 0.36 * sample_noise{ seed = seed + 1, x, y, wavelength = wavelength * 0.4 }
+                    + amplitude * 0.07 * sample_noise{ seed = seed + 2, x, y, wavelength = wavelength * 0.1 }
+                f.heights[j * SIDE + i] = base + n
+            }
+        }
+    }
+
+    // Meters from (x, y) inward to the edge of the world's square, its corners rounded with
+    // `corner` meters: a true distance, so a profile over it keeps its slope round the corners.
+    fn measure_edge_depth { x: f32, y: f32, corner: f32 } -> f32 {
+        let qx = math::abs{ x } - (HALF_WORLD - corner)
+        let qy = math::abs{ x = y } - (HALF_WORLD - corner)
+        let ox = @max(qx, 0.0)
+        let oy = @max(qy, 0.0)
+        let outside = math::sqrtf{ x = ox * ox + oy * oy }
+        let inside = @min(@max(qx, qy), 0.0)
+        return -(outside + inside - corner)
+    }
+
+    // The rim's depth at (x, y): meters in from the world's edge, wobbled by noise so the ring
+    // of hills isn't a square (bays and spurs 70 m across, buttresses 20 m across).
+    fn measure_rim_depth { seed: u64, x: f32, y: f32 } -> f32 {
+        return measure_edge_depth{ x, y, corner = 40.0 }
+            + 5.0 * sample_noise{ seed, x, y, wavelength = 70.0 }
+            + 1.6 * sample_noise{ seed = seed + 4, x, y, wavelength = 20.0 }
+    }
+
+    // The ring of hills, by rim depth d (meters in from the edge), in three tiers: a wooded
+    // foothill from `foot` to `face` (`lower` meters, give or take 2), a rock band from `face` to
+    // `ledge` (`band` meters, give or take 25%: its middle far over 50 degrees, the part that
+    // keeps the player in), and an upper slope from `ledge` to the edge (`upper` meters, give or
+    // take 40%), so the crest rises and falls.
+    fn add_rim { mut f: Field, seed: u64, foot: f32, face: f32, ledge: f32, lower: f32, band: f32, upper: f32 } {
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let x = locate_x{ i }
+                let y = locate_x{ i = j }
+                let d = measure_rim_depth{ seed, x, y }
+                let low = smoothstep{ e0 = foot, e1 = face, x = d }
+                let h = (lower + 2.0 * sample_noise{ seed = seed + 5, x, y, wavelength = 60.0 }) * low
+                    + band * (1.0 + 0.25 * sample_noise{ seed = seed + 1, x, y, wavelength = 45.0 }) * smoothstep{ e0 = face, e1 = ledge, x = d }
+                    + upper * (1.0 + 0.4 * sample_noise{ seed = seed + 2, x, y, wavelength = 55.0 }) * smoothstep{ e0 = ledge, e1 = 0.0, x = d }
+                    + 2.0 * sample_noise{ seed = seed + 6, x, y, wavelength = 14.0 } * smoothstep{ e0 = ledge, e1 = 0.0, x = d }
+                    + 0.5 * sample_noise{ seed = seed + 3, x, y, wavelength = 6.0 } * low
+                f.heights[j * SIDE + i] = f.heights[j * SIDE + i] + h
+            }
+        }
+    }
+
+    // A hill along y = `center_y`: a ridge rising from `base` at `x_east` to base + `height` meters
+    // at `x_top`, level to `x_back`, falling to `base` again at `x_west` (a saddle before the rim,
+    // so the hill is no ramp onto the rim's crest); `half_width` meters to either side, its flanks
+    // falling away over the outer 65% of that. Merged with what is there by a smooth maximum.
+    fn add_spur { mut f: Field, seed: u64, center_y: f32, x_east: f32, x_top: f32, x_back: f32, x_west: f32, half_width: f32, base: f32, height: f32 } {
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let x = locate_x{ i }
+                let y = locate_x{ i = j }
+                let along = smoothstep{ e0 = x_east, e1 = x_top, x } * smoothstep{ e0 = x_west, e1 = x_back, x }
+                let across = smoothstep{ e0 = half_width, e1 = half_width * 0.35, x = math::abs{ x = y - center_y } }
+                let k = j * SIDE + i
+                let floor = f.heights[k]
+                let hill = base + (height + 3.0 * sample_noise{ seed, x, y, wavelength = 18.0 } + 1.0 * sample_noise{ seed = seed + 1, x, y, wavelength = 7.0 }) * along * across
+                f.heights[k] = measure_smooth_max{ a = floor, b = hill, k = 3.0 }
+            }
+        }
+    }
+
+    fn measure_smooth_max { a: f32, b: f32, k: f32 } -> f32 {
+        let h = @max(k - math::abs{ x = a - b }, 0.0) / k
+        return @max(a, b) + h * h * k * 0.25
+    }
+
+    // Rough rock: noise `amplitude` meters high, `wavelength` across, added where the slope (rise
+    // over run) is between `from_slope` (none) and `to_slope` (all): cliffs and cutting walls get
+    // ledges and knobs; level ground (the pads, the path, the floor) is left exactly as it is.
+    fn roughen { mut f: Field, seed: u64, amplitude: f32, wavelength: f32, from_slope: f32, to_slope: f32 } {
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let w = smoothstep{ e0 = from_slope, e1 = to_slope, x = measure_gradient{ f, i, j } }
+                let x = locate_x{ i }
+                let y = locate_x{ i = j }
+                f.scratch[j * SIDE + i] = f.heights[j * SIDE + i] + w * amplitude * (sample_noise{ seed, x, y, wavelength } + 0.5 * sample_noise{ seed = seed + 1, x, y, wavelength = wavelength * 0.45 })
+            }
+        }
+        slice::copy(f32){ dst = f.heights, src = f.scratch }
+    }
+
+    // A 3 x 3 box blur, `passes` times: softens creases between the commands before it.
+    fn smooth { mut f: Field, passes: u32 } {
+        for _ in 0..passes {
+            for j in 0..SIDE {
+                for i in 0..SIDE {
+                    let mut sum: f32 = 0.0
+                    let mut n: f32 = 0.0
+                    for dj in 0..3 {
+                        for di in 0..3 {
+                            if (i + di >= 1) and (i + di <= SIDE) and (j + dj >= 1) and (j + dj <= SIDE) {
+                                sum = sum + f.heights[(j + dj - 1) * SIDE + (i + di - 1)]
+                                n = n + 1.0
+                            }
+                        }
+                    }
+                    f.scratch[j * SIDE + i] = sum / n
+                }
+            }
+            slice::copy(f32){ dst = f.heights, src = f.scratch }
+        }
+    }
+
+    // The mean height over a disc: the level a cut-and-fill pad there settles at.
+    fn measure_disc_mean { f: Field, center: V2, radius: f32 } -> f32 {
+        let mut sum: f64 = 0.0
+        let mut n: f64 = 0.0
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let dx = locate_x{ i } - center.x
+                let dy = locate_x{ i = j } - center.y
+                if dx * dx + dy * dy <= radius * radius {
+                    sum = sum + @as(f64, f.heights[j * SIDE + i])
+                    n = n + 1.0
+                }
+            }
+        }
+        return @as(f32, sum / @max(n, 1.0))
+    }
+
+    // Meters from (x, y) to the rectangle [x0, x1] x [y0, y1]; 0 inside.
+    fn measure_rect_distance { x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32 } -> f32 {
+        let dx = @max(@max(x0 - x, x - x1), 0.0)
+        let dy = @max(@max(y0 - y, y - y1), 0.0)
+        return math::sqrtf{ x = dx * dx + dy * dy }
+    }
+
+    // A level disc at height z, blended into the ground around it over `blend` meters.
+    fn flatten_disc { mut f: Field, center: V2, radius: f32, blend: f32, z: f32 } {
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let dx = locate_x{ i } - center.x
+                let dy = locate_x{ i = j } - center.y
+                let d = math::sqrtf{ x = dx * dx + dy * dy } - radius
+                let k = j * SIDE + i
+                f.heights[k] = lerp{ a = z, b = f.heights[k], t = smoothstep{ e0 = 0.0, e1 = blend, x = d } }
+            }
+        }
+    }
+
+    // A level rectangle at height z, blended into the ground around it over `blend` meters: into
+    // a hill that makes a cutting with steep walls, on open ground a gentle apron.
+    fn flatten_rect { mut f: Field, x0: f32, y0: f32, x1: f32, y1: f32, blend: f32, z: f32 } {
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let d = measure_rect_distance{ x = locate_x{ i }, y = locate_x{ i = j }, x0, y0, x1, y1 }
+                let k = j * SIDE + i
+                f.heights[k] = lerp{ a = z, b = f.heights[k], t = smoothstep{ e0 = 0.0, e1 = blend, x = d } }
+            }
+        }
+    }
+
+    // The path: a Catmull-Rom curve through `points`, sampled every meter or so into `out`;
+    // returns how many points.
+    fn trace_path { points: []V2, out: []mut V2 } -> usize {
+        let mut n: usize = 0
+        for k in 0..points.len - 1 {
+            let p0 = points[if k > 0 { k - 1 } else { k }]
+            let p1 = points[k]
+            let p2 = points[k + 1]
+            let p3 = points[@min(k + 2, points.len - 1)]
+            let dx = p2.x - p1.x
+            let dy = p2.y - p1.y
+            let steps = @as(usize, math::sqrtf{ x = dx * dx + dy * dy }) + 1
+            for s in 0..steps {
+                let t = @as(f32, s) / @as(f32, steps)
+                if n < out.len { out[n] = catmull_rom{ p0, p1, p2, p3, t }; n = n + 1 }
+            }
+        }
+        if n < out.len { out[n] = points[points.len - 1]; n = n + 1 }
+        return n
+    }
+
+    fn catmull_rom { p0: V2, p1: V2, p2: V2, p3: V2, t: f32 } -> V2 {
+        let t2 = t * t
+        let t3 = t2 * t
+        let a = -0.5 * t3 + t2 - 0.5 * t
+        let b = 1.5 * t3 - 2.5 * t2 + 1.0
+        let c = -1.5 * t3 + 2.0 * t2 + 0.5 * t
+        let d = 0.5 * t3 - 0.5 * t2
+        return V2{ x = a * p0.x + b * p1.x + c * p2.x + d * p3.x, y = a * p0.y + b * p1.y + c * p2.y + d * p3.y }
+    }
+
+    // Carves the path along `line`: its centreline follows the ground smoothed along its length
+    // (moving average over `smoothing` meters each way), easing to `start_z` and `end_z` at its
+    // ends (the pads it joins). Within half_width of the centreline the ground takes the
+    // centreline's height, less `depth` (worn in); the cross-slope is gone. Beyond, it blends back
+    // over `blend` meters. Records each sample's distance to the centreline for painting.
+    fn carve_path { mut f: Field, line: []V2, half_width: f32, blend: f32, depth: f32, smoothing: f32, start_z: f32, end_z: f32, profile: []mut f32 } {
+        let n = line.len
+        // The ground under the line, then its moving average.
+        for p at k in line { f.scratch[k] = sample_field{ f, x = p.x, y = p.y } }
+        let mut length: f32 = 0.0
+        for k in 0..n {
+            let mut sum: f32 = 0.0
+            let mut count: f32 = 0.0
+            let w = @as(usize, smoothing)
+            let lo = if k > w { k - w } else { 0 }
+            let hi = @min(k + w + 1, n)
+            for m in lo..hi { sum = sum + f.scratch[m]; count = count + 1.0 }
+            profile[k] = sum / count
+        }
+        let mut along: f32 = 0.0
+        for k in 0..n {
+            if k > 0 {
+                let dx = line[k].x - line[k - 1].x
+                let dy = line[k].y - line[k - 1].y
+                along = along + math::sqrtf{ x = dx * dx + dy * dy }
+            }
+            f.scratch[k] = along
+        }
+        length = along
+        for k in 0..n {
+            let s = f.scratch[k]
+            let a = smoothstep{ e0 = 0.0, e1 = 12.0, x = s }
+            let b = smoothstep{ e0 = 0.0, e1 = 12.0, x = length - s }
+            profile[k] = lerp{ a = end_z, b = lerp{ a = start_z, b = profile[k], t = a }, t = b }
+        }
+        // Each sample's nearest point on the line, and the centreline's height there.
+        let reach = half_width + blend
+        slice::fill(f32){ s = f.scratch, v = 0.0 }
+        for k in 0..n - 1 {
+            let a = line[k]
+            let b = line[k + 1]
+            let i0 = @as(usize, @max((@min(a.x, b.x) - reach - ORIGIN) / STEP, 0.0))
+            let i1 = @min(@as(usize, @max((@max(a.x, b.x) + reach - ORIGIN) / STEP, 0.0)) + 1, SIDE - 1)
+            let j0 = @as(usize, @max((@min(a.y, b.y) - reach - ORIGIN) / STEP, 0.0))
+            let j1 = @min(@as(usize, @max((@max(a.y, b.y) + reach - ORIGIN) / STEP, 0.0)) + 1, SIDE - 1)
+            let ex = b.x - a.x
+            let ey = b.y - a.y
+            let len2 = @max(ex * ex + ey * ey, 0.000001)
+            for j in j0..j1 + 1 {
+                for i in i0..i1 + 1 {
+                    let px = locate_x{ i } - a.x
+                    let py = locate_x{ i = j } - a.y
+                    let t = @clamp((px * ex + py * ey) / len2, 0.0, 1.0)
+                    let qx = px - ex * t
+                    let qy = py - ey * t
+                    let d = math::sqrtf{ x = qx * qx + qy * qy }
+                    let at = j * SIDE + i
+                    if d < f.path_distance[at] {
+                        f.path_distance[at] = d
+                        f.scratch[at] = lerp{ a = profile[k], b = profile[k + 1], t }
+                    }
+                }
+            }
+        }
+        for k in 0..SIDE * SIDE {
+            let d = f.path_distance[k]
+            if d < reach {
+                let target = f.scratch[k] - depth * (1.0 - smoothstep{ e0 = half_width - 0.5, e1 = half_width + 0.5, x = d })
+                f.heights[k] = lerp{ a = target, b = f.heights[k], t = smoothstep{ e0 = half_width, e1 = reach, x = d } }
+            }
+        }
+    }
+
+    // Materials: grass; forest floor in noisy groves, thick on the rim's foothills and crest,
+    // sparse on the floor (none within `clear` meters of the pads, the path and `start`); rock
+    // where the slope passes `rock_slope` (rise over run); the path within `path_half_width` of
+    // its centreline; gravel on the pads.
+    fn paint_materials {
+        mut f: Field, seed: u64, rim_seed: u64, rock_slope: f32, path_half_width: f32, clear: f32, start: V2,
+        disc_center: V2, disc_radius: f32, x0: f32, y0: f32, x1: f32, y1: f32,
+    } {
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let k = j * SIDE + i
+                let x = locate_x{ i }
+                let y = locate_x{ i = j }
+                let mut m = world::MATERIAL_GRASS
+                let d = measure_rim_depth{ seed = rim_seed, x, y }
+                let band = 0.6 * smoothstep{ e0 = 50.0, e1 = 40.0, x = d } * smoothstep{ e0 = 24.0, e1 = 28.0, x = d }
+                    + 0.6 * smoothstep{ e0 = 16.0, e1 = 12.0, x = d }
+                let grove = 0.6 * sample_noise{ seed, x, y, wavelength = 26.0 } + 0.25 * sample_noise{ seed = seed + 1, x, y, wavelength = 9.0 } + band - 0.55
+                let sx = x - start.x
+                let sy = y - start.y
+                let ox = x - disc_center.x
+                let oy = y - disc_center.y
+                let near = f.path_distance[k] < clear
+                    or measure_rect_distance{ x, y, x0, y0, x1, y1 } < clear
+                    or math::sqrtf{ x = ox * ox + oy * oy } < disc_radius + clear
+                    or sx * sx + sy * sy < clear * clear
+                if grove > 0.0 and not near { m = world::MATERIAL_FOREST }
+                if measure_gradient{ f, i, j } > rock_slope { m = world::MATERIAL_ROCK }
+                if f.path_distance[k] <= path_half_width { m = world::MATERIAL_PATH }
+                let dx = x - disc_center.x
+                let dy = y - disc_center.y
+                if dx * dx + dy * dy <= disc_radius * disc_radius { m = world::MATERIAL_GRAVEL }
+                if measure_rect_distance{ x, y, x0, y0, x1, y1 } == 0.0 { m = world::MATERIAL_GRAVEL }
+                f.materials[k] = m
+            }
+        }
+    }
+
+    // ---- value noise: a hash of the lattice point, eased between lattice points (quintic). Integer
+    // hashing and + - * only: the same bits on every machine.
+
+    fn hash_lattice { seed: u64, ix: i64, iy: i64 } -> f32 {
+        let mut h = (@trunc(u64, ix) *% 0x9E3779B97F4A7C15) ^ (@trunc(u64, iy) *% 0xC2B2AE3D27D4EB4F) ^ (seed *% 0x165667B19E3779F9)
+        h = (h ^ (h >> 30)) *% 0xBF58476D1CE4E5B9
+        h = (h ^ (h >> 27)) *% 0x94D049BB133111EB
+        h = h ^ (h >> 31)
+        return @as(f32, h >> 40) / 8388608.0 - 1.0
+    }
+
+    fn ease { t: f32 } -> f32 { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+
+    // Noise in -1..1 with features about `wavelength` meters across.
+    fn sample_noise { seed: u64, x: f32, y: f32, wavelength: f32 } -> f32 {
+        let u = x / wavelength + 1000.0
+        let v = y / wavelength + 1000.0
+        let fu = math::floorf{ x = u }
+        let fv = math::floorf{ x = v }
+        let ix = @as(i64, fu)
+        let iy = @as(i64, fv)
+        let tx = ease{ t = u - fu }
+        let ty = ease{ t = v - fv }
+        let a = hash_lattice{ seed, ix, iy }
+        let b = hash_lattice{ seed, ix = ix + 1, iy }
+        let c = hash_lattice{ seed, ix, iy = iy + 1 }
+        let d = hash_lattice{ seed, ix = ix + 1, iy = iy + 1 }
+        return lerp{ a = lerp{ a, b, t = tx }, b = lerp{ a = c, b = d, t = tx }, t = ty }
+    }
+}

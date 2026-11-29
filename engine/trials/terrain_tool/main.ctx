@@ -1,0 +1,127 @@
+// The terrain tool: builds the valley of engine/slice/GAME.md (World layout) as one 513 x 513
+// field over the four cells, cuts it into 257 x 257 tiles, and writes per cell
+// `cell_<cx>_<cy>.heights.png` (16-bit gray) and `cell_<cx>_<cy>.materials.png` (8-bit gray
+// material indices), plus `terrain.rec` (the terrain records and the scatter rules).
+//
+//   kotor/tools/ctxc run engine/trials/terrain_tool [-- OUT_DIR]
+//
+// OUT_DIR defaults to engine/slice/content/terrain (run from the repository's root). The
+// scatter definitions (meshes, collision, props) are hand-written in OUT_DIR/scatter_defs.rec,
+// which this tool leaves alone. Deterministic: fixed seeds, no clock, integer hashing for noise.
+
+// The layout, in meters from the worldspace origin (cell (0, 0)'s south-west corner).
+const OUTPOST: valley::V2 = valley::V2{ x = 40.0, y = 30.0 }        // cell (0, 0) local (40, 30)
+const OUTPOST_RADIUS: f32 = 18.0
+const START: valley::V2 = valley::V2{ x = 24.0, y = 12.0 }          // cell (0, 0) local (24, 12)
+// Mine pad: cell (-1, 0) local x 34..80, y 36..52.
+const MINE_X0: f32 = -94.0
+const MINE_X1: f32 = -48.0
+const MINE_Y0: f32 = 36.0
+const MINE_Y1: f32 = 52.0
+const PATH_HALF_WIDTH: f32 = 1.5
+const RIM_SEED: u64 = 0x7102
+
+// Heights are stored over this range in every cell (the worldspace's range: neighbouring cells
+// quantize the same).
+const MIN_Z: f32 = 0.0
+const MAX_Z: f32 = 80.0
+
+struct Layout { outpost_z: f32, mine_z: f32, path_length: f32 }
+
+// The valley, one command after another.
+fn build_valley { mut f: valley::Field, mut line: [256]valley::V2, mut profile: [256]f32 } -> Layout {
+    valley::add_base_noise{ &f, seed = 0x7101, base = 13.0, amplitude = 2.6, wavelength = 80.0 }
+    let outpost_z = valley::measure_disc_mean{ f, center = OUTPOST, radius = OUTPOST_RADIUS }
+    // The mine pad: level with the ground just east of it, where the path arrives.
+    let mine_z = valley::measure_disc_mean{ f, center = valley::V2{ x = -42.0, y = 44.0 }, radius = 6.0 }
+    valley::add_rim{ &f, seed = RIM_SEED, foot = 42.0, face = 26.0, ledge = 17.0, lower = 7.0, band = 22.0, upper = 10.0 }
+    // The mine's hill: a ridge along the pad's middle, rising from the pad's east edge to its
+    // top over the chamber, then down to a saddle before the west rim. The pad is a cutting into
+    // it that deepens westward.
+    valley::add_spur{ &f, seed = 0x7103, center_y = 44.0, x_east = -42.0, x_top = -74.0, x_back = -104.0, x_west = -122.0, half_width = 42.0, base = 13.0, height = 22.0 }
+    valley::smooth{ &f, passes = 2 }
+    // From 3 m inside the outpost pad's west edge, west across x = 0, to 3 m inside the mine pad.
+    let points: [7]valley::V2 = [
+        valley::V2{ x = 25.0, y = 30.0 },
+        valley::V2{ x = 14.0, y = 27.5 },
+        valley::V2{ x = 3.0, y = 30.0 },
+        valley::V2{ x = -9.0, y = 36.5 },
+        valley::V2{ x = -22.0, y = 41.0 },
+        valley::V2{ x = -36.0, y = 42.5 },
+        valley::V2{ x = -51.0, y = 44.0 },
+    ]
+    let n = valley::trace_path{ points = points[..], out = line[..] }
+    valley::carve_path{ &f, line = line[..n], half_width = PATH_HALF_WIDTH, blend = 2.5, depth = 0.08, smoothing = 8.0, start_z = outpost_z, end_z = mine_z, profile = profile[..n] }
+    // The pads last: exactly level, the path's ends blending into them.
+    valley::flatten_disc{ &f, center = OUTPOST, radius = OUTPOST_RADIUS, blend = 6.0, z = outpost_z }
+    valley::flatten_rect{ &f, x0 = MINE_X0, y0 = MINE_Y0, x1 = MINE_X1, y1 = MINE_Y1, blend = 10.0, z = mine_z }
+    valley::roughen{ &f, seed = 0x7104, amplitude = 1.1, wavelength = 6.0, from_slope = 0.9, to_slope = 1.6 }
+    // Rock above 40 degrees: tan 40 = 0.839.
+    valley::paint_materials{
+        &f, seed = 0x7105, rim_seed = RIM_SEED, rock_slope = 0.839, path_half_width = PATH_HALF_WIDTH, clear = 6.0, start = START,
+        disc_center = OUTPOST, disc_radius = OUTPOST_RADIUS, x0 = MINE_X0, y0 = MINE_Y0, x1 = MINE_X1, y1 = MINE_Y1,
+    }
+    let mut length: f32 = 0.0
+    for k in 1..n {
+        let dx = line[k].x - line[k - 1].x
+        let dy = line[k].y - line[k - 1].y
+        length = length + math::sqrtf{ x = dx * dx + dy * dy }
+    }
+    return Layout{ outpost_z, mine_z, path_length = length }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
+    let out_dir: []u8 = if args.len > 0 { args[0] } else { "engine/slice/content/terrain" }
+    let mut h = heap::new{ &mem }
+    fs::make_dir{ &fs, path = out_dir } iferr err{ error } {
+        if not (error is fs::exists) { return error }
+    }
+    let mut f = try valley::make_field(heap::Heap){ realloc = heap::alloc, heap = &h }
+    let mut line: [256]valley::V2
+    let mut profile: [256]f32
+    let layout = build_valley{ &f, &line, &profile }
+
+    let mut lo: f32 = 1e9
+    let mut hi: f32 = -1e9
+    for z in f.heights { lo = @min(lo, z); hi = @max(hi, z) }
+    if lo < MIN_Z or hi > MAX_Z { _ = @fmt(&io, "terrain_tool: warning: heights {} .. {} leave the range {} .. {}\n", lo, hi, MIN_Z, MAX_Z) }
+
+    let n = @as(usize, world::TERRAIN_SAMPLES)
+    let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
+    let materials = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
+    for cy in -1..1 {
+        for cx in -1..1 {
+            // PNG rows run north to south: file row r is the cell's sample row j = 256 - r.
+            for r in 0..n {
+                let j = n - 1 - r
+                let gj = @as(usize, cy + 1) * (n - 1) + j
+                for i in 0..n {
+                    let gi = @as(usize, cx + 1) * (n - 1) + i
+                    let z = f.heights[gj * valley::SIDE + gi]
+                    heights[r * n + i] = world::encode_height{ z, min_z = MIN_Z, max_z = MAX_Z }
+                    materials[r * n + i] = f.materials[gj * valley::SIDE + gi]
+                }
+            }
+            let mut name = utf8::builder{ realloc = heap::alloc, heap = &h }
+            defer utf8::free{ b = &name }
+            try @fmt(&name, "{}/cell_{}_{}.heights.png", out_dir, cx, cy)
+            try png::save_gray16(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = name }.bytes, width = 257, height = 257, pixels = heights }
+            let mut mname = utf8::builder{ realloc = heap::alloc, heap = &h }
+            defer utf8::free{ b = &mname }
+            try @fmt(&mname, "{}/cell_{}_{}.materials.png", out_dir, cx, cy)
+            try png::save_gray8(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = mname }.bytes, width = 257, height = 257, pixels = materials }
+        }
+    }
+
+    let mut text = utf8::builder{ realloc = heap::alloc, heap = &h }
+    defer utf8::free{ b = &text }
+    try records::write_records{ b = &text, outpost_z = layout.outpost_z, mine_z = layout.mine_z, min_z = MIN_Z, max_z = MAX_Z }
+    let mut rec_path = utf8::builder{ realloc = heap::alloc, heap = &h }
+    defer utf8::free{ b = &rec_path }
+    try @fmt(&rec_path, "{}/terrain.rec", out_dir)
+    _ = try fs::write_all{ &fs, path = utf8::view{ b = rec_path }.bytes, bytes = utf8::view{ b = text }.bytes }
+
+    _ = @fmt(&io, "terrain_tool: heights {:.2} .. {:.2} m; outpost pad z {:.2}, mine pad z {:.2}; path {:.1} m\n", lo, hi, layout.outpost_z, layout.mine_z, layout.path_length)
+    _ = @fmt(&io, "terrain_tool: wrote 4 cells and terrain.rec to {}\n", out_dir)
+    return 0
+}

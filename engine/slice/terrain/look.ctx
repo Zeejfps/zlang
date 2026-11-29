@@ -1,0 +1,26 @@
+// The valley's look-dev values: sun, sky, fog and exposure tuned in engine/trials/terrain_view
+// (README.md lists them). The game shell takes them as they are, or as a start.
+namespace terrain {
+    struct Look { sun: render::Sun, sky: render::Sky, fog: render::Fog, exposure: f32 }
+
+    // Late afternoon: the sun in the south-west, about 38 degrees up, warm; a clear sky; a light
+    // haze that thickens toward the valley floor.
+    fn make_look { shadow_distance: f32 } -> Look {
+        return Look{
+            sun = render::Sun{
+                direction = math::vec3::normalize{ v = math::Vec3{ x = -0.55, y = -0.62, z = 0.65 } },
+                color = render::Color{ r = 1.0, g = 0.86, b = 0.68, a = 1.0 },
+                intensity = 3.0,
+                shadow_distance,
+                ..
+            },
+            sky = render::Sky{
+                zenith = render::color_from_srgb{ r = 72, g = 118, b = 188 },
+                horizon = render::color_from_srgb{ r = 196, g = 204, b = 210 },
+                ground = render::color_from_srgb{ r = 86, g = 84, b = 70 },
+            },
+            fog = render::Fog{ color = render::color_from_srgb{ r = 186, g = 196, b = 206 }, density = 0.0025, height_falloff = 0.045, base_height = 10.0 },
+            exposure = 0.85,
+        }
+    }
+}

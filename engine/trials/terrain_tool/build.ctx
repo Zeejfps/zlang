@@ -1,0 +1,10 @@
+// The terrain tool: `kotor/tools/ctxc run engine/trials/terrain_tool` builds the valley of
+// engine/slice/GAME.md and writes engine/slice/content/terrain/ (heights and material PNGs per
+// cell, terrain.rec). Deterministic: run it twice, the files are the same.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "terrain_tool", root = "." }
+    build::add_sources{ &b, exe, dir = "../../base" }
+    build::add_sources{ &b, exe, dir = "../../world" }
+    build::optimize{ &b, exe, level = 2 }
+    build::trace_calls{ &b, exe, on = true }
+}

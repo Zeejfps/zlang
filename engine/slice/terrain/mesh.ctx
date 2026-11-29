@@ -1,0 +1,151 @@
+// Render prep for terrain: one mesh per cell, 257 x 257 vertices at the samples (local to the
+// cell's south-west corner: draw it as an Instance at the cell's corner, rotation identity,
+// scale 1). Normals and colours read across cell borders (world's global sample grid), so
+// neighbouring cells' edge vertices are identical: no seams in light or colour.
+//
+// Colour: the material map's colours averaged over each sample's 3 x 3 neighbourhood (a soft
+// edge one meter wide), rock blended in on steep slopes (from about 38 degrees, full by 50),
+// grass varied by two octaves of value noise (dry and lush patches), everything by a little
+// brightness noise, and hollows darkened slightly (a cheap ambient occlusion from the height
+// against the mean of a ring around it).
+namespace terrain {
+    // sRGB colours of the materials (index = world::MATERIAL_*), 0..255 as f32.
+    struct Rgb { r: f32, g: f32, b: f32 }
+
+    fn color_material { m: u8 } -> Rgb {
+        return match m {
+            world::MATERIAL_ROCK => Rgb{ r = 98.0, g = 92.0, b = 84.0 },
+            world::MATERIAL_PATH => Rgb{ r = 94.0, g = 80.0, b = 64.0 },
+            world::MATERIAL_GRAVEL => Rgb{ r = 104.0, g = 98.0, b = 88.0 },
+            world::MATERIAL_FOREST => Rgb{ r = 50.0, g = 64.0, b = 36.0 },
+            else => Rgb{ r = 64.0, g = 92.0, b = 46.0 },
+        }
+    }
+
+    fn mix_rgb { a: Rgb, b: Rgb, t: f32 } -> Rgb {
+        return Rgb{ r = a.r + (b.r - a.r) * t, g = a.g + (b.g - a.g) * t, b = a.b + (b.b - a.b) * t }
+    }
+
+    fn scale_rgb { c: Rgb, s: f32 } -> Rgb { return Rgb{ r = c.r * s, g = c.g * s, b = c.b * s } }
+
+    fn add_rgb { a: Rgb, b: Rgb } -> Rgb { return Rgb{ r = a.r + b.r, g = a.g + b.g, b = a.b + b.b } }
+
+    fn smoothstep { e0: f32, e1: f32, x: f32 } -> f32 {
+        let t = @clamp((x - e0) / (e1 - e0), 0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    // ---- value noise over the global sample grid (integer hash, quintic ease): -1..1.
+
+    fn hash_lattice { seed: u64, ix: i64, iy: i64 } -> f32 {
+        let mut h = (@trunc(u64, ix) *% 0x9E3779B97F4A7C15) ^ (@trunc(u64, iy) *% 0xC2B2AE3D27D4EB4F) ^ (seed *% 0x165667B19E3779F9)
+        h = (h ^ (h >> 30)) *% 0xBF58476D1CE4E5B9
+        h = (h ^ (h >> 27)) *% 0x94D049BB133111EB
+        h = h ^ (h >> 31)
+        return @as(f32, h >> 40) / 8388608.0 - 1.0
+    }
+
+    fn ease { t: f32 } -> f32 { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+
+    // Noise at global sample (gi, gj), features `period` samples across.
+    fn sample_grid_noise { seed: u64, gi: i64, gj: i64, period: i64 } -> f32 {
+        let ix = floor_div{ a = gi, b = period }
+        let iy = floor_div{ a = gj, b = period }
+        let tx = ease{ t = @as(f32, gi - ix * period) / @as(f32, period) }
+        let ty = ease{ t = @as(f32, gj - iy * period) / @as(f32, period) }
+        let a = hash_lattice{ seed, ix, iy }
+        let b = hash_lattice{ seed, ix = ix + 1, iy }
+        let c = hash_lattice{ seed, ix, iy = iy + 1 }
+        let d = hash_lattice{ seed, ix = ix + 1, iy = iy + 1 }
+        let s = a + (b - a) * tx
+        let n = c + (d - c) * tx
+        return s + (n - s) * ty
+    }
+
+    fn floor_div { a: i64, b: i64 } -> i64 {
+        let q = a / b
+        return if (a % b != 0) and ((a < 0) != (b < 0)) { q - 1 } else { q }
+    }
+
+    // The colour of global sample (gi, gj) as a vertex colour.
+    fn color_sample { terrain: world::Terrain, gi: i64, gj: i64, normal: math::Vec3 } -> render::Rgba8 {
+        // Materials over the 3 x 3 neighbourhood, weights 1 2 1 / 2 4 2 / 1 2 1.
+        let mut c = Rgb{ r = 0.0, g = 0.0, b = 0.0 }
+        let mut soft: f32 = 0.0                    // share of path and gravel: no rock or grass noise there
+        // Rock: strata about 1.5 m thick, warmer and cooler, and patches 3 m across.
+        let h = world::read_sample_height{ terrain, gi, gj }
+        let strata = sample_grid_noise{ seed = 15, gi = @as(i64, @round_saturate(i32, h * 4.0)), gj = 0, period = 6 }
+        let rock = scale_rgb{
+            c = mix_rgb{ a = Rgb{ r = 92.0, g = 83.0, b = 72.0 }, b = Rgb{ r = 76.0, g = 76.0, b = 74.0 }, t = strata * 0.5 + 0.5 },
+            s = 1.0 + 0.12 * sample_grid_noise{ seed = 13, gi, gj, period = 6 },
+        }
+        for dj in 0..3 {
+            for di in 0..3 {
+                let w: f32 = (if di == 1 { 2.0 } else { 1.0 }) * (if dj == 1 { 2.0 } else { 1.0 }) / 16.0
+                let m = world::read_sample_material{ terrain, gi = gi + @as(i64, di) - 1, gj = gj + @as(i64, dj) - 1 }
+                let mut base = if m == world::MATERIAL_ROCK { rock } else { color_material{ m } }
+                if m == world::MATERIAL_GRASS {
+                    // Dry and lush patches, 16 m and 5 m across.
+                    let patch = sample_grid_noise{ seed = 11, gi, gj, period = 32 } * 0.7 + sample_grid_noise{ seed = 12, gi, gj, period = 10 } * 0.3
+                    base = mix_rgb{ a = base, b = if patch > 0.0 { Rgb{ r = 96.0, g = 100.0, b = 58.0 } } else { Rgb{ r = 48.0, g = 78.0, b = 40.0 } }, t = math::abs{ x = patch } * 0.8 }
+                }
+                if m == world::MATERIAL_PATH or m == world::MATERIAL_GRAVEL { soft = soft + w }
+                c = add_rgb{ a = c, b = scale_rgb{ c = base, s = w } }
+            }
+        }
+        // Rock on steep ground: 1 - n.z is 0.21 at 38 degrees, 0.36 at 50.
+        let steep = smoothstep{ e0 = 0.21, e1 = 0.36, x = 1.0 - normal.z } * (1.0 - soft)
+        c = mix_rgb{ a = c, b = rock, t = steep }
+        // Brightness: fine noise, and hollows a little darker.
+        let mut ring: f32 = 0.0
+        ring = ring + world::read_sample_height{ terrain, gi = gi + 8, gj }
+        ring = ring + world::read_sample_height{ terrain, gi = gi - 8, gj }
+        ring = ring + world::read_sample_height{ terrain, gi, gj = gj + 8 }
+        ring = ring + world::read_sample_height{ terrain, gi, gj = gj - 8 }
+        let hollow = @clamp((ring * 0.25 - h) * 0.25, 0.0, 0.25)
+        let bright = (1.0 + 0.08 * sample_grid_noise{ seed = 14, gi, gj, period = 4 }) * (1.0 - hollow)
+        c = scale_rgb{ c, s = bright }
+        return render::Rgba8{ r = @round_saturate(u8, c.r), g = @round_saturate(u8, c.g), b = @round_saturate(u8, c.b), a = 255 }
+    }
+
+    // The mesh of terrain.fields[field]: 257 x 257 vertices, 256 x 256 quads, each split along
+    // the diagonal that follows the surface better (the shorter in 3D), so ridges don't zigzag.
+    fn build_cell_mesh(S) { realloc: alloc::Fn(S), mut heap: S, terrain: world::Terrain, field: usize } -> !render::MeshBuffers {
+        let n = @as(usize, world::TERRAIN_SAMPLES)
+        let f = terrain.fields[field]
+        let mut b = try render::begin_mesh(S){ realloc, &heap, vertex_count = n * n, index_count = (n - 1) * (n - 1) * 6 }
+        let gi0 = @as(i64, f.cx) * world::TERRAIN_STEPS
+        let gj0 = @as(i64, f.cy) * world::TERRAIN_STEPS
+        for j in 0..n {
+            for i in 0..n {
+                let gi = gi0 + @as(i64, i)
+                let gj = gj0 + @as(i64, j)
+                let normal = world::sample_grid_normal{ terrain, gi, gj }
+                let color = color_sample{ terrain, gi, gj, normal }
+                let z = world::decode_height{ field = f, k = j * n + i }
+                _ = render::add_vertex{ &b, pos = math::Vec3{ x = @as(f32, i) * world::TERRAIN_SPACING, y = @as(f32, j) * world::TERRAIN_SPACING, z }, normal, color }
+            }
+        }
+        for j in 0..n - 1 {
+            for i in 0..n - 1 {
+                let a = @as(u32, j * n + i)
+                let e = a + 1
+                let d = a + @as(u32, n)
+                let c = d + 1
+                // Diagonal a-c or e-d: the one whose ends differ less in height.
+                let za = world::decode_height{ field = f, k = j * n + i }
+                let ze = world::decode_height{ field = f, k = j * n + i + 1 }
+                let zd = world::decode_height{ field = f, k = (j + 1) * n + i }
+                let zc = world::decode_height{ field = f, k = (j + 1) * n + i + 1 }
+                if math::abs{ x = za - zc } <= math::abs{ x = ze - zd } {
+                    render::add_triangle{ &b, a, c1 = e, c2 = c }
+                    render::add_triangle{ &b, a, c1 = c, c2 = d }
+                } else {
+                    render::add_triangle{ &b, a, c1 = e, c2 = d }
+                    render::add_triangle{ &b, a = e, c1 = c, c2 = d }
+                }
+            }
+        }
+        return render::finish_mesh{ b }
+    }
+}

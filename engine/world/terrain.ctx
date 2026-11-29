@@ -1,0 +1,314 @@
+// Terrain heightfields (PLAN.md, Terrain): one field per cell, 257 x 257 samples 0.5 m apart, the
+// edge rows shared with the neighbouring cells; 16-bit heights over [min_z, max_z] and a material
+// index per sample. Pure data: sampling across cell borders and the deterministic scatter
+// expansion (trees and rocks as derived data). No allocation here: the loader
+// (engine/slice/terrain) owns the arrays.
+//
+// Layout of every per-sample array: row-major from the cell's south-west corner. Sample (i, j) is
+// at local (i * 0.5, j * 0.5) and lives at [j * 257 + i]: j = 0 is the south row, j = 256 the north
+// row (the same row as j = 0 of the cell to the north). PNG files store the north row first
+// (engine/slice/terrain/README.md).
+//
+// Global sample indices: sample (i, j) of cell (cx, cy) is (gi, gj) = (cx * 256 + i, cy * 256 + j).
+// A shared edge sample has two (cell, i) names and one global index.
+namespace world {
+    const TERRAIN_SAMPLES: u32 = 257
+    // Sample intervals per cell side: 128 m / 0.5 m.
+    const TERRAIN_STEPS: i64 = 256
+    const TERRAIN_SPACING: f32 = 0.5
+
+    // Material indices: what the material map holds per sample (physics: footsteps and friction;
+    // render: the base colour). 255 is reserved (Box3D's hole material).
+    const MATERIAL_GRASS: u8 = 0
+    const MATERIAL_ROCK: u8 = 1
+    const MATERIAL_PATH: u8 = 2           // the dirt path
+    const MATERIAL_GRAVEL: u8 = 3         // packed gravel on the pads
+    const MATERIAL_FOREST: u8 = 4         // forest floor: needles and soil, where scatter puts its groves
+    const MATERIAL_COUNT: u8 = 5
+
+    // One cell's terrain. Heights: z = min_z + (max_z - min_z) * h / 65535. The arrays are mutable for
+    // edit commands (PLAN.md, brushes are commands); whoever made them owns them.
+    struct Heightfield {
+        cx: i32,
+        cy: i32,
+        min_z: f32,
+        max_z: f32,
+        heights: []mut u16,               // 257 x 257, [j * 257 + i]
+        materials: []mut u8,              // 257 x 257, [j * 257 + i]; empty: all grass
+    }
+
+    // The loaded cells. Lookup is a linear scan: a cell index is excluded (reason: the slice has
+    // four cells, and a scan of four is cheaper than a hash).
+    struct Terrain { fields: []Heightfield }
+
+    // A sample of one field: which field, and its index in the field's arrays.
+    struct SampleAt { field: usize, k: usize }
+
+    fn decode_height { field: Heightfield, k: usize } -> f32 {
+        return field.min_z + (field.max_z - field.min_z) * (@as(f32, field.heights[k]) / 65535.0)
+    }
+
+    // The nearest 16-bit step to z over [min_z, max_z], clamped to the range.
+    fn encode_height { z: f32, min_z: f32, max_z: f32 } -> u16 {
+        return @round_saturate(u16, (z - min_z) / (max_z - min_z) * 65535.0)
+    }
+
+    fn find_field { terrain: Terrain, cx: i32, cy: i32 } -> ?usize {
+        for f at n in terrain.fields {
+            if f.cx == cx and f.cy == cy { return n }
+        }
+        return null
+    }
+
+    // The field sample at global index (gi, gj), or, outside the loaded cells, the nearest edge
+    // sample of the nearest field. Null only for an empty terrain.
+    fn locate_sample { terrain: Terrain, gi: i64, gj: i64 } -> ?SampleAt {
+        let mut best: ?SampleAt = null
+        let mut best_d: f64 = 0.0
+        for f at n in terrain.fields {
+            let x0 = @as(i64, f.cx) * TERRAIN_STEPS
+            let y0 = @as(i64, f.cy) * TERRAIN_STEPS
+            let i = @clamp(gi, x0, x0 + TERRAIN_STEPS)
+            let j = @clamp(gj, y0, y0 + TERRAIN_STEPS)
+            let d = @as(f64, gi - i) * @as(f64, gi - i) + @as(f64, gj - j) * @as(f64, gj - j)
+            if best == null or d < best_d {
+                best = SampleAt{ field = n, k = @as(usize, (j - y0) * (TERRAIN_STEPS + 1) + (i - x0)) }
+                best_d = d
+                if d == 0.0 { return best }
+            }
+        }
+        return best
+    }
+
+    fn read_sample_height { terrain: Terrain, gi: i64, gj: i64 } -> f32 {
+        let s = locate_sample{ terrain, gi, gj } ifnull { return 0.0 }
+        return decode_height{ field = terrain.fields[s.field], k = s.k }
+    }
+
+    fn read_sample_material { terrain: Terrain, gi: i64, gj: i64 } -> u8 {
+        let s = locate_sample{ terrain, gi, gj } ifnull { return MATERIAL_GRASS }
+        let f = terrain.fields[s.field]
+        if f.materials.len == 0 { return MATERIAL_GRASS }
+        return f.materials[s.k]
+    }
+
+    // A position on the global sample grid: the sample at or south-west of it, and how far
+    // toward the next (0..1).
+    struct GridPoint { gi: i64, gj: i64, tx: f32, ty: f32 }
+
+    fn locate_grid_point { pos: Pos } -> GridPoint {
+        let u = pos.x / TERRAIN_SPACING
+        let v = pos.y / TERRAIN_SPACING
+        let fu = math::floorf{ x = u }
+        let fv = math::floorf{ x = v }
+        return GridPoint{
+            gi = @as(i64, pos.cx) * TERRAIN_STEPS + @saturate(i64, @clamp(fu, -1e12, 1e12)),
+            gj = @as(i64, pos.cy) * TERRAIN_STEPS + @saturate(i64, @clamp(fv, -1e12, 1e12)),
+            tx = u - fu,
+            ty = v - fv,
+        }
+    }
+
+    // The terrain's height under `pos` (its z is ignored): bilinear between the four samples
+    // around it, across cell borders; outside the loaded cells, the nearest edge's height.
+    fn sample_height { terrain: Terrain, pos: Pos } -> f32 {
+        let g = locate_grid_point{ pos }
+        let h00 = read_sample_height{ terrain, gi = g.gi, gj = g.gj }
+        let h10 = read_sample_height{ terrain, gi = g.gi + 1, gj = g.gj }
+        let h01 = read_sample_height{ terrain, gi = g.gi, gj = g.gj + 1 }
+        let h11 = read_sample_height{ terrain, gi = g.gi + 1, gj = g.gj + 1 }
+        let south = h00 + (h10 - h00) * g.tx
+        let north = h01 + (h11 - h01) * g.tx
+        return south + (north - south) * g.ty
+    }
+
+    // The surface's unit normal under `pos`: central differences of sample_height half a meter
+    // each way.
+    fn sample_normal { terrain: Terrain, pos: Pos } -> math::Vec3 {
+        let e = TERRAIN_SPACING
+        let hx0 = sample_height{ terrain, pos = offset_pos{ p = pos, d = math::Vec3{ x = -e, y = 0.0, z = 0.0 } } }
+        let hx1 = sample_height{ terrain, pos = offset_pos{ p = pos, d = math::Vec3{ x = e, y = 0.0, z = 0.0 } } }
+        let hy0 = sample_height{ terrain, pos = offset_pos{ p = pos, d = math::Vec3{ x = 0.0, y = -e, z = 0.0 } } }
+        let hy1 = sample_height{ terrain, pos = offset_pos{ p = pos, d = math::Vec3{ x = 0.0, y = e, z = 0.0 } } }
+        return math::vec3::normalize{ v = math::Vec3{ x = (hx0 - hx1) / (2.0 * e), y = (hy0 - hy1) / (2.0 * e), z = 1.0 } }
+    }
+
+    // The unit normal at a sample, from its neighbours' heights (central differences; one-sided
+    // only at the edge of the loaded terrain, where the clamped neighbour repeats the sample).
+    fn sample_grid_normal { terrain: Terrain, gi: i64, gj: i64 } -> math::Vec3 {
+        let hx0 = read_sample_height{ terrain, gi = gi - 1, gj }
+        let hx1 = read_sample_height{ terrain, gi = gi + 1, gj }
+        let hy0 = read_sample_height{ terrain, gi, gj = gj - 1 }
+        let hy1 = read_sample_height{ terrain, gi, gj = gj + 1 }
+        let d = 2.0 * TERRAIN_SPACING
+        return math::vec3::normalize{ v = math::Vec3{ x = (hx0 - hx1) / d, y = (hy0 - hy1) / d, z = 1.0 } }
+    }
+
+    // The material of the sample nearest `pos`.
+    fn sample_material { terrain: Terrain, pos: Pos } -> u8 {
+        let g = locate_grid_point{ pos }
+        let gi = if g.tx >= 0.5 { g.gi + 1 } else { g.gi }
+        let gj = if g.ty >= 0.5 { g.gj + 1 } else { g.gj }
+        return read_sample_material{ terrain, gi, gj }
+    }
+
+    // ---- scatter: trees and rocks as derived data (PLAN.md, Vegetation). A rule places up to
+    // `count` instances in one cell from its seed; the same rule over the same terrain gives the
+    // same instances on every run and machine: the generator is integer-only (splitmix64), and the
+    // tests use only + - * / and sqrt, which IEEE 754 rounds the same everywhere (no libm).
+
+    // No instance closer than `radius` meters (horizontally) to `center`.
+    struct ExclusionDisc { center: Pos, radius: f32 }
+
+    // No instance within `margin` meters of a sample of `material` (keeps scatter off paths and pads).
+    struct MaterialMargin { material: u8, margin: f32 }
+
+    // A candidate on a sample of `material` is kept with chance `density` (groves on painted
+    // forest floor).
+    struct MaterialDensity { material: u8, density: f32 }
+
+    struct ScatterRule {
+        cx: i32,
+        cy: i32,
+        count: u32,
+        seed: u64,
+        min_slope: f32 = 0.0,            // degrees from horizontal
+        max_slope: f32 = 90.0,
+        min_z: f32 = -100000.0,          // the ground's height range
+        max_z: f32 = 100000.0,
+        min_scale: f32 = 1.0,
+        max_scale: f32 = 1.0,
+        spacing: f32 = 0.0,              // meters to every instance placed before, this rule's or earlier rules'
+        // Density by height: a candidate at z is kept with chance density_low at density_z0 and
+        // below, rising linearly to 1 at density_z1 and above. density_z1 <= density_z0: always 1.
+        density_low: f32 = 1.0,
+        density_z0: f32 = 0.0,
+        density_z1: f32 = 0.0,
+        // Density by the material under a candidate: `densities` lists materials and their chance;
+        // any other material has `other_density`. Multiplies the height density.
+        densities: []MaterialDensity = slice::empty(MaterialDensity){},
+        other_density: f32 = 1.0,
+        discs: []ExclusionDisc = slice::empty(ExclusionDisc){},
+        avoid: []MaterialMargin = slice::empty(MaterialMargin){},
+        attempts: u32 = 64,              // candidates tried per instance asked for
+    }
+
+    // A placed instance: on the ground (pos.z is the terrain height there), turned `yaw` radians
+    // about Z, scaled uniformly.
+    struct ScatterInstance { pos: Pos, yaw: f32, scale: f32 }
+
+    // splitmix64: a 64-bit counter through a mixing function.
+    struct Rng { state: u64 }
+
+    fn seed_rng { seed: u64 } -> Rng { return Rng{ state = seed } }
+
+    fn draw_u64 { mut rng: Rng } -> u64 {
+        rng.state = rng.state +% 0x9E3779B97F4A7C15
+        let mut z = rng.state
+        z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) *% 0x94D049BB133111EB
+        return z ^ (z >> 31)
+    }
+
+    // Uniform in [0, 1), 24 bits: exact in an f32.
+    fn draw_unit { mut rng: Rng } -> f32 {
+        return @as(f32, draw_u64{ &rng } >> 40) / 16777216.0
+    }
+
+    // cos of an angle in degrees (0..180), as a polynomial: no libm, so the same bits everywhere.
+    fn cos_degrees { degrees: f32 } -> f32 {
+        let x = @clamp(degrees, 0.0, 180.0) * (math::PI / 180.0)
+        let x2 = x * x
+        return 1.0 - x2 / 2.0 * (1.0 - x2 / 12.0 * (1.0 - x2 / 30.0 * (1.0 - x2 / 56.0 * (1.0 - x2 / 90.0
+            * (1.0 - x2 / 132.0 * (1.0 - x2 / 182.0 * (1.0 - x2 / 240.0)))))))
+    }
+
+    // Places the rule's instances into `out` (up to rule.count and out.len); returns the placed
+    // part of `out`. `placed`: instances of earlier rules, which `spacing` keeps clear of.
+    // Each attempt draws five numbers whatever happens to it, so a change to one test moves no
+    // other attempt's numbers.
+    fn expand_scatter { rule: ScatterRule, terrain: Terrain, placed: []ScatterInstance, out: []mut ScatterInstance } -> []mut ScatterInstance {
+        let want = @min(@as(usize, rule.count), out.len)
+        let mut n: usize = 0
+        if want == 0 or terrain.fields.len == 0 { return out[..0] }
+        let mut rng = seed_rng{ seed = rule.seed }
+        let cos_min = cos_degrees{ degrees = rule.min_slope }
+        let cos_max = cos_degrees{ degrees = rule.max_slope }
+        let tries = @as(u64, want) * @as(u64, @max(rule.attempts, 1))
+        let mut attempt: u64 = 0
+        while attempt < tries and n < want {
+            attempt = attempt + 1
+            let x = draw_unit{ &rng } * CELL_SIZE
+            let y = draw_unit{ &rng } * CELL_SIZE
+            let yaw = draw_unit{ &rng } * math::TAU
+            let scale_t = draw_unit{ &rng }
+            let keep_roll = draw_unit{ &rng }
+            let ground = Pos{ cx = rule.cx, cy = rule.cy, x, y, z = 0.0 }
+            let z = sample_height{ terrain, pos = ground }
+            if z < rule.min_z or z > rule.max_z { continue }
+            let mut keep: f32 = 1.0
+            if rule.density_z1 > rule.density_z0 {
+                let t = @clamp((z - rule.density_z0) / (rule.density_z1 - rule.density_z0), 0.0, 1.0)
+                keep = rule.density_low + (1.0 - rule.density_low) * t
+            }
+            if rule.densities.len != 0 or rule.other_density != 1.0 {
+                let m = sample_material{ terrain, pos = ground }
+                let mut d = rule.other_density
+                for md in rule.densities { if md.material == m { d = md.density } }
+                keep = keep * d
+            }
+            if keep_roll >= keep { continue }
+            let up = sample_normal{ terrain, pos = ground }.z
+            if up > cos_min or up < cos_max { continue }
+            let pos = Pos{ cx = rule.cx, cy = rule.cy, x, y, z }
+            if is_in_disc{ discs = rule.discs, pos } { continue }
+            if rule.spacing > 0.0 {
+                if is_crowded{ others = placed, pos, spacing = rule.spacing } { continue }
+                if is_crowded{ others = out[..n], pos, spacing = rule.spacing } { continue }
+            }
+            if is_near_material{ terrain, avoid = rule.avoid, pos } { continue }
+            out[n] = ScatterInstance{ pos, yaw, scale = rule.min_scale + (rule.max_scale - rule.min_scale) * scale_t }
+            n = n + 1
+        }
+        return out[..n]
+    }
+
+    fn measure_flat_distance_sq { a: Pos, b: Pos } -> f32 {
+        let d = delta_pos{ a, b }
+        return d.x * d.x + d.y * d.y
+    }
+
+    fn is_in_disc { discs: []ExclusionDisc, pos: Pos } -> bool {
+        for d in discs {
+            if measure_flat_distance_sq{ a = pos, b = d.center } < d.radius * d.radius { return true }
+        }
+        return false
+    }
+
+    fn is_crowded { others: []ScatterInstance, pos: Pos, spacing: f32 } -> bool {
+        for o in others {
+            if measure_flat_distance_sq{ a = pos, b = o.pos } < spacing * spacing { return true }
+        }
+        return false
+    }
+
+    // Whether a sample of an avoided material lies within its margin of pos.
+    fn is_near_material { terrain: Terrain, avoid: []MaterialMargin, pos: Pos } -> bool {
+        for a in avoid {
+            // At most 64 m: a margin from a record is bounded, so a typo costs no minutes.
+            let steps = @saturate(i64, @clamp(a.margin, 0.0, 64.0) / TERRAIN_SPACING) + 1
+            let g = locate_grid_point{ pos }
+            let r2 = a.margin * a.margin
+            for dj in 0..steps * 2 + 2 {
+                for di in 0..steps * 2 + 2 {
+                    let gi = g.gi - steps + di
+                    let gj = g.gj - steps + dj
+                    let dx = (@as(f32, gi - g.gi) - g.tx) * TERRAIN_SPACING
+                    let dy = (@as(f32, gj - g.gj) - g.ty) * TERRAIN_SPACING
+                    if dx * dx + dy * dy <= r2 and read_sample_material{ terrain, gi, gj } == a.material { return true }
+                }
+            }
+        }
+        return false
+    }
+}

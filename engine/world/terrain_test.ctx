@@ -1,0 +1,225 @@
+// world's terrain sampling and scatter on made-up fields: a tilted plane over four cells (bilinear
+// sampling is exact on a plane), and a field half flat, half steep, for the scatter's tests.
+namespace world_terrain_tests {
+    // Four cells, (-1, -1) to (0, 0), heights z = a * gx + b * gy + c, with gx, gy meters from the
+    // origin; materials: grass, path on the column gx = 10 m.
+    fn make_plane(S) { realloc: alloc::Fn(S), mut heap: S, a: f32, b: f32, c: f32 } -> ![]mut world::Heightfield {
+        let fields = try alloc::make(world::Heightfield, S){ realloc, &heap, count = 4 }
+        let n = @as(usize, world::TERRAIN_SAMPLES)
+        for k in 0..4 {
+            let cx = @as(i32, k % 2) - 1
+            let cy = @as(i32, k / 2) - 1
+            let heights = try alloc::make(u16, S){ realloc, &heap, count = n * n }
+            let materials = try alloc::make(u8, S){ realloc, &heap, count = n * n }
+            for j in 0..n {
+                for i in 0..n {
+                    let gx = @as(f32, cx) * 128.0 + @as(f32, i) * 0.5
+                    let gy = @as(f32, cy) * 128.0 + @as(f32, j) * 0.5
+                    heights[j * n + i] = world::encode_height{ z = a * gx + b * gy + c, min_z = -200.0, max_z = 200.0 }
+                    materials[j * n + i] = if gx == 10.0 { world::MATERIAL_PATH } else { world::MATERIAL_GRASS }
+                }
+            }
+            fields[k] = world::Heightfield{ cx, cy, min_z = -200.0, max_z = 200.0, heights, materials }
+        }
+        return fields
+    }
+
+    fn at { x: f32, y: f32 } -> world::Pos { return world::make_pos{ cx = 0, cy = 0, x, y, z = 0.0 } }
+
+    fn is_near { a: f32, b: f32, tolerance: f32 } -> bool { return math::abs{ x = a - b } <= tolerance }
+
+    #test
+    fn heights_round_trip_within_half_a_step { mut t: Test } {
+        let step: f32 = 80.0 / 65535.0
+        let mut worst: f32 = 0.0
+        for k in 0..1000 {
+            let z = @as(f32, k) * 0.0791
+            let mut one: [1]u16 = [world::encode_height{ z, min_z = 0.0, max_z = 80.0 }]
+            let f = world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 80.0, heights = one[..], materials = slice::empty(u8){} }
+            worst = @max(worst, math::abs{ x = world::decode_height{ field = f, k = 0 } - z })
+        }
+        @expect(&t, worst <= step * 0.5 + 0.00001)
+        // Out of range clamps.
+        @expect(&t, world::encode_height{ z = -5.0, min_z = 0.0, max_z = 80.0 } == 0)
+        @expect(&t, world::encode_height{ z = 500.0, min_z = 0.0, max_z = 80.0 } == 65535)
+    }
+
+    #test
+    fn a_plane_samples_exactly_across_cell_borders { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let fields = try make_plane(heap::Heap){ realloc = heap::alloc, heap = &h, a = 0.05, b = -0.03, c = 20.0 }
+        let terrain = world::Terrain{ fields }
+        let tol: f32 = 0.01
+        let mut bad: u32 = 0
+        // A walk across both borders, at odd fractions of a sample.
+        for k in 0..400 {
+            let x = -127.3 + @as(f32, k) * 0.6371
+            let y = 120.1 - @as(f32, k) * 0.6013
+            let z = world::sample_height{ terrain, pos = at{ x, y } }
+            if not is_near{ a = z, b = 0.05 * x - 0.03 * y + 20.0, tolerance = tol } { bad = bad + 1 }
+        }
+        @expect(&t, bad == 0)
+        // Exactly on the borders and the shared corner.
+        @expect(&t, is_near{ a = world::sample_height{ terrain, pos = at{ x = 0.0, y = 17.25 } }, b = 0.05 * 0.0 - 0.03 * 17.25 + 20.0, tolerance = tol })
+        @expect(&t, is_near{ a = world::sample_height{ terrain, pos = at{ x = -33.7, y = 0.0 } }, b = 0.05 * -33.7 + 20.0, tolerance = tol })
+        @expect(&t, is_near{ a = world::sample_height{ terrain, pos = at{ x = 0.0, y = 0.0 } }, b = 20.0, tolerance = tol })
+        // The same point named from two cells.
+        let p1 = world::Pos{ cx = 0, cy = 0, x = 0.0, y = 5.0, z = 0.0 }
+        let p2 = world::Pos{ cx = -1, cy = 0, x = 128.0, y = 5.0, z = 0.0 }
+        @expect(&t, world::sample_height{ terrain, pos = p1 } == world::sample_height{ terrain, pos = p2 })
+    }
+
+    #test
+    fn outside_the_cells_the_nearest_edge_holds { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let fields = try make_plane(heap::Heap){ realloc = heap::alloc, heap = &h, a = 0.05, b = -0.03, c = 20.0 }
+        let terrain = world::Terrain{ fields }
+        // West of x = -128: the edge's height at the same y.
+        @expect(&t, is_near{ a = world::sample_height{ terrain, pos = at{ x = -300.0, y = 10.0 } }, b = 0.05 * -128.0 - 0.03 * 10.0 + 20.0, tolerance = 0.01 })
+        // North-east of the corner (128, 128): the corner's.
+        @expect(&t, is_near{ a = world::sample_height{ terrain, pos = at{ x = 400.0, y = 900.0 } }, b = 0.05 * 128.0 - 0.03 * 128.0 + 20.0, tolerance = 0.01 })
+        // South of y = -128, in a cell far away.
+        @expect(&t, is_near{ a = world::sample_height{ terrain, pos = world::Pos{ cx = 0, cy = -9, x = 64.0, y = 3.0, z = 0.0 } }, b = 0.05 * 64.0 + 0.03 * 128.0 + 20.0, tolerance = 0.01 })
+        // Far away and garbage positions don't panic: the nearest edge, or some edge for NaN.
+        @expect(&t, is_near{ a = world::sample_height{ terrain, pos = world::Pos{ cx = 2000000000, cy = -2000000000, x = 1e30, y = -1e30, z = 0.0 } }, b = 0.05 * 128.0 + 0.03 * 128.0 + 20.0, tolerance = 0.01 })
+        let nan = math::f32_from_bits{ bits = 0x7FC00000 }
+        let z = world::sample_height{ terrain, pos = world::Pos{ cx = 0, cy = 0, x = nan, y = 3.0, z = 0.0 } }
+        _ = z
+        // No cells: 0.
+        @expect(&t, world::sample_height{ terrain = world::Terrain{ fields = fields[..0] }, pos = at{ x = 1.0, y = 1.0 } } == 0.0)
+    }
+
+    #test
+    fn normals_and_materials_sample { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let fields = try make_plane(heap::Heap){ realloc = heap::alloc, heap = &h, a = 0.5, b = 0.25, c = 30.0 }
+        let terrain = world::Terrain{ fields }
+        let want = math::vec3::normalize{ v = math::Vec3{ x = -0.5, y = -0.25, z = 1.0 } }
+        for p in [at{ x = 3.3, y = 4.4 }, at{ x = 0.0, y = 0.0 }, at{ x = -64.2, y = 100.0 }] {
+            let n = world::sample_normal{ terrain, pos = p }
+            @expect(&t, math::vec3::distance{ a = n, b = want } < 0.001)
+            let g = world::sample_grid_normal{ terrain, gi = 3, gj = -7 }
+            @expect(&t, math::vec3::distance{ a = g, b = want } < 0.001)
+        }
+        @expect(&t, world::sample_material{ terrain, pos = at{ x = 10.1, y = 50.0 } } == world::MATERIAL_PATH)
+        @expect(&t, world::sample_material{ terrain, pos = at{ x = 10.3, y = 50.0 } } == world::MATERIAL_GRASS)
+        @expect(&t, world::sample_material{ terrain, pos = at{ x = 9.8, y = -50.0 } } == world::MATERIAL_PATH)
+    }
+
+    #test
+    fn cos_degrees_matches_libm { mut t: Test } {
+        let mut worst: f32 = 0.0
+        for k in 0..181 {
+            let d = @as(f32, k)
+            worst = @max(worst, math::abs{ x = world::cos_degrees{ degrees = d } - math::cosf{ x = d * math::PI / 180.0 } })
+        }
+        @expect(&t, worst < 0.00002)
+    }
+
+    // A field half flat (x < 64), half steep (45 degrees), materials: gravel in a 10 m square at
+    // (20..30, 20..30).
+    fn make_slopes(S) { realloc: alloc::Fn(S), mut heap: S } -> ![]mut world::Heightfield {
+        let fields = try alloc::make(world::Heightfield, S){ realloc, &heap, count = 1 }
+        let n = @as(usize, world::TERRAIN_SAMPLES)
+        let heights = try alloc::make(u16, S){ realloc, &heap, count = n * n }
+        let materials = try alloc::make(u8, S){ realloc, &heap, count = n * n }
+        for j in 0..n {
+            for i in 0..n {
+                let x = @as(f32, i) * 0.5
+                let y = @as(f32, j) * 0.5
+                let z = if x < 64.0 { 10.0 } else { 10.0 + (x - 64.0) }
+                heights[j * n + i] = world::encode_height{ z, min_z = 0.0, max_z = 100.0 }
+                materials[j * n + i] = if x >= 20.0 and x <= 30.0 and y >= 20.0 and y <= 30.0 { world::MATERIAL_GRAVEL } else { world::MATERIAL_GRASS }
+            }
+        }
+        fields[0] = world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 100.0, heights, materials }
+        return fields
+    }
+
+    #test
+    fn scatter_is_deterministic_and_keeps_its_rules { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let fields = try make_slopes(heap::Heap){ realloc = heap::alloc, heap = &h }
+        let terrain = world::Terrain{ fields }
+        let discs: [1]world::ExclusionDisc = [world::ExclusionDisc{ center = at{ x = 40.0, y = 100.0 }, radius = 15.0 }]
+        let avoid: [1]world::MaterialMargin = [world::MaterialMargin{ material = world::MATERIAL_GRAVEL, margin = 4.0 }]
+        let rule = world::ScatterRule{
+            cx = 0, cy = 0, count = 60, seed = 0xC0FFEE, max_slope = 30.0, min_scale = 0.5, max_scale = 2.0, spacing = 3.0,
+            discs = discs[..], avoid = avoid[..], ..
+        }
+        let mut a: [80]world::ScatterInstance
+        let mut b: [80]world::ScatterInstance
+        let none: []world::ScatterInstance = a[..0]
+        let got_a = world::expand_scatter{ rule, terrain, placed = none, out = a[..] }
+        let got_b = world::expand_scatter{ rule, terrain, placed = none, out = b[..] }
+        @require(&t, got_a.len == 60)
+        @expect(&t, got_a.len == got_b.len)
+        let mut same = true
+        for i in 0..got_a.len { if got_a[i] != got_b[i] { same = false } }
+        @expect(&t, same)
+        let mut broken: u32 = 0
+        for s at i in got_a {
+            if s.pos.x >= 64.5 { broken = broken + 1 }                                  // only the flat half (and the kink) is under 30 degrees
+            let dx = s.pos.x - 40.0
+            let dy = s.pos.y - 100.0
+            if dx * dx + dy * dy < 15.0 * 15.0 { broken = broken + 1 }                    // the disc
+            if s.pos.x > 16.0 and s.pos.x < 34.0 and s.pos.y > 16.0 and s.pos.y < 34.0 { broken = broken + 1 }   // gravel + 4 m
+            if s.scale < 0.5 or s.scale > 2.0 { broken = broken + 1 }
+            if not is_near{ a = s.pos.z, b = world::sample_height{ terrain, pos = s.pos }, tolerance = 0.0001 } { broken = broken + 1 }
+            for o in got_a[..i] {
+                let ex = s.pos.x - o.pos.x
+                let ey = s.pos.y - o.pos.y
+                if ex * ex + ey * ey < 9.0 { broken = broken + 1 }
+            }
+        }
+        @expect(&t, broken == 0)
+        // Another seed, other places.
+        let mut other = rule
+        other.seed = 0xC0FFEF
+        let got_c = world::expand_scatter{ rule = other, terrain, placed = none, out = b[..] }
+        @expect(&t, got_c.len > 0 and got_c[0].pos != got_a[0].pos)
+        // A slope band: only the steep half.
+        let mut steep = rule
+        steep.min_slope = 40.0
+        steep.max_slope = 50.0
+        let got_d = world::expand_scatter{ rule = steep, terrain, placed = none, out = b[..] }
+        @require(&t, got_d.len > 0)
+        let mut flat: u32 = 0
+        for s in got_d { if s.pos.x < 64.0 { flat = flat + 1 } }
+        @expect(&t, flat == 0)
+    }
+
+    #test
+    fn scatter_keeps_clear_of_earlier_rules { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let fields = try make_slopes(heap::Heap){ realloc = heap::alloc, heap = &h }
+        let terrain = world::Terrain{ fields }
+        let first = world::ScatterRule{ cx = 0, cy = 0, count = 40, seed = 1, max_slope = 30.0, spacing = 5.0, .. }
+        let second = world::ScatterRule{ cx = 0, cy = 0, count = 40, seed = 2, max_slope = 30.0, spacing = 5.0, .. }
+        let mut all: [80]world::ScatterInstance
+        let none: []world::ScatterInstance = all[..0]
+        let n1 = world::expand_scatter{ rule = first, terrain, placed = none, out = all[..40] }.len
+        let earlier: []world::ScatterInstance = all[..n1]
+        let mut later: [40]world::ScatterInstance
+        let got = world::expand_scatter{ rule = second, terrain, placed = earlier, out = later[..] }
+        @require(&t, got.len > 0)
+        let mut close: u32 = 0
+        for s in got {
+            for o in earlier {
+                let dx = s.pos.x - o.pos.x
+                let dy = s.pos.y - o.pos.y
+                if dx * dx + dy * dy < 25.0 { close = close + 1 }
+            }
+        }
+        @expect(&t, close == 0)
+        // Density by material: none kept off gravel when only gravel has a chance.
+        let dens: [1]world::MaterialDensity = [world::MaterialDensity{ material = world::MATERIAL_GRAVEL, density = 1.0 }]
+        let only_gravel = world::ScatterRule{ cx = 0, cy = 0, count = 5, seed = 3, densities = dens[..], other_density = 0.0, attempts = 400, .. }
+        let mut g: [5]world::ScatterInstance
+        let on = world::expand_scatter{ rule = only_gravel, terrain, placed = none, out = g[..] }
+        @require(&t, on.len == 5)
+        let mut off: u32 = 0
+        for s in on { if world::sample_material{ terrain, pos = s.pos } != world::MATERIAL_GRAVEL { off = off + 1 } }
+        @expect(&t, off == 0)
+    }
+}

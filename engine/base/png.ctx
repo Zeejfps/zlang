@@ -1,3 +1,6 @@
+// PNG: a reader (`decode`, below: 8-bit gray/RGB/RGBA and 16-bit gray, real inflate), gray writers
+// (`encode_gray8/16`, `save_gray8/16`, below), and this encoder.
+//
 // A PNG encoder for 8-bit RGB and RGBA images, for screenshots: the pixels go into zlib's stored
 // (uncompressed) deflate blocks, so a file is a little larger than its pixels and takes no time
 // to make. Any PNG reader takes it.
@@ -212,5 +215,442 @@ namespace png {
         defer _ = alloc::resize(u8, S){ realloc, &heap, mem = buf, count = 0 }
         let bytes = encode{ image, alpha, bottom_up, into = buf }
         _ = try fs::write_all{ &fs, path, bytes }
+    }
+}
+
+// ---- gray writers: 8-bit and 16-bit grayscale, stored deflate blocks, rows top first.
+//
+//   let bytes = try png::encode_gray16(S){ realloc, &heap, width, height, pixels }   // pixels: []u16, top row first
+//   try png::save_gray8(S){ &fs, realloc, &heap, path, width, height, pixels }       // pixels: []u8
+//
+// 16-bit samples are written big-endian, as PNG stores them.
+namespace png {
+    // The size of a file whose rows' bytes before deflate (filter bytes included) are `raw`.
+    fn stored_size { raw: usize } -> usize {
+        let blocks = if raw == 0 { 1 } else { (raw + BLOCK - 1) / BLOCK }
+        let zlib = 2 + blocks * 5 + raw + 4
+        return 8 + (12 + 13) + (12 + zlib) + 12
+    }
+
+    // A PNG of `raw` (each row: filter byte 0, then its bytes) in stored deflate blocks, into
+    // memory from the allocator. `color_type` and `bit_depth` are IHDR's.
+    fn encode_stored(S) { realloc: alloc::Fn(S), mut heap: S, width: u32, height: u32, bit_depth: u8, color_type: u8, raw: []u8 } -> ![]mut u8 {
+        let size = stored_size{ raw = raw.len }
+        let out = try alloc::make(u8, S){ realloc, &heap, count = size }
+        let mut w = Writer{ out, at = 0 }
+        let signature = [0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n']
+        put{ &w, bytes = signature[..] }
+        let ihdr_start = begin_chunk{ &w, kind = "IHDR", len = 13 }
+        put_u32{ &w, n = width }
+        put_u32{ &w, n = height }
+        put_u8{ &w, n = bit_depth }
+        put_u8{ &w, n = color_type }
+        put_u8{ &w, n = 0 }
+        put_u8{ &w, n = 0 }
+        put_u8{ &w, n = 0 }
+        end_chunk{ &w, start = ihdr_start }
+        let blocks = if raw.len == 0 { 1 } else { (raw.len + BLOCK - 1) / BLOCK }
+        let idat_start = begin_chunk{ &w, kind = "IDAT", len = @as(u32, 2 + blocks * 5 + raw.len + 4) }
+        put_u8{ &w, n = 0x78 }
+        put_u8{ &w, n = 0x01 }
+        let mut done: usize = 0
+        for k in 0..blocks {
+            let n = @min(raw.len - done, BLOCK)
+            put_u8{ &w, n = if k + 1 == blocks { 1 } else { 0 } }
+            put_u16_le{ &w, n = @as(u16, n) }
+            put_u16_le{ &w, n = ~@as(u16, n) }
+            put{ &w, bytes = raw[done..done + n] }
+            done = done + n
+        }
+        put_u32{ &w, n = adler32{ adler = 1, bytes = raw } }
+        end_chunk{ &w, start = idat_start }
+        let iend_start = begin_chunk{ &w, kind = "IEND", len = 0 }
+        end_chunk{ &w, start = iend_start }
+        if w.at != size { @panic("png::encode_stored: the size was miscounted") }
+        return out
+    }
+
+    // An 8-bit grayscale PNG of width * height samples, top row first.
+    fn encode_gray8(S) { realloc: alloc::Fn(S), mut heap: S, width: u32, height: u32, pixels: []u8 } -> ![]mut u8 {
+        let w = @as(usize, width)
+        let h = @as(usize, height)
+        if pixels.len != w * h { @panic("png::encode_gray8: pixels must be width * height") }
+        let row = 1 + w
+        let raw = try alloc::make(u8, S){ realloc, &heap, count = row * h }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = raw, count = 0 }
+        for y in 0..h {
+            raw[y * row] = 0
+            slice::copy(u8){ dst = raw[y * row + 1..(y + 1) * row], src = pixels[y * w..(y + 1) * w] }
+        }
+        return encode_stored(S){ realloc, &heap, width, height, bit_depth = 8, color_type = 0, raw }
+    }
+
+    // A 16-bit grayscale PNG of width * height samples, top row first.
+    fn encode_gray16(S) { realloc: alloc::Fn(S), mut heap: S, width: u32, height: u32, pixels: []u16 } -> ![]mut u8 {
+        let w = @as(usize, width)
+        let h = @as(usize, height)
+        if pixels.len != w * h { @panic("png::encode_gray16: pixels must be width * height") }
+        let row = 1 + w * 2
+        let raw = try alloc::make(u8, S){ realloc, &heap, count = row * h }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = raw, count = 0 }
+        for y in 0..h {
+            raw[y * row] = 0
+            for x in 0..w {
+                let v = pixels[y * w + x]
+                raw[y * row + 1 + x * 2] = @trunc(u8, v >> 8)
+                raw[y * row + 2 + x * 2] = @trunc(u8, v)
+            }
+        }
+        return encode_stored(S){ realloc, &heap, width, height, bit_depth = 16, color_type = 0, raw }
+    }
+
+    fn save_gray8(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, path: []u8, width: u32, height: u32, pixels: []u8 } -> ! {
+        let bytes = try encode_gray8(S){ realloc, &heap, width, height, pixels }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = bytes, count = 0 }
+        _ = try fs::write_all{ &fs, path, bytes }
+    }
+
+    fn save_gray16(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, path: []u8, width: u32, height: u32, pixels: []u16 } -> ! {
+        let bytes = try encode_gray16(S){ realloc, &heap, width, height, pixels }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = bytes, count = 0 }
+        _ = try fs::write_all{ &fs, path, bytes }
+    }
+}
+
+// ---- the reader: 8-bit gray, RGB and RGBA and 16-bit gray, not interlaced, any of the five row
+// filters, IDAT's zlib stream with stored, fixed and dynamic Huffman blocks. CRCs and the
+// Adler-32 are checked. Bad data is an error (`malformed`, `unsupported`), never a panic.
+//
+//   let image = try png::decode(S){ realloc, &heap, bytes }
+//   defer png::free_decoded(S){ realloc, &heap, image }
+//   let h = png::read_gray16{ image, x, y }                    // y = 0 is the top row
+namespace png {
+    error malformed{ why: []u8 }
+    error unsupported{ why: []u8 }
+
+    enum Format: u8 { gray8, gray16, rgb8, rgba8 }
+
+    // Decoded samples, rows top first, no filter bytes: width * bytes_per_pixel per row. 16-bit
+    // samples are big-endian, as in the file (read_gray16 reads one).
+    struct Decoded { width: u32, height: u32, format: Format, data: []mut u8 }
+
+    // The largest side decode takes: keeps width * height * 4 far from overflow.
+    const MAX_SIDE: u32 = 16384
+
+    fn bytes_per_pixel { format: Format } -> usize {
+        return match format { gray8 => 1, gray16 => 2, rgb8 => 3, rgba8 => 4 }
+    }
+
+    fn read_gray16 { image: Decoded, x: u32, y: u32 } -> u16 {
+        let at = (@as(usize, y) * @as(usize, image.width) + @as(usize, x)) * 2
+        return (@as(u16, image.data[at]) << 8) | @as(u16, image.data[at + 1])
+    }
+
+    fn free_decoded(S) { realloc: alloc::Fn(S), mut heap: S, image: Decoded } {
+        _ = alloc::resize(u8, S){ realloc, &heap, mem = image.data, count = 0 }
+    }
+
+    fn read_be32 { b: []u8, at: usize } -> u32 {
+        return (@as(u32, b[at]) << 24) | (@as(u32, b[at + 1]) << 16) | (@as(u32, b[at + 2]) << 8) | @as(u32, b[at + 3])
+    }
+
+    fn decode(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8 } -> !Decoded {
+        let signature = [0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n']
+        if bytes.len < 8 or bytes[..8] != signature[..] { return malformed{ why = "not a PNG signature" } }
+        // First pass: the header, and the IDAT chunks' total size.
+        let mut at: usize = 8
+        let mut seen_header = false
+        let mut seen_end = false
+        let mut width: u32 = 0
+        let mut height: u32 = 0
+        let mut format = Format::gray8
+        let mut idat_size: usize = 0
+        while at < bytes.len and not seen_end {
+            if bytes.len - at < 12 { return malformed{ why = "a chunk is cut short" } }
+            let len = @as(usize, read_be32{ b = bytes, at })
+            if len > bytes.len - at - 12 { return malformed{ why = "a chunk is cut short" } }
+            let kind = bytes[at + 4..at + 8]
+            let body = bytes[at + 8..at + 8 + len]
+            let crc = read_be32{ b = bytes, at = at + 8 + len }
+            if crc32{ crc = 0, bytes = bytes[at + 4..at + 8 + len] } != crc { return malformed{ why = "a chunk's CRC is wrong" } }
+            if not seen_header and kind != "IHDR" { return malformed{ why = "the first chunk is not IHDR" } }
+            if kind == "IHDR" {
+                if seen_header { return malformed{ why = "two IHDR chunks" } }
+                if len != 13 { return malformed{ why = "IHDR is not 13 bytes" } }
+                seen_header = true
+                width = read_be32{ b = body, at = 0 }
+                height = read_be32{ b = body, at = 4 }
+                let depth = body[8]
+                let color = body[9]
+                if width == 0 or height == 0 { return malformed{ why = "an empty image" } }
+                if width > MAX_SIDE or height > MAX_SIDE { return unsupported{ why = "a side over 16384 pixels" } }
+                if body[10] != 0 { return malformed{ why = "unknown compression method" } }
+                if body[11] != 0 { return malformed{ why = "unknown filter method" } }
+                if body[12] != 0 { return unsupported{ why = "interlaced" } }
+                if color == 0 and depth == 8 { format = Format::gray8 }
+                else if color == 0 and depth == 16 { format = Format::gray16 }
+                else if color == 2 and depth == 8 { format = Format::rgb8 }
+                else if color == 6 and depth == 8 { format = Format::rgba8 }
+                else { return unsupported{ why = "only 8-bit gray, RGB, RGBA and 16-bit gray" } }
+            } else if kind == "IDAT" {
+                idat_size = idat_size + len
+            } else if kind == "IEND" {
+                seen_end = true
+            } else if (kind[0] & 0x20) == 0 {
+                return unsupported{ why = "an unknown critical chunk (palette?)" }
+            }
+            at = at + 12 + len
+        }
+        if not seen_header { return malformed{ why = "no IHDR" } }
+        if not seen_end { return malformed{ why = "no IEND" } }
+        if idat_size == 0 { return malformed{ why = "no IDAT" } }
+
+        // Second pass: the IDAT chunks' bytes as one zlib stream.
+        let zlib = try alloc::make(u8, S){ realloc, &heap, count = idat_size }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = zlib, count = 0 }
+        at = 8
+        let mut filled: usize = 0
+        while at < bytes.len {
+            let len = @as(usize, read_be32{ b = bytes, at })
+            let kind = bytes[at + 4..at + 8]
+            if kind == "IDAT" {
+                slice::copy(u8){ dst = zlib[filled..filled + len], src = bytes[at + 8..at + 8 + len] }
+                filled = filled + len
+            }
+            if kind == "IEND" { break }
+            at = at + 12 + len
+        }
+
+        let bpp = bytes_per_pixel{ format }
+        let row = @as(usize, width) * bpp
+        let raw = try alloc::make(u8, S){ realloc, &heap, count = (row + 1) * @as(usize, height) }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = raw, count = 0 }
+        try inflate_zlib{ src = zlib, out = raw }
+
+        let data = try alloc::make(u8, S){ realloc, &heap, count = row * @as(usize, height) }
+        unfilter{ raw, out = data, row, bpp, height = @as(usize, height) } iferr err{ error } {
+            _ = alloc::resize(u8, S){ realloc, &heap, mem = data, count = 0 }
+            return error
+        }
+        return Decoded{ width, height, format, data }
+    }
+
+    fn paeth { a: u8, b: u8, c: u8 } -> u8 {
+        let p = @as(i32, a) + @as(i32, b) - @as(i32, c)
+        let pa = abs_i32{ x = p - @as(i32, a) }
+        let pb = abs_i32{ x = p - @as(i32, b) }
+        let pc = abs_i32{ x = p - @as(i32, c) }
+        if pa <= pb and pa <= pc { return a }
+        if pb <= pc { return b }
+        return c
+    }
+
+    fn abs_i32 { x: i32 } -> i32 { return if x < 0 { -x } else { x } }
+
+    // Undoes each row's filter: raw rows are a filter byte then `row` bytes.
+    fn unfilter { raw: []u8, out: []mut u8, row: usize, bpp: usize, height: usize } -> ! {
+        for y in 0..height {
+            let filter = raw[y * (row + 1)]
+            if filter > 4 { return malformed{ why = "an unknown row filter" } }
+            let src = raw[y * (row + 1) + 1..(y + 1) * (row + 1)]
+            let base = y * row
+            for x in 0..row {
+                let a: u8 = if x >= bpp { out[base + x - bpp] } else { 0 }
+                let b: u8 = if y > 0 { out[base - row + x] } else { 0 }
+                let c: u8 = if x >= bpp and y > 0 { out[base - row + x - bpp] } else { 0 }
+                let predicted: u8 = match filter {
+                    1 => a,
+                    2 => b,
+                    3 => @trunc(u8, (@as(u32, a) + @as(u32, b)) / 2),
+                    4 => paeth{ a, b, c },
+                    else => 0,
+                }
+                out[base + x] = src[x] +% predicted
+            }
+        }
+    }
+
+    // ---- inflate (RFC 1950 zlib around RFC 1951 deflate), after zlib's puff.c: canonical
+    // Huffman codes decoded a bit at a time. `out` must be exactly the stream's size.
+
+    struct Bits { src: []u8, at: usize, buf: u32, count: u32 }
+
+    // The next n (0..24) bits, least significant first.
+    fn read_bits { mut s: Bits, n: u32 } -> !u32 {
+        let mut v = s.buf
+        while s.count < n {
+            if s.at >= s.src.len { return malformed{ why = "the compressed data ends early" } }
+            v = v | (@as(u32, s.src[s.at]) << s.count)
+            s.at = s.at + 1
+            s.count = s.count + 8
+        }
+        s.buf = v >> n
+        s.count = s.count - n
+        return v & ((@as(u32, 1) << n) - 1)
+    }
+
+    // A canonical Huffman code: how many codes of each length, and the symbols in code order.
+    struct Huffman { counts: [16]u16, symbols: [320]u16 }
+
+    // Builds the code from each symbol's length (0: unused). Over-subscribed lengths are an error;
+    // an incomplete code is allowed (a single distance code is one).
+    fn build_huffman { lengths: []u8 } -> !Huffman {
+        let mut h: Huffman
+        for len in lengths { h.counts[len] = h.counts[len] + 1 }
+        if @as(usize, h.counts[0]) == lengths.len { return h }
+        let mut left: i32 = 1
+        for len in 1..16 {
+            left = left * 2 - @as(i32, h.counts[len])
+            if left < 0 { return malformed{ why = "an over-subscribed Huffman code" } }
+        }
+        let mut offsets: [16]u16
+        for len in 1..15 { offsets[len + 1] = offsets[len] + h.counts[len] }
+        for len at sym in lengths {
+            if len != 0 {
+                h.symbols[offsets[len]] = @as(u16, sym)
+                offsets[len] = offsets[len] + 1
+            }
+        }
+        return h
+    }
+
+    fn decode_symbol { mut s: Bits, h: Huffman } -> !u16 {
+        let mut code: i32 = 0
+        let mut first: i32 = 0
+        let mut index: i32 = 0
+        for len in 1..16 {
+            code = code | @as(i32, try read_bits{ &s, n = 1 })
+            let count = @as(i32, h.counts[len])
+            if code - count < first { return h.symbols[index + (code - first)] }
+            index = index + count
+            first = (first + count) << 1
+            code = code << 1
+        }
+        return malformed{ why = "a Huffman code that isn't in the table" }
+    }
+
+    const LENGTH_BASE: [29]u16 = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+    const LENGTH_EXTRA: [29]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+    const DIST_BASE: [30]u16 = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+    const DIST_EXTRA: [30]u8 = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+    const CODE_LENGTH_ORDER: [19]u8 = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+    fn inflate_zlib { src: []u8, out: []mut u8 } -> ! {
+        if src.len < 6 { return malformed{ why = "the zlib stream is too short" } }
+        let cmf = src[0]
+        let flg = src[1]
+        if (cmf & 0x0F) != 8 { return malformed{ why = "zlib method is not deflate" } }
+        if (cmf >> 4) > 7 { return malformed{ why = "zlib window over 32K" } }
+        if ((@as(u32, cmf) << 8) | @as(u32, flg)) % 31 != 0 { return malformed{ why = "zlib header check fails" } }
+        if (flg & 0x20) != 0 { return unsupported{ why = "a zlib preset dictionary" } }
+        let mut s = Bits{ src = src[..src.len - 4], at = 2, buf = 0, count = 0 }
+        let n = try inflate{ &s, out }
+        if n != out.len { return malformed{ why = "the image data is short" } }
+        if adler32{ adler = 1, bytes = out } != read_be32{ b = src, at = src.len - 4 } { return malformed{ why = "the Adler-32 is wrong" } }
+    }
+
+    // Inflates into `out`; returns the bytes written. More than out.len is an error.
+    fn inflate { mut s: Bits, out: []mut u8 } -> !usize {
+        let mut n: usize = 0
+        while true {
+            let last = try read_bits{ &s, n = 1 }
+            let kind = try read_bits{ &s, n = 2 }
+            if kind == 0 {
+                // Stored: to a byte boundary, then LEN, NLEN and the bytes.
+                s.buf = 0
+                s.count = 0
+                if s.src.len - s.at < 4 { return malformed{ why = "a stored block is cut short" } }
+                let len = @as(usize, s.src[s.at]) | (@as(usize, s.src[s.at + 1]) << 8)
+                let nlen = @as(usize, s.src[s.at + 2]) | (@as(usize, s.src[s.at + 3]) << 8)
+                if len != (~nlen & 0xFFFF) { return malformed{ why = "a stored block's length check fails" } }
+                s.at = s.at + 4
+                if s.src.len - s.at < len { return malformed{ why = "a stored block is cut short" } }
+                if out.len - n < len { return malformed{ why = "more image data than the image holds" } }
+                slice::copy(u8){ dst = out[n..n + len], src = s.src[s.at..s.at + len] }
+                s.at = s.at + len
+                n = n + len
+            } else if kind == 1 {
+                let mut lengths: [320]u8
+                for i in 0..144 { lengths[i] = 8 }
+                for i in 144..256 { lengths[i] = 9 }
+                for i in 256..280 { lengths[i] = 7 }
+                for i in 280..288 { lengths[i] = 8 }
+                for i in 288..318 { lengths[i] = 5 }
+                let lit = try build_huffman{ lengths = lengths[..288] }
+                let dist = try build_huffman{ lengths = lengths[288..318] }
+                n = try inflate_codes{ &s, out, n, lit, dist }
+            } else if kind == 2 {
+                let nlen = @as(usize, try read_bits{ &s, n = 5 }) + 257
+                let ndist = @as(usize, try read_bits{ &s, n = 5 }) + 1
+                let ncode = @as(usize, try read_bits{ &s, n = 4 }) + 4
+                if nlen > 286 or ndist > 30 { return malformed{ why = "too many Huffman codes" } }
+                let mut code_lengths: [19]u8
+                for i in 0..ncode { code_lengths[CODE_LENGTH_ORDER[i]] = @as(u8, try read_bits{ &s, n = 3 }) }
+                let lencode = try build_huffman{ lengths = code_lengths[..] }
+                let mut lengths: [320]u8
+                let mut i: usize = 0
+                while i < nlen + ndist {
+                    let sym = try decode_symbol{ &s, h = lencode }
+                    if sym < 16 {
+                        lengths[i] = @as(u8, sym)
+                        i = i + 1
+                    } else {
+                        let mut value: u8 = 0
+                        let mut repeat: usize = 0
+                        if sym == 16 {
+                            if i == 0 { return malformed{ why = "a repeat with nothing before it" } }
+                            value = lengths[i - 1]
+                            repeat = 3 + @as(usize, try read_bits{ &s, n = 2 })
+                        } else if sym == 17 {
+                            repeat = 3 + @as(usize, try read_bits{ &s, n = 3 })
+                        } else {
+                            repeat = 11 + @as(usize, try read_bits{ &s, n = 7 })
+                        }
+                        if i + repeat > nlen + ndist { return malformed{ why = "code lengths run past their count" } }
+                        for _ in 0..repeat {
+                            lengths[i] = value
+                            i = i + 1
+                        }
+                    }
+                }
+                if lengths[256] == 0 { return malformed{ why = "no end-of-block code" } }
+                let lit = try build_huffman{ lengths = lengths[..nlen] }
+                let dist = try build_huffman{ lengths = lengths[nlen..nlen + ndist] }
+                n = try inflate_codes{ &s, out, n, lit, dist }
+            } else {
+                return malformed{ why = "a reserved block type" }
+            }
+            if last == 1 { break }
+        }
+        return n
+    }
+
+    // One Huffman block's symbols into out from `n`; returns the new end.
+    fn inflate_codes { mut s: Bits, out: []mut u8, n: usize, lit: Huffman, dist: Huffman } -> !usize {
+        let mut at = n
+        while true {
+            let sym = try decode_symbol{ &s, h = lit }
+            if sym < 256 {
+                if at >= out.len { return malformed{ why = "more image data than the image holds" } }
+                out[at] = @trunc(u8, sym)
+                at = at + 1
+            } else if sym == 256 {
+                break
+            } else {
+                let k = @as(usize, sym - 257)
+                if k >= 29 { return malformed{ why = "a bad length code" } }
+                let len = @as(usize, LENGTH_BASE[k]) + @as(usize, try read_bits{ &s, n = @as(u32, LENGTH_EXTRA[k]) })
+                let d = @as(usize, try decode_symbol{ &s, h = dist })
+                if d >= 30 { return malformed{ why = "a bad distance code" } }
+                let back = @as(usize, DIST_BASE[d]) + @as(usize, try read_bits{ &s, n = @as(u32, DIST_EXTRA[d]) })
+                if back > at { return malformed{ why = "a distance before the start" } }
+                if out.len - at < len { return malformed{ why = "more image data than the image holds" } }
+                for _ in 0..len {
+                    out[at] = out[at - back]
+                    at = at + 1
+                }
+            }
+        }
+        return at
     }
 }

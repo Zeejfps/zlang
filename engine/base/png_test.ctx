@@ -1,0 +1,133 @@
+// png's reader and writers. The two zlib-compressed files below were made once with Python's zlib
+// (level 9), each row with filter type y % 5, the IDAT split in two chunks:
+//   ZLIB_GRAY16: 7 x 5, 16-bit gray, sample (x, y) = x * 1000 + y * 7919 + 300: fixed Huffman.
+//   ZLIB_RGB8: 12 x 8, 8-bit RGB, pixel (x, y) = ((x*11 + y*3) & 255, (x*x + y*7) & 255, ((x^y)*5) & 255):
+//   dynamic Huffman.
+namespace png_tests {
+    const ZLIB_GRAY16: []u8 = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x07\x00\x00\x00\x05\x10\x00\x00\x00\x00\xfc\x61\x75\x47\x00\x00\x00\x1a\x49\x44\x41\x54\x78\xda\x63\x60\xd4\x61\x15\xe1\xf8\xc3\xf3\x44\xe0\x8c\xc8\x16\x89\x39\x8c\x0a\xd2\x2c\x2f\x98\x5f\xb0\xf9\xa6\xb1\x1e\x00\x00\x00\x1b\x49\x44\x41\x54\x40\x21\x93\xfc\x7b\xb9\xf7\xf2\x70\xc8\x6c\xf7\x45\xe8\x0d\x02\xb2\xc8\xbf\x67\x41\x82\x00\x37\x38\x1f\xa6\xcd\x40\x17\x27\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82"
+
+    const ZLIB_RGB8: []u8 = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x0c\x00\x00\x00\x08\x08\x02\x00\x00\x00\x42\x86\x89\xa6\x00\x00\x00\x6e\x49\x44\x41\x54\x78\xda\x7d\x4f\x3d\x4b\x03\x51\x10\xdc\xe7\xde\x66\xbd\x37\x5e\xd6\x98\x8b\x70\x16\x07\x72\x11\x45\x22\xf8\x51\xa4\x30\x85\xb1\x88\x85\x58\x04\x2c\x2c\xec\x22\xd8\x59\x88\x4d\x0a\x6b\xfd\x11\xfe\x35\x7f\xc4\xab\xb7\xf1\x34\x60\xa7\x30\x0c\x53\xcc\x0c\x33\x44\x44\x08\xb2\x9d\xc5\xdd\xdc\x46\x9b\xe5\xb8\xaa\x2e\x87\xf5\xcd\x49\x73\x77\x71\xb0\x98\x1f\x3d\x3d\x9c\x2e\x97\xe3\xc0\x2a\x08\x0e\x36\x88\x43\x0d\xb9\x03\x86\xc2\x61\x86\x9e\xa3\x3d\x06\xe8\x1c\x00\x00\x00\x6f\x49\x44\x41\x54\x6f\x18\xf8\x5a\x6b\x62\x35\xd6\xc4\xea\x7f\xea\x4e\x37\x6a\xe6\x2a\xa4\x1d\x57\x2d\x75\xdd\x35\x27\x8d\xae\x28\x75\xc3\xb5\x20\xed\x7a\xf6\x9d\x08\x91\x59\x58\xda\xe8\xe7\x4f\xc1\x2f\xe2\x4a\x90\x35\xd5\xce\xb0\xdc\xdb\x6f\x8e\x47\xf5\xf9\x99\xcc\x26\x34\xbf\xb2\xfb\xdb\xf8\xb8\x98\x3e\xbf\x4c\x5e\xdf\xae\xdf\x3f\x66\x61\xeb\xb0\x6e\xdf\x81\x13\x44\xa0\x09\xb9\x00\x09\x85\xc0\xa6\xe8\x09\xfa\x09\x03\x59\x0d\xf7\xff\xf9\x0b\xf6\x24\x30\xd9\x26\xbf\x02\xd4\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82"
+
+    #test
+    fn a_16_bit_gray_image_round_trips { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let w: u32 = 257
+        let ht: u32 = 3
+        let pixels = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = 257 * 3 }
+        for p at i in pixels { _ = p; pixels[i] = @trunc(u16, i *% 40503) }
+        let bytes = try png::encode_gray16(heap::Heap){ realloc = heap::alloc, heap = &h, width = w, height = ht, pixels }
+        let image = try png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes }
+        @require(&t, image.format == png::Format::gray16)
+        @expect(&t, image.width == 257)
+        @expect(&t, image.height == 3)
+        let mut same = true
+        for y in 0..ht {
+            for x in 0..w {
+                if png::read_gray16{ image, x, y } != pixels[y * w + x] { same = false }
+            }
+        }
+        @expect(&t, same)
+    }
+
+    #test
+    fn an_8_bit_gray_image_round_trips_across_stored_blocks { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // 300 x 300: more than one 64 KiB stored block.
+        let pixels = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 300 * 300 }
+        for p at i in pixels { _ = p; pixels[i] = @trunc(u8, i *% 7 +% i / 300) }
+        let bytes = try png::encode_gray8(heap::Heap){ realloc = heap::alloc, heap = &h, width = 300, height = 300, pixels }
+        let image = try png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes }
+        @require(&t, image.format == png::Format::gray8)
+        let got: []u8 = image.data
+        let want: []u8 = pixels
+        @expect(&t, got == want)
+    }
+
+    #test
+    fn the_rgb_encoder_output_decodes { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 5 * 4 * 4 }
+        for p at i in rgba { _ = p; rgba[i] = @trunc(u8, i * 3) }
+        let image = png::Image{ width = 5, height = 4, rgba }
+        let buf = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = png::encoded_size{ width = 5, height = 4, alpha = true } }
+        let bytes = png::encode{ image, alpha = true, bottom_up = false, into = buf }
+        let d = try png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes }
+        @require(&t, d.format == png::Format::rgba8)
+        let got: []u8 = d.data
+        let want: []u8 = rgba
+        @expect(&t, got == want)
+    }
+
+    #test
+    fn a_fixed_huffman_16_bit_file_with_every_filter_decodes { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let image = try png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = ZLIB_GRAY16 }
+        @require(&t, image.format == png::Format::gray16)
+        @require(&t, image.width == 7 and image.height == 5)
+        let mut wrong: u32 = 0
+        for y in 0..5 {
+            for x in 0..7 {
+                let want = @as(u16, x * 1000 + y * 7919 + 300)
+                if png::read_gray16{ image, x = @as(u32, x), y = @as(u32, y) } != want { wrong = wrong + 1 }
+            }
+        }
+        @expect(&t, wrong == 0)
+    }
+
+    #test
+    fn a_dynamic_huffman_rgb_file_decodes { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let image = try png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = ZLIB_RGB8 }
+        @require(&t, image.format == png::Format::rgb8)
+        @require(&t, image.width == 12 and image.height == 8)
+        let mut wrong: u32 = 0
+        for y in 0..8 {
+            for x in 0..12 {
+                let at = (y * 12 + x) * 3
+                if image.data[at] != @trunc(u8, x * 11 + y * 3) { wrong = wrong + 1 }
+                if image.data[at + 1] != @trunc(u8, x * x + y * 7) { wrong = wrong + 1 }
+                if image.data[at + 2] != @trunc(u8, (x ^ y) * 5) { wrong = wrong + 1 }
+            }
+        }
+        @expect(&t, wrong == 0)
+    }
+
+    // Every cut-short copy and every one-byte change is an error value, never a panic or a
+    // wrong image passing silently.
+    #test
+    fn bad_files_are_errors { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let src = ZLIB_RGB8
+        let mut accepted: u32 = 0
+        for n in 0..src.len {
+            if png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = src[..n] } is ok { accepted = accepted + 1 }
+        }
+        @expect(&t, accepted == 0)
+        let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = src.len }
+        let mut changed_ok: u32 = 0
+        for i in 0..src.len {
+            slice::copy(u8){ dst = copy, src }
+            copy[i] = copy[i] ^ 0x5A
+            if png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes = copy } is ok { changed_ok = changed_ok + 1 }
+        }
+        // A changed byte inside an ancillary chunk could pass; this file has none.
+        @expect(&t, changed_ok == 0)
+    }
+
+    // The inflater itself on broken streams (no CRC in the way): each is an error, none panic.
+    #test
+    fn broken_deflate_streams_are_errors { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 64 }
+        // Reserved block type 3.
+        @expect(&t, png::inflate_zlib{ src = "\x78\x01\x07\x00\x00\x00\x01", out } is png::malformed)
+        // A stored block whose NLEN doesn't match.
+        @expect(&t, png::inflate_zlib{ src = "\x78\x01\x01\x05\x00\x00\x00abcde\x00\x00\x00\x00", out } is png::malformed)
+        // A good stored block that is longer than the output.
+        @expect(&t, png::inflate_zlib{ src = "\x78\x01\x01\x05\x00\xfa\xffabcde\x05\xc8\x01\xf0", out = out[..3] } is png::malformed)
+        // A good stored block: "abcde".
+        @expect(&t, png::inflate_zlib{ src = "\x78\x01\x01\x05\x00\xfa\xffabcde\x05\xc8\x01\xf0", out = out[..5] } is ok)
+        let got: []u8 = out[..5]
+        @expect(&t, got == "abcde")
+    }
+}
