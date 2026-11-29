@@ -92,7 +92,7 @@ input ─► game logic (data only) ─► requests ─► physics step ─► w
 - **The forward path ignores** textures, materials, terrain layers, `atmosphere`, `interiors`; it draws a viewmodel as a plain instance and leaves hidden ones out.
 - **Out of scope for the slice**, each with its reason:
   - Metal backend (and macOS, Linux builds): time.
-  - TAA and the upscaler: STEP6-PENDING **in progress (render step 6)**; RENDER_STATUS.md.
+  - The upscaler (FSR through its C API, or our own temporal upscaling). Reason: the user stopped the render slice after TAA; RENDER_STATUS.md, Open issues.
   - CDLOD terrain: four cells within 256 m, each one full-resolution mesh, meshlet-culled (PIPELINE.md, Terrain).
   - GPU grass, clouds, froxel fog, weather: not in the slice's render steps (PIPELINE.md, Terrain and Sky).
   - Four sun cascades on the visibility path: the RT scene holds the whole 256 m world, so one ray per pixel replaces them (PIPELINE.md, Frame).

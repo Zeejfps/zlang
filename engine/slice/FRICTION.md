@@ -6,44 +6,52 @@ Entry form: **Area** · what happened · fix or workaround (where it lives) · s
 
 ## Top friction
 
-Most important first.
+Most important first, over the whole log.
 
-1. **31**: seams between Box3D height fields: three tries failed; fixed only by patching Box3D.
-2. **30**: Box3D height fields are Y up; the rotated field made rays miss 127 in 200 and the character flicker between grounded and airborne.
-3. **8**: no reflection: every component is listed in six places; a missed line silently drops it from saves.
-4. **38, 39, 82**: Vulkan typed by hand with no validation layers: wrong enum values, `s_type`s and hazards are silent.
-5. **40, 89**: frame pacing slipped for whole runs (fence-braked CPU), and after a stall wall deltas read near zero; present-wait and `render::pace_delta` fix the first, render reporting vblanks per present would fix the second. Every frame loop needs both.
-6. **88**: mouse look sampled on wall time while positions move on the game clock: 223 of 719 frames judder. DESIGN.md's Frame loop doesn't name the look's clock.
-7. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
-8. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
-9. **27**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
-10. **21**: std lists panic on a size-0 type, the natural form of a tag component.
-11. **195**: `smoothness` failed in the suite on every run since e7061e2e: Windows paces a fully covered window at its 15.6 ms timer tick, and a suite's later windows opened behind another app's maximized window. Scripted windowed runs now stay on top.
-12. **139**: atomic-append meshlet order made coplanar depth ties change between runs (0.2 % of pixels); fixed by a 10-bit per-meshlet key under 22 bits of depth. PIPELINE.md named no tie-break.
-13. **185, 222**: the rock set's occlusion was all zero and every test passed (0 is in range); it drew rock black in shade and had darkened the colour the slice was tuned with.
-14. **218**: another agent's half-done seam edits kept the shared tree from compiling for an hour; seam edits must land first, compiling.
-15. **177**: a TLAS refit over rows that changed BLAS gave other shadows (up to 97 % of pixels) with no validation message.
+1. **255, 243**: the cabin was built without the Interior volume PLAN requires and nothing checked (no content rule, no leak check); GI leaked outdoor light and fog in, and fast turns flashed tinted probe tiles, found by a person play-testing, not by a test.
+2. **31**: seams between Box3D height fields: three tries failed; fixed only by patching Box3D.
+3. **30**: Box3D height fields are Y up; the rotated field made rays miss 127 in 200 and the character flicker between grounded and airborne.
+4. **195**: `smoothness` failed in the suite on every run since e7061e2e: Windows paces a fully covered window at its 15.6 ms timer tick, and later windows opened behind another app's maximized window. Scripted windowed runs now stay on top.
+5. **228, 243, 261, 260**: temporal passes were tested only on settled shots (move, stop, compare); none looked at a frame mid-turn. `shot_now` and the cabin-turn line test frames in motion; anything that accumulates needs a settle rule and a motion test.
+6. **272 (192, 218, 239, 247, 249, 250)**: parallel renderer agents share one exe, one `run_all.sh`, one SPIR-V directory and seam files: locked exes, broken builds for an hour, the other's shaders and GPU load in measurements. Wants a build and log directory per agent, or worktrees.
+7. **139, 265**: atomic-append order made results differ between runs: coplanar depth ties (0.2 % of pixels; a 10-bit meshlet key fixed it) and radiance-cache insertions racing (bimodal shots once TAA jittered; worked around, not found). PIPELINE.md named no tie-break for either.
+8. **185, 222, 271**: the rock set's occlusion was all zero and every test passed (0 is in range); it darkened the colour the slice was tuned with. The data tests pinned counts and weren't even run. Tests must check properties, not ranges or sizes.
+9. **8**: no reflection: every component is listed in six places; a missed line silently drops it from saves.
+10. **38, 39, 82**: Vulkan typed by hand with no validation layers: wrong enum values, `s_type`s and hazards are silent.
+11. **199, 256, 223–226**: PLAN's one-sentence rules left the most open: the viewmodel (warp, lighting, shadows, motion vectors), portals (where they live, shape, open vs closed, state or definition), GI (clipmap sizes, cache contents, screen probes' prior, what a point at an opening uses).
+12. **40, 89**: frame pacing slipped for whole runs (fence-braked CPU), and after a stall wall deltas read near zero; present-wait and `render::pace_delta` fix the first, render reporting vblanks per present would fix the second.
+13. **88**: mouse look sampled on wall time while positions move on the game clock: 223 of 719 frames judder. DESIGN.md's Frame loop doesn't name the look's clock.
+14. **177**: a TLAS refit over rows that changed BLAS gave other shadows (up to 97 % of pixels) with no validation message.
+15. **248**: slangc's `int2 % int` gave unsigned remainders for negative components, silently; found only by a seam statistic.
+16. **237, 192**: a panic with the validation layer on left `slice_gi.exe` unkillable, holding the exe; the linker can't replace a running exe.
+17. **264**: jittered point-light shadow rays: no light size on the seam, and cm-scale occluders' penumbrae smeared under TAA; excluded after two attempts.
+18. **29, 113, 141, 150, 172, 193, 201, 238, 262**: heredoc and sed edits broke on apostrophes, `\n` and mixed CRLF/LF in nearly every agent's step.
+19. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
+20. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
+21. **27, 96**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
+22. **21**: std lists panic on a size-0 type, the natural form of a tag component.
 
 ## By area
 
 | Area | Count | Entries |
 |---|---|---|
-| ctxlang | 34 | 4–20, 83, 84, 94, 97–100, 108, 109, 114, 116, 118, 131, 132, 157, 158, 161 |
+| ctxlang | 36 | 4–20, 83, 84, 94, 97–100, 108, 109, 114, 116, 118, 131, 132, 157, 158, 161, 236, 246 |
 | std | 10 | 21–26, 85, 107, 162, 163 |
-| toolchain | 26 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135, 140, 141, 150, 164, 172, 184, 192, 193, 195, 201, 202, 218, 221 |
+| toolchain | 29 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135, 140, 141, 150, 164, 172, 184, 192, 193, 195, 201, 202, 218, 221, 237, 238, 262 |
 | Box3D | 10 | 30–37, 86, 90 |
 | Vulkan | 16 | 38–40, 81, 82, 89, 120, 121, 138, 173, 178, 179, 197, 198, 209, 219 |
-| Slang | 9 | 41, 119, 137, 145–148, 196, 208 |
-| RT | 1 | 175 |
+| Slang | 11 | 41, 119, 137, 145–148, 196, 208, 248, 254 |
+| RT | 2 | 175, 241 |
 | meshoptimizer | 4 | 93, 101, 102, 152 |
 | glTF | 2 | 104, 129 |
 | KTX2 | 2 | 110, 133 |
 | Blender | 7 | 103, 111, 124–126, 130, 189 |
 | Codex | 1 | 127 |
-| assets | 7 | 128, 170, 185, 188, 190, 191, 222 |
-| plan | 93 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220 |
+| FSR | 1 | 268 |
+| assets | 9 | 128, 170, 185, 188, 190, 191, 222, 252, 259 |
+| plan | 132 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220, 223–235, 239, 240, 242–245, 247, 249–251, 253, 255–258, 260, 261, 263–267, 269–272 |
 
-Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–222 (render pipeline) sit together in their own section, in topic-file order.
+Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–272 (render pipeline) sit together in their own section, in topic-file order.
 
 # ctxlang
 
@@ -713,7 +721,7 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 
 # Render pipeline
 
-Entries 92–222, from the pipeline topic files in merge order; areas are mixed (see By area).
+Entries 92–272, from the pipeline topic files in merge order; areas are mixed (see By area).
 
 ## 92. msys2's meshoptimizer is a DLL only
 - **Area:** toolchain.
@@ -1632,9 +1640,359 @@ Entries 92–222, from the pipeline topic files in merge order; areas are mixed 
 - **Suggested real fix:** a canvas starting at `fill`'s defaults (AO 1, metallic 0), so a painter writes only what it changes; the view's workaround (185) goes once the slice picks up the new file.
 - Source: pipeline_textures.md 7.
 
+## 223. PLAN's GI clipmap bullet names no numbers
+- **Area:** plan.
+- **What happened:** "ray queries from cascaded probe clipmaps (irradiance + depth moments, probes pushed out of walls)" (PLAN, Lighting) names no cascade count, spacing, probe count, ray count, update rate, texel layout, hysteresis or push rule.
+- **Fix or workaround:** 4 cascades of 32 x 32 x 16 probes from 1 m, doubling; 32 rays an update; cascade 0 and Interior probes every 2 frames, cascade k every 4 x 2^(k-1); irradiance 6 x 6 RGBA16F and depth moments 8 x 8 RG16F octahedral with borders (DDGI); blend floor 0.15 with RTXGI's change detection; RTXGI's relocation in a probe's first 8 updates and its inside-geometry classification (PIPELINE.md, GI).
+- **Suggested real fix:** PLAN names the clipmap's budget (probes, rays a frame) and leaves the rest to PIPELINE.md.
+- Source: pipeline_gi.md 1.
+
+## 224. The radiance cache bullet leaves its contents open
+- **Area:** plan.
+- **What happened:** "a hashed world radiance cache (keys include cell coordinates)" doesn't say what it stores (outgoing radiance or irradiance), its size, its other keys, who fills it, how it ages, or how slot assignment stays deterministic with atomic inserts.
+- **Fix or workaround:** irradiance, the hit multiplying its own albedo and adding its emission; cells of 0.25 m doubling with distance, a 6-way normal bin and the Interior volume in the key; filled by every GI ray's hit (integer request sums: order-independent), shaded in its own pass (direct with shadow rays + the world probes: a bounce a frame), evicted after 60 unrequested frames; a key lands in the first free slot of its bucket, so slots vary but values don't.
+- **Suggested real fix:** PLAN: "a hashed world irradiance cache, keyed by cell, quantized position, normal and Interior, shaded per frame (direct + probes)".
+- Source: pipeline_gi.md 2.
+
+## 225. Screen probes: representation open, no rule for a pixel without history
+- **Area:** plan.
+- **What happened:** "screen probes for the final gather" leaves open representation, spacing, ray count, filtering and interpolation; PLAN (Lighting, Render pipeline) never says what a disoccluded or first-frame pixel gets.
+- **Fix or workaround:** one probe per 8 x 8 pixels at 720p (scaling with the height), 32 rays, L1 SH plus the exact irradiance at the probe's normal (230), a 5 x 5 spatial filter and reprojected temporal accumulation, pixels from the 4 nearest probes by plane distance and normal; without history, the world probes' light counts as 3 frames of history (see 243).
+- **Suggested real fix:** none beyond PIPELINE.md, GI.
+- Source: pipeline_gi.md 3.
+
+## 226. Interior probe volumes: the opening and the forward-era stand-ins
+- **Area:** plan.
+- **What happened:** "each Interior volume gets its own probe volume: no leaks through walls" doesn't say what a point at the opening uses, nor how the forward path's stand-ins (fog, aerial perspective, interior factor, ambient, the mouth's fill light) go away once GI lights interiors. With them left, the mine filled with sunlit fog (height fog at full density inside, lit by the sun).
+- **Fix or workaround:** inside a volume's box only its probes, outside only the clipmaps, blended within 1.5 m of an open face (`InteriorVolume.openings`); the cache never shares an entry across a volume's boundary; fog and aerial perspective skip the camera ray's stretches inside Interior boxes (PLAN, Volumes: "no sun or weather"); the seam gains `PointLight.fill` (the forward path's fill lights) and the visibility path ignores `Frame.interior` and `Frame.ambient`.
+- **Suggested real fix:** PLAN, Volumes: "Interior: occludes outside, no weather inside, own probe volume; an open face (a portal) blends its probes into the outdoors' over a band".
+- Source: pipeline_gi.md 4.
+
+## 227. SSR first is slower than the ray it falls back to
+- **Area:** plan.
+- **What happened:** "Specular: screen-space reflections, then a ray into the radiance cache": on the slice the ray alone is exact and cheap (render_demo's materials view: 282 000 reflection rays, 0.11 ms; the slice's start: 20 to 50 rays).
+- **Fix or workaround:** SSR excluded with its reason (PIPELINE.md, GI); one reflection ray below 0.4 roughness, blended into the probes' light above.
+- **Suggested real fix:** PLAN: "SSR where the ray budget is short (Metal's M1/M2), else the ray".
+- Source: pipeline_gi.md 5.
+
+## 228. No rule for reproducible shots of an accumulating renderer
+- **Area:** plan.
+- **What happened:** nothing in PLAN or PIPELINE.md says how a screenshot stays reproducible once every shot depends on the frames before it; the suite compares shots pixel for pixel across runs, with and without occlusion culling, across BLAS budgets.
+- **Fix or workaround:** the shot rule: `render::settle` clears GI and draws 64 frames from fixed seeds (PIPELINE.md, GI). The camera-cut line runs with `--gi off`, where no settling hides the first frame's culling.
+- **Suggested real fix:** PIPELINE.md, Frame: "anything that accumulates over frames has a settle rule".
+- Source: pipeline_gi.md 6.
+
+## 229. No response target for GI: 107 frames to follow a moved light
+- **Area:** plan.
+- **What happened:** PLAN's "~2-3 ms" and "no bake, the caches converge" don't say how fast GI must follow a change. A closed white room (albedo 0.5) with a jumping light took 107 frames to 90 % of the change with the first floors (probes every 4 frames at 0.03, cache 0.1).
+- **Fix or workaround:** near probes every 2 frames, farther cascades less often (same cost), floors 0.15 (probes) and 0.2 (cache), change detection in both: 48 frames to 90 %, 110 to 99 %.
+- **Suggested real fix:** PLAN, Lighting: a response target ("a moved light's bounce within half a second").
+- Source: pipeline_gi.md 7.
+
+## 230. L1 SH from hemisphere rays is 6 % low in the furnace
+- **Area:** plan (the math).
+- **What happened:** the furnace check (a sphere with an emitting cap: uniform analytic light) came out 6 % low settled. L1 SH projected from hemisphere rays weighs a ray by 0.5 + cos where irradiance wants 2 cos: up to a quarter low near the normal, light from below the horizon added.
+- **Fix or workaround:** each screen probe also keeps the exact cosine-weighted irradiance at its normal; a pixel gets it plus the SH's change toward its own normal: 0.2 % off settled.
+- **Suggested real fix:** none; PIPELINE.md, GI says why.
+- Source: pipeline_gi.md 8.
+
+## 231. A running-mean settle converged multi-bounce slowly
+- **Area:** plan.
+- **What happened:** settling by a running mean (1 / (n + 1)) left the furnace 12 % low after 64 frames (each bounce passes three temporal filters).
+- **Fix or workaround:** the first half of the settle frames blends with floors of 0.5, the second with the running floors: 0.2 % after 64.
+- **Suggested real fix:** none.
+- Source: pipeline_gi.md 9.
+
+## 232. Per-frame screen probe jitter flickers without TAA
+- **Area:** plan.
+- **What happened:** "placement jittered per frame" (the brief, after Lumen) without TAA: consecutive running frames differed by up to 30 levels.
+- **Fix or workaround:** placement fixed per tile (6 levels); per-frame jitter left to the TAA step (measured there: 266).
+- **Suggested real fix:** PIPELINE.md, AA: list the jitters TAA resolves.
+- Source: pipeline_gi.md 10.
+
+## 233. Physically dark interiors needed eye adaptation
+- **Area:** plan.
+- **What happened:** with the stand-ins gone, interiors are as dark as physics says (the cabin, not an Interior volume, a sixth of its old brightness; the mine with the lantern a fourteenth), and the view's interior exposure blend covers only Interior volumes.
+- **Fix or workaround:** eye adaptation on the visibility path from a luminance histogram (PIPELINE.md, GI, Exposure): never under the game's exposure, at most 8 times it.
+- **Suggested real fix:** PLAN, Rendering: auto-exposure is part of the post chain, with the game's exposure as its floor.
+- Source: pipeline_gi.md 11.
+
+## 234. Walls on round coordinates fell between cache cells
+- **Area:** plan.
+- **What happened:** near cells are 0.25 m; render_demo's rooms had walls exactly on cell borders, and each request's rounding split them between two cells (the radiance_cache view found no entry on whole walls).
+- **Fix or workaround:** the cell grid shifted by 0.371 of a cell; the debug view reads the triangle's point, not the depth's.
+- **Suggested real fix:** none.
+- Source: pipeline_gi.md 12.
+
+## 235. The frozen post pass reads exposure from host-written Globals
+- **Area:** plan (PIPELINE.md, Post).
+- **What happened:** eye adaptation needs the post pass's exposure from the GPU, but the post pass is the forward path's (frozen) and reads exposure from the frame's host-written Globals, which copies can't write.
+- **Fix or workaround:** the histogram read back with the frame slot (two frames late); the CPU writes the adapted exposure into the next frame's Globals.
+- **Suggested real fix:** the TAA/post step's own post pass reads exposure from a GPU buffer.
+- Source: pipeline_gi.md 13.
+
+## 236. `@as(u32, x)` of a negative i32 panics
+- **Area:** ctxlang.
+- **What happened:** hashing a volume's negative cell coordinate with `@as(u32, x)` panicked ("-1 is not representable in u32").
+- **Fix or workaround:** `@trunc(u32, x)` keeps the bits (quickref, Same bits).
+- **Suggested real fix:** none; the check caught a real conversion.
+- Source: pipeline_gi.md 14.
+
+## 237. A panic with the validation layer on left an unkillable exe
+- **Area:** toolchain.
+- **What happened:** that panic (236), inside `draw_frame` with the validation layer on, left `slice_gi.exe` running and unkillable (`Stop-Process`, `taskkill /F`: "no running instance", still listed for the session), holding the exe so the linker couldn't replace it.
+- **Fix or workaround:** the game built to another name (`slice_gi2.exe`).
+- **Suggested real fix:** a panic handler in the renderer's build that destroys the device first (the driver seems to wait on the live device).
+- Source: pipeline_gi.md 15.
+
+## 238. Heredoc edit scripts and mixed line endings (again)
+- **Area:** toolchain (agent environment).
+- **What happened:** entries 141, 150, 172 and 201 again: Python edits in Bash heredocs failed on apostrophes ("unexpected EOF while looking for matching `''"), a `\n` meant for a ctxlang string became a line break. New: the repository mixes CRLF and LF files, so exact-match edits missed silently.
+- **Fix or workaround:** edit scripts written with the Write tool, through a helper matching either line ending and failing on anything but one match.
+- **Suggested real fix:** none in the repo (see 262).
+- Source: pipeline_gi.md 16.
+
+## 239. Shared seam, suite and exe changed under the GI step
+- **Area:** plan (process).
+- **What happened:** entries 192 and 218 again: the terrain agent added `TerrainCell` and `set_terrain_layers` to the seam and a block to `run_all.sh` while GI added its own; `engine/slice/out/slice.exe` was locked by the other agent's run when the suite first started ("cannot open output file ... Permission denied").
+- **Fix or workaround:** every shared edit re-read first and kept to a few lines; the suite re-run once the lock was gone.
+- **Suggested real fix:** see 272.
+- Source: pipeline_gi.md 17.
+
+## 240. Far-field terrain GI excluded
+- **Area:** plan.
+- **What happened:** "Terrain in GI: near as coarse BLASes; far rays march the heightmap mips. Beyond probe range: sky irradiance + terrain AO (derived data)" asks for a far field the slice has no use for: its whole terrain is in the RT scene, its coarsest cascade covers the valley.
+- **Fix or workaround:** excluded with the reason (PIPELINE.md, GI, Excluded).
+- **Suggested real fix:** none.
+- Source: pipeline_gi.md 18.
+
+## 241. A cache cell is all lit or all shadowed
+- **Area:** RT, plan.
+- **What happened:** a cell's direct light is one shadow ray from its mean point, so a cell half in a thin shadow (the sentinel's rings) is all lit or all dark: blocky shadows in the radiance_cache view.
+- **Fix or workaround:** kept: it is the cache's resolution (Lumen and SHaRC alike), only indirect light reads it, averaged over many cells by the screen probes' rays.
+- **Suggested real fix:** none.
+- Source: pipeline_gi.md 19.
+
+## 242. "vis shots vs forward" fails where forward used stand-ins
+- **Area:** plan (the suite).
+- **What happened:** the sanity limit (mean 20, 40 % of pixels over 24) failed on the mine's two shots: forward lights the mine by its stand-ins, GI by what reaches it through eye adaptation (mouth mean 37.5, 70.9 % over 24; chamber 24.9, 84.5 %).
+- **Fix or workaround:** those two get mean 45, 95 %, plus their own mean luminance between 0.003 and 0.5 (a black frame would pass the looser limits alone); run_all.sh says why.
+- **Suggested real fix:** retire the forward twin comparison for interiors once the forward path is dropped.
+- Source: pipeline_gi.md 20.
+
+## 243. Tinted log copies in a fast cabin turn: the screen-probe prior leaked
+- **Area:** plan (GI; found in play, fixed in the TAA step).
+- **What happened:** inside the cabin (no Interior volume, see 255) a fast turn showed tinted, blocky copies of the logs: orange-white and blue patches a probe tile wide on log ends and tops, gone when the turn stopped. Found by a person play-testing. Isolated headless (`tests/cabin_turn.script`: 40 frames turning 3 degrees each, drawn unsettled with the new `shot_now` (261), the last against the same pose settled): `--gi off` and `direct_only` identical to settled, the `gi` and `screen_probes` views not; motion vectors right (render_demo's reproject view under a 4-degree pure turn: mean 0.060, 0.23 % over 8). Cause: `gi_screen_filter`'s fallback for a probe without history (a disocclusion, or a probe the turn brought on screen: many a frame) took the world probes' irradiance as 3 frames of history; in a building that isn't an Interior volume the 1 m clipmap probes leak the sunlit outside and sky through the walls (a stop or more too bright, coloured), so each new probe started at three quarters of the leak. A prior weight of 0 removed the patches (2.03 % of pixels over 24 to 0.19 %). The GI step's tests all moved, stopped and compared converged frames; none looked at a frame during a fast turn.
+- **Fix or workaround:** the prior trusted as far as it agrees with the frame's own spatially filtered light (`find_prior_trust`: whole within half a stop in every channel, nothing past a stop), its history count likewise (62e9609f); at 1280x720 the turn's last frame against settled went from mean 1.70, 2.03 % over 24, 1.90 % over 16 in chroma to 0.81, 0.17 %, 0.24 % (run_all.sh: "fast turn in the cabin", failing on the old shader).
+- **Suggested real fix:** test temporal passes on frames in motion (`shot_now`), not only after settling; the clipmaps' leak through thin non-Interior walls (DDGI's known weakness) wants the cabin as an Interior volume (done: 255) or relocation that sees its walls.
+- Source: pipeline_gi.md 21.
+
+## 244. A gray PNG can't hold the terrain's two IDs and blend
+- **Area:** plan.
+- **What happened:** PLAN, Terrain: the cell record references "16-bit PNGs (heights, materials, holes)", and the material map holds "two IDs + blend weight per texel": 24 bits or more, which no gray PNG holds; `engine/base/png.ctx` writes only gray.
+- **Fix or workaround:** two files: the 8-bit `materials.png` stays the dominant ID (physics, footsteps and scatter read it, byte-identical), a new 16-bit `blend.png` holds second ID << 8 | its share; the view packs both into one RGBA8 texture per cell.
+- **Suggested real fix:** PLAN says the index map is a dominant-ID map plus a blend map, or png.ctx gains an RGB writer and one RGB8 PNG.
+- Source: pipeline_terrain_materials.md 1.
+
+## 245. The terrain layer record lacked tint, roughness and slope
+- **Area:** plan.
+- **What happened:** `game::TerrainLayerDef` (engine/slice/game/looks.ctx) had texture, scale, triplanar and sharpness, not the tint, roughness or slope rule the brief asks to tune in records; game/ was not among the step's files.
+- **Fix or workaround:** three defaulted fields (`color`, `roughness`, `steep`), read and written (round-trip test covers them), game/README.md updated.
+- **Suggested real fix:** a brief asking for new record fields names the record's typed definition among its files.
+- Source: pipeline_terrain_materials.md 2.
+
+## 246. No `roundf` in the engine's math
+- **Area:** ctxlang (engine/base).
+- **What happened:** `engine/base/math.ctx` has floorf and ceilf, no roundf; the backend's whole-tiles-per-cell rounding needed one.
+- **Fix or workaround:** `floorf(x + 0.5)`.
+- **Suggested real fix:** add `roundf` to the math externs.
+- Source: pipeline_terrain_materials.md 3.
+
+## 247. Half-written seam lines broke the shared build (again)
+- **Area:** plan (process).
+- **What happened:** entry 218 again: the shared build broke for minutes at a time while the GI agent's seam lines (`render_vk/seam.ctx` calling a `settle_gi` not yet written) were half done: nothing in the game compiled.
+- **Fix or workaround:** waited and retried, as the brief says.
+- **Suggested real fix:** seam lines and implementation in one edit, or a worktree per agent merged at checkpoints (272).
+- Source: pipeline_terrain_materials.md 4.
+
+## 248. slangc's `int2 % int` is wrong for negative components
+- **Area:** Slang.
+- **What happened:** the anti-tiling offset `float2(((r % 5) + 5) % 5) / 5.0`, `r` an `int2` negative west and south of the origin, came out a fifth off there (as if unsigned: -192 gave 4, not 3): the copy jumped at x = 0. Found by `terrain_view --check-seam` (border column step 1.43 times the median, correlation across it 0.53 against 0.83).
+- **Fix or workaround:** `find_floor_mod5` in terrain.slang: truncating division, then `m < 0 ? m + 5 : m` on scalars; step 0.94 times the median after.
+- **Suggested real fix:** a minimal slangc case (compare the SPIR-V's OpSRem/OpUMod), reported upstream; until then vector modulo of possibly negative values through a scalar helper.
+- Source: pipeline_terrain_materials.md 5.
+
+## 249. One shared SPIR-V directory for all agents' builds
+- **Area:** plan (process).
+- **What happened:** both agents compile into one `engine/shaders/spv`, read by every game binary at run time: once the GI agent's shaders declared bindings (`gi_irradiance`, binding 77) its backend didn't create yet, any terrain build failed validation in pipelines it never touched, and a "before" binary ran with the other agent's shaders.
+- **Fix or workaround:** an isolated copy for iterating and measuring (HEAD plus this step's files and its hunks of the shared ones, own shaders, own root), a HEAD-only copy for before numbers; the combined tree checked at checkpoints.
+- **Suggested real fix:** `--shader-dir` (`Config.shader_dir`), or a worktree per agent, so a build carries its own SPIR-V (272).
+- Source: pipeline_terrain_materials.md 6.
+
+## 250. GPU timings swung 2x while another agent shared the GPU
+- **Area:** plan (process).
+- **What happened:** identical runs gave 720p lighting 0.149 then 0.071 ms while the other agent's runs used the GPU.
+- **Fix or workaround:** before and after back to back, three headless runs each, the least kept; windowed validated numbers beside them.
+- **Suggested real fix:** a bench lock file the agents' benches take, or timings on a quiet machine at checkpoints.
+- Source: pipeline_terrain_materials.md 7.
+
+## 251. PLAN's terrain techniques leave the slope rule and anchoring open
+- **Area:** plan.
+- **What happened:** PLAN, Terrain names height blending, steep-slope triplanar, anti-tiling rotation and distance macro UVs, not where the slope rule lives (paint or shader), how a rotation stays world-anchored (rotated world coordinates are f32 unless per-cell offsets are exact), or what bounds far cost with the far maps excluded.
+- **Fix or workaround:** PIPELINE.md, Terrain: slope rule in the shader as well as the paint; rotation by atan(4/3), its per-cell offset integer arithmetic; the macro tile, a contrast fade and no normal map past 60 m.
+- **Suggested real fix:** PLAN's Materials bullet names the slope rule and integer world anchoring.
+- Source: pipeline_terrain_materials.md 8.
+
+## 252. The grass set's tile-scale patches form rows at a grazing angle
+- **Area:** assets (textures).
+- **What happened:** the grass set's tile-sized patches (column means strongest at 1 and 2 a tile) line up into rows and a grid past 15 m at a grazing angle, at any tile scale or rotated copy.
+- **Fix or workaround:** a planar layer's colour divided by its own 4 x 4-texel mip (times the mean) at 80 %, contrast faded with distance, a 5 m brightness octave; faint rows remain at 20 to 40 m in the flattest light.
+- **Suggested real fix:** terrain sets with no structure at the tile's scale (texture_tool high-passes the large patches, the shader's world-anchored noise does variation), or three-sample stochastic tiling where cost allows.
+- Source: pipeline_terrain_materials.md 9.
+
+## 253. The pads' "gravel" read as a heap of stones
+- **Area:** plan.
+- **What happened:** the outpost's pad is material 3, "gravel (pads)"; the gravel set (rounded stones over grit) read as bright stones at the player's feet where the brief wants packed earth.
+- **Fix or workaround:** the pad layer draws the dirt set at a 3 m tile, paler and greyer than the path; ID, footsteps and the mine kit's gravel floor unchanged.
+- **Suggested real fix:** call the pads' material "packed earth" in GAME.md and the terrain README, or give it its own set.
+- Source: pipeline_terrain_materials.md 10.
+
+## 254. Unrolled or array-indexed layer loops spill registers
+- **Area:** Slang.
+- **What happened:** unrolling the layer loop (four sampler copies, per-layer arrays in registers) slowed the resolve (0.33 -> 0.45 ms at 2560 x 1440); rolled with arrays indexed by the counter, they spill.
+- **Fix or workaround:** the height blend done online (running largest in log2, sums rescaled), no per-layer arrays, loop rolled.
+- **Suggested real fix:** none in the language; a terrain-only dispatch when the resolve's registers matter (PIPELINE.md, Terrain, Costs).
+- Source: pipeline_terrain_materials.md 11.
+
+## 255. Plan vs content: the cabin had no Interior volume
+- **Area:** plan (content).
+- **What happened:** the cabin was built as a walk-in model with a roof and collision but no Interior volume, though PLAN's World ("Interiors are marked by a volume with the Interior property") and Volumes sections require one. Nothing checked it: no content rule, no leak check. GI exposed it: the outdoor clipmaps (1 m) lit the inside through the log walls, the outdoors' fog and aerial perspective were integrated inside the room (a blue-grey veil low on the walls), and fast turns showed tinted probe-sized flashes on the walls (243), found by a person play-testing, not by any test.
+- **Fix or workaround:** the screen-probe prior trust rule (243, 62e9609f); then `cabin_interior` (content/volumes/valley.rec): a box attached to the cabin's placement, cut by its roof planes, portals at the door and both windows; the mine's mouth became a portal too. The haze is gone (fog skips Interior shapes), the walls read warm (compare/cabin_interior/before, after).
+- **Suggested real fix:** PLAN's leak check as derived data (Volumes), and a content test that every roofed walk-in model (collision enclosing walkable space under a roof) is inside an Interior volume.
+- Source: pipeline_interiors.md 1.
+
+## 256. PLAN's Portal is two bullets
+- **Area:** plan.
+- **What happened:** "an opening on a volume's boundary (door, window, cave mouth). Open or closed" plus connectivity leaves open: where a portal lives (own record or the volume's), shape and frame, whether it must lie on the boundary, what "open" changes for light with no door mesh, state or definition, which openings count for "how far inside am I" (a window isn't a way out). Entry 75 asked for portals as data.
+- **Fix or workaround:** blocks in the volume record (`portals = [{ min max open }]`), flat rectangles on a box face in the box's frame, checked at load (world::find_portal_face); definitions, not state (no door in the slice opens); `open = false` blocks GI's rays at the rectangle (the RT stand-in for a door leaf), not the lighting pass's; a "passage" (lower edge on the box's floor) is what the eye's interior factor measures from; every open portal lets in daylight.
+- **Suggested real fix:** PLAN, Volumes: "Portal: a rectangle on a volume's face, a definition with an open/closed state row; a door entity toggles it and its RT mesh together".
+- Source: pipeline_interiors.md 2.
+
+## 257. A pitched room isn't a box
+- **Area:** plan.
+- **What happened:** PLAN's volume shapes are "box, convex, compound"; the slice had boxes only. A box to the ridge holds the roof's outside (its shingles would take the room's probes); a box to the eaves leaves the roof space to the leaking clipmaps.
+- **Fix or workaround:** a box cut by up to 4 planes (`cuts`, world::Volume): convex, enough for a pitched or hipped roof; interior probes outside the shape inactive.
+- **Suggested real fix:** none beyond the cuts; compound shapes when a level needs an L-shaped interior.
+- Source: pipeline_interiors.md 3.
+
+## 258. A volume placed on its own would strand when its model moves
+- **Area:** plan (content).
+- **What happened:** volume records were placed by their own `pos`, so moving the cabin would silently strand its interior.
+- **Fix or workaround:** `attach = @placement`, `min`/`max` in the placement's frame (the cabin model's own numbers: cabin.py, col_cabin), resolved once at load.
+- **Suggested real fix:** PLAN, Volumes: a volume may belong to an entity definition (every placed cabin gets its interior); not done because the cabin's definition file had someone else's uncommitted changes.
+- Source: pipeline_interiors.md 4.
+
+## 259. The cabin model leaks light with its portals closed
+- **Area:** assets (the cabin model).
+- **What happened:** with the portals closed (run_all.sh's cabin test) the room's indirect light drops to a quarter, not black: gaps no portal covers. The roof's underside glows along both eaves (side walls stop at 2.6 m, the roof meets their line at about 2.75 m: an open strip the room's length), a slot under each window sill (logs cut from 0.78 m, frame from 1.0 m, sill 0.94 to 1.0), a hairline down each gable.
+- **Fix or workaround:** none (the cabin is being remade elsewhere, assets_src/arcform_cabin/); the test's limit (35 % of the open room) states it.
+- **Suggested real fix:** close the eaves (wall plate or soffit), fill under the sills, butt the gable boards; then the sealed room goes black and the limit to 1 %.
+- Source: pipeline_interiors.md 5.
+
+## 260. "Fast turn in the cabin" failed once the cabin was an Interior
+- **Area:** plan (the suite).
+- **What happened:** with the cabin an Interior volume, the line failed: last turned frame against settled 1.88 % of pixels over 24 (limit 0.6; before 0.31 %), chroma 1.79 % over 16, though the frames looked alike. With and without the volume the direct light was identical and the exposure-free `gi` view lagged the same (2.00 % against 2.24 % over 8). What changed is what the picture shows: no outdoor fog veils the room, the cabin is far brighter (own probes, exposure floor), so the running GI's noise and TAA's mid-turn edges alone crossed the absolute limits. Finer cabin probes (0.4 m) didn't change it (1.78 %).
+- **Fix or workaround:** the line measures the `gi` debug view (the gather's indirect light, exposure-free, without TAA): with the fix 0.108 % over 24, chroma 0.045 % over 16; with the pre-fix prior 1.380 %, 0.268 % (blue-white blocks along the log tops, frames 20 and 40 looked at); limits 0.5 %, 0.15 %. The Interior volume did not bring the artifact back.
+- **Suggested real fix:** none beyond that (the interiors agent also suggested settling the reference the way the turned frame's history was built).
+- Source: pipeline_interiors.md 6, pipeline_taa.md 11.
+
+## 261. No way to shoot a frame as the game draws it
+- **Area:** plan (play-test bug, before TAA).
+- **What happened:** the cabin-turn bug (243): every `shot` settles GI first, so no test could see a frame mid-motion.
+- **Fix or workaround:** `shot_now FILE` (app/script.ctx, app/run.ctx): windowed, the frame last presented; headless, one frame drawn from the running state. Every temporal test runs headless, frame by frame, deterministic.
+- **Suggested real fix:** none; keep testing temporal passes on frames in motion.
+- Source: pipeline_taa.md 1.
+
+## 262. Mixed line endings and heredoc escapes (again)
+- **Area:** toolchain (agent environment).
+- **What happened:** entry 238 again: scene.slang and run.ctx are CRLF, resolve.slang LF, and a `\n` in a Python heredoc string reached a ctxlang file as a line break ("unterminated literal").
+- **Fix or workaround:** every edit through a small script (blocks written with the Write tool, either ending matched, exactly one match); escapes typed with the Edit tool.
+- **Suggested real fix:** a `.gitattributes` fixing one line ending per file type.
+- Source: pipeline_taa.md 2.
+
+## 263. TAA and the reproject debug view share history images
+- **Area:** plan.
+- **What happened:** PIPELINE.md had TAA "take over" the lighting pass's two history images, which the `reproject` debug view also writes (colour + distance); both can't run in one frame.
+- **Fix or workaround:** TAA resolves only with no debug view (or one of its own); other debug views turn jitter and TAA off and drop the history, so none leaves a stale history.
+- **Suggested real fix:** none.
+- Source: pipeline_taa.md 3.
+
+## 264. Jittered point-light shadow rays: no light size, and TAA smears them
+- **Area:** plan.
+- **What happened:** "jitter the point lights' shadow rays over a small light radius": the seam has no light size. A 4 cm disc erased the lantern cage's shadow (mm bars a few cm from the flame). 1 cm converged in still views, but `tests/taa_ghost.script` (the sentinel leaving the chamber, its light inside its rings) trailed its ring shadows in a dithered smear: occluders a few cm from a 1 cm source throw metre-wide penumbrae of per-pixel noise, so TAA's 3 x 3 box spans lit to dark and admits any history (trail 6.3 % of the frame's light against 0.9 % unjittered).
+- **Fix or workaround:** excluded after two attempts: point lights trace toward their centre (PIPELINE.md, TAA, Excluded).
+- **Suggested real fix:** penumbra-limited jitter (centre first, disc scaled by occluder distance so a penumbra spans a couple of pixels, PCSS-style), or a shadow denoiser before TAA; `PointLight.size` on the seam.
+- Source: pipeline_taa.md 4.
+
+## 265. TAA's jitter exposed a radiance-cache insertion race
+- **Area:** plan (GI, determinism).
+- **What happened:** with TAA on, "culling is conservative" failed on views.script's mine shots (1 of 255 in 3 pixels), and one shot differed bimodally between identical runs. Bisected over ~20 runs of 8: not with `--aa off`, `--gi off`, or jitter and noise off; with jitter alone the `gi` view at the settle's last frame was bimodal, `screen_probes`, `radiance_cache`, `gi_probes` not; a GPU idle between settle frames changed nothing; the synchronization validation layer found only an unrelated depth store hazard (fixed: transparent.ctx's barrier after its read-only depth pass names the store's write). Deterministic again when either the world probe update or the screen probes stopped inserting cache cells: a race between the two passes' insertions into the same buckets, ordered by the probe list's atomic appends, hidden while unjittered views request the same keys every frame. Not found exactly in the time box.
+- **Fix or workaround:** `shade_bounce_hit`'s request is CACHE_LOOKUP / CACHE_ADD / CACHE_INSERT; the world probe update adds to cells others inserted, never inserts. 6 runs of views.script pixel-identical.
+- **Suggested real fix:** find the slot-order dependence (gi_cache_update or find_cache_slot), or make insertion order-free (sorted keys, or one insertion pass over the frame's requests). Compare 139.
+- Source: pipeline_taa.md 5.
+
+## 266. Per-frame screen probe jitter doesn't pay with TAA
+- **Area:** plan.
+- **What happened:** PIPELINE.md left per-frame placement jitter to TAA (232). render_demo gi_door, frames 400 and 401 unsettled: fixed placement with TAA mean 0.446, max 27; per-frame 0.498, max 27; fixed without TAA 0.537, max 6 (jitter without TAA max 30). TAA hides the max, but the mean is 12 % worse than fixed with TAA; nothing measured improved.
+- **Fix or workaround:** left off, said in PIPELINE.md. The max 27 is a crease effect (267).
+- **Suggested real fix:** a per-pixel temporal filter of the final gather (Lumen's), which would make placement jitter pay.
+- Source: pipeline_taa.md 6.
+
+## 267. TAA's jitter moves crease pixels between probe choices
+- **Area:** plan (GI, TAA).
+- **What happened:** "gi stability" (two consecutive running frames, max 12) failed with TAA: max 27 in 0.023 % of pixels along gi_door's wall-ceiling crease. Jitter moves a crease pixel's sample between surfaces, and the gather's probe choice (2 x 2 by plane, else 4 x 4, else world probes) differs between them by more than TAA's 3 x 3 neighbourhood hides; the mean dropped (0.54 to 0.45). Preferring off-edge candidates for screen probes changed nothing (reverted).
+- **Fix or workaround:** max limit 32 and at most 0.1 % of pixels over 8, the reason in run_all.sh.
+- **Suggested real fix:** as 266, a temporal filter on the gather.
+- Source: pipeline_taa.md 7.
+
+## 268. FSR: what was learned before the upscaler was stopped
+- **Area:** FSR, plan.
+- **What happened:** the upscaler (part 2) was stopped by the user before it was built. Releases (GPUOpen-LibrariesAndSDKs/FidelityFX-SDK): v1.1.4 (2025-05-08) is the last with a Vulkan DLL in the download: `FidelityFX-SDK-v1.1.4.zip`, 470 858 939 bytes, sha256 0216556bfb0e243cec30004a2a98d38f4e3f7406cb7938e3c1b85c758e95d952; inside, `PrebuiltSignedDLL/amd_fidelityfx_vk.dll` (9 332 432 bytes; FSR 3.1 upscaler and frame generation behind the ffx-api), headers to bind (`ffx-api/include/ffx_api/ffx_api.h`, `ffx_api_types.h`, `ffx_upscale.h`, `vk/ffx_api_vk.h`, `ffx_api_loader.h`), MIT licence (`docs/license.md`, `sdk/LICENSE.txt`). 2.0.0 to 2.4.0 split effects into per-effect DLLs; 2.0–2.3 DX12 only; 2.4.0 (2026-10-28) lists Vulkan "at feature parity" with no GitHub download asset. Nothing was bound or entered the repository; the download was deleted.
+- **Fix or workaround:** excluded (PIPELINE.md, TAA, Excluded: upscaling).
+- **Suggested real fix:** bind v1.1.4's ffx-api by runtime loading (LoadLibrary / GetProcAddress, a missing DLL falls back), structs checked against the headers by a C program. The frame already separates render and output sizes (`Globals.screen` / `Globals.output`, `find_render_size`) and has jittered colour, depth, unjittered motion vectors (uv units: FSR wants pixels and its own sign), a reactive mask and the exposure factor.
+- Source: pipeline_taa.md 8.
+
+## 269. Our own temporal upscaling, started and taken out
+- **Area:** plan.
+- **What happened:** upscaling had started in the TAA pass (render size below output through every pass, jitter phases by the pixel ratio, samples splatted by distance, a mip bias on material gradients). At 0.67 the crates had 10.8 % of pixels over 8 against the supersampled reference (native TAA 0.85 %; 0.5: 4.4 %): edges flagged disoccluded every frame (fixed: 3 x 3 history depth range) and still stair-stepped. With the stop it was removed (Config.upscale, render_scale, the slice's flags, the mip bias); the render/output size separation stays.
+- **Fix or workaround:** none.
+- **Suggested real fix:** finish it with sample-confidence accumulation (a per-pixel weight sum in the history) instead of the fixed blend a sparse sample grid can't use.
+- Source: pipeline_taa.md 9.
+
+## 270. PIPELINE.md mismatches found by the audit
+- **Area:** plan (PIPELINE.md).
+- **What happened:** "bindings 0 to 61" (now 0 to 82), TAA called "step 4" (6), the aerial perspective's far plane "2 km" (the view's camera uses 1.6 km), render.ctx calling the hidden twin "same transform" (it has its own).
+- **Fix or workaround:** fixed.
+- **Suggested real fix:** none.
+- Source: pipeline_taa.md 10.
+
+## 271. The data-layer tests were never run by the suite
+- **Area:** plan (tests).
+- **What happened:** `tests/run_all.sh` only built `engine/trials/game_logic`, never ran its `#test` fns. Content changes over several steps (wood from triplanar to UVs, `grass` and `gravel` materials, the ore cart split into `mine_cart.glb`) broke five checks in `game/looks_test.ctx` unnoticed: one pinned wood's old projection, four pinned counts (18 meshes, materials, GLBs, README names; 9 texture sets).
+- **Fix or workaround:** counts derived: round trips equal the loaded records of each kind; GLBs in `content/models/` equal the distinct models meshes name; the README's material names equal the material records both ways; texture sets equal records with `detail` plus terrain layers. Wood checked UV-projected, bark triplanar. `run_all.sh` runs `kotor/tools/ctxc test engine/trials/game_logic` after the layer builds (PASS with the count, FAIL with the first failing lines). No content was wrong.
+- **Suggested real fix:** content tests check properties (every file named, every name defined), never sizes; every trial with `#test` fns is run by the suite, listed once.
+- Source: pipeline_records.md 11.
+
+## 272. Two renderer agents on one build
+- **Area:** plan (process).
+- **What happened:** agents working in parallel in the renderer share one executable, one test script, one SPIR-V directory and several source files; one's half-done edits blocked the other's builds and tests several times: a locked `slice.exe` (192, 239), a broken `run_all.sh` mid-run (221), content and seams that failed to load or compile for an hour (218, 247), shaders and GPU timings of the other agent's work (249, 250), two agents moving one function (205).
+- **Fix or workaround:** per-agent output executables, content and tree snapshots, "re-read before edit" rules.
+- **Suggested real fix:** a build output and test-log directory per agent (an environment variable in `run.sh` and `run_all.sh`), or git worktrees with the git-ignored third-party directories linked in.
+- Source: manager.
+
 # Merged up to
 
-Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 223.
+Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 273.
 
 - `box3d.md`: 10
 - `data.md`: 12
@@ -1642,14 +2000,18 @@ Topic-file entries up to these numbers are merged; append later ones as new numb
 - `pipeline_assets.md`: 7
 - `pipeline_atmosphere.md`: 16
 - `pipeline_foundation.md`: 11
+- `pipeline_gi.md`: 21
 - `pipeline_gltf.md`: 12
 - `pipeline_gpu_driven.md`: 8
+- `pipeline_interiors.md`: 6
 - `pipeline_materials.md`: 16
 - `pipeline_meshopt.md`: 11
 - `pipeline_models.md`: 10
-- `pipeline_records.md`: 10
+- `pipeline_records.md`: 11
 - `pipeline_rt.md`: 14
 - `pipeline_smoothness.md`: 1
+- `pipeline_taa.md`: 11
+- `pipeline_terrain_materials.md`: 11
 - `pipeline_textures.md`: 7
 - `pipeline_transparents.md`: 10
 - `render.md`: 21

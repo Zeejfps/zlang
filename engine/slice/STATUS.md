@@ -42,7 +42,7 @@ Design: [DESIGN.md](DESIGN.md). Game spec: [GAME.md](GAME.md). How to run: [READ
 - Nobody has played it by hand: mouse feel, pacing of the walk to the mine, readability of the HUD in motion are unjudged.
 - Cross-platform determinism is unverified (one machine; libm in the tick).
 - Box3D carries one local patch (seamless height fields between cells); re-apply on update.
-- Two renderers: forward (the default, the frozen reference) and PLAN's pipeline behind `--renderer vis` (render steps 0-5, 7, 8 done: RENDER_STATUS.md). TAA and the upscaler: STEP6-PENDING in progress (render step 6). Metal is excluded (reason: time).
+- Two renderers: forward (the default, the frozen reference) and PLAN's pipeline behind `--renderer vis` (render steps 0-8 done but the upscaler: RENDER_STATUS.md, with its open issues). The upscaler is not built: the user stopped the render slice after TAA. Metal is excluded (reason: time).
 - Remaining holes against PLAN.md: CONFORMANCE.md.
 
 ## Blockers
