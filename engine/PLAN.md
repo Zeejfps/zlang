@@ -65,7 +65,7 @@ Risk: alpha (0.1). Thin docs and tests.
 Trial before committing (bind to ctxlang, then check):
 - **Vehicles:** built in, or built on raycasts?
 - **Character controller:** good enough for first person?
-- **Large worlds:** precision far from the origin?
+- **Large worlds:** can its local frame's origin shift cheaply (see Positions)?
 
 Any dealbreaker → Jolt (mature, has all three, but C++ with third-party C wrappers).
 
@@ -104,6 +104,27 @@ Why: data stays the single source of truth for saves, tools and agents. Physics 
 - Interiors are marked by a volume with the Interior property (see Volumes).
 
 Why: Skyrim/Fallout load doors come from old memory limits, not design. Stalker 2 shows seamless feels better. Worldspace and volumes in the data model now is cheap; adding them later touches every system.
+
+## Positions
+**Cell-local**: position = cell (integer x, y) + local offset (`f32` x, y, z).
+
+- Cell size e.g. 128 m: local offset precise to ~8 µm everywhere in the world.
+- **Normalize:** an offset leaving its cell carries into the cell coordinates.
+- **Physics** runs in a local frame: origin at a cell corner near the player. It shifts rarely (e.g. every 2 km), only at a step boundary, so determinism holds.
+- **Render:** CPU computes each cell's offset from the camera in `f64`, per frame. GPU instance position = local offset + its cell's offset. Static instances are never rewritten.
+- **Data-level simulation** uses helpers: distance = (cellA − cellB) × size + (localA − localB).
+
+| Rejected               | Why                                                              |
+|------------------------|------------------------------------------------------------------|
+| `f32` world            | caps world size; ~1 mm steps at 8 km, physics jitters first      |
+| `f64` everywhere       | Metal shaders have no doubles; consumer GPUs run them slowly     |
+| `f64` + camera-relative| GPU still needs a cell/tile form: converting twice               |
+| Floating origin        | shifts rewrite every position; data positions change meaning     |
+| `i64` fixed point      | converted to float for physics and render anyway                 |
+
+Why: GPU-driven rendering needs a per-cell form anyway. Matches the cell grid, per-cell placement records and streaming.
+
+Cost: conversion helpers wherever positions cross cells.
 
 ## Volumes
 - **Volume**: a shape in a worldspace (box, convex, compound) plus a list of typed **properties**.
@@ -287,7 +308,5 @@ Why: an agent can build content, playtest and debug the same way a person does.
 - **Actors:** animation (feeds physics and logic, so not render), shared skeletons and clips as their own assets, AI, world-wide navigation graph.
 - **Lighting and time of day:** fully dynamic implies dynamic GI or a flat-ambient look. Biggest renderer cost.
 - **Terrain:** format, LOD, editing.
-- Which third-person pieces besides vehicles?
-- Large-world precision: per-cell local coordinates, or move the origin with the player? Close before any world data is authored.
-- Fast script iteration: run ctxlang in the engine (interpreter), or reload compiled modules while the game runs?
+- Which third-person pieces besides vehicles?- Fast script iteration: run ctxlang in the engine (interpreter), or reload compiled modules while the game runs?
 - Live link: do tools talk to a running game over a local socket, so edits show without a restart?
