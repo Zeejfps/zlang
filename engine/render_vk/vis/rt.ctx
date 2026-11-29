@@ -1,4 +1,4 @@
-// The visibility path's RT scene (PIPELINE.md, RT scene): a bottom-level acceleration structure
+// The RT scene (PIPELINE.md, RT scene): a bottom-level acceleration structure
 // (BLAS) per uploaded mesh, built under a per-frame budget, and a top-level one (TLAS) built
 // every frame from the static and frame instances; ray queries read it (shaders/vis/rt.slang).
 //
@@ -502,9 +502,8 @@ namespace rvk {
     }
 
     // render::is_scene_ready: every uploaded mesh's BLAS is built (compaction doesn't change
-    // what rays hit). The forward path has no RT scene: always ready.
+    // what rays hit).
     fn is_rt_ready { b: Backend } -> bool {
-        if not b.vis.on { return true }
         return b.vis.rt.queue_head == b.vis.rt.queue_tail
     }
 

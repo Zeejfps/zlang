@@ -362,11 +362,6 @@ fn move_fly { mut sdl: sdl::Sdl, mut fly: Fly, input: plat::Input, dt: f32 } {
 fn make_frame {
     fly: Fly, instances: []render::Instance, lights: []render::PointLight, hud: []render::HudItem, time: f32, materials_scene: bool,
 } -> render::Frame {
-    // Frame.sky and Frame.ambient: the seam still requires them, but the picture doesn't depend
-    // on them (the trial's shots are pixel-identical with other values in both: the atmosphere
-    // makes the sky, GI the ambient light).
-    let sky_zenith = render::color_from_srgb{ r = 64, g = 112, b = 190 }
-    let sky_horizon = render::color_from_srgb{ r = 200, g = 196, b = 190 }
     // The materials scene: a higher sun from the side, dimmer, so the lights and the normal map read.
     let sun_dir = if materials_scene { math::Vec3{ x = -0.6, y = 0.5, z = 0.45 } } else { math::Vec3{ x = -0.75, y = 0.45, z = 0.22 } }
     return render::Frame{
@@ -375,9 +370,7 @@ fn make_frame {
             direction = math::vec3::normalize{ v = sun_dir },
             color = render::Color{ r = 1.0, g = 0.78, b = 0.55, a = 1.0 }, intensity = if materials_scene { 2.2 } else { 4.0 }, ..
         },
-        sky = render::Sky{ zenith = sky_zenith, horizon = sky_horizon, ground = render::color_from_srgb{ r = 80, g = 74, b = 64 } },
         fog = render::Fog{ color = render::color_from_srgb{ r = 190, g = 188, b = 185 }, density = 0.0045, height_falloff = 0.04, base_height = 0.0 },
-        ambient = render::Color{ r = 0.04, g = 0.04, b = 0.05, a = 1.0 },
         exposure = 1.0, time,
         instances, lights, hud,
         ..
@@ -394,7 +387,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
         return 0
     }
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
-        width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", fullscreen = opts.fullscreen, path = render::Path::visibility,
+        width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", fullscreen = opts.fullscreen,
         debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, ..
     } }
     let result = run_demo{ &io, &fs, &sdl, &r, &h, opts }

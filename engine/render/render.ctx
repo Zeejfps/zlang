@@ -15,14 +15,14 @@ namespace render {
     // An sRGB-encoded 8-bit colour, as a vertex holds it (a PNG's or a colour picker's numbers).
     struct Rgba8 { r: u8, g: u8, b: u8, a: u8 = 255 }
 
-    // A mesh vertex: 28 bytes, the layout the backend's vertex buffers and shaders use.
+    // A mesh vertex: 28 bytes, as MeshData holds it (the backend packs it into its own tables).
     struct Vertex { pos: math::Vec3, normal: math::Vec3, color: Rgba8 }
 
     // A triangle list: three indices per triangle, counter-clockwise seen from the front.
     // `uvs`: one texture coordinate per vertex (u right, v down the image: row 0 is v = 0), or
     // none (empty). `sections`: runs of the index list and the material each is drawn with, in
     // order, together covering every index, each a whole number of triangles; empty: the whole
-    // mesh with DEFAULT_MATERIAL. The forward path draws vertex colours and ignores both.
+    // mesh with DEFAULT_MATERIAL.
     struct MeshData {
         vertices: []Vertex,
         indices: []u32,
@@ -33,8 +33,7 @@ namespace render {
     // A run of a mesh's index list drawn with one material.
     struct MeshSection { first_index: u32, index_count: u32, material: MaterialId }
 
-    // ---- textures and materials (render_vk/PIPELINE.md, Frame: materials are data). The
-    // visibility path draws them; the forward path accepts and ignores them.
+    // ---- textures and materials (render_vk/PIPELINE.md, Frame: materials are data).
 
     // A texture's texels. RGBA8: 4 bytes a texel, sRGB-encoded colour (rgba8_srgb) or data
     // (rgba8_linear); R8: 1 byte; BC7 (RGBA), BC5 (two channels: a normal map's x and y) and BC4
@@ -50,7 +49,7 @@ namespace render {
     // An uploaded texture. Textures live as long as the renderer.
     struct TextureId { index: u32 }
 
-    // How a material is lit (the visibility path's deferred lighting, PIPELINE.md, Frame):
+    // How a material is lit (the deferred lighting, PIPELINE.md, Frame):
     //   default   Lambert diffuse and GGX specular (metallic-roughness)
     //   foliage   two-sided: light through the leaf from behind; params x the wind's sway in
     //             meters at params.z's height (default 4 m), y translucency (0..1); swayed by
@@ -132,7 +131,7 @@ namespace render {
     struct MaterialId { index: u32 }
 
     // Every renderer's material 0: vertex colour x tint, roughness 0.8, not metal, and
-    // Instance.emissive adds albedo x emissive (the forward path's look).
+    // Instance.emissive adds albedo x emissive.
     const DEFAULT_MATERIAL: MaterialId = MaterialId{ index = 0 }
 
     // An uploaded mesh. Meshes live as long as the renderer.
@@ -147,28 +146,23 @@ namespace render {
         far: f32 = 2000.0,
     }
 
-    // The sun: a directional light. `direction` points from the scene toward the sun.
-    // `casts_shadows` turns the shadow map on; it covers `shadow_distance` meters from the camera.
+    // The sun: a directional light. `direction` points from the scene toward the sun; `color` x
+    // `intensity` is its light above the atmosphere (Atmosphere.sun_scale). Its shadows are rays
+    // into the RT scene over the whole view distance (Config.shadows).
     struct Sun {
         direction: math::Vec3,
         color: Color,
         intensity: f32 = 3.0,
-        casts_shadows: bool = true,
-        shadow_distance: f32 = 100.0,
     }
-
-    // The sky's gradient, and the ground's colour for the hemisphere ambient below the horizon.
-    struct Sky { zenith: Color, horizon: Color, ground: Color }
 
     // Exponential height fog: `density` per meter at `base_height` (world z), thinning by
     // e^(-height_falloff * h) above it.
     struct Fog { color: Color, density: f32 = 0.0, height_falloff: f32 = 0.05, base_height: f32 = 0.0 }
 
-    // The sky's atmosphere, drawn by the visibility path (render step 7; render_vk/PIPELINE.md,
-    // Sky): Hillaire 2020's model, Earth's by default (the reference's values). Lengths in km;
-    // scattering and absorption per km at the ground, thinning exponentially with height (ozone:
-    // a tent about its peak). It makes the sky, the sun's colour at the ground, the aerial
-    // perspective and the sky light. The forward path ignores it.
+    // The sky's atmosphere (render step 7; render_vk/PIPELINE.md, Sky): Hillaire 2020's model,
+    // Earth's by default (the reference's values). Lengths in km; scattering and absorption per
+    // km at the ground, thinning exponentially with height (ozone: a tent about its peak). It
+    // makes the sky, the sun's colour at the ground, the aerial perspective and the sky light.
     struct Atmosphere {
         bottom_radius: f32 = 6360.0,               // the planet's radius (km)
         top_radius: f32 = 6460.0,                  // the atmosphere's top (km)
@@ -188,7 +182,8 @@ namespace render {
         multiple_scattering: f32 = 1.0,            // the multiple-scattering LUT's weight (0: single scattering)
         sun_angular_radius: f32 = 0.004675,        // the sun's disc (rad)
         // Frame.sun's colour x intensity is the sun above the atmosphere times this: the units
-        // in which the afternoon's sunlight at the ground stays the forward path's.
+        // in which the afternoon's sunlight at the ground stayed what the looks were tuned with
+        // before the atmosphere (PIPELINE.md, Sky).
         sun_scale: f32 = 1.25,
         aerial_scale: f32 = 48.0,                  // aerial perspective's distances times this (the depth cue's strength)
     }
@@ -201,34 +196,30 @@ namespace render {
         scale: math::Vec3,
         tint: Color,                               // multiplies the vertex colours
         emissive: f32 = 0.0,                       // scales its materials' emission; the default material: adds albedo * emissive
-        casts_shadow: bool = true,                 // drawn into the sun's shadow map
+        casts_shadow: bool = true,                 // in the RT scene's shadow rays (the sun's and the lights')
         occluder: bool = false,                    // big and opaque (terrain): drawn first, to cull what it hides
         // Drawn in view space (render_vk/PIPELINE.md, Viewmodel): through its own field of view,
         // its depth squeezed toward the camera (Frame.viewmodel), so it never clips into the
         // world; not in the RT scene. Lit where its transform puts it: give it a `hidden` twin
         // (same mesh, its own transform: the body where the carried thing is in the world) to cast
-        // its shadows and be lit there. The forward path draws it as a
-        // plain instance.
+        // its shadows and be lit there.
         viewmodel: bool = false,
         // In the RT scene only (shadows, bounce light), never drawn: a viewmodel's world body.
-        // The forward path leaves it out.
         hidden: bool = false,
-        // A stable identity for motion vectors: the visibility path takes last frame's transform
+        // A stable identity for motion vectors: the renderer takes last frame's transform
         // of the frame instance with the same id (0: none; it then moves with the camera only).
         // The retained statics never move and need none.
         id: u64 = 0,
     }
 
     // A point light: `color` times `intensity`, reaching zero at `radius` meters. `casts_shadows`:
-    // the visibility path traces shadow rays toward it (the forward path has no point-light
-    // shadows). `fill`: a stand-in for bounce light the forward path can't compute (the mine
-    // mouth's daylight): the visibility path's GI computes that light itself and leaves fill
-    // lights out (render_vk/PIPELINE.md, GI).
-    struct PointLight { pos: world::Pos, color: Color, intensity: f32 = 1.0, radius: f32 = 10.0, casts_shadows: bool = true, fill: bool = false }
+    // shadow rays are traced toward it (render_vk/PIPELINE.md, RT scene: the most important few
+    // a pixel).
+    struct PointLight { pos: world::Pos, color: Color, intensity: f32 = 1.0, radius: f32 = 10.0, casts_shadows: bool = true }
 
     // An Interior volume (PLAN.md, Volumes): an oriented box (`center`, `rot`, `half` extents
     // along its own axes), cut by `cuts[..cut_count]` (world::Volume's: planes in the box's
-    // frame, inside where n . p <= d), whose inside the visibility path lights only from its own
+    // frame, inside where n . p <= d), whose inside GI lights only from its own
     // probe volume (render_vk/PIPELINE.md, GI): light outside its walls never leaks in, and light
     // inside never leaks out; the sun and the sky still enter through real openings, since rays
     // are real. `margin`: how far outside its shape a surface still counts as inside (its walls'
@@ -236,7 +227,6 @@ namespace render {
     // faces, in its frame): near an open one its probes blend into the outdoor ones (within the
     // smaller of INTERIOR_OPENING_BLEND and half the opening's smaller side), so walking in or
     // out shows no seam; a closed one blocks GI's rays (the RT scene's stand-in for a door leaf).
-    // The forward path ignores it (Frame.interior is its).
     struct InteriorVolume {
         center: world::Pos, rot: math::Quat, half: math::Vec3,
         cuts: [4]math::Vec4 = [math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 }; 4],
@@ -246,7 +236,7 @@ namespace render {
     }
 
     const INTERIOR_OPENING_BLEND: f32 = 1.5
-    // Portals over every Interior volume of a frame (the visibility path's GI).
+    // Portals over every Interior volume of a frame (GI's).
     const MAX_INTERIOR_PORTALS: u32 = 16
 
     // How Instance.viewmodel instances are drawn (render_vk/PIPELINE.md, Viewmodel): seen through
@@ -304,34 +294,26 @@ namespace render {
     struct Frame {
         camera: Camera,
         sun: Sun,
-        sky: Sky,
-        fog: Fog,
-        // The forward path's interior stand-ins: an Interior's own ambient light, and how much of
-        // one holds at the eye (1: no sun, sky light or fog; `ambient` instead). The visibility
-        // path ignores both: its GI lights interiors from `interiors` (render_vk/PIPELINE.md, GI).
-        ambient: Color,
-        interior: f32 = 0.0,
+        fog: Fog,                                  // a height fog over the atmosphere's aerial perspective
+        // The picture's exposure before the tonemap; with GI, eye adaptation raises it (at most 8
+        // times, never under it: render_vk/PIPELINE.md, GI, Exposure).
         exposure: f32 = 1.0,
         time: f32 = 0.0,                           // seconds, for animated shading
         instances: []Instance,
-        lights: []PointLight,                      // forward: the 8 nearest the camera; visibility: all (up to MAX_LIGHTS)
+        lights: []PointLight,                      // all of them (at most 1024: render_vk/vis/lights.ctx)
         hud: []HudItem,
         viewmodel: Viewmodel = Viewmodel{ .. },    // how viewmodel instances are drawn
-        atmosphere: Atmosphere = Atmosphere{ .. }, // the visibility path's sky, sun colour, aerial perspective and sky light
-        // The frame's Interior volumes (at most MAX_INTERIORS; the visibility path's GI: each its
-        // own probe volume).
+        atmosphere: Atmosphere = Atmosphere{ .. }, // the sky, the sun's colour, the aerial perspective and the sky light
+        // The frame's Interior volumes (at most MAX_INTERIORS; GI gives each its own probe
+        // volume: render_vk/PIPELINE.md, GI).
         interiors: []InteriorVolume = slice::empty(InteriorVolume){},
     }
 
     const MAX_INTERIORS: u32 = 8
 
-    // Which pipeline draws (engine/render_vk/PIPELINE.md, Two paths): `forward`, the reference, or
-    // `visibility`, the GPU-driven one (meshlets, two-phase occlusion culling, a visibility buffer).
-    enum Path: u8 { forward, visibility }
-
-    // What the visibility path shows instead of the shaded picture: each meshlet, instance or
-    // triangle in its own colour, the depth buffer, or the phase that drew each pixel (phase 1's
-    // occluders blue, phase 1's others green, phase 2 red). The forward path ignores it.
+    // What the renderer shows instead of the shaded picture: each meshlet, instance or triangle
+    // in its own colour, the depth buffer, or the phase that drew each pixel (phase 1's occluders
+    // blue, phase 1's others green, phase 2 red).
     // The G-buffer's views: albedo, normals (world space, 0.5 + n / 2), roughness, metallic,
     // emissive, motion (the motion vector: grey still, more red to the right, more green down,
     // 0.05 a pixel), model (default grey, foliage green, skin orange, terrain brown, unlit
@@ -340,10 +322,9 @@ namespace render {
     // dark blue: no colour texture), reproject (last frame's lit picture moved by this frame's
     // motion vectors; magenta where it can't be: off screen or disoccluded).
     // The RT scene's views: sun_shadow (the sun's visibility term: white lit, black shadowed,
-    // blue where the surface faces away from the sun; with Shadows::atlas, magenta where the
-    // atlas can't tell: past the start of its fade, or everywhere when it is off), rt_primary (a
-    // ray from the camera per pixel into the RT scene, shaded by its hit's geometric normal and
-    // instance: the TLAS seen as the raster sees the scene), rt_depth_error (that ray's distance
+    // blue where the surface faces away from the sun), rt_primary (a ray from the camera per
+    // pixel into the RT scene, shaded by its hit's geometric normal and instance: the TLAS seen
+    // as the raster sees the scene), rt_depth_error (that ray's distance
     // against the raster depth: green within the tolerance, red past it, blue left out: sky,
     // swaying foliage, silhouettes, viewmodel pixels; counted in Stats.depth_*).
     // The transparents' views: reactive (the reactive mask they write for TAA: grey = its
@@ -390,13 +371,11 @@ namespace render {
         return null
     }
 
-    // Where the visibility path's shadows come from: `ray`, ray queries into the RT scene (the
-    // sun's and the point lights'); `atlas`, the forward path's sun shadow atlas and no
-    // point-light shadows (a reference for tests); `off`, none (the lighting's cost without
-    // shadow rays). The forward path always draws its atlas.
-    enum Shadows: u8 { ray, atlas, off }
+    // Where shadows come from: `ray`, ray queries into the RT scene (the sun's and the point
+    // lights'); `off`, none (the lighting's cost without shadow rays).
+    enum Shadows: u8 { ray, off }
 
-    const SHADOWS_NAMES: [3][]u8 = ["ray", "atlas", "off"]
+    const SHADOWS_NAMES: [2][]u8 = ["ray", "off"]
 
     fn parse_shadows { name: []u8 } -> ?Shadows {
         for n at i in SHADOWS_NAMES {
@@ -405,12 +384,12 @@ namespace render {
         return null
     }
 
-    // The visibility path's anti-aliasing (render_vk/PIPELINE.md, TAA): `taa`, a sub-pixel jitter
+    // Anti-aliasing (render_vk/PIPELINE.md, TAA): `taa`, a sub-pixel jitter
     // in every projection resolved over frames (and the area lights' noise it averages: soft
     // shadows); `off`, neither (one hard sample a pixel: a reference for tests); `reference`,
     // every frame since the last reset (render::settle) averaged evenly, nothing clipped or
     // rejected, the jitter over 64 phases: a still view's supersampled picture (64 samples a
-    // pixel over its box), what the TAA tests compare against. The forward path has none.
+    // pixel over its box), what the TAA tests compare against.
     enum Aa: u8 { off, taa, reference }
 
     const AA_NAMES: [3][]u8 = ["off", "taa", "reference"]
@@ -436,21 +415,20 @@ namespace render {
         // not: for a window a test measures (README.md, Pacing: Windows slows a covered window).
         on_top: bool = false,
         validation: bool = false,                  // the validation layer and its messenger; ENGINE_VALIDATE=1 also turns it on
-        path: Path = Path::forward,
         debug_view: DebugView = DebugView::none,   // set_debug_view changes it
-        occlusion: bool = true,                    // the visibility path's depth-pyramid tests (set_occlusion)
-        shadows: Shadows = Shadows::ray,           // the visibility path's shadows
-        // Triangles of BLAS the visibility path builds per frame (at least one mesh a frame);
-        // null: the backend's default (render_vk/PIPELINE.md, RT scene, says why).
+        occlusion: bool = true,                    // the depth-pyramid tests (set_occlusion)
+        shadows: Shadows = Shadows::ray,
+        // Triangles of BLAS built per frame (at least one mesh a frame); null: the backend's
+        // default (render_vk/PIPELINE.md, RT scene, says why).
         blas_budget: ?u32 = null,
-        gi: GiConfig = GiConfig{ .. },             // the visibility path's global illumination
-        aa: Aa = Aa::taa,                          // the visibility path's anti-aliasing
+        gi: GiConfig = GiConfig{ .. },             // global illumination
+        aa: Aa = Aa::taa,                          // anti-aliasing
         // TAA reads the transparents' reactive mask (glass lowers the history's weight); false:
         // it doesn't (a test reference: glass with only the neighbourhood clip).
         reactive: bool = true,
     }
 
-    // The visibility path's global illumination (render_vk/PIPELINE.md, GI) and its quality
+    // Global illumination (render_vk/PIPELINE.md, GI) and its quality
     // knobs. `on` false: none (the sky light unoccluded, as before GI: a reference for tests).
     // Clipmap probes: cascades x clip_probes^2 x clip_layers, at most 65 536; Interior probes:
     // at most 16 384 over the frame's volumes (their spacing widens to fit).
@@ -523,15 +501,14 @@ namespace render {
         return totals.sums[i] / @as(f64, totals.counts[i])
     }
 
-    // ---- culling statistics (the visibility path)
+    // ---- culling statistics
 
     // Instances, meshlets or triangles of one frame: in the scene; in the instances that passed
     // an instance test (frustum and depth pyramid) in phase 1 or 2; drawn in phase 1 and in
     // phase 2. Instances count as drawn in the phase whose instance test they passed.
     struct CullCounts { total: u32 = 0, after_instance_cull: u32 = 0, phase1: u32 = 0, phase2: u32 = 0 }
 
-    // The newest finished frame's culling (read_stats); `frame` numbers it (0: none yet, or the
-    // forward path, which has none).
+    // The newest finished frame's culling (read_stats); `frame` numbers it (0: none yet).
     struct Stats {
         frame: u64 = 0,
         instances: CullCounts = CullCounts{ .. },

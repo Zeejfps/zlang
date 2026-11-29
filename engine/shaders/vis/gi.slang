@@ -688,7 +688,7 @@ static const uint GI_LIGHT_SHADOWS = 8;
 float3 find_direct_irradiance(float3 p, float3 n, float bias, inout uint rays) {
     float3 e = 0.0;
     float3 origin = p + n * bias;
-    bool traced = (vf.rt.x & (RT_SUN_RAY | RT_SUN_ATLAS | RT_LIGHT_RAY)) != 0;
+    bool traced = (vf.rt.x & (RT_SUN_RAY | RT_LIGHT_RAY)) != 0;
     float3 l = g.sun_dir.xyz;
     float nl = dot(n, l);
     if (nl > 0.0 && g.sun_dir.w > 0.0) {
@@ -950,8 +950,8 @@ float3 show_screen_probe(uint2 px, float3 n) {
 
 // The stretches of the camera's ray to render-space `p` that lie inside the Interior volumes'
 // boxes (one per volume, clipped to [0, |p|]): the height fog and the aerial perspective, the
-// outdoors' air, aren't integrated over them. The forward path's interior factor did this by
-// fading the fog with the eye's depth inside; this path knows where the walls are.
+// outdoors' air, aren't integrated over them: the walls, not the eye's depth inside, decide
+// (the removed forward renderer faded the fog by an interior factor at the eye).
 uint find_inside_spans(float3 p, out float2 spans[8]) {
     float len = length(p);
     float3 dir = p / max(len, 1e-5);

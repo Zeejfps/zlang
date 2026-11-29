@@ -233,7 +233,8 @@ uint3 light_pixel(uint2 px) {
         s.param = mat.a;
         s.emissive = gb_emissive[px];
         s.opacity = 1.0;
-        // Ray-traced shadows start on the drawn triangle (sun_shadow.slang); the atlas, from the depth.
+        // Shadow rays start on the drawn triangle (sun_shadow.slang); with shadows off, nothing is
+        // traced and the depth's point stands.
         ShadowReceiver rcv;
         rcv.position = p;
         rcv.normal = geometric;
@@ -265,14 +266,10 @@ uint3 light_pixel(uint2 px) {
         } else if (view == DEBUG_TRANSPARENT_OVERDRAW) {
             c = float3(0.0, 0.0, 0.0);
         } else if (view == DEBUG_SUN_SHADOW) {
-            // Where the atlas's answer isn't its own it can't tell: magenta (image_diff
-            // --mask-magenta): past the start of its fade toward lit (shadow_params.w), and
-            // everywhere when it is off (an interior). A surface facing away from the sun gets
-            // none either way: blue.
-            bool beyond = (vf.rt.x & RT_SUN_ATLAS) != 0 && (g.shadow_params.x < 0.5 || dist > g.shadow_params.w);
+            // A surface facing away from the sun gets none: blue.
             bool away = dot(geometric, g.sun_dir.xyz) <= 0.0;
-            float lit = beyond || away ? 1.0 : find_sun_visibility(rcv);
-            c = show_debug(beyond ? float3(1.0, 0.0, 1.0) : away ? float3(0.1, 0.15, 0.5) : float3(lit, lit, lit) * 0.73 + 0.02);
+            float lit = away ? 1.0 : find_sun_visibility(rcv);
+            c = show_debug(away ? float3(0.1, 0.15, 0.5) : float3(lit, lit, lit) * 0.73 + 0.02);
         } else if (view == DEBUG_RT_PRIMARY) {
             c = show_debug(show_rt_primary(pixel));
         } else if (view == DEBUG_RT_DEPTH_ERROR) {

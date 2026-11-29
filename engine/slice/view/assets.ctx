@@ -44,7 +44,6 @@ namespace view {
     error missing_mesh{ def: data::Id, mesh: data::Id }
 
     const WHITE: render::Color = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }
-    const BLACK: render::Color = render::Color{ r = 0.0, g = 0.0, b = 0.0, a = 1.0 }
 
     // Prints one line: the models, triangles, materials, textures and the load's times.
     fn load_assets {

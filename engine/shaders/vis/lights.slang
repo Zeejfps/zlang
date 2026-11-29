@@ -41,7 +41,7 @@ PointLight read_light(LightRange r, uint k) {
 }
 
 // A point light's falloff at squared distance d2: inverse square (softened by 1 m^2 near the
-// light) times a window that reaches 0 smoothly at the radius: the forward path's.
+// light) times a window that reaches 0 smoothly at the radius (the units the looks were tuned in).
 float find_attenuation(float d2, float radius) {
     float d = sqrt(d2);
     float window = saturate(1.0 - pow(d / radius, 4.0));

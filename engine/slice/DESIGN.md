@@ -18,10 +18,10 @@ engine/
   platform/      SDL2 binding: window, input, time, Vulkan surface            (namespace sdl, plat)
   vk/            Vulkan externs and structs. Only render_vk uses it.           (namespace vk)
   render/        backend-neutral render interface: meshes, materials, textures, Frame, HUD (namespace render)
-  render_vk/     the Vulkan backend: device, both paths' shared parts, the forward path (namespace rvk)
-  render_vk/vis/ the visibility path: one file per subsystem; vis.ctx owns the pass order (namespace rvk)
+  render_vk/     the Vulkan backend: device, frame, post, HUD, output, read-back (namespace rvk)
+  render_vk/vis/ the renderer's pipeline: one file per subsystem; vis.ctx owns the pass order (namespace rvk)
   shaders/       Slang sources; compiled to SPIR-V by slangc into shaders/spv/ (ignored)
-  shaders/vis/   the visibility path's Slang: the material library, lighting, RT, GI, sky, terrain
+  shaders/vis/   the pipeline's Slang: the material library, lighting, RT, GI, sky, terrain
   meshopt/       meshoptimizer 0.24 binding: meshlets, vertex order, simplify  (namespace meshopt)
   gltf/          the GLB subset loader and a strict JSON reader                (namespace gltf, json)
   texture/       BC7/BC5/BC4 codecs, mip chains                                (namespace bcn, texture)
@@ -82,23 +82,23 @@ input ─► game logic (data only) ─► requests ─► physics step ─► w
 - One writer: while a body is in physics, only physics writes its transform. Teleports are requests applied before the next step.
 
 ## Render seam (engine/render)
-- **Two paths behind one seam** (`render::Config.path`, `--renderer forward|vis`): **forward**, the frozen reference and the default (sun + 2-cascade shadow map + fog + gradient sky + 8 unshadowed point lights); **visibility**, PLAN's pipeline (render_vk/PIPELINE.md): meshlets, two-phase GPU occlusion culling, a visibility buffer, the material library, a thin G-buffer, deferred lighting with a clustered light grid, RT shadows, GI, the Hillaire sky, forward+ glass. Both draw the same `Frame`s and share device, HUD, post, pacing and read-back. Why: before/after shots from one executable; forward stays buildable until visibility covers everything.
-- **Once, at load** (view/README.md, Signatures): meshes (`MeshData`: vertices, UVs, `sections`, each a material); textures (`upload_texture`: RGBA8, R8, BC7, BC5, BC4 with mips, from KTX2 files); materials (`upload_material`: shading model, factors, texture indices, alpha mode; from `material` records); terrain layers (`set_terrain_layers`, from `terrain_layer` records) and a `terrain` material per cell (its index map); **static instances** (`set_static_instances`: terrain cells flagged `occluder`, scatter, and with models the static entities). Why: PLAN, Positions ("static instances are never rewritten"); the visibility path keeps them on the GPU and builds the RT scene's static part once.
-- **Per frame, a `Frame`:** camera (`world::Pos`, orientation, FOV, near, far), sun (`casts_shadows`), sky and fog, `atmosphere` (the visibility path's sky; defaults), exposure, time; the instances that move or change (`world::Pos`, rotation, scale, tint, emissive, `id` for motion vectors, `occluder`, `casts_shadow`, `viewmodel`, `hidden`); point lights (`casts_shadows`, `fill`); `viewmodel` (its FOV and depth squeeze); `interiors` (each Interior volume's box and open faces: the visibility path's GI); the forward path's interior stand-ins (`interior`, `ambient`); HUD items (rects, text).
-- **Flags the view sets:** `Instance.viewmodel` (the carried lantern, drawn warped in view space) and `Instance.hidden` (its world body: shadows and bounce light, never drawn); `PointLight.casts_shadows` (default true); `PointLight.fill` (the mine mouth's daylight: the forward path's stand-in, which the visibility path leaves out).
+- **One renderer behind the seam:** PLAN's pipeline (render_vk/PIPELINE.md): meshlets, two-phase GPU occlusion culling, a visibility buffer, the material library, a thin G-buffer, deferred lighting with a clustered light grid, RT shadows, GI, the Hillaire sky, forward+ glass, TAA; then post (tonemap), the HUD and output. Why: it covers everything the slice draws. The forward renderer the slice started with (sun, a 2-cascade shadow map, gradient sky, unshadowed point lights) stood beside it as the reference for the pipeline's steps and is removed; the tests' references are now the renderer's own: stored goldens, analytic pictures, a run with no renderer (README.md, Tests).
+- **Once, at load** (view/README.md, Signatures): meshes (`MeshData`: vertices, UVs, `sections`, each a material); textures (`upload_texture`: RGBA8, R8, BC7, BC5, BC4 with mips, from KTX2 files); materials (`upload_material`: shading model, factors, texture indices, alpha mode; from `material` records); terrain layers (`set_terrain_layers`, from `terrain_layer` records) and a `terrain` material per cell (its index map); **static instances** (`set_static_instances`: terrain cells flagged `occluder`, scatter, and with models the static entities). Why: PLAN, Positions ("static instances are never rewritten"); the renderer keeps them on the GPU and builds the RT scene's static part once.
+- **Per frame, a `Frame`:** camera (`world::Pos`, orientation, FOV, near, far), sun, fog, `atmosphere` (the sky; defaults), exposure (the view raises it inside an Interior: a look decision, view/README.md), time; the instances that move or change (`world::Pos`, rotation, scale, tint, emissive, `id` for motion vectors, `occluder`, `casts_shadow`, `viewmodel`, `hidden`); point lights (`casts_shadows`); `viewmodel` (its FOV and depth squeeze); `interiors` (each Interior volume's box, cuts and portals: GI's probe volumes); HUD items (rects, text).
+- **Flags the view sets:** `Instance.viewmodel` (the carried lantern, drawn warped in view space) and `Instance.hidden` (its world body: shadows and bounce light, never drawn); `PointLight.casts_shadows` (default true).
 - The backend computes each cell's offset from the camera cell in `f64`, then instance position = local offset + cell offset (PLAN, Positions). The RT scene and GI key by cell the same way (PIPELINE.md, RT space, GI).
-- Always renders to an offscreen target. A window presents it; headless reads it back. Screenshot = read back + PNG; on the visibility path a shot first waits for the RT scene and settles GI (`is_scene_ready`, `settle`), so it doesn't depend on what was drawn before.
+- Always renders to an offscreen target. A window presents it; headless reads it back. Screenshot = read back + PNG; a shot first waits for the RT scene and settles GI (`is_scene_ready`, `settle`), so it doesn't depend on what was drawn before.
+- The device requires ray queries, acceleration structures and mesh shaders (render/README.md, Device), so every run that draws, headless shots included, needs such a GPU; a headless run without a shot creates no renderer.
 - Shaders are Slang (`engine/shaders/*.slang`, `engine/shaders/vis/*.slang`), compiled by `engine/third_party/slang-2026.23/bin/slangc.exe` to SPIR-V.
-- **The forward path ignores** textures, materials, terrain layers, `atmosphere`, `interiors`; it draws a viewmodel as a plain instance and leaves hidden ones out.
 - **Out of scope for the slice**, each with its reason:
   - Metal backend (and macOS, Linux builds): time.
   - The upscaler (FSR through its C API, or our own temporal upscaling). Reason: the user stopped the render slice after TAA; RENDER_STATUS.md, Open issues.
   - CDLOD terrain: four cells within 256 m, each one full-resolution mesh, meshlet-culled (PIPELINE.md, Terrain).
   - GPU grass, clouds, froxel fog, weather: not in the slice's render steps (PIPELINE.md, Terrain and Sky).
-  - Four sun cascades on the visibility path: the RT scene holds the whole 256 m world, so one ray per pixel replaces them (PIPELINE.md, Frame).
+  - Four sun cascades and a local-light shadow atlas: the RT scene holds the whole 256 m world, so one ray per pixel toward the sun replaces the cascades, and a shadow ray for each pixel's 4 most important point lights the atlas (PIPELINE.md, RT scene).
   - Decals, particles, water, hair and eye models, skin's SSS pass: GAME.md has none of them, or one character in daylight (PIPELINE.md, Frame, Transparents).
   - Skinning and skinned BLAS refits: no animated characters (README.md, Out of scope).
-  - Portals: one interior with one opening (README.md, Out of scope).
+  - The leak check, and culling, sound and AI through portals: README.md, Out of scope.
   - Each further exclusion: PIPELINE.md's Excluded lists.
 
 ## Headless and LLM access (slice executable)

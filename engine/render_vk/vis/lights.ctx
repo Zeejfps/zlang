@@ -125,11 +125,8 @@ namespace rvk {
         let indices = @slice(@cast(*mut u32, p + LIGHTS_BYTES + CELLS_BYTES), @as(usize, VIS_LIGHT_INDICES))
         let cam = frame.camera.pos
         let levels: [2]GridLevel = [place_grid_level{ cam, size = GRID_SIZE0 }, place_grid_level{ cam, size = GRID_SIZE1 }]
-        // Fill lights stand in for bounce light the forward path can't compute; GI computes it
-        // (render::PointLight.fill): left out.
         let mut count: usize = 0
         for l in frame.lights {
-            if l.fill { continue }
             let rel = relative_pos{ cam, p = l.pos }
             gpu_lights[count] = GpuPointLight{
                 pos_radius = v4{ x = rel.x, y = rel.y, z = rel.z, w = @max(l.radius, 0.01) },

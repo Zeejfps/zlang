@@ -207,7 +207,6 @@ namespace rvk {
         let altitude = @max((frame.camera.pos.z - a.ground_level) * 0.001, ATMOSPHERE_MIN_ALTITUDE)
         let sun = frame.sun
         let e = math::PI * sun.intensity * a.sun_scale
-        let outdoor = 1.0 - math::clamp{ x = frame.interior, lo = 0.0, hi = 1.0 }
         let dir = math::vec3::normalize{ v = sun.direction }
         let far = frame.camera.far * 0.001
         let mut f: AtmosphereFrame
@@ -220,7 +219,7 @@ namespace rvk {
         f.ozone_layers = v4{ x = 1.0 / hw, y = 1.0 - a.ozone_peak / hw, z = -1.0 / hw, w = 1.0 + a.ozone_peak / hw }
         f.ground_albedo = v4{ x = a.ground_albedo.r, y = a.ground_albedo.g, z = a.ground_albedo.b, w = a.sun_angular_radius }
         f.radii = v4{ x = a.bottom_radius, y = a.top_radius, z = altitude, w = a.aerial_scale }
-        f.sun = v4{ x = sun.color.r * e, y = sun.color.g * e, z = sun.color.b * e, w = outdoor }
+        f.sun = v4{ x = sun.color.r * e, y = sun.color.g * e, z = sun.color.b * e, w = 0.0 }
         f.aerial = v4{ x = far, y = far / @as(f32, AERIAL_VOLUME_SIZE), z = a.sun_scale, w = 0.0 }
         f.sun_dir = v4{ x = dir.x, y = dir.y, z = dir.z, w = 0.0 }
         if at.frames[slot].mapped is some{ value = m } { @cast(*mut AtmosphereFrame, m).* = f }

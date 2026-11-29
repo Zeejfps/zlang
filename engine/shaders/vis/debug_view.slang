@@ -14,7 +14,7 @@ float3 show_debug(float3 c) {
     float3 b = 0.59 * y - 0.03;
     float3 cc = 0.14 * y;
     float3 x = (-b - sqrt(max(b * b - 4.0 * a * cc, 0.0))) / (2.0 * a);
-    return max(x, 0.0) / max(g.sky_horizon.w, 0.0001);
+    return max(x, 0.0) / max(g.cam_params.z, 0.0001);
 }
 
 // A count as a heat map: blue 0, green 4, yellow 8, red 16 and more (light_count; the

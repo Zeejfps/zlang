@@ -63,7 +63,7 @@ namespace app {
         let on_top = opts.script != null and not opts.headless
         let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
             width = opts.width, height = opts.height, headless = opts.headless, title = TITLE, fullscreen = opts.fullscreen, on_top,
-            path = render::Path::visibility, debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, reactive = opts.reactive, ..
+            debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, reactive = opts.reactive, ..
         } }
         let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, land, &r, &h, opts, &scratch, &frames }
         render::destroy{ &r }

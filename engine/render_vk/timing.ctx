@@ -1,7 +1,7 @@
 // GPU timings (PIPELINE.md, GPU timings): a timestamp query pool per frame in flight, and scopes
 // around passes by name. A pass records
 //
-//   let t = begin_pass_time{ &b, cmd, name = "scene" }
+//   let t = begin_pass_time{ &b, cmd, name = "lighting" }
 //   ...                                            // its commands
 //   end_pass_time{ &b, cmd, scope = t }
 //

@@ -1,37 +1,30 @@
 // The Vulkan backend's state, and its life: create, resize, destroy, mesh upload, read-back.
 //
 // Frame graph (one command buffer per frame, frame.ctx), in order:
-//   shadow    the sun's shadow map: casters depth-only into `shadow_map` (D32, two 2048 cascades
-//             side by side); skipped when the sun casts none or the frame is an interior
-//   scene     sky (fullscreen) then opaque meshes, into `hdr` (RGBA16F) + `depth` (D32, reversed);
-//             the mesh shader samples `shadow_map`
+//   the visibility pipeline's passes (vis/vis.ctx's record_vis): the tables, the RT scene, two-
+//             phase culling into the ID and `depth` (D32, reversed) targets, the material resolve,
+//             the atmosphere, GI, the deferred lighting, the transparents and TAA; they leave the
+//             frame's linear picture in `hdr` (RGBA16F)
 //   post      tonemap: `hdr` -> `ldr` (RGBA8 UNORM, sRGB-encoded values)
 //   hud       HUD rects and text, alpha-blended over `ldr`; skipped without HUD items
 //   output    windowed: blit `ldr` into the swapchain image and present; headless: nothing,
 //             `ldr` stays for read_pixels
-// Every pass renders offscreen; only `output` touches the swapchain. The visibility path
-// (Config.path, vis/vis.ctx) replaces `scene` with its own passes and keeps the rest.
+// Every pass renders offscreen; only `output` touches the swapchain.
 namespace rvk {
     const FRAMES_IN_FLIGHT: u32 = 2
     const MAX_INSTANCES: u32 = 65536
     const MAX_CELLS: u32 = 4096
     const MAX_MESHES: u32 = 8192
-    const VERTEX_BYTES: u64 = 64 << 20
-    const INDEX_BYTES: u64 = 32 << 20
     const STAGING_BYTES: u64 = 8 << 20
 
     const HDR_FORMAT: i32 = vk::FORMAT_R16G16B16A16_SFLOAT
     const LDR_FORMAT: i32 = vk::FORMAT_R8G8B8A8_UNORM
     const DEPTH_FORMAT: i32 = vk::FORMAT_D32_SFLOAT
-    const SHADOW_FORMAT: i32 = vk::FORMAT_D32_SFLOAT
-    const SHADOW_SIZE: u32 = 2048                 // one cascade's side, in texels
-    const SHADOW_CASCADES: u32 = 2
     const MAX_HUD_QUADS: u32 = 16384
     const FONT_WIDTH: u32 = 128                   // the font atlas: 16 x 8 glyph cells of 8 x 8
     const FONT_HEIGHT: u32 = 64
 
     error too_many_meshes
-    error mesh_too_big{ vertices: usize, indices: usize }
     error no_frame_drawn
     error window_failed{ call: cstr }
     error too_many_instances{ count: usize, max: u32 }
@@ -56,13 +49,8 @@ namespace rvk {
         timer: PassClock = PassClock{ .. },        // this slot's frame's GPU timestamps (timing.ctx)
     }
 
-    // Where a mesh lives in the shared vertex and index buffers, and its bounding sphere (mesh
-    // space) for culling.
-    struct MeshSlot { first_index: u32, index_count: u32, vertex_offset: i32, center: math::Vec3, radius: f32 }
-
     struct Backend {
         gpu: render::Gpu,
-        path: render::Path,
         heap: heap::Heap,
         headless: bool,
         vsync: bool,
@@ -77,21 +65,13 @@ namespace rvk {
         ldr: Image,
         readback: Buffer,
         staging: Buffer,
-        vertices: Buffer,
-        indices: Buffer,
-        vertex_used: u64,
-        index_used: u64,
-        meshes: []mut MeshSlot,
         mesh_count: u32,
-        draws: []mut DrawItem,                     // this frame's instances, as the GPU table has them
         // The retained static instances (set_static_instances): table rows 0..static_count of
         // every frame, their cells the first of every frame's cell table.
         statics: []mut StaticInstance,
         static_count: u32,
         static_cells: CellTable,
-        vis: Vis,                                  // the visibility path (vis/vis.ctx); `on` when Config.path is it
-        shadow_map: Image,
-        shadow_sampler: u64,
+        vis: Vis,                                  // the visibility pipeline (vis/vis.ctx)
         font: Image,
         descriptor_pool: u64,
         slots: [2]FrameSlot,
@@ -113,7 +93,7 @@ namespace rvk {
         pass_times: [32]render::PassTime,
         pass_count: u32,
         pass_frame: u64,                           // its timed_frames number; 0 none yet
-        // Materials and textures (vis/material.ctx): every path keeps the materials (their
+        // Materials and textures (vis/material.ctx): the materials are kept on the CPU too (their
         // models decide culling); 0 is render::DEFAULT_MATERIAL. Texture 0 is the white one.
         materials: []mut render::Material,
         material_count: u32,
@@ -145,24 +125,21 @@ namespace rvk {
         }
         let validation = wants_validation{ vkc = &g, config_on = config.validation }
         let dev = try create_device{ vkc = &g, heap = &h, extensions = ext_names[..ext_count], swapchain = not config.headless, validation }
-        let meshes = try alloc::make(MeshSlot, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, MAX_MESHES) }
-        let draws = try alloc::make(DrawItem, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, MAX_INSTANCES) }
         let materials = try alloc::make(render::Material, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, VIS_MAX_MATERIALS) }
         materials[0] = render::Material{ .. }
         let mut b = Backend{
-            gpu, heap = h, path = config.path, headless = config.headless, vsync = config.vsync, window, dev,
+            gpu, heap = h, headless = config.headless, vsync = config.vsync, window, dev,
             swap = Swapchain{ images = [0; 8], render_done = [0; 8], .. }, pipes = Pipelines{ .. },
             width = config.width, height = config.height,
             hdr = Image{ .. }, depth = Image{ .. }, ldr = Image{ .. },
-            readback = Buffer{ .. }, staging = Buffer{ .. }, vertices = Buffer{ .. }, indices = Buffer{ .. },
-            vertex_used = 0, index_used = 0, meshes, mesh_count = 0, draws,
+            readback = Buffer{ .. }, staging = Buffer{ .. }, mesh_count = 0,
             statics = slice::empty(StaticInstance){}, static_count = 0, static_cells = CellTable{ cx = [0; 4096], cy = [0; 4096], count = 0 },
             vis = Vis{
                 debug_view = config.debug_view, occlusion = config.occlusion, shadows = config.shadows,
                 rt = VisRt{ budget = @max(config.blas_budget ifnull BLAS_BUDGET_TRIANGLES, 1), .. }, gi = VisGi{ config = config.gi, .. },
                 taa = VisTaa{ on = config.aa != render::Aa::off, reference = config.aa == render::Aa::reference, reactive = config.reactive, .. }, ..
             },
-            shadow_map = Image{ .. }, shadow_sampler = 0, font = Image{ .. }, descriptor_pool = 0,
+            font = Image{ .. }, descriptor_pool = 0,
             slots = [FrameSlot{ .. }, FrameSlot{ .. }], frame_index = 0, frames_drawn = 0, swap_stale = false,
             clock = plat::start_clock{ sdl = &g }, present_id = 0,
             interval = 0.0, refresh = 0.0, frame_started = 0.0, frames_timed = 0, span_start = 0.0, span_frames = 0,
@@ -196,18 +173,14 @@ namespace rvk {
         b.pipes = try create_pipelines{ vkc = &g, &fs, heap = &b.heap, d, dir = shader_dir }
 
         let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
-        let local = vk::MEMORY_PROPERTY_DEVICE_LOCAL
-        b.vertices = try create_buffer{ vkc = &g, d, size = VERTEX_BYTES, usage = vk::BUFFER_USAGE_VERTEX_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST, want = local, prefer = 0 }
-        b.indices = try create_buffer{ vkc = &g, d, size = INDEX_BYTES, usage = vk::BUFFER_USAGE_INDEX_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST, want = local, prefer = 0 }
         b.staging = try create_buffer{ vkc = &g, d, size = STAGING_BYTES, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
 
-        let sizes: [4]vk::DescriptorPoolSize = [
+        // The post and HUD passes' set (pipelines.ctx): Globals, `hdr`, the font.
+        let sizes: [2]vk::DescriptorPoolSize = [
             vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, descriptor_count = FRAMES_IN_FLIGHT },
-            vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptor_count = FRAMES_IN_FLIGHT * 2 },
-            vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptor_count = FRAMES_IN_FLIGHT * 3 },
-            vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_SAMPLER, descriptor_count = FRAMES_IN_FLIGHT },
+            vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptor_count = FRAMES_IN_FLIGHT * 2 },
         ]
-        let pinfo = vk::DescriptorPoolCreateInfo{ max_sets = FRAMES_IN_FLIGHT, pool_size_count = 4, pool_sizes = &sizes[0], .. }
+        let pinfo = vk::DescriptorPoolCreateInfo{ max_sets = FRAMES_IN_FLIGHT, pool_size_count = 2, pool_sizes = &sizes[0], .. }
         try vk::check{ call = "vkCreateDescriptorPool", result = vk::vkCreateDescriptorPool{ vk = &g, device = d.device, create_info = &pinfo, allocator = null, pool = &b.descriptor_pool } }
 
         let fci = vk::FenceCreateInfo{ flags = vk::FENCE_CREATE_SIGNALED, .. }
@@ -217,43 +190,17 @@ namespace rvk {
             try vk::check{ call = "vkCreateFence", result = vk::vkCreateFence{ vk = &g, device = d.device, create_info = &fci, allocator = null, fence = &s.fence } }
             try vk::check{ call = "vkCreateSemaphore", result = vk::vkCreateSemaphore{ vk = &g, device = d.device, create_info = &sci, allocator = null, semaphore = &s.acquired } }
             s.globals = try create_buffer{ vkc = &g, d, size = @as(u64, @size_of(Globals)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
-            // A transfer source too: the visibility path copies the frame's rows from it.
-            s.instances = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * @as(u64, @size_of(GpuInstance)), usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
+            // The frame's instance rows: the tables pass copies them into the device's table.
+            s.instances = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * @as(u64, @size_of(GpuInstance)), usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
             s.cells = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_CELLS) * 16, usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
             s.hud = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_HUD_QUADS) * 6 * @as(u64, @size_of(HudVertex)), usage = vk::BUFFER_USAGE_VERTEX_BUFFER, want = host, prefer = 0 }
             let ainfo = vk::DescriptorSetAllocateInfo{ descriptor_pool = b.descriptor_pool, descriptor_set_count = 1, set_layouts = &b.pipes.set_layout, .. }
             try vk::check{ call = "vkAllocateDescriptorSets", result = vk::vkAllocateDescriptorSets{ vk = &g, device = d.device, allocate_info = &ainfo, sets = &s.set } }
         }
         try create_pass_clocks{ &b }
-        try create_shadow_map{ &b }
         try create_font{ &b }
-        if b.path == render::Path::visibility { try create_vis{ &b, &fs, dir = shader_dir } }
+        try create_vis{ &b, &fs, dir = shader_dir }
         try create_targets{ &b }
-    }
-
-    // The shadow map (its size never changes with the output's) and its comparison sampler. It
-    // starts in SHADER_READ_ONLY, the layout the scene pass samples it in, so a frame that skips
-    // the shadow pass binds a valid image.
-    fn create_shadow_map { mut b: Backend } -> ! {
-        let mut g = b.gpu
-        let d = &b.dev
-        b.shadow_map = try create_image{ vkc = &g, d, width = SHADOW_SIZE * SHADOW_CASCADES, height = SHADOW_SIZE, format = SHADOW_FORMAT,
-            usage = vk::IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_DEPTH, levels = 1 }
-        // Lit where the reference is at or before the stored depth; bilinear, so each tap is a
-        // 2x2 percentage-closer filter.
-        let sinfo = vk::SamplerCreateInfo{
-            mag_filter = vk::FILTER_LINEAR, min_filter = vk::FILTER_LINEAR,
-            compare_enable = 1, compare_op = vk::COMPARE_OP_LESS_OR_EQUAL, ..
-        }
-        try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ vk = &g, device = d.device, create_info = &sinfo, allocator = null, sampler = &b.shadow_sampler } }
-        let cmd = try begin_once{ vkc = &g, d }
-        transition{
-            vkc = &g, cmd, image = b.shadow_map.image, aspect = vk::IMAGE_ASPECT_DEPTH,
-            old_layout = vk::IMAGE_LAYOUT_UNDEFINED, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            src_stage = vk::PIPELINE_STAGE_TOP_OF_PIPE, src_access = 0,
-            dst_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER, dst_access = vk::ACCESS_SHADER_READ,
-        }
-        try end_once{ vkc = &g, d }
     }
 
     // The HUD font atlas: render::FONT8X8's 128 glyphs in a 16 x 8 grid of 8 x 8 cells, one byte
@@ -301,11 +248,12 @@ namespace rvk {
     fn create_targets { mut b: Backend } -> ! {
         let mut g = b.gpu
         let d = &b.dev
-        // `hdr` is a storage image for the visibility path's resolve; `depth` is sampled by its
-        // pyramid and debug view.
+        // `hdr`: the frame's linear picture, written by the visibility passes as a storage image
+        // and sampled by the post pass; `depth` is drawn by the ID pass and sampled by the pyramid,
+        // the lighting and the debug views.
         b.hdr = try create_image{ vkc = &g, d, width = b.width, height = b.height, format = HDR_FORMAT,
-            usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_STORAGE, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
-        // The visibility path draws at its render size (find_render_size): its depth too.
+            usage = vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_STORAGE, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        // The scene is drawn at its render size (find_render_size): its depth too.
         let render = find_render_size{ b }
         b.vis.width = render.width
         b.vis.height = render.height
@@ -319,24 +267,16 @@ namespace rvk {
         b.frames_drawn = 0
         for s in b.slots {
             let globals = vk::DescriptorBufferInfo{ buffer = s.globals.buffer, .. }
-            let instances = vk::DescriptorBufferInfo{ buffer = s.instances.buffer, .. }
-            let cells = vk::DescriptorBufferInfo{ buffer = s.cells.buffer, .. }
             let hdr = vk::DescriptorImageInfo{ image_view = b.hdr.view, image_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .. }
-            let shadow = vk::DescriptorImageInfo{ image_view = b.shadow_map.view, image_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .. }
-            let sampler = vk::DescriptorImageInfo{ sampler = b.shadow_sampler, .. }
             let font = vk::DescriptorImageInfo{ image_view = b.font.view, image_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .. }
-            let writes: [7]vk::WriteDescriptorSet = [
+            let writes: [3]vk::WriteDescriptorSet = [
                 vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 0, descriptor_type = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, buffer_info = &globals, .. },
-                vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 1, descriptor_type = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER, buffer_info = &instances, .. },
-                vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 2, descriptor_type = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER, buffer_info = &cells, .. },
                 vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 3, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, image_info = &hdr, .. },
-                vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 4, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, image_info = &shadow, .. },
-                vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 5, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLER, image_info = &sampler, .. },
                 vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 6, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, image_info = &font, .. },
             ]
             vk::vkUpdateDescriptorSets{ vk = &g, device = d.device, write_count = BINDINGS, writes = &writes[0], copy_count = 0, copies = null }
         }
-        if b.vis.on { try create_vis_targets{ &b } }
+        try create_vis_targets{ &b }
     }
 
     fn destroy_targets { mut b: Backend } {
@@ -346,7 +286,7 @@ namespace rvk {
         destroy_image{ vkc = &g, d, im = b.depth }
         destroy_image{ vkc = &g, d, im = b.ldr }
         destroy_buffer{ vkc = &g, d, b = b.readback }
-        if b.vis.on { destroy_vis_targets{ &b } }
+        destroy_vis_targets{ &b }
         b.hdr = Image{ .. }
         b.depth = Image{ .. }
         b.ldr = Image{ .. }
@@ -417,19 +357,11 @@ namespace rvk {
         if at != mesh.indices.len { return bad_mesh{ why = "sections: don't cover the indices" } }
     }
 
-    // Uploads a mesh into the shared vertex and index buffers.
+    // Uploads a mesh into the visibility pipeline's tables (vis/scene.ctx), with its bounding
+    // sphere for culling.
     fn upload_mesh { mut b: Backend, mesh: render::MeshData } -> !render::MeshId {
         if b.mesh_count >= MAX_MESHES { return too_many_meshes }
         try check_mesh_data{ b, mesh }
-        let vsize = @as(u64, mesh.vertices.len) * @as(u64, @size_of(render::Vertex))
-        let isize = @as(u64, mesh.indices.len) * 4
-        if b.vertex_used + vsize > VERTEX_BYTES or b.index_used + isize > INDEX_BYTES {
-            return mesh_too_big{ vertices = mesh.vertices.len, indices = mesh.indices.len }
-        }
-        let vbytes = @slice(@cast(*u8, mesh.vertices.ptr), @as(usize, vsize))
-        let ibytes = @slice(@cast(*u8, mesh.indices.ptr), @as(usize, isize))
-        try upload_bytes{ &b, dst = b.vertices.buffer, dst_offset = b.vertex_used, bytes = vbytes }
-        try upload_bytes{ &b, dst = b.indices.buffer, dst_offset = b.index_used, bytes = ibytes }
         // The bounding sphere: the box's centre, and the farthest vertex from it.
         let mut lo = math::vec3::splat{ s = 1e30 }
         let mut hi = math::vec3::splat{ s = -1e30 }
@@ -440,23 +372,14 @@ namespace rvk {
         let center = if mesh.vertices.len > 0 { math::vec3::scale{ v = math::vec3::add{ a = lo, b = hi }, s = 0.5 } } else { math::vec3::zero{} }
         let mut radius: f32 = 0.0
         for v in mesh.vertices { radius = @max(radius, math::vec3::distance{ a = v.pos, b = center }) }
-        let slot = MeshSlot{
-            first_index = @as(u32, b.index_used / 4),
-            index_count = @as(u32, mesh.indices.len),
-            vertex_offset = @as(i32, b.vertex_used / @as(u64, @size_of(render::Vertex))),
-            center, radius,
-        }
-        b.vertex_used = b.vertex_used + vsize
-        b.index_used = b.index_used + isize
-        if b.vis.on { try upload_vis_mesh{ &b, mesh, id = b.mesh_count, center, radius } }
-        b.meshes[b.mesh_count] = slot
+        try upload_vis_mesh{ &b, mesh, id = b.mesh_count, center, radius }
         b.mesh_count = b.mesh_count + 1
         return render::MeshId{ index = b.mesh_count - 1 }
     }
 
     // Replaces the retained static instances (render::set_static_instances): rows 0..n of every
-    // frame's instance tables, their cells first in every frame's cell table. The visibility path
-    // writes its static table once, here.
+    // frame's instance tables, their cells first in every frame's cell table. The static rows go
+    // to the GPU once, here (vis/scene.ctx).
     fn set_static_instances { mut b: Backend, instances: []render::Instance } -> ! {
         if instances.len > @as(usize, MAX_INSTANCES) { return too_many_instances{ count = instances.len, max = MAX_INSTANCES } }
         let mut cells: CellTable
@@ -469,7 +392,7 @@ namespace rvk {
         }
         b.static_count = @as(u32, instances.len)
         b.static_cells = cells
-        if b.vis.on { try upload_vis_statics{ &b } }
+        try upload_vis_statics{ &b }
     }
 
     // Copies `bytes` into the device-local buffer `dst` at `dst_offset`, through the staging
@@ -485,12 +408,10 @@ namespace rvk {
             let cmd = try begin_once{ vkc = &g, d }
             let region = vk::BufferCopy{ src_offset = 0, dst_offset = dst_offset + @as(u64, done), size = @as(u64, n) }
             vk::vkCmdCopyBuffer{ vk = &g, cmd, src = b.staging.buffer, dst, region_count = 1, regions = &region }
-            // The copy's writes, visible to later frames' vertex input and shaders (the
-            // visibility path's tables).
+            // The copy's writes, visible to later frames' shaders and BLAS builds (the tables).
             record_buffer_barrier{
                 vkc = &g, cmd, buffer = dst, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
-                dst_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS,
-                dst_access = vk::ACCESS_2_VERTEX_ATTRIBUTE_READ | vk::ACCESS_2_INDEX_READ | vk::ACCESS_2_SHADER_READ,
+                dst_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, dst_access = vk::ACCESS_2_SHADER_READ,
             }
             try end_once{ vkc = &g, d }
             done = done + n
@@ -537,17 +458,11 @@ namespace rvk {
         destroy_pass_clocks{ &b }
         destroy_vis{ &b }
         vk::vkDestroyDescriptorPool{ vk = &g, device = d.device, pool = b.descriptor_pool, allocator = null }
-        destroy_buffer{ vkc = &g, d, b = b.vertices }
-        destroy_buffer{ vkc = &g, d, b = b.indices }
         destroy_buffer{ vkc = &g, d, b = b.staging }
-        destroy_image{ vkc = &g, d, im = b.shadow_map }
         destroy_image{ vkc = &g, d, im = b.font }
-        vk::vkDestroySampler{ vk = &g, device = d.device, sampler = b.shadow_sampler, allocator = null }
         destroy_pipelines{ vkc = &g, d, p = b.pipes }
         destroy_swapchain{ vkc = &g, d, sc = b.swap }
         destroy_device{ vkc = &g, heap = &b.heap, d = &b.dev }
-        _ = alloc::resize(MeshSlot, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.meshes, count = 0 }
-        _ = alloc::resize(DrawItem, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.draws, count = 0 }
         _ = alloc::resize(StaticInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.statics, count = 0 }
         _ = alloc::resize(render::Material, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.materials, count = 0 }
         if b.window is some{ value = w } { plat::close_window{ sdl = &g, window = w } }

@@ -91,7 +91,7 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gp
         terrain = land.terrain,
     }
     defer game::free_world{ world = &play.world }
-    let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{ width = opts.width, height = opts.height, headless = true, title = "view_demo", path = render::Path::visibility, .. } }
+    let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{ width = opts.width, height = opts.height, headless = true, title = "view_demo", .. } }
     defer render::destroy{ &r }
     let sources = view::Sources{ .. }
     let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world = play.world, land, sources, heap = &h }

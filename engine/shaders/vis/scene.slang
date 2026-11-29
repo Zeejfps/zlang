@@ -1,7 +1,6 @@
-// The visibility path's descriptor set: one for every visibility pass (render_vk/vis/vis.ctx
-// lists the bindings). Bindings 0, 1, 2, 4, 5 are common.slang's: the frame's Globals, the
-// instance table (static rows first, then this frame's), the cell offsets, the shadow atlas and
-// its comparison sampler; so the forward path's shadow lookup works here unchanged.
+// The visibility pipeline's descriptor set: one for every visibility pass (render_vk/vis/vis.ctx
+// lists the bindings). Bindings 0, 1, 2 are common.slang's: the frame's Globals, the instance
+// table (static rows first, then this frame's), the cell offsets.
 // Layouts match render_vk/vis/*.ctx field for field (float4s, uint4s and scalars only).
 //
 // Lists the cull passes write are read-only elsewhere: a shader that writes them defines
@@ -92,7 +91,6 @@ static const uint RT_DEPTH_EXCLUDED = 5;
 
 // VisFrame.rt.x: where shadows come from (render::Config.shadows).
 static const uint RT_SUN_RAY = 1;             // a ray query toward the sun
-static const uint RT_SUN_ATLAS = 2;           // the forward path's shadow atlas (a test reference)
 static const uint RT_LIGHT_RAY = 4;           // ray queries toward point lights
 
 static const uint OVERFLOW_JOBS = 1;
@@ -312,7 +310,7 @@ float3 vertex_normal(VisVertex v) {
     return decode_octahedral(max(float2(q) / 32767.0, -1.0));
 }
 
-// The vertex colour as the forward path's vertex input reads it (UNORM), sRGB-encoded.
+// The vertex colour as MeshData holds it (render::Rgba8 read as UNORM): sRGB-encoded.
 float4 vertex_color(VisVertex v) {
     uint c = v.color;
     return float4(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF, c >> 24) / 255.0;

@@ -19,9 +19,8 @@
 // transparents `exposure` (record_gi_exposure: eye adaptation's histogram). Bindings 70-82
 // of the visibility set: 70 the slot's GiFrame, 71-76 the buffers, 77-78 the atlases sampled,
 // 79-80 their storage views, 81-82 the gather's images.
-// The view's forward-era stand-ins (Frame.interior's dimming, Frame.ambient, fill lights) don't
-// reach this path: write_gi_frame rewrites the frame slot's Globals without them and the light
-// grid leaves fill lights out (lights.ctx).
+// GI is what lights an interior: the seam has no ambient term and no interior dimming of the sun,
+// the sky light or the fog (the forward renderer's stand-ins were removed with it).
 namespace rvk {
     const GI_CACHE_SLOTS: u32 = 262144
     const GI_CACHE_ACCUM_WORDS: u32 = 8
@@ -282,22 +281,6 @@ namespace rvk {
         return v4{ x = a * math::sinf{ x = t2 }, y = a * math::cosf{ x = t2 }, z = c * math::sinf{ x = t3 }, w = c * math::cosf{ x = t3 } }
     }
 
-    // The visibility path's Globals without the forward-era interior stand-ins (Frame.interior's
-    // dimming of the sun, the sky light and the fog; Frame.ambient): GI lights interiors. The
-    // slot's Globals were written by draw_frame (frame.ctx) just before.
-    fn write_outdoor_globals { mut b: Backend, frame: render::Frame, slot: u32 } {
-        let p = b.slots[slot].globals.mapped ifnull { return }
-        let gl = @cast(*mut Globals, p)
-        gl.cam_params.w = 0.0
-        gl.sun_dir.w = frame.sun.intensity
-        gl.sky_zenith.w = 1.0
-        gl.fog_color.w = frame.fog.density
-        gl.ambient.x = 0.0
-        gl.ambient.y = 0.0
-        gl.ambient.z = 0.0
-        gl.sky_horizon.w = frame.exposure * b.vis.gi.exposure
-    }
-
     // Eye adaptation (PIPELINE.md, GI, Exposure): the slot's last frame's measure (its fence was
     // waited for: two frames back) moves the factor toward what brings the picture's trimmed mean
     // luminance to EXPOSURE_KEY, between 1 and EXPOSURE_MAX.
@@ -367,11 +350,8 @@ namespace rvk {
         return spacing
     }
 
-    // The frame's GiFrame into slot `slot`, and the visibility path's outdoor Globals; the GI
-    // frame advances.
+    // The frame's GiFrame into slot `slot`; the GI frame advances.
     fn write_gi_frame { mut b: Backend, frame: render::Frame, slot: u32 } {
-        adapt_exposure{ &b, frame, slot }
-        write_outdoor_globals{ &b, frame, slot }
         let gi = &b.vis.gi
         let c = gi.config
         let rt = b.vis.rt
@@ -604,11 +584,11 @@ namespace rvk {
     // render::settle (the shot rule, PIPELINE.md, GI and TAA): GI's caches, probes and history
     // cleared, TAA's history and its jitter and noise sequences started over, then
     // Config.gi.settle_frames frames of `frame` drawn (GI's with every world probe updated each
-    // frame and the seeds counted from 0), at least TAA_SETTLE_FRAMES with TAA. Nothing on the
-    // forward path, or with neither GI nor TAA.
+    // frame and the seeds counted from 0), at least TAA_SETTLE_FRAMES with TAA. Nothing with
+    // neither GI nor TAA.
     fn settle_gi { mut b: Backend, frame: render::Frame } -> ! {
         // settle_frames 0: shots show the running state (the long-run checks).
-        if not b.vis.on or b.vis.gi.config.settle_frames == 0 { return }
+        if b.vis.gi.config.settle_frames == 0 { return }
         let gi_frames: u32 = if b.vis.gi.config.on { b.vis.gi.config.settle_frames } else { 0 }
         let taa_frames: u32 = if not is_taa_resolving{ b = b } { 0 } else if b.vis.taa.reference { TAA_REFERENCE_FRAMES } else { TAA_SETTLE_FRAMES }
         let frames = @max(gi_frames, taa_frames)

@@ -194,7 +194,7 @@ namespace scene {
         let black = render::Color{ r = 0.0, g = 0.0, b = 0.0, a = 0.8 }
         let title = "The Lost Lantern"
         let quest = "Quest: the old mine"
-        let note = "Find Warden Mara's lantern.\nShadows: 2 cascades, PCF."
+        let note = "Find Warden Mara's lantern.\nShadows: ray-traced."
         let caption = "Press E to pick up the lantern"
         // The panel at the top right, as wide as its widest line.
         let pw = @max(@max(render::measure_text{ text = title, size = 32.0 }, render::measure_text{ text = quest, size = 24.0 }), render::measure_text{ text = note, size = 16.0 }) + 28.0

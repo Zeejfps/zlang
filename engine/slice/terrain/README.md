@@ -50,7 +50,7 @@ fn load_terrain(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, set: data::
 fn free_terrain(S) { realloc: alloc::Fn(S), mut heap: S, loaded: Loaded }
 fn build_cell_mesh(S) { realloc: alloc::Fn(S), mut heap: S, terrain: world::Terrain, field: usize } -> !render::MeshBuffers
 fn build_def_mesh(S) { realloc: alloc::Fn(S), mut heap: S, set: data::RecordSet, def: data::Id } -> !render::MeshBuffers
-fn make_look { shadow_distance: f32 } -> Look                    // Look { sun, sky, fog, exposure }
+fn make_look {} -> Look                                          // Look { sun, fog, exposure }
 ```
 - Errors: `terrain::bad_record{ id, name, what }`, `terrain::bad_image{ id, file, what }`, data's accessor errors, `alloc::out_of_memory`. Payloads point into the records' arena: report before releasing it.
 - A cell mesh is local to the cell's south-west corner: draw it as `Instance{ pos = (cx, cy, 0, 0, 0), rot = identity, scale = 1 }`. A scatter instance: `pos`, `rot` = yaw about Z, `scale` uniform.
@@ -64,9 +64,9 @@ kotor/tools/ctxc test engine/trials/terrain_view         # the content still mee
 - Deterministic: fixed seeds, no clock, integer hashing for noise. Two runs give identical files.
 - The layout is one function, `build_valley` (tool `main.ctx`): `add_base_noise`, `add_rim`, `add_spur` (the mine's hill), `smooth`, `carve_path`, `flatten_disc` (outpost), `flatten_rect` (mine cutting), `roughen` (rock faces only), `paint_materials`.
 
-## Look-dev (terrain_view; `terrain::make_look`; the forward path's vertex colours)
-- Sun: direction (toward it) normalize(−0.55, −0.62, 0.65) (south-west, ~38° up), colour (1.0, 0.86, 0.68) linear, intensity 3.0, shadows on; shadow distance 160 m on the ground, 400 m for an overview.
-- Sky: zenith sRGB (72, 118, 188), horizon (196, 204, 210), ground (86, 84, 70).
+## Look-dev (terrain_view; `terrain::make_look`; the cells' vertex colours)
+- Sun: direction (toward it) normalize(−0.55, −0.62, 0.65) (south-west, ~38° up), colour (1.0, 0.86, 0.68) linear, intensity 3.0; its shadows are rays over the whole view.
+- Sky: the renderer's atmosphere (`render::Frame.atmosphere`, its defaults). The gradient sky tuned here (zenith sRGB (72, 118, 188), horizon (196, 204, 210), ground (86, 84, 70)) was the forward renderer's and went with it.
 - Fog: sRGB (186, 196, 206), density 0.0025, height falloff 0.045, base height 10 m.
 - Exposure 0.85. Camera fov_y 1.0, near 0.1, far 2000.
 - Terrain colours (sRGB): grass (64, 92, 46) varied toward dry (96, 100, 58) and lush (48, 78, 40); forest floor (50, 64, 36); path (94, 80, 64); gravel (104, 98, 88); rock strata (92, 83, 72)/(76, 76, 74) from ~38° slope, full by 50°.
@@ -93,5 +93,5 @@ kotor/tools/ctxc test engine/trials/terrain_view         # the content still mee
 - **Look values as code** (`make_look`). Why: the shell takes them as they are; the README repeats them for reading.
 
 ## Out of scope
-- Holes (above). LOD/CDLOD, GPU grass: engine/render_vk/PIPELINE.md, Terrain, Excluded says why. The forward path (and the visibility path's `--primitives`) keeps the vertex colours below.
+- Holes (above). LOD/CDLOD, GPU grass: engine/render_vk/PIPELINE.md, Terrain, Excluded says why. A cell without its index map keeps the vertex colours below.
 - Cell lookup index: a linear scan (reason: four cells).

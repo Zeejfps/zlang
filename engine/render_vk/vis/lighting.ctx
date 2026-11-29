@@ -1,6 +1,6 @@
 // Deferred lighting (PIPELINE.md, Frame; shaders/vis/lighting.slang): a compute pass over the
 // output's pixels, 8 x 8 a workgroup: the G-buffer, depth and the light grid -> `hdr` (GENERAL),
-// which the forward path's post pass then tonemaps. One pass for every shading model: tile
+// which the post pass (frame.ctx) then tonemaps. One pass for every shading model: tile
 // classification by model is excluded (PIPELINE.md, Frame, has the measurement).
 // Owns the two history images (RGBA16F at the output's size, GENERAL): frame slot i writes
 // history[i] and reads history[1 - i], so a frame reads the one before's. Only the reproject

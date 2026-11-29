@@ -4,7 +4,7 @@
 //   task      one workgroup per 32 visible meshlets: launches a mesh workgroup for each
 //   mesh      one workgroup per visible meshlet: its vertices deformed (deform.slang) at this
 //             frame's time, through the instance's transform (a viewmodel's then warped in view
-//             space: viewmodel.slang) and the forward path's projection;
+//             space: viewmodel.slang) and common.slang's projection;
 //             each triangle's ID per primitive; back faces culled here (as zero-area triangles)
 //             unless the meshlet's material is double-sided (the pipeline culls nothing)
 //   fragment  a mask material's alpha test (the material library's), then the ID, and the depth

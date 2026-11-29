@@ -27,12 +27,13 @@ Design: [DESIGN.md](DESIGN.md). Game spec: [GAME.md](GAME.md). How to run: [READ
 - `bash engine/slice/run.sh --frames 600`: average 6.94 ms (the display's 144 Hz), max 8.6 ms, no frame over 1.5× the average.
 - Trials: `render_demo`, `data_demo`, `box3d` (ALL PASS), `terrain_view`, `game_logic` (both quest routes), `view_demo`.
 - The 17 lines above are the forward-era suite (RENDER_STATUS.md, step 0). The render steps added lines to the same `run_all.sh`: 20 PASS at step 1, 28 at step 2, 31 under validation at step 3a; later totals are not recorded there.
-- The render pipeline (`--renderer vis`), per step: [RENDER_STATUS.md](RENDER_STATUS.md), Steps. Among its checks: models load 18 of 18 with 0 missing materials (3b); RT depth equals raster depth on 100.000 % of compared pixels (4); a sealed room in sun 0 inside against 0.82 outside, furnace 0.6 % off (5); no seam at a cell border (7b). The vis playthrough's dumps equal the forward path's (3b, 7b).
+- The render pipeline, per step: [RENDER_STATUS.md](RENDER_STATUS.md), Steps. Among its checks: models load 18 of 18 with 0 missing materials (3b); RT depth equals raster depth on 100.000 % of compared pixels (4); a sealed room in sun 0 inside against 0.82 outside, furnace 0.6 % off (5); no seam at a cell border (7b). Its playthrough's dumps equalled the forward renderer's while that existed (3b, 7b).
+- The forward renderer's removal, step 1 (f85ab895): the game and the trials draw with the pipeline only; `run_all.sh` 59 PASS; the ten headless dumps byte-identical to before. The tests that compared with forward have the renderer's own references (README.md, Tests).
 - `gltf_demo` (26 tests, ALL PASS on a Blender export), `meshlets` (ALL PASS): RENDER_STATUS.md, step 8.
 
 ## What exists
 - `engine/base`, `world`, `data`, `phys`, `platform`, `vk`, `render`, `render_vk`, `shaders`: the engine packages.
-- `engine/render_vk/vis`, `engine/shaders/vis`: the visibility path (`--renderer vis`, engine/render_vk/PIPELINE.md): meshlets, two-phase GPU occlusion culling, the material library, a thin G-buffer, deferred lighting with a clustered light grid, RT sun and point-light shadows, GI (radiance cache, probe clipmaps, a probe volume per Interior, screen probes), eye adaptation, the Hillaire atmosphere, the terrain shading model, forward+ glass, the viewmodel. The forward path stays the frozen reference and the default.
+- `engine/render_vk/vis`, `engine/shaders/vis`: the renderer, the only one (engine/render_vk/PIPELINE.md): meshlets, two-phase GPU occlusion culling, the material library, a thin G-buffer, deferred lighting with a clustered light grid, RT sun and point-light shadows, GI (radiance cache, probe clipmaps, a probe volume per Interior, screen probes), eye adaptation, the Hillaire atmosphere, the terrain shading model, forward+ glass, the viewmodel, TAA. The forward renderer it was built beside is removed (DESIGN.md, Render seam).
 - `engine/meshopt` (meshoptimizer binding), `engine/gltf` (GLB subset loader), `engine/texture` (BCn codecs, mips); `engine/base/ktx2.ctx` (KTX2 read and write).
 - `engine/slice`: the game (`game/` logic, `terrain/`, `view/`, `app/` shell, `content/` records, PNGs and `models/` (18 GLBs), `assets_src/` (the Blender scripts that make them), `tests/`).
 - `engine/trials/*`: one small program per package, each a proof; `texture_tool` also builds the derived textures (`engine/slice/out/derived/textures`).
@@ -42,7 +43,8 @@ Design: [DESIGN.md](DESIGN.md). Game spec: [GAME.md](GAME.md). How to run: [READ
 - Nobody has played it by hand: mouse feel, pacing of the walk to the mine, readability of the HUD in motion are unjudged.
 - Cross-platform determinism is unverified (one machine; libm in the tick).
 - Box3D carries one local patch (seamless height fields between cells); re-apply on update.
-- Two renderers: forward (the default, the frozen reference) and PLAN's pipeline behind `--renderer vis` (render steps 0-8 done but the upscaler: RENDER_STATUS.md, with its open issues). The upscaler is not built: the user stopped the render slice after TAA. Metal is excluded (reason: time).
+- One renderer, PLAN's pipeline (render steps 0-8 done but the upscaler: RENDER_STATUS.md, with its open issues). The upscaler is not built: the user stopped the render slice after TAA. Metal is excluded (reason: time).
+- Headless shots need a GPU with ray tracing and mesh shaders (README.md, Build and run); headless runs without a shot need no GPU.
 - Remaining holes against PLAN.md: CONFORMANCE.md.
 
 ## Blockers

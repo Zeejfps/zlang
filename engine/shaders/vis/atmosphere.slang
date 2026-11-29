@@ -29,8 +29,8 @@
 //   sample_sky(dir)        the sky's radiance along a world direction (no sun disc): the
 //                          sky-view LUT, one bilinear fetch. Sky pixels, the sky light, GI misses.
 //   find_sun_light()       the sun's light reaching the camera's altitude (Frame.sun x the
-//                          transmittance toward the sun x the interior factor); like
-//                          find_sky_irradiance, valid in passes after `sky_light`
+//                          transmittance toward the sun); like find_sky_irradiance, valid in
+//                          passes after `sky_light`
 //   find_sun_disc(dir, px) the sun's disc radiance along dir (limb-darkened, its integral the
 //                          sun's illuminance), px the pixel's angular size
 //   find_aerial(p)         aerial perspective toward render-space point p: rgb in-scattered
@@ -74,7 +74,7 @@ struct AtmosphereFrame {
     float4 ozone_layers;    // x, y the lower layer's linear and constant terms; z, w the upper's
     float4 ground_albedo;   // rgb, w the sun's angular radius (rad)
     float4 radii;           // x bottom, y top (km), z the camera's altitude (km), w the aerial distance scale
-    float4 sun;             // rgb the sun's illuminance above the atmosphere (scene units), w 1 - interior
+    float4 sun;             // rgb the sun's illuminance above the atmosphere (scene units), w unused
     float4 aerial;          // x the volume's depth (km, the far plane), y its slices' depth (km a slice), z sun scale
     float4 sun_dir;         // xyz toward the sun (unit)
 };
@@ -407,9 +407,9 @@ float find_sun_above_horizon() {
 }
 
 // The sun's light reaching the camera, as the lighting multiplies it by a surface's BRDF and
-// n.l (the scene's units: Frame.sun colour x intensity, as the forward path's): Frame.sun is the
-// sun above the atmosphere, so this is it times sun_scale, times the transmittance toward the sun
-// at the camera's altitude, times the share of its disc above the horizon, times 1 - interior.
+// n.l (the scene's units: Frame.sun colour x intensity, as the looks were tuned with): Frame.sun
+// is the sun above the atmosphere, so this is it times sun_scale, times the transmittance toward
+// the sun at the camera's altitude, times the share of its disc above the horizon.
 // Evaluated once a frame by the sky light pass (find_sun_light reads it).
 float3 evaluate_sun_light() {
     return g.sun_color.rgb * g.sun_dir.w * atm.aerial.z * find_sun_transmittance() * find_sun_above_horizon();
@@ -422,7 +422,7 @@ float3 find_sun_light() {
 }
 
 // The sky light a white Lambert surface reflects, averaged over facing up and facing down (the
-// height fog's sky light; the sky buffer's row SKY_ROW_FOG_SKY). Outdoor: no interior factor.
+// height fog's sky light; the sky buffer's row SKY_ROW_FOG_SKY).
 float3 find_mean_sky_irradiance() {
     return sky_buffer[SKY_ROW_FOG_SKY].rgb;
 }
@@ -457,7 +457,7 @@ float3 find_sun_disc(float3 dir, float pixel) {
 // the air between scatters toward the camera, a its transmittance (grey, the reference's); the
 // surface's colour c becomes c * a + rgb. The froxel volume (32 x 32 x 32 over the screen; slice
 // depth = far plane x w^2), trilinear, with the reference's depth mapping: the first half slice
-// fades to 0 at the camera. Outdoor light only: the in-scattering x (1 - interior).
+// fades to 0 at the camera.
 float4 find_aerial(float3 p) {
     float d = length(p);
     float depth = dot(p, g.cam_fwd.xyz);
@@ -471,10 +471,7 @@ float4 find_aerial(float3 p) {
     }
     float w = sqrt(slice / AERIAL_SIZE);
     float4 ap = aerial_volume.SampleLevel(samplers[2], float3(uv, w), 0.0);
-    float outdoor = atm.sun.w;
-    float3 scattered = ap.rgb * weight * outdoor;
-    float transmittance = lerp(1.0, 1.0 - ap.a * weight, outdoor);
-    return float4(scattered, transmittance);
+    return float4(ap.rgb * weight, 1.0 - ap.a * weight);
 }
 
 // The SH basis (real, bands 0-2) at unit d.

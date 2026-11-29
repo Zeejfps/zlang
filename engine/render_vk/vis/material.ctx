@@ -1,10 +1,8 @@
 // Materials as data and their textures (PIPELINE.md, Frame: materials are data, one material
 // library). render::upload_texture puts a texture in the bindless array (binding 25, every
 // frame slot's set: update after bind); render::upload_material writes a GpuMaterial row of the
-// materials table (binding 26), read by shaders/vis/material.slang and nothing else. Both paths
-// keep the materials on the CPU (their models decide how meshes are culled); only the
-// visibility path uploads anything: the forward path accepts textures and materials and
-// ignores them.
+// materials table (binding 26), read by shaders/vis/material.slang and nothing else. The
+// materials are kept on the CPU too (their models decide how meshes are culled).
 //   materials   GpuMaterial[VIS_MAX_MATERIALS]: 80 bytes (material.slang's), row 0 the default
 //               material (vertex colour x tint, roughness 0.8, albedo x Instance.emissive)
 //   textures    an Image per texture, its view swizzled to (r, r, r, 1) for one-channel formats
@@ -126,16 +124,12 @@ namespace rvk {
         try check_texture{ t = texture }
         if b.texture_count >= VIS_TEXTURES { return too_many_textures{ max = VIS_TEXTURES } }
         let id = b.texture_count
-        if b.vis.on {
-            let im = try create_texture_image{ &b, t = texture }
-            b.vis.materials.images[id] = im
-            b.texture_count = b.texture_count + 1
-            try fill_texture{ &b, im, t = texture }
-            for s in b.vis.slots {
-                write_vis_image{ &b, set = s.set, binding = 25, element = id, kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, view = im.view, layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, sampler = 0 }
-            }
-        } else {
-            b.texture_count = b.texture_count + 1
+        let im = try create_texture_image{ &b, t = texture }
+        b.vis.materials.images[id] = im
+        b.texture_count = b.texture_count + 1
+        try fill_texture{ &b, im, t = texture }
+        for s in b.vis.slots {
+            write_vis_image{ &b, set = s.set, binding = 25, element = id, kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, view = im.view, layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, sampler = 0 }
         }
         return render::TextureId{ index = id }
     }
@@ -275,14 +269,13 @@ namespace rvk {
                 b.material_count = b.material_count + 1
             }
             b.vis.materials.terrain_count = count
-        } else if b.vis.on {
+        } else {
             try wait_idle{ &b }
         }
         b.vis.materials.terrain_steep = -1
         for l at k in layers {
             if l.steep > 0.0 and b.vis.materials.terrain_steep < 0 { b.vis.materials.terrain_steep = @as(i32, k) }
         }
-        if not b.vis.on { return }
         for l at k in layers {
             let row = make_gpu_layer{ l }
             let index = b.vis.materials.terrain_first + @as(u32, k)
@@ -355,7 +348,7 @@ namespace rvk {
         b.materials[index] = material
         b.material_count = b.material_count + 1
         b.max_sway = @max(b.max_sway, find_material_sway{ b, material = index })
-        if b.vis.on { try write_gpu_material{ &b, index, m = material } }
+        try write_gpu_material{ &b, index, m = material }
         return render::MaterialId{ index }
     }
 
@@ -372,9 +365,7 @@ namespace rvk {
         b.materials[id.index] = material
         // The largest sway only grows: a mesh's bounds stay padded by it.
         b.max_sway = @max(b.max_sway, find_material_sway{ b, material = id.index })
-        if b.vis.on {
-            try wait_idle{ &b }
-            try write_gpu_material{ &b, index = id.index, m = material }
-        }
+        try wait_idle{ &b }
+        try write_gpu_material{ &b, index = id.index, m = material }
     }
 }

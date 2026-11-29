@@ -1,7 +1,6 @@
-// How much of the sun reaches a point: one function, called by the deferred lighting (and later
-// forward+). A ray query toward the sun (rt.slang) over the whole view distance; with
-// render::Shadows::atlas, the forward path's shadow atlas instead (common.slang's
-// sun_visibility: a test reference); with `off`, lit. The ray goes toward a point of the sun's
+// How much of the sun reaches a point: one function, called by the deferred lighting, the
+// transparents (forward+) and GI. A ray query toward the sun (rt.slang) over the whole view
+// distance; with render::Shadows::off, lit. The ray goes toward a point of the sun's
 // disc (its angular radius the atmosphere's) picked by the receiver's noise, which changes every
 // frame while TAA resolves (scene.slang's find_frame_noise): TAA averages the rays into
 // penumbrae as wide as the sun makes them, growing with the distance to the caster. Without TAA
@@ -110,11 +109,7 @@ float trace_sun_ray(ShadowReceiver r, float3 l) {
 
 // 1 lit, 0 shadowed.
 float find_sun_visibility(ShadowReceiver r) {
-    uint mode = vf.rt.x;
-    if ((mode & RT_SUN_ATLAS) != 0) {
-        return sun_visibility(r.position, r.normal);
-    }
-    if ((mode & RT_SUN_RAY) == 0) {
+    if ((vf.rt.x & RT_SUN_RAY) == 0) {
         return 1.0;
     }
     return trace_sun_ray(r, find_sun_direction(r.noise));

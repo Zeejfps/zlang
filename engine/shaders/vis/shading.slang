@@ -1,7 +1,7 @@
 // How a lit point answers one light, by shading model (render::ShadingModel): the deferred
 // lighting's and the transparents' (through surface_lighting.slang). Units: a light's `radiance` is what a white
-// Lambert surface facing it reflects (the forward path's convention: diffuse = albedo x light x
-// n.l), so the specular lobe is the GGX BRDF x pi.
+// Lambert surface facing it reflects (the convention the looks were tuned in: diffuse = albedo x
+// light x n.l), so the specular lobe is the GGX BRDF x pi.
 //   default, terrain   Lambert + GGX (Smith height-correlated visibility, Schlick Fresnel), F0
 //                      0.04 for dielectrics, the albedo for metals
 //   foliage            default, plus light through the leaf: albedo x translucency x the

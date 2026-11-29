@@ -2,9 +2,9 @@
 // validation mode, validation.ctx), physical device, logical device and queue, memory types,
 // buffers, images, one-shot command submissions.
 //
-// One device for both paths (PIPELINE.md, Device): Vulkan 1.3, the NVIDIA discrete GPU when there
-// is one, every feature and extension of FEATURES and DEVICE_EXTENSIONS enabled here once, so no
-// pass ever edits this file.
+// One device (PIPELINE.md, Device): Vulkan 1.3, the NVIDIA discrete GPU when there is one, every
+// feature and extension of FEATURES and DEVICE_EXTENSIONS enabled here once, so no pass ever
+// edits this file.
 namespace rvk {
     error no_vulkan_device
     error no_graphics_queue
@@ -41,10 +41,10 @@ namespace rvk {
         // vkWaitForPresentKHR, when the device has VK_KHR_present_id and VK_KHR_present_wait
         // (enabled with the swapchain): what paces a windowed frame to the display (frame.ctx).
         wait_for_present: ?vk::WaitForPresentFn = null,
-        // vkCmdDrawMeshTasksIndirect(Count)EXT (VK_EXT_mesh_shader, enabled for both paths).
+        // vkCmdDrawMeshTasksIndirect(Count)EXT (VK_EXT_mesh_shader).
         mesh_draws: ?vk::MeshDraws = null,
-        // The acceleration structure functions (VK_KHR_acceleration_structure, both paths enable
-        // it; the visibility path's RT scene, vis/rt.ctx, calls them).
+        // The acceleration structure functions (VK_KHR_acceleration_structure; the RT scene,
+        // vis/rt.ctx, calls them).
         rt: ?vk::RtFns = null,
         // Validation mode (validation.ctx): the messenger and what it has counted.
         validation: Validation = Validation{ .. },
@@ -57,7 +57,7 @@ namespace rvk {
     // is: `offset` bytes into its struct.
     struct Feature { name: []u8, holder: FeatureStruct, offset: usize }
 
-    // PIPELINE.md, Device: what both paths may use, enabled once.
+    // PIPELINE.md, Device: what any pass may use, enabled once.
     const FEATURES: [39]Feature = [
         // The transparent pass blends glass with two outputs: light added, and the light
         // behind let through per channel (tinted transmission; PIPELINE.md, Transparents).
@@ -67,7 +67,7 @@ namespace rvk {
         // reads undecorated NonWritable, which these features allow (friction/pipeline_transparents.md).
         Feature{ name = "vertexPipelineStoresAndAtomics", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_VERTEX_PIPELINE_STORES_AND_ATOMICS },
         Feature{ name = "fragmentStoresAndAtomics", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_FRAGMENT_STORES_AND_ATOMICS },
-        // The visibility path's fragment shader reads SV_PrimitiveID, which slangc declares
+        // The ID pass's fragment shader reads SV_PrimitiveID, which slangc declares
         // with the Geometry capability (PIPELINE.md, Frame; friction/pipeline_gpu_driven.md 1).
         Feature{ name = "geometryShader", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_GEOMETRY_SHADER },
         // Arrays of images indexed by a uniform value (the depth pyramid's mips, the textures).
@@ -111,7 +111,7 @@ namespace rvk {
         Feature{ name = "rayQuery", holder = FeatureStruct::ray_query, offset = @offset_of(vk::PhysicalDeviceRayQueryFeatures, ray_query) },
     ]
 
-    // The device extensions both paths use (VK_KHR_swapchain and the present pair are added
+    // The device extensions the passes use (VK_KHR_swapchain and the present pair are added
     // windowed).
     const DEVICE_EXTENSIONS: [4]cstr = [vk::EXT_MESH_SHADER, vk::KHR_ACCELERATION_STRUCTURE, vk::KHR_RAY_QUERY, vk::KHR_DEFERRED_HOST_OPERATIONS]
 
@@ -485,8 +485,9 @@ namespace rvk {
         try vk::check{ call = "vkResetFences", result = vk::vkResetFences{ vk = &vkc, device = d.device, fence_count = 1, fences = &d.once_fence } }
     }
 
-    // One image layout transition, with the stages and accesses on each side, in the 32-bit
-    // flags of the forward path's call sites: barrier.ctx's record_image_barrier does it.
+    // One image layout transition, with the stages and accesses on each side, in 32-bit flags
+    // (the post, HUD and output passes' and the font's call sites): barrier.ctx's
+    // record_image_barrier does it.
     fn transition {
         mut vkc: vk::Vk, cmd: u64, image: u64, aspect: u32, old_layout: i32, new_layout: i32,
         src_stage: u32, src_access: u32, dst_stage: u32, dst_access: u32,

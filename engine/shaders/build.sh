@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Compiles the shaders to SPIR-V in engine/shaders/spv (git-ignored):
-#   engine/shaders/NAME.slang      -> spv/NAME.STAGE.spv       (the forward path)
-#   engine/shaders/vis/NAME.slang  -> spv/vis/NAME.STAGE.spv   (the visibility path)
+#   engine/shaders/NAME.slang      -> spv/NAME.STAGE.spv       (the post and HUD passes)
+#   engine/shaders/vis/NAME.slang  -> spv/vis/NAME.STAGE.spv   (the visibility pipeline's passes)
 # by entry point: vs_main -> vert, fs_main -> frag, cs_main -> comp, ts_main -> task
 # (amplification), ms_main -> mesh.
-# Files without a [shader(...)] entry point (common.slang) are only included by the others.
-# The entry point keeps its name in the SPIR-V (-fvk-use-entrypoint-name), which the renderer
-# passes to the pipeline. Includes resolve against the file's own folder, then engine/shaders.
-# A module is compiled only when it is missing or older than its source or anything the source
-# includes (`#include "..."` or `import NAME;`, followed through those files too).
+# Files without a [shader(...)] entry point (common.slang, the vis/ libraries) are only included
+# by the others. The entry point keeps its name in the SPIR-V (-fvk-use-entrypoint-name), which
+# the renderer passes to the pipeline. Includes resolve against the file's own folder, then
+# engine/shaders. A module is compiled only when it is missing or older than its source or
+# anything the source includes (`#include "..."` or `import NAME;`, followed through those files
+# too). A module whose source is gone, or no longer defines that stage's entry point, is deleted:
+# a removed shader can't keep loading from a stale .spv.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 slangc="$here/../third_party/slang-2026.23/bin/slangc.exe"
@@ -69,5 +71,20 @@ for src in "$here"/*.slang "$here"/vis/*.slang; do
         fi
     done
 done
+removed=0
+for spv in "$out"/*.spv "$out"/vis/*.spv; do
+    [ -f "$spv" ] || continue
+    base="$(basename "$spv" .spv)"
+    src="$here/${base%.*}.slang"
+    [ "$(dirname "$spv")" = "$out/vis" ] && src="$here/vis/${base%.*}.slang"
+    case "${base##*.}" in
+        vert) entry=vs_main ;; frag) entry=fs_main ;; comp) entry=cs_main ;; task) entry=ts_main ;; mesh) entry=ms_main ;; *) entry="" ;;
+    esac
+    if [ ! -f "$src" ] || [ -z "$entry" ] || ! grep -q "\b$entry[[:space:]]*(" "$src"; then
+        rm -f "$spv"
+        removed=$((removed + 1))
+    fi
+done
+[ $removed -gt 0 ] && echo "shaders: $removed stale SPIR-V modules removed (their source or entry point is gone)"
 [ $status -eq 0 ] && echo "shaders: $built compiled, $(find "$out" -name '*.spv' | wc -l) SPIR-V modules in $out"
 exit $status

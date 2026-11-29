@@ -19,8 +19,8 @@ namespace render {
     // sections' materials must be uploaded already.
     fn upload_mesh { mut r: Renderer, mesh: MeshData } -> !MeshId { return rvk::upload_mesh{ b = &r, mesh } }
 
-    // Uploads a texture into the visibility path's bindless array (the forward path accepts it
-    // and ignores it); the result names it in Materials until the renderer is destroyed.
+    // Uploads a texture into the bindless array; the result names it in Materials until the
+    // renderer is destroyed.
     fn upload_texture { mut r: Renderer, texture: TextureData } -> !TextureId { return rvk::upload_texture{ b = &r, texture } }
 
     // Uploads a material; the result names it in MeshData.sections until the renderer is destroyed.
@@ -32,12 +32,12 @@ namespace render {
 
     // Sets the terrain layers (index = terrain material ID) that ShadingModel::terrain materials
     // blend; before the first terrain material is uploaded. Again: the same count, new looks (it
-    // waits for the frames in flight). The forward path accepts them and ignores them.
+    // waits for the frames in flight).
     fn set_terrain_layers { mut r: Renderer, layers: []TerrainLayer } -> ! { return rvk::set_terrain_layers{ b = &r, layers } }
 
     // Replaces the retained static instances (terrain cells, scatter, fixed kit): every frame draws
-    // them before its own `instances`, which then hold only what moves. The visibility path writes
-    // them to the GPU here, once. Their meshes must be uploaded already.
+    // them before its own `instances`, which then hold only what moves. The backend writes them to
+    // the GPU here, once. Their meshes must be uploaded already.
     fn set_static_instances { mut r: Renderer, instances: []Instance } -> ! { return rvk::set_static_instances{ b = &r, instances } }
 
     // Draws one frame, and presents it in a window.
@@ -116,27 +116,25 @@ namespace render {
     // valid until the next renderer call.
     fn read_pass_times { mut r: Renderer } -> PassTimes { return rvk::read_pass_times{ b = &r } }
 
-    // The visibility path's culling counts of the newest frame the GPU has finished (frame 0:
-    // none yet, or the forward path).
+    // The culling counts of the newest frame the GPU has finished (frame 0: none yet).
     fn read_stats { mut r: Renderer } -> Stats { return rvk::read_vis_stats{ b = &r } }
 
-    // What the visibility path shows from the next frame on (Config.debug_view).
+    // What the renderer shows from the next frame on (Config.debug_view).
     fn set_debug_view { mut r: Renderer, view: DebugView } { r.vis.debug_view = view }
 
-    // The visibility path's depth-pyramid tests on or off (Config.occlusion); off draws everything
+    // The depth-pyramid tests on or off (Config.occlusion); off draws everything
     // in the frustum and facing the camera in phase 1.
     fn set_occlusion { mut r: Renderer, on: bool } { r.vis.occlusion = on }
 
-    // Whether the visibility path's RT scene has every uploaded mesh in it (no BLAS waiting for
-    // the per-frame budget): a shot or a test that must not depend on the budget draws frames
-    // until it is. The forward path: always.
+    // Whether the RT scene has every uploaded mesh in it (no BLAS waiting for the per-frame
+    // budget): a shot or a test that must not depend on the budget draws frames until it is.
     fn is_scene_ready { r: Renderer } -> bool { return rvk::is_rt_ready{ b = r } }
 
-    // Draws `frame` until the visibility path's accumulated lighting (GI) has settled, from a
+    // Draws `frame` until the accumulated lighting (GI) and TAA have settled, from a
     // fixed starting state with fixed seeds: what a screenshot taken after it shows doesn't
     // depend on what was drawn before (render_vk/PIPELINE.md, GI: the shot rule). Call it after
-    // is_scene_ready holds. Draws Config.gi.settle_frames frames; none on the forward path or
-    // with GI off.
+    // is_scene_ready holds. Draws Config.gi.settle_frames frames (with TAA at least 64); none with
+    // GI and TAA off.
     fn settle { mut r: Renderer, frame: Frame } -> ! { return rvk::settle_gi{ b = &r, frame } }
 
     // The GPU's name, for logs.

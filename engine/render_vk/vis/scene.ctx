@@ -1,4 +1,4 @@
-// The visibility path's scene on the GPU (PIPELINE.md, Scene on the GPU): device-local tables
+// The scene on the GPU (PIPELINE.md, Scene on the GPU): device-local tables
 // written by upload_mesh and set_static_instances, never per frame. shaders/vis/scene.slang
 // declares the same layouts.
 //   vertices            VisVertex[]: 32 bytes (position f32x3, normal octahedral snorm16x2,
@@ -72,7 +72,7 @@ namespace rvk {
 
     fn create_vis_scene { mut b: Backend } -> ! {
         if @size_of(VisVertex) != 32 or @size_of(VisMeshlet) != 64 or @size_of(VisMesh) != 32 or @size_of(GpuInstance) != 64 {
-            return bad_layout{ what = "the visibility path's tables (vis/scene.ctx)" }
+            return bad_layout{ what = "the scene's tables (vis/scene.ctx)" }
         }
         let mut g = b.gpu
         let d = &b.dev
@@ -165,10 +165,10 @@ namespace rvk {
         deforms: bool,
     }
 
-    // Mesh `id` for the visibility path: per section, vertex cache order, then the whole mesh's
+    // Mesh `id` into the tables: per section, vertex cache order, then the whole mesh's
     // vertex fetch order (meshoptimizer), then each section's meshlets of at most 64 vertices
     // and 124 triangles, each knowing its section's material; appended to the tables. `center`
-    // and `radius` are its bounding sphere (backend.ctx's, the forward path's). The sections are
+    // and `radius` are its bounding sphere (backend.ctx's upload_mesh). The sections are
     // valid (backend.ctx's check_mesh_data).
     fn upload_vis_mesh { mut b: Backend, mesh: render::MeshData, id: u32, center: math::Vec3, radius: f32 } -> ! {
         let vcount = mesh.vertices.len

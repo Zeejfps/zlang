@@ -1,5 +1,6 @@
-// The visibility path (PIPELINE.md, Two paths and Frame): the GPU-driven pipeline that replaces
-// the forward path behind the render seam. `Vis` holds its subsystems, one file pair each:
+// The visibility pipeline (PIPELINE.md, The backend's layout and Frame): the GPU-driven renderer
+// behind the render seam, the frame's passes up to the post pass. `Vis` holds its subsystems,
+// one file pair each:
 //   scene.ctx     the persistent tables (vertices, meshlets, meshes, instances) and textures
 //   material.ctx  textures and the materials table
 //   motion.ctx    last frame's transforms of the frame's instances (by Instance.id)
@@ -36,16 +37,18 @@
 //             `hdr`; its alpha into the reactive mask; then the control words (statistics, ray
 //             counts) into the slot's read-back buffer
 //   exposure  eye adaptation's histogram of the finished picture (gi.ctx)
-// The post, HUD and output passes after them are the forward path's, and so is the shadow pass
-// before them when Config.shadows is `atlas`.
+// The post, HUD and output passes after them (frame.ctx, hud.ctx) have their own set
+// (pipelines.ctx).
 //
-// One descriptor set layout for every visibility pass (a set per frame in flight); 0-5 are
-// common.slang's bindings, so its shadow lookup works unchanged (shaders/vis/scene.slang):
+// One descriptor set layout for every visibility pass (a set per frame in flight); 0-2 are
+// common.slang's bindings (shaders/vis/scene.slang). 3-6 are unused here: 3 and 6 are the post
+// and HUD set's, 4 and 5 held the removed forward renderer's shadow atlas; the live bindings
+// keep their numbers (PIPELINE.md, Scene on the GPU).
 //   0  uniform   Globals (frame.ctx; the frame slot's)     19  sampled  the ID target
 //   1  storage   instances (scene.ctx; GpuInstance[])      20  sampled  depth
 //   2  storage   cell offsets (the frame slot's)           21  sampled  the pyramid, every level
-//   4  sampled   the shadow atlas                          22  storage image  the pyramid's levels [16], partially bound
-//   5  sampler   its comparison sampler                    23  storage image  hdr
+//                                                         22  storage image  the pyramid's levels [16], partially bound
+//                                                         23  storage image  hdr
 //   7  uniform   VisFrame (the frame slot's)               24  samplers [3]
 //   8  storage   instance info                             25  sampled images [VIS_TEXTURES]: partially bound, update after bind
 //   9  storage   meshes                                    26  storage  materials
@@ -71,14 +74,13 @@
 namespace rvk {
     const VIS_STAGES: u32 = vk::SHADER_STAGE_COMPUTE | vk::SHADER_STAGE_TASK | vk::SHADER_STAGE_MESH | vk::SHADER_STAGE_FRAGMENT
     const VIS_PUSH_SIZE: u32 = 16
-    const VIS_BINDING_COUNT: u32 = 64
+    const VIS_BINDING_COUNT: u32 = 62
     // Control words past the culling statistics (scene.slang's CTL_RT): rays toward the sun,
     // toward point lights, from the camera; the rt_depth_error view's pixels compared, matched,
     // left out.
     const CTL_RT: u32 = 48
     // VisFrame.rt.x (scene.slang's RT_*): where the sun's and the point lights' shadows come from.
     const RT_SUN_RAY: u32 = 1
-    const RT_SUN_ATLAS: u32 = 2
     const RT_LIGHT_RAY: u32 = 4
     // Point lights a pixel traces shadow rays toward, the most important first (PIPELINE.md,
     // RT scene, has the measurement).
@@ -128,7 +130,6 @@ namespace rvk {
     struct VisEye { pos: world::Pos, right: math::Vec3, up: math::Vec3, fwd: math::Vec3, sx: f32, sy: f32, near: f32, far: f32, vm_scale: f32, vm_depth: f32 }
 
     struct Vis {
-        on: bool = false,
         set_layout: u64 = 0,
         layout: u64 = 0,
         pool: u64 = 0,
@@ -175,10 +176,9 @@ namespace rvk {
         let si = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE
         let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
         let sm = vk::DESCRIPTOR_TYPE_SAMPLER
-        let bindings: [64]vk::DescriptorSetLayoutBinding = [
+        let bindings: [62]vk::DescriptorSetLayoutBinding = [
             make_vis_binding{ binding = 0, kind = ub, count = 1 }, make_vis_binding{ binding = 1, kind = sb, count = 1 },
-            make_vis_binding{ binding = 2, kind = sb, count = 1 }, make_vis_binding{ binding = 4, kind = si, count = 1 },
-            make_vis_binding{ binding = 5, kind = sm, count = 1 }, make_vis_binding{ binding = 7, kind = ub, count = 1 },
+            make_vis_binding{ binding = 2, kind = sb, count = 1 }, make_vis_binding{ binding = 7, kind = ub, count = 1 },
             make_vis_binding{ binding = 8, kind = sb, count = 1 }, make_vis_binding{ binding = 9, kind = sb, count = 1 },
             make_vis_binding{ binding = 10, kind = sb, count = 1 }, make_vis_binding{ binding = 11, kind = sb, count = 1 },
             make_vis_binding{ binding = 12, kind = sb, count = 1 }, make_vis_binding{ binding = 13, kind = sb, count = 1 },
@@ -210,9 +210,10 @@ namespace rvk {
             make_vis_binding{ binding = 80, kind = st, count = 1 }, make_vis_binding{ binding = 81, kind = st, count = 1 },
             make_vis_binding{ binding = 82, kind = st, count = 1 },
         ]
-        let mut flags: [64]u32 = [0; 64]
-        flags[20] = vk::DESCRIPTOR_BINDING_PARTIALLY_BOUND
-        flags[23] = vk::DESCRIPTOR_BINDING_PARTIALLY_BOUND | vk::DESCRIPTOR_BINDING_UPDATE_AFTER_BIND
+        // By place in `bindings`: 18 is binding 22 (the pyramid's levels), 21 binding 25 (the textures).
+        let mut flags: [62]u32 = [0; 62]
+        flags[18] = vk::DESCRIPTOR_BINDING_PARTIALLY_BOUND
+        flags[21] = vk::DESCRIPTOR_BINDING_PARTIALLY_BOUND | vk::DESCRIPTOR_BINDING_UPDATE_AFTER_BIND
         let flag_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo{ binding_count = VIS_BINDING_COUNT, binding_flags = &flags[0], .. }
         let sinfo = vk::DescriptorSetLayoutCreateInfo{
             next = @cast(*u8, &flag_info), flags = vk::DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL,
@@ -228,9 +229,9 @@ namespace rvk {
             vk::DescriptorPoolSize{ kind = ub, descriptor_count = 4 * n },
             vk::DescriptorPoolSize{ kind = sb, descriptor_count = 29 * n },
             vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, descriptor_count = n },
-            vk::DescriptorPoolSize{ kind = si, descriptor_count = (11 + VIS_TEXTURES) * n },
+            vk::DescriptorPoolSize{ kind = si, descriptor_count = (10 + VIS_TEXTURES) * n },
             vk::DescriptorPoolSize{ kind = st, descriptor_count = (PYRAMID_MAX_LEVELS + 17) * n },
-            vk::DescriptorPoolSize{ kind = sm, descriptor_count = 4 * n },
+            vk::DescriptorPoolSize{ kind = sm, descriptor_count = 3 * n },
         ]
         let pinfo = vk::DescriptorPoolCreateInfo{ flags = vk::DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND, max_sets = n, pool_size_count = 6, pool_sizes = &sizes[0], .. }
         try vk::check{ call = "vkCreateDescriptorPool", result = vk::vkCreateDescriptorPool{ vk = &g, device = d.device, create_info = &pinfo, allocator = null, pool = &b.vis.pool } }
@@ -250,7 +251,7 @@ namespace rvk {
         vk::vkUpdateDescriptorSets{ vk = &g, device = b.dev.device, write_count = 1, writes = &w, copy_count = 0, copies = null }
     }
 
-    // The visibility path's pipelines, tables and per-slot data; its targets come with
+    // The visibility pipeline's pipelines, tables and per-slot data; its targets come with
     // create_targets (create_vis_targets). Called by setup before create_targets.
     fn create_vis { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
         let mut g = b.gpu
@@ -288,8 +289,6 @@ namespace rvk {
             write_vis_buffer{ &b, set, binding = 0, kind = ub, buffer = fwd.globals.buffer }
             write_vis_buffer{ &b, set, binding = 1, kind = sb, buffer = sc.instances.buffer }
             write_vis_buffer{ &b, set, binding = 2, kind = sb, buffer = fwd.cells.buffer }
-            write_vis_image{ &b, set, binding = 4, element = 0, kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, view = b.shadow_map.view, layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, sampler = 0 }
-            write_vis_image{ &b, set, binding = 5, element = 0, kind = vk::DESCRIPTOR_TYPE_SAMPLER, view = 0, layout = vk::IMAGE_LAYOUT_UNDEFINED, sampler = b.shadow_sampler }
             write_vis_buffer{ &b, set, binding = 7, kind = ub, buffer = b.vis.slots[i].frame.buffer }
             write_vis_buffer{ &b, set, binding = 8, kind = sb, buffer = sc.info.buffer }
             write_vis_buffer{ &b, set, binding = 9, kind = sb, buffer = sc.meshes.buffer }
@@ -318,7 +317,6 @@ namespace rvk {
         }
         try create_vis_gi{ &b, &fs, dir }
         b.vis.materials.images[0] = b.vis.scene.white
-        b.vis.on = true
     }
 
     // The ID target and the pyramid at the output's size, and the sets' bindings to them and to
@@ -356,7 +354,6 @@ namespace rvk {
     }
 
     fn destroy_vis { mut b: Backend } {
-        if not b.vis.on { return }
         let mut g = b.gpu
         let d = &b.dev
         for s in b.vis.slots {
@@ -383,7 +380,6 @@ namespace rvk {
         if b.vis.pool != 0 { vk::vkDestroyDescriptorPool{ vk = &g, device = b.dev.device, pool = b.vis.pool, allocator = null } }
         if b.vis.layout != 0 { vk::vkDestroyPipelineLayout{ vk = &g, device = b.dev.device, layout = b.vis.layout, allocator = null } }
         if b.vis.set_layout != 0 { vk::vkDestroyDescriptorSetLayout{ vk = &g, device = b.dev.device, layout = b.vis.set_layout, allocator = null } }
-        b.vis.on = false
     }
 
     // ---- per frame
@@ -412,7 +408,6 @@ namespace rvk {
 
     // render::read_stats: the newest frame the GPU has finished.
     fn read_vis_stats { mut b: Backend } -> render::Stats {
-        if not b.vis.on { return render::Stats{ .. } }
         let mut g = b.gpu
         for k in 0..FRAMES_IN_FLIGHT {
             if vk::vkGetFenceStatus{ vk = &g, device = b.dev.device, fence = b.slots[k].fence } == vk::SUCCESS { take_vis_results{ &b, slot = k } }
@@ -468,7 +463,6 @@ namespace rvk {
         f.rt_eye = v4{ x = e.x, y = e.y, z = e.z, w = cam.far }
         let rt_flags = match b.vis.shadows {
             ray => RT_SUN_RAY | RT_LIGHT_RAY,
-            atlas => RT_SUN_ATLAS,
             off => 0,
         }
         f.rt = [rt_flags, RT_LIGHT_SHADOW_BUDGET, 0, 0]
@@ -476,12 +470,8 @@ namespace rvk {
         write_taa_frame{ &b, &f, cut = b.vis.prev != null and is_camera_cut{ moved, prev_fwd = p.fwd, fwd = eye.fwd } }
         link_viewmodels{ &b, slot }
         if b.vis.slots[slot].frame.mapped is some{ value = m } { @cast(*mut VisFrame, m).* = f }
-        // GI lights interiors: the forward path's interior factor doesn't dim this path's sun,
-        // sky light, aerial perspective or fog (gi.ctx).
         write_gi_frame{ &b, frame, slot }
-        let mut outdoor = frame
-        outdoor.interior = 0.0
-        write_atmosphere_frame{ &b, frame = outdoor, slot }
+        write_atmosphere_frame{ &b, frame, slot }
         b.vis.prev = eye
         b.vis.motion.prev_time = frame.time
     }
@@ -539,7 +529,7 @@ namespace rvk {
         }
     }
 
-    // The visibility path's start of a frame's tables, after the slot's fence: motion's poses,
+    // The start of a frame's tables, after the slot's fence: motion's poses,
     // the RT scene's BLAS work and anchor (vis/rt.ctx).
     fn begin_vis_frame { mut b: Backend, cam: world::Pos, slot: u32 } -> ! {
         begin_poses{ &b }
@@ -595,7 +585,7 @@ namespace rvk {
         }
     }
 
-    // The visibility path's passes for frame slot `slot`, `count` instances, in order; each timed.
+    // The visibility pipeline's passes for frame slot `slot`, `count` instances, in order; each timed.
     // Ends with `hdr` in GENERAL, written by the compute stage.
     fn record_vis { mut b: Backend, cmd: u64, slot: u32, count: u32 } -> ! {
         let set = b.vis.slots[slot].set

@@ -39,7 +39,7 @@ float3 glow(int2 px) {
 [shader("fragment")]
 float4 fs_main(VsOut i) : SV_Target0 {
     int2 px = int2(i.clip.xy);
-    float exposure = g.sky_horizon.w;
+    float exposure = g.cam_params.z;
     float3 c = hdr_image.Load(int3(px, 0)).rgb * exposure;
     c += glow(px) * exposure;
     float3 s = linear_to_srgb(aces(c));

@@ -1,7 +1,6 @@
 // One frame: turn a render::Frame into the GPU's tables (camera-relative, from f64 cell offsets),
 // then record and submit the frame graph (backend.ctx lists the passes).
 namespace rvk {
-    const MAX_LIGHTS: usize = 8
     // Presents not yet on screen when a frame starts: 1 is the lowest latency, and the slice's
     // frames (well under a millisecond of CPU and GPU) fit easily in the interval that leaves.
     // 2 would let CPU and GPU work overlap across a vblank, at one more frame of latency.
@@ -12,9 +11,7 @@ namespace rvk {
     const REFRESH_CHECK_FRAMES: u32 = 120                // how often SDL is asked for the refresh rate
     const SPAN_FRAMES: u32 = 32                          // frames per measurement of the refresh interval
 
-    struct GpuLight { pos_radius: math::Vec4, color: math::Vec4 }
-
-    // engine/shaders/common.slang's Globals, field for field.
+    // engine/shaders/common.slang's Globals, field for field (it says what each holds).
     struct Globals {
         cam_right: math::Vec4,
         cam_up: math::Vec4,
@@ -22,36 +19,18 @@ namespace rvk {
         cam_params: math::Vec4,
         sun_dir: math::Vec4,
         sun_color: math::Vec4,
-        sky_zenith: math::Vec4,
-        sky_horizon: math::Vec4,
-        sky_ground: math::Vec4,
         fog_color: math::Vec4,
         fog_params: math::Vec4,
-        ambient: math::Vec4,
         screen: math::Vec4,
-        lights: [8]GpuLight,
-        shadow_rows: [6]math::Vec4,
-        shadow_params: math::Vec4,
-        shadow_depth: math::Vec4,
-        sun_screen: math::Vec4,
         output: math::Vec4,
     }
 
     // common.slang's Instance.
     struct GpuInstance { rot: math::Vec4, pos_emissive: math::Vec4, scale_cell: math::Vec4, tint: math::Vec4 }
 
-    // One instance of this frame as the passes cull and draw it: its row in the GPU table, its
-    // mesh, and its bounding sphere in render space.
-    // `hidden`: a render::Instance.hidden world body, which the forward path neither draws nor
-    // casts into its shadow atlas.
-    struct DrawItem { row: u32, mesh: u32, center: math::Vec3, radius: f32, casts: bool, hidden: bool = false }
-
     // The cell offsets of one frame: each distinct cell its instances use, with its offset from
     // the camera.
     struct CellTable { cx: [4096]i32, cy: [4096]i32, count: u32 }
-
-    // The camera's frustum in render space, for culling.
-    struct View { right: math::Vec3, up: math::Vec3, fwd: math::Vec3, tan_x: f32, tan_y: f32, near: f32, far: f32 }
 
     fn v4 { x: f32, y: f32, z: f32, w: f32 } -> math::Vec4 { return math::Vec4{ x, y, z, w } }
 
@@ -66,20 +45,11 @@ namespace rvk {
         }
     }
 
-    // Row `row` of this frame's tables: the GPU row, the forward path's DrawItem (render-space
-    // bounds) and, for the visibility path, a frame row's info (the static rows' are retained).
+    // Row `row` of this frame's tables (after the statics, whose rows are retained): its GPU
+    // row, and its info row, previous transform and RT row (vis.ctx's write_vis_info).
     fn store_instance { mut b: Backend, rows: []mut GpuInstance, inst: render::Instance, cell: u32, row: u32, cam: world::Pos, slot: u32 } {
         rows[row] = make_gpu_instance{ inst, cell }
-        let m = b.meshes[inst.mesh.index]
-        let s = inst.scale
-        let biggest = @max(@max(math::abs{ x = s.x }, math::abs{ x = s.y }), math::abs{ x = s.z })
-        let offset = math::quat::rotate{ q = inst.rot, v = math::vec3::mul{ a = m.center, b = s } }
-        b.draws[row] = DrawItem{
-            row, mesh = inst.mesh.index,
-            center = math::vec3::add{ a = relative_pos{ cam, p = inst.pos }, b = offset },
-            radius = m.radius * biggest, casts = inst.casts_shadow and not inst.hidden, hidden = inst.hidden,
-        }
-        if b.vis.on and row >= b.static_count { write_vis_info{ &b, slot, row, inst, cam } }
+        write_vis_info{ &b, slot, row, inst, cam }
     }
 
     fn rgb { c: render::Color, w: f32 } -> math::Vec4 { return math::Vec4{ x = c.r, y = c.g, z = c.b, w } }
@@ -113,33 +83,10 @@ namespace rvk {
         return t.count - 1
     }
 
-    fn make_view { cam: render::Camera, aspect: f32 } -> View {
-        let ty = math::tanf{ x = cam.fov_y * 0.5 }
-        return View{
-            right = render::camera_right{ rot = cam.rot }, up = render::camera_up{ rot = cam.rot },
-            fwd = render::camera_forward{ rot = cam.rot }, tan_x = ty * aspect, tan_y = ty, near = cam.near, far = cam.far,
-        }
-    }
-
-    // Whether a sphere (render space) touches the view frustum.
-    fn in_view { v: View, center: math::Vec3, radius: f32 } -> bool {
-        let x = math::vec3::dot{ a = center, b = v.right }
-        let y = math::vec3::dot{ a = center, b = v.up }
-        let d = math::vec3::dot{ a = center, b = v.fwd }
-        if d + radius < v.near or d - radius > v.far { return false }
-        // Each side plane through the eye: |x| = tan_x * d, its unit normal (1, -tan_x) / len.
-        let nx = math::sqrtf{ x = 1.0 + v.tan_x * v.tan_x }
-        if (x - v.tan_x * d) / nx > radius or (-x - v.tan_x * d) / nx > radius { return false }
-        let ny = math::sqrtf{ x = 1.0 + v.tan_y * v.tan_y }
-        if (y - v.tan_y * d) / ny > radius or (-y - v.tan_y * d) / ny > radius { return false }
-        return true
-    }
-
-    // The uniform block of `frame`, but for the shadow fields (shadow.ctx fills them).
-    // `width` x `height`: the size the scene is drawn at (the visibility path's render size,
-    // below the output's when upscaling: PIPELINE.md, Upscaling); `output_width` x
-    // `output_height`: the output's (post, HUD).
-    fn build_globals { frame: render::Frame, width: u32, height: u32, output_width: u32, output_height: u32 } -> Globals {
+    // The uniform block of `frame`. `width` x `height`: the size the scene is drawn at
+    // (find_render_size); `output_width` x `output_height`: the output's (post, HUD). `exposure`:
+    // Frame.exposure times eye adaptation's factor (vis/gi.ctx, adapt_exposure).
+    fn build_globals { frame: render::Frame, width: u32, height: u32, output_width: u32, output_height: u32, exposure: f32 } -> Globals {
         let cam = frame.camera
         let right = render::camera_right{ rot = cam.rot }
         let up = render::camera_up{ rot = cam.rot }
@@ -147,65 +94,19 @@ namespace rvk {
         let aspect = @as(f32, width) / @as(f32, @max(height, 1))
         let sy = 1.0 / math::tanf{ x = cam.fov_y * 0.5 }
         let sx = sy / aspect
-        let interior = math::clamp{ x = frame.interior, lo = 0.0, hi = 1.0 }
-        let outdoor = 1.0 - interior
         let sun_dir = math::vec3::normalize{ v = frame.sun.direction }
-        // Zero first: the unused lights stay zero (common.slang loops over `ambient.w` of them).
-        let mut g: Globals
-        g.cam_right = v4{ x = right.x, y = right.y, z = right.z, w = sx }
-        g.cam_up = v4{ x = up.x, y = up.y, z = up.z, w = sy }
-        g.cam_fwd = v4{ x = fwd.x, y = fwd.y, z = fwd.z, w = cam.near }
-        g.cam_params = v4{ x = cam.far, y = cam.pos.z, z = frame.time, w = interior }
-        g.sun_dir = v4{ x = sun_dir.x, y = sun_dir.y, z = sun_dir.z, w = frame.sun.intensity * outdoor }
-        g.sun_color = rgb{ c = frame.sun.color, w = 0.0 }
-        g.sky_zenith = rgb{ c = frame.sky.zenith, w = outdoor }
-        g.sky_horizon = rgb{ c = frame.sky.horizon, w = frame.exposure }
-        g.sky_ground = rgb{ c = frame.sky.ground, w = 0.0 }
-        g.fog_color = rgb{ c = frame.fog.color, w = frame.fog.density * outdoor }
-        g.fog_params = v4{ x = frame.fog.height_falloff, y = frame.fog.base_height, z = 0.0, w = 0.0 }
-        g.ambient = rgb{ c = scale_color{ c = frame.ambient, s = interior }, w = 0.0 }
-        g.screen = v4{ x = @as(f32, width), y = @as(f32, height), z = 1.0 / @as(f32, width), w = 1.0 / @as(f32, @max(height, 1)) }
-        g.output = v4{ x = @as(f32, output_width), y = @as(f32, output_height), z = 1.0 / @as(f32, output_width), w = 1.0 / @as(f32, @max(output_height, 1)) }
-
-        // The sun's disc on screen: its direction projected, and an angular radius of 0.02 rad
-        // (four times the real sun's, to read) at the centre's scale, so it stays round.
-        let d = math::vec3::dot{ a = sun_dir, b = fwd }
-        if d > 0.01 {
-            let nx = math::vec3::dot{ a = sun_dir, b = right } * sx / d
-            let ny = -math::vec3::dot{ a = sun_dir, b = up } * sy / d
-            g.sun_screen = v4{
-                x = (nx * 0.5 + 0.5) * @as(f32, width), y = (ny * 0.5 + 0.5) * @as(f32, height),
-                z = 0.02 * sy * 0.5 * @as(f32, height), w = 1.0,
-            }
+        return Globals{
+            cam_right = v4{ x = right.x, y = right.y, z = right.z, w = sx },
+            cam_up = v4{ x = up.x, y = up.y, z = up.z, w = sy },
+            cam_fwd = v4{ x = fwd.x, y = fwd.y, z = fwd.z, w = cam.near },
+            cam_params = v4{ x = cam.far, y = cam.pos.z, z = exposure, w = 0.0 },
+            sun_dir = v4{ x = sun_dir.x, y = sun_dir.y, z = sun_dir.z, w = frame.sun.intensity },
+            sun_color = rgb{ c = frame.sun.color, w = 0.0 },
+            fog_color = rgb{ c = frame.fog.color, w = frame.fog.density },
+            fog_params = v4{ x = frame.fog.height_falloff, y = frame.fog.base_height, z = 0.0, w = 0.0 },
+            screen = v4{ x = @as(f32, width), y = @as(f32, height), z = 1.0 / @as(f32, width), w = 1.0 / @as(f32, @max(height, 1)) },
+            output = v4{ x = @as(f32, output_width), y = @as(f32, output_height), z = 1.0 / @as(f32, output_width), w = 1.0 / @as(f32, @max(output_height, 1)) },
         }
-
-        // The nearest MAX_LIGHTS point lights, by a selection over the list.
-        let mut taken: [8]usize
-        let mut count: usize = 0
-        while count < MAX_LIGHTS {
-            let mut best: ?usize = null
-            let mut best_d: f32 = 0.0
-            for l at i in frame.lights {
-                let mut used = false
-                for k in 0..count { if taken[k] == i { used = true } }
-                if not used {
-                    let rel = relative_pos{ cam = cam.pos, p = l.pos }
-                    let dist = math::vec3::length{ v = rel } - l.radius
-                    if best == null or dist < best_d { best = i; best_d = dist }
-                }
-            }
-            let i = best ifnull { break }
-            taken[count] = i
-            let l = frame.lights[i]
-            let rel = relative_pos{ cam = cam.pos, p = l.pos }
-            g.lights[count] = GpuLight{
-                pos_radius = v4{ x = rel.x, y = rel.y, z = rel.z, w = @max(l.radius, 0.01) },
-                color = rgb{ c = scale_color{ c = l.color, s = l.intensity }, w = 0.0 },
-            }
-            count = count + 1
-        }
-        g.ambient.w = @as(f32, count)
-        return g
     }
 
     // Draws `frame`: waits for this slot's previous frame, fills its tables, records the passes
@@ -224,11 +125,11 @@ namespace rvk {
         track_interval{ &b }
         let slot = b.slots[b.frame_index]
         try vk::check{ call = "vkWaitForFences", result = vk::vkWaitForFences{ vk = &g, device = b.dev.device, fence_count = 1, fences = &slot.fence, wait_all = 1, timeout = vk::TIMEOUT_FOREVER } }
-        if b.vis.on {
-            // The slot's last frame is done: its culling counts, and whether a list overflowed.
-            take_vis_results{ &b, slot = b.frame_index }
-            try check_overflow{ bits = b.vis.overflow }
-        }
+        // The slot's last frame is done: its culling counts, whether a list overflowed, and its
+        // picture's brightness for eye adaptation.
+        take_vis_results{ &b, slot = b.frame_index }
+        try check_overflow{ bits = b.vis.overflow }
+        adapt_exposure{ &b, frame, slot = b.frame_index }
 
         let mut image_index: u32 = 0
         if not b.headless {
@@ -264,25 +165,23 @@ namespace rvk {
         try vk::check{ call = "vkResetFences", result = vk::vkResetFences{ vk = &g, device = b.dev.device, fence_count = 1, fences = &slot.fence } }
 
         // The tables.
-        let aspect = @as(f32, b.width) / @as(f32, @max(b.height, 1))
         let render = find_render_size{ b }
-        let mut globals = build_globals{ frame, width = render.width, height = render.height, output_width = b.width, output_height = b.height }
-        let shadows = fit_shadows{ frame, aspect, g = &globals }
+        let globals = build_globals{
+            frame, width = render.width, height = render.height, output_width = b.width, output_height = b.height,
+            exposure = frame.exposure * b.vis.gi.exposure,
+        }
         let gp = slot.globals.mapped ifnull { return no_frame_drawn }
         @cast(*mut Globals, gp).* = globals
         let ip = slot.instances.mapped ifnull { return no_frame_drawn }
         let cp = slot.cells.mapped ifnull { return no_frame_drawn }
         let gpu_instances = @slice(@cast(*mut GpuInstance, ip), @as(usize, MAX_INSTANCES))
         let gpu_cells = @slice(@cast(*mut math::Vec4, cp), @as(usize, MAX_CELLS))
-        // The retained statics first (rows 0..static_count, their cells first), then the frame's.
+        // The retained statics are rows 0..static_count (on the GPU already) and their cells the
+        // table's first; the frame's instances follow.
         let mut cells = b.static_cells
-        let mut drawn: u32 = 0
+        let mut drawn: u32 = b.static_count
         let cam = frame.camera.pos
-        if b.vis.on { try begin_vis_frame{ &b, cam, slot = b.frame_index } }
-        for s in b.statics[..b.static_count] {
-            store_instance{ &b, rows = gpu_instances, inst = s.inst, cell = s.cell, row = drawn, cam, slot = b.frame_index }
-            drawn = drawn + 1
-        }
+        try begin_vis_frame{ &b, cam, slot = b.frame_index }
         for inst in frame.instances {
             if drawn >= MAX_INSTANCES or inst.mesh.index >= b.mesh_count { continue }
             let cell = find_cell{ t = &cells, cx = inst.pos.cx, cy = inst.pos.cy } ifnull { continue }
@@ -294,12 +193,10 @@ namespace rvk {
             gpu_cells[i] = v4{ x = o.x, y = o.y, z = o.z, w = 0.0 }
         }
         let hud_vertices = build_hud{ items = frame.hud, out = hud_vertex_slice{ slot } }
-        if b.vis.on {
-            end_poses{ &b }
-            try build_light_grid{ &b, frame, slot = b.frame_index }
-            try fit_tlas{ &b }
-            write_vis_frame{ &b, frame, slot = b.frame_index, count = drawn }
-        }
+        end_poses{ &b }
+        try build_light_grid{ &b, frame, slot = b.frame_index }
+        try fit_tlas{ &b }
+        write_vis_frame{ &b, frame, slot = b.frame_index, count = drawn }
 
         // The frame graph.
         let cmd = slot.cmd
@@ -309,21 +206,9 @@ namespace rvk {
         // Each pass in a GPU timing scope (timing.ctx), the whole frame in one around them.
         start_pass_clock{ &b }
         let whole = begin_pass_time{ &b, cmd, name = "frame" }
-        // The visibility path traces its shadows (Config.shadows `ray` or `off`): no atlas.
-        if shadows.on and (not b.vis.on or b.vis.shadows == render::Shadows::atlas) {
-            let t = begin_pass_time{ &b, cmd, name = "shadow" }
-            record_shadow{ &b, cmd, slot, shadows, drawn }
-            end_pass_time{ &b, cmd, scope = t }
-        }
-        if b.vis.on {
-            try record_vis{ &b, cmd, slot = b.frame_index, count = drawn }
-        } else {
-            let t_scene = begin_pass_time{ &b, cmd, name = "scene" }
-            record_scene{ &b, cmd, slot, view = make_view{ cam = frame.camera, aspect }, drawn }
-            end_pass_time{ &b, cmd, scope = t_scene }
-        }
+        try record_vis{ &b, cmd, slot = b.frame_index, count = drawn }
         let t_post = begin_pass_time{ &b, cmd, name = "post" }
-        record_post{ &b, cmd, slot, from_compute = b.vis.on }
+        record_post{ &b, cmd, slot }
         end_pass_time{ &b, cmd, scope = t_post }
         if hud_vertices > 0 {
             let t = begin_pass_time{ &b, cmd, name = "hud" }
@@ -467,28 +352,6 @@ namespace rvk {
         vk::vkCmdSetScissor{ vk = &vkc, cmd, first_scissor = 0, scissor_count = 1, scissors = &scissor }
     }
 
-    // One instance's draw: its table row (and a cascade) in the push constants.
-    fn draw_item { mut b: Backend, cmd: u64, item: DrawItem, cascade: u32 } {
-        let mut g = b.gpu
-        let m = b.meshes[item.mesh]
-        let push: [4]u32 = [item.row, cascade, 0, 0]
-        vk::vkCmdPushConstants{
-            vk = &g, cmd, layout = b.pipes.layout, stage_flags = vk::SHADER_STAGE_VERTEX | vk::SHADER_STAGE_FRAGMENT,
-            offset = 0, size = PUSH_SIZE, values = @cast(*u8, &push[0]),
-        }
-        vk::vkCmdDrawIndexed{
-            vk = &g, cmd, index_count = m.index_count, instance_count = 1, first_index = m.first_index,
-            vertex_offset = m.vertex_offset, first_instance = 0,
-        }
-    }
-
-    fn bind_meshes { mut b: Backend, cmd: u64 } {
-        let mut g = b.gpu
-        let offset: u64 = 0
-        vk::vkCmdBindVertexBuffers{ vk = &g, cmd, first_binding = 0, binding_count = 1, buffers = &b.vertices.buffer, offsets = &offset }
-        vk::vkCmdBindIndexBuffer{ vk = &g, cmd, buffer = b.indices.buffer, offset = 0, index_type = vk::INDEX_TYPE_UINT32 }
-    }
-
     fn bind_set { mut b: Backend, cmd: u64, slot: FrameSlot } {
         let mut g = b.gpu
         vk::vkCmdBindDescriptorSets{
@@ -497,74 +360,14 @@ namespace rvk {
         }
     }
 
-    // The scene pass: the sky, then each instance the view frustum holds, into `hdr` and `depth`.
-    fn record_scene { mut b: Backend, cmd: u64, slot: FrameSlot, view: View, drawn: u32 } {
-        let mut g = b.gpu
-        // Both targets are rewritten whole: their old contents (last frame's, read by its post
-        // pass) are dropped.
-        let barriers: [2]vk::ImageMemoryBarrier = [
-            vk::ImageMemoryBarrier{
-                dst_access_mask = vk::ACCESS_COLOR_ATTACHMENT_WRITE,
-                new_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, image = b.hdr.image, ..
-            },
-            // The previous frame wrote depth: a write after write needs its writes made available.
-            vk::ImageMemoryBarrier{
-                src_access_mask = vk::ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE,
-                dst_access_mask = vk::ACCESS_DEPTH_STENCIL_ATTACHMENT_READ | vk::ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE,
-                new_layout = vk::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, image = b.depth.image,
-                subresource_range = vk::ImageSubresourceRange{ aspect_mask = vk::IMAGE_ASPECT_DEPTH, .. }, ..
-            },
-        ]
-        vk::vkCmdPipelineBarrier{
-            vk = &g, cmd,
-            src_stage_mask = vk::PIPELINE_STAGE_FRAGMENT_SHADER | vk::PIPELINE_STAGE_LATE_FRAGMENT_TESTS,
-            dst_stage_mask = vk::PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT | vk::PIPELINE_STAGE_EARLY_FRAGMENT_TESTS | vk::PIPELINE_STAGE_LATE_FRAGMENT_TESTS,
-            dependency_flags = 0, memory_barrier_count = 0, memory_barriers = null,
-            buffer_memory_barrier_count = 0, buffer_memory_barriers = null,
-            image_memory_barrier_count = 2, image_memory_barriers = &barriers[0],
-        }
-        let color = vk::RenderingAttachmentInfo{
-            image_view = b.hdr.view, image_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            load_op = vk::ATTACHMENT_LOAD_OP_DONT_CARE, store_op = vk::ATTACHMENT_STORE_OP_STORE,
-            clear_value = vk::ClearValue{ color = [0.0, 0.0, 0.0, 1.0] }, ..
-        }
-        let depth = vk::RenderingAttachmentInfo{
-            image_view = b.depth.view, image_layout = vk::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-            load_op = vk::ATTACHMENT_LOAD_OP_CLEAR, store_op = vk::ATTACHMENT_STORE_OP_DONT_CARE,
-            clear_value = vk::ClearValue{ depth_stencil = vk::ClearDepthStencil{ depth = 0.0, stencil = 0 } }, ..
-        }
-        let info = vk::RenderingInfo{
-            render_area = vk::Rect2D{ extent = vk::Extent2D{ width = b.width, height = b.height }, .. },
-            color_attachment_count = 1, color_attachments = &color, depth_attachment = &depth, ..
-        }
-        vk::vkCmdBeginRendering{ vk = &g, cmd, rendering_info = &info }
-        set_viewport{ vkc = &g, cmd, width = b.width, height = b.height }
-        bind_set{ &b, cmd, slot }
-        vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.pipes.sky }
-        vk::vkCmdDraw{ vk = &g, cmd, vertex_count = 3, instance_count = 1, first_vertex = 0, first_instance = 0 }
-        if drawn > 0 {
-            vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.pipes.mesh }
-            bind_meshes{ &b, cmd }
-            for i in 0..drawn {
-                let item = b.draws[i]
-                if not item.hidden and in_view{ v = view, center = item.center, radius = item.radius } {
-                    draw_item{ &b, cmd, item, cascade = 0 }
-                }
-            }
-        }
-        vk::vkCmdEndRendering{ vk = &g, cmd }
-    }
-
-    // The post pass: tonemap `hdr` into `ldr`. `from_compute`: the visibility path's resolve
-    // wrote `hdr` (layout GENERAL), not the scene pass.
-    fn record_post { mut b: Backend, cmd: u64, slot: FrameSlot, from_compute: bool } {
+    // The post pass: tonemap `hdr` into `ldr`. record_vis leaves `hdr` in GENERAL, last
+    // written by a compute pass.
+    fn record_post { mut b: Backend, cmd: u64, slot: FrameSlot } {
         let mut g = b.gpu
         transition{
             vkc = &g, cmd, image = b.hdr.image, aspect = vk::IMAGE_ASPECT_COLOR,
-            old_layout = if from_compute { vk::IMAGE_LAYOUT_GENERAL } else { vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL },
-            new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            src_stage = if from_compute { vk::PIPELINE_STAGE_COMPUTE_SHADER } else { vk::PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT },
-            src_access = if from_compute { vk::ACCESS_SHADER_WRITE } else { vk::ACCESS_COLOR_ATTACHMENT_WRITE },
+            old_layout = vk::IMAGE_LAYOUT_GENERAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            src_stage = vk::PIPELINE_STAGE_COMPUTE_SHADER, src_access = vk::ACCESS_SHADER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER, dst_access = vk::ACCESS_SHADER_READ,
         }
         // `ldr` was last read by a copy or blit (the previous frame's output).
