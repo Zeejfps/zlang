@@ -54,8 +54,13 @@ namespace app {
         if opts.headless and not has_shots{ run } and opts.shot == null and opts.bench == null {
             return try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, gfx = null, opts, &scratch, &frames }
         }
+        // A script drives the window: a test, nobody plays it, and some test it runs measures the
+        // frames shown. On top, so no other window covers it whole: Windows slows a covered
+        // window's frames to 64 Hz (engine/render/README.md, Pacing), and a window started by a
+        // background process opens behind the one in use, without the focus.
+        let on_top = opts.script != null and not opts.headless
         let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
-            width = opts.width, height = opts.height, headless = opts.headless, title = TITLE, fullscreen = opts.fullscreen,
+            width = opts.width, height = opts.height, headless = opts.headless, title = TITLE, fullscreen = opts.fullscreen, on_top,
             path = opts.path, debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, ..
         } }
         let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, land, &r, &h, opts, &scratch, &frames }

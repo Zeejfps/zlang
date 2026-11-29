@@ -130,7 +130,7 @@ namespace rvk {
         let mut ext_names: [16]?cstr
         let mut ext_count: u32 = 0
         if not config.headless {
-            let w = try plat::open_window{ sdl = &g, title = config.title, width = @as(i32, config.width), height = @as(i32, config.height) }
+            let w = try plat::open_window{ sdl = &g, title = config.title, width = @as(i32, config.width), height = @as(i32, config.height), on_top = config.on_top }
             window = w
             if config.fullscreen {
                 plat::set_fullscreen{ sdl = &g, window = w, on = true } iferr err{ error } {

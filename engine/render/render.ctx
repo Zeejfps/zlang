@@ -272,6 +272,9 @@ namespace render {
         shader_dir: []u8 = "engine/shaders/spv",   // the compiled .spv files, from the working directory
         vsync: bool = true,                        // FIFO, paced to the display; false: MAILBOX or IMMEDIATE
         fullscreen: bool = false,                  // borderless, at the desktop's mode (set_fullscreen toggles)
+        // The window above every window that isn't itself on top, whether it has the focus or
+        // not: for a window a test measures (README.md, Pacing: Windows slows a covered window).
+        on_top: bool = false,
         validation: bool = false,                  // the validation layer and its messenger; ENGINE_VALIDATE=1 also turns it on
         path: Path = Path::forward,
         debug_view: DebugView = DebugView::none,   // set_debug_view changes it

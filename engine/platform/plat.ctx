@@ -13,7 +13,8 @@ namespace plat {
 
     // Starts SDL's video (and events) and opens a resizable window for Vulkan, centred. Windows is
     // told first that the engine handles each monitor's scaling itself, so sizes are pixels.
-    fn open_window { mut sdl: sdl::Sdl, title: cstr, width: i32, height: i32 } -> !Window {
+    // `on_top`: above every window that isn't itself on top, with the focus or without.
+    fn open_window { mut sdl: sdl::Sdl, title: cstr, width: i32, height: i32, on_top: bool } -> !Window {
         if not sdl::check_layout{} { return failed{ call = "sdl::check_layout" } }
         _ = sdl::SDL_SetHint{ &sdl, name = "SDL_WINDOWS_DPI_AWARENESS", value = "permonitorv2" }
         if sdl::SDL_InitSubSystem{ &sdl, flags = sdl::INIT_VIDEO } != 0 { return failed{ call = "SDL_InitSubSystem" } }
@@ -24,6 +25,11 @@ namespace plat {
             sdl::SDL_QuitSubSystem{ &sdl, flags = sdl::INIT_VIDEO }
             return failed{ call = "SDL_CreateWindow" }
         }
+        // Set after creation, not as the SDL_WINDOW_ALWAYS_ON_TOP flag: a process that isn't in
+        // the foreground can't give its new window the focus, and a window created with the flag
+        // but shown without the focus ended up not on top (SDL 2.32.8, Windows 11). Set
+        // afterwards, it is on top with or without the focus.
+        if on_top { sdl::SDL_SetWindowAlwaysOnTop{ &sdl, window = handle, on_top = 1 } }
         return Window{ handle }
     }
 
