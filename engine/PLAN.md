@@ -429,6 +429,42 @@ Built as we go. Modular, not one editor that does everything (Unity).
 
 Why: each tool stays small and focused. Precedent: Source engine (Hammer, Model Viewer, Faceposer).
 
+## UI
+**One UI system for the game and the tools: the repo's `ui/` framework.**
+
+- `ui/` core: immediate mode, layout, widgets, focus, input, scrolling. Needs std alone; runs headless.
+- Output is a **draw list** (plain data). A **Vulkan backend** in `render_vk` draws it, replacing the HUD pass.
+- Stable widget paths: tests, scripts and agents drive the UI by command (LLM access).
+- Text is shaped by **HarfBuzz**. Rasterizing sits behind `ui/`'s `TextProvider` seam (metrics, shape, rasterize):
+
+| Provider              | For                                              |
+|-----------------------|--------------------------------------------------|
+| **FreeType coverage** | small flat text: HUD body, menus, all tool UI (hinted, sharpest below ~16 px) |
+| **SDF**               | large, animated, outlined, glowing or in-world text (one atlas for every size) |
+
+- SDF glyphs start with FreeType's own SDF render mode (2.11+): no new library. MSDF (sharp corners) only if needed; msdfgen is C++, so it would run offline as derived data.
+- **Localization:** not built now. HarfBuzz shaping and text as records keep it a content task, not an engine change.
+
+Game UI additions (to `ui/` itself, so tools get them too; built on its image kind, no new GPU path):
+
+| Addition                          | Why                                                     |
+|-----------------------------------|---------------------------------------------------------|
+| **9-slice** (fixed corners; edges/center stretched or tiled) | ornate panels and buttons at any size |
+| **Tweens** (position, scale, opacity, color; easing)         | menus that slide, pulse, bounce        |
+| **Gradients and masks**                                      | health bars, fades, vignettes          |
+| **Render-to-texture views**                                  | 3D item previews, portraits, map       |
+| **Per-widget effect shaders** (glow, dissolve, scanlines)    | UI that feels part of the game         |
+| **UI sounds** on a widget's style (hover, click, open)       | responsive feel                        |
+| **Controller navigation** (directional focus)                | pad play; `ui/` has focus already      |
+| **Themes as data records**                                   | restyle without code; agents edit them |
+
+- Render-to-texture needs the renderer; effect shaders need the Slang material path. The rest is `ui/` alone.
+- Precedent: `ui/` already draws KOTOR's segmented borders as runs of image pieces; 9-slice generalizes that.
+
+Why: the framework is the expensive part, and it exists and is tested. Coverage and SDF glyphs each win at different jobs; the seam lets both live side by side.
+
+Rejected: the 8×8 bitmap font (ASCII only, fixed width), a separate game UI with SDF fonts (duplicates `ui/`'s layout, widgets and input for no gain).
+
 ## Playtesting
 - **Hot reload.** The game watches data files and reloads what changed.
 - **No blocking bake.** Derived data builds in the background, incrementally (see Assets).
