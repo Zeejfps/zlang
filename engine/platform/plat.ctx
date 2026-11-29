@@ -37,6 +37,45 @@ namespace plat {
         sdl::SDL_SetWindowSize{ &sdl, window = window.handle, w = width, h = height }
     }
 
+    // Borderless fullscreen on the window's display at the desktop's mode (on), or back to the
+    // window it was (off). A `resized` input event follows; the drawable size changes at once.
+    fn set_fullscreen { mut sdl: sdl::Sdl, window: Window, on: bool } -> ! {
+        let flags = if on { sdl::WINDOW_FULLSCREEN_DESKTOP } else { 0 }
+        if sdl::SDL_SetWindowFullscreen{ &sdl, window = window.handle, flags } != 0 { return failed{ call = "SDL_SetWindowFullscreen" } }
+    }
+
+    fn is_fullscreen { mut sdl: sdl::Sdl, window: Window } -> bool {
+        return (sdl::SDL_GetWindowFlags{ &sdl, window = window.handle } & sdl::WINDOW_FULLSCREEN) != 0
+    }
+
+    // Minimized (iconified): its drawable size is 0 x 0 and nothing can be presented to it.
+    fn is_minimized { mut sdl: sdl::Sdl, window: Window } -> bool {
+        return (sdl::SDL_GetWindowFlags{ &sdl, window = window.handle } & sdl::WINDOW_MINIMIZED) != 0
+    }
+
+    fn has_focus { mut sdl: sdl::Sdl, window: Window } -> bool {
+        return (sdl::SDL_GetWindowFlags{ &sdl, window = window.handle } & sdl::WINDOW_INPUT_FOCUS) != 0
+    }
+
+    fn minimize_window { mut sdl: sdl::Sdl, window: Window } { sdl::SDL_MinimizeWindow{ &sdl, window = window.handle } }
+
+    // Undoes a minimize (or a maximize).
+    fn restore_window { mut sdl: sdl::Sdl, window: Window } { sdl::SDL_RestoreWindow{ &sdl, window = window.handle } }
+
+    // The refresh interval of the display the window is on, in seconds, or null when SDL can't
+    // say. SDL gives whole hertz (a 143.97 Hz display says 144): a first guess, not a clock.
+    fn refresh_interval { mut sdl: sdl::Sdl, window: Window } -> ?f64 {
+        let index = sdl::SDL_GetWindowDisplayIndex{ &sdl, window = window.handle }
+        if index < 0 { return null }
+        let mut mode: sdl::DisplayMode
+        if sdl::SDL_GetCurrentDisplayMode{ &sdl, display_index = index, mode = &mode } != 0 { return null }
+        if mode.refresh_rate <= 0 { return null }
+        return 1.0 / @as(f64, mode.refresh_rate)
+    }
+
+    // Gives the CPU away for about `ms` milliseconds (the OS's timer decides how long exactly).
+    fn sleep { mut sdl: sdl::Sdl, ms: u32 } { sdl::SDL_Delay{ &sdl, ms } }
+
     // The surface's size in pixels, which a swapchain must match.
     fn drawable_size { mut sdl: sdl::Sdl, window: Window } -> Size {
         let mut width: i32 = 0
@@ -62,11 +101,30 @@ namespace plat {
         return surface
     }
 
-    // Relative mode hides the cursor and reports only motion, for mouse look.
+    // Relative mode hides the cursor and reports only motion, for mouse look. `capture_mouse` and
+    // `release_mouse` do the same and also keep the capture's own warp out of Input's motion.
     fn set_relative_mouse { mut sdl: sdl::Sdl, on: bool } -> ! {
         if sdl::SDL_SetRelativeMouseMode{ &sdl, enabled = if on { 1 } else { 0 } } != 0 {
             return failed{ call = "SDL_SetRelativeMouseMode" }
         }
+    }
+
+    // Turns relative mode on for mouse look. Motion queued before it (absolute moves of the free
+    // cursor) is dropped, and so is the first motion event after it: entering relative mode
+    // warps the cursor to the window's centre, which can arrive as one large delta.
+    fn capture_mouse { mut sdl: sdl::Sdl, mut input: Input } -> ! {
+        try set_relative_mouse{ &sdl, on = true }
+        sdl::SDL_FlushEvent{ &sdl, kind = sdl::MOUSEMOTION }
+        input.mouse_captured = true
+        input.drop_motion = true
+    }
+
+    // Turns relative mode off: the cursor is free and shown again.
+    fn release_mouse { mut sdl: sdl::Sdl, mut input: Input } -> ! {
+        try set_relative_mouse{ &sdl, on = false }
+        sdl::SDL_FlushEvent{ &sdl, kind = sdl::MOUSEMOTION }
+        input.mouse_captured = false
+        input.drop_motion = false
     }
 
     // ---- input
@@ -84,6 +142,13 @@ namespace plat {
         pressed: [sdl::NUM_SCANCODES]bool,         // went down this frame (no repeats)
         buttons_pressed: u32,                      // bit (button - 1) for each mouse button that went down
         buttons_released: u32,
+        focus_lost: bool,                          // the window lost the keyboard focus
+        focus_gained: bool,
+        minimized: bool,                           // the window was minimized / restored
+        restored: bool,
+        // Kept across pumps (the rest starts empty each call):
+        mouse_captured: bool,                      // relative mode, as capture_mouse / release_mouse set it
+        drop_motion: bool,                         // the next motion event is a capture's warp: dropped
     }
 
     // Drains SDL's queue into `input`, which starts empty each call.
@@ -95,6 +160,10 @@ namespace plat {
         input.wheel = 0.0
         input.buttons_pressed = 0
         input.buttons_released = 0
+        input.focus_lost = false
+        input.focus_gained = false
+        input.minimized = false
+        input.restored = false
         for &p in input.pressed { p = false }
         while true {
             let ev = sdl::poll{ &sdl } ifnull { break }
@@ -112,9 +181,24 @@ namespace plat {
                     }
                 }
                 mouse_motion{ x, y, dx, dy, buttons } => {
-                    input.mouse_dx = input.mouse_dx + @as(f32, dx)
-                    input.mouse_dy = input.mouse_dy + @as(f32, dy)
+                    if input.drop_motion {
+                        input.drop_motion = false
+                    } else {
+                        input.mouse_dx = input.mouse_dx + @as(f32, dx)
+                        input.mouse_dy = input.mouse_dy + @as(f32, dy)
+                    }
                 }
+                focus{ gained } => {
+                    if gained {
+                        input.focus_gained = true
+                        // SDL re-enters relative mode on focus, warping the cursor again.
+                        if input.mouse_captured { input.drop_motion = true }
+                    } else {
+                        input.focus_lost = true
+                    }
+                }
+                minimized => { input.minimized = true }
+                restored => { input.restored = true }
                 mouse_button{ down, button, clicks, x, y } => {
                     if button >= 1 and button <= 32 {
                         let bit = @as(u32, 1) << @as(u32, button - 1)

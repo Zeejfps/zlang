@@ -91,3 +91,45 @@ Entry form: **Area** · what happened · fix or workaround · suggested real fix
 - **What happened:** stage 1 drew the sun as a cone of directions, which a rectilinear projection draws as an ellipse away from the screen's centre (correct perspective, but reads as a bug).
 - **Fix:** the CPU projects the sun's direction to pixels; the sky shader draws a circle of fixed pixel radius there (0.02 rad at the screen centre's scale). The glow around it stays angular.
 - **Suggested real fix:** none.
+
+## 15. Windowed frame pacing: the CPU was braked by a fence, not by the display
+- **Area:** Vulkan.
+- **What happened:** entry 10's "single hitch" was worse: in about 1 of 5 600-frame runs render_demo alternated 0.1 ms / 13.8 ms frames for the whole run (284 frames over 1.5x average), and the slice hitched in 2 of 5 (shell friction 9). Timing each call showed the CPU blocked in `vkWaitForFences` (6.8 ms), never in `vkAcquireNextImageKHR`: NVIDIA's acquire returns at once and the GPU waits on its semaphore, so the CPU's only brake was the fence of the frame before last, up to two frames ahead of the display, and the queue's depth could slip by one frame and stay there.
+- **Fix:** `VK_KHR_present_id` + `VK_KHR_present_wait` (enabled when the device reports both features): each present is numbered and a frame starts only after the previous present is on screen (`QUEUED_PRESENTS = 1`). 15 render_demo and 5 slice runs of 600 frames: no frame over 1.5x average, none under 2 ms (min 4.8, max 9.2 ms, average 6.944). FIFO stays; MAILBOX/FIFO_RELAXED were not needed. The wait returns ~1 ms either side of the vblank, so `render::frame_interval` + `render::pace_delta` give the game an even delta (6.82 to 7.10 ms).
+- **Suggested real fix:** DESIGN.md, Frame loop: "accumulate `render::pace_delta` of the frame time, not the raw delta". A machine without present wait keeps the old fence-only pacing; `VK_EXT_present_timing` (listed by this driver) could replace both.
+
+## 16. An extension's device function isn't exported by vulkan-1.dll
+- **Area:** Vulkan, ctxlang.
+- **What happened:** `vkWaitForPresentKHR` must come from `vkGetDeviceProcAddr`.
+- **Fix:** `vkGetDeviceProcAddr -> ?extern fn{}`, then `@cast(vk::WaitForPresentFn, f)` with `type WaitForPresentFn = extern fn{ mut vk: Vk, ... } -> i32` (spec §12, C function pointers): worked first time, and the `mut vk: Vk` field keeps the call under the capability.
+- **Suggested real fix:** none for the language; the generated `engine/vk` of entry 1 should emit the loader for extension functions.
+
+## 17. Checking hand-typed structure types without validation layers
+- **Area:** Vulkan.
+- **What happened:** a wrong `s_type` in a `next` chain is silently ignored by the driver.
+- **Fix:** the present id/wait feature structs are first queried through `vkGetPhysicalDeviceFeatures2`; a driver only fills a struct whose `s_type` it knows, so `present_id = 1` and `present_wait = 1` coming back proves both constants. The feature is used only then.
+- **Suggested real fix:** as entry 2 (validation layers on dev machines).
+
+## 18. A function's fields can't have defaults
+- **Area:** ctxlang.
+- **What happened:** `plat::open_window` couldn't gain `fullscreen: bool = false` without breaking its callers; only struct fields take defaults.
+- **Fix:** `plat::set_fullscreen` called right after `open_window` when `Config.fullscreen` (the window shows windowed for a moment first).
+- **Suggested real fix:** defaults on context fields, as on struct fields; or a `plat::WindowConfig` struct argument from the start.
+
+## 19. SDL_Delay(10) sleeps ~16 ms
+- **Area:** platform.
+- **What happened:** a frame skipped while minimized sleeps `SDL_Delay(10)`, which Windows' default 15.6 ms timer rounds up: ~60 loop iterations a second.
+- **Fix:** none needed (the point is not spinning a core).
+- **Suggested real fix:** none.
+
+## 20. Shell-side `\n` in scripted edits (again)
+- **Area:** toolchain (process).
+- **What happened:** as shell friction 11: Python and perl run from the Bash tool got `\n` inside ctxlang string literals as real newlines ("unterminated literal").
+- **Fix:** edit scripts written to a file with the Write tool and run with python, or the Edit tool.
+- **Suggested real fix:** none in ctxlang.
+
+## 21. plat now has what the shell worked around
+- **Area:** platform, plan.
+- **What happened:** shell friction 4 (no focus events) and 9 (pacing) are solved in plat/render_vk, but `engine/slice/app/run.ctx` still pumps SDL itself and adds the raw delta.
+- **Fix:** `plat::Input.focus_lost/focus_gained/minimized/restored`, `plat::capture_mouse/release_mouse` (first motion after capture dropped), `render::frame_interval`, `render::pace_delta`, `render::set_fullscreen`. The lines the game should change are in the render agent's report and in engine/render/README.md (Pacing; Input and focus).
+- **Suggested real fix:** the shell's owner switches to them.

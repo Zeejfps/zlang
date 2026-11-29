@@ -2,6 +2,15 @@
 // then record and submit the frame graph (backend.ctx lists the passes).
 namespace rvk {
     const MAX_LIGHTS: usize = 8
+    // Presents not yet on screen when a frame starts: 1 is the lowest latency, and the slice's
+    // frames (well under a millisecond of CPU and GPU) fit easily in the interval that leaves.
+    // 2 would let CPU and GPU work overlap across a vblank, at one more frame of latency.
+    const QUEUED_PRESENTS: u64 = 1
+    const PRESENT_WAIT_TIMEOUT: u64 = 50_000_000         // ns
+    const ACQUIRE_TIMEOUT: u64 = 1_000_000_000           // ns
+    const SKIP_SLEEP_MS: u32 = 10                        // a skipped frame's sleep: ~100 loops a second
+    const REFRESH_CHECK_FRAMES: u32 = 120                // how often SDL is asked for the refresh rate
+    const SPAN_FRAMES: u32 = 32                          // frames per measurement of the refresh interval
 
     struct GpuLight { pos_radius: math::Vec4, color: math::Vec4 }
 
@@ -166,28 +175,52 @@ namespace rvk {
     }
 
     // Draws `frame`: waits for this slot's previous frame, fills its tables, records the passes
-    // and submits; windowed, presents. A frame the window can't take now (minimized, swapchain
-    // out of date) is skipped after the swapchain is made again.
+    // and submits; windowed, presents. A frame the window can't take now is skipped: minimized
+    // or 0 x 0, after a short sleep, so a game loop that keeps calling doesn't spin a core; an
+    // out-of-date swapchain is made again and the frame drawn into the new one.
     fn draw_frame { mut b: Backend, frame: render::Frame } -> ! {
         let mut g = b.gpu
-        if b.swap_stale {
-            try resize{ &b, width = b.width, height = b.height }
-            if b.swap_stale { return }
+        if not b.headless {
+            if not try prepare_window{ &b } {
+                skip_frame{ &b }
+                return
+            }
+            wait_for_display{ &b }
         }
+        track_interval{ &b }
         let slot = b.slots[b.frame_index]
         try vk::check{ call = "vkWaitForFences", result = vk::vkWaitForFences{ vk = &g, device = b.dev.device, fence_count = 1, fences = &slot.fence, wait_all = 1, timeout = vk::TIMEOUT_FOREVER } }
 
         let mut image_index: u32 = 0
         if not b.headless {
-            let r = vk::vkAcquireNextImageKHR{
-                vk = &g, device = b.dev.device, swapchain = b.swap.swapchain, timeout = vk::TIMEOUT_FOREVER,
-                semaphore = slot.acquired, fence = 0, image_index = &image_index,
+            // Out of date (a resize the window event hasn't told us of yet): remake the
+            // swapchain and acquire from the new one, once. A failed acquire signals nothing, so
+            // `slot.acquired` is still unsignalled for the retry.
+            let mut acquired = false
+            for attempt in 0..2 {
+                if not acquired {
+                    let r = vk::vkAcquireNextImageKHR{
+                        vk = &g, device = b.dev.device, swapchain = b.swap.swapchain, timeout = ACQUIRE_TIMEOUT,
+                        semaphore = slot.acquired, fence = 0, image_index = &image_index,
+                    }
+                    if r == vk::SUCCESS or r == vk::SUBOPTIMAL_KHR {
+                        acquired = true                // suboptimal: drawn and presented; present remakes it
+                    } else if r == vk::ERROR_OUT_OF_DATE_KHR {
+                        b.swap_stale = true
+                        if attempt == 1 or not try prepare_window{ &b } {
+                            skip_frame{ &b }
+                            return
+                        }
+                    } else if r == vk::TIMEOUT or r == vk::NOT_READY {
+                        // No image within the timeout: the display isn't taking frames. Skip
+                        // rather than hang; the fence stays signalled, nothing was submitted.
+                        skip_frame{ &b }
+                        return
+                    } else {
+                        return vk::failed{ call = "vkAcquireNextImageKHR", result = r }
+                    }
+                }
             }
-            if r == vk::ERROR_OUT_OF_DATE_KHR {
-                b.swap_stale = true
-                return
-            }
-            if r != vk::SUCCESS and r != vk::SUBOPTIMAL_KHR { return vk::failed{ call = "vkAcquireNextImageKHR", result = r } }
         }
         try vk::check{ call = "vkResetFences", result = vk::vkResetFences{ vk = &g, device = b.dev.device, fence_count = 1, fences = &slot.fence } }
 
@@ -264,17 +297,106 @@ namespace rvk {
         b.frame_index = (b.frame_index + 1) % FRAMES_IN_FLIGHT
 
         if not b.headless {
+            // Numbered, so the next frame can wait until this one is on screen.
+            let id = b.present_id + 1
+            let ids = vk::PresentId{ swapchain_count = 1, present_ids = &id, .. }
             let present = vk::PresentInfo{
+                next = if b.dev.wait_for_present != null { @cast(*u8, &ids) } else { null },
                 wait_semaphore_count = 1, wait_semaphores = &done,
                 swapchain_count = 1, swapchains = &b.swap.swapchain, image_indices = &image_index, ..
             }
             let r = vk::vkQueuePresentKHR{ vk = &g, queue = b.dev.queue, present_info = &present }
+            // Out of date or not, the present was queued (its semaphore wait runs): its id is used.
+            b.present_id = id
             if r == vk::ERROR_OUT_OF_DATE_KHR or r == vk::SUBOPTIMAL_KHR {
                 b.swap_stale = true
             } else if r != vk::SUCCESS {
                 return vk::failed{ call = "vkQueuePresentKHR", result = r }
             }
         }
+    }
+
+    // Whether the window can take a frame now: not minimized, a drawable area, and a swapchain
+    // made for that area, remade here when it isn't (a resize the game didn't pass on, a
+    // fullscreen toggle, an out-of-date result). False when there is nothing to draw into.
+    fn prepare_window { mut b: Backend } -> !bool {
+        let win = b.window ifnull { return true }
+        let mut g = b.gpu
+        if plat::is_minimized{ sdl = &g, window = win } {
+            b.swap_stale = true                    // remade on restore: the extent may not report a change
+            return false
+        }
+        let size = plat::drawable_size{ sdl = &g, window = win }
+        if size.width <= 0 or size.height <= 0 {
+            b.swap_stale = true
+            return false
+        }
+        if size.width != b.swap.asked_width or size.height != b.swap.asked_height { b.swap_stale = true }
+        if b.swap_stale { try resize{ &b, width = @as(u32, size.width), height = @as(u32, size.height) } }
+        return not b.swap_stale
+    }
+
+    // A frame not drawn: sleep a little (the caller's loop goes on calling draw_frame while
+    // minimized), and start pacing and interval timing over with the next drawn frame.
+    fn skip_frame { mut b: Backend } {
+        let mut g = b.gpu
+        b.frame_started = 0.0
+        plat::sleep{ sdl = &g, ms = SKIP_SLEEP_MS }
+    }
+
+    // render::frame_interval's estimate, from the times frames start. With vsync each start
+    // follows a vblank (wait_for_display), but the wait returns up to ~1 ms early or late, so
+    // one frame's time says little. A span of SPAN_FRAMES starts is a whole number of refresh
+    // intervals give or take that jitter (~0.5% of the span): the interval moves a quarter of
+    // the way to span / whole intervals, spans more than 5% off ignored. It starts from SDL's
+    // refresh rate. Without vsync it is an average of frame times (5% steps; stalls ignored).
+    fn track_interval { mut b: Backend } {
+        let mut g = b.gpu
+        let now = plat::read_seconds{ sdl = &g, clock = b.clock }
+        let last = b.frame_started
+        b.frame_started = now
+        b.frames_timed = b.frames_timed + 1
+        if b.frames_timed % REFRESH_CHECK_FRAMES == 0 { update_refresh{ &b } }
+        // A skipped frame or a new swapchain cleared frame_started: the span starts here.
+        if last <= 0.0 {
+            b.span_start = now
+            b.span_frames = 0
+            return
+        }
+        let dt = now - last
+        if dt <= 0.0 or dt > 0.25 { return }
+        if b.interval <= 0.0 {
+            b.interval = dt
+            return
+        }
+        if b.vsync and not b.headless {
+            b.span_frames = b.span_frames + 1
+            if b.span_frames < SPAN_FRAMES { return }
+            let span = now - b.span_start
+            b.span_start = now
+            b.span_frames = 0
+            let n = @max(@round(i64, span / b.interval), 1)
+            let off = span / @as(f64, n) - b.interval
+            if off < b.interval * 0.05 and off > -b.interval * 0.05 { b.interval = b.interval + off * 0.25 }
+        } else if dt < b.interval * 4.0 {
+            b.interval = b.interval + (dt - b.interval) * 0.05
+        }
+    }
+
+    // Holds a windowed frame until the display has taken the previous one (VK_KHR_present_wait),
+    // so frames start one per vblank. Without it, the only brake on the CPU was the fence of the
+    // frame before last, whose GPU work waits on NVIDIA's early-returning acquire: the CPU ran
+    // up to two frames ahead and sometimes slipped a frame, a 0.1 ms frame then a 13.8 ms one,
+    // at times for a whole run. Here no frame starts before its vblank: dt is one interval.
+    // A timeout (the window hidden, the display asleep) lets the frame go on unpaced.
+    fn wait_for_display { mut b: Backend } {
+        let wait = b.dev.wait_for_present ifnull { return }
+        if b.present_id < QUEUED_PRESENTS { return }
+        let target = b.present_id + 1 - QUEUED_PRESENTS
+        if target == 0 { return }
+        let mut g = b.gpu
+        let r = wait{ vk = &g, device = b.dev.device, swapchain = b.swap.swapchain, present_id = target, timeout = PRESENT_WAIT_TIMEOUT }
+        if r == vk::ERROR_OUT_OF_DATE_KHR or r == vk::ERROR_SURFACE_LOST_KHR { b.swap_stale = true }
     }
 
     fn set_viewport { mut vkc: vk::Vk, cmd: u64, width: u32, height: u32 } {

@@ -81,6 +81,15 @@ namespace rvk {
         frame_index: u32,
         frames_drawn: u64,
         swap_stale: bool,                          // the swapchain no longer matches the window
+        clock: plat::Clock,
+        present_id: u64,                           // the last present's id on this swapchain (0: none)
+        // render::frame_interval: the display's refresh interval (vsync), measured and filtered.
+        interval: f64,                             // seconds; 0 until known
+        refresh: f64,                              // what SDL last said the display's interval is; 0 unknown
+        frame_started: f64,                        // clock time the last frame started (after pacing); 0 none
+        frames_timed: u32,
+        span_start: f64,                           // the current measuring span's first frame start
+        span_frames: u32,
     }
 
     // Opens the renderer: a window and swapchain unless headless, the device, the offscreen
@@ -94,6 +103,12 @@ namespace rvk {
         if not config.headless {
             let w = try plat::open_window{ sdl = &g, title = config.title, width = @as(i32, config.width), height = @as(i32, config.height) }
             window = w
+            if config.fullscreen {
+                plat::set_fullscreen{ sdl = &g, window = w, on = true } iferr err{ error } {
+                    plat::close_window{ sdl = &g, window = w }
+                    return error
+                }
+            }
             ext_count = plat::vulkan_instance_extensions{ sdl = &g, window = w, names = ext_names[..] } ifnull {
                 plat::close_window{ sdl = &g, window = w }
                 return window_failed{ call = "SDL_Vulkan_GetInstanceExtensions" }
@@ -111,6 +126,8 @@ namespace rvk {
             vertex_used = 0, index_used = 0, meshes, mesh_count = 0, draws,
             shadow_map = Image{ .. }, shadow_sampler = 0, font = Image{ .. }, descriptor_pool = 0,
             slots = [FrameSlot{ .. }, FrameSlot{ .. }], frame_index = 0, frames_drawn = 0, swap_stale = false,
+            clock = plat::start_clock{ sdl = &g }, present_id = 0,
+            interval = 0.0, refresh = 0.0, frame_started = 0.0, frames_timed = 0, span_start = 0.0, span_frames = 0,
         }
         try setup{ &b, &fs, shader_dir = config.shader_dir }
         return b
@@ -127,7 +144,14 @@ namespace rvk {
             let size = plat::drawable_size{ sdl = &g, window = w }
             b.width = @as(u32, @max(size.width, 1))
             b.height = @as(u32, @max(size.height, 1))
-            try create_swapchain{ vkc = &g, d, sc = &b.swap, width = b.width, height = b.height, vsync = b.vsync }
+            // A window that opens minimized gets its swapchain when it is restored (draw_frame).
+            if try create_swapchain{ vkc = &g, d, sc = &b.swap, width = b.width, height = b.height, vsync = b.vsync } {
+                b.width = b.swap.width
+                b.height = b.swap.height
+            } else {
+                b.swap_stale = true
+            }
+            update_refresh{ &b }
         }
         b.pipes = try create_pipelines{ vkc = &g, &fs, heap = &b.heap, d, dir = shader_dir }
 
@@ -283,8 +307,9 @@ namespace rvk {
         try vk::check{ call = "vkDeviceWaitIdle", result = vk::vkDeviceWaitIdle{ vk = &g, device = b.dev.device } }
     }
 
-    // Renders at `width` by `height` from now on. Windowed, the size is the window's drawable
-    // size whatever is asked, since the swapchain must match the surface.
+    // Renders at `width` by `height` from now on. Windowed, the size is the swapchain's, made for
+    // the window's drawable size whatever is asked, since the swapchain must match the surface.
+    // While the window has no area (minimized) the swapchain is left stale and remade on restore.
     fn resize { mut b: Backend, width: u32, height: u32 } -> ! {
         let mut g = b.gpu
         try wait_idle{ &b }
@@ -292,17 +317,39 @@ namespace rvk {
         let mut h = @max(height, 1)
         if b.window is some{ value = win } {
             let size = plat::drawable_size{ sdl = &g, window = win }
-            if size.width <= 0 or size.height <= 0 { return }          // minimized: keep what we have
-            w = @as(u32, size.width)
-            h = @as(u32, size.height)
-            try create_swapchain{ vkc = &g, d = &b.dev, sc = &b.swap, width = w, height = h, vsync = b.vsync }
+            if size.width <= 0 or size.height <= 0 {
+                b.swap_stale = true
+                return
+            }
+            if not try create_swapchain{ vkc = &g, d = &b.dev, sc = &b.swap, width = @as(u32, size.width), height = @as(u32, size.height), vsync = b.vsync } {
+                b.swap_stale = true
+                return
+            }
+            b.present_id = 0                       // ids count per swapchain
+            b.frame_started = 0.0                  // the wait for the display starts over
             b.swap_stale = false
+            w = b.swap.width
+            h = b.swap.height
+            update_refresh{ &b }                   // a new size may be a new display (fullscreen)
         }
         if w == b.width and h == b.height and b.hdr.image != 0 { return }
         destroy_targets{ &b }
         b.width = w
         b.height = h
         try create_targets{ &b }
+    }
+
+    // Asks SDL for the window's display's refresh interval; when it changed (the first time, a
+    // move to another display, a mode change) and vsync is on, frame_interval starts from it.
+    fn update_refresh { mut b: Backend } {
+        let win = b.window ifnull { return }
+        let mut g = b.gpu
+        let r = plat::refresh_interval{ sdl = &g, window = win } ifnull { return }
+        let off = r - b.refresh
+        if off > r * 0.01 or off < -r * 0.01 {
+            b.refresh = r
+            if b.vsync { b.interval = r }
+        }
     }
 
     // Uploads a mesh into the shared vertex and index buffers.

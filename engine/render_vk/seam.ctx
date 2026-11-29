@@ -45,6 +45,43 @@ namespace render {
         return rvk::resize{ b = &r, width, height }
     }
 
+    // Borderless fullscreen on the window's display (on), or back to the window (off). The
+    // swapchain and the offscreen targets follow the new size at once; the resize event that
+    // follows finds them done. Headless: nothing.
+    fn set_fullscreen { mut r: Renderer, on: bool } -> ! {
+        if r.window is some{ value = w } {
+            let mut g = r.gpu
+            try plat::set_fullscreen{ sdl = &g, window = w, on }
+            return rvk::resize{ b = &r, width = r.width, height = r.height }
+        }
+    }
+
+    fn is_fullscreen { r: Renderer } -> bool {
+        if r.window is some{ value = w } {
+            let mut g = r.gpu
+            return plat::is_fullscreen{ sdl = &g, window = w }
+        }
+        return false
+    }
+
+    // Whether the window has nothing to draw into (minimized): draw_frame then skips the frame
+    // and sleeps 10 ms instead, so the loop runs on without spinning. Headless: false.
+    fn is_minimized { r: Renderer } -> bool {
+        if r.window is some{ value = w } {
+            let mut g = r.gpu
+            if plat::is_minimized{ sdl = &g, window = w } { return true }
+            let size = plat::drawable_size{ sdl = &g, window = w }
+            return size.width <= 0 or size.height <= 0
+        }
+        return false
+    }
+
+    // Seconds between frames as the display shows them: with vsync, the display's refresh
+    // interval (from SDL, refined by measuring the paced frames); without, an average of frame
+    // times. 0 before it is known. A game advances its clock by `render::pace_delta{ interval =
+    // frame_interval{ r }, raw, &carry }` rather than by the raw wall-clock delta.
+    fn frame_interval { r: Renderer } -> f64 { return r.interval }
+
     // The size frames are drawn at.
     fn output_size { r: Renderer } -> Size { return Size{ width = r.width, height = r.height } }
 

@@ -131,13 +131,34 @@ namespace render {
         headless: bool = false,                    // no window, no swapchain: read the frame back
         title: cstr = "engine",
         shader_dir: []u8 = "engine/shaders/spv",   // the compiled .spv files, from the working directory
-        vsync: bool = true,
+        vsync: bool = true,                        // FIFO, paced to the display; false: MAILBOX or IMMEDIATE
+        fullscreen: bool = false,                  // borderless, at the desktop's mode (set_fullscreen toggles)
     }
 
     struct Size { width: u32, height: u32 }
 
     // An RGBA8 image, sRGB-encoded, top row first: what read_pixels gives.
     struct Pixels { width: u32, height: u32, rgba: []u8 }
+
+    // ---- frame pacing
+
+    // The time to advance the game by for a frame that took `raw` seconds of wall clock, when
+    // frames are shown every `interval` seconds (render::frame_interval): whole intervals, plus a
+    // tenth of what is left over. `carry` (start it at 0, keep it across frames) holds the wall
+    // time not yet given to the game, so the game clock follows the wall clock without drifting.
+    // With vsync, a frame shown one vblank after the last advances exactly one interval even when
+    // the loop woke a millisecond early or late; a frame that missed a vblank advances two; the
+    // jitter that is left is a tenth of the raw one. `interval` 0 (unknown) gives `raw`.
+    fn pace_delta { interval: f64, raw: f64, mut carry: f64 } -> f64 {
+        if interval <= 0.0 { return raw }
+        let owed = carry + raw
+        let whole = @max(@round(i64, owed / interval), 0)
+        let base = @as(f64, whole) * interval
+        // Never backwards: a short frame after a long one may owe less than nothing.
+        let dt = @max(base + (owed - base) * 0.1, 0.0)
+        carry = owed - dt
+        return dt
+    }
 
     // ---- helpers for building frames
 

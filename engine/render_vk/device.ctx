@@ -25,6 +25,9 @@ namespace rvk {
         pool: u64 = 0,
         once_cmd: u64 = 0,
         once_fence: u64 = 0,
+        // vkWaitForPresentKHR, when the device has VK_KHR_present_id and VK_KHR_present_wait
+        // (enabled with the swapchain): what paces a windowed frame to the display (frame.ctx).
+        wait_for_present: ?vk::WaitForPresentFn = null,
     }
 
     // Creates the instance with `extensions` (a window's surface extensions, or none headless),
@@ -84,17 +87,29 @@ namespace rvk {
 
         let priority: f32 = 1.0
         let qci = vk::DeviceQueueCreateInfo{ queue_family_index = d.queue_family, queue_count = 1, queue_priorities = &priority, .. }
-        let mut dynamic = vk::PhysicalDeviceDynamicRenderingFeatures{ dynamic_rendering = 1, .. }
-        let device_exts: [1]?cstr = ["VK_KHR_swapchain"]
+        let present_wait = swapchain and has_present_wait{ &vkc, physical = d.physical }
+        // Chained: dynamic rendering, then (with present wait) the present id and wait features.
+        let mut wait_features = vk::PhysicalDevicePresentWaitFeatures{ present_wait = 1, .. }
+        let mut id_features = vk::PhysicalDevicePresentIdFeatures{ present_id = 1, next = @cast(*u8, &wait_features), .. }
+        let mut dynamic = vk::PhysicalDeviceDynamicRenderingFeatures{
+            dynamic_rendering = 1, next = if present_wait { @cast(*u8, &id_features) } else { null }, ..
+        }
+        let device_exts: [3]?cstr = ["VK_KHR_swapchain", "VK_KHR_present_id", "VK_KHR_present_wait"]
+        let ext_count: u32 = if present_wait { 3 } else if swapchain { 1 } else { 0 }
         let dci = vk::DeviceCreateInfo{
             next = @cast(*u8, &dynamic),
             queue_create_info_count = 1, queue_create_infos = &qci,
-            enabled_extension_count = if swapchain { 1 } else { 0 },
+            enabled_extension_count = ext_count,
             enabled_extension_names = if swapchain { &device_exts[0] } else { null },
             ..
         }
         try vk::check{ call = "vkCreateDevice", result = vk::vkCreateDevice{ vk = &vkc, physical_device = d.physical, create_info = &dci, allocator = null, device = &d.device } }
         vk::vkGetDeviceQueue{ vk = &vkc, device = d.device, queue_family_index = d.queue_family, queue_index = 0, queue = &d.queue }
+        if present_wait {
+            if vk::vkGetDeviceProcAddr{ vk = &vkc, device = d.device, name = "vkWaitForPresentKHR" } is some{ value = f } {
+                d.wait_for_present = @cast(vk::WaitForPresentFn, f)
+            }
+        }
 
         let pci = vk::CommandPoolCreateInfo{ flags = vk::COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER, queue_family_index = d.queue_family, .. }
         try vk::check{ call = "vkCreateCommandPool", result = vk::vkCreateCommandPool{ vk = &vkc, device = d.device, create_info = &pci, allocator = null, pool = &d.pool } }
@@ -102,6 +117,33 @@ namespace rvk {
         let fci = vk::FenceCreateInfo{ .. }
         try vk::check{ call = "vkCreateFence", result = vk::vkCreateFence{ vk = &vkc, device = d.device, create_info = &fci, allocator = null, fence = &d.once_fence } }
         return d
+    }
+
+    // Whether the device has VK_KHR_present_id and VK_KHR_present_wait with both features on.
+    // The features are read through vkGetPhysicalDeviceFeatures2's chain, which also checks the
+    // structure types typed into engine/vk: a driver leaves a struct it doesn't know untouched.
+    fn has_present_wait { mut vkc: vk::Vk, physical: u64 } -> bool {
+        let mut count: u32 = 0
+        if vk::vkEnumerateDeviceExtensionProperties{ vk = &vkc, physical_device = physical, layer_name = null, count = &count, properties = null } != vk::SUCCESS { return false }
+        let mut props: [512]vk::ExtensionProperties
+        if count > 512 { count = 512 }
+        let r = vk::vkEnumerateDeviceExtensionProperties{ vk = &vkc, physical_device = physical, layer_name = null, count = &count, properties = &props[0] }
+        if r != vk::SUCCESS and r != vk::INCOMPLETE { return false }
+        let mut id = false
+        let mut wait = false
+        for p in props[..count] {
+            let mut n: usize = 0
+            while n < p.extension_name.len and p.extension_name[n] != 0 { n = n + 1 }
+            let name: []u8 = p.extension_name[..n]
+            if name == "VK_KHR_present_id" { id = true }
+            if name == "VK_KHR_present_wait" { wait = true }
+        }
+        if not id or not wait { return false }
+        let mut wait_features = vk::PhysicalDevicePresentWaitFeatures{ .. }
+        let mut id_features = vk::PhysicalDevicePresentIdFeatures{ next = @cast(*u8, &wait_features), .. }
+        let mut features = vk::PhysicalDeviceFeatures2{ next = @cast(*u8, &id_features), .. }
+        vk::vkGetPhysicalDeviceFeatures2{ vk = &vkc, physical_device = physical, features = &features }
+        return id_features.present_id != 0 and wait_features.present_wait != 0
     }
 
     fn destroy_device { mut vkc: vk::Vk, d: Device } {

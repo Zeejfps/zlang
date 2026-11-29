@@ -28,6 +28,7 @@ namespace vk {
     const INCOMPLETE: i32 = 5
     const SUBOPTIMAL_KHR: i32 = 1000001003
     const ERROR_OUT_OF_DATE_KHR: i32 = -1000001004
+    const ERROR_SURFACE_LOST_KHR: i32 = -1000000000
 
     // A Vulkan call that returned an error result.
     error failed{ call: cstr, result: i32 }
@@ -94,6 +95,10 @@ namespace vk {
     const STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO: i32 = 1000044001
     const STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO: i32 = 1000044002
     const STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES: i32 = 1000044003
+    const STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: i32 = 1000059000
+    const STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR: i32 = 1000248000     // extension 249
+    const STRUCTURE_TYPE_PRESENT_ID_KHR: i32 = 1000294000                                // extension 295
+    const STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR: i32 = 1000294001
 
     // ---- VkFormat
     const FORMAT_UNDEFINED: i32 = 0
@@ -241,6 +246,7 @@ namespace vk {
     const PRESENT_MODE_IMMEDIATE_KHR: i32 = 0
     const PRESENT_MODE_MAILBOX_KHR: i32 = 1
     const PRESENT_MODE_FIFO_KHR: i32 = 2
+    const PRESENT_MODE_FIFO_RELAXED_KHR: i32 = 3
     const COLOR_SPACE_SRGB_NONLINEAR_KHR: i32 = 0
     const BLEND_FACTOR_ZERO: i32 = 0
     const BLEND_FACTOR_ONE: i32 = 1
@@ -355,6 +361,35 @@ namespace vk {
     extern fn vkGetSwapchainImagesKHR { mut vk: Vk, device: u64, swapchain: u64, mut count: u32, images: ?*mut u64 } -> i32
     extern fn vkAcquireNextImageKHR { mut vk: Vk, device: u64, swapchain: u64, timeout: u64, semaphore: u64, fence: u64, mut image_index: u32 } -> i32
     extern fn vkQueuePresentKHR { mut vk: Vk, queue: u64, present_info: *PresentInfo } -> i32
+
+    // ---- device extensions and features (Vulkan 1.1 core: vkGetPhysicalDeviceFeatures2)
+    struct ExtensionProperties { extension_name: [256]u8, spec_version: u32 }
+    extern fn vkEnumerateDeviceExtensionProperties { mut vk: Vk, physical_device: u64, layer_name: ?cstr, mut count: u32, properties: ?*mut ExtensionProperties } -> i32
+    // VkPhysicalDeviceFeatures2: the 55 VkBool32s of VkPhysicalDeviceFeatures as an array, since
+    // only the `next` chain is read here.
+    struct PhysicalDeviceFeatures2 {
+        s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, next: ?*u8 = null, features: [55]u32 = [0; 55],
+    }
+    extern fn vkGetPhysicalDeviceFeatures2 { mut vk: Vk, physical_device: u64, mut features: PhysicalDeviceFeatures2 }
+    // A device function the loader doesn't export (an extension's), or null.
+    extern fn vkGetDeviceProcAddr { mut vk: Vk, device: u64, name: cstr } -> ?extern fn{}
+
+    // ---- VK_KHR_present_id and VK_KHR_present_wait: number each present, then wait until one
+    // of them is on screen. The wait is a device function, loaded with vkGetDeviceProcAddr.
+    struct PhysicalDevicePresentIdFeatures {
+        s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, next: ?*u8 = null, present_id: u32 = 0,
+    }
+    struct PhysicalDevicePresentWaitFeatures {
+        s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, next: ?*u8 = null, present_wait: u32 = 0,
+    }
+    // Chained to PresentInfo: one id per swapchain presented, increasing per swapchain; 0 is none.
+    struct PresentId {
+        s_type: i32 = STRUCTURE_TYPE_PRESENT_ID_KHR, next: ?*u8 = null,
+        swapchain_count: u32 = 0, present_ids: ?*u64 = null,
+    }
+    // vkWaitForPresentKHR: SUCCESS once present `present_id` (or a later one) is shown, TIMEOUT,
+    // or ERROR_OUT_OF_DATE_KHR / ERROR_SURFACE_LOST_KHR.
+    type WaitForPresentFn = extern fn{ mut vk: Vk, device: u64, swapchain: u64, present_id: u64, timeout: u64 } -> i32
 
     // ---- memory, buffers, images
     struct MemoryRequirements { size: u64, alignment: u64, memory_type_bits: u32 }
@@ -661,6 +696,11 @@ namespace vk {
         if @size_of(SwapchainCreateInfo) != 104 { return "SwapchainCreateInfo" }
         if @offset_of(SwapchainCreateInfo, old_swapchain) != 96 { return "SwapchainCreateInfo.old_swapchain" }
         if @size_of(PresentInfo) != 64 { return "PresentInfo" }
+        if @size_of(ExtensionProperties) != 260 { return "ExtensionProperties" }
+        if @size_of(PhysicalDeviceFeatures2) != 240 { return "PhysicalDeviceFeatures2" }
+        if @size_of(PhysicalDevicePresentIdFeatures) != 24 { return "PhysicalDevicePresentIdFeatures" }
+        if @size_of(PhysicalDevicePresentWaitFeatures) != 24 { return "PhysicalDevicePresentWaitFeatures" }
+        if @size_of(PresentId) != 32 { return "PresentId" }
         if @size_of(MemoryRequirements) != 24 { return "MemoryRequirements" }
         if @size_of(MemoryAllocateInfo) != 32 { return "MemoryAllocateInfo" }
         if @size_of(BufferCreateInfo) != 56 { return "BufferCreateInfo" }

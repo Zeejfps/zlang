@@ -29,6 +29,9 @@ namespace sdl {
     const WINDOW_FULLSCREEN: u32 = 0x1
     const WINDOW_SHOWN: u32 = 0x4
     const WINDOW_HIDDEN: u32 = 0x8
+    const WINDOW_MINIMIZED: u32 = 0x40
+    const WINDOW_INPUT_FOCUS: u32 = 0x200
+    const WINDOW_FULLSCREEN_DESKTOP: u32 = 0x1001         // WINDOW_FULLSCREEN | 0x1000: borderless, the desktop's mode
     const WINDOW_RESIZABLE: u32 = 0x20
     const WINDOW_ALLOW_HIGHDPI: u32 = 0x2000
     const WINDOW_VULKAN: u32 = 0x10000000
@@ -40,6 +43,14 @@ namespace sdl {
     extern fn SDL_SetWindowTitle { mut sdl: Sdl, window: *mut Window, title: cstr }
     extern fn SDL_GetWindowSize { mut sdl: Sdl, window: *mut Window, w: ?*mut i32, h: ?*mut i32 }
     extern fn SDL_SetWindowSize { mut sdl: Sdl, window: *mut Window, w: i32, h: i32 }
+    extern fn SDL_SetWindowFullscreen { mut sdl: Sdl, window: *mut Window, flags: u32 } -> i32
+    extern fn SDL_MinimizeWindow { mut sdl: Sdl, window: *mut Window }
+    extern fn SDL_RestoreWindow { mut sdl: Sdl, window: *mut Window }
+
+    // ---- displays
+    struct DisplayMode { format: u32, w: i32, h: i32, refresh_rate: i32, driverdata: ?*mut u8 }
+    extern fn SDL_GetWindowDisplayIndex { mut sdl: Sdl, window: *mut Window } -> i32
+    extern fn SDL_GetCurrentDisplayMode { mut sdl: Sdl, display_index: i32, mut mode: DisplayMode } -> i32
 
     // ---- Vulkan (SDL_vulkan.h). VkInstance and VkSurfaceKHR are u64s, as in engine/vk.
     // SDL_Vulkan_GetInstanceExtensions: with `names` null, the count; then the names, which SDL owns.
@@ -149,6 +160,7 @@ namespace sdl {
     extern fn SDL_PollEvent { mut sdl: Sdl, mut event: RawEvent } -> i32
     extern fn SDL_WaitEventTimeout { mut sdl: Sdl, mut event: RawEvent, timeout: i32 } -> i32
     extern fn SDL_PushEvent { mut sdl: Sdl, mut event: RawEvent } -> i32
+    extern fn SDL_FlushEvent { mut sdl: Sdl, kind: u32 }                // drops queued events of one type
 
     // An event as the game sees it.
     union Event {
@@ -272,6 +284,7 @@ namespace sdl {
             and @size_of(TextInputEvent) == 44 and @size_of(MouseMotionEvent) == 36
             and @size_of(MouseButtonEvent) == 28 and @size_of(MouseWheelEvent) == 44
             and @size_of(DropEvent) == 24 and @size_of(UserEvent) == 32
+            and @size_of(DisplayMode) == 24
     }
 
     const NUM_SCANCODES: usize = 512
@@ -324,6 +337,7 @@ namespace sdl {
         const SLASH: i32 = 56
         const CAPSLOCK: i32 = 57
         const F1: i32 = 58                         // F1 to F12 in order
+        const F11: i32 = 68
         const F12: i32 = 69
         const PRINTSCREEN: i32 = 70
         const PAUSE: i32 = 72

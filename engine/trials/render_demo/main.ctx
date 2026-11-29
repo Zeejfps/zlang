@@ -1,19 +1,41 @@
 // The render core's trial: heightfield terrain and flat ground over several cells, primitives and
 // props in two cells (one of them at a negative cell x), a low sun with cascaded shadows, fog,
 // sky, an emissive orb, point lights and a HUD (scene.ctx). Windowed it is a fly camera (WASD,
-// mouse look, Space/C up/down, Shift fast, Esc quits); headless it draws frames and saves a PNG.
+// mouse look, Space/C up/down, Shift fast, F11 fullscreen, a click captures the mouse, Esc
+// quits); headless it draws frames and saves a PNG.
 //
 //   render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH]
-//               [--interior] [--empty] [--view N]
+//               [--interior] [--empty] [--view N] [--fullscreen] [--fullscreen-at N]...
+//               [--minimize-at N]... [--restore-at N]... [--resize-burst N]
 //
 // --resize-to resizes the window (headless: the renderer) halfway through --frames, to test
 // resizing: the shot then has the new size. --interior draws with Frame.interior = 1 (no sun,
 // sky light or fog; the point lights and a small ambient), to test the interior factor. --empty
 // draws frames with no instances, lights or HUD items. --view picks a starting camera: 0 the
 // overview, 1 close to the crates (first-person shadow detail), 2 high above the terrain.
+//
+// Presentation tests (windowed; N counts loop iterations, skipped frames included):
+// --fullscreen opens borderless fullscreen; --fullscreen-at N toggles it at iteration N;
+// --minimize-at N and --restore-at N minimize and restore the window (SDL_MinimizeWindow,
+// SDL_RestoreWindow); --resize-burst N asks for six window sizes three iterations apart from N,
+// ending at 1024x640. Each may repeat (16 actions in all). At the end the demo prints the output
+// size, the frames skipped while minimized and render::frame_interval.
 error bad_args{ why: []u8 }
 
-struct Options { headless: bool, width: u32, height: u32, frames: ?u32, shot: ?[]u8, resize_to: ?Wh, interior: bool, empty: bool, view: u32 }
+const USAGE: []u8 = "render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH] [--interior] [--empty] [--view N] [--fullscreen] [--fullscreen-at N] [--minimize-at N] [--restore-at N] [--resize-burst N]"
+
+// A scripted change to the window at loop iteration `at`.
+union Act { minimize, restore, fullscreen, resize{ w: u32, h: u32 } }
+struct Action { at: u32, act: Act }
+const MAX_ACTIONS: u32 = 16
+
+// The burst's sizes: smaller, larger, much smaller, ... in quick succession.
+const BURST: [6]Wh = [Wh{ w = 800, h = 600 }, Wh{ w = 1600, h = 900 }, Wh{ w = 640, h = 360 }, Wh{ w = 1440, h = 810 }, Wh{ w = 960, h = 540 }, Wh{ w = 1024, h = 640 }]
+
+struct Options {
+    headless: bool, width: u32, height: u32, frames: ?u32, shot: ?[]u8, resize_to: ?Wh, interior: bool, empty: bool, view: u32,
+    fullscreen: bool, actions: [16]Action, action_count: u32,
+}
 
 struct Wh { w: u32, h: u32 }
 
@@ -37,8 +59,17 @@ fn parse_u32 { s: []u8 } -> ?u32 {
     return n
 }
 
+fn add_action { mut o: Options, at: u32, act: Act } -> ! {
+    if o.action_count >= MAX_ACTIONS { return bad_args{ why = "more than 16 window actions" } }
+    o.actions[o.action_count] = Action{ at, act }
+    o.action_count = o.action_count + 1
+}
+
 fn parse_options { args: Args } -> !Options {
-    let mut o = Options{ headless = false, width = 1280, height = 720, frames = null, shot = null, resize_to = null, interior = false, empty = false, view = 0 }
+    let mut o = Options{
+        headless = false, width = 1280, height = 720, frames = null, shot = null, resize_to = null, interior = false, empty = false, view = 0,
+        fullscreen = false, actions = [Action{ at = 0, act = Act::restore }; 16], action_count = 0,
+    }
     let mut i: usize = 0
     while i < args.len {
         let a = args[i]
@@ -48,7 +79,10 @@ fn parse_options { args: Args } -> !Options {
             o.interior = true
         } else if a == "--empty" {
             o.empty = true
-        } else if a == "--size" or a == "--frames" or a == "--shot" or a == "--resize-to" or a == "--view" {
+        } else if a == "--fullscreen" {
+            o.fullscreen = true
+        } else if a == "--size" or a == "--frames" or a == "--shot" or a == "--resize-to" or a == "--view"
+            or a == "--fullscreen-at" or a == "--minimize-at" or a == "--restore-at" or a == "--resize-burst" {
             if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
             let v = args[i + 1]
             i = i + 1
@@ -60,23 +94,77 @@ fn parse_options { args: Args } -> !Options {
                 o.view = parse_u32{ s = v } ifnull { return bad_args{ why = "--view N" } }
             } else if a == "--resize-to" {
                 o.resize_to = parse_size{ s = v } ifnull { return bad_args{ why = "--resize-to WxH" } }
-            } else {
+            } else if a == "--size" {
                 let size = parse_size{ s = v } ifnull { return bad_args{ why = "--size WxH" } }
                 o.width = size.w
                 o.height = size.h
+            } else {
+                let at = parse_u32{ s = v } ifnull { return bad_args{ why = "a window action's frame N" } }
+                if a == "--fullscreen-at" { try add_action{ &o, at, act = Act::fullscreen } }
+                else if a == "--minimize-at" { try add_action{ &o, at, act = Act::minimize } }
+                else if a == "--restore-at" { try add_action{ &o, at, act = Act::restore } }
+                else {
+                    for size at k in BURST { try add_action{ &o, at = at + @as(u32, k) * 3, act = Act::resize{ w = size.w, h = size.h } } }
+                }
             }
         } else {
-            return bad_args{ why = "unknown flag (render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH] [--interior] [--empty] [--view N])" }
+            return bad_args{ why = USAGE }
         }
         i = i + 1
     }
     return o
 }
 
-// The window's first frames include its showing and the swapchain queue filling.
+// Runs one scripted window change.
+fn run_action { mut io: Io, mut sdl: sdl::Sdl, mut r: render::Renderer, act: Act, at: u32 } -> ! {
+    let window = r.window ifnull { return }
+    match act {
+        minimize => {
+            _ = @fmt(&io, "render_demo: {}: minimize\n", at)
+            plat::minimize_window{ &sdl, window }
+        }
+        restore => {
+            _ = @fmt(&io, "render_demo: {}: restore\n", at)
+            plat::restore_window{ &sdl, window }
+        }
+        fullscreen => {
+            let on = not render::is_fullscreen{ r }
+            try render::set_fullscreen{ &r, on }
+            let size = render::output_size{ r }
+            _ = @fmt(&io, "render_demo: {}: fullscreen {}, output {}x{}\n", at, on, size.width, size.height)
+        }
+        resize{ w, h } => {
+            _ = @fmt(&io, "render_demo: {}: ask for {}x{}\n", at, w, h)
+            try render::set_window_size{ &r, width = w, height = h }
+        }
+    }
+}
+
+// The window's first frames include its showing.
 const WARMUP: u32 = 30
 
 struct Stats { count: u32, sum: f64, min: f64, max: f64 }
+
+const MAX_TIMED: usize = 65536
+
+// How even the pacing was: frames over 1.5x the average (a missed vblank), frames under 2 ms (one
+// that returned without waiting for the display while vsync is on), and the first few of each.
+fn print_distribution { mut io: Io, times: []f64, average: f64, first: u32 } {
+    let mut long: u32 = 0
+    let mut short: u32 = 0
+    for t in times {
+        if t > average * 1.5 { long = long + 1 }
+        if t < 0.002 { short = short + 1 }
+    }
+    _ = @fmt(&io, "render_demo: frames over 1.5x average: {}, under 2 ms: {}\n", long, short)
+    let mut shown: u32 = 0
+    for t at i in times {
+        if (t > average * 1.5 or t < 0.002) and shown < 8 {
+            _ = @fmt(&io, "render_demo:   frame {}: {:.3} ms\n", @as(u32, i) + first, t * 1000.0)
+            shown = shown + 1
+        }
+    }
+}
 
 // A fly camera: a position and yaw/pitch.
 struct Fly { pos: world::Pos, yaw: f32, pitch: f32 }
@@ -123,10 +211,11 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
     let opts = try parse_options{ args }
     let mut h = heap::new{ &mem }
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
-        width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", ..
+        width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", fullscreen = opts.fullscreen, ..
     } }
     defer render::destroy{ &r }
-    _ = @fmt(&io, "render_demo: {} {}x{}{}\n", render::device_name{ r = &r }, r.width, r.height, if opts.headless { " headless" } else { "" })
+    _ = @fmt(&io, "render_demo: {} {}x{}{}{}\n", render::device_name{ r = &r }, r.width, r.height,
+        if opts.headless { " headless" } else { "" }, if render::is_fullscreen{ r } { " fullscreen" } else { "" })
 
     let meshes = try scene::upload_meshes{ &r, &h }
     let mut instances: [96]render::Instance
@@ -146,12 +235,17 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
     if opts.resize_to != null {
         if opts.frames is some{ value = n } { resize_at = n / 2 }
     }
-    // Frame times after the first WARMUP frames, which fill the swapchain's queue unthrottled.
+    // Loop times after the first WARMUP frames, for the distribution printed at the end.
     let mut stats = Stats{ count = 0, sum = 0.0, min = 1e9, max = 0.0 }
+    let times = try alloc::make(f64, heap::Heap){ realloc = heap::alloc, heap = &h, count = MAX_TIMED }
+    // The camera's clock: render::pace_delta of the loop time, and its range after warm-up.
+    let mut carry: f64 = 0.0
+    let mut paced = Stats{ count = 0, sum = 0.0, min = 1e9, max = 0.0 }
     let mut frames: u32 = 0
+    let mut skipped: u32 = 0
     let mut last = 0.0
-    if not opts.headless { try plat::set_relative_mouse{ &sdl, on = true } }
     let mut input: plat::Input
+    if not opts.headless { try plat::capture_mouse{ &sdl, &input } }
     while true {
         if opts.frames is some{ value = n } { if frames >= n { break } }
         else if opts.headless { if frames >= 1 { break } }
@@ -163,6 +257,14 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
                 let size = render::output_size{ r }
                 _ = @fmt(&io, "render_demo: resized to {}x{}\n", size.width, size.height)
             }
+            if input.pressed[sdl::scan::F11] { try render::set_fullscreen{ &r, on = not render::is_fullscreen{ r } } }
+            // Losing focus frees the mouse; a click in the window takes it again.
+            if input.focus_lost and input.mouse_captured { try plat::release_mouse{ &sdl, &input } }
+            if input.buttons_pressed != 0 and not input.mouse_captured { try plat::capture_mouse{ &sdl, &input } }
+        }
+        for k in 0..opts.action_count {
+            let a = opts.actions[k]
+            if a.at == frames { try run_action{ &io, &sdl, &r, act = a.act, at = frames } }
         }
         if resize_at is some{ value = at } {
             if frames == at {
@@ -171,15 +273,21 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
             }
         }
         let now = plat::read_seconds{ &sdl, clock }
-        let dt = now - last
+        let raw = now - last
         last = now
+        let dt = render::pace_delta{ interval = render::frame_interval{ r }, raw, &carry }
         if frames > WARMUP {
             stats.count = stats.count + 1
-            stats.sum = stats.sum + dt
-            stats.min = @min(stats.min, dt)
-            stats.max = @max(stats.max, dt)
+            stats.sum = stats.sum + raw
+            stats.min = @min(stats.min, raw)
+            stats.max = @max(stats.max, raw)
+            if stats.count <= @as(u32, MAX_TIMED) { times[stats.count - 1] = raw }
+            paced.count = paced.count + 1
+            paced.min = @min(paced.min, dt)
+            paced.max = @max(paced.max, dt)
         }
         if not opts.headless { move_fly{ &sdl, &fly, input, dt = @as(f32, @min(dt, 0.1)) } }
+        if render::is_minimized{ r } { skipped = skipped + 1 }
         let size = render::output_size{ r }
         let hud_count = if opts.empty { 0 } else { scene::build_hud{ width = size.width, height = size.height, frames, out = hud[..] } }
         let t = if opts.headless { @as(f32, frames) / 60.0 } else { @as(f32, now) }
@@ -194,6 +302,13 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
     if stats.count > 0 {
         _ = @fmt(&io, "render_demo: after {} warm-up frames: average {:.3} ms, min {:.3} ms, max {:.3} ms\n",
             WARMUP, stats.sum * 1000.0 / @as(f64, stats.count), stats.min * 1000.0, stats.max * 1000.0)
+        print_distribution{ &io, times = times[..@min(@as(usize, stats.count), MAX_TIMED)], average = stats.sum / @as(f64, stats.count), first = WARMUP + 1 }
+        _ = @fmt(&io, "render_demo: frame interval {:.4} ms; paced delta min {:.3} ms, max {:.3} ms\n",
+            render::frame_interval{ r } * 1000.0, paced.min * 1000.0, paced.max * 1000.0)
+    }
+    if not opts.headless {
+        let size = render::output_size{ r }
+        _ = @fmt(&io, "render_demo: output {}x{}, fullscreen {}, {} frames skipped while minimized\n", size.width, size.height, render::is_fullscreen{ r }, skipped)
     }
     if opts.shot is some{ value = path } {
         try render::save_screenshot{ &r, &fs, path }

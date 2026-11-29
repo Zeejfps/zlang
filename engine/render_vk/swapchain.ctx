@@ -12,6 +12,9 @@ namespace rvk {
         width: u32 = 0,
         height: u32 = 0,
         count: u32 = 0,
+        // The window's drawable size the swapchain was made for: a different one means remake it.
+        asked_width: i32 = 0,
+        asked_height: i32 = 0,
         images: [8]u64,
         // Signalled when the frame drawn into image i is done; presenting it waits on this.
         render_done: [8]u64,
@@ -55,7 +58,9 @@ namespace rvk {
 
     // (Re)creates the swapchain on `sc.surface` at `width` by `height` (clamped to what the surface
     // allows), replacing the old one if there was one. The caller waited for the device to idle.
-    fn create_swapchain { mut vkc: vk::Vk, d: *Device, mut sc: Swapchain, width: u32, height: u32, vsync: bool } -> ! {
+    // False, and nothing changed, while the surface has no area (a minimized window on Windows
+    // reports a 0 x 0 extent, and a swapchain can't be 0 x 0).
+    fn create_swapchain { mut vkc: vk::Vk, d: *Device, mut sc: Swapchain, width: u32, height: u32, vsync: bool } -> !bool {
         let mut supported: u32 = 0
         try vk::check{ call = "vkGetPhysicalDeviceSurfaceSupportKHR", result = vk::vkGetPhysicalDeviceSurfaceSupportKHR{ vk = &vkc, physical_device = d.physical, queue_family_index = d.queue_family, surface = sc.surface, supported = &supported } }
         if supported == 0 { return surface_not_supported }
@@ -71,6 +76,9 @@ namespace rvk {
             extent.width = @clamp(width, caps.min_image_extent.width, caps.max_image_extent.width)
             extent.height = @clamp(height, caps.min_image_extent.height, caps.max_image_extent.height)
         }
+        if extent.width == 0 or extent.height == 0 { return false }
+        // One more than the minimum: frames are paced by present wait (frame.ctx) with one
+        // present queued, so acquire never has to wait for an image the display still holds.
         let mut count = caps.min_image_count + 1
         if caps.max_image_count > 0 and count > caps.max_image_count { count = caps.max_image_count }
         if count > MAX_SWAP_IMAGES { count = MAX_SWAP_IMAGES }
@@ -106,6 +114,9 @@ namespace rvk {
             }
         }
         sc.count = n
+        sc.asked_width = @as(i32, width)
+        sc.asked_height = @as(i32, height)
+        return true
     }
 
     fn destroy_swapchain { mut vkc: vk::Vk, d: *Device, sc: Swapchain } {

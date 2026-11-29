@@ -13,5 +13,9 @@ namespace render_contract {
         let resize: fn{ mut r: render::Renderer, width: u32, height: u32 } -> ! = render::resize
         let set_window_size: fn{ mut r: render::Renderer, width: u32, height: u32 } -> ! = render::set_window_size
         let output_size: fn{ r: render::Renderer } -> render::Size = render::output_size
+        let set_fullscreen: fn{ mut r: render::Renderer, on: bool } -> ! = render::set_fullscreen
+        let is_fullscreen: fn{ r: render::Renderer } -> bool = render::is_fullscreen
+        let is_minimized: fn{ r: render::Renderer } -> bool = render::is_minimized
+        let frame_interval: fn{ r: render::Renderer } -> f64 = render::frame_interval
     }
 }
