@@ -1,16 +1,26 @@
-// The Vulkan device and its resources: instance, physical device, logical device and queue,
-// memory types, buffers, images, one-shot command submissions.
+// The Vulkan device and its resources: instance (with the validation layer and its messenger in
+// validation mode, validation.ctx), physical device, logical device and queue, memory types,
+// buffers, images, one-shot command submissions.
+//
+// One device for both paths (PIPELINE.md, Device): Vulkan 1.3, the NVIDIA discrete GPU when there
+// is one, every feature and extension of FEATURES and DEVICE_EXTENSIONS enabled here once, so no
+// pass ever edits this file.
 namespace rvk {
     error no_vulkan_device
     error no_graphics_queue
     error no_memory_type{ bits: u32, wanted: u32 }
     error bad_layout{ what: []u8 }
+    // No GPU fits: `what` says what was looked for.
+    error no_suitable_gpu{ what: []u8 }
+    // The chosen GPU lacks a feature or extension the backend enables: `what` names the first,
+    // `more` counts the others missing.
+    error device_lacks{ what: []u8, more: u32 }
 
     // A buffer with its own memory; `mapped` is the host pointer of a host-visible one.
     struct Buffer { buffer: u64 = 0, memory: u64 = 0, size: u64 = 0, mapped: ?*mut u8 = null }
 
-    // A 2D image with its own memory and a view of it.
-    struct Image { image: u64 = 0, memory: u64 = 0, view: u64 = 0, format: i32 = 0, width: u32 = 0, height: u32 = 0 }
+    // A 2D image with its own memory and a view of all its mip levels.
+    struct Image { image: u64 = 0, memory: u64 = 0, view: u64 = 0, format: i32 = 0, width: u32 = 0, height: u32 = 0, levels: u32 = 1 }
 
     // The device and what everything else allocates from.
     struct Device {
@@ -21,6 +31,9 @@ namespace rvk {
         queue_family: u32 = 0,
         memory: vk::PhysicalDeviceMemoryProperties,
         name: [256]u8,
+        // Timestamps (timing.ctx): nanoseconds per tick, and the bits a timestamp holds.
+        timestamp_period: f64 = 1.0,
+        timestamp_mask: u64 = 0,
         // One-shot work (uploads, read-backs): its own command buffer and fence.
         pool: u64 = 0,
         once_cmd: u64 = 0,
@@ -28,49 +41,163 @@ namespace rvk {
         // vkWaitForPresentKHR, when the device has VK_KHR_present_id and VK_KHR_present_wait
         // (enabled with the swapchain): what paces a windowed frame to the display (frame.ctx).
         wait_for_present: ?vk::WaitForPresentFn = null,
+        // Validation mode (validation.ctx): the messenger and what it has counted.
+        validation: Validation = Validation{ .. },
     }
 
-    // Creates the instance with `extensions` (a window's surface extensions, or none headless),
-    // picks the first discrete GPU (else the first device) with a graphics queue, and creates
-    // the device with dynamic rendering, plus VK_KHR_swapchain when `swapchain`.
-    fn create_device { mut vkc: vk::Vk, extensions: []?cstr, swapchain: bool } -> !Device {
+    // Which of FeatureChain's structs a feature is a field of.
+    enum FeatureStruct: u8 { core, v11, v12, v13, mesh, accel, ray_query }
+
+    // A device feature the backend enables, by its name in the Vulkan spec, and where its VkBool32
+    // is: `offset` bytes into its struct.
+    struct Feature { name: []u8, holder: FeatureStruct, offset: usize }
+
+    // PIPELINE.md, Device: what both paths may use, enabled once.
+    const FEATURES: [30]Feature = [
+        Feature{ name = "multiDrawIndirect", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_MULTI_DRAW_INDIRECT },
+        Feature{ name = "textureCompressionBC", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_TEXTURE_COMPRESSION_BC },
+        Feature{ name = "shaderInt16", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_SHADER_INT16 },
+        Feature{ name = "storageBuffer16BitAccess", holder = FeatureStruct::v11, offset = @offset_of(vk::PhysicalDeviceVulkan11Features, storage_buffer_16bit_access) },
+        Feature{ name = "uniformAndStorageBuffer16BitAccess", holder = FeatureStruct::v11, offset = @offset_of(vk::PhysicalDeviceVulkan11Features, uniform_and_storage_buffer_16bit_access) },
+        Feature{ name = "shaderDrawParameters", holder = FeatureStruct::v11, offset = @offset_of(vk::PhysicalDeviceVulkan11Features, shader_draw_parameters) },
+        Feature{ name = "drawIndirectCount", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, draw_indirect_count) },
+        Feature{ name = "storageBuffer8BitAccess", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, storage_buffer_8bit_access) },
+        Feature{ name = "uniformAndStorageBuffer8BitAccess", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, uniform_and_storage_buffer_8bit_access) },
+        Feature{ name = "shaderInt8", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, shader_int8) },
+        Feature{ name = "descriptorIndexing", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, descriptor_indexing) },
+        Feature{ name = "shaderSampledImageArrayNonUniformIndexing", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, shader_sampled_image_array_non_uniform_indexing) },
+        Feature{ name = "shaderStorageBufferArrayNonUniformIndexing", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, shader_storage_buffer_array_non_uniform_indexing) },
+        Feature{ name = "shaderStorageImageArrayNonUniformIndexing", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, shader_storage_image_array_non_uniform_indexing) },
+        Feature{ name = "descriptorBindingSampledImageUpdateAfterBind", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, descriptor_binding_sampled_image_update_after_bind) },
+        Feature{ name = "descriptorBindingStorageImageUpdateAfterBind", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, descriptor_binding_storage_image_update_after_bind) },
+        Feature{ name = "descriptorBindingStorageBufferUpdateAfterBind", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, descriptor_binding_storage_buffer_update_after_bind) },
+        Feature{ name = "descriptorBindingPartiallyBound", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, descriptor_binding_partially_bound) },
+        Feature{ name = "descriptorBindingVariableDescriptorCount", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, descriptor_binding_variable_descriptor_count) },
+        Feature{ name = "runtimeDescriptorArray", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, runtime_descriptor_array) },
+        Feature{ name = "scalarBlockLayout", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, scalar_block_layout) },
+        Feature{ name = "hostQueryReset", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, host_query_reset) },
+        Feature{ name = "timelineSemaphore", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, timeline_semaphore) },
+        Feature{ name = "bufferDeviceAddress", holder = FeatureStruct::v12, offset = @offset_of(vk::PhysicalDeviceVulkan12Features, buffer_device_address) },
+        Feature{ name = "synchronization2", holder = FeatureStruct::v13, offset = @offset_of(vk::PhysicalDeviceVulkan13Features, synchronization2) },
+        Feature{ name = "dynamicRendering", holder = FeatureStruct::v13, offset = @offset_of(vk::PhysicalDeviceVulkan13Features, dynamic_rendering) },
+        Feature{ name = "taskShader", holder = FeatureStruct::mesh, offset = @offset_of(vk::PhysicalDeviceMeshShaderFeatures, task_shader) },
+        Feature{ name = "meshShader", holder = FeatureStruct::mesh, offset = @offset_of(vk::PhysicalDeviceMeshShaderFeatures, mesh_shader) },
+        Feature{ name = "accelerationStructure", holder = FeatureStruct::accel, offset = @offset_of(vk::PhysicalDeviceAccelerationStructureFeatures, acceleration_structure) },
+        Feature{ name = "rayQuery", holder = FeatureStruct::ray_query, offset = @offset_of(vk::PhysicalDeviceRayQueryFeatures, ray_query) },
+    ]
+
+    // The device extensions both paths use (VK_KHR_swapchain and the present pair are added
+    // windowed).
+    const DEVICE_EXTENSIONS: [4]cstr = [vk::EXT_MESH_SHADER, vk::KHR_ACCELERATION_STRUCTURE, vk::KHR_RAY_QUERY, vk::KHR_DEFERRED_HOST_OPERATIONS]
+
+    // Every feature struct FEATURES names, linked in one chain: read through
+    // vkGetPhysicalDeviceFeatures2, or handed to vkCreateDevice.
+    struct FeatureChain {
+        core: vk::PhysicalDeviceFeatures2,
+        v11: vk::PhysicalDeviceVulkan11Features,
+        v12: vk::PhysicalDeviceVulkan12Features,
+        v13: vk::PhysicalDeviceVulkan13Features,
+        mesh: vk::PhysicalDeviceMeshShaderFeatures,
+        accel: vk::PhysicalDeviceAccelerationStructureFeatures,
+        ray_query: vk::PhysicalDeviceRayQueryFeatures,
+    }
+
+    fn new_feature_chain {} -> FeatureChain {
+        return FeatureChain{
+            core = vk::PhysicalDeviceFeatures2{ .. }, v11 = vk::PhysicalDeviceVulkan11Features{ .. },
+            v12 = vk::PhysicalDeviceVulkan12Features{ .. }, v13 = vk::PhysicalDeviceVulkan13Features{ .. },
+            mesh = vk::PhysicalDeviceMeshShaderFeatures{ .. }, accel = vk::PhysicalDeviceAccelerationStructureFeatures{ .. },
+            ray_query = vk::PhysicalDeviceRayQueryFeatures{ .. },
+        }
+    }
+
+    // Links the chain's structs in order, the last to `tail`. The chain must not move after.
+    fn link_feature_chain { mut c: FeatureChain, tail: ?*u8 } {
+        c.core.next = @cast(*u8, &c.v11)
+        c.v11.next = @cast(*u8, &c.v12)
+        c.v12.next = @cast(*u8, &c.v13)
+        c.v13.next = @cast(*u8, &c.mesh)
+        c.mesh.next = @cast(*u8, &c.accel)
+        c.accel.next = @cast(*u8, &c.ray_query)
+        c.ray_query.next = tail
+    }
+
+    // Feature `f`'s VkBool32 in the chain.
+    fn find_feature_flag { mut c: FeatureChain, f: Feature } -> *mut u32 {
+        let base = match f.holder {
+            core => @cast(*mut u8, &c.core),
+            v11 => @cast(*mut u8, &c.v11),
+            v12 => @cast(*mut u8, &c.v12),
+            v13 => @cast(*mut u8, &c.v13),
+            mesh => @cast(*mut u8, &c.mesh),
+            accel => @cast(*mut u8, &c.accel),
+            ray_query => @cast(*mut u8, &c.ray_query),
+        }
+        return @cast(*mut u32, base + f.offset)
+    }
+
+    // A NUL-terminated name in a fixed array, as bytes.
+    fn view_name { name: *[256]u8 } -> []u8 {
+        let mut n: usize = 0
+        while n < name.len and name[n] != 0 { n = n + 1 }
+        return name[..n]
+    }
+
+    // The device's extensions, in `heap` (the caller frees them).
+    fn read_device_extensions { mut vkc: vk::Vk, mut heap: heap::Heap, physical: u64 } -> ![]mut vk::ExtensionProperties {
+        let mut count: u32 = 0
+        try vk::check{ call = "vkEnumerateDeviceExtensionProperties", result = vk::vkEnumerateDeviceExtensionProperties{ vk = &vkc, physical_device = physical, layer_name = null, count = &count, properties = null } }
+        let props = try alloc::make(vk::ExtensionProperties, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, @max(count, 1)) }
+        let r = vk::vkEnumerateDeviceExtensionProperties{ vk = &vkc, physical_device = physical, layer_name = null, count = &count, properties = &props[0] }
+        if r != vk::SUCCESS and r != vk::INCOMPLETE { return vk::failed{ call = "vkEnumerateDeviceExtensionProperties", result = r } }
+        return props[..count]
+    }
+
+    fn has_extension { props: []vk::ExtensionProperties, name: cstr } -> bool {
+        let want = c::bytes{ s = name }
+        for &p in props { if view_name{ name = &p.extension_name } == want { return true } }
+        return false
+    }
+
+    // Creates the instance with `extensions` (a window's surface extensions, or none headless) and,
+    // with `validation`, the validation layer and its messenger; picks the GPU (pick_gpu); and
+    // creates the device with every feature and extension the backend uses (FEATURES,
+    // DEVICE_EXTENSIONS), plus VK_KHR_swapchain when `swapchain`, failing with what is missing.
+    fn create_device { mut vkc: vk::Vk, mut heap: heap::Heap, extensions: []?cstr, swapchain: bool, validation: bool } -> !Device {
         let bad = vk::check_layout{}
         if bad != null { return bad_layout{ what = bad } }
 
         let mut d: Device
+        let mut ext_names: [16]?cstr
+        let mut ext_count: usize = 0
+        for e in extensions { if ext_count < 15 { ext_names[ext_count] = e; ext_count = ext_count + 1 } }
+        let layers: [1]?cstr = [vk::LAYER_KHRONOS_VALIDATION]
+        let mut messenger_info = vk::DebugUtilsMessengerCreateInfo{ .. }
+        if validation {
+            if not has_validation_layer{ &vkc, &heap } { return no_validation_layer{ hint = "set VK_ADD_LAYER_PATH to the folder of VkLayer_khronos_validation.json (engine/slice/run.sh does with ENGINE_VALIDATE=1)" } }
+            ext_names[ext_count] = vk::EXT_DEBUG_UTILS
+            ext_count = ext_count + 1
+            d.validation.log = try alloc::new(ValidationLog, heap::Heap){ realloc = heap::alloc, &heap, value = ValidationLog{ .. } }
+            messenger_info = describe_messenger{ v = d.validation }
+        }
         let app = vk::ApplicationInfo{ application_name = "engine", engine_name = "engine", .. }
+        // The messenger chained here also reports what vkCreateInstance and vkDestroyInstance find.
         let ici = vk::InstanceCreateInfo{
+            next = if validation { @cast(*u8, &messenger_info) } else { null },
             application_info = &app,
-            enabled_extension_count = @as(u32, extensions.len),
-            enabled_extension_names = if extensions.len > 0 { extensions.ptr } else { null },
+            enabled_layer_count = if validation { 1 } else { 0 },
+            enabled_layer_names = if validation { &layers[0] } else { null },
+            enabled_extension_count = @as(u32, ext_count),
+            enabled_extension_names = if ext_count > 0 { &ext_names[0] } else { null },
             ..
         }
         try vk::check{ call = "vkCreateInstance", result = vk::vkCreateInstance{ vk = &vkc, create_info = &ici, allocator = null, instance = &d.instance } }
+        if validation { try start_messenger{ &vkc, &d, info = messenger_info } }
 
-        let mut count: u32 = 0
-        try vk::check{ call = "vkEnumeratePhysicalDevices", result = vk::vkEnumeratePhysicalDevices{ vk = &vkc, instance = d.instance, count = &count, devices = null } }
-        let mut devices: [16]u64
-        if count > 16 { count = 16 }
-        if count == 0 { return no_vulkan_device }
-        let r = vk::vkEnumeratePhysicalDevices{ vk = &vkc, instance = d.instance, count = &count, devices = &devices[0] }
-        if r != vk::SUCCESS and r != vk::INCOMPLETE { return vk::failed{ call = "vkEnumeratePhysicalDevices", result = r } }
-
-        let mut chosen: ?u64 = null
-        for i in 0..count {
-            let mut props: vk::PhysicalDeviceProperties
-            vk::vkGetPhysicalDeviceProperties{ vk = &vkc, physical_device = devices[i], properties = &props }
-            if props.device_type == vk::PHYSICAL_DEVICE_TYPE_DISCRETE_GPU and chosen == null {
-                chosen = devices[i]
-                d.name = props.device_name
-            }
-        }
-        if chosen == null {
-            chosen = devices[0]
-            let mut props: vk::PhysicalDeviceProperties
-            vk::vkGetPhysicalDeviceProperties{ vk = &vkc, physical_device = devices[0], properties = &props }
-            d.name = props.device_name
-        }
-        d.physical = chosen ifnull 0
+        d.physical = try pick_gpu{ &vkc, &heap, instance = d.instance }
+        let mut props: vk::PhysicalDeviceProperties
+        vk::vkGetPhysicalDeviceProperties{ vk = &vkc, physical_device = d.physical, properties = &props }
+        d.name = props.device_name
 
         let mut qcount: u32 = 0
         vk::vkGetPhysicalDeviceQueueFamilyProperties{ vk = &vkc, physical_device = d.physical, count = &qcount, properties = null }
@@ -82,25 +209,70 @@ namespace rvk {
             if family == null and (families[i].queue_flags & vk::QUEUE_GRAPHICS) != 0 { family = i }
         }
         d.queue_family = family ifnull { return no_graphics_queue }
+        // GPU timings (timing.ctx) need timestamps on this queue.
+        let bits = families[d.queue_family].timestamp_valid_bits
+        if bits == 0 or props.timestamp_compute_and_graphics == 0 { return device_lacks{ what = "timestamps on the graphics queue", more = 0 } }
+        d.timestamp_mask = if bits >= 64 { 0xFFFFFFFFFFFFFFFF } else { (@as(u64, 1) << @as(u64, bits)) - 1 }
+        d.timestamp_period = @as(f64, props.timestamp_period)
 
         vk::vkGetPhysicalDeviceMemoryProperties{ vk = &vkc, physical_device = d.physical, properties = &d.memory }
 
-        let priority: f32 = 1.0
-        let qci = vk::DeviceQueueCreateInfo{ queue_family_index = d.queue_family, queue_count = 1, queue_priorities = &priority, .. }
-        let present_wait = swapchain and has_present_wait{ &vkc, physical = d.physical }
-        // Chained: dynamic rendering, then (with present wait) the present id and wait features.
+        // The extensions: every one of DEVICE_EXTENSIONS, the swapchain windowed, and the present
+        // pair when the device has it.
+        let available = try read_device_extensions{ &vkc, &heap, physical = d.physical }
+        defer _ = alloc::resize(vk::ExtensionProperties, heap::Heap){ realloc = heap::alloc, &heap, mem = available, count = 0 }
+        let mut device_exts: [8]?cstr
+        let mut device_ext_count: u32 = 0
+        let mut missing: ?[]u8 = null
+        let mut more: u32 = 0
+        for e in DEVICE_EXTENSIONS {
+            if has_extension{ props = available, name = e } {
+                device_exts[device_ext_count] = e
+                device_ext_count = device_ext_count + 1
+            } else if missing == null {
+                missing = c::bytes{ s = e }
+            } else {
+                more = more + 1
+            }
+        }
+        if swapchain {
+            if has_extension{ props = available, name = "VK_KHR_swapchain" } {
+                device_exts[device_ext_count] = "VK_KHR_swapchain"
+                device_ext_count = device_ext_count + 1
+            } else if missing == null { missing = "VK_KHR_swapchain" } else { more = more + 1 }
+        }
+
+        // The features: read what the device has, then ask for FEATURES.
+        let mut have = new_feature_chain{}
+        link_feature_chain{ c = &have, tail = null }
+        vk::vkGetPhysicalDeviceFeatures2{ vk = &vkc, physical_device = d.physical, features = &have.core }
+        let mut want = new_feature_chain{}
+        for f in FEATURES {
+            if find_feature_flag{ c = &have, f }.* == 0 {
+                if missing == null { missing = f.name } else { more = more + 1 }
+            }
+            find_feature_flag{ c = &want, f }.* = 1
+        }
+        if missing is some{ value = what } { return device_lacks{ what, more } }
+
+        let present_wait = swapchain and has_present_wait{ &vkc, physical = d.physical, props = available }
+        if present_wait {
+            device_exts[device_ext_count] = "VK_KHR_present_id"
+            device_exts[device_ext_count + 1] = "VK_KHR_present_wait"
+            device_ext_count = device_ext_count + 2
+        }
+        // Chained after the features: (with present wait) the present id and wait features.
         let mut wait_features = vk::PhysicalDevicePresentWaitFeatures{ present_wait = 1, .. }
         let mut id_features = vk::PhysicalDevicePresentIdFeatures{ present_id = 1, next = @cast(*u8, &wait_features), .. }
-        let mut dynamic = vk::PhysicalDeviceDynamicRenderingFeatures{
-            dynamic_rendering = 1, next = if present_wait { @cast(*u8, &id_features) } else { null }, ..
-        }
-        let device_exts: [3]?cstr = ["VK_KHR_swapchain", "VK_KHR_present_id", "VK_KHR_present_wait"]
-        let ext_count: u32 = if present_wait { 3 } else if swapchain { 1 } else { 0 }
+        link_feature_chain{ c = &want, tail = if present_wait { @cast(*u8, &id_features) } else { null } }
+
+        let priority: f32 = 1.0
+        let qci = vk::DeviceQueueCreateInfo{ queue_family_index = d.queue_family, queue_count = 1, queue_priorities = &priority, .. }
         let dci = vk::DeviceCreateInfo{
-            next = @cast(*u8, &dynamic),
+            next = @cast(*u8, &want.core),
             queue_create_info_count = 1, queue_create_infos = &qci,
-            enabled_extension_count = ext_count,
-            enabled_extension_names = if swapchain { &device_exts[0] } else { null },
+            enabled_extension_count = device_ext_count,
+            enabled_extension_names = &device_exts[0],
             ..
         }
         try vk::check{ call = "vkCreateDevice", result = vk::vkCreateDevice{ vk = &vkc, physical_device = d.physical, create_info = &dci, allocator = null, device = &d.device } }
@@ -119,26 +291,39 @@ namespace rvk {
         return d
     }
 
+    // The GPU (PIPELINE.md, Device): the NVIDIA discrete GPU when there is one, else the first
+    // discrete GPU with ray queries, else an error saying so.
+    fn pick_gpu { mut vkc: vk::Vk, mut heap: heap::Heap, instance: u64 } -> !u64 {
+        let mut count: u32 = 0
+        try vk::check{ call = "vkEnumeratePhysicalDevices", result = vk::vkEnumeratePhysicalDevices{ vk = &vkc, instance, count = &count, devices = null } }
+        let mut devices: [16]u64
+        if count > 16 { count = 16 }
+        if count == 0 { return no_vulkan_device }
+        let r = vk::vkEnumeratePhysicalDevices{ vk = &vkc, instance, count = &count, devices = &devices[0] }
+        if r != vk::SUCCESS and r != vk::INCOMPLETE { return vk::failed{ call = "vkEnumeratePhysicalDevices", result = r } }
+        for i in 0..count {
+            let mut props: vk::PhysicalDeviceProperties
+            vk::vkGetPhysicalDeviceProperties{ vk = &vkc, physical_device = devices[i], properties = &props }
+            if props.device_type == vk::PHYSICAL_DEVICE_TYPE_DISCRETE_GPU and props.vendor_id == vk::VENDOR_NVIDIA { return devices[i] }
+        }
+        for i in 0..count {
+            let mut props: vk::PhysicalDeviceProperties
+            vk::vkGetPhysicalDeviceProperties{ vk = &vkc, physical_device = devices[i], properties = &props }
+            if props.device_type == vk::PHYSICAL_DEVICE_TYPE_DISCRETE_GPU {
+                let available = try read_device_extensions{ &vkc, &heap, physical = devices[i] }
+                let found = has_extension{ props = available, name = vk::KHR_RAY_QUERY }
+                _ = alloc::resize(vk::ExtensionProperties, heap::Heap){ realloc = heap::alloc, &heap, mem = available, count = 0 }
+                if found { return devices[i] }
+            }
+        }
+        return no_suitable_gpu{ what = "an NVIDIA discrete GPU, or a discrete GPU with VK_KHR_ray_query" }
+    }
+
     // Whether the device has VK_KHR_present_id and VK_KHR_present_wait with both features on.
     // The features are read through vkGetPhysicalDeviceFeatures2's chain, which also checks the
     // structure types typed into engine/vk: a driver leaves a struct it doesn't know untouched.
-    fn has_present_wait { mut vkc: vk::Vk, physical: u64 } -> bool {
-        let mut count: u32 = 0
-        if vk::vkEnumerateDeviceExtensionProperties{ vk = &vkc, physical_device = physical, layer_name = null, count = &count, properties = null } != vk::SUCCESS { return false }
-        let mut props: [512]vk::ExtensionProperties
-        if count > 512 { count = 512 }
-        let r = vk::vkEnumerateDeviceExtensionProperties{ vk = &vkc, physical_device = physical, layer_name = null, count = &count, properties = &props[0] }
-        if r != vk::SUCCESS and r != vk::INCOMPLETE { return false }
-        let mut id = false
-        let mut wait = false
-        for p in props[..count] {
-            let mut n: usize = 0
-            while n < p.extension_name.len and p.extension_name[n] != 0 { n = n + 1 }
-            let name: []u8 = p.extension_name[..n]
-            if name == "VK_KHR_present_id" { id = true }
-            if name == "VK_KHR_present_wait" { wait = true }
-        }
-        if not id or not wait { return false }
+    fn has_present_wait { mut vkc: vk::Vk, physical: u64, props: []vk::ExtensionProperties } -> bool {
+        if not has_extension{ props, name = "VK_KHR_present_id" } or not has_extension{ props, name = "VK_KHR_present_wait" } { return false }
         let mut wait_features = vk::PhysicalDevicePresentWaitFeatures{ .. }
         let mut id_features = vk::PhysicalDevicePresentIdFeatures{ next = @cast(*u8, &wait_features), .. }
         let mut features = vk::PhysicalDeviceFeatures2{ next = @cast(*u8, &id_features), .. }
@@ -146,11 +331,15 @@ namespace rvk {
         return id_features.present_id != 0 and wait_features.present_wait != 0
     }
 
-    fn destroy_device { mut vkc: vk::Vk, d: Device } {
+    // Destroys the device, then the instance; in validation mode the messenger in between, and
+    // `d.validation` keeps the final counts (validation.ctx).
+    fn destroy_device { mut vkc: vk::Vk, mut heap: heap::Heap, mut d: Device } {
         vk::vkDestroyFence{ vk = &vkc, device = d.device, fence = d.once_fence, allocator = null }
         vk::vkDestroyCommandPool{ vk = &vkc, device = d.device, pool = d.pool, allocator = null }
         vk::vkDestroyDevice{ vk = &vkc, device = d.device, allocator = null }
+        stop_messenger{ &vkc, &d }
         vk::vkDestroyInstance{ vk = &vkc, instance = d.instance, allocator = null }
+        free_validation_log{ &heap, v = &d.validation }
     }
 
     // The device's name, for logs.
@@ -211,10 +400,11 @@ namespace rvk {
         return @slice(p, @as(usize, b.size))
     }
 
-    // A device-local 2D image with a view of `aspect`.
-    fn create_image { mut vkc: vk::Vk, d: *Device, width: u32, height: u32, format: i32, usage: u32, aspect: u32 } -> !Image {
-        let mut im = Image{ format, width, height, .. }
-        let info = vk::ImageCreateInfo{ format, extent = vk::Extent3D{ width, height, depth = 1 }, usage, .. }
+    // A device-local 2D image of `levels` mip levels (1 for none), with `usage` and a view of
+    // `aspect` over every level.
+    fn create_image { mut vkc: vk::Vk, d: *Device, width: u32, height: u32, format: i32, usage: u32, aspect: u32, levels: u32 } -> !Image {
+        let mut im = Image{ format, width, height, levels, .. }
+        let info = vk::ImageCreateInfo{ format, extent = vk::Extent3D{ width, height, depth = 1 }, mip_levels = levels, usage, .. }
         try vk::check{ call = "vkCreateImage", result = vk::vkCreateImage{ vk = &vkc, device = d.device, create_info = &info, allocator = null, image = &im.image } }
         let mut req: vk::MemoryRequirements
         vk::vkGetImageMemoryRequirements{ vk = &vkc, device = d.device, image = im.image, requirements = &req }
@@ -224,7 +414,7 @@ namespace rvk {
         try vk::check{ call = "vkBindImageMemory", result = vk::vkBindImageMemory{ vk = &vkc, device = d.device, image = im.image, memory = im.memory, offset = 0 } }
         let vinfo = vk::ImageViewCreateInfo{
             image = im.image, format,
-            subresource_range = vk::ImageSubresourceRange{ aspect_mask = aspect, .. },
+            subresource_range = vk::ImageSubresourceRange{ aspect_mask = aspect, level_count = levels, .. },
             ..
         }
         try vk::check{ call = "vkCreateImageView", result = vk::vkCreateImageView{ vk = &vkc, device = d.device, create_info = &vinfo, allocator = null, view = &im.view } }
@@ -255,20 +445,18 @@ namespace rvk {
         try vk::check{ call = "vkResetFences", result = vk::vkResetFences{ vk = &vkc, device = d.device, fence_count = 1, fences = &d.once_fence } }
     }
 
-    // One image layout transition, with the stages and accesses on each side.
+    // One image layout transition, with the stages and accesses on each side, in the 32-bit
+    // flags of the forward path's call sites: barrier.ctx's record_image_barrier does it.
     fn transition {
         mut vkc: vk::Vk, cmd: u64, image: u64, aspect: u32, old_layout: i32, new_layout: i32,
         src_stage: u32, src_access: u32, dst_stage: u32, dst_access: u32,
     } {
-        let barrier = vk::ImageMemoryBarrier{
-            src_access_mask = src_access, dst_access_mask = dst_access, old_layout, new_layout, image,
-            subresource_range = vk::ImageSubresourceRange{ aspect_mask = aspect, .. },
-            ..
-        }
-        vk::vkCmdPipelineBarrier{
-            vk = &vkc, cmd, src_stage_mask = src_stage, dst_stage_mask = dst_stage, dependency_flags = 0,
-            memory_barrier_count = 0, memory_barriers = null, buffer_memory_barrier_count = 0, buffer_memory_barriers = null,
-            image_memory_barrier_count = 1, image_memory_barriers = &barrier,
+        record_image_barrier{
+            &vkc, cmd, barrier = ImageBarrier{
+                image, aspect, old_layout, new_layout,
+                src_stage = @as(u64, src_stage), src_access = @as(u64, src_access),
+                dst_stage = @as(u64, dst_stage), dst_access = @as(u64, dst_access), ..
+            },
         }
     }
 }

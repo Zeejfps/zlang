@@ -1,0 +1,17 @@
+// VK_EXT_mesh_shader: the feature struct create_device enables, and the stage flags. The draw
+// functions come with the pass that draws meshlets.
+namespace vk {
+    const EXT_MESH_SHADER: cstr = "VK_EXT_mesh_shader"
+    const STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT: i32 = 1000328000
+
+    const SHADER_STAGE_TASK: u32 = 0x40
+    const SHADER_STAGE_MESH: u32 = 0x80
+    const PIPELINE_STAGE_2_TASK_SHADER: u64 = 0x80000
+    const PIPELINE_STAGE_2_MESH_SHADER: u64 = 0x100000
+
+    struct PhysicalDeviceMeshShaderFeatures {
+        s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT, next: ?*u8 = null,
+        task_shader: u32 = 0, mesh_shader: u32 = 0, multiview_mesh_shader: u32 = 0,
+        primitive_fragment_shading_rate_mesh_shader: u32 = 0, mesh_shader_queries: u32 = 0,
+    }
+}

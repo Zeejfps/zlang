@@ -1,0 +1,21 @@
+// VK_KHR_acceleration_structure, VK_KHR_ray_query and VK_KHR_deferred_host_operations (which
+// the first requires): the feature structs create_device enables. The build and query functions
+// come with the ray-traced passes.
+namespace vk {
+    const KHR_ACCELERATION_STRUCTURE: cstr = "VK_KHR_acceleration_structure"
+    const KHR_RAY_QUERY: cstr = "VK_KHR_ray_query"
+    const KHR_DEFERRED_HOST_OPERATIONS: cstr = "VK_KHR_deferred_host_operations"
+    const STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR: i32 = 1000150013
+    const STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR: i32 = 1000348013
+
+    struct PhysicalDeviceAccelerationStructureFeatures {
+        s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, next: ?*u8 = null,
+        acceleration_structure: u32 = 0, acceleration_structure_capture_replay: u32 = 0,
+        acceleration_structure_indirect_build: u32 = 0, acceleration_structure_host_commands: u32 = 0,
+        descriptor_binding_acceleration_structure_update_after_bind: u32 = 0,
+    }
+    struct PhysicalDeviceRayQueryFeatures {
+        s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, next: ?*u8 = null,
+        ray_query: u32 = 0,
+    }
+}

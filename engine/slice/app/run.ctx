@@ -23,7 +23,9 @@ namespace app {
     // would freeze a frame; measured: the wall deltas read 36, 2.6, 2.0, then 8 ms after a load.
     const RESYNC_FRAMES: u32 = 3
 
-    // Returns the exit code: 0, or 1 when a script line failed.
+    // Returns the exit code: 0, 1 when a script line failed, or 3 when the validation layer
+    // (ENGINE_VALIDATE=1) reported errors; validation mode prints its counts once the renderer is
+    // destroyed (its leak checks count too).
     fn run_game {
         mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, gpu: render::Gpu, physics: phys::Physics,
         mut h: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, mut frames: arena::Arena, opts: Options,
@@ -49,13 +51,26 @@ namespace app {
 
         let mut run = if opts.script is some{ value = path } { try read_script{ &fs, path, heap = &recs } } else { new_runner{ file = "" } }
         defer free_runner{ &run }
-        if opts.headless and not has_shots{ run } and opts.shot == null {
+        if opts.headless and not has_shots{ run } and opts.shot == null and opts.bench == null {
             return try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, gfx = null, opts, &scratch, &frames }
         }
         let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
             width = opts.width, height = opts.height, headless = opts.headless, title = TITLE, fullscreen = opts.fullscreen, ..
         } }
-        defer render::destroy{ &r }
+        let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, land, &r, &h, opts, &scratch, &frames }
+        render::destroy{ &r }
+        let v = render::count_validation_errors{ r }
+        if v.on { _ = @fmt(&io, "validation: {} errors, {} warnings\n", v.errors, v.warnings) }
+        let code = result iferr err{ error } { return error }
+        if code == 0 and v.errors > 0 { return 3 }
+        return code
+    }
+
+    // The run with a renderer: its meshes uploaded, then the headless or the windowed loop.
+    fn run_drawn {
+        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut world: game::World, mut sync: Sync, mut trace: Trace,
+        mut run: Runner, land: terrain::Loaded, mut r: render::Renderer, mut h: heap::Heap, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
+    } -> !i32 {
         let mut assets = try view::load_assets{ &r, world, land, heap = &h }
         defer view::free_assets{ &assets }
         let gfx = Gfx{ r = &r, assets = &assets }
@@ -111,6 +126,10 @@ namespace app {
             let n = opts.frames ifnull { break }
             run.active = Active::ticks{ left = n }
         }
+        if opts.bench is some{ value = n } {
+            let g = gfx ifnull { return 1 }
+            try run_bench{ &io, gfx = g, world, land, count = n, &frames }
+        }
         if opts.shot is some{ value = path } {
             let g = gfx ifnull { return 1 }
             try take_shot{ &io, &fs, gfx = g, world, land, path, &frames }
@@ -132,6 +151,36 @@ namespace app {
         try render::save_screenshot{ r = gfx.r, &fs, path }
         arena::reset{ heap = &frames }
         _ = @fmt(&io, "tick {}: shot {}\n", game::find_tick{ world }, path)
+    }
+
+    // Frames of a bench whose GPU times aren't counted: the first draws (caches filling).
+    const BENCH_WARMUP: u32 = 10
+
+    // --bench N: draws the World as it is now N times (no ticks between) and prints each pass's
+    // average GPU time; a timing sample without a window, at --size.
+    fn run_bench { mut io: Io, gfx: Gfx, world: game::World, land: terrain::Loaded, count: u32, mut frames: arena::Arena } -> ! {
+        arena::reset{ heap = &frames }
+        let size = render::output_size{ r = gfx.r.* }
+        let frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size, scratch = &frames }
+        let mut totals = render::PassTotals{ .. }
+        for i in 0..count {
+            try render::draw_frame{ r = gfx.r, frame }
+            if i >= BENCH_WARMUP { render::add_pass_times{ totals = &totals, times = render::read_pass_times{ r = gfx.r } } }
+        }
+        // read_pixels waits for the GPU: the last frame's times are in.
+        _ = try render::read_pixels{ r = gfx.r }
+        if count > BENCH_WARMUP { render::add_pass_times{ totals = &totals, times = render::read_pass_times{ r = gfx.r } } }
+        arena::reset{ heap = &frames }
+        _ = @fmt(&io, "slice: bench: {} frames drawn\n", count)
+        print_pass_averages{ &io, totals, size }
+    }
+
+    // One line: each pass's average GPU time over the frames counted, the whole frame's last.
+    fn print_pass_averages { mut io: Io, totals: render::PassTotals, size: render::Size } {
+        if totals.frames == 0 { return }
+        _ = @fmt(&io, "slice: GPU ms per pass at {}x{} over {} frames:", size.width, size.height, totals.frames)
+        for i in 0..totals.count { _ = @fmt(&io, " {} {:.3}", totals.names[i], render::find_pass_average{ totals, i }) }
+        _ = @fmt(&io, "\n")
     }
 
     // ---- F5 / F9: the session record names their notices
@@ -238,6 +287,8 @@ namespace app {
         let mut focused = true
         let click_to_play = find_session_message{ world, field = "click_to_play" }
         let mut stats = Stats{ count = 0, sum = 0.0, max = 0.0, max_at = 0, min = 1.0e9, min_at = 0, ticks = 0.0, build = 0.0, draw = 0.0, paced_min = 1.0e9, paced_max = 0.0 }
+        // GPU time per pass, over the frames after warm-up.
+        let mut gpu_times = render::PassTotals{ .. }
         main: while true {
             if opts.frames is some{ value = n } { if count >= n { break } }
             plat::pump_events{ &sdl, &input }
@@ -385,7 +436,7 @@ namespace app {
                 let origin = ft.origin ifnull find_trace_origin{ world }
                 ft.origin = origin
                 let times = FrameTimes{ frame = count, raw, paced = dt, ticks, alpha, work = t1 - t0 }
-                if ft.on { try write_trace_line{ &ft, times, shown = try find_shown{ world, alpha, look, origin, track = run.track, size } } }
+                if ft.on { try write_trace_line{ &ft, times, shown = try find_shown{ world, alpha, look, origin, track = run.track, size }, gpu = render::read_pass_times{ r = gfx.r } } }
                 if seg_on { try add_segment_frame{ s = &seg, times, shown = try find_shown{ world, alpha, look, origin = seg.origin, track = run.track, size } } }
             }
             // The script ended during this frame's ticks: its last segment is reported, nothing drawn.
@@ -393,6 +444,7 @@ namespace app {
             try render::draw_frame{ r = gfx.r, frame }
             let t3 = plat::read_seconds{ &sdl, clock = start }
             if count > WARMUP {
+                render::add_pass_times{ totals = &gpu_times, times = render::read_pass_times{ r = gfx.r } }
                 stats.ticks = @max(stats.ticks, t1 - t0)
                 stats.build = @max(stats.build, t2 - t1)
                 stats.draw = @max(stats.draw, t3 - t2)
@@ -409,10 +461,11 @@ namespace app {
                 WARMUP, average * 1000.0, stats.max * 1000.0, stats.max_at, stats.max / average, stats.min * 1000.0, stats.min_at, over)
             _ = @fmt(&io, "slice: game time per frame (paced) {:.3}..{:.3} ms, display interval {:.3} ms; longest parts: ticks {:.3} ms, building the frame {:.3} ms, draw_frame {:.3} ms\n",
                 stats.paced_min * 1000.0, stats.paced_max * 1000.0, render::frame_interval{ r = gfx.r.* } * 1000.0, stats.ticks * 1000.0, stats.build * 1000.0, stats.draw * 1000.0)
+            print_pass_averages{ &io, totals = gpu_times, size = render::output_size{ r = gfx.r.* } }
         }
         if ft.on {
             make_parent_dirs{ &fs, path = ft.path }
-            _ = try fs::write_all{ &fs, path = ft.path, bytes = utf8::view{ b = ft.text }.bytes }
+            try write_frame_trace{ &fs, &ft, heap = world.heap }
             _ = @fmt(&io, "slice: frame trace {} ({} frames)\n", ft.path, count)
         }
         if code != 0 { return code }

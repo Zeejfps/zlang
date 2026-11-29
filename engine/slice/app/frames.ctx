@@ -4,7 +4,10 @@
 //   --frame-trace FILE        one line per presented frame (windowed): raw and paced dt, ticks,
 //                             alpha, the camera (f64 meters from where the player stood when the
 //                             trace began), its yaw and pitch, the step and turn since the last
-//                             frame, and the tracked entities on screen (script `track`)
+//                             frame, the tracked entities on screen (script `track`), and a
+//                             gpu_NAME_ms column per pass: the GPU times of the newest frame the
+//                             GPU had finished when the line was written (`-`: none, or the pass
+//                             didn't run)
 //   frames NAME ... frames end [MAX_STEP_OFF] [MAX_TURN_OFF]
 //                             a script's segment: per-frame camera step and turn (mean, sd, min,
 //                             max, frames more than 15 % off the mean), frame times, ticks per
@@ -83,19 +86,61 @@ namespace app {
 
     // ---- the trace file
 
+    const MAX_TRACE_PASSES: u32 = 16
+
+    // A line's GPU pass times, in the trace's pass order; below 0: none.
+    struct GpuRow { ms: [16]f32 }
+
     struct FrameTrace {
         on: bool,
         path: []u8,
-        text: utf8::Builder(heap::Heap),
+        text: utf8::Builder(heap::Heap),           // the lines, without their GPU columns
         origin: ?world::Pos,
         last: ?Shown,
+        // The passes' names in the order first seen, and each line's times: the columns are
+        // known only at the end, so they are joined to the lines then (write_frame_trace).
+        pass_names: [16][]u8,
+        pass_count: u32,
+        gpu: list::List(GpuRow, heap::Heap),
     }
 
     fn new_frame_trace { path: ?[]u8, heap: *mut heap::Heap } -> FrameTrace {
-        return FrameTrace{ on = path != null, path = path ifnull "", text = utf8::builder{ realloc = heap::alloc, heap }, origin = null, last = null }
+        return FrameTrace{
+            on = path != null, path = path ifnull "", text = utf8::builder{ realloc = heap::alloc, heap }, origin = null, last = null,
+            pass_names = [""; 16], pass_count = 0, gpu = list::new(GpuRow){ realloc = heap::alloc, heap },
+        }
     }
 
-    fn free_frame_trace { mut ft: FrameTrace } { utf8::free{ b = &ft.text } }
+    fn free_frame_trace { mut ft: FrameTrace } {
+        utf8::free{ b = &ft.text }
+        list::free{ list = &ft.gpu }
+    }
+
+    // The trace file: the header with a column per pass seen, then each line with its passes'.
+    fn write_frame_trace { mut fs: Fs, mut ft: FrameTrace, heap: *mut heap::Heap } -> ! {
+        let mut out = utf8::builder{ realloc = heap::alloc, heap }
+        defer utf8::free{ b = &out }
+        try @fmt(&out, "# frame raw_ms paced_ms ticks alpha cam_x cam_y cam_z yaw_deg pitch_deg step_mm turn_deg cpu_ms fixed_sx fixed_sy fixed_ex fixed_ey fixed_ez moving_sx moving_sy moving_x moving_y moving_z")
+        for i in 0..ft.pass_count { try @fmt(&out, " gpu_{}_ms", ft.pass_names[i]) }
+        try @fmt(&out, "\n")
+        let body = utf8::view{ b = ft.text }.bytes
+        let rows = list::items{ list = ft.gpu }
+        let mut start: usize = 0
+        let mut line: usize = 0
+        for ch at i in body {
+            if ch == '\n' {
+                try @fmt(&out, "{}", body[start..i])
+                for k in 0..ft.pass_count {
+                    let ms = if line < rows.len { rows[line].ms[k] } else { -1.0 }
+                    if ms < 0.0 { try @fmt(&out, " -") } else { try @fmt(&out, " {:.4}", ms) }
+                }
+                try @fmt(&out, "\n")
+                start = i + 1
+                line = line + 1
+            }
+        }
+        _ = try fs::write_all{ &fs, path = ft.path, bytes = utf8::view{ b = out }.bytes }
+    }
 
     // The origin trace offsets are measured from: the player's feet when the trace (or a
     // segment) begins.
@@ -105,10 +150,19 @@ namespace app {
 
     struct FrameTimes { frame: u32, raw: f64, paced: f64, ticks: u32, alpha: f32, work: f64 }
 
-    fn write_trace_line { mut ft: FrameTrace, times: FrameTimes, shown: Shown } -> ! {
-        if ft.text.bytes.len == 0 {
-            try @fmt(&ft.text, "# frame raw_ms paced_ms ticks alpha cam_x cam_y cam_z yaw_deg pitch_deg step_mm turn_deg cpu_ms fixed_sx fixed_sy fixed_ex fixed_ey fixed_ez moving_sx moving_sy moving_x moving_y moving_z\n")
+    fn write_trace_line { mut ft: FrameTrace, times: FrameTimes, shown: Shown, gpu: render::PassTimes } -> ! {
+        let mut row = GpuRow{ ms = [-1.0; 16] }
+        for p in gpu.passes[..gpu.count] {
+            let mut at: ?u32 = null
+            for i in 0..ft.pass_count { if at == null and ft.pass_names[i] == p.name { at = i } }
+            if at == null and ft.pass_count < MAX_TRACE_PASSES {
+                ft.pass_names[ft.pass_count] = p.name
+                at = ft.pass_count
+                ft.pass_count = ft.pass_count + 1
+            }
+            if at is some{ value = i } { row.ms[i] = @as(f32, p.ms) }
         }
+        try list::push{ list = &ft.gpu, item = row }
         let mut step: f64 = 0.0
         let mut turn: f64 = 0.0
         if ft.last is some{ value = l } {

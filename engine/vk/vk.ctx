@@ -1,7 +1,8 @@
-// Vulkan 1.3's functions, structs and constants, as rvk uses them, declared by hand: this machine
-// has no Vulkan headers (slice/FRICTION.md, 3). Every struct matches the C one field for field on
-// 64-bit targets; `check_layout` compares their sizes and a few offsets with the spec's, once at
-// start-up.
+// Vulkan 1.3's functions, structs and constants, as rvk uses them, declared by hand: ctxlang
+// declares its own externs (slice/FRICTION.md, 3). Every struct matches the C one field for field
+// on 64-bit targets; `check_layout` compares their sizes and a few offsets with those of the
+// headers in G:\Dev\msys64\mingw64\include\vulkan (a reference, never included), once at
+// start-up. Each extension family has its own file: vk_debug.ctx, vk_mesh.ctx, vk_rt.ctx.
 //
 // Conventions:
 // - Every handle is a `u64`, dispatchable ones too (a pointer and a u64 pass the same way on
@@ -89,12 +90,20 @@ namespace vk {
     const STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO: i32 = 42
     const STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER: i32 = 44
     const STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER: i32 = 45
+    const STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO: i32 = 11
+    const STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO: i32 = 29
+    const STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES: i32 = 49
+    const STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES: i32 = 51
+    const STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES: i32 = 53
+    const STRUCTURE_TYPE_MEMORY_BARRIER_2: i32 = 1000314000
+    const STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2: i32 = 1000314001
+    const STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2: i32 = 1000314002
+    const STRUCTURE_TYPE_DEPENDENCY_INFO: i32 = 1000314003
     const STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: i32 = 1000001000
     const STRUCTURE_TYPE_PRESENT_INFO_KHR: i32 = 1000001001
     const STRUCTURE_TYPE_RENDERING_INFO: i32 = 1000044000
     const STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO: i32 = 1000044001
     const STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO: i32 = 1000044002
-    const STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES: i32 = 1000044003
     const STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: i32 = 1000059000
     const STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR: i32 = 1000248000     // extension 249
     const STRUCTURE_TYPE_PRESENT_ID_KHR: i32 = 1000294000                                // extension 295
@@ -139,6 +148,46 @@ namespace vk {
     const PIPELINE_STAGE_HOST: u32 = 0x4000
     const PIPELINE_STAGE_ALL_GRAPHICS: u32 = 0x8000
     const PIPELINE_STAGE_ALL_COMMANDS: u32 = 0x10000
+
+    // ---- VkPipelineStageFlagBits2 and VkAccessFlagBits2 (synchronization2, core in 1.3): 64-bit;
+    // the low bits mean what the 32-bit flags above do.
+    const PIPELINE_STAGE_2_NONE: u64 = 0
+    const PIPELINE_STAGE_2_DRAW_INDIRECT: u64 = 0x2
+    const PIPELINE_STAGE_2_VERTEX_INPUT: u64 = 0x4
+    const PIPELINE_STAGE_2_VERTEX_SHADER: u64 = 0x8
+    const PIPELINE_STAGE_2_FRAGMENT_SHADER: u64 = 0x80
+    const PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS: u64 = 0x100
+    const PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS: u64 = 0x200
+    const PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT: u64 = 0x400
+    const PIPELINE_STAGE_2_COMPUTE_SHADER: u64 = 0x800
+    const PIPELINE_STAGE_2_ALL_TRANSFER: u64 = 0x1000
+    const PIPELINE_STAGE_2_HOST: u64 = 0x4000
+    const PIPELINE_STAGE_2_ALL_GRAPHICS: u64 = 0x8000
+    const PIPELINE_STAGE_2_ALL_COMMANDS: u64 = 0x10000
+    const PIPELINE_STAGE_2_COPY: u64 = 0x100000000
+    const PIPELINE_STAGE_2_BLIT: u64 = 0x400000000
+    const PIPELINE_STAGE_2_CLEAR: u64 = 0x800000000
+
+    const ACCESS_2_NONE: u64 = 0
+    const ACCESS_2_INDIRECT_COMMAND_READ: u64 = 0x1
+    const ACCESS_2_INDEX_READ: u64 = 0x2
+    const ACCESS_2_VERTEX_ATTRIBUTE_READ: u64 = 0x4
+    const ACCESS_2_UNIFORM_READ: u64 = 0x8
+    const ACCESS_2_SHADER_READ: u64 = 0x20
+    const ACCESS_2_SHADER_WRITE: u64 = 0x40
+    const ACCESS_2_COLOR_ATTACHMENT_READ: u64 = 0x80
+    const ACCESS_2_COLOR_ATTACHMENT_WRITE: u64 = 0x100
+    const ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ: u64 = 0x200
+    const ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE: u64 = 0x400
+    const ACCESS_2_TRANSFER_READ: u64 = 0x800
+    const ACCESS_2_TRANSFER_WRITE: u64 = 0x1000
+    const ACCESS_2_HOST_READ: u64 = 0x2000
+    const ACCESS_2_HOST_WRITE: u64 = 0x4000
+    const ACCESS_2_MEMORY_READ: u64 = 0x8000
+    const ACCESS_2_MEMORY_WRITE: u64 = 0x10000
+    const ACCESS_2_SHADER_SAMPLED_READ: u64 = 0x100000000
+    const ACCESS_2_SHADER_STORAGE_READ: u64 = 0x200000000
+    const ACCESS_2_SHADER_STORAGE_WRITE: u64 = 0x400000000
 
     // ---- VkAccessFlagBits
     const ACCESS_INDEX_READ: u32 = 0x2
@@ -209,6 +258,10 @@ namespace vk {
     const SHARING_MODE_EXCLUSIVE: i32 = 0
     const COMMAND_BUFFER_LEVEL_PRIMARY: i32 = 0
     const PIPELINE_BIND_POINT_GRAPHICS: i32 = 0
+    const PIPELINE_BIND_POINT_COMPUTE: i32 = 1
+    const QUERY_TYPE_TIMESTAMP: i32 = 2
+    const QUERY_RESULT_64: u32 = 0x1
+    const VENDOR_NVIDIA: u32 = 0x10DE
     const INDEX_TYPE_UINT32: i32 = 1
     const VERTEX_INPUT_RATE_VERTEX: i32 = 0
     const PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: i32 = 3
@@ -233,6 +286,7 @@ namespace vk {
     const DESCRIPTOR_TYPE_SAMPLER: i32 = 0
     const DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: i32 = 1
     const DESCRIPTOR_TYPE_SAMPLED_IMAGE: i32 = 2
+    const DESCRIPTOR_TYPE_STORAGE_IMAGE: i32 = 3
     const DESCRIPTOR_TYPE_UNIFORM_BUFFER: i32 = 6
     const DESCRIPTOR_TYPE_STORAGE_BUFFER: i32 = 7
     const FILTER_NEAREST: i32 = 0
@@ -284,13 +338,23 @@ namespace vk {
         enabled_extension_count: u32 = 0, enabled_extension_names: ?*?cstr = null,
     }
 
-    // VkPhysicalDeviceProperties: the head this binding reads, then VkPhysicalDeviceLimits and
-    // VkPhysicalDeviceSparseProperties as bytes (824 in all).
+    // VkPhysicalDeviceProperties: the head, then VkPhysicalDeviceLimits (504 bytes from offset
+    // 296) as words around the fields this binding reads, then VkPhysicalDeviceSparseProperties
+    // (824 bytes in all).
     struct PhysicalDeviceProperties {
         api_version: u32, driver_version: u32, vendor_id: u32, device_id: u32, device_type: i32,
         device_name: [256]u8, pipeline_cache_uuid: [16]u8,
-        limits_and_sparse: [66]u64,
+        limits_head: [52]u64,                      // maxImageDimension1D .. sampledImageStencilSampleCounts
+        max_sample_mask_words: u32,
+        timestamp_compute_and_graphics: u32,
+        timestamp_period: f32,                     // nanoseconds per timestamp tick
+        max_clip_distances: u32,
+        limits_rest_and_sparse: [12]u64,
     }
+    struct LayerProperties { layer_name: [256]u8, spec_version: u32, implementation_version: u32, description: [256]u8 }
+    extern fn vkEnumerateInstanceLayerProperties { mut vk: Vk, mut count: u32, properties: ?*mut LayerProperties } -> i32
+    // An instance function the loader doesn't export (an extension's), or null.
+    extern fn vkGetInstanceProcAddr { mut vk: Vk, instance: u64, name: cstr } -> ?extern fn{}
     struct QueueFamilyProperties { queue_flags: u32, queue_count: u32, timestamp_valid_bits: u32, min_image_transfer_granularity: Extent3D }
     struct MemoryType { property_flags: u32, heap_index: u32 }
     struct MemoryHeap { size: u64, flags: u32 }
@@ -310,9 +374,58 @@ namespace vk {
         enabled_extension_count: u32 = 0, enabled_extension_names: ?*?cstr = null,
         enabled_features: ?*u8 = null,
     }
-    struct PhysicalDeviceDynamicRenderingFeatures {
-        s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, next: ?*u8 = null,
-        dynamic_rendering: u32 = 0,
+    // The core features of Vulkan 1.1, 1.2 and 1.3, chained to PhysicalDeviceFeatures2 (to read
+    // them) or DeviceCreateInfo (to enable them). Every field is a VkBool32.
+    struct PhysicalDeviceVulkan11Features {
+        s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, next: ?*u8 = null,
+        storage_buffer_16bit_access: u32 = 0, uniform_and_storage_buffer_16bit_access: u32 = 0,
+        storage_push_constant16: u32 = 0, storage_input_output16: u32 = 0, multiview: u32 = 0,
+        multiview_geometry_shader: u32 = 0, multiview_tessellation_shader: u32 = 0,
+        variable_pointers_storage_buffer: u32 = 0, variable_pointers: u32 = 0, protected_memory: u32 = 0,
+        sampler_ycbcr_conversion: u32 = 0, shader_draw_parameters: u32 = 0,
+    }
+    struct PhysicalDeviceVulkan12Features {
+        s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, next: ?*u8 = null,
+        sampler_mirror_clamp_to_edge: u32 = 0, draw_indirect_count: u32 = 0,
+        storage_buffer_8bit_access: u32 = 0, uniform_and_storage_buffer_8bit_access: u32 = 0,
+        storage_push_constant8: u32 = 0, shader_buffer_int64_atomics: u32 = 0, shader_shared_int64_atomics: u32 = 0,
+        shader_float16: u32 = 0, shader_int8: u32 = 0, descriptor_indexing: u32 = 0,
+        shader_input_attachment_array_dynamic_indexing: u32 = 0,
+        shader_uniform_texel_buffer_array_dynamic_indexing: u32 = 0,
+        shader_storage_texel_buffer_array_dynamic_indexing: u32 = 0,
+        shader_uniform_buffer_array_non_uniform_indexing: u32 = 0,
+        shader_sampled_image_array_non_uniform_indexing: u32 = 0,
+        shader_storage_buffer_array_non_uniform_indexing: u32 = 0,
+        shader_storage_image_array_non_uniform_indexing: u32 = 0,
+        shader_input_attachment_array_non_uniform_indexing: u32 = 0,
+        shader_uniform_texel_buffer_array_non_uniform_indexing: u32 = 0,
+        shader_storage_texel_buffer_array_non_uniform_indexing: u32 = 0,
+        descriptor_binding_uniform_buffer_update_after_bind: u32 = 0,
+        descriptor_binding_sampled_image_update_after_bind: u32 = 0,
+        descriptor_binding_storage_image_update_after_bind: u32 = 0,
+        descriptor_binding_storage_buffer_update_after_bind: u32 = 0,
+        descriptor_binding_uniform_texel_buffer_update_after_bind: u32 = 0,
+        descriptor_binding_storage_texel_buffer_update_after_bind: u32 = 0,
+        descriptor_binding_update_unused_while_pending: u32 = 0,
+        descriptor_binding_partially_bound: u32 = 0, descriptor_binding_variable_descriptor_count: u32 = 0,
+        runtime_descriptor_array: u32 = 0, sampler_filter_minmax: u32 = 0, scalar_block_layout: u32 = 0,
+        imageless_framebuffer: u32 = 0, uniform_buffer_standard_layout: u32 = 0,
+        shader_subgroup_extended_types: u32 = 0, separate_depth_stencil_layouts: u32 = 0,
+        host_query_reset: u32 = 0, timeline_semaphore: u32 = 0, buffer_device_address: u32 = 0,
+        buffer_device_address_capture_replay: u32 = 0, buffer_device_address_multi_device: u32 = 0,
+        vulkan_memory_model: u32 = 0, vulkan_memory_model_device_scope: u32 = 0,
+        vulkan_memory_model_availability_visibility_chains: u32 = 0, shader_output_viewport_index: u32 = 0,
+        shader_output_layer: u32 = 0, subgroup_broadcast_dynamic_id: u32 = 0,
+    }
+    struct PhysicalDeviceVulkan13Features {
+        s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, next: ?*u8 = null,
+        robust_image_access: u32 = 0, inline_uniform_block: u32 = 0,
+        descriptor_binding_inline_uniform_block_update_after_bind: u32 = 0,
+        pipeline_creation_cache_control: u32 = 0, private_data: u32 = 0,
+        shader_demote_to_helper_invocation: u32 = 0, shader_terminate_invocation: u32 = 0,
+        subgroup_size_control: u32 = 0, compute_full_subgroups: u32 = 0, synchronization2: u32 = 0,
+        texture_compression_astc_hdr: u32 = 0, shader_zero_initialize_workgroup_memory: u32 = 0,
+        dynamic_rendering: u32 = 0, shader_integer_dot_product: u32 = 0, maintenance4: u32 = 0,
     }
 
     extern fn vkCreateInstance { mut vk: Vk, create_info: *InstanceCreateInfo, allocator: ?*u8, mut instance: u64 } -> i32
@@ -370,6 +483,10 @@ namespace vk {
     struct PhysicalDeviceFeatures2 {
         s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, next: ?*u8 = null, features: [55]u32 = [0; 55],
     }
+    // Indexes into PhysicalDeviceFeatures2.features (VkPhysicalDeviceFeatures' order).
+    const FEATURE_MULTI_DRAW_INDIRECT: usize = 9
+    const FEATURE_TEXTURE_COMPRESSION_BC: usize = 22
+    const FEATURE_SHADER_INT16: usize = 41
     extern fn vkGetPhysicalDeviceFeatures2 { mut vk: Vk, physical_device: u64, mut features: PhysicalDeviceFeatures2 }
     // A device function the loader doesn't export (an extension's), or null.
     extern fn vkGetDeviceProcAddr { mut vk: Vk, device: u64, name: cstr } -> ?extern fn{}
@@ -455,6 +572,47 @@ namespace vk {
     extern fn vkResetFences { mut vk: Vk, device: u64, fence_count: u32, fences: *u64 } -> i32
     extern fn vkCreateSemaphore { mut vk: Vk, device: u64, create_info: *SemaphoreCreateInfo, allocator: ?*u8, mut semaphore: u64 } -> i32
     extern fn vkDestroySemaphore { mut vk: Vk, device: u64, semaphore: u64, allocator: ?*u8 }
+
+    // ---- synchronization2 (core in 1.3)
+    struct MemoryBarrier2 {
+        s_type: i32 = STRUCTURE_TYPE_MEMORY_BARRIER_2, next: ?*u8 = null,
+        src_stage_mask: u64 = 0, src_access_mask: u64 = 0, dst_stage_mask: u64 = 0, dst_access_mask: u64 = 0,
+    }
+    struct BufferMemoryBarrier2 {
+        s_type: i32 = STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2, next: ?*u8 = null,
+        src_stage_mask: u64 = 0, src_access_mask: u64 = 0, dst_stage_mask: u64 = 0, dst_access_mask: u64 = 0,
+        src_queue_family_index: u32 = QUEUE_FAMILY_IGNORED, dst_queue_family_index: u32 = QUEUE_FAMILY_IGNORED,
+        buffer: u64 = 0, offset: u64 = 0, size: u64 = WHOLE_SIZE,
+    }
+    struct ImageMemoryBarrier2 {
+        s_type: i32 = STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, next: ?*u8 = null,
+        src_stage_mask: u64 = 0, src_access_mask: u64 = 0, dst_stage_mask: u64 = 0, dst_access_mask: u64 = 0,
+        old_layout: i32 = IMAGE_LAYOUT_UNDEFINED, new_layout: i32 = IMAGE_LAYOUT_UNDEFINED,
+        src_queue_family_index: u32 = QUEUE_FAMILY_IGNORED, dst_queue_family_index: u32 = QUEUE_FAMILY_IGNORED,
+        image: u64 = 0, subresource_range: ImageSubresourceRange = ImageSubresourceRange{ .. },
+    }
+    struct DependencyInfo {
+        s_type: i32 = STRUCTURE_TYPE_DEPENDENCY_INFO, next: ?*u8 = null, dependency_flags: u32 = 0,
+        memory_barrier_count: u32 = 0, memory_barriers: ?*MemoryBarrier2 = null,
+        buffer_memory_barrier_count: u32 = 0, buffer_memory_barriers: ?*BufferMemoryBarrier2 = null,
+        image_memory_barrier_count: u32 = 0, image_memory_barriers: ?*ImageMemoryBarrier2 = null,
+    }
+    extern fn vkCmdPipelineBarrier2 { mut vk: Vk, cmd: u64, dependency_info: *DependencyInfo }
+
+    // ---- queries (timestamps; vkResetQueryPool is core in 1.2, with hostQueryReset)
+    struct QueryPoolCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        query_type: i32 = QUERY_TYPE_TIMESTAMP, query_count: u32 = 0, pipeline_statistics: u32 = 0,
+    }
+    extern fn vkCreateQueryPool { mut vk: Vk, device: u64, create_info: *QueryPoolCreateInfo, allocator: ?*u8, mut pool: u64 } -> i32
+    extern fn vkDestroyQueryPool { mut vk: Vk, device: u64, pool: u64, allocator: ?*u8 }
+    extern fn vkResetQueryPool { mut vk: Vk, device: u64, pool: u64, first_query: u32, query_count: u32 }
+    // NOT_READY when a query in the range has no result yet (without the WAIT flag).
+    extern fn vkGetQueryPoolResults {
+        mut vk: Vk, device: u64, pool: u64, first_query: u32, query_count: u32,
+        data_size: usize, data: *mut u8, stride: u64, flags: u32,
+    } -> i32
+    extern fn vkCmdWriteTimestamp2 { mut vk: Vk, cmd: u64, stage: u64, pool: u64, query: u32 }
 
     // ---- command buffers
     struct CommandPoolCreateInfo {
@@ -680,6 +838,18 @@ namespace vk {
     } -> i32
     extern fn vkDestroyPipeline { mut vk: Vk, device: u64, pipeline: u64, allocator: ?*u8 }
 
+    // ---- compute
+    struct ComputePipelineCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        stage: PipelineShaderStageCreateInfo = PipelineShaderStageCreateInfo{ .. },
+        layout: u64 = 0, base_pipeline_handle: u64 = 0, base_pipeline_index: i32 = -1,
+    }
+    extern fn vkCreateComputePipelines {
+        mut vk: Vk, device: u64, cache: u64, count: u32, create_infos: *ComputePipelineCreateInfo,
+        allocator: ?*u8, pipelines: *mut u64,
+    } -> i32
+    extern fn vkCmdDispatch { mut vk: Vk, cmd: u64, group_count_x: u32, group_count_y: u32, group_count_z: u32 }
+
     // The sizes and offsets the Vulkan spec's C structs have on 64-bit targets. A mismatch is a
     // mistake in this file: the caller refuses to start.
     fn check_layout {} -> ?[]u8 {
@@ -734,6 +904,27 @@ namespace vk {
         if @size_of(DescriptorSetAllocateInfo) != 40 { return "DescriptorSetAllocateInfo" }
         if @size_of(SamplerCreateInfo) != 80 { return "SamplerCreateInfo" }
         if @offset_of(SamplerCreateInfo, compare_op) != 60 { return "SamplerCreateInfo.compare_op" }
+        if @offset_of(PhysicalDeviceProperties, limits_head) != 296 { return "PhysicalDeviceProperties.limits" }
+        if @offset_of(PhysicalDeviceProperties, timestamp_period) != 720 { return "PhysicalDeviceProperties.timestamp_period" }
+        if @size_of(LayerProperties) != 520 { return "LayerProperties" }
+        if @size_of(PhysicalDeviceVulkan11Features) != 64 { return "PhysicalDeviceVulkan11Features" }
+        if @size_of(PhysicalDeviceVulkan12Features) != 208 { return "PhysicalDeviceVulkan12Features" }
+        if @size_of(PhysicalDeviceVulkan13Features) != 80 { return "PhysicalDeviceVulkan13Features" }
+        if @offset_of(PhysicalDeviceFeatures2, features) + FEATURE_SHADER_INT16 * 4 != 16 + 164 { return "PhysicalDeviceFeatures2.features" }
+        if @size_of(MemoryBarrier2) != 48 { return "MemoryBarrier2" }
+        if @size_of(BufferMemoryBarrier2) != 80 { return "BufferMemoryBarrier2" }
+        if @size_of(ImageMemoryBarrier2) != 96 { return "ImageMemoryBarrier2" }
+        if @offset_of(ImageMemoryBarrier2, image) != 64 { return "ImageMemoryBarrier2.image" }
+        if @size_of(DependencyInfo) != 64 { return "DependencyInfo" }
+        if @size_of(QueryPoolCreateInfo) != 32 { return "QueryPoolCreateInfo" }
+        if @size_of(ComputePipelineCreateInfo) != 96 { return "ComputePipelineCreateInfo" }
+        if @offset_of(ComputePipelineCreateInfo, layout) != 72 { return "ComputePipelineCreateInfo.layout" }
+        if @size_of(DebugUtilsMessengerCreateInfo) != 48 { return "DebugUtilsMessengerCreateInfo" }
+        if @size_of(DebugUtilsMessengerCallbackData) != 96 { return "DebugUtilsMessengerCallbackData" }
+        if @offset_of(DebugUtilsMessengerCallbackData, message) != 40 { return "DebugUtilsMessengerCallbackData.message" }
+        if @size_of(PhysicalDeviceMeshShaderFeatures) != 40 { return "PhysicalDeviceMeshShaderFeatures" }
+        if @size_of(PhysicalDeviceAccelerationStructureFeatures) != 40 { return "PhysicalDeviceAccelerationStructureFeatures" }
+        if @size_of(PhysicalDeviceRayQueryFeatures) != 24 { return "PhysicalDeviceRayQueryFeatures" }
         return null
     }
 }

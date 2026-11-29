@@ -1,7 +1,7 @@
 // The command line (DESIGN.md, Headless and LLM access):
 //
 //   slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE]
-//         [--dump FILE] [--content DIR] [--frame-trace FILE]
+//         [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N]
 namespace app {
     error bad_args{ why: []u8 }
 
@@ -18,9 +18,12 @@ namespace app {
         content: []u8 = "engine/slice/content",
         // Windowed: one line per presented frame (frames.ctx).
         frame_trace: ?[]u8 = null,
+        // Headless: after the script and --frames, draw the final state N times and print each
+        // pass's average GPU time (a timing sample without a window).
+        bench: ?u32 = null,
     }
 
-    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE]"
+    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N]"
 
     fn parse_u32 { s: []u8 } -> ?u32 {
         if s.len == 0 or s.len > 9 { return null }
@@ -41,7 +44,7 @@ namespace app {
                 o.headless = true
             } else if a == "--fullscreen" {
                 o.fullscreen = true
-            } else if a == "--size" or a == "--state" or a == "--script" or a == "--frames" or a == "--shot" or a == "--dump" or a == "--content" or a == "--frame-trace" {
+            } else if a == "--size" or a == "--state" or a == "--script" or a == "--frames" or a == "--shot" or a == "--dump" or a == "--content" or a == "--frame-trace" or a == "--bench" {
                 if i + 1 >= args.len { return bad_args{ why = a } }
                 let v = args[i + 1]
                 i = i + 1
@@ -52,6 +55,7 @@ namespace app {
                 else if a == "--content" { o.content = v }
                 else if a == "--frame-trace" { o.frame_trace = v }
                 else if a == "--frames" { o.frames = parse_u32{ s = v } ifnull { return bad_args{ why = "--frames N" } } }
+                else if a == "--bench" { o.bench = parse_u32{ s = v } ifnull { return bad_args{ why = "--bench N" } } }
                 else {
                     let mut x: ?usize = null
                     for c at k in v { if c == 'x' and x == null { x = k } }
@@ -65,6 +69,7 @@ namespace app {
             }
             i = i + 1
         }
+        if o.bench != null and not o.headless { return bad_args{ why = "--bench N is headless: windowed, --frames N prints the GPU times" } }
         return o
     }
 }

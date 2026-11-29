@@ -76,8 +76,9 @@ namespace rvk {
         try vk::check{ call = "vkCreatePipelineLayout", result = vk::vkCreatePipelineLayout{ vk = &vkc, device = d.device, create_info = &linfo, allocator = null, layout = &p.layout } }
     }
 
-    // A pipeline's vertex input.
-    enum VertexKind: u8 { none, mesh, hud }
+    // A pipeline's vertex input: `position` is a mesh's positions alone (depth-only passes, whose
+    // vertex shader reads nothing else: an attribute it doesn't consume is a validation warning).
+    enum VertexKind: u8 { none, mesh, position, hud }
 
     // What differs between the passes' pipelines.
     struct PipelineDesc {
@@ -115,6 +116,10 @@ namespace rvk {
             mesh => vk::PipelineVertexInputStateCreateInfo{
                 vertex_binding_description_count = 1, vertex_binding_descriptions = &mesh_binding,
                 vertex_attribute_description_count = 3, vertex_attribute_descriptions = &mesh_attributes[0], ..
+            },
+            position => vk::PipelineVertexInputStateCreateInfo{
+                vertex_binding_description_count = 1, vertex_binding_descriptions = &mesh_binding,
+                vertex_attribute_description_count = 1, vertex_attribute_descriptions = &mesh_attributes[0], ..
             },
             hud => vk::PipelineVertexInputStateCreateInfo{
                 vertex_binding_description_count = 1, vertex_binding_descriptions = &hud_binding,
@@ -205,7 +210,7 @@ namespace rvk {
         // (0 toward the sun), with the bias.
         p.shadow = try create_pipeline{ &vkc, d, layout = p.layout, desc = PipelineDesc{
             vs = modules[6], depth_format = SHADOW_FORMAT, depth_test = true, depth_write = true,
-            depth_compare = vk::COMPARE_OP_LESS, depth_bias = true, vertices = VertexKind::mesh, ..
+            depth_compare = vk::COMPARE_OP_LESS, depth_bias = true, vertices = VertexKind::position, ..
         } }
         p.hud = try create_pipeline{ &vkc, d, layout = p.layout, desc = PipelineDesc{
             vs = modules[7], fs = modules[8], color_format = LDR_FORMAT, vertices = VertexKind::hud, blend = true, ..

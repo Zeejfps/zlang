@@ -1,0 +1,17 @@
+// Compute pipelines: one per .comp.spv (engine/shaders/build.sh compiles a shader's `cs_main` to
+// spv/NAME.comp.spv, or spv/vis/NAME.comp.spv), in a layout the pass makes.
+namespace rvk {
+    // The pipeline of `dir`/`name`'s `cs_main` in `layout`. The module is only needed while the
+    // pipeline is made.
+    fn create_compute_pipeline { mut vkc: vk::Vk, mut fs: Fs, mut heap: heap::Heap, d: *Device, dir: []u8, name: []u8, layout: u64 } -> !u64 {
+        let module = try load_shader{ &vkc, &fs, &heap, d, dir, name }
+        defer vk::vkDestroyShaderModule{ vk = &vkc, device = d.device, module, allocator = null }
+        let info = vk::ComputePipelineCreateInfo{
+            stage = vk::PipelineShaderStageCreateInfo{ stage = vk::SHADER_STAGE_COMPUTE, module, name = "cs_main", .. },
+            layout, ..
+        }
+        let mut pipeline: u64 = 0
+        try vk::check{ call = "vkCreateComputePipelines", result = vk::vkCreateComputePipelines{ vk = &vkc, device = d.device, cache = 0, count = 1, create_infos = &info, allocator = null, pipelines = &pipeline } }
+        return pipeline
+    }
+}

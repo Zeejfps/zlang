@@ -85,6 +85,15 @@ namespace render {
     // The size frames are drawn at.
     fn output_size { r: Renderer } -> Size { return Size{ width = r.width, height = r.height } }
 
+    // What the validation layer reported (validation mode: ENGINE_VALIDATE=1 or
+    // Config.validation): errors and warnings counted so far, final after destroy. `on` is false
+    // without validation.
+    fn count_validation_errors { r: Renderer } -> ValidationCount { return rvk::count_validation{ v = r.dev.validation } }
+
+    // The GPU time of each pass of the newest frame the GPU has finished, the whole frame's last;
+    // valid until the next renderer call.
+    fn read_pass_times { mut r: Renderer } -> PassTimes { return rvk::read_pass_times{ b = &r } }
+
     // The GPU's name, for logs.
     fn device_name { r: *Renderer } -> []u8 { return rvk::device_name{ d = &r.dev } }
 }

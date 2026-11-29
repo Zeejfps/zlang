@@ -44,6 +44,7 @@ namespace rvk {
         cells: Buffer = Buffer{ .. },
         hud: Buffer = Buffer{ .. },                // HudVertex[], 6 per quad
         set: u64 = 0,
+        timer: PassClock = PassClock{ .. },        // this slot's frame's GPU timestamps (timing.ctx)
     }
 
     // Where a mesh lives in the shared vertex and index buffers, and its bounding sphere (mesh
@@ -90,6 +91,12 @@ namespace rvk {
         frames_timed: u32,
         span_start: f64,                           // the current measuring span's first frame start
         span_frames: u32,
+        // GPU timings (timing.ctx): frames recorded with timestamps so far, and the newest
+        // finished frame's pass times.
+        timed_frames: u64,
+        pass_times: [32]render::PassTime,
+        pass_count: u32,
+        pass_frame: u64,                           // its timed_frames number; 0 none yet
     }
 
     // Opens the renderer: a window and swapchain unless headless, the device, the offscreen
@@ -114,7 +121,8 @@ namespace rvk {
                 return window_failed{ call = "SDL_Vulkan_GetInstanceExtensions" }
             }
         }
-        let dev = try create_device{ vkc = &g, extensions = ext_names[..ext_count], swapchain = not config.headless }
+        let validation = wants_validation{ vkc = &g, config_on = config.validation }
+        let dev = try create_device{ vkc = &g, heap = &h, extensions = ext_names[..ext_count], swapchain = not config.headless, validation }
         let meshes = try alloc::make(MeshSlot, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, MAX_MESHES) }
         let draws = try alloc::make(DrawItem, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, MAX_INSTANCES) }
         let mut b = Backend{
@@ -128,6 +136,7 @@ namespace rvk {
             slots = [FrameSlot{ .. }, FrameSlot{ .. }], frame_index = 0, frames_drawn = 0, swap_stale = false,
             clock = plat::start_clock{ sdl = &g }, present_id = 0,
             interval = 0.0, refresh = 0.0, frame_started = 0.0, frames_timed = 0, span_start = 0.0, span_frames = 0,
+            timed_frames = 0, pass_times = [render::PassTime{ name = "", ms = 0.0 }; 32], pass_count = 0, pass_frame = 0,
         }
         try setup{ &b, &fs, shader_dir = config.shader_dir }
         return b
@@ -183,6 +192,7 @@ namespace rvk {
             let ainfo = vk::DescriptorSetAllocateInfo{ descriptor_pool = b.descriptor_pool, descriptor_set_count = 1, set_layouts = &b.pipes.set_layout, .. }
             try vk::check{ call = "vkAllocateDescriptorSets", result = vk::vkAllocateDescriptorSets{ vk = &g, device = d.device, allocate_info = &ainfo, sets = &s.set } }
         }
+        try create_pass_clocks{ &b }
         try create_shadow_map{ &b }
         try create_font{ &b }
         try create_targets{ &b }
@@ -195,7 +205,7 @@ namespace rvk {
         let mut g = b.gpu
         let d = &b.dev
         b.shadow_map = try create_image{ vkc = &g, d, width = SHADOW_SIZE * SHADOW_CASCADES, height = SHADOW_SIZE, format = SHADOW_FORMAT,
-            usage = vk::IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_DEPTH }
+            usage = vk::IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_DEPTH, levels = 1 }
         // Lit where the reference is at or before the stored depth; bilinear, so each tap is a
         // 2x2 percentage-closer filter.
         let sinfo = vk::SamplerCreateInfo{
@@ -219,7 +229,7 @@ namespace rvk {
         let mut g = b.gpu
         let d = &b.dev
         b.font = try create_image{ vkc = &g, d, width = FONT_WIDTH, height = FONT_HEIGHT, format = vk::FORMAT_R8_UNORM,
-            usage = vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST, aspect = vk::IMAGE_ASPECT_COLOR }
+            usage = vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
         let texels = mapped_bytes{ b = b.staging }
         for c in 0..128 {
             let cx = (c % 16) * 8
@@ -259,11 +269,11 @@ namespace rvk {
         let mut g = b.gpu
         let d = &b.dev
         b.hdr = try create_image{ vkc = &g, d, width = b.width, height = b.height, format = HDR_FORMAT,
-            usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_COLOR }
+            usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
         b.depth = try create_image{ vkc = &g, d, width = b.width, height = b.height, format = DEPTH_FORMAT,
-            usage = vk::IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT, aspect = vk::IMAGE_ASPECT_DEPTH }
+            usage = vk::IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT, aspect = vk::IMAGE_ASPECT_DEPTH, levels = 1 }
         b.ldr = try create_image{ vkc = &g, d, width = b.width, height = b.height, format = LDR_FORMAT,
-            usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_TRANSFER_SRC, aspect = vk::IMAGE_ASPECT_COLOR }
+            usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_TRANSFER_SRC, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
         b.readback = try create_buffer{ vkc = &g, d, size = @as(u64, b.width) * @as(u64, b.height) * 4,
             usage = vk::BUFFER_USAGE_TRANSFER_DST,
             want = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT, prefer = vk::MEMORY_PROPERTY_HOST_CACHED }
@@ -401,16 +411,9 @@ namespace rvk {
             let region = vk::BufferCopy{ src_offset = 0, dst_offset = dst_offset + @as(u64, done), size = @as(u64, n) }
             vk::vkCmdCopyBuffer{ vk = &g, cmd, src = b.staging.buffer, dst, region_count = 1, regions = &region }
             // The copy's writes, visible to the vertex input of later frames.
-            let barrier = vk::BufferMemoryBarrier{
-                src_access_mask = vk::ACCESS_TRANSFER_WRITE,
-                dst_access_mask = vk::ACCESS_VERTEX_ATTRIBUTE_READ | vk::ACCESS_INDEX_READ,
-                buffer = dst, ..
-            }
-            vk::vkCmdPipelineBarrier{
-                vk = &g, cmd, src_stage_mask = vk::PIPELINE_STAGE_TRANSFER, dst_stage_mask = vk::PIPELINE_STAGE_VERTEX_INPUT,
-                dependency_flags = 0, memory_barrier_count = 0, memory_barriers = null,
-                buffer_memory_barrier_count = 1, buffer_memory_barriers = &barrier,
-                image_memory_barrier_count = 0, image_memory_barriers = null,
+            record_buffer_barrier{
+                vkc = &g, cmd, buffer = dst, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+                dst_stage = vk::PIPELINE_STAGE_2_VERTEX_INPUT, dst_access = vk::ACCESS_2_VERTEX_ATTRIBUTE_READ | vk::ACCESS_2_INDEX_READ,
             }
             try end_once{ vkc = &g, d }
             done = done + n
@@ -431,12 +434,9 @@ namespace rvk {
             vk = &g, cmd, image = b.ldr.image, image_layout = vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             buffer = b.readback.buffer, region_count = 1, regions = &region,
         }
-        let barrier = vk::BufferMemoryBarrier{ src_access_mask = vk::ACCESS_TRANSFER_WRITE, dst_access_mask = vk::ACCESS_HOST_READ, buffer = b.readback.buffer, .. }
-        vk::vkCmdPipelineBarrier{
-            vk = &g, cmd, src_stage_mask = vk::PIPELINE_STAGE_TRANSFER, dst_stage_mask = vk::PIPELINE_STAGE_HOST,
-            dependency_flags = 0, memory_barrier_count = 0, memory_barriers = null,
-            buffer_memory_barrier_count = 1, buffer_memory_barriers = &barrier,
-            image_memory_barrier_count = 0, image_memory_barriers = null,
+        record_buffer_barrier{
+            vkc = &g, cmd, buffer = b.readback.buffer, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_HOST, dst_access = vk::ACCESS_2_HOST_READ,
         }
         try end_once{ vkc = &g, d }
         let bytes = mapped_bytes{ b = b.readback }
@@ -457,6 +457,7 @@ namespace rvk {
             vk::vkDestroyFence{ vk = &g, device = d.device, fence = s.fence, allocator = null }
             vk::vkDestroySemaphore{ vk = &g, device = d.device, semaphore = s.acquired, allocator = null }
         }
+        destroy_pass_clocks{ &b }
         vk::vkDestroyDescriptorPool{ vk = &g, device = d.device, pool = b.descriptor_pool, allocator = null }
         destroy_buffer{ vkc = &g, d, b = b.vertices }
         destroy_buffer{ vkc = &g, d, b = b.indices }
@@ -466,7 +467,7 @@ namespace rvk {
         vk::vkDestroySampler{ vk = &g, device = d.device, sampler = b.shadow_sampler, allocator = null }
         destroy_pipelines{ vkc = &g, d, p = b.pipes }
         destroy_swapchain{ vkc = &g, d, sc = b.swap }
-        destroy_device{ vkc = &g, d = b.dev }
+        destroy_device{ vkc = &g, heap = &b.heap, d = &b.dev }
         _ = alloc::resize(MeshSlot, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.meshes, count = 0 }
         _ = alloc::resize(DrawItem, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.draws, count = 0 }
         if b.window is some{ value = w } { plat::close_window{ sdl = &g, window = w } }

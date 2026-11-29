@@ -268,10 +268,26 @@ namespace rvk {
         try vk::check{ call = "vkResetCommandBuffer", result = vk::vkResetCommandBuffer{ vk = &g, cmd, flags = 0 } }
         let begin = vk::CommandBufferBeginInfo{ flags = vk::COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT, .. }
         try vk::check{ call = "vkBeginCommandBuffer", result = vk::vkBeginCommandBuffer{ vk = &g, cmd, begin_info = &begin } }
-        if shadows.on { record_shadow{ &b, cmd, slot, shadows, drawn } }
+        // Each pass in a GPU timing scope (timing.ctx), the whole frame in one around them.
+        start_pass_clock{ &b }
+        let whole = begin_pass_time{ &b, cmd, name = "frame" }
+        if shadows.on {
+            let t = begin_pass_time{ &b, cmd, name = "shadow" }
+            record_shadow{ &b, cmd, slot, shadows, drawn }
+            end_pass_time{ &b, cmd, scope = t }
+        }
+        let t_scene = begin_pass_time{ &b, cmd, name = "scene" }
         record_scene{ &b, cmd, slot, view = make_view{ cam = frame.camera, aspect }, drawn }
+        end_pass_time{ &b, cmd, scope = t_scene }
+        let t_post = begin_pass_time{ &b, cmd, name = "post" }
         record_post{ &b, cmd, slot }
-        if hud_vertices > 0 { record_hud{ &b, cmd, slot, vertex_count = hud_vertices } }
+        end_pass_time{ &b, cmd, scope = t_post }
+        if hud_vertices > 0 {
+            let t = begin_pass_time{ &b, cmd, name = "hud" }
+            record_hud{ &b, cmd, slot, vertex_count = hud_vertices }
+            end_pass_time{ &b, cmd, scope = t }
+        }
+        let t_output = begin_pass_time{ &b, cmd, name = "output" }
         transition{
             vkc = &g, cmd, image = b.ldr.image, aspect = vk::IMAGE_ASPECT_COLOR,
             old_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -279,6 +295,8 @@ namespace rvk {
             dst_stage = vk::PIPELINE_STAGE_TRANSFER, dst_access = vk::ACCESS_TRANSFER_READ,
         }
         if not b.headless { record_blit_to_swapchain{ &b, cmd, image_index } }
+        end_pass_time{ &b, cmd, scope = t_output }
+        end_pass_time{ &b, cmd, scope = whole }
         try vk::check{ call = "vkEndCommandBuffer", result = vk::vkEndCommandBuffer{ vk = &g, cmd } }
 
         let wait_stage = vk::PIPELINE_STAGE_TRANSFER

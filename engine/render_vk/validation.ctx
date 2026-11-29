@@ -1,0 +1,183 @@
+// Validation mode (PIPELINE.md, Validation): with ENGINE_VALIDATE=1 in the environment or
+// render::Config.validation, the instance enables VK_LAYER_KHRONOS_validation and a
+// VK_EXT_debug_utils messenger. The messenger's callback counts every error and warning and prints
+// each distinct one once, to standard error, as one line: `validation error: VUID: text` (the
+// spec's quote and URL cut). render::count_validation_errors reads the counts; the game exits 3
+// when errors were counted.
+//
+// The layer is looked up by name: VK_ADD_LAYER_PATH must name the folder of its manifest
+// (engine/slice/run.sh sets it). Without the layer, create fails: validation never passes silently.
+namespace rvk {
+    error no_validation_layer{ hint: []u8 }
+    error no_debug_messenger
+
+    const MAX_DISTINCT_MESSAGES: u32 = 256
+    const MESSAGE_CHARS: usize = 400               // of a message's text, per line printed
+
+    // What the callback has seen. On the heap: the layer holds a pointer to it.
+    struct ValidationLog {
+        errors: u32 = 0,
+        warnings: u32 = 0,
+        seen: [256]u64 = [0; 256],                 // keys of the messages printed (message_key)
+        seen_count: u32 = 0,
+    }
+
+    // The device's validation state.
+    struct Validation {
+        on: bool = false,
+        log: ?*mut ValidationLog = null,
+        messenger: u64 = 0,
+        destroy_messenger: ?vk::DestroyDebugUtilsMessengerFn = null,
+        // The counts once the log is freed (destroy_device).
+        errors: u32 = 0,
+        warnings: u32 = 0,
+    }
+
+    // Whether validation is asked for: `config_on`, or ENGINE_VALIDATE=1 in the environment.
+    fn wants_validation { mut vkc: vk::Vk, config_on: bool } -> bool {
+        if config_on { return true }
+        let v = vk::getenv{ vk = &vkc, name = "ENGINE_VALIDATE" } ifnull { return false }
+        let s = c::bytes{ s = v }
+        return s.len > 0 and s != "0"
+    }
+
+    // Whether the loader finds VK_LAYER_KHRONOS_validation.
+    fn has_validation_layer { mut vkc: vk::Vk, mut heap: heap::Heap } -> bool {
+        let mut count: u32 = 0
+        if vk::vkEnumerateInstanceLayerProperties{ vk = &vkc, count = &count, properties = null } != vk::SUCCESS or count == 0 { return false }
+        let props = alloc::make(vk::LayerProperties, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, count) } iferr { return false }
+        defer _ = alloc::resize(vk::LayerProperties, heap::Heap){ realloc = heap::alloc, &heap, mem = props, count = 0 }
+        let r = vk::vkEnumerateInstanceLayerProperties{ vk = &vkc, count = &count, properties = &props[0] }
+        if r != vk::SUCCESS and r != vk::INCOMPLETE { return false }
+        let want = c::bytes{ s = vk::LAYER_KHRONOS_VALIDATION }
+        for &p in props[..count] { if view_name{ name = &p.layer_name } == want { return true } }
+        return false
+    }
+
+    // The messenger: errors and warnings of every type, to on_validation_message with the log.
+    fn describe_messenger { v: Validation } -> vk::DebugUtilsMessengerCreateInfo {
+        return vk::DebugUtilsMessengerCreateInfo{
+            message_severity = vk::DEBUG_SEVERITY_WARNING | vk::DEBUG_SEVERITY_ERROR,
+            message_type = vk::DEBUG_TYPE_GENERAL | vk::DEBUG_TYPE_VALIDATION | vk::DEBUG_TYPE_PERFORMANCE,
+            user_callback = on_validation_message,
+            user_data = if v.log is some{ value = p } { @cast(*mut u8, p) } else { null },
+            ..
+        }
+    }
+
+    // Creates the messenger on the new instance (its functions are the extension's: loaded).
+    fn start_messenger { mut vkc: vk::Vk, mut d: Device, info: vk::DebugUtilsMessengerCreateInfo } -> ! {
+        let create_fn = vk::vkGetInstanceProcAddr{ vk = &vkc, instance = d.instance, name = "vkCreateDebugUtilsMessengerEXT" } ifnull { return no_debug_messenger }
+        let destroy_fn = vk::vkGetInstanceProcAddr{ vk = &vkc, instance = d.instance, name = "vkDestroyDebugUtilsMessengerEXT" } ifnull { return no_debug_messenger }
+        let create = @cast(vk::CreateDebugUtilsMessengerFn, create_fn)
+        try vk::check{ call = "vkCreateDebugUtilsMessengerEXT", result = create{ vk = &vkc, instance = d.instance, create_info = &info, allocator = null, messenger = &d.validation.messenger } }
+        d.validation.destroy_messenger = @cast(vk::DestroyDebugUtilsMessengerFn, destroy_fn)
+        d.validation.on = true
+    }
+
+    // Destroys the messenger (before the instance; the instance's own chained messenger still
+    // reports vkDestroyInstance).
+    fn stop_messenger { mut vkc: vk::Vk, mut d: Device } {
+        let destroy = d.validation.destroy_messenger ifnull { return }
+        if d.validation.messenger != 0 { destroy{ vk = &vkc, instance = d.instance, messenger = d.validation.messenger, allocator = null } }
+        d.validation.messenger = 0
+    }
+
+    // Keeps the final counts and frees the log (after vkDestroyInstance: nothing reports after).
+    fn free_validation_log { mut heap: heap::Heap, mut v: Validation } {
+        let p = v.log ifnull { return }
+        v.errors = p.errors
+        v.warnings = p.warnings
+        alloc::free(ValidationLog, heap::Heap){ realloc = heap::alloc, &heap, p }
+        v.log = null
+    }
+
+    // The counts so far (final after destroy).
+    fn count_validation { v: Validation } -> render::ValidationCount {
+        if v.log is some{ value = p } { return render::ValidationCount{ on = v.on, errors = p.errors, warnings = p.warnings } }
+        return render::ValidationCount{ on = v.on, errors = v.errors, warnings = v.warnings }
+    }
+
+    // What makes two messages the same: their ID name and number, else (neither given) the
+    // text's start.
+    fn message_key { id: i32, name: []u8, text: []u8, severity: u32 } -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325
+        let basis = if name.len > 0 or id != 0 { name } else { text[..@min(text.len, 120)] }
+        for ch in basis { h = (h ^ @as(u64, ch)) *% 0x100000001b3 }
+        return h ^ (@as(u64, @trunc(u32, id)) << 1) ^ @as(u64, severity)
+    }
+
+    // A line being built, cut at its capacity.
+    struct MessageLine { bytes: [512]u8, n: usize }
+
+    fn put_text { mut line: MessageLine, s: []u8 } {
+        for ch in s {
+            if line.n < line.bytes.len { line.bytes[line.n] = ch; line.n = line.n + 1 }
+        }
+    }
+
+    // The layer's text without the spec's quote and its URL ("The Vulkan spec states: ..."), its
+    // line breaks and runs of spaces made one space, at most MESSAGE_CHARS.
+    fn put_message { mut line: MessageLine, text: []u8 } {
+        let quote: []u8 = "The Vulkan spec states:"
+        let mut end = text.len
+        if text.len >= quote.len {
+            for i in 0..text.len - quote.len + 1 {
+                if end == text.len and text[i..i + quote.len] == quote { end = i }
+            }
+        }
+        let mut written: usize = 0
+        let mut space = false
+        for ch in text[..end] {
+            let blank = ch == ' ' or ch == '\n' or ch == '\r' or ch == '\t'
+            if blank {
+                space = written > 0
+            } else if written < MESSAGE_CHARS {
+                if space { put_text{ &line, s = " " }; written = written + 1 }
+                space = false
+                let one: [1]u8 = [ch]
+                put_text{ &line, s = one[..] }
+                written = written + 1
+            }
+        }
+        if written >= MESSAGE_CHARS { put_text{ &line, s = " ..." } }
+    }
+
+    // The messenger's callback (vk::DebugCallbackFn): counts the message, and prints it unless one
+    // like it was printed. Returns VK_FALSE: the call that caused it goes on.
+    #c_callback
+    fn on_validation_message { mut vkc: vk::Vk, severity: u32, types: u32, data: *vk::DebugUtilsMessengerCallbackData, user: ?*mut u8 } -> u32 {
+        let p = user ifnull { return 0 }
+        let log = @cast(*mut ValidationLog, p)
+        let is_error = (severity & vk::DEBUG_SEVERITY_ERROR) != 0
+        // The loader's own general warnings are about its search, not about this program's use
+        // of Vulkan: with the layer found through VK_ADD_LAYER_PATH it always warns that the
+        // registry lists no layer manifests. They are neither counted nor printed; its errors
+        // (a layer that fails to load) are.
+        if types == vk::DEBUG_TYPE_GENERAL and not is_error { return 0 }
+        if is_error {
+            log.errors = log.errors + 1
+        } else if (severity & vk::DEBUG_SEVERITY_WARNING) != 0 {
+            log.warnings = log.warnings + 1
+        } else {
+            return 0
+        }
+        let name: []u8 = if data.message_id_name is some{ value = n } { c::bytes{ s = n } } else { "" }
+        let text: []u8 = if data.message is some{ value = m } { c::bytes{ s = m } } else { "" }
+        let key = message_key{ id = data.message_id_number, name, text, severity }
+        for i in 0..log.seen_count { if log.seen[i] == key { return 0 } }
+        if log.seen_count < MAX_DISTINCT_MESSAGES {
+            log.seen[log.seen_count] = key
+            log.seen_count = log.seen_count + 1
+        }
+        let mut line = MessageLine{ bytes = [0; 512], n = 0 }
+        put_text{ &line, s = if is_error { "validation error: " } else { "validation warning: " } }
+        if name.len > 0 { put_text{ &line, s = name }; put_text{ &line, s = ": " } }
+        put_message{ &line, text }
+        if line.n == line.bytes.len { line.n = line.n - 1 }
+        line.bytes[line.n] = '\n'
+        line.n = line.n + 1
+        _ = vk::write_fd{ vk = &vkc, fd = 2, bytes = &line.bytes[0], count = @as(u32, line.n) }
+        return 0
+    }
+}

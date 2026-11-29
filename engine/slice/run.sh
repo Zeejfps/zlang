@@ -2,6 +2,7 @@
 # Builds The Lost Lantern and runs it from the repository's root with the given arguments:
 #   bash engine/slice/run.sh                                   play (a window)
 #   bash engine/slice/run.sh --headless --script FILE          a scripted run, no window
+#   ENGINE_VALIDATE=1 bash engine/slice/run.sh ...             with the Vulkan validation layer
 # Builds Box3D if needed, compiles the shaders, builds engine/slice/out/slice.exe and puts
 # SDL2.dll beside it. Build output goes to stderr; the game's own output to stdout.
 set -euo pipefail
@@ -18,6 +19,11 @@ bash engine/phys/build_box3d.sh >&2
 # ctxc doesn't relink for a changed archive alone: drop its cached exe when the archive is newer.
 if [ -f "$exe" ] && [ "$lib" -nt "$exe" ]; then
     rm -f "$exe" ctxlang/build/run/slice-*/slice.exe
+fi
+# Validation mode (engine/render/README.md, Validation): the renderer enables
+# VK_LAYER_KHRONOS_validation by name; the loader finds msys2's through VK_ADD_LAYER_PATH.
+if [ "${ENGINE_VALIDATE:-0}" != 0 ]; then
+    export VK_ADD_LAYER_PATH="${VK_ADD_LAYER_PATH:-$(cygpath -w /g/Dev/msys64/mingw64/bin)}"
 fi
 bash engine/shaders/build.sh >&2
 kotor/tools/ctxc exe engine/slice -o "$exe" >&2

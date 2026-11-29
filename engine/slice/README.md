@@ -4,7 +4,9 @@ The slice's game: [GAME.md](GAME.md) is the spec, [DESIGN.md](DESIGN.md) the des
 
 ## Build and run
 - `bash engine/slice/run.sh [ARGS]`: builds Box3D if needed, compiles the shaders, builds `engine/slice/out/slice.exe`, copies `SDL2.dll` beside it, runs it from the repository's root.
-- `bash engine/slice/run.sh` plays in a window. `--size WxH` (default 1280x720), `--fullscreen` (borderless), `--frames N` quits after N frames and prints frame times.
+- `bash engine/slice/run.sh` plays in a window. `--size WxH` (default 1280x720), `--fullscreen` (borderless), `--frames N` quits after N frames and prints frame times and each pass's GPU time.
+- `ENGINE_VALIDATE=1 bash engine/slice/run.sh ...`: under the Vulkan validation layer (run.sh points `VK_ADD_LAYER_PATH` at msys2's). Each distinct error or warning is printed once (standard error); at exit `validation: N errors, M warnings`, exit code 3 when N > 0 (engine/render/README.md, Validation).
+- `bash engine/slice/run.sh --headless --bench 300 --size 2560x1440`: GPU time per pass without a window (`--bench`, below).
 - `bash engine/slice/run.sh --state engine/slice/tests/state_start.delta` starts from a hand-written state (quest at stage 20, lantern held, by Mara).
 - `kotor/tools/ctxc check engine/slice`: compile errors only.
 
@@ -31,13 +33,15 @@ The slice's game: [GAME.md](GAME.md) is the spec, [DESIGN.md](DESIGN.md) the des
 
 ## Command line
 ```
-slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE]
+slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N]
 ```
 - Order: load records (`--content`, default `engine/slice/content`) and terrain; apply `--state`; build physics (at the state's `Origin`, else the player's cell); run `--script`; then `--frames N` ticks (headless) or frames (windowed); then `--shot`, `--dump`.
-- `--headless`: no window. The renderer is created only when the script has a `shot` or `--shot` is given.
-- `--frame-trace FILE` (windowed): one line per presented frame: raw and paced dt, ticks run, alpha, the camera (f64 meters from the player's feet when the trace began), its yaw and pitch, the step and turn since the last frame, the ticks' CPU time, and the script's `track`ed entities on screen (pixels) and in the camera's frame (app/frames.ctx).
+- `--headless`: no window. The renderer is created only when the script has a `shot`, or `--shot` or `--bench` is given.
+- `--frame-trace FILE` (windowed): one line per presented frame: raw and paced dt, ticks run, alpha, the camera (f64 meters from the player's feet when the trace began), its yaw and pitch, the step and turn since the last frame, the ticks' CPU time, and the script's `track`ed entities on screen (pixels) and in the camera's frame (app/frames.ctx), and a `gpu_NAME_ms` column per pass (the newest frame the GPU had finished; `-` when none or the pass didn't run).
+- `--frames N` windowed: after the frame-time lines, `slice: GPU ms per pass at WxH over F frames: shadow ... frame ...` (the frames after the 30 warm-up ones).
+- `--bench N` (headless): after the script and `--frames`, draws the final state N times at `--size` and prints the same line (the first 10 frames not counted); a renderer is made for it. Why: a headless run otherwise draws only its shots, single frames.
 - Windowed with `--script`: the script drives the window's fixed-tick loop (each tick's input from the script; frames paced, rendered and presented as in play; keys and mouse ignored but Esc, which quits) and the program ends with the script. Its dump equals the headless run's.
-- Exit code: 0; 1 when a script line fails (`script FILE:LINE: ...`) or on an error; 2 for bad arguments.
+- Exit code: 0; 1 when a script line fails (`script FILE:LINE: ...`) or on an error; 2 for bad arguments; 3 when the validation layer (`ENGINE_VALIDATE=1`) counted errors.
 - Output: one line per event, records by ID and name: `tick 1364: woke #2242 sentinel`. Events: quest stages, wakes, pickups and inventory changes, location, trigger entry, talk lines and choices, toasts, origin shifts, save, load (dropped changes by ID), shots.
 
 ## Script commands
@@ -100,6 +104,7 @@ One per line; `//` starts a comment. Every tick a command runs is a real tick (l
 - `smoothness` (windowed, about 20 s): `smoothness.script` walks, turns through the mouse path, does both, and looks down from the pitch limit; each segment fails with more than 7 of its ~719 frames stepping or turning more than 15 % off its mean (Measured). `smooth_all.script` has every scenario, without limits.
 - `determinism`: the playthrough twice; final dumps byte-identical.
 - `windowed playthrough`: the playthrough script in a real window (about 51 s); its final dump equals the headless one.
+- Validated (`ENGINE_VALIDATE=1`, any validation error fails, the PASS line gives the counts): `playthrough` (headless, it takes shots), `windowed playthrough`, `windowed frames` (play's loop, `--frames 200`), `render_demo headless`, `render_vk tests` (a compute pipeline on the GPU). `smoothness` is not: it measures frame evenness, which the layer's time per call would disturb.
 
 ## Fuzz (app/fuzz.ctx)
 - Input: keys held 10–90 ticks (forward 75 %, back 8 %, strafe 15 % each, run 40 %, jump 8 %), turning toward a wandering goal (the outpost, Mara, the cabin, the crate stack, the border, the mine's mouth and chamber, the rim, anywhere) with noise; looking at anything usable within 2.5 m and pressing E; dialogue choices, Esc, Tab; a teleport to some goals; a drop from up to 15 m onto a random place; a save, then a load 20–140 ticks later, every 25–50 s.

@@ -1,0 +1,54 @@
+// VK_EXT_debug_utils: the messenger the validation layer reports through (rvk's validation.ctx),
+// and the two C library functions the backend's validation mode needs besides Vulkan.
+namespace vk {
+    const LAYER_KHRONOS_VALIDATION: cstr = "VK_LAYER_KHRONOS_validation"
+    const EXT_DEBUG_UTILS: cstr = "VK_EXT_debug_utils"
+
+    const STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CALLBACK_DATA_EXT: i32 = 1000128003
+    const STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT: i32 = 1000128004
+
+    // VkDebugUtilsMessageSeverityFlagBitsEXT and VkDebugUtilsMessageTypeFlagBitsEXT.
+    const DEBUG_SEVERITY_VERBOSE: u32 = 0x1
+    const DEBUG_SEVERITY_INFO: u32 = 0x10
+    const DEBUG_SEVERITY_WARNING: u32 = 0x100
+    const DEBUG_SEVERITY_ERROR: u32 = 0x1000
+    const DEBUG_TYPE_GENERAL: u32 = 0x1
+    const DEBUG_TYPE_VALIDATION: u32 = 0x2
+    const DEBUG_TYPE_PERFORMANCE: u32 = 0x4
+
+    // What a message carries; labels and objects are left as pointers (not read here).
+    struct DebugUtilsMessengerCallbackData {
+        s_type: i32 = STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CALLBACK_DATA_EXT, next: ?*u8 = null, flags: u32 = 0,
+        message_id_name: ?cstr = null,             // the VUID, e.g. "VUID-VkShaderModuleCreateInfo-pCode-08740"
+        message_id_number: i32 = 0,
+        message: ?cstr = null,
+        queue_label_count: u32 = 0, queue_labels: ?*u8 = null,
+        cmd_buf_label_count: u32 = 0, cmd_buf_labels: ?*u8 = null,
+        object_count: u32 = 0, objects: ?*u8 = null,
+    }
+
+    // PFN_vkDebugUtilsMessengerCallbackEXT. The layer calls it from inside a Vulkan call, on the
+    // thread making that call: Vk is held. It returns VK_FALSE (0): the call isn't aborted.
+    type DebugCallbackFn = extern fn{ mut vkc: Vk, severity: u32, types: u32, data: *DebugUtilsMessengerCallbackData, user: ?*mut u8 } -> u32
+
+    struct DebugUtilsMessengerCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT, next: ?*u8 = null, flags: u32 = 0,
+        message_severity: u32 = 0, message_type: u32 = 0,
+        user_callback: ?DebugCallbackFn = null, user_data: ?*mut u8 = null,
+    }
+
+    // vkCreateDebugUtilsMessengerEXT and vkDestroyDebugUtilsMessengerEXT: instance functions,
+    // loaded with vkGetInstanceProcAddr.
+    type CreateDebugUtilsMessengerFn = extern fn{ mut vk: Vk, instance: u64, create_info: *DebugUtilsMessengerCreateInfo, allocator: ?*u8, mut messenger: u64 } -> i32
+    type DestroyDebugUtilsMessengerFn = extern fn{ mut vk: Vk, instance: u64, messenger: u64, allocator: ?*u8 }
+
+    // C's getenv: the backend reads ENGINE_VALIDATE as the Vulkan loader reads its own variables
+    // (VK_ADD_LAYER_PATH), within the permission to set Vulkan up.
+    extern fn getenv { mut vk: Vk, name: cstr } -> ?cstr
+
+    // The C runtime's _write (Windows, as vulkan-1 is): the validation callback prints to standard
+    // error from inside a Vulkan call, where no Io is at hand (a callback can't take Io: it has
+    // fields). Standard error is unbuffered, so its lines come out as the layer finds them.
+    #c_symbol{ name = "_write" }
+    extern fn write_fd { mut vk: Vk, fd: i32, bytes: *u8, count: u32 } -> i32
+}

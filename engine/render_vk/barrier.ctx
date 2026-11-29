@@ -1,0 +1,46 @@
+// Pipeline barriers with synchronization2 (vkCmdPipelineBarrier2): an image's layout transition
+// over some of its mip levels, and a buffer's dependency. Stages and accesses are
+// vk::PIPELINE_STAGE_2_* and vk::ACCESS_2_* (64-bit).
+namespace rvk {
+    const ALL_LEVELS: u32 = 0xFFFFFFFF            // VK_REMAINING_MIP_LEVELS
+
+    // One image barrier: the work before (src) that must finish and be made visible, the work
+    // after (dst) that waits, and the layout change between.
+    struct ImageBarrier {
+        image: u64,
+        aspect: u32 = vk::IMAGE_ASPECT_COLOR,
+        old_layout: i32 = vk::IMAGE_LAYOUT_UNDEFINED,
+        new_layout: i32,
+        src_stage: u64,
+        src_access: u64 = vk::ACCESS_2_NONE,
+        dst_stage: u64,
+        dst_access: u64 = vk::ACCESS_2_NONE,
+        base_level: u32 = 0,
+        levels: u32 = ALL_LEVELS,
+    }
+
+    fn record_image_barrier { mut vkc: vk::Vk, cmd: u64, barrier: ImageBarrier } {
+        let b = vk::ImageMemoryBarrier2{
+            src_stage_mask = barrier.src_stage, src_access_mask = barrier.src_access,
+            dst_stage_mask = barrier.dst_stage, dst_access_mask = barrier.dst_access,
+            old_layout = barrier.old_layout, new_layout = barrier.new_layout, image = barrier.image,
+            subresource_range = vk::ImageSubresourceRange{
+                aspect_mask = barrier.aspect, base_mip_level = barrier.base_level, level_count = barrier.levels, ..
+            },
+            ..
+        }
+        let info = vk::DependencyInfo{ image_memory_barrier_count = 1, image_memory_barriers = &b, .. }
+        vk::vkCmdPipelineBarrier2{ vk = &vkc, cmd, dependency_info = &info }
+    }
+
+    // Makes `src_access` writes to the whole of `buffer` by `src_stage` visible to `dst_access`
+    // by `dst_stage`.
+    fn record_buffer_barrier { mut vkc: vk::Vk, cmd: u64, buffer: u64, src_stage: u64, src_access: u64, dst_stage: u64, dst_access: u64 } {
+        let b = vk::BufferMemoryBarrier2{
+            src_stage_mask = src_stage, src_access_mask = src_access,
+            dst_stage_mask = dst_stage, dst_access_mask = dst_access, buffer, ..
+        }
+        let info = vk::DependencyInfo{ buffer_memory_barrier_count = 1, buffer_memory_barriers = &b, .. }
+        vk::vkCmdPipelineBarrier2{ vk = &vkc, cmd, dependency_info = &info }
+    }
+}

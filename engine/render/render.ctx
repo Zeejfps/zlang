@@ -133,12 +133,63 @@ namespace render {
         shader_dir: []u8 = "engine/shaders/spv",   // the compiled .spv files, from the working directory
         vsync: bool = true,                        // FIFO, paced to the display; false: MAILBOX or IMMEDIATE
         fullscreen: bool = false,                  // borderless, at the desktop's mode (set_fullscreen toggles)
+        validation: bool = false,                  // the validation layer and its messenger; ENGINE_VALIDATE=1 also turns it on
     }
 
     struct Size { width: u32, height: u32 }
 
     // An RGBA8 image, sRGB-encoded, top row first: what read_pixels gives.
     struct Pixels { width: u32, height: u32, rgba: []u8 }
+
+    // ---- validation and GPU timings
+
+    // What the validation layer reported so far (count_validation_errors); `on` false: validation
+    // wasn't asked for.
+    struct ValidationCount { on: bool = false, errors: u32 = 0, warnings: u32 = 0 }
+
+    // One pass's GPU time in a frame.
+    struct PassTime { name: []u8, ms: f64 }
+
+    // The newest finished frame's pass times (read_pass_times), in the order the passes ended,
+    // the whole frame's ("frame") last; `frame` numbers the frame (0: none finished yet), so a
+    // caller sampling every loop counts each frame once.
+    struct PassTimes { frame: u64 = 0, count: u32 = 0, passes: [32]PassTime = [PassTime{ name = "", ms = 0.0 }; 32] }
+
+    // Pass times summed over frames, by name in the order first seen, for averages.
+    struct PassTotals {
+        names: [32][]u8 = [""; 32],
+        sums: [32]f64 = [0.0; 32],
+        counts: [32]u32 = [0; 32],
+        count: u32 = 0,
+        frames: u32 = 0,
+        last_frame: u64 = 0,
+    }
+
+    // Adds `times` to `totals` unless that frame was added already (or there is none).
+    fn add_pass_times { mut totals: PassTotals, times: PassTimes } {
+        if times.frame == 0 or times.frame <= totals.last_frame { return }
+        totals.last_frame = times.frame
+        totals.frames = totals.frames + 1
+        for p in times.passes[..times.count] {
+            let mut at: ?u32 = null
+            for i in 0..totals.count { if at == null and totals.names[i] == p.name { at = i } }
+            if at == null and totals.count < 32 {
+                totals.names[totals.count] = p.name
+                at = totals.count
+                totals.count = totals.count + 1
+            }
+            if at is some{ value = i } {
+                totals.sums[i] = totals.sums[i] + p.ms
+                totals.counts[i] = totals.counts[i] + 1
+            }
+        }
+    }
+
+    // Pass `i`'s average over the frames it ran in.
+    fn find_pass_average { totals: PassTotals, i: u32 } -> f64 {
+        if totals.counts[i] == 0 { return 0.0 }
+        return totals.sums[i] / @as(f64, totals.counts[i])
+    }
 
     // ---- frame pacing
 

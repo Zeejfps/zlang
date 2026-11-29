@@ -1,28 +1,72 @@
 #!/usr/bin/env bash
-# Compiles every shader in engine/shaders to SPIR-V in engine/shaders/spv (git-ignored):
-#   NAME.slang with `vs_main` -> spv/NAME.vert.spv, with `fs_main` -> spv/NAME.frag.spv,
-#   with `cs_main` -> spv/NAME.comp.spv.
+# Compiles the shaders to SPIR-V in engine/shaders/spv (git-ignored):
+#   engine/shaders/NAME.slang      -> spv/NAME.STAGE.spv       (the forward path)
+#   engine/shaders/vis/NAME.slang  -> spv/vis/NAME.STAGE.spv   (the visibility path)
+# by entry point: vs_main -> vert, fs_main -> frag, cs_main -> comp, ts_main -> task
+# (amplification), ms_main -> mesh.
 # Files without a [shader(...)] entry point (common.slang) are only included by the others.
 # The entry point keeps its name in the SPIR-V (-fvk-use-entrypoint-name), which the renderer
-# passes to the pipeline.
+# passes to the pipeline. Includes resolve against the file's own folder, then engine/shaders.
+# A module is compiled only when it is missing or older than its source or anything the source
+# includes (`#include "..."` or `import NAME;`, followed through those files too).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 slangc="$here/../third_party/slang-2026.23/bin/slangc.exe"
 out="$here/spv"
-mkdir -p "$out"
+mkdir -p "$out" "$out/vis"
+
+# deps FILE: FILE and every .slang it includes, transitively, one path a line (each once).
+deps() {
+    local -A seen=()
+    local queue=("$1") file dir name dep
+    while [ ${#queue[@]} -gt 0 ]; do
+        file="${queue[0]}"
+        queue=("${queue[@]:1}")
+        [ -n "${seen[$file]:-}" ] && continue
+        seen[$file]=1
+        echo "$file"
+        dir="$(dirname "$file")"
+        while read -r name; do
+            for dep in "$dir/$name" "$here/$name"; do
+                if [ -f "$dep" ]; then queue+=("$(cd "$(dirname "$dep")" && pwd)/$(basename "$dep")"); break; fi
+            done
+        done < <(sed -n -e 's/^[[:space:]]*#include[[:space:]]*"\([^"]*\)".*/\1/p' \
+                         -e 's/^[[:space:]]*import[[:space:]]\{1,\}\([A-Za-z0-9_.]*\)[[:space:]]*;.*/\1.slang/p' "$file")
+    done
+}
+
+# stale OUT SRC: whether OUT is missing or older than SRC or anything SRC includes.
+stale() {
+    [ -f "$1" ] || return 0
+    local dep
+    while read -r dep; do
+        [ "$dep" -nt "$1" ] && return 0
+    done < <(deps "$2")
+    return 1
+}
+
 status=0
-for src in "$here"/*.slang; do
-    name="$(basename "$src" .slang)"
+built=0
+for src in "$here"/*.slang "$here"/vis/*.slang; do
+    [ -f "$src" ] || continue
     grep -q '\[shader(' "$src" || continue
-    for pair in "vs_main:vertex:vert" "fs_main:fragment:frag" "cs_main:compute:comp"; do
+    name="$(basename "$src" .slang)"
+    dest="$out"
+    [ "$(basename "$(dirname "$src")")" = vis ] && dest="$out/vis"
+    for pair in "vs_main:vertex:vert" "fs_main:fragment:frag" "cs_main:compute:comp" "ts_main:amplification:task" "ms_main:mesh:mesh"; do
         IFS=: read -r entry stage ext <<< "$pair"
         grep -q "\b$entry\b" "$src" || continue
-        if ! "$slangc" "$src" -target spirv -profile spirv_1_6 -entry "$entry" -stage "$stage" \
-            -fvk-use-entrypoint-name -O2 -o "$out/$name.$ext.spv"; then
-            echo "build.sh: $name.slang ($entry) failed" >&2
+        spv="$dest/$name.$ext.spv"
+        stale "$spv" "$src" || continue
+        if "$slangc" "$src" -target spirv -profile spirv_1_6 -entry "$entry" -stage "$stage" \
+            -fvk-use-entrypoint-name -O2 -I "$here" -o "$spv"; then
+            built=$((built + 1))
+        else
+            echo "build.sh: ${src#$here/} ($entry) failed" >&2
+            rm -f "$spv"
             status=1
         fi
     done
 done
-[ $status -eq 0 ] && echo "shaders: $(ls "$out"/*.spv | wc -l) SPIR-V modules in $out"
+[ $status -eq 0 ] && echo "shaders: $built compiled, $(find "$out" -name '*.spv' | wc -l) SPIR-V modules in $out"
 exit $status

@@ -17,5 +17,7 @@ namespace render_contract {
         let is_fullscreen: fn{ r: render::Renderer } -> bool = render::is_fullscreen
         let is_minimized: fn{ r: render::Renderer } -> bool = render::is_minimized
         let frame_interval: fn{ r: render::Renderer } -> f64 = render::frame_interval
+        let count_validation_errors: fn{ r: render::Renderer } -> render::ValidationCount = render::count_validation_errors
+        let read_pass_times: fn{ mut r: render::Renderer } -> render::PassTimes = render::read_pass_times
     }
 }
