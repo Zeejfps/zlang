@@ -1,0 +1,75 @@
+// Warden Mara's dialogue (GAME.md, Dialogue). Talking starts at the first `greeting` node whose
+// `when` holds. A choice shows when its `when` holds; picking it runs its effects, then goes to
+// `next` (a node name) or ends. Conditions and effects without `quest` are on this dialogue's
+// quest. Text is ASCII: the HUD font has nothing else.
+//
+// IDs: dialogue #1601-#16ff.
+
+dialogue #1601 dlg_mara {
+    quest = @lost_lantern
+    nodes = [
+        {
+            name = "returned"
+            greeting = true
+            when = { stage = 20, has = @item_lantern }
+            line = "That's it. That's my lantern. Still warm, even. You went down there for an old woman's lamp."
+            choices = [
+                {
+                    text = "Here. It's yours."
+                    effects = [ { take = @item_lantern }, { give = @item_coin, count = 5 }, { set_stage = 30 } ]
+                    next = "home"
+                },
+            ]
+        },
+        {
+            name = "surprise"
+            greeting = true
+            when = { stage_below = 30, has = @item_lantern }
+            line = "Where did you get that? That's my lantern. I never even asked you to go. Take these coins before I start crying in front of a stranger."
+            choices = [
+                {
+                    text = "Found it in the old mine."
+                    effects = [ { take = @item_lantern }, { give = @item_coin, count = 5 }, { set_stage = 30 } ]
+                    next = "home"
+                },
+            ]
+        },
+        {
+            name = "offer"
+            greeting = true
+            when = { stage = 0 }
+            line = "Another traveller. Road's quiet tonight, but the old mine isn't. I lost my lantern in there when something in the dark woke up. Bring it back?"
+            choices = [
+                { text = "I'll bring it back.", effects = [ { set_stage = 10 } ] },
+                { text = "What's down there?", next = "about_mine" },
+                { text = "Not my problem." },
+            ]
+        },
+        {
+            name = "about_mine"
+            line = "Copper, once. Now timber and echoes. Follow the lamps west into the hill. And if something down there glows, don't wait to see what it wants."
+            choices = [
+                { text = "I'll find your lantern.", effects = [ { set_stage = 10 } ] },
+                { text = "Maybe later." },
+            ]
+        },
+        {
+            name = "progress"
+            greeting = true
+            when = { stage_min = 10, stage_below = 30 }
+            line = "Any luck? The mine's west, past the last lamp. Mind the dark."
+            choices = [
+                { text = "Still looking." },
+            ]
+        },
+        {
+            name = "home"
+            greeting = true
+            when = { stage = 30 }
+            line = "Fire's warm and the lantern's home. Sit a while, if you like. The valley keeps its own hours."
+            choices = [
+                { text = "Goodnight, Warden." },
+            ]
+        },
+    ]
+}

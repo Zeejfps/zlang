@@ -1,0 +1,230 @@
+// The game-logic trial: "The Lost Lantern" played at data level, through game::Input and a
+// stand-in sync (play.ctx), with no window, GPU or physics. Two routes:
+//
+//   A: Mara -> accept (stage 10) -> a coin on the path -> into the mine (location, interior; the
+//      sentinel wakes the tick the player crosses the trigger) -> the lantern (stage 20) ->
+//      save, reload from the delta, check equal, continue -> back to Mara -> stage 30, lantern
+//      gone, 5 coins more -> final save and dump.
+//   B: the lantern first, then Mara: the quest completes from stage 0.
+//
+//   kotor/tools/ctxc run engine/trials/game_logic [-- DIR CONTENT]
+//
+// DIR is the trial's directory (default engine/trials/game_logic, run from the repository's
+// root), CONTENT the records (default engine/slice/content). DIR/out gets midway.delta,
+// playthrough.delta and dump.txt. Exits 0 only if every expectation holds.
+fn main { mut io: Io, mut mem: Mem, mut fs: Fs, args: Args } -> !i32 {
+    let root: []u8 = if args.len > 0 { args[0] } else { "engine/trials/game_logic" }
+    let content: []u8 = if args.len > 1 { args[1] } else { "engine/slice/content" }
+    let mut h = heap::new{ &mem }
+    let mut recs = try data::reserve_arena{ &mem, size = 256 << 20 }
+    defer data::release_arena{ &mem, a = &recs }
+    let mut scratch = try data::reserve_arena{ &mem, size = 256 << 20 }
+    defer data::release_arena{ &mem, a = &scratch }
+    // Errors name records by bytes in the arenas: write one before they are released.
+    run_trial{ &io, &fs, &h, &recs, &scratch, root, content } iferr err{ error } {
+        let mut e = io::to_stderr{ &io }
+        _ = @fmt(&e, "FAIL: {}\n", error)
+        return 1
+    }
+    _ = @fmt(&io, "game_logic: both routes complete\n")
+    return 0
+}
+
+fn run_trial { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, root: []u8, content: []u8 } -> ! {
+    let out_dir = try join_path{ heap = &recs, a = root, b = "out" }
+    fs::make_dir{ &fs, path = out_dir } iferr err{ error } {
+        if not (error is fs::exists) { return error }
+    }
+    let mut a = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = content, ground = trial::measure_flat_ground }
+    defer game::free_world{ world = &a }
+    _ = @fmt(&io, "loaded: {} records, {} entities, {} volumes\n", data::count_records{ set = a.records },
+        data::count_rows{ table = a.now.instances }, data::count_rows{ table = a.now.volumes })
+    try play_route_a{ &io, &fs, world = &a, &scratch, &recs, out_dir }
+
+    let mut b = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = content, ground = trial::measure_flat_ground }
+    defer game::free_world{ world = &b }
+    try play_route_b{ &io, world = &b, &scratch }
+}
+
+fn play_route_a { mut io: Io, mut fs: Fs, mut world: game::World, mut scratch: arena::Arena, mut recs: arena::Arena, out_dir: []u8 } -> ! {
+    let mut watch = try trial::make_watch{ world }
+    let quest = try trial::find_named{ world, name = "lost_lantern" }
+    let mara = try trial::find_named{ world, name = "mara" }
+    let lantern = try trial::find_named{ world, name = "lantern" }
+    let coin = try trial::find_named{ world, name = "coin_2" }
+    let crate_id = try trial::find_named{ world, name = "crate_1" }
+    let mine_interior = try trial::find_named{ world, name = "mine_interior" }
+
+    try log_hud{ &io, world, &scratch, what = "A start" }
+    try trial::expect{ ok = trial::find_stage{ world, quest } == 0, what = "A: the quest starts at stage 0" }
+
+    // To Mara, and accept.
+    try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = 0, cy = 0, x = 40.5, y = 33.2 }, run = false }
+    try log_hud{ &io, world, &scratch, what = "A at the outpost" }
+    try trial::expect{ ok = try hud_location_is{ world, &scratch, text = "Warden's Outpost" }, what = "A: the outpost's territory names the location" }
+    try trial::interact_with{ &world, &watch, id = mara }
+    try trial::expect{ ok = trial::find_talk_node_name{ world } == "offer", what = "A: Mara greets with the offer at stage 0" }
+    try log_hud{ &io, world, &scratch, what = "A talking" }
+    try trial::choose{ &world, &watch, n = 1 }
+    try trial::expect{ ok = trial::find_stage{ world, quest } == 10, what = "A: accepting sets stage 10" }
+    try trial::expect{ ok = not data::has_row{ table = world.now.talks, id = world.player }, what = "A: the talk ends after accepting" }
+    try log_hud{ &io, world, &scratch, what = "A accepted" }
+
+    // A crate gets knocked hard: the bark (a physics event, reacted to in data).
+    watch.pending_contact = game::ContactEvent{ a = world.player, b = crate_id, impulse = 6.0 }
+    try trial::run_idle{ &world, &watch, ticks = 1 }
+    try trial::expect{ ok = try hud_toast_is{ world, &scratch, text = "Mara: \"Hey, careful with the supplies!\"" }, what = "A: a hard hit on a crate at the outpost barks" }
+    try log_hud{ &io, world, &scratch, what = "A crate hit" }
+
+    // A coin on the path.
+    let coin_at = try trial::find_place{ world, name = "coin_2" }
+    try trial::walk_to{ &world, &watch, target = world::offset_pos{ p = coin_at, d = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } }, run = true }
+    try trial::interact_with{ &world, &watch, id = coin }
+    let coins_before = try trial::count_held_named{ world, name = "item_coin" }
+    try trial::expect{ ok = coins_before == 1, what = "A: the path's coin is held" }
+    try trial::expect{ ok = not data::has_row{ table = world.now.transforms, id = coin }, what = "A: a held coin has no transform" }
+
+    // Into the mine.
+    try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = -1, cy = 0, x = 80.0, y = 44.0 }, run = true }
+    try trial::expect{ ok = try hud_location_is{ world, &scratch, text = "The Valley" }, what = "A: between volumes the location is the worldspace" }
+    try trial::expect{ ok = game::find_interior{ world, pos = try trial::find_player_pos{ world } } == null, what = "A: outside the mine is outdoors" }
+    try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = -1, cy = 0, x = 66.0, y = 44.0 }, run = false }
+    try log_hud{ &io, world, &scratch, what = "A in the corridor" }
+    try trial::expect{ ok = try hud_location_is{ world, &scratch, text = "The Old Mine" }, what = "A: in the corridor the location is the mine" }
+    let inside = game::find_interior{ world, pos = try trial::find_player_pos{ world } } ifnull { return trial::check_failed{ what = "A: the corridor is an interior" } }
+    try trial::expect{ ok = inside.volume == mine_interior, what = "A: the interior is the mine's" }
+    try trial::expect{ ok = data::has_row{ table = world.now.dormant, id = watch.sentinel }, what = "A: the sentinel sleeps before the trigger" }
+    let lights_asleep = try count_lights{ world, &scratch }
+    try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = -1, cy = 0, x = 47.2, y = 45.8 }, run = false }
+    try trial::expect{ ok = not data::has_row{ table = world.now.dormant, id = watch.sentinel }, what = "A: the sentinel woke" }
+    try trial::expect{ ok = watch.woke_on_entry, what = "A: the sentinel woke on the tick the player entered the trigger" }
+    try trial::expect{ ok = try count_lights{ world, &scratch } == lights_asleep + 1, what = "A: the awake sentinel's light is on" }
+    _ = @fmt(&io, "  sentinel woke at tick {}, on entering the trigger\n", watch.woke_tick)
+    // Out of the trigger and back in: it stays awake (one way).
+    try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = -1, cy = 0, x = 47.0, y = 45.9 }, run = false }
+
+    // The lantern.
+    try trial::interact_with{ &world, &watch, id = lantern }
+    try trial::expect{ ok = try trial::count_held_named{ world, name = "item_lantern" } == 1, what = "A: the lantern is held" }
+    try trial::expect{ ok = trial::find_stage{ world, quest } == 20, what = "A: holding the lantern sets stage 20" }
+    try trial::expect{ ok = not data::has_row{ table = world.now.bodies, id = lantern }, what = "A: a held lantern has no body" }
+    try log_hud{ &io, world, &scratch, what = "A lantern" }
+
+    // Save, reload from the delta, check, continue.
+    let mid_path = try join_path{ heap = &recs, a = out_dir, b = "midway.delta" }
+    let mid_lines = try game::save_state{ world, &fs, path = mid_path, scratch = &scratch }
+    let mut snapshot = try game::copy_state{ state = world.now, heap = world.heap }
+    defer game::free_state{ state = &snapshot }
+    let report = try game::load_state{ &world, &fs, path = mid_path, scratch = &scratch }
+    try trial::expect{ ok = report.dropped == 0 and report.unused == 0, what = "A: a fresh save loads whole" }
+    try trial::expect{ ok = game::equal_states{ a = snapshot, b = world.now }, what = "A: the reloaded world equals the saved one" }
+    _ = @fmt(&io, "  saved {} lines -> {}; reloaded: equal\n", mid_lines, mid_path)
+
+    // Back to Mara; the sentinel follows.
+    try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = -1, cy = 0, x = 66.0, y = 44.0 }, run = false }
+    try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = -1, cy = 0, x = 80.0, y = 44.0 }, run = false }
+    try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = 0, cy = 0, x = 40.5, y = 33.2 }, run = false }
+    try trial::run_idle{ &world, &watch, ticks = 60 }
+    let orb = data::get_row{ table = world.now.transforms, id = watch.sentinel } ifnull { return trial::check_failed{ what = "A: the sentinel has a transform" } }
+    let orb_gap = world::delta_pos{ a = orb.pos, b = try trial::find_player_pos{ world } }
+    let orb_flat = math::sqrtf{ x = orb_gap.x * orb_gap.x + orb_gap.y * orb_gap.y }
+    try trial::expect{ ok = orb_flat > 2.5 and orb_flat < 3.5 and orb_gap.z > 1.9, what = "A: the sentinel hovers about 3 m from the player, over head height" }
+    _ = @fmt(&io, "  sentinel followed: {} m away, {} m up\n", orb_flat, orb_gap.z)
+
+    try trial::interact_with{ &world, &watch, id = mara }
+    try trial::expect{ ok = trial::find_talk_node_name{ world } == "returned", what = "A: Mara greets the lantern's return at stage 20" }
+    try log_hud{ &io, world, &scratch, what = "A return" }
+    try trial::choose{ &world, &watch, n = 1 }
+    try trial::expect{ ok = trial::find_stage{ world, quest } == 30, what = "A: handing over sets stage 30" }
+    try trial::expect{ ok = try trial::count_held_named{ world, name = "item_lantern" } == 0, what = "A: the lantern is gone" }
+    try trial::expect{ ok = try trial::count_held_named{ world, name = "item_coin" } == coins_before + 5, what = "A: Mara gave 5 coins" }
+    try trial::expect{ ok = data::has_row{ table = world.now.tombstones, id = lantern }, what = "A: the lantern is tombstoned" }
+    try trial::expect{ ok = try hud_toast_is{ world, &scratch, text = "Quest complete: The Lost Lantern" }, what = "A: the completion toast shows" }
+    try trial::expect{ ok = trial::find_talk_node_name{ world } == "home", what = "A: the talk goes on to small talk" }
+    try log_hud{ &io, world, &scratch, what = "A done" }
+    try trial::choose{ &world, &watch, n = 1 }
+    try trial::expect{ ok = not data::has_row{ table = world.now.talks, id = world.player }, what = "A: the talk ends" }
+
+    let final_path = try join_path{ heap = &recs, a = out_dir, b = "playthrough.delta" }
+    let dump_path = try join_path{ heap = &recs, a = out_dir, b = "dump.txt" }
+    let lines = try game::save_state{ world, &fs, path = final_path, scratch = &scratch }
+    let dump_lines = try game::dump_world{ world, &fs, path = dump_path, scratch = &scratch }
+    _ = @fmt(&io, "route A complete at tick {}: final delta {} lines -> {}; dump {} lines -> {}\n",
+        game::find_tick{ world }, lines, final_path, dump_lines, dump_path)
+}
+
+fn play_route_b { mut io: Io, mut world: game::World, mut scratch: arena::Arena } -> ! {
+    let mut watch = try trial::make_watch{ world }
+    let quest = try trial::find_named{ world, name = "lost_lantern" }
+    let mara = try trial::find_named{ world, name = "mara" }
+    let lantern = try trial::find_named{ world, name = "lantern" }
+
+    try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = -1, cy = 0, x = 80.0, y = 44.0 }, run = true }
+    try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = -1, cy = 0, x = 47.2, y = 45.8 }, run = true }
+    try trial::expect{ ok = watch.woke_on_entry, what = "B: the sentinel woke on entering the trigger" }
+    try trial::interact_with{ &world, &watch, id = lantern }
+    try trial::expect{ ok = try trial::count_held_named{ world, name = "item_lantern" } == 1, what = "B: the lantern is held" }
+    try trial::expect{ ok = trial::find_stage{ world, quest } == 0, what = "B: the quest stays at stage 0 (no rule at 0)" }
+    try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = -1, cy = 0, x = 80.0, y = 44.0 }, run = true }
+    try trial::walk_to{ &world, &watch, target = trial::make_spot{ cx = 0, cy = 0, x = 40.5, y = 33.2 }, run = true }
+    try trial::interact_with{ &world, &watch, id = mara }
+    try trial::expect{ ok = trial::find_talk_node_name{ world } == "surprise", what = "B: Mara is surprised" }
+    try log_hud{ &io, world, &scratch, what = "B surprise" }
+    try trial::choose{ &world, &watch, n = 1 }
+    try trial::expect{ ok = trial::find_stage{ world, quest } == 30, what = "B: the quest completes from stage 0" }
+    try trial::expect{ ok = try trial::count_held_named{ world, name = "item_lantern" } == 0, what = "B: the lantern is gone" }
+    try trial::expect{ ok = try trial::count_held_named{ world, name = "item_coin" } == 5, what = "B: Mara gave 5 coins" }
+    _ = @fmt(&io, "route B complete at tick {}: stage 30 from stage 0, 5 coins\n", game::find_tick{ world })
+}
+
+// ---- HUD checks and the log
+
+fn log_hud { mut io: Io, world: game::World, mut scratch: arena::Arena, what: []u8 } -> ! {
+    let mark = arena::mark{ heap = scratch }
+    let hud = try game::describe_hud{ world, heap = &scratch }
+    _ = @fmt(&io, "[{}] tick {} | {} | quest: {} / {}", what, game::find_tick{ world }, hud.location, hud.quest_title, hud.objective)
+    if hud.prompt.len > 0 { _ = @fmt(&io, " | {}", hud.prompt) }
+    if hud.toast.len > 0 { _ = @fmt(&io, " | toast: {}", hud.toast) }
+    _ = @fmt(&io, "\n")
+    if hud.talking {
+        _ = @fmt(&io, "    {}: {}\n", hud.speaker, hud.line)
+        for c in hud.choices { _ = @fmt(&io, "      {}\n", c) }
+    }
+    if hud.inventory.len > 0 {
+        _ = @fmt(&io, "    inventory:")
+        for line in hud.inventory { _ = @fmt(&io, " [{}]", line) }
+        _ = @fmt(&io, "\n")
+    }
+    arena::restore{ heap = &scratch, to = mark }
+}
+
+fn hud_location_is { world: game::World, mut scratch: arena::Arena, text: []u8 } -> !bool {
+    let mark = arena::mark{ heap = scratch }
+    let hud = try game::describe_hud{ world, heap = &scratch }
+    let same = hud.location == text
+    arena::restore{ heap = &scratch, to = mark }
+    return same
+}
+
+fn hud_toast_is { world: game::World, mut scratch: arena::Arena, text: []u8 } -> !bool {
+    let mark = arena::mark{ heap = scratch }
+    let hud = try game::describe_hud{ world, heap = &scratch }
+    let same = hud.toast == text
+    arena::restore{ heap = &scratch, to = mark }
+    return same
+}
+
+fn count_lights { world: game::World, mut scratch: arena::Arena } -> !usize {
+    let mark = arena::mark{ heap = scratch }
+    let lights = try game::collect_lights{ world, heap = &scratch }
+    let n = lights.len
+    arena::restore{ heap = &scratch, to = mark }
+    return n
+}
+
+fn join_path { heap: *mut arena::Arena, a: []u8, b: []u8 } -> ![]u8 {
+    let mut out = utf8::builder{ realloc = arena::alloc, heap }
+    try @fmt(&out, "{}/{}", a, b)
+    let bytes = try list::take{ list = &out.bytes }
+    return bytes
+}

@@ -1,0 +1,35 @@
+// Placements in cell (-1, 0): the west half of the path and the old mine.
+//
+// IDs: placements in this cell #2201-#22ff.
+
+placement #2201 mine_kit {
+    def = @fixture_mine_kit
+    pos = (-1, 0, 72.0, 44.0, 0.0)
+    on_ground = true
+}
+
+placement #2210 lamp_3 { def = @fixture_lamp_post pos = (-1, 0, 114.0, 40.4, 0.0) on_ground = true rot = (0.7071, 0.0, 0.0, -0.7071) }
+placement #2211 lamp_4 { def = @fixture_lamp_post pos = (-1, 0, 84.0, 39.8, 0.0) on_ground = true rot = (0.7071, 0.0, 0.0, -0.7071) }
+
+placement #2220 coin_3 { def = @item_coin pos = (-1, 0, 100.0, 40.0, 0.0) on_ground = true }
+
+// The chamber (inner x 43..53, y 39..49): three crates, the lantern on one of them, the
+// sentinel asleep on a pedestal.
+placement #2230 mine_crate_1 { def = @prop_crate pos = (-1, 0, 46.0, 47.0, 0.0) on_ground = true }
+placement #2231 mine_crate_2 { def = @prop_crate pos = (-1, 0, 45.0, 41.0, 0.0) on_ground = true rot = (0.9659, 0.0, 0.0, 0.2588) }
+placement #2232 mine_crate_3 { def = @prop_crate pos = (-1, 0, 51.0, 47.6, 0.0) on_ground = true }
+
+placement #2240 lantern {
+    def = @item_lantern
+    pos = (-1, 0, 46.0, 47.0, 0.8)      // on mine_crate_1
+    on_ground = true
+}
+
+placement #2241 pedestal { def = @fixture_pedestal pos = (-1, 0, 50.0, 41.5, 0.0) on_ground = true }
+
+placement #2242 sentinel {
+    def = @npc_sentinel
+    pos = (-1, 0, 50.0, 41.5, 1.0)      // on the pedestal
+    on_ground = true
+    dormant = true
+}

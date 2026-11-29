@@ -1,0 +1,8 @@
+// Texts shown as toasts. Quest stages, effects and barks name them.
+//
+// IDs: messages #1401-#14ff.
+
+message #1401 msg_quest_started { text = "New quest: The Lost Lantern" }
+message #1402 msg_quest_complete { text = "Quest complete: The Lost Lantern" }
+message #1403 msg_careful { text = "Mara: \"Hey, careful with the supplies!\"" }
+message #1404 msg_lantern_found { text = "Objective updated: bring the lantern to Mara" }

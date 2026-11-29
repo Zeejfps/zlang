@@ -1,0 +1,11 @@
+// Barks: game logic reacting to physics events. A contact of at least `min_impulse` (N s) on a
+// prop inside `volume` shows `message`, then the bark rests `cooldown` ticks.
+//
+// IDs: barks #1801-#18ff.
+
+bark #1801 bark_supplies {
+    volume = @outpost_ground
+    min_impulse = 4.0
+    message = @msg_careful
+    cooldown = 600
+}

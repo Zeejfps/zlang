@@ -1,0 +1,11 @@
+// The worldspace and the session record. The session holds world-wide state: the Clock and the
+// Toast showing.
+//
+// IDs: game content uses #1-#9fff; content/terrain (the shell's) uses #a000 and up.
+
+worldspace #1 valley {
+    title = "The Valley"
+    cells = [ (-1, -1), (0, -1), (-1, 0), (0, 0) ]
+}
+
+session #2 session {}

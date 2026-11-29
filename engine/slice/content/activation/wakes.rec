@@ -1,0 +1,10 @@
+// Wake records (PLAN.md, Activation): `target` loses Dormant when `who` enters the Trigger
+// volume `enter`. One way: nothing makes it dormant again.
+//
+// IDs: wakes #1701-#17ff.
+
+wake #1701 wake_sentinel {
+    target = @sentinel
+    enter = @mine_trigger
+    who = @player
+}

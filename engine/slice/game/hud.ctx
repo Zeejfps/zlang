@@ -1,0 +1,146 @@
+// The HUD's view model: what the HUD shows, as text, built from the World alone. The shell lays
+// it out (crosshair, prompt, quest tracker, toast, dialogue box, inventory).
+namespace game {
+    struct Hud {
+        location: []u8,             // innermost Territory's title, else Interior's, else the worldspace's
+        prompt: []u8,               // "[E] Talk to Warden Mara"; "" when nothing is aimed at
+        highlight: data::Id,        // the entity the crosshair is on, or NONE
+        quest_title: []u8,          // the tracked quest; "" when none is active
+        objective: []u8,
+        toast: []u8,                // "" when none shows
+        talking: bool,
+        speaker: []u8,
+        line: []u8,
+        choices: [][]u8,            // "1. I'll bring it back.", numbered as the keys pick them
+        inventory_open: bool,
+        inventory: [][]u8,          // "Old coin x5", by entity ID
+    }
+
+    // The HUD now. Strings and slices live in `heap` (a per-frame arena) or in the records.
+    fn describe_hud { world: World, heap: *mut arena::Arena } -> !Hud {
+        let mut hud = Hud{
+            location = world.defs.world_title, prompt = "", highlight = data::NONE,
+            quest_title = "", objective = "", toast = "",
+            talking = false, speaker = "", line = "", choices = slice::empty([]u8){},
+            inventory_open = false, inventory = slice::empty([]u8){},
+        }
+        if data::get_row{ table = world.now.occupants, id = world.player } is some{ value = occ } {
+            let interior = find_volume_def{ defs = world.defs, id = occ.interior }
+            let territory = find_volume_def{ defs = world.defs, id = occ.territory }
+            if territory is some{ value = v } { if v.title.len > 0 { hud.location = v.title } }
+            else if interior is some{ value = v } { if v.title.len > 0 { hud.location = v.title } }
+        }
+        try describe_quest{ world, &hud }
+        hud.toast = try describe_toast{ world, heap }
+        if data::get_row{ table = world.now.talks, id = world.player } is some{ value = talk } {
+            try describe_talk{ world, talk, &hud, heap }
+        } else if find_target{ world } is some{ value = target } {
+            hud.highlight = target
+            hud.prompt = try describe_prompt{ world, target, heap }
+        }
+        if data::get_row{ table = world.now.players, id = world.player } is some{ value = p } {
+            hud.inventory_open = p.inventory_open
+        }
+        hud.inventory = try describe_inventory{ world, heap }
+        return hud
+    }
+
+    // The first quest, in record order, that is under way: stage above 0 and not done. Its
+    // objective is the text of the highest stage at or below the current one.
+    fn describe_quest { world: World, mut hud: Hud } -> ! {
+        for q in list::items{ list = world.defs.quests } {
+            let row = data::get_row{ table = world.now.quests, id = q.id } ifnull { continue }
+            if row.stage <= 0 { continue }
+            let mut current: ?StageDef = null
+            for s in q.stages {
+                if s.stage <= row.stage { current = s }
+            }
+            let s = current ifnull { continue }
+            if s.done { continue }
+            hud.quest_title = q.title
+            hud.objective = s.objective
+            return
+        }
+    }
+
+    fn find_title { world: World, def: data::Id } -> []u8 {
+        let d = find_entity_def{ defs = world.defs, id = def } ifnull { return "something" }
+        return d.title
+    }
+
+    // An item's title with its count after an x when there are several: "Old coin x5".
+    fn write_counted { mut b: utf8::Builder(arena::Arena), title: []u8, count: i32 } -> ! {
+        try utf8::push_bytes{ &b, s = title }
+        if count > 1 { try @fmt(&b, " x{}", count) }
+    }
+
+    fn describe_toast { world: World, heap: *mut arena::Arena } -> ![]u8 {
+        let t = data::get_row{ table = world.now.toasts, id = world.session } ifnull { return "" }
+        if t.kind == ToastKind::message { return find_message{ defs = world.defs, id = t.subject } }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        let verb = match t.kind {
+            picked_up => "Picked up: ",
+            received => "Received: ",
+            handed_over => "Handed over: ",
+            message => "",
+        }
+        try utf8::push_bytes{ &b, s = verb }
+        try write_counted{ &b, title = find_title{ world, def = t.subject }, count = t.count }
+        let text = try list::take{ list = &b.bytes }
+        return text
+    }
+
+    fn describe_prompt { world: World, target: data::Id, heap: *mut arena::Arena } -> ![]u8 {
+        let inst = data::get_row{ table = world.now.instances, id = target } ifnull { return "" }
+        let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { return "" }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        if def.kind == DefKind::npc {
+            try @fmt(&b, "[E] Talk to {}", def.title)
+        } else {
+            try utf8::push_bytes{ &b, s = "[E] Pick up " }
+            let count = (data::get_row{ table = world.now.stacks, id = target } ifnull Stack{ count = 1 }).count
+            try write_counted{ &b, title = def.title, count }
+        }
+        let text = try list::take{ list = &b.bytes }
+        return text
+    }
+
+    fn describe_talk { world: World, talk: Talk, mut hud: Hud, heap: *mut arena::Arena } -> ! {
+        let node = find_talk_node{ world } ifnull { return }
+        hud.talking = true
+        hud.line = node.line
+        if data::get_row{ table = world.now.instances, id = talk.npc } is some{ value = inst } {
+            hud.speaker = find_title{ world, def = inst.def }
+        }
+        let mut lines = list::new([]u8){ realloc = arena::alloc, heap }
+        let mut n: i32 = 0
+        for c in node.choices {
+            if not check_cond{ world, cond = c.when } { continue }
+            n = n + 1
+            let mut b = utf8::builder{ realloc = arena::alloc, heap }
+            try @fmt(&b, "{}. {}", n, c.text)
+            let text = try list::take{ list = &b.bytes }
+            try list::push{ list = &lines, item = text }
+        }
+        hud.choices = try list::take{ list = &lines }
+    }
+
+    // What the player holds, one line a stack, by entity ID.
+    fn describe_inventory { world: World, heap: *mut arena::Arena } -> ![][]u8 {
+        let mut ids = list::new(data::Id){ realloc = arena::alloc, heap }
+        for id at i in data::view_ids{ table = world.now.contained } {
+            if data::view_rows{ table = world.now.contained }[i].owner == world.player { try list::push{ list = &ids, item = id } }
+        }
+        let sorted = list::items{ list = ids }
+        data::sort_items(data::Id){ items = sorted, less = data::is_less_id }
+        let lines = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap, count = sorted.len }
+        for id at i in sorted {
+            let inst = data::get_row{ table = world.now.instances, id } ifnull { continue }
+            let count = (data::get_row{ table = world.now.stacks, id } ifnull Stack{ count = 1 }).count
+            let mut b = utf8::builder{ realloc = arena::alloc, heap }
+            try write_counted{ &b, title = find_title{ world, def = inst.def }, count }
+            lines[i] = try list::take{ list = &b.bytes }
+        }
+        return lines
+    }
+}

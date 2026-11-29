@@ -1,0 +1,30 @@
+// Volumes (GAME.md, Volumes): a box (`pos` centre, `half` extents, `rot`) and its properties,
+// each a block of parameters. `on_ground = true`: pos.z is height above the terrain at the
+// centre. Interior { title ambient }, Trigger {}, Territory { title }.
+//
+// IDs: volumes #1901-#19ff.
+
+// Corridor (local x 54..72) and chamber (43..53, y 39..49), floor to roof.
+volume #1901 mine_interior {
+    pos = (-1, 0, 57.5, 44.0, 2.0)
+    on_ground = true
+    half = (14.5, 5.0, 2.0)
+    interior = { title = "The Old Mine", ambient = (0.07, 0.065, 0.06) }
+    territory = { title = "The Old Mine" }
+}
+
+// Across the corridor, 9 m in from the mouth (x = 63).
+volume #1902 mine_trigger {
+    pos = (-1, 0, 63.0, 44.0, 1.5)
+    on_ground = true
+    half = (0.5, 1.5, 1.5)
+    trigger = {}
+}
+
+// Over the outpost pad (a disc of radius 18 m at (40, 30)).
+volume #1903 outpost_ground {
+    pos = (0, 0, 40.0, 30.0, 4.0)
+    on_ground = true
+    half = (16.0, 16.0, 6.0)
+    territory = { title = "Warden's Outpost" }
+}

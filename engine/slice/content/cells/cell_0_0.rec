@@ -1,0 +1,56 @@
+// Placements in cell (0, 0): the player's start, the outpost, the east half of the path.
+// `pos` = (cell x, cell y, local x, y, z); with `on_ground = true`, z is height above the
+// terrain. `rot` = (w, x, y, z). An entity's origin is its base.
+//
+// IDs: placements in this cell #2001-#20ff.
+
+placement #2001 player {
+    def = @def_player
+    pos = (0, 0, 24.0, 12.0, 0.0)
+    on_ground = true
+    yaw = 0.845                         // radians: north-east, at the outpost
+}
+
+placement #2002 campfire {
+    def = @fixture_campfire
+    pos = (0, 0, 40.0, 30.0, 0.0)
+    on_ground = true
+}
+
+// By the fire, facing south-west (the way the player comes).
+placement #2003 mara {
+    def = @npc_mara
+    pos = (0, 0, 42.0, 31.6, 0.0)
+    rot = (0.3827, 0.0, 0.0, -0.9239)
+    on_ground = true
+}
+
+// Door towards the fire.
+placement #2004 cabin {
+    def = @fixture_cabin
+    pos = (0, 0, 48.5, 40.0, 0.0)
+    rot = (0.3827, 0.0, 0.0, -0.9239)
+    on_ground = true
+}
+
+// Five supply crates stacked 3 + 2 against the cabin's west side.
+placement #2010 crate_1 { def = @prop_crate pos = (0, 0, 33.0, 37.0, 0.0) on_ground = true }
+placement #2011 crate_2 { def = @prop_crate pos = (0, 0, 33.82, 37.0, 0.0) on_ground = true }
+placement #2012 crate_3 { def = @prop_crate pos = (0, 0, 34.64, 37.0, 0.0) on_ground = true }
+placement #2013 crate_4 { def = @prop_crate pos = (0, 0, 33.41, 37.0, 0.8) on_ground = true rot = (0.9962, 0.0, 0.0, 0.0872) }
+placement #2014 crate_5 { def = @prop_crate pos = (0, 0, 34.23, 37.0, 0.8) on_ground = true rot = (0.9962, 0.0, 0.0, -0.0872) }
+
+// Three barrels east of the fire.
+placement #2020 barrel_1 { def = @prop_barrel pos = (0, 0, 45.5, 25.5, 0.0) on_ground = true }
+placement #2021 barrel_2 { def = @prop_barrel pos = (0, 0, 46.2, 25.1, 0.0) on_ground = true }
+placement #2022 barrel_3 { def = @prop_barrel pos = (0, 0, 45.85, 26.15, 0.0) on_ground = true }
+
+// Pick-ups: a coin by the fire, a coin and an apple on the path, an apple by Mara.
+placement #2030 coin_1 { def = @item_coin pos = (0, 0, 38.5, 26.0, 0.0) on_ground = true }
+placement #2031 coin_2 { def = @item_coin pos = (0, 0, 14.0, 33.8, 0.0) on_ground = true }
+placement #2032 apple_1 { def = @item_apple pos = (0, 0, 43.4, 28.6, 0.0) on_ground = true }
+placement #2033 apple_2 { def = @item_apple pos = (0, 0, 2.0, 35.4, 0.0) on_ground = true }
+
+// Lamp posts north of the path, arms (+X) turned south over it.
+placement #2040 lamp_1 { def = @fixture_lamp_post pos = (0, 0, 27.0, 34.4, 0.0) on_ground = true rot = (0.7071, 0.0, 0.0, -0.7071) }
+placement #2041 lamp_2 { def = @fixture_lamp_post pos = (0, 0, 8.0, 37.2, 0.0) on_ground = true rot = (0.7071, 0.0, 0.0, -0.7071) }

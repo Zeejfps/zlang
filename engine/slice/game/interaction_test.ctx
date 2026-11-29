@@ -1,0 +1,74 @@
+namespace game_tests {
+    #test
+    fn the_crosshair_finds_mara_within_range_and_cone { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let mara = find_id{ world, name = "mara" }
+        place_player{ &world, at = make_spot{ cx = 0, cy = 0, x = 40.0, y = 31.6 } }
+        aim_at{ &world, id = mara, turn = 0.0 }
+        @expect(&t, game::find_target{ world } == mara)
+        aim_at{ &world, id = mara, turn = 20.0 * game::DEGREE }             // inside the 25 degree cone
+        @expect(&t, game::find_target{ world } == mara)
+        aim_at{ &world, id = mara, turn = 30.0 * game::DEGREE }             // outside it
+        @expect(&t, game::find_target{ world } == null)
+        place_player{ &world, at = make_spot{ cx = 0, cy = 0, x = 39.1, y = 31.6 } }   // 2.9 m: out of range
+        aim_at{ &world, id = mara, turn = 0.0 }
+        @expect(&t, game::find_target{ world } == null)
+    }
+
+    #test
+    fn the_target_nearest_the_centre_wins { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let coin = find_id{ world, name = "coin_1" }
+        let apple = find_id{ world, name = "apple_1" }
+        let a = data::find_row{ table = world.now.transforms, id = apple } ifnull { return }
+        a.pos = make_spot{ cx = 0, cy = 0, x = 38.5, y = 26.4 }        // beside the coin at (38.5, 26.0)
+        place_player{ &world, at = make_spot{ cx = 0, cy = 0, x = 37.0, y = 26.2 } }
+        aim_at{ &world, id = coin, turn = 0.0 }
+        @expect(&t, game::find_target{ world } == coin)
+        aim_at{ &world, id = apple, turn = 0.0 }
+        @expect(&t, game::find_target{ world } == apple)
+    }
+
+    #test
+    fn held_items_and_dormant_npcs_are_no_targets { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let coin = find_id{ world, name = "coin_1" }
+        try reach_and_use{ &world, id = coin, gap = 1.2 }
+        @expect(&t, count_held{ world, name = "item_coin" } == 1)
+        @expect(&t, not data::has_row{ table = world.now.transforms, id = coin })
+        @expect(&t, not data::has_row{ table = world.now.bodies, id = coin })
+        @expect(&t, game::find_target{ world } != coin)
+        let mara = find_id{ world, name = "mara" }
+        try data::put_row{ table = &world.now.dormant, id = mara, row = game::Dormant{} }
+        place_player{ &world, at = make_spot{ cx = 0, cy = 0, x = 40.0, y = 31.6 } }
+        aim_at{ &world, id = mara, turn = 0.0 }
+        @expect(&t, game::find_target{ world } == null)
+    }
+
+    #test
+    fn the_hud_prompts_for_what_the_crosshair_is_on { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let mara = find_id{ world, name = "mara" }
+        place_player{ &world, at = make_spot{ cx = 0, cy = 0, x = 40.0, y = 31.6 } }
+        aim_at{ &world, id = mara, turn = 0.0 }
+        try run_tick{ &world, input = game::Input{ .. } }
+        let hud = try game::describe_hud{ world, heap = &scratch }
+        @expect(&t, hud.prompt == "[E] Talk to Warden Mara")
+        @expect(&t, hud.highlight == mara)
+        @expect(&t, hud.location == "Warden's Outpost")
+        @expect(&t, not hud.talking)
+    }
+}

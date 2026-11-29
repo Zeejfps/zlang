@@ -1,0 +1,141 @@
+// Collision records (PLAN.md, Collision): physics data apart from the mesh each names. Shapes
+// use the mesh parts' convention (centred on `at`, full extents in `size`; a capsule's z is its
+// whole height). `body` is "static", "dynamic", "kinematic" or "character" (the player: the sync
+// drives it from the Mover row). Mass in kg.
+//
+// IDs: collision #1201-#12ff.
+
+collision #1201 col_player {
+    body = "character"
+    shapes = [ { shape = "capsule", size = (0.7, 0.7, 1.8), at = (0.0, 0.0, 0.9) } ]
+    mass = 80.0
+    friction = 0.0
+}
+
+collision #1202 col_crate {
+    mesh = @mesh_crate
+    body = "dynamic"
+    shapes = [ { shape = "box", size = (0.8, 0.8, 0.8), at = (0.0, 0.0, 0.4) } ]
+    mass = 20.0
+    friction = 0.6
+    restitution = 0.1
+}
+
+collision #1203 col_barrel {
+    mesh = @mesh_barrel
+    body = "dynamic"
+    shapes = [ { shape = "box", size = (0.56, 0.56, 0.9), at = (0.0, 0.0, 0.45) } ]
+    mass = 30.0
+    friction = 0.6
+    restitution = 0.05
+}
+
+collision #1204 col_lantern {
+    mesh = @mesh_lantern
+    body = "dynamic"
+    shapes = [ { shape = "box", size = (0.18, 0.18, 0.32), at = (0.0, 0.0, 0.16) } ]
+    mass = 1.0
+    friction = 0.5
+}
+
+collision #1205 col_coin {
+    mesh = @mesh_coin
+    body = "dynamic"
+    shapes = [ { shape = "box", size = (0.1, 0.1, 0.04), at = (0.0, 0.0, 0.02) } ]
+    mass = 0.1
+    friction = 0.7
+}
+
+collision #1206 col_apple {
+    mesh = @mesh_apple
+    body = "dynamic"
+    shapes = [ { shape = "sphere", size = (0.09, 0.09, 0.09), at = (0.0, 0.0, 0.045) } ]
+    mass = 0.15
+    friction = 0.6
+    restitution = 0.2
+}
+
+collision #1207 col_campfire {
+    mesh = @mesh_campfire
+    body = "static"
+    shapes = [ { shape = "box", size = (1.3, 1.3, 0.6), at = (0.0, 0.0, 0.3) } ]
+}
+
+collision #1208 col_lamp_post {
+    mesh = @mesh_lamp_post
+    body = "static"
+    shapes = [ { shape = "box", size = (0.2, 0.2, 2.6), at = (0.0, 0.0, 1.3) } ]
+}
+
+collision #1209 col_cabin {
+    mesh = @mesh_cabin
+    body = "static"
+    shapes = [
+        { shape = "box", size = (6.0, 5.0, 0.1), at = (0.0, 0.0, 0.05) },
+        { shape = "box", size = (0.2, 5.0, 2.6), at = (-2.9, 0.0, 1.3) },
+        { shape = "box", size = (6.0, 0.2, 2.6), at = (0.0, 2.4, 1.3) },
+        { shape = "box", size = (6.0, 0.2, 2.6), at = (0.0, -2.4, 1.3) },
+        { shape = "box", size = (0.2, 1.9, 2.6), at = (2.9, -1.55, 1.3) },
+        { shape = "box", size = (0.2, 1.9, 2.6), at = (2.9, 1.55, 1.3) },
+        { shape = "box", size = (0.2, 1.2, 0.5), at = (2.9, 0.0, 2.35) },
+        { shape = "box", size = (6.6, 3.3, 0.15), at = (0.0, 1.4, 3.41), rot = (0.9659, -0.2588, 0.0, 0.0) },
+        { shape = "box", size = (6.6, 3.3, 0.15), at = (0.0, -1.4, 3.41), rot = (0.9659, 0.2588, 0.0, 0.0) },
+    ]
+}
+
+collision #1210 col_mara {
+    mesh = @mesh_mara
+    body = "static"
+    shapes = [ { shape = "capsule", size = (0.6, 0.6, 1.8), at = (0.0, 0.0, 0.9) } ]
+}
+
+collision #1211 col_sentinel {
+    mesh = @mesh_sentinel
+    body = "kinematic"
+    shapes = [ { shape = "sphere", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25) } ]
+}
+
+collision #1212 col_pedestal {
+    mesh = @mesh_pedestal
+    body = "static"
+    shapes = [ { shape = "box", size = (0.75, 0.75, 1.0), at = (0.0, 0.0, 0.5) } ]
+}
+
+// The mine's solid boxes: mesh_mine_kit without the mound's top hump and the chamber's beam,
+// which nothing reaches.
+collision #1213 col_mine_kit {
+    mesh = @mesh_mine_kit
+    body = "static"
+    shapes = [
+        { shape = "box", size = (19.0, 5.0, 0.5), at = (-9.5, 0.0, -0.25) },
+        { shape = "box", size = (19.0, 1.0, 3.0), at = (-9.5, 2.0, 1.5) },
+        { shape = "box", size = (19.0, 1.0, 3.0), at = (-9.5, -2.0, 1.5) },
+        { shape = "box", size = (19.0, 5.0, 1.0), at = (-9.5, 0.0, 3.5) },
+        { shape = "box", size = (12.0, 12.0, 0.5), at = (-24.0, 0.0, -0.25) },
+        { shape = "box", size = (1.0, 12.0, 4.0), at = (-29.5, 0.0, 2.0) },
+        { shape = "box", size = (12.0, 1.0, 4.0), at = (-24.0, 5.5, 2.0) },
+        { shape = "box", size = (12.0, 1.0, 4.0), at = (-24.0, -5.5, 2.0) },
+        { shape = "box", size = (1.0, 3.5, 4.0), at = (-18.5, 3.25, 2.0) },
+        { shape = "box", size = (1.0, 3.5, 4.0), at = (-18.5, -3.25, 2.0) },
+        { shape = "box", size = (1.0, 3.0, 1.0), at = (-18.5, 0.0, 3.5) },
+        { shape = "box", size = (12.0, 12.0, 1.0), at = (-24.0, 0.0, 4.5) },
+        { shape = "box", size = (1.0, 4.5, 5.5), at = (-0.5, 4.75, 2.75) },
+        { shape = "box", size = (1.0, 4.5, 5.5), at = (-0.5, -4.75, 2.75) },
+        { shape = "box", size = (1.0, 5.0, 1.5), at = (-0.5, 0.0, 4.75) },
+        { shape = "box", size = (17.0, 4.5, 4.6), at = (-9.5, 4.75, 2.3) },
+        { shape = "box", size = (17.0, 4.5, 4.6), at = (-9.5, -4.75, 2.3) },
+        { shape = "box", size = (13.0, 1.0, 4.6), at = (-24.5, 6.5, 2.3) },
+        { shape = "box", size = (13.0, 1.0, 4.6), at = (-24.5, -6.5, 2.3) },
+        { shape = "box", size = (30.0, 14.0, 2.0), at = (-15.5, 0.0, 5.6), rot = (0.9997, 0.0, 0.0, 0.0262) },
+        { shape = "box", size = (0.25, 0.25, 2.9), at = (-0.4, 1.35, 1.45) },
+        { shape = "box", size = (0.25, 0.25, 2.9), at = (-0.4, -1.35, 1.45) },
+        { shape = "box", size = (0.25, 0.25, 2.9), at = (-6.0, 1.35, 1.45) },
+        { shape = "box", size = (0.25, 0.25, 2.9), at = (-6.0, -1.35, 1.45) },
+        { shape = "box", size = (0.25, 0.25, 2.9), at = (-12.0, 1.35, 1.45) },
+        { shape = "box", size = (0.25, 0.25, 2.9), at = (-12.0, -1.35, 1.45) },
+        { shape = "box", size = (0.3, 0.3, 4.0), at = (-20.0, 4.6, 2.0) },
+        { shape = "box", size = (0.3, 0.3, 4.0), at = (-20.0, -4.6, 2.0) },
+        { shape = "box", size = (0.3, 0.3, 4.0), at = (-28.0, 4.6, 2.0) },
+        { shape = "box", size = (0.3, 0.3, 4.0), at = (-28.0, -4.6, 2.0) },
+    ]
+}

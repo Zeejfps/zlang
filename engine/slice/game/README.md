@@ -1,0 +1,121 @@
+# engine/slice/game
+
+The game's logic at data level: components and codecs, world loading, the tick's systems, the HUD model, save/load/dump, and read-only queries for render prep and the physics sync. Namespace `game`. Never touches physics or rendering: builds and tests with no window, GPU or physics library. Volumes are in `engine/world/volume.ctx` (namespace `world`).
+
+Proof:
+- `kotor/tools/ctxc test engine/trials/game_logic`: the tests here (`*_test.ctx`), engine/world's and engine/data's.
+- `kotor/tools/ctxc run engine/trials/game_logic`: both quest routes played through `game::Input` and a stand-in sync, with a save and reload midway; writes `out/playthrough.delta` and `out/dump.txt`.
+
+## Tick order
+```
+game::step_logic{ &w, input }      clear contacts; PrevTransform = Transform; clock + 1; expire toast;
+                                   look; inventory toggle; dialogue choice (talking) or movement wish
+                                   + interaction (not talking); followers' Kinematic targets
+shell: apply Teleport rows, Mover wish/jump, Kinematic targets -> physics step
+shell: write back Transform, Motion, Mover.velocity/grounded; push contacts to w.contacts
+game::react_to_physics{ &w }       volumes at the player (Occupant), wake records on Trigger entry,
+                                   barks from contacts, quest rules
+render prep: describe_hud, collect_drawables, collect_lights, find_interior, describe_eye (read only)
+```
+- Fixed tick 1/60 s (`game::TICK`). Both fns are plain functions of the World and the Input: no wall clock, no hash-order iteration.
+
+## Shell-facing functions
+```
+fn load_world { mut fs: Fs, heap: *mut heap::Heap, recs: *mut arena::Arena, content_dir: []u8,
+                ground: &fn{ pos: world::Pos } -> f32 } -> !World
+fn free_world { mut world: World }
+fn step_logic { mut world: World, input: Input } -> !
+fn react_to_physics { mut world: World } -> !
+fn save_state { world: World, mut fs: Fs, path: []u8, scratch: *mut arena::Arena } -> !usize   // line count
+fn load_state { mut world: World, mut fs: Fs, path: []u8, scratch: *mut arena::Arena } -> !LoadReport
+fn dump_world { world: World, mut fs: Fs, path: []u8, scratch: *mut arena::Arena } -> !usize   // line count
+fn describe_hud { world: World, heap: *mut arena::Arena } -> !Hud
+fn describe_eye { world: World } -> ?Eye
+fn collect_drawables { world: World, heap: *mut arena::Arena } -> ![]Drawable
+fn collect_lights { world: World, heap: *mut arena::Arena } -> ![]Light
+fn find_interior { world: World, pos: world::Pos } -> ?Interior
+fn find_target { world: World } -> ?data::Id                       // what the crosshair is on
+fn find_tick { world: World } -> u64
+fn find_entity_def / find_mesh_def / find_collision_def { defs: Defs, id: data::Id } -> ?EntityDef / ?MeshDef / ?CollisionDef
+fn write_delta_text / write_dump_text { world: World, heap: *mut arena::Arena } -> ![]u8
+fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena::Arena } -> !LoadReport
+```
+- `load_world`: `heap` holds the tables (keep it in `main`, never moved); `recs` holds records and typed definitions for the World's life. `ground` gives the terrain height: `on_ground = true` placements and volumes get z = ground + their z. The trial passes flat 12 m.
+- `save_state`, `dump_world`, `load_state` use `scratch` and give it back on success. On an error the payload may point into `scratch` or `recs`: report it before resetting them.
+- `load_state`: parses the delta, copies the baseline, applies, and only then replaces `world.now`; on an error the world is as it was. `LoadReport { dropped, dropped_ids: [8]data::Id, unused }`: stale changes (authored entities gone) and changes of kinds this game lacks. Not fatal. Resets `prev` to the loaded transforms and clears contacts.
+- `Input { move_forward, move_right: f32 (-1..1), yaw_delta, pitch_delta: f32 (radians), jump, run, interact: bool, choice: i32 (0 none, 1..4), toggle_inventory: bool }`, all fields defaulted: `game::Input{ interact = true, .. }`. `interact` and `toggle_inventory` are presses this tick.
+- A script's `goto`/`teleport`: `data::put_row{ table = &w.now.teleports, id = w.player, row = game::Teleport{ to } }`.
+- Contacts: `list::push{ list = &w.contacts, item = game::ContactEvent{ a, b, impulse } }` after the step (entity IDs, impulse in N s).
+
+## World
+- `now: State`, `base: State` (as loaded: what saves diff against), `prev` and `contacts` (transient), `defs: Defs`, `records: data::RecordSet`, `heap`, `player: data::Id`, `session: data::Id` (the record holding Clock and Toast).
+- **Transient** (never saved, never in the baseline): `prev: data::Table(Transform)` (PrevTransform) and `contacts: list::List(ContactEvent)`.
+- `State`: one `data::Table` per component, `tombstones`, `runtime_ids`. `state.ctx` lists them in new/free/copy/equal/diff/apply/dump/destroy.
+
+## Components (kind in saves; who writes)
+- `Transform { pos: world::Pos, rot: math::Quat }` `transform`: load; **sync** for entities with a Body (the player's `pos` is its feet); logic removes it on pickup.
+- `Motion { linear, angular: Vec3 }` `motion`: load (zero, dynamic and kinematic bodies); **sync**.
+- `Body { collision: data::Id }` `body`: load (from the definition's collision); logic removes it on pickup. The sync makes and removes physics bodies to match.
+- `Mover { wish: Vec3, jump: bool, velocity: Vec3, grounded: bool }` `mover`: the player. Logic writes `wish` (horizontal m/s) and `jump` (held); **sync** writes `velocity`, `grounded`. Air control (PlayerDef.air_control) and jump speed from `jump_height` are the sync's.
+- `Kinematic { target: world::Pos }` `kinematic`: logic writes the next position each tick (already speed-limited); the sync moves the body there.
+- `Teleport { to: world::Pos }` `teleport`: a request; the sync applies it before the next step, removes the row, and should set `prev` too (no smear).
+- `Instance { def: data::Id }` `instance`: load; logic for runtime items.
+- `Player { yaw, pitch: f32, inventory_open: bool }` `player`: logic. Yaw from +X towards +Y; pitch up, clamped to `pitch_limit`.
+- `Contained { owner: data::Id }` `contained`: logic. A held item has no Transform, Body or Motion.
+- `Stack { count: i32 }` `stack`: load (items, `count` default 1); logic.
+- `Quest { stage: i32 }` `quest`, on the quest record's ID: load (0); logic.
+- `Talk { npc, dialogue: data::Id, node: i32 }` `talk`, on the player while talking: logic.
+- `Dormant {}` `dormant` (tag): load (`dormant = true`); logic removes it, never adds it.
+- `Follower { target: data::Id }` `follower`: load (definitions with `follow`; target = the player).
+- `Occupant { interior, trigger, territory: data::Id }` `occupant`, on the player: logic (innermost volume per kind at the last react).
+- `Clock { tick: u64 }` `clock`, on the session: load (0); logic (+1 per step_logic).
+- `Toast { kind: ToastKind, subject: data::Id, count: i32, since, until: u64 }` `toast`, on the session: logic. `message` names a message record; `picked_up`, `received`, `handed_over` an item definition.
+- `Cooldown { until: u64 }` `cooldown`, on a bark record: logic.
+- `world::Volume { center, half, rot, properties: u32 }` `volume`: load. Properties as empty blocks in saves (`trigger = {}`).
+
+## Queries for render prep and the sync
+- `Eye { pos (feet + eye height), yaw, pitch, forward }`.
+- `Drawable { id, mesh, pos, rot, prev_pos, prev_rot, emissive }`: every entity with a Transform and a mesh. `emissive` is 0 while dormant (the sentinel glows only awake), 1 otherwise; multiply the parts' `emissive`. Held items have no Transform: not drawn. The player has no mesh.
+- `Light { id, pos, prev_pos, color, radius, intensity }`: definition `light` at the entity's transform; none while dormant (lantern, sentinel, campfire, lamp posts; a held lantern has none).
+- `Interior { volume, title, ambient }`: no sun, no fog, this ambient.
+- Physics: walk `w.now.bodies` (Transform + `find_collision_def{ defs = w.defs, id = body.collision }`). `BodyKind::fixed` (`"static"` in records), `dynamic`, `kinematic`, `character` (the player: a character controller fed by Mover, capsule from `col_player`, numbers in `w.defs.player`).
+- `Hud { location, prompt, highlight, quest_title, objective, toast, talking, speaker, line, choices: [][]u8, inventory_open, inventory: [][]u8 }`. Strings in the per-frame arena or the records.
+
+## Conventions
+- Entity frame: origin at the entity's base, +X forward, Z up. `rot` (w, x, y, z).
+- Mesh parts and collision shapes are centred on `at`; `size` is the full extent: box x, y, z; sphere, cylinder, capsule and cone diameters in x and y, height in z (a capsule's z is its whole height; a cone's apex is up). Colours sRGB 0..1; `emissive` scales the colour as emitted light.
+- IDs: game content `#1`-`#9fff` (meshes `#11xx`, collision `#12xx`, definitions `#13xx`, messages `#14xx`, quests `#15xx`, dialogue `#16xx`, wakes `#17xx`, barks `#18xx`, volumes `#19xx`, placements `#20xx` cell (0,0), `#22xx` cell (-1,0)). `content/terrain` (the shell's) uses `#a000` and up: one record set, IDs and names unique across it.
+- Text is ASCII (the HUD font).
+
+## Record kinds (engine/slice/content)
+- `worldspace { title cells }`; `session {}` (one; holds Clock and Toast).
+- `mesh { parts = [ { shape size at rot color emissive } ] }`. `shape` is a string: "box", "sphere", "cylinder", "capsule", "cone".
+- `collision { mesh body shapes = [ { shape size at rot } ] mass friction restitution }`. `body`: "static", "dynamic", "kinematic", "character". Shapes "box", "sphere", "capsule".
+- Definitions `item`, `prop`, `npc`, `fixture`, `player`: `title mesh collision focus light = { color radius at intensity } stackable dialogue follow = { distance hover speed }`. `player` adds `walk_speed run_speed jump_height air_control eye_height radius height interact_range interact_cone pitch_limit` (degrees).
+- `placement { def pos rot on_ground yaw (player, radians) count (items) dormant }`.
+- `volume { pos half rot on_ground interior = { title ambient } trigger = {} territory = { title } }` (any of PLAN's kinds as blocks).
+- `quest { title stages = [ { stage objective message done } ] rules = [ { when effects } ] }`.
+- `dialogue { quest nodes = [ { name line greeting when choices = [ { text when effects next } ] } ] }`. `next` names a node; none ends. At most 4 choices.
+- Condition block `when = { quest stage stage_min stage_below has lacks }`: all given tests hold. `quest` defaults to the quest record's / dialogue's. `has`/`lacks` name item definitions in the player's inventory.
+- Effect blocks `{ set_stage = N }`, `{ give = @item count }`, `{ take = @item count }`, `{ toast = @message }`; `quest` as above.
+- `wake { target enter who }`; `bark { volume min_impulse message cooldown }`; `message { text }`.
+
+## Decisions
+- **Pickup removes Transform, Body and Motion; Contained marks the holder.** Why: a held item has no place of its own; render and the sync need no "held" check, and no stale transform lingers in saves.
+- **Coins merge into one held stack; the picked entity is destroyed** (tombstoned if authored). Why: one inventory line per item kind, and saves show a stack count, not N entities.
+- **Taking an item destroys it.** Why: GAME.md's effects are give and take; Mara holding it adds nothing the slice shows.
+- **Occupant on the player holds the last innermost volume per kind.** Why: "enter" needs the previous state, and a save must keep it (PLAN, No hidden state); a load inside a trigger is no entry.
+- **Volume parameters are definitions; the box is a component.** Why: titles and ambient never change; the box is what a query and a save touch.
+- **Toast is one slot; a quest message outranks item toasts of the same tick.** Why: the HUD shows one toast; "Quest complete" must win over the 5 coins.
+- **Toasts and talk refer to records, never strings.** Why: components compare with `==` and must not point into record memory.
+- **Quest rules run every react_to_physics.** Why: state-based and deterministic; a rule's effects make its condition false.
+- **Dialogue nodes are named in records, indexed in Talk.** Why: names for authors, an integer for the save.
+- **Follower hovers 2.2 m above the target's feet, 3 m away on its own side, at most 6 m/s, through walls.** Why: above head height it never blocks the 3 m corridor or traps the player; faster than walking, slower than running.
+- **The player's def kind is `player`, its body `character`.** Why: GAME.md's static/dynamic/kinematic has no character controller.
+- **One record set for all content, terrain's included.** Why: `@name` resolves across files; ID ranges keep agents apart.
+
+## Out of scope
+- Dropping items: GAME.md's controls have no drop key. Reason: nothing calls it; adding the Body back on drop is the inverse of `pick_up`.
+- Quest-stage, location and date wake triggers: only Trigger entry by the player. Reason: the slice has one wake record.
+- Volume shapes other than boxes, and a spatial index. Reason: GAME.md, three volumes.
+- Schema migrations: `SCHEMA` = 1 and a delta of another schema is refused (`wrong_schema`). Reason: one schema version in the slice.

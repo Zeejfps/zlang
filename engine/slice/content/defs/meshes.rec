@@ -1,0 +1,192 @@
+// Procedural meshes (GAME.md, Definition record shapes). Every part is centred on `at`, in the
+// entity's frame: origin at its base, +X forward, Z up. `size` is the part's full extent (box
+// x, y, z; sphere, cylinder, capsule and cone: diameters in x and y, height in z; a cone's apex
+// is up). `rot` is (w, x, y, z). Colours are sRGB 0..1; `emissive` scales the colour as light.
+//
+// IDs: meshes #1101-#11ff.
+
+mesh #1101 mesh_crate {
+    parts = [
+        { shape = "box", size = (0.8, 0.8, 0.8), at = (0.0, 0.0, 0.4), color = (0.58, 0.42, 0.24) },
+        { shape = "box", size = (0.84, 0.84, 0.08), at = (0.0, 0.0, 0.76), color = (0.36, 0.24, 0.13) },
+        { shape = "box", size = (0.84, 0.84, 0.08), at = (0.0, 0.0, 0.04), color = (0.36, 0.24, 0.13) },
+        { shape = "box", size = (0.84, 0.1, 0.6), at = (0.0, 0.0, 0.4), color = (0.36, 0.24, 0.13) },
+        { shape = "box", size = (0.1, 0.84, 0.6), at = (0.0, 0.0, 0.4), color = (0.36, 0.24, 0.13) },
+    ]
+}
+
+mesh #1102 mesh_barrel {
+    parts = [
+        { shape = "cylinder", size = (0.6, 0.6, 0.9), at = (0.0, 0.0, 0.45), color = (0.42, 0.26, 0.14) },
+        { shape = "cylinder", size = (0.63, 0.63, 0.06), at = (0.0, 0.0, 0.15), color = (0.28, 0.28, 0.3) },
+        { shape = "cylinder", size = (0.63, 0.63, 0.06), at = (0.0, 0.0, 0.75), color = (0.28, 0.28, 0.3) },
+        { shape = "cylinder", size = (0.54, 0.54, 0.02), at = (0.0, 0.0, 0.905), color = (0.32, 0.2, 0.11) },
+    ]
+}
+
+mesh #1103 mesh_lantern {
+    parts = [
+        { shape = "cylinder", size = (0.18, 0.18, 0.03), at = (0.0, 0.0, 0.015), color = (0.22, 0.22, 0.24) },
+        { shape = "cylinder", size = (0.13, 0.13, 0.18), at = (0.0, 0.0, 0.12), color = (1.0, 0.8, 0.45), emissive = 3.0 },
+        { shape = "box", size = (0.02, 0.02, 0.2), at = (0.07, 0.07, 0.12), color = (0.22, 0.22, 0.24) },
+        { shape = "box", size = (0.02, 0.02, 0.2), at = (-0.07, 0.07, 0.12), color = (0.22, 0.22, 0.24) },
+        { shape = "box", size = (0.02, 0.02, 0.2), at = (0.07, -0.07, 0.12), color = (0.22, 0.22, 0.24) },
+        { shape = "box", size = (0.02, 0.02, 0.2), at = (-0.07, -0.07, 0.12), color = (0.22, 0.22, 0.24) },
+        { shape = "cone", size = (0.19, 0.19, 0.08), at = (0.0, 0.0, 0.25), color = (0.22, 0.22, 0.24) },
+        { shape = "box", size = (0.02, 0.12, 0.02), at = (0.0, 0.0, 0.31), color = (0.22, 0.22, 0.24) },
+    ]
+}
+
+mesh #1104 mesh_coin {
+    parts = [
+        { shape = "cylinder", size = (0.09, 0.09, 0.012), at = (0.0, 0.0, 0.006), color = (0.95, 0.78, 0.25), emissive = 0.15 },
+        { shape = "cylinder", size = (0.085, 0.085, 0.012), at = (0.012, 0.006, 0.018), color = (0.95, 0.78, 0.25), emissive = 0.15 },
+        { shape = "cylinder", size = (0.08, 0.08, 0.012), at = (-0.004, 0.012, 0.03), color = (0.95, 0.78, 0.25), emissive = 0.15 },
+    ]
+}
+
+mesh #1105 mesh_apple {
+    parts = [
+        { shape = "sphere", size = (0.09, 0.09, 0.085), at = (0.0, 0.0, 0.045), color = (0.75, 0.1, 0.08) },
+        { shape = "cylinder", size = (0.01, 0.01, 0.03), at = (0.0, 0.0, 0.1), color = (0.35, 0.22, 0.1) },
+        { shape = "box", size = (0.03, 0.015, 0.004), at = (0.014, 0.0, 0.105), color = (0.25, 0.55, 0.18) },
+    ]
+}
+
+// Stones in a ring, three crossed logs, embers and a two-cone flame.
+mesh #1106 mesh_campfire {
+    parts = [
+        { shape = "sphere", size = (0.24, 0.2, 0.16), at = (0.55, 0.0, 0.06), color = (0.45, 0.44, 0.42) },
+        { shape = "sphere", size = (0.22, 0.22, 0.15), at = (0.389, 0.389, 0.06), color = (0.5, 0.48, 0.45) },
+        { shape = "sphere", size = (0.2, 0.24, 0.17), at = (0.0, 0.55, 0.06), color = (0.42, 0.41, 0.4) },
+        { shape = "sphere", size = (0.23, 0.21, 0.15), at = (-0.389, 0.389, 0.06), color = (0.47, 0.45, 0.42) },
+        { shape = "sphere", size = (0.24, 0.2, 0.16), at = (-0.55, 0.0, 0.06), color = (0.44, 0.43, 0.41) },
+        { shape = "sphere", size = (0.21, 0.23, 0.15), at = (-0.389, -0.389, 0.06), color = (0.5, 0.48, 0.45) },
+        { shape = "sphere", size = (0.2, 0.24, 0.16), at = (0.0, -0.55, 0.06), color = (0.43, 0.42, 0.4) },
+        { shape = "sphere", size = (0.22, 0.22, 0.17), at = (0.389, -0.389, 0.06), color = (0.47, 0.46, 0.43) },
+        { shape = "cylinder", size = (0.5, 0.5, 0.04), at = (0.0, 0.0, 0.03), color = (0.9, 0.3, 0.05), emissive = 2.0 },
+        { shape = "cylinder", size = (0.12, 0.12, 0.8), at = (0.0, 0.0, 0.1), rot = (0.7071, 0.0, 0.7071, 0.0), color = (0.33, 0.21, 0.12) },
+        { shape = "cylinder", size = (0.12, 0.12, 0.8), at = (0.0, 0.0, 0.16), rot = (0.6124, -0.3536, 0.6124, 0.3536), color = (0.3, 0.19, 0.11) },
+        { shape = "cylinder", size = (0.12, 0.12, 0.8), at = (0.0, 0.0, 0.22), rot = (0.6124, 0.3536, 0.6124, -0.3536), color = (0.35, 0.22, 0.12) },
+        { shape = "cone", size = (0.45, 0.45, 0.7), at = (0.0, 0.0, 0.5), color = (1.0, 0.55, 0.15), emissive = 4.0 },
+        { shape = "cone", size = (0.25, 0.25, 0.5), at = (0.0, 0.0, 0.45), color = (1.0, 0.85, 0.4), emissive = 6.0 },
+    ]
+}
+
+// A post with a stone foot, an arm and a hanging lamp at x = 0.42.
+mesh #1107 mesh_lamp_post {
+    parts = [
+        { shape = "box", size = (0.35, 0.35, 0.15), at = (0.0, 0.0, 0.075), color = (0.45, 0.44, 0.42) },
+        { shape = "box", size = (0.14, 0.14, 2.6), at = (0.0, 0.0, 1.3), color = (0.32, 0.21, 0.12) },
+        { shape = "box", size = (0.52, 0.08, 0.08), at = (0.22, 0.0, 2.55), color = (0.32, 0.21, 0.12) },
+        { shape = "box", size = (0.02, 0.02, 0.1), at = (0.42, 0.0, 2.46), color = (0.22, 0.22, 0.24) },
+        { shape = "cone", size = (0.26, 0.26, 0.1), at = (0.42, 0.0, 2.36), color = (0.22, 0.22, 0.24) },
+        { shape = "cylinder", size = (0.16, 0.16, 0.2), at = (0.42, 0.0, 2.21), color = (1.0, 0.82, 0.5), emissive = 3.0 },
+        { shape = "cylinder", size = (0.2, 0.2, 0.03), at = (0.42, 0.0, 2.1), color = (0.22, 0.22, 0.24) },
+    ]
+}
+
+// 6 m x 5 m, walls 2.6 m, a door opening (1.2 m x 2.1 m) in the +X wall, a pitched roof (30
+// degrees, ridge along X), stepped gable fills under it and a stone chimney. The floor is 0.1 m: a step the
+// player walks over.
+mesh #1108 mesh_cabin {
+    parts = [
+        { shape = "box", size = (6.0, 5.0, 0.1), at = (0.0, 0.0, 0.05), color = (0.36, 0.25, 0.15) },
+        { shape = "box", size = (0.2, 5.0, 2.6), at = (-2.9, 0.0, 1.3), color = (0.47, 0.33, 0.2) },
+        { shape = "box", size = (6.0, 0.2, 2.6), at = (0.0, 2.4, 1.3), color = (0.47, 0.33, 0.2) },
+        { shape = "box", size = (6.0, 0.2, 2.6), at = (0.0, -2.4, 1.3), color = (0.47, 0.33, 0.2) },
+        { shape = "box", size = (0.2, 1.9, 2.6), at = (2.9, -1.55, 1.3), color = (0.47, 0.33, 0.2) },
+        { shape = "box", size = (0.2, 1.9, 2.6), at = (2.9, 1.55, 1.3), color = (0.47, 0.33, 0.2) },
+        { shape = "box", size = (0.2, 1.2, 0.5), at = (2.9, 0.0, 2.35), color = (0.47, 0.33, 0.2) },
+        { shape = "box", size = (0.26, 0.12, 2.2), at = (3.0, -0.66, 1.1), color = (0.3, 0.2, 0.11) },
+        { shape = "box", size = (0.26, 0.12, 2.2), at = (3.0, 0.66, 1.1), color = (0.3, 0.2, 0.11) },
+        { shape = "box", size = (0.26, 1.44, 0.12), at = (3.0, 0.0, 2.16), color = (0.3, 0.2, 0.11) },
+        { shape = "box", size = (0.2, 4.2, 0.4), at = (-2.9, 0.0, 2.8), color = (0.47, 0.33, 0.2) },
+        { shape = "box", size = (0.2, 4.2, 0.4), at = (2.9, 0.0, 2.8), color = (0.47, 0.33, 0.2) },
+        { shape = "box", size = (0.2, 2.8, 0.4), at = (-2.9, 0.0, 3.2), color = (0.47, 0.33, 0.2) },
+        { shape = "box", size = (0.2, 2.8, 0.4), at = (2.9, 0.0, 3.2), color = (0.47, 0.33, 0.2) },
+        { shape = "box", size = (0.2, 1.4, 0.4), at = (-2.9, 0.0, 3.6), color = (0.47, 0.33, 0.2) },
+        { shape = "box", size = (0.2, 1.4, 0.4), at = (2.9, 0.0, 3.6), color = (0.47, 0.33, 0.2) },
+        { shape = "box", size = (6.6, 3.3, 0.15), at = (0.0, 1.4, 3.41), rot = (0.9659, -0.2588, 0.0, 0.0), color = (0.35, 0.18, 0.12) },
+        { shape = "box", size = (6.6, 3.3, 0.15), at = (0.0, -1.4, 3.41), rot = (0.9659, 0.2588, 0.0, 0.0), color = (0.35, 0.18, 0.12) },
+        { shape = "box", size = (6.7, 0.2, 0.2), at = (0.0, 0.0, 4.25), color = (0.28, 0.15, 0.1) },
+        { shape = "box", size = (0.5, 0.5, 2.0), at = (-2.2, 1.3, 3.9), color = (0.45, 0.44, 0.42) },
+    ]
+}
+
+// Warden Mara: a cloak cone over a capsule body, scarf, head, eyes (so she faces +X), hat.
+mesh #1109 mesh_mara {
+    parts = [
+        { shape = "cone", size = (0.8, 0.8, 1.3), at = (0.0, 0.0, 0.65), color = (0.2, 0.28, 0.23) },
+        { shape = "capsule", size = (0.5, 0.5, 1.5), at = (0.0, 0.0, 0.75), color = (0.26, 0.34, 0.28) },
+        { shape = "cylinder", size = (0.36, 0.36, 0.09), at = (0.0, 0.0, 1.44), color = (0.55, 0.15, 0.12) },
+        { shape = "sphere", size = (0.26, 0.26, 0.29), at = (0.0, 0.0, 1.62), color = (0.85, 0.66, 0.52) },
+        { shape = "sphere", size = (0.035, 0.035, 0.035), at = (0.115, 0.05, 1.65), color = (0.08, 0.06, 0.05) },
+        { shape = "sphere", size = (0.035, 0.035, 0.035), at = (0.115, -0.05, 1.65), color = (0.08, 0.06, 0.05) },
+        { shape = "cylinder", size = (0.52, 0.52, 0.03), at = (0.0, 0.0, 1.74), color = (0.3, 0.22, 0.14) },
+        { shape = "cylinder", size = (0.27, 0.27, 0.17), at = (0.0, 0.0, 1.835), color = (0.3, 0.22, 0.14) },
+    ]
+}
+
+// The sentinel: a glowing orb in two dark rings. Its emissive is off while dormant.
+mesh #1110 mesh_sentinel {
+    parts = [
+        { shape = "sphere", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25), color = (0.45, 0.75, 1.0), emissive = 2.5 },
+        { shape = "cylinder", size = (0.62, 0.62, 0.04), at = (0.0, 0.0, 0.25), color = (0.2, 0.22, 0.26) },
+        { shape = "cylinder", size = (0.62, 0.62, 0.04), at = (0.0, 0.0, 0.25), rot = (0.7071, 0.7071, 0.0, 0.0), color = (0.2, 0.22, 0.26) },
+    ]
+}
+
+mesh #1111 mesh_pedestal {
+    parts = [
+        { shape = "box", size = (0.8, 0.8, 0.12), at = (0.0, 0.0, 0.06), color = (0.42, 0.41, 0.4) },
+        { shape = "box", size = (0.55, 0.55, 0.78), at = (0.0, 0.0, 0.51), color = (0.48, 0.47, 0.45) },
+        { shape = "box", size = (0.75, 0.75, 0.1), at = (0.0, 0.0, 0.95), color = (0.42, 0.41, 0.4) },
+    ]
+}
+
+// The mine (GAME.md, Mine kit). Origin at the mouth, floor top at z = 0; the corridor runs -X.
+//   corridor: inner x -19..0 (18 m to the chamber wall), y -1.5..1.5, z 0..3
+//   chamber:  inner x -29..-19, y -5..5, z 0..4 (centre (-24, 0) = cell (-1, 0) local (48, 44))
+// Walls, roofs and floors are 1 m rock (floors 0.5 m); the mouth (+X) stays open. A rock face
+// rings the mouth, rock fills the sides, a mound covers the roofs: one block of hill outside.
+// Timber frames hold the corridor and the chamber.
+mesh #1112 mesh_mine_kit {
+    parts = [
+        { shape = "box", size = (19.0, 5.0, 0.5), at = (-9.5, 0.0, -0.25), color = (0.3, 0.27, 0.24) },
+        { shape = "box", size = (19.0, 1.0, 3.0), at = (-9.5, 2.0, 1.5), color = (0.36, 0.33, 0.3) },
+        { shape = "box", size = (19.0, 1.0, 3.0), at = (-9.5, -2.0, 1.5), color = (0.36, 0.33, 0.3) },
+        { shape = "box", size = (19.0, 5.0, 1.0), at = (-9.5, 0.0, 3.5), color = (0.34, 0.31, 0.28) },
+        { shape = "box", size = (12.0, 12.0, 0.5), at = (-24.0, 0.0, -0.25), color = (0.3, 0.27, 0.24) },
+        { shape = "box", size = (1.0, 12.0, 4.0), at = (-29.5, 0.0, 2.0), color = (0.36, 0.33, 0.3) },
+        { shape = "box", size = (12.0, 1.0, 4.0), at = (-24.0, 5.5, 2.0), color = (0.36, 0.33, 0.3) },
+        { shape = "box", size = (12.0, 1.0, 4.0), at = (-24.0, -5.5, 2.0), color = (0.36, 0.33, 0.3) },
+        { shape = "box", size = (1.0, 3.5, 4.0), at = (-18.5, 3.25, 2.0), color = (0.36, 0.33, 0.3) },
+        { shape = "box", size = (1.0, 3.5, 4.0), at = (-18.5, -3.25, 2.0), color = (0.36, 0.33, 0.3) },
+        { shape = "box", size = (1.0, 3.0, 1.0), at = (-18.5, 0.0, 3.5), color = (0.36, 0.33, 0.3) },
+        { shape = "box", size = (12.0, 12.0, 1.0), at = (-24.0, 0.0, 4.5), color = (0.34, 0.31, 0.28) },
+        { shape = "box", size = (1.0, 4.5, 5.5), at = (-0.5, 4.75, 2.75), color = (0.4, 0.37, 0.33) },
+        { shape = "box", size = (1.0, 4.5, 5.5), at = (-0.5, -4.75, 2.75), color = (0.4, 0.37, 0.33) },
+        { shape = "box", size = (1.0, 5.0, 1.5), at = (-0.5, 0.0, 4.75), color = (0.4, 0.37, 0.33) },
+        { shape = "box", size = (17.0, 4.5, 4.6), at = (-9.5, 4.75, 2.3), color = (0.38, 0.35, 0.31) },
+        { shape = "box", size = (17.0, 4.5, 4.6), at = (-9.5, -4.75, 2.3), color = (0.38, 0.35, 0.31) },
+        { shape = "box", size = (13.0, 1.0, 4.6), at = (-24.5, 6.5, 2.3), color = (0.38, 0.35, 0.31) },
+        { shape = "box", size = (13.0, 1.0, 4.6), at = (-24.5, -6.5, 2.3), color = (0.38, 0.35, 0.31) },
+        { shape = "box", size = (30.0, 14.0, 2.0), at = (-15.5, 0.0, 5.6), rot = (0.9997, 0.0, 0.0, 0.0262), color = (0.38, 0.35, 0.31) },
+        { shape = "box", size = (14.0, 9.0, 2.5), at = (-23.0, 1.0, 7.2), rot = (0.9990, 0.0, 0.0436, 0.0), color = (0.41, 0.38, 0.34) },
+        { shape = "box", size = (0.25, 0.25, 2.9), at = (-0.4, 1.35, 1.45), color = (0.4, 0.27, 0.15) },
+        { shape = "box", size = (0.25, 0.25, 2.9), at = (-0.4, -1.35, 1.45), color = (0.4, 0.27, 0.15) },
+        { shape = "box", size = (0.3, 3.0, 0.25), at = (-0.4, 0.0, 2.875), color = (0.4, 0.27, 0.15) },
+        { shape = "box", size = (0.25, 0.25, 2.9), at = (-6.0, 1.35, 1.45), color = (0.4, 0.27, 0.15) },
+        { shape = "box", size = (0.25, 0.25, 2.9), at = (-6.0, -1.35, 1.45), color = (0.4, 0.27, 0.15) },
+        { shape = "box", size = (0.25, 3.0, 0.25), at = (-6.0, 0.0, 2.875), color = (0.4, 0.27, 0.15) },
+        { shape = "box", size = (0.25, 0.25, 2.9), at = (-12.0, 1.35, 1.45), color = (0.4, 0.27, 0.15) },
+        { shape = "box", size = (0.25, 0.25, 2.9), at = (-12.0, -1.35, 1.45), color = (0.4, 0.27, 0.15) },
+        { shape = "box", size = (0.25, 3.0, 0.25), at = (-12.0, 0.0, 2.875), color = (0.4, 0.27, 0.15) },
+        { shape = "box", size = (0.3, 0.3, 4.0), at = (-20.0, 4.6, 2.0), color = (0.4, 0.27, 0.15) },
+        { shape = "box", size = (0.3, 0.3, 4.0), at = (-20.0, -4.6, 2.0), color = (0.4, 0.27, 0.15) },
+        { shape = "box", size = (0.3, 0.3, 4.0), at = (-28.0, 4.6, 2.0), color = (0.4, 0.27, 0.15) },
+        { shape = "box", size = (0.3, 0.3, 4.0), at = (-28.0, -4.6, 2.0), color = (0.4, 0.27, 0.15) },
+        { shape = "box", size = (0.3, 9.5, 0.3), at = (-24.0, 0.0, 3.8), color = (0.4, 0.27, 0.15) },
+    ]
+}

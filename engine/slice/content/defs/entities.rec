@@ -1,0 +1,114 @@
+// What things are (the Definition layer): items, props, NPCs, fixtures and the player. A
+// placement's `def` names one. Fields: title (HUD name), mesh, collision, focus (where
+// interaction aims, entity frame), light { color radius at intensity }, stackable, dialogue,
+// follow { distance hover speed }. README.md has the full list.
+//
+// IDs: definitions #1301-#13ff.
+
+player #1301 def_player {
+    title = "You"
+    collision = @col_player
+    walk_speed = 4.5
+    run_speed = 7.5
+    jump_height = 1.1
+    air_control = 0.3
+    eye_height = 1.65
+    radius = 0.35
+    height = 1.8
+    interact_range = 2.6
+    interact_cone = 25.0            // degrees
+    pitch_limit = 85.0              // degrees
+}
+
+// ---- items: picked up with E
+
+item #1310 item_lantern {
+    title = "Mara's lantern"
+    mesh = @mesh_lantern
+    collision = @col_lantern
+    focus = (0.0, 0.0, 0.15)
+    light = { color = (1.0, 0.75, 0.4), radius = 6.0, at = (0.0, 0.0, 0.12), intensity = 1.5 }
+}
+
+item #1311 item_coin {
+    title = "Old coin"
+    mesh = @mesh_coin
+    collision = @col_coin
+    focus = (0.0, 0.0, 0.03)
+    stackable = true
+}
+
+item #1312 item_apple {
+    title = "Apple"
+    mesh = @mesh_apple
+    collision = @col_apple
+    focus = (0.0, 0.0, 0.05)
+    stackable = true
+}
+
+// ---- props: physics things to knock over
+
+prop #1320 prop_crate {
+    title = "Supply crate"
+    mesh = @mesh_crate
+    collision = @col_crate
+}
+
+prop #1321 prop_barrel {
+    title = "Barrel"
+    mesh = @mesh_barrel
+    collision = @col_barrel
+}
+
+// ---- NPCs
+
+npc #1330 npc_mara {
+    title = "Warden Mara"
+    mesh = @mesh_mara
+    collision = @col_mara
+    focus = (0.0, 0.0, 1.4)
+    dialogue = @dlg_mara
+}
+
+npc #1331 npc_sentinel {
+    title = "Sentinel"
+    mesh = @mesh_sentinel
+    collision = @col_sentinel
+    focus = (0.0, 0.0, 0.25)
+    light = { color = (0.45, 0.7, 1.0), radius = 7.0, at = (0.0, 0.0, 0.25), intensity = 1.5 }
+    follow = { distance = 3.0, hover = 2.2, speed = 6.0 }
+}
+
+// ---- fixtures: static things
+
+fixture #1340 fixture_campfire {
+    title = "Campfire"
+    mesh = @mesh_campfire
+    collision = @col_campfire
+    light = { color = (1.0, 0.62, 0.3), radius = 12.0, at = (0.0, 0.0, 0.8), intensity = 2.5 }
+}
+
+fixture #1341 fixture_lamp_post {
+    title = "Lamp post"
+    mesh = @mesh_lamp_post
+    collision = @col_lamp_post
+    light = { color = (1.0, 0.78, 0.45), radius = 10.0, at = (0.42, 0.0, 2.2), intensity = 1.8 }
+}
+
+fixture #1342 fixture_cabin {
+    title = "Cabin"
+    mesh = @mesh_cabin
+    collision = @col_cabin
+}
+
+fixture #1343 fixture_mine_kit {
+    title = "Old mine"
+    mesh = @mesh_mine_kit
+    collision = @col_mine_kit
+}
+
+fixture #1344 fixture_pedestal {
+    title = "Pedestal"
+    mesh = @mesh_pedestal
+    collision = @col_pedestal
+}

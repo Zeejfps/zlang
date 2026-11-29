@@ -1,0 +1,169 @@
+// The trial's stand-in for the shell: a physics sync without physics, and a scripted player that
+// walks, looks, interacts and picks dialogue choices through game::Input alone.
+namespace trial {
+    error check_failed{ what: []u8 }
+
+    // The trial's terrain: flat, at this height.
+    const GROUND_Z: f32 = 12.0
+
+    fn measure_flat_ground { pos: world::Pos } -> f32 { return GROUND_Z }
+
+    fn expect { ok: bool, what: []u8 } -> ! {
+        if not ok { return check_failed{ what } }
+    }
+
+    // ---- the stand-in sync (what the shell's physics sync does, with no collision)
+    //   1. Teleport requests: the entity moves there (and its PrevTransform, so it doesn't
+    //      smear), the request row goes.
+    //   2. Movers walk on flat ground at their wish; velocity = wish; always grounded.
+    //   3. Kinematic bodies reach their targets; Motion = the step's velocity.
+    fn run_stand_in_sync { mut world: game::World } -> ! {
+        for id at i in data::view_ids{ table = world.now.teleports } {
+            let to = data::view_rows{ table = world.now.teleports }[i].to
+            if data::find_row{ table = world.now.transforms, id } is some{ value = t } { t.pos = to }
+            if data::find_row{ table = world.prev, id } is some{ value = p } { p.pos = to }
+        }
+        data::clear_rows{ table = &world.now.teleports }
+        for id at i in data::view_ids{ table = world.now.movers } {
+            let m = data::find_row{ table = world.now.movers, id } ifnull { continue }
+            let t = data::find_row{ table = world.now.transforms, id } ifnull { continue }
+            t.pos = world::offset_pos{ p = t.pos, d = math::vec3::scale{ v = m.wish, s = game::TICK } }
+            t.pos.z = GROUND_Z
+            m.velocity = m.wish
+            m.grounded = true
+        }
+        for id at i in data::view_ids{ table = world.now.kinematics } {
+            let target = data::view_rows{ table = world.now.kinematics }[i].target
+            let t = data::find_row{ table = world.now.transforms, id } ifnull { continue }
+            let step = world::delta_pos{ a = target, b = t.pos }
+            t.pos = target
+            if data::find_row{ table = world.now.motions, id } is some{ value = m } {
+                m.linear = math::vec3::scale{ v = step, s = 1.0 / game::TICK }
+            }
+        }
+    }
+
+    // ---- the scripted player
+
+    // What the script watches across ticks: when the sentinel woke, and whether that was the
+    // tick the player crossed into the trigger.
+    struct Watch {
+        sentinel: data::Id,
+        trigger: data::Id,
+        woke_tick: u64,
+        woke_on_entry: bool,
+        pending_contact: ?game::ContactEvent,
+    }
+
+    fn make_watch { world: game::World } -> !Watch {
+        return Watch{
+            sentinel = try find_named{ world, name = "sentinel" },
+            trigger = try find_named{ world, name = "mine_trigger" },
+            woke_tick = 0,
+            woke_on_entry = false,
+            pending_contact = null,
+        }
+    }
+
+    fn find_named { world: game::World, name: []u8 } -> !data::Id {
+        return data::find_id_of{ set = world.records, name } ifnull { return check_failed{ what = name } }
+    }
+
+    fn find_player_pos { world: game::World } -> !world::Pos {
+        let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return check_failed{ what = "the player has a transform" } }
+        return t.pos
+    }
+
+    fn is_player_in { world: game::World, volume: data::Id } -> !bool {
+        let v = data::get_row{ table = world.now.volumes, id = volume } ifnull { return check_failed{ what = "the volume exists" } }
+        let feet = try find_player_pos{ world }
+        let probe = world::offset_pos{ p = feet, d = math::Vec3{ x = 0.0, y = 0.0, z = world.defs.player.height * 0.5 } }
+        return world::contains_point{ v, p = probe }
+    }
+
+    // One tick: logic, the stand-in sync (and a scripted contact, if one is pending), reactions.
+    fn run_tick { mut world: game::World, input: game::Input, mut watch: Watch } -> ! {
+        let was_dormant = data::has_row{ table = world.now.dormant, id = watch.sentinel }
+        let was_inside = try is_player_in{ world, volume = watch.trigger }
+        try game::step_logic{ &world, input }
+        try run_stand_in_sync{ &world }
+        if watch.pending_contact is some{ value = c } {
+            try list::push{ list = &world.contacts, item = c }
+            watch.pending_contact = null
+        }
+        try game::react_to_physics{ &world }
+        if was_dormant and not data::has_row{ table = world.now.dormant, id = watch.sentinel } {
+            watch.woke_tick = game::find_tick{ world }
+            watch.woke_on_entry = not was_inside and try is_player_in{ world, volume = watch.trigger }
+        }
+    }
+
+    fn run_idle { mut world: game::World, mut watch: Watch, ticks: u32 } -> ! {
+        for _ in 0..ticks { try run_tick{ &world, input = game::Input{ .. }, &watch } }
+    }
+
+    // Walks the player to `target` (horizontally), turning towards it each tick; at most 60 s.
+    fn walk_to { mut world: game::World, mut watch: Watch, target: world::Pos, run: bool } -> ! {
+        let pdef = world.defs.player
+        let speed = if run { pdef.run_speed } else { pdef.walk_speed }
+        for _ in 0..3600 {
+            let at = try find_player_pos{ world }
+            let d = world::delta_pos{ a = target, b = at }
+            let dist = math::sqrtf{ x = d.x * d.x + d.y * d.y }
+            if dist < 0.02 { return }
+            let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return check_failed{ what = "the player has a Player row" } }
+            let yaw_delta = game::wrap_angle{ a = math::atan2f{ y = d.y, x = d.x } - p.yaw }
+            let forward = math::min{ a = 1.0, b = dist / (speed * game::TICK) }
+            try run_tick{ &world, input = game::Input{ move_forward = forward, yaw_delta, run, .. }, &watch }
+        }
+        return check_failed{ what = "walk_to: arrived within 60 s" }
+    }
+
+    // Turns the view onto the entity's focus point (one tick), checks the crosshair is on it,
+    // then presses E (another tick).
+    fn interact_with { mut world: game::World, mut watch: Watch, id: data::Id } -> ! {
+        let t = data::get_row{ table = world.now.transforms, id } ifnull { return check_failed{ what = "the target has a transform" } }
+        let inst = data::get_row{ table = world.now.instances, id } ifnull { return check_failed{ what = "the target is an instance" } }
+        let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { return check_failed{ what = "the target has a definition" } }
+        let focus = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
+        let eye = game::describe_eye{ world } ifnull { return check_failed{ what = "the player has an eye" } }
+        let d = world::delta_pos{ a = focus, b = eye.pos }
+        let flat = math::sqrtf{ x = d.x * d.x + d.y * d.y }
+        let yaw_delta = game::wrap_angle{ a = math::atan2f{ y = d.y, x = d.x } - eye.yaw }
+        let pitch_delta = math::atan2f{ y = d.z, x = flat } - eye.pitch
+        try run_tick{ &world, input = game::Input{ yaw_delta, pitch_delta, .. }, &watch }
+        let aimed = game::find_target{ world } ifnull { return check_failed{ what = "interact_with: the crosshair is on something" } }
+        try expect{ ok = aimed == id, what = "interact_with: the crosshair is on the target" }
+        try run_tick{ &world, input = game::Input{ interact = true, .. }, &watch }
+    }
+
+    fn choose { mut world: game::World, mut watch: Watch, n: i32 } -> ! {
+        try run_tick{ &world, input = game::Input{ choice = n, .. }, &watch }
+    }
+
+    fn find_stage { world: game::World, quest: data::Id } -> i32 {
+        let q = data::get_row{ table = world.now.quests, id = quest } ifnull { return -1 }
+        return q.stage
+    }
+
+    fn find_talk_node_name { world: game::World } -> []u8 {
+        let node = game::find_talk_node{ world } ifnull { return "" }
+        return node.name
+    }
+
+    fn count_held_named { world: game::World, name: []u8 } -> !i32 {
+        let def = try find_named{ world, name }
+        return game::count_held{ world, owner = world.player, def }
+    }
+
+    // The position `name`'s placement has, as loaded.
+    fn find_place { world: game::World, name: []u8 } -> !world::Pos {
+        let id = try find_named{ world, name }
+        let t = data::get_row{ table = world.base.transforms, id } ifnull { return check_failed{ what = name } }
+        return t.pos
+    }
+
+    fn make_spot { cx: i32, cy: i32, x: f32, y: f32 } -> world::Pos {
+        return world::make_pos{ cx, cy, x, y, z = GROUND_Z }
+    }
+}

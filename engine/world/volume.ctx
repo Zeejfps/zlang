@@ -1,0 +1,80 @@
+// Volumes (PLAN.md, Volumes): a box in a worldspace plus the property types that hold inside it.
+// A volume is a shape and a set of property kinds; what a property means in detail (an
+// Interior's ambient light, a Territory's name) is the game's data, keyed by the volume's ID.
+//
+// Point query: a linear scan over the volumes given. A spatial index is excluded: the slice has
+// three volumes (GAME.md, Volumes).
+//
+// Overlap: each property kind resolves on its own, and the innermost volume wins, which is the
+// smallest by volume among those that contain the point and have that property. Equal volumes:
+// the first in the slice given.
+namespace world {
+    // The property kinds of PLAN.md's table. A volume holds a set of them (`properties`, one bit
+    // each: `make_property_bit`).
+    enum Property: u8 { interior, audio, weather, trigger, territory, hazard, water }
+
+    const PROPERTY_COUNT: u8 = 7
+
+    // An oriented box: `center` in the worldspace, `half` its half extents in meters along its own
+    // axes, `rot` turning its axes into the world's.
+    struct Volume { center: Pos, half: math::Vec3, rot: math::Quat, properties: u32 }
+
+    fn make_property_bit { property: Property } -> u32 {
+        return @as(u32, 1) << @as(u32, @as(u8, property))
+    }
+
+    fn has_property { v: Volume, property: Property } -> bool {
+        return (v.properties & make_property_bit{ property }) != 0
+    }
+
+    // The property's name as records write it: `interior`, `trigger`, ...
+    fn name_property { property: Property } -> []u8 {
+        return match property {
+            interior => "interior",
+            audio => "audio",
+            weather => "weather",
+            trigger => "trigger",
+            territory => "territory",
+            hazard => "hazard",
+            water => "water",
+        }
+    }
+
+    // The property kind the record name stands for, or null.
+    fn find_property { name: []u8 } -> ?Property {
+        for i in 0..PROPERTY_COUNT {
+            let p = @as(Property, i)
+            if name_property{ property = p } == name { return p }
+        }
+        return null
+    }
+
+    // Whether p is inside the box or on its boundary.
+    fn contains_point { v: Volume, p: Pos } -> bool {
+        let d = delta_pos{ a = p, b = v.center }
+        let local = math::quat::rotate{ q = math::quat::conjugate{ q = v.rot }, v = d }
+        return math::abs{ x = local.x } <= v.half.x
+            and math::abs{ x = local.y } <= v.half.y
+            and math::abs{ x = local.z } <= v.half.z
+    }
+
+    // The box's volume in cubic meters: what "innermost" compares.
+    fn measure_volume { v: Volume } -> f32 {
+        return 8.0 * v.half.x * v.half.y * v.half.z
+    }
+
+    // The index in `volumes` of the innermost volume with `property` that contains p, or null.
+    fn find_innermost { volumes: []Volume, property: Property, p: Pos } -> ?usize {
+        let mut best: ?usize = null
+        let mut best_size: f32 = 0.0
+        for v at i in volumes {
+            if not has_property{ v, property } or not contains_point{ v, p } { continue }
+            let size = measure_volume{ v }
+            if best == null or size < best_size {
+                best = i
+                best_size = size
+            }
+        }
+        return best
+    }
+}

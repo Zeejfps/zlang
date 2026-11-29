@@ -1,0 +1,70 @@
+namespace world_tests {
+    fn make_box { cx: i32, cy: i32, x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32, properties: u32 } -> world::Volume {
+        return world::Volume{
+            center = world::make_pos{ cx, cy, x, y, z },
+            half = math::Vec3{ x = hx, y = hy, z = hz },
+            rot = math::quat::identity{},
+            properties,
+        }
+    }
+
+    #test
+    fn a_box_contains_its_inside_and_boundary { mut t: Test } {
+        let v = make_box{ cx = 0, cy = 0, x = 10.0, y = 10.0, z = 0.0, hx = 2.0, hy = 1.0, hz = 3.0, properties = 0 }
+        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 11.5, y = 10.5, z = 2.0 } })
+        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 12.0, y = 10.0, z = 0.0 } })
+        @expect(&t, not world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 12.1, y = 10.0, z = 0.0 } })
+        @expect(&t, not world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 10.0, y = 11.2, z = 0.0 } })
+        @expect(&t, not world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 10.0, y = 10.0, z = -3.5 } })
+    }
+
+    #test
+    fn a_box_across_a_cell_border_contains_both_sides { mut t: Test } {
+        // Centered on the border between cells (-1, 0) and (0, 0).
+        let v = make_box{ cx = 0, cy = 0, x = 0.0, y = 50.0, z = 0.0, hx = 4.0, hy = 4.0, hz = 4.0, properties = 0 }
+        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = -1, cy = 0, x = 125.0, y = 50.0, z = 0.0 } })
+        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 3.0, y = 52.0, z = 0.0 } })
+        @expect(&t, not world::contains_point{ v, p = world::make_pos{ cx = -1, cy = 0, x = 123.0, y = 50.0, z = 0.0 } })
+    }
+
+    #test
+    fn a_rotated_box_turns_its_extents { mut t: Test } {
+        // A long thin box along x, turned 90 degrees about z: long along y.
+        let mut v = make_box{ cx = 0, cy = 0, x = 50.0, y = 50.0, z = 0.0, hx = 5.0, hy = 0.5, hz = 1.0, properties = 0 }
+        v.rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = math::PI * 0.5 }
+        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 50.0, y = 54.0, z = 0.0 } })
+        @expect(&t, not world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 54.0, y = 50.0, z = 0.0 } })
+    }
+
+    #test
+    fn the_innermost_volume_wins_per_property { mut t: Test } {
+        let interior = world::make_property_bit{ property = world::Property::interior }
+        let territory = world::make_property_bit{ property = world::Property::territory }
+        let trigger = world::make_property_bit{ property = world::Property::trigger }
+        let volumes: [3]world::Volume = [
+            make_box{ cx = 0, cy = 0, x = 50.0, y = 50.0, z = 0.0, hx = 20.0, hy = 20.0, hz = 10.0, properties = territory },
+            make_box{ cx = 0, cy = 0, x = 50.0, y = 50.0, z = 0.0, hx = 5.0, hy = 5.0, hz = 3.0, properties = interior | territory },
+            make_box{ cx = 0, cy = 0, x = 52.0, y = 50.0, z = 0.0, hx = 0.5, hy = 5.0, hz = 3.0, properties = trigger },
+        ]
+        let inside = world::make_pos{ cx = 0, cy = 0, x = 52.0, y = 50.0, z = 1.0 }
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::territory, p = inside } == 1)
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::interior, p = inside } == 1)
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::trigger, p = inside } == 2)
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::water, p = inside } == null)
+        // Out of the small boxes: the big territory alone.
+        let outer = world::make_pos{ cx = 0, cy = 0, x = 65.0, y = 50.0, z = 1.0 }
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::territory, p = outer } == 0)
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::interior, p = outer } == null)
+        let away = world::make_pos{ cx = 3, cy = 0, x = 65.0, y = 50.0, z = 1.0 }
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::territory, p = away } == null)
+    }
+
+    #test
+    fn property_names_round_trip { mut t: Test } {
+        for i in 0..world::PROPERTY_COUNT {
+            let p = @as(world::Property, i)
+            @expect(&t, world::find_property{ name = world::name_property{ property = p } } == p)
+        }
+        @expect(&t, world::find_property{ name = "lava" } == null)
+    }
+}

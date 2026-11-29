@@ -1,0 +1,351 @@
+// The game's components and their record codecs (engine/data's pattern: a kind, a read fn and a
+// write fn). A component holds numbers, IDs and enums only, so `==` decides "changed" for saves.
+// Who writes each one is in README.md's component list.
+namespace game {
+    // Where an entity is. For an entity with a Body only the physics sync writes it (PLAN.md, One
+    // writer); logic asks with a Teleport.
+    struct Transform { pos: world::Pos, rot: math::Quat }
+
+    // Velocities in m/s and rad/s, written by the sync.
+    struct Motion { linear: math::Vec3, angular: math::Vec3 }
+
+    // "This entity is in physics, with that collision record."
+    struct Body { collision: data::Id }
+
+    // The player's character: logic writes `wish` (horizontal velocity, m/s) and `jump`, the sync
+    // writes `velocity` and `grounded`.
+    struct Mover { wish: math::Vec3, jump: bool, velocity: math::Vec3, grounded: bool }
+
+    // A kinematic body's goal for the next step, written by logic each tick.
+    struct Kinematic { target: world::Pos }
+
+    // A request: the sync moves the entity there before the next step and removes the row.
+    struct Teleport { to: world::Pos }
+
+    // Which definition an entity is an instance of.
+    struct Instance { def: data::Id }
+
+    // The player's look angles (radians: yaw from +X towards +Y, pitch up) and HUD state.
+    struct Player { yaw: f32, pitch: f32, inventory_open: bool }
+
+    // An item held by `owner`. A held item has no Transform and no Body.
+    struct Contained { owner: data::Id }
+
+    // How many of an item one entity stands for (coins stack).
+    struct Stack { count: i32 }
+
+    // On a quest record's ID: its stage.
+    struct Quest { stage: i32 }
+
+    // On the player while talking: the NPC, its dialogue record and the node (index in the
+    // dialogue's `nodes`).
+    struct Talk { npc: data::Id, dialogue: data::Id, node: i32 }
+
+    // A tag: not started (PLAN.md, Activation). Woken entities lose it, once.
+    struct Dormant {}
+
+    // Follows `target` (the definition's `follow` block says how).
+    struct Follower { target: data::Id }
+
+    // On the player: the innermost volume per property kind as of the last react_to_physics, NONE
+    // where none. Entering a Trigger is a change of `trigger`.
+    struct Occupant { interior: data::Id, trigger: data::Id, territory: data::Id }
+
+    // On the session record: the fixed-tick world clock.
+    struct Clock { tick: u64 }
+
+    enum ToastKind: u8 { message, picked_up, received, handed_over }
+
+    // On the session record: the toast showing until `until` (a tick). `subject` is a message
+    // record for `message`, an item definition otherwise; `since` is the tick it was set.
+    struct Toast { kind: ToastKind, subject: data::Id, count: i32, since: u64, until: u64 }
+
+    // On a bark record: no bark before this tick.
+    struct Cooldown { until: u64 }
+
+    // ---- codecs
+
+    fn read_transform { rec: data::Record } -> !Transform {
+        return Transform{
+            pos = try data::get_pos{ rec, field = "pos" },
+            rot = try data::get_quat_or{ rec, field = "rot", default = math::quat::identity{} },
+        }
+    }
+    fn write_transform { row: Transform, mut b: data::Builder } -> ! {
+        try data::put_pos{ &b, field = "pos", v = row.pos }
+        try data::put_quat{ &b, field = "rot", v = row.rot }
+    }
+    fn make_transform_codec {} -> data::Codec(Transform) {
+        return data::Codec{ kind = "transform", read = read_transform, write = write_transform }
+    }
+
+    fn read_motion { rec: data::Record } -> !Motion {
+        return Motion{
+            linear = try data::get_vec3_or{ rec, field = "linear", default = math::vec3::zero{} },
+            angular = try data::get_vec3_or{ rec, field = "angular", default = math::vec3::zero{} },
+        }
+    }
+    fn write_motion { row: Motion, mut b: data::Builder } -> ! {
+        try data::put_vec3{ &b, field = "linear", v = row.linear }
+        try data::put_vec3{ &b, field = "angular", v = row.angular }
+    }
+    fn make_motion_codec {} -> data::Codec(Motion) {
+        return data::Codec{ kind = "motion", read = read_motion, write = write_motion }
+    }
+
+    fn read_body { rec: data::Record } -> !Body {
+        return Body{ collision = try data::get_id{ rec, field = "collision" } }
+    }
+    fn write_body { row: Body, mut b: data::Builder } -> ! {
+        try data::put_id{ &b, field = "collision", v = row.collision }
+    }
+    fn make_body_codec {} -> data::Codec(Body) {
+        return data::Codec{ kind = "body", read = read_body, write = write_body }
+    }
+
+    fn read_mover { rec: data::Record } -> !Mover {
+        return Mover{
+            wish = try data::get_vec3_or{ rec, field = "wish", default = math::vec3::zero{} },
+            jump = try data::get_bool_or{ rec, field = "jump", default = false },
+            velocity = try data::get_vec3_or{ rec, field = "velocity", default = math::vec3::zero{} },
+            grounded = try data::get_bool_or{ rec, field = "grounded", default = false },
+        }
+    }
+    fn write_mover { row: Mover, mut b: data::Builder } -> ! {
+        try data::put_vec3{ &b, field = "wish", v = row.wish }
+        try data::put_bool{ &b, field = "jump", v = row.jump }
+        try data::put_vec3{ &b, field = "velocity", v = row.velocity }
+        try data::put_bool{ &b, field = "grounded", v = row.grounded }
+    }
+    fn make_mover_codec {} -> data::Codec(Mover) {
+        return data::Codec{ kind = "mover", read = read_mover, write = write_mover }
+    }
+
+    fn read_kinematic { rec: data::Record } -> !Kinematic {
+        return Kinematic{ target = try data::get_pos{ rec, field = "target" } }
+    }
+    fn write_kinematic { row: Kinematic, mut b: data::Builder } -> ! {
+        try data::put_pos{ &b, field = "target", v = row.target }
+    }
+    fn make_kinematic_codec {} -> data::Codec(Kinematic) {
+        return data::Codec{ kind = "kinematic", read = read_kinematic, write = write_kinematic }
+    }
+
+    fn read_teleport { rec: data::Record } -> !Teleport {
+        return Teleport{ to = try data::get_pos{ rec, field = "to" } }
+    }
+    fn write_teleport { row: Teleport, mut b: data::Builder } -> ! {
+        try data::put_pos{ &b, field = "to", v = row.to }
+    }
+    fn make_teleport_codec {} -> data::Codec(Teleport) {
+        return data::Codec{ kind = "teleport", read = read_teleport, write = write_teleport }
+    }
+
+    fn read_instance { rec: data::Record } -> !Instance {
+        return Instance{ def = try data::get_id{ rec, field = "def" } }
+    }
+    fn write_instance { row: Instance, mut b: data::Builder } -> ! {
+        try data::put_id{ &b, field = "def", v = row.def }
+    }
+    fn make_instance_codec {} -> data::Codec(Instance) {
+        return data::Codec{ kind = "instance", read = read_instance, write = write_instance }
+    }
+
+    fn read_player { rec: data::Record } -> !Player {
+        return Player{
+            yaw = try data::get_f32_or{ rec, field = "yaw", default = 0.0 },
+            pitch = try data::get_f32_or{ rec, field = "pitch", default = 0.0 },
+            inventory_open = try data::get_bool_or{ rec, field = "inventory_open", default = false },
+        }
+    }
+    fn write_player { row: Player, mut b: data::Builder } -> ! {
+        try data::put_f32{ &b, field = "yaw", v = row.yaw }
+        try data::put_f32{ &b, field = "pitch", v = row.pitch }
+        try data::put_bool{ &b, field = "inventory_open", v = row.inventory_open }
+    }
+    fn make_player_codec {} -> data::Codec(Player) {
+        return data::Codec{ kind = "player", read = read_player, write = write_player }
+    }
+
+    fn read_contained { rec: data::Record } -> !Contained {
+        return Contained{ owner = try data::get_id{ rec, field = "owner" } }
+    }
+    fn write_contained { row: Contained, mut b: data::Builder } -> ! {
+        try data::put_id{ &b, field = "owner", v = row.owner }
+    }
+    fn make_contained_codec {} -> data::Codec(Contained) {
+        return data::Codec{ kind = "contained", read = read_contained, write = write_contained }
+    }
+
+    fn read_stack { rec: data::Record } -> !Stack {
+        return Stack{ count = try data::get_i32_or{ rec, field = "count", default = 1 } }
+    }
+    fn write_stack { row: Stack, mut b: data::Builder } -> ! {
+        try data::put_i32{ &b, field = "count", v = row.count }
+    }
+    fn make_stack_codec {} -> data::Codec(Stack) {
+        return data::Codec{ kind = "stack", read = read_stack, write = write_stack }
+    }
+
+    fn read_quest { rec: data::Record } -> !Quest {
+        return Quest{ stage = try data::get_i32_or{ rec, field = "stage", default = 0 } }
+    }
+    fn write_quest { row: Quest, mut b: data::Builder } -> ! {
+        try data::put_i32{ &b, field = "stage", v = row.stage }
+    }
+    fn make_quest_codec {} -> data::Codec(Quest) {
+        return data::Codec{ kind = "quest", read = read_quest, write = write_quest }
+    }
+
+    fn read_talk { rec: data::Record } -> !Talk {
+        return Talk{
+            npc = try data::get_id{ rec, field = "npc" },
+            dialogue = try data::get_id{ rec, field = "dialogue" },
+            node = try data::get_i32{ rec, field = "node" },
+        }
+    }
+    fn write_talk { row: Talk, mut b: data::Builder } -> ! {
+        try data::put_id{ &b, field = "npc", v = row.npc }
+        try data::put_id{ &b, field = "dialogue", v = row.dialogue }
+        try data::put_i32{ &b, field = "node", v = row.node }
+    }
+    fn make_talk_codec {} -> data::Codec(Talk) {
+        return data::Codec{ kind = "talk", read = read_talk, write = write_talk }
+    }
+
+    fn read_dormant { rec: data::Record } -> !Dormant { return Dormant{} }
+    fn write_dormant { row: Dormant, mut b: data::Builder } -> ! {}
+    fn make_dormant_codec {} -> data::Codec(Dormant) {
+        return data::Codec{ kind = "dormant", read = read_dormant, write = write_dormant }
+    }
+
+    fn read_follower { rec: data::Record } -> !Follower {
+        return Follower{ target = try data::get_id{ rec, field = "target" } }
+    }
+    fn write_follower { row: Follower, mut b: data::Builder } -> ! {
+        try data::put_id{ &b, field = "target", v = row.target }
+    }
+    fn make_follower_codec {} -> data::Codec(Follower) {
+        return data::Codec{ kind = "follower", read = read_follower, write = write_follower }
+    }
+
+    fn read_occupant { rec: data::Record } -> !Occupant {
+        return Occupant{
+            interior = try data::get_id_or{ rec, field = "interior", default = data::NONE },
+            trigger = try data::get_id_or{ rec, field = "trigger", default = data::NONE },
+            territory = try data::get_id_or{ rec, field = "territory", default = data::NONE },
+        }
+    }
+    fn write_occupant { row: Occupant, mut b: data::Builder } -> ! {
+        try data::put_id{ &b, field = "interior", v = row.interior }
+        try data::put_id{ &b, field = "trigger", v = row.trigger }
+        try data::put_id{ &b, field = "territory", v = row.territory }
+    }
+    fn make_occupant_codec {} -> data::Codec(Occupant) {
+        return data::Codec{ kind = "occupant", read = read_occupant, write = write_occupant }
+    }
+
+    fn read_clock { rec: data::Record } -> !Clock {
+        let tick = try data::get_int_or{ rec, field = "tick", default = 0 }
+        if tick < 0 { return data::wrong_type{ id = rec.id, name = rec.name, field = "tick", expected = "a tick, 0 or more" } }
+        return Clock{ tick = @as(u64, tick) }
+    }
+    fn write_clock { row: Clock, mut b: data::Builder } -> ! {
+        try data::put_int{ &b, field = "tick", v = @as(i64, row.tick) }
+    }
+    fn make_clock_codec {} -> data::Codec(Clock) {
+        return data::Codec{ kind = "clock", read = read_clock, write = write_clock }
+    }
+
+    fn name_toast_kind { kind: ToastKind } -> []u8 {
+        return match kind {
+            message => "message",
+            picked_up => "picked_up",
+            received => "received",
+            handed_over => "handed_over",
+        }
+    }
+
+    fn read_tick { rec: data::Record, field: []u8 } -> !u64 {
+        let n = try data::get_int_or{ rec, field, default = 0 }
+        if n < 0 { return data::wrong_type{ id = rec.id, name = rec.name, field, expected = "a tick, 0 or more" } }
+        return @as(u64, n)
+    }
+
+    fn read_toast { rec: data::Record } -> !Toast {
+        let name = try data::get_string{ rec, field = "kind" }
+        let mut kind = ToastKind::message
+        let mut found = false
+        for i in 0..4 {
+            let k = @as(ToastKind, @as(u8, i))
+            if name_toast_kind{ kind = k } == name {
+                kind = k
+                found = true
+            }
+        }
+        if not found {
+            return data::wrong_type{ id = rec.id, name = rec.name, field = "kind", expected = "message, picked_up, received or handed_over" }
+        }
+        return Toast{
+            kind,
+            subject = try data::get_id{ rec, field = "subject" },
+            count = try data::get_i32_or{ rec, field = "count", default = 1 },
+            since = try read_tick{ rec, field = "since" },
+            until = try read_tick{ rec, field = "until" },
+        }
+    }
+    fn write_toast { row: Toast, mut b: data::Builder } -> ! {
+        try data::put_string{ &b, field = "kind", v = name_toast_kind{ kind = row.kind } }
+        try data::put_id{ &b, field = "subject", v = row.subject }
+        try data::put_i32{ &b, field = "count", v = row.count }
+        try data::put_int{ &b, field = "since", v = @as(i64, row.since) }
+        try data::put_int{ &b, field = "until", v = @as(i64, row.until) }
+    }
+    fn make_toast_codec {} -> data::Codec(Toast) {
+        return data::Codec{ kind = "toast", read = read_toast, write = write_toast }
+    }
+
+    fn read_cooldown { rec: data::Record } -> !Cooldown {
+        return Cooldown{ until = try read_tick{ rec, field = "until" } }
+    }
+    fn write_cooldown { row: Cooldown, mut b: data::Builder } -> ! {
+        try data::put_int{ &b, field = "until", v = @as(i64, row.until) }
+    }
+    fn make_cooldown_codec {} -> data::Codec(Cooldown) {
+        return data::Codec{ kind = "cooldown", read = read_cooldown, write = write_cooldown }
+    }
+
+    // A volume row: its box and, as empty blocks, its property kinds (`interior = {}`). An
+    // authored volume record has the same fields, with the properties' parameters inside the
+    // blocks (read by defs.ctx).
+    fn read_volume { rec: data::Record } -> !world::Volume {
+        let mut properties: u32 = 0
+        for f in rec.fields {
+            let p = world::find_property{ name = f.name } ifnull { continue }
+            if not (f.value is block) {
+                return data::wrong_type{ id = rec.id, name = rec.name, field = f.name, expected = "a block { ... } of the property's parameters" }
+            }
+            properties = properties | world::make_property_bit{ property = p }
+        }
+        return world::Volume{
+            center = try data::get_pos{ rec, field = "pos" },
+            half = try data::get_vec3{ rec, field = "half" },
+            rot = try data::get_quat_or{ rec, field = "rot", default = math::quat::identity{} },
+            properties,
+        }
+    }
+    fn write_volume { row: world::Volume, mut b: data::Builder } -> ! {
+        try data::put_pos{ &b, field = "pos", v = row.center }
+        try data::put_vec3{ &b, field = "half", v = row.half }
+        try data::put_quat{ &b, field = "rot", v = row.rot }
+        for i in 0..world::PROPERTY_COUNT {
+            let p = @as(world::Property, i)
+            if world::has_property{ v = row, property = p } {
+                try data::put_block{ &b, field = world::name_property{ property = p }, fields = slice::empty(data::Field){} }
+            }
+        }
+    }
+    fn make_volume_codec {} -> data::Codec(world::Volume) {
+        return data::Codec{ kind = "volume", read = read_volume, write = write_volume }
+    }
+}

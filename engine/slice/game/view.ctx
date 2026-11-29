@@ -1,0 +1,64 @@
+// Read-only queries for the shell's render prep and physics sync. None of them writes data.
+namespace game {
+    // The player's eye: `pos` is the feet (the player's Transform) plus eye height.
+    struct Eye { pos: world::Pos, yaw: f32, pitch: f32, forward: math::Vec3 }
+
+    // An entity to draw: its mesh record and its transform now and last tick (for interpolation).
+    // `emissive` scales the mesh parts' emissive: 0 for a dormant entity, 1 otherwise.
+    struct Drawable { id: data::Id, mesh: data::Id, pos: world::Pos, rot: math::Quat, prev_pos: world::Pos, prev_rot: math::Quat, emissive: f32 }
+
+    // A point light in the world: a definition's `light` at an entity's transform.
+    struct Light { id: data::Id, pos: world::Pos, prev_pos: world::Pos, color: math::Vec3, radius: f32, intensity: f32 }
+
+    // The innermost Interior volume at a position: no sun, no fog, this ambient light.
+    struct Interior { volume: data::Id, title: []u8, ambient: math::Vec3 }
+
+    fn describe_eye { world: World } -> ?Eye {
+        let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return null }
+        let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return null }
+        let pos = world::offset_pos{ p = t.pos, d = math::Vec3{ x = 0.0, y = 0.0, z = world.defs.player.eye_height } }
+        return Eye{ pos, yaw = p.yaw, pitch = p.pitch, forward = make_look_dir{ yaw = p.yaw, pitch = p.pitch } }
+    }
+
+    // Every entity with a Transform whose definition has a mesh, in table order. A held item has
+    // no Transform, so it is not drawn. The array lives in `heap`.
+    fn collect_drawables { world: World, heap: *mut arena::Arena } -> ![]Drawable {
+        let mut out = list::new(Drawable){ realloc = arena::alloc, heap }
+        for id at i in data::view_ids{ table = world.now.transforms } {
+            let t = data::view_rows{ table = world.now.transforms }[i]
+            let inst = data::get_row{ table = world.now.instances, id } ifnull { continue }
+            let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
+            if def.mesh == data::NONE { continue }
+            let prev = data::get_row{ table = world.prev, id } ifnull { t }
+            let emissive: f32 = if data::has_row{ table = world.now.dormant, id } { 0.0 } else { 1.0 }
+            try list::push{ list = &out, item = Drawable{ id, mesh = def.mesh, pos = t.pos, rot = t.rot, prev_pos = prev.pos, prev_rot = prev.rot, emissive } }
+        }
+        let items = try list::take{ list = &out }
+        return items
+    }
+
+    // Every light of an entity with a Transform that is not dormant. The array lives in `heap`.
+    fn collect_lights { world: World, heap: *mut arena::Arena } -> ![]Light {
+        let mut out = list::new(Light){ realloc = arena::alloc, heap }
+        for id at i in data::view_ids{ table = world.now.transforms } {
+            let t = data::view_rows{ table = world.now.transforms }[i]
+            let inst = data::get_row{ table = world.now.instances, id } ifnull { continue }
+            let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
+            if not def.has_light or data::has_row{ table = world.now.dormant, id } { continue }
+            let prev = data::get_row{ table = world.prev, id } ifnull { t }
+            let pos = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = def.light.at } }
+            let prev_pos = world::offset_pos{ p = prev.pos, d = math::quat::rotate{ q = prev.rot, v = def.light.at } }
+            try list::push{ list = &out, item = Light{ id, pos, prev_pos, color = def.light.color, radius = def.light.radius, intensity = def.light.intensity } }
+        }
+        let items = try list::take{ list = &out }
+        return items
+    }
+
+    // The innermost Interior volume containing `pos`, or null (outdoors).
+    fn find_interior { world: World, pos: world::Pos } -> ?Interior {
+        let id = find_volume_at{ world, property = world::Property::interior, p = pos }
+        if id == data::NONE { return null }
+        let def = find_volume_def{ defs = world.defs, id } ifnull { return Interior{ volume = id, title = "", ambient = math::vec3::splat{ s = 0.1 } } }
+        return Interior{ volume = id, title = def.title, ambient = def.ambient }
+    }
+}

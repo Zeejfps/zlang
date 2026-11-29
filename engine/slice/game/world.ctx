@@ -1,0 +1,244 @@
+// The World: every table (now and the baseline), the definitions, the authored records, and the
+// transient things no save holds. Owned by the shell's (or the trial's) main and passed down.
+//
+//   let mut w = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir, ground }
+//   per tick: game::step_logic{ &w, input } ; physics sync ; game::react_to_physics{ &w }
+//   game::save_state{ world = w, &fs, path, scratch = &scratch }
+//   game::load_state{ &w, &fs, path, scratch = &scratch }
+//   game::dump_world{ world = w, &fs, path, scratch = &scratch }
+namespace game {
+    error missing_def{ id: data::Id, def: data::Id }
+    error no_player
+    error two_players{ first: data::Id, second: data::Id }
+    error no_session
+
+    // A contact the physics step reported: `impulse` in N s. Transient: the sync fills
+    // `World.contacts` each step, step_logic clears it at the start of the next tick.
+    struct ContactEvent { a: data::Id, b: data::Id, impulse: f32 }
+
+    struct World {
+        now: State,
+        base: State,                                        // as loaded: what saves diff against
+        prev: data::Table(Transform, heap::Heap),           // transient: last tick's transforms
+        contacts: list::List(ContactEvent, heap::Heap),     // transient: this step's contacts
+        defs: Defs,
+        records: data::RecordSet,
+        heap: *mut heap::Heap,
+        player: data::Id,
+        session: data::Id,                                  // holds Clock and Toast
+    }
+
+    // What a load did besides applying: stale changes dropped (their authored entities are gone;
+    // the first few IDs kept) and changes no table took (component kinds this game lacks).
+    struct LoadReport { dropped: usize, dropped_ids: [8]data::Id, unused: usize }
+
+    // Authored records under `content_dir` into tables, and the baseline. `ground` gives the
+    // terrain height at a position: a placement or volume with `on_ground = true` gets
+    // z = ground + its z. `recs` holds the records and the definitions for the World's life.
+    fn load_world { mut fs: Fs, heap: *mut heap::Heap, recs: *mut arena::Arena, content_dir: []u8, ground: &fn{ pos: world::Pos } -> f32 } -> !World {
+        let records = try data::load_records{ &fs, heap = recs, dir = content_dir }
+        return build_world{ records, heap, recs, ground }
+    }
+
+    // load_world over records already read (tests give text).
+    fn build_world { records: data::RecordSet, heap: *mut heap::Heap, recs: *mut arena::Arena, ground: &fn{ pos: world::Pos } -> f32 } -> !World {
+        let defs = try read_defs{ set = records, heap = recs }
+        let mut now = new_state{ heap }
+        fill_state{ state = &now, records, defs, ground } iferr err{ error } {
+            free_state{ state = &now }
+            return error
+        }
+        let player = find_player{ state = now } ifnull {
+            free_state{ state = &now }
+            return no_player
+        }
+        let session = find_session{ records } ifnull {
+            free_state{ state = &now }
+            return no_session
+        }
+        let base = copy_state{ state = now, heap } iferr err{ error } {
+            free_state{ state = &now }
+            return error
+        }
+        let mut w = World{
+            now, base,
+            prev = data::new_table(Transform){ realloc = heap::alloc, heap },
+            contacts = list::new(ContactEvent){ realloc = heap::alloc, heap },
+            defs, records, heap, player, session,
+        }
+        try copy_rows{ dst = &w.prev, src = w.now.transforms }
+        return w
+    }
+
+    fn free_world { mut world: World } {
+        free_state{ state = &world.now }
+        free_state{ state = &world.base }
+        data::free_table{ table = &world.prev }
+        list::free{ list = &world.contacts }
+    }
+
+    fn find_player { state: State } -> ?data::Id {
+        let ids = data::view_ids{ table = state.players }
+        if ids.len == 0 { return null }
+        return ids[0]
+    }
+
+    fn find_session { records: data::RecordSet } -> ?data::Id {
+        let mut at: usize = 0
+        let rec = data::next_of_kind{ set = records, kind = "session", &at } ifnull { return null }
+        return rec.id
+    }
+
+    // The baseline: what each authored record puts in the tables.
+    //   placement -> Instance, Transform; Body (+ Motion for dynamic and kinematic bodies,
+    //                Kinematic for kinematic ones, Mover for the character) when its definition
+    //                has a collision; Stack for an item; Player and Occupant for the player;
+    //                Dormant with `dormant = true`; Follower when the definition has `follow`.
+    //   quest -> Quest (stage 0). volume -> world::Volume. session -> Clock.
+    fn fill_state { mut state: State, records: data::RecordSet, defs: Defs, ground: &fn{ pos: world::Pos } -> f32 } -> ! {
+        let mut player = data::NONE
+        for rec in data::all_records{ set = records } {
+            if rec.kind == "placement" {
+                let def_id = try data::get_id{ rec, field = "def" }
+                let def = find_entity_def{ defs, id = def_id } ifnull { return missing_def{ id = rec.id, def = def_id } }
+                let mut t = try read_transform{ rec }
+                if try data::get_bool_or{ rec, field = "on_ground", default = false } {
+                    t.pos.z = ground{ pos = t.pos } + t.pos.z
+                }
+                t.rot = math::quat::normalize{ q = t.rot }
+                try data::put_row{ table = &state.instances, id = rec.id, row = Instance{ def = def_id } }
+                try data::put_row{ table = &state.transforms, id = rec.id, row = t }
+                if def.collision != data::NONE {
+                    let col = find_collision_def{ defs, id = def.collision } ifnull { return missing_def{ id = def_id, def = def.collision } }
+                    try data::put_row{ table = &state.bodies, id = rec.id, row = Body{ collision = def.collision } }
+                    if col.body == BodyKind::dynamic or col.body == BodyKind::kinematic {
+                        try data::put_row{ table = &state.motions, id = rec.id, row = Motion{ linear = math::vec3::zero{}, angular = math::vec3::zero{} } }
+                    }
+                    if col.body == BodyKind::kinematic {
+                        try data::put_row{ table = &state.kinematics, id = rec.id, row = Kinematic{ target = t.pos } }
+                    }
+                    if col.body == BodyKind::character {
+                        try data::put_row{ table = &state.movers, id = rec.id, row = Mover{ wish = math::vec3::zero{}, jump = false, velocity = math::vec3::zero{}, grounded = false } }
+                    }
+                }
+                if def.kind == DefKind::item {
+                    let count = try data::get_i32_or{ rec, field = "count", default = 1 }
+                    if count < 1 { return bad_field{ id = rec.id, name = rec.name, field = "count", what = "1 or more" } }
+                    try data::put_row{ table = &state.stacks, id = rec.id, row = Stack{ count } }
+                }
+                if def.kind == DefKind::player {
+                    if player != data::NONE { return two_players{ first = player, second = rec.id } }
+                    player = rec.id
+                    let p = try read_player{ rec }
+                    try data::put_row{ table = &state.players, id = rec.id, row = p }
+                    try data::put_row{ table = &state.occupants, id = rec.id, row = Occupant{ interior = data::NONE, trigger = data::NONE, territory = data::NONE } }
+                }
+                if try data::get_bool_or{ rec, field = "dormant", default = false } {
+                    try data::put_row{ table = &state.dormant, id = rec.id, row = Dormant{} }
+                }
+            } else if rec.kind == "quest" {
+                try data::put_row{ table = &state.quests, id = rec.id, row = Quest{ stage = 0 } }
+            } else if rec.kind == "volume" {
+                let mut v = try read_volume{ rec }
+                if try data::get_bool_or{ rec, field = "on_ground", default = false } {
+                    v.center.z = ground{ pos = v.center } + v.center.z
+                }
+                v.rot = math::quat::normalize{ q = v.rot }
+                try data::put_row{ table = &state.volumes, id = rec.id, row = v }
+            } else if rec.kind == "session" {
+                try data::put_row{ table = &state.clocks, id = rec.id, row = Clock{ tick = 0 } }
+            }
+        }
+        // Followers follow the player: a second pass, as the player may come later in the files.
+        for id in data::view_ids{ table = state.instances } {
+            let inst = data::get_row{ table = state.instances, id } ifnull { continue }
+            let def = find_entity_def{ defs, id = inst.def } ifnull { continue }
+            if def.has_follow {
+                try data::put_row{ table = &state.followers, id, row = Follower{ target = player } }
+            }
+        }
+    }
+
+    // ---- saves
+
+    // The delta of the world over its authored data, as text in `heap`: what save_state writes.
+    fn write_delta_text { world: World, heap: *mut arena::Arena } -> ![]u8 {
+        let mut d = try diff_state{ state = world.now, base = world.base, heap }
+        data::name_changes{ delta = &d, authored = world.records }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        try data::write_delta{ &b, delta = &d }
+        let text = try list::take{ list = &b.bytes }
+        return text
+    }
+
+    // Every table as text in `heap`: what dump_world writes.
+    fn write_dump_text { world: World, heap: *mut arena::Arena } -> ![]u8 {
+        let mut d = try dump_state{ state = world.now, heap }
+        data::name_changes{ delta = &d, authored = world.records }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        try data::write_delta{ &b, delta = &d }
+        let text = try list::take{ list = &b.bytes }
+        return text
+    }
+
+    fn count_lines { text: []u8 } -> usize {
+        let mut n: usize = 0
+        for c in text {
+            if c == '\n' { n = n + 1 }
+        }
+        return n
+    }
+
+    // Writes the delta over authored data to `path`; returns its line count. Uses `scratch` and
+    // gives back what it used, unless it fails (the error may point into it).
+    fn save_state { world: World, mut fs: Fs, path: []u8, scratch: *mut arena::Arena } -> !usize {
+        let mark = arena::mark{ heap = scratch.* }
+        let text = try write_delta_text{ world, heap = scratch }
+        _ = try fs::write_all{ &fs, path, bytes = text }
+        let lines = count_lines{ text }
+        arena::restore{ heap = scratch, to = mark }
+        return lines
+    }
+
+    // Every table as text to `path` (a dump is itself a valid state file); returns its line count.
+    fn dump_world { world: World, mut fs: Fs, path: []u8, scratch: *mut arena::Arena } -> !usize {
+        let mark = arena::mark{ heap = scratch.* }
+        let text = try write_dump_text{ world, heap = scratch }
+        _ = try fs::write_all{ &fs, path, bytes = text }
+        let lines = count_lines{ text }
+        arena::restore{ heap = scratch, to = mark }
+        return lines
+    }
+
+    // Back to the baseline, then the delta at `path` over it. A change to an authored entity the
+    // records no longer have is dropped and reported, not fatal. On an error the world is as it
+    // was; the error may point into `scratch`: report it before resetting that.
+    fn load_state { mut world: World, mut fs: Fs, path: []u8, scratch: *mut arena::Arena } -> !LoadReport {
+        let mark = arena::mark{ heap = scratch.* }
+        let text = try fs::read_all{ &fs, realloc = arena::alloc, heap = scratch, path }
+        let report = try apply_delta_text{ &world, file = path, text, heap = scratch }
+        arena::restore{ heap = scratch, to = mark }
+        return report
+    }
+
+    // load_state over a delta's text (`file` names it in errors).
+    fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena::Arena } -> !LoadReport {
+        let mut d = try data::read_delta{ heap, file, text }
+        if d.schema != SCHEMA { return wrong_schema{ found = d.schema, expected = SCHEMA } }
+        try data::resolve_delta{ delta = &d, authored = world.records }
+        let mut fresh = try copy_state{ state = world.base, heap = world.heap }
+        apply_state{ state = &fresh, delta = &d } iferr err{ error } {
+            free_state{ state = &fresh }
+            return error
+        }
+        free_state{ state = &world.now }
+        world.now = fresh
+        try copy_rows{ dst = &world.prev, src = world.now.transforms }
+        list::clear{ list = &world.contacts }
+        let mut report = LoadReport{ dropped = d.dropped.len, dropped_ids = [data::NONE; 8], unused = data::count_unused{ delta = d } }
+        for id at i in list::items{ list = d.dropped } {
+            if i < 8 { report.dropped_ids[i] = id }
+        }
+        return report
+    }
+}

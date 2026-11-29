@@ -1,0 +1,542 @@
+// Definitions as typed structs (PLAN.md, Data model: the Definition layer). Read once from the
+// authored records at load; never change and are never saved. Slices and strings live in the
+// records' arena, as the records do.
+//
+// Record kinds read here: mesh, collision, item, prop, npc, fixture, player, quest, dialogue,
+// wake, bark, message, volume (its properties' parameters), worldspace. README.md lists their
+// fields.
+namespace game {
+    // A value a record has that the game can't use: `what` says what is expected.
+    error bad_field{ id: data::Id, name: []u8, field: []u8, what: []u8 }
+    error unknown_node{ id: data::Id, name: []u8, node: []u8 }
+
+    enum Shape: u8 { box, sphere, cylinder, capsule, cone }
+
+    // `static` in records. `character`: the player's capsule, which the sync drives as a
+    // character controller from the Mover row.
+    enum BodyKind: u8 { fixed, dynamic, kinematic, character }
+
+    enum DefKind: u8 { item, prop, npc, fixture, player }
+
+    // One procedural part, in the entity's frame (origin at its base, +X forward, Z up). `size`
+    // is the full extent: box x, y, z; sphere diameter in x; cylinder, capsule and cone diameter
+    // in x and height in z. `color` is sRGB 0..1; `emissive` scales the color as light emitted.
+    struct MeshPart { shape: Shape, size: math::Vec3, at: math::Vec3, rot: math::Quat, color: math::Vec3, emissive: f32 }
+
+    struct MeshDef { id: data::Id, parts: []MeshPart }
+
+    // Same size convention as MeshPart. No cylinder or cone: GAME.md's collision shapes are box,
+    // sphere and capsule.
+    struct CollisionShape { shape: Shape, size: math::Vec3, at: math::Vec3, rot: math::Quat }
+
+    struct CollisionDef {
+        id: data::Id,
+        mesh: data::Id,
+        body: BodyKind,
+        shapes: []CollisionShape,
+        mass: f32,
+        friction: f32,
+        restitution: f32,
+    }
+
+    // A point light at `at` in the entity's frame.
+    struct LightDef { color: math::Vec3, radius: f32, at: math::Vec3, intensity: f32 }
+
+    // How a Follower follows: keeps `distance` meters (horizontal) behind its target, `hover`
+    // meters above the target's feet, at most `speed` m/s.
+    struct FollowDef { distance: f32, hover: f32, speed: f32 }
+
+    // An item, prop, NPC, fixture or the player's definition.
+    struct EntityDef {
+        id: data::Id,
+        kind: DefKind,
+        name: []u8,
+        title: []u8,                    // what the HUD calls it
+        mesh: data::Id,                 // NONE: not drawn
+        collision: data::Id,            // NONE: not in physics
+        has_light: bool,
+        light: LightDef,
+        focus: math::Vec3,              // the point interaction aims at, in the entity's frame
+        stackable: bool,
+        dialogue: data::Id,             // NONE: nothing to say
+        has_follow: bool,
+        follow: FollowDef,
+    }
+
+    // The player's numbers (GAME.md, Player numbers), from the `player` definition.
+    struct PlayerDef {
+        walk_speed: f32,
+        run_speed: f32,
+        jump_height: f32,
+        air_control: f32,
+        eye_height: f32,
+        radius: f32,
+        height: f32,
+        interact_range: f32,
+        interact_cone: f32,             // radians (records give degrees)
+        pitch_limit: f32,               // radians (records give degrees)
+    }
+
+    // All that holds. `quest` NONE means the owner's quest (the quest record's, or the
+    // dialogue's `quest`); stage tests are on that quest.
+    struct Cond {
+        quest: data::Id,
+        stage: ?i32,
+        stage_min: ?i32,
+        stage_below: ?i32,
+        has: data::Id,                  // the player holds at least one of this item definition
+        lacks: data::Id,                // the player holds none
+    }
+
+    enum EffectKind: u8 { set_stage, give, take, toast }
+
+    struct Effect { kind: EffectKind, quest: data::Id, stage: i32, item: data::Id, count: i32, message: data::Id }
+
+    // `next` is a node index, or -1 to end the conversation.
+    struct Choice { text: []u8, when: Cond, effects: []Effect, next: i32 }
+
+    struct Node { name: []u8, line: []u8, greeting: bool, when: Cond, choices: []Choice }
+
+    struct DialogueDef { id: data::Id, quest: data::Id, nodes: []Node }
+
+    struct StageDef { stage: i32, objective: []u8, message: data::Id, done: bool }
+
+    struct RuleDef { when: Cond, effects: []Effect }
+
+    struct QuestDef { id: data::Id, title: []u8, stages: []StageDef, rules: []RuleDef }
+
+    // `target` loses Dormant when `who` enters the Trigger volume `enter`.
+    struct WakeDef { id: data::Id, target: data::Id, enter: data::Id, who: data::Id }
+
+    // A hit of at least `min_impulse` (N s) on a prop inside `volume` shows `message`, at most
+    // once per `cooldown` ticks.
+    struct BarkDef { id: data::Id, volume: data::Id, min_impulse: f32, message: data::Id, cooldown: u64 }
+
+    // A volume's property parameters. `title` names a Territory (or, without one, an Interior)
+    // for the HUD; `ambient` is an Interior's light (sRGB 0..1).
+    struct VolumeDef { id: data::Id, title: []u8, ambient: math::Vec3 }
+
+    struct MessageDef { id: data::Id, text: []u8 }
+
+    enum DefTable: u8 { entity, mesh, collision, dialogue, quest, wake, bark, volume, message }
+
+    struct DefRef { table: DefTable, at: u32 }
+
+    struct Defs {
+        entities: list::List(EntityDef, arena::Arena),
+        meshes: list::List(MeshDef, arena::Arena),
+        collisions: list::List(CollisionDef, arena::Arena),
+        dialogues: list::List(DialogueDef, arena::Arena),
+        quests: list::List(QuestDef, arena::Arena),
+        wakes: list::List(WakeDef, arena::Arena),
+        barks: list::List(BarkDef, arena::Arena),
+        volumes: list::List(VolumeDef, arena::Arena),
+        messages: list::List(MessageDef, arena::Arena),
+        by_id: map::Map(data::Id, DefRef, arena::Arena),
+        player: PlayerDef,
+        world_title: []u8,
+    }
+
+    const DEGREE: f32 = 0.017453292519943295
+
+    // ---- lookups (each a hash and an index)
+
+    fn find_ref { defs: Defs, id: data::Id, table: DefTable } -> ?u32 {
+        let r = map::get{ m = defs.by_id, key = id } ifnull { return null }
+        if r.table != table { return null }
+        return r.at
+    }
+
+    fn find_entity_def { defs: Defs, id: data::Id } -> ?EntityDef {
+        let at = find_ref{ defs, id, table = DefTable::entity } ifnull { return null }
+        return defs.entities.items[at]
+    }
+
+    fn find_mesh_def { defs: Defs, id: data::Id } -> ?MeshDef {
+        let at = find_ref{ defs, id, table = DefTable::mesh } ifnull { return null }
+        return defs.meshes.items[at]
+    }
+
+    fn find_collision_def { defs: Defs, id: data::Id } -> ?CollisionDef {
+        let at = find_ref{ defs, id, table = DefTable::collision } ifnull { return null }
+        return defs.collisions.items[at]
+    }
+
+    fn find_dialogue_def { defs: Defs, id: data::Id } -> ?DialogueDef {
+        let at = find_ref{ defs, id, table = DefTable::dialogue } ifnull { return null }
+        return defs.dialogues.items[at]
+    }
+
+    fn find_quest_def { defs: Defs, id: data::Id } -> ?QuestDef {
+        let at = find_ref{ defs, id, table = DefTable::quest } ifnull { return null }
+        return defs.quests.items[at]
+    }
+
+    fn find_volume_def { defs: Defs, id: data::Id } -> ?VolumeDef {
+        let at = find_ref{ defs, id, table = DefTable::volume } ifnull { return null }
+        return defs.volumes.items[at]
+    }
+
+    fn find_message { defs: Defs, id: data::Id } -> []u8 {
+        let at = find_ref{ defs, id, table = DefTable::message } ifnull { return "" }
+        return defs.messages.items[at].text
+    }
+
+    // ---- reading
+
+    fn read_defs { set: data::RecordSet, heap: *mut arena::Arena } -> !Defs {
+        let mut defs = Defs{
+            entities = list::new(EntityDef){ realloc = arena::alloc, heap },
+            meshes = list::new(MeshDef){ realloc = arena::alloc, heap },
+            collisions = list::new(CollisionDef){ realloc = arena::alloc, heap },
+            dialogues = list::new(DialogueDef){ realloc = arena::alloc, heap },
+            quests = list::new(QuestDef){ realloc = arena::alloc, heap },
+            wakes = list::new(WakeDef){ realloc = arena::alloc, heap },
+            barks = list::new(BarkDef){ realloc = arena::alloc, heap },
+            volumes = list::new(VolumeDef){ realloc = arena::alloc, heap },
+            messages = list::new(MessageDef){ realloc = arena::alloc, heap },
+            by_id = map::make(data::Id, DefRef){ realloc = arena::alloc, heap },
+            player = make_default_player_def{},
+            world_title = "",
+        }
+        for rec in data::all_records{ set } {
+            if find_def_kind{ kind = rec.kind } is some{ value = kind } {
+                let def = try read_entity_def{ rec, kind }
+                try add_ref{ &defs, id = rec.id, table = DefTable::entity, at = defs.entities.len }
+                try list::push{ list = &defs.entities, item = def }
+                if kind == DefKind::player { defs.player = try read_player_def{ rec } }
+            } else if rec.kind == "mesh" {
+                let def = try read_mesh_def{ rec, heap }
+                try add_ref{ &defs, id = rec.id, table = DefTable::mesh, at = defs.meshes.len }
+                try list::push{ list = &defs.meshes, item = def }
+            } else if rec.kind == "collision" {
+                let def = try read_collision_def{ rec, heap }
+                try add_ref{ &defs, id = rec.id, table = DefTable::collision, at = defs.collisions.len }
+                try list::push{ list = &defs.collisions, item = def }
+            } else if rec.kind == "dialogue" {
+                let def = try read_dialogue_def{ rec, heap }
+                try add_ref{ &defs, id = rec.id, table = DefTable::dialogue, at = defs.dialogues.len }
+                try list::push{ list = &defs.dialogues, item = def }
+            } else if rec.kind == "quest" {
+                let def = try read_quest_def{ rec, heap }
+                try add_ref{ &defs, id = rec.id, table = DefTable::quest, at = defs.quests.len }
+                try list::push{ list = &defs.quests, item = def }
+            } else if rec.kind == "wake" {
+                let def = WakeDef{
+                    id = rec.id,
+                    target = try data::get_id{ rec, field = "target" },
+                    enter = try data::get_id{ rec, field = "enter" },
+                    who = try data::get_id{ rec, field = "who" },
+                }
+                try add_ref{ &defs, id = rec.id, table = DefTable::wake, at = defs.wakes.len }
+                try list::push{ list = &defs.wakes, item = def }
+            } else if rec.kind == "bark" {
+                let cooldown = try data::get_int_or{ rec, field = "cooldown", default = 300 }
+                if cooldown < 0 { return bad_field{ id = rec.id, name = rec.name, field = "cooldown", what = "ticks, 0 or more" } }
+                let def = BarkDef{
+                    id = rec.id,
+                    volume = try data::get_id{ rec, field = "volume" },
+                    min_impulse = try data::get_f32{ rec, field = "min_impulse" },
+                    message = try data::get_id{ rec, field = "message" },
+                    cooldown = @as(u64, cooldown),
+                }
+                try add_ref{ &defs, id = rec.id, table = DefTable::bark, at = defs.barks.len }
+                try list::push{ list = &defs.barks, item = def }
+            } else if rec.kind == "volume" {
+                let def = try read_volume_def{ rec }
+                try add_ref{ &defs, id = rec.id, table = DefTable::volume, at = defs.volumes.len }
+                try list::push{ list = &defs.volumes, item = def }
+            } else if rec.kind == "message" {
+                let def = MessageDef{ id = rec.id, text = try data::get_string{ rec, field = "text" } }
+                try add_ref{ &defs, id = rec.id, table = DefTable::message, at = defs.messages.len }
+                try list::push{ list = &defs.messages, item = def }
+            } else if rec.kind == "worldspace" {
+                defs.world_title = try data::get_string_or{ rec, field = "title", default = rec.name }
+            }
+        }
+        return defs
+    }
+
+    fn add_ref { mut defs: Defs, id: data::Id, table: DefTable, at: usize } -> ! {
+        try map::put{ m = &defs.by_id, key = id, value = DefRef{ table, at = @as(u32, at) } }
+    }
+
+    fn find_def_kind { kind: []u8 } -> ?DefKind {
+        if kind == "item" { return DefKind::item }
+        if kind == "prop" { return DefKind::prop }
+        if kind == "npc" { return DefKind::npc }
+        if kind == "fixture" { return DefKind::fixture }
+        if kind == "player" { return DefKind::player }
+        return null
+    }
+
+    fn make_default_player_def {} -> PlayerDef {
+        return PlayerDef{
+            walk_speed = 4.5, run_speed = 7.5, jump_height = 1.1, air_control = 0.3,
+            eye_height = 1.65, radius = 0.35, height = 1.8,
+            interact_range = 2.6, interact_cone = 25.0 * DEGREE, pitch_limit = 85.0 * DEGREE,
+        }
+    }
+
+    fn read_player_def { rec: data::Record } -> !PlayerDef {
+        let d = make_default_player_def{}
+        return PlayerDef{
+            walk_speed = try data::get_f32_or{ rec, field = "walk_speed", default = d.walk_speed },
+            run_speed = try data::get_f32_or{ rec, field = "run_speed", default = d.run_speed },
+            jump_height = try data::get_f32_or{ rec, field = "jump_height", default = d.jump_height },
+            air_control = try data::get_f32_or{ rec, field = "air_control", default = d.air_control },
+            eye_height = try data::get_f32_or{ rec, field = "eye_height", default = d.eye_height },
+            radius = try data::get_f32_or{ rec, field = "radius", default = d.radius },
+            height = try data::get_f32_or{ rec, field = "height", default = d.height },
+            interact_range = try data::get_f32_or{ rec, field = "interact_range", default = d.interact_range },
+            interact_cone = DEGREE * try data::get_f32_or{ rec, field = "interact_cone", default = 25.0 },
+            pitch_limit = DEGREE * try data::get_f32_or{ rec, field = "pitch_limit", default = 85.0 },
+        }
+    }
+
+    fn read_entity_def { rec: data::Record, kind: DefKind } -> !EntityDef {
+        let mut def = EntityDef{
+            id = rec.id,
+            kind,
+            name = rec.name,
+            title = try data::get_string_or{ rec, field = "title", default = rec.name },
+            mesh = try data::get_id_or{ rec, field = "mesh", default = data::NONE },
+            collision = try data::get_id_or{ rec, field = "collision", default = data::NONE },
+            has_light = false,
+            light = LightDef{ color = math::vec3::splat{ s = 1.0 }, radius = 8.0, at = math::vec3::zero{}, intensity = 1.0 },
+            focus = try data::get_vec3_or{ rec, field = "focus", default = math::Vec3{ x = 0.0, y = 0.0, z = 0.5 } },
+            stackable = try data::get_bool_or{ rec, field = "stackable", default = false },
+            dialogue = try data::get_id_or{ rec, field = "dialogue", default = data::NONE },
+            has_follow = false,
+            follow = FollowDef{ distance = 3.0, hover = 2.4, speed = 4.0 },
+        }
+        if data::has_field{ rec, field = "light" } {
+            let b = try data::get_block{ rec, field = "light" }
+            def.has_light = true
+            def.light = LightDef{
+                color = try data::get_vec3{ rec = b, field = "color" },
+                radius = try data::get_f32_or{ rec = b, field = "radius", default = 8.0 },
+                at = try data::get_vec3_or{ rec = b, field = "at", default = math::vec3::zero{} },
+                intensity = try data::get_f32_or{ rec = b, field = "intensity", default = 1.0 },
+            }
+        }
+        if data::has_field{ rec, field = "follow" } {
+            let b = try data::get_block{ rec, field = "follow" }
+            def.has_follow = true
+            def.follow = FollowDef{
+                distance = try data::get_f32_or{ rec = b, field = "distance", default = 3.0 },
+                hover = try data::get_f32_or{ rec = b, field = "hover", default = 2.4 },
+                speed = try data::get_f32_or{ rec = b, field = "speed", default = 4.0 },
+            }
+        }
+        return def
+    }
+
+    fn read_shape { rec: data::Record, allow_round: bool } -> !Shape {
+        let name = try data::get_string_or{ rec, field = "shape", default = "box" }
+        if name == "box" { return Shape::box }
+        if name == "sphere" { return Shape::sphere }
+        if name == "capsule" { return Shape::capsule }
+        if allow_round and name == "cylinder" { return Shape::cylinder }
+        if allow_round and name == "cone" { return Shape::cone }
+        let what = if allow_round { "\"box\", \"sphere\", \"cylinder\", \"capsule\" or \"cone\"" } else { "\"box\", \"sphere\" or \"capsule\"" }
+        return bad_field{ id = rec.id, name = rec.name, field = "shape", what }
+    }
+
+    // The list `field` of blocks, each as a record view (errors name the owner).
+    fn read_blocks { rec: data::Record, field: []u8, heap: *mut arena::Arena } -> ![]mut data::Record {
+        if not data::has_field{ rec, field } { return slice::empty(data::Record){} }
+        let items = try data::get_list{ rec, field }
+        let out = try alloc::make(data::Record, arena::Arena){ realloc = arena::alloc, heap, count = items.len }
+        for v at i in items {
+            out[i] = data::unpack_block{ owner = rec, field, v } ifnull {
+                return bad_field{ id = rec.id, name = rec.name, field, what = "a list of blocks [ { ... }, ... ]" }
+            }
+        }
+        return out
+    }
+
+    fn read_mesh_def { rec: data::Record, heap: *mut arena::Arena } -> !MeshDef {
+        let blocks = try read_blocks{ rec, field = "parts", heap }
+        let parts = try alloc::make(MeshPart, arena::Arena){ realloc = arena::alloc, heap, count = blocks.len }
+        for b at i in blocks {
+            parts[i] = MeshPart{
+                shape = try read_shape{ rec = b, allow_round = true },
+                size = try data::get_vec3{ rec = b, field = "size" },
+                at = try data::get_vec3_or{ rec = b, field = "at", default = math::vec3::zero{} },
+                rot = try data::get_quat_or{ rec = b, field = "rot", default = math::quat::identity{} },
+                color = try data::get_vec3_or{ rec = b, field = "color", default = math::vec3::splat{ s = 0.8 } },
+                emissive = try data::get_f32_or{ rec = b, field = "emissive", default = 0.0 },
+            }
+        }
+        return MeshDef{ id = rec.id, parts }
+    }
+
+    fn read_collision_def { rec: data::Record, heap: *mut arena::Arena } -> !CollisionDef {
+        let blocks = try read_blocks{ rec, field = "shapes", heap }
+        let shapes = try alloc::make(CollisionShape, arena::Arena){ realloc = arena::alloc, heap, count = blocks.len }
+        for b at i in blocks {
+            shapes[i] = CollisionShape{
+                shape = try read_shape{ rec = b, allow_round = false },
+                size = try data::get_vec3{ rec = b, field = "size" },
+                at = try data::get_vec3_or{ rec = b, field = "at", default = math::vec3::zero{} },
+                rot = try data::get_quat_or{ rec = b, field = "rot", default = math::quat::identity{} },
+            }
+        }
+        let body_name = try data::get_string{ rec, field = "body" }
+        let body = if body_name == "static" { BodyKind::fixed } else if body_name == "dynamic" { BodyKind::dynamic }
+            else if body_name == "kinematic" { BodyKind::kinematic } else if body_name == "character" { BodyKind::character } else {
+            return bad_field{ id = rec.id, name = rec.name, field = "body", what = "\"static\", \"dynamic\", \"kinematic\" or \"character\"" }
+        }
+        return CollisionDef{
+            id = rec.id,
+            mesh = try data::get_id_or{ rec, field = "mesh", default = data::NONE },
+            body,
+            shapes,
+            mass = try data::get_f32_or{ rec, field = "mass", default = 0.0 },
+            friction = try data::get_f32_or{ rec, field = "friction", default = 0.6 },
+            restitution = try data::get_f32_or{ rec, field = "restitution", default = 0.0 },
+        }
+    }
+
+    fn read_optional_i32 { rec: data::Record, field: []u8 } -> !?i32 {
+        if not data::has_field{ rec, field } { return null }
+        return try data::get_i32{ rec, field }
+    }
+
+    // The block `field` as a condition; every test it leaves out holds.
+    fn read_cond { rec: data::Record, field: []u8, quest: data::Id } -> !Cond {
+        let none = Cond{ quest, stage = null, stage_min = null, stage_below = null, has = data::NONE, lacks = data::NONE }
+        if not data::has_field{ rec, field } { return none }
+        let b = try data::get_block{ rec, field }
+        return Cond{
+            quest = try data::get_id_or{ rec = b, field = "quest", default = quest },
+            stage = try read_optional_i32{ rec = b, field = "stage" },
+            stage_min = try read_optional_i32{ rec = b, field = "stage_min" },
+            stage_below = try read_optional_i32{ rec = b, field = "stage_below" },
+            has = try data::get_id_or{ rec = b, field = "has", default = data::NONE },
+            lacks = try data::get_id_or{ rec = b, field = "lacks", default = data::NONE },
+        }
+    }
+
+    // The list `field` of effect blocks, each with one of set_stage, give, take, toast.
+    fn read_effects { rec: data::Record, field: []u8, quest: data::Id, heap: *mut arena::Arena } -> ![]Effect {
+        let blocks = try read_blocks{ rec, field, heap }
+        let out = try alloc::make(Effect, arena::Arena){ realloc = arena::alloc, heap, count = blocks.len }
+        for b at i in blocks {
+            let mut e = Effect{
+                kind = EffectKind::toast,
+                quest = try data::get_id_or{ rec = b, field = "quest", default = quest },
+                stage = 0,
+                item = data::NONE,
+                count = try data::get_i32_or{ rec = b, field = "count", default = 1 },
+                message = data::NONE,
+            }
+            if data::has_field{ rec = b, field = "set_stage" } {
+                e.kind = EffectKind::set_stage
+                e.stage = try data::get_i32{ rec = b, field = "set_stage" }
+                if e.quest == data::NONE { return bad_field{ id = rec.id, name = rec.name, field, what = "set_stage names its quest (quest = @name) outside a quest record or a dialogue with one" } }
+            } else if data::has_field{ rec = b, field = "give" } {
+                e.kind = EffectKind::give
+                e.item = try data::get_id{ rec = b, field = "give" }
+            } else if data::has_field{ rec = b, field = "take" } {
+                e.kind = EffectKind::take
+                e.item = try data::get_id{ rec = b, field = "take" }
+            } else if data::has_field{ rec = b, field = "toast" } {
+                e.kind = EffectKind::toast
+                e.message = try data::get_id{ rec = b, field = "toast" }
+            } else {
+                return bad_field{ id = rec.id, name = rec.name, field, what = "each effect has set_stage, give, take or toast" }
+            }
+            if e.count < 1 { return bad_field{ id = rec.id, name = rec.name, field, what = "count is 1 or more" } }
+            out[i] = e
+        }
+        return out
+    }
+
+    fn read_quest_def { rec: data::Record, heap: *mut arena::Arena } -> !QuestDef {
+        let stage_blocks = try read_blocks{ rec, field = "stages", heap }
+        let stages = try alloc::make(StageDef, arena::Arena){ realloc = arena::alloc, heap, count = stage_blocks.len }
+        for b at i in stage_blocks {
+            stages[i] = StageDef{
+                stage = try data::get_i32{ rec = b, field = "stage" },
+                objective = try data::get_string_or{ rec = b, field = "objective", default = "" },
+                message = try data::get_id_or{ rec = b, field = "message", default = data::NONE },
+                done = try data::get_bool_or{ rec = b, field = "done", default = false },
+            }
+            if i > 0 and stages[i].stage <= stages[i - 1].stage {
+                return bad_field{ id = rec.id, name = rec.name, field = "stages", what = "stages in rising order" }
+            }
+        }
+        let rule_blocks = try read_blocks{ rec, field = "rules", heap }
+        let rules = try alloc::make(RuleDef, arena::Arena){ realloc = arena::alloc, heap, count = rule_blocks.len }
+        for b at i in rule_blocks {
+            rules[i] = RuleDef{
+                when = try read_cond{ rec = b, field = "when", quest = rec.id },
+                effects = try read_effects{ rec = b, field = "effects", quest = rec.id, heap },
+            }
+        }
+        return QuestDef{ id = rec.id, title = try data::get_string{ rec, field = "title" }, stages, rules }
+    }
+
+    fn read_dialogue_def { rec: data::Record, heap: *mut arena::Arena } -> !DialogueDef {
+        let quest = try data::get_id_or{ rec, field = "quest", default = data::NONE }
+        let node_blocks = try read_blocks{ rec, field = "nodes", heap }
+        let nodes = try alloc::make(Node, arena::Arena){ realloc = arena::alloc, heap, count = node_blocks.len }
+        // First the names, so a choice may lead to a node further down.
+        for b at i in node_blocks {
+            nodes[i].name = try data::get_string{ rec = b, field = "name" }
+            for j in 0..i {
+                if nodes[j].name == nodes[i].name { return bad_field{ id = rec.id, name = rec.name, field = "nodes", what = "node names unique within the dialogue" } }
+            }
+        }
+        for b at i in node_blocks {
+            let choice_blocks = try read_blocks{ rec = b, field = "choices", heap }
+            if choice_blocks.len > 4 { return bad_field{ id = rec.id, name = rec.name, field = "choices", what = "at most 4 choices a node (keys 1 to 4)" } }
+            let choices = try alloc::make(Choice, arena::Arena){ realloc = arena::alloc, heap, count = choice_blocks.len }
+            for c at j in choice_blocks {
+                let mut next: i32 = -1
+                if data::has_field{ rec = c, field = "next" } {
+                    let target = try data::get_string{ rec = c, field = "next" }
+                    let at = find_node{ nodes, name = target } ifnull { return unknown_node{ id = rec.id, name = rec.name, node = target } }
+                    next = @as(i32, at)
+                }
+                choices[j] = Choice{
+                    text = try data::get_string{ rec = c, field = "text" },
+                    when = try read_cond{ rec = c, field = "when", quest },
+                    effects = try read_effects{ rec = c, field = "effects", quest, heap },
+                    next,
+                }
+            }
+            nodes[i] = Node{
+                name = nodes[i].name,
+                line = try data::get_string{ rec = b, field = "line" },
+                greeting = try data::get_bool_or{ rec = b, field = "greeting", default = false },
+                when = try read_cond{ rec = b, field = "when", quest },
+                choices,
+            }
+        }
+        return DialogueDef{ id = rec.id, quest, nodes }
+    }
+
+    fn find_node { nodes: []Node, name: []u8 } -> ?usize {
+        for n at i in nodes {
+            if n.name == name { return i }
+        }
+        return null
+    }
+
+    fn read_volume_def { rec: data::Record } -> !VolumeDef {
+        let mut def = VolumeDef{ id = rec.id, title = "", ambient = math::vec3::splat{ s = 0.1 } }
+        if data::has_field{ rec, field = "interior" } {
+            let b = try data::get_block{ rec, field = "interior" }
+            def.title = try data::get_string_or{ rec = b, field = "title", default = "" }
+            def.ambient = try data::get_vec3_or{ rec = b, field = "ambient", default = def.ambient }
+        }
+        if data::has_field{ rec, field = "territory" } {
+            let b = try data::get_block{ rec, field = "territory" }
+            def.title = try data::get_string_or{ rec = b, field = "title", default = def.title }
+        }
+        return def
+    }
+}

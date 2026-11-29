@@ -1,0 +1,137 @@
+namespace game_tests {
+    #test
+    fn an_untouched_world_has_an_empty_delta { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let d = try game::diff_state{ state = world.now, base = world.base, heap = &scratch }
+        @expect(&t, data::count_changes{ delta = d } == 0)
+        let text = try game::write_delta_text{ world, heap = &scratch }
+        @expect(&t, text == "header { schema = 1 runtime_ids = 0 }\n")
+        @expect(&t, game::equal_states{ a = world.now, b = world.base })
+    }
+
+    #test
+    fn the_delta_after_a_pickup_names_what_changed { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        try reach_and_use{ &world, id = find_id{ world, name = "lantern" }, gap = 1.5 }
+        let text = try game::write_delta_text{ world, heap = &scratch }
+        @expect(&t, contains_text{ text, part = "remove #2240 transform {}  // lantern\n" })
+        @expect(&t, contains_text{ text, part = "remove #2240 body {}  // lantern\n" })
+        @expect(&t, contains_text{ text, part = "remove #2240 motion {}  // lantern\n" })
+        @expect(&t, contains_text{ text, part = "set #2240 contained { owner = #2001 }  // lantern\n" })
+        @expect(&t, contains_text{ text, part = "set #2001 transform {" })
+        @expect(&t, contains_text{ text, part = "set #2 toast { kind = \"picked_up\" subject = #1310 count = 1" })
+        // Nothing else of the lantern's, and nothing of the untouched crate under it.
+        @expect(&t, not contains_text{ text, part = "#2240 instance" })
+        @expect(&t, not contains_text{ text, part = "#2230" })
+    }
+
+    #test
+    fn a_saved_world_loads_back_equal { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        // Accept the quest, pick a coin up, wake the sentinel, get a runtime item, let time pass.
+        try reach_and_use{ &world, id = find_id{ world, name = "mara" }, gap = 2.0 }
+        try run_tick{ &world, input = game::Input{ choice = 1, .. } }
+        try reach_and_use{ &world, id = find_id{ world, name = "coin_1" }, gap = 1.2 }
+        place_player{ &world, at = make_spot{ cx = -1, cy = 0, x = 63.0, y = 44.0 } }
+        try game::react_to_physics{ &world }
+        try game::give_item{ &world, owner = world.player, def = find_id{ world, name = "item_lantern" }, count = 1 }
+        for _ in 0..30 { try run_tick{ &world, input = game::Input{ move_forward = 1.0, .. } } }
+        @require(&t, find_stage{ world, name = "lost_lantern" } == 20)
+
+        let text = try game::write_delta_text{ world, heap = &scratch }
+        let mut snapshot = try game::copy_state{ state = world.now, heap = &h }
+        defer game::free_state{ state = &snapshot }
+        // Change more, then load: back to the baseline, then the delta.
+        try reach_and_use{ &world, id = find_id{ world, name = "apple_1" }, gap = 1.2 }
+        @require(&t, not game::equal_states{ a = snapshot, b = world.now })
+        let report = try game::apply_delta_text{ &world, file = "save.delta", text, heap = &scratch }
+        @expect(&t, report.dropped == 0)
+        @expect(&t, report.unused == 0)
+        @expect(&t, game::equal_states{ a = snapshot, b = world.now })
+        @expect(&t, data::equal_tables{ a = world.prev, b = world.now.transforms })
+        let again = try game::write_delta_text{ world, heap = &scratch }
+        @expect(&t, again == text)
+    }
+
+    #test
+    fn a_stale_change_is_dropped_and_reported { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let text: []u8 =
+            \\header { schema = 1 runtime_ids = 0 }
+            \\set #1501 quest { stage = 10 }
+            \\set #1501 mood { calm = true }
+            \\set #2fff transform { pos = (0, 0, 1.0, 2.0, 3.0) rot = (1.0, 0.0, 0.0, 0.0) }
+            \\tombstone #2ffe {}
+        let report = try game::apply_delta_text{ &world, file = "stale.delta", text, heap = &scratch }
+        @expect(&t, report.dropped == 2)
+        @expect(&t, report.dropped_ids[0] == @as(data::Id, 0x2fff))
+        @expect(&t, report.unused == 1)
+        @expect(&t, find_stage{ world, name = "lost_lantern" } == 10)
+        // A playtest start state may name entities: @name resolves.
+        let named: []u8 =
+            \\header { schema = 1 runtime_ids = 0 }
+            \\set @lost_lantern quest { stage = 20 }
+            \\remove @sentinel dormant {}
+        _ = try game::apply_delta_text{ &world, file = "start.delta", text = named, heap = &scratch }
+        @expect(&t, find_stage{ world, name = "lost_lantern" } == 20)
+        @expect(&t, not data::has_row{ table = world.now.dormant, id = find_id{ world, name = "sentinel" } })
+        // A wrong schema is refused, and the world stays as it was.
+        let wrong: []u8 = "header { schema = 99 runtime_ids = 0 }\n"
+        @expect(&t, game::apply_delta_text{ &world, file = "wrong.delta", text = wrong, heap = &scratch } is game::wrong_schema)
+        @expect(&t, find_stage{ world, name = "lost_lantern" } == 20)
+    }
+
+    // A fixed script: walk and turn, talk and accept, a teleport request, walk through the
+    // trigger, a contact, idle.
+    fn play_script { mut world: game::World } -> ! {
+        for i in 0..240 {
+            let turn: f32 = if i < 120 { 0.004 } else { -0.006 }
+            try run_tick{ &world, input = game::Input{ move_forward = 1.0, move_right = 0.3, yaw_delta = turn, run = i % 3 == 0, .. } }
+        }
+        try reach_and_use{ &world, id = find_id{ world, name = "mara" }, gap = 2.0 }
+        try run_tick{ &world, input = game::Input{ choice = 1, .. } }
+        try data::put_row{ table = &world.now.teleports, id = world.player, row = game::Teleport{ to = make_spot{ cx = -1, cy = 0, x = 70.0, y = 44.0 } } }
+        let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return }
+        try run_tick{ &world, input = game::Input{ yaw_delta = game::wrap_angle{ a = math::PI - p.yaw }, .. } }
+        for _ in 0..200 { try run_tick{ &world, input = game::Input{ move_forward = 1.0, .. } } }
+        try list::push{ list = &world.contacts, item = game::ContactEvent{ a = world.player, b = find_id{ world, name = "crate_2" }, impulse = 7.5 } }
+        try game::react_to_physics{ &world }
+        for _ in 0..100 { try run_tick{ &world, input = game::Input{ .. } } }
+    }
+
+    #test
+    fn two_runs_give_identical_dumps { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut a = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &a }
+        let mut b = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &b }
+        try play_script{ world = &a }
+        try play_script{ world = &b }
+        @require(&t, find_stage{ world = a, name = "lost_lantern" } == 10)
+        @expect(&t, not data::has_row{ table = a.now.dormant, id = find_id{ world = a, name = "sentinel" } })
+        let dump_a = try game::write_dump_text{ world = a, heap = &scratch }
+        let dump_b = try game::write_dump_text{ world = b, heap = &scratch }
+        @expect(&t, dump_a.len > 1000)
+        @expect(&t, dump_a == dump_b)
+        @expect(&t, game::equal_states{ a = a.now, b = b.now })
+    }
+}

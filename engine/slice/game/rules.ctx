@@ -1,0 +1,144 @@
+// The generic rules content is written in (PLAN.md, Scripting: content is data first). Code here
+// knows conditions (quest stage compare, has item) and effects (set stage, give, take, toast); it
+// never names an item, an NPC or a quest.
+namespace game {
+    // Ticks a toast shows: 4 s.
+    const TOAST_TICKS: u64 = 240
+
+    fn find_tick { world: World } -> u64 {
+        let c = data::get_row{ table = world.now.clocks, id = world.session } ifnull { return 0 }
+        return c.tick
+    }
+
+    // ---- inventory
+
+    // How many of item definition `def` `owner` holds, over all its stacks.
+    fn count_held { world: World, owner: data::Id, def: data::Id } -> i32 {
+        let mut n: i32 = 0
+        for id at i in data::view_ids{ table = world.now.contained } {
+            if data::view_rows{ table = world.now.contained }[i].owner != owner { continue }
+            let inst = data::get_row{ table = world.now.instances, id } ifnull { continue }
+            if inst.def != def { continue }
+            let s = data::get_row{ table = world.now.stacks, id } ifnull { Stack{ count = 1 } }
+            n = n + s.count
+        }
+        return n
+    }
+
+    // The held stack of `def` with the lowest ID (so a loaded world picks the same one), or null.
+    fn find_held_stack { world: World, owner: data::Id, def: data::Id } -> ?data::Id {
+        let mut best: ?data::Id = null
+        for id at i in data::view_ids{ table = world.now.contained } {
+            if data::view_rows{ table = world.now.contained }[i].owner != owner { continue }
+            let inst = data::get_row{ table = world.now.instances, id } ifnull { continue }
+            if inst.def != def { continue }
+            if best == null or id < (best ifnull data::NONE) { best = id }
+        }
+        return best
+    }
+
+    // `owner` gets `count` of item definition `def`: onto a stack it holds if the item stacks,
+    // else as a new runtime entity.
+    fn give_item { mut world: World, owner: data::Id, def: data::Id, count: i32 } -> ! {
+        let edef = find_entity_def{ defs = world.defs, id = def } ifnull { return missing_def{ id = owner, def } }
+        if edef.stackable {
+            if find_held_stack{ world, owner, def } is some{ value = held } {
+                let s = data::find_row{ table = world.now.stacks, id = held } ifnull { return }
+                s.count = s.count + count
+                return
+            }
+        }
+        let id = data::make_runtime_id{ counter = &world.now.runtime_ids }
+        try data::put_row{ table = &world.now.instances, id, row = Instance{ def } }
+        try data::put_row{ table = &world.now.contained, id, row = Contained{ owner } }
+        try data::put_row{ table = &world.now.stacks, id, row = Stack{ count } }
+    }
+
+    // Takes up to `count` of `def` from `owner`, lowest IDs first; an emptied stack's entity is
+    // destroyed (tombstoned if authored). Returns how many were taken.
+    fn take_item { mut world: World, owner: data::Id, def: data::Id, count: i32 } -> !i32 {
+        let mut taken: i32 = 0
+        while taken < count {
+            let held = find_held_stack{ world, owner, def } ifnull { break }
+            let have = (data::get_row{ table = world.now.stacks, id = held } ifnull Stack{ count = 1 }).count
+            let n = @min(have, count - taken)
+            taken = taken + n
+            if n == have {
+                try destroy_in_world{ &world, id = held }
+            } else {
+                try data::put_row{ table = &world.now.stacks, id = held, row = Stack{ count = have - n } }
+            }
+        }
+        return taken
+    }
+
+    // destroy_entity, and the entity's transient rows.
+    fn destroy_in_world { mut world: World, id: data::Id } -> ! {
+        try destroy_entity{ state = &world.now, id }
+        _ = data::remove_row{ table = &world.prev, id }
+    }
+
+    // ---- toasts
+
+    fn rank_toast { kind: ToastKind } -> i32 {
+        return match kind {
+            message => 3,
+            received => 2,
+            handed_over => 1,
+            picked_up => 1,
+        }
+    }
+
+    // Shows a toast. Several in one tick: the higher rank stays (a quest message over the coins
+    // that came with it); equal ranks, the later.
+    fn show_toast { mut world: World, kind: ToastKind, subject: data::Id, count: i32 } -> ! {
+        let tick = find_tick{ world }
+        if data::get_row{ table = world.now.toasts, id = world.session } is some{ value = old } {
+            if old.since == tick and rank_toast{ kind = old.kind } > rank_toast{ kind } { return }
+        }
+        try data::put_row{ table = &world.now.toasts, id = world.session, row = Toast{ kind, subject, count, since = tick, until = tick + TOAST_TICKS } }
+    }
+
+    // ---- conditions and effects
+
+    fn check_cond { world: World, cond: Cond } -> bool {
+        if cond.stage != null or cond.stage_min != null or cond.stage_below != null {
+            let q = data::get_row{ table = world.now.quests, id = cond.quest } ifnull { return false }
+            if cond.stage is some{ value = s } { if q.stage != s { return false } }
+            if cond.stage_min is some{ value = s } { if q.stage < s { return false } }
+            if cond.stage_below is some{ value = s } { if q.stage >= s { return false } }
+        }
+        if cond.has != data::NONE and count_held{ world, owner = world.player, def = cond.has } < 1 { return false }
+        if cond.lacks != data::NONE and count_held{ world, owner = world.player, def = cond.lacks } > 0 { return false }
+        return true
+    }
+
+    // Sets a quest's stage; the stage's message, if it has one, shows as a toast.
+    fn set_quest_stage { mut world: World, quest: data::Id, stage: i32 } -> ! {
+        try data::put_row{ table = &world.now.quests, id = quest, row = Quest{ stage } }
+        let def = find_quest_def{ defs = world.defs, id = quest } ifnull { return }
+        for s in def.stages {
+            if s.stage == stage and s.message != data::NONE {
+                try show_toast{ &world, kind = ToastKind::message, subject = s.message, count = 1 }
+            }
+        }
+    }
+
+    // Effects in order. give and take act on the player's inventory.
+    fn apply_effects { mut world: World, effects: []Effect } -> ! {
+        for e in effects {
+            match e.kind {
+                set_stage => { try set_quest_stage{ &world, quest = e.quest, stage = e.stage } }
+                give => {
+                    try give_item{ &world, owner = world.player, def = e.item, count = e.count }
+                    try show_toast{ &world, kind = ToastKind::received, subject = e.item, count = e.count }
+                }
+                take => {
+                    let n = try take_item{ &world, owner = world.player, def = e.item, count = e.count }
+                    if n > 0 { try show_toast{ &world, kind = ToastKind::handed_over, subject = e.item, count = n } }
+                }
+                toast => { try show_toast{ &world, kind = ToastKind::message, subject = e.message, count = 1 } }
+            }
+        }
+    }
+}

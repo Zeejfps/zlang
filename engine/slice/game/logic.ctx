@@ -1,0 +1,326 @@
+// The tick's logic, data only (DESIGN.md, Frame loop):
+//
+//   step_logic        input -> look, movement wish, interaction, dialogue, inventory, followers
+//   (the shell)       requests -> physics step -> write-back -> contacts
+//   react_to_physics  volumes at the player, wake triggers, barks, quest rules
+//
+// Both are plain functions of the World (and the Input): no clock but the Clock row, no hash-order
+// iteration, so the same world and inputs give the same result.
+namespace game {
+    // One fixed tick in seconds (60 Hz).
+    const TICK: f32 = 0.016666668
+
+    // One tick's input. Movement axes are -1..1; look deltas in radians; `interact` and
+    // `toggle_inventory` are presses this tick; `choice` 1..4 picks a dialogue choice, 0 none.
+    struct Input {
+        move_forward: f32 = 0.0,
+        move_right: f32 = 0.0,
+        yaw_delta: f32 = 0.0,
+        pitch_delta: f32 = 0.0,
+        jump: bool = false,
+        run: bool = false,
+        interact: bool = false,
+        choice: i32 = 0,
+        toggle_inventory: bool = false,
+    }
+
+    // One fixed tick before physics: clears last step's contacts, keeps the transforms as
+    // PrevTransform, advances the clock, then look, inventory, dialogue or movement and
+    // interaction, followers.
+    fn step_logic { mut world: World, input: Input } -> ! {
+        list::clear{ list = &world.contacts }
+        try copy_rows{ dst = &world.prev, src = world.now.transforms }
+        let c = data::find_row{ table = world.now.clocks, id = world.session } ifnull { return no_session }
+        c.tick = c.tick + 1
+        let tick = c.tick
+        if data::get_row{ table = world.now.toasts, id = world.session } is some{ value = toast } {
+            if toast.until <= tick { _ = data::remove_row{ table = &world.now.toasts, id = world.session } }
+        }
+
+        let pdef = world.defs.player
+        let p = data::find_row{ table = world.now.players, id = world.player } ifnull { return no_player }
+        p.yaw = wrap_angle{ a = p.yaw + input.yaw_delta }
+        p.pitch = math::clamp{ x = p.pitch + input.pitch_delta, lo = -pdef.pitch_limit, hi = pdef.pitch_limit }
+        if input.toggle_inventory { p.inventory_open = not p.inventory_open }
+        let yaw = p.yaw
+
+        let mut wish = math::vec3::zero{}
+        let mut jump = false
+        if data::has_row{ table = world.now.talks, id = world.player } {
+            try run_dialogue{ &world, input }           // movement input is ignored while talking
+        } else {
+            wish = make_wish{ input, yaw, pdef }
+            jump = input.jump
+            if input.interact {
+                if find_target{ world } is some{ value = target } { try interact_with{ &world, target } }
+            }
+        }
+        if data::find_row{ table = world.now.movers, id = world.player } is some{ value = m } {
+            m.wish = wish
+            m.jump = jump
+        }
+        try drive_followers{ &world, tick }
+    }
+
+    // After the physics write-back: volumes at the player (location, wake triggers), contact
+    // barks, quest rules.
+    fn react_to_physics { mut world: World } -> ! {
+        try update_occupancy{ &world }
+        try run_barks{ &world }
+        try run_quest_rules{ &world }
+    }
+
+    // ---- look and movement
+
+    fn wrap_angle { a: f32 } -> f32 {
+        let turn = 2.0 * math::PI
+        let mut x = math::fmodf{ x = a + math::PI, y = turn }
+        if x < 0.0 { x = x + turn }
+        return x - math::PI
+    }
+
+    // The horizontal velocity the input asks for: forward along the yaw, right 90 degrees
+    // clockwise of it; a diagonal is no faster.
+    fn make_wish { input: Input, yaw: f32, pdef: PlayerDef } -> math::Vec3 {
+        let f = math::clamp{ x = input.move_forward, lo = -1.0, hi = 1.0 }
+        let r = math::clamp{ x = input.move_right, lo = -1.0, hi = 1.0 }
+        let mut len = math::sqrtf{ x = f * f + r * r }
+        if len < 1.0 { len = 1.0 }
+        let speed = if input.run { pdef.run_speed } else { pdef.walk_speed }
+        let cy = math::cosf{ x = yaw }
+        let sy = math::sinf{ x = yaw }
+        return math::Vec3{ x = (f * cy + r * sy) / len * speed, y = (f * sy - r * cy) / len * speed, z = 0.0 }
+    }
+
+    // The unit view direction of a yaw and pitch.
+    fn make_look_dir { yaw: f32, pitch: f32 } -> math::Vec3 {
+        let cp = math::cosf{ x = pitch }
+        return math::Vec3{ x = cp * math::cosf{ x = yaw }, y = cp * math::sinf{ x = yaw }, z = math::sinf{ x = pitch } }
+    }
+
+    // ---- interaction
+
+    // Whether the player can interact with the entity: a loose item, or an NPC with something to
+    // say; never a dormant one.
+    fn is_interactable { world: World, id: data::Id, def: EntityDef } -> bool {
+        if data::has_row{ table = world.now.dormant, id } { return false }
+        if def.kind == DefKind::item { return not data::has_row{ table = world.now.contained, id } }
+        if def.kind == DefKind::npc { return def.dialogue != data::NONE }
+        return false
+    }
+
+    // The entity the player aims at (GAME.md, Player numbers): its focus point within interact
+    // range of the eye and within the cone around the view direction; the one nearest the
+    // centre wins, the lower ID on a tie.
+    fn find_target { world: World } -> ?data::Id {
+        let eye = describe_eye{ world } ifnull { return null }
+        let pdef = world.defs.player
+        let mut best: ?data::Id = null
+        let mut best_angle: f32 = 0.0
+        for id at i in data::view_ids{ table = world.now.instances } {
+            let inst = data::view_rows{ table = world.now.instances }[i]
+            let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
+            if not is_interactable{ world, id, def } { continue }
+            let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
+            let focus = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
+            let d = world::delta_pos{ a = focus, b = eye.pos }
+            let dist = math::vec3::length{ v = d }
+            if dist > pdef.interact_range or dist < 0.0001 { continue }
+            let cosine = math::vec3::dot{ a = d, b = eye.forward } / dist
+            let angle = math::acosf{ x = math::clamp{ x = cosine, lo = -1.0, hi = 1.0 } }
+            if angle > pdef.interact_cone { continue }
+            let better = if best is some{ value = b } { angle < best_angle or (angle == best_angle and id < b) } else { true }
+            if better {
+                best = id
+                best_angle = angle
+            }
+        }
+        return best
+    }
+
+    fn interact_with { mut world: World, target: data::Id } -> ! {
+        let inst = data::get_row{ table = world.now.instances, id = target } ifnull { return }
+        let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { return }
+        if def.kind == DefKind::npc { try start_talk{ &world, npc = target, def } }
+        if def.kind == DefKind::item { try pick_up{ &world, item = target, def } }
+    }
+
+    // Picks an item up: it leaves the world (no Transform, no Body, so the sync removes its body
+    // and render skips it) and joins the player's inventory, onto a held stack if it stacks.
+    fn pick_up { mut world: World, item: data::Id, def: EntityDef } -> ! {
+        let count = (data::get_row{ table = world.now.stacks, id = item } ifnull Stack{ count = 1 }).count
+        _ = data::remove_row{ table = &world.now.bodies, id = item }
+        _ = data::remove_row{ table = &world.now.transforms, id = item }
+        _ = data::remove_row{ table = &world.now.motions, id = item }
+        _ = data::remove_row{ table = &world.now.kinematics, id = item }
+        _ = data::remove_row{ table = &world.now.teleports, id = item }
+        _ = data::remove_row{ table = &world.prev, id = item }
+        let held = if def.stackable { find_held_stack{ world, owner = world.player, def = def.id } } else { null }
+        if held is some{ value = stack } {
+            let s = data::find_row{ table = world.now.stacks, id = stack } ifnull { return }
+            s.count = s.count + count
+            try destroy_in_world{ &world, id = item }
+        } else {
+            try data::put_row{ table = &world.now.contained, id = item, row = Contained{ owner = world.player } }
+        }
+        try show_toast{ &world, kind = ToastKind::picked_up, subject = def.id, count }
+    }
+
+    // ---- dialogue
+
+    // Starts the NPC's dialogue at its first greeting node whose condition holds; nothing if none.
+    fn start_talk { mut world: World, npc: data::Id, def: EntityDef } -> ! {
+        let dlg = find_dialogue_def{ defs = world.defs, id = def.dialogue } ifnull { return }
+        for node at i in dlg.nodes {
+            if node.greeting and check_cond{ world, cond = node.when } {
+                try data::put_row{ table = &world.now.talks, id = world.player, row = Talk{ npc, dialogue = dlg.id, node = @as(i32, i) } }
+                return
+            }
+        }
+    }
+
+    // The node the player's Talk is at, or null (then the talk is stale: ended).
+    fn find_talk_node { world: World } -> ?Node {
+        let talk = data::get_row{ table = world.now.talks, id = world.player } ifnull { return null }
+        let dlg = find_dialogue_def{ defs = world.defs, id = talk.dialogue } ifnull { return null }
+        if talk.node < 0 or talk.node >= @as(i32, dlg.nodes.len) { return null }
+        return dlg.nodes[talk.node]
+    }
+
+    // The index in node.choices of the n-th choice (from 1) whose condition holds, or null.
+    fn find_visible_choice { world: World, node: Node, n: i32 } -> ?usize {
+        let mut seen: i32 = 0
+        for c at i in node.choices {
+            if not check_cond{ world, cond = c.when } { continue }
+            seen = seen + 1
+            if seen == n { return i }
+        }
+        return null
+    }
+
+    fn count_visible_choices { world: World, node: Node } -> i32 {
+        let mut n: i32 = 0
+        for c in node.choices {
+            if check_cond{ world, cond = c.when } { n = n + 1 }
+        }
+        return n
+    }
+
+    // A choice key picks the n-th visible choice: its effects run, then the talk goes to its next
+    // node or ends. A node without visible choices ends on any key.
+    fn run_dialogue { mut world: World, input: Input } -> ! {
+        let node = find_talk_node{ world } ifnull {
+            _ = data::remove_row{ table = &world.now.talks, id = world.player }
+            return
+        }
+        if count_visible_choices{ world, node } == 0 {
+            if input.interact or input.choice != 0 { _ = data::remove_row{ table = &world.now.talks, id = world.player } }
+            return
+        }
+        if input.choice < 1 { return }
+        let at = find_visible_choice{ world, node, n = input.choice } ifnull { return }
+        let choice = node.choices[at]
+        try apply_effects{ &world, effects = choice.effects }
+        if choice.next < 0 {
+            _ = data::remove_row{ table = &world.now.talks, id = world.player }
+            return
+        }
+        let t = data::find_row{ table = world.now.talks, id = world.player } ifnull { return }
+        t.node = choice.next
+    }
+
+    // ---- followers (the sentinel's brain)
+
+    // Each awake follower hovers `hover` m above its target's feet, `distance` m away on its own
+    // side, bobbing 0.15 m every 2 s, moving at most `speed` m/s: logic writes its Kinematic
+    // target, the sync moves the body.
+    fn drive_followers { mut world: World, tick: u64 } -> ! {
+        for id at i in data::view_ids{ table = world.now.followers } {
+            if data::has_row{ table = world.now.dormant, id } { continue }
+            let f = data::view_rows{ table = world.now.followers }[i]
+            let target = data::get_row{ table = world.now.transforms, id = f.target } ifnull { continue }
+            let me = data::get_row{ table = world.now.transforms, id } ifnull { continue }
+            let inst = data::get_row{ table = world.now.instances, id } ifnull { continue }
+            let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
+            let follow = def.follow
+            let away = world::delta_pos{ a = me.pos, b = target.pos }
+            let flat = math::sqrtf{ x = away.x * away.x + away.y * away.y }
+            let dir = if flat > 0.001 { math::Vec3{ x = away.x / flat, y = away.y / flat, z = 0.0 } } else { math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } }
+            let phase = @as(f32, @as(u32, tick % 120)) * (2.0 * math::PI / 120.0)
+            let bob = 0.15 * math::sinf{ x = phase }
+            let goal = world::offset_pos{ p = target.pos, d = math::Vec3{ x = dir.x * follow.distance, y = dir.y * follow.distance, z = follow.hover + bob } }
+            let mut step = world::delta_pos{ a = goal, b = me.pos }
+            let len = math::vec3::length{ v = step }
+            let most = follow.speed * TICK
+            if len > most { step = math::vec3::scale{ v = step, s = most / len } }
+            try data::put_row{ table = &world.now.kinematics, id, row = Kinematic{ target = world::offset_pos{ p = me.pos, d = step } } }
+        }
+    }
+
+    // ---- reactions
+
+    // The innermost volume of each kind at the player's capsule centre. Entering a Trigger (the
+    // innermost trigger changes to a volume) wakes what the wake records say: one way, as the
+    // Dormant row is removed and nothing adds it back.
+    fn update_occupancy { mut world: World } -> ! {
+        let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return }
+        let probe = world::offset_pos{ p = t.pos, d = math::Vec3{ x = 0.0, y = 0.0, z = world.defs.player.height * 0.5 } }
+        let old = data::get_row{ table = world.now.occupants, id = world.player } ifnull { Occupant{ interior = data::NONE, trigger = data::NONE, territory = data::NONE } }
+        let now = Occupant{
+            interior = find_volume_at{ world, property = world::Property::interior, p = probe },
+            trigger = find_volume_at{ world, property = world::Property::trigger, p = probe },
+            territory = find_volume_at{ world, property = world::Property::territory, p = probe },
+        }
+        if now != old { try data::put_row{ table = &world.now.occupants, id = world.player, row = now } }
+        if now.trigger != data::NONE and now.trigger != old.trigger {
+            for wake in list::items{ list = world.defs.wakes } {
+                if wake.enter == now.trigger and wake.who == world.player {
+                    _ = data::remove_row{ table = &world.now.dormant, id = wake.target }
+                }
+            }
+        }
+    }
+
+    // The ID of the innermost volume with `property` containing p, or NONE.
+    fn find_volume_at { world: World, property: world::Property, p: world::Pos } -> data::Id {
+        let at = world::find_innermost{ volumes = data::view_rows{ table = world.now.volumes }, property, p } ifnull { return data::NONE }
+        return data::view_ids{ table = world.now.volumes }[at]
+    }
+
+    // Whether `id` is a prop whose position is inside the volume.
+    fn is_prop_in { world: World, id: data::Id, volume: world::Volume } -> bool {
+        let inst = data::get_row{ table = world.now.instances, id } ifnull { return false }
+        let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { return false }
+        if def.kind != DefKind::prop { return false }
+        let t = data::get_row{ table = world.now.transforms, id } ifnull { return false }
+        return world::contains_point{ v = volume, p = t.pos }
+    }
+
+    // A contact hard enough on a prop inside a bark's volume shows the bark's message, then the
+    // bark rests for its cooldown.
+    fn run_barks { mut world: World } -> ! {
+        let tick = find_tick{ world }
+        for c in list::items{ list = world.contacts } {
+            for bark in list::items{ list = world.defs.barks } {
+                if c.impulse < bark.min_impulse { continue }
+                if data::get_row{ table = world.now.cooldowns, id = bark.id } is some{ value = cd } {
+                    if cd.until > tick { continue }
+                }
+                let v = data::get_row{ table = world.now.volumes, id = bark.volume } ifnull { continue }
+                if not is_prop_in{ world, id = c.a, volume = v } and not is_prop_in{ world, id = c.b, volume = v } { continue }
+                try show_toast{ &world, kind = ToastKind::message, subject = bark.message, count = 1 }
+                try data::put_row{ table = &world.now.cooldowns, id = bark.id, row = Cooldown{ until = tick + bark.cooldown } }
+            }
+        }
+    }
+
+    // Each quest rule whose condition holds runs its effects. A rule's effects make its own
+    // condition false (stage 10 -> 20), or it runs every tick.
+    fn run_quest_rules { mut world: World } -> ! {
+        for q in list::items{ list = world.defs.quests } {
+            for r in q.rules {
+                if check_cond{ world, cond = r.when } { try apply_effects{ &world, effects = r.effects } }
+            }
+        }
+    }
+}
