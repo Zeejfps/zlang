@@ -1,0 +1,101 @@
+// The generators at 128 x 128: every map finite and in range, every material's tile seamless
+// (the step across the wrap edge is no bigger than steps inside), and the blue noise flat in
+// histogram and low in low frequencies.
+namespace generators_test {
+    fn paint_small(S) { realloc: alloc::Fn(S), mut heap: S, r: tool::Recipe, size: u32 } -> !gen::Canvas {
+        let color = try texture::make_image(S){ realloc, &heap, width = size, height = size }
+        let orm = try texture::make_image(S){ realloc, &heap, width = size, height = size }
+        let c = gen::Canvas{ size, color, orm }
+        r.paint{ c, seed = r.seed }
+        return c
+    }
+
+    // The mean absolute step between neighbouring pixels of channel `ch` of `img`: across the
+    // wrap edge (column size-1 to 0, row size-1 to 0) and inside (every other pair).
+    struct Steps { edge: f32, inside: f32 }
+
+    fn measure_steps { img: texture::Image, ch: usize } -> Steps {
+        let n = @as(usize, img.width)
+        let mut edge: f32 = 0.0
+        let mut inside: f32 = 0.0
+        for y in 0..n {
+            for x in 0..n {
+                let a = img.data[(y * n + x) * 4 + ch]
+                let right = img.data[(y * n + (x + 1) % n) * 4 + ch]
+                let down = img.data[(((y + 1) % n) * n + x) * 4 + ch]
+                let dr = math::fabsf{ x = a - right }
+                let dd = math::fabsf{ x = a - down }
+                if x == n - 1 { edge = edge + dr } else { inside = inside + dr }
+                if y == n - 1 { edge = edge + dd } else { inside = inside + dd }
+            }
+        }
+        return Steps{ edge = edge / @as(f32, 2 * n), inside = inside / @as(f32, 2 * n * (n - 1)) }
+    }
+
+    #test
+    fn every_material_is_finite_in_range_and_seamless { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let realloc = heap::alloc
+        let recipes = tool::list_recipes{}
+        for r in recipes {
+            let c = try paint_small(heap::Heap){ realloc, heap = &h, r, size = 256 }
+            let normal = try gen::finish_canvas(heap::Heap){ realloc, heap = &h, c, f = r.finish }
+            let mut bad: usize = 0
+            for v in c.color.data { if not (v >= 0.0 and v <= 1.0) { bad = bad + 1 } }
+            for v in c.orm.data { if not (v >= 0.0 and v <= 1.0) { bad = bad + 1 } }
+            for v in normal.data { if not (v >= -1.0 and v <= 1.0) { bad = bad + 1 } }
+            if bad != 0 { try @fmt(&io, "{}: {} values out of range or NaN\n", r.name, bad) }
+            @expect(&t, bad == 0)
+            for ch in 0..4 {
+                let img = if ch < 3 { c.color } else { c.orm }
+                let s = measure_steps{ img, ch = if ch < 3 { ch } else { gen::HEIGHT } }
+                // A seam would make the edge's mean step several times the inside's.
+                if s.edge > s.inside * 1.6 + 0.002 { try @fmt(&io, "{} channel {}: edge step {} vs inside {}\n", r.name, ch, s.edge, s.inside) }
+                @expect(&t, s.edge <= s.inside * 1.6 + 0.002)
+            }
+            texture::free_image(heap::Heap){ realloc, heap = &h, image = normal }
+            texture::free_image(heap::Heap){ realloc, heap = &h, image = c.color }
+            texture::free_image(heap::Heap){ realloc, heap = &h, image = c.orm }
+        }
+    }
+
+    #test
+    fn blue_noise_is_flat_and_blue { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let realloc = heap::alloc
+        let n: usize = 64
+        let px = try gen::make_blue_noise(heap::Heap){ realloc, heap = &h, size = 64, seed = 5 }
+        // Every value equally often: 64 x 64 pixels over 256 values is 16 each.
+        let mut hist: [256]u32
+        for v in px { hist[v] = hist[v] + 1 }
+        let mut flat = true
+        for k in hist { if k != 16 { flat = false } }
+        @expect(&t, flat)
+        // Low frequencies: the variance after a 3x3 box blur, against white noise's (1/9 of
+        // the unblurred variance). Blue noise has much less.
+        let mut white = gen::make_rng{ seed = 9 }
+        let mut blue_var: f64 = 0.0
+        let mut white_var: f64 = 0.0
+        let wpx = try alloc::make(u8, heap::Heap){ realloc, heap = &h, count = n * n }
+        for i in 0..n * n { wpx[i] = @as(u8, @min(gen::next_unit{ rng = &white } * 256.0, 255.0)) }
+        for y in 0..n {
+            for x in 0..n {
+                let mut sb: f64 = 0.0
+                let mut sw: f64 = 0.0
+                for dy in 0..3 {
+                    for dx in 0..3 {
+                        let at = ((y + dy + n - 1) % n) * n + (x + dx + n - 1) % n
+                        sb = sb + @as(f64, px[at])
+                        sw = sw + @as(f64, wpx[at])
+                    }
+                }
+                sb = sb / 9.0 - 127.5
+                sw = sw / 9.0 - 127.5
+                blue_var = blue_var + sb * sb
+                white_var = white_var + sw * sw
+            }
+        }
+        try @fmt(&io, "blurred variance: blue {:.1}, white {:.1}\n", blue_var / @as(f64, n * n), white_var / @as(f64, n * n))
+        @expect(&t, blue_var * 4.0 < white_var)
+    }
+}

@@ -1,0 +1,534 @@
+// The material generators: each paints base colour, roughness and height (and any occlusion of
+// its own) into a Canvas. Stylised and painterly: few octaves, broad strokes and shapes, colour
+// that changes in patches rather than per pixel. Sizes are in pixels of a 1024 tile and scale
+// with the canvas.
+namespace gen {
+    fn coord { c: Canvas, i: i32 } -> f32 { return (@as(f32, i) + 0.5) / @as(f32, c.size) }
+
+    // Pixels per 1024-tile pixel.
+    fn px { c: Canvas, n: f32 } -> f32 { return n * @as(f32, c.size) / 1024.0 }
+
+    fn fill { c: Canvas, color: Rgb, rough: f32, height: f32 } {
+        let n = @as(usize, c.size) * @as(usize, c.size)
+        for p in 0..n {
+            c.color.data[p * 4] = color.r
+            c.color.data[p * 4 + 1] = color.g
+            c.color.data[p * 4 + 2] = color.b
+            c.color.data[p * 4 + 3] = 1.0
+            c.orm.data[p * 4 + AO] = 1.0
+            c.orm.data[p * 4 + ROUGH] = rough
+            c.orm.data[p * 4 + METAL] = 0.0
+            c.orm.data[p * 4 + HEIGHT] = height
+        }
+    }
+
+    // A blade or needle: a quadratic curve from (x, y) along `angle`, `len` long, its middle
+    // pushed sideways by `bend` (a fraction of len), drawn as three tapered strokes.
+    struct Blade { x: f32, y: f32, angle: f32, len: f32, bend: f32, w0: f32, w1: f32, c0: Rgb, c1: Rgb, h0: f32, h1: f32, rough: f32, side_light: f32 }
+
+    fn draw_blade { c: Canvas, b: Blade } {
+        let dx = math::cosf{ x = b.angle }
+        let dy = math::sinf{ x = b.angle }
+        let mx = b.x + dx * b.len * 0.5 - dy * b.bend * b.len
+        let my = b.y + dy * b.len * 0.5 + dx * b.bend * b.len
+        let ex = b.x + dx * b.len
+        let ey = b.y + dy * b.len
+        let mut lx = b.x
+        let mut ly = b.y
+        for k in 1..4 {
+            let t0 = @as(f32, k - 1) / 3.0
+            let t = @as(f32, k) / 3.0
+            let s = 1.0 - t
+            let qx = s * s * b.x + 2.0 * s * t * mx + t * t * ex
+            let qy = s * s * b.y + 2.0 * s * t * my + t * t * ey
+            draw_stroke{ c, s = Stroke{
+                x0 = lx, y0 = ly, x1 = qx, y1 = qy,
+                w0 = lerp{ a = b.w0, b = b.w1, t = t0 }, w1 = lerp{ a = b.w0, b = b.w1, t },
+                c0 = mix{ a = b.c0, b = b.c1, t = t0 }, c1 = mix{ a = b.c0, b = b.c1, t },
+                h0 = lerp{ a = b.h0, b = b.h1, t = t0 }, h1 = lerp{ a = b.h0, b = b.h1, t },
+                rough = b.rough, side_light = b.side_light, bulge = 0.04,
+            } }
+            lx = qx
+            ly = qy
+        }
+    }
+
+    // ---- grass: broad tufts of blades in two greens (patches of each, a few metres across),
+    // over a ground of shorter blades.
+    fn paint_grass { c: Canvas, seed: u32 } {
+        let size = @as(f32, c.size)
+        let s = @as(i32, c.size)
+        let ground_dark = rgb8{ r = 62, g = 92, b = 32 }
+        let ground_light = rgb8{ r = 84, g = 112, b = 40 }
+        fill{ c, color = ground_dark, rough = 0.9, height = 0.15 }
+        for y in 0..s {
+            for x in 0..s {
+                let n = sample_fbm{ u = coord{ c, i = x }, v = coord{ c, i = y }, period = 4, octaves = 2, gain = 0.5, seed }
+                let at = pixel_at{ c, x, y }
+                put_color{ c, at, color = mix{ a = ground_dark, b = ground_light, t = n * 0.5 + 0.5 }, t = 1.0 }
+            }
+        }
+        let deep = rgb8{ r = 84, g = 128, b = 44 }
+        let fresh = rgb8{ r = 124, g = 166, b = 60 }
+        let warm = rgb8{ r = 150, g = 172, b = 70 }
+        let tip_light = rgb8{ r = 186, g = 204, b = 98 }
+        let mut rng = make_rng{ seed = seed +% 17 }
+        // Shorter blades everywhere, so no ground shows through flat.
+        for _ in 0..5200 {
+            let q = draw_units{ &rng }
+            let x = q[6] * size
+            let y = q[7] * size
+            let patch = sample_fbm{ u = x / size, v = y / size, period = 3, octaves = 2, gain = 0.5, seed = seed +% 5 }
+            let tone = smoothstep{ e0 = -0.2, e1 = 0.2, x = patch + span{ t = q[4], lo = -0.1, hi = 0.1 } }
+            let base = mix{ a = deep, b = fresh, t = tone }
+            draw_blade{ c, b = Blade{
+                x, y, angle = q[0] * math::TAU, len = px{ c, n = span{ t = q[1], lo = 22.0, hi = 36.0 } },
+                bend = span{ t = q[2], lo = -0.15, hi = 0.15 }, w0 = px{ c, n = span{ t = q[3], lo = 6.0, hi = 8.0 } }, w1 = px{ c, n = 1.5 },
+                c0 = scale_rgb{ c = base, s = 0.8 }, c1 = mix{ a = base, b = warm, t = 0.35 },
+                h0 = 0.25, h1 = 0.5, rough = 0.85, side_light = 0.08,
+            } }
+        }
+        // Tufts on a jittered grid: blades fanning out from a centre, taller and brighter.
+        let grid: i32 = 13
+        let cell = size / @as(f32, grid)
+        for gy in 0..grid {
+            for gx in 0..grid {
+                let t = draw_units{ &rng }
+                let cx = (@as(f32, gx) + span{ t = t[0], lo = 0.1, hi = 0.9 }) * cell
+                let cy = (@as(f32, gy) + span{ t = t[1], lo = 0.1, hi = 0.9 }) * cell
+                let patch = sample_fbm{ u = cx / size, v = cy / size, period = 3, octaves = 2, gain = 0.5, seed = seed +% 5 }
+                let tone = smoothstep{ e0 = -0.2, e1 = 0.2, x = patch + span{ t = t[2], lo = -0.15, hi = 0.15 } }
+                let body = mix{ a = deep, b = fresh, t = tone }
+                let tip = mix{ a = mix{ a = body, b = warm, t = 0.5 }, b = tip_light, t = 0.3 + tone * 0.5 }
+                let blades = 12 + @as(u32, t[3] * 8.0)
+                let lean = t[4] * math::TAU
+                for _ in 0..blades {
+                    let q = draw_units{ &rng }
+                    draw_blade{ c, b = Blade{
+                        x = cx + span{ t = q[0], lo = -5.0, hi = 5.0 }, y = cy + span{ t = q[1], lo = -5.0, hi = 5.0 },
+                        angle = lean + span{ t = q[2], lo = -2.6, hi = 2.6 }, len = px{ c, n = span{ t = q[3], lo = 36.0, hi = 62.0 } },
+                        bend = span{ t = q[4], lo = -0.22, hi = 0.22 }, w0 = px{ c, n = span{ t = q[5], lo = 8.0, hi = 11.0 } }, w1 = px{ c, n = 1.5 },
+                        c0 = scale_rgb{ c = body, s = 0.82 }, c1 = tip,
+                        h0 = 0.45, h1 = 0.95, rough = 0.75, side_light = 0.12,
+                    } }
+                }
+            }
+        }
+    }
+
+    // ---- dirt: the path, packed earth in broad tonal patches with small stones.
+    fn paint_dirt { c: Canvas, seed: u32 } {
+        let size = @as(f32, c.size)
+        let s = @as(i32, c.size)
+        let dark = rgb8{ r = 120, g = 90, b = 60 }
+        let mid = rgb8{ r = 150, g = 117, b = 80 }
+        let dusty = rgb8{ r = 176, g = 146, b = 106 }
+        fill{ c, color = mid, rough = 0.92, height = 0.3 }
+        for y in 0..s {
+            for x in 0..s {
+                let u = coord{ c, i = x }
+                let v = coord{ c, i = y }
+                let wu = u + 0.04 * sample_perlin{ u, v, period = 5, seed = seed +% 3 }
+                let wv = v + 0.04 * sample_perlin{ u, v, period = 5, seed = seed +% 4 }
+                let n = sample_fbm{ u = wu, v = wv, period = 3, octaves = 3, gain = 0.45, seed }
+                // Painterly: the tone in soft steps.
+                let t = n * 0.5 + 0.5
+                let stepped = (math::floorf{ x = t * 4.0 } + smoothstep{ e0 = 0.35, e1 = 0.65, x = fract{ x = t * 4.0 } }) / 4.0
+                let color = if stepped < 0.5 { mix{ a = dark, b = mid, t = stepped * 2.0 } } else { mix{ a = mid, b = dusty, t = (stepped - 0.5) * 2.0 } }
+                // A few faint cracks of dried earth, broken up by noise.
+                let cell = sample_worley{ u = wu, v = wv, px = 7, py = 7, jitter = 0.9, seed = seed +% 9, stretch = 1.0 }
+                let broken = smoothstep{ e0 = 0.05, e1 = 0.35, x = sample_perlin{ u, v, period = 6, seed = seed +% 10 } }
+                let crack = (1.0 - smoothstep{ e0 = 0.0, e1 = 0.025, x = cell.f2 - cell.f1 }) * broken
+                let at = pixel_at{ c, x, y }
+                put_color{ c, at, color = scale_rgb{ c = color, s = 1.0 - 0.1 * crack }, t = 1.0 }
+                c.orm.data[at + HEIGHT] = 0.3 + 0.08 * sample_fbm{ u, v, period = 6, octaves = 2, gain = 0.5, seed = seed +% 7 } - 0.03 * crack
+            }
+        }
+        let mut rng = make_rng{ seed = seed +% 31 }
+        let stone_a = rgb8{ r = 150, g = 140, b = 126 }
+        let stone_b = rgb8{ r = 118, g = 106, b = 92 }
+        let stone_c = rgb8{ r = 170, g = 158, b = 140 }
+        for _ in 0..900 {
+            let q = draw_units{ &rng }
+            draw_blob{ c, b = Blob{
+                x = q[0] * size, y = q[1] * size,
+                rx = px{ c, n = span{ t = q[2], lo = 1.5, hi = 3.2 } }, ry = px{ c, n = span{ t = q[3], lo = 1.2, hi = 2.6 } }, angle = q[4] * math::TAU,
+                color = mix{ a = dark, b = dusty, t = q[5] }, base = 0.3, dome = 0.04, rough = 0.85, light = 0.1,
+            } }
+        }
+        for _ in 0..170 {
+            let t = next_unit{ &rng }
+            let stone = if t < 0.4 { mix{ a = stone_a, b = stone_b, t = t * 2.5 } } else { mix{ a = stone_a, b = stone_c, t = (t - 0.4) * 1.6 } }
+            let color = mix{ a = stone, b = mid, t = 0.3 }
+            let q = draw_units{ &rng }
+            let r = span{ t = q[0], lo = 4.0, hi = 11.0 }
+            draw_blob{ c, b = Blob{
+                x = q[1] * size, y = q[2] * size,
+                rx = px{ c, n = r }, ry = px{ c, n = r * span{ t = q[3], lo = 0.55, hi = 0.95 } }, angle = q[4] * math::TAU,
+                color, base = 0.28, dome = span{ t = q[5], lo = 0.12, hi = 0.25 }, rough = 0.7, light = 0.2,
+            } }
+        }
+    }
+
+    // ---- rock: the cliff. Strata across the image (along u), each a ledge whose top stands
+    // out and whose underside is in shade; vertical joints split each stratum into blocks with
+    // facets of their own, offset from one stratum to the next; weathering streaks run down.
+    fn paint_rock { c: Canvas, seed: u32 } {
+        let s = @as(i32, c.size)
+        let size = @as(f32, c.size)
+        let mut rng = make_rng{ seed = seed +% 11 }
+        let bands: usize = 6
+        let mut edges: [7]f32
+        let mut acc: f32 = 0.0
+        for k in 0..bands {
+            acc = acc + next_range{ &rng, lo = 0.6, hi = 1.4 }
+            edges[k + 1] = acc
+        }
+        for k in 1..bands + 1 { edges[k] = edges[k] / acc }
+        let mut tone: [6]f32
+        let mut warmth: [6]f32
+        let mut base: [6]f32
+        // Joints: up to 5 per stratum, positions along u.
+        let mut joints: [30]f32
+        let mut count: [6]usize
+        let mut slant: [6]f32
+        for k in 0..bands {
+            tone[k] = next_range{ &rng, lo = 0.86, hi = 1.08 }
+            warmth[k] = next_range{ &rng, lo = 0.0, hi = 1.0 }
+            base[k] = next_range{ &rng, lo = 0.3, hi = 0.5 }
+            count[k] = 3 + @as(usize, next_unit{ &rng } * 2.99)
+            slant[k] = next_range{ &rng, lo = -1.0, hi = 1.0 }
+            for j in 0..count[k] { joints[k * 5 + j] = (@as(f32, j) + next_range{ &rng, lo = 0.15, hi = 0.85 }) / @as(f32, count[k]) }
+        }
+        let grey = rgb8{ r = 184, g = 182, b = 176 }
+        let warm = rgb8{ r = 188, g = 174, b = 154 }
+        for y in 0..s {
+            for x in 0..s {
+                let u = coord{ c, i = x }
+                let v = coord{ c, i = y }
+                // (Shifted by half the first stratum, so no stratum boundary meets the tile edge.)
+                let wv = fract{ x = v - 0.5 * edges[1] + 0.04 * sample_fbm{ u, v, period = 2, octaves = 2, gain = 0.5, seed } + 0.008 * sample_perlin{ u, v, period = 9, seed = seed +% 2 } }
+                let mut k: usize = 0
+                while k + 1 < bands and wv >= edges[k + 1] { k = k + 1 }
+                let thick = edges[k + 1] - edges[k]
+                let t = @clamp((wv - edges[k]) / thick, 0.0, 1.0)
+                // Ledge: high at the band's top (t = 0, a bevel), falling toward its bottom.
+                let bevel = smoothstep{ e0 = 0.0, e1 = 0.1, x = t }
+                let ledge = base[k] + 0.3 * (1.0 - t * t) * bevel
+                // The block: between the joints round this pixel (wobbly, as a ring along u).
+                let wu = u + 0.012 * sample_perlin{ u, v, period = 8, seed = seed +% 3 } + slant[k] * t * 0.03
+                let mut before: f32 = 2.0
+                let mut after: f32 = 2.0
+                let mut block: usize = 0
+                for j in 0..count[k] {
+                    let d = fract{ x = wu - joints[k * 5 + j] }
+                    if d < before {
+                        before = d
+                        block = j
+                    }
+                    after = @min(after, fract{ x = joints[k * 5 + j] - wu })
+                }
+                let joint_px = @min(before, after) * size
+                let gaps = smoothstep{ e0 = -0.25, e1 = 0.1, x = sample_perlin{ u, v, period = 10, seed = seed +% 14 } }
+                // Each joint runs from the stratum's top part of the way down.
+                let nearest = if before < after { block } else { (block + 1) % count[k] }
+                let reach = 0.45 + 0.55 * unit{ h = hash_u32{ x = @as(u32, k * 8 + nearest) ^ (seed +% 77) } }
+                let crack = (1.0 - smoothstep{ e0 = px{ c, n = 0.6 }, e1 = px{ c, n = 2.5 }, x = joint_px }) * gaps * (1.0 - smoothstep{ e0 = reach - 0.08, e1 = reach, x = t })
+                let hb = hash_u32{ x = @as(u32, k * 8 + block) ^ seed }
+                let width = before + after
+                let across = (before / width - 0.5)
+                let tilt = (unit{ h = hb } - 0.5) * 0.25 * across + (unit{ h = hb >> 5 } - 0.5) * 0.12 * (t - 0.5)
+                let chips = 0.03 * sample_fbm{ u, v, period = 16, octaves = 2, gain = 0.5, seed = seed +% 8 }
+                // Fine bedding inside the stratum: two or three thin lines.
+                let bed = fract{ x = t * (2.0 + @as(f32, k % 2)) }
+                let bedding = (1.0 - smoothstep{ e0 = 0.0, e1 = 0.05, x = @min(bed, 1.0 - bed) }) * smoothstep{ e0 = 0.1, e1 = 0.2, x = t } * smoothstep{ e0 = -0.3, e1 = 0.3, x = sample_perlin{ u, v, period = 6, seed = seed +% 15 } }
+                let mottle = sample_fbm{ u, v, period = 7, octaves = 2, gain = 0.5, seed = seed +% 16 }
+                let h = ledge + tilt + chips - 0.25 * crack * bevel - 0.03 * bedding
+                let streak = sample_perlin2{ u, v, px = 14, py = 1, seed = seed +% 12 }
+                let mut col = scale_rgb{ c = mix{ a = grey, b = warm, t = warmth[k] }, s = tone[k] * (0.95 + 0.1 * unit{ h = hash_u32{ x = hb } }) }
+                // Painted light: band tops lit, undersides and joints in shade, streaks of
+                // weathering down the face.
+                let patch = sample_fbm{ u, v, period = 3, octaves = 2, gain = 0.5, seed = seed +% 13 }
+                col = scale_rgb{ c = col, s = 1.0 + 0.1 * (1.0 - t) * bevel - 0.2 * smoothstep{ e0 = 0.8, e1 = 1.0, x = t } - 0.3 * crack - 0.07 * streak + 0.08 * patch - 0.08 * bedding + 0.05 * mottle }
+                let at = pixel_at{ c, x, y }
+                put_color{ c, at, color = col, t = 1.0 }
+                c.orm.data[at + HEIGHT] = @clamp(h, 0.0, 1.0)
+                c.orm.data[at + ROUGH] = 0.82 + 0.12 * crack
+            }
+        }
+    }
+
+    // ---- gravel: the mine floor and scree, rounded stones of three sizes heaped over dark
+    // grit, bigger ones on top.
+    fn paint_gravel { c: Canvas, seed: u32 } {
+        let size = @as(f32, c.size)
+        let s = @as(i32, c.size)
+        let palette: [5]Rgb = [
+            rgb8{ r = 146, g = 142, b = 134 }, rgb8{ r = 120, g = 114, b = 104 }, rgb8{ r = 166, g = 158, b = 144 },
+            rgb8{ r = 134, g = 122, b = 104 }, rgb8{ r = 114, g = 118, b = 120 },
+        ]
+        let grit = rgb8{ r = 84, g = 72, b = 58 }
+        let grit_dark = rgb8{ r = 62, g = 52, b = 42 }
+        fill{ c, color = grit, rough = 0.92, height = 0.1 }
+        for y in 0..s {
+            for x in 0..s {
+                let n = sample_fbm{ u = coord{ c, i = x }, v = coord{ c, i = y }, period = 8, octaves = 2, gain = 0.5, seed }
+                let at = pixel_at{ c, x, y }
+                put_color{ c, at, color = mix{ a = grit_dark, b = grit, t = n * 0.5 + 0.5 }, t = 1.0 }
+                c.orm.data[at + HEIGHT] = 0.1 + 0.04 * n
+            }
+        }
+        let mut rng = make_rng{ seed = seed +% 61 }
+        let counts: [3]u32 = [3600, 1700, 420]
+        let lo: [3]f32 = [3.0, 7.0, 13.0]
+        let hi: [3]f32 = [6.0, 13.0, 21.0]
+        let dome: [3]f32 = [0.15, 0.3, 0.45]
+        for layer in 0..3 {
+            for _ in 0..counts[layer] {
+                let q = draw_units{ &rng }
+                let r = span{ t = q[0], lo = lo[layer], hi = hi[layer] }
+                let pick = @min(@as(usize, q[5] * 5.0), 4)
+                draw_blob{ c, b = Blob{
+                    x = q[1] * size, y = q[2] * size,
+                    rx = px{ c, n = r }, ry = px{ c, n = r * span{ t = q[3], lo = 0.6, hi = 0.95 } }, angle = q[4] * math::TAU,
+                    color = scale_rgb{ c = palette[pick], s = span{ t = q[6], lo = 0.82, hi = 1.1 } },
+                    base = 0.1 + 0.1 * @as(f32, layer), dome = dome[layer] * span{ t = q[7], lo = 0.8, hi = 1.1 }, rough = 0.72, light = 0.28,
+                } }
+            }
+        }
+    }
+
+    // ---- forest floor: pine needles over dark soil, moss in patches, a few twigs and cones.
+    fn paint_forest_floor { c: Canvas, seed: u32 } {
+        let size = @as(f32, c.size)
+        let s = @as(i32, c.size)
+        let soil = rgb8{ r = 86, g = 66, b = 46 }
+        let soil_dark = rgb8{ r = 54, g = 40, b = 30 }
+        let moss = rgb8{ r = 80, g = 98, b = 42 }
+        fill{ c, color = soil, rough = 0.9, height = 0.25 }
+        for y in 0..s {
+            for x in 0..s {
+                let u = coord{ c, i = x }
+                let v = coord{ c, i = y }
+                let n = sample_fbm{ u, v, period = 5, octaves = 2, gain = 0.5, seed }
+                let m = smoothstep{ e0 = 0.22, e1 = 0.42, x = sample_fbm{ u, v, period = 6, octaves = 3, gain = 0.5, seed = seed +% 1 } }
+                let at = pixel_at{ c, x, y }
+                put_color{ c, at, color = mix{ a = mix{ a = soil_dark, b = soil, t = n * 0.5 + 0.5 }, b = moss, t = m }, t = 1.0 }
+                c.orm.data[at + HEIGHT] = 0.25 + 0.05 * n + 0.08 * m
+                c.orm.data[at + ROUGH] = 0.9 - 0.05 * m
+            }
+        }
+        let mut rng = make_rng{ seed = seed +% 23 }
+        let needle_a = rgb8{ r = 156, g = 96, b = 50 }
+        let needle_b = rgb8{ r = 182, g = 134, b = 78 }
+        let needle_c = rgb8{ r = 112, g = 72, b = 42 }
+        let count: u32 = 22000
+        for i in 0..count {
+            let x = next_unit{ &rng } * size
+            let y = next_unit{ &rng } * size
+            let m = smoothstep{ e0 = 0.22, e1 = 0.42, x = sample_fbm{ u = x / size, v = y / size, period = 6, octaves = 3, gain = 0.5, seed = seed +% 1 } }
+            if next_unit{ &rng } < m * 0.8 { continue }
+            let t = next_unit{ &rng }
+            let col = if t < 0.5 { mix{ a = needle_c, b = needle_a, t = t * 2.0 } } else { mix{ a = needle_a, b = needle_b, t = (t - 0.5) * 2.0 } }
+            let angle = next_unit{ &rng } * math::TAU
+            let len = px{ c, n = next_range{ &rng, lo = 14.0, hi = 28.0 } }
+            let h = 0.35 + 0.3 * @as(f32, i) / @as(f32, count)
+            draw_stroke{ c, s = Stroke{
+                x0 = x, y0 = y, x1 = x + math::cosf{ x = angle } * len, y1 = y + math::sinf{ x = angle } * len,
+                w0 = px{ c, n = 2.2 }, w1 = px{ c, n = 1.4 }, c0 = scale_rgb{ c = col, s = 0.9 }, c1 = col,
+                h0 = h, h1 = h, rough = 0.8, side_light = 0.15, bulge = 0.03,
+            } }
+        }
+        let twig = rgb8{ r = 98, g = 78, b = 60 }
+        for _ in 0..30 {
+            let q = draw_units{ &rng }
+            draw_blade{ c, b = Blade{
+                x = q[0] * size, y = q[1] * size, angle = q[2] * math::TAU,
+                len = px{ c, n = span{ t = q[3], lo = 60.0, hi = 140.0 } }, bend = span{ t = q[4], lo = -0.1, hi = 0.1 },
+                w0 = px{ c, n = span{ t = q[5], lo = 4.0, hi = 6.0 } }, w1 = px{ c, n = 2.5 },
+                c0 = twig, c1 = scale_rgb{ c = twig, s = 1.1 }, h0 = 0.75, h1 = 0.72, rough = 0.8, side_light = 0.25,
+            } }
+        }
+        let cone = rgb8{ r = 122, g = 80, b = 46 }
+        for _ in 0..9 {
+            let q = draw_units{ &rng }
+            let r = span{ t = q[0], lo = 9.0, hi = 13.0 }
+            draw_blob{ c, b = Blob{
+                x = q[1] * size, y = q[2] * size, rx = px{ c, n = r * 1.5 }, ry = px{ c, n = r },
+                angle = q[3] * math::TAU, color = cone, base = 0.5, dome = 0.35, rough = 0.8, light = 0.35,
+            } }
+        }
+    }
+
+    // ---- detail maps for props and the mine kit: near-neutral grey-brown, multiplied by
+    // vertex colours.
+
+    // Wood planks: four planks across the image (grain along u), each with one butt joint,
+    // grooves between them and nail holes at the joints.
+    fn paint_wood_planks { c: Canvas, seed: u32 } {
+        let size = @as(f32, c.size)
+        let s = @as(i32, c.size)
+        let planks: i32 = 4
+        let plank_h = size / @as(f32, planks)
+        let mut rng = make_rng{ seed = seed +% 41 }
+        let mut joint: [4]f32
+        let mut tone: [4]f32
+        // A knot per plank: along u, across the plank.
+        let mut knot_u: [4]f32
+        let mut knot_v: [4]f32
+        for k in 0..4 {
+            joint[k] = next_unit{ &rng }
+            tone[k] = next_range{ &rng, lo = 0.9, hi = 1.07 }
+            knot_u[k] = next_unit{ &rng }
+            knot_v[k] = next_range{ &rng, lo = 0.3, hi = 0.7 }
+        }
+        let light = rgb8{ r = 184, g = 172, b = 156 }
+        let dark = rgb8{ r = 136, g = 120, b = 102 }
+        for y in 0..s {
+            for x in 0..s {
+                let u = coord{ c, i = x }
+                let v = coord{ c, i = y }
+                let fy = (@as(f32, y) + 0.5) / plank_h
+                let k = @min(@as(usize, fy), 3)
+                let local = fy - @as(f32, k)
+                // Distance in pixels to the plank's long edges and to its joint.
+                let edge = @min(local, 1.0 - local) * plank_h
+                let du = math::fabsf{ x = fract{ x = u - joint[k] + 0.5 } - 0.5 } * size
+                let groove = smoothstep{ e0 = px{ c, n = 1.5 }, e1 = px{ c, n = 6.0 }, x = @min(edge, du) }
+                // Grain: wavy lines along u, a seed per plank.
+                let ps = seed +% @as(u32, k) *% 977
+                let warp = 0.9 * sample_perlin2{ u, v = local, px = 3, py = 1, seed = ps } + 0.25 * sample_perlin2{ u, v = local, px = 9, py = 2, seed = ps +% 1 }
+                let kdx = (fract{ x = u - knot_u[k] + 0.5 } - 0.5) * size / px{ c, n = 26.0 }
+                let kdy = (local - knot_v[k]) * plank_h / px{ c, n = 11.0 }
+                let kr2 = kdx * kdx + kdy * kdy
+                let knot = math::expf{ x = -kr2 * 0.6 }
+                let spacing = 7.0 + 2.5 * sample_perlin2{ u, v = local, px = 2, py = 1, seed = ps +% 3 }
+                let g = math::sinf{ x = (local * spacing + warp + 1.6 * knot * (if kdy < 0.0 { -1.0 } else { 1.0 })) * math::TAU }
+                let lines = @max(smoothstep{ e0 = 0.6, e1 = 0.95, x = g } * 0.8, 1.0 - smoothstep{ e0 = 0.5, e1 = 1.0, x = kr2 })
+                let fibre = 0.5 + 0.5 * sample_perlin2{ u, v, px = 6, py = 160, seed = ps +% 2 }
+                let mut col = mix{ a = light, b = dark, t = 0.55 * lines + 0.25 * fibre }
+                col = scale_rgb{ c = col, s = tone[k] * (0.55 + 0.45 * groove) }
+                // Nail holes: two near each end of the plank at the joint.
+                let nx = (fract{ x = u - joint[k] + 0.5 } - 0.5) * size
+                let mut nail: f32 = 0.0
+                for side in 0..2 {
+                    let ox = if side == 0 { -px{ c, n = 14.0 } } else { px{ c, n = 14.0 } }
+                    for row in 0..2 {
+                        let oy = if row == 0 { 0.28 } else { 0.72 }
+                        let ddx = nx - ox
+                        let ddy = (local - oy) * plank_h
+                        let d = math::sqrtf{ x = ddx * ddx + ddy * ddy }
+                        nail = @max(nail, 1.0 - smoothstep{ e0 = px{ c, n = 2.5 }, e1 = px{ c, n = 4.0 }, x = d })
+                    }
+                }
+                col = scale_rgb{ c = col, s = 1.0 - 0.6 * nail }
+                let bow = 0.06 * math::sinf{ x = local * math::PI }
+                let h = (0.55 + bow + 0.03 * fibre - 0.04 * lines) * groove + 0.1 * (1.0 - groove) - 0.15 * nail
+                let at = pixel_at{ c, x, y }
+                put_color{ c, at, color = col, t = 1.0 }
+                c.orm.data[at + AO] = 1.0
+                c.orm.data[at + ROUGH] = 0.72 + 0.12 * lines + 0.1 * (1.0 - groove)
+                c.orm.data[at + METAL] = 0.0
+                c.orm.data[at + HEIGHT] = @clamp(h, 0.0, 1.0)
+            }
+        }
+    }
+
+    // Bark: long vertical plates (along v) between V-shaped furrows, the plates' faces
+    // grooved with fibres.
+    fn paint_bark { c: Canvas, seed: u32 } {
+        let s = @as(i32, c.size)
+        let ridge_top = rgb8{ r = 184, g = 172, b = 156 }
+        let ridge = rgb8{ r = 150, g = 136, b = 120 }
+        let furrow = rgb8{ r = 78, g = 68, b = 58 }
+        for y in 0..s {
+            for x in 0..s {
+                let u = coord{ c, i = x }
+                let v = coord{ c, i = y }
+                let wu = u + 0.03 * sample_perlin2{ u, v, px = 2, py = 3, seed = seed +% 1 }
+                let cell = sample_worley{ u = wu, v, px = 8, py = 2, jitter = 0.8, seed, stretch = 1.0 }
+                let edge = measure_edge_px{ c = cell, px = 8, py = 2, size = @as(f32, c.size) }
+                let plate = smoothstep{ e0 = px{ c, n = 2.0 }, e1 = px{ c, n = 24.0 }, x = edge }
+                let hp = hash_u32{ x = cell.id ^ seed }
+                let fibre = sample_perlin2{ u = wu, v, px = 48, py = 3, seed = seed +% 2 }
+                let h = plate * (0.7 + 0.15 * unit{ h = hp }) + 0.05 * fibre * plate
+                let top = smoothstep{ e0 = 0.55, e1 = 0.9, x = h }
+                let mut col = mix{ a = furrow, b = ridge, t = plate }
+                col = mix{ a = col, b = ridge_top, t = top * 0.6 }
+                col = scale_rgb{ c = col, s = (0.92 + 0.12 * unit{ h = hash_u32{ x = hp } }) * (1.0 + 0.06 * fibre) }
+                let at = pixel_at{ c, x, y }
+                put_color{ c, at, color = col, t = 1.0 }
+                c.orm.data[at + AO] = 1.0
+                c.orm.data[at + ROUGH] = 0.86 + 0.1 * (1.0 - plate)
+                c.orm.data[at + METAL] = 0.0
+                c.orm.data[at + HEIGHT] = @clamp(h, 0.0, 1.0)
+            }
+        }
+    }
+
+    // Stone wall: eight courses of dressed stones in a running bond, each stone a bevelled
+    // block with its own tone and chipped face, in recessed mortar.
+    fn paint_stone_wall { c: Canvas, seed: u32 } {
+        let size = @as(f32, c.size)
+        let s = @as(i32, c.size)
+        let rows: i32 = 8
+        let row_h = size / @as(f32, rows)
+        let per_row: usize = 4
+        let mut rng = make_rng{ seed = seed +% 51 }
+        // Cut positions (fractions of the width) per row, sorted, as a ring.
+        let mut cuts: [32]f32
+        for r in 0..8 {
+            let offset = if r % 2 == 0 { 0.0 } else { 0.125 }
+            for i in 0..per_row {
+                cuts[r * 4 + i] = (@as(f32, i) + next_range{ &rng, lo = -0.12, hi = 0.12 }) / @as(f32, per_row) + offset + 0.03 * next_unit{ &rng }
+            }
+        }
+        let stone = rgb8{ r = 172, g = 164, b = 152 }
+        let stone_warm = rgb8{ r = 178, g = 162, b = 140 }
+        let mortar = rgb8{ r = 116, g = 108, b = 98 }
+        for y in 0..s {
+            for x in 0..s {
+                let u = coord{ c, i = x }
+                let v = coord{ c, i = y }
+                let fy = (@as(f32, y) + 0.5) / row_h
+                let r = @min(@as(usize, fy), 7)
+                let local_y = (fy - @as(f32, r)) * row_h
+                // The stone: the last cut at or before u, round the ring.
+                let mut best: usize = 0
+                let mut best_d: f32 = 2.0
+                let mut next_d: f32 = 2.0
+                for i in 0..per_row {
+                    let d = fract{ x = u - cuts[r * 4 + i] }
+                    if d < best_d {
+                        best_d = d
+                        best = i
+                    }
+                    let ahead = fract{ x = cuts[r * 4 + i] - u }
+                    next_d = @min(next_d, ahead)
+                }
+                let dx = @min(best_d, next_d) * size
+                let dy = @min(local_y, row_h - local_y)
+                // Rounded corners: distance into the stone measured with corners rounded.
+                let rad = px{ c, n = 10.0 }
+                let qx = @max(rad - dx, 0.0)
+                let qy = @max(rad - dy, 0.0)
+                let inside = @min(dx, dy) - (if qx > 0.0 and qy > 0.0 { math::sqrtf{ x = qx * qx + qy * qy } - @min(qx, qy) } else { 0.0 })
+                let bevel = smoothstep{ e0 = px{ c, n = 3.0 }, e1 = px{ c, n = 12.0 }, x = inside }
+                let id = @as(u32, r * 4 + best)
+                let hs = hash_u32{ x = id ^ seed }
+                let tone = 0.86 + 0.22 * unit{ h = hs }
+                let chips = sample_fbm{ u, v, period = 12, octaves = 3, gain = 0.5, seed = seed +% @as(u32, best) }
+                let mut col = scale_rgb{ c = mix{ a = stone, b = stone_warm, t = unit{ h = hash_u32{ x = hs } } }, s = tone * (1.0 + 0.06 * chips) }
+                col = mix{ a = mortar, b = col, t = smoothstep{ e0 = 0.0, e1 = 0.3, x = bevel } }
+                let tilt = (unit{ h = hs >> 4 } - 0.5) * 0.1 * (dx / size * 4.0)
+                let h = 0.12 + bevel * (0.6 + 0.08 * chips + tilt) + 0.03 * sample_perlin{ u, v, period = 32, seed = seed +% 9 }
+                let at = pixel_at{ c, x, y }
+                put_color{ c, at, color = col, t = 1.0 }
+                c.orm.data[at + AO] = 1.0
+                c.orm.data[at + ROUGH] = 0.8 + 0.12 * (1.0 - bevel)
+                c.orm.data[at + METAL] = 0.0
+                c.orm.data[at + HEIGHT] = @clamp(h, 0.0, 1.0)
+            }
+        }
+    }
+}

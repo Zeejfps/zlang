@@ -1,0 +1,97 @@
+// What every material gets after it is painted: occlusion from its height (cavities darken),
+// some of that occlusion baked into the base colour, and the normal map from the height.
+namespace gen {
+    // A box blur of channel `channel` of `src` (4 floats a pixel, size x size) with radius
+    // `radius`, wrapping round the edges; three passes approach a Gaussian. Into `out`, one
+    // float a pixel; `tmp` is as long.
+    fn blur_channel { src: []f32, channel: usize, size: u32, radius: u32, out: []mut f32, tmp: []mut f32 } {
+        let n = @as(usize, size)
+        for p in 0..n * n { out[p] = src[p * 4 + channel] }
+        for _ in 0..3 {
+            blur_pass{ src = out, dst = tmp, n, radius, horizontal = true }
+            blur_pass{ src = tmp, dst = out, n, radius, horizontal = false }
+        }
+    }
+
+    fn blur_pass { src: []f32, dst: []mut f32, n: usize, radius: u32, horizontal: bool } {
+        let r = @as(usize, radius)
+        let scale = 1.0 / @as(f32, 2 * r + 1)
+        for line in 0..n {
+            let mut sum: f32 = 0.0
+            for k in 0..2 * r + 1 {
+                let i = (k + n - r) % n
+                sum = sum + src[if horizontal { line * n + i } else { i * n + line }]
+            }
+            for i in 0..n {
+                dst[if horizontal { line * n + i } else { i * n + line }] = sum * scale
+                let leave = (i + n - r) % n
+                let enter = (i + r + 1) % n
+                let a = if horizontal { line * n + leave } else { leave * n + line }
+                let b = if horizontal { line * n + enter } else { enter * n + line }
+                sum = sum + src[b] - src[a]
+            }
+        }
+    }
+
+    struct Finish {
+        // Normal strength: the height range's depth over the tile's width (0.03: a 1 m tile's
+        // full height range is 3 cm deep).
+        relief: f32,
+        // Occlusion from cavities: how deep below its surroundings (blurred over `ao_radius`
+        // pixels) a pixel must be to be fully dark, scaled.
+        ao_strength: f32,
+        ao_radius: u32,
+        // How much of the occlusion is baked into the base colour too.
+        bake: f32,
+    }
+
+    fn finish_canvas(S) { realloc: alloc::Fn(S), mut heap: S, c: Canvas, f: Finish } -> !texture::Image {
+        let n = @as(usize, c.size)
+        let blur = try alloc::make(f32, S){ realloc, &heap, count = n * n }
+        defer _ = alloc::resize(f32, S){ realloc, &heap, mem = blur, count = 0 } iferr {}
+        let wide = try alloc::make(f32, S){ realloc, &heap, count = n * n }
+        defer _ = alloc::resize(f32, S){ realloc, &heap, mem = wide, count = 0 } iferr {}
+        let tmp = try alloc::make(f32, S){ realloc, &heap, count = n * n }
+        defer _ = alloc::resize(f32, S){ realloc, &heap, mem = tmp, count = 0 } iferr {}
+        blur_channel{ src = c.orm.data, channel = HEIGHT, size = c.size, radius = f.ao_radius, out = blur, tmp }
+        blur_channel{ src = c.orm.data, channel = HEIGHT, size = c.size, radius = f.ao_radius * 4, out = wide, tmp }
+        for p in 0..n * n {
+            let h = c.orm.data[p * 4 + HEIGHT]
+            let near = @max(blur[p] - h, 0.0)
+            let far = @max(wide[p] - h, 0.0)
+            let ao = @clamp(1.0 - f.ao_strength * (near + 0.5 * far), 0.15, 1.0) * c.orm.data[p * 4 + AO]
+            c.orm.data[p * 4 + AO] = ao
+            let k = lerp{ a = 1.0, b = ao, t = f.bake }
+            for ch in 0..3 { c.color.data[p * 4 + ch] = @clamp(c.color.data[p * 4 + ch] * k, 0.0, 1.0) }
+            c.color.data[p * 4 + 3] = 1.0
+        }
+        // Normals: Sobel on the height, wrapping. +X right, +Y up the image (toward row 0), +Z
+        // out of the surface.
+        let normals = try texture::make_image(S){ realloc, &heap, width = c.size, height = c.size }
+        let k = @as(f32, c.size) * f.relief / 8.0
+        let s = @as(i32, c.size)
+        for y in 0..s {
+            for x in 0..s {
+                let h00 = c.orm.data[pixel_at{ c, x = x - 1, y = y - 1 } + HEIGHT]
+                let h10 = c.orm.data[pixel_at{ c, x, y = y - 1 } + HEIGHT]
+                let h20 = c.orm.data[pixel_at{ c, x = x + 1, y = y - 1 } + HEIGHT]
+                let h01 = c.orm.data[pixel_at{ c, x = x - 1, y } + HEIGHT]
+                let h21 = c.orm.data[pixel_at{ c, x = x + 1, y } + HEIGHT]
+                let h02 = c.orm.data[pixel_at{ c, x = x - 1, y = y + 1 } + HEIGHT]
+                let h12 = c.orm.data[pixel_at{ c, x, y = y + 1 } + HEIGHT]
+                let h22 = c.orm.data[pixel_at{ c, x = x + 1, y = y + 1 } + HEIGHT]
+                let gx = (h20 + 2.0 * h21 + h22) - (h00 + 2.0 * h01 + h02)
+                let gy = (h02 + 2.0 * h12 + h22) - (h00 + 2.0 * h10 + h20)
+                let nx = -gx * k
+                let ny = gy * k
+                let len = math::sqrtf{ x = nx * nx + ny * ny + 1.0 }
+                let at = pixel_at{ c, x, y }
+                normals.data[at] = nx / len
+                normals.data[at + 1] = ny / len
+                normals.data[at + 2] = 1.0 / len
+                normals.data[at + 3] = 1.0
+            }
+        }
+        return normals
+    }
+}

@@ -1,0 +1,90 @@
+// Mip chains: colour filtered in linear light, normals renormalized, wrap-around filtering
+// tiles, and roughness widened by the normals' spread (Toksvig) only where they spread.
+namespace mips_test {
+    fn make(S) { realloc: alloc::Fn(S), mut heap: S, size: u32 } -> !texture::Image {
+        return texture::make_image(S){ realloc, &heap, width = size, height = size }
+    }
+
+    #test
+    fn colour_is_averaged_in_linear_light { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let realloc = heap::alloc
+        // A black and white checkerboard: its mean is half the light, sRGB 188, not 128.
+        let img = try make(heap::Heap){ realloc, heap = &h, size = 16 }
+        for y in 0..16 {
+            for x in 0..16 {
+                let v: f32 = if (x + y) % 2 == 0 { 1.0 } else { 0.0 }
+                let at = (y * 16 + x) * 4
+                for c in 0..3 { img.data[at + c] = v }
+                img.data[at + 3] = 1.0
+            }
+        }
+        let chain = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = img, kind = texture::Kind::color, edge = texture::Edge::wrap }
+        @require(&t, chain.len == 5)
+        let mut px: [16]u8
+        texture::write_rgba8{ image = chain[4], kind = texture::Kind::color, out = px[0..4] }
+        @expect(&t, px[0] >= 186 and px[0] <= 190)
+        // Linear data averages as it is.
+        let lin = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = img, kind = texture::Kind::linear, edge = texture::Edge::wrap }
+        texture::write_rgba8{ image = lin[4], kind = texture::Kind::linear, out = px[0..4] }
+        @expect(&t, px[0] >= 126 and px[0] <= 129)
+    }
+
+    #test
+    fn wrapped_mips_tile_and_clamped_ones_keep_edges { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let realloc = heap::alloc
+        // One bright column at x = 0: wrapping spreads it to both edges of the next level.
+        let img = try make(heap::Heap){ realloc, heap = &h, size = 32 }
+        for y in 0..32 { img.data[(y * 32) * 4] = 1.0 }
+        let wrap = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = img, kind = texture::Kind::linear, edge = texture::Edge::wrap }
+        let clamp = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = img, kind = texture::Kind::linear, edge = texture::Edge::clamp }
+        let w = wrap[1]
+        let c = clamp[1]
+        // The last column of level 1 (16 wide): wrap sees the bright column beside it.
+        @expect(&t, w.data[15 * 4] > 0.0)
+        @expect(&t, c.data[15 * 4] == 0.0)
+        // Level sizes: 32, 16, 8, 4, 2, 1.
+        @expect(&t, wrap.len == 6 and wrap[5].width == 1)
+    }
+
+    #test
+    fn normals_stay_unit_and_roughness_grows_with_their_spread { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let realloc = heap::alloc
+        let n = 16
+        // Left half flat, right half alternating 45 degrees left and right.
+        let normal = try make(heap::Heap){ realloc, heap = &h, size = 16 }
+        let orm = try make(heap::Heap){ realloc, heap = &h, size = 16 }
+        for y in 0..n {
+            for x in 0..n {
+                let at = (y * n + x) * 4
+                let tilt: f32 = if x < 8 { 0.0 } else if x % 2 == 0 { 0.7071 } else { -0.7071 }
+                normal.data[at] = tilt
+                normal.data[at + 2] = if x < 8 { 1.0 } else { 0.7071 }
+                orm.data[at + 1] = 0.3
+            }
+        }
+        let nchain = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = normal, kind = texture::Kind::normal, edge = texture::Edge::wrap }
+        let ochain = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = orm, kind = texture::Kind::linear, edge = texture::Edge::wrap }
+        try texture::adjust_roughness(heap::Heap){ realloc, heap = &h, orm = ochain, normals = nchain, channel = 1 }
+        let mut worst: f32 = 0.0
+        for level in nchain {
+            for p in 0..@as(usize, level.width * level.height) {
+                let x = level.data[p * 4]
+                let y = level.data[p * 4 + 1]
+                let z = level.data[p * 4 + 2]
+                worst = @max(worst, math::fabsf{ x = math::sqrtf{ x = x * x + y * y + z * z } - 1.0 })
+            }
+        }
+        @expect(&t, worst < 0.001)
+        // Level 1 (8 x 8): column 1 is over flat normals, column 6 over the alternating ones.
+        let l1 = ochain[1]
+        let flat = l1.data[(2 * 8 + 1) * 4 + 1]
+        let bumpy = l1.data[(2 * 8 + 6) * 4 + 1]
+        @expect(&t, flat > 0.29 and flat < 0.31)
+        // Two normals 90 degrees apart average to length 0.707: kappa = (3r - r^3) / (1 - r^2)
+        // = 3.54, alpha^2 = 0.3^4 + 2 / 3.54 = 0.573, roughness = 0.573^(1/4) = 0.87.
+        @expect(&t, bumpy > 0.85 and bumpy < 0.89)
+    }
+}

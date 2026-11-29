@@ -1,0 +1,169 @@
+// Blue noise by void-and-cluster (Ulichney 1993), tileable: every distance wraps.
+//
+// A pixel's energy is the sum of a Gaussian (sigma 1.5 pixels, cut at 7) over the set pixels
+// around it. From a random 10% of pixels: swap the tightest cluster (the set pixel of most
+// energy) into the largest void (the unset pixel of least) until that undoes itself. Then rank:
+// remove tightest clusters from that pattern (ranks below its count, highest first), and fill
+// largest voids from it until every pixel is set (ranks above). Filling a void of the set
+// pixels is the same as Ulichney's third phase, taking the tightest cluster of the unset ones,
+// because the two energies sum to a constant. A rank r of n pixels is the value r * 256 / n.
+//
+// The argmin/argmax searches keep each row's best and rescan only the rows an update touched,
+// so a 256 x 256 texture takes well under a second at -O2.
+namespace gen {
+    const BLUE_SIGMA: f32 = 1.5
+    const BLUE_REACH: i32 = 7
+
+    struct VoidCluster {
+        size: i32,
+        energy: []mut f32,
+        set: []mut bool,
+        kernel: []mut f32,          // (2 reach + 1)^2
+        // Per row: the column of the set pixel of most energy, the unset pixel of least (-1:
+        // none in the row).
+        row_max: []mut i32,
+        row_min: []mut i32,
+    }
+
+    fn splat { vc: VoidCluster, x: i32, y: i32, sign: f32 } {
+        let n = vc.size
+        let side = 2 * BLUE_REACH + 1
+        for dy in -BLUE_REACH..BLUE_REACH + 1 {
+            let yy = ((y + dy) % n + n) % n
+            for dx in -BLUE_REACH..BLUE_REACH + 1 {
+                let xx = ((x + dx) % n + n) % n
+                let k = vc.kernel[(dy + BLUE_REACH) * side + dx + BLUE_REACH]
+                let at = yy * n + xx
+                vc.energy[at] = vc.energy[at] + sign * k
+            }
+        }
+    }
+
+    fn rescan_row { vc: VoidCluster, y: i32 } {
+        let n = vc.size
+        let mut hi: i32 = -1
+        let mut lo: i32 = -1
+        for x in 0..n {
+            let at = y * n + x
+            if vc.set[at] {
+                if hi < 0 or vc.energy[at] > vc.energy[y * n + hi] { hi = x }
+            } else {
+                if lo < 0 or vc.energy[at] < vc.energy[y * n + lo] { lo = x }
+            }
+        }
+        vc.row_max[y] = hi
+        vc.row_min[y] = lo
+    }
+
+    // Sets or clears pixel (x, y) and brings the energies and the rows' bests up to date.
+    fn toggle { vc: VoidCluster, x: i32, y: i32, on: bool } {
+        vc.set[y * vc.size + x] = on
+        splat{ vc, x, y, sign = if on { 1.0 } else { -1.0 } }
+        for dy in -BLUE_REACH..BLUE_REACH + 1 {
+            rescan_row{ vc, y = ((y + dy) % vc.size + vc.size) % vc.size }
+        }
+    }
+
+    fn find_cluster { vc: VoidCluster } -> i32 {
+        let mut best: i32 = -1
+        let mut best_e: f32 = -1e30
+        for y in 0..vc.size {
+            let x = vc.row_max[y]
+            if x < 0 { continue }
+            let e = vc.energy[y * vc.size + x]
+            if e > best_e {
+                best_e = e
+                best = y * vc.size + x
+            }
+        }
+        return best
+    }
+
+    fn find_void { vc: VoidCluster } -> i32 {
+        let mut best: i32 = -1
+        let mut best_e: f32 = 1e30
+        for y in 0..vc.size {
+            let x = vc.row_min[y]
+            if x < 0 { continue }
+            let e = vc.energy[y * vc.size + x]
+            if e < best_e {
+                best_e = e
+                best = y * vc.size + x
+            }
+        }
+        return best
+    }
+
+    // A size x size blue-noise texture, one byte a pixel, every value 0..255 equally often.
+    fn make_blue_noise(S) { realloc: alloc::Fn(S), mut heap: S, size: u32, seed: u32 } -> ![]mut u8 {
+        let n = @as(i32, size)
+        let count = @as(usize, size) * @as(usize, size)
+        let side = 2 * BLUE_REACH + 1
+        let energy = try alloc::make(f32, S){ realloc, &heap, count }
+        defer _ = alloc::resize(f32, S){ realloc, &heap, mem = energy, count = 0 } iferr {}
+        let set = try alloc::make(bool, S){ realloc, &heap, count }
+        defer _ = alloc::resize(bool, S){ realloc, &heap, mem = set, count = 0 } iferr {}
+        let start = try alloc::make(bool, S){ realloc, &heap, count }
+        defer _ = alloc::resize(bool, S){ realloc, &heap, mem = start, count = 0 } iferr {}
+        let kernel = try alloc::make(f32, S){ realloc, &heap, count = @as(usize, side * side) }
+        defer _ = alloc::resize(f32, S){ realloc, &heap, mem = kernel, count = 0 } iferr {}
+        let row_max = try alloc::make(i32, S){ realloc, &heap, count = @as(usize, size) }
+        defer _ = alloc::resize(i32, S){ realloc, &heap, mem = row_max, count = 0 } iferr {}
+        let row_min = try alloc::make(i32, S){ realloc, &heap, count = @as(usize, size) }
+        defer _ = alloc::resize(i32, S){ realloc, &heap, mem = row_min, count = 0 } iferr {}
+        let rank = try alloc::make(u32, S){ realloc, &heap, count }
+        defer _ = alloc::resize(u32, S){ realloc, &heap, mem = rank, count = 0 } iferr {}
+        for dy in 0..side {
+            for dx in 0..side {
+                let fx = @as(f32, dx - BLUE_REACH)
+                let fy = @as(f32, dy - BLUE_REACH)
+                kernel[dy * side + dx] = math::expf{ x = -(fx * fx + fy * fy) / (2.0 * BLUE_SIGMA * BLUE_SIGMA) }
+            }
+        }
+        let vc = VoidCluster{ size = n, energy, set, kernel, row_max, row_min }
+        // The initial pattern: a random tenth of the pixels.
+        let mut rng = make_rng{ seed }
+        let ones = count / 10
+        let mut placed: usize = 0
+        while placed < ones {
+            let at = @as(usize, next_unit{ &rng } * @as(f32, count)) % count
+            if set[at] { continue }
+            set[at] = true
+            splat{ vc, x = @as(i32, at % @as(usize, size)), y = @as(i32, at / @as(usize, size)), sign = 1.0 }
+            placed = placed + 1
+        }
+        for y in 0..n { rescan_row{ vc, y } }
+        // Spread it: move the tightest cluster to the largest void until it comes straight back.
+        for _ in 0..count {
+            let c = find_cluster{ vc }
+            toggle{ vc, x = c % n, y = c / n, on = false }
+            let v = find_void{ vc }
+            toggle{ vc, x = v % n, y = v / n, on = true }
+            if v == c { break }
+        }
+        slice::copy(bool){ dst = start, src = set }
+        // Ranks below `ones`: take clusters away, highest rank first.
+        let mut r = ones
+        while r > 0 {
+            r = r - 1
+            let c = find_cluster{ vc }
+            rank[@as(usize, c)] = @as(u32, r)
+            toggle{ vc, x = c % n, y = c / n, on = false }
+        }
+        // Back to the spread pattern, then fill voids for the ranks above.
+        slice::fill(f32){ s = energy, v = 0.0 }
+        slice::copy(bool){ dst = set, src = start }
+        for at in 0..count {
+            if set[at] { splat{ vc, x = @as(i32, at % @as(usize, size)), y = @as(i32, at / @as(usize, size)), sign = 1.0 } }
+        }
+        for y in 0..n { rescan_row{ vc, y } }
+        for k in ones..count {
+            let v = find_void{ vc }
+            rank[@as(usize, v)] = @as(u32, k)
+            toggle{ vc, x = v % n, y = v / n, on = true }
+        }
+        let out = try alloc::make(u8, S){ realloc, &heap, count }
+        for at in 0..count { out[at] = @trunc(u8, @as(usize, rank[at]) * 256 / count) }
+        return out
+    }
+}

@@ -1,0 +1,154 @@
+// BC4 (one channel) and BC5 (two channels: a BC4 block for red, then one for green).
+//
+//   let block = bcn::encode_bc4_block{ v }      // v: [16]u8, rows top first
+//   let back = bcn::decode_bc4_block{ block }   // [16]u8
+//
+// A BC4 block: endpoint 0 and endpoint 1 (bytes 0 and 1), then 16 3-bit indices, pixel i at bit
+// 3i of the 48-bit little-endian number in bytes 2..8. With e0 > e1 the palette is e0, e1 and six
+// values between; otherwise e0, e1, four between, 0 and 255.
+//
+// The decoder rounds the palette to 8 bits (GPUs keep more precision; the difference is under
+// half a step). The encoder tries both palette kinds over a small window of endpoints around the
+// block's range and keeps the least squared error. A solid block is exact.
+namespace bcn {
+    // The palette of a BC4 block.
+    fn make_bc4_palette { e0: u32, e1: u32 } -> [8]u32 {
+        let mut p: [8]u32
+        p[0] = e0
+        p[1] = e1
+        if e0 > e1 {
+            for i in 2..8 {
+                let a = @as(u32, 8 - i)
+                let b = @as(u32, i - 1)
+                p[i] = (a * e0 + b * e1 + 3) / 7
+            }
+        } else {
+            for i in 2..6 {
+                let a = @as(u32, 6 - i)
+                let b = @as(u32, i - 1)
+                p[i] = (a * e0 + b * e1 + 2) / 5
+            }
+            p[6] = 0
+            p[7] = 255
+        }
+        return p
+    }
+
+    fn decode_bc4_block { block: [8]u8 } -> [16]u8 {
+        let p = make_bc4_palette{ e0 = @as(u32, block[0]), e1 = @as(u32, block[1]) }
+        let mut bits: u64 = 0
+        for k in 0..6 { bits = bits | (@as(u64, block[2 + k]) << @as(u64, 8 * k)) }
+        let mut out: [16]u8
+        for i in 0..16 {
+            let idx = (bits >> @as(u64, 3 * i)) & 7
+            out[i] = @trunc(u8, p[idx])
+        }
+        return out
+    }
+
+    struct Bc4Choice { e0: u32, e1: u32, idx: [16]u32, err: u32 }
+
+    fn assign_bc4 { v: [16]u8, e0: u32, e1: u32 } -> Bc4Choice {
+        let p = make_bc4_palette{ e0, e1 }
+        let mut c = Bc4Choice{ e0, e1, idx = [0; 16], err = 0 }
+        for i in 0..16 {
+            let x = @as(i32, v[i])
+            let mut best: i32 = 1 << 20
+            let mut bj: u32 = 0
+            for j in 0..8 {
+                let d = @as(i32, p[j]) - x
+                if d * d < best {
+                    best = d * d
+                    bj = @as(u32, j)
+                }
+            }
+            c.idx[i] = bj
+            c.err = c.err + @as(u32, best)
+        }
+        return c
+    }
+
+    fn encode_bc4_block { v: [16]u8 } -> [8]u8 {
+        let mut lo: u32 = 255
+        let mut hi: u32 = 0
+        // The range without exact 0s and 255s, for the palette that has those two.
+        let mut inner_lo: u32 = 255
+        let mut inner_hi: u32 = 0
+        for x in v {
+            let k = @as(u32, x)
+            lo = @min(lo, k)
+            hi = @max(hi, k)
+            if k != 0 and k != 255 {
+                inner_lo = @min(inner_lo, k)
+                inner_hi = @max(inner_hi, k)
+            }
+        }
+        let mut best = Bc4Choice{ e0 = lo, e1 = lo, idx = [0; 16], err = 0 }
+        if lo == hi { return pack_bc4{ c = best } }
+        best = assign_bc4{ v, e0 = hi, e1 = lo }
+        // Eight-value palettes (e0 > e1) near the range.
+        for dl in 0..6 {
+            for dh in 0..6 {
+                let l = @as(i32, lo) - 2 + @as(i32, dl)
+                let h = @as(i32, hi) - 3 + @as(i32, dh)
+                if l < 0 or h > 255 or h <= l { continue }
+                let c = assign_bc4{ v, e0 = @as(u32, h), e1 = @as(u32, l) }
+                if c.err < best.err { best = c }
+                if best.err == 0 { return pack_bc4{ c = best } }
+            }
+        }
+        // Six-value palettes (e0 <= e1) over the inner range, when the block has 0s or 255s.
+        if (lo == 0 or hi == 255) and inner_lo <= inner_hi {
+            for dl in 0..4 {
+                for dh in 0..4 {
+                    let l = @as(i32, inner_lo) - 1 + @as(i32, dl)
+                    let h = @as(i32, inner_hi) - 2 + @as(i32, dh)
+                    if l < 0 or h > 255 or h < l { continue }
+                    let c = assign_bc4{ v, e0 = @as(u32, l), e1 = @as(u32, h) }
+                    if c.err < best.err { best = c }
+                }
+            }
+        }
+        return pack_bc4{ c = best }
+    }
+
+    fn pack_bc4 { c: Bc4Choice } -> [8]u8 {
+        let mut out: [8]u8
+        out[0] = @trunc(u8, c.e0)
+        out[1] = @trunc(u8, c.e1)
+        let mut bits: u64 = 0
+        for i in 0..16 { bits = bits | (@as(u64, c.idx[i]) << @as(u64, 3 * i)) }
+        for k in 0..6 { out[2 + k] = @trunc(u8, bits >> @as(u64, 8 * k)) }
+        return out
+    }
+
+    // BC5: two channels, red then green, each a BC4 block.
+    fn encode_bc5_block { r: [16]u8, g: [16]u8 } -> [16]u8 {
+        let a = encode_bc4_block{ v = r }
+        let b = encode_bc4_block{ v = g }
+        let mut out: [16]u8
+        for k in 0..8 {
+            out[k] = a[k]
+            out[8 + k] = b[k]
+        }
+        return out
+    }
+
+    // The red and green of a BC5 block: out[i * 2] and out[i * 2 + 1].
+    fn decode_bc5_block { block: [16]u8 } -> [32]u8 {
+        let mut a: [8]u8
+        let mut b: [8]u8
+        for k in 0..8 {
+            a[k] = block[k]
+            b[k] = block[8 + k]
+        }
+        let r = decode_bc4_block{ block = a }
+        let g = decode_bc4_block{ block = b }
+        let mut out: [32]u8
+        for i in 0..16 {
+            out[i * 2] = r[i]
+            out[i * 2 + 1] = g[i]
+        }
+        return out
+    }
+}

@@ -1,0 +1,167 @@
+// The texture tool (README.md beside this file).
+//
+//   kotor/tools/ctxc run engine/trials/texture_tool -- build [--out DIR] [--png] [--zstd] [--force]
+//   kotor/tools/ctxc run engine/trials/texture_tool -- convert IN.png OUT.ktx2 --format bc7|bc7_srgb|bc5|bc4 [--mips] [--normal] [--zstd]
+//   kotor/tools/ctxc run engine/trials/texture_tool -- pattern OUT.png
+//
+// `build` makes every texture of recipes.ctx on threads of its own, skipping those whose
+// files exist and whose key matches DIR/manifest.txt. `pattern` writes the 64 x 64 test image
+// make_testdata.sh hands to Khronos' encoder.
+namespace tool {
+    const DEFAULT_OUT: []u8 = "engine/slice/out/derived/textures"
+    const MANIFEST: []u8 = "manifest.txt"
+
+    error usage{ why: []u8 }
+
+    fn print_usage { mut io: Io } {
+        io::println{ &io, s = "usage: texture_tool build [--out DIR] [--png] [--zstd] [--force]" }
+        io::println{ &io, s = "       texture_tool convert IN.png OUT.ktx2 --format bc7|bc7_srgb|bc5|bc4 [--mips] [--normal] [--zstd]" }
+        io::println{ &io, s = "       texture_tool pattern OUT.png" }
+    }
+
+    fn format_hex { key: u64, out: []mut u8 } -> []u8 {
+        let digits: []u8 = "0123456789abcdef"
+        for i in 0..16 { out[i] = digits[@as(usize, (key >> @as(u64, 60 - 4 * i)) & 15)] }
+        return out[0..16]
+    }
+
+    // The manifest's key for `name`, or null. Lines: NAME KEY (16 hex digits).
+    fn find_key { manifest: []u8, name: []u8 } -> ?[]u8 {
+        let mut start: usize = 0
+        for i in 0..manifest.len + 1 {
+            if i < manifest.len and manifest[i] != '\n' { continue }
+            let line = manifest[start..i]
+            start = i + 1
+            if line.len == name.len + 17 and line[0..name.len] == name and line[name.len] == ' ' {
+                return line[name.len + 1..line.len]
+            }
+        }
+        return null
+    }
+
+    fn exists { mut fs: Fs, path: []u8 } -> bool { return fs::size{ &fs, path } is ok }
+
+    // Whether every file the texture writes exists (with the previews if `png`).
+    fn check_outputs(S) { mut fs: Fs, realloc: alloc::Fn(S), heap: *mut S, dir: []u8, name: []u8, material: bool, png: bool } -> !bool {
+        let suffixes: [3][]u8 = if material { ["_color.ktx2", "_normal.ktx2", "_orm.ktx2"] } else { [".ktx2", ".ktx2", ".ktx2"] }
+        for s in suffixes {
+            let mut p = try make_path(S){ realloc, heap, dir, name, suffix = s }
+            defer utf8::free(S){ b = &p }
+            if not exists{ &fs, path = utf8::view(S){ b = p }.bytes } { return false }
+        }
+        if png {
+            let mut p = try make_path(S){ realloc, heap, dir, name, suffix = if material { "_tiled.png" } else { "_tiled.png" } }
+            defer utf8::free(S){ b = &p }
+            if not exists{ &fs, path = utf8::view(S){ b = p }.bytes } { return false }
+        }
+        return true
+    }
+
+    fn run_build { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut threads: Threads, mut zstd: ktx2::Zstd, args: Args } -> !i32 {
+        let mut opt = Options{ out_dir = DEFAULT_OUT, png = false, zstd = false }
+        let mut force = false
+        let mut i: usize = 1
+        while i < args.len {
+            let a: []u8 = args[i]
+            if a == "--png" { opt.png = true }
+            else if a == "--zstd" { opt.zstd = true }
+            else if a == "--force" { force = true }
+            else if a == "--out" and i + 1 < args.len {
+                i = i + 1
+                opt.out_dir = args[i]
+            } else {
+                print_usage{ &io }
+                return 2
+            }
+            i = i + 1
+        }
+        let mut h = heap::new{ &mem }
+        let realloc = heap::alloc
+        try make_dirs{ &fs, path = opt.out_dir }
+        let mut mp = try make_path(heap::Heap){ realloc, heap = &h, dir = opt.out_dir, name = MANIFEST, suffix = "" }
+        defer utf8::free(heap::Heap){ b = &mp }
+        let manifest_path = utf8::view(heap::Heap){ b = mp }.bytes
+        let old = fs::read_all(heap::Heap){ &fs, heap = &h, realloc, path = manifest_path } iferr { slice::empty(u8){} }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = old, count = 0 } iferr {}
+        let old_text: []u8 = old
+
+        let recipes = list_recipes{}
+        // Index 8 is the noise texture.
+        let mut keys: [9]u64
+        let mut todo: [9]bool
+        for r at k in recipes { keys[k] = try key_recipe(heap::Heap){ realloc, heap = &h, r, zstd = opt.zstd } }
+        keys[8] = try key_noise(heap::Heap){ realloc, heap = &h, zstd = opt.zstd }
+        let mut hex: [16]u8
+        for k in 0..9 {
+            let name = if k < 8 { recipes[k].name } else { NOISE_NAME }
+            let have = find_key{ manifest = old_text, name }
+            let fresh = have != null and have == format_hex{ key = keys[k], out = hex[..] }
+            todo[k] = force or not (fresh and try check_outputs(heap::Heap){ &fs, realloc, heap = &h, dir = opt.out_dir, name, material = k < 8, png = opt.png })
+        }
+
+        let t0 = clock::read_monotonic{ &clock }
+        let mut reports: [9]Report
+        {
+            let mut tasks: [9]task::Task(!Report)
+            for k in 0..8 {
+                if todo[k] {
+                    task::start{ &threads, task = &tasks[k], run = build_material{ &fs, &mem, &clock, &zstd, r = recipes[k], opt, _ } }
+                }
+            }
+            if todo[8] {
+                task::start{ &threads, task = &tasks[8], run = build_noise{ &fs, &mem, &clock, &zstd, opt, _ } }
+            }
+            for k in 0..9 {
+                if todo[k] { reports[k] = try task::wait{ &threads, task = &tasks[k] } }
+            }
+        }
+        let total = clock::read_monotonic{ &clock } - t0
+
+        // The manifest: every texture's key, built now or before.
+        let mut b = utf8::builder(heap::Heap){ realloc, heap = &h }
+        defer utf8::free(heap::Heap){ b = &b }
+        for k in 0..9 {
+            let name = if k < 8 { recipes[k].name } else { NOISE_NAME }
+            try @fmt(&b, "{} {}\n", name, format_hex{ key = keys[k], out = hex[..] })
+            if not todo[k] {
+                try @fmt(&io, "{:<14} up to date\n", name)
+                continue
+            }
+            let r = reports[k]
+            if k < 8 {
+                try @fmt(&io, "{:<14} {:>6.2} s  {:>8} bytes  PSNR color {:.2}  normal {:.2}  orm {:.2} {:.2} {:.2} {:.2} dB  mean linear ({:.3}, {:.3}, {:.3})\n",
+                    name, @as(f64, r.ns) / 1e9, r.bytes, r.psnr_color, r.psnr_normal, r.psnr_orm[0], r.psnr_orm[1], r.psnr_orm[2], r.psnr_orm[3], r.mean[0], r.mean[1], r.mean[2])
+            } else {
+                try @fmt(&io, "{:<14} {:>6.2} s  {:>8} bytes\n", name, @as(f64, r.ns) / 1e9, r.bytes)
+            }
+        }
+        _ = try fs::write_all{ &fs, path = manifest_path, bytes = utf8::view(heap::Heap){ b }.bytes }
+        try @fmt(&io, "total {:.2} s (wall) -> {}\n", @as(f64, total) / 1e9, opt.out_dir)
+        return 0
+    }
+
+    // Makes `path` and its parents (relative paths from the working directory).
+    fn make_dirs { mut fs: Fs, path: []u8 } -> ! {
+        for i in 1..path.len + 1 {
+            if i < path.len and path[i] != '/' { continue }
+            let part = path[0..i]
+            if exists{ &fs, path = part } { continue }
+            fs::make_dir{ &fs, path = part } iferr err{ error } {
+                if not (error is fs::exists) { return error }
+            }
+        }
+    }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut threads: Threads, mut zstd: ktx2::Zstd, args: Args } -> !i32 {
+    if args.len < 1 {
+        tool::print_usage{ &io }
+        return 2
+    }
+    let cmd: []u8 = args[0]
+    if cmd == "build" { return tool::run_build{ &io, &fs, &mem, &clock, &threads, &zstd, args } }
+    if cmd == "convert" { return tool::run_convert{ &io, &fs, &mem, &clock, &zstd, args } }
+    if cmd == "pattern" and args.len == 2 { return tool::run_pattern{ &fs, &mem, path = args[1] } }
+    tool::print_usage{ &io }
+    return 2
+}

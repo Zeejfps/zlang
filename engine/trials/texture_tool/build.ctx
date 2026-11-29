@@ -1,0 +1,12 @@
+// The texture tool: `kotor/tools/ctxc run engine/trials/texture_tool -- build [--out DIR] [--png]`
+// generates the engine's tileable material textures and writes them as KTX2 (BC7, BC5, R8) into
+// engine/slice/out/derived/textures/; `convert IN.png OUT.ktx2 --format ...` converts any PNG.
+// `kotor/tools/ctxc test engine/trials/texture_tool` runs the encoder, mip and generator tests.
+// README.md beside this file.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "texture_tool", root = "." }
+    build::add_sources{ &b, exe, dir = "../../texture" }
+    build::add_sources{ &b, exe, dir = "../../base" }
+    build::optimize{ &b, exe, level = 2 }
+    build::trace_calls{ &b, exe, on = true }
+}

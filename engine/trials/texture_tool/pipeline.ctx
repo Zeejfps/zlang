@@ -1,0 +1,253 @@
+// One texture from recipe to files: paint, finish, mip chains, encode, KTX2, previews.
+//
+// A material NAME writes three files:
+//   NAME_color.ktx2   BC7 sRGB: base colour; alpha unused (254 or 255).
+//   NAME_normal.ktx2  BC5 unorm: tangent-space normal x in red, y in green (0..255 = -1..1),
+//                     z = sqrt(1 - x^2 - y^2); +X along u, +Y up the image (toward v = 0), +Z out.
+//   NAME_orm.ktx2     BC7 unorm: red occlusion, green roughness (perceptual; GGX alpha is its
+//                     square; mips widened by the normals' spread), blue metallic (0 for all of
+//                     these), alpha height (0..1, for height blending; 0.5 is no offset).
+// and the noise texture `noise_blue.ktx2` (R8 unorm, 256 x 256, one level).
+// Every material file has the full mip chain down to 1x1, filtered with wrap-around edges.
+namespace tool {
+    struct Options { out_dir: []u8, png: bool, zstd: bool }
+
+    error bad_map{ name: []u8 }
+
+    struct Report {
+        built: bool,
+        ns: u64,
+        psnr_color: f64,
+        psnr_normal: f64,
+        psnr_orm: [4]f64,
+        // Mean base colour of level 0 in linear light (a detail map's neutral point: divide by it).
+        mean: [3]f32,
+        bytes: usize,
+    }
+
+    fn make_path(S) { realloc: alloc::Fn(S), heap: *mut S, dir: []u8, name: []u8, suffix: []u8 } -> !utf8::Builder(S) {
+        let mut b = utf8::builder(S){ realloc, heap }
+        try @fmt(&b, "{}/{}{}", dir, name, suffix)
+        return b
+    }
+
+    // A chain's encoded levels: views into one buffer.
+    struct Encoded { data: []mut u8, levels: []mut []u8 }
+
+    // Encodes each level of `chain` (as RGBA8) with `codec`. Free with free_encoded.
+    fn encode_chain(S) { realloc: alloc::Fn(S), mut heap: S, chain: []texture::Image, kind: texture::Kind, codec: bcn::Codec, alpha_weight: f32 } -> !Encoded {
+        let mut total: usize = 0
+        for img in chain { total = total + bcn::measure_encoded{ codec, width = img.width, height = img.height } }
+        let data = try alloc::make(u8, S){ realloc, &heap, count = total }
+        let levels = try alloc::make([]u8, S){ realloc, &heap, count = chain.len }
+        let mut at: usize = 0
+        for img at i in chain {
+            let size = bcn::measure_encoded{ codec, width = img.width, height = img.height }
+            let rgba = try alloc::make(u8, S){ realloc, &heap, count = @as(usize, img.width) * @as(usize, img.height) * 4 }
+            defer _ = alloc::resize(u8, S){ realloc, &heap, mem = rgba, count = 0 } iferr {}
+            texture::write_rgba8{ image = img, kind, out = rgba }
+            let out = data[at..at + size]
+            bcn::encode_rows{ codec, rgba, width = img.width, height = img.height, alpha_weight, row0 = 0, row1 = bcn::count_block_columns{ width = img.height }, out }
+            levels[i] = out
+            at = at + size
+        }
+        return Encoded{ data, levels }
+    }
+
+    fn free_encoded(S) { realloc: alloc::Fn(S), mut heap: S, e: Encoded } {
+        _ = alloc::resize(u8, S){ realloc, &heap, mem = e.data, count = 0 } iferr {}
+        _ = alloc::resize([]u8, S){ realloc, &heap, mem = e.levels, count = 0 } iferr {}
+    }
+
+    fn write_ktx(S) {
+        mut fs: Fs, mut zstd: ktx2::Zstd, realloc: alloc::Fn(S), mut heap: S,
+        path: []u8, format: ktx2::Format, width: u32, height: u32, levels: [][]u8, use_zstd: bool,
+    } -> !usize {
+        let file = if use_zstd {
+            try ktx2::write_zstd(S){ &zstd, realloc, &heap, format, width, height, levels, level = 19 }
+        } else {
+            try ktx2::write(S){ realloc, &heap, format, width, height, levels }
+        }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = file, count = 0 } iferr {}
+        _ = try fs::write_all{ &fs, path, bytes = file }
+        return file.len
+    }
+
+    // Decodes level `level` of an encoded chain to RGBA8.
+    fn decode_level(S) { realloc: alloc::Fn(S), mut heap: S, levels: [][]u8, codec: bcn::Codec, chain: []texture::Image, level: usize } -> ![]mut u8 {
+        return bcn::decode_image(S){ realloc, &heap, codec, blocks = levels[level], width = chain[level].width, height = chain[level].height }
+    }
+
+    fn build_material { mut fs: Fs, mut mem: Mem, mut clock: Clock, mut zstd: ktx2::Zstd, r: Recipe, opt: Options } -> !Report {
+        let mut report: Report
+        let t0 = clock::read_monotonic{ &clock }
+        let mut h = heap::new{ &mem }
+        let realloc = heap::alloc
+        let color = try texture::make_image(heap::Heap){ realloc, heap = &h, width = SIZE, height = SIZE }
+        defer texture::free_image(heap::Heap){ realloc, heap = &h, image = color }
+        let orm = try texture::make_image(heap::Heap){ realloc, heap = &h, width = SIZE, height = SIZE }
+        defer texture::free_image(heap::Heap){ realloc, heap = &h, image = orm }
+        let canvas = gen::Canvas{ size = SIZE, color, orm }
+        r.paint{ c = canvas, seed = r.seed }
+        let normal = try gen::finish_canvas(heap::Heap){ realloc, heap = &h, c = canvas, f = r.finish }
+        defer texture::free_image(heap::Heap){ realloc, heap = &h, image = normal }
+        let n = @as(usize, SIZE) * @as(usize, SIZE)
+        for p in 0..n {
+            for ch in 0..3 { report.mean[ch] = report.mean[ch] + texture::decode_srgb{ v = color.data[p * 4 + ch] } / @as(f32, n) }
+        }
+        // A generator bug shows as NaN or a value out of range: stop rather than encode it.
+        for img in [color, orm] {
+            for v in img.data { if not (v >= 0.0 and v <= 1.0) { return bad_map{ name = r.name } } }
+        }
+
+        let color_chain = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = color, kind = texture::Kind::color, edge = texture::Edge::wrap }
+        defer texture::free_mips(heap::Heap){ realloc, heap = &h, levels = color_chain }
+        let normal_chain = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = normal, kind = texture::Kind::normal, edge = texture::Edge::wrap }
+        defer texture::free_mips(heap::Heap){ realloc, heap = &h, levels = normal_chain }
+        let orm_chain = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = orm, kind = texture::Kind::linear, edge = texture::Edge::wrap }
+        defer texture::free_mips(heap::Heap){ realloc, heap = &h, levels = orm_chain }
+        try texture::adjust_roughness(heap::Heap){ realloc, heap = &h, orm = orm_chain, normals = normal_chain, channel = 1 }
+
+        let color_levels = try encode_chain(heap::Heap){ realloc, heap = &h, chain = color_chain, kind = texture::Kind::color, codec = bcn::Codec::bc7, alpha_weight = 0.0 }
+        defer free_encoded(heap::Heap){ realloc, heap = &h, e = color_levels }
+        let normal_levels = try encode_chain(heap::Heap){ realloc, heap = &h, chain = normal_chain, kind = texture::Kind::normal, codec = bcn::Codec::bc5, alpha_weight = 1.0 }
+        defer free_encoded(heap::Heap){ realloc, heap = &h, e = normal_levels }
+        let orm_levels = try encode_chain(heap::Heap){ realloc, heap = &h, chain = orm_chain, kind = texture::Kind::linear, codec = bcn::Codec::bc7, alpha_weight = 1.0 }
+        defer free_encoded(heap::Heap){ realloc, heap = &h, e = orm_levels }
+
+        // Quality of level 0.
+        let rgba = try alloc::make(u8, heap::Heap){ realloc, heap = &h, count = n * 4 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = rgba, count = 0 } iferr {}
+        let dc = try decode_level(heap::Heap){ realloc, heap = &h, levels = color_levels.levels, codec = bcn::Codec::bc7, chain = color_chain, level = 0 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = dc, count = 0 } iferr {}
+        texture::write_rgba8{ image = color, kind = texture::Kind::color, out = rgba }
+        report.psnr_color = bcn::measure_psnr{ a = rgba, b = dc, mask = 7 }
+        let dn = try decode_level(heap::Heap){ realloc, heap = &h, levels = normal_levels.levels, codec = bcn::Codec::bc5, chain = normal_chain, level = 0 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = dn, count = 0 } iferr {}
+        texture::write_rgba8{ image = normal, kind = texture::Kind::normal, out = rgba }
+        report.psnr_normal = bcn::measure_psnr{ a = rgba, b = dn, mask = 3 }
+        let dorm = try decode_level(heap::Heap){ realloc, heap = &h, levels = orm_levels.levels, codec = bcn::Codec::bc7, chain = orm_chain, level = 0 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = dorm, count = 0 } iferr {}
+        texture::write_rgba8{ image = orm, kind = texture::Kind::linear, out = rgba }
+        for ch in 0..4 { report.psnr_orm[ch] = bcn::measure_psnr{ a = rgba, b = dorm, mask = @as(u32, 1) << @as(u32, ch) } }
+
+        let mut p = try make_path(heap::Heap){ realloc, heap = &h, dir = opt.out_dir, name = r.name, suffix = "_color.ktx2" }
+        report.bytes = try write_ktx(heap::Heap){ &fs, &zstd, realloc, heap = &h, path = utf8::view(heap::Heap){ b = p }.bytes, format = ktx2::Format::bc7_srgb, width = SIZE, height = SIZE, levels = color_levels.levels, use_zstd = opt.zstd }
+        utf8::free(heap::Heap){ b = &p }
+        p = try make_path(heap::Heap){ realloc, heap = &h, dir = opt.out_dir, name = r.name, suffix = "_normal.ktx2" }
+        report.bytes = report.bytes + try write_ktx(heap::Heap){ &fs, &zstd, realloc, heap = &h, path = utf8::view(heap::Heap){ b = p }.bytes, format = ktx2::Format::bc5_unorm, width = SIZE, height = SIZE, levels = normal_levels.levels, use_zstd = opt.zstd }
+        utf8::free(heap::Heap){ b = &p }
+        p = try make_path(heap::Heap){ realloc, heap = &h, dir = opt.out_dir, name = r.name, suffix = "_orm.ktx2" }
+        report.bytes = report.bytes + try write_ktx(heap::Heap){ &fs, &zstd, realloc, heap = &h, path = utf8::view(heap::Heap){ b = p }.bytes, format = ktx2::Format::bc7_unorm, width = SIZE, height = SIZE, levels = orm_levels.levels, use_zstd = opt.zstd }
+        utf8::free(heap::Heap){ b = &p }
+
+        if opt.png {
+            let c1 = try decode_level(heap::Heap){ realloc, heap = &h, levels = color_levels.levels, codec = bcn::Codec::bc7, chain = color_chain, level = 1 }
+            let n1 = try decode_level(heap::Heap){ realloc, heap = &h, levels = normal_levels.levels, codec = bcn::Codec::bc5, chain = normal_chain, level = 1 }
+            let o1 = try decode_level(heap::Heap){ realloc, heap = &h, levels = orm_levels.levels, codec = bcn::Codec::bc7, chain = orm_chain, level = 1 }
+            try write_previews(heap::Heap){ &fs, realloc, heap = &h, r, opt, dc, dn, dorm, c1, n1, o1 }
+        }
+        report.built = true
+        report.ns = clock::read_monotonic{ &clock } - t0
+        return report
+    }
+
+    // Previews, all from the decoded blocks (what a GPU samples): NAME_color.png,
+    // NAME_normal.png (z rebuilt), NAME_orm.png (occlusion, roughness, metallic as RGB),
+    // NAME_height.png (gray), and NAME_tiled.png: level 1 tiled 2 x 2, lit by a sun from the
+    // upper left with the normal map and occlusion, so seams and repetition show.
+    fn write_previews(S) {
+        mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, r: Recipe, opt: Options,
+        dc: []mut u8, dn: []mut u8, dorm: []mut u8, c1: []mut u8, n1: []mut u8, o1: []mut u8,
+    } -> ! {
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = c1, count = 0 } iferr {}
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = n1, count = 0 } iferr {}
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = o1, count = 0 } iferr {}
+        let n = @as(usize, SIZE) * @as(usize, SIZE)
+        let mut p = try make_path(S){ realloc, heap = &heap, dir = opt.out_dir, name = r.name, suffix = "_color.png" }
+        try png::save(S){ &fs, realloc, &heap, path = utf8::view(S){ b = p }.bytes, image = png::Image{ width = SIZE, height = SIZE, rgba = dc }, alpha = false, bottom_up = false }
+        utf8::free(S){ b = &p }
+        // Normal: rebuild z into blue.
+        let tmp = try alloc::make(u8, S){ realloc, &heap, count = n * 4 }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = tmp, count = 0 } iferr {}
+        for i in 0..n {
+            let x = @as(f32, dn[i * 4]) / 127.5 - 1.0
+            let y = @as(f32, dn[i * 4 + 1]) / 127.5 - 1.0
+            let z = math::sqrtf{ x = @max(1.0 - x * x - y * y, 0.0) }
+            tmp[i * 4] = dn[i * 4]
+            tmp[i * 4 + 1] = dn[i * 4 + 1]
+            tmp[i * 4 + 2] = @round_saturate(u8, (z * 0.5 + 0.5) * 255.0)
+            tmp[i * 4 + 3] = 255
+        }
+        p = try make_path(S){ realloc, heap = &heap, dir = opt.out_dir, name = r.name, suffix = "_normal.png" }
+        try png::save(S){ &fs, realloc, &heap, path = utf8::view(S){ b = p }.bytes, image = png::Image{ width = SIZE, height = SIZE, rgba = tmp }, alpha = false, bottom_up = false }
+        utf8::free(S){ b = &p }
+        p = try make_path(S){ realloc, heap = &heap, dir = opt.out_dir, name = r.name, suffix = "_orm.png" }
+        try png::save(S){ &fs, realloc, &heap, path = utf8::view(S){ b = p }.bytes, image = png::Image{ width = SIZE, height = SIZE, rgba = dorm }, alpha = false, bottom_up = false }
+        utf8::free(S){ b = &p }
+        let gray = try alloc::make(u8, S){ realloc, &heap, count = n }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = gray, count = 0 } iferr {}
+        for i in 0..n { gray[i] = dorm[i * 4 + 3] }
+        p = try make_path(S){ realloc, heap = &heap, dir = opt.out_dir, name = r.name, suffix = "_height.png" }
+        try png::save_gray8(S){ &fs, realloc, &heap, path = utf8::view(S){ b = p }.bytes, width = SIZE, height = SIZE, pixels = gray }
+        utf8::free(S){ b = &p }
+        // The lit 2 x 2 sheet of level 1.
+        let half = SIZE / 2
+        let side = half * 2
+        let sheet = try alloc::make(u8, S){ realloc, &heap, count = @as(usize, side) * @as(usize, side) * 4 }
+        defer _ = alloc::resize(u8, S){ realloc, &heap, mem = sheet, count = 0 } iferr {}
+        let lx: f32 = -0.45
+        let ly: f32 = 0.55
+        let lz: f32 = 0.70
+        for y in 0..side {
+            for x in 0..side {
+                let s = (@as(usize, y % half) * @as(usize, half) + @as(usize, x % half)) * 4
+                let nx = @as(f32, n1[s]) / 127.5 - 1.0
+                let ny = @as(f32, n1[s + 1]) / 127.5 - 1.0
+                let nz = math::sqrtf{ x = @max(1.0 - nx * nx - ny * ny, 0.0) }
+                let ndl = @max(nx * lx + ny * ly + nz * lz, 0.0)
+                let ao = @as(f32, o1[s]) / 255.0
+                let light = 0.35 * ao + 0.85 * ndl
+                let o = (@as(usize, y) * @as(usize, side) + @as(usize, x)) * 4
+                for ch in 0..3 {
+                    let lin = texture::decode_srgb{ v = @as(f32, c1[s + ch]) / 255.0 }
+                    sheet[o + ch] = @round_saturate(u8, texture::encode_srgb{ v = lin * light } * 255.0)
+                }
+                sheet[o + 3] = 255
+            }
+        }
+        p = try make_path(S){ realloc, heap = &heap, dir = opt.out_dir, name = r.name, suffix = "_tiled.png" }
+        try png::save(S){ &fs, realloc, &heap, path = utf8::view(S){ b = p }.bytes, image = png::Image{ width = side, height = side, rgba = sheet }, alpha = false, bottom_up = false }
+        utf8::free(S){ b = &p }
+    }
+
+    fn build_noise { mut fs: Fs, mut mem: Mem, mut clock: Clock, mut zstd: ktx2::Zstd, opt: Options } -> !Report {
+        let mut report: Report
+        let t0 = clock::read_monotonic{ &clock }
+        let mut h = heap::new{ &mem }
+        let realloc = heap::alloc
+        let pixels = try gen::make_blue_noise(heap::Heap){ realloc, heap = &h, size = NOISE_SIZE, seed = NOISE_SEED }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = pixels, count = 0 } iferr {}
+        let levels: [1][]u8 = [pixels]
+        let mut p = try make_path(heap::Heap){ realloc, heap = &h, dir = opt.out_dir, name = NOISE_NAME, suffix = ".ktx2" }
+        report.bytes = try write_ktx(heap::Heap){ &fs, &zstd, realloc, heap = &h, path = utf8::view(heap::Heap){ b = p }.bytes, format = ktx2::Format::r8_unorm, width = NOISE_SIZE, height = NOISE_SIZE, levels = levels[..], use_zstd = opt.zstd }
+        utf8::free(heap::Heap){ b = &p }
+        if opt.png {
+            p = try make_path(heap::Heap){ realloc, heap = &h, dir = opt.out_dir, name = NOISE_NAME, suffix = ".png" }
+            try png::save_gray8(heap::Heap){ &fs, realloc, heap = &h, path = utf8::view(heap::Heap){ b = p }.bytes, width = NOISE_SIZE, height = NOISE_SIZE, pixels }
+            utf8::free(heap::Heap){ b = &p }
+            let side = NOISE_SIZE * 2
+            let sheet = try alloc::make(u8, heap::Heap){ realloc, heap = &h, count = @as(usize, side) * @as(usize, side) }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = sheet, count = 0 } iferr {}
+            for y in 0..side {
+                for x in 0..side { sheet[@as(usize, y) * @as(usize, side) + @as(usize, x)] = pixels[@as(usize, y % NOISE_SIZE) * @as(usize, NOISE_SIZE) + @as(usize, x % NOISE_SIZE)] }
+            }
+            p = try make_path(heap::Heap){ realloc, heap = &h, dir = opt.out_dir, name = NOISE_NAME, suffix = "_tiled.png" }
+            try png::save_gray8(heap::Heap){ &fs, realloc, heap = &h, path = utf8::view(heap::Heap){ b = p }.bytes, width = side, height = side, pixels = sheet }
+            utf8::free(heap::Heap){ b = &p }
+        }
+        report.built = true
+        report.ns = clock::read_monotonic{ &clock } - t0
+        return report
+    }
+}

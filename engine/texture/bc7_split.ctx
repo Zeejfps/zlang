@@ -1,0 +1,240 @@
+// BC7 modes 4 and 5: one subset whose colour and one scalar channel have separate endpoints
+// and indices. With a rotation, the scalar is any of R, G, B or A (the decoder swaps it back
+// into place). For data whose fourth channel doesn't follow the other three (the ORM map's
+// height beside occlusion and roughness), this beats mode 6's single RGBA line.
+//
+// Mode 5: colour 7-bit endpoints, alpha 8-bit, 2-bit indices for each.
+// Mode 4: colour 5-bit, alpha 6-bit; one 2-bit and one 3-bit index set, the index-selection
+// bit saying which of colour and alpha takes the 3-bit set.
+namespace bcn {
+    // A channel set's fit: endpoints (8-bit values after expansion, and their stored codes),
+    // indices, squared error.
+    struct LineFit { e0: [3]u32, e1: [3]u32, q0: [3]u32, q1: [3]u32, idx: [16]u32, err: f32 }
+
+    fn quantize_bits { v: f32, bits: u32 } -> u32 {
+        let top = @as(f32, (@as(u32, 1) << bits) - 1)
+        return @as(u32, @clamp(@round_saturate(i32, v / 255.0 * top), 0, @as(i32, top)))
+    }
+
+    // Each pixel's best index for endpoints e0, e1 over `n` channels of `v` (16 * 3 floats),
+    // with weights `wt`.
+    fn assign_line { v: [48]f32, wt: [3]f32, n: u32, e0: [3]u32, e1: [3]u32, ibits: u32, fit: LineFit } -> LineFit {
+        let count = @as(u32, 1) << ibits
+        let mut pal: [24]f32
+        for j in 0..count {
+            for c in 0..n { pal[j * 3 + c] = @as(f32, interpolate{ e0 = e0[c], e1 = e1[c], w = weight_of{ bits = ibits, index = j } }) }
+        }
+        let mut out = fit
+        out.e0 = e0
+        out.e1 = e1
+        out.err = 0.0
+        for i in 0..16 {
+            let mut best: f32 = 1e30
+            let mut bj: u32 = 0
+            for j in 0..count {
+                let mut d: f32 = 0.0
+                for c in 0..n {
+                    let e = pal[j * 3 + c] - v[i * 3 + c]
+                    d = d + wt[c] * e * e
+                }
+                if d < best {
+                    best = d
+                    bj = j
+                }
+            }
+            out.idx[i] = bj
+            out.err = out.err + best
+        }
+        return out
+    }
+
+    fn quantize_line { f0: [3]f32, f1: [3]f32, n: u32, ebits: u32, v: [48]f32, wt: [3]f32, ibits: u32, best: LineFit } -> LineFit {
+        let mut q0: [3]u32
+        let mut q1: [3]u32
+        let mut e0: [3]u32
+        let mut e1: [3]u32
+        for c in 0..n {
+            q0[c] = quantize_bits{ v = f0[c], bits = ebits }
+            q1[c] = quantize_bits{ v = f1[c], bits = ebits }
+            e0[c] = expand_bits{ v = q0[c], n = ebits }
+            e1[c] = expand_bits{ v = q1[c], n = ebits }
+        }
+        let mut fit = assign_line{ v, wt, n, e0, e1, ibits, fit = best }
+        fit.q0 = q0
+        fit.q1 = q1
+        return if fit.err < best.err { fit } else { best }
+    }
+
+    // Fits a line through `n` channels (1 or 3) of 16 pixels: principal axis, then least
+    // squares against the indices, endpoints quantized to `ebits` bits.
+    fn fit_line { v: [48]f32, wt: [3]f32, n: u32, ebits: u32, ibits: u32 } -> LineFit {
+        let mut mean: [3]f32
+        for i in 0..16 {
+            for c in 0..n { mean[c] = mean[c] + v[i * 3 + c] / 16.0 }
+        }
+        let mut axis: [3]f32 = [1.0, 0.0, 0.0]
+        if n == 3 {
+            let mut cov: [9]f32
+            for i in 0..16 {
+                for a in 0..3 {
+                    for b in 0..3 { cov[a * 3 + b] = cov[a * 3 + b] + (v[i * 3 + a] - mean[a]) * (v[i * 3 + b] - mean[b]) }
+                }
+            }
+            axis = [0.577, 0.577, 0.577]
+            for _ in 0..10 {
+                let mut m: [3]f32
+                for a in 0..3 {
+                    for b in 0..3 { m[a] = m[a] + cov[a * 3 + b] * axis[b] }
+                }
+                let len = math::sqrtf{ x = m[0] * m[0] + m[1] * m[1] + m[2] * m[2] }
+                if len < 1e-9 { break }
+                for c in 0..3 { axis[c] = m[c] / len }
+            }
+        }
+        let mut tmin: f32 = 1e30
+        let mut tmax: f32 = -1e30
+        for i in 0..16 {
+            let mut t: f32 = 0.0
+            for c in 0..n { t = t + (v[i * 3 + c] - mean[c]) * axis[c] }
+            tmin = @min(tmin, t)
+            tmax = @max(tmax, t)
+        }
+        let mut f0: [3]f32
+        let mut f1: [3]f32
+        for c in 0..n {
+            f0[c] = @clamp(mean[c] + tmin * axis[c], 0.0, 255.0)
+            f1[c] = @clamp(mean[c] + tmax * axis[c], 0.0, 255.0)
+        }
+        let start = LineFit{ e0 = [0; 3], e1 = [0; 3], q0 = [0; 3], q1 = [0; 3], idx = [0; 16], err = 1e30 }
+        let mut best = quantize_line{ f0, f1, n, ebits, v, wt, ibits, best = start }
+        for _ in 0..3 {
+            // Least squares for the endpoints given the indices.
+            let mut aa: f32 = 0.0
+            let mut ab: f32 = 0.0
+            let mut bb: f32 = 0.0
+            let mut da: [3]f32
+            let mut db: [3]f32
+            for i in 0..16 {
+                let t = @as(f32, weight_of{ bits = ibits, index = best.idx[i] }) / 64.0
+                let s = 1.0 - t
+                aa = aa + s * s
+                ab = ab + s * t
+                bb = bb + t * t
+                for c in 0..n {
+                    da[c] = da[c] + s * v[i * 3 + c]
+                    db[c] = db[c] + t * v[i * 3 + c]
+                }
+            }
+            let det = aa * bb - ab * ab
+            if det < 1e-6 and det > -1e-6 { break }
+            for c in 0..n {
+                f0[c] = @clamp((da[c] * bb - db[c] * ab) / det, 0.0, 255.0)
+                f1[c] = @clamp((db[c] * aa - da[c] * ab) / det, 0.0, 255.0)
+            }
+            let before = best.err
+            best = quantize_line{ f0, f1, n, ebits, v, wt, ibits, best }
+            if best.err >= before { break }
+        }
+        // The scalar: also try each endpoint one code either way.
+        if n == 1 {
+            let top = (@as(u32, 1) << ebits) - 1
+            let base = best
+            for d0 in 0..3 {
+                for d1 in 0..3 {
+                    let a = @as(i32, base.q0[0]) + @as(i32, d0) - 1
+                    let b = @as(i32, base.q1[0]) + @as(i32, d1) - 1
+                    if a < 0 or b < 0 or a > @as(i32, top) or b > @as(i32, top) { continue }
+                    let e0: [3]u32 = [expand_bits{ v = @as(u32, a), n = ebits }, 0, 0]
+                    let e1: [3]u32 = [expand_bits{ v = @as(u32, b), n = ebits }, 0, 0]
+                    let mut fit = assign_line{ v, wt, n, e0, e1, ibits, fit = best }
+                    fit.q0 = [@as(u32, a), 0, 0]
+                    fit.q1 = [@as(u32, b), 0, 0]
+                    if fit.err < best.err { best = fit }
+                }
+            }
+        }
+        return best
+    }
+
+    // Swaps a fit's endpoints and inverts its indices when pixel 0's index has its top bit set.
+    fn fix_anchor { f: LineFit, ibits: u32 } -> LineFit {
+        let half = @as(u32, 1) << (ibits - 1)
+        if f.idx[0] < half { return f }
+        let top = (@as(u32, 1) << ibits) - 1
+        let mut g = f
+        g.e0 = f.e1
+        g.e1 = f.e0
+        g.q0 = f.q1
+        g.q1 = f.q0
+        for i in 0..16 { g.idx[i] = top - f.idx[i] }
+        return g
+    }
+
+    // The best of modes 4 and 5 over the four rotations: its block and squared error (with
+    // `wt` weighing the channels R, G, B, A).
+    struct SplitBest { block: [16]u8, err: f32 }
+
+    fn encode_split_modes { px: [64]u8, wt: [4]f32 } -> SplitBest {
+        let mut best = SplitBest{ block = [0; 16], err = 1e30 }
+        for rotation in 0..4 {
+            // The stored channels: with rotation r, stored alpha is channel r - 1 and stored
+            // channel r - 1 is alpha.
+            let sc: usize = if rotation == 0 { 3 } else { @as(usize, rotation) - 1 }
+            let mut rgb: [48]f32
+            let mut a: [48]f32
+            let mut wrgb: [3]f32
+            for c in 0..3 { wrgb[c] = wt[if c == sc { 3 } else { c }] }
+            let wa: [3]f32 = [wt[sc], 0.0, 0.0]
+            for i in 0..16 {
+                for c in 0..3 {
+                    let from = if c == sc { 3 } else { c }
+                    rgb[i * 3 + c] = @as(f32, px[i * 4 + from])
+                }
+                a[i * 3] = @as(f32, px[i * 4 + sc])
+            }
+            // Mode 5.
+            let c5 = fix_anchor{ f = fit_line{ v = rgb, wt = wrgb, n = 3, ebits = 7, ibits = 2 }, ibits = 2 }
+            let a5 = fix_anchor{ f = fit_line{ v = a, wt = wa, n = 1, ebits = 8, ibits = 2 }, ibits = 2 }
+            if c5.err + a5.err < best.err {
+                let mut w = BitWriter{ b = [0; 16], at = 0 }
+                write_bits{ &w, v = 1 << 5, n = 6 }
+                write_bits{ &w, v = @as(u32, rotation), n = 2 }
+                for c in 0..3 {
+                    write_bits{ &w, v = c5.q0[c], n = 7 }
+                    write_bits{ &w, v = c5.q1[c], n = 7 }
+                }
+                write_bits{ &w, v = a5.q0[0], n = 8 }
+                write_bits{ &w, v = a5.q1[0], n = 8 }
+                for i in 0..16 { write_bits{ &w, v = c5.idx[i], n = if i == 0 { 1 } else { 2 } } }
+                for i in 0..16 { write_bits{ &w, v = a5.idx[i], n = if i == 0 { 1 } else { 2 } } }
+                best = SplitBest{ block = w.b, err = c5.err + a5.err }
+            }
+            // Mode 4, both index selections.
+            for selection in 0..2 {
+                let cbits: u32 = if selection == 0 { 2 } else { 3 }
+                let abits: u32 = if selection == 0 { 3 } else { 2 }
+                let c4 = fix_anchor{ f = fit_line{ v = rgb, wt = wrgb, n = 3, ebits = 5, ibits = cbits }, ibits = cbits }
+                let a4 = fix_anchor{ f = fit_line{ v = a, wt = wa, n = 1, ebits = 6, ibits = abits }, ibits = abits }
+                if c4.err + a4.err < best.err {
+                    let mut w = BitWriter{ b = [0; 16], at = 0 }
+                    write_bits{ &w, v = 1 << 4, n = 5 }
+                    write_bits{ &w, v = @as(u32, rotation), n = 2 }
+                    write_bits{ &w, v = @as(u32, selection), n = 1 }
+                    for c in 0..3 {
+                        write_bits{ &w, v = c4.q0[c], n = 5 }
+                        write_bits{ &w, v = c4.q1[c], n = 5 }
+                    }
+                    write_bits{ &w, v = a4.q0[0], n = 6 }
+                    write_bits{ &w, v = a4.q1[0], n = 6 }
+                    // The 2-bit set first, then the 3-bit set.
+                    let first = if selection == 0 { c4.idx } else { a4.idx }
+                    let second = if selection == 0 { a4.idx } else { c4.idx }
+                    for i in 0..16 { write_bits{ &w, v = first[i], n = if i == 0 { 1 } else { 2 } } }
+                    for i in 0..16 { write_bits{ &w, v = second[i], n = if i == 0 { 2 } else { 3 } } }
+                    best = SplitBest{ block = w.b, err = c4.err + a4.err }
+                }
+            }
+        }
+        return best
+    }
+}

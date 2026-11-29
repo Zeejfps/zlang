@@ -1,0 +1,317 @@
+// Tileable noise and painting for the generators. Every function of (u, v) here repeats with
+// period 1 in both: lattices have a whole number of cells across the tile and wrap their
+// indices, and strokes drawn over an edge come back in on the other side. So the textures tile.
+//
+// Deterministic: integer hashing, no clock and no global state.
+namespace gen {
+    fn hash_u32 { x: u32 } -> u32 {
+        // lowbias32 (Chris Wellons).
+        let mut h = x
+        h = h ^ (h >> 16)
+        h = h *% 0x7FEB352D
+        h = h ^ (h >> 15)
+        h = h *% 0x846CA68B
+        h = h ^ (h >> 16)
+        return h
+    }
+
+    fn hash3 { a: u32, b: u32, seed: u32 } -> u32 {
+        return hash_u32{ x = a ^ hash_u32{ x = b ^ hash_u32{ x = seed } } }
+    }
+
+    // 0..1 from a hash.
+    fn unit { h: u32 } -> f32 { return @as(f32, h >> 8) / 16777216.0 }
+
+    // A small PRNG for placing strokes (xorshift32 over hashed steps).
+    struct Rng { state: u32 }
+
+    fn make_rng { seed: u32 } -> Rng { return Rng{ state = hash_u32{ x = seed } | 1 } }
+
+    fn next_unit { mut rng: Rng } -> f32 {
+        rng.state = hash_u32{ x = rng.state +% 0x9E3779B9 }
+        return unit{ h = rng.state }
+    }
+
+    fn next_range { mut rng: Rng, lo: f32, hi: f32 } -> f32 { return lo + (hi - lo) * next_unit{ &rng } }
+
+    fn smoothstep { e0: f32, e1: f32, x: f32 } -> f32 {
+        let t = @clamp((x - e0) / (e1 - e0), 0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    fn lerp { a: f32, b: f32, t: f32 } -> f32 { return a + (b - a) * t }
+
+    // In 0..1, never 1 (x - floor(x) rounds up to 1 for a tiny negative x).
+    fn fract { x: f32 } -> f32 { return @min(x - math::floorf{ x }, 0.99999994) }
+
+    fn wrap_cell { i: i32, period: i32 } -> u32 { return @as(u32, ((i % period) + period) % period) }
+
+    // Gradient noise with `period` cells across the tile, about -1..1.
+    fn sample_perlin { u: f32, v: f32, period: i32, seed: u32 } -> f32 {
+        let x = u * @as(f32, period)
+        let y = v * @as(f32, period)
+        let fx = math::floorf{ x }
+        let fy = math::floorf{ x = y }
+        let ix = @as(i32, fx)
+        let iy = @as(i32, fy)
+        let tx = x - fx
+        let ty = y - fy
+        let mut corners: [4]f32
+        for k in 0..4 {
+            let dx = @as(i32, k & 1)
+            let dy = @as(i32, k >> 1)
+            let h = hash3{ a = wrap_cell{ i = ix + dx, period }, b = wrap_cell{ i = iy + dy, period }, seed }
+            let angle = unit{ h } * math::TAU
+            let gx = math::cosf{ x = angle }
+            let gy = math::sinf{ x = angle }
+            corners[k] = gx * (tx - @as(f32, dx)) + gy * (ty - @as(f32, dy))
+        }
+        let sx = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0)
+        let sy = ty * ty * ty * (ty * (ty * 6.0 - 15.0) + 10.0)
+        let a = lerp{ a = corners[0], b = corners[1], t = sx }
+        let b = lerp{ a = corners[2], b = corners[3], t = sx }
+        return lerp{ a, b, t = sy } * 1.4
+    }
+
+    // Octaves of gradient noise, each with twice the cells and `gain` times the amplitude,
+    // normalized to about -1..1.
+    fn sample_fbm { u: f32, v: f32, period: i32, octaves: u32, gain: f32, seed: u32 } -> f32 {
+        let mut sum: f32 = 0.0
+        let mut amp: f32 = 1.0
+        let mut total: f32 = 0.0
+        let mut p = period
+        for o in 0..octaves {
+            sum = sum + amp * sample_perlin{ u, v, period = p, seed = seed +% @as(u32, o) *% 101 }
+            total = total + amp
+            amp = amp * gain
+            p = p * 2
+        }
+        return sum / total
+    }
+
+    // Anisotropic gradient noise: `px` cells across, `py` down.
+    fn sample_perlin2 { u: f32, v: f32, px: i32, py: i32, seed: u32 } -> f32 {
+        let x = u * @as(f32, px)
+        let y = v * @as(f32, py)
+        let fx = math::floorf{ x }
+        let fy = math::floorf{ x = y }
+        let ix = @as(i32, fx)
+        let iy = @as(i32, fy)
+        let tx = x - fx
+        let ty = y - fy
+        let mut corners: [4]f32
+        for k in 0..4 {
+            let dx = @as(i32, k & 1)
+            let dy = @as(i32, k >> 1)
+            let h = hash3{ a = wrap_cell{ i = ix + dx, period = px }, b = wrap_cell{ i = iy + dy, period = py }, seed }
+            let angle = unit{ h } * math::TAU
+            corners[k] = math::cosf{ x = angle } * (tx - @as(f32, dx)) + math::sinf{ x = angle } * (ty - @as(f32, dy))
+        }
+        let sx = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0)
+        let sy = ty * ty * ty * (ty * (ty * 6.0 - 15.0) + 10.0)
+        let a = lerp{ a = corners[0], b = corners[1], t = sx }
+        let b = lerp{ a = corners[2], b = corners[3], t = sx }
+        return lerp{ a, b, t = sy } * 1.4
+    }
+
+    // The nearest and second-nearest feature points of a jittered grid of px x py cells (one
+    // point per cell), distances in cell units, and the nearest one's cell id and position
+    // (offset from (u, v) in cell units).
+    struct Cell { f1: f32, f2: f32, id: u32, dx: f32, dy: f32, dx2: f32, dy2: f32 }
+
+    // `stretch` scales distances along v (cell units of u): px / py makes them true distances
+    // on the tile for cells that aren't square, 1 measures in each axis's own cell units.
+    fn sample_worley { u: f32, v: f32, px: i32, py: i32, jitter: f32, seed: u32, stretch: f32 } -> Cell {
+        let x = u * @as(f32, px)
+        let y = v * @as(f32, py)
+        let ix = @as(i32, math::floorf{ x })
+        let iy = @as(i32, math::floorf{ x = y })
+        let mut c = Cell{ f1 = 1e9, f2 = 1e9, id = 0, dx = 0.0, dy = 0.0, dx2 = 0.0, dy2 = 0.0 }
+        for j in 0..5 {
+            for i in 0..5 {
+                let cx = ix + @as(i32, i) - 2
+                let cy = iy + @as(i32, j) - 2
+                let wx = wrap_cell{ i = cx, period = px }
+                let wy = wrap_cell{ i = cy, period = py }
+                let h = hash3{ a = wx, b = wy, seed }
+                let ox = 0.5 + jitter * (unit{ h } - 0.5)
+                let oy = 0.5 + jitter * (unit{ h = hash_u32{ x = h } } - 0.5)
+                let fx = @as(f32, cx) + ox - x
+                let fy = @as(f32, cy) + oy - y
+                let sy = fy * stretch
+                let d = math::sqrtf{ x = fx * fx + sy * sy }
+                if d < c.f1 {
+                    c.f2 = c.f1
+                    c.dx2 = c.dx
+                    c.dy2 = c.dy
+                    c.f1 = d
+                    c.id = wy * 65536 + wx
+                    c.dx = fx
+                    c.dy = fy
+                } else if d < c.f2 {
+                    c.f2 = d
+                    c.dx2 = fx
+                    c.dy2 = fy
+                }
+            }
+        }
+        return c
+    }
+
+    // ---- canvases
+
+    // A material being painted: base colour (sRGB, alpha 1) and occlusion, roughness,
+    // metallic, height (0..1) in `orm`, both size x size.
+    struct Canvas { size: u32, color: texture::Image, orm: texture::Image }
+
+    fn pixel_at { c: Canvas, x: i32, y: i32 } -> usize {
+        let n = @as(i32, c.size)
+        let wx = ((x % n) + n) % n
+        let wy = ((y % n) + n) % n
+        return (@as(usize, wy) * @as(usize, c.size) + @as(usize, wx)) * 4
+    }
+
+    struct Rgb { r: f32, g: f32, b: f32 }
+
+    fn rgb { r: f32, g: f32, b: f32 } -> Rgb { return Rgb{ r, g, b } }
+
+    // A colour from 0..255 sRGB bytes.
+    fn rgb8 { r: u32, g: u32, b: u32 } -> Rgb {
+        return Rgb{ r = @as(f32, r) / 255.0, g = @as(f32, g) / 255.0, b = @as(f32, b) / 255.0 }
+    }
+
+    fn mix { a: Rgb, b: Rgb, t: f32 } -> Rgb {
+        return Rgb{ r = lerp{ a = a.r, b = b.r, t }, g = lerp{ a = a.g, b = b.g, t }, b = lerp{ a = a.b, b = b.b, t } }
+    }
+
+    fn scale_rgb { c: Rgb, s: f32 } -> Rgb { return Rgb{ r = c.r * s, g = c.g * s, b = c.b * s } }
+
+    fn put_color { c: Canvas, at: usize, color: Rgb, t: f32 } {
+        c.color.data[at] = lerp{ a = c.color.data[at], b = color.r, t }
+        c.color.data[at + 1] = lerp{ a = c.color.data[at + 1], b = color.g, t }
+        c.color.data[at + 2] = lerp{ a = c.color.data[at + 2], b = color.b, t }
+        c.color.data[at + 3] = 1.0
+    }
+
+    // Channels of `orm`.
+    const AO: usize = 0
+    const ROUGH: usize = 1
+    const METAL: usize = 2
+    const HEIGHT: usize = 3
+
+    // A tapered stroke from (x0, y0) to (x1, y1) in pixels (any values: it wraps), `w0` wide at
+    // the start and `w1` at the end, its colour, height and roughness going from the start's to
+    // the end's. Painted over what is there with a one-pixel soft edge; `side_light` brightens
+    // one side of the stroke and darkens the other, as a brush stroke catches light.
+    struct Stroke {
+        x0: f32, y0: f32, x1: f32, y1: f32,
+        w0: f32, w1: f32,
+        c0: Rgb, c1: Rgb,
+        h0: f32, h1: f32,
+        rough: f32,
+        side_light: f32,
+        // How much of the stroke's height is a rounded profile across it.
+        bulge: f32,
+    }
+
+    fn draw_stroke { c: Canvas, s: Stroke } {
+        let reach = @max(s.w0, s.w1) * 0.5 + 1.5
+        let xa = @as(i32, math::floorf{ x = @min(s.x0, s.x1) - reach })
+        let xb = @as(i32, math::ceilf{ x = @max(s.x0, s.x1) + reach })
+        let ya = @as(i32, math::floorf{ x = @min(s.y0, s.y1) - reach })
+        let yb = @as(i32, math::ceilf{ x = @max(s.y0, s.y1) + reach })
+        let dx = s.x1 - s.x0
+        let dy = s.y1 - s.y0
+        let len2 = @max(dx * dx + dy * dy, 1e-6)
+        let len = math::sqrtf{ x = len2 }
+        let nx = -dy / len
+        let ny = dx / len
+        for y in ya..yb + 1 {
+            for x in xa..xb + 1 {
+                let px = @as(f32, x) + 0.5 - s.x0
+                let py = @as(f32, y) + 0.5 - s.y0
+                let t = @clamp((px * dx + py * dy) / len2, 0.0, 1.0)
+                let ex = px - dx * t
+                let ey = py - dy * t
+                let side = ex * nx + ey * ny
+                let d = math::sqrtf{ x = ex * ex + ey * ey }
+                let half = lerp{ a = s.w0, b = s.w1, t } * 0.5
+                let cover = @clamp(half - d + 0.5, 0.0, 1.0)
+                if cover <= 0.0 { continue }
+                let at = pixel_at{ c, x, y }
+                let across = if half > 0.01 { @clamp(side / half, -1.0, 1.0) } else { 0.0 }
+                let shade = 1.0 + s.side_light * across
+                put_color{ c, at, color = scale_rgb{ c = mix{ a = s.c0, b = s.c1, t }, s = shade }, t = cover }
+                let profile = math::sqrtf{ x = @max(1.0 - across * across, 0.0) }
+                let h = lerp{ a = s.h0, b = s.h1, t } + s.bulge * (profile - 1.0)
+                c.orm.data[at + HEIGHT] = lerp{ a = c.orm.data[at + HEIGHT], b = h, t = cover }
+                c.orm.data[at + ROUGH] = lerp{ a = c.orm.data[at + ROUGH], b = s.rough, t = cover }
+            }
+        }
+    }
+
+    // A rounded blob (a pebble): an ellipse of radii rx, ry turned by `angle`, its height a
+    // dome `dome` high over `base`, colour lit a little from the upper left.
+    struct Blob { x: f32, y: f32, rx: f32, ry: f32, angle: f32, color: Rgb, base: f32, dome: f32, rough: f32, light: f32 }
+
+    fn draw_blob { c: Canvas, b: Blob } {
+        let reach = @max(b.rx, b.ry) + 2.0
+        let ca = math::cosf{ x = b.angle }
+        let sa = math::sinf{ x = b.angle }
+        for y in @as(i32, math::floorf{ x = b.y - reach })..@as(i32, math::ceilf{ x = b.y + reach }) + 1 {
+            for x in @as(i32, math::floorf{ x = b.x - reach })..@as(i32, math::ceilf{ x = b.x + reach }) + 1 {
+                let px = @as(f32, x) + 0.5 - b.x
+                let py = @as(f32, y) + 0.5 - b.y
+                let lx = (px * ca + py * sa) / b.rx
+                let ly = (-px * sa + py * ca) / b.ry
+                let r = math::sqrtf{ x = lx * lx + ly * ly }
+                let edge = (1.0 - r) * @min(b.rx, b.ry)
+                let cover = @clamp(edge + 0.5, 0.0, 1.0)
+                if cover <= 0.0 { continue }
+                let at = pixel_at{ c, x, y }
+                let z = math::sqrtf{ x = @max(1.0 - r * r, 0.0) }
+                // Upper-left light on the dome's slope: brighter where it faces (-1, -1).
+                let facing = (-px - py) / (@max(b.rx, b.ry) * 1.414)
+                let shade = 1.0 + b.light * facing * z + b.light * 0.5 * (z - 0.5)
+                put_color{ c, at, color = scale_rgb{ c = b.color, s = shade }, t = cover }
+                let h = b.base + b.dome * z
+                let old = c.orm.data[at + HEIGHT]
+                c.orm.data[at + HEIGHT] = lerp{ a = old, b = @max(old, h), t = cover }
+                c.orm.data[at + ROUGH] = lerp{ a = c.orm.data[at + ROUGH], b = b.rough, t = cover }
+            }
+        }
+    }
+}
+
+namespace gen {
+    // Eight draws at once, for a literal whose fields each want one (a literal's fields can't
+    // each advance the generator: their order would decide the values).
+    fn draw_units { mut rng: Rng } -> [8]f32 {
+        let mut q: [8]f32
+        for k in 0..8 { q[k] = next_unit{ &rng } }
+        return q
+    }
+
+    fn span { t: f32, lo: f32, hi: f32 } -> f32 { return lo + (hi - lo) * t }
+}
+
+namespace gen {
+    // Pixels from the sample point to the border between its two nearest cells, for a worley
+    // grid of px x py cells over a `size`-pixel tile measured with stretch 1: the border is a
+    // straight line in cell units and stays one in pixels, so cells elongated by an uneven
+    // grid get furrows of one width in every direction.
+    fn measure_edge_px { c: Cell, px: i32, py: i32, size: f32 } -> f32 {
+        let mx = (c.dx + c.dx2) * 0.5
+        let my = (c.dy + c.dy2) * 0.5
+        let nx = c.dx2 - c.dx
+        let ny = c.dy2 - c.dy
+        let kx = size / @as(f32, px)
+        let ky = size / @as(f32, py)
+        let along = mx * nx + my * ny
+        let qx = nx / kx
+        let qy = ny / ky
+        let len = math::sqrtf{ x = qx * qx + qy * qy }
+        if len < 1e-9 { return 1e9 }
+        return math::fabsf{ x = along } / len
+    }
+}

@@ -1,0 +1,76 @@
+// The textures the tool makes, and what each is keyed by in the derived-data cache.
+//
+// A recipe's key is a 64-bit FNV-1a hash of its description: the name, seed, size, every
+// finishing number, the generator's version and the tool's. Change a generator's code: bump
+// its `version` here. Change the encoders, mips or file layout: bump TOOL_VERSION.
+namespace tool {
+    const TOOL_VERSION: u32 = 1
+    const SIZE: u32 = 1024
+    const NOISE_SIZE: u32 = 256
+
+    type Paint = fn{ c: gen::Canvas, seed: u32 }
+
+    struct Recipe {
+        name: []u8,
+        paint: Paint,
+        seed: u32,
+        version: u32,
+        // The tile's intended width in meters on the ground or wall (for the material records;
+        // the maps read at 0.25 to 4 m per tile).
+        meters: f32,
+        finish: gen::Finish,
+        // A detail map, multiplied by vertex colours: kept near neutral grey-brown.
+        detail: bool,
+    }
+
+    fn list_recipes {} -> [8]Recipe {
+        return [
+            Recipe{ name = "grass", paint = gen::paint_grass, seed = 0x6A11, version = 1, meters = 2.0,
+                finish = gen::Finish{ relief = 0.03, ao_strength = 2.5, ao_radius = 6, bake = 0.5 }, detail = false },
+            Recipe{ name = "dirt", paint = gen::paint_dirt, seed = 0xD127, version = 1, meters = 2.0,
+                finish = gen::Finish{ relief = 0.02, ao_strength = 3.0, ao_radius = 5, bake = 0.5 }, detail = false },
+            Recipe{ name = "rock", paint = gen::paint_rock, seed = 0x20C4, version = 1, meters = 4.0,
+                finish = gen::Finish{ relief = 0.06, ao_strength = 1.0, ao_radius = 8, bake = 0.25 }, detail = false },
+            Recipe{ name = "gravel", paint = gen::paint_gravel, seed = 0x6EA7, version = 1, meters = 1.5,
+                finish = gen::Finish{ relief = 0.04, ao_strength = 2.5, ao_radius = 6, bake = 0.5 }, detail = false },
+            Recipe{ name = "forest_floor", paint = gen::paint_forest_floor, seed = 0xF0E5, version = 1, meters = 2.0,
+                finish = gen::Finish{ relief = 0.02, ao_strength = 2.5, ao_radius = 5, bake = 0.5 }, detail = false },
+            Recipe{ name = "wood_planks", paint = gen::paint_wood_planks, seed = 0x900D, version = 1, meters = 1.0,
+                finish = gen::Finish{ relief = 0.02, ao_strength = 2.0, ao_radius = 5, bake = 0.3 }, detail = true },
+            Recipe{ name = "bark", paint = gen::paint_bark, seed = 0xBA4C, version = 1, meters = 1.0,
+                finish = gen::Finish{ relief = 0.05, ao_strength = 2.0, ao_radius = 6, bake = 0.4 }, detail = true },
+            Recipe{ name = "stone_wall", paint = gen::paint_stone_wall, seed = 0x5707, version = 1, meters = 2.0,
+                finish = gen::Finish{ relief = 0.03, ao_strength = 2.0, ao_radius = 6, bake = 0.3 }, detail = true },
+        ]
+    }
+
+    const NOISE_NAME: []u8 = "noise_blue"
+    const NOISE_SEED: u32 = 0xB10E
+    const NOISE_VERSION: u32 = 1
+
+    fn hash_fnv { bytes: []u8 } -> u64 {
+        let mut h: u64 = 0xCBF29CE484222325
+        for b in bytes {
+            h = h ^ @as(u64, b)
+            h = h *% 0x100000001B3
+        }
+        return h
+    }
+
+    // The recipe's cache key. `zstd`: the files are written supercompressed.
+    fn key_recipe(S) { realloc: alloc::Fn(S), heap: *mut S, r: Recipe, zstd: bool } -> !u64 {
+        let mut b = utf8::builder(S){ realloc, heap }
+        defer utf8::free(S){ &b }
+        let f = r.finish
+        try @fmt(&b, "tool {} name {} seed {} version {} size {} relief {} ao {} {} bake {} detail {} zstd {}",
+            TOOL_VERSION, r.name, r.seed, r.version, SIZE, f.relief, f.ao_strength, f.ao_radius, f.bake, r.detail, zstd)
+        return hash_fnv{ bytes = utf8::view(S){ b }.bytes }
+    }
+
+    fn key_noise(S) { realloc: alloc::Fn(S), heap: *mut S, zstd: bool } -> !u64 {
+        let mut b = utf8::builder(S){ realloc, heap }
+        defer utf8::free(S){ &b }
+        try @fmt(&b, "tool {} name {} seed {} version {} size {} zstd {}", TOOL_VERSION, NOISE_NAME, NOISE_SEED, NOISE_VERSION, NOISE_SIZE, zstd)
+        return hash_fnv{ bytes = utf8::view(S){ b }.bytes }
+    }
+}

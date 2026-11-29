@@ -1,0 +1,320 @@
+// Float images, their mip chains, and their bytes.
+//
+//   let img = try texture::make_image(S){ realloc, &heap, width, height }     // 4 floats a pixel
+//   let chain = try texture::make_mips(S){ realloc, &heap, image = img, kind = Kind::color, edge = Edge::wrap }
+//   texture::adjust_roughness{ orm = chain_orm, normals = chain_normal, channel = 1 }
+//   texture::write_rgba8{ image = chain[1], kind, out }
+//
+// An image holds 4 floats a pixel, rows top first, in the encoding it is stored with:
+// - `color`: red, green, blue sRGB-encoded in 0..1, alpha linear. Filtered in linear light.
+// - `linear`: any data in 0..1 (occlusion, roughness, height, masks).
+// - `normal`: a unit tangent-space vector in x, y, z (-1..1), w unused. Filtered, then
+//   renormalized; its bytes are x, y, z mapped to 0..255 (128 is 0).
+//
+// Each level is half the one before (rounded down, at least 1), down to 1x1, filtered from the
+// one before with a Kaiser-windowed sinc (alpha 4, three source pixels each side for a halving),
+// clamped to the kind's range afterwards. Tileable textures use `Edge::wrap`, so their mips tile
+// too; other images `Edge::clamp`.
+namespace texture {
+    enum Kind: u8 { color, linear, normal }
+    enum Edge: u8 { wrap, clamp }
+
+    struct Image { width: u32, height: u32, data: []mut f32 }
+
+    fn make_image(S) { realloc: alloc::Fn(S), mut heap: S, width: u32, height: u32 } -> !Image {
+        let data = try alloc::make(f32, S){ realloc, &heap, count = @as(usize, width) * @as(usize, height) * 4 }
+        return Image{ width, height, data }
+    }
+
+    fn free_image(S) { realloc: alloc::Fn(S), mut heap: S, image: Image } {
+        _ = alloc::resize(f32, S){ realloc, &heap, mem = image.data, count = 0 } iferr {}
+    }
+
+    fn free_mips(S) { realloc: alloc::Fn(S), mut heap: S, levels: []mut Image } {
+        for l in levels { free_image(S){ realloc, &heap, image = l } }
+        _ = alloc::resize(Image, S){ realloc, &heap, mem = levels, count = 0 } iferr {}
+    }
+
+    fn count_levels { width: u32, height: u32 } -> u32 {
+        let mut n: u32 = 1
+        let mut s = @max(width, height)
+        while s > 1 {
+            s = s / 2
+            n = n + 1
+        }
+        return n
+    }
+
+    // sRGB transfer, IEC 61966-2-1.
+    fn decode_srgb { v: f32 } -> f32 {
+        if v <= 0.04045 { return v / 12.92 }
+        return math::powf{ x = (v + 0.055) / 1.055, y = 2.4 }
+    }
+
+    fn encode_srgb { v: f32 } -> f32 {
+        let x = @clamp(v, 0.0, 1.0)
+        if x <= 0.0031308 { return x * 12.92 }
+        return 1.055 * math::powf{ x, y = 1.0 / 2.4 } - 0.055
+    }
+
+    // The zeroth-order modified Bessel function of the first kind, by its series.
+    fn bessel_i0 { x: f32 } -> f32 {
+        let mut sum: f32 = 1.0
+        let mut term: f32 = 1.0
+        let q = x * x / 4.0
+        for k in 1..30 {
+            let kf = @as(f32, k)
+            term = term * q / (kf * kf)
+            sum = sum + term
+            if term < sum * 1e-8 { break }
+        }
+        return sum
+    }
+
+    const KAISER_ALPHA: f32 = 4.0
+    // Kernel radius in destination pixels (three source pixels for a halving).
+    const KAISER_RADIUS: f32 = 1.5
+
+    fn sinc { x: f32 } -> f32 {
+        if x < 1e-5 and x > -1e-5 { return 1.0 }
+        let px = math::PI * x
+        return math::sinf{ x = px } / px
+    }
+
+    // The filter at `d` destination pixels from the centre.
+    fn weigh_kaiser { d: f32 } -> f32 {
+        let t = d / KAISER_RADIUS
+        if t >= 1.0 or t <= -1.0 { return 0.0 }
+        let w = bessel_i0{ x = KAISER_ALPHA * math::sqrtf{ x = 1.0 - t * t } } / bessel_i0{ x = KAISER_ALPHA }
+        return sinc{ x = d } * w
+    }
+
+    fn wrap_index { i: i64, n: i64, edge: Edge } -> usize {
+        return match edge {
+            wrap => @as(usize, ((i % n) + n) % n),
+            clamp => @as(usize, @clamp(i, 0, n - 1)),
+        }
+    }
+
+    // Taps for one axis: for destination pixel x, taps from first[x] for count[x] source pixels
+    // (indices through wrap_index), weights in w[x * stride ..].
+    struct Taps { first: []mut i64, count: u32, weights: []mut f32 }
+
+    fn make_taps(S) { realloc: alloc::Fn(S), mut heap: S, src: u32, dst: u32 } -> !Taps {
+        let scale = @as(f32, src) / @as(f32, dst)
+        let reach = KAISER_RADIUS * @max(scale, 1.0)
+        let count = @as(u32, math::ceilf{ x = reach * 2.0 }) + 1
+        let first = try alloc::make(i64, S){ realloc, &heap, count = @as(usize, dst) }
+        let weights = try alloc::make(f32, S){ realloc, &heap, count = @as(usize, dst) * @as(usize, count) }
+        for x in 0..dst {
+            let centre = (@as(f32, x) + 0.5) * scale
+            let lo = @as(i64, math::floorf{ x = centre - reach })
+            first[x] = lo
+            let mut sum: f32 = 0.0
+            for k in 0..count {
+                let s = @as(f32, lo + @as(i64, k)) + 0.5
+                let w = weigh_kaiser{ d = (s - centre) / @max(scale, 1.0) }
+                weights[@as(usize, x) * @as(usize, count) + @as(usize, k)] = w
+                sum = sum + w
+            }
+            for k in 0..count {
+                let at = @as(usize, x) * @as(usize, count) + @as(usize, k)
+                weights[at] = weights[at] / sum
+            }
+        }
+        return Taps{ first, count, weights }
+    }
+
+    fn free_taps(S) { realloc: alloc::Fn(S), mut heap: S, taps: Taps } {
+        _ = alloc::resize(i64, S){ realloc, &heap, mem = taps.first, count = 0 } iferr {}
+        _ = alloc::resize(f32, S){ realloc, &heap, mem = taps.weights, count = 0 } iferr {}
+    }
+
+    // `src` filtered to width x height (separable: rows, then columns). Values as they are: the
+    // caller converts to linear light and clamps.
+    fn resample(S) { realloc: alloc::Fn(S), mut heap: S, src: Image, width: u32, height: u32, edge: Edge } -> !Image {
+        let tx = try make_taps(S){ realloc, &heap, src = src.width, dst = width }
+        defer free_taps(S){ realloc, &heap, taps = tx }
+        let ty = try make_taps(S){ realloc, &heap, src = src.height, dst = height }
+        defer free_taps(S){ realloc, &heap, taps = ty }
+        let mid = try make_image(S){ realloc, &heap, width, height = src.height }
+        defer free_image(S){ realloc, &heap, image = mid }
+        let out = try make_image(S){ realloc, &heap, width, height }
+        let sw = @as(i64, src.width)
+        let sh = @as(i64, src.height)
+        for y in 0..src.height {
+            let row = @as(usize, y) * @as(usize, src.width)
+            for x in 0..width {
+                let mut acc: [4]f32
+                for k in 0..tx.count {
+                    let w = tx.weights[@as(usize, x) * @as(usize, tx.count) + @as(usize, k)]
+                    let sx = wrap_index{ i = tx.first[x] + @as(i64, k), n = sw, edge }
+                    let at = (row + sx) * 4
+                    for c in 0..4 { acc[c] = acc[c] + w * src.data[at + c] }
+                }
+                let o = (@as(usize, y) * @as(usize, width) + @as(usize, x)) * 4
+                for c in 0..4 { mid.data[o + c] = acc[c] }
+            }
+        }
+        for y in 0..height {
+            for x in 0..width {
+                let mut acc: [4]f32
+                for k in 0..ty.count {
+                    let w = ty.weights[@as(usize, y) * @as(usize, ty.count) + @as(usize, k)]
+                    let sy = wrap_index{ i = ty.first[y] + @as(i64, k), n = sh, edge }
+                    let at = (sy * @as(usize, width) + @as(usize, x)) * 4
+                    for c in 0..4 { acc[c] = acc[c] + w * mid.data[at + c] }
+                }
+                let o = (@as(usize, y) * @as(usize, width) + @as(usize, x)) * 4
+                for c in 0..4 { out.data[o + c] = acc[c] }
+            }
+        }
+        return out
+    }
+
+    // Puts an image into the space it is filtered in (linear light for colour), or back.
+    fn convert_to_filtering { image: Image, kind: Kind } {
+        if kind != Kind::color { return }
+        let n = image.data.len / 4
+        for p in 0..n {
+            for c in 0..3 { image.data[p * 4 + c] = decode_srgb{ v = image.data[p * 4 + c] } }
+        }
+    }
+
+    fn convert_from_filtering { image: Image, kind: Kind } {
+        let n = image.data.len / 4
+        for p in 0..n {
+            match kind {
+                color => {
+                    for c in 0..3 { image.data[p * 4 + c] = encode_srgb{ v = image.data[p * 4 + c] } }
+                    image.data[p * 4 + 3] = @clamp(image.data[p * 4 + 3], 0.0, 1.0)
+                }
+                linear => {
+                    for c in 0..4 { image.data[p * 4 + c] = @clamp(image.data[p * 4 + c], 0.0, 1.0) }
+                }
+                normal => {
+                    let x = image.data[p * 4]
+                    let y = image.data[p * 4 + 1]
+                    let z = image.data[p * 4 + 2]
+                    let len = math::sqrtf{ x = x * x + y * y + z * z }
+                    if len < 1e-6 {
+                        image.data[p * 4] = 0.0
+                        image.data[p * 4 + 1] = 0.0
+                        image.data[p * 4 + 2] = 1.0
+                    } else {
+                        image.data[p * 4] = x / len
+                        image.data[p * 4 + 1] = y / len
+                        image.data[p * 4 + 2] = z / len
+                    }
+                    image.data[p * 4 + 3] = 1.0
+                }
+            }
+        }
+    }
+
+    fn copy_image(S) { realloc: alloc::Fn(S), mut heap: S, image: Image } -> !Image {
+        let out = try make_image(S){ realloc, &heap, width = image.width, height = image.height }
+        slice::copy(f32){ dst = out.data, src = image.data }
+        return out
+    }
+
+    // The full chain, level 0 a copy of `image`. Free with free_mips.
+    fn make_mips(S) { realloc: alloc::Fn(S), mut heap: S, image: Image, kind: Kind, edge: Edge } -> ![]mut Image {
+        let n = count_levels{ width = image.width, height = image.height }
+        let levels = try alloc::make(Image, S){ realloc, &heap, count = @as(usize, n) }
+        levels[0] = try copy_image(S){ realloc, &heap, image }
+        // The chain is filtered in linear space from the level before, each level converted
+        // back to its encoding once the next is made.
+        let mut work = try copy_image(S){ realloc, &heap, image }
+        convert_to_filtering{ image = work, kind }
+        for l in 1..n {
+            let w = @max(work.width / 2, 1)
+            let h = @max(work.height / 2, 1)
+            let next = try resample(S){ realloc, &heap, src = work, width = w, height = h, edge }
+            free_image(S){ realloc, &heap, image = work }
+            if kind == Kind::normal { convert_from_filtering{ image = next, kind } }
+            work = next
+            let level = try copy_image(S){ realloc, &heap, image = next }
+            convert_from_filtering{ image = level, kind }
+            levels[l] = level
+        }
+        free_image(S){ realloc, &heap, image = work }
+        return levels
+    }
+
+    // Toksvig-style specular anti-aliasing: in each level past 0, roughness (channel `channel`
+    // of `orm`, perceptual: GGX alpha = roughness squared) grows by the spread of the level-0
+    // normals under the texel. The spread is measured as the length r of their mean (a box
+    // average over the texel's footprint, built level by level), fitted to a von Mises-Fisher
+    // lobe of sharpness kappa = (3r - r^3) / (1 - r^2), whose variance adds to GGX's:
+    // alpha'^2 = alpha^2 + 2 / kappa. `orm` and `normals` are chains of the same sizes.
+    fn adjust_roughness(S) { realloc: alloc::Fn(S), mut heap: S, orm: []Image, normals: []Image, channel: usize } -> ! {
+        if orm.len < 2 { return }
+        let mut mean = try copy_image(S){ realloc, &heap, image = normals[0] }
+        for l in 1..orm.len {
+            let w = orm[l].width
+            let h = orm[l].height
+            let next = try make_image(S){ realloc, &heap, width = w, height = h }
+            for y in 0..h {
+                for x in 0..w {
+                    let mut acc: [3]f32
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let sx = @min(x * 2 + @as(u32, dx), mean.width - 1)
+                            let sy = @min(y * 2 + @as(u32, dy), mean.height - 1)
+                            let at = (@as(usize, sy) * @as(usize, mean.width) + @as(usize, sx)) * 4
+                            for c in 0..3 { acc[c] = acc[c] + mean.data[at + c] * 0.25 }
+                        }
+                    }
+                    let o = (@as(usize, y) * @as(usize, w) + @as(usize, x)) * 4
+                    for c in 0..3 { next.data[o + c] = acc[c] }
+                    let r = math::sqrtf{ x = acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2] }
+                    if r < 0.99999 {
+                        let rr = @max(r, 0.001)
+                        let kappa = (3.0 * rr - rr * rr * rr) / (1.0 - rr * rr)
+                        let rough = orm[l].data[o + channel]
+                        let alpha = rough * rough
+                        let a2 = @min(alpha * alpha + 2.0 / kappa, 1.0)
+                        orm[l].data[o + channel] = math::sqrtf{ x = math::sqrtf{ x = a2 } }
+                    }
+                }
+            }
+            free_image(S){ realloc, &heap, image = mean }
+            mean = next
+        }
+        free_image(S){ realloc, &heap, image = mean }
+    }
+
+    // The image as RGBA8 into `out` (width * height * 4 bytes).
+    fn write_rgba8 { image: Image, kind: Kind, out: []mut u8 } {
+        let n = @as(usize, image.width) * @as(usize, image.height)
+        for p in 0..n {
+            for c in 0..4 {
+                let v = image.data[p * 4 + c]
+                let e = if kind == Kind::normal and c < 3 { v * 0.5 + 0.5 } else { v }
+                out[p * 4 + c] = @round_saturate(u8, e * 255.0)
+            }
+        }
+    }
+
+    // RGBA8 bytes as an image: normal kinds map 0..255 back to -1..1 (z rebuilt from x and y
+    // when `rebuild_z`, as a shader does for BC5).
+    fn read_rgba8(S) { realloc: alloc::Fn(S), mut heap: S, rgba: []u8, width: u32, height: u32, kind: Kind, rebuild_z: bool } -> !Image {
+        let image = try make_image(S){ realloc, &heap, width, height }
+        let n = @as(usize, width) * @as(usize, height)
+        for p in 0..n {
+            for c in 0..4 { image.data[p * 4 + c] = @as(f32, rgba[p * 4 + c]) / 255.0 }
+            if kind == Kind::normal {
+                let x = image.data[p * 4] * 2.0 - 1.0
+                let y = image.data[p * 4 + 1] * 2.0 - 1.0
+                let mut z = image.data[p * 4 + 2] * 2.0 - 1.0
+                if rebuild_z { z = math::sqrtf{ x = @max(1.0 - x * x - y * y, 0.0) } }
+                image.data[p * 4] = x
+                image.data[p * 4 + 1] = y
+                image.data[p * 4 + 2] = z
+            }
+        }
+        if kind == Kind::normal { convert_from_filtering{ image, kind } }
+        return image
+    }
+}

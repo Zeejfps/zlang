@@ -1,0 +1,581 @@
+// BC7 (BPTC, the D3D11/Vulkan "BC7_UNORM_BLOCK"): a decoder for all eight modes and an
+// encoder that writes mode 6.
+//
+//   let block = bcn::encode_bc7_block{ px, alpha_weight = 1.0 }    // px: [64]u8, 4x4 RGBA, rows top first
+//   let back = bcn::decode_bc7_block{ block }                       // [64]u8
+//
+// A block is 128 bits read from bit 0 of byte 0 upward: the mode (that many zero bits, then a
+// one), the partition, rotation and index-selection fields, the endpoints channel by channel
+// (every endpoint's red, then every green, blue, alpha), the p-bits, then the indices, pixel 0
+// first. A subset's anchor pixel stores its index with one bit fewer (its top bit is 0).
+//
+// The encoder writes mode 6: one subset, RGBA endpoints of 7 bits plus a p-bit each (so an
+// endpoint is 8 bits whose low bits are shared by its four channels), 4-bit indices. Its
+// endpoints come from the block's principal axis, then least-squares refinement against the
+// chosen indices, then every p-bit pair is tried. A solid block is found exactly (see
+// `encode_solid_bc7`). Measured quality: engine/texture/README.md.
+namespace bcn {
+    // Per mode: subsets, partition bits, rotation bits, index-selection bits, colour bits, alpha
+    // bits, p-bits per endpoint (EPB) or per subset (SPB), index bits, second index set's bits.
+    const MODE_SUBSETS: [8]u32 = [3, 2, 3, 2, 1, 1, 1, 2]
+    const MODE_PARTITION_BITS: [8]u32 = [4, 6, 6, 6, 0, 0, 0, 6]
+    const MODE_ROTATION_BITS: [8]u32 = [0, 0, 0, 0, 2, 2, 0, 0]
+    const MODE_SELECTION_BITS: [8]u32 = [0, 0, 0, 0, 1, 0, 0, 0]
+    const MODE_COLOR_BITS: [8]u32 = [4, 6, 5, 7, 5, 7, 7, 5]
+    const MODE_ALPHA_BITS: [8]u32 = [0, 0, 0, 0, 6, 8, 7, 5]
+    const MODE_ENDPOINT_PBITS: [8]u32 = [1, 0, 0, 1, 0, 0, 1, 1]
+    const MODE_SHARED_PBITS: [8]u32 = [0, 1, 0, 0, 0, 0, 0, 0]
+    const MODE_INDEX_BITS: [8]u32 = [3, 3, 2, 2, 2, 2, 4, 2]
+    const MODE_INDEX2_BITS: [8]u32 = [0, 0, 0, 0, 3, 2, 0, 0]
+
+    // Interpolation weights out of 64, by index width.
+    const WEIGHTS2: [4]u32 = [0, 21, 43, 64]
+    const WEIGHTS3: [8]u32 = [0, 9, 18, 27, 37, 46, 55, 64]
+    const WEIGHTS4: [16]u32 = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64]
+
+    // Two-subset partitions: bit i set puts pixel i in subset 1.
+    const PARTITIONS2: [64]u16 = [
+        0xCCCC, 0x8888, 0xEEEE, 0xECC8, 0xC880, 0xFEEC, 0xFEC8, 0xEC80,
+        0xC800, 0xFFEC, 0xFE80, 0xE800, 0xFFE8, 0xFF00, 0xFFF0, 0xF000,
+        0xF710, 0x008E, 0x7100, 0x08CE, 0x008C, 0x7310, 0x3100, 0x8CCE,
+        0x088C, 0x3110, 0x6666, 0x366C, 0x17E8, 0x0FF0, 0x718E, 0x399C,
+        0xAAAA, 0xF0F0, 0x5A5A, 0x33CC, 0x3C3C, 0x55AA, 0x9696, 0xA55A,
+        0x73CE, 0x13C8, 0x324C, 0x3BDC, 0x6996, 0xC33C, 0x9966, 0x0660,
+        0x0272, 0x04E4, 0x4E40, 0x2720, 0xC936, 0x936C, 0x39C6, 0x639C,
+        0x9336, 0x9CC6, 0x817E, 0xE718, 0xCCF0, 0x0FCC, 0x7744, 0xEE22,
+    ]
+
+    // Three-subset partitions: pixel i's subset is bits 2i..2i+1.
+    const PARTITIONS3: [64]u32 = make_partitions3{}
+
+    // The second subset's anchor pixel, two-subset partitions.
+    const ANCHORS2: [64]u8 = [
+        15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+        15, 2, 8, 2, 2, 8, 8, 15, 2, 8, 2, 2, 8, 8, 2, 2,
+        15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6,
+        6, 2, 6, 8, 15, 15, 2, 2, 15, 15, 15, 15, 15, 2, 2, 15,
+    ]
+    // The second and third subsets' anchors, three-subset partitions.
+    const ANCHORS3_SECOND: [64]u8 = [
+        3, 3, 15, 15, 8, 3, 15, 15, 8, 8, 6, 6, 6, 5, 3, 3,
+        3, 3, 8, 15, 3, 3, 6, 10, 5, 8, 8, 6, 8, 5, 15, 15,
+        8, 15, 3, 5, 6, 10, 8, 15, 15, 3, 15, 5, 15, 15, 15, 15,
+        3, 15, 5, 5, 5, 8, 5, 10, 5, 10, 8, 13, 15, 12, 3, 3,
+    ]
+    const ANCHORS3_THIRD: [64]u8 = [
+        15, 8, 8, 3, 15, 15, 3, 8, 15, 15, 15, 15, 15, 15, 15, 8,
+        15, 8, 15, 3, 15, 8, 15, 8, 3, 15, 6, 10, 15, 15, 10, 8,
+        15, 3, 15, 10, 10, 8, 9, 10, 6, 15, 8, 15, 3, 6, 6, 8,
+        15, 3, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 3, 15, 15, 8,
+    ]
+
+    // The three-subset table as rows of 16 subsets, packed two bits a pixel at compile time.
+    const PARTITIONS3_ROWS: [1024]u8 = [
+        0,0,1,1,0,0,1,1,0,2,2,1,2,2,2,2, 0,0,0,1,0,0,1,1,2,2,1,1,2,2,2,1,
+        0,0,0,0,2,0,0,1,2,2,1,1,2,2,1,1, 0,2,2,2,0,0,2,2,0,0,1,1,0,1,1,1,
+        0,0,0,0,0,0,0,0,1,1,2,2,1,1,2,2, 0,0,1,1,0,0,1,1,0,0,2,2,0,0,2,2,
+        0,0,2,2,0,0,2,2,1,1,1,1,1,1,1,1, 0,0,1,1,0,0,1,1,2,2,1,1,2,2,1,1,
+        0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2, 0,0,0,0,1,1,1,1,1,1,1,1,2,2,2,2,
+        0,0,0,0,1,1,1,1,2,2,2,2,2,2,2,2, 0,0,1,2,0,0,1,2,0,0,1,2,0,0,1,2,
+        0,1,1,2,0,1,1,2,0,1,1,2,0,1,1,2, 0,1,2,2,0,1,2,2,0,1,2,2,0,1,2,2,
+        0,0,1,1,0,1,1,2,1,1,2,2,1,2,2,2, 0,0,1,1,2,0,0,1,2,2,0,0,2,2,2,0,
+        0,0,0,1,0,0,1,1,0,1,1,2,1,1,2,2, 0,1,1,1,0,0,1,1,2,0,0,1,2,2,0,0,
+        0,0,0,0,1,1,2,2,1,1,2,2,1,1,2,2, 0,0,2,2,0,0,2,2,0,0,2,2,1,1,1,1,
+        0,1,1,1,0,1,1,1,0,2,2,2,0,2,2,2, 0,0,0,1,0,0,0,1,2,2,2,1,2,2,2,1,
+        0,0,0,0,0,0,1,1,0,1,2,2,0,1,2,2, 0,0,0,0,1,1,0,0,2,2,1,0,2,2,1,0,
+        0,1,2,2,0,1,2,2,0,0,1,1,0,0,0,0, 0,0,1,2,0,0,1,2,1,1,2,2,2,2,2,2,
+        0,1,1,0,1,2,2,1,1,2,2,1,0,1,1,0, 0,0,0,0,0,1,1,0,1,2,2,1,1,2,2,1,
+        0,0,2,2,1,1,0,2,1,1,0,2,0,0,2,2, 0,1,1,0,0,1,1,0,2,0,0,2,2,2,2,2,
+        0,0,1,1,0,1,2,2,0,1,2,2,0,0,1,1, 0,0,0,0,2,0,0,0,2,2,1,1,2,2,2,1,
+        0,0,0,0,0,0,0,2,1,1,2,2,1,2,2,2, 0,2,2,2,0,0,2,2,0,0,1,2,0,0,1,1,
+        0,0,1,1,0,0,1,2,0,0,2,2,0,2,2,2, 0,1,2,0,0,1,2,0,0,1,2,0,0,1,2,0,
+        0,0,0,0,1,1,1,1,2,2,2,2,0,0,0,0, 0,1,2,0,1,2,0,1,2,0,1,2,0,1,2,0,
+        0,1,2,0,2,0,1,2,1,2,0,1,0,1,2,0, 0,0,1,1,2,2,0,0,1,1,2,2,0,0,1,1,
+        0,0,1,1,1,1,2,2,2,2,0,0,0,0,1,1, 0,1,0,1,0,1,0,1,2,2,2,2,2,2,2,2,
+        0,0,0,0,0,0,0,0,2,1,2,1,2,1,2,1, 0,0,2,2,1,1,2,2,0,0,2,2,1,1,2,2,
+        0,0,2,2,0,0,1,1,0,0,2,2,0,0,1,1, 0,2,2,0,1,2,2,1,0,2,2,0,1,2,2,1,
+        0,1,0,1,2,2,2,2,2,2,2,2,0,1,0,1, 0,0,0,0,2,1,2,1,2,1,2,1,2,1,2,1,
+        0,1,0,1,0,1,0,1,0,1,0,1,2,2,2,2, 0,2,2,2,0,1,1,1,0,2,2,2,0,1,1,1,
+        0,0,0,2,1,1,1,2,0,0,0,2,1,1,1,2, 0,0,0,0,2,1,1,2,2,1,1,2,2,1,1,2,
+        0,2,2,2,0,1,1,1,0,1,1,1,0,2,2,2, 0,0,0,2,1,1,1,2,1,1,1,2,0,0,0,2,
+        0,1,1,0,0,1,1,0,0,1,1,0,2,2,2,2, 0,0,0,0,0,0,0,0,2,1,1,2,2,1,1,2,
+        0,1,1,0,0,1,1,0,2,2,2,2,2,2,2,2, 0,0,2,2,0,0,1,1,0,0,1,1,0,0,2,2,
+        0,0,2,2,1,1,2,2,1,1,2,2,0,0,2,2, 0,0,0,0,0,0,0,0,0,0,0,0,2,1,1,2,
+        0,0,0,2,0,0,0,1,0,0,0,2,0,0,0,1, 0,2,2,2,1,2,2,2,0,2,2,2,1,2,2,2,
+        0,1,0,1,2,2,2,2,2,2,2,2,2,2,2,2, 0,1,1,1,2,0,1,1,2,2,0,1,2,2,2,0,
+    ]
+
+    fn make_partitions3 {} -> [64]u32 {
+        let mut out: [64]u32
+        for p in 0..64 {
+            let mut v: u32 = 0
+            for i in 0..16 {
+                v = v | (@as(u32, PARTITIONS3_ROWS[p * 16 + i]) << @as(u32, 2 * i))
+            }
+            out[p] = v
+        }
+        return out
+    }
+
+    // The subset of pixel `i` in partition `partition` of a mode with `subsets` subsets.
+    fn find_subset { subsets: u32, partition: u32, i: u32 } -> u32 {
+        if subsets == 2 { return @as(u32, (PARTITIONS2[partition] >> @as(u16, i)) & 1) }
+        if subsets == 3 { return (PARTITIONS3[partition] >> (2 * i)) & 3 }
+        return 0
+    }
+
+    // The anchor pixel of subset `s`.
+    fn find_anchor { subsets: u32, partition: u32, s: u32 } -> u32 {
+        if s == 0 { return 0 }
+        if subsets == 2 { return @as(u32, ANCHORS2[partition]) }
+        if s == 1 { return @as(u32, ANCHORS3_SECOND[partition]) }
+        return @as(u32, ANCHORS3_THIRD[partition])
+    }
+
+    // ---- bits
+
+    struct BitReader { b: [16]u8, at: u32 }
+
+    fn read_bits { mut r: BitReader, n: u32 } -> u32 {
+        let mut v: u32 = 0
+        for i in 0..n {
+            let bit = (r.b[r.at >> 3] >> @trunc(u8, r.at & 7)) & 1
+            v = v | (@as(u32, bit) << i)
+            r.at = r.at + 1
+        }
+        return v
+    }
+
+    struct BitWriter { b: [16]u8, at: u32 }
+
+    fn write_bits { mut w: BitWriter, v: u32, n: u32 } {
+        for i in 0..n {
+            if (v >> i) & 1 != 0 {
+                let k = w.at >> 3
+                w.b[k] = w.b[k] | (@as(u8, 1) << @trunc(u8, w.at & 7))
+            }
+            w.at = w.at + 1
+        }
+    }
+
+    // An n-bit endpoint value widened to 8 bits by repeating its top bits.
+    fn expand_bits { v: u32, n: u32 } -> u32 {
+        if n >= 8 { return v }
+        let x = v << (8 - n)
+        return x | (x >> n)
+    }
+
+    fn interpolate { e0: u32, e1: u32, w: u32 } -> u32 {
+        return ((64 - w) * e0 + w * e1 + 32) >> 6
+    }
+
+    fn weight_of { bits: u32, index: u32 } -> u32 {
+        if bits == 2 { return WEIGHTS2[index] }
+        if bits == 3 { return WEIGHTS3[index] }
+        return WEIGHTS4[index]
+    }
+
+    // ---- decoding
+
+    // The 16 pixels (RGBA, rows top first) of a BC7 block. A reserved mode (byte 0 is zero)
+    // decodes to transparent black, as the format says.
+    fn decode_bc7_block { block: [16]u8 } -> [64]u8 {
+        let mut out: [64]u8
+        let mut mode: u32 = 8
+        for m in 0..8 {
+            if (block[0] >> @as(u8, m)) & 1 != 0 {
+                mode = @as(u32, m)
+                break
+            }
+        }
+        if mode == 8 { return out }
+        let mut r = BitReader{ b = block, at = mode + 1 }
+        let subsets = MODE_SUBSETS[mode]
+        let partition = read_bits{ &r, n = MODE_PARTITION_BITS[mode] }
+        let rotation = read_bits{ &r, n = MODE_ROTATION_BITS[mode] }
+        let selection = read_bits{ &r, n = MODE_SELECTION_BITS[mode] }
+        let cb = MODE_COLOR_BITS[mode]
+        let ab = MODE_ALPHA_BITS[mode]
+        let ends = subsets * 2
+        // e[k * 4 + c]: endpoint k (subset k / 2), channel c.
+        let mut e: [24]u32
+        for c in 0..3 {
+            for k in 0..ends { e[k * 4 + c] = read_bits{ &r, n = cb } }
+        }
+        if ab > 0 {
+            for k in 0..ends { e[k * 4 + 3] = read_bits{ &r, n = ab } }
+        }
+        let mut cbits = cb
+        let mut abits = ab
+        if MODE_ENDPOINT_PBITS[mode] != 0 {
+            for k in 0..ends {
+                let p = read_bits{ &r, n = 1 }
+                for c in 0..4 { e[k * 4 + c] = (e[k * 4 + c] << 1) | p }
+            }
+            cbits = cb + 1
+            abits = if ab > 0 { ab + 1 } else { 0 }
+        } else if MODE_SHARED_PBITS[mode] != 0 {
+            for s in 0..subsets {
+                let p = read_bits{ &r, n = 1 }
+                for k in 2 * s..2 * s + 2 {
+                    for c in 0..4 { e[k * 4 + c] = (e[k * 4 + c] << 1) | p }
+                }
+            }
+            cbits = cb + 1
+            abits = if ab > 0 { ab + 1 } else { 0 }
+        }
+        for k in 0..ends {
+            for c in 0..3 { e[k * 4 + c] = expand_bits{ v = e[k * 4 + c], n = cbits } }
+            e[k * 4 + 3] = if abits > 0 { expand_bits{ v = e[k * 4 + 3], n = abits } } else { 255 }
+        }
+        let ib = MODE_INDEX_BITS[mode]
+        let ib2 = MODE_INDEX2_BITS[mode]
+        let mut idx: [16]u32
+        let mut idx2: [16]u32
+        for i in 0..16 {
+            let s = find_subset{ subsets, partition, i = @as(u32, i) }
+            let anchor = find_anchor{ subsets, partition, s } == @as(u32, i)
+            idx[i] = read_bits{ &r, n = if anchor { ib - 1 } else { ib } }
+        }
+        if ib2 > 0 {
+            for i in 0..16 { idx2[i] = read_bits{ &r, n = if i == 0 { ib2 - 1 } else { ib2 } } }
+        }
+        for i in 0..16 {
+            let s = find_subset{ subsets, partition, i = @as(u32, i) }
+            let k0 = s * 2 * 4
+            let k1 = k0 + 4
+            let mut wc = weight_of{ bits = ib, index = idx[i] }
+            let mut wa = wc
+            if ib2 > 0 {
+                let w2 = weight_of{ bits = ib2, index = idx2[i] }
+                if selection == 0 { wa = w2 } else { wa = wc; wc = w2 }
+            }
+            let mut px: [4]u32
+            for c in 0..3 { px[c] = interpolate{ e0 = e[k0 + c], e1 = e[k1 + c], w = wc } }
+            px[3] = interpolate{ e0 = e[k0 + 3], e1 = e[k1 + 3], w = wa }
+            if rotation != 0 {
+                let t = px[3]
+                px[3] = px[rotation - 1]
+                px[rotation - 1] = t
+            }
+            for c in 0..4 { out[i * 4 + c] = @trunc(u8, px[c]) }
+        }
+        return out
+    }
+
+    // ---- encoding (mode 6)
+
+    // A mode 6 choice: endpoints as 8-bit values (low bit = the endpoint's p-bit, the same in
+    // all four channels) and 4-bit indices.
+    struct Mode6 { e0: [4]u32, e1: [4]u32, idx: [16]u32, err: f32 }
+
+    // Quantizes a float endpoint to 7 bits + p-bit `p` (the result is 8 bits, low bit p).
+    fn quantize_endpoint { v: [4]f32, p: u32 } -> [4]u32 {
+        let mut q: [4]u32
+        for c in 0..4 {
+            let k = @round_saturate(i32, (v[c] - @as(f32, p)) * 0.5)
+            q[c] = @as(u32, @clamp(k, 0, 127)) * 2 + p
+        }
+        return q
+    }
+
+    // Each pixel's best index for endpoints e0, e1, and the block's weighted squared error.
+    fn assign_mode6 { px: [64]u8, wt: [4]f32, e0: [4]u32, e1: [4]u32 } -> Mode6 {
+        let mut pal: [64]f32
+        for j in 0..16 {
+            for c in 0..4 { pal[j * 4 + c] = @as(f32, interpolate{ e0 = e0[c], e1 = e1[c], w = WEIGHTS4[j] }) }
+        }
+        let mut m = Mode6{ e0, e1, idx = [0; 16], err = 0.0 }
+        for i in 0..16 {
+            let r = @as(f32, px[i * 4])
+            let g = @as(f32, px[i * 4 + 1])
+            let b = @as(f32, px[i * 4 + 2])
+            let a = @as(f32, px[i * 4 + 3])
+            let mut best: f32 = 1e30
+            let mut bj: u32 = 0
+            for j in 0..16 {
+                let dr = pal[j * 4] - r
+                let dg = pal[j * 4 + 1] - g
+                let db = pal[j * 4 + 2] - b
+                let da = pal[j * 4 + 3] - a
+                let d = wt[0] * dr * dr + wt[1] * dg * dg + wt[2] * db * db + wt[3] * da * da
+                if d < best {
+                    best = d
+                    bj = @as(u32, j)
+                }
+            }
+            m.idx[i] = bj
+            m.err = m.err + best
+        }
+        return m
+    }
+
+    // Endpoints that best fit the pixels for fixed indices (least squares, per channel); null
+    // when every pixel has the same weight.
+    fn fit_endpoints { px: [64]u8, idx: [16]u32 } -> ?[8]f32 {
+        let mut aa: f32 = 0.0
+        let mut ab: f32 = 0.0
+        let mut bb: f32 = 0.0
+        let mut da: [4]f32
+        let mut db: [4]f32
+        for i in 0..16 {
+            let t = @as(f32, WEIGHTS4[idx[i]]) / 64.0
+            let s = 1.0 - t
+            aa = aa + s * s
+            ab = ab + s * t
+            bb = bb + t * t
+            for c in 0..4 {
+                let v = @as(f32, px[i * 4 + c])
+                da[c] = da[c] + s * v
+                db[c] = db[c] + t * v
+            }
+        }
+        let det = aa * bb - ab * ab
+        if det < 1e-6 and det > -1e-6 { return null }
+        let mut out: [8]f32
+        for c in 0..4 {
+            out[c] = @clamp((da[c] * bb - db[c] * ab) / det, 0.0, 255.0)
+            out[4 + c] = @clamp((db[c] * aa - da[c] * ab) / det, 0.0, 255.0)
+        }
+        return out
+    }
+
+    fn pick_better { a: Mode6, b: Mode6 } -> Mode6 { return if b.err < a.err { b } else { a } }
+
+    // Tries all four p-bit pairs for float endpoints f0, f1.
+    fn try_pbits { px: [64]u8, wt: [4]f32, f0: [4]f32, f1: [4]f32, best: Mode6 } -> Mode6 {
+        let mut out = best
+        for p0 in 0..2 {
+            for p1 in 0..2 {
+                let e0 = quantize_endpoint{ v = f0, p = @as(u32, p0) }
+                let e1 = quantize_endpoint{ v = f1, p = @as(u32, p1) }
+                out = pick_better{ a = out, b = assign_mode6{ px, wt, e0, e1 } }
+            }
+        }
+        return out
+    }
+
+    // A mode 6 block for 16 RGBA pixels (rows top first). `alpha_weight` weighs alpha's error
+    // against a colour channel's: 0 for a texture whose alpha is unused (its alpha decodes to
+    // 254 or 255), 1 for data in all four channels.
+    fn encode_bc7_block { px: [64]u8, alpha_weight: f32 } -> [16]u8 {
+        let wt: [4]f32 = [1.0, 1.0, 1.0, alpha_weight]
+        let mut solid = true
+        for i in 1..16 {
+            for c in 0..4 {
+                if px[i * 4 + c] != px[c] and (c < 3 or alpha_weight > 0.0) { solid = false }
+            }
+        }
+        if solid { return encode_solid_bc7{ px, alpha_weight } }
+        // The principal axis of the pixels (alpha only if it counts), by power iteration.
+        let mut mean: [4]f32
+        for i in 0..16 {
+            for c in 0..4 { mean[c] = mean[c] + @as(f32, px[i * 4 + c]) / 16.0 }
+        }
+        let mut cov: [16]f32
+        for i in 0..16 {
+            let mut d: [4]f32
+            for c in 0..4 { d[c] = (@as(f32, px[i * 4 + c]) - mean[c]) * (if c < 3 { 1.0 } else { alpha_weight }) }
+            for a in 0..4 {
+                for b in 0..4 { cov[a * 4 + b] = cov[a * 4 + b] + d[a] * d[b] }
+            }
+        }
+        let mut axis: [4]f32 = [0.577, 0.577, 0.577, 0.1]
+        for _ in 0..12 {
+            let mut n: [4]f32
+            for a in 0..4 {
+                for b in 0..4 { n[a] = n[a] + cov[a * 4 + b] * axis[b] }
+            }
+            let len = math::sqrtf{ x = n[0] * n[0] + n[1] * n[1] + n[2] * n[2] + n[3] * n[3] }
+            if len < 1e-9 { break }
+            for c in 0..4 { axis[c] = n[c] / len }
+        }
+        let mut tmin: f32 = 1e30
+        let mut tmax: f32 = -1e30
+        for i in 0..16 {
+            let mut t: f32 = 0.0
+            for c in 0..4 { t = t + (@as(f32, px[i * 4 + c]) - mean[c]) * axis[c] }
+            tmin = @min(tmin, t)
+            tmax = @max(tmax, t)
+        }
+        let mut f0: [4]f32
+        let mut f1: [4]f32
+        for c in 0..4 {
+            f0[c] = @clamp(mean[c] + tmin * axis[c], 0.0, 255.0)
+            f1[c] = @clamp(mean[c] + tmax * axis[c], 0.0, 255.0)
+        }
+        if alpha_weight == 0.0 {
+            f0[3] = 255.0
+            f1[3] = 255.0
+        }
+        let mut best = try_pbits{ px, wt, f0, f1, best = Mode6{ e0 = [0; 4], e1 = [0; 4], idx = [0; 16], err = 1e30 } }
+        // Refine: endpoints fitted to the indices, then indices to the endpoints.
+        for _ in 0..3 {
+            let fit = fit_endpoints{ px, idx = best.idx } ifnull { break }
+            for c in 0..4 {
+                f0[c] = fit[c]
+                f1[c] = fit[4 + c]
+            }
+            if alpha_weight == 0.0 {
+                f0[3] = 255.0
+                f1[3] = 255.0
+            }
+            let before = best.err
+            best = try_pbits{ px, wt, f0, f1, best }
+            if best.err >= before { break }
+        }
+        // Modes 4 and 5 give one channel a line of its own. For an opaque texture alpha is
+        // weighed fully there: its 255 then sits in the colour line's rotated slot exactly, so
+        // decoded alpha stays 255.
+        if best.err > 0.0 {
+            let split = encode_split_modes{ px, wt = [1.0, 1.0, 1.0, if alpha_weight > 0.0 { alpha_weight } else { 1.0 }] }
+            if split.err < best.err {
+                if alpha_weight > 0.0 { return split.block }
+                // Opaque: only if every alpha did come back 254 or more.
+                let back = decode_bc7_block{ block = split.block }
+                let mut opaque = true
+                for i in 0..16 { if back[i * 4 + 3] < 254 { opaque = false } }
+                if opaque { return split.block }
+            }
+        }
+        return pack_mode6{ m = best }
+    }
+
+    // Writes a mode 6 block, swapping the endpoints if pixel 0's index has its top bit set
+    // (the anchor's top bit is implicit 0).
+    fn pack_mode6 { m: Mode6 } -> [16]u8 {
+        let mut e0 = m.e0
+        let mut e1 = m.e1
+        let mut idx = m.idx
+        if idx[0] >= 8 {
+            e0 = m.e1
+            e1 = m.e0
+            for i in 0..16 { idx[i] = 15 - idx[i] }
+        }
+        let mut w = BitWriter{ b = [0; 16], at = 0 }
+        write_bits{ &w, v = 1 << 6, n = 7 }
+        for c in 0..4 {
+            write_bits{ &w, v = e0[c] >> 1, n = 7 }
+            write_bits{ &w, v = e1[c] >> 1, n = 7 }
+        }
+        write_bits{ &w, v = e0[0] & 1, n = 1 }
+        write_bits{ &w, v = e1[0] & 1, n = 1 }
+        write_bits{ &w, v = idx[0], n = 3 }
+        for i in 1..16 { write_bits{ &w, v = idx[i], n = 4 } }
+        return w.b
+    }
+
+    // A block of one colour, exact. With mode 6 an endpoint's channels share their low bit, so
+    // the colour is reached by interpolation: for each p-bit pair and index, each channel looks
+    // for 7-bit endpoints that interpolate to its value exactly. Not every RGBA value has one
+    // index that suits all four channels; those go to modes 4 and 5 (tested: every grey and
+    // 3000 random colours come back exact).
+    fn encode_solid_bc7 { px: [64]u8, alpha_weight: f32 } -> [16]u8 {
+        let channels: u32 = if alpha_weight > 0.0 { 4 } else { 3 }
+        let mut best = Mode6{ e0 = [0; 4], e1 = [0; 4], idx = [0; 16], err = 1e30 }
+        for p0 in 0..2 {
+            for p1 in 0..2 {
+                for j in 0..16 {
+                    let w = WEIGHTS4[j]
+                    let mut m = Mode6{ e0 = [254 + @as(u32, p0); 4], e1 = [254 + @as(u32, p1); 4], idx = [@as(u32, j); 16], err = 0.0 }
+                    for c in 0..channels {
+                        let v = @as(u32, px[c])
+                        let found = find_solid_pair{ v, w, p0 = @as(u32, p0), p1 = @as(u32, p1) }
+                        m.e0[c] = found.e0
+                        m.e1[c] = found.e1
+                        m.err = m.err + found.err
+                    }
+                    if m.err < best.err { best = m }
+                    if best.err == 0.0 { return pack_mode6{ m = best } }
+                }
+            }
+        }
+        // Some colours mode 6 can't reach exactly (its endpoints' shared low bits): modes 4
+        // and 5 reach them, alpha counted so an opaque block stays opaque.
+        let five = encode_solid_mode5{ px }
+        if five.err < best.err { return five.block }
+        return pack_mode6{ m = best }
+    }
+
+    struct SolidPair { e0: u32, e1: u32, err: f32 }
+
+    fn find_solid_pair { v: u32, w: u32, p0: u32, p1: u32 } -> SolidPair {
+        let mut best = SolidPair{ e0 = 0, e1 = 0, err = 1e30 }
+        for a in 0..128 {
+            let e0 = @as(u32, a) * 2 + p0
+            // ((64 - w) e0 + w e1 + 32) >> 6 == v: e1 near (64 v - (64 - w) e0) / w.
+            let lo: i64 = if w == 0 { 0 } else { (64 * @as(i64, v) - @as(i64, (64 - w) * e0)) / @as(i64, w) / 2 - 2 }
+            for k in 0..5 {
+                let b = if w == 0 { @as(i64, k) } else { lo + @as(i64, k) }
+                if b < 0 or b > 127 { continue }
+                let e1 = @as(u32, b) * 2 + p1
+                let got = interpolate{ e0, e1, w }
+                let d = @as(f32, got) - @as(f32, v)
+                if d * d < best.err {
+                    best = SolidPair{ e0, e1, err = d * d }
+                    if best.err == 0.0 { return best }
+                }
+            }
+        }
+        return best
+    }
+}
+
+namespace bcn {
+    // A solid block in mode 5: alpha's 8-bit endpoints hold it exactly; each colour channel
+    // looks for 7-bit endpoints that interpolate to it at one of the four weights.
+    fn encode_solid_mode5 { px: [64]u8 } -> SplitBest {
+        let mut best = SplitBest{ block = [0; 16], err = 1e30 }
+        for j in 0..4 {
+            let wj = WEIGHTS2[j]
+            let mut q0: [3]u32
+            let mut q1: [3]u32
+            let mut err: f32 = 0.0
+            for c in 0..3 {
+                let v = @as(i32, px[c])
+                let mut found = false
+                let mut near: f32 = 1e30
+                for a in 0..128 {
+                    let e0 = expand_bits{ v = @as(u32, a), n = 7 }
+                    for b in 0..128 {
+                        let got = @as(i32, interpolate{ e0, e1 = expand_bits{ v = @as(u32, b), n = 7 }, w = wj })
+                        let d = @as(f32, got - v)
+                        if d * d < near {
+                            near = d * d
+                            q0[c] = @as(u32, a)
+                            q1[c] = @as(u32, b)
+                            if near == 0.0 { found = true; break }
+                        }
+                    }
+                    if found { break }
+                }
+                err = err + near
+            }
+            if err < best.err {
+                // Index j for colour, 0 for alpha; pixel 0's colour index needs its top bit 0.
+                let mut a0 = q0
+                let mut a1 = q1
+                let mut idx = @as(u32, j)
+                if idx >= 2 {
+                    a0 = q1
+                    a1 = q0
+                    idx = 3 - idx
+                }
+                let mut w = BitWriter{ b = [0; 16], at = 0 }
+                write_bits{ &w, v = 1 << 5, n = 6 }
+                write_bits{ &w, v = 0, n = 2 }
+                for c in 0..3 {
+                    write_bits{ &w, v = a0[c], n = 7 }
+                    write_bits{ &w, v = a1[c], n = 7 }
+                }
+                write_bits{ &w, v = @as(u32, px[3]), n = 8 }
+                write_bits{ &w, v = @as(u32, px[3]), n = 8 }
+                for i in 0..16 { write_bits{ &w, v = idx, n = if i == 0 { 1 } else { 2 } } }
+                write_bits{ &w, v = 0, n = 31 }
+                best = SplitBest{ block = w.b, err }
+            }
+            if best.err == 0.0 { return best }
+        }
+        return best
+    }
+}
