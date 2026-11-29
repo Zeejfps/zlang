@@ -30,14 +30,15 @@ Data ──► Physics ──► Data (updated)
 Why: each layer can be tested, swapped or run without the others.
 
 ## Platforms
-- Desktop only: Windows, macOS (Apple Silicon and Intel), Linux.
+- Desktop only: Windows, Linux, macOS (Apple Silicon only).
 
 ## Rendering
-- Native API per platform: **Direct3D 12** (Windows), **Vulkan** (Linux), **Metal** (macOS).
+- Two backends: **Vulkan** (Windows, Linux), **Metal** (macOS).
 - One seam: the render layer above it never knows which backend runs.
-- Shaders are written once in **Slang**. The Slang compiler emits DXIL (D3D12), SPIR-V (Vulkan) and MSL (Metal).
+- **GPU-driven:** bindless resources and indirect draws. The GPU decides what is drawn (see Visibility).
+- Shaders are written once in **Slang**. The Slang compiler emits SPIR-V (Vulkan) and MSL (Metal).
 
-Why: each platform's own API gets the best performance and tooling. One shader source keeps three backends in step.
+Why: Vulkan matches D3D12 on Windows, so one backend covers two platforms. Two backends, not three, for every render feature. One shader source keeps them in step.
 
 Metal from ctxlang:
 - **No C or Objective-C code.** ctxlang calls the Objective-C runtime directly (`objc_msgSend`, `sel_registerName`, `objc_getClass`), like Apple's `metal-cpp`.
@@ -45,7 +46,7 @@ Metal from ctxlang:
 - Selectors looked up once at startup.
 - Manual retain/release, plus an autorelease pool per frame.
 - Avoid block-taking APIs: wait on fences/events instead of completion handlers.
-- **Both Apple Silicon and Intel Macs.** On Intel, large struct returns use `objc_msgSend_stret`.
+- Apple Silicon only: one calling convention, no `objc_msgSend_stret`.
 
 Why: a shim costs the same `objc_msgSend` plus one call. No speed gain, and it would add a second language.
 
@@ -83,6 +84,7 @@ Data ──load──► Physics ──step──► Data (positions, velocities
 - **Kinematic bodies:** doors, elevators, animated NPCs. Logic or animation drives them; physics follows and still reports hits.
 - **Events:** hits, landings, contacts are written to data. Game logic reacts to them.
 - **Level changes:** Data → Coarse creates bodies from data. Coarse → Data writes final state back and destroys the bodies. Below Coarse, data simulation owns positions.
+- **Determinism:** level changes depend on simulation state only, never on I/O timing. Collision for a wide ring around the player is always resident (it is small). If collision isn't loaded yet, the simulation waits for it rather than running without it.
 
 Render smoothing:
 - **Interpolate** by default: blend previous and current state. Always correct, one step behind. Data keeps the previous state.
@@ -99,8 +101,32 @@ Why: data stays the single source of truth for saves, tools and agents. Physics 
 - **Cell**: a fixed grid square in a worldspace. Cells near the player stream in and out, no loading screen.
 - Moving between worldspaces is an explicit load (door, transition).
 - Interiors are seamless by default (Stalker 2). A separate worldspace is allowed for huge or dense ones (Skyrim).
+- Interiors are marked by a volume with the Interior property (see Volumes).
 
-Why: Skyrim/Fallout load doors come from old memory limits, not design. Stalker 2 shows seamless feels better. Worldspace in the data model now is cheap; adding it later touches every system.
+Why: Skyrim/Fallout load doors come from old memory limits, not design. Stalker 2 shows seamless feels better. Worldspace and volumes in the data model now is cheap; adding them later touches every system.
+
+## Volumes
+- **Volume**: a shape in a worldspace (box, convex, compound) plus a list of typed **properties**.
+- Shapes are the collision shape types, edited the same way.
+
+| Property  | Effect inside                                         |
+|-----------|-------------------------------------------------------|
+| Interior  | occludes outside, no sun or weather, own lighting     |
+| Audio     | reverb, ambience, music                               |
+| Weather   | local weather or fog                                  |
+| Trigger   | wakes dormant things, advances a quest                |
+| Territory | a faction's ground: patrols, hostility, ownership     |
+| Hazard    | radiation, fire, anomalies                            |
+| Water     | swimming, buoyancy                                    |
+
+- **One volume, many properties.** A bunker can be Interior + Audio + Hazard.
+- **Overlap:** each property type resolves on its own; innermost or highest priority wins per type. Different types stack.
+- **Point queries** ("which volumes contain this point?") use a spatial index per worldspace.
+- **Portal**: an opening on a volume's boundary (door, window, cave mouth). Open or closed.
+- Portals carry **connectivity**: sound through open doors (muffled when closed), sunlight and weather through windows, AI perception through openings.
+- **Leak check:** derived data finds openings in an Interior volume with no portal. The editor (and agents) are told.
+
+Why: one concept for every "the rules change in here" case. Streaming priority, simulation level, audio, weather and activation all read it.
 
 ## Simulation levels
 The world keeps going away from the player, at less detail.
@@ -114,16 +140,18 @@ The world keeps going away from the player, at less detail.
 - **Full**: what the player experiences.
 - **Coarse**: cheaper physics. Things still move, fall and collide.
 - **Data**: pure data simulation. Two rates: **high** (nearby, important) and **low** (far, background).
-- **Picked by distance**, with a margin against flip-flopping (e.g. up at 100 m, down at 120 m).
+- **Picked by relevance**, not distance alone: distance, on screen, within weapon or scope range, same Interior volume. A margin stops flip-flopping (e.g. up at 100 m, down at 120 m).
 - **Pins** set a minimum level: companions and quest-critical NPCs stay at least Data high; a running scripted sequence stays Full until it ends.
+- **Visible means hittable.** A visible actor at Data level still has cheap hit proxies that raycasts and projectiles can hit.
+- **Data-level movement** follows a navigation graph with terrain height. Never free positions: nothing floats or clips when it comes back into view.
 
-Why: factions and stories need a living world. Only the player's surroundings need physics.
+Why: factions and stories need a living world. Only the player's surroundings need physics. Scopes and long sightlines make distance alone wrong (Stalker 2's pop-in).
 
 ## Activation
 Separate from level: is it running at all?
 
 - **Dormant**: not started. No clock runs.
-- **Wake trigger** (a data record): player enters an area, discovers a location, quest stage, game date, another entity's event.
+- **Wake trigger** (a data record): player enters a Trigger volume, discovers a location, quest stage, game date, another entity's event.
 - **One way.** Once awake, never dormant again. It only drops in level.
 - **No trigger = awake from the start.** Faction wars, caravans, trade.
 - **Waking reads the world as it is now.** A story whose faction was wiped out sees that.
@@ -137,16 +165,30 @@ Separate from level: render draws what the player can see.
 - **Max view distance per kind**: terrain and landmarks far, buildings mid, actors and props near.
 - Beyond physics range, render draws from data positions.
 
+Culling:
+- **GPU occlusion culling** is the general mechanism: occluder depth, then bounding boxes tested on the GPU. Indoors and outdoors, no authoring, handles dynamic objects.
+- **Portals accelerate it.** No portal of an interior on screen → the whole interior is skipped in one test.
+- **Fails safe.** A missing portal costs speed and sound/light leaks, never a hole in the world.
+
+Why: open-world outdoors rules out pure portals. "No blocking bake" rules out baked visibility (Fallout 4 previs). GPU culling alone doesn't know connectivity, so portals add it.
+
 ## Assets
-- **Development** loads loose files. Hot reload works on them.
+- **Development** loads loose source files plus the derived data cache. Hot reload works on them.
 - **Release** reads optimized assets from a few large **archives**.
 - Same loader seam for both. The game doesn't know which it reads.
+
+Derived data cache:
+- Everything computed from source (LODs, impostors, mips, BCn textures, cell manifests, nav data) lives in one cache, keyed by content hash.
+- Built incrementally in the background. Missing entries are built on demand.
+- **Development and release use the same cache.** Release only packs it into archives.
+
+Why: playtests run the same streaming, LOD and memory path that ships. A large world can't be shown in development without LODs and manifests.
 
 Streaming is per asset, not per cell:
 - **Archives are storage, not the load unit.** The game reads single entries by the archive's table of contents.
 - **The unit is an asset at a detail level.** Mesh LODs and texture mips load separately. Far things load only low detail.
 - **Residency manager:** counts users per asset, keeps memory in budget, evicts unused, prioritizes by distance and visibility.
-- **Cell manifests:** each cell record lists the assets it references (computed at build). The streamer prefetches ahead of the player.
+- **Cell manifests:** each cell record lists the assets it references (derived data). The streamer prefetches ahead of the player.
 - **Disk order follows the world.** Assets used near each other sit next to each other: mostly sequential reads.
 - **Async reads** behind one seam: IoRing (Windows), io_uring (Linux), dispatch_io (macOS).
 - Always-needed assets (player, UI, common props) stay loaded.
@@ -217,7 +259,7 @@ Why: each tool stays small and focused. Precedent: Source engine (Hammer, Model 
 
 ## Playtesting
 - **Hot reload.** The game watches data files and reloads what changed.
-- **No required bake step.** Slow steps (lighting, navmesh) are optional or incremental.
+- **No blocking bake.** Derived data builds in the background, incrementally (see Assets).
 - **Play from here.** The map editor starts the game at its camera, in its worldspace.
 - **Start from a state.** A playtest can begin at any quest stage or faction standing.
 
@@ -237,9 +279,15 @@ Why: an agent can build content, playtest and debug the same way a person does.
 
 ## Out of scope
 - **Mod support.** Not a goal. Scripts need no sandbox.
+- **Direct3D 12.** Vulkan covers Windows at the same performance. Can return behind the seam if a concrete need appears.
+- **Intel Macs.** Apple has ended Intel support, and their GPUs are too weak for this class of game.
 
 ## Open questions
+- **Data and save model** (next): authored records vs placed instances vs runtime state; save as delta or snapshot; IDs for runtime-created things; where running quest state lives.
+- **Actors:** animation (feeds physics and logic, so not render), shared skeletons and clips as their own assets, AI, world-wide navigation graph.
+- **Lighting and time of day:** fully dynamic implies dynamic GI or a flat-ambient look. Biggest renderer cost.
+- **Terrain:** format, LOD, editing.
 - Which third-person pieces besides vehicles?
-- Large-world precision: per-cell local coordinates, or move the origin with the player?
+- Large-world precision: per-cell local coordinates, or move the origin with the player? Close before any world data is authored.
 - Fast script iteration: run ctxlang in the engine (interpreter), or reload compiled modules while the game runs?
 - Live link: do tools talk to a running game over a local socket, so edits show without a restart?
