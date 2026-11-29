@@ -3,17 +3,19 @@
 #   bash engine/slice/run.sh                                   play (a window)
 #   bash engine/slice/run.sh --headless --script FILE          a scripted run, no window
 #   ENGINE_VALIDATE=1 bash engine/slice/run.sh ...             with the Vulkan validation layer
+#   SLICE_EXE=engine/slice/out/NAME/slice.exe bash engine/slice/run.sh ...   builds and runs that exe
 # Builds Box3D if needed, compiles the shaders, builds the derived textures (texture_tool's cache),
-# builds engine/slice/out/slice.exe and puts SDL2.dll beside it. Build output goes to stderr; the
-# game's own output to stdout.
+# builds the game to $SLICE_EXE (default engine/slice/out/slice.exe: one per person or agent, so
+# nobody replaces an exe another is running: FRICTION.md 272) and puts SDL2.dll beside it. Build
+# output goes to stderr; the game's own output to stdout.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 export PATH="/g/Dev/msys64/mingw64/bin:$PATH"
 
 lib=engine/third_party/box3d-042be58/build/libbox3d.a
-out=engine/slice/out
-exe="$out/slice.exe"
+exe="${SLICE_EXE:-engine/slice/out/slice.exe}"
+out="$(dirname "$exe")"
 mkdir -p "$out" engine/slice/saves
 
 bash engine/phys/build_box3d.sh >&2

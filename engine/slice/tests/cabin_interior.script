@@ -2,7 +2,7 @@
 // "interiors" block): shots inside it, settled, --no-hud. Positions are the cabin's local frame
 // turned into the world by its placement (cells/cell_0_0.rec #2004: (48.5, 40), -135 degrees: local
 // +X, the door, faces 225 degrees): world = (48.5 - 0.7071 (lx - ly), 40 - 0.7071 (lx + ly)).
-//   bash engine/slice/run.sh --headless --renderer vis --no-hud --script engine/slice/tests/cabin_interior.script
+//   bash engine/slice/run.sh --headless --no-hud --script engine/slice/tests/cabin_interior.script
 // In through the door, to the middle of the room (local (0, 0)).
 teleport 0 0 44.5 36.0 ground
 goto_pos 0 0 45.6 37.1 0.3

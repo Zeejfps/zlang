@@ -1,6 +1,6 @@
 // Volumes (GAME.md, Volumes): a box (`pos` centre, `half` extents, `rot`) and its properties,
 // each a block of parameters. `on_ground = true`: pos.z is height above the terrain at the
-// centre. Interior { title ambient margin }, Trigger {}, Territory { title }. Or attached to a
+// centre. Interior { title margin }, Trigger {}, Territory { title }. Or attached to a
 // placement: `attach = @placement`, the box `min`..`max` in the placement's frame (it stands and
 // turns with it). `cuts`: planes (nx, ny, nz, d) trimming the box, inside where n . p <= d, in
 // the frame the box is written in. `portals` (PLAN.md, Volumes): the openings on the box's faces,
@@ -18,7 +18,7 @@ volume #1901 mine_interior {
     pos = (-1, 0, 57.5, 44.0, 2.0)
     on_ground = true
     half = (14.5, 5.0, 2.0)
-    interior = { title = "The Old Mine", ambient = (0.07, 0.065, 0.06) }
+    interior = { title = "The Old Mine" }
     territory = { title = "The Old Mine" }
     portals = [ { min = (14.5, -1.5, -2.0), max = (14.5, 1.5, 1.0) } ]   // the mouth
 }
@@ -36,7 +36,7 @@ volume #1904 cabin_interior {
     min = (-2.8, -2.3, 0.1)
     max = (2.8, 2.3, 4.131)
     cuts = [ (0.0, 0.5, 0.866, 3.578), (0.0, -0.5, 0.866, 3.578) ]
-    interior = { ambient = (0.16, 0.15, 0.14), margin = 0.05 }
+    interior = { margin = 0.05 }
     portals = [
         // The door gap in the +X wall: col_cabin's front wall boxes leave |y| < 0.6 (cabin.py
         // DOOR_Y), from the floor to the lintel box's underside at z = 2.1 (DOOR_Z).

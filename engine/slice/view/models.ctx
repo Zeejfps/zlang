@@ -1,4 +1,4 @@
-// GLB models on the visibility path (README.md, Models): each mesh record's `model` loaded with
+// GLB models (README.md, Models): each mesh record's `model` loaded with
 // engine/gltf, its nodes baked into meshes with UVs and one section per material, its materials
 // matched to material records by name (game::find_material) and uploaded once, and the records'
 // detail texture sets (texture_tool's KTX2 files) uploaded once and shared.
@@ -8,13 +8,10 @@
 // of its own about the node's pivot (it turns toward the viewer); the `socket` node's place is
 // where a holder takes the model. Every other node's transform is baked into the lit mesh.
 namespace view {
-    // Where the models and their textures are, and which meshes to draw.
+    // Where the models and their textures are.
     struct Sources {
         content_dir: []u8 = "engine/slice/content",
         texture_dir: []u8 = "engine/slice/out/derived/textures",
-        // true: the records' GLB models (the visibility path); false: their primitive parts (the
-        // forward path, the frozen reference, and the visibility path's --primitives).
-        models: bool = true,
     }
 
     // What loading the models took (load_assets prints it).
@@ -60,7 +57,7 @@ namespace view {
     const FOLIAGE_HEIGHT: f32 = 9.0
 
     // A model mesh at least this big (its lit vertices' largest extent, m) is an occluder: drawn
-    // first on the visibility path, to cull what it hides (the mine kit, the cabin).
+    // first, to cull what it hides (the mine kit, the cabin).
     const OCCLUDER_SIZE: f32 = 6.0
 
     fn elapsed_ms { mut clock: Clock, since: u64 } -> f64 {

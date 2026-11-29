@@ -134,12 +134,11 @@ namespace game {
     struct BarkDef { id: data::Id, volume: data::Id, min_impulse: f32, message: data::Id, cooldown: u64 }
 
     // A volume's property parameters. `title` names a Territory (or, without one, an Interior)
-    // for the HUD; `ambient` is an Interior's light (sRGB 0..1); `margin` how far outside the
-    // Interior's shape a surface still counts as inside it (its walls' inner faces lie on the
-    // shape within it). `portals`: the volume's openings (PLAN.md, Volumes), in its box's own
-    // frame (world::Portal).
+    // for the HUD; `margin` how far outside the Interior's shape a surface still counts as
+    // inside it (its walls' inner faces lie on the shape within it). `portals`: the volume's
+    // openings (PLAN.md, Volumes), in its box's own frame (world::Portal).
     struct VolumeDef {
-        id: data::Id, title: []u8, ambient: math::Vec3,
+        id: data::Id, title: []u8,
         margin: f32 = INTERIOR_MARGIN,
         portals: []world::Portal = slice::empty(world::Portal){},
     }
@@ -621,11 +620,10 @@ namespace game {
     }
 
     fn read_volume_def { rec: data::Record, heap: *mut arena::Arena } -> !VolumeDef {
-        let mut def = VolumeDef{ id = rec.id, title = "", ambient = math::vec3::splat{ s = 0.1 }, .. }
+        let mut def = VolumeDef{ id = rec.id, title = "", .. }
         if data::has_field{ rec, field = "interior" } {
             let b = try data::get_block{ rec, field = "interior" }
             def.title = try data::get_string_or{ rec = b, field = "title", default = "" }
-            def.ambient = try data::get_vec3_or{ rec = b, field = "ambient", default = def.ambient }
             def.margin = try data::get_f32_or{ rec = b, field = "margin", default = def.margin }
             if def.margin < 0.0 { return bad_field{ id = rec.id, name = rec.name, field = "margin", what = "0 or more meters" } }
         }

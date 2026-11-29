@@ -1,17 +1,28 @@
 #!/usr/bin/env bash
 # Every slice test: the layer proofs (each package builds without the layers it must not see),
-# then the game's scripts headless, the soak, and the playthrough in a real window. Prints PASS
-# or FAIL per test and exits non-zero if any failed. Logs go to engine/slice/out/tests/NAME.log.
-# Every run that creates a renderer and isn't timing-sensitive runs under the Vulkan validation
-# layer (ENGINE_VALIDATE=1): a validation error fails it, and its PASS line gives the counts.
+# then the game's scripts headless, the soak, the renderer's tests, and the playthrough in a real
+# window. Prints PASS or FAIL per test and exits non-zero if any failed. Logs go to
+# $SLICE_LOGS/NAME.log. Every run that creates a renderer and isn't timing-sensitive runs under
+# the Vulkan validation layer (ENGINE_VALIDATE=1): a validation error fails it, and its PASS line
+# gives the counts.
 #   bash engine/slice/tests/run_all.sh
+#   SLICE_EXE=engine/slice/out/NAME/slice.exe SLICE_LOGS=engine/slice/out/NAME/tests bash engine/slice/tests/run_all.sh
+# SLICE_EXE (default engine/slice/out/slice.exe): the game, built here by run.sh; image_diff,
+# render_demo and terrain_view are built once beside it. SLICE_LOGS (default
+# engine/slice/out/tests): the logs. Why: two people or agents each with their own pair never
+# lock or replace each other's executables (FRICTION.md 272). The shot folders
+# (engine/slice/out/<name>/) stay shared: one suite at a time.
+# Stored goldens (tests/golden/): refresh_goldens.sh beside this file says when and how.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$root"
 tests=engine/slice/tests
-logs=engine/slice/out/tests
-exe=engine/slice/out/slice.exe
-mkdir -p "$logs"
+exe="${SLICE_EXE:-engine/slice/out/slice.exe}"
+logs="${SLICE_LOGS:-engine/slice/out/tests}"
+bin="$(dirname "$exe")"
+# run.sh builds the game to the same place.
+export SLICE_EXE="$exe"
+mkdir -p "$logs" "$bin"
 failed=0
 # The validation layer (engine/render/README.md, Validation): msys2's, found through this path.
 export VK_ADD_LAYER_PATH="$(cygpath -w /g/Dev/msys64/mingw64/bin)"
@@ -52,11 +63,20 @@ if ! bash engine/slice/run.sh --headless --frames 0 > "$logs/build.log" 2>&1; th
     exit 1
 fi
 
-# The image comparison the visibility path's tests use (engine/trials/image_diff).
-diff_exe=engine/slice/out/image_diff.exe
+# The image comparison the renderer's tests use (engine/trials/image_diff).
+diff_exe=$bin/image_diff.exe
 if ! kotor/tools/ctxc exe engine/trials/image_diff -o "$diff_exe" > "$logs/image_diff_build.log" 2>&1; then
     echo "FAIL build image_diff (see $logs/image_diff_build.log)"
     exit 1
+fi
+# The renderer's trial (engine/trials/render_demo), built once: every render_demo line below runs
+# this exe (SDL2.dll is beside it, run.sh's copy). A failed build fails those lines, not the rest.
+rd_exe=$bin/render_demo.exe
+rm -f "$rd_exe"
+if ! kotor/tools/ctxc exe engine/trials/render_demo -o "$rd_exe" > "$logs/render_demo_build.log" 2>&1; then
+    echo "FAIL build render_demo (see $logs/render_demo_build.log)"
+    tail -5 "$logs/render_demo_build.log" | sed 's/^/    /'
+    failed=1
 fi
 
 # run [--validate] NAME ARGS...: one headless run; PASS when it exits 0 and, validated, its log
@@ -77,8 +97,9 @@ run() {
     fi
 }
 
-# The headless playthrough takes shots, so it draws: validated.
-run --validate playthrough --script "$tests/playthrough.script" --dump "$logs/determinism_1.dump"
+# The headless playthrough takes shots, so it draws: validated. Its 7 shots in
+# engine/slice/out/playthrough/ (the script's), its final dump for the lines below.
+run --validate playthrough --script "$tests/playthrough.script" --dump "$logs/playthrough.dump"
 run props --script "$tests/props.script"
 run saveload --script "$tests/saveload.script"
 run bark_after_load --script "$tests/bark_after_load.script"
@@ -97,96 +118,44 @@ else
     failed=1
 fi
 
-# Determinism: the playthrough again; its final dump must be byte-identical to the first run's.
-if "$exe" --headless --script "$tests/playthrough.script" --dump "$logs/determinism_2.dump" > "$logs/determinism.log" 2>&1 \
-    && cmp -s "$logs/determinism_1.dump" "$logs/determinism_2.dump"; then
-    echo "PASS determinism ($(wc -l < "$logs/determinism_1.dump") dump lines identical)"
-else
-    echo "FAIL determinism: $logs/determinism_1.dump and determinism_2.dump differ (or the run failed)"
-    failed=1
-fi
-
-# ---- the visibility path (engine/render_vk/PIPELINE.md): --renderer vis
-# vis_script SCRIPT DIR: SCRIPT with its shots and files moved from engine/slice/out/<its folder>/ to
-# DIR, written to $logs (a text substitution of the shot paths).
-vis_script() {
+# ---- the renderer (engine/render_vk/PIPELINE.md)
+# redirect_script SCRIPT DIR: SCRIPT with its shots and files moved from engine/slice/out/<its
+# folder>/ to DIR, written to $logs (a text substitution of the shot paths).
+redirect_script() {
     local out="$logs/$(basename "$2").script"
     sed -e "s#engine/slice/out/playthrough/#$2/#" -e "s#engine/slice/out/views/#$2/#" "$1" > "$out"
     echo "$out"
 }
+pv=engine/slice/out/playthrough
 
-# The playthrough on the visibility path, validated; rendering never changes simulation: its final
-# dump equals the forward run's byte for byte.
-pv=engine/slice/out/playthrough_vis
-rm -rf "$pv"
-start=$SECONDS
-if ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --script "$(vis_script "$tests/playthrough.script" "$pv")" --dump "$logs/vis.dump" > "$logs/playthrough_vis.log" 2>&1 \
-    && validation_ok "$logs/playthrough_vis.log" && cmp -s "$logs/determinism_1.dump" "$logs/vis.dump"; then
-    echo "PASS playthrough vis ($((SECONDS - start)) s; $(ls "$pv"/*.png | wc -l) shots; final dump equals the forward run's; $(validated "$logs/playthrough_vis.log"))"
+# Rendering never changes simulation: the playthrough's final dump (it drew 7 shots on the GPU)
+# equals, byte for byte, the dump of the same script without its shot lines, which makes no
+# renderer at all (its log has no "view: models:" line, the load the renderer's meshes need).
+# The comparison's negative control, every run: the no-shot script with one extra `step 1` at the
+# end must give another dump.
+sed '/^shot /d' "$tests/playthrough.script" > "$logs/playthrough_noshot.script"
+{ cat "$logs/playthrough_noshot.script"; echo "step 1"; } > "$logs/playthrough_noshot_plus1.script"
+sim_ok=1
+"$exe" --headless --script "$logs/playthrough_noshot.script" --dump "$logs/playthrough_noshot.dump" > "$logs/playthrough_noshot.log" 2>&1 || sim_ok=0
+"$exe" --headless --script "$logs/playthrough_noshot_plus1.script" --dump "$logs/playthrough_noshot_plus1.dump" > "$logs/playthrough_noshot_plus1.log" 2>&1 || sim_ok=0
+grep -q "^view: models:" "$logs/playthrough_noshot.log" && { sim_ok=0; echo "    the no-shot run made a renderer"; }
+cmp -s "$logs/playthrough.dump" "$logs/playthrough_noshot.dump" || { sim_ok=0; cmp "$logs/playthrough.dump" "$logs/playthrough_noshot.dump" | sed 's/^/    /'; }
+cmp -s "$logs/playthrough_noshot.dump" "$logs/playthrough_noshot_plus1.dump" && { sim_ok=0; echo "    control: one tick more gave the same dump"; }
+if [ $sim_ok = 1 ]; then
+    echo "PASS rendering never changes simulation (the playthrough's dump with 7 shots equals the run without shots and without a renderer, $(wc -l < "$logs/playthrough.dump") lines; control: one tick more differs)"
 else
-    echo "FAIL playthrough vis ($logs/playthrough_vis.log):"
-    grep -m3 "^script \|error\|panic\|^validation" "$logs/playthrough_vis.log" | sed 's/^/    /'
-    cmp "$logs/determinism_1.dump" "$logs/vis.dump" | sed 's/^/    /'
+    echo "FAIL rendering never changes simulation ($logs/playthrough_noshot*.log)"
     failed=1
 fi
 
-# Each vis shot against its forward twin: a sanity limit, not equality. Like with like: the vis
-# playthrough again with --primitives (the records' primitive parts, as the forward path draws,
-# not the GLB models). The visibility path lights through the material library and deferred
-# lighting (Lambert + GGX, ambient specular, windowed point lights without the forward path's
-# Blinn-Phong spot), so every lit pixel differs a little; its shadows are ray-traced (hard, over
-# the whole view, point lights too), the forward path's a filtered atlas to 100 m. Measured over
-# the 7 shots (RTX 4090): mean 6.5 to 13.6 a channel, 0.9 to 22.4 % of pixels over 24; the most
-# in the chamber, where the sentinel's primitive "rings" are solid discs through its light and
-# now shadow it (the GLB's rings are open), and the walls shadow the lantern's. Limits: mean 20,
-# 30 % of pixels over 24: a black or blown-out frame, a missing sun or a lost light is mean 40
-# and more.
-# The atmosphere (render step 7) changes every outdoor pixel the forward path's gradient sky and
-# flat-coloured fog drew: the sky is the sky-view LUT, the fog lit by the sun and the sky light,
-# distant cliffs bluer through the aerial perspective, shadows lit by the SH sky light. Measured
-# after it: mean 13.6 to 15.0, 13.4 to 24.3 % of pixels over 24 (the outdoor shots 21.3 to
-# 24.3 %, the sky alone a fifth of their pixels). The share's limit is 40 %: the mean's 20 still
-# catches a black or blown-out frame, a missing sun or a lost light.
-# GI (render step 5) lights the mine by what reaches it: the forward path's mine is lit by its
-# stand-ins (an Interior ambient, a fill light at the mouth, fog faded by the interior factor),
-# the visibility path's by daylight through the mouth, the sentinel's and the lantern's light and
-# their bounce, seen through eye adaptation. Measured on the mine's two shots: mouth mean 37.5,
-# 70.9 % over 24; chamber mean 24.9, 84.5 %. Those two get limits of mean 45, 95 % over 24, and,
-# since a black frame against forward's (mean 36 and 43 a channel) would pass that, their own mean
-# luminance must lie between 0.003 and 0.5 (render_demo --measure: not black, not blown out).
-# The terrain step (PIPELINE.md, Terrain) leaves --primitives on the cells' vertex colours: still
-# like with like.
-pvp=engine/slice/out/playthrough_vis_primitives
-rm -rf "$pvp"
-twins_ok=1
-twins_worst=""
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --primitives --script "$(vis_script "$tests/playthrough.script" "$pvp")" > "$logs/playthrough_vis_primitives.log" 2>&1 \
-    && validation_ok "$logs/playthrough_vis_primitives.log" || twins_ok=0
-for f in engine/slice/out/playthrough/*.png; do
-    n=$(basename "$f")
-    if [ "$n" = 04_mine_mouth.png ] || [ "$n" = 05_chamber_sentinel.png ]; then
-        line=$("$diff_exe" "$pvp/$n" "$f" --threshold 24 --max-mean 45 --max-diff 255 --max-over 95 2>&1) || { twins_ok=0; echo "    $line"; }
-        lum=$(kotor/tools/ctxc run engine/trials/render_demo -- --measure "$pvp/$n" 2>/dev/null | grep -o 'mean luminance [0-9.]*' | cut -d' ' -f3)
-        awk "BEGIN { exit !(${lum:-0} > 0.003 && ${lum:-1} < 0.5) }" || { twins_ok=0; echo "    $n: mean luminance ${lum:-none} (limits 0.003 .. 0.5)"; }
-    else
-        line=$("$diff_exe" "$pvp/$n" "$f" --threshold 24 --max-mean 20 --max-diff 255 --max-over 40 2>&1) || { twins_ok=0; echo "    $line"; }
-    fi
-    twins_worst="$twins_worst $(echo "$line" | grep -o 'mean [0-9.]*' | head -1 | cut -d' ' -f2)"
-done
-if [ $twins_ok = 1 ]; then
-    echo "PASS vis shots vs forward (--primitives, validated; mean per shot:$twins_worst; limits mean 20, 40 % over 24; the mine's two 45, 95 % and their own luminance)"
-else
-    echo "FAIL vis shots vs forward (image_diff lines above)"
-    failed=1
-fi
-
-# Determinism: the vis playthrough again, in a second run; every shot pixel-identical.
-pv2=engine/slice/out/playthrough_vis_2
+# Determinism: the playthrough again, in a second run; its final dump byte-identical to the
+# first's, and every shot pixel-identical.
+pv2=engine/slice/out/playthrough_2
 rm -rf "$pv2"
 det_ok=1
-if ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --script "$(vis_script "$tests/playthrough.script" "$pv2")" > "$logs/playthrough_vis_2.log" 2>&1 \
-    && validation_ok "$logs/playthrough_vis_2.log"; then
-    det_n=0
+det_n=0
+if ENGINE_VALIDATE=1 "$exe" --headless --script "$(redirect_script "$tests/playthrough.script" "$pv2")" --dump "$logs/playthrough_2.dump" > "$logs/playthrough_2.log" 2>&1 \
+    && validation_ok "$logs/playthrough_2.log"; then
     for f in "$pv"/*.png; do
         line=$("$diff_exe" "$f" "$pv2/$(basename "$f")" 2>&1) || { det_ok=0; echo "    $line"; }
         det_n=$((det_n + 1))
@@ -194,32 +163,82 @@ if ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --script "$(vis_script "$t
 else
     det_ok=0
 fi
-if [ $det_ok = 1 ] && [ "$det_n" -ge 7 ]; then
-    echo "PASS vis determinism ($det_n shots of two runs pixel-identical; $(validated "$logs/playthrough_vis_2.log"))"
+if cmp -s "$logs/playthrough.dump" "$logs/playthrough_2.dump"; then
+    echo "PASS determinism ($(wc -l < "$logs/playthrough.dump") dump lines of two runs identical)"
 else
-    echo "FAIL vis determinism ($logs/playthrough_vis_2.log; image_diff lines above)"
+    echo "FAIL determinism: $logs/playthrough.dump and playthrough_2.dump differ (or the run failed)"
     failed=1
 fi
-# The step's comparison pairs (engine/slice/out/compare/step3a/).
+if [ $det_ok = 1 ] && [ "$det_n" -ge 7 ]; then
+    echo "PASS shot determinism ($det_n shots of two runs pixel-identical; $(validated "$logs/playthrough_2.log"))"
+else
+    echo "FAIL shot determinism ($logs/playthrough_2.log; image_diff lines above)"
+    failed=1
+fi
+
+# check_goldens SHOTS GOLDENS LIMITS...: each GOLDENS/NAME.png (a thumbnail) against
+# SHOTS/NAME.png shrunk by 8 (image_diff --shrink-first: 1280x720 to 160x90, each pixel the mean
+# of an 8 x 8 block). Sets golden_n (compared), golden_failed (over the limits, or missing) and
+# golden_values (each shot's mean and share over the threshold).
+check_goldens() {
+    local shots=$1 goldens=$2 g n line
+    shift 2
+    golden_n=0
+    golden_failed=0
+    golden_values=""
+    for g in "$goldens"/*.png; do
+        n=$(basename "$g" .png)
+        line=$("$diff_exe" "$shots/$n.png" "$g" --shrink-first 8 "$@" 2>&1) || golden_failed=$((golden_failed + 1))
+        golden_values="$golden_values ${n%%_*} $(echo "$line" | grep -o 'mean [0-9.]*, max [0-9]*, [0-9.]*%' | head -1 | sed 's/mean \([0-9.]*\), max [0-9]*, \([0-9.]*\)%/\1, \2 %/');"
+        golden_n=$((golden_n + 1))
+    done
+}
+
+# The playthrough's 7 shots against stored goldens (tests/golden/playthrough/NAME.png: the shots
+# shrunk by 8). A sanity net for gross failures, not equality: a black or blown-out frame, a lost
+# sun, lost point lights, lost GI, a missing model; loose enough that a material retune passes and
+# a content author refreshes the goldens with refresh_goldens.sh. Limits (the thumbnail's pixels):
+# mean 2.5 a channel, 2 % of pixels over 24. Measured against the goldens (mean, share; RTX 4090):
+# good 0; a material retune (every roughness +0.1, the wood 15 % darker) at most 0.92, 0.01 %;
+# twice that (roughness -0.2, wood 30 % darker) at most 1.58, 0.75 %; --aa off 0.39, 0.05 %. Known
+# bad: --debug-view gi_only (no sun, no point lights) 37.8 to 75.1 on 6 shots (the mine's mouth,
+# lit by bounce alone, 0.26: passes); direct_only (no GI) 3.29 to 15.6 on all 7; --shadows off 3.45
+# to 91.7 on 6 (the start, 0.53, 0.94 %: passes); --gi off only in the mine (19.7, 64.5; outdoors
+# 1.4 to 2.4, 0.06 to 0.62 %: GI's outdoor share is occlusion, which "gi game" checks); Mara's
+# model removed (her primitive parts) 3.12 to 4.41, 5.5 to 7.3 % on the 4 shots she is in; the
+# forward renderer's shots 22.9 to 35.9; a black frame 54 to 144. Negative control, every run:
+# the playthrough with --debug-view direct_only must fail at least 5 of the 7.
+gold_limits="--threshold 24 --max-mean 2.5 --max-diff 255 --max-over 2"
+check_goldens "$pv" "$tests/golden/playthrough" $gold_limits
+gold_ok=$([ "$golden_n" = 7 ] && [ "$golden_failed" = 0 ] && echo 1 || echo 0)
+gold_values=$golden_values
+pbad=engine/slice/out/playthrough_direct_only
+rm -rf "$pbad"
+"$exe" --headless --debug-view direct_only --script "$(redirect_script "$tests/playthrough.script" "$pbad")" > "$logs/playthrough_direct_only.log" 2>&1 || gold_ok=0
+check_goldens "$pbad" "$tests/golden/playthrough" $gold_limits
+[ "$golden_failed" -ge 5 ] || gold_ok=0
+if [ $gold_ok = 1 ]; then
+    echo "PASS playthrough against goldens (mean, % over 24 a shot:$gold_values limits 2.5, 2 %; control: no GI fails $golden_failed of 7)"
+else
+    echo "FAIL playthrough against goldens (tests/golden/playthrough/; good:$gold_values no GI fails $golden_failed of 7:$golden_values limits 2.5, 2 %)"
+    failed=1
+fi
+# The step's comparison shots (engine/slice/out/compare/step3a/).
 cmp_dir=engine/slice/out/compare/step3a
 mkdir -p "$cmp_dir"
-for n in 02_outpost_mara 05_chamber_sentinel; do
-    cp "engine/slice/out/playthrough/$n.png" "$cmp_dir/${n}_forward.png" 2>/dev/null
-    cp "$pv/$n.png" "$cmp_dir/${n}_vis.png" 2>/dev/null
-done
 
 # Conservative culling: the same shots with the pyramid tests off (--no-occlusion) must be pixel-
 # identical, and so must views.script's (a hill from close, the mine looking out, the cabin from
 # inside). Its mine_cut.png, the first frame after a teleport across the map (phase 1 tests
 # against the hill's pyramid), must equal mine_out.png, the same view a frame later.
-pn=engine/slice/out/playthrough_vis_noocc
-vo=engine/slice/out/views_vis
-vn=engine/slice/out/views_vis_noocc
+pn=engine/slice/out/playthrough_noocc
+vo=engine/slice/out/views
+vn=engine/slice/out/views_noocc
 rm -rf "$pn" "$vo" "$vn"
 cull_ok=1
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-occlusion --script "$(vis_script "$tests/playthrough.script" "$pn")" > "$logs/playthrough_vis_noocc.log" 2>&1 && validation_ok "$logs/playthrough_vis_noocc.log" || cull_ok=0
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --script "$(vis_script "$tests/views.script" "$vo")" > "$logs/views_vis.log" 2>&1 && validation_ok "$logs/views_vis.log" || cull_ok=0
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-occlusion --script "$(vis_script "$tests/views.script" "$vn")" > "$logs/views_vis_noocc.log" 2>&1 && validation_ok "$logs/views_vis_noocc.log" || cull_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --no-occlusion --script "$(redirect_script "$tests/playthrough.script" "$pn")" > "$logs/playthrough_noocc.log" 2>&1 && validation_ok "$logs/playthrough_noocc.log" || cull_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --script "$tests/views.script" > "$logs/views.log" 2>&1 && validation_ok "$logs/views.log" || cull_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --no-occlusion --script "$(redirect_script "$tests/views.script" "$vn")" > "$logs/views_noocc.log" 2>&1 && validation_ok "$logs/views_noocc.log" || cull_ok=0
 compared=0
 for pair in "$pv:$pn" "$vo:$vn"; do
     for f in "${pair%%:*}"/*.png; do
@@ -230,7 +249,7 @@ done
 if [ $cull_ok = 1 ] && [ $compared -ge 11 ]; then
     echo "PASS culling is conservative ($compared shots pixel-identical with and without --no-occlusion; validated)"
 else
-    echo "FAIL culling is conservative ($compared compared; logs $logs/playthrough_vis_noocc.log, views_vis*.log)"
+    echo "FAIL culling is conservative ($compared compared; logs $logs/playthrough_noocc.log, views*.log)"
     failed=1
 fi
 # The camera cut with GI off (--gi off) in the albedo view: a shot settles GI over
@@ -238,42 +257,41 @@ fi
 # mine_cut.png would show the 65th frame after the teleport, not the first; GI off draws no settle
 # frames. The albedo view shows what was drawn and nothing lit: the lit picture now also carries
 # the sky light's one frame of lag after the teleport (the sky-view LUT's ground takes the last
-# frame's sky light; inside the mine the forward-era interior factor used to zero it): 0.18 % of
-# the pixels one level off. What the cut tests is culling (the shot rule's settling is checked by
-# "vis determinism" and "culling is conservative" above, which compare settled shots).
-vc=engine/slice/out/views_vis_cut
+# frame's sky light): 0.18 % of the pixels one level off. What the cut tests is culling (the shot
+# rule's settling is checked by
+# "shot determinism" and "culling is conservative" above, which compare settled shots).
+vc=engine/slice/out/views_cut
 rm -rf "$vc"
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --gi off --debug-view albedo --script "$(vis_script "$tests/views.script" "$vc")" > "$logs/views_vis_cut.log" 2>&1 && validation_ok "$logs/views_vis_cut.log" \
+ENGINE_VALIDATE=1 "$exe" --headless --gi off --debug-view albedo --script "$(redirect_script "$tests/views.script" "$vc")" > "$logs/views_cut.log" 2>&1 && validation_ok "$logs/views_cut.log" \
     && line=$("$diff_exe" "$vc/mine_cut.png" "$vc/mine_out.png" 2>&1)
 if [ $? = 0 ]; then
     echo "PASS camera cut (the first frame after a teleport equals the settled one; --gi off, validated)"
 else
-    echo "FAIL camera cut: ${line:-$logs/views_vis_cut.log}"
+    echo "FAIL camera cut: ${line:-$logs/views_cut.log}"
     failed=1
 fi
 
 # ---- the GLB models (render step 3b-view: engine/slice/view/README.md, Models) ----
-# The models load: the vis playthrough's load line names every model (N of N, at least 18) and no material without a
-# record. Then the gallery (tests/gallery.script): every model in place on the visibility path,
+# The models load: the playthrough's load line names every model (N of N, at least 18) and no
+# material without a record. Then the gallery (tests/gallery.script): every model in place,
 # validated (0 errors, 0 warnings), every shot written to engine/slice/out/gallery/; its PASS line
 # counts the view's own warning lines (a broken texture set: view/README.md, Materials). Then the
-# before/after pairs: the vis playthrough's 7 shots (models) in engine/slice/out/compare/step3b/,
-# named as engine/slice/out/compare/before/'s.
-models_line=$(grep -m1 "^view: models:" "$logs/playthrough_vis.log")
+# playthrough's 7 shots in engine/slice/out/compare/step3b/.
+models_line=$(grep -m1 "^view: models:" "$logs/playthrough.log")
 # Every model the records name loads (N of N), at least the 18 the slice had when this line was
 # written (other work adds models), and no material is missing.
 models_n=$(echo "$models_line" | sed -n 's/^view: models: \([0-9]*\) of \([0-9]*\) loaded, .*/\1 \2/p')
 if [ -n "$models_n" ] && [ "${models_n% *}" = "${models_n#* }" ] && [ "${models_n% *}" -ge 18 ] && echo "$models_line" | grep -q "(0 missing)"; then
     echo "PASS models load (${models_line#view: models: })"
 else
-    echo "FAIL models load ($logs/playthrough_vis.log: ${models_line:-no models line})"
+    echo "FAIL models load ($logs/playthrough.log: ${models_line:-no models line})"
     failed=1
 fi
 gal=engine/slice/out/gallery
 rm -rf "$gal"
 gal_expected=$(grep -c "^shot " "$tests/gallery.script")
 start=$SECONDS
-if ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --script "$tests/gallery.script" > "$logs/gallery.log" 2>&1 \
+if ENGINE_VALIDATE=1 "$exe" --headless --script "$tests/gallery.script" > "$logs/gallery.log" 2>&1 \
     && validated "$logs/gallery.log" | grep -q "^validation: 0 errors, 0 warnings$" \
     && [ "$(ls "$gal"/*.png 2>/dev/null | wc -l)" = "$gal_expected" ]; then
     echo "PASS gallery ($((SECONDS - start)) s; $gal_expected shots in $gal; $(validated "$logs/gallery.log"); $(grep -c "^view: warning" "$logs/gallery.log") view warning lines)"
@@ -286,6 +304,46 @@ step3b=engine/slice/out/compare/step3b
 rm -rf "$step3b"
 mkdir -p "$step3b"
 cp "$pv"/*.png "$step3b/" 2>/dev/null
+# A mesh record without `model` draws its primitive parts with DEFAULT_MATERIAL (a content
+# author's placeholder before the model exists: view/README.md, Models). Two copies of the
+# content: the barrel's record without its `model` line, and without its parts too. The gallery's
+# barrels shot (its lines of gallery.script) in the albedo view, --no-hud, each run validated (0
+# errors, 0 warnings): with the model, with the parts, with nothing. The parts' run loads one
+# model fewer (its load line N - 1 of N - 1); its shot differs from the model's (the parts drawn,
+# not the model) and from the empty one (something drawn: not bare ground), each by more than 2 %
+# of the pixels over 24. Measured: 8.1 % against the model, 13.0 % against nothing (the model
+# against nothing 6.2 %).
+fb=engine/slice/out/fallback
+rm -rf "$fb"
+mkdir -p "$fb"
+fb_ok=1
+rm -rf "$logs/content_parts" "$logs/content_none"
+cp -r engine/slice/content "$logs/content_parts"
+cp -r engine/slice/content "$logs/content_none"
+sed -i '/^mesh #1102 mesh_barrel/,/^}/ { /model = /d }' "$logs/content_parts/defs/meshes.rec"
+sed -i '/^mesh #1102 mesh_barrel/,/^}/ { /model = /d; /parts = \[/,/^    \]/d }' "$logs/content_none/defs/meshes.rec"
+[ "$(grep -c 'model = ' "$logs/content_parts/defs/meshes.rec")" = "$(($(grep -c 'model = ' engine/slice/content/defs/meshes.rec) - 1))" ] || fb_ok=0
+grep -q "shape = \"cylinder\", size = (0.6, 0.6, 0.9)" "$logs/content_none/defs/meshes.rec" && fb_ok=0
+for v in model parts none; do
+    sed -n '/^teleport 0 0 44.3 24.4 ground/,/barrels.png/p' "$tests/gallery.script" | sed "s#engine/slice/out/gallery/#$fb/$v/#" > "$logs/fallback_$v.script"
+    content=engine/slice/content
+    [ $v = model ] || content=$logs/content_$v
+    ENGINE_VALIDATE=1 "$exe" --headless --no-hud --debug-view albedo --content "$content" --script "$logs/fallback_$v.script" > "$logs/fallback_$v.log" 2>&1 \
+        && validated "$logs/fallback_$v.log" | grep -q "^validation: 0 errors, 0 warnings$" || fb_ok=0
+done
+fb_counts() { grep -m1 "^view: models:" "$1" | sed -n 's/^view: models: \([0-9]*\) of \([0-9]*\) loaded.*/\1 \2/p'; }
+fb_model=$(fb_counts "$logs/fallback_model.log")
+fb_parts=$(fb_counts "$logs/fallback_parts.log")
+[ -n "$fb_model" ] && [ "$fb_parts" = "$((${fb_model% *} - 1)) $((${fb_model#* } - 1))" ] || fb_ok=0
+fb_vs_model=$("$diff_exe" "$fb/parts/barrels.png" "$fb/model/barrels.png" --threshold 24 --max-mean 255 --max-diff 255 --max-over 100 2>&1 | tail -1 | grep -o '[0-9.]*% of pixels over' | cut -d% -f1)
+fb_vs_none=$("$diff_exe" "$fb/parts/barrels.png" "$fb/none/barrels.png" --threshold 24 --max-mean 255 --max-diff 255 --max-over 100 2>&1 | tail -1 | grep -o '[0-9.]*% of pixels over' | cut -d% -f1)
+awk "BEGIN { exit !(${fb_vs_model:-0} > 2 && ${fb_vs_none:-0} > 2) }" || fb_ok=0
+if [ $fb_ok = 1 ]; then
+    echo "PASS primitive fallback (the barrel's record without a model: models ${fb_parts% *} of ${fb_parts#* } against ${fb_model% *} of ${fb_model#* }; its albedo shot ${fb_vs_model} % of pixels over 24 from the model's, ${fb_vs_none} % from nothing drawn; limit 2 % each; 3 runs validated, 0 warnings; shots in $fb)"
+else
+    echo "FAIL primitive fallback ($logs/fallback_*.log; models ${fb_parts:-?} against ${fb_model:-?}; against the model ${fb_vs_model:-?} %, against nothing ${fb_vs_none:-?} %)"
+    failed=1
+fi
 # ---- end of the GLB models' tests ----
 
 # The windowed path start to finish: the playthrough script drives the real window loop (pacing,
@@ -293,12 +351,12 @@ cp "$pv"/*.png "$step3b/" 2>/dev/null
 # Validated: its criterion is the dump, which the layer's slower calls don't change.
 start=$SECONDS
 if ENGINE_VALIDATE=1 "$exe" --script "$tests/playthrough.script" --dump "$logs/windowed.dump" > "$logs/windowed.log" 2>&1 \
-    && cmp -s "$logs/determinism_1.dump" "$logs/windowed.dump" && validation_ok "$logs/windowed.log"; then
+    && cmp -s "$logs/playthrough.dump" "$logs/windowed.dump" && validation_ok "$logs/windowed.log"; then
     echo "PASS windowed playthrough ($((SECONDS - start)) s; final dump equals the headless run's; $(validated "$logs/windowed.log"))"
 else
     echo "FAIL windowed playthrough ($logs/windowed.log):"
     grep -m3 "^script \|error\|panic\|^validation" "$logs/windowed.log" | sed 's/^/    /'
-    cmp "$logs/determinism_1.dump" "$logs/windowed.dump" | sed 's/^/    /'
+    cmp "$logs/playthrough.dump" "$logs/windowed.dump" | sed 's/^/    /'
     failed=1
 fi
 
@@ -313,36 +371,16 @@ else
     failed=1
 fi
 
-# Play's window loop on the visibility path, validated.
-start=$SECONDS
-if ENGINE_VALIDATE=1 "$exe" --renderer vis --frames 200 > "$logs/windowed_frames_vis.log" 2>&1 && validation_ok "$logs/windowed_frames_vis.log"; then
-    echo "PASS windowed frames vis ($((SECONDS - start)) s; $(validated "$logs/windowed_frames_vis.log"))"
+# The renderer's trial: headless, then windowed through minimize, restore, a burst of resizes and
+# two fullscreen toggles (RT shadows on); validated.
+if ENGINE_VALIDATE=1 "$rd_exe" --headless --frames 30 --shot "$logs/render_demo.png" > "$logs/render_demo.log" 2>&1 \
+    && validation_ok "$logs/render_demo.log" \
+    && ENGINE_VALIDATE=1 "$rd_exe" --frames 400 --minimize-at 60 --restore-at 160 --resize-burst 200 --fullscreen-at 260 --fullscreen-at 320 --shot "$logs/render_demo_windowed.png" > "$logs/render_demo_windowed.log" 2>&1 \
+    && validation_ok "$logs/render_demo_windowed.log"; then
+    echo "PASS render_demo (headless, and windowed through minimize, resizes, fullscreen; $(validated "$logs/render_demo.log"); $(validated "$logs/render_demo_windowed.log"))"
 else
-    echo "FAIL windowed frames vis ($logs/windowed_frames_vis.log):"
-    grep -m3 "error\|panic\|^validation" "$logs/windowed_frames_vis.log" | sed 's/^/    /'
-    failed=1
-fi
-
-# The renderer's trial headless, and the render_vk helpers' test (a compute pipeline on the
-# GPU), validated; the test expects 0 errors and 0 warnings itself.
-if ENGINE_VALIDATE=1 kotor/tools/ctxc run engine/trials/render_demo -- --headless --frames 30 --shot "$logs/render_demo.png" > "$logs/render_demo.log" 2>&1 \
-    && validation_ok "$logs/render_demo.log"; then
-    echo "PASS render_demo headless ($(validated "$logs/render_demo.log"))"
-else
-    echo "FAIL render_demo headless ($logs/render_demo.log):"
-    grep -m3 "error\|panic\|^validation" "$logs/render_demo.log" | sed 's/^/    /'
-    failed=1
-fi
-# render_demo on the visibility path: headless, then windowed through minimize, restore, a burst
-# of resizes and two fullscreen toggles; validated.
-if ENGINE_VALIDATE=1 kotor/tools/ctxc run engine/trials/render_demo -- --renderer vis --headless --frames 30 --shot "$logs/render_demo_vis.png" > "$logs/render_demo_vis.log" 2>&1 \
-    && validation_ok "$logs/render_demo_vis.log" \
-    && ENGINE_VALIDATE=1 kotor/tools/ctxc run engine/trials/render_demo -- --renderer vis --frames 400 --minimize-at 60 --restore-at 160 --resize-burst 200 --fullscreen-at 260 --fullscreen-at 320 --shot "$logs/render_demo_vis_windowed.png" > "$logs/render_demo_vis_windowed.log" 2>&1 \
-    && validation_ok "$logs/render_demo_vis_windowed.log"; then
-    echo "PASS render_demo vis (headless, and windowed through minimize, resizes, fullscreen; $(validated "$logs/render_demo_vis_windowed.log"))"
-else
-    echo "FAIL render_demo vis ($logs/render_demo_vis.log, render_demo_vis_windowed.log):"
-    grep -h -m3 "error\|panic\|^validation" "$logs/render_demo_vis.log" "$logs/render_demo_vis_windowed.log" | sed 's/^/    /'
+    echo "FAIL render_demo ($logs/render_demo.log, render_demo_windowed.log):"
+    grep -h -m3 "error\|panic\|^validation" "$logs/render_demo.log" "$logs/render_demo_windowed.log" | sed 's/^/    /'
     failed=1
 fi
 # The materials view (engine/trials/render_demo/materials.ctx), validated, its shots in
@@ -350,7 +388,7 @@ fi
 # mip check (the mip view's levels against the analytic ones: mean 0.06, 99 % within a quarter
 # level), the 200 lights' timing line, and the same swaying frames with and without occlusion
 # culling.
-rd() { ENGINE_VALIDATE=1 kotor/tools/ctxc run engine/trials/render_demo -- --renderer vis --headless "$@"; }
+rd() { ENGINE_VALIDATE=1 "$rd_exe" --headless "$@"; }
 mat_ok=1
 : > "$logs/materials.log"
 rd --frames 60 --view materials --shot "$cmp_dir/materials.png" >> "$logs/materials.log" 2>&1 || mat_ok=0
@@ -418,11 +456,11 @@ mkdir -p "$step4"
 # warped in view space, not in the RT scene), and hidden bodies are never hit (camera rays test
 # RT_MASK_CAMERA, which a hidden body hasn't); transparent glass draws nothing in debug views.
 depth_ok=1
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --debug-view rt_depth_error --script "$(vis_script "$tests/playthrough.script" "$rtd/depth")" > "$logs/rt_depth.log" 2>&1 \
+ENGINE_VALIDATE=1 "$exe" --headless --debug-view rt_depth_error --script "$(redirect_script "$tests/playthrough.script" "$rtd/depth")" > "$logs/rt_depth.log" 2>&1 \
     && validation_ok "$logs/rt_depth.log" || depth_ok=0
 rd --frames 10 --view materials --move --debug-view rt_depth_error --shot "$rtd/depth_materials.png" > "$logs/rt_depth_materials.log" 2>&1 \
     && validation_ok "$logs/rt_depth_materials.log" || depth_ok=0
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --debug-view rt_primary --script "$(vis_script "$tests/playthrough.script" "$rtd/primary")" > "$logs/rt_primary.log" 2>&1 \
+ENGINE_VALIDATE=1 "$exe" --headless --debug-view rt_primary --script "$(redirect_script "$tests/playthrough.script" "$rtd/primary")" > "$logs/rt_primary.log" 2>&1 \
     && validation_ok "$logs/rt_primary.log" || depth_ok=0
 depth_lines=$(grep -h "rt depth:" "$logs/rt_depth.log" "$logs/rt_depth_materials.log")
 depth_n=$(echo "$depth_lines" | grep -c "rt depth:")
@@ -435,30 +473,50 @@ else
     failed=1
 fi
 
-# Sun shadows by ray query against the forward path's atlas (Config.shadows atlas, a reference):
-# the sun_shadow view on the playthrough, the atlas's run marking magenta where it can't tell
-# (past the start of its fade at 85 m, or indoors where it is off); surfaces facing away from
-# the sun show blue in both. Pixels within 2 of a shadow edge are left out (--mask-edges 2): the
-# atlas's 3 x 3 filtered taps blur edges over a few pixels the ray draws hard. What is left
-# lit in one and shadowed in the other: self-shadowing finer than the atlas's 2 cm texels (a hat
-# brim on a face, an arm on a coat). Measured: 0 to 0.48 % of pixels (0 to 1.17 % with no edge
-# left out). Limit: 1 % of pixels over 128.
-sun_ok=1
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --debug-view sun_shadow --script "$(vis_script "$tests/playthrough.script" "$rtd/sun_ray")" > "$logs/rt_sun_ray.log" 2>&1 \
-    && validation_ok "$logs/rt_sun_ray.log" || sun_ok=0
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --shadows atlas --debug-view sun_shadow --script "$(vis_script "$tests/playthrough.script" "$rtd/sun_atlas")" > "$logs/rt_sun_atlas.log" 2>&1 \
-    && validation_ok "$logs/rt_sun_atlas.log" || sun_ok=0
-sun_n=0
-sun_worst=""
-for f in "$rtd/sun_atlas"/*.png; do
-    line=$("$diff_exe" "$f" "$rtd/sun_ray/$(basename "$f")" --mask-magenta --mask-edges 2 --threshold 128 --max-mean 255 --max-diff 255 --max-over 1 2>&1) || { sun_ok=0; echo "    $line"; }
-    sun_worst="$sun_worst $(echo "$line" | tail -1 | grep -o '[0-9.]*% of pixels over' | cut -d% -f1)"
-    sun_n=$((sun_n + 1))
-done
-if [ $sun_ok = 1 ] && [ $sun_n -ge 7 ]; then
-    echo "PASS sun shadows agree with the atlas ($sun_n shots validated; % of pixels lit in one, shadowed in the other:$sun_worst; limit 1 %)"
+# Sun shadows, analytic (render_demo's shadow view, engine/trials/render_demo/sun_shadow.ctx):
+# the sun_shadow view of a scene whose shadows are known in closed form against the expected
+# picture, edges left out; it prints "sun shadow check: ...: PASS" and exits 0. Validated, 0
+# errors and 0 warnings. Its negative controls, every run: the same with --shadows off (no shadow
+# drawn) and with the expected picture's sun turned 1 degree (--check-sun-skew 1) must print FAIL
+# and exit 1.
+sa_ok=1
+rd --frames 2 --view shadow --debug-view sun_shadow --check-sun-shadow --shot "$rtd/sun_analytic.png" > "$logs/sun_analytic.log" 2>&1 \
+    && validated "$logs/sun_analytic.log" | grep -q "^validation: 0 errors, 0 warnings$" \
+    && grep -q "^sun shadow check: .*: PASS$" "$logs/sun_analytic.log" || sa_ok=0
+rd --frames 2 --view shadow --debug-view sun_shadow --check-sun-shadow --shadows off --shot "$rtd/sun_analytic_off.png" > "$logs/sun_analytic_off.log" 2>&1
+[ $? = 1 ] && grep -q "^sun shadow check: .*: FAIL$" "$logs/sun_analytic_off.log" || sa_ok=0
+rd --frames 2 --view shadow --debug-view sun_shadow --check-sun-shadow --check-sun-skew 1 --shot "$rtd/sun_analytic_skew.png" > "$logs/sun_analytic_skew.log" 2>&1
+[ $? = 1 ] && grep -q "^sun shadow check: .*: FAIL$" "$logs/sun_analytic_skew.log" || sa_ok=0
+sa_line=$(grep -m1 -o "[0-9]* pixels compared, [0-9]* differ ([0-9.]* %" "$logs/sun_analytic.log")
+if [ $sa_ok = 1 ]; then
+    echo "PASS sun shadows analytic (render_demo's shadow view: ${sa_line}); $(validated "$logs/sun_analytic.log"); controls --shadows off and the sun 1 degree off: FAIL)"
 else
-    echo "FAIL sun shadows agree with the atlas ($sun_n compared; logs $logs/rt_sun_*.log; image_diff lines above)"
+    echo "FAIL sun shadows analytic ($logs/sun_analytic*.log)"
+    grep -h "^sun shadow check\|error\|panic\|^validation" "$logs"/sun_analytic*.log | head -5 | sed 's/^/    /'
+    failed=1
+fi
+# Sun shadows in the game: the sun_shadow view (white lit, black shadowed, blue facing away from
+# the sun) of the playthrough's 7 places, validated, against stored goldens
+# (tests/golden/sun_shadow/: shrunk by 8), made from shots that agreed with the forward renderer's
+# shadow atlas, the reference before it was removed: 0 to 0.48 % of pixels lit in one and shadowed
+# in the other, edges left out. A mask, deterministic: tight limits, mean 1 a channel, 0.5 % of
+# the thumbnail's pixels over 64. Negative control, every run: --shadows off's sun_shadow shots
+# must fail at least 6 of the 7 (measured all 7: the start mean 1.88, 0.94 %; the others 11.0
+# to 84.0, 6.4 to 46.4 %).
+sun_ok=1
+ENGINE_VALIDATE=1 "$exe" --headless --debug-view sun_shadow --script "$(redirect_script "$tests/playthrough.script" "$rtd/sun_ray")" > "$logs/rt_sun_ray.log" 2>&1 \
+    && validation_ok "$logs/rt_sun_ray.log" || sun_ok=0
+"$exe" --headless --shadows off --debug-view sun_shadow --script "$(redirect_script "$tests/playthrough.script" "$rtd/sun_off")" > "$logs/rt_sun_off.log" 2>&1 || sun_ok=0
+sun_limits="--threshold 64 --max-mean 1 --max-diff 255 --max-over 0.5"
+check_goldens "$rtd/sun_ray" "$tests/golden/sun_shadow" $sun_limits
+[ "$golden_n" = 7 ] && [ "$golden_failed" = 0 ] || sun_ok=0
+sun_values=$golden_values
+check_goldens "$rtd/sun_off" "$tests/golden/sun_shadow" $sun_limits
+[ "$golden_failed" -ge 6 ] || sun_ok=0
+if [ $sun_ok = 1 ]; then
+    echo "PASS sun shadows against goldens (mean, % over 64 a shot:$sun_values limits 1, 0.5 %; $(validated "$logs/rt_sun_ray.log"); control: --shadows off fails $golden_failed of 7)"
+else
+    echo "FAIL sun shadows against goldens (tests/golden/sun_shadow/; $logs/rt_sun_*.log; good:$sun_values --shadows off fails $golden_failed of 7:$golden_values)"
     failed=1
 fi
 
@@ -467,14 +525,14 @@ fi
 # pixel-identical to the default budget's ($pv). Then a bench of the same budget for how many
 # frames the queue took.
 budget_ok=1
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --blas-budget 2048 --script "$(vis_script "$tests/playthrough.script" "$rtd/budget")" > "$logs/rt_budget.log" 2>&1 \
+ENGINE_VALIDATE=1 "$exe" --headless --blas-budget 2048 --script "$(redirect_script "$tests/playthrough.script" "$rtd/budget")" > "$logs/rt_budget.log" 2>&1 \
     && validation_ok "$logs/rt_budget.log" || budget_ok=0
 budget_n=0
 for f in "$pv"/*.png; do
     line=$("$diff_exe" "$f" "$rtd/budget/$(basename "$f")" 2>&1) || { budget_ok=0; echo "    $line"; }
     budget_n=$((budget_n + 1))
 done
-"$exe" --headless --renderer vis --blas-budget 2048 --bench 60 > "$logs/rt_budget_bench.log" 2>&1 || budget_ok=0
+"$exe" --headless --blas-budget 2048 --bench 60 > "$logs/rt_budget_bench.log" 2>&1 || budget_ok=0
 budget_frames=$(grep -o "BLAS builds: [0-9]* triangles in [0-9]* frames" "$logs/rt_budget_bench.log")
 if [ $budget_ok = 1 ] && [ $budget_n -ge 7 ]; then
     echo "PASS budgeted BLAS builds ($budget_n shots with --blas-budget 2048 pixel-identical to the default budget's; validated; bench: $budget_frames)"
@@ -483,15 +541,14 @@ else
     failed=1
 fi
 
-# The lighting pass with and without shadow rays (--shadows off), and the frame with the old
-# atlas (--shadows atlas), headless at 1280x720: timings, reported (not validated: the layer's
-# time would be measured too).
+# The lighting pass with and without shadow rays (--shadows off), headless at 1280x720: timings,
+# reported (not validated: the layer's time would be measured too).
 cost_ok=1
-for sh in ray off atlas; do
-    "$exe" --headless --renderer vis --shadows $sh --bench 120 > "$logs/rt_cost_$sh.log" 2>&1 || cost_ok=0
+for sh in ray off; do
+    "$exe" --headless --shadows $sh --bench 120 > "$logs/rt_cost_$sh.log" 2>&1 || cost_ok=0
 done
 cost_line=""
-for sh in ray off atlas; do
+for sh in ray off; do
     cost_line="$cost_line $sh: $(grep -o 'shadow [0-9.]*\|tlas [0-9.]*\|lighting [0-9.]*\| frame [0-9.]*' "$logs/rt_cost_$sh.log" | tr '\n' ' ')"
 done
 if [ $cost_ok = 1 ]; then
@@ -500,15 +557,12 @@ else
     echo "FAIL RT costs ($logs/rt_cost_*.log)"
     failed=1
 fi
-# The step's comparison pairs and views (engine/slice/out/compare/step4/).
+# The step's views (engine/slice/out/compare/step4/).
 for n in 02_outpost_mara 05_chamber_sentinel 06_return; do
-    cp "engine/slice/out/playthrough/$n.png" "$step4/${n}_forward.png" 2>/dev/null
-    cp "$pv/$n.png" "$step4/${n}_vis.png" 2>/dev/null
-    cp "$pvp/$n.png" "$step4/${n}_vis_primitives.png" 2>/dev/null
+    cp "$pv/$n.png" "$step4/$n.png" 2>/dev/null
 done
 cp "$rtd/primary/02_outpost_mara.png" "$step4/02_outpost_mara_rt_primary.png" 2>/dev/null
 cp "$rtd/sun_ray/02_outpost_mara.png" "$step4/02_outpost_mara_sun_shadow.png" 2>/dev/null
-cp "$rtd/sun_atlas/02_outpost_mara.png" "$step4/02_outpost_mara_sun_shadow_atlas.png" 2>/dev/null
 cp "$rtd/depth/02_outpost_mara.png" "$step4/02_outpost_mara_rt_depth_error.png" 2>/dev/null
 # ---- end of the RT scene's tests ----
 
@@ -546,7 +600,7 @@ vm_ok=1
 vm_line=""
 for v in viewmodel sun_shadow none; do
     rm -rf engine/slice/out/viewmodel
-    ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --debug-view $v --script "$tests/viewmodel.script" > "$logs/viewmodel_$v.log" 2>&1 \
+    ENGINE_VALIDATE=1 "$exe" --headless --no-hud --debug-view $v --script "$tests/viewmodel.script" > "$logs/viewmodel_$v.log" 2>&1 \
         && validated "$logs/viewmodel_$v.log" | grep -q "^validation: 0 errors, 0 warnings$" || vm_ok=0
     rm -rf "$step3c/viewmodel_$v"
     mv engine/slice/out/viewmodel "$step3c/viewmodel_$v" 2>/dev/null || vm_ok=0
@@ -572,7 +626,7 @@ for n in cabin_window_in cabin_window_out lantern_close lantern_hand lantern_wal
 done
 # The transparent pass's cost: the slice's bench at its start (the outpost from the road, its
 # lamps' panes in view), headless at 1280x720 (not validated: the layer's time would be measured).
-"$exe" --headless --renderer vis --bench 120 > "$logs/transparent_cost.log" 2>&1 \
+"$exe" --headless --bench 120 > "$logs/transparent_cost.log" 2>&1 \
     && echo "PASS transparent cost (GPU ms at 1280x720: $(grep "GPU ms per pass" "$logs/transparent_cost.log" | grep -o 'lighting [0-9.]*\|transparent [0-9.]*\| frame [0-9.]*' | tr '\n' ' ')$(grep -m1 -o 'transparent meshlets drawn [0-9]*' "$logs/transparent_cost.log"))" \
     || { echo "FAIL transparent cost ($logs/transparent_cost.log)"; failed=1; }
 # ---- end of the transparents' and viewmodel's tests ----
@@ -611,7 +665,7 @@ for shot in noon:70:0.85 afternoon:38.09:0.85 sunset:2:0.85 twilight:-4:12; do
     rd --frames 5 --view sky --sun-elevation "$e" --exposure "$x" --shot "$logs/sky_${n}_again.png" >> "$logs/atmosphere_sky.log" 2>&1 || sky_ok=0
     line=$("$diff_exe" "$step7/sky_$n.png" "$logs/sky_${n}_again.png" 2>&1) || { sky_ok=0; echo "    $line"; }
 done
-ENGINE_VALIDATE=1 kotor/tools/ctxc run engine/trials/render_demo -- --renderer vis --view sky --frames 320 --minimize-at 40 --restore-at 100 \
+ENGINE_VALIDATE=1 "$rd_exe" --view sky --frames 320 --minimize-at 40 --restore-at 100 \
     --resize-burst 130 --fullscreen-at 200 --fullscreen-at 260 --shot "$logs/sky_windowed.png" >> "$logs/atmosphere_sky.log" 2>&1 || sky_ok=0
 [ "$(grep -c '^validation: 0 errors, 0 warnings' "$logs/atmosphere_sky.log")" = 9 ] || sky_ok=0
 if [ $sky_ok = 1 ]; then
@@ -621,14 +675,14 @@ else
     grep -m3 "error\|panic\|^validation: [1-9]" "$logs/atmosphere_sky.log" | sed 's/^/    /'
     failed=1
 fi
-# Before and after: the vis playthrough's outdoor shots (and the mine's mouth) beside the step's
+# Before and after: the playthrough's outdoor shots (and the mine's mouth) beside the step's
 # start ($step7/*_before.png, kept from before the atmosphere).
 for n in 01_start 02_outpost_mara 04_mine_mouth 07_quest_complete; do
     cp "$pv/$n.png" "$step7/${n}_after.png" 2>/dev/null
 done
 # The passes' cost: the slice's bench headless at 1280x720 (not validated: the layer's time
 # would be measured); the transmittance and multiple-scattering LUTs' from the check's first frame.
-"$exe" --headless --renderer vis --bench 120 > "$logs/atmosphere_cost.log" 2>&1 \
+"$exe" --headless --bench 120 > "$logs/atmosphere_cost.log" 2>&1 \
     && echo "PASS atmosphere cost (GPU ms at 1280x720: $(grep "GPU ms" "$logs/atmosphere_cost.log" | grep -o 'sky_view [0-9.]*\|aerial [0-9.]*\|sky_light [0-9.]*\|lighting [0-9.]*\| frame [0-9.]*' | tr '\n' ' '); $(grep -m1 -o 'atmosphere_luts [0-9.]* ms' "$logs/atmosphere_check.log") when the atmosphere changes)" \
     || { echo "FAIL atmosphere cost ($logs/atmosphere_cost.log)"; failed=1; }
 # ---- end of the atmosphere's tests ----
@@ -638,7 +692,7 @@ step7t=engine/slice/out/compare/step7_terrain
 mkdir -p "$step7t"
 # The content (terrain_view's tests: the generated valley, and the index map smooth away from
 # rock and identical across cell borders, aprons included) and the picture checks' tool.
-tv=engine/slice/out/terrain_view.exe
+tv=$bin/terrain_view.exe
 tcontent_ok=1
 kotor/tools/ctxc test engine/trials/terrain_view > "$logs/terrain_tests.log" 2>&1 || tcontent_ok=0
 kotor/tools/ctxc exe engine/trials/terrain_view -o "$tv" > "$logs/terrain_view_build.log" 2>&1 || tcontent_ok=0
@@ -661,7 +715,7 @@ for pass in albedo lit lit_again; do
     rm -rf engine/slice/out/terrain
     view=none
     [ $pass = albedo ] && view=albedo
-    ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --debug-view $view --script "$tests/terrain.script" > "$logs/terrain_$pass.log" 2>&1 \
+    ENGINE_VALIDATE=1 "$exe" --headless --no-hud --debug-view $view --script "$tests/terrain.script" > "$logs/terrain_$pass.log" 2>&1 \
         && validated "$logs/terrain_$pass.log" | grep -q "^validation: 0 errors, 0 warnings$" || tchk_ok=0
     rm -rf "$step7t/checks_$pass"
     mv engine/slice/out/terrain "$step7t/checks_$pass" 2>/dev/null || tchk_ok=0
@@ -684,7 +738,7 @@ sed 's/^/    /' "$logs/terrain_checks.log"
 rm -rf engine/slice/out/terrain_mip
 sed -n '/^teleport 0 0 20.0 6.0 ground/,/terrain_feet.png/p' "$tests/gallery.script" | sed 's#out/gallery/#out/terrain_mip/#' > "$logs/terrain_mip.script"
 mip_line=""
-if ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --debug-view mip --script "$logs/terrain_mip.script" > "$logs/terrain_mip.log" 2>&1 \
+if ENGINE_VALIDATE=1 "$exe" --headless --no-hud --debug-view mip --script "$logs/terrain_mip.script" > "$logs/terrain_mip.log" 2>&1 \
     && validation_ok "$logs/terrain_mip.log"; then
     mip_line=$("$tv" --report-mip engine/slice/out/terrain_mip/terrain_feet.png 2>&1)
 fi
@@ -694,7 +748,7 @@ else
     echo "FAIL terrain sharp at the feet ($logs/terrain_mip.log: ${mip_line:-no shot})"
     failed=1
 fi
-# Before and after: the vis playthrough's outdoor shots beside the step's start ($step7t/*_before.png,
+# Before and after: the playthrough's outdoor shots beside the step's start ($step7t/*_before.png,
 # the sky step's after shots), the gallery's terrain shots beside theirs (gallery_before/).
 for n in 01_start 02_outpost_mara 04_mine_mouth 07_quest_complete; do
     cp "$pv/$n.png" "$step7t/${n}_after.png" 2>/dev/null
@@ -705,7 +759,7 @@ cp "$gal"/terrain_*.png "$gal"/forest_edge.png "$gal"/mine_hill.png "$gal"/mine_
 # would be measured); the resolve pays for the terrain.
 tcost=""
 for size in 1280x720 2560x1440; do
-    "$exe" --headless --renderer vis --bench 150 --size $size > "$logs/terrain_cost_$size.log" 2>&1 || tcost="failed"
+    "$exe" --headless --bench 150 --size $size > "$logs/terrain_cost_$size.log" 2>&1 || tcost="failed"
     tcost="$tcost $size: $(grep "GPU ms" "$logs/terrain_cost_$size.log" | grep -o 'resolve [0-9.]*\| frame [0-9.]*' | tr '\n' ' ')"
 done
 if [ "$tcost" = "${tcost#failed}" ]; then
@@ -719,7 +773,7 @@ fi
 # ---- GI (render step 5; engine/render_vk/PIPELINE.md, GI) ----
 step5=engine/slice/out/compare/step5
 mkdir -p "$step5"
-rdm() { kotor/tools/ctxc run engine/trials/render_demo -- --measure "$1" 2>/dev/null | grep -o 'mean luminance [0-9.]*' | cut -d' ' -f3; }
+rdm() { "$rd_exe" --measure "$1" 2>/dev/null | grep -o 'mean luminance [0-9.]*' | cut -d' ' -f3; }
 # render_demo's GI scenes (engine/trials/render_demo/gi.ctx), validated, 0 warnings. No leak: the
 # sealed room in full sun, no light inside, its mean luminance at most 0.1 % of the same room seen
 # from the sunlit ground outside (measured 0, every pixel black); the room with a door in its sunlit
@@ -786,7 +840,7 @@ else
     failed=1
 fi
 # The game (tests/gi.script, --no-hud, validated): shots in engine/slice/out/gi/, and the same with
-# --gi off (the sky light unoccluded: the visibility path before GI) for the outdoors. The mine deep
+# --gi off (the sky light unoccluded: the renderer before GI) for the outdoors. The mine deep
 # in with the sentinel dormant and nothing carried: dark (mean luminance under 0.01; measured
 # 0.005); the sentinel awake, and the lantern in the hand: readable (over 0.03 and 0.012; measured
 # 0.074, 0.024); just inside the mouth looking in: dim, not black (0.002 to 0.03; measured 0.0048);
@@ -794,9 +848,9 @@ fi
 # their brightness without GI (measured 2 to 2.5 % darker: occlusion the sky light ignored).
 game_ok=1
 rm -rf engine/slice/out/gi engine/slice/out/gi_nogi
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --gi off --script "$tests/gi.script" > "$logs/gi_game_off.log" 2>&1 && validation_ok "$logs/gi_game_off.log" || game_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --no-hud --gi off --script "$tests/gi.script" > "$logs/gi_game_off.log" 2>&1 && validation_ok "$logs/gi_game_off.log" || game_ok=0
 mv engine/slice/out/gi engine/slice/out/gi_nogi 2>/dev/null || game_ok=0
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --script "$tests/gi.script" > "$logs/gi_game.log" 2>&1 \
+ENGINE_VALIDATE=1 "$exe" --headless --no-hud --script "$tests/gi.script" > "$logs/gi_game.log" 2>&1 \
     && validated "$logs/gi_game.log" | grep -q "^validation: 0 errors, 0 warnings$" || game_ok=0
 gm() { rdm "engine/slice/out/gi/$1.png"; }
 deep=$(gm deep_dormant); awake=$(gm sentinel_awake); lantern=$(gm lantern_hand); mouth_in=$(gm mouth_in); mouth_out=$(gm mouth_out)
@@ -832,7 +886,7 @@ fi
 # view, 4 degrees between frames): measured mean 0.060, 0.23 % over 8 (unmoved: 7.4, 12.6 %);
 # limits mean 0.2, 1 %.
 turn_ok=1
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --size 1280x720 --debug-view gi --script "$tests/cabin_turn.script" > "$logs/cabin_turn.log" 2>&1 && validation_ok "$logs/cabin_turn.log" || turn_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --no-hud --size 1280x720 --debug-view gi --script "$tests/cabin_turn.script" > "$logs/cabin_turn.log" 2>&1 && validation_ok "$logs/cabin_turn.log" || turn_ok=0
 ct=engine/slice/out/cabin_turn
 turn_abs=$("$diff_exe" "$ct/turn_end.png" "$ct/turn_end_settled.png" --threshold 24 --max-mean 1.7 --max-diff 255 --max-over 0.5 2>&1) || turn_ok=0
 turn_chroma=$("$diff_exe" "$ct/turn_end.png" "$ct/turn_end_settled.png" --chroma --threshold 16 --max-mean 255 --max-diff 255 --max-over 0.15 2>&1) || turn_ok=0
@@ -857,7 +911,7 @@ ta() {
     local run=$1 script=$2
     shift 2
     sed "s#engine/slice/out/taa/#$taa_dir/$run/#" "$tests/$script" > "$taa_dir/$run.script"
-    ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud "$@" --script "$taa_dir/$run.script" > "$logs/taa_$run.log" 2>&1 \
+    ENGINE_VALIDATE=1 "$exe" --headless --no-hud "$@" --script "$taa_dir/$run.script" > "$logs/taa_$run.log" 2>&1 \
         && validated "$logs/taa_$run.log" | grep -q "^validation: 0 errors, 0 warnings$" || taa_ok_runs=0
 }
 taa_lim="--max-mean 255 --max-diff 255 --max-over 100"
@@ -969,7 +1023,7 @@ cp engine/slice/out/gi/*.png "$step5/" 2>/dev/null
 # layer's time would be measured): each GI pass, the frame, the rays of the frame.
 cost_ok=1
 for sz in 1280x720 2560x1440; do
-    "$exe" --headless --renderer vis --size $sz --bench 120 > "$logs/gi_cost_$sz.log" 2>&1 || cost_ok=0
+    "$exe" --headless --size $sz --bench 120 > "$logs/gi_cost_$sz.log" 2>&1 || cost_ok=0
 done
 if [ $cost_ok = 1 ]; then
     for sz in 1280x720 2560x1440; do
@@ -999,17 +1053,17 @@ ci=engine/slice/out/cabin_interior
 cim=engine/slice/out/compare/cabin_interior
 mkdir -p "$cim/test" "$cim/test_gi" "$cim/test_sealed"
 rm -rf "$ci"
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --script "$tests/cabin_interior.script" > "$logs/cabin_interior.log" 2>&1 \
+ENGINE_VALIDATE=1 "$exe" --headless --no-hud --script "$tests/cabin_interior.script" > "$logs/cabin_interior.log" 2>&1 \
     && validated "$logs/cabin_interior.log" | grep -q "^validation: 0 errors, 0 warnings$" || int_ok=0
 mv "$ci"/*.png "$cim/test/" 2>/dev/null || int_ok=0
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --debug-view gi --script "$tests/cabin_interior.script" > "$logs/cabin_interior_gi.log" 2>&1 && validation_ok "$logs/cabin_interior_gi.log" || int_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --no-hud --debug-view gi --script "$tests/cabin_interior.script" > "$logs/cabin_interior_gi.log" 2>&1 && validation_ok "$logs/cabin_interior_gi.log" || int_ok=0
 mv "$ci"/*.png "$cim/test_gi/" 2>/dev/null || int_ok=0
 sealed=$logs/content_sealed
 rm -rf "$sealed"
 cp -r engine/slice/content "$sealed"
 sed -i -E '/^volume #1904 cabin_interior/,/^}/ s/(max = \([^)]*\)) \}/\1, open = false }/' "$sealed/volumes/valley.rec"
 [ "$(grep -c 'open = false' "$sealed/volumes/valley.rec")" = 3 ] || int_ok=0
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --debug-view gi --content "$sealed" --script "$tests/cabin_interior.script" > "$logs/cabin_interior_sealed.log" 2>&1 && validation_ok "$logs/cabin_interior_sealed.log" || int_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --no-hud --debug-view gi --content "$sealed" --script "$tests/cabin_interior.script" > "$logs/cabin_interior_sealed.log" 2>&1 && validation_ok "$logs/cabin_interior_sealed.log" || int_ok=0
 mv "$ci"/*.png "$cim/test_sealed/" 2>/dev/null || int_ok=0
 views=""
 for n in door window back corner; do

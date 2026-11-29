@@ -3,7 +3,7 @@
 // evenly over 64 jitter phases: the supersampled picture); image_diff measures each against the
 // reference; each shot's next frame (shot_now) against it: a settled view stays still. The crates and the outpost's roofs, trees against the sky, the rails at the mine's
 // mouth seen from inside.
-//   bash engine/slice/run.sh --headless --renderer vis --no-hud --gi off --aa reference --script engine/slice/tests/taa_still.script
+//   bash engine/slice/run.sh --headless --no-hud --gi off --aa reference --script engine/slice/tests/taa_still.script
 teleport 0 0 33.8 34.4 ground
 step 10
 look 90 -18

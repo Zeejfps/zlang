@@ -17,14 +17,15 @@ namespace view {
     const FOV_Y: f32 = 1.1
     const NEAR: f32 = 0.08
     const FAR: f32 = 1600.0
-    // The sun's shadow map covers this many meters from the camera (terrain_view's ground value).
+    // terrain::make_look's sun shadow range (render::Sun.shadow_distance, terrain_view's ground
+    // value): the renderer's sun shadows are rays into the whole RT scene and don't read it.
     const SHADOW_DISTANCE: f32 = 160.0
-    // Exposure deep inside an Interior: the eye adapts to the dark (blended by the interior factor).
-    // On both paths: the visibility path's stand-in for eye adaptation (auto-exposure from a
-    // luminance histogram is excluded: render_vk/PIPELINE.md, GI).
+    // Frame.exposure deep inside an Interior, blended from the look's by the interior factor
+    // (interior.ctx). The renderer's eye adaptation works on top of it (never darker, at most 8
+    // times brighter: render_vk/PIPELINE.md, GI, Exposure). Kept as a look decision for the look
+    // pass: without it every picture inside the mine and the cabin is darker (README.md, What a
+    // frame holds).
     const INTERIOR_EXPOSURE: f32 = 3.2
-    // Above this interior factor the eye is inside: static meshes drop their baked sky light.
-    const INSIDE: f32 = 0.98
     // A carried light is drawn as a viewmodel (render::Instance.viewmodel) and stands in the world
     // as its hidden body (render::Instance.hidden), each hanging from its own handle, from the
     // eye: right, forward, down (meters), at its own size; CARRY_HEIGHT is the handle's top above
@@ -61,23 +62,23 @@ namespace view {
         let style = terrain::make_look{ shadow_distance = SHADOW_DISTANCE }
         let eye = try find_view{ world, alpha = t, look }
 
-        let shade = find_shade{ world, pos = eye.pos }
+        let interior = find_interior_factor{ world, pos = eye.pos }
         let mut instances = list::new(render::Instance){ realloc = arena::alloc, heap = scratch }
         let mut lights = list::new(render::PointLight){ realloc = arena::alloc, heap = scratch }
-        // The statics (terrain, scatter) are the renderer's already (load_assets).
+        // The statics (terrain, scatter, static entities) are the renderer's already (load_assets).
         try list::reserve{ list = &instances, extra = 256 }
-        try add_drawables{ world, assets, alpha = t, tick, inside = shade.interior >= INSIDE, viewer = eye.pos, &instances, scratch }
+        try add_drawables{ world, assets, alpha = t, tick, viewer = eye.pos, &instances, scratch }
         try add_lights{ world, alpha = t, tick, &lights, scratch }
-        try add_mouth_lights{ world, sky = style.sky, &lights }
         try add_carried{ world, assets, eye, tick, alpha = t, &instances, &lights }
         let hud = try build_hud{ world, alpha = t, size, carrying = find_carried{ world } != null, scratch }
 
         return render::Frame{
             camera = render::Camera{ pos = eye.pos, rot = eye.rot, fov_y = FOV_Y, near = NEAR, far = FAR },
-            sun = style.sun, sky = style.sky, fog = style.fog,
-            ambient = shade.ambient,
-            interior = shade.interior,
-            exposure = math::lerp{ a = style.exposure, b = INTERIOR_EXPOSURE, t = shade.interior },
+            sun = style.sun, fog = style.fog,
+            // The seam's gradient sky and Interior ambient have no defaults; the renderer reads
+            // neither (its sky is `atmosphere`, its interiors' light GI through `interiors`).
+            sky = render::Sky{ zenith = BLACK, horizon = BLACK, ground = BLACK }, ambient = BLACK,
+            exposure = math::lerp{ a = style.exposure, b = INTERIOR_EXPOSURE, t = interior },
             time = (@as(f32, tick % 36000) + t) * game::TICK,
             instances = try list::take{ list = &instances },
             lights = try list::take{ list = &lights },
@@ -134,29 +135,19 @@ namespace view {
 
     // Every Drawable, interpolated: a lit instance, one per glow and a model's face. A dormant
     // entity's glows draw unlit-dark (dimmed, no glow). A static entity's lit mesh is the
-    // renderer's already (models: load_assets). Parts only: seen from outside an Interior, what
-    // stands in one is darkened by the sky light it gets, a static entity by its baked mesh, a
-    // moving one by its tint (the forward-era bake: README, Models).
+    // renderer's already (load_assets).
     fn add_drawables {
-        world: game::World, assets: Assets, alpha: f32, tick: u64, inside: bool, viewer: world::Pos,
+        world: game::World, assets: Assets, alpha: f32, tick: u64, viewer: world::Pos,
         mut instances: list::List(render::Instance, arena::Arena), scratch: *mut arena::Arena,
     } -> ! {
         let drawables = try game::collect_drawables{ world, heap = scratch }
         for d in drawables {
-            let mut dm = find_def_mesh{ assets, mesh_def = d.mesh } ifnull { continue }
+            let dm = find_def_mesh{ assets, mesh_def = d.mesh } ifnull { continue }
             let pos = blend_pos{ a = d.prev_pos, b = d.pos, t = alpha }
             let pose = find_pose{ world, dm, id = d.id, pos, rot = math::quat::nlerp{ a = d.prev_rot, b = d.rot, t = alpha }, viewer }
             let glow = d.emissive * find_flicker{ world, id = d.id, tick, alpha }
-            let mut sky: f32 = 1.0
-            if not inside and not assets.models {
-                if find_baked{ assets, entity = d.id } is some{ value = b } {
-                    if b.pos == d.pos and b.rot == d.rot { dm.lit = b.lit }
-                } else {
-                    sky = find_sky_light{ world, p = world::offset_pos{ p = pos, d = math::Vec3{ x = 0.0, y = 0.0, z = 0.4 } } }
-                }
-            }
-            let lit = not (assets.models and is_static_entity{ assets, entity = d.id })
-            try add_mesh{ assets, dm, entity = d.id, pos, pose, glow, sky, lit, &instances }
+            let lit = not is_static_entity{ assets, entity = d.id }
+            try add_mesh{ assets, dm, entity = d.id, pos, pose, glow, lit, &instances }
         }
     }
 
@@ -204,19 +195,18 @@ namespace view {
         return Pose{ body, head = math::quat::normalize{ q = math::quat::mul{ a = body, b = math::quat::from_axis_angle{ axis = up, angle = head } } } }
     }
 
-    // `sky` tints the lit mesh (the sky light it gets); the glowing parts keep their colour.
     // `lit` false leaves the lit mesh out (a static instance draws it). Each instance's id
     // (motion vectors: the renderer matches last frame's transform by it) is the entity's, times
     // 64, plus 1 for the lit mesh, 2 + k for its k-th glow and FACE_ID for its face.
     const FACE_ID: u64 = 40
 
     fn add_mesh {
-        assets: Assets, dm: DefMesh, entity: data::Id, pos: world::Pos, pose: Pose, glow: f32, sky: f32, lit: bool,
+        assets: Assets, dm: DefMesh, entity: data::Id, pos: world::Pos, pose: Pose, glow: f32, lit: bool,
         mut instances: list::List(render::Instance, arena::Arena),
     } -> ! {
         let one = math::vec3::splat{ s = 1.0 }
         let base = @as(u64, entity) *% 64
-        let tint = render::Color{ r = sky, g = sky, b = sky, a = 1.0 }
+        let tint = WHITE
         let rot = pose.body
         if dm.lit is some{ value = mesh } {
             if lit {
@@ -309,17 +299,16 @@ namespace view {
         let flicker = find_flicker{ world, id, tick, alpha }
         if held is some{ value = dm } {
             // The world body first (no id: it isn't drawn, so it has no motion vectors), then the
-            // viewmodel. The forward path draws the viewmodel as a plain instance and leaves the
-            // body out: its old look (no shadow in the hand).
+            // viewmodel.
             let first = instances.len
-            try add_mesh{ assets, dm, entity = id, pos = body.pos, pose = Pose{ body = body.rot, head = body.rot }, glow = flicker, sky = 1.0, lit = true, &instances }
+            try add_mesh{ assets, dm, entity = id, pos = body.pos, pose = Pose{ body = body.rot, head = body.rot }, glow = flicker, lit = true, &instances }
             let middle = instances.len
             for &x in list::items{ list = instances }[first..middle] {
                 x.hidden = true
                 x.id = 0
                 x.scale = math::vec3::splat{ s = BODY_SCALE }
             }
-            try add_mesh{ assets, dm, entity = id, pos = shown.pos, pose = Pose{ body = shown.rot, head = shown.rot }, glow = flicker, sky = 1.0, lit = true, &instances }
+            try add_mesh{ assets, dm, entity = id, pos = shown.pos, pose = Pose{ body = shown.rot, head = shown.rot }, glow = flicker, lit = true, &instances }
             for &x in list::items{ list = instances }[middle..] {
                 x.viewmodel = true
                 x.casts_shadow = false

@@ -1,7 +1,7 @@
 // A fast turn inside the cabin (not an Interior volume) drawn frame by frame headless: 3 degrees
 // a frame (360 degrees a second at 120 Hz), each frame drawn unsettled (`shot_now`), so GI's
 // temporal passes run as they do in play; the turn's last frame against the same pose settled.
-//   bash engine/slice/run.sh --headless --renderer vis --no-hud --size 1280x720 --debug-view gi --script engine/slice/tests/cabin_turn.script (run_all.sh: fast turn in the cabin, in the gi view)
+//   bash engine/slice/run.sh --headless --no-hud --size 1280x720 --debug-view gi --script engine/slice/tests/cabin_turn.script (run_all.sh: fast turn in the cabin, in the gi view)
 teleport 0 0 44.5 36.0 ground
 goto_pos 0 0 45.6 37.1 0.3
 goto_pos 0 0 48.5 40.0 0.4 600

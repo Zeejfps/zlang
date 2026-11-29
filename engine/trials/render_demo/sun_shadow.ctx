@@ -1,0 +1,343 @@
+// The sun's ray-traced shadows against the analytic ones (engine/render_vk/PIPELINE.md, RT scene,
+// Sun; shaders/vis/sun_shadow.slang).
+// --view shadow: boxes on a flat ground (a box too, its top at z = 0) in cell (3, 3), whose
+// shadows the CPU computes exactly, under the sun --sun-elevation and --sun-azimuth put (the
+// game's by default, sky.ctx): a box standing square to the axes, one turned about z, one tilted
+// and floating (its centre 3.5 m up, its shadow detached), a thin wall (0.1 m), a 5 cm box (a
+// fine shadow near the camera) and a tall post (26 m, behind the camera) whose shadow runs 33 m, across the
+// ground in front of it. The camera looks north and down at them from 4 m up: the ground lit and
+// shadowed, the casters' sunlit faces, faces turned from the sun, and the horizon. No lights, fog,
+// HUD or viewmodel. The default sun puts every face at least 0.1 from grazing (|n . sun|), so a
+// turn of a degree or two changes no face's class: --check-sun-skew measures the shadows.
+// --check-sun-shadow (with --debug-view sun_shadow and --shot FILE, headless) classes each pixel
+// of the shot by its colour (lighting.slang's sun_shadow view: lit and sky light grey, shadowed
+// near black, facing away from the sun blue) and against the expected picture: per pixel
+// centre, the camera's ray (the frame's camera, the backend's projection: debug views draw
+// without TAA's jitter) to its nearest hit on the boxes (slabs, in each box's frame) and its
+// face's normal; facing away when the normal's dot with the sun is at most 0; else a ray toward
+// the sun's centre (debug views draw without TAA's noise, which picks a point of the disc) from
+// the hit lifted along the normal by sun_shadow.slang's bias (1 mm + 2e-5 of the distance):
+// shadowed when it meets a box. Pixels within 2 of an edge between colours in the expected
+// picture are left out (a silhouette or a shadow's edge is exact only to a pixel). It fails when
+// more than 0.1 % of the compared pixels differ, when the expected picture has under 3 %
+// shadowed, 20 % lit or 1 % facing away, or when more than 15 % are left out. It writes the
+// expected picture (FILE_expected.png) and the difference (FILE_diff.png: compared pixels the
+// expected colour dimmed, pixels left out darker still; differing ones red where the shot is
+// light, green where it is dark, magenta where it is blue, yellow where its colour is none of
+// the three).
+// --check-sun-skew DEG turns the expected picture's sun DEG degrees of azimuth: a known-bad
+// expectation. Measured: 0 degrees 0.0002 % differ (two crease pixels: friction/
+// forward_removal_render_demo.md 3), 0.25 degrees 1.09 %, 0.5 2.62 %, 1 5.68 %; --shadows off
+// 12.39 %.
+namespace shadow_scene {
+    const CX: i32 = 3
+    const CY: i32 = 3
+    const MAX: usize = 12
+    const EDGE: i32 = 2                             // pixels left out about an edge
+    const LIMIT_DIFFER: f64 = 0.1                   // % of the compared pixels
+    const LIMIT_SHADOWED: f64 = 3.0                 // % of the screen, at least
+    const LIMIT_LIT: f64 = 20.0
+    const LIMIT_AWAY: f64 = 1.0
+    const LIMIT_LEFT_OUT: f64 = 15.0                // % of the screen, at most
+
+    // A box: its centre (cell-local), rotation and half extents.
+    struct Caster { center: math::Vec3, rot: math::Quat, half: math::Vec3 }
+
+    struct Scene {
+        instances: [12]render::Instance,
+        casters: [12]Caster,
+        count: usize,
+        eye: world::Pos,
+        yaw: f32,
+        pitch: f32,
+    }
+
+    fn at { p: math::Vec3 } -> world::Pos { return world::make_pos{ cx = CX, cy = CY, x = p.x, y = p.y, z = p.z } }
+
+    fn v3 { x: f32, y: f32, z: f32 } -> math::Vec3 { return math::Vec3{ x, y, z } }
+
+    fn turn_z { angle: f32 } -> math::Quat { return math::quat::from_axis_angle{ axis = v3{ x = 0.0, y = 0.0, z = 1.0 }, angle } }
+
+    fn add_caster { mut s: Scene, mesh: render::MeshId, center: math::Vec3, rot: math::Quat, half: math::Vec3, tint: render::Color } {
+        if s.count >= MAX { return }
+        s.casters[s.count] = Caster{ center, rot, half }
+        s.instances[s.count] = render::Instance{
+            mesh, pos = at{ p = center }, rot, scale = math::vec3::scale{ v = half, s = 2.0 }, tint,
+            occluder = half.x * half.y * half.z > 2.5, ..
+        }
+        s.count = s.count + 1
+    }
+
+    fn build_scene { mut r: render::Renderer, mut h: heap::Heap } -> !Scene {
+        let white = render::Rgba8{ r = 255, g = 255, b = 255, a = 255 }
+        let cube_data = try render::make_box(heap::Heap){ realloc = heap::alloc, heap = &h, size = v3{ x = 1.0, y = 1.0, z = 1.0 }, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = cube_data }
+        let cube = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = cube_data } }
+        let grey = render::Color{ r = 0.5, g = 0.5, b = 0.5, a = 1.0 }
+        let none = math::quat::identity{}
+        let first = render::Instance{ mesh = cube, pos = at{ p = v3{ x = 0.0, y = 0.0, z = 0.0 } }, rot = none, scale = math::vec3::splat{ s = 1.0 }, tint = grey, .. }
+        let mut s = Scene{
+            instances = [first; 12], casters = [Caster{ center = math::vec3::zero{}, rot = none, half = math::vec3::splat{ s = 1.0 } }; 12], count = 0,
+            eye = at{ p = v3{ x = 66.0, y = 44.0, z = 4.0 } }, yaw = 0.0, pitch = -0.5,
+        }
+        // The ground: 400 x 400 m, its top at z = 0.
+        add_caster{ &s, mesh = cube, center = v3{ x = 64.0, y = 64.0, z = -0.5 }, rot = none, half = v3{ x = 200.0, y = 200.0, z = 0.5 }, tint = grey }
+        // Square to the axes, 3 m.
+        add_caster{ &s, mesh = cube, center = v3{ x = 61.0, y = 55.0, z = 1.5 }, rot = none, half = v3{ x = 1.5, y = 1.5, z = 1.5 }, tint = grey }
+        // Turned -0.5 rad about z, 3 m high.
+        add_caster{ &s, mesh = cube, center = v3{ x = 61.5, y = 50.0, z = 1.5 }, rot = turn_z{ angle = -0.5 }, half = v3{ x = 0.75, y = 0.75, z = 1.5 }, tint = grey }
+        // Tilted (0.35 rad about x, then 0.7 about z) and floating, its centre 3.5 m up.
+        let tilt = math::quat::mul{ a = turn_z{ angle = 0.7 }, b = math::quat::from_axis_angle{ axis = v3{ x = 1.0, y = 0.0, z = 0.0 }, angle = 0.35 } }
+        add_caster{ &s, mesh = cube, center = v3{ x = 66.0, y = 56.0, z = 3.5 }, rot = tilt, half = v3{ x = 1.0, y = 0.7, z = 0.3 }, tint = grey }
+        // A thin wall, 5 m long, 2.5 m high, 0.1 m thick, turned 0.3 rad.
+        add_caster{ &s, mesh = cube, center = v3{ x = 62.0, y = 64.0, z = 1.25 }, rot = turn_z{ angle = 0.3 }, half = v3{ x = 2.5, y = 0.05, z = 1.25 }, tint = grey }
+        // A 5 cm box near the camera.
+        add_caster{ &s, mesh = cube, center = v3{ x = 68.0, y = 47.0, z = 0.025 }, rot = turn_z{ angle = 0.2 }, half = math::vec3::splat{ s = 0.025 }, tint = grey }
+        // The tall post, behind the camera on its left: 1.2 x 1.2 x 26 m, its shadow 33 m long,
+        // across the ground in front of the camera.
+        add_caster{ &s, mesh = cube, center = v3{ x = 48.0, y = 28.0, z = 13.0 }, rot = none, half = v3{ x = 0.6, y = 0.6, z = 13.0 }, tint = grey }
+        return s
+    }
+
+    // The frame with the scene's sun (`sun`, toward it), and no lights or fog.
+    fn apply_scene { frame: render::Frame, sun: math::Vec3 } -> render::Frame {
+        let mut f = frame
+        f.sun.direction = sun
+        f.fog.density = 0.0
+        f.lights = slice::empty(render::PointLight){}
+        return f
+    }
+
+    // ---- the expected picture
+
+    fn pick { v: math::Vec3, axis: u32 } -> f32 { return if axis == 0 { v.x } else if axis == 1 { v.y } else { v.z } }
+
+    fn make_axis { axis: u32, s: f32 } -> math::Vec3 {
+        return if axis == 0 { v3{ x = s, y = 0.0, z = 0.0 } } else if axis == 1 { v3{ x = 0.0, y = s, z = 0.0 } } else { v3{ x = 0.0, y = 0.0, z = s } }
+    }
+
+    // Where a ray enters a box (camera-relative centre `center`): `t` along the ray (negative:
+    // the origin is inside) and the entered face's outward normal; `leave`, where it leaves.
+    struct BoxHit { t: f32, leave: f32, normal: math::Vec3 }
+
+    // The ray `o + t d` against box `c` (its centre camera-relative): the slabs in the box's
+    // frame. Null when the ray misses it or it lies behind the origin.
+    fn find_box_hit { c: Caster, center: math::Vec3, o: math::Vec3, d: math::Vec3 } -> ?BoxHit {
+        let back = math::quat::conjugate{ q = c.rot }
+        let lo = math::quat::rotate{ q = back, v = math::vec3::sub{ a = o, b = center } }
+        let ld = math::quat::rotate{ q = back, v = d }
+        let mut enter: f32 = -1e30
+        let mut leave: f32 = 1e30
+        let mut enter_axis: u32 = 0
+        let mut enter_sign: f32 = 1.0
+        for axis in 0..3 {
+            let a = @as(u32, axis)
+            let p = pick{ v = lo, axis = a }
+            let q = pick{ v = ld, axis = a }
+            let h = pick{ v = c.half, axis = a }
+            if math::abs{ x = q } < 1e-12 {
+                if p < -h or p > h { return null }
+                continue
+            }
+            let t1 = (-h - p) / q
+            let t2 = (h - p) / q
+            let near = @min(t1, t2)
+            let far = @max(t1, t2)
+            if near > enter {
+                enter = near
+                enter_axis = a
+                enter_sign = if q > 0.0 { -1.0 } else { 1.0 }
+            }
+            leave = @min(leave, far)
+        }
+        if enter > leave or leave <= 0.0 { return null }
+        return BoxHit{ t = enter, leave, normal = math::quat::rotate{ q = c.rot, v = make_axis{ axis = enter_axis, s = enter_sign } } }
+    }
+
+    // A pixel's class: the sky, lit, shadowed, facing away from the sun.
+    const SKY: u8 = 0
+    const LIT: u8 = 1
+    const SHADOWED: u8 = 2
+    const AWAY: u8 = 3
+    const OTHER: u8 = 4                            // a shot colour that is none of the three
+
+    // The colour a class shows as: the sky and lit pixels alike (lighting.slang's 0.75 grey).
+    fn find_tone { class: u8 } -> u8 { return if class == SKY { LIT } else { class } }
+
+    // The class of the camera's ray `d` (from the camera, at the origin) among the casters
+    // (`centers` camera-relative), under the sun toward `sun`.
+    fn find_class { s: *Scene, centers: []math::Vec3, d: math::Vec3, sun: math::Vec3 } -> u8 {
+        let mut best: ?BoxHit = null
+        for k in 0..s.count {
+            if find_box_hit{ c = s.casters[k], center = centers[k], o = math::vec3::zero{}, d } is some{ value = hit } {
+                if hit.t > 0.0 {
+                    let nearer = if best is some{ value = b } { hit.t < b.t } else { true }
+                    if nearer { best = hit }
+                }
+            }
+        }
+        let hit = best ifnull { return SKY }
+        if math::vec3::dot{ a = hit.normal, b = sun } <= 0.0 { return AWAY }
+        // sun_shadow.slang's origin: along the normal on the sun's side by 1 mm + 2e-5 of the distance.
+        let p = math::vec3::scale{ v = d, s = hit.t }
+        let o = math::vec3::add_scaled{ a = p, b = hit.normal, s = 0.001 + math::vec3::length{ v = p } * 2e-5 }
+        for k in 0..s.count {
+            if find_box_hit{ c = s.casters[k], center = centers[k], o, d = sun } != null { return SHADOWED }
+        }
+        return LIT
+    }
+
+    // ---- the shot
+
+    fn decode_channel { c: u8 } -> f32 {
+        let x = @as(f32, c) / 255.0
+        if x <= 0.04045 { return x / 12.92 }
+        return math::powf{ x = (x + 0.055) / 1.055, y = 2.4 }
+    }
+
+    // A shot pixel's class by its colour (linear): the view writes 0.75 grey lit (and sky),
+    // 0.02 shadowed, (0.1, 0.15, 0.5) facing away.
+    fn find_shot_class { r: u8, g: u8, b: u8 } -> u8 {
+        let c = v3{ x = decode_channel{ c = r }, y = decode_channel{ c = g }, z = decode_channel{ c = b } }
+        let refs: [3]math::Vec3 = [v3{ x = 0.75, y = 0.75, z = 0.75 }, v3{ x = 0.02, y = 0.02, z = 0.02 }, v3{ x = 0.1, y = 0.15, z = 0.5 }]
+        let classes: [3]u8 = [LIT, SHADOWED, AWAY]
+        for ref at k in refs {
+            let e = math::vec3::sub{ a = c, b = ref }
+            if math::abs{ x = e.x } < 0.06 and math::abs{ x = e.y } < 0.06 and math::abs{ x = e.z } < 0.06 { return classes[k] }
+        }
+        return OTHER
+    }
+
+    fn write_rgb { into: []mut u8, i: usize, r: u8, g: u8, b: u8 } {
+        into[i * 4] = r
+        into[i * 4 + 1] = g
+        into[i * 4 + 2] = b
+        into[i * 4 + 3] = 255
+    }
+
+    // A class's colour in the pictures this check writes (sRGB bytes of the view's colours),
+    // times `dim` (0..1).
+    fn write_class { into: []mut u8, i: usize, class: u8, dim: f32 } {
+        let rgb: [3]u8 = if class == SHADOWED { [39, 39, 39] } else if class == AWAY { [89, 108, 188] } else { [225, 225, 225] }
+        write_rgb{ into, i, r = @round_saturate(u8, @as(f32, rgb[0]) * dim), g = @round_saturate(u8, @as(f32, rgb[1]) * dim), b = @round_saturate(u8, @as(f32, rgb[2]) * dim) }
+    }
+
+    // FILE with `suffix` before its .png.
+    fn save_picture { mut fs: Fs, mut h: heap::Heap, shot: []u8, suffix: []u8, width: u32, height: u32, rgba: []u8 } -> ! {
+        let stem = if shot.len > 4 and shot[shot.len - 4..] == ".png" { shot[..shot.len - 4] } else { shot }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &b }
+        try @fmt(&b, "{}_{}.png", stem, suffix)
+        try png::save(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b }.bytes, image = png::Image{ width, height, rgba }, alpha = false, bottom_up = false }
+    }
+
+    fn find_percent { n: usize, of: usize } -> f64 { return 100.0 * @as(f64, n) / @as(f64, @max(of, 1)) }
+
+    // --check-sun-shadow: the shot's pixels (`px`, drawn through `camera` with the sun toward
+    // `sun`) against the expected picture with the sun turned `skew` degrees of azimuth; one
+    // line; writes FILE_expected.png and FILE_diff.png beside `shot`. False when it fails.
+    fn check_sun_shadow {
+        mut io: Io, mut fs: Fs, mut h: heap::Heap, s: *Scene, camera: render::Camera, sun: math::Vec3, skew: f32, shot: []u8, px: render::Pixels,
+    } -> !bool {
+        let w = px.width
+        let ht = px.height
+        let n = @as(usize, w) * @as(usize, ht)
+        let lit_sun = math::vec3::normalize{ v = sun }
+        let want_sun = math::quat::rotate{ q = turn_z{ angle = -skew * math::PI / 180.0 }, v = lit_sun }
+        let mut centers: [12]math::Vec3
+        for k in 0..s.count { centers[k] = world::delta_pos{ a = at{ p = s.casters[k].center }, b = camera.pos } }
+        // The backend's projection (render_vk/frame.ctx's build_globals, surface_lighting.slang's find_camera_ray).
+        let fwd = render::camera_forward{ rot = camera.rot }
+        let right = render::camera_right{ rot = camera.rot }
+        let up = render::camera_up{ rot = camera.rot }
+        let sy = 1.0 / math::tanf{ x = camera.fov_y * 0.5 }
+        let sx = sy / (@as(f32, w) / @as(f32, @max(ht, 1)))
+
+        let expected = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = n }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = expected, count = 0 }
+        let mut shares: [4]usize = [0, 0, 0, 0]
+        for y in 0..ht {
+            for x in 0..w {
+                let nx = (@as(f32, x) + 0.5) / @as(f32, w) * 2.0 - 1.0
+                let ny = (@as(f32, y) + 0.5) / @as(f32, ht) * 2.0 - 1.0
+                let d = math::vec3::normalize{ v = math::vec3::sub{
+                    a = math::vec3::add{ a = fwd, b = math::vec3::scale{ v = right, s = nx / sx } }, b = math::vec3::scale{ v = up, s = ny / sy },
+                } }
+                let class = find_class{ s, centers = centers[..s.count], d, sun = want_sun }
+                let i = @as(usize, y) * @as(usize, w) + @as(usize, x)
+                expected[i] = class
+                shares[class] = shares[class] + 1
+            }
+        }
+
+        let pic = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * 4 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = pic, count = 0 }
+        for i in 0..n { write_class{ into = pic, i, class = expected[i], dim = 1.0 } }
+        try save_picture{ &fs, &h, shot, suffix = "expected", width = w, height = ht, rgba = pic }
+
+        let mut left_out: usize = 0
+        let mut compared: usize = 0
+        let mut differ: usize = 0
+        let mut drawn: [5]usize = [0, 0, 0, 0, 0]           // differing pixels by the shot's class
+        let mut x0: u32 = w
+        let mut x1: u32 = 0
+        let mut y0: u32 = ht
+        let mut y1: u32 = 0
+        let wi = @as(i32, w)
+        let hi = @as(i32, ht)
+        for y in 0..ht {
+            for x in 0..w {
+                let i = @as(usize, y) * @as(usize, w) + @as(usize, x)
+                let tone = find_tone{ class = expected[i] }
+                let mut edge = false
+                for dy in -EDGE..EDGE + 1 {
+                    for dx in -EDGE..EDGE + 1 {
+                        let xx = @as(i32, x) + dx
+                        let yy = @as(i32, y) + dy
+                        if xx < 0 or yy < 0 or xx >= wi or yy >= hi { continue }
+                        if find_tone{ class = expected[@as(usize, yy) * @as(usize, w) + @as(usize, xx)] } != tone { edge = true }
+                    }
+                }
+                if edge {
+                    left_out = left_out + 1
+                    write_class{ into = pic, i, class = tone, dim = 0.15 }
+                    continue
+                }
+                compared = compared + 1
+                let got = find_shot_class{ r = px.rgba[i * 4], g = px.rgba[i * 4 + 1], b = px.rgba[i * 4 + 2] }
+                if got == tone {
+                    write_class{ into = pic, i, class = tone, dim = 0.4 }
+                    continue
+                }
+                differ = differ + 1
+                drawn[got] = drawn[got] + 1
+                x0 = @min(x0, x)
+                x1 = @max(x1, x)
+                y0 = @min(y0, y)
+                y1 = @max(y1, y)
+                if got == LIT { write_rgb{ into = pic, i, r = 255, g = 0, b = 0 } }
+                else if got == SHADOWED { write_rgb{ into = pic, i, r = 0, g = 255, b = 0 } }
+                else if got == AWAY { write_rgb{ into = pic, i, r = 255, g = 0, b = 255 } }
+                else { write_rgb{ into = pic, i, r = 255, g = 255, b = 0 } }
+            }
+        }
+        try save_picture{ &fs, &h, shot, suffix = "diff", width = w, height = ht, rgba = pic }
+
+        let lit = find_percent{ n = shares[LIT], of = n }
+        let shadowed = find_percent{ n = shares[SHADOWED], of = n }
+        let away = find_percent{ n = shares[AWAY], of = n }
+        let out = find_percent{ n = left_out, of = n }
+        let bad = find_percent{ n = differ, of = compared }
+        let ok = bad <= LIMIT_DIFFER and shadowed >= LIMIT_SHADOWED and lit >= LIMIT_LIT and away >= LIMIT_AWAY and out <= LIMIT_LEFT_OUT
+        let elevation = math::asinf{ x = lit_sun.z } * 180.0 / math::PI
+        let mut azimuth = math::atan2f{ y = lit_sun.x, x = lit_sun.y } * 180.0 / math::PI
+        if azimuth < 0.0 { azimuth = azimuth + 360.0 }
+        _ = @fmt(&io, "sun shadow check: sun {:.2} degrees up, azimuth {:.2} (expected picture's turned {:.2}); expected lit {:.2} %, shadowed {:.2} %, facing away {:.2} %, sky {:.2} %; {:.2} % left out (within {} pixels of an edge); {} pixels compared, {} differ ({:.4} %",
+            elevation, azimuth, skew, lit, shadowed, away, find_percent{ n = shares[SKY], of = n }, out, EDGE, compared, differ, bad)
+        if differ > 0 {
+            _ = @fmt(&io, ": drawn lit {}, shadowed {}, facing away {}, none of those {}, within x {}..{}, y {}..{}", drawn[LIT], drawn[SHADOWED], drawn[AWAY], drawn[OTHER], x0, x1, y0, y1)
+        }
+        _ = @fmt(&io, "); limits: differ 0.1 %, lit 20 %, shadowed 3 %, facing away 1 % at least, left out 15 %: {}\n", if ok { "PASS" } else { "FAIL" })
+        return ok
+    }
+}

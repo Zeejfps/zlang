@@ -1,4 +1,4 @@
-// Camera views for the visibility path's culling tests (run_all.sh, `culling` and `camera cut`):
+// Camera views for the renderer's culling tests (run_all.sh, `culling` and `camera cut`):
 // run with and without --no-occlusion, every shot must be the same; mine_cut.png (the first frame
 // drawn after a teleport across the map, so phase 1 tests against the hill's pyramid) must equal
 // mine_out.png (the same view one frame later). run_all.sh rewrites engine/slice/out/views/ per run.

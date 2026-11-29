@@ -4,7 +4,7 @@
 // strafing past it (glass keeps up with what is behind it: run again with --no-reactive), a
 // camera cut (the first frame after a teleport shows nothing of the view before), the ground at
 // the feet while walking (texture detail doesn't smear).
-//   bash engine/slice/run.sh --headless --renderer vis --no-hud --script engine/slice/tests/taa_motion.script
+//   bash engine/slice/run.sh --headless --no-hud --script engine/slice/tests/taa_motion.script
 teleport -1 0 47.8 45.6 ground
 step 10
 face lantern

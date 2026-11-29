@@ -1,4 +1,4 @@
-// A viewmodel in every visibility-path view (render_vk/PIPELINE.md, Viewmodel): a small gold
+// A viewmodel in the demo's views (render_vk/PIPELINE.md, Viewmodel): a small gold
 // sphere held at the camera's lower right, flagged render::Instance.viewmodel (drawn warped in
 // view space, never clipping into what the camera touches), and its hidden world body (the same
 // mesh lower down, where a hand would hold it: in the RT scene, casting a shadow, never drawn),

@@ -35,7 +35,7 @@ The content and rules of the slice's game. Shared contract between the game-logi
 ## Volumes
 | Name | Shape | Properties |
 |------|-------|-----------|
-| `mine_interior` | box over corridor + chamber; a portal at the mouth | Interior (no sun, no fog, dim ambient) |
+| `mine_interior` | box over corridor + chamber; a portal at the mouth | Interior (lit by GI through its portal) |
 | `cabin_interior` | the cabin's room, attached to the cabin, cut by its roof; portals at the door and both windows | Interior (no title: the outpost's name stays) |
 | `mine_trigger` | box across the corridor, 9 m in | Trigger |
 | `outpost_ground` | box over the pad | Territory (shown as the HUD location name) |

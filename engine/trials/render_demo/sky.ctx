@@ -4,8 +4,8 @@
 // fog and exposure) and the sun where --sun-elevation and --sun-azimuth (degrees; azimuth from
 // north toward east) put it, the game's by default (38 degrees up, in the south-west);
 // --exposure X sets Frame.exposure (any view; twilight is far darker than day):
-//   render_demo --renderer vis --headless --view sky --sun-elevation 2 --shot sunset.png
-// --check-atmosphere (visibility): draws the frame with the sun at 60, 5, 70 and -4 degrees,
+//   render_demo --headless --view sky --sun-elevation 2 --shot sunset.png
+// --check-atmosphere: draws the frame with the sun at 60, 5, 70 and -4 degrees,
 // runs the probe (render_vk/vis/atmosphere.ctx's probe_atmosphere) after each, prints each check
 // against its expected value and fails (exit 1) past its limits.
 

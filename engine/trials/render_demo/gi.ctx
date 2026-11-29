@@ -1,4 +1,4 @@
-// GI's test scenes (the visibility path; engine/render_vk/PIPELINE.md, GI, Checks), each built
+// GI's test scenes (engine/render_vk/PIPELINE.md, GI, Checks), each built
 // in cell (2, 2), away from the demo's terrain, on a flat grey ground in sunlight:
 //   gi_room        a sealed room (6 x 6 x 3 m inside, walls 0.5 m thick), an Interior volume;
 //                  the camera inside. No light reaches it: its picture is black

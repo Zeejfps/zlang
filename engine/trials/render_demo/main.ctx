@@ -1,40 +1,40 @@
 // The render core's trial: heightfield terrain and flat ground over several cells, primitives and
-// props in two cells (one of them at a negative cell x), a low sun with cascaded shadows, fog,
+// props in two cells (one of them at a negative cell x), a low sun with ray-traced shadows, fog,
 // sky, an emissive orb, point lights and a HUD (scene.ctx). Windowed it is a fly camera (WASD,
 // mouse look, Space/C up/down, Shift fast, F11 fullscreen, a click captures the mouse, Esc
 // quits); headless it draws frames and saves a PNG.
 //
 //   render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH]
-//               [--interior] [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N]...
-//               [--minimize-at N]... [--restore-at N]... [--resize-burst N] [--renderer forward|vis]
+//               [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N]...
+//               [--minimize-at N]... [--restore-at N]... [--resize-burst N]
 //               [--debug-view NAME] [--time T] [--reproject-shots BASE] [--reproject-turn DEG] [--check-mip] [--pan] [--no-occlusion]
-//               [--shadows ray|atlas|off] [--blas-budget N] [--move]
+//               [--shadows ray|off] [--blas-budget N] [--move]
 //               [--view sky] [--sun-elevation DEG] [--sun-azimuth DEG] [--exposure X] [--check-atmosphere]
 //               [--view gi_room|gi_room_out|gi_door|gi_wall|gi_wall_thick|gi_bleed|gi_furnace|gi_light] [--check-gi]
 //               [--gi on|off] [--gi-settle N] [--gi-probe-rays N] [--gi-screen-spacing N] [--gi-screen-rays N]
 //               [--light-jump N] [--trace-luminance] [--detour-at N] [--measure FILE]
+//               [--view shadow] [--check-sun-shadow] [--check-sun-skew DEG]
 //
+// One renderer draws every view: the visibility buffer (engine/render_vk/PIPELINE.md).
 // --resize-to resizes the window (headless: the renderer) halfway through --frames, to test
-// resizing: the shot then has the new size. --interior draws with Frame.interior = 1 (no sun,
-// sky light or fog; the point lights and a small ambient), to test the interior factor. --empty
-// draws frames with no instances, lights or HUD items. --view picks a starting camera: 0 the
-// overview, 1 close to the crates (first-person shadow detail), 2 high above the terrain;
-// `materials`, `mip` and `tree` the materials scene (materials.ctx) from its three cameras, no HUD.
-// --debug-view shows a render::DebugView (the visibility path). --time T starts the clock at T
-// seconds (headless frames add 1/60 s each). --pan (headless) slides the camera 0.15 m right and
-// turns it 0.006 rad left each frame (for the motion view). --no-occlusion turns the visibility
-// path's depth-pyramid tests off. --reproject-shots BASE (headless, visibility): after
+// resizing: the shot then has the new size. --empty draws frames with no instances, lights or
+// HUD items. --view picks a starting camera: 0 the overview, 1 close to the crates (first-person
+// shadow detail), 2 high above the terrain; `materials`, `mip` and `tree` the materials scene
+// (materials.ctx) from its three cameras, no HUD. --debug-view shows a render::DebugView. --time
+// T starts the clock at T seconds (headless frames add 1/60 s each). --pan (headless) slides the
+// camera 0.15 m right and turns it 0.006 rad left each frame (for the motion view).
+// --no-occlusion turns the depth-pyramid tests off. --reproject-shots BASE (headless): after
 // the frames, the reproject view's pictures of the camera (BASE_previous.png), of last frame's
 // moved by the vectors after the camera moved 0.3 m right and turned 0.02 rad
 // (BASE_reprojected.png), and of the moved camera (BASE_current.png): reprojected and current
 // must match where nothing was disoccluded (image_diff --mask-magenta), far better than
 // previous and current do. --reproject-turn DEG: the moved camera only turns, DEG degrees left
-// (a fast turn: 4 degrees a frame is 240 degrees a second at 60 Hz). --check-mip (headless, visibility, `mip`): the mip view's levels
-// against the analytic ones; prints the comparison, exits 1 past its limits (mean 0.06, 99 % of
-// pixels within a quarter level). --shadows picks the visibility path's shadows
-// (render::Shadows: ray queries, the forward path's atlas, none); --blas-budget N its BLAS
-// triangles per frame (render::Config.blas_budget); --move (the materials scene) sends its first
-// sphere round a 1.5 m circle, a turn every 4 s: a frame instance that moves, with an id. A
+// (a fast turn: 4 degrees a frame is 240 degrees a second at 60 Hz). --check-mip (headless,
+// `mip`): the mip view's levels against the analytic ones; prints the comparison, exits 1 past
+// its limits (mean 0.06, 99 % of pixels within a quarter level). --shadows picks the shadows
+// (render::Shadows: ray queries, or none); --blas-budget N the RT scene's BLAS triangles per
+// frame (render::Config.blas_budget); --move (the materials scene) sends its first sphere round
+// a 1.5 m circle, a turn every 4 s: a frame instance that moves, with an id. A
 // headless shot waits for the RT scene: frames are drawn until render::is_scene_ready (the BLAS
 // budget's queue empty), so shots don't depend on the budget.
 // --view sky, --sun-elevation, --sun-azimuth, --exposure and --check-atmosphere: the atmosphere's (sky.ctx).
@@ -45,6 +45,10 @@
 // frames the picture took to come within 10 % of its final value; --detour-at N moves the camera
 // 1.5 m aside and turns it 0.5 rad for frames N to N + 19, then puts it back; --measure FILE prints
 // a PNG's mean luminance and exits (no renderer).
+// The sun's shadows against the analytic ones (sun_shadow.ctx): --view shadow its scene of boxes,
+// --check-sun-shadow the comparison after the shot (with --debug-view sun_shadow), exits 1 past
+// its limits; --check-sun-skew DEG turns the expected picture's sun DEG degrees of azimuth (a
+// known-bad expectation the check must fail).
 // A headless shot settles GI first (render::settle: the shot rule).
 //
 // Presentation tests (windowed; N counts loop iterations, skipped frames included):
@@ -55,7 +59,7 @@
 // size, the frames skipped while minimized and render::frame_interval.
 error bad_args{ why: []u8 }
 
-const USAGE: []u8 = "render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH] [--interior] [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N] [--minimize-at N] [--restore-at N] [--resize-burst N] [--renderer forward|vis] [--debug-view NAME] [--time T] [--reproject-shots BASE] [--reproject-turn DEG] [--aa off|taa|reference] [--check-mip] [--pan] [--no-occlusion] [--shadows ray|atlas|off] [--blas-budget N] [--move] [--view sky] [--sun-elevation DEG] [--sun-azimuth DEG] [--exposure X] [--check-atmosphere]"
+const USAGE: []u8 = "render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH] [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N] [--minimize-at N] [--restore-at N] [--resize-burst N] [--debug-view NAME] [--time T] [--reproject-shots BASE] [--reproject-turn DEG] [--aa off|taa|reference] [--check-mip] [--pan] [--no-occlusion] [--shadows ray|off] [--blas-budget N] [--move] [--view sky] [--sun-elevation DEG] [--sun-azimuth DEG] [--exposure X] [--check-atmosphere] [--view gi_*] [--check-gi] [--view shadow] [--check-sun-shadow] [--check-sun-skew DEG]"
 
 // A scripted change to the window at loop iteration `at`.
 union Act { minimize, restore, fullscreen, resize{ w: u32, h: u32 } }
@@ -66,8 +70,8 @@ const MAX_ACTIONS: u32 = 16
 const BURST: [6]Wh = [Wh{ w = 800, h = 600 }, Wh{ w = 1600, h = 900 }, Wh{ w = 640, h = 360 }, Wh{ w = 1440, h = 810 }, Wh{ w = 960, h = 540 }, Wh{ w = 1024, h = 640 }]
 
 struct Options {
-    headless: bool, width: u32, height: u32, frames: ?u32, shot: ?[]u8, resize_to: ?Wh, interior: bool, empty: bool, view: u32,
-    fullscreen: bool, actions: [16]Action, action_count: u32, path: render::Path = render::Path::forward,
+    headless: bool, width: u32, height: u32, frames: ?u32, shot: ?[]u8, resize_to: ?Wh, empty: bool, view: u32,
+    fullscreen: bool, actions: [16]Action, action_count: u32,
     scene_view: ?[]u8 = null,                      // a materials scene camera: materials, mip, tree
     debug_view: render::DebugView = render::DebugView::none,
     time: f32 = 0.0,
@@ -75,7 +79,7 @@ struct Options {
     reproject_turn: ?f32 = null,                   // --reproject-turn DEG: a pure turn instead of the slide
     check_mip: bool = false,
     pan: bool = false,                             // headless: the camera turns and slides each frame
-    occlusion: bool = true,                        // --no-occlusion: the visibility path's pyramid tests off
+    occlusion: bool = true,                        // --no-occlusion: the depth-pyramid tests off
     shadows: render::Shadows = render::Shadows::ray,
     blas_budget: ?u32 = null,
     move: bool = false,                            // the materials scene's first sphere circles
@@ -92,6 +96,9 @@ struct Options {
     trace_luminance: bool = false,
     detour_at: ?u32 = null,
     measure: ?[]u8 = null,
+    shadow_view: bool = false,                     // --view shadow (sun_shadow.ctx)
+    check_sun_shadow: bool = false,
+    sun_skew: f32 = 0.0,                           // --check-sun-skew DEG: the expected picture's sun turned
 }
 
 // A decimal number (digits, one point).
@@ -142,7 +149,7 @@ fn add_action { mut o: Options, at: u32, act: Act } -> ! {
 
 fn parse_options { args: Args } -> !Options {
     let mut o = Options{
-        headless = false, width = 1280, height = 720, frames = null, shot = null, resize_to = null, interior = false, empty = false, view = 0,
+        headless = false, width = 1280, height = 720, frames = null, shot = null, resize_to = null, empty = false, view = 0,
         fullscreen = false, actions = [Action{ at = 0, act = Act::restore }; 16], action_count = 0, ..
     }
     let mut i: usize = 0
@@ -150,17 +157,8 @@ fn parse_options { args: Args } -> !Options {
         let a = args[i]
         if a == "--headless" {
             o.headless = true
-        } else if a == "--interior" {
-            o.interior = true
         } else if a == "--empty" {
             o.empty = true
-        } else if a == "--renderer" {
-            if i + 1 >= args.len { return bad_args{ why = "--renderer forward|vis" } }
-            let v = args[i + 1]
-            i = i + 1
-            if v == "forward" { o.path = render::Path::forward }
-            else if v == "vis" { o.path = render::Path::visibility }
-            else { return bad_args{ why = "--renderer forward|vis" } }
         } else if a == "--fullscreen" {
             o.fullscreen = true
         } else if a == "--check-mip" {
@@ -175,6 +173,12 @@ fn parse_options { args: Args } -> !Options {
             o.check_atmosphere = true
         } else if a == "--check-gi" {
             o.check_gi = true
+        } else if a == "--check-sun-shadow" {
+            o.check_sun_shadow = true
+        } else if a == "--check-sun-skew" {
+            if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
+            o.sun_skew = parse_signed_f32{ s = args[i + 1] } ifnull { return bad_args{ why = "--check-sun-skew DEG" } }
+            i = i + 1
         } else if a == "--trace-luminance" {
             o.trace_luminance = true
         } else if a == "--aa" {
@@ -213,7 +217,9 @@ fn parse_options { args: Args } -> !Options {
             let v = args[i + 1]
             i = i + 1
             if a == "--shadows" {
-                o.shadows = render::parse_shadows{ name = v } ifnull { return bad_args{ why = "--shadows ray|atlas|off" } }
+                if v == "ray" { o.shadows = render::Shadows::ray }
+                else if v == "off" { o.shadows = render::Shadows::off }
+                else { return bad_args{ why = "--shadows ray|off" } }
             } else {
                 o.blas_budget = parse_u32{ s = v } ifnull { return bad_args{ why = "--blas-budget N" } }
             }
@@ -249,8 +255,10 @@ fn parse_options { args: Args } -> !Options {
                     o.gi_view = v
                 } else if v == "sky" {
                     o.sky = true
+                } else if v == "shadow" {
+                    o.shadow_view = true
                 } else {
-                    o.view = parse_u32{ s = v } ifnull { return bad_args{ why = "--view N|materials|mip|tree" } }
+                    o.view = parse_u32{ s = v } ifnull { return bad_args{ why = "--view N|materials|mip|tree|sky|gi_*|shadow" } }
                 }
             } else if a == "--resize-to" {
                 o.resize_to = parse_size{ s = v } ifnull { return bad_args{ why = "--resize-to WxH" } }
@@ -271,6 +279,9 @@ fn parse_options { args: Args } -> !Options {
             return bad_args{ why = USAGE }
         }
         i = i + 1
+    }
+    if o.check_sun_shadow and (not o.headless or not o.shadow_view or o.shot == null or o.debug_view != render::DebugView::sun_shadow) {
+        return bad_args{ why = "--check-sun-shadow needs --headless, --view shadow, --debug-view sun_shadow and --shot FILE" }
     }
     return o
 }
@@ -349,9 +360,11 @@ fn move_fly { mut sdl: sdl::Sdl, mut fly: Fly, input: plat::Input, dt: f32 } {
 }
 
 fn make_frame {
-    fly: Fly, instances: []render::Instance, lights: []render::PointLight, hud: []render::HudItem, time: f32, interior: f32,
-    materials_scene: bool,
+    fly: Fly, instances: []render::Instance, lights: []render::PointLight, hud: []render::HudItem, time: f32, materials_scene: bool,
 } -> render::Frame {
+    // Frame.sky and Frame.ambient: the seam still requires them, but the picture doesn't depend
+    // on them (the trial's shots are pixel-identical with other values in both: the atmosphere
+    // makes the sky, GI the ambient light).
     let sky_zenith = render::color_from_srgb{ r = 64, g = 112, b = 190 }
     let sky_horizon = render::color_from_srgb{ r = 200, g = 196, b = 190 }
     // The materials scene: a higher sun from the side, dimmer, so the lights and the normal map read.
@@ -365,7 +378,7 @@ fn make_frame {
         sky = render::Sky{ zenith = sky_zenith, horizon = sky_horizon, ground = render::color_from_srgb{ r = 80, g = 74, b = 64 } },
         fog = render::Fog{ color = render::color_from_srgb{ r = 190, g = 188, b = 185 }, density = 0.0045, height_falloff = 0.04, base_height = 0.0 },
         ambient = render::Color{ r = 0.04, g = 0.04, b = 0.05, a = 1.0 },
-        interior, exposure = 1.0, time,
+        exposure = 1.0, time,
         instances, lights, hud,
         ..
     }
@@ -381,7 +394,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
         return 0
     }
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
-        width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", fullscreen = opts.fullscreen, path = opts.path,
+        width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", fullscreen = opts.fullscreen, path = render::Path::visibility,
         debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, ..
     } }
     let result = run_demo{ &io, &fs, &sdl, &r, &h, opts }
@@ -405,6 +418,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
     let mut fly = Fly{ pos = world::make_pos{ cx = 0, cy = 0, x = 6.0, y = 2.0, z = 0.0 }, yaw = 0.0, pitch = 0.0 }
     let mut mat_lights = slice::empty(render::PointLight){}
     let mut gs = gi_scene::make_empty{}
+    let mut shadow: ?shadow_scene::Scene = null
     if opts.scene_view is some{ value = name } {
         let ms = try materials::build_scene{ &r, heap = &h }
         for k in 0..ms.count { instances[k] = ms.instances[k] }
@@ -418,6 +432,12 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         for k in 0..gs.count { instances[k] = gs.instances[k] }
         count = gs.count
         fly = Fly{ pos = gs.eye, yaw = gs.yaw, pitch = gs.pitch }
+    } else if opts.shadow_view {
+        let s = try shadow_scene::build_scene{ &r, &h }
+        for k in 0..s.count { instances[k] = s.instances[k] }
+        count = s.count
+        fly = Fly{ pos = s.eye, yaw = s.yaw, pitch = s.pitch }
+        shadow = s
     } else {
         let meshes = try scene::upload_meshes{ &r, &h }
         count = if opts.empty { 0 } else { scene::build{ m = meshes, out = instances[..] } }
@@ -429,10 +449,10 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         }
     }
     if opts.sky { fly = make_sky_fly{ azimuth = opts.sun_azimuth ifnull GAME_SUN_AZIMUTH } }
-    // The visibility path's views hold a viewmodel and its hidden body (carried.ctx), after the
-    // scene's instances; moved with the camera every frame.
+    // The views hold a viewmodel and its hidden body (carried.ctx), after the scene's instances;
+    // moved with the camera every frame.
     let vm_at = count
-    if not opts.empty and not opts.sky and opts.gi_view == null and opts.path == render::Path::visibility {
+    if not opts.empty and not opts.sky and opts.gi_view == null and not opts.shadow_view {
         count = try carried::add{ &r, &h, out = instances[..], count }
     }
     // --trace-luminance: every frame's mean luminance.
@@ -509,7 +529,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         }
         if render::is_minimized{ r } { skipped = skipped + 1 }
         let size = render::output_size{ r }
-        let hud_count = if opts.empty or materials_scene or opts.sky or opts.gi_view != null { 0 } else { scene::build_hud{ width = size.width, height = size.height, frames, out = hud[..] } }
+        let hud_count = if opts.empty or materials_scene or opts.sky or opts.gi_view != null or opts.shadow_view { 0 } else { scene::build_hud{ width = size.width, height = size.height, frames, out = hud[..] } }
         shot_hud = hud_count
         gi_scene::place_light{ s = &gs, frame = frames, jump = opts.light_jump }
         // --detour-at: the camera 1.5 m aside and turned 0.5 rad for 20 frames.
@@ -525,8 +545,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         if opts.move and materials_scene and count > 1 { move_sphere{ inst = &instances[1], time = t } }
         if count > vm_at { carried::place{ pair = instances[vm_at..count], pos = eye.pos, yaw = eye.yaw, pitch = eye.pitch } }
         try render::draw_frame{ &r, frame = finish_frame{ frame = make_frame{
-            fly = eye, instances = instances[..count], lights, hud = hud[..hud_count], time = t,
-            interior = if opts.interior { 1.0 } else { 0.0 }, materials_scene,
+            fly = eye, instances = instances[..count], lights, hud = hud[..hud_count], time = t, materials_scene,
         }, opts, gs = &gs } }
         if frames > WARMUP or opts.headless { render::add_pass_times{ totals = &gpu_times, times = render::read_pass_times{ &r } } }
         if opts.trace_luminance and @as(usize, frames) < traced.len {
@@ -551,8 +570,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
     }
     if opts.check_atmosphere {
         let frame = apply_sky_options{ frame = make_frame{
-            fly, instances = instances[..count], lights, hud = hud[..0], time = opts.time + @as(f32, frames) / 60.0,
-            interior = if opts.interior { 1.0 } else { 0.0 }, materials_scene,
+            fly, instances = instances[..count], lights, hud = hud[..0], time = opts.time + @as(f32, frames) / 60.0, materials_scene,
         }, opts }
         if not try check_atmosphere{ &io, &r, frame } { return atmosphere_check_failed }
     }
@@ -567,8 +585,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         if opts.headless {
             let t = opts.time + @as(f32, @max(frames, 1) - 1) / 60.0
             let last = finish_frame{ frame = make_frame{
-                fly, instances = instances[..count], lights, hud = hud[..shot_hud], time = t,
-                interior = if opts.interior { 1.0 } else { 0.0 }, materials_scene,
+                fly, instances = instances[..count], lights, hud = hud[..shot_hud], time = t, materials_scene,
             }, opts, gs = &gs }
             if not render::is_scene_ready{ r } {
                 // The RT scene isn't whole yet (a small --blas-budget): the last frame again until it is.
@@ -591,6 +608,15 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
             let name = opts.gi_view ifnull ""
             if not gi_scene::check_scene{ &io, name, s = &gs, px = try render::read_pixels{ &r } } { return gi_check_failed }
         }
+        if opts.check_sun_shadow {
+            if shadow is some{ value = s } {
+                // The shot's frame again: its camera and sun.
+                let shown = finish_frame{ frame = make_frame{ fly, instances = instances[..count], lights, hud = hud[..0], time = opts.time, materials_scene }, opts, gs = &gs }
+                if not try shadow_scene::check_sun_shadow{
+                    &io, &fs, &h, s = &s, camera = shown.camera, sun = shown.sun.direction, skew = opts.sun_skew, shot = path, px = try render::read_pixels{ &r },
+                } { return sun_shadow_check_failed }
+            }
+        }
     }
     if opts.check_mip {
         let eye = materials::find_eye{ name = opts.scene_view ifnull "mip" }
@@ -604,15 +630,21 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
 
 error mip_check_failed
 error gi_check_failed
+error sun_shadow_check_failed
 
-// The frame as the options and the GI scene (gi.ctx) set it.
+// The frame as the options, the GI scene (gi.ctx) and the shadow scene (sun_shadow.ctx) set it.
 fn finish_frame { frame: render::Frame, opts: Options, gs: *gi_scene::Scene } -> render::Frame {
     let f = apply_sky_options{ frame, opts }
+    if opts.shadow_view {
+        // The game's sun unless --sun-elevation or --sun-azimuth say otherwise.
+        let sun = find_sun_direction{ elevation = opts.sun_elevation ifnull GAME_SUN_ELEVATION, azimuth = opts.sun_azimuth ifnull GAME_SUN_AZIMUTH }
+        return shadow_scene::apply_scene{ frame = f, sun }
+    }
     if opts.gi_view == null { return f }
     return gi_scene::apply_scene{ frame = f, s = gs }
 }
 
-// GI's counts of the newest finished frame (the visibility path), one line.
+// GI's counts of the newest finished frame, one line.
 fn print_gi_stats { mut io: Io, stats: render::Stats } {
     if stats.frame == 0 { return }
     _ = @fmt(&io, "render_demo: GI rays: world probes {}, screen probes {}, cache shadows {}, reflections {}; {} world probes updated; radiance cache {} entries, {} requests turned away\n",
@@ -650,7 +682,7 @@ fn take_reproject_shots {
     for k in 0..4 {
         let eye = if k < 2 { fly } else { moved }
         if instances.len > vm_at { carried::place{ pair = instances[vm_at..], pos = eye.pos, yaw = eye.yaw, pitch = eye.pitch } }
-        try render::draw_frame{ &r, frame = make_frame{ fly = eye, instances, lights, hud = none, time = if k < 2 { time } else { t2 }, interior = 0.0, materials_scene } }
+        try render::draw_frame{ &r, frame = make_frame{ fly = eye, instances, lights, hud = none, time = if k < 2 { time } else { t2 }, materials_scene } }
         if k > 0 {
             let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
             defer utf8::free{ b = &b }
@@ -670,7 +702,7 @@ fn print_pass_averages { mut io: Io, totals: render::PassTotals } {
     _ = @fmt(&io, "\n")
 }
 
-// The visibility path's culling counts (nothing on the forward path).
+// The culling counts, the light grid's, the RT scene's and rt_depth_error's.
 fn print_cull_stats { mut io: Io, stats: render::Stats } {
     if stats.frame == 0 { return }
     _ = @fmt(&io, "render_demo: culling (total, after instance culling, phase 1, phase 2): instances {} {} {} {}; meshlets {} {} {} {}; transparent meshlets drawn {}\n",

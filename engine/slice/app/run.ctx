@@ -63,7 +63,7 @@ namespace app {
         let on_top = opts.script != null and not opts.headless
         let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
             width = opts.width, height = opts.height, headless = opts.headless, title = TITLE, fullscreen = opts.fullscreen, on_top,
-            path = opts.path, debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, reactive = opts.reactive, ..
+            path = render::Path::visibility, debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, reactive = opts.reactive, ..
         } }
         let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, land, &r, &h, opts, &scratch, &frames }
         render::destroy{ &r }
@@ -79,9 +79,8 @@ namespace app {
         mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut world: game::World, mut sync: Sync, mut trace: Trace,
         mut run: Runner, land: terrain::Loaded, mut r: render::Renderer, mut h: heap::Heap, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
     } -> !i32 {
-        // GLB models on the visibility path; the forward path (the frozen reference) and
-        // --primitives draw the records' primitive parts.
-        let sources = view::Sources{ content_dir = opts.content, models = opts.path == render::Path::visibility and not opts.primitives, .. }
+        // The records' GLB models (a record without one: its primitive parts).
+        let sources = view::Sources{ content_dir = opts.content, .. }
         let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world, land, sources, heap = &h }
         defer view::free_assets{ &assets }
         let gfx = Gfx{ r = &r, assets = &assets, no_hud = opts.no_hud, headless = opts.headless }
@@ -222,8 +221,8 @@ namespace app {
         _ = @fmt(&io, "\n")
     }
 
-    // The visibility path's culling counts of the newest finished frame, one line; nothing on
-    // the forward path.
+    // The renderer's culling, light grid, RT scene and GI counts of the newest finished frame;
+    // nothing before a frame finished.
     fn print_cull_stats { mut io: Io, stats: render::Stats } {
         if stats.frame == 0 { return }
         let i = stats.instances

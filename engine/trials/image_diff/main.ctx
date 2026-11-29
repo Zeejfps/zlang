@@ -12,15 +12,16 @@
 // pixels: red and blue over 200, green under 12), and says how many. --mask-edges R leaves out
 // the pixels within R pixels (a square) of an edge in either image: a pixel whose first channel
 // differs by more than 64 from its right or lower neighbour's (the sun_shadow debug view's
-// shadow edges, where a filtered atlas and a hard ray differ by design), and says how many.
+// shadow edges, where two shadow methods may place an edge a pixel apart), and says how many.
 // --chroma compares colour apart from brightness: red less green and blue less green, the mean
 // over those two and a pixel's largest (a tinted copy over a picture that lags in brightness).
-// --mask M.png, --trail, --max-trail, --sharpness, --min-sharpness, and the other modes
-// (--flicker, --crop): measure.ctx.
+// --shrink-first N shrinks A by N (a box filter, shrink.ctx) before comparing it with B: a shot
+// against a stored thumbnail. --mask M.png, --trail, --max-trail, --sharpness, --min-sharpness,
+// and the other modes (--flicker, --crop): measure.ctx; --shrink: shrink.ctx.
 error bad_args{ why: []u8 }
 error not_rgb{ path: []u8 }
 
-const USAGE: []u8 = "image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT] [--diff OUT.png] [--mask-magenta] [--mask-edges R] [--chroma] [--mask M.png] [--mask-level L] [--trail] [--max-trail PERCENT] [--sharpness] [--min-sharpness RATIO]; image_diff --flicker [--edges-from E.png] [--edge-step S] F1.png F2.png F3.png ...; image_diff --crop X Y W H SCALE OUT.png A.png [B.png ...]"
+const USAGE: []u8 = "image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT] [--diff OUT.png] [--mask-magenta] [--mask-edges R] [--chroma] [--mask M.png] [--mask-level L] [--trail] [--max-trail PERCENT] [--sharpness] [--min-sharpness RATIO] [--shrink-first N]; image_diff --flicker [--edges-from E.png] [--edge-step S] F1.png F2.png F3.png ...; image_diff --crop X Y W H SCALE OUT.png A.png [B.png ...]; image_diff --shrink N IN.png OUT.png"
 
 struct Options {
     a: []u8 = "",
@@ -39,6 +40,7 @@ struct Options {
     max_trail: ?f64 = null,
     sharpness: bool = false,
     min_sharpness: ?f64 = null,
+    shrink_first: ?u32 = null,
 }
 
 fn parse_number { s: []u8 } -> ?f64 {
@@ -90,6 +92,7 @@ fn parse_options { args: Args } -> !Options {
                 else if a == "--max-trail" { o.max_trail = n; o.trail = true }
                 else if a == "--mask-level" { o.mask_level = @round_saturate(u32, n) }
                 else if a == "--min-sharpness" { o.min_sharpness = n; o.sharpness = true }
+                else if a == "--shrink-first" { o.shrink_first = @round_saturate(u32, n) }
                 else { return bad_args{ why = USAGE } }
             }
         } else {
@@ -117,11 +120,21 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     let mut h = heap::new{ &mem }
     if args.len > 0 and args[0] == "--flicker" { return try run_flicker{ &io, &fs, heap = &h, args } }
     if args.len > 0 and args[0] == "--crop" { return try run_crop{ &io, &fs, heap = &h, args } }
+    if args.len > 0 and args[0] == "--shrink" { return try run_shrink{ &io, &fs, heap = &h, args } }
     let opts = parse_options{ args } iferr err{ error } {
         _ = @fmt(&io, "{}\n", error)
         return 2
     }
-    let a = try load{ &fs, heap = &h, path = opts.a }
+    let mut a = try load{ &fs, heap = &h, path = opts.a }
+    if opts.shrink_first is some{ value = n } {
+        let small = shrink_image{ img = a, path = opts.a, n, heap = &h } iferr err{ error } {
+            png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = a }
+            _ = @fmt(&io, "image_diff: {}\n", error)
+            return 2
+        }
+        png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = a }
+        a = small
+    }
     defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = a }
     let b = try load{ &fs, heap = &h, path = opts.b }
     defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = b }

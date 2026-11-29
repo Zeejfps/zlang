@@ -1,10 +1,13 @@
 // The command line (DESIGN.md, Headless and LLM access):
 //
 //   slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE]
-//         [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--renderer forward|vis]
-//         [--debug-view NAME] [--no-occlusion] [--primitives] [--shadows ray|atlas|off] [--blas-budget N]
+//         [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--debug-view NAME]
+//         [--aa off|taa|reference] [--no-reactive] [--no-occlusion] [--shadows ray|off] [--blas-budget N]
 //         [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N]
 //         [--gi-screen-rays N] [--gi-settle N]
+//
+// The renderer is the visibility path (engine/render_vk/PIPELINE.md); these flags are its own
+// references and views.
 namespace app {
     error bad_args{ why: []u8 }
 
@@ -24,35 +27,30 @@ namespace app {
         // Headless: after the script and --frames, draw the final state N times and print each
         // pass's average GPU time (a timing sample without a window).
         bench: ?u32 = null,
-        // The render path (render::Path): `forward` (the default) or `vis` (the visibility path).
-        path: render::Path = render::Path::forward,
-        // The visibility path's debug view (render::DebugView's names) and its pyramid tests.
+        // The debug view (render::DebugView's names) and the depth-pyramid tests.
         debug_view: render::DebugView = render::DebugView::none,
         occlusion: bool = true,
-        // The visibility path's shadows (render::Shadows: ray queries, the forward path's atlas,
-        // none) and its BLAS triangles per frame (render::Config.blas_budget; null: the default).
+        // Shadows (render::Shadows: ray queries, or none: the lighting's cost without shadow
+        // rays) and BLAS triangles built per frame (render::Config.blas_budget; null: the default).
         shadows: render::Shadows = render::Shadows::ray,
         blas_budget: ?u32 = null,
-        // The visibility path draws the mesh records' primitive parts, not their GLB models (as
-        // the forward path does): like with like for the vis-vs-forward comparisons.
-        primitives: bool = false,
         // Shots without the HUD: the picture alone, for comparing two shots whose HUD differs
         // (a toast, a prompt) or masks (the viewmodel debug view).
         no_hud: bool = false,
-        // The visibility path's GI and its quality knobs (render::GiConfig; render_vk/PIPELINE.md,
-        // GI): --gi off (the sky light unoccluded, the reference), --gi-probe-rays N,
-        // --gi-probe-period N, --gi-screen-spacing N (pixels), --gi-screen-rays N, --gi-settle N
-        // (the frames a shot settles GI over).
+        // GI and its quality knobs (render::GiConfig; render_vk/PIPELINE.md, GI): --gi off (the
+        // sky light unoccluded, the reference), --gi-probe-rays N, --gi-probe-period N,
+        // --gi-screen-spacing N (pixels), --gi-screen-rays N, --gi-settle N (the frames a shot
+        // settles GI over).
         gi: render::GiConfig = render::GiConfig{ .. },
-        // The visibility path's anti-aliasing (render::Aa; render_vk/PIPELINE.md, TAA): --aa taa
-        // (the default) or off.
+        // Anti-aliasing (render::Aa; render_vk/PIPELINE.md, TAA): --aa taa (the default), off, or
+        // reference (the supersampled picture).
         aa: render::Aa = render::Aa::taa,
         // --no-reactive: TAA ignores the glass's reactive mask (render::Config.reactive; a test
         // reference).
         reactive: bool = true,
     }
 
-    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--renderer forward|vis] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only|taa_history_weight|taa_disocclusion|jitter] [--aa off|taa|reference] [--no-reactive] [--no-occlusion] [--primitives] [--shadows ray|atlas|off] [--blas-budget N] [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N] [--gi-screen-rays N] [--gi-settle N]"
+    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only|taa_history_weight|taa_disocclusion|jitter] [--aa off|taa|reference] [--no-reactive] [--no-occlusion] [--shadows ray|off] [--blas-budget N] [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N] [--gi-screen-rays N] [--gi-settle N]"
 
     fn parse_u32 { s: []u8 } -> ?u32 {
         if s.len == 0 or s.len > 9 { return null }
@@ -80,7 +78,9 @@ namespace app {
                 let v = args[i + 1]
                 i = i + 1
                 if a == "--shadows" {
-                    o.shadows = render::parse_shadows{ name = v } ifnull { return bad_args{ why = "--shadows ray|atlas|off" } }
+                    if v == "ray" { o.shadows = render::Shadows::ray }
+                    else if v == "off" { o.shadows = render::Shadows::off }
+                    else { return bad_args{ why = "--shadows ray|off" } }
                 } else {
                     o.blas_budget = parse_u32{ s = v } ifnull { return bad_args{ why = "--blas-budget N" } }
                 }
@@ -105,21 +105,12 @@ namespace app {
                 else if a == "--gi-screen-spacing" { o.gi.screen_spacing = n }
                 else if a == "--gi-screen-rays" { o.gi.screen_rays = n }
                 else { o.gi.settle_frames = n }
-            } else if a == "--primitives" {
-                o.primitives = true
             } else if a == "--no-hud" {
                 o.no_hud = true
-            } else if a == "--renderer" or a == "--debug-view" {
+            } else if a == "--debug-view" {
                 if i + 1 >= args.len { return bad_args{ why = a } }
-                let v = args[i + 1]
+                o.debug_view = render::parse_debug_view{ name = args[i + 1] } ifnull { return bad_args{ why = "--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only|taa_history_weight|taa_disocclusion|jitter" } }
                 i = i + 1
-                if a == "--renderer" {
-                    if v == "forward" { o.path = render::Path::forward }
-                    else if v == "vis" { o.path = render::Path::visibility }
-                    else { return bad_args{ why = "--renderer forward|vis" } }
-                } else {
-                    o.debug_view = render::parse_debug_view{ name = v } ifnull { return bad_args{ why = "--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only" } }
-                }
             } else if a == "--size" or a == "--state" or a == "--script" or a == "--frames" or a == "--shot" or a == "--dump" or a == "--content" or a == "--frame-trace" or a == "--bench" {
                 if i + 1 >= args.len { return bad_args{ why = a } }
                 let v = args[i + 1]

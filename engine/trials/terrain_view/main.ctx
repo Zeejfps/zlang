@@ -192,7 +192,7 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::G
     _ = @fmt(&io, "terrain_view: {} cells, {} scatter instances\n", t.fields.len, loaded.placements.len)
 
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
-        width = opts.width, height = opts.height, headless = opts.headless, title = "terrain_view", ..
+        width = opts.width, height = opts.height, headless = opts.headless, title = "terrain_view", path = render::Path::visibility, ..
     } }
     defer render::destroy{ &r }
 
@@ -200,6 +200,7 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::G
     let mut instances = list::new(render::Instance){ realloc = heap::alloc, heap = &h }
     defer list::free{ list = &instances }
     let white = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }
+    let black = render::Color{ r = 0.0, g = 0.0, b = 0.0, a = 1.0 }
     for f at k in t.fields {
         let data = try terrain::build_cell_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, terrain = t, field = k }
         defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = data }
@@ -261,8 +262,10 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::G
         if not opts.headless { move_fly{ &sdl, &fly, input, dt = @as(f32, @min(dt, 0.1)) } }
         let frame = render::Frame{
             camera = render::Camera{ pos = fly.pos, rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }, fov_y = 1.0, near = 0.1, far = 2000.0 },
-            sun = look.sun, sky = look.sky, fog = look.fog,
-            ambient = render::Color{ r = 0.04, g = 0.04, b = 0.05, a = 1.0 },
+            sun = look.sun, fog = look.fog,
+            // The seam's gradient sky and Interior ambient have no defaults; the renderer reads
+            // neither (its sky is the atmosphere's).
+            sky = render::Sky{ zenith = black, horizon = black, ground = black }, ambient = black,
             exposure = look.exposure,
             instances = list::items{ list = instances }, lights = slice::empty(render::PointLight){}, hud = slice::empty(render::HudItem){},
             ..

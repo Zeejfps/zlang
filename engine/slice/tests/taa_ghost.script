@@ -3,7 +3,7 @@
 // beyond the unfiltered one (a trail). The camera turning 90 degrees a second at 60 Hz over the
 // outpost's sky and roofs; the sentinel following the player out of the mine's chamber (a lit
 // thing moving over a dark wall), the player walking backwards to keep it in view.
-//   bash engine/slice/run.sh --headless --renderer vis --no-hud --script engine/slice/tests/taa_ghost.script
+//   bash engine/slice/run.sh --headless --no-hud --script engine/slice/tests/taa_ghost.script
 teleport 0 0 33.8 34.4 ground
 step 10
 look 60 5

@@ -1,6 +1,6 @@
 // Every model in place, for looking at (run_all.sh, `gallery`): a shot of each GLB where the game
-// has it, on the visibility path. Shots go to engine/slice/out/gallery/.
-//   bash engine/slice/run.sh --headless --renderer vis --script engine/slice/tests/gallery.script
+// has it. Shots go to engine/slice/out/gallery/.
+//   bash engine/slice/run.sh --headless --script engine/slice/tests/gallery.script
 
 // ---- Mara: from 1.5 m (dialogue distance), then her face close up; a turn past her head's
 // limit (she stands south-west; the viewer north of her)

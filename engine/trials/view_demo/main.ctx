@@ -10,23 +10,20 @@
 //   quest       quest accepted: tracker and toast
 //   path        along the path toward the mine, its lamp posts
 //   mine_mouth  in front of the mine, looking in
-//   corridor    inside the corridor (interior light, no sun)
+//   corridor    inside the corridor (the interior factor raises the exposure)
 //   chamber     the chamber: the sentinel awake and glowing, the lantern on its crate, the prompt
 //   inventory   the inventory open (coins, an apple, the lantern), the lantern carried
 //   return      outside again, the sentinel following
 //
-//   kotor/tools/ctxc run engine/trials/view_demo [-- --size WxH] [--only NAME] [--renderer vis|forward]
+//   kotor/tools/ctxc run engine/trials/view_demo [-- --size WxH] [--only NAME]
 //
-// --renderer vis (the default) draws the GLB models on the visibility path; forward draws the
-// records' primitive parts on the forward path (the slice's reference).
+// The renderer draws the records' GLB models (engine/slice/view/README.md, Models).
 //
 // Run from the repository's root (content, shaders and out/ are found from there). Exits 0 when
 // every state was reached and every PNG written.
 error bad_args{ why: []u8 }
 
-// `path`: the visibility path with the GLB models (the default), or the forward path with the
-// records' primitive parts.
-struct Options { width: u32, height: u32, only: ?[]u8, path: render::Path }
+struct Options { width: u32, height: u32, only: ?[]u8 }
 
 fn parse_u32 { s: []u8 } -> ?u32 {
     if s.len == 0 or s.len > 9 { return null }
@@ -39,18 +36,14 @@ fn parse_u32 { s: []u8 } -> ?u32 {
 }
 
 fn parse_options { args: Args } -> !Options {
-    let mut o = Options{ width = 1280, height = 720, only = null, path = render::Path::visibility }
+    let mut o = Options{ width = 1280, height = 720, only = null }
     let mut i: usize = 0
     while i < args.len {
         let a = args[i]
-        if i + 1 >= args.len { return bad_args{ why = "view_demo [--size WxH] [--only NAME] [--renderer vis|forward]" } }
+        if i + 1 >= args.len { return bad_args{ why = "view_demo [--size WxH] [--only NAME]" } }
         let v = args[i + 1]
         if a == "--only" {
             o.only = v
-        } else if a == "--renderer" {
-            if v == "vis" { o.path = render::Path::visibility }
-            else if v == "forward" { o.path = render::Path::forward }
-            else { return bad_args{ why = "--renderer vis|forward" } }
         } else if a == "--size" {
             let mut x: ?usize = null
             for c at k in v { if c == 'x' and x == null { x = k } }
@@ -59,7 +52,7 @@ fn parse_options { args: Args } -> !Options {
             o.height = parse_u32{ s = v[at + 1..] } ifnull { return bad_args{ why = "--size WxH" } }
             if o.width == 0 or o.height == 0 { return bad_args{ why = "--size WxH" } }
         } else {
-            return bad_args{ why = "view_demo [--size WxH] [--only NAME] [--renderer vis|forward]" }
+            return bad_args{ why = "view_demo [--size WxH] [--only NAME]" }
         }
         i = i + 2
     }
@@ -98,13 +91,13 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gp
         terrain = land.terrain,
     }
     defer game::free_world{ world = &play.world }
-    let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{ width = opts.width, height = opts.height, headless = true, title = "view_demo", path = opts.path, .. } }
+    let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{ width = opts.width, height = opts.height, headless = true, title = "view_demo", path = render::Path::visibility, .. } }
     defer render::destroy{ &r }
-    let sources = view::Sources{ models = opts.path == render::Path::visibility, .. }
+    let sources = view::Sources{ .. }
     let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world = play.world, land, sources, heap = &h }
     defer view::free_assets{ &assets }
-    _ = @fmt(&io, "view_demo: {} mesh records, {} glow meshes, {} static instances, {} baked; {}x{}\n",
-        assets.meshes.len, assets.glows.len, assets.statics.len, assets.baked.len, opts.width, opts.height)
+    _ = @fmt(&io, "view_demo: {} mesh records, {} glow meshes, {} static instances; {}x{}\n",
+        assets.meshes.len, assets.glows.len, assets.statics.len, opts.width, opts.height)
     let mut shots = Shots{ written = 0, only = opts.only, out_dir }
     try play_shots{ &io, &fs, &r, &play, assets, land, &scratch, &shots }
     if shots.written == 0 { return bad_args{ why = "--only names no shot" } }
@@ -119,16 +112,16 @@ fn take_shot {
     if shots.only is some{ value = o } { if o != name { return } }
     let mark = arena::mark{ heap = scratch }
     let frame = try view::build_frame{ world = play.world, assets, land, alpha, look = view::Look{ .. }, size = render::output_size{ r }, scratch = &scratch }
-    // Twice: the first frame of a fresh renderer has no shadow history to settle (none needed,
-    // but it also proves a second frame from the same data is the same).
+    // Twice, not settled (render::settle): GI has run two frames, so the mine's shots read far
+    // darker than the game's settled shots; this trial proves the view's frame, not the light.
     try render::draw_frame{ &r, frame }
     try render::draw_frame{ &r, frame }
     let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
     try @fmt(&b, "{}/{}.png", shots.out_dir, name)
     let path: []u8 = try list::take{ list = &b.bytes }
     try render::save_screenshot{ &r, &fs, path }
-    _ = @fmt(&io, "  {:<11} tick {:>5}  {} instances, {} lights, {} HUD items, interior {}  -> {}\n",
-        name, game::find_tick{ world = play.world }, frame.instances.len, frame.lights.len, frame.hud.len, frame.interior, path)
+    _ = @fmt(&io, "  {:<11} tick {:>5}  {} instances, {} lights, {} HUD items, exposure {:.2}  -> {}\n",
+        name, game::find_tick{ world = play.world }, frame.instances.len, frame.lights.len, frame.hud.len, frame.exposure, path)
     arena::restore{ heap = &scratch, to = mark }
     shots.written = shots.written + 1
 }

@@ -1,5 +1,5 @@
-// The viewmodel rule (engine/render_vk/PIPELINE.md, Viewmodel), checked by run_all.sh on the
-// visibility path with --no-hud, once with --debug-view viewmodel (viewmodel pixels white,
+// The viewmodel rule (engine/render_vk/PIPELINE.md, Viewmodel), checked by run_all.sh with
+// --no-hud, once with --debug-view viewmodel (viewmodel pixels white,
 // everything else black) and once with --debug-view sun_shadow:
 //   mine_open, mine_wall      the carried lantern in the mine's chamber, then pressed against its
 //                             west wall with the same look: the viewmodel's pixels must be the

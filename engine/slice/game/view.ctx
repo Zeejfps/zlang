@@ -10,8 +10,8 @@ namespace game {
     // A point light in the world: a definition's `light` at an entity's transform.
     struct Light { id: data::Id, pos: world::Pos, prev_pos: world::Pos, color: math::Vec3, radius: f32, intensity: f32 }
 
-    // The innermost Interior volume at a position: no sun, no fog, this ambient light.
-    struct Interior { volume: data::Id, title: []u8, ambient: math::Vec3 }
+    // The innermost Interior volume at a position, and its title (none: "").
+    struct Interior { volume: data::Id, title: []u8 }
 
     fn describe_eye { world: World } -> ?Eye {
         let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return null }
@@ -58,7 +58,7 @@ namespace game {
     fn find_interior { world: World, pos: world::Pos } -> ?Interior {
         let id = find_volume_at{ world, property = world::Property::interior, p = pos }
         if id == data::NONE { return null }
-        let def = find_volume_def{ defs = world.defs, id } ifnull { return Interior{ volume = id, title = "", ambient = math::vec3::splat{ s = 0.1 } } }
-        return Interior{ volume = id, title = def.title, ambient = def.ambient }
+        let def = find_volume_def{ defs = world.defs, id } ifnull { return Interior{ volume = id, title = "" } }
+        return Interior{ volume = id, title = def.title }
     }
 }

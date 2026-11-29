@@ -1,4 +1,4 @@
-// The materials view (`--view materials`, `mip`, `tree`): the visibility path's material
+// The materials view (`--view materials`, `mip`, `tree`): the renderer's material
 // library, G-buffer, deferred lighting and light grid on test objects, around ORIGIN in cell
 // (0, 0):
 //   a 200 x 200 m ground plane, textured (a checker with glyphs, mipped; a bevelled normal map
