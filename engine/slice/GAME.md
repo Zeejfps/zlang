@@ -85,7 +85,9 @@ The content and rules of the slice's game. Shared contract between the game-logi
 - Interact range 2.6 m, within a 25° cone of the view direction; nearest to the centre wins.
 
 ## Definition record shapes (shared by game logic and shell)
-- **mesh:** `parts = [ { shape = box|sphere|cylinder|capsule|cone, size = (x, y, z), at = (x, y, z), rot = (w, x, y, z), color = (r, g, b), emissive = 0.0 } ... ]`. Procedural parts only. GLB loading is excluded (reason: time; the slice has no authored models).
+- **mesh:** `parts = [ { shape = box|sphere|cylinder|capsule|cone, size = (x, y, z), at = (x, y, z), rot = (w, x, y, z), color = (r, g, b), emissive = 0.0 } ... ]`, optional `model = "crate.glb"` (a GLB in `content/models/`, drawn instead of the parts), `glow = [ { node, level } ]`, `face`, `face_limit`, `socket` (GLB node names). The parts stay: the fallback and the shapes each model was fitted to.
+- **material:** `name` (the GLB material name it matches), `shading = default|foliage|skin|unlit`, `color`, `opacity`, `roughness`, `metallic`, `emissive`, `emissive_strength`, `alpha = opaque|mask|blend`, `cutoff`, `two_sided`, `detail` (texture set), `detail_scale`, `triplanar`, `wind`, `translucency`. One per material name the models use.
+- **terrain_layer:** `material` (terrain material ID), `texture` (texture set), `scale`, `triplanar`, `sharpness`. One per terrain material ID.
 - **collision:** `body = static|dynamic|kinematic`, `shapes = [ { shape = box|sphere|capsule, size, at, rot } ... ]`, `mass`, `friction`, `restitution`. A separate record that names its mesh (PLAN, Collision).
 - **light:** on a definition: `light = { color = (r, g, b), radius = 8.0, at = (x, y, z) }`.
 - **placement:** `def`, `pos` (cell + local), `rot`, optional `on_ground = true`: `pos.z` is then height above the terrain, resolved at load.

@@ -1,0 +1,130 @@
+// Materials (PLAN.md, Render pipeline: "Materials are data"), one per material name the GLB models
+// use (engine/slice/assets_src/README.md, Materials: the names are the contract). `name` is the GLB
+// material's name; a model's material with no record here falls back to the GLB's own factors and
+// the view warns, naming the model and the material.
+//
+// The look: albedo is the models' vertex colour (COLOR_0), so `color` stays white; wood, bark and
+// rock carry a detail texture set (engine/trials/texture_tool) projected triplanar at about a meter
+// a tile, so a crate, a log or a boulder reads from 1 to 3 m; metals are few and small; flames and
+// glows give light. Roughness and metallic as the models were authored. game/README.md lists the
+// fields and their defaults.
+//
+// IDs: materials #1a01-#1aff.
+
+material #1a01 mat_wood {
+    name = "wood"
+    roughness = 0.80
+    detail = "wood_planks"
+    detail_scale = 1.0
+    triplanar = true
+}
+
+material #1a02 mat_wood_dark {
+    name = "wood_dark"
+    roughness = 0.85
+    detail = "wood_planks"
+    detail_scale = 0.8
+    triplanar = true
+}
+
+material #1a03 mat_bark {
+    name = "bark"
+    roughness = 0.92
+    detail = "bark"
+    detail_scale = 1.2
+    triplanar = true
+}
+
+material #1a04 mat_leaves {         // pine needles, moss caps, the apple's leaf
+    name = "leaves"
+    shading = "foliage"
+    roughness = 0.80
+    wind = 0.06
+    translucency = 0.35
+}
+
+material #1a05 mat_rock {           // also ash and the ore heap
+    name = "rock"
+    roughness = 0.90
+    detail = "rock"
+    detail_scale = 2.0
+    triplanar = true
+}
+
+material #1a06 mat_iron {
+    name = "iron"
+    roughness = 0.60
+    metallic = 0.70
+}
+
+material #1a07 mat_brass {
+    name = "brass"
+    roughness = 0.35
+    metallic = 1.0
+}
+
+material #1a08 mat_cloth {          // coat, scarf, trousers, hat felt
+    name = "cloth"
+    roughness = 0.95
+}
+
+material #1a09 mat_leather {
+    name = "leather"
+    roughness = 0.65
+}
+
+material #1a0a mat_skin {           // also the eyes
+    name = "skin"
+    shading = "skin"
+    roughness = 0.55
+}
+
+material #1a0b mat_hair {           // also brows and lids
+    name = "hair"
+    roughness = 0.60
+}
+
+material #1a0c mat_fruit {
+    name = "fruit"
+    roughness = 0.45
+}
+
+material #1a0d mat_glass {          // lantern and lamp panes, cabin windows
+    name = "glass"
+    roughness = 0.05
+    opacity = 0.30
+    alpha = "blend"
+    two_sided = true
+}
+
+material #1a0e mat_flame {
+    name = "flame"
+    shading = "unlit"
+    roughness = 1.0
+    emissive = (1.0, 0.42, 0.08)
+    emissive_strength = 3.0
+}
+
+material #1a0f mat_glow_warm {      // lamp cores, the campfire's embers and flame core
+    name = "glow_warm"
+    roughness = 1.0
+    emissive = (1.0, 0.82, 0.52)
+    emissive_strength = 4.0
+}
+
+material #1a10 mat_glow_cool {      // the sentinel's core: its vertex colour is the dull look
+    name = "glow_cool"
+    roughness = 1.0
+    emissive = (0.50, 0.78, 1.0)
+    emissive_strength = 3.0
+}
+
+material #1a11 mat_rope {           // defined in assets_src, unused by the models
+    name = "rope"
+    roughness = 0.95
+}
+
+material #1a12 mat_thatch {         // defined in assets_src, unused by the models
+    name = "thatch"
+    roughness = 0.95
+}

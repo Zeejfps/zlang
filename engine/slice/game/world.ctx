@@ -37,7 +37,12 @@ namespace game {
     // z = ground + its z. `recs` holds the records and the definitions for the World's life.
     fn load_world { mut fs: Fs, heap: *mut heap::Heap, recs: *mut arena::Arena, content_dir: []u8, ground: &fn{ pos: world::Pos } -> f32 } -> !World {
         let records = try data::load_records{ &fs, heap = recs, dir = content_dir }
-        return build_world{ records, heap, recs, ground }
+        let mut w = try build_world{ records, heap, recs, ground }
+        check_models{ &fs, defs = w.defs, content_dir, heap = recs } iferr err{ error } {
+            free_world{ world = &w }
+            return error
+        }
+        return w
     }
 
     // load_world over records already read (tests give text).

@@ -1,0 +1,266 @@
+// How things look, as definitions (PLAN.md, Render pipeline: "Materials are data"): material
+// records (one per material name the GLB models use), terrain layers (one per terrain material
+// ID), the check that every model a mesh record names exists, and writers that turn mesh,
+// material and terrain_layer definitions back into records (a dump; tests round-trip them).
+// Read by the view; game logic never looks at them.
+namespace game {
+    // A mesh record names a model whose file isn't there. `path` is where it was looked for.
+    error missing_model{ id: data::Id, name: []u8, model: []u8, path: []u8 }
+
+    // The shading model a material uses (PLAN's set, the ones the slice's models need).
+    // `unlit`: colour and emission alone, no light (flames).
+    enum Shading: u8 { default, foliage, skin, unlit }
+
+    enum AlphaMode: u8 { opaque, mask, blend }
+
+    // One material, matched to a GLB material by `name`. `color` (sRGB 0..1) multiplies the
+    // vertex colour (the models' albedo); `opacity` is its alpha (blend and mask). `emissive` (sRGB)
+    // times `emissive_strength` is the light it gives. `detail` names a texture set
+    // (texture_tool: NAME_color/normal/orm.ktx2) multiplied over the vertex colour, `detail_scale`
+    // meters per tile, projected triplanar or by the model's UVs (1 UV unit = 1 m). `wind` (meters
+    // of sway at the tips) and `translucency` (0..1, light through leaves) are foliage's.
+    struct MaterialDef {
+        id: data::Id,
+        name: []u8,
+        shading: Shading,
+        color: math::Vec3,
+        opacity: f32,
+        roughness: f32,
+        metallic: f32,
+        emissive: math::Vec3,
+        emissive_strength: f32,
+        alpha: AlphaMode,
+        cutoff: f32,
+        two_sided: bool,
+        detail: []u8,                   // "" none
+        detail_scale: f32,
+        triplanar: bool,
+        wind: f32,
+        translucency: f32,
+    }
+
+    // One terrain material ID's look (engine/slice/terrain/README.md: 0 grass, 1 rock, 2 path,
+    // 3 gravel, 4 forest floor). `texture` names a texture set, `scale` meters per tile,
+    // `triplanar` projects it from three axes where the ground is steep, `sharpness` the height
+    // blend's: 1 a plain crossfade by weight, higher a narrower edge led by the texture's height
+    // (its orm alpha).
+    struct TerrainLayerDef {
+        id: data::Id,
+        material: u8,
+        texture: []u8,
+        scale: f32,
+        triplanar: bool,
+        sharpness: f32,
+    }
+
+    // ---- lookups
+
+    // The material record for a GLB material name. A linear walk: tens of records, read once per
+    // GLB material when a model loads.
+    fn find_material { defs: Defs, name: []u8 } -> ?MaterialDef {
+        for m in list::items{ list = defs.materials } {
+            if m.name == name { return m }
+        }
+        return null
+    }
+
+    fn find_material_def { defs: Defs, id: data::Id } -> ?MaterialDef {
+        let at = find_ref{ defs, id, table = DefTable::material } ifnull { return null }
+        return defs.materials.items[at]
+    }
+
+    // The layer for a terrain material ID (a materials PNG's value).
+    fn find_terrain_layer { defs: Defs, material: u8 } -> ?TerrainLayerDef {
+        for l in list::items{ list = defs.terrain_layers } {
+            if l.material == material { return l }
+        }
+        return null
+    }
+
+    // Where a model's file is: `content_dir`/models/`model`, in `heap`.
+    fn make_model_path { content_dir: []u8, model: []u8, heap: *mut arena::Arena } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        try @fmt(&b, "{}/models/{}", content_dir, model)
+        let path: []u8 = try list::take{ list = &b.bytes }
+        return path
+    }
+
+    // Every mesh record's model is a file under `content_dir`/models (load_world calls this). The
+    // first missing one fails with missing_model, naming the record; its payload is in `heap`.
+    fn check_models { mut fs: Fs, defs: Defs, content_dir: []u8, heap: *mut arena::Arena } -> ! {
+        for m in list::items{ list = defs.meshes } {
+            if m.model.len == 0 { continue }
+            let mark = arena::mark{ heap = heap.* }
+            let path = try make_model_path{ content_dir, model = m.model, heap }
+            _ = fs::size{ &fs, path } iferr err{ error } {
+                if error is fs::not_found { return missing_model{ id = m.id, name = m.name, model = m.model, path } }
+                return error
+            }
+            arena::restore{ heap, to = mark }
+        }
+    }
+
+    // ---- reading
+
+    fn read_shading { rec: data::Record } -> !Shading {
+        let s = try data::get_string_or{ rec, field = "shading", default = "default" }
+        if s == "default" { return Shading::default }
+        if s == "foliage" { return Shading::foliage }
+        if s == "skin" { return Shading::skin }
+        if s == "unlit" { return Shading::unlit }
+        return bad_field{ id = rec.id, name = rec.name, field = "shading", what = "\"default\", \"foliage\", \"skin\" or \"unlit\"" }
+    }
+
+    fn read_alpha_mode { rec: data::Record } -> !AlphaMode {
+        let s = try data::get_string_or{ rec, field = "alpha", default = "opaque" }
+        if s == "opaque" { return AlphaMode::opaque }
+        if s == "mask" { return AlphaMode::mask }
+        if s == "blend" { return AlphaMode::blend }
+        return bad_field{ id = rec.id, name = rec.name, field = "alpha", what = "\"opaque\", \"mask\" or \"blend\"" }
+    }
+
+    // `field` as an f32 in lo..hi (both included), `default` when missing.
+    fn read_f32_in { rec: data::Record, field: []u8, default: f32, lo: f32, hi: f32, what: []u8 } -> !f32 {
+        let v = try data::get_f32_or{ rec, field, default }
+        if not (v >= lo and v <= hi) { return bad_field{ id = rec.id, name = rec.name, field, what } }
+        return v
+    }
+
+    fn is_unit_color { c: math::Vec3 } -> bool {
+        return c.x >= 0.0 and c.x <= 1.0 and c.y >= 0.0 and c.y <= 1.0 and c.z >= 0.0 and c.z <= 1.0
+    }
+
+    fn read_material_def { rec: data::Record } -> !MaterialDef {
+        let def = MaterialDef{
+            id = rec.id,
+            name = try data::get_string{ rec, field = "name" },
+            shading = try read_shading{ rec },
+            color = try data::get_vec3_or{ rec, field = "color", default = math::vec3::splat{ s = 1.0 } },
+            opacity = try read_f32_in{ rec, field = "opacity", default = 1.0, lo = 0.0, hi = 1.0, what = "0 to 1" },
+            roughness = try read_f32_in{ rec, field = "roughness", default = 0.8, lo = 0.0, hi = 1.0, what = "0 to 1" },
+            metallic = try read_f32_in{ rec, field = "metallic", default = 0.0, lo = 0.0, hi = 1.0, what = "0 to 1" },
+            emissive = try data::get_vec3_or{ rec, field = "emissive", default = math::vec3::zero{} },
+            emissive_strength = try read_f32_in{ rec, field = "emissive_strength", default = 1.0, lo = 0.0, hi = 1000.0, what = "0 to 1000" },
+            alpha = try read_alpha_mode{ rec },
+            cutoff = try read_f32_in{ rec, field = "cutoff", default = 0.5, lo = 0.0, hi = 1.0, what = "0 to 1" },
+            two_sided = try data::get_bool_or{ rec, field = "two_sided", default = false },
+            detail = try data::get_string_or{ rec, field = "detail", default = "" },
+            detail_scale = try read_f32_in{ rec, field = "detail_scale", default = 1.0, lo = 0.01, hi = 1000.0, what = "meters per tile, 0.01 to 1000" },
+            triplanar = try data::get_bool_or{ rec, field = "triplanar", default = false },
+            wind = try read_f32_in{ rec, field = "wind", default = 0.0, lo = 0.0, hi = 10.0, what = "meters, 0 to 10" },
+            translucency = try read_f32_in{ rec, field = "translucency", default = 0.0, lo = 0.0, hi = 1.0, what = "0 to 1" },
+        }
+        if def.name.len == 0 { return bad_field{ id = rec.id, name = rec.name, field = "name", what = "the GLB material name it matches" } }
+        if not is_unit_color{ c = def.color } { return bad_field{ id = rec.id, name = rec.name, field = "color", what = "sRGB, each 0 to 1" } }
+        if not is_unit_color{ c = def.emissive } { return bad_field{ id = rec.id, name = rec.name, field = "emissive", what = "sRGB, each 0 to 1 (emissive_strength scales it)" } }
+        if def.shading != Shading::foliage and (def.wind > 0.0 or def.translucency > 0.0) {
+            let field = if def.wind > 0.0 { "wind" } else { "translucency" }
+            return bad_field{ id = rec.id, name = rec.name, field, what = "foliage only (shading = \"foliage\")" }
+        }
+        if def.alpha != AlphaMode::mask and data::has_field{ rec, field = "cutoff" } {
+            return bad_field{ id = rec.id, name = rec.name, field = "cutoff", what = "alpha = \"mask\" only" }
+        }
+        if def.detail.len == 0 and (data::has_field{ rec, field = "detail_scale" } or def.triplanar) {
+            let field = if def.triplanar { "triplanar" } else { "detail_scale" }
+            return bad_field{ id = rec.id, name = rec.name, field, what = "a detail texture (detail = \"set\")" }
+        }
+        return def
+    }
+
+    fn read_terrain_layer_def { rec: data::Record } -> !TerrainLayerDef {
+        let material = try data::get_int{ rec, field = "material" }
+        if material < 0 or material > 254 { return bad_field{ id = rec.id, name = rec.name, field = "material", what = "a terrain material ID, 0 to 254" } }
+        let def = TerrainLayerDef{
+            id = rec.id,
+            material = @as(u8, material),
+            texture = try data::get_string{ rec, field = "texture" },
+            scale = try read_f32_in{ rec, field = "scale", default = 2.0, lo = 0.01, hi = 1000.0, what = "meters per tile, 0.01 to 1000" },
+            triplanar = try data::get_bool_or{ rec, field = "triplanar", default = false },
+            sharpness = try read_f32_in{ rec, field = "sharpness", default = 4.0, lo = 1.0, hi = 64.0, what = "1 (a crossfade) to 64" },
+        }
+        if def.texture.len == 0 { return bad_field{ id = rec.id, name = rec.name, field = "texture", what = "a texture set's name" } }
+        return def
+    }
+
+    // ---- writing (a definition back to its record: every field, defaults too, except the
+    // optional names a mesh leaves empty)
+
+    fn name_shape { shape: Shape } -> []u8 {
+        return match shape { box => "box", sphere => "sphere", cylinder => "cylinder", capsule => "capsule", cone => "cone" }
+    }
+
+    fn name_shading { shading: Shading } -> []u8 {
+        return match shading { default => "default", foliage => "foliage", skin => "skin", unlit => "unlit" }
+    }
+
+    fn name_alpha_mode { alpha: AlphaMode } -> []u8 {
+        return match alpha { opaque => "opaque", mask => "mask", blend => "blend" }
+    }
+
+    fn write_mesh_def { def: MeshDef, heap: *mut arena::Arena } -> !data::Record {
+        let mut b = data::new_builder{ heap }
+        let parts = try alloc::make(data::Value, arena::Arena){ realloc = arena::alloc, heap, count = def.parts.len }
+        for p at i in def.parts {
+            let mut pb = data::new_builder{ heap }
+            try data::put_string{ b = &pb, field = "shape", v = name_shape{ shape = p.shape } }
+            try data::put_vec3{ b = &pb, field = "size", v = p.size }
+            try data::put_vec3{ b = &pb, field = "at", v = p.at }
+            try data::put_quat{ b = &pb, field = "rot", v = p.rot }
+            try data::put_vec3{ b = &pb, field = "color", v = p.color }
+            try data::put_f32{ b = &pb, field = "emissive", v = p.emissive }
+            parts[i] = data::Value::block{ fields = try data::take_fields{ b = &pb } }
+        }
+        try data::put_list{ &b, field = "parts", items = parts }
+        if def.model.len > 0 { try data::put_string{ &b, field = "model", v = def.model } }
+        if def.glow.len > 0 {
+            let glow = try alloc::make(data::Value, arena::Arena){ realloc = arena::alloc, heap, count = def.glow.len }
+            for g at i in def.glow {
+                let mut gb = data::new_builder{ heap }
+                try data::put_string{ b = &gb, field = "node", v = g.node }
+                try data::put_f32{ b = &gb, field = "level", v = g.level }
+                glow[i] = data::Value::block{ fields = try data::take_fields{ b = &gb } }
+            }
+            try data::put_list{ &b, field = "glow", items = glow }
+        }
+        if def.face.len > 0 { try data::put_string{ &b, field = "face", v = def.face } }
+        try data::put_f32{ &b, field = "face_limit", v = def.face_limit }
+        if def.socket.len > 0 { try data::put_string{ &b, field = "socket", v = def.socket } }
+        return data::finish_record{ &b, kind = "mesh", id = def.id, name = def.name }
+    }
+
+    // `name` is the record's name (a MaterialDef keeps the GLB material name only).
+    fn write_material_def { def: MaterialDef, name: []u8, heap: *mut arena::Arena } -> !data::Record {
+        let mut b = data::new_builder{ heap }
+        try data::put_string{ &b, field = "name", v = def.name }
+        try data::put_string{ &b, field = "shading", v = name_shading{ shading = def.shading } }
+        try data::put_vec3{ &b, field = "color", v = def.color }
+        try data::put_f32{ &b, field = "opacity", v = def.opacity }
+        try data::put_f32{ &b, field = "roughness", v = def.roughness }
+        try data::put_f32{ &b, field = "metallic", v = def.metallic }
+        try data::put_vec3{ &b, field = "emissive", v = def.emissive }
+        try data::put_f32{ &b, field = "emissive_strength", v = def.emissive_strength }
+        try data::put_string{ &b, field = "alpha", v = name_alpha_mode{ alpha = def.alpha } }
+        if def.alpha == AlphaMode::mask { try data::put_f32{ &b, field = "cutoff", v = def.cutoff } }
+        try data::put_bool{ &b, field = "two_sided", v = def.two_sided }
+        if def.detail.len > 0 {
+            try data::put_string{ &b, field = "detail", v = def.detail }
+            try data::put_f32{ &b, field = "detail_scale", v = def.detail_scale }
+            try data::put_bool{ &b, field = "triplanar", v = def.triplanar }
+        }
+        if def.shading == Shading::foliage {
+            try data::put_f32{ &b, field = "wind", v = def.wind }
+            try data::put_f32{ &b, field = "translucency", v = def.translucency }
+        }
+        return data::finish_record{ &b, kind = "material", id = def.id, name }
+    }
+
+    fn write_terrain_layer_def { def: TerrainLayerDef, name: []u8, heap: *mut arena::Arena } -> !data::Record {
+        let mut b = data::new_builder{ heap }
+        try data::put_i32{ &b, field = "material", v = @as(i32, def.material) }
+        try data::put_string{ &b, field = "texture", v = def.texture }
+        try data::put_f32{ &b, field = "scale", v = def.scale }
+        try data::put_bool{ &b, field = "triplanar", v = def.triplanar }
+        try data::put_f32{ &b, field = "sharpness", v = def.sharpness }
+        return data::finish_record{ &b, kind = "terrain_layer", id = def.id, name }
+    }
+}

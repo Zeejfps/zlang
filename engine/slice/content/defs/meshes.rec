@@ -3,9 +3,16 @@
 // x, y, z; sphere, cylinder, capsule and cone: diameters in x and y, height in z; a cone's apex
 // is up). `rot` is (w, x, y, z). Colours are sRGB 0..1; `emissive` scales the colour as light.
 //
+// `model` names the GLB that draws instead (a file in content/models/, engine/slice/assets_src
+// builds them); the parts stay as the fallback and the shapes the model was fitted to. `glow`
+// lists the model's nodes whose emission follows the entity's light state (off while dormant),
+// `level` times what the material records give; `face` a node that turns toward the viewer
+// (at most `face_limit` degrees); `socket` the node a holder attaches to. game/README.md.
+//
 // IDs: meshes #1101-#11ff.
 
 mesh #1101 mesh_crate {
+    model = "crate.glb"
     parts = [
         { shape = "box", size = (0.8, 0.8, 0.8), at = (0.0, 0.0, 0.4), color = (0.58, 0.42, 0.24) },
         { shape = "box", size = (0.84, 0.84, 0.08), at = (0.0, 0.0, 0.76), color = (0.36, 0.24, 0.13) },
@@ -16,6 +23,7 @@ mesh #1101 mesh_crate {
 }
 
 mesh #1102 mesh_barrel {
+    model = "barrel.glb"
     parts = [
         { shape = "cylinder", size = (0.6, 0.6, 0.9), at = (0.0, 0.0, 0.45), color = (0.42, 0.26, 0.14) },
         { shape = "cylinder", size = (0.63, 0.63, 0.06), at = (0.0, 0.0, 0.15), color = (0.28, 0.28, 0.3) },
@@ -25,6 +33,9 @@ mesh #1102 mesh_barrel {
 }
 
 mesh #1103 mesh_lantern {
+    model = "lantern.glb"
+    glow = [ { node = "flame", level = 1.0 } ]
+    socket = "socket_handle"
     parts = [
         { shape = "cylinder", size = (0.18, 0.18, 0.03), at = (0.0, 0.0, 0.015), color = (0.22, 0.22, 0.24) },
         { shape = "cylinder", size = (0.13, 0.13, 0.18), at = (0.0, 0.0, 0.12), color = (1.0, 0.8, 0.45), emissive = 3.0 },
@@ -38,6 +49,7 @@ mesh #1103 mesh_lantern {
 }
 
 mesh #1104 mesh_coin {
+    model = "coin.glb"
     parts = [
         { shape = "cylinder", size = (0.09, 0.09, 0.012), at = (0.0, 0.0, 0.006), color = (0.95, 0.78, 0.25), emissive = 0.15 },
         { shape = "cylinder", size = (0.085, 0.085, 0.012), at = (0.012, 0.006, 0.018), color = (0.95, 0.78, 0.25), emissive = 0.15 },
@@ -46,6 +58,7 @@ mesh #1104 mesh_coin {
 }
 
 mesh #1105 mesh_apple {
+    model = "apple.glb"
     parts = [
         { shape = "sphere", size = (0.09, 0.09, 0.085), at = (0.0, 0.0, 0.045), color = (0.75, 0.1, 0.08) },
         { shape = "cylinder", size = (0.01, 0.01, 0.03), at = (0.0, 0.0, 0.1), color = (0.35, 0.22, 0.1) },
@@ -56,6 +69,8 @@ mesh #1105 mesh_apple {
 // Stones in a ring, three crossed logs, embers and a two-cone flame (the inner, brighter cone is
 // taller and thinner, so its tip shows above the outer one).
 mesh #1106 mesh_campfire {
+    model = "campfire.glb"
+    glow = [ { node = "flame", level = 1.0 }, { node = "glow", level = 0.6 } ]
     parts = [
         { shape = "sphere", size = (0.24, 0.2, 0.16), at = (0.55, 0.0, 0.06), color = (0.45, 0.44, 0.42) },
         { shape = "sphere", size = (0.22, 0.22, 0.15), at = (0.389, 0.389, 0.06), color = (0.5, 0.48, 0.45) },
@@ -76,6 +91,8 @@ mesh #1106 mesh_campfire {
 
 // A post with a stone foot, an arm and a hanging lamp at x = 0.42.
 mesh #1107 mesh_lamp_post {
+    model = "lamp_post.glb"
+    glow = [ { node = "glow", level = 1.0 } ]
     parts = [
         { shape = "box", size = (0.35, 0.35, 0.15), at = (0.0, 0.0, 0.075), color = (0.45, 0.44, 0.42) },
         { shape = "box", size = (0.14, 0.14, 2.6), at = (0.0, 0.0, 1.3), color = (0.32, 0.21, 0.12) },
@@ -92,6 +109,7 @@ mesh #1107 mesh_lamp_post {
 // the roof) and a stone chimney. The floor is 0.1 m: a step the
 // player walks over.
 mesh #1108 mesh_cabin {
+    model = "cabin.glb"
     parts = [
         { shape = "box", size = (6.0, 5.0, 0.1), at = (0.0, 0.0, 0.05), color = (0.36, 0.25, 0.15) },
         { shape = "box", size = (0.2, 5.0, 2.6), at = (-2.9, 0.0, 1.3), color = (0.47, 0.33, 0.2) },
@@ -123,6 +141,9 @@ mesh #1108 mesh_cabin {
 // Warden Mara: a cloak cone over a capsule body, scarf, head, small dark eyes and a nose (so she
 // faces +X), sleeves and hands, a belt with a buckle, a satchel on its strap, hat.
 mesh #1109 mesh_mara {
+    model = "mara.glb"
+    face = "head"
+    face_limit = 70.0
     parts = [
         { shape = "cone", size = (0.8, 0.8, 1.3), at = (0.0, 0.0, 0.65), color = (0.2, 0.28, 0.23) },
         { shape = "capsule", size = (0.5, 0.5, 1.5), at = (0.0, 0.0, 0.75), color = (0.26, 0.34, 0.28) },
@@ -147,6 +168,8 @@ mesh #1109 mesh_mara {
 
 // The sentinel: a glowing orb in two dark rings. Its emissive is off while dormant.
 mesh #1110 mesh_sentinel {
+    model = "sentinel.glb"
+    glow = [ { node = "core", level = 0.85 } ]
     parts = [
         { shape = "sphere", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25), color = (0.45, 0.75, 1.0), emissive = 2.5 },
         { shape = "cylinder", size = (0.62, 0.62, 0.04), at = (0.0, 0.0, 0.25), color = (0.2, 0.22, 0.26) },
@@ -155,6 +178,7 @@ mesh #1110 mesh_sentinel {
 }
 
 mesh #1111 mesh_pedestal {
+    model = "pedestal.glb"
     parts = [
         { shape = "box", size = (0.8, 0.8, 0.12), at = (0.0, 0.0, 0.06), color = (0.42, 0.41, 0.4) },
         { shape = "box", size = (0.55, 0.55, 0.78), at = (0.0, 0.0, 0.51), color = (0.48, 0.47, 0.45) },
@@ -170,6 +194,7 @@ mesh #1111 mesh_pedestal {
 // Timber frames hold the corridor and the chamber. The floors' tops stand 3 cm above z = 0 (the
 // collision's floor): the terrain's pad is at z = 0 under them, and the two z-fought.
 mesh #1112 mesh_mine_kit {
+    model = "mine_kit.glb"
     parts = [
         { shape = "box", size = (19.0, 5.0, 0.53), at = (-9.5, 0.0, -0.235), color = (0.3, 0.27, 0.24) },
         { shape = "box", size = (19.0, 1.0, 3.0), at = (-9.5, 2.0, 1.5), color = (0.36, 0.33, 0.3) },

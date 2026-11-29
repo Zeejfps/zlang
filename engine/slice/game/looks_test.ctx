@@ -1,0 +1,447 @@
+// Mesh records' models, material records and terrain layers (looks.ctx): parse, defaults, errors,
+// round trips through text, and the content against the files: every GLB in content/models is
+// named by a mesh, every node a mesh names is in its GLB, every material name the models use and
+// assets_src/README.md lists has a record, every texture set named is one texture_tool makes.
+namespace game_tests {
+    // ---- text helpers
+
+    fn find_from { text: []u8, part: []u8, from: usize } -> ?usize {
+        if part.len > text.len { return null }
+        for i in from..text.len - part.len + 1 {
+            if text[i..i + part.len] == part { return i }
+        }
+        return null
+    }
+
+    fn make_child_path { a: []u8, b: []u8, heap: *mut arena::Arena } -> ![]u8 {
+        let mut s = utf8::builder{ realloc = arena::alloc, heap }
+        try @fmt(&s, "{}/{}", a, b)
+        let path: []u8 = try list::take{ list = &s.bytes }
+        return path
+    }
+
+    fn read_text { mut fs: Fs, path: []u8, heap: *mut arena::Arena } -> ![]u8 {
+        let bytes: []u8 = try fs::read_all{ &fs, heap, realloc = arena::alloc, path }
+        return bytes
+    }
+
+    fn read_test_records { text: []u8, heap: *mut arena::Arena } -> !game::Defs {
+        let mut set = data::new_record_set{ heap }
+        try data::add_text{ &set, file = "looks.rec", text }
+        try data::resolve_names{ &set }
+        return game::read_defs{ set, heap }
+    }
+
+    // A GLB's JSON chunk.
+    fn find_glb_json { bytes: []u8 } -> ?[]u8 {
+        if bytes.len < 20 or bytes[0..4] != "glTF" { return null }
+        let n = @as(usize, bytes[12]) | (@as(usize, bytes[13]) << 8) | (@as(usize, bytes[14]) << 16) | (@as(usize, bytes[15]) << 24)
+        if 20 + n > bytes.len { return null }
+        return bytes[20..20 + n]
+    }
+
+    // The array `"key":[...]` of the JSON text's top-level object (scenes have a "nodes" of their
+    // own, deeper), brackets matched outside strings.
+    fn find_json_array { json: []u8, key: []u8, heap: *mut arena::Arena } -> !?[]u8 {
+        let mut s = utf8::builder{ realloc = arena::alloc, heap }
+        try @fmt(&s, "\"{}\":[", key)
+        let head: []u8 = utf8::view{ b = s }.bytes
+        let mut depth: i32 = 0
+        let mut in_string = false
+        let mut escaped = false
+        let mut open: ?usize = null
+        for c at i in json {
+            if in_string {
+                if escaped { escaped = false } else if c == '\\' { escaped = true } else if c == '"' { in_string = false }
+                continue
+            }
+            if c == '"' {
+                in_string = true
+                if depth == 1 and open == null and i + head.len <= json.len and json[i..i + head.len] == head {
+                    open = i + head.len - 1
+                }
+            } else if c == '[' or c == '{' {
+                depth = depth + 1
+            } else if c == ']' or c == '}' {
+                depth = depth - 1
+                if open is some{ value = at } {
+                    if depth == 1 and i > at { return json[at..i + 1] }
+                }
+            }
+        }
+        return null
+    }
+
+    // Whether `"name":"<name>"` is in `array` (a nodes or materials array: their objects' only
+    // "name" keys are their own).
+    fn has_json_name { array: []u8, name: []u8, heap: *mut arena::Arena } -> !bool {
+        let mut s = utf8::builder{ realloc = arena::alloc, heap }
+        try @fmt(&s, "\"name\":\"{}\"", name)
+        return find_from{ text = array, part = utf8::view{ b = s }.bytes, from = 0 } != null
+    }
+
+    fn make_content_dir { mut t: Test, heap: *mut arena::Arena } -> ![]u8 {
+        return make_child_path{ a = test::dir{ &t }, b = "../content", heap }
+    }
+
+    // ---- parse and defaults
+
+    #test
+    fn content_meshes_name_their_models_and_nodes { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let lantern = game::find_mesh_def{ defs = world.defs, id = find_id{ world, name = "mesh_lantern" } }
+        @require(&t, lantern != null)
+        @expect(&t, lantern.model == "lantern.glb")
+        @require(&t, lantern.glow.len == 1)
+        @expect(&t, lantern.glow[0].node == "flame")
+        @expect(&t, lantern.glow[0].level == 1.0)
+        @expect(&t, lantern.socket == "socket_handle")
+        @expect(&t, lantern.face == "")
+        @expect(&t, lantern.parts.len == 8)
+        let mara = game::find_mesh_def{ defs = world.defs, id = find_id{ world, name = "mesh_mara" } }
+        @require(&t, mara != null)
+        @expect(&t, mara.face == "head")
+        @expect(&t, mara.face_limit == 70.0)
+        @expect(&t, mara.glow.len == 0)
+        let sentinel = game::find_mesh_def{ defs = world.defs, id = find_id{ world, name = "mesh_sentinel" } }
+        @require(&t, sentinel != null)
+        @require(&t, sentinel.glow.len == 1)
+        @expect(&t, sentinel.glow[0].node == "core")
+        let campfire = game::find_mesh_def{ defs = world.defs, id = find_id{ world, name = "mesh_campfire" } }
+        @require(&t, campfire != null)
+        @expect(&t, campfire.glow.len == 2)
+        for m in list::items{ list = world.defs.meshes } {
+            @expect(&t, m.model.len > 0)
+            @expect(&t, m.parts.len > 0)
+        }
+    }
+
+    #test
+    fn content_materials_and_layers_load { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let glass = game::find_material{ defs = world.defs, name = "glass" }
+        @require(&t, glass != null)
+        @expect(&t, glass.alpha == game::AlphaMode::blend)
+        @expect(&t, glass.two_sided)
+        @expect(&t, glass.roughness < 0.1)
+        let leaves = game::find_material{ defs = world.defs, name = "leaves" }
+        @require(&t, leaves != null)
+        @expect(&t, leaves.shading == game::Shading::foliage)
+        @expect(&t, leaves.wind > 0.0)
+        let flame = game::find_material{ defs = world.defs, name = "flame" }
+        @require(&t, flame != null)
+        @expect(&t, flame.shading == game::Shading::unlit)
+        @expect(&t, flame.emissive_strength == 3.0)
+        let wood = game::find_material{ defs = world.defs, name = "wood" }
+        @require(&t, wood != null)
+        @expect(&t, wood.detail == "wood_planks")
+        @expect(&t, wood.triplanar)
+        @expect(&t, game::find_material{ defs = world.defs, name = "marble" } == null)
+        // A material by its record ID too.
+        let by_id = game::find_material_def{ defs = world.defs, id = find_id{ world, name = "mat_wood" } }
+        @expect(&t, by_id == wood)
+        // Terrain IDs 0..4 each have a layer; rock is triplanar.
+        for m in 0..5 {
+            @expect(&t, game::find_terrain_layer{ defs = world.defs, material = @as(u8, m) } != null)
+        }
+        let rock = game::find_terrain_layer{ defs = world.defs, material = 1 }
+        @require(&t, rock != null)
+        @expect(&t, rock.texture == "rock")
+        @expect(&t, rock.triplanar)
+        @expect(&t, game::find_terrain_layer{ defs = world.defs, material = 5 } == null)
+    }
+
+    const DEFAULTS: []u8 =
+        \\mesh #10 plain_mesh { parts = [ { shape = "box", size = (1.0, 1.0, 1.0) } ] }
+        \\material #11 plain_material { name = "plain" }
+        \\terrain_layer #12 plain_layer { material = 7 texture = "grass" }
+
+    #test
+    fn defaults_fill_what_records_leave_out { mut t: Test, mut mem: Mem } -> ! {
+        let mut recs = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let defs = try read_test_records{ text = DEFAULTS, heap = &recs }
+        let mesh = game::find_mesh_def{ defs, id = (data::parse_id{ text = "#10" } ifnull data::NONE) }
+        @require(&t, mesh != null)
+        @expect(&t, mesh.model == "")
+        @expect(&t, mesh.glow.len == 0)
+        @expect(&t, mesh.face == "")
+        @expect(&t, mesh.socket == "")
+        @expect(&t, mesh.face_limit == 70.0)
+        @expect(&t, mesh.name == "plain_mesh")
+        let m = game::find_material{ defs, name = "plain" }
+        @require(&t, m != null)
+        @expect(&t, m.shading == game::Shading::default)
+        @expect(&t, m.color == math::vec3::splat{ s = 1.0 })
+        @expect(&t, m.opacity == 1.0)
+        @expect(&t, m.roughness == 0.8)
+        @expect(&t, m.metallic == 0.0)
+        @expect(&t, m.emissive == math::vec3::zero{})
+        @expect(&t, m.emissive_strength == 1.0)
+        @expect(&t, m.alpha == game::AlphaMode::opaque)
+        @expect(&t, m.cutoff == 0.5)
+        @expect(&t, not m.two_sided)
+        @expect(&t, m.detail == "")
+        @expect(&t, m.detail_scale == 1.0)
+        @expect(&t, not m.triplanar)
+        @expect(&t, m.wind == 0.0)
+        @expect(&t, m.translucency == 0.0)
+        let l = game::find_terrain_layer{ defs, material = 7 }
+        @require(&t, l != null)
+        @expect(&t, l.scale == 2.0)
+        @expect(&t, not l.triplanar)
+        @expect(&t, l.sharpness == 4.0)
+    }
+
+    // ---- errors name the record
+
+    fn expect_bad_field { mut t: Test, text: []u8, name: []u8, field: []u8, heap: *mut arena::Arena } {
+        let found = read_test_records{ text, heap }
+        @expect(&t, found is game::bad_field)
+        if found is game::bad_field{ name = got, field = got_field } {
+            @expect(&t, got == name)
+            @expect(&t, got_field == field)
+        }
+    }
+
+    #test
+    fn bad_values_are_errors_naming_the_record { mut t: Test, mut mem: Mem } -> ! {
+        let mut recs = try data::reserve_arena{ &mem, size = 16 << 20 }
+        expect_bad_field{ &t, heap = &recs, name = "shiny", field = "shading",
+            text = "material #11 shiny { name = \"shiny\" shading = \"glossy\" }" }
+        expect_bad_field{ &t, heap = &recs, name = "see_through", field = "alpha",
+            text = "material #11 see_through { name = \"x\" alpha = \"clear\" }" }
+        expect_bad_field{ &t, heap = &recs, name = "windy", field = "wind",
+            text = "material #11 windy { name = \"x\" wind = 0.1 }" }
+        expect_bad_field{ &t, heap = &recs, name = "rough", field = "roughness",
+            text = "material #11 rough { name = \"x\" roughness = 1.5 }" }
+        expect_bad_field{ &t, heap = &recs, name = "flat", field = "triplanar",
+            text = "material #11 flat { name = \"x\" triplanar = true }" }
+        expect_bad_field{ &t, heap = &recs, name = "twin", field = "name",
+            text = "material #11 one { name = \"x\" }\nmaterial #12 twin { name = \"x\" }" }
+        expect_bad_field{ &t, heap = &recs, name = "deep", field = "material",
+            text = "terrain_layer #12 deep { material = 255 texture = \"grass\" }" }
+        expect_bad_field{ &t, heap = &recs, name = "again", field = "material",
+            text = "terrain_layer #12 first { material = 1 texture = \"rock\" }\nterrain_layer #13 again { material = 1 texture = \"rock\" }" }
+        expect_bad_field{ &t, heap = &recs, name = "pathy", field = "model",
+            text = "mesh #10 pathy { model = \"models/crate.glb\" parts = [] }" }
+        expect_bad_field{ &t, heap = &recs, name = "not_glb", field = "model",
+            text = "mesh #10 not_glb { model = \"crate.gltf\" parts = [] }" }
+        expect_bad_field{ &t, heap = &recs, name = "no_model", field = "glow",
+            text = "mesh #10 no_model { glow = [ { node = \"flame\" } ] parts = [] }" }
+        expect_bad_field{ &t, heap = &recs, name = "no_model", field = "face",
+            text = "mesh #10 no_model { face = \"head\" parts = [] }" }
+    }
+
+    #test
+    fn a_missing_model_file_is_an_error_naming_the_record { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut recs = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let content = try make_content_dir{ &t, heap = &recs }
+        let defs = try read_test_records{ heap = &recs,
+            text = "mesh #10 real { model = \"crate.glb\" parts = [] }\nmesh #11 ghost { model = \"ghost.glb\" parts = [] }" }
+        let found = game::check_models{ &fs, defs, content_dir = content, heap = &recs }
+        @expect(&t, found is game::missing_model)
+        if found is game::missing_model{ id, name, model, path } {
+            @expect(&t, id == (data::parse_id{ text = "#11" } ifnull data::NONE))
+            @expect(&t, name == "ghost")
+            @expect(&t, model == "ghost.glb")
+            @expect(&t, contains_text{ text = path, part = "content/models/ghost.glb" })
+        }
+        // The content's own models are all there (load_world checks them too).
+        let ok_defs = try read_test_records{ heap = &recs, text = "mesh #10 real { model = \"crate.glb\" parts = [] }" }
+        @expect(&t, game::check_models{ &fs, defs = ok_defs, content_dir = content, heap = &recs } is ok)
+    }
+
+    // ---- round trips: definition -> record -> text -> record -> the same definition
+
+    fn write_text { rec: data::Record, heap: *mut arena::Arena } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        try data::write_record{ &b, rec }
+        let text: []u8 = utf8::view{ b }.bytes
+        return text
+    }
+
+    #test
+    fn every_mesh_material_and_layer_round_trips { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let mut meshes = 0
+        for def in list::items{ list = world.defs.meshes } {
+            let text = try write_text{ rec = try game::write_mesh_def{ def, heap = &scratch }, heap = &scratch }
+            let back = try data::read_records{ heap = &scratch, file = "mesh.rec", text }
+            @require(&t, back.len == 1)
+            let again = try game::read_mesh_def{ rec = back[0], heap = &scratch }
+            @expect(&t, again == def)
+            meshes = meshes + 1
+        }
+        @expect(&t, meshes == 18)
+        let mut materials = 0
+        for def in list::items{ list = world.defs.materials } {
+            let rec = data::find_record{ set = world.records, id = def.id } ifnull { return }
+            let text = try write_text{ rec = try game::write_material_def{ def, name = rec.name, heap = &scratch }, heap = &scratch }
+            let back = try data::read_records{ heap = &scratch, file = "material.rec", text }
+            @require(&t, back.len == 1)
+            @expect(&t, back[0].name == rec.name)
+            let again = try game::read_material_def{ rec = back[0] }
+            @expect(&t, again == def)
+            materials = materials + 1
+        }
+        @expect(&t, materials == 18)
+        let mut layers = 0
+        for def in list::items{ list = world.defs.terrain_layers } {
+            let rec = data::find_record{ set = world.records, id = def.id } ifnull { return }
+            let text = try write_text{ rec = try game::write_terrain_layer_def{ def, name = rec.name, heap = &scratch }, heap = &scratch }
+            let back = try data::read_records{ heap = &scratch, file = "layer.rec", text }
+            @require(&t, back.len == 1)
+            let again = try game::read_terrain_layer_def{ rec = back[0] }
+            @expect(&t, again == def)
+            layers = layers + 1
+        }
+        @expect(&t, layers == 5)
+        // A written mesh reads as authored: the lantern's text names its model and nodes.
+        let lantern = game::find_mesh_def{ defs = world.defs, id = find_id{ world, name = "mesh_lantern" } } ifnull { return }
+        let text = try write_text{ rec = try game::write_mesh_def{ def = lantern, heap = &scratch }, heap = &scratch }
+        @expect(&t, contains_text{ text, part = "model = \"lantern.glb\"" })
+        @expect(&t, contains_text{ text, part = "node = \"flame\"" })
+        @expect(&t, contains_text{ text, part = "socket = \"socket_handle\"" })
+    }
+
+    // ---- the content against the files
+
+    #test
+    fn every_model_is_named_and_every_named_node_exists { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 256 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let content = try make_content_dir{ &t, heap = &recs }
+        let models_dir = try make_child_path{ a = content, b = "models", heap = &recs }
+        let names = try fs::list{ &fs, heap = &recs, realloc = arena::alloc, path = models_dir }
+        let mut glbs = 0
+        let mut unnamed = utf8::builder{ realloc = arena::alloc, heap = &recs }
+        for name in names {
+            let n: []u8 = name
+            if n.len < 4 or n[n.len - 4..] != ".glb" { continue }
+            glbs = glbs + 1
+            let mut used = false
+            for m in list::items{ list = world.defs.meshes } {
+                if m.model == n { used = true }
+            }
+            if not used { try @fmt(&unnamed, "{} ", n) }
+        }
+        @expect(&t, utf8::view{ b = unnamed }.bytes == "")
+        @expect(&t, glbs == 18)
+        let mut unknown = utf8::builder{ realloc = arena::alloc, heap = &recs }
+        // Each glow, face and socket node is a node of the model's GLB; each material it uses
+        // has a record.
+        for m in list::items{ list = world.defs.meshes } {
+            let mark = arena::mark{ heap = scratch }
+            let path = try game::make_model_path{ content_dir = content, model = m.model, heap = &scratch }
+            let bytes: []u8 = try fs::read_all{ &fs, heap = &scratch, realloc = arena::alloc, path }
+            let json = find_glb_json{ bytes } ifnull { @expect(&t, false); continue }
+            let nodes = try find_json_array{ json, key = "nodes", heap = &scratch } ifnull { @expect(&t, false); continue }
+            for g in m.glow { @expect(&t, try has_json_name{ array = nodes, name = g.node, heap = &scratch }) }
+            if m.face.len > 0 { @expect(&t, try has_json_name{ array = nodes, name = m.face, heap = &scratch }) }
+            if m.socket.len > 0 { @expect(&t, try has_json_name{ array = nodes, name = m.socket, heap = &scratch }) }
+            let mats = try find_json_array{ json, key = "materials", heap = &scratch } ifnull { @expect(&t, false); continue }
+            let mut at: usize = 0
+            while true {
+                let k = find_from{ text = mats, part = "\"name\":\"", from = at } ifnull { break }
+                let start = k + 8
+                let end = find_from{ text = mats, part = "\"", from = start } ifnull { break }
+                let name = mats[start..end]
+                if game::find_material{ defs = world.defs, name } == null { try @fmt(&unknown, "{}:{} ", m.model, name) }
+                at = end + 1
+            }
+            arena::restore{ heap = &scratch, to = mark }
+        }
+        @expect(&t, utf8::view{ b = unknown }.bytes == "")
+    }
+
+    #test
+    fn every_material_name_in_assets_src_has_a_record { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let path = try make_child_path{ a = test::dir{ &t }, b = "../assets_src/README.md", heap = &recs }
+        let text = try read_text{ &fs, path, heap = &recs }
+        let begin = find_from{ text, part = "## Materials", from = 0 } ifnull { @expect(&t, false); return }
+        let end = find_from{ text, part = "\n## ", from = begin + 1 } ifnull { text.len }
+        let section = text[begin..end]
+        let mut names = 0
+        let mut missing = utf8::builder{ realloc = arena::alloc, heap = &recs }
+        let mut at: usize = 0
+        while at < section.len {
+            let eol = find_from{ text = section, part = "\n", from = at } ifnull { section.len }
+            let line = section[at..eol]
+            at = eol + 1
+            // Table rows: "| name | ...", not the header or its rule.
+            if line.len > 2 and line[0..2] == "| " {
+                let cut = find_from{ text = line, part = " |", from = 2 } ifnull { continue }
+                let name = line[2..cut]
+                if name == "name" or name.len == 0 or name[0] == '-' { continue }
+                if game::find_material{ defs = world.defs, name } == null { try @fmt(&missing, "{} ", name) }
+                names = names + 1
+            } else if line.len > 2 and line[0..2] == "- " {
+                // "- `rope`, `thatch` are defined but unused."
+                let stop = find_from{ text = line, part = " are defined", from = 0 } ifnull { continue }
+                let mut k: usize = 0
+                while true {
+                    let open = find_from{ text = line[0..stop], part = "`", from = k } ifnull { break }
+                    let close = find_from{ text = line[0..stop], part = "`", from = open + 1 } ifnull { break }
+                    let name = line[open + 1..close]
+                    if game::find_material{ defs = world.defs, name } == null { try @fmt(&missing, "{} ", name) }
+                    names = names + 1
+                    k = close + 1
+                }
+            }
+        }
+        @expect(&t, utf8::view{ b = missing }.bytes == "")
+        @expect(&t, names == 18)
+    }
+
+    #test
+    fn every_texture_set_named_is_one_the_texture_tool_makes { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let path = try make_child_path{ a = test::dir{ &t }, b = "../../trials/texture_tool/README.md", heap = &recs }
+        let text = try read_text{ &fs, path, heap = &recs }
+        let head = "For each material `NAME` in `"
+        let k = find_from{ text, part = head, from = 0 } ifnull { @expect(&t, false); return }
+        let start = k + head.len
+        let stop = find_from{ text, part = "`", from = start } ifnull { @expect(&t, false); return }
+        // " grass dirt ... " with spaces around, so each set is found as " name ".
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = &recs }
+        try @fmt(&b, " {} ", text[start..stop])
+        let sets: []u8 = utf8::view{ b }.bytes
+        let mut named = 0
+        for m in list::items{ list = world.defs.materials } {
+            if m.detail.len == 0 { continue }
+            @expect(&t, try is_texture_set{ sets, name = m.detail, heap = &recs })
+            named = named + 1
+        }
+        for l in list::items{ list = world.defs.terrain_layers } {
+            @expect(&t, try is_texture_set{ sets, name = l.texture, heap = &recs })
+            named = named + 1
+        }
+        @expect(&t, named == 9)
+    }
+
+    fn is_texture_set { sets: []u8, name: []u8, heap: *mut arena::Arena } -> !bool {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        try @fmt(&b, " {} ", name)
+        return find_from{ text = sets, part = utf8::view{ b }.bytes, from = 0 } != null
+    }
+}

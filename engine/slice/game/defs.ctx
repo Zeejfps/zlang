@@ -3,8 +3,8 @@
 // records' arena, as the records do.
 //
 // Record kinds read here: mesh, collision, item, prop, npc, fixture, player, quest, dialogue,
-// wake, bark, message, volume (its properties' parameters), worldspace. README.md lists their
-// fields.
+// wake, bark, message, volume (its properties' parameters), worldspace; material and
+// terrain_layer (looks.ctx). README.md lists their fields.
 namespace game {
     // A value a record has that the game can't use: `what` says what is expected.
     error bad_field{ id: data::Id, name: []u8, field: []u8, what: []u8 }
@@ -23,7 +23,27 @@ namespace game {
     // in x and height in z. `color` is sRGB 0..1; `emissive` scales the color as light emitted.
     struct MeshPart { shape: Shape, size: math::Vec3, at: math::Vec3, rot: math::Quat, color: math::Vec3, emissive: f32 }
 
-    struct MeshDef { id: data::Id, parts: []MeshPart }
+    // A GLB node whose emission follows the entity's light state (Drawable.emissive: 0 dormant, 1
+    // otherwise): the node's own primitives, not its children's. `level` multiplies the emission
+    // its material records give (1: as the material says).
+    struct GlowNode { node: []u8, level: f32 }
+
+    // `parts` are the procedural shapes: what draws when `model` is "" and the forward reference
+    // the model was built to. `model` is an asset name: a GLB file name in the content
+    // directory's `models/` ("crate.glb"), checked at load (check_models). The node names below
+    // name nodes of that GLB ("" none): `face` turns toward the viewer about its own pivot, at
+    // most `face_limit` degrees either way from the entity's +X; `socket` is where a holder
+    // attaches the model (the lantern's handle).
+    struct MeshDef {
+        id: data::Id,
+        name: []u8,
+        parts: []MeshPart,
+        model: []u8,
+        glow: []GlowNode,
+        face: []u8,
+        face_limit: f32,                // degrees, as written
+        socket: []u8,
+    }
 
     // Same size convention as MeshPart. No cylinder or cone: GAME.md's collision shapes are box,
     // sphere and capsule.
@@ -119,7 +139,7 @@ namespace game {
 
     struct MessageDef { id: data::Id, text: []u8 }
 
-    enum DefTable: u8 { entity, mesh, collision, dialogue, quest, wake, bark, volume, message }
+    enum DefTable: u8 { entity, mesh, collision, dialogue, quest, wake, bark, volume, message, material, terrain_layer }
 
     struct DefRef { table: DefTable, at: u32 }
 
@@ -133,6 +153,8 @@ namespace game {
         barks: list::List(BarkDef, arena::Arena),
         volumes: list::List(VolumeDef, arena::Arena),
         messages: list::List(MessageDef, arena::Arena),
+        materials: list::List(MaterialDef, arena::Arena),
+        terrain_layers: list::List(TerrainLayerDef, arena::Arena),
         by_id: map::Map(data::Id, DefRef, arena::Arena),
         player: PlayerDef,
         world_title: []u8,
@@ -196,6 +218,8 @@ namespace game {
             barks = list::new(BarkDef){ realloc = arena::alloc, heap },
             volumes = list::new(VolumeDef){ realloc = arena::alloc, heap },
             messages = list::new(MessageDef){ realloc = arena::alloc, heap },
+            materials = list::new(MaterialDef){ realloc = arena::alloc, heap },
+            terrain_layers = list::new(TerrainLayerDef){ realloc = arena::alloc, heap },
             by_id = map::make(data::Id, DefRef){ realloc = arena::alloc, heap },
             player = make_default_player_def{},
             world_title = "",
@@ -251,6 +275,20 @@ namespace game {
                 let def = MessageDef{ id = rec.id, text = try data::get_string{ rec, field = "text" } }
                 try add_ref{ &defs, id = rec.id, table = DefTable::message, at = defs.messages.len }
                 try list::push{ list = &defs.messages, item = def }
+            } else if rec.kind == "material" {
+                let def = try read_material_def{ rec }
+                if find_material{ defs, name = def.name } is some {
+                    return bad_field{ id = rec.id, name = rec.name, field = "name", what = "a material name no other material record has" }
+                }
+                try add_ref{ &defs, id = rec.id, table = DefTable::material, at = defs.materials.len }
+                try list::push{ list = &defs.materials, item = def }
+            } else if rec.kind == "terrain_layer" {
+                let def = try read_terrain_layer_def{ rec }
+                if find_terrain_layer{ defs, material = def.material } is some {
+                    return bad_field{ id = rec.id, name = rec.name, field = "material", what = "a terrain material ID no other terrain_layer record has" }
+                }
+                try add_ref{ &defs, id = rec.id, table = DefTable::terrain_layer, at = defs.terrain_layers.len }
+                try list::push{ list = &defs.terrain_layers, item = def }
             } else if rec.kind == "worldspace" {
                 defs.world_title = try data::get_string_or{ rec, field = "title", default = rec.name }
             }
@@ -370,7 +408,48 @@ namespace game {
                 emissive = try data::get_f32_or{ rec = b, field = "emissive", default = 0.0 },
             }
         }
-        return MeshDef{ id = rec.id, parts }
+        let model = try data::get_string_or{ rec, field = "model", default = "" }
+        if model.len > 0 and not is_model_name{ name = model } {
+            return bad_field{ id = rec.id, name = rec.name, field = "model", what = "a GLB file name in models/, no directories (\"crate.glb\")" }
+        }
+        let glow_blocks = try read_blocks{ rec, field = "glow", heap }
+        let glow = try alloc::make(GlowNode, arena::Arena){ realloc = arena::alloc, heap, count = glow_blocks.len }
+        for b at i in glow_blocks {
+            glow[i] = GlowNode{
+                node = try data::get_string{ rec = b, field = "node" },
+                level = try data::get_f32_or{ rec = b, field = "level", default = 1.0 },
+            }
+            if glow[i].node.len == 0 or not (glow[i].level >= 0.0) {
+                return bad_field{ id = rec.id, name = rec.name, field = "glow", what = "blocks { node = \"name\", level = 0 or more }" }
+            }
+        }
+        let def = MeshDef{
+            id = rec.id,
+            name = rec.name,
+            parts,
+            model,
+            glow,
+            face = try data::get_string_or{ rec, field = "face", default = "" },
+            face_limit = try data::get_f32_or{ rec, field = "face_limit", default = 70.0 },
+            socket = try data::get_string_or{ rec, field = "socket", default = "" },
+        }
+        if not (def.face_limit >= 0.0 and def.face_limit <= 180.0) {
+            return bad_field{ id = rec.id, name = rec.name, field = "face_limit", what = "degrees, 0 to 180" }
+        }
+        if model.len == 0 {
+            let field = if glow.len > 0 { "glow" } else if def.face.len > 0 { "face" } else if def.socket.len > 0 { "socket" } else { "" }
+            if field.len > 0 { return bad_field{ id = rec.id, name = rec.name, field, what = "a model's node: the record names no model" } }
+        }
+        return def
+    }
+
+    // A GLB file name with no directory part: what `model` holds.
+    fn is_model_name { name: []u8 } -> bool {
+        if name.len <= 4 or name[name.len - 4..] != ".glb" { return false }
+        for c in name {
+            if c == '/' or c == '\\' or c == ':' { return false }
+        }
+        return name[0] != '.'
     }
 
     fn read_collision_def { rec: data::Record, heap: *mut arena::Arena } -> !CollisionDef {

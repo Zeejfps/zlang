@@ -37,9 +37,16 @@ fn find_interior { world: World, pos: world::Pos } -> ?Interior
 fn find_target { world: World } -> ?data::Id                       // what the crosshair is on
 fn find_tick { world: World } -> u64
 fn find_entity_def / find_mesh_def / find_collision_def { defs: Defs, id: data::Id } -> ?EntityDef / ?MeshDef / ?CollisionDef
+fn find_material { defs: Defs, name: []u8 } -> ?MaterialDef        // by GLB material name
+fn find_material_def { defs: Defs, id: data::Id } -> ?MaterialDef
+fn find_terrain_layer { defs: Defs, material: u8 } -> ?TerrainLayerDef   // by terrain material ID
+fn make_model_path { content_dir: []u8, model: []u8, heap: *mut arena::Arena } -> ![]u8   // content_dir/models/model
+fn check_models { mut fs: Fs, defs: Defs, content_dir: []u8, heap: *mut arena::Arena } -> !
+fn write_mesh_def { def: MeshDef, heap } / write_material_def / write_terrain_layer_def { def, name, heap } -> !data::Record
 fn write_delta_text / write_dump_text { world: World, heap: *mut arena::Arena } -> ![]u8
 fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena::Arena } -> !LoadReport
 ```
+- `load_world` fails with `missing_model{ id, name, model, path }` when a mesh record's model file isn't there (`check_models`).
 - `load_world`: `heap` holds the tables (keep it in `main`, never moved); `recs` holds records and typed definitions for the World's life. `ground` gives the terrain height: `on_ground = true` placements and volumes get z = ground + their z. The trial passes flat 12 m.
 - `save_state`, `dump_world`, `load_state` use `scratch` and give it back on success. On an error the payload may point into `scratch` or `recs`: report it before resetting them.
 - `load_state`: parses the delta, copies the baseline, applies, and only then replaces `world.now`; on an error the world is as it was. `LoadReport { dropped, dropped_ids: [8]data::Id, unused }`: stale changes (authored entities gone) and changes of kinds this game lacks. Not fatal. Resets `prev` to the loaded transforms and clears contacts.
@@ -82,15 +89,28 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - Physics: walk `w.now.bodies` (Transform + `find_collision_def{ defs = w.defs, id = body.collision }`). `BodyKind::fixed` (`"static"` in records), `dynamic`, `kinematic`, `character` (the player: a character controller fed by Mover, capsule from `col_player`, numbers in `w.defs.player`).
 - `Hud { location, prompt, highlight, quest_title, objective, toast, talking, speaker, line, choices: [][]u8, inventory_open, inventory: [][]u8 }`. Strings in the per-frame arena or the records.
 
+## Looks (looks.ctx; read by the view, never by game logic)
+- `MeshDef { id, name, parts, model, glow: []GlowNode{ node, level }, face, face_limit (degrees), socket }`. `model` "" draws the parts.
+- `MaterialDef { id, name, shading: Shading, color, opacity, roughness, metallic, emissive, emissive_strength, alpha: AlphaMode, cutoff, two_sided, detail, detail_scale, triplanar, wind, translucency }`.
+- `TerrainLayerDef { id, material: u8, texture, scale, triplanar, sharpness }`. Typed here, not in `engine/slice/terrain` (that package types what its loader and scatter read; the view reads these).
+- A GLB material with no record: the view writes a warning line naming the model and the material, and uses the GLB's own factors.
+- The `write_*` fns give a definition back as its record (every field); tests round-trip all content through text (`looks_test.ctx`).
+
 ## Conventions
 - Entity frame: origin at the entity's base, +X forward, Z up. `rot` (w, x, y, z).
 - Mesh parts and collision shapes are centred on `at`; `size` is the full extent: box x, y, z; sphere, cylinder, capsule and cone diameters in x and y, height in z (a capsule's z is its whole height; a cone's apex is up). Colours sRGB 0..1; `emissive` scales the colour as emitted light.
-- IDs: game content `#1`-`#6fff` (meshes `#11xx`, collision `#12xx`, definitions `#13xx`, messages `#14xx`, quests `#15xx`, dialogue `#16xx`, wakes `#17xx`, barks `#18xx`, volumes `#19xx`, placements `#20xx` cell (0,0), `#22xx` cell (-1,0)). `#7000`-`#7fff` is `content/terrain`'s (terrain/README.md): game content stays out of it. One record set: IDs and names unique across it. The shell's physics sync numbers round static shapes for Box3D alone from `0x4000_0000_0000_0000` up: inside the authored space (top bit 0), far above any record, never in data (../README.md, The sync).
+- IDs: game content `#1`-`#6fff` (meshes `#11xx`, collision `#12xx`, definitions `#13xx`, messages `#14xx`, quests `#15xx`, dialogue `#16xx`, wakes `#17xx`, barks `#18xx`, volumes `#19xx`, materials `#1axx`, placements `#20xx` cell (0,0), `#22xx` cell (-1,0)). `#7000`-`#7fff` is `content/terrain`'s (terrain/README.md): game content stays out of it. One record set: IDs and names unique across it. The shell's physics sync numbers round static shapes for Box3D alone from `0x4000_0000_0000_0000` up: inside the authored space (top bit 0), far above any record, never in data (../README.md, The sync).
 - Text is ASCII (the HUD font).
 
 ## Record kinds (engine/slice/content)
 - `worldspace { title cells }`; `session {}` (one; holds Clock and Toast).
-- `mesh { parts = [ { shape size at rot color emissive } ] }`. `shape` is a string: "box", "sphere", "cylinder", "capsule", "cone".
+- `mesh { parts = [ { shape size at rot color emissive } ] model glow = [ { node level } ] face face_limit socket }`. `shape` is a string: "box", "sphere", "cylinder", "capsule", "cone".
+  - `model`: an asset name, a GLB file name in `<content>/models/` ("crate.glb"; no directories, ends `.glb`). Optional: without it the parts draw. A missing file is a load error naming the record.
+  - `glow`: nodes whose emission follows the light state (Drawable.emissive: off while dormant); `level` (default 1) multiplies the material's emission. The node's own primitives, not its children.
+  - `face`: a node that turns toward the viewer about its pivot, at most `face_limit` degrees (default 70) from +X. `socket`: the node a holder attaches the model by.
+  - `glow`, `face`, `socket` without `model` are errors. The parts stay in every record: the fallback, and the shapes collision and the model were fitted to.
+- `material { name shading color opacity roughness metallic emissive emissive_strength alpha cutoff two_sided detail detail_scale triplanar wind translucency }` (content/defs/materials.rec). `name`: the GLB material name (unique). Defaults: shading "default" ("foliage", "skin", "unlit"), color (1, 1, 1) multiplying the vertex colour, opacity 1, roughness 0.8, metallic 0, emissive (0, 0, 0) sRGB × emissive_strength 1, alpha "opaque" ("mask", "blend"), cutoff 0.5 (mask only), two_sided false, detail "" (a texture set: texture_tool's NAME_color/normal/orm.ktx2), detail_scale 1 m per tile, triplanar false (both need detail), wind 0 m and translucency 0 (foliage only).
+- `terrain_layer { material texture scale triplanar sharpness }` (content/terrain/layers.rec, IDs #7040-#7044): one per terrain material ID 0-254, unique. `texture` a texture set; defaults scale 2 m per tile, triplanar false (on steep slopes), sharpness 4 (height blend: 1 a crossfade, up to 64).
 - `collision { mesh body shapes = [ { shape size at rot } ] mass friction restitution }`. `body`: "static", "dynamic", "kinematic", "character". Shapes "box", "sphere", "capsule".
 - Definitions `item`, `prop`, `npc`, `fixture`, `player`: `title mesh collision focus light = { color radius at intensity } stackable dialogue follow = { distance hover speed }`. `player` adds `walk_speed run_speed jump_height air_control eye_height radius height interact_range interact_cone pitch_limit` (degrees).
 - `placement { def pos rot on_ground yaw (player, radians) count (items) dormant }`.
@@ -118,6 +138,10 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - **The player's def kind is `player`, its body `character`.** Why: GAME.md's static/dynamic/kinematic has no character controller.
 - **One record set for all content, terrain's included.** Why: `@name` resolves across files; ID ranges keep agents apart.
 - **Saves carry their schema; older ones are migrated** (`migrate_delta`, world.ctx): `SCHEMA` = 2. Schema 1 → 2: Talk's `node` was the node's index in its dialogue's list and becomes that node's key, looked up through the dialogue the row names (an index past the list: a key no node has, so the talk ends); schema 2's `Origin` needs nothing (a save without one builds physics at the player's cell, as schema 1 did). A schema below 1 or above `SCHEMA` is refused (`wrong_schema`). Why: PLAN.md, Saves (migrations are ctxlang functions over the delta's records, run after `resolve_delta`, before applying); a quick save from before a7e50151 still loads. `save_test.ctx`, `a_schema_1_talk_is_migrated_to_its_node_key`.
+
+- **A mesh's `model` is an asset name, not a path.** Why: one GLB per asset in one flat directory (PLAN, File formats); a release archive maps the same name to an entry; records don't change when the content directory moves.
+- **Material records match GLB materials by name and carry no textures of their own beyond a shared detail set.** Why: the models' albedo is vertex colour (assets_src); 18 shared names cover every model, so one record retunes every use.
+- **Materials are definitions, not state.** Why: never change at run time; dumps and saves hold state tables only, so they are unchanged.
 
 ## Out of scope
 - Dropping items: GAME.md's controls have no drop key. Reason: nothing calls it; adding the Body back on drop is the inverse of `pick_up`.

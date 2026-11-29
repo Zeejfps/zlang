@@ -1,0 +1,51 @@
+// Terrain layers: how each terrain material ID (the materials PNGs' values, terrain.rec) looks.
+// Hand-written; the terrain tool doesn't touch this file. Typed in engine/slice/game (looks.ctx,
+// game::TerrainLayerDef): the terrain package types only what its loader and scatter read.
+//
+// `texture` names a texture set (engine/trials/texture_tool: NAME_color/normal/orm.ktx2),
+// `scale` meters per tile (each set's authored tile), `triplanar` projects from three axes where
+// the ground is steep (rock faces; the gentler materials stay planar and cheap), `sharpness` the
+// height blend between neighbours: 1 a plain crossfade, higher a narrower edge led by the
+// texture's height (orm alpha): stones and rock poke through, grass and soil fade.
+//
+// IDs: #7040-#7044 (terrain uses #7000-#7fff).
+
+terrain_layer #7040 terrain_layer_grass {
+    material = 0
+    texture = "grass"
+    scale = 2.0
+    triplanar = false
+    sharpness = 4.0
+}
+
+terrain_layer #7041 terrain_layer_rock {
+    material = 1
+    texture = "rock"
+    scale = 4.0
+    triplanar = true
+    sharpness = 8.0
+}
+
+terrain_layer #7042 terrain_layer_path {
+    material = 2
+    texture = "dirt"
+    scale = 2.0
+    triplanar = false
+    sharpness = 3.0
+}
+
+terrain_layer #7043 terrain_layer_gravel {
+    material = 3
+    texture = "gravel"
+    scale = 1.5
+    triplanar = false
+    sharpness = 6.0
+}
+
+terrain_layer #7044 terrain_layer_forest_floor {
+    material = 4
+    texture = "forest_floor"
+    scale = 2.0
+    triplanar = false
+    sharpness = 3.0
+}
