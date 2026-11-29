@@ -1,0 +1,291 @@
+// The program: load (records, terrain, the World, a --state delta, physics), then headless (the
+// script, --frames ticks, --shot, --dump) or windowed (the fixed-tick loop, input, render).
+namespace app {
+    // The renderer and the uploaded meshes, when there are any (windowed, or headless with shots).
+    struct Gfx { r: *mut render::Renderer, assets: *mut view::Assets }
+
+    // F5 / F9 (GAME.md, Controls) and F12.
+    const QUICK_SAVE: []u8 = "engine/slice/saves/quick.delta"
+    const SHOT_DIR: []u8 = "engine/slice/out"
+    // Windowed: at most this many ticks per frame; a longer stall drops time instead of
+    // catching up (a debugger break doesn't fast-forward the game).
+    const MAX_CATCH_UP: u32 = 5
+    // Frame times are counted after the window's first frames (it showing, the swapchain filling).
+    const WARMUP: u32 = 30
+
+    // Returns the exit code: 0, or 1 when a script line failed.
+    fn run_game {
+        mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::Gpu, physics: phys::Physics,
+        mut h: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, mut frames: arena::Arena, opts: Options,
+    } -> !i32 {
+        let set = try data::load_records{ &fs, heap = &recs, dir = opts.content }
+        let land = try terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set }
+        defer terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = land }
+        let mut world = try game::build_world{ records = set, heap = &h, recs = &recs, ground = world::sample_height{ terrain = land.terrain, _ } }
+        defer game::free_world{ &world }
+        if opts.state is some{ value = path } {
+            let report = try game::load_state{ &world, &fs, path, scratch = &scratch }
+            _ = @fmt(&io, "slice: state {} (dropped {}, unused {})\n", path, report.dropped, report.unused)
+        }
+        let mut sync = try new_sync{ physics, heap = &h, world, land }
+        defer free_sync{ &sync }
+        let mut trace = new_trace{ heap = &h }
+        defer free_trace{ &trace }
+        try watch_world{ &trace, world, sync }
+        _ = @fmt(&io, "slice: {} records, {} entities, {} cells, {} scatter; physics: {} static shapes, {} moving bodies, origin ({}, {}); tick {}\n",
+            data::count_records{ set }, data::count_rows{ table = world.now.instances }, land.fields.len, land.placements.len,
+            sync.statics, sync.moving.len, sync.pw.origin_cx, sync.pw.origin_cy, game::find_tick{ world })
+
+        let mut run = if opts.script is some{ value = path } { try read_script{ &fs, path, heap = &recs } } else { new_runner{ file = "" } }
+        defer free_runner{ &run }
+        if opts.headless and not has_shots{ run } and opts.shot == null {
+            return try run_headless{ &io, &fs, &world, &sync, &trace, &run, land, gfx = null, opts, &scratch, &frames }
+        }
+        let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
+            width = opts.width, height = opts.height, headless = opts.headless, title = "The Lost Lantern", ..
+        } }
+        defer render::destroy{ &r }
+        let mut assets = try view::load_assets{ &r, world, land, heap = &h }
+        defer view::free_assets{ &assets }
+        let gfx = Gfx{ r = &r, assets = &assets }
+        if opts.headless {
+            return try run_headless{ &io, &fs, &world, &sync, &trace, &run, land, gfx, opts, &scratch, &frames }
+        }
+        let code = try drive_script{ &io, &fs, &world, &sync, &trace, &run, land, gfx, &scratch, &frames }
+        if code != 0 { return code }
+        try run_window{ &io, &fs, &sdl, &world, &sync, &trace, land, gfx, opts, &scratch, &frames }
+        return 0
+    }
+
+    fn run_headless {
+        mut io: Io, mut fs: Fs, mut world: game::World, mut sync: Sync, mut trace: Trace, mut run: Runner,
+        land: terrain::Loaded, gfx: ?Gfx, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
+    } -> !i32 {
+        let code = try drive_script{ &io, &fs, &world, &sync, &trace, &run, land, gfx, &scratch, &frames }
+        if code != 0 { return code }
+        if opts.frames is some{ value = n } {
+            for _ in 0..n { try tick_with{ &io, &world, &sync, &trace, &run, keys = run.keys, presses = Presses{ .. }, scratch = &scratch } }
+        }
+        if opts.shot is some{ value = path } {
+            let g = gfx ifnull { return 1 }
+            try take_shot{ &io, &fs, gfx = g, world, land, path, frames = &frames }
+        }
+        if opts.dump is some{ value = path } {
+            make_parent_dirs{ &fs, path }
+            let lines = try game::dump_world{ world, &fs, path, scratch = &scratch }
+            _ = @fmt(&io, "tick {}: dumped {} ({} lines)\n", game::find_tick{ world }, path, lines)
+        }
+        return 0
+    }
+
+    // Runs the script's lines; returns 1 when one failed (it said why).
+    fn drive_script {
+        mut io: Io, mut fs: Fs, mut world: game::World, mut sync: Sync, mut trace: Trace, mut run: Runner,
+        land: terrain::Loaded, gfx: ?Gfx, mut scratch: arena::Arena, mut frames: arena::Arena,
+    } -> !i32 {
+        let lines = run.lines
+        for line in lines {
+            let out = run_line{ &io, &fs, &world, &sync, &trace, &run, land, line, scratch = &scratch } iferr err{ error } {
+                if error is script_failed { return 1 }
+                say_where{ &io, run, line }
+                _ = @fmt(&io, "{} (line: {})\n", error, line.text)
+                return 1
+            }
+            if out is shot{ path } {
+                let g = gfx ifnull {
+                    _ = fail_line{ &io, run, line, what = "no renderer for a shot" }
+                    return 1
+                }
+                try take_shot{ &io, &fs, gfx = g, world, land, path, frames = &frames }
+            }
+        }
+        return 0
+    }
+
+    // Draws the World now (no interpolation) and saves it as a PNG.
+    fn take_shot { mut io: Io, mut fs: Fs, gfx: Gfx, world: game::World, land: terrain::Loaded, path: []u8, mut frames: arena::Arena } -> ! {
+        make_parent_dirs{ &fs, path }
+        arena::reset{ heap = &frames }
+        let frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
+        try render::draw_frame{ r = gfx.r, frame }
+        try render::save_screenshot{ r = gfx.r, &fs, path }
+        arena::reset{ heap = &frames }
+        _ = @fmt(&io, "tick {}: shot {}\n", game::find_tick{ world }, path)
+    }
+
+    // ---- windowed
+
+    // What happened in the window since the last pump.
+    struct Events {
+        quit: bool,
+        resized: bool,
+        width: i32,
+        height: i32,
+        mouse_dx: f32,
+        mouse_dy: f32,
+        clicked: bool,
+        focus_lost: bool,
+        pressed: [sdl::NUM_SCANCODES]bool,
+    }
+
+    fn pump_window { mut sdl: sdl::Sdl, mut ev: Events } {
+        ev.quit = false
+        ev.resized = false
+        ev.mouse_dx = 0.0
+        ev.mouse_dy = 0.0
+        ev.clicked = false
+        ev.focus_lost = false
+        for &p in ev.pressed { p = false }
+        while true {
+            let e = sdl::poll{ &sdl } ifnull { break }
+            match e {
+                quit => { ev.quit = true }
+                close => { ev.quit = true }
+                resized{ width, height } => {
+                    ev.resized = true
+                    ev.width = width
+                    ev.height = height
+                }
+                focus{ gained } => { if not gained { ev.focus_lost = true } }
+                key{ down, repeat, scancode, keycode, mods } => {
+                    if down and not repeat and scancode >= 0 and scancode < @as(i32, sdl::NUM_SCANCODES) { ev.pressed[scancode] = true }
+                }
+                mouse_motion{ x, y, dx, dy, buttons } => {
+                    ev.mouse_dx = ev.mouse_dx + @as(f32, dx)
+                    ev.mouse_dy = ev.mouse_dy + @as(f32, dy)
+                }
+                mouse_button{ down, button, clicks, x, y } => { if down { ev.clicked = true } }
+                else => {}
+            }
+        }
+    }
+
+    fn read_keys { mut sdl: sdl::Sdl } -> Keys {
+        return Keys{
+            forward = plat::is_key_down{ &sdl, scancode = sdl::scan::W },
+            back = plat::is_key_down{ &sdl, scancode = sdl::scan::S },
+            left = plat::is_key_down{ &sdl, scancode = sdl::scan::A },
+            right = plat::is_key_down{ &sdl, scancode = sdl::scan::D },
+            jump = plat::is_key_down{ &sdl, scancode = sdl::scan::SPACE },
+            run = plat::is_key_down{ &sdl, scancode = sdl::scan::LSHIFT } or plat::is_key_down{ &sdl, scancode = sdl::scan::RSHIFT },
+        }
+    }
+
+    // Frame times; and the longest CPU parts of a frame: ticks, building the frame, draw_frame.
+    struct Stats { count: u32, sum: f64, max: f64, max_at: u32, min: f64, min_at: u32, ticks: f64, build: f64, draw: f64 }
+
+    // Fixed 60 Hz ticks from an accumulator; a frame each loop, blended by the leftover. Mouse
+    // motion goes into the look not yet ticked: the next tick's Input takes it, the frame shows it.
+    fn run_window {
+        mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut world: game::World, mut sync: Sync, mut trace: Trace,
+        land: terrain::Loaded, gfx: Gfx, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
+    } -> ! {
+        let tick_seconds = @as(f64, game::TICK)
+        try plat::set_relative_mouse{ &sdl, on = true }
+        let mut captured = true
+        let clock = plat::start_clock{ &sdl }
+        let mut last = plat::read_seconds{ &sdl, clock }
+        let mut acc: f64 = 0.0
+        let mut presses = Presses{ .. }
+        let mut look_yaw: f32 = 0.0
+        let mut look_pitch: f32 = 0.0
+        let mut count: u32 = 0
+        let mut shots: u32 = 0
+        let mut stats = Stats{ count = 0, sum = 0.0, max = 0.0, max_at = 0, min = 1.0e9, min_at = 0, ticks = 0.0, build = 0.0, draw = 0.0 }
+        let mut ev: Events
+        while true {
+            if opts.frames is some{ value = n } { if count >= n { break } }
+            pump_window{ &sdl, &ev }
+            if ev.quit or ev.pressed[sdl::scan::ESCAPE] { break }
+            if ev.resized {
+                try render::resize{ r = gfx.r, width = @as(u32, @max(ev.width, 1)), height = @as(u32, @max(ev.height, 1)) }
+            }
+            if ev.focus_lost and captured {
+                try plat::set_relative_mouse{ &sdl, on = false }
+                captured = false
+            }
+            if ev.clicked and not captured {
+                try plat::set_relative_mouse{ &sdl, on = true }
+                captured = true
+                ev.mouse_dx = 0.0
+                ev.mouse_dy = 0.0
+            }
+            if captured {
+                look_yaw = look_yaw - ev.mouse_dx * MOUSE_SENSITIVITY
+                look_pitch = look_pitch - ev.mouse_dy * MOUSE_SENSITIVITY
+            }
+            if ev.pressed[sdl::scan::E] { presses.interact = true }
+            if ev.pressed[sdl::scan::TAB] { presses.inventory = true }
+            if ev.pressed[sdl::scan::SPACE] { presses.jump = true }
+            for k in 0..4 { if ev.pressed[sdl::scan::N1 + @as(i32, k)] { presses.choice = @as(i32, k) + 1 } }
+            if ev.pressed[sdl::scan::F1 + 4] {
+                make_parent_dirs{ &fs, path = QUICK_SAVE }
+                let lines = try game::save_state{ world, &fs, path = QUICK_SAVE, scratch = &scratch }
+                _ = @fmt(&io, "tick {}: saved {} ({} lines)\n", game::find_tick{ world }, QUICK_SAVE, lines)
+            }
+            if ev.pressed[sdl::scan::F1 + 8] {
+                load_game{ &io, &fs, &world, &sync, &trace, land, path = QUICK_SAVE, &scratch } iferr err{ error } {
+                    _ = @fmt(&io, "tick {}: load {} failed: {}\n", game::find_tick{ world }, QUICK_SAVE, error)
+                }
+                acc = 0.0
+            }
+            if ev.pressed[sdl::scan::F12] {
+                let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+                try @fmt(&b, "{}/shot_{:04}.png", SHOT_DIR, shots)
+                shots = shots + 1
+                arena::reset{ heap = &frames }
+                try take_shot{ &io, &fs, gfx, world, land, path = utf8::view{ b }.bytes, &frames }
+            }
+            arena::reset{ heap = &scratch }
+
+            let now = plat::read_seconds{ &sdl, clock }
+            let dt = now - last
+            last = now
+            if count > WARMUP {
+                stats.count = stats.count + 1
+                stats.sum = stats.sum + dt
+                if dt > stats.max { stats.max = dt; stats.max_at = count }
+                if dt < stats.min { stats.min = dt; stats.min_at = count }
+            }
+            acc = acc + dt
+            let keys = read_keys{ &sdl }
+            let t0 = plat::read_seconds{ &sdl, clock }
+            let mut ticks: u32 = 0
+            while acc >= tick_seconds and ticks < MAX_CATCH_UP {
+                let input = make_input{ keys, presses, yaw_delta = look_yaw, pitch_delta = look_pitch }
+                presses = Presses{ .. }
+                look_yaw = 0.0
+                look_pitch = 0.0
+                try run_tick{ &io, &world, &sync, &trace, input, scratch = &scratch }
+                acc = acc - tick_seconds
+                ticks = ticks + 1
+            }
+            if acc >= tick_seconds { acc = 0.0 }
+            let alpha = @as(f32, acc / tick_seconds)
+            let t1 = plat::read_seconds{ &sdl, clock }
+            arena::reset{ heap = &frames }
+            let frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha, look = view::Look{ yaw = look_yaw, pitch = look_pitch }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
+            let t2 = plat::read_seconds{ &sdl, clock }
+            try render::draw_frame{ r = gfx.r, frame }
+            let t3 = plat::read_seconds{ &sdl, clock }
+            if count > WARMUP {
+                stats.ticks = @max(stats.ticks, t1 - t0)
+                stats.build = @max(stats.build, t2 - t1)
+                stats.draw = @max(stats.draw, t3 - t2)
+            }
+            count = count + 1
+        }
+        let secs = plat::read_seconds{ &sdl, clock }
+        _ = @fmt(&io, "slice: {} frames in {:.3} s, tick {}\n", count, secs, game::find_tick{ world })
+        if stats.count > 0 {
+            _ = @fmt(&io, "slice: frame time after {} warm-up frames: average {:.3} ms, max {:.3} ms (frame {}), min {:.3} ms (frame {})\n", WARMUP, stats.sum * 1000.0 / @as(f64, stats.count), stats.max * 1000.0, stats.max_at, stats.min * 1000.0, stats.min_at)
+            _ = @fmt(&io, "slice: longest parts: ticks {:.3} ms, building the frame {:.3} ms, draw_frame {:.3} ms\n", stats.ticks * 1000.0, stats.build * 1000.0, stats.draw * 1000.0)
+        }
+        if opts.shot is some{ value = path } { try take_shot{ &io, &fs, gfx, world, land, path, &frames } }
+        if opts.dump is some{ value = path } {
+            make_parent_dirs{ &fs, path }
+            let lines = try game::dump_world{ world, &fs, path, scratch = &scratch }
+            _ = @fmt(&io, "tick {}: dumped {} ({} lines)\n", game::find_tick{ world }, path, lines)
+        }
+    }
+}

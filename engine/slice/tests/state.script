@@ -1,0 +1,16 @@
+// Starts from a hand-written state (--state engine/slice/tests/state_start.delta): stage 20, the
+// lantern held, next to Mara. Finishes the quest in a few lines.
+//   bash engine/slice/run.sh --headless --state engine/slice/tests/state_start.delta --script engine/slice/tests/state.script
+step 10
+expect quest lost_lantern 20
+expect has lantern
+expect grounded
+expect near mara 3
+face mara
+press e
+expect talking
+press 1
+expect quest lost_lantern 30
+expect lacks lantern
+expect has item_coin 5
+expect toast Quest complete: The Lost Lantern

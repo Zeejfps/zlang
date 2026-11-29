@@ -125,8 +125,28 @@ namespace phys {
                 }
             }
         }
-        let target = add3{ a = add3{ a = feet, b = scale3{ v, s = dt } }, b = carry }
         let mut g: PlaneGather
+        if not c.grounded {
+            // In the air, a surface too steep to stand on is a wall for the velocity: the character
+            // can't push into it (and so climb it through the plane solve); gravity still slides it
+            // down along it.
+            g.count = 0
+            b3::b3World_CollideMover{ box3d = &w.physics, worldId = w.id, origin = feet, mover = &capsule, filter, fcn = gather_plane, context = @cast(*mut u8, &g) }
+            for k in 0..g.count {
+                let n = g.planes[k].plane.normal
+                if n.y < cos_limit and n.y > 0.0 {
+                    let flat = math::sqrtf{ x = n.x * n.x + n.z * n.z }
+                    if flat > 0.01 {
+                        let into = (v.x * n.x + v.z * n.z) / flat
+                        if into < 0.0 {
+                            v.x = v.x - into * n.x / flat
+                            v.z = v.z - into * n.z / flat
+                        }
+                    }
+                }
+            }
+        }
+        let target = add3{ a = add3{ a = feet, b = scale3{ v, s = dt } }, b = carry }
         for _ in 0..5 {
             g.count = 0
             b3::b3World_CollideMover{ box3d = &w.physics, worldId = w.id, origin = feet, mover = &capsule, filter, fcn = gather_plane, context = @cast(*mut u8, &g) }
@@ -151,7 +171,11 @@ namespace phys {
         }
 
         push_props{ &w, g = &g, feet, v = &v, mass = c.mass }
+        let rise = v.y
         v = b3::b3ClipVector{ vector = v, planes = &g.planes[0], count = g.count }
+        // In the air a surface never adds upward speed: a running jump into a slope doesn't launch
+        // the character up it (without this, jumps up the rim's 60° band gained 10 m).
+        if not was_grounded or jumped { v.y = @min(v.y, @max(rise, 0.0)) }
 
         // Ground: a ray down from the lower sphere's centre, past the feet by the snap distance
         // when it stood last tick (so it follows the ground down a step or a slope), to the feet

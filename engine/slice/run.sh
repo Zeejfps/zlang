@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Builds The Lost Lantern and runs it from the repository's root with the given arguments:
+#   bash engine/slice/run.sh                                   play (a window)
+#   bash engine/slice/run.sh --headless --script FILE          a scripted run, no window
+# Builds Box3D if needed, compiles the shaders, builds engine/slice/out/slice.exe and puts
+# SDL2.dll beside it. Build output goes to stderr; the game's own output to stdout.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$root"
+export PATH="/g/Dev/msys64/mingw64/bin:$PATH"
+
+lib=engine/third_party/box3d-042be58/build/libbox3d.a
+out=engine/slice/out
+exe="$out/slice.exe"
+mkdir -p "$out" engine/slice/saves
+
+bash engine/phys/build_box3d.sh >&2
+# ctxc doesn't relink for a changed archive alone: drop its cached exe when the archive is newer.
+if [ -f "$exe" ] && [ "$lib" -nt "$exe" ]; then
+    rm -f "$exe" ctxlang/build/run/slice-*/slice.exe
+fi
+bash engine/shaders/build.sh >&2
+kotor/tools/ctxc exe engine/slice -o "$exe" >&2
+[ -f "$out/SDL2.dll" ] || cp /g/Dev/msys64/mingw64/bin/SDL2.dll "$out/"
+exec "$exe" "$@"

@@ -1,0 +1,64 @@
+// The command line (DESIGN.md, Headless and LLM access):
+//
+//   slice [--headless] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE]
+//         [--dump FILE] [--content DIR]
+namespace app {
+    error bad_args{ why: []u8 }
+
+    struct Options {
+        headless: bool = false,
+        width: u32 = 1280,
+        height: u32 = 720,
+        state: ?[]u8 = null,
+        script: ?[]u8 = null,
+        frames: ?u32 = null,
+        shot: ?[]u8 = null,
+        dump: ?[]u8 = null,
+        content: []u8 = "engine/slice/content",
+    }
+
+    const USAGE: []u8 = "slice [--headless] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR]"
+
+    fn parse_u32 { s: []u8 } -> ?u32 {
+        if s.len == 0 or s.len > 9 { return null }
+        let mut n: u32 = 0
+        for c in s {
+            if c < '0' or c > '9' { return null }
+            n = n * 10 + @as(u32, c - '0')
+        }
+        return n
+    }
+
+    fn parse_options { args: Args } -> !Options {
+        let mut o = Options{ .. }
+        let mut i: usize = 0
+        while i < args.len {
+            let a = args[i]
+            if a == "--headless" {
+                o.headless = true
+            } else if a == "--size" or a == "--state" or a == "--script" or a == "--frames" or a == "--shot" or a == "--dump" or a == "--content" {
+                if i + 1 >= args.len { return bad_args{ why = a } }
+                let v = args[i + 1]
+                i = i + 1
+                if a == "--state" { o.state = v }
+                else if a == "--script" { o.script = v }
+                else if a == "--shot" { o.shot = v }
+                else if a == "--dump" { o.dump = v }
+                else if a == "--content" { o.content = v }
+                else if a == "--frames" { o.frames = parse_u32{ s = v } ifnull { return bad_args{ why = "--frames N" } } }
+                else {
+                    let mut x: ?usize = null
+                    for c at k in v { if c == 'x' and x == null { x = k } }
+                    let at = x ifnull { return bad_args{ why = "--size WxH" } }
+                    o.width = parse_u32{ s = v[..at] } ifnull { return bad_args{ why = "--size WxH" } }
+                    o.height = parse_u32{ s = v[at + 1..] } ifnull { return bad_args{ why = "--size WxH" } }
+                    if o.width == 0 or o.height == 0 { return bad_args{ why = "--size WxH" } }
+                }
+            } else {
+                return bad_args{ why = USAGE }
+            }
+            i = i + 1
+        }
+        return o
+    }
+}

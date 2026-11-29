@@ -1,0 +1,67 @@
+// The player's feel (GAME.md, Player numbers), measured through real physics:
+//   bash engine/slice/run.sh --headless --script engine/slice/tests/feel.script
+// Speeds are horizontal displacement per tick; apex is the highest feet z above the start;
+// drift the farthest from the start; steadiness the largest speed change between two ticks;
+// gap the feet's z less the terrain's (bilinear) height.
+
+// ---- walking and running on the outpost pad (flat), east
+step 10
+teleport 0 0 26 20 ground
+look 0 0
+step 10
+hold w
+step 30
+measure 60
+expect speed 4.45 4.55
+expect steady 0.01
+hold shift
+step 30
+measure 60
+expect speed 7.45 7.55
+expect steady 0.01
+release w
+release shift
+step 60
+
+// ---- a jump from standing: 1.1 m
+press space
+measure 80
+expect apex 1.0 1.15
+expect grounded
+
+// ---- standing still on a 34 degree slope (the north rim's foot): no slide, no jitter
+teleport 0 0 60 100 ground
+step 60
+probe
+measure 120
+expect drift 0.001
+expect grounded
+
+// ---- the rim can't be climbed, running and jumping at it for 15 s: the band above z 26 is
+// steeper than 50 degrees (z 22.8 at the start, 46 m at the crest)
+teleport 0 0 60 92 ground
+look 90 0
+step 10
+hold w
+hold shift
+hold space
+measure 900
+expect apex 0.0 12.0
+probe
+release w
+release shift
+release space
+
+// ---- across the cell border x = 0 on the path at a run, and the origin shift 16 m on:
+// no hitch in speed or height
+teleport 0 0 12 30.6 ground
+look 180 0
+step 10
+hold w
+hold shift
+step 30
+measure 240
+expect speed 7.45 7.55
+expect steady 0.01
+expect gap -0.01 0.01
+expect origin -1 0

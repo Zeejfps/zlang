@@ -1,0 +1,40 @@
+// Save in mid-air while running, load, and compare with the run that went on without the load.
+//   bash engine/slice/run.sh --headless --script engine/slice/tests/saveload.script
+step 30
+teleport 0 0 30 20 ground
+look 135 0
+step 10
+hold shift
+hold w
+step 30
+press space
+step 12
+probe
+save engine/slice/out/saveload/midair.delta
+step 90
+probe
+mark
+load engine/slice/out/saveload/midair.delta
+probe
+step 90
+probe
+expect matches_mark 0.001 0.0
+
+// Part 2: save while the crate stack is falling (bodies in motion, contacts mid-solve).
+release w
+release shift
+teleport 0 0 33.8 31 ground
+look 90 -10
+step 20
+hold shift
+hold w
+step 52
+release w
+release shift
+probe
+save engine/slice/out/saveload/tumbling.delta
+step 120
+mark
+load engine/slice/out/saveload/tumbling.delta
+step 120
+expect matches_mark 0.05 0.0

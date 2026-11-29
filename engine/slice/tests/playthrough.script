@@ -1,0 +1,113 @@
+// The Lost Lantern, start to finish, with real physics: run from the repository's root.
+//   bash engine/slice/run.sh --headless --script engine/slice/tests/playthrough.script
+// Shots and files go to engine/slice/out/playthrough/.
+
+// ---- start: the player lands on the terrain at the start, looking at the outpost
+step 30
+expect grounded
+expect origin 0 0
+expect quest lost_lantern 0
+shot engine/slice/out/playthrough/01_start.png
+
+// ---- to Mara, and accept
+goto_pos 0 0 40.6 33.0 0.3
+step 20
+face mara
+step 1
+shot engine/slice/out/playthrough/02_outpost_mara.png
+expect location Warden's Outpost
+press e
+expect talking
+shot engine/slice/out/playthrough/03_dialogue.png
+press 1
+expect quest lost_lantern 10
+expect not_talking
+
+// ---- the path west: a coin on the way, the cell border at x = 0 (one origin shift)
+hold shift
+goto_pos 0 0 20 32 1.0
+goto coin_2 1.0
+release shift
+step 20
+face coin_2
+press e
+expect has item_coin 1
+hold shift
+goto_pos 0 0 3 33 1.0
+goto_pos -1 0 110 36 1.0
+expect origin -1 0
+expect shifts 1
+goto_pos -1 0 86 42 1.0
+goto_pos -1 0 77 44 0.5
+release shift
+step 20
+expect location The Valley
+look 180 2
+step 1
+shot engine/slice/out/playthrough/04_mine_mouth.png
+
+// ---- into the corridor: the location changes; the sentinel wakes at the trigger
+goto_pos -1 0 66 44 0.5
+expect location The Old Mine
+expect dormant sentinel
+goto_pos -1 0 60 44 0.5
+expect awake sentinel
+goto_pos -1 0 47.2 46.2 0.3
+step 90
+face sentinel
+step 1
+shot engine/slice/out/playthrough/05_chamber_sentinel.png
+
+// ---- the lantern
+face lantern
+press e
+expect quest lost_lantern 20
+expect has lantern
+expect has item_lantern 1
+
+// ---- save, load, continue
+save engine/slice/out/playthrough/midway.delta
+step 10
+load engine/slice/out/playthrough/midway.delta
+expect quest lost_lantern 20
+expect has lantern
+expect awake sentinel
+expect origin -1 0
+
+// ---- out of the mine and back to Mara; the sentinel follows, never in the way
+goto_pos -1 0 66 44 0.5
+goto_pos -1 0 78 44 0.5
+expect location The Valley
+expect near sentinel 6
+hold shift
+goto_pos -1 0 86 42 1.0
+goto_pos -1 0 110 36 1.0
+goto_pos 0 0 3 33 1.0
+goto_pos 0 0 20 32 1.0
+expect origin 0 0
+expect shifts 2
+release shift
+goto_pos 0 0 40.6 33.0 0.3
+step 60
+expect near sentinel 6
+face mara
+step 1
+shot engine/slice/out/playthrough/06_return.png
+
+// ---- hand the lantern over
+press e
+expect talking
+press 1
+expect quest lost_lantern 30
+expect lacks lantern
+expect lacks item_lantern
+expect has item_coin 6
+step 20
+shot engine/slice/out/playthrough/07_quest_complete.png
+press 1
+expect not_talking
+
+// ---- the end
+step 30
+dump engine/slice/out/playthrough/final.dump
+save engine/slice/out/playthrough/final.delta

@@ -46,10 +46,12 @@ collision #1205 col_coin {
     friction = 0.7
 }
 
+// A box, not a sphere: a sphere rolls down any slope it is placed on (apple_2 on the path ended
+// 40 m away), and phys has no rolling resistance to stop it.
 collision #1206 col_apple {
     mesh = @mesh_apple
     body = "dynamic"
-    shapes = [ { shape = "sphere", size = (0.09, 0.09, 0.09), at = (0.0, 0.0, 0.045) } ]
+    shapes = [ { shape = "box", size = (0.08, 0.08, 0.08), at = (0.0, 0.0, 0.04) } ]
     mass = 0.15
     friction = 0.6
     restitution = 0.2

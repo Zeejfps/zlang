@@ -1,0 +1,22 @@
+// Physics props: run into the outpost's crate stack (three crates, two on top) and knock it
+// over; a hard hit on a prop inside the outpost fires Mara's bark.
+//   bash engine/slice/run.sh --headless --script engine/slice/tests/props.script
+step 30
+teleport 0 0 33.8 31 ground
+look 90 -10
+step 30
+expect toast
+hold shift
+hold w
+step 90
+release w
+release shift
+step 120
+expect moved crate_4 0.3
+expect toast Mara: "Hey, careful with the supplies!"
+probe
+// Step back and look at what's left of the stack.
+teleport 0 0 33.8 32.5 ground
+face crate_2
+step 1
+shot engine/slice/out/props/stack.png

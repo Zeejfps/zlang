@@ -1,0 +1,172 @@
+// The tick and its log. One line per notable event, naming records by ID and name, so a run's
+// output reads as a trace (PLAN.md, LLM access: output is structured):
+//
+//   tick 412: quest #1501 lost_lantern stage 0 -> 10
+//   tick 1630: origin (0, 0) -> (-1, 0)
+//   tick 2051: woke #2242 sentinel
+//
+// The trace compares the World after each tick with what it saw last: quest stages, dormant
+// entities, the player's inventory, location, talk, toast, origin shifts.
+namespace app {
+    struct Stage { id: data::Id, stage: i32 }
+    struct Held { id: data::Id, count: i32 }
+
+    struct Trace {
+        stages: list::List(Stage, heap::Heap),
+        dormant: list::List(data::Id, heap::Heap),
+        held: list::List(Held, heap::Heap),
+        occupant: game::Occupant,
+        talk: ?game::Talk,
+        toast_since: ?u64,
+        shifts: usize,
+        // Print the events (false: watch silently).
+        on: bool,
+    }
+
+    fn new_trace { heap: *mut heap::Heap } -> Trace {
+        return Trace{
+            stages = list::new(Stage){ realloc = heap::alloc, heap },
+            dormant = list::new(data::Id){ realloc = heap::alloc, heap },
+            held = list::new(Held){ realloc = heap::alloc, heap },
+            occupant = game::Occupant{ interior = data::NONE, trigger = data::NONE, territory = data::NONE },
+            talk = null,
+            toast_since = null,
+            shifts = 0,
+            on = true,
+        }
+    }
+
+    fn free_trace { mut trace: Trace } {
+        list::free{ list = &trace.stages }
+        list::free{ list = &trace.dormant }
+        list::free{ list = &trace.held }
+    }
+
+    // One fixed tick: logic, the physics sync, reactions; then the trace.
+    fn run_tick { mut io: Io, mut world: game::World, mut sync: Sync, mut trace: Trace, input: game::Input, scratch: *mut arena::Arena } -> ! {
+        try game::step_logic{ &world, input }
+        try step_physics{ &sync, &world }
+        try game::react_to_physics{ &world }
+        try report_changes{ &io, &trace, world, sync, scratch }
+    }
+
+    // What the World shows now, without printing (after a load, at the start).
+    fn watch_world { mut trace: Trace, world: game::World, sync: Sync } -> ! {
+        list::clear{ list = &trace.stages }
+        for id at i in data::view_ids{ table = world.now.quests } {
+            try list::push{ list = &trace.stages, item = Stage{ id, stage = data::view_rows{ table = world.now.quests }[i].stage } }
+        }
+        list::clear{ list = &trace.dormant }
+        for id in data::view_ids{ table = world.now.dormant } { try list::push{ list = &trace.dormant, item = id } }
+        list::clear{ list = &trace.held }
+        for id at i in data::view_ids{ table = world.now.contained } {
+            if data::view_rows{ table = world.now.contained }[i].owner != world.player { continue }
+            try list::push{ list = &trace.held, item = Held{ id, count = count_stack{ world, id } } }
+        }
+        trace.occupant = data::get_row{ table = world.now.occupants, id = world.player } ifnull game::Occupant{ interior = data::NONE, trigger = data::NONE, territory = data::NONE }
+        trace.talk = data::get_row{ table = world.now.talks, id = world.player }
+        trace.toast_since = null
+        if data::get_row{ table = world.now.toasts, id = world.session } is some{ value = t } { trace.toast_since = t.since }
+        trace.shifts = sync.shifts.len
+    }
+
+    fn count_stack { world: game::World, id: data::Id } -> i32 {
+        return (data::get_row{ table = world.now.stacks, id } ifnull game::Stack{ count = 1 }).count
+    }
+
+    // A record's name, or "" (runtime entities have none).
+    fn find_name { world: game::World, id: data::Id } -> []u8 {
+        let rec = data::find_record{ set = world.records, id } ifnull { return "" }
+        return rec.name
+    }
+
+    // An entity's definition's name (item_coin for a runtime coin stack).
+    fn find_def_name { world: game::World, id: data::Id } -> []u8 {
+        let inst = data::get_row{ table = world.now.instances, id } ifnull { return "" }
+        return find_name{ world, id = inst.def }
+    }
+
+    // The HUD's location for an Occupant: the territory's title, else the interior's, else the
+    // worldspace's (game::describe_hud's rule).
+    fn find_location { world: game::World, occ: game::Occupant } -> []u8 {
+        if game::find_volume_def{ defs = world.defs, id = occ.territory } is some{ value = v } { if v.title.len > 0 { return v.title } }
+        if game::find_volume_def{ defs = world.defs, id = occ.interior } is some{ value = v } { if v.title.len > 0 { return v.title } }
+        return world.defs.world_title
+    }
+
+    fn report_changes { mut io: Io, mut trace: Trace, world: game::World, sync: Sync, scratch: *mut arena::Arena } -> ! {
+        let tick = game::find_tick{ world }
+        let on = trace.on
+        // Origin shifts.
+        for s in list::items{ list = sync.shifts }[trace.shifts..] {
+            if on { _ = @fmt(&io, "tick {}: origin ({}, {}) -> ({}, {})\n", s.tick, s.from_cx, s.from_cy, s.to_cx, s.to_cy) }
+        }
+        // Quest stages.
+        for id at i in data::view_ids{ table = world.now.quests } {
+            let stage = data::view_rows{ table = world.now.quests }[i].stage
+            let mut before: i32 = 0
+            for s in list::items{ list = trace.stages } { if s.id == id { before = s.stage } }
+            if stage != before and on {
+                _ = @fmt(&io, "tick {}: quest {} {} stage {} -> {}\n", tick, id, find_name{ world, id }, before, stage)
+            }
+        }
+        // Wakes.
+        for id in list::items{ list = trace.dormant } {
+            if not data::has_row{ table = world.now.dormant, id } and on {
+                _ = @fmt(&io, "tick {}: woke {} {}\n", tick, id, find_name{ world, id })
+            }
+        }
+        // The player's inventory.
+        for id at i in data::view_ids{ table = world.now.contained } {
+            if data::view_rows{ table = world.now.contained }[i].owner != world.player { continue }
+            let count = count_stack{ world, id }
+            let mut before: ?i32 = null
+            for h in list::items{ list = trace.held } { if h.id == id { before = h.count } }
+            if not on { continue }
+            if before is some{ value = n } {
+                if n != count { _ = @fmt(&io, "tick {}: holds {} {} ({}) x{} (was x{})\n", tick, id, find_name{ world, id }, find_def_name{ world, id }, count, n) }
+            } else {
+                if data::is_authored{ id } {
+                    _ = @fmt(&io, "tick {}: picked up {} {} ({}) x{}\n", tick, id, find_name{ world, id }, find_def_name{ world, id }, count)
+                } else {
+                    _ = @fmt(&io, "tick {}: received {} ({}) x{}\n", tick, id, find_def_name{ world, id }, count)
+                }
+            }
+        }
+        for h in list::items{ list = trace.held } {
+            let still = if data::get_row{ table = world.now.contained, id = h.id } is some{ value = c } { c.owner == world.player } else { false }
+            if not still and on { _ = @fmt(&io, "tick {}: no longer holds {} {}\n", tick, h.id, find_name{ world, id = h.id }) }
+        }
+        // Location.
+        let occ = data::get_row{ table = world.now.occupants, id = world.player } ifnull trace.occupant
+        if (occ.territory != trace.occupant.territory or occ.interior != trace.occupant.interior) and on {
+            let was = find_location{ world, occ = trace.occupant }
+            let now = find_location{ world, occ }
+            if was != now { _ = @fmt(&io, "tick {}: location \"{}\"\n", tick, now) }
+        }
+        if occ.trigger != trace.occupant.trigger and occ.trigger != data::NONE and on {
+            _ = @fmt(&io, "tick {}: entered trigger {} {}\n", tick, occ.trigger, find_name{ world, id = occ.trigger })
+        }
+        // Talk and toast: the HUD's text.
+        let talk = data::get_row{ table = world.now.talks, id = world.player }
+        let toast = data::get_row{ table = world.now.toasts, id = world.session }
+        let toast_since: ?u64 = if toast is some{ value = t } { t.since } else { null }
+        if on and (talk != trace.talk or (toast_since != trace.toast_since and toast_since != null)) {
+            let mark = arena::mark{ heap = scratch.* }
+            let hud = try game::describe_hud{ world, heap = scratch }
+            if talk != trace.talk {
+                if talk is some{ value = tk } {
+                    _ = @fmt(&io, "tick {}: talk {} {}: {}: \"{}\"\n", tick, tk.npc, find_name{ world, id = tk.npc }, hud.speaker, hud.line)
+                    for c in hud.choices { _ = @fmt(&io, "    {}\n", c) }
+                } else {
+                    _ = @fmt(&io, "tick {}: talk ended\n", tick)
+                }
+            }
+            if toast_since != trace.toast_since and toast_since != null {
+                _ = @fmt(&io, "tick {}: toast \"{}\"\n", tick, hud.toast)
+            }
+            arena::restore{ heap = scratch, to = mark }
+        }
+        try watch_world{ &trace, world, sync }
+    }
+}

@@ -1,0 +1,82 @@
+// Keys to game::Input (GAME.md, Controls). The window and the script runner both fill Keys
+// (held) and Presses (down since the last tick), and the look not yet ticked; make_input turns
+// them into one tick's Input.
+namespace app {
+    // Mouse look: radians per count of relative motion.
+    const MOUSE_SENSITIVITY: f32 = 0.0022
+
+    // Held keys.
+    struct Keys {
+        forward: bool = false,      // W
+        back: bool = false,         // S
+        left: bool = false,         // A
+        right: bool = false,        // D
+        jump: bool = false,         // Space
+        run: bool = false,          // Shift
+    }
+
+    // Keys that went down since the last tick: each acts once.
+    struct Presses {
+        interact: bool = false,     // E
+        inventory: bool = false,    // Tab
+        choice: i32 = 0,            // 1..4
+        jump: bool = false,         // Space pressed and released between two ticks still jumps
+    }
+
+    fn make_input { keys: Keys, presses: Presses, yaw_delta: f32, pitch_delta: f32 } -> game::Input {
+        let forward: f32 = (if keys.forward { 1.0 } else { 0.0 }) - (if keys.back { 1.0 } else { 0.0 })
+        let right: f32 = (if keys.right { 1.0 } else { 0.0 }) - (if keys.left { 1.0 } else { 0.0 })
+        return game::Input{
+            move_forward = forward, move_right = right, yaw_delta, pitch_delta,
+            jump = keys.jump or presses.jump, run = keys.run, interact = presses.interact,
+            choice = presses.choice, toggle_inventory = presses.inventory,
+        }
+    }
+
+    // A script's key name: w a s d space shift e tab 1 2 3 4.
+    enum Key: u8 { w, a, s, d, space, shift, e, tab, one, two, three, four }
+
+    fn parse_key { name: []u8 } -> ?Key {
+        if name == "w" { return Key::w }
+        if name == "a" { return Key::a }
+        if name == "s" { return Key::s }
+        if name == "d" { return Key::d }
+        if name == "space" { return Key::space }
+        if name == "shift" { return Key::shift }
+        if name == "e" { return Key::e }
+        if name == "tab" { return Key::tab }
+        if name == "1" { return Key::one }
+        if name == "2" { return Key::two }
+        if name == "3" { return Key::three }
+        if name == "4" { return Key::four }
+        return null
+    }
+
+    // Holds or releases a held key; false for a key that only presses (e, tab, 1-4).
+    fn set_key { mut keys: Keys, key: Key, down: bool } -> bool {
+        match key {
+            w => { keys.forward = down }
+            a => { keys.left = down }
+            s => { keys.back = down }
+            d => { keys.right = down }
+            space => { keys.jump = down }
+            shift => { keys.run = down }
+            else => { return false }
+        }
+        return true
+    }
+
+    // A press of a key for one tick.
+    fn press_key { mut keys: Keys, mut presses: Presses, key: Key } {
+        match key {
+            e => { presses.interact = true }
+            tab => { presses.inventory = true }
+            one => { presses.choice = 1 }
+            two => { presses.choice = 2 }
+            three => { presses.choice = 3 }
+            four => { presses.choice = 4 }
+            space => { presses.jump = true }
+            else => { _ = set_key{ &keys, key, down = true } }
+        }
+    }
+}
