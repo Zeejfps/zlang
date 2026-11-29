@@ -30,7 +30,7 @@ Entry form: **Area** · what happened · fix or workaround · suggested real fix
 - **Area:** plan / render.
 - **What happened:** `Frame.interior` fades sky light by the eye's position only. From the mine's mouth, the corridor's walls got the full hemisphere sky ambient (the sun was shadowed by the roof), so the mine read as a lit grey hallway.
 - **Fix:** the view bakes a sky-light factor into the vertex colours of static meshes inside an Interior (a second mesh, used while the eye is outside) and tints moving ones by it. Boxes are cut into 1 m cells for the bake.
-- **Suggested real fix:** a per-vertex sky-visibility (AO) channel the shader applies to ambient only (vertex alpha is free), filled at load by the same rule or by derived data; later PLAN's probe volumes per Interior.
+- **Suggested real fix:** a per-vertex sky-visibility (AO) channel the shader applies to ambient only (vertex alpha is free), filled at load by the same rule or by derived data. PLAN's probe volumes per Interior replace it once GI exists.
 
 ## 6. Volumes have no portals: which face is a mine's mouth?
 - **Area:** plan.

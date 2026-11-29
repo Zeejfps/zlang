@@ -1,9 +1,9 @@
 # Slice conformance
 
 How the vertical slice (`engine/slice` and the packages it builds on) holds to [../PLAN.md](../PLAN.md).
-Audited 2026-11-29 against 49ac9577; re-verified the same night against a7e50151. Doc style: PLAN.md's.
+Audited 2026-11-29 against 49ac9577; re-verified the same night against a7e50151 and ef283abb. Doc style: PLAN.md's.
 
-- **Proof run at a7e50151:** `bash engine/slice/tests/run_all.sh`: 5 layer builds, 8 scripts (soak included), determinism (186 dump lines identical) and the windowed playthrough (its dump equals the headless one's), all PASS, exit 0.
+- **Proof run at ef283abb:** all PASS, exit 0: 5 layer builds, 8 scripts, stale, determinism (186 lines), windowed playthrough (dump equals headless), smoothness (8 of 8 measures with no uneven frame). **At a7e50151:** `bash engine/slice/tests/run_all.sh`: 5 layer builds, 8 scripts (soak included), determinism (186 dump lines identical) and the windowed playthrough (its dump equals the headless one's), all PASS, exit 0.
 - **Status:** **holds**, **partly**, **violated**, **excluded: reason** (a reason the slice's docs name).
 - Line numbers are at a7e50151 in rows marked †, at 49ac9577 elsewhere (those files' lines moved little or not at all).
 
@@ -30,6 +30,21 @@ New in a7e50151, judged:
 - **NPCs face the viewer in render prep** (view.ctx:33-35, 141-150): a visual pose, no data written; holds the core rule, but a behaviour no record turns on (Content row).
 - **Fuzz goals are content coordinates in code** (fuzz.ctx:87-95): test driver only; content moves break them silently.
 
+ef283abb (2026-11-29) closed most of what was left. Checked by reading the code and one `run_all.sh` (all PASS, exit 0: 5 layer builds, 8 scripts, stale, determinism (186 lines), windowed playthrough (dump equals headless), smoothness (8 of 8 measures with no uneven frame)).
+
+| Hole | Now |
+|---|---|
+| 6. Ground body | **fixed, tested:** `saveload.script` part 4 (line 68): saved standing on `mine_crate_3`, the load stands on it again, `matches_mark 0.001 0.0001` |
+| 7. Dropped IDs | **fixed, tested:** `tests/stale.script` + `stale.delta`; run_all.sh:60-62 requires "dropped changes of #2fff #2ffe" for both the `--state` load and the script's `load` |
+| 9. Third ID namespace | **named, still in code:** README.md:146 and game/README.md:88 give the range and its reason (phys has no anonymous round statics); `STATIC_ID_BASE` (sync.ctx:24) remains |
+| 11. Docs that disagree | **fixed:** game/README.md:88 gives game `#1`-`#6fff`, terrain `#7000`-`#7fff`; view/README.md:40 and DESIGN.md:56-57 now give one reason for the camera (time; the delay is unjudged). Window title still code (run.ctx:11) |
+| 12. Schema 2 refuses schema-1 saves | **fixed:** `migrate_delta` / `migrate_1_to_2` (game/world.ctx:226-262), run after `resolve_delta` (:268-270): Talk's index → its node's key, an index past the list → an unused key (the talk ends). `save_test.ctx:172`. Docs updated (game/README.md:120, data/README.md:167) |
+| 13. F9 writes data outside a tick | **fixed:** `quick_save`/`quick_load` return a message ID (run.ctx) that becomes the next tick's `Input.notice`; game logic shows it (logic.ctx:44). The World stays the save until that tick; "Loaded." then replaces a toast the save held, a stated decision (README.md:171) |
+
+New in ef283abb, judged:
+- **No hidden game state in the changed loop or `app/frames.ctx`.** frames.ctx reads the World and writes only the `--frame-trace` file and a script's `frames` measures. The loop's new locals (`resync`, `focused`, `carry`, run.ctx:219-238) and `Sync.builds` (sync.ctx:69) are frame timing; the mouse look advanced on the game clock reaches the data only as the next tick's `yaw_delta`/`pitch_delta`, clamped to what the tick would keep (`clamp_look_pitch`). The windowed playthrough's dump still equals the headless one.
+- **Still open:** hole 5 (libm in the tick) and 9 (synthetic static IDs) in code, both named; unnamed: 4 sun cascades (slice: 2), local-light shadows, the material library, the terrain edit layer as records; "later" in friction/view.md:33.
+
 ## Rules
 
 | Rule (PLAN section) | Proven by | Status |
@@ -43,20 +58,20 @@ New in a7e50151, judged:
 | Requests applied before the next step | Teleport rows sync.ctx:313-341; Kinematic.target logic.ctx:256 → sync.ctx:266-273; Mover.wish/jump logic.ctx:58-61 → sync.ctx:261-265; script `teleport` runs one tick | **holds** |
 | Fixed step, render interpolates | 60 Hz accumulator, ≤ 5 ticks a frame, alpha = leftover / tick (run.ctx, `run_window`); positions blended through `delta_pos`/`offset_pos` (view.ctx:77, 87-89, 122-123, 159), rotations `nlerp` | **holds** |
 | Data keeps the previous state | `World.prev` (game/world.ctx:22), copied at tick start (logic.ctx:32), reset on load (world.ctx:236); transient, never saved | **holds** |
-| Player camera extrapolates † | DESIGN.md:56-57: excluded, reason time. view/README.md:40 gives another reason (mouse latency was the delay that shows); the two disagree | **excluded: reason** |
+| Player camera extrapolates † | DESIGN.md:56-57 and view/README.md:40: excluded, reason time; whether the one-tick delay shows is unjudged | **excluded: reason** |
 | No `f32` world coordinate (Positions) | `world::Pos` (world/pos.ctx:10) in every component, codec `pos = (cx, cy, x, y, z)`, `render::Camera/Instance/PointLight` (render.ctx:29, 56, 65), the phys API. `CELL_SIZE` arithmetic only at the seams (grep) | **holds** |
 | Render: per-frame f64 cell offsets, GPU = local + cell | render_vk/frame.ctx:52-56, 230-233; shaders/common.slang:137. Shadow snapping uses an f64 world position on the CPU only (render_vk/shadow.ctx:70-72) | **holds** |
 | Static instances never rewritten | Every static is pushed per frame (view.ctx:47) and every instance rewritten (frame.ctx:209-226). Reason: a property of the GPU-driven renderer (friction/render.md 9) | **excluded: reason** |
 | Physics local frame; origin shift only between steps † | phys.ctx:215-219; `shift_origin` phys.ctx:696-714 called in `follow_player` (sync.ctx:364), before `phys::step` (sync.ctx:293); playthrough shifts both ways | **holds** |
 | Three layers (Data model) | content/defs (definitions), content/cells (placements), the delta (state); `World.base` vs `World.now` | **holds** |
-| 64-bit IDs, two namespaces, saved counter † | data/id.ctx:13, 28; delta header `runtime_ids`. Authored IDs are hand-assigned ranges, not tool-issued; game/README.md:88 (`#1`-`#9fff`) overlaps terrain's `#7000`-`#7fff` (world.rec:4 says `#1`-`#6fff`); sync.ctx:24 carves a third, physics-only range out of the authored space | **partly** |
+| 64-bit IDs, two namespaces, saved counter † | data/id.ctx:13, 28; delta header `runtime_ids`. Authored IDs are hand-assigned ranges, not tool-issued; ranges agree now (game `#1`-`#6fff`, terrain `#7000`-`#7fff`: world.rec:4, game/README.md:88); sync.ctx:24 still carves a third, physics-only range out of the authored space, named (README.md:146) | **partly** |
 | References are IDs, never pointers † | Every reference is a `data::Id`; a dialogue node is a stable key of its name (schema.ctx:44, 340-351). IDs inside components aren't checked on load: excluded, reason (data/README.md:168) | **holds** |
 | Records are text | data/read.ctx, write.ctx; grammar in data/README.md | **holds** |
 | One schema, two encodings | Text only; `dump` writes text from tables. Reason: time (data/README.md:166) | **excluded: reason** |
 | Save = delta: whole component, runtime in full, tombstones | `data::diff_table`, `diff_tombstones` (game/state.ctx); data/delta_test.ctx; saveload.script | **holds** |
 | No hidden state (Saves) † | Origin (schema.ctx:71), `Mover.ground` (schema.ctx:18) are components; contact filtering is derived (sync.ctx:402-404). `bark_after_load.script`, `saveload.script` part 3. Outside the data by design: Box3D's contact cache, sleep state, timers (README.md, Save and load) | **holds** |
-| Versioning: schema stored, migrations † | Header `schema`; SCHEMA = 2 (state.ctx:9); a schema-1 save is refused (world.ctx:227). The stated reason, "one schema version" (game/README.md:124, data/README.md:167), no longer holds (hole 12) | **partly** |
-| A removed record is dropped and its ID logged † | `print_dropped` names up to 8 IDs (script.ctx:564-570; run.ctx:34, script.ctx:561) | **holds** |
+| Versioning: schema stored, migrations † | Header `schema`; SCHEMA = 2 (state.ctx:9); schema 1 migrated by `migrate_1_to_2` (game/world.ctx:226-270), tested by save_test.ctx:172 | **holds** |
+| A removed record is dropped and its ID logged † | `print_dropped` names up to 8 IDs (script.ctx; run.ctx:34); `tests/stale.script` + `stale.delta` (run_all.sh:60-62) | **holds** |
 | Save/load, playtest start state, agent scenario | Save/load: saveload.script, bark_after_load.script, playthrough.script. Start state and scenario: `--state tests/state_start.delta --script tests/state.script` | **holds** |
 | Hot reload † | README.md:153: time; records load once at start | **excluded: reason** |
 | Scripts hold no state between steps | `step_logic`/`react_to_physics` are functions of World + Input (logic.ctx:30, 67); quest rules state-based; a dialogue is a `Talk` row | **holds** |
@@ -86,9 +101,9 @@ New in a7e50151, judged:
 | Determinism: save → load → continue † | Player exact; barks and origin shifts as without the load (bark_after_load.script, saveload.script part 3); props within mm (Box3D's contact cache and sleep state aren't saved: README.md, Save and load) | **partly** |
 | Determinism across machines and workers † | Not checked. Reason: one machine; libm in the tick and compiler guarantees are open (README.md:164-165) | **excluded: reason** |
 | Out of scope named, with a reason (Doc style) † | README.md:147-165 names nearly all; unnamed: 4 cascades, local-light shadows, the material library, the terrain edit layer's record form | **partly** |
-| No "v1", "for now", "later" (DESIGN.md:105) † | DESIGN.md:57 "nobody has yet judged in play"; friction/view.md:33 "later PLAN's probe volumes". "Time" is now defined (README.md:148) | **partly** |
+| No "v1", "for now", "later" (DESIGN.md:105) † | DESIGN.md:57 fixed; left: friction/view.md:33 "later PLAN's probe volumes" (a suggested fix in the friction log). "Time" is defined (README.md:148) | **partly** |
 
-Count: 34 holds, 10 partly, 0 violated, 9 excluded: reason (at the audit: 29, 12, 4, 7).
+Count: 35 holds, 9 partly, 0 violated, 9 excluded: reason (at a7e50151: 34, 10, 0, 9; at the audit: 29, 12, 4, 7).
 
 ## Violations and holes
 Most serious first. Status after a7e50151 on each.
@@ -123,17 +138,17 @@ Most serious first. Status after a7e50151 on each.
 - **Now:** named in README.md:164 with its reason. The code is unchanged; terrain/README.md still avoids libm for the reason the tick ignores.
 - **Smallest fix:** deterministic polynomial `sin/cos/acos/atan2/fmod` in engine/base/math.ctx, used by game/ and phys/character.ctx.
 
-### 6. The character's ground body is not in the data: fixed, untested
+### 6. The character's ground body is not in the data: fixed, tested (ef283abb)
 - **Now:** `Mover.ground` (schema.ctx:18), written at sync.ctx:396, read into the character at :265. `ground_normal` stays outside, but nothing reads it.
 - **Left:** no test saves while riding a moving body. Smallest: a saveload part standing on a crate (or the sentinel), `expect matches_mark`.
 
-### 7. Dropped IDs are counted, not named: fixed
+### 7. Dropped IDs are counted, not named: fixed, tested (ef283abb)
 - **Now:** script.ctx:564-570. No test drops one.
 
 ### 8. Moving bodies silently keep one shape: fixed
 - **Now:** `compound_body` error (sync.ctx:230). The real fix stays offset shapes in `phys::BodyDef` (friction/shell.md 1).
 
-### 9. A third ID namespace inside the authored one: still open
+### 9. A third ID namespace inside the authored one: still open (named in ef283abb)
 - **Where:** sync.ctx:24 (`STATIC_ID_BASE = 0x4000_0000_0000_0000`).
 - **Smallest fix:** `phys::add_static_shape` for any shape (friction/shell.md 2).
 
@@ -141,18 +156,18 @@ Most serious first. Status after a7e50151 on each.
 - **Left:** DESIGN.md:57 ("nobody has yet judged in play whether that delay shows"); friction/view.md:33 ("later PLAN's probe volumes"); unnamed: 4 cascades, local-light shadows, the material library, the terrain edit layer as records.
 - **Smallest fix:** add those four to README.md, Out of scope; state DESIGN.md:57 as a reason without "yet".
 
-### 11. Docs that disagree with the code: partly
+### 11. Docs that disagree with the code: fixed (ef283abb), but for the window title
 - game/README.md:88: game content `#1`-`#9fff` overlaps terrain's `#7000`-`#7fff`; world.rec:4 says `#1`-`#6fff`.
 - DESIGN.md:57 (the delay is unjudged) vs view/README.md:40 (the delay that shows is gone).
 - STATUS.md still lists work in progress (line 14).
 - Window title `"The Lost Lantern"` is code (run.ctx:11), not the worldspace's title.
 
-### 12. Schema 2 refuses every schema-1 save (new)
+### 12. Schema 2 refuses every schema-1 save (new): fixed (ef283abb)
 - **Where:** state.ctx:9 (SCHEMA = 2), world.ctx:227; reason in game/README.md:124, data/README.md:167: "one schema version in the slice".
 - **Why it matters:** the reason is no longer true. Talk's index → key and the added Origin are exactly what PLAN's migrations are for ("Migrations are ctxlang functions"), and a quick save from before a7e50151 now fails to load.
 - **Smallest fix:** a `migrate_1_to_2` over the delta's records before applying: Talk's `node` index → that node's key (the dialogue record is at hand); no Origin row (the player's cell, as before). Or state the exclusion with a true reason.
 
-### 13. F9 writes data outside a tick (new)
+### 13. F9 writes data outside a tick (new): fixed (ef283abb)
 - **Where:** run.ctx:175 (`quick_load` shows "Loaded." through `game::show_toast` after the load); also run.ctx:157 ("Saved.").
 - **Why it matters:** after F9 the World isn't the save: a Toast saved with it (a quest message) is replaced. The script's `load` doesn't do this, so tests don't see it. The shell is acting as game logic, between ticks.
 - **Smallest fix:** keep the shell's notices out of the World (a view-only message with its own timer), or apply the toast only when the save had none.
