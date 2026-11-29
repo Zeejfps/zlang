@@ -164,6 +164,6 @@ try data::save_delta{ &fs, path, delta = &d }
 
 ## Out of scope
 - **Binary encoding** (PLAN.md, One schema, two encodings). Reason: time. The `Value`/`Record` layer holds no text: no positions are needed (they default to 0), floats are values, names are bytes. A binary reader makes the same `Record`s and every codec works unchanged.
-- **Schema migrations.** `delta.schema` is read and handed to the game, whose migration edits the delta's records before applying. Reason: the slice has one schema version.
+- **Schema migrations** are the game's: `delta.schema` is read and handed to it, and its migration edits the delta's records after `resolve_delta`, before applying (the slice migrates schema 1 to 2: slice/game/README.md, Decisions).
 - **Checking IDs inside components** (`owner = #2009` when #2009 is gone). Reason: `data` doesn't know which fields are references; a codec checks its own (friction/data.md, 11).
 - **A code generator for codecs and table lists.** Reason: the brief excludes it; the hand-written pattern is 10–15 lines a component.

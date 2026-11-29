@@ -221,11 +221,53 @@ namespace game {
         return report
     }
 
+    // A resolved delta of an older schema brought to SCHEMA, one version at a time (PLAN.md,
+    // Saves: migrations are ctxlang functions over the delta's records, before they apply).
+    fn migrate_delta { mut delta: data::Delta, defs: Defs } -> ! {
+        if delta.schema == 1 {
+            try migrate_1_to_2{ &delta, defs }
+            delta.schema = 2
+        }
+    }
+
+    // Schema 1 -> 2: Talk's `node` was the node's index in its dialogue record's list; now it is
+    // the node's key (make_node_key of its name), found through the dialogue the row names. An
+    // index the list doesn't have becomes a key no node has: the talk ends on the next tick, as a
+    // schema-2 talk whose node was removed does. Schema 2's other change, the session's Origin,
+    // needs nothing: a save without one builds physics at the player's cell, as schema 1 did.
+    fn migrate_1_to_2 { mut delta: data::Delta, defs: Defs } -> ! {
+        for &change in list::items{ list = delta.changes } {
+            if change.op != data::Op::set or change.kind != "talk" { continue }
+            let index = try data::get_int{ rec = change.rec, field = "node" }
+            let dialogue = try data::get_id{ rec = change.rec, field = "dialogue" }
+            let def = find_dialogue_def{ defs, id = dialogue } ifnull {
+                return bad_field{ id = change.rec.id, name = change.rec.name, field = "dialogue", what = "a dialogue record" }
+            }
+            let key = if index >= 0 and index < @as(i64, def.nodes.len) { def.nodes[index].key } else { find_unused_key{ def } }
+            for &f in change.rec.fields {
+                if f.name == "node" { f.value = data::Value::int{ v = @as(i64, key) } }
+            }
+        }
+    }
+
+    // A key none of the dialogue's nodes has.
+    fn find_unused_key { def: DialogueDef } -> u64 {
+        let mut key: u64 = 0
+        while true {
+            let mut used = false
+            for n in def.nodes { if n.key == key { used = true } }
+            if not used { return key }
+            key = key + 1
+        }
+        return key
+    }
+
     // load_state over a delta's text (`file` names it in errors).
     fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena::Arena } -> !LoadReport {
         let mut d = try data::read_delta{ heap, file, text }
-        if d.schema != SCHEMA { return wrong_schema{ found = d.schema, expected = SCHEMA } }
+        if d.schema < 1 or d.schema > SCHEMA { return wrong_schema{ found = d.schema, expected = SCHEMA } }
         try data::resolve_delta{ delta = &d, authored = world.records }
+        try migrate_delta{ delta = &d, defs = world.defs }
         let mut fresh = try copy_state{ state = world.base, heap = world.heap }
         apply_state{ state = &fresh, delta = &d } iferr err{ error } {
             free_state{ state = &fresh }

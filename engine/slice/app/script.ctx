@@ -69,6 +69,18 @@ namespace app {
         idle: ?IdleReport,
         // `memory mark`: the heap's live bytes and Box3D's then.
         memory_mark: ?Memory,
+        // Windowed only (frames.ctx): `mouse_rate` (radians a second, fed through the window's
+        // mouse path each frame; `paced`: by the game clock's delta, else the wall clock's, as a
+        // real mouse's counts come); `track` (a fixed and a moving entity, NONE for none);
+        // `frames` (a segment's begin or end, for the window to take).
+        mouse_yaw: f32,
+        mouse_pitch: f32,
+        mouse_paced: bool,
+        track: [2]data::Id,
+        frames_begin: ?[]u8,
+        frames_end: ?FramesEnd,
+        // `quick_save`/`quick_load`: the notice for the next tick's Input, whatever command runs it.
+        notice: data::Id,
     }
 
     // ---- reading
@@ -96,6 +108,7 @@ namespace app {
         return Runner{
             file, lines = slice::empty(Line){}, at = 0, line = Line{ number = 0, text = "" }, active = Active::none, ticked = false,
             keys = Keys{ .. }, look_yaw = 0.0, look_pitch = 0.0, mark = null, measure = null, idle = null, memory_mark = null,
+            mouse_yaw = 0.0, mouse_pitch = 0.0, mouse_paced = false, track = [data::NONE, data::NONE], frames_begin = null, frames_end = null, notice = data::NONE,
         }
     }
 
@@ -226,7 +239,10 @@ namespace app {
                 let input = try next_tick_of{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, scratch }
                 if input is some{ value = i } {
                     run.ticked = true
-                    return Action::tick{ input = i }
+                    let mut tick_input = i
+                    if run.notice != data::NONE { tick_input.notice = run.notice }
+                    run.notice = data::NONE
+                    return Action::tick{ input = tick_input }
                 }
                 run.active = Active::none
                 continue
@@ -407,6 +423,39 @@ namespace app {
             }
             return Outcome::next
         }
+        if cmd == "mouse_rate" {
+            if n < 3 or n > 4 or (n == 4 and words[3] != "paced") { return fail_line{ &io, run, line, what = "usage: mouse_rate YAW PITCH [paced] (degrees a second)" } }
+            let yaw = parse_f32{ s = words[1] } ifnull { return fail_line{ &io, run, line, what = "YAW is a number" } }
+            let pitch = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "PITCH is a number" } }
+            run.mouse_yaw = math::radians{ degrees = yaw }
+            run.mouse_pitch = math::radians{ degrees = pitch }
+            run.mouse_paced = n == 4
+            return Outcome::next
+        }
+        if cmd == "track" {
+            if n < 2 or n > 3 { return fail_line{ &io, run, line, what = "usage: track FIXED [MOVING] (names, - for none)" } }
+            run.track = [data::NONE, data::NONE]
+            for k in 1..n {
+                if words[k] != "-" {
+                    run.track[k - 1] = find_named{ world, name = words[k] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+                }
+            }
+            return Outcome::next
+        }
+        if cmd == "frames" {
+            if n < 2 or n > 4 { return fail_line{ &io, run, line, what = "usage: frames NAME | frames end [MAX_STEP_OFF] [MAX_TURN_OFF] (- for none)" } }
+            if words[1] != "end" {
+                if n != 2 { return fail_line{ &io, run, line, what = "usage: frames NAME" } }
+                run.frames_begin = words[1]
+                return Outcome::next
+            }
+            let mut max: [2]?u32 = [null, null]
+            for k in 2..n {
+                if words[k] != "-" { max[k - 2] = parse_count{ s = words[k] } ifnull { return fail_line{ &io, run, line, what = "MAX is a count or -" } } }
+            }
+            run.frames_end = FramesEnd{ line, max_step = max[0], max_turn = max[1] }
+            return Outcome::next
+        }
         if cmd == "face" {
             if n != 2 { return fail_line{ &io, run, line, what = "usage: face NAME" } }
             let id = find_named{ world, name = words[1] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
@@ -484,8 +533,8 @@ namespace app {
         }
         if cmd == "quick_save" or cmd == "quick_load" {
             if n != 2 { return fail_line{ &io, run, line, what = "usage: quick_save|quick_load FILE" } }
-            if cmd == "quick_save" { try quick_save{ &io, &fs, &world, path = words[1], scratch } }
-            else { try quick_load{ &io, &fs, &world, &sync, &trace, land, path = words[1], scratch } }
+            if cmd == "quick_save" { run.notice = quick_save{ &io, &fs, world, path = words[1], scratch } }
+            else { run.notice = quick_load{ &io, &fs, &world, &sync, &trace, land, path = words[1], scratch } }
             return Outcome::next
         }
         if cmd == "log" {

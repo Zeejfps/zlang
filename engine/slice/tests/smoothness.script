@@ -1,0 +1,57 @@
+// The window's smoothness test (run_all.sh, `smoothness`): windowed only, since it measures
+// presented frames.
+//   bash engine/slice/run.sh --script engine/slice/tests/smoothness.script
+// Each segment fails the script when more than 7 of its ~719 frames step (camera displacement)
+// or turn (view direction change) more than 15 % off the segment's mean. Why 7: 1 % of the
+// frames, room for an OS hiccup (one missed vblank shows as a frame twice as long); measured
+// with the fixes 0 in every segment, before them 223 of 719 for the turn (README.md, Measured).
+// smooth_all.script has every scenario, without limits.
+
+step 30
+
+// Walking straight east across the outpost pad, 5 s: 4.5 m/s x 6.94 ms = 31.25 mm a frame.
+teleport 0 0 26 20 ground
+look 0 0
+step 10
+hold w
+step 30
+frames walk
+step 300
+frames end 7 -
+release w
+
+// Turning at 90 degrees a second standing, the motion fed as a real mouse's counts are (over
+// each frame's wall time) through the window's mouse path: 0.625 degrees a frame.
+teleport 0 0 30 20 ground
+look 0 0
+step 30
+mouse_rate 90 0
+step 30
+frames turn
+step 300
+frames end - 7
+mouse_rate 0 0
+
+// Walking and turning right at 30 degrees a second together.
+teleport 0 0 26 20 ground
+look 0 0
+step 10
+hold w
+mouse_rate -30 0
+step 30
+frames walk_turn
+step 300
+frames end 7 7
+mouse_rate 0 0
+release w
+
+// Into the pitch limit, then down at once: the turn down shows from its first frame.
+look 0 70
+step 10
+mouse_rate 0 120
+step 60
+mouse_rate 0 -60
+frames pitch_down
+step 60
+frames end - 2
+mouse_rate 0 0

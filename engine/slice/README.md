@@ -20,7 +20,7 @@ The slice's game: [GAME.md](GAME.md) is the spec, [DESIGN.md](DESIGN.md) the des
 | F5 / F9 | save / load `engine/slice/saves/quick.delta`; a toast says "Saved.", "Loaded.", "No save yet." or that the load failed |
 | F11 | fullscreen on / off |
 | F12 | screenshot to `engine/slice/out/shot_NNNN.png` |
-| click | captures the mouse; losing focus frees it. Gameplay input counts only while it is captured |
+| click | captures the mouse; losing focus frees it. Gameplay input counts only while it is captured; until then "Click to play" shows mid-screen |
 
 ## Playing the quest
 - A toast at the start: someone is by the fire at the outpost. Walk north-east to it; talk to Warden Mara (E), accept (1). She turns to face you as you come near.
@@ -31,10 +31,11 @@ The slice's game: [GAME.md](GAME.md) is the spec, [DESIGN.md](DESIGN.md) the des
 
 ## Command line
 ```
-slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR]
+slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE]
 ```
 - Order: load records (`--content`, default `engine/slice/content`) and terrain; apply `--state`; build physics (at the state's `Origin`, else the player's cell); run `--script`; then `--frames N` ticks (headless) or frames (windowed); then `--shot`, `--dump`.
 - `--headless`: no window. The renderer is created only when the script has a `shot` or `--shot` is given.
+- `--frame-trace FILE` (windowed): one line per presented frame: raw and paced dt, ticks run, alpha, the camera (f64 meters from the player's feet when the trace began), its yaw and pitch, the step and turn since the last frame, the ticks' CPU time, and the script's `track`ed entities on screen (pixels) and in the camera's frame (app/frames.ctx).
 - Windowed with `--script`: the script drives the window's fixed-tick loop (each tick's input from the script; frames paced, rendered and presented as in play; keys and mouse ignored but Esc, which quits) and the program ends with the script. Its dump equals the headless run's.
 - Exit code: 0; 1 when a script line fails (`script FILE:LINE: ...`) or on an error; 2 for bad arguments.
 - Output: one line per event, records by ID and name: `tick 1364: woke #2242 sentinel`. Events: quest stages, wakes, pickups and inventory changes, location, trigger entry, talk lines and choices, toasts, origin shifts, save, load (dropped changes by ID), shots.
@@ -54,13 +55,16 @@ One per line; `//` starts a comment. Every tick a command runs is a real tick (l
 | `goto_pos CX CY X Y [DIST] [TIMEOUT]` | the same to a position (DIST default 0.5) |
 | `teleport CX CY X Y Z` | a Teleport request, applied by one tick; Z in meters or `ground` |
 | `shot FILE`, `dump FILE`, `save FILE`, `load FILE` | screenshot PNG; every table as records; the delta; load a delta (physics rebuilt) |
-| `quick_save FILE`, `quick_load FILE` | what F5 / F9 do, toasts included, to FILE |
+| `quick_save FILE`, `quick_load FILE` | what F5 / F9 do, to FILE; their notice ("Saved.", "Loaded." ...) comes with the next tick's Input |
 | `log TEXT`, `origin`, `probe` | print text; the physics origin cell; the player's position, velocity, ground entity, look, ground height and slope |
 | `measure N`, `trace N` | N ticks, then speed, apex, drift, steadiness, ground gap; `trace` prints every tick too |
 | `mark` | keep a copy of the state, for `expect matches_mark` |
 | `memory [mark]` | print the heap's live bytes (std), Box3D's bytes and the scratch arena; `mark` keeps them for `expect memory_growth` |
 | `fuzz SEED TICKS` | TICKS ticks of seeded random input, the invariants checked after each (Fuzz below) |
 | `idle N` | N ticks standing still, timed; heap growth and awake props reported |
+| `mouse_rate YAW PITCH [paced]` | windowed: degrees a second fed each frame through the window's mouse path (counts over the frame's wall time, as a mouse's come; `paced`: over its game time); `0 0` stops |
+| `track FIXED [MOVING]` | windowed: entities the frame trace and `frames` follow on screen (`-` for none) |
+| `frames NAME`, `frames end [MAX_STEP] [MAX_TURN]` | windowed: a segment of presented frames; at its end the camera's per-frame step and turn (mean, sd, min, max, frames > 15 % off the mean), frame times, ticks per frame, the tracked mover's step; fails when more frames than MAX are off (`-`: no limit). Headless: nothing |
 
 `expect` (fails the script with the actual value):
 
@@ -73,6 +77,7 @@ One per line; `//` starts a comment. Every tick a command runs is a real tick (l
 | `near NAME DIST`, `moved NAME MIN` | the player's feet are within DIST m of it; it is MIN m or more from its authored place |
 | `at CX CY X Y R` | the player's feet are within R m of the position, horizontally |
 | `grounded`, `talking`, `not_talking`, `inventory`, `no_inventory` | the character stands; a Talk row is / isn't there; the inventory is open / closed |
+| `on NAME`, `on ground` | the player stands on that entity (`Mover.ground`); on terrain or level geometry |
 | `origin CX CY`, `shifts N` | the physics origin cell; origin shifts so far |
 | `toast [TEXT]` | the toast shows TEXT (none without TEXT) |
 | `speed LO HI`, `apex LO HI`, `gap LO HI`, `drift MAX`, `steady MAX` | of the last `measure` |
@@ -85,12 +90,14 @@ One per line; `//` starts a comment. Every tick a command runs is a real tick (l
 - **Layers:** `ctxc check` of `engine/trials/game_logic` (game logic with data and world: no phys, no render), `data_demo` (data alone), `box3d` (Box3D and phys: no data, no render), `render_demo` (the renderer: no data, no phys) and `view_demo` (the view: no phys). These builds are the proof of PLAN's core rule; the game's own build joins every layer and can't show it.
 - `playthrough.script`: the whole quest with real physics, the origin shift both ways, save + load midway; 7 shots in `engine/slice/out/playthrough/`.
 - `props.script`: runs into the crate stack; crates topple, the bark fires.
-- `saveload.script`: save in mid-air while running; while the crate stack falls; where the physics origin isn't the player's cell. Load; compare with the run that went on (Save and load).
+- `saveload.script`: save in mid-air while running; while the crate stack falls; where the physics origin isn't the player's cell; standing on a crate (`Mover.ground` restored). Load; compare with the run that went on (Save and load).
 - `bark_after_load.script`: saved while the stack falls, the bark fires after a load at the same tick as without it.
 - `state.script` with `state_start.delta`: a playtest start state; the quest finishes in a few lines.
-- `places.script`: the ore cart is solid; the mine's mouth is clear; the sentinel follows out of the corridor and into the cabin; in and out through the cabin's door; Esc leaves a dialogue and closes the inventory; Mara's small talk again and again; F9 with no save, F5/F9 mid-dialogue and mid-air.
+- `places.script`: the ore cart is solid; the mine's mouth is clear; the sentinel follows out of the corridor and into the cabin; in and out through the cabin's door; Esc leaves a dialogue and closes the inventory; Mara's small talk again and again; F9 with no save, F5/F9 mid-dialogue and mid-air; F9 shows the save's own toast until its first tick shows "Loaded."
 - `feel.script`: walk and run speed, jump apex, standing on a slope, the rim, the border crossing.
 - `soak.script`: five fuzz seeds × 20 000 ticks, then 60 000 ticks idle: 157 620 ticks, 44 min of game time, in about 3 s.
+- `stale`: `--state tests/stale.delta` and a `load` of it, naming two entities the records don't have: both print `dropped changes of #2fff #2ffe`, the rest applies.
+- `smoothness` (windowed, about 20 s): `smoothness.script` walks, turns through the mouse path, does both, and looks down from the pitch limit; each segment fails with more than 7 of its ~719 frames stepping or turning more than 15 % off its mean (Measured). `smooth_all.script` has every scenario, without limits.
 - `determinism`: the playthrough twice; final dumps byte-identical.
 - `windowed playthrough`: the playthrough script in a real window (about 51 s); its final dump equals the headless one.
 
@@ -101,7 +108,21 @@ One per line; `//` starts a comment. Every tick a command runs is a real tick (l
 
 ## Measured
 - feel.script: walk 4.500 m/s, run 7.500 m/s on the pad, steady to 0.0001 m/s a tick. Jump apex 1.062 m (1.1 m less the tick's discretisation). Standing on a 34° slope for 120 ticks: drift 0.0000 m. Running and jumping at the rim for 15 s gains at most 10 m (the foot of its 60° band; the crest is 20 m higher). Crossing x = 0 at a run, and the origin shift 16 m on: 7.500 m/s every tick, feet within 3.5 mm of the terrain.
-- Windowed, 1280x720, RTX 4090 at 144 Hz, 600 frames after 30 warm-up frames: average 6.94 ms, max 8.5–8.7 ms (1.25× the average), no frame over 1.5×. The game advances by `render::pace_delta` (6.81–7.09 ms a frame). CPU per frame: ticks < 0.1 ms, building the frame < 0.06 ms.
+- Windowed, 1280x720, RTX 4090 at 144 Hz, 600 frames after 30 warm-up frames: average 6.94 ms, max 8.5–8.7 ms (1.25× the average), no frame over 1.5×; the same after the smoothness fixes (three runs: average 6.94 ms, max 8.55–8.66 ms, none over 1.5×). The game advances by `render::pace_delta` (6.81–7.09 ms a frame). CPU per frame: ticks < 0.1 ms, building the frame < 0.06 ms.
+- Smoothness, windowed, 1280x720 at 143.9 Hz (`smooth_all.script`, `frames` segments of 720 frames, 5 s each; per-frame camera step and view turn; "off" = frames more than 15 % from the segment's mean). Before the fixes / after:
+
+  | Scenario | Step (mm): mean, sd, min–max, off | Turn (deg): mean, sd, min–max, off |
+  |---|---|---|
+  | a. walk 4.5 m/s on the pad | 31.25, 0.27, 30.66–31.86, 0 / 31.25, 0.27, 30.70–31.81, 0 | — |
+  | b. run 7.5 m/s over x = 0 and the origin shift | 52.18, 0.52, 51.19–54.39, 0 / 52.18, 0.52, 51.11–54.48, 0 (the spread is the slope; the shift's frame 52.8) | — |
+  | c. turn 90°/s, mouse path, counts over wall time | — | 0.625, 0.087, 0.477–0.772, **223** / 0.625, 0.0054, 0.614–0.639, 0 |
+  | c2. the same, counts over game time (reference) | — | 0.625, 0.0055, 0.613–0.639, 0 / unchanged |
+  | d. walk + turn 30°/s | 31.25, 0.27, 0 / 31.25, 0.28, 0 | 0.208, 0.029, 0.149–0.272, **210** / 0.208, 0.0018, 0.205–0.213, 0 |
+  | e. stand by the campfire | 0 / 0 | 0 / 0 |
+  | f. walk out of the mine, sentinel following | 31.26, 0.28, 0; sentinel 31.29, 0.31, 30.15–32.03, 0 / the same | — |
+  | h. look down at 60°/s from the pitch limit | — | 0.417, 0.004, 0.410–0.448, 0 / 0.417, 0.004, 0.410–0.437, 0 (a script's reversal falls on a tick, which consumes the pending pitch: the clamp is for a mouse reversing between ticks) |
+  | g. F5, then F9 walking | F9's frame 36 ms, then a **157 mm** step (2 ticks caught up), then a 1.5 mm one / 36 ms, then 30.3–31.6 mm | — |
+- What remains is the game clock's own spread: `pace_delta` passes a tenth of each wall delta's wander (the loop wakes ±1 ms around the vblank), so paced frames are 6.81–7.10 ms against a 6.944 ms display and steps vary ±2 %. For the camera's position, interpolation was already right: alpha from the leftover, the right pair of states, no 0- or 2-tick unevenness, no glitch at the origin shift or after a teleport. The judder was the look: counts sampled at the pump, over a wall delta that wanders though frames are shown evenly (Decisions). Flicker, the toast's fade and the carried light's sway use `tick + alpha`; the sway's size follows `Mover.velocity`, which steps per tick only while speeding up (about 5 ticks). A script's `look`/`turn`/`face` change the yaw per tick, so they show at 60 Hz: a test driver's; play's looking goes through `Look`.
 - Idle (soak): a tick with everything asleep takes 0.004 ms; heap and Box3D bytes flat over 60 000 ticks; 100 loads leave Box3D's bytes flat.
 
 ## Architecture
@@ -109,6 +130,7 @@ One per line; `//` starts a comment. Every tick a command runs is a real tick (l
 main.ctx        capabilities, arenas, the heap; app::run_game
 app/run.ctx     load; the headless loop; the windowed loop (pace_delta accumulator, input, F5/F9/F11/F12, render)
 app/trace.ctx   run_tick: game::step_logic -> app::step_physics -> game::react_to_physics -> event log
+app/frames.ctx  --frame-trace and a script's `frames` segments: what each presented frame shows
 app/sync.ctx    the physics sync: the only code that writes both phys and game tables
 app/script.ctx  the script runner (next_action: one tick at a time); steer.ctx goto; check.ctx expect; fuzz.ctx fuzz, idle
 app/input.ctx   keys -> game::Input; app/options.ctx the command line
@@ -121,7 +143,7 @@ app/input.ctx   keys -> game::Input; app/options.ctx the command line
 ## The sync (app/sync.ctx)
 - Per tick: reconcile bodies (Body rows gone lose their body, new ones gain one); Teleport rows; origin shift; `Mover` → `phys::move_character`; `Kinematic.target` → `set_kinematic_target`; `phys::step`; `read_moved` → Transform + Motion; the character → Transform (feet), `Mover.velocity`, `Mover.grounded`, `Mover.ground`; contact begins → `World.contacts`.
 - **Body pose:** a body sits at its collision shape's centre (phys shapes are centred); Transform is the entity's base. A dynamic or kinematic collision record with more than one shape is a load error (`app::compound_body`, naming the entity and the record). Why: phys has no offset shapes or compounds; one shape, converted in one place, and no shape silently dropped.
-- **Statics:** fixed entities' shapes and scatter (yawed, scaled) are built once per physics world: boxes as `add_static_box`, capsules and spheres as fixed bodies with IDs from `0x4000_0000_0000_0000` (physics-only; never written to data). Why: phys has no anonymous round statics.
+- **Statics:** fixed entities' shapes and scatter (yawed, scaled) are built once per physics world: boxes as `add_static_box`, capsules and spheres as fixed bodies with IDs from `0x4000_0000_0000_0000` (physics-only; never written to data). Why: phys has no anonymous round statics, only `add_static_box`. These IDs are a third range inside the authored space (top bit 0, far above any record: CONFORMANCE.md hole 9); the real fix is a `phys::add_static_shape` for any shape (friction/shell.md 2), outside the slice's directories.
 - **Character:** capsule and speeds from `def_player`; step height 0.35 m, slope limit 50°, jump speed √(2 g × 1.1 m) = 4.65 m/s, ground acceleration 60 m/s², in the air × `air_control` (18 m/s²). In the air a surface too steep to stand on is a wall for the velocity, and clipping never adds upward speed (phys/character.ctx).
 - **Contacts:** begins of 1 N s or more; the begins of the first step after a build are dropped. Why: that step begins every pair already touching anew, with a stack's weight as impulse (6.5 N s under two crates, above the bark's 4); later begins are the same as without the build, so a load changes nothing the game reacts to.
 - **Origin shift:** when the player is 16 m past the origin cell's border, between steps, to the player's cell; logged, counted and written to the session's `Origin` row. Why: hysteresis, so walking along a border never shifts back and forth; the row lets a load build physics where the uninterrupted run had it.
@@ -131,7 +153,8 @@ app/input.ctx   keys -> game::Input; app/options.ctx the command line
 ## Save and load
 - Save = `game::save_state` (the delta). Load rebuilds physics from the data.
 - What a load can't restore: Box3D's contact cache (warm starting), sleep state and timers. Bodies come back awake and re-settle.
-- Measured (`saveload.script`): mid-air save, 90 ticks on: the player identical (0.000000 m); resting props within 0.17 mm. Saved while the crate stack falls, 120 ticks on: the player identical, the worst crate 7.4 mm apart. Saved where the origin is the neighbour cell: the shift happens at the same tick; props within 0.08 mm. `bark_after_load.script`: the bark at the same tick, crates within 3.7 cm after 80 ticks of tumbling. Every other table equal in each.
+- Measured (`saveload.script`): mid-air save, 90 ticks on: the player identical (0.000000 m); resting props within 0.17 mm. Saved while the crate stack falls, 120 ticks on: the player identical, the worst crate 7.4 mm apart. Saved where the origin is the neighbour cell: the shift happens at the same tick; props within 0.08 mm. `bark_after_load.script`: the bark at the same tick, crates within 3.7 cm after 80 ticks of tumbling. Saved standing on a crate (part 4): the load stands on it again (`expect on`), the player within 0.001 mm 60 ticks on. Every other table equal in each.
+- Hitch, windowed (`smooth_all.script` g): F5 takes 1.8 ms (`save_state`); F9 36 ms, of which the physics rebuild is 35.6 ms (Box3D's four 257² height fields, about 9 ms each: ../phys/BOX3D_TRIAL.md) and reading and applying the delta 0.26 ms. That frame is shown late (one stall of 36 ms); the frames after it step evenly (Decisions, three frames). Not reduced: under 50 ms, and the cheap way, keeping the static world (terrain, statics) across a load, gives up "the physics world anew from the data" that the load's comparisons rest on.
 
 ## Decisions
 - **Headless `--frames N` runs N ticks; windowed it is N frames.** Why: headless has no frames unless a shot is asked for.
@@ -139,9 +162,14 @@ app/input.ctx   keys -> game::Input; app/options.ctx the command line
 - **`goto` steers with physics rays** (knee height centre and shoulders, chest height; 1.6 m ahead) and strafes out after 75 ticks without progress. Why: real collisions, and trees and corners don't end a run.
 - **A key pressed between two windowed ticks acts once on the next** (E, Tab, Esc, 1–4, Space). Why: at 144 Hz most frames run no tick; a press must not be lost.
 - **Mouse motion not yet ticked is the view's `Look`.** Why: looking is smooth at the frame rate while the yaw in data moves per tick.
+- **The look a frame shows is on the game clock** (run.ctx, `behind`). A frame's mouse motion covers the wall time since the last pump, which wanders about 1 ms around the display's interval (render/README.md, Pacing); positions move by the game clock, `pace_delta`'s `carry` behind the wall clock. The frame shows the pending look less this frame's motion × carry / its wall delta (at most the frame's motion); the next tick still gets every count, so nothing drifts and the data is as before. Why: turning at 90°/s through the mouse path, per-frame turns were 0.48–0.77° (sd 14 %, 223 of 719 frames more than 15 % off) while frames were shown 6.94 ms apart; on the game clock 0.614–0.636° (sd 0.9 %, none). At the pitch limit only the motion the clamp kept counts, so pushing into the limit doesn't jitter.
+- **The wall delta runs from pump to pump.** Why: that is the span a mouse's counts cover; F9, F12 and the like, between the pump and the ticks, count in the next frame's.
+- **The pending pitch is kept where the next tick's clamp puts it** (input.ctx, `clamp_look_pitch`). Why: motion past the limit held between ticks would have to be undone before a turn back shows.
+- **After a load or a screenshot, three frames advance one display interval each** (`RESYNC_FRAMES`, `Sync.builds`). Why: the stop's wall time (a load is 36 ms) was caught up as one 157 mm step, and the frames right after it start at once (the present queue is empty: wall deltas 36, 2.6, 2.0, then 8 ms), which `pace_delta` turned into a 0.3 ms frame, a visible freeze. FIFO shows every presented frame for at least one vblank, so one interval a frame is right.
 - **The game clock advances by `render::pace_delta`,** at most 0.25 s a frame and 5 ticks; a longer stall (minimized, a debugger) drops the time. Why: shown frames are whole vblanks apart while the loop wakes ±1 ms around them; a stall must not fast-forward.
 - **Esc closes what is open before it quits.** Why: game logic has `Input.back` (leave the dialogue, close the inventory); quitting from a dialogue by reflex would lose the game.
-- **F5/F9 toasts are message records the session names** (`saved`, `loaded`, `no_save`, `load_failed` in content/world.rec). Why: text is content. Scripts' `save`/`load` show none, so their comparisons stay clean; `quick_save`/`quick_load` test the keys' path.
+- **F5/F9 notices are message records the session names** (`saved`, `loaded`, `no_save`, `load_failed` in content/world.rec), and reach the World as the next tick's `Input.notice`, which game logic shows as a toast (game/README.md, Decisions: "Loaded." replaces a toast the save held, on that tick). Why: text is content, and the shell writes no data between ticks. Scripts' `save`/`load` show none, so their comparisons stay clean; `quick_save`/`quick_load` test the keys' path.
+- **"Click to play" while the window has the focus but not the mouse** (`view::add_center_line`, the session's `click_to_play` message, content/world.rec). Why: the first click only captures the mouse, and gameplay input counts only while it is captured; the view draws a record's text over the frame on a flag the shell has (focus events, capture), and `build_frame` keeps its signature.
 - **The window title is code** (`app::TITLE`). Why: SDL takes a C string at window creation, before the records are read.
 
 ## Out of scope

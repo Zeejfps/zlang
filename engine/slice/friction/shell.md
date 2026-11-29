@@ -97,3 +97,33 @@ Entry form: **Area** · what happened · fix or workaround · suggested real fix
 - **What happened:** a `\` in a heredoc reached Python as `\`, so `"\n"` became a real newline in ctxlang strings (three times: `unterminated literal`); Python's default encoding on Windows (cp1252) wrote an en dash into README.md as a byte that isn't UTF-8.
 - **Fix:** edit scripts written with the Write tool and run from a file, `encoding='utf-8'` always; an `iconv` pass over every touched file.
 - **Suggested real fix:** none in the engine; a note in the agents' docs.
+
+## 17. Mouse counts follow the wall clock, the game clock doesn't
+- **Area:** plan / render (pacing) / platform (input).
+- **What happened:** turning at a constant rate through the window's mouse path judders: 223 of 719 frames turned more than 15 % off the mean (0.48–0.77° against 0.625°), though frames were shown exactly 6.94 ms apart and walking was even (0 of 719). With present-wait the loop wakes ±1 ms around the vblank, so the counts gathered between two pumps vary with the wall delta (5–9 ms), while positions move by `pace_delta`'s game clock. DESIGN.md's "orientation is ahead of the data" is right but says nothing about which clock the look is sampled on.
+- **Fix:** the shell shows the look on the game clock: the pending look less this frame's motion × `carry` / its wall delta (run.ctx, `behind`); ticks still get every count. After: 0 of 719, sd 0.9 %.
+- **Suggested real fix:** input timestamps finer than SDL2's milliseconds (SDL3's nanosecond event timestamps), or render handing the shell each frame's expected display time, so input can be resampled to it; DESIGN.md's Frame loop should name the clock the look is on.
+
+## 18. After a stall the loop's wall deltas read near zero
+- **Area:** render (pacing).
+- **What happened:** a 36 ms F9 load was followed by wall deltas of 36, 2.6, 2.0, then 8 ms: the present queue is empty after the stall, so the next waits return at once. `pace_delta` turned that into a 157 mm catch-up step, then 0.3 ms and 0.08 ms frames (visible freezes), though FIFO shows each of those frames for a vblank.
+- **Fix:** the shell knows when it stopped the world itself (a load: `Sync.builds`; F12): the next three frames advance one display interval each (`RESYNC_FRAMES`). A stall the shell doesn't cause (the OS, a debugger) still goes through `pace_delta`.
+- **Suggested real fix:** render reporting how many vblanks each present actually took (present ids with `VK_KHR_present_wait`, or `VK_GOOGLE_display_timing`), and `pace_delta` advancing by that instead of reading the wall clock.
+
+## 19. A function's context fields have no defaults
+- **Area:** ctxlang.
+- **What happened:** "Click to play" needs one flag in `view::build_frame`; a new field breaks every call (`trials/view_demo`, outside this brief), since calls name every field and only struct fields may default.
+- **Fix:** a separate `view::add_center_line{ frame, world, message, size, scratch }` that adds the line to a built frame.
+- **Suggested real fix:** defaults on fn context fields, as struct fields have (§7, rule 4), so a seam's function can grow as its structs do.
+
+## 20. A load's 36 ms is Box3D rebuilding the height fields
+- **Area:** Box3D / phys.
+- **What happened:** F9 stalls 36 ms: reading and applying the delta 0.26 ms, the physics rebuild 35.6 ms, nearly all of it the four 257² height fields (BOX3D_TRIAL.md: 9 ms each). The data that drives them never changes in play.
+- **Fix:** none (under the brief's 50 ms); documented in README.md, Save and load.
+- **Suggested real fix:** `phys` keeping its static world (terrain, statics) across a rebuild and replacing only the moving bodies and the character, with a test that the result equals a fresh build's; or caching a cell's height field shape.
+
+## 21. Scripts can't reverse the mouse between two ticks
+- **Area:** plan (test drivers).
+- **What happened:** the pending pitch could overshoot the limit between ticks and had to be undone before a turn back showed; but a script's commands run at ticks, so `mouse_rate` changes on a tick, which has just consumed the pending look: the scripted reversal measures the same before and after the fix (0 of 143 off).
+- **Fix:** the clamp (input.ctx, `clamp_look_pitch`) by reasoning; `smoothness.script` keeps the reversal to guard the clamp's interplay with the game-clock look (pushing into the limit holds still at 85.0000°).
+- **Suggested real fix:** a script command that acts after N frames rather than at a tick, for window-only behaviour.

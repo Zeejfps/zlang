@@ -1,0 +1,123 @@
+// How smooth the window is, scenario by scenario (README.md, Measured). Windowed only: the
+// `frames` segments measure presented frames, which a headless run has none of.
+//   bash engine/slice/run.sh --script engine/slice/tests/smooth_all.script --frame-trace engine/slice/out/smooth/all.trace
+// Each segment prints the camera's per-frame step and turn (mean, sd, min, max, frames more
+// than 15 % off the mean), frame times and ticks per frame. No limits here: smoothness.script
+// is the test.
+
+step 30
+
+// ---- (a) walking straight east across the outpost pad, 5 s
+teleport 0 0 26 20 ground
+look 0 0
+step 10
+hold w
+step 30
+frames a_walk
+step 300
+frames end
+release w
+
+// ---- (b) running west across the cell border (x = 0) and the origin shift (16 m on)
+teleport 0 0 22 32.5 ground
+look 180 0
+step 10
+hold shift
+hold w
+step 30
+frames b_border_run
+step 330
+frames end
+expect origin -1 0
+release w
+release shift
+
+// ---- (c) turning at 90 degrees a second standing, through the window's mouse path
+teleport 0 0 30 20 ground
+look 0 0
+step 30
+mouse_rate 90 0
+step 30
+frames c_turn
+step 300
+frames end
+mouse_rate 0 0
+
+// ---- (c2) the same, the mouse fed by the game clock's delta instead of the wall clock's
+step 10
+mouse_rate 90 0 paced
+step 30
+frames c2_turn_paced
+step 300
+frames end
+mouse_rate 0 0
+
+// ---- (d) walking and turning right at 30 degrees a second
+teleport 0 0 26 20 ground
+look 0 0
+step 10
+hold w
+mouse_rate -30 0
+step 30
+frames d_walk_turn
+step 300
+frames end
+mouse_rate 0 0
+release w
+
+// ---- (e) standing by the campfire (flicker, any jitter)
+teleport 0 0 36.5 27.5 ground
+step 10
+face campfire
+step 30
+track campfire
+frames e_campfire
+step 300
+frames end
+track -
+
+// ---- (f) out of the mine along the path, the sentinel following
+teleport -1 0 65 44 ground
+look 180 0
+step 10
+goto_pos -1 0 58 44 0.5
+expect awake sentinel
+look 0 0
+step 60
+track lamp_4 sentinel
+hold w
+step 30
+frames f_sentinel
+step 300
+frames end
+release w
+track -
+
+// ---- (h) looking up into the pitch limit (85 degrees) for a second, then down at 60 a second:
+// the turn down shows from its first frame, nothing held past the limit to undo first
+teleport 0 0 30 20 ground
+look 0 70
+step 10
+mouse_rate 0 120
+step 60
+mouse_rate 0 -60
+frames h_pitch_down
+step 60
+frames end
+mouse_rate 0 0
+look 0 0
+step 1
+
+// ---- (g) F5 and F9 while walking: the frame times around them, the first frames after the load
+teleport 0 0 26 20 ground
+look 0 0
+step 10
+hold w
+step 30
+frames g_save_load
+quick_save engine/slice/out/smooth/quick.delta
+step 60
+quick_load engine/slice/out/smooth/quick.delta
+step 60
+frames end
+release w

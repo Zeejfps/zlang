@@ -117,6 +117,31 @@ namespace view {
         return items
     }
 
+    // A built frame with a line over the middle of the view: the window's "Click to play" while
+    // it has the focus but not the mouse. The shell passes the message record (the session names
+    // it) when that holds; the frame is otherwise build_frame's, unchanged. A function of the
+    // record and the output size: build_frame's signature stays a function of the World and alpha.
+    fn add_center_line { frame: render::Frame, world: game::World, message: data::Id, size: render::Size, scratch: *mut arena::Arena } -> !render::Frame {
+        let text = game::find_message{ defs = world.defs, id = message }
+        if text.len == 0 { return frame }
+        let mut hud = Hud{ items = list::new(render::HudItem){ realloc = arena::alloc, heap = scratch }, ui = make_ui{ size } }
+        try list::reserve{ list = &hud.items, extra = frame.hud.len + 8 }
+        for item in frame.hud { try put{ &hud, item } }
+        let ui = hud.ui
+        let scale = @as(f32, render::text_scale{ size = ui.title })
+        let tw = render::measure_text{ text, size = ui.title }
+        let th = measure_lines{ text, size = ui.title }
+        let w = tw + ui.pad * 3.0
+        let h = th + scale * 14.0
+        let x = (ui.w - w) * 0.5
+        let y = (ui.h - h) * 0.5
+        try put_panel{ &hud, x, y, w, h, k = 1.0 }
+        try put_lines{ &hud, x = x + (w - tw) * 0.5, y = y + scale * 8.0, size = ui.title, color = text_color{}, text }
+        let mut out = frame
+        out.hud = try list::take{ list = &hud.items }
+        return out
+    }
+
     // ---- pieces
 
     // Top-left: an accent bar and the place's name.

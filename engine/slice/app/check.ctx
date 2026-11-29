@@ -128,6 +128,16 @@ namespace app {
             if not m.grounded { return fail_expect_t{ &io, run, line, actual = "in the air" } }
             return
         }
+        if what == "on" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect on NAME|ground (what the player stands on: an entity, or terrain and level geometry)" } }
+            let want = if words[2] == "ground" { data::NONE } else { find_named{ world, name = words[2] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } } }
+            let m = data::get_row{ table = world.now.movers, id = world.player } ifnull { return fail_line{ &io, run, line, what = "the player has no Mover" } }
+            if m.ground != want {
+                let name = if m.ground == data::NONE { "ground" } else { find_name{ world, id = m.ground } }
+                return fail_expect_t{ &io, run, line, actual = name }
+            }
+            return
+        }
         if what == "origin" {
             if n != 4 { return fail_line{ &io, run, line, what = "usage: expect origin CX CY" } }
             let cx = parse_i32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "CX is an integer" } }

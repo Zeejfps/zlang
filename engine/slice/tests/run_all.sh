@@ -55,6 +55,16 @@ run places --script "$tests/places.script"
 run feel --script "$tests/feel.script"
 run soak --script "$tests/soak.script"
 
+# Stale changes (CONFORMANCE.md, hole 7): a state and a load that name removed entities drop
+# those changes and print their IDs, once each.
+if "$exe" --headless --state "$tests/stale.delta" --script "$tests/stale.script" > "$logs/stale.log" 2>&1 \
+    && [ "$(grep -c 'dropped changes of #2fff #2ffe ' "$logs/stale.log")" = 2 ]; then
+    echo "PASS stale (dropped IDs printed for --state and load)"
+else
+    echo "FAIL stale ($logs/stale.log)"
+    failed=1
+fi
+
 # Determinism: the playthrough again; its final dump must be byte-identical to the first run's.
 if "$exe" --headless --script "$tests/playthrough.script" --dump "$logs/determinism_2.dump" > "$logs/determinism.log" 2>&1 \
     && cmp -s "$logs/determinism_1.dump" "$logs/determinism_2.dump"; then
@@ -74,6 +84,18 @@ else
     echo "FAIL windowed playthrough ($logs/windowed.log):"
     grep -m3 "^script \|error\|panic" "$logs/windowed.log" | sed 's/^/    /'
     cmp "$logs/determinism_1.dump" "$logs/windowed.dump" | sed 's/^/    /'
+    failed=1
+fi
+
+# Smoothness in a real window (about 20 s): walking, turning through the mouse path, both, and a
+# look down from the pitch limit; each segment fails when more than its limit of frames step or
+# turn more than 15 % off its mean (smoothness.script says why the limits).
+start=$SECONDS
+if "$exe" --script "$tests/smoothness.script" > "$logs/smoothness.log" 2>&1; then
+    echo "PASS smoothness ($((SECONDS - start)) s; $(grep -c ' 0 of [0-9]* off' "$logs/smoothness.log") of $(grep -c ' off > 15 %' "$logs/smoothness.log") measures with no uneven frame)"
+else
+    echo "FAIL smoothness ($logs/smoothness.log):"
+    grep "off > 15\|^script \|error\|panic" "$logs/smoothness.log" | grep -v " 0 of " | head -5 | sed 's/^/    /'
     failed=1
 fi
 

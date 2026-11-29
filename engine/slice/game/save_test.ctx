@@ -166,6 +166,48 @@ namespace game_tests {
         @expect(&t, not data::has_row{ table = world.now.talks, id = world.player })
     }
 
+    // A schema-1 save (before a7e50151) had Talk's node as the node's index in the dialogue's
+    // list: the migration turns it into that node's key; an index past the list ends the talk.
+    #test
+    fn a_schema_1_talk_is_migrated_to_its_node_key { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let dialogue = game::find_dialogue_def{ defs = world.defs, id = find_id{ world, name = "dlg_mara" } }
+        @require(&t, dialogue != null)
+        @require(&t, dialogue.nodes.len > 2)
+        @expect(&t, dialogue.nodes[2].name == "offer")
+        let old: []u8 =
+            \\header { schema = 1 runtime_ids = 0 }
+            \\set #1501 quest { stage = 0 }
+            \\set #2001 talk { npc = #2003 dialogue = #1601 node = 2 }
+        _ = try game::apply_delta_text{ &world, file = "schema1.delta", text = old, heap = &scratch }
+        let talk = data::get_row{ table = world.now.talks, id = world.player }
+        @require(&t, talk != null)
+        @expect(&t, talk.node == game::make_node_key{ name = "offer" })
+        let node = game::find_talk_node{ world }
+        @require(&t, node != null)
+        @expect(&t, node.name == "offer")
+        // Saved again, it is schema 2 with the key.
+        let text = try game::write_delta_text{ world, heap = &scratch }
+        @expect(&t, contains_text{ text, part = "header { schema = 2 runtime_ids = 0 }" })
+        @expect(&t, contains_text{ text, part = "node = 3883501371604973310" })
+        // An index the list doesn't have: a key no node has, and the talk ends on the next tick.
+        let past: []u8 =
+            \\header { schema = 1 runtime_ids = 0 }
+            \\set #2001 talk { npc = #2003 dialogue = #1601 node = 40 }
+        _ = try game::apply_delta_text{ &world, file = "schema1_past.delta", text = past, heap = &scratch }
+        @require(&t, data::has_row{ table = world.now.talks, id = world.player })
+        @expect(&t, game::find_talk_node{ world } == null)
+        try run_tick{ &world, input = game::Input{ .. } }
+        @expect(&t, not data::has_row{ table = world.now.talks, id = world.player })
+        // Schemas before 1 and after this one are refused.
+        @expect(&t, game::apply_delta_text{ &world, file = "s0.delta", text = "header { schema = 0 runtime_ids = 0 }\n", heap = &scratch } is game::wrong_schema)
+        @expect(&t, game::apply_delta_text{ &world, file = "s3.delta", text = "header { schema = 3 runtime_ids = 0 }\n", heap = &scratch } is game::wrong_schema)
+    }
+
     #test
     fn node_keys_are_fixed { mut t: Test } {
         // FNV-1a 64 of "offer", shifted right one bit: the same on every machine and build.

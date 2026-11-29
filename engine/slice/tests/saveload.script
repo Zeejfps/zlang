@@ -64,3 +64,19 @@ release w
 step 30
 expect origin -1 0
 expect matches_mark 0.001 0.0
+
+// Part 4 (audit 6): a save while standing on a moving body (a crate in the mine): Mover.ground
+// is data, so the load stands on the crate again, and the run goes on as without the load (the
+// player within 0.1 mm: the crate re-settles from awake, Box3D's cache isn't saved; measured 0.001 mm).
+teleport -1 0 51 47.6 13.5
+step 60
+expect grounded
+expect on mine_crate_3
+save engine/slice/out/saveload/on_crate.delta
+step 60
+mark
+load engine/slice/out/saveload/on_crate.delta
+expect on mine_crate_3
+step 60
+expect on mine_crate_3
+expect matches_mark 0.001 0.0001

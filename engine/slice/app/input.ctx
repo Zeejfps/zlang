@@ -22,6 +22,7 @@ namespace app {
         choice: i32 = 0,            // 1..4
         jump: bool = false,         // Space pressed and released between two ticks still jumps
         back: bool = false,         // Esc: leave the dialogue or close the inventory
+        notice: data::Id = data::NONE,  // F5 / F9: the message record saying what happened
     }
 
     fn make_input { keys: Keys, presses: Presses, yaw_delta: f32, pitch_delta: f32 } -> game::Input {
@@ -30,8 +31,17 @@ namespace app {
         return game::Input{
             move_forward = forward, move_right = right, yaw_delta, pitch_delta,
             jump = keys.jump or presses.jump, run = keys.run, interact = presses.interact,
-            choice = presses.choice, toggle_inventory = presses.inventory, back = presses.back,
+            choice = presses.choice, toggle_inventory = presses.inventory, back = presses.back, notice = presses.notice,
         }
+    }
+
+    // The pitch not yet ticked, kept where the next tick's clamp will put it (the Player row's
+    // pitch plus it within ±pitch_limit). Why: motion past the clamp held between ticks would
+    // have to be undone before a turn back shows; a look straight up then down responds at once.
+    fn clamp_look_pitch { world: game::World, pending: f32 } -> f32 {
+        let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return pending }
+        let limit = world.defs.player.pitch_limit
+        return math::clamp{ x = p.pitch + pending, lo = -limit, hi = limit } - p.pitch
     }
 
     // A script's key name: w a s d space shift e tab esc 1 2 3 4.

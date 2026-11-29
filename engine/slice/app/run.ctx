@@ -17,6 +17,11 @@ namespace app {
     const MAX_FRAME_SECONDS: f64 = 0.25
     // Frame times are counted after the window's first frames (it showing, the swapchain filling).
     const WARMUP: u32 = 30
+    // After the game stops the world (a load, a screenshot), this many frames advance one display
+    // interval each. Why: the stop's wall time must not be caught up in a jump, and the frame
+    // after it starts at once (the present queue is empty), so its wall delta reads near 0 and
+    // would freeze a frame; measured: the wall deltas read 36, 2.6, 2.0, then 8 ms after a load.
+    const RESYNC_FRAMES: u32 = 3
 
     // Returns the exit code: 0, or 1 when a script line failed.
     fn run_game {
@@ -129,7 +134,7 @@ namespace app {
         _ = @fmt(&io, "tick {}: shot {}\n", game::find_tick{ world }, path)
     }
 
-    // ---- F5 / F9: the session record names their toasts
+    // ---- F5 / F9: the session record names their notices
 
     // A message record the session names in `field`, or NONE.
     fn find_session_message { world: game::World, field: []u8 } -> data::Id {
@@ -137,42 +142,37 @@ namespace app {
         return data::get_id_or{ rec, field, default = data::NONE } iferr { return data::NONE }
     }
 
-    fn show_session_toast { mut world: game::World, field: []u8 } -> ! {
-        let msg = find_session_message{ world, field }
-        if msg != data::NONE { try game::show_toast{ &world, kind = game::ToastKind::message, subject = msg, count = 1 } }
-    }
-
     // F5 (and the script's `quick_save`): the delta to `path`, mid-dialogue or mid-air alike
-    // (both are data), and a toast saying so.
-    fn quick_save { mut io: Io, mut fs: Fs, mut world: game::World, path: []u8, scratch: *mut arena::Arena } -> ! {
+    // (both are data). Returns the notice saying so, for the next tick's Input (`notice`): the
+    // shell writes no data between ticks.
+    fn quick_save { mut io: Io, mut fs: Fs, world: game::World, path: []u8, scratch: *mut arena::Arena } -> data::Id {
         make_parent_dirs{ &fs, path }
         let mark = arena::mark{ heap = scratch.* }
         let lines = game::save_state{ world, &fs, path, scratch } iferr err{ error } {
             _ = @fmt(&io, "tick {}: save {} failed: {}\n", game::find_tick{ world }, path, error)
             arena::restore{ heap = scratch, to = mark }
-            try show_session_toast{ &world, field = "load_failed" }
-            return
+            return find_session_message{ world, field = "load_failed" }
         }
         _ = @fmt(&io, "tick {}: saved {} ({} lines)\n", game::find_tick{ world }, path, lines)
-        try show_session_toast{ &world, field = "saved" }
+        return find_session_message{ world, field = "saved" }
     }
 
-    // F9 (and `quick_load`): the save at `path`, if there is one, and a toast saying what
-    // happened; a failed load leaves the world as it was.
-    fn quick_load { mut io: Io, mut fs: Fs, mut world: game::World, mut sync: Sync, mut trace: Trace, land: terrain::Loaded, path: []u8, scratch: *mut arena::Arena } -> ! {
+    // F9 (and `quick_load`): the save at `path`, if there is one; a failed load leaves the world
+    // as it was. Returns the notice saying what happened, for the next tick's Input: the World
+    // stays the save until then, and that tick's game logic shows it (replacing a toast the save
+    // held: README.md, Decisions).
+    fn quick_load { mut io: Io, mut fs: Fs, mut world: game::World, mut sync: Sync, mut trace: Trace, land: terrain::Loaded, path: []u8, scratch: *mut arena::Arena } -> data::Id {
         if fs::size{ &fs, path } is err {
             _ = @fmt(&io, "tick {}: no save yet ({})\n", game::find_tick{ world }, path)
-            try show_session_toast{ &world, field = "no_save" }
-            return
+            return find_session_message{ world, field = "no_save" }
         }
         let mark = arena::mark{ heap = scratch.* }
         load_game{ &io, &fs, &world, &sync, &trace, land, path, scratch } iferr err{ error } {
             _ = @fmt(&io, "tick {}: load {} failed: {}\n", game::find_tick{ world }, path, error)
             arena::restore{ heap = scratch, to = mark }
-            try show_session_toast{ &world, field = "load_failed" }
-            return
+            return find_session_message{ world, field = "load_failed" }
         }
-        try show_session_toast{ &world, field = "loaded" }
+        return find_session_message{ world, field = "loaded" }
     }
 
     // ---- windowed
@@ -200,8 +200,9 @@ namespace app {
 
     // Fixed 60 Hz ticks from an accumulator fed by render::pace_delta; a frame each loop, blended
     // by the leftover. Mouse motion goes into the look not yet ticked: the next tick's Input takes
-    // it, the frame shows it. With a script, the script gives each tick's input instead of the
-    // keys and mouse, and the program ends with it.
+    // it, the frame shows it on the game clock (README.md, Decisions). With a script, the script
+    // gives each tick's input instead of the keys and mouse (its `mouse_rate` through the mouse's
+    // path), and the program ends with it. --frame-trace and `frames` measure what frames show.
     fn run_window {
         mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut world: game::World, mut sync: Sync, mut trace: Trace,
         mut run: Runner, land: terrain::Loaded, gfx: Gfx, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
@@ -216,6 +217,9 @@ namespace app {
         let mut last = plat::read_seconds{ &sdl, clock = start }
         let mut acc: f64 = 0.0
         let mut carry: f64 = 0.0
+        // Frames left that advance one display interval each, not their wall time: after a load
+        // or a screenshot stopped the world (RESYNC_FRAMES).
+        let mut resync: u32 = 0
         let mut presses = Presses{ .. }
         let mut look_yaw: f32 = 0.0
         let mut look_pitch: f32 = 0.0
@@ -224,14 +228,32 @@ namespace app {
         let mut code: i32 = 0
         let mut times = list::new(f64){ realloc = heap::alloc, heap = world.heap }
         defer list::free{ list = &times }
+        let mut ft = new_frame_trace{ path = opts.frame_trace, heap = world.heap }
+        defer free_frame_trace{ &ft }
+        let mut seg = new_segment{ name = "", heap = world.heap, origin = find_trace_origin{ world } }
+        defer free_segment{ s = &seg }
+        let mut seg_on = false
+        // Whether the window has the keyboard focus (its events; it opens with it), and the line
+        // shown while it has it but not the mouse (README.md, Decisions).
+        let mut focused = true
+        let click_to_play = find_session_message{ world, field = "click_to_play" }
         let mut stats = Stats{ count = 0, sum = 0.0, max = 0.0, max_at = 0, min = 1.0e9, min_at = 0, ticks = 0.0, build = 0.0, draw = 0.0, paced_min = 1.0e9, paced_max = 0.0 }
         main: while true {
             if opts.frames is some{ value = n } { if count >= n { break } }
             plat::pump_events{ &sdl, &input }
+            // The frame's wall time: from one pump to the next, the span a real mouse's counts
+            // cover. Work on the way to the ticks (F9, F12) counts in the next frame's.
+            let now = plat::read_seconds{ &sdl, clock = start }
+            let raw = now - last
+            last = now
+            let builds = sync.builds
+            let mut stalled = false
             if input.quit { break }
             if input.resized {
                 try render::resize{ r = gfx.r, width = @as(u32, @max(input.width, 1)), height = @as(u32, @max(input.height, 1)) }
             }
+            if input.focus_lost { focused = false }
+            if input.focus_gained { focused = true }
             if input.focus_lost and input.mouse_captured { try plat::release_mouse{ &sdl, &input } }
             if input.buttons_pressed != 0 and not input.mouse_captured and not scripted { try plat::capture_mouse{ &sdl, &input } }
             if input.pressed[sdl::scan::F1 + 10] { try render::set_fullscreen{ r = gfx.r, on = not render::is_fullscreen{ r = gfx.r.* } } }
@@ -242,16 +264,14 @@ namespace app {
             // Gameplay input only while the mouse is captured (a click captures it).
             let playing = input.mouse_captured and not scripted
             if playing {
-                look_yaw = look_yaw - input.mouse_dx * MOUSE_SENSITIVITY
-                look_pitch = look_pitch - input.mouse_dy * MOUSE_SENSITIVITY
                 if input.pressed[sdl::scan::E] { presses.interact = true }
                 if input.pressed[sdl::scan::TAB] { presses.inventory = true }
                 if input.pressed[sdl::scan::SPACE] { presses.jump = true }
                 for k in 0..4 { if input.pressed[sdl::scan::N1 + @as(i32, k)] { presses.choice = @as(i32, k) + 1 } }
             }
-            if input.pressed[sdl::scan::F1 + 4] { try quick_save{ &io, &fs, &world, path = QUICK_SAVE, scratch = &scratch } }
+            if input.pressed[sdl::scan::F1 + 4] { presses.notice = quick_save{ &io, &fs, world, path = QUICK_SAVE, scratch = &scratch } }
             if input.pressed[sdl::scan::F1 + 8] {
-                try quick_load{ &io, &fs, &world, &sync, &trace, land, path = QUICK_SAVE, scratch = &scratch }
+                presses.notice = quick_load{ &io, &fs, &world, &sync, &trace, land, path = QUICK_SAVE, scratch = &scratch }
                 acc = 0.0
             }
             if input.pressed[sdl::scan::F12] {
@@ -259,13 +279,14 @@ namespace app {
                 try @fmt(&b, "{}/shot_{:04}.png", SHOT_DIR, shots)
                 shots = shots + 1
                 try take_shot{ &io, &fs, gfx, world, land, path = utf8::view{ b }.bytes, &frames }
+                stalled = true
             }
             arena::reset{ heap = &scratch }
 
-            let now = plat::read_seconds{ &sdl, clock = start }
-            let raw = now - last
-            last = now
-            let dt = render::pace_delta{ interval = render::frame_interval{ r = gfx.r.* }, raw = @min(raw, MAX_FRAME_SECONDS), &carry }
+            let interval = render::frame_interval{ r = gfx.r.* }
+            let wall = if resync > 0 and interval > 0.0 { interval } else { @min(raw, MAX_FRAME_SECONDS) }
+            if resync > 0 { resync = resync - 1 }
+            let dt = render::pace_delta{ interval, raw = wall, &carry }
             if count > WARMUP {
                 stats.count = stats.count + 1
                 stats.sum = stats.sum + raw
@@ -276,9 +297,28 @@ namespace app {
                 try list::push{ list = &times, item = raw }
             }
             acc = acc + dt
+            // Mouse motion, in counts: the real mouse's while playing; with a script, its
+            // `mouse_rate` over this frame's wall time (or game time, `paced`), through the same path.
+            let mut motion_x: f32 = 0.0
+            let mut motion_y: f32 = 0.0
+            if playing { motion_x = input.mouse_dx; motion_y = input.mouse_dy }
+            if scripted {
+                let secs = @as(f32, if run.mouse_paced { dt } else { wall })
+                motion_x = -run.mouse_yaw * secs / MOUSE_SENSITIVITY
+                motion_y = -run.mouse_pitch * secs / MOUSE_SENSITIVITY
+            }
+            let turn_yaw = -motion_x * MOUSE_SENSITIVITY
+            let turn_pitch = -motion_y * MOUSE_SENSITIVITY
+            look_yaw = look_yaw + turn_yaw
+            // Past the pitch limit the motion is dropped (input.ctx), so the frame shows only what
+            // was kept of this frame's turn.
+            let pitch_before = look_pitch
+            look_pitch = clamp_look_pitch{ world, pending = look_pitch + turn_pitch }
+            let kept_pitch = look_pitch - pitch_before
             let keys = if playing { read_keys{ &sdl } } else { Keys{ .. } }
             let t0 = plat::read_seconds{ &sdl, clock = start }
             let mut ticks: u32 = 0
+            let mut finished = false
             while acc >= tick_seconds and ticks < MAX_CATCH_UP {
                 let mut tick_input = make_input{ keys, presses, yaw_delta = look_yaw, pitch_delta = look_pitch }
                 if scripted {
@@ -287,7 +327,13 @@ namespace app {
                         code = 1
                         break main
                     }
-                    tick_input = next ifnull { break main }
+                    tick_input = next ifnull {
+                        finished = true
+                        break
+                    }
+                    // The window's look (a script's mouse_rate) on top of the script's own.
+                    tick_input.yaw_delta = tick_input.yaw_delta + look_yaw
+                    tick_input.pitch_delta = tick_input.pitch_delta + look_pitch
                 }
                 presses = Presses{ .. }
                 look_yaw = 0.0
@@ -299,9 +345,51 @@ namespace app {
             if acc >= tick_seconds { acc = 0.0 }
             let alpha = @as(f32, acc / tick_seconds)
             let t1 = plat::read_seconds{ &sdl, clock = start }
+            // A load (F9, a script's) or a screenshot stops the world: the game clock doesn't run
+            // on through it, so the next frames don't catch up in a jump.
+            if stalled or sync.builds != builds { resync = RESYNC_FRAMES }
             arena::reset{ heap = &frames }
-            let frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha, look = view::Look{ yaw = look_yaw, pitch = look_pitch }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
+            // The look the frame shows is on the game clock: this frame's mouse motion covers the
+            // wall time since the last pump, which wanders about 1 ms around the display's, while
+            // positions move by the game clock, `carry` seconds behind the wall clock. The frame
+            // shows the motion's rate x carry less; the next tick's Input still gets every count.
+            let behind: f32 = if run.mouse_paced or wall <= 0.0 { 0.0 } else { @as(f32, @clamp(carry / wall, -1.0, 1.0)) }
+            let look = view::Look{ yaw = look_yaw - turn_yaw * behind, pitch = look_pitch - kept_pitch * behind }
+            let size = render::output_size{ r = gfx.r.* }
+            let mut frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha, look, size, scratch = &frames }
+            // The window has the focus but not the mouse: the first click captures it, say so.
+            if focused and not input.mouse_captured and not scripted {
+                frame = try view::add_center_line{ frame, world, message = click_to_play, size, scratch = &frames }
+            }
             let t2 = plat::read_seconds{ &sdl, clock = start }
+            // Smoothness (frames.ctx): a script's segment, the trace's line. A segment's end set
+            // during this frame's ticks leaves this frame out: the ticks after it (a teleport) are
+            // the next scene's.
+            if run.frames_end is some{ value = e } {
+                run.frames_end = null
+                if seg_on {
+                    seg_on = false
+                    if not report_segment{ &io, s = seg, max_step = e.max_step, max_turn = e.max_turn } {
+                        _ = fail_line{ &io, run, line = e.line, what = "more uneven frames than allowed" }
+                        code = 1
+                        break main
+                    }
+                }
+            }
+            if run.frames_begin is some{ value = name } {
+                run.frames_begin = null
+                clear_segment{ seg = &seg, name, origin = find_trace_origin{ world } }
+                seg_on = true
+            }
+            if ft.on or seg_on {
+                let origin = ft.origin ifnull find_trace_origin{ world }
+                ft.origin = origin
+                let times = FrameTimes{ frame = count, raw, paced = dt, ticks, alpha, work = t1 - t0 }
+                if ft.on { try write_trace_line{ &ft, times, shown = try find_shown{ world, alpha, look, origin, track = run.track, size } } }
+                if seg_on { try add_segment_frame{ s = &seg, times, shown = try find_shown{ world, alpha, look, origin = seg.origin, track = run.track, size } } }
+            }
+            // The script ended during this frame's ticks: its last segment is reported, nothing drawn.
+            if finished { break }
             try render::draw_frame{ r = gfx.r, frame }
             let t3 = plat::read_seconds{ &sdl, clock = start }
             if count > WARMUP {
@@ -321,6 +409,11 @@ namespace app {
                 WARMUP, average * 1000.0, stats.max * 1000.0, stats.max_at, stats.max / average, stats.min * 1000.0, stats.min_at, over)
             _ = @fmt(&io, "slice: game time per frame (paced) {:.3}..{:.3} ms, display interval {:.3} ms; longest parts: ticks {:.3} ms, building the frame {:.3} ms, draw_frame {:.3} ms\n",
                 stats.paced_min * 1000.0, stats.paced_max * 1000.0, render::frame_interval{ r = gfx.r.* } * 1000.0, stats.ticks * 1000.0, stats.build * 1000.0, stats.draw * 1000.0)
+        }
+        if ft.on {
+            make_parent_dirs{ &fs, path = ft.path }
+            _ = try fs::write_all{ &fs, path = ft.path, bytes = utf8::view{ b = ft.text }.bytes }
+            _ = @fmt(&io, "slice: frame trace {} ({} frames)\n", ft.path, count)
         }
         if code != 0 { return code }
         if opts.shot is some{ value = path } { try take_shot{ &io, &fs, gfx, world, land, path, &frames } }

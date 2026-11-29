@@ -1,0 +1,9 @@
+// A state and a save naming entities the records no longer have (audit 7): run with
+//   slice --headless --state engine/slice/tests/stale.delta --script engine/slice/tests/stale.script
+// Both the --state load and the script's `load` drop those changes, apply the rest and print
+// "dropped changes of #2fff #2ffe"; run_all.sh checks the two lines.
+expect quest lost_lantern 10
+step 10
+load engine/slice/tests/stale.delta
+expect quest lost_lantern 10
+step 1

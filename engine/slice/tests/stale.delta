@@ -1,0 +1,6 @@
+header { schema = 2 runtime_ids = 0 }
+// A playtest state that names entities the records no longer have (#2fff, #2ffe): their changes
+// are dropped and their IDs printed; the rest applies (run_all.sh, `stale`).
+set @lost_lantern quest { stage = 10 }
+set #2fff transform { pos = (0, 0, 1.0, 2.0, 3.0) rot = (1.0, 0.0, 0.0, 0.0) }
+tombstone #2ffe {}

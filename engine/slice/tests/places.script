@@ -5,10 +5,19 @@
 // file, mid-dialogue and mid-air.
 //   bash engine/slice/run.sh --headless --script engine/slice/tests/places.script
 
-// ---- F9 before any save: a toast, nothing else
+// ---- F9 before any save: a toast, nothing else. F5/F9's notices come with the next tick's
+// Input (game logic shows them); a load shows the save's own toast until that tick
 step 10
 quick_load engine/slice/out/places/none.delta
+step 1
 expect toast No save yet.
+quick_save engine/slice/out/places/toast.delta
+step 1
+expect toast Saved.
+quick_load engine/slice/out/places/toast.delta
+expect toast No save yet.
+step 1
+expect toast Loaded.
 
 // ---- the ore cart is solid: walking west into it from the east stops at its east face
 teleport -1 0 77.5 41.1 ground
@@ -52,10 +61,13 @@ face mara
 press e
 expect talking
 quick_save engine/slice/out/places/talking.delta
+step 1
 expect toast Saved.
 press esc
 expect not_talking
 quick_load engine/slice/out/places/talking.delta
+expect talking
+step 1
 expect toast Loaded.
 expect talking
 press esc
@@ -106,7 +118,8 @@ release space
 quick_save engine/slice/out/places/midair.delta
 step 60
 quick_load engine/slice/out/places/midair.delta
+step 1
 expect toast Loaded.
-step 60
+step 59
 expect grounded
 expect quest lost_lantern 30

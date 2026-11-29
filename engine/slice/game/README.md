@@ -43,7 +43,7 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - `load_world`: `heap` holds the tables (keep it in `main`, never moved); `recs` holds records and typed definitions for the World's life. `ground` gives the terrain height: `on_ground = true` placements and volumes get z = ground + their z. The trial passes flat 12 m.
 - `save_state`, `dump_world`, `load_state` use `scratch` and give it back on success. On an error the payload may point into `scratch` or `recs`: report it before resetting them.
 - `load_state`: parses the delta, copies the baseline, applies, and only then replaces `world.now`; on an error the world is as it was. `LoadReport { dropped, dropped_ids: [8]data::Id, unused }`: stale changes (authored entities gone) and changes of kinds this game lacks. Not fatal. Resets `prev` to the loaded transforms and clears contacts.
-- `Input { move_forward, move_right: f32 (-1..1), yaw_delta, pitch_delta: f32 (radians), jump, run, interact: bool, choice: i32 (0 none, 1..4), toggle_inventory, back: bool }`, all fields defaulted: `game::Input{ interact = true, .. }`. `interact`, `toggle_inventory` and `back` are presses this tick. `back` (Esc) leaves a dialogue, else closes the inventory; the shell quits on Esc when neither is open.
+- `Input { move_forward, move_right: f32 (-1..1), yaw_delta, pitch_delta: f32 (radians), jump, run, interact: bool, choice: i32 (0 none, 1..4), toggle_inventory, back: bool, notice: data::Id }`, all fields defaulted: `game::Input{ interact = true, .. }`. `interact`, `toggle_inventory` and `back` are presses this tick; `notice` a message record to toast this tick (the shell's F5/F9 notices, Decisions). `back` (Esc) leaves a dialogue, else closes the inventory; the shell quits on Esc when neither is open.
 - A script's `goto`/`teleport`: `data::put_row{ table = &w.now.teleports, id = w.player, row = game::Teleport{ to } }`.
 - Contacts: `list::push{ list = &w.contacts, item = game::ContactEvent{ a, b, impulse } }` after the step (entity IDs, impulse in N s).
 
@@ -85,7 +85,7 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 ## Conventions
 - Entity frame: origin at the entity's base, +X forward, Z up. `rot` (w, x, y, z).
 - Mesh parts and collision shapes are centred on `at`; `size` is the full extent: box x, y, z; sphere, cylinder, capsule and cone diameters in x and y, height in z (a capsule's z is its whole height; a cone's apex is up). Colours sRGB 0..1; `emissive` scales the colour as emitted light.
-- IDs: game content `#1`-`#9fff` (meshes `#11xx`, collision `#12xx`, definitions `#13xx`, messages `#14xx`, quests `#15xx`, dialogue `#16xx`, wakes `#17xx`, barks `#18xx`, volumes `#19xx`, placements `#20xx` cell (0,0), `#22xx` cell (-1,0)). `content/terrain` uses `#7000`-`#7fff` (terrain/README.md): one record set, IDs and names unique across it.
+- IDs: game content `#1`-`#6fff` (meshes `#11xx`, collision `#12xx`, definitions `#13xx`, messages `#14xx`, quests `#15xx`, dialogue `#16xx`, wakes `#17xx`, barks `#18xx`, volumes `#19xx`, placements `#20xx` cell (0,0), `#22xx` cell (-1,0)). `#7000`-`#7fff` is `content/terrain`'s (terrain/README.md): game content stays out of it. One record set: IDs and names unique across it. The shell's physics sync numbers round static shapes for Box3D alone from `0x4000_0000_0000_0000` up: inside the authored space (top bit 0), far above any record, never in data (../README.md, The sync).
 - Text is ASCII (the HUD font).
 
 ## Record kinds (engine/slice/content)
@@ -108,6 +108,7 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - **Occupant on the player holds the last innermost volume per kind.** Why: "enter" needs the previous state, and a save must keep it (PLAN, No hidden state); a load inside a trigger is no entry.
 - **Volume parameters are definitions; the box is a component.** Why: titles and ambient never change; the box is what a query and a save touch.
 - **Toast is one slot; a quest message outranks item toasts of the same tick.** Why: the HUD shows one toast; "Quest complete" must win over the 5 coins.
+- **The shell's notices are tick input** (`Input.notice`: F5 "Saved.", F9 "Loaded.", "No save yet.", a failure), shown by `step_logic` as a `message` toast at the start of the next tick. Why: the shell writes no data between ticks (CONFORMANCE.md, hole 13). After F9 the World is the save, its own toast included, until that tick; then "Loaded." replaces whatever toast the save held (the newest event wins the one slot, as any toast does), unless a quest message of the same tick outranks it. A script's `load` sends no notice, so it keeps the save's toast.
 - **Toasts and talk refer to records, never strings.** Why: components compare with `==` and must not point into record memory.
 - **Quest rules run every react_to_physics.** Why: state-based and deterministic; a rule's effects make its condition false.
 - **Dialogue nodes are named in records, keyed in Talk by their name's hash.** Why: names for authors; a save that points at a node, not a place in the list, survives nodes being added or reordered (an index resumed on the wrong line). Two names of one dialogue whose keys collide are a load error.
@@ -116,9 +117,9 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - **Follower hovers 2.2 m above the target's feet, 3 m away on its own side, at most 6 m/s, through walls.** Why: above head height it never blocks the 3 m corridor or traps the player; faster than walking, slower than running.
 - **The player's def kind is `player`, its body `character`.** Why: GAME.md's static/dynamic/kinematic has no character controller.
 - **One record set for all content, terrain's included.** Why: `@name` resolves across files; ID ranges keep agents apart.
+- **Saves carry their schema; older ones are migrated** (`migrate_delta`, world.ctx): `SCHEMA` = 2. Schema 1 → 2: Talk's `node` was the node's index in its dialogue's list and becomes that node's key, looked up through the dialogue the row names (an index past the list: a key no node has, so the talk ends); schema 2's `Origin` needs nothing (a save without one builds physics at the player's cell, as schema 1 did). A schema below 1 or above `SCHEMA` is refused (`wrong_schema`). Why: PLAN.md, Saves (migrations are ctxlang functions over the delta's records, run after `resolve_delta`, before applying); a quick save from before a7e50151 still loads. `save_test.ctx`, `a_schema_1_talk_is_migrated_to_its_node_key`.
 
 ## Out of scope
 - Dropping items: GAME.md's controls have no drop key. Reason: nothing calls it; adding the Body back on drop is the inverse of `pick_up`.
 - Quest-stage, location and date wake triggers: only Trigger entry by the player. Reason: the slice has one wake record.
 - Volume shapes other than boxes, and a spatial index. Reason: GAME.md, three volumes.
-- Schema migrations: `SCHEMA` = 2 (Talk's node became a key, `Origin` was added) and a delta of another schema is refused (`wrong_schema`). Reason: one schema version in the slice.

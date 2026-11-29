@@ -1,0 +1,247 @@
+// How smooth the window is (README.md, Measured): what each presented frame shows, measured in
+// the shell for the trace only (never data).
+//
+//   --frame-trace FILE        one line per presented frame (windowed): raw and paced dt, ticks,
+//                             alpha, the camera (f64 meters from where the player stood when the
+//                             trace began), its yaw and pitch, the step and turn since the last
+//                             frame, and the tracked entities on screen (script `track`)
+//   frames NAME ... frames end [MAX_STEP_OFF] [MAX_TURN_OFF]
+//                             a script's segment: per-frame camera step and turn (mean, sd, min,
+//                             max, frames more than 15 % off the mean), frame times, ticks per
+//                             frame; a MAX fails the script when more frames than that are off
+//
+// A frame's step is what the eye sees move between two presented frames: constant-velocity
+// motion at a steady display rate must give the same step every frame.
+namespace app {
+    // A segment's frames this far off the mean step or turn count as uneven.
+    const OFF_FRACTION: f64 = 0.15
+
+    // A place in meters from an origin, in f64: for measuring, never data.
+    struct Meters { x: f64, y: f64, z: f64 }
+
+    fn measure_meters { p: world::Pos, from: world::Pos } -> Meters {
+        let cell = @as(f64, world::CELL_SIZE)
+        return Meters{
+            x = @as(f64, p.cx - from.cx) * cell + (@as(f64, p.x) - @as(f64, from.x)),
+            y = @as(f64, p.cy - from.cy) * cell + (@as(f64, p.y) - @as(f64, from.y)),
+            z = @as(f64, p.z) - @as(f64, from.z),
+        }
+    }
+
+    fn measure_gap { a: Meters, b: Meters } -> f64 {
+        let dx = a.x - b.x
+        let dy = a.y - b.y
+        let dz = a.z - b.z
+        return math::sqrt{ x = dx * dx + dy * dy + dz * dz }
+    }
+
+    // A tracked entity as a frame shows it: interpolated as the view draws it, in the camera's
+    // frame (x right, y forward, z up) and on screen (pixels from the top-left; off when behind).
+    struct Seen { at: Meters, eye: math::Vec3, sx: f32, sy: f32, on_screen: bool }
+
+    // What one presented frame shows.
+    struct Shown { cam: Meters, yaw: f32, pitch: f32, fixed: ?Seen, moving: ?Seen }
+
+    // What a frame shows, from the same functions build_frame uses (view::find_view, blend_pos).
+    fn find_shown {
+        world: game::World, alpha: f32, look: view::Look, origin: world::Pos, track: [2]data::Id, size: render::Size,
+    } -> !Shown {
+        let t = math::clamp{ x = alpha, lo = 0.0, hi = 1.0 }
+        let eye = try view::find_view{ world, alpha = t, look }
+        return Shown{
+            cam = measure_meters{ p = eye.pos, from = origin }, yaw = eye.yaw, pitch = eye.pitch,
+            fixed = find_seen{ world, id = track[0], alpha = t, eye, origin, size },
+            moving = find_seen{ world, id = track[1], alpha = t, eye, origin, size },
+        }
+    }
+
+    fn find_seen { world: game::World, id: data::Id, alpha: f32, eye: view::View, origin: world::Pos, size: render::Size } -> ?Seen {
+        if id == data::NONE { return null }
+        let now = data::get_row{ table = world.now.transforms, id } ifnull { return null }
+        let prev = data::get_row{ table = world.prev, id } ifnull { now }
+        let pos = view::blend_pos{ a = prev.pos, b = now.pos, t = alpha }
+        let d = world::delta_pos{ a = pos, b = eye.pos }
+        let v = math::quat::rotate{ q = math::quat::conjugate{ q = eye.rot }, v = d }
+        let mut s = Seen{ at = measure_meters{ p = pos, from = origin }, eye = v, sx = 0.0, sy = 0.0, on_screen = false }
+        if v.y > 0.01 {
+            let half = math::tanf{ x = 0.5 * view::FOV_Y }
+            let w = @as(f32, size.width)
+            let h = @as(f32, size.height)
+            s.sx = 0.5 * w * (1.0 + v.x / (v.y * half * w / h))
+            s.sy = 0.5 * h * (1.0 - v.z / (v.y * half))
+            s.on_screen = true
+        }
+        return s
+    }
+
+    // The view direction's change between two frames (radians).
+    fn measure_turn { a: Shown, b: Shown } -> f64 {
+        let dyaw = @as(f64, game::wrap_angle{ a = b.yaw - a.yaw })
+        let dpitch = @as(f64, b.pitch - a.pitch)
+        return math::sqrt{ x = dyaw * dyaw + dpitch * dpitch }
+    }
+
+    // ---- the trace file
+
+    struct FrameTrace {
+        on: bool,
+        path: []u8,
+        text: utf8::Builder(heap::Heap),
+        origin: ?world::Pos,
+        last: ?Shown,
+    }
+
+    fn new_frame_trace { path: ?[]u8, heap: *mut heap::Heap } -> FrameTrace {
+        return FrameTrace{ on = path != null, path = path ifnull "", text = utf8::builder{ realloc = heap::alloc, heap }, origin = null, last = null }
+    }
+
+    fn free_frame_trace { mut ft: FrameTrace } { utf8::free{ b = &ft.text } }
+
+    // The origin trace offsets are measured from: the player's feet when the trace (or a
+    // segment) begins.
+    fn find_trace_origin { world: game::World } -> world::Pos {
+        return find_player_pos{ world }
+    }
+
+    struct FrameTimes { frame: u32, raw: f64, paced: f64, ticks: u32, alpha: f32, work: f64 }
+
+    fn write_trace_line { mut ft: FrameTrace, times: FrameTimes, shown: Shown } -> ! {
+        if ft.text.bytes.len == 0 {
+            try @fmt(&ft.text, "# frame raw_ms paced_ms ticks alpha cam_x cam_y cam_z yaw_deg pitch_deg step_mm turn_deg cpu_ms fixed_sx fixed_sy fixed_ex fixed_ey fixed_ez moving_sx moving_sy moving_x moving_y moving_z\n")
+        }
+        let mut step: f64 = 0.0
+        let mut turn: f64 = 0.0
+        if ft.last is some{ value = l } {
+            step = measure_gap{ a = shown.cam, b = l.cam }
+            turn = measure_turn{ a = l, b = shown }
+        }
+        try @fmt(&ft.text, "{} {:.4} {:.4} {} {:.4} {:.5} {:.5} {:.5} {:.4} {:.4} {:.4} {:.5} {:.3}",
+            times.frame, times.raw * 1000.0, times.paced * 1000.0, times.ticks, times.alpha,
+            shown.cam.x, shown.cam.y, shown.cam.z, math::degrees{ radians = shown.yaw }, math::degrees{ radians = shown.pitch },
+            step * 1000.0, turn * 180.0 / @as(f64, math::PI), times.work * 1000.0)
+        if shown.fixed is some{ value = s } {
+            try @fmt(&ft.text, " {:.3} {:.3} {:.4} {:.4} {:.4}", s.sx, s.sy, s.eye.x, s.eye.y, s.eye.z)
+        } else {
+            try @fmt(&ft.text, " - - - - -")
+        }
+        if shown.moving is some{ value = s } {
+            try @fmt(&ft.text, " {:.3} {:.3} {:.5} {:.5} {:.5}\n", s.sx, s.sy, s.at.x, s.at.y, s.at.z)
+        } else {
+            try @fmt(&ft.text, " - - - - -\n")
+        }
+        ft.last = shown
+    }
+
+    // ---- a script's segment of frames
+
+    // A script's `frames end` for the window to take (the runner sets it).
+    struct FramesEnd { line: Line, max_step: ?u32, max_turn: ?u32 }
+
+    struct Segment {
+        name: []u8,
+        frames: u32,
+        steps: list::List(f64, heap::Heap),       // camera displacement per frame (m)
+        turns: list::List(f64, heap::Heap),       // view direction change per frame (rad)
+        follows: list::List(f64, heap::Heap),     // the tracked moving entity's displacement per frame (m)
+        raw_sum: f64,
+        raw_max: f64,
+        raw_max_at: u32,
+        paced_min: f64,
+        paced_max: f64,
+        ticks: [4]u32,                            // frames with 0, 1, 2, 3+ ticks
+        last: ?Shown,
+        origin: world::Pos,
+    }
+
+    fn new_segment { name: []u8, heap: *mut heap::Heap, origin: world::Pos } -> Segment {
+        return Segment{
+            name, frames = 0,
+            steps = list::new(f64){ realloc = heap::alloc, heap },
+            turns = list::new(f64){ realloc = heap::alloc, heap },
+            follows = list::new(f64){ realloc = heap::alloc, heap },
+            raw_sum = 0.0, raw_max = 0.0, raw_max_at = 0, paced_min = 1.0e9, paced_max = 0.0, ticks = [0, 0, 0, 0], last = null, origin,
+        }
+    }
+
+    // Starts the segment over, as `name`, measured from `origin`.
+    fn clear_segment { mut seg: Segment, name: []u8, origin: world::Pos } {
+        list::clear{ list = &seg.steps }
+        list::clear{ list = &seg.turns }
+        list::clear{ list = &seg.follows }
+        seg.name = name
+        seg.origin = origin
+        seg.frames = 0
+        seg.raw_sum = 0.0
+        seg.raw_max = 0.0
+        seg.raw_max_at = 0
+        seg.paced_min = 1.0e9
+        seg.paced_max = 0.0
+        seg.ticks = [0, 0, 0, 0]
+        seg.last = null
+    }
+
+    fn free_segment { mut s: Segment } {
+        list::free{ list = &s.steps }
+        list::free{ list = &s.turns }
+        list::free{ list = &s.follows }
+    }
+
+    fn add_segment_frame { mut s: Segment, times: FrameTimes, shown: Shown } -> ! {
+        s.frames = s.frames + 1
+        s.raw_sum = s.raw_sum + times.raw
+        if times.raw > s.raw_max { s.raw_max = times.raw; s.raw_max_at = times.frame }
+        s.paced_min = @min(s.paced_min, times.paced)
+        s.paced_max = @max(s.paced_max, times.paced)
+        s.ticks[@min(times.ticks, 3)] = s.ticks[@min(times.ticks, 3)] + 1
+        if s.last is some{ value = l } {
+            try list::push{ list = &s.steps, item = measure_gap{ a = shown.cam, b = l.cam } }
+            try list::push{ list = &s.turns, item = measure_turn{ a = l, b = shown } }
+            if l.moving is some{ value = a } {
+                if shown.moving is some{ value = b } { try list::push{ list = &s.follows, item = measure_gap{ a = b.at, b = a.at } } }
+            }
+        }
+        s.last = shown
+    }
+
+    struct Spread { n: usize, mean: f64, sd: f64, min: f64, max: f64, off: u32 }
+
+    fn measure_spread { xs: []f64 } -> Spread {
+        let mut s = Spread{ n = xs.len, mean = 0.0, sd = 0.0, min = 0.0, max = 0.0, off = 0 }
+        if xs.len == 0 { return s }
+        s.min = xs[0]
+        s.max = xs[0]
+        let mut sum: f64 = 0.0
+        for x in xs { sum = sum + x; s.min = @min(s.min, x); s.max = @max(s.max, x) }
+        s.mean = sum / @as(f64, xs.len)
+        let mut sq: f64 = 0.0
+        for x in xs {
+            sq = sq + (x - s.mean) * (x - s.mean)
+            if x < s.mean * (1.0 - OFF_FRACTION) or x > s.mean * (1.0 + OFF_FRACTION) { s.off = s.off + 1 }
+        }
+        s.sd = math::sqrt{ x = sq / @as(f64, xs.len) }
+        return s
+    }
+
+    // Prints the segment; false when a MAX is exceeded.
+    fn report_segment { mut io: Io, s: Segment, max_step: ?u32, max_turn: ?u32 } -> bool {
+        let step = measure_spread{ xs = list::items{ list = s.steps } }
+        let turn = measure_spread{ xs = list::items{ list = s.turns } }
+        let follow = measure_spread{ xs = list::items{ list = s.follows } }
+        let deg = 180.0 / @as(f64, math::PI)
+        let raw_mean = if s.frames > 0 { s.raw_sum / @as(f64, s.frames) } else { 0.0 }
+        _ = @fmt(&io, "frames {}: {} frames; raw {:.3} ms mean, {:.3} max (frame {}); paced {:.3}..{:.3} ms; ticks per frame 0:{} 1:{} 2:{} 3+:{}\n",
+            s.name, s.frames, raw_mean * 1000.0, s.raw_max * 1000.0, s.raw_max_at, s.paced_min * 1000.0, s.paced_max * 1000.0, s.ticks[0], s.ticks[1], s.ticks[2], s.ticks[3])
+        _ = @fmt(&io, "frames {}: step mm mean {:.4} sd {:.4} min {:.4} max {:.4}, {} of {} off > 15 %\n",
+            s.name, step.mean * 1000.0, step.sd * 1000.0, step.min * 1000.0, step.max * 1000.0, step.off, step.n)
+        _ = @fmt(&io, "frames {}: turn deg mean {:.5} sd {:.5} min {:.5} max {:.5}, {} of {} off > 15 %\n",
+            s.name, turn.mean * deg, turn.sd * deg, turn.min * deg, turn.max * deg, turn.off, turn.n)
+        if follow.n > 0 {
+            _ = @fmt(&io, "frames {}: tracked mover step mm mean {:.4} sd {:.4} min {:.4} max {:.4}, {} of {} off > 15 %\n",
+                s.name, follow.mean * 1000.0, follow.sd * 1000.0, follow.min * 1000.0, follow.max * 1000.0, follow.off, follow.n)
+        }
+        let mut ok = true
+        if max_step is some{ value = m } { if step.off > m { ok = false } }
+        if max_turn is some{ value = m } { if turn.off > m { ok = false } }
+        return ok
+    }
+}

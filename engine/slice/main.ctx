@@ -3,7 +3,7 @@
 // (keys and mouse, a frame each loop) or headless (a script of commands, screenshots, dumps).
 //
 //   slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE]
-//         [--dump FILE] [--content DIR]
+//         [--dump FILE] [--content DIR] [--frame-trace FILE]
 //
 // Run from the repository's root (shaders and content are found from there): engine/slice/run.sh
 // builds and runs it. README.md has the controls and the script commands.

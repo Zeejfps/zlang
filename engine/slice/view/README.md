@@ -12,6 +12,8 @@ fn free_assets { mut assets: Assets }
 struct Look { yaw: f32 = 0.0, pitch: f32 = 0.0 }   // radians not yet consumed by a tick, added to the player's
 fn build_frame { world: game::World, assets: Assets, land: terrain::Loaded, alpha: f32, look: Look,
                  size: render::Size, scratch: *mut arena::Arena } -> !render::Frame
+fn add_center_line { frame: render::Frame, world: game::World, message: data::Id, size: render::Size,
+                     scratch: *mut arena::Arena } -> !render::Frame   // the frame plus a message record's line mid-screen
 ```
 - `build_frame`'s slices (instances, lights, HUD items, wrapped text) live in `scratch`; text also points into the World's records. Draw the frame before resetting `scratch`.
 - `heap` must outlive the Assets (their lists keep a pointer to it). Meshes live as long as the renderer.
@@ -37,7 +39,7 @@ fn build_frame { world: game::World, assets: Assets, land: terrain::Loaded, alph
 
 ## Interpolation
 - Positions: `prev + (now − prev) × alpha` through `world::delta_pos`/`offset_pos` (cells first, no f32 world coordinates). Rotations: `math::quat::nlerp` (shorter way).
-- The camera interpolates like everything else (the brief's rule). PLAN's extrapolated camera is excluded: interpolation is always correct; the shell's `Look` already removes the mouse latency, which is the delay that shows.
+- The camera's position interpolates like everything else (DESIGN.md, Frame loop), one tick (16.7 ms) behind. Its orientation is the Player row's yaw and pitch plus `Look`, the mouse motion no tick has consumed yet, so looking is immediate at any frame rate (the shell keeps `Look` on the game clock: ../README.md, Decisions). Extrapolating the camera's position (PLAN, Render smoothing) is excluded. Reason: time (DESIGN.md); interpolation is always correct.
 - Flicker and the toast's fade use `tick + alpha`: pure functions of the clock.
 
 ## HUD layout
@@ -48,6 +50,7 @@ fn build_frame { world: game::World, assets: Assets, land: terrain::Loaded, alph
 - Centre: crosshair, a dot in a dark rim; on a target the dot turns accent and four accent corner brackets appear. Under it (+54 units): the prompt panel, `[E]` drawn as an accent key cap.
 - Bottom while talking: dialogue panel (≤ 880 units wide): speaker (title size, accent), the line wrapped, a divider, the choices with their numbers as key caps.
 - Bottom otherwise: controls hint `WASD move  Shift run  Space jump  E use  Tab items  F5 save  F9 load`, keys accent, labels dim, centred. While a light is carried (it hangs bottom-right): the first five only, from the left margin.
+- Centre, over everything, when the shell asks (`add_center_line`: the window has the focus but not the mouse): the message's text at title size in a panel, centred on the screen ("Click to play").
 - Left, centred (Tab): inventory panel 320 units wide, "Inventory" title, an accent bullet per line, counts (`x5`) right-aligned in accent; "Nothing yet" when empty.
 
 ## Decisions

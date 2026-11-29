@@ -24,6 +24,9 @@ namespace game {
         toggle_inventory: bool = false,
         // Esc: leaves the dialogue, else closes the inventory (the shell quits when neither is open).
         back: bool = false,
+        // A message record to show as a toast this tick: the shell's notices (F5 saved, F9
+        // loaded). A quest message of the same tick outranks it (show_toast).
+        notice: data::Id = data::NONE,
     }
 
     // One fixed tick before physics: clears last step's contacts, keeps the transforms as
@@ -38,6 +41,7 @@ namespace game {
         if data::get_row{ table = world.now.toasts, id = world.session } is some{ value = toast } {
             if toast.until <= tick { _ = data::remove_row{ table = &world.now.toasts, id = world.session } }
         }
+        if input.notice != data::NONE { try show_toast{ &world, kind = ToastKind::message, subject = input.notice, count = 1 } }
 
         let pdef = world.defs.player
         let p = data::find_row{ table = world.now.players, id = world.player } ifnull { return no_player }
