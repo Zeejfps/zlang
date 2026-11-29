@@ -11,25 +11,25 @@ Most important first.
 1. **31**: seams between Box3D height fields: three tries failed; fixed only by patching Box3D.
 2. **30**: Box3D height fields are Y up; the rotated field made rays miss 127 in 200 and the character flicker between grounded and airborne.
 3. **8**: no reflection: every component is listed in six places; a missed line silently drops it from saves.
-4. **38, 39**: Vulkan typed by hand with no validation layers: wrong enum values and hazards are silent.
-5. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
-6. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
-7. **27**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
-8. **21**: std lists panic on a size-0 type, the natural form of a tag component.
-9. **5**: an error payload pointing into an arena prints empty, because `main`'s defers run first.
-10. **29**: Bash heredocs collapse `\\`; four agents broke ctxlang strings this way.
+4. **38, 39, 82**: Vulkan typed by hand with no validation layers: wrong enum values, `s_type`s and hazards are silent.
+5. **40**: frame pacing slipped for whole runs (fence-braked CPU); fixed with `VK_KHR_present_wait` and `render::pace_delta`, which every frame loop needs.
+6. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
+7. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
+8. **27**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
+9. **21**: std lists panic on a size-0 type, the natural form of a tag component.
+10. **29**: Bash heredocs collapse `\\` and Python writes cp1252; five agents broke files this way.
 
 ## By area
 
 | Area | Count | Entries |
 |---|---|---|
-| ctxlang | 17 | 4–20 |
-| std | 6 | 21–26 |
+| ctxlang | 19 | 4–20, 83, 84 |
+| std | 7 | 21–26, 85 |
 | toolchain | 6 | 1, 2, 3, 27–29 |
-| Box3D | 8 | 30–37 |
-| Vulkan | 3 | 38–40 |
+| Box3D | 9 | 30–37, 86 |
+| Vulkan | 5 | 38–40, 81, 82 |
 | Slang | 1 | 41 |
-| plan | 39 | 42–80 |
+| plan | 40 | 42–80, 87 |
 
 Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers.
 
@@ -158,6 +158,20 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 - **Suggested real fix:** a place binding in `is`/`match` (`some{ value = &r }`) for `let mut` optionals.
 - Source: shell.md 5.
 
+## 83. A function's fields can't have defaults
+- **Area:** ctxlang.
+- **What happened:** `plat::open_window` couldn't gain `fullscreen: bool = false` without breaking its callers; only struct fields take defaults.
+- **Fix or workaround:** `plat::set_fullscreen` called right after `open_window` when `Config.fullscreen` (`engine/platform/plat.ctx`); the window shows windowed for a moment first.
+- **Suggested real fix:** defaults on context fields, as on struct fields; or a `plat::WindowConfig` struct argument from the start.
+- Source: render.md 18.
+
+## 84. A script that the window loop drives needs a hand-written state machine
+- **Area:** ctxlang.
+- **What happened:** the first runner ran ticks inside each command (`step`, `goto` loops). Driving it from the window's accumulator, one tick per call, means the runner must stop mid-command and resume: no coroutines or generators, and a bound fn can't be stored to resume later.
+- **Fix or workaround:** `app::Active`, a union of the command in progress (ticks left, the walk, the measure, the fuzz, the idle), and `next_action` / `follow_tick` around each tick (`engine/slice/app/script.ctx`). Each call copies the payload out of the union (`match run.active { walk{ w } => ... }`) and writes it back (`run.active = Active::walk{ w = state }`): no place binding in a match (entry 20).
+- **Suggested real fix:** place bindings in `match`/`is` (`walk{ &w }`); a generator form for long-running commands makes the runner a plain loop again.
+- Source: shell.md 13.
+
 # std
 
 ## 21. std lists can't hold a size-0 type (tags)
@@ -202,6 +216,13 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 - **Suggested real fix:** add `floor`, `ceil` and `round` (f64) to `engine/base/math.ctx` beside the others.
 - Source: render.md 13.
 
+## 85. `heap::count_live` doesn't see a C library's memory
+- **Area:** std, Box3D.
+- **What happened:** the soak's memory check read only std's heap; Box3D allocates through its own `malloc` (2 MB of the program's 2.9 MB). The first soak "grew 14 %": Box3D's arrays reaching their working size after the first steps, not a leak (100 loads in a row leave it flat).
+- **Fix or workaround:** `memory` reads `phys::count_bytes` (Box3D's own counter) too; the soak marks after the first fuzz seed (`engine/slice/app`).
+- **Suggested real fix:** route Box3D's allocator (`b3SetAllocator`) through a std heap, so one count covers the process.
+- Source: shell.md 14.
+
 # toolchain
 
 ## 1. Slang is not installed
@@ -241,10 +262,10 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 
 ## 29. Bash heredocs in the agent's shell collapse `\\`
 - **Area:** toolchain (agent environment, not the repo).
-- **What happened:** Python edit scripts in a quoted heredoc lose one level of backslashes, so `"\\n"` in a ctxlang string becomes a real newline in the file ("unterminated literal"), or a replacement doesn't match. `cat <<'EOF'` bodies with backticks or `\\x` sometimes fail ("unexpected EOF while looking for matching `''").
-- **Fix or workaround:** write such scripts or files with the file tool, or edit format strings with the Edit tool only.
-- **Suggested real fix:** none in the repo; a note for agents.
-- Source: data.md 9, terrain.md 12, view.md 11, shell.md 11.
+- **What happened:** Python (and perl) edit scripts in a quoted heredoc lose one level of backslashes, so `"\\n"` in a ctxlang string becomes a real newline in the file ("unterminated literal"), or a replacement doesn't match. `cat <<'EOF'` bodies with backticks or `\\x` sometimes fail ("unexpected EOF while looking for matching `''"). Python's default encoding on Windows (cp1252) wrote an en dash into a README.md as a byte that isn't UTF-8.
+- **Fix or workaround:** write such scripts or files with the file tool and run them from a file, or edit format strings with the Edit tool only; `encoding='utf-8'` always; an `iconv` pass over every touched file.
+- **Suggested real fix:** none in the repo; a note in the agents' docs.
+- Source: data.md 9, terrain.md 12, view.md 11, shell.md 11, render.md 20, shell.md 16.
 
 # Box3D
 
@@ -304,6 +325,13 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 - **Suggested real fix:** the character's README names its air behaviour; a trial item "jump at a 60° slope" in `engine/trials/box3d`.
 - Source: shell.md 7.
 
+## 86. Tumbling bodies don't survive a load to the millimetre
+- **Area:** Box3D, plan.
+- **What happened:** saved while a stack falls, the loaded run's crates end up to 3.7 cm (bark test) or 7.4 mm (saveload) from the uninterrupted run's; running into an already toppled heap after a load diverged by 1.4 m. Box3D's contact cache (warm starting) and island sleep state aren't in the data, and stacked contacts are chaotic.
+- **Fix or workaround:** tests compare tumbling scenes with a tolerance and assert the events (the bark's tick) exactly (`engine/slice/tests`); `engine/slice/README.md` states the numbers.
+- **Suggested real fix:** none at the data level short of saving solver state; PLAN says a load reproduces events and the player exactly, props approximately.
+- Source: shell.md 15.
+
 # Vulkan
 
 ## 38. Every Vulkan declaration by hand
@@ -320,12 +348,29 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 - **Suggested real fix:** install the Vulkan SDK's `VK_LAYER_KHRONOS_validation` on dev machines and enable it with a `--validate` flag (instance layer + debug messenger, printed through the renderer's log).
 - Source: render.md 2.
 
-## 40. Windowed frame pacing: one 13.9 ms frame paired with a 0.1 ms one
+## 40. Windowed frame pacing: the CPU was braked by a fence, not by the display
 - **Area:** Vulkan (render_vk).
-- **What happened:** in about 3 of 10 300-frame windowed runs (144 Hz, FIFO), one frame's `render::draw_frame` returns at once (0.1 ms) and a later one blocks two vblanks (13.9 ms): the present queue slips by one frame. CPU per frame is < 0.2 ms (ticks 0.06, frame build 0.04), GPU 0.18 ms (measured with vsync off). render_demo shows the same slip at smaller size (min 4.05 / max 9.56 ms in 1 of 10 runs). It puts the max frame at 2.0× the average in those runs.
-- **Fix or workaround:** none in the shell; its stats print the longest parts and the min/max frames (`engine/slice/app/trace.ctx`).
-- **Suggested real fix:** pace presents in render_vk (`VK_KHR_present_wait`, or wait on the frame's fence before acquiring the next image), or give the shell the display's frame interval so it advances time by whole vblanks.
-- Source: shell.md 9.
+- **What happened:**
+  - In about 3 of 10 300-frame windowed slice runs (144 Hz, FIFO), one frame's `render::draw_frame` returns at once (0.1 ms) and a later one blocks two vblanks (13.9 ms): the present queue slips by one frame, putting the max frame at 2.0× the average. CPU per frame is < 0.2 ms (ticks 0.06, frame build 0.04), GPU 0.18 ms (measured with vsync off).
+  - Worse than entry 67's "single hitch": in about 1 of 5 600-frame runs render_demo alternated 0.1 ms / 13.8 ms frames for the whole run (284 frames over 1.5× average); the slice hitched in 2 of 5.
+  - Cause: timing each call showed the CPU blocked in `vkWaitForFences` (6.8 ms), never in `vkAcquireNextImageKHR`. NVIDIA's acquire returns at once and the GPU waits on its semaphore, so the CPU's only brake was the fence of the frame before last, up to two frames ahead of the display, and the queue's depth could slip by one frame and stay there.
+- **Fix or workaround:** `VK_KHR_present_id` + `VK_KHR_present_wait` (enabled when the device reports both features): each present is numbered and a frame starts only after the previous present is on screen (`QUEUED_PRESENTS = 1`; `engine/render_vk`). 15 render_demo and 5 slice runs of 600 frames: no frame over 1.5× average, none under 2 ms (min 4.8, max 9.2 ms, average 6.944). FIFO stays; MAILBOX/FIFO_RELAXED weren't needed. The wait returns ~1 ms either side of the vblank, so `render::frame_interval` + `render::pace_delta` give the game an even delta (6.82 to 7.10 ms). The slice's window loop feeds its accumulator `pace_delta` and clamps a frame to 0.25 s (5 ticks) (`engine/slice/app/run.ctx`): 5 × 600-frame runs have max 8.5–8.7 ms (1.25× the 6.94 ms average), no frame over 1.5×.
+- **Suggested real fix:** DESIGN.md, Frame loop: "accumulate `render::pace_delta` of the frame time, not the raw delta". A machine without present wait keeps the old fence-only pacing; `VK_EXT_present_timing` (listed by this driver) could replace both.
+- Source: shell.md 9, render.md 15, shell.md 12.
+
+## 81. An extension's device function isn't exported by vulkan-1.dll
+- **Area:** Vulkan, ctxlang.
+- **What happened:** `vkWaitForPresentKHR` must come from `vkGetDeviceProcAddr`.
+- **Fix or workaround:** `vkGetDeviceProcAddr -> ?extern fn{}`, then `@cast(vk::WaitForPresentFn, f)` with `type WaitForPresentFn = extern fn{ mut vk: Vk, ... } -> i32` (spec §12, C function pointers; `engine/vk/vk.ctx`): worked first time, and the `mut vk: Vk` field keeps the call under the capability.
+- **Suggested real fix:** none for the language; the generated `engine/vk` of entry 38 emits the loader for extension functions.
+- Source: render.md 16.
+
+## 82. Checking hand-typed structure types without validation layers
+- **Area:** Vulkan.
+- **What happened:** a wrong `s_type` in a `next` chain is silently ignored by the driver.
+- **Fix or workaround:** the present id/wait feature structs are first queried through `vkGetPhysicalDeviceFeatures2`; a driver only fills a struct whose `s_type` it knows, so `present_id = 1` and `present_wait = 1` coming back proves both constants. The feature is used only then (`engine/render_vk/device.ctx`).
+- **Suggested real fix:** as entry 39 (validation layers on dev machines).
+- Source: render.md 17.
 
 # Slang
 
@@ -488,9 +533,9 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 ## 63. plat::Input has no focus events
 - **Area:** plan (engine/platform).
 - **What happened:** "losing focus releases the mouse" needs `sdl::Event::focus`, which `plat::pump_events` drops.
-- **Fix or workaround:** the shell pumps `sdl::poll` itself (`app::pump_window`, `engine/slice/app/run.ctx`).
-- **Suggested real fix:** `plat::Input.focus_lost` / `focus_gained`.
-- Source: shell.md 4.
+- **Fix or workaround:** the shell pumps `sdl::poll` itself (`app::pump_window`, `engine/slice/app/run.ctx`). plat now has `plat::Input.focus_lost/focus_gained/minimized/restored`, `plat::capture_mouse/release_mouse` (first motion after capture dropped) and `render::set_fullscreen`; the lines the shell should change are in `engine/render/README.md` (Pacing; Input and focus).
+- **Suggested real fix:** the shell's owner switches `run.ctx` to the plat events.
+- Source: shell.md 4, render.md 21.
 
 ## 64. GAME.md/DESIGN.md leave the shell's numbers open
 - **Area:** plan.
@@ -522,7 +567,7 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 ## 67. Frame time on a 143 Hz monitor
 - **Area:** plan, Vulkan.
 - **What happened:** the brief's "vsync-limited" check: FIFO presents at the display's rate, here 143 Hz (6.99 ms), not 60. The first frames fill the swapchain's queue unthrottled, so a short run's average is below the refresh interval.
-- **Fix or workaround:** the demo prints the average after 30 warm-up frames with min and max (`engine/trials/render_demo`; steady runs 6.86 to 7.05 ms; a single 14-20 ms hitch can appear around frame 11, while the window is first shown). See also entry 40.
+- **Fix or workaround:** the demo prints the average after 30 warm-up frames with min and max (`engine/trials/render_demo`; steady runs 6.86 to 7.05 ms; a single 14-20 ms hitch can appear around frame 11, while the window is first shown). Longer runs showed worse slips: entry 40.
 - **Suggested real fix:** none.
 - Source: render.md 10.
 
@@ -617,14 +662,21 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 - **Suggested real fix:** a mesh-vs-collision check that lists parts taller than a step with no collision shape near them.
 - Source: view.md 13.
 
+## 87. SDL_Delay(10) sleeps ~16 ms
+- **Area:** plan (engine/platform).
+- **What happened:** a frame skipped while minimized sleeps `SDL_Delay(10)`, which Windows' default 15.6 ms timer rounds up: ~60 loop iterations a second.
+- **Fix or workaround:** none needed (the point is not spinning a core).
+- **Suggested real fix:** none.
+- Source: render.md 19.
+
 # Merged up to
 
-Topic-file entries below are merged; append later ones as new numbered entries from 81.
+Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 88.
 
 - `box3d.md`: 10
 - `data.md`: 12
 - `game.md`: 13
-- `render.md`: 14
-- `shell.md`: 11
+- `render.md`: 21
+- `shell.md`: 16
 - `terrain.md`: 12
 - `view.md`: 13
