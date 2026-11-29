@@ -1,0 +1,14 @@
+// The meshlet trial (engine/meshopt): `kotor/tools/ctxc run engine/trials/meshlets` prints a line
+// per test mesh and ALL PASS; `kotor/tools/ctxc test engine/trials/meshlets` runs the #test fns.
+// Needs the archive first: `bash engine/meshopt/build_meshopt.sh` (engine/meshopt/README.md).
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "meshlets_trial", root = "." }
+    build::add_sources{ &b, exe, dir = "../../base" }
+    build::add_sources{ &b, exe, dir = "../../world" }
+    build::add_sources{ &b, exe, dir = "../../render" }
+    build::add_sources{ &b, exe, dir = "../../meshopt" }
+    build::lib_path{ &b, exe, path = "../../third_party/meshoptimizer-0.24/build" }
+    build::link{ &b, exe, lib = "meshopt" }
+    build::optimize{ &b, exe, level = 2 }
+    build::trace_calls{ &b, exe, on = true }
+}

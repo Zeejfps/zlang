@@ -1,0 +1,305 @@
+// meshopt: meshoptimizer for the renderer (PIPELINE.md, Scene on the GPU): meshlets with their
+// culling bounds, vertex cache and fetch order, vertex dedupe, and simplification for LODs.
+//
+// Vertices are any type V whose first 12 bytes are its position as three f32 (render::Vertex,
+// math::Vec3, [3]f32): meshoptimizer reads positions at a stride of @size_of(V). V's size must be
+// 12 to 256 bytes and a multiple of 4 (meshoptimizer's limits); anything else is `bad_vertex`.
+// Indices are a triangle list of u32, each below the vertex count; the wrappers check them all,
+// since the library's own asserts are compiled out (build_meshopt.sh).
+//
+// What a wrapper allocates comes from the caller's allocator and is freed with the matching
+// `free_*`. meshoptimizer's own scratch memory is malloc'd and freed inside each call.
+namespace meshopt {
+    // ---- errors
+    error bad_vertex{ size: usize }                                   // @size_of(V) outside 12..=256 or not a multiple of 4
+    error not_triangles{ index_count: usize }                         // indices.len not a multiple of 3
+    error index_out_of_range{ at: usize, index: u32, vertex_count: usize }
+    error bad_limits{ max_vertices: usize, max_triangles: usize }     // see MeshletOptions
+    error bad_cone_weight{ cone_weight: f32 }                         // outside 0..=1
+    error too_many_triangles{ count: usize, max: usize }              // a cluster past 512 triangles
+    error bad_target{ target_index_count: usize, index_count: usize, target_error: f32 }
+    error remap_mismatch{ remap_count: usize, vertex_count: usize }   // a remap table for another vertex count
+
+    // ---- meshlets
+
+    // Limits of one meshlet. max_vertices 3..=256; max_triangles 4..=512, a multiple of 4.
+    // cone_weight 0..=1 trades meshlet size (0) for tighter normal cones (1), for cone culling.
+    struct MeshletOptions { max_vertices: usize = 64, max_triangles: usize = 124, cone_weight: f32 = 0.25 }
+
+    // A meshlet's culling data, in the mesh's space.
+    // Bounding sphere: every vertex of the meshlet is within `radius` of `center`.
+    // Normal cone: the meshlet is back-facing from camera position c when
+    //   dot(normalize(cone_apex - c), cone_axis) >= cone_cutoff
+    // or, with the sphere instead of the apex,
+    //   dot(center - c, cone_axis) >= cone_cutoff * length(center - c) + radius.
+    // cone_cutoff is 1 (axis zero) for a meshlet that can't be cone-culled: its normals spread
+    // past a hemisphere.
+    // Triangles of zero area (exactly, in f32) are left out of both: they draw nothing. So a vertex
+    // that only such triangles use may lie outside the sphere, and a meshlet of nothing but them
+    // has all-zero bounds, which every cone test rejects.
+    struct Bounds { center: [3]f32, radius: f32, cone_axis: [3]f32, cone_cutoff: f32, cone_apex: [3]f32 }
+
+    // A mesh's meshlets. Meshlet i's vertices are vertices[m.vertex_offset ..][.. m.vertex_count],
+    // indices into the mesh's vertex array; its triangles are triangles[m.triangle_offset ..]
+    // [.. 3 * m.triangle_count], three meshlet-local vertex numbers each (u8), wound as the source.
+    // Each meshlet's triangle_offset is a multiple of 4, and triangles.len is too, so a shader may
+    // read the triangle bytes as u32 words. bounds[i] belongs to meshlets[i].
+    struct Meshlets { meshlets: []mut Meshlet, vertices: []mut u32, triangles: []mut u8, bounds: []mut Bounds }
+
+    // Splits a mesh into meshlets (meshopt_buildMeshlets), reorders each for locality
+    // (meshopt_optimizeMeshlet) and computes its bounds (meshopt_computeMeshletBounds). Every
+    // triangle of `indices` lands in exactly one meshlet. The arrays are trimmed to what is used.
+    fn build_meshlets(V, S) {
+        realloc: alloc::Fn(S), mut heap: S, vertices: []V, indices: []u32, options: MeshletOptions,
+    } -> !Meshlets {
+        try check_mesh(V){ vertices, indices }
+        let max_v = options.max_vertices
+        let max_t = options.max_triangles
+        if max_v < 3 or max_v > MAX_MESHLET_VERTICES or max_t < 4 or max_t > MAX_MESHLET_TRIANGLES or max_t % 4 != 0 {
+            return bad_limits{ max_vertices = max_v, max_triangles = max_t }
+        }
+        if not (options.cone_weight >= 0.0 and options.cone_weight <= 1.0) {
+            return bad_cone_weight{ cone_weight = options.cone_weight }
+        }
+        let bound = meshopt_buildMeshletsBound{ index_count = indices.len, max_vertices = max_v, max_triangles = max_t }
+        let ms = try alloc::make(Meshlet, S){ realloc, &heap, count = bound }
+        let mv = alloc::make(u32, S){ realloc, &heap, count = bound * max_v } iferr err{ error } {
+            release(Meshlet, S){ realloc, &heap, mem = ms }
+            return error
+        }
+        let mt = alloc::make(u8, S){ realloc, &heap, count = bound * max_t * 3 } iferr err{ error } {
+            release(Meshlet, S){ realloc, &heap, mem = ms }
+            release(u32, S){ realloc, &heap, mem = mv }
+            return error
+        }
+        let positions = positions_of(V){ vertices }
+        let stride = @size_of(V)
+        let n = if indices.len == 0 { 0 } else {
+            meshopt_buildMeshlets{
+                meshlets = ms.ptr, meshlet_vertices = mv.ptr, meshlet_triangles = mt.ptr, indices = indices.ptr,
+                index_count = indices.len, vertex_positions = positions, vertex_count = vertices.len,
+                vertex_positions_stride = stride, max_vertices = max_v, max_triangles = max_t,
+                cone_weight = options.cone_weight,
+            }
+        }
+        let mut vlen: usize = 0
+        let mut tlen: usize = 0
+        if n > 0 {
+            let last = ms[n - 1]
+            vlen = @as(usize, last.vertex_offset) + @as(usize, last.vertex_count)
+            tlen = @min((@as(usize, last.triangle_offset) + 3 * @as(usize, last.triangle_count) + 3) & ~@as(usize, 3), mt.len)
+        }
+        let bounds = alloc::make(Bounds, S){ realloc, &heap, count = n } iferr err{ error } {
+            release(Meshlet, S){ realloc, &heap, mem = ms }
+            release(u32, S){ realloc, &heap, mem = mv }
+            release(u8, S){ realloc, &heap, mem = mt }
+            return error
+        }
+        for m at i in ms[..n] {
+            let mvs = mv[@as(usize, m.vertex_offset)..]
+            let mts = mt[@as(usize, m.triangle_offset)..]
+            meshopt_optimizeMeshlet{
+                meshlet_vertices = mvs.ptr, meshlet_triangles = mts.ptr,
+                triangle_count = @as(usize, m.triangle_count), vertex_count = @as(usize, m.vertex_count),
+            }
+            let c = meshopt_computeMeshletBounds{
+                meshlet_vertices = mvs.ptr, meshlet_triangles = mts.ptr, triangle_count = @as(usize, m.triangle_count),
+                vertex_positions = positions, vertex_count = vertices.len, vertex_positions_stride = stride,
+            }
+            bounds[i] = to_bounds{ c }
+        }
+        // Shrinking keeps the contents; it can't fail for want of memory with std's allocators,
+        // but the error is passed up rather than assumed away.
+        let meshlets = try alloc::resize(Meshlet, S){ realloc, &heap, mem = ms, count = n }
+        let used_vertices = try alloc::resize(u32, S){ realloc, &heap, mem = mv, count = vlen }
+        let triangles = try alloc::resize(u8, S){ realloc, &heap, mem = mt, count = tlen }
+        return Meshlets{ meshlets, vertices = used_vertices, triangles, bounds }
+    }
+
+    // Frees what build_meshlets allocated.
+    fn free_meshlets(S) { realloc: alloc::Fn(S), mut heap: S, meshlets: Meshlets } {
+        release(Meshlet, S){ realloc, &heap, mem = meshlets.meshlets }
+        release(u32, S){ realloc, &heap, mem = meshlets.vertices }
+        release(u8, S){ realloc, &heap, mem = meshlets.triangles }
+        release(Bounds, S){ realloc, &heap, mem = meshlets.bounds }
+    }
+
+    // The bounds of one cluster of at most 512 triangles (meshopt_computeClusterBounds): the
+    // same sphere and cone as a meshlet's, for a group of triangles given as mesh indices.
+    fn compute_cluster_bounds(V) { vertices: []V, indices: []u32 } -> !Bounds {
+        try check_mesh(V){ vertices, indices }
+        if indices.len / 3 > MAX_MESHLET_TRIANGLES {
+            return too_many_triangles{ count = indices.len / 3, max = MAX_MESHLET_TRIANGLES }
+        }
+        if indices.len == 0 {
+            // As meshoptimizer's for a cluster without a visible triangle: all zero.
+            let mut empty: CBounds
+            return to_bounds{ c = empty }
+        }
+        let c = meshopt_computeClusterBounds{
+            indices = indices.ptr, index_count = indices.len, vertex_positions = positions_of(V){ vertices },
+            vertex_count = vertices.len, vertex_positions_stride = @size_of(V),
+        }
+        return to_bounds{ c }
+    }
+
+    // ---- vertex and index order
+
+    // Reorders the triangles in place for the GPU's vertex cache (meshopt_optimizeVertexCache).
+    // Do it before optimize_vertex_fetch and before build_meshlets.
+    fn optimize_vertex_cache { indices: []mut u32, vertex_count: usize } -> ! {
+        if indices.len % 3 != 0 { return not_triangles{ index_count = indices.len } }
+        try check_indices{ indices, vertex_count, unused_ok = false }
+        if indices.len == 0 { return }
+        meshopt_optimizeVertexCache{ destination = indices.ptr, indices = indices.ptr, index_count = indices.len, vertex_count }
+    }
+
+    // Reorders the vertices in place in the order the indices first use them, and rewrites the
+    // indices to match (meshopt_optimizeVertexFetch). Returns how many vertices are used: those
+    // come first, vertices[..n]; the unused rest is left over, to drop.
+    fn optimize_vertex_fetch(V) { vertices: []mut V, indices: []mut u32 } -> !usize {
+        let read: []V = vertices
+        try check_mesh(V){ vertices = read, indices }
+        if indices.len == 0 { return 0 }
+        let bytes = @cast(*mut u8, vertices.ptr)
+        return meshopt_optimizeVertexFetch{
+            destination = bytes, indices = indices.ptr, index_count = indices.len, vertices = bytes,
+            vertex_count = vertices.len, vertex_size = @size_of(V),
+        }
+    }
+
+    // ---- dedupe
+
+    // A remap table: remap[i] is old vertex i's new place; `unique` vertices are left. A vertex no
+    // index uses maps to UNUSED.
+    struct Remap { remap: []mut u32, unique: usize }
+    const UNUSED: u32 = 0xFFFF_FFFF
+
+    // Finds the vertices that are equal byte for byte (meshopt_generateVertexRemap), padding
+    // included: V's padding must be zero. With it, remap_vertices and remap_indices give a mesh
+    // without duplicates.
+    fn generate_vertex_remap(V, S) { realloc: alloc::Fn(S), mut heap: S, vertices: []V, indices: []u32 } -> !Remap {
+        try check_mesh(V){ vertices, indices }
+        let remap = try alloc::make(u32, S){ realloc, &heap, count = vertices.len }
+        if indices.len == 0 {
+            for &r in remap { r = UNUSED }
+            return Remap{ remap, unique = 0 }
+        }
+        let unique = meshopt_generateVertexRemap{
+            destination = remap.ptr, indices = indices.ptr, index_count = indices.len,
+            vertices = @cast(*u8, vertices.ptr), vertex_count = vertices.len, vertex_size = @size_of(V),
+        }
+        return Remap{ remap, unique }
+    }
+
+    // Moves each vertex to its new place in place (meshopt_remapVertexBuffer): vertices[..unique]
+    // is then the deduplicated array; the rest is left over, to drop.
+    fn remap_vertices(V) { vertices: []mut V, remap: Remap } -> ! {
+        try check_vertex(V){}
+        if remap.remap.len != vertices.len {
+            return remap_mismatch{ remap_count = remap.remap.len, vertex_count = vertices.len }
+        }
+        // meshoptimizer writes vertex i to remap[i]: each must be in the array (or UNUSED).
+        try check_indices{ indices = remap.remap, vertex_count = vertices.len, unused_ok = true }
+        if vertices.len == 0 { return }
+        let bytes = @cast(*mut u8, vertices.ptr)
+        meshopt_remapVertexBuffer{
+            destination = bytes, vertices = bytes, vertex_count = vertices.len, vertex_size = @size_of(V),
+            remap = remap.remap.ptr,
+        }
+    }
+
+    // Rewrites the indices in place through the table (meshopt_remapIndexBuffer).
+    fn remap_indices { indices: []mut u32, remap: Remap } -> ! {
+        try check_indices{ indices, vertex_count = remap.remap.len, unused_ok = false }
+        if indices.len == 0 { return }
+        meshopt_remapIndexBuffer{ destination = indices.ptr, indices = indices.ptr, index_count = indices.len, remap = remap.remap.ptr }
+    }
+
+    fn free_remap(S) { realloc: alloc::Fn(S), mut heap: S, remap: Remap } {
+        release(u32, S){ realloc, &heap, mem = remap.remap }
+    }
+
+    // ---- simplification (LODs)
+
+    // target_index_count: stop at or under this many indices (a multiple of 3, at most the
+    // source's). target_error: stop before the error passes this, relative to the mesh's extent
+    // (0.01 is 1%), or in mesh units with absolute_error. lock_border keeps vertices on open
+    // edges in place, so a piece simplified alone still meets its neighbours.
+    struct SimplifyOptions { target_index_count: usize, target_error: f32, lock_border: bool = false, absolute_error: bool = false }
+
+    // indices: the simplified triangles, into the same vertices. error: the error reached, in the
+    // units target_error was in.
+    struct Simplified { indices: []mut u32, error: f32 }
+
+    // Reduces the triangle count, keeping the shape (meshopt_simplify). It may stop above the
+    // target when the error bound or the topology stops it.
+    fn simplify(V, S) {
+        realloc: alloc::Fn(S), mut heap: S, vertices: []V, indices: []u32, options: SimplifyOptions,
+    } -> !Simplified {
+        try check_mesh(V){ vertices, indices }
+        if options.target_index_count > indices.len or not (options.target_error >= 0.0) {
+            return bad_target{ target_index_count = options.target_index_count, index_count = indices.len, target_error = options.target_error }
+        }
+        let out = try alloc::make(u32, S){ realloc, &heap, count = indices.len }
+        if indices.len == 0 { return Simplified{ indices = out, error = 0.0 } }
+        let mut flags: u32 = 0
+        if options.lock_border { flags = flags | SIMPLIFY_LOCK_BORDER }
+        if options.absolute_error { flags = flags | SIMPLIFY_ERROR_ABSOLUTE }
+        let mut error: f32 = 0.0
+        let n = meshopt_simplify{
+            destination = out.ptr, indices = indices.ptr, index_count = indices.len,
+            vertex_positions = positions_of(V){ vertices }, vertex_count = vertices.len,
+            vertex_positions_stride = @size_of(V), target_index_count = options.target_index_count,
+            target_error = options.target_error, options = flags, result_error = &error,
+        }
+        return Simplified{ indices = try alloc::resize(u32, S){ realloc, &heap, mem = out, count = n }, error }
+    }
+
+    fn free_simplified(S) { realloc: alloc::Fn(S), mut heap: S, simplified: Simplified } {
+        release(u32, S){ realloc, &heap, mem = simplified.indices }
+    }
+
+    // The factor between simplify's relative and absolute errors (meshopt_simplifyScale):
+    // absolute = relative * scale.
+    fn measure_scale(V) { vertices: []V } -> !f32 {
+        try check_vertex(V){}
+        if vertices.len == 0 { return 0.0 }
+        return meshopt_simplifyScale{ vertex_positions = positions_of(V){ vertices }, vertex_count = vertices.len, vertex_positions_stride = @size_of(V) }
+    }
+
+    // ---- helpers
+
+    fn check_vertex(V) {} -> ! {
+        let size = @size_of(V)
+        if size < 12 or size > 256 or size % 4 != 0 { return bad_vertex{ size } }
+    }
+
+    // Each index below vertex_count; with unused_ok, UNUSED passes too.
+    fn check_indices { indices: []u32, vertex_count: usize, unused_ok: bool } -> ! {
+        for i at k in indices {
+            if @as(usize, i) >= vertex_count and not (unused_ok and i == UNUSED) {
+                return index_out_of_range{ at = k, index = i, vertex_count }
+            }
+        }
+    }
+
+    fn check_mesh(V) { vertices: []V, indices: []u32 } -> ! {
+        try check_vertex(V){}
+        if indices.len % 3 != 0 { return not_triangles{ index_count = indices.len } }
+        try check_indices{ indices, vertex_count = vertices.len, unused_ok = false }
+    }
+
+    // The first vertex's position, read by meshoptimizer at a stride of @size_of(V).
+    fn positions_of(V) { vertices: []V } -> *f32 {
+        return @cast(*f32, vertices.ptr)
+    }
+
+    fn to_bounds { c: CBounds } -> Bounds {
+        return Bounds{ center = c.center, radius = c.radius, cone_axis = c.cone_axis, cone_cutoff = c.cone_cutoff, cone_apex = c.cone_apex }
+    }
+
+    fn release(T, S) { realloc: alloc::Fn(S), mut heap: S, mem: []mut T } {
+        _ = alloc::resize(T, S){ realloc, &heap, mem, count = 0 }
+    }
+}

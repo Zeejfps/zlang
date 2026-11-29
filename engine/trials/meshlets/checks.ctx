@@ -1,0 +1,163 @@
+// Pure checks of meshopt's results, shared by main.ctx and the #test fns in meshlets_test.ctx.
+// Each returns the first failure it finds, or null.
+namespace checks {
+    union Failure {
+        // A source triangle is in no meshlet (`at` is its first index's position in `indices`).
+        missing_triangle{ at: usize },
+        // A source triangle is in more meshlets than the source has it.
+        repeated_triangle{ meshlet: usize, triangle: usize },
+        // A meshlet triangle that isn't in the source.
+        foreign_triangle{ meshlet: usize, triangle: usize },
+        over_limit{ meshlet: usize, vertices: u32, triangles: u32 },
+        // Offsets and counts that reach past the arrays, or a triangle offset not 4-aligned.
+        bad_range{ meshlet: usize },
+        local_index{ meshlet: usize, triangle: usize, local: u8 },
+        outside_sphere{ meshlet: usize, vertex: u32, distance: f32, radius: f32 },
+        cone_not_finite{ meshlet: usize },
+        bounds_count{ meshlets: usize, bounds: usize },
+        not_halved{ indices: usize, target: usize },
+        over_error{ error: f32, target: f32 },
+        off_surface{ deviation: f32, allowed: f32 },
+    }
+
+    // A triangle's key, the same for its three rotations (the winding is kept): the smallest
+    // index first. Indices must be below 2^21.
+    fn key_of { a: u32, b: u32, c: u32 } -> u64 {
+        let m = @min(a, @min(b, c))
+        let r: [3]u32 = if m == a { [a, b, c] } else if m == b { [b, c, a] } else { [c, a, b] }
+        return (@as(u64, r[0]) << 42) | (@as(u64, r[1]) << 21) | @as(u64, r[2])
+    }
+
+    fn is_finite { x: f32 } -> bool { return x - x == x - x }
+
+    // meshopt_computeClusterBounds's test for a triangle it leaves out: the cross product of its
+    // edges is exactly zero in f32.
+    fn is_zero_area { p0: math::Vec3, p1: math::Vec3, p2: math::Vec3 } -> bool {
+        let n = math::vec3::cross{ a = math::vec3::sub{ a = p1, b = p0 }, b = math::vec3::sub{ a = p2, b = p0 } }
+        return n.x * n.x + n.y * n.y + n.z * n.z == 0.0
+    }
+
+    // Every source triangle in exactly one meshlet, the limits kept, every local index and range
+    // inside its arrays, every meshlet vertex inside its bounding sphere, the cones finite.
+    fn check_meshlets(S) {
+        realloc: alloc::Fn(S), mut heap: S, vertices: []render::Vertex, indices: []u32,
+        m: meshopt::Meshlets, options: meshopt::MeshletOptions,
+    } -> !?Failure {
+        if m.bounds.len != m.meshlets.len { return Failure::bounds_count{ meshlets = m.meshlets.len, bounds = m.bounds.len } }
+        // Source triangles, counted (a mesh may repeat one).
+        let mut left = map::make(u64, u32){ realloc, heap = &heap }
+        defer map::free{ m = &left }
+        for t in 0..indices.len / 3 {
+            let k = key_of{ a = indices[3 * t], b = indices[3 * t + 1], c = indices[3 * t + 2] }
+            let n = map::get{ m = left, key = k } ifnull 0
+            try map::put{ m = &left, key = k, value = n + 1 }
+        }
+        for ml at i in m.meshlets {
+            if @as(usize, ml.vertex_count) > options.max_vertices or @as(usize, ml.triangle_count) > options.max_triangles {
+                return Failure::over_limit{ meshlet = i, vertices = ml.vertex_count, triangles = ml.triangle_count }
+            }
+            let vo = @as(usize, ml.vertex_offset)
+            let to = @as(usize, ml.triangle_offset)
+            let vc = @as(usize, ml.vertex_count)
+            let tc = @as(usize, ml.triangle_count)
+            if vo + vc > m.vertices.len or to + 3 * tc > m.triangles.len or to % 4 != 0 {
+                return Failure::bad_range{ meshlet = i }
+            }
+            let local_vertices = m.vertices[vo..vo + vc]
+            for v in local_vertices {
+                if @as(usize, v) >= vertices.len { return Failure::bad_range{ meshlet = i } }
+            }
+            for t in 0..tc {
+                let tri = m.triangles[to + 3 * t..to + 3 * t + 3]
+                for l in tri {
+                    if @as(usize, l) >= vc { return Failure::local_index{ meshlet = i, triangle = t, local = l } }
+                }
+                let k = key_of{ a = local_vertices[tri[0]], b = local_vertices[tri[1]], c = local_vertices[tri[2]] }
+                let p = map::at{ m = left, key = k } ifnull { return Failure::foreign_triangle{ meshlet = i, triangle = t } }
+                if p.* == 0 { return Failure::repeated_triangle{ meshlet = i, triangle = t } }
+                p.* = p.* - 1
+            }
+            // The sphere holds every vertex of a triangle with an area; zero-area triangles are
+            // left out (meshlets.ctx, Bounds), with the test meshoptimizer uses.
+            let b = m.bounds[i]
+            let c = math::Vec3{ x = b.center[0], y = b.center[1], z = b.center[2] }
+            for t in 0..tc {
+                let tri = m.triangles[to + 3 * t..to + 3 * t + 3]
+                let p0 = vertices[local_vertices[tri[0]]].pos
+                let p1 = vertices[local_vertices[tri[1]]].pos
+                let p2 = vertices[local_vertices[tri[2]]].pos
+                if is_zero_area{ p0, p1, p2 } { continue }
+                for l in tri {
+                    let v = local_vertices[l]
+                    let d = math::vec3::distance{ a = vertices[v].pos, b = c }
+                    // meshoptimizer's sphere is computed in f32: allow its rounding.
+                    if d > b.radius * 1.0001 + 1e-6 {
+                        return Failure::outside_sphere{ meshlet = i, vertex = v, distance = d, radius = b.radius }
+                    }
+                }
+            }
+            let fs: [11]f32 = [b.center[0], b.center[1], b.center[2], b.radius, b.cone_axis[0], b.cone_axis[1],
+                b.cone_axis[2], b.cone_cutoff, b.cone_apex[0], b.cone_apex[1], b.cone_apex[2]]
+            for f in fs { if not is_finite{ x = f } { return Failure::cone_not_finite{ meshlet = i } } }
+        }
+        for t in 0..indices.len / 3 {
+            let k = key_of{ a = indices[3 * t], b = indices[3 * t + 1], c = indices[3 * t + 2] }
+            if (map::get{ m = left, key = k } ifnull 0) != 0 { return Failure::missing_triangle{ at = 3 * t } }
+        }
+        return null
+    }
+
+    // How full the meshlets are: triangles and vertices used over the limits' room.
+    struct Fill { triangles: f32, vertices: f32 }
+
+    fn measure_fill { m: meshopt::Meshlets, options: meshopt::MeshletOptions } -> Fill {
+        if m.meshlets.len == 0 { return Fill{ triangles = 0.0, vertices = 0.0 } }
+        let mut t: usize = 0
+        let mut v: usize = 0
+        for ml in m.meshlets { t = t + @as(usize, ml.triangle_count); v = v + @as(usize, ml.vertex_count) }
+        let n = @as(f32, m.meshlets.len)
+        return Fill{
+            triangles = @as(f32, t) / (n * @as(f32, options.max_triangles)),
+            vertices = @as(f32, v) / (n * @as(f32, options.max_vertices)),
+        }
+    }
+
+    // The largest distance, relative to `radius`, by which a triangle's centroid sinks below a
+    // sphere centred on the origin: how far a triangulated sphere is from the real one.
+    fn measure_sag { vertices: []render::Vertex, indices: []u32, radius: f32 } -> f32 {
+        let mut worst: f32 = 0.0
+        for t in 0..indices.len / 3 {
+            let a = vertices[indices[3 * t]].pos
+            let b = vertices[indices[3 * t + 1]].pos
+            let c = vertices[indices[3 * t + 2]].pos
+            let g = math::vec3::scale{ v = math::vec3::add{ a = math::vec3::add{ a, b }, b = c }, s = 1.0 / 3.0 }
+            worst = @max(worst, (radius - math::vec3::length{ v = g }) / radius)
+        }
+        return worst
+    }
+
+    // How far a simplified sphere is from the source mesh's surface, relative to the mesh's
+    // extent (2 * radius), as meshoptimizer's errors are: the simplified triangles' worst sag
+    // below the sphere, less the source's own (the source lies between the sphere and its own sag).
+    fn measure_deviation { vertices: []render::Vertex, indices: []u32, simplified: []u32, radius: f32 } -> f32 {
+        let before = measure_sag{ vertices, indices, radius }
+        let after = measure_sag{ vertices, indices = simplified, radius }
+        return (after - before) * radius / (2.0 * radius)
+    }
+
+    // Checks a sphere simplified to `target` indices within `target_error`: at most `target`
+    // indices are left, and some; the error meshoptimizer reports is within the target; and the
+    // surface is: measure_deviation is within the target too. meshoptimizer's own error is a
+    // distance of the kept vertices to the source's planes, which leaves out how far a long
+    // triangle's middle sinks, so the measured deviation is the real test of the shape.
+    fn check_simplify {
+        vertices: []render::Vertex, indices: []u32, simplified: meshopt::Simplified, target: usize, radius: f32, target_error: f32,
+    } -> ?Failure {
+        let n = simplified.indices.len
+        if n > target or n == 0 { return Failure::not_halved{ indices = n, target } }
+        if not (simplified.error <= target_error) { return Failure::over_error{ error = simplified.error, target = target_error } }
+        let deviation = measure_deviation{ vertices, indices, simplified = simplified.indices, radius }
+        if not (deviation <= target_error) { return Failure::off_surface{ deviation, allowed = target_error } }
+        return null
+    }
+}

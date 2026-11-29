@@ -1,0 +1,76 @@
+// meshoptimizer 0.24's C API (engine/third_party/meshoptimizer-0.24/src/meshoptimizer.h), the part
+// the wrappers in meshlets.ctx call. One-to-one with the header: extern fns keep their C names
+// (`meshopt::meshopt_buildMeshlets`) and parameter names; `void*` is `*u8`, `size_t` is `usize`,
+// `unsigned int` is `u32`, `unsigned char` is `u8`.
+//
+// Every function here is `#pure`: it reads and writes only the memory its pointer arguments reach.
+// meshoptimizer allocates scratch memory inside a call (malloc, see build_meshopt.sh) and frees it
+// before returning, so no state outlives a call, and the library has no other global state: any
+// thread may call any function.
+//
+// Linking: a `#pure` extern fn takes no capability, so no capability's `#c_link` can name the
+// library. A program that calls these links it from its build.ctx (README.md, Linking).
+namespace meshopt {
+    // meshopt_Meshlet: offsets into the meshlet vertex and triangle arrays, and the counts used.
+    struct Meshlet { vertex_offset: u32, triangle_offset: u32, vertex_count: u32, triangle_count: u32 }
+
+    // meshopt_Bounds, as C lays it out (48 bytes; meshopt_test.ctx checks the offsets).
+    struct CBounds {
+        center: [3]f32,
+        radius: f32,
+        cone_apex: [3]f32,
+        cone_axis: [3]f32,
+        cone_cutoff: f32,                 // cos(angle / 2)
+        cone_axis_s8: [3]i8,              // cone_axis in 8-bit SNORM (x / 127)
+        cone_cutoff_s8: i8,
+    }
+
+    // meshopt_SimplifyX options.
+    const SIMPLIFY_LOCK_BORDER: u32 = 1
+    const SIMPLIFY_SPARSE: u32 = 2
+    const SIMPLIFY_ERROR_ABSOLUTE: u32 = 4
+    const SIMPLIFY_PRUNE: u32 = 8
+
+    // Implementation limits of buildMeshlets, optimizeMeshlet and the bounds functions.
+    const MAX_MESHLET_VERTICES: usize = 256
+    const MAX_MESHLET_TRIANGLES: usize = 512
+
+    #pure
+    extern fn meshopt_generateVertexRemap { destination: *mut u32, indices: ?*u32, index_count: usize, vertices: *u8, vertex_count: usize, vertex_size: usize } -> usize
+    #pure
+    extern fn meshopt_remapVertexBuffer { destination: *mut u8, vertices: *u8, vertex_count: usize, vertex_size: usize, remap: *u32 }
+    #pure
+    extern fn meshopt_remapIndexBuffer { destination: *mut u32, indices: ?*u32, index_count: usize, remap: *u32 }
+
+    #pure
+    extern fn meshopt_optimizeVertexCache { destination: *mut u32, indices: *u32, index_count: usize, vertex_count: usize }
+    #pure
+    extern fn meshopt_optimizeVertexFetch { destination: *mut u8, indices: *mut u32, index_count: usize, vertices: *u8, vertex_count: usize, vertex_size: usize } -> usize
+
+    #pure
+    extern fn meshopt_simplify {
+        destination: *mut u32, indices: *u32, index_count: usize, vertex_positions: *f32, vertex_count: usize,
+        vertex_positions_stride: usize, target_index_count: usize, target_error: f32, options: u32, result_error: ?*mut f32,
+    } -> usize
+    #pure
+    extern fn meshopt_simplifyScale { vertex_positions: *f32, vertex_count: usize, vertex_positions_stride: usize } -> f32
+
+    #pure
+    extern fn meshopt_buildMeshlets {
+        meshlets: *mut Meshlet, meshlet_vertices: *mut u32, meshlet_triangles: *mut u8, indices: *u32, index_count: usize,
+        vertex_positions: *f32, vertex_count: usize, vertex_positions_stride: usize, max_vertices: usize, max_triangles: usize,
+        cone_weight: f32,
+    } -> usize
+    #pure
+    extern fn meshopt_buildMeshletsBound { index_count: usize, max_vertices: usize, max_triangles: usize } -> usize
+    #pure
+    extern fn meshopt_optimizeMeshlet { meshlet_vertices: *mut u32, meshlet_triangles: *mut u8, triangle_count: usize, vertex_count: usize }
+
+    #pure
+    extern fn meshopt_computeClusterBounds { indices: *u32, index_count: usize, vertex_positions: *f32, vertex_count: usize, vertex_positions_stride: usize } -> CBounds
+    #pure
+    extern fn meshopt_computeMeshletBounds {
+        meshlet_vertices: *u32, meshlet_triangles: *u8, triangle_count: usize, vertex_positions: *f32, vertex_count: usize,
+        vertex_positions_stride: usize,
+    } -> CBounds
+}
