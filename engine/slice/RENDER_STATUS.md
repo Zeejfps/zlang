@@ -60,7 +60,10 @@ Visibility path after step 3a (primitive meshes; deferred lighting, shadow atlas
 - TAA and the upscaler (6); then a look and conformance pass.
 
 ## Open
-- None. (`smoothness` failing inside the suite was a covered window paced at 64 Hz by Windows: fixed in 454ebb32 by keeping scripted windows on top.)
+- **Play-test bug (high priority, before TAA):** inside the cabin, a fast camera turn shows red- and blue-tinted copies of the log walls, or smudges (1920x1080, GI and eye adaptation on, build c3843352). Being diagnosed by the step 6 agent first: repro mid-turn, isolate the pass, fix, add a test that fails on it.
+- **Look pass, from play-testing:** the mine is darker than before (expected with GI; judge readability); the far cliffs wash out when looking out of the mine; the mine mouth is murky from outside.
+- A dead `slice_gi.exe` (PID 9468) cannot be killed and locks `engine/slice/out/slice_gi.exe` (git-ignored); the build does not use that file.
+- Earlier: (`smoothness` failing inside the suite was a covered window paced at 64 Hz by Windows: fixed in 454ebb32 by keeping scripted windows on top.)
 
 ## Blockers
 - None.

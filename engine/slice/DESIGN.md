@@ -14,21 +14,29 @@ Doc style: PLAN.md's (bullets, one idea per line, decisions carry a `Why:`).
 ## Layout and ownership
 ```
 engine/
-  base/          math (vectors, matrices, quaternions), png (read + write), small helpers
+  base/          math (vectors, matrices, quaternions), png (read + write), ktx2 (read + write), small helpers
   platform/      SDL2 binding: window, input, time, Vulkan surface            (namespace sdl, plat)
   vk/            Vulkan externs and structs. Only render_vk uses it.           (namespace vk)
-  render/        backend-neutral render interface: meshes, Frame, HUD          (namespace render)
-  render_vk/     the Vulkan backend                                            (namespace rvk)
+  render/        backend-neutral render interface: meshes, materials, textures, Frame, HUD (namespace render)
+  render_vk/     the Vulkan backend: device, both paths' shared parts, the forward path (namespace rvk)
+  render_vk/vis/ the visibility path: one file per subsystem; vis.ctx owns the pass order (namespace rvk)
   shaders/       Slang sources; compiled to SPIR-V by slangc into shaders/spv/ (ignored)
+  shaders/vis/   the visibility path's Slang: the material library, lighting, RT, GI, sky, terrain
+  meshopt/       meshoptimizer 0.24 binding: meshlets, vertex order, simplify  (namespace meshopt)
+  gltf/          the GLB subset loader and a strict JSON reader                (namespace gltf, json)
+  texture/       BC7/BC5/BC4 codecs, mip chains                                (namespace bcn, texture)
   phys/          Box3D binding (namespace b3) and the physics seam (namespace phys)
   data/          IDs, tables, text records, deltas                             (namespace data)
   world/         cell-local positions, terrain heightfields, volumes           (namespace world)
-  trials/<name>/ small programs that prove one package (triangle, Box3D trial, ...)
+  trials/<name>/ small programs that prove one package (triangle, Box3D trial, texture_tool, ...)
   slice/         the game: build.ctx, main, game systems, content/ (records, PNGs), docs
+  slice/assets_src/      Blender 5.2 scripts that write every model as GLB
+  slice/content/models/  the GLBs, one per asset
   third_party/   downloads, one directory each, versions in VERSIONS.md
 ```
-- A package never reaches into another package's internals. `render` does not import `data` or `phys`. `phys` does not import `data` or `render`. `data` imports neither.
-- Only `slice/` joins them: it loads data, syncs physics, and builds the render frame.
+- A package never reaches into another package's internals. `render` does not import `data`, `phys` or `gltf`. `phys` does not import `data` or `render`. `data` imports neither. `gltf` never imports `render`; `render_vk` may use `meshopt` (PIPELINE.md, Seam rules).
+- Only `slice/` joins them: it loads data, syncs physics, and builds the render frame. Its `view` turns GLB models and material records into render meshes and materials.
+- The render pipeline's design contract: [../render_vk/PIPELINE.md](../render_vk/PIPELINE.md); its steps and measurements: [RENDER_STATUS.md](RENDER_STATUS.md).
 
 Why: the PLAN's core rule. Each layer builds and tests without the others.
 
@@ -74,11 +82,24 @@ input ─► game logic (data only) ─► requests ─► physics step ─► w
 - One writer: while a body is in physics, only physics writes its transform. Teleports are requests applied before the next step.
 
 ## Render seam (engine/render)
-- The game hands `render` a `Frame`: camera (`world::Pos`, orientation, FOV), sun, fog, sky, mesh instances (`world::Pos`, rotation, scale, tint), point lights, HUD items (rects, text).
-- The backend computes each cell's offset from the camera cell in `f64`, then instance position = local offset + cell offset (PLAN, Positions).
-- Always renders to an offscreen target. A window presents it; headless reads it back. Screenshot = read back + PNG.
-- Shaders are Slang (`engine/shaders/*.slang`), compiled by `engine/third_party/slang-2026.23/bin/slangc.exe` to SPIR-V.
-- **Out of scope for the slice (reason: time):** visibility buffer, meshlets, GPU culling, RT GI, clustered lights, TAA, CDLOD, Metal backend. The slice draws forward: sun + shadow map + fog + sky + point lights.
+- **Two paths behind one seam** (`render::Config.path`, `--renderer forward|vis`): **forward**, the frozen reference and the default (sun + 2-cascade shadow map + fog + gradient sky + 8 unshadowed point lights); **visibility**, PLAN's pipeline (render_vk/PIPELINE.md): meshlets, two-phase GPU occlusion culling, a visibility buffer, the material library, a thin G-buffer, deferred lighting with a clustered light grid, RT shadows, GI, the Hillaire sky, forward+ glass. Both draw the same `Frame`s and share device, HUD, post, pacing and read-back. Why: before/after shots from one executable; forward stays buildable until visibility covers everything.
+- **Once, at load** (view/README.md, Signatures): meshes (`MeshData`: vertices, UVs, `sections`, each a material); textures (`upload_texture`: RGBA8, R8, BC7, BC5, BC4 with mips, from KTX2 files); materials (`upload_material`: shading model, factors, texture indices, alpha mode; from `material` records); terrain layers (`set_terrain_layers`, from `terrain_layer` records) and a `terrain` material per cell (its index map); **static instances** (`set_static_instances`: terrain cells flagged `occluder`, scatter, and with models the static entities). Why: PLAN, Positions ("static instances are never rewritten"); the visibility path keeps them on the GPU and builds the RT scene's static part once.
+- **Per frame, a `Frame`:** camera (`world::Pos`, orientation, FOV, near, far), sun (`casts_shadows`), sky and fog, `atmosphere` (the visibility path's sky; defaults), exposure, time; the instances that move or change (`world::Pos`, rotation, scale, tint, emissive, `id` for motion vectors, `occluder`, `casts_shadow`, `viewmodel`, `hidden`); point lights (`casts_shadows`, `fill`); `viewmodel` (its FOV and depth squeeze); `interiors` (each Interior volume's box and open faces: the visibility path's GI); the forward path's interior stand-ins (`interior`, `ambient`); HUD items (rects, text).
+- **Flags the view sets:** `Instance.viewmodel` (the carried lantern, drawn warped in view space) and `Instance.hidden` (its world body: shadows and bounce light, never drawn); `PointLight.casts_shadows` (default true); `PointLight.fill` (the mine mouth's daylight: the forward path's stand-in, which the visibility path leaves out).
+- The backend computes each cell's offset from the camera cell in `f64`, then instance position = local offset + cell offset (PLAN, Positions). The RT scene and GI key by cell the same way (PIPELINE.md, RT space, GI).
+- Always renders to an offscreen target. A window presents it; headless reads it back. Screenshot = read back + PNG; on the visibility path a shot first waits for the RT scene and settles GI (`is_scene_ready`, `settle`), so it doesn't depend on what was drawn before.
+- Shaders are Slang (`engine/shaders/*.slang`, `engine/shaders/vis/*.slang`), compiled by `engine/third_party/slang-2026.23/bin/slangc.exe` to SPIR-V.
+- **The forward path ignores** textures, materials, terrain layers, `atmosphere`, `interiors`; it draws a viewmodel as a plain instance and leaves hidden ones out.
+- **Out of scope for the slice**, each with its reason:
+  - Metal backend (and macOS, Linux builds): time.
+  - TAA and the upscaler: STEP6-PENDING **in progress (render step 6)**; RENDER_STATUS.md.
+  - CDLOD terrain: four cells within 256 m, each one full-resolution mesh, meshlet-culled (PIPELINE.md, Terrain).
+  - GPU grass, clouds, froxel fog, weather: not in the slice's render steps (PIPELINE.md, Terrain and Sky).
+  - Four sun cascades on the visibility path: the RT scene holds the whole 256 m world, so one ray per pixel replaces them (PIPELINE.md, Frame).
+  - Decals, particles, water, hair and eye models, skin's SSS pass: GAME.md has none of them, or one character in daylight (PIPELINE.md, Frame, Transparents).
+  - Skinning and skinned BLAS refits: no animated characters (README.md, Out of scope).
+  - Portals: one interior with one opening (README.md, Out of scope).
+  - Each further exclusion: PIPELINE.md's Excluded lists.
 
 ## Headless and LLM access (slice executable)
 ```
@@ -92,9 +113,14 @@ slice [--headless] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--s
 ## Toolchain
 - Compiler: `kotor/tools/ctxc` from the repository root (Git Bash). `ctxc check DIR` first, then `ctxc run DIR -- ARGS` or `ctxc exe DIR -o OUT`.
 - C compiler: msys64 mingw64 gcc 15 (`/g/Dev/msys64/mingw64/bin` first on PATH). No cmake.
-- Vulkan: `vulkan-1.dll` + `libvulkan-1.dll.a` (link `vulkan-1`). No SDK headers, no validation layers: declare externs in ctxlang.
-- GPU on this machine: RTX 4090.
+- Vulkan: `vulkan-1.dll` + `libvulkan-1.dll.a` (link `vulkan-1`). Externs declared in ctxlang (`engine/vk`); msys2's headers (`G:\Dev\msys64\mingw64\include\vulkan`) are a reference only: `vk::check_layout` checks every struct's size against them at start-up.
+- Validation: msys2's `VK_LAYER_KHRONOS_validation` (in `G:\Dev\msys64\mingw64\bin`). `ENGINE_VALIDATE=1` turns it on; run.sh points `VK_ADD_LAYER_PATH` at it. `tests/run_all.sh` runs every line that creates a renderer and isn't timing-sensitive under it: a validation error fails the line (the game exits 3). "Verified" means zero validation errors (engine/render/README.md, Validation).
+- GPU on this machine: RTX 4090 (ray queries, mesh shaders: the device fails without them).
 - SDL2: msys64 (`-lSDL2`, `SDL2.dll` in `/g/Dev/msys64/mingw64/bin`).
+- meshoptimizer 0.24: sources in `engine/third_party/meshoptimizer-0.24/`; `bash engine/meshopt/build_meshopt.sh` builds `build/libmeshopt.a` once (g++, no libstdc++ left); the slice links it (`build.ctx`). run.sh does not build it.
+- Textures: `kotor/tools/ctxc run engine/trials/texture_tool -- build` writes the KTX2 sets into the derived-data cache `engine/slice/out/derived/textures` (rebuilds only what changed); run.sh runs it before building the game. KTX-Software (msys2, tools only) validates the files; Zstandard (msys2, static) links only into programs that write or unpack Zstd.
+- Blender 5.2 (`C:\Program Files\Blender Foundation\Blender 5.2\blender.exe`): `engine/slice/assets_src/build_assets.sh` writes every model to `content/models/`. Not part of the game's build: the GLBs are committed.
+- Versions of every download: `engine/third_party/VERSIONS.md`.
 
 ## Rules for every agent
 - Work only in the directories your brief gives you. Never edit `ctxlang/`, `kotor/`, `ui/` (read-only prior art; copy what you need into `engine/`).
