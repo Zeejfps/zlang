@@ -18,26 +18,32 @@ Most important first.
 8. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
 9. **27**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
 10. **21**: std lists panic on a size-0 type, the natural form of a tag component.
+11. **195**: `smoothness` failed in the suite on every run since e7061e2e: Windows paces a fully covered window at its 15.6 ms timer tick, and a suite's later windows opened behind another app's maximized window. Scripted windowed runs now stay on top.
+12. **139**: atomic-append meshlet order made coplanar depth ties change between runs (0.2 % of pixels); fixed by a 10-bit per-meshlet key under 22 bits of depth. PIPELINE.md named no tie-break.
+13. **185, 222**: the rock set's occlusion was all zero and every test passed (0 is in range); it drew rock black in shade and had darkened the colour the slice was tuned with.
+14. **218**: another agent's half-done seam edits kept the shared tree from compiling for an hour; seam edits must land first, compiling.
+15. **177**: a TLAS refit over rows that changed BLAS gave other shadows (up to 97 % of pixels) with no validation message.
 
 ## By area
 
 | Area | Count | Entries |
 |---|---|---|
-| ctxlang | 31 | 4–20, 83, 84, 94, 97–100, 108, 109, 114, 116, 118, 131, 132 |
-| std | 8 | 21–26, 85, 107 |
-| toolchain | 13 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135 |
+| ctxlang | 34 | 4–20, 83, 84, 94, 97–100, 108, 109, 114, 116, 118, 131, 132, 157, 158, 161 |
+| std | 10 | 21–26, 85, 107, 162, 163 |
+| toolchain | 26 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135, 140, 141, 150, 164, 172, 184, 192, 193, 195, 201, 202, 218, 221 |
 | Box3D | 10 | 30–37, 86, 90 |
-| Vulkan | 8 | 38–40, 81, 82, 89, 120, 121 |
-| Slang | 2 | 41, 119 |
-| meshoptimizer | 3 | 93, 101, 102 |
+| Vulkan | 16 | 38–40, 81, 82, 89, 120, 121, 138, 173, 178, 179, 197, 198, 209, 219 |
+| Slang | 9 | 41, 119, 137, 145–148, 196, 208 |
+| RT | 1 | 175 |
+| meshoptimizer | 4 | 93, 101, 102, 152 |
 | glTF | 2 | 104, 129 |
 | KTX2 | 2 | 110, 133 |
-| Blender | 6 | 103, 111, 124–126, 130 |
+| Blender | 7 | 103, 111, 124–126, 130, 189 |
 | Codex | 1 | 127 |
-| assets | 1 | 128 |
-| plan | 49 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136 |
+| assets | 7 | 128, 170, 185, 188, 190, 191, 222 |
+| plan | 93 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220 |
 
-Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–136 (render pipeline) sit together in their own section, in topic-file order.
+Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–222 (render pipeline) sit together in their own section, in topic-file order.
 
 # ctxlang
 
@@ -707,7 +713,7 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 
 # Render pipeline
 
-Entries 92–136, from the pipeline topic files in merge order; areas are mixed (see By area).
+Entries 92–222, from the pipeline topic files in merge order; areas are mixed (see By area).
 
 ## 92. msys2's meshoptimizer is a DLL only
 - **Area:** toolchain.
@@ -1024,18 +1030,628 @@ Entries 92–136, from the pipeline topic files in merge order; areas are mixed 
 - **Suggested real fix:** a "Texture maps" line in PLAN.md's Materials bullet fixing this set, and a cache section naming the key and where it is stored, so the renderer and the material records don't each guess.
 - Source: pipeline_textures.md 6.
 
+## 137. Slang can't mark a fragment input per-primitive
+- **Area:** Slang.
+- **What happened:** the mesh shader's `out primitives P prims[N]` is decorated `PerPrimitiveEXT`, but the matching fragment input isn't, and Slang has no spelling for it (`perprimitive`, `[[vk::perprimitive]]`, `[[vk::ext_decorate(5271)]]` on the parameter are rejected or ignored): the interface doesn't match. `SV_PrimitiveID` in the fragment shader works, but slangc declares the `Geometry` capability for it, never `MeshShadingEXT` (SPIR-V allows either), so the device needs `geometryShader`.
+- **Fix or workaround:** the mesh shader writes the ID into the per-primitive `SV_PrimitiveID` and the fragment shader returns it; `geometryShader` enabled in `device.ctx` (every desktop GPU has it; Metal uses `[[primitive_id]]`).
+- **Suggested real fix:** Slang: a `perprimitive` modifier for fragment inputs (GLSL's `perprimitiveEXT`), and `MeshShadingEXT` for `PrimitiveId` when the target has mesh shading.
+- Source: pipeline_gpu_driven.md 1.
+
+## 138. The depth pyramid needs one more level than Vulkan allows
+- **Area:** Vulkan.
+- **What happened:** the pyramid's levels halve rounding up (conservative footprints), Vulkan's mips round down: a 640 x 360 mip 0 needs 11 levels, Vulkan allows 10 (VUID-VkImageCreateInfo-mipLevels-00958).
+- **Fix or workaround:** the pyramid image is a power of two a side; each image level holds its smaller pyramid level, the texels past it never touched.
+- **Suggested real fix:** none; PIPELINE.md says how the pyramid is sized.
+- Source: pipeline_gpu_driven.md 2.
+
+## 139. Atomic-append meshlet order made coplanar depth ties nondeterministic
+- **Area:** plan.
+- **What happened:** PIPELINE.md asks for an ID buffer equal to the unculled one but says nothing about draw order. The visible-meshlet list is filled by atomic appends, so its order changes between runs and phases; where two surfaces share a plane (merged multi-part meshes with coincident faces, the mine's floor) the depth test's winner depended on order: 0.2 % of the mine shot's pixels changed between identical runs, even without culling. Scaling clip z per meshlet (tried first) moved near-plane crossings, and any continuous nudge still collided with the depths' last-bit noise (8 pixels in 1 run of 4).
+- **Fix or workaround:** the fragment shader writes depth as the interpolated depth's upper 22 bits (one step down) then a 10-bit per-meshlet key (`SV_DepthLessEqual`, so early depth rejection stays): depths compare as (depth, key) pairs, and within a meshlet primitive order is fixed. Costs 2^-13 relative depth (1.2 mm at 10 m), only ever farther (the pyramid stays conservative). After it, 8 + 6 repeated runs and occlusion on/off are pixel-identical.
+- **Suggested real fix:** PIPELINE.md, Frame: name the tie-break as part of the ID target's contract; a 64-bit visibility buffer (depth << 32 | stable key, image atomics) would be exact without the depth bits, at the price of the hardware depth test.
+- Source: pipeline_gpu_driven.md 3.
+
+## 140. shaders/build.sh found entry points in a comment
+- **Area:** toolchain.
+- **What happened:** `engine/shaders/build.sh` picks a file's stages by grepping for entry names anywhere in it; a comment in `resolve.slang` naming the forward path's fragment entry made it compile a stage that doesn't exist (`no function found matching entry point name`).
+- **Fix or workaround:** the grep wants the name followed by `(`.
+- **Suggested real fix:** done (`build.sh`); slangc's `-reflection-json` would list entry points without guessing.
+- Source: pipeline_gpu_driven.md 4.
+
+## 141. Heredoc edit scripts break on apostrophes and `\n` (again)
+- **Area:** toolchain (agent environment).
+- **What happened:** entry 29 again: a quoted heredoc (`<<'PY'`) holding Python with apostrophes in triple-quoted strings sometimes failed with "unexpected EOF while looking for matching `''", and `\n` in one reached Python as a newline (as entry 113), breaking a ctxlang string literal.
+- **Fix or workaround:** edits as files of old/new blocks applied by a small script, or the Edit tool.
+- **Suggested real fix:** none in the repo; a note for agents.
+- Source: pipeline_gpu_driven.md 5.
+
+## 142. "Fixed kit" isn't static to the view
+- **Area:** plan.
+- **What happened:** PIPELINE.md, Scene on the GPU, lists fixed kit among the retained statics, but the slice's fixed entities swap their mesh for one with the sky light baked in while the eye is outside an Interior (view/README.md, Decisions); retaining them would freeze the choice.
+- **Fix or workaround:** `set_static_instances` takes terrain cells and scatter; fixed entities stay in `Frame.instances`.
+- **Suggested real fix:** PIPELINE.md: statics are what never changes how it is drawn; the interior bake moves to a per-instance light term once lighting has one.
+- Source: pipeline_gpu_driven.md 6.
+
+## 143. Statics are rewritten every frame for the forward shadow pass
+- **Area:** plan.
+- **What happened:** "static instances are never rewritten" (PLAN, Positions) holds for the visibility path's GPU table, but the forward shadow pass it keeps until RT shadows culls and draws from the per-frame CPU table (every instance, statics included).
+- **Fix or workaround:** the per-frame fill writes the statics' rows into the frame slot's table too; the visibility path copies only the frame's own rows into its GPU table.
+- **Suggested real fix:** step 4's RT sun shadows retire the shadow pass and that work; until then a few microseconds for the slice's 144 statics.
+- Source: pipeline_gpu_driven.md 7.
+
+## 144. Phase 1 with an object reprojection can't place
+- **Area:** plan.
+- **What happened:** PIPELINE.md didn't say what phase 1 does with an object behind last frame's camera (a turn) or off its screen.
+- **Fix or workaround:** behind (or crossing its near plane): drawn in phase 1 (unknown counts as visible); off screen: occluded, phase 2 decides.
+- **Suggested real fix:** done (PIPELINE.md, Frame, Phase 1).
+- Source: pipeline_gpu_driven.md 8.
+
+## 145. spirv-val rejects slangc's `SV_CullPrimitive`
+- **Area:** Slang, Vulkan.
+- **What happened:** a per-primitive `bool cull : SV_CullPrimitive` compiles (an `OpVariable` of `bool[124]`, BuiltIn CullPrimitiveEXT, PerPrimitiveEXT), but the validation layer's spirv-val rejects it: "VUID-CullPrimitiveEXT-CullPrimitiveEXT-07036: ... needs to be a boolean value array. ID <22> (OpVariable) is not a bool scalar", contradicting itself.
+- **Fix or workaround:** a culled triangle is written with three equal indices (no area, no fragment); the pipeline culls nothing, so double-sided materials draw both faces.
+- **Suggested real fix:** report to SPIRV-Tools (the per-primitive array check); then go back to `SV_CullPrimitive`.
+- Source: pipeline_materials.md 1.
+
+## 146. Slang's E41012 names capabilities the module doesn't use
+- **Area:** Slang.
+- **What happened:** every shader that samples a texture array or queries its size prints "warning[E41012]: profile implicitly upgraded ... 'SPV_GOOGLE_user_type + spvDerivativeControl + spvImageQuery + spvImageGatherExtended + spvSparseResidency + spvMinLod + spvFragmentFullyCoveredEXT'", though the SPIR-V declares only ImageQuery and the descriptor-indexing capabilities. It reads as if the shaders needed sparse residency.
+- **Fix or workaround:** emitted capabilities checked with `-target spirv-asm`; the warnings left in build.sh's output.
+- **Suggested real fix:** Slang: warn with the capabilities actually used; build.sh could pass `-warnings-disable 41012`.
+- Source: pipeline_materials.md 2.
+
+## 147. `discard` needs `shaderDemoteToHelperInvocation`
+- **Area:** Slang, Vulkan.
+- **What happened:** `discard` in the ID pass's fragment shader (mask alpha test) compiles to `OpDemoteToHelperInvocation`, needing the `shaderDemoteToHelperInvocation` feature (core 1.3, not enabled until then; see 123).
+- **Fix or workaround:** enabled in `device.ctx`'s FEATURES.
+- **Suggested real fix:** none; PIPELINE.md's device list names it.
+- Source: pipeline_materials.md 3.
+
+## 148. `common.slang` has no `#pragma once`
+- **Area:** Slang.
+- **What happened:** the new shared files (`sun_shadow.slang`, `ambient.slang`, `sky.slang`) and `scene.slang` all included `common.slang` directly: "conflicting declaration" of every struct.
+- **Fix or workaround:** the visibility path's files include `scene.slang` (which has `#pragma once` and includes common.slang), never common.slang directly.
+- **Suggested real fix:** `#pragma once` in common.slang (a frozen forward file: left alone).
+- Source: pipeline_materials.md 4.
+
+## 149. An f16 UV is up to a texel off on a 2048 atlas
+- **Area:** plan.
+- **What happened:** PIPELINE.md's vertex had "uv f16x2"; f16 is exact only to 1/2048 near 1.0, so a 2048-texel atlas's UV lands up to a texel off, a 4096 one two texels. GLB characters use such atlases.
+- **Fix or workaround:** the vertex keeps 32 bytes with an octahedral normal (2 x snorm16, under 0.01 degrees of error) and UV as 2 x f32; 4 bytes spare.
+- **Suggested real fix:** done (PIPELINE.md, Scene on the GPU).
+- Source: pipeline_materials.md 5.
+
+## 150. Heredoc edit scripts break on apostrophes and `\r\n` (again)
+- **Area:** toolchain (agent environment).
+- **What happened:** entries 29 and 141 again: a Bash heredoc holding a Python edit failed ("unexpected EOF while looking for matching `''") when the replaced text had apostrophes (ctxlang comments are full of them), and `\r\n` escapes in another reached Python as real line breaks.
+- **Fix or workaround:** a small edit tool: old/new blocks in a file written with the Write tool, applied by a script that keeps each file's line endings.
+- **Suggested real fix:** none in the repo.
+- Source: pipeline_materials.md 6.
+
+## 151. `Instance.emissive` defaults to 0, so a material's own emission is off
+- **Area:** plan.
+- **What happened:** the brief says Instance.emissive "scales the material's emissive" with default 0: a material's emission is off unless the instance asks. The view sets it for every glowing part, but a GLB lamp would load dark.
+- **Fix or workaround:** implemented as specified and written in render/README.md: emission = material.emissive x Instance.emissive (+ albedo x Instance.emissive for the default material).
+- **Suggested real fix:** decide in the GLB step: the view sets emissive = 1 for every instance of an emissive material, or the seam's default becomes 1 with the default material's albedo glow on a separate field.
+- Source: pipeline_materials.md 7.
+
+## 152. meshoptimizer's vertex cache pass mixes sections
+- **Area:** meshoptimizer.
+- **What happened:** vertex cache optimization reorders triangles across the whole index list, which would mix sections.
+- **Fix or workaround:** `optimize_vertex_cache` per section (its run of the index list), then `optimize_vertex_fetch` over the whole mesh (vertices shared), then meshlets per section.
+- **Suggested real fix:** none; noted in scene.ctx.
+- Source: pipeline_materials.md 8.
+
+## 153. `deform_vertex` has no material
+- **Area:** plan.
+- **What happened:** PIPELINE.md's `deform_vertex(position, vertex data, instance, time)` has no material, but whether and how far a vertex sways is the material's (a foliage model and its parameters); culling needs the same number.
+- **Fix or workaround:** `deform_vertex(position, vertex, instance, material, time)`; the meshlet record names its material, the mesh a `MESH_DEFORMS` flag, and culling pads by the sway.
+- **Suggested real fix:** done (PIPELINE.md, Frame).
+- Source: pipeline_materials.md 9.
+
+## 154. Tiles sorted by shading model gain nothing at five models
+- **Area:** plan.
+- **What happened:** PLAN's "tiles sorted by shading model" assumes branches that cost enough to diverge. Measured (render_demo's materials view, 5 models, 2560 x 1440): lighting 0.134 to 0.144 ms, 0.123 to 0.132 with every pixel forced to one model: classification could gain at most 0.01 ms, less than its own pass.
+- **Fix or workaround:** one lighting pass; the measurement and exclusion in PIPELINE.md.
+- **Suggested real fix:** PLAN: classify when a model is much dearer than default (SSS, hair, eye).
+- Source: pipeline_materials.md 10.
+
+## 155. Debug views go through the tonemap and bloom
+- **Area:** plan, Vulkan.
+- **What happened:** the visibility path's debug views pass through the forward post pass (exposure, ACES, sRGB, dither, bloom adding neighbours above 1), so a debug value isn't what shows: the mip view couldn't be read back as a level.
+- **Fix or workaround:** the lighting pass writes debug colours through inverted ACES divided by exposure, clamped to 0.78 (below bloom's threshold at exposure 1): the PNG shows the value as written, to 8 bits.
+- **Suggested real fix:** a debug output that skips the tonemap once the post pass is the visibility path's own (TAA's step).
+- Source: pipeline_materials.md 11.
+
+## 156. The motion-vector reprojection check failed on view-dependent light
+- **Area:** plan.
+- **What happened:** the brief's check ("reproject the previous frame with the vectors: the static scene must match") failed on the lit picture for reasons that aren't the vectors: GGX specular and sky reflection change with the camera, and the sun's cascades refit to the new frustum. render_demo's smooth scene: mean 1.23 left after reprojection, mostly the ground's specular.
+- **Fix or workaround:** the reproject view moves view-independent content (albedo shaded by the sun's direction, no shadows or specular): mean 0.04, 0.18 % of pixels over 8, against 1.9 unmoved.
+- **Suggested real fix:** none; the check's content is in PIPELINE.md.
+- Source: pipeline_materials.md 12.
+
+## 157. `[]mut []mut u8` doesn't convert to `[][]u8`
+- **Area:** ctxlang.
+- **What happened:** generated texture levels are owned as `[]mut []mut u8`; `render::TextureData.levels` is `[][]u8`, and the nested slice's mutability doesn't convert ("expected [][]u8").
+- **Fix or workaround:** `@slice(@cast(*[]u8, levels.data.ptr), levels.count)` in render_demo's textures.ctx (an unchecked cast for a read-only view).
+- **Suggested real fix:** let `[]mut []mut T` convert to `[][]T` (read-only all the way down is always safe).
+- Source: pipeline_materials.md 13.
+
+## 158. `mut` on a `[]mut` parameter: 19 errors for one habit
+- **Area:** ctxlang.
+- **What happened:** helpers writing into a slice's elements were declared `mut data: []mut u8`; every call passing `&data` failed twice ("`data` is not a mutable place", "expected *mut []mut u8, got *[]mut u8").
+- **Fix or workaround:** drop the `mut`: a `[]mut u8` already lets the callee write the elements.
+- **Suggested real fix:** the error could say "a []mut slice's elements are writable without `mut`; `mut` is for replacing the slice".
+- Source: pipeline_materials.md 14.
+
+## 159. Sections that leave indices out or overlap were undefined
+- **Area:** plan.
+- **What happened:** the brief's sections ("empty = the whole mesh with the default material") don't say what gaps or overlaps mean; the forward path (which ignores sections) would draw triangles the visibility path doesn't.
+- **Fix or workaround:** sections must be in order, back to back, whole triangles, covering every index; anything else fails `upload_mesh` with `bad_mesh{ why }`.
+- **Suggested real fix:** done (render/README.md).
+- Source: pipeline_materials.md 15.
+
+## 160. Nothing kept last frame's picture for the reproject check
+- **Area:** plan.
+- **What happened:** the reproject check needs the previous frame's picture; TAA's history isn't in yet.
+- **Fix or workaround:** two RGBA16F history images at output size, alternating by frame slot (slot i writes its own, reads the other), written only while the reproject view is on; TAA takes them over.
+- **Suggested real fix:** none; PIPELINE.md, Frame names them.
+- Source: pipeline_materials.md 16.
+
+## 161. `![]mut u8` doesn't narrow to `![]u8`
+- **Area:** ctxlang.
+- **What happened:** `fn make_model_path { ... } -> ![]u8 { ...; return list::take{ list = &b.bytes } }` is "expected ![]u8, got ![]mut u8": a plain `[]mut u8` converts to `[]u8`, wrapped in `!` it doesn't. Three places.
+- **Fix or workaround:** `let path: []u8 = try list::take{ ... }` then `return path`.
+- **Suggested real fix:** apply the read-only narrowing of `T` to `!T` and `?T` results.
+- Source: pipeline_records.md 1.
+
+## 162. `arena::mark` takes the arena, `arena::restore` a pointer
+- **Area:** std.
+- **What happened:** with `heap: *mut arena::Arena`, `arena::mark{ heap }` is "expected arena::Arena, got *mut arena::Arena" and `arena::restore{ &heap, ... }` has one `&` too many: two spellings for the halves of one pattern.
+- **Fix or workaround:** `arena::mark{ heap = heap.* }`, `arena::restore{ heap, to = mark }`.
+- **Suggested real fix:** `mark` accepts the pointer too (a read-only field auto-derefs a pointer argument).
+- Source: pipeline_records.md 2.
+
+## 163. `utf8::view` gives a `String`, not bytes
+- **Area:** std.
+- **What happened:** `let head: []u8 = utf8::view{ b }` is "expected []u8, got utf8::String"; comparing or searching needs `.bytes`. Five places in the tests.
+- **Fix or workaround:** `utf8::view{ b }.bytes`.
+- **Suggested real fix:** none (String is deliberate); the quick reference's "then `utf8::view{ b }`" could add `.bytes`.
+- Source: pipeline_records.md 3.
+
+## 164. A test can't print a diagnostic line
+- **Area:** toolchain.
+- **What happened:** `@fmt(&t, "no mesh record names {}\n", n)` has no writer for `Test`, and a test has no `Io` sink shown on failure (compare 135): a check over 18 files fails without saying which file.
+- **Fix or workaround:** collect offenders in a `utf8::Builder` and `@expect(&t, utf8::view{ b }.bytes == "")`: the failure line prints the list.
+- **Suggested real fix:** a `#write` sink on `Test` (note lines shown with the result), or `@expect` with a message argument.
+- Source: pipeline_records.md 4.
+
+## 165. PLAN says models reference textures; these reference none
+- **Area:** plan.
+- **What happened:** PLAN.md, File formats: "Textures are separate KTX2 files, referenced by models." The slice's models carry vertex colour and a shared material name, no images (assets_src's inspector refuses them); texture sets are reached through the material record's `detail`, terrain's through `terrain_layer`.
+- **Fix or workaround:** material records name texture sets; models name materials; nothing in a GLB names a file.
+- **Suggested real fix:** PLAN, File formats: "referenced by material records (or by a model's own materials, for unique textured assets)".
+- Source: pipeline_records.md 5.
+
+## 166. PLAN's shading models vs the four the slice uses
+- **Area:** plan.
+- **What happened:** PLAN lists default, skin, foliage, hair, eye, terrain; the brief's `shading` has default, foliage, skin, unlit. Hair and eyes (part of mara.glb's `skin` material) use default and skin; `unlit` (flames) isn't in PLAN; terrain's shading comes from terrain layers, not a material record.
+- **Fix or workaround:** the enum has the four; `hair` and `eye` are one variant each when a model has its own material for them.
+- **Suggested real fix:** PLAN adds `unlit` and says terrain's model is driven by terrain layers.
+- Source: pipeline_records.md 6.
+
+## 167. No opacity among the brief's material fields
+- **Area:** plan (records).
+- **What happened:** `alpha = "blend"` needs an alpha (glass's is 0.30 in the GLB's base colour factor); the brief's `color` is RGB only.
+- **Fix or workaround:** an `opacity` field (0..1, default 1) for blend and mask.
+- **Suggested real fix:** none: part of the material shape now (README).
+- Source: pipeline_records.md 7.
+
+## 168. Material names collide with record names
+- **Area:** plan (records).
+- **What happened:** record names are unique across the record set; a material record named `rock` or `wood` is one prop name away from a collision (`rock_a` exists), and terrain's names follow prefixes.
+- **Fix or workaround:** records are `mat_<name>` with an explicit `name = "<GLB material name>"`; a duplicate `name` is a load error.
+- **Suggested real fix:** none.
+- Source: pipeline_records.md 8.
+
+## 169. Terrain layers can't live in terrain.rec or the terrain package
+- **Area:** plan.
+- **What happened:** `terrain.rec` is generated by the terrain tool, and the terrain package wasn't the task's, yet the brief puts the records where terrain's live and types them where terrain definitions are typed.
+- **Fix or workaround:** `content/terrain/layers.rec` (hand-written, beside `scatter_defs.rec`, IDs #7040-#7044), typed as `game::TerrainLayerDef` in `game/looks.ctx`; the terrain loader reads `terrain` and `scatter` by kind and ignores the rest.
+- **Suggested real fix:** if the terrain package takes over the terrain look (`make_look`, cell meshes), move `TerrainLayerDef` and its reader to `engine/slice/terrain` unchanged.
+- Source: pipeline_records.md 9.
+
+## 170. A GLB's first `"nodes"` is the scene's
+- **Area:** assets.
+- **What happened:** the named-node test searched the JSON chunk for `"nodes":[` and found the scene's `"nodes":[2]` (scenes come first in Blender's output); every node check failed.
+- **Fix or workaround:** the test's scanner takes only top-level keys (depth 1, outside strings); game logic doesn't link engine/gltf, so the test reads the JSON chunk itself, for names only.
+- **Suggested real fix:** none; if more tests need GLB facts, a test-only build adding engine/gltf would load the real Model.
+- Source: pipeline_records.md 10.
+
+## 171. `PointLight.casts_shadows` blocked by literals without `..` (again)
+- **Area:** plan.
+- **What happened:** entry 17 again: the view builds point lights with literals naming every field without a closing `..` (`engine/slice/view/view.ctx` 222 and 305, `view/interior.ctx` 72), against PIPELINE.md's seam rule; adding the field would stop the slice compiling in files another agent owned and was editing.
+- **Fix or workaround:** the backend carries the flag end to end (`GpuPointLight.color.w`; the lighting pass traces only lights with it set), every light on; the seam field left out.
+- **Suggested real fix:** add `..` to the three literals, then the field in `render/render.ctx` and `w = if l.casts_shadows { 1.0 } else { 0.0 }` in `vis/lights.ctx`.
+- Source: pipeline_rt.md 1.
+
+## 172. Heredoc edit scripts break on apostrophes and `\n` (again)
+- **Area:** toolchain (agent environment).
+- **What happened:** entries 29, 141 and 150 again: a heredoc Python edit failed on apostrophes ("unexpected EOF while looking for matching `''"), and `\n` once reached Python as a real newline.
+- **Fix or workaround:** old/new block files written with the Write tool, applied by a script that keeps line endings.
+- **Suggested real fix:** none in the repo; a note for agents.
+- Source: pipeline_rt.md 2.
+
+## 173. `VkAccelerationStructureGeometryKHR`'s union has no defaults
+- **Area:** Vulkan, ctxlang.
+- **What happened:** the struct holds a union (triangles, AABBs, instances); an `extern union` has no defaults (compare 13), so every literal would spell the whole union.
+- **Fix or workaround:** `vk_rt.ctx` declares the C struct twice, once per member filled (`GeometryTriangles`, `GeometryInstances` padded to the union's 64 bytes), both checked at 96 bytes by `check_rt_layout`.
+- **Suggested real fix:** ctxlang: let an extern union declare a default variant (`= triangles{ .. }`).
+- Source: pipeline_rt.md 3.
+
+## 174. Swaying foliage would shadow itself against its rest-pose BLAS
+- **Area:** plan.
+- **What happened:** PIPELINE.md said foliage shadows sway once RT traces "the deformed BLAS", but PLAN uses opaque proxies and the brief puts undeformed geometry in the BLAS: a swaying leaf's drawn point is up to its sway from its rest pose, so its shadow ray hits its own leaf.
+- **Fix or workaround:** rest pose in the BLAS; swaying sections are non-opaque, and a shadow ray from a swaying receiver ignores its own instance's candidates nearer than twice the largest sway. Foliage shadows don't sway.
+- **Suggested real fix:** done (PIPELINE.md, RT scene).
+- Source: pipeline_rt.md 4.
+
+## 175. RT shadows show the shadow terminator staircase
+- **Area:** RT.
+- **What happened:** ray-traced sun shadows on render_demo's 32 x 16 spheres stair-stepped along the terminator: a ray from a facet hits the neighbouring facet the smooth normal says isn't there (the atlas's slope bias had hidden it). Faceted terrain at grazing sun shows the same.
+- **Fix or workaround:** the ray starts on the pixel's own triangle (ID target, barycentrics), lifted onto the smooth surface its vertex normals describe (Hanika 2021, "Hacking the shadow terminator"), then 1 mm + 2e-5 of the distance along the geometric normal, on the light's side.
+- **Suggested real fix:** none; PIPELINE.md names it.
+- Source: pipeline_rt.md 5.
+
+## 176. A 22-bit depth is too coarse for shadow ray origins
+- **Area:** plan.
+- **What happened:** with the 10-bit key below 22 bits of depth (139), a rebuilt position is off by 2^-13 of the distance (12 cm at 1 km), too coarse for a shadow origin without a bias that detaches shadows.
+- **Fix or workaround:** shadow origins come from the triangle the ID target names (exact); the shading position stays the depth's.
+- **Suggested real fix:** none; PIPELINE.md says so.
+- Source: pipeline_rt.md 6.
+
+## 177. TLAS refit over reused rows gave different shadows, silently
+- **Area:** plan, RT.
+- **What happened:** measured on the slice (RTX 4090, 180 instances): a TLAS build 0.074 to 0.080 ms either way (fixed cost; instance copies 0.002 ms), a refit 0.024 ms. Refitting whenever the row count matched broke the budget test: between headless shots other entities take the same rows (another BLAS, mask, flags), and the refit tree gave other shadows than a build (up to 97 % of the mine shot's pixels). An update over changed instance references is accepted without a validation message.
+- **Fix or workaround:** refit only when every row names the same BLAS, mask and flags as last frame's (compared as written), else build; built at least every 30 frames. Budgeted and default runs pixel-identical again; steady state 0.019 ms.
+- **Suggested real fix:** none; PIPELINE.md has the rule and the measurement.
+- Source: pipeline_rt.md 7.
+
+## 178. The AS scratch alignment needs `vkGetPhysicalDeviceProperties2`
+- **Area:** Vulkan.
+- **What happened:** `minAccelerationStructureScratchOffsetAlignment` is in `VkPhysicalDeviceAccelerationStructurePropertiesKHR`, read through `vkGetPhysicalDeviceProperties2`, which engine/vk doesn't declare.
+- **Fix or workaround:** scratch regions aligned to 256 bytes, the most the spec allows that limit to be.
+- **Suggested real fix:** declare `vkGetPhysicalDeviceProperties2` with the AS properties struct when a second limit is needed.
+- Source: pipeline_rt.md 8.
+
+## 179. TLAS instances whose BLAS isn't built
+- **Area:** Vulkan.
+- **What happened:** such an instance needs a valid reference or must be inactive; the spec's wording on a 0 reference has changed between versions.
+- **Fix or workaround:** instances without a built BLAS aren't written at all (the custom index carries the table row, so order doesn't matter).
+- **Suggested real fix:** none.
+- Source: pipeline_rt.md 9.
+
+## 180. Waiting for the BLAS queue needed an edit in the app's `take_shot`
+- **Area:** plan.
+- **What happened:** "screenshots and the headless path wait for it" needs `take_shot` (engine/slice/app/run.ctx) to draw until `render::is_scene_ready`; the brief allowed edits there only for debug flags.
+- **Fix or workaround:** one added loop in `take_shot` and a stats line, beside the `--shadows` and `--blas-budget` flags.
+- **Suggested real fix:** none; noted for the app's owner.
+- Source: pipeline_rt.md 10.
+
+## 181. Vis vs forward shots compare different meshes since GLB models
+- **Area:** plan.
+- **What happened:** during this step the view switched the visibility path to GLB models (`--primitives` keeps the records' primitives), so "vis shots vs forward" compares different meshes, whatever the shadows.
+- **Fix or workaround:** the step's RT comparisons (vs atlas, depth vs raster, budgets) compare vis with vis; the forward comparison's limits re-measured on what the suite runs.
+- **Suggested real fix:** the comparison against forward runs with `--primitives` (the view's block of run_all.sh).
+- Source: pipeline_rt.md 11.
+
+## 182. Point-light shadows darkened the primitive mine chamber
+- **Area:** plan, assets.
+- **What happened:** the sentinel's two "rings" are primitive cylinders 4 cm thick and 62 cm across (solid discs) centred on its light, so every shadow ray toward the light crosses one; stopping rays 35 cm short brought the forward look back (2.6 % of pixels over 24). The GLB sentinel's rings are open and cast ring shadows.
+- **Fix or workaround:** rays stop 2 cm short of the light (physical); the primitive chamber is darker than forward, and "vis shots vs forward" says why in its limit.
+- **Suggested real fix:** a per-light fitting clearance on `render::PointLight` (blocked by 171), or primitive rings that are rings.
+- Source: pipeline_rt.md 12.
+
+## 183. Ray vs atlas sun shadows differed mostly where neither has sun
+- **Area:** plan.
+- **What happened:** comparing the sun_shadow view by ray and by atlas found 3.5 to 4.5 % of an outdoor shot differing; most was surfaces facing away from the sun (ray: self-shadowed; atlas's normal offset: lit; neither gets sun) and the atlas's fade toward lit between 85 and 100 m.
+- **Fix or workaround:** the view shows back-facing surfaces blue in both modes; the atlas run marks its fade zone and interiors magenta ("can't tell", `image_diff --mask-magenta`); `image_diff` got `--mask-edges R` for the atlas's soft edges. Left: 0 to 0.48 % (self-shadowing finer than atlas texels).
+- **Suggested real fix:** none; the test says it.
+- Source: pipeline_rt.md 13.
+
+## 184. A `/tmp/...` path from Git Bash lands in `G:\tmp`
+- **Area:** toolchain.
+- **What happened:** slice.exe given `/tmp/...` from Git Bash wrote to `G:\tmp\...` (a Windows program reads it from the drive's root); the shots seemed missing.
+- **Fix or workaround:** repository-relative output paths.
+- **Suggested real fix:** none; a note for agents.
+- Source: pipeline_rt.md 14.
+
+## 185. The rock texture set's occlusion channel is all zero
+- **Area:** assets (texture_tool).
+- **What happened:** the mine's rock face drew pitch black in shade on the visibility path, albedo and normals right. Lighting multiplies ambient by the ORM's red; `rock_orm.ktx2`'s averages 0.0 (wood 0.96, bark 0.87): `paint_rock` (engine/trials/texture_tool/materials.ctx) never sets `c.orm.data[at + AO] = 1.0` as every other painter does, so the canvas's zero stays.
+- **Fix or workaround:** the view reads each set's mean occlusion from its ORM's smallest level; under 0.25 it leaves that ORM off (record roughness alone) and prints one `view: warning:` naming the file.
+- **Suggested real fix:** `paint_rock` sets AO to 1, its recipe `version` bumped; a test that every set's mean occlusion is above about 0.5 (done in 222).
+- Source: pipeline_models.md 1.
+
+## 186. A detail texture darkens what it multiplies
+- **Area:** plan (materials).
+- **What happened:** base colour is factor x texture x vertex colour (render/README.md), and the detail sets are near-neutral grey-brown (wood_planks' mean linear 0.37, 0.31, 0.25): every textured surface drew at a third of its vertex colour. texture_tool's README says a shader "divides by the mean", but nothing carries the mean, neither KTX2 nor record.
+- **Fix or workaround:** the view decodes the colour texture's 1 x 1 level (the linear-light mean) with `bcn::decode_bc7_block` and divides the base colour by it; the ORM's green likewise divides the record's roughness.
+- **Suggested real fix:** PLAN.md (Materials): a detail map is a multiplier averaging 1; texture_tool writes the sets so (or puts the mean in a KTX2 key/value), and the view drops the division.
+- Source: pipeline_models.md 2.
+
+## 187. World-space triplanar swims on moving props
+- **Area:** plan (materials).
+- **What happened:** `materials.rec` had wood triplanar; the renderer projects world position (PIPELINE.md), and crates and barrels are dynamic bodies, so their grain would slide as they tumble.
+- **Fix or workaround:** wood takes the models' UVs (model-space box projection, 1 UV unit = 1 m, written per part, 189); triplanar stays on what never moves (bark, rock, grass, gravel).
+- **Suggested real fix:** a material or instance flag for object-space triplanar (the instance's inverse transform is in the shader already).
+- Source: pipeline_models.md 3.
+
+## 188. A tiling detail set reads as masonry at the records' scale
+- **Area:** assets, plan.
+- **What happened:** rock at 2 m a tile turned its six strata and joints into 33 cm courses: the mine corridor, boulders and the hill's grass looked like stacked blocks, strata crossing floors as wavy planks. Wood planks at 1 m showed plank joints as bricks on posts.
+- **Fix or workaround:** rock at its own 4 m; mine floors on a new `gravel` material and the hill's up-facing faces on `grass` (mine_kit.py); wood at 2.5 m, upright parts' UVs turned so grain runs along them (lib.py `part_uv`).
+- **Suggested real fix:** PLAN.md: a detail set states the scale and orientation it was painted for (texture_tool's `meters`), and the record's scale defaults to it.
+- Source: pipeline_models.md 4.
+
+## 189. One box projection over a merged node ran the grain across posts
+- **Area:** Blender, assets.
+- **What happened:** `lib.finalize` projected every face of a node by its normal after all parts were merged, so u ran level everywhere.
+- **Fix or workaround:** `Model.add` writes each part's UVs as it adds it; a part taller than wide gets u up Z on its side faces. Every model rebuilt (triangles unchanged except cabin's).
+- **Suggested real fix:** none: UVs belong to the part, which knows its axis.
+- Source: pipeline_models.md 5.
+
+## 190. The cabin's chimney hung inside the attic
+- **Area:** assets.
+- **What happened:** the stone stack began at z 2.85, under the roof's underside (3.24 to 3.53), so from inside a block of stones floated below the roof; the preview's interior view didn't frame it.
+- **Fix or workaround:** cabin.py starts the stack on the roof deck: a first course of two stones split across the slope.
+- **Suggested real fix:** a fit check in lib that nothing but walls, floor and roof lies inside the record's room box.
+- Source: pipeline_models.md 6.
+
+## 191. The mine kit's grass had pale patches and rock strata
+- **Area:** assets.
+- **What happened:** the hill's paint skipped grass where a noise was low, showing light rock colour as patches (read as snow in game), and the whole hill was `rock`, so the grass took rock's strata.
+- **Fix or workaround:** every up-facing face (normal z > 0.72) is grass with its own `grass` material; the rest rock.
+- **Suggested real fix:** none: the hill needed its own material.
+- Source: pipeline_models.md 7.
+
+## 192. Two agents share engine/slice/out/slice.exe
+- **Area:** toolchain.
+- **What happened:** `kotor/tools/ctxc exe engine/slice -o engine/slice/out/slice.exe` failed with `ld: cannot open output file ...: Permission denied` (at first only `collect2.exe: error: ld returned 1 exit status` showed): another agent's test run had the exe open. A run then used the older build, and run_all.sh stopped at "build".
+- **Fix or workaround:** wait for the other run and rebuild; check the exe's time before trusting a run.
+- **Suggested real fix:** run.sh and run_all.sh build to a path per checkout or agent (`SLICE_OUT`), or link to a temporary name and rename over the old exe (Windows allows renaming a running exe).
+- Source: pipeline_models.md 8.
+
+## 193. perl one-liners turn `\\n` into a newline in ctxlang strings (again)
+- **Area:** toolchain (agent environment).
+- **What happened:** entries 29 and 113 again: perl substitutions writing `"...\\n"` into a `.ctx` file put a real newline into the literal.
+- **Fix or workaround:** the Edit tool for any line with an escape.
+- **Suggested real fix:** none (a habit).
+- Source: pipeline_models.md 9.
+
+## 194. A model's face turn was underspecified
+- **Area:** plan.
+- **What happened:** `face` turns a node toward the viewer "within face_limit degrees"; the view also turned the whole NPC, head only: in dialogue at 1.5 m Mara looked over her shoulder, body in profile.
+- **Fix or workaround:** head leads, body follows: body = bearing x t^2, head = bearing x min(2t, 1) less the body's, within face_limit (t: 0 at 6 m, 1 at 4 m).
+- **Suggested real fix:** PLAN.md (Animation): look-at poses split between head and body, by the record.
+- Source: pipeline_models.md 10.
+
+## 195. Windows paces a fully covered window at the 15.6 ms timer tick
+- **Area:** toolchain (test environment, Windows).
+- **What happened:** `smoothness` failed inside run_all.sh every time since e7061e2e / 288aae3c (walk: ~420 frames in 5 s, not 720) and passed alone. A frame trace: 6.94 ms frames for ~2.4 s, then a steady 15.5 ms (64 Hz); GPU 0.17 ms, ticks 0.1 ms, all time inside `draw_frame`. Repro (~50 s): run_all.sh lines 1–99, then smoothness three times: 1st fast, 2nd and 3rd slow. A watcher (GetForegroundWindow and Z order every 250 ms) showed later windows opening without focus, behind another application's maximized window that covered them whole; Windows' foreground rules don't let a background process activate its window. Made topmost from outside, all three runs were fast; in a 15 s run, topmost at 8 s turned 15.5 ms frames into 6.94 ms at once. The game wasn't slow: Windows paces a fully occluded window at its timer tick (`timeBeginPeriod` docs). `--frames 300` probes passed because they end before ~2.4 s.
+- **Fix or workaround:** `run.ctx` asks for `render::Config.on_top` when windowed with `--script`; `plat::open_window` makes the window always on top. SDL's `SDL_WINDOW_ALWAYS_ON_TOP` creation flag still opened it under the maximized one (SDL 2.32.8); `SDL_SetWindowAlwaysOnTop` after creation holds. Limits unchanged.
+- **Suggested real fix:** none in the game. Unexplained: why a suite's first windowed run gets the foreground and later ones don't, and why the suite passed before e7061e2e (most likely nothing covered the window then).
+- Source: pipeline_smoothness.md 1.
+
+## 196. slangc doesn't mark a read-only RW buffer `NonWritable`
+- **Area:** Slang, Vulkan.
+- **What happened:** the transparent list (binding 60) is a `RWStructuredBuffer` in `scene.slang` (`VIS_WRITES`), shared with compute passes; slangc emits it without `NonWritable` in the mesh and fragment stages that only read it, as it does the atmosphere's `sky_buffer` (binding 57) read by `find_ambient`. A storage buffer those stages may write needs `vertexPipelineStoresAndAtomics` / `fragmentStoresAndAtomics`.
+- **Fix or workaround:** both features enabled in `device.ctx` (every desktop GPU has them).
+- **Suggested real fix:** slangc: decorate a RW buffer `NonWritable` in an entry point that never stores to it; or `scene.slang` declares read-only twins at the same bindings.
+- Source: pipeline_transparents.md 1.
+
+## 197. Dual-source blending allows one colour attachment
+- **Area:** Vulkan, plan.
+- **What happened:** tinted transmission needs per-channel multiply of the light behind, which only dual-source blending gives in one pass (`dst x src1 + src0`); then a pipeline may have one colour attachment (`maxFragmentDualSrcAttachments` is 1 everywhere), so the reactive mask (R8) can't be a second target.
+- **Fix or workaround:** the first output's alpha is the coverage, blended with `BLEND_OP_MAX` into `hdr`'s alpha (lighting writes 0 there); the resolve dispatch copies it into the R8 mask. `dualSrcBlend` enabled; Slang spells the second output `[[vk::location(0), vk::index(1)]]`.
+- **Suggested real fix:** none; PIPELINE.md, Transparents.
+- Source: pipeline_transparents.md 2.
+
+## 198. Back-to-front order across mesh workgroups is unconfirmed
+- **Area:** Vulkan, plan.
+- **What happened:** blending needs primitive order across sorted meshlets; within one task + mesh draw it depends on how the implementation orders mesh workgroups, which the spec didn't confirm.
+- **Fix or workaround:** `vkCmdDrawMeshTasksIndirectCountEXT` with one draw per sorted meshlet (one workgroup each, no task shader), the mesh shader reading its entry by `SV_DrawIndex` (`shaderDrawParameters`): draws are ordered by definition. Within a meshlet the shader ranks triangles back to front. Cost: 0.023 ms at the slice's start, 0.07 ms for render_demo's 16 glass meshlets.
+- **Suggested real fix:** none at the slice's counts; at thousands of transparent meshlets, confirm EXT_mesh_shader ordering and go back to one draw.
+- Source: pipeline_transparents.md 3.
+
+## 199. PLAN's viewmodel rule is one sentence
+- **Area:** plan.
+- **What happened:** "in the same visibility buffer, flagged, warped in view space (own FOV). The same warp in every pass. A hidden world body casts shadows and is in the RT scene" left open: the warp, where its parameters live, how far to squeeze, where a viewmodel pixel is lit, where the carried light is, culling, motion vectors, the forward path.
+- **Fix or workaround:** decided in PIPELINE.md, Viewmodel: a linear map in camera basis (x, y, d) -> s (f x, f y, d), f = tan(fov / 2) / tan(fov_vm / 2), s the depth scale (positive determinant: facing, culling and barycentrics hold unwarped). Parameters in `render::Frame.viewmodel` (`Viewmodel{ fov_y, depth_scale }`), not `Camera`, because `engine/trials/terrain_view` builds a `Camera` literal without `..`. Squeezed in front of any wall the 0.35 m capsule can touch (0.24 m at the screen's right edge): the lantern draws at 0.14 to 0.19 m (s = 0.18), behind the 0.08 m near plane. Lit at its hidden body's point (same mesh, same barycentrics, the body's transform; body linked via instance info z = row + 1, the frame's first hidden instance of the same mesh), so shadow rays start on the body's triangle. The carried light sits inside the body (one shared transform, tried first, put body and light 0.9 m ahead: against a wall the wall went black). Culling: bounds warped, never occlusion-tested, drawn in phase 1. Motion vectors: last frame's pose by `Instance.id`, warped by last frame's camera and parameters. Forward path: the viewmodel as a plain instance, body left out.
+- **Suggested real fix:** PLAN's rule could point at PIPELINE.md, Viewmodel.
+- Source: pipeline_transparents.md 4.
+
+## 200. The carried light is shadowed by its own lantern
+- **Area:** plan, RT.
+- **What happened:** the light inside its hidden body is shadowed by the frame and cap: bars stripe the walls (good), and pressed against a wall the cap shades the wall above, which reads dark (`gallery/lantern_wall_mine.png`).
+- **Fix or workaround:** kept: physical, and the old view had the wall dark too.
+- **Suggested real fix:** a per-light "ignore this instance" for shadow rays, next to the clearance 182 asks for.
+- Source: pipeline_transparents.md 5.
+
+## 201. Heredoc edit scripts break on apostrophes (again)
+- **Area:** toolchain (agent environment).
+- **What happened:** entries 29, 141, 150 and 172 again: a heredoc Python edit with apostrophes in ctxlang comments failed ("unexpected EOF while looking for matching `''").
+- **Fix or workaround:** edit scripts and old/new block files written with the Write tool.
+- **Suggested real fix:** none in the repo.
+- Source: pipeline_transparents.md 6.
+
+## 202. A script can't pick a debug view or hide the HUD
+- **Area:** toolchain (the slice's scripts).
+- **What happened:** the viewmodel checks compare two shots' pixels, but the HUD differs between them (a toast, a prompt, the controls line), and a script has no per-shot debug view.
+- **Fix or workaround:** `--no-hud` (app/options.ctx), and the script run once per debug view (viewmodel, sun_shadow, none). `goto_pos` fails a script when it can't reach its target, so "walk into the wall" is `hold w`, `step 120`, `release w`.
+- **Suggested real fix:** a script command `debug_view NAME`.
+- Source: pipeline_transparents.md 7.
+
+## 203. Nothing says what TAA's reactive mask holds
+- **Area:** plan.
+- **What happened:** PLAN asks transparents to "write a reactive mask" for TAA, which isn't built; its content is unsaid.
+- **Fix or workaround:** the largest coverage of a pixel's transparent layers (opacity + Fresnel x (1 - opacity)): how much of its colour came from surfaces without motion vectors.
+- **Suggested real fix:** the TAA step decides between coverage and the transparents' luminance change, and the resolve dispatch writes that.
+- Source: pipeline_transparents.md 8.
+
+## 204. Fogging glass with an opaque surface's fog
+- **Area:** plan.
+- **What happened:** the brief says "same ambient and sky/fog functions" for glass, but `apply_fog(c, p)` fogs an opaque colour, and glass lets the already-fogged light behind through.
+- **Fix or workaround:** `apply_fog(add, p) - (1 - coverage) apply_fog(0, p)`, exact while `apply_fog` stays affine in its colour (aerial perspective is: c T + in-scattering).
+- **Suggested real fix:** none; sky.slang's header could say apply_fog must stay affine.
+- Source: pipeline_transparents.md 9.
+
+## 205. Two agents moved `shade_point` at once
+- **Area:** plan.
+- **What happened:** the atmosphere agent changed a line of `shade_point` (the sun's light through the atmosphere) while it was being moved into the shared `surface_lighting.slang`.
+- **Fix or workaround:** the move kept their line (`find_sun_light()`); the lighting pass calls `shade_point(s, p, v, geometric, rcv)` from the shared module.
+- **Suggested real fix:** none; noted for the other agent.
+- Source: pipeline_transparents.md 10.
+
+## 206. No units for the sky and the sun
+- **Area:** plan.
+- **What happened:** neither PLAN.md nor PIPELINE.md says the units. The reference's LUTs are transfer factors per unit of the sun's illuminance (`solar_irradiance` 1); the slice's `Frame.sun.color x intensity` is the radiance a white Lambert surface shows at n.l = 1 (forward diffuse = albedo x light x n.l, so light is E / pi).
+- **Fix or workaround:** the sun above the atmosphere has illuminance pi x colour x intensity x `Atmosphere.sun_scale` in scene radiance units; the sky-view LUT and aerial volume hold radiance with it applied; `find_sun_light()` is colour x intensity x sun_scale x the camera's transmittance. sun_scale 1.25 = 1 / transmittance luminance at the 38-degree sun (0.80), so ground sunlight keeps the forward path's brightness.
+- **Suggested real fix:** PIPELINE.md, Sky, now states the units; PLAN's Lighting could name a physical unit (lux) once exposure is automatic.
+- Source: pipeline_atmosphere.md 1.
+
+## 207. The reference's fixed-count march drops 0.7 of the last segment
+- **Area:** plan.
+- **What happened:** the reference's fixed-count march (transmittance LUT, multiple scattering, camera volume) samples 0.3 into each segment and its "exact difference" stepping leaves the last 0.7 out: with 40 samples the zenith's Rayleigh optical depth from the ground is 14 % low (6.89 km of the 8 km scale height), and a 2-sample near froxel integrates 65 % of its length.
+- **Fix or workaround:** fixed counts sample each segment's midpoint over the whole length; the transmittance LUT spaces its 64 samples by their square. The variable-count sky-view march keeps the reference's 0.3.
+- **Suggested real fix:** none; atmosphere.slang's integrate_scattering says so.
+- Source: pipeline_atmosphere.md 2.
+
+## 208. Two `static const float PI` are ambiguous once used
+- **Area:** Slang.
+- **What happened:** `atmosphere.slang` declared `static const float PI` as `shading.slang` does; the lighting shader includes both and slangc stops with "ambiguous reference to 'PI'" (no error until used).
+- **Fix or workaround:** `ATMOSPHERE_PI`.
+- **Suggested real fix:** one shared constants header for the visibility shaders (PI, luminance weights).
+- Source: pipeline_atmosphere.md 3.
+
+## 209. engine/vk has no 3D images
+- **Area:** Vulkan.
+- **What happened:** `engine/vk` declares no `VK_IMAGE_TYPE_3D` / `VK_IMAGE_VIEW_TYPE_3D`, and `rvk::create_image` makes only 2D images; the aerial-perspective volume is 32 x 32 x 32.
+- **Fix or workaround:** `atmosphere.ctx` declares the two constants and its own `create_volume`.
+- **Suggested real fix:** `create_image` with a depth, and the constants in `engine/vk/vk.ctx`.
+- Source: pipeline_atmosphere.md 4.
+
+## 210. `Frame.atmosphere` broke `Frame` literals without `..` (again)
+- **Area:** plan, ctxlang.
+- **What happened:** entries 17 and 171 again: the defaulted `Frame.atmosphere` stopped every `render::Frame{ ... }` literal naming every field without `..` (engine/slice/view/view.ctx, render_demo's make_frame).
+- **Fix or workaround:** `..` added to both (one line in the view).
+- **Suggested real fix:** keep literals of seam structs ending in `..`; `ctxc check --fix` adds it.
+- Source: pipeline_atmosphere.md 5.
+
+## 211. f32 at 6360 km loses the horizon near the ground
+- **Area:** plan.
+- **What happened:** the reference works in kilometres with the planet's centre at the origin; in f32 a point 6360 km out has 0.5 m steps, and `|p|^2 - R^2` (horizon, ray-sphere tests, the transmittance LUT's rho) loses most digits a few metres up: at 2 m the horizon distance was up to 15 % off.
+- **Fix or workaround:** camera altitude passed separately (km above ground); horizon cosine sqrt(h (2R + h)) / (R + h); ray-sphere tests use (|p| - R)(|p| + R); altitude clamped to the reference's 10 m PLANET_RADIUS_OFFSET (0.1-degree dip, under a pixel).
+- **Suggested real fix:** none.
+- Source: pipeline_atmosphere.md 6.
+
+## 212. No seam read for LUT texels
+- **Area:** plan.
+- **What happened:** render_demo's numeric checks need LUT texels on the CPU; adding a seam read means render.ctx, seam.ctx and contract.ctx, another agent's files.
+- **Fix or workaround:** `rvk::probe_atmosphere{ b = &r }` called directly (`render::Renderer` is `rvk::Backend`): a probe shader evaluates the shared functions and scans every texel into the sky buffer, read back.
+- **Suggested real fix:** a seam-level debug read (`render::read_debug_probe`) when a second backend exists.
+- Source: pipeline_atmosphere.md 7.
+
+## 213. GI miss rays' sky: from where?
+- **Area:** plan.
+- **What happened:** "It also feeds GI miss rays" (PLAN, Lighting) doesn't say from where; the sky-view LUT is the sky from the camera's altitude.
+- **Fix or workaround:** `sample_sky(dir)` returns the camera's sky for any origin (slice rays start within a few hundred metres, well under a LUT texel of difference); below the horizon it returns the sunlit ground, so a downward miss isn't black.
+- **Suggested real fix:** PIPELINE.md, Sky, says so; a world of kilometres of relief needs a LUT per probe cascade or the full march for misses.
+- Source: pipeline_atmosphere.md 8.
+
+## 214. The game's height fog over the atmosphere hid it
+- **Area:** plan.
+- **What happened:** "aerial perspective replaces the height fog" and "Frame.fog remains as an extra height fog on top" meet the look's fog (0.0025 per m at 10 m, forward's stand-in for aerial perspective), which covers 40 to 50 % of the far cliffs and the lower 15 degrees of sky; on top it hid most of the atmosphere, and its fixed colour (186, 196, 206) glowed grey in a dark twilight sky.
+- **Fix or workaround:** the fog's coverage stays forward's (game values untouched); its colour is `Frame.fog.color` as albedo lit by the atmosphere's sun (Henyey-Greenstein, g 0.4) and sky light: it reddens at sunset, darkens at twilight.
+- **Suggested real fix:** when the forward path retires, the look's fog becomes a local layer (mine mouth, valley floor) and aerial perspective does distance.
+- Source: pipeline_atmosphere.md 9.
+
+## 215. True-scale air does nothing in a 256 m valley
+- **Area:** plan.
+- **What happened:** far cliffs (150 to 300 m) came out 1 % bluer than near ground, where the brief asks for "distant hills visibly bluer and lighter".
+- **Fix or workaround:** `Atmosphere.aerial_scale` (48) multiplies aerial perspective's march lengths (Unreal's "aerial perspective view distance scale"): cliffs read as 7 to 14 km of air, near ground under 1.5 km; the sky stays true scale.
+- **Suggested real fix:** none for the slice; a larger world sets it nearer 1.
+- Source: pipeline_atmosphere.md 10.
+
+## 216. Rays starting on the ground hit it at once by rounding
+- **Area:** plan.
+- **What happened:** a ray starting exactly on the ground (the transmittance LUT's first row) counted as hitting it whenever sqrt(b^2) rounded above |b|: scattered texels were 1, and the monotone check found transmittance rising 0.13 between 72 and 73 degrees. The row's horizon ray also landed inside the planet (rounding in sqrt(rho^2 + bottom^2)).
+- **Fix or workaround:** no hit for a ray on or outside a sphere moving away from it; view height as bottom + rho^2 / (sqrt(rho^2 + bottom^2) + bottom).
+- **Suggested real fix:** none; the check stays in the suite.
+- Source: pipeline_atmosphere.md 11.
+
+## 217. Twilight shots are black at a fixed exposure
+- **Area:** plan.
+- **What happened:** "one command renders noon, afternoon, sunset and twilight shots" meets a fixed exposure: at -4 degrees the sky is about a thousandth of the afternoon's.
+- **Fix or workaround:** render_demo's `--exposure X` (twilight at 12).
+- **Suggested real fix:** automatic exposure (PLAN, Rendering: post), owned by the TAA/post step.
+- Source: pipeline_atmosphere.md 12.
+
+## 218. Another agent's in-progress seam edits blocked builds for an hour
+- **Area:** toolchain.
+- **What happened:** the other agent's seam changes in progress (`PointLight.casts_shadows`, Stats fields) kept `ctxc check engine/trials/render_demo` failing in files this step didn't own, so nothing could be built or run in the shared tree.
+- **Fix or workaround:** a scratch copy of HEAD (`git archive`) with this step's files and edits laid over it by a script, built and run there until the shared tree compiled again.
+- **Suggested real fix:** agents sharing seam files land their seam edits first, compiling, then the work behind them.
+- Source: pipeline_atmosphere.md 13.
+
+## 219. One-workgroup sky light pass was latency-bound
+- **Area:** Vulkan, Slang.
+- **What happened:** the sky light pass as one workgroup of 64 threads, 64 sequential sky-LUT fetches each, cost 0.023 ms: one SM.
+- **Fix or workaround:** 256 threads of 16 directions, summed per wave (`WaveActiveSum`) then over waves in order: 0.008 ms, still deterministic.
+- **Suggested real fix:** none.
+- Source: pipeline_atmosphere.md 14.
+
+## 220. The reference's black ground made a black band and dark undersides
+- **Area:** plan.
+- **What happened:** the reference lights the planet's ground by the sun alone with Earth's ground albedo 0: below the horizon the sky went black, and so did sky light from below (dark undersides). At a low sun the band showed past render_demo's ground.
+- **Fix or workaround:** `ground_albedo` 0.15 (grass and dirt), the ground also lit by the sky (last frame's SH, sky buffer zeroed at creation; the loop's gain is a few percent, so frames settle at once: the camera-cut test's first frame after a teleport equals the next).
+- **Suggested real fix:** none; PIPELINE.md, Sky.
+- Source: pipeline_atmosphere.md 15.
+
+## 221. A `sed` with `\|` prefixed every line of run_all.sh
+- **Area:** toolchain (agent environment).
+- **What happened:** a one-line `sed` on the shared `engine/slice/tests/run_all.sh` with a `#`-delimited expression whose pattern held `\|` alternatives matched the empty string at every line's start and prefixed all 619 lines; `bash -n` caught it at once, undone within a minute (`git diff --stat` back to the two agents' own changes).
+- **Fix or workaround:** edits to shared files with the Edit tool or a Python replacement asserting exactly one match, then `bash -n`.
+- **Suggested real fix:** none in the repo; a note for agents.
+- Source: pipeline_atmosphere.md 16.
+
+## 222. The rock's zero occlusion: fixed at the source, nothing had checked it
+- **Area:** assets (texture_tool).
+- **What happened:** entry 185 at its root: `paint_rock` set height and roughness but never occlusion or metallic; the canvas starts at 0 and `finish_canvas` multiplies cavity occlusion into it, so `rock_orm.ktx2`'s red was 0 everywhere (its "86 dB" AO PSNR in texture/README.md was a constant channel). The same zero, baked into the colour at 0.25, had darkened rock colour to three quarters (sRGB), and the slice was tuned with that. The range test passed: 0 is in range.
+- **Fix or workaround:** `paint_rock` writes AO = 1 and metallic = 0 (recipe version 2), palette three quarters of the old so the mean colour stays (0.253 vs 0.255 linear). New test `every_material_fills_every_orm_channel`: per material, painted and after BC7, occlusion mean above 0.6 and varying, roughness above 0.05, metallic 0, height not flat. Rock's occlusion mean is now 0.948. The other seven painters set every channel.
+- **Suggested real fix:** a canvas starting at `fill`'s defaults (AO 1, metallic 0), so a painter writes only what it changes; the view's workaround (185) goes once the slice picks up the new file.
+- Source: pipeline_textures.md 7.
+
 # Merged up to
 
-Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 137.
+Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 223.
 
 - `box3d.md`: 10
 - `data.md`: 12
 - `game.md`: 13
 - `pipeline_assets.md`: 7
+- `pipeline_atmosphere.md`: 16
 - `pipeline_foundation.md`: 11
 - `pipeline_gltf.md`: 12
+- `pipeline_gpu_driven.md`: 8
+- `pipeline_materials.md`: 16
 - `pipeline_meshopt.md`: 11
-- `pipeline_textures.md`: 6
+- `pipeline_models.md`: 10
+- `pipeline_records.md`: 10
+- `pipeline_rt.md`: 14
+- `pipeline_smoothness.md`: 1
+- `pipeline_textures.md`: 7
+- `pipeline_transparents.md`: 10
 - `render.md`: 21
 - `shell.md`: 21
 - `terrain.md`: 12
