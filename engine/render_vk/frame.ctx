@@ -21,14 +21,25 @@ namespace rvk {
         ambient: math::Vec4,
         screen: math::Vec4,
         lights: [8]GpuLight,
+        shadow_rows: [6]math::Vec4,
+        shadow_params: math::Vec4,
+        shadow_depth: math::Vec4,
+        sun_screen: math::Vec4,
     }
 
     // common.slang's Instance.
     struct GpuInstance { rot: math::Vec4, pos_emissive: math::Vec4, scale_cell: math::Vec4, tint: math::Vec4 }
 
+    // One instance of this frame as the passes cull and draw it: its row in the GPU table, its
+    // mesh, and its bounding sphere in render space.
+    struct DrawItem { row: u32, mesh: u32, center: math::Vec3, radius: f32, casts: bool }
+
     // The cell offsets of one frame: each distinct cell its instances use, with its offset from
     // the camera.
     struct CellTable { cx: [4096]i32, cy: [4096]i32, count: u32 }
+
+    // The camera's frustum in render space, for culling.
+    struct View { right: math::Vec3, up: math::Vec3, fwd: math::Vec3, tan_x: f32, tan_y: f32, near: f32, far: f32 }
 
     fn v4 { x: f32, y: f32, z: f32, w: f32 } -> math::Vec4 { return math::Vec4{ x, y, z, w } }
 
@@ -63,7 +74,29 @@ namespace rvk {
         return t.count - 1
     }
 
-    // The uniform block of `frame`.
+    fn make_view { cam: render::Camera, aspect: f32 } -> View {
+        let ty = math::tanf{ x = cam.fov_y * 0.5 }
+        return View{
+            right = render::camera_right{ rot = cam.rot }, up = render::camera_up{ rot = cam.rot },
+            fwd = render::camera_forward{ rot = cam.rot }, tan_x = ty * aspect, tan_y = ty, near = cam.near, far = cam.far,
+        }
+    }
+
+    // Whether a sphere (render space) touches the view frustum.
+    fn in_view { v: View, center: math::Vec3, radius: f32 } -> bool {
+        let x = math::vec3::dot{ a = center, b = v.right }
+        let y = math::vec3::dot{ a = center, b = v.up }
+        let d = math::vec3::dot{ a = center, b = v.fwd }
+        if d + radius < v.near or d - radius > v.far { return false }
+        // Each side plane through the eye: |x| = tan_x * d, its unit normal (1, -tan_x) / len.
+        let nx = math::sqrtf{ x = 1.0 + v.tan_x * v.tan_x }
+        if (x - v.tan_x * d) / nx > radius or (-x - v.tan_x * d) / nx > radius { return false }
+        let ny = math::sqrtf{ x = 1.0 + v.tan_y * v.tan_y }
+        if (y - v.tan_y * d) / ny > radius or (-y - v.tan_y * d) / ny > radius { return false }
+        return true
+    }
+
+    // The uniform block of `frame`, but for the shadow fields (shadow.ctx fills them).
     fn build_globals { frame: render::Frame, width: u32, height: u32 } -> Globals {
         let cam = frame.camera
         let right = render::camera_right{ rot = cam.rot }
@@ -75,8 +108,6 @@ namespace rvk {
         let interior = math::clamp{ x = frame.interior, lo = 0.0, hi = 1.0 }
         let outdoor = 1.0 - interior
         let sun_dir = math::vec3::normalize{ v = frame.sun.direction }
-        // The sun disc: an angular radius of 0.02 rad (four times the real sun's, to read on screen).
-        let disc_cos: f32 = 0.9998
         // Zero first: the unused lights stay zero (common.slang loops over `ambient.w` of them).
         let mut g: Globals
         g.cam_right = v4{ x = right.x, y = right.y, z = right.z, w = sx }
@@ -84,7 +115,7 @@ namespace rvk {
         g.cam_fwd = v4{ x = fwd.x, y = fwd.y, z = fwd.z, w = cam.near }
         g.cam_params = v4{ x = cam.far, y = cam.pos.z, z = frame.time, w = interior }
         g.sun_dir = v4{ x = sun_dir.x, y = sun_dir.y, z = sun_dir.z, w = frame.sun.intensity * outdoor }
-        g.sun_color = rgb{ c = frame.sun.color, w = disc_cos }
+        g.sun_color = rgb{ c = frame.sun.color, w = 0.0 }
         g.sky_zenith = rgb{ c = frame.sky.zenith, w = outdoor }
         g.sky_horizon = rgb{ c = frame.sky.horizon, w = frame.exposure }
         g.sky_ground = rgb{ c = frame.sky.ground, w = 0.0 }
@@ -92,6 +123,19 @@ namespace rvk {
         g.fog_params = v4{ x = frame.fog.height_falloff, y = frame.fog.base_height, z = 0.0, w = 0.0 }
         g.ambient = rgb{ c = scale_color{ c = frame.ambient, s = interior }, w = 0.0 }
         g.screen = v4{ x = @as(f32, width), y = @as(f32, height), z = 1.0 / @as(f32, width), w = 1.0 / @as(f32, @max(height, 1)) }
+
+        // The sun's disc on screen: its direction projected, and an angular radius of 0.02 rad
+        // (four times the real sun's, to read) at the centre's scale, so it stays round.
+        let d = math::vec3::dot{ a = sun_dir, b = fwd }
+        if d > 0.01 {
+            let nx = math::vec3::dot{ a = sun_dir, b = right } * sx / d
+            let ny = -math::vec3::dot{ a = sun_dir, b = up } * sy / d
+            g.sun_screen = v4{
+                x = (nx * 0.5 + 0.5) * @as(f32, width), y = (ny * 0.5 + 0.5) * @as(f32, height),
+                z = 0.02 * sy * 0.5 * @as(f32, height), w = 1.0,
+            }
+        }
+
         // The nearest MAX_LIGHTS point lights, by a selection over the list.
         let mut taken: [8]usize
         let mut count: usize = 0
@@ -148,7 +192,9 @@ namespace rvk {
         try vk::check{ call = "vkResetFences", result = vk::vkResetFences{ vk = &g, device = b.dev.device, fence_count = 1, fences = &slot.fence } }
 
         // The tables.
-        let globals = build_globals{ frame, width = b.width, height = b.height }
+        let aspect = @as(f32, b.width) / @as(f32, @max(b.height, 1))
+        let mut globals = build_globals{ frame, width = b.width, height = b.height }
+        let shadows = fit_shadows{ frame, aspect, g = &globals }
         let gp = slot.globals.mapped ifnull { return no_frame_drawn }
         @cast(*mut Globals, gp).* = globals
         let ip = slot.instances.mapped ifnull { return no_frame_drawn }
@@ -167,22 +213,32 @@ namespace rvk {
                 scale_cell = v4{ x = inst.scale.x, y = inst.scale.y, z = inst.scale.z, w = @as(f32, cell) },
                 tint = v4{ x = inst.tint.r, y = inst.tint.g, z = inst.tint.b, w = inst.tint.a },
             }
+            let m = b.meshes[inst.mesh.index]
+            let s = inst.scale
+            let biggest = @max(@max(math::abs{ x = s.x }, math::abs{ x = s.y }), math::abs{ x = s.z })
+            let offset = math::quat::rotate{ q, v = math::vec3::mul{ a = m.center, b = s } }
+            b.draws[drawn] = DrawItem{
+                row = drawn, mesh = inst.mesh.index,
+                center = math::vec3::add{ a = relative_pos{ cam = frame.camera.pos, p = inst.pos }, b = offset },
+                radius = m.radius * biggest, casts = inst.casts_shadow,
+            }
             drawn = drawn + 1
         }
         for i in 0..cells.count {
             let o = cell_offset{ cam = frame.camera.pos, cx = cells.cx[i], cy = cells.cy[i] }
             gpu_cells[i] = v4{ x = o.x, y = o.y, z = o.z, w = 0.0 }
         }
+        let hud_vertices = build_hud{ items = frame.hud, out = hud_vertex_slice{ slot } }
 
         // The frame graph.
         let cmd = slot.cmd
         try vk::check{ call = "vkResetCommandBuffer", result = vk::vkResetCommandBuffer{ vk = &g, cmd, flags = 0 } }
         let begin = vk::CommandBufferBeginInfo{ flags = vk::COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT, .. }
         try vk::check{ call = "vkBeginCommandBuffer", result = vk::vkBeginCommandBuffer{ vk = &g, cmd, begin_info = &begin } }
-        // [shadow] stage 2: record the shadow map pass here, before the scene reads it.
-        record_scene{ &b, cmd, slot, frame, drawn }
+        if shadows.on { record_shadow{ &b, cmd, slot, shadows, drawn } }
+        record_scene{ &b, cmd, slot, view = make_view{ cam = frame.camera, aspect }, drawn }
         record_post{ &b, cmd, slot }
-        // [hud] stage 2: record the HUD pass here, drawing frame.hud over `ldr` (load, not clear).
+        if hud_vertices > 0 { record_hud{ &b, cmd, slot, vertex_count = hud_vertices } }
         transition{
             vkc = &g, cmd, image = b.ldr.image, aspect = vk::IMAGE_ASPECT_COLOR,
             old_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -228,8 +284,38 @@ namespace rvk {
         vk::vkCmdSetScissor{ vk = &vkc, cmd, first_scissor = 0, scissor_count = 1, scissors = &scissor }
     }
 
-    // The scene pass: the sky, then each instance, into `hdr` and `depth`.
-    fn record_scene { mut b: Backend, cmd: u64, slot: FrameSlot, frame: render::Frame, drawn: u32 } {
+    // One instance's draw: its table row (and a cascade) in the push constants.
+    fn draw_item { mut b: Backend, cmd: u64, item: DrawItem, cascade: u32 } {
+        let mut g = b.gpu
+        let m = b.meshes[item.mesh]
+        let push: [4]u32 = [item.row, cascade, 0, 0]
+        vk::vkCmdPushConstants{
+            vk = &g, cmd, layout = b.pipes.layout, stage_flags = vk::SHADER_STAGE_VERTEX | vk::SHADER_STAGE_FRAGMENT,
+            offset = 0, size = PUSH_SIZE, values = @cast(*u8, &push[0]),
+        }
+        vk::vkCmdDrawIndexed{
+            vk = &g, cmd, index_count = m.index_count, instance_count = 1, first_index = m.first_index,
+            vertex_offset = m.vertex_offset, first_instance = 0,
+        }
+    }
+
+    fn bind_meshes { mut b: Backend, cmd: u64 } {
+        let mut g = b.gpu
+        let offset: u64 = 0
+        vk::vkCmdBindVertexBuffers{ vk = &g, cmd, first_binding = 0, binding_count = 1, buffers = &b.vertices.buffer, offsets = &offset }
+        vk::vkCmdBindIndexBuffer{ vk = &g, cmd, buffer = b.indices.buffer, offset = 0, index_type = vk::INDEX_TYPE_UINT32 }
+    }
+
+    fn bind_set { mut b: Backend, cmd: u64, slot: FrameSlot } {
+        let mut g = b.gpu
+        vk::vkCmdBindDescriptorSets{
+            vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.pipes.layout,
+            first_set = 0, set_count = 1, sets = &slot.set, dynamic_offset_count = 0, dynamic_offsets = null,
+        }
+    }
+
+    // The scene pass: the sky, then each instance the view frustum holds, into `hdr` and `depth`.
+    fn record_scene { mut b: Backend, cmd: u64, slot: FrameSlot, view: View, drawn: u32 } {
         let mut g = b.gpu
         // Both targets are rewritten whole: their old contents (last frame's, read by its post
         // pass) are dropped.
@@ -270,35 +356,17 @@ namespace rvk {
         }
         vk::vkCmdBeginRendering{ vk = &g, cmd, rendering_info = &info }
         set_viewport{ vkc = &g, cmd, width = b.width, height = b.height }
-        vk::vkCmdBindDescriptorSets{
-            vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.pipes.layout,
-            first_set = 0, set_count = 1, sets = &slot.set, dynamic_offset_count = 0, dynamic_offsets = null,
-        }
+        bind_set{ &b, cmd, slot }
         vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.pipes.sky }
         vk::vkCmdDraw{ vk = &g, cmd, vertex_count = 3, instance_count = 1, first_vertex = 0, first_instance = 0 }
-
         if drawn > 0 {
             vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.pipes.mesh }
-            let offset: u64 = 0
-            vk::vkCmdBindVertexBuffers{ vk = &g, cmd, first_binding = 0, binding_count = 1, buffers = &b.vertices.buffer, offsets = &offset }
-            vk::vkCmdBindIndexBuffer{ vk = &g, cmd, buffer = b.indices.buffer, offset = 0, index_type = vk::INDEX_TYPE_UINT32 }
-            // Instance i of the table was frame.instances' i-th that passed draw_frame's checks:
-            // walk them again the same way.
-            let mut i: u32 = 0
-            for inst in frame.instances {
-                if i >= drawn { break }
-                if inst.mesh.index >= b.mesh_count { continue }
-                let m = b.meshes[inst.mesh.index]
-                let push: [4]u32 = [i, 0, 0, 0]
-                vk::vkCmdPushConstants{
-                    vk = &g, cmd, layout = b.pipes.layout, stage_flags = vk::SHADER_STAGE_VERTEX | vk::SHADER_STAGE_FRAGMENT,
-                    offset = 0, size = PUSH_SIZE, values = @cast(*u8, &push[0]),
+            bind_meshes{ &b, cmd }
+            for i in 0..drawn {
+                let item = b.draws[i]
+                if in_view{ v = view, center = item.center, radius = item.radius } {
+                    draw_item{ &b, cmd, item, cascade = 0 }
                 }
-                vk::vkCmdDrawIndexed{
-                    vk = &g, cmd, index_count = m.index_count, instance_count = 1, first_index = m.first_index,
-                    vertex_offset = m.vertex_offset, first_instance = 0,
-                }
-                i = i + 1
             }
         }
         vk::vkCmdEndRendering{ vk = &g, cmd }
@@ -332,10 +400,7 @@ namespace rvk {
         vk::vkCmdBeginRendering{ vk = &g, cmd, rendering_info = &info }
         set_viewport{ vkc = &g, cmd, width = b.width, height = b.height }
         vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.pipes.tonemap }
-        vk::vkCmdBindDescriptorSets{
-            vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.pipes.layout,
-            first_set = 0, set_count = 1, sets = &slot.set, dynamic_offset_count = 0, dynamic_offsets = null,
-        }
+        bind_set{ &b, cmd, slot }
         vk::vkCmdDraw{ vk = &g, cmd, vertex_count = 3, instance_count = 1, first_vertex = 0, first_instance = 0 }
         vk::vkCmdEndRendering{ vk = &g, cmd }
     }

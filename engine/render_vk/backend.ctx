@@ -1,10 +1,12 @@
 // The Vulkan backend's state, and its life: create, resize, destroy, mesh upload, read-back.
 //
 // Frame graph (one command buffer per frame, frame.ctx), in order:
-//   [shadow]  stage 2: the sun's shadow map, a depth-only pass before the scene
-//   scene     sky (fullscreen) then opaque meshes, into `hdr` (RGBA16F) + `depth` (D32, reversed)
+//   shadow    the sun's shadow map: casters depth-only into `shadow_map` (D32, two 2048 cascades
+//             side by side); skipped when the sun casts none or the frame is an interior
+//   scene     sky (fullscreen) then opaque meshes, into `hdr` (RGBA16F) + `depth` (D32, reversed);
+//             the mesh shader samples `shadow_map`
 //   post      tonemap: `hdr` -> `ldr` (RGBA8 UNORM, sRGB-encoded values)
-//   [hud]     stage 2: HUD rects and text drawn over `ldr`
+//   hud       HUD rects and text, alpha-blended over `ldr`; skipped without HUD items
 //   output    windowed: blit `ldr` into the swapchain image and present; headless: nothing,
 //             `ldr` stays for read_pixels
 // Every pass renders offscreen; only `output` touches the swapchain.
@@ -20,6 +22,12 @@ namespace rvk {
     const HDR_FORMAT: i32 = vk::FORMAT_R16G16B16A16_SFLOAT
     const LDR_FORMAT: i32 = vk::FORMAT_R8G8B8A8_UNORM
     const DEPTH_FORMAT: i32 = vk::FORMAT_D32_SFLOAT
+    const SHADOW_FORMAT: i32 = vk::FORMAT_D32_SFLOAT
+    const SHADOW_SIZE: u32 = 2048                 // one cascade's side, in texels
+    const SHADOW_CASCADES: u32 = 2
+    const MAX_HUD_QUADS: u32 = 16384
+    const FONT_WIDTH: u32 = 128                   // the font atlas: 16 x 8 glyph cells of 8 x 8
+    const FONT_HEIGHT: u32 = 64
 
     error too_many_meshes
     error mesh_too_big{ vertices: usize, indices: usize }
@@ -34,11 +42,13 @@ namespace rvk {
         globals: Buffer = Buffer{ .. },
         instances: Buffer = Buffer{ .. },
         cells: Buffer = Buffer{ .. },
+        hud: Buffer = Buffer{ .. },                // HudVertex[], 6 per quad
         set: u64 = 0,
     }
 
-    // Where a mesh lives in the shared vertex and index buffers.
-    struct MeshSlot { first_index: u32, index_count: u32, vertex_offset: i32 }
+    // Where a mesh lives in the shared vertex and index buffers, and its bounding sphere (mesh
+    // space) for culling.
+    struct MeshSlot { first_index: u32, index_count: u32, vertex_offset: i32, center: math::Vec3, radius: f32 }
 
     struct Backend {
         gpu: render::Gpu,
@@ -62,6 +72,10 @@ namespace rvk {
         index_used: u64,
         meshes: []mut MeshSlot,
         mesh_count: u32,
+        draws: []mut DrawItem,                     // this frame's instances, as the GPU table has them
+        shadow_map: Image,
+        shadow_sampler: u64,
+        font: Image,
         descriptor_pool: u64,
         slots: [2]FrameSlot,
         frame_index: u32,
@@ -87,13 +101,15 @@ namespace rvk {
         }
         let dev = try create_device{ vkc = &g, extensions = ext_names[..ext_count], swapchain = not config.headless }
         let meshes = try alloc::make(MeshSlot, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, MAX_MESHES) }
+        let draws = try alloc::make(DrawItem, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, MAX_INSTANCES) }
         let mut b = Backend{
             gpu, heap = h, headless = config.headless, vsync = config.vsync, window, dev,
             swap = Swapchain{ images = [0; 8], render_done = [0; 8], .. }, pipes = Pipelines{ .. },
             width = config.width, height = config.height,
             hdr = Image{ .. }, depth = Image{ .. }, ldr = Image{ .. },
             readback = Buffer{ .. }, staging = Buffer{ .. }, vertices = Buffer{ .. }, indices = Buffer{ .. },
-            vertex_used = 0, index_used = 0, meshes, mesh_count = 0, descriptor_pool = 0,
+            vertex_used = 0, index_used = 0, meshes, mesh_count = 0, draws,
+            shadow_map = Image{ .. }, shadow_sampler = 0, font = Image{ .. }, descriptor_pool = 0,
             slots = [FrameSlot{ .. }, FrameSlot{ .. }], frame_index = 0, frames_drawn = 0, swap_stale = false,
         }
         try setup{ &b, &fs, shader_dir = config.shader_dir }
@@ -121,12 +137,13 @@ namespace rvk {
         b.indices = try create_buffer{ vkc = &g, d, size = INDEX_BYTES, usage = vk::BUFFER_USAGE_INDEX_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST, want = local, prefer = 0 }
         b.staging = try create_buffer{ vkc = &g, d, size = STAGING_BYTES, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
 
-        let sizes: [3]vk::DescriptorPoolSize = [
+        let sizes: [4]vk::DescriptorPoolSize = [
             vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, descriptor_count = FRAMES_IN_FLIGHT },
             vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptor_count = FRAMES_IN_FLIGHT * 2 },
-            vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptor_count = FRAMES_IN_FLIGHT },
+            vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptor_count = FRAMES_IN_FLIGHT * 3 },
+            vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_SAMPLER, descriptor_count = FRAMES_IN_FLIGHT },
         ]
-        let pinfo = vk::DescriptorPoolCreateInfo{ max_sets = FRAMES_IN_FLIGHT, pool_size_count = 3, pool_sizes = &sizes[0], .. }
+        let pinfo = vk::DescriptorPoolCreateInfo{ max_sets = FRAMES_IN_FLIGHT, pool_size_count = 4, pool_sizes = &sizes[0], .. }
         try vk::check{ call = "vkCreateDescriptorPool", result = vk::vkCreateDescriptorPool{ vk = &g, device = d.device, create_info = &pinfo, allocator = null, pool = &b.descriptor_pool } }
 
         let fci = vk::FenceCreateInfo{ flags = vk::FENCE_CREATE_SIGNALED, .. }
@@ -138,10 +155,78 @@ namespace rvk {
             s.globals = try create_buffer{ vkc = &g, d, size = @as(u64, @size_of(Globals)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
             s.instances = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * @as(u64, @size_of(GpuInstance)), usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
             s.cells = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_CELLS) * 16, usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
+            s.hud = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_HUD_QUADS) * 6 * @as(u64, @size_of(HudVertex)), usage = vk::BUFFER_USAGE_VERTEX_BUFFER, want = host, prefer = 0 }
             let ainfo = vk::DescriptorSetAllocateInfo{ descriptor_pool = b.descriptor_pool, descriptor_set_count = 1, set_layouts = &b.pipes.set_layout, .. }
             try vk::check{ call = "vkAllocateDescriptorSets", result = vk::vkAllocateDescriptorSets{ vk = &g, device = d.device, allocate_info = &ainfo, sets = &s.set } }
         }
+        try create_shadow_map{ &b }
+        try create_font{ &b }
         try create_targets{ &b }
+    }
+
+    // The shadow map (its size never changes with the output's) and its comparison sampler. It
+    // starts in SHADER_READ_ONLY, the layout the scene pass samples it in, so a frame that skips
+    // the shadow pass binds a valid image.
+    fn create_shadow_map { mut b: Backend } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        b.shadow_map = try create_image{ vkc = &g, d, width = SHADOW_SIZE * SHADOW_CASCADES, height = SHADOW_SIZE, format = SHADOW_FORMAT,
+            usage = vk::IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_DEPTH }
+        // Lit where the reference is at or before the stored depth; bilinear, so each tap is a
+        // 2x2 percentage-closer filter.
+        let sinfo = vk::SamplerCreateInfo{
+            mag_filter = vk::FILTER_LINEAR, min_filter = vk::FILTER_LINEAR,
+            compare_enable = 1, compare_op = vk::COMPARE_OP_LESS_OR_EQUAL, ..
+        }
+        try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ vk = &g, device = d.device, create_info = &sinfo, allocator = null, sampler = &b.shadow_sampler } }
+        let cmd = try begin_once{ vkc = &g, d }
+        transition{
+            vkc = &g, cmd, image = b.shadow_map.image, aspect = vk::IMAGE_ASPECT_DEPTH,
+            old_layout = vk::IMAGE_LAYOUT_UNDEFINED, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            src_stage = vk::PIPELINE_STAGE_TOP_OF_PIPE, src_access = 0,
+            dst_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER, dst_access = vk::ACCESS_SHADER_READ,
+        }
+        try end_once{ vkc = &g, d }
+    }
+
+    // The HUD font atlas: render::FONT8X8's 128 glyphs in a 16 x 8 grid of 8 x 8 cells, one byte
+    // per texel (255 inked). Cell 127 (DEL, blank in the font) is filled solid for rects.
+    fn create_font { mut b: Backend } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        b.font = try create_image{ vkc = &g, d, width = FONT_WIDTH, height = FONT_HEIGHT, format = vk::FORMAT_R8_UNORM,
+            usage = vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST, aspect = vk::IMAGE_ASPECT_COLOR }
+        let texels = mapped_bytes{ b = b.staging }
+        for c in 0..128 {
+            let cx = (c % 16) * 8
+            let cy = (c / 16) * 8
+            for row in 0..8 {
+                let bits = render::FONT8X8[c * 8 + row]
+                for col in 0..8 {
+                    let inked = c == 127 or ((bits >> @as(u8, col)) & 1) != 0
+                    texels[(cy + row) * FONT_WIDTH + cx + col] = if inked { 255 } else { 0 }
+                }
+            }
+        }
+        let cmd = try begin_once{ vkc = &g, d }
+        transition{
+            vkc = &g, cmd, image = b.font.image, aspect = vk::IMAGE_ASPECT_COLOR,
+            old_layout = vk::IMAGE_LAYOUT_UNDEFINED, new_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            src_stage = vk::PIPELINE_STAGE_TOP_OF_PIPE, src_access = 0,
+            dst_stage = vk::PIPELINE_STAGE_TRANSFER, dst_access = vk::ACCESS_TRANSFER_WRITE,
+        }
+        let region = vk::BufferImageCopy{ image_extent = vk::Extent3D{ width = FONT_WIDTH, height = FONT_HEIGHT, depth = 1 }, .. }
+        vk::vkCmdCopyBufferToImage{
+            vk = &g, cmd, buffer = b.staging.buffer, image = b.font.image,
+            image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count = 1, regions = &region,
+        }
+        transition{
+            vkc = &g, cmd, image = b.font.image, aspect = vk::IMAGE_ASPECT_COLOR,
+            old_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            src_stage = vk::PIPELINE_STAGE_TRANSFER, src_access = vk::ACCESS_TRANSFER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER, dst_access = vk::ACCESS_SHADER_READ,
+        }
+        try end_once{ vkc = &g, d }
     }
 
     // The offscreen targets at the current size, the read-back buffer, and the descriptor sets'
@@ -164,13 +249,19 @@ namespace rvk {
             let instances = vk::DescriptorBufferInfo{ buffer = s.instances.buffer, .. }
             let cells = vk::DescriptorBufferInfo{ buffer = s.cells.buffer, .. }
             let hdr = vk::DescriptorImageInfo{ image_view = b.hdr.view, image_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .. }
-            let writes: [4]vk::WriteDescriptorSet = [
+            let shadow = vk::DescriptorImageInfo{ image_view = b.shadow_map.view, image_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .. }
+            let sampler = vk::DescriptorImageInfo{ sampler = b.shadow_sampler, .. }
+            let font = vk::DescriptorImageInfo{ image_view = b.font.view, image_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .. }
+            let writes: [7]vk::WriteDescriptorSet = [
                 vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 0, descriptor_type = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, buffer_info = &globals, .. },
                 vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 1, descriptor_type = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER, buffer_info = &instances, .. },
                 vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 2, descriptor_type = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER, buffer_info = &cells, .. },
                 vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 3, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, image_info = &hdr, .. },
+                vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 4, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, image_info = &shadow, .. },
+                vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 5, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLER, image_info = &sampler, .. },
+                vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 6, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, image_info = &font, .. },
             ]
-            vk::vkUpdateDescriptorSets{ vk = &g, device = d.device, write_count = 4, writes = &writes[0], copy_count = 0, copies = null }
+            vk::vkUpdateDescriptorSets{ vk = &g, device = d.device, write_count = BINDINGS, writes = &writes[0], copy_count = 0, copies = null }
         }
     }
 
@@ -226,10 +317,21 @@ namespace rvk {
         let ibytes = @slice(@cast(*u8, mesh.indices.ptr), @as(usize, isize))
         try upload_bytes{ &b, dst = b.vertices.buffer, dst_offset = b.vertex_used, bytes = vbytes }
         try upload_bytes{ &b, dst = b.indices.buffer, dst_offset = b.index_used, bytes = ibytes }
+        // The bounding sphere: the box's centre, and the farthest vertex from it.
+        let mut lo = math::vec3::splat{ s = 1e30 }
+        let mut hi = math::vec3::splat{ s = -1e30 }
+        for v in mesh.vertices {
+            lo = math::vec3::min{ a = lo, b = v.pos }
+            hi = math::vec3::max{ a = hi, b = v.pos }
+        }
+        let center = if mesh.vertices.len > 0 { math::vec3::scale{ v = math::vec3::add{ a = lo, b = hi }, s = 0.5 } } else { math::vec3::zero{} }
+        let mut radius: f32 = 0.0
+        for v in mesh.vertices { radius = @max(radius, math::vec3::distance{ a = v.pos, b = center }) }
         let slot = MeshSlot{
             first_index = @as(u32, b.index_used / 4),
             index_count = @as(u32, mesh.indices.len),
             vertex_offset = @as(i32, b.vertex_used / @as(u64, @size_of(render::Vertex))),
+            center, radius,
         }
         b.vertex_used = b.vertex_used + vsize
         b.index_used = b.index_used + isize
@@ -304,6 +406,7 @@ namespace rvk {
             destroy_buffer{ vkc = &g, d, b = s.globals }
             destroy_buffer{ vkc = &g, d, b = s.instances }
             destroy_buffer{ vkc = &g, d, b = s.cells }
+            destroy_buffer{ vkc = &g, d, b = s.hud }
             vk::vkDestroyFence{ vk = &g, device = d.device, fence = s.fence, allocator = null }
             vk::vkDestroySemaphore{ vk = &g, device = d.device, semaphore = s.acquired, allocator = null }
         }
@@ -311,10 +414,14 @@ namespace rvk {
         destroy_buffer{ vkc = &g, d, b = b.vertices }
         destroy_buffer{ vkc = &g, d, b = b.indices }
         destroy_buffer{ vkc = &g, d, b = b.staging }
+        destroy_image{ vkc = &g, d, im = b.shadow_map }
+        destroy_image{ vkc = &g, d, im = b.font }
+        vk::vkDestroySampler{ vk = &g, device = d.device, sampler = b.shadow_sampler, allocator = null }
         destroy_pipelines{ vkc = &g, d, p = b.pipes }
         destroy_swapchain{ vkc = &g, d, sc = b.swap }
         destroy_device{ vkc = &g, d = b.dev }
         _ = alloc::resize(MeshSlot, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.meshes, count = 0 }
+        _ = alloc::resize(DrawItem, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.draws, count = 0 }
         if b.window is some{ value = w } { plat::close_window{ sdl = &g, window = w } }
     }
 }

@@ -1,0 +1,9 @@
+# Third-party versions
+
+Each download lives in `engine/third_party/<name>-<version>/`. Binaries are git-ignored.
+
+| Name  | Version | Source | Committed | Notes |
+|-------|---------|--------|-----------|-------|
+| Slang | v2026.23 (2026-11-26) | https://github.com/shader-slang/slang/releases/download/v2026.23/slang-2026.23-windows-x86_64.zip | no (64 MB, ignored) | `bin/slangc.exe` sha256 `0660d42bb2cf1dc32e39e0de346fe1e2150ebadd5ce3507f331f20b3273a0cc5`. Unzip into `engine/third_party/slang-2026.23/`. |
+| font8x8 | commit 8e279d2 (dhepper/font8x8) | https://raw.githubusercontent.com/dhepper/font8x8/8e279d2d864e79128e96188a6b9526cfa3fbfef9/font8x8_basic.h (+ README) | yes (10 KB, public domain) | `font8x8_basic.h` sha256 `49d8df366296b203ca3211bc0672cf2a762135bf12710735b6292756b19dffd5`. Converted once to `engine/render/font8x8.ctx` (the table, as data). |
+| Box3D | commit `042be585b58d7eebcafecb287053d2448c116b06` (main, 2026-11-25, "Vehicle tech (#241)"), v0.1.0 alpha | https://codeload.github.com/erincatto/box3d/tar.gz/042be585b58d7eebcafecb287053d2448c116b06 (tarball sha256 `134abf8f006bd6372067fb2e7b48b64b9a63edd2f2723cc95a3327255cd844c5`) | yes (sources, 2.6 MB; `build/` ignored) | In `engine/third_party/box3d-042be58/`. Kept: `include/`, `src/` (less `src/CMakeLists.txt`, `box3d.natvis`, `box3d.pc.in`), `LICENSE`, `README.md`. Pruned: `samples/`, `shared/`, `test/`, `benchmark/`, `docs/`, `data/`, `extern/` (sokol, imguizmo), `.github/`, CMake files, build scripts, editor configs. Built by `engine/phys/build_box3d.sh` (gcc, no CMake). **Locally patched:** `src/height_field.c` and `src/mesh_contact.c`, opt-in "seamless" height fields (border edges and vertices continue into the neighbouring cell); the diff is `engine/phys/patches/box3d-seamless-fields.patch`, the why is `engine/phys/BOX3D_TRIAL.md` (Height fields). Re-apply it when updating Box3D, or drop it if upstream gains neighbour-aware borders. |

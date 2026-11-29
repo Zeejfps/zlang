@@ -1,0 +1,222 @@
+// The demo's scene: heightfield terrain over four cells (two at cell x = -1) inside a ring of flat
+// grid cells, primitives and props on it, an emissive orb, two point lights, and the HUD.
+namespace scene {
+    // The four terrain cells: x from -1 to 0, y from 0 to 1. Their heights fall to 0 at the
+    // block's outer edges, where the flat cells around them start.
+    const TERRAIN_SAMPLES: u32 = 257
+    const TERRAIN_SPACING: f32 = 0.5
+
+    // The terrain height at a cell-local position: one function across the four cells.
+    fn height_at { cx: i32, cy: i32, x: f32, y: f32 } -> f32 {
+        if cx < -1 or cx > 0 or cy < 0 or cy > 1 { return 0.0 }
+        // Meters from the block's south-west corner, (-128, 0): within 0..256.
+        let bx = @as(f32, cx + 1) * world::CELL_SIZE + x
+        let by = @as(f32, cy) * world::CELL_SIZE + y
+        let edge = math::sinf{ x = math::PI * bx / 256.0 } * math::sinf{ x = math::PI * by / 256.0 }
+        let hills = 2.5 + 2.0 * math::sinf{ x = bx * 0.05 } * math::cosf{ x = by * 0.04 }
+        let bumps = 0.35 * math::sinf{ x = bx * 0.31 } * math::sinf{ x = by * 0.27 }
+        return edge * (hills + bumps)
+    }
+
+    struct Meshes {
+        ground: render::MeshId,
+        terrain: [4]render::MeshId,                // cells (-1, 0), (0, 0), (-1, 1), (0, 1)
+        cube: render::MeshId,
+        ball: render::MeshId,
+        post: render::MeshId,
+        pill: render::MeshId,
+    }
+
+    fn rgba { r: u8, g: u8, b: u8 } -> render::Rgba8 { return render::Rgba8{ r, g, b, a = 255 } }
+
+    fn terrain_cell { k: usize } -> [2]i32 { return [@as(i32, k % 2) - 1, @as(i32, k / 2)] }
+
+    fn upload_terrain { mut r: render::Renderer, mut h: heap::Heap, cx: i32, cy: i32 } -> !render::MeshId {
+        let n = TERRAIN_SAMPLES
+        let heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, n * n) }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = heights, count = 0 }
+        for j in 0..n {
+            for i in 0..n {
+                heights[j * n + i] = height_at{ cx, cy, x = @as(f32, i) * TERRAIN_SPACING, y = @as(f32, j) * TERRAIN_SPACING }
+            }
+        }
+        let data = try render::make_heightfield(heap::Heap){
+            realloc = heap::alloc, heap = &h, heights, columns = n, rows = n, spacing = TERRAIN_SPACING,
+            color_low = rgba{ r = 92, g = 112, b = 62 }, color_high = rgba{ r = 150, g = 150, b = 100 },
+        }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = data }
+        return render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = data } }
+    }
+
+    fn upload_meshes { mut r: render::Renderer, mut h: heap::Heap } -> !Meshes {
+        let white = rgba{ r = 255, g = 255, b = 255 }
+        let ground_data = try render::make_plane_grid(heap::Heap){
+            realloc = heap::alloc, heap = &h, size_x = world::CELL_SIZE, size_y = world::CELL_SIZE, cells_x = 32, cells_y = 32,
+            color_a = rgba{ r = 118, g = 128, b = 96 }, color_b = rgba{ r = 96, g = 108, b = 80 },
+        }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = ground_data }
+        let cube_data = try render::make_box(heap::Heap){ realloc = heap::alloc, heap = &h, size = math::Vec3{ x = 1.0, y = 1.0, z = 1.0 }, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = cube_data }
+        let ball_data = try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 0.5, segments = 32, rings = 16, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = ball_data }
+        let post_data = try render::make_cylinder(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 0.5, height = 1.0, segments = 24, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = post_data }
+        let pill_data = try render::make_capsule(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 0.5, length = 1.0, segments = 24, rings = 12, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = pill_data }
+        let ground = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = ground_data } }
+        let cube = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = cube_data } }
+        let ball = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = ball_data } }
+        let post = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = post_data } }
+        let pill = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = pill_data } }
+        let mut terrain: [4]render::MeshId
+        for k in 0..4 {
+            let c = terrain_cell{ k }
+            terrain[k] = try upload_terrain{ &r, &h, cx = c[0], cy = c[1] }
+        }
+        return Meshes{ ground, terrain, cube, ball, post, pill }
+    }
+
+    fn s3 { x: f32, y: f32, z: f32 } -> math::Vec3 { return math::Vec3{ x, y, z } }
+
+    // An instance standing on the terrain at (x, y) of cell (cx, cy), raised by `lift` (its
+    // half-height, for the centred primitives) and turned `yaw` about Z.
+    fn stand { mesh: render::MeshId, cx: i32, cy: i32, x: f32, y: f32, lift: f32, scale: math::Vec3, tint: render::Color, yaw: f32 } -> render::Instance {
+        let z = height_at{ cx, cy, x, y } + lift
+        return render::Instance{
+            mesh, pos = world::make_pos{ cx, cy, x, y, z },
+            rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = yaw },
+            scale, tint, ..
+        }
+    }
+
+    const MAX_INSTANCES: usize = 96
+
+    // Where the emissive orb and its light are.
+    fn orb_pos {} -> world::Pos { return world::make_pos{ cx = 0, cy = 0, x = 11.0, y = 15.0, z = height_at{ cx = 0, cy = 0, x = 11.0, y = 15.0 } + 1.4 } }
+
+    // The scene's instances, into `out`; how many.
+    fn build { m: Meshes, out: []mut render::Instance } -> usize {
+        let white_tint = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }
+        let mut n: usize = 0
+        // Ground: 6 x 6 cells, x from -3 to 2 and y from -2 to 3; the four in the middle are terrain.
+        for j in 0..6 {
+            for i in 0..6 {
+                let cx = @as(i32, i) - 3
+                let cy = @as(i32, j) - 2
+                let is_terrain = cx >= -1 and cx <= 0 and cy >= 0 and cy <= 1
+                if is_terrain {
+                    let k = @as(usize, (cx + 1) + cy * 2)
+                    out[n] = render::Instance{
+                        mesh = m.terrain[k], pos = world::make_pos{ cx, cy, x = 0.0, y = 0.0, z = 0.0 },
+                        rot = math::quat::identity{}, scale = s3{ x = 1.0, y = 1.0, z = 1.0 }, tint = white_tint, ..
+                    }
+                } else {
+                    out[n] = render::Instance{
+                        mesh = m.ground, pos = world::make_pos{ cx, cy, x = 64.0, y = 64.0, z = 0.0 },
+                        rot = math::quat::identity{}, scale = s3{ x = 1.0, y = 1.0, z = 1.0 }, tint = white_tint, ..
+                    }
+                }
+                n = n + 1
+            }
+        }
+        let red = render::color_from_srgb{ r = 200, g = 50, b = 40 }
+        let blue = render::color_from_srgb{ r = 50, g = 90, b = 210 }
+        let green = render::color_from_srgb{ r = 60, g = 170, b = 70 }
+        let yellow = render::color_from_srgb{ r = 230, g = 200, b = 50 }
+        let orange = render::color_from_srgb{ r = 240, g = 130, b = 30 }
+        let white = render::color_from_srgb{ r = 230, g = 230, b = 230 }
+        let purple = render::color_from_srgb{ r = 140, g = 60, b = 190 }
+        let grey = render::color_from_srgb{ r = 120, g = 120, b = 125 }
+        let wood = render::color_from_srgb{ r = 150, g = 105, b = 60 }
+        let skin = render::color_from_srgb{ r = 205, g = 160, b = 130 }
+        let shapes: [22]render::Instance = [
+            // Props at first-person range (2 to 20 m): crates and a person-sized capsule.
+            stand{ mesh = m.cube, cx = 0, cy = 0, x = 3.0, y = 8.0, lift = 0.5, scale = s3{ x = 1.0, y = 1.0, z = 1.0 }, tint = wood, yaw = 0.3 },
+            stand{ mesh = m.cube, cx = 0, cy = 0, x = 4.3, y = 8.6, lift = 0.4, scale = s3{ x = 0.8, y = 0.8, z = 0.8 }, tint = wood, yaw = -0.2 },
+            stand{ mesh = m.cube, cx = 0, cy = 0, x = 3.6, y = 8.3, lift = 1.3, scale = s3{ x = 0.6, y = 0.6, z = 0.6 }, tint = wood, yaw = 0.9 },
+            stand{ mesh = m.pill, cx = 0, cy = 0, x = 8.5, y = 10.0, lift = 0.6, scale = s3{ x = 0.6, y = 0.6, z = 0.6 }, tint = skin, yaw = 0.0 },
+            stand{ mesh = m.cube, cx = 0, cy = 0, x = 1.5, y = 14.0, lift = 0.75, scale = s3{ x = 1.5, y = 1.5, z = 1.5 }, tint = wood, yaw = 0.6 },
+            // Cell (0, 0).
+            stand{ mesh = m.cube, cx = 0, cy = 0, x = 14.0, y = 28.0, lift = 1.0, scale = s3{ x = 2.0, y = 2.0, z = 2.0 }, tint = red, yaw = 0.4 },
+            stand{ mesh = m.ball, cx = 0, cy = 0, x = 8.0, y = 36.0, lift = 1.5, scale = s3{ x = 3.0, y = 3.0, z = 3.0 }, tint = blue, yaw = 0.0 },
+            stand{ mesh = m.post, cx = 0, cy = 0, x = 20.0, y = 46.0, lift = 3.0, scale = s3{ x = 2.0, y = 2.0, z = 6.0 }, tint = green, yaw = 0.0 },
+            stand{ mesh = m.pill, cx = 0, cy = 0, x = 3.0, y = 22.0, lift = 1.0, scale = s3{ x = 1.0, y = 1.0, z = 1.0 }, tint = yellow, yaw = 0.0 },
+            stand{ mesh = m.cube, cx = 0, cy = 0, x = 26.0, y = 70.0, lift = 3.5, scale = s3{ x = 8.0, y = 3.0, z = 8.0 }, tint = grey, yaw = -0.3 },
+            // Cell (-1, 0), across the boundary at x = 0: a negative cell coordinate.
+            stand{ mesh = m.cube, cx = -1, cy = 0, x = 122.0, y = 32.0, lift = 1.4, scale = s3{ x = 3.0, y = 3.0, z = 3.0 }, tint = orange, yaw = 0.8 },
+            stand{ mesh = m.ball, cx = -1, cy = 0, x = 116.0, y = 50.0, lift = 2.4, scale = s3{ x = 5.0, y = 5.0, z = 5.0 }, tint = white, yaw = 0.0 },
+            stand{ mesh = m.pill, cx = -1, cy = 0, x = 125.0, y = 20.0, lift = 1.5, scale = s3{ x = 1.5, y = 1.5, z = 1.5 }, tint = purple, yaw = 0.0 },
+            stand{ mesh = m.post, cx = -1, cy = 0, x = 106.0, y = 72.0, lift = 7.5, scale = s3{ x = 3.0, y = 3.0, z = 16.0 }, tint = grey, yaw = 0.0 },
+            stand{ mesh = m.cube, cx = -1, cy = 0, x = 124.0, y = 42.0, lift = 0.5, scale = s3{ x = 1.0, y = 1.0, z = 1.0 }, tint = yellow, yaw = 0.2 },
+            // Further, into the fog: cells (0, 1), (-1, 2), (0, 3) and (-1, 1).
+            stand{ mesh = m.cube, cx = 0, cy = 1, x = 30.0, y = 60.0, lift = 9.5, scale = s3{ x = 12.0, y = 12.0, z = 20.0 }, tint = grey, yaw = 0.5 },
+            stand{ mesh = m.post, cx = -1, cy = 2, x = 90.0, y = 40.0, lift = 15.0, scale = s3{ x = 8.0, y = 8.0, z = 30.0 }, tint = red, yaw = 0.0 },
+            stand{ mesh = m.ball, cx = 0, cy = 3, x = 40.0, y = 20.0, lift = 12.0, scale = s3{ x = 24.0, y = 24.0, z = 24.0 }, tint = white, yaw = 0.0 },
+            stand{ mesh = m.pill, cx = -1, cy = 1, x = 64.0, y = 64.0, lift = 6.0, scale = s3{ x = 4.0, y = 4.0, z = 4.0 }, tint = green, yaw = 0.0 },
+            // A low wall and a pillar beside the path, for shadows on the slopes.
+            stand{ mesh = m.cube, cx = 0, cy = 0, x = 16.0, y = 12.0, lift = 0.6, scale = s3{ x = 6.0, y = 0.4, z = 1.4 }, tint = grey, yaw = 1.2 },
+            stand{ mesh = m.post, cx = -1, cy = 0, x = 126.0, y = 12.0, lift = 2.0, scale = s3{ x = 0.6, y = 0.6, z = 4.0 }, tint = grey, yaw = 0.0 },
+            stand{ mesh = m.cube, cx = 0, cy = 0, x = 6.0, y = 18.0, lift = 0.3, scale = s3{ x = 2.0, y = 2.0, z = 0.6 }, tint = grey, yaw = 0.1 },
+        ]
+        for s in shapes {
+            out[n] = s
+            n = n + 1
+        }
+        // The emissive orb: tint times emissive, added before the tonemap; it casts no shadow
+        // (its own light sits inside it).
+        out[n] = render::Instance{
+            mesh = m.ball, pos = orb_pos{}, rot = math::quat::identity{}, scale = s3{ x = 0.6, y = 0.6, z = 0.6 },
+            tint = render::color_from_srgb{ r = 255, g = 170, b = 70 }, emissive = 3.0, casts_shadow = false,
+        }
+        return n + 1
+    }
+
+    fn lights {} -> [3]render::PointLight {
+        return [
+            render::PointLight{ pos = orb_pos{}, color = render::Color{ r = 1.0, g = 0.7, b = 0.35, a = 1.0 }, intensity = 12.0, radius = 9.0 },
+            render::PointLight{
+                pos = world::make_pos{ cx = 0, cy = 0, x = 11.0, y = 31.0, z = height_at{ cx = 0, cy = 0, x = 11.0, y = 31.0 } + 2.5 },
+                color = render::Color{ r = 1.0, g = 0.5, b = 0.2, a = 1.0 }, intensity = 20.0, radius = 12.0,
+            },
+            render::PointLight{
+                pos = world::make_pos{ cx = -1, cy = 0, x = 120.0, y = 44.0, z = height_at{ cx = -1, cy = 0, x = 120.0, y = 44.0 } + 3.0 },
+                color = render::Color{ r = 0.3, g = 0.6, b = 1.0, a = 1.0 }, intensity = 25.0, radius = 14.0,
+            },
+        ]
+    }
+
+    // The HUD: a translucent panel with lines at three sizes, a crosshair, a centred caption.
+    fn build_hud { width: u32, height: u32, frames: u32, out: []mut render::HudItem } -> usize {
+        let w = @as(f32, width)
+        let h = @as(f32, height)
+        let white = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }
+        let gold = render::color_from_srgb{ r = 255, g = 214, b = 120 }
+        let black = render::Color{ r = 0.0, g = 0.0, b = 0.0, a = 0.8 }
+        let title = "The Lost Lantern"
+        let quest = "Quest: the old mine"
+        let note = "Find Warden Mara's lantern.\nShadows: 2 cascades, PCF."
+        let caption = "Press E to pick up the lantern"
+        // The panel at the top right, as wide as its widest line.
+        let pw = @max(@max(render::measure_text{ text = title, size = 32.0 }, render::measure_text{ text = quest, size = 24.0 }), render::measure_text{ text = note, size = 16.0 }) + 28.0
+        let ph = 32.0 + 10.0 + 24.0 + 10.0 + render::measure_text_height{ text = note, size = 16.0 } + 28.0
+        let px = w - pw - 16.0
+        let cw = render::measure_text{ text = caption, size = 24.0 }
+        let items: [9]render::HudItem = [
+            render::HudItem::rect{ x = px, y = 16.0, w = pw, h = ph, color = render::Color{ r = 0.0, g = 0.01, b = 0.03, a = 0.55 } },
+            render::HudItem::rect{ x = px, y = 16.0, w = pw, h = 3.0, color = gold },
+            render::HudItem::text_shadow{ x = px + 14.0, y = 30.0, size = 32.0, color = gold, shadow = black, text = title },
+            render::HudItem::text{ x = px + 14.0, y = 72.0, size = 24.0, color = white, text = quest },
+            render::HudItem::text{ x = px + 14.0, y = 106.0, size = 16.0, color = render::color_from_srgb{ r = 200, g = 210, b = 220 }, text = note },
+            // The crosshair: two bars.
+            render::HudItem::rect{ x = w * 0.5 - 10.0, y = h * 0.5 - 1.0, w = 20.0, h = 2.0, color = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 0.85 } },
+            render::HudItem::rect{ x = w * 0.5 - 1.0, y = h * 0.5 - 10.0, w = 2.0, h = 20.0, color = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 0.85 } },
+            render::HudItem::rect{ x = (w - cw) * 0.5 - 12.0, y = h - 72.0, w = cw + 24.0, h = 40.0, color = render::Color{ r = 0.0, g = 0.0, b = 0.0, a = 0.45 } },
+            render::HudItem::text_shadow{ x = (w - cw) * 0.5, y = h - 64.0, size = 24.0, color = white, shadow = black, text = caption },
+        ]
+        let mut n: usize = 0
+        for it in items {
+            if n < out.len { out[n] = it; n = n + 1 }
+        }
+        return n
+    }
+}

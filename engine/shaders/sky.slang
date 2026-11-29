@@ -21,5 +21,15 @@ float4 fs_main(VsOut i) : SV_Target0 {
     float3 dir = g.cam_fwd.xyz
         + g.cam_right.xyz * (i.ndc.x / g.cam_right.w)
         - g.cam_up.xyz * (i.ndc.y / g.cam_up.w);
-    return float4(sky_radiance(normalize(dir)), 1.0);
+    float3 c = sky_radiance(normalize(dir));
+    // The sun's disc, round on screen: a circle of fixed pixel radius around its projection
+    // (an angular disc projects to an ellipse away from the centre of a wide view).
+    if (g.sun_screen.w > 0.5) {
+        float d = length(i.clip.xy - g.sun_screen.xy);
+        float r = g.sun_screen.z;
+        float disc = 1.0 - smoothstep(r - 1.0, r + 1.0, d);
+        float fog = fog_coverage(normalize(dir) * g.cam_params.x);
+        c += g.sun_color.rgb * g.sun_dir.w * disc * 40.0 * (1.0 - g.cam_params.w) * (1.0 - 0.7 * fog);
+    }
+    return float4(c, 1.0);
 }

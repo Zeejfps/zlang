@@ -18,9 +18,8 @@ struct VsOut {
 [shader("vertex")]
 VsOut vs_main(VsIn v) {
     Instance inst = instances[pc.instance];
-    uint cell = (uint)inst.scale_cell.w;
     float3 scale = inst.scale_cell.xyz;
-    float3 p = rotate_by(inst.rot, v.pos * scale) + inst.pos_emissive.xyz + cells[cell].xyz;
+    float3 p = instance_position(inst, v.pos);
     // The inverse-transpose of rotate * scale applied to a normal: rotate(n / scale).
     float3 n = normalize(rotate_by(inst.rot, v.normal / scale));
     VsOut o;
@@ -37,6 +36,7 @@ float4 fs_main(VsOut i) : SV_Target0 {
     float dist = length(i.rel);
     float3 view = -i.rel / max(dist, 0.0001);
     float3 albedo = i.color.rgb;
+    // Emissive: albedo (vertex colour times tint) times emissive, added before the tonemap.
     float3 c = shade(albedo, i.rel, n, view) + albedo * i.color.a;
     float fog = fog_coverage(i.rel);
     c = lerp(c, fog_tint(-view), fog);

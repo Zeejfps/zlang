@@ -2,16 +2,20 @@
 // the graphics pipelines of the passes.
 //
 // Descriptor set 0, the same for every pass (engine/shaders/common.slang):
-//   0  uniform buffer   rvk::Globals          (per frame in flight)
-//   1  storage buffer   rvk::GpuInstance[]    (per frame in flight)
+//   0  uniform buffer   rvk::Globals           (per frame in flight)
+//   1  storage buffer   rvk::GpuInstance[]     (per frame in flight)
 //   2  storage buffer   cell offsets, float4[] (per frame in flight)
 //   3  sampled image    the HDR scene, read by the tonemap pass
-// Push constants: 16 bytes, vertex and fragment (the instance index).
+//   4  sampled image    the sun's shadow map (both cascades side by side), read by the scene pass
+//   5  sampler          the shadow map's comparison sampler
+//   6  sampled image    the HUD font atlas (R8), read by the HUD pass with Load
+// Push constants: 16 bytes, vertex and fragment (the instance index, the shadow cascade).
 namespace rvk {
     error shader_unreadable{ path: []u8 }
     error shader_not_spirv{ name: []u8 }
 
     const PUSH_SIZE: u32 = 16
+    const BINDINGS: u32 = 7
 
     struct Pipelines {
         set_layout: u64 = 0,
@@ -19,6 +23,8 @@ namespace rvk {
         sky: u64 = 0,
         mesh: u64 = 0,
         tonemap: u64 = 0,
+        shadow: u64 = 0,
+        hud: u64 = 0,
     }
 
     // `dir`/`name`, in `into`.
@@ -52,13 +58,16 @@ namespace rvk {
 
     fn create_layouts { mut vkc: vk::Vk, d: *Device, mut p: Pipelines } -> ! {
         let all = vk::SHADER_STAGE_VERTEX | vk::SHADER_STAGE_FRAGMENT
-        let bindings: [4]vk::DescriptorSetLayoutBinding = [
+        let bindings: [7]vk::DescriptorSetLayoutBinding = [
             vk::DescriptorSetLayoutBinding{ binding = 0, descriptor_type = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, stage_flags = all, .. },
             vk::DescriptorSetLayoutBinding{ binding = 1, descriptor_type = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER, stage_flags = all, .. },
             vk::DescriptorSetLayoutBinding{ binding = 2, descriptor_type = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER, stage_flags = all, .. },
             vk::DescriptorSetLayoutBinding{ binding = 3, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, stage_flags = all, .. },
+            vk::DescriptorSetLayoutBinding{ binding = 4, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, stage_flags = all, .. },
+            vk::DescriptorSetLayoutBinding{ binding = 5, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLER, stage_flags = all, .. },
+            vk::DescriptorSetLayoutBinding{ binding = 6, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, stage_flags = all, .. },
         ]
-        let sinfo = vk::DescriptorSetLayoutCreateInfo{ binding_count = 4, bindings = &bindings[0], .. }
+        let sinfo = vk::DescriptorSetLayoutCreateInfo{ binding_count = BINDINGS, bindings = &bindings[0], .. }
         try vk::check{ call = "vkCreateDescriptorSetLayout", result = vk::vkCreateDescriptorSetLayout{ vk = &vkc, device = d.device, create_info = &sinfo, allocator = null, layout = &p.set_layout } }
         let push = vk::PushConstantRange{ stage_flags = all, offset = 0, size = PUSH_SIZE }
         let linfo = vk::PipelineLayoutCreateInfo{
@@ -67,16 +76,22 @@ namespace rvk {
         try vk::check{ call = "vkCreatePipelineLayout", result = vk::vkCreatePipelineLayout{ vk = &vkc, device = d.device, create_info = &linfo, allocator = null, layout = &p.layout } }
     }
 
+    // A pipeline's vertex input.
+    enum VertexKind: u8 { none, mesh, hud }
+
     // What differs between the passes' pipelines.
     struct PipelineDesc {
         vs: u64,
-        fs: u64,
-        color_format: i32,
+        fs: u64 = 0,                               // 0: no fragment stage (depth only)
+        color_format: i32 = vk::FORMAT_UNDEFINED,  // UNDEFINED: no colour attachment
         depth_format: i32 = vk::FORMAT_UNDEFINED,
         depth_test: bool = false,
         depth_write: bool = false,
-        mesh_vertices: bool = false,               // render::Vertex input; else none (fullscreen)
+        depth_compare: i32 = vk::COMPARE_OP_GREATER,
+        depth_bias: bool = false,
+        vertices: VertexKind = VertexKind::none,
         cull_back: bool = false,
+        blend: bool = false,                       // premultiplied by alpha: src alpha, 1 - src alpha
     }
 
     fn create_pipeline { mut vkc: vk::Vk, d: *Device, layout: u64, desc: PipelineDesc } -> !u64 {
@@ -84,48 +99,75 @@ namespace rvk {
             vk::PipelineShaderStageCreateInfo{ stage = vk::SHADER_STAGE_VERTEX, module = desc.vs, name = "vs_main", .. },
             vk::PipelineShaderStageCreateInfo{ stage = vk::SHADER_STAGE_FRAGMENT, module = desc.fs, name = "fs_main", .. },
         ]
-        let binding = vk::VertexInputBindingDescription{ binding = 0, stride = @as(u32, @size_of(render::Vertex)), .. }
-        let attributes: [3]vk::VertexInputAttributeDescription = [
+        let mesh_binding = vk::VertexInputBindingDescription{ binding = 0, stride = @as(u32, @size_of(render::Vertex)), .. }
+        let mesh_attributes: [3]vk::VertexInputAttributeDescription = [
             vk::VertexInputAttributeDescription{ location = 0, format = vk::FORMAT_R32G32B32_SFLOAT, offset = @as(u32, @offset_of(render::Vertex, pos)), .. },
             vk::VertexInputAttributeDescription{ location = 1, format = vk::FORMAT_R32G32B32_SFLOAT, offset = @as(u32, @offset_of(render::Vertex, normal)), .. },
             vk::VertexInputAttributeDescription{ location = 2, format = vk::FORMAT_R8G8B8A8_UNORM, offset = @as(u32, @offset_of(render::Vertex, color)), .. },
         ]
-        let vertex_input = if desc.mesh_vertices {
-            vk::PipelineVertexInputStateCreateInfo{
-                vertex_binding_description_count = 1, vertex_binding_descriptions = &binding,
-                vertex_attribute_description_count = 3, vertex_attribute_descriptions = &attributes[0], ..
-            }
-        } else {
-            vk::PipelineVertexInputStateCreateInfo{ .. }
+        let hud_binding = vk::VertexInputBindingDescription{ binding = 0, stride = @as(u32, @size_of(HudVertex)), .. }
+        let hud_attributes: [3]vk::VertexInputAttributeDescription = [
+            vk::VertexInputAttributeDescription{ location = 0, format = vk::FORMAT_R32G32_SFLOAT, offset = @as(u32, @offset_of(HudVertex, x)), .. },
+            vk::VertexInputAttributeDescription{ location = 1, format = vk::FORMAT_R32G32_SFLOAT, offset = @as(u32, @offset_of(HudVertex, u)), .. },
+            vk::VertexInputAttributeDescription{ location = 2, format = vk::FORMAT_R8G8B8A8_UNORM, offset = @as(u32, @offset_of(HudVertex, color)), .. },
+        ]
+        let vertex_input = match desc.vertices {
+            mesh => vk::PipelineVertexInputStateCreateInfo{
+                vertex_binding_description_count = 1, vertex_binding_descriptions = &mesh_binding,
+                vertex_attribute_description_count = 3, vertex_attribute_descriptions = &mesh_attributes[0], ..
+            },
+            hud => vk::PipelineVertexInputStateCreateInfo{
+                vertex_binding_description_count = 1, vertex_binding_descriptions = &hud_binding,
+                vertex_attribute_description_count = 3, vertex_attribute_descriptions = &hud_attributes[0], ..
+            },
+            none => vk::PipelineVertexInputStateCreateInfo{ .. },
         }
         let assembly = vk::PipelineInputAssemblyStateCreateInfo{ .. }
         let viewport = vk::PipelineViewportStateCreateInfo{ .. }
         // Meshes wind counter-clockwise seen from the front. The projection flips Y into Vulkan's
         // y-down clip space and Vulkan's facing test is in that y-down space too, so front faces
         // stay counter-clockwise.
+        // Shadow casters: a slope-scaled depth bias, the larger part of the fight against acne
+        // (the receiver's normal offset in common.slang is the other).
         let raster = vk::PipelineRasterizationStateCreateInfo{
             cull_mode = if desc.cull_back { vk::CULL_MODE_BACK } else { vk::CULL_MODE_NONE },
-            front_face = vk::FRONT_FACE_COUNTER_CLOCKWISE, ..
+            front_face = vk::FRONT_FACE_COUNTER_CLOCKWISE,
+            depth_bias_enable = if desc.depth_bias { 1 } else { 0 },
+            depth_bias_constant_factor = if desc.depth_bias { 4.0 } else { 0.0 },
+            depth_bias_slope_factor = if desc.depth_bias { 1.75 } else { 0.0 },
+            ..
         }
         let multisample = vk::PipelineMultisampleStateCreateInfo{ .. }
-        // Reversed depth: 1 at the near plane, 0 at the far one; nearer is greater.
         let depth = vk::PipelineDepthStencilStateCreateInfo{
             depth_test_enable = if desc.depth_test { 1 } else { 0 },
             depth_write_enable = if desc.depth_write { 1 } else { 0 },
-            depth_compare_op = vk::COMPARE_OP_GREATER, ..
+            depth_compare_op = desc.depth_compare, ..
         }
-        let blend_attachment = vk::PipelineColorBlendAttachmentState{ .. }
-        let blend = vk::PipelineColorBlendStateCreateInfo{ attachment_count = 1, attachments = &blend_attachment, .. }
+        let blend_attachment = if desc.blend {
+            vk::PipelineColorBlendAttachmentState{
+                blend_enable = 1,
+                src_color_blend_factor = vk::BLEND_FACTOR_SRC_ALPHA, dst_color_blend_factor = vk::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                src_alpha_blend_factor = vk::BLEND_FACTOR_ONE, dst_alpha_blend_factor = vk::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, ..
+            }
+        } else {
+            vk::PipelineColorBlendAttachmentState{ .. }
+        }
+        let has_color = desc.color_format != vk::FORMAT_UNDEFINED
+        let blend = vk::PipelineColorBlendStateCreateInfo{
+            attachment_count = if has_color { 1 } else { 0 },
+            attachments = if has_color { &blend_attachment } else { null }, ..
+        }
         let dynamic_states: [2]i32 = [vk::DYNAMIC_STATE_VIEWPORT, vk::DYNAMIC_STATE_SCISSOR]
         let dynamic = vk::PipelineDynamicStateCreateInfo{ dynamic_state_count = 2, dynamic_states = &dynamic_states[0], .. }
         let color_format = desc.color_format
         let rendering = vk::PipelineRenderingCreateInfo{
-            color_attachment_count = 1, color_attachment_formats = &color_format,
+            color_attachment_count = if has_color { 1 } else { 0 },
+            color_attachment_formats = if has_color { &color_format } else { null },
             depth_attachment_format = desc.depth_format, ..
         }
         let info = vk::GraphicsPipelineCreateInfo{
             next = @cast(*u8, &rendering),
-            stage_count = 2, stages = &stages[0],
+            stage_count = if desc.fs != 0 { 2 } else { 1 }, stages = &stages[0],
             vertex_input_state = &vertex_input, input_assembly_state = &assembly,
             viewport_state = &viewport, rasterization_state = &raster, multisample_state = &multisample,
             depth_stencil_state = &depth, color_blend_state = &blend, dynamic_state = &dynamic,
@@ -140,8 +182,11 @@ namespace rvk {
     fn create_pipelines { mut vkc: vk::Vk, mut fs: Fs, mut heap: heap::Heap, d: *Device, dir: []u8 } -> !Pipelines {
         let mut p = Pipelines{ .. }
         try create_layouts{ &vkc, d, &p }
-        let names: [6][]u8 = ["sky.vert.spv", "sky.frag.spv", "mesh.vert.spv", "mesh.frag.spv", "tonemap.vert.spv", "tonemap.frag.spv"]
-        let mut modules: [6]u64
+        let names: [9][]u8 = [
+            "sky.vert.spv", "sky.frag.spv", "mesh.vert.spv", "mesh.frag.spv", "tonemap.vert.spv", "tonemap.frag.spv",
+            "shadow.vert.spv", "hud.vert.spv", "hud.frag.spv",
+        ]
+        let mut modules: [9]u64
         defer for m in modules { if m != 0 { vk::vkDestroyShaderModule{ vk = &vkc, device = d.device, module = m, allocator = null } } }
         for name at i in names {
             modules[i] = try load_shader{ &vkc, &fs, &heap, d, dir, name }
@@ -151,16 +196,25 @@ namespace rvk {
         } }
         p.mesh = try create_pipeline{ &vkc, d, layout = p.layout, desc = PipelineDesc{
             vs = modules[2], fs = modules[3], color_format = HDR_FORMAT, depth_format = DEPTH_FORMAT,
-            depth_test = true, depth_write = true, mesh_vertices = true, cull_back = true, ..
+            depth_test = true, depth_write = true, vertices = VertexKind::mesh, cull_back = true, ..
         } }
         p.tonemap = try create_pipeline{ &vkc, d, layout = p.layout, desc = PipelineDesc{
             vs = modules[4], fs = modules[5], color_format = LDR_FORMAT, ..
+        } }
+        // Shadow casters: both faces (open meshes and the terrain cast too), ordinary depth
+        // (0 toward the sun), with the bias.
+        p.shadow = try create_pipeline{ &vkc, d, layout = p.layout, desc = PipelineDesc{
+            vs = modules[6], depth_format = SHADOW_FORMAT, depth_test = true, depth_write = true,
+            depth_compare = vk::COMPARE_OP_LESS, depth_bias = true, vertices = VertexKind::mesh, ..
+        } }
+        p.hud = try create_pipeline{ &vkc, d, layout = p.layout, desc = PipelineDesc{
+            vs = modules[7], fs = modules[8], color_format = LDR_FORMAT, vertices = VertexKind::hud, blend = true, ..
         } }
         return p
     }
 
     fn destroy_pipelines { mut vkc: vk::Vk, d: *Device, p: Pipelines } {
-        for pl in [p.sky, p.mesh, p.tonemap] {
+        for pl in [p.sky, p.mesh, p.tonemap, p.shadow, p.hud] {
             if pl != 0 { vk::vkDestroyPipeline{ vk = &vkc, device = d.device, pipeline = pl, allocator = null } }
         }
         if p.layout != 0 { vk::vkDestroyPipelineLayout{ vk = &vkc, device = d.device, layout = p.layout, allocator = null } }

@@ -97,6 +97,7 @@ namespace vk {
 
     // ---- VkFormat
     const FORMAT_UNDEFINED: i32 = 0
+    const FORMAT_R8_UNORM: i32 = 9
     const FORMAT_R8G8B8A8_UNORM: i32 = 37
     const FORMAT_R8G8B8A8_SRGB: i32 = 43
     const FORMAT_B8G8R8A8_UNORM: i32 = 44
@@ -213,6 +214,7 @@ namespace vk {
     const FRONT_FACE_CLOCKWISE: i32 = 1
     const COMPARE_OP_NEVER: i32 = 0
     const COMPARE_OP_LESS: i32 = 1
+    const COMPARE_OP_LESS_OR_EQUAL: i32 = 3
     const COMPARE_OP_GREATER: i32 = 4
     const COMPARE_OP_GREATER_OR_EQUAL: i32 = 6
     const COMPARE_OP_ALWAYS: i32 = 7
@@ -230,6 +232,12 @@ namespace vk {
     const DESCRIPTOR_TYPE_STORAGE_BUFFER: i32 = 7
     const FILTER_NEAREST: i32 = 0
     const FILTER_LINEAR: i32 = 1
+    const SAMPLER_MIPMAP_MODE_NEAREST: i32 = 0
+    const SAMPLER_ADDRESS_MODE_REPEAT: i32 = 0
+    const SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE: i32 = 2
+    const SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER: i32 = 3
+    const BORDER_COLOR_FLOAT_TRANSPARENT_BLACK: i32 = 0
+    const BORDER_COLOR_FLOAT_OPAQUE_WHITE: i32 = 4
     const PRESENT_MODE_IMMEDIATE_KHR: i32 = 0
     const PRESENT_MODE_MAILBOX_KHR: i32 = 1
     const PRESENT_MODE_FIFO_KHR: i32 = 2
@@ -458,6 +466,7 @@ namespace vk {
         image_memory_barrier_count: u32, image_memory_barriers: ?*ImageMemoryBarrier,
     }
     extern fn vkCmdCopyBuffer { mut vk: Vk, cmd: u64, src: u64, dst: u64, region_count: u32, regions: *BufferCopy }
+    extern fn vkCmdCopyBufferToImage { mut vk: Vk, cmd: u64, buffer: u64, image: u64, image_layout: i32, region_count: u32, regions: *BufferImageCopy }
     extern fn vkCmdCopyImageToBuffer { mut vk: Vk, cmd: u64, image: u64, image_layout: i32, buffer: u64, region_count: u32, regions: *BufferImageCopy }
     extern fn vkCmdBlitImage {
         mut vk: Vk, cmd: u64, src_image: u64, src_image_layout: i32, dst_image: u64, dst_image_layout: i32,
@@ -608,6 +617,18 @@ namespace vk {
         base_pipeline_handle: u64 = 0, base_pipeline_index: i32 = -1,
     }
 
+    struct SamplerCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_SAMPLER_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        mag_filter: i32 = FILTER_NEAREST, min_filter: i32 = FILTER_NEAREST, mipmap_mode: i32 = SAMPLER_MIPMAP_MODE_NEAREST,
+        address_mode_u: i32 = SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, address_mode_v: i32 = SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        address_mode_w: i32 = SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, mip_lod_bias: f32 = 0.0,
+        anisotropy_enable: u32 = 0, max_anisotropy: f32 = 1.0, compare_enable: u32 = 0, compare_op: i32 = COMPARE_OP_NEVER,
+        min_lod: f32 = 0.0, max_lod: f32 = 0.0, border_color: i32 = BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
+        unnormalized_coordinates: u32 = 0,
+    }
+
+    extern fn vkCreateSampler { mut vk: Vk, device: u64, create_info: *SamplerCreateInfo, allocator: ?*u8, mut sampler: u64 } -> i32
+    extern fn vkDestroySampler { mut vk: Vk, device: u64, sampler: u64, allocator: ?*u8 }
     extern fn vkCreateShaderModule { mut vk: Vk, device: u64, create_info: *ShaderModuleCreateInfo, allocator: ?*u8, mut module: u64 } -> i32
     extern fn vkDestroyShaderModule { mut vk: Vk, device: u64, module: u64, allocator: ?*u8 }
     extern fn vkCreateDescriptorSetLayout { mut vk: Vk, device: u64, create_info: *DescriptorSetLayoutCreateInfo, allocator: ?*u8, mut layout: u64 } -> i32
@@ -671,6 +692,8 @@ namespace vk {
         if @offset_of(GraphicsPipelineCreateInfo, layout) != 104 { return "GraphicsPipelineCreateInfo.layout" }
         if @size_of(DescriptorPoolCreateInfo) != 40 { return "DescriptorPoolCreateInfo" }
         if @size_of(DescriptorSetAllocateInfo) != 40 { return "DescriptorSetAllocateInfo" }
+        if @size_of(SamplerCreateInfo) != 80 { return "SamplerCreateInfo" }
+        if @offset_of(SamplerCreateInfo, compare_op) != 60 { return "SamplerCreateInfo.compare_op" }
         return null
     }
 }

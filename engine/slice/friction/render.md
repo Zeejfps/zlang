@@ -47,7 +47,7 @@ Entry form: **Area** · what happened · fix or workaround · suggested real fix
 ## 8. math's projection is GL-style; render avoids matrices on the GPU
 - **Area:** plan.
 - **What happened:** `math::mat4::perspective` maps depth to -1..1 with Y up; Vulkan wants 0..1 and Y down, and reversed depth is better for a large world.
-- **Fix:** the shaders take the camera basis and projection scales (`rvk::Globals`) and project by hand: reversed depth (1 at near, 0 at far, `COMPARE_OP_GREATER`, D32), Y flipped. No column/row-major question between ctxlang and Slang arises. The shadow pass (stage 2) will need a matrix: add `math::mat4::perspective_vk`/`ortho_vk` then, and pass matrices with an explicit `-matrix-layout-column-major` in build.sh.
+- **Fix:** the shaders take the camera basis and projection scales (`rvk::Globals`) and project by hand: reversed depth (1 at near, 0 at far, `COMPARE_OP_GREATER`, D32), Y flipped. No column/row-major question between ctxlang and Slang arises. The shadow cascades (stage 2) kept that: each passes three float4 rows that the shaders `dot` with (p, 1), still no matrix layout to agree on.
 - **Suggested real fix:** DESIGN.md, Render seam: "render space = world orientation, camera at the origin; clip space is the backend's".
 
 ## 9. Conventions PLAN.md and DESIGN.md left open
@@ -66,4 +66,28 @@ Entry form: **Area** · what happened · fix or workaround · suggested real fix
 - **Area:** plan.
 - **What happened:** the brief's "vsync-limited" check: FIFO presents at the display's rate, here 143 Hz (6.99 ms), not 60. The first frames fill the swapchain's queue unthrottled, so a short run's average is below the refresh interval.
 - **Fix:** the demo prints the average after 30 warm-up frames with min and max (steady runs: 6.86 to 7.05 ms; a single 14-20 ms hitch can appear around frame 11, while the window is first shown).
+- **Suggested real fix:** none.
+
+## 11. A union variant's fields can't have defaults
+- **Area:** ctxlang.
+- **What happened:** stage 2 wanted an optional drop shadow on `render::HudItem::text`. `text{ ..., shadow: bool = false }` is "a union variant's field can't have a default: only a struct's can", and `..` in a variant literal is refused. Adding a field would break every caller's `HudItem::text{ ... }`.
+- **Fix:** a new variant, `HudItem::text_shadow{ x, y, size, color, shadow, text }`. Constructing literals keep compiling; a caller's exhaustive `match` on HudItem would not (none exists).
+- **Suggested real fix:** allow defaults (and `..`) on variant payload fields, as on struct fields: a payload is a struct in all but name.
+
+## 12. "Add only fields with defaults" still breaks literals without `..`
+- **Area:** ctxlang, plan.
+- **What happened:** adding `Sun.casts_shadows`, `Sun.shadow_distance` and `Instance.casts_shadow` (all defaulted) broke the demo's own `Sun{ ... }` and `Instance{ ... }` literals, which named every field without a closing `..` ("struct `Instance` is missing `casts_shadow`").
+- **Fix:** the demo's literals now end in `..`; README asks callers of the seam to do the same.
+- **Suggested real fix:** DESIGN.md, Conventions: "literals of another package's structs end in `..`". (The language's rule is deliberate: without `..` a literal promises to name every field.)
+
+## 13. No f64 floor or round in engine math
+- **Area:** std, plan.
+- **What happened:** snapping the shadow cascades to texels is done in f64 world meters; `engine/base/math.ctx` hides std's `math` and declares only f32 `floorf`/`ceilf` and a few f64 functions, not `floor`.
+- **Fix:** `@round(i64, x / step)` (a fixed grid, which is all snapping needs).
+- **Suggested real fix:** add `floor`, `ceil` and `round` (f64) to engine/base/math.ctx beside the others.
+
+## 14. The sun's disc: an angular disc is an ellipse on screen
+- **Area:** plan.
+- **What happened:** stage 1 drew the sun as a cone of directions, which a rectilinear projection draws as an ellipse away from the screen's centre (correct perspective, but reads as a bug).
+- **Fix:** the CPU projects the sun's direction to pixels; the sky shader draws a circle of fixed pixel radius there (0.02 rad at the screen centre's scale). The glow around it stays angular.
 - **Suggested real fix:** none.

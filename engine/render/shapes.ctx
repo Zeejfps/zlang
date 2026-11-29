@@ -205,3 +205,56 @@ namespace render {
         return finish_mesh{ b }
     }
 }
+
+namespace render {
+    // A heightfield (terrain): `columns` by `rows` samples `spacing` meters apart, sample (i, j)
+    // at (i * spacing, j * spacing, heights[j * columns + i]), from the origin, which is meant to
+    // be a cell's south-west corner (257 x 257 at 0.5 m is one cell). Normals from the heights'
+    // central differences; vertex colours from `color_low` at the lowest sample to `color_high`
+    // at the highest, darkened on steep slopes.
+    fn make_heightfield(S) {
+        realloc: alloc::Fn(S), mut heap: S, heights: []f32, columns: u32, rows: u32, spacing: f32,
+        color_low: Rgba8, color_high: Rgba8,
+    } -> !MeshBuffers {
+        let nx = @max(columns, 2)
+        let ny = @max(rows, 2)
+        if heights.len < @as(usize, nx * ny) { return alloc::out_of_memory }
+        let mut b = try begin_mesh(S){
+            realloc, &heap,
+            vertex_count = @as(usize, nx * ny),
+            index_count = @as(usize, (nx - 1) * (ny - 1) * 6),
+        }
+        let mut lo: f32 = 1e30
+        let mut hi: f32 = -1e30
+        for h in heights[..@as(usize, nx * ny)] { lo = @min(lo, h); hi = @max(hi, h) }
+        let span = @max(hi - lo, 0.001)
+        for j in 0..ny {
+            for i in 0..nx {
+                let h = heights[j * nx + i]
+                let x0 = heights[j * nx + (if i > 0 { i - 1 } else { i })]
+                let x1 = heights[j * nx + @min(i + 1, nx - 1)]
+                let y0 = heights[(if j > 0 { j - 1 } else { j }) * nx + i]
+                let y1 = heights[@min(j + 1, ny - 1) * nx + i]
+                let dx = (x1 - x0) / (spacing * @as(f32, (@min(i + 1, nx - 1)) - (if i > 0 { i - 1 } else { i })))
+                let dy = (y1 - y0) / (spacing * @as(f32, (@min(j + 1, ny - 1)) - (if j > 0 { j - 1 } else { j })))
+                let n = math::vec3::normalize{ v = vec{ x = -dx, y = -dy, z = 1.0 } }
+                let t = (h - lo) / span
+                let shade = 0.75 + 0.25 * n.z
+                let color = Rgba8{
+                    r = @round_saturate(u8, math::lerp{ a = @as(f32, color_low.r), b = @as(f32, color_high.r), t } * shade),
+                    g = @round_saturate(u8, math::lerp{ a = @as(f32, color_low.g), b = @as(f32, color_high.g), t } * shade),
+                    b = @round_saturate(u8, math::lerp{ a = @as(f32, color_low.b), b = @as(f32, color_high.b), t } * shade),
+                    a = 255,
+                }
+                _ = add_vertex{ &b, pos = vec{ x = @as(f32, i) * spacing, y = @as(f32, j) * spacing, z = h }, normal = n, color }
+            }
+        }
+        for j in 0..ny - 1 {
+            for i in 0..nx - 1 {
+                let a = j * nx + i
+                add_quad{ &b, a, c1 = a + 1, c2 = a + nx + 1, d = a + nx }
+            }
+        }
+        return finish_mesh{ b }
+    }
+}

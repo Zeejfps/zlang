@@ -1,0 +1,128 @@
+// The HUD pass: render::HudItems as quads of the font atlas (backend.ctx, create_font) over the
+// LDR output, alpha-blended in the order given. Rects sample the atlas's solid cell.
+namespace rvk {
+    // One HUD vertex: pixels, atlas texels, colour (sRGB-encoded bytes, straight alpha). 20 bytes.
+    struct HudVertex { x: f32, y: f32, u: f32, v: f32, color: render::Rgba8 }
+
+    // The centre of the atlas's solid cell (glyph 127).
+    const SOLID_U: f32 = 124.5
+    const SOLID_V: f32 = 60.5
+
+    fn hud_vertex_slice { slot: FrameSlot } -> []mut HudVertex {
+        let p = slot.hud.mapped ifnull { return slice::empty(HudVertex){} }
+        return @slice(@cast(*mut HudVertex, p), @as(usize, MAX_HUD_QUADS) * 6)
+    }
+
+    fn encode_channel { c: f32 } -> u8 {
+        let x = math::clamp{ x = c, lo = 0.0, hi = 1.0 }
+        let s = if x <= 0.0031308 { x * 12.92 } else { 1.055 * math::powf{ x = x, y = 1.0 / 2.4 } - 0.055 }
+        return @round_saturate(u8, s * 255.0)
+    }
+
+    // A linear render::Color as the LDR target's bytes: sRGB-encoded, alpha as it is.
+    fn encode_color { c: render::Color } -> render::Rgba8 {
+        return render::Rgba8{
+            r = encode_channel{ c = c.r }, g = encode_channel{ c = c.g }, b = encode_channel{ c = c.b },
+            a = @round_saturate(u8, math::clamp{ x = c.a, lo = 0.0, hi = 1.0 } * 255.0),
+        }
+    }
+
+    // The quads written so far, and where they go.
+    struct HudWriter { out: []mut HudVertex, n: usize }
+
+    fn push_quad { mut w: HudWriter, x0: f32, y0: f32, x1: f32, y1: f32, u0: f32, v0: f32, u1: f32, v1: f32, color: render::Rgba8 } {
+        if w.n + 6 > w.out.len { return }
+        let a = HudVertex{ x = x0, y = y0, u = u0, v = v0, color }
+        let b = HudVertex{ x = x1, y = y0, u = u1, v = v0, color }
+        let c = HudVertex{ x = x1, y = y1, u = u1, v = v1, color }
+        let d = HudVertex{ x = x0, y = y1, u = u0, v = v1, color }
+        w.out[w.n] = a
+        w.out[w.n + 1] = b
+        w.out[w.n + 2] = c
+        w.out[w.n + 3] = a
+        w.out[w.n + 4] = c
+        w.out[w.n + 5] = d
+        w.n = w.n + 6
+    }
+
+    fn round_px { x: f32 } -> f32 { return math::floorf{ x = x + 0.5 } }
+
+    // `text` from (x, y), each glyph a quad at a whole multiple of the font's pixel size.
+    fn push_text { mut w: HudWriter, x: f32, y: f32, size: f32, color: render::Rgba8, text: []u8 } {
+        let scale = render::text_scale{ size }
+        let cell = @as(f32, scale * render::GLYPH_SIZE)
+        let line = render::line_height{ size }
+        let left = round_px{ x }
+        let mut pen_x = left
+        let mut pen_y = round_px{ x = y }
+        for ch in text {
+            if ch == '\n' {
+                pen_x = left
+                pen_y = pen_y + line
+                continue
+            }
+            // Printable ASCII; anything else shows as '?'.
+            let c: u32 = if ch >= 32 and ch < 127 { @as(u32, ch) } else { 63 }
+            if c != 32 {
+                let u = @as(f32, (c % 16) * 8)
+                let v = @as(f32, (c / 16) * 8)
+                push_quad{ &w, x0 = pen_x, y0 = pen_y, x1 = pen_x + cell, y1 = pen_y + cell, u0 = u, v0 = v, u1 = u + 8.0, v1 = v + 8.0, color }
+            }
+            pen_x = pen_x + cell
+        }
+    }
+
+    // Writes `items` as vertices into `out`; how many. Quads past MAX_HUD_QUADS are dropped.
+    fn build_hud { items: []render::HudItem, out: []mut HudVertex } -> u32 {
+        let mut w = HudWriter{ out, n = 0 }
+        for item in items {
+            match item {
+                rect{ x, y, w = width, h, color } => {
+                    push_quad{
+                        &w, x0 = x, y0 = y, x1 = x + width, y1 = y + h,
+                        u0 = SOLID_U, v0 = SOLID_V, u1 = SOLID_U, v1 = SOLID_V, color = encode_color{ c = color },
+                    }
+                }
+                text{ x, y, size, color, text } => {
+                    push_text{ &w, x, y, size, color = encode_color{ c = color }, text }
+                }
+                text_shadow{ x, y, size, color, shadow, text } => {
+                    let px = @as(f32, render::text_scale{ size })
+                    push_text{ &w, x = x + px, y = y + px, size, color = encode_color{ c = shadow }, text }
+                    push_text{ &w, x, y, size, color = encode_color{ c = color }, text }
+                }
+            }
+        }
+        return @as(u32, w.n)
+    }
+
+    // The HUD pass: `vertex_count` vertices of this slot's HUD buffer over `ldr`.
+    fn record_hud { mut b: Backend, cmd: u64, slot: FrameSlot, vertex_count: u32 } {
+        let mut g = b.gpu
+        // The tonemap's writes, then blending reads and writes them.
+        transition{
+            vkc = &g, cmd, image = b.ldr.image, aspect = vk::IMAGE_ASPECT_COLOR,
+            old_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            src_stage = vk::PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT, src_access = vk::ACCESS_COLOR_ATTACHMENT_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT,
+            dst_access = vk::ACCESS_COLOR_ATTACHMENT_READ | vk::ACCESS_COLOR_ATTACHMENT_WRITE,
+        }
+        let color = vk::RenderingAttachmentInfo{
+            image_view = b.ldr.view, image_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            load_op = vk::ATTACHMENT_LOAD_OP_LOAD, store_op = vk::ATTACHMENT_STORE_OP_STORE,
+            clear_value = vk::ClearValue{ color = [0.0, 0.0, 0.0, 0.0] }, ..
+        }
+        let info = vk::RenderingInfo{
+            render_area = vk::Rect2D{ extent = vk::Extent2D{ width = b.width, height = b.height }, .. },
+            color_attachment_count = 1, color_attachments = &color, ..
+        }
+        vk::vkCmdBeginRendering{ vk = &g, cmd, rendering_info = &info }
+        set_viewport{ vkc = &g, cmd, width = b.width, height = b.height }
+        vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.pipes.hud }
+        bind_set{ &b, cmd, slot }
+        let offset: u64 = 0
+        vk::vkCmdBindVertexBuffers{ vk = &g, cmd, first_binding = 0, binding_count = 1, buffers = &slot.hud.buffer, offsets = &offset }
+        vk::vkCmdDraw{ vk = &g, cmd, vertex_count, instance_count = 1, first_vertex = 0, first_instance = 0 }
+        vk::vkCmdEndRendering{ vk = &g, cmd }
+    }
+}
