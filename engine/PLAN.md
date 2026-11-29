@@ -29,6 +29,43 @@ Data ──► Physics ──► Data (updated)
 
 Why: each layer can be tested, swapped or run without the others.
 
+## Data model
+Three layers:
+
+| Layer          | Example                              | Authored | Changes at runtime |
+|----------------|--------------------------------------|----------|--------------------|
+| **Definition** | "Iron sword: damage 7, model X"      | yes      | never              |
+| **Placement**  | that sword at a spot in cell (3, −2) | yes      | yes                |
+| **State**      | changes to placements, runtime-created things | no | yes             |
+
+- **Tables in memory (ECS).** Entity = ID, components = columns. Systems loop over rows. Starting point: the `ecs` branch (table library + generator).
+- **IDs:** 64-bit, two namespaces. Authored IDs come from tools and never change. Runtime IDs come from a counter stored in the save.
+- **References are IDs, never pointers.**
+- **One schema, two encodings:** text (authored data, hand-written test states) and binary (saves, release archives). One reader for both. `dump` turns binary into text.
+
+Why: definitions are shared, so a fix reaches every use. Tables fit data-first and serialize per table. IDs make saving trivial; 64 bits never runs out (Bethesda's runtime FormIDs do).
+
+Rejected: one layer (copies every definition), object graph (pointers don't serialize), in-memory relational database (too slow per step).
+
+## Saves
+**Save = delta over authored data.**
+
+- Per component: if any field changed, the whole component is saved.
+- Runtime-created entities are saved in full.
+- Destroyed authored placements are saved as **tombstones**.
+- **No hidden state.** Scripts run one step and return. Quest stage, timers, variables are components. A multi-step scene is a state record the script advances.
+- **Versioning:** saves store the schema version. Migrations are ctxlang functions. A save that references a removed record drops it and logs its ID.
+
+Same mechanism, four uses:
+- **Save/load:** authored data + delta.
+- **Playtest start state:** a hand-written text delta.
+- **Agent scenario:** the same.
+- **Hot reload:** reload definitions and placements, reapply the delta.
+
+Why: small saves; authored fixes reach existing saves for anything untouched. No saved script stacks (Skyrim's Papyrus bloat).
+
+Rejected: full snapshot (grows forever, fixes never reach saves), event log as the save (load time grows, code changes break it). The event log stays a debug and test tool.
+
 ## Platforms
 - Desktop only: Windows, Linux, macOS (Apple Silicon only).
 
@@ -263,6 +300,7 @@ Why: collision is physics data, the mesh is render data. Coarse simulation needs
 - No embedded scripting language. Everything is ctxlang.
 - **Content is data first.** Quests, dialogue conditions, faction relations are records, not code.
 - Logic that remains is ctxlang. It reads and changes data only, never physics or render.
+- Scripts hold no state between steps (see Saves).
 - May be revisited.
 
 Why: one language, one memory model, types end to end. Avoids a binding layer and cross-language debugging.
@@ -304,7 +342,6 @@ Why: an agent can build content, playtest and debug the same way a person does.
 - **Intel Macs.** Apple has ended Intel support, and their GPUs are too weak for this class of game.
 
 ## Open questions
-- **Data and save model** (next): authored records vs placed instances vs runtime state; save as delta or snapshot; IDs for runtime-created things; where running quest state lives.
 - **Actors:** animation (feeds physics and logic, so not render), shared skeletons and clips as their own assets, AI, world-wide navigation graph.
 - **Lighting and time of day:** fully dynamic implies dynamic GI or a flat-ambient look. Biggest renderer cost.
 - **Terrain:** format, LOD, editing.
