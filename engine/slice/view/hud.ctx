@@ -1,0 +1,403 @@
+// The HUD's layout: game::describe_hud's text placed on screen as render::HudItems. Sizes follow
+// the output height in whole font scales (8x8 font): body text 16 px at 720 lines, 24 at 1080.
+//
+//   top-left     location            top-centre  toast           top-right  quest tracker
+//   centre       crosshair, prompt under it
+//   left         inventory (Tab)
+//   bottom       dialogue panel while talking, else the controls hint
+namespace view {
+    // Sizes for one output size: `scale` is the body font's pixels per font pixel.
+    struct Ui {
+        w: f32, h: f32,
+        u: f32,             // a layout unit: 1 at 720 lines
+        body: f32,          // text sizes in pixels (multiples of 8)
+        small: f32,
+        title: f32,
+        pad: f32,           // screen margin
+    }
+
+    fn make_ui { size: render::Size } -> Ui {
+        let h = @as(f32, @max(size.height, 1))
+        let s = @max(@round_saturate(u32, h / 360.0), 2)
+        let small = 8 * @max(s - 1, 2)
+        return Ui{
+            w = @as(f32, @max(size.width, 1)), h,
+            u = h / 720.0,
+            body = @as(f32, 8 * s), small = @as(f32, small), title = @as(f32, 8 * (s + 1)),
+            pad = math::floorf{ x = 20.0 * h / 720.0 },
+        }
+    }
+
+    // ---- palette (linear; HUD colours are encoded to sRGB by the backend)
+
+    fn rgba { r: u8, g: u8, b: u8, a: f32 } -> render::Color {
+        let c = render::color_from_srgb{ r, g, b }
+        return render::Color{ r = c.r, g = c.g, b = c.b, a }
+    }
+
+    fn fade { c: render::Color, k: f32 } -> render::Color { return render::Color{ r = c.r, g = c.g, b = c.b, a = c.a * k } }
+
+    fn text_color {} -> render::Color { return rgba{ r = 240, g = 234, b = 222, a = 1.0 } }
+    fn dim_color {} -> render::Color { return rgba{ r = 178, g = 172, b = 160, a = 1.0 } }
+    fn accent_color {} -> render::Color { return rgba{ r = 240, g = 182, b = 92, a = 1.0 } }
+    fn shadow_color {} -> render::Color { return render::Color{ r = 0.0, g = 0.0, b = 0.0, a = 0.85 } }
+    fn panel_color {} -> render::Color { return rgba{ r = 14, g = 13, b = 12, a = 0.72 } }
+
+    struct Hud { items: list::List(render::HudItem, arena::Arena), ui: Ui }
+
+    fn put { mut hud: Hud, item: render::HudItem } -> ! { try list::push{ list = &hud.items, item } }
+
+    fn put_text { mut hud: Hud, x: f32, y: f32, size: f32, color: render::Color, text: []u8 } -> ! {
+        try put{ &hud, item = render::HudItem::text_shadow{ x = math::floorf{ x }, y = math::floorf{ x = y }, size, color, shadow = fade{ c = shadow_color{}, k = color.a }, text } }
+    }
+
+    // The distance between lines of wrapped text: 1.5 x the font size (the font's own is 1.25).
+    fn measure_leading { size: f32 } -> f32 { return @as(f32, render::text_scale{ size } * 12) }
+
+    // The height of `text`'s lines at `size`, with measure_leading between them.
+    fn measure_lines { text: []u8, size: f32 } -> f32 {
+        let mut lines: f32 = 1.0
+        for c in text { if c == '\n' { lines = lines + 1.0 } }
+        return (lines - 1.0) * measure_leading{ size } + size
+    }
+
+    // Wrapped text, a line at a time with measure_leading between lines.
+    fn put_lines { mut hud: Hud, x: f32, y: f32, size: f32, color: render::Color, text: []u8 } -> ! {
+        let mut start: usize = 0
+        let mut row: f32 = 0.0
+        for i in 0..text.len + 1 {
+            if i < text.len and text[i] != '\n' { continue }
+            if i > start { try put_text{ &hud, x, y = y + row * measure_leading{ size }, size, color, text = text[start..i] } }
+            row = row + 1.0
+            start = i + 1
+        }
+    }
+
+    // A translucent dark panel with a thin accent border and a stronger accent line on top.
+    fn put_panel { mut hud: Hud, x: f32, y: f32, w: f32, h: f32, k: f32 } -> ! {
+        let x0 = math::floorf{ x }
+        let y0 = math::floorf{ x = y }
+        let w0 = math::floorf{ x = w }
+        let h0 = math::floorf{ x = h }
+        let line = @max(math::floorf{ x = hud.ui.u }, 1.0)
+        let edge = fade{ c = accent_color{}, k = 0.35 * k }
+        try put{ &hud, item = render::HudItem::rect{ x = x0, y = y0, w = w0, h = h0, color = fade{ c = panel_color{}, k } } }
+        try put{ &hud, item = render::HudItem::rect{ x = x0, y = y0, w = w0, h = line * 2.0, color = fade{ c = accent_color{}, k = 0.9 * k } } }
+        try put{ &hud, item = render::HudItem::rect{ x = x0, y = y0 + h0 - line, w = w0, h = line, color = edge } }
+        try put{ &hud, item = render::HudItem::rect{ x = x0, y = y0 + line * 2.0, w = line, h = h0 - line * 3.0, color = edge } }
+        try put{ &hud, item = render::HudItem::rect{ x = x0 + w0 - line, y = y0 + line * 2.0, w = line, h = h0 - line * 3.0, color = edge } }
+    }
+
+    // A key cap: the key's name in dark text on an accent box. Returns its width.
+    fn put_key { mut hud: Hud, x: f32, y: f32, size: f32, key: []u8, k: f32 } -> !f32 {
+        let scale = @as(f32, render::text_scale{ size })
+        let w = render::measure_text{ text = key, size } + scale * 6.0
+        let h = size + scale * 4.0
+        try put{ &hud, item = render::HudItem::rect{ x = math::floorf{ x }, y = math::floorf{ x = y - scale * 2.0 }, w = w, h, color = fade{ c = accent_color{}, k = 0.92 * k } } }
+        try put{ &hud, item = render::HudItem::text{ x = math::floorf{ x = x + scale * 3.0 }, y = math::floorf{ x = y }, size, color = rgba{ r = 24, g = 18, b = 10, a = k }, text = key } }
+        return w
+    }
+
+    fn build_hud { world: game::World, alpha: f32, size: render::Size, scratch: *mut arena::Arena } -> ![]render::HudItem {
+        let model = try game::describe_hud{ world, heap = scratch }
+        let mut hud = Hud{ items = list::new(render::HudItem){ realloc = arena::alloc, heap = scratch }, ui = make_ui{ size } }
+        try list::reserve{ list = &hud.items, extra = 96 }
+        try put_location{ &hud, text = model.location }
+        try put_quest{ &hud, title = model.quest_title, objective = model.objective, scratch }
+        try put_toast{ &hud, world, text = model.toast, alpha, scratch }
+        if model.talking {
+            try put_dialogue{ &hud, speaker = model.speaker, line = model.line, choices = model.choices, scratch }
+        } else {
+            try put_crosshair{ &hud, on = model.highlight != data::NONE }
+            try put_prompt{ &hud, text = model.prompt }
+            try put_hint{ &hud }
+        }
+        if model.inventory_open { try put_inventory{ &hud, lines = model.inventory } }
+        let items = try list::take{ list = &hud.items }
+        return items
+    }
+
+    // ---- pieces
+
+    // Top-left: an accent bar and the place's name.
+    fn put_location { mut hud: Hud, text: []u8 } -> ! {
+        if text.len == 0 { return }
+        let ui = hud.ui
+        let scale = @as(f32, render::text_scale{ size = ui.small })
+        try put{ &hud, item = render::HudItem::rect{ x = ui.pad, y = ui.pad - scale, w = scale * 2.0, h = ui.small + scale * 2.0, color = accent_color{} } }
+        try put_text{ &hud, x = ui.pad + scale * 6.0, y = ui.pad, size = ui.small, color = text_color{}, text }
+    }
+
+    // Top-right: the quest's title in the accent colour and its objective, wrapped, on a panel.
+    fn put_quest { mut hud: Hud, title: []u8, objective: []u8, scratch: *mut arena::Arena } -> ! {
+        if title.len == 0 { return }
+        let ui = hud.ui
+        let scale = @as(f32, render::text_scale{ size = ui.small })
+        let inner = math::floorf{ x = 340.0 * ui.u }
+        let wrapped = try wrap_text{ text = objective, columns = count_columns{ width = inner, size = ui.small }, heap = scratch }
+        let label: []u8 = "QUEST"
+        let w = @max(inner, render::measure_text{ text = title, size = ui.body }) + ui.pad * 1.6
+        let x = ui.w - ui.pad - w
+        let y = ui.pad
+        let h = scale * 8.0 + ui.small + scale * 5.0 + ui.body + scale * 6.0 + measure_lines{ text = wrapped, size = ui.small } + scale * 9.0
+        try put_panel{ &hud, x, y, w, h, k = 1.0 }
+        let tx = x + ui.pad * 0.8
+        let mut ty = y + scale * 8.0
+        try put_text{ &hud, x = tx, y = ty, size = ui.small, color = fade{ c = accent_color{}, k = 0.75 }, text = label }
+        ty = ty + ui.small + scale * 5.0
+        try put_text{ &hud, x = tx, y = ty, size = ui.body, color = accent_color{}, text = title }
+        ty = ty + ui.body + scale * 6.0
+        try put_lines{ &hud, x = tx, y = ty, size = ui.small, color = text_color{}, text = wrapped }
+    }
+
+    // Top-centre: the toast on a panel, fading in over 12 ticks and out over its last 45.
+    fn put_toast { mut hud: Hud, world: game::World, text: []u8, alpha: f32, scratch: *mut arena::Arena } -> ! {
+        if text.len == 0 { return }
+        let t = data::get_row{ table = world.now.toasts, id = world.session } ifnull { return }
+        let now = @as(f32, game::find_tick{ world }) + alpha
+        let shown = (now - @as(f32, t.since)) / 12.0
+        let left = (@as(f32, t.until) - now) / 45.0
+        let k = math::clamp{ x = math::min{ a = shown, b = left }, lo = 0.0, hi = 1.0 }
+        if k <= 0.0 { return }
+        let ui = hud.ui
+        let scale = @as(f32, render::text_scale{ size = ui.body })
+        let wrapped = try wrap_text{ text, columns = count_columns{ width = ui.w * 0.6, size = ui.body }, heap = scratch }
+        let tw = render::measure_text{ text = wrapped, size = ui.body }
+        let th = measure_lines{ text = wrapped, size = ui.body }
+        let w = tw + ui.pad * 2.4
+        let h = th + scale * 14.0
+        let x = (ui.w - w) * 0.5
+        // Slides down a little as it appears.
+        let y = ui.h * 0.25 - (1.0 - k) * scale * 6.0
+        try put_panel{ &hud, x, y, w, h, k }
+        try put_lines{ &hud, x = x + (w - tw) * 0.5, y = y + scale * 8.0, size = ui.body, color = fade{ c = text_color{}, k }, text = wrapped }
+    }
+
+    // Centre: a small dot with a dark rim; on a target, accent corner brackets around it.
+    fn put_crosshair { mut hud: Hud, on: bool } -> ! {
+        let ui = hud.ui
+        let cx = math::floorf{ x = ui.w * 0.5 }
+        let cy = math::floorf{ x = ui.h * 0.5 }
+        let p = @max(math::floorf{ x = 2.0 * ui.u + 0.5 }, 2.0)
+        let rim = render::Color{ r = 0.0, g = 0.0, b = 0.0, a = 0.6 }
+        let dot = if on { accent_color{} } else { render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 0.9 } }
+        try put{ &hud, item = render::HudItem::rect{ x = cx - p * 1.5, y = cy - p * 1.5, w = p * 3.0, h = p * 3.0, color = rim } }
+        try put{ &hud, item = render::HudItem::rect{ x = cx - p * 0.5, y = cy - p * 0.5, w = p, h = p, color = dot } }
+        if not on { return }
+        let r = p * 6.0
+        let arm = p * 3.0
+        let c = accent_color{}
+        for corner in 0..4 {
+            let sx: f32 = if corner % 2 == 0 { -1.0 } else { 1.0 }
+            let sy: f32 = if corner < 2 { -1.0 } else { 1.0 }
+            let x = cx + sx * r
+            let y = cy + sy * r
+            let hx = if sx < 0.0 { x } else { x - arm }
+            let vy = if sy < 0.0 { y } else { y - arm }
+            let hy = if sy < 0.0 { y } else { y - p }
+            let vx = if sx < 0.0 { x } else { x - p }
+            try put{ &hud, item = render::HudItem::rect{ x = hx, y = hy, w = arm, h = p, color = c } }
+            try put{ &hud, item = render::HudItem::rect{ x = vx, y = vy, w = p, h = arm, color = c } }
+        }
+    }
+
+    // Under the crosshair: "[E] Talk to Warden Mara" as a key cap and the action.
+    fn put_prompt { mut hud: Hud, text: []u8 } -> ! {
+        if text.len == 0 { return }
+        let ui = hud.ui
+        let scale = @as(f32, render::text_scale{ size = ui.body })
+        let split = split_key{ text }
+        let gap = scale * 4.0
+        let key_w = if split.key.len > 0 { render::measure_text{ text = split.key, size = ui.body } + scale * 6.0 + gap } else { 0.0 }
+        let rest_w = render::measure_text{ text = split.rest, size = ui.body }
+        let w = key_w + rest_w + ui.pad * 1.6
+        let h = ui.body + scale * 10.0
+        let x = math::floorf{ x = (ui.w - w) * 0.5 }
+        let y = math::floorf{ x = ui.h * 0.5 + 54.0 * ui.u }
+        try put{ &hud, item = render::HudItem::rect{ x, y, w, h, color = panel_color{} } }
+        let mut tx = x + ui.pad * 0.8
+        let ty = y + scale * 5.0
+        if split.key.len > 0 { tx = tx + try put_key{ &hud, x = tx, y = ty, size = ui.body, key = split.key, k = 1.0 } + gap }
+        try put_text{ &hud, x = tx, y = ty, size = ui.body, color = text_color{}, text = split.rest }
+    }
+
+    struct KeyText { key: []u8, rest: []u8 }
+
+    // "[E] Talk to Mara" -> key "E", rest "Talk to Mara"; no brackets: no key.
+    fn split_key { text: []u8 } -> KeyText {
+        if text.len > 2 and text[0] == '[' {
+            for c at i in text {
+                if c != ']' { continue }
+                let mut rest = i + 1
+                while rest < text.len and text[rest] == ' ' { rest = rest + 1 }
+                return KeyText{ key = text[1..i], rest = text[rest..] }
+            }
+        }
+        return KeyText{ key = "", rest = text }
+    }
+
+    // Bottom: the controls, keys in the accent colour, while no dialogue is open.
+    fn put_hint { mut hud: Hud } -> ! {
+        let ui = hud.ui
+        let keys: [7][]u8 = ["WASD", "Shift", "Space", "E", "Tab", "F5", "F9"]
+        let labels: [7][]u8 = ["move", "run", "jump", "use", "items", "save", "load"]
+        let size = ui.small
+        let scale = @as(f32, render::text_scale{ size })
+        let char_w = scale * 8.0
+        let mut total: f32 = 0.0
+        for k at i in keys { total = total + render::measure_text{ text = k, size } + char_w + render::measure_text{ text = labels[i], size } }
+        total = total + char_w * 2.5 * 6.0
+        let mut x = math::floorf{ x = (ui.w - total) * 0.5 }
+        let y = ui.h - ui.pad - size
+        for k at i in keys {
+            try put_text{ &hud, x, y, size, color = fade{ c = accent_color{}, k = 0.9 }, text = k }
+            x = x + render::measure_text{ text = k, size } + char_w
+            try put_text{ &hud, x, y, size, color = fade{ c = dim_color{}, k = 0.9 }, text = labels[i] }
+            x = x + render::measure_text{ text = labels[i], size } + char_w * 2.5
+        }
+    }
+
+    // Bottom: the speaker in the accent colour, the line wrapped, then the numbered choices with
+    // their numbers as key caps.
+    fn put_dialogue { mut hud: Hud, speaker: []u8, line: []u8, choices: [][]u8, scratch: *mut arena::Arena } -> ! {
+        let ui = hud.ui
+        let scale = @as(f32, render::text_scale{ size = ui.body })
+        let w = math::floorf{ x = math::min{ a = ui.w - ui.pad * 2.0, b = 880.0 * ui.u } }
+        let inner = w - ui.pad * 2.4
+        let columns = count_columns{ width = inner, size = ui.body }
+        let said = try wrap_text{ text = line, columns, heap = scratch }
+        // Each choice: its number as a key cap, its text wrapped beside it.
+        let key_w = render::measure_text{ text = "0", size = ui.body } + scale * 6.0 + scale * 5.0
+        let choice_cols = count_columns{ width = inner - key_w, size = ui.body }
+        let texts = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap = scratch, count = choices.len }
+        let keys = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap = scratch, count = choices.len }
+        let mut choices_h: f32 = 0.0
+        for c at i in choices {
+            let split = split_number{ text = c }
+            keys[i] = split.key
+            texts[i] = try wrap_text{ text = split.rest, columns = choice_cols, heap = scratch }
+            choices_h = choices_h + measure_lines{ text = texts[i], size = ui.body } + scale * 7.0
+        }
+        let name_h = ui.title + scale * 5.0
+        let h = scale * 9.0 + name_h + measure_lines{ text = said, size = ui.body } + scale * 10.0 + choices_h + scale * 4.0
+        let x = math::floorf{ x = (ui.w - w) * 0.5 }
+        let y = math::floorf{ x = ui.h - ui.pad * 1.5 - h }
+        try put_panel{ &hud, x, y, w, h, k = 1.0 }
+        let tx = x + ui.pad * 1.2
+        let mut ty = y + scale * 9.0
+        try put_text{ &hud, x = tx, y = ty, size = ui.title, color = accent_color{}, text = speaker }
+        ty = ty + name_h
+        try put_lines{ &hud, x = tx, y = ty, size = ui.body, color = text_color{}, text = said }
+        ty = ty + measure_lines{ text = said, size = ui.body } + scale * 6.0
+        // A thin divider between the line and the choices.
+        try put{ &hud, item = render::HudItem::rect{ x = tx, y = ty, w = inner, h = @max(math::floorf{ x = ui.u }, 1.0), color = fade{ c = accent_color{}, k = 0.3 } } }
+        ty = ty + scale * 6.0
+        for text at i in texts {
+            _ = try put_key{ &hud, x = tx, y = ty + scale * 1.0, size = ui.body, key = keys[i], k = 1.0 }
+            try put_lines{ &hud, x = tx + key_w, y = ty + scale * 1.0, size = ui.body, color = text_color{}, text }
+            ty = ty + measure_lines{ text, size = ui.body } + scale * 7.0
+        }
+    }
+
+    // "1. I'll bring it back." -> key "1", rest "I'll bring it back."
+    fn split_number { text: []u8 } -> KeyText {
+        for c at i in text {
+            if c >= '0' and c <= '9' { continue }
+            if c == '.' and i > 0 {
+                let mut rest = i + 1
+                while rest < text.len and text[rest] == ' ' { rest = rest + 1 }
+                return KeyText{ key = text[..i], rest = text[rest..] }
+            }
+            break
+        }
+        return KeyText{ key = "", rest = text }
+    }
+
+    // Left: the inventory, a line an item, counts right-aligned.
+    fn put_inventory { mut hud: Hud, lines: [][]u8 } -> ! {
+        let ui = hud.ui
+        let scale = @as(f32, render::text_scale{ size = ui.body })
+        let lh = render::line_height{ size = ui.body } + scale * 3.0
+        let w = math::floorf{ x = 320.0 * ui.u }
+        let rows = @max(lines.len, 1)
+        let h = scale * 9.0 + ui.title + scale * 8.0 + lh * @as(f32, rows) + scale * 4.0
+        let x = ui.pad
+        let y = math::floorf{ x = ui.h * 0.5 - h * 0.5 }
+        try put_panel{ &hud, x, y, w, h, k = 1.0 }
+        let tx = x + ui.pad * 0.9
+        let right = x + w - ui.pad * 0.9
+        let mut ty = y + scale * 9.0
+        try put_text{ &hud, x = tx, y = ty, size = ui.title, color = accent_color{}, text = "Inventory" }
+        let tab: []u8 = "Tab"
+        let tab_w = render::measure_text{ text = tab, size = ui.small }
+        try put_text{ &hud, x = right - tab_w, y = ty + (ui.title - ui.small) * 0.5, size = ui.small, color = dim_color{}, text = tab }
+        ty = ty + ui.title + scale * 4.0
+        try put{ &hud, item = render::HudItem::rect{ x = tx, y = ty, w = right - tx, h = @max(math::floorf{ x = ui.u }, 1.0), color = fade{ c = accent_color{}, k = 0.3 } } }
+        ty = ty + scale * 4.0
+        if lines.len == 0 {
+            try put_text{ &hud, x = tx, y = ty + scale * 1.5, size = ui.body, color = dim_color{}, text = "Nothing yet" }
+            return
+        }
+        for line in lines {
+            let split = split_count{ text = line }
+            // A small diamond-ish bullet: a square in the accent colour.
+            try put{ &hud, item = render::HudItem::rect{ x = tx, y = ty + scale * 1.5 + ui.body * 0.5 - scale, w = scale * 2.0, h = scale * 2.0, color = fade{ c = accent_color{}, k = 0.8 } } }
+            try put_text{ &hud, x = tx + scale * 6.0, y = ty + scale * 1.5, size = ui.body, color = text_color{}, text = split.key }
+            if split.rest.len > 0 {
+                let cw = render::measure_text{ text = split.rest, size = ui.body }
+                try put_text{ &hud, x = right - cw, y = ty + scale * 1.5, size = ui.body, color = accent_color{}, text = split.rest }
+            }
+            ty = ty + lh
+        }
+    }
+
+    // "Old coin x5" -> key "Old coin", rest "x5"; no count: rest "".
+    fn split_count { text: []u8 } -> KeyText {
+        let mut i = text.len
+        while i > 0 and text[i - 1] >= '0' and text[i - 1] <= '9' { i = i - 1 }
+        if i < text.len and i >= 2 and text[i - 1] == 'x' and text[i - 2] == ' ' {
+            return KeyText{ key = text[..i - 2], rest = text[i - 1..] }
+        }
+        return KeyText{ key = text, rest = "" }
+    }
+
+    // ---- text
+
+    // How many glyphs fit in `width` pixels at `size`.
+    fn count_columns { width: f32, size: f32 } -> usize {
+        let advance = @as(f32, render::text_scale{ size } * render::GLYPH_SIZE)
+        return @max(@as(usize, @max(width, 0.0) / advance), 1)
+    }
+
+    // `text` with spaces turned into line breaks so no line is longer than `columns` (a word
+    // longer than a line stays whole). The copy lives in `heap`.
+    fn wrap_text { text: []u8, columns: usize, heap: *mut arena::Arena } -> ![]u8 {
+        let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        let mut start: usize = 0
+        let mut space: ?usize = null
+        for i in 0..out.len {
+            let c = out[i]
+            if c == '\n' {
+                start = i + 1
+                space = null
+                continue
+            }
+            if i - start >= columns {
+                if c == ' ' {
+                    out[i] = '\n'
+                    start = i + 1
+                    space = null
+                    continue
+                }
+                if space is some{ value = s } {
+                    out[s] = '\n'
+                    start = s + 1
+                    space = null
+                }
+            }
+            if c == ' ' { space = i }
+        }
+        return out
+    }
+}

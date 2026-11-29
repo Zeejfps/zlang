@@ -1,0 +1,208 @@
+// The view's trial: proves engine/slice/view without physics. Loads the slice's content and the
+// valley's terrain, the world with the real ground, a headless renderer and view::load_assets;
+// then plays "The Lost Lantern" through game::Input and a stand-in sync (play.ctx) and, at each
+// named state, draws view::build_frame and writes out/NAME.png:
+//
+//   start       the player start, looking at the outpost
+//   outpost     at the fire facing Mara: campfire, cabin, crates; the talk prompt
+//   dialogue    talking to Mara: the dialogue panel and its choices
+//   quest       quest accepted: tracker and toast
+//   mine_mouth  in front of the mine, looking in
+//   corridor    inside the corridor (interior light, no sun)
+//   chamber     the chamber: the sentinel awake and glowing, the lantern on its crate, the prompt
+//   inventory   the inventory open (coins, an apple, the lantern), the lantern carried
+//   return      outside again, the sentinel following
+//
+//   kotor/tools/ctxc run engine/trials/view_demo [-- --size WxH] [--only NAME]
+//
+// Run from the repository's root (content, shaders and out/ are found from there). Exits 0 when
+// every state was reached and every PNG written.
+error bad_args{ why: []u8 }
+
+struct Options { width: u32, height: u32, only: ?[]u8 }
+
+fn parse_u32 { s: []u8 } -> ?u32 {
+    if s.len == 0 or s.len > 9 { return null }
+    let mut n: u32 = 0
+    for c in s {
+        if c < '0' or c > '9' { return null }
+        n = n * 10 + @as(u32, c - '0')
+    }
+    return n
+}
+
+fn parse_options { args: Args } -> !Options {
+    let mut o = Options{ width = 1280, height = 720, only = null }
+    let mut i: usize = 0
+    while i < args.len {
+        let a = args[i]
+        if i + 1 >= args.len { return bad_args{ why = "view_demo [--size WxH] [--only NAME]" } }
+        let v = args[i + 1]
+        if a == "--only" {
+            o.only = v
+        } else if a == "--size" {
+            let mut x: ?usize = null
+            for c at k in v { if c == 'x' and x == null { x = k } }
+            let at = x ifnull { return bad_args{ why = "--size WxH" } }
+            o.width = parse_u32{ s = v[..at] } ifnull { return bad_args{ why = "--size WxH" } }
+            o.height = parse_u32{ s = v[at + 1..] } ifnull { return bad_args{ why = "--size WxH" } }
+            if o.width == 0 or o.height == 0 { return bad_args{ why = "--size WxH" } }
+        } else {
+            return bad_args{ why = "view_demo [--size WxH] [--only NAME]" }
+        }
+        i = i + 2
+    }
+    return o
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut gpu: render::Gpu, args: Args } -> !i32 {
+    let opts = try parse_options{ args }
+    let mut h = heap::new{ &mem }
+    let mut recs = try data::reserve_arena{ &mem, size = 128 << 20 }
+    defer data::release_arena{ &mem, a = &recs }
+    let mut scratch = try data::reserve_arena{ &mem, size = 64 << 20 }
+    defer data::release_arena{ &mem, a = &scratch }
+    // Errors name records by bytes in the arenas: report one before they are released.
+    run{ &io, &fs, &mem, gpu, &h, &recs, &scratch, opts } iferr err{ error } {
+        let mut e = io::to_stderr{ &io }
+        _ = @fmt(&e, "view_demo: FAIL: {}\n", error)
+        return 1
+    }
+    return 0
+}
+
+// What a shot needs besides the world: the renderer, the assets, the terrain, where to write.
+struct Shots { written: u32, only: ?[]u8, out_dir: []u8 }
+
+fn run { mut io: Io, mut fs: Fs, mut mem: Mem, gpu: render::Gpu, mut h: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, opts: Options } -> ! {
+    let out_dir: []u8 = "engine/trials/view_demo/out"
+    fs::make_dir{ &fs, path = out_dir } iferr err{ error } {
+        if not (error is fs::exists) { return error }
+    }
+    let set = try data::load_records{ &fs, heap = &recs, dir = "engine/slice/content/terrain" }
+    let land = try terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set }
+    defer terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = land }
+    let mut play = stage::Play{
+        world = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = "engine/slice/content", ground = world::sample_height{ terrain = land.terrain, _ } },
+        terrain = land.terrain,
+    }
+    defer game::free_world{ world = &play.world }
+    let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{ width = opts.width, height = opts.height, headless = true, title = "view_demo", .. } }
+    defer render::destroy{ &r }
+    let mut assets = try view::load_assets{ &r, world = play.world, land, heap = &h }
+    defer view::free_assets{ &assets }
+    _ = @fmt(&io, "view_demo: {} mesh records, {} glow meshes, {} static instances, {} baked; {}x{}\n",
+        assets.meshes.len, assets.glows.len, assets.statics.len, assets.baked.len, opts.width, opts.height)
+    let mut shots = Shots{ written = 0, only = opts.only, out_dir }
+    try play_shots{ &io, &fs, &r, &play, assets, land, &scratch, &shots }
+    if shots.written == 0 { return bad_args{ why = "--only names no shot" } }
+    _ = @fmt(&io, "view_demo: wrote {} shot(s) to {}\n", shots.written, out_dir)
+}
+
+// Draws the frame of the world as it is and writes out/NAME.png (unless --only names another).
+fn take_shot {
+    mut io: Io, mut fs: Fs, mut r: render::Renderer, play: stage::Play, assets: view::Assets, land: terrain::Loaded,
+    mut scratch: arena::Arena, mut shots: Shots, name: []u8, alpha: f32,
+} -> ! {
+    if shots.only is some{ value = o } { if o != name { return } }
+    let mark = arena::mark{ heap = scratch }
+    let frame = try view::build_frame{ world = play.world, assets, land, alpha, look = view::Look{ .. }, size = render::output_size{ r }, scratch = &scratch }
+    // Twice: the first frame of a fresh renderer has no shadow history to settle (none needed,
+    // but it also proves a second frame from the same data is the same).
+    try render::draw_frame{ &r, frame }
+    try render::draw_frame{ &r, frame }
+    let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+    try @fmt(&b, "{}/{}.png", shots.out_dir, name)
+    let path: []u8 = try list::take{ list = &b.bytes }
+    try render::save_screenshot{ &r, &fs, path }
+    _ = @fmt(&io, "  {:<11} tick {:>5}  {} instances, {} lights, {} HUD items, interior {}  -> {}\n",
+        name, game::find_tick{ world = play.world }, frame.instances.len, frame.lights.len, frame.hud.len, frame.interior, path)
+    arena::restore{ heap = &scratch, to = mark }
+    shots.written = shots.written + 1
+}
+
+fn play_shots {
+    mut io: Io, mut fs: Fs, mut r: render::Renderer, mut play: stage::Play, assets: view::Assets, land: terrain::Loaded,
+    mut scratch: arena::Arena, mut shots: Shots,
+} -> ! {
+    let quest = try stage::find_named{ world = play.world, name = "lost_lantern" }
+    let mara = try stage::find_named{ world = play.world, name = "mara" }
+    let lantern = try stage::find_named{ world = play.world, name = "lantern" }
+    let sentinel = try stage::find_named{ world = play.world, name = "sentinel" }
+
+    // start: as loaded, one quiet tick.
+    try stage::run_idle{ &play, ticks = 1 }
+    try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "start", alpha = 1.0 }
+
+    // outpost: a coin by the fire on the way, then at the fire's east side, facing Mara.
+    try stage::walk_to{ &play, cx = 0, cy = 0, x = 37.6, y = 25.4, run = false }
+    try stage::interact_with{ &play, id = try stage::find_named{ world = play.world, name = "coin_1" } }
+    try stage::walk_to{ &play, cx = 0, cy = 0, x = 41.3, y = 29.3, run = false }
+    try stage::run_idle{ &play, ticks = 30 }
+    try stage::aim_at{ &play, id = mara }
+    try stage::turn_by{ &play, yaw = 0.12, pitch = -0.06 }
+    try stage::expect{ ok = game::find_target{ world = play.world } == mara, what = "the crosshair stays on Mara" }
+    try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "outpost", alpha = 1.0 }
+
+    // dialogue: E on Mara.
+    try stage::run_tick{ &play, input = game::Input{ interact = true, .. } }
+    try stage::expect{ ok = data::has_row{ table = play.world.now.talks, id = play.world.player }, what = "talking to Mara" }
+    try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "dialogue", alpha = 1.0 }
+
+    // quest: accept; turn west to the path; the toast at full strength.
+    try stage::choose{ &play, n = 1 }
+    try stage::expect{ ok = stage::find_stage{ world = play.world, quest } == 10, what = "the quest is accepted" }
+    try stage::face_angles{ &play, yaw = 3.5, pitch = -0.03 }
+    try stage::run_idle{ &play, ticks = 30 }
+    try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "quest", alpha = 1.0 }
+
+    // mine_mouth: along the path (a coin and an apple on the way), 7 m out from the mouth.
+    try stage::walk_to{ &play, cx = 0, cy = 0, x = 14.6, y = 33.8, run = true }
+    try stage::interact_with{ &play, id = try stage::find_named{ world = play.world, name = "coin_2" } }
+    try stage::walk_to{ &play, cx = 0, cy = 0, x = 2.6, y = 35.4, run = true }
+    try stage::interact_with{ &play, id = try stage::find_named{ world = play.world, name = "apple_2" } }
+    try stage::walk_to{ &play, cx = -1, cy = 0, x = 100.6, y = 40.0, run = true }
+    try stage::interact_with{ &play, id = try stage::find_named{ world = play.world, name = "coin_3" } }
+    try stage::walk_to{ &play, cx = -1, cy = 0, x = 82.0, y = 41.0, run = true }
+    try stage::face_pos{ &play, at = world::make_pos{ cx = -1, cy = 0, x = 66.0, y = 44.0, z = 14.2 } }
+    try stage::run_idle{ &play, ticks = 2 }
+    try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "mine_mouth", alpha = 1.0 }
+
+    // corridor: 2 m short of the trigger, looking in.
+    try stage::walk_to{ &play, cx = -1, cy = 0, x = 66.0, y = 44.0, run = false }
+    try stage::face_angles{ &play, yaw = math::PI, pitch = -0.04 }
+    try stage::run_idle{ &play, ticks = 2 }
+    try stage::expect{ ok = data::has_row{ table = play.world.now.dormant, id = sentinel }, what = "the sentinel sleeps before the trigger" }
+    try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "corridor", alpha = 1.0 }
+
+    // chamber: through the trigger (the sentinel wakes), round to the lantern's west side, so
+    // the sentinel trailing from the east hangs beyond the lantern.
+    try stage::walk_to{ &play, cx = -1, cy = 0, x = 52.0, y = 44.0, run = false }
+    try stage::expect{ ok = not data::has_row{ table = play.world.now.dormant, id = sentinel }, what = "the sentinel woke" }
+    try stage::walk_to{ &play, cx = -1, cy = 0, x = 50.5, y = 47.0, run = false }
+    try stage::walk_to{ &play, cx = -1, cy = 0, x = 44.2, y = 46.8, run = false }
+    try stage::run_idle{ &play, ticks = 90 }
+    try stage::aim_at{ &play, id = lantern }
+    try stage::turn_by{ &play, yaw = 0.0, pitch = 0.24 }
+    try stage::expect{ ok = game::find_target{ world = play.world } == lantern, what = "the crosshair stays on the lantern" }
+    try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "chamber", alpha = 1.0 }
+
+    // inventory: the lantern taken, Tab, looking back down the chamber.
+    try stage::run_tick{ &play, input = game::Input{ interact = true, .. } }
+    try stage::expect{ ok = stage::find_stage{ world = play.world, quest } == 20, what = "the lantern is held" }
+    try stage::face_angles{ &play, yaw = -0.6, pitch = -0.1 }
+    try stage::toggle_inventory{ &play }
+    try stage::run_idle{ &play, ticks = 20 }
+    try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "inventory", alpha = 1.0 }
+
+    // return: back out and down the path; turned round to see the sentinel following.
+    try stage::toggle_inventory{ &play }
+    try stage::walk_to{ &play, cx = -1, cy = 0, x = 60.0, y = 44.0, run = false }
+    try stage::walk_to{ &play, cx = -1, cy = 0, x = 84.0, y = 43.0, run = true }
+    try stage::walk_to{ &play, cx = -1, cy = 0, x = 104.0, y = 39.2, run = true }
+    try stage::run_idle{ &play, ticks = 40 }
+    try stage::face_pos{ &play, at = try stage::find_focus{ world = play.world, id = sentinel } }
+    try stage::face_angles{ &play, yaw = (data::get_row{ table = play.world.now.players, id = play.world.player } ifnull game::Player{ yaw = 0.0, pitch = 0.0, inventory_open = false }).yaw + 0.25, pitch = 0.02 }
+    try stage::run_idle{ &play, ticks = 1 }
+    try take_shot{ &io, &fs, &r, play, assets, land, &scratch, &shots, name = "return", alpha = 0.5 }
+}

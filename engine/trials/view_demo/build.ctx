@@ -1,0 +1,18 @@
+// The view's trial: `kotor/tools/ctxc run engine/trials/view_demo [-- --size WxH] [--only NAME]`
+// loads the slice's content and terrain, puts the world into named states through game logic and
+// a stand-in sync (no physics), and writes a PNG of view::build_frame for each to out/.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "view_demo", root = "." }
+    build::add_sources{ &b, exe, dir = "../../base" }
+    build::add_sources{ &b, exe, dir = "../../world" }
+    build::add_sources{ &b, exe, dir = "../../data" }
+    build::add_sources{ &b, exe, dir = "../../slice/game" }
+    build::add_sources{ &b, exe, dir = "../../slice/terrain" }
+    build::add_sources{ &b, exe, dir = "../../slice/view" }
+    build::add_sources{ &b, exe, dir = "../../platform" }
+    build::add_sources{ &b, exe, dir = "../../vk" }
+    build::add_sources{ &b, exe, dir = "../../render" }
+    build::add_sources{ &b, exe, dir = "../../render_vk" }
+    build::optimize{ &b, exe, level = 2 }
+    build::trace_calls{ &b, exe, on = true }
+}

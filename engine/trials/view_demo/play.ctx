@@ -1,0 +1,135 @@
+// The trial's stand-in for the shell (engine/trials/game_logic/play.ctx's, on the real terrain):
+// a physics sync without physics, and a scripted player that walks, looks, interacts and picks
+// dialogue choices through game::Input alone.
+namespace stage {
+    error check_failed{ what: []u8 }
+
+    fn expect { ok: bool, what: []u8 } -> ! {
+        if not ok { return check_failed{ what } }
+    }
+
+    // The game, the terrain the stand-in walks on, and the sentinel to watch.
+    struct Play { world: game::World, terrain: world::Terrain }
+
+    // ---- the stand-in sync
+    //   1. Teleport requests: the entity moves there (and its PrevTransform), the request goes.
+    //   2. Movers walk at their wish on the terrain; velocity = wish; always grounded.
+    //   3. Kinematic bodies reach their targets; Motion = the step's velocity.
+    fn run_stand_in_sync { mut world: game::World, terrain: world::Terrain } -> ! {
+        for id at i in data::view_ids{ table = world.now.teleports } {
+            let to = data::view_rows{ table = world.now.teleports }[i].to
+            if data::find_row{ table = world.now.transforms, id } is some{ value = t } { t.pos = to }
+            if data::find_row{ table = world.prev, id } is some{ value = p } { p.pos = to }
+        }
+        data::clear_rows{ table = &world.now.teleports }
+        for id at i in data::view_ids{ table = world.now.movers } {
+            let m = data::find_row{ table = world.now.movers, id } ifnull { continue }
+            let t = data::find_row{ table = world.now.transforms, id } ifnull { continue }
+            t.pos = world::offset_pos{ p = t.pos, d = math::vec3::scale{ v = m.wish, s = game::TICK } }
+            t.pos.z = world::sample_height{ terrain, pos = t.pos }
+            m.velocity = m.wish
+            m.grounded = true
+        }
+        for id at i in data::view_ids{ table = world.now.kinematics } {
+            let target = data::view_rows{ table = world.now.kinematics }[i].target
+            let t = data::find_row{ table = world.now.transforms, id } ifnull { continue }
+            let step = world::delta_pos{ a = target, b = t.pos }
+            t.pos = target
+            if data::find_row{ table = world.now.motions, id } is some{ value = m } {
+                m.linear = math::vec3::scale{ v = step, s = 1.0 / game::TICK }
+            }
+        }
+    }
+
+    fn run_tick { mut play: Play, input: game::Input } -> ! {
+        try game::step_logic{ world = &play.world, input }
+        try run_stand_in_sync{ world = &play.world, terrain = play.terrain }
+        try game::react_to_physics{ world = &play.world }
+    }
+
+    fn run_idle { mut play: Play, ticks: u32 } -> ! {
+        for _ in 0..ticks { try run_tick{ &play, input = game::Input{ .. } } }
+    }
+
+    fn find_named { world: game::World, name: []u8 } -> !data::Id {
+        return data::find_id_of{ set = world.records, name } ifnull { return check_failed{ what = name } }
+    }
+
+    fn find_player_pos { world: game::World } -> !world::Pos {
+        let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return check_failed{ what = "the player has a transform" } }
+        return t.pos
+    }
+
+    // Walks the player to `target` (horizontally), turning towards it each tick; at most 60 s.
+    fn walk_to { mut play: Play, cx: i32, cy: i32, x: f32, y: f32, run: bool } -> ! {
+        let target = world::make_pos{ cx, cy, x, y, z = 0.0 }
+        let pdef = play.world.defs.player
+        let speed = if run { pdef.run_speed } else { pdef.walk_speed }
+        for _ in 0..3600 {
+            let at = try find_player_pos{ world = play.world }
+            let d = world::delta_pos{ a = target, b = at }
+            let dist = math::sqrtf{ x = d.x * d.x + d.y * d.y }
+            if dist < 0.02 { return }
+            let p = data::get_row{ table = play.world.now.players, id = play.world.player } ifnull { return check_failed{ what = "the player has a Player row" } }
+            let yaw_delta = game::wrap_angle{ a = math::atan2f{ y = d.y, x = d.x } - p.yaw }
+            let forward = math::min{ a = 1.0, b = dist / (speed * game::TICK) }
+            try run_tick{ &play, input = game::Input{ move_forward = forward, yaw_delta, run, .. } }
+        }
+        return check_failed{ what = "walk_to: arrived within 60 s" }
+    }
+
+    // Turns the view (one tick) so the eye looks at `at`.
+    fn face_pos { mut play: Play, at: world::Pos } -> ! {
+        let eye = game::describe_eye{ world = play.world } ifnull { return check_failed{ what = "the player has an eye" } }
+        let d = world::delta_pos{ a = at, b = eye.pos }
+        let flat = math::sqrtf{ x = d.x * d.x + d.y * d.y }
+        let yaw_delta = game::wrap_angle{ a = math::atan2f{ y = d.y, x = d.x } - eye.yaw }
+        let pitch_delta = math::atan2f{ y = d.z, x = flat } - eye.pitch
+        try run_tick{ &play, input = game::Input{ yaw_delta, pitch_delta, .. } }
+    }
+
+    // Turns the view (one tick) to a yaw (radians from +X towards +Y) and pitch.
+    fn face_angles { mut play: Play, yaw: f32, pitch: f32 } -> ! {
+        let eye = game::describe_eye{ world = play.world } ifnull { return check_failed{ what = "the player has an eye" } }
+        try run_tick{ &play, input = game::Input{ yaw_delta = game::wrap_angle{ a = yaw - eye.yaw }, pitch_delta = pitch - eye.pitch, .. } }
+    }
+
+    // Turns the view (one tick) by yaw and pitch deltas (radians).
+    fn turn_by { mut play: Play, yaw: f32, pitch: f32 } -> ! {
+        try run_tick{ &play, input = game::Input{ yaw_delta = yaw, pitch_delta = pitch, .. } }
+    }
+
+    // The entity's focus point (where interaction aims).
+    fn find_focus { world: game::World, id: data::Id } -> !world::Pos {
+        let t = data::get_row{ table = world.now.transforms, id } ifnull { return check_failed{ what = "the target has a transform" } }
+        let inst = data::get_row{ table = world.now.instances, id } ifnull { return check_failed{ what = "the target is an instance" } }
+        let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { return check_failed{ what = "the target has a definition" } }
+        return world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
+    }
+
+    // Looks at the entity, checks the crosshair is on it.
+    fn aim_at { mut play: Play, id: data::Id } -> ! {
+        try face_pos{ &play, at = try find_focus{ world = play.world, id } }
+        let aimed = game::find_target{ world = play.world } ifnull { return check_failed{ what = "aim_at: the crosshair is on something" } }
+        try expect{ ok = aimed == id, what = "aim_at: the crosshair is on the target" }
+    }
+
+    // Looks at the entity and presses E.
+    fn interact_with { mut play: Play, id: data::Id } -> ! {
+        try aim_at{ &play, id }
+        try run_tick{ &play, input = game::Input{ interact = true, .. } }
+    }
+
+    fn choose { mut play: Play, n: i32 } -> ! {
+        try run_tick{ &play, input = game::Input{ choice = n, .. } }
+    }
+
+    fn toggle_inventory { mut play: Play } -> ! {
+        try run_tick{ &play, input = game::Input{ toggle_inventory = true, .. } }
+    }
+
+    fn find_stage { world: game::World, quest: data::Id } -> i32 {
+        let q = data::get_row{ table = world.now.quests, id = quest } ifnull { return -1 }
+        return q.stage
+    }
+}

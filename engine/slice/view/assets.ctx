@@ -1,0 +1,282 @@
+// What the view uploads once: a lit mesh and emissive meshes per mesh record, a mesh per terrain
+// cell, and the static instances (cells and scatter). Built from the World's typed mesh
+// definitions (game::MeshDef), so terrain::build_def_mesh's one merged mesh isn't used: an
+// emissive part needs its own instance (Instance.emissive is per instance).
+namespace view {
+    // A mesh record's uploaded meshes: the parts with emissive 0 as one lit mesh, and one mesh
+    // per distinct emissive level (`glows[glow_at .. glow_at + glow_count]`).
+    struct DefMesh { mesh_def: data::Id, lit: ?render::MeshId, glow_at: u32, glow_count: u32 }
+
+    // An emissive part group: drawn with Instance.emissive = level x Drawable.emissive.
+    struct Glow { mesh: render::MeshId, level: f32 }
+
+    // GPU mesh handles: per mesh record (entities' and scatter definitions'), per terrain cell;
+    // and the static instances (terrain cells and scatter), built once.
+    struct Assets {
+        meshes: list::List(DefMesh, heap::Heap),
+        glows: list::List(Glow, heap::Heap),
+        statics: list::List(render::Instance, heap::Heap),
+        baked: list::List(Baked, heap::Heap),
+    }
+
+    // A static entity inside an Interior, its lit mesh with the sky's light baked into its vertex
+    // colours (interior.ctx): drawn instead of the shared mesh while the eye is outside, and only
+    // while the entity stands where it was baked.
+    struct Baked { entity: data::Id, pos: world::Pos, rot: math::Quat, lit: render::MeshId }
+
+    error missing_mesh{ def: data::Id, mesh: data::Id }
+
+    const WHITE: render::Color = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }
+
+    fn load_assets { mut r: render::Renderer, world: game::World, land: terrain::Loaded, heap: *mut heap::Heap } -> !Assets {
+        let mut a = Assets{
+            meshes = list::new(DefMesh){ realloc = heap::alloc, heap },
+            glows = list::new(Glow){ realloc = heap::alloc, heap },
+            statics = list::new(render::Instance){ realloc = heap::alloc, heap },
+            baked = list::new(Baked){ realloc = heap::alloc, heap },
+        }
+        fill_assets{ &r, &a, world, land, heap } iferr err{ error } {
+            free_assets{ assets = &a }
+            return error
+        }
+        return a
+    }
+
+    fn free_assets { mut assets: Assets } {
+        list::free{ list = &assets.meshes }
+        list::free{ list = &assets.glows }
+        list::free{ list = &assets.statics }
+        list::free{ list = &assets.baked }
+    }
+
+    fn fill_assets { mut r: render::Renderer, mut a: Assets, world: game::World, land: terrain::Loaded, heap: *mut heap::Heap } -> ! {
+        // Every mesh record, in definition order: entities' and scatter's alike.
+        for m in list::items{ list = world.defs.meshes } {
+            try upload_def_mesh{ &r, &a, def = m, heap }
+        }
+        // Terrain: one mesh per cell, drawn at the cell's south-west corner.
+        for f at k in land.terrain.fields {
+            let mesh = try terrain::build_cell_mesh(heap::Heap){ realloc = heap::alloc, heap, terrain = land.terrain, field = k }
+            defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap, mesh }
+            let id = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh } }
+            try list::push{ list = &a.statics, item = render::Instance{
+                mesh = id, pos = world::Pos{ cx = f.cx, cy = f.cy, x = 0.0, y = 0.0, z = 0.0 },
+                rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = WHITE, ..
+            } }
+        }
+        // Scatter: static instances of their definitions' lit meshes (no scatter part glows).
+        for p in land.placements {
+            let def = game::find_entity_def{ defs = world.defs, id = p.def } ifnull { return missing_mesh{ def = p.def, mesh = data::NONE } }
+            let dm = find_def_mesh{ assets = a, mesh_def = def.mesh } ifnull { return missing_mesh{ def = p.def, mesh = def.mesh } }
+            let mesh = dm.lit ifnull { continue }
+            // A little colour variation per instance, from its yaw's bits (terrain_view's rule).
+            let shade = 0.88 + 0.24 * @as(f32, math::f32_to_bits{ x = p.instance.yaw } & 0xFF) / 255.0
+            try list::push{ list = &a.statics, item = render::Instance{
+                mesh, pos = p.instance.pos,
+                rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = p.instance.yaw },
+                scale = math::vec3::splat{ s = p.instance.scale },
+                tint = render::Color{ r = shade, g = shade, b = shade, a = 1.0 }, ..
+            } }
+        }
+        // Static entities inside an Interior: the sky's light baked in.
+        for id at i in data::view_ids{ table = world.now.bodies } {
+            let body = data::view_rows{ table = world.now.bodies }[i]
+            let col = game::find_collision_def{ defs = world.defs, id = body.collision } ifnull { continue }
+            if col.body != game::BodyKind::fixed { continue }
+            let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
+            let inst = data::get_row{ table = world.now.instances, id } ifnull { continue }
+            let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
+            let m = game::find_mesh_def{ defs = world.defs, id = def.mesh } ifnull { continue }
+            try bake_entity{ &r, &a, world, id, t, def = m, heap }
+        }
+    }
+
+    // The entity's lit parts, boxes cut into cells of BAKE_STEP meters, each vertex's colour
+    // times the sky light at its place in the world; kept only if some vertex is darkened.
+    fn bake_entity { mut r: render::Renderer, mut a: Assets, world: game::World, id: data::Id, t: game::Transform, def: game::MeshDef, heap: *mut heap::Heap } -> ! {
+        let mut vertices = list::new(render::Vertex){ realloc = heap::alloc, heap }
+        defer list::free{ list = &vertices }
+        let mut indices = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &indices }
+        try build_parts{ parts = def.parts, level = 0.0, step = BAKE_STEP, &vertices, &indices, heap }
+        if indices.len == 0 { return }
+        let mut darkest: f32 = 1.0
+        for &v in list::items{ list = vertices } {
+            let at = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = v.pos } }
+            let k = find_sky_light{ world, p = at }
+            darkest = math::min{ a = darkest, b = k }
+            v.color = darken_rgba{ c = v.color, k }
+        }
+        if darkest > 0.98 { return }
+        let lit = try render::upload_mesh{ &r, mesh = render::MeshData{ vertices = list::items{ list = vertices }, indices = list::items{ list = indices } } }
+        try list::push{ list = &a.baked, item = Baked{ entity = id, pos = t.pos, rot = t.rot, lit } }
+    }
+
+    // An sRGB byte colour times k in linear light.
+    fn darken_rgba { c: render::Rgba8, k: f32 } -> render::Rgba8 {
+        return render::Rgba8{ r = darken_byte{ c = c.r, k }, g = darken_byte{ c = c.g, k }, b = darken_byte{ c = c.b, k }, a = c.a }
+    }
+
+    fn darken_byte { c: u8, k: f32 } -> u8 {
+        let lin = decode_channel{ x = @as(f32, c) / 255.0 } * k
+        let s = if lin <= 0.0031308 { lin * 12.92 } else { 1.055 * math::powf{ x = lin, y = 1.0 / 2.4 } - 0.055 }
+        return @round_saturate(u8, s * 255.0)
+    }
+
+    fn find_baked { assets: Assets, entity: data::Id } -> ?Baked {
+        for b in list::items{ list = assets.baked } {
+            if b.entity == entity { return b }
+        }
+        return null
+    }
+
+    fn find_def_mesh { assets: Assets, mesh_def: data::Id } -> ?DefMesh {
+        for m in list::items{ list = assets.meshes } {
+            if m.mesh_def == mesh_def { return m }
+        }
+        return null
+    }
+
+    // The parts with emissive 0 as one mesh, then one mesh per distinct emissive level, in the
+    // order the levels first appear.
+    fn upload_def_mesh { mut r: render::Renderer, mut a: Assets, def: game::MeshDef, heap: *mut heap::Heap } -> ! {
+        let mut dm = DefMesh{ mesh_def = def.id, lit = null, glow_at = @as(u32, a.glows.len), glow_count = 0 }
+        dm.lit = try upload_parts{ &r, parts = def.parts, level = 0.0, heap }
+        for p at i in def.parts {
+            if p.emissive <= 0.0 { continue }
+            let mut seen = false
+            for q in def.parts[..i] { if q.emissive == p.emissive { seen = true } }
+            if seen { continue }
+            let mesh = try upload_parts{ &r, parts = def.parts, level = p.emissive, heap } ifnull { continue }
+            try list::push{ list = &a.glows, item = Glow{ mesh, level = p.emissive } }
+            dm.glow_count = dm.glow_count + 1
+        }
+        try list::push{ list = &a.meshes, item = dm }
+    }
+
+    // The parts whose emissive is `level` (0: the lit ones, and any below 0) as one uploaded mesh;
+    // null when none has it.
+    fn upload_parts { mut r: render::Renderer, parts: []game::MeshPart, level: f32, heap: *mut heap::Heap } -> !?render::MeshId {
+        let mut vertices = list::new(render::Vertex){ realloc = heap::alloc, heap }
+        defer list::free{ list = &vertices }
+        let mut indices = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &indices }
+        try build_parts{ parts, level, step = 0.0, &vertices, &indices, heap }
+        if indices.len == 0 { return null }
+        let id = try render::upload_mesh{ &r, mesh = render::MeshData{ vertices = list::items{ list = vertices }, indices = list::items{ list = indices } } }
+        return id
+    }
+
+    // The parts whose emissive is `level` (0: the lit ones, and any below 0), in the entity's frame.
+    fn build_parts {
+        parts: []game::MeshPart, level: f32, step: f32, heap: *mut heap::Heap,
+        mut vertices: list::List(render::Vertex, heap::Heap), mut indices: list::List(u32, heap::Heap),
+    } -> ! {
+        for p in parts {
+            let lit = p.emissive <= 0.0
+            if (level <= 0.0 and not lit) or (level > 0.0 and p.emissive != level) { continue }
+            try add_part{ part = p, step, &vertices, &indices, heap }
+        }
+    }
+
+    // One part (GAME.md, Definition record shapes): the unit shape, scaled to `size`, turned by
+    // `rot`, centred on `at`. terrain/parts.ctx does the same from the records. `step` > 0 cuts a
+    // box's faces into cells about that size (for baking light into vertices).
+    fn add_part {
+        part: game::MeshPart, step: f32, heap: *mut heap::Heap,
+        mut vertices: list::List(render::Vertex, heap::Heap), mut indices: list::List(u32, heap::Heap),
+    } -> ! {
+        let c = part.color
+        let color = render::Rgba8{ r = @round_saturate(u8, c.x * 255.0), g = @round_saturate(u8, c.y * 255.0), b = @round_saturate(u8, c.z * 255.0), a = 255 }
+        let size = part.size
+        let rot = math::quat::normalize{ q = part.rot }
+        let mut scale = size
+        // A big box (a wall, a rock face) is cut into a grid and its vertex colours mottled, so it
+        // doesn't read as one flat slab.
+        let big = part.shape == game::Shape::box and @max(size.x, @max(size.y, size.z)) >= MOTTLE_SIZE
+        let grid = part.shape == game::Shape::box and (step > 0.0 or big)
+        let cell = if step > 0.0 { step } else { MOTTLE_STEP }
+        if grid { scale = math::vec3::splat{ s = 1.0 } }
+        let mesh = match part.shape {
+            box => if grid { try make_grid_box{ size, step = cell, color, heap } } else { try render::make_box(heap::Heap){ realloc = heap::alloc, heap, size = math::vec3::splat{ s = 1.0 }, color } },
+            sphere => try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap, radius = 0.5, segments = 20, rings = 12, color },
+            cylinder => try render::make_cylinder(heap::Heap){ realloc = heap::alloc, heap, radius = 0.5, height = 1.0, segments = 18, color },
+            cone => try terrain::make_cone(heap::Heap){ realloc = heap::alloc, heap, segments = 16, color },
+            capsule => {
+                scale = math::Vec3{ x = 1.0, y = size.y / @max(size.x, 0.0001), z = 1.0 }
+                try render::make_capsule(heap::Heap){ realloc = heap::alloc, heap, radius = size.x * 0.5, length = @max(size.z - size.x, 0.0), segments = 16, rings = 8, color }
+            },
+        }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap, mesh }
+        let base = @as(u32, vertices.len)
+        for p in mesh.vertices {
+            let pos = math::vec3::add{ a = part.at, b = math::quat::rotate{ q = rot, v = math::vec3::mul{ a = p.pos, b = scale } } }
+            let n = math::vec3::normalize{ v = math::Vec3{ x = p.normal.x / scale.x, y = p.normal.y / scale.y, z = p.normal.z / scale.z } }
+            let c = if big { darken_rgba{ c = p.color, k = find_mottle{ p = pos } } } else { p.color }
+            try list::push{ list = &vertices, item = render::Vertex{ pos, normal = math::quat::rotate{ q = rot, v = n }, color = c } }
+        }
+        for k in mesh.indices { try list::push{ list = &indices, item = base + k } }
+    }
+
+    // Big boxes' vertex colours vary by up to MOTTLE either way, by a hash of the vertex's
+    // place (cm) in the entity's frame: deterministic, and the same at a corner two faces share.
+    const MOTTLE_SIZE: f32 = 2.5
+    const MOTTLE_STEP: f32 = 1.25
+    const MOTTLE: f32 = 0.16
+
+    fn find_mottle { p: math::Vec3 } -> f32 {
+        let x = @trunc(u32, @round_saturate(i32, p.x * 100.0))
+        let y = @trunc(u32, @round_saturate(i32, p.y * 100.0))
+        let z = @trunc(u32, @round_saturate(i32, p.z * 100.0))
+        let mut h = (x *% 73856093) ^ (y *% 19349663) ^ (z *% 83492791)
+        h = (h ^ (h >> 15)) *% 0x2C1B3C6D
+        h = h ^ (h >> 12)
+        let f = @as(f32, h & 0xFFFF) / 65535.0
+        return 1.0 + MOTTLE * (2.0 * f - 1.0)
+    }
+
+    // A box of `size`, centred, each face a grid of cells about `step` meters (at most 64 a side).
+    fn make_grid_box { size: math::Vec3, step: f32, color: render::Rgba8, heap: *mut heap::Heap } -> !render::MeshBuffers {
+        let h = math::vec3::scale{ v = size, s = 0.5 }
+        let ex = make_axis_cells{ extent = size.x, step }
+        let ey = make_axis_cells{ extent = size.y, step }
+        let ez = make_axis_cells{ extent = size.z, step }
+        let quads = 2 * (ey * ez + ez * ex + ex * ey)
+        let verts = 2 * ((ey + 1) * (ez + 1) + (ez + 1) * (ex + 1) + (ex + 1) * (ey + 1))
+        let mut b = try render::begin_mesh(heap::Heap){ realloc = heap::alloc, heap, vertex_count = verts, index_count = quads * 6 }
+        let x = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 }
+        let y = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 }
+        let z = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }
+        // Each face: its normal n and edge directions u, v with u x v = n.
+        add_grid_face{ &b, n = x, u = y, v = z, hn = h.x, hu = h.y, hv = h.z, nu = ey, nv = ez, color }
+        add_grid_face{ &b, n = math::vec3::negate{ v = x }, u = z, v = y, hn = h.x, hu = h.z, hv = h.y, nu = ez, nv = ey, color }
+        add_grid_face{ &b, n = y, u = z, v = x, hn = h.y, hu = h.z, hv = h.x, nu = ez, nv = ex, color }
+        add_grid_face{ &b, n = math::vec3::negate{ v = y }, u = x, v = z, hn = h.y, hu = h.x, hv = h.z, nu = ex, nv = ez, color }
+        add_grid_face{ &b, n = z, u = x, v = y, hn = h.z, hu = h.x, hv = h.y, nu = ex, nv = ey, color }
+        add_grid_face{ &b, n = math::vec3::negate{ v = z }, u = y, v = x, hn = h.z, hu = h.y, hv = h.x, nu = ey, nv = ex, color }
+        return render::finish_mesh{ b }
+    }
+
+    fn make_axis_cells { extent: f32, step: f32 } -> usize {
+        return @as(usize, @clamp(math::ceilf{ x = extent / step }, 1.0, 64.0))
+    }
+
+    fn add_grid_face { mut b: render::MeshBuilder, n: math::Vec3, u: math::Vec3, v: math::Vec3, hn: f32, hu: f32, hv: f32, nu: usize, nv: usize, color: render::Rgba8 } {
+        let first = @as(u32, b.nv)
+        for j in 0..nv + 1 {
+            let sv = -hv + 2.0 * hv * @as(f32, j) / @as(f32, nv)
+            for i in 0..nu + 1 {
+                let su = -hu + 2.0 * hu * @as(f32, i) / @as(f32, nu)
+                let pos = math::vec3::add{ a = math::vec3::scale{ v = n, s = hn }, b = math::vec3::add{ a = math::vec3::scale{ v = u, s = su }, b = math::vec3::scale{ v, s = sv } } }
+                _ = render::add_vertex{ &b, pos, normal = n, color }
+            }
+        }
+        let row = @as(u32, nu + 1)
+        for j in 0..@as(u32, nv) {
+            for i in 0..@as(u32, nu) {
+                let a = first + j * row + i
+                render::add_quad{ &b, a, c1 = a + 1, c2 = a + 1 + row, d = a + row }
+            }
+        }
+    }
+}

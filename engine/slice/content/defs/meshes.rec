@@ -33,7 +33,7 @@ mesh #1103 mesh_lantern {
         { shape = "box", size = (0.02, 0.02, 0.2), at = (0.07, -0.07, 0.12), color = (0.22, 0.22, 0.24) },
         { shape = "box", size = (0.02, 0.02, 0.2), at = (-0.07, -0.07, 0.12), color = (0.22, 0.22, 0.24) },
         { shape = "cone", size = (0.19, 0.19, 0.08), at = (0.0, 0.0, 0.25), color = (0.22, 0.22, 0.24) },
-        { shape = "box", size = (0.02, 0.12, 0.02), at = (0.0, 0.0, 0.31), color = (0.22, 0.22, 0.24) },
+        { shape = "box", size = (0.02, 0.12, 0.02), at = (0.0, 0.0, 0.295), color = (0.22, 0.22, 0.24) },
     ]
 }
 
@@ -53,7 +53,8 @@ mesh #1105 mesh_apple {
     ]
 }
 
-// Stones in a ring, three crossed logs, embers and a two-cone flame.
+// Stones in a ring, three crossed logs, embers and a two-cone flame (the inner, brighter cone is
+// taller and thinner, so its tip shows above the outer one).
 mesh #1106 mesh_campfire {
     parts = [
         { shape = "sphere", size = (0.24, 0.2, 0.16), at = (0.55, 0.0, 0.06), color = (0.45, 0.44, 0.42) },
@@ -68,8 +69,8 @@ mesh #1106 mesh_campfire {
         { shape = "cylinder", size = (0.12, 0.12, 0.8), at = (0.0, 0.0, 0.1), rot = (0.7071, 0.0, 0.7071, 0.0), color = (0.33, 0.21, 0.12) },
         { shape = "cylinder", size = (0.12, 0.12, 0.8), at = (0.0, 0.0, 0.16), rot = (0.6124, -0.3536, 0.6124, 0.3536), color = (0.3, 0.19, 0.11) },
         { shape = "cylinder", size = (0.12, 0.12, 0.8), at = (0.0, 0.0, 0.22), rot = (0.6124, 0.3536, 0.6124, -0.3536), color = (0.35, 0.22, 0.12) },
-        { shape = "cone", size = (0.45, 0.45, 0.7), at = (0.0, 0.0, 0.5), color = (1.0, 0.55, 0.15), emissive = 4.0 },
-        { shape = "cone", size = (0.25, 0.25, 0.5), at = (0.0, 0.0, 0.45), color = (1.0, 0.85, 0.4), emissive = 6.0 },
+        { shape = "cone", size = (0.42, 0.42, 0.62), at = (0.0, 0.0, 0.44), color = (1.0, 0.45, 0.1), emissive = 3.0 },
+        { shape = "cone", size = (0.2, 0.2, 0.85), at = (0.0, 0.0, 0.55), color = (1.0, 0.82, 0.35), emissive = 5.0 },
     ]
 }
 
@@ -150,14 +151,15 @@ mesh #1111 mesh_pedestal {
 //   chamber:  inner x -29..-19, y -5..5, z 0..4 (centre (-24, 0) = cell (-1, 0) local (48, 44))
 // Walls, roofs and floors are 1 m rock (floors 0.5 m); the mouth (+X) stays open. A rock face
 // rings the mouth, rock fills the sides, a mound covers the roofs: one block of hill outside.
-// Timber frames hold the corridor and the chamber.
+// Timber frames hold the corridor and the chamber. The floors' tops stand 3 cm above z = 0 (the
+// collision's floor): the terrain's pad is at z = 0 under them, and the two z-fought.
 mesh #1112 mesh_mine_kit {
     parts = [
-        { shape = "box", size = (19.0, 5.0, 0.5), at = (-9.5, 0.0, -0.25), color = (0.3, 0.27, 0.24) },
+        { shape = "box", size = (19.0, 5.0, 0.53), at = (-9.5, 0.0, -0.235), color = (0.3, 0.27, 0.24) },
         { shape = "box", size = (19.0, 1.0, 3.0), at = (-9.5, 2.0, 1.5), color = (0.36, 0.33, 0.3) },
         { shape = "box", size = (19.0, 1.0, 3.0), at = (-9.5, -2.0, 1.5), color = (0.36, 0.33, 0.3) },
         { shape = "box", size = (19.0, 5.0, 1.0), at = (-9.5, 0.0, 3.5), color = (0.34, 0.31, 0.28) },
-        { shape = "box", size = (12.0, 12.0, 0.5), at = (-24.0, 0.0, -0.25), color = (0.3, 0.27, 0.24) },
+        { shape = "box", size = (12.0, 12.0, 0.53), at = (-24.0, 0.0, -0.235), color = (0.3, 0.27, 0.24) },
         { shape = "box", size = (1.0, 12.0, 4.0), at = (-29.5, 0.0, 2.0), color = (0.36, 0.33, 0.3) },
         { shape = "box", size = (12.0, 1.0, 4.0), at = (-24.0, 5.5, 2.0), color = (0.36, 0.33, 0.3) },
         { shape = "box", size = (12.0, 1.0, 4.0), at = (-24.0, -5.5, 2.0), color = (0.36, 0.33, 0.3) },
