@@ -308,5 +308,6 @@ Why: an agent can build content, playtest and debug the same way a person does.
 - **Actors:** animation (feeds physics and logic, so not render), shared skeletons and clips as their own assets, AI, world-wide navigation graph.
 - **Lighting and time of day:** fully dynamic implies dynamic GI or a flat-ambient look. Biggest renderer cost.
 - **Terrain:** format, LOD, editing.
-- Which third-person pieces besides vehicles?- Fast script iteration: run ctxlang in the engine (interpreter), or reload compiled modules while the game runs?
+- Which third-person pieces besides vehicles?
+- Fast script iteration: run ctxlang in the engine (interpreter), or reload compiled modules while the game runs?
 - Live link: do tools talk to a running game over a local socket, so edits show without a restart?
