@@ -1,0 +1,405 @@
+// json: a strict JSON reader (RFC 8259) for glTF's JSON chunk. std has none.
+//
+//   let doc = try json::parse(S){ realloc, &heap, text }
+//   defer json::free(S){ realloc, &heap, doc }
+//   let v = json::member{ doc, object = json::ROOT, key = "asset" } ifnull { ... }
+//
+// The text becomes a flat array of nodes in document order (a tape): a container is followed by
+// its children, an object's as key, value, key, value. Each node knows where its subtree ends
+// (`next`), so a reader skips a value in one step, and its span in the text, so a value's raw
+// JSON (glTF's `extras`) is a slice of the text. Strings stay in the text, escapes and all, and
+// are decoded on demand (`read_string`, `string_equals`). Nesting has no limit: the parser keeps
+// its open containers in a list, not on the call stack.
+//
+// Strict: one value, then only whitespace; no comments, trailing commas, leading zeros, BOM,
+// lone surrogates, control characters in strings, or keys repeated in an object. The text must
+// be UTF-8.
+namespace json {
+    error syntax{ at: usize, why: []u8 }
+
+    enum Kind: u8 { nothing, boolean, number, string, array, object }
+
+    struct Node {
+        kind: Kind,
+        // The value's bytes in the text: a string's include its quotes.
+        start: u32,
+        end: u32,
+        // The node after this one's subtree.
+        next: u32,
+        // An array's elements, an object's members (key and value count once).
+        count: u32,
+        number: f64,
+        truth: bool,
+        // A string with a backslash in it: compare and copy through the decoder.
+        escaped: bool,
+    }
+
+    struct Doc { text: []u8, nodes: []mut Node }
+
+    // The document's value is the first node.
+    const ROOT: u32 = 0
+
+    fn parse(S) { realloc: alloc::Fn(S), mut heap: S, text: []u8 } -> !Doc {
+        if text.len >= 0xFFFFFFFF { return syntax{ at = 0, why = "a text over 4 GiB" } }
+        if text.len >= 3 and text[0] == 0xEF and text[1] == 0xBB and text[2] == 0xBF {
+            return syntax{ at = 0, why = "a byte order mark (JSON text has none)" }
+        }
+        _ = utf8::from{ bytes = text } iferr err{ error } {
+            if error is utf8::invalid{ at } { return syntax{ at, why = "not UTF-8" } }
+            return syntax{ at = 0, why = "not UTF-8" }
+        }
+        let mut nodes = list::new(Node, S){ realloc, heap = &heap }
+        let mut open = list::new(u32, S){ realloc, heap = &heap }
+        defer list::free{ list = &open }
+        parse_into{ text, &nodes, &open } iferr err{ error } {
+            list::free{ list = &nodes }
+            return error
+        }
+        let out = list::take{ list = &nodes } iferr err{ error } {
+            list::free{ list = &nodes }
+            return error
+        }
+        return Doc{ text, nodes = out }
+    }
+
+    fn free(S) { realloc: alloc::Fn(S), mut heap: S, doc: Doc } {
+        if doc.nodes.len > 0 { _ = alloc::resize(Node, S){ realloc, &heap, mem = doc.nodes, count = 0 } }
+    }
+
+    fn parse_into(S) { text: []u8, mut nodes: list::List(Node, S), mut open: list::List(u32, S) } -> ! {
+        let mut pos = skip_space{ text, from = 0 }
+        // Each turn reads one value at `pos`, then closes what that value ends.
+        while true {
+            if pos >= text.len { return syntax{ at = pos, why = "a value was expected, the text ended" } }
+            let at = @as(u32, nodes.len)
+            try count_in_parent{ &nodes, open = list::items{ list = open } }
+            let c = text[pos]
+            if c == '{' or c == '[' {
+                let kind = if c == '{' { Kind::object } else { Kind::array }
+                try list::push{ list = &nodes, item = Node{ kind, start = @as(u32, pos), end = 0, next = 0, count = 0, number = 0.0, truth = false, escaped = false } }
+                try list::push{ list = &open, item = at }
+                pos = skip_space{ text, from = pos + 1 }
+                let close: u8 = if c == '{' { '}' } else { ']' }
+                if pos < text.len and text[pos] == close {
+                    pos = pos + 1
+                    try close_top{ text, &nodes, &open, end = pos }
+                } else {
+                    if c == '{' {
+                        pos = try read_key{ text, &nodes, from = pos }
+                    }
+                    continue
+                }
+            } else if c == '"' {
+                let s = try scan_string{ text, from = pos }
+                try list::push{ list = &nodes, item = Node{ kind = Kind::string, start = @as(u32, pos), end = @as(u32, s.end), next = at + 1, count = 0, number = 0.0, truth = false, escaped = s.escaped } }
+                pos = s.end
+            } else if c == '-' or (c >= '0' and c <= '9') {
+                let end = try scan_number{ text, from = pos }
+                let v = utf8::parse_f64{ s = utf8::String{ bytes = text[pos..end] } } ifnull {
+                    return syntax{ at = pos, why = "a number too large for f64" }
+                }
+                try list::push{ list = &nodes, item = Node{ kind = Kind::number, start = @as(u32, pos), end = @as(u32, end), next = at + 1, count = 0, number = v, truth = false, escaped = false } }
+                pos = end
+            } else if starts_with{ text, from = pos, word = "true" } {
+                try list::push{ list = &nodes, item = Node{ kind = Kind::boolean, start = @as(u32, pos), end = @as(u32, pos + 4), next = at + 1, count = 0, number = 0.0, truth = true, escaped = false } }
+                pos = pos + 4
+            } else if starts_with{ text, from = pos, word = "false" } {
+                try list::push{ list = &nodes, item = Node{ kind = Kind::boolean, start = @as(u32, pos), end = @as(u32, pos + 5), next = at + 1, count = 0, number = 0.0, truth = false, escaped = false } }
+                pos = pos + 5
+            } else if starts_with{ text, from = pos, word = "null" } {
+                try list::push{ list = &nodes, item = Node{ kind = Kind::nothing, start = @as(u32, pos), end = @as(u32, pos + 4), next = at + 1, count = 0, number = 0.0, truth = false, escaped = false } }
+                pos = pos + 4
+            } else {
+                return syntax{ at = pos, why = "a value was expected" }
+            }
+            // After a value: a comma (then the next value or key) or the end of a container.
+            while true {
+                pos = skip_space{ text, from = pos }
+                if open.len == 0 {
+                    if pos != text.len { return syntax{ at = pos, why = "text after the value" } }
+                    return
+                }
+                let top = list::items{ list = open }[open.len - 1]
+                let in_object = list::items{ list = nodes }[top].kind == Kind::object
+                if pos >= text.len { return syntax{ at = pos, why = "the text ended inside an array or object" } }
+                let c2 = text[pos]
+                if c2 == ',' {
+                    pos = skip_space{ text, from = pos + 1 }
+                    if in_object { pos = try read_key{ text, &nodes, from = pos } }
+                    break
+                }
+                let close: u8 = if in_object { '}' } else { ']' }
+                if c2 != close {
+                    return syntax{ at = pos, why = if in_object { "',' or '}' was expected" } else { "',' or ']' was expected" } }
+                }
+                pos = pos + 1
+                try close_top{ text, &nodes, &open, end = pos }
+            }
+        }
+    }
+
+    // A value starts: count it in the container it is in, if any (an object's key is not counted;
+    // its value is).
+    fn count_in_parent(S) { mut nodes: list::List(Node, S), open: []u32 } -> ! {
+        if open.len == 0 { return }
+        let top = open[open.len - 1]
+        let items = list::items{ list = nodes }
+        items[top].count = items[top].count + 1
+    }
+
+    // At a key's opening quote (after whitespace): pushes the key, eats the ':' and the
+    // whitespace after it, and returns where the value starts.
+    fn read_key(S) { text: []u8, mut nodes: list::List(Node, S), from: usize } -> !usize {
+        if from >= text.len or text[from] != '"' { return syntax{ at = from, why = "a key (a string) was expected" } }
+        let s = try scan_string{ text, from }
+        let at = @as(u32, nodes.len)
+        try list::push{ list = &nodes, item = Node{ kind = Kind::string, start = @as(u32, from), end = @as(u32, s.end), next = at + 1, count = 0, number = 0.0, truth = false, escaped = s.escaped } }
+        let colon = skip_space{ text, from = s.end }
+        if colon >= text.len or text[colon] != ':' { return syntax{ at = colon, why = "':' was expected after a key" } }
+        return skip_space{ text, from = colon + 1 }
+    }
+
+    // The innermost open container ends at `end` (just past its bracket).
+    fn close_top(S) { text: []u8, mut nodes: list::List(Node, S), mut open: list::List(u32, S), end: usize } -> ! {
+        let top = list::pop{ list = &open } ifnull { return syntax{ at = end, why = "a bracket closes nothing" } }
+        let items = list::items{ list = nodes }
+        items[top].end = @as(u32, end)
+        items[top].next = @as(u32, items.len)
+        if items[top].kind == Kind::object {
+            let doc = Doc{ text, nodes = items }
+            try check_unique_keys{ doc, object = top }
+        }
+    }
+
+    fn check_unique_keys { doc: Doc, object: u32 } -> ! {
+        let mut a = object + 1
+        for _ in 0..doc.nodes[object].count {
+            let mut b = doc.nodes[doc.nodes[a].next].next
+            while b < doc.nodes[object].next {
+                if strings_equal{ doc, a, b } {
+                    return syntax{ at = @as(usize, doc.nodes[b].start), why = "a key repeated in one object" }
+                }
+                b = doc.nodes[doc.nodes[b].next].next
+            }
+            a = doc.nodes[doc.nodes[a].next].next
+        }
+    }
+
+    fn skip_space { text: []u8, from: usize } -> usize {
+        let mut i = from
+        while i < text.len and (text[i] == ' ' or text[i] == '\t' or text[i] == '\n' or text[i] == '\r') { i = i + 1 }
+        return i
+    }
+
+    fn starts_with { text: []u8, from: usize, word: []u8 } -> bool {
+        return text.len - from >= word.len and text[from..from + word.len] == word
+    }
+
+    // -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?, returning where it ends.
+    fn scan_number { text: []u8, from: usize } -> !usize {
+        let mut i = from
+        if text[i] == '-' { i = i + 1 }
+        if i >= text.len or not is_digit{ c = text[i] } { return syntax{ at = i, why = "a digit was expected" } }
+        if text[i] == '0' {
+            i = i + 1
+            if i < text.len and is_digit{ c = text[i] } { return syntax{ at = i, why = "a number with a leading zero" } }
+        } else {
+            while i < text.len and is_digit{ c = text[i] } { i = i + 1 }
+        }
+        if i < text.len and text[i] == '.' {
+            i = i + 1
+            if i >= text.len or not is_digit{ c = text[i] } { return syntax{ at = i, why = "a digit was expected after '.'" } }
+            while i < text.len and is_digit{ c = text[i] } { i = i + 1 }
+        }
+        if i < text.len and (text[i] == 'e' or text[i] == 'E') {
+            i = i + 1
+            if i < text.len and (text[i] == '+' or text[i] == '-') { i = i + 1 }
+            if i >= text.len or not is_digit{ c = text[i] } { return syntax{ at = i, why = "a digit was expected in the exponent" } }
+            while i < text.len and is_digit{ c = text[i] } { i = i + 1 }
+        }
+        return i
+    }
+
+    fn is_digit { c: u8 } -> bool { return c >= '0' and c <= '9' }
+
+    struct Scanned { end: usize, escaped: bool }
+
+    // At an opening quote: checks the string and returns where it ends (past the closing quote).
+    fn scan_string { text: []u8, from: usize } -> !Scanned {
+        let mut i = from + 1
+        let mut escaped = false
+        while true {
+            if i >= text.len { return syntax{ at = from, why = "a string is not closed" } }
+            let c = text[i]
+            if c == '"' { return Scanned{ end = i + 1, escaped } }
+            if c < 0x20 { return syntax{ at = i, why = "a control character in a string (write it escaped)" } }
+            if c != '\\' {
+                i = i + 1
+                continue
+            }
+            escaped = true
+            if i + 1 >= text.len { return syntax{ at = i, why = "a string is not closed" } }
+            let e = text[i + 1]
+            if e == 'u' {
+                let hi = try read_hex4{ text, at = i + 2 }
+                i = i + 6
+                if hi >= 0xDC00 and hi <= 0xDFFF { return syntax{ at = i - 6, why = "a lone low surrogate" } }
+                if hi >= 0xD800 and hi <= 0xDBFF {
+                    if i + 1 >= text.len or text[i] != '\\' or text[i + 1] != 'u' {
+                        return syntax{ at = i - 6, why = "a high surrogate without its low half" }
+                    }
+                    let lo = try read_hex4{ text, at = i + 2 }
+                    if lo < 0xDC00 or lo > 0xDFFF { return syntax{ at = i, why = "a high surrogate without its low half" } }
+                    i = i + 6
+                }
+            } else if e == '"' or e == '\\' or e == '/' or e == 'b' or e == 'f' or e == 'n' or e == 'r' or e == 't' {
+                i = i + 2
+            } else {
+                return syntax{ at = i, why = "an unknown escape" }
+            }
+        }
+        return syntax{ at = from, why = "a string is not closed" }
+    }
+
+    fn read_hex4 { text: []u8, at: usize } -> !u32 {
+        if text.len < 4 or at > text.len - 4 { return syntax{ at, why = "\\u needs four hex digits" } }
+        let mut v: u32 = 0
+        for k in 0..4 {
+            let c = text[at + k]
+            let d: u32 = if c >= '0' and c <= '9' { @as(u32, c - '0') }
+                else if c >= 'a' and c <= 'f' { @as(u32, c - 'a') + 10 }
+                else if c >= 'A' and c <= 'F' { @as(u32, c - 'A') + 10 }
+                else { return syntax{ at = at + k, why = "\\u needs four hex digits" } }
+            v = v * 16 + d
+        }
+        return v
+    }
+
+    // ---- reading the tape
+
+    fn kind_of { doc: Doc, at: u32 } -> Kind { return doc.nodes[at].kind }
+
+    // The value of `key` in `object`, or null if the object has no such key (or isn't an object).
+    fn member { doc: Doc, object: u32, key: []u8 } -> ?u32 {
+        if doc.nodes[object].kind != Kind::object { return null }
+        let mut k = object + 1
+        for _ in 0..doc.nodes[object].count {
+            if string_equals{ doc, at = k, text = key } { return k + 1 }
+            k = doc.nodes[k + 1].next
+        }
+        return null
+    }
+
+    // An array's elements or an object's keys, one after another: `first`, then `after`.
+    fn first { at: u32 } -> u32 { return at + 1 }
+
+    // The next element of an array (from an element), or the next key of an object (from a key).
+    fn after { doc: Doc, at: u32, in_object: bool } -> u32 {
+        if in_object { return doc.nodes[at + 1].next }
+        return doc.nodes[at].next
+    }
+
+    // The value's JSON text, as written.
+    fn raw { doc: Doc, at: u32 } -> []u8 {
+        return doc.text[@as(usize, doc.nodes[at].start)..@as(usize, doc.nodes[at].end)]
+    }
+
+    // A string's contents, undecoded (between its quotes).
+    fn raw_string { doc: Doc, at: u32 } -> []u8 {
+        return doc.text[@as(usize, doc.nodes[at].start) + 1..@as(usize, doc.nodes[at].end) - 1]
+    }
+
+    // Decodes the unit at text[i] (a byte, or one escape) into `out`; returns the bytes written
+    // and moves `i` past it. The string was checked by scan_string.
+    fn decode_unit { text: []u8, mut i: usize, mut out: [4]u8 } -> usize {
+        let c = text[i]
+        if c != '\\' {
+            out[0] = c
+            i = i + 1
+            return 1
+        }
+        let e = text[i + 1]
+        if e != 'u' {
+            out[0] = match e { 'b' => 0x08, 'f' => 0x0C, 'n' => '\n', 'r' => '\r', 't' => '\t', else => e }
+            i = i + 2
+            return 1
+        }
+        let mut cp = read_hex4{ text, at = i + 2 } iferr { 0xFFFD }
+        i = i + 6
+        if cp >= 0xD800 and cp <= 0xDBFF {
+            let lo = read_hex4{ text, at = i + 2 } iferr { 0xDC00 }
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+            i = i + 6
+        }
+        let mut buf: [4]u8
+        let s = utf8::encode{ c = cp, into = buf[..] }
+        for b at k in s.bytes { out[k] = b }
+        return s.bytes.len
+    }
+
+    // Whether the string at `at` decodes to `text`.
+    fn string_equals { doc: Doc, at: u32, text: []u8 } -> bool {
+        if doc.nodes[at].kind != Kind::string { return false }
+        let s = raw_string{ doc, at }
+        if not doc.nodes[at].escaped { return s == text }
+        let mut i: usize = 0
+        let mut j: usize = 0
+        let mut unit: [4]u8
+        while i < s.len {
+            let n = decode_unit{ text = s, &i, out = &unit }
+            if text.len - j < n or text[j..j + n] != unit[..n] { return false }
+            j = j + n
+        }
+        return j == text.len
+    }
+
+    // Whether two strings decode to the same bytes.
+    fn strings_equal { doc: Doc, a: u32, b: u32 } -> bool {
+        if not doc.nodes[a].escaped and not doc.nodes[b].escaped { return raw_string{ doc, at = a } == raw_string{ doc, at = b } }
+        let sa = raw_string{ doc, at = a }
+        let sb = raw_string{ doc, at = b }
+        let mut i: usize = 0
+        let mut j: usize = 0
+        let mut ua: [4]u8
+        let mut ub: [4]u8
+        while i < sa.len and j < sb.len {
+            let na = decode_unit{ text = sa, &i, out = &ua }
+            let nb = decode_unit{ text = sb, i = &j, out = &ub }
+            if na != nb or ua[..na] != ub[..nb] { return false }
+        }
+        return i == sa.len and j == sb.len
+    }
+
+    // The decoded length of a string.
+    fn string_length { doc: Doc, at: u32 } -> usize {
+        let s = raw_string{ doc, at }
+        if not doc.nodes[at].escaped { return s.len }
+        let mut i: usize = 0
+        let mut n: usize = 0
+        let mut unit: [4]u8
+        while i < s.len { n = n + decode_unit{ text = s, &i, out = &unit } }
+        return n
+    }
+
+    // Decodes the string at `at` into `out`, which holds string_length's bytes.
+    fn decode_string { doc: Doc, at: u32, out: []mut u8 } {
+        let s = raw_string{ doc, at }
+        let mut i: usize = 0
+        let mut j: usize = 0
+        let mut unit: [4]u8
+        while i < s.len {
+            let n = decode_unit{ text = s, &i, out = &unit }
+            for k in 0..n { out[j + k] = unit[k] }
+            j = j + n
+        }
+    }
+
+    // The decoded string at `at`, in new memory from `realloc` (empty: no allocation).
+    fn read_string(S) { realloc: alloc::Fn(S), mut heap: S, doc: Doc, at: u32 } -> ![]mut u8 {
+        let n = string_length{ doc, at }
+        if n == 0 { return slice::empty(u8){} }
+        let out = try alloc::make(u8, S){ realloc, &heap, count = n }
+        decode_string{ doc, at, out }
+        return out
+    }
+}

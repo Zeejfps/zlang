@@ -1,0 +1,347 @@
+// gltf: accessors and mesh primitives.
+namespace gltf {
+    // glTF component types.
+    const BYTE: u32 = 5120
+    const UNSIGNED_BYTE: u32 = 5121
+    const SHORT: u32 = 5122
+    const UNSIGNED_SHORT: u32 = 5123
+    const UNSIGNED_INT: u32 = 5125
+    const FLOAT: u32 = 5126
+
+    // An accessor's elements in the BIN chunk, checked to lie inside it.
+    struct Accessor {
+        // From the first element's first byte to the end of its bufferView.
+        data: []u8,
+        stride: usize,
+        count: usize,
+        components: usize,
+        component_type: u32,
+        normalized: bool,
+    }
+
+    // A component type and its normalized flag as one bit, to test against an attribute's mask.
+    const F32: u32 = 1
+    const I8: u32 = 2
+    const I8N: u32 = 4
+    const U8: u32 = 8
+    const U8N: u32 = 16
+    const I16: u32 = 32
+    const I16N: u32 = 64
+    const U16: u32 = 128
+    const U16N: u32 = 256
+    const U32: u32 = 512
+
+    fn type_bit { a: Accessor } -> u32 {
+        return match a.component_type {
+            5120 => if a.normalized { I8N } else { I8 },
+            5121 => if a.normalized { U8N } else { U8 },
+            5122 => if a.normalized { I16N } else { I16 },
+            5123 => if a.normalized { U16N } else { U16 },
+            5125 => if a.normalized { 0 } else { U32 },
+            5126 => if a.normalized { 0 } else { F32 },
+            else => 0,
+        }
+    }
+
+    fn component_size { component_type: u32 } -> usize {
+        return match component_type { 5120 | 5121 => 1, 5122 | 5123 => 2, else => 4 }
+    }
+
+    fn open_accessor { r: Reader, index: u32 } -> !Accessor {
+        let doc = r.doc
+        if index >= @as(u32, r.accessors.len) { return malformed{ list = "accessors", index, key = "", why = "no such accessor" } }
+        let object = r.accessors[index]
+        try check_extensions{ doc, object, allowed = [], list = "accessors", index }
+        if json::member{ doc, object, key = "sparse" } != null { return sparse_accessor{ accessor = index } }
+        let component_type = try require_index{ doc, object, key = "componentType", list = "accessors", index }
+        if component_type != BYTE and component_type != UNSIGNED_BYTE and component_type != SHORT and component_type != UNSIGNED_SHORT and component_type != UNSIGNED_INT and component_type != FLOAT {
+            return malformed{ list = "accessors", index, key = "componentType", why = "not a glTF component type" }
+        }
+        let normalized = try get_bool{ doc, object, key = "normalized", list = "accessors", index, default = false }
+        let count = @as(usize, try require_index{ doc, object, key = "count", list = "accessors", index })
+        if count == 0 { return malformed{ list = "accessors", index, key = "count", why = "zero" } }
+        let kind = json::member{ doc, object, key = "type" } ifnull { return malformed{ list = "accessors", index, key = "type", why = "missing" } }
+        let mut components: usize = 0
+        if json::string_equals{ doc, at = kind, text = "SCALAR" } { components = 1 }
+        else if json::string_equals{ doc, at = kind, text = "VEC2" } { components = 2 }
+        else if json::string_equals{ doc, at = kind, text = "VEC3" } { components = 3 }
+        else if json::string_equals{ doc, at = kind, text = "VEC4" } { components = 4 }
+        else if json::string_equals{ doc, at = kind, text = "MAT2" } or json::string_equals{ doc, at = kind, text = "MAT3" } or json::string_equals{ doc, at = kind, text = "MAT4" } {
+            return outside_subset{ list = "accessors", index, what = "a matrix accessor (no attribute of the subset has one)" }
+        }
+        else { return malformed{ list = "accessors", index, key = "type", why = "not a glTF accessor type" } }
+        let size = component_size{ component_type }
+        let element = components * size
+        let view = try get_index{ doc, object, key = "bufferView", list = "accessors", index }
+        if view == null {
+            return outside_subset{ list = "accessors", index, what = "an accessor without a bufferView (all zeros: glTF uses it under sparse data)" }
+        }
+        if view >= @as(u32, r.buffer_views.len) { return malformed{ list = "accessors", index, key = "bufferView", why = "no such bufferView" } }
+        let bv = r.buffer_views[view]
+        try check_extensions{ doc, object = bv, allowed = [], list = "bufferViews", index = view }
+        let buffer = try require_index{ doc, object = bv, key = "buffer", list = "bufferViews", index = view }
+        if buffer != 0 { return external_buffer{ buffer } }
+        let view_offset = @as(usize, try get_index{ doc, object = bv, key = "byteOffset", list = "bufferViews", index = view } ifnull 0)
+        let view_length = @as(usize, try require_index{ doc, object = bv, key = "byteLength", list = "bufferViews", index = view })
+        if view_offset > r.bin.len or view_length > r.bin.len - view_offset { return malformed{ list = "bufferViews", index = view, key = "byteLength", why = "past the end of the buffer" } }
+        let stride_given = try get_index{ doc, object = bv, key = "byteStride", list = "bufferViews", index = view }
+        let stride: usize = if stride_given != null { @as(usize, stride_given) } else { element }
+        if stride < element { return malformed{ list = "bufferViews", index = view, key = "byteStride", why = "smaller than an element" } }
+        let offset = @as(usize, try get_index{ doc, object, key = "byteOffset", list = "accessors", index } ifnull 0)
+        if (view_offset + offset) % size != 0 { return malformed{ list = "accessors", index, key = "byteOffset", why = "not aligned to its component size" } }
+        let need = (stride * (count - 1) + element) ifoverflow { return malformed{ list = "accessors", index, key = "count", why = "past the end of its bufferView" } }
+        if offset > view_length or need > view_length - offset { return malformed{ list = "accessors", index, key = "count", why = "past the end of its bufferView" } }
+        let start = view_offset + offset
+        return Accessor{ data = r.bin[start..view_offset + view_length], stride, count, components, component_type, normalized }
+    }
+
+    fn read_i16 { b: []u8, at: usize } -> i16 { return @trunc(i16, @as(u16, b[at]) | (@as(u16, b[at + 1]) << 8)) }
+    fn read_u16 { b: []u8, at: usize } -> u16 { return @as(u16, b[at]) | (@as(u16, b[at + 1]) << 8) }
+
+    // Component k of element i as a float: normalized integers mapped to [0, 1] or [-1, 1] as
+    // glTF says, the others as their value.
+    fn component { a: Accessor, i: usize, k: usize } -> f32 {
+        let at = i * a.stride + k * component_size{ component_type = a.component_type }
+        let b = a.data
+        return match a.component_type {
+            5120 => {
+                let v = @as(f32, @trunc(i8, b[at]))
+                if a.normalized { @max(v / 127.0, -1.0) } else { v }
+            }
+            5121 => {
+                let v = @as(f32, b[at])
+                if a.normalized { v / 255.0 } else { v }
+            }
+            5122 => {
+                let v = @as(f32, read_i16{ b, at })
+                if a.normalized { @max(v / 32767.0, -1.0) } else { v }
+            }
+            5123 => {
+                let v = @as(f32, read_u16{ b, at })
+                if a.normalized { v / 65535.0 } else { v }
+            }
+            5125 => @as(f32, read_u32{ b, at }),
+            else => math::f32_from_bits{ bits = read_u32{ b, at } },
+        }
+    }
+
+    fn index_at { a: Accessor, i: usize } -> u32 {
+        let at = i * a.stride
+        return match a.component_type {
+            5121 => @as(u32, a.data[at]),
+            5123 => @as(u32, read_u16{ b = a.data, at }),
+            else => read_u32{ b = a.data, at },
+        }
+    }
+
+    // Opens an attribute's accessor and checks its shape: `components` (or 3 or 4 if `rgb_or_rgba`)
+    // and a component type in `core` (or `quantized` if KHR_mesh_quantization is required).
+    fn open_attribute { r: Reader, index: u32, name: []u8, components: usize, rgb_or_rgba: bool, core: u32, quantized: u32, mesh: u32 } -> !Accessor {
+        let a = try open_accessor{ r, index }
+        let shape_ok = if rgb_or_rgba { a.components == 3 or a.components == 4 } else { a.components == components }
+        if not shape_ok { return malformed{ list = "accessors", index, key = name, why = "the wrong type (SCALAR, VEC2, ...) for this attribute" } }
+        let bit = type_bit{ a }
+        if bit & core != 0 { return a }
+        if bit & quantized != 0 {
+            if r.quantized { return a }
+            return malformed{ list = "accessors", index, key = name, why = "a quantized type without KHR_mesh_quantization in extensionsRequired" }
+        }
+        return malformed{ list = "accessors", index, key = name, why = "a component type this attribute doesn't take" }
+    }
+
+    fn read_mesh(S) { realloc: alloc::Fn(S), mut heap: S, r: Reader, object: u32, index: u32, mut out: Mesh } -> ! {
+        let doc = r.doc
+        try check_extensions{ doc, object, allowed = [], list = "meshes", index }
+        if json::member{ doc, object, key = "weights" } != null { return no_animation_runtime{ list = "meshes", index, what = "morph target weights", why = NO_ANIMATION } }
+        out.name = try get_string(S){ realloc, &heap, doc, object, key = "name", list = "meshes", index }
+        let prims = json::member{ doc, object, key = "primitives" } ifnull { return malformed{ list = "meshes", index, key = "primitives", why = "missing" } }
+        if doc.nodes[prims].kind != json::Kind::array or doc.nodes[prims].count == 0 { return malformed{ list = "meshes", index, key = "primitives", why = "not a non-empty array" } }
+        out.primitives = try alloc::make(Primitive, S){ realloc, &heap, count = @as(usize, doc.nodes[prims].count) }
+        let mut e = json::first{ at = prims }
+        for &p in out.primitives {
+            if doc.nodes[e].kind != json::Kind::object { return malformed{ list = "meshes", index, key = "primitives", why = "an element is not an object" } }
+            try read_primitive(S){ realloc, &heap, r, object = e, mesh = index, out = &p }
+            e = json::after{ doc, at = e, in_object = false }
+        }
+    }
+
+    fn read_primitive(S) { realloc: alloc::Fn(S), mut heap: S, r: Reader, object: u32, mesh: u32, mut out: Primitive } -> ! {
+        let doc = r.doc
+        let ext = try get_object{ doc, object, key = "extensions", list = "meshes", index = mesh }
+        if ext != null {
+            if json::member{ doc, object = ext, key = "KHR_draco_mesh_compression" } != null { return draco{ list = "meshes", index = mesh } }
+            try check_extensions{ doc, object, allowed = [], list = "meshes", index = mesh }
+        }
+        let mode = try get_index{ doc, object, key = "mode", list = "meshes", index = mesh } ifnull { 4 }
+        if mode != 4 { return outside_subset{ list = "meshes", index = mesh, what = "a primitive that is not a triangle list (mode 4)" } }
+        if json::member{ doc, object, key = "targets" } != null { return no_animation_runtime{ list = "meshes", index = mesh, what = "morph targets", why = NO_ANIMATION } }
+        let attrs = try get_object{ doc, object, key = "attributes", list = "meshes", index = mesh } ifnull {
+            return malformed{ list = "meshes", index = mesh, key = "attributes", why = "missing" }
+        }
+
+        // Which attributes, by accessor index.
+        let mut position: ?u32 = null
+        let mut normal: ?u32 = null
+        let mut tangent: ?u32 = null
+        let mut uv: ?u32 = null
+        let mut color: ?u32 = null
+        let mut k = json::first{ at = attrs }
+        for _ in 0..doc.nodes[attrs].count {
+            let v = doc.nodes[k + 1]
+            if v.kind != json::Kind::number or v.number < 0.0 or v.number > 4294967295.0 or v.number != @as(f64, @as(u32, v.number)) {
+                return malformed{ list = "meshes", index = mesh, key = "attributes", why = "a value that is not an accessor's index" }
+            }
+            let a = @as(u32, v.number)
+            let raw = json::raw_string{ doc, at = k }
+            if json::string_equals{ doc, at = k, text = "POSITION" } { position = a }
+            else if json::string_equals{ doc, at = k, text = "NORMAL" } { normal = a }
+            else if json::string_equals{ doc, at = k, text = "TANGENT" } { tangent = a }
+            else if json::string_equals{ doc, at = k, text = "TEXCOORD_0" } { uv = a }
+            else if json::string_equals{ doc, at = k, text = "COLOR_0" } { color = a }
+            else if starts{ s = raw, prefix = "JOINTS_" } or starts{ s = raw, prefix = "WEIGHTS_" } {
+                return no_animation_runtime{ list = "meshes", index = mesh, what = "JOINTS_n or WEIGHTS_n (skinning)", why = NO_ANIMATION }
+            }
+            else if starts{ s = raw, prefix = "TEXCOORD_" } { return outside_subset{ list = "meshes", index = mesh, what = "a second UV set (TEXCOORD_1 and up)" } }
+            else if starts{ s = raw, prefix = "COLOR_" } { return outside_subset{ list = "meshes", index = mesh, what = "a second colour set (COLOR_1 and up)" } }
+            else { return outside_subset{ list = "meshes", index = mesh, what = "an attribute other than POSITION, NORMAL, TANGENT, TEXCOORD_0 and COLOR_0" } }
+            k = json::after{ doc, at = k, in_object = true }
+        }
+
+        let pos_index = position ifnull { return malformed{ list = "meshes", index = mesh, key = "attributes", why = "no POSITION" } }
+        let pa = try open_attribute{ r, index = pos_index, name = "POSITION", components = 3, rgb_or_rgba = false, core = F32, quantized = I8 | I8N | U8 | U8N | I16 | I16N | U16 | U16N, mesh }
+        let n = pa.count
+        let mut na: ?Accessor = null
+        if normal != null {
+            let a = try open_attribute{ r, index = normal ifnull 0, name = "NORMAL", components = 3, rgb_or_rgba = false, core = F32, quantized = I8N | I16N, mesh }
+            na = a
+        }
+        let mut ta: ?Accessor = null
+        if tangent != null and normal != null {
+            let a = try open_attribute{ r, index = tangent ifnull 0, name = "TANGENT", components = 4, rgb_or_rgba = false, core = F32, quantized = I8N | I16N, mesh }
+            ta = a
+        }
+        let mut ua: ?Accessor = null
+        if uv != null {
+            let a = try open_attribute{ r, index = uv ifnull 0, name = "TEXCOORD_0", components = 2, rgb_or_rgba = false, core = F32 | U8N | U16N, quantized = I8 | I8N | U8 | I16 | I16N | U16, mesh }
+            ua = a
+        }
+        let mut ca: ?Accessor = null
+        if color != null {
+            let a = try open_attribute{ r, index = color ifnull 0, name = "COLOR_0", components = 4, rgb_or_rgba = true, core = F32 | U8N | U16N, quantized = 0, mesh }
+            ca = a
+        }
+        for a in [na, ta, ua, ca] {
+            if a is some{ value } {
+                if value.count != n { return malformed{ list = "meshes", index = mesh, key = "attributes", why = "attributes of different counts" } }
+            }
+        }
+
+        // Indices: given, or 0, 1, 2, ... for a non-indexed primitive.
+        let given = try get_index{ doc, object, key = "indices", list = "meshes", index = mesh }
+        if given != null {
+            let ia = try open_accessor{ r, index = given }
+            let bit = type_bit{ a = ia }
+            if ia.components != 1 or (bit & (U8 | U16 | U32)) == 0 {
+                return malformed{ list = "accessors", index = given, key = "indices", why = "not a SCALAR of unsigned bytes, shorts or ints" }
+            }
+            if ia.count % 3 != 0 { return malformed{ list = "meshes", index = mesh, key = "indices", why = "a count that is not a multiple of 3" } }
+            out.indices = try alloc::make(u32, S){ realloc, &heap, count = ia.count }
+            for &x at i in out.indices {
+                x = index_at{ a = ia, i }
+                if @as(usize, x) >= n { return malformed{ list = "meshes", index = mesh, key = "indices", why = "an index past the last vertex" } }
+            }
+        } else {
+            if n % 3 != 0 { return malformed{ list = "meshes", index = mesh, key = "attributes", why = "a vertex count that is not a multiple of 3, without indices" } }
+            out.indices = try alloc::make(u32, S){ realloc, &heap, count = n }
+            for &x at i in out.indices { x = @as(u32, i) }
+        }
+
+        out.positions = try alloc::make(math::Vec3, S){ realloc, &heap, count = n }
+        for &p at i in out.positions {
+            p = to_engine{ v = math::Vec3{ x = component{ a = pa, i, k = 0 }, y = component{ a = pa, i, k = 1 }, z = component{ a = pa, i, k = 2 } } }
+        }
+        if na is some{ value } {
+            out.normals = try alloc::make(math::Vec3, S){ realloc, &heap, count = n }
+            for &p at i in out.normals {
+                p = to_engine{ v = math::Vec3{ x = component{ a = value, i, k = 0 }, y = component{ a = value, i, k = 1 }, z = component{ a = value, i, k = 2 } } }
+            }
+        }
+        if ta is some{ value } {
+            out.tangents = try alloc::make(math::Vec4, S){ realloc, &heap, count = n }
+            for &p at i in out.tangents {
+                let v = to_engine{ v = math::Vec3{ x = component{ a = value, i, k = 0 }, y = component{ a = value, i, k = 1 }, z = component{ a = value, i, k = 2 } } }
+                p = math::Vec4{ x = v.x, y = v.y, z = v.z, w = component{ a = value, i, k = 3 } }
+            }
+        }
+        if ua is some{ value } {
+            out.uvs = try alloc::make(math::Vec2, S){ realloc, &heap, count = n }
+            for &p at i in out.uvs { p = math::Vec2{ x = component{ a = value, i, k = 0 }, y = component{ a = value, i, k = 1 } } }
+        }
+        if ca is some{ value } {
+            out.colors = try alloc::make(math::Vec4, S){ realloc, &heap, count = n }
+            for &p at i in out.colors {
+                let alpha = if value.components == 4 { component{ a = value, i, k = 3 } } else { 1.0 }
+                p = math::Vec4{ x = component{ a = value, i, k = 0 }, y = component{ a = value, i, k = 1 }, z = component{ a = value, i, k = 2 }, w = alpha }
+            }
+        }
+        if na == null { try make_flat_normals(S){ realloc, &heap, p = &out } }
+
+        let material = try get_index{ doc, object, key = "material", list = "meshes", index = mesh }
+        if material != null {
+            if material >= @as(u32, r.materials.len) { return malformed{ list = "meshes", index = mesh, key = "material", why = "no such material" } }
+        }
+        out.material = material
+        out.bounds = bounds_of{ points = out.positions }
+    }
+
+    fn starts { s: []u8, prefix: []u8 } -> bool { return s.len >= prefix.len and s[..prefix.len] == prefix }
+
+    fn bounds_of { points: []math::Vec3 } -> math::Aabb {
+        let mut lo = points[0]
+        let mut hi = points[0]
+        for p in points {
+            lo = math::Vec3{ x = @min(lo.x, p.x), y = @min(lo.y, p.y), z = @min(lo.z, p.z) }
+            hi = math::Vec3{ x = @max(hi.x, p.x), y = @max(hi.y, p.y), z = @max(hi.z, p.z) }
+        }
+        return math::Aabb{ min = lo, max = hi }
+    }
+
+    // glTF: a primitive without normals gets flat ones. A flat normal belongs to a triangle, so
+    // every corner becomes its own vertex: the vertex slices are rewritten in index order and
+    // the indices become 0, 1, 2, ...
+    fn make_flat_normals(S) { realloc: alloc::Fn(S), mut heap: S, mut p: Primitive } -> ! {
+        let m = p.indices.len
+        let positions = try alloc::make(math::Vec3, S){ realloc, &heap, count = m }
+        for &x at i in positions { x = p.positions[p.indices[i]] }
+        release(math::Vec3, S){ realloc, &heap, s = p.positions }
+        p.positions = positions
+        if p.uvs.len > 0 {
+            let uvs = try alloc::make(math::Vec2, S){ realloc, &heap, count = m }
+            for &x at i in uvs { x = p.uvs[p.indices[i]] }
+            release(math::Vec2, S){ realloc, &heap, s = p.uvs }
+            p.uvs = uvs
+        }
+        if p.colors.len > 0 {
+            let colors = try alloc::make(math::Vec4, S){ realloc, &heap, count = m }
+            for &x at i in colors { x = p.colors[p.indices[i]] }
+            release(math::Vec4, S){ realloc, &heap, s = p.colors }
+            p.colors = colors
+        }
+        p.normals = try alloc::make(math::Vec3, S){ realloc, &heap, count = m }
+        let mut t: usize = 0
+        while t < m {
+            let a = p.positions[t]
+            let b = p.positions[t + 1]
+            let c = p.positions[t + 2]
+            let cross = math::vec3::cross{ a = math::vec3::sub{ a = b, b = a }, b = math::vec3::sub{ a = c, b = a } }
+            let len = math::vec3::length{ v = cross }
+            let normal = if len > 0.0 { math::vec3::scale{ v = cross, s = 1.0 / len } } else { math::Vec3{ x = 0.0, y = 0.0, z = 1.0 } }
+            p.normals[t] = normal
+            p.normals[t + 1] = normal
+            p.normals[t + 2] = normal
+            t = t + 3
+        }
+        for &x at i in p.indices { x = @as(u32, i) }
+        p.flat_normals = true
+    }
+}

@@ -1,0 +1,96 @@
+// The JSON reader: escapes, numbers, nesting, and each syntax error.
+namespace json_tests {
+    fn parses { mut h: heap::Heap, text: []u8 } -> bool {
+        let doc = json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text } iferr { return false }
+        json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc }
+        return true
+    }
+
+    #test
+    fn strings_decode_every_escape { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let text: []u8 =
+            \\{"a\"b": "q\\/\b\f\n\r\t\u00e9\ud83d\ude00", "plain": "x", "\u0041": 1}
+        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text }
+        defer json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc }
+        @require(&t, json::kind_of{ doc, at = json::ROOT } == json::Kind::object)
+        @expect(&t, doc.nodes[json::ROOT].count == 3)
+        let v = json::member{ doc, object = json::ROOT, key = "a\"b" }
+        @require(&t, v != null)
+        let s = try json::read_string(heap::Heap){ realloc = heap::alloc, heap = &h, doc, at = v }
+        let want: []u8 = "q\\/\x08\x0C\n\r\t\xC3\xA9\xF0\x9F\x98\x80"
+        let got: []u8 = s
+        @expect(&t, got == want)
+        @expect(&t, json::member{ doc, object = json::ROOT, key = "A" } != null)
+        @expect(&t, json::member{ doc, object = json::ROOT, key = "plain" } != null)
+        @expect(&t, json::member{ doc, object = json::ROOT, key = "missing" } == null)
+        gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s }
+    }
+
+    #test
+    fn numbers_follow_the_grammar { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let text: []u8 = "[0, -0, 1.5e3, -2E-2, 123456789012, 0.25, 1E+2]"
+        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text }
+        defer json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc }
+        @require(&t, doc.nodes[0].count == 7)
+        let want: [7]f64 = [0.0, 0.0, 1500.0, -0.02, 123456789012.0, 0.25, 100.0]
+        let mut e = json::first{ at = 0 }
+        for w in want {
+            @expect(&t, doc.nodes[e].kind == json::Kind::number)
+            @expect(&t, doc.nodes[e].number == w)
+            e = json::after{ doc, at = e, in_object = false }
+        }
+        for bad in ["01", "1.", ".5", "-", "1e", "+1", "NaN", "Infinity", "0x10", "1e400", "- 1"] {
+            @expect(&t, not parses{ &h, text = bad })
+        }
+    }
+
+    #test
+    fn nesting_has_no_depth_limit_and_skips_whole_values { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut deep: [4000]u8
+        for i in 0..2000 { deep[i] = '[' }
+        for i in 2000..4000 { deep[i] = ']' }
+        @expect(&t, parses{ &h, text = deep[..] })
+        @expect(&t, not parses{ &h, text = deep[..3999] })
+
+        let text: []u8 =
+            \\ {"a": [1, {"b": null, "c": [true, false]}], "d": {"e": "f"}, "g": 7}
+        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text }
+        defer json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc }
+        let a = json::member{ doc, object = json::ROOT, key = "a" }
+        @require(&t, a != null)
+        @expect(&t, json::raw{ doc, at = a } == "[1, {\"b\": null, \"c\": [true, false]}]")
+        @expect(&t, doc.nodes[a].count == 2)
+        let inner = json::after{ doc, at = json::first{ at = a }, in_object = false }
+        let c = json::member{ doc, object = inner, key = "c" }
+        @require(&t, c != null)
+        @expect(&t, doc.nodes[json::first{ at = c }].truth)
+        let g = json::member{ doc, object = json::ROOT, key = "g" }
+        @require(&t, g != null)
+        @expect(&t, doc.nodes[g].number == 7.0)
+        let d = json::member{ doc, object = json::ROOT, key = "d" }
+        @require(&t, d != null)
+        @expect(&t, json::raw{ doc, at = d } == "{\"e\": \"f\"}")
+        @expect(&t, json::member{ doc, object = d, key = "e" } != null)
+    }
+
+    #test
+    fn each_syntax_error_is_named { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let bad: [17][]u8 = [
+            "", "   ", "[1,]", "{\"a\":1,}", "{\"a\":1,\"a\":2}", "\"open", "\"a\x01b\"",
+            "\"\\ud800\"", "\"\\udc00x\"", "[1] 2", "\xEF\xBB\xBF[]", "{1:2}", "[1 2]", "\"\\x\"",
+            "\"\\u12G4\"", "tru", "\"\xFF\"",
+        ]
+        for b in bad {
+            let r = json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text = b }
+            @expect(&t, r is json::syntax)
+            if r is ok{ value } { json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc = value } }
+        }
+        // Keys equal after decoding repeat too.
+        @expect(&t, not parses{ &h, text = "{\"a\":1,\"\\u0061\":2}" })
+        @expect(&t, parses{ &h, text = " null " })
+    }
+}

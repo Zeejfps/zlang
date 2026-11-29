@@ -1,0 +1,111 @@
+// Hand-made GLBs for the tests: a BIN chunk written value by value, one bufferView per run of
+// values, and the JSON's head (everything but bufferViews and buffers) written by the test.
+namespace kit {
+    struct View { offset: usize, length: usize, stride: usize }
+
+    struct Bin { data: [4096]u8, len: usize, views: [32]View, view_count: usize }
+
+    // Starts a bufferView at the next multiple of 4; returns its index.
+    fn begin { mut b: Bin } -> usize {
+        while b.len % 4 != 0 { b.len = b.len + 1 }
+        b.views[b.view_count] = View{ offset = b.len, length = 0, stride = 0 }
+        b.view_count = b.view_count + 1
+        return b.view_count - 1
+    }
+
+    // Ends the bufferView begun last, with `stride` (0: none).
+    fn end { mut b: Bin, stride: usize } {
+        let v = &b.views[b.view_count - 1]
+        v.length = b.len - v.offset
+        v.stride = stride
+    }
+
+    fn put_u8 { mut b: Bin, v: u8 } {
+        b.data[b.len] = v
+        b.len = b.len + 1
+    }
+
+    fn put_i8 { mut b: Bin, v: i8 } { put_u8{ &b, v = @trunc(u8, v) } }
+
+    fn put_u16 { mut b: Bin, v: u16 } {
+        put_u8{ &b, v = @trunc(u8, v) }
+        put_u8{ &b, v = @trunc(u8, v >> 8) }
+    }
+
+    fn put_i16 { mut b: Bin, v: i16 } { put_u16{ &b, v = @trunc(u16, v) } }
+
+    fn put_u32 { mut b: Bin, v: u32 } {
+        put_u16{ &b, v = @trunc(u16, v) }
+        put_u16{ &b, v = @trunc(u16, v >> 16) }
+    }
+
+    fn put_f32 { mut b: Bin, v: f32 } { put_u32{ &b, v = math::f32_to_bits{ x = v } } }
+
+    fn put_f32s { mut b: Bin, vs: []f32 } { for v in vs { put_f32{ &b, v } } }
+
+    fn put_u32_le { out: []mut u8, at: usize, v: u32 } {
+        out[at] = @trunc(u8, v)
+        out[at + 1] = @trunc(u8, v >> 8)
+        out[at + 2] = @trunc(u8, v >> 16)
+        out[at + 3] = @trunc(u8, v >> 24)
+    }
+
+    fn pad4 { n: usize } -> usize { return (n + 3) / 4 * 4 }
+
+    // A GLB of `json` and `bin` (no BIN chunk if empty). Free with alloc::resize.
+    fn glb_of { mut h: heap::Heap, json: []u8, bin: []u8 } -> ![]mut u8 {
+        let jl = pad4{ n = json.len }
+        let bl = pad4{ n = bin.len }
+        let total = 12 + 8 + jl + if bin.len > 0 { 8 + bl } else { 0 }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = total }
+        put_u32_le{ out, at = 0, v = 0x46546C67 }
+        put_u32_le{ out, at = 4, v = 2 }
+        put_u32_le{ out, at = 8, v = @as(u32, total) }
+        put_u32_le{ out, at = 12, v = @as(u32, jl) }
+        put_u32_le{ out, at = 16, v = 0x4E4F534A }
+        slice::copy(u8){ dst = out[20..20 + json.len], src = json }
+        for i in json.len..jl { out[20 + i] = ' ' }
+        if bin.len > 0 {
+            let at = 20 + jl
+            put_u32_le{ out, at, v = @as(u32, bl) }
+            put_u32_le{ out, at = at + 4, v = 0x004E4942 }
+            slice::copy(u8){ dst = out[at + 8..at + 8 + bin.len], src = bin }
+        }
+        return out
+    }
+
+    // A GLB whose JSON is `head` (an object's opening, ending with ',') followed by the bin's
+    // bufferViews and its one buffer.
+    fn glb_with { mut h: heap::Heap, head: []u8, bin: Bin } -> ![]mut u8 {
+        let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &j }
+        try utf8::push_bytes{ b = &j, s = head }
+        try utf8::push_bytes{ b = &j, s = "\"bufferViews\":[" }
+        for i in 0..bin.view_count {
+            let v = bin.views[i]
+            if i > 0 { try utf8::push_bytes{ b = &j, s = "," } }
+            if v.stride > 0 {
+                try @fmt(&j, "{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"byteStride\":{}}}", v.offset, v.length, v.stride)
+            } else {
+                try @fmt(&j, "{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}", v.offset, v.length)
+            }
+        }
+        try @fmt(&j, "],\"buffers\":[{{\"byteLength\":{}}}]}}", bin.len)
+        return glb_of{ &h, json = utf8::view{ b = j }.bytes, bin = bin.data[..bin.len] }
+    }
+
+    // A one-triangle GLB around `json`, which names accessor 0 as a VEC3 float POSITION of 3.
+    fn triangle_glb { mut h: heap::Heap, head: []u8 } -> ![]mut u8 {
+        let mut b: Bin
+        _ = begin{ &b }
+        put_f32s{ &b, vs = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] }
+        end{ &b, stride = 0 }
+        return glb_with{ &h, head, bin = b }
+    }
+
+    fn near { a: f32, b: f32 } -> bool { return math::abs{ x = a - b } < 0.0001 }
+
+    fn near3 { a: math::Vec3, x: f32, y: f32, z: f32 } -> bool {
+        return near{ a = a.x, b = x } and near{ a = a.y, b = y } and near{ a = a.z, b = z }
+    }
+}

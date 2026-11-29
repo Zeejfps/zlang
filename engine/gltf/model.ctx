@@ -1,0 +1,199 @@
+// gltf: the engine's model loader. One GLB 2.0 file in, a `Model` of plain data out, in engine
+// axes (Z up, meters, right-handed). The subset, the axis mapping and the errors are in
+// README.md beside this file; anything outside the subset is an error naming what and where.
+//
+//   let model = try gltf::load_model(S){ &fs, realloc, &heap, path }
+//   defer gltf::free_model(S){ realloc, &heap, model }
+//
+// A Model owns every slice in it, from the allocator it was loaded with; `free_model` frees them
+// all. It knows nothing of the renderer: mapping it onto the render seam is a separate step.
+namespace gltf {
+    // The scene flattened: one part per node of the default scene, parents before children.
+    struct Part {
+        // The node's name (empty if it has none): part names and sockets.
+        name: []mut u8,
+        // The parent's index in Model.parts; null for a root of the scene.
+        parent: ?u32,
+        // Node to model space (the scene's root), engine axes.
+        transform: math::Mat4,
+        // The transform mirrors (negative determinant): triangles wind clockwise seen from the
+        // front once transformed, so the renderer flips its front face for this part.
+        mirrored: bool,
+        // Index in Model.meshes; null for an empty (a socket) or a light.
+        mesh: ?u32,
+        // Index in Model.lights.
+        light: ?u32,
+        // The node's `extras`, as raw JSON text (empty if none): game data in a model.
+        extras: []mut u8,
+    }
+
+    struct Mesh { name: []mut u8, primitives: []mut Primitive }
+
+    // One draw: a triangle list. Every vertex slice has positions.len entries, or none.
+    struct Primitive {
+        positions: []mut math::Vec3,
+        normals: []mut math::Vec3,
+        // The file had no normals: these are flat, one per triangle, so the vertices were
+        // unwelded (indices are 0, 1, 2, ...) and any tangents dropped (glTF says so).
+        flat_normals: bool,
+        uvs: []mut math::Vec2,
+        // Linear RGBA; alpha 1 where the file had RGB.
+        colors: []mut math::Vec4,
+        // xyz in engine axes, w the bitangent's sign (+1 or -1), as glTF has it.
+        tangents: []mut math::Vec4,
+        indices: []mut u32,
+        // Index in Model.materials; null: glTF's default material (white, metallic 1, rough 1).
+        material: ?u32,
+        // Of the positions, in the mesh's own space (engine axes).
+        bounds: math::Aabb,
+    }
+
+    enum AlphaMode: u8 { opaque, mask, blend }
+
+    // A material's texture: `texture` indexes Model.textures. `scale` is the normal texture's
+    // scale or the occlusion texture's strength; 1 for the others. Always on TEXCOORD_0.
+    struct TextureRef { texture: u32, scale: f32 }
+
+    struct Material {
+        name: []mut u8,
+        base_color: math::Vec4,
+        base_color_texture: ?TextureRef,
+        metallic: f32,
+        roughness: f32,
+        // Roughness in G, metallic in B.
+        metallic_roughness_texture: ?TextureRef,
+        normal_texture: ?TextureRef,
+        occlusion_texture: ?TextureRef,
+        emissive: math::Vec3,
+        // KHR_materials_emissive_strength's factor; 1 without it.
+        emissive_strength: f32,
+        emissive_texture: ?TextureRef,
+        alpha_mode: AlphaMode,
+        // Used with AlphaMode::mask.
+        alpha_cutoff: f32,
+        double_sided: bool,
+    }
+
+    enum Wrap: u8 { repeat, clamp, mirror }
+    enum Filter: u8 { linear, nearest }
+    enum MipFilter: u8 { linear, nearest, none }
+
+    // glTF leaves an unset filter to the reader: linear with linear mips here.
+    struct Sampler { mag: Filter, min: Filter, mip: MipFilter, wrap_u: Wrap, wrap_v: Wrap }
+
+    enum ImageKind: u8 { png, ktx2 }
+
+    // An image file beside the model: `uri` is percent-decoded, relative to the GLB's directory
+    // (`load_image` resolves it).
+    struct Texture { uri: []mut u8, kind: ImageKind, sampler: Sampler }
+
+    enum LightKind: u8 { directional, point, spot }
+
+    // KHR_lights_punctual: the light shines along its part's local +Y (glTF's -Z, in engine
+    // axes). Intensity is glTF's: candela for point and spot, lux for directional.
+    struct Light {
+        name: []mut u8,
+        kind: LightKind,
+        color: math::Vec3,
+        intensity: f32,
+        // 0: no range (the light falls off with distance alone).
+        range: f32,
+        inner_cone: f32,
+        outer_cone: f32,
+    }
+
+    struct Model {
+        parts: []mut Part,
+        meshes: []mut Mesh,
+        materials: []mut Material,
+        textures: []mut Texture,
+        lights: []mut Light,
+    }
+
+    fn release(T, S) { realloc: alloc::Fn(S), mut heap: S, s: []mut T } {
+        if s.len > 0 { _ = alloc::resize(T, S){ realloc, &heap, mem = s, count = 0 } }
+    }
+
+    // Frees everything a model holds. Safe on a model that a failed load built part of.
+    fn free_model(S) { realloc: alloc::Fn(S), mut heap: S, model: Model } {
+        for p in model.parts {
+            release(u8, S){ realloc, &heap, s = p.name }
+            release(u8, S){ realloc, &heap, s = p.extras }
+        }
+        release(Part, S){ realloc, &heap, s = model.parts }
+        for m in model.meshes {
+            release(u8, S){ realloc, &heap, s = m.name }
+            for p in m.primitives { free_primitive(S){ realloc, &heap, p } }
+            release(Primitive, S){ realloc, &heap, s = m.primitives }
+        }
+        release(Mesh, S){ realloc, &heap, s = model.meshes }
+        for m in model.materials { release(u8, S){ realloc, &heap, s = m.name } }
+        release(Material, S){ realloc, &heap, s = model.materials }
+        for t in model.textures { release(u8, S){ realloc, &heap, s = t.uri } }
+        release(Texture, S){ realloc, &heap, s = model.textures }
+        for l in model.lights { release(u8, S){ realloc, &heap, s = l.name } }
+        release(Light, S){ realloc, &heap, s = model.lights }
+    }
+
+    fn free_primitive(S) { realloc: alloc::Fn(S), mut heap: S, p: Primitive } {
+        release(math::Vec3, S){ realloc, &heap, s = p.positions }
+        release(math::Vec3, S){ realloc, &heap, s = p.normals }
+        release(math::Vec2, S){ realloc, &heap, s = p.uvs }
+        release(math::Vec4, S){ realloc, &heap, s = p.colors }
+        release(math::Vec4, S){ realloc, &heap, s = p.tangents }
+        release(u32, S){ realloc, &heap, s = p.indices }
+    }
+
+    // Reads and parses the GLB at `path`.
+    fn load_model(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, path: []u8 } -> !Model {
+        let bytes = try fs::read_all(S){ &fs, &heap, realloc, path }
+        defer release(u8, S){ realloc, &heap, s = bytes }
+        return parse_model(S){ realloc, &heap, bytes }
+    }
+
+    // A texture's image, read from its file: PNG decoded (8-bit gray, RGB or RGBA), KTX2 as its
+    // bytes and parsed header (levels index `file`; a Zstd one still needs ktx2::unpack).
+    union Image {
+        png{ image: png::Decoded },
+        ktx2{ file: []mut u8, texture: ktx2::Texture },
+    }
+
+    fn free_image(S) { realloc: alloc::Fn(S), mut heap: S, image: Image } {
+        match image {
+            png{ image } => { png::free_decoded(S){ realloc, &heap, image } }
+            ktx2{ file, texture } => { release(u8, S){ realloc, &heap, s = file } }
+        }
+    }
+
+    // The path of `uri` beside the model at `model_path`, in new memory.
+    fn resolve_uri(S) { realloc: alloc::Fn(S), mut heap: S, model_path: []u8, uri: []u8 } -> ![]mut u8 {
+        let mut dir: usize = 0
+        for c at i in model_path {
+            if c == '/' or c == '\\' { dir = i + 1 }
+        }
+        let out = try alloc::make(u8, S){ realloc, &heap, count = dir + uri.len }
+        slice::copy(u8){ dst = out[..dir], src = model_path[..dir] }
+        slice::copy(u8){ dst = out[dir..], src = uri }
+        return out
+    }
+
+    fn load_image(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, model_path: []u8, texture: Texture } -> !Image {
+        let path = try resolve_uri(S){ realloc, &heap, model_path, uri = texture.uri }
+        defer release(u8, S){ realloc, &heap, s = path }
+        let bytes = try fs::read_all(S){ &fs, &heap, realloc, path }
+        match texture.kind {
+            png => {
+                defer release(u8, S){ realloc, &heap, s = bytes }
+                let image = try png::decode(S){ realloc, &heap, bytes }
+                return Image::png{ image }
+            }
+            ktx2 => {
+                let t = ktx2::parse{ bytes } iferr err{ error } {
+                    release(u8, S){ realloc, &heap, s = bytes }
+                    return error
+                }
+                return Image::ktx2{ file = bytes, texture = t }
+            }
+        }
+    }
+}

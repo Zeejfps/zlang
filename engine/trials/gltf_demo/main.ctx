@@ -1,0 +1,350 @@
+// The glTF trial: loads the Blender sample, prints a summary, and checks the loader against the
+// values Blender wrote beside it (make_sample.py: SAMPLE.expected.json, Blender's own world
+// matrices and vertices; Blender is Z up like the engine, so they must match unconverted). Then
+// writes a KTX2 file of each engine format, plain and Zstd, into DIR/ktx2/ and reads each back.
+//
+//   kotor/tools/ctxc run engine/trials/gltf_demo -- engine/trials/gltf_demo/out/sample.glb
+//
+// Prints ALL PASS, or each failed check and exits 1.
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut zstd: ktx2::Zstd, args: Args } -> !i32 {
+    if args.len < 1 {
+        io::println{ &io, s = "usage: gltf_demo SAMPLE.glb (make it with make_sample.py)" }
+        return 2
+    }
+    let mut h = heap::new{ &mem }
+    let mut c = demo::Checks{ run = 0, failed = 0 }
+    demo::run{ &io, &fs, &mem, &clock, &zstd, &h, &c, path = args[0] } iferr err{ error } {
+        let mut e = io::to_stderr{ &io }
+        _ = @fmt(&e, "error: {}\n", error)
+        return 1
+    }
+    if c.failed > 0 {
+        _ = @fmt(&io, "FAILED: {} of {} checks\n", c.failed, c.run)
+        return 1
+    }
+    _ = @fmt(&io, "{} checks\nALL PASS\n", c.run)
+    return 0
+}
+
+namespace demo {
+    error no_expected_values{ path: []u8 }
+
+    struct Checks { run: u32, failed: u32 }
+
+    fn check { mut io: Io, mut c: Checks, ok: bool, what: []u8 } {
+        c.run = c.run + 1
+        if not ok {
+            c.failed = c.failed + 1
+            _ = @fmt(&io, "FAIL: {}\n", what)
+        }
+    }
+
+    fn near { a: f32, b: f32 } -> bool { return math::abs{ x = a - b } < 0.0001 }
+
+    fn release { mut h: heap::Heap, s: []mut u8 } { gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s } }
+
+    fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut zstd: ktx2::Zstd, mut h: heap::Heap, mut c: Checks, path: []u8 } -> ! {
+        // Load once, then time the mean of 100 loads (read, parse, convert, free).
+        let model = try gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+        let start = clock::read_monotonic{ &clock }
+        for _ in 0..100 {
+            let m = try gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path }
+            gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model = m }
+        }
+        let mean_us = (clock::read_monotonic{ &clock } - start) / 100 / 1000
+        let size = try fs::size{ &fs, path }
+        _ = @fmt(&io, "{}: {} bytes, loaded in {} us (mean of 100)\n", path, size, mean_us)
+
+        try print_summary{ &io, model }
+        try check_against_blender{ &io, &fs, &h, &c, model, path }
+        try check_winding{ &io, &c, model }
+        try round_trip_ktx2{ &io, &fs, &zstd, &h, &c, path }
+    }
+
+    fn yes_no { b: bool } -> []u8 { return if b { "yes" } else { "no" } }
+
+    fn print_summary { mut io: Io, model: gltf::Model } -> ! {
+        _ = @fmt(&io, "parts: {}\n", model.parts.len)
+        for p at i in model.parts {
+            let o = math::mat4::get_translation{ m = p.transform }
+            let name: []u8 = p.name
+            let extras: []u8 = p.extras
+            _ = @fmt(&io, "  part {} {:<12} parent {:>2} mesh {:>2} at ({:.3}, {:.3}, {:.3}){}{}\n", i, name,
+                if p.parent is some{ value } { @as(i64, value) } else { -1 },
+                if p.mesh is some{ value } { @as(i64, value) } else { -1 },
+                o.x, o.y, o.z, if extras.len > 0 { " extras " } else { "" }, extras)
+        }
+        _ = @fmt(&io, "meshes: {}\n", model.meshes.len)
+        for m at i in model.meshes {
+            let name: []u8 = m.name
+            _ = @fmt(&io, "  mesh {} {}\n", i, name)
+            for p at k in m.primitives {
+                _ = @fmt(&io, "    primitive {}: {} vertices, {} indices, normals {}, uvs {}, colors {}, tangents {}, material {}\n",
+                    k, p.positions.len, p.indices.len, if p.flat_normals { "flat (generated)" } else { "from the file" },
+                    yes_no{ b = p.uvs.len > 0 }, yes_no{ b = p.colors.len > 0 }, yes_no{ b = p.tangents.len > 0 },
+                    if p.material is some{ value } { @as(i64, value) } else { -1 })
+                _ = @fmt(&io, "      bounds (engine axes, mesh space) ({:.3}, {:.3}, {:.3}) .. ({:.3}, {:.3}, {:.3})\n",
+                    p.bounds.min.x, p.bounds.min.y, p.bounds.min.z, p.bounds.max.x, p.bounds.max.y, p.bounds.max.z)
+            }
+        }
+        _ = @fmt(&io, "materials: {}\n", model.materials.len)
+        for m at i in model.materials {
+            let name: []u8 = m.name
+            _ = @fmt(&io, "  material {} {:<8} base ({:.2}, {:.2}, {:.2}, {:.2}) metallic {:.2} roughness {:.2} base texture {} double-sided {}\n",
+                i, name, m.base_color.x, m.base_color.y, m.base_color.z, m.base_color.w, m.metallic, m.roughness,
+                if m.base_color_texture is some{ value } { @as(i64, value.texture) } else { -1 }, yes_no{ b = m.double_sided })
+        }
+        _ = @fmt(&io, "textures: {}\n", model.textures.len)
+        for t at i in model.textures {
+            let uri: []u8 = t.uri
+            _ = @fmt(&io, "  texture {} {} ({}) min {} mip {} mag {} wrap {} {}\n", i, uri, if t.kind == gltf::ImageKind::png { "png" } else { "ktx2" }, filter_name{ f = t.sampler.min }, match t.sampler.mip { linear => "linear", nearest => "nearest", none => "none" }, filter_name{ f = t.sampler.mag }, wrap_name{ w = t.sampler.wrap_u }, wrap_name{ w = t.sampler.wrap_v })
+        }
+    }
+
+    fn find_part { model: gltf::Model, name: []u8 } -> ?u32 {
+        for p at i in model.parts {
+            let n: []u8 = p.name
+            if n == name { return @as(u32, i) }
+        }
+        return null
+    }
+
+    fn find_material { model: gltf::Model, name: []u8 } -> ?u32 {
+        for m at i in model.materials {
+            let n: []u8 = m.name
+            if n == name { return @as(u32, i) }
+        }
+        return null
+    }
+
+    fn number_at { doc: json::Doc, array: u32, i: u32 } -> f32 {
+        let mut e = json::first{ at = array }
+        for _ in 0..i { e = json::after{ doc, at = e, in_object = false } }
+        return @as(f32, doc.nodes[e].number)
+    }
+
+    fn vec_of { doc: json::Doc, object: u32, key: []u8 } -> math::Vec3 {
+        let a = json::member{ doc, object, key } ifnull { return math::Vec3{ x = 1e30, y = 1e30, z = 1e30 } }
+        return math::Vec3{ x = number_at{ doc, array = a, i = 0 }, y = number_at{ doc, array = a, i = 1 }, z = number_at{ doc, array = a, i = 2 } }
+    }
+
+    fn near3 { a: math::Vec3, b: math::Vec3 } -> bool { return near{ a = a.x, b = b.x } and near{ a = a.y, b = b.y } and near{ a = a.z, b = b.z } }
+
+    fn string_of { mut h: heap::Heap, doc: json::Doc, object: u32, key: []u8 } -> ![]mut u8 {
+        let v = json::member{ doc, object, key } ifnull { return slice::empty(u8){} }
+        return json::read_string(heap::Heap){ realloc = heap::alloc, heap = &h, doc, at = v }
+    }
+
+    fn check_against_blender { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut c: Checks, model: gltf::Model, path: []u8 } -> ! {
+        if path.len < 4 { return no_expected_values{ path } }
+        let mut p = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &p }
+        try @fmt(&p, "{}.expected.json", path[..path.len - 4])
+        let text = fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b = p }.bytes } iferr {
+            return no_expected_values{ path }
+        }
+        defer release{ &h, s = text }
+        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text }
+        defer json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc }
+
+        check{ &io, &c, ok = model.parts.len == 4, what = "4 parts (Base, Arm, Knob, socket_hand)" }
+        check{ &io, &c, ok = model.meshes.len == 3, what = "3 meshes" }
+        check{ &io, &c, ok = model.materials.len == 2, what = "2 materials" }
+        check{ &io, &c, ok = model.textures.len == 1, what = "1 texture" }
+
+        let objects = json::member{ doc, object = json::ROOT, key = "objects" } ifnull { return no_expected_values{ path } }
+        let mut o = json::first{ at = objects }
+        for _ in 0..doc.nodes[objects].count {
+            let name = try string_of{ &h, doc, object = o, key = "name" }
+            defer release{ &h, s = name }
+            let parent = try string_of{ &h, doc, object = o, key = "parent" }
+            defer release{ &h, s = parent }
+            let found = find_part{ model, name }
+            check{ &io, &c, ok = found != null, what = "a part for each Blender object" }
+            if found is some{ value } {
+                let part = model.parts[value]
+                // The parent by name.
+                let got_parent: []u8 = if part.parent is some{ value } { model.parts[value].name } else { "" }
+                let want_parent: []u8 = parent
+                check{ &io, &c, ok = got_parent == want_parent, what = "each part's parent is its Blender parent" }
+                // The world matrix, element by element: Blender's axes are the engine's.
+                let world = json::member{ doc, object = o, key = "world" } ifnull { return no_expected_values{ path } }
+                let mut same = true
+                for k in 0..16 {
+                    if not near{ a = part.transform.m[k], b = number_at{ doc, array = world, i = @as(u32, k) } } { same = false }
+                }
+                check{ &io, &c, ok = same, what = "each part's transform is its Blender object's world matrix" }
+                if not same {
+                    let m = part.transform.m
+                    _ = @fmt(&io, "  {}: got columns ({:.3} {:.3} {:.3}) ({:.3} {:.3} {:.3}) ({:.3} {:.3} {:.3}) ({:.3} {:.3} {:.3})\n", name, m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10], m[12], m[13], m[14])
+                }
+                if part.mesh is some{ value } {
+                    try check_mesh{ &io, &c, model, part, mesh = value, doc, object = o, name }
+                }
+            }
+            o = json::after{ doc, at = o, in_object = false }
+        }
+
+        let mats = json::member{ doc, object = json::ROOT, key = "materials" } ifnull { return no_expected_values{ path } }
+        let mut e = json::first{ at = mats }
+        for _ in 0..doc.nodes[mats].count {
+            let name = try string_of{ &h, doc, object = e, key = "name" }
+            defer release{ &h, s = name }
+            let found = find_material{ model, name }
+            check{ &io, &c, ok = found != null, what = "each Blender material is there by name" }
+            if found is some{ value } {
+                let m = model.materials[value]
+                let metallic = @as(f32, doc.nodes[json::member{ doc, object = e, key = "metallic" } ifnull 0].number)
+                let roughness = @as(f32, doc.nodes[json::member{ doc, object = e, key = "roughness" } ifnull 0].number)
+                check{ &io, &c, ok = near{ a = m.metallic, b = metallic } and near{ a = m.roughness, b = roughness }, what = "metallic and roughness as Blender set them" }
+            }
+            e = json::after{ doc, at = e, in_object = false }
+        }
+        let stone = find_material{ model, name = "Stone" } ifnull 0
+        check{ &io, &c, ok = model.materials[stone].base_color_texture is some, what = "Stone has its base colour texture" }
+
+        // The texture is a reference to the PNG beside the GLB, which load_image reads.
+        let tex = json::member{ doc, object = json::ROOT, key = "texture" } ifnull { return no_expected_values{ path } }
+        let uri = try string_of{ &h, doc, object = tex, key = "uri" }
+        defer release{ &h, s = uri }
+        let want_uri: []u8 = uri
+        let got_uri: []u8 = model.textures[0].uri
+        check{ &io, &c, ok = got_uri == want_uri and model.textures[0].kind == gltf::ImageKind::png, what = "the texture is the PNG's relative URI" }
+        let image = try gltf::load_image(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, model_path = path, texture = model.textures[0] }
+        defer gltf::free_image(heap::Heap){ realloc = heap::alloc, heap = &h, image }
+        let read_ok = if image is png{ image } { image.width == 8 and image.height == 8 } else { false }
+        check{ &io, &c, ok = read_ok, what = "load_image reads the 8x8 PNG" }
+
+        // The socket: an empty with its custom properties as extras.
+        let socket = find_part{ model, name = "socket_hand" } ifnull { return no_expected_values{ path } }
+        let sp = model.parts[socket]
+        check{ &io, &c, ok = sp.mesh == null, what = "the socket has no mesh" }
+        let extras = json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text = sp.extras } iferr {
+            check{ &io, &c, ok = false, what = "the socket's extras are JSON" }
+            return
+        }
+        defer json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc = extras }
+        let kind = json::member{ doc = extras, object = json::ROOT, key = "socket" }
+        let slot = json::member{ doc = extras, object = json::ROOT, key = "slot_size" }
+        check{ &io, &c, ok = kind != null and json::string_equals{ doc = extras, at = kind, text = "hand" }, what = "the socket's extras say socket = hand" }
+        check{ &io, &c, ok = slot != null and extras.nodes[slot].number == 2.0, what = "the socket's extras say slot_size = 2" }
+    }
+
+    // A mesh part: its world bounds and Blender's vertex 0, in engine axes.
+    fn check_mesh { mut io: Io, mut c: Checks, model: gltf::Model, part: gltf::Part, mesh: u32, doc: json::Doc, object: u32, name: []u8 } -> ! {
+        let want_min = vec_of{ doc, object, key = "min" }
+        let want_max = vec_of{ doc, object, key = "max" }
+        let vertex0 = vec_of{ doc, object, key = "vertex0" }
+        let mut lo = math::Vec3{ x = 1e30, y = 1e30, z = 1e30 }
+        let mut hi = math::Vec3{ x = -1e30, y = -1e30, z = -1e30 }
+        let mut found = false
+        for p in model.meshes[mesh].primitives {
+            for v in p.positions {
+                let w = math::mat4::transform_point{ m = part.transform, p = v }
+                lo = math::vec3::min{ a = lo, b = w }
+                hi = math::vec3::max{ a = hi, b = w }
+                if near3{ a = w, b = vertex0 } { found = true }
+            }
+        }
+        _ = @fmt(&io, "  {} world bounds (engine axes) ({:.3}, {:.3}, {:.3}) .. ({:.3}, {:.3}, {:.3})\n", name, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z)
+        check{ &io, &c, ok = near3{ a = lo, b = want_min } and near3{ a = hi, b = want_max }, what = "each mesh's world bounds are Blender's" }
+        check{ &io, &c, ok = found, what = "Blender's vertex 0 of each mesh is where Blender put it" }
+        if not found { _ = @fmt(&io, "  {}: no vertex at ({:.3}, {:.3}, {:.3})\n", name, vertex0.x, vertex0.y, vertex0.z) }
+        let mat_name: []u8 = match model.meshes[mesh].primitives[0].material {
+            null => "",
+            some{ value } => model.materials[value].name,
+        }
+        let want = json::member{ doc, object, key = "material" } ifnull { return }
+        check{ &io, &c, ok = json::string_equals{ doc, at = want, text = mat_name }, what = "each mesh's material is its Blender material" }
+    }
+
+    // Counter-clockwise from the front: each triangle's (b - a) x (c - a) points the way its
+    // vertices' normals do (Blender's outward normals, through the axis change).
+    fn check_winding { mut io: Io, mut c: Checks, model: gltf::Model } -> ! {
+        let mut triangles: usize = 0
+        let mut agree: usize = 0
+        for m in model.meshes {
+            for p in m.primitives {
+                let mut t: usize = 0
+                while t + 2 < p.indices.len {
+                    let a = p.positions[p.indices[t]]
+                    let b = p.positions[p.indices[t + 1]]
+                    let cc = p.positions[p.indices[t + 2]]
+                    let face = math::vec3::cross{ a = math::vec3::sub{ a = b, b = a }, b = math::vec3::sub{ a = cc, b = a } }
+                    let n = math::vec3::add{ a = p.normals[p.indices[t]], b = math::vec3::add{ a = p.normals[p.indices[t + 1]], b = p.normals[p.indices[t + 2]] } }
+                    triangles = triangles + 1
+                    if math::vec3::dot{ a = face, b = n } > 0.0 { agree = agree + 1 }
+                    t = t + 3
+                }
+            }
+        }
+        _ = @fmt(&io, "winding: {} of {} triangles counter-clockwise seen from their normals' side\n", agree, triangles)
+        check{ &io, &c, ok = triangles > 0 and agree == triangles, what = "every triangle winds counter-clockwise from the front" }
+    }
+
+    // ---- KTX2: a file of each engine format, written, read back and compared, plain and Zstd.
+
+    fn round_trip_ktx2 { mut io: Io, mut fs: Fs, mut zstd: ktx2::Zstd, mut h: heap::Heap, mut c: Checks, path: []u8 } -> ! {
+        let mut dir_end: usize = 0
+        for ch at i in path {
+            if ch == '/' or ch == '\\' { dir_end = i + 1 }
+        }
+        let mut d = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &d }
+        try @fmt(&d, "{}ktx2", path[..dir_end])
+        fs::make_dir{ &fs, path = utf8::view{ b = d }.bytes } iferr err{ error } {
+            if not (error is fs::exists) { return error }
+        }
+        let formats: [12]ktx2::Format = [
+            ktx2::Format::rgba8_unorm, ktx2::Format::rgba8_srgb, ktx2::Format::rg8_unorm, ktx2::Format::r8_unorm,
+            ktx2::Format::bc1_unorm, ktx2::Format::bc1_srgb, ktx2::Format::bc3_unorm, ktx2::Format::bc3_srgb,
+            ktx2::Format::bc4_unorm, ktx2::Format::bc5_unorm, ktx2::Format::bc7_unorm, ktx2::Format::bc7_srgb,
+        ]
+        let mut files: u32 = 0
+        for f in formats {
+            for packed in [false, true] {
+                // 40 x 24 with 6 levels: odd block counts and a 1-pixel tail.
+                let width: u32 = 40
+                let height: u32 = 24
+                let mut data: [6][]mut u8
+                let mut views: [6][]u8
+                for i in 0..6 {
+                    data[i] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = ktx2::level_size{ format = f, width, height, level = @as(u32, i) } }
+                    for &b at k in data[i] { b = @trunc(u8, k *% 31 +% i) }
+                    views[i] = data[i]
+                }
+                defer for i in 0..6 { release{ &h, s = data[i] } }
+                let file = if packed {
+                    try ktx2::write_zstd(heap::Heap){ &zstd, realloc = heap::alloc, heap = &h, format = f, width, height, levels = views[..], level = 19 }
+                } else {
+                    try ktx2::write(heap::Heap){ realloc = heap::alloc, heap = &h, format = f, width, height, levels = views[..] }
+                }
+                defer release{ &h, s = file }
+                let mut name = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+                defer utf8::free{ b = &name }
+                try @fmt(&name, "{}/{}{}.ktx2", utf8::view{ b = d }.bytes, ktx2::name_of{ format = f }, if packed { "_zstd" } else { "" })
+                _ = try fs::write_all{ &fs, path = utf8::view{ b = name }.bytes, bytes = file }
+                let back = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b = name }.bytes }
+                defer release{ &h, s = back }
+                let t = try ktx2::parse{ bytes = back }
+                let u = try ktx2::unpack(heap::Heap){ &zstd, realloc = heap::alloc, heap = &h, bytes = back, texture = t }
+                defer release{ &h, s = u.data }
+                let mut equal = t.format == f and t.width == width and t.height == height and t.level_count == 6
+                for i in 0..6 {
+                    let l = u.texture.levels[i]
+                    let got: []u8 = u.data[l.offset..l.offset + l.length]
+                    if got != views[i] { equal = false }
+                }
+                check{ &io, &c, ok = equal, what = "a KTX2 file reads back as written" }
+                files = files + 1
+            }
+        }
+        _ = @fmt(&io, "ktx2: {} files written to {} and read back\n", files, utf8::view{ b = d }.bytes)
+    }
+}
+
+namespace demo {
+    fn filter_name { f: gltf::Filter } -> []u8 { return match f { linear => "linear", nearest => "nearest" } }
+    fn wrap_name { w: gltf::Wrap } -> []u8 { return match w { repeat => "repeat", clamp => "clamp", mirror => "mirror" } }
+}

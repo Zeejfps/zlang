@@ -1,0 +1,660 @@
+// gltf: parsing a GLB into a Model. The container and the JSON's top level here; meshes and
+// accessors in mesh.ctx.
+namespace gltf {
+    // The GLB container is broken: header, chunk lengths, chunk order.
+    error not_glb{ why: []u8 }
+    // The JSON breaks a glTF 2.0 rule: `list` and `index` say which object (list "" is the root),
+    // `key` which property ("" if the object as a whole).
+    error malformed{ list: []u8, index: u32, key: []u8, why: []u8 }
+    // Valid glTF outside the engine's subset.
+    error outside_subset{ list: []u8, index: u32, what: []u8 }
+    // Skins, animations, morph targets, joints and weights.
+    error no_animation_runtime{ list: []u8, index: u32, what: []u8, why: []u8 }
+    // EXT_meshopt_compression and MSFT_lod.
+    error release_only{ extension: []u8, why: []u8 }
+    // An extension the subset has no place for. `extension` is its name if the loader knows it.
+    error unsupported_extension{ extension: []u8, list: []u8, index: u32 }
+    // An image in a bufferView or a data: URI (PLAN.md: textures are never embedded).
+    error embedded_image{ image: u32 }
+    error sparse_accessor{ accessor: u32 }
+    // KHR_draco_mesh_compression.
+    error draco{ list: []u8, index: u32 }
+    // A buffer other than the GLB's BIN chunk.
+    error external_buffer{ buffer: u32 }
+
+    const NO_ANIMATION: []u8 = "outside the slice's subset: no animation runtime exists"
+    const RELEASE_ONLY: []u8 = "release-only extension; the derived-data step that writes them does not exist"
+
+    // Extensions the subset takes.
+    const QUANTIZATION: []u8 = "KHR_mesh_quantization"
+    const EMISSIVE_STRENGTH: []u8 = "KHR_materials_emissive_strength"
+    const LIGHTS: []u8 = "KHR_lights_punctual"
+    const BASISU: []u8 = "KHR_texture_basisu"
+
+    // Names an error can quote (the JSON's own text is freed with the file).
+    const KNOWN_EXTENSIONS: [31][]u8 = [
+        "KHR_mesh_quantization", "KHR_materials_emissive_strength", "KHR_lights_punctual",
+        "KHR_texture_basisu", "KHR_draco_mesh_compression", "EXT_meshopt_compression",
+        "KHR_meshopt_compression", "MSFT_lod",
+        "KHR_texture_transform", "KHR_materials_unlit", "KHR_materials_clearcoat",
+        "KHR_materials_ior", "KHR_materials_specular", "KHR_materials_sheen",
+        "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_iridescence",
+        "KHR_materials_anisotropy", "KHR_materials_dispersion", "KHR_materials_diffuse_transmission",
+        "KHR_materials_variants", "KHR_materials_pbrSpecularGlossiness", "KHR_xmp_json_ld",
+        "KHR_animation_pointer", "KHR_node_visibility",
+        "EXT_mesh_gpu_instancing", "EXT_texture_webp", "EXT_texture_avif", "EXT_lights_image_based",
+        "MSFT_texture_dds", "MSFT_packing_occlusionRoughnessMetallic",
+    ]
+
+    // What the reader holds while it builds a Model.
+    struct Reader {
+        doc: json::Doc,
+        bin: []u8,
+        // KHR_mesh_quantization is required: integer positions, normals, tangents, UVs allowed.
+        quantized: bool,
+        // Each top-level array's elements, as node indices into doc.
+        accessors: []u32,
+        buffer_views: []u32,
+        meshes: []u32,
+        materials: []u32,
+        textures: []u32,
+        images: []u32,
+        samplers: []u32,
+        nodes: []u32,
+        lights: []u32,
+    }
+
+    // ---- the container
+
+    const GLB_MAGIC: u32 = 0x46546C67
+    const CHUNK_JSON: u32 = 0x4E4F534A
+    const CHUNK_BIN: u32 = 0x004E4942
+
+    struct Chunks { json: []u8, bin: []u8 }
+
+    fn read_u32 { b: []u8, at: usize } -> u32 {
+        return @as(u32, b[at]) | (@as(u32, b[at + 1]) << 8) | (@as(u32, b[at + 2]) << 16) | (@as(u32, b[at + 3]) << 24)
+    }
+
+    fn split_glb { bytes: []u8 } -> !Chunks {
+        if bytes.len < 20 or read_u32{ b = bytes, at = 0 } != GLB_MAGIC { return not_glb{ why = "no 'glTF' magic" } }
+        if read_u32{ b = bytes, at = 4 } != 2 { return not_glb{ why = "a container version other than 2" } }
+        if @as(usize, read_u32{ b = bytes, at = 8 }) != bytes.len { return not_glb{ why = "the header's length is not the file's" } }
+        let json_len = @as(usize, read_u32{ b = bytes, at = 12 })
+        if read_u32{ b = bytes, at = 16 } != CHUNK_JSON { return not_glb{ why = "the first chunk is not JSON" } }
+        if json_len > bytes.len - 20 { return not_glb{ why = "the JSON chunk is cut short" } }
+        let json_text = bytes[20..20 + json_len]
+        let mut at = 20 + json_len
+        if at == bytes.len { return Chunks{ json = json_text, bin = slice::empty(u8){} } }
+        if bytes.len - at < 8 { return not_glb{ why = "a chunk header is cut short" } }
+        let bin_len = @as(usize, read_u32{ b = bytes, at })
+        if read_u32{ b = bytes, at = at + 4 } != CHUNK_BIN { return not_glb{ why = "the second chunk is not BIN" } }
+        at = at + 8
+        if bin_len > bytes.len - at { return not_glb{ why = "the BIN chunk is cut short" } }
+        if at + bin_len != bytes.len { return not_glb{ why = "a chunk after BIN (the subset has one JSON and one BIN chunk)" } }
+        return Chunks{ json = json_text, bin = bytes[at..at + bin_len] }
+    }
+
+    // ---- reading JSON values
+
+    fn name_extension { doc: json::Doc, at: u32 } -> []u8 {
+        for k in KNOWN_EXTENSIONS {
+            if json::string_equals{ doc, at, text = k } { return k }
+        }
+        return "(an extension this loader doesn't know)"
+    }
+
+    // A non-negative integer property, or null if absent.
+    fn get_index { doc: json::Doc, object: u32, key: []u8, list: []u8, index: u32 } -> !?u32 {
+        let v = json::member{ doc, object, key } ifnull { return null }
+        let n = doc.nodes[v]
+        if n.kind != json::Kind::number or n.number < 0.0 or n.number > 4294967295.0 or n.number != @as(f64, @as(u32, n.number)) {
+            return malformed{ list, index, key, why = "not a non-negative integer" }
+        }
+        return @as(u32, n.number)
+    }
+
+    fn require_index { doc: json::Doc, object: u32, key: []u8, list: []u8, index: u32 } -> !u32 {
+        let v = try get_index{ doc, object, key, list, index }
+        if v == null { return malformed{ list, index, key, why = "missing" } }
+        return v
+    }
+
+    fn get_number { doc: json::Doc, object: u32, key: []u8, list: []u8, index: u32, default: f64 } -> !f64 {
+        let v = json::member{ doc, object, key } ifnull { return default }
+        if doc.nodes[v].kind != json::Kind::number { return malformed{ list, index, key, why = "not a number" } }
+        return doc.nodes[v].number
+    }
+
+    fn get_bool { doc: json::Doc, object: u32, key: []u8, list: []u8, index: u32, default: bool } -> !bool {
+        let v = json::member{ doc, object, key } ifnull { return default }
+        if doc.nodes[v].kind != json::Kind::boolean { return malformed{ list, index, key, why = "not true or false" } }
+        return doc.nodes[v].truth
+    }
+
+    // A fixed-length array of numbers into `out`; false if absent.
+    fn get_numbers { doc: json::Doc, object: u32, key: []u8, list: []u8, index: u32, out: []mut f32 } -> !bool {
+        let v = json::member{ doc, object, key } ifnull { return false }
+        if doc.nodes[v].kind != json::Kind::array or doc.nodes[v].count != @as(u32, out.len) {
+            return malformed{ list, index, key, why = "not an array of the right length" }
+        }
+        let mut e = json::first{ at = v }
+        for &x in out {
+            if doc.nodes[e].kind != json::Kind::number { return malformed{ list, index, key, why = "an element is not a number" } }
+            x = @as(f32, doc.nodes[e].number)
+            e = json::after{ doc, at = e, in_object = false }
+        }
+        return true
+    }
+
+    // An object property, or null if absent.
+    fn get_object { doc: json::Doc, object: u32, key: []u8, list: []u8, index: u32 } -> !?u32 {
+        let v = json::member{ doc, object, key } ifnull { return null }
+        if doc.nodes[v].kind != json::Kind::object { return malformed{ list, index, key, why = "not an object" } }
+        return v
+    }
+
+    // A string property decoded into new memory; empty if absent.
+    fn get_string(S) { realloc: alloc::Fn(S), mut heap: S, doc: json::Doc, object: u32, key: []u8, list: []u8, index: u32 } -> ![]mut u8 {
+        let v = json::member{ doc, object, key } ifnull { return slice::empty(u8){} }
+        if doc.nodes[v].kind != json::Kind::string { return malformed{ list, index, key, why = "not a string" } }
+        return json::read_string(S){ realloc, &heap, doc, at = v }
+    }
+
+    // A top-level array's elements (each must be an object); empty if absent.
+    fn index_array(S) { realloc: alloc::Fn(S), mut heap: S, doc: json::Doc, object: u32, key: []u8, list: []u8 } -> ![]mut u32 {
+        let v = json::member{ doc, object, key } ifnull { return slice::empty(u32){} }
+        if doc.nodes[v].kind != json::Kind::array { return malformed{ list, index = 0, key, why = "not an array" } }
+        let n = doc.nodes[v].count
+        if n == 0 { return slice::empty(u32){} }
+        let out = try alloc::make(u32, S){ realloc, &heap, count = @as(usize, n) }
+        let mut e = json::first{ at = v }
+        for &x at i in out {
+            if doc.nodes[e].kind != json::Kind::object {
+                release(u32, S){ realloc, &heap, s = out }
+                return malformed{ list = key, index = @as(u32, i), key = "", why = "not an object" }
+            }
+            x = e
+            e = json::after{ doc, at = e, in_object = false }
+        }
+        return out
+    }
+
+    // The error for an extension the subset doesn't take, at `name` (a key or a string).
+    fn refuse_extension { doc: json::Doc, name: u32, list: []u8, index: u32 } -> ! {
+        if json::string_equals{ doc, at = name, text = "EXT_meshopt_compression" } { return release_only{ extension = "EXT_meshopt_compression", why = RELEASE_ONLY } }
+        // Its Khronos successor, which Blender 5.2's exporter offers beside it.
+        if json::string_equals{ doc, at = name, text = "KHR_meshopt_compression" } { return release_only{ extension = "KHR_meshopt_compression", why = RELEASE_ONLY } }
+        if json::string_equals{ doc, at = name, text = "MSFT_lod" } { return release_only{ extension = "MSFT_lod", why = RELEASE_ONLY } }
+        if json::string_equals{ doc, at = name, text = "KHR_draco_mesh_compression" } { return draco{ list, index } }
+        return unsupported_extension{ extension = name_extension{ doc, at = name }, list, index }
+    }
+
+    // Checks an object's `extensions`: each key must be one of `allowed`.
+    fn check_extensions { doc: json::Doc, object: u32, allowed: [][]u8, list: []u8, index: u32 } -> ! {
+        let ext = try get_object{ doc, object, key = "extensions", list, index } ifnull { return }
+        let mut k = json::first{ at = ext }
+        for _ in 0..doc.nodes[ext].count {
+            let mut ok = false
+            for a in allowed {
+                if json::string_equals{ doc, at = k, text = a } { ok = true }
+            }
+            if not ok { try refuse_extension{ doc, name = k, list, index } }
+            k = json::after{ doc, at = k, in_object = true }
+        }
+    }
+
+    // Whether `list` (a root array of names) holds `name`; every name must be one the subset takes.
+    fn check_extension_list { doc: json::Doc, key: []u8 } -> !bool {
+        let v = json::member{ doc, object = json::ROOT, key } ifnull { return false }
+        if doc.nodes[v].kind != json::Kind::array { return malformed{ list = "", index = 0, key, why = "not an array" } }
+        let mut quantized = false
+        let mut e = json::first{ at = v }
+        for i in 0..doc.nodes[v].count {
+            if doc.nodes[e].kind != json::Kind::string { return malformed{ list = key, index = i, key = "", why = "not a string" } }
+            if json::string_equals{ doc, at = e, text = QUANTIZATION } { quantized = true }
+            else if not (json::string_equals{ doc, at = e, text = EMISSIVE_STRENGTH }
+                or json::string_equals{ doc, at = e, text = LIGHTS }
+                or json::string_equals{ doc, at = e, text = BASISU }) {
+                try refuse_extension{ doc, name = e, list = key, index = i }
+            }
+            e = json::after{ doc, at = e, in_object = false }
+        }
+        return quantized
+    }
+
+    // A root array that must be absent or empty.
+    fn refuse_animation_list { doc: json::Doc, key: []u8 } -> ! {
+        let v = json::member{ doc, object = json::ROOT, key } ifnull { return }
+        if doc.nodes[v].kind == json::Kind::array and doc.nodes[v].count == 0 { return }
+        return no_animation_runtime{ list = "", index = 0, what = key, why = NO_ANIMATION }
+    }
+
+    // ---- the model
+
+    fn parse_model(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8 } -> !Model {
+        let chunks = try split_glb{ bytes }
+        let doc = try json::parse(S){ realloc, &heap, text = chunks.json }
+        defer json::free(S){ realloc, &heap, doc }
+        if doc.nodes[json::ROOT].kind != json::Kind::object { return malformed{ list = "", index = 0, key = "", why = "the JSON is not an object" } }
+
+        let asset = try get_object{ doc, object = json::ROOT, key = "asset", list = "", index = 0 } ifnull {
+            return malformed{ list = "", index = 0, key = "asset", why = "missing" }
+        }
+        let version = json::member{ doc, object = asset, key = "version" } ifnull {
+            return malformed{ list = "asset", index = 0, key = "version", why = "missing" }
+        }
+        if not json::string_equals{ doc, at = version, text = "2.0" } { return outside_subset{ list = "asset", index = 0, what = "a glTF version other than 2.0" } }
+
+        _ = try check_extension_list{ doc, key = "extensionsUsed" }
+        let quantized = try check_extension_list{ doc, key = "extensionsRequired" }
+        try check_extensions{ doc, object = json::ROOT, allowed = [LIGHTS], list = "", index = 0 }
+        try refuse_animation_list{ doc, key = "animations" }
+        try refuse_animation_list{ doc, key = "skins" }
+
+        let accessors = try index_array(S){ realloc, &heap, doc, object = json::ROOT, key = "accessors", list = "" }
+        defer release(u32, S){ realloc, &heap, s = accessors }
+        let buffer_views = try index_array(S){ realloc, &heap, doc, object = json::ROOT, key = "bufferViews", list = "" }
+        defer release(u32, S){ realloc, &heap, s = buffer_views }
+        let buffers = try index_array(S){ realloc, &heap, doc, object = json::ROOT, key = "buffers", list = "" }
+        defer release(u32, S){ realloc, &heap, s = buffers }
+        let meshes = try index_array(S){ realloc, &heap, doc, object = json::ROOT, key = "meshes", list = "" }
+        defer release(u32, S){ realloc, &heap, s = meshes }
+        let materials = try index_array(S){ realloc, &heap, doc, object = json::ROOT, key = "materials", list = "" }
+        defer release(u32, S){ realloc, &heap, s = materials }
+        let textures = try index_array(S){ realloc, &heap, doc, object = json::ROOT, key = "textures", list = "" }
+        defer release(u32, S){ realloc, &heap, s = textures }
+        let images = try index_array(S){ realloc, &heap, doc, object = json::ROOT, key = "images", list = "" }
+        defer release(u32, S){ realloc, &heap, s = images }
+        let samplers = try index_array(S){ realloc, &heap, doc, object = json::ROOT, key = "samplers", list = "" }
+        defer release(u32, S){ realloc, &heap, s = samplers }
+        let nodes = try index_array(S){ realloc, &heap, doc, object = json::ROOT, key = "nodes", list = "" }
+        defer release(u32, S){ realloc, &heap, s = nodes }
+        let mut lights = slice::empty(u32){}
+        defer release(u32, S){ realloc, &heap, s = lights }
+        let root_ext = try get_object{ doc, object = json::ROOT, key = "extensions", list = "", index = 0 }
+        if root_ext != null {
+            let lp = try get_object{ doc, object = root_ext, key = LIGHTS, list = "extensions", index = 0 }
+            if lp != null { lights = try index_array(S){ realloc, &heap, doc, object = lp, key = "lights", list = LIGHTS } }
+        }
+
+        // The one buffer is the BIN chunk.
+        let mut bin: []u8 = slice::empty(u8){}
+        for b at i in buffers {
+            if i > 0 or json::member{ doc, object = b, key = "uri" } != null { return external_buffer{ buffer = @as(u32, i) } }
+            let len = try require_index{ doc, object = b, key = "byteLength", list = "buffers", index = 0 }
+            if @as(usize, len) > chunks.bin.len { return malformed{ list = "buffers", index = 0, key = "byteLength", why = "longer than the BIN chunk" } }
+            bin = chunks.bin[..@as(usize, len)]
+        }
+
+        let r = Reader{ doc, bin, quantized, accessors, buffer_views, meshes, materials, textures, images, samplers, nodes, lights }
+        let mut model = Model{
+            parts = slice::empty(Part){}, meshes = slice::empty(Mesh){}, materials = slice::empty(Material){},
+            textures = slice::empty(Texture){}, lights = slice::empty(Light){},
+        }
+        fill_model(S){ realloc, &heap, r, &model } iferr err{ error } {
+            free_model(S){ realloc, &heap, model }
+            return error
+        }
+        return model
+    }
+
+    fn fill_model(S) { realloc: alloc::Fn(S), mut heap: S, r: Reader, mut model: Model } -> ! {
+        if r.textures.len > 0 { model.textures = try alloc::make(Texture, S){ realloc, &heap, count = r.textures.len } }
+        for t at i in r.textures { try read_texture(S){ realloc, &heap, r, object = t, index = @as(u32, i), out = &model.textures[i] } }
+        if r.materials.len > 0 { model.materials = try alloc::make(Material, S){ realloc, &heap, count = r.materials.len } }
+        for m at i in r.materials { try read_material(S){ realloc, &heap, r, object = m, index = @as(u32, i), out = &model.materials[i] } }
+        if r.lights.len > 0 { model.lights = try alloc::make(Light, S){ realloc, &heap, count = r.lights.len } }
+        for l at i in r.lights { try read_light(S){ realloc, &heap, r, object = l, index = @as(u32, i), out = &model.lights[i] } }
+        if r.meshes.len > 0 { model.meshes = try alloc::make(Mesh, S){ realloc, &heap, count = r.meshes.len } }
+        for m at i in r.meshes { try read_mesh(S){ realloc, &heap, r, object = m, index = @as(u32, i), out = &model.meshes[i] } }
+        try read_scene(S){ realloc, &heap, r, model = &model }
+    }
+
+    // ---- textures
+
+    fn read_texture(S) { realloc: alloc::Fn(S), mut heap: S, r: Reader, object: u32, index: u32, mut out: Texture } -> ! {
+        let doc = r.doc
+        try check_extensions{ doc, object, allowed = [BASISU], list = "textures", index }
+        let mut source = try get_index{ doc, object, key = "source", list = "textures", index }
+        let ext = try get_object{ doc, object, key = "extensions", list = "textures", index }
+        if ext != null {
+            let basisu = try get_object{ doc, object = ext, key = BASISU, list = "textures", index }
+            if basisu != null { source = try require_index{ doc, object = basisu, key = "source", list = "textures", index } }
+        }
+        let image = source ifnull { return malformed{ list = "textures", index, key = "source", why = "missing" } }
+        if image >= @as(u32, r.images.len) { return malformed{ list = "textures", index, key = "source", why = "no such image" } }
+        let img = r.images[image]
+        try check_extensions{ doc, object = img, allowed = [], list = "images", index = image }
+        if json::member{ doc, object = img, key = "bufferView" } != null { return embedded_image{ image } }
+        let uri_at = json::member{ doc, object = img, key = "uri" } ifnull { return malformed{ list = "images", index = image, key = "uri", why = "missing" } }
+        if doc.nodes[uri_at].kind != json::Kind::string { return malformed{ list = "images", index = image, key = "uri", why = "not a string" } }
+        let raw = json::raw_string{ doc, at = uri_at }
+        if raw.len >= 5 and lower_equals{ s = raw[..5], lower = "data:" } { return embedded_image{ image } }
+        let kind = if raw.len > 4 and lower_equals{ s = raw[raw.len - 4..], lower = ".png" } { ImageKind::png }
+            else if raw.len > 5 and lower_equals{ s = raw[raw.len - 5..], lower = ".ktx2" } { ImageKind::ktx2 }
+            else { return outside_subset{ list = "images", index = image, what = "an image that is not a .png or .ktx2 file" } }
+        for c in raw {
+            if c == ':' { return outside_subset{ list = "images", index = image, what = "an absolute URI (images are relative to the GLB)" } }
+        }
+        if raw.len > 0 and (raw[0] == '/' or raw[0] == '\\') { return outside_subset{ list = "images", index = image, what = "an absolute URI (images are relative to the GLB)" } }
+        out.uri = try json::read_string(S){ realloc, &heap, doc, at = uri_at }
+        let decoded = try decode_percent{ s = out.uri, list = "images", index = image }
+        out.uri = try alloc::resize(u8, S){ realloc, &heap, mem = out.uri, count = decoded }
+        out.kind = kind
+
+        out.sampler = Sampler{ mag = Filter::linear, min = Filter::linear, mip = MipFilter::linear, wrap_u = Wrap::repeat, wrap_v = Wrap::repeat }
+        let sampler = try get_index{ doc, object, key = "sampler", list = "textures", index }
+        if sampler != null {
+            if sampler >= @as(u32, r.samplers.len) { return malformed{ list = "textures", index, key = "sampler", why = "no such sampler" } }
+            out.sampler = try read_sampler{ doc, object = r.samplers[sampler], index = sampler }
+        }
+    }
+
+    fn lower_equals { s: []u8, lower: []u8 } -> bool {
+        if s.len != lower.len { return false }
+        for c at i in s {
+            let l: u8 = if c >= 'A' and c <= 'Z' { c + 32 } else { c }
+            if l != lower[i] { return false }
+        }
+        return true
+    }
+
+    fn hex_value { c: u8 } -> ?u8 {
+        if c >= '0' and c <= '9' { return c - '0' }
+        if c >= 'a' and c <= 'f' { return c - 'a' + 10 }
+        if c >= 'A' and c <= 'F' { return c - 'A' + 10 }
+        return null
+    }
+
+    // Decodes %XX in place; returns the decoded length.
+    fn decode_percent { s: []mut u8, list: []u8, index: u32 } -> !usize {
+        let mut i: usize = 0
+        let mut j: usize = 0
+        while i < s.len {
+            if s[i] == '%' {
+                if i + 2 >= s.len { return malformed{ list, index, key = "uri", why = "a '%' without two hex digits" } }
+                let hi = hex_value{ c = s[i + 1] } ifnull { return malformed{ list, index, key = "uri", why = "a '%' without two hex digits" } }
+                let lo = hex_value{ c = s[i + 2] } ifnull { return malformed{ list, index, key = "uri", why = "a '%' without two hex digits" } }
+                s[j] = hi * 16 + lo
+                i = i + 3
+            } else {
+                s[j] = s[i]
+                i = i + 1
+            }
+            j = j + 1
+        }
+        return j
+    }
+
+    fn read_sampler { doc: json::Doc, object: u32, index: u32 } -> !Sampler {
+        try check_extensions{ doc, object, allowed = [], list = "samplers", index }
+        let mut s = Sampler{ mag = Filter::linear, min = Filter::linear, mip = MipFilter::linear, wrap_u = Wrap::repeat, wrap_v = Wrap::repeat }
+        let mag = try get_index{ doc, object, key = "magFilter", list = "samplers", index }
+        if mag != null {
+            s.mag = match mag { 9728 => Filter::nearest, 9729 => Filter::linear, else => return malformed{ list = "samplers", index, key = "magFilter", why = "not NEAREST or LINEAR" } }
+        }
+        let min = try get_index{ doc, object, key = "minFilter", list = "samplers", index }
+        if min != null {
+            match min {
+                9728 => { s.min = Filter::nearest; s.mip = MipFilter::none }
+                9729 => { s.min = Filter::linear; s.mip = MipFilter::none }
+                9984 => { s.min = Filter::nearest; s.mip = MipFilter::nearest }
+                9985 => { s.min = Filter::linear; s.mip = MipFilter::nearest }
+                9986 => { s.min = Filter::nearest; s.mip = MipFilter::linear }
+                9987 => { s.min = Filter::linear; s.mip = MipFilter::linear }
+                else => { return malformed{ list = "samplers", index, key = "minFilter", why = "not a glTF filter" } }
+            }
+        }
+        s.wrap_u = try read_wrap{ doc, object, key = "wrapS", index }
+        s.wrap_v = try read_wrap{ doc, object, key = "wrapT", index }
+        return s
+    }
+
+    fn read_wrap { doc: json::Doc, object: u32, key: []u8, index: u32 } -> !Wrap {
+        let w = try get_index{ doc, object, key, list = "samplers", index } ifnull { return Wrap::repeat }
+        return match w {
+            33071 => Wrap::clamp, 33648 => Wrap::mirror, 10497 => Wrap::repeat,
+            else => return malformed{ list = "samplers", index, key, why = "not a glTF wrap mode" },
+        }
+    }
+
+    // ---- materials
+
+    fn read_texture_ref { r: Reader, object: u32, key: []u8, scale_key: []u8, index: u32 } -> !?TextureRef {
+        let doc = r.doc
+        let info = try get_object{ doc, object, key, list = "materials", index } ifnull { return null }
+        let ext = try get_object{ doc, object = info, key = "extensions", list = "materials", index }
+        if ext != null {
+            if json::member{ doc, object = ext, key = "KHR_texture_transform" } != null {
+                return outside_subset{ list = "materials", index, what = "a texture transform (KHR_texture_transform)" }
+            }
+            try check_extensions{ doc, object = info, allowed = [], list = "materials", index }
+        }
+        let texture = try require_index{ doc, object = info, key = "index", list = "materials", index }
+        if texture >= @as(u32, r.textures.len) { return malformed{ list = "materials", index, key, why = "no such texture" } }
+        let set = try get_index{ doc, object = info, key = "texCoord", list = "materials", index } ifnull { 0 }
+        if set != 0 { return outside_subset{ list = "materials", index, what = "a texture on TEXCOORD_1 and up (the subset has TEXCOORD_0 alone)" } }
+        let scale = if scale_key.len > 0 { try get_number{ doc, object = info, key = scale_key, list = "materials", index, default = 1.0 } } else { 1.0 }
+        return TextureRef{ texture, scale = @as(f32, scale) }
+    }
+
+    fn read_material(S) { realloc: alloc::Fn(S), mut heap: S, r: Reader, object: u32, index: u32, mut out: Material } -> ! {
+        let doc = r.doc
+        try check_extensions{ doc, object, allowed = [EMISSIVE_STRENGTH], list = "materials", index }
+        out.name = try get_string(S){ realloc, &heap, doc, object, key = "name", list = "materials", index }
+        out.base_color = math::Vec4{ x = 1.0, y = 1.0, z = 1.0, w = 1.0 }
+        out.metallic = 1.0
+        out.roughness = 1.0
+        let pbr = try get_object{ doc, object, key = "pbrMetallicRoughness", list = "materials", index }
+        if pbr != null {
+            let mut c: [4]f32 = [1.0, 1.0, 1.0, 1.0]
+            _ = try get_numbers{ doc, object = pbr, key = "baseColorFactor", list = "materials", index, out = c[..] }
+            out.base_color = math::Vec4{ x = c[0], y = c[1], z = c[2], w = c[3] }
+            out.metallic = @as(f32, try get_number{ doc, object = pbr, key = "metallicFactor", list = "materials", index, default = 1.0 })
+            out.roughness = @as(f32, try get_number{ doc, object = pbr, key = "roughnessFactor", list = "materials", index, default = 1.0 })
+            out.base_color_texture = try read_texture_ref{ r, object = pbr, key = "baseColorTexture", scale_key = "", index }
+            out.metallic_roughness_texture = try read_texture_ref{ r, object = pbr, key = "metallicRoughnessTexture", scale_key = "", index }
+            try check_extensions{ doc, object = pbr, allowed = [], list = "materials", index }
+        }
+        out.normal_texture = try read_texture_ref{ r, object, key = "normalTexture", scale_key = "scale", index }
+        out.occlusion_texture = try read_texture_ref{ r, object, key = "occlusionTexture", scale_key = "strength", index }
+        out.emissive_texture = try read_texture_ref{ r, object, key = "emissiveTexture", scale_key = "", index }
+        let mut e: [3]f32 = [0.0, 0.0, 0.0]
+        _ = try get_numbers{ doc, object, key = "emissiveFactor", list = "materials", index, out = e[..] }
+        out.emissive = math::Vec3{ x = e[0], y = e[1], z = e[2] }
+        out.emissive_strength = 1.0
+        let ext = try get_object{ doc, object, key = "extensions", list = "materials", index }
+        if ext != null {
+            let es = try get_object{ doc, object = ext, key = EMISSIVE_STRENGTH, list = "materials", index }
+            if es != null { out.emissive_strength = @as(f32, try get_number{ doc, object = es, key = "emissiveStrength", list = "materials", index, default = 1.0 }) }
+        }
+        out.alpha_mode = AlphaMode::opaque
+        let mode = json::member{ doc, object, key = "alphaMode" }
+        if mode != null {
+            if json::string_equals{ doc, at = mode, text = "OPAQUE" } { out.alpha_mode = AlphaMode::opaque }
+            else if json::string_equals{ doc, at = mode, text = "MASK" } { out.alpha_mode = AlphaMode::mask }
+            else if json::string_equals{ doc, at = mode, text = "BLEND" } { out.alpha_mode = AlphaMode::blend }
+            else { return malformed{ list = "materials", index, key = "alphaMode", why = "not OPAQUE, MASK or BLEND" } }
+        }
+        out.alpha_cutoff = @as(f32, try get_number{ doc, object, key = "alphaCutoff", list = "materials", index, default = 0.5 })
+        out.double_sided = try get_bool{ doc, object, key = "doubleSided", list = "materials", index, default = false }
+    }
+
+    // ---- lights
+
+    fn read_light(S) { realloc: alloc::Fn(S), mut heap: S, r: Reader, object: u32, index: u32, mut out: Light } -> ! {
+        let doc = r.doc
+        out.name = try get_string(S){ realloc, &heap, doc, object, key = "name", list = "lights", index }
+        let kind = json::member{ doc, object, key = "type" } ifnull { return malformed{ list = "lights", index, key = "type", why = "missing" } }
+        if json::string_equals{ doc, at = kind, text = "directional" } { out.kind = LightKind::directional }
+        else if json::string_equals{ doc, at = kind, text = "point" } { out.kind = LightKind::point }
+        else if json::string_equals{ doc, at = kind, text = "spot" } { out.kind = LightKind::spot }
+        else { return malformed{ list = "lights", index, key = "type", why = "not directional, point or spot" } }
+        let mut c: [3]f32 = [1.0, 1.0, 1.0]
+        _ = try get_numbers{ doc, object, key = "color", list = "lights", index, out = c[..] }
+        out.color = math::Vec3{ x = c[0], y = c[1], z = c[2] }
+        out.intensity = @as(f32, try get_number{ doc, object, key = "intensity", list = "lights", index, default = 1.0 })
+        out.range = @as(f32, try get_number{ doc, object, key = "range", list = "lights", index, default = 0.0 })
+        out.inner_cone = 0.0
+        out.outer_cone = math::PI / 4.0
+        let spot = try get_object{ doc, object, key = "spot", list = "lights", index }
+        if spot != null {
+            out.inner_cone = @as(f32, try get_number{ doc, object = spot, key = "innerConeAngle", list = "lights", index, default = 0.0 })
+            out.outer_cone = @as(f32, try get_number{ doc, object = spot, key = "outerConeAngle", list = "lights", index, default = 0.7853981633974483 })
+        }
+    }
+
+    // ---- the scene
+
+    // glTF (+Y up, +Z the asset's front) to engine axes (+Z up): (x, y, z) -> (x, -z, y), a
+    // +90 degree turn about X. Blender's exporter applies the inverse, so engine coordinates are
+    // Blender's. A turn keeps handedness, so counter-clockwise triangles stay counter-clockwise.
+    fn to_engine { v: math::Vec3 } -> math::Vec3 { return math::Vec3{ x = v.x, y = -v.z, z = v.y } }
+
+    // C · m · C⁻¹: a glTF-space transform in engine axes.
+    fn transform_to_engine { m: math::Mat4 } -> math::Mat4 {
+        let mut c = math::mat4::identity{}
+        c.m[5] = 0.0
+        c.m[10] = 0.0
+        c.m[9] = -1.0
+        c.m[6] = 1.0
+        let mut ct = math::mat4::identity{}
+        ct.m[5] = 0.0
+        ct.m[10] = 0.0
+        ct.m[9] = 1.0
+        ct.m[6] = -1.0
+        return math::mat4::mul{ a = math::mat4::mul{ a = c, b = m }, b = ct }
+    }
+
+    fn local_transform { doc: json::Doc, object: u32, index: u32 } -> !math::Mat4 {
+        let mut m: [16]f32
+        if try get_numbers{ doc, object, key = "matrix", list = "nodes", index, out = m[..] } {
+            if json::member{ doc, object, key = "translation" } != null or json::member{ doc, object, key = "rotation" } != null or json::member{ doc, object, key = "scale" } != null {
+                return malformed{ list = "nodes", index, key = "matrix", why = "with translation, rotation or scale beside it" }
+            }
+            return math::Mat4{ m }
+        }
+        let mut t: [3]f32 = [0.0, 0.0, 0.0]
+        let mut q: [4]f32 = [0.0, 0.0, 0.0, 1.0]
+        let mut s: [3]f32 = [1.0, 1.0, 1.0]
+        _ = try get_numbers{ doc, object, key = "translation", list = "nodes", index, out = t[..] }
+        _ = try get_numbers{ doc, object, key = "rotation", list = "nodes", index, out = q[..] }
+        _ = try get_numbers{ doc, object, key = "scale", list = "nodes", index, out = s[..] }
+        return math::mat4::compose{
+            t = math::Vec3{ x = t[0], y = t[1], z = t[2] },
+            r = math::quat::normalize{ q = math::Quat{ w = q[3], x = q[0], y = q[1], z = q[2] } },
+            s = math::Vec3{ x = s[0], y = s[1], z = s[2] },
+        }
+    }
+
+    fn determinant3 { m: math::Mat4 } -> f32 {
+        let a = m.m
+        return a[0] * (a[5] * a[10] - a[9] * a[6]) - a[4] * (a[1] * a[10] - a[9] * a[2]) + a[8] * (a[1] * a[6] - a[5] * a[2])
+    }
+
+    struct Visit { node: u32, parent: ?u32 }
+
+    fn read_scene(S) { realloc: alloc::Fn(S), mut heap: S, r: Reader, mut model: Model } -> ! {
+        let doc = r.doc
+        let scenes = json::member{ doc, object = json::ROOT, key = "scenes" } ifnull {
+            return malformed{ list = "", index = 0, key = "scenes", why = "no scene (the subset loads the default scene)" }
+        }
+        if doc.nodes[scenes].kind != json::Kind::array or doc.nodes[scenes].count == 0 {
+            return malformed{ list = "", index = 0, key = "scenes", why = "no scene (the subset loads the default scene)" }
+        }
+        let which = try get_index{ doc, object = json::ROOT, key = "scene", list = "", index = 0 } ifnull { 0 }
+        if which >= doc.nodes[scenes].count { return malformed{ list = "", index = 0, key = "scene", why = "no such scene" } }
+        let mut scene = json::first{ at = scenes }
+        for _ in 0..which { scene = json::after{ doc, at = scene, in_object = false } }
+        if doc.nodes[scene].kind != json::Kind::object { return malformed{ list = "scenes", index = which, key = "", why = "not an object" } }
+        try check_extensions{ doc, object = scene, allowed = [], list = "scenes", index = which }
+
+        // Depth first, parents before children, children in their order.
+        let seen = try alloc::make(bool, S){ realloc, &heap, count = @max(r.nodes.len, 1) }
+        defer release(bool, S){ realloc, &heap, s = seen }
+        let mut order = list::new(Visit, S){ realloc, heap = &heap }
+        defer list::free{ list = &order }
+        let mut stack = list::new(Visit, S){ realloc, heap = &heap }
+        defer list::free{ list = &stack }
+        let roots = json::member{ doc, object = scene, key = "nodes" }
+        if roots != null {
+            try push_children{ doc, r, array = roots, parent = null, &stack, list = "scenes", index = which }
+        }
+        while stack.len > 0 {
+            let v = list::pop{ list = &stack } ifnull { break }
+            if seen[v.node] { return malformed{ list = "nodes", index = v.node, key = "", why = "a node with two parents, or in a cycle" } }
+            seen[v.node] = true
+            let part = @as(u32, order.len)
+            try list::push{ list = &order, item = v }
+            let children = json::member{ doc, object = r.nodes[v.node], key = "children" }
+            if children != null {
+                try push_children{ doc, r, array = children, parent = part, &stack, list = "nodes", index = v.node }
+            }
+        }
+
+        let visits = list::items{ list = order }
+        if visits.len == 0 { return }
+        let world = try alloc::make(math::Mat4, S){ realloc, &heap, count = visits.len }
+        defer release(math::Mat4, S){ realloc, &heap, s = world }
+        model.parts = try alloc::make(Part, S){ realloc, &heap, count = visits.len }
+        for v at k in visits {
+            let object = r.nodes[v.node]
+            let index = v.node
+            try check_extensions{ doc, object, allowed = [LIGHTS], list = "nodes", index }
+            if json::member{ doc, object, key = "skin" } != null { return no_animation_runtime{ list = "nodes", index, what = "a skin", why = NO_ANIMATION } }
+            if json::member{ doc, object, key = "weights" } != null { return no_animation_runtime{ list = "nodes", index, what = "morph target weights", why = NO_ANIMATION } }
+            let local = try local_transform{ doc, object, index }
+            world[k] = match v.parent { null => local, some{ value } => math::mat4::mul{ a = world[value], b = local } }
+            let p = &model.parts[k]
+            p.name = try get_string(S){ realloc, &heap, doc, object, key = "name", list = "nodes", index }
+            p.parent = v.parent
+            p.transform = transform_to_engine{ m = world[k] }
+            p.mirrored = determinant3{ m = world[k] } < 0.0
+            let mesh = try get_index{ doc, object, key = "mesh", list = "nodes", index }
+            if mesh != null {
+                if mesh >= @as(u32, r.meshes.len) { return malformed{ list = "nodes", index, key = "mesh", why = "no such mesh" } }
+            }
+            p.mesh = mesh
+            let ext = try get_object{ doc, object, key = "extensions", list = "nodes", index }
+            if ext != null {
+                let lp = try get_object{ doc, object = ext, key = LIGHTS, list = "nodes", index }
+                if lp != null {
+                    let light = try require_index{ doc, object = lp, key = "light", list = "nodes", index }
+                    if light >= @as(u32, r.lights.len) { return malformed{ list = "nodes", index, key = "light", why = "no such light" } }
+                    p.light = light
+                }
+            }
+            let extras = json::member{ doc, object, key = "extras" }
+            if extras != null {
+                let text = json::raw{ doc, at = extras }
+                p.extras = try alloc::make(u8, S){ realloc, &heap, count = text.len }
+                slice::copy(u8){ dst = p.extras, src = text }
+            }
+        }
+    }
+
+    fn push_children(S) { doc: json::Doc, r: Reader, array: u32, parent: ?u32, mut stack: list::List(Visit, S), list: []u8, index: u32 } -> ! {
+        if doc.nodes[array].kind != json::Kind::array { return malformed{ list, index, key = "children", why = "not an array" } }
+        // Pushed last first, so they pop in their order.
+        let n = doc.nodes[array].count
+        let first_at = @as(usize, stack.len)
+        let mut e = json::first{ at = array }
+        for _ in 0..n {
+            let node = doc.nodes[e]
+            if node.kind != json::Kind::number or node.number < 0.0 or node.number >= @as(f64, r.nodes.len) or node.number != @as(f64, @as(u32, node.number)) {
+                return malformed{ list, index, key = "nodes", why = "not a node's index" }
+            }
+            try list::push{ list = &stack, item = Visit{ node = @as(u32, node.number), parent } }
+            e = json::after{ doc, at = e, in_object = false }
+        }
+        let pushed = list::items{ list = stack }[first_at..]
+        let mut i: usize = 0
+        while i < pushed.len / 2 {
+            let tmp = pushed[i]
+            pushed[i] = pushed[pushed.len - 1 - i]
+            pushed[pushed.len - 1 - i] = tmp
+            i = i + 1
+        }
+    }
+}

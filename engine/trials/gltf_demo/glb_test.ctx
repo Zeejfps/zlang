@@ -1,0 +1,542 @@
+// The GLB loader on hand-made files: a minimal triangle, each accessor type, the scene's
+// transforms and extras, materials and textures, and each named error.
+namespace glb_tests {
+    const HEAD_TRIANGLE: []u8 =
+        \\{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+        \\"nodes":[{"mesh":0,"name":"tri"}],
+        \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+
+    fn load { mut h: heap::Heap, bytes: []u8 } -> !gltf::Model {
+        return gltf::parse_model(heap::Heap){ realloc = heap::alloc, heap = &h, bytes }
+    }
+
+    fn free { mut h: heap::Heap, model: gltf::Model } {
+        gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+    }
+
+    fn free_bytes { mut h: heap::Heap, s: []mut u8 } {
+        gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s }
+    }
+
+    #test
+    fn a_minimal_glb_loads_in_engine_axes { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let before = heap::count_live{ mem }
+        let bytes = try kit::triangle_glb{ &h, head = HEAD_TRIANGLE }
+        let model = try load{ &h, bytes }
+        free_bytes{ &h, s = bytes }
+        @require(&t, model.parts.len == 1)
+        let name: []u8 = model.parts[0].name
+        @expect(&t, name == "tri")
+        @expect(&t, model.parts[0].mesh == 0)
+        @expect(&t, model.parts[0].parent == null)
+        @expect(&t, model.parts[0].extras.len == 0)
+        @require(&t, model.meshes.len == 1)
+        let p = model.meshes[0].primitives[0]
+        // glTF (0, 1, 0) is engine (0, 0, 1): up stays up.
+        @expect(&t, kit::near3{ a = p.positions[2], x = 0.0, y = 0.0, z = 1.0 })
+        @expect(&t, kit::near3{ a = p.positions[1], x = 1.0, y = 0.0, z = 0.0 })
+        // No normals in the file: flat ones. glTF's +Z (the triangle's front) is engine -Y.
+        @expect(&t, p.flat_normals)
+        @require(&t, p.normals.len == 3)
+        @expect(&t, kit::near3{ a = p.normals[0], x = 0.0, y = -1.0, z = 0.0 })
+        @expect(&t, p.indices.len == 3)
+        @expect(&t, p.material == null)
+        @expect(&t, kit::near3{ a = p.bounds.max, x = 1.0, y = 0.0, z = 1.0 })
+        @expect(&t, p.uvs.len == 0 and p.colors.len == 0 and p.tangents.len == 0)
+        free{ &h, model }
+        let after = heap::count_live{ mem }
+        @expect(&t, after.bytes == before.bytes)
+    }
+
+    #test
+    fn each_accessor_type_reads { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut b: kit::Bin
+        // 0: POSITION, normalized i16, interleaved with a 2-byte gap (stride 8).
+        _ = kit::begin{ &b }
+        for v in [32767, 0, 0, 0, 32767, 0, 0, 0, -32767] {
+            kit::put_i16{ &b, v = @as(i16, v) }
+            if b.len % 8 == 6 { kit::put_u16{ &b, v = 0 } }
+        }
+        kit::end{ &b, stride = 8 }
+        // 1: NORMAL, normalized i8 (-128 clamps to -1), stride 4.
+        _ = kit::begin{ &b }
+        for v in [0, 127, 0, 0, 127, 0, -128, 0, 0] {
+            kit::put_i8{ &b, v = @as(i8, v) }
+            if b.len % 4 == 3 { kit::put_u8{ &b, v = 0 } }
+        }
+        kit::end{ &b, stride = 4 }
+        // 2: TANGENT, f32 VEC4.
+        _ = kit::begin{ &b }
+        kit::put_f32s{ &b, vs = [1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 1.0] }
+        kit::end{ &b, stride = 0 }
+        // 3: TEXCOORD_0, normalized u16.
+        _ = kit::begin{ &b }
+        for v in [0, 0, 65535, 0, 0, 65535] { kit::put_u16{ &b, v = @as(u16, v) } }
+        kit::end{ &b, stride = 0 }
+        // 4: COLOR_0, normalized u8 RGBA.
+        _ = kit::begin{ &b }
+        for v in [255, 0, 0, 255, 0, 255, 0, 51, 0, 0, 255, 0] { kit::put_u8{ &b, v = @as(u8, v) } }
+        kit::end{ &b, stride = 0 }
+        // 5: indices u8.
+        _ = kit::begin{ &b }
+        for v in [2, 1, 0] { kit::put_u8{ &b, v = @as(u8, v) } }
+        kit::end{ &b, stride = 0 }
+        // 6: COLOR_0, normalized u16 RGB (stride 8: glTF aligns vertex elements to 4).
+        _ = kit::begin{ &b }
+        for v in [65535, 0, 0, 0, 65535, 0, 0, 0, 65535] {
+            kit::put_u16{ &b, v = @as(u16, v) }
+            if b.len % 8 == 6 { kit::put_u16{ &b, v = 0 } }
+        }
+        kit::end{ &b, stride = 8 }
+        // 7: TEXCOORD_0, normalized u8 (stride 4).
+        _ = kit::begin{ &b }
+        for v in [0, 0, 255, 0, 0, 255] {
+            kit::put_u8{ &b, v = @as(u8, v) }
+            if b.len % 4 == 2 { kit::put_u16{ &b, v = 0 } }
+        }
+        kit::end{ &b, stride = 4 }
+        // 8: indices u16.
+        _ = kit::begin{ &b }
+        for v in [0, 2, 1] { kit::put_u16{ &b, v = @as(u16, v) } }
+        kit::end{ &b, stride = 0 }
+        // 9: COLOR_0, f32 RGB.
+        _ = kit::begin{ &b }
+        kit::put_f32s{ &b, vs = [0.5, 0.25, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0] }
+        kit::end{ &b, stride = 0 }
+        // 10: TEXCOORD_0, f32.
+        _ = kit::begin{ &b }
+        kit::put_f32s{ &b, vs = [0.5, 0.5, 2.0, -1.0, 0.0, 1.0] }
+        kit::end{ &b, stride = 0 }
+        // 11: indices u32.
+        _ = kit::begin{ &b }
+        for v in [1, 2, 0] { kit::put_u32{ &b, v = @as(u32, v) } }
+        kit::end{ &b, stride = 0 }
+        // 12: TEXCOORD_0, i8 (not normalized: quantized UVs a node or material scales).
+        _ = kit::begin{ &b }
+        for v in [-3, 4, 0, 0, 1, 1] {
+            kit::put_i8{ &b, v = @as(i8, v) }
+            if b.len % 4 == 2 { kit::put_u16{ &b, v = 0 } }
+        }
+        kit::end{ &b, stride = 4 }
+
+        let head: []u8 =
+            \\{"asset":{"version":"2.0"},"extensionsUsed":["KHR_mesh_quantization"],
+            \\"extensionsRequired":["KHR_mesh_quantization"],"scenes":[{"nodes":[0]}],
+            \\"nodes":[{"mesh":0}],
+            \\"meshes":[{"primitives":[
+            \\ {"attributes":{"POSITION":0,"NORMAL":1,"TANGENT":2,"TEXCOORD_0":3,"COLOR_0":4},"indices":5},
+            \\ {"attributes":{"POSITION":0,"COLOR_0":6,"TEXCOORD_0":7},"indices":8},
+            \\ {"attributes":{"POSITION":0,"COLOR_0":9,"TEXCOORD_0":10},"indices":11},
+            \\ {"attributes":{"POSITION":0,"TEXCOORD_0":12}}]}],
+            \\"accessors":[
+            \\ {"bufferView":0,"componentType":5122,"normalized":true,"count":3,"type":"VEC3"},
+            \\ {"bufferView":1,"componentType":5120,"normalized":true,"count":3,"type":"VEC3"},
+            \\ {"bufferView":2,"componentType":5126,"count":3,"type":"VEC4"},
+            \\ {"bufferView":3,"componentType":5123,"normalized":true,"count":3,"type":"VEC2"},
+            \\ {"bufferView":4,"componentType":5121,"normalized":true,"count":3,"type":"VEC4"},
+            \\ {"bufferView":5,"componentType":5121,"count":3,"type":"SCALAR"},
+            \\ {"bufferView":6,"componentType":5123,"normalized":true,"count":3,"type":"VEC3"},
+            \\ {"bufferView":7,"componentType":5121,"normalized":true,"count":3,"type":"VEC2"},
+            \\ {"bufferView":8,"componentType":5123,"count":3,"type":"SCALAR"},
+            \\ {"bufferView":9,"componentType":5126,"count":3,"type":"VEC3"},
+            \\ {"bufferView":10,"componentType":5126,"count":3,"type":"VEC2"},
+            \\ {"bufferView":11,"componentType":5125,"count":3,"type":"SCALAR"},
+            \\ {"bufferView":12,"componentType":5120,"count":3,"type":"VEC2"}],
+        let bytes = try kit::glb_with{ &h, head, bin = b }
+        defer free_bytes{ &h, s = bytes }
+        let model = try load{ &h, bytes }
+        defer free{ &h, model }
+        let ps = model.meshes[0].primitives
+        @require(&t, ps.len == 4)
+
+        let p0 = ps[0]
+        @expect(&t, kit::near3{ a = p0.positions[0], x = 1.0, y = 0.0, z = 0.0 })
+        @expect(&t, kit::near3{ a = p0.positions[1], x = 0.0, y = 0.0, z = 1.0 })
+        @expect(&t, kit::near3{ a = p0.positions[2], x = 0.0, y = 1.0, z = 0.0 })
+        @expect(&t, not p0.flat_normals)
+        @expect(&t, kit::near3{ a = p0.normals[0], x = 0.0, y = 0.0, z = 1.0 })
+        @expect(&t, kit::near3{ a = p0.normals[2], x = -1.0, y = 0.0, z = 0.0 })
+        @require(&t, p0.tangents.len == 3)
+        @expect(&t, p0.tangents[1].w == -1.0)
+        @expect(&t, kit::near{ a = p0.tangents[2].y, b = -1.0 })
+        @expect(&t, kit::near{ a = p0.uvs[1].x, b = 1.0 } and kit::near{ a = p0.uvs[2].y, b = 1.0 })
+        @expect(&t, kit::near{ a = p0.colors[1].w, b = 0.2 })
+        @expect(&t, p0.indices[0] == 2 and p0.indices[2] == 0)
+
+        // Primitives 1 to 3 have no normals: flat ones, so their vertices are unwelded in index
+        // order (corner k is vertex indices[k]) and the indices become 0, 1, 2.
+        let p1 = ps[1]
+        @expect(&t, p1.flat_normals)
+        @expect(&t, p1.positions.len == 3)
+        @expect(&t, p1.indices[1] == 1)
+        // Corner 2 is vertex 1: green, from u16 RGB; alpha 1.
+        @expect(&t, p1.colors[2].y == 1.0 and p1.colors[2].x == 0.0 and p1.colors[2].w == 1.0)
+        @expect(&t, p1.uvs[2].x == 1.0 and p1.uvs[1].y == 1.0)
+
+        // Corner 0 is vertex 1, corner 2 vertex 0.
+        let p2 = ps[2]
+        @expect(&t, p2.colors[2].x == 0.5 and p2.colors[2].y == 0.25)
+        @expect(&t, p2.uvs[0].x == 2.0 and p2.uvs[0].y == -1.0)
+        @expect(&t, kit::near3{ a = p2.positions[0], x = 0.0, y = 0.0, z = 1.0 })
+
+        let p3 = ps[3]
+        @expect(&t, p3.uvs[0].x == -3.0 and p3.uvs[0].y == 4.0)
+    }
+
+    #test
+    fn the_scene_flattens_with_world_transforms_and_extras { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // Root at glTF (0, 2, 0) (engine z = 2), turned 90 degrees about glTF +Y (engine +Z);
+        // its child 1 m along glTF +X, scaled 2. A matrix node, a camera, an empty socket with
+        // extras, and a point light.
+        let head: []u8 =
+            \\{"asset":{"version":"2.0"},"extensionsUsed":["KHR_lights_punctual"],
+            \\"extensions":{"KHR_lights_punctual":{"lights":[{"type":"point","color":[1,0.5,0],"intensity":20,"name":"lamp"}]}},
+            \\"scene":0,"scenes":[{"nodes":[0,3]}],"cameras":[{"type":"perspective","perspective":{"yfov":1,"znear":0.1}}],
+            \\"nodes":[
+            \\ {"name":"root","translation":[0,2,0],"rotation":[0,0.70710678,0,0.70710678],"children":[1,2]},
+            \\ {"name":"child","mesh":0,"translation":[1,0,0],"scale":[2,2,2],"children":[4]},
+            \\ {"name":"socket_hand","extras":{"socket":true,"slot":"hand","n":[1,2]}},
+            \\ {"name":"mat","mesh":0,"matrix":[1,0,0,0, 0,1,0,0, 0,0,-1,0, 5,0,0,1],"camera":0},
+            \\ {"name":"light","extensions":{"KHR_lights_punctual":{"light":0}}}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        let bytes = try kit::triangle_glb{ &h, head }
+        defer free_bytes{ &h, s = bytes }
+        let model = try load{ &h, bytes }
+        defer free{ &h, model }
+        @require(&t, model.parts.len == 5)
+        // Depth first in the scene's order: root, child, light, socket, mat.
+        let names: [5][]u8 = ["root", "child", "light", "socket_hand", "mat"]
+        for n at i in names {
+            let got: []u8 = model.parts[i].name
+            @expect(&t, got == n)
+        }
+        @expect(&t, model.parts[1].parent == 0 and model.parts[2].parent == 1 and model.parts[3].parent == 0)
+        @expect(&t, model.parts[4].parent == null)
+        // The root's origin is engine (0, 0, 2).
+        let o = math::mat4::get_translation{ m = model.parts[0].transform }
+        @expect(&t, kit::near3{ a = o, x = 0.0, y = 0.0, z = 2.0 })
+        // The child: glTF +X turned 90 degrees about +Y is glTF -Z, which is engine +Y.
+        let c = math::mat4::get_translation{ m = model.parts[1].transform }
+        @expect(&t, kit::near3{ a = c, x = 0.0, y = 1.0, z = 2.0 })
+        // The child's local engine +X (glTF +X, scaled 2) points along engine +Y.
+        let x = math::mat4::transform_point{ m = model.parts[1].transform, p = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } }
+        @expect(&t, kit::near3{ a = x, x = 0.0, y = 3.0, z = 2.0 })
+        @expect(&t, not model.parts[1].mirrored)
+        // The matrix node mirrors glTF Z.
+        @expect(&t, model.parts[4].mirrored)
+        @expect(&t, kit::near3{ a = math::mat4::get_translation{ m = model.parts[4].transform }, x = 5.0, y = 0.0, z = 0.0 })
+        let extras: []u8 = model.parts[3].extras
+        @expect(&t, extras == "{\"socket\":true,\"slot\":\"hand\",\"n\":[1,2]}")
+        @expect(&t, model.parts[3].mesh == null)
+        @require(&t, model.lights.len == 1)
+        @expect(&t, model.parts[2].light == 0)
+        @expect(&t, model.lights[0].kind == gltf::LightKind::point)
+        @expect(&t, model.lights[0].intensity == 20.0 and model.lights[0].color.y == 0.5)
+        let lamp: []u8 = model.lights[0].name
+        @expect(&t, lamp == "lamp")
+    }
+
+    #test
+    fn materials_textures_and_samplers_read { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let head: []u8 =
+            \\{"asset":{"version":"2.0"},"extensionsUsed":["KHR_materials_emissive_strength","KHR_texture_basisu"],
+            \\"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":1}]}],
+            \\"materials":[{"name":"plain"},
+            \\ {"name":"full","pbrMetallicRoughness":{"baseColorFactor":[0.5,0.25,1,0.75],"metallicFactor":0.1,"roughnessFactor":0.9,
+            \\   "baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":1,"texCoord":0}},
+            \\  "normalTexture":{"index":1,"scale":0.5},"occlusionTexture":{"index":0,"strength":0.25},
+            \\  "emissiveFactor":[1,0.5,0],"emissiveTexture":{"index":2},
+            \\  "extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":4}},
+            \\  "alphaMode":"MASK","alphaCutoff":0.3,"doubleSided":true}],
+            \\"textures":[{"source":0,"sampler":0},{"source":1},{"source":0,"extensions":{"KHR_texture_basisu":{"source":2}}}],
+            \\"images":[{"uri":"tex/stone%20wall.png"},{"uri":"../shared/n.KTX2"},{"uri":"b.ktx2"}],
+            \\"samplers":[{"magFilter":9728,"minFilter":9985,"wrapS":33071,"wrapT":33648}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        let bytes = try kit::triangle_glb{ &h, head }
+        defer free_bytes{ &h, s = bytes }
+        let model = try load{ &h, bytes }
+        defer free{ &h, model }
+        @require(&t, model.materials.len == 2 and model.textures.len == 3)
+        let plain = model.materials[0]
+        @expect(&t, plain.base_color.x == 1.0 and plain.metallic == 1.0 and plain.roughness == 1.0)
+        @expect(&t, plain.alpha_mode == gltf::AlphaMode::opaque and plain.alpha_cutoff == 0.5 and not plain.double_sided)
+        @expect(&t, plain.base_color_texture == null and plain.emissive_strength == 1.0)
+        let m = model.materials[1]
+        let name: []u8 = m.name
+        @expect(&t, name == "full")
+        @expect(&t, m.base_color.y == 0.25 and m.base_color.w == 0.75)
+        @expect(&t, kit::near{ a = m.metallic, b = 0.1 } and kit::near{ a = m.roughness, b = 0.9 })
+        @expect(&t, m.base_color_texture == gltf::TextureRef{ texture = 0, scale = 1.0 })
+        @expect(&t, m.metallic_roughness_texture == gltf::TextureRef{ texture = 1, scale = 1.0 })
+        @expect(&t, m.normal_texture == gltf::TextureRef{ texture = 1, scale = 0.5 })
+        @expect(&t, m.occlusion_texture == gltf::TextureRef{ texture = 0, scale = 0.25 })
+        @expect(&t, m.emissive_texture == gltf::TextureRef{ texture = 2, scale = 1.0 })
+        @expect(&t, m.emissive.y == 0.5 and m.emissive_strength == 4.0)
+        @expect(&t, m.alpha_mode == gltf::AlphaMode::mask and kit::near{ a = m.alpha_cutoff, b = 0.3 } and m.double_sided)
+        let u0: []u8 = model.textures[0].uri
+        @expect(&t, u0 == "tex/stone wall.png")
+        @expect(&t, model.textures[0].kind == gltf::ImageKind::png)
+        let s = model.textures[0].sampler
+        @expect(&t, s.mag == gltf::Filter::nearest and s.min == gltf::Filter::linear and s.mip == gltf::MipFilter::nearest)
+        @expect(&t, s.wrap_u == gltf::Wrap::clamp and s.wrap_v == gltf::Wrap::mirror)
+        @expect(&t, model.textures[1].kind == gltf::ImageKind::ktx2)
+        @expect(&t, model.textures[1].sampler.wrap_u == gltf::Wrap::repeat and model.textures[1].sampler.mip == gltf::MipFilter::linear)
+        // KHR_texture_basisu's source wins over the plain one: a .ktx2 (of any format).
+        let u2: []u8 = model.textures[2].uri
+        @expect(&t, u2 == "b.ktx2")
+        @expect(&t, model.meshes[0].primitives[0].material == 1)
+    }
+
+    // ---- errors
+
+    fn fails_with_head { mut h: heap::Heap, head: []u8 } -> !gltf::Model {
+        let bytes = try kit::triangle_glb{ &h, head }
+        defer free_bytes{ &h, s = bytes }
+        return load{ &h, bytes }
+    }
+
+    // A one-triangle file with `extra` spliced into the head after the accessors.
+    fn with_extra { mut h: heap::Heap, extra: []u8 } -> !gltf::Model {
+        let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &j }
+        try utf8::push_bytes{ b = &j, s = HEAD_TRIANGLE }
+        try utf8::push_bytes{ b = &j, s = extra }
+        return fails_with_head{ &h, head = utf8::view{ b = j }.bytes }
+    }
+
+    fn drop { mut h: heap::Heap, r: !gltf::Model } {
+        if r is ok{ value } { free{ &h, model = value } }
+    }
+
+    #test
+    fn container_errors_are_not_glb { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let bytes = try kit::triangle_glb{ &h, head = HEAD_TRIANGLE }
+        defer free_bytes{ &h, s = bytes }
+        let r1 = load{ &h, bytes = bytes[..bytes.len - 4] }
+        @expect(&t, r1 is gltf::not_glb)
+        let r2 = load{ &h, bytes = "glTF" }
+        @expect(&t, r2 is gltf::not_glb)
+        bytes[0] = 'x'
+        let r3 = load{ &h, bytes }
+        @expect(&t, r3 is gltf::not_glb)
+        bytes[0] = 'g'
+        bytes[4] = 1
+        let r4 = load{ &h, bytes }
+        @expect(&t, r4 is gltf::not_glb)
+    }
+
+    #test
+    fn embedded_images_are_refused { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let r1 = with_extra{ &h, extra = "\"textures\":[{\"source\":0}],\"images\":[{\"bufferView\":0,\"mimeType\":\"image/png\"}]," }
+        @expect(&t, fail{ r = r1 } == Failure{ name = "embedded_image", index = 0, .. })
+        drop{ &h, r = r1 }
+        let r2 = with_extra{ &h, extra = "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"data:image/png;base64,AAAA\"}]," }
+        @expect(&t, r2 is gltf::embedded_image)
+        drop{ &h, r = r2 }
+        let r3 = with_extra{ &h, extra = "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.jpg\"}]," }
+        @expect(&t, fail{ r = r3 } == Failure{ name = "outside_subset", list = "images", index = 0, detail = "an image that is not a .png or .ktx2 file" })
+        drop{ &h, r = r3 }
+        let r4 = with_extra{ &h, extra = "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"C:/x.png\"}]," }
+        @expect(&t, r4 is gltf::outside_subset)
+        drop{ &h, r = r4 }
+    }
+
+    #test
+    fn extensions_outside_the_subset_are_named { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let r1 = with_extra{ &h, extra = "\"extensionsUsed\":[\"EXT_meshopt_compression\"]," }
+        @expect(&t, fail{ r = r1 } == Failure{ name = "release_only", detail = "EXT_meshopt_compression", .. })
+        drop{ &h, r = r1 }
+        let r2 = with_extra{ &h, extra = "\"extensionsRequired\":[\"MSFT_lod\"]," }
+        @expect(&t, fail{ r = r2 } == Failure{ name = "release_only", detail = "MSFT_lod", .. })
+        drop{ &h, r = r2 }
+        let r3 = with_extra{ &h, extra = "\"extensionsUsed\":[\"KHR_draco_mesh_compression\"]," }
+        @expect(&t, r3 is gltf::draco)
+        drop{ &h, r = r3 }
+        let r4 = with_extra{ &h, extra = "\"extensionsUsed\":[\"KHR_materials_clearcoat\"]," }
+        @expect(&t, fail{ r = r4 } == Failure{ name = "unsupported_extension", list = "extensionsUsed", index = 0, detail = "KHR_materials_clearcoat" })
+        drop{ &h, r = r4 }
+        let r5 = with_extra{ &h, extra = "\"extensionsUsed\":[\"VENDOR_thing\"]," }
+        @expect(&t, fail{ r = r5 } == Failure{ name = "unsupported_extension", list = "extensionsUsed", index = 0, detail = "(an extension this loader doesn't know)" })
+        drop{ &h, r = r5 }
+        // Used without being declared: caught where it is.
+        let r6 = with_extra{ &h, extra = "\"materials\":[{\"extensions\":{\"KHR_materials_ior\":{}}}]," }
+        @expect(&t, fail{ r = r6 } == Failure{ name = "unsupported_extension", list = "materials", index = 0, detail = "KHR_materials_ior" })
+        drop{ &h, r = r6 }
+        let r7 = with_extra{ &h, extra = "\"materials\":[{\"emissiveTexture\":{\"index\":0,\"extensions\":{\"KHR_texture_transform\":{}}}}],\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.png\"}]," }
+        @expect(&t, fail{ r = r7 } == Failure{ name = "outside_subset", list = "materials", index = 0, detail = "a texture transform (KHR_texture_transform)" })
+        drop{ &h, r = r7 }
+        let r8 = with_extra{ &h, extra = "\"materials\":[{\"normalTexture\":{\"index\":0,\"texCoord\":1}}],\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.png\"}]," }
+        @expect(&t, r8 is gltf::outside_subset)
+        drop{ &h, r = r8 }
+        let r9 = with_extra{ &h, extra = "\"extensionsRequired\":[\"KHR_meshopt_compression\"]," }
+        @expect(&t, fail{ r = r9 } == Failure{ name = "release_only", detail = "KHR_meshopt_compression", .. })
+        drop{ &h, r = r9 }
+        let no_view: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1}}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"componentType":5126,"count":3,"type":"VEC3"}],
+        let r10 = fails_with_head{ &h, head = no_view }
+        @expect(&t, fail{ r = r10 } == Failure{ name = "outside_subset", list = "accessors", index = 1, detail = "an accessor without a bufferView (all zeros: glTF uses it under sparse data)" })
+        drop{ &h, r = r10 }
+        let root_extras = with_extra{ &h, extra = "\"extras\":{}," }
+        @expect(&t, fail{ r = root_extras } == Failure{ name = "ok", .. })
+        drop{ &h, r = root_extras }
+    }
+
+    #test
+    fn animation_data_is_refused { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let r1 = with_extra{ &h, extra = "\"skins\":[{\"joints\":[0]}]," }
+        @expect(&t, fail{ r = r1 } == Failure{ name = "no_animation_runtime", detail = "skins", .. })
+        drop{ &h, r = r1 }
+        let r2 = with_extra{ &h, extra = "\"animations\":[{\"channels\":[],\"samplers\":[]}]," }
+        @expect(&t, r2 is gltf::no_animation_runtime)
+        drop{ &h, r = r2 }
+        let head3: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":0}]}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        let r3 = fails_with_head{ &h, head = head3 }
+        @expect(&t, fail{ r = r3 } == Failure{ name = "no_animation_runtime", list = "meshes", index = 0, detail = "morph targets" })
+        drop{ &h, r = r3 }
+        let head4: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":0}}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        let r4 = fails_with_head{ &h, head = head4 }
+        @expect(&t, r4 is gltf::no_animation_runtime)
+        drop{ &h, r = r4 }
+    }
+
+    #test
+    fn accessor_and_mesh_errors_are_named { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let sparse: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","sparse":{"count":1}}],
+        let r1 = fails_with_head{ &h, head = sparse }
+        @expect(&t, fail{ r = r1 } == Failure{ name = "sparse_accessor", index = 0, .. })
+        drop{ &h, r = r1 }
+        let lines: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":1}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        let r2 = fails_with_head{ &h, head = lines }
+        @expect(&t, fail{ r = r2 } == Failure{ name = "outside_subset", list = "meshes", index = 0, detail = "a primitive that is not a triangle list (mode 4)" })
+        drop{ &h, r = r2 }
+        let uv1: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_1":0}}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        let r3 = fails_with_head{ &h, head = uv1 }
+        @expect(&t, r3 is gltf::outside_subset)
+        drop{ &h, r = r3 }
+        let past: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3"}],
+        let r4 = fails_with_head{ &h, head = past }
+        @expect(&t, fail{ r = r4 } == Failure{ name = "malformed", list = "accessors", index = 0, detail = "count" })
+        drop{ &h, r = r4 }
+        let quant: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5122,"count":3,"type":"VEC3"}],
+        let r5 = fails_with_head{ &h, head = quant }
+        @expect(&t, fail{ r = r5 } == Failure{ name = "malformed", list = "accessors", index = 0, detail = "POSITION" })
+        drop{ &h, r = r5 }
+        let draco_prim: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0},"extensions":{"KHR_draco_mesh_compression":{}}}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        let r6 = fails_with_head{ &h, head = draco_prim }
+        @expect(&t, fail{ r = r6 } == Failure{ name = "draco", list = "meshes", index = 0, .. })
+        drop{ &h, r = r6 }
+        let no_position: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            \\"meshes":[{"primitives":[{"attributes":{"NORMAL":0}}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        let r7 = fails_with_head{ &h, head = no_position }
+        @expect(&t, fail{ r = r7 } == Failure{ name = "malformed", list = "meshes", index = 0, detail = "attributes" })
+        drop{ &h, r = r7 }
+        let r8 = with_extra{ &h, extra = "\"extras\":0,\"buffers\":[{\"byteLength\":36},{\"uri\":\"more.bin\",\"byteLength\":4}]," }
+        @expect(&t, r8 is json::syntax)
+        drop{ &h, r = r8 }
+        let cycle: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"children":[1]},{"children":[0]}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        let r9 = fails_with_head{ &h, head = cycle }
+        @expect(&t, fail{ r = r9 } == Failure{ name = "malformed", list = "nodes", index = 0, detail = "" })
+        drop{ &h, r = r9 }
+    }
+
+    #test
+    fn a_second_buffer_is_external { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &j }
+        try utf8::push_bytes{ b = &j, s = HEAD_TRIANGLE }
+        try utf8::push_bytes{ b = &j, s = "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"buffers\":[{\"byteLength\":36},{\"uri\":\"more.bin\",\"byteLength\":4}]}" }
+        let mut b: kit::Bin
+        kit::put_f32s{ &b, vs = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] }
+        let bytes = try kit::glb_of{ &h, json = utf8::view{ b = j }.bytes, bin = b.data[..b.len] }
+        defer free_bytes{ &h, s = bytes }
+        let r = load{ &h, bytes }
+        @expect(&t, fail{ r } == Failure{ name = "external_buffer", index = 1, .. })
+        drop{ &h, r }
+    }
+
+    #test
+    fn a_failed_load_frees_what_it_built { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let before = heap::count_live{ mem }
+        // Materials and textures are built before the mesh fails.
+        let r = with_extra{ &h, extra = "\"materials\":[{\"name\":\"m\"}],\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.png\"}],\"skins\":[{}]," }
+        @expect(&t, r is gltf::no_animation_runtime)
+        let head: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"name":"n"}],
+            \\"materials":[{"name":"m"}],"textures":[{"source":0}],"images":[{"uri":"a.png"}],
+            \\"meshes":[{"name":"x","primitives":[{"attributes":{"POSITION":0}},{"attributes":{"POSITION":0},"mode":0}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        let r2 = fails_with_head{ &h, head }
+        @expect(&t, r2 is gltf::outside_subset)
+        let after = heap::count_live{ mem }
+        @expect(&t, after.bytes == before.bytes)
+    }
+}
+
+// A load's outcome as one comparable value: the error's name, its list and index, and its most
+// telling text (the key, what, or the extension).
+namespace glb_tests {
+    struct Failure { name: []u8, list: []u8 = "", index: u32 = 0, detail: []u8 = "" }
+
+    fn fail { r: !gltf::Model } -> Failure {
+        return match r {
+            ok{ value } => Failure{ name = "ok", .. },
+            gltf::not_glb{ why } => Failure{ name = "not_glb", detail = why, .. },
+            gltf::malformed{ list, index, key, why } => Failure{ name = "malformed", list, index, detail = key },
+            gltf::outside_subset{ list, index, what } => Failure{ name = "outside_subset", list, index, detail = what },
+            gltf::no_animation_runtime{ list, index, what, why } => Failure{ name = "no_animation_runtime", list, index, detail = what },
+            gltf::release_only{ extension, why } => Failure{ name = "release_only", detail = extension, .. },
+            gltf::unsupported_extension{ extension, list, index } => Failure{ name = "unsupported_extension", list, index, detail = extension },
+            gltf::embedded_image{ image } => Failure{ name = "embedded_image", index = image, .. },
+            gltf::sparse_accessor{ accessor } => Failure{ name = "sparse_accessor", index = accessor, .. },
+            gltf::draco{ list, index } => Failure{ name = "draco", list, index, .. },
+            gltf::external_buffer{ buffer } => Failure{ name = "external_buffer", index = buffer, .. },
+            json::syntax{ at, why } => Failure{ name = "syntax", detail = why, .. },
+            err{ error } => Failure{ name = "other", .. },
+        }
+    }
+}

@@ -1,0 +1,142 @@
+// KTX2: write -> parse -> equal for every engine format, Zstd both ways, the errors, and files
+// made by Khronos' `ktx create` (testdata/, made by make_ktx_testdata.sh) parsing.
+namespace ktx2_tests {
+    fn fill { out: []mut u8, seed: u32 } {
+        let mut x = seed
+        for &b in out {
+            x = x *% 1664525 +% 1013904223
+            b = @trunc(u8, x >> 24)
+        }
+    }
+
+    // Writes a mip chain of `format`, parses it back, and checks every level's bytes.
+    fn round_trip { mut t: Test, mut h: heap::Heap, mut zstd: ktx2::Zstd, format: ktx2::Format, width: u32, height: u32, levels: u32, packed: bool } -> ! {
+        let mut data: [16][]mut u8
+        let mut views: [16][]u8
+        for i in 0..levels {
+            let size = ktx2::level_size{ format, width, height, level = i }
+            data[i] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = size }
+            fill{ out = data[i], seed = i + 7 }
+            views[i] = data[i]
+        }
+        defer for i in 0..levels { gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = data[i] } }
+        let file = if packed {
+            try ktx2::write_zstd(heap::Heap){ &zstd, realloc = heap::alloc, heap = &h, format, width, height, levels = views[..levels], level = 9 }
+        } else {
+            try ktx2::write(heap::Heap){ realloc = heap::alloc, heap = &h, format, width, height, levels = views[..levels] }
+        }
+        defer gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = file }
+        let tex = try ktx2::parse{ bytes = file }
+        @expect(&t, tex.format == format)
+        @expect(&t, tex.width == width and tex.height == height and tex.level_count == levels)
+        @expect(&t, not tex.runtime_mips)
+        let u = try ktx2::unpack(heap::Heap){ &zstd, realloc = heap::alloc, heap = &h, bytes = file, texture = tex }
+        defer gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = u.data }
+        for i in 0..levels {
+            let l = u.texture.levels[i]
+            let got: []u8 = u.data[l.offset..l.offset + l.length]
+            let want: []u8 = views[i]
+            @expect(&t, got == want)
+            if not packed {
+                let raw: []u8 = file[tex.levels[i].offset..tex.levels[i].offset + tex.levels[i].length]
+                @expect(&t, raw == want)
+            }
+        }
+    }
+
+    #test
+    fn every_engine_format_round_trips { mut t: Test, mut mem: Mem, mut zstd: ktx2::Zstd } -> ! {
+        let mut h = heap::new{ &mem }
+        let formats: [12]ktx2::Format = [
+            ktx2::Format::rgba8_unorm, ktx2::Format::rgba8_srgb, ktx2::Format::rg8_unorm, ktx2::Format::r8_unorm,
+            ktx2::Format::bc1_unorm, ktx2::Format::bc1_srgb, ktx2::Format::bc3_unorm, ktx2::Format::bc3_srgb,
+            ktx2::Format::bc4_unorm, ktx2::Format::bc5_unorm, ktx2::Format::bc7_unorm, ktx2::Format::bc7_srgb,
+        ]
+        for f in formats {
+            try round_trip{ &t, &h, &zstd, format = f, width = 37, height = 16, levels = 6, packed = false }
+            try round_trip{ &t, &h, &zstd, format = f, width = 64, height = 64, levels = 1, packed = true }
+            try round_trip{ &t, &h, &zstd, format = f, width = 64, height = 32, levels = 7, packed = true }
+        }
+    }
+
+    #test
+    fn writing_checks_the_levels { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let level: [64]u8 = [0; 64]
+        let r1 = ktx2::write(heap::Heap){ realloc = heap::alloc, heap = &h, format = ktx2::Format::bc7_unorm, width = 16, height = 16, levels = [level[..]] }
+        @expect(&t, r1 is ktx2::malformed)
+        let r2 = ktx2::write(heap::Heap){ realloc = heap::alloc, heap = &h, format = ktx2::Format::other, width = 4, height = 4, levels = [level[..]] }
+        @expect(&t, r2 is ktx2::unsupported)
+        let r3 = ktx2::write(heap::Heap){ realloc = heap::alloc, heap = &h, format = ktx2::Format::r8_unorm, width = 8, height = 8, levels = [level[..], level[..16], level[..4], level[..1], level[..1]] }
+        @expect(&t, r3 is ktx2::malformed)
+    }
+
+    fn header { vk: u32, scheme: u32, faces: u32, layers: u32, depth: u32, model: u8 } -> [160]u8 {
+        let mut b: [160]u8
+        let id: [12]u8 = [0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n']
+        for c at i in id { b[i] = c }
+        ktx2::put_u32{ out = b[..], at = 12, v = vk }
+        ktx2::put_u32{ out = b[..], at = 16, v = 1 }
+        ktx2::put_u32{ out = b[..], at = 20, v = 4 }
+        ktx2::put_u32{ out = b[..], at = 24, v = 4 }
+        ktx2::put_u32{ out = b[..], at = 28, v = depth }
+        ktx2::put_u32{ out = b[..], at = 32, v = layers }
+        ktx2::put_u32{ out = b[..], at = 36, v = faces }
+        ktx2::put_u32{ out = b[..], at = 40, v = 1 }
+        ktx2::put_u32{ out = b[..], at = 44, v = scheme }
+        ktx2::put_u32{ out = b[..], at = 48, v = 104 }
+        ktx2::put_u32{ out = b[..], at = 52, v = 28 }
+        b[104 + 12] = model
+        return b
+    }
+
+    #test
+    fn parse_names_what_it_refuses { mut t: Test } {
+        let basis = header{ vk = 0, scheme = 1, faces = 1, layers = 0, depth = 0, model = 163 }
+        @expect(&t, ktx2::parse{ bytes = basis[..] } is ktx2::unsupported)
+        let uastc = header{ vk = 0, scheme = 0, faces = 1, layers = 0, depth = 0, model = 166 }
+        let r = ktx2::parse{ bytes = uastc[..] }
+        @expect(&t, r is ktx2::unsupported)
+        if r is ktx2::unsupported{ why } { @expect(&t, why == "UASTC: PLAN.md has no Basis Universal") }
+        let cube = header{ vk = 37, scheme = 0, faces = 6, layers = 0, depth = 0, model = 1 }
+        @expect(&t, ktx2::parse{ bytes = cube[..] } is ktx2::unsupported)
+        let array = header{ vk = 37, scheme = 0, faces = 1, layers = 4, depth = 0, model = 1 }
+        @expect(&t, ktx2::parse{ bytes = array[..] } is ktx2::unsupported)
+        let volume = header{ vk = 37, scheme = 0, faces = 1, layers = 0, depth = 4, model = 1 }
+        @expect(&t, ktx2::parse{ bytes = volume[..] } is ktx2::unsupported)
+        let zlib = header{ vk = 37, scheme = 3, faces = 1, layers = 0, depth = 0, model = 1 }
+        @expect(&t, ktx2::parse{ bytes = zlib[..] } is ktx2::unsupported)
+        // The one level's index entry points past the end.
+        let mut past = header{ vk = 37, scheme = 0, faces = 1, layers = 0, depth = 0, model = 1 }
+        ktx2::put_u32{ out = past[..], at = 80, v = 120 }
+        ktx2::put_u32{ out = past[..], at = 88, v = 64 }
+        ktx2::put_u32{ out = past[..], at = 96, v = 64 }
+        @expect(&t, ktx2::parse{ bytes = past[..] } is ktx2::malformed)
+        @expect(&t, ktx2::parse{ bytes = past[..40] } is ktx2::malformed)
+    }
+
+    // Files from `ktx create --raw` (Khronos KTX-Software 4.4): our reader agrees with theirs.
+    #test
+    fn files_from_ktx_create_parse { mut t: Test, mut fs: Fs, mut mem: Mem, mut zstd: ktx2::Zstd } -> ! {
+        let mut h = heap::new{ &mem }
+        let names: [5][]u8 = ["rgba8_srgb.ktx2", "bc1_unorm.ktx2", "bc7_srgb_mips.ktx2", "bc5_zstd.ktx2", "r8_unorm.ktx2"]
+        let formats: [5]ktx2::Format = [ktx2::Format::rgba8_srgb, ktx2::Format::bc1_unorm, ktx2::Format::bc7_srgb, ktx2::Format::bc5_unorm, ktx2::Format::r8_unorm]
+        let counts: [5]u32 = [1, 1, 5, 1, 1]
+        let dir = test::dir{ &t }
+        for name at i in names {
+            let mut p = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+            defer utf8::free{ b = &p }
+            try @fmt(&p, "{}/testdata/{}", dir, name)
+            let bytes = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b = p }.bytes }
+            defer gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = bytes }
+            let tex = try ktx2::parse{ bytes }
+            @expect(&t, tex.format == formats[i])
+            @expect(&t, tex.level_count == counts[i])
+            @expect(&t, tex.width == 16 and tex.height == 16)
+            let u = try ktx2::unpack(heap::Heap){ &zstd, realloc = heap::alloc, heap = &h, bytes, texture = tex }
+            // Every input was bytes 0, 1, 2, ... repeating: level 0 starts 0, 1, 2.
+            @expect(&t, u.data[0] == 0 and u.data[1] == 1 and u.data[2] == 2)
+            gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = u.data }
+        }
+    }
+}

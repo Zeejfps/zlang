@@ -1,0 +1,392 @@
+// ktx2: KTX 2.0 textures (Khronos KTX 2.0 specification), read and written.
+//
+//   let t = try ktx2::parse{ bytes }                  // header, level index, DFD checked
+//   let level0 = bytes[t.levels[0].offset..t.levels[0].offset + t.levels[0].length]
+//   let file = try ktx2::write(S){ realloc, &heap, format, width, height, levels }
+//
+// The subset: one 2D image with its mips (no cubemaps, arrays or 3D: the engine has none), any
+// Vulkan format (the ones the engine uses get a `Format`, the rest are `Format::other` with
+// their number in `vk_format`), supercompression none or Zstd. Basis Universal (BasisLZ, UASTC)
+// is an error: PLAN.md, File formats, "No Basis Universal".
+//
+// A file: a 12-byte identifier, nine u32s (format, type size, size, depth, layers, faces,
+// levels, supercompression), the index (DFD, key/value data, supercompression global data),
+// one {offset, length, uncompressed length} u64 triple per level, largest level first, then the
+// Data Format Descriptor, key/value pairs, and the levels' bytes, smallest level first. Numbers
+// are little-endian.
+//
+// Zstd goes through libzstd (msys2's static libzstd.a), linked by the `Zstd` capability's
+// `#c_link` only into programs that call `unpack` or `write_zstd`: `main` takes
+// `mut zstd: ktx2::Zstd` and passes it down. `parse` needs none: it reads the level index,
+// which a Zstd file has too.
+namespace ktx2 {
+    error malformed{ why: []u8 }
+    error unsupported{ why: []u8 }
+    error zstd_failed{ code: usize }
+
+    #c_link{ lib = "zstd", archive = true }
+    capability Zstd
+
+    extern fn ZSTD_decompress { mut zstd: Zstd, dst: *mut u8, dstCapacity: usize, src: *u8, compressedSize: usize } -> usize
+    extern fn ZSTD_compress { mut zstd: Zstd, dst: *mut u8, dstCapacity: usize, src: *u8, srcSize: usize, compressionLevel: i32 } -> usize
+    extern fn ZSTD_compressBound { mut zstd: Zstd, srcSize: usize } -> usize
+    extern fn ZSTD_isError { mut zstd: Zstd, code: usize } -> u32
+
+    // The formats the engine uses. BC1 is the RGBA variant (1-bit alpha), as texture tools write it.
+    enum Format: u8 {
+        other,
+        rgba8_unorm, rgba8_srgb, rg8_unorm, r8_unorm,
+        bc1_unorm, bc1_srgb, bc3_unorm, bc3_srgb, bc4_unorm, bc5_unorm, bc7_unorm, bc7_srgb,
+    }
+
+    enum Supercompression: u8 { none, zstd }
+
+    // A level's bytes in the file. With Zstd, `length` is the compressed size and
+    // `uncompressed_length` the level's size once unpacked; without, they are equal.
+    struct Level { offset: usize, length: usize, uncompressed_length: usize }
+
+    // The most levels a texture has: a 32768-pixel side.
+    const LEVELS_MOST: u32 = 16
+
+    struct Texture {
+        vk_format: u32,
+        format: Format,
+        width: u32,
+        height: u32,
+        // Levels stored: levels[0] is the full size, levels[i] is width >> i.
+        level_count: u32,
+        // The file's levelCount was 0: one level, and the reader makes the mips.
+        runtime_mips: bool,
+        supercompression: Supercompression,
+        levels: [16]Level,
+    }
+
+    // A Zstd texture unpacked: `texture` has supercompression none and its levels index `data`.
+    struct Unpacked { data: []mut u8, texture: Texture }
+
+    const IDENTIFIER: [12]u8 = [0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n']
+
+    // ---- formats
+
+    struct Sample { offset: u16, bits: u8, channel: u8, upper: u32 }
+
+    struct FormatInfo {
+        vk: u32,
+        // Texel block side (1 for plain formats, 4 for BCn) and bytes per block.
+        block: u32,
+        block_bytes: u32,
+        color_model: u8,
+        srgb: bool,
+        samples: [2]Sample,
+        sample_count: u32,
+    }
+
+    // KHR_DF_MODEL_* (khr_df.h).
+    const MODEL_RGBSDA: u8 = 1
+    const MODEL_BC1A: u8 = 128
+    const MODEL_BC3: u8 = 130
+    const MODEL_BC4: u8 = 131
+    const MODEL_BC5: u8 = 132
+    const MODEL_BC7: u8 = 134
+    const MODEL_UASTC: u8 = 166
+    // A sample's qualifier for alpha in an sRGB format: the alpha is linear.
+    const LINEAR: u8 = 0x10
+    const ALPHA: u8 = 15
+    const BLOCK_UPPER: u32 = 0xFFFFFFFF
+
+    fn info_of { format: Format } -> FormatInfo {
+        let none = Sample{ offset = 0, bits = 0, channel = 0, upper = 0 }
+        let r8 = Sample{ offset = 0, bits = 7, channel = 0, upper = 255 }
+        let g8 = Sample{ offset = 8, bits = 7, channel = 1, upper = 255 }
+        let block64 = Sample{ offset = 0, bits = 63, channel = 0, upper = BLOCK_UPPER }
+        return match format {
+            other => FormatInfo{ vk = 0, block = 1, block_bytes = 0, color_model = 0, srgb = false, samples = [none, none], sample_count = 0 },
+            rgba8_unorm => FormatInfo{ vk = 37, block = 1, block_bytes = 4, color_model = MODEL_RGBSDA, srgb = false, samples = [r8, g8], sample_count = 4 },
+            rgba8_srgb => FormatInfo{ vk = 43, block = 1, block_bytes = 4, color_model = MODEL_RGBSDA, srgb = true, samples = [r8, g8], sample_count = 4 },
+            rg8_unorm => FormatInfo{ vk = 16, block = 1, block_bytes = 2, color_model = MODEL_RGBSDA, srgb = false, samples = [r8, g8], sample_count = 2 },
+            r8_unorm => FormatInfo{ vk = 9, block = 1, block_bytes = 1, color_model = MODEL_RGBSDA, srgb = false, samples = [r8, none], sample_count = 1 },
+            bc1_unorm => FormatInfo{ vk = 133, block = 4, block_bytes = 8, color_model = MODEL_BC1A, srgb = false, samples = [Sample{ offset = 0, bits = 63, channel = 1, upper = BLOCK_UPPER }, none], sample_count = 1 },
+            bc1_srgb => FormatInfo{ vk = 134, block = 4, block_bytes = 8, color_model = MODEL_BC1A, srgb = true, samples = [Sample{ offset = 0, bits = 63, channel = 1, upper = BLOCK_UPPER }, none], sample_count = 1 },
+            bc3_unorm => FormatInfo{ vk = 137, block = 4, block_bytes = 16, color_model = MODEL_BC3, srgb = false, samples = [Sample{ offset = 0, bits = 63, channel = ALPHA, upper = BLOCK_UPPER }, Sample{ offset = 64, bits = 63, channel = 0, upper = BLOCK_UPPER }], sample_count = 2 },
+            bc3_srgb => FormatInfo{ vk = 138, block = 4, block_bytes = 16, color_model = MODEL_BC3, srgb = true, samples = [Sample{ offset = 0, bits = 63, channel = ALPHA | LINEAR, upper = BLOCK_UPPER }, Sample{ offset = 64, bits = 63, channel = 0, upper = BLOCK_UPPER }], sample_count = 2 },
+            bc4_unorm => FormatInfo{ vk = 139, block = 4, block_bytes = 8, color_model = MODEL_BC4, srgb = false, samples = [block64, none], sample_count = 1 },
+            bc5_unorm => FormatInfo{ vk = 141, block = 4, block_bytes = 16, color_model = MODEL_BC5, srgb = false, samples = [block64, Sample{ offset = 64, bits = 63, channel = 1, upper = BLOCK_UPPER }], sample_count = 2 },
+            bc7_unorm => FormatInfo{ vk = 145, block = 4, block_bytes = 16, color_model = MODEL_BC7, srgb = false, samples = [Sample{ offset = 0, bits = 127, channel = 0, upper = BLOCK_UPPER }, none], sample_count = 1 },
+            bc7_srgb => FormatInfo{ vk = 146, block = 4, block_bytes = 16, color_model = MODEL_BC7, srgb = true, samples = [Sample{ offset = 0, bits = 127, channel = 0, upper = BLOCK_UPPER }, none], sample_count = 1 },
+        }
+    }
+
+    // The sample `i` of a format's DFD. RGBA8's four samples are byte-wide channels 0, 1, 2 and
+    // alpha; FormatInfo holds the first two.
+    fn sample_of { info: FormatInfo, i: u32 } -> Sample {
+        if i < 2 { return info.samples[i] }
+        if i == 2 { return Sample{ offset = 16, bits = 7, channel = 2, upper = 255 } }
+        return Sample{ offset = 24, bits = 7, channel = if info.srgb { ALPHA | LINEAR } else { ALPHA }, upper = 255 }
+    }
+
+    // The format's name as Vulkan spells it, less VK_FORMAT_ (`ktx create --format` takes it).
+    fn name_of { format: Format } -> []u8 {
+        return match format {
+            other => "OTHER",
+            rgba8_unorm => "R8G8B8A8_UNORM", rgba8_srgb => "R8G8B8A8_SRGB", rg8_unorm => "R8G8_UNORM", r8_unorm => "R8_UNORM",
+            bc1_unorm => "BC1_RGBA_UNORM_BLOCK", bc1_srgb => "BC1_RGBA_SRGB_BLOCK", bc3_unorm => "BC3_UNORM_BLOCK", bc3_srgb => "BC3_SRGB_BLOCK",
+            bc4_unorm => "BC4_UNORM_BLOCK", bc5_unorm => "BC5_UNORM_BLOCK", bc7_unorm => "BC7_UNORM_BLOCK", bc7_srgb => "BC7_SRGB_BLOCK",
+        }
+    }
+
+    fn format_of { vk: u32 } -> Format {
+        return match vk {
+            37 => Format::rgba8_unorm, 43 => Format::rgba8_srgb, 16 => Format::rg8_unorm, 9 => Format::r8_unorm,
+            133 => Format::bc1_unorm, 134 => Format::bc1_srgb, 137 => Format::bc3_unorm, 138 => Format::bc3_srgb,
+            139 => Format::bc4_unorm, 141 => Format::bc5_unorm, 145 => Format::bc7_unorm, 146 => Format::bc7_srgb,
+            else => Format::other,
+        }
+    }
+
+    // The bytes of level `level` of a `width` x `height` image in `format` (0 for Format::other).
+    fn level_size { format: Format, width: u32, height: u32, level: u32 } -> usize {
+        let info = info_of{ format }
+        let w = @max(width >> level, 1)
+        let h = @max(height >> level, 1)
+        let bx = (@as(usize, w) + @as(usize, info.block) - 1) / @as(usize, info.block)
+        let by = (@as(usize, h) + @as(usize, info.block) - 1) / @as(usize, info.block)
+        return bx * by * @as(usize, info.block_bytes)
+    }
+
+    // ---- reading
+
+    fn read_u32 { b: []u8, at: usize } -> u32 {
+        return @as(u32, b[at]) | (@as(u32, b[at + 1]) << 8) | (@as(u32, b[at + 2]) << 16) | (@as(u32, b[at + 3]) << 24)
+    }
+
+    fn read_u64 { b: []u8, at: usize } -> u64 {
+        return @as(u64, read_u32{ b, at }) | (@as(u64, read_u32{ b, at = at + 4 }) << 32)
+    }
+
+    // A u64 from the file as an offset or length inside it.
+    fn read_size { b: []u8, at: usize } -> !usize {
+        let v = read_u64{ b, at }
+        if v > @as(u64, b.len) { return malformed{ why = "an offset or length past the end of the file" } }
+        return @as(usize, v)
+    }
+
+    fn parse { bytes: []u8 } -> !Texture {
+        if bytes.len < 80 or bytes[..12] != IDENTIFIER[..] { return malformed{ why = "not a KTX 2.0 identifier" } }
+        let vk = read_u32{ b = bytes, at = 12 }
+        let width = read_u32{ b = bytes, at = 20 }
+        let height = read_u32{ b = bytes, at = 24 }
+        let depth = read_u32{ b = bytes, at = 28 }
+        let layers = read_u32{ b = bytes, at = 32 }
+        let faces = read_u32{ b = bytes, at = 36 }
+        let file_levels = read_u32{ b = bytes, at = 40 }
+        let scheme = read_u32{ b = bytes, at = 44 }
+        let dfd_at = @as(usize, read_u32{ b = bytes, at = 48 })
+        let dfd_len = @as(usize, read_u32{ b = bytes, at = 52 })
+
+        if scheme == 1 { return unsupported{ why = "BasisLZ supercompression: PLAN.md has no Basis Universal" } }
+        if scheme > 2 { return unsupported{ why = "a supercompression other than none or Zstd" } }
+        if dfd_len < 28 or dfd_at > bytes.len or dfd_len > bytes.len - dfd_at { return malformed{ why = "the DFD is outside the file" } }
+        let model = bytes[dfd_at + 12]
+        if vk == 0 {
+            if model == MODEL_UASTC { return unsupported{ why = "UASTC: PLAN.md has no Basis Universal" } }
+            return unsupported{ why = "VK_FORMAT_UNDEFINED" }
+        }
+        if width == 0 { return malformed{ why = "width 0" } }
+        if height == 0 { return unsupported{ why = "a 1D texture: the engine has none" } }
+        if depth != 0 { return unsupported{ why = "a 3D texture: the engine has none" } }
+        if layers > 1 { return unsupported{ why = "an array texture: the engine has none" } }
+        if faces != 1 { return unsupported{ why = "a cubemap: the engine has none" } }
+        if width > 32768 or height > 32768 { return unsupported{ why = "a side over 32768 pixels" } }
+
+        let count = @max(file_levels, 1)
+        let mut most: u32 = 1
+        while (@max(width, height) >> most) > 0 { most = most + 1 }
+        if count > most { return malformed{ why = "more levels than the size has" } }
+        if bytes.len < 80 + 24 * @as(usize, count) { return malformed{ why = "the level index is cut short" } }
+
+        let format = format_of{ vk }
+        let mut t = Texture{
+            vk_format = vk, format, width, height, level_count = count, runtime_mips = file_levels == 0,
+            supercompression = if scheme == 2 { Supercompression::zstd } else { Supercompression::none },
+            levels = [Level{ offset = 0, length = 0, uncompressed_length = 0 }; 16],
+        }
+        for i in 0..count {
+            let at = 80 + 24 * @as(usize, i)
+            let offset = try read_size{ b = bytes, at }
+            let length = try read_size{ b = bytes, at = at + 8 }
+            let full = read_u64{ b = bytes, at = at + 16 }
+            if length > bytes.len - offset { return malformed{ why = "a level is past the end of the file" } }
+            if full > 0x40000000000 { return malformed{ why = "a level's uncompressed length is absurd" } }
+            let uncompressed = @as(usize, full)
+            if t.supercompression == Supercompression::none and uncompressed != length {
+                return malformed{ why = "a level's lengths differ without supercompression" }
+            }
+            if format != Format::other and uncompressed != level_size{ format, width, height, level = i } {
+                return malformed{ why = "a level's size doesn't match its format and size" }
+            }
+            t.levels[i] = Level{ offset, length, uncompressed_length = uncompressed }
+        }
+        return t
+    }
+
+    // The levels as plain bytes: a Zstd texture's levels decompressed, a plain one's copied.
+    // Free `data` with alloc::resize(u8, S){ ..., count = 0 }.
+    fn unpack(S) { mut zstd: Zstd, realloc: alloc::Fn(S), mut heap: S, bytes: []u8, texture: Texture } -> !Unpacked {
+        let mut total: usize = 0
+        for i in 0..texture.level_count { total = total + texture.levels[i].uncompressed_length }
+        let data = try alloc::make(u8, S){ realloc, &heap, count = @max(total, 1) }
+        let mut out = texture
+        out.supercompression = Supercompression::none
+        let mut at: usize = 0
+        for i in 0..texture.level_count {
+            let l = texture.levels[i]
+            let src = bytes[l.offset..l.offset + l.length]
+            let dst = data[at..at + l.uncompressed_length]
+            if texture.supercompression == Supercompression::none {
+                slice::copy(u8){ dst, src }
+            } else {
+                let got = ZSTD_decompress{ &zstd, dst = dst.ptr, dstCapacity = dst.len, src = src.ptr, compressedSize = src.len }
+                if ZSTD_isError{ &zstd, code = got } != 0 or got != dst.len {
+                    _ = alloc::resize(u8, S){ realloc, &heap, mem = data, count = 0 }
+                    return zstd_failed{ code = got }
+                }
+            }
+            out.levels[i] = Level{ offset = at, length = l.uncompressed_length, uncompressed_length = l.uncompressed_length }
+            at = at + l.uncompressed_length
+        }
+        return Unpacked{ data, texture = out }
+    }
+
+    // ---- writing
+
+    const WRITER_KEY: []u8 = "KTXwriter"
+    const WRITER_VALUE: []u8 = "engine/base/ktx2.ctx"
+
+    fn align { n: usize, to: usize } -> usize { return (n + to - 1) / to * to }
+
+    fn put_u32 { out: []mut u8, at: usize, v: u32 } {
+        out[at] = @trunc(u8, v)
+        out[at + 1] = @trunc(u8, v >> 8)
+        out[at + 2] = @trunc(u8, v >> 16)
+        out[at + 3] = @trunc(u8, v >> 24)
+    }
+
+    fn put_u64 { out: []mut u8, at: usize, v: u64 } {
+        put_u32{ out, at, v = @trunc(u32, v) }
+        put_u32{ out, at = at + 4, v = @trunc(u32, v >> 32) }
+    }
+
+    // Checks the levels against the format and size: `levels[0]` is the full size, each next one
+    // half (rounded down, at least 1).
+    fn check_levels { format: Format, width: u32, height: u32, levels: [][]u8 } -> ! {
+        if format == Format::other { return unsupported{ why = "writing a format outside ktx2::Format" } }
+        if width == 0 or height == 0 or width > 32768 or height > 32768 { return unsupported{ why = "a side of 0 or over 32768 pixels" } }
+        if levels.len == 0 { return malformed{ why = "no levels" } }
+        let mut most: usize = 1
+        while (@max(width, height) >> @as(u32, most)) > 0 { most = most + 1 }
+        if levels.len > most { return malformed{ why = "more levels than the size has" } }
+        for l at i in levels {
+            if l.len != level_size{ format, width, height, level = @as(u32, i) } { return malformed{ why = "a level's size doesn't match its format and size" } }
+        }
+    }
+
+    // A KTX2 file of `levels` (largest first), uncompressed. Free it with alloc::resize.
+    fn write(S) { realloc: alloc::Fn(S), mut heap: S, format: Format, width: u32, height: u32, levels: [][]u8 } -> ![]mut u8 {
+        try check_levels{ format, width, height, levels }
+        let mut sizes: [16]usize
+        for l at i in levels { sizes[i] = l.len }
+        return assemble(S){ realloc, &heap, format, width, height, payloads = levels, sizes = sizes[..levels.len], scheme = Supercompression::none }
+    }
+
+    // As `write`, each level Zstd-compressed at `level` (1 to 22; PLAN's release form).
+    fn write_zstd(S) { mut zstd: Zstd, realloc: alloc::Fn(S), mut heap: S, format: Format, width: u32, height: u32, levels: [][]u8, level: i32 } -> ![]mut u8 {
+        try check_levels{ format, width, height, levels }
+        let mut packed: [16][]mut u8
+        let mut views: [16][]u8
+        let mut sizes: [16]usize
+        let mut made: usize = 0
+        defer for k in 0..made { _ = alloc::resize(u8, S){ realloc, &heap, mem = packed[k], count = 0 } }
+        for l at i in levels {
+            let bound = ZSTD_compressBound{ &zstd, srcSize = l.len }
+            let buf = try alloc::make(u8, S){ realloc, &heap, count = bound }
+            packed[i] = buf
+            made = made + 1
+            let got = ZSTD_compress{ &zstd, dst = buf.ptr, dstCapacity = buf.len, src = l.ptr, srcSize = l.len, compressionLevel = level }
+            if ZSTD_isError{ &zstd, code = got } != 0 { return zstd_failed{ code = got } }
+            views[i] = buf[..got]
+            sizes[i] = l.len
+        }
+        return assemble(S){ realloc, &heap, format, width, height, payloads = views[..levels.len], sizes = sizes[..levels.len], scheme = Supercompression::zstd }
+    }
+
+    fn assemble(S) { realloc: alloc::Fn(S), mut heap: S, format: Format, width: u32, height: u32, payloads: [][]u8, sizes: []usize, scheme: Supercompression } -> ![]mut u8 {
+        let info = info_of{ format }
+        let n = payloads.len
+        let dfd_at = 80 + 24 * n
+        let dfd_len = 28 + 16 * @as(usize, info.sample_count)
+        let kvd_at = dfd_at + dfd_len
+        let pair = WRITER_KEY.len + 1 + WRITER_VALUE.len + 1
+        let kvd_len = align{ n = 4 + pair, to = 4 }
+        // Plain levels start at a multiple of lcm(block bytes, 4); supercompressed ones anywhere.
+        let level_align: usize = if scheme == Supercompression::zstd { 1 }
+            else if info.block_bytes % 4 == 0 { @as(usize, info.block_bytes) }
+            else { 4 }
+        let mut offsets: [16]usize
+        let mut end = kvd_at + kvd_len
+        let mut i = n
+        while i > 0 {
+            i = i - 1
+            end = align{ n = end, to = level_align }
+            offsets[i] = end
+            end = end + payloads[i].len
+        }
+        let out = try alloc::make(u8, S){ realloc, &heap, count = end }
+        slice::copy(u8){ dst = out[..12], src = IDENTIFIER[..] }
+        put_u32{ out, at = 12, v = info.vk }
+        put_u32{ out, at = 16, v = 1 }
+        put_u32{ out, at = 20, v = width }
+        put_u32{ out, at = 24, v = height }
+        put_u32{ out, at = 28, v = 0 }
+        put_u32{ out, at = 32, v = 0 }
+        put_u32{ out, at = 36, v = 1 }
+        put_u32{ out, at = 40, v = @as(u32, n) }
+        put_u32{ out, at = 44, v = if scheme == Supercompression::zstd { 2 } else { 0 } }
+        put_u32{ out, at = 48, v = @as(u32, dfd_at) }
+        put_u32{ out, at = 52, v = @as(u32, dfd_len) }
+        put_u32{ out, at = 56, v = @as(u32, kvd_at) }
+        put_u32{ out, at = 60, v = @as(u32, kvd_len) }
+        // Supercompression global data: none (Zstd has none).
+        for k in 0..n {
+            put_u64{ out, at = 80 + 24 * k, v = @as(u64, offsets[k]) }
+            put_u64{ out, at = 88 + 24 * k, v = @as(u64, payloads[k].len) }
+            put_u64{ out, at = 96 + 24 * k, v = @as(u64, sizes[k]) }
+            slice::copy(u8){ dst = out[offsets[k]..offsets[k] + payloads[k].len], src = payloads[k] }
+        }
+        // The DFD: its total size, then one basic descriptor block.
+        put_u32{ out, at = dfd_at, v = @as(u32, dfd_len) }
+        put_u32{ out, at = dfd_at + 4, v = 0 }
+        put_u32{ out, at = dfd_at + 8, v = 2 | (@as(u32, dfd_len - 4) << 16) }
+        out[dfd_at + 12] = info.color_model
+        out[dfd_at + 13] = 1                                    // primaries: BT.709
+        out[dfd_at + 14] = if info.srgb { 2 } else { 1 }        // transfer: sRGB or linear
+        out[dfd_at + 15] = 0                                    // straight alpha
+        if info.block == 4 {
+            out[dfd_at + 16] = 3
+            out[dfd_at + 17] = 3
+        }
+        out[dfd_at + 20] = @trunc(u8, info.block_bytes)
+        for s in 0..info.sample_count {
+            let sample = sample_of{ info, i = s }
+            let at = dfd_at + 28 + 16 * @as(usize, s)
+            put_u32{ out, at, v = @as(u32, sample.offset) | (@as(u32, sample.bits) << 16) | (@as(u32, sample.channel) << 24) }
+            put_u32{ out, at = at + 8, v = 0 }
+            put_u32{ out, at = at + 12, v = sample.upper }
+        }
+        // Key/value data: the writer's name.
+        put_u32{ out, at = kvd_at, v = @as(u32, pair) }
+        slice::copy(u8){ dst = out[kvd_at + 4..kvd_at + 4 + WRITER_KEY.len], src = WRITER_KEY }
+        let value_at = kvd_at + 4 + WRITER_KEY.len + 1
+        slice::copy(u8){ dst = out[value_at..value_at + WRITER_VALUE.len], src = WRITER_VALUE }
+        return out
+    }
+}
