@@ -50,30 +50,99 @@ Errors are values, never panics, and name where:
 
 Why an arena for records: thousands of small pieces with one lifetime (a load, a save). Why not for tables: rows live for the game and change size.
 
-## Define a component and its codec
+## Define a component
+A component is declared once: a struct and an attribute. A build-time generator (`engine/data_gen`) writes everything else.
 ```
-struct ItemState { owner: data::Id, count: i32 }
+namespace demo {
+    const SCHEMA: i64 = 1                          // the version deltas carry
 
-fn read_item_state { rec: data::Record } -> !ItemState {
-    return ItemState{
-        owner = try data::get_id_or{ rec, field = "owner", default = data::NONE },
-        count = try data::get_i32_or{ rec, field = "count", default = 1 },
-    }
-}
-fn write_item_state { row: ItemState, mut b: data::Builder } -> ! {
-    try data::put_id{ &b, field = "owner", v = row.owner }
-    try data::put_i32{ &b, field = "count", v = row.count }
-}
-fn make_item_state_codec {} -> data::Codec(ItemState) {
-    return data::Codec{ kind = "item_state", read = read_item_state, write = write_item_state }
+    #data::component{ kind = "item_state" }        // its name in records, saves and dumps
+    #data::table{ name = "items" }                 // optional: the State's field; default kind + "s"
+    struct ItemState { owner: data::Id = data::NONE, count: i32 = 1 }
+
+    #data::component{ kind = "quest_state" }
+    #data::row_for{ record = "quest" }             // optional: every `quest` record gets QuestState{ .. }
+    struct QuestState { stage: i32 = 0 }
 }
 ```
+The program's build.ctx runs the generator after its last `add_sources`:
+```
+#build::sources{ dir = "../../data_gen" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "data_demo", root = "." }
+    build::add_sources{ &b, exe, dir = "../../data" }
+    ...
+    if not data_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+    return 0
+}
+```
+Working example: `engine/trials/data_demo` (`components.ctx`, `build.ctx`). The game: `engine/slice/game/schema.ctx`.
+
+**The attributes** (`marks.ctx`):
+- `#data::component{ kind }` on a struct: its codec is generated.
+- `#data::component{ kind }` on `fn read_KIND { rec: data::Record } -> !T`: a hand-written codec for row type `T`, with `fn write_KIND { row: T, mut b: data::Builder } -> !` beside it. For rows the field rules can't express (lists, blocks: the slice's `world::Volume`). Its table and every State function are still generated.
+- `#data::table{ name }`: the table's field name, where kind + `s` is wrong (`bodies`, `dormant`).
+- `#data::row_for{ record }`: every authored record of that kind gets the component's row of defaults on its ID (`fill_record_rows`, which the program calls when records load). Every field needs a default.
+- `#data::migration{ kind }` on `fn NAME { mut delta: data::Delta, saved: data::Layout } -> !`: replaces the generated migration stub (Layouts, below).
+
+**Field rules** (generated codecs):
+- The field's name is its name in records and saves. Fields are written in the struct's order.
+- A field **with a default** (`count: i32 = 1`) may be left out of a record: it reads as the default. A field **without** one is required: a record without it is `missing_field`.
+- Types, as written: `bool`, `i32`, `i64`, `u64`, `f32`, `f64`, `data::Id`, `world::Pos`, `math::Vec3`, `math::Quat`, and an enum declared in the components' namespace (written as its variant's name; an unknown name is `wrong_type` listing the variants).
+- Any other type is a build error naming the component, the field and the type: hand-write that codec.
+- A struct without fields is a tag: its table keeps IDs only.
+- Components hold numbers, IDs and enums: `==` decides "changed" for saves.
+
+**What is generated** (one file per executable, `components.ctx`, in the components' namespace):
+- per component: `read_KIND`, `write_KIND`, `make_KIND_codec` (a `data::Codec(T)`); per enum field: `name_`, `find_` and `get_` fns;
+- `struct State { one data::Table(T, heap::Heap) per component, tombstones, runtime_ids }`;
+- `new_state`, `free_state`, `copy_all_rows`, `equal_states`, `destroy_entity`, `diff_state`, `apply_state`, `dump_state`, `fill_record_rows`;
+- `LAYOUTS`, a migration stub per component, `migrate_layouts`.
+
+**Order.** Tables are in declaration order: files as `build::declarations` lists them (the executable's root, then each `add_sources` directory in call order, files sorted by name), then position in the file. A save's and a dump's changes follow it (after ID). Moving a declaration reorders them; any save still loads.
+
+**Where the generated code is.** ctxc writes it in its build directory, never in the source tree (spec §19, rule 13). To read it:
+```
+kotor/tools/ctxc where engine/slice game::State      # prints the generated file's path and line
+```
+It is ordinary ctxlang, with a header listing every component and its source line. Compile errors in it name that path. Fix the struct, not the file.
+
+**Build errors.** `FILE:LINE:COL: error: MESSAGE`, and nothing is built: an unmappable field type; two components of one kind or one table; components in two namespaces; `row_for` with a field lacking a default; a hand codec without `write_KIND`; a `#data::migration` for an unknown kind; no `SCHEMA`; a name the generated file declares that the program declares too (a leftover hand-written `read_quest`). Cases: `engine/trials/data_gen_cases`.
+
+**Not marked = not a component.** An unmarked struct has no table: code naming `state.NAME` doesn't compile, and a delta's change of that kind is counted by `count_unused` (`engine/trials/component_probe_control`).
+
+Why attributes and a generator: ctxlang has no reflection. Hand-listing each component in about 12 places dropped one from saves when a line was missed (slice FRICTION 8).
+Why the struct's default decides "optional": one place says what a missing field means, for literals (`ItemState{ .. }`) and records alike.
+
+### Layouts: a field rename is visible
+- A generated codec's **layout** is its fields as `name: type`, sorted by name: `count: i32, owner: data::Id`. Its **hash** is `data::hash_layout{ fields }` (FNV-1a 64, shifted right by 1).
+- A save carries one line per kind it sets, after the header: `layout item_state { hash = 123 fields = "count: i32, owner: data::Id" }`. A line whose hash isn't its fields' is `bad_delta`.
+- On load, `apply_state` first compares each saved layout with the code's. Equal: nothing. Different: the kind's migration runs.
+- **The default migration is a generated stub that refuses the save**: `data::layout_changed{ component, field, saved, current }` names the component and the first field that differs (`saved` and `current` are that field's types, `""` where absent). The world is left as it was.
+- To load such saves, write the migration and mark it. It rewrites the delta's `set ... KIND` records to the current fields, as a schema migration does:
+```
+#data::migration{ kind = "probe" }
+fn migrate_probe_m_to_n { mut delta: data::Delta, saved: data::Layout } -> ! { ... }
+```
+  Example: `engine/trials/component_probe/probe/migration.ctx`.
+- Changes the layout: renaming, retyping, adding or removing a field. Doesn't: reordering fields, a new default.
+- **A state file without a layout line for a kind is read as the current layout**: hand-written deltas, dumps (`dump_state` adds no layouts) and saves from before layouts existed. Reason: marking them would change the header, and so every dump.
+- **Hand-written codecs have no layout.** Reason: the generator can't see what they read. A change to one raises `SCHEMA` and adds a schema migration.
+- **An enum's variants are not in the layout.** Reason: adding a variant must not refuse old saves. A renamed or removed variant fails the load with `wrong_type`, naming the record and the field.
+- The header and `SCHEMA` did not change for layouts: every earlier save and delta loads as before.
+
+### Hand-written codecs and accessors
+```
+#data::component{ kind = "volume" }
+fn read_volume { rec: data::Record } -> !world::Volume { ... }
+fn write_volume { row: world::Volume, mut b: data::Builder } -> ! { ... }
+```
+The library is usable without the generator too (`delta_test.ctx` does): a codec is `data::Codec{ kind, read, write }`.
 - One read fn serves authored records and delta records: both name fields the same.
-- Accessors: `get_int`, `get_i32`, `get_f64`, `get_f32`, `get_bool`, `get_string`, `get_id` (`#id` or resolved `@name`), `get_pos`, `get_vec3`, `get_quat`, `get_list` (`[]mut Value`), `get_block` (a `Record` view: errors still name the owner). Each has `_or{ default }`: default when missing, error when the wrong type.
+- Accessors: `get_int`, `get_i32`, `get_u64` (negative is `wrong_type`), `get_f64`, `get_f32`, `get_bool`, `get_string`, `get_id` (`#id` or resolved `@name`), `get_pos`, `get_vec3`, `get_quat`, `get_list` (`[]mut Value`), `get_block` (a `Record` view: errors still name the owner). Each has `_or{ default }`: default when missing, error when the wrong type.
 - On a `Value`: `unpack_int`, `unpack_f64`, `unpack_bool`, `unpack_string`, `unpack_id`, `unpack_pos`, `unpack_vec3`, `unpack_quat`, `unpack_block` (`?T`); `find_field`, `has_field`.
-- Builders: `new_builder{ heap }`, `put_int`, `put_i32`, `put_f64`, `put_f32`, `put_bool`, `put_string` (copied), `put_id`, `put_pos`, `put_vec3`, `put_quat`, `put_list`, `put_block` (+ `take_fields` of a nested builder), `put_value`, `finish_record`.
-- Components should hold numbers, IDs and fixed arrays: `==` decides "changed" for saves. A `[]u8` compares by contents but points into record memory.
-- A tag (`struct Dormant {}`) is a component too: its table keeps IDs only (std lists can't hold size 0).
+- Builders: `new_builder{ heap }`, `put_int`, `put_i32`, `put_u64`, `put_f64`, `put_f32`, `put_bool`, `put_string` (copied), `put_id`, `put_pos`, `put_vec3`, `put_quat`, `put_list`, `put_block` (+ `take_fields` of a nested builder), `put_value`, `finish_record`.
+- A `[]u8` in a component compares by contents but points into record memory: keep text in records and name them by ID.
 
 ## Load authored data
 ```
@@ -95,17 +164,19 @@ while true {
 ## Tables
 - `new_table(T){ realloc, heap }`, `free_table`, `put_row{ &t, id, row }` (insert or replace), `remove_row -> bool`, `get_row -> ?T` (copy), `find_row -> ?*mut T` (until the next put/remove), `has_row`, `count_rows`, `clear_rows`.
 - Iteration: `view_ids`, `view_rows` (same order), `each_row{ &t, f }`, `read_each_row{ t, f }`, `join_rows{ a = &t1, b = t2, f }` (walks the smaller). The callback must not put or remove in the walked table.
-- `sort_ids` (+ `free_ids`), `copy_table` (keep a baseline), `equal_tables` (same IDs, `==` rows, any order).
+- `sort_ids` (+ `free_ids`), `copy_table` (keep a baseline), `copy_rows{ &dst, src }` (dst gets src's rows, in order), `equal_tables` (same IDs, `==` rows, any order).
 - No pointers between rows: references are IDs.
 
 Why dense rows + `map` index: systems walk arrays; lookups are one hash. Order = order of operations (put appends, remove moves the last row into the hole): never hashing, so deterministic on every run. Saves and dumps sort by ID and don't depend on it.
 
 ## Save (diff)
+The generated `diff_state{ state, base, heap }` is this, with a line per component:
 ```
 let mut d = data::new_delta{ heap = &scratch, schema = SCHEMA, runtime_ids = w.runtime_ids }
 try data::diff_tombstones{ delta = &d, tombstones = w.tombstones }
 try data::diff_table{ delta = &d, codec = make_transform_codec{}, current = w.transforms, baseline = base.transforms, tombstones = w.tombstones }
 ...                                                        // one line per table
+try data::add_set_layouts{ delta = &d, layouts = LAYOUTS[..] }   // the layouts of the kinds it set
 data::name_changes{ delta = &d, authored = set }           // optional: `// name` comments
 try data::save_delta{ &fs, path, delta = &d }
 ```
@@ -114,6 +185,8 @@ try data::save_delta{ &fs, path, delta = &d }
 The delta file:
 ```
 header { schema = 1 runtime_ids = 1 }
+layout transform { hash = 1127476827798195844 fields = "pos: world::Pos, rot: math::Quat" }
+layout item_state { hash = 983430917344710654 fields = "count: i32, owner: data::Id" }
 set #2101 transform { pos = (0, 0, 64.5, 70.5, 13.2) rot = (1.0, 0.0, 0.0, 0.0) }  // lantern_in_mine
 remove #2102 dormant {}  // mine_sentinel
 tombstone #2103 {}  // mine_crate
@@ -122,17 +195,20 @@ set #8000000000000001 item_state { owner = #0 count = 1 }
 - **set**: a component differs from baseline (`!=`) or is new (runtime entity, or an authored one that gained it). Whole component.
 - **remove**: baseline had it, now gone (skipped for tombstoned entities).
 - **tombstone**: a destroyed authored entity.
+- **layout**: the fields of a kind this delta sets, and their hash (Define a component, Layouts). After the header, in table order. Optional: a file without them reads as before.
 - Sorted by ID, then in the order the game diffed its tables. A short record is one line.
 - Unchanged world = header only.
 
 Why `set #id kind` and not `set kind #id`: the delta is then plain `kind id name { }` records, one grammar and one reader for everything.
 
 ## Load (apply)
+The generated `apply_state{ &state, &delta }` is the part from `apply_tombstones` on, after `migrate_layouts`:
 ```
 // w holds the baseline, rebuilt from authored records
 let mut d = try data::load_delta{ &fs, heap = &scratch, path }
 if d.schema != SCHEMA { ... migrate d's records, or fail ... }
 try data::resolve_delta{ delta = &d, authored = set }      // drops changes to vanished authored entities
+try migrate_layouts{ delta = &d }                          // a saved layout that differs: its kind's migration
 try data::apply_tombstones{ tombstones = &w.tombstones, delta = &d }
 try data::apply_table{ table = &w.transforms, delta = &d, codec = make_transform_codec{} }
 ...
@@ -146,6 +222,7 @@ w.runtime_ids = d.runtime_ids
 - Pieces: `read_delta{ heap, file, text }`, `write_delta{ &b, &d }`, `count_changes`.
 
 ## Dump
+The generated `dump_state{ state, heap }`:
 ```
 let mut d = data::new_delta{ heap = &scratch, schema = SCHEMA, runtime_ids = w.runtime_ids }
 try data::diff_tombstones{ delta = &d, tombstones = w.tombstones }
@@ -154,16 +231,17 @@ try data::dump_table{ delta = &d, codec = make_transform_codec{}, table = w.tran
 try data::save_delta{ &fs, path, delta = &d }
 ```
 - Every row as a `set`, sorted by ID: a dump is itself a valid state file.
+- No `layout` lines: a dump is the determinism oracle, compared byte for byte between runs and builds.
 
 ## Decisions
 - **Floats are f64 in a `Value`;** `put_f32` stores the f64 of the f32's shortest text. Why: saves read `0.8`, not `0.800000011920929`, and round trips stay exact.
 - **`@name` keeps its name after resolving** (`Value::ref{ name, id }`). Why: a written record reads as it was authored.
 - **A `Record` has a `note`**, written as `// note` after its first line, never read back. Why: saves and dumps name entities by ID and name (PLAN.md, LLM access) without a second field to keep in sync.
 - **Codecs are fn values in a `Codec(T)` struct**, made by a fn. Why: ctxlang has no reflection, and consts can't hold fn values.
-- **The game lists its tables** in diff, apply and dump. Why: no reflection; a generator would write these lines (friction/data.md, 7).
+- **Components are declared once; `engine/data_gen` lists the tables** in new, free, copy, equal, destroy, diff, apply and dump. Why: no reflection, and a hand-kept list dropped a component from saves when a line was missed (slice FRICTION 8). The functions it writes call this package as a person would, so the library stays usable by hand.
+- **A save carries the layouts of the kinds it sets, not a new schema number.** Why: a field rename is then visible per component, with a migration to write, and the header, every dump and every earlier save stay as they were.
 
 ## Out of scope
 - **Binary encoding** (PLAN.md, One schema, two encodings). Reason: time. The `Value`/`Record` layer holds no text: no positions are needed (they default to 0), floats are values, names are bytes. A binary reader makes the same `Record`s and every codec works unchanged.
-- **Schema migrations** are the game's: `delta.schema` is read and handed to it, and its migration edits the delta's records after `resolve_delta`, before applying (the slice migrates schema 1 to 2: slice/game/README.md, Decisions).
+- **Schema migrations** are the game's: `delta.schema` is read and handed to it, and its migration edits the delta's records after `resolve_delta`, before applying (the slice migrates schema 1 to 2: slice/game/README.md, Decisions). Layout migrations (Define a component, Layouts) are the game's too: `data` carries the layouts and refuses by default.
 - **Checking IDs inside components** (`owner = #2009` when #2009 is gone). Reason: `data` doesn't know which fields are references; a codec checks its own (friction/data.md, 11).
-- **A code generator for codecs and table lists.** Reason: the brief excludes it; the hand-written pattern is 10–15 lines a component.

@@ -14,11 +14,11 @@ a7e50151 (2026-11-29, 03:14) worked through the holes. Each was re-checked by re
 | Hole | Now |
 |---|---|
 | 1. Contacts dropped 30 ticks after a load | **fixed:** only the first step after a build drops its begins (`Sync.fresh`, sync.ctx:64, 136, 402-404). `tests/bark_after_load.script`; the audit's probe: the tick-210 bark fires with and without the load, other tables equal |
-| 2. Origin cell not in the data | **fixed:** `Origin { cx, cy }` on the session (schema.ctx:71), written at build and each shift (sync.ctx:123-127, called at 91, 112, 372), read on build (sync.ctx:116-121). `saveload.script` part 3 (`expect origin`, `matches_mark 0.001`); the audit's probe: the shift at tick 171 happens in both runs |
+| 2. Origin cell not in the data | **fixed:** `Origin { cx, cy }` on the session (schema.ctx:109), written at build and each shift (sync.ctx:123-127, called at 91, 112, 372), read on build (sync.ctx:116-121). `saveload.script` part 3 (`expect origin`, `matches_mark 0.001`); the audit's probe: the shift at tick 171 happens in both runs |
 | 3. Layers not enforced by the build | **fixed:** run_all.sh:19-27 checks game_logic, data_demo, box3d, render_demo and view_demo first; 5/5 PASS |
-| 4. `Talk.node` an index | **fixed:** FNV-1a key of the node's name (schema.ctx:44, 340-351), found by key (logic.ctx:196), two names with one key a load error (defs.ctx:493); schema 2. game/save_test.ctx:144. New hole 12 follows from the schema bump |
+| 4. `Talk.node` an index | **fixed:** FNV-1a key of the node's name (schema.ctx:73, 115), found by key (logic.ctx:196), two names with one key a load error (defs.ctx:493); schema 2. game/save_test.ctx:144. New hole 12 follows from the schema bump |
 | 5. libm in the tick | **still open** in code; now named: README.md:164 (Out of scope, cross-platform determinism). The table row becomes **excluded: reason** |
-| 6. Ground body not in the data | **fixed in code, untested:** `Mover.ground` (schema.ctx:18), written at sync.ctx:396, read at :265. No test saves while riding a moving body |
+| 6. Ground body not in the data | **fixed in code, untested:** `Mover.ground` (schema.ctx:40), written at sync.ctx:396, read at :265. No test saves while riding a moving body |
 | 7. Dropped IDs not printed | **fixed:** `print_dropped` (script.ctx:564-570), called at run.ctx:34 and script.ctx:561. No test drops one; code read only |
 | 8. Moving bodies keep one shape | **fixed:** `compound_body` load error for any shape count but 1 (sync.ctx:20, 230). No test; every moving record has one shape |
 | 9. Third ID namespace | **still open:** `STATIC_ID_BASE` (sync.ctx:24) remains |
@@ -39,7 +39,7 @@ ef283abb (2026-11-29) closed most of what was left. Checked by reading the code 
 | 7. Dropped IDs | **fixed, tested:** `tests/stale.script` + `stale.delta`; run_all.sh:60-62 requires "dropped changes of #2fff #2ffe" for both the `--state` load and the script's `load` |
 | 9. Third ID namespace | **named, still in code:** README.md:146 and game/README.md:88 give the range and its reason (phys has no anonymous round statics); `STATIC_ID_BASE` (sync.ctx:24) remains |
 | 11. Docs that disagree | **fixed:** game/README.md:88 gives game `#1`-`#6fff`, terrain `#7000`-`#7fff`; view/README.md:40 and DESIGN.md:56-57 now give one reason for the camera (time; the delay is unjudged). Window title still code (run.ctx:11) |
-| 12. Schema 2 refuses schema-1 saves | **fixed:** `migrate_delta` / `migrate_1_to_2` (game/world.ctx:226-262), run after `resolve_delta` (:268-270): Talk's index → its node's key, an index past the list → an unused key (the talk ends). `save_test.ctx:172`. Docs updated (game/README.md:120, data/README.md:167) |
+| 12. Schema 2 refuses schema-1 saves | **fixed:** `migrate_delta` / `migrate_1_to_2` (game/world.ctx:259-285), run after `resolve_delta` (:301-302): Talk's index → its node's key, an index past the list → an unused key (the talk ends). `save_test.ctx:172`. Docs updated (game/README.md:120, data/README.md:167) |
 | 13. F9 writes data outside a tick | **fixed:** `quick_save`/`quick_load` return a message ID (run.ctx) that becomes the next tick's `Input.notice`; game logic shows it (logic.ctx:44). The World stays the save until that tick; "Loaded." then replaces a toast the save held, a stated decision (README.md:171) |
 
 New in ef283abb, judged:
@@ -71,6 +71,8 @@ f85ab895 and ea774bbc (2026-11-29) removed the forward renderer: the game and th
 | Hole 15, view/README.md's forward-only Interior ambient lines | **fixed** by f85ab895: the view feeds no ambient, Interior volumes lose `ambient`, view/README.md states the interior exposure it keeps and why |
 | Headless shots without ray tracing (the forward path drew them) | a headless shot needs the renderer's GPU (ray queries, acceleration structures, mesh shaders: render/README.md, Device); a headless run without a shot still creates no renderer (README.md, Command line) |
 
+d5b73367 and 1c517764 (2026-11-29) declare components once (PLAN.md, Data model; FRICTION.md 8): a struct marked `#data::component{ kind }` is the whole declaration, and `engine/data_gen` generates its codec, its table and every per-state function at build time; saves carry a layout hash per component they set, and a changed layout calls a generated migration stub that refuses by name. `schema.ctx` 427 → 199 lines, `state.ctx` 263 → 26, `world.ctx` 320 → 319. The ten headless dumps are byte-identical to the previous exe's; the saveload script's saves equal its saves but for their `layout` lines; saves and deltas from before load to identical dumps in both exes; `SCHEMA` stays 2. Suite: `run_all.sh` 61 PASS and 1 FAIL, "data tests" (80 of 81 pass; the one failure is 42966794's unnamed `cabin.glb`, FRICTION.md 284, from before this change). Judged by running, not by re-auditing every row; the line references in the rows it touched are updated.
+
 ## Rules
 
 | Rule (PLAN section) | Proven by | Status |
@@ -83,20 +85,21 @@ f85ab895 and ea774bbc (2026-11-29) removed the forward renderer: the game and th
 | One writer while in physics (Physics and data) † | Transform/Motion writers: `apply_teleports` (sync.ctx:332), `write_back` (:376), `write_character` (:390). Logic only removes rows on pickup (logic.ctx); `reconcile_bodies` (sync.ctx:308) drops the body before the step | **holds** |
 | Requests applied before the next step | Teleport rows sync.ctx:313-341; Kinematic.target logic.ctx:256 → sync.ctx:266-273; Mover.wish/jump logic.ctx:58-61 → sync.ctx:261-265; script `teleport` runs one tick | **holds** |
 | Fixed step, render interpolates | 60 Hz accumulator, ≤ 5 ticks a frame, alpha = leftover / tick (run.ctx, `run_window`); positions blended through `delta_pos`/`offset_pos` (view.ctx:77, 87-89, 122-123, 159), rotations `nlerp` | **holds** |
-| Data keeps the previous state | `World.prev` (game/world.ctx:22), copied at tick start (logic.ctx:32), reset on load (world.ctx:236); transient, never saved | **holds** |
+| Data keeps the previous state | `World.prev` (game/world.ctx:22), copied at tick start (logic.ctx:32), reset on load (world.ctx:311); transient, never saved | **holds** |
 | Player camera extrapolates † | DESIGN.md:56-57 and view/README.md:40: excluded, reason time; whether the one-tick delay shows is unjudged | **excluded: reason** |
 | No `f32` world coordinate (Positions) | `world::Pos` (world/pos.ctx:10) in every component, codec `pos = (cx, cy, x, y, z)`, `render::Camera/Instance/PointLight` (render/render.ctx), the phys API. `CELL_SIZE` arithmetic only at the seams (grep) | **holds** |
 | Render: per-frame f64 cell offsets, GPU = local + cell ‡ | `cell_offset` (render_vk/frame.ctx), shaders/common.slang. The RT scene's rows are (cell − anchor) × 128 m + local, in f64, rounded once (PIPELINE.md:133); GI keys a point by its 128 m cell and cell-local position, clipmap probes by global index computed in f64 (PIPELINE.md:213) | **holds** |
 | Static instances never rewritten ‡ | The view hands the statics once (view/assets.ctx, `set_static_instances`), their GPU rows are written once (render_vk/vis/scene.ctx), the `tables` pass copies only the frame's rows (vis.ctx); the TLAS rewrites the statics' rows only when its anchor cell changes (PIPELINE.md, RT scene). The forward path, which rewrote every row per frame, is removed | **holds** |
 | Physics local frame; origin shift only between steps † | phys.ctx:215-219; `shift_origin` phys.ctx:696-714 called in `follow_player` (sync.ctx:364), before `phys::step` (sync.ctx:293); playthrough shifts both ways | **holds** |
 | Three layers (Data model) | content/defs (definitions), content/cells (placements), the delta (state); `World.base` vs `World.now` | **holds** |
+| Components are declared once (Data model) | `#data::component` on each struct (game/schema.ctx); `engine/data_gen`, run by the build programs, writes each codec, the State's tables and new/free/copy/equal/destroy/diff/apply/dump/load-rows into a generated file (`ctxc where engine/slice game::State`); a layout hash per component in saves and a generated migration stub. run_all.sh, each with a control: `component probe` (a throwaway component is one struct and one attribute; unmarked, its round trip fails), `generator refusals` (7 bad declarations refused, the good one builds), `tables listed once` (20 marks, 20 diff/apply/dump lines each, none by hand; the old state.ctx has 20). By hand, with reasons (game/README.md): the Volume codec, `fill_state`'s placements, volumes and followers | **holds** |
 | 64-bit IDs, two namespaces, saved counter † | data/id.ctx:13, 28; delta header `runtime_ids`. Authored IDs are hand-assigned ranges, not tool-issued; ranges agree now (game `#1`-`#6fff`, terrain `#7000`-`#7fff`: world.rec:4, game/README.md:88); sync.ctx:24 still carves a third, physics-only range out of the authored space, named (README.md:146) | **partly** |
-| References are IDs, never pointers † | Every reference is a `data::Id`; a dialogue node is a stable key of its name (schema.ctx:44, 340-351). IDs inside components aren't checked on load: excluded, reason (data/README.md:168) | **holds** |
+| References are IDs, never pointers † | Every reference is a `data::Id`; a dialogue node is a stable key of its name (schema.ctx:73, 115). IDs inside components aren't checked on load: excluded, reason (data/README.md:168) | **holds** |
 | Records are text ‡ | data/read.ctx, write.ctx; grammar in data/README.md. The render work added three kinds, all text: `mesh`'s `model`, `glow`, `face`, `socket`; `material` (content/defs/materials.rec); `terrain_layer` (content/terrain/layers.rec, #7040-#7044) (game/README.md:107-113); round-tripped through text by `looks_test.ctx`. Definitions only: dumps and saves are unchanged (game/README.md:144) | **holds** |
 | One schema, two encodings | Text only; `dump` writes text from tables. Reason: time (data/README.md:166) | **excluded: reason** |
-| Save = delta: whole component, runtime in full, tombstones | `data::diff_table`, `diff_tombstones` (game/state.ctx); data/delta_test.ctx; saveload.script | **holds** |
-| No hidden state (Saves) † | Origin (schema.ctx:71), `Mover.ground` (schema.ctx:18) are components; contact filtering is derived (sync.ctx:402-404). `bark_after_load.script`, `saveload.script` part 3. Outside the data by design: Box3D's contact cache, sleep state, timers (README.md, Save and load) | **holds** |
-| Versioning: schema stored, migrations † | Header `schema`; SCHEMA = 2 (state.ctx:9); schema 1 migrated by `migrate_1_to_2` (game/world.ctx:226-270), tested by save_test.ctx:172 | **holds** |
+| Save = delta: whole component, runtime in full, tombstones | `data::diff_table`, `diff_tombstones`, called by the generated `diff_state` (game/README.md, Components are declared once); data/delta_test.ctx; saveload.script | **holds** |
+| No hidden state (Saves) † | Origin (schema.ctx:109), `Mover.ground` (schema.ctx:40) are components; contact filtering is derived (sync.ctx:402-404). `bark_after_load.script`, `saveload.script` part 3. Outside the data by design: Box3D's contact cache, sleep state, timers (README.md, Save and load) | **holds** |
+| Versioning: schema stored, migrations † | Header `schema`; SCHEMA = 2 (state.ctx:13); schema 1 migrated by `migrate_1_to_2` (game/world.ctx:259-303), tested by save_test.ctx:172. Per component: a save carries the layout (fields and hash) of each kind it sets; a load whose layout differs calls that kind's migration, by default a generated stub that refuses naming the component and the field (save_test.ctx:290; data/README.md, Layouts) | **holds** |
 | A removed record is dropped and its ID logged † | `print_dropped` names up to 8 IDs (script.ctx; run.ctx:34); `tests/stale.script` + `stale.delta` (run_all.sh:60-62) | **holds** |
 | Save/load, playtest start state, agent scenario | Save/load: saveload.script, bark_after_load.script, playthrough.script. Start state and scenario: `--state tests/state_start.delta --script tests/state.script` | **holds** |
 | Hot reload † | README.md:153: time; records load once at start | **excluded: reason** |
@@ -177,13 +180,13 @@ Most serious first. Status after a7e50151 on each.
   hold w / step 150 / release w / step 30 / mark / load S / hold w / step 150 / release w / step 30
   expect matches_mark 0.0 0.0   -> failed at 49ac9577: "origin (0, 0) -> (-1, 0)" logged only without the load
   ```
-- **Now:** `Origin` on the session (schema.ctx:71; sync.ctx:116-127). The same probe: rebuilt at (0, 0), shift at tick 171 in both runs. A 0.17 mm prop difference remains (Box3D's cache, hole 1 of Save and load), hence `saveload.script` part 3 tests at 1 mm.
+- **Now:** `Origin` on the session (schema.ctx:109; sync.ctx:116-127). The same probe: rebuilt at (0, 0), shift at tick 171 in both runs. A 0.17 mm prop difference remains (Box3D's cache, hole 1 of Save and load), hence `saveload.script` part 3 tests at 1 mm.
 
 ### 3. The game's build doesn't enforce the layers: fixed
 - **Now:** run_all.sh:19-27 checks the five trials that build each layer without the forbidden ones.
 
 ### 4. `Talk.node` is an index into a record's list: fixed
-- **Now:** a 64-bit FNV-1a key of the node's name (schema.ctx:340-351); unknown key ends the talk (logic.ctx:196); colliding names are a load error (defs.ctx:493).
+- **Now:** a 64-bit FNV-1a key of the node's name (schema.ctx:115); unknown key ends the talk (logic.ctx:196); colliding names are a load error (defs.ctx:493).
 
 ### 5. Transcendental libm calls in the tick: still open (named)
 - **Where:** logic.ctx:77, 90-91, 97-98, 130, 250; phys/character.ctx:85.
@@ -191,7 +194,7 @@ Most serious first. Status after a7e50151 on each.
 - **Smallest fix:** deterministic polynomial `sin/cos/acos/atan2/fmod` in engine/base/math.ctx, used by game/ and phys/character.ctx.
 
 ### 6. The character's ground body is not in the data: fixed, tested (ef283abb)
-- **Now:** `Mover.ground` (schema.ctx:18), written at sync.ctx:396, read into the character at :265. `ground_normal` stays outside, but nothing reads it.
+- **Now:** `Mover.ground` (schema.ctx:40), written at sync.ctx:396, read into the character at :265. `ground_normal` stays outside, but nothing reads it.
 - **Left:** no test saves while riding a moving body. Smallest: a saveload part standing on a crate (or the sentinel), `expect matches_mark`.
 
 ### 7. Dropped IDs are counted, not named: fixed, tested (ef283abb)
@@ -215,7 +218,7 @@ Most serious first. Status after a7e50151 on each.
 - Window title `"The Lost Lantern"` is code (run.ctx:11), not the worldspace's title.
 
 ### 12. Schema 2 refuses every schema-1 save (new): fixed (ef283abb)
-- **Where:** state.ctx:9 (SCHEMA = 2), world.ctx:227; reason in game/README.md:124, data/README.md:167: "one schema version in the slice".
+- **Where:** state.ctx:13 (SCHEMA = 2), world.ctx:259; reason in game/README.md:124, data/README.md:167: "one schema version in the slice".
 - **Why it matters:** the reason is no longer true. Talk's index → key and the added Origin are exactly what PLAN's migrations are for ("Migrations are ctxlang functions"), and a quick save from before a7e50151 now fails to load.
 - **Smallest fix:** a `migrate_1_to_2` over the delta's records before applying: Talk's `node` index → that node's key (the dialogue record is at hand); no Origin row (the player's cell, as before). Or state the exclusion with a true reason.
 

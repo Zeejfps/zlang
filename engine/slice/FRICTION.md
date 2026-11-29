@@ -16,7 +16,7 @@ Most important first, over the whole log.
 6. **272 (192, 218, 239, 247, 249, 250), 283, 290**: parallel renderer agents share one exe, one `run_all.sh`, one SPIR-V directory and seam files: locked exes, broken builds for an hour, the other's shaders and GPU load in measurements. `SLICE_EXE` and `SLICE_LOGS` now give each its own exe and logs; the checkout, the index, the content and the shot folders are still shared: another session's commit changed the cabin under a pixel-identity check, and another agent's staged renames sat in the index at commit time. Wants worktrees.
 7. **139, 265**: atomic-append order made results differ between runs: coplanar depth ties (0.2 % of pixels; a 10-bit meshlet key fixed it) and radiance-cache insertions racing (bimodal shots once TAA jittered; worked around, not found). PIPELINE.md named no tie-break for either.
 8. **185, 222, 271**: the rock set's occlusion was all zero and every test passed (0 is in range); it darkened the colour the slice was tuned with. The data tests pinned counts and weren't even run. Tests must check properties, not ranges or sizes.
-9. **8**: no reflection: every component is listed in six places; a missed line silently drops it from saves.
+9. **8**: no reflection: every component is listed in six places; a missed line silently drops it from saves. Fixed: a component is one struct and one attribute, the rest is generated (291–304).
 10. **38, 39, 82**: Vulkan typed by hand with no validation layers: wrong enum values, `s_type`s and hazards are silent.
 11. **199, 256, 223–226**: PLAN's one-sentence rules left the most open: the viewmodel (warp, lighting, shadows, motion vectors), portals (where they live, shape, open vs closed, state or definition), GI (clipmap sizes, cache contents, screen probes' prior, what a point at an opening uses).
 12. **40, 89**: frame pacing slipped for whole runs (fence-braked CPU), and after a stall wall deltas read near zero; present-wait and `render::pace_delta` fix the first, render reporting vblanks per present would fix the second.
@@ -35,9 +35,9 @@ Most important first, over the whole log.
 
 | Area | Count | Entries |
 |---|---|---|
-| ctxlang | 36 | 4–20, 83, 84, 94, 97–100, 108, 109, 114, 116, 118, 131, 132, 157, 158, 161, 236, 246 |
-| std | 10 | 21–26, 85, 107, 162, 163 |
-| toolchain | 33 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135, 140, 141, 150, 164, 172, 184, 192, 193, 195, 201, 202, 218, 221, 237, 238, 262, 275, 276, 285, 289 |
+| ctxlang | 38 | 4–20, 83, 84, 94, 97–100, 108, 109, 114, 116, 118, 131, 132, 157, 158, 161, 236, 246, 298, 299 |
+| std | 13 | 21–26, 85, 107, 162, 163, 292, 293, 300 |
+| toolchain | 38 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135, 140, 141, 150, 164, 172, 184, 192, 193, 195, 201, 202, 218, 221, 237, 238, 262, 275, 276, 285, 289, 291, 294, 297, 301, 305 |
 | Box3D | 10 | 30–37, 86, 90 |
 | Vulkan | 17 | 38–40, 81, 82, 89, 120, 121, 138, 173, 178, 179, 197, 198, 209, 219, 286 |
 | Slang | 12 | 41, 119, 137, 145–148, 196, 208, 248, 254, 282 |
@@ -49,9 +49,9 @@ Most important first, over the whole log.
 | Codex | 1 | 127 |
 | FSR | 1 | 268 |
 | assets | 10 | 128, 170, 185, 188, 190, 191, 222, 252, 259, 284 |
-| plan | 142 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220, 223–235, 239, 240, 242–245, 247, 249–251, 253, 255–258, 260, 261, 263–267, 269–272, 273, 274, 277, 278, 280, 281, 283, 287, 288, 290 |
+| plan | 147 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220, 223–235, 239, 240, 242–245, 247, 249–251, 253, 255–258, 260, 261, 263–267, 269–272, 273, 274, 277, 278, 280, 281, 283, 287, 288, 290, 295, 296, 302–304 |
 
-Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–272 (render pipeline) sit together in their own section, in topic-file order. Entries 273–290 (the forward renderer's removal) follow it.
+Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–272 (render pipeline) sit together in their own section, in topic-file order. Entries 273–290 (the forward renderer's removal) follow it. Entries 291–305 (components declared once) follow those.
 
 # ctxlang
 
@@ -86,8 +86,9 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 ## 8. Every component is listed in six places (no reflection)
 - **Area:** ctxlang (no reflection), plan.
 - **What happened:** each component needs a codec (read fn, write fn, codec fn: 10–15 lines) and a line in the world's `new`, `free`, `destroy_entity`, `diff_world`, `apply_world`, `dump_world`, `equal_worlds`. A missing line in `diff_world` silently drops that component from saves; in `destroy_entity` it leaves orphan rows. Consts can't hold fn values, so a codec is a fn returning a `Codec` struct, not a const.
-- **Fix or workaround:** written by hand (`engine/trials/data_demo`, `engine/slice/game/schema.ctx`).
-- **Suggested real fix:** a generator (`build::gen_file` + `build::declarations`, on other branches) that reads the component structs and writes the codecs (field name = struct field name, type → `get_*`/`put_*`) and the per-world table list once. Field renames then need a migration hook, which the generator also stubs.
+- **Fix or workaround:** was written by hand (`engine/trials/data_demo`, `engine/slice/game/schema.ctx`). **Fixed** (d5b73367 and 1c517764): a component is a struct marked `#data::component{ kind }`, and `engine/data_gen`, run by the build programs, writes its codec, its table in the State and every per-state function; the layout hash and the migration stub with it (entries 291–304; `engine/data/README.md`, Define a component).
+- **Suggested real fix:** a generator (`build::gen_file` + `build::declarations`) that reads the component structs and writes the codecs (field name = struct field name, type → `get_*`/`put_*`) and the per-world table list once. Field renames then need a migration hook, which the generator also stubs.
+- **Correction:** this entry said the generator tools were "on other branches". They were not: `build::declarations` and `build::gen_file` are in this branch's std (`ctxlang/std/build.ctx`, `ctxlang/std/build/declarations.ctx`; spec §19, rules 13 to 16), with a working example in `ctxlang/examples/gen`. Only the ECS generator built on them (`lib/ecs_gen`) is on the `ecs` branch. Nothing blocked the fix when this was written.
 - Source: data.md 7.
 
 ## 9. `try` with a local heap: "an error that may hold the address of local `h`"
@@ -2118,11 +2119,117 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Suggested real fix:** worktrees: one checkout per agent.
 - Source: manager.
 
+## 291. Every build program must call the generator itself
+- **Area:** toolchain.
+- **What happened:** every build program that compiles `engine/slice/game` calls `data_gen::generate`, and so takes `mut fs: Fs, mut mem: Mem`, returns `i32` and names `#build::sources{ dir = ".../data_gen" }`: four build.ctx files for a fact about one source directory. A program that adds the directory and forgets the call gets no `components.ctx`; its errors (`game::State` unknown) don't say a generator wasn't run.
+- **Fix or workaround:** a header comment in each build.ctx and in `engine/data_gen/generate.ctx`.
+- **Suggested real fix:** a source directory names the generator its files need, and ctxc runs it for any executable that adds the directory (an attribute in the directory, or a `build::generator` beside `add_sources`).
+- Source: components.md 1.
+
+## 292. `build::Field` and `build::Attr` have no position
+- **Area:** std (`build::declarations`).
+- **What happened:** a `build::Decl`'s position is its keyword's; fields and attributes have none. Every generator error about a field or an attribute points at the `struct` keyword.
+- **Fix or workaround:** each message names the component and the field or attribute.
+- **Suggested real fix:** `line` and `col` on `build::Field`, `build::Attr` and `build::AttrField`.
+- Source: components.md 2.
+
+## 293. `Decl.file` depends on the working directory
+- **Area:** std (`build::declarations`).
+- **What happened:** `Decl.file` is the path from the directory ctxc runs in. The generated file's comments name each component's `file:line` with it, so ctxc started from `engine/` writes other text than from the root, and the generated unit compiles again.
+- **Fix or workaround:** none; every script runs ctxc from the root.
+- **Suggested real fix:** a path relative to build.ctx's directory on `Decl` as well, for text a generator writes.
+- Source: components.md 3.
+
+## 294. No stable path to a generated file
+- **Area:** toolchain.
+- **What happened:** the generated file is at `ctxlang/build/run/<program>-<hash of its absolute path>/gen/<exe>/components.ctx`, a path no doc can give. `ctxc graph DIR GEN LIST` writes a copy as `GEN/slice/components-<hash of the text>.ctx`: the name changes with every edit.
+- **Fix or workaround:** `kotor/tools/ctxc where engine/slice game::State` prints the path and line; the READMEs give that command, and run_all.sh's "tables listed once" line uses it.
+- **Suggested real fix:** `ctxc gen DIR OUT`, writing each generated file as `OUT/EXE/NAME.ctx`.
+- Source: components.md 4.
+
+## 295. A hand-written codec stated its kind twice
+- **Area:** plan (design).
+- **What happened:** stage 1 marked a hand-written codec on its `make_KIND_codec` fn, whose body names the kind again; the generator can't see a fn's body, so a mismatch would name the table one way and the save another.
+- **Fix or workaround:** the mark moved to `read_KIND`; the generator requires `write_KIND` and writes `make_KIND_codec` from the attribute.
+- **Suggested real fix:** none; done.
+- Source: components.md 5.
+
+## 296. Unified `u64` accessors changed two error values
+- **Area:** plan (behaviour).
+- **What happened:** with `data::get_u64`, a negative `node` in a saved Talk is `data::wrong_type{ expected = "an integer, 0 or more" }` where it was `game::bad_field{ what = "a node key (0 or more)" }`, and a negative tick says "an integer" where it said "a tick". No save, delta or dump changed; no test asserted either.
+- **Fix or workaround:** accepted: the error names the record and the field, as before.
+- **Suggested real fix:** none needed; a field attribute could carry the wording if a field's meaning should be in the message.
+- Source: components.md 6.
+
+## 297. `build::declarations` parses the whole executable
+- **Area:** toolchain (build time).
+- **What happened:** to find 20 components in one file it parses every file of the slice (117 files, 30,300 lines) on every build: 0.83 s to 0.95 s for a no-op `ctxc exe engine/slice`.
+- **Fix or workaround:** none needed: 0.12 s.
+- **Suggested real fix:** none now; if it grows, a `build::declarations` that takes the directories to parse.
+- Source: components.md 7.
+
+## 298. An array of fn values whose errors point into an argument
+- **Area:** ctxlang (escape check).
+- **What happened:** the generated `migrate_layouts` first kept the kinds' migrations in a local array of `fn{ mut delta: data::Delta, saved: data::Layout } -> !`. Every entry was an error, "its result may point into `saved`, which its type here doesn't say": the stub's `layout_changed` holds slices of `saved`. `from saved` in the type would bind every hand-written migration to that contract, and one whose error points into the delta's records to another.
+- **Fix or workaround:** the generated code calls each kind's migration by name, a line per kind, which the checker infers through.
+- **Suggested real fix:** a fn type that admits a result pointing into any of its fields.
+- Source: components.md 8.
+
+## 299. `![]mut T` doesn't widen to `![]T`
+- **Area:** ctxlang.
+- **What happened:** `return list::take{ list = &b.bytes }` in a fn returning `![]u8` is "expected ![]u8, got ![]mut u8"; `let out = try list::take{ ... }` then `return out` compiles.
+- **Fix or workaround:** the `let` and `try` (save_test.ctx), as world.ctx already did.
+- **Suggested real fix:** the same widening inside `!` and `?`.
+- Source: components.md 9.
+
+## 300. `test::dir` is the test file's directory
+- **Area:** std (`test`).
+- **What happened:** a helper that loads content shared by tests in two directories (component_probe's own and `round_trip/`'s, which the control also compiles) can't find it alone.
+- **Fix or workaround:** the helper takes the content's path from each test.
+- **Suggested real fix:** a `test::program_dir`.
+- Source: components.md 10.
+
+## 301. `ctxc test` runs the first executable only; a build program takes no arguments
+- **Area:** toolchain.
+- **What happened:** the control (the round trip with Probe unmarked) couldn't be a second executable of component_probe's build.ctx: it is a second trial. Each generator case under `engine/trials/data_gen_cases` is a directory with the same ten-line build.ctx, eight copies.
+- **Fix or workaround:** the two trials share the test's source; `run_cases.sh` loops the case directories (2.5 s once built).
+- **Suggested real fix:** `ctxc test DIR --exe NAME`, and arguments to a build program (`ctxc check DIR -- CASE`).
+- Source: components.md 11.
+
+## 302. An enum's variants are not in a layout
+- **Area:** plan (design).
+- **What happened:** a layout is its fields' names and types as written, so `kind: ToastKind` names the enum, not its variants: renaming or removing a variant, which a save writes by name, is not a layout change and offers no migration.
+- **Fix or workaround:** excluded, with the reason: adding a variant must not refuse old saves. A renamed or removed variant still fails the load with `data::wrong_type`, naming the record and the field: nothing is lost silently.
+- **Suggested real fix:** the variants in the layout text, with a rule that a migration is offered only when a saved variant is gone.
+- Source: components.md 12.
+
+## 303. A layout line's hash is checked against its fields
+- **Area:** plan (decision).
+- **What happened:** a layout line carries the fields and their hash. A line whose hash isn't `hash_layout` of its fields is `bad_delta`, so the two can't disagree; a person editing a layout line by hand must compute the hash too.
+- **Fix or workaround:** the tests compute it with `data::hash_layout`.
+- **Suggested real fix:** none needed; if hand-edited layouts become common, accept a line without `hash`.
+- Source: components.md 13.
+
+## 304. Saves from before layouts can't be told from hand-written deltas
+- **Area:** plan (design).
+- **What happened:** a state file without a layout line for a kind is read as the current layout. That is right for hand-written playtest states and dumps, and for today's schema-2 saves; but once a component changes, a save from before layouts that leaves out a now-defaulted field loads with the default, unrefused. Marking new saves in the header would tell them apart, and would change line 1 of every dump.
+- **Fix or workaround:** named in `engine/data/README.md` (Layouts). A layout change made while such saves must still load raises `SCHEMA` and gets a schema migration, the mechanism from before layouts.
+- **Suggested real fix:** when the header next changes for another reason, add "this file carries layouts" to it; a file that says so and lacks a kind's line is then an error.
+- Source: manager.
+
+## 305. Heredocs with apostrophes (again)
+- **Area:** toolchain.
+- **What happened:** the manager's quoted heredoc of a Markdown section failed with "unexpected EOF while looking for matching `'`" (29, 113, 141, 275).
+- **Fix or workaround:** the text written with the Write tool, then spliced by a small Python script that keeps the file's line endings.
+- **Suggested real fix:** as 275.
+- Source: manager.
+
 # Merged up to
 
-Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 291.
+Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 306.
 
 - `box3d.md`: 10
+- `components.md`: 14
 - `data.md`: 12
 - `forward_removal_backend.md`: 9
 - `forward_removal_render_demo.md`: 4

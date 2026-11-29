@@ -57,7 +57,24 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 ## World
 - `now: State`, `base: State` (as loaded: what saves diff against), `prev` and `contacts` (transient), `defs: Defs`, `records: data::RecordSet`, `heap`, `player: data::Id`, `session: data::Id` (the record holding Clock and Toast).
 - **Transient** (never saved, never in the baseline): `prev: data::Table(Transform)` (PrevTransform) and `contacts: list::List(ContactEvent)`.
-- `State`: one `data::Table` per component, `tombstones`, `runtime_ids`. `state.ctx` lists them in new/free/copy/equal/diff/apply/dump/destroy.
+- `State`: one `data::Table` per component, `tombstones`, `runtime_ids`. Generated, with new/free/copy/equal/diff/apply/dump/destroy over every table (Components are declared once, below). `state.ctx` keeps `SCHEMA`, `wrong_schema` and `copy_state`.
+
+## Components are declared once
+A component is a struct in `schema.ctx` with `#data::component{ kind = "quest" }`. Nothing else names it: `engine/data_gen`, which the build programs run (`engine/slice/build.ctx`, `engine/trials/game_logic`, `view_demo`, `component_probe`), writes the rest into a generated `components.ctx`. Rules, attributes and errors: `engine/data/README.md`, Define a component.
+
+- **Add a component:** the struct and the attribute. Proof: `engine/trials/component_probe` adds `Probe` to this game with one file; its control, the same struct unmarked, fails the round trip.
+- **Generated:** each codec (`read_KIND`, `write_KIND`, `make_KIND_codec`), `State`, `new_state`, `free_state`, `copy_all_rows`, `equal_states`, `destroy_entity`, `diff_state`, `apply_state`, `dump_state`, `fill_record_rows` (Quest on each `quest` record, Clock on the `session`: `#data::row_for`), `LAYOUTS`, the migration stubs, `migrate_layouts`.
+- **Read the generated code:** `kotor/tools/ctxc where engine/slice game::State` prints its path (ctxc's build directory, never the source tree).
+- **A field with a default may be left out of a record**; one without is required. `Stack{ count: i32 = 1 }` is why a placement without `count` is one item.
+- **Order in saves and dumps** is the declaration order in `schema.ctx`: `Instance` first.
+- **Table names** are the kind and an `s`, but `bodies`, `contained`, `dormant` (`#data::table`).
+- **A changed layout is refused by name.** A save carries `layout KIND { hash fields }` for each kind it sets. A load whose saved layout differs from the code's calls that kind's migration; the generated stub fails with `data::layout_changed{ component, field, saved, current }` and leaves the world as it was. To keep such saves loading, write a fn marked `#data::migration{ kind }`. State files without layout lines (hand-written deltas, dumps, saves from before layouts existed) read as the current layout.
+
+Hand-written, and why:
+- **The Volume codec** (`read_volume`, `write_volume`, `read_cuts`, `read_volume_properties`): cuts are a list, properties are blocks. `read_volume` carries the mark; the table and the State functions are generated. No layout: a change to it raises `SCHEMA`.
+- **`fill_state`'s placements** (Instance, Transform on the ground and normalized, Body / Motion / Kinematic / Mover from the definition's collision, Stack's count check, Player and Occupant, Dormant from `dormant = true`), **volumes** (plain and attached) and **followers**: each depends on a definition, the ground or another record.
+- **`make_node_key`**: game logic (a hash of a dialogue node's name).
+- **`SCHEMA`, `wrong_schema`, `copy_state`, `migrate_delta`, `migrate_1_to_2`**, and save/load/dump (`world.ctx`).
 
 ## Components (kind in saves; who writes)
 - `Transform { pos: world::Pos, rot: math::Quat }` `transform`: load; **sync** for entities with a Body (the player's `pos` is its feet); logic removes it on pickup.
@@ -137,6 +154,7 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - **Follower hovers 2.2 m above the target's feet, 3 m away on its own side, at most 6 m/s, through walls.** Why: above head height it never blocks the 3 m corridor or traps the player; faster than walking, slower than running.
 - **The player's def kind is `player`, its body `character`.** Why: GAME.md's static/dynamic/kinematic has no character controller.
 - **One record set for all content, terrain's included.** Why: `@name` resolves across files; ID ranges keep agents apart.
+- **A field's default is its record default.** Why: one place says what a missing field means, for `Quest{ .. }` and for a record alike; the generator needs no second list.
 - **Saves carry their schema; older ones are migrated** (`migrate_delta`, world.ctx): `SCHEMA` = 2. Schema 1 → 2: Talk's `node` was the node's index in its dialogue's list and becomes that node's key, looked up through the dialogue the row names (an index past the list: a key no node has, so the talk ends); schema 2's `Origin` needs nothing (a save without one builds physics at the player's cell, as schema 1 did). A schema below 1 or above `SCHEMA` is refused (`wrong_schema`). Why: PLAN.md, Saves (migrations are ctxlang functions over the delta's records, run after `resolve_delta`, before applying); a quick save from before a7e50151 still loads. `save_test.ctx`, `a_schema_1_talk_is_migrated_to_its_node_key`.
 
 - **A mesh's `model` is an asset name, not a path.** Why: one GLB per asset in one flat directory (PLAN, File formats); a release archive maps the same name to an entry; records don't change when the content directory moves.
