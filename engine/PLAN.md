@@ -139,15 +139,21 @@ Separate from level: render draws what the player can see.
 
 ## Assets
 - **Development** loads loose files. Hot reload works on them.
-- **Release** loads **bundles**: packed, optimized assets, loaded and unloaded as a unit.
+- **Release** reads optimized assets from a few large **archives**.
 - Same loader seam for both. The game doesn't know which it reads.
 
-Bundles follow streaming:
-- A cell's or region's assets go in its bundle. Streaming a cell in loads its bundle.
-- Assets used in many places go in shared bundles, not copied into each.
+Streaming is per asset, not per cell:
+- **Archives are storage, not the load unit.** The game reads single entries by the archive's table of contents.
+- **The unit is an asset at a detail level.** Mesh LODs and texture mips load separately. Far things load only low detail.
+- **Residency manager:** counts users per asset, keeps memory in budget, evicts unused, prioritizes by distance and visibility.
+- **Cell manifests:** each cell record lists the assets it references (computed at build). The streamer prefetches ahead of the player.
+- **Disk order follows the world.** Assets used near each other sit next to each other: mostly sequential reads.
+- **Async reads** behind one seam: IoRing (Windows), io_uring (Linux), dispatch_io (macOS).
 - Always-needed assets (player, UI, common props) stay loaded.
 
-Why: release loads fast and streams cheaply. Development keeps no required bake step.
+Why: no duplicated shared assets, no shared-bundle graph, and distant cells never load full detail. Precedent: Bethesda archives, Unreal IoStore.
+
+Cost: the residency manager is real work, but a memory budget needs it anyway.
 
 ## File formats
 No formats of our own. We pick a strict subset of existing ones and write the conversion to release form.
@@ -157,7 +163,7 @@ No formats of our own. We pick a strict subset of existing ones and write the co
 | Models   | GLB    | as exported (Blender) | quantized, meshopt-compressed, LODs       |
 | Textures | KTX2   | any                   | BCn (BC7, ...), Zstd supercompression     |
 | Audio    | Opus   | Ogg Opus              | Ogg Opus                                  |
-| Bundles  | zip    | none (loose files)    | stored (uncompressed), aligned entries    |
+| Archives | zip    | none (loose files)    | stored (uncompressed), aligned entries    |
 
 - **One GLB per asset.** One stable ID, one file to edit and reload.
 - **Textures are separate KTX2 files**, referenced by models. Never embedded: shared textures would be copied.
@@ -165,7 +171,7 @@ No formats of our own. We pick a strict subset of existing ones and write the co
 - **One loader, one subset.** Anything outside the subset is a clear error.
 - **Game data in a model** (sockets, ...) uses glTF extensions or `extras`. Collision does not live here (see Collision).
 - **No Basis Universal.** Desktop reads BC7 directly; transcoding costs load time and quality.
-- **Bundles are zip.** Entries are already compressed; aligned entries map straight into memory. Any tool or LLM can list one.
+- **Archives are zip.** Entries are already compressed; aligned entries map straight into memory. Any tool or LLM can list one.
 
 Why: no format to invent, document or write tools for. glTF and KTX2 are built to be close to GPU-ready.
 
@@ -186,7 +192,7 @@ Why: no format to invent, document or write tools for. glTF and KTX2 are built t
 - **Moving bodies never use triangle meshes.**
 - **Collision is never the render mesh.** A triangle-mesh collider is a simplified copy.
 - **Stale check:** the record stores the model's bounds or content hash. Tool and loader warn on mismatch.
-- **Release:** collision records ship in their model's bundle, but physics loads them alone.
+- **Release:** collision records are their own archive entries. Physics loads them without the model.
 
 Why: collision is physics data, the mesh is render data. Coarse simulation needs collision without meshes. A re-export from Blender can't wipe it.
 
@@ -237,4 +243,3 @@ Why: an agent can build content, playtest and debug the same way a person does.
 - Large-world precision: per-cell local coordinates, or move the origin with the player?
 - Fast script iteration: run ctxlang in the engine (interpreter), or reload compiled modules while the game runs?
 - Live link: do tools talk to a running game over a local socket, so edits show without a restart?
-- Bundle grain: one per cell, or per region of cells?
