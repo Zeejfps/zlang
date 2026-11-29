@@ -13,7 +13,7 @@ Most important first, over the whole log.
 3. **30**: Box3D height fields are Y up; the rotated field made rays miss 127 in 200 and the character flicker between grounded and airborne.
 4. **195**: `smoothness` failed in the suite on every run since e7061e2e: Windows paces a fully covered window at its 15.6 ms timer tick, and later windows opened behind another app's maximized window. Scripted windowed runs now stay on top.
 5. **228, 243, 261, 260**: temporal passes were tested only on settled shots (move, stop, compare); none looked at a frame mid-turn. `shot_now` and the cabin-turn line test frames in motion; anything that accumulates needs a settle rule and a motion test.
-6. **272 (192, 218, 239, 247, 249, 250)**: parallel renderer agents share one exe, one `run_all.sh`, one SPIR-V directory and seam files: locked exes, broken builds for an hour, the other's shaders and GPU load in measurements. Wants a build and log directory per agent, or worktrees.
+6. **272 (192, 218, 239, 247, 249, 250), 283, 290**: parallel renderer agents share one exe, one `run_all.sh`, one SPIR-V directory and seam files: locked exes, broken builds for an hour, the other's shaders and GPU load in measurements. `SLICE_EXE` and `SLICE_LOGS` now give each its own exe and logs; the checkout, the index, the content and the shot folders are still shared: another session's commit changed the cabin under a pixel-identity check, and another agent's staged renames sat in the index at commit time. Wants worktrees.
 7. **139, 265**: atomic-append order made results differ between runs: coplanar depth ties (0.2 % of pixels; a 10-bit meshlet key fixed it) and radiance-cache insertions racing (bimodal shots once TAA jittered; worked around, not found). PIPELINE.md named no tie-break for either.
 8. **185, 222, 271**: the rock set's occlusion was all zero and every test passed (0 is in range); it darkened the colour the slice was tuned with. The data tests pinned counts and weren't even run. Tests must check properties, not ranges or sizes.
 9. **8**: no reflection: every component is listed in six places; a missed line silently drops it from saves.
@@ -25,7 +25,7 @@ Most important first, over the whole log.
 15. **248**: slangc's `int2 % int` gave unsigned remainders for negative components, silently; found only by a seam statistic.
 16. **237, 192**: a panic with the validation layer on left `slice_gi.exe` unkillable, holding the exe; the linker can't replace a running exe.
 17. **264**: jittered point-light shadow rays: no light size on the seam, and cm-scale occluders' penumbrae smeared under TAA; excluded after two attempts.
-18. **29, 113, 141, 150, 172, 193, 201, 238, 262**: heredoc and sed edits broke on apostrophes, `\n` and mixed CRLF/LF in nearly every agent's step.
+18. **29, 113, 141, 150, 172, 193, 201, 238, 262, 275**: heredoc and sed edits broke on apostrophes, `\n` and mixed CRLF/LF in nearly every agent's step.
 19. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
 20. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
 21. **27, 96**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
@@ -37,21 +37,21 @@ Most important first, over the whole log.
 |---|---|---|
 | ctxlang | 36 | 4–20, 83, 84, 94, 97–100, 108, 109, 114, 116, 118, 131, 132, 157, 158, 161, 236, 246 |
 | std | 10 | 21–26, 85, 107, 162, 163 |
-| toolchain | 29 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135, 140, 141, 150, 164, 172, 184, 192, 193, 195, 201, 202, 218, 221, 237, 238, 262 |
+| toolchain | 33 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135, 140, 141, 150, 164, 172, 184, 192, 193, 195, 201, 202, 218, 221, 237, 238, 262, 275, 276, 285, 289 |
 | Box3D | 10 | 30–37, 86, 90 |
-| Vulkan | 16 | 38–40, 81, 82, 89, 120, 121, 138, 173, 178, 179, 197, 198, 209, 219 |
-| Slang | 11 | 41, 119, 137, 145–148, 196, 208, 248, 254 |
-| RT | 2 | 175, 241 |
+| Vulkan | 17 | 38–40, 81, 82, 89, 120, 121, 138, 173, 178, 179, 197, 198, 209, 219, 286 |
+| Slang | 12 | 41, 119, 137, 145–148, 196, 208, 248, 254, 282 |
+| RT | 3 | 175, 241, 279 |
 | meshoptimizer | 4 | 93, 101, 102, 152 |
 | glTF | 2 | 104, 129 |
 | KTX2 | 2 | 110, 133 |
 | Blender | 7 | 103, 111, 124–126, 130, 189 |
 | Codex | 1 | 127 |
 | FSR | 1 | 268 |
-| assets | 9 | 128, 170, 185, 188, 190, 191, 222, 252, 259 |
-| plan | 132 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220, 223–235, 239, 240, 242–245, 247, 249–251, 253, 255–258, 260, 261, 263–267, 269–272 |
+| assets | 10 | 128, 170, 185, 188, 190, 191, 222, 252, 259, 284 |
+| plan | 142 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220, 223–235, 239, 240, 242–245, 247, 249–251, 253, 255–258, 260, 261, 263–267, 269–272, 273, 274, 277, 278, 280, 281, 283, 287, 288, 290 |
 
-Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–272 (render pipeline) sit together in their own section, in topic-file order.
+Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–272 (render pipeline) sit together in their own section, in topic-file order. Entries 273–290 (the forward renderer's removal) follow it.
 
 # ctxlang
 
@@ -1990,12 +1990,143 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Suggested real fix:** a build output and test-log directory per agent (an environment variable in `run.sh` and `run_all.sh`), or git worktrees with the git-ignored third-party directories linked in.
 - Source: manager.
 
+# The forward renderer's removal
+
+## 273. Forward-only seam fields had no defaults
+- **Area:** plan (the seam).
+- **What happened:** step 1 was to stop setting the forward-only `Frame` fields before step 2 deleted them. `Frame.interior` had a default; `Frame.sky` and `Frame.ambient` had none, so a literal without them didn't compile.
+- **Fix or workaround:** the view and the trials passed black for both, with a comment, for the one commit between the steps; pixel-identical shots proved nothing read them (render_demo: wild values in both, eight shots identical).
+- **Suggested real fix:** the seam rule "new fields get defaults" as a check in `render_vk/contract.ctx`'s spirit: a field without a default is one every caller must know.
+- Source: forward_removal_slice.md 1, forward_removal_render_demo.md 2.
+
+## 274. The gallery's shots differ run to run
+- **Area:** plan (tests).
+- **What happened:** "settled shots are deterministic" held for the playthrough's 7, views' 4, GI's 12, the cabin's 8, the sun_shadow 7 and taa_still's 6. Not for the gallery: 14 of 49 differed from the baseline by at most 4 levels on at most 0.013 % of pixels; the baseline's own exe run again, 11 of 49; one build run twice, 17 of 49 (at most 8 levels, 0.029 %). Different shots each time (rocks, terrain, the sentinel, the lantern close up).
+- **Fix or workaround:** the gallery was left out of the pixel-identity proof. No suite line compares gallery shots.
+- **Suggested real fix:** find it (the gallery teleports between 49 places in one run: a state the shot rule's settle doesn't reset, or an order that depends on timing, as 139 and 265 were) and add a "gallery twice" line.
+- Source: forward_removal_slice.md 2.
+
+## 275. Heredocs with apostrophes (again)
+- **Area:** toolchain.
+- **What happened:** three times in this task (both agents and the manager) a quoted heredoc holding Markdown or ctxlang comments with apostrophes failed in the Bash tool with "unexpected EOF while looking for matching `''"; a Python replacement whose old text held `\n` inside a ctxlang string didn't match.
+- **Fix or workaround:** the Edit tool for source; longer rewrites as a script file written with the Write tool and run by path, each old text asserted to occur once.
+- **Suggested real fix:** as top item 18.
+- Source: forward_removal_slice.md 3, forward_removal_backend.md 1, manager.
+
+## 276. The PNG writer stores, it doesn't compress
+- **Area:** toolchain (png).
+- **What happened:** `png::save` writes stored deflate blocks: a 160x90 golden thumbnail is 43 KB, the 14 goldens 624 KB in git.
+- **Fix or workaround:** accepted (git's packs compress them).
+- **Suggested real fix:** real deflate in the PNG writer.
+- Source: forward_removal_slice.md 4.
+
+## 277. Golden limits needed a retune to measure
+- **Area:** plan (tests).
+- **What happened:** "loose enough that a material retune passes" had no retune to measure.
+- **Fix or workaround:** two made in a copy of the content (every roughness +0.1 and the wood 15 % darker; roughness -0.2 and the wood 30 % darker): at most mean 0.92 and 1.58 against limits of 2.5. The real one came the same day: the Arcform cabin (42966794) measured mean 0.05 against the old goldens.
+- **Suggested real fix:** none.
+- Source: forward_removal_slice.md 5.
+
+## 278. Fields that looked read weren't, and reading alone couldn't tell
+- **Area:** plan.
+- **What happened:** `Frame.interior` looked forward-only, but the atmosphere's `write_atmosphere_frame` read it; reading on, vis.ctx overwrote it with 0 before that call. render_demo's `--interior` flag set it and changed no pixel.
+- **Fix or workaround:** each seam field was decided by pixel-identical shots after the caller stopped setting it, not by reading; the field, the overwrite and the flag went together.
+- **Suggested real fix:** none; a field's last reader and the field go in one change (PIPELINE.md, Seam rules).
+- Source: forward_removal_slice.md 6, forward_removal_render_demo.md 1.
+
+## 279. Sun shadow rays at the foot of a wall
+- **Area:** RT.
+- **What happened:** the new analytic check (`render_demo --view shadow --check-sun-shadow`) finds 2 of 900 030 compared pixels shadowed that the exact picture has lit (1920 x 1080: 5 of 2 041 012). Each is one pixel on the bottom row of a sunlit vertical face standing on the ground, 0.2 mm above it: `sun_shadow.slang` offsets the ray's origin 1.4 mm along the face's normal, which is horizontal, so the origin stays within rounding of the ground's plane and the ray hits the ground.
+- **Fix or workaround:** measured and left in the check's count (limit 0.1 %), not masked. RENDER_STATUS.md, Open issues.
+- **Suggested real fix:** offset the origin toward the sun as well as along the normal.
+- Source: forward_removal_render_demo.md 3.
+
+## 280. The sun_shadow view draws sky and lit alike
+- **Area:** plan (debug view).
+- **What happened:** the view draws the sky in the same grey as a lit surface, so a shot can't tell a missing ground from lit ground.
+- **Fix or workaround:** the analytic check counts sky and lit as one colour, and asks for at least 20 % lit surface in the expected picture.
+- **Suggested real fix:** a sky colour of its own in the view.
+- Source: forward_removal_render_demo.md 4.
+
+## 281. `Sun.casts_shadows` had no reader
+- **Area:** plan (the seam).
+- **What happened:** the brief took it for a field the RT scene honours. Its one reader was the atlas's `fit_shadows`; the sun's shadow ray never looked at it and nothing set it.
+- **Fix or workaround:** removed with `Sun.shadow_distance`. The ray's on/off is `Config.shadows`.
+- **Suggested real fix:** a frame that needs a sun without shadows adds the field back with a reader.
+- Source: forward_removal_backend.md 2.
+
+## 282. Deleting an identity `lerp` changed last bits
+- **Area:** Slang (rounding).
+- **What happened:** the aerial perspective took `lerp(1, 1 - a, outdoor)` and scaled its in-scattering by `1 - interior`. With the interior factor gone `outdoor` is always 1; deleting the identity changed 25 pixels in 15 of 68 slice shots by 1 level (2 in one) and 51 pixels in 9 render_demo shots. With the three lines put back, every shot was identical to the step-1 build: nothing else moved.
+- **Fix or workaround:** the dead factor was deleted and the differences recorded (RENDER_STATUS.md, Forward removed).
+- **Suggested real fix:** none: `lerp(x, y, 1)` isn't `y` in floating point.
+- Source: forward_removal_backend.md 3.
+
+## 283. The content changed under a pixel-identity proof
+- **Area:** plan (process).
+- **What happened:** while step 2 compared its shots with step 1's, another session committed a new cabin model (42966794: `meshes.rec`, `collision.rec`, `cabin_arcform.glb`). Five of the playthrough's 7 shots then differed from the references by up to 13 levels on 8 % of pixels, and the soak's dump changed: both looked like a broken removal. The brief had named only `materials.rec` to watch.
+- **Fix or workaround:** references and dumps redrawn with the earlier exes on the new content; the agent hashes all of `engine/slice/content` before and after each comparison.
+- **Suggested real fix:** a comparison takes its "before" in the same run as its "after" (both exes, one content), never from a stored folder; or worktrees.
+- Source: forward_removal_backend.md 4, manager.
+
+## 284. "data tests" fails at HEAD: a model no record names
+- **Area:** assets.
+- **What happened:** since 42966794 `content/models/cabin.glb` is named by no record (the cabin's record names `cabin_arcform.glb`), and `every_model_is_named_and_every_named_node_exists` fails: 20 GLBs for 19 models. The suite's one FAIL at the removal's commit; game logic's tests don't build the renderer.
+- **Fix or workaround:** none here: not this task's files.
+- **Suggested real fix:** the content session removes the old GLB or names it; a commit that changes content runs `run_all.sh`.
+- Source: forward_removal_backend.md 5.
+
+## 285. One scratchpad for every agent
+- **Area:** toolchain.
+- **What happened:** the session's scratchpad is shared by every agent of the session: an agent's `shots.sh` and `head.txt` overwrote files of the same names an earlier one left.
+- **Fix or workaround:** a folder per agent in the scratchpad.
+- **Suggested real fix:** briefs name it.
+- Source: forward_removal_backend.md 6.
+
+## 286. Descriptor binding flags are indexed by place, not by binding
+- **Area:** Vulkan.
+- **What happened:** the set's binding flags (`flags[20]` partially bound, `flags[23]` update after bind) are indexed by place in the `bindings` array. Deleting bindings 4 and 5 moved binding 22 to place 18 and 25 to 21; left alone, the flags would have landed on bindings 24 and 27.
+- **Fix or workaround:** moved, checked by script against the array; the comment says which binding each place is.
+- **Suggested real fix:** set the flags by looking the binding number up in the array.
+- Source: forward_removal_backend.md 7.
+
+## 287. Statics were rewritten every frame for forward alone
+- **Area:** plan.
+- **What happened:** the backend wrote the static instances' rows into the frame slot's host buffer every frame; only the forward renderer's binding read them (CONFORMANCE.md's "static instances rewritten every frame", partly).
+- **Fix or workaround:** `draw_frame` starts the frame's rows at `static_count`; the row holds.
+- **Suggested real fix:** none.
+- Source: forward_removal_backend.md 8.
+
+## 288. Timing lines under another process's GPU load
+- **Area:** plan (tests).
+- **What happened:** `smoothness` failed once (steps mean 45 mm for about 30) while the manager redrew references on the same GPU; alone it passes. And the frame's GPU time at 1280x720 is 1.09 to 1.33 ms run to run on an idle machine (the GPU idles five sixths of each frame): three interleaved pairs read as a 12 % slowdown after the removal, twelve as none (medians 1.164 and 1.148).
+- **Fix or workaround:** timings compared as medians of 6 interleaved runs of both exes; `smoothness` re-run alone.
+- **Suggested real fix:** `--bench` prints a median over several runs' worth of frames with the spread; one GPU user while the windowed timing lines run (272).
+- Source: forward_removal_backend.md 9, manager.
+
+## 289. An old exe can't draw once the shaders change
+- **Area:** toolchain.
+- **What happened:** the exe loads SPIR-V from `engine/shaders/spv` under the working directory and has no flag for it, so the baseline exe failed with `shader_unreadable{ sky.vert.spv }` as soon as the removal deleted forward's shaders: no "before" picture or timing could be taken beside the "after".
+- **Fix or workaround:** a scratch root holding a copy of the old `spv` and a junction to `engine/slice`; old exes run with that root as their working directory. A recursive delete there would go through the junction.
+- **Suggested real fix:** `--shader-dir` on the slice and render_demo (the seam has `Config.shader_dir`), or a `spv` directory per build output.
+- Source: manager.
+
+## 290. Another agent's staged renames in the shared index
+- **Area:** plan (process).
+- **What happened:** while the removal was verified, a second agent in the same checkout moved the PNG code to a root module: renames staged in the index, `build.ctx` of the slice and seven trials modified. A plain `git commit` would have taken its staged files; the removal's last builds and suite ran with its uncommitted build changes in the tree.
+- **Fix or workaround:** commits by pathspec (`git commit -- FILES`), which leaves the other's index entries alone; the removal's builds and suite passed with its changes present.
+- **Suggested real fix:** worktrees: one checkout per agent.
+- Source: manager.
+
 # Merged up to
 
-Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 273.
+Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 291.
 
 - `box3d.md`: 10
 - `data.md`: 12
+- `forward_removal_backend.md`: 9
+- `forward_removal_render_demo.md`: 4
+- `forward_removal_slice.md`: 6
 - `game.md`: 13
 - `pipeline_assets.md`: 7
 - `pipeline_atmosphere.md`: 16

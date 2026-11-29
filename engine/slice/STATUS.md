@@ -28,7 +28,7 @@ Design: [DESIGN.md](DESIGN.md). Game spec: [GAME.md](GAME.md). How to run: [READ
 - Trials: `render_demo`, `data_demo`, `box3d` (ALL PASS), `terrain_view`, `game_logic` (both quest routes), `view_demo`.
 - The 17 lines above are the forward-era suite (RENDER_STATUS.md, step 0). The render steps added lines to the same `run_all.sh`: 20 PASS at step 1, 28 at step 2, 31 under validation at step 3a; later totals are not recorded there.
 - The render pipeline, per step: [RENDER_STATUS.md](RENDER_STATUS.md), Steps. Among its checks: models load 18 of 18 with 0 missing materials (3b); RT depth equals raster depth on 100.000 % of compared pixels (4); a sealed room in sun 0 inside against 0.82 outside, furnace 0.6 % off (5); no seam at a cell border (7b). Its playthrough's dumps equalled the forward renderer's while that existed (3b, 7b).
-- The forward renderer's removal, step 1 (f85ab895): the game and the trials draw with the pipeline only; `run_all.sh` 59 PASS; the ten headless dumps byte-identical to before. The tests that compared with forward have the renderer's own references (README.md, Tests).
+- The forward renderer's removal, step 1 (f85ab895): the game and the trials draw with the pipeline only; `run_all.sh` 59 PASS; the ten headless dumps byte-identical to before. The tests that compared with forward have the renderer's own references (README.md, Tests). Step 2 (ea774bbc): the forward backend, its shaders, the shadow atlas and the forward-only seam items are deleted; 58 PASS and 1 FAIL, "data tests", which 42966794's unnamed `cabin.glb` fails (RENDER_STATUS.md, Forward removed).
 - `gltf_demo` (26 tests, ALL PASS on a Blender export), `meshlets` (ALL PASS): RENDER_STATUS.md, step 8.
 
 ## What exists
