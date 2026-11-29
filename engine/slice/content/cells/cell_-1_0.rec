@@ -8,6 +8,9 @@ placement #2201 mine_kit {
     on_ground = true
 }
 
+// The ore cart beside the mouth, clear of the way in (mine_kit local (2.3, -2.9)).
+placement #2202 mine_cart { def = @fixture_mine_cart pos = (-1, 0, 74.3, 41.1, 0.0) on_ground = true }
+
 placement #2210 lamp_3 { def = @fixture_lamp_post pos = (-1, 0, 114.0, 40.4, 0.0) on_ground = true rot = (0.7071, 0.0, 0.0, -0.7071) }
 placement #2211 lamp_4 { def = @fixture_lamp_post pos = (-1, 0, 84.0, 39.8, 0.0) on_ground = true rot = (0.7071, 0.0, 0.0, -0.7071) }
 

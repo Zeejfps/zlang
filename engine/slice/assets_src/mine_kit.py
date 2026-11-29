@@ -9,7 +9,8 @@
 #
 # Built from: inward-facing rock surfaces (corridor, chamber), a rock cliff around the mouth, a
 # hill over everything (a heightfield enclosing every collision box), the record's boulders as
-# faceted rocks, timber sets (portal, corridor, chamber), rails and ties, an ore cart.
+# faceted rocks, timber sets (portal, corridor, chamber), rails and ties. The ore cart beside the mouth is its own
+# fixture (mine_cart.glb, modelled in Arcform: assets_src/arcform_v3/).
 # Nodes: mine_kit (one mesh).
 #
 # The lantern's crate is not here: it is a separate prop entity in the chamber, not in the record.
@@ -324,41 +325,6 @@ def mine_kit(L):
         bm.faces.new(b)
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
         m.add(m.root, bm, "iron", L.gradient_z(L.shade("iron", 0.8), L.mix("iron", "white", 0.25), 0.05, 0.11))
-
-    # ---- ore cart (col box 1.4 x 0.95 x 0.95 at (2.3, -2.9, 0.475))
-    cx, cy = 2.3, -2.9
-    tub = L.box((1.3, 0.85, 0.55), bevel=0.03, taper=(1.06, 1.08))
-    L.xform(tub, at=(cx, cy, 0.62))
-    m.add(m.root, tub, "wood_dark", L.wood_paint("wood_dark", worn="wood"))
-    for k in range(4):                                # plank lines as dark strips on the sides
-        for sy in (-1, 1):
-            st = L.box((1.34, 0.012, 0.015))
-            L.xform(st, at=(cx, cy + sy * 0.444, 0.43 + k * 0.13))
-            m.add(m.root, st, "wood_dark", L.flat(L.shade("wood_dark", 0.6)))
-    rim = L.box((1.42, 0.95, 0.06), bevel=0.01)
-    L.xform(rim, at=(cx, cy, 0.9))
-    m.add(m.root, rim, "iron", L.flat("iron"))
-    for sx in (-1, 1):
-        for sy in (-1, 1):
-            strap = L.box((0.06, 0.06, 0.56))
-            L.xform(strap, at=(cx + sx * 0.66, cy + sy * 0.44, 0.62))
-            m.add(m.root, strap, "iron", L.flat("iron"))
-    ore = L.faceted_rock((1.1, 0.7, 0.32), seed=990, subdiv=2, rough=0.25, cuts=3)
-    L.xform(ore, at=(cx, cy, 0.9))
-    m.add(m.root, ore, "rock", L.rock_paint("rock_dark", dark=L.shade("rock_dark", 0.6), z0=0.8, z1=1.05, seed=4, freq=4.0))
-    for k in range(5):                                # a few lumps of brassy ore
-        lump = L.faceted_rock((0.12, 0.1, 0.08), seed=991 + k, subdiv=1, rough=0.2)
-        L.xform(lump, at=(cx + r.uniform(-0.35, 0.35), cy + r.uniform(-0.2, 0.2), 0.99))
-        m.add(m.root, lump, "brass", L.flat(L.shade("brass", 0.8)))
-    for wx in (1.88, 2.72):
-        for wy in (-2.44, -3.36):
-            wh = L.lathe([(0.0, -0.04), (0.17, -0.04), (0.18, -0.025), (0.18, 0.025), (0.17, 0.04), (0.0, 0.04)],
-                         segs=14, cap_bottom=False, cap_top=False)
-            L.xform(wh, at=(wx, wy, 0.18), rot=L.euler(x=90))
-            m.add(m.root, wh, "iron", L.flat("iron"), smooth=40)
-        ax = L.box((0.05, 0.98, 0.05))
-        L.xform(ax, at=(wx, cy, 0.18))
-        m.add(m.root, ax, "iron", L.flat(L.shade("iron", 0.8)))
 
     # ---- fit checks against col_mine_kit
     for p in ((-2.2, 0.2), (-9.0, 0.9), (-17.5, -0.8), (-18.5, 0.3)):

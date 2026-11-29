@@ -112,3 +112,9 @@ fixture #1344 fixture_pedestal {
     mesh = @mesh_pedestal
     collision = @col_pedestal
 }
+
+fixture #1345 fixture_mine_cart {
+    title = "Ore cart"
+    mesh = @mesh_mine_cart
+    collision = @col_mine_cart
+}

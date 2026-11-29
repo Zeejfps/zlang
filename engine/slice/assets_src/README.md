@@ -62,6 +62,7 @@ Blender 5.2 scripts that generate every model as GLB into `content/models/`. Col
 | mara | 9 784 | 656 460 | mara › head | in the 0.3 m capsule ±6 cm (sleeves); hat top 1.94 |
 | sentinel | 2 156 | 161 268 | sentinel (empty) › core, shell | core in the 0.5 m sphere; rings 0.6 m (record's 0.62) |
 | mine_kit | 18 904 | 3 189 324 | mine_kit | floors 0.030 exact; walls and ceilings: mean −0.6..−1.7 cm, at most +2.1 cm proud; way in clear to the chamber's west wall |
+| mine_cart | 3 932 | 447 268 | mine_cart | modelled in Arcform (`arcform_v3/`: `rebuild.py`, then `fbx_to_glb.py`), not by `build_assets.sh`; vs col_mine_cart: ends 1.9 cm and sides 0.3 cm outside its box, load top 1.093 vs 1.05, wheels 1.6 cm below the rails |
 | pine_a | 1 814 | 144 408 | pine_a | trunk r 0.18 in the r 0.2 capsule; root flare 10 cm out at ground |
 | pine_b | 1 934 | 156 888 | pine_b | trunk r 0.22 in r 0.25; flare as above |
 | pine_c | 1 134 | 86 860 | pine_c | trunk r 0.11 in r 0.15 |
