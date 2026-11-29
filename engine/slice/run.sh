@@ -3,8 +3,9 @@
 #   bash engine/slice/run.sh                                   play (a window)
 #   bash engine/slice/run.sh --headless --script FILE          a scripted run, no window
 #   ENGINE_VALIDATE=1 bash engine/slice/run.sh ...             with the Vulkan validation layer
-# Builds Box3D if needed, compiles the shaders, builds engine/slice/out/slice.exe and puts
-# SDL2.dll beside it. Build output goes to stderr; the game's own output to stdout.
+# Builds Box3D if needed, compiles the shaders, builds the derived textures (texture_tool's cache),
+# builds engine/slice/out/slice.exe and puts SDL2.dll beside it. Build output goes to stderr; the
+# game's own output to stdout.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
@@ -26,6 +27,9 @@ if [ "${ENGINE_VALIDATE:-0}" != 0 ]; then
     export VK_ADD_LAYER_PATH="${VK_ADD_LAYER_PATH:-$(cygpath -w /g/Dev/msys64/mingw64/bin)}"
 fi
 bash engine/shaders/build.sh >&2
+# The derived textures the models' materials use (engine/trials/texture_tool): its cache rebuilds
+# only what changed (about 0.3 s when everything is up to date).
+kotor/tools/ctxc run engine/trials/texture_tool -- build >&2
 kotor/tools/ctxc exe engine/slice -o "$exe" >&2
 [ -f "$out/SDL2.dll" ] || cp /g/Dev/msys64/mingw64/bin/SDL2.dll "$out/"
 exec "$exe" "$@"

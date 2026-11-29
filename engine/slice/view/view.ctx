@@ -111,10 +111,11 @@ namespace view {
 
     // ---- entities
 
-    // Every Drawable, interpolated: a lit instance and one per emissive part group. A dormant
-    // entity's emissive parts draw unlit-dark (dimmed, no glow). Seen from outside an Interior,
-    // what stands in one is darkened by the sky light it gets: a static entity by its baked mesh,
-    // a moving one by its tint.
+    // Every Drawable, interpolated: a lit instance, one per glow and a model's face. A dormant
+    // entity's glows draw unlit-dark (dimmed, no glow). A static entity's lit mesh is the
+    // renderer's already (models: load_assets). Parts only: seen from outside an Interior, what
+    // stands in one is darkened by the sky light it gets, a static entity by its baked mesh, a
+    // moving one by its tint (the forward-era bake: README, Models).
     fn add_drawables {
         world: game::World, assets: Assets, alpha: f32, tick: u64, inside: bool, viewer: world::Pos,
         mut instances: list::List(render::Instance, arena::Arena), scratch: *mut arena::Arena,
@@ -123,53 +124,93 @@ namespace view {
         for d in drawables {
             let mut dm = find_def_mesh{ assets, mesh_def = d.mesh } ifnull { continue }
             let pos = blend_pos{ a = d.prev_pos, b = d.pos, t = alpha }
-            let rot = turn_to_viewer{ world, id = d.id, pos, rot = math::quat::nlerp{ a = d.prev_rot, b = d.rot, t = alpha }, viewer }
+            let pose = find_pose{ world, dm, id = d.id, pos, rot = math::quat::nlerp{ a = d.prev_rot, b = d.rot, t = alpha }, viewer }
             let glow = d.emissive * find_flicker{ world, id = d.id, tick, alpha }
             let mut sky: f32 = 1.0
-            if not inside {
+            if not inside and not assets.models {
                 if find_baked{ assets, entity = d.id } is some{ value = b } {
                     if b.pos == d.pos and b.rot == d.rot { dm.lit = b.lit }
                 } else {
                     sky = find_sky_light{ world, p = world::offset_pos{ p = pos, d = math::Vec3{ x = 0.0, y = 0.0, z = 0.4 } } }
                 }
             }
-            try add_mesh{ assets, dm, entity = d.id, pos, rot, glow, sky, &instances }
+            let lit = not (assets.models and is_static_entity{ assets, entity = d.id })
+            try add_mesh{ assets, dm, entity = d.id, pos, pose, glow, sky, lit, &instances }
         }
     }
 
-    // An NPC with something to say turns toward the viewer as they come near: fully within
-    // FACE_NEAR m, not at all past FACE_FAR, smoothly between (smoothstep of the distance). A pose
-    // for the picture only, a function of the data and the eye: the Transform stays as it is.
-    fn turn_to_viewer { world: game::World, id: data::Id, pos: world::Pos, rot: math::Quat, viewer: world::Pos } -> math::Quat {
-        let inst = data::get_row{ table = world.now.instances, id } ifnull { return rot }
-        let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { return rot }
-        if def.kind != game::DefKind::npc or def.dialogue == data::NONE { return rot }
+    // How an entity is drawn turned: its body, and (a model with a face node) its head's turn
+    // after the body's, about the model's Z through the face node's pivot.
+    struct Pose { body: math::Quat, head: math::Quat }
+
+    // The viewer's pull on an NPC with something to say: 1 within FACE_NEAR m, 0 past FACE_FAR,
+    // smoothly between (smoothstep of the horizontal distance); 0 for anything else.
+    fn find_attention { world: game::World, id: data::Id, pos: world::Pos, viewer: world::Pos } -> f32 {
+        let inst = data::get_row{ table = world.now.instances, id } ifnull { return 0.0 }
+        let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { return 0.0 }
+        if def.kind != game::DefKind::npc or def.dialogue == data::NONE { return 0.0 }
         let d = world::delta_pos{ a = viewer, b = pos }
         let dist = math::sqrtf{ x = d.x * d.x + d.y * d.y }
-        if dist >= FACE_FAR or dist < 0.01 { return rot }
+        if dist >= FACE_FAR or dist < 0.01 { return 0.0 }
         let k = math::clamp{ x = (FACE_FAR - dist) / (FACE_FAR - FACE_NEAR), lo = 0.0, hi = 1.0 }
-        let t = k * k * (3.0 - 2.0 * k)
-        let toward = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = math::atan2f{ y = d.y, x = d.x } }
-        return math::quat::normalize{ q = math::quat::slerp{ a = rot, b = toward, t } }
+        return k * k * (3.0 - 2.0 * k)
+    }
+
+    // An NPC with something to say turns toward the viewer as they come near (find_attention).
+    // Parts, or a model without a face node: the whole body slerps from its Transform's rotation
+    // toward the viewer. A face node: the head leads, the body follows: the body turns by the
+    // bearing x t^2, the head the rest of bearing x min(2t, 1), within the record's face_limit;
+    // within FACE_NEAR m she faces the viewer, head straight (a dialogue is never in profile). A pose for the picture only, a function of the data and the eye:
+    // the Transform stays as it is (PLAN, Animation: a visual pose never writes data).
+    fn find_pose { world: game::World, dm: DefMesh, id: data::Id, pos: world::Pos, rot: math::Quat, viewer: world::Pos } -> Pose {
+        let still = Pose{ body = rot, head = rot }
+        let t = find_attention{ world, id, pos, viewer }
+        if t <= 0.0 { return still }
+        let up = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }
+        if dm.face == null {
+            let d = world::delta_pos{ a = viewer, b = pos }
+            let toward = math::quat::from_axis_angle{ axis = up, angle = math::atan2f{ y = d.y, x = d.x } }
+            let body = math::quat::normalize{ q = math::quat::slerp{ a = rot, b = toward, t } }
+            return Pose{ body, head = body }
+        }
+        // The viewer's bearing from the head's pivot, in the body's frame.
+        let pivot = world::offset_pos{ p = pos, d = math::quat::rotate{ q = rot, v = dm.pivot } }
+        let local = math::quat::rotate{ q = math::quat::conjugate{ q = rot }, v = world::delta_pos{ a = viewer, b = pivot } }
+        let bearing = math::atan2f{ y = local.y, x = local.x }
+        let turn = bearing * t * t
+        let head = math::clamp{ x = bearing * @min(2.0 * t, 1.0) - turn, lo = -dm.face_limit, hi = dm.face_limit }
+        let body = math::quat::normalize{ q = math::quat::mul{ a = rot, b = math::quat::from_axis_angle{ axis = up, angle = turn } } }
+        return Pose{ body, head = math::quat::normalize{ q = math::quat::mul{ a = body, b = math::quat::from_axis_angle{ axis = up, angle = head } } } }
     }
 
     // `sky` tints the lit mesh (the sky light it gets); the glowing parts keep their colour.
-    // Each instance's id (motion vectors: the renderer matches last frame's transform by it) is
-    // the entity's, times 64, plus 1 for the lit mesh and 2 + k for its k-th glow.
+    // `lit` false leaves the lit mesh out (a static instance draws it). Each instance's id
+    // (motion vectors: the renderer matches last frame's transform by it) is the entity's, times
+    // 64, plus 1 for the lit mesh, 2 + k for its k-th glow and FACE_ID for its face.
+    const FACE_ID: u64 = 40
+
     fn add_mesh {
-        assets: Assets, dm: DefMesh, entity: data::Id, pos: world::Pos, rot: math::Quat, glow: f32, sky: f32,
+        assets: Assets, dm: DefMesh, entity: data::Id, pos: world::Pos, pose: Pose, glow: f32, sky: f32, lit: bool,
         mut instances: list::List(render::Instance, arena::Arena),
     } -> ! {
         let one = math::vec3::splat{ s = 1.0 }
         let base = @as(u64, entity) *% 64
+        let tint = render::Color{ r = sky, g = sky, b = sky, a = 1.0 }
+        let rot = pose.body
         if dm.lit is some{ value = mesh } {
-            try list::push{ list = &instances, item = render::Instance{ mesh, pos, rot, scale = one, tint = render::Color{ r = sky, g = sky, b = sky, a = 1.0 }, id = base + 1, .. } }
+            if lit {
+                try list::push{ list = &instances, item = render::Instance{ mesh, pos, rot, scale = one, tint, emissive = dm.lit_emissive, id = base + 1, .. } }
+            }
+        }
+        if dm.face is some{ value = mesh } {
+            let at = world::offset_pos{ p = pos, d = math::quat::rotate{ q = rot, v = dm.pivot } }
+            try list::push{ list = &instances, item = render::Instance{ mesh, pos = at, rot = pose.head, scale = one, tint, emissive = dm.lit_emissive, id = base + FACE_ID, .. } }
         }
         for g at k in list::items{ list = assets.glows }[dm.glow_at..dm.glow_at + dm.glow_count] {
             // Off (dormant): the glowing parts read as dull glass, not as lit paint.
-            let tint = if glow > 0.0 { WHITE } else { render::Color{ r = 0.45, g = 0.45, b = 0.5, a = 1.0 } }
+            let gt = if glow > 0.0 { WHITE } else { render::Color{ r = 0.45, g = 0.45, b = 0.5, a = 1.0 } }
             try list::push{ list = &instances, item = render::Instance{
-                mesh = g.mesh, pos, rot, scale = one, tint, emissive = g.level * glow, casts_shadow = glow <= 0.0, id = base + 2 + @as(u64, k), ..
+                mesh = g.mesh, pos, rot, scale = one, tint = gt, emissive = g.level * glow, casts_shadow = glow <= 0.0, id = base + 2 + @as(u64, k), ..
             } }
         }
     }
@@ -249,17 +290,18 @@ namespace view {
         let yaw = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = eye.yaw }
         let swing = math::quat::from_axis_angle{ axis = forward, angle = 0.16 * walk * math::sinf{ x = phase + 0.6 } }
         let rot = math::quat::mul{ a = swing, b = yaw }
-        let pos = world::offset_pos{ p = handle, d = math::quat::rotate{ q = swing, v = math::Vec3{ x = 0.0, y = 0.0, z = -CARRY_HEIGHT * CARRY_SCALE } } }
+        // The mesh hangs from its socket (a model's socket node; parts: CARRY_HEIGHT up its axis).
+        let held: ?DefMesh = if def.mesh != data::NONE { find_def_mesh{ assets, mesh_def = def.mesh } } else { null }
+        let socket = if held is some{ value = dm } { dm.socket } else { math::Vec3{ x = 0.0, y = 0.0, z = CARRY_HEIGHT } }
+        let pos = world::offset_pos{ p = handle, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = socket, s = -CARRY_SCALE } } }
         let flicker = find_flicker{ world, id, tick, alpha }
-        if def.mesh != data::NONE {
-            if find_def_mesh{ assets, mesh_def = def.mesh } is some{ value = dm } {
-                let first = instances.len
-                try add_mesh{ assets, dm, entity = id, pos, rot, glow = flicker, sky = 1.0, &instances }
-                // In the hand it is too close for the sun's shadow map: it would shade the view.
-                for &x in list::items{ list = instances }[first..] {
-                    x.casts_shadow = false
-                    x.scale = math::vec3::splat{ s = CARRY_SCALE }
-                }
+        if held is some{ value = dm } {
+            let first = instances.len
+            try add_mesh{ assets, dm, entity = id, pos, pose = Pose{ body = rot, head = rot }, glow = flicker, sky = 1.0, lit = true, &instances }
+            // In the hand it is too close for the sun's shadow map: it would shade the view.
+            for &x in list::items{ list = instances }[first..] {
+                x.casts_shadow = false
+                x.scale = math::vec3::splat{ s = CARRY_SCALE }
             }
         }
         try list::push{ list = &lights, item = render::PointLight{

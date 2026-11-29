@@ -1,0 +1,199 @@
+// Every model in place, for looking at (run_all.sh, `gallery`): a shot of each GLB where the game
+// has it, on the visibility path. Shots go to engine/slice/out/gallery/.
+//   bash engine/slice/run.sh --headless --renderer vis --script engine/slice/tests/gallery.script
+
+// ---- Mara: from 1.5 m (dialogue distance), then her face close up; a turn past her head's
+// limit (she stands south-west; the viewer north of her)
+teleport 0 0 41.0 32.7 ground
+step 30
+face mara
+step 2
+shot engine/slice/out/gallery/mara.png
+teleport 0 0 42.6 32.25 ground
+step 10
+face mara
+turn 0 8
+step 2
+shot engine/slice/out/gallery/mara_face.png
+teleport 0 0 42.0 36.6 ground
+step 10
+face mara
+step 2
+shot engine/slice/out/gallery/mara_turning.png
+teleport 0 0 38.9 31.4 ground
+step 10
+face mara
+step 2
+shot engine/slice/out/gallery/mara_side.png
+
+// ---- the outpost's props: the crate stack, the barrels, the campfire, a coin and the apple
+teleport 0 0 33.8 34.4 ground
+step 10
+look 90 -18
+step 2
+shot engine/slice/out/gallery/crates.png
+teleport 0 0 44.3 24.4 ground
+step 10
+face barrel_3
+turn 0 -12
+step 2
+shot engine/slice/out/gallery/barrels.png
+teleport 0 0 37.6 28.4 ground
+step 10
+face campfire
+turn 0 -10
+step 2
+shot engine/slice/out/gallery/campfire.png
+teleport 0 0 38.5 25.45 ground
+step 10
+face coin_1
+step 2
+shot engine/slice/out/gallery/coin.png
+teleport 0 0 43.4 28.1 ground
+step 10
+face apple_1
+step 2
+shot engine/slice/out/gallery/apple.png
+
+// ---- a lamp post, from below its arm and from the path
+teleport 0 0 26.6 32.0 ground
+step 10
+look 75 28
+step 2
+shot engine/slice/out/gallery/lamp_post.png
+teleport 0 0 31.0 33.0 ground
+step 10
+look 160 4
+step 2
+shot engine/slice/out/gallery/lamp_post_path.png
+
+// ---- the cabin: outside (its door), and inside (looking out, and at the back wall)
+teleport 0 0 42.6 33.2 ground
+step 10
+face cabin
+turn 0 10
+step 2
+shot engine/slice/out/gallery/cabin.png
+teleport 0 0 54.5 38.0 ground
+step 10
+face cabin
+turn 0 6
+step 2
+shot engine/slice/out/gallery/cabin_back.png
+teleport 0 0 44.5 36.0 ground
+goto_pos 0 0 45.6 37.1 0.3
+goto_pos 0 0 48.5 40.0 0.4 600
+expect at 0 0 48.5 40.0 0.4
+look 225 0
+step 2
+shot engine/slice/out/gallery/cabin_inside_out.png
+look 45 8
+step 2
+shot engine/slice/out/gallery/cabin_inside.png
+goto_pos 0 0 45.6 37.1 0.3 600
+goto_pos 0 0 43.0 34.5 0.5 600
+
+// ---- trees and rocks, each near; a forest edge from a distance
+teleport 0 0 61.1 3.2 ground
+step 10
+look 90 20
+step 2
+shot engine/slice/out/gallery/pine_b.png
+teleport 0 0 80.8 39.0 ground
+step 10
+look 90 22
+step 2
+shot engine/slice/out/gallery/pine_a.png
+teleport 0 0 78.5 45.2 ground
+step 10
+look 90 8
+step 2
+shot engine/slice/out/gallery/pine_c.png
+teleport 0 0 26.0 1.1 ground
+step 10
+look 0 -20
+step 2
+shot engine/slice/out/gallery/rock_b.png
+teleport 0 0 74.5 16.7 ground
+step 10
+look 0 -20
+step 2
+shot engine/slice/out/gallery/rock_a.png
+teleport 0 0 57.0 72.3 ground
+step 10
+look 0 -5
+step 2
+shot engine/slice/out/gallery/rock_c.png
+teleport 0 0 55.0 38.0 ground
+step 10
+look 0 3
+step 2
+shot engine/slice/out/gallery/forest_edge.png
+
+// ---- the mine: the kit in its cutting from outside, the mouth, the corridor; the chamber with
+// the pedestal, the sentinel dormant then awake, the lantern on its crate, then in the hand
+teleport -1 0 104.0 52.0 ground
+step 10
+look 195 6
+step 2
+shot engine/slice/out/gallery/mine_hill.png
+teleport -1 0 64.0 58.0 ground
+step 10
+look 250 -25
+step 2
+shot engine/slice/out/gallery/mine_hill_top.png
+teleport -1 0 64.0 30.0 ground
+step 10
+look 110 -25
+step 2
+shot engine/slice/out/gallery/mine_hill_side.png
+teleport -1 0 78.0 36.5 ground
+step 10
+look 140 -4
+step 2
+shot engine/slice/out/gallery/mine_cutting.png
+teleport -1 0 80.0 44.0 ground
+step 10
+look 180 4
+step 2
+shot engine/slice/out/gallery/mine_mouth.png
+teleport -1 0 70.0 44.0 ground
+step 10
+look 180 0
+step 2
+shot engine/slice/out/gallery/corridor.png
+look 0 0
+step 2
+shot engine/slice/out/gallery/corridor_out.png
+teleport -1 0 52.5 45.5 ground
+step 10
+expect dormant sentinel
+face sentinel
+step 2
+shot engine/slice/out/gallery/sentinel_dormant.png
+look 200 -8
+step 2
+shot engine/slice/out/gallery/chamber.png
+goto_pos -1 0 60 44 0.5
+goto_pos -1 0 66 44 0.5
+goto_pos -1 0 52.5 45.5 0.5
+expect awake sentinel
+step 60
+face sentinel
+step 2
+shot engine/slice/out/gallery/sentinel_awake.png
+teleport -1 0 47.8 45.6 ground
+step 10
+face lantern
+step 2
+shot engine/slice/out/gallery/lantern.png
+press e
+expect has item_lantern 1
+look 180 0
+step 2
+shot engine/slice/out/gallery/lantern_hand.png
+goto_pos -1 0 66 44 0.5
+goto_pos -1 0 76 44 0.5
+look 0 -5
+step 2
+shot engine/slice/out/gallery/lantern_hand_out.png

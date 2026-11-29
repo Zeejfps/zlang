@@ -20,6 +20,7 @@ from mathutils import Vector, noise
 
 FLOOR = 0.03
 WALL_AMP = 0.07          # rock relief on touchable surfaces: zero-mean noise biased into the rock (about -3.5..+6.5 cm)
+GRASS_NZ = 0.72         # the hill: faces whose normal points up more than this are grass
 
 
 def smooth01(x):
@@ -94,12 +95,12 @@ def mine_kit(L):
         m.add(m.root, bm, mat, paint or wall_paint)
 
     # ---- corridor (x -19..0): floor, walls, ceiling
-    add(surface((-19, -1.5, FLOOR), (19, 0, 0), (0, 3, 0), 19, 3, (0, 0, 1), 0.0, 1), paint=floor_paint)
+    add(surface((-19, -1.5, FLOOR), (19, 0, 0), (0, 3, 0), 19, 3, (0, 0, 1), 0.0, 1), mat="gravel", paint=floor_paint)
     add(surface((-19, 1.5, 0), (19, 0, 0), (0, 0, 3), 63, 10, (0, -1, 0), WALL_AMP, 2))
     add(surface((-19, -1.5, 0), (19, 0, 0), (0, 0, 3), 63, 10, (0, 1, 0), WALL_AMP, 3))
     add(surface((-19, -1.5, 3), (19, 0, 0), (0, 3, 0), 48, 8, (0, 0, -1), WALL_AMP, 4))
     # ---- chamber (x -29..-19, y -5..5)
-    add(surface((-29, -5, FLOOR), (10, 0, 0), (0, 10, 0), 10, 10, (0, 0, 1), 0.0, 5), paint=floor_paint)
+    add(surface((-29, -5, FLOOR), (10, 0, 0), (0, 10, 0), 10, 10, (0, 0, 1), 0.0, 5), mat="gravel", paint=floor_paint)
     add(surface((-29, -5, 0), (0, 10, 0), (0, 0, 4), 30, 12, (1, 0, 0), WALL_AMP, 6))
     add(surface((-29, 5, 0), (10, 0, 0), (0, 0, 4), 30, 12, (0, -1, 0), WALL_AMP, 7))
     add(surface((-29, -5, 0), (10, 0, 0), (0, 0, 4), 30, 12, (0, 1, 0), WALL_AMP, 8))
@@ -107,7 +108,7 @@ def mine_kit(L):
     add(surface((-29, -5, 4), (10, 0, 0), (0, 10, 0), 20, 20, (0, 0, -1), WALL_AMP, 10))
     # floors' front lip at the mouth, down into the terrain
     lip = surface((0, -1.5, -0.25), (0, 3, 0), (0, 0, 0.25 + FLOOR), 3, 1, (1, 0, 0), 0.0, 11)
-    add(lip, paint=floor_paint)
+    add(lip, mat="gravel", paint=floor_paint)
     # rubble: low stones half sunk into the foot of the walls (at most ~11 cm into the corridor,
     # 12 cm tall: walked through like grass), heaps in the chamber's corners round the posts
     rub = random.Random(77)
@@ -161,13 +162,25 @@ def mine_kit(L):
         for i in range(len(xs) - 1):
             bm.faces.new((vg[j][i], vg[j][i + 1], vg[j + 1][i + 1], vg[j + 1][i]))
     bm.normal_update()
-    def hill_paint(co, n, rr):
-        c = L.rock_paint("rock", dark="rock_dark", z0=0.0, z1=9.0, seed=12, freq=0.35)(co, n, rr)
+    # Up-facing faces (normal z > GRASS_NZ) are grass, the material `grass`, every one: the noise
+    # gaps the hill had showed its light rock as pale patches in the grass (in the game they read
+    # as snow), and on `rock` the grass took the rock detail's strata. The rest is rock.
+    rock_hill = L.rock_paint("rock", dark="rock_dark", z0=0.0, z1=9.0, seed=12, freq=0.35)
+    def grass_paint(co, n, rr):
         g = noise.noise(co * 0.25 + Vector((1.0, 9.0, 3.0)))
-        if n.z > 0.72 and g > -0.25:
-            c = L.mix(c, L.mix("moss", "leaf_mid", 0.4), min(1.0, (n.z - 0.72) * 4.0 + 0.2))
-        return c
-    m.add(m.root, bm, "rock", hill_paint)
+        return L.shade(L.mix("moss", "leaf_mid", 0.4 + 0.2 * g), 1.0 + L.hjit(co) * 0.05)
+    def add_hill(bm):
+        """`bm` split by face: grass faces on `grass`, the rest on `rock`."""
+        bm.normal_update()
+        grass = bm.copy()
+        bmesh.ops.delete(grass, geom=[f for f in grass.faces if f.normal.z <= GRASS_NZ], context="FACES")
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.normal.z > GRASS_NZ], context="FACES")
+        if len(grass.faces) > 0:
+            m.add(m.root, grass, "grass", grass_paint)
+        else:
+            grass.free()
+        m.add(m.root, bm, "rock", rock_hill)
+    add_hill(bm)
     # cliff: columns along y at x = 0, from below the terrain up to the hill's edge, the mouth open
     ycols = [-14.0 + 0.5 * k for k in range(57)]
     bm = bmesh.new()
@@ -233,13 +246,13 @@ def mine_kit(L):
     for k, (size, at) in enumerate(far):
         bm = L.faceted_rock(size, seed=950 + k, subdiv=2, rough=0.12, cuts=7)
         L.xform(bm, at=at, rot=L.euler(z=r.uniform(-25, 25)))
-        m.add(m.root, bm, "rock", hill_paint)
+        add_hill(bm)
     for k, (size, at, rot) in enumerate([((1.2, 5.0, 1.0), (-0.2, -3.5, 4.8), (0.9945, 0.1045, 0.0, 0.0)),
                                          ((6.0, 3.0, 1.2), (-10.0, -1.0, 8.0), (0.9848, 0.0, 0.1736, 0.0)),
                                          ((5.0, 4.0, 1.4), (-20.0, 3.0, 10.4), (0.9763, 0.1305, 0.0, 0.1719))]):
         bm = L.faceted_rock(size, seed=980 + k, subdiv=2, rough=0.08, cuts=10, cut_depth=(0.3, 0.42))
         L.xform(bm, at=at, rot=rot)
-        m.add(m.root, bm, "rock", hill_paint)
+        add_hill(bm)
 
     # ---- timber
     timber = L.mix("wood", "wood_dark", 0.45)

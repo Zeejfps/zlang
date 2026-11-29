@@ -1,44 +1,84 @@
-// What the view uploads once: a lit mesh and emissive meshes per mesh record, a mesh per terrain
-// cell, and the static instances (cells, flagged occluders, and scatter), which the renderer
-// retains (render::set_static_instances). Built from the World's typed mesh
-// definitions (game::MeshDef), so terrain::build_def_mesh's one merged mesh isn't used: an
-// emissive part needs its own instance (Instance.emissive is per instance).
+// What the view uploads once: per mesh record a lit mesh, its glow meshes and (a model's) face
+// mesh; a mesh per terrain cell; and the static instances (cells, flagged occluders, scatter and,
+// with models, every static entity that never changes), which the renderer retains
+// (render::set_static_instances). Two routes (Sources.models): the records' GLB models
+// (models.ctx: the visibility path) or their primitive parts (the forward path, the frozen
+// reference, and --primitives), built from the World's typed mesh definitions (game::MeshDef):
+// terrain::build_def_mesh's one merged mesh isn't used, an emissive part needs its own instance
+// (Instance.emissive is per instance).
 namespace view {
-    // A mesh record's uploaded meshes: the parts with emissive 0 as one lit mesh, and one mesh
-    // per distinct emissive level (`glows[glow_at .. glow_at + glow_count]`).
-    struct DefMesh { mesh_def: data::Id, lit: ?render::MeshId, glow_at: u32, glow_count: u32 }
+    // A mesh record's uploaded meshes: the lit mesh (parts with emissive 0, or a model's nodes
+    // but its glow and face nodes), one mesh per glow (`glows[glow_at .. glow_at + glow_count]`:
+    // a distinct emissive level of the parts, or a model's glow node), and a model's face mesh,
+    // its vertices about the face node's pivot.
+    struct DefMesh {
+        mesh_def: data::Id,
+        lit: ?render::MeshId,
+        glow_at: u32,
+        glow_count: u32,
+        // Instance.emissive of the lit mesh: 1 for a model (its materials' own emission), 0 for
+        // parts (the default material would add albedo x emissive).
+        lit_emissive: f32 = 0.0,
+        face: ?render::MeshId = null,
+        pivot: math::Vec3 = math::Vec3{ x = 0.0, y = 0.0, z = 0.0 },
+        face_limit: f32 = 0.0,                  // radians either side of +X
+        // Where a holder takes it (the model's socket node; parts: the handle's top at size 1).
+        socket: math::Vec3 = math::Vec3{ x = 0.0, y = 0.0, z = CARRY_HEIGHT },
+        big: bool = false,                      // a static instance of it is an occluder
+    }
 
-    // An emissive part group: drawn with Instance.emissive = level x Drawable.emissive.
+    // An emissive part group or glow node: drawn with Instance.emissive = level x Drawable.emissive.
     struct Glow { mesh: render::MeshId, level: f32 }
 
     // GPU mesh handles: per mesh record (entities' and scatter definitions'), per terrain cell;
-    // and the static instances (terrain cells and scatter), built once.
+    // and the static instances (terrain cells, scatter, static entities with models), built once.
     struct Assets {
         meshes: list::List(DefMesh, heap::Heap),
         glows: list::List(Glow, heap::Heap),
         statics: list::List(render::Instance, heap::Heap),
         baked: list::List(Baked, heap::Heap),
+        // The entities whose lit mesh is a static instance (models only): build_frame skips it.
+        static_entities: list::List(data::Id, heap::Heap),
+        models: bool,
+        report: LoadReport,
     }
 
     // A static entity inside an Interior, its lit mesh with the sky's light baked into its vertex
     // colours (interior.ctx): drawn instead of the shared mesh while the eye is outside, and only
-    // while the entity stands where it was baked.
+    // while the entity stands where it was baked. Parts only (the forward-era bake).
     struct Baked { entity: data::Id, pos: world::Pos, rot: math::Quat, lit: render::MeshId }
 
     error missing_mesh{ def: data::Id, mesh: data::Id }
 
     const WHITE: render::Color = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }
 
-    fn load_assets { mut r: render::Renderer, world: game::World, land: terrain::Loaded, heap: *mut heap::Heap } -> !Assets {
+    // Prints one line: with models, the models, triangles, materials, textures and the load's
+    // times; without, the load's time.
+    fn load_assets {
+        mut r: render::Renderer, mut fs: Fs, mut io: Io, mut clock: Clock, world: game::World, land: terrain::Loaded,
+        sources: Sources, heap: *mut heap::Heap,
+    } -> !Assets {
+        let t0 = clock::read_monotonic{ &clock }
         let mut a = Assets{
             meshes = list::new(DefMesh){ realloc = heap::alloc, heap },
             glows = list::new(Glow){ realloc = heap::alloc, heap },
             statics = list::new(render::Instance){ realloc = heap::alloc, heap },
             baked = list::new(Baked){ realloc = heap::alloc, heap },
+            static_entities = list::new(data::Id){ realloc = heap::alloc, heap },
+            models = sources.models,
+            report = LoadReport{ .. },
         }
-        fill_assets{ &r, &a, world, land, heap } iferr err{ error } {
+        fill_assets{ &r, &fs, &io, &clock, &a, world, land, sources, heap } iferr err{ error } {
             free_assets{ assets = &a }
             return error
+        }
+        a.report.total_ms = elapsed_ms{ &clock, since = t0 }
+        if sources.models {
+            let p = a.report
+            _ = @fmt(&io, "view: models: {} of {} loaded, {} triangles; {} materials ({} missing), {} textures; load {:.1} ms (GLB {:.1}, meshes {:.1}, textures {:.1})\n",
+                p.models, p.model_records, p.triangles, p.materials, p.missing_materials, p.textures, p.total_ms, p.glb_ms, p.build_ms, p.texture_ms)
+        } else {
+            _ = @fmt(&io, "view: primitive parts (no models); load {:.1} ms\n", a.report.total_ms)
         }
         return a
     }
@@ -48,12 +88,27 @@ namespace view {
         list::free{ list = &assets.glows }
         list::free{ list = &assets.statics }
         list::free{ list = &assets.baked }
+        list::free{ list = &assets.static_entities }
     }
 
-    fn fill_assets { mut r: render::Renderer, mut a: Assets, world: game::World, land: terrain::Loaded, heap: *mut heap::Heap } -> ! {
+    fn fill_assets {
+        mut r: render::Renderer, mut fs: Fs, mut io: Io, mut clock: Clock, mut a: Assets, world: game::World, land: terrain::Loaded,
+        sources: Sources, heap: *mut heap::Heap,
+    } -> ! {
+        let mut lib = Library{
+            details = list::new(Detail){ realloc = heap::alloc, heap },
+            materials = list::new(Uploaded){ realloc = heap::alloc, heap },
+        }
+        defer list::free{ list = &lib.details }
+        defer list::free{ list = &lib.materials }
         // Every mesh record, in definition order: entities' and scatter's alike.
         for m in list::items{ list = world.defs.meshes } {
-            try upload_def_mesh{ &r, &a, def = m, heap }
+            if sources.models and m.model.len > 0 {
+                a.report.model_records = a.report.model_records + 1
+                try upload_model{ &r, &fs, &io, &clock, &a, &lib, defs = world.defs, def = m, sources, report = &a.report, heap }
+            } else {
+                try upload_def_mesh{ &r, &a, def = m, heap }
+            }
         }
         // Terrain: one mesh per cell, drawn at the cell's south-west corner.
         for f at k in land.terrain.fields {
@@ -65,7 +120,7 @@ namespace view {
                 rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = WHITE, occluder = true, ..
             } }
         }
-        // Scatter: static instances of their definitions' lit meshes (no scatter part glows).
+        // Scatter: static instances of their definitions' lit meshes (no scatter mesh glows).
         for p in land.placements {
             let def = game::find_entity_def{ defs = world.defs, id = p.def } ifnull { return missing_mesh{ def = p.def, mesh = data::NONE } }
             let dm = find_def_mesh{ assets = a, mesh_def = def.mesh } ifnull { return missing_mesh{ def = p.def, mesh = def.mesh } }
@@ -76,12 +131,16 @@ namespace view {
                 mesh, pos = p.instance.pos,
                 rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = p.instance.yaw },
                 scale = math::vec3::splat{ s = p.instance.scale },
-                tint = render::Color{ r = shade, g = shade, b = shade, a = 1.0 }, ..
+                tint = render::Color{ r = shade, g = shade, b = shade, a = 1.0 }, emissive = dm.lit_emissive, ..
             } }
         }
+        // With models, static entities that never change are the renderer's too: their glows
+        // (flicker, light state) stay in the frame.
+        if sources.models { try add_static_entities{ &a, world } }
         // The renderer keeps them: build_frame's instances are only what can move or change.
         try render::set_static_instances{ &r, instances = list::items{ list = a.statics } }
-        // Static entities inside an Interior: the sky's light baked in.
+        if sources.models { return }
+        // Parts: static entities inside an Interior get the sky's light baked in.
         for id at i in data::view_ids{ table = world.now.bodies } {
             let body = data::view_rows{ table = world.now.bodies }[i]
             let col = game::find_collision_def{ defs = world.defs, id = body.collision } ifnull { continue }
@@ -92,6 +151,35 @@ namespace view {
             let m = game::find_mesh_def{ defs = world.defs, id = def.mesh } ifnull { continue }
             try bake_entity{ &r, &a, world, id, t, def = m, heap }
         }
+    }
+
+    // Static entities (collision `static`: physics never moves them) whose picture never
+    // changes: their lit mesh becomes a static instance, an occluder when big. Not an NPC that
+    // turns to the viewer, nor a mesh with a face node.
+    fn add_static_entities { mut a: Assets, world: game::World } -> ! {
+        for id at i in data::view_ids{ table = world.now.bodies } {
+            let body = data::view_rows{ table = world.now.bodies }[i]
+            let col = game::find_collision_def{ defs = world.defs, id = body.collision } ifnull { continue }
+            if col.body != game::BodyKind::fixed { continue }
+            let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
+            let inst = data::get_row{ table = world.now.instances, id } ifnull { continue }
+            let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
+            if def.kind == game::DefKind::npc and def.dialogue != data::NONE { continue }
+            let dm = find_def_mesh{ assets = a, mesh_def = def.mesh } ifnull { continue }
+            if dm.face != null { continue }
+            let mesh = dm.lit ifnull { continue }
+            try list::push{ list = &a.statics, item = render::Instance{
+                mesh, pos = t.pos, rot = t.rot, scale = math::vec3::splat{ s = 1.0 }, tint = WHITE, emissive = dm.lit_emissive, occluder = dm.big, ..
+            } }
+            try list::push{ list = &a.static_entities, item = id }
+        }
+    }
+
+    fn is_static_entity { assets: Assets, entity: data::Id } -> bool {
+        for e in list::items{ list = assets.static_entities } {
+            if e == entity { return true }
+        }
+        return false
     }
 
     // The entity's lit parts, boxes cut into cells of BAKE_STEP meters, each vertex's colour
@@ -143,7 +231,7 @@ namespace view {
     // The parts with emissive 0 as one mesh, then one mesh per distinct emissive level, in the
     // order the levels first appear.
     fn upload_def_mesh { mut r: render::Renderer, mut a: Assets, def: game::MeshDef, heap: *mut heap::Heap } -> ! {
-        let mut dm = DefMesh{ mesh_def = def.id, lit = null, glow_at = @as(u32, a.glows.len), glow_count = 0 }
+        let mut dm = DefMesh{ mesh_def = def.id, lit = null, glow_at = @as(u32, a.glows.len), glow_count = 0, .. }
         dm.lit = try upload_parts{ &r, parts = def.parts, level = 0.0, heap }
         for p at i in def.parts {
             if p.emissive <= 0.0 { continue }

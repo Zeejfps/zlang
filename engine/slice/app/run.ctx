@@ -56,7 +56,7 @@ namespace app {
         }
         let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
             width = opts.width, height = opts.height, headless = opts.headless, title = TITLE, fullscreen = opts.fullscreen,
-            path = opts.path, debug_view = opts.debug_view, occlusion = opts.occlusion, ..
+            path = opts.path, debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, ..
         } }
         let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, land, &r, &h, opts, &scratch, &frames }
         render::destroy{ &r }
@@ -72,7 +72,10 @@ namespace app {
         mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut world: game::World, mut sync: Sync, mut trace: Trace,
         mut run: Runner, land: terrain::Loaded, mut r: render::Renderer, mut h: heap::Heap, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
     } -> !i32 {
-        let mut assets = try view::load_assets{ &r, world, land, heap = &h }
+        // GLB models on the visibility path; the forward path (the frozen reference) and
+        // --primitives draw the records' primitive parts.
+        let sources = view::Sources{ content_dir = opts.content, models = opts.path == render::Path::visibility and not opts.primitives, .. }
+        let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world, land, sources, heap = &h }
         defer view::free_assets{ &assets }
         let gfx = Gfx{ r = &r, assets = &assets }
         if opts.headless {
@@ -149,7 +152,10 @@ namespace app {
         arena::reset{ heap = &frames }
         let frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
         try render::draw_frame{ r = gfx.r, frame }
+        // Until the RT scene has every mesh (the BLAS budget's queue empty): shots don't depend on it.
+        while not render::is_scene_ready{ r = gfx.r.* } { try render::draw_frame{ r = gfx.r, frame } }
         try render::save_screenshot{ r = gfx.r, &fs, path }
+        print_rt_stats{ &io, stats = render::read_stats{ r = gfx.r } }
         arena::reset{ heap = &frames }
         _ = @fmt(&io, "tick {}: shot {}\n", game::find_tick{ world }, path)
     }
@@ -197,6 +203,17 @@ namespace app {
             t.total, t.after_instance_cull, t.phase1, t.phase2)
         _ = @fmt(&io, "slice: blend meshlets skipped {}; light grid: {} lights, {} cell entries, built in {:.3} ms (CPU)\n",
             stats.blend_meshlets, stats.lights, stats.light_refs, stats.light_grid_ms)
+        _ = @fmt(&io, "slice: BLAS builds: {} triangles in {} frames, {:.3} ms of GPU time, the slowest frame {:.3} ms\n", stats.blas_triangles, stats.blas_build_frames, stats.blas_build_ms, stats.blas_build_ms_max)
+        _ = @fmt(&io, "slice: RT scene: {} BLAS built, {} queued, {:.2} MB of BLAS in a {:.0} MB pool ({:.2} MB given back by compaction), TLAS {:.2} MB, {} instances; rays: sun {}, lights {}, camera {}\n",
+            stats.blas_built, stats.blas_queued, @as(f64, stats.blas_bytes) / 1048576.0, @as(f64, stats.blas_pool_bytes) / 1048576.0, @as(f64, stats.blas_compaction_saved) / 1048576.0,
+            @as(f64, stats.tlas_bytes) / 1048576.0, stats.tlas_instances, stats.sun_rays, stats.light_rays, stats.camera_rays)
+    }
+
+    // After a shot with the rt_depth_error view: how many of its pixels matched the raster depth.
+    fn print_rt_stats { mut io: Io, stats: render::Stats } {
+        if stats.depth_compared == 0 { return }
+        _ = @fmt(&io, "slice: rt depth: {} of {} pixels compared match the raster depth ({:.3} %), {} left out\n",
+            stats.depth_matched, stats.depth_compared, 100.0 * @as(f64, stats.depth_matched) / @as(f64, stats.depth_compared), stats.depth_excluded)
     }
 
     // ---- F5 / F9: the session record names their notices

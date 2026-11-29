@@ -1,0 +1,439 @@
+// GLB models on the visibility path (README.md, Models): each mesh record's `model` loaded with
+// engine/gltf, its nodes baked into meshes with UVs and one section per material, its materials
+// matched to material records by name (game::find_material) and uploaded once, and the records'
+// detail texture sets (texture_tool's KTX2 files) uploaded once and shared.
+//
+// Node roles (the mesh record names them): a `glow` node's own primitives are a glow mesh (the
+// entity's light state scales their emission); the `face` node and everything under it is a mesh
+// of its own about the node's pivot (it turns toward the viewer); the `socket` node's place is
+// where a holder takes the model. Every other node's transform is baked into the lit mesh.
+namespace view {
+    // Where the models and their textures are, and which meshes to draw.
+    struct Sources {
+        content_dir: []u8 = "engine/slice/content",
+        texture_dir: []u8 = "engine/slice/out/derived/textures",
+        // true: the records' GLB models (the visibility path); false: their primitive parts (the
+        // forward path, the frozen reference, and the visibility path's --primitives).
+        models: bool = true,
+    }
+
+    // What loading the models took (load_assets prints it).
+    struct LoadReport {
+        models: u32 = 0,                // GLBs loaded
+        model_records: u32 = 0,         // mesh records naming a model
+        materials: u32 = 0,             // materials uploaded
+        missing_materials: u32 = 0,     // GLB materials with no record (each warned once per model)
+        textures: u32 = 0,              // textures uploaded
+        triangles: u32 = 0,             // in every model mesh uploaded
+        glb_ms: f64 = 0.0,              // reading and parsing the GLBs
+        build_ms: f64 = 0.0,            // baking nodes, uploading meshes (meshlets)
+        texture_ms: f64 = 0.0,          // reading the KTX2 files and uploading them
+        total_ms: f64 = 0.0,            // load_assets, everything (terrain cells and statics too)
+    }
+
+    // The command that builds the derived textures (engine/trials/texture_tool/README.md).
+    const TEXTURE_BUILD: []u8 = "kotor/tools/ctxc run engine/trials/texture_tool -- build"
+
+    error missing_texture{ path: []u8, build: []u8 }
+    error bad_texture_file{ path: []u8, why: []u8 }
+    error missing_node{ model: []u8, node: []u8, field: []u8 }
+
+    // A detail texture set (a material record's `detail`), uploaded once: its three textures and
+    // the means its factors are divided by, so a detail averages 1 over the vertex colour and the
+    // record's roughness stays its roughness.
+    struct Detail { name: []u8, color: render::TextureId, normal: render::TextureId, orm: render::TextureId, mean: math::Vec3, roughness: f32, occlusion: f32 }
+
+    // A material record, uploaded.
+    struct Uploaded { record: data::Id, material: render::MaterialId }
+
+    // What the models share while they load.
+    struct Library {
+        details: list::List(Detail, heap::Heap),
+        materials: list::List(Uploaded, heap::Heap),
+    }
+
+    // The foliage sway's reference height (render::Material.params z): the sway grows with the
+    // square of the height up to it, where it reaches the record's `wind`. The pines are 7 to 12 m.
+    const FOLIAGE_HEIGHT: f32 = 9.0
+
+    // A model mesh at least this big (its lit vertices' largest extent, m) is an occluder: drawn
+    // first on the visibility path, to cull what it hides (the mine kit, the cabin).
+    const OCCLUDER_SIZE: f32 = 6.0
+
+    fn elapsed_ms { mut clock: Clock, since: u64 } -> f64 {
+        return @as(f64, clock::read_monotonic{ &clock } - since) / 1000000.0
+    }
+
+    fn free_bytes { heap: *mut heap::Heap, s: []mut u8 } {
+        if s.len > 0 { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = s, count = 0 } }
+    }
+
+    // `dir`/`name``suffix` in new heap memory.
+    fn make_path { dir: []u8, name: []u8, suffix: []u8, heap: *mut heap::Heap } -> ![]mut u8 {
+        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap }
+        try @fmt(&b, "{}/{}{}", dir, name, suffix)
+        return try list::take{ list = &b.bytes }
+    }
+
+    // ---- textures
+
+    fn find_texture_format { f: ktx2::Format } -> ?render::TextureFormat {
+        return match f {
+            rgba8_srgb => render::TextureFormat::rgba8_srgb,
+            rgba8_unorm => render::TextureFormat::rgba8_linear,
+            r8_unorm => render::TextureFormat::r8,
+            bc7_srgb => render::TextureFormat::bc7_srgb,
+            bc7_unorm => render::TextureFormat::bc7_linear,
+            bc5_unorm => render::TextureFormat::bc5,
+            bc4_unorm => render::TextureFormat::bc4,
+            else => null,
+        }
+    }
+
+    // A KTX2 file uploaded, and its smallest level's first texel (RGBA, as stored) when the
+    // format is BC7: the 1 x 1 level of a full chain is the texture's mean.
+    struct LoadedTexture { id: render::TextureId, mean: [4]u8 }
+
+    fn upload_ktx2 { mut r: render::Renderer, mut fs: Fs, path: []u8, heap: *mut heap::Heap } -> !LoadedTexture {
+        let bytes = fs::read_all(heap::Heap){ &fs, heap, realloc = heap::alloc, path } iferr err{ error } {
+            if error is fs::not_found { return missing_texture{ path, build = TEXTURE_BUILD } }
+            return error
+        }
+        defer free_bytes{ heap, s = bytes }
+        let t = ktx2::parse{ bytes } iferr err{ error } { return bad_texture_file{ path, why = "not a KTX2 file the engine reads (ktx2::parse)" } }
+        if t.supercompression != ktx2::Supercompression::none or t.runtime_mips {
+            return bad_texture_file{ path, why = "Zstd-supercompressed or without mips: build the cache without --zstd" }
+        }
+        let format = find_texture_format{ f = t.format } ifnull { return bad_texture_file{ path, why = "a format the renderer doesn't take" } }
+        let levels = try alloc::make([]u8, heap::Heap){ realloc = heap::alloc, heap, count = t.level_count }
+        defer _ = alloc::resize([]u8, heap::Heap){ realloc = heap::alloc, heap, mem = levels, count = 0 }
+        for i in 0..t.level_count {
+            let l = t.levels[i]
+            levels[i] = bytes[l.offset..l.offset + l.length]
+        }
+        let id = try render::upload_texture{ &r, texture = render::TextureData{ width = t.width, height = t.height, format, levels } }
+        let mut mean: [4]u8 = [255, 255, 255, 255]
+        let last: []u8 = levels[t.level_count - 1]
+        if (format == render::TextureFormat::bc7_srgb or format == render::TextureFormat::bc7_linear) and last.len >= 16 {
+            let mut block: [16]u8
+            for i in 0..16 { block[i] = last[i] }
+            let px = bcn::decode_bc7_block{ block }
+            for i in 0..4 { mean[i] = px[i] }
+        }
+        return LoadedTexture{ id, mean }
+    }
+
+    // An ORM texture whose occlusion averages less is broken (an unpainted AO channel reads 0,
+    // which would black out every ambient-lit pixel): the set is used without it, with a warning.
+    const MIN_OCCLUSION: f32 = 0.25
+
+    // The detail set `name`, uploading its three files the first time.
+    fn find_detail { mut r: render::Renderer, mut fs: Fs, mut io: Io, mut lib: Library, name: []u8, dir: []u8, mut report: LoadReport, heap: *mut heap::Heap } -> !Detail {
+        for d in list::items{ list = lib.details } {
+            if d.name == name { return d }
+        }
+        let mut loaded: [3]LoadedTexture
+        let suffixes: [3][]u8 = ["_color.ktx2", "_normal.ktx2", "_orm.ktx2"]
+        for s at i in suffixes {
+            let path = try make_path{ dir, name, suffix = s, heap }
+            // On an error its message names the path: kept.
+            loaded[i] = try upload_ktx2{ &r, &fs, path, heap }
+            free_bytes{ heap, s = path }
+            report.textures = report.textures + 1
+        }
+        let c = loaded[0].mean
+        let d = Detail{
+            name, color = loaded[0].id, normal = loaded[1].id, orm = loaded[2].id,
+            mean = math::Vec3{
+                x = decode_channel{ x = @as(f32, c[0]) / 255.0 },
+                y = decode_channel{ x = @as(f32, c[1]) / 255.0 },
+                z = decode_channel{ x = @as(f32, c[2]) / 255.0 },
+            },
+            roughness = @as(f32, loaded[2].mean[1]) / 255.0,
+            occlusion = @as(f32, loaded[2].mean[0]) / 255.0,
+        }
+        if d.occlusion < MIN_OCCLUSION {
+            _ = @fmt(&io, "view: warning: {}/{}_orm.ktx2: its occlusion (red) averages {}: the set's ORM texture is left off (texture_tool's painter leaves AO 0)\n", dir, name, d.occlusion)
+        }
+        try list::push{ list = &lib.details, item = d }
+        return d
+    }
+
+    // ---- materials
+
+    fn find_shading_model { s: game::Shading } -> render::ShadingModel {
+        return match s { default => render::ShadingModel::default, foliage => render::ShadingModel::foliage, skin => render::ShadingModel::skin, unlit => render::ShadingModel::unlit }
+    }
+
+    fn find_alpha_mode { a: game::AlphaMode } -> render::AlphaMode {
+        return match a { opaque => render::AlphaMode::opaque, mask => render::AlphaMode::mask, blend => render::AlphaMode::blend }
+    }
+
+    // A divisor that is never 0 (a black mean leaves the factor as it is).
+    fn find_divisor { x: f32 } -> f32 {
+        if x < 0.02 { return 1.0 }
+        return x
+    }
+
+    // A material record as the renderer's material. Its detail set, if any, multiplies the
+    // vertex colour divided by the set's mean colour (so it varies the colour without darkening
+    // it) at `detail_scale` meters a tile, by the model's UVs (1 UV unit = 1 m) or triplanar; the
+    // record's roughness is divided by the set's mean roughness likewise.
+    fn make_material { def: game::MaterialDef, detail: ?Detail } -> render::Material {
+        let c = decode_color{ c = def.color }
+        let e = decode_color{ c = def.emissive }
+        let mut m = render::Material{
+            model = find_shading_model{ s = def.shading },
+            base_color = render::Color{ r = c.r, g = c.g, b = c.b, a = def.opacity },
+            roughness = def.roughness,
+            metallic = def.metallic,
+            emissive = render::Color{ r = e.r * def.emissive_strength, g = e.g * def.emissive_strength, b = e.b * def.emissive_strength, a = 1.0 },
+            alpha = find_alpha_mode{ a = def.alpha },
+            alpha_cutoff = def.cutoff,
+            double_sided = def.two_sided,
+            ..
+        }
+        if def.shading == game::Shading::foliage { m.params = [def.wind, def.translucency, FOLIAGE_HEIGHT, 0.0] }
+        if detail is some{ value = d } {
+            m.color_texture = d.color
+            m.normal_texture = d.normal
+            if d.occlusion >= MIN_OCCLUSION {
+                m.orm_texture = d.orm
+                m.roughness = m.roughness / find_divisor{ x = d.roughness }
+            }
+            m.base_color.r = m.base_color.r / find_divisor{ x = d.mean.x }
+            m.base_color.g = m.base_color.g / find_divisor{ x = d.mean.y }
+            m.base_color.b = m.base_color.b / find_divisor{ x = d.mean.z }
+            let s = 1.0 / def.detail_scale
+            m.uv_scale = math::Vec2{ x = s, y = s }
+            m.triplanar = def.triplanar
+        }
+        return m
+    }
+
+    // A GLB material without a record: its own factors (already linear).
+    fn make_gltf_material { g: gltf::Material } -> render::Material {
+        let k = g.emissive_strength
+        return render::Material{
+            base_color = render::Color{ r = g.base_color.x, g = g.base_color.y, b = g.base_color.z, a = g.base_color.w },
+            roughness = g.roughness,
+            metallic = g.metallic,
+            emissive = render::Color{ r = g.emissive.x * k, g = g.emissive.y * k, b = g.emissive.z * k, a = 1.0 },
+            alpha = match g.alpha_mode { opaque => render::AlphaMode::opaque, mask => render::AlphaMode::mask, blend => render::AlphaMode::blend },
+            alpha_cutoff = g.alpha_cutoff,
+            double_sided = g.double_sided,
+            ..
+        }
+    }
+
+    // The renderer's material for a GLB material: its record's, uploaded once and shared; without
+    // a record, a warning naming the model and the material, and the GLB's own factors.
+    fn find_model_material {
+        mut r: render::Renderer, mut fs: Fs, mut io: Io, mut lib: Library, defs: game::Defs, model: []u8, g: gltf::Material,
+        sources: Sources, mut report: LoadReport, heap: *mut heap::Heap,
+    } -> !render::MaterialId {
+        let name: []u8 = g.name
+        let def = game::find_material{ defs, name } ifnull {
+            _ = @fmt(&io, "view: warning: {}: material \"{}\" has no material record (content/defs/materials.rec): drawn with the GLB's own factors\n", model, name)
+            report.missing_materials = report.missing_materials + 1
+            report.materials = report.materials + 1
+            return try render::upload_material{ &r, material = make_gltf_material{ g } }
+        }
+        for u in list::items{ list = lib.materials } {
+            if u.record == def.id { return u.material }
+        }
+        let mut detail: ?Detail = null
+        if def.detail.len > 0 {
+            detail = try find_detail{ &r, &fs, &io, &lib, name = def.detail, dir = sources.texture_dir, &report, heap }
+        }
+        let id = try render::upload_material{ &r, material = make_material{ def, detail } }
+        try list::push{ list = &lib.materials, item = Uploaded{ record = def.id, material = id } }
+        report.materials = report.materials + 1
+        return id
+    }
+
+
+    // ---- meshes
+
+    // What a node is drawn as.
+    enum Role: u8 { lit, glow, face, none }
+
+    // Builds and uploads one mesh from the model's parts whose role is `role` (and, for a glow,
+    // whose index is `only`), every vertex through its part's transform less `origin`, one
+    // section per GLB material in the material's order. Null when no triangle has the role.
+    fn upload_model_mesh {
+        mut r: render::Renderer, model: gltf::Model, roles: []Role, role: Role, only: ?u32, origin: math::Vec3,
+        materials: []render::MaterialId, mut report: LoadReport, heap: *mut heap::Heap,
+    } -> !?render::MeshId {
+        let mut vertices = list::new(render::Vertex){ realloc = heap::alloc, heap }
+        defer list::free{ list = &vertices }
+        let mut uvs = list::new(math::Vec2){ realloc = heap::alloc, heap }
+        defer list::free{ list = &uvs }
+        let mut indices = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &indices }
+        let mut sections = list::new(render::MeshSection){ realloc = heap::alloc, heap }
+        defer list::free{ list = &sections }
+        // Material index materials.len stands for a primitive without one (DEFAULT_MATERIAL).
+        for mi in 0..materials.len + 1 {
+            let first = @as(u32, indices.len)
+            for part at pi in model.parts {
+                if roles[pi] != role { continue }
+                if only is some{ value = o } { if o != @as(u32, pi) { continue } }
+                let mesh_index = part.mesh ifnull { continue }
+                let normal_m = math::mat3::normal_matrix{ m = part.transform }
+                for p in model.meshes[mesh_index].primitives {
+                    let pm = if p.material is some{ value = x } { @as(usize, x) } else { materials.len }
+                    if pm != mi { continue }
+                    let base = @as(u32, vertices.len)
+                    for pos at vi in p.positions {
+                        let at = math::vec3::sub{ a = math::mat4::transform_point{ m = part.transform, p = pos }, b = origin }
+                        let n = if p.normals.len > vi { math::vec3::normalize{ v = math::mat3::transform{ m = normal_m, v = p.normals[vi] } } } else { math::Vec3{ x = 0.0, y = 0.0, z = 1.0 } }
+                        let c = if p.colors.len > vi { p.colors[vi] } else { math::Vec4{ x = 1.0, y = 1.0, z = 1.0, w = 1.0 } }
+                        try list::push{ list = &vertices, item = render::Vertex{ pos = at, normal = n, color = render::Rgba8{
+                            r = encode_byte{ x = c.x }, g = encode_byte{ x = c.y }, b = encode_byte{ x = c.z }, a = @round_saturate(u8, c.w * 255.0),
+                        } } }
+                        try list::push{ list = &uvs, item = if p.uvs.len > vi { p.uvs[vi] } else { math::Vec2{ x = 0.0, y = 0.0 } } }
+                    }
+                    // A mirroring transform turns triangles clockwise: wind them back.
+                    let mut t: usize = 0
+                    while t + 2 < p.indices.len {
+                        let a = base + p.indices[t]
+                        let b = base + p.indices[t + 1]
+                        let c = base + p.indices[t + 2]
+                        try list::push{ list = &indices, item = a }
+                        try list::push{ list = &indices, item = if part.mirrored { c } else { b } }
+                        try list::push{ list = &indices, item = if part.mirrored { b } else { c } }
+                        t = t + 3
+                    }
+                }
+            }
+            let count = @as(u32, indices.len) - first
+            if count == 0 { continue }
+            let material = if mi < materials.len { materials[mi] } else { render::DEFAULT_MATERIAL }
+            try list::push{ list = &sections, item = render::MeshSection{ first_index = first, index_count = count, material } }
+        }
+        if indices.len == 0 { return null }
+        report.triangles = report.triangles + @as(u32, indices.len / 3)
+        let id = try render::upload_mesh{ &r, mesh = render::MeshData{
+            vertices = list::items{ list = vertices }, indices = list::items{ list = indices },
+            uvs = list::items{ list = uvs }, sections = list::items{ list = sections },
+        } }
+        return id
+    }
+
+    // A linear 0..1 channel as an sRGB byte (vertex colours are sRGB bytes; glTF's are linear).
+    fn encode_byte { x: f32 } -> u8 {
+        let lin = math::clamp{ x, lo = 0.0, hi = 1.0 }
+        let s = if lin <= 0.0031308 { lin * 12.92 } else { 1.055 * math::powf{ x = lin, y = 1.0 / 2.4 } - 0.055 }
+        return @round_saturate(u8, s * 255.0)
+    }
+
+    // The index of the part named `name`, or null.
+    fn find_part { model: gltf::Model, name: []u8 } -> ?u32 {
+        for p at i in model.parts {
+            let n: []u8 = p.name
+            if n == name { return @as(u32, i) }
+        }
+        return null
+    }
+
+    // Whether part `i` is `root` or under it.
+    fn is_under { model: gltf::Model, i: u32, root: u32 } -> bool {
+        let mut at: ?u32 = i
+        while at is some{ value = k } {
+            if k == root { return true }
+            at = model.parts[k].parent
+        }
+        return false
+    }
+
+    fn find_translation { m: math::Mat4 } -> math::Vec3 {
+        return math::Vec3{ x = m.m[12], y = m.m[13], z = m.m[14] }
+    }
+
+    // A mesh record's model: loaded, its nodes sorted into the lit mesh, a mesh per glow node and
+    // the face mesh, each uploaded; the DefMesh pushed onto `a.meshes`.
+    fn upload_model {
+        mut r: render::Renderer, mut fs: Fs, mut io: Io, mut clock: Clock, mut a: Assets, mut lib: Library,
+        defs: game::Defs, def: game::MeshDef, sources: Sources, mut report: LoadReport, heap: *mut heap::Heap,
+    } -> ! {
+        let t0 = clock::read_monotonic{ &clock }
+        let path = try make_path{ dir = sources.content_dir, name = "models/", suffix = def.model, heap }
+        // A missing file names the record and the path (kept for the message).
+        let model = gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap, path } iferr err{ error } {
+            if error is fs::not_found { return game::missing_model{ id = def.id, name = def.name, model = def.model, path } }
+            return error
+        }
+        free_bytes{ heap, s = path }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap, model }
+        report.models = report.models + 1
+        report.glb_ms = report.glb_ms + elapsed_ms{ &clock, since = t0 }
+
+        let t1 = clock::read_monotonic{ &clock }
+        let textures_before = report.texture_ms
+        let materials = try alloc::make(render::MaterialId, heap::Heap){ realloc = heap::alloc, heap, count = model.materials.len }
+        defer _ = alloc::resize(render::MaterialId, heap::Heap){ realloc = heap::alloc, heap, mem = materials, count = 0 }
+        for g at i in model.materials {
+            let tt = clock::read_monotonic{ &clock }
+            let before = report.textures
+            materials[i] = try find_model_material{ &r, &fs, &io, &lib, defs, model = def.model, g, sources, &report, heap }
+            if report.textures != before { report.texture_ms = report.texture_ms + elapsed_ms{ &clock, since = tt } }
+        }
+
+        // Roles: the record's glow nodes, the face node and its subtree, the rest lit.
+        let roles = try alloc::make(Role, heap::Heap){ realloc = heap::alloc, heap, count = model.parts.len }
+        defer _ = alloc::resize(Role, heap::Heap){ realloc = heap::alloc, heap, mem = roles, count = 0 }
+        let mut face: ?u32 = null
+        if def.face.len > 0 {
+            face = find_part{ model, name = def.face } ifnull { return missing_node{ model = def.model, node = def.face, field = "face" } }
+        }
+        for i in 0..model.parts.len {
+            roles[i] = Role::lit
+            if face is some{ value = f } { if is_under{ model, i = @as(u32, i), root = f } { roles[i] = Role::face } }
+        }
+        let mut dm = DefMesh{ mesh_def = def.id, lit = null, glow_at = @as(u32, a.glows.len), glow_count = 0, lit_emissive = 1.0, .. }
+        let zero = math::vec3::zero{}
+        for g in def.glow {
+            let at = find_part{ model, name = g.node } ifnull { return missing_node{ model = def.model, node = g.node, field = "glow" } }
+            roles[at] = Role::glow
+        }
+        for g in def.glow {
+            let at = find_part{ model, name = g.node } ifnull { continue }
+            let mesh = try upload_model_mesh{ &r, model, roles, role = Role::glow, only = at, origin = zero, materials, &report, heap } ifnull { continue }
+            try list::push{ list = &a.glows, item = Glow{ mesh, level = g.level } }
+            dm.glow_count = dm.glow_count + 1
+        }
+        dm.lit = try upload_model_mesh{ &r, model, roles, role = Role::lit, only = null, origin = zero, materials, &report, heap }
+        if face is some{ value = f } {
+            let pivot = find_translation{ m = model.parts[f].transform }
+            dm.face = try upload_model_mesh{ &r, model, roles, role = Role::face, only = null, origin = pivot, materials, &report, heap }
+            dm.pivot = pivot
+            dm.face_limit = def.face_limit * math::PI / 180.0
+        }
+        if def.socket.len > 0 {
+            let s = find_part{ model, name = def.socket } ifnull { return missing_node{ model = def.model, node = def.socket, field = "socket" } }
+            dm.socket = find_translation{ m = model.parts[s].transform }
+        }
+        dm.big = measure_extent{ model, roles } >= OCCLUDER_SIZE
+        try list::push{ list = &a.meshes, item = dm }
+        report.build_ms = report.build_ms + elapsed_ms{ &clock, since = t1 } - (report.texture_ms - textures_before)
+    }
+
+    // The largest extent of the lit parts' bounds in model space (each primitive's box through
+    // its part's transform).
+    fn measure_extent { model: gltf::Model, roles: []Role } -> f32 {
+        let mut lo = math::vec3::splat{ s = 1.0e9 }
+        let mut hi = math::vec3::splat{ s = -1.0e9 }
+        for part at pi in model.parts {
+            if roles[pi] != Role::lit { continue }
+            let mesh_index = part.mesh ifnull { continue }
+            for p in model.meshes[mesh_index].primitives {
+                let b = math::aabb::transform{ b = p.bounds, m = part.transform }
+                lo = math::vec3::min{ a = lo, b = b.min }
+                hi = math::vec3::max{ a = hi, b = b.max }
+            }
+        }
+        if lo.x > hi.x { return 0.0 }
+        return @max(hi.x - lo.x, @max(hi.y - lo.y, hi.z - lo.z))
+    }
+}

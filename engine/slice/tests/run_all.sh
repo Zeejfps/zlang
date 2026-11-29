@@ -121,21 +121,30 @@ else
     failed=1
 fi
 
-# Each vis shot against its forward twin: a sanity limit, not equality. The visibility path
-# lights through the material library and deferred lighting (Lambert + GGX, ambient specular,
-# windowed point lights without the forward path's Blinn-Phong spot), so every lit pixel differs
-# a little. Measured over the 7 shots (RTX 4090): mean 7.0 to 10.7 a channel, 0.5 to 7.3 % of
-# pixels over 24. Limits: mean 20, 15 % of pixels over 24 (about twice the worst): a black or
-# blown-out frame, a missing sun or a lost light is mean 40 and more.
+# Each vis shot against its forward twin: a sanity limit, not equality. Like with like: the vis
+# playthrough again with --primitives (the records' primitive parts, as the forward path draws,
+# not the GLB models). The visibility path lights through the material library and deferred
+# lighting (Lambert + GGX, ambient specular, windowed point lights without the forward path's
+# Blinn-Phong spot), so every lit pixel differs a little; its shadows are ray-traced (hard, over
+# the whole view, point lights too), the forward path's a filtered atlas to 100 m. Measured over
+# the 7 shots (RTX 4090): mean 6.5 to 13.6 a channel, 0.9 to 22.4 % of pixels over 24; the most
+# in the chamber, where the sentinel's primitive "rings" are solid discs through its light and
+# now shadow it (the GLB's rings are open), and the walls shadow the lantern's. Limits: mean 20,
+# 30 % of pixels over 24: a black or blown-out frame, a missing sun or a lost light is mean 40
+# and more.
+pvp=engine/slice/out/playthrough_vis_primitives
+rm -rf "$pvp"
 twins_ok=1
 twins_worst=""
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --primitives --script "$(vis_script "$tests/playthrough.script" "$pvp")" > "$logs/playthrough_vis_primitives.log" 2>&1 \
+    && validation_ok "$logs/playthrough_vis_primitives.log" || twins_ok=0
 for f in engine/slice/out/playthrough/*.png; do
     n=$(basename "$f")
-    line=$("$diff_exe" "$pv/$n" "$f" --threshold 24 --max-mean 20 --max-diff 255 --max-over 15 2>&1) || { twins_ok=0; echo "    $line"; }
+    line=$("$diff_exe" "$pvp/$n" "$f" --threshold 24 --max-mean 20 --max-diff 255 --max-over 30 2>&1) || { twins_ok=0; echo "    $line"; }
     twins_worst="$twins_worst $(echo "$line" | grep -o 'mean [0-9.]*' | head -1 | cut -d' ' -f2)"
 done
 if [ $twins_ok = 1 ]; then
-    echo "PASS vis shots vs forward (mean per shot:$twins_worst; limits mean 20, 15 % over 24)"
+    echo "PASS vis shots vs forward (--primitives, validated; mean per shot:$twins_worst; limits mean 20, 30 % over 24)"
 else
     echo "FAIL vis shots vs forward (image_diff lines above)"
     failed=1
@@ -200,6 +209,39 @@ else
     echo "FAIL camera cut: $line"
     failed=1
 fi
+
+# ---- the GLB models (render step 3b-view: engine/slice/view/README.md, Models) ----
+# The models load: the vis playthrough's load line names all 18 models and no material without a
+# record. Then the gallery (tests/gallery.script): every model in place on the visibility path,
+# validated (0 errors, 0 warnings), every shot written to engine/slice/out/gallery/; its PASS line
+# counts the view's own warning lines (a broken texture set: view/README.md, Materials). Then the
+# before/after pairs: the vis playthrough's 7 shots (models) in engine/slice/out/compare/step3b/,
+# named as engine/slice/out/compare/before/'s.
+models_line=$(grep -m1 "^view: models:" "$logs/playthrough_vis.log")
+if echo "$models_line" | grep -q "^view: models: 18 of 18 loaded, .*(0 missing)"; then
+    echo "PASS models load (${models_line#view: models: })"
+else
+    echo "FAIL models load ($logs/playthrough_vis.log: ${models_line:-no models line})"
+    failed=1
+fi
+gal=engine/slice/out/gallery
+rm -rf "$gal"
+gal_expected=$(grep -c "^shot " "$tests/gallery.script")
+start=$SECONDS
+if ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --script "$tests/gallery.script" > "$logs/gallery.log" 2>&1 \
+    && validated "$logs/gallery.log" | grep -q "^validation: 0 errors, 0 warnings$" \
+    && [ "$(ls "$gal"/*.png 2>/dev/null | wc -l)" = "$gal_expected" ]; then
+    echo "PASS gallery ($((SECONDS - start)) s; $gal_expected shots in $gal; $(validated "$logs/gallery.log"); $(grep -c "^view: warning" "$logs/gallery.log") view warning lines)"
+else
+    echo "FAIL gallery ($logs/gallery.log; $(ls "$gal"/*.png 2>/dev/null | wc -l) of $gal_expected shots):"
+    grep -m3 "^script \|error\|panic\|^validation" "$logs/gallery.log" | sed 's/^/    /'
+    failed=1
+fi
+step3b=engine/slice/out/compare/step3b
+rm -rf "$step3b"
+mkdir -p "$step3b"
+cp "$pv"/*.png "$step3b/" 2>/dev/null
+# ---- end of the GLB models' tests ----
 
 # The windowed path start to finish: the playthrough script drives the real window loop (pacing,
 # view, HUD, save/load, physics rebuild); about 51 s. Its final dump must equal the headless one.
@@ -314,6 +356,113 @@ else
     echo "$mvm" | sed 's/^/    /'
     failed=1
 fi
+
+# ---- the RT scene (render step 4; engine/render_vk/PIPELINE.md, RT scene) ----
+rtd=engine/slice/out/rt_tests
+rm -rf "$rtd"
+mkdir -p "$rtd"
+step4=engine/slice/out/compare/step4
+mkdir -p "$step4"
+
+# The RT scene equals the raster scene: the rt_depth_error view (a primary ray per pixel against
+# the raster depth: within 2 mm + 0.05 % of the distance; swaying foliage and silhouettes left
+# out) on the playthrough's 7 places, and render_demo's materials view with its first sphere
+# moving (a frame instance); each view's "rt depth" line at least 99.9 %. Measured: 99.9996 % and
+# more (a handful of pixels a shot), 100 % in render_demo. The rt_primary view too, for its shots.
+depth_ok=1
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --debug-view rt_depth_error --script "$(vis_script "$tests/playthrough.script" "$rtd/depth")" > "$logs/rt_depth.log" 2>&1 \
+    && validation_ok "$logs/rt_depth.log" || depth_ok=0
+rd --frames 10 --view materials --move --debug-view rt_depth_error --shot "$rtd/depth_materials.png" > "$logs/rt_depth_materials.log" 2>&1 \
+    && validation_ok "$logs/rt_depth_materials.log" || depth_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --debug-view rt_primary --script "$(vis_script "$tests/playthrough.script" "$rtd/primary")" > "$logs/rt_primary.log" 2>&1 \
+    && validation_ok "$logs/rt_primary.log" || depth_ok=0
+depth_lines=$(grep -h "rt depth:" "$logs/rt_depth.log" "$logs/rt_depth_materials.log")
+depth_n=$(echo "$depth_lines" | grep -c "rt depth:")
+depth_worst=$(echo "$depth_lines" | grep -o "([0-9.]* %)" | tr -d '(%) ' | sort -g | head -1)
+if [ $depth_ok = 1 ] && [ "$depth_n" = 8 ] && awk "BEGIN { exit !(${depth_worst:-0} >= 99.9) }"; then
+    echo "PASS RT scene equals raster scene (8 views validated; worst $depth_worst % of compared pixels within the depth tolerance; limit 99.9 %)"
+else
+    echo "FAIL RT scene equals raster scene ($depth_n views; worst ${depth_worst:-none} %; logs $logs/rt_depth*.log, rt_primary.log)"
+    echo "$depth_lines" | sed 's/^/    /'
+    failed=1
+fi
+
+# Sun shadows by ray query against the forward path's atlas (Config.shadows atlas, a reference):
+# the sun_shadow view on the playthrough, the atlas's run marking magenta where it can't tell
+# (past the start of its fade at 85 m, or indoors where it is off); surfaces facing away from
+# the sun show blue in both. Pixels within 2 of a shadow edge are left out (--mask-edges 2): the
+# atlas's 3 x 3 filtered taps blur edges over a few pixels the ray draws hard. What is left
+# lit in one and shadowed in the other: self-shadowing finer than the atlas's 2 cm texels (a hat
+# brim on a face, an arm on a coat). Measured: 0 to 0.48 % of pixels (0 to 1.17 % with no edge
+# left out). Limit: 1 % of pixels over 128.
+sun_ok=1
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --debug-view sun_shadow --script "$(vis_script "$tests/playthrough.script" "$rtd/sun_ray")" > "$logs/rt_sun_ray.log" 2>&1 \
+    && validation_ok "$logs/rt_sun_ray.log" || sun_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --shadows atlas --debug-view sun_shadow --script "$(vis_script "$tests/playthrough.script" "$rtd/sun_atlas")" > "$logs/rt_sun_atlas.log" 2>&1 \
+    && validation_ok "$logs/rt_sun_atlas.log" || sun_ok=0
+sun_n=0
+sun_worst=""
+for f in "$rtd/sun_atlas"/*.png; do
+    line=$("$diff_exe" "$f" "$rtd/sun_ray/$(basename "$f")" --mask-magenta --mask-edges 2 --threshold 128 --max-mean 255 --max-diff 255 --max-over 1 2>&1) || { sun_ok=0; echo "    $line"; }
+    sun_worst="$sun_worst $(echo "$line" | tail -1 | grep -o '[0-9.]*% of pixels over' | cut -d% -f1)"
+    sun_n=$((sun_n + 1))
+done
+if [ $sun_ok = 1 ] && [ $sun_n -ge 7 ]; then
+    echo "PASS sun shadows agree with the atlas ($sun_n shots validated; % of pixels lit in one, shadowed in the other:$sun_worst; limit 1 %)"
+else
+    echo "FAIL sun shadows agree with the atlas ($sun_n compared; logs $logs/rt_sun_*.log; image_diff lines above)"
+    failed=1
+fi
+
+# Budgeted BLAS builds: the playthrough with 2048 triangles a frame (a mesh at least a frame),
+# validated: each shot drew frames while the queue drained (render::is_scene_ready), and is
+# pixel-identical to the default budget's ($pv). Then a bench of the same budget for how many
+# frames the queue took.
+budget_ok=1
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --blas-budget 2048 --script "$(vis_script "$tests/playthrough.script" "$rtd/budget")" > "$logs/rt_budget.log" 2>&1 \
+    && validation_ok "$logs/rt_budget.log" || budget_ok=0
+budget_n=0
+for f in "$pv"/*.png; do
+    line=$("$diff_exe" "$f" "$rtd/budget/$(basename "$f")" 2>&1) || { budget_ok=0; echo "    $line"; }
+    budget_n=$((budget_n + 1))
+done
+"$exe" --headless --renderer vis --blas-budget 2048 --bench 60 > "$logs/rt_budget_bench.log" 2>&1 || budget_ok=0
+budget_frames=$(grep -o "BLAS builds: [0-9]* triangles in [0-9]* frames" "$logs/rt_budget_bench.log")
+if [ $budget_ok = 1 ] && [ $budget_n -ge 7 ]; then
+    echo "PASS budgeted BLAS builds ($budget_n shots with --blas-budget 2048 pixel-identical to the default budget's; validated; bench: $budget_frames)"
+else
+    echo "FAIL budgeted BLAS builds ($logs/rt_budget.log, rt_budget_bench.log; image_diff lines above)"
+    failed=1
+fi
+
+# The lighting pass with and without shadow rays (--shadows off), and the frame with the old
+# atlas (--shadows atlas), headless at 1280x720: timings, reported (not validated: the layer's
+# time would be measured too).
+cost_ok=1
+for sh in ray off atlas; do
+    "$exe" --headless --renderer vis --shadows $sh --bench 120 > "$logs/rt_cost_$sh.log" 2>&1 || cost_ok=0
+done
+cost_line=""
+for sh in ray off atlas; do
+    cost_line="$cost_line $sh: $(grep -o 'shadow [0-9.]*\|tlas [0-9.]*\|lighting [0-9.]*\| frame [0-9.]*' "$logs/rt_cost_$sh.log" | tr '\n' ' ')"
+done
+if [ $cost_ok = 1 ]; then
+    echo "PASS RT costs (GPU ms at 1280x720;$cost_line)"
+else
+    echo "FAIL RT costs ($logs/rt_cost_*.log)"
+    failed=1
+fi
+# The step's comparison pairs and views (engine/slice/out/compare/step4/).
+for n in 02_outpost_mara 05_chamber_sentinel 06_return; do
+    cp "engine/slice/out/playthrough/$n.png" "$step4/${n}_forward.png" 2>/dev/null
+    cp "$pv/$n.png" "$step4/${n}_vis.png" 2>/dev/null
+    cp "$pvp/$n.png" "$step4/${n}_vis_primitives.png" 2>/dev/null
+done
+cp "$rtd/primary/02_outpost_mara.png" "$step4/02_outpost_mara_rt_primary.png" 2>/dev/null
+cp "$rtd/sun_ray/02_outpost_mara.png" "$step4/02_outpost_mara_sun_shadow.png" 2>/dev/null
+cp "$rtd/sun_atlas/02_outpost_mara.png" "$step4/02_outpost_mara_sun_shadow_atlas.png" 2>/dev/null
+cp "$rtd/depth/02_outpost_mara.png" "$step4/02_outpost_mara_rt_depth_error.png" 2>/dev/null
+# ---- end of the RT scene's tests ----
 
 if ENGINE_VALIDATE=1 kotor/tools/ctxc test engine/trials/render_demo render_vk_tests > "$logs/render_vk_tests.log" 2>&1; then
     echo "PASS render_vk tests ($(tail -1 "$logs/render_vk_tests.log"); validated: 0 errors, 0 warnings expected)"

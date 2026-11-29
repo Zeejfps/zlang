@@ -216,9 +216,18 @@ def cabin(L):
     L.xform(ridge, at=(0.0, 0.0, 4.28))
     m.add(m.root, ridge, "wood_dark", wp("wood_dark", worn="wood"))
     # ---- chimney: coursed stones round the record's 0.5 x 0.5 stack, with a cap stone
+    # The stack starts on the roof deck, never below it: inside, a stack hanging under the roof
+    # read as a block floating in the attic (seen in the game). The first course is two stones
+    # split across the slope, each from the deck's underside at its uphill edge (so none pokes
+    # into the room) to a level course above the deck's top.
     cx, cy = -2.2, 1.3
-    zc = 2.85
-    course = 0
+    zc = roof_underside(cy - 0.25) + 0.175 + 0.03
+    for py in (cy - 0.125, cy + 0.125):
+        z0 = roof_underside(py - 0.125)
+        st = L.box((0.52, 0.25, zc - z0), bevel=0.025, jitter=0.015, rng=r)
+        L.xform(st, at=(cx, py, (z0 + zc) / 2))
+        m.add(m.root, st, "rock", L.rock_paint("rock_warm", dark="rock_dark", z0=2.8, z1=4.9, seed=99, freq=5.0))
+    course = 1
     while zc < 4.85:
         h = r.uniform(0.17, 0.22)
         if course % 2 == 0:

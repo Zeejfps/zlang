@@ -3,28 +3,32 @@
 // material's name; a model's material with no record here falls back to the GLB's own factors and
 // the view warns, naming the model and the material.
 //
-// The look: albedo is the models' vertex colour (COLOR_0), so `color` stays white; wood, bark and
-// rock carry a detail texture set (engine/trials/texture_tool) projected triplanar at about a meter
-// a tile, so a crate, a log or a boulder reads from 1 to 3 m; metals are few and small; flames and
-// glows give light. Roughness and metallic as the models were authored. game/README.md lists the
-// fields and their defaults.
+// The look: albedo is the models' vertex colour (COLOR_0), so `color` stays white; wood, bark, rock,
+// grass and gravel carry a detail texture set (engine/trials/texture_tool), which the view divides
+// by its mean colour, so it varies the vertex colour without darkening it (engine/slice/view/README.md,
+// Materials); metals are few and small; flames and glows give light. Roughness and metallic as the
+// models were authored. game/README.md lists the fields and their defaults.
+//
+// Tuned in the game (view/README.md, Gallery): wood takes the models' UVs (1 UV unit = 1 m), not
+// triplanar, because crates and barrels move and a world projection swims over a tumbling crate;
+// its tile is 2.5 m, so the set's planks don't stack into bricks across posts and modelled boards
+// (the grain stays). Rock's tile is the set's own 4 m: at 2 m its strata read as masonry.
 //
 // IDs: materials #1a01-#1aff.
 
 material #1a01 mat_wood {
     name = "wood"
     roughness = 0.80
+    color = (0.86, 0.84, 0.82)       // its vertex colours are light: in the afternoon sun they read cream
     detail = "wood_planks"
-    detail_scale = 1.0
-    triplanar = true
+    detail_scale = 2.5
 }
 
 material #1a02 mat_wood_dark {
     name = "wood_dark"
     roughness = 0.85
     detail = "wood_planks"
-    detail_scale = 0.8
-    triplanar = true
+    detail_scale = 2.5
 }
 
 material #1a03 mat_bark {
@@ -47,7 +51,7 @@ material #1a05 mat_rock {           // also ash and the ore heap
     name = "rock"
     roughness = 0.90
     detail = "rock"
-    detail_scale = 2.0
+    detail_scale = 4.0
     triplanar = true
 }
 
@@ -127,4 +131,20 @@ material #1a11 mat_rope {           // defined in assets_src, unused by the mode
 material #1a12 mat_thatch {         // defined in assets_src, unused by the models
     name = "thatch"
     roughness = 0.95
+}
+
+material #1a13 mat_grass {          // the mine kit's hill, where it rises above the terrain
+    name = "grass"
+    roughness = 0.95
+    detail = "grass"
+    detail_scale = 2.0
+    triplanar = true
+}
+
+material #1a14 mat_gravel {         // the mine's floors
+    name = "gravel"
+    roughness = 0.95
+    detail = "gravel"
+    detail_scale = 1.5
+    triplanar = true
 }

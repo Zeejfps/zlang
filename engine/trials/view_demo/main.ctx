@@ -15,13 +15,18 @@
 //   inventory   the inventory open (coins, an apple, the lantern), the lantern carried
 //   return      outside again, the sentinel following
 //
-//   kotor/tools/ctxc run engine/trials/view_demo [-- --size WxH] [--only NAME]
+//   kotor/tools/ctxc run engine/trials/view_demo [-- --size WxH] [--only NAME] [--renderer vis|forward]
+//
+// --renderer vis (the default) draws the GLB models on the visibility path; forward draws the
+// records' primitive parts on the forward path (the slice's reference).
 //
 // Run from the repository's root (content, shaders and out/ are found from there). Exits 0 when
 // every state was reached and every PNG written.
 error bad_args{ why: []u8 }
 
-struct Options { width: u32, height: u32, only: ?[]u8 }
+// `path`: the visibility path with the GLB models (the default), or the forward path with the
+// records' primitive parts.
+struct Options { width: u32, height: u32, only: ?[]u8, path: render::Path }
 
 fn parse_u32 { s: []u8 } -> ?u32 {
     if s.len == 0 or s.len > 9 { return null }
@@ -34,14 +39,18 @@ fn parse_u32 { s: []u8 } -> ?u32 {
 }
 
 fn parse_options { args: Args } -> !Options {
-    let mut o = Options{ width = 1280, height = 720, only = null }
+    let mut o = Options{ width = 1280, height = 720, only = null, path = render::Path::visibility }
     let mut i: usize = 0
     while i < args.len {
         let a = args[i]
-        if i + 1 >= args.len { return bad_args{ why = "view_demo [--size WxH] [--only NAME]" } }
+        if i + 1 >= args.len { return bad_args{ why = "view_demo [--size WxH] [--only NAME] [--renderer vis|forward]" } }
         let v = args[i + 1]
         if a == "--only" {
             o.only = v
+        } else if a == "--renderer" {
+            if v == "vis" { o.path = render::Path::visibility }
+            else if v == "forward" { o.path = render::Path::forward }
+            else { return bad_args{ why = "--renderer vis|forward" } }
         } else if a == "--size" {
             let mut x: ?usize = null
             for c at k in v { if c == 'x' and x == null { x = k } }
@@ -50,14 +59,14 @@ fn parse_options { args: Args } -> !Options {
             o.height = parse_u32{ s = v[at + 1..] } ifnull { return bad_args{ why = "--size WxH" } }
             if o.width == 0 or o.height == 0 { return bad_args{ why = "--size WxH" } }
         } else {
-            return bad_args{ why = "view_demo [--size WxH] [--only NAME]" }
+            return bad_args{ why = "view_demo [--size WxH] [--only NAME] [--renderer vis|forward]" }
         }
         i = i + 2
     }
     return o
 }
 
-fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut gpu: render::Gpu, args: Args } -> !i32 {
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut gpu: render::Gpu, args: Args } -> !i32 {
     let opts = try parse_options{ args }
     let mut h = heap::new{ &mem }
     let mut recs = try data::reserve_arena{ &mem, size = 128 << 20 }
@@ -65,7 +74,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut gpu: render::Gpu, args: Args
     let mut scratch = try data::reserve_arena{ &mem, size = 64 << 20 }
     defer data::release_arena{ &mem, a = &scratch }
     // Errors name records by bytes in the arenas: report one before they are released.
-    run{ &io, &fs, &mem, gpu, &h, &recs, &scratch, opts } iferr err{ error } {
+    run{ &io, &fs, &mem, &clock, gpu, &h, &recs, &scratch, opts } iferr err{ error } {
         let mut e = io::to_stderr{ &io }
         _ = @fmt(&e, "view_demo: FAIL: {}\n", error)
         return 1
@@ -76,7 +85,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut gpu: render::Gpu, args: Args
 // What a shot needs besides the world: the renderer, the assets, the terrain, where to write.
 struct Shots { written: u32, only: ?[]u8, out_dir: []u8 }
 
-fn run { mut io: Io, mut fs: Fs, mut mem: Mem, gpu: render::Gpu, mut h: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, opts: Options } -> ! {
+fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gpu, mut h: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, opts: Options } -> ! {
     let out_dir: []u8 = "engine/trials/view_demo/out"
     fs::make_dir{ &fs, path = out_dir } iferr err{ error } {
         if not (error is fs::exists) { return error }
@@ -89,9 +98,10 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, gpu: render::Gpu, mut h: heap::He
         terrain = land.terrain,
     }
     defer game::free_world{ world = &play.world }
-    let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{ width = opts.width, height = opts.height, headless = true, title = "view_demo", .. } }
+    let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{ width = opts.width, height = opts.height, headless = true, title = "view_demo", path = opts.path, .. } }
     defer render::destroy{ &r }
-    let mut assets = try view::load_assets{ &r, world = play.world, land, heap = &h }
+    let sources = view::Sources{ models = opts.path == render::Path::visibility, .. }
+    let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world = play.world, land, sources, heap = &h }
     defer view::free_assets{ &assets }
     _ = @fmt(&io, "view_demo: {} mesh records, {} glow meshes, {} static instances, {} baked; {}x{}\n",
         assets.meshes.len, assets.glows.len, assets.statics.len, assets.baked.len, opts.width, opts.height)

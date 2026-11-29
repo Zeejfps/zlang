@@ -2,7 +2,7 @@
 //
 //   slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE]
 //         [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--renderer forward|vis]
-//         [--debug-view NAME] [--no-occlusion]
+//         [--debug-view NAME] [--no-occlusion] [--primitives] [--shadows ray|atlas|off] [--blas-budget N]
 namespace app {
     error bad_args{ why: []u8 }
 
@@ -27,9 +27,16 @@ namespace app {
         // The visibility path's debug view (render::DebugView's names) and its pyramid tests.
         debug_view: render::DebugView = render::DebugView::none,
         occlusion: bool = true,
+        // The visibility path's shadows (render::Shadows: ray queries, the forward path's atlas,
+        // none) and its BLAS triangles per frame (render::Config.blas_budget; null: the default).
+        shadows: render::Shadows = render::Shadows::ray,
+        blas_budget: ?u32 = null,
+        // The visibility path draws the mesh records' primitive parts, not their GLB models (as
+        // the forward path does): like with like for the vis-vs-forward comparisons.
+        primitives: bool = false,
     }
 
-    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--renderer forward|vis] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject] [--no-occlusion]"
+    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--renderer forward|vis] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error] [--no-occlusion] [--primitives] [--shadows ray|atlas|off] [--blas-budget N]"
 
     fn parse_u32 { s: []u8 } -> ?u32 {
         if s.len == 0 or s.len > 9 { return null }
@@ -52,6 +59,17 @@ namespace app {
                 o.fullscreen = true
             } else if a == "--no-occlusion" {
                 o.occlusion = false
+            } else if a == "--shadows" or a == "--blas-budget" {
+                if i + 1 >= args.len { return bad_args{ why = a } }
+                let v = args[i + 1]
+                i = i + 1
+                if a == "--shadows" {
+                    o.shadows = render::parse_shadows{ name = v } ifnull { return bad_args{ why = "--shadows ray|atlas|off" } }
+                } else {
+                    o.blas_budget = parse_u32{ s = v } ifnull { return bad_args{ why = "--blas-budget N" } }
+                }
+            } else if a == "--primitives" {
+                o.primitives = true
             } else if a == "--renderer" or a == "--debug-view" {
                 if i + 1 >= args.len { return bad_args{ why = a } }
                 let v = args[i + 1]
@@ -61,7 +79,7 @@ namespace app {
                     else if v == "vis" { o.path = render::Path::visibility }
                     else { return bad_args{ why = "--renderer forward|vis" } }
                 } else {
-                    o.debug_view = render::parse_debug_view{ name = v } ifnull { return bad_args{ why = "--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject" } }
+                    o.debug_view = render::parse_debug_view{ name = v } ifnull { return bad_args{ why = "--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error" } }
                 }
             } else if a == "--size" or a == "--state" or a == "--script" or a == "--frames" or a == "--shot" or a == "--dump" or a == "--content" or a == "--frame-trace" or a == "--bench" {
                 if i + 1 >= args.len { return bad_args{ why = a } }

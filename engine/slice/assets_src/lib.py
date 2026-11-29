@@ -97,6 +97,8 @@ MATERIALS = {
     "bark":      dict(rough=0.92, metal=0.0),
     "leaves":    dict(rough=0.80, metal=0.0),
     "rock":      dict(rough=0.90, metal=0.0),
+    "grass":     dict(rough=0.95, metal=0.0),   # the mine kit's hill (detail: the grass set)
+    "gravel":    dict(rough=0.95, metal=0.0),   # the mine's floors (detail: the gravel set)
     "iron":      dict(rough=0.60, metal=0.70),
     "brass":     dict(rough=0.35, metal=1.0),
     "cloth":     dict(rough=0.95, metal=0.0),
@@ -469,6 +471,7 @@ class Node:
         self.model, self.name, self.origin, self.parent = model, name, Vector(origin), parent
         self.bm = bmesh.new()
         self.col = self.bm.loops.layers.float_color.new(COLOR_ATTR)
+        self.uv = self.bm.loops.layers.uv.new("UVMap")
         self.mats = []
         self.props = {}
         self.empty = False
@@ -502,6 +505,7 @@ class Model:
             node.mats.append(mat)
         mi = node.mats.index(mat)
         bm.normal_update()
+        upright = is_upright(bm)
         nb = node.bm
         mp = {}
         for v in bm.verts:
@@ -514,6 +518,7 @@ class Model:
             nf.material_index = mi
             nf.smooth = smooth is not None
             for l_src, l_dst in zip(f.loops, nf.loops):
+                l_dst[node.uv].uv = part_uv(l_src.vert.co, f.normal, upright)
                 c = paint(l_src.vert.co, f.normal, rng)
                 c = lin(c)
                 l_dst[node.col] = (c[0], c[1], c[2], 1.0)
@@ -554,18 +559,26 @@ class Model:
 
 # ---- finalise
 
-def _box_uv(bm, origin, layer):
-    for f in bm.faces:
-        n = f.normal
-        a = abs(n.x), abs(n.y), abs(n.z)
-        for l in f.loops:
-            p = l.vert.co + origin
-            if a[2] >= a[0] and a[2] >= a[1]:
-                l[layer].uv = (p.x, p.y)
-            elif a[0] >= a[1]:
-                l[layer].uv = (p.y, p.z)
-            else:
-                l[layer].uv = (p.x, p.z)
+def is_upright(bm):
+    """Whether a part is taller than it is wide (its bounds' z extent the largest): a post, a
+    stave, a trunk."""
+    if len(bm.verts) == 0:
+        return False
+    lo = Vector((min(v.co.x for v in bm.verts), min(v.co.y for v in bm.verts), min(v.co.z for v in bm.verts)))
+    hi = Vector((max(v.co.x for v in bm.verts), max(v.co.y for v in bm.verts), max(v.co.z for v in bm.verts)))
+    d = hi - lo
+    return d.z > d.x and d.z > d.y
+
+def part_uv(p, n, upright):
+    """Box projection in model space, 1 UV unit = 1 m, by the face's normal. u runs along X or Y,
+    so a texture's grain (planks, strata) runs level, except on the side faces of an upright part,
+    where u runs up Z: grain along a post or a stave, not across it (in the game, level grain on
+    posts read as stacked bricks)."""
+    a = abs(n.x), abs(n.y), abs(n.z)
+    if a[2] >= a[0] and a[2] >= a[1]:
+        return (p.x, p.y)
+    side = p.y if a[0] >= a[1] else p.x
+    return (p.z, side) if upright else (side, p.z)
 
 def finalize(model):
     for n in model.nodes:
@@ -576,9 +589,7 @@ def finalize(model):
             bm = n.bm
             bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5) if False else None
             bmesh.ops.triangulate(bm, faces=bm.faces, quad_method="BEAUTY", ngon_method="BEAUTY")
-            uv = bm.loops.layers.uv.new("UVMap")
             bm.normal_update()
-            _box_uv(bm, n.origin, uv)
             me = bpy.data.meshes.new(n.name)
             bm.to_mesh(me)
             for m in n.mats:
