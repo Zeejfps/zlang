@@ -1,0 +1,54 @@
+namespace data_tests {
+    #test
+    fn runtime_ids_count_up_with_the_top_bit { mut t: Test } {
+        let mut counter: u64 = 0
+        let a = data::make_runtime_id{ &counter }
+        let b = data::make_runtime_id{ &counter }
+        @expect(&t, @as(u64, a) == 0x8000000000000001)
+        @expect(&t, @as(u64, b) == 0x8000000000000002)
+        @expect(&t, counter == 2)
+        @expect(&t, data::is_runtime{ id = a })
+        @expect(&t, not data::is_authored{ id = a })
+    }
+
+    #test
+    fn authored_ids_have_the_top_bit_clear { mut t: Test } {
+        let id = data::make_authored_id{ n = 0x1001 } ifnull { @require(&t, false); return }
+        @expect(&t, data::is_authored{ id })
+        @expect(&t, not data::is_runtime{ id })
+        @expect(&t, data::make_authored_id{ n = 0 } == null)
+        @expect(&t, data::make_authored_id{ n = 0x8000000000000005 } == null)
+        @expect(&t, not data::is_authored{ id = data::NONE })
+        @expect(&t, not data::is_runtime{ id = data::NONE })
+    }
+
+    #test
+    fn ids_format_as_hash_and_hex { mut t: Test } {
+        let mut buf: [data::ID_TEXT_MOST]u8
+        @expect(&t, data::format_id{ id = @as(data::Id, 0x1001), into = buf[..] } == "#1001")
+        @expect(&t, data::format_id{ id = @as(data::Id, 0x8000000000000001), into = buf[..] } == "#8000000000000001")
+        @expect(&t, data::format_id{ id = data::NONE, into = buf[..] } == "#0")
+        @expect(&t, data::format_id{ id = @as(data::Id, 0xffffffffffffffff), into = buf[..] } == "#ffffffffffffffff")
+    }
+
+    #test
+    fn ids_parse_back { mut t: Test } {
+        @expect(&t, data::parse_id{ text = "#1001" } == @as(data::Id, 0x1001))
+        @expect(&t, data::parse_id{ text = "#00AbC" } == @as(data::Id, 0xabc))
+        @expect(&t, data::parse_id{ text = "#8000000000000001" } == @as(data::Id, 0x8000000000000001))
+        @expect(&t, data::parse_id{ text = "#" } == null)
+        @expect(&t, data::parse_id{ text = "1001" } == null)
+        @expect(&t, data::parse_id{ text = "#12g" } == null)
+        @expect(&t, data::parse_id{ text = "#10000000000000000" } == null)       // 17 digits
+    }
+
+    #test
+    fn ids_print_as_their_text { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 1 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = &a }
+        try @fmt(&b, "{} {}", @as(data::Id, 0x2001), @as(data::Id, 0x8000000000000003))
+        let text: []u8 = list::items{ list = b.bytes }
+        @expect(&t, text == "#2001 #8000000000000003")
+    }
+}

@@ -1,0 +1,676 @@
+// Vulkan 1.3's functions, structs and constants, as rvk uses them, declared by hand: this machine
+// has no Vulkan headers (slice/FRICTION.md, 3). Every struct matches the C one field for field on
+// 64-bit targets; `check_layout` compares their sizes and a few offsets with the spec's, once at
+// start-up.
+//
+// Conventions:
+// - Every handle is a `u64`, dispatchable ones too (a pointer and a u64 pass the same way on
+//   x86-64 and arm64); 0 is VK_NULL_HANDLE.
+// - Enums are `i32`, flag masks `u32`, VkBool32 `u32`, VkDeviceSize `u64`.
+// - Struct names drop the `Vk` prefix and fields their `p`/`pp` prefixes, in snake case. Every
+//   field has a default, so a literal names what it sets and ends in `..`; `s_type` defaults to
+//   the struct's own VkStructureType.
+// - The extern fns keep their C names.
+namespace vk {
+    // Permission to call Vulkan.
+    #c_link{ lib = "vulkan-1" }
+    capability Vk
+
+    const API_VERSION_1_3: u32 = 0x403000          // VK_MAKE_API_VERSION(0, 1, 3, 0)
+    const QUEUE_FAMILY_IGNORED: u32 = 0xFFFFFFFF
+    const WHOLE_SIZE: u64 = 0xFFFFFFFFFFFFFFFF
+    const TIMEOUT_FOREVER: u64 = 0xFFFFFFFFFFFFFFFF
+
+    // ---- VkResult
+    const SUCCESS: i32 = 0
+    const NOT_READY: i32 = 1
+    const TIMEOUT: i32 = 2
+    const INCOMPLETE: i32 = 5
+    const SUBOPTIMAL_KHR: i32 = 1000001003
+    const ERROR_OUT_OF_DATE_KHR: i32 = -1000001004
+
+    // A Vulkan call that returned an error result.
+    error failed{ call: cstr, result: i32 }
+
+    // The name of a result, for messages.
+    fn result_name { result: i32 } -> []u8 {
+        return match result {
+            0 => "VK_SUCCESS", 1 => "VK_NOT_READY", 2 => "VK_TIMEOUT", 5 => "VK_INCOMPLETE",
+            -1 => "VK_ERROR_OUT_OF_HOST_MEMORY", -2 => "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+            -3 => "VK_ERROR_INITIALIZATION_FAILED", -4 => "VK_ERROR_DEVICE_LOST",
+            -5 => "VK_ERROR_MEMORY_MAP_FAILED", -6 => "VK_ERROR_LAYER_NOT_PRESENT",
+            -7 => "VK_ERROR_EXTENSION_NOT_PRESENT", -8 => "VK_ERROR_FEATURE_NOT_PRESENT",
+            -9 => "VK_ERROR_INCOMPATIBLE_DRIVER", -10 => "VK_ERROR_TOO_MANY_OBJECTS",
+            -11 => "VK_ERROR_FORMAT_NOT_SUPPORTED", -13 => "VK_ERROR_UNKNOWN",
+            -1000000000 => "VK_ERROR_SURFACE_LOST_KHR", -1000000001 => "VK_ERROR_NATIVE_WINDOW_IN_USE_KHR",
+            1000001003 => "VK_SUBOPTIMAL_KHR", -1000001004 => "VK_ERROR_OUT_OF_DATE_KHR",
+            -1000012000 => "VK_ERROR_INVALID_SHADER_NV",
+            else => "VK_ERROR_(other)",
+        }
+    }
+
+    // Fails with `failed` unless `result` is VK_SUCCESS.
+    fn check { call: cstr, result: i32 } -> ! {
+        if result != SUCCESS { return failed{ call, result } }
+    }
+
+    // ---- VkStructureType
+    const STRUCTURE_TYPE_APPLICATION_INFO: i32 = 0
+    const STRUCTURE_TYPE_INSTANCE_CREATE_INFO: i32 = 1
+    const STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO: i32 = 2
+    const STRUCTURE_TYPE_DEVICE_CREATE_INFO: i32 = 3
+    const STRUCTURE_TYPE_SUBMIT_INFO: i32 = 4
+    const STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO: i32 = 5
+    const STRUCTURE_TYPE_FENCE_CREATE_INFO: i32 = 8
+    const STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO: i32 = 9
+    const STRUCTURE_TYPE_BUFFER_CREATE_INFO: i32 = 12
+    const STRUCTURE_TYPE_IMAGE_CREATE_INFO: i32 = 14
+    const STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO: i32 = 15
+    const STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO: i32 = 16
+    const STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO: i32 = 18
+    const STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO: i32 = 19
+    const STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO: i32 = 20
+    const STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO: i32 = 22
+    const STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO: i32 = 23
+    const STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO: i32 = 24
+    const STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO: i32 = 25
+    const STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO: i32 = 26
+    const STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO: i32 = 27
+    const STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO: i32 = 28
+    const STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO: i32 = 30
+    const STRUCTURE_TYPE_SAMPLER_CREATE_INFO: i32 = 31
+    const STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO: i32 = 32
+    const STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO: i32 = 33
+    const STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO: i32 = 34
+    const STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET: i32 = 35
+    const STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO: i32 = 39
+    const STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO: i32 = 40
+    const STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO: i32 = 42
+    const STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER: i32 = 44
+    const STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER: i32 = 45
+    const STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: i32 = 1000001000
+    const STRUCTURE_TYPE_PRESENT_INFO_KHR: i32 = 1000001001
+    const STRUCTURE_TYPE_RENDERING_INFO: i32 = 1000044000
+    const STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO: i32 = 1000044001
+    const STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO: i32 = 1000044002
+    const STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES: i32 = 1000044003
+
+    // ---- VkFormat
+    const FORMAT_UNDEFINED: i32 = 0
+    const FORMAT_R8G8B8A8_UNORM: i32 = 37
+    const FORMAT_R8G8B8A8_SRGB: i32 = 43
+    const FORMAT_B8G8R8A8_UNORM: i32 = 44
+    const FORMAT_B8G8R8A8_SRGB: i32 = 50
+    const FORMAT_A2B10G10R10_UNORM_PACK32: i32 = 64
+    const FORMAT_R16G16B16A16_SFLOAT: i32 = 97
+    const FORMAT_R32G32_SFLOAT: i32 = 103
+    const FORMAT_R32G32B32_SFLOAT: i32 = 106
+    const FORMAT_R32G32B32A32_SFLOAT: i32 = 109
+    const FORMAT_D32_SFLOAT: i32 = 126
+
+    // ---- VkImageLayout
+    const IMAGE_LAYOUT_UNDEFINED: i32 = 0
+    const IMAGE_LAYOUT_GENERAL: i32 = 1
+    const IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL: i32 = 2
+    const IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL: i32 = 3
+    const IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL: i32 = 4
+    const IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: i32 = 5
+    const IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: i32 = 6
+    const IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: i32 = 7
+    const IMAGE_LAYOUT_PRESENT_SRC_KHR: i32 = 1000001002
+
+    // ---- VkPipelineStageFlagBits
+    const PIPELINE_STAGE_TOP_OF_PIPE: u32 = 0x1
+    const PIPELINE_STAGE_VERTEX_INPUT: u32 = 0x4
+    const PIPELINE_STAGE_VERTEX_SHADER: u32 = 0x8
+    const PIPELINE_STAGE_FRAGMENT_SHADER: u32 = 0x80
+    const PIPELINE_STAGE_EARLY_FRAGMENT_TESTS: u32 = 0x100
+    const PIPELINE_STAGE_LATE_FRAGMENT_TESTS: u32 = 0x200
+    const PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT: u32 = 0x400
+    const PIPELINE_STAGE_COMPUTE_SHADER: u32 = 0x800
+    const PIPELINE_STAGE_TRANSFER: u32 = 0x1000
+    const PIPELINE_STAGE_BOTTOM_OF_PIPE: u32 = 0x2000
+    const PIPELINE_STAGE_HOST: u32 = 0x4000
+    const PIPELINE_STAGE_ALL_GRAPHICS: u32 = 0x8000
+    const PIPELINE_STAGE_ALL_COMMANDS: u32 = 0x10000
+
+    // ---- VkAccessFlagBits
+    const ACCESS_INDEX_READ: u32 = 0x2
+    const ACCESS_VERTEX_ATTRIBUTE_READ: u32 = 0x4
+    const ACCESS_UNIFORM_READ: u32 = 0x8
+    const ACCESS_SHADER_READ: u32 = 0x20
+    const ACCESS_SHADER_WRITE: u32 = 0x40
+    const ACCESS_COLOR_ATTACHMENT_READ: u32 = 0x80
+    const ACCESS_COLOR_ATTACHMENT_WRITE: u32 = 0x100
+    const ACCESS_DEPTH_STENCIL_ATTACHMENT_READ: u32 = 0x200
+    const ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE: u32 = 0x400
+    const ACCESS_TRANSFER_READ: u32 = 0x800
+    const ACCESS_TRANSFER_WRITE: u32 = 0x1000
+    const ACCESS_HOST_READ: u32 = 0x2000
+    const ACCESS_HOST_WRITE: u32 = 0x4000
+    const ACCESS_MEMORY_READ: u32 = 0x8000
+    const ACCESS_MEMORY_WRITE: u32 = 0x10000
+
+    // ---- usage and property flags
+    const IMAGE_USAGE_TRANSFER_SRC: u32 = 0x1
+    const IMAGE_USAGE_TRANSFER_DST: u32 = 0x2
+    const IMAGE_USAGE_SAMPLED: u32 = 0x4
+    const IMAGE_USAGE_STORAGE: u32 = 0x8
+    const IMAGE_USAGE_COLOR_ATTACHMENT: u32 = 0x10
+    const IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT: u32 = 0x20
+
+    const BUFFER_USAGE_TRANSFER_SRC: u32 = 0x1
+    const BUFFER_USAGE_TRANSFER_DST: u32 = 0x2
+    const BUFFER_USAGE_UNIFORM_BUFFER: u32 = 0x10
+    const BUFFER_USAGE_STORAGE_BUFFER: u32 = 0x20
+    const BUFFER_USAGE_INDEX_BUFFER: u32 = 0x40
+    const BUFFER_USAGE_VERTEX_BUFFER: u32 = 0x80
+
+    const MEMORY_PROPERTY_DEVICE_LOCAL: u32 = 0x1
+    const MEMORY_PROPERTY_HOST_VISIBLE: u32 = 0x2
+    const MEMORY_PROPERTY_HOST_COHERENT: u32 = 0x4
+    const MEMORY_PROPERTY_HOST_CACHED: u32 = 0x8
+
+    const QUEUE_GRAPHICS: u32 = 0x1
+    const QUEUE_COMPUTE: u32 = 0x2
+    const QUEUE_TRANSFER: u32 = 0x4
+
+    const IMAGE_ASPECT_COLOR: u32 = 0x1
+    const IMAGE_ASPECT_DEPTH: u32 = 0x2
+
+    const SHADER_STAGE_VERTEX: u32 = 0x1
+    const SHADER_STAGE_FRAGMENT: u32 = 0x10
+    const SHADER_STAGE_COMPUTE: u32 = 0x20
+    const SHADER_STAGE_ALL_GRAPHICS: u32 = 0x1F
+
+    const COMMAND_POOL_CREATE_TRANSIENT: u32 = 0x1
+    const COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER: u32 = 0x2
+    const COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT: u32 = 0x1
+    const FENCE_CREATE_SIGNALED: u32 = 0x1
+
+    const COLOR_COMPONENT_RGBA: u32 = 0xF
+    const SURFACE_TRANSFORM_IDENTITY_KHR: u32 = 0x1
+    const COMPOSITE_ALPHA_OPAQUE_KHR: u32 = 0x1
+
+    // ---- enums
+    const PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: i32 = 1
+    const PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: i32 = 2
+
+    const IMAGE_TYPE_2D: i32 = 1
+    const IMAGE_VIEW_TYPE_2D: i32 = 1
+    const IMAGE_TILING_OPTIMAL: i32 = 0
+    const SAMPLE_COUNT_1: u32 = 1
+    const SHARING_MODE_EXCLUSIVE: i32 = 0
+    const COMMAND_BUFFER_LEVEL_PRIMARY: i32 = 0
+    const PIPELINE_BIND_POINT_GRAPHICS: i32 = 0
+    const INDEX_TYPE_UINT32: i32 = 1
+    const VERTEX_INPUT_RATE_VERTEX: i32 = 0
+    const PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: i32 = 3
+    const POLYGON_MODE_FILL: i32 = 0
+    const CULL_MODE_NONE: u32 = 0
+    const CULL_MODE_BACK: u32 = 2
+    const FRONT_FACE_COUNTER_CLOCKWISE: i32 = 0
+    const FRONT_FACE_CLOCKWISE: i32 = 1
+    const COMPARE_OP_NEVER: i32 = 0
+    const COMPARE_OP_LESS: i32 = 1
+    const COMPARE_OP_GREATER: i32 = 4
+    const COMPARE_OP_GREATER_OR_EQUAL: i32 = 6
+    const COMPARE_OP_ALWAYS: i32 = 7
+    const DYNAMIC_STATE_VIEWPORT: i32 = 0
+    const DYNAMIC_STATE_SCISSOR: i32 = 1
+    const ATTACHMENT_LOAD_OP_LOAD: i32 = 0
+    const ATTACHMENT_LOAD_OP_CLEAR: i32 = 1
+    const ATTACHMENT_LOAD_OP_DONT_CARE: i32 = 2
+    const ATTACHMENT_STORE_OP_STORE: i32 = 0
+    const ATTACHMENT_STORE_OP_DONT_CARE: i32 = 1
+    const DESCRIPTOR_TYPE_SAMPLER: i32 = 0
+    const DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: i32 = 1
+    const DESCRIPTOR_TYPE_SAMPLED_IMAGE: i32 = 2
+    const DESCRIPTOR_TYPE_UNIFORM_BUFFER: i32 = 6
+    const DESCRIPTOR_TYPE_STORAGE_BUFFER: i32 = 7
+    const FILTER_NEAREST: i32 = 0
+    const FILTER_LINEAR: i32 = 1
+    const PRESENT_MODE_IMMEDIATE_KHR: i32 = 0
+    const PRESENT_MODE_MAILBOX_KHR: i32 = 1
+    const PRESENT_MODE_FIFO_KHR: i32 = 2
+    const COLOR_SPACE_SRGB_NONLINEAR_KHR: i32 = 0
+    const BLEND_FACTOR_ZERO: i32 = 0
+    const BLEND_FACTOR_ONE: i32 = 1
+    const BLEND_FACTOR_SRC_ALPHA: i32 = 6
+    const BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: i32 = 7
+    const BLEND_OP_ADD: i32 = 0
+    const COMPONENT_SWIZZLE_IDENTITY: i32 = 0
+
+    // ---- small structs
+    struct Extent2D { width: u32 = 0, height: u32 = 0 }
+    struct Extent3D { width: u32 = 0, height: u32 = 0, depth: u32 = 1 }
+    struct Offset2D { x: i32 = 0, y: i32 = 0 }
+    struct Offset3D { x: i32 = 0, y: i32 = 0, z: i32 = 0 }
+    struct Rect2D { offset: Offset2D = Offset2D{ .. }, extent: Extent2D = Extent2D{ .. } }
+    struct Viewport { x: f32 = 0.0, y: f32 = 0.0, width: f32 = 0.0, height: f32 = 0.0, min_depth: f32 = 0.0, max_depth: f32 = 1.0 }
+    struct ImageSubresourceRange {
+        aspect_mask: u32 = IMAGE_ASPECT_COLOR, base_mip_level: u32 = 0, level_count: u32 = 1,
+        base_array_layer: u32 = 0, layer_count: u32 = 1,
+    }
+    struct ImageSubresourceLayers { aspect_mask: u32 = IMAGE_ASPECT_COLOR, mip_level: u32 = 0, base_array_layer: u32 = 0, layer_count: u32 = 1 }
+    struct ComponentMapping { r: i32 = 0, g: i32 = 0, b: i32 = 0, a: i32 = 0 }
+    struct ClearDepthStencil { depth: f32, stencil: u32 }
+    extern union ClearValue { color: [4]f32, depth_stencil: ClearDepthStencil }
+
+    // ---- instance and devices
+    struct ApplicationInfo {
+        s_type: i32 = STRUCTURE_TYPE_APPLICATION_INFO, next: ?*u8 = null,
+        application_name: ?cstr = null, application_version: u32 = 0,
+        engine_name: ?cstr = null, engine_version: u32 = 0, api_version: u32 = API_VERSION_1_3,
+    }
+    struct InstanceCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_INSTANCE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        application_info: ?*ApplicationInfo = null,
+        enabled_layer_count: u32 = 0, enabled_layer_names: ?*?cstr = null,
+        enabled_extension_count: u32 = 0, enabled_extension_names: ?*?cstr = null,
+    }
+
+    // VkPhysicalDeviceProperties: the head this binding reads, then VkPhysicalDeviceLimits and
+    // VkPhysicalDeviceSparseProperties as bytes (824 in all).
+    struct PhysicalDeviceProperties {
+        api_version: u32, driver_version: u32, vendor_id: u32, device_id: u32, device_type: i32,
+        device_name: [256]u8, pipeline_cache_uuid: [16]u8,
+        limits_and_sparse: [66]u64,
+    }
+    struct QueueFamilyProperties { queue_flags: u32, queue_count: u32, timestamp_valid_bits: u32, min_image_transfer_granularity: Extent3D }
+    struct MemoryType { property_flags: u32, heap_index: u32 }
+    struct MemoryHeap { size: u64, flags: u32 }
+    struct PhysicalDeviceMemoryProperties {
+        memory_type_count: u32, memory_types: [32]MemoryType,
+        memory_heap_count: u32, memory_heaps: [16]MemoryHeap,
+    }
+
+    struct DeviceQueueCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        queue_family_index: u32 = 0, queue_count: u32 = 1, queue_priorities: ?*f32 = null,
+    }
+    struct DeviceCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_DEVICE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        queue_create_info_count: u32 = 0, queue_create_infos: ?*DeviceQueueCreateInfo = null,
+        enabled_layer_count: u32 = 0, enabled_layer_names: ?*?cstr = null,
+        enabled_extension_count: u32 = 0, enabled_extension_names: ?*?cstr = null,
+        enabled_features: ?*u8 = null,
+    }
+    struct PhysicalDeviceDynamicRenderingFeatures {
+        s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, next: ?*u8 = null,
+        dynamic_rendering: u32 = 0,
+    }
+
+    extern fn vkCreateInstance { mut vk: Vk, create_info: *InstanceCreateInfo, allocator: ?*u8, mut instance: u64 } -> i32
+    extern fn vkDestroyInstance { mut vk: Vk, instance: u64, allocator: ?*u8 }
+    extern fn vkEnumeratePhysicalDevices { mut vk: Vk, instance: u64, mut count: u32, devices: ?*mut u64 } -> i32
+    extern fn vkGetPhysicalDeviceProperties { mut vk: Vk, physical_device: u64, mut properties: PhysicalDeviceProperties }
+    extern fn vkGetPhysicalDeviceQueueFamilyProperties { mut vk: Vk, physical_device: u64, mut count: u32, properties: ?*mut QueueFamilyProperties }
+    extern fn vkGetPhysicalDeviceMemoryProperties { mut vk: Vk, physical_device: u64, mut properties: PhysicalDeviceMemoryProperties }
+    extern fn vkCreateDevice { mut vk: Vk, physical_device: u64, create_info: *DeviceCreateInfo, allocator: ?*u8, mut device: u64 } -> i32
+    extern fn vkDestroyDevice { mut vk: Vk, device: u64, allocator: ?*u8 }
+    extern fn vkGetDeviceQueue { mut vk: Vk, device: u64, queue_family_index: u32, queue_index: u32, mut queue: u64 }
+    extern fn vkDeviceWaitIdle { mut vk: Vk, device: u64 } -> i32
+    extern fn vkQueueWaitIdle { mut vk: Vk, queue: u64 } -> i32
+
+    // ---- surfaces and swapchains (VK_KHR_surface, VK_KHR_swapchain)
+    struct SurfaceCapabilities {
+        min_image_count: u32, max_image_count: u32, current_extent: Extent2D,
+        min_image_extent: Extent2D, max_image_extent: Extent2D, max_image_array_layers: u32,
+        supported_transforms: u32, current_transform: u32, supported_composite_alpha: u32,
+        supported_usage_flags: u32,
+    }
+    struct SurfaceFormat { format: i32, color_space: i32 }
+    struct SwapchainCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, next: ?*u8 = null, flags: u32 = 0,
+        surface: u64 = 0, min_image_count: u32 = 0, image_format: i32 = 0, image_color_space: i32 = 0,
+        image_extent: Extent2D = Extent2D{ .. }, image_array_layers: u32 = 1, image_usage: u32 = 0,
+        image_sharing_mode: i32 = SHARING_MODE_EXCLUSIVE, queue_family_index_count: u32 = 0,
+        queue_family_indices: ?*u32 = null, pre_transform: u32 = SURFACE_TRANSFORM_IDENTITY_KHR,
+        composite_alpha: u32 = COMPOSITE_ALPHA_OPAQUE_KHR, present_mode: i32 = PRESENT_MODE_FIFO_KHR,
+        clipped: u32 = 1, old_swapchain: u64 = 0,
+    }
+    struct PresentInfo {
+        s_type: i32 = STRUCTURE_TYPE_PRESENT_INFO_KHR, next: ?*u8 = null,
+        wait_semaphore_count: u32 = 0, wait_semaphores: ?*u64 = null,
+        swapchain_count: u32 = 0, swapchains: ?*u64 = null, image_indices: ?*u32 = null,
+        results: ?*mut i32 = null,
+    }
+
+    extern fn vkDestroySurfaceKHR { mut vk: Vk, instance: u64, surface: u64, allocator: ?*u8 }
+    extern fn vkGetPhysicalDeviceSurfaceSupportKHR { mut vk: Vk, physical_device: u64, queue_family_index: u32, surface: u64, mut supported: u32 } -> i32
+    extern fn vkGetPhysicalDeviceSurfaceCapabilitiesKHR { mut vk: Vk, physical_device: u64, surface: u64, mut capabilities: SurfaceCapabilities } -> i32
+    extern fn vkGetPhysicalDeviceSurfaceFormatsKHR { mut vk: Vk, physical_device: u64, surface: u64, mut count: u32, formats: ?*mut SurfaceFormat } -> i32
+    extern fn vkGetPhysicalDeviceSurfacePresentModesKHR { mut vk: Vk, physical_device: u64, surface: u64, mut count: u32, modes: ?*mut i32 } -> i32
+    extern fn vkCreateSwapchainKHR { mut vk: Vk, device: u64, create_info: *SwapchainCreateInfo, allocator: ?*u8, mut swapchain: u64 } -> i32
+    extern fn vkDestroySwapchainKHR { mut vk: Vk, device: u64, swapchain: u64, allocator: ?*u8 }
+    extern fn vkGetSwapchainImagesKHR { mut vk: Vk, device: u64, swapchain: u64, mut count: u32, images: ?*mut u64 } -> i32
+    extern fn vkAcquireNextImageKHR { mut vk: Vk, device: u64, swapchain: u64, timeout: u64, semaphore: u64, fence: u64, mut image_index: u32 } -> i32
+    extern fn vkQueuePresentKHR { mut vk: Vk, queue: u64, present_info: *PresentInfo } -> i32
+
+    // ---- memory, buffers, images
+    struct MemoryRequirements { size: u64, alignment: u64, memory_type_bits: u32 }
+    struct MemoryAllocateInfo {
+        s_type: i32 = STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, next: ?*u8 = null,
+        allocation_size: u64 = 0, memory_type_index: u32 = 0,
+    }
+    struct BufferCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_BUFFER_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        size: u64 = 0, usage: u32 = 0, sharing_mode: i32 = SHARING_MODE_EXCLUSIVE,
+        queue_family_index_count: u32 = 0, queue_family_indices: ?*u32 = null,
+    }
+    struct ImageCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_IMAGE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        image_type: i32 = IMAGE_TYPE_2D, format: i32 = 0, extent: Extent3D = Extent3D{ .. },
+        mip_levels: u32 = 1, array_layers: u32 = 1, samples: u32 = SAMPLE_COUNT_1,
+        tiling: i32 = IMAGE_TILING_OPTIMAL, usage: u32 = 0, sharing_mode: i32 = SHARING_MODE_EXCLUSIVE,
+        queue_family_index_count: u32 = 0, queue_family_indices: ?*u32 = null,
+        initial_layout: i32 = IMAGE_LAYOUT_UNDEFINED,
+    }
+    struct ImageViewCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        image: u64 = 0, view_type: i32 = IMAGE_VIEW_TYPE_2D, format: i32 = 0,
+        components: ComponentMapping = ComponentMapping{ .. },
+        subresource_range: ImageSubresourceRange = ImageSubresourceRange{ .. },
+    }
+
+    extern fn vkAllocateMemory { mut vk: Vk, device: u64, allocate_info: *MemoryAllocateInfo, allocator: ?*u8, mut memory: u64 } -> i32
+    extern fn vkFreeMemory { mut vk: Vk, device: u64, memory: u64, allocator: ?*u8 }
+    extern fn vkMapMemory { mut vk: Vk, device: u64, memory: u64, offset: u64, size: u64, flags: u32, mut data: ?*mut u8 } -> i32
+    extern fn vkUnmapMemory { mut vk: Vk, device: u64, memory: u64 }
+    extern fn vkCreateBuffer { mut vk: Vk, device: u64, create_info: *BufferCreateInfo, allocator: ?*u8, mut buffer: u64 } -> i32
+    extern fn vkDestroyBuffer { mut vk: Vk, device: u64, buffer: u64, allocator: ?*u8 }
+    extern fn vkGetBufferMemoryRequirements { mut vk: Vk, device: u64, buffer: u64, mut requirements: MemoryRequirements }
+    extern fn vkBindBufferMemory { mut vk: Vk, device: u64, buffer: u64, memory: u64, offset: u64 } -> i32
+    extern fn vkCreateImage { mut vk: Vk, device: u64, create_info: *ImageCreateInfo, allocator: ?*u8, mut image: u64 } -> i32
+    extern fn vkDestroyImage { mut vk: Vk, device: u64, image: u64, allocator: ?*u8 }
+    extern fn vkGetImageMemoryRequirements { mut vk: Vk, device: u64, image: u64, mut requirements: MemoryRequirements }
+    extern fn vkBindImageMemory { mut vk: Vk, device: u64, image: u64, memory: u64, offset: u64 } -> i32
+    extern fn vkCreateImageView { mut vk: Vk, device: u64, create_info: *ImageViewCreateInfo, allocator: ?*u8, mut view: u64 } -> i32
+    extern fn vkDestroyImageView { mut vk: Vk, device: u64, view: u64, allocator: ?*u8 }
+
+    // ---- synchronization
+    struct FenceCreateInfo { s_type: i32 = STRUCTURE_TYPE_FENCE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0 }
+    struct SemaphoreCreateInfo { s_type: i32 = STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0 }
+    struct ImageMemoryBarrier {
+        s_type: i32 = STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, next: ?*u8 = null,
+        src_access_mask: u32 = 0, dst_access_mask: u32 = 0,
+        old_layout: i32 = IMAGE_LAYOUT_UNDEFINED, new_layout: i32 = IMAGE_LAYOUT_UNDEFINED,
+        src_queue_family_index: u32 = QUEUE_FAMILY_IGNORED, dst_queue_family_index: u32 = QUEUE_FAMILY_IGNORED,
+        image: u64 = 0, subresource_range: ImageSubresourceRange = ImageSubresourceRange{ .. },
+    }
+    struct BufferMemoryBarrier {
+        s_type: i32 = STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, next: ?*u8 = null,
+        src_access_mask: u32 = 0, dst_access_mask: u32 = 0,
+        src_queue_family_index: u32 = QUEUE_FAMILY_IGNORED, dst_queue_family_index: u32 = QUEUE_FAMILY_IGNORED,
+        buffer: u64 = 0, offset: u64 = 0, size: u64 = WHOLE_SIZE,
+    }
+
+    extern fn vkCreateFence { mut vk: Vk, device: u64, create_info: *FenceCreateInfo, allocator: ?*u8, mut fence: u64 } -> i32
+    extern fn vkDestroyFence { mut vk: Vk, device: u64, fence: u64, allocator: ?*u8 }
+    extern fn vkWaitForFences { mut vk: Vk, device: u64, fence_count: u32, fences: *u64, wait_all: u32, timeout: u64 } -> i32
+    extern fn vkResetFences { mut vk: Vk, device: u64, fence_count: u32, fences: *u64 } -> i32
+    extern fn vkCreateSemaphore { mut vk: Vk, device: u64, create_info: *SemaphoreCreateInfo, allocator: ?*u8, mut semaphore: u64 } -> i32
+    extern fn vkDestroySemaphore { mut vk: Vk, device: u64, semaphore: u64, allocator: ?*u8 }
+
+    // ---- command buffers
+    struct CommandPoolCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        queue_family_index: u32 = 0,
+    }
+    struct CommandBufferAllocateInfo {
+        s_type: i32 = STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, next: ?*u8 = null,
+        command_pool: u64 = 0, level: i32 = COMMAND_BUFFER_LEVEL_PRIMARY, command_buffer_count: u32 = 1,
+    }
+    struct CommandBufferBeginInfo {
+        s_type: i32 = STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, next: ?*u8 = null, flags: u32 = 0,
+        inheritance_info: ?*u8 = null,
+    }
+    struct SubmitInfo {
+        s_type: i32 = STRUCTURE_TYPE_SUBMIT_INFO, next: ?*u8 = null,
+        wait_semaphore_count: u32 = 0, wait_semaphores: ?*u64 = null, wait_dst_stage_mask: ?*u32 = null,
+        command_buffer_count: u32 = 0, command_buffers: ?*u64 = null,
+        signal_semaphore_count: u32 = 0, signal_semaphores: ?*u64 = null,
+    }
+    struct BufferCopy { src_offset: u64 = 0, dst_offset: u64 = 0, size: u64 = 0 }
+    struct BufferImageCopy {
+        buffer_offset: u64 = 0, buffer_row_length: u32 = 0, buffer_image_height: u32 = 0,
+        image_subresource: ImageSubresourceLayers = ImageSubresourceLayers{ .. },
+        image_offset: Offset3D = Offset3D{ .. }, image_extent: Extent3D = Extent3D{ .. },
+    }
+    struct ImageBlit {
+        src_subresource: ImageSubresourceLayers = ImageSubresourceLayers{ .. }, src_offsets: [2]Offset3D,
+        dst_subresource: ImageSubresourceLayers = ImageSubresourceLayers{ .. }, dst_offsets: [2]Offset3D,
+    }
+
+    extern fn vkCreateCommandPool { mut vk: Vk, device: u64, create_info: *CommandPoolCreateInfo, allocator: ?*u8, mut pool: u64 } -> i32
+    extern fn vkDestroyCommandPool { mut vk: Vk, device: u64, pool: u64, allocator: ?*u8 }
+    extern fn vkAllocateCommandBuffers { mut vk: Vk, device: u64, allocate_info: *CommandBufferAllocateInfo, command_buffers: *mut u64 } -> i32
+    extern fn vkFreeCommandBuffers { mut vk: Vk, device: u64, pool: u64, count: u32, command_buffers: *u64 }
+    extern fn vkBeginCommandBuffer { mut vk: Vk, cmd: u64, begin_info: *CommandBufferBeginInfo } -> i32
+    extern fn vkEndCommandBuffer { mut vk: Vk, cmd: u64 } -> i32
+    extern fn vkResetCommandBuffer { mut vk: Vk, cmd: u64, flags: u32 } -> i32
+    extern fn vkQueueSubmit { mut vk: Vk, queue: u64, submit_count: u32, submits: *SubmitInfo, fence: u64 } -> i32
+    extern fn vkCmdPipelineBarrier {
+        mut vk: Vk, cmd: u64, src_stage_mask: u32, dst_stage_mask: u32, dependency_flags: u32,
+        memory_barrier_count: u32, memory_barriers: ?*u8,
+        buffer_memory_barrier_count: u32, buffer_memory_barriers: ?*BufferMemoryBarrier,
+        image_memory_barrier_count: u32, image_memory_barriers: ?*ImageMemoryBarrier,
+    }
+    extern fn vkCmdCopyBuffer { mut vk: Vk, cmd: u64, src: u64, dst: u64, region_count: u32, regions: *BufferCopy }
+    extern fn vkCmdCopyImageToBuffer { mut vk: Vk, cmd: u64, image: u64, image_layout: i32, buffer: u64, region_count: u32, regions: *BufferImageCopy }
+    extern fn vkCmdBlitImage {
+        mut vk: Vk, cmd: u64, src_image: u64, src_image_layout: i32, dst_image: u64, dst_image_layout: i32,
+        region_count: u32, regions: *ImageBlit, filter: i32,
+    }
+
+    // ---- dynamic rendering (core in 1.3)
+    struct RenderingAttachmentInfo {
+        s_type: i32 = STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, next: ?*u8 = null,
+        image_view: u64 = 0, image_layout: i32 = IMAGE_LAYOUT_UNDEFINED, resolve_mode: u32 = 0,
+        resolve_image_view: u64 = 0, resolve_image_layout: i32 = IMAGE_LAYOUT_UNDEFINED,
+        load_op: i32 = ATTACHMENT_LOAD_OP_DONT_CARE, store_op: i32 = ATTACHMENT_STORE_OP_STORE,
+        clear_value: ClearValue,                   // an extern union has no default: always given
+    }
+    struct RenderingInfo {
+        s_type: i32 = STRUCTURE_TYPE_RENDERING_INFO, next: ?*u8 = null, flags: u32 = 0,
+        render_area: Rect2D = Rect2D{ .. }, layer_count: u32 = 1, view_mask: u32 = 0,
+        color_attachment_count: u32 = 0, color_attachments: ?*RenderingAttachmentInfo = null,
+        depth_attachment: ?*RenderingAttachmentInfo = null, stencil_attachment: ?*RenderingAttachmentInfo = null,
+    }
+    struct PipelineRenderingCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, next: ?*u8 = null, view_mask: u32 = 0,
+        color_attachment_count: u32 = 0, color_attachment_formats: ?*i32 = null,
+        depth_attachment_format: i32 = FORMAT_UNDEFINED, stencil_attachment_format: i32 = FORMAT_UNDEFINED,
+    }
+
+    extern fn vkCmdBeginRendering { mut vk: Vk, cmd: u64, rendering_info: *RenderingInfo }
+    extern fn vkCmdEndRendering { mut vk: Vk, cmd: u64 }
+    extern fn vkCmdSetViewport { mut vk: Vk, cmd: u64, first_viewport: u32, viewport_count: u32, viewports: *Viewport }
+    extern fn vkCmdSetScissor { mut vk: Vk, cmd: u64, first_scissor: u32, scissor_count: u32, scissors: *Rect2D }
+    extern fn vkCmdBindPipeline { mut vk: Vk, cmd: u64, bind_point: i32, pipeline: u64 }
+    extern fn vkCmdBindDescriptorSets {
+        mut vk: Vk, cmd: u64, bind_point: i32, layout: u64, first_set: u32, set_count: u32, sets: *u64,
+        dynamic_offset_count: u32, dynamic_offsets: ?*u32,
+    }
+    extern fn vkCmdPushConstants { mut vk: Vk, cmd: u64, layout: u64, stage_flags: u32, offset: u32, size: u32, values: *u8 }
+    extern fn vkCmdBindVertexBuffers { mut vk: Vk, cmd: u64, first_binding: u32, binding_count: u32, buffers: *u64, offsets: *u64 }
+    extern fn vkCmdBindIndexBuffer { mut vk: Vk, cmd: u64, buffer: u64, offset: u64, index_type: i32 }
+    extern fn vkCmdDraw { mut vk: Vk, cmd: u64, vertex_count: u32, instance_count: u32, first_vertex: u32, first_instance: u32 }
+    extern fn vkCmdDrawIndexed { mut vk: Vk, cmd: u64, index_count: u32, instance_count: u32, first_index: u32, vertex_offset: i32, first_instance: u32 }
+
+    // ---- shaders, descriptors, pipelines
+    struct ShaderModuleCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        code_size: usize = 0, code: ?*u8 = null,
+    }
+    struct DescriptorSetLayoutBinding {
+        binding: u32 = 0, descriptor_type: i32 = 0, descriptor_count: u32 = 1, stage_flags: u32 = 0,
+        immutable_samplers: ?*u64 = null,
+    }
+    struct DescriptorSetLayoutCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        binding_count: u32 = 0, bindings: ?*DescriptorSetLayoutBinding = null,
+    }
+    struct DescriptorPoolSize { kind: i32 = 0, descriptor_count: u32 = 0 }
+    struct DescriptorPoolCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        max_sets: u32 = 0, pool_size_count: u32 = 0, pool_sizes: ?*DescriptorPoolSize = null,
+    }
+    struct DescriptorSetAllocateInfo {
+        s_type: i32 = STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, next: ?*u8 = null,
+        descriptor_pool: u64 = 0, descriptor_set_count: u32 = 0, set_layouts: ?*u64 = null,
+    }
+    struct DescriptorBufferInfo { buffer: u64 = 0, offset: u64 = 0, range: u64 = WHOLE_SIZE }
+    struct DescriptorImageInfo { sampler: u64 = 0, image_view: u64 = 0, image_layout: i32 = IMAGE_LAYOUT_UNDEFINED }
+    struct WriteDescriptorSet {
+        s_type: i32 = STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, next: ?*u8 = null,
+        dst_set: u64 = 0, dst_binding: u32 = 0, dst_array_element: u32 = 0, descriptor_count: u32 = 1,
+        descriptor_type: i32 = 0, image_info: ?*DescriptorImageInfo = null,
+        buffer_info: ?*DescriptorBufferInfo = null, texel_buffer_view: ?*u64 = null,
+    }
+    struct PushConstantRange { stage_flags: u32 = 0, offset: u32 = 0, size: u32 = 0 }
+    struct PipelineLayoutCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        set_layout_count: u32 = 0, set_layouts: ?*u64 = null,
+        push_constant_range_count: u32 = 0, push_constant_ranges: ?*PushConstantRange = null,
+    }
+    struct PipelineShaderStageCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        stage: u32 = 0, module: u64 = 0, name: ?cstr = null, specialization_info: ?*u8 = null,
+    }
+    struct VertexInputBindingDescription { binding: u32 = 0, stride: u32 = 0, input_rate: i32 = VERTEX_INPUT_RATE_VERTEX }
+    struct VertexInputAttributeDescription { location: u32 = 0, binding: u32 = 0, format: i32 = 0, offset: u32 = 0 }
+    struct PipelineVertexInputStateCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        vertex_binding_description_count: u32 = 0, vertex_binding_descriptions: ?*VertexInputBindingDescription = null,
+        vertex_attribute_description_count: u32 = 0, vertex_attribute_descriptions: ?*VertexInputAttributeDescription = null,
+    }
+    struct PipelineInputAssemblyStateCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        topology: i32 = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, primitive_restart_enable: u32 = 0,
+    }
+    struct PipelineViewportStateCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        viewport_count: u32 = 1, viewports: ?*Viewport = null, scissor_count: u32 = 1, scissors: ?*Rect2D = null,
+    }
+    struct PipelineRasterizationStateCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        depth_clamp_enable: u32 = 0, rasterizer_discard_enable: u32 = 0, polygon_mode: i32 = POLYGON_MODE_FILL,
+        cull_mode: u32 = CULL_MODE_NONE, front_face: i32 = FRONT_FACE_COUNTER_CLOCKWISE,
+        depth_bias_enable: u32 = 0, depth_bias_constant_factor: f32 = 0.0, depth_bias_clamp: f32 = 0.0,
+        depth_bias_slope_factor: f32 = 0.0, line_width: f32 = 1.0,
+    }
+    struct PipelineMultisampleStateCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        rasterization_samples: u32 = SAMPLE_COUNT_1, sample_shading_enable: u32 = 0, min_sample_shading: f32 = 0.0,
+        sample_mask: ?*u32 = null, alpha_to_coverage_enable: u32 = 0, alpha_to_one_enable: u32 = 0,
+    }
+    struct StencilOpState {
+        fail_op: i32 = 0, pass_op: i32 = 0, depth_fail_op: i32 = 0, compare_op: i32 = 0,
+        compare_mask: u32 = 0, write_mask: u32 = 0, reference: u32 = 0,
+    }
+    struct PipelineDepthStencilStateCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        depth_test_enable: u32 = 0, depth_write_enable: u32 = 0, depth_compare_op: i32 = COMPARE_OP_ALWAYS,
+        depth_bounds_test_enable: u32 = 0, stencil_test_enable: u32 = 0,
+        front: StencilOpState = StencilOpState{ .. }, back: StencilOpState = StencilOpState{ .. },
+        min_depth_bounds: f32 = 0.0, max_depth_bounds: f32 = 1.0,
+    }
+    struct PipelineColorBlendAttachmentState {
+        blend_enable: u32 = 0, src_color_blend_factor: i32 = BLEND_FACTOR_ONE, dst_color_blend_factor: i32 = BLEND_FACTOR_ZERO,
+        color_blend_op: i32 = BLEND_OP_ADD, src_alpha_blend_factor: i32 = BLEND_FACTOR_ONE,
+        dst_alpha_blend_factor: i32 = BLEND_FACTOR_ZERO, alpha_blend_op: i32 = BLEND_OP_ADD,
+        color_write_mask: u32 = COLOR_COMPONENT_RGBA,
+    }
+    struct PipelineColorBlendStateCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        logic_op_enable: u32 = 0, logic_op: i32 = 0, attachment_count: u32 = 0,
+        attachments: ?*PipelineColorBlendAttachmentState = null, blend_constants: [4]f32 = [0.0, 0.0, 0.0, 0.0],
+    }
+    struct PipelineDynamicStateCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        dynamic_state_count: u32 = 0, dynamic_states: ?*i32 = null,
+    }
+    struct GraphicsPipelineCreateInfo {
+        s_type: i32 = STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, next: ?*u8 = null, flags: u32 = 0,
+        stage_count: u32 = 0, stages: ?*PipelineShaderStageCreateInfo = null,
+        vertex_input_state: ?*PipelineVertexInputStateCreateInfo = null,
+        input_assembly_state: ?*PipelineInputAssemblyStateCreateInfo = null,
+        tessellation_state: ?*u8 = null,
+        viewport_state: ?*PipelineViewportStateCreateInfo = null,
+        rasterization_state: ?*PipelineRasterizationStateCreateInfo = null,
+        multisample_state: ?*PipelineMultisampleStateCreateInfo = null,
+        depth_stencil_state: ?*PipelineDepthStencilStateCreateInfo = null,
+        color_blend_state: ?*PipelineColorBlendStateCreateInfo = null,
+        dynamic_state: ?*PipelineDynamicStateCreateInfo = null,
+        layout: u64 = 0, render_pass: u64 = 0, subpass: u32 = 0,
+        base_pipeline_handle: u64 = 0, base_pipeline_index: i32 = -1,
+    }
+
+    extern fn vkCreateShaderModule { mut vk: Vk, device: u64, create_info: *ShaderModuleCreateInfo, allocator: ?*u8, mut module: u64 } -> i32
+    extern fn vkDestroyShaderModule { mut vk: Vk, device: u64, module: u64, allocator: ?*u8 }
+    extern fn vkCreateDescriptorSetLayout { mut vk: Vk, device: u64, create_info: *DescriptorSetLayoutCreateInfo, allocator: ?*u8, mut layout: u64 } -> i32
+    extern fn vkDestroyDescriptorSetLayout { mut vk: Vk, device: u64, layout: u64, allocator: ?*u8 }
+    extern fn vkCreateDescriptorPool { mut vk: Vk, device: u64, create_info: *DescriptorPoolCreateInfo, allocator: ?*u8, mut pool: u64 } -> i32
+    extern fn vkDestroyDescriptorPool { mut vk: Vk, device: u64, pool: u64, allocator: ?*u8 }
+    extern fn vkAllocateDescriptorSets { mut vk: Vk, device: u64, allocate_info: *DescriptorSetAllocateInfo, sets: *mut u64 } -> i32
+    extern fn vkUpdateDescriptorSets { mut vk: Vk, device: u64, write_count: u32, writes: *WriteDescriptorSet, copy_count: u32, copies: ?*u8 }
+    extern fn vkCreatePipelineLayout { mut vk: Vk, device: u64, create_info: *PipelineLayoutCreateInfo, allocator: ?*u8, mut layout: u64 } -> i32
+    extern fn vkDestroyPipelineLayout { mut vk: Vk, device: u64, layout: u64, allocator: ?*u8 }
+    extern fn vkCreateGraphicsPipelines {
+        mut vk: Vk, device: u64, cache: u64, count: u32, create_infos: *GraphicsPipelineCreateInfo,
+        allocator: ?*u8, pipelines: *mut u64,
+    } -> i32
+    extern fn vkDestroyPipeline { mut vk: Vk, device: u64, pipeline: u64, allocator: ?*u8 }
+
+    // The sizes and offsets the Vulkan spec's C structs have on 64-bit targets. A mismatch is a
+    // mistake in this file: the caller refuses to start.
+    fn check_layout {} -> ?[]u8 {
+        if @size_of(ApplicationInfo) != 48 { return "ApplicationInfo" }
+        if @size_of(InstanceCreateInfo) != 64 { return "InstanceCreateInfo" }
+        if @size_of(PhysicalDeviceProperties) != 824 { return "PhysicalDeviceProperties" }
+        if @offset_of(PhysicalDeviceProperties, device_name) != 20 { return "PhysicalDeviceProperties.device_name" }
+        if @size_of(QueueFamilyProperties) != 24 { return "QueueFamilyProperties" }
+        if @size_of(PhysicalDeviceMemoryProperties) != 520 { return "PhysicalDeviceMemoryProperties" }
+        if @offset_of(PhysicalDeviceMemoryProperties, memory_heaps) != 264 { return "PhysicalDeviceMemoryProperties.memory_heaps" }
+        if @size_of(DeviceQueueCreateInfo) != 40 { return "DeviceQueueCreateInfo" }
+        if @size_of(DeviceCreateInfo) != 72 { return "DeviceCreateInfo" }
+        if @size_of(SurfaceCapabilities) != 52 { return "SurfaceCapabilities" }
+        if @size_of(SwapchainCreateInfo) != 104 { return "SwapchainCreateInfo" }
+        if @offset_of(SwapchainCreateInfo, old_swapchain) != 96 { return "SwapchainCreateInfo.old_swapchain" }
+        if @size_of(PresentInfo) != 64 { return "PresentInfo" }
+        if @size_of(MemoryRequirements) != 24 { return "MemoryRequirements" }
+        if @size_of(MemoryAllocateInfo) != 32 { return "MemoryAllocateInfo" }
+        if @size_of(BufferCreateInfo) != 56 { return "BufferCreateInfo" }
+        if @size_of(ImageCreateInfo) != 88 { return "ImageCreateInfo" }
+        if @offset_of(ImageCreateInfo, initial_layout) != 80 { return "ImageCreateInfo.initial_layout" }
+        if @size_of(ImageViewCreateInfo) != 80 { return "ImageViewCreateInfo" }
+        if @size_of(ImageMemoryBarrier) != 72 { return "ImageMemoryBarrier" }
+        if @offset_of(ImageMemoryBarrier, image) != 40 { return "ImageMemoryBarrier.image" }
+        if @size_of(SubmitInfo) != 72 { return "SubmitInfo" }
+        if @size_of(BufferImageCopy) != 56 { return "BufferImageCopy" }
+        if @size_of(ImageBlit) != 80 { return "ImageBlit" }
+        if @size_of(ClearValue) != 16 { return "ClearValue" }
+        if @size_of(RenderingAttachmentInfo) != 72 { return "RenderingAttachmentInfo" }
+        if @offset_of(RenderingAttachmentInfo, clear_value) != 52 { return "RenderingAttachmentInfo.clear_value" }
+        if @size_of(RenderingInfo) != 72 { return "RenderingInfo" }
+        if @size_of(PipelineRenderingCreateInfo) != 40 { return "PipelineRenderingCreateInfo" }
+        if @size_of(ShaderModuleCreateInfo) != 40 { return "ShaderModuleCreateInfo" }
+        if @size_of(WriteDescriptorSet) != 64 { return "WriteDescriptorSet" }
+        if @size_of(DescriptorSetLayoutBinding) != 24 { return "DescriptorSetLayoutBinding" }
+        if @size_of(PipelineLayoutCreateInfo) != 48 { return "PipelineLayoutCreateInfo" }
+        if @size_of(PipelineShaderStageCreateInfo) != 48 { return "PipelineShaderStageCreateInfo" }
+        if @size_of(PipelineVertexInputStateCreateInfo) != 48 { return "PipelineVertexInputStateCreateInfo" }
+        if @size_of(PipelineRasterizationStateCreateInfo) != 64 { return "PipelineRasterizationStateCreateInfo" }
+        if @size_of(PipelineMultisampleStateCreateInfo) != 48 { return "PipelineMultisampleStateCreateInfo" }
+        if @size_of(PipelineDepthStencilStateCreateInfo) != 104 { return "PipelineDepthStencilStateCreateInfo" }
+        if @size_of(PipelineColorBlendAttachmentState) != 32 { return "PipelineColorBlendAttachmentState" }
+        if @size_of(PipelineColorBlendStateCreateInfo) != 56 { return "PipelineColorBlendStateCreateInfo" }
+        if @size_of(GraphicsPipelineCreateInfo) != 144 { return "GraphicsPipelineCreateInfo" }
+        if @offset_of(GraphicsPipelineCreateInfo, layout) != 104 { return "GraphicsPipelineCreateInfo.layout" }
+        if @size_of(DescriptorPoolCreateInfo) != 40 { return "DescriptorPoolCreateInfo" }
+        if @size_of(DescriptorSetAllocateInfo) != 40 { return "DescriptorSetAllocateInfo" }
+        return null
+    }
+}

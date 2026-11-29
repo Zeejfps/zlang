@@ -1,0 +1,157 @@
+// The platform layer over SDL in the engine's shapes: a Vulkan window, the input of one frame,
+// and a clock. Code above it never calls SDL's extern fns itself.
+namespace plat {
+    // An SDL call that failed; `last_error` says why.
+    error failed{ call: cstr }
+
+    fn last_error { mut sdl: sdl::Sdl } -> cstr { return sdl::SDL_GetError{ &sdl } }
+
+    // A window whose surface Vulkan draws to.
+    struct Window { handle: *mut sdl::Window }
+
+    struct Size { width: i32, height: i32 }
+
+    // Starts SDL's video (and events) and opens a resizable window for Vulkan, centred. Windows is
+    // told first that the engine handles each monitor's scaling itself, so sizes are pixels.
+    fn open_window { mut sdl: sdl::Sdl, title: cstr, width: i32, height: i32 } -> !Window {
+        if not sdl::check_layout{} { return failed{ call = "sdl::check_layout" } }
+        _ = sdl::SDL_SetHint{ &sdl, name = "SDL_WINDOWS_DPI_AWARENESS", value = "permonitorv2" }
+        if sdl::SDL_InitSubSystem{ &sdl, flags = sdl::INIT_VIDEO } != 0 { return failed{ call = "SDL_InitSubSystem" } }
+        let flags = sdl::WINDOW_VULKAN | sdl::WINDOW_SHOWN | sdl::WINDOW_RESIZABLE | sdl::WINDOW_ALLOW_HIGHDPI
+        let handle = sdl::SDL_CreateWindow{
+            &sdl, title, x = sdl::WINDOWPOS_CENTERED, y = sdl::WINDOWPOS_CENTERED, w = width, h = height, flags,
+        } ifnull {
+            sdl::SDL_QuitSubSystem{ &sdl, flags = sdl::INIT_VIDEO }
+            return failed{ call = "SDL_CreateWindow" }
+        }
+        return Window{ handle }
+    }
+
+    fn close_window { mut sdl: sdl::Sdl, window: Window } {
+        sdl::SDL_DestroyWindow{ &sdl, window = window.handle }
+        sdl::SDL_QuitSubSystem{ &sdl, flags = sdl::INIT_VIDEO }
+    }
+
+    // Asks for a new window size; a `resized` input event follows once the OS applied it.
+    fn set_window_size { mut sdl: sdl::Sdl, window: Window, width: i32, height: i32 } {
+        sdl::SDL_SetWindowSize{ &sdl, window = window.handle, w = width, h = height }
+    }
+
+    // The surface's size in pixels, which a swapchain must match.
+    fn drawable_size { mut sdl: sdl::Sdl, window: Window } -> Size {
+        let mut width: i32 = 0
+        let mut height: i32 = 0
+        sdl::SDL_Vulkan_GetDrawableSize{ &sdl, window = window.handle, w = &width, h = &height }
+        return Size{ width, height }
+    }
+
+    // The instance extensions Vulkan needs to draw to `window`, into `names`; how many there are,
+    // or null if SDL can't say or `names` is too short. The strings are SDL's.
+    fn vulkan_instance_extensions { mut sdl: sdl::Sdl, window: Window, names: []mut ?cstr } -> ?u32 {
+        let mut count: u32 = 0
+        if sdl::SDL_Vulkan_GetInstanceExtensions{ &sdl, window = window.handle, count = &count, names = null } == 0 { return null }
+        if @as(usize, count) > names.len { return null }
+        if sdl::SDL_Vulkan_GetInstanceExtensions{ &sdl, window = window.handle, count = &count, names = names.ptr } == 0 { return null }
+        return count
+    }
+
+    // A VkSurfaceKHR for `window` on the VkInstance `instance`, or null.
+    fn create_vulkan_surface { mut sdl: sdl::Sdl, window: Window, instance: u64 } -> ?u64 {
+        let mut surface: u64 = 0
+        if sdl::SDL_Vulkan_CreateSurface{ &sdl, window = window.handle, instance, surface = &surface } == 0 { return null }
+        return surface
+    }
+
+    // Relative mode hides the cursor and reports only motion, for mouse look.
+    fn set_relative_mouse { mut sdl: sdl::Sdl, on: bool } -> ! {
+        if sdl::SDL_SetRelativeMouseMode{ &sdl, enabled = if on { 1 } else { 0 } } != 0 {
+            return failed{ call = "SDL_SetRelativeMouseMode" }
+        }
+    }
+
+    // ---- input
+
+    // What happened since the last `pump_events`: the window's requests, mouse motion summed,
+    // and the keys and buttons that went down. Which keys are held is `is_key_down`.
+    struct Input {
+        quit: bool,                                // the window was closed or the OS asked
+        resized: bool,
+        width: i32,                                // the window's new size, when resized
+        height: i32,
+        mouse_dx: f32,                             // relative motion in pixels, summed
+        mouse_dy: f32,
+        wheel: f32,
+        pressed: [sdl::NUM_SCANCODES]bool,         // went down this frame (no repeats)
+        buttons_pressed: u32,                      // bit (button - 1) for each mouse button that went down
+        buttons_released: u32,
+    }
+
+    // Drains SDL's queue into `input`, which starts empty each call.
+    fn pump_events { mut sdl: sdl::Sdl, mut input: Input } {
+        input.quit = false
+        input.resized = false
+        input.mouse_dx = 0.0
+        input.mouse_dy = 0.0
+        input.wheel = 0.0
+        input.buttons_pressed = 0
+        input.buttons_released = 0
+        for &p in input.pressed { p = false }
+        while true {
+            let ev = sdl::poll{ &sdl } ifnull { break }
+            match ev {
+                quit => { input.quit = true }
+                close => { input.quit = true }
+                resized{ width, height } => {
+                    input.resized = true
+                    input.width = width
+                    input.height = height
+                }
+                key{ down, repeat, scancode, keycode, mods } => {
+                    if down and not repeat and scancode >= 0 and scancode < @as(i32, sdl::NUM_SCANCODES) {
+                        input.pressed[scancode] = true
+                    }
+                }
+                mouse_motion{ x, y, dx, dy, buttons } => {
+                    input.mouse_dx = input.mouse_dx + @as(f32, dx)
+                    input.mouse_dy = input.mouse_dy + @as(f32, dy)
+                }
+                mouse_button{ down, button, clicks, x, y } => {
+                    if button >= 1 and button <= 32 {
+                        let bit = @as(u32, 1) << @as(u32, button - 1)
+                        if down { input.buttons_pressed = input.buttons_pressed | bit }
+                        else { input.buttons_released = input.buttons_released | bit }
+                    }
+                }
+                mouse_wheel{ dx, dy } => { input.wheel = input.wheel + dy }
+                else => {}
+            }
+        }
+    }
+
+    // Whether the key at `scancode` (sdl::scan) is held now, as of the last `pump_events`.
+    fn is_key_down { mut sdl: sdl::Sdl, scancode: i32 } -> bool {
+        let mut n: i32 = 0
+        let keys = sdl::SDL_GetKeyboardState{ &sdl, numkeys = &n }
+        if scancode < 0 or scancode >= n { return false }
+        return (keys + @as(usize, scancode)).* != 0
+    }
+
+    // Which mouse buttons are held: bit (button - 1) each.
+    fn mouse_buttons { mut sdl: sdl::Sdl } -> u32 {
+        return sdl::SDL_GetMouseState{ &sdl, x = null, y = null }
+    }
+
+    // ---- time
+
+    // A monotonic clock in seconds since an arbitrary start; needs no SDL_Init.
+    struct Clock { start: u64, frequency: u64 }
+
+    fn start_clock { mut sdl: sdl::Sdl } -> Clock {
+        return Clock{ start = sdl::SDL_GetPerformanceCounter{ &sdl }, frequency = sdl::SDL_GetPerformanceFrequency{ &sdl } }
+    }
+
+    fn read_seconds { mut sdl: sdl::Sdl, clock: Clock } -> f64 {
+        let now = sdl::SDL_GetPerformanceCounter{ &sdl }
+        return @as(f64, now - clock.start) / @as(f64, clock.frequency)
+    }
+}

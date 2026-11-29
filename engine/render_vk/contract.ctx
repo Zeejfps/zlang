@@ -1,0 +1,17 @@
+// The functions every backend declares in namespace `render`, as values of their function types,
+// so the compiler checks this backend against the seam. Nothing calls `check`; compiling it is
+// the test (the same device as kotor/lib/render/contract.ctx). A backend that changes a
+// signature breaks the build here, not in game code.
+namespace render_contract {
+    fn check {} {
+        let create: fn{ gpu: render::Gpu, mut fs: Fs, mut mem: Mem, config: render::Config } -> !render::Renderer = render::create
+        let destroy: fn{ mut r: render::Renderer } = render::destroy
+        let upload_mesh: fn{ mut r: render::Renderer, mesh: render::MeshData } -> !render::MeshId = render::upload_mesh
+        let draw_frame: fn{ mut r: render::Renderer, frame: render::Frame } -> ! = render::draw_frame
+        let read_pixels: fn{ mut r: render::Renderer } -> !render::Pixels = render::read_pixels
+        let save_screenshot: fn{ mut r: render::Renderer, mut fs: Fs, path: []u8 } -> ! = render::save_screenshot
+        let resize: fn{ mut r: render::Renderer, width: u32, height: u32 } -> ! = render::resize
+        let set_window_size: fn{ mut r: render::Renderer, width: u32, height: u32 } -> ! = render::set_window_size
+        let output_size: fn{ r: render::Renderer } -> render::Size = render::output_size
+    }
+}

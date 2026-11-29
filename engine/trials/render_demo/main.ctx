@@ -1,0 +1,267 @@
+// The render core's trial: a ground grid over several cells, primitives in two cells (one of them
+// at a negative cell x), a low sun, fog and sky. Windowed it is a fly camera (WASD, mouse look,
+// Space/C up/down, Shift fast, Esc quits); headless it draws a few frames and saves a PNG.
+//
+//   render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH]
+//
+// --resize-to resizes the window (headless: the renderer) halfway through --frames, to test
+// resizing: the shot then has the new size. --interior draws with Frame.interior = 1 (no sun,
+// sky light or fog; the point lights and a small ambient), to test the interior factor.
+error bad_args{ why: []u8 }
+
+struct Options { headless: bool, width: u32, height: u32, frames: ?u32, shot: ?[]u8, resize_to: ?Wh, interior: bool }
+
+struct Wh { w: u32, h: u32 }
+
+fn parse_size { s: []u8 } -> ?Wh {
+    let mut x: ?usize = null
+    for c at k in s { if c == 'x' and x == null { x = k } }
+    let at = x ifnull { return null }
+    let w = parse_u32{ s = s[..at] } ifnull { return null }
+    let h = parse_u32{ s = s[at + 1..] } ifnull { return null }
+    if w == 0 or h == 0 { return null }
+    return Wh{ w, h }
+}
+
+fn parse_u32 { s: []u8 } -> ?u32 {
+    if s.len == 0 or s.len > 9 { return null }
+    let mut n: u32 = 0
+    for c in s {
+        if c < '0' or c > '9' { return null }
+        n = n * 10 + @as(u32, c - '0')
+    }
+    return n
+}
+
+fn parse_options { args: Args } -> !Options {
+    let mut o = Options{ headless = false, width = 1280, height = 720, frames = null, shot = null, resize_to = null, interior = false }
+    let mut i: usize = 0
+    while i < args.len {
+        let a = args[i]
+        if a == "--headless" {
+            o.headless = true
+        } else if a == "--interior" {
+            o.interior = true
+        } else if a == "--size" or a == "--frames" or a == "--shot" or a == "--resize-to" {
+            if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
+            let v = args[i + 1]
+            i = i + 1
+            if a == "--frames" {
+                o.frames = parse_u32{ s = v } ifnull { return bad_args{ why = "--frames N" } }
+            } else if a == "--shot" {
+                o.shot = v
+            } else if a == "--resize-to" {
+                o.resize_to = parse_size{ s = v } ifnull { return bad_args{ why = "--resize-to WxH" } }
+            } else {
+                let size = parse_size{ s = v } ifnull { return bad_args{ why = "--size WxH" } }
+                o.width = size.w
+                o.height = size.h
+            }
+        } else {
+            return bad_args{ why = "unknown flag (render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH] [--interior])" }
+        }
+        i = i + 1
+    }
+    return o
+}
+
+// The meshes the scene uses.
+struct Meshes { ground: render::MeshId, cube: render::MeshId, ball: render::MeshId, post: render::MeshId, pill: render::MeshId }
+
+fn rgba { r: u8, g: u8, b: u8 } -> render::Rgba8 { return render::Rgba8{ r, g, b, a = 255 } }
+
+fn upload_meshes { mut r: render::Renderer, mut h: heap::Heap } -> !Meshes {
+    let white = rgba{ r = 255, g = 255, b = 255 }
+    let ground_data = try render::make_plane_grid(heap::Heap){
+        realloc = heap::alloc, heap = &h, size_x = world::CELL_SIZE, size_y = world::CELL_SIZE, cells_x = 32, cells_y = 32,
+        color_a = rgba{ r = 118, g = 128, b = 96 }, color_b = rgba{ r = 96, g = 108, b = 80 },
+    }
+    defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = ground_data }
+    let cube_data = try render::make_box(heap::Heap){ realloc = heap::alloc, heap = &h, size = math::Vec3{ x = 1.0, y = 1.0, z = 1.0 }, color = white }
+    defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = cube_data }
+    let ball_data = try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 0.5, segments = 32, rings = 16, color = white }
+    defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = ball_data }
+    let post_data = try render::make_cylinder(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 0.5, height = 1.0, segments = 24, color = white }
+    defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = post_data }
+    let pill_data = try render::make_capsule(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 0.5, length = 1.0, segments = 24, rings = 12, color = white }
+    defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = pill_data }
+    let ground = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = ground_data } }
+    let cube = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = cube_data } }
+    let ball = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = ball_data } }
+    let post = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = post_data } }
+    let pill = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = pill_data } }
+    return Meshes{ ground, cube, ball, post, pill }
+}
+
+fn place { mesh: render::MeshId, cx: i32, cy: i32, x: f32, y: f32, z: f32, scale: math::Vec3, tint: render::Color, yaw: f32 } -> render::Instance {
+    return render::Instance{
+        mesh, pos = world::make_pos{ cx, cy, x, y, z },
+        rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = yaw },
+        scale, tint, emissive = 0.0,
+    }
+}
+
+fn s3 { x: f32, y: f32, z: f32 } -> math::Vec3 { return math::Vec3{ x, y, z } }
+
+const SCENE_GROUND: usize = 36
+const SCENE_SHAPES: usize = 14
+
+// The scene's instances, into `out`; how many.
+fn build_scene { m: Meshes, out: []mut render::Instance } -> usize {
+    let mut n: usize = 0
+    // Ground: 6 x 6 cells, x from -3 to 2 and y from -2 to 3, each a 128 m grid centred in its cell.
+    for j in 0..6 {
+        for i in 0..6 {
+            out[n] = place{
+                mesh = m.ground, cx = @as(i32, i) - 3, cy = @as(i32, j) - 2, x = 64.0, y = 64.0, z = 0.0,
+                scale = s3{ x = 1.0, y = 1.0, z = 1.0 }, tint = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }, yaw = 0.0,
+            }
+            n = n + 1
+        }
+    }
+    let red = render::color_from_srgb{ r = 200, g = 50, b = 40 }
+    let blue = render::color_from_srgb{ r = 50, g = 90, b = 210 }
+    let green = render::color_from_srgb{ r = 60, g = 170, b = 70 }
+    let yellow = render::color_from_srgb{ r = 230, g = 200, b = 50 }
+    let orange = render::color_from_srgb{ r = 240, g = 130, b = 30 }
+    let white = render::color_from_srgb{ r = 230, g = 230, b = 230 }
+    let purple = render::color_from_srgb{ r = 140, g = 60, b = 190 }
+    let grey = render::color_from_srgb{ r = 120, g = 120, b = 125 }
+    // Cell (0, 0), near the camera.
+    out[n] = place{ mesh = m.cube, cx = 0, cy = 0, x = 14.0, y = 28.0, z = 1.0, scale = s3{ x = 2.0, y = 2.0, z = 2.0 }, tint = red, yaw = 0.4 }
+    out[n + 1] = place{ mesh = m.ball, cx = 0, cy = 0, x = 8.0, y = 36.0, z = 1.5, scale = s3{ x = 3.0, y = 3.0, z = 3.0 }, tint = blue, yaw = 0.0 }
+    out[n + 2] = place{ mesh = m.post, cx = 0, cy = 0, x = 20.0, y = 46.0, z = 3.0, scale = s3{ x = 2.0, y = 2.0, z = 6.0 }, tint = green, yaw = 0.0 }
+    out[n + 3] = place{ mesh = m.pill, cx = 0, cy = 0, x = 3.0, y = 22.0, z = 1.0, scale = s3{ x = 1.0, y = 1.0, z = 1.0 }, tint = yellow, yaw = 0.0 }
+    out[n + 4] = place{ mesh = m.cube, cx = 0, cy = 0, x = 26.0, y = 70.0, z = 4.0, scale = s3{ x = 8.0, y = 3.0, z = 8.0 }, tint = grey, yaw = -0.3 }
+    // Cell (-1, 0), across the boundary at x = 0: a negative cell coordinate.
+    out[n + 5] = place{ mesh = m.cube, cx = -1, cy = 0, x = 122.0, y = 32.0, z = 1.5, scale = s3{ x = 3.0, y = 3.0, z = 3.0 }, tint = orange, yaw = 0.8 }
+    out[n + 6] = place{ mesh = m.ball, cx = -1, cy = 0, x = 116.0, y = 50.0, z = 2.5, scale = s3{ x = 5.0, y = 5.0, z = 5.0 }, tint = white, yaw = 0.0 }
+    out[n + 7] = place{ mesh = m.pill, cx = -1, cy = 0, x = 125.0, y = 20.0, z = 1.5, scale = s3{ x = 1.5, y = 1.5, z = 1.5 }, tint = purple, yaw = 0.0 }
+    out[n + 8] = place{ mesh = m.post, cx = -1, cy = 0, x = 106.0, y = 72.0, z = 8.0, scale = s3{ x = 3.0, y = 3.0, z = 16.0 }, tint = grey, yaw = 0.0 }
+    out[n + 9] = place{ mesh = m.cube, cx = -1, cy = 0, x = 124.0, y = 42.0, z = 0.5, scale = s3{ x = 1.0, y = 1.0, z = 1.0 }, tint = yellow, yaw = 0.2 }
+    // Far away, into the fog: cells (0, 1), (-1, 2) and (0, 3).
+    out[n + 10] = place{ mesh = m.cube, cx = 0, cy = 1, x = 30.0, y = 60.0, z = 10.0, scale = s3{ x = 12.0, y = 12.0, z = 20.0 }, tint = grey, yaw = 0.5 }
+    out[n + 11] = place{ mesh = m.post, cx = -1, cy = 2, x = 90.0, y = 40.0, z = 15.0, scale = s3{ x = 8.0, y = 8.0, z = 30.0 }, tint = red, yaw = 0.0 }
+    out[n + 12] = place{ mesh = m.ball, cx = 0, cy = 3, x = 40.0, y = 20.0, z = 12.0, scale = s3{ x = 24.0, y = 24.0, z = 24.0 }, tint = white, yaw = 0.0 }
+    out[n + 13] = place{ mesh = m.pill, cx = -1, cy = 1, x = 64.0, y = 64.0, z = 6.0, scale = s3{ x = 4.0, y = 4.0, z = 4.0 }, tint = green, yaw = 0.0 }
+    return n + SCENE_SHAPES
+}
+
+// The window's first frames include its showing and the swapchain queue filling.
+const WARMUP: u32 = 30
+
+struct Stats { count: u32, sum: f64, min: f64, max: f64 }
+
+// A fly camera: a position and yaw/pitch.
+struct Fly { pos: world::Pos, yaw: f32, pitch: f32 }
+
+fn move_fly { mut sdl: sdl::Sdl, mut fly: Fly, input: plat::Input, dt: f32 } {
+    fly.yaw = fly.yaw - input.mouse_dx * 0.0025
+    fly.pitch = math::clamp{ x = fly.pitch - input.mouse_dy * 0.0025, lo = -1.5, hi = 1.5 }
+    let rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }
+    let fwd = render::camera_forward{ rot }
+    let right = render::camera_right{ rot }
+    let mut d = math::vec3::zero{}
+    if plat::is_key_down{ &sdl, scancode = sdl::scan::W } { d = math::vec3::add{ a = d, b = fwd } }
+    if plat::is_key_down{ &sdl, scancode = sdl::scan::S } { d = math::vec3::sub{ a = d, b = fwd } }
+    if plat::is_key_down{ &sdl, scancode = sdl::scan::D } { d = math::vec3::add{ a = d, b = right } }
+    if plat::is_key_down{ &sdl, scancode = sdl::scan::A } { d = math::vec3::sub{ a = d, b = right } }
+    if plat::is_key_down{ &sdl, scancode = sdl::scan::SPACE } { d.z = d.z + 1.0 }
+    if plat::is_key_down{ &sdl, scancode = sdl::scan::C } { d.z = d.z - 1.0 }
+    let speed: f32 = if plat::is_key_down{ &sdl, scancode = sdl::scan::LSHIFT } { 40.0 } else { 8.0 }
+    if math::vec3::length{ v = d } > 0.0 {
+        fly.pos = world::offset_pos{ p = fly.pos, d = math::vec3::scale{ v = math::vec3::normalize{ v = d }, s = speed * dt } }
+    }
+}
+
+fn make_frame { fly: Fly, instances: []render::Instance, lights: []render::PointLight, time: f32, interior: f32 } -> render::Frame {
+    let sky_zenith = render::color_from_srgb{ r = 64, g = 112, b = 190 }
+    let sky_horizon = render::color_from_srgb{ r = 200, g = 196, b = 190 }
+    return render::Frame{
+        camera = render::Camera{ pos = fly.pos, rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }, fov_y = 1.1, near = 0.1, far = 2000.0 },
+        sun = render::Sun{
+            direction = math::vec3::normalize{ v = math::Vec3{ x = -0.75, y = 0.45, z = 0.22 } },
+            color = render::Color{ r = 1.0, g = 0.78, b = 0.55, a = 1.0 }, intensity = 4.0,
+        },
+        sky = render::Sky{ zenith = sky_zenith, horizon = sky_horizon, ground = render::color_from_srgb{ r = 80, g = 74, b = 64 } },
+        fog = render::Fog{ color = render::color_from_srgb{ r = 190, g = 188, b = 185 }, density = 0.0045, height_falloff = 0.04, base_height = 0.0 },
+        ambient = render::Color{ r = 0.05, g = 0.05, b = 0.06, a = 1.0 },
+        interior, exposure = 1.0, time,
+        instances, lights, hud = slice::empty(render::HudItem){},
+    }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: render::Gpu, args: Args } -> !i32 {
+    let opts = try parse_options{ args }
+    let mut h = heap::new{ &mem }
+    let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
+        width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", ..
+    } }
+    defer render::destroy{ &r }
+    _ = @fmt(&io, "render_demo: {} {}x{}{}\n", render::device_name{ r = &r }, r.width, r.height, if opts.headless { " headless" } else { "" })
+
+    let meshes = try upload_meshes{ &r, &h }
+    let mut instances: [64]render::Instance
+    let count = build_scene{ m = meshes, out = instances[..] }
+    let lights: [2]render::PointLight = [
+        render::PointLight{ pos = world::make_pos{ cx = 0, cy = 0, x = 11.0, y = 31.0, z = 2.5 }, color = render::Color{ r = 1.0, g = 0.5, b = 0.2, a = 1.0 }, intensity = 20.0, radius = 12.0 },
+        render::PointLight{ pos = world::make_pos{ cx = -1, cy = 0, x = 120.0, y = 44.0, z = 3.0 }, color = render::Color{ r = 0.3, g = 0.6, b = 1.0, a = 1.0 }, intensity = 25.0, radius = 14.0 },
+    ]
+    // Cell (0, 0), 2 m in, looking north-north-west across both cells.
+    let mut fly = Fly{ pos = world::make_pos{ cx = 0, cy = 0, x = 6.0, y = 2.0, z = 3.0 }, yaw = 0.35, pitch = -0.06 }
+
+    let clock = plat::start_clock{ &sdl }
+    let mut resize_at: ?u32 = null
+    if opts.resize_to != null {
+        if opts.frames is some{ value = n } { resize_at = n / 2 }
+    }
+    // Frame times after the first WARMUP frames, which fill the swapchain's queue unthrottled.
+    let mut stats = Stats{ count = 0, sum = 0.0, min = 1e9, max = 0.0 }
+    let mut frames: u32 = 0
+    let mut last = 0.0
+    if not opts.headless { try plat::set_relative_mouse{ &sdl, on = true } }
+    let mut input: plat::Input
+    while true {
+        if opts.frames is some{ value = n } { if frames >= n { break } }
+        else if opts.headless { if frames >= 1 { break } }
+        if not opts.headless {
+            plat::pump_events{ &sdl, &input }
+            if input.quit or input.pressed[sdl::scan::ESCAPE] { break }
+            if input.resized {
+                try render::resize{ &r, width = @as(u32, @max(input.width, 1)), height = @as(u32, @max(input.height, 1)) }
+                let size = render::output_size{ r }
+                _ = @fmt(&io, "render_demo: resized to {}x{}\n", size.width, size.height)
+            }
+        }
+        if resize_at is some{ value = at } {
+            if frames == at {
+                let to = opts.resize_to ifnull Wh{ w = r.width, h = r.height }
+                try render::set_window_size{ &r, width = to.w, height = to.h }
+            }
+        }
+        let now = plat::read_seconds{ &sdl, clock }
+        let dt = now - last
+        last = now
+        if frames > WARMUP {
+            stats.count = stats.count + 1
+            stats.sum = stats.sum + dt
+            stats.min = @min(stats.min, dt)
+            stats.max = @max(stats.max, dt)
+        }
+        if not opts.headless { move_fly{ &sdl, &fly, input, dt = @as(f32, @min(dt, 0.1)) } }
+        let t = if opts.headless { @as(f32, frames) / 60.0 } else { @as(f32, now) }
+        try render::draw_frame{ &r, frame = make_frame{ fly, instances = instances[..count], lights = lights[..], time = t, interior = if opts.interior { 1.0 } else { 0.0 } } }
+        frames = frames + 1
+    }
+    let secs = plat::read_seconds{ &sdl, clock }
+    _ = @fmt(&io, "render_demo: {} frames in {:.3} s, average {:.3} ms\n", frames, secs, secs * 1000.0 / @as(f64, @max(frames, 1)))
+    if stats.count > 0 {
+        _ = @fmt(&io, "render_demo: after {} warm-up frames: average {:.3} ms, min {:.3} ms, max {:.3} ms\n",
+            WARMUP, stats.sum * 1000.0 / @as(f64, stats.count), stats.min * 1000.0, stats.max * 1000.0)
+    }
+    if opts.shot is some{ value = path } {
+        try render::save_screenshot{ &r, &fs, path }
+        _ = @fmt(&io, "render_demo: wrote {}\n", path)
+    }
+    return 0
+}

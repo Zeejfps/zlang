@@ -1,0 +1,224 @@
+// data: the text writer. What it writes, read.ctx reads back to equal records
+// (`equal_records`): floats as their shortest text, which reads back to the same bits; strings
+// escaped; records in the order given, fields in their order.
+//
+//   item #1001 lantern {
+//       title = "Mara's lantern"
+//       weight = 0.8
+//   }
+//
+// A record whose fields hold no block and fit is one line: `set #2002 item_state { count = 2 }`,
+// `tombstone #2003 {}`; a list of plain values is one line, one holding blocks or lists has an item
+// per line. A record's `note` is a comment after its first line (`// lantern_in_mine`), which the
+// reader skips.
+namespace data {
+    // The longest line a record is written on, where its fields allow one line.
+    const LINE_MOST: usize = 100
+
+    // A name, kind or string the text form can't hold: `what` says which.
+    error unwritable{ what: []u8, text: []u8 }
+
+    fn write_records(S) { mut b: utf8::Builder(S), records: []Record } -> ! {
+        for rec at i in records {
+            if i > 0 { try utf8::push_bytes{ &b, s = "\n" } }
+            try write_record{ &b, rec }
+        }
+    }
+
+    fn write_record(S) { mut b: utf8::Builder(S), rec: Record } -> ! {
+        try check_name{ what = "a record kind", text = rec.kind }
+        try utf8::push_bytes{ &b, s = rec.kind }
+        if rec.id != NONE {
+            let mut buf: [ID_TEXT_MOST]u8
+            try utf8::push_bytes{ &b, s = " " }
+            try utf8::push_bytes{ &b, s = format_id{ id = rec.id, into = buf[..] } }
+        } else if rec.id_name.len > 0 {
+            try check_name{ what = "a record's @name", text = rec.id_name }
+            try utf8::push_bytes{ &b, s = " @" }
+            try utf8::push_bytes{ &b, s = rec.id_name }
+        }
+        if rec.name.len > 0 {
+            try check_name{ what = "a record name", text = rec.name }
+            try utf8::push_bytes{ &b, s = " " }
+            try utf8::push_bytes{ &b, s = rec.name }
+        }
+        if rec.note.len > 0 {
+            for c in rec.note {
+                if c == '\n' or c == '\r' { return unwritable{ what = "a note on more than one line", text = rec.note } }
+            }
+        }
+        if rec.fields.len == 0 {
+            try utf8::push_bytes{ &b, s = " {}" }
+            try end_line{ &b, note = rec.note }
+            return
+        }
+        // One line where it is short and holds no block or nested list.
+        if is_flat{ fields = rec.fields } {
+            let start = b.bytes.len
+            try utf8::push_bytes{ &b, s = " { " }
+            for f in rec.fields {
+                try check_name{ what = "a field name", text = f.name }
+                try utf8::push_bytes{ &b, s = f.name }
+                try utf8::push_bytes{ &b, s = " = " }
+                try write_value{ &b, v = f.value, indent = 0 }
+                try utf8::push_bytes{ &b, s = " " }
+            }
+            try utf8::push_bytes{ &b, s = "}" }
+            if b.bytes.len - find_line_start{ b, before = start } <= LINE_MOST {
+                try end_line{ &b, note = rec.note }
+                return
+            }
+            b.bytes.len = start
+        }
+        try utf8::push_bytes{ &b, s = " {" }
+        try end_line{ &b, note = rec.note }
+        try write_fields{ &b, fields = rec.fields, indent = 1 }
+        try utf8::push_bytes{ &b, s = "}\n" }
+    }
+
+    fn write_fields(S) { mut b: utf8::Builder(S), fields: []Field, indent: u32 } -> ! {
+        for f in fields {
+            try check_name{ what = "a field name", text = f.name }
+            try write_indent{ &b, indent }
+            try utf8::push_bytes{ &b, s = f.name }
+            try utf8::push_bytes{ &b, s = " = " }
+            try write_value{ &b, v = f.value, indent }
+            try utf8::push_bytes{ &b, s = "\n" }
+        }
+    }
+
+    // The value, on the current line; a block or a long list goes on to lines of its own,
+    // indented one more than `indent`, and ends with its closing bracket.
+    fn write_value(S) { mut b: utf8::Builder(S), v: Value, indent: u32 } -> ! {
+        match v {
+            int{ v = n } => { try utf8::push_i64{ &b, n } }
+            float{ v = x } => { try utf8::push_f64{ &b, n = x } }
+            boolean{ v = yes } => { try utf8::push_bytes{ &b, s = if yes { "true" } else { "false" } } }
+            text{ s } => { try write_string{ &b, s } }
+            id{ v = i } => {
+                let mut buf: [ID_TEXT_MOST]u8
+                try utf8::push_bytes{ &b, s = format_id{ id = i, into = buf[..] } }
+            }
+            ref{ name } => {
+                try check_name{ what = "an @name", text = name }
+                try utf8::push_bytes{ &b, s = "@" }
+                try utf8::push_bytes{ &b, s = name }
+            }
+            tuple{ items } => {
+                try utf8::push_bytes{ &b, s = "(" }
+                for item at i in items {
+                    if i > 0 { try utf8::push_bytes{ &b, s = ", " } }
+                    if not (item is int or item is float) {
+                        return unwritable{ what = "a tuple item that isn't a number", text = "" }
+                    }
+                    try write_value{ &b, v = item, indent }
+                }
+                try utf8::push_bytes{ &b, s = ")" }
+            }
+            list{ items } => {
+                let mut flat = true
+                for item in items {
+                    if item is block or item is list { flat = false }
+                }
+                if flat {
+                    try utf8::push_bytes{ &b, s = "[" }
+                    for item at i in items {
+                        if i > 0 { try utf8::push_bytes{ &b, s = ", " } }
+                        try write_value{ &b, v = item, indent }
+                    }
+                    try utf8::push_bytes{ &b, s = "]" }
+                } else {
+                    try utf8::push_bytes{ &b, s = "[\n" }
+                    for item in items {
+                        try write_indent{ &b, indent = indent + 1 }
+                        try write_value{ &b, v = item, indent = indent + 1 }
+                        try utf8::push_bytes{ &b, s = ",\n" }
+                    }
+                    try write_indent{ &b, indent }
+                    try utf8::push_bytes{ &b, s = "]" }
+                }
+            }
+            block{ fields } => {
+                if fields.len == 0 {
+                    try utf8::push_bytes{ &b, s = "{}" }
+                } else {
+                    try utf8::push_bytes{ &b, s = "{\n" }
+                    try write_fields{ &b, fields, indent = indent + 1 }
+                    try write_indent{ &b, indent }
+                    try utf8::push_bytes{ &b, s = "}" }
+                }
+            }
+        }
+    }
+
+    fn write_string(S) { mut b: utf8::Builder(S), s: []u8 } -> ! {
+        if utf8::from{ bytes = s } is err { return unwritable{ what = "a string that isn't valid UTF-8", text = "" } }
+        try utf8::push_bytes{ &b, s = "\"" }
+        let mut start: usize = 0
+        for c at i in s {
+            let esc: []u8 = match c {
+                '\\' => "\\\\",
+                '"' => "\\\"",
+                '\n' => "\\n",
+                '\t' => "\\t",
+                '\r' => "\\r",
+                0 => "\\0",
+                else => "",
+            }
+            if esc.len == 0 and c >= 0x20 and c != 0x7F { continue }
+            try utf8::push_bytes{ &b, s = s[start..i] }
+            start = i + 1
+            if esc.len > 0 {
+                try utf8::push_bytes{ &b, s = esc }
+            } else {
+                try @fmt(&b, "\\u{{{:x}}}", c)
+            }
+        }
+        try utf8::push_bytes{ &b, s = s[start..] }
+        try utf8::push_bytes{ &b, s = "\"" }
+    }
+
+    // Ends a record's first line, with its note as a comment.
+    fn end_line(S) { mut b: utf8::Builder(S), note: []u8 } -> ! {
+        if note.len > 0 {
+            try utf8::push_bytes{ &b, s = "  // " }
+            try utf8::push{ &b, s = utf8::String{ bytes = note } }
+        }
+        try utf8::push_bytes{ &b, s = "\n" }
+    }
+
+    // Whether the fields may go on one line: none is a block or a list holding blocks or lists.
+    fn is_flat { fields: []Field } -> bool {
+        for f in fields {
+            match f.value {
+                block => { return false }
+                list{ items } => {
+                    for item in items {
+                        if item is block or item is list { return false }
+                    }
+                }
+                else => {}
+            }
+        }
+        return true
+    }
+
+    // Where the line holding byte `before` of the builder starts.
+    fn find_line_start(S) { b: utf8::Builder(S), before: usize } -> usize {
+        let bytes = list::items{ list = b.bytes }
+        let mut i = before
+        while i > 0 and bytes[i - 1] != '\n' { i = i - 1 }
+        return i
+    }
+
+    fn write_indent(S) { mut b: utf8::Builder(S), indent: u32 } -> ! {
+        for _ in 0..indent { try utf8::push_bytes{ &b, s = "    " } }
+    }
+
+    fn check_name { what: []u8, text: []u8 } -> ! {
+        if text.len == 0 or not is_name_start{ c = text[0] } { return unwritable{ what, text } }
+        for c in text {
+            if not is_name_char{ c } { return unwritable{ what, text } }
+        }
+    }
+}

@@ -1,0 +1,3 @@
+// The store test's tree: this file, then sub/b.rec.
+item #1001 lantern { mesh = @mesh_lantern }
+mesh #101 mesh_lantern {}

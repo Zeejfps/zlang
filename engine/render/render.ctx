@@ -1,0 +1,121 @@
+// The backend-neutral render seam (PLAN.md, Rendering; slice/DESIGN.md, Render seam). The game
+// describes a frame as data, a `Frame`, and hands it to the backend; it never names Vulkan.
+//
+// This directory holds the seam's types and the mesh generators. The functions that act on a
+// `Renderer` (create, upload_mesh, draw_frame, read_pixels, save_screenshot, resize, destroy)
+// and the `Gpu` capability are the backend's: a build adds engine/render_vk, which declares them
+// in this namespace (render_vk/seam.ctx), and render_vk/contract.ctx checks their signatures.
+//
+// Space: right-handed, Z up, meters (DESIGN.md). Positions are `world::Pos`: the backend turns
+// them into camera-relative f32 per frame, from cell offsets computed in f64.
+namespace render {
+    // A linear RGB colour (not sRGB) and alpha.
+    struct Color { r: f32, g: f32, b: f32, a: f32 = 1.0 }
+
+    // An sRGB-encoded 8-bit colour, as a vertex holds it (a PNG's or a colour picker's numbers).
+    struct Rgba8 { r: u8, g: u8, b: u8, a: u8 = 255 }
+
+    // A mesh vertex: 28 bytes, the layout the backend's vertex buffers and shaders use.
+    struct Vertex { pos: math::Vec3, normal: math::Vec3, color: Rgba8 }
+
+    // A triangle list: three indices per triangle, counter-clockwise seen from the front.
+    struct MeshData { vertices: []Vertex, indices: []u32 }
+
+    // An uploaded mesh. Meshes live as long as the renderer.
+    struct MeshId { index: u32 }
+
+    // The camera. With `rot` the identity it looks along +Y (north), +X to its right, +Z up.
+    struct Camera {
+        pos: world::Pos,
+        rot: math::Quat,
+        fov_y: f32 = 1.1,                          // vertical field of view, radians
+        near: f32 = 0.1,
+        far: f32 = 2000.0,
+    }
+
+    // The sun: a directional light. `direction` points from the scene toward the sun.
+    struct Sun { direction: math::Vec3, color: Color, intensity: f32 = 3.0 }
+
+    // The sky's gradient, and the ground's colour for the hemisphere ambient below the horizon.
+    struct Sky { zenith: Color, horizon: Color, ground: Color }
+
+    // Exponential height fog: `density` per meter at `base_height` (world z), thinning by
+    // e^(-height_falloff * h) above it.
+    struct Fog { color: Color, density: f32 = 0.0, height_falloff: f32 = 0.05, base_height: f32 = 0.0 }
+
+    // A mesh placed in the world.
+    struct Instance {
+        mesh: MeshId,
+        pos: world::Pos,
+        rot: math::Quat,
+        scale: math::Vec3,
+        tint: Color,                               // multiplies the vertex colours
+        emissive: f32 = 0.0,                       // adds albedo * emissive, unlit
+    }
+
+    // A point light: `color` times `intensity`, reaching zero at `radius` meters.
+    struct PointLight { pos: world::Pos, color: Color, intensity: f32 = 1.0, radius: f32 = 10.0 }
+
+    // HUD items, in pixels from the top-left corner of the output. Drawing them is stage 2 (the
+    // HUD pass): a backend accepts them and does not draw them yet.
+    union HudItem {
+        rect{ x: f32, y: f32, w: f32, h: f32, color: Color },
+        text{ x: f32, y: f32, size: f32, color: Color, text: []u8 },
+    }
+
+    // Everything one frame draws. The renderer keeps nothing of it after draw_frame returns.
+    struct Frame {
+        camera: Camera,
+        sun: Sun,
+        sky: Sky,
+        fog: Fog,
+        ambient: Color,                            // an interior's own ambient light
+        interior: f32 = 0.0,                       // 1: no sun, sky light or fog; `ambient` instead
+        exposure: f32 = 1.0,
+        time: f32 = 0.0,                           // seconds, for animated shading
+        instances: []Instance,
+        lights: []PointLight,                      // the backend uses the 8 nearest the camera
+        hud: []HudItem,
+    }
+
+    // How to open a renderer.
+    struct Config {
+        width: u32 = 1280,
+        height: u32 = 720,
+        headless: bool = false,                    // no window, no swapchain: read the frame back
+        title: cstr = "engine",
+        shader_dir: []u8 = "engine/shaders/spv",   // the compiled .spv files, from the working directory
+        vsync: bool = true,
+    }
+
+    struct Size { width: u32, height: u32 }
+
+    // An RGBA8 image, sRGB-encoded, top row first: what read_pixels gives.
+    struct Pixels { width: u32, height: u32, rgba: []u8 }
+
+    // ---- helpers for building frames
+
+    // The orientation of a camera turned `yaw` radians left from north (counter-clockwise seen
+    // from above) and then pitched `pitch` radians up.
+    fn look_rotation { yaw: f32, pitch: f32 } -> math::Quat {
+        let qy = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = yaw }
+        let qp = math::quat::from_axis_angle{ axis = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 }, angle = pitch }
+        return math::quat::mul{ a = qy, b = qp }
+    }
+
+    // The camera's forward, right and up vectors in world space.
+    fn camera_forward { rot: math::Quat } -> math::Vec3 { return math::quat::rotate{ q = rot, v = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 } } }
+    fn camera_right { rot: math::Quat } -> math::Vec3 { return math::quat::rotate{ q = rot, v = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } } }
+    fn camera_up { rot: math::Quat } -> math::Vec3 { return math::quat::rotate{ q = rot, v = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 } } }
+
+    // A colour from sRGB bytes, decoded to linear.
+    fn color_from_srgb { r: u8, g: u8, b: u8 } -> Color {
+        return Color{ r = decode_srgb{ c = r }, g = decode_srgb{ c = g }, b = decode_srgb{ c = b }, a = 1.0 }
+    }
+
+    fn decode_srgb { c: u8 } -> f32 {
+        let x = @as(f32, c) / 255.0
+        if x <= 0.04045 { return x / 12.92 }
+        return math::powf{ x = (x + 0.055) / 1.055, y = 2.4 }
+    }
+}

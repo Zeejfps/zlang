@@ -1,0 +1,32 @@
+// Definitions: what things are. Never change at runtime.
+
+mesh #101 mesh_lantern { file = "meshes/lantern.glb" }
+mesh #102 mesh_coin { file = "meshes/coin.glb" }
+mesh #103 mesh_crate { file = "meshes/crate.glb" }
+mesh #104 mesh_orb { file = "meshes/orb.glb" }
+
+item #1001 lantern {
+    title = "Mara's lantern"
+    mesh = @mesh_lantern
+    weight = 0.8
+    quest_item = true
+}
+
+item #1002 coin {
+    title = "Old coin"
+    mesh = @mesh_coin
+    weight = 0.01
+    value = 5
+}
+
+prop #1003 crate {
+    mesh = @mesh_crate
+    mass = 20.0
+    size = (1.0, 1.0, 1.0)            // meters: x, y, z
+}
+
+npc #1004 sentinel {
+    title = "Sentinel"
+    mesh = @mesh_orb
+    light = { color = (0.4, 0.7, 1.0), radius = 6.0 }
+}

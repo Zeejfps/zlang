@@ -1,0 +1,374 @@
+// SDL2's functions and types (SDL.h, 2.0.18 or later) as the engine uses them: a window for
+// Vulkan, input events, relative mouse mode and timing. Copied in part from kotor/lib/platform
+// (the event decoding and scancodes), without its OpenGL and audio parts, plus SDL_vulkan.h.
+//
+// Layouts are those of 64-bit targets; `check_layout` checks the event structs' sizes.
+// Nothing here needs SDL's video subsystem until a window is opened: a headless run never
+// initializes it.
+namespace sdl {
+    // Permission to call SDL.
+    #c_link{ lib = "SDL2" }
+    capability Sdl
+
+    // ---- SDL_Init
+    const INIT_TIMER: u32 = 0x1
+    const INIT_VIDEO: u32 = 0x20                 // implies INIT_EVENTS
+    const INIT_EVENTS: u32 = 0x4000
+
+    extern fn SDL_Init { mut sdl: Sdl, flags: u32 } -> i32
+    extern fn SDL_InitSubSystem { mut sdl: Sdl, flags: u32 } -> i32
+    extern fn SDL_QuitSubSystem { mut sdl: Sdl, flags: u32 }
+    extern fn SDL_Quit { mut sdl: Sdl }
+    extern fn SDL_GetError { mut sdl: Sdl } -> cstr          // the last error, owned by SDL
+    extern fn SDL_SetHint { mut sdl: Sdl, name: cstr, value: cstr } -> i32
+    extern fn SDL_free { mut sdl: Sdl, mem: ?*mut u8 }
+
+    // ---- windows
+    struct Window {}                               // opaque: only ever behind a pointer
+
+    const WINDOW_FULLSCREEN: u32 = 0x1
+    const WINDOW_SHOWN: u32 = 0x4
+    const WINDOW_HIDDEN: u32 = 0x8
+    const WINDOW_RESIZABLE: u32 = 0x20
+    const WINDOW_ALLOW_HIGHDPI: u32 = 0x2000
+    const WINDOW_VULKAN: u32 = 0x10000000
+    const WINDOWPOS_CENTERED: i32 = 0x2FFF0000
+
+    extern fn SDL_CreateWindow { mut sdl: Sdl, title: cstr, x: i32, y: i32, w: i32, h: i32, flags: u32 } -> ?*mut Window
+    extern fn SDL_DestroyWindow { mut sdl: Sdl, window: *mut Window }
+    extern fn SDL_GetWindowFlags { mut sdl: Sdl, window: *mut Window } -> u32
+    extern fn SDL_SetWindowTitle { mut sdl: Sdl, window: *mut Window, title: cstr }
+    extern fn SDL_GetWindowSize { mut sdl: Sdl, window: *mut Window, w: ?*mut i32, h: ?*mut i32 }
+    extern fn SDL_SetWindowSize { mut sdl: Sdl, window: *mut Window, w: i32, h: i32 }
+
+    // ---- Vulkan (SDL_vulkan.h). VkInstance and VkSurfaceKHR are u64s, as in engine/vk.
+    // SDL_Vulkan_GetInstanceExtensions: with `names` null, the count; then the names, which SDL owns.
+    extern fn SDL_Vulkan_GetInstanceExtensions { mut sdl: Sdl, window: *mut Window, mut count: u32, names: ?*mut ?cstr } -> i32
+    extern fn SDL_Vulkan_CreateSurface { mut sdl: Sdl, window: *mut Window, instance: u64, mut surface: u64 } -> i32
+    extern fn SDL_Vulkan_GetDrawableSize { mut sdl: Sdl, window: *mut Window, w: ?*mut i32, h: ?*mut i32 }
+
+    // ---- input state
+    extern fn SDL_SetRelativeMouseMode { mut sdl: Sdl, enabled: i32 } -> i32
+    extern fn SDL_GetRelativeMouseMode { mut sdl: Sdl } -> i32
+    extern fn SDL_ShowCursor { mut sdl: Sdl, toggle: i32 } -> i32
+    // SDL's array of key states, indexed by scancode: NUM_SCANCODES bytes, 1 for a key held.
+    extern fn SDL_GetKeyboardState { mut sdl: Sdl, mut numkeys: i32 } -> *u8
+    extern fn SDL_GetMouseState { mut sdl: Sdl, x: ?*mut i32, y: ?*mut i32 } -> u32
+
+    // ---- time: the performance counter needs no SDL_Init
+    extern fn SDL_GetPerformanceCounter { mut sdl: Sdl } -> u64
+    extern fn SDL_GetPerformanceFrequency { mut sdl: Sdl } -> u64
+    extern fn SDL_Delay { mut sdl: Sdl, ms: u32 }
+
+    // ---- events: SDL_Event and the members of it that `poll` reads
+
+    const QUIT: u32 = 0x100
+    const WINDOWEVENT: u32 = 0x200
+    const KEYDOWN: u32 = 0x300
+    const KEYUP: u32 = 0x301
+    const TEXTEDITING: u32 = 0x302
+    const TEXTINPUT: u32 = 0x303
+    const KEYMAPCHANGED: u32 = 0x304
+    const MOUSEMOTION: u32 = 0x400
+    const MOUSEBUTTONDOWN: u32 = 0x401
+    const MOUSEBUTTONUP: u32 = 0x402
+    const MOUSEWHEEL: u32 = 0x403
+    const DROPFILE: u32 = 0x1000
+    const DROPTEXT: u32 = 0x1001
+    const AUDIODEVICEADDED: u32 = 0x1100
+    const AUDIODEVICEREMOVED: u32 = 0x1101
+    const RENDER_TARGETS_RESET: u32 = 0x2000
+    const RENDER_DEVICE_RESET: u32 = 0x2001
+
+    // SDL_WindowEventID: WindowEvent.event
+    const WINDOWEVENT_SHOWN: u8 = 1
+    const WINDOWEVENT_HIDDEN: u8 = 2
+    const WINDOWEVENT_EXPOSED: u8 = 3
+    const WINDOWEVENT_MOVED: u8 = 4
+    const WINDOWEVENT_RESIZED: u8 = 5
+    const WINDOWEVENT_SIZE_CHANGED: u8 = 6
+    const WINDOWEVENT_MINIMIZED: u8 = 7
+    const WINDOWEVENT_MAXIMIZED: u8 = 8
+    const WINDOWEVENT_RESTORED: u8 = 9
+    const WINDOWEVENT_ENTER: u8 = 10
+    const WINDOWEVENT_LEAVE: u8 = 11
+    const WINDOWEVENT_FOCUS_GAINED: u8 = 12
+    const WINDOWEVENT_FOCUS_LOST: u8 = 13
+    const WINDOWEVENT_CLOSE: u8 = 14
+
+    const BUTTON_LEFT: u8 = 1
+    const BUTTON_MIDDLE: u8 = 2
+    const BUTTON_RIGHT: u8 = 3
+    const BUTTON_X1: u8 = 4
+    const BUTTON_X2: u8 = 5
+
+    // SDL_Keymod bits
+    const KMOD_LSHIFT: u16 = 0x1
+    const KMOD_RSHIFT: u16 = 0x2
+    const KMOD_LCTRL: u16 = 0x40
+    const KMOD_RCTRL: u16 = 0x80
+    const KMOD_LALT: u16 = 0x100
+    const KMOD_RALT: u16 = 0x200
+    const KMOD_LGUI: u16 = 0x400
+    const KMOD_RGUI: u16 = 0x800
+    const KMOD_NUM: u16 = 0x1000
+    const KMOD_CAPS: u16 = 0x2000
+    const KMOD_SHIFT: u16 = 0x3
+    const KMOD_CTRL: u16 = 0xC0
+    const KMOD_ALT: u16 = 0x300
+    const KMOD_GUI: u16 = 0xC00
+
+    struct CommonEvent { kind: u32, timestamp: u32 }
+    struct WindowEvent { kind: u32, timestamp: u32, window_id: u32, event: u8, padding1: u8, padding2: u8, padding3: u8, data1: i32, data2: i32 }
+    struct Keysym { scancode: i32, sym: i32, mods: u16, unused: u32 }
+    struct KeyboardEvent { kind: u32, timestamp: u32, window_id: u32, state: u8, repeat: u8, padding2: u8, padding3: u8, keysym: Keysym }
+    struct TextEditingEvent { kind: u32, timestamp: u32, window_id: u32, text: [32]u8, start: i32, length: i32 }
+    struct TextInputEvent { kind: u32, timestamp: u32, window_id: u32, text: [32]u8 }
+    struct MouseMotionEvent { kind: u32, timestamp: u32, window_id: u32, which: u32, state: u32, x: i32, y: i32, xrel: i32, yrel: i32 }
+    struct MouseButtonEvent { kind: u32, timestamp: u32, window_id: u32, which: u32, button: u8, state: u8, clicks: u8, padding1: u8, x: i32, y: i32 }
+    struct MouseWheelEvent { kind: u32, timestamp: u32, window_id: u32, which: u32, x: i32, y: i32, direction: u32, precise_x: f32, precise_y: f32, mouse_x: i32, mouse_y: i32 }
+    struct DropEvent { kind: u32, timestamp: u32, file: ?*mut u8, window_id: u32 }      // file: SDL_free it
+    struct UserEvent { kind: u32, timestamp: u32, window_id: u32, code: i32, data1: ?*mut u8, data2: ?*mut u8 }
+
+    // SDL_Event: 56 bytes, 8-aligned (its pointer members), on 64-bit targets.
+    extern union RawEvent {
+        kind: u32,
+        common: CommonEvent,
+        window: WindowEvent,
+        key: KeyboardEvent,
+        edit: TextEditingEvent,
+        text: TextInputEvent,
+        motion: MouseMotionEvent,
+        button: MouseButtonEvent,
+        wheel: MouseWheelEvent,
+        drop: DropEvent,
+        user: UserEvent,
+        padding: [56]u8,
+    }
+
+    extern fn SDL_PollEvent { mut sdl: Sdl, mut event: RawEvent } -> i32
+    extern fn SDL_WaitEventTimeout { mut sdl: Sdl, mut event: RawEvent, timeout: i32 } -> i32
+    extern fn SDL_PushEvent { mut sdl: Sdl, mut event: RawEvent } -> i32
+
+    // An event as the game sees it.
+    union Event {
+        quit,                                      // the last window closed, or the OS asked
+        close,                                     // a window's close button
+        resized{ width: i32, height: i32 },        // in window coordinates: see drawable_size
+        focus{ gained: bool },
+        minimized,
+        restored,
+        exposed,                                   // the window needs drawing again
+        key{ down: bool, repeat: bool, scancode: i32, keycode: i32, mods: u16 },
+        text{ bytes: [32]u8, len: usize },         // UTF-8 typed while text input is on
+        mouse_motion{ x: i32, y: i32, dx: i32, dy: i32, buttons: u32 },
+        mouse_button{ down: bool, button: u8, clicks: u8, x: i32, y: i32 },
+        mouse_wheel{ dx: f32, dy: f32 },           // positive dy away from the user
+        other{ kind: u32 },                        // anything else, by SDL's event type
+    }
+
+    // The next pending event, or null when there are none.
+    fn poll { mut sdl: Sdl } -> ?Event {
+        let mut raw: RawEvent
+        if SDL_PollEvent{ &sdl, event = &raw } == 0 { return null }
+        return decode{ &sdl, raw }
+    }
+
+    fn decode { mut sdl: Sdl, raw: RawEvent } -> Event {
+        let kind = raw.kind
+        if kind == QUIT { return Event::quit }
+        if kind == WINDOWEVENT {
+            let w = raw.window
+            if w.event == WINDOWEVENT_SIZE_CHANGED { return Event::resized{ width = w.data1, height = w.data2 } }
+            if w.event == WINDOWEVENT_FOCUS_GAINED { return Event::focus{ gained = true } }
+            if w.event == WINDOWEVENT_FOCUS_LOST { return Event::focus{ gained = false } }
+            if w.event == WINDOWEVENT_MINIMIZED { return Event::minimized }
+            if w.event == WINDOWEVENT_RESTORED { return Event::restored }
+            if w.event == WINDOWEVENT_EXPOSED { return Event::exposed }
+            if w.event == WINDOWEVENT_CLOSE { return Event::close }
+            return Event::other{ kind }
+        }
+        if kind == KEYDOWN or kind == KEYUP {
+            let k = raw.key
+            return Event::key{
+                down = kind == KEYDOWN, repeat = k.repeat != 0,
+                scancode = k.keysym.scancode, keycode = k.keysym.sym, mods = k.keysym.mods,
+            }
+        }
+        if kind == TEXTINPUT {
+            let t = raw.text
+            let mut len: usize = 0
+            while len < t.text.len and t.text[len] != 0 { len = len + 1 }
+            return Event::text{ bytes = t.text, len }
+        }
+        if kind == MOUSEMOTION {
+            let m = raw.motion
+            return Event::mouse_motion{ x = m.x, y = m.y, dx = m.xrel, dy = m.yrel, buttons = m.state }
+        }
+        if kind == MOUSEBUTTONDOWN or kind == MOUSEBUTTONUP {
+            let b = raw.button
+            return Event::mouse_button{ down = kind == MOUSEBUTTONDOWN, button = b.button, clicks = b.clicks, x = b.x, y = b.y }
+        }
+        if kind == MOUSEWHEEL {
+            let w = raw.wheel
+            // SDL_MOUSEWHEEL_FLIPPED: the OS reversed the wheel ("natural scrolling").
+            let sign: f32 = if w.direction == 1 { -1.0 } else { 1.0 }
+            return Event::mouse_wheel{ dx = w.precise_x * sign, dy = w.precise_y * sign }
+        }
+        if kind == DROPFILE or kind == DROPTEXT {
+            SDL_free{ &sdl, mem = raw.drop.file }
+        }
+        return Event::other{ kind }
+    }
+
+    // Puts an event on SDL's own queue, so it comes out of `poll` as a real one does: the scripted
+    // input of a headless run goes through the same door as the keyboard and mouse. False for an
+    // event that has no raw form here (quit, focus, ...).
+    fn push { mut sdl: Sdl, ev: Event } -> bool {
+        let mut raw: RawEvent
+        match ev {
+            key{ down, repeat, scancode, keycode, mods } => {
+                raw = RawEvent{ key = KeyboardEvent{
+                    kind = if down { KEYDOWN } else { KEYUP }, timestamp = 0, window_id = 0, state = if down { 1 } else { 0 },
+                    repeat = if repeat { 1 } else { 0 }, padding2 = 0, padding3 = 0, keysym = Keysym{ scancode, sym = keycode, mods, unused = 0 },
+                } }
+            }
+            mouse_motion{ x, y, dx, dy, buttons } => {
+                raw = RawEvent{ motion = MouseMotionEvent{
+                    kind = MOUSEMOTION, timestamp = 0, window_id = 0, which = 0, state = buttons, x, y, xrel = dx, yrel = dy,
+                } }
+            }
+            mouse_button{ down, button, clicks, x, y } => {
+                raw = RawEvent{ button = MouseButtonEvent{
+                    kind = if down { MOUSEBUTTONDOWN } else { MOUSEBUTTONUP }, timestamp = 0, window_id = 0, which = 0,
+                    button, state = if down { 1 } else { 0 }, clicks, padding1 = 0, x, y,
+                } }
+            }
+            mouse_wheel{ dx, dy } => {
+                raw = RawEvent{ wheel = MouseWheelEvent{
+                    kind = MOUSEWHEEL, timestamp = 0, window_id = 0, which = 0, x = 0, y = 0, direction = 0,
+                    precise_x = dx, precise_y = dy, mouse_x = 0, mouse_y = 0,
+                } }
+            }
+            text{ bytes, len } => {
+                raw = RawEvent{ text = TextInputEvent{ kind = TEXTINPUT, timestamp = 0, window_id = 0, text = bytes } }
+            }
+            resized{ width, height } => {
+                raw = RawEvent{ window = WindowEvent{
+                    kind = WINDOWEVENT, timestamp = 0, window_id = 0, event = WINDOWEVENT_SIZE_CHANGED,
+                    padding1 = 0, padding2 = 0, padding3 = 0, data1 = width, data2 = height,
+                } }
+            }
+            else => { return false }
+        }
+        return SDL_PushEvent{ &sdl, event = &raw } >= 0
+    }
+
+    // Whether this file's structs have SDL's sizes on this target. Checked once, at start.
+    fn check_layout {} -> bool {
+        return @size_of(RawEvent) == 56 and @align_of(RawEvent) == 8
+            and @size_of(WindowEvent) == 24 and @size_of(Keysym) == 16
+            and @size_of(KeyboardEvent) == 32 and @size_of(TextEditingEvent) == 52
+            and @size_of(TextInputEvent) == 44 and @size_of(MouseMotionEvent) == 36
+            and @size_of(MouseButtonEvent) == 28 and @size_of(MouseWheelEvent) == 44
+            and @size_of(DropEvent) == 24 and @size_of(UserEvent) == 32
+    }
+
+    const NUM_SCANCODES: usize = 512
+
+    // SDL_Scancode: a key by its place on a US keyboard, whatever the layout prints on it.
+    namespace scan {
+        const A: i32 = 4
+        const B: i32 = 5
+        const C: i32 = 6
+        const D: i32 = 7
+        const E: i32 = 8
+        const F: i32 = 9
+        const G: i32 = 10
+        const H: i32 = 11
+        const I: i32 = 12
+        const J: i32 = 13
+        const K: i32 = 14
+        const L: i32 = 15
+        const M: i32 = 16
+        const N: i32 = 17
+        const O: i32 = 18
+        const P: i32 = 19
+        const Q: i32 = 20
+        const R: i32 = 21
+        const S: i32 = 22
+        const T: i32 = 23
+        const U: i32 = 24
+        const V: i32 = 25
+        const W: i32 = 26
+        const X: i32 = 27
+        const Y: i32 = 28
+        const Z: i32 = 29
+        const N1: i32 = 30                         // 1 to 9, then 0
+        const N0: i32 = 39
+        const RETURN: i32 = 40
+        const ESCAPE: i32 = 41
+        const BACKSPACE: i32 = 42
+        const TAB: i32 = 43
+        const SPACE: i32 = 44
+        const MINUS: i32 = 45
+        const EQUALS: i32 = 46
+        const LEFTBRACKET: i32 = 47
+        const RIGHTBRACKET: i32 = 48
+        const BACKSLASH: i32 = 49
+        const SEMICOLON: i32 = 51
+        const APOSTROPHE: i32 = 52
+        const GRAVE: i32 = 53
+        const COMMA: i32 = 54
+        const PERIOD: i32 = 55
+        const SLASH: i32 = 56
+        const CAPSLOCK: i32 = 57
+        const F1: i32 = 58                         // F1 to F12 in order
+        const F12: i32 = 69
+        const PRINTSCREEN: i32 = 70
+        const PAUSE: i32 = 72
+        const INSERT: i32 = 73
+        const HOME: i32 = 74
+        const PAGEUP: i32 = 75
+        const DELETE: i32 = 76
+        const END: i32 = 77
+        const PAGEDOWN: i32 = 78
+        const RIGHT: i32 = 79
+        const LEFT: i32 = 80
+        const DOWN: i32 = 81
+        const UP: i32 = 82
+        const KP_ENTER: i32 = 88
+        const LCTRL: i32 = 224
+        const LSHIFT: i32 = 225
+        const LALT: i32 = 226
+        const LGUI: i32 = 227
+        const RCTRL: i32 = 228
+        const RSHIFT: i32 = 229
+        const RALT: i32 = 230
+        const RGUI: i32 = 231
+    }
+
+    // SDL_Keycode: a key by what the layout makes it. A printable key's is its character;
+    // others' are their scancode with bit 30 set (`of_scancode`).
+    namespace key {
+        const BACKSPACE: i32 = 8
+        const TAB: i32 = 9
+        const RETURN: i32 = 13
+        const ESCAPE: i32 = 27
+        const SPACE: i32 = 32
+        const DELETE: i32 = 127
+        const F1: i32 = 0x4000003A
+        const RIGHT: i32 = 0x4000004F
+        const LEFT: i32 = 0x40000050
+        const DOWN: i32 = 0x40000051
+        const UP: i32 = 0x40000052
+        const LSHIFT: i32 = 0x400000E1
+        const LCTRL: i32 = 0x400000E0
+        const LALT: i32 = 0x400000E2
+        const RCTRL: i32 = 0x400000E4
+        const RSHIFT: i32 = 0x400000E5
+        const CAPSLOCK: i32 = 0x40000039
+        const PAUSE: i32 = 0x40000048
+
+        fn of_scancode { scancode: i32 } -> i32 { return scancode | 0x40000000 }
+    }}

@@ -1,0 +1,92 @@
+// data: IDs (PLAN.md, Data model). Every entity and every record has a 64-bit ID in one of two
+// namespaces, told apart by the top bit:
+//
+// - **authored** (top bit 0): written in records by tools and people; never changes.
+// - **runtime** (top bit 1): handed out by `make_runtime_id` from a counter the save stores.
+//
+// `NONE` (0) is "no ID". The text form is `#` and lowercase hex without leading zeros:
+// `#1001`, `#8000000000000002`. `parse_id` also takes uppercase digits and leading zeros.
+namespace data {
+    type Id = distinct u64
+
+    const NONE: Id = 0
+    const RUNTIME_BIT: u64 = 0x8000000000000000
+
+    // The longest text of an ID: '#' and 16 hex digits.
+    const ID_TEXT_MOST: usize = 17
+
+    fn is_runtime { id: Id } -> bool {
+        return (@as(u64, id) & RUNTIME_BIT) != 0
+    }
+
+    fn is_authored { id: Id } -> bool {
+        return id != NONE and not is_runtime{ id }
+    }
+
+    // The next runtime ID: `counter` counts the runtime IDs handed out so far, and is what a save
+    // stores. Panics once 2^63 - 1 IDs have been handed out, which a game never reaches.
+    fn make_runtime_id { mut counter: u64 } -> Id {
+        if counter >= RUNTIME_BIT - 1 { @panic("data::make_runtime_id: the runtime ID space is used up") }
+        counter = counter + 1
+        return @as(Id, RUNTIME_BIT | counter)
+    }
+
+    // The authored ID n, or null where n is 0 or has the runtime bit.
+    fn make_authored_id { n: u64 } -> ?Id {
+        if n == 0 or (n & RUNTIME_BIT) != 0 { return null }
+        return @as(Id, n)
+    }
+
+    // `#` and the hex digits, at the start of `into` (ID_TEXT_MOST bytes always fit).
+    fn format_id { id: Id, into: []mut u8 } -> []u8 {
+        into[0] = '#'
+        let hex = utf8::fmt_hex{ n = @as(u64, id), into = into[1..] }
+        return into[..1 + hex.bytes.len]
+    }
+
+    // `#` followed by 1 to 16 hex digits; null for anything else.
+    fn parse_id { text: []u8 } -> ?Id {
+        if text.len < 2 or text[0] != '#' { return null }
+        return parse_hex{ digits = text[1..] }
+    }
+
+    // 1 to 16 hex digits as a number; null for anything else.
+    fn parse_hex { digits: []u8 } -> ?Id {
+        if digits.len == 0 or digits.len > 16 { return null }
+        let mut v: u64 = 0
+        for c in digits {
+            let d = parse_hex_digit{ c } ifnull { return null }
+            v = (v << 4) | d
+        }
+        return @as(Id, v)
+    }
+
+    fn parse_hex_digit { c: u8 } -> ?u64 {
+        return match c {
+            '0'..='9' => @as(u64, c - '0'),
+            'a'..='f' => @as(u64, c - 'a') + 10,
+            'A'..='F' => @as(u64, c - 'A') + 10,
+            else => null,
+        }
+    }
+
+    // IDs print as their text form wherever @fmt writes one: to standard output, standard error,
+    // a utf8::Builder, and in an error's payload.
+    #write
+    fn write_id_to_builder(S) { mut b: utf8::Builder(S), id: Id } -> ! {
+        let mut buf: [ID_TEXT_MOST]u8
+        return utf8::push_bytes{ &b, s = format_id{ id, into = buf[..] } }
+    }
+
+    #write
+    fn write_id_to_io { mut io: Io, id: Id } {
+        let mut buf: [ID_TEXT_MOST]u8
+        io::write_bytes{ &io, b = format_id{ id, into = buf[..] } }
+    }
+
+    #write
+    fn write_id_to_stderr { mut e: io::Stderr, id: Id } {
+        let mut buf: [ID_TEXT_MOST]u8
+        io::ewrite_bytes{ &e, b = format_id{ id, into = buf[..] } }
+    }
+}

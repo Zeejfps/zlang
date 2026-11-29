@@ -1,0 +1,232 @@
+// The Vulkan device and its resources: instance, physical device, logical device and queue,
+// memory types, buffers, images, one-shot command submissions.
+namespace rvk {
+    error no_vulkan_device
+    error no_graphics_queue
+    error no_memory_type{ bits: u32, wanted: u32 }
+    error bad_layout{ what: []u8 }
+
+    // A buffer with its own memory; `mapped` is the host pointer of a host-visible one.
+    struct Buffer { buffer: u64 = 0, memory: u64 = 0, size: u64 = 0, mapped: ?*mut u8 = null }
+
+    // A 2D image with its own memory and a view of it.
+    struct Image { image: u64 = 0, memory: u64 = 0, view: u64 = 0, format: i32 = 0, width: u32 = 0, height: u32 = 0 }
+
+    // The device and what everything else allocates from.
+    struct Device {
+        instance: u64 = 0,
+        physical: u64 = 0,
+        device: u64 = 0,
+        queue: u64 = 0,
+        queue_family: u32 = 0,
+        memory: vk::PhysicalDeviceMemoryProperties,
+        name: [256]u8,
+        // One-shot work (uploads, read-backs): its own command buffer and fence.
+        pool: u64 = 0,
+        once_cmd: u64 = 0,
+        once_fence: u64 = 0,
+    }
+
+    // Creates the instance with `extensions` (a window's surface extensions, or none headless),
+    // picks the first discrete GPU (else the first device) with a graphics queue, and creates
+    // the device with dynamic rendering, plus VK_KHR_swapchain when `swapchain`.
+    fn create_device { mut vkc: vk::Vk, extensions: []?cstr, swapchain: bool } -> !Device {
+        let bad = vk::check_layout{}
+        if bad != null { return bad_layout{ what = bad } }
+
+        let mut d: Device
+        let app = vk::ApplicationInfo{ application_name = "engine", engine_name = "engine", .. }
+        let ici = vk::InstanceCreateInfo{
+            application_info = &app,
+            enabled_extension_count = @as(u32, extensions.len),
+            enabled_extension_names = if extensions.len > 0 { extensions.ptr } else { null },
+            ..
+        }
+        try vk::check{ call = "vkCreateInstance", result = vk::vkCreateInstance{ vk = &vkc, create_info = &ici, allocator = null, instance = &d.instance } }
+
+        let mut count: u32 = 0
+        try vk::check{ call = "vkEnumeratePhysicalDevices", result = vk::vkEnumeratePhysicalDevices{ vk = &vkc, instance = d.instance, count = &count, devices = null } }
+        let mut devices: [16]u64
+        if count > 16 { count = 16 }
+        if count == 0 { return no_vulkan_device }
+        let r = vk::vkEnumeratePhysicalDevices{ vk = &vkc, instance = d.instance, count = &count, devices = &devices[0] }
+        if r != vk::SUCCESS and r != vk::INCOMPLETE { return vk::failed{ call = "vkEnumeratePhysicalDevices", result = r } }
+
+        let mut chosen: ?u64 = null
+        for i in 0..count {
+            let mut props: vk::PhysicalDeviceProperties
+            vk::vkGetPhysicalDeviceProperties{ vk = &vkc, physical_device = devices[i], properties = &props }
+            if props.device_type == vk::PHYSICAL_DEVICE_TYPE_DISCRETE_GPU and chosen == null {
+                chosen = devices[i]
+                d.name = props.device_name
+            }
+        }
+        if chosen == null {
+            chosen = devices[0]
+            let mut props: vk::PhysicalDeviceProperties
+            vk::vkGetPhysicalDeviceProperties{ vk = &vkc, physical_device = devices[0], properties = &props }
+            d.name = props.device_name
+        }
+        d.physical = chosen ifnull 0
+
+        let mut qcount: u32 = 0
+        vk::vkGetPhysicalDeviceQueueFamilyProperties{ vk = &vkc, physical_device = d.physical, count = &qcount, properties = null }
+        let mut families: [16]vk::QueueFamilyProperties
+        if qcount > 16 { qcount = 16 }
+        vk::vkGetPhysicalDeviceQueueFamilyProperties{ vk = &vkc, physical_device = d.physical, count = &qcount, properties = &families[0] }
+        let mut family: ?u32 = null
+        for i in 0..qcount {
+            if family == null and (families[i].queue_flags & vk::QUEUE_GRAPHICS) != 0 { family = i }
+        }
+        d.queue_family = family ifnull { return no_graphics_queue }
+
+        vk::vkGetPhysicalDeviceMemoryProperties{ vk = &vkc, physical_device = d.physical, properties = &d.memory }
+
+        let priority: f32 = 1.0
+        let qci = vk::DeviceQueueCreateInfo{ queue_family_index = d.queue_family, queue_count = 1, queue_priorities = &priority, .. }
+        let mut dynamic = vk::PhysicalDeviceDynamicRenderingFeatures{ dynamic_rendering = 1, .. }
+        let device_exts: [1]?cstr = ["VK_KHR_swapchain"]
+        let dci = vk::DeviceCreateInfo{
+            next = @cast(*u8, &dynamic),
+            queue_create_info_count = 1, queue_create_infos = &qci,
+            enabled_extension_count = if swapchain { 1 } else { 0 },
+            enabled_extension_names = if swapchain { &device_exts[0] } else { null },
+            ..
+        }
+        try vk::check{ call = "vkCreateDevice", result = vk::vkCreateDevice{ vk = &vkc, physical_device = d.physical, create_info = &dci, allocator = null, device = &d.device } }
+        vk::vkGetDeviceQueue{ vk = &vkc, device = d.device, queue_family_index = d.queue_family, queue_index = 0, queue = &d.queue }
+
+        let pci = vk::CommandPoolCreateInfo{ flags = vk::COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER, queue_family_index = d.queue_family, .. }
+        try vk::check{ call = "vkCreateCommandPool", result = vk::vkCreateCommandPool{ vk = &vkc, device = d.device, create_info = &pci, allocator = null, pool = &d.pool } }
+        d.once_cmd = try allocate_command_buffer{ &vkc, d }
+        let fci = vk::FenceCreateInfo{ .. }
+        try vk::check{ call = "vkCreateFence", result = vk::vkCreateFence{ vk = &vkc, device = d.device, create_info = &fci, allocator = null, fence = &d.once_fence } }
+        return d
+    }
+
+    fn destroy_device { mut vkc: vk::Vk, d: Device } {
+        vk::vkDestroyFence{ vk = &vkc, device = d.device, fence = d.once_fence, allocator = null }
+        vk::vkDestroyCommandPool{ vk = &vkc, device = d.device, pool = d.pool, allocator = null }
+        vk::vkDestroyDevice{ vk = &vkc, device = d.device, allocator = null }
+        vk::vkDestroyInstance{ vk = &vkc, instance = d.instance, allocator = null }
+    }
+
+    // The device's name, for logs.
+    fn device_name { d: *Device } -> []u8 {
+        let mut n: usize = 0
+        while n < d.name.len and d.name[n] != 0 { n = n + 1 }
+        return d.name[..n]
+    }
+
+    fn allocate_command_buffer { mut vkc: vk::Vk, d: Device } -> !u64 {
+        let info = vk::CommandBufferAllocateInfo{ command_pool = d.pool, command_buffer_count = 1, .. }
+        let mut cmd: u64 = 0
+        try vk::check{ call = "vkAllocateCommandBuffers", result = vk::vkAllocateCommandBuffers{ vk = &vkc, device = d.device, allocate_info = &info, command_buffers = &cmd } }
+        return cmd
+    }
+
+    // The index of a memory type among `bits` with every flag of `want`; the first with `prefer`
+    // too if there is one.
+    fn find_memory_type { d: *Device, bits: u32, want: u32, prefer: u32 } -> !u32 {
+        let mut fallback: ?u32 = null
+        for i in 0..d.memory.memory_type_count {
+            let flags = d.memory.memory_types[i].property_flags
+            if (bits & (@as(u32, 1) << i)) != 0 and (flags & want) == want {
+                if (flags & prefer) == prefer { return i }
+                if fallback == null { fallback = i }
+            }
+        }
+        return fallback ifnull { return no_memory_type{ bits, wanted = want } }
+    }
+
+    // A buffer of `size` bytes with `usage`, in memory with `want` flags; mapped if host-visible.
+    fn create_buffer { mut vkc: vk::Vk, d: *Device, size: u64, usage: u32, want: u32, prefer: u32 } -> !Buffer {
+        let mut b = Buffer{ size, .. }
+        let info = vk::BufferCreateInfo{ size, usage, .. }
+        try vk::check{ call = "vkCreateBuffer", result = vk::vkCreateBuffer{ vk = &vkc, device = d.device, create_info = &info, allocator = null, buffer = &b.buffer } }
+        let mut req: vk::MemoryRequirements
+        vk::vkGetBufferMemoryRequirements{ vk = &vkc, device = d.device, buffer = b.buffer, requirements = &req }
+        let kind = try find_memory_type{ d, bits = req.memory_type_bits, want, prefer }
+        let alloc_info = vk::MemoryAllocateInfo{ allocation_size = req.size, memory_type_index = kind, .. }
+        try vk::check{ call = "vkAllocateMemory", result = vk::vkAllocateMemory{ vk = &vkc, device = d.device, allocate_info = &alloc_info, allocator = null, memory = &b.memory } }
+        try vk::check{ call = "vkBindBufferMemory", result = vk::vkBindBufferMemory{ vk = &vkc, device = d.device, buffer = b.buffer, memory = b.memory, offset = 0 } }
+        if (want & vk::MEMORY_PROPERTY_HOST_VISIBLE) != 0 {
+            try vk::check{ call = "vkMapMemory", result = vk::vkMapMemory{ vk = &vkc, device = d.device, memory = b.memory, offset = 0, size = vk::WHOLE_SIZE, flags = 0, data = &b.mapped } }
+        }
+        return b
+    }
+
+    fn destroy_buffer { mut vkc: vk::Vk, d: *Device, b: Buffer } {
+        if b.buffer == 0 { return }
+        if b.mapped != null { vk::vkUnmapMemory{ vk = &vkc, device = d.device, memory = b.memory } }
+        vk::vkDestroyBuffer{ vk = &vkc, device = d.device, buffer = b.buffer, allocator = null }
+        vk::vkFreeMemory{ vk = &vkc, device = d.device, memory = b.memory, allocator = null }
+    }
+
+    // The bytes of a mapped buffer.
+    fn mapped_bytes { b: Buffer } -> []mut u8 {
+        let p = b.mapped ifnull { return slice::empty(u8){} }
+        return @slice(p, @as(usize, b.size))
+    }
+
+    // A device-local 2D image with a view of `aspect`.
+    fn create_image { mut vkc: vk::Vk, d: *Device, width: u32, height: u32, format: i32, usage: u32, aspect: u32 } -> !Image {
+        let mut im = Image{ format, width, height, .. }
+        let info = vk::ImageCreateInfo{ format, extent = vk::Extent3D{ width, height, depth = 1 }, usage, .. }
+        try vk::check{ call = "vkCreateImage", result = vk::vkCreateImage{ vk = &vkc, device = d.device, create_info = &info, allocator = null, image = &im.image } }
+        let mut req: vk::MemoryRequirements
+        vk::vkGetImageMemoryRequirements{ vk = &vkc, device = d.device, image = im.image, requirements = &req }
+        let kind = try find_memory_type{ d, bits = req.memory_type_bits, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
+        let alloc_info = vk::MemoryAllocateInfo{ allocation_size = req.size, memory_type_index = kind, .. }
+        try vk::check{ call = "vkAllocateMemory", result = vk::vkAllocateMemory{ vk = &vkc, device = d.device, allocate_info = &alloc_info, allocator = null, memory = &im.memory } }
+        try vk::check{ call = "vkBindImageMemory", result = vk::vkBindImageMemory{ vk = &vkc, device = d.device, image = im.image, memory = im.memory, offset = 0 } }
+        let vinfo = vk::ImageViewCreateInfo{
+            image = im.image, format,
+            subresource_range = vk::ImageSubresourceRange{ aspect_mask = aspect, .. },
+            ..
+        }
+        try vk::check{ call = "vkCreateImageView", result = vk::vkCreateImageView{ vk = &vkc, device = d.device, create_info = &vinfo, allocator = null, view = &im.view } }
+        return im
+    }
+
+    fn destroy_image { mut vkc: vk::Vk, d: *Device, im: Image } {
+        if im.image == 0 { return }
+        vk::vkDestroyImageView{ vk = &vkc, device = d.device, view = im.view, allocator = null }
+        vk::vkDestroyImage{ vk = &vkc, device = d.device, image = im.image, allocator = null }
+        vk::vkFreeMemory{ vk = &vkc, device = d.device, memory = im.memory, allocator = null }
+    }
+
+    // Starts recording the one-shot command buffer.
+    fn begin_once { mut vkc: vk::Vk, d: *Device } -> !u64 {
+        try vk::check{ call = "vkResetCommandBuffer", result = vk::vkResetCommandBuffer{ vk = &vkc, cmd = d.once_cmd, flags = 0 } }
+        let begin = vk::CommandBufferBeginInfo{ flags = vk::COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT, .. }
+        try vk::check{ call = "vkBeginCommandBuffer", result = vk::vkBeginCommandBuffer{ vk = &vkc, cmd = d.once_cmd, begin_info = &begin } }
+        return d.once_cmd
+    }
+
+    // Submits the one-shot command buffer and waits for it.
+    fn end_once { mut vkc: vk::Vk, d: *Device } -> ! {
+        try vk::check{ call = "vkEndCommandBuffer", result = vk::vkEndCommandBuffer{ vk = &vkc, cmd = d.once_cmd } }
+        let submit = vk::SubmitInfo{ command_buffer_count = 1, command_buffers = &d.once_cmd, .. }
+        try vk::check{ call = "vkQueueSubmit", result = vk::vkQueueSubmit{ vk = &vkc, queue = d.queue, submit_count = 1, submits = &submit, fence = d.once_fence } }
+        try vk::check{ call = "vkWaitForFences", result = vk::vkWaitForFences{ vk = &vkc, device = d.device, fence_count = 1, fences = &d.once_fence, wait_all = 1, timeout = vk::TIMEOUT_FOREVER } }
+        try vk::check{ call = "vkResetFences", result = vk::vkResetFences{ vk = &vkc, device = d.device, fence_count = 1, fences = &d.once_fence } }
+    }
+
+    // One image layout transition, with the stages and accesses on each side.
+    fn transition {
+        mut vkc: vk::Vk, cmd: u64, image: u64, aspect: u32, old_layout: i32, new_layout: i32,
+        src_stage: u32, src_access: u32, dst_stage: u32, dst_access: u32,
+    } {
+        let barrier = vk::ImageMemoryBarrier{
+            src_access_mask = src_access, dst_access_mask = dst_access, old_layout, new_layout, image,
+            subresource_range = vk::ImageSubresourceRange{ aspect_mask = aspect, .. },
+            ..
+        }
+        vk::vkCmdPipelineBarrier{
+            vk = &vkc, cmd, src_stage_mask = src_stage, dst_stage_mask = dst_stage, dependency_flags = 0,
+            memory_barrier_count = 0, memory_barriers = null, buffer_memory_barrier_count = 0, buffer_memory_barriers = null,
+            image_memory_barrier_count = 1, image_memory_barriers = &barrier,
+        }
+    }
+}

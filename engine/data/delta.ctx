@@ -1,0 +1,251 @@
+// data: deltas and saves (PLAN.md, Saves). A save is the difference between the tables now and
+// the **baseline**, the tables as loaded from authored records:
+//
+//   header { schema = 1 runtime_ids = 3 }          // the game's schema version, runtime IDs handed out
+//   set #2001 transform { pos = (...) rot = (...) } // a component that differs, or is new: whole
+//   remove #2004 quest_state {}                     // a component the entity no longer has
+//   tombstone #2003 {}                              // a destroyed authored entity: all its rows go
+//
+// Changes are sorted by ID, then in the order the game diffed its tables. The same reader reads
+// it, so a hand-written file is a playtest start state; there `@name` may stand for an ID, in the
+// ID's place and in fields.
+//
+// Save:  delta = new_delta; for each table: diff_table; diff_tombstones; save_delta.
+// Load:  tables = baseline from authored records; delta = load_delta; resolve_delta (drops
+//        changes to authored entities that no longer exist, listing them in delta.dropped);
+//        apply_tombstones; for each table: apply_table.
+// Dump:  delta = new_delta; for each table: dump_table; save_delta: every row, same form.
+//
+// A component has a **codec**: its kind (the name in `set #id kind`) and two fns, one reading a
+// record's fields into a row, one writing a row's fields with the builders (record.ctx).
+namespace data {
+    struct Codec(T) {
+        kind: []u8,
+        read: fn{ rec: Record } -> !T from rec,     // the row (or its error) may point into the record
+        write: fn{ row: T, mut b: Builder } -> !,
+    }
+
+    // The tag of a destroyed authored entity, in a `Table(Tombstone, S)`.
+    struct Tombstone {}
+
+    enum Op: u8 { set, remove, tombstone }
+
+    // One change: `rec` is its record as written (`set #2001 transform { ... }`), whose fields are
+    // the component's for a set.
+    struct Change { op: Op, id: Id, kind: []u8, rec: Record, seq: u32, used: bool }
+
+    struct Delta {
+        schema: i64,
+        runtime_ids: u64,
+        changes: list::List(Change, arena::Arena),
+        dropped: list::List(Id, arena::Arena),      // changes resolve_delta dropped: their entities are gone
+        heap: *mut arena::Arena,
+    }
+
+    // A delta file that isn't one: `what` says why, at the record's place.
+    error bad_delta{ file: []u8, line: u32, what: []u8 }
+
+    fn new_delta { heap: *mut arena::Arena, schema: i64, runtime_ids: u64 } -> Delta {
+        return Delta{
+            schema,
+            runtime_ids,
+            changes = list::new(Change){ realloc = arena::alloc, heap },
+            dropped = list::new(Id){ realloc = arena::alloc, heap },
+            heap,
+        }
+    }
+
+    // Records id as destroyed, if it is authored: runtime entities leave no tombstone. The game
+    // removes its rows from every table itself.
+    fn mark_destroyed(S) { mut tombstones: Table(Tombstone, S), id: Id } -> ! {
+        if is_authored{ id } { try put_row{ table = &tombstones, id, row = Tombstone{} } }
+    }
+
+    // ---- writing
+
+    // A `set` for each row of `current` that `baseline` lacks or has another (`!=`) row for, and
+    // a `remove` for each row of `baseline` that `current` lacks, unless its entity is a
+    // tombstone.
+    fn diff_table(T, S) { mut delta: Delta, codec: Codec(T), current: Table(T, S), baseline: Table(T, S), tombstones: Table(Tombstone, S) } -> ! {
+        for id in view_ids{ table = current } {
+            let row = get_row{ table = current, id } ifnull { continue }
+            if get_row{ table = baseline, id } is some{ value = old } {
+                if old == row { continue }
+            }
+            try add_set{ &delta, codec, id, row }
+        }
+        for id in view_ids{ table = baseline } {
+            if has_row{ table = current, id } or has_row{ table = tombstones, id } { continue }
+            let rec = Record{ kind = "remove", id, name = codec.kind, fields = slice::empty(Field){}, .. }
+            try add_change{ &delta, op = Op::remove, id, kind = codec.kind, rec }
+        }
+    }
+
+    fn diff_tombstones(S) { mut delta: Delta, tombstones: Table(Tombstone, S) } -> ! {
+        for id in view_ids{ table = tombstones } {
+            let rec = Record{ kind = "tombstone", id, fields = slice::empty(Field){}, .. }
+            try add_change{ &delta, op = Op::tombstone, id, kind = "", rec }
+        }
+    }
+
+    // A `set` for every row: the table in full, for `--dump`.
+    fn dump_table(T, S) { mut delta: Delta, codec: Codec(T), table: Table(T, S) } -> ! {
+        for id in view_ids{ table } {
+            let row = get_row{ table, id } ifnull { continue }
+            try add_set{ &delta, codec, id, row }
+        }
+    }
+
+    fn add_set(T) { mut delta: Delta, codec: Codec(T), id: Id, row: T } -> ! {
+        let mut b = new_builder{ heap = delta.heap }
+        try codec.write{ row, &b }
+        let rec = try finish_record{ &b, kind = "set", id, name = codec.kind }
+        try add_change{ &delta, op = Op::set, id, kind = codec.kind, rec }
+    }
+
+    fn add_change { mut delta: Delta, op: Op, id: Id, kind: []u8, rec: Record } -> ! {
+        let seq = @as(u32, delta.changes.len)
+        try list::push{ list = &delta.changes, item = Change{ op, id, kind, rec, seq, used = false } }
+    }
+
+    // Notes each change with its entity's authored name, so a save names records by ID and name
+    // (`set #2101 transform { ... }  // lantern_in_mine`).
+    fn name_changes { mut delta: Delta, authored: RecordSet } {
+        for &change in list::items{ list = delta.changes } {
+            if find_record{ set = authored, id = change.id } is some{ value = rec } {
+                change.rec.note = rec.name
+            }
+        }
+    }
+
+    fn count_changes { delta: Delta } -> usize {
+        return delta.changes.len
+    }
+
+    // The delta as text: the header, then the changes by ID.
+    fn write_delta(S) { mut b: utf8::Builder(S), mut delta: Delta } -> ! {
+        sort_items(Change){ items = list::items{ list = delta.changes }, less = is_change_before }
+        let mut head = new_builder{ heap = delta.heap }
+        try put_int{ b = &head, field = "schema", v = delta.schema }
+        try put_int{ b = &head, field = "runtime_ids", v = @as(i64, delta.runtime_ids) }
+        let header = try finish_record{ b = &head, kind = "header", id = NONE, name = "" }
+        try write_record{ &b, rec = header }
+        for change in list::items{ list = delta.changes } {
+            try write_record{ &b, rec = change.rec }
+        }
+    }
+
+    fn is_change_before { a: Change, b: Change } -> bool {
+        if a.id != b.id { return a.id < b.id }
+        return a.seq < b.seq
+    }
+
+    // Writes the delta to the file at `path`, through the delta's arena.
+    fn save_delta { mut fs: Fs, path: []u8, mut delta: Delta } -> ! {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = delta.heap }
+        try write_delta{ &b, &delta }
+        _ = try fs::write_all{ &fs, path, bytes = list::items{ list = b.bytes } }
+    }
+
+    // ---- reading
+
+    // A delta from its text. The records point into `text`: keep it as long as the delta.
+    fn read_delta { heap: *mut arena::Arena, file: []u8, text: []u8 } -> !Delta {
+        let records = try read_records{ heap, file, text }
+        if records.len == 0 or records[0].kind != "header" {
+            let line: u32 = if records.len == 0 { 1 } else { records[0].line }
+            return bad_delta{ file, line, what = "a delta starts with `header { schema = N runtime_ids = N }`" }
+        }
+        let head = records[0]
+        let schema = try get_int{ rec = head, field = "schema" }
+        let runtime_ids = try get_int{ rec = head, field = "runtime_ids" }
+        if runtime_ids < 0 { return bad_delta{ file, line = head.line, what = "runtime_ids is 0 or more" } }
+        let mut delta = new_delta{ heap, schema, runtime_ids = @as(u64, runtime_ids) }
+        for rec in records[1..] {
+            let op = if rec.kind == "set" { Op::set } else if rec.kind == "remove" { Op::remove } else if rec.kind == "tombstone" { Op::tombstone } else {
+                return bad_delta{ file, line = rec.line, what = "a change is `set`, `remove` or `tombstone`" }
+            }
+            if rec.id == NONE and rec.id_name.len == 0 {
+                return bad_delta{ file, line = rec.line, what = "a change names its entity: #id or @name" }
+            }
+            if op != Op::tombstone and rec.name.len == 0 {
+                return bad_delta{ file, line = rec.line, what = "`set` and `remove` name a component kind after the entity" }
+            }
+            try add_change{ &delta, op, id = rec.id, kind = rec.name, rec }
+        }
+        return delta
+    }
+
+    fn load_delta { mut fs: Fs, heap: *mut arena::Arena, path: []u8 } -> !Delta {
+        let text = try fs::read_all{ &fs, realloc = arena::alloc, heap, path }
+        return read_delta{ heap, file = path, text }
+    }
+
+    // Resolves `@name`s against the authored records (an unknown name is an error: only a
+    // hand-written file has them), then drops each change to an authored entity the records no
+    // longer have, listing its ID in `delta.dropped` (PLAN.md, Versioning). Runtime entities are
+    // never stale.
+    fn resolve_delta { mut delta: Delta, authored: RecordSet } -> ! {
+        let changes = list::items{ list = delta.changes }
+        let mut kept: usize = 0
+        for c in changes {
+            let mut change = c
+            change.id = try resolve_record{ set = authored, rec = change.rec }
+            change.rec.id = change.id
+            change.rec.id_name = ""
+            if is_authored{ id = change.id } and not has_record{ set = authored, id = change.id } {
+                let mut seen = false
+                for d in list::items{ list = delta.dropped } {
+                    if d == change.id { seen = true }
+                }
+                if not seen { try list::push{ list = &delta.dropped, item = change.id } }
+                continue
+            }
+            changes[kept] = change
+            kept = kept + 1
+        }
+        delta.changes.len = kept
+    }
+
+    fn apply_tombstones(S) { mut tombstones: Table(Tombstone, S), mut delta: Delta } -> ! {
+        for &change in list::items{ list = delta.changes } {
+            if change.op != Op::tombstone { continue }
+            try put_row{ table = &tombstones, id = change.id, row = Tombstone{} }
+            change.used = true
+        }
+    }
+
+    // Applies the changes of the codec's kind, in the delta's order, then removes the rows of
+    // tombstoned entities: a tombstone wins over a `set` of the same entity. A `set` whose fields
+    // the codec can't read fails with the codec's error, which names the entity and the kind.
+    fn apply_table(T, S) { mut table: Table(T, S), mut delta: Delta, codec: Codec(T) } -> ! {
+        for &change in list::items{ list = delta.changes } {
+            if change.kind != codec.kind { continue }
+            match change.op {
+                set => {
+                    let row = try codec.read{ rec = change.rec }
+                    try put_row{ &table, id = change.id, row }
+                    change.used = true
+                }
+                remove => {
+                    _ = remove_row{ &table, id = change.id }
+                    change.used = true
+                }
+                tombstone => {}
+            }
+        }
+        for change in list::items{ list = delta.changes } {
+            if change.op == Op::tombstone { _ = remove_row{ &table, id = change.id } }
+        }
+    }
+
+    // Changes no apply_table or apply_tombstones took: kinds the game no longer has. A game logs
+    // them by ID and kind.
+    fn count_unused { delta: Delta } -> usize {
+        let mut n: usize = 0
+        for c in list::items{ list = delta.changes } {
+            if not c.used { n = n + 1 }
+        }
+        return n
+    }
+}

@@ -1,0 +1,130 @@
+namespace data_tests {
+    const DEFS: []u8 =
+        \\item #1001 lantern { mesh = @mesh_lantern }
+        \\mesh #101 mesh_lantern { file = "lantern.glb" }
+    const CELL: []u8 =
+        \\placement #2001 lantern_in_mine { def = @lantern, extra = [@mesh_lantern, { deep = @lantern }] }
+        \\placement #2002 { def = #1001 }
+
+    #test
+    fn names_resolve_across_texts { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut set = data::new_record_set{ heap = &a }
+        try data::add_text{ &set, file = "defs.rec", text = DEFS }
+        try data::add_text{ &set, file = "cell.rec", text = CELL }
+        try data::resolve_names{ &set }
+        @expect(&t, data::count_records{ set } == 4)
+        let p = data::find_named{ set, name = "lantern_in_mine" } ifnull { @require(&t, false); return }
+        @expect(&t, try data::get_id{ rec = p, field = "def" } == @as(data::Id, 0x1001))
+        let extra = try data::get_list{ rec = p, field = "extra" }
+        @require(&t, extra.len == 2)
+        @expect(&t, data::unpack_id{ v = extra[0] } == @as(data::Id, 0x101))
+        let deep = data::unpack_block{ owner = p, field = "extra", v = extra[1] } ifnull { @require(&t, false); return }
+        @expect(&t, try data::get_id{ rec = deep, field = "deep" } == @as(data::Id, 0x1001))
+        let item = data::find_record{ set, id = @as(data::Id, 0x1001) } ifnull { @require(&t, false); return }
+        @expect(&t, try data::get_id{ rec = item, field = "mesh" } == @as(data::Id, 0x101))
+        @expect(&t, data::find_id_of{ set, name = "mesh_lantern" } == @as(data::Id, 0x101))
+        @expect(&t, data::has_record{ set, id = @as(data::Id, 0x2002) })
+        @expect(&t, data::find_named{ set, name = "nobody" } == null)
+    }
+
+    #test
+    fn records_of_a_kind_come_in_file_order { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut set = data::new_record_set{ heap = &a }
+        try data::add_text{ &set, file = "cell.rec", text = CELL }
+        try data::add_text{ &set, file = "defs.rec", text = DEFS }
+        try data::resolve_names{ &set }
+        let mut at: usize = 0
+        let first = data::next_of_kind{ set, kind = "placement", &at } ifnull { @require(&t, false); return }
+        let second = data::next_of_kind{ set, kind = "placement", &at } ifnull { @require(&t, false); return }
+        @expect(&t, first.id == @as(data::Id, 0x2001))
+        @expect(&t, second.id == @as(data::Id, 0x2002))
+        @expect(&t, data::next_of_kind{ set, kind = "placement", &at } == null)
+        let all = data::all_records{ set }
+        @expect(&t, all[3].kind == "mesh")
+    }
+
+    #test
+    fn an_unknown_name_names_its_place { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut set = data::new_record_set{ heap = &a }
+        try data::add_text{ &set, file = "cell.rec", text = "placement #1 p {\n    def = @nothing\n}" }
+        let r = data::resolve_names{ &set }
+        @expect(&t, r is data::unknown_name)
+        if r is data::unknown_name{ file, line, column, name } {
+            @expect(&t, line == 2)
+            @expect(&t, column == 11)
+            @expect(&t, file == "cell.rec")
+            @expect(&t, name == "nothing")
+        }
+    }
+
+    #test
+    fn duplicates_are_errors { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut set = data::new_record_set{ heap = &a }
+        try data::add_text{ &set, file = "a.rec", text = "item #1 one {}\nitem #2 two {}" }
+        let same_id = data::add_text{ &set, file = "b.rec", text = "item #3 three {}\nitem #2 other {}" }
+        @expect(&t, same_id is data::duplicate_id)
+        if same_id is data::duplicate_id{ file, line, first_file, first_line, id } {
+            @expect(&t, line == 2)
+            @expect(&t, first_line == 2)
+            @expect(&t, file == "b.rec")
+            @expect(&t, first_file == "a.rec")
+            @expect(&t, id == @as(data::Id, 2))
+        }
+        let same_name = data::add_text{ &set, file = "c.rec", text = "item #9 one {}" }
+        @expect(&t, same_name is data::duplicate_name)
+        let no_id = data::add_text{ &set, file = "d.rec", text = "item four {}" }
+        @expect(&t, no_id is data::missing_id)
+    }
+
+    #test
+    fn loads_a_directory_tree { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = &a }
+        try @fmt(&b, "{}/testdata", test::dir{ &t })
+        let dir: []u8 = list::items{ list = b.bytes }
+        let set = try data::load_records{ &fs, heap = &a, dir }
+        // a.rec, then sub/b.rec; notes.txt is not a record file.
+        @expect(&t, data::count_records{ set } == 3)
+        let all = data::all_records{ set }
+        @expect(&t, all[0].name == "lantern")
+        @expect(&t, all[2].name == "far_placement")
+        @expect(&t, contains{ s = all[2].file, part = "sub/b.rec" })
+        let p = data::find_named{ set, name = "far_placement" } ifnull { @require(&t, false); return }
+        @expect(&t, try data::get_id{ rec = p, field = "def" } == @as(data::Id, 0x1001))
+    }
+
+    #test
+    fn accessors_name_the_record_and_field { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let recs = try data::read_records{ heap = &a, file = "x.rec", text = "thing #42 box { n = 3000000000 s = \"text\" p = (1, 2, 3) }" }
+        let r = recs[0]
+        let missing = data::get_i32{ rec = r, field = "count" }
+        @expect(&t, missing is data::missing_field)
+        if missing is data::missing_field{ id, name, field } {
+            @expect(&t, id == @as(data::Id, 0x42))
+            @expect(&t, name == "box")
+            @expect(&t, field == "count")
+        }
+        @expect(&t, data::get_i32{ rec = r, field = "n" } is data::wrong_type)
+        @expect(&t, try data::get_int{ rec = r, field = "n" } == 3000000000)
+        @expect(&t, data::get_bool{ rec = r, field = "s" } is data::wrong_type)
+        @expect(&t, data::get_pos{ rec = r, field = "p" } is data::wrong_type)     // three numbers, not five
+        @expect(&t, try data::get_i32_or{ rec = r, field = "count", default = 7 } == 7)
+        @expect(&t, data::get_i32_or{ rec = r, field = "s", default = 7 } is data::wrong_type)
+        @expect(&t, try data::get_string_or{ rec = r, field = "title", default = "none" } == "none")
+        let v = try data::get_vec3{ rec = r, field = "p" }
+        @expect(&t, v.z == 3.0)
+        let q = try data::get_quat_or{ rec = r, field = "rot", default = math::quat::identity{} }
+        @expect(&t, q.w == 1.0)
+    }
+}

@@ -1,0 +1,10 @@
+# Third-party binaries and build outputs: never committed.
+third_party/slang-*/
+third_party/**/build/
+*.a
+*.o
+*.obj
+*.exe
+*.dll
+*.spv
+out/

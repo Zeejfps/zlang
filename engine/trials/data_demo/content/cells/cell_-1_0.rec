@@ -1,0 +1,18 @@
+// Placements in cell (-1, 0): the old mine.
+
+placement #2101 lantern_in_mine {
+    def = @lantern
+    pos = (-1, 0, 96.5, 40.25, 3.0)
+    rot = (1, 0, 0, 0)
+}
+
+placement #2102 mine_sentinel {
+    def = @sentinel
+    pos = (-1, 0, 90.0, 38.0, 4.5)
+    dormant = true                     // woken by the mine's trigger volume
+}
+
+placement #2103 mine_crate {
+    def = @crate
+    pos = (-1, 0, 92.0, 44.0, 3.0)
+}

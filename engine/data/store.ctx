@@ -1,0 +1,188 @@
+// data: the record set. Every authored record of a directory tree, by ID and by name, with
+// `@name` references resolved over the whole set (a reference may name a record in any file).
+//
+//   let mut recs = try data::reserve_arena{ &mem, size = 1 << 30 }
+//   let set = try data::load_records{ &fs, heap = &recs, dir = "content" }
+//   let lantern = data::find_named{ set, name = "lantern" } ifnull { ... }
+//
+// Files are `*.rec`, read in the order of their paths' bytes (directories as they come in that
+// order), records in file order. Every record in a set has an ID (`missing_id` otherwise); IDs and
+// names are unique across the set (`duplicate_id`, `duplicate_name`, naming both places); a name
+// is optional. Everything (file bytes, paths, records, the indexes) is in the arena given: the set
+// lives as long as it, and is freed with it.
+namespace data {
+    struct RecordSet {
+        records: list::List(Record, arena::Arena),
+        by_id: map::Map(Id, u32, arena::Arena),
+        by_name: map::Map([]u8, u32, arena::Arena),
+        heap: *mut arena::Arena,
+    }
+
+    // An arena for records over `size` bytes of address space, committed as it fills (records
+    // are many small pieces that live and die together: an arena fits them). Release it with
+    // release_arena, after everything in it is done.
+    fn reserve_arena { mut mem: Mem, size: usize } -> !arena::Arena {
+        let buf = mem::reserve{ &mem, size } ifnull { return alloc::out_of_memory }
+        return arena::new{ buf }
+    }
+
+    fn release_arena { mut mem: Mem, mut a: arena::Arena } {
+        mem::release{ &mem, pages = a.buf }
+        a = arena::new{ buf = slice::empty(u8){} }
+    }
+
+    fn new_record_set { heap: *mut arena::Arena } -> RecordSet {
+        return RecordSet{
+            records = list::new(Record){ realloc = arena::alloc, heap },
+            by_id = map::make(Id, u32){ realloc = arena::alloc, heap },
+            by_name = map::make([]u8, u32){ realloc = arena::alloc, heap },
+            heap,
+        }
+    }
+
+    // Every `*.rec` file under `dir`, at any depth, names resolved.
+    fn load_records { mut fs: Fs, heap: *mut arena::Arena, dir: []u8 } -> !RecordSet {
+        let mut set = new_record_set{ heap }
+        try add_dir{ &fs, &set, dir }
+        try resolve_names{ &set }
+        return set
+    }
+
+    fn add_dir { mut fs: Fs, mut set: RecordSet, dir: []u8 } -> ! {
+        let names = try fs::list{ &fs, realloc = arena::alloc, heap = set.heap, path = dir }
+        for name in names {
+            let mut b = utf8::builder{ realloc = arena::alloc, heap = set.heap }
+            try utf8::push_bytes{ &b, s = dir }
+            try utf8::push_bytes{ &b, s = "/" }
+            try utf8::push_bytes{ &b, s = name }
+            let path = try list::take{ list = &b.bytes }
+            if ends_with{ s = name, suffix = ".rec" } {
+                let text = try fs::read_all{ &fs, realloc = arena::alloc, heap = set.heap, path }
+                try add_text{ &set, file = path, text }
+            } else {
+                // A directory, or a file of another kind, which listing tells apart.
+                add_dir{ &fs, &set, dir = path } iferr err{ error } {
+                    if not (error is fs::not_directory) { return error }
+                }
+            }
+        }
+    }
+
+    // Reads one text into the set. The records point into `text`: it must live as long as the
+    // set (read it into the set's arena, or give a literal). Names stay unresolved until
+    // `resolve_names`.
+    fn add_text { mut set: RecordSet, file: []u8, text: []u8 } -> ! {
+        let records = try read_records{ heap = set.heap, file, text }
+        try add_records{ &set, records }
+    }
+
+    fn add_records { mut set: RecordSet, records: []Record } -> ! {
+        for rec in records {
+            if rec.id == NONE { return missing_id{ file = rec.file, line = rec.line, kind = rec.kind } }
+            let at = @as(u32, set.records.len)
+            if map::get{ m = set.by_id, key = rec.id } is some{ value = first } {
+                let other = set.records.items[first]
+                return duplicate_id{ file = rec.file, line = rec.line, id = rec.id, first_file = other.file, first_line = other.line }
+            }
+            if rec.name.len > 0 {
+                if map::get{ m = set.by_name, key = rec.name } is some{ value = first } {
+                    let other = set.records.items[first]
+                    return duplicate_name{ file = rec.file, line = rec.line, name = rec.name, first_file = other.file, first_line = other.line }
+                }
+            }
+            try list::push{ list = &set.records, item = rec }
+            try map::put{ m = &set.by_id, key = rec.id, value = at }
+            if rec.name.len > 0 { try map::put{ m = &set.by_name, key = rec.name, value = at } }
+        }
+    }
+
+    // Gives every `@name` in the set's records the ID of the record with that name.
+    fn resolve_names { mut set: RecordSet } -> ! {
+        for rec in list::items{ list = set.records } {
+            _ = try resolve_record{ set, rec }
+        }
+    }
+
+    // Resolves the `@name`s in one record against the set: in its fields, at any depth, and in
+    // its ID's place (a hand-written delta's `set @lantern_in_mine transform { ... }`). The
+    // record's fields are changed in place; its ID's is returned (the record's own ID if it
+    // names none). Fails with unknown_name, naming the file, line and column of the reference.
+    fn resolve_record { set: RecordSet, rec: Record } -> !Id {
+        for &f in rec.fields {
+            try resolve_value{ set, rec, v = &f.value }
+        }
+        if rec.id_name.len == 0 { return rec.id }
+        return find_id_of{ set, name = rec.id_name } ifnull {
+            return unknown_name{ file = rec.file, line = rec.line, column = rec.column, name = rec.id_name }
+        }
+    }
+
+    fn resolve_value { set: RecordSet, rec: Record, mut v: Value } -> ! {
+        match v {
+            ref{ name, line, column } => {
+                let id = find_id_of{ set, name } ifnull { return unknown_name{ file = rec.file, line, column, name } }
+                v = Value::ref{ name, id, line, column }
+            }
+            tuple{ items } => {
+                for &item in items { try resolve_value{ set, rec, v = &item } }
+            }
+            list{ items } => {
+                for &item in items { try resolve_value{ set, rec, v = &item } }
+            }
+            block{ fields } => {
+                for &f in fields { try resolve_value{ set, rec, v = &f.value } }
+            }
+            else => {}
+        }
+    }
+
+    // ---- lookups
+
+    fn find_record { set: RecordSet, id: Id } -> ?Record {
+        let at = map::get{ m = set.by_id, key = id } ifnull { return null }
+        return set.records.items[at]
+    }
+
+    fn find_named { set: RecordSet, name: []u8 } -> ?Record {
+        let at = map::get{ m = set.by_name, key = name } ifnull { return null }
+        return set.records.items[at]
+    }
+
+    fn find_id_of { set: RecordSet, name: []u8 } -> ?Id {
+        let at = map::get{ m = set.by_name, key = name } ifnull { return null }
+        return set.records.items[at].id
+    }
+
+    fn has_record { set: RecordSet, id: Id } -> bool {
+        return map::has{ m = set.by_id, key = id }
+    }
+
+    fn count_records { set: RecordSet } -> usize {
+        return set.records.len
+    }
+
+    // Every record, in file order.
+    fn all_records { set: RecordSet } -> []Record {
+        return list::items{ list = set.records }
+    }
+
+    // The next record of `kind` at or after `at`, in file order; `at` moves past it.
+    //
+    //   let mut at: usize = 0
+    //   while true {
+    //       let rec = data::next_of_kind{ set, kind = "placement", &at } ifnull { break }
+    //       ...
+    //   }
+    fn next_of_kind { set: RecordSet, kind: []u8, mut at: usize } -> ?Record {
+        while at < set.records.len {
+            let rec = set.records.items[at]
+            at = at + 1
+            if rec.kind == kind { return rec }
+        }
+        return null
+    }
+
+    fn ends_with { s: []u8, suffix: []u8 } -> bool {
+        return s.len >= suffix.len and s[s.len - suffix.len..] == suffix
+    }
+}

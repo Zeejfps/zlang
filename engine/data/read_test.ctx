@@ -1,0 +1,207 @@
+namespace data_tests {
+    const SAMPLE: []u8 =
+        \\// a comment line
+        \\item #1001 lantern {
+        \\    title = "Mara's \"old\" lantern\n\u{e9}"   // trailing comment
+        \\    mesh = @mesh_lantern
+        \\    weight = 0.8
+        \\    big = -12e3
+        \\    count = -42
+        \\    quest_item = true
+        \\    owner = #0
+        \\    pos = (-1, 0, 96.5, 40.25, 3.0)
+        \\    tags = ["a", "b",]
+        \\    light = { color = (0.4, 0.7, 1.0), radius = 6.0 }
+        \\    nodes = [ { line = "hi", choices = [ { text = "ok" } ] }, { line = "bye" } ]
+        \\    far = inf
+        \\    near = -inf
+        \\}
+        \\placement #2001 { def = @lantern, pos = (0, 0, 1, 2, 3) }
+        \\mesh #10 mesh_lantern {}
+
+    #test
+    fn reads_records_and_their_values { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let recs = try data::read_records{ heap = &a, file = "sample.rec", text = SAMPLE }
+        @require(&t, recs.len == 3)
+        let r = recs[0]
+        @expect(&t, r.kind == "item")
+        @expect(&t, r.id == @as(data::Id, 0x1001))
+        @expect(&t, r.name == "lantern")
+        @expect(&t, r.line == 2)
+        @expect(&t, r.column == 1)
+        @expect(&t, try data::get_string{ rec = r, field = "title" } == "Mara's \"old\" lantern\n\xC3\xA9")
+        @expect(&t, try data::get_f32{ rec = r, field = "weight" } == 0.8)
+        @expect(&t, try data::get_f64{ rec = r, field = "big" } == -12000.0)
+        @expect(&t, try data::get_int{ rec = r, field = "count" } == -42)
+        @expect(&t, try data::get_bool{ rec = r, field = "quest_item" })
+        @expect(&t, try data::get_id{ rec = r, field = "owner" } == data::NONE)
+        let p = try data::get_pos{ rec = r, field = "pos" }
+        @expect(&t, p.cx == -1 and p.cy == 0 and p.x == 96.5 and p.y == 40.25 and p.z == 3.0)
+        let tags = try data::get_list{ rec = r, field = "tags" }
+        @require(&t, tags.len == 2)
+        @expect(&t, data::unpack_string{ v = tags[1] } == "b")
+        let light = try data::get_block{ rec = r, field = "light" }
+        @expect(&t, try data::get_f32{ rec = light, field = "radius" } == 6.0)
+        let color = try data::get_vec3{ rec = light, field = "color" }
+        @expect(&t, color.y == 0.7)
+        let nodes = try data::get_list{ rec = r, field = "nodes" }
+        @require(&t, nodes.len == 2)
+        let first = data::unpack_block{ owner = r, field = "nodes", v = nodes[0] } ifnull { @require(&t, false); return }
+        let choices = try data::get_list{ rec = first, field = "choices" }
+        @expect(&t, choices.len == 1)
+        @expect(&t, try data::get_f64{ rec = r, field = "far" } > 1e308)
+        @expect(&t, try data::get_f64{ rec = r, field = "near" } < -1e308)
+        // An unresolved @name is no ID yet.
+        @expect(&t, data::get_id{ rec = r, field = "mesh" } is data::wrong_type)
+        @expect(&t, recs[1].name == "")
+        @expect(&t, recs[1].line == 17)
+        @expect(&t, recs[2].fields.len == 0)
+    }
+
+    // The syntax error a text gives, or null if it reads.
+    fn syntax_of { mut mem: Mem, text: []u8 } -> ?At {
+        let mut a = data::reserve_arena{ &mem, size = 1 << 20 } iferr { return null }
+        defer data::release_arena{ &mem, &a }
+        _ = data::read_records{ heap = &a, file = "bad.rec", text } iferr err{ error } {
+            if error is data::syntax{ line, column } { return At{ line, column } }
+            return At{ line = 0, column = 0 }
+        }
+        return null
+    }
+
+    struct At { line: u32, column: u32 }
+
+    fn contains { s: []u8, part: []u8 } -> bool {
+        if part.len > s.len { return false }
+        for i in 0..s.len - part.len + 1 {
+            if s[i..i + part.len] == part { return true }
+        }
+        return false
+    }
+
+    #test
+    fn syntax_errors_name_line_and_column { mut t: Test, mut mem: Mem } {
+        @expect(&t, syntax_of{ &mem, text = "item #1 a {\n  x 1\n}" } == At{ line = 2, column = 5 })        // no '='
+        @expect(&t, syntax_of{ &mem, text = "item #1 a {\n  x = \n}" } == At{ line = 3, column = 1 })       // no value
+        @expect(&t, syntax_of{ &mem, text = "item #1 a { x = \"open\n}" } == At{ line = 1, column = 17 })    // unclosed string
+        @expect(&t, syntax_of{ &mem, text = "item #1 a { x = \"a\\qb\" }" } == At{ line = 1, column = 19 })  // bad escape
+        @expect(&t, syntax_of{ &mem, text = "item #1g a {}" } == At{ line = 1, column = 6 })                // bad ID
+        @expect(&t, syntax_of{ &mem, text = "item #1 a { n = 99999999999999999999 }" } == At{ line = 1, column = 17 })
+        @expect(&t, syntax_of{ &mem, text = "item #1 a { n = 12ab }" } == At{ line = 1, column = 17 })
+        @expect(&t, syntax_of{ &mem, text = "item #1 a { n = 1.e5 }" } == At{ line = 1, column = 17 })
+        @expect(&t, syntax_of{ &mem, text = "item #1 a { x = 1 x = 2 }" } == At{ line = 1, column = 19 })   // field twice
+        @expect(&t, syntax_of{ &mem, text = "item #1 a x = 1" } == At{ line = 1, column = 11 })             // no '{'
+        @expect(&t, syntax_of{ &mem, text = "item #1 a { p = (1, \"s\") }" } == At{ line = 1, column = 21 }) // tuple of numbers
+        @expect(&t, syntax_of{ &mem, text = "item #1 a { l = [1 2] }" } == At{ line = 1, column = 20 })     // no ','
+        @expect(&t, syntax_of{ &mem, text = "item #1 a { x = maybe }" } == At{ line = 1, column = 17 })
+        @expect(&t, syntax_of{ &mem, text = "item #1 a { x = 1" } == At{ line = 1, column = 18 })           // end of file
+        @expect(&t, syntax_of{ &mem, text = "{ x = 1 }" } == At{ line = 1, column = 1 })                    // no kind
+        // '#' starts an ID, never a comment.
+        @expect(&t, syntax_of{ &mem, text = "item #1 a {}\n# a comment?\n" } == At{ line = 2, column = 1 })
+        @expect(&t, syntax_of{ &mem, text = "item #1 a {} // a comment\n" } == null)
+    }
+
+    // Every prefix of the sample, and the sample with each byte replaced by each of a few
+    // troublesome ones, reads or fails with an error: never a panic.
+    #test
+    fn broken_text_never_panics { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let copy = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &a, count = SAMPLE.len }
+        let mut failed: usize = 0
+        let mut read: usize = 0
+        for n in 0..SAMPLE.len + 1 {
+            let m = arena::mark{ heap = a }
+            if data::read_records{ heap = &a, file = "cut.rec", text = SAMPLE[..n] } is ok { read = read + 1 } else { failed = failed + 1 }
+            arena::restore{ heap = &a, to = m }
+        }
+        let bad: []u8 = "\"\\{}[]()#@=,-.e/\n\xff"
+        for i in 0..SAMPLE.len {
+            for c in bad {
+                slice::copy(u8){ dst = copy, src = SAMPLE }
+                copy[i] = c
+                let m = arena::mark{ heap = a }
+                let text: []u8 = copy
+                if data::read_records{ heap = &a, file = "flip.rec", text } is ok { read = read + 1 } else { failed = failed + 1 }
+                arena::restore{ heap = &a, to = m }
+            }
+        }
+        @expect(&t, failed > 0)
+        @expect(&t, read > 0)
+    }
+
+    #test
+    fn deep_nesting_is_an_error_not_a_crash { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 1 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = &a }
+        try utf8::push_bytes{ &b, s = "x #1 { v = " }
+        for _ in 0..200 { try utf8::push_bytes{ &b, s = "[" } }
+        let text: []u8 = list::items{ list = b.bytes }
+        @expect(&t, syntax_of{ &mem, text } == At{ line = 1, column = 75 })
+    }
+
+    #test
+    fn written_records_read_back_equal { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let recs = try data::read_records{ heap = &a, file = "sample.rec", text = SAMPLE }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = &a }
+        try data::write_records{ &b, records = recs }
+        let text: []u8 = list::items{ list = b.bytes }
+        let again = try data::read_records{ heap = &a, file = "written.rec", text }
+        @require(&t, again.len == recs.len)
+        for r at i in recs {
+            @expect(&t, data::equal_records{ a = r, b = again[i] })
+        }
+        // Writing what was read gives the same text: the order is the records'.
+        let mut b2 = utf8::builder{ realloc = arena::alloc, heap = &a }
+        try data::write_records{ b = &b2, records = again }
+        let text2: []u8 = list::items{ list = b2.bytes }
+        @expect(&t, text2 == text)
+    }
+
+    #test
+    fn built_records_round_trip { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut b = data::new_builder{ heap = &a }
+        try data::put_f32{ &b, field = "weight", v = 0.8 }
+        try data::put_f32{ &b, field = "third", v = 1.0 / 3.0 }
+        try data::put_f64{ &b, field = "nan", v = math::f64_from_bits{ bits = 0x7ff8000000000000 } }
+        try data::put_string{ &b, field = "s", v = "tab\there \"q\" \\ \x01 end" }
+        try data::put_pos{ &b, field = "pos", v = world::Pos{ cx = -3, cy = 7, x = 0.1, y = 127.99, z = -2.5 } }
+        try data::put_quat{ &b, field = "rot", v = math::Quat{ w = 0.7071068, x = 0.0, y = 0.0, z = 0.7071068 } }
+        try data::put_id{ &b, field = "owner", v = @as(data::Id, 0x8000000000000009) }
+        let mut inner = data::new_builder{ heap = &a }
+        try data::put_bool{ b = &inner, field = "on", v = false }
+        let fields = try data::take_fields{ b = &inner }
+        try data::put_block{ &b, field = "light", fields }
+        let items: [2]data::Value = [data::Value::int{ v = 1 }, data::Value::block{ fields }]
+        try data::put_list{ &b, field = "mixed", items = items[..] }
+        let rec = try data::finish_record{ &b, kind = "thing", id = @as(data::Id, 0x77), name = "built" }
+        let mut out = utf8::builder{ realloc = arena::alloc, heap = &a }
+        try data::write_record{ b = &out, rec }
+        let text: []u8 = list::items{ list = out.bytes }
+        let back = try data::read_records{ heap = &a, file = "built.rec", text }
+        @require(&t, back.len == 1)
+        @expect(&t, data::equal_records{ a = rec, b = back[0] })
+        @expect(&t, try data::get_f32{ rec = back[0], field = "weight" } == 0.8)
+        @expect(&t, try data::get_f32{ rec = back[0], field = "third" } == 1.0 / 3.0)
+        // Short f32s are written short.
+        @expect(&t, contains{ s = text, part = "weight = 0.8\n" })
+    }
+
+    #test
+    fn unwritable_names_are_errors { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 1 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut b = data::new_builder{ heap = &a }
+        try data::put_int{ &b, field = "bad name", v = 1 }
+        let rec = try data::finish_record{ &b, kind = "thing", id = @as(data::Id, 1), name = "" }
+        let mut out = utf8::builder{ realloc = arena::alloc, heap = &a }
+        @expect(&t, data::write_record{ b = &out, rec } is data::unwritable)
+    }
+}

@@ -1,0 +1,25 @@
+// The quest and its dialogue: content is data (PLAN.md, Scripting).
+
+quest #3001 lost_lantern {
+    title = "The Lost Lantern"
+    giver = @mara
+    stages = [
+        { stage = 0, text = "Talk to Warden Mara." },
+        { stage = 1, text = "Find Mara's lantern in the old mine." },
+        { stage = 2, text = "Bring the lantern back to Mara." },
+        { stage = 3, text = "Done.", ends = true },
+    ]
+}
+
+dialogue #4001 mara_greeting {
+    speaker = @mara
+    nodes = [
+        {
+            line = "The mine took my lantern, and the dark took the mine.\nWill you fetch it?"
+            choices = [
+                { text = "I'll find it.", sets_stage = 1, quest = @lost_lantern },
+                { text = "Not now.", ends = true },
+            ]
+        },
+    ]
+}

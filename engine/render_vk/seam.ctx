@@ -1,0 +1,53 @@
+// The render seam's functions, as this backend provides them (engine/render/render.ctx says
+// what they are; contract.ctx checks their signatures). A Metal backend declares the same names.
+namespace render {
+    // Permission to draw: Vulkan, and SDL for the window. `main` receives it.
+    capability Gpu { ..vk::Vk, ..sdl::Sdl }
+
+    // The renderer: all GPU state, owned by `main` and passed down.
+    type Renderer = rvk::Backend
+
+    // Opens a renderer as `config` says: a window, or headless none.
+    fn create { gpu: Gpu, mut fs: Fs, mut mem: Mem, config: Config } -> !Renderer {
+        return rvk::create{ gpu, &fs, &mem, config }
+    }
+
+    // Waits for the GPU, then frees everything and closes the window.
+    fn destroy { mut r: Renderer } { rvk::destroy{ b = &r } }
+
+    // Uploads a mesh; the result names it in Instances until the renderer is destroyed.
+    fn upload_mesh { mut r: Renderer, mesh: MeshData } -> !MeshId { return rvk::upload_mesh{ b = &r, mesh } }
+
+    // Draws one frame, and presents it in a window.
+    fn draw_frame { mut r: Renderer, frame: Frame } -> ! { return rvk::draw_frame{ b = &r, frame } }
+
+    // The last frame's pixels, RGBA8 sRGB, top row first; valid until the next renderer call.
+    fn read_pixels { mut r: Renderer } -> !Pixels { return rvk::read_pixels{ b = &r } }
+
+    // Writes the last frame to `path` as a PNG.
+    fn save_screenshot { mut r: Renderer, mut fs: Fs, path: []u8 } -> ! {
+        let px = try rvk::read_pixels{ b = &r }
+        let image = png::Image{ width = px.width, height = px.height, rgba = px.rgba }
+        try png::save(heap::Heap){ &fs, realloc = heap::alloc, heap = &r.heap, path, image, alpha = false, bottom_up = false }
+    }
+
+    // Renders at a new size: call it when the window's size changed (headless, any size).
+    fn resize { mut r: Renderer, width: u32, height: u32 } -> ! { return rvk::resize{ b = &r, width, height } }
+
+    // Asks the window for a new size (headless: renders at that size at once). Windowed, the
+    // window's resize event follows: pass it to `resize` as for one the user made.
+    fn set_window_size { mut r: Renderer, width: u32, height: u32 } -> ! {
+        if r.window is some{ value = w } {
+            let mut g = r.gpu
+            plat::set_window_size{ sdl = &g, window = w, width = @as(i32, width), height = @as(i32, height) }
+            return
+        }
+        return rvk::resize{ b = &r, width, height }
+    }
+
+    // The size frames are drawn at.
+    fn output_size { r: Renderer } -> Size { return Size{ width = r.width, height = r.height } }
+
+    // The GPU's name, for logs.
+    fn device_name { r: *Renderer } -> []u8 { return rvk::device_name{ d = &r.dev } }
+}

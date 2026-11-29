@@ -1,0 +1,113 @@
+namespace data_tests {
+    struct Health { hp: i32, max: i32 }
+    struct Speed { v: f32 }
+    struct Marked {}
+
+    fn make_id { n: u64 } -> data::Id { return @as(data::Id, n) }
+
+    #test
+    fn rows_are_put_got_replaced_and_removed { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        let mut hp = data::new_table(Health){ realloc = heap::alloc, heap = &h }
+        defer data::free_table{ table = &hp }
+        try! data::put_row{ table = &hp, id = make_id{ n = 1 }, row = Health{ hp = 10, max = 10 } }
+        try! data::put_row{ table = &hp, id = make_id{ n = 2 }, row = Health{ hp = 5, max = 8 } }
+        @expect(&t, data::count_rows{ table = hp } == 2)
+        @expect(&t, data::get_row{ table = hp, id = make_id{ n = 2 } } == Health{ hp = 5, max = 8 })
+        @expect(&t, data::get_row{ table = hp, id = make_id{ n = 3 } } == null)
+        try! data::put_row{ table = &hp, id = make_id{ n = 2 }, row = Health{ hp = 6, max = 8 } }     // replaces
+        @expect(&t, data::count_rows{ table = hp } == 2)
+        @expect(&t, data::get_row{ table = hp, id = make_id{ n = 2 } } == Health{ hp = 6, max = 8 })
+        let p = data::find_row{ table = hp, id = make_id{ n = 1 } } ifnull { @require(&t, false); return }
+        p.hp = 3
+        @expect(&t, data::get_row{ table = hp, id = make_id{ n = 1 } } == Health{ hp = 3, max = 10 })
+        @expect(&t, data::remove_row{ table = &hp, id = make_id{ n = 1 } })
+        @expect(&t, not data::remove_row{ table = &hp, id = make_id{ n = 1 } })
+        @expect(&t, not data::has_row{ table = hp, id = make_id{ n = 1 } })
+        @expect(&t, data::has_row{ table = hp, id = make_id{ n = 2 } })
+        @expect(&t, data::count_rows{ table = hp } == 1)
+    }
+
+    // The order is the operations': puts append, a remove moves the last row into the hole.
+    #test
+    fn row_order_follows_the_operations { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        let mut s = data::new_table(Speed){ realloc = heap::alloc, heap = &h }
+        defer data::free_table{ table = &s }
+        for n in 1..7 { try! data::put_row{ table = &s, id = make_id{ n = @as(u64, n) * 0x101 }, row = Speed{ v = @as(f32, n) } } }
+        _ = data::remove_row{ table = &s, id = make_id{ n = 0x202 } }
+        _ = data::remove_row{ table = &s, id = make_id{ n = 0x606 } }
+        try! data::put_row{ table = &s, id = make_id{ n = 0x8000000000000001 }, row = Speed{ v = 9.0 } }
+        let ids = data::view_ids{ table = s }
+        let rows = data::view_rows{ table = s }
+        @require(&t, ids.len == 5 and rows.len == 5)
+        let want: [5]u64 = [0x101, 0x505, 0x303, 0x404, 0x8000000000000001]
+        for id at i in ids { @expect(&t, @as(u64, id) == want[i]) }
+        @expect(&t, rows[1].v == 5.0)
+        @expect(&t, rows[4].v == 9.0)
+        let sorted = try! data::sort_ids{ table = s }
+        defer data::free_ids{ table = s, ids = sorted }
+        let by_id: [5]u64 = [0x101, 0x303, 0x404, 0x505, 0x8000000000000001]
+        for id at i in sorted { @expect(&t, @as(u64, id) == by_id[i]) }
+    }
+
+    #test
+    fn a_tag_table_holds_ids { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        let mut m = data::new_table(Marked){ realloc = heap::alloc, heap = &h }
+        defer data::free_table{ table = &m }
+        @expect(&t, data::get_row{ table = m, id = make_id{ n = 1 } } == null)
+        try! data::put_row{ table = &m, id = make_id{ n = 1 }, row = Marked{} }
+        try! data::put_row{ table = &m, id = make_id{ n = 2 }, row = Marked{} }
+        try! data::put_row{ table = &m, id = make_id{ n = 1 }, row = Marked{} }
+        @expect(&t, data::count_rows{ table = m } == 2)
+        @expect(&t, data::get_row{ table = m, id = make_id{ n = 2 } } == Marked{})
+        @expect(&t, data::view_rows{ table = m }.len == 0)
+        @expect(&t, data::remove_row{ table = &m, id = make_id{ n = 1 } })
+        @expect(&t, data::view_ids{ table = m }[0] == make_id{ n = 2 })
+        let copy = try! data::copy_table{ table = m, realloc = heap::alloc, heap = &h }
+        @expect(&t, data::equal_tables{ a = m, b = copy })
+    }
+
+    #test
+    fn copies_compare_equal_in_any_order { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        let mut a = data::new_table(Health){ realloc = heap::alloc, heap = &h }
+        defer data::free_table{ table = &a }
+        let mut b = data::new_table(Health){ realloc = heap::alloc, heap = &h }
+        defer data::free_table{ table = &b }
+        try! data::put_row{ table = &a, id = make_id{ n = 1 }, row = Health{ hp = 1, max = 1 } }
+        try! data::put_row{ table = &a, id = make_id{ n = 2 }, row = Health{ hp = 2, max = 2 } }
+        try! data::put_row{ table = &b, id = make_id{ n = 2 }, row = Health{ hp = 2, max = 2 } }
+        try! data::put_row{ table = &b, id = make_id{ n = 1 }, row = Health{ hp = 1, max = 1 } }
+        @expect(&t, data::equal_tables{ a, b })
+        let mut c = try! data::copy_table{ table = a, realloc = heap::alloc, heap = &h }
+        defer data::free_table{ table = &c }
+        @expect(&t, data::equal_tables{ a, b = c })
+        try! data::put_row{ table = &c, id = make_id{ n = 2 }, row = Health{ hp = 0, max = 2 } }
+        @expect(&t, not data::equal_tables{ a, b = c })
+        @expect(&t, data::get_row{ table = a, id = make_id{ n = 2 } } == Health{ hp = 2, max = 2 })     // the copy is its own
+    }
+
+    fn heal { id: data::Id, mut row: Health } { row.hp = row.max }
+
+    fn slow { id: data::Id, mut a: Speed, b: Health } { a.v = a.v * @as(f32, b.hp) }
+
+    #test
+    fn loops_and_joins_visit_rows { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        let mut hp = data::new_table(Health){ realloc = heap::alloc, heap = &h }
+        defer data::free_table{ table = &hp }
+        let mut sp = data::new_table(Speed){ realloc = heap::alloc, heap = &h }
+        defer data::free_table{ table = &sp }
+        try! data::put_row{ table = &hp, id = make_id{ n = 1 }, row = Health{ hp = 1, max = 4 } }
+        try! data::put_row{ table = &hp, id = make_id{ n = 2 }, row = Health{ hp = 2, max = 3 } }
+        try! data::put_row{ table = &sp, id = make_id{ n = 2 }, row = Speed{ v = 1.5 } }
+        try! data::put_row{ table = &sp, id = make_id{ n = 3 }, row = Speed{ v = 7.0 } }
+        data::each_row{ table = &hp, f = heal }
+        @expect(&t, data::get_row{ table = hp, id = make_id{ n = 1 } } == Health{ hp = 4, max = 4 })
+        data::join_rows{ a = &sp, b = hp, f = slow }
+        @expect(&t, data::get_row{ table = sp, id = make_id{ n = 2 } } == Speed{ v = 4.5 })
+        @expect(&t, data::get_row{ table = sp, id = make_id{ n = 3 } } == Speed{ v = 7.0 })
+    }
+}

@@ -1,0 +1,424 @@
+// data: records and values, the one schema both encodings share (PLAN.md, One schema, two
+// encodings). A record is `kind id name { field = value ... }`; read.ctx reads the text form and
+// write.ctx writes it. Nothing here knows about text: a binary encoding reads and writes the same
+// `Record`s.
+//
+// Memory: every slice a Record holds (kind, name, fields, strings, lists) is in the
+// `arena::Arena` the reader or the Builder was given, or in a string literal. Records live as long
+// as that arena; nothing frees one alone.
+//
+// Accessors for codecs (`get_i32{ rec, field = "count" }`, ...) fail with `missing_field` or
+// `wrong_type`, which name the record's ID, its name and the field. Each has an `_or` form that
+// gives a default for a missing field (a field of the wrong type is still an error). Builders
+// (`put_i32{ &b, field = "count", v = row.count }`, ...) make the fields of a record to write.
+namespace data {
+    union Value {
+        int{ v: i64 },
+        float{ v: f64 },
+        boolean{ v: bool },
+        text{ s: []u8 },
+        id{ v: Id },                                            // #1001; #0 is NONE
+        ref{ name: []u8, id: Id, line: u32, column: u32 },      // @name; `id` once resolved, NONE before
+        tuple{ items: []mut Value },                            // (1, 2.5, -3): numbers only
+        list{ items: []mut Value },                             // [a, b, c]: any values
+        block{ fields: []mut Field },                           // { name = value ... }
+    }
+
+    struct Field { name: []u8, value: Value, line: u32 = 0, column: u32 = 0 }
+
+    struct Record {
+        kind: []u8,
+        id: Id = NONE,              // NONE where the text has none
+        id_name: []u8 = "",         // `@name` in the ID's place (hand-written deltas): resolved into `id`
+        name: []u8 = "",            // "" where the text has none
+        fields: []mut Field,
+        file: []u8 = "",            // where it was read, for errors; "" for a built one
+        line: u32 = 0,
+        column: u32 = 0,
+        note: []u8 = "",            // written as a comment after the first line; never read back
+    }
+
+    // ---- errors. Each names where (file, line, column) or what (record ID and name, field).
+
+    error syntax{ file: []u8, line: u32, column: u32, expected: []u8, found: []u8 }
+    error duplicate_id{ file: []u8, line: u32, id: Id, first_file: []u8, first_line: u32 }
+    error duplicate_name{ file: []u8, line: u32, name: []u8, first_file: []u8, first_line: u32 }
+    error unknown_name{ file: []u8, line: u32, column: u32, name: []u8 }
+    error missing_id{ file: []u8, line: u32, kind: []u8 }
+    error missing_field{ id: Id, name: []u8, field: []u8 }
+    error wrong_type{ id: Id, name: []u8, field: []u8, expected: []u8 }
+
+    // ---- equality. Positions (file, line, column) and notes don't count, so a record equals itself
+    // written and read back. Floats compare by their bits, so a NaN equals itself.
+
+    fn equal_records { a: Record, b: Record } -> bool {
+        return a.kind == b.kind and a.id == b.id and a.id_name == b.id_name and a.name == b.name
+            and equal_fields{ a = a.fields, b = b.fields }
+    }
+
+    fn equal_fields { a: []Field, b: []Field } -> bool {
+        if a.len != b.len { return false }
+        for f at i in a {
+            if f.name != b[i].name or not equal_values{ a = f.value, b = b[i].value } { return false }
+        }
+        return true
+    }
+
+    fn equal_values { a: Value, b: Value } -> bool {
+        return match a {
+            int{ v } => b is int{ v = w } and v == w,
+            float{ v } => b is float{ v = w } and math::f64_to_bits{ x = v } == math::f64_to_bits{ x = w },
+            boolean{ v } => b is boolean{ v = w } and v == w,
+            text{ s } => b is text{ s = t } and s == t,
+            id{ v } => b is id{ v = w } and v == w,
+            ref{ name, id } => b is ref{ name = n, id = j } and name == n and id == j,
+            tuple{ items } => b is tuple{ items = other } and equal_items{ a = items, b = other },
+            list{ items } => b is list{ items = other } and equal_items{ a = items, b = other },
+            block{ fields } => b is block{ fields = other } and equal_fields{ a = fields, b = other },
+        }
+    }
+
+    fn equal_items { a: []Value, b: []Value } -> bool {
+        if a.len != b.len { return false }
+        for v at i in a {
+            if not equal_values{ a = v, b = b[i] } { return false }
+        }
+        return true
+    }
+
+    // ---- reading values
+
+    fn find_field { rec: Record, field: []u8 } -> ?Value {
+        for f in rec.fields {
+            if f.name == field { return f.value }
+        }
+        return null
+    }
+
+    fn has_field { rec: Record, field: []u8 } -> bool {
+        return find_field{ rec, field } != null
+    }
+
+    // A record's text for messages: its ID and its name.
+    fn get_value { rec: Record, field: []u8 } -> !Value {
+        return find_field{ rec, field } ifnull { return missing_field{ id = rec.id, name = rec.name, field } }
+    }
+
+    fn unpack_int { v: Value } -> ?i64 {
+        if v is int{ v = n } { return n }
+        return null
+    }
+
+    // An integer or a float.
+    fn unpack_f64 { v: Value } -> ?f64 {
+        return match v {
+            int{ v = n } => @as(f64, n),
+            float{ v = x } => x,
+            else => null,
+        }
+    }
+
+    fn unpack_bool { v: Value } -> ?bool {
+        if v is boolean{ v = b } { return b }
+        return null
+    }
+
+    fn unpack_string { v: Value } -> ?[]u8 {
+        if v is text{ s } { return s }
+        return null
+    }
+
+    // `#id`, or `@name` once resolved.
+    fn unpack_id { v: Value } -> ?Id {
+        return match v {
+            id{ v = i } => i,
+            ref{ id } => if id == NONE { null } else { id },
+            else => null,
+        }
+    }
+
+    // (cell x, cell y, local x, y, z): two integers, then three numbers.
+    fn unpack_pos { v: Value } -> ?world::Pos {
+        let items = unpack_tuple{ v, count = 5 } ifnull { return null }
+        let cx = unpack_int{ v = items[0] } ifnull { return null }
+        let cy = unpack_int{ v = items[1] } ifnull { return null }
+        if cx < -2147483648 or cx > 2147483647 or cy < -2147483648 or cy > 2147483647 { return null }
+        let x = unpack_f64{ v = items[2] } ifnull { return null }
+        let y = unpack_f64{ v = items[3] } ifnull { return null }
+        let z = unpack_f64{ v = items[4] } ifnull { return null }
+        return world::Pos{ cx = @as(i32, cx), cy = @as(i32, cy), x = @as(f32, x), y = @as(f32, y), z = @as(f32, z) }
+    }
+
+    fn unpack_vec3 { v: Value } -> ?math::Vec3 {
+        let items = unpack_tuple{ v, count = 3 } ifnull { return null }
+        let x = unpack_f64{ v = items[0] } ifnull { return null }
+        let y = unpack_f64{ v = items[1] } ifnull { return null }
+        let z = unpack_f64{ v = items[2] } ifnull { return null }
+        return math::Vec3{ x = @as(f32, x), y = @as(f32, y), z = @as(f32, z) }
+    }
+
+    // (w, x, y, z): the scalar first, as math::Quat.
+    fn unpack_quat { v: Value } -> ?math::Quat {
+        let items = unpack_tuple{ v, count = 4 } ifnull { return null }
+        let w = unpack_f64{ v = items[0] } ifnull { return null }
+        let x = unpack_f64{ v = items[1] } ifnull { return null }
+        let y = unpack_f64{ v = items[2] } ifnull { return null }
+        let z = unpack_f64{ v = items[3] } ifnull { return null }
+        return math::Quat{ w = @as(f32, w), x = @as(f32, x), y = @as(f32, y), z = @as(f32, z) }
+    }
+
+    fn unpack_tuple { v: Value, count: usize } -> ?[]Value {
+        if v is tuple{ items } {
+            if items.len == count { return items }
+        }
+        return null
+    }
+
+    // A block value as a record of its own, for the same accessors: it keeps its owner's ID and
+    // name, so errors still name the owner, and its kind is the field's name.
+    fn unpack_block { owner: Record, field: []u8, v: Value } -> ?Record {
+        if v is block{ fields } {
+            return Record{ kind = field, id = owner.id, name = owner.name, fields, file = owner.file, line = owner.line, column = owner.column, .. }
+        }
+        return null
+    }
+
+    // ---- typed accessors
+
+    fn get_int { rec: Record, field: []u8 } -> !i64 {
+        let v = try get_value{ rec, field }
+        return unpack_int{ v } ifnull { return wrong_type{ id = rec.id, name = rec.name, field, expected = "an integer" } }
+    }
+
+    fn get_i32 { rec: Record, field: []u8 } -> !i32 {
+        let n = try get_int{ rec, field }
+        if n < -2147483648 or n > 2147483647 {
+            return wrong_type{ id = rec.id, name = rec.name, field, expected = "an integer that fits in 32 bits" }
+        }
+        return @as(i32, n)
+    }
+
+    fn get_f64 { rec: Record, field: []u8 } -> !f64 {
+        let v = try get_value{ rec, field }
+        return unpack_f64{ v } ifnull { return wrong_type{ id = rec.id, name = rec.name, field, expected = "a number" } }
+    }
+
+    fn get_f32 { rec: Record, field: []u8 } -> !f32 {
+        return @as(f32, try get_f64{ rec, field })
+    }
+
+    fn get_bool { rec: Record, field: []u8 } -> !bool {
+        let v = try get_value{ rec, field }
+        return unpack_bool{ v } ifnull { return wrong_type{ id = rec.id, name = rec.name, field, expected = "true or false" } }
+    }
+
+    // The string's bytes, in the record's memory.
+    fn get_string { rec: Record, field: []u8 } -> ![]u8 {
+        let v = try get_value{ rec, field }
+        return unpack_string{ v } ifnull { return wrong_type{ id = rec.id, name = rec.name, field, expected = "a string" } }
+    }
+
+    // `#id` or a resolved `@name`.
+    fn get_id { rec: Record, field: []u8 } -> !Id {
+        let v = try get_value{ rec, field }
+        return unpack_id{ v } ifnull { return wrong_type{ id = rec.id, name = rec.name, field, expected = "an ID (#hex) or a resolved @name" } }
+    }
+
+    fn get_pos { rec: Record, field: []u8 } -> !world::Pos {
+        let v = try get_value{ rec, field }
+        return unpack_pos{ v } ifnull {
+            return wrong_type{ id = rec.id, name = rec.name, field, expected = "a position (cell x, cell y, x, y, z)" }
+        }
+    }
+
+    fn get_vec3 { rec: Record, field: []u8 } -> !math::Vec3 {
+        let v = try get_value{ rec, field }
+        return unpack_vec3{ v } ifnull { return wrong_type{ id = rec.id, name = rec.name, field, expected = "a vector (x, y, z)" } }
+    }
+
+    fn get_quat { rec: Record, field: []u8 } -> !math::Quat {
+        let v = try get_value{ rec, field }
+        return unpack_quat{ v } ifnull { return wrong_type{ id = rec.id, name = rec.name, field, expected = "a quaternion (w, x, y, z)" } }
+    }
+
+    fn get_list { rec: Record, field: []u8 } -> ![]mut Value {
+        let v = try get_value{ rec, field }
+        if v is list{ items } { return items }
+        return wrong_type{ id = rec.id, name = rec.name, field, expected = "a list [...]" }
+    }
+
+    fn get_block { rec: Record, field: []u8 } -> !Record {
+        let v = try get_value{ rec, field }
+        return unpack_block{ owner = rec, field, v } ifnull { return wrong_type{ id = rec.id, name = rec.name, field, expected = "a block { ... }" } }
+    }
+
+    // ---- accessors with a default for a missing field
+
+    fn get_int_or { rec: Record, field: []u8, default: i64 } -> !i64 {
+        if not has_field{ rec, field } { return default }
+        return get_int{ rec, field }
+    }
+
+    fn get_i32_or { rec: Record, field: []u8, default: i32 } -> !i32 {
+        if not has_field{ rec, field } { return default }
+        return get_i32{ rec, field }
+    }
+
+    fn get_f64_or { rec: Record, field: []u8, default: f64 } -> !f64 {
+        if not has_field{ rec, field } { return default }
+        return get_f64{ rec, field }
+    }
+
+    fn get_f32_or { rec: Record, field: []u8, default: f32 } -> !f32 {
+        if not has_field{ rec, field } { return default }
+        return get_f32{ rec, field }
+    }
+
+    fn get_bool_or { rec: Record, field: []u8, default: bool } -> !bool {
+        if not has_field{ rec, field } { return default }
+        return get_bool{ rec, field }
+    }
+
+    fn get_string_or { rec: Record, field: []u8, default: []u8 } -> ![]u8 {
+        if not has_field{ rec, field } { return default }
+        return get_string{ rec, field }
+    }
+
+    fn get_id_or { rec: Record, field: []u8, default: Id } -> !Id {
+        if not has_field{ rec, field } { return default }
+        return get_id{ rec, field }
+    }
+
+    fn get_pos_or { rec: Record, field: []u8, default: world::Pos } -> !world::Pos {
+        if not has_field{ rec, field } { return default }
+        return get_pos{ rec, field }
+    }
+
+    fn get_vec3_or { rec: Record, field: []u8, default: math::Vec3 } -> !math::Vec3 {
+        if not has_field{ rec, field } { return default }
+        return get_vec3{ rec, field }
+    }
+
+    fn get_quat_or { rec: Record, field: []u8, default: math::Quat } -> !math::Quat {
+        if not has_field{ rec, field } { return default }
+        return get_quat{ rec, field }
+    }
+
+    // ---- building records
+    //
+    //   let mut b = data::new_builder{ heap = &scratch }
+    //   try data::put_pos{ &b, field = "pos", v = row.pos }
+    //   let rec = try data::finish_record{ &b, kind = "set", id, name = "transform" }
+    //
+    // Field names are kept, not copied: give literals, or bytes that outlive the arena's records.
+    // Strings are copied into the arena.
+
+    struct Builder {
+        fields: list::List(Field, arena::Arena),
+        heap: *mut arena::Arena,
+    }
+
+    fn new_builder { heap: *mut arena::Arena } -> Builder {
+        return Builder{ fields = list::new(Field){ realloc = arena::alloc, heap }, heap }
+    }
+
+    fn put_value { mut b: Builder, field: []u8, value: Value } -> ! {
+        try list::push{ list = &b.fields, item = Field{ name = field, value, .. } }
+    }
+
+    fn put_int { mut b: Builder, field: []u8, v: i64 } -> ! {
+        try put_value{ &b, field, value = Value::int{ v } }
+    }
+
+    fn put_i32 { mut b: Builder, field: []u8, v: i32 } -> ! {
+        try put_value{ &b, field, value = Value::int{ v = @as(i64, v) } }
+    }
+
+    fn put_f64 { mut b: Builder, field: []u8, v: f64 } -> ! {
+        try put_value{ &b, field, value = Value::float{ v } }
+    }
+
+    fn put_f32 { mut b: Builder, field: []u8, v: f32 } -> ! {
+        try put_value{ &b, field, value = make_f32_value{ x = v } }
+    }
+
+    fn put_bool { mut b: Builder, field: []u8, v: bool } -> ! {
+        try put_value{ &b, field, value = Value::boolean{ v } }
+    }
+
+    fn put_string { mut b: Builder, field: []u8, v: []u8 } -> ! {
+        let s = try copy_bytes{ heap = b.heap, bytes = v }
+        try put_value{ &b, field, value = Value::text{ s } }
+    }
+
+    fn put_id { mut b: Builder, field: []u8, v: Id } -> ! {
+        try put_value{ &b, field, value = Value::id{ v } }
+    }
+
+    fn put_pos { mut b: Builder, field: []u8, v: world::Pos } -> ! {
+        let items = try alloc::make(Value, arena::Arena){ realloc = arena::alloc, heap = b.heap, count = 5 }
+        items[0] = Value::int{ v = @as(i64, v.cx) }
+        items[1] = Value::int{ v = @as(i64, v.cy) }
+        items[2] = make_f32_value{ x = v.x }
+        items[3] = make_f32_value{ x = v.y }
+        items[4] = make_f32_value{ x = v.z }
+        try put_value{ &b, field, value = Value::tuple{ items } }
+    }
+
+    fn put_vec3 { mut b: Builder, field: []u8, v: math::Vec3 } -> ! {
+        let items = try alloc::make(Value, arena::Arena){ realloc = arena::alloc, heap = b.heap, count = 3 }
+        items[0] = make_f32_value{ x = v.x }
+        items[1] = make_f32_value{ x = v.y }
+        items[2] = make_f32_value{ x = v.z }
+        try put_value{ &b, field, value = Value::tuple{ items } }
+    }
+
+    fn put_quat { mut b: Builder, field: []u8, v: math::Quat } -> ! {
+        let items = try alloc::make(Value, arena::Arena){ realloc = arena::alloc, heap = b.heap, count = 4 }
+        items[0] = make_f32_value{ x = v.w }
+        items[1] = make_f32_value{ x = v.x }
+        items[2] = make_f32_value{ x = v.y }
+        items[3] = make_f32_value{ x = v.z }
+        try put_value{ &b, field, value = Value::tuple{ items } }
+    }
+
+    // The items are copied (one level): build them in a local array.
+    fn put_list { mut b: Builder, field: []u8, items: []Value } -> ! {
+        let copy = try alloc::make(Value, arena::Arena){ realloc = arena::alloc, heap = b.heap, count = items.len }
+        slice::copy(Value){ dst = copy, src = items }
+        try put_value{ &b, field, value = Value::list{ items = copy } }
+    }
+
+    // A nested block: build its fields with a Builder of their own and `take_fields`.
+    fn put_block { mut b: Builder, field: []u8, fields: []mut Field } -> ! {
+        try put_value{ &b, field, value = Value::block{ fields } }
+    }
+
+    // The fields put so far, in their own allocation; the builder is left empty.
+    fn take_fields { mut b: Builder } -> ![]mut Field {
+        return list::take{ list = &b.fields }
+    }
+
+    fn finish_record { mut b: Builder, kind: []u8, id: Id, name: []u8 } -> !Record {
+        let fields = try take_fields{ &b }
+        return Record{ kind, id, name, fields, .. }
+    }
+
+    // An f32 as the f64 its shortest text reads as, so the text form writes "0.8" and not
+    // "0.800000011920929". Exact where reading that text back gives x again, which every finite
+    // f32 does; x widened otherwise.
+    fn make_f32_value { x: f32 } -> Value {
+        let mut buf: [32]u8
+        let text = utf8::fmt_f32{ n = x, into = buf[..] }
+        let v = utf8::parse_f64{ s = text } ifnull { return Value::float{ v = @as(f64, x) } }
+        if @as(f32, v) == x { return Value::float{ v } }
+        return Value::float{ v = @as(f64, x) }
+    }
+
+    fn copy_bytes { heap: *mut arena::Arena, bytes: []u8 } -> ![]u8 {
+        if bytes.len == 0 { return "" }
+        let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap, count = bytes.len }
+        slice::copy(u8){ dst = out, src = bytes }
+        return out
+    }
+}

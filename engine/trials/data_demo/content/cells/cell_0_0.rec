@@ -1,0 +1,19 @@
+// Placements in cell (0, 0): the outpost.
+
+placement #2001 mara {
+    def = @sentinel                    // a stand-in body for the slice
+    pos = (0, 0, 64.0, 70.5, 12.0)     // cell x, cell y, local x, y, z
+    rot = (1, 0, 0, 0)                 // w, x, y, z
+}
+
+placement #2002 outpost_coin {
+    def = @coin
+    pos = (0, 0, 66.25, 71.0, 12.1)
+    count = 3
+}
+
+placement #2003 outpost_crate {
+    def = @crate
+    pos = (0, 0, 60.0, 68.0, 12.0)
+    rot = (0.7071068, 0, 0, 0.7071068)
+}

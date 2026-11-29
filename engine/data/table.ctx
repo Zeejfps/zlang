@@ -1,0 +1,177 @@
+// data: tables (PLAN.md, Tables in memory). A table is one component T for some entities, keyed
+// by `Id`: dense ids and dense rows, in the same order, and an index from ID to row. Systems loop
+// over the dense arrays; references between rows are IDs, never pointers.
+//
+//   let mut moves = data::new_table(Transform){ realloc = heap::alloc, heap = &h }
+//   try data::put_row{ table = &moves, id, row = Transform{ ... } }
+//   let t = data::get_row{ table = moves, id } ifnull { ... }       // a copy
+//   for id at i in data::view_ids{ table = moves } { ... data::view_rows{ table = moves }[i] ... }
+//
+// Order: rows are in the order they were put; `remove_row` moves the last row into the hole. So
+// the order is a function of the operations alone, never of hashing, and the same operations give
+// the same order on every run. Saves, deltas and dumps sort by ID and don't depend on it.
+//
+// A component without fields (a tag) has size 0, which std's lists can't hold: its table keeps
+// IDs only, and every row is the value last put. `view_rows` of a tag table is empty and
+// `find_row` panics: use `has_row` and `view_ids`.
+namespace data {
+    struct Table(T, S) {
+        ids: list::List(Id, S),
+        rows: list::List(T, S),         // unused for a T of size 0
+        index: map::Map(Id, u32, S),    // ID -> position in ids and rows
+        tag: ?T,                        // for a T of size 0: the row
+    }
+
+    fn new_table(T, S) { realloc: alloc::Fn(S), heap: *mut S } -> Table(T, S) {
+        return Table{
+            ids = list::new(Id){ realloc, heap },
+            rows = list::new(T){ realloc, heap },
+            index = map::make(Id, u32){ realloc, heap },
+            tag = null,
+        }
+    }
+
+    fn free_table(T, S) { mut table: Table(T, S) } {
+        list::free{ list = &table.ids }
+        if @size_of(T) != 0 { list::free{ list = &table.rows } }    // std can't free a list of size-0 items
+        map::free{ m = &table.index }
+    }
+
+    // Gives id the row: adds it, or replaces the one id has. Fails with alloc::out_of_memory,
+    // leaving the table as it was.
+    fn put_row(T, S) { mut table: Table(T, S), id: Id, row: T } -> ! {
+        if @size_of(T) == 0 { table.tag = row }
+        if map::get{ m = table.index, key = id } is some{ value = at } {
+            if @size_of(T) != 0 { table.rows.items[at] = row }
+            return
+        }
+        try list::reserve{ list = &table.ids, extra = 1 }
+        if @size_of(T) != 0 { try list::reserve{ list = &table.rows, extra = 1 } }
+        try map::put{ m = &table.index, key = id, value = @as(u32, table.ids.len) }
+        try! list::push{ list = &table.ids, item = id }                         // reserved above
+        if @size_of(T) != 0 { try! list::push{ list = &table.rows, item = row } }
+    }
+
+    // Removes id's row, moving the last row into its place. False if id has none.
+    fn remove_row(T, S) { mut table: Table(T, S), id: Id } -> bool {
+        let at = map::remove{ m = &table.index, key = id } ifnull { return false }
+        let last = table.ids.len - 1
+        if at != last {
+            let moved = table.ids.items[last]
+            table.ids.items[at] = moved
+            if @size_of(T) != 0 { table.rows.items[at] = table.rows.items[last] }
+            try! map::put{ m = &table.index, key = moved, value = at }          // replaces: allocates nothing
+        }
+        table.ids.len = last
+        if @size_of(T) != 0 { table.rows.len = last }
+        return true
+    }
+
+    fn clear_rows(T, S) { mut table: Table(T, S) } {
+        list::clear{ list = &table.ids }
+        list::clear{ list = &table.rows }
+        map::clear{ m = &table.index }
+    }
+
+    // A copy of id's row, or null.
+    fn get_row(T, S) { table: Table(T, S), id: Id } -> ?T {
+        let at = map::get{ m = table.index, key = id } ifnull { return null }
+        if @size_of(T) == 0 { return table.tag }
+        return table.rows.items[at]
+    }
+
+    // id's row, or null. Valid until the table next changes: a put may move every row, and a
+    // remove moves the last one. Panics for a tag table.
+    fn find_row(T, S) { table: Table(T, S), id: Id } -> ?*mut T {
+        if @size_of(T) == 0 { @panic("data::find_row: a tag table has no rows to point to; use has_row") }
+        let at = map::get{ m = table.index, key = id } ifnull { return null }
+        return &table.rows.items[at]
+    }
+
+    fn has_row(T, S) { table: Table(T, S), id: Id } -> bool {
+        return map::has{ m = table.index, key = id }
+    }
+
+    fn count_rows(T, S) { table: Table(T, S) } -> usize {
+        return table.ids.len
+    }
+
+    // The IDs, in row order. Invalidated by the next put or remove.
+    fn view_ids(T, S) { table: Table(T, S) } -> []Id {
+        return list::items{ list = table.ids }
+    }
+
+    // The rows, in the order of view_ids. Invalidated by the next put or remove.
+    fn view_rows(T, S) { table: Table(T, S) } -> []mut T {
+        return list::items{ list = table.rows }
+    }
+
+    // The table's IDs, sorted, in memory from the table's allocator: free it with `free_ids`.
+    fn sort_ids(T, S) { table: Table(T, S) } -> ![]mut Id {
+        let out = try alloc::make(Id, S){ realloc = table.ids.realloc, heap = table.ids.heap, count = table.ids.len }
+        slice::copy(Id){ dst = out, src = list::items{ list = table.ids } }
+        sort_items(Id){ items = out, less = is_less_id }
+        return out
+    }
+
+    fn free_ids(T, S) { table: Table(T, S), ids: []mut Id } {
+        _ = alloc::resize(Id, S){ realloc = table.ids.realloc, heap = table.ids.heap, mem = ids, count = 0 }
+    }
+
+    // A table with the same rows, from `realloc` and `heap`: what a game keeps as the baseline
+    // while it changes the other.
+    fn copy_table(T, S) { table: Table(T, S), realloc: alloc::Fn(S), heap: *mut S } -> !Table(T, S) {
+        let mut out = new_table(T, S){ realloc, heap }
+        for id at i in list::items{ list = table.ids } {
+            let row = if @size_of(T) == 0 { table.tag ifnull { break } } else { table.rows.items[i] }
+            put_row{ table = &out, id, row } iferr err{ error } {
+                free_table{ table = &out }
+                return error
+            }
+        }
+        return out
+    }
+
+    // Whether both have the same IDs, each with an equal row (`==`): their orders may differ.
+    fn equal_tables(T, S) { a: Table(T, S), b: Table(T, S) } -> bool {
+        if a.ids.len != b.ids.len { return false }
+        for id in list::items{ list = a.ids } {
+            let x = get_row{ table = a, id } ifnull { return false }
+            let y = get_row{ table = b, id } ifnull { return false }
+            if x != y { return false }
+        }
+        return true
+    }
+
+    // ---- loops. The table is the loop's while it runs: the callback must not put or remove
+    // rows in it (collect IDs and change the table after).
+
+    fn each_row(T, S) { mut table: Table(T, S), f: &fn{ id: Id, mut row: T } } {
+        if @size_of(T) == 0 {
+            let mut t = table.tag ifnull { return }
+            for id in list::items{ list = table.ids } { f{ id, row = &t } }
+            return
+        }
+        for &row at i in list::items{ list = table.rows } {
+            f{ id = table.ids.items[i], row = &row }
+        }
+    }
+
+    fn read_each_row(T, S) { table: Table(T, S), f: &fn{ id: Id, row: T } } {
+        for id at i in list::items{ list = table.ids } {
+            let row = if @size_of(T) == 0 { table.tag ifnull { return } } else { table.rows.items[i] }
+            f{ id, row }
+        }
+    }
+
+    // Each ID with a row in both tables: `a`'s row to change, `b`'s to read. Walks the smaller
+    // table in its row order.
+    fn join_rows(A, B, S) { mut a: Table(A, S), b: Table(B, S), f: &fn{ id: Id, mut a: A, b: B } } {
+        let walk = if a.ids.len <= b.ids.len { list::items{ list = a.ids } } else { list::items{ list = b.ids } }
+        for id in walk {
+            let pa = find_row{ table = a, id } ifnull { continue }
+            let rb = get_row{ table = b, id } ifnull { continue }
+            f{ id, a = pa, b = rb }
+        }
+    }
+}

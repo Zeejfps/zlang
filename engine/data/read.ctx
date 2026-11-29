@@ -1,0 +1,441 @@
+// data: the text reader. Text in, `Record`s out; bad input is an error value that names the
+// file, line and column and what was expected there, never a panic.
+//
+//   file    := record*
+//   record  := kind [ '#'hex | '@'name ] [ name ] block
+//   block   := '{' ( field [','] )* '}'
+//   field   := name '=' value                    (a field name appears once per block)
+//   value   := integer | float | string | 'true' | 'false' | '#'hex | '@'name
+//            | '(' number, ... ')' | '[' value, ... ']' | block
+//   integer := ['-'] digits                      (fits in i64)
+//   float   := ['-'] digits '.' digits [exponent] | ['-'] digits exponent | ['-'] 'inf' | 'nan'
+//   string  := '"' ... '"'                       (escapes \\ \" \n \t \r \0 \u{hex}; one line; UTF-8)
+//   name    := [A-Za-z_][A-Za-z0-9_]*            (kinds and field names too)
+//   comment := '//' to the end of the line       ('#' always starts an ID)
+//
+// Lines and columns count from 1; a column counts bytes. Records point into `text` (names,
+// strings without escapes) and into the arena (everything else): keep both as long as the
+// records.
+namespace data {
+    // The deepest nesting of blocks, lists and tuples a value may have.
+    const DEPTH_MOST: u32 = 64
+
+    struct Reader {
+        file: []u8,
+        text: []u8,
+        pos: usize,
+        line: u32,
+        column: u32,
+        depth: u32,
+        heap: *mut arena::Arena,
+    }
+
+    fn read_records { heap: *mut arena::Arena, file: []u8, text: []u8 } -> ![]mut Record {
+        let mut r = Reader{ file, text, pos = 0, line = 1, column = 1, depth = 0, heap }
+        let mut out = list::new(Record){ realloc = arena::alloc, heap }
+        while true {
+            skip_blank{ &r }
+            if r.pos >= r.text.len { break }
+            let rec = try read_record{ &r }
+            try list::push{ list = &out, item = rec }
+        }
+        return list::take{ list = &out }
+    }
+
+    fn read_record { mut r: Reader } -> !Record {
+        let line = r.line
+        let column = r.column
+        if not is_name_start{ c = r.text[r.pos] } { return fail{ r, expected = "a record kind (a name)" } }
+        let kind = take_name{ &r }
+        skip_blank{ &r }
+        let mut id = NONE
+        let mut id_name: []u8 = ""
+        let mut name: []u8 = ""
+        if is_at{ r, c = '#' } {
+            id = try read_id_text{ &r }
+            skip_blank{ &r }
+        } else if is_at{ r, c = '@' } {
+            id_name = try read_ref_name{ &r }
+            skip_blank{ &r }
+        }
+        if r.pos < r.text.len and is_name_start{ c = r.text[r.pos] } {
+            name = take_name{ &r }
+            skip_blank{ &r }
+        }
+        if not is_at{ r, c = '{' } {
+            return fail{ r, expected = "'{' to open the record's fields (after its kind, #id and name)" }
+        }
+        let fields = try read_block{ &r }
+        return Record{ kind, id, id_name, name, fields, file = r.file, line, column, .. }
+    }
+
+    // At '{'.
+    fn read_block { mut r: Reader } -> ![]mut Field {
+        try enter{ &r }
+        advance{ &r }
+        let mut fields = list::new(Field){ realloc = arena::alloc, heap = r.heap }
+        while true {
+            skip_blank{ &r }
+            if r.pos >= r.text.len { return fail{ r, expected = "a field or '}'" } }
+            if is_at{ r, c = '}' } {
+                advance{ &r }
+                break
+            }
+            if not is_name_start{ c = r.text[r.pos] } { return fail{ r, expected = "a field name or '}'" } }
+            let line = r.line
+            let column = r.column
+            let name = take_name{ &r }
+            for f in list::items{ list = fields } {
+                if f.name == name {
+                    return syntax{ file = r.file, line, column, expected = "each field once in a block", found = name }
+                }
+            }
+            skip_blank{ &r }
+            if not is_at{ r, c = '=' } { return fail{ r, expected = "'=' after the field name" } }
+            advance{ &r }
+            let value = try read_value{ &r }
+            try list::push{ list = &fields, item = Field{ name, value, line, column } }
+            skip_blank{ &r }
+            if is_at{ r, c = ',' } { advance{ &r } }
+        }
+        r.depth = r.depth - 1
+        return list::take{ list = &fields }
+    }
+
+    fn read_value { mut r: Reader } -> !Value {
+        skip_blank{ &r }
+        if r.pos >= r.text.len { return fail{ r, expected = "a value" } }
+        let c = r.text[r.pos]
+        return match c {
+            '"' => Value::text{ s = try read_string{ &r } },
+            '#' => Value::id{ v = try read_id_text{ &r } },
+            '@' => try read_ref{ &r },
+            '(' => try read_tuple{ &r },
+            '[' => try read_list{ &r },
+            '{' => Value::block{ fields = try read_block{ &r } },
+            '-' | '0'..='9' => try read_number{ &r },
+            else => try read_word{ &r },
+        }
+    }
+
+    // true, false, inf, nan.
+    fn read_word { mut r: Reader } -> !Value {
+        if not is_name_start{ c = r.text[r.pos] } { return fail{ r, expected = "a value" } }
+        let start = r.pos
+        let line = r.line
+        let column = r.column
+        let word = take_name{ &r }
+        if word == "true" { return Value::boolean{ v = true } }
+        if word == "false" { return Value::boolean{ v = false } }
+        if word == "inf" or word == "nan" {
+            let x = utf8::parse_f64{ s = utf8::of{ chars = word } } ifnull { return Value::float{ v = 0.0 } }
+            return Value::float{ v = x }
+        }
+        return syntax{ file = r.file, line, column, expected = "a value (a quoted string, a number, true, false, #id, @name, (...), [...] or {...})", found = r.text[start..r.pos] }
+    }
+
+    fn read_ref { mut r: Reader } -> !Value {
+        let line = r.line
+        let column = r.column
+        let name = try read_ref_name{ &r }
+        return Value::ref{ name, id = NONE, line, column }
+    }
+
+    // At '@': the name after it.
+    fn read_ref_name { mut r: Reader } -> ![]u8 {
+        advance{ &r }
+        if r.pos >= r.text.len or not is_name_start{ c = r.text[r.pos] } { return fail{ r, expected = "a record name after '@'" } }
+        return take_name{ &r }
+    }
+
+    // At '#': the ID.
+    fn read_id_text { mut r: Reader } -> !Id {
+        let line = r.line
+        let column = r.column
+        let start = r.pos
+        advance{ &r }
+        while r.pos < r.text.len and is_name_char{ c = r.text[r.pos] } { advance{ &r } }
+        let text = r.text[start..r.pos]
+        return parse_id{ text } ifnull {
+            return syntax{ file = r.file, line, column, expected = "an ID: '#' and 1 to 16 hex digits", found = text }
+        }
+    }
+
+    fn read_number { mut r: Reader } -> !Value {
+        let line = r.line
+        let column = r.column
+        let start = r.pos
+        let mut is_float = false
+        if is_at{ r, c = '-' } {
+            advance{ &r }
+            if r.pos < r.text.len and r.text[r.pos] == 'i' {
+                let word = take_name{ &r }
+                if word != "inf" { return syntax{ file = r.file, line, column, expected = "a number", found = r.text[start..r.pos] } }
+                let x = utf8::parse_f64{ s = utf8::of{ chars = word } } ifnull 0.0
+                return Value::float{ v = -x }
+            }
+        }
+        // Digits, a fraction and an exponent, checked by the parse below; this only finds the end.
+        while r.pos < r.text.len {
+            let c = r.text[r.pos]
+            if c is '0'..='9' {
+                advance{ &r }
+            } else if c == '.' or c == 'e' or c == 'E' {
+                is_float = true
+                advance{ &r }
+                if (c == 'e' or c == 'E') and r.pos < r.text.len and (r.text[r.pos] == '+' or r.text[r.pos] == '-') { advance{ &r } }
+            } else {
+                break
+            }
+        }
+        // A number runs into nothing: `12ab` is an error, not `12` then `ab`.
+        while r.pos < r.text.len and (is_name_char{ c = r.text[r.pos] } or r.text[r.pos] == '.') { advance{ &r } }
+        let text = r.text[start..r.pos]
+        if is_float {
+            if not is_float_text{ text } {
+                return syntax{ file = r.file, line, column, expected = "a number such as 12, -0.5 or 1.5e-3", found = text }
+            }
+            let x = utf8::parse_f64{ s = utf8::of{ chars = text } } ifnull {
+                return syntax{ file = r.file, line, column, expected = "a number in f64's range", found = text }
+            }
+            return Value::float{ v = x }
+        }
+        let n = utf8::parse_i64{ s = utf8::of{ chars = text } } ifnull {
+            return syntax{ file = r.file, line, column, expected = "an integer that fits in 64 bits, or a number such as -0.5", found = text }
+        }
+        return Value::int{ v = n }
+    }
+
+    // ['-'] digits '.' digits [exponent], or ['-'] digits exponent; exponent := e [+-] digits.
+    fn is_float_text { text: []u8 } -> bool {
+        let mut i: usize = 0
+        if i < text.len and text[i] == '-' { i = i + 1 }
+        let whole = count_digits{ text, from = i }
+        if whole == 0 { return false }
+        i = i + whole
+        let mut point = false
+        if i < text.len and text[i] == '.' {
+            let frac = count_digits{ text, from = i + 1 }
+            if frac == 0 { return false }
+            i = i + 1 + frac
+            point = true
+        }
+        if i < text.len and (text[i] == 'e' or text[i] == 'E') {
+            i = i + 1
+            if i < text.len and (text[i] == '+' or text[i] == '-') { i = i + 1 }
+            let exp = count_digits{ text, from = i }
+            if exp == 0 { return false }
+            i = i + exp
+            point = true
+        }
+        return point and i == text.len
+    }
+
+    fn count_digits { text: []u8, from: usize } -> usize {
+        let mut i = from
+        while i < text.len and text[i] is '0'..='9' { i = i + 1 }
+        return i - from
+    }
+
+    // At '"'.
+    fn read_string { mut r: Reader } -> ![]u8 {
+        let line = r.line
+        let column = r.column
+        advance{ &r }
+        let start = r.pos
+        let mut plain = true
+        while true {
+            if r.pos >= r.text.len or r.text[r.pos] == '\n' {
+                return syntax{ file = r.file, line, column, expected = "a closing '\"' on the string's line", found = r.text[start - 1..r.pos] }
+            }
+            let c = r.text[r.pos]
+            if c == '"' { break }
+            if c == '\\' {
+                plain = false
+                advance{ &r }
+                if r.pos >= r.text.len { return fail{ r, expected = "an escape after '\\'" } }
+            }
+            advance{ &r }
+        }
+        let raw = r.text[start..r.pos]
+        advance{ &r }
+        if utf8::from{ bytes = raw } is err {
+            return syntax{ file = r.file, line, column, expected = "a string of valid UTF-8", found = "bytes that aren't" }
+        }
+        if plain { return raw }
+        return unescape{ r, raw, line, column = column + 1 }
+    }
+
+    fn unescape { r: Reader, raw: []u8, line: u32, column: u32 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = r.heap }
+        let mut i: usize = 0
+        while i < raw.len {
+            let c = raw[i]
+            if c != '\\' {
+                try utf8::push{ &b, s = utf8::String{ bytes = raw[i..i + 1] } }    // push_bytes would replace part of a UTF-8 sequence
+                i = i + 1
+                continue
+            }
+            let at_col = column + @as(u32, i)
+            let e = raw[i + 1]
+            i = i + 2
+            match e {
+                '\\' => { try utf8::push_char{ &b, c = '\\' } }
+                '"' => { try utf8::push_char{ &b, c = '"' } }
+                'n' => { try utf8::push_char{ &b, c = '\n' } }
+                't' => { try utf8::push_char{ &b, c = '\t' } }
+                'r' => { try utf8::push_char{ &b, c = '\r' } }
+                '0' => { try utf8::push_char{ &b, c = 0 } }
+                'u' => {
+                    // \u{hex}
+                    if i >= raw.len or raw[i] != '{' {
+                        return syntax{ file = r.file, line, column = at_col, expected = "'{' after \\u", found = raw[i - 2..i] }
+                    }
+                    let open = i
+                    while i < raw.len and raw[i] != '}' { i = i + 1 }
+                    if i >= raw.len or i - open < 2 or i - open > 7 {
+                        return syntax{ file = r.file, line, column = at_col, expected = "\\u{1 to 6 hex digits}", found = raw[open - 2..i] }
+                    }
+                    let v = parse_hex{ digits = raw[open + 1..i] } ifnull {
+                        return syntax{ file = r.file, line, column = at_col, expected = "\\u{1 to 6 hex digits}", found = raw[open - 2..i + 1] }
+                    }
+                    i = i + 1
+                    let cp = @as(u64, v)
+                    if cp > 0x10FFFF or not utf8::is_scalar{ c = @trunc(u32, cp) } {
+                        return syntax{ file = r.file, line, column = at_col, expected = "a Unicode scalar value", found = raw[open - 2..i] }
+                    }
+                    try utf8::push_char{ &b, c = @trunc(u32, cp) }
+                }
+                else => {
+                    return syntax{ file = r.file, line, column = at_col, expected = "an escape: \\\\ \\\" \\n \\t \\r \\0 or \\u{hex}", found = raw[i - 2..i] }
+                }
+            }
+        }
+        let out = try list::take{ list = &b.bytes }
+        return out
+    }
+
+    // At '(': numbers only.
+    fn read_tuple { mut r: Reader } -> !Value {
+        try enter{ &r }
+        advance{ &r }
+        let mut items = list::new(Value){ realloc = arena::alloc, heap = r.heap }
+        while true {
+            skip_blank{ &r }
+            if is_at{ r, c = ')' } {
+                advance{ &r }
+                break
+            }
+            if r.pos >= r.text.len or not (r.text[r.pos] == '-' or r.text[r.pos] is '0'..='9' or is_name_start{ c = r.text[r.pos] }) {
+                return fail{ r, expected = "a number or ')'" }
+            }
+            let line = r.line
+            let column = r.column
+            let start = r.pos
+            let v = try read_value{ &r }
+            if not (v is int or v is float) {
+                return syntax{ file = r.file, line, column, expected = "a number: a tuple holds numbers only", found = r.text[start..r.pos] }
+            }
+            try list::push{ list = &items, item = v }
+            skip_blank{ &r }
+            if is_at{ r, c = ',' } {
+                advance{ &r }
+            } else if not is_at{ r, c = ')' } {
+                return fail{ r, expected = "',' or ')'" }
+            }
+        }
+        r.depth = r.depth - 1
+        return Value::tuple{ items = try list::take{ list = &items } }
+    }
+
+    // At '['.
+    fn read_list { mut r: Reader } -> !Value {
+        try enter{ &r }
+        advance{ &r }
+        let mut items = list::new(Value){ realloc = arena::alloc, heap = r.heap }
+        while true {
+            skip_blank{ &r }
+            if is_at{ r, c = ']' } {
+                advance{ &r }
+                break
+            }
+            let v = try read_value{ &r }
+            try list::push{ list = &items, item = v }
+            skip_blank{ &r }
+            if is_at{ r, c = ',' } {
+                advance{ &r }
+            } else if not is_at{ r, c = ']' } {
+                return fail{ r, expected = "',' or ']'" }
+            }
+        }
+        r.depth = r.depth - 1
+        return Value::list{ items = try list::take{ list = &items } }
+    }
+
+    fn enter { mut r: Reader } -> ! {
+        if r.depth >= DEPTH_MOST { return fail{ r, expected = "less nesting: at most 64 levels of blocks, lists and tuples" } }
+        r.depth = r.depth + 1
+    }
+
+    // ---- scanning
+
+    fn is_at { r: Reader, c: u8 } -> bool {
+        return r.pos < r.text.len and r.text[r.pos] == c
+    }
+
+    fn advance { mut r: Reader } {
+        if r.text[r.pos] == '\n' {
+            r.line = r.line + 1
+            r.column = 1
+        } else {
+            r.column = r.column + 1
+        }
+        r.pos = r.pos + 1
+    }
+
+    // Spaces, tabs, line ends and comments.
+    fn skip_blank { mut r: Reader } {
+        while r.pos < r.text.len {
+            let c = r.text[r.pos]
+            if c == ' ' or c == '\t' or c == '\r' or c == '\n' {
+                advance{ &r }
+            } else if c == '/' and r.pos + 1 < r.text.len and r.text[r.pos + 1] == '/' {
+                while r.pos < r.text.len and r.text[r.pos] != '\n' { advance{ &r } }
+            } else {
+                break
+            }
+        }
+    }
+
+    fn take_name { mut r: Reader } -> []u8 {
+        let start = r.pos
+        while r.pos < r.text.len and is_name_char{ c = r.text[r.pos] } { advance{ &r } }
+        return r.text[start..r.pos]
+    }
+
+    fn is_name_start { c: u8 } -> bool {
+        return c == '_' or c is 'a'..='z' or c is 'A'..='Z'
+    }
+
+    fn is_name_char { c: u8 } -> bool {
+        return is_name_start{ c } or c is '0'..='9'
+    }
+
+    // A syntax error at the reader's position, with the text found there.
+    fn fail { r: Reader, expected: []u8 } -> error(syntax) {
+        return syntax{ file = r.file, line = r.line, column = r.column, expected, found = describe_found{ r } }
+    }
+
+    // What is at the reader's position, for an error: a name or number, or one character.
+    fn describe_found { r: Reader } -> []u8 {
+        if r.pos >= r.text.len { return "end of file" }
+        let start = r.pos
+        let mut end = start
+        while end < r.text.len and end - start < 32 and is_name_char{ c = r.text[end] } { end = end + 1 }
+        if end == start {
+            end = start + 1
+            while end < r.text.len and (r.text[end] & 0xC0) == 0x80 { end = end + 1 }
+        }
+        return r.text[start..end]
+    }
+}

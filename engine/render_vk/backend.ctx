@@ -1,0 +1,320 @@
+// The Vulkan backend's state, and its life: create, resize, destroy, mesh upload, read-back.
+//
+// Frame graph (one command buffer per frame, frame.ctx), in order:
+//   [shadow]  stage 2: the sun's shadow map, a depth-only pass before the scene
+//   scene     sky (fullscreen) then opaque meshes, into `hdr` (RGBA16F) + `depth` (D32, reversed)
+//   post      tonemap: `hdr` -> `ldr` (RGBA8 UNORM, sRGB-encoded values)
+//   [hud]     stage 2: HUD rects and text drawn over `ldr`
+//   output    windowed: blit `ldr` into the swapchain image and present; headless: nothing,
+//             `ldr` stays for read_pixels
+// Every pass renders offscreen; only `output` touches the swapchain.
+namespace rvk {
+    const FRAMES_IN_FLIGHT: u32 = 2
+    const MAX_INSTANCES: u32 = 65536
+    const MAX_CELLS: u32 = 4096
+    const MAX_MESHES: u32 = 8192
+    const VERTEX_BYTES: u64 = 64 << 20
+    const INDEX_BYTES: u64 = 32 << 20
+    const STAGING_BYTES: u64 = 8 << 20
+
+    const HDR_FORMAT: i32 = vk::FORMAT_R16G16B16A16_SFLOAT
+    const LDR_FORMAT: i32 = vk::FORMAT_R8G8B8A8_UNORM
+    const DEPTH_FORMAT: i32 = vk::FORMAT_D32_SFLOAT
+
+    error too_many_meshes
+    error mesh_too_big{ vertices: usize, indices: usize }
+    error no_frame_drawn
+    error window_failed{ call: cstr }
+
+    // Per frame in flight: what the CPU writes for one frame while the GPU may still draw the other.
+    struct FrameSlot {
+        cmd: u64 = 0,
+        fence: u64 = 0,                            // signalled when the GPU finished this slot's frame
+        acquired: u64 = 0,                         // semaphore: the swapchain image is ready
+        globals: Buffer = Buffer{ .. },
+        instances: Buffer = Buffer{ .. },
+        cells: Buffer = Buffer{ .. },
+        set: u64 = 0,
+    }
+
+    // Where a mesh lives in the shared vertex and index buffers.
+    struct MeshSlot { first_index: u32, index_count: u32, vertex_offset: i32 }
+
+    struct Backend {
+        gpu: render::Gpu,
+        heap: heap::Heap,
+        headless: bool,
+        vsync: bool,
+        window: ?plat::Window,
+        dev: Device,
+        swap: Swapchain,
+        pipes: Pipelines,
+        width: u32,
+        height: u32,
+        hdr: Image,
+        depth: Image,
+        ldr: Image,
+        readback: Buffer,
+        staging: Buffer,
+        vertices: Buffer,
+        indices: Buffer,
+        vertex_used: u64,
+        index_used: u64,
+        meshes: []mut MeshSlot,
+        mesh_count: u32,
+        descriptor_pool: u64,
+        slots: [2]FrameSlot,
+        frame_index: u32,
+        frames_drawn: u64,
+        swap_stale: bool,                          // the swapchain no longer matches the window
+    }
+
+    // Opens the renderer: a window and swapchain unless headless, the device, the offscreen
+    // targets, the pipelines from config.shader_dir, and the per-frame buffers.
+    fn create { gpu: render::Gpu, mut fs: Fs, mut mem: Mem, config: render::Config } -> !Backend {
+        let mut g = gpu
+        let mut h = heap::new{ &mem }
+        let mut window: ?plat::Window = null
+        let mut ext_names: [16]?cstr
+        let mut ext_count: u32 = 0
+        if not config.headless {
+            let w = try plat::open_window{ sdl = &g, title = config.title, width = @as(i32, config.width), height = @as(i32, config.height) }
+            window = w
+            ext_count = plat::vulkan_instance_extensions{ sdl = &g, window = w, names = ext_names[..] } ifnull {
+                plat::close_window{ sdl = &g, window = w }
+                return window_failed{ call = "SDL_Vulkan_GetInstanceExtensions" }
+            }
+        }
+        let dev = try create_device{ vkc = &g, extensions = ext_names[..ext_count], swapchain = not config.headless }
+        let meshes = try alloc::make(MeshSlot, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, MAX_MESHES) }
+        let mut b = Backend{
+            gpu, heap = h, headless = config.headless, vsync = config.vsync, window, dev,
+            swap = Swapchain{ images = [0; 8], render_done = [0; 8], .. }, pipes = Pipelines{ .. },
+            width = config.width, height = config.height,
+            hdr = Image{ .. }, depth = Image{ .. }, ldr = Image{ .. },
+            readback = Buffer{ .. }, staging = Buffer{ .. }, vertices = Buffer{ .. }, indices = Buffer{ .. },
+            vertex_used = 0, index_used = 0, meshes, mesh_count = 0, descriptor_pool = 0,
+            slots = [FrameSlot{ .. }, FrameSlot{ .. }], frame_index = 0, frames_drawn = 0, swap_stale = false,
+        }
+        try setup{ &b, &fs, shader_dir = config.shader_dir }
+        return b
+    }
+
+    fn setup { mut b: Backend, mut fs: Fs, shader_dir: []u8 } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        if b.window is some{ value = w } {
+            let surface = plat::create_vulkan_surface{ sdl = &g, window = w, instance = d.instance } ifnull {
+                return window_failed{ call = "SDL_Vulkan_CreateSurface" }
+            }
+            b.swap.surface = surface
+            let size = plat::drawable_size{ sdl = &g, window = w }
+            b.width = @as(u32, @max(size.width, 1))
+            b.height = @as(u32, @max(size.height, 1))
+            try create_swapchain{ vkc = &g, d, sc = &b.swap, width = b.width, height = b.height, vsync = b.vsync }
+        }
+        b.pipes = try create_pipelines{ vkc = &g, &fs, heap = &b.heap, d, dir = shader_dir }
+
+        let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
+        let local = vk::MEMORY_PROPERTY_DEVICE_LOCAL
+        b.vertices = try create_buffer{ vkc = &g, d, size = VERTEX_BYTES, usage = vk::BUFFER_USAGE_VERTEX_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST, want = local, prefer = 0 }
+        b.indices = try create_buffer{ vkc = &g, d, size = INDEX_BYTES, usage = vk::BUFFER_USAGE_INDEX_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST, want = local, prefer = 0 }
+        b.staging = try create_buffer{ vkc = &g, d, size = STAGING_BYTES, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
+
+        let sizes: [3]vk::DescriptorPoolSize = [
+            vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, descriptor_count = FRAMES_IN_FLIGHT },
+            vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptor_count = FRAMES_IN_FLIGHT * 2 },
+            vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptor_count = FRAMES_IN_FLIGHT },
+        ]
+        let pinfo = vk::DescriptorPoolCreateInfo{ max_sets = FRAMES_IN_FLIGHT, pool_size_count = 3, pool_sizes = &sizes[0], .. }
+        try vk::check{ call = "vkCreateDescriptorPool", result = vk::vkCreateDescriptorPool{ vk = &g, device = d.device, create_info = &pinfo, allocator = null, pool = &b.descriptor_pool } }
+
+        let fci = vk::FenceCreateInfo{ flags = vk::FENCE_CREATE_SIGNALED, .. }
+        let sci = vk::SemaphoreCreateInfo{ .. }
+        for &s in b.slots {
+            s.cmd = try allocate_command_buffer{ vkc = &g, d = d.* }
+            try vk::check{ call = "vkCreateFence", result = vk::vkCreateFence{ vk = &g, device = d.device, create_info = &fci, allocator = null, fence = &s.fence } }
+            try vk::check{ call = "vkCreateSemaphore", result = vk::vkCreateSemaphore{ vk = &g, device = d.device, create_info = &sci, allocator = null, semaphore = &s.acquired } }
+            s.globals = try create_buffer{ vkc = &g, d, size = @as(u64, @size_of(Globals)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+            s.instances = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * @as(u64, @size_of(GpuInstance)), usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
+            s.cells = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_CELLS) * 16, usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
+            let ainfo = vk::DescriptorSetAllocateInfo{ descriptor_pool = b.descriptor_pool, descriptor_set_count = 1, set_layouts = &b.pipes.set_layout, .. }
+            try vk::check{ call = "vkAllocateDescriptorSets", result = vk::vkAllocateDescriptorSets{ vk = &g, device = d.device, allocate_info = &ainfo, sets = &s.set } }
+        }
+        try create_targets{ &b }
+    }
+
+    // The offscreen targets at the current size, the read-back buffer, and the descriptor sets'
+    // bindings to them.
+    fn create_targets { mut b: Backend } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        b.hdr = try create_image{ vkc = &g, d, width = b.width, height = b.height, format = HDR_FORMAT,
+            usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_COLOR }
+        b.depth = try create_image{ vkc = &g, d, width = b.width, height = b.height, format = DEPTH_FORMAT,
+            usage = vk::IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT, aspect = vk::IMAGE_ASPECT_DEPTH }
+        b.ldr = try create_image{ vkc = &g, d, width = b.width, height = b.height, format = LDR_FORMAT,
+            usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_TRANSFER_SRC, aspect = vk::IMAGE_ASPECT_COLOR }
+        b.readback = try create_buffer{ vkc = &g, d, size = @as(u64, b.width) * @as(u64, b.height) * 4,
+            usage = vk::BUFFER_USAGE_TRANSFER_DST,
+            want = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT, prefer = vk::MEMORY_PROPERTY_HOST_CACHED }
+        b.frames_drawn = 0
+        for s in b.slots {
+            let globals = vk::DescriptorBufferInfo{ buffer = s.globals.buffer, .. }
+            let instances = vk::DescriptorBufferInfo{ buffer = s.instances.buffer, .. }
+            let cells = vk::DescriptorBufferInfo{ buffer = s.cells.buffer, .. }
+            let hdr = vk::DescriptorImageInfo{ image_view = b.hdr.view, image_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .. }
+            let writes: [4]vk::WriteDescriptorSet = [
+                vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 0, descriptor_type = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, buffer_info = &globals, .. },
+                vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 1, descriptor_type = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER, buffer_info = &instances, .. },
+                vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 2, descriptor_type = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER, buffer_info = &cells, .. },
+                vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 3, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, image_info = &hdr, .. },
+            ]
+            vk::vkUpdateDescriptorSets{ vk = &g, device = d.device, write_count = 4, writes = &writes[0], copy_count = 0, copies = null }
+        }
+    }
+
+    fn destroy_targets { mut b: Backend } {
+        let mut g = b.gpu
+        let d = &b.dev
+        destroy_image{ vkc = &g, d, im = b.hdr }
+        destroy_image{ vkc = &g, d, im = b.depth }
+        destroy_image{ vkc = &g, d, im = b.ldr }
+        destroy_buffer{ vkc = &g, d, b = b.readback }
+        b.hdr = Image{ .. }
+        b.depth = Image{ .. }
+        b.ldr = Image{ .. }
+        b.readback = Buffer{ .. }
+    }
+
+    fn wait_idle { mut b: Backend } -> ! {
+        let mut g = b.gpu
+        try vk::check{ call = "vkDeviceWaitIdle", result = vk::vkDeviceWaitIdle{ vk = &g, device = b.dev.device } }
+    }
+
+    // Renders at `width` by `height` from now on. Windowed, the size is the window's drawable
+    // size whatever is asked, since the swapchain must match the surface.
+    fn resize { mut b: Backend, width: u32, height: u32 } -> ! {
+        let mut g = b.gpu
+        try wait_idle{ &b }
+        let mut w = @max(width, 1)
+        let mut h = @max(height, 1)
+        if b.window is some{ value = win } {
+            let size = plat::drawable_size{ sdl = &g, window = win }
+            if size.width <= 0 or size.height <= 0 { return }          // minimized: keep what we have
+            w = @as(u32, size.width)
+            h = @as(u32, size.height)
+            try create_swapchain{ vkc = &g, d = &b.dev, sc = &b.swap, width = w, height = h, vsync = b.vsync }
+            b.swap_stale = false
+        }
+        if w == b.width and h == b.height and b.hdr.image != 0 { return }
+        destroy_targets{ &b }
+        b.width = w
+        b.height = h
+        try create_targets{ &b }
+    }
+
+    // Uploads a mesh into the shared vertex and index buffers.
+    fn upload_mesh { mut b: Backend, mesh: render::MeshData } -> !render::MeshId {
+        if b.mesh_count >= MAX_MESHES { return too_many_meshes }
+        let vsize = @as(u64, mesh.vertices.len) * @as(u64, @size_of(render::Vertex))
+        let isize = @as(u64, mesh.indices.len) * 4
+        if b.vertex_used + vsize > VERTEX_BYTES or b.index_used + isize > INDEX_BYTES {
+            return mesh_too_big{ vertices = mesh.vertices.len, indices = mesh.indices.len }
+        }
+        let vbytes = @slice(@cast(*u8, mesh.vertices.ptr), @as(usize, vsize))
+        let ibytes = @slice(@cast(*u8, mesh.indices.ptr), @as(usize, isize))
+        try upload_bytes{ &b, dst = b.vertices.buffer, dst_offset = b.vertex_used, bytes = vbytes }
+        try upload_bytes{ &b, dst = b.indices.buffer, dst_offset = b.index_used, bytes = ibytes }
+        let slot = MeshSlot{
+            first_index = @as(u32, b.index_used / 4),
+            index_count = @as(u32, mesh.indices.len),
+            vertex_offset = @as(i32, b.vertex_used / @as(u64, @size_of(render::Vertex))),
+        }
+        b.vertex_used = b.vertex_used + vsize
+        b.index_used = b.index_used + isize
+        b.meshes[b.mesh_count] = slot
+        b.mesh_count = b.mesh_count + 1
+        return render::MeshId{ index = b.mesh_count - 1 }
+    }
+
+    // Copies `bytes` into the device-local buffer `dst` at `dst_offset`, through the staging
+    // buffer a piece at a time, waiting for each.
+    fn upload_bytes { mut b: Backend, dst: u64, dst_offset: u64, bytes: []u8 } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        let staging = mapped_bytes{ b = b.staging }
+        let mut done: usize = 0
+        while done < bytes.len {
+            let n = @min(bytes.len - done, staging.len)
+            slice::copy(u8){ dst = staging[..n], src = bytes[done..done + n] }
+            let cmd = try begin_once{ vkc = &g, d }
+            let region = vk::BufferCopy{ src_offset = 0, dst_offset = dst_offset + @as(u64, done), size = @as(u64, n) }
+            vk::vkCmdCopyBuffer{ vk = &g, cmd, src = b.staging.buffer, dst, region_count = 1, regions = &region }
+            // The copy's writes, visible to the vertex input of later frames.
+            let barrier = vk::BufferMemoryBarrier{
+                src_access_mask = vk::ACCESS_TRANSFER_WRITE,
+                dst_access_mask = vk::ACCESS_VERTEX_ATTRIBUTE_READ | vk::ACCESS_INDEX_READ,
+                buffer = dst, ..
+            }
+            vk::vkCmdPipelineBarrier{
+                vk = &g, cmd, src_stage_mask = vk::PIPELINE_STAGE_TRANSFER, dst_stage_mask = vk::PIPELINE_STAGE_VERTEX_INPUT,
+                dependency_flags = 0, memory_barrier_count = 0, memory_barriers = null,
+                buffer_memory_barrier_count = 1, buffer_memory_barriers = &barrier,
+                image_memory_barrier_count = 0, image_memory_barriers = null,
+            }
+            try end_once{ vkc = &g, d }
+            done = done + n
+        }
+    }
+
+    // The last frame's output, RGBA8 sRGB-encoded, top row first. It points into the renderer's
+    // read-back memory: valid until the next read_pixels, resize or destroy.
+    fn read_pixels { mut b: Backend } -> !render::Pixels {
+        if b.frames_drawn == 0 { return no_frame_drawn }
+        let mut g = b.gpu
+        try wait_idle{ &b }
+        let d = &b.dev
+        let cmd = try begin_once{ vkc = &g, d }
+        // After a frame `ldr` is in TRANSFER_SRC_OPTIMAL (frame.ctx).
+        let region = vk::BufferImageCopy{ image_extent = vk::Extent3D{ width = b.width, height = b.height, depth = 1 }, .. }
+        vk::vkCmdCopyImageToBuffer{
+            vk = &g, cmd, image = b.ldr.image, image_layout = vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            buffer = b.readback.buffer, region_count = 1, regions = &region,
+        }
+        let barrier = vk::BufferMemoryBarrier{ src_access_mask = vk::ACCESS_TRANSFER_WRITE, dst_access_mask = vk::ACCESS_HOST_READ, buffer = b.readback.buffer, .. }
+        vk::vkCmdPipelineBarrier{
+            vk = &g, cmd, src_stage_mask = vk::PIPELINE_STAGE_TRANSFER, dst_stage_mask = vk::PIPELINE_STAGE_HOST,
+            dependency_flags = 0, memory_barrier_count = 0, memory_barriers = null,
+            buffer_memory_barrier_count = 1, buffer_memory_barriers = &barrier,
+            image_memory_barrier_count = 0, image_memory_barriers = null,
+        }
+        try end_once{ vkc = &g, d }
+        let bytes = mapped_bytes{ b = b.readback }
+        return render::Pixels{ width = b.width, height = b.height, rgba = bytes[..@as(usize, b.width) * @as(usize, b.height) * 4] }
+    }
+
+    // Waits for the GPU and destroys everything, the window last.
+    fn destroy { mut b: Backend } {
+        let mut g = b.gpu
+        _ = vk::vkDeviceWaitIdle{ vk = &g, device = b.dev.device }
+        destroy_targets{ &b }
+        let d = &b.dev
+        for s in b.slots {
+            destroy_buffer{ vkc = &g, d, b = s.globals }
+            destroy_buffer{ vkc = &g, d, b = s.instances }
+            destroy_buffer{ vkc = &g, d, b = s.cells }
+            vk::vkDestroyFence{ vk = &g, device = d.device, fence = s.fence, allocator = null }
+            vk::vkDestroySemaphore{ vk = &g, device = d.device, semaphore = s.acquired, allocator = null }
+        }
+        vk::vkDestroyDescriptorPool{ vk = &g, device = d.device, pool = b.descriptor_pool, allocator = null }
+        destroy_buffer{ vkc = &g, d, b = b.vertices }
+        destroy_buffer{ vkc = &g, d, b = b.indices }
+        destroy_buffer{ vkc = &g, d, b = b.staging }
+        destroy_pipelines{ vkc = &g, d, p = b.pipes }
+        destroy_swapchain{ vkc = &g, d, sc = b.swap }
+        destroy_device{ vkc = &g, d = b.dev }
+        _ = alloc::resize(MeshSlot, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.meshes, count = 0 }
+        if b.window is some{ value = w } { plat::close_window{ sdl = &g, window = w } }
+    }
+}

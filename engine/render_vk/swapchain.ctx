@@ -1,0 +1,118 @@
+// The window's swapchain: the images the finished frame is blitted into and presented from.
+namespace rvk {
+    const MAX_SWAP_IMAGES: u32 = 8
+
+    error no_surface_format
+    error surface_not_supported
+
+    struct Swapchain {
+        surface: u64 = 0,
+        swapchain: u64 = 0,
+        format: i32 = 0,
+        width: u32 = 0,
+        height: u32 = 0,
+        count: u32 = 0,
+        images: [8]u64,
+        // Signalled when the frame drawn into image i is done; presenting it waits on this.
+        render_done: [8]u64,
+    }
+
+    // Picks the surface format: 8-bit UNORM BGRA or RGBA, since the frame is already sRGB-encoded
+    // and a blit into an _SRGB format would encode it twice.
+    fn choose_surface_format { mut vkc: vk::Vk, d: *Device, surface: u64 } -> !vk::SurfaceFormat {
+        let mut count: u32 = 0
+        try vk::check{ call = "vkGetPhysicalDeviceSurfaceFormatsKHR", result = vk::vkGetPhysicalDeviceSurfaceFormatsKHR{ vk = &vkc, physical_device = d.physical, surface, count = &count, formats = null } }
+        let mut formats: [32]vk::SurfaceFormat
+        if count > 32 { count = 32 }
+        if count == 0 { return no_surface_format }
+        let r = vk::vkGetPhysicalDeviceSurfaceFormatsKHR{ vk = &vkc, physical_device = d.physical, surface, count = &count, formats = &formats[0] }
+        if r != vk::SUCCESS and r != vk::INCOMPLETE { return vk::failed{ call = "vkGetPhysicalDeviceSurfaceFormatsKHR", result = r } }
+        for f in formats[..count] {
+            if f.format == vk::FORMAT_B8G8R8A8_UNORM and f.color_space == vk::COLOR_SPACE_SRGB_NONLINEAR_KHR { return f }
+        }
+        for f in formats[..count] {
+            if f.format == vk::FORMAT_R8G8B8A8_UNORM and f.color_space == vk::COLOR_SPACE_SRGB_NONLINEAR_KHR { return f }
+        }
+        return no_surface_format
+    }
+
+    // FIFO (vsync, always there) or, without vsync, MAILBOX, else IMMEDIATE, else FIFO.
+    fn choose_present_mode { mut vkc: vk::Vk, d: *Device, surface: u64, vsync: bool } -> i32 {
+        if vsync { return vk::PRESENT_MODE_FIFO_KHR }
+        let mut count: u32 = 0
+        _ = vk::vkGetPhysicalDeviceSurfacePresentModesKHR{ vk = &vkc, physical_device = d.physical, surface, count = &count, modes = null }
+        let mut modes: [8]i32
+        if count > 8 { count = 8 }
+        if count == 0 { return vk::PRESENT_MODE_FIFO_KHR }
+        _ = vk::vkGetPhysicalDeviceSurfacePresentModesKHR{ vk = &vkc, physical_device = d.physical, surface, count = &count, modes = &modes[0] }
+        let mut found = vk::PRESENT_MODE_FIFO_KHR
+        for m in modes[..count] {
+            if m == vk::PRESENT_MODE_MAILBOX_KHR { return m }
+            if m == vk::PRESENT_MODE_IMMEDIATE_KHR { found = m }
+        }
+        return found
+    }
+
+    // (Re)creates the swapchain on `sc.surface` at `width` by `height` (clamped to what the surface
+    // allows), replacing the old one if there was one. The caller waited for the device to idle.
+    fn create_swapchain { mut vkc: vk::Vk, d: *Device, mut sc: Swapchain, width: u32, height: u32, vsync: bool } -> ! {
+        let mut supported: u32 = 0
+        try vk::check{ call = "vkGetPhysicalDeviceSurfaceSupportKHR", result = vk::vkGetPhysicalDeviceSurfaceSupportKHR{ vk = &vkc, physical_device = d.physical, queue_family_index = d.queue_family, surface = sc.surface, supported = &supported } }
+        if supported == 0 { return surface_not_supported }
+        let mut caps: vk::SurfaceCapabilities
+        try vk::check{ call = "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", result = vk::vkGetPhysicalDeviceSurfaceCapabilitiesKHR{ vk = &vkc, physical_device = d.physical, surface = sc.surface, capabilities = &caps } }
+        // The frame arrives by a blit: the images must take transfer writes.
+        if (caps.supported_usage_flags & vk::IMAGE_USAGE_TRANSFER_DST) == 0 { return surface_not_supported }
+        let format = try choose_surface_format{ &vkc, d, surface = sc.surface }
+        let mut extent = vk::Extent2D{ width, height }
+        if caps.current_extent.width != 0xFFFFFFFF {
+            extent = caps.current_extent
+        } else {
+            extent.width = @clamp(width, caps.min_image_extent.width, caps.max_image_extent.width)
+            extent.height = @clamp(height, caps.min_image_extent.height, caps.max_image_extent.height)
+        }
+        let mut count = caps.min_image_count + 1
+        if caps.max_image_count > 0 and count > caps.max_image_count { count = caps.max_image_count }
+        if count > MAX_SWAP_IMAGES { count = MAX_SWAP_IMAGES }
+
+        let old = sc.swapchain
+        let info = vk::SwapchainCreateInfo{
+            surface = sc.surface, min_image_count = count, image_format = format.format,
+            image_color_space = format.color_space, image_extent = extent,
+            image_usage = vk::IMAGE_USAGE_TRANSFER_DST | vk::IMAGE_USAGE_COLOR_ATTACHMENT,
+            pre_transform = caps.current_transform,
+            present_mode = choose_present_mode{ &vkc, d, surface = sc.surface, vsync },
+            old_swapchain = old,
+            ..
+        }
+        let mut created: u64 = 0
+        try vk::check{ call = "vkCreateSwapchainKHR", result = vk::vkCreateSwapchainKHR{ vk = &vkc, device = d.device, create_info = &info, allocator = null, swapchain = &created } }
+        if old != 0 { vk::vkDestroySwapchainKHR{ vk = &vkc, device = d.device, swapchain = old, allocator = null } }
+        sc.swapchain = created
+        sc.format = format.format
+        sc.width = extent.width
+        sc.height = extent.height
+
+        let mut n: u32 = 0
+        try vk::check{ call = "vkGetSwapchainImagesKHR", result = vk::vkGetSwapchainImagesKHR{ vk = &vkc, device = d.device, swapchain = sc.swapchain, count = &n, images = null } }
+        if n > MAX_SWAP_IMAGES { n = MAX_SWAP_IMAGES }
+        let r = vk::vkGetSwapchainImagesKHR{ vk = &vkc, device = d.device, swapchain = sc.swapchain, count = &n, images = &sc.images[0] }
+        if r != vk::SUCCESS and r != vk::INCOMPLETE { return vk::failed{ call = "vkGetSwapchainImagesKHR", result = r } }
+        // One render-done semaphore per image; those of a smaller old set are kept.
+        let sci = vk::SemaphoreCreateInfo{ .. }
+        for i in 0..n {
+            if sc.render_done[i] == 0 {
+                try vk::check{ call = "vkCreateSemaphore", result = vk::vkCreateSemaphore{ vk = &vkc, device = d.device, create_info = &sci, allocator = null, semaphore = &sc.render_done[i] } }
+            }
+        }
+        sc.count = n
+    }
+
+    fn destroy_swapchain { mut vkc: vk::Vk, d: *Device, sc: Swapchain } {
+        for s in sc.render_done {
+            if s != 0 { vk::vkDestroySemaphore{ vk = &vkc, device = d.device, semaphore = s, allocator = null } }
+        }
+        if sc.swapchain != 0 { vk::vkDestroySwapchainKHR{ vk = &vkc, device = d.device, swapchain = sc.swapchain, allocator = null } }
+        if sc.surface != 0 { vk::vkDestroySurfaceKHR{ vk = &vkc, instance = d.instance, surface = sc.surface, allocator = null } }
+    }
+}

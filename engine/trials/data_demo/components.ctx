@@ -1,0 +1,61 @@
+// The demo's components and their codecs: the pattern a game's components follow. A codec is a
+// kind, a fn reading a record's fields into a row and a fn writing a row's fields; the same read
+// fn reads an authored placement and a delta's `set #id transform { ... }`, since both name the
+// fields the same.
+namespace demo {
+    struct Transform { pos: world::Pos, rot: math::Quat }
+    struct ItemState { owner: data::Id, count: i32 }
+    struct QuestState { stage: i32 }
+    struct Dormant {}                              // a tag: woken things lose it
+
+    fn read_transform { rec: data::Record } -> !Transform {
+        return Transform{
+            pos = try data::get_pos{ rec, field = "pos" },
+            rot = try data::get_quat_or{ rec, field = "rot", default = math::quat::identity{} },
+        }
+    }
+
+    fn write_transform { row: Transform, mut b: data::Builder } -> ! {
+        try data::put_pos{ &b, field = "pos", v = row.pos }
+        try data::put_quat{ &b, field = "rot", v = row.rot }
+    }
+
+    fn make_transform_codec {} -> data::Codec(Transform) {
+        return data::Codec{ kind = "transform", read = read_transform, write = write_transform }
+    }
+
+    fn read_item_state { rec: data::Record } -> !ItemState {
+        return ItemState{
+            owner = try data::get_id_or{ rec, field = "owner", default = data::NONE },
+            count = try data::get_i32_or{ rec, field = "count", default = 1 },
+        }
+    }
+
+    fn write_item_state { row: ItemState, mut b: data::Builder } -> ! {
+        try data::put_id{ &b, field = "owner", v = row.owner }
+        try data::put_i32{ &b, field = "count", v = row.count }
+    }
+
+    fn make_item_state_codec {} -> data::Codec(ItemState) {
+        return data::Codec{ kind = "item_state", read = read_item_state, write = write_item_state }
+    }
+
+    fn read_quest_state { rec: data::Record } -> !QuestState {
+        return QuestState{ stage = try data::get_i32_or{ rec, field = "stage", default = 0 } }
+    }
+
+    fn write_quest_state { row: QuestState, mut b: data::Builder } -> ! {
+        try data::put_i32{ &b, field = "stage", v = row.stage }
+    }
+
+    fn make_quest_state_codec {} -> data::Codec(QuestState) {
+        return data::Codec{ kind = "quest_state", read = read_quest_state, write = write_quest_state }
+    }
+
+    fn read_dormant { rec: data::Record } -> !Dormant { return Dormant{} }
+    fn write_dormant { row: Dormant, mut b: data::Builder } -> ! {}
+
+    fn make_dormant_codec {} -> data::Codec(Dormant) {
+        return data::Codec{ kind = "dormant", read = read_dormant, write = write_dormant }
+    }
+}

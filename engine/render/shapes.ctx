@@ -1,0 +1,207 @@
+// Procedural meshes for prototypes and the slice's simple models: boxes, spheres, cylinders,
+// capsules and ground grids, centred on the origin (grids: in the XY plane), Z up, with one
+// vertex colour (grids: two, as a checkerboard). Triangles wind counter-clockwise seen from
+// outside. Each result's memory comes from the allocator: free it with `free_mesh_buffers`;
+// `view_mesh` is the MeshData upload_mesh takes.
+namespace render {
+    // A mesh's arrays, owned: what the generators return.
+    struct MeshBuffers { vertices: []mut Vertex, indices: []mut u32 }
+
+    fn view_mesh { mesh: MeshBuffers } -> MeshData from mesh {
+        return MeshData{ vertices = mesh.vertices, indices = mesh.indices }
+    }
+
+    // A mesh under construction: arrays sized up front, filled in order.
+    struct MeshBuilder { vertices: []mut Vertex, indices: []mut u32, nv: usize, ni: usize }
+
+    fn begin_mesh(S) { realloc: alloc::Fn(S), mut heap: S, vertex_count: usize, index_count: usize } -> !MeshBuilder {
+        let vertices = try alloc::make(Vertex, S){ realloc, &heap, count = vertex_count }
+        let indices = alloc::make(u32, S){ realloc, &heap, count = index_count } iferr err{ error } {
+            _ = alloc::resize(Vertex, S){ realloc, &heap, mem = vertices, count = 0 }
+            return error
+        }
+        return MeshBuilder{ vertices, indices, nv = 0, ni = 0 }
+    }
+
+    fn add_vertex { mut b: MeshBuilder, pos: math::Vec3, normal: math::Vec3, color: Rgba8 } -> u32 {
+        b.vertices[b.nv] = Vertex{ pos, normal, color }
+        b.nv = b.nv + 1
+        return @as(u32, b.nv - 1)
+    }
+
+    fn add_triangle { mut b: MeshBuilder, a: u32, c1: u32, c2: u32 } {
+        b.indices[b.ni] = a
+        b.indices[b.ni + 1] = c1
+        b.indices[b.ni + 2] = c2
+        b.ni = b.ni + 3
+    }
+
+    // Two triangles over the quad a, b, c, d (counter-clockwise from the front).
+    fn add_quad { mut b: MeshBuilder, a: u32, c1: u32, c2: u32, d: u32 } {
+        add_triangle{ &b, a, c1, c2 }
+        add_triangle{ &b, a, c1 = c2, c2 = d }
+    }
+
+    fn finish_mesh { b: MeshBuilder } -> MeshBuffers {
+        return MeshBuffers{ vertices = b.vertices[..b.nv], indices = b.indices[..b.ni] }
+    }
+
+    // Frees what a generator below allocated.
+    fn free_mesh_buffers(S) { realloc: alloc::Fn(S), mut heap: S, mesh: MeshBuffers } {
+        _ = alloc::resize(Vertex, S){ realloc, &heap, mem = mesh.vertices, count = 0 }
+        _ = alloc::resize(u32, S){ realloc, &heap, mem = mesh.indices, count = 0 }
+    }
+
+    // A box of `size` (full extents), flat-shaded.
+    fn make_box(S) { realloc: alloc::Fn(S), mut heap: S, size: math::Vec3, color: Rgba8 } -> !MeshBuffers {
+        let mut b = try begin_mesh(S){ realloc, &heap, vertex_count = 24, index_count = 36 }
+        let h = math::vec3::scale{ v = size, s = 0.5 }
+        // Each face: its normal n and two edge directions u, v with u x v = n.
+        let ns: [6]math::Vec3 = [
+            vec{ x = 1.0, y = 0.0, z = 0.0 }, vec{ x = -1.0, y = 0.0, z = 0.0 },
+            vec{ x = 0.0, y = 1.0, z = 0.0 }, vec{ x = 0.0, y = -1.0, z = 0.0 },
+            vec{ x = 0.0, y = 0.0, z = 1.0 }, vec{ x = 0.0, y = 0.0, z = -1.0 },
+        ]
+        let us: [6]math::Vec3 = [
+            vec{ x = 0.0, y = 1.0, z = 0.0 }, vec{ x = 0.0, y = -1.0, z = 0.0 },
+            vec{ x = 0.0, y = 0.0, z = 1.0 }, vec{ x = 0.0, y = 0.0, z = -1.0 },
+            vec{ x = 1.0, y = 0.0, z = 0.0 }, vec{ x = -1.0, y = 0.0, z = 0.0 },
+        ]
+        for n at f in ns {
+            let u = us[f]
+            let v = math::vec3::cross{ a = n, b = u }
+            let c = math::vec3::mul{ a = n, b = h }
+            let hu = math::vec3::mul{ a = u, b = h }
+            let hv = math::vec3::mul{ a = v, b = h }
+            let p0 = math::vec3::sub{ a = math::vec3::sub{ a = c, b = hu }, b = hv }
+            let p1 = math::vec3::sub{ a = math::vec3::add{ a = c, b = hu }, b = hv }
+            let p2 = math::vec3::add{ a = math::vec3::add{ a = c, b = hu }, b = hv }
+            let p3 = math::vec3::add{ a = math::vec3::sub{ a = c, b = hu }, b = hv }
+            let i0 = add_vertex{ &b, pos = p0, normal = n, color }
+            let i1 = add_vertex{ &b, pos = p1, normal = n, color }
+            let i2 = add_vertex{ &b, pos = p2, normal = n, color }
+            let i3 = add_vertex{ &b, pos = p3, normal = n, color }
+            add_quad{ &b, a = i0, c1 = i1, c2 = i2, d = i3 }
+        }
+        return finish_mesh{ b }
+    }
+
+    fn vec { x: f32, y: f32, z: f32 } -> math::Vec3 { return math::Vec3{ x, y, z } }
+
+    // A UV sphere: `segments` around Z, `rings` from pole to pole, smooth normals.
+    fn make_sphere(S) { realloc: alloc::Fn(S), mut heap: S, radius: f32, segments: u32, rings: u32, color: Rgba8 } -> !MeshBuffers {
+        return make_capsule(S){ realloc, &heap, radius, length = 0.0, segments, rings, color }
+    }
+
+    // A capsule along Z: a cylinder `length` long between two hemispheres of `radius` (total
+    // height length + 2 radius). `rings` (even, at least 2) span the two hemispheres together.
+    fn make_capsule(S) { realloc: alloc::Fn(S), mut heap: S, radius: f32, length: f32, segments: u32, rings: u32, color: Rgba8 } -> !MeshBuffers {
+        let segs = @max(segments, 3)
+        let half_rings = @max(rings / 2, 1)
+        let rows = half_rings * 2 + 2                 // the equator twice: bottom and top of the cylinder
+        let cols = segs + 1                           // the seam repeated, so each row closes
+        let mut b = try begin_mesh(S){
+            realloc, &heap,
+            vertex_count = @as(usize, rows * cols),
+            index_count = @as(usize, (rows - 1) * segs * 6),
+        }
+        let half = length * 0.5
+        for row in 0..rows {
+            // Rows 0..=half_rings are the lower hemisphere (pole to equator), the rest the upper.
+            let lower = row <= half_rings
+            let k = if lower { row } else { row - 1 }
+            let lat = -math::PI * 0.5 + math::PI * @as(f32, k) / @as(f32, half_rings * 2)
+            let z_off = if lower { -half } else { half }
+            let cl = math::cosf{ x = lat }
+            let sl = math::sinf{ x = lat }
+            for col in 0..cols {
+                let lon = math::TAU * @as(f32, col) / @as(f32, segs)
+                let n = vec{ x = cl * math::cosf{ x = lon }, y = cl * math::sinf{ x = lon }, z = sl }
+                let p = vec{ x = n.x * radius, y = n.y * radius, z = n.z * radius + z_off }
+                _ = add_vertex{ &b, pos = p, normal = n, color }
+            }
+        }
+        for row in 0..rows - 1 {
+            for col in 0..segs {
+                let a = row * cols + col
+                let c = (row + 1) * cols + col
+                add_quad{ &b, a, c1 = a + 1, c2 = c + 1, d = c }
+            }
+        }
+        return finish_mesh{ b }
+    }
+
+    // A cylinder along Z, `height` tall, with smooth sides and flat caps.
+    fn make_cylinder(S) { realloc: alloc::Fn(S), mut heap: S, radius: f32, height: f32, segments: u32, color: Rgba8 } -> !MeshBuffers {
+        let segs = @max(segments, 3)
+        let cols = segs + 1
+        let mut b = try begin_mesh(S){
+            realloc, &heap,
+            vertex_count = @as(usize, cols * 4 + 2),
+            index_count = @as(usize, segs * 12),
+        }
+        let h = height * 0.5
+        // Sides: a bottom row, then a top row.
+        for row in 0..2 {
+            let z = if row == 0 { -h } else { h }
+            for col in 0..cols {
+                let lon = math::TAU * @as(f32, col) / @as(f32, segs)
+                let n = vec{ x = math::cosf{ x = lon }, y = math::sinf{ x = lon }, z = 0.0 }
+                _ = add_vertex{ &b, pos = vec{ x = n.x * radius, y = n.y * radius, z }, normal = n, color }
+            }
+        }
+        for col in 0..segs {
+            add_quad{ &b, a = col, c1 = col + 1, c2 = cols + col + 1, d = cols + col }
+        }
+        // Caps: a centre and a ring each, with the cap's normal.
+        for cap in 0..2 {
+            let top = cap == 1
+            let z = if top { h } else { -h }
+            let n = vec{ x = 0.0, y = 0.0, z = if top { 1.0 } else { -1.0 } }
+            let centre = add_vertex{ &b, pos = vec{ x = 0.0, y = 0.0, z }, normal = n, color }
+            let first = @as(u32, b.nv)
+            for col in 0..cols {
+                let lon = math::TAU * @as(f32, col) / @as(f32, segs)
+                _ = add_vertex{ &b, pos = vec{ x = math::cosf{ x = lon } * radius, y = math::sinf{ x = lon } * radius, z }, normal = n, color }
+            }
+            for col in 0..segs {
+                if top { add_triangle{ &b, a = centre, c1 = first + col, c2 = first + col + 1 } }
+                else { add_triangle{ &b, a = centre, c1 = first + col + 1, c2 = first + col } }
+            }
+        }
+        return finish_mesh{ b }
+    }
+
+    // A flat grid in the XY plane facing +Z, `size_x` by `size_y` meters centred on the origin,
+    // of cells_x by cells_y squares coloured `color_a` and `color_b` as a checkerboard.
+    fn make_plane_grid(S) {
+        realloc: alloc::Fn(S), mut heap: S, size_x: f32, size_y: f32, cells_x: u32, cells_y: u32,
+        color_a: Rgba8, color_b: Rgba8,
+    } -> !MeshBuffers {
+        let nx = @max(cells_x, 1)
+        let ny = @max(cells_y, 1)
+        let mut b = try begin_mesh(S){
+            realloc, &heap,
+            vertex_count = @as(usize, nx * ny * 4),
+            index_count = @as(usize, nx * ny * 6),
+        }
+        let up = vec{ x = 0.0, y = 0.0, z = 1.0 }
+        let dx = size_x / @as(f32, nx)
+        let dy = size_y / @as(f32, ny)
+        let x0 = -size_x * 0.5
+        let y0 = -size_y * 0.5
+        for j in 0..ny {
+            for i in 0..nx {
+                let color = if (i + j) % 2 == 0 { color_a } else { color_b }
+                let ax = x0 + @as(f32, i) * dx
+                let ay = y0 + @as(f32, j) * dy
+                let a = add_vertex{ &b, pos = vec{ x = ax, y = ay, z = 0.0 }, normal = up, color }
+                let c1 = add_vertex{ &b, pos = vec{ x = ax + dx, y = ay, z = 0.0 }, normal = up, color }
+                let c2 = add_vertex{ &b, pos = vec{ x = ax + dx, y = ay + dy, z = 0.0 }, normal = up, color }
+                let d = add_vertex{ &b, pos = vec{ x = ax, y = ay + dy, z = 0.0 }, normal = up, color }
+                add_quad{ &b, a, c1, c2, d }
+            }
+        }
+        return finish_mesh{ b }
+    }
+}

@@ -1,0 +1,138 @@
+// The data package's trial: load the sample records into tables, change the world (move an item,
+// advance a quest, spawn a runtime entity, destroy an authored one, wake a dormant one), save a
+// delta, load authored data again and apply the delta, check the two worlds are equal and that
+// diffing again gives the same delta, then dump every table.
+//
+//   kotor/tools/ctxc run engine/trials/data_demo [-- DIR]
+//
+// DIR is the demo's directory (default engine/trials/data_demo, as run from the repository's
+// root): records come from DIR/content, and DIR/out gets save.delta and dump.txt.
+error check_failed{ what: []u8 }
+
+fn main { mut io: Io, mut mem: Mem, mut fs: Fs, args: Args } -> !i32 {
+    let root: []u8 = if args.len > 0 { args[0] } else { "engine/trials/data_demo" }
+    let mut h = heap::new{ &mem }
+    let mut recs = try data::reserve_arena{ &mem, size = 256 << 20 }
+    defer data::release_arena{ &mem, a = &recs }
+    let mut scratch = try data::reserve_arena{ &mem, size = 256 << 20 }
+    defer data::release_arena{ &mem, a = &scratch }
+    // Errors name files and records by bytes in the arenas: write one before they are released.
+    run_demo{ &io, &fs, &h, &recs, &scratch, root } iferr err{ error } {
+        let mut e = io::to_stderr{ &io }
+        _ = @fmt(&e, "error: {}\n", error)
+        return 1
+    }
+    return 0
+}
+
+fn run_demo { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, root: []u8 } -> ! {
+
+    let content = try join_path{ heap = &scratch, a = root, b = "content" }
+    let out_dir = try join_path{ heap = &scratch, a = root, b = "out" }
+    let save_path = try join_path{ heap = &scratch, a = out_dir, b = "save.delta" }
+    let dump_path = try join_path{ heap = &scratch, a = out_dir, b = "dump.txt" }
+    fs::make_dir{ &fs, path = out_dir } iferr err{ error } {
+        if not (error is fs::exists) { return error }
+    }
+
+    // Authored data and the baseline.
+    let set = try data::load_records{ &fs, heap = &recs, dir = content }
+    let mut base = demo::new_world{ heap = &h }
+    defer demo::free_world{ w = &base }
+    try demo::load_baseline{ w = &base, set }
+    let mut w = demo::new_world{ heap = &h }
+    defer demo::free_world{ w = &w }
+    try demo::load_baseline{ &w, set }
+
+    // Play: each change by name, as a script would.
+    let mara = try find_id_named{ set, name = "mara" }
+    let lantern = try find_id_named{ set, name = "lantern_in_mine" }
+    let coins = try find_id_named{ set, name = "outpost_coin" }
+    let crate_id = try find_id_named{ set, name = "mine_crate" }
+    let sentinel = try find_id_named{ set, name = "mine_sentinel" }
+    let quest = try find_id_named{ set, name = "lost_lantern" }
+
+    // The lantern moves from the mine to Mara's hands.
+    let mara_at = data::get_row{ table = w.transforms, id = mara } ifnull { return check_failed{ what = "mara has a transform" } }
+    let t = data::find_row{ table = w.transforms, id = lantern } ifnull { return check_failed{ what = "the lantern has a transform" } }
+    t.pos = world::offset_pos{ p = mara_at.pos, d = math::Vec3{ x = 0.5, y = 0.0, z = 1.2 } }
+    let item = data::find_row{ table = w.items, id = lantern } ifnull { return check_failed{ what = "the lantern is an item" } }
+    item.owner = mara
+    // The quest advances.
+    let q = data::find_row{ table = w.quests, id = quest } ifnull { return check_failed{ what = "the quest has a state" } }
+    q.stage = 2
+    // One of three coins is dropped: a runtime entity.
+    let stack = data::find_row{ table = w.items, id = coins } ifnull { return check_failed{ what = "the coins are an item" } }
+    stack.count = stack.count - 1
+    let dropped = data::make_runtime_id{ counter = &w.runtime_ids }
+    let coins_at = data::get_row{ table = w.transforms, id = coins } ifnull { return check_failed{ what = "the coins have a transform" } }
+    try data::put_row{ table = &w.transforms, id = dropped, row = demo::Transform{ pos = world::offset_pos{ p = coins_at.pos, d = math::Vec3{ x = 0.0, y = -0.75, z = -0.1 } }, rot = math::quat::identity{} } }
+    try data::put_row{ table = &w.items, id = dropped, row = demo::ItemState{ owner = data::NONE, count = 1 } }
+    // The mine's crate is smashed; the sentinel wakes.
+    try demo::destroy_entity{ &w, id = crate_id }
+    if not data::remove_row{ table = &w.dormant, id = sentinel } { return check_failed{ what = "the sentinel was dormant" } }
+
+    // Save.
+    let delta = try demo::diff_world{ w, base, heap = &scratch }
+    let mut saved = delta
+    data::name_changes{ delta = &saved, authored = set }
+    let mut text = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+    try data::write_delta{ b = &text, delta = &saved }
+    let saved_text: []u8 = list::items{ list = text.bytes }
+    _ = try fs::write_all{ &fs, path = save_path, bytes = saved_text }
+
+    // Load: authored data again, then the delta from the file.
+    let set2 = try data::load_records{ &fs, heap = &recs, dir = content }
+    let mut loaded = demo::new_world{ heap = &h }
+    defer demo::free_world{ w = &loaded }
+    try demo::load_baseline{ w = &loaded, set = set2 }
+    let mut d = try data::load_delta{ &fs, heap = &scratch, path = save_path }
+    try demo::apply_world{ w = &loaded, &d, set = set2 }
+    if d.dropped.len != 0 { return check_failed{ what = "nothing is dropped from a fresh save" } }
+    if data::count_unused{ delta = d } != 0 { return check_failed{ what = "every change is applied" } }
+    if not demo::equal_worlds{ a = w, b = loaded } { return check_failed{ what = "the loaded world equals the saved one" } }
+
+    // Diffing the loaded world again gives the same text.
+    let mut again = try demo::diff_world{ w = loaded, base, heap = &scratch }
+    data::name_changes{ delta = &again, authored = set2 }
+    let mut text2 = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+    try data::write_delta{ b = &text2, delta = &again }
+    let again_text: []u8 = list::items{ list = text2.bytes }
+    if again_text != saved_text { return check_failed{ what = "a loaded save diffs to the same delta" } }
+
+    // An unchanged world saves the header alone.
+    let mut none = try demo::diff_world{ w = base, base, heap = &scratch }
+    if data::count_changes{ delta = none } != 0 { return check_failed{ what = "an unchanged world has an empty delta" } }
+
+    // Dump.
+    let mut dump = try demo::dump_world{ w = loaded, heap = &scratch }
+    data::name_changes{ delta = &dump, authored = set2 }
+    try data::save_delta{ &fs, path = dump_path, delta = &dump }
+
+    _ = @fmt(&io, "records: {} authored ({} placements)\n", data::count_records{ set }, count_kind{ set, kind = "placement" })
+    _ = @fmt(&io, "tables: {} transforms, {} items, {} quests, {} dormant, {} tombstones\n",
+        data::count_rows{ table = loaded.transforms }, data::count_rows{ table = loaded.items },
+        data::count_rows{ table = loaded.quests }, data::count_rows{ table = loaded.dormant }, data::count_rows{ table = loaded.tombstones })
+    _ = @fmt(&io, "save: {} changes, {} bytes -> {}\n", data::count_changes{ delta = saved }, saved_text.len, save_path)
+    _ = @fmt(&io, "runtime IDs: {} (spawned {})\n", loaded.runtime_ids, dropped)
+    _ = @fmt(&io, "load: equal to the saved world; a second diff is identical; empty world delta has 0 changes\n")
+    _ = @fmt(&io, "dump: {} records -> {}\n", data::count_changes{ delta = dump }, dump_path)
+}
+
+fn find_id_named { set: data::RecordSet, name: []u8 } -> !data::Id {
+    return data::find_id_of{ set, name } ifnull { return check_failed{ what = name } }
+}
+
+fn count_kind { set: data::RecordSet, kind: []u8 } -> usize {
+    let mut n: usize = 0
+    let mut at: usize = 0
+    while data::next_of_kind{ set, kind, &at } != null { n = n + 1 }
+    return n
+}
+
+fn join_path { heap: *mut arena::Arena, a: []u8, b: []u8 } -> ![]u8 {
+    let mut out = utf8::builder{ realloc = arena::alloc, heap }
+    try @fmt(&out, "{}/{}", a, b)
+    let bytes = try list::take{ list = &out.bytes }
+    return bytes
+}

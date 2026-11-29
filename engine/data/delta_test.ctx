@@ -1,0 +1,249 @@
+namespace data_tests {
+    const UNITS: []u8 =
+        \\unit #2001 hero { hp = 10 max = 10 }
+        \\unit #2002 rat { hp = 3 max = 3 }
+        \\unit #2003 crate { hp = 1 max = 1 }
+
+    fn read_health { rec: data::Record } -> !Health {
+        return Health{ hp = try data::get_i32{ rec, field = "hp" }, max = try data::get_i32{ rec, field = "max" } }
+    }
+
+    fn write_health { row: Health, mut b: data::Builder } -> ! {
+        try data::put_i32{ &b, field = "hp", v = row.hp }
+        try data::put_i32{ &b, field = "max", v = row.max }
+    }
+
+    fn make_health_codec {} -> data::Codec(Health) {
+        return data::Codec{ kind = "health", read = read_health, write = write_health }
+    }
+
+    // A little world: the authored units, a health table and its baseline, the tombstones.
+    struct Units {
+        set: data::RecordSet,
+        base: data::Table(Health, heap::Heap),
+        now: data::Table(Health, heap::Heap),
+        dead: data::Table(data::Tombstone, heap::Heap),
+        runtime_ids: u64,
+    }
+
+    fn load_units { heap: *mut heap::Heap, recs: *mut arena::Arena } -> !Units {
+        let mut set = data::new_record_set{ heap = recs }
+        try data::add_text{ &set, file = "units.rec", text = UNITS }
+        try data::resolve_names{ &set }
+        let mut u = Units{
+            set,
+            base = data::new_table(Health){ realloc = heap::alloc, heap },
+            now = data::new_table(Health){ realloc = heap::alloc, heap },
+            dead = data::new_table(data::Tombstone){ realloc = heap::alloc, heap },
+            runtime_ids = 0,
+        }
+        let mut at: usize = 0
+        while true {
+            let rec = data::next_of_kind{ set, kind = "unit", &at } ifnull { break }
+            let row = try read_health{ rec }
+            try data::put_row{ table = &u.base, id = rec.id, row }
+            try data::put_row{ table = &u.now, id = rec.id, row }
+        }
+        return u
+    }
+
+    fn free_units { mut u: Units } {
+        data::free_table{ table = &u.base }
+        data::free_table{ table = &u.now }
+        data::free_table{ table = &u.dead }
+    }
+
+    fn diff_units { u: Units, heap: *mut arena::Arena } -> ![]u8 {
+        let mut d = data::new_delta{ heap, schema = 3, runtime_ids = u.runtime_ids }
+        try data::diff_tombstones{ delta = &d, tombstones = u.dead }
+        try data::diff_table{ delta = &d, codec = make_health_codec{}, current = u.now, baseline = u.base, tombstones = u.dead }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        try data::write_delta{ &b, delta = &d }
+        let text = try list::take{ list = &b.bytes }
+        return text
+    }
+
+    // Applies a delta's text to fresh units (the baseline), as a load does.
+    fn apply_units { mut u: Units, heap: *mut arena::Arena, text: []u8 } -> !data::Delta {
+        let mut d = try data::read_delta{ heap, file = "save.delta", text }
+        try data::resolve_delta{ delta = &d, authored = u.set }
+        try data::apply_tombstones{ tombstones = &u.dead, delta = &d }
+        try data::apply_table{ table = &u.now, delta = &d, codec = make_health_codec{} }
+        u.runtime_ids = d.runtime_ids
+        return d
+    }
+
+    fn change_units { mut u: Units } -> ! {
+        let rat = data::find_row{ table = u.now, id = make_id{ n = 0x2002 } } ifnull { return }
+        rat.hp = 1                                                              // changed
+        let spawned = data::make_runtime_id{ counter = &u.runtime_ids }
+        try data::put_row{ table = &u.now, id = spawned, row = Health{ hp = 4, max = 4 } }    // runtime entity
+        _ = data::remove_row{ table = &u.now, id = make_id{ n = 0x2001 } }      // component removed
+        _ = data::remove_row{ table = &u.now, id = make_id{ n = 0x2003 } }      // entity destroyed
+        try data::mark_destroyed{ tombstones = &u.dead, id = make_id{ n = 0x2003 } }
+        try data::mark_destroyed{ tombstones = &u.dead, id = spawned }        // runtime: no tombstone
+    }
+
+    const CHANGED: []u8 =
+        \\header { schema = 3 runtime_ids = 1 }
+        \\remove #2001 health {}
+        \\set #2002 health { hp = 1 max = 3 }
+        \\tombstone #2003 {}
+        \\set #8000000000000001 health { hp = 4 max = 4 }
+        \\
+
+    #test
+    fn an_unchanged_world_has_an_empty_delta { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut u = try load_units{ heap = &h, recs = &a }
+        defer free_units{ &u }
+        let text = try diff_units{ u, heap = &a }
+        @expect(&t, text == "header { schema = 3 runtime_ids = 0 }\n")
+    }
+
+    #test
+    fn a_delta_holds_changes_additions_removals_and_tombstones { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut u = try load_units{ heap = &h, recs = &a }
+        defer free_units{ &u }
+        try change_units{ &u }
+        let text = try diff_units{ u, heap = &a }
+        @expect(&t, text == CHANGED)
+    }
+
+    #test
+    fn applying_a_delta_and_diffing_again_gives_it_back { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut played = try load_units{ heap = &h, recs = &a }
+        defer free_units{ u = &played }
+        try change_units{ u = &played }
+        let mut loaded = try load_units{ heap = &h, recs = &a }
+        defer free_units{ u = &loaded }
+        let d = try apply_units{ u = &loaded, heap = &a, text = CHANGED }
+        @expect(&t, d.dropped.len == 0)
+        @expect(&t, data::count_unused{ delta = d } == 0)
+        @expect(&t, data::equal_tables{ a = played.now, b = loaded.now })
+        @expect(&t, data::equal_tables{ a = played.dead, b = loaded.dead })
+        @expect(&t, loaded.runtime_ids == 1)
+        let again = try diff_units{ u = loaded, heap = &a }
+        @expect(&t, again == CHANGED)
+        // A spawn after the load doesn't reuse a saved runtime ID.
+        @expect(&t, @as(u64, data::make_runtime_id{ counter = &loaded.runtime_ids }) == 0x8000000000000002)
+    }
+
+    #test
+    fn changes_to_entities_authored_data_lost_are_dropped { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut u = try load_units{ heap = &h, recs = &a }
+        defer free_units{ &u }
+        let text: []u8 =
+            \\header { schema = 3 runtime_ids = 5 }
+            \\set #2002 health { hp = 2 max = 3 }
+            \\set #2009 health { hp = 9 max = 9 }
+            \\tombstone #200a {}
+            \\remove #2009 health {}
+            \\set #8000000000000005 health { hp = 5 max = 5 }
+        let d = try apply_units{ &u, heap = &a, text }
+        let dropped = list::items{ list = d.dropped }
+        @require(&t, dropped.len == 2)
+        @expect(&t, dropped[0] == make_id{ n = 0x2009 })
+        @expect(&t, dropped[1] == make_id{ n = 0x200a })
+        @expect(&t, data::get_row{ table = u.now, id = make_id{ n = 0x2002 } } == Health{ hp = 2, max = 3 })
+        @expect(&t, data::get_row{ table = u.now, id = make_id{ n = 0x8000000000000005 } } == Health{ hp = 5, max = 5 })
+        @expect(&t, data::count_rows{ table = u.now } == 4)
+        @expect(&t, data::count_rows{ table = u.dead } == 0)
+    }
+
+    #test
+    fn a_hand_written_delta_may_name_entities { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut u = try load_units{ heap = &h, recs = &a }
+        defer free_units{ &u }
+        let text: []u8 =
+            \\// A playtest start: the hero is hurt, the crate is gone.
+            \\header { schema = 3 runtime_ids = 0 }
+            \\set @hero health { hp = 2 max = 10 }
+            \\tombstone @crate {}
+            \\set @crate health { hp = 9 max = 9 }     // a tombstone wins
+        let d = try apply_units{ &u, heap = &a, text }
+        @expect(&t, d.dropped.len == 0)
+        @expect(&t, data::get_row{ table = u.now, id = make_id{ n = 0x2001 } } == Health{ hp = 2, max = 10 })
+        @expect(&t, not data::has_row{ table = u.now, id = make_id{ n = 0x2003 } })
+        @expect(&t, data::has_row{ table = u.dead, id = make_id{ n = 0x2003 } })
+        // Saved again, it names them by ID.
+        let saved = try diff_units{ u, heap = &a }
+        @expect(&t, saved == "header { schema = 3 runtime_ids = 0 }\nset #2001 health { hp = 2 max = 10 }\ntombstone #2003 {}\n")
+        // An unknown name is an error, not a drop: only a person writes names.
+        let mut v = try load_units{ heap = &h, recs = &a }
+        defer free_units{ u = &v }
+        @expect(&t, apply_units{ u = &v, heap = &a, text = "header { schema = 3 runtime_ids = 0 }\nset @nobody health { hp = 1 max = 1 }" } is data::unknown_name)
+    }
+
+    #test
+    fn bad_deltas_are_errors { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        @expect(&t, data::read_delta{ heap = &a, file = "x", text = "set #1 health {}" } is data::bad_delta)
+        @expect(&t, data::read_delta{ heap = &a, file = "x", text = "" } is data::bad_delta)
+        @expect(&t, data::read_delta{ heap = &a, file = "x", text = "header { schema = 1 }" } is data::missing_field)
+        @expect(&t, data::read_delta{ heap = &a, file = "x", text = "header { schema = 1 runtime_ids = 0 }\nmove #1 health {}" } is data::bad_delta)
+        @expect(&t, data::read_delta{ heap = &a, file = "x", text = "header { schema = 1 runtime_ids = 0 }\nset #1 {}" } is data::bad_delta)
+        @expect(&t, data::read_delta{ heap = &a, file = "x", text = "header { schema = 1 runtime_ids = 0 }\ntombstone {}" } is data::bad_delta)
+        // A set the codec can't read names the entity and the component.
+        let mut u = try load_units{ heap = &h, recs = &a }
+        defer free_units{ &u }
+        let r = apply_units{ &u, heap = &a, text = "header { schema = 3 runtime_ids = 0 }\nset #2001 health { hp = \"full\" max = 1 }" }
+        @expect(&t, r is data::wrong_type)
+        if r is data::wrong_type{ id, name, field } {
+            @expect(&t, id == make_id{ n = 0x2001 })
+            @expect(&t, name == "health")
+            @expect(&t, field == "hp")
+        }
+    }
+
+    #test
+    fn changes_no_table_takes_are_counted { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut u = try load_units{ heap = &h, recs = &a }
+        defer free_units{ &u }
+        let d = try apply_units{ &u, heap = &a, text = "header { schema = 3 runtime_ids = 0 }\nset #2001 mana { mp = 3 }\nset #2002 health { hp = 1 max = 3 }" }
+        @expect(&t, data::count_unused{ delta = d } == 1)
+        @expect(&t, data::get_row{ table = u.now, id = make_id{ n = 0x2002 } } == Health{ hp = 1, max = 3 })
+    }
+
+    #test
+    fn a_dump_is_every_row_by_id { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let mut u = try load_units{ heap = &h, recs = &a }
+        defer free_units{ &u }
+        _ = data::remove_row{ table = &u.now, id = make_id{ n = 0x2001 } }
+        try data::put_row{ table = &u.now, id = make_id{ n = 0x2001 }, row = Health{ hp = 7, max = 10 } }   // now last in row order
+        let mut d = data::new_delta{ heap = &a, schema = 3, runtime_ids = 0 }
+        try data::dump_table{ delta = &d, codec = make_health_codec{}, table = u.now }
+        data::name_changes{ delta = &d, authored = u.set }
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = &a }
+        try data::write_delta{ &b, delta = &d }
+        let text: []u8 = list::items{ list = b.bytes }
+        @expect(&t, text == "header { schema = 3 runtime_ids = 0 }\nset #2001 health { hp = 7 max = 10 }  // hero\nset #2002 health { hp = 3 max = 3 }  // rat\nset #2003 health { hp = 1 max = 1 }  // crate\n")
+        // A dump reads back as a state: applied over the baseline it gives the same rows.
+        let mut v = try load_units{ heap = &h, recs = &a }
+        defer free_units{ u = &v }
+        _ = try apply_units{ u = &v, heap = &a, text }
+        @expect(&t, data::equal_tables{ a = u.now, b = v.now })
+    }
+}
