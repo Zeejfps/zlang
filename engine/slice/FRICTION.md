@@ -12,12 +12,12 @@ Most important first.
 2. **30**: Box3D height fields are Y up; the rotated field made rays miss 127 in 200 and the character flicker between grounded and airborne.
 3. **8**: no reflection: every component is listed in six places; a missed line silently drops it from saves.
 4. **38, 39, 82**: Vulkan typed by hand with no validation layers: wrong enum values, `s_type`s and hazards are silent.
-5. **40**: frame pacing slipped for whole runs (fence-braked CPU); fixed with `VK_KHR_present_wait` and `render::pace_delta`, which every frame loop needs.
-6. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
-7. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
-8. **27**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
-9. **21**: std lists panic on a size-0 type, the natural form of a tag component.
-10. **29**: Bash heredocs collapse `\\` and Python writes cp1252; five agents broke files this way.
+5. **40, 89**: frame pacing slipped for whole runs (fence-braked CPU), and after a stall wall deltas read near zero; present-wait and `render::pace_delta` fix the first, render reporting vblanks per present would fix the second. Every frame loop needs both.
+6. **88**: mouse look sampled on wall time while positions move on the game clock: 223 of 719 frames judder. DESIGN.md's Frame loop doesn't name the look's clock.
+7. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
+8. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
+9. **27**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
+10. **21**: std lists panic on a size-0 type, the natural form of a tag component.
 
 ## By area
 
@@ -26,10 +26,10 @@ Most important first.
 | ctxlang | 19 | 4–20, 83, 84 |
 | std | 7 | 21–26, 85 |
 | toolchain | 6 | 1, 2, 3, 27–29 |
-| Box3D | 9 | 30–37, 86 |
-| Vulkan | 5 | 38–40, 81, 82 |
+| Box3D | 10 | 30–37, 86, 90 |
+| Vulkan | 6 | 38–40, 81, 82, 89 |
 | Slang | 1 | 41 |
-| plan | 40 | 42–80, 87 |
+| plan | 42 | 42–80, 87, 88, 91 |
 
 Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers.
 
@@ -160,10 +160,12 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 
 ## 83. A function's fields can't have defaults
 - **Area:** ctxlang.
-- **What happened:** `plat::open_window` couldn't gain `fullscreen: bool = false` without breaking its callers; only struct fields take defaults.
-- **Fix or workaround:** `plat::set_fullscreen` called right after `open_window` when `Config.fullscreen` (`engine/platform/plat.ctx`); the window shows windowed for a moment first.
-- **Suggested real fix:** defaults on context fields, as on struct fields; or a `plat::WindowConfig` struct argument from the start.
-- Source: render.md 18.
+- **What happened:**
+  - `plat::open_window` couldn't gain `fullscreen: bool = false` without breaking its callers; only struct fields take defaults.
+  - "Click to play" needs one flag in `view::build_frame`; a new field breaks every call (`trials/view_demo`, outside the shell's brief), since calls name every field.
+- **Fix or workaround:** `plat::set_fullscreen` called right after `open_window` when `Config.fullscreen` (`engine/platform/plat.ctx`; the window shows windowed for a moment first); a separate `view::add_center_line{ frame, world, message, size, scratch }` that adds the line to a built frame (`engine/slice/view`).
+- **Suggested real fix:** defaults on fn context fields, as struct fields have (§7, rule 4), so a seam's function can grow as its structs do; or a `plat::WindowConfig` struct argument from the start.
+- Source: render.md 18, shell.md 19.
 
 ## 84. A script that the window loop drives needs a hand-written state machine
 - **Area:** ctxlang.
@@ -332,6 +334,13 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 - **Suggested real fix:** none at the data level short of saving solver state; PLAN says a load reproduces events and the player exactly, props approximately.
 - Source: shell.md 15.
 
+## 90. A load's 36 ms is Box3D rebuilding the height fields
+- **Area:** Box3D, plan (engine/phys).
+- **What happened:** F9 stalls 36 ms: reading and applying the delta 0.26 ms, the physics rebuild 35.6 ms, nearly all of it the four 257² height fields (`engine/phys/BOX3D_TRIAL.md`: 9 ms each). The data that drives them never changes in play.
+- **Fix or workaround:** none (under the brief's 50 ms); documented in `engine/slice/README.md`, Save and load.
+- **Suggested real fix:** `phys` keeps its static world (terrain, statics) across a rebuild and replaces only the moving bodies and the character, with a test that the result equals a fresh build's; or caches a cell's height field shape.
+- Source: shell.md 20.
+
 # Vulkan
 
 ## 38. Every Vulkan declaration by hand
@@ -371,6 +380,13 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 - **Fix or workaround:** the present id/wait feature structs are first queried through `vkGetPhysicalDeviceFeatures2`; a driver only fills a struct whose `s_type` it knows, so `present_id = 1` and `present_wait = 1` coming back proves both constants. The feature is used only then (`engine/render_vk/device.ctx`).
 - **Suggested real fix:** as entry 39 (validation layers on dev machines).
 - Source: render.md 17.
+
+## 89. After a stall the loop's wall deltas read near zero
+- **Area:** Vulkan (render_vk pacing), plan.
+- **What happened:** a 36 ms F9 load was followed by wall deltas of 36, 2.6, 2.0, then 8 ms: the present queue is empty after the stall, so the next waits return at once. `pace_delta` turned that into a 157 mm catch-up step, then 0.3 ms and 0.08 ms frames (visible freezes), though FIFO shows each of those frames for a vblank.
+- **Fix or workaround:** the shell knows when it stopped the world itself (a load: `Sync.builds`; F12): the next three frames advance one display interval each (`RESYNC_FRAMES`, `engine/slice/app/run.ctx`). A stall the shell doesn't cause (the OS, a debugger) still goes through `pace_delta`.
+- **Suggested real fix:** render reports how many vblanks each present actually took (present ids with `VK_KHR_present_wait`, or `VK_GOOGLE_display_timing`), and `pace_delta` advances by that instead of reading the wall clock.
+- Source: shell.md 18.
 
 # Slang
 
@@ -669,14 +685,28 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 - **Suggested real fix:** none.
 - Source: render.md 19.
 
+## 88. Mouse look follows the wall clock, positions the game clock
+- **Area:** plan (frame loop, render pacing, platform input).
+- **What happened:** turning at a constant rate through the window's mouse path judders: 223 of 719 frames turned more than 15 % off the mean (0.48–0.77° against 0.625°), though frames were shown exactly 6.94 ms apart and walking was even (0 of 719). With present-wait the loop wakes ±1 ms around the vblank, so the counts gathered between two pumps vary with the wall delta (5–9 ms), while positions move by `pace_delta`'s game clock. DESIGN.md's "orientation is ahead of the data" is right but says nothing about which clock the look is sampled on.
+- **Fix or workaround:** the shell shows the look on the game clock: the pending look less this frame's motion × `carry` / its wall delta (`behind` in `engine/slice/app/run.ctx`); ticks still get every count. After: 0 of 719, sd 0.9 %.
+- **Suggested real fix:** input timestamps finer than SDL2's milliseconds (SDL3's nanosecond event timestamps), or render handing the shell each frame's expected display time, so input is resampled to it; DESIGN.md's Frame loop names the clock the look is on.
+- Source: shell.md 17.
+
+## 91. Scripts can't reverse the mouse between two ticks
+- **Area:** plan (test drivers).
+- **What happened:** the pending pitch could overshoot the limit between ticks and had to be undone before a turn back showed; but a script's commands run at ticks, so `mouse_rate` changes on a tick, which has just consumed the pending look: the scripted reversal measures the same before and after the fix (0 of 143 off).
+- **Fix or workaround:** the clamp (`clamp_look_pitch` in `engine/slice/app/input.ctx`), by reasoning; `engine/slice/tests/smoothness.script` keeps the reversal to guard the clamp's interplay with the game-clock look (pushing into the limit holds still at 85.0000°).
+- **Suggested real fix:** a script command that acts after N frames rather than at a tick, for window-only behaviour.
+- Source: shell.md 21.
+
 # Merged up to
 
-Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 88.
+Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 92.
 
 - `box3d.md`: 10
 - `data.md`: 12
 - `game.md`: 13
 - `render.md`: 21
-- `shell.md`: 16
+- `shell.md`: 21
 - `terrain.md`: 12
 - `view.md`: 13
