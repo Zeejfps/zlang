@@ -1,5 +1,6 @@
-// png: the repository's one PNG package, shared by engine/, kotor/ and ui/. A program adds this
-// directory (`build::add_sources{ &b, exe, dir = "../../../png" }`); it needs std alone.
+// png: the repository's one PNG module, shared by engine/, kotor/ and ui/. A program adds this
+// directory (`build::add_sources{ &b, exe, dir = "../../../png" }`); it needs std alone, and sees
+// what api.ctx declares (the types, errors and consts are declared there).
 //
 // PNG: a reader (`decode`, below: 8-bit gray/RGB/RGBA and 16-bit gray, real inflate), gray writers
 // (`encode_gray8/16`, `save_gray8/16`, below), and this encoder.
@@ -14,42 +15,8 @@
 // size and pixel format), one IDAT (a zlib stream of the rows, each led by its filter byte, 0
 // here), IEND. Numbers are big-endian.
 namespace png {
-    // RGBA8 pixels, row by row: width * height * 4 bytes.
-    struct Image { width: u32, height: u32, rgba: []u8 }
-
     // Most bytes in a stored deflate block.
     const BLOCK: usize = 65535
-
-    // CRC-32 (ISO 3309, as zlib and PNG use it), a byte at a time from this table.
-    const CRC_TABLE: [256]u32 = crc_table{}
-
-    fn crc_table {} -> [256]u32 {
-        let mut t: [256]u32
-        let mut n: u32 = 0
-        while n < 256 {
-            let mut c = n
-            let mut k = 0
-            while k < 8 {
-                c = if (c & 1) != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 }
-                k = k + 1
-            }
-            t[n] = c
-            n = n + 1
-        }
-        return t
-    }
-
-    // The CRC of `bytes`, continuing one that has seen what came before: start from 0.
-    fn crc32 { crc: u32, bytes: []u8 } -> u32 {
-        let table = CRC_TABLE
-        let mut c = ~crc
-        let mut i: usize = 0
-        while i < bytes.len {
-            c = table[(c ^ bytes[i]) & 0xFF] ^ (c >> 8)
-            i = i + 1
-        }
-        return ~c
-    }
 
     // Adler-32 (zlib's), continuing: start from 1.
     fn adler32 { adler: u32, bytes: []u8 } -> u32 {
@@ -208,7 +175,7 @@ namespace png {
     }
 
     fn end_chunk { mut w: Writer, start: usize } {
-        put_u32{ &w, n = crc32{ crc = 0, bytes = w.out[start..w.at] } }
+        put_u32{ &w, n = crc32::update{ crc = 0, bytes = w.out[start..w.at] } }
     }
 
     // Encodes `image` into memory from the allocator and writes it to `path`.
@@ -328,18 +295,6 @@ namespace png {
 //   defer png::free_decoded(S){ realloc, &heap, image }
 //   let h = png::read_gray16{ image, x, y }                    // y = 0 is the top row
 namespace png {
-    error malformed{ why: []u8 }
-    error unsupported{ why: []u8 }
-
-    enum Format: u8 { gray8, gray16, rgb8, rgba8 }
-
-    // Decoded samples, rows top first, no filter bytes: width * bytes_per_pixel per row. 16-bit
-    // samples are big-endian, as in the file (read_gray16 reads one).
-    struct Decoded { width: u32, height: u32, format: Format, data: []mut u8 }
-
-    // The largest side decode takes: keeps width * height * 4 far from overflow.
-    const MAX_SIDE: u32 = 16384
-
     fn bytes_per_pixel { format: Format } -> usize {
         return match format { gray8 => 1, gray16 => 2, rgb8 => 3, rgba8 => 4 }
     }
@@ -375,7 +330,7 @@ namespace png {
             let kind = bytes[at + 4..at + 8]
             let body = bytes[at + 8..at + 8 + len]
             let crc = read_be32{ b = bytes, at = at + 8 + len }
-            if crc32{ crc = 0, bytes = bytes[at + 4..at + 8 + len] } != crc { return malformed{ why = "a chunk's CRC is wrong" } }
+            if crc32::update{ crc = 0, bytes = bytes[at + 4..at + 8 + len] } != crc { return malformed{ why = "a chunk's CRC is wrong" } }
             if not seen_header and kind != "IHDR" { return malformed{ why = "the first chunk is not IHDR" } }
             if kind == "IHDR" {
                 if seen_header { return malformed{ why = "two IHDR chunks" } }

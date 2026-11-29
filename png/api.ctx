@@ -1,0 +1,43 @@
+// What a program sees of png (the comments in png.ctx have the details): read a PNG into memory,
+// and write 8-bit RGB/RGBA and 8- or 16-bit gray ones. The chunk writer, inflate and the row
+// filters are the module's own. CRC-32 is std's `crc32`.
+namespace png {
+    // ---- writing
+
+    // RGBA8 pixels, row by row: width * height * 4 bytes.
+    struct Image { width: u32, height: u32, rgba: []u8 }
+
+    // The bytes `encode` writes for an image of this size.
+    fn encoded_size { width: u32, height: u32, alpha: bool } -> usize
+    // `image` as a PNG into `into`, which holds `encoded_size` bytes: RGBA with `alpha`, else RGB;
+    // `bottom_up` when the image's first row is the bottom one. The bytes written.
+    fn encode { image: Image, alpha: bool, bottom_up: bool, into: []mut u8 } -> []mut u8 from into
+    fn save(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, path: []u8, image: Image, alpha: bool, bottom_up: bool } -> error(fs::Error, alloc::out_of_memory)!
+
+    // Gray PNGs of width * height samples, top row first, into memory from the allocator.
+    fn encode_gray8(S) { realloc: alloc::Fn(S), mut heap: S, width: u32, height: u32, pixels: []u8 } -> error(alloc::out_of_memory)![]mut u8
+    fn encode_gray16(S) { realloc: alloc::Fn(S), mut heap: S, width: u32, height: u32, pixels: []u16 } -> error(alloc::out_of_memory)![]mut u8
+    fn save_gray8(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, path: []u8, width: u32, height: u32, pixels: []u8 } -> error(fs::Error, alloc::out_of_memory)!
+    fn save_gray16(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, path: []u8, width: u32, height: u32, pixels: []u16 } -> error(fs::Error, alloc::out_of_memory)!
+
+    // ---- reading
+
+    error malformed{ why: []u8 }
+    error unsupported{ why: []u8 }
+
+    enum Format: u8 { gray8, gray16, rgb8, rgba8 }
+
+    // Decoded samples, rows top first, no filter bytes: width * bytes_per_pixel per row. 16-bit
+    // samples are big-endian, as in the file (read_gray16 reads one).
+    struct Decoded { width: u32, height: u32, format: Format, data: []mut u8 }
+
+    // The largest side decode takes: keeps width * height * 4 far from overflow.
+    const MAX_SIDE: u32 = 16384
+
+    // 8-bit gray, RGB and RGBA and 16-bit gray, not interlaced. Bad data is an error, never a panic.
+    fn decode(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8 } -> error(malformed, unsupported, alloc::out_of_memory)!Decoded
+    fn free_decoded(S) { realloc: alloc::Fn(S), mut heap: S, image: Decoded }
+    fn bytes_per_pixel { format: Format } -> usize
+    // The 16-bit sample at (x, y), y = 0 the top row.
+    fn read_gray16 { image: Decoded, x: u32, y: u32 } -> u16
+}

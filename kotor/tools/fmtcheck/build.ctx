@@ -4,7 +4,6 @@ fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "fmtcheck", root = "." }
     build::add_sources{ &b, exe, dir = "small" }
     build::add_sources{ &b, exe, dir = "../../lib/base" }
-    build::add_sources{ &b, exe, dir = "../../../png" }
     build::add_sources{ &b, exe, dir = "../../lib/res" }
     build::add_sources{ &b, exe, dir = "../../lib/formats" }
     build::add_sources{ &b, exe, dir = "../common" }

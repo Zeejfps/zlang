@@ -1,0 +1,29 @@
+// Tests of std's crc32 (spec §17).
+
+namespace crc32_tests {
+    #test
+    fn gives_the_check_value { mut t: Test } {
+        // The standard check value of CRC-32: "123456789".
+        @expect(&t, crc32::update{ crc = 0, bytes = "123456789" } == 0xCBF43926)
+        // One byte, and nothing.
+        @expect(&t, crc32::update{ crc = 0, bytes = "a" } == 0xE8B7BE43)
+        @expect(&t, crc32::update{ crc = 0, bytes = "" } == 0)
+    }
+
+    #test
+    fn continues_across_pieces { mut t: Test } {
+        let whole = crc32::update{ crc = 0, bytes = "The quick brown fox jumps over the lazy dog" }
+        @expect(&t, whole == 0x414FA339)
+        let first = crc32::update{ crc = 0, bytes = "The quick brown fox " }
+        @expect(&t, crc32::update{ crc = first, bytes = "jumps over the lazy dog" } == whole)
+        // An empty piece changes nothing.
+        @expect(&t, crc32::update{ crc = first, bytes = "" } == first)
+    }
+
+    #test
+    fn runs_while_compiling { mut t: Test } {
+        @expect(&t, CHECK == 0xCBF43926)
+    }
+
+    const CHECK: u32 = crc32::update{ crc = 0, bytes = "123456789" }
+}

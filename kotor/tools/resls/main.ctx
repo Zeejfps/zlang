@@ -158,7 +158,7 @@ fn list { mut io: Io, mut fs: Fs, mut h: heap::Heap, rm: res::Manager, opts: Opt
                     _ = @fmt(&io, "\tERROR {}\n", error)
                     continue
                 }
-                _ = @fmt(&io, "\t{}", out::hex{ n = png::crc32{ crc = 0, bytes = data }, _ })
+                _ = @fmt(&io, "\t{}", out::hex{ n = crc32::update{ crc = 0, bytes = data }, _ })
                 _ = heap::alloc{ heap = &h, mem = data, new = 0, align = 1 }
             }
             _ = @fmt(&io, "\n")

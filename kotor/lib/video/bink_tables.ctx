@@ -71,7 +71,7 @@ namespace bink_tables {
     fn locate { dll: []u8, shape: Shape } -> ?usize {
         let mut at: usize = 0
         while at + shape.size <= dll.len {
-            if shape.test{ dll, at } and crc32{ bytes = dll[at..at + shape.size] } == shape.crc {
+            if shape.test{ dll, at } and crc32::update{ crc = 0, bytes = dll[at..at + shape.size] } == shape.crc {
                 return at
             }
             at = at + shape.step
@@ -169,35 +169,5 @@ namespace bink_tables {
             if filled != LOOKUP_SIZE { return bad_codes{ tree } }
             tree = tree + 1
         }
-    }
-
-    // CRC-32 (ISO 3309, zlib's) of `bytes`.
-    const CRC_TABLE: [256]u32 = crc_table{}
-
-    fn crc_table {} -> [256]u32 {
-        let mut t: [256]u32
-        let mut n: u32 = 0
-        while n < 256 {
-            let mut c = n
-            let mut k = 0
-            while k < 8 {
-                c = if (c & 1) != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 }
-                k = k + 1
-            }
-            t[n] = c
-            n = n + 1
-        }
-        return t
-    }
-
-    fn crc32 { bytes: []u8 } -> u32 {
-        let table = CRC_TABLE
-        let mut c: u32 = 0xFFFFFFFF
-        let mut i: usize = 0
-        while i < bytes.len {
-            c = table[(c ^ bytes[i]) & 0xFF] ^ (c >> 8)
-            i = i + 1
-        }
-        return ~c
     }
 }

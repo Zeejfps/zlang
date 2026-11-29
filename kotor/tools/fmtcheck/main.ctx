@@ -181,12 +181,12 @@ fn check_twoda { mut io: Io, t: *mut Twoda, mut scratch: arena::Arena, copy: cor
     let mut crc: u32 = 0
     let mut c: usize = 0
     while c < table.columns.len {
-        crc = png::crc32{ crc = png::crc32{ crc, bytes = table.columns[c] }, bytes = nul }
+        crc = crc32::update{ crc = crc32::update{ crc, bytes = table.columns[c] }, bytes = nul }
         c = c + 1
     }
     let mut r: usize = 0
     while r < table.labels.len {
-        crc = png::crc32{ crc = png::crc32{ crc, bytes = table.labels[r] }, bytes = nul }
+        crc = crc32::update{ crc = crc32::update{ crc, bytes = table.labels[r] }, bytes = nul }
         r = r + 1
     }
     r = 0
@@ -194,7 +194,7 @@ fn check_twoda { mut io: Io, t: *mut Twoda, mut scratch: arena::Arena, copy: cor
         c = 0
         while c < table.columns.len {
             _ = twoda::get_int_at{ t = table, row = r, col = c }
-            crc = png::crc32{ crc = png::crc32{ crc, bytes = twoda::cell{ t = table, row = r, col = c } }, bytes = nul }
+            crc = crc32::update{ crc = crc32::update{ crc, bytes = twoda::cell{ t = table, row = r, col = c } }, bytes = nul }
             c = c + 1
         }
         r = r + 1
