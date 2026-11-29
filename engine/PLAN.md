@@ -298,8 +298,32 @@ Why: open-world outdoors rules out pure portals. "No blocking bake" rules out ba
 
 Why: one heightfield serves render, physics, navmesh, foot IK, far GI and far shadows. Per-cell tiles match cells, streaming and positions. Precedent: Call of Duty (material index, holes), Frostbite (quadtree), Horizon (placement).
 
+## Render pipeline
+Visibility buffer → thin G-buffer → deferred lighting. Forward for transparents.
+
+| Pass             | Technique                                                                 |
+|------------------|---------------------------------------------------------------------------|
+| Opaque           | meshlet raster into 32-bit ID + depth (static, foliage, grass, terrain, actors, viewmodel) |
+| Material resolve | compute, tiles sorted by shading model; writes thin G-buffer (albedo, normal, roughness/metal, model + param), motion vectors, emissive; applies decals |
+| Lighting         | compute deferred: clustered lights, shadows, screen-probe GI; skin SSS as a post pass |
+| Transparents     | forward+: glass, water, particles; same light grid and probes             |
+| RT hit shading   | same material library, reduced detail                                     |
+
+- **One material library**, called from three places: resolve, forward, RT hits. No other material paths.
+- **Materials are data:** a few shading models (default, skin, foliage, hair, eye, terrain) plus parameters. No per-asset shader graphs.
+- **Explicit texture gradients** in every material from day one (visibility buffer and RT hits both need them).
+- **Replayable vertices:** every deformation (wind, terrain morph, grass) is written to a buffer or is a deterministic Slang function of time and IDs. The resolve pass must reproduce it.
+- **Decals** live in the clustered list and are read in the material pass.
+- **AA = TAA/upscalers only** (DLSS, FSR, XeSS, MetalFX). No MSAA. Transparents write a reactive mask.
+- **Viewmodel:** in the same visibility buffer, flagged, warped in view space (own FOV). The same warp in every pass. A hidden world body casts shadows and is in the RT scene.
+- **Culling:** the ID pass is phase two of two-phase occlusion culling; its depth feeds the depth pyramid and GI.
+- **One path for Vulkan and Metal.** Screen probes, denoisers and MetalFX read the G-buffer from memory, so on-chip G-buffers save nothing. Metal only tunes: alpha-tested after opaque, memoryless transient targets, lower internal resolution + MetalFX on M1/M2.
+
+Why: material cost once per pixel, best with dense foliage and small triangles. GI and upscalers need the G-buffer anyway. Precedent: idTech 8, Unreal 5, Horizon Forbidden West (foliage).
+
+Rejected: forward+ for opaque (material cost × overdraw in foliage), classic deferred (writes the G-buffer per overdrawn fragment), MSAA (upscalers want jittered input).
+
 ## Lighting
-- **Renderer:** visibility buffer → compute material pass writes a thin G-buffer → deferred lighting. Transparents are forward.
 - **Lights:** one world-space clustered light grid, used by screen shading and GI ray hits.
 - **GI (idTech 8 / Frostbite model):**
   - Ray queries from cascaded probe clipmaps (irradiance + depth moments, probes pushed out of walls).
@@ -436,6 +460,7 @@ Why: an agent can build content, playtest and debug the same way a person does.
 - **Slang → Metal ray tracing** (biggest risk to one shader source): Slang lists RT acceleration structures as unsupported on Metal. Trial early. Fallback: hand-written MSL for the trace shaders?
 - **Determinism in ctxlang:** the compiler must guarantee no FMA contraction, fixed operation order, same SIMD paths on every platform. Language work.
 - **Virtual texturing:** revisit if terrain decals (roads) make per-pixel material cost too high.
+- **Grass in the visibility buffer:** vertex re-fetch for pixel-sized grass misses cache (measured 1.56× at medium density). Profile early; fallback is a forward grass pass.
 - Which third-person pieces besides vehicles?
 - Fast script iteration: run ctxlang in the engine (interpreter), or reload compiled modules while the game runs?
 - Live link: do tools talk to a running game over a local socket, so edits show without a restart?
