@@ -200,8 +200,10 @@ namespace gen {
             slant[k] = next_range{ &rng, lo = -1.0, hi = 1.0 }
             for j in 0..count[k] { joints[k * 5 + j] = (@as(f32, j) + next_range{ &rng, lo = 0.15, hi = 0.85 }) / @as(f32, count[k]) }
         }
-        let grey = rgb8{ r = 184, g = 182, b = 176 }
-        let warm = rgb8{ r = 188, g = 174, b = 154 }
+        // Three quarters of the first palette (184 182 176, 188 174 154): its occlusion was all 0
+        // and baked at 0.25 darkened it so, which is how the slice was lit and tuned.
+        let grey = rgb8{ r = 138, g = 137, b = 132 }
+        let warm = rgb8{ r = 141, g = 131, b = 116 }
         for y in 0..s {
             for x in 0..s {
                 let u = coord{ c, i = x }
@@ -252,8 +254,12 @@ namespace gen {
                 col = scale_rgb{ c = col, s = 1.0 + 0.1 * (1.0 - t) * bevel - 0.2 * smoothstep{ e0 = 0.8, e1 = 1.0, x = t } - 0.3 * crack - 0.07 * streak + 0.08 * patch - 0.08 * bedding + 0.05 * mottle }
                 let at = pixel_at{ c, x, y }
                 put_color{ c, at, color = col, t = 1.0 }
-                c.orm.data[at + HEIGHT] = @clamp(h, 0.0, 1.0)
+                // Occlusion: open; finish_canvas darkens the joints and the ledges' undersides
+                // from the height.
+                c.orm.data[at + AO] = 1.0
                 c.orm.data[at + ROUGH] = 0.82 + 0.12 * crack
+                c.orm.data[at + METAL] = 0.0
+                c.orm.data[at + HEIGHT] = @clamp(h, 0.0, 1.0)
             }
         }
     }

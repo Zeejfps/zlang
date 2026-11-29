@@ -59,6 +59,77 @@ namespace generators_test {
         }
     }
 
+    // The ORM map as the GPU gets it, RGBA8: occlusion (R) mostly open and not all dark,
+    // roughness (G) in (0.05, 1], metallic (B) zero, height (A) not flat.
+    struct OrmStats { ao_mean: f64, ao_min: u8, ao_max: u8, rough_min: u8, rough_max: u8, metal_max: u8, height_min: u8, height_max: u8 }
+
+    fn measure_orm { rgba: []u8 } -> OrmStats {
+        let mut s = OrmStats{ ao_mean = 0.0, ao_min = 255, ao_max = 0, rough_min = 255, rough_max = 0, metal_max = 0, height_min = 255, height_max = 0 }
+        let n = rgba.len / 4
+        for p in 0..n {
+            let ao = rgba[p * 4 + gen::AO]
+            let rough = rgba[p * 4 + gen::ROUGH]
+            let height = rgba[p * 4 + gen::HEIGHT]
+            s.ao_mean = s.ao_mean + @as(f64, ao)
+            s.ao_min = @min(s.ao_min, ao)
+            s.ao_max = @max(s.ao_max, ao)
+            s.rough_min = @min(s.rough_min, rough)
+            s.rough_max = @max(s.rough_max, rough)
+            s.metal_max = @max(s.metal_max, rgba[p * 4 + gen::METAL])
+            s.height_min = @min(s.height_min, height)
+            s.height_max = @max(s.height_max, height)
+        }
+        s.ao_mean = s.ao_mean / (255.0 * @as(f64, n))
+        return s
+    }
+
+    // `metal_slack`: the levels metallic may be off by (BC7 rounding).
+    fn check_orm { mut t: Test, mut io: Io, name: []u8, stage: []u8, s: OrmStats, metal_slack: u8 } -> ! {
+        try @fmt(&io, "{} {}: ao mean {:.3} min {} max {}, rough {}..{}, metal max {}, height {}..{}\n",
+            name, stage, s.ao_mean, s.ao_min, s.ao_max, s.rough_min, s.rough_max, s.metal_max, s.height_min, s.height_max)
+        // Occlusion: mostly open (1.0 on open surfaces), darker somewhere (it comes from the height).
+        @expect(&t, s.ao_mean > 0.6)
+        @expect(&t, s.ao_max >= 250)
+        @expect(&t, s.ao_min < s.ao_max)
+        // Roughness in (0.05, 1].
+        @expect(&t, @as(f32, s.rough_min) > 0.05 * 255.0)
+        @expect(&t, s.metal_max <= metal_slack)
+        @expect(&t, s.height_max > s.height_min + 10)
+    }
+
+    // A channel left at its default (the canvas starts all zero) shows here: every material's
+    // ORM map after finishing, and level 0 of its mip chain after BC7 encode and decode.
+    #test
+    fn every_material_fills_every_orm_channel { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let realloc = heap::alloc
+        let recipes = tool::list_recipes{}
+        let size: u32 = 256
+        let n = @as(usize, size) * @as(usize, size)
+        let rgba = try alloc::make(u8, heap::Heap){ realloc, heap = &h, count = n * 4 }
+        for r in recipes {
+            let c = try paint_small(heap::Heap){ realloc, heap = &h, r, size }
+            let normal = try gen::finish_canvas(heap::Heap){ realloc, heap = &h, c, f = r.finish }
+            texture::write_rgba8{ image = c.orm, kind = texture::Kind::linear, out = rgba }
+            try check_orm{ &t, &io, name = r.name, stage = "painted", s = measure_orm{ rgba }, metal_slack = 0 }
+            let orm_chain = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = c.orm, kind = texture::Kind::linear, edge = texture::Edge::wrap }
+            let normal_chain = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = normal, kind = texture::Kind::normal, edge = texture::Edge::wrap }
+            try texture::adjust_roughness(heap::Heap){ realloc, heap = &h, orm = orm_chain, normals = normal_chain, channel = gen::ROUGH }
+            texture::write_rgba8{ image = orm_chain[0], kind = texture::Kind::linear, out = rgba }
+            let blocks = try bcn::encode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, rgba, width = size, height = size, alpha_weight = 1.0 }
+            let decoded = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, blocks, width = size, height = size }
+            try check_orm{ &t, &io, name = r.name, stage = "bc7", s = measure_orm{ rgba = decoded }, metal_slack = 2 }
+            _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = decoded, count = 0 } iferr {}
+            _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = blocks, count = 0 } iferr {}
+            texture::free_mips(heap::Heap){ realloc, heap = &h, levels = normal_chain }
+            texture::free_mips(heap::Heap){ realloc, heap = &h, levels = orm_chain }
+            texture::free_image(heap::Heap){ realloc, heap = &h, image = normal }
+            texture::free_image(heap::Heap){ realloc, heap = &h, image = c.color }
+            texture::free_image(heap::Heap){ realloc, heap = &h, image = c.orm }
+        }
+        _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = rgba, count = 0 } iferr {}
+    }
+
     #test
     fn blue_noise_is_flat_and_blue { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }

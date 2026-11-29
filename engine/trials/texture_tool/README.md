@@ -29,7 +29,7 @@ Terrain material IDs (`engine/slice/terrain/README.md`): 0 grass → `grass`, 1 
 |---|---|---|---|
 | grass | 2 | tufts of broad blades in two greens, patches a metre across | 0.115 0.195 0.029 |
 | dirt | 2 | packed earth in soft tonal steps, faint broken cracks, small stones | 0.303 0.178 0.082 |
-| rock | 4 | six strata with lit ledges and shaded undersides, offset vertical joints, faceted blocks, weathering streaks | 0.255 0.237 0.209 |
+| rock | 4 | six strata with lit ledges and shaded undersides, offset vertical joints, faceted blocks, weathering streaks | 0.253 0.237 0.207 |
 | gravel | 1.5 | rounded stones in three sizes heaped over dark grit | 0.155 0.138 0.115 |
 | forest_floor | 2 | pine needles over dark soil, moss patches, twigs, cones | 0.163 0.074 0.025 |
 | wood_planks | 1 | four planks, butt joints, grooves, nail holes, wavy grain, knots | 0.370 0.312 0.247 |
@@ -37,6 +37,7 @@ Terrain material IDs (`engine/slice/terrain/README.md`): 0 grass → `grass`, 1 
 | stone_wall | 2 | eight courses of bevelled stones in running bond, recessed mortar | 0.384 0.329 0.259 |
 - The last three are detail maps (multiply vertex colours): near-neutral grey-brown. A shader that wants them to average 1 divides by the mean above (`build` prints it).
 - Tileability: every generator works on the torus (lattice noise with whole periods, Worley with wrapped cells, strokes drawn modulo the size). `generators_test.ctx` checks the step across each wrap edge against the steps inside, for every channel of every material.
+- ORM channels: `generators_test.ctx` also checks every material's finished ORM map, and level 0 of its mip chain after BC7 encode and decode (256², 8-bit): occlusion mean above 0.6, 1.0 somewhere and darker somewhere; roughness above 0.05; metallic 0 (BC7: at most 2 levels); height spanning more than 10 levels. A channel a painter leaves at the canvas's zero fails it. Occlusion means: grass 0.735, dirt 0.980, rock 0.948, gravel 0.671, forest_floor 0.855, wood_planks 0.959, bark 0.796, stone_wall 0.849 (the same to 0.001 after BC7).
 - Blue noise: Ulichney's void-and-cluster (Gaussian sigma 1.5, cut at 7 px, toroidal); argmin/argmax kept per row so 256² takes 0.6 s. Test: flat histogram, and 3×3-blurred variance under a quarter of white noise's.
 
 ## Cache (PLAN.md, Assets: derived data keyed by content hash)
@@ -48,9 +49,9 @@ Terrain material IDs (`engine/slice/terrain/README.md`): 0 grass → `grass`, 1 
 - `build --force`: 8.2 s wall for all nine (8.9 s with `--png`); each material 6.4–8.2 s on its own task (paint, finish, three mip chains, two BC7 maps trying modes 4/5/6, one BC5, decodes for PSNR); the tasks' times sum to 58 s.
 
 ## Adding a texture
-1. Write `fn paint_NAME { c: gen::Canvas, seed: u32 }` in `materials.ctx`: fill `c.color` (sRGB 0..1) and `c.orm` (AO = 1 unless you paint your own, roughness, metallic, height 0..1). Use `noise.ctx` (periodic noise, Worley, strokes, blobs) and only periodic functions of (u, v), so it tiles.
+1. Write `fn paint_NAME { c: gen::Canvas, seed: u32 }` in `materials.ctx`: fill `c.color` (sRGB 0..1) and every channel of `c.orm` (AO = 1 unless you paint your own, roughness, metallic, height 0..1): the canvas starts at 0, and the finish multiplies its cavity occlusion into the painted AO, so an unset AO stays black. `fill` sets all four. Use `noise.ctx` (periodic noise, Worley, strokes, blobs) and only periodic functions of (u, v), so it tiles.
 2. Add a `Recipe` to `list_recipes` in `recipes.ctx` (name, paint fn, seed, `version = 1`, tile metres, `Finish{ relief, ao_strength, ao_radius, bake }`, `detail`); grow the array type and the `[9]` arrays in `main.ctx` (`run_build`).
-3. `kotor/tools/ctxc test engine/trials/texture_tool` (range, NaN, seams), then `build --png` and look at `NAME_tiled.png` and `NAME_color.png`.
+3. `kotor/tools/ctxc test engine/trials/texture_tool` (range, NaN, seams, ORM channels), then `build --png` and look at `NAME_tiled.png` and `NAME_color.png`.
 
 ## Files
 `main.ctx` (commands, cache), `recipes.ctx` (the list, keys), `pipeline.ctx` (one texture to files, previews), `materials.ctx` (generators), `noise.ctx` (noise, canvas, strokes), `finish.ctx` (AO, normals), `blue_noise.ctx`, `convert.ctx`; tests `generators_test.ctx`, `cross_test.ctx` + `testdata/` (`make_testdata.sh` rebuilds it).

@@ -29,7 +29,7 @@ namespace tool {
                 finish = gen::Finish{ relief = 0.03, ao_strength = 2.5, ao_radius = 6, bake = 0.5 }, detail = false },
             Recipe{ name = "dirt", paint = gen::paint_dirt, seed = 0xD127, version = 1, meters = 2.0,
                 finish = gen::Finish{ relief = 0.02, ao_strength = 3.0, ao_radius = 5, bake = 0.5 }, detail = false },
-            Recipe{ name = "rock", paint = gen::paint_rock, seed = 0x20C4, version = 1, meters = 4.0,
+            Recipe{ name = "rock", paint = gen::paint_rock, seed = 0x20C4, version = 2, meters = 4.0,
                 finish = gen::Finish{ relief = 0.06, ao_strength = 1.0, ao_radius = 8, bake = 0.25 }, detail = false },
             Recipe{ name = "gravel", paint = gen::paint_gravel, seed = 0x6EA7, version = 1, meters = 1.5,
                 finish = gen::Finish{ relief = 0.04, ao_strength = 2.5, ao_radius = 6, bake = 0.5 }, detail = false },
