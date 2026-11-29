@@ -23,15 +23,21 @@ Most important first.
 
 | Area | Count | Entries |
 |---|---|---|
-| ctxlang | 19 | 4–20, 83, 84 |
-| std | 7 | 21–26, 85 |
-| toolchain | 6 | 1, 2, 3, 27–29 |
+| ctxlang | 31 | 4–20, 83, 84, 94, 97–100, 108, 109, 114, 116, 118, 131, 132 |
+| std | 8 | 21–26, 85, 107 |
+| toolchain | 13 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135 |
 | Box3D | 10 | 30–37, 86, 90 |
-| Vulkan | 6 | 38–40, 81, 82, 89 |
-| Slang | 1 | 41 |
-| plan | 42 | 42–80, 87, 88, 91 |
+| Vulkan | 8 | 38–40, 81, 82, 89, 120, 121 |
+| Slang | 2 | 41, 119 |
+| meshoptimizer | 3 | 93, 101, 102 |
+| glTF | 2 | 104, 129 |
+| KTX2 | 2 | 110, 133 |
+| Blender | 6 | 103, 111, 124–126, 130 |
+| Codex | 1 | 127 |
+| assets | 1 | 128 |
+| plan | 49 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136 |
 
-Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers.
+Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–136 (render pipeline) sit together in their own section, in topic-file order.
 
 # ctxlang
 
@@ -699,13 +705,337 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 - **Suggested real fix:** a script command that acts after N frames rather than at a tick, for window-only behaviour.
 - Source: shell.md 21.
 
+# Render pipeline
+
+Entries 92–136, from the pipeline topic files in merge order; areas are mixed (see By area).
+
+## 92. msys2's meshoptimizer is a DLL only
+- **Area:** toolchain.
+- **What happened:** `mingw-w64-x86_64-meshoptimizer 0.24` holds `libmeshoptimizer.dll` and its import library, no static archive; linking it would ship a DLL with the game.
+- **Fix or workaround:** the 0.24 source tarball in `engine/third_party/meshoptimizer-0.24/` (src, LICENSE, README), built into a static archive by `engine/meshopt/build_meshopt.sh`.
+- **Suggested real fix:** none needed; the script takes ~1 s from clean.
+- Source: pipeline_meshopt.md 1.
+
+## 93. meshoptimizer's default allocator pulls in libstdc++
+- **Area:** meshoptimizer.
+- **What happened:** `meshopt_Allocator` defaults to `operator new` / `operator delete` (in the header), so every object references `_Znwy` and `_ZdlPv`. ctxc links with gcc, not g++: the exe would fail to link or need libstdc++.
+- **Fix or workaround:** compiled with `-fno-exceptions -fno-rtti -fno-threadsafe-statics`, then `objcopy --redefine-sym _Znwy=malloc --redefine-sym _ZdlPv=free` on each object. The script lists the objects' undefined symbols and fails on anything beyond the C runtime; the exe imports only KERNEL32, msvcrt, SHELL32.
+- **Suggested real fix:** upstream: a `MESHOPTIMIZER_ALLOC_MALLOC` define that makes the default `malloc`/`free`.
+- Source: pipeline_meshopt.md 2.
+
+## 94. A stateless C library needs a capability only to be linked
+- **Area:** ctxlang.
+- **What happened:** `#c_link` goes only on a capability, and an extern fn has a capability field or `#pure`, not both. meshoptimizer and libzstd touch only their arguments (`#pure` fits), but then no declaration can link the archive. A capability instead makes every caller take it from `main`: the renderer's `upload_mesh` would need a `meshopt::Meshopt`; `ktx2::unpack` and `write_zstd` do take `mut zstd: ktx2::Zstd`, passed down from `main` and each test.
+- **Fix or workaround:** meshopt: each program's build.ctx adds `build::lib_path` + `build::link{ lib = "meshopt" }` (README, Linking). zstd: `capability Zstd` with `#c_link{ lib = "zstd", archive = true }`; `ktx2::parse` needs none (it reads the level index only), and programs that never decompress link nothing (data_demo builds unchanged).
+- **Suggested real fix:** allow `#c_link` on a namespace or on `#pure` extern fns, linked when a program reaches one of its externs, as a capability's is.
+- Source: pipeline_meshopt.md 3, pipeline_gltf.md 8.
+
+## 95. `build::lib_path`'s relative paths are undocumented
+- **Area:** toolchain.
+- **What happened:** std/build.ctx says only "`-L path`". A path from the repository root (where ctxc runs) failed with `cannot find -lmeshopt`; one relative to the build.ctx's directory works.
+- **Fix or workaround:** `path = "../../third_party/meshoptimizer-0.24/build"` in the trial.
+- **Suggested real fix:** `lib_path`'s comment (and spec §19) says a relative path is from the build.ctx's directory, as `#c_link`'s `dirs` say theirs is from the declaring file.
+- Source: pipeline_meshopt.md 4.
+
+## 96. ctxc doesn't relink when a linked archive changes (again)
+- **Area:** toolchain.
+- **What happened:** entry 27 again: after rebuilding `libmeshopt.a` the trial's cached exe (older than the archive) ran unchanged. Box3D's README notes the same.
+- **Fix or workaround:** README says to delete the program's exe under `ctxlang/build/run/<program>-*/` after rebuilding the archive.
+- **Suggested real fix:** hash the size and mtime of each `-l` library found on the link's paths into the exe's cache key.
+- Source: pipeline_meshopt.md 5.
+
+## 97. Context fields have no defaults
+- **Area:** ctxlang.
+- **What happened:** the brief's "max_vertices (default 64), max_triangles (default 124)" can't be fn fields with defaults.
+- **Fix or workaround:** `MeshletOptions{ max_vertices = 64, max_triangles = 124, cone_weight = 0.25 }` with struct defaults; callers pass `options = meshopt::MeshletOptions{ .. }`.
+- **Suggested real fix:** none: an options struct reads fine. Noted because the brief assumed otherwise.
+- Source: pipeline_meshopt.md 6.
+
+## 98. No way to say "V starts with a Vec3"
+- **Area:** ctxlang.
+- **What happened:** the wrappers take any vertex type `V` and hand meshoptimizer `@cast(*f32, vertices.ptr)` with stride `@size_of(V)`. A generic can't require V's first field to be three f32, so a wrong V reads garbage positions silently; only the size limits (12..=256, multiple of 4) are checked, at run time.
+- **Fix or workaround:** documented in meshlets.ctx and the README.
+- **Suggested real fix:** a strided view type in std (`slice::Strided(T)` built from a slice and a field, `slice::field(V, pos){ s }`), checked where it is made, that a C binding can turn into pointer + stride.
+- Source: pipeline_meshopt.md 7.
+
+## 99. `match` arms of `@fmt` calls: "branches have different types: ! and !"
+- **Area:** ctxlang.
+- **What happened:** `_ = match f { a{ .. } => @fmt(&io, ...), b{ .. } => @fmt(&io, ...) }` fails with `branches have different types: ! and !`: each arm's inferred error set differs, but both print as `!`.
+- **Fix or workaround:** each arm a block, `a{ .. } => { _ = @fmt(&io, ...) }`, and the match a statement.
+- **Suggested real fix:** join the arms' error sets (as a fn's inferred set does), or at least name the sets in the message.
+- Source: pipeline_meshopt.md 8.
+
+## 100. `@fmt` doesn't print a plain union
+- **Area:** ctxlang.
+- **What happened:** the checks return `?checks::Failure` (a tagged union). `@fmt(&io, "{}", found)` is "no writer of checks::Failure", though an error's payload of the same shape prints from its parts.
+- **Fix or workaround:** a hand-written `print_failure` with one `@fmt` per variant (main.ctx).
+- **Suggested real fix:** `@fmt` holes print structs and unions from their parts, as error payloads already do.
+- Source: pipeline_meshopt.md 9.
+
+## 101. Meshlet bounds leave out zero-area triangles; the shape generators make many
+- **Area:** meshoptimizer, plan.
+- **What happened:** the check "every meshlet vertex lies inside its bounding sphere" failed on the sphere (a vertex at 0.51 from a center with radius 0.44). `meshopt_computeClusterBounds` skips triangles whose cross product is exactly 0, and `render::make_sphere` / `make_capsule` emit such triangles at the poles (a row of coincident vertices) and, for the sphere, a doubled equator row (`length = 0`). The bounds are right for culling; the brief's check was too strict.
+- **Fix or workaround:** the check covers vertices of triangles with an area, by meshoptimizer's own test (checks.ctx, `is_zero_area`); `Bounds`' comment says so.
+- **Suggested real fix:** `make_sphere` / `make_capsule` skip zero-area triangles and the doubled equator when `length` is 0 (fewer triangles, no wasted meshlet slots).
+- Source: pipeline_meshopt.md 10.
+
+## 102. `simplify`'s error understates the surface deviation
+- **Area:** meshoptimizer, plan.
+- **What happened:** halving a 4224-triangle sphere at target 0.01 reports error 0.0033, but the surface (triangle centroids' sag below the source) moved 0.0077 of the extent: the error is the kept vertices' distance to the source's planes, not the middle of the new, longer triangles.
+- **Fix or workaround:** the trial checks the measured deviation against the target (passes) as well as the reported error; README records the 2.3× ratio.
+- **Suggested real fix:** PLAN's LOD selection projects `error` × a margin (or measures deviation at build time) rather than taking it as the true screen-space error.
+- Source: pipeline_meshopt.md 11.
+
+## 103. Blender's GLB exporter can't write a referenced-only image
+- **Area:** Blender.
+- **What happened:** Blender 5.2's GLB exporter always embeds images in the BIN chunk. `export_keep_originals=True` adds the original's relative `uri` but keeps the embedded copy, so the image has both `uri` and `bufferView` (glTF forbids both); `export_image_format="NONE"` drops textures from materials entirely.
+- **Fix or workaround:** an exporter hook (`gather_image_hook`, registered as an add-on module) in `make_sample.py` clears `buffer_view` where a `uri` exists: the GLB holds a reference alone (6636 → 6384 bytes).
+- **Suggested real fix:** an engine Blender add-on (PLAN, Tools) carrying this hook and the export preset, so artists export from the UI with the same result.
+- Source: pipeline_gltf.md 1.
+
+## 104. glTF has no standard way to reference a non-Basis KTX2 file
+- **Area:** glTF, plan.
+- **What happened:** core glTF images are PNG or JPEG. The only Khronos extension referencing KTX2 is `KHR_texture_basisu`, whose payload must be Basis Universal, which PLAN rules out; PLAN's release textures are BCn + Zstd KTX2.
+- **Fix or workaround:** the loader accepts a plain `uri` ending `.ktx2` (non-standard: other readers reject it) and `KHR_texture_basisu`'s `source` (preferred when present), whatever format the file holds. The GLB stays plain glTF as Blender writes it (PNG), and the derived-data step can point the same field at a `.ktx2` without a new extension.
+- **Suggested real fix:** PLAN names the decision; if interchange with other tools matters, a vendor extension (`ENGINE_texture_ktx2{ source }`).
+- Source: pipeline_gltf.md 2.
+
+## 105. PLAN doesn't say which way a model faces
+- **Area:** plan.
+- **What happened:** DESIGN fixes the world's axes (Z up, +Y north) but not a model's forward. glTF's front is +Z; Blender's front view looks along +Y, so a model's front is Blender −Y.
+- **Fix or workaround:** the loader keeps Blender's coordinates (glTF (x, y, z) → engine (x, −z, y)), so an asset's front faces engine −Y: the trial checks positions against Blender with no conversion, and authors see in Blender what the engine loads.
+- **Suggested real fix:** DESIGN states "a model's front is −Y in its own space" (or +Y with the loader turning 180° about Z; then Blender coordinates no longer round-trip).
+- Source: pipeline_gltf.md 3.
+
+## 106. Sockets are nodes without meshes
+- **Area:** plan.
+- **What happened:** the brief made each mesh-bearing node a part, but sockets (PLAN: game data in `extras`) are empties and would be dropped.
+- **Fix or workaround:** every node of the default scene is a part, with `mesh: ?u32`, `parent: ?u32` and its extras.
+- **Suggested real fix:** none; PLAN's Assets section could say "every node is kept: sockets are empties".
+- Source: pipeline_gltf.md 4.
+
+## 107. No JSON reader in std
+- **Area:** std.
+- **What happened:** std has `utf8::push_json` (writing) but no reader.
+- **Fix or workaround:** `engine/gltf/json.ctx`: a strict tape reader (one flat node array, subtree skips, raw spans for `extras`, strings decoded on demand), 400 lines.
+- **Suggested real fix:** a std `json` reader of the same shape.
+- Source: pipeline_gltf.md 5.
+
+## 108. `is` can't test a payload field against a value
+- **Area:** ctxlang.
+- **What happened:** `r is gltf::release_only{ extension = "MSFT_lod" }` is "expected a name": a pattern only binds, so each error test needed a bind and a second check.
+- **Fix or workaround:** the tests match an error into a plain `Failure{ name, list, index, detail }` and compare that with `==`.
+- **Suggested real fix:** literal sub-patterns (`E{ field == "x" }` or `E{ field = "x" }` meaning compare), or the quickref says patterns only bind.
+- Source: pipeline_gltf.md 6.
+
+## 109. An enum has no `@fmt` writer
+- **Area:** ctxlang, std.
+- **What happened:** `@fmt(&io, "{}", t.kind)` is "no writer of gltf::ImageKind to Io: convert it with @as", while an enum inside an error payload prints as `Kind::char`.
+- **Fix or workaround:** small `match` fns giving names (`filter_name`, `ktx2::name_of`).
+- **Suggested real fix:** std writers print an enum's variant name in holes too, as payload printing does (with entry 100, one rule for all values).
+- Source: pipeline_gltf.md 7.
+
+## 110. KTX2's DFD details are not in the spec's prose
+- **Area:** KTX2.
+- **What happened:** which channel ids and qualifiers each BCn and sRGB format carries (BC1A's `ALPHAPRESENT` channel 1, BC3's alpha 15, the 0x10 LINEAR qualifier on an sRGB format's alpha) took reading `ktx create`'s output.
+- **Fix or workaround:** `ktx2.ctx` writes byte-for-byte the DFDs `ktx create --raw` (KTX-Software 4.4) writes; every file the trial writes passes `ktx validate --warnings-as-errors`.
+- **Suggested real fix:** none; recorded so the texture tool's author doesn't redo it.
+- Source: pipeline_gltf.md 9.
+
+## 111. Blender export defaults that bite
+- **Area:** Blender.
+- **What happened:** `export_vertex_color` defaults to `MATERIAL` (colours only when a material reads them; see entry 124); `export_extras` defaults off (sockets lose their properties); `export_tangents` fails on n-gons ("Could not calculate tangents"); materials export `doubleSided: true` because Backface Culling is off by default.
+- **Fix or workaround:** the exact options in README.md; the sample triangulates its cylinder.
+- **Suggested real fix:** the add-on of entry 103 sets them; the derived-data step could warn on `doubleSided` for closed meshes.
+- Source: pipeline_gltf.md 10.
+
+## 112. PLAN's release extension list is out of date
+- **Area:** plan.
+- **What happened:** PLAN names `EXT_meshopt_compression`; Blender 5.2's exporter also offers `KHR_meshopt_compression` (the Khronos successor).
+- **Fix or workaround:** both are `release_only` errors.
+- **Suggested real fix:** PLAN picks one when the derived-data step is written.
+- Source: pipeline_gltf.md 11.
+
+## 113. Shell-scripted edits turn `\n` in ctxlang strings into a real newline (again)
+- **Area:** toolchain (agent shell, not the repo).
+- **What happened:** entry 29 again: a `sed` replacement with `\\n` inside a ctxlang string literal, and `\\n` in a quoted heredoc reaching Python and Perl, wrote a real newline into the source ("unterminated literal").
+- **Fix or workaround:** edits containing `\n` made with the Edit tool.
+- **Suggested real fix:** none in the repo; a note for agents.
+- Source: pipeline_gltf.md 12, pipeline_foundation.md 4.
+
+## 114. A `#c_callback` can't take `Io`
+- **Area:** ctxlang.
+- **What happened:** `Io` has fields, so the debug-utils callback can't print through std.
+- **Fix or workaround:** the callback type declares `mut vkc: Vk` (the layer calls it inside a Vulkan call, so Vk is held) and writes each line with C's `_write(2, ...)`, declared under Vk in `engine/vk/vk_debug.ctx`.
+- **Suggested real fix:** a capability-free `io::write_stderr_raw` (unbuffered, for callbacks and panics), or a way for a callback to declare a fieldless view of Io.
+- Source: pipeline_foundation.md 1.
+
+## 115. The slice's `main` receives no `Proc`
+- **Area:** toolchain.
+- **What happened:** the backend can't read `ENGINE_VALIDATE` through std's `proc::env`: `engine/slice/main.ctx` gets no `Proc`.
+- **Fix or workaround:** `vk::getenv` under the Vk capability (the Vulkan loader reads its own environment the same way).
+- **Suggested real fix:** pass `Proc` (or an `Env` capability) to `render::create`'s callers, or give `render::Gpu` an environment read.
+- Source: pipeline_foundation.md 2.
+
+## 116. A held `!` value can't be propagated with `try`
+- **Area:** ctxlang.
+- **What happened:** `try result` on a local is "an expression statement must be a call".
+- **Fix or workaround:** `if result is err{ error } { return error }`.
+- **Suggested real fix:** allow `try x` on a local of type `!T`.
+- Source: pipeline_foundation.md 3.
+
+## 117. DESIGN.md says there are no SDK headers or validation layers
+- **Area:** plan.
+- **What happened:** `engine/slice/DESIGN.md`, Toolchain, still says "No SDK headers, no validation layers" (entry 3); msys2 now has both (`mingw64/include/vulkan`, `VkLayer_khronos_validation` in `mingw64/bin`, found with `VK_ADD_LAYER_PATH`).
+- **Fix or workaround:** the headers used as a reference for `vk::check_layout`'s sizes (a throwaway C program printing `sizeof`/`offsetof`); the layer through run.sh.
+- **Suggested real fix:** update DESIGN.md's Toolchain.
+- Source: pipeline_foundation.md 5.
+
+## 118. `from r` is refused for a `mut` field
+- **Area:** ctxlang.
+- **What happened:** `render::read_pass_times{ mut r }` can't return a slice into the renderer.
+- **Fix or workaround:** `PassTimes` holds a fixed `[32]PassTime` and a count, returned by value.
+- **Suggested real fix:** none needed for 32 entries; a `from` for `mut` fields would let large views be returned.
+- Source: pipeline_foundation.md 6.
+
+## 119. slangc declares `DrawParameters` for any `SV_VertexID`
+- **Area:** Slang.
+- **What happened:** slangc subtracts BaseVertex from `SV_VertexID`, so `sky` and `tonemap` needed `shaderDrawParameters` (VUID-VkShaderModuleCreateInfo-pCode-08740), which the device never enabled.
+- **Fix or workaround:** enabled (it is on PIPELINE.md's list).
+- **Suggested real fix:** none; a note for shader authors.
+- Source: pipeline_foundation.md 7.
+
+## 120. The loader warns on every instance when the layer comes from `VK_ADD_LAYER_PATH`
+- **Area:** Vulkan.
+- **What happened:** a general-type warning, "windows_read_data_files_in_registry: Registry lookup failed to get layer manifest files", on every instance. It isn't about the program's Vulkan and can't be removed without registering the layer.
+- **Fix or workaround:** the callback ignores the loader's general-type warnings (its errors count); README, Validation, says so.
+- **Suggested real fix:** none in the engine.
+- Source: pipeline_foundation.md 8.
+
+## 121. Depth-only pipeline with the full mesh vertex input
+- **Area:** Vulkan.
+- **What happened:** the shadow pipeline used the mesh vertex input (position, normal, colour) with a vertex shader reading only the position: WARNING-Shader-OutputNotConsumed for locations 1 and 2.
+- **Fix or workaround:** `VertexKind::position` (one attribute) for depth-only pipelines.
+- **Suggested real fix:** done.
+- Source: pipeline_foundation.md 9.
+
+## 122. PIPELINE.md's GPU timings leave sampling unsaid
+- **Area:** plan.
+- **What happened:** PIPELINE.md, GPU timings, doesn't say how a caller sampling `read_pass_times` every loop avoids counting a frame twice (the newest finished frame often stays the same across two loops), nor how a headless run gets a sample.
+- **Fix or workaround:** `PassTimes.frame` numbers the frame (`render::add_pass_times` adds each once); `--bench N` draws N headless frames.
+- **Suggested real fix:** PIPELINE.md, GPU timings, names `PassTimes.frame` and `--bench`.
+- Source: pipeline_foundation.md 10.
+
+## 123. PIPELINE.md's device features miss what the visibility passes need
+- **Area:** plan.
+- **What happened:** PIPELINE.md, Device, leaves out `maintenance4` (LocalSizeId in mesh/compute shaders), `shaderInt64` and 64-bit atomics (a 64-bit visibility buffer), `shaderDemoteToHelperInvocation` (alpha-tested resolve), `subgroupSizeControl`. Enabling them later means editing `device.ctx`, which the "once" rule wants to avoid.
+- **Fix or workaround:** exactly PIPELINE.md's list enabled (`FEATURES` in device.ctx: one line each to add).
+- **Suggested real fix:** decide these in PIPELINE.md now.
+- Source: pipeline_foundation.md 11.
+
+## 124. Blender drops vertex colours fed by a Color Attribute node
+- **Area:** Blender.
+- **What happened:** with `export_vertex_color="MATERIAL"` (the default) and Base Color linked straight from a Color Attribute node naming the mesh's colour attribute, Blender 5.2 warned "The active Vertex Color will not be exported, as it is not used in the node tree of the material" and wrote no COLOR_0; found by `lib.inspect_glb`'s subset check, not by Blender failing. Nor does the exporter follow that link for the factor: it wrote the Principled socket's unlinked default (0.8 grey) as baseColorFactor, darkening every albedo by 20 %.
+- **Fix or workaround:** `export_vertex_color="ACTIVE"`, with the colour attribute active and render-active on every mesh (`lib.finalize`); `lib.material` sets the socket's default to white before linking.
+- **Suggested real fix:** none on our side; the build's subset check (every primitive has COLOR_0) keeps it from regressing.
+- Source: pipeline_assets.md 1.
+
+## 125. Blender fills COLOR_0 with white on every material after the first
+- **Area:** Blender, glTF.
+- **What happened:** a mesh with several materials sharing one colour attribute (a crate's `wood` and `wood_dark`) exported real colours on the first primitive and 1.0 on the rest. In `io_scene_gltf2/blender/exp/primitive_extract.py` (`manage_material_info`) the first material records the glTF name (`COLOR_0`), later ones the colour's key (`"Col"`); the colour pass compares against the name and whitens the rest. The subset check passed; the contact sheet showed white pine needles and iron. The first previews looked right because they render Blender's scene, not the GLB.
+- **Fix or workaround:** `lib._patch_exporter_vertex_colors` wraps `PrimitiveCreator.__manage_color_attributes` at run time and maps the keys back to names before it reads them (a post-fix on `manage_material_info` is too late: it calls the colour pass itself). `lib.inspect_glb` now fails any primitive whose COLOR_0 is all white.
+- **Suggested real fix:** report upstream (store `'COLOR_' + n` in the `else` branches at lines 571 and 642). Previews render the re-imported GLB, not the build scene: the contact sheet does, and that found it.
+- Source: pipeline_assets.md 2.
+
+## 126. Preview renders: AgX turns emissive orange pink
+- **Area:** Blender.
+- **What happened:** with AgX the flame (sRGB 1.0, 0.55, 0.15 at strength 4) rendered pale pink and the campfire's flame layers merged into one white cone. Eevee raytracing hides nothing: a white spot in the apple's dimple, taken for a render artefact, was the lathe's pole fans wound inward.
+- **Fix or workaround:** previews use the Standard view transform; flame emission is redder (1.0, 0.42, 0.08) so the clipped result is orange; the fan winding fixed in `lib.lathe`.
+- **Suggested real fix:** none; the game tone-maps its own way, and the preview is for shape and albedo.
+- Source: pipeline_assets.md 3.
+
+## 127. Codex trial: Warden Mara
+- **Area:** Codex.
+- **What happened:** one `codex exec --sandbox workspace-write` run, 520 s (~8.7 min), 67.5k tokens, no retry. Given lib.py, build.py and a style and spec brief, it wrote `mara_codex.py` (lofted elliptical sections for coat, face and hat; ribbons for straps; eye whites, irises, catchlights, lids, brows, lips), built and rendered it, looked at its four previews and iterated on its own: 9 784 triangles, BUILD OK, nothing in the spec missed (head node, satchel side, materials, budget), plus its own `assert` on the triangle budget. Relative `--out` paths failed in Blender, so it used absolute ones (build.py now makes `--out` absolute). The agent's own Mara, built in parallel with the same lib (~25 min, 8 286 triangles), was weaker: a long bare neck, holes in the hair shell showing the smile through the back of the head, a lost bun, flat soles poking out.
+- **Fix or workaround:** none needed; Codex's kept as `assets_src/mara.py`, the agent's discarded.
+- **Suggested real fix:** for character work, hand Codex the lib plus a written spec and let it iterate on renders; review its previews rather than its code.
+- Source: pipeline_assets.md 4.
+
+## 128. Mine kit: rock relief versus "walls to the centimetre"
+- **Area:** assets, plan.
+- **What happened:** a single-ray probe can't judge a rock wall with relief, and with no relief the corridor rendered as flat grey boxes.
+- **Fix or workaround:** `Model.probe_area`: a grid of rays per wall; mean plane within 2 cm of the record, no point more than 5 cm into the open space. Relief is zero-mean noise biased into the rock (about −4.5 to +2 cm measured), fading to zero at every edge so surfaces meet without cracks; vertex colour (strata, mottling, seams) does the rest.
+- **Suggested real fix:** PLAN (Collision) says what "matches" means for an irregular surface: mean plane and maximum protrusion, as here.
+- Source: pipeline_assets.md 5.
+
+## 129. The loader's demo checks only its own sample
+- **Area:** glTF.
+- **What happened:** `ctxc run engine/trials/gltf_demo -- X.glb` loads X (and 100 more times), prints the parts, meshes and materials, then exits with `no_expected_values`: only make_sample.py's sample has an `X.expected.json`. The winding check after it never runs for other files.
+- **Fix or workaround:** "summary printed, then only `no_expected_values`" taken as a successful load.
+- **Suggested real fix:** a `--load-only` mode in the demo, or skip the Blender comparison when the expected file is absent, so the winding check runs on any GLB.
+- Source: pipeline_assets.md 6.
+
+## 130. mara.glb is geometry-identical between builds, not byte-identical
+- **Area:** Blender, glTF.
+- **What happened:** two `build_assets.sh` runs gave byte-identical GLBs for 17 models; mara.glb differed in its index buffers only. JSON and every vertex buffer are equal, and the triangle sets (position, normal, colour per corner) are equal over three builds: only the triangle order within some primitives changes. Not the triangulation (fixed quad splits and ear-clipped n-gons changed nothing) nor NaN tangents (none in any GLB).
+- **Fix or workaround:** accepted; the README says geometry-identical for mara, byte-identical for the rest.
+- **Suggested real fix:** find the order-dependent step in the exporter's primitive build for Mara's mesh (many small parts per material; a candidate is the unique-vertex pass), or sort each primitive's triangles after export in `lib.export`.
+- Source: pipeline_assets.md 7.
+
+## 131. Distinct array elements can't be lent to tasks of one group
+- **Area:** ctxlang.
+- **What happened:** `task::start_in{ &threads, group = &g, run = build_material{ ..., report = &reports[k], _ } }` in a loop: "`reports[_]` is lent into `g` ... held until `g` is ended" on the second start. The checker can't tell `reports[k]` from `reports[j]`, so a group can't fill an array of results in place.
+- **Fix or workaround:** an array of `task::Task(!Report)` handles, one per texture; each task returns its report and `task::wait` hands it back.
+- **Suggested real fix:** none for results (the handle array is the better shape); for `[]mut` outputs split into disjoint parts, a std helper that splits a slice into chunks lent to one task each would cover band-parallel loops.
+- Source: pipeline_textures.md 1.
+
+## 132. A literal's fields can't each advance one RNG
+- **Area:** ctxlang.
+- **What happened:** `Blade{ x = next_unit{ &rng } * size, y = next_unit{ &rng } * size, ... }` is an error (the literal-order check of entry 10): both fields change `rng.state`, so field order would decide the values. Seven places in the generators.
+- **Fix or workaround:** `let q = gen::draw_units{ &rng }` (eight draws into an array), then `x = q[0] * size, y = q[1] * size`.
+- **Suggested real fix:** none: the rule caught real order dependence. The error could suggest the array-of-draws shape for the RNG case.
+- Source: pipeline_textures.md 2.
+
+## 133. Basis's BC5 of a two-channel UASTC texture is red and alpha
+- **Area:** KTX2.
+- **What happened:** `ktx create --format R8G8_UNORM --encode uastc` then `ktx extract --transcode bc5` gives BC5 whose green decodes to 255 everywhere, while `--transcode rg8` of the same file gives the real green: the transcoder's BC5 takes red and alpha. The first cross-check failed at 7.75 dB on green for that reason, not a decoder bug.
+- **Fix or workaround:** the cross test checks BC4 against Basis and leaves BC5 out: BC5 is two BC4 blocks, so the layout is covered.
+- **Suggested real fix:** none on our side; note it wherever a BC5 test is built from `ktx` output.
+- Source: pipeline_textures.md 3.
+
+## 134. No reference BC7 decoder for modes 0, 1, 2, 4, 7
+- **Area:** toolchain, BCn.
+- **What happened:** `ktx extract` refuses BCn input ("format conversion from VK_FORMAT_BC7_SRGB_BLOCK is not supported"), and Basis's UASTC-to-BC7 transcode writes only modes 3, 5 and 6 (36, 211 and 9 blocks of the test pattern, opaque or not). So the decoder is checked against another implementation only for modes 3, 5, 6 and the two-subset table. The encoder writes modes 4, 5 and 6; mode 4 (148 of the test pattern's 256 blocks, common in the ORM maps) is checked only by our own decoder, which shares its reading of the format.
+- **Fix or workaround:** a structural test of the three-subset partitions and anchors (every anchor in its subset, every subset used); mode 4's field order written from the format's description, the same code path as mode 5 apart from the index-selection bit.
+- **Suggested real fix:** a reference decoder in msys2 (bcdec as a small C test tool, or Compressonator's CLI), or a GPU readback test once the renderer samples these files: decode a mode-4-heavy texture on the GPU and compare with `bcn::decode_bc7_block`.
+- Source: pipeline_textures.md 4.
+
+## 135. A passing test's output is dropped
+- **Area:** toolchain.
+- **What happened:** the PSNR and mode counts the tests print (`try @fmt(&io, ...)`) vanish when the test passes (spec §20, rule 7); reporting the measured numbers meant failing the checks on purpose, reading the output, and restoring them.
+- **Fix or workaround:** temporarily failing checks; the build command prints the per-texture numbers itself.
+- **Suggested real fix:** `ctxc test --output` (or `--json` records with `output` for passing tests too).
+- Source: pipeline_textures.md 5.
+
+## 136. PLAN.md doesn't say which texture maps a material has
+- **Area:** plan.
+- **What happened:** PLAN.md names KTX2 + BCn + Zstd and "height blending" for terrain materials, but not the map set (where height lives, whether occlusion is packed with roughness), the normal-map convention (+Y up or down, BC5 z reconstruction), sRGB vs linear per map, nor how the derived-data cache records its keys (one manifest, per-asset files, a database).
+- **Fix or workaround:** decided in `engine/trials/texture_tool/README.md`: `NAME_color` (BC7 sRGB), `NAME_normal` (BC5, glTF's +Y up), `NAME_orm` (BC7: occlusion, roughness, metallic, height in alpha); the cache key is a hash of the generator's parameters and versions, kept in `manifest.txt` beside the files.
+- **Suggested real fix:** a "Texture maps" line in PLAN.md's Materials bullet fixing this set, and a cache section naming the key and where it is stored, so the renderer and the material records don't each guess.
+- Source: pipeline_textures.md 6.
+
 # Merged up to
 
-Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 92.
+Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 137.
 
 - `box3d.md`: 10
 - `data.md`: 12
 - `game.md`: 13
+- `pipeline_assets.md`: 7
+- `pipeline_foundation.md`: 11
+- `pipeline_gltf.md`: 12
+- `pipeline_meshopt.md`: 11
+- `pipeline_textures.md`: 6
 - `render.md`: 21
 - `shell.md`: 21
 - `terrain.md`: 12
