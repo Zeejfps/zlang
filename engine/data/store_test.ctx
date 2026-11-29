@@ -127,4 +127,30 @@ namespace data_tests {
         let q = try data::get_quat_or{ rec = r, field = "rot", default = math::quat::identity{} }
         @expect(&t, q.w == 1.0)
     }
+
+    #test
+    fn a_u64_is_an_integer_of_0_or_more { mut t: Test, mut mem: Mem } -> ! {
+        let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
+        defer data::release_arena{ &mem, &a }
+        let recs = try data::read_records{ heap = &a, file = "x.rec", text = "clock #42 session { tick = 9223372036854775807 back = -1 s = \"text\" }" }
+        let r = recs[0]
+        @expect(&t, try data::get_u64{ rec = r, field = "tick" } == 9223372036854775807)
+        @expect(&t, try data::get_u64_or{ rec = r, field = "since", default = 5 } == 5)
+        @expect(&t, data::get_u64{ rec = r, field = "since" } is data::missing_field)
+        @expect(&t, data::get_u64{ rec = r, field = "s" } is data::wrong_type)
+        let negative = data::get_u64_or{ rec = r, field = "back", default = 0 }
+        @expect(&t, negative is data::wrong_type)
+        if negative is data::wrong_type{ id, name, field, expected } {
+            @expect(&t, id == @as(data::Id, 0x42))
+            @expect(&t, name == "session")
+            @expect(&t, field == "back")
+            @expect(&t, expected == "an integer, 0 or more")
+        }
+        // Written as the integer it reads back as.
+        let mut b = data::new_builder{ heap = &a }
+        try data::put_u64{ &b, field = "tick", v = 9223372036854775807 }
+        let written = try data::finish_record{ &b, kind = "clock", id = 0x42, name = "session" }
+        @expect(&t, try data::get_int{ rec = written, field = "tick" } == 9223372036854775807)
+        @expect(&t, try data::get_u64{ rec = written, field = "tick" } == 9223372036854775807)
+    }
 }

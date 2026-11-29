@@ -1,7 +1,9 @@
 // The view's trial: `kotor/tools/ctxc run engine/trials/view_demo [-- --size WxH] [--only NAME]`
 // loads the slice's content and terrain, puts the world into named states through game logic and
 // a stand-in sync (no physics), and writes a PNG of view::build_frame for each to out/.
-fn build { mut b: Build } {
+// engine/data_gen writes the game's components.ctx from its #data::component declarations.
+#build::sources{ dir = "../../data_gen" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "view_demo", root = "." }
     build::add_sources{ &b, exe, dir = "../../base" }
     build::add_sources{ &b, exe, dir = "../../../png" }
@@ -21,4 +23,6 @@ fn build { mut b: Build } {
     build::link{ &b, exe, lib = "meshopt" }
     build::optimize{ &b, exe, level = 2 }
     build::trace_calls{ &b, exe, on = true }
+    if not data_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+    return 0
 }

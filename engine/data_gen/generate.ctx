@@ -1,0 +1,69 @@
+// data_gen: the components generator, a library for build programs. It reads an executable's
+// declarations (build::declarations, spec §19) and gives it components.ctx (build::gen_file):
+// each component's codec, the State with a table of each, and the functions over every table
+// (new_state, free_state, copy_all_rows, equal_states, destroy_entity, diff_state, apply_state,
+// dump_state, fill_record_rows), so a component is declared once. It lives apart from
+// engine/data, since add_sources takes a directory's subdirectories too and an executable must
+// not compile it:
+//
+//   #build::sources{ dir = "../data_gen" }
+//   fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+//       let exe = build::exe{ &b, name = "game", root = "." }
+//       build::add_sources{ &b, exe, dir = "../data" }
+//       build::add_sources{ &b, exe, dir = "game" }
+//       if not data_gen::generate{ &b, &fs, &mem, exe } { return 1 }     // after every add_sources
+//       return 0
+//   }
+//
+// What it reads (engine/data/marks.ctx declares the attributes):
+//
+// - `#data::component{ kind = "quest" }` on a struct: a component whose codec the file writes,
+//   read_quest, write_quest and make_quest_codec, `kind` being its name in records, saves and
+//   dumps. A field's name in records is its own, and fields are written in the struct's order.
+//   A field with a default (`stage: i32 = 0`) is read with data's get_..._or and that default,
+//   as written; one without is required. Field types, as written: bool, i32, i64, u64, f32,
+//   f64, data::Id, world::Pos, math::Vec3, math::Quat, and an enum of the components'
+//   namespace, written as its variant's name (the file writes its name_, find_ and get_ fns).
+//   A struct without fields is a tag. Any other type is an error, which says to hand-write the
+//   codec.
+// - `#data::component{ kind = "volume" }` on a fn without fields that returns a
+//   `data::Codec(T)`: a component whose codec that fn makes by hand, of row type T as written.
+// - `#data::table{ name = "bodies" }` beside it: the State's field for the table, where it isn't
+//   the kind and an `s`.
+// - `#data::row_for{ record = "quest" }` beside it on a struct: every authored record of that
+//   kind gets the component's row of defaults on its ID, in fill_record_rows, which the program
+//   calls when records load; every field then needs a default.
+//
+// Every component is in one namespace, the file's, which must declare `const SCHEMA` (the
+// version deltas carry), and the copy_rows the file's copy_all_rows calls. The tables are in the
+// components' declaration order (the files in build::declarations' order, then their place in a
+// file), and so are a save's and a dump's changes: moving a component's declaration reorders
+// them. Nothing the file declares may be the program's too.
+
+namespace data_gen {
+    // Writes exe's components.ctx from its declarations as they are, or reports to standard
+    // error, as FILE:LINE:COL: error: MESSAGE, what's wrong with them for the generator, and
+    // returns false: the build should then fail. An executable without components gets no file.
+    fn generate { mut b: Build, mut fs: Fs, mut mem: Mem, exe: build::Exe } -> bool {
+        let mut stderr = io::to_stderr{ io = &b }
+        let pages = mem::reserve{ &mem, size = 1073741824 } ifnull {
+            _ = @fmt(&stderr, "data_gen: out of memory\n")
+            return false
+        }
+        let mut heap = arena::new{ buf = pages }
+        let found = build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe } iferr err{ error } {
+            _ = @fmt(&stderr, "data_gen: can't read the executable's declarations: {}\n", error)
+            return false
+        }
+        let m = read{ heap = &heap, found }
+        if m.errors.len > 0 {
+            for e in list::items{ list = m.errors } {
+                _ = @fmt(&stderr, "{}\n", e)
+            }
+            return false
+        }
+        if m.comps.len == 0 { return true }
+        build::gen_file{ &b, exe, name = "components", text = write{ m } }
+        return true
+    }
+}

@@ -1,7 +1,9 @@
 // The Lost Lantern: the slice's game (DESIGN.md). `bash engine/slice/run.sh [ARGS]` builds it to
 // engine/slice/out/slice.exe and runs it from the repository's root; README.md has the command
-// line, the controls and the tests.
-fn build { mut b: Build } {
+// line, the controls and the tests. engine/data_gen writes the game's components.ctx from its
+// #data::component declarations (game/schema.ctx), after every add_sources.
+#build::sources{ dir = "../data_gen" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "slice", root = "." }
     build::add_sources{ &b, exe, dir = "../base" }
     build::add_sources{ &b, exe, dir = "../../png" }
@@ -23,4 +25,6 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "app" }
     build::optimize{ &b, exe, level = 2 }
     build::trace_calls{ &b, exe, on = true }
+    if not data_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+    return 0
 }

@@ -1,0 +1,293 @@
+// data_gen: the program as the generator sees it. `read` finds the components among an
+// executable's declarations, works out how each field of a generated codec is read and written,
+// and collects every way they are wrong for the generator, so that the build reports them
+// rather than generating code that fails to compile, or a save that silently lacks a field.
+
+namespace data_gen {
+    type Heap = arena::Arena
+
+    // How the generated codec reads and writes one of a component's fields: with data's
+    // accessors of a suffix (`get_i32`, `get_i32_or`, `put_i32`), or with the fns the file
+    // writes for one of the program's enums (`enumeration`, its index in Model.enums).
+    struct Slot { field: build::Field, accessor: []u8, enumeration: ?usize }
+
+    // A component: its struct, whose codec the file writes, or the fn that makes its codec.
+    struct Component {
+        decl: build::Decl,
+        kind: []u8,             // its name in records, saves and dumps
+        table: []u8,            // the State's field for its table
+        row: []u8,              // its row type, as written
+        codec: []u8,            // the fn that makes its codec
+        generated: bool,        // the file writes its codec: the component is a struct
+        slots: []Slot,          // a generated codec's fields, in the struct's order
+        record: []u8,           // #data::row_for's kind of record; empty without one
+    }
+
+    // An enum that a component has a field of: the file writes its name_, find_ and get_ fns,
+    // and get_..._or where such a field has a default, `helper` being its name in snake case.
+    struct Enum { decl: build::Decl, helper: []u8, with_default: bool }
+
+    struct Model {
+        heap: *mut Heap,
+        decls: []build::Decl,
+        space: []u8,                            // the components' namespace
+        comps: list::List(Component, Heap),
+        enums: list::List(Enum, Heap),
+        errors: list::List([]u8, Heap),         // each "FILE:LINE:COL: error: MESSAGE"
+    }
+
+    // The field types data has accessors for, as written, and the accessors' suffixes.
+    const TYPES: [10][]u8 = ["bool", "i32", "i64", "u64", "f32", "f64", "data::Id", "world::Pos", "math::Vec3", "math::Quat"]
+    const ACCESSORS: [10][]u8 = ["bool", "i32", "int", "u64", "f32", "f64", "id", "pos", "vec3", "quat"]
+
+    // The State's own fields, besides the tables.
+    const STATE_FIELDS: [2][]u8 = ["tombstones", "runtime_ids"]
+
+    // What the file declares in the components' namespace, whatever the components.
+    const API: [10][]u8 = ["State", "new_state", "free_state", "copy_all_rows", "equal_states", "destroy_entity", "diff_state", "apply_state", "dump_state", "fill_record_rows"]
+
+    fn read { heap: *mut Heap, found: build::Declarations } -> Model {
+        let mut m = Model{
+            heap, decls = found.decls, space = "",
+            comps = list::new(Component){ realloc = arena::alloc, heap },
+            enums = list::new(Enum){ realloc = arena::alloc, heap },
+            errors = list::new([]u8){ realloc = arena::alloc, heap },
+        }
+        // Syntax errors: the declarations around them may be missing or cut short.
+        for g in found.diags {
+            report{ &m, file = g.file, line = g.line, col = g.col, msg = @fmt("{}", g.message) }
+        }
+        let decls = m.decls
+        for d in decls {
+            read_component{ &m, d }
+        }
+        if m.comps.len == 0 { return m }
+        m.space = m.comps.items[0].decl.path
+        check_space{ &m }
+        check_unique{ &m }
+        check_schema{ &m }
+        check_names{ &m }
+        return m
+    }
+
+    // ---- what is marked
+
+    fn read_component { mut m: Model, d: build::Decl } {
+        let mark = find_attr{ attrs = d.attrs, name = "data::component" } ifnull {
+            for name in ["data::table", "data::row_for"] {
+                if find_attr{ attrs = d.attrs, name } != null {
+                    fail{ &m, d, msg = @fmt("#{} goes beside #data::component, and `{}` has none", name, d.name) }
+                }
+            }
+            return
+        }
+        let kind = read_name{ &m, d, a = mark, field = "kind" } ifnull { return }
+        let mut table = join3{ heap = m.heap, a = kind, b = "s", c = "" }
+        if find_attr{ attrs = d.attrs, name = "data::table" } is some{ value } {
+            table = read_name{ &m, d, a = value, field = "name" } ifnull { return }
+        }
+        let mut record = ""
+        if find_attr{ attrs = d.attrs, name = "data::row_for" } is some{ value } {
+            record = read_string{ &m, d, a = value, field = "record" } ifnull { return }
+        }
+        match d.kind {
+            structure => {
+                if d.generics.len > 0 {
+                    fail{ &m, d, msg = @fmt("the component `{}` can't be generic: its table holds one type", d.name) }
+                    return
+                }
+                let slots = try! alloc::make(Slot, Heap){ realloc = arena::alloc, heap = m.heap, count = d.fields.len }
+                let before = m.errors.len
+                for f at i in d.fields {
+                    slots[i] = read_slot{ &m, d, f, kind }
+                }
+                if record.len > 0 {
+                    for f in d.fields {
+                        if f.value.len == 0 {
+                            fail{ &m, d, msg = @fmt("#data::row_for gives every `{}` record the row `{}{{ .. }}`, so each of its fields needs a default, and `{}` has none", record, d.name, f.name) }
+                        }
+                    }
+                }
+                if m.errors.len > before { return }
+                add{ &m, c = Component{
+                    decl = d, kind, table, row = d.name, codec = join3{ heap = m.heap, a = "make_", b = kind, c = "_codec" },
+                    generated = true, slots, record,
+                } }
+            }
+            function => {
+                let row = find_args{ t = d.result, head = "data::Codec" } ifnull {
+                    fail{ &m, d, msg = @fmt("#data::component marks a struct, or a fn that returns a data::Codec(T), and `{}` returns `{}`", d.name, d.result) }
+                    return
+                }
+                if d.generics.len > 0 {
+                    fail{ &m, d, msg = @fmt("the codec fn `{}` can't be generic: its component's table holds one type", d.name) }
+                    return
+                }
+                if d.fields.len > 0 {
+                    fail{ &m, d, msg = @fmt("the codec fn `{}` takes no fields: the generated code calls it as `{}{{}}`", d.name, d.name) }
+                    return
+                }
+                if record.len > 0 {
+                    fail{ &m, d, msg = @fmt("#data::row_for makes a component's default row from its struct's defaults, and `{}` makes a hand-written codec: put that record's rows in by hand", d.name) }
+                    return
+                }
+                add{ &m, c = Component{ decl = d, kind, table, row, codec = d.name, generated = false, slots = slice::empty(Slot){}, record } }
+            }
+            else => {
+                fail{ &m, d, msg = @fmt("#data::component marks a struct, or a fn that returns a data::Codec(T), and `{}` is neither", d.name) }
+            }
+        }
+    }
+
+    fn add { mut m: Model, c: Component } {
+        try! list::push{ list = &m.comps, item = c }
+    }
+
+    // The attribute's string field `field`, a name the generated file uses in its own names
+    // (`read_KIND`, `state.TABLE`).
+    fn read_name { mut m: Model, d: build::Decl, a: build::Attr, field: []u8 } -> ?[]u8 {
+        let s = read_string{ &m, d, a, field } ifnull { return null }
+        if not is_snake_name{ s } {
+            fail{ &m, d, msg = @fmt("#{}'s `{}` is \"{}\", which the generated code makes names of: lower case letters, digits and `_`, starting with a letter", a.name, field, s) }
+            return null
+        }
+        return s
+    }
+
+    fn read_string { mut m: Model, d: build::Decl, a: build::Attr, field: []u8 } -> ?[]u8 {
+        let f = find_attr_field{ a, name = field } ifnull {
+            fail{ &m, d, msg = @fmt("#{} on `{}` needs `{}`: #{}{{ {} = \"...\" }}", a.name, d.name, field, a.name, field) }
+            return null
+        }
+        let string{ bytes } = f.literal else {
+            fail{ &m, d, msg = @fmt("#{} on `{}`: `{}` is a string literal, not `{}`", a.name, d.name, field, f.value) }
+            return null
+        }
+        return bytes
+    }
+
+    // How field f of component d is read and written.
+    fn read_slot { mut m: Model, d: build::Decl, f: build::Field, kind: []u8 } -> Slot {
+        for t at i in TYPES {
+            if f.ty == t { return Slot{ field = f, accessor = ACCESSORS[i], enumeration = null } }
+        }
+        if find_enum{ &m, path = d.path, name = f.ty, with_default = f.value.len > 0 } is some{ value } {
+            return Slot{ field = f, accessor = "", enumeration = value }
+        }
+        let space = if d.path.len == 0 { "the top level" } else { d.path }
+        fail{ &m, d, msg = @fmt("the component `{}`'s field `{}: {}` has a type the generated codec can't read or write: it reads bool, i32, i64, u64, f32, f64, data::Id, world::Pos, math::Vec3, math::Quat and the enums of `{}`. Hand-write the codec, and mark its fn, `fn make_{}_codec {{}} -> data::Codec({})`, #data::component instead of the struct", d.name, f.name, f.ty, space, kind, d.name) }
+        return Slot{ field = f, accessor = "", enumeration = null }
+    }
+
+    // The index in m.enums of the enum `name` of namespace `path`, added on first use.
+    fn find_enum { mut m: Model, path: []u8, name: []u8, with_default: bool } -> ?usize {
+        for &e at i in list::items{ list = m.enums } {
+            if e.decl.path == path and e.decl.name == name {
+                if with_default { e.with_default = true }
+                return i
+            }
+        }
+        for d in m.decls {
+            if d.kind == build::Kind::enumeration and d.path == path and d.name == name {
+                try! list::push{ list = &m.enums, item = Enum{ decl = d, helper = make_snake{ heap = m.heap, name }, with_default } }
+                return m.enums.len - 1
+            }
+        }
+        return null
+    }
+
+    // ---- the components together
+
+    // The generated file is in one namespace, whose names its code uses as written.
+    fn check_space { mut m: Model } {
+        let first = m.comps.items[0].decl
+        for c in list::items{ list = m.comps } {
+            if c.decl.path != m.space {
+                fail{ &m, d = c.decl, msg = @fmt("the components are in one namespace, the generated file's: `{}` is in `{}`, and `{}` in `{}`", first.name, m.space, c.decl.name, c.decl.path) }
+            }
+        }
+    }
+
+    // Two components can't share a kind (their changes would be one), nor a table.
+    fn check_unique { mut m: Model } {
+        let comps = list::items{ list = m.comps }
+        for c at i in comps {
+            for k in 0..i {
+                if c.kind == comps[k].kind {
+                    fail{ &m, d = c.decl, msg = @fmt("`{}` and `{}` are both components of kind \"{}\"", comps[k].decl.name, c.decl.name, c.kind) }
+                }
+                if c.table == comps[k].table {
+                    fail{ &m, d = c.decl, msg = @fmt("`{}` and `{}` would both be the State's table `{}`: give one a #data::table{{ name = \"...\" }}", comps[k].decl.name, c.decl.name, c.table) }
+                }
+            }
+            for s in STATE_FIELDS {
+                if c.table == s {
+                    fail{ &m, d = c.decl, msg = @fmt("`{}`'s table would be the State's `{}`, which holds its own: give it a #data::table{{ name = \"...\" }}", c.decl.name, s) }
+                }
+            }
+        }
+    }
+
+    // diff_state and dump_state write the namespace's SCHEMA into deltas.
+    fn check_schema { mut m: Model } {
+        for d in m.decls {
+            if d.kind == build::Kind::constant and d.name == "SCHEMA" and d.path == m.space { return }
+        }
+        fail{ &m, d = m.comps.items[0].decl, msg = @fmt("the generated diff_state and dump_state write `{}`'s const SCHEMA, the save format's version, into deltas, and it has none: declare `const SCHEMA: i64 = 1` beside the components", m.space) }
+    }
+
+    // A name the generated file declares can't be the program's too: a hand-written codec left
+    // beside its struct's generated one is the likely case.
+    fn check_names { mut m: Model } {
+        let names = list_generated_names{ m }
+        for d in m.decls {
+            if d.path != m.space { continue }
+            for n in names {
+                if d.name == n.name {
+                    fail{ &m, d, msg = @fmt("`{}` is declared by the generated components.ctx too, {}: remove this one", d.name, n.why) }
+                }
+            }
+        }
+    }
+
+    // A name the generated file declares, and why.
+    struct Name { name: []u8, why: []u8 }
+
+    fn list_generated_names { m: Model } -> []Name {
+        let mut out = list::new(Name){ realloc = arena::alloc, heap = m.heap }
+        for n in API {
+            try! list::push{ list = &out, item = Name{ name = n, why = "for every program with components" } }
+        }
+        for c in list::items{ list = m.comps } {
+            if not c.generated { continue }
+            let why = join3{ heap = m.heap, a = "as the codec of the component `", b = c.decl.name, c = "` (to write it by hand, mark its make_..._codec fn #data::component instead of the struct)" }
+            for prefix in ["read_", "write_"] {
+                try! list::push{ list = &out, item = Name{ name = join3{ heap = m.heap, a = prefix, b = c.kind, c = "" }, why } }
+            }
+            try! list::push{ list = &out, item = Name{ name = c.codec, why } }
+        }
+        for e in list::items{ list = m.enums } {
+            let why = join3{ heap = m.heap, a = "for the enum `", b = e.decl.name, c = "` that a component's field has" }
+            for prefix in ["name_", "find_", "get_"] {
+                try! list::push{ list = &out, item = Name{ name = join3{ heap = m.heap, a = prefix, b = e.helper, c = "" }, why } }
+            }
+            if e.with_default {
+                try! list::push{ list = &out, item = Name{ name = join3{ heap = m.heap, a = "get_", b = e.helper, c = "_or" }, why } }
+            }
+        }
+        return list::items{ list = out }
+    }
+
+    // ---- errors
+
+    fn fail { mut m: Model, d: build::Decl, msg: utf8::Fmt(Heap) } {
+        report{ &m, file = d.file, line = d.line, col = d.col, msg }
+    }
+
+    fn report { mut m: Model, file: []u8, line: u32, col: u32, msg: utf8::Fmt(Heap) } {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = m.heap }
+        try! @fmt(&b, "{}:{}:{}: error: ", file, line, col)
+        try! msg{ &b }
+        try! list::push{ list = &m.errors, item = utf8::view{ b }.bytes }
+    }
+}

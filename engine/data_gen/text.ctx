@@ -1,0 +1,83 @@
+// data_gen: names and attributes as text. build::declarations resolves nothing, so types are
+// matched as written, and the generator looks its enums up by name in the components' namespace.
+
+namespace data_gen {
+    // The attribute `name` among attrs, as written: `data::component`.
+    fn find_attr { attrs: []build::Attr, name: []u8 } -> ?build::Attr {
+        for a in attrs {
+            if a.name == name { return a }
+        }
+        return null
+    }
+
+    // The field `name` of an attribute, if it was given.
+    fn find_attr_field { a: build::Attr, name: []u8 } -> ?build::AttrField {
+        for f in a.fields {
+            if f.name == name { return f }
+        }
+        return null
+    }
+
+    // What `head(...)` holds: `world::Volume` for `data::Codec(world::Volume)` and head
+    // `data::Codec`.
+    fn find_args { t: []u8, head: []u8 } -> ?[]u8 {
+        if t.len < head.len + 2 or not starts_with{ s = t, prefix = head } { return null }
+        if t[head.len] != '(' or t[t.len - 1] != ')' { return null }
+        return t[head.len + 1..t.len - 1]
+    }
+
+    fn starts_with { s: []u8, prefix: []u8 } -> bool {
+        return s.len >= prefix.len and s[..prefix.len] == prefix
+    }
+
+    // Whether s can be part of a ctxlang name the generated file declares (`read_KIND`): ASCII
+    // lower case letters, digits and `_`, starting with a letter.
+    fn is_snake_name { s: []u8 } -> bool {
+        if s.len == 0 or not ascii::is_lower{ c = s[0] } { return false }
+        for c in s {
+            if not (ascii::is_lower{ c } or ascii::is_digit{ c } or c == '_') { return false }
+        }
+        return true
+    }
+
+    // name in snake case: `ToastKind` is `toast_kind`.
+    fn make_snake { heap: *mut Heap, name: []u8 } -> []u8 {
+        let mut out = list::new(u8){ realloc = arena::alloc, heap }
+        for c at i in name {
+            if ascii::is_upper{ c } {
+                if i > 0 and (ascii::is_lower{ c = name[i - 1] } or ascii::is_digit{ c = name[i - 1] }) {
+                    try! list::push{ list = &out, item = '_' }
+                }
+                try! list::push{ list = &out, item = ascii::to_lower{ c } }
+            } else {
+                try! list::push{ list = &out, item = c }
+            }
+        }
+        return list::items{ list = out }
+    }
+
+    // a, b and c, in one piece. The generator's memory is an arena it never frees, and running
+    // out of it is fatal: a build program has nothing better to do.
+    fn join3 { heap: *mut Heap, a: []u8, b: []u8, c: []u8 } -> []u8 {
+        let mut out = utf8::builder{ realloc = arena::alloc, heap }
+        try! @fmt(&out, "{}{}{}", a, b, c)
+        return utf8::view{ b = out }.bytes
+    }
+
+    // A declaration's place, `FILE:LINE`, for comments.
+    fn name_place { heap: *mut Heap, d: build::Decl } -> []u8 {
+        let mut out = utf8::builder{ realloc = arena::alloc, heap }
+        try! @fmt(&out, "{}:{}", d.file, d.line)
+        return utf8::view{ b = out }.bytes
+    }
+
+    // `a, b or c`, as an error's `expected` lists an enum's names.
+    fn join_choices { heap: *mut Heap, xs: [][]u8 } -> []u8 {
+        let mut out = utf8::builder{ realloc = arena::alloc, heap }
+        for x at i in xs {
+            if i > 0 { try! @fmt(&out, "{}", if i + 1 == xs.len { " or " } else { ", " }) }
+            try! @fmt(&out, "{}", x)
+        }
+        return utf8::view{ b = out }.bytes
+    }
+}

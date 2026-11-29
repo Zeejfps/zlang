@@ -1,11 +1,15 @@
 // The game-logic trial: `kotor/tools/ctxc run engine/trials/game_logic` plays "The Lost Lantern" at
 // data level (no window, no GPU, no physics) through a stand-in sync, both quest routes, with a
 // save and a reload in the middle; `kotor/tools/ctxc test engine/trials/game_logic` runs the
-// tests of engine/slice/game, engine/world and engine/data.
-fn build { mut b: Build } {
+// tests of engine/slice/game, engine/world and engine/data. engine/data_gen writes the game's
+// components.ctx from its #data::component declarations.
+#build::sources{ dir = "../../data_gen" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "game_logic", root = "." }
     build::add_sources{ &b, exe, dir = "../../data" }
     build::add_sources{ &b, exe, dir = "../../base" }
     build::add_sources{ &b, exe, dir = "../../world" }
     build::add_sources{ &b, exe, dir = "../../slice/game" }
+    if not data_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+    return 0
 }

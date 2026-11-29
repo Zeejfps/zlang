@@ -1,0 +1,18 @@
+// data: the attributes a game's components are declared with (spec §18, Attributes). To the
+// compiler they are data; a build program's engine/data_gen reads them and writes each marked
+// component's codec, the State's table of it and the functions over every table
+// (engine/data_gen/generate.ctx says how).
+namespace data {
+    // On a struct: a component whose codec is generated, `kind` being its name in records, saves
+    // and dumps. On a fn without fields that returns a data::Codec(T): a component whose codec
+    // that fn makes by hand; its table and the functions over it are generated all the same.
+    struct component { kind: []u8 }
+
+    // Beside #data::component: the State's field for the component's table, where it isn't the
+    // kind and an `s`.
+    struct table { name: []u8 }
+
+    // Beside #data::component on a struct: every authored record of kind `record` gets the
+    // component's row of defaults on its ID when records load.
+    struct row_for { record: []u8 }
+}

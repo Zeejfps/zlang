@@ -198,6 +198,14 @@ namespace data {
         return @as(i32, n)
     }
 
+    // An integer of 0 or more, as a tick or a key is: written as an integer, so at most i64's
+    // largest.
+    fn get_u64 { rec: Record, field: []u8 } -> !u64 {
+        let n = try get_int{ rec, field }
+        if n < 0 { return wrong_type{ id = rec.id, name = rec.name, field, expected = "an integer, 0 or more" } }
+        return @as(u64, n)
+    }
+
     fn get_f64 { rec: Record, field: []u8 } -> !f64 {
         let v = try get_value{ rec, field }
         return unpack_f64{ v } ifnull { return wrong_type{ id = rec.id, name = rec.name, field, expected = "a number" } }
@@ -262,6 +270,11 @@ namespace data {
     fn get_i32_or { rec: Record, field: []u8, default: i32 } -> !i32 {
         if not has_field{ rec, field } { return default }
         return get_i32{ rec, field }
+    }
+
+    fn get_u64_or { rec: Record, field: []u8, default: u64 } -> !u64 {
+        if not has_field{ rec, field } { return default }
+        return get_u64{ rec, field }
     }
 
     fn get_f64_or { rec: Record, field: []u8, default: f64 } -> !f64 {
@@ -331,6 +344,11 @@ namespace data {
     }
 
     fn put_i32 { mut b: Builder, field: []u8, v: i32 } -> ! {
+        try put_value{ &b, field, value = Value::int{ v = @as(i64, v) } }
+    }
+
+    // As an integer: a v above i64's largest panics, as get_u64 could never read it back.
+    fn put_u64 { mut b: Builder, field: []u8, v: u64 } -> ! {
         try put_value{ &b, field, value = Value::int{ v = @as(i64, v) } }
     }
 

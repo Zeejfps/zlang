@@ -99,8 +99,11 @@ namespace game {
     //                Kinematic for kinematic ones, Mover for the character) when its definition
     //                has a collision; Stack for an item; Player and Occupant for the player;
     //                Dormant with `dormant = true`; Follower when the definition has `follow`.
-    //   quest -> Quest (stage 0). volume -> world::Volume. session -> Clock.
+    //   volume -> world::Volume.
+    //   quest -> Quest, session -> Clock: their rows of defaults (#data::row_for in schema.ctx,
+    //            put by the generated fill_record_rows).
     fn fill_state { mut state: State, records: data::RecordSet, defs: Defs, ground: &fn{ pos: world::Pos } -> f32 } -> ! {
+        try fill_record_rows{ &state, records }
         let mut player = data::NONE
         for rec in data::all_records{ set = records } {
             if rec.kind == "placement" {
@@ -141,8 +144,6 @@ namespace game {
                 if try data::get_bool_or{ rec, field = "dormant", default = false } {
                     try data::put_row{ table = &state.dormant, id = rec.id, row = Dormant{} }
                 }
-            } else if rec.kind == "quest" {
-                try data::put_row{ table = &state.quests, id = rec.id, row = Quest{ stage = 0 } }
             } else if rec.kind == "volume" {
                 // Attached: after every placement (below).
                 if data::has_field{ rec, field = "attach" } { continue }
@@ -152,8 +153,6 @@ namespace game {
                 }
                 v.rot = math::quat::normalize{ q = v.rot }
                 try data::put_row{ table = &state.volumes, id = rec.id, row = v }
-            } else if rec.kind == "session" {
-                try data::put_row{ table = &state.clocks, id = rec.id, row = Clock{ tick = 0 } }
             }
         }
         // Volumes attached to a placement: a second pass, as the placement may come later.
