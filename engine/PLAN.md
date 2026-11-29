@@ -41,9 +41,21 @@ Three layers:
 - **Tables in memory (ECS).** Entity = ID, components = columns. Systems loop over rows. Starting point: the `ecs` branch (table library + generator).
 - **IDs:** 64-bit, two namespaces. Authored IDs come from tools and never change. Runtime IDs come from a counter stored in the save.
 - **References are IDs, never pointers.**
-- **One schema, two encodings:** text (authored data, hand-written test states) and binary (saves, release archives). One reader for both. `dump` turns binary into text.
+- **One schema, two encodings:** text (authored data, hand-written test states) and binary (saves, release archives). One reader for both. `dump` turns binary into text. The binary encoding is not built yet.
+- **Components are declared once.** A `#component` attribute on the struct; a build program (`build::declarations` + `build::gen_file`) generates its codec, its table in the World, and every per-world operation (new, free, copy, equal, destroy, diff, apply, dump, load). A field rename changes the save format visibly and gets a generated migration stub.
 
-Why: definitions are shared, so a fix reaches every use. Tables fit data-first and serialize per table. IDs make saving trivial; 64 bits never runs out (Bethesda's runtime FormIDs do).
+Why: definitions are shared, so a fix reaches every use. Tables fit data-first and serialize per table. IDs make saving trivial; 64 bits never runs out (Bethesda's runtime FormIDs do). Hand-listing a component in ~12 places silently dropped it from saves when one line was missed (slice FRICTION 8).
+
+Records (`.rec`, text): `kind #id name { field = value ... }`.
+- **IDs** `#hex`; **references** `@name`, resolved across every file at load.
+- **Values:** integers, floats, strings, booleans, IDs, lists `[...]`, nested blocks `{...}`.
+- **Tuples** `(...)`: fixed-size numbers, checked at read: `pos = (cx, cy, x, y, z)`, `quat = (w, x, y, z)`.
+- **Comments** `//` (`#` is taken by IDs).
+- **Errors** name file, line and column, or the record's ID and name. Never a panic.
+- **Saves are the same syntax:** `header`, `set #id component { ... }`, `remove #id component {}`.
+- Grammar and API: `engine/data/README.md`.
+
+Why our own format: comments, typed references and typed tuples catch mistakes at load; one syntax covers records and deltas. JSON/TOML would carry IDs and positions as strings and arrays, checked late. The File formats rule ("no formats of our own") is for assets.
 
 Rejected: one layer (copies every definition), object graph (pointers don't serialize), in-memory relational database (too slow per step).
 
@@ -60,7 +72,7 @@ Same mechanism, four uses:
 - **Save/load:** authored data + delta.
 - **Playtest start state:** a hand-written text delta.
 - **Agent scenario:** the same.
-- **Hot reload:** reload definitions and placements, reapply the delta.
+- **Hot reload:** reload definitions and placements, reapply the delta. A code reload that changes a component's layout does the same (see Scripting).
 
 Why: small saves; authored fixes reach existing saves for anything untouched. No saved script stacks (Skyrim's Papyrus bloat).
 
@@ -69,11 +81,14 @@ Rejected: full snapshot (grows forever, fixes never reach saves), event log as t
 ## Platforms
 - Desktop only: Windows, Linux, macOS (Apple Silicon only).
 - **Ray tracing required.** PC: GPUs with hardware RT (minimum class RTX 2060 Super / RX 6600). Mac: all Apple Silicon via Metal's RT API (M1/M2 without RT hardware, at a reduced ray budget).
+- **Mesh shaders required** (task + mesh): the meshlet path draws with them. Every GPU at the RT minimum has them; Metal has them on all Apple Silicon (Metal 3).
 
 ## Rendering
 - Two backends: **Vulkan** (Windows, Linux), **Metal** (macOS).
 - One seam: the render layer above it never knows which backend runs.
 - **GPU-driven:** bindless resources and indirect draws. The GPU decides what is drawn (see Visibility).
+- **One renderer:** the visibility-buffer path (see Render pipeline). The slice's first forward renderer is removed, not kept as a reference: tests use goldens, analytic values or self-checks instead.
+- **Validation layers run in development and in every test.** A validation error fails the build.
 - Shaders are written once in **Slang**. The Slang compiler emits SPIR-V (Vulkan) and MSL (Metal).
 
 Why: Vulkan matches D3D12 on Windows, so one backend covers two platforms. Two backends, not three, for every render feature. One shader source keeps them in step.
@@ -100,14 +115,16 @@ Why Box3D:
 
 Risk: alpha (0.1). Thin docs and tests.
 
-Trial first, before anything else depends on physics (bind to ctxlang, then check):
-- **Vehicles:** built in, or built on raycasts?
-- **Character controller:** good enough for first person? (Marked experimental.)
-- **Large worlds:** can its local frame's origin shift cheaply (see Positions)?
-- **Ragdoll joints:** spherical / swing-twist joints with limits? None are listed.
-- **Height fields:** size and speed at 257² per cell?
+**Settled by the slice's trial: Box3D stays.**
+- **Height fields:** 257² builds in 9 ms (329 KiB); 200 bodies cost 0.26 ms a tick. Holes and materials work. Seams between cells bump: we carry a 20-line local patch to Box3D.
+- **Character controller:** good enough for first person.
+- **Ragdoll joints:** spherical joint with cone and twist limits; stable.
+- **Vehicles:** tire joint built in; ground casts and drive are ours.
+- **Origin shift:** no API; moving every body costs 0.26 µs each and is deterministic.
+- **Axes:** Box3D is Y-up only. The physics seam swaps axes; nothing above it sees Y-up.
+- **Determinism:** bit-identical across runs and 1/4/8 threads on one machine. Cross-platform: unverified (see Open questions).
 
-Any dealbreaker → Jolt (mature, has all of these, but C++ with third-party C wrappers).
+Jolt stays the fallback behind the seam.
 
 ## Physics and data
 Physics **owns** positions while simulating. Data stays the truth.
@@ -125,6 +142,7 @@ Data ──load──► Physics ──step──► Data (positions, velocities
 - **Events:** hits, landings, contacts are written to data. Game logic reacts to them.
 - **Level changes:** Data → Coarse creates bodies from data. Coarse → Data writes final state back and destroys the bodies. Below Coarse, data simulation owns positions.
 - **Determinism:** level changes depend on simulation state only, never on I/O timing. Collision for a wide ring around the player is always resident (it is small). If collision isn't loaded yet, the simulation waits for it rather than running without it.
+- **GPU results are not deterministic** (atomic append order, depth ties). They never feed simulation. Anything a test compares from the GPU sorts or fixes its order first.
 
 Render smoothing:
 - **Interpolate** by default: blend previous and current state. Always correct, one step behind. Data keeps the previous state.
@@ -184,8 +202,9 @@ Cost: conversion helpers wherever positions cross cells.
 - **Overlap:** each property type resolves on its own; innermost or highest priority wins per type. Different types stack.
 - **Point queries** ("which volumes contain this point?") use a spatial index per worldspace.
 - **Portal**: an opening on a volume's boundary (door, window, cave mouth). Open or closed.
+- **Portals are records** that belong to their Interior volume: a shape on its boundary plus an open/closed state. A door entity toggles its portal.
 - Portals carry **connectivity**: sound through open doors (muffled when closed), sunlight and weather through windows, AI perception through openings.
-- **Leak check:** derived data finds openings in an Interior volume with no portal. The editor (and agents) are told.
+- **Leak check (required):** derived data finds openings in an Interior volume with no portal. A leak is a content error (see Content checks).
 
 Why: one concept for every "the rules change in here" case. Streaming priority, simulation level, audio, weather and activation all read it.
 
@@ -315,7 +334,9 @@ Visibility buffer → thin G-buffer → deferred lighting. Forward for transpare
 - **Replayable vertices:** every deformation (wind, terrain morph, grass) is written to a buffer or is a deterministic Slang function of time and IDs. The resolve pass must reproduce it.
 - **Decals** live in the clustered list and are read in the material pass.
 - **AA = TAA/upscalers only** (DLSS, FSR, XeSS, MetalFX). No MSAA. Transparents write a reactive mask.
-- **Viewmodel:** in the same visibility buffer, flagged, warped in view space (own FOV). The same warp in every pass. A hidden world body casts shadows and is in the RT scene.
+- **Viewmodel:** in the same visibility buffer, flagged, warped in view space (own FOV). The same warp in every pass (raster, resolve, motion vectors, RT). A hidden world body casts shadows and is in the RT scene. Its screen coverage doesn't change against walls: it never clips into them.
+- **TAA** with a sharpen pass (RCAS). Every temporal pass (TAA, GI history, exposure) is tested in motion (see Testing).
+- The pass-by-pass contract (buffers, order, formats): `engine/render_vk/PIPELINE.md`.
 - **Culling:** the ID pass is phase two of two-phase occlusion culling; its depth feeds the depth pyramid and GI.
 - **One path for Vulkan and Metal.** Screen probes, denoisers and MetalFX read the G-buffer from memory, so on-chip G-buffers save nothing. Metal only tunes: alpha-tested after opaque, memoryless transient targets, lower internal resolution + MetalFX on M1/M2.
 
@@ -330,9 +351,11 @@ Rejected: forward+ for opaque (material cost × overdraw in foliage), classic de
   - A hashed world radiance cache (keys include cell coordinates).
   - Screen probes for the final gather.
   - ~2–3 ms in two shipped engines. No bake. Time of day only changes radiance; the caches converge.
-- **Interiors:** each Interior volume gets its own probe volume: no leaks through walls. Sun enters through real openings. A closed door is toggled in the RT scene.
+  - **History seeding:** a screen probe with no history (a fast turn just brought it on screen) trusts the world probes only as far as they agree with the frame's own light (fully within half a stop per channel, not at all past one). Without this, a building that isn't an Interior volume flashes outdoor light through its walls on every turn.
+- **Interiors:** each Interior volume gets its own probe volume: no leaks through walls. Sun enters through real openings (portals). A closed door is toggled in the RT scene.
+- **Eye adaptation:** a histogram of the picture's log luminance; the mean of its 50th–95th percentiles is driven toward a target. The factor on the game's exposure stays between 1× (never darker than outdoors) and 8× (a lightless room stays dark), moving at a set rate over game time. Required with GI: interiors get a hundredth of the outdoor light.
 - **Specular:** screen-space reflections, then a ray into the radiance cache.
-- **Sun:** 4 shadow cascades (far ones cached, staggered), terrain heightfield shadows for distance, screen-space contact shadows. Local lights: budgeted shadow atlas.
+- **Shadows:** ray-traced for the sun and point lights (the slice replaced cascades and the shadow atlas: RT is required anyway, and RT depth matched raster on every compared pixel). Terrain heightfield shadows for distance; screen-space contact shadows. Point-light shadows are hard-edged: soft shadows are open.
 - **Sky:** Hillaire 2020 atmosphere (MIT reference to port). It also feeds GI miss rays.
 - **Clouds:** raymarched, driven by a weather map (Nubis style), with a cloud shadow map. **Fog:** froxel volumetric.
 - **Weather drives:** cloud cover, fog density (Weather volumes), wetness (albedo, roughness), lightning.
@@ -410,13 +433,25 @@ Why: no format to invent, document or write tools for. glTF and KTX2 are built t
 Why: collision is physics data, the mesh is render data. Coarse simulation needs collision without meshes. A re-export from Blender can't wipe it.
 
 ## Scripting
-- No embedded scripting language. Everything is ctxlang.
-- **Content is data first.** Quests, dialogue conditions, faction relations are records, not code.
-- Logic that remains is ctxlang. It reads and changes data only, never physics or render.
+- No embedded scripting language. **All logic is ctxlang.**
+- **Records hold content, code holds logic.** Records: text, numbers, placements, quest stages and objectives, dialogue lines. Conditions and effects are ctxlang functions that records name (`when = @mara_trusts_player`). No condition vocabulary or expressions in records.
+- Logic reads and changes data only, never physics or render.
 - Scripts hold no state between steps (see Saves).
-- May be revisited.
 
-Why: one language, one memory model, types end to end. Avoids a binding layer and cross-language debugging.
+Hot reload of code:
+- **Host and module.** The engine (render, physics, platform, data machinery) is the host. Game logic is a **reloadable module** (a shared library). The host owns the World's memory and calls the module's exported functions.
+- **On a change:** rebuild the module, copy it under a new name (Windows locks loaded DLLs), load it, look up its exports, unload the old one, rebuild anything that held the old module's fn values (codecs).
+- **Layout change** (a component's schema hash differs): save a delta, reload, load the delta. Saves are the migration path.
+- **Module rules:** no globals, no statics, no pointers into the module's memory kept in the World. This is "no hidden state", made enforceable.
+- **Target:** edit → running game in about a second. Compile speed of the module decides it.
+- **Fallback until built:** hot restart (save a delta, restart, load it). Works today; 1–2 s and the window reopens.
+- **Release** links the same module statically.
+
+Needs from ctxlang (queued as a language task): build programs that produce shared libraries (`.dll`/`.so`/`.dylib`), and std functions to load one, find a symbol and unload it, behind a capability.
+
+Why: one language, typed, debuggable, no binding layer. With fast reload a tweak costs the same as editing data. "No hidden state" makes reload a swap of functions; saves already migrate layouts.
+
+Rejected: a condition vocabulary in records (grows into a bad scripting language: Bethesda's hundreds of condition functions still needed Papyrus), an expression language in records (that is a scripting language), an embedded interpreter for development (two execution engines that can disagree; slower).
 
 ## Tools
 Built as we go. Modular, not one editor that does everything (Unity).
@@ -475,6 +510,25 @@ Why: Source's weak spot was a slow compile before every playtest. Data-first des
 
 Risk: tools drift apart in look and duplicate code. Shared packages are the fix, designed deliberately.
 
+## Content checks
+Content can break the plan silently: the slice's cabin was built without the Interior volume PLAN requires, and only play-testing found it.
+
+- **Checks run as derived data** and as tests: every content error names the record by ID, file and line.
+- **Required checks:** portal leaks (an Interior opening with no portal), every enclosed walkable space is an Interior volume, references resolve, collision records match their model (stale check), placements sit on the ground or are marked otherwise.
+- A failing check blocks a release build; in development the editor and agents are told.
+
+Why: rules that live only in PLAN.md are broken by content without anyone noticing.
+
+## Testing
+- **Validation layers on** in every test that renders; any error fails it.
+- **Every metric proves it can fail:** each test also runs on a known-bad input and must fail there (precedent: the terrain seam test scores a drawn-in seam 1.94 against a limit of 1.25). The slice had tests that passed while measuring nothing.
+- **Temporal passes are tested in motion:** shots mid-turn and mid-walk compared with settled shots at the same pose, not only settled frames.
+- **Headless dumps are the determinism oracle:** rendering changes never change them.
+- **Isolated builds:** each parallel worker (person or agent) builds to its own output, so no one locks another's files.
+- **Windowed timing tests keep their window on top** (a covered window is paced at 64 Hz by Windows).
+
+Why: each rule comes from a real miss in the slice (`engine/slice/FRICTION.md`).
+
 ## LLM access
 Every tool and every part of the engine is usable by an LLM.
 
@@ -498,5 +552,6 @@ Why: an agent can build content, playtest and debug the same way a person does.
 - **Virtual texturing:** revisit if terrain decals (roads) make per-pixel material cost too high.
 - **Grass in the visibility buffer:** vertex re-fetch for pixel-sized grass misses cache (measured 1.56× at medium density). Profile early; fallback is a forward grass pass.
 - Which third-person pieces besides vehicles?
-- Fast script iteration: run ctxlang in the engine (interpreter), or reload compiled modules while the game runs?
+- **Upscaler:** FSR, DLSS, both, or none? The full pipeline costs ~2 ms at 1440p on an RTX 4090; measure the minimum-spec GPU first.
+- **Soft shadows** for point lights: more rays, or a denoiser?
 - Live link: do tools talk to a running game over a local socket, so edits show without a restart?
