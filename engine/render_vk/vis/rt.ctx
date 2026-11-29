@@ -66,14 +66,13 @@ namespace rvk {
 
     // Instance masks (8 bits): what each kind of ray sees. Shadow rays (sun, point lights) test
     // RT_MASK_SHADOW, camera rays (rt_primary, reflections) RT_MASK_CAMERA, GI rays
-    // RT_MASK_BOUNCE. A world instance has all three (less SHADOW when it casts none). Reserved
-    // for the viewmodel step (PIPELINE.md, Viewmodel): a hidden world body is SHADOW | BOUNCE,
-    // not CAMERA; a viewmodel instance (warped in view space, so nowhere in the world) is
-    // RT_MASK_VIEWMODEL alone, which no ray tests.
+    // RT_MASK_BOUNCE. A world instance has all three (less SHADOW when it casts none); a hidden
+    // world body (Instance.hidden: a viewmodel's, PIPELINE.md, Viewmodel) SHADOW and BOUNCE, not
+    // CAMERA. A viewmodel instance (drawn warped in view space) has no row at all: its hidden
+    // twin stands for it.
     const RT_MASK_SHADOW: u32 = 1
     const RT_MASK_CAMERA: u32 = 2
     const RT_MASK_BOUNCE: u32 = 4
-    const RT_MASK_VIEWMODEL: u32 = 8
 
     // A BLAS's state. queued: waiting for the budget; built: in the TLAS, its compacted size
     // asked; compacted: copied compacted (or found not to shrink).
@@ -704,7 +703,7 @@ namespace rvk {
     // written, while its mesh's BLAS isn't built.
     fn write_rt_row { mut b: Backend, slot: u32, at: u32, inst: render::Instance, row: u32 } -> bool {
         let mesh = inst.mesh.index
-        if mesh >= b.mesh_count { return false }
+        if mesh >= b.mesh_count or inst.viewmodel { return false }
         let x = b.vis.rt.blas[mesh]
         if x.state != BlasState::built and x.state != BlasState::compacted { return false }
         let p = b.vis.rt.slots[slot].instances.mapped ifnull { return false }
@@ -746,7 +745,7 @@ namespace rvk {
 
     // What rays see an instance (RT_MASK_*).
     fn find_rt_mask { inst: render::Instance } -> u32 {
-        let mut m = RT_MASK_CAMERA | RT_MASK_BOUNCE
+        let mut m = if inst.hidden { RT_MASK_BOUNCE } else { RT_MASK_CAMERA | RT_MASK_BOUNCE }
         if inst.casts_shadow { m = m | RT_MASK_SHADOW }
         return m
     }

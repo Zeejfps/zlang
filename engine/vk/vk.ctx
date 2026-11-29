@@ -327,7 +327,9 @@ namespace vk {
     const BLEND_FACTOR_ONE: i32 = 1
     const BLEND_FACTOR_SRC_ALPHA: i32 = 6
     const BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: i32 = 7
+    const BLEND_FACTOR_SRC1_COLOR: i32 = 15           // dual-source blending's second output
     const BLEND_OP_ADD: i32 = 0
+    const BLEND_OP_MAX: i32 = 4
     const COMPONENT_SWIZZLE_IDENTITY: i32 = 0
     const COMPONENT_SWIZZLE_ONE: i32 = 2
     const COMPONENT_SWIZZLE_R: i32 = 3
@@ -509,6 +511,9 @@ namespace vk {
     }
     // Indexes into PhysicalDeviceFeatures2.features (VkPhysicalDeviceFeatures' order).
     const FEATURE_MULTI_DRAW_INDIRECT: usize = 9
+    const FEATURE_DUAL_SRC_BLEND: usize = 7
+    const FEATURE_VERTEX_PIPELINE_STORES_AND_ATOMICS: usize = 25
+    const FEATURE_FRAGMENT_STORES_AND_ATOMICS: usize = 26
     const FEATURE_TEXTURE_COMPRESSION_BC: usize = 22
     const FEATURE_SHADER_INT16: usize = 41
     const FEATURE_GEOMETRY_SHADER: usize = 4

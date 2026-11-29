@@ -132,6 +132,12 @@ fi
 # now shadow it (the GLB's rings are open), and the walls shadow the lantern's. Limits: mean 20,
 # 30 % of pixels over 24: a black or blown-out frame, a missing sun or a lost light is mean 40
 # and more.
+# The atmosphere (render step 7) changes every outdoor pixel the forward path's gradient sky and
+# flat-coloured fog drew: the sky is the sky-view LUT, the fog lit by the sun and the sky light,
+# distant cliffs bluer through the aerial perspective, shadows lit by the SH sky light. Measured
+# after it: mean 13.6 to 15.0, 13.4 to 24.3 % of pixels over 24 (the outdoor shots 21.3 to
+# 24.3 %, the sky alone a fifth of their pixels). The share's limit is 40 %: the mean's 20 still
+# catches a black or blown-out frame, a missing sun or a lost light.
 pvp=engine/slice/out/playthrough_vis_primitives
 rm -rf "$pvp"
 twins_ok=1
@@ -140,11 +146,11 @@ ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --primitives --script "$(vis_
     && validation_ok "$logs/playthrough_vis_primitives.log" || twins_ok=0
 for f in engine/slice/out/playthrough/*.png; do
     n=$(basename "$f")
-    line=$("$diff_exe" "$pvp/$n" "$f" --threshold 24 --max-mean 20 --max-diff 255 --max-over 30 2>&1) || { twins_ok=0; echo "    $line"; }
+    line=$("$diff_exe" "$pvp/$n" "$f" --threshold 24 --max-mean 20 --max-diff 255 --max-over 40 2>&1) || { twins_ok=0; echo "    $line"; }
     twins_worst="$twins_worst $(echo "$line" | grep -o 'mean [0-9.]*' | head -1 | cut -d' ' -f2)"
 done
 if [ $twins_ok = 1 ]; then
-    echo "PASS vis shots vs forward (--primitives, validated; mean per shot:$twins_worst; limits mean 20, 30 % over 24)"
+    echo "PASS vis shots vs forward (--primitives, validated; mean per shot:$twins_worst; limits mean 20, 40 % over 24)"
 else
     echo "FAIL vis shots vs forward (image_diff lines above)"
     failed=1
@@ -369,6 +375,9 @@ mkdir -p "$step4"
 # out) on the playthrough's 7 places, and render_demo's materials view with its first sphere
 # moving (a frame instance); each view's "rt depth" line at least 99.9 %. Measured: 99.9996 % and
 # more (a handful of pixels a shot), 100 % in render_demo. The rt_primary view too, for its shots.
+# By rule (render step 3c, PIPELINE.md, Viewmodel): a viewmodel's pixels are left out (drawn
+# warped in view space, not in the RT scene), and hidden bodies are never hit (camera rays test
+# RT_MASK_CAMERA, which a hidden body hasn't); transparent glass draws nothing in debug views.
 depth_ok=1
 ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --debug-view rt_depth_error --script "$(vis_script "$tests/playthrough.script" "$rtd/depth")" > "$logs/rt_depth.log" 2>&1 \
     && validation_ok "$logs/rt_depth.log" || depth_ok=0
@@ -463,6 +472,127 @@ cp "$rtd/sun_ray/02_outpost_mara.png" "$step4/02_outpost_mara_sun_shadow.png" 2>
 cp "$rtd/sun_atlas/02_outpost_mara.png" "$step4/02_outpost_mara_sun_shadow_atlas.png" 2>/dev/null
 cp "$rtd/depth/02_outpost_mara.png" "$step4/02_outpost_mara_rt_depth_error.png" 2>/dev/null
 # ---- end of the RT scene's tests ----
+
+# ---- transparents and the viewmodel (render step 3c; engine/render_vk/PIPELINE.md, Transparents
+# and Viewmodel) ----
+step3c=engine/slice/out/compare/step3c
+rm -rf "$step3c"
+mkdir -p "$step3c"
+# render_demo's materials view with its glass panes (roughness 0.05 to 0.6, opacity 0.05 to 0.5,
+# clear, green, blue) before the spheres, lit objects and the lights' pools, and its viewmodel (a
+# gold sphere at the camera's lower right); the reactive mask, the overdraw and the viewmodel
+# views; validated, 0 warnings.
+glass_ok=1
+: > "$logs/transparents.log"
+rd --frames 60 --view materials --shot "$step3c/materials_glass.png" >> "$logs/transparents.log" 2>&1 || glass_ok=0
+for v in reactive transparent_overdraw viewmodel; do
+    rd --frames 2 --view materials --debug-view $v --shot "$step3c/materials_$v.png" >> "$logs/transparents.log" 2>&1 || glass_ok=0
+done
+[ "$(grep -c '^validation: 0 errors, 0 warnings' "$logs/transparents.log")" = 4 ] || glass_ok=0
+glass_drawn=$(grep -m1 -o 'transparent meshlets drawn [0-9]*' "$logs/transparents.log")
+if [ $glass_ok = 1 ] && [ "${glass_drawn##* }" -gt 0 ]; then
+    echo "PASS transparents in render_demo (4 runs validated, 0 warnings; ${glass_drawn}; shots in $step3c)"
+else
+    echo "FAIL transparents in render_demo ($logs/transparents.log)"
+    grep -m3 "error\|panic\|^validation: [1-9]" "$logs/transparents.log" | sed 's/^/    /'
+    failed=1
+fi
+# The viewmodel (tests/viewmodel.script, --no-hud): its pixels (the viewmodel view: white where
+# drawn, glass included) the same in the open and pressed against a wall, in the mine and in the
+# cabin (it is drawn in front of whatever the player touches, never clipped); none looking down
+# at open ground, before and while carrying the lantern (the hidden body is never drawn); the
+# sun_shadow view of that ground differs by the hidden body's shadow (more than 0.1 % of pixels
+# over 64). Then the same script shaded, for looking at. Validated, 0 warnings.
+vm_ok=1
+vm_line=""
+for v in viewmodel sun_shadow none; do
+    rm -rf engine/slice/out/viewmodel
+    ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --debug-view $v --script "$tests/viewmodel.script" > "$logs/viewmodel_$v.log" 2>&1 \
+        && validated "$logs/viewmodel_$v.log" | grep -q "^validation: 0 errors, 0 warnings$" || vm_ok=0
+    rm -rf "$step3c/viewmodel_$v"
+    mv engine/slice/out/viewmodel "$step3c/viewmodel_$v" 2>/dev/null || vm_ok=0
+done
+vmd="$step3c/viewmodel_viewmodel"
+for pair in mine_open:mine_wall cabin_open:cabin_wall ground_bare:ground_lantern; do
+    line=$("$diff_exe" "$vmd/${pair%%:*}.png" "$vmd/${pair##*:}.png" 2>&1) || { vm_ok=0; echo "    $line"; }
+done
+vm_pixels=$("$diff_exe" "$vmd/ground_bare.png" "$vmd/mine_open.png" --max-mean 255 --max-diff 255 --max-over 100 2>&1 | tail -1 | grep -o '[0-9.]*% of pixels over' | cut -d% -f1)
+vm_shadow=$("$diff_exe" "$step3c/viewmodel_sun_shadow/ground_bare.png" "$step3c/viewmodel_sun_shadow/ground_lantern.png" --threshold 64 --max-mean 255 --max-diff 255 --max-over 100 2>&1 | tail -1 | grep -o '[0-9.]*% of pixels over' | cut -d% -f1)
+awk "BEGIN { exit !(${vm_pixels:-0} > 0.1) }" || vm_ok=0
+awk "BEGIN { exit !(${vm_shadow:-0} > 0.1) }" || vm_ok=0
+if [ $vm_ok = 1 ]; then
+    echo "PASS viewmodel (its ${vm_pixels} % of the screen identical against the mine's and the cabin's walls; never drawn looking down; the hidden body's shadow ${vm_shadow} % of the ground view; 3 runs validated, 0 warnings)"
+else
+    echo "FAIL viewmodel ($logs/viewmodel_*.log; viewmodel ${vm_pixels:-none} %, shadow ${vm_shadow:-none} %)"
+    grep -h -m3 "^script \|error\|panic\|^validation: [1-9]" "$logs"/viewmodel_*.log | sed 's/^/    /'
+    failed=1
+fi
+# The step's gallery shots (the gallery above: tests/gallery.script) beside them.
+for n in cabin_window_in cabin_window_out lantern_close lantern_hand lantern_wall_mine lantern_wall_cabin lantern_shadow; do
+    cp "$gal/$n.png" "$step3c/gallery_$n.png" 2>/dev/null
+done
+# The transparent pass's cost: the slice's bench at its start (the outpost from the road, its
+# lamps' panes in view), headless at 1280x720 (not validated: the layer's time would be measured).
+"$exe" --headless --renderer vis --bench 120 > "$logs/transparent_cost.log" 2>&1 \
+    && echo "PASS transparent cost (GPU ms at 1280x720: $(grep "GPU ms per pass" "$logs/transparent_cost.log" | grep -o 'lighting [0-9.]*\|transparent [0-9.]*\| frame [0-9.]*' | tr '\n' ' ')$(grep -m1 -o 'transparent meshlets drawn [0-9]*' "$logs/transparent_cost.log"))" \
+    || { echo "FAIL transparent cost ($logs/transparent_cost.log)"; failed=1; }
+# ---- end of the transparents' and viewmodel's tests ----
+
+# ---- the atmosphere (render step 7; engine/render_vk/PIPELINE.md, Sky) ----
+step7=engine/slice/out/compare/step7_sky
+mkdir -p "$step7"
+# The numeric checks (render_demo --check-atmosphere, engine/trials/render_demo/sky.ctx), the sun
+# at 60, 5, 70 and -4 degrees: the transmittance straight up from the ground against the
+# closed-form optical depth (Rayleigh + Mie + ozone; within 1 %), monotone in the zenith angle
+# (0 to 90 degrees), the multiple-scattering LUT's range (0 .. 0.5 per unit illuminance), the sky's
+# zenith / horizon luminance with the sun 70 degrees up (0.15 .. 1: a clear sky's horizon is the
+# brighter), the sun's red/blue at 5 degrees against 60 (4 .. 10; the air masses give 6.8), no
+# NaN, infinite or negative texel in any LUT. Validated, 0 warnings; each check's line printed.
+atm_ok=1
+rd --frames 3 --view sky --check-atmosphere > "$logs/atmosphere_check.log" 2>&1 \
+    && validated "$logs/atmosphere_check.log" | grep -q "^validation: 0 errors, 0 warnings$" || atm_ok=0
+[ "$(grep -c '^atmosphere: .*: PASS$' "$logs/atmosphere_check.log")" = 6 ] || atm_ok=0
+if [ $atm_ok = 1 ]; then
+    echo "PASS atmosphere checks (6 of 6; $(validated "$logs/atmosphere_check.log"))"
+else
+    echo "FAIL atmosphere checks ($logs/atmosphere_check.log)"
+    failed=1
+fi
+grep "^atmosphere: " "$logs/atmosphere_check.log" | sed 's/^atmosphere: /    /'
+# The sky shots (render_demo --view sky: the game's look, facing the sun's azimuth): noon (70
+# degrees), afternoon (the game's 38), sunset (2), twilight (-4 at exposure 12); each twice,
+# pixel-identical (the LUT passes are deterministic). Then the LUT passes through window changes:
+# the sky view windowed, minimized and restored, a burst of resizes, fullscreen and back. All
+# validated, 0 warnings.
+sky_ok=1
+: > "$logs/atmosphere_sky.log"
+for shot in noon:70:0.85 afternoon:38.09:0.85 sunset:2:0.85 twilight:-4:12; do
+    IFS=: read -r n e x <<< "$shot"
+    rd --frames 5 --view sky --sun-elevation "$e" --exposure "$x" --shot "$step7/sky_$n.png" >> "$logs/atmosphere_sky.log" 2>&1 || sky_ok=0
+    rd --frames 5 --view sky --sun-elevation "$e" --exposure "$x" --shot "$logs/sky_${n}_again.png" >> "$logs/atmosphere_sky.log" 2>&1 || sky_ok=0
+    line=$("$diff_exe" "$step7/sky_$n.png" "$logs/sky_${n}_again.png" 2>&1) || { sky_ok=0; echo "    $line"; }
+done
+ENGINE_VALIDATE=1 kotor/tools/ctxc run engine/trials/render_demo -- --renderer vis --view sky --frames 320 --minimize-at 40 --restore-at 100 \
+    --resize-burst 130 --fullscreen-at 200 --fullscreen-at 260 --shot "$logs/sky_windowed.png" >> "$logs/atmosphere_sky.log" 2>&1 || sky_ok=0
+[ "$(grep -c '^validation: 0 errors, 0 warnings' "$logs/atmosphere_sky.log")" = 9 ] || sky_ok=0
+if [ $sky_ok = 1 ]; then
+    echo "PASS atmosphere sky shots (4 elevations, each twice pixel-identical, in $step7; windowed through minimize, resizes, fullscreen; 9 runs validated, 0 warnings)"
+else
+    echo "FAIL atmosphere sky shots ($logs/atmosphere_sky.log)"
+    grep -m3 "error\|panic\|^validation: [1-9]" "$logs/atmosphere_sky.log" | sed 's/^/    /'
+    failed=1
+fi
+# Before and after: the vis playthrough's outdoor shots (and the mine's mouth) beside the step's
+# start ($step7/*_before.png, kept from before the atmosphere).
+for n in 01_start 02_outpost_mara 04_mine_mouth 07_quest_complete; do
+    cp "$pv/$n.png" "$step7/${n}_after.png" 2>/dev/null
+done
+# The passes' cost: the slice's bench headless at 1280x720 (not validated: the layer's time
+# would be measured); the transmittance and multiple-scattering LUTs' from the check's first frame.
+"$exe" --headless --renderer vis --bench 120 > "$logs/atmosphere_cost.log" 2>&1 \
+    && echo "PASS atmosphere cost (GPU ms at 1280x720: $(grep "GPU ms" "$logs/atmosphere_cost.log" | grep -o 'sky_view [0-9.]*\|aerial [0-9.]*\|sky_light [0-9.]*\|lighting [0-9.]*\| frame [0-9.]*' | tr '\n' ' '); $(grep -m1 -o 'atmosphere_luts [0-9.]* ms' "$logs/atmosphere_check.log") when the atmosphere changes)" \
+    || { echo "FAIL atmosphere cost ($logs/atmosphere_cost.log)"; failed=1; }
+# ---- end of the atmosphere's tests ----
 
 if ENGINE_VALIDATE=1 kotor/tools/ctxc test engine/trials/render_demo render_vk_tests > "$logs/render_vk_tests.log" 2>&1; then
     echo "PASS render_vk tests ($(tail -1 "$logs/render_vk_tests.log"); validated: 0 errors, 0 warnings expected)"

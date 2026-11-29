@@ -71,7 +71,7 @@ namespace view {
             let at = math::Vec3{ x = v.half.x - MOUTH_LIGHT_DEPTH, y = 0.0, z = -v.half.z + MOUTH_LIGHT_HEIGHT }
             try list::push{ list = &lights, item = render::PointLight{
                 pos = world::offset_pos{ p = v.center, d = math::quat::rotate{ q = v.rot, v = at } },
-                color = sky.horizon, intensity = MOUTH_LIGHT_INTENSITY, radius = MOUTH_LIGHT_RADIUS,
+                color = sky.horizon, intensity = MOUTH_LIGHT_INTENSITY, radius = MOUTH_LIGHT_RADIUS, ..
             } }
         }
     }

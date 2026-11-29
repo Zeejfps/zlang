@@ -4,8 +4,11 @@
 //   a 200 x 200 m ground plane, textured (a checker with glyphs, mipped; a bevelled normal map
 //     in BC5; an ORM map in BC7) at 4 m a repeat: seen at a grazing angle from `mip`
 //   a sphere grid: roughness 0.05 .. 1 across; dielectric red, then metal gold; then one sphere
-//     per model: skin, unlit, emissive (default), terrain, and a blend sphere the opaque path
-//     skips (Stats.blend_meshlets)
+//     per model: skin, unlit, emissive (default), terrain, and a blue glass sphere (blend: the
+//     transparent pass)
+//   a row of glass panes (blend, double-sided, 1.3 m) in front of the sphere grid: roughness
+//     0.05 to 0.6, opacity 0.05 to 0.5, clear, green and blue; the transparent pass sorts,
+//     lights and blends them over what stands behind (the spheres, the lights' pools)
 //   a grate quad (mask, double-sided), a triplanar block (BC7 sRGB bricks, BC5 normals), an R8
 //     and a BC4 tile (one-channel textures read as grey)
 //   a tree: a trunk and leaf cards, foliage (the leaves masked, double-sided, translucent),
@@ -242,6 +245,23 @@ namespace materials {
         let tree = try build_tree{ &r, heap, bark, leaves }
         try push_instance{ &s, inst = render::Instance{ mesh = tree, pos = at{ x = 9.0, y = 10.0, z = 0.0 }, rot = up, scale = one, tint = plain, .. } }
 
+        // The glass panes: (roughness, opacity, tint) each, left to right.
+        let panes: [6][3]f32 = [[0.05, 0.05, 0.0], [0.05, 0.25, 0.0], [0.3, 0.1, 1.0], [0.6, 0.1, 0.0], [0.05, 0.5, 2.0], [0.15, 0.15, 1.0]]
+        let tints: [3]render::Color = [color{ r = 1.0, g = 1.0, b = 1.0 }, color{ r = 0.55, g = 0.9, b = 0.65 }, color{ r = 0.4, g = 0.6, b = 1.0 }]
+        for spec at k in panes {
+            let tint = tints[@as(usize, spec[2])]
+            let m = try render::upload_material{ &r, material = render::Material{
+                base_color = render::Color{ r = tint.r, g = tint.g, b = tint.b, a = spec[1] }, roughness = spec[0],
+                alpha = render::AlphaMode::blend, double_sided = true, ..
+            } }
+            let mut pane = new_builder{ heap }
+            defer free_builder{ b = &pane }
+            try add_quad{ b = &pane, o = math::Vec3{ x = -0.65, y = 0.0, z = 0.0 }, u = math::Vec3{ x = 1.3, y = 0.0, z = 0.0 }, v = math::Vec3{ x = 0.0, y = 0.0, z = 1.3 }, color = white{} }
+            let sections = one_section{ count = pane.indices.len, material = m }
+            let mesh = try upload_with{ &r, b = pane, sections = sections[..] }
+            try push_instance{ &s, inst = render::Instance{ mesh, pos = at{ x = -4.0 + @as(f32, k) * 1.6, y = 3.9, z = 0.02 }, rot = up, scale = one, tint = plain, .. } }
+        }
+
         s.lights = try make_lights{ heap }
         return s
     }
@@ -318,7 +338,7 @@ namespace materials {
             let c = find_hue{ h = hue }
             l = render::PointLight{
                 pos = at{ x = -15.0 + 30.0 * @as(f32, h0 % 10000) / 10000.0, y = -2.0 + 30.0 * @as(f32, h1 % 10000) / 10000.0, z = 0.3 + @as(f32, (h0 >> 16) % 1000) / 1000.0 },
-                color = c, intensity = 1.2, radius = 2.5 + 1.5 * @as(f32, (h1 >> 16) % 1000) / 1000.0,
+                color = c, intensity = 1.2, radius = 2.5 + 1.5 * @as(f32, (h1 >> 16) % 1000) / 1000.0, ..
             }
         }
         return lights

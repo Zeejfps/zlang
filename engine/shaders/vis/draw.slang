@@ -3,7 +3,8 @@
 // x the region's first visible index, y its counter's word in `control`, z the region's capacity.
 //   task      one workgroup per 32 visible meshlets: launches a mesh workgroup for each
 //   mesh      one workgroup per visible meshlet: its vertices deformed (deform.slang) at this
-//             frame's time, through the instance's transform and the forward path's projection;
+//             frame's time, through the instance's transform (a viewmodel's then warped in view
+//             space: viewmodel.slang) and the forward path's projection;
 //             each triangle's ID per primitive; back faces culled here (as zero-area triangles)
 //             unless the meshlet's material is double-sided (the pipeline culls nothing)
 //   fragment  a mask material's alpha test (the material library's), then the ID, and the depth
@@ -11,6 +12,7 @@
 #include "scene.slang"
 #include "deform.slang"
 #include "material.slang"
+#include "viewmodel.slang"
 
 static const uint MESHLETS_PER_TASK = 32;
 
@@ -33,7 +35,7 @@ void ts_main(uint3 group : SV_GroupID) {
 struct MeshVertex {
     float4 clip : SV_Position;
     float2 uv : TEXCOORD0;                  // the mesh's (before uv_scale)
-    float3 rel : TEXCOORD1;                 // render space
+    float3 rel : TEXCOORD1;                 // render space, where it is lit (a viewmodel's world body)
     float4 color : TEXCOORD2;               // linear rgb, a
 };
 
@@ -59,16 +61,19 @@ void ms_main(
     Instance inst = instances[entry.x];
     VisMeshlet m = meshlets[entry.y];
     GpuMaterial mat = materials[m.material];
+    bool warped = is_viewmodel(entry.x);
+    Instance lit = warped ? instances[find_lit_instance(entry.x)] : inst;
     SetMeshOutputCounts(m.vertex_count, m.triangle_count);
     if (thread < m.vertex_count) {
         VisVertex v = vertices[meshlet_vertices[m.vertex_offset + thread]];
         float3 rel = instance_position(inst, deform_vertex(vertex_position(v), v, inst, mat, vf.times.x));
+        float3 drawn = warped ? warp_viewmodel(rel) : rel;
         float4 c = vertex_color(v);
-        verts[thread].clip = project(rel);
+        verts[thread].clip = project(drawn);
         verts[thread].uv = vertex_uv(v);
-        verts[thread].rel = rel;
+        verts[thread].rel = warped ? instance_position(lit, deform_vertex(vertex_position(v), v, lit, mat, vf.times.x)) : rel;
         verts[thread].color = float4(srgb_to_linear(c.rgb), c.a);
-        corner[thread] = rel;
+        corner[thread] = drawn;
     }
     GroupMemoryBarrierWithGroupSync();
     bool two_sided = is_double_sided(mat);

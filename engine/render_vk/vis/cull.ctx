@@ -82,6 +82,8 @@ namespace rvk {
         if (bits & 2) != 0 { return vis_list_full{ what = "late instances", capacity = MAX_INSTANCES } }
         if (bits & 4) != 0 { return vis_list_full{ what = "late meshlets", capacity = VIS_LATE_MESHLETS } }
         if (bits & 8) != 0 { return vis_list_full{ what = "visible meshlets (a region)", capacity = VIS_REGION } }
+        if (bits & 16) != 0 { return vis_list_full{ what = "transparent candidates", capacity = TRANSPARENT_CANDIDATES } }
+        if (bits & 32) != 0 { return vis_list_full{ what = "transparent meshlets drawn", capacity = TRANSPARENT_MAX } }
     }
 
     fn push_vis { mut b: Backend, cmd: u64, args: [4]u32 } {

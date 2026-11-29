@@ -41,7 +41,9 @@ namespace rvk {
 
     // One instance of this frame as the passes cull and draw it: its row in the GPU table, its
     // mesh, and its bounding sphere in render space.
-    struct DrawItem { row: u32, mesh: u32, center: math::Vec3, radius: f32, casts: bool }
+    // `hidden`: a render::Instance.hidden world body, which the forward path neither draws nor
+    // casts into its shadow atlas.
+    struct DrawItem { row: u32, mesh: u32, center: math::Vec3, radius: f32, casts: bool, hidden: bool = false }
 
     // The cell offsets of one frame: each distinct cell its instances use, with its offset from
     // the camera.
@@ -74,7 +76,7 @@ namespace rvk {
         b.draws[row] = DrawItem{
             row, mesh = inst.mesh.index,
             center = math::vec3::add{ a = relative_pos{ cam, p = inst.pos }, b = offset },
-            radius = m.radius * biggest, casts = inst.casts_shadow,
+            radius = m.radius * biggest, casts = inst.casts_shadow and not inst.hidden, hidden = inst.hidden,
         }
         if b.vis.on and row >= b.static_count { write_vis_info{ &b, slot, row, inst, cam } }
     }
@@ -539,7 +541,7 @@ namespace rvk {
             bind_meshes{ &b, cmd }
             for i in 0..drawn {
                 let item = b.draws[i]
-                if in_view{ v = view, center = item.center, radius = item.radius } {
+                if not item.hidden and in_view{ v = view, center = item.center, radius = item.radius } {
                     draw_item{ &b, cmd, item, cascade = 0 }
                 }
             }

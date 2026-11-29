@@ -9,6 +9,7 @@
 //               [--minimize-at N]... [--restore-at N]... [--resize-burst N] [--renderer forward|vis]
 //               [--debug-view NAME] [--time T] [--reproject-shots BASE] [--check-mip] [--pan] [--no-occlusion]
 //               [--shadows ray|atlas|off] [--blas-budget N] [--move]
+//               [--view sky] [--sun-elevation DEG] [--sun-azimuth DEG] [--exposure X] [--check-atmosphere]
 //
 // --resize-to resizes the window (headless: the renderer) halfway through --frames, to test
 // resizing: the shot then has the new size. --interior draws with Frame.interior = 1 (no sun,
@@ -32,6 +33,7 @@
 // sphere round a 1.5 m circle, a turn every 4 s: a frame instance that moves, with an id. A
 // headless shot waits for the RT scene: frames are drawn until render::is_scene_ready (the BLAS
 // budget's queue empty), so shots don't depend on the budget.
+// --view sky, --sun-elevation, --sun-azimuth, --exposure and --check-atmosphere: the atmosphere's (sky.ctx).
 //
 // Presentation tests (windowed; N counts loop iterations, skipped frames included):
 // --fullscreen opens borderless fullscreen; --fullscreen-at N toggles it at iteration N;
@@ -41,7 +43,7 @@
 // size, the frames skipped while minimized and render::frame_interval.
 error bad_args{ why: []u8 }
 
-const USAGE: []u8 = "render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH] [--interior] [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N] [--minimize-at N] [--restore-at N] [--resize-burst N] [--renderer forward|vis] [--debug-view NAME] [--time T] [--reproject-shots BASE] [--check-mip] [--pan] [--no-occlusion] [--shadows ray|atlas|off] [--blas-budget N] [--move]"
+const USAGE: []u8 = "render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH] [--interior] [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N] [--minimize-at N] [--restore-at N] [--resize-burst N] [--renderer forward|vis] [--debug-view NAME] [--time T] [--reproject-shots BASE] [--check-mip] [--pan] [--no-occlusion] [--shadows ray|atlas|off] [--blas-budget N] [--move] [--view sky] [--sun-elevation DEG] [--sun-azimuth DEG] [--exposure X] [--check-atmosphere]"
 
 // A scripted change to the window at loop iteration `at`.
 union Act { minimize, restore, fullscreen, resize{ w: u32, h: u32 } }
@@ -64,6 +66,11 @@ struct Options {
     shadows: render::Shadows = render::Shadows::ray,
     blas_budget: ?u32 = null,
     move: bool = false,                            // the materials scene's first sphere circles
+    sky: bool = false,                             // --view sky (sky.ctx)
+    sun_elevation: ?f32 = null,                    // degrees
+    sun_azimuth: ?f32 = null,                      // degrees from north toward east
+    exposure: ?f32 = null,                         // --exposure X: Frame.exposure
+    check_atmosphere: bool = false,
 }
 
 // A decimal number (digits, one point).
@@ -143,6 +150,17 @@ fn parse_options { args: Args } -> !Options {
             o.occlusion = false
         } else if a == "--move" {
             o.move = true
+        } else if a == "--check-atmosphere" {
+            o.check_atmosphere = true
+        } else if a == "--exposure" {
+            if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
+            o.exposure = parse_f32{ s = args[i + 1] } ifnull { return bad_args{ why = "--exposure X" } }
+            i = i + 1
+        } else if a == "--sun-elevation" or a == "--sun-azimuth" {
+            if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
+            let v = parse_signed_f32{ s = args[i + 1] } ifnull { return bad_args{ why = "--sun-elevation DEG, --sun-azimuth DEG" } }
+            i = i + 1
+            if a == "--sun-elevation" { o.sun_elevation = v } else { o.sun_azimuth = v }
         } else if a == "--shadows" or a == "--blas-budget" {
             if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
             let v = args[i + 1]
@@ -175,6 +193,8 @@ fn parse_options { args: Args } -> !Options {
             } else if a == "--view" {
                 if v == "materials" or v == "mip" or v == "tree" {
                     o.scene_view = v
+                } else if v == "sky" {
+                    o.sky = true
                 } else {
                     o.view = parse_u32{ s = v } ifnull { return bad_args{ why = "--view N|materials|mip|tree" } }
                 }
@@ -293,6 +313,7 @@ fn make_frame {
         ambient = render::Color{ r = 0.04, g = 0.04, b = 0.05, a = 1.0 },
         interior, exposure = 1.0, time,
         instances, lights, hud,
+        ..
     }
 }
 
@@ -342,6 +363,13 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
             2 => Fly{ pos = world::make_pos{ cx = 0, cy = 0, x = 30.0, y = -20.0, z = 45.0 }, yaw = 0.3, pitch = -0.55 },
             else => Fly{ pos = world::make_pos{ cx = 0, cy = 0, x = 6.0, y = 2.0, z = scene::height_at{ cx = 0, cy = 0, x = 6.0, y = 2.0 } + 2.2 }, yaw = 0.35, pitch = -0.1 },
         }
+    }
+    if opts.sky { fly = make_sky_fly{ azimuth = opts.sun_azimuth ifnull GAME_SUN_AZIMUTH } }
+    // The visibility path's views hold a viewmodel and its hidden body (carried.ctx), after the
+    // scene's instances; moved with the camera every frame.
+    let vm_at = count
+    if not opts.empty and not opts.sky and opts.path == render::Path::visibility {
+        count = try carried::add{ &r, &h, out = instances[..], count }
     }
     defer _ = alloc::resize(render::PointLight, heap::Heap){ realloc = heap::alloc, heap = &h, mem = mat_lights, count = 0 }
     let mut hud: [16]render::HudItem
@@ -413,13 +441,14 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         }
         if render::is_minimized{ r } { skipped = skipped + 1 }
         let size = render::output_size{ r }
-        let hud_count = if opts.empty or materials_scene { 0 } else { scene::build_hud{ width = size.width, height = size.height, frames, out = hud[..] } }
+        let hud_count = if opts.empty or materials_scene or opts.sky { 0 } else { scene::build_hud{ width = size.width, height = size.height, frames, out = hud[..] } }
         let t = opts.time + (if opts.headless { @as(f32, frames) / 60.0 } else { @as(f32, now) })
         if opts.move and materials_scene and count > 1 { move_sphere{ inst = &instances[1], time = t } }
-        try render::draw_frame{ &r, frame = make_frame{
+        if count > vm_at { carried::place{ pair = instances[vm_at..count], pos = fly.pos, yaw = fly.yaw, pitch = fly.pitch } }
+        try render::draw_frame{ &r, frame = apply_sky_options{ frame = make_frame{
             fly, instances = instances[..count], lights, hud = hud[..hud_count], time = t,
             interior = if opts.interior { 1.0 } else { 0.0 }, materials_scene,
-        } }
+        }, opts } }
         if frames > WARMUP or opts.headless { render::add_pass_times{ totals = &gpu_times, times = render::read_pass_times{ &r } } }
         frames = frames + 1
     }
@@ -434,8 +463,15 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
     }
     print_pass_averages{ &io, totals = gpu_times }
     print_cull_stats{ &io, stats = render::read_stats{ &r } }
+    if opts.check_atmosphere {
+        let frame = apply_sky_options{ frame = make_frame{
+            fly, instances = instances[..count], lights, hud = hud[..0], time = opts.time + @as(f32, frames) / 60.0,
+            interior = if opts.interior { 1.0 } else { 0.0 }, materials_scene,
+        }, opts }
+        if not try check_atmosphere{ &io, &r, frame } { return atmosphere_check_failed }
+    }
     if opts.reproject is some{ value = base } {
-        try take_reproject_shots{ &io, &fs, &r, &h, base, fly, instances = instances[..count], lights, materials_scene, time = opts.time + @as(f32, frames) / 60.0 }
+        try take_reproject_shots{ &io, &fs, &r, &h, base, fly, instances = instances[..count], vm_at, lights, materials_scene, time = opts.time + @as(f32, frames) / 60.0 }
     }
     if not opts.headless {
         let size = render::output_size{ r }
@@ -447,16 +483,16 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
             let t = opts.time + @as(f32, @max(frames, 1) - 1) / 60.0
             let mut extra: u32 = 0
             while not render::is_scene_ready{ r } {
-                try render::draw_frame{ &r, frame = make_frame{
+                try render::draw_frame{ &r, frame = apply_sky_options{ frame = make_frame{
                     fly, instances = instances[..count], lights, hud = hud[..0], time = t,
                     interior = if opts.interior { 1.0 } else { 0.0 }, materials_scene,
-                } }
+                }, opts } }
                 extra = extra + 1
             }
-            try render::draw_frame{ &r, frame = make_frame{
+            try render::draw_frame{ &r, frame = apply_sky_options{ frame = make_frame{
                 fly, instances = instances[..count], lights, hud = hud[..0], time = t,
                 interior = if opts.interior { 1.0 } else { 0.0 }, materials_scene,
-            } }
+            }, opts } }
             _ = @fmt(&io, "render_demo: {} more frames until the RT scene was whole\n", extra + 1)
             print_cull_stats{ &io, stats = render::read_stats{ &r } }
         }
@@ -474,6 +510,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
 }
 
 error mip_check_failed
+error atmosphere_check_failed
 
 // --move: the materials scene's first sphere round a 1.5 m circle about where it stands (a turn
 // every 4 s), with an id so its motion vectors follow it.
@@ -487,9 +524,10 @@ fn move_sphere { mut inst: render::Instance, time: f32 } {
 // first camera twice (the second frame shows the first unmoved: BASE_previous.png), then the
 // camera moved, at the next 1/60 s (BASE_reprojected.png: the first camera's picture moved by the
 // motion vectors), then the moved camera again at the same time (unmoved: BASE_current.png).
+// The viewmodel (instances from `vm_at`, carried.ctx) moves with the camera: still on screen.
 fn take_reproject_shots {
     mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, base: []u8, fly: Fly,
-    instances: []render::Instance, lights: []render::PointLight, materials_scene: bool, time: f32,
+    instances: []mut render::Instance, vm_at: usize, lights: []render::PointLight, materials_scene: bool, time: f32,
 } -> ! {
     let mut moved = fly
     let rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }
@@ -501,6 +539,7 @@ fn take_reproject_shots {
     let names: [3][]u8 = ["previous", "reprojected", "current"]
     for k in 0..4 {
         let eye = if k < 2 { fly } else { moved }
+        if instances.len > vm_at { carried::place{ pair = instances[vm_at..], pos = eye.pos, yaw = eye.yaw, pitch = eye.pitch } }
         try render::draw_frame{ &r, frame = make_frame{ fly = eye, instances, lights, hud = none, time = if k < 2 { time } else { t2 }, interior = 0.0, materials_scene } }
         if k > 0 {
             let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
@@ -524,9 +563,9 @@ fn print_pass_averages { mut io: Io, totals: render::PassTotals } {
 // The visibility path's culling counts (nothing on the forward path).
 fn print_cull_stats { mut io: Io, stats: render::Stats } {
     if stats.frame == 0 { return }
-    _ = @fmt(&io, "render_demo: culling (total, after instance culling, phase 1, phase 2): instances {} {} {} {}; meshlets {} {} {} {}; blend meshlets skipped {}\n",
+    _ = @fmt(&io, "render_demo: culling (total, after instance culling, phase 1, phase 2): instances {} {} {} {}; meshlets {} {} {} {}; transparent meshlets drawn {}\n",
         stats.instances.total, stats.instances.after_instance_cull, stats.instances.phase1, stats.instances.phase2,
-        stats.meshlets.total, stats.meshlets.after_instance_cull, stats.meshlets.phase1, stats.meshlets.phase2, stats.blend_meshlets)
+        stats.meshlets.total, stats.meshlets.after_instance_cull, stats.meshlets.phase1, stats.meshlets.phase2, stats.transparent_meshlets)
     _ = @fmt(&io, "render_demo: light grid: {} lights, {} cell entries, built in {:.3} ms (CPU)\n", stats.lights, stats.light_refs, stats.light_grid_ms)
     _ = @fmt(&io, "render_demo: BLAS builds: {} triangles in {} frames, {:.3} ms of GPU time, the slowest frame {:.3} ms\n", stats.blas_triangles, stats.blas_build_frames, stats.blas_build_ms, stats.blas_build_ms_max)
     _ = @fmt(&io, "render_demo: RT scene: {} BLAS built, {} queued, {:.2} MB of BLAS in a {:.0} MB pool ({:.2} MB given back by compaction), TLAS {:.2} MB, {} instances; rays: sun {}, lights {}, camera {}\n",

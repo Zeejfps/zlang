@@ -47,6 +47,9 @@ static const uint DEBUG_REPROJECT = 15;
 static const uint DEBUG_SUN_SHADOW = 16;
 static const uint DEBUG_RT_PRIMARY = 17;
 static const uint DEBUG_RT_DEPTH_ERROR = 18;
+static const uint DEBUG_REACTIVE = 19;
+static const uint DEBUG_VIEWMODEL = 20;
+static const uint DEBUG_TRANSPARENT_OVERDRAW = 21;
 
 // The material resolve draws these views itself (from the ID target and the triangle): it
 // writes their colour as the albedo, which the lighting pass shows as it is.
@@ -77,7 +80,7 @@ static const uint STAT_PASS1 = 3;             // in instances that passed phase 
 static const uint STAT_PASS2 = 6;             // ... phase 2's
 static const uint STAT_DRAWN1 = 9;            // drawn in phase 1 (instances: 0, only meshlets and triangles count)
 static const uint STAT_DRAWN2 = 12;           // drawn in phase 2
-static const uint STAT_BLEND = 15;            // blend-mode meshlets skipped (forward+'s, render step 3b)
+
 static const uint CTL_RT = 48;                // the RT words: rays toward the sun, toward point lights, from
                                               // the camera; rt_depth_error's pixels compared, matched, left out
 static const uint RT_SUN_RAYS = 0;
@@ -96,6 +99,14 @@ static const uint OVERFLOW_JOBS = 1;
 static const uint OVERFLOW_LATE_INSTANCES = 2;
 static const uint OVERFLOW_LATE_MESHLETS = 4;
 static const uint OVERFLOW_VISIBLE = 8;
+static const uint OVERFLOW_TRANSPARENT = 16;  // the transparent candidates (cull's appends)
+static const uint OVERFLOW_TRANSPARENT_DRAWN = 32; // the sorted transparent list (transparent.slang)
+
+// The transparent pass's words (render_vk/vis/transparent.ctx): the candidates the cull passes
+// appended (blend meshlets in the frustum), then the meshlets drawn (the draw's count).
+static const uint CTL_TRANSPARENT = 56;
+static const uint TRANSPARENT_CANDIDATES = 8192;  // the list's first part
+static const uint TRANSPARENT_MAX = 2048;         // its second: the sorted, drawn meshlets
 
 // What the CPU writes per frame besides Globals.
 struct VisFrame {
@@ -114,6 +125,7 @@ struct VisFrame {
     float4 world;           // xyz the camera's world position modulo 4096 m (triplanar projection)
     float4 rt_eye;          // xyz the camera in RT space (a ray's origin = render space + this), w the far plane
     uint4 rt;               // x RT_* shadow flags, y point lights shadowed per pixel
+    float4 viewmodel;       // the viewmodel warp (viewmodel.slang): x fov scale, y depth scale; zw last frame's
 };
 
 // A mesh: its bounding sphere (mesh space) and its meshlets.
@@ -188,6 +200,9 @@ struct PointLight {
 [[vk::binding(16, 0)]] VIS_LIST<uint4> jobs;                     // (instance, first meshlet, count, 0); phase 2 after capacity.x
 [[vk::binding(17, 0)]] VIS_LIST<uint> late_instances;
 [[vk::binding(18, 0)]] VIS_LIST<uint2> late_meshlets;
+// (instance, meshlet): the transparent candidates, then from TRANSPARENT_CANDIDATES the sorted
+// list the transparent pass draws (back to front).
+[[vk::binding(60, 0)]] VIS_LIST<uint2> transparent;
 [[vk::binding(19, 0)]] Texture2D<uint> id_image;
 [[vk::binding(20, 0)]] Texture2D<float> depth_image;
 [[vk::binding(21, 0)]] Texture2D<float> pyramid;                 // every mip, layout GENERAL

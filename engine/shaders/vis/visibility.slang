@@ -2,13 +2,17 @@
 // resolve now; the RT passes after it).
 //   fetch_triangle        ID -> visible meshlet -> instance, meshlet, material, triangle -> its
 //                         vertices and their render-space positions, deformed (deform.slang) at
-//                         this frame's time as the mesh shader drew them
+//                         this frame's time as the mesh shader drew them; a viewmodel's as drawn
+//                         (warped: viewmodel.slang), whose clip positions give the barycentrics,
+//                         and where it is lit (the same vertices through its world body's
+//                         transform)
 //   compute_barycentrics  a pixel's perspective-correct barycentrics on a triangle, and their
 //                         derivatives per pixel right and down, analytic
 //   interpolate           a vertex attribute at the pixel (and its derivatives)
 #pragma once
 #include "scene.slang"
 #include "deform.slang"
+#include "viewmodel.slang"
 
 struct VisTriangle {
     uint visible_index;
@@ -16,9 +20,13 @@ struct VisTriangle {
     uint meshlet;
     uint triangle;
     uint material;
-    Instance inst;
+    Instance inst;          // the instance it is lit as (a viewmodel's world body: viewmodel.slang)
+    Instance drawn;         // the instance drawn (the visible list's)
     VisVertex v[3];
-    float3 p[3];            // render space, deformed
+    float3 p[3];            // render space, deformed, where it is lit
+    float4 clip[3];         // as drawn (a viewmodel's warped): the barycentrics' triangle
+    bool viewmodel;
+    bool back;              // drawn facing away (a double-sided material's back face)
 };
 
 VisTriangle fetch_triangle(uint id) {
@@ -28,29 +36,45 @@ VisTriangle fetch_triangle(uint id) {
     uint2 entry = visible[t.visible_index];
     t.instance = entry.x;
     t.meshlet = entry.y;
-    t.inst = instances[entry.x];
+    t.drawn = instances[entry.x];
+    t.viewmodel = is_viewmodel(t.instance);
+    t.inst = t.viewmodel ? instances[find_lit_instance(t.instance)] : t.drawn;
     VisMeshlet m = meshlets[entry.y];
     t.material = m.material;
     GpuMaterial mat = materials[m.material];
     uint3 local = load_triangle(m, t.triangle);
+    float3 drawn[3];
     for (uint k = 0; k < 3; k++) {
         t.v[k] = vertices[meshlet_vertices[m.vertex_offset + local[k]]];
-        t.p[k] = instance_position(t.inst, deform_vertex(vertex_position(t.v[k]), t.v[k], t.inst, mat, vf.times.x));
+        float3 at = vertex_position(t.v[k]);
+        drawn[k] = instance_position(t.drawn, deform_vertex(at, t.v[k], t.drawn, mat, vf.times.x));
+        t.p[k] = drawn[k];
+        if (t.viewmodel) {
+            t.p[k] = instance_position(t.inst, deform_vertex(at, t.v[k], t.inst, mat, vf.times.x));
+            drawn[k] = warp_viewmodel(drawn[k]);
+        }
+        t.clip[k] = project(drawn[k]);
     }
+    // The camera (the origin) behind the drawn triangle's plane (counter-clockwise front).
+    t.back = dot(cross(drawn[1] - drawn[0], drawn[2] - drawn[0]), drawn[0]) > 0.0;
     return t;
 }
 
-// The triangle's vertices where they were last frame, in last frame's render space: deformed at
-// last frame's time, through last frame's transform (a frame instance's PrevInstance row; a
-// static's is its own), moved by the camera's motion.
+// The triangle's vertices where they were drawn last frame, in last frame's render space:
+// deformed at last frame's time, through last frame's transform (a frame instance's
+// PrevInstance row; a static's is its own), moved by the camera's motion; a viewmodel's then
+// warped by last frame's camera and parameters.
 void fetch_previous_positions(VisTriangle t, out float3 prev[3]) {
     GpuMaterial mat = materials[t.material];
     bool moving = t.instance >= vf.counts.y;
     PrevInstance pi = prev_instances[moving ? t.instance : 0];
     for (uint k = 0; k < 3; k++) {
-        float3 p = deform_vertex(vertex_position(t.v[k]), t.v[k], t.inst, mat, vf.times.y);
-        float3 at = moving ? rotate_by(pi.rot, p * pi.scale.xyz) + pi.pos.xyz : instance_position(t.inst, p);
+        float3 p = deform_vertex(vertex_position(t.v[k]), t.v[k], t.drawn, mat, vf.times.y);
+        float3 at = moving ? rotate_by(pi.rot, p * pi.scale.xyz) + pi.pos.xyz : instance_position(t.drawn, p);
         prev[k] = at + vf.prev_move.xyz;
+        if (t.viewmodel) {
+            prev[k] = warp_previous_viewmodel(prev[k]);
+        }
     }
 }
 

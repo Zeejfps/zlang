@@ -1,0 +1,173 @@
+// The atmosphere's view and checks (render step 7; engine/render_vk/PIPELINE.md, Sky).
+// --view sky: the demo's terrain from 1.7 m up, facing the sun's azimuth, looking 0.25 rad up,
+// with the game's afternoon look (engine/slice/terrain/look.ctx: its sun colour and intensity,
+// fog and exposure) and the sun where --sun-elevation and --sun-azimuth (degrees; azimuth from
+// north toward east) put it, the game's by default (38 degrees up, in the south-west);
+// --exposure X sets Frame.exposure (any view; twilight is far darker than day):
+//   render_demo --renderer vis --headless --view sky --sun-elevation 2 --shot sunset.png
+// --check-atmosphere (visibility): draws the frame with the sun at 60, 5, 70 and -4 degrees,
+// runs the probe (render_vk/vis/atmosphere.ctx's probe_atmosphere) after each, prints each check
+// against its expected value and fails (exit 1) past its limits.
+
+// The game's afternoon sun (engine/slice/terrain/look.ctx): normalize(-0.55, -0.62, 0.65).
+const GAME_SUN_ELEVATION: f32 = 38.09
+const GAME_SUN_AZIMUTH: f32 = 221.57
+
+// A decimal number with an optional leading minus.
+fn parse_signed_f32 { s: []u8 } -> ?f32 {
+    if s.len > 1 and s[0] == '-' {
+        let v = parse_f32{ s = s[1..] } ifnull { return null }
+        return -v
+    }
+    return parse_f32{ s }
+}
+
+// The unit vector toward a sun `elevation` degrees up at compass `azimuth` degrees.
+fn find_sun_direction { elevation: f32, azimuth: f32 } -> math::Vec3 {
+    let e = elevation * math::PI / 180.0
+    let a = azimuth * math::PI / 180.0
+    let c = math::cosf{ x = e }
+    return math::Vec3{ x = c * math::sinf{ x = a }, y = c * math::cosf{ x = a }, z = math::sinf{ x = e } }
+}
+
+// The sky view's camera: facing the sun's azimuth, 0.25 rad up.
+fn make_sky_fly { azimuth: f32 } -> Fly {
+    let x: f32 = 6.0
+    let y: f32 = 2.0
+    let z = scene::height_at{ cx = 0, cy = 0, x, y } + 1.7
+    return Fly{ pos = world::make_pos{ cx = 0, cy = 0, x, y, z }, yaw = -azimuth * math::PI / 180.0, pitch = 0.25 }
+}
+
+// The frame with the sky options: the sun where --sun-elevation and --sun-azimuth put it, and
+// in the sky view the game's look (its sun colour and intensity, fog, exposure).
+fn apply_sky_options { frame: render::Frame, opts: Options } -> render::Frame {
+    let mut f = frame
+    if opts.sky {
+        f.sun.color = render::Color{ r = 1.0, g = 0.86, b = 0.68, a = 1.0 }
+        f.sun.intensity = 3.0
+        f.fog = render::Fog{ color = render::color_from_srgb{ r = 186, g = 196, b = 206 }, density = 0.0025, height_falloff = 0.045, base_height = 10.0 }
+        f.exposure = 0.85
+    }
+    if opts.exposure is some{ value = e } { f.exposure = e }
+    if opts.sky or opts.sun_elevation != null or opts.sun_azimuth != null {
+        f.sun.direction = find_sun_direction{
+            elevation = opts.sun_elevation ifnull GAME_SUN_ELEVATION, azimuth = opts.sun_azimuth ifnull GAME_SUN_AZIMUTH,
+        }
+    }
+    return f
+}
+
+// The transmittance straight up from the ground for render::Atmosphere `a`, from its optical
+// depth in closed form: Rayleigh and Mie, sigma H (1 - e^(-top / H)); ozone, sigma x its tent's
+// area (the half width: two triangles of that base and height 1).
+fn find_zenith_transmittance { a: render::Atmosphere } -> math::Vec3 {
+    let top = a.top_radius - a.bottom_radius
+    let r = a.rayleigh_scale_height * (1.0 - math::expf{ x = -top / a.rayleigh_scale_height })
+    let m = (a.mie_scattering + a.mie_absorption) * a.mie_scale_height * (1.0 - math::expf{ x = -top / a.mie_scale_height })
+    let o = a.ozone_half_width
+    return math::Vec3{
+        x = math::expf{ x = -(a.rayleigh_scattering.r * r + m + a.ozone_absorption.r * o) },
+        y = math::expf{ x = -(a.rayleigh_scattering.g * r + m + a.ozone_absorption.g * o) },
+        z = math::expf{ x = -(a.rayleigh_scattering.b * r + m + a.ozone_absorption.b * o) },
+    }
+}
+
+fn find_luminance { c: math::Vec4 } -> f32 { return 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z }
+
+// Draws `frame` with the sun `elevation` degrees up (the game's azimuth) twice, then probes.
+fn probe_at { mut r: render::Renderer, frame: render::Frame, elevation: f32 } -> !rvk::AtmosphereProbe {
+    let mut f = frame
+    f.sun.direction = find_sun_direction{ elevation, azimuth = GAME_SUN_AZIMUTH }
+    for _ in 0..2 { try render::draw_frame{ &r, frame = f } }
+    return try rvk::probe_atmosphere{ b = &r }
+}
+
+fn count_bad { p: rvk::AtmosphereProbe } -> f32 {
+    let b = p.rows[rvk::PROBE_BAD]
+    return b.x + b.y + b.z + b.w
+}
+
+// --check-atmosphere: the numeric checks; true when every one is within its limits.
+fn check_atmosphere { mut io: Io, mut r: render::Renderer, frame: render::Frame } -> !bool {
+    let mut ok = true
+    let p60 = try probe_at{ &r, frame, elevation = 60.0 }
+    let p5 = try probe_at{ &r, frame, elevation = 5.0 }
+    let p70 = try probe_at{ &r, frame, elevation = 70.0 }
+    let pm4 = try probe_at{ &r, frame, elevation = -4.0 }
+
+    // Zenith transmittance at the ground against the closed form.
+    let want = find_zenith_transmittance{ a = frame.atmosphere }
+    let got = p60.rows[rvk::PROBE_ZENITH]
+    let ez = @max(@max(math::abs{ x = got.x / want.x - 1.0 }, math::abs{ x = got.y / want.y - 1.0 }), math::abs{ x = got.z / want.z - 1.0 })
+    let zen_ok = ez <= 0.01
+    _ = @fmt(&io, "atmosphere: zenith transmittance at the ground: expected ({:.4}, {:.4}, {:.4}) (closed-form optical depth), measured ({:.4}, {:.4}, {:.4}), worst {:.3}% off (limit 1%): {}\n",
+        want.x, want.y, want.z, got.x, got.y, got.z, ez * 100.0, if zen_ok { "PASS" } else { "FAIL" })
+    ok = ok and zen_ok
+
+    // Monotone in the zenith angle, 0 to 90 degrees.
+    let mut rise: f32 = 0.0
+    let mut rise_at: u32 = 0
+    for k in 0..90 {
+        let a = p60.rows[rvk::PROBE_ANGLES + k]
+        let b = p60.rows[rvk::PROBE_ANGLES + k + 1]
+        let up = @max(@max(b.x - a.x, b.y - a.y), b.z - a.z)
+        if up > rise {
+            rise = up
+            rise_at = k + 1
+        }
+    }
+    let mono_ok = rise <= 0.0
+    let h = p60.rows[rvk::PROBE_ANGLES + 90]
+    let t60 = p60.rows[rvk::PROBE_ANGLES + 60]
+    _ = @fmt(&io, "atmosphere: transmittance monotone in the zenith angle (0 to 90 degrees, 1-degree steps; largest rise {:.6} at {} degrees, limit 0): 60 degrees ({:.4}, {:.4}, {:.4}), horizon ({:.5}, {:.5}, {:.5}): {}\n",
+        rise, rise_at, t60.x, t60.y, t60.z, h.x, h.y, h.z, if mono_ok { "PASS" } else { "FAIL" })
+    ok = ok and mono_ok
+
+    // The multiple-scattering LUT's range.
+    let lo = p60.rows[rvk::PROBE_MS_MIN]
+    let hi = p60.rows[rvk::PROBE_MS_MAX]
+    let ms_ok = lo.x >= 0.0 and lo.y >= 0.0 and lo.z >= 0.0 and hi.z > 0.0001 and hi.x < 0.5 and hi.y < 0.5 and hi.z < 0.5
+    _ = @fmt(&io, "atmosphere: multiple-scattering LUT range: min ({:.6}, {:.6}, {:.6}), max ({:.5}, {:.5}, {:.5}) per unit illuminance (limits 0 .. 0.5, blue max over 1e-4): {}\n",
+        lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, if ms_ok { "PASS" } else { "FAIL" })
+    ok = ok and ms_ok
+
+    // Energy: the clear sky's zenith is darker than its horizon at noon.
+    let zl = find_luminance{ c = p70.rows[rvk::PROBE_SKY_ZENITH] }
+    let hl = find_luminance{ c = p70.rows[rvk::PROBE_SKY_HORIZON] }
+    let ratio = zl / @max(hl, 0.000001)
+    let energy_ok = ratio >= 0.15 and ratio <= 1.0
+    let up = p70.rows[rvk::PROBE_IRRADIANCE_UP]
+    _ = @fmt(&io, "atmosphere: sky luminance zenith / horizon (1 degree up, 32 azimuths) with the sun 70 degrees up: {:.4} / {:.4} = {:.3} (plausible 0.15 .. 1); sky light up ({:.3}, {:.3}, {:.3}): {}\n",
+        zl, hl, ratio, up.x, up.y, up.z, if energy_ok { "PASS" } else { "FAIL" })
+    ok = ok and energy_ok
+
+    // The sun's colour at 5 degrees against 60: redder by the transmittance.
+    let s5 = p5.rows[rvk::PROBE_SUN_LIGHT]
+    let s60 = p60.rows[rvk::PROBE_SUN_LIGHT]
+    let red = (s5.x / @max(s5.z, 0.000001)) / (s60.x / @max(s60.z, 0.000001))
+    let red_ok = red >= 4.0 and red <= 10.0
+    _ = @fmt(&io, "atmosphere: sun light at 5 degrees ({:.3}, {:.3}, {:.3}), at 60 ({:.3}, {:.3}, {:.3}): red/blue {:.2} times 60's (expected about 6.8 from the zenith depths and Kasten-Young air masses 10.3 and 1.15; limits 4 .. 10): {}\n",
+        s5.x, s5.y, s5.z, s60.x, s60.y, s60.z, red, if red_ok { "PASS" } else { "FAIL" })
+    ok = ok and red_ok
+
+    // No NaN, infinite or negative texel in any LUT, the sun at 60, 5, 70, -4 degrees.
+    let bad = count_bad{ p = p60 } + count_bad{ p = p5 } + count_bad{ p = p70 } + count_bad{ p = pm4 }
+    let smax = pm4.rows[rvk::PROBE_SKY_MAX]
+    let amax = p60.rows[rvk::PROBE_AERIAL_MAX]
+    _ = @fmt(&io, "atmosphere: NaN, infinite or negative LUT texels at 60, 5, 70, -4 degrees: {} (sky view's largest at -4: ({:.4}, {:.4}, {:.4}); aerial's at 60: ({:.4}, {:.4}, {:.4}, {:.4})): {}\n",
+        @as(u32, bad), smax.x, smax.y, smax.z, amax.x, amax.y, amax.z, amax.w, if bad == 0.0 { "PASS" } else { "FAIL" })
+    ok = ok and bad == 0.0
+
+    // The transmittance and multiple-scattering LUTs' cost: a frame whose atmosphere changed (its
+    // ground albedo) rebuilds them; the probe waits for it, so its times are the newest finished.
+    let mut changed = frame
+    changed.atmosphere.ground_albedo = render::Color{ r = 0.16, g = 0.16, b = 0.16, a = 1.0 }
+    try render::draw_frame{ &r, frame = changed }
+    _ = try rvk::probe_atmosphere{ b = &r }
+    let times = render::read_pass_times{ &r }
+    for k in 0..times.count {
+        let t = times.passes[k]
+        if t.name == "atmosphere_luts" { _ = @fmt(&io, "atmosphere: LUT rebuild atmosphere_luts {:.3} ms\n", t.ms) }
+    }
+    return ok
+}

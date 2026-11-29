@@ -1,0 +1,56 @@
+// The viewmodel rule (engine/render_vk/PIPELINE.md, Viewmodel), checked by run_all.sh on the
+// visibility path with --no-hud, once with --debug-view viewmodel (viewmodel pixels white,
+// everything else black) and once with --debug-view sun_shadow:
+//   mine_open, mine_wall      the carried lantern in the mine's chamber, then pressed against its
+//                             west wall with the same look: the viewmodel's pixels must be the
+//                             same (it is warped in front of the wall, never clipped by it)
+//   cabin_open, cabin_wall    the same in the cabin, against its back wall
+//   ground_bare, ground_lantern   open ground looking down, before the lantern and carrying it:
+//                             the viewmodel views equal (no flagged pixel: the hidden body is
+//                             never drawn, the viewmodel is above the screen), the sun_shadow
+//                             views differ by the hidden body's shadow
+// Shots go to engine/slice/out/viewmodel/ (run_all.sh moves them per run).
+
+// ---- the ground before the lantern
+teleport 0 0 36.0 18.0 ground
+step 10
+look 48 -50
+step 2
+shot engine/slice/out/viewmodel/ground_bare.png
+
+// ---- the lantern, then the mine's chamber: open, then against its west wall
+teleport -1 0 47.8 45.6 ground
+step 10
+face lantern
+press e
+expect has item_lantern 1
+look 180 0
+step 30
+shot engine/slice/out/viewmodel/mine_open.png
+hold w
+step 120
+release w
+step 30
+shot engine/slice/out/viewmodel/mine_wall.png
+
+// ---- the cabin: its middle, then against its back wall
+teleport 0 0 44.5 36.0 ground
+goto_pos 0 0 45.6 37.1 0.3
+goto_pos 0 0 48.5 40.0 0.4 600
+look 45 0
+step 30
+shot engine/slice/out/viewmodel/cabin_open.png
+hold w
+step 90
+release w
+step 30
+shot engine/slice/out/viewmodel/cabin_wall.png
+goto_pos 0 0 45.6 37.1 0.3 600
+goto_pos 0 0 43.0 34.5 0.5 600
+
+// ---- the ground again, carrying it
+teleport 0 0 36.0 18.0 ground
+step 30
+look 48 -50
+step 2
+shot engine/slice/out/viewmodel/ground_lantern.png

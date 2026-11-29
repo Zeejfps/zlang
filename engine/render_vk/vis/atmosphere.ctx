@@ -1,0 +1,299 @@
+// The sky's atmosphere (render step 7; PIPELINE.md, Sky; shaders/vis/atmosphere*.slang): Hillaire
+// 2020, ported from the MIT reference in engine/third_party/skyatmosphere-183ead5. Its LUTs, all
+// RGBA16F, in GENERAL, written by compute passes and read by the lighting pass (and any compute
+// pass of the visibility set) through atmosphere.slang:
+//   transmittance     256 x 64       per change of render::Atmosphere: height x zenith cosine
+//   multiple scatter   32 x 32       per change: the sun's zenith cosine x height (Psi_ms)
+//   sky view          192 x 108      per frame: the sky's radiance from the camera's altitude
+//   aerial            32 x 32 x 32   per frame: froxels over the view frustum to the far plane
+//   sky buffer        9 SH rows (the sky light, per frame), then the probe's rows
+// Passes (each timed, in record_vis before `lighting`): `atmosphere_luts` (transmittance, then
+// multiple scattering; only in frames whose Frame.atmosphere's LUT fields changed, and the
+// first), `sky_view`, `aerial`, `sky_light`.
+// Bindings of the visibility set: 50 the frame's AtmosphereFrame (uniform, per frame slot),
+// 51-54 the LUTs sampled, 55 the 2D LUTs' storage views [3], 56 the aerial volume's, 57 the sky
+// buffer.
+namespace rvk {
+    const TRANSMITTANCE_LUT_WIDTH: u32 = 256
+    const TRANSMITTANCE_LUT_HEIGHT: u32 = 64
+    const MULTISCATTER_LUT_SIZE: u32 = 32
+    const SKY_VIEW_LUT_WIDTH: u32 = 192
+    const SKY_VIEW_LUT_HEIGHT: u32 = 108
+    const AERIAL_VOLUME_SIZE: u32 = 32
+    const ATMOSPHERE_LUT_FORMAT: i32 = vk::FORMAT_R16G16B16A16_SFLOAT
+    // The sky buffer (float4 rows): the 9 SH coefficients, then from PROBE_FIRST_ROW the probe's.
+    const SKY_BUFFER_ROWS: u32 = 128
+    const PROBE_FIRST_ROW: u32 = 16
+    const PROBE_ROWS: u32 = 104
+    // atmosphere_probe.slang's rows (from PROBE_FIRST_ROW).
+    const PROBE_ZENITH: u32 = 0                    // the transmittance at the ground, straight up
+    const PROBE_ANGLES: u32 = 1                    // 91 rows: at zenith angles 0..90 degrees
+    const PROBE_MS_MIN: u32 = 92
+    const PROBE_MS_MAX: u32 = 93
+    const PROBE_BAD: u32 = 94                      // NaN, infinite or negative texels: transmittance, ms, sky view, aerial
+    const PROBE_SKY_ZENITH: u32 = 95
+    const PROBE_SKY_HORIZON: u32 = 96              // 1 degree up, the mean of 32 azimuths
+    const PROBE_SUN_LIGHT: u32 = 97
+    const PROBE_SUN_TRANSMITTANCE: u32 = 98
+    const PROBE_IRRADIANCE_UP: u32 = 99
+    const PROBE_SKY_MIN: u32 = 100
+    const PROBE_SKY_MAX: u32 = 101
+    const PROBE_AERIAL_MIN: u32 = 102
+    const PROBE_AERIAL_MAX: u32 = 103
+    // The atmosphere's lowest camera altitude (km): atmosphere.slang's PLANET_RADIUS_OFFSET.
+    const ATMOSPHERE_MIN_ALTITUDE: f32 = 0.01
+    // Not in engine/vk: VK_IMAGE_TYPE_3D, VK_IMAGE_VIEW_TYPE_3D.
+    const IMAGE_TYPE_3D: i32 = 2
+    const IMAGE_VIEW_TYPE_3D: i32 = 2
+
+    // shaders/vis/atmosphere.slang's AtmosphereFrame.
+    struct AtmosphereFrame {
+        rayleigh: math::Vec4,
+        mie_scattering: math::Vec4,
+        mie_extinction: math::Vec4,
+        mie_absorption: math::Vec4,
+        ozone: math::Vec4,
+        ozone_layers: math::Vec4,
+        ground_albedo: math::Vec4,
+        radii: math::Vec4,
+        sun: math::Vec4,
+        aerial: math::Vec4,
+        sun_dir: math::Vec4,
+    }
+
+    struct VisAtmosphere {
+        transmittance_pipeline: u64 = 0,
+        multiscatter_pipeline: u64 = 0,
+        sky_view_pipeline: u64 = 0,
+        aerial_pipeline: u64 = 0,
+        sky_light_pipeline: u64 = 0,
+        probe_pipeline: u64 = 0,
+        transmittance: Image = Image{ .. },
+        multiscatter: Image = Image{ .. },
+        sky_view: Image = Image{ .. },
+        aerial: Image = Image{ .. },               // 3D
+        sky: Buffer = Buffer{ .. },                // SH rows, the probe's rows
+        readback: Buffer = Buffer{ .. },           // the probe's rows, host-visible
+        frames: [2]Buffer = [Buffer{ .. }, Buffer{ .. }], // AtmosphereFrame per frame slot, host-visible
+        built: ?render::Atmosphere = null,         // what the transmittance and multiple-scattering LUTs hold
+        rebuild: bool = true,                      // this frame recomputes them
+        last_slot: u32 = 0,                        // the slot written last (the probe's)
+    }
+
+    // The probe's rows (atmosphere_probe.slang), read back by probe_atmosphere.
+    struct AtmosphereProbe { rows: [104]math::Vec4 }
+
+    fn create_vis_atmosphere { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
+        let mut g = b.gpu
+        let a = &b.vis.atmosphere
+        let layout = b.vis.layout
+        a.transmittance_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/atmosphere_transmittance.comp.spv", layout }
+        a.multiscatter_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/atmosphere_multiscatter.comp.spv", layout }
+        a.sky_view_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/atmosphere_sky_view.comp.spv", layout }
+        a.aerial_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/atmosphere_aerial.comp.spv", layout }
+        a.sky_light_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/atmosphere_sky_light.comp.spv", layout }
+        a.probe_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/atmosphere_probe.comp.spv", layout }
+        let usage = vk::IMAGE_USAGE_STORAGE | vk::IMAGE_USAGE_SAMPLED
+        a.transmittance = try create_image{ vkc = &g, d = &b.dev, width = TRANSMITTANCE_LUT_WIDTH, height = TRANSMITTANCE_LUT_HEIGHT, format = ATMOSPHERE_LUT_FORMAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        a.multiscatter = try create_image{ vkc = &g, d = &b.dev, width = MULTISCATTER_LUT_SIZE, height = MULTISCATTER_LUT_SIZE, format = ATMOSPHERE_LUT_FORMAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        a.sky_view = try create_image{ vkc = &g, d = &b.dev, width = SKY_VIEW_LUT_WIDTH, height = SKY_VIEW_LUT_HEIGHT, format = ATMOSPHERE_LUT_FORMAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        a.aerial = try create_volume{ vkc = &g, d = &b.dev, size = AERIAL_VOLUME_SIZE, format = ATMOSPHERE_LUT_FORMAT, usage }
+        let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
+        let rows = @as(u64, SKY_BUFFER_ROWS) * 16
+        a.sky = try create_buffer{ vkc = &g, d = &b.dev, size = rows, usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_SRC | vk::BUFFER_USAGE_TRANSFER_DST, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
+        a.readback = try create_buffer{ vkc = &g, d = &b.dev, size = rows, usage = vk::BUFFER_USAGE_TRANSFER_DST, want = host, prefer = vk::MEMORY_PROPERTY_HOST_CACHED }
+        let cmd = try begin_once{ vkc = &g, d = &b.dev }
+        // The first frame's sky view reads the sky light of the frame before: none yet.
+        vk::vkCmdFillBuffer{ vk = &g, cmd, dst = a.sky.buffer, offset = 0, size = rows, data = 0 }
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
+        }
+        for im in [a.transmittance.image, a.multiscatter.image, a.sky_view.image, a.aerial.image] {
+            record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+                image = im, new_layout = vk::IMAGE_LAYOUT_GENERAL,
+                src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
+                dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE, ..
+            } }
+        }
+        try end_once{ vkc = &g, d = &b.dev }
+        for i in 0..FRAMES_IN_FLIGHT {
+            a.frames[i] = try create_buffer{ vkc = &g, d = &b.dev, size = @as(u64, @size_of(AtmosphereFrame)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+        }
+        a.built = null
+        a.rebuild = true
+    }
+
+    // A device-local 3D image, `size` texels a side, one level, with a 3D view.
+    fn create_volume { mut vkc: vk::Vk, d: *Device, size: u32, format: i32, usage: u32 } -> !Image {
+        let mut im = Image{ format, width = size, height = size, levels = 1, .. }
+        let info = vk::ImageCreateInfo{ image_type = IMAGE_TYPE_3D, format, extent = vk::Extent3D{ width = size, height = size, depth = size }, mip_levels = 1, usage, .. }
+        try vk::check{ call = "vkCreateImage", result = vk::vkCreateImage{ vk = &vkc, device = d.device, create_info = &info, allocator = null, image = &im.image } }
+        let mut req: vk::MemoryRequirements
+        vk::vkGetImageMemoryRequirements{ vk = &vkc, device = d.device, image = im.image, requirements = &req }
+        let kind = try find_memory_type{ d, bits = req.memory_type_bits, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
+        let alloc_info = vk::MemoryAllocateInfo{ allocation_size = req.size, memory_type_index = kind, .. }
+        try vk::check{ call = "vkAllocateMemory", result = vk::vkAllocateMemory{ vk = &vkc, device = d.device, allocate_info = &alloc_info, allocator = null, memory = &im.memory } }
+        try vk::check{ call = "vkBindImageMemory", result = vk::vkBindImageMemory{ vk = &vkc, device = d.device, image = im.image, memory = im.memory, offset = 0 } }
+        let vinfo = vk::ImageViewCreateInfo{
+            image = im.image, view_type = IMAGE_VIEW_TYPE_3D, format,
+            subresource_range = vk::ImageSubresourceRange{ aspect_mask = vk::IMAGE_ASPECT_COLOR, level_count = 1, .. }, ..
+        }
+        try vk::check{ call = "vkCreateImageView", result = vk::vkCreateImageView{ vk = &vkc, device = d.device, create_info = &vinfo, allocator = null, view = &im.view } }
+        return im
+    }
+
+    // Slot `slot`'s set: bindings 50-57.
+    fn write_atmosphere_bindings { mut b: Backend, set: u64, slot: u32 } {
+        let a = b.vis.atmosphere
+        let si = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE
+        let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
+        let general = vk::IMAGE_LAYOUT_GENERAL
+        write_vis_buffer{ &b, set, binding = 50, kind = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, buffer = a.frames[slot].buffer }
+        write_vis_image{ &b, set, binding = 51, element = 0, kind = si, view = a.transmittance.view, layout = general, sampler = 0 }
+        write_vis_image{ &b, set, binding = 52, element = 0, kind = si, view = a.multiscatter.view, layout = general, sampler = 0 }
+        write_vis_image{ &b, set, binding = 53, element = 0, kind = si, view = a.sky_view.view, layout = general, sampler = 0 }
+        write_vis_image{ &b, set, binding = 54, element = 0, kind = si, view = a.aerial.view, layout = general, sampler = 0 }
+        write_vis_image{ &b, set, binding = 55, element = 0, kind = st, view = a.transmittance.view, layout = general, sampler = 0 }
+        write_vis_image{ &b, set, binding = 55, element = 1, kind = st, view = a.multiscatter.view, layout = general, sampler = 0 }
+        write_vis_image{ &b, set, binding = 55, element = 2, kind = st, view = a.sky_view.view, layout = general, sampler = 0 }
+        write_vis_image{ &b, set, binding = 56, element = 0, kind = st, view = a.aerial.view, layout = general, sampler = 0 }
+        write_vis_buffer{ &b, set, binding = 57, kind = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER, buffer = a.sky.buffer }
+    }
+
+    fn destroy_vis_atmosphere { mut b: Backend } {
+        let mut g = b.gpu
+        let d = &b.dev
+        let a = &b.vis.atmosphere
+        for p in [a.transmittance_pipeline, a.multiscatter_pipeline, a.sky_view_pipeline, a.aerial_pipeline, a.sky_light_pipeline, a.probe_pipeline] {
+            if p != 0 { vk::vkDestroyPipeline{ vk = &g, device = d.device, pipeline = p, allocator = null } }
+        }
+        for im in [a.transmittance, a.multiscatter, a.sky_view, a.aerial] { destroy_image{ vkc = &g, d, im } }
+        destroy_buffer{ vkc = &g, d, b = a.sky }
+        destroy_buffer{ vkc = &g, d, b = a.readback }
+        for f in a.frames { destroy_buffer{ vkc = &g, d, b = f } }
+        b.vis.atmosphere = VisAtmosphere{ .. }
+    }
+
+    // Whether the transmittance and multiple-scattering LUTs made for `a` hold for `b` (the
+    // fields they depend on are equal).
+    fn is_same_atmosphere_lut { a: render::Atmosphere, b: render::Atmosphere } -> bool {
+        return a.bottom_radius == b.bottom_radius and a.top_radius == b.top_radius
+            and a.rayleigh_scattering.r == b.rayleigh_scattering.r and a.rayleigh_scattering.g == b.rayleigh_scattering.g
+            and a.rayleigh_scattering.b == b.rayleigh_scattering.b and a.rayleigh_scale_height == b.rayleigh_scale_height
+            and a.mie_scattering == b.mie_scattering and a.mie_absorption == b.mie_absorption and a.mie_scale_height == b.mie_scale_height
+            and a.ozone_absorption.r == b.ozone_absorption.r and a.ozone_absorption.g == b.ozone_absorption.g
+            and a.ozone_absorption.b == b.ozone_absorption.b and a.ozone_peak == b.ozone_peak and a.ozone_half_width == b.ozone_half_width
+            and a.ground_albedo.r == b.ground_albedo.r and a.ground_albedo.g == b.ground_albedo.g and a.ground_albedo.b == b.ground_albedo.b
+    }
+
+    // The frame's AtmosphereFrame into slot `slot`'s uniform: the atmosphere in the shaders' units
+    // (densities as exponents per km, the ozone tent as two linear layers), the camera's altitude
+    // (km above Atmosphere.ground_level, at least ATMOSPHERE_MIN_ALTITUDE), the sun above the
+    // atmosphere (pi x Frame.sun colour x intensity x sun_scale: an illuminance in the units in
+    // which a white Lambert surface's radiance is the sun's colour x intensity x n.l), the
+    // aerial volume's depth (the far plane). Marks the LUTs for rebuilding when their fields
+    // changed.
+    fn write_atmosphere_frame { mut b: Backend, frame: render::Frame, slot: u32 } {
+        let a = frame.atmosphere
+        let at = &b.vis.atmosphere
+        if at.built is some{ value = built } {
+            at.rebuild = not is_same_atmosphere_lut{ a = built, b = a }
+        } else {
+            at.rebuild = true
+        }
+        at.last_slot = slot
+        let mie_extinction = a.mie_scattering + a.mie_absorption
+        let altitude = @max((frame.camera.pos.z - a.ground_level) * 0.001, ATMOSPHERE_MIN_ALTITUDE)
+        let sun = frame.sun
+        let e = math::PI * sun.intensity * a.sun_scale
+        let outdoor = 1.0 - math::clamp{ x = frame.interior, lo = 0.0, hi = 1.0 }
+        let dir = math::vec3::normalize{ v = sun.direction }
+        let far = frame.camera.far * 0.001
+        let mut f: AtmosphereFrame
+        f.rayleigh = v4{ x = a.rayleigh_scattering.r, y = a.rayleigh_scattering.g, z = a.rayleigh_scattering.b, w = -1.0 / a.rayleigh_scale_height }
+        f.mie_scattering = v4{ x = a.mie_scattering, y = a.mie_scattering, z = a.mie_scattering, w = -1.0 / a.mie_scale_height }
+        f.mie_extinction = v4{ x = mie_extinction, y = mie_extinction, z = mie_extinction, w = a.mie_g }
+        f.mie_absorption = v4{ x = a.mie_absorption, y = a.mie_absorption, z = a.mie_absorption, w = a.multiple_scattering }
+        f.ozone = v4{ x = a.ozone_absorption.r, y = a.ozone_absorption.g, z = a.ozone_absorption.b, w = a.ozone_peak }
+        let hw = a.ozone_half_width
+        f.ozone_layers = v4{ x = 1.0 / hw, y = 1.0 - a.ozone_peak / hw, z = -1.0 / hw, w = 1.0 + a.ozone_peak / hw }
+        f.ground_albedo = v4{ x = a.ground_albedo.r, y = a.ground_albedo.g, z = a.ground_albedo.b, w = a.sun_angular_radius }
+        f.radii = v4{ x = a.bottom_radius, y = a.top_radius, z = altitude, w = a.aerial_scale }
+        f.sun = v4{ x = sun.color.r * e, y = sun.color.g * e, z = sun.color.b * e, w = outdoor }
+        f.aerial = v4{ x = far, y = far / @as(f32, AERIAL_VOLUME_SIZE), z = a.sun_scale, w = 0.0 }
+        f.sun_dir = v4{ x = dir.x, y = dir.y, z = dir.z, w = 0.0 }
+        if at.frames[slot].mapped is some{ value = m } { @cast(*mut AtmosphereFrame, m).* = f }
+        if at.rebuild { at.built = a }
+    }
+
+    // The atmosphere's passes, before the lighting: the transmittance and multiple-scattering
+    // LUTs when they must be rebuilt, then the sky view, the aerial volume and the sky light.
+    // Leaves every write visible to the compute passes after.
+    fn record_atmosphere { mut b: Backend, cmd: u64, set: u64 } {
+        let mut g = b.gpu
+        let a = b.vis.atmosphere
+        let cs = vk::PIPELINE_STAGE_2_COMPUTE_SHADER
+        // Last frame's lighting read what these passes rewrite.
+        record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_NONE, dst_stage = cs, dst_access = vk::ACCESS_2_SHADER_WRITE }
+        if a.rebuild {
+            let t = begin_pass_time{ &b, cmd, name = "atmosphere_luts" }
+            bind_vis_compute{ &b, cmd, pipeline = a.transmittance_pipeline, set }
+            vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = TRANSMITTANCE_LUT_WIDTH / 8, group_count_y = TRANSMITTANCE_LUT_HEIGHT / 8, group_count_z = 1 }
+            record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = vk::ACCESS_2_SHADER_READ }
+            bind_vis_compute{ &b, cmd, pipeline = a.multiscatter_pipeline, set }
+            vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = MULTISCATTER_LUT_SIZE, group_count_y = MULTISCATTER_LUT_SIZE, group_count_z = 1 }
+            record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = vk::ACCESS_2_SHADER_READ }
+            end_pass_time{ &b, cmd, scope = t }
+        }
+        let t_sky = begin_pass_time{ &b, cmd, name = "sky_view" }
+        bind_vis_compute{ &b, cmd, pipeline = a.sky_view_pipeline, set }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = SKY_VIEW_LUT_WIDTH / 8, group_count_y = (SKY_VIEW_LUT_HEIGHT + 7) / 8, group_count_z = 1 }
+        record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = vk::ACCESS_2_SHADER_READ }
+        end_pass_time{ &b, cmd, scope = t_sky }
+        let t_aerial = begin_pass_time{ &b, cmd, name = "aerial" }
+        bind_vis_compute{ &b, cmd, pipeline = a.aerial_pipeline, set }
+        let groups = AERIAL_VOLUME_SIZE / 4
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = groups, group_count_y = groups, group_count_z = groups }
+        end_pass_time{ &b, cmd, scope = t_aerial }
+        let t_light = begin_pass_time{ &b, cmd, name = "sky_light" }
+        bind_vis_compute{ &b, cmd, pipeline = a.sky_light_pipeline, set }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = 1, group_count_y = 1, group_count_z = 1 }
+        record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = vk::ACCESS_2_SHADER_READ }
+        end_pass_time{ &b, cmd, scope = t_light }
+    }
+
+    // The atmosphere's numeric checks (render_demo --check-atmosphere): waits for the GPU, runs
+    // atmosphere_probe.slang on the newest frame's LUTs and parameters, and reads its rows back.
+    fn probe_atmosphere { mut b: Backend } -> !AtmosphereProbe {
+        let mut g = b.gpu
+        let d = &b.dev
+        let a = b.vis.atmosphere
+        try vk::check{ call = "vkDeviceWaitIdle", result = vk::vkDeviceWaitIdle{ vk = &g, device = d.device } }
+        let set = b.vis.slots[a.last_slot].set
+        let cmd = try begin_once{ vkc = &g, d }
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, src_access = vk::ACCESS_2_SHADER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
+        }
+        bind_vis_compute{ &b, cmd, pipeline = a.probe_pipeline, set }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = 1, group_count_y = 1, group_count_z = 1 }
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_READ,
+        }
+        let region = vk::BufferCopy{ src_offset = @as(u64, PROBE_FIRST_ROW) * 16, dst_offset = 0, size = @as(u64, PROBE_ROWS) * 16 }
+        vk::vkCmdCopyBuffer{ vk = &g, cmd, src = a.sky.buffer, dst = a.readback.buffer, region_count = 1, regions = &region }
+        record_buffer_barrier{
+            vkc = &g, cmd, buffer = a.readback.buffer, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_HOST, dst_access = vk::ACCESS_2_HOST_READ,
+        }
+        try end_once{ vkc = &g, d }
+        let mut probe = AtmosphereProbe{ rows = [math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 }; 104] }
+        if a.readback.mapped is some{ value = p } {
+            let rows = @slice(@cast(*mut math::Vec4, p), @as(usize, PROBE_ROWS))
+            for i in 0..PROBE_ROWS { probe.rows[i] = rows[i] }
+        }
+        return probe
+    }
+}

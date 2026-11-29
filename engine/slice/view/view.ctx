@@ -23,13 +23,29 @@ namespace view {
     const INTERIOR_EXPOSURE: f32 = 3.2
     // Above this interior factor the eye is inside: static meshes drop their baked sky light.
     const INSIDE: f32 = 0.98
-    // Where a carried light's handle is, from the eye: right, forward, down (meters); the size it
-    // is drawn at, and its height (the handle's top above its base, at size 1).
-    const HAND_RIGHT: f32 = 0.50
-    const HAND_FORWARD: f32 = 0.95
-    const HAND_DOWN: f32 = 0.33
-    const CARRY_SCALE: f32 = 0.55
+    // A carried light is drawn as a viewmodel (render::Instance.viewmodel) and stands in the world
+    // as its hidden body (render::Instance.hidden), each hanging from its own handle, from the
+    // eye: right, forward, down (meters), at its own size; CARRY_HEIGHT is the handle's top above
+    // the base at size 1 (parts without a socket node). The viewmodel is seen through
+    // VIEWMODEL_FOV_Y (50 degrees against the camera's 63: it reads larger and less stretched at
+    // the screen's edge; its numbers are the old 0.5, 0.95, 0.33 and 0.55 scaled to keep its
+    // place and about its size on screen, 14 % of the height) and squeezed VIEWMODEL_DEPTH toward
+    // the eye: its 0.8 to 1.06 m become 0.14 to 0.19 m, in front of any wall the player's 0.35 m
+    // capsule can touch. The body is the lantern at its own size where a hand holds it, low and
+    // close: its light (at the body) stays within the capsule's radius, so it never ends up
+    // behind a wall the player stands against; it casts the lantern's shadows, and the viewmodel
+    // is lit there (README.md, Decisions).
+    const HAND_RIGHT: f32 = 0.36
+    const HAND_FORWARD: f32 = 0.90
+    const HAND_DOWN: f32 = 0.24
+    const CARRY_SCALE: f32 = 0.36
+    const BODY_RIGHT: f32 = 0.24
+    const BODY_FORWARD: f32 = 0.10
+    const BODY_DOWN: f32 = 0.60
+    const BODY_SCALE: f32 = 1.0
     const CARRY_HEIGHT: f32 = 0.31
+    const VIEWMODEL_FOV_Y: f32 = 0.8727
+    const VIEWMODEL_DEPTH: f32 = 0.18
     // An NPC who can talk faces the viewer within FACE_NEAR m, and starts turning at FACE_FAR m.
     const FACE_NEAR: f32 = 4.0
     const FACE_FAR: f32 = 6.0
@@ -64,6 +80,8 @@ namespace view {
             instances = try list::take{ list = &instances },
             lights = try list::take{ list = &lights },
             hud,
+            viewmodel = render::Viewmodel{ fov_y = VIEWMODEL_FOV_Y, depth_scale = VIEWMODEL_DEPTH },
+            ..
         }
     }
 
@@ -225,7 +243,7 @@ namespace view {
                 pos = blend_pos{ a = l.prev_pos, b = l.pos, t = alpha },
                 color = make_light_color{ c = l.color },
                 intensity = l.intensity * find_flicker{ world, id = l.id, tick, alpha },
-                radius = l.radius,
+                radius = l.radius, ..
             } }
         }
     }
@@ -261,10 +279,12 @@ namespace view {
         return best
     }
 
-    // A held item with a light hangs from the player's hand, low and right at arm's length,
-    // drawn at CARRY_SCALE (a viewmodel's size), glowing and lighting the way; collect_lights
-    // has none for held items. Walking swings it from its handle: a pure function of the clock
-    // and the Mover's velocity.
+    // A held item with a light hangs from the player's hand, glowing and lighting the way;
+    // collect_lights has none for held items. Drawn as a viewmodel (warped in view space: it
+    // never pokes through a wall) at HAND_* and CARRY_SCALE; in the world it is its hidden body
+    // (the same meshes at BODY_* and BODY_SCALE), which casts its shadows, holds its light and is
+    // where the viewmodel is lit. Walking swings both from their handles: a pure function of the
+    // clock and the Mover's velocity.
     fn add_carried {
         world: game::World, assets: Assets, eye: View, tick: u64, alpha: f32,
         mut instances: list::List(render::Instance, arena::Arena), mut lights: list::List(render::PointLight, arena::Arena),
@@ -272,43 +292,64 @@ namespace view {
         let id = find_carried{ world } ifnull { return }
         let inst = data::get_row{ table = world.now.instances, id } ifnull { return }
         let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { return }
-        let forward = math::Vec3{ x = math::cosf{ x = eye.yaw }, y = math::sinf{ x = eye.yaw }, z = 0.0 }
-        let right = math::Vec3{ x = forward.y, y = -forward.x, z = 0.0 }
-        // The walk: 0 standing, 1 at walking speed (more running); the step's phase.
+        // The walk: 0 standing, 1 at walking speed (more running).
         let mut walk: f32 = 0.0
         if data::get_row{ table = world.now.movers, id = world.player } is some{ value = m } {
             let v = math::sqrtf{ x = m.velocity.x * m.velocity.x + m.velocity.y * m.velocity.y }
             walk = math::clamp{ x = v / world.defs.player.walk_speed, lo = 0.0, hi = 1.6 }
         }
-        // 1.9 steps a second: whole cycles in 36000 ticks.
-        let phase = (@as(f32, tick % 36000) + alpha) / 36000.0 * math::TAU * 1140.0
-        let side = HAND_RIGHT + 0.022 * walk * math::sinf{ x = phase }
-        let lift = -HAND_DOWN + 0.014 * walk * math::sinf{ x = 2.0 * phase }
-        let d = math::vec3::add{ a = math::vec3::scale{ v = right, s = side }, b = math::vec3::scale{ v = forward, s = HAND_FORWARD } }
-        // The handle, where the hand holds it; the body swings below it about the view's axis.
-        let handle = world::offset_pos{ p = eye.pos, d = math::Vec3{ x = d.x, y = d.y, z = lift } }
-        let yaw = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = eye.yaw }
-        let swing = math::quat::from_axis_angle{ axis = forward, angle = 0.16 * walk * math::sinf{ x = phase + 0.6 } }
-        let rot = math::quat::mul{ a = swing, b = yaw }
         // The mesh hangs from its socket (a model's socket node; parts: CARRY_HEIGHT up its axis).
         let held: ?DefMesh = if def.mesh != data::NONE { find_def_mesh{ assets, mesh_def = def.mesh } } else { null }
         let socket = if held is some{ value = dm } { dm.socket } else { math::Vec3{ x = 0.0, y = 0.0, z = CARRY_HEIGHT } }
-        let pos = world::offset_pos{ p = handle, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = socket, s = -CARRY_SCALE } } }
+        let shown = find_carry_pose{ eye, tick, alpha, walk, socket, hand = math::Vec3{ x = HAND_RIGHT, y = HAND_FORWARD, z = HAND_DOWN }, scale = CARRY_SCALE }
+        let body = find_carry_pose{ eye, tick, alpha, walk, socket, hand = math::Vec3{ x = BODY_RIGHT, y = BODY_FORWARD, z = BODY_DOWN }, scale = BODY_SCALE }
         let flicker = find_flicker{ world, id, tick, alpha }
         if held is some{ value = dm } {
+            // The world body first (no id: it isn't drawn, so it has no motion vectors), then the
+            // viewmodel. The forward path draws the viewmodel as a plain instance and leaves the
+            // body out: its old look (no shadow in the hand).
             let first = instances.len
-            try add_mesh{ assets, dm, entity = id, pos, pose = Pose{ body = rot, head = rot }, glow = flicker, sky = 1.0, lit = true, &instances }
-            // In the hand it is too close for the sun's shadow map: it would shade the view.
-            for &x in list::items{ list = instances }[first..] {
+            try add_mesh{ assets, dm, entity = id, pos = body.pos, pose = Pose{ body = body.rot, head = body.rot }, glow = flicker, sky = 1.0, lit = true, &instances }
+            let middle = instances.len
+            for &x in list::items{ list = instances }[first..middle] {
+                x.hidden = true
+                x.id = 0
+                x.scale = math::vec3::splat{ s = BODY_SCALE }
+            }
+            try add_mesh{ assets, dm, entity = id, pos = shown.pos, pose = Pose{ body = shown.rot, head = shown.rot }, glow = flicker, sky = 1.0, lit = true, &instances }
+            for &x in list::items{ list = instances }[middle..] {
+                x.viewmodel = true
                 x.casts_shadow = false
                 x.scale = math::vec3::splat{ s = CARRY_SCALE }
             }
         }
         try list::push{ list = &lights, item = render::PointLight{
-            pos = world::offset_pos{ p = pos, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = def.light.at, s = CARRY_SCALE } } },
+            pos = world::offset_pos{ p = body.pos, d = math::quat::rotate{ q = body.rot, v = math::vec3::scale{ v = def.light.at, s = BODY_SCALE } } },
             color = make_light_color{ c = def.light.color },
             intensity = def.light.intensity * flicker,
-            radius = def.light.radius,
+            radius = def.light.radius, ..
         } }
+    }
+
+    struct CarryPose { pos: world::Pos, rot: math::Quat }
+
+    // A carried mesh's pose: its handle `hand` (right, forward, down from the eye, turned with the
+    // yaw), at `scale`, hanging from its `socket`. Walking (0..1.6) moves the handle sideways and
+    // up (amplitudes in proportion to its reach) and swings the mesh about the view's axis.
+    fn find_carry_pose { eye: View, tick: u64, alpha: f32, walk: f32, socket: math::Vec3, hand: math::Vec3, scale: f32 } -> CarryPose {
+        let forward = math::Vec3{ x = math::cosf{ x = eye.yaw }, y = math::sinf{ x = eye.yaw }, z = 0.0 }
+        let right = math::Vec3{ x = forward.y, y = -forward.x, z = 0.0 }
+        // 1.9 steps a second: whole cycles in 36000 ticks.
+        let phase = (@as(f32, tick % 36000) + alpha) / 36000.0 * math::TAU * 1140.0
+        let reach = hand.y
+        let side = hand.x + 0.018 * reach * walk * math::sinf{ x = phase }
+        let lift = -hand.z + 0.011 * reach * walk * math::sinf{ x = 2.0 * phase }
+        let d = math::vec3::add{ a = math::vec3::scale{ v = right, s = side }, b = math::vec3::scale{ v = forward, s = reach } }
+        // The handle, where the hand holds it; the mesh swings below it about the view's axis.
+        let handle = world::offset_pos{ p = eye.pos, d = math::Vec3{ x = d.x, y = d.y, z = lift } }
+        let yaw = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = eye.yaw }
+        let swing = math::quat::from_axis_angle{ axis = forward, angle = 0.16 * walk * math::sinf{ x = phase + 0.6 } }
+        let rot = math::quat::mul{ a = swing, b = yaw }
+        return CarryPose{ pos = world::offset_pos{ p = handle, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = socket, s = -scale } } }, rot }
     }
 }

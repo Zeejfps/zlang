@@ -62,8 +62,11 @@ namespace render {
     enum ShadingModel: u8 { default, foliage, skin, terrain, unlit }
 
     // opaque; mask: alpha-tested against alpha_cutoff in the ID pass; blend: drawn by the
-    // forward+ transparents pass (render step 3b): the opaque path skips it and counts it
-    // (Stats.blend_meshlets).
+    // forward+ transparent pass after the deferred lighting, sorted back to front, lit by the
+    // same lights (render_vk/PIPELINE.md, Transparents): glass, a Fresnel-weighted reflection
+    // over a transmission tinted by the base colour; opacity = base colour alpha x the colour
+    // texture's x the vertex colour's; counted in Stats.transparent_meshlets. Blend materials
+    // cast no shadow.
     enum AlphaMode: u8 { opaque, mask, blend }
 
     // A material: data, read by one material library (shaders/vis/material.slang). The base
@@ -128,6 +131,35 @@ namespace render {
     // e^(-height_falloff * h) above it.
     struct Fog { color: Color, density: f32 = 0.0, height_falloff: f32 = 0.05, base_height: f32 = 0.0 }
 
+    // The sky's atmosphere, drawn by the visibility path (render step 7; render_vk/PIPELINE.md,
+    // Sky): Hillaire 2020's model, Earth's by default (the reference's values). Lengths in km;
+    // scattering and absorption per km at the ground, thinning exponentially with height (ozone:
+    // a tent about its peak). It makes the sky, the sun's colour at the ground, the aerial
+    // perspective and the sky light. The forward path ignores it.
+    struct Atmosphere {
+        bottom_radius: f32 = 6360.0,               // the planet's radius (km)
+        top_radius: f32 = 6460.0,                  // the atmosphere's top (km)
+        rayleigh_scattering: Color = Color{ r = 0.005802, g = 0.013558, b = 0.0331, a = 1.0 }, // 1/km at the ground
+        rayleigh_scale_height: f32 = 8.0,          // km
+        mie_scattering: f32 = 0.003996,            // 1/km at the ground (grey)
+        mie_absorption: f32 = 0.000444,            // 1/km at the ground
+        mie_scale_height: f32 = 1.2,               // km
+        mie_g: f32 = 0.8,                          // the Mie phase function's asymmetry
+        ozone_absorption: Color = Color{ r = 0.00065, g = 0.001881, b = 0.000085, a = 1.0 }, // 1/km at its peak
+        ozone_peak: f32 = 25.0,                    // km
+        ozone_half_width: f32 = 15.0,              // km: none this far below and above the peak
+        // The planet's ground: what shows below the horizon past the scene's edge, and the light
+        // the sky light gets from below.
+        ground_albedo: Color = Color{ r = 0.15, g = 0.15, b = 0.15, a = 1.0 },
+        ground_level: f32 = 0.0,                   // world z (m) of the planet's surface: the camera's altitude is its z above it
+        multiple_scattering: f32 = 1.0,            // the multiple-scattering LUT's weight (0: single scattering)
+        sun_angular_radius: f32 = 0.004675,        // the sun's disc (rad)
+        // Frame.sun's colour x intensity is the sun above the atmosphere times this: the units
+        // in which the afternoon's sunlight at the ground stays the forward path's.
+        sun_scale: f32 = 1.25,
+        aerial_scale: f32 = 48.0,                  // aerial perspective's distances times this (the depth cue's strength)
+    }
+
     // A mesh placed in the world.
     struct Instance {
         mesh: MeshId,
@@ -138,14 +170,31 @@ namespace render {
         emissive: f32 = 0.0,                       // scales its materials' emission; the default material: adds albedo * emissive
         casts_shadow: bool = true,                 // drawn into the sun's shadow map
         occluder: bool = false,                    // big and opaque (terrain): drawn first, to cull what it hides
+        // Drawn in view space (render_vk/PIPELINE.md, Viewmodel): through its own field of view,
+        // its depth squeezed toward the camera (Frame.viewmodel), so it never clips into the
+        // world; not in the RT scene. Lit where its transform puts it: give it a `hidden` twin
+        // (same mesh, same transform) to cast its shadows there. The forward path draws it as a
+        // plain instance.
+        viewmodel: bool = false,
+        // In the RT scene only (shadows, bounce light), never drawn: a viewmodel's world body.
+        // The forward path leaves it out.
+        hidden: bool = false,
         // A stable identity for motion vectors: the visibility path takes last frame's transform
         // of the frame instance with the same id (0: none; it then moves with the camera only).
         // The retained statics never move and need none.
         id: u64 = 0,
     }
 
-    // A point light: `color` times `intensity`, reaching zero at `radius` meters.
-    struct PointLight { pos: world::Pos, color: Color, intensity: f32 = 1.0, radius: f32 = 10.0 }
+    // A point light: `color` times `intensity`, reaching zero at `radius` meters. `casts_shadows`:
+    // the visibility path traces shadow rays toward it (the forward path has no point-light
+    // shadows).
+    struct PointLight { pos: world::Pos, color: Color, intensity: f32 = 1.0, radius: f32 = 10.0, casts_shadows: bool = true }
+
+    // How Instance.viewmodel instances are drawn (render_vk/PIPELINE.md, Viewmodel): seen through
+    // a vertical field of view of `fov_y` radians instead of the camera's, and moved toward the
+    // camera by `depth_scale` (every view-space coordinate times it: the same picture, nearer),
+    // so they stay in front of whatever the camera touches.
+    struct Viewmodel { fov_y: f32 = 0.8727, depth_scale: f32 = 0.22 }
 
     // HUD items, drawn over the finished frame in order, in output pixels from its top-left
     // corner (output_size gives the size). Colours blend by their alpha. Text is the built-in
@@ -205,6 +254,8 @@ namespace render {
         instances: []Instance,
         lights: []PointLight,                      // forward: the 8 nearest the camera; visibility: all (up to MAX_LIGHTS)
         hud: []HudItem,
+        viewmodel: Viewmodel = Viewmodel{ .. },    // how viewmodel instances are drawn
+        atmosphere: Atmosphere = Atmosphere{ .. }, // the visibility path's sky, sun colour, aerial perspective and sky light
     }
 
     // Which pipeline draws (engine/render_vk/PIPELINE.md, Two paths): `forward`, the reference, or
@@ -227,17 +278,23 @@ namespace render {
     // ray from the camera per pixel into the RT scene, shaded by its hit's geometric normal and
     // instance: the TLAS seen as the raster sees the scene), rt_depth_error (that ray's distance
     // against the raster depth: green within the tolerance, red past it, blue left out: sky,
-    // swaying foliage, silhouettes; counted in Stats.depth_*).
+    // swaying foliage, silhouettes, viewmodel pixels; counted in Stats.depth_*).
+    // The transparents' views: reactive (the reactive mask they write for TAA: grey = its
+    // value), viewmodel (viewmodel pixels, glass included, white; everything else black),
+    // transparent_overdraw (transparent layers at each pixel: blue 1, green 2, yellow 3, red 4
+    // and more, over the albedo dimmed).
     enum DebugView: u8 {
         none, meshlets, instances, triangles, depth, phases,
         albedo, normals, roughness, metallic, emissive, motion, model, light_count, mip, reproject,
         sun_shadow, rt_primary, rt_depth_error,
+        reactive, viewmodel, transparent_overdraw,
     }
 
-    const DEBUG_VIEW_NAMES: [19][]u8 = [
+    const DEBUG_VIEW_NAMES: [22][]u8 = [
         "none", "meshlets", "instances", "triangles", "depth", "phases",
         "albedo", "normals", "roughness", "metallic", "emissive", "motion", "model", "light_count", "mip", "reproject",
         "sun_shadow", "rt_primary", "rt_depth_error",
+        "reactive", "viewmodel", "transparent_overdraw",
     ]
 
     // The debug view named `name` (DEBUG_VIEW_NAMES), or null.
@@ -354,9 +411,9 @@ namespace render {
         instances: CullCounts = CullCounts{ .. },
         meshlets: CullCounts = CullCounts{ .. },
         triangles: CullCounts = CullCounts{ .. },
-        // Meshlets of blend-mode materials in instances that passed an instance test: the opaque
-        // path skips them (render step 3b's forward+ pass draws them).
-        blend_meshlets: u32 = 0,
+        // Meshlets of blend-mode materials the transparent pass drew (in the frustum, not behind
+        // the final depth pyramid).
+        transparent_meshlets: u32 = 0,
         // The light grid of the newest frame built (render_vk/vis/lights.ctx): its lights, the
         // entries of its cells' lists, and the CPU milliseconds the build took.
         lights: u32 = 0,

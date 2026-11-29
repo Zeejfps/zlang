@@ -15,7 +15,8 @@
 //                       emissive, scale and cell, tint): the static rows 0..S, written once by
 //                       set_static_instances; the frame's own rows from S, copied in per frame
 //                       by the tables pass from the frame slot's table (frame.ctx)
-//   instance info       [4]u32 per instance: mesh, flags (INSTANCE_OCCLUDER), 0, 0; the same split
+//   instance info       [4]u32 per instance: mesh, flags (INSTANCE_OCCLUDER, _VIEWMODEL, _HIDDEN),
+//                       0, 0; the same split
 //   previous transforms PrevInstance[] (48 bytes: last frame's rotation, position in this frame's
 //                       render space, scale) of the frame's rows, for motion vectors (motion.ctx);
 //                       the statics' rows are never read (they don't move)
@@ -31,6 +32,10 @@ namespace rvk {
     const VIS_MAX_TRIANGLE_BYTES: u64 = 32 << 20
     const VIS_TEXTURES: u32 = 4096
     const INSTANCE_OCCLUDER: u32 = 1
+    // Instance.viewmodel: drawn warped in view space (shaders/vis/viewmodel.slang), never
+    // occlusion-tested. Instance.hidden: in the RT scene only, never culled or drawn.
+    const INSTANCE_VIEWMODEL: u32 = 2
+    const INSTANCE_HIDDEN: u32 = 4
     // VisMesh.flags: a section's material deforms (foliage): culling pads its bounds by the
     // largest wind sway (VisFrame.times.z).
     const MESH_DEFORMS: u32 = 1
@@ -285,7 +290,9 @@ namespace rvk {
 
     // An instance's row of the info table: its mesh and flags.
     fn make_instance_info { inst: render::Instance } -> [4]u32 {
-        let flags = if inst.occluder { INSTANCE_OCCLUDER } else { 0 }
+        let mut flags: u32 = if inst.occluder { INSTANCE_OCCLUDER } else { 0 }
+        if inst.viewmodel { flags = flags | INSTANCE_VIEWMODEL }
+        if inst.hidden { flags = flags | INSTANCE_HIDDEN }
         return [inst.mesh.index, flags, 0, 0]
     }
 }

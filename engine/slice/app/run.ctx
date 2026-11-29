@@ -3,7 +3,8 @@
 // render). One state machine (script.ctx, next_action) feeds both loops their ticks.
 namespace app {
     // The renderer and the uploaded meshes, when there are any (windowed, or headless with shots).
-    struct Gfx { r: *mut render::Renderer, assets: *mut view::Assets }
+    // `no_hud`: shots without the HUD (--no-hud).
+    struct Gfx { r: *mut render::Renderer, assets: *mut view::Assets, no_hud: bool = false }
 
     // F5 / F9 (GAME.md, Controls) and F12.
     const QUICK_SAVE: []u8 = "engine/slice/saves/quick.delta"
@@ -82,7 +83,7 @@ namespace app {
         let sources = view::Sources{ content_dir = opts.content, models = opts.path == render::Path::visibility and not opts.primitives, .. }
         let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world, land, sources, heap = &h }
         defer view::free_assets{ &assets }
-        let gfx = Gfx{ r = &r, assets = &assets }
+        let gfx = Gfx{ r = &r, assets = &assets, no_hud = opts.no_hud }
         if opts.headless {
             return try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, gfx, opts, &scratch, &frames }
         }
@@ -155,7 +156,8 @@ namespace app {
     fn take_shot { mut io: Io, mut fs: Fs, gfx: Gfx, world: game::World, land: terrain::Loaded, path: []u8, mut frames: arena::Arena } -> ! {
         make_parent_dirs{ &fs, path }
         arena::reset{ heap = &frames }
-        let frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
+        let mut frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
+        if gfx.no_hud { frame.hud = slice::empty(render::HudItem){} }
         try render::draw_frame{ r = gfx.r, frame }
         // Until the RT scene has every mesh (the BLAS budget's queue empty): shots don't depend on it.
         while not render::is_scene_ready{ r = gfx.r.* } { try render::draw_frame{ r = gfx.r, frame } }
@@ -206,8 +208,8 @@ namespace app {
         _ = @fmt(&io, "slice: culling (total, after instance culling, drawn in phase 1, phase 2): instances {} {} {} {}; meshlets {} {} {} {}; triangles {} {} {} {}\n",
             i.total, i.after_instance_cull, i.phase1, i.phase2, m.total, m.after_instance_cull, m.phase1, m.phase2,
             t.total, t.after_instance_cull, t.phase1, t.phase2)
-        _ = @fmt(&io, "slice: blend meshlets skipped {}; light grid: {} lights, {} cell entries, built in {:.3} ms (CPU)\n",
-            stats.blend_meshlets, stats.lights, stats.light_refs, stats.light_grid_ms)
+        _ = @fmt(&io, "slice: transparent meshlets drawn {}; light grid: {} lights, {} cell entries, built in {:.3} ms (CPU)\n",
+            stats.transparent_meshlets, stats.lights, stats.light_refs, stats.light_grid_ms)
         _ = @fmt(&io, "slice: BLAS builds: {} triangles in {} frames, {:.3} ms of GPU time, the slowest frame {:.3} ms\n", stats.blas_triangles, stats.blas_build_frames, stats.blas_build_ms, stats.blas_build_ms_max)
         _ = @fmt(&io, "slice: RT scene: {} BLAS built, {} queued, {:.2} MB of BLAS in a {:.0} MB pool ({:.2} MB given back by compaction), TLAS {:.2} MB, {} instances; rays: sun {}, lights {}, camera {}\n",
             stats.blas_built, stats.blas_queued, @as(f64, stats.blas_bytes) / 1048576.0, @as(f64, stats.blas_pool_bytes) / 1048576.0, @as(f64, stats.blas_compaction_saved) / 1048576.0,

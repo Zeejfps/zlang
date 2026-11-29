@@ -39,7 +39,7 @@ float find_shadow_bias(float dist) {
 // viewer) is `geometric`: its lifted point (above), the normal, its instance, and its sway.
 ShadowReceiver make_shadow_receiver(uint vid, float2 pixel, float3 geometric) {
     VisTriangle t = fetch_triangle(vid);
-    Barycentrics b = compute_barycentrics(project(t.p[0]), project(t.p[1]), project(t.p[2]), pixel, g.screen.xy);
+    Barycentrics b = compute_barycentrics(t.clip[0], t.clip[1], t.clip[2], pixel, g.screen.xy);
     float3 p = interpolate(b, t.p[0], t.p[1], t.p[2]);
     float3 face = cross(t.p[1] - t.p[0], t.p[2] - t.p[0]);
     float side = dot(face, geometric) >= 0.0 ? 1.0 : -1.0;

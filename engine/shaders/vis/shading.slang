@@ -1,5 +1,5 @@
 // How a lit point answers one light, by shading model (render::ShadingModel): the deferred
-// lighting's (lighting.slang) and later forward+'s. Units: a light's `radiance` is what a white
+// lighting's and the transparents' (through surface_lighting.slang). Units: a light's `radiance` is what a white
 // Lambert surface facing it reflects (the forward path's convention: diffuse = albedo x light x
 // n.l), so the specular lobe is the GGX BRDF x pi.
 //   default, terrain   Lambert + GGX (Smith height-correlated visibility, Schlick Fresnel), F0
@@ -45,26 +45,48 @@ float3 find_f0(Surface s) {
     return lerp(float3(dielectric, dielectric, dielectric), s.albedo, s.metallic);
 }
 
+// Light leaving a surface, in two parts: the diffuse (and translucent) and the specular.
+struct LitParts {
+    float3 diffuse;
+    float3 specular;
+};
+
+void add_light(inout LitParts c, LitParts x) {
+    c.diffuse += x.diffuse;
+    c.specular += x.specular;
+}
+
 // The light leaving the surface toward `v` from a light of `radiance` along `l` (unit, toward
-// the light).
-float3 shade_light(Surface s, float3 v, float3 l, float3 radiance) {
+// the light), by part.
+LitParts shade_light_parts(Surface s, float3 v, float3 l, float3 radiance) {
     float3 n = s.normal;
     float nl = dot(n, l);
     float3 diffuse_color = s.albedo * (1.0 - s.metallic);
-    float3 c;
+    LitParts c;
     if (s.model == MODEL_SKIN) {
         float w = s.param;
         float wrap = saturate((nl + w) / ((1.0 + w) * (1.0 + w)));
         float rough = lerp(s.roughness, 1.0, 0.33);
-        c = diffuse_color * wrap + find_specular(n, v, l, rough, find_f0(s));
+        c.diffuse = diffuse_color * wrap;
+        c.specular = find_specular(n, v, l, rough, find_f0(s));
     } else if (s.model == MODEL_FOLIAGE) {
         float through = saturate(-nl) * s.param;
-        c = diffuse_color * (saturate(nl) + through) + find_specular(n, v, l, s.roughness, find_f0(s));
+        c.diffuse = diffuse_color * (saturate(nl) + through);
+        c.specular = find_specular(n, v, l, s.roughness, find_f0(s));
     } else {
         // MODEL_DEFAULT and MODEL_TERRAIN (the terrain step's own model shades as default).
-        c = diffuse_color * saturate(nl) + find_specular(n, v, l, s.roughness, find_f0(s));
+        c.diffuse = diffuse_color * saturate(nl);
+        c.specular = find_specular(n, v, l, s.roughness, find_f0(s));
     }
-    return c * radiance;
+    c.diffuse *= radiance;
+    c.specular *= radiance;
+    return c;
+}
+
+// Both parts together.
+float3 shade_light(Surface s, float3 v, float3 l, float3 radiance) {
+    LitParts c = shade_light_parts(s, v, l, radiance);
+    return c.diffuse + c.specular;
 }
 
 // The environment's split-sum BRDF, analytic (Karis's fit for mobile): what share of the

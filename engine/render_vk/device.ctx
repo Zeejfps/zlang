@@ -58,7 +58,15 @@ namespace rvk {
     struct Feature { name: []u8, holder: FeatureStruct, offset: usize }
 
     // PIPELINE.md, Device: what both paths may use, enabled once.
-    const FEATURES: [36]Feature = [
+    const FEATURES: [39]Feature = [
+        // The transparent pass blends glass with two outputs: light added, and the light
+        // behind let through per channel (tinted transmission; PIPELINE.md, Transparents).
+        Feature{ name = "dualSrcBlend", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_DUAL_SRC_BLEND },
+        // Its mesh and fragment shaders share modules with compute passes that write storage
+        // buffers (the transparent list, the sky buffer): slangc leaves a RW buffer a stage only
+        // reads undecorated NonWritable, which these features allow (friction/pipeline_transparents.md).
+        Feature{ name = "vertexPipelineStoresAndAtomics", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_VERTEX_PIPELINE_STORES_AND_ATOMICS },
+        Feature{ name = "fragmentStoresAndAtomics", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_FRAGMENT_STORES_AND_ATOMICS },
         // The visibility path's fragment shader reads SV_PrimitiveID, which slangc declares
         // with the Geometry capability (PIPELINE.md, Frame; friction/pipeline_gpu_driven.md 1).
         Feature{ name = "geometryShader", holder = FeatureStruct::core, offset = @offset_of(vk::PhysicalDeviceFeatures2, features) + 4 * vk::FEATURE_GEOMETRY_SHADER },

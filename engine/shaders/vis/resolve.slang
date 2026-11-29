@@ -2,8 +2,10 @@
 // buffer's triangle (deformed as drawn) and its barycentrics with their screen derivatives
 // (visibility.slang), the vertex attributes interpolated, the material library
 // (material.slang) -> the thin G-buffer. Also the motion vector: where the point was last frame
-// (last frame's transform and deformation time, last frame's camera) minus where it is; for the
-// sky, the camera's turn alone. Debug views that come from the triangle (meshlets, instances,
+// (last frame's transform and deformation time, last frame's camera; a viewmodel warped by last
+// frame's camera, viewmodel.slang) minus where it is; for the sky, the camera's turn alone. A
+// viewmodel's surface is its unwarped place (where it is lit). Debug views that come from the
+// triangle (meshlets, instances,
 // triangles, depth, phases) are written as the albedo; the mip view's level into the motion
 // target.
 #include "visibility.slang"
@@ -80,7 +82,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
         return;
     }
     VisTriangle t = fetch_triangle(vid);
-    Barycentrics b = compute_barycentrics(project(t.p[0]), project(t.p[1]), project(t.p[2]), pixel, g.screen.xy);
+    Barycentrics b = compute_barycentrics(t.clip[0], t.clip[1], t.clip[2], pixel, g.screen.xy);
 
     MaterialInputs i;
     i.position = interpolate(b, t.p[0], t.p[1], t.p[2]);
@@ -98,8 +100,9 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
         colors[k] = float4(srgb_to_linear(c.rgb), c.a);
     }
     float3 normal = normalize(interpolate(b, n[0], n[1], n[2]));
-    // A back face (only drawn for a double-sided material): lit as the side seen.
-    if (dot(geometric, i.position) > 0.0) {
+    // A back face (only drawn for a double-sided material): lit as the side seen. Facing as
+    // drawn (a viewmodel's lit place is elsewhere: its world body).
+    if (t.back) {
         geometric = -geometric;
         normal = -normal;
     }

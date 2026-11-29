@@ -93,10 +93,10 @@ material #1a0c mat_fruit {
     roughness = 0.45
 }
 
-material #1a0d mat_glass {          // lantern and lamp panes, cabin windows
+material #1a0d mat_glass {          // lantern and lamp panes, cabin windows: clear, nearly all transmission (the flame shows through)
     name = "glass"
     roughness = 0.05
-    opacity = 0.30
+    opacity = 0.08
     alpha = "blend"
     two_sided = true
 }
