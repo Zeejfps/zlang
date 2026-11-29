@@ -4,7 +4,8 @@
 namespace app {
     // The renderer and the uploaded meshes, when there are any (windowed, or headless with shots).
     // `no_hud`: shots without the HUD (--no-hud).
-    struct Gfx { r: *mut render::Renderer, assets: *mut view::Assets, no_hud: bool = false }
+    // `headless`: no window, so no frame is drawn but for shots (`shot_now` draws one).
+    struct Gfx { r: *mut render::Renderer, assets: *mut view::Assets, no_hud: bool = false, headless: bool = false }
 
     // F5 / F9 (GAME.md, Controls) and F12.
     const QUICK_SAVE: []u8 = "engine/slice/saves/quick.delta"
@@ -83,7 +84,7 @@ namespace app {
         let sources = view::Sources{ content_dir = opts.content, models = opts.path == render::Path::visibility and not opts.primitives, .. }
         let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world, land, sources, heap = &h }
         defer view::free_assets{ &assets }
-        let gfx = Gfx{ r = &r, assets = &assets, no_hud = opts.no_hud }
+        let gfx = Gfx{ r = &r, assets = &assets, no_hud = opts.no_hud, headless = opts.headless }
         if opts.headless {
             return try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, gfx, opts, &scratch, &frames }
         }
@@ -100,9 +101,13 @@ namespace app {
             let a = try next_action{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, scratch = &scratch }
             match a {
                 tick{ input } => { return input }
-                shot{ path } => {
+                shot{ path, settle } => {
                     let g = gfx ifnull { return fail_line{ &io, run, line = run.line, what = "no renderer for a shot" } }
-                    try take_shot{ &io, &fs, gfx = g, world, land, path, &frames }
+                    if settle {
+                        try take_shot{ &io, &fs, gfx = g, world, land, path, &frames }
+                    } else {
+                        try take_shot_now{ &io, &fs, gfx = g, world, land, path, &frames }
+                    }
                 }
                 done => { return null }
             }
@@ -168,6 +173,22 @@ namespace app {
         print_rt_stats{ &io, stats = render::read_stats{ r = gfx.r } }
         arena::reset{ heap = &frames }
         _ = @fmt(&io, "tick {}: shot {}\n", game::find_tick{ world }, path)
+    }
+
+    // `shot_now`: the picture as the game shows it, unsettled (mid-turn, mid-walk: what temporal
+    // passes do while things move). Windowed, the frame last presented; headless (no frame drawn
+    // but for shots), one frame drawn now from the running state.
+    fn take_shot_now { mut io: Io, mut fs: Fs, gfx: Gfx, world: game::World, land: terrain::Loaded, path: []u8, mut frames: arena::Arena } -> ! {
+        make_parent_dirs{ &fs, path }
+        if gfx.headless {
+            arena::reset{ heap = &frames }
+            let mut frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
+            if gfx.no_hud { frame.hud = slice::empty(render::HudItem){} }
+            try render::draw_frame{ r = gfx.r, frame }
+            arena::reset{ heap = &frames }
+        }
+        try render::save_screenshot{ r = gfx.r, &fs, path }
+        _ = @fmt(&io, "tick {}: shot {} (unsettled)\n", game::find_tick{ world }, path)
     }
 
     // Frames of a bench whose GPU times aren't counted: the first draws (caches filling).
@@ -454,6 +475,7 @@ namespace app {
             let look = view::Look{ yaw = look_yaw - turn_yaw * behind, pitch = look_pitch - kept_pitch * behind }
             let size = render::output_size{ r = gfx.r.* }
             let mut frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha, look, size, scratch = &frames }
+            if gfx.no_hud { frame.hud = slice::empty(render::HudItem){} }
             // The window has the focus but not the mouse: the first click captures it, say so.
             if focused and not input.mouse_captured and not scripted {
                 frame = try view::add_center_line{ frame, world, message = click_to_play, size, scratch = &frames }

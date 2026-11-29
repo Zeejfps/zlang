@@ -798,6 +798,29 @@ else
     echo "FAIL gi game ($logs/gi_game.log, gi_game_off.log; deep ${deep:-?}, awake ${awake:-?}, lantern ${lantern:-?}, mouth in ${mouth_in:-?}, out ${mouth_out:-?};$outdoor)"
     failed=1
 fi
+
+# A fast turn inside the cabin (tests/cabin_turn.script, headless at 1280x720: 3 degrees a frame
+# for 40 frames, each drawn unsettled with shot_now), its last frame against the same pose
+# settled: the indirect light may lag a little, but no tinted, blocky copies of the logs (screen
+# probes revealed by the turn took the world probes' light, which leaks through the cabin's walls,
+# as 3 frames of history: friction/pipeline_gi.md). Measured before the fix: 2.03 % of pixels
+# over 24 apart, 1.90 % over 16 in chroma, mean 1.70; after: 0.17 %, 0.24 %, mean 0.81. Limits
+# 0.6 %, 0.6 %, mean 1.2. And the motion vectors under a fast pure turn (render_demo's reproject
+# view, 4 degrees between frames): measured mean 0.060, 0.23 % over 8 (unmoved: 7.4, 12.6 %);
+# limits mean 0.2, 1 %.
+turn_ok=1
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --size 1280x720 --script "$tests/cabin_turn.script" > "$logs/cabin_turn.log" 2>&1 && validation_ok "$logs/cabin_turn.log" || turn_ok=0
+ct=engine/slice/out/cabin_turn
+turn_abs=$("$diff_exe" "$ct/turn_end.png" "$ct/turn_end_settled.png" --threshold 24 --max-mean 1.2 --max-diff 255 --max-over 0.6 2>&1) || turn_ok=0
+turn_chroma=$("$diff_exe" "$ct/turn_end.png" "$ct/turn_end_settled.png" --chroma --threshold 16 --max-mean 255 --max-diff 255 --max-over 0.6 2>&1) || turn_ok=0
+rd --frames 10 --view 0 --reproject-shots "$cmp_dir/reproject_turn" --reproject-turn 4 > "$logs/reproject_turn.log" 2>&1 && validation_ok "$logs/reproject_turn.log" || turn_ok=0
+turn_mv=$("$diff_exe" "$cmp_dir/reproject_turn_reprojected.png" "$cmp_dir/reproject_turn_current.png" --mask-magenta --threshold 8 --max-mean 0.2 --max-diff 255 --max-over 1 2>&1) || turn_ok=0
+if [ $turn_ok = 1 ]; then
+    echo "PASS fast turn in the cabin (last frame against settled: $(echo "$turn_abs" | grep -o 'mean [0-9.]*, max [0-9]*, [0-9.]*% of pixels over 24'); chroma $(echo "$turn_chroma" | grep -o '[0-9.]*% of pixels over 16'); motion vectors at 4 degrees a frame: $(echo "$turn_mv" | tail -1 | grep -o 'mean [0-9.]*, max [0-9]*, [0-9.]*% of pixels over 8'); validated)"
+else
+    echo "FAIL fast turn in the cabin ($logs/cabin_turn.log, reproject_turn.log; $(echo "$turn_abs" | tail -1); $(echo "$turn_chroma" | tail -1); $(echo "$turn_mv" | tail -1))"
+    failed=1
+fi
 cp engine/slice/out/gi/*.png "$step5/" 2>/dev/null
 # GI's cost and rays: the slice's bench headless at 1280x720 and 2560x1440 (not validated: the
 # layer's time would be measured): each GI pass, the frame, the rays of the frame.

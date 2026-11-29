@@ -9,13 +9,33 @@
 //             at least the floor (gf.tuning.w)
 //   no history (the first frame after a reset or a resize, a disocclusion): the world probes'
 //             light at the point (find_world_irradiance: the clipmaps or its Interior volume)
-//             stands in for PRIOR_FRAMES frames of history
+//             stands in for PRIOR_FRAMES frames of history, as far as it agrees with this
+//             frame's own (find_prior_trust): world probes leak through walls that aren't an
+//             Interior volume's (the cabin's logs), and a fast turn reveals many probes a frame,
+//             each of which took that leak at 3/4 weight (friction/pipeline_gi.md: tinted,
+//             blocky copies of the logs while turning)
 // Writes this frame's history rows (gf.screen_buf.z); the gather reads them.
 #define VIS_WRITES
 #include "gi.slang"
 
 static const float PRIOR_FRAMES = 3.0;
 static const float MAX_HISTORY = 64.0;
+// The world probes' light is trusted whole within PRIOR_AGREE stops of this frame's spatially
+// filtered light in every channel, not at all past PRIOR_REJECT stops.
+static const float PRIOR_AGREE = 0.5;
+static const float PRIOR_REJECT = 1.0;
+
+// How far the world probes' light `prior` may stand in for history, from 0 to 1: how well it
+// agrees with this frame's light `now` (both a white surface's at the probe's normal), the
+// worst channel's ratio in stops. This frame's light is unbiased (its noise, spatially filtered
+// over up to 25 probes' rays, is a few tenths of a stop); a leak through a wall is a stop or more
+// and coloured (the sky's blue, the sunlit outside's orange).
+float find_prior_trust(float3 prior, float3 now) {
+    float eps = 0.05 * max(max(now.r, max(now.g, now.b)), max(prior.r, max(prior.g, prior.b))) + 1e-5;
+    float3 stops = abs(log2((prior + eps) / (now + eps)));
+    float worst = max(stops.r, max(stops.g, stops.b));
+    return saturate((PRIOR_REJECT - worst) / (PRIOR_REJECT - PRIOR_AGREE));
+}
 
 // How much probe `q` (point, normal) counts for a probe at `p` with normal `n`, `dist` m from the
 // camera: 0 off its plane (more than 3 % of the distance, at least 5 cm) or facing elsewhere.
@@ -105,10 +125,13 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
         result = mix_probe_light(scale_probe_light(history, 1.0 / hw), now, alpha);
         count = min(frames + 1.0, MAX_HISTORY);
     } else {
-        // No history: the world probes' light as PRIOR_FRAMES frames of it.
-        ProbeLight prior = make_hemisphere_light(find_world_irradiance(p, n, n), n);
-        result = mix_probe_light(prior, now, 1.0 / (PRIOR_FRAMES + 1.0));
-        count = PRIOR_FRAMES + 1.0;
+        // No history: the world probes' light as up to PRIOR_FRAMES frames of it, as far as
+        // it agrees with this frame's.
+        float3 world = find_world_irradiance(p, n, n);
+        float prior_frames = PRIOR_FRAMES * find_prior_trust(world, now.e.rgb);
+        ProbeLight prior = make_hemisphere_light(world, n);
+        result = mix_probe_light(prior, now, 1.0 / (prior_frames + 1.0));
+        count = prior_frames + 1.0;
     }
     ScreenProbe o;
     o.light = result;

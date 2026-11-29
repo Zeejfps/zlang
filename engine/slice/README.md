@@ -61,6 +61,7 @@ One per line; `//` starts a comment. Every tick a command runs is a real tick (l
 | `goto_pos CX CY X Y [DIST] [TIMEOUT]` | the same to a position (DIST default 0.5) |
 | `teleport CX CY X Y Z` | a Teleport request, applied by one tick; Z in meters or `ground` |
 | `shot FILE`, `dump FILE`, `save FILE`, `load FILE` | screenshot PNG; every table as records; the delta; load a delta (physics rebuilt) |
+| `shot_now FILE` | a screenshot as the game shows it, unsettled (GI and TAA as they run, mid-turn or mid-walk): windowed the frame last presented, headless one frame drawn now; `shot` settles first (engine/render_vk/PIPELINE.md, the shot rule) |
 | `quick_save FILE`, `quick_load FILE` | what F5 / F9 do, to FILE; their notice ("Saved.", "Loaded." ...) comes with the next tick's Input |
 | `log TEXT`, `origin`, `probe` | print text; the physics origin cell; the player's position, velocity, ground entity, look, ground height and slope |
 | `measure N`, `trace N` | N ticks, then speed, apex, drift, steadiness, ground gap; `trace` prints every tick too |
@@ -151,7 +152,7 @@ app/input.ctx   keys -> game::Input; app/options.ctx the command line
 ```
 - Data and logic: [game/README.md](game/README.md) (`game::World`, tick order, components, saves). Generic tables and records: [../data/README.md](../data/README.md).
 - Physics: [../phys/README.md](../phys/README.md). Terrain and scatter: [terrain/README.md](terrain/README.md).
-- Render prep: [view/README.md](view/README.md) (`view::build_frame`). Renderer, pacing, input: [../render/README.md](../render/README.md).
+- Render prep: [view/README.md](view/README.md) (`view::build_frame`; GLB models and material records: Models, Materials). Renderer, pacing, input: [../render/README.md](../render/README.md). The visibility path: [../render_vk/PIPELINE.md](../render_vk/PIPELINE.md). Models: [../gltf/README.md](../gltf/README.md), [assets_src/README.md](assets_src/README.md); textures: [../trials/texture_tool/README.md](../trials/texture_tool/README.md).
 - The script runner and the trace also read physics (rays for `goto`, the origin, awake bodies): reads only.
 
 ## The sync (app/sync.ctx)
@@ -190,16 +191,19 @@ app/input.ctx   keys -> game::Input; app/options.ctx the command line
 Each named with its reason (PLAN.md, Doc style). "Time" means: the slice proves the layers join; this feature adds no proof of that.
 - Audio: time; no sound assets, DESIGN.md names none.
 - Binary saves: time; text deltas serve saves, test states and dumps alike (PLAN.md's second encoding).
-- GI, ray tracing, TAA, CDLOD, upscalers, sky and cloud models, froxel fog: time (DESIGN.md, Render seam); the visibility path (meshlets, GPU culling, bindless tables, materials, deferred lighting, a clustered light grid, motion vectors) is in, behind `--renderer vis` (engine/render_vk/PIPELINE.md).
+- PLAN's render pipeline is in on the visibility path only (`--renderer vis`, engine/render_vk/PIPELINE.md): meshlets, GPU occlusion culling, bindless tables, the material library, deferred lighting, a clustered light grid, motion vectors, RT shadows, GI, the Hillaire sky, forward+ glass, the viewmodel rule. The forward path, the default, is the frozen reference and gets none of it.
+- TAA and the upscaler: STEP6-PENDING in progress (render step 6, RENDER_STATUS.md).
+- Metal backend: time (DESIGN.md, Render seam).
+- CDLOD terrain: four cells within 256 m, each one full-resolution mesh, meshlet-culled. GPU grass, clouds, froxel fog, weather: not in the slice's render steps (engine/render_vk/PIPELINE.md, Terrain and Sky, Excluded).
 - Hot reload, play-from-here, a live link (PLAN.md, Playtesting): time; records load once at start.
 - Streaming (cells in and out, async reads, residency): the slice is four cells, all resident; nothing to stream.
-- Portals (PLAN.md, Volumes): one interior with one opening; its mouth is the volume's +X face (view/README.md).
-- Four shadow cascades, cached far cascades, terrain heightfield shadows and shadows from local lights (PLAN.md, Lighting): time; the slice has two sun cascades over 100 m and unshadowed point lights.
+- Portals (PLAN.md, Volumes): one interior with one opening; its mouth is the volume's +X face (view/README.md). On the visibility path that face is also where the mine's GI probe volume blends into the outdoor probes (engine/render_vk/PIPELINE.md, GI).
+- Four shadow cascades, cached far cascades, terrain heightfield shadows and a local-light shadow atlas (PLAN.md, Lighting): on the visibility path the RT scene holds the whole 256 m world, so one ray per pixel toward the sun replaces the cascades, and the 4 most important point lights per pixel trace a shadow ray (engine/render_vk/PIPELINE.md, RT scene). The forward path (frozen, time) keeps two sun cascades over 100 m and unshadowed point lights.
 - Materials on the forward path: it is the frozen reference (vertex colour, one lit shader); the visibility path has the material library with shading models, and the models' material records (view/README.md, Materials).
 - The terrain edit layer as text records (roads, flatten stamps, erosion applied by derived data): time; the same operations are a list of calls in `trials/terrain_tool`, which writes the PNGs directly.
 - Terrain brushes and the terrain edit layer at run time: the valley is generated by `trials/terrain_tool`; no tool edits it while the game runs.
 - Navigation (navmesh, graphs): no NPC walks; `goto` is a test driver steering by physics rays.
-- Animation (skeletons, clips, ragdolls): no animated characters; Mara turning to the viewer is a view pose.
+- Animation (skeletons, clips, ragdolls, the skinning pass, skinned BLAS refits): no animated characters; Mara is a rigid GLB model and turning to the viewer is a view pose. engine/gltf refuses skins, morph targets and joints (`no_animation_runtime`).
 - Simulation levels below Full (Coarse, Data): every entity is near the player; nothing to demote.
 - Tools (map editor, physics, dialogue editors): the slice's tools are its script commands and `trials/terrain_tool`.
 - Terrain holes: the mine is a kit in a cutting (terrain/README.md).

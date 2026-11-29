@@ -4,7 +4,7 @@
 // arguments; prints one line either way.
 //
 //   image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT]
-//              [--diff OUT.png] [--mask-magenta] [--mask-edges R]
+//              [--diff OUT.png] [--mask-magenta] [--mask-edges R] [--chroma]
 //
 // Defaults: threshold 0, every limit 0 (the images must be identical). --diff writes the
 // difference, 16 times brighter, as a PNG. --mask-magenta leaves out the pixels A shows as the
@@ -13,10 +13,12 @@
 // the pixels within R pixels (a square) of an edge in either image: a pixel whose first channel
 // differs by more than 64 from its right or lower neighbour's (the sun_shadow debug view's
 // shadow edges, where a filtered atlas and a hard ray differ by design), and says how many.
+// --chroma compares colour apart from brightness: red less green and blue less green, the mean
+// over those two and a pixel's largest (a tinted copy over a picture that lags in brightness).
 error bad_args{ why: []u8 }
 error not_rgb{ path: []u8 }
 
-const USAGE: []u8 = "image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT] [--diff OUT.png] [--mask-magenta] [--mask-edges R]"
+const USAGE: []u8 = "image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT] [--diff OUT.png] [--mask-magenta] [--mask-edges R] [--chroma]"
 
 struct Options {
     a: []u8 = "",
@@ -28,6 +30,7 @@ struct Options {
     diff: ?[]u8 = null,
     mask_magenta: bool = false,
     mask_edges: ?u32 = null,
+    chroma: bool = false,
 }
 
 fn parse_number { s: []u8 } -> ?f64 {
@@ -55,6 +58,8 @@ fn parse_options { args: Args } -> !Options {
         let a = args[i]
         if a == "--mask-magenta" {
             o.mask_magenta = true
+        } else if a == "--chroma" {
+            o.chroma = true
         } else if a.len > 2 and a[..2] == "--" {
             if i + 1 >= args.len { return bad_args{ why = USAGE } }
             let v = args[i + 1]
@@ -136,6 +141,24 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
             continue
         }
         let mut most: u32 = 0
+        if opts.chroma {
+            // The colour apart from its brightness: red less green and blue less green.
+            let ga = @as(i32, a.data[p * sa + 1])
+            let gb = @as(i32, b.data[p * sb + 1])
+            for c in [0, 2] {
+                let x = @as(i32, a.data[p * sa + c]) - ga
+                let y = @as(i32, b.data[p * sb + c]) - gb
+                let d = @as(u32, if x > y { x - y } else { y - x })
+                sum = sum + @as(u64, d)
+                most = @max(most, d)
+                out[p * 4 + c] = @saturate(u8, d * 16)
+            }
+            out[p * 4 + 1] = 0
+            out[p * 4 + 3] = 255
+            largest = @max(largest, most)
+            if most > opts.threshold { over = over + 1 }
+            continue
+        }
         for c in 0..3 {
             let x = @as(i32, a.data[p * sa + c])
             let y = @as(i32, b.data[p * sb + c])
@@ -149,7 +172,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
         if most > opts.threshold { over = over + 1 }
     }
     let compared = pixels - masked
-    let mean = @as(f64, sum) / @as(f64, @max(compared * 3, 1))
+    let channels: usize = if opts.chroma { 2 } else { 3 }
+    let mean = @as(f64, sum) / @as(f64, @max(compared * channels, 1))
     let percent = @as(f64, over) * 100.0 / @as(f64, @max(compared, 1))
     let ok = mean <= opts.max_mean and largest <= opts.max_diff and percent <= opts.max_over
     if opts.mask_magenta {

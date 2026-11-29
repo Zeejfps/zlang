@@ -15,10 +15,11 @@ namespace app {
     struct Line { number: usize, text: []u8 }
 
     // What the runner asks of its driver.
-    union Action { tick{ input: game::Input }, shot{ path: []u8 }, done }
+    union Action { tick{ input: game::Input }, shot{ path: []u8, settle: bool }, done }
 
     // What a line that runs no ticks leaves for the driver.
-    union Outcome { next, shot{ path: []u8 } }
+    // `settle`: a `shot` (GI settled first: the shot rule); `shot_now` draws as the game does.
+    union Outcome { next, shot{ path: []u8, settle: bool } }
 
     // What `measure N` saw: speeds from each tick's horizontal displacement.
     struct Measure {
@@ -138,6 +139,7 @@ namespace app {
     fn has_shots { run: Runner } -> bool {
         for l in run.lines {
             if l.text.len >= 5 and l.text[0..5] == "shot " { return true }
+            if l.text.len >= 9 and l.text[0..9] == "shot_now " { return true }
         }
         return false
     }
@@ -252,7 +254,7 @@ namespace app {
             run.at = run.at + 1
             run.line = line
             let out = try run_line{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, line, scratch }
-            if out is shot{ path } { return Action::shot{ path } }
+            if out is shot{ path, settle } { return Action::shot{ path, settle } }
         }
         return Action::done
     }
@@ -512,7 +514,11 @@ namespace app {
         }
         if cmd == "shot" {
             if n != 2 { return fail_line{ &io, run, line, what = "usage: shot FILE" } }
-            return Outcome::shot{ path = words[1] }
+            return Outcome::shot{ path = words[1], settle = true }
+        }
+        if cmd == "shot_now" {
+            if n != 2 { return fail_line{ &io, run, line, what = "usage: shot_now FILE" } }
+            return Outcome::shot{ path = words[1], settle = false }
         }
         if cmd == "dump" or cmd == "save" or cmd == "load" {
             if n != 2 { return fail_line{ &io, run, line, what = "usage: dump|save|load FILE" } }

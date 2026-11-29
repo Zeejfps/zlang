@@ -7,7 +7,7 @@
 //   render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH]
 //               [--interior] [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N]...
 //               [--minimize-at N]... [--restore-at N]... [--resize-burst N] [--renderer forward|vis]
-//               [--debug-view NAME] [--time T] [--reproject-shots BASE] [--check-mip] [--pan] [--no-occlusion]
+//               [--debug-view NAME] [--time T] [--reproject-shots BASE] [--reproject-turn DEG] [--check-mip] [--pan] [--no-occlusion]
 //               [--shadows ray|atlas|off] [--blas-budget N] [--move]
 //               [--view sky] [--sun-elevation DEG] [--sun-azimuth DEG] [--exposure X] [--check-atmosphere]
 //               [--view gi_room|gi_room_out|gi_door|gi_wall|gi_wall_thick|gi_bleed|gi_furnace|gi_light] [--check-gi]
@@ -28,7 +28,8 @@
 // moved by the vectors after the camera moved 0.3 m right and turned 0.02 rad
 // (BASE_reprojected.png), and of the moved camera (BASE_current.png): reprojected and current
 // must match where nothing was disoccluded (image_diff --mask-magenta), far better than
-// previous and current do. --check-mip (headless, visibility, `mip`): the mip view's levels
+// previous and current do. --reproject-turn DEG: the moved camera only turns, DEG degrees left
+// (a fast turn: 4 degrees a frame is 240 degrees a second at 60 Hz). --check-mip (headless, visibility, `mip`): the mip view's levels
 // against the analytic ones; prints the comparison, exits 1 past its limits (mean 0.06, 99 % of
 // pixels within a quarter level). --shadows picks the visibility path's shadows
 // (render::Shadows: ray queries, the forward path's atlas, none); --blas-budget N its BLAS
@@ -54,7 +55,7 @@
 // size, the frames skipped while minimized and render::frame_interval.
 error bad_args{ why: []u8 }
 
-const USAGE: []u8 = "render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH] [--interior] [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N] [--minimize-at N] [--restore-at N] [--resize-burst N] [--renderer forward|vis] [--debug-view NAME] [--time T] [--reproject-shots BASE] [--check-mip] [--pan] [--no-occlusion] [--shadows ray|atlas|off] [--blas-budget N] [--move] [--view sky] [--sun-elevation DEG] [--sun-azimuth DEG] [--exposure X] [--check-atmosphere]"
+const USAGE: []u8 = "render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH] [--interior] [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N] [--minimize-at N] [--restore-at N] [--resize-burst N] [--renderer forward|vis] [--debug-view NAME] [--time T] [--reproject-shots BASE] [--reproject-turn DEG] [--check-mip] [--pan] [--no-occlusion] [--shadows ray|atlas|off] [--blas-budget N] [--move] [--view sky] [--sun-elevation DEG] [--sun-azimuth DEG] [--exposure X] [--check-atmosphere]"
 
 // A scripted change to the window at loop iteration `at`.
 union Act { minimize, restore, fullscreen, resize{ w: u32, h: u32 } }
@@ -71,6 +72,7 @@ struct Options {
     debug_view: render::DebugView = render::DebugView::none,
     time: f32 = 0.0,
     reproject: ?[]u8 = null,
+    reproject_turn: ?f32 = null,                   // --reproject-turn DEG: a pure turn instead of the slide
     check_mip: bool = false,
     pan: bool = false,                             // headless: the camera turns and slides each frame
     occlusion: bool = true,                        // --no-occlusion: the visibility path's pyramid tests off
@@ -210,6 +212,11 @@ fn parse_options { args: Args } -> !Options {
             } else {
                 o.blas_budget = parse_u32{ s = v } ifnull { return bad_args{ why = "--blas-budget N" } }
             }
+        } else if a == "--reproject-turn" {
+            if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
+            let deg = parse_f32{ s = args[i + 1] } ifnull { return bad_args{ why = "--reproject-turn DEG" } }
+            o.reproject_turn = deg * 0.017453292
+            i = i + 1
         } else if a == "--debug-view" or a == "--time" or a == "--reproject-shots" {
             if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
             let v = args[i + 1]
@@ -545,7 +552,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         if not try check_atmosphere{ &io, &r, frame } { return atmosphere_check_failed }
     }
     if opts.reproject is some{ value = base } {
-        try take_reproject_shots{ &io, &fs, &r, &h, base, fly, instances = instances[..count], vm_at, lights, materials_scene, time = opts.time + @as(f32, frames) / 60.0 }
+        try take_reproject_shots{ &io, &fs, &r, &h, base, fly, instances = instances[..count], vm_at, lights, materials_scene, time = opts.time + @as(f32, frames) / 60.0, turn = opts.reproject_turn }
     }
     if not opts.headless {
         let size = render::output_size{ r }
@@ -623,12 +630,14 @@ fn move_sphere { mut inst: render::Instance, time: f32 } {
 // The viewmodel (instances from `vm_at`, carried.ctx) moves with the camera: still on screen.
 fn take_reproject_shots {
     mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, base: []u8, fly: Fly,
-    instances: []mut render::Instance, vm_at: usize, lights: []render::PointLight, materials_scene: bool, time: f32,
+    instances: []mut render::Instance, vm_at: usize, lights: []render::PointLight, materials_scene: bool, time: f32, turn: ?f32,
 } -> ! {
     let mut moved = fly
     let rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }
-    moved.pos = world::offset_pos{ p = fly.pos, d = math::vec3::scale{ v = render::camera_right{ rot }, s = 0.3 } }
-    moved.yaw = fly.yaw + 0.02
+    // The slide and small turn; or, with `turn` (radians), a pure turn.
+    let slide: f32 = if turn == null { 0.3 } else { 0.0 }
+    moved.pos = world::offset_pos{ p = fly.pos, d = math::vec3::scale{ v = render::camera_right{ rot }, s = slide } }
+    moved.yaw = fly.yaw + (turn ifnull 0.02)
     let none: []render::HudItem = slice::empty(render::HudItem){}
     let t2 = time + 1.0 / 60.0
     render::set_debug_view{ &r, view = render::DebugView::reproject }
