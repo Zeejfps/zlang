@@ -68,6 +68,7 @@ Rejected: full snapshot (grows forever, fixes never reach saves), event log as t
 
 ## Platforms
 - Desktop only: Windows, Linux, macOS (Apple Silicon only).
+- **Ray tracing required.** PC: GPUs with hardware RT (minimum class RTX 2060 Super / RX 6600). Mac: all Apple Silicon via Metal's RT API (M1/M2 without RT hardware, at a reduced ray budget).
 
 ## Rendering
 - Two backends: **Vulkan** (Windows, Linux), **Metal** (macOS).
@@ -99,12 +100,14 @@ Why Box3D:
 
 Risk: alpha (0.1). Thin docs and tests.
 
-Trial before committing (bind to ctxlang, then check):
+Trial first, before anything else depends on physics (bind to ctxlang, then check):
 - **Vehicles:** built in, or built on raycasts?
-- **Character controller:** good enough for first person?
+- **Character controller:** good enough for first person? (Marked experimental.)
 - **Large worlds:** can its local frame's origin shift cheaply (see Positions)?
+- **Ragdoll joints:** spherical / swing-twist joints with limits? None are listed.
+- **Height fields:** size and speed at 257² per cell?
 
-Any dealbreaker → Jolt (mature, has all three, but C++ with third-party C wrappers).
+Any dealbreaker → Jolt (mature, has all of these, but C++ with third-party C wrappers).
 
 ## Physics and data
 Physics **owns** positions while simulating. Data stays the truth.
@@ -216,6 +219,52 @@ Separate from level: is it running at all?
 
 Why: a story or scripted sequence doesn't start before the player gets there. No catch-up needed: dormant things haven't started, awake things never stop.
 
+## Navigation
+Hierarchical pathfinding (HPA*): three graphs, matching the simulation levels.
+
+| Graph          | What                                               | Used at    | Built from                          |
+|----------------|----------------------------------------------------|------------|-------------------------------------|
+| **Navmesh**    | walkable polygons per cell tile                    | Full, Coarse | collision (derived data)          |
+| **Cell graph** | cell-to-cell connections with costs                | Data high  | the navmeshes (derived data)        |
+| **World graph**| settlements, roads, landmarks; edges hold travel time | Data low | authored roads + derived links     |
+
+- **Top-down paths.** Plan on the world graph, refine through the cell graph, navmesh only near the actor. Fine paths are computed lazily.
+- **Snap on promotion.** Actor's point on its edge at the current time → nearest navmesh point. Nothing floats.
+- **Vehicles** use their own lane graph.
+- **Scenario points:** authored spots saying "a person can do X here" (lean, smoke, fish). Used at Full.
+- **Decisions are data, behavior is Full.** Schedules and goals run at every level. Combat, cover, reactions only at Full.
+- The world graph's roads are authored in the map editor.
+
+Why: every reference game uses at least two levels. Stalker's A-Life (persistent people on a coarse graph) is closest to our goal. Rockstar's scenario points make places feel alive cheaply.
+
+## Animation
+Our own runtime in ctxlang, modeled on ozz-animation's design (jobs: sample, blend, local-to-model, IK; SoA math).
+
+- **Graph is data:** state machines, 1D/2D blend spaces, additive and masked layers. **Inertialization** for transitions.
+- Motion matching for player and companion locomotion: optional later layer.
+- **Two poses per actor:**
+  - **Gameplay pose:** ~15–20 bones (hit bones, weapon, head). Simulation step, fixed tick, deterministic, no IK. Headless runs only this.
+  - **Visual pose:** full skeleton + foot IK + look-at. Render prep, interpolated, budgeted. Never writes data.
+- **Movement is code-driven.** The character controller moves the capsule; animation follows (stride and orientation warping, foot locking).
+- **Root motion** only for authored actions (lunges, vaults, paired kills), sent as a move request (one writer).
+- **Events:** clip annotations (hit window, footstep) in glTF `extras` or a sidecar record. Melee hit = swept shape between two gameplay poses of the weapon bone.
+- **Death:** dynamic ragdoll seeded with velocities from the last two poses. Get-up blends to a get-up clip.
+
+| Level   | Animation                                     | Hit shapes                  |
+|---------|-----------------------------------------------|-----------------------------|
+| Full    | full graph at 60 Hz, visual pose by budget    | per-bone kinematic capsules |
+| Coarse  | state + phase, one clip, low rate             | 2–3 capsules                |
+| Data    | none; animation state is a component          | one capsule if visible      |
+
+- **Skinning:** once per frame in a compute pass. Depth, shadows, main pass and RT read the result.
+- **Visible at Data level:** vertex animation textures, impostors at the far end.
+- **Bone LOD** per mesh LOD. Actors evaluated in parallel jobs.
+- **Skeletons and clips are their own assets.** A few shared base skeletons; retargeting offline.
+- **Compression:** ACL-style quantized clips (port the idea; ACL is C++). Release uses meshopt's quaternion filters.
+- Rough budget (estimate): 50–100 full actors, hundreds reduced, thousands as vertex animation.
+
+Why: two poses keep "render never changes data" while animation still feeds hits and melee timing. State machines are cheap (µs per actor) and deterministic.
+
 ## Visibility
 Separate from level: render draws what the player can see.
 
@@ -229,6 +278,46 @@ Culling:
 - **Fails safe.** A missing portal costs speed and sound/light leaks, never a hole in the world.
 
 Why: open-world outdoors rules out pure portals. "No blocking bake" rules out baked visibility (Fallout 4 previs). GPU culling alone doesn't know connectivity, so portals add it.
+
+## Terrain
+- **Heightfield per cell:** 0.5 m spacing (257² samples, shared edge), 16-bit heights over the worldspace's range, a material index map, a 1-bit hole map.
+- **LOD:** GPU quadtree over the worldspace, CDLOD morphing. Leaves are cells. Each node tile is one streamed asset. LOD error uses field of view, so a scope raises detail.
+- **Main occluder:** terrain draws first into depth for GPU occlusion culling.
+- **Caves and overhangs:** holes plus mesh kits as placements. A cave mouth is a portal on an Interior volume. No voxels.
+- **Materials:** index map (two IDs + blend weight per texel) into bindless texture arrays. Height blending, triplanar on steep slopes, anti-tiling rotation, distance macro UVs. Far color and normal are derived data.
+- **No runtime virtual texturing:** a scope zoom asks for pages faster than feedback can stream them.
+- **Vegetation:**
+  - Trees and rocks: deterministic density rules per cell (Horizon style), as derived data, with paint and exclusion overrides. Physics and nav see them. Mesh → octahedral impostor.
+  - Grass and clutter: generated on the GPU each frame from the material map (Ghost of Tsushima style). No collision, no data.
+  - Foliage is never an occluder.
+- **Far LOD:** coarse quadtree levels of the whole worldspace stay resident (32 km world ≈ 2 MB of heights). Far forests are impostor cards.
+- **Physics:** a Box3D height field per cell at full resolution: collision matches render near the player. Holes use the hole material. Foot IK raycasts against it. Material IDs drive footsteps and friction.
+- **Storage:** the cell's terrain record is text and references 16-bit PNGs (heights, materials, holes).
+- **Edit layer:** roads, rivers, flatten stamps, seeded erosion, material rules: text records applied by derived data.
+- **Brushes are commands** (`terrain.raise`, `terrain.paint`, `terrain.query`): usable by agents.
+
+Why: one heightfield serves render, physics, navmesh, foot IK, far GI and far shadows. Per-cell tiles match cells, streaming and positions. Precedent: Call of Duty (material index, holes), Frostbite (quadtree), Horizon (placement).
+
+## Lighting
+- **Renderer:** visibility buffer → compute material pass writes a thin G-buffer → deferred lighting. Transparents are forward.
+- **Lights:** one world-space clustered light grid, used by screen shading and GI ray hits.
+- **GI (idTech 8 / Frostbite model):**
+  - Ray queries from cascaded probe clipmaps (irradiance + depth moments, probes pushed out of walls).
+  - A hashed world radiance cache (keys include cell coordinates).
+  - Screen probes for the final gather.
+  - ~2–3 ms in two shipped engines. No bake. Time of day only changes radiance; the caches converge.
+- **Interiors:** each Interior volume gets its own probe volume: no leaks through walls. Sun enters through real openings. A closed door is toggled in the RT scene.
+- **Specular:** screen-space reflections, then a ray into the radiance cache.
+- **Sun:** 4 shadow cascades (far ones cached, staggered), terrain heightfield shadows for distance, screen-space contact shadows. Local lights: budgeted shadow atlas.
+- **Sky:** Hillaire 2020 atmosphere (MIT reference to port). It also feeds GI miss rays.
+- **Clouds:** raymarched, driven by a weather map (Nubis style), with a cloud shadow map. **Fog:** froxel volumetric.
+- **Weather drives:** cloud cover, fog density (Weather volumes), wetness (albedo, roughness), lightning.
+- **Terrain in GI:** near as coarse BLASes; far rays march the heightmap mips. Beyond probe range: sky irradiance + terrain AO (derived data).
+- **RT scene:** BLASes are built at stream-in under a per-frame budget (not cacheable on disk). Near skinned actors refit per frame; far actors and foliage use opaque proxies.
+
+Why: no bake, native time of day, proven cost. Visibility buffer fits GPU-driven culling.
+
+Rejected: lightmaps (bake), virtual shadow maps (a moving sun invalidates every page), software Lumen-style SDF GI (Stalker 2's cost), a software-trace fallback (RT is required).
 
 ## Assets
 - **Development** loads loose source files plus the derived data cache. Hot reload works on them.
@@ -340,11 +429,13 @@ Why: an agent can build content, playtest and debug the same way a person does.
 - **Mod support.** Not a goal. Scripts need no sandbox.
 - **Direct3D 12.** Vulkan covers Windows at the same performance. Can return behind the seam if a concrete need appears.
 - **Intel Macs.** Apple has ended Intel support, and their GPUs are too weak for this class of game.
+- **PC GPUs without hardware ray tracing** (GTX 10/16, RX 5000). GI is ray-traced; a second software-trace path would double the GI work.
 
 ## Open questions
-- **Actors:** animation (feeds physics and logic, so not render), shared skeletons and clips as their own assets, AI, world-wide navigation graph.
-- **Lighting and time of day:** fully dynamic implies dynamic GI or a flat-ambient look. Biggest renderer cost.
-- **Terrain:** format, LOD, editing.
+- **Navmesh generation:** port Recast (C++, ~10k lines) to ctxlang, or write a simpler voxel-based generator of our own?
+- **Slang → Metal ray tracing** (biggest risk to one shader source): Slang lists RT acceleration structures as unsupported on Metal. Trial early. Fallback: hand-written MSL for the trace shaders?
+- **Determinism in ctxlang:** the compiler must guarantee no FMA contraction, fixed operation order, same SIMD paths on every platform. Language work.
+- **Virtual texturing:** revisit if terrain decals (roads) make per-pixel material cost too high.
 - Which third-person pieces besides vehicles?
 - Fast script iteration: run ctxlang in the engine (interpreter), or reload compiled modules while the game runs?
 - Live link: do tools talk to a running game over a local socket, so edits show without a restart?
