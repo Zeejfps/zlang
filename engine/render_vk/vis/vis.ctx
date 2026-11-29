@@ -1,0 +1,389 @@
+// The visibility path (PIPELINE.md, Two paths and Frame): the GPU-driven pipeline that replaces
+// the forward path behind the render seam. `Vis` holds its subsystems, one file pair each:
+//   scene.ctx    the persistent tables (vertices, meshlets, meshes, instances) and textures
+//   cull.ctx     two-phase occlusion culling (compute), the lists and the control buffer
+//   draw.ctx     task + mesh shaders into the ID and depth targets
+//   pyramid.ctx  the depth pyramid
+//   resolve.ctx  ID -> triangle -> shading into the HDR target
+// and owns the frame's pass order (record_vis), each pass in a GPU timing scope:
+//   tables    reset the control buffer; copy the frame's instance rows in after the static ones
+//   cull1     instances, then meshlets, against last frame's pyramid
+//   draw1     phase 1: clear; the occluders' meshlets, then the others'
+//   pyramid1  from phase 1's depth
+//   cull2     what phase 1 rejected, against pyramid1
+//   draw2     phase 2: the newly visible meshlets
+//   pyramid2  from the final depth: next frame's phase 1 tests against it
+//   resolve   the ID target shaded into `hdr`
+// The shadow pass before them and the post, HUD and output passes after are the forward path's.
+//
+// One descriptor set layout for every visibility pass (a set per frame in flight); 0-5 are
+// common.slang's bindings, so its shading functions work unchanged (shaders/vis/scene.slang):
+//   0  uniform   Globals (frame.ctx; the frame slot's)     14  storage  visible meshlets
+//   1  storage   instances (scene.ctx; GpuInstance[])      15  storage  control words
+//   2  storage   cell offsets (the frame slot's)           16  storage  jobs
+//   4  sampled   the shadow atlas                          17  storage  late instances
+//   5  sampler   its comparison sampler                    18  storage  late meshlets
+//   7  uniform   VisFrame (the frame slot's)               19  sampled  the ID target
+//   8  storage   instance info                             20  sampled  depth
+//   9  storage   meshes                                    21  sampled  the pyramid, every level
+//  10  storage   meshlets                                  22  storage image  the pyramid's levels [16], partially bound
+//  11  storage   meshlet vertices                          23  storage image  hdr
+//  12  storage   meshlet triangles                         24  samplers [2]
+//  13  storage   vertices                                  25  sampled images [VIS_TEXTURES]: partially bound, update after bind
+// Push constants: 16 bytes (VisPush), every stage. Later steps add bindings after 25's place
+// by giving the texture array a higher number, or tables below it.
+namespace rvk {
+    const VIS_STAGES: u32 = vk::SHADER_STAGE_COMPUTE | vk::SHADER_STAGE_TASK | vk::SHADER_STAGE_MESH | vk::SHADER_STAGE_FRAGMENT
+    const VIS_PUSH_SIZE: u32 = 16
+    const VIS_BINDING_COUNT: u32 = 24
+
+    // shaders/vis/scene.slang's VisFrame.
+    struct VisFrame {
+        prev_right: math::Vec4,
+        prev_up: math::Vec4,
+        prev_fwd: math::Vec4,
+        prev_move: math::Vec4,
+        counts: [4]u32,
+        pyramid: [4]u32,
+        regions: [4]u32,
+        capacity: [4]u32,
+    }
+
+    // Per frame in flight.
+    struct VisSlot {
+        set: u64 = 0,
+        frame: Buffer = Buffer{ .. },              // VisFrame, host-visible
+        info: Buffer = Buffer{ .. },               // the frame's instance info rows, host-visible
+        readback: Buffer = Buffer{ .. },           // the control words at the end of cull2
+        recorded: u64 = 0,                         // the frame number recorded into this slot; 0: taken
+    }
+
+    // The camera of the frame recorded last: phase 1 moves bounds into its view.
+    struct VisEye { pos: world::Pos, right: math::Vec3, up: math::Vec3, fwd: math::Vec3, sx: f32, sy: f32, near: f32, far: f32 }
+
+    struct Vis {
+        on: bool = false,
+        set_layout: u64 = 0,
+        layout: u64 = 0,
+        pool: u64 = 0,
+        slots: [2]VisSlot = [VisSlot{ .. }, VisSlot{ .. }],
+        scene: VisScene = VisScene{ .. },
+        cull: VisCull = VisCull{ .. },
+        pyramid: VisPyramid = VisPyramid{ .. },
+        draw: VisDraw = VisDraw{ .. },
+        resolve: VisResolve = VisResolve{ .. },
+        // Last frame's camera; null without history (none drawn yet, a resize): phase 1 then
+        // takes only the occluders, untested.
+        prev: ?VisEye = null,
+        debug_view: render::DebugView = render::DebugView::none,
+        occlusion: bool = true,
+        stats: render::Stats = render::Stats{ .. },
+        overflow: u32 = 0,                         // scene.slang's OVERFLOW_* bits seen, until reported
+    }
+
+    fn make_vis_binding { binding: u32, kind: i32, count: u32 } -> vk::DescriptorSetLayoutBinding {
+        return vk::DescriptorSetLayoutBinding{ binding, descriptor_type = kind, descriptor_count = count, stage_flags = VIS_STAGES, .. }
+    }
+
+    fn create_vis_layout { mut b: Backend } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        let ub = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER
+        let sb = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER
+        let si = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE
+        let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
+        let sm = vk::DESCRIPTOR_TYPE_SAMPLER
+        let bindings: [24]vk::DescriptorSetLayoutBinding = [
+            make_vis_binding{ binding = 0, kind = ub, count = 1 }, make_vis_binding{ binding = 1, kind = sb, count = 1 },
+            make_vis_binding{ binding = 2, kind = sb, count = 1 }, make_vis_binding{ binding = 4, kind = si, count = 1 },
+            make_vis_binding{ binding = 5, kind = sm, count = 1 }, make_vis_binding{ binding = 7, kind = ub, count = 1 },
+            make_vis_binding{ binding = 8, kind = sb, count = 1 }, make_vis_binding{ binding = 9, kind = sb, count = 1 },
+            make_vis_binding{ binding = 10, kind = sb, count = 1 }, make_vis_binding{ binding = 11, kind = sb, count = 1 },
+            make_vis_binding{ binding = 12, kind = sb, count = 1 }, make_vis_binding{ binding = 13, kind = sb, count = 1 },
+            make_vis_binding{ binding = 14, kind = sb, count = 1 }, make_vis_binding{ binding = 15, kind = sb, count = 1 },
+            make_vis_binding{ binding = 16, kind = sb, count = 1 }, make_vis_binding{ binding = 17, kind = sb, count = 1 },
+            make_vis_binding{ binding = 18, kind = sb, count = 1 }, make_vis_binding{ binding = 19, kind = si, count = 1 },
+            make_vis_binding{ binding = 20, kind = si, count = 1 }, make_vis_binding{ binding = 21, kind = si, count = 1 },
+            make_vis_binding{ binding = 22, kind = st, count = PYRAMID_MAX_LEVELS }, make_vis_binding{ binding = 23, kind = st, count = 1 },
+            make_vis_binding{ binding = 24, kind = sm, count = 2 }, make_vis_binding{ binding = 25, kind = si, count = VIS_TEXTURES },
+        ]
+        let mut flags: [24]u32 = [0; 24]
+        flags[20] = vk::DESCRIPTOR_BINDING_PARTIALLY_BOUND
+        flags[23] = vk::DESCRIPTOR_BINDING_PARTIALLY_BOUND | vk::DESCRIPTOR_BINDING_UPDATE_AFTER_BIND
+        let flag_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo{ binding_count = VIS_BINDING_COUNT, binding_flags = &flags[0], .. }
+        let sinfo = vk::DescriptorSetLayoutCreateInfo{
+            next = @cast(*u8, &flag_info), flags = vk::DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL,
+            binding_count = VIS_BINDING_COUNT, bindings = &bindings[0], ..
+        }
+        try vk::check{ call = "vkCreateDescriptorSetLayout", result = vk::vkCreateDescriptorSetLayout{ vk = &g, device = d.device, create_info = &sinfo, allocator = null, layout = &b.vis.set_layout } }
+        let push = vk::PushConstantRange{ stage_flags = VIS_STAGES, offset = 0, size = VIS_PUSH_SIZE }
+        let linfo = vk::PipelineLayoutCreateInfo{ set_layout_count = 1, set_layouts = &b.vis.set_layout, push_constant_range_count = 1, push_constant_ranges = &push, .. }
+        try vk::check{ call = "vkCreatePipelineLayout", result = vk::vkCreatePipelineLayout{ vk = &g, device = d.device, create_info = &linfo, allocator = null, layout = &b.vis.layout } }
+
+        let n = FRAMES_IN_FLIGHT
+        let sizes: [5]vk::DescriptorPoolSize = [
+            vk::DescriptorPoolSize{ kind = ub, descriptor_count = 2 * n },
+            vk::DescriptorPoolSize{ kind = sb, descriptor_count = 13 * n },
+            vk::DescriptorPoolSize{ kind = si, descriptor_count = (4 + VIS_TEXTURES) * n },
+            vk::DescriptorPoolSize{ kind = st, descriptor_count = (PYRAMID_MAX_LEVELS + 1) * n },
+            vk::DescriptorPoolSize{ kind = sm, descriptor_count = 3 * n },
+        ]
+        let pinfo = vk::DescriptorPoolCreateInfo{ flags = vk::DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND, max_sets = n, pool_size_count = 5, pool_sizes = &sizes[0], .. }
+        try vk::check{ call = "vkCreateDescriptorPool", result = vk::vkCreateDescriptorPool{ vk = &g, device = d.device, create_info = &pinfo, allocator = null, pool = &b.vis.pool } }
+    }
+
+    fn write_vis_buffer { mut b: Backend, set: u64, binding: u32, kind: i32, buffer: u64 } {
+        let mut g = b.gpu
+        let info = vk::DescriptorBufferInfo{ buffer, .. }
+        let w = vk::WriteDescriptorSet{ dst_set = set, dst_binding = binding, descriptor_type = kind, buffer_info = &info, .. }
+        vk::vkUpdateDescriptorSets{ vk = &g, device = b.dev.device, write_count = 1, writes = &w, copy_count = 0, copies = null }
+    }
+
+    fn write_vis_image { mut b: Backend, set: u64, binding: u32, element: u32, kind: i32, view: u64, layout: i32, sampler: u64 } {
+        let mut g = b.gpu
+        let info = vk::DescriptorImageInfo{ sampler, image_view = view, image_layout = layout }
+        let w = vk::WriteDescriptorSet{ dst_set = set, dst_binding = binding, dst_array_element = element, descriptor_type = kind, image_info = &info, .. }
+        vk::vkUpdateDescriptorSets{ vk = &g, device = b.dev.device, write_count = 1, writes = &w, copy_count = 0, copies = null }
+    }
+
+    // The visibility path's pipelines, tables and per-slot data; its targets come with
+    // create_targets (create_vis_targets). Called by setup before create_targets.
+    fn create_vis { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
+        let mut g = b.gpu
+        try create_vis_layout{ &b }
+        try create_vis_scene{ &b }
+        try create_vis_cull{ &b, &fs, dir }
+        try create_vis_pyramid{ &b, &fs, dir }
+        try create_vis_draw{ &b, &fs, dir }
+        try create_vis_resolve{ &b, &fs, dir }
+        let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
+        let sb = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER
+        let ub = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER
+        for i in 0..FRAMES_IN_FLIGHT {
+            let d = &b.dev
+            let s = &b.vis.slots[i]
+            s.frame = try create_buffer{ vkc = &g, d, size = @as(u64, @size_of(VisFrame)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+            s.info = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * 16, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
+            s.readback = try create_buffer{ vkc = &g, d, size = @as(u64, VIS_CONTROL_WORDS) * 4, usage = vk::BUFFER_USAGE_TRANSFER_DST, want = host, prefer = vk::MEMORY_PROPERTY_HOST_CACHED }
+            let ainfo = vk::DescriptorSetAllocateInfo{ descriptor_pool = b.vis.pool, descriptor_set_count = 1, set_layouts = &b.vis.set_layout, .. }
+            try vk::check{ call = "vkAllocateDescriptorSets", result = vk::vkAllocateDescriptorSets{ vk = &g, device = d.device, allocate_info = &ainfo, sets = &s.set } }
+            let set = s.set
+            let fwd = b.slots[i]
+            let sc = b.vis.scene
+            let c = b.vis.cull
+            write_vis_buffer{ &b, set, binding = 0, kind = ub, buffer = fwd.globals.buffer }
+            write_vis_buffer{ &b, set, binding = 1, kind = sb, buffer = sc.instances.buffer }
+            write_vis_buffer{ &b, set, binding = 2, kind = sb, buffer = fwd.cells.buffer }
+            write_vis_image{ &b, set, binding = 4, element = 0, kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, view = b.shadow_map.view, layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, sampler = 0 }
+            write_vis_image{ &b, set, binding = 5, element = 0, kind = vk::DESCRIPTOR_TYPE_SAMPLER, view = 0, layout = vk::IMAGE_LAYOUT_UNDEFINED, sampler = b.shadow_sampler }
+            write_vis_buffer{ &b, set, binding = 7, kind = ub, buffer = b.vis.slots[i].frame.buffer }
+            write_vis_buffer{ &b, set, binding = 8, kind = sb, buffer = sc.info.buffer }
+            write_vis_buffer{ &b, set, binding = 9, kind = sb, buffer = sc.meshes.buffer }
+            write_vis_buffer{ &b, set, binding = 10, kind = sb, buffer = sc.meshlets.buffer }
+            write_vis_buffer{ &b, set, binding = 11, kind = sb, buffer = sc.meshlet_vertices.buffer }
+            write_vis_buffer{ &b, set, binding = 12, kind = sb, buffer = sc.meshlet_triangles.buffer }
+            write_vis_buffer{ &b, set, binding = 13, kind = sb, buffer = sc.vertices.buffer }
+            write_vis_buffer{ &b, set, binding = 14, kind = sb, buffer = c.visible.buffer }
+            write_vis_buffer{ &b, set, binding = 15, kind = sb, buffer = c.control.buffer }
+            write_vis_buffer{ &b, set, binding = 16, kind = sb, buffer = c.jobs.buffer }
+            write_vis_buffer{ &b, set, binding = 17, kind = sb, buffer = c.late_instances.buffer }
+            write_vis_buffer{ &b, set, binding = 18, kind = sb, buffer = c.late_meshlets.buffer }
+            for k in 0..2 {
+                write_vis_image{ &b, set, binding = 24, element = k, kind = vk::DESCRIPTOR_TYPE_SAMPLER, view = 0, layout = vk::IMAGE_LAYOUT_UNDEFINED, sampler = sc.samplers[k] }
+            }
+            write_vis_image{ &b, set, binding = 25, element = 0, kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, view = sc.white.view, layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, sampler = 0 }
+        }
+        b.vis.on = true
+    }
+
+    // The ID target and the pyramid at the output's size, and the sets' bindings to them and to
+    // `hdr` and `depth`. History starts over.
+    fn create_vis_targets { mut b: Backend } -> ! {
+        try create_id_image{ &b }
+        try create_pyramid_image{ &b }
+        b.vis.prev = null
+        let si = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE
+        let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
+        for i in 0..FRAMES_IN_FLIGHT {
+            let set = b.vis.slots[i].set
+            write_vis_image{ &b, set, binding = 19, element = 0, kind = si, view = b.vis.draw.id.view, layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, sampler = 0 }
+            write_vis_image{ &b, set, binding = 20, element = 0, kind = si, view = b.depth.view, layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, sampler = 0 }
+            write_vis_image{ &b, set, binding = 21, element = 0, kind = si, view = b.vis.pyramid.image.view, layout = vk::IMAGE_LAYOUT_GENERAL, sampler = 0 }
+            for level in 0..b.vis.pyramid.image.levels {
+                write_vis_image{ &b, set, binding = 22, element = level, kind = st, view = b.vis.pyramid.views[level], layout = vk::IMAGE_LAYOUT_GENERAL, sampler = 0 }
+            }
+            write_vis_image{ &b, set, binding = 23, element = 0, kind = st, view = b.hdr.view, layout = vk::IMAGE_LAYOUT_GENERAL, sampler = 0 }
+        }
+    }
+
+    fn destroy_vis_targets { mut b: Backend } {
+        destroy_id_image{ &b }
+        destroy_pyramid_image{ &b }
+    }
+
+    fn destroy_vis { mut b: Backend } {
+        if not b.vis.on { return }
+        let mut g = b.gpu
+        let d = &b.dev
+        for s in b.vis.slots {
+            destroy_buffer{ vkc = &g, d, b = s.frame }
+            destroy_buffer{ vkc = &g, d, b = s.info }
+            destroy_buffer{ vkc = &g, d, b = s.readback }
+        }
+        destroy_vis_resolve{ &b }
+        destroy_vis_draw{ &b }
+        destroy_vis_pyramid{ &b }
+        destroy_vis_cull{ &b }
+        destroy_vis_scene{ &b }
+        if b.vis.pool != 0 { vk::vkDestroyDescriptorPool{ vk = &g, device = b.dev.device, pool = b.vis.pool, allocator = null } }
+        if b.vis.layout != 0 { vk::vkDestroyPipelineLayout{ vk = &g, device = b.dev.device, layout = b.vis.layout, allocator = null } }
+        if b.vis.set_layout != 0 { vk::vkDestroyDescriptorSetLayout{ vk = &g, device = b.dev.device, layout = b.vis.set_layout, allocator = null } }
+        b.vis.on = false
+    }
+
+    // ---- per frame
+
+    // Takes slot `slot`'s counts if the GPU has finished its frame (its fence is signalled): the
+    // statistics, if newer than those held, and its overflow bits.
+    fn take_vis_results { mut b: Backend, slot: u32 } {
+        let s = b.vis.slots[slot]
+        if s.recorded == 0 { return }
+        let p = s.readback.mapped ifnull { return }
+        b.vis.slots[slot].recorded = 0
+        let w = @slice(@cast(*mut u32, p), @as(usize, VIS_CONTROL_WORDS))
+        b.vis.overflow = b.vis.overflow | w[CTL_OVERFLOW]
+        if s.recorded <= b.vis.stats.frame { return }
+        let k = CTL_STATS
+        b.vis.stats = render::Stats{
+            frame = s.recorded,
+            instances = render::CullCounts{ total = w[k], after_instance_cull = w[k + 3] + w[k + 6], phase1 = w[k + 3], phase2 = w[k + 6] },
+            meshlets = render::CullCounts{ total = w[k + 1], after_instance_cull = w[k + 4] + w[k + 7], phase1 = w[k + 10], phase2 = w[k + 13] },
+            triangles = render::CullCounts{ total = w[k + 2], after_instance_cull = w[k + 5] + w[k + 8], phase1 = w[k + 11], phase2 = w[k + 14] },
+        }
+    }
+
+    // render::read_stats: the newest frame the GPU has finished.
+    fn read_vis_stats { mut b: Backend } -> render::Stats {
+        if not b.vis.on { return render::Stats{ .. } }
+        let mut g = b.gpu
+        for k in 0..FRAMES_IN_FLIGHT {
+            if vk::vkGetFenceStatus{ vk = &g, device = b.dev.device, fence = b.slots[k].fence } == vk::SUCCESS { take_vis_results{ &b, slot = k } }
+        }
+        return b.vis.stats
+    }
+
+    // The frame's VisFrame into slot `slot`: last frame's camera (and how far this one moved
+    // from it), the instance counts, the pyramid, the lists' capacities. `count` instances
+    // (static rows, then the frame's).
+    fn write_vis_frame { mut b: Backend, frame: render::Frame, slot: u32, count: u32 } {
+        let cam = frame.camera
+        let aspect = @as(f32, b.width) / @as(f32, @max(b.height, 1))
+        let sy = 1.0 / math::tanf{ x = cam.fov_y * 0.5 }
+        let eye = VisEye{
+            pos = cam.pos, right = render::camera_right{ rot = cam.rot }, up = render::camera_up{ rot = cam.rot },
+            fwd = render::camera_forward{ rot = cam.rot }, sx = sy / aspect, sy, near = cam.near, far = cam.far,
+        }
+        let mut f: VisFrame
+        let mut flags: u32 = 0
+        if b.vis.occlusion { flags = flags | 2 }
+        if b.vis.prev is some{ value = p } {
+            flags = flags | 1
+            let moved = relative_pos{ cam = p.pos, p = cam.pos }
+            f.prev_right = v4{ x = p.right.x, y = p.right.y, z = p.right.z, w = p.sx }
+            f.prev_up = v4{ x = p.up.x, y = p.up.y, z = p.up.z, w = p.sy }
+            f.prev_fwd = v4{ x = p.fwd.x, y = p.fwd.y, z = p.fwd.z, w = p.near }
+            f.prev_move = v4{ x = moved.x, y = moved.y, z = moved.z, w = p.far }
+        }
+        f.counts = [count, b.static_count, flags, @as(u32, b.vis.debug_view)]
+        f.pyramid = [b.vis.pyramid.width, b.vis.pyramid.height, b.vis.pyramid.image.levels, 0]
+        f.regions = [0, VIS_REGION, VIS_REGION * 2, VIS_REGION * 3]
+        f.capacity = [VIS_JOBS, MAX_INSTANCES, VIS_LATE_MESHLETS, VIS_REGION]
+        if b.vis.slots[slot].frame.mapped is some{ value = p } { @cast(*mut VisFrame, p).* = f }
+        b.vis.prev = eye
+    }
+
+    // Slot `slot`'s info row for the frame's instance in table row `row` (row >= the statics).
+    fn write_vis_info { mut b: Backend, slot: u32, row: u32, inst: render::Instance } {
+        let p = b.vis.slots[slot].info.mapped ifnull { return }
+        let rows = @slice(@cast(*mut [4]u32, p), @as(usize, MAX_INSTANCES))
+        rows[row - b.static_count] = make_instance_info{ inst }
+    }
+
+    // The tables pass: the control words reset (indirect arguments' y and z at 1), the frame's
+    // instance rows copied in after the static ones.
+    fn record_vis_tables { mut b: Backend, cmd: u64, slot: u32, count: u32 } {
+        let mut g = b.gpu
+        // Last frame's draws and cull passes read the control words and the instance rows.
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, src_access = vk::ACCESS_2_NONE,
+            dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE,
+        }
+        let mut words: [64]u32 = [0; 64]
+        for at in [CTL_DISPATCH_JOBS1, CTL_DISPATCH_JOBS2, CTL_DISPATCH_LATE_INSTANCES, CTL_DISPATCH_LATE_MESHLETS, CTL_TASKS, CTL_TASKS + 3, CTL_TASKS + 6] {
+            words[at + 1] = 1
+            words[at + 2] = 1
+        }
+        let c = b.vis.cull.control.buffer
+        vk::vkCmdUpdateBuffer{ vk = &g, cmd, dst = c, offset = 0, size = @as(u64, VIS_CONTROL_WORDS) * 4, data = @cast(*u8, &words[0]) }
+        let s = b.static_count
+        if count > s {
+            let n = @as(u64, count - s)
+            let rows = vk::BufferCopy{ src_offset = @as(u64, s) * 64, dst_offset = @as(u64, s) * 64, size = n * 64 }
+            vk::vkCmdCopyBuffer{ vk = &g, cmd, src = b.slots[slot].instances.buffer, dst = b.vis.scene.instances.buffer, region_count = 1, regions = &rows }
+            let info = vk::BufferCopy{ src_offset = 0, dst_offset = @as(u64, s) * 16, size = n * 16 }
+            vk::vkCmdCopyBuffer{ vk = &g, cmd, src = b.vis.slots[slot].info.buffer, dst = b.vis.scene.info.buffer, region_count = 1, regions = &info }
+        }
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER | vk::PIPELINE_STAGE_2_TASK_SHADER | vk::PIPELINE_STAGE_2_MESH_SHADER | vk::PIPELINE_STAGE_2_DRAW_INDIRECT,
+            dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_INDIRECT_COMMAND_READ,
+        }
+    }
+
+    // The control words into the slot's read-back buffer (statistics, overflow bits).
+    fn record_vis_readback { mut b: Backend, cmd: u64, slot: u32 } {
+        let mut g = b.gpu
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_READ,
+        }
+        let region = vk::BufferCopy{ size = @as(u64, VIS_CONTROL_WORDS) * 4, .. }
+        vk::vkCmdCopyBuffer{ vk = &g, cmd, src = b.vis.cull.control.buffer, dst = b.vis.slots[slot].readback.buffer, region_count = 1, regions = &region }
+        record_buffer_barrier{
+            vkc = &g, cmd, buffer = b.vis.slots[slot].readback.buffer, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_HOST, dst_access = vk::ACCESS_2_HOST_READ,
+        }
+    }
+
+    // The visibility path's passes for frame slot `slot`, `count` instances, in order; each timed.
+    // Ends with `hdr` in GENERAL, written by the compute stage.
+    fn record_vis { mut b: Backend, cmd: u64, slot: u32, count: u32 } {
+        let set = b.vis.slots[slot].set
+        let t_tables = begin_pass_time{ &b, cmd, name = "tables" }
+        record_vis_tables{ &b, cmd, slot, count }
+        end_pass_time{ &b, cmd, scope = t_tables }
+        let t_cull1 = begin_pass_time{ &b, cmd, name = "cull1" }
+        record_cull1{ &b, cmd, set, count }
+        end_pass_time{ &b, cmd, scope = t_cull1 }
+        let t_draw1 = begin_pass_time{ &b, cmd, name = "draw1" }
+        record_vis_draw{ &b, cmd, set, phase = 1 }
+        end_pass_time{ &b, cmd, scope = t_draw1 }
+        let t_pyramid1 = begin_pass_time{ &b, cmd, name = "pyramid1" }
+        record_pyramid{ &b, cmd, set }
+        end_pass_time{ &b, cmd, scope = t_pyramid1 }
+        let t_cull2 = begin_pass_time{ &b, cmd, name = "cull2" }
+        record_cull2{ &b, cmd, set }
+        record_vis_readback{ &b, cmd, slot }
+        end_pass_time{ &b, cmd, scope = t_cull2 }
+        let t_draw2 = begin_pass_time{ &b, cmd, name = "draw2" }
+        record_vis_draw{ &b, cmd, set, phase = 2 }
+        end_pass_time{ &b, cmd, scope = t_draw2 }
+        let t_pyramid2 = begin_pass_time{ &b, cmd, name = "pyramid2" }
+        record_pyramid{ &b, cmd, set }
+        end_pass_time{ &b, cmd, scope = t_pyramid2 }
+        let t_resolve = begin_pass_time{ &b, cmd, name = "resolve" }
+        record_resolve{ &b, cmd, set }
+        end_pass_time{ &b, cmd, scope = t_resolve }
+        b.vis.slots[slot].recorded = b.frames_drawn + 1
+    }
+}

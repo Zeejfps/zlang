@@ -9,7 +9,8 @@
 //   hud       HUD rects and text, alpha-blended over `ldr`; skipped without HUD items
 //   output    windowed: blit `ldr` into the swapchain image and present; headless: nothing,
 //             `ldr` stays for read_pixels
-// Every pass renders offscreen; only `output` touches the swapchain.
+// Every pass renders offscreen; only `output` touches the swapchain. The visibility path
+// (Config.path, vis/vis.ctx) replaces `scene` with its own passes and keeps the rest.
 namespace rvk {
     const FRAMES_IN_FLIGHT: u32 = 2
     const MAX_INSTANCES: u32 = 65536
@@ -33,6 +34,12 @@ namespace rvk {
     error mesh_too_big{ vertices: usize, indices: usize }
     error no_frame_drawn
     error window_failed{ call: cstr }
+    error too_many_instances{ count: usize, max: u32 }
+    error too_many_cells{ max: u32 }
+    error unknown_mesh{ index: u32 }
+
+    // A static instance (set_static_instances) and its slot in the frame's cell table.
+    struct StaticInstance { inst: render::Instance, cell: u32 }
 
     // Per frame in flight: what the CPU writes for one frame while the GPU may still draw the other.
     struct FrameSlot {
@@ -53,6 +60,7 @@ namespace rvk {
 
     struct Backend {
         gpu: render::Gpu,
+        path: render::Path,
         heap: heap::Heap,
         headless: bool,
         vsync: bool,
@@ -74,6 +82,12 @@ namespace rvk {
         meshes: []mut MeshSlot,
         mesh_count: u32,
         draws: []mut DrawItem,                     // this frame's instances, as the GPU table has them
+        // The retained static instances (set_static_instances): table rows 0..static_count of
+        // every frame, their cells the first of every frame's cell table.
+        statics: []mut StaticInstance,
+        static_count: u32,
+        static_cells: CellTable,
+        vis: Vis,                                  // the visibility path (vis/vis.ctx); `on` when Config.path is it
         shadow_map: Image,
         shadow_sampler: u64,
         font: Image,
@@ -126,12 +140,14 @@ namespace rvk {
         let meshes = try alloc::make(MeshSlot, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, MAX_MESHES) }
         let draws = try alloc::make(DrawItem, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, MAX_INSTANCES) }
         let mut b = Backend{
-            gpu, heap = h, headless = config.headless, vsync = config.vsync, window, dev,
+            gpu, heap = h, path = config.path, headless = config.headless, vsync = config.vsync, window, dev,
             swap = Swapchain{ images = [0; 8], render_done = [0; 8], .. }, pipes = Pipelines{ .. },
             width = config.width, height = config.height,
             hdr = Image{ .. }, depth = Image{ .. }, ldr = Image{ .. },
             readback = Buffer{ .. }, staging = Buffer{ .. }, vertices = Buffer{ .. }, indices = Buffer{ .. },
             vertex_used = 0, index_used = 0, meshes, mesh_count = 0, draws,
+            statics = slice::empty(StaticInstance){}, static_count = 0, static_cells = CellTable{ cx = [0; 4096], cy = [0; 4096], count = 0 },
+            vis = Vis{ debug_view = config.debug_view, occlusion = config.occlusion, .. },
             shadow_map = Image{ .. }, shadow_sampler = 0, font = Image{ .. }, descriptor_pool = 0,
             slots = [FrameSlot{ .. }, FrameSlot{ .. }], frame_index = 0, frames_drawn = 0, swap_stale = false,
             clock = plat::start_clock{ sdl = &g }, present_id = 0,
@@ -186,7 +202,8 @@ namespace rvk {
             try vk::check{ call = "vkCreateFence", result = vk::vkCreateFence{ vk = &g, device = d.device, create_info = &fci, allocator = null, fence = &s.fence } }
             try vk::check{ call = "vkCreateSemaphore", result = vk::vkCreateSemaphore{ vk = &g, device = d.device, create_info = &sci, allocator = null, semaphore = &s.acquired } }
             s.globals = try create_buffer{ vkc = &g, d, size = @as(u64, @size_of(Globals)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
-            s.instances = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * @as(u64, @size_of(GpuInstance)), usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
+            // A transfer source too: the visibility path copies the frame's rows from it.
+            s.instances = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * @as(u64, @size_of(GpuInstance)), usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
             s.cells = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_CELLS) * 16, usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
             s.hud = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_HUD_QUADS) * 6 * @as(u64, @size_of(HudVertex)), usage = vk::BUFFER_USAGE_VERTEX_BUFFER, want = host, prefer = 0 }
             let ainfo = vk::DescriptorSetAllocateInfo{ descriptor_pool = b.descriptor_pool, descriptor_set_count = 1, set_layouts = &b.pipes.set_layout, .. }
@@ -195,6 +212,7 @@ namespace rvk {
         try create_pass_clocks{ &b }
         try create_shadow_map{ &b }
         try create_font{ &b }
+        if b.path == render::Path::visibility { try create_vis{ &b, &fs, dir = shader_dir } }
         try create_targets{ &b }
     }
 
@@ -268,10 +286,12 @@ namespace rvk {
     fn create_targets { mut b: Backend } -> ! {
         let mut g = b.gpu
         let d = &b.dev
+        // `hdr` is a storage image for the visibility path's resolve; `depth` is sampled by its
+        // pyramid and debug view.
         b.hdr = try create_image{ vkc = &g, d, width = b.width, height = b.height, format = HDR_FORMAT,
-            usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+            usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_STORAGE, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
         b.depth = try create_image{ vkc = &g, d, width = b.width, height = b.height, format = DEPTH_FORMAT,
-            usage = vk::IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT, aspect = vk::IMAGE_ASPECT_DEPTH, levels = 1 }
+            usage = vk::IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_DEPTH, levels = 1 }
         b.ldr = try create_image{ vkc = &g, d, width = b.width, height = b.height, format = LDR_FORMAT,
             usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_TRANSFER_SRC, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
         b.readback = try create_buffer{ vkc = &g, d, size = @as(u64, b.width) * @as(u64, b.height) * 4,
@@ -297,6 +317,7 @@ namespace rvk {
             ]
             vk::vkUpdateDescriptorSets{ vk = &g, device = d.device, write_count = BINDINGS, writes = &writes[0], copy_count = 0, copies = null }
         }
+        if b.vis.on { try create_vis_targets{ &b } }
     }
 
     fn destroy_targets { mut b: Backend } {
@@ -306,6 +327,7 @@ namespace rvk {
         destroy_image{ vkc = &g, d, im = b.depth }
         destroy_image{ vkc = &g, d, im = b.ldr }
         destroy_buffer{ vkc = &g, d, b = b.readback }
+        if b.vis.on { destroy_vis_targets{ &b } }
         b.hdr = Image{ .. }
         b.depth = Image{ .. }
         b.ldr = Image{ .. }
@@ -392,9 +414,28 @@ namespace rvk {
         }
         b.vertex_used = b.vertex_used + vsize
         b.index_used = b.index_used + isize
+        if b.vis.on { try upload_vis_mesh{ &b, mesh, id = b.mesh_count, center, radius } }
         b.meshes[b.mesh_count] = slot
         b.mesh_count = b.mesh_count + 1
         return render::MeshId{ index = b.mesh_count - 1 }
+    }
+
+    // Replaces the retained static instances (render::set_static_instances): rows 0..n of every
+    // frame's instance tables, their cells first in every frame's cell table. The visibility path
+    // writes its static table once, here.
+    fn set_static_instances { mut b: Backend, instances: []render::Instance } -> ! {
+        if instances.len > @as(usize, MAX_INSTANCES) { return too_many_instances{ count = instances.len, max = MAX_INSTANCES } }
+        let mut cells: CellTable
+        b.static_count = 0
+        b.statics = try alloc::resize(StaticInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.statics, count = instances.len }
+        for inst at i in instances {
+            if inst.mesh.index >= b.mesh_count { return unknown_mesh{ index = inst.mesh.index } }
+            let cell = find_cell{ t = &cells, cx = inst.pos.cx, cy = inst.pos.cy } ifnull { return too_many_cells{ max = MAX_CELLS } }
+            b.statics[i] = StaticInstance{ inst, cell }
+        }
+        b.static_count = @as(u32, instances.len)
+        b.static_cells = cells
+        if b.vis.on { try upload_vis_statics{ &b } }
     }
 
     // Copies `bytes` into the device-local buffer `dst` at `dst_offset`, through the staging
@@ -410,10 +451,12 @@ namespace rvk {
             let cmd = try begin_once{ vkc = &g, d }
             let region = vk::BufferCopy{ src_offset = 0, dst_offset = dst_offset + @as(u64, done), size = @as(u64, n) }
             vk::vkCmdCopyBuffer{ vk = &g, cmd, src = b.staging.buffer, dst, region_count = 1, regions = &region }
-            // The copy's writes, visible to the vertex input of later frames.
+            // The copy's writes, visible to later frames' vertex input and shaders (the
+            // visibility path's tables).
             record_buffer_barrier{
                 vkc = &g, cmd, buffer = dst, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
-                dst_stage = vk::PIPELINE_STAGE_2_VERTEX_INPUT, dst_access = vk::ACCESS_2_VERTEX_ATTRIBUTE_READ | vk::ACCESS_2_INDEX_READ,
+                dst_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS,
+                dst_access = vk::ACCESS_2_VERTEX_ATTRIBUTE_READ | vk::ACCESS_2_INDEX_READ | vk::ACCESS_2_SHADER_READ,
             }
             try end_once{ vkc = &g, d }
             done = done + n
@@ -458,6 +501,7 @@ namespace rvk {
             vk::vkDestroySemaphore{ vk = &g, device = d.device, semaphore = s.acquired, allocator = null }
         }
         destroy_pass_clocks{ &b }
+        destroy_vis{ &b }
         vk::vkDestroyDescriptorPool{ vk = &g, device = d.device, pool = b.descriptor_pool, allocator = null }
         destroy_buffer{ vkc = &g, d, b = b.vertices }
         destroy_buffer{ vkc = &g, d, b = b.indices }
@@ -470,6 +514,7 @@ namespace rvk {
         destroy_device{ vkc = &g, heap = &b.heap, d = &b.dev }
         _ = alloc::resize(MeshSlot, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.meshes, count = 0 }
         _ = alloc::resize(DrawItem, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.draws, count = 0 }
+        _ = alloc::resize(StaticInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.statics, count = 0 }
         if b.window is some{ value = w } { plat::close_window{ sdl = &g, window = w } }
     }
 }

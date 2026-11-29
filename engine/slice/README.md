@@ -7,6 +7,7 @@ The slice's game: [GAME.md](GAME.md) is the spec, [DESIGN.md](DESIGN.md) the des
 - `bash engine/slice/run.sh` plays in a window. `--size WxH` (default 1280x720), `--fullscreen` (borderless), `--frames N` quits after N frames and prints frame times and each pass's GPU time.
 - `ENGINE_VALIDATE=1 bash engine/slice/run.sh ...`: under the Vulkan validation layer (run.sh points `VK_ADD_LAYER_PATH` at msys2's). Each distinct error or warning is printed once (standard error); at exit `validation: N errors, M warnings`, exit code 3 when N > 0 (engine/render/README.md, Validation).
 - `bash engine/slice/run.sh --headless --bench 300 --size 2560x1440`: GPU time per pass without a window (`--bench`, below).
+- `--renderer vis`: the visibility path (engine/render_vk/PIPELINE.md; the default is `forward` until it covers everything). `--debug-view meshlets|instances|triangles|depth|phases` shows what it draws instead of the picture; `--no-occlusion` turns its depth-pyramid tests off. `--frames N` and `--bench N` then also print `slice: culling (total, after instance culling, drawn in phase 1, phase 2): instances ...; meshlets ...; triangles ...`.
 - `bash engine/slice/run.sh --state engine/slice/tests/state_start.delta` starts from a hand-written state (quest at stage 20, lantern held, by Mara).
 - `kotor/tools/ctxc check engine/slice`: compile errors only.
 
@@ -34,6 +35,7 @@ The slice's game: [GAME.md](GAME.md) is the spec, [DESIGN.md](DESIGN.md) the des
 ## Command line
 ```
 slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N]
+      [--renderer forward|vis] [--debug-view NAME] [--no-occlusion]
 ```
 - Order: load records (`--content`, default `engine/slice/content`) and terrain; apply `--state`; build physics (at the state's `Origin`, else the player's cell); run `--script`; then `--frames N` ticks (headless) or frames (windowed); then `--shot`, `--dump`.
 - `--headless`: no window. The renderer is created only when the script has a `shot`, or `--shot` or `--bench` is given.
@@ -103,8 +105,12 @@ One per line; `//` starts a comment. Every tick a command runs is a real tick (l
 - `stale`: `--state tests/stale.delta` and a `load` of it, naming two entities the records don't have: both print `dropped changes of #2fff #2ffe`, the rest applies.
 - `smoothness` (windowed, about 20 s): `smoothness.script` walks, turns through the mouse path, does both, and looks down from the pitch limit; each segment fails with more than 7 of its ~719 frames stepping or turning more than 15 % off its mean (Measured). `smooth_all.script` has every scenario, without limits.
 - `determinism`: the playthrough twice; final dumps byte-identical.
+- `playthrough vis`: the playthrough on `--renderer vis`, validated, shots in `engine/slice/out/playthrough_vis/`; its final dump equals the forward run's byte for byte (rendering never changes simulation).
+- `vis shots vs forward`: each vis shot against its forward twin with `engine/trials/image_diff` (mean absolute difference, max difference, share of pixels over a threshold; exit 1 over the limits): mean 0.5, 1 % of pixels over 8. Measured: mean <= 0.005 and under 0.06 % over 8 on six shots (the mesh and vertex shaders' rounding at a few edges), mean 0.21 and 0.45 % over 8 in the mine chamber, whose coincident wall faces the two paths' depth tie-breaks settle differently (PIPELINE.md, Frame).
+- `culling is conservative`: the 7 playthrough shots and `views.script`'s (a hill from close, the mine looking out, the cabin from inside) pixel-identical with and without `--no-occlusion`, all validated. `camera cut`: views.script's first frame after a teleport across the map equals the same view a frame later.
 - `windowed playthrough`: the playthrough script in a real window (about 51 s); its final dump equals the headless one.
-- Validated (`ENGINE_VALIDATE=1`, any validation error fails, the PASS line gives the counts): `playthrough` (headless, it takes shots), `windowed playthrough`, `windowed frames` (play's loop, `--frames 200`), `render_demo headless`, `render_vk tests` (a compute pipeline on the GPU). `smoothness` is not: it measures frame evenness, which the layer's time per call would disturb.
+- `windowed frames vis`: play's loop on `--renderer vis`, `--frames 200`. `render_demo vis`: headless, then windowed through minimize, restore, a burst of resizes and two fullscreen toggles.
+- Validated (`ENGINE_VALIDATE=1`, any validation error fails, the PASS line gives the counts): `playthrough` (headless, it takes shots), every vis line, `windowed playthrough`, `windowed frames` (play's loop, `--frames 200`), `render_demo headless`, `render_vk tests` (a compute pipeline on the GPU). `smoothness` is not: it measures frame evenness, which the layer's time per call would disturb; it runs on the default (forward) path.
 
 ## Fuzz (app/fuzz.ctx)
 - Input: keys held 10–90 ticks (forward 75 %, back 8 %, strafe 15 % each, run 40 %, jump 8 %), turning toward a wandering goal (the outpost, Mara, the cabin, the crate stack, the border, the mine's mouth and chamber, the rim, anywhere) with noise; looking at anything usable within 2.5 m and pressing E; dialogue choices, Esc, Tab; a teleport to some goals; a drop from up to 15 m onto a random place; a save, then a load 20–140 ticks later, every 25–50 s.
@@ -182,7 +188,7 @@ Each named with its reason (PLAN.md, Doc style). "Time" means: the slice proves 
 - Audio: time; no sound assets, DESIGN.md names none.
 - GLB models: time; GAME.md's meshes are procedural parts.
 - Binary saves: time; text deltas serve saves, test states and dumps alike (PLAN.md's second encoding).
-- Visibility buffer, meshlets, GPU culling, GI, ray tracing, clustered lights, TAA, CDLOD, bindless, upscalers, sky and cloud models, froxel fog: time (DESIGN.md, Render seam).
+- GI, ray tracing, clustered lights, TAA, CDLOD, upscalers, sky and cloud models, froxel fog: time (DESIGN.md, Render seam); the visibility path (meshlets, GPU culling, bindless tables) is in, behind `--renderer vis` (engine/render_vk/PIPELINE.md).
 - Hot reload, play-from-here, a live link (PLAN.md, Playtesting): time; records load once at start.
 - Streaming (cells in and out, async reads, residency): the slice is four cells, all resident; nothing to stream.
 - Portals (PLAN.md, Volumes): one interior with one opening; its mouth is the volume's +X face (view/README.md).

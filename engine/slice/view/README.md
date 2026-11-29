@@ -6,7 +6,7 @@ Proof: `kotor/tools/ctxc run engine/trials/view_demo [-- --size WxH] [--only NAM
 
 ## Signatures (final; the shell codes against these)
 ```
-struct Assets { meshes, glows, statics, baked }     // GPU meshes + the static instances (terrain cells, scatter)
+struct Assets { meshes, glows, statics, baked }     // GPU meshes + the static instances (terrain cells, scatter), set_static_instances once
 fn load_assets { mut r: render::Renderer, world: game::World, land: terrain::Loaded, heap: *mut heap::Heap } -> !Assets
 fn free_assets { mut assets: Assets }
 struct Look { yaw: f32 = 0.0, pitch: f32 = 0.0 }   // radians not yet consumed by a tick, added to the player's
@@ -18,6 +18,7 @@ fn add_center_line { frame: render::Frame, world: game::World, message: data::Id
 - `build_frame`'s slices (instances, lights, HUD items, wrapped text) live in `scratch`; text also points into the World's records. Draw the frame before resetting `scratch`.
 - `heap` must outlive the Assets (their lists keep a pointer to it). Meshes live as long as the renderer.
 - `load_assets` reads the World as loaded: call it once after `game::load_world`. `land` is unused by `build_frame` (kept in the contract: terrain data a frame may need).
+- **Statics are the renderer's:** `load_assets` hands `Assets.statics` (terrain cells, flagged `occluder`, and scatter) to `render::set_static_instances` once; `build_frame`'s instances are only what can move or change (entities, glows, the carried light). Why: static instances are never rewritten (PLAN, Positions); the visibility path keeps them on the GPU. Static entities (collision `fixed`) stay in the frame: their mesh swaps with the baked one as the eye enters an Interior.
 - Error `view::no_eye`: the World has no player transform or Player row.
 
 ## Files
@@ -28,7 +29,7 @@ fn add_center_line { frame: render::Frame, world: game::World, message: data::Id
 
 ## What a frame holds
 - **Camera:** at the eye (feet + `eye_height`), feet blended last tick → this tick by `alpha`; yaw/pitch = the Player row's + `Look` (pitch clamped to `pitch_limit`). `fov_y` 1.1 rad (63°; ≈ 95° across at 16:9), near 0.08, far 1600.
-- **Terrain:** one instance per cell mesh. **Scatter:** one instance per `land.placements` entry (yaw, uniform scale, ±12 % shade from the yaw's bits).
+- **Terrain:** one instance per cell mesh, an occluder. **Scatter:** one instance per `land.placements` entry (yaw, uniform scale, ±12 % shade from the yaw's bits). Both are retained by the renderer (above), not in the frame.
 - **NPCs turn to the viewer:** an NPC with a dialogue is drawn turned toward the eye within 6 m, fully within 4 m (smoothstep of the horizontal distance, slerp from its Transform's rotation). Presentation only: the Transform stays as it is (PLAN, Animation: a visual pose never writes data).
 - **Entities:** every `game::collect_drawables` row: a lit instance, plus one instance per distinct emissive level of its mesh record (`emissive` = part level × `Drawable.emissive` × flicker; glowing parts cast no shadow).
 - **Lights:** `game::collect_lights`, blended, colour as written (linear), intensity × flicker; the Interior's mouth daylight; the carried light. The renderer keeps the 8 nearest.

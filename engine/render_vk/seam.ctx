@@ -18,6 +18,11 @@ namespace render {
     // Uploads a mesh; the result names it in Instances until the renderer is destroyed.
     fn upload_mesh { mut r: Renderer, mesh: MeshData } -> !MeshId { return rvk::upload_mesh{ b = &r, mesh } }
 
+    // Replaces the retained static instances (terrain cells, scatter, fixed kit): every frame draws
+    // them before its own `instances`, which then hold only what moves. The visibility path writes
+    // them to the GPU here, once. Their meshes must be uploaded already.
+    fn set_static_instances { mut r: Renderer, instances: []Instance } -> ! { return rvk::set_static_instances{ b = &r, instances } }
+
     // Draws one frame, and presents it in a window.
     fn draw_frame { mut r: Renderer, frame: Frame } -> ! { return rvk::draw_frame{ b = &r, frame } }
 
@@ -93,6 +98,17 @@ namespace render {
     // The GPU time of each pass of the newest frame the GPU has finished, the whole frame's last;
     // valid until the next renderer call.
     fn read_pass_times { mut r: Renderer } -> PassTimes { return rvk::read_pass_times{ b = &r } }
+
+    // The visibility path's culling counts of the newest frame the GPU has finished (frame 0:
+    // none yet, or the forward path).
+    fn read_stats { mut r: Renderer } -> Stats { return rvk::read_vis_stats{ b = &r } }
+
+    // What the visibility path shows from the next frame on (Config.debug_view).
+    fn set_debug_view { mut r: Renderer, view: DebugView } { r.vis.debug_view = view }
+
+    // The visibility path's depth-pyramid tests on or off (Config.occlusion); off draws everything
+    // in the frustum and facing the camera in phase 1.
+    fn set_occlusion { mut r: Renderer, on: bool } { r.vis.occlusion = on }
 
     // The GPU's name, for logs.
     fn device_name { r: *Renderer } -> []u8 { return rvk::device_name{ d = &r.dev } }

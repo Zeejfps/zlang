@@ -19,5 +19,9 @@ namespace render_contract {
         let frame_interval: fn{ r: render::Renderer } -> f64 = render::frame_interval
         let count_validation_errors: fn{ r: render::Renderer } -> render::ValidationCount = render::count_validation_errors
         let read_pass_times: fn{ mut r: render::Renderer } -> render::PassTimes = render::read_pass_times
+        let set_static_instances: fn{ mut r: render::Renderer, instances: []render::Instance } -> ! = render::set_static_instances
+        let read_stats: fn{ mut r: render::Renderer } -> render::Stats = render::read_stats
+        let set_debug_view: fn{ mut r: render::Renderer, view: render::DebugView } = render::set_debug_view
+        let set_occlusion: fn{ mut r: render::Renderer, on: bool } = render::set_occlusion
     }
 }

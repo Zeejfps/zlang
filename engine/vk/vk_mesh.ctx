@@ -1,5 +1,6 @@
-// VK_EXT_mesh_shader: the feature struct create_device enables, and the stage flags. The draw
-// functions come with the pass that draws meshlets.
+// VK_EXT_mesh_shader: the feature struct create_device enables, the stage flags, and the indirect
+// draws of the visibility path (render_vk/vis/draw.ctx). The draws are device functions the loader
+// doesn't export: load them with vkGetDeviceProcAddr (load_mesh_draws).
 namespace vk {
     const EXT_MESH_SHADER: cstr = "VK_EXT_mesh_shader"
     const STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT: i32 = 1000328000
@@ -13,5 +14,27 @@ namespace vk {
         s_type: i32 = STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT, next: ?*u8 = null,
         task_shader: u32 = 0, mesh_shader: u32 = 0, multiview_mesh_shader: u32 = 0,
         primitive_fragment_shading_rate_mesh_shader: u32 = 0, mesh_shader_queries: u32 = 0,
+    }
+
+    // VkDrawMeshTasksIndirectCommandEXT: the task (or, without a task shader, mesh) workgroups of
+    // one draw.
+    struct DrawMeshTasksIndirectCommand { group_count_x: u32 = 0, group_count_y: u32 = 1, group_count_z: u32 = 1 }
+
+    // vkCmdDrawMeshTasksIndirectEXT: `draw_count` draws whose commands are `stride` bytes apart
+    // from `offset` in `buffer`.
+    type CmdDrawMeshTasksIndirectFn = extern fn{ mut vk: Vk, cmd: u64, buffer: u64, offset: u64, draw_count: u32, stride: u32 }
+    // vkCmdDrawMeshTasksIndirectCountEXT: as above, the draw count read from `count_buffer` at
+    // `count_offset` (at most `max_draw_count`).
+    type CmdDrawMeshTasksIndirectCountFn = extern fn{
+        mut vk: Vk, cmd: u64, buffer: u64, offset: u64, count_buffer: u64, count_offset: u64, max_draw_count: u32, stride: u32,
+    }
+
+    // The mesh draws of `device`, or null when the driver has none.
+    struct MeshDraws { indirect: CmdDrawMeshTasksIndirectFn, indirect_count: CmdDrawMeshTasksIndirectCountFn }
+
+    fn load_mesh_draws { mut vk: Vk, device: u64 } -> ?MeshDraws {
+        let a = vkGetDeviceProcAddr{ &vk, device, name = "vkCmdDrawMeshTasksIndirectEXT" } ifnull { return null }
+        let b = vkGetDeviceProcAddr{ &vk, device, name = "vkCmdDrawMeshTasksIndirectCountEXT" } ifnull { return null }
+        return MeshDraws{ indirect = @cast(CmdDrawMeshTasksIndirectFn, a), indirect_count = @cast(CmdDrawMeshTasksIndirectCountFn, b) }
     }
 }

@@ -1,0 +1,109 @@
+// The depth pyramid (PIPELINE.md, Frame; shaders/vis/pyramid.slang): R32_SFLOAT, mip 0 half the
+// output's size rounded up, each level half the one below rounded up, down to 1 x 1; every texel
+// the farthest depth under it. Built twice a frame: from phase 1's depth (phase 2 tests against
+// it) and from the final depth (the next frame's phase 1 tests against it, the GI passes read
+// it). Always in layout GENERAL: each level is written through its own storage view and read
+// through the sampled view of every level.
+// The image is a power of two a side (Vulkan halves levels rounding down; the pyramid's sizes
+// round up), so each image level holds its pyramid level; texels past it are never written or
+// read (pyramid.slang and cull.slang stay inside the pyramid's sizes).
+namespace rvk {
+    const PYRAMID_MAX_LEVELS: u32 = 16
+
+    struct VisPyramid {
+        pipeline: u64 = 0,
+        image: Image = Image{ .. },
+        views: [16]u64 = [0; 16],                  // one storage view per level
+        width: u32 = 0,                            // mip 0
+        height: u32 = 0,
+    }
+
+    fn create_vis_pyramid { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
+        let mut g = b.gpu
+        b.vis.pyramid.pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/pyramid.comp.spv", layout = b.vis.layout }
+    }
+
+    // The pyramid for the current output size; its contents start undefined (no history).
+    fn create_pyramid_image { mut b: Backend } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        let p = &b.vis.pyramid
+        p.width = (b.width + 1) / 2
+        p.height = (b.height + 1) / 2
+        let mut levels: u32 = 1
+        let mut w = p.width
+        let mut h = p.height
+        while w > 1 or h > 1 {
+            w = (w + 1) / 2
+            h = (h + 1) / 2
+            levels = levels + 1
+        }
+        p.image = try create_image{ vkc = &g, d, width = round_up_to_power_of_two{ n = p.width }, height = round_up_to_power_of_two{ n = p.height }, format = vk::FORMAT_R32_SFLOAT,
+            usage = vk::IMAGE_USAGE_STORAGE | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_COLOR, levels }
+        for i in 0..levels {
+            let info = vk::ImageViewCreateInfo{
+                image = p.image.image, format = vk::FORMAT_R32_SFLOAT,
+                subresource_range = vk::ImageSubresourceRange{ base_mip_level = i, level_count = 1, .. }, ..
+            }
+            try vk::check{ call = "vkCreateImageView", result = vk::vkCreateImageView{ vk = &g, device = d.device, create_info = &info, allocator = null, view = &p.views[i] } }
+        }
+        let cmd = try begin_once{ vkc = &g, d }
+        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+            image = p.image.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
+            src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
+            dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE, ..
+        } }
+        try end_once{ vkc = &g, d }
+    }
+
+    fn round_up_to_power_of_two { n: u32 } -> u32 {
+        let mut p: u32 = 1
+        while p < n { p = p * 2 }
+        return p
+    }
+
+    fn destroy_pyramid_image { mut b: Backend } {
+        let mut g = b.gpu
+        let d = &b.dev
+        let p = &b.vis.pyramid
+        for &v in p.views {
+            if v != 0 { vk::vkDestroyImageView{ vk = &g, device = d.device, view = v, allocator = null } }
+            v = 0
+        }
+        destroy_image{ vkc = &g, d, im = p.image }
+        p.image = Image{ .. }
+    }
+
+    fn destroy_vis_pyramid { mut b: Backend } {
+        let mut g = b.gpu
+        destroy_pyramid_image{ &b }
+        if b.vis.pyramid.pipeline != 0 { vk::vkDestroyPipeline{ vk = &g, device = b.dev.device, pipeline = b.vis.pyramid.pipeline, allocator = null } }
+    }
+
+    // Builds every level from `depth` (in SHADER_READ_ONLY), one dispatch each; its writes are
+    // made visible to the compute passes after it.
+    fn record_pyramid { mut b: Backend, cmd: u64, set: u64 } {
+        let mut g = b.gpu
+        let p = b.vis.pyramid
+        // The cull passes before this one read the levels about to be rewritten.
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_NONE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_WRITE,
+        }
+        bind_vis_compute{ &b, cmd, pipeline = p.pipeline, set }
+        let mut sw = b.width
+        let mut sh = b.height
+        for level in 0..p.image.levels {
+            let dw = (sw + 1) / 2
+            let dh = (sh + 1) / 2
+            push_vis{ &b, cmd, args = [level, sw, sh, 0] }
+            vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (dw + 7) / 8, group_count_y = (dh + 7) / 8, group_count_z = 1 }
+            record_memory_barrier{
+                vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
+                dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ,
+            }
+            sw = dw
+            sh = dh
+        }
+    }
+}

@@ -52,6 +52,33 @@ namespace rvk {
 
     fn v4 { x: f32, y: f32, z: f32, w: f32 } -> math::Vec4 { return math::Vec4{ x, y, z, w } }
 
+    // An instance's row of the GPU instance table, in slot `cell` of the frame's cell table.
+    fn make_gpu_instance { inst: render::Instance, cell: u32 } -> GpuInstance {
+        let q = inst.rot
+        return GpuInstance{
+            rot = v4{ x = q.x, y = q.y, z = q.z, w = q.w },
+            pos_emissive = v4{ x = inst.pos.x, y = inst.pos.y, z = inst.pos.z, w = inst.emissive },
+            scale_cell = v4{ x = inst.scale.x, y = inst.scale.y, z = inst.scale.z, w = @as(f32, cell) },
+            tint = v4{ x = inst.tint.r, y = inst.tint.g, z = inst.tint.b, w = inst.tint.a },
+        }
+    }
+
+    // Row `row` of this frame's tables: the GPU row, the forward path's DrawItem (render-space
+    // bounds) and, for the visibility path, a frame row's info (the static rows' are retained).
+    fn store_instance { mut b: Backend, rows: []mut GpuInstance, inst: render::Instance, cell: u32, row: u32, cam: world::Pos, slot: u32 } {
+        rows[row] = make_gpu_instance{ inst, cell }
+        let m = b.meshes[inst.mesh.index]
+        let s = inst.scale
+        let biggest = @max(@max(math::abs{ x = s.x }, math::abs{ x = s.y }), math::abs{ x = s.z })
+        let offset = math::quat::rotate{ q = inst.rot, v = math::vec3::mul{ a = m.center, b = s } }
+        b.draws[row] = DrawItem{
+            row, mesh = inst.mesh.index,
+            center = math::vec3::add{ a = relative_pos{ cam, p = inst.pos }, b = offset },
+            radius = m.radius * biggest, casts = inst.casts_shadow,
+        }
+        if b.vis.on and row >= b.static_count { write_vis_info{ &b, slot, row, inst } }
+    }
+
     fn rgb { c: render::Color, w: f32 } -> math::Vec4 { return math::Vec4{ x = c.r, y = c.g, z = c.b, w } }
 
     fn scale_color { c: render::Color, s: f32 } -> render::Color { return render::Color{ r = c.r * s, g = c.g * s, b = c.b * s, a = c.a } }
@@ -190,6 +217,11 @@ namespace rvk {
         track_interval{ &b }
         let slot = b.slots[b.frame_index]
         try vk::check{ call = "vkWaitForFences", result = vk::vkWaitForFences{ vk = &g, device = b.dev.device, fence_count = 1, fences = &slot.fence, wait_all = 1, timeout = vk::TIMEOUT_FOREVER } }
+        if b.vis.on {
+            // The slot's last frame is done: its culling counts, and whether a list overflowed.
+            take_vis_results{ &b, slot = b.frame_index }
+            try check_overflow{ bits = b.vis.overflow }
+        }
 
         let mut image_index: u32 = 0
         if not b.headless {
@@ -234,27 +266,18 @@ namespace rvk {
         let cp = slot.cells.mapped ifnull { return no_frame_drawn }
         let gpu_instances = @slice(@cast(*mut GpuInstance, ip), @as(usize, MAX_INSTANCES))
         let gpu_cells = @slice(@cast(*mut math::Vec4, cp), @as(usize, MAX_CELLS))
-        let mut cells: CellTable
+        // The retained statics first (rows 0..static_count, their cells first), then the frame's.
+        let mut cells = b.static_cells
         let mut drawn: u32 = 0
+        let cam = frame.camera.pos
+        for s in b.statics[..b.static_count] {
+            store_instance{ &b, rows = gpu_instances, inst = s.inst, cell = s.cell, row = drawn, cam, slot = b.frame_index }
+            drawn = drawn + 1
+        }
         for inst in frame.instances {
             if drawn >= MAX_INSTANCES or inst.mesh.index >= b.mesh_count { continue }
             let cell = find_cell{ t = &cells, cx = inst.pos.cx, cy = inst.pos.cy } ifnull { continue }
-            let q = inst.rot
-            gpu_instances[drawn] = GpuInstance{
-                rot = v4{ x = q.x, y = q.y, z = q.z, w = q.w },
-                pos_emissive = v4{ x = inst.pos.x, y = inst.pos.y, z = inst.pos.z, w = inst.emissive },
-                scale_cell = v4{ x = inst.scale.x, y = inst.scale.y, z = inst.scale.z, w = @as(f32, cell) },
-                tint = v4{ x = inst.tint.r, y = inst.tint.g, z = inst.tint.b, w = inst.tint.a },
-            }
-            let m = b.meshes[inst.mesh.index]
-            let s = inst.scale
-            let biggest = @max(@max(math::abs{ x = s.x }, math::abs{ x = s.y }), math::abs{ x = s.z })
-            let offset = math::quat::rotate{ q, v = math::vec3::mul{ a = m.center, b = s } }
-            b.draws[drawn] = DrawItem{
-                row = drawn, mesh = inst.mesh.index,
-                center = math::vec3::add{ a = relative_pos{ cam = frame.camera.pos, p = inst.pos }, b = offset },
-                radius = m.radius * biggest, casts = inst.casts_shadow,
-            }
+            store_instance{ &b, rows = gpu_instances, inst, cell, row = drawn, cam, slot = b.frame_index }
             drawn = drawn + 1
         }
         for i in 0..cells.count {
@@ -262,6 +285,7 @@ namespace rvk {
             gpu_cells[i] = v4{ x = o.x, y = o.y, z = o.z, w = 0.0 }
         }
         let hud_vertices = build_hud{ items = frame.hud, out = hud_vertex_slice{ slot } }
+        if b.vis.on { write_vis_frame{ &b, frame, slot = b.frame_index, count = drawn } }
 
         // The frame graph.
         let cmd = slot.cmd
@@ -276,11 +300,15 @@ namespace rvk {
             record_shadow{ &b, cmd, slot, shadows, drawn }
             end_pass_time{ &b, cmd, scope = t }
         }
-        let t_scene = begin_pass_time{ &b, cmd, name = "scene" }
-        record_scene{ &b, cmd, slot, view = make_view{ cam = frame.camera, aspect }, drawn }
-        end_pass_time{ &b, cmd, scope = t_scene }
+        if b.vis.on {
+            record_vis{ &b, cmd, slot = b.frame_index, count = drawn }
+        } else {
+            let t_scene = begin_pass_time{ &b, cmd, name = "scene" }
+            record_scene{ &b, cmd, slot, view = make_view{ cam = frame.camera, aspect }, drawn }
+            end_pass_time{ &b, cmd, scope = t_scene }
+        }
         let t_post = begin_pass_time{ &b, cmd, name = "post" }
-        record_post{ &b, cmd, slot }
+        record_post{ &b, cmd, slot, from_compute = b.vis.on }
         end_pass_time{ &b, cmd, scope = t_post }
         if hud_vertices > 0 {
             let t = begin_pass_time{ &b, cmd, name = "hud" }
@@ -512,13 +540,16 @@ namespace rvk {
         vk::vkCmdEndRendering{ vk = &g, cmd }
     }
 
-    // The post pass: tonemap `hdr` into `ldr`.
-    fn record_post { mut b: Backend, cmd: u64, slot: FrameSlot } {
+    // The post pass: tonemap `hdr` into `ldr`. `from_compute`: the visibility path's resolve
+    // wrote `hdr` (layout GENERAL), not the scene pass.
+    fn record_post { mut b: Backend, cmd: u64, slot: FrameSlot, from_compute: bool } {
         let mut g = b.gpu
         transition{
             vkc = &g, cmd, image = b.hdr.image, aspect = vk::IMAGE_ASPECT_COLOR,
-            old_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            src_stage = vk::PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT, src_access = vk::ACCESS_COLOR_ATTACHMENT_WRITE,
+            old_layout = if from_compute { vk::IMAGE_LAYOUT_GENERAL } else { vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL },
+            new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            src_stage = if from_compute { vk::PIPELINE_STAGE_COMPUTE_SHADER } else { vk::PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT },
+            src_access = if from_compute { vk::ACCESS_SHADER_WRITE } else { vk::ACCESS_COLOR_ATTACHMENT_WRITE },
             dst_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER, dst_access = vk::ACCESS_SHADER_READ,
         }
         // `ldr` was last read by a copy or blit (the previous frame's output).

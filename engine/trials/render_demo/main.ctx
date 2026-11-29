@@ -6,7 +6,7 @@
 //
 //   render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH]
 //               [--interior] [--empty] [--view N] [--fullscreen] [--fullscreen-at N]...
-//               [--minimize-at N]... [--restore-at N]... [--resize-burst N]
+//               [--minimize-at N]... [--restore-at N]... [--resize-burst N] [--renderer forward|vis]
 //
 // --resize-to resizes the window (headless: the renderer) halfway through --frames, to test
 // resizing: the shot then has the new size. --interior draws with Frame.interior = 1 (no sun,
@@ -34,7 +34,7 @@ const BURST: [6]Wh = [Wh{ w = 800, h = 600 }, Wh{ w = 1600, h = 900 }, Wh{ w = 6
 
 struct Options {
     headless: bool, width: u32, height: u32, frames: ?u32, shot: ?[]u8, resize_to: ?Wh, interior: bool, empty: bool, view: u32,
-    fullscreen: bool, actions: [16]Action, action_count: u32,
+    fullscreen: bool, actions: [16]Action, action_count: u32, path: render::Path = render::Path::forward,
 }
 
 struct Wh { w: u32, h: u32 }
@@ -68,7 +68,7 @@ fn add_action { mut o: Options, at: u32, act: Act } -> ! {
 fn parse_options { args: Args } -> !Options {
     let mut o = Options{
         headless = false, width = 1280, height = 720, frames = null, shot = null, resize_to = null, interior = false, empty = false, view = 0,
-        fullscreen = false, actions = [Action{ at = 0, act = Act::restore }; 16], action_count = 0,
+        fullscreen = false, actions = [Action{ at = 0, act = Act::restore }; 16], action_count = 0, ..
     }
     let mut i: usize = 0
     while i < args.len {
@@ -79,6 +79,13 @@ fn parse_options { args: Args } -> !Options {
             o.interior = true
         } else if a == "--empty" {
             o.empty = true
+        } else if a == "--renderer" {
+            if i + 1 >= args.len { return bad_args{ why = "--renderer forward|vis" } }
+            let v = args[i + 1]
+            i = i + 1
+            if v == "forward" { o.path = render::Path::forward }
+            else if v == "vis" { o.path = render::Path::visibility }
+            else { return bad_args{ why = "--renderer forward|vis" } }
         } else if a == "--fullscreen" {
             o.fullscreen = true
         } else if a == "--size" or a == "--frames" or a == "--shot" or a == "--resize-to" or a == "--view"
@@ -213,7 +220,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
     let opts = try parse_options{ args }
     let mut h = heap::new{ &mem }
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
-        width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", fullscreen = opts.fullscreen, ..
+        width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", fullscreen = opts.fullscreen, path = opts.path, ..
     } }
     let result = run_demo{ &io, &fs, &sdl, &r, &h, opts }
     render::destroy{ &r }
@@ -321,6 +328,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
             render::frame_interval{ r } * 1000.0, paced.min * 1000.0, paced.max * 1000.0)
     }
     print_pass_averages{ &io, totals = gpu_times }
+    print_cull_stats{ &io, stats = render::read_stats{ &r } }
     if not opts.headless {
         let size = render::output_size{ r }
         _ = @fmt(&io, "render_demo: output {}x{}, fullscreen {}, {} frames skipped while minimized\n", size.width, size.height, render::is_fullscreen{ r }, skipped)
@@ -337,4 +345,12 @@ fn print_pass_averages { mut io: Io, totals: render::PassTotals } {
     _ = @fmt(&io, "render_demo: GPU ms per pass over {} frames:", totals.frames)
     for i in 0..totals.count { _ = @fmt(&io, " {} {:.3}", totals.names[i], render::find_pass_average{ totals, i }) }
     _ = @fmt(&io, "\n")
+}
+
+// The visibility path's culling counts (nothing on the forward path).
+fn print_cull_stats { mut io: Io, stats: render::Stats } {
+    if stats.frame == 0 { return }
+    _ = @fmt(&io, "render_demo: culling (total, after instance culling, phase 1, phase 2): instances {} {} {} {}; meshlets {} {} {} {}\n",
+        stats.instances.total, stats.instances.after_instance_cull, stats.instances.phase1, stats.instances.phase2,
+        stats.meshlets.total, stats.meshlets.after_instance_cull, stats.meshlets.phase1, stats.meshlets.phase2)
 }

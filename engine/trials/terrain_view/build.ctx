@@ -12,6 +12,9 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "../../vk" }
     build::add_sources{ &b, exe, dir = "../../render" }
     build::add_sources{ &b, exe, dir = "../../render_vk" }
+    build::add_sources{ &b, exe, dir = "../../meshopt" }
+    build::lib_path{ &b, exe, path = "../../third_party/meshoptimizer-0.24/build" }
+    build::link{ &b, exe, lib = "meshopt" }
     build::optimize{ &b, exe, level = 2 }
     build::trace_calls{ &b, exe, on = true }
 }

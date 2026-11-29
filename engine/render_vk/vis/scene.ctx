@@ -1,0 +1,202 @@
+// The visibility path's scene on the GPU (PIPELINE.md, Scene on the GPU): device-local tables
+// written by upload_mesh and set_static_instances, never per frame. shaders/vis/scene.slang
+// declares the same layouts.
+//   vertices            VisVertex[]: 32 bytes (position f32x3, normal f32x3, colour RGBA8 sRGB,
+//                       uv f16x2: room for the material step's textures, 0 until then)
+//   meshlets            VisMeshlet[]: 64 bytes (bounding sphere, normal cone and apex, vertex
+//                       and triangle ranges), meshoptimizer's (at most 64 vertices, 124 triangles)
+//   meshlet vertices    u32[]: global vertex indices, a meshlet's run from its vertex_offset
+//   meshlet triangles   u8[]: three meshlet-local vertex numbers per triangle, read as u32 words
+//                       (each meshlet's run starts at a multiple of 4)
+//   meshes              VisMesh[]: 32 bytes (bounding sphere, meshlet range, triangle count), by MeshId
+//   instances           GpuInstance[] (frame.ctx's 64 bytes: rotation, cell-local position and
+//                       emissive, scale and cell, tint): the static rows 0..S, written once by
+//                       set_static_instances; the frame's own rows from S, copied in per frame
+//                       by the tables pass from the frame slot's table (frame.ctx)
+//   instance info       [4]u32 per instance: mesh, flags (INSTANCE_OCCLUDER), 0, 0; the same split
+//   textures            a runtime array of sampled images (binding 25), 0 a 1x1 white texture;
+//                       two samplers (binding 24): linear repeat, nearest clamp
+// Each table has a fixed capacity, generous for the slice (VIS_MAX_*); a mesh that doesn't fit
+// fails upload_mesh with vis_scene_full naming the table.
+namespace rvk {
+    const VIS_MAX_VERTICES: u64 = 2 << 20
+    const VIS_MAX_MESHLETS: u64 = 256 << 10
+    const VIS_MAX_MESHLET_VERTICES: u64 = 8 << 20
+    const VIS_MAX_TRIANGLE_BYTES: u64 = 32 << 20
+    const VIS_TEXTURES: u32 = 4096
+    const INSTANCE_OCCLUDER: u32 = 1
+
+    // A table can't take a mesh: `what`, `needed` entries of `capacity`.
+    error vis_scene_full{ what: []u8, needed: u64, capacity: u64 }
+
+    struct VisVertex { pos: math::Vec3, normal: math::Vec3, color: render::Rgba8, uv: u32 }
+    struct VisMeshlet {
+        sphere: math::Vec4, cone: math::Vec4, apex: math::Vec4,
+        vertex_offset: u32, triangle_offset: u32, vertex_count: u32, triangle_count: u32,
+    }
+    struct VisMesh { sphere: math::Vec4, first_meshlet: u32, meshlet_count: u32, triangle_count: u32, pad: u32 }
+
+    struct VisScene {
+        vertices: Buffer = Buffer{ .. },
+        meshlets: Buffer = Buffer{ .. },
+        meshlet_vertices: Buffer = Buffer{ .. },
+        meshlet_triangles: Buffer = Buffer{ .. },
+        meshes: Buffer = Buffer{ .. },
+        instances: Buffer = Buffer{ .. },
+        info: Buffer = Buffer{ .. },
+        vertex_count: u64 = 0,
+        meshlet_count: u64 = 0,
+        meshlet_vertex_count: u64 = 0,
+        triangle_bytes: u64 = 0,
+        white: Image = Image{ .. },
+        samplers: [2]u64 = [0, 0],
+    }
+
+    fn create_vis_scene { mut b: Backend } -> ! {
+        if @size_of(VisVertex) != 32 or @size_of(VisMeshlet) != 64 or @size_of(VisMesh) != 32 or @size_of(GpuInstance) != 64 {
+            return bad_layout{ what = "the visibility path's tables (vis/scene.ctx)" }
+        }
+        let mut g = b.gpu
+        let d = &b.dev
+        let local = vk::MEMORY_PROPERTY_DEVICE_LOCAL
+        let usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST
+        let s = &b.vis.scene
+        s.vertices = try create_buffer{ vkc = &g, d, size = VIS_MAX_VERTICES * 32, usage, want = local, prefer = 0 }
+        s.meshlets = try create_buffer{ vkc = &g, d, size = VIS_MAX_MESHLETS * 64, usage, want = local, prefer = 0 }
+        s.meshlet_vertices = try create_buffer{ vkc = &g, d, size = VIS_MAX_MESHLET_VERTICES * 4, usage, want = local, prefer = 0 }
+        s.meshlet_triangles = try create_buffer{ vkc = &g, d, size = VIS_MAX_TRIANGLE_BYTES, usage, want = local, prefer = 0 }
+        s.meshes = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_MESHES) * 32, usage, want = local, prefer = 0 }
+        s.instances = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * 64, usage, want = local, prefer = 0 }
+        s.info = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * 16, usage, want = local, prefer = 0 }
+
+        // Linear repeat (material textures), nearest clamp.
+        let linear = vk::SamplerCreateInfo{
+            mag_filter = vk::FILTER_LINEAR, min_filter = vk::FILTER_LINEAR, mipmap_mode = vk::SAMPLER_MIPMAP_MODE_LINEAR,
+            address_mode_u = vk::SAMPLER_ADDRESS_MODE_REPEAT, address_mode_v = vk::SAMPLER_ADDRESS_MODE_REPEAT,
+            address_mode_w = vk::SAMPLER_ADDRESS_MODE_REPEAT, max_lod = 1000.0, ..
+        }
+        let nearest = vk::SamplerCreateInfo{ .. }
+        try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ vk = &g, device = d.device, create_info = &linear, allocator = null, sampler = &s.samplers[0] } }
+        try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ vk = &g, device = d.device, create_info = &nearest, allocator = null, sampler = &s.samplers[1] } }
+
+        // The white texture, textures[0].
+        s.white = try create_image{ vkc = &g, d, width = 1, height = 1, format = vk::FORMAT_R8G8B8A8_UNORM,
+            usage = vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        let texels = mapped_bytes{ b = b.staging }
+        for i in 0..4 { texels[i] = 255 }
+        let cmd = try begin_once{ vkc = &g, d }
+        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+            image = s.white.image, new_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE, ..
+        } }
+        let region = vk::BufferImageCopy{ image_extent = vk::Extent3D{ width = 1, height = 1, depth = 1 }, .. }
+        vk::vkCmdCopyBufferToImage{ vk = &g, cmd, buffer = b.staging.buffer, image = s.white.image, image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count = 1, regions = &region }
+        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+            image = s.white.image, old_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, dst_access = vk::ACCESS_2_SHADER_READ, ..
+        } }
+        try end_once{ vkc = &g, d }
+    }
+
+    fn destroy_vis_scene { mut b: Backend } {
+        let mut g = b.gpu
+        let d = &b.dev
+        let s = b.vis.scene
+        for buf in [s.vertices, s.meshlets, s.meshlet_vertices, s.meshlet_triangles, s.meshes, s.instances, s.info] {
+            destroy_buffer{ vkc = &g, d, b = buf }
+        }
+        destroy_image{ vkc = &g, d, im = s.white }
+        for sampler in s.samplers {
+            if sampler != 0 { vk::vkDestroySampler{ vk = &g, device = d.device, sampler, allocator = null } }
+        }
+    }
+
+    fn check_room { what: []u8, used: u64, adding: u64, capacity: u64 } -> ! {
+        if used + adding > capacity { return vis_scene_full{ what, needed = used + adding, capacity } }
+    }
+
+    // Mesh `id` for the visibility path: vertex cache then fetch order (meshoptimizer), meshlets
+    // of at most 64 vertices and 124 triangles, appended to the tables. `center` and `radius`
+    // are its bounding sphere (backend.ctx's, the forward path's).
+    fn upload_vis_mesh { mut b: Backend, mesh: render::MeshData, id: u32, center: math::Vec3, radius: f32 } -> ! {
+        let vcount = mesh.vertices.len
+        let verts = try alloc::make(render::Vertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = vcount }
+        defer _ = alloc::resize(render::Vertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = verts, count = 0 }
+        slice::copy(render::Vertex){ dst = verts, src = mesh.vertices }
+        let indices = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = mesh.indices.len }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = indices, count = 0 }
+        slice::copy(u32){ dst = indices, src = mesh.indices }
+        try meshopt::optimize_vertex_cache{ indices, vertex_count = vcount }
+        let used = try meshopt::optimize_vertex_fetch(render::Vertex){ vertices = verts, indices }
+        let ml = try meshopt::build_meshlets(render::Vertex, heap::Heap){
+            realloc = heap::alloc, heap = &b.heap, vertices = verts[..used], indices, options = meshopt::MeshletOptions{ .. },
+        }
+        defer meshopt::free_meshlets(heap::Heap){ realloc = heap::alloc, heap = &b.heap, meshlets = ml }
+
+        let s = b.vis.scene
+        try check_room{ what = "vertices", used = s.vertex_count, adding = @as(u64, used), capacity = VIS_MAX_VERTICES }
+        try check_room{ what = "meshlets", used = s.meshlet_count, adding = @as(u64, ml.meshlets.len), capacity = VIS_MAX_MESHLETS }
+        try check_room{ what = "meshlet vertices", used = s.meshlet_vertex_count, adding = @as(u64, ml.vertices.len), capacity = VIS_MAX_MESHLET_VERTICES }
+        try check_room{ what = "meshlet triangle bytes", used = s.triangle_bytes, adding = @as(u64, ml.triangles.len), capacity = VIS_MAX_TRIANGLE_BYTES }
+        let vertex_base = @as(u32, s.vertex_count)
+        let mv_base = @as(u32, s.meshlet_vertex_count)
+        let tri_base = @as(u32, s.triangle_bytes)
+
+        let gv = try alloc::make(VisVertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = used }
+        defer _ = alloc::resize(VisVertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = gv, count = 0 }
+        for v at i in verts[..used] { gv[i] = VisVertex{ pos = v.pos, normal = v.normal, color = v.color, uv = 0 } }
+        let gm = try alloc::make(VisMeshlet, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = ml.meshlets.len }
+        defer _ = alloc::resize(VisMeshlet, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = gm, count = 0 }
+        for m at i in ml.meshlets {
+            let k = ml.bounds[i]
+            gm[i] = VisMeshlet{
+                sphere = v4{ x = k.center[0], y = k.center[1], z = k.center[2], w = k.radius },
+                cone = v4{ x = k.cone_axis[0], y = k.cone_axis[1], z = k.cone_axis[2], w = k.cone_cutoff },
+                apex = v4{ x = k.cone_apex[0], y = k.cone_apex[1], z = k.cone_apex[2], w = 0.0 },
+                vertex_offset = mv_base + m.vertex_offset, triangle_offset = tri_base + m.triangle_offset,
+                vertex_count = m.vertex_count, triangle_count = m.triangle_count,
+            }
+        }
+        for &x in ml.vertices { x = x + vertex_base }
+        let record = VisMesh{
+            sphere = v4{ x = center.x, y = center.y, z = center.z, w = radius },
+            first_meshlet = @as(u32, s.meshlet_count), meshlet_count = @as(u32, ml.meshlets.len),
+            triangle_count = @as(u32, mesh.indices.len / 3), pad = 0,
+        }
+        try upload_bytes{ &b, dst = s.vertices.buffer, dst_offset = s.vertex_count * 32, bytes = @slice(@cast(*u8, gv.ptr), gv.len * 32) }
+        try upload_bytes{ &b, dst = s.meshlets.buffer, dst_offset = s.meshlet_count * 64, bytes = @slice(@cast(*u8, gm.ptr), gm.len * 64) }
+        try upload_bytes{ &b, dst = s.meshlet_vertices.buffer, dst_offset = s.meshlet_vertex_count * 4, bytes = @slice(@cast(*u8, ml.vertices.ptr), ml.vertices.len * 4) }
+        try upload_bytes{ &b, dst = s.meshlet_triangles.buffer, dst_offset = s.triangle_bytes, bytes = ml.triangles }
+        try upload_bytes{ &b, dst = s.meshes.buffer, dst_offset = @as(u64, id) * 32, bytes = @slice(@cast(*u8, &record), 32) }
+        let t = &b.vis.scene
+        t.vertex_count = t.vertex_count + @as(u64, used)
+        t.meshlet_count = t.meshlet_count + @as(u64, ml.meshlets.len)
+        t.meshlet_vertex_count = t.meshlet_vertex_count + @as(u64, ml.vertices.len)
+        t.triangle_bytes = t.triangle_bytes + @as(u64, ml.triangles.len)
+    }
+
+    // The static rows of the instance tables (b.statics), written once.
+    fn upload_vis_statics { mut b: Backend } -> ! {
+        let n = @as(usize, b.static_count)
+        if n == 0 { return }
+        let rows = try alloc::make(GpuInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = n }
+        defer _ = alloc::resize(GpuInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = rows, count = 0 }
+        let info = try alloc::make([4]u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = n }
+        defer _ = alloc::resize([4]u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = info, count = 0 }
+        for s at i in b.statics[..n] {
+            rows[i] = make_gpu_instance{ inst = s.inst, cell = s.cell }
+            info[i] = make_instance_info{ inst = s.inst }
+        }
+        try wait_idle{ &b }
+        let scene = b.vis.scene
+        try upload_bytes{ &b, dst = scene.instances.buffer, dst_offset = 0, bytes = @slice(@cast(*u8, rows.ptr), n * 64) }
+        try upload_bytes{ &b, dst = scene.info.buffer, dst_offset = 0, bytes = @slice(@cast(*u8, info.ptr), n * 16) }
+    }
+
+    // An instance's row of the info table: its mesh and flags.
+    fn make_instance_info { inst: render::Instance } -> [4]u32 {
+        let flags = if inst.occluder { INSTANCE_OCCLUDER } else { 0 }
+        return [inst.mesh.index, flags, 0, 0]
+    }
+}

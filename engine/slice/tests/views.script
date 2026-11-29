@@ -1,0 +1,25 @@
+// Camera views for the visibility path's culling tests (run_all.sh, `culling` and `camera cut`):
+// run with and without --no-occlusion, every shot must be the same; mine_cut.png (the first frame
+// drawn after a teleport across the map, so phase 1 tests against the hill's pyramid) must equal
+// mine_out.png (the same view one frame later). run_all.sh rewrites engine/slice/out/views/ per run.
+
+// ---- a hill from close: the north rim fills the view and hides the valley behind the camera's line
+teleport 0 0 60 92 ground
+look 90 12
+step 2
+shot engine/slice/out/views/hill.png
+
+// ---- the cut: from the rim to the mine's chamber, looking out through the corridor
+teleport -1 0 47.2 46.2 ground
+look 0 4
+step 2
+shot engine/slice/out/views/mine_cut.png
+shot engine/slice/out/views/mine_out.png
+
+// ---- inside the cabin, through its door
+teleport 0 0 44.5 36.0 ground
+goto_pos 0 0 45.6 37.1 0.3
+goto_pos 0 0 48.5 40.0 0.4 600
+look 225 0
+step 2
+shot engine/slice/out/views/cabin.png

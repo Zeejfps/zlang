@@ -1,0 +1,146 @@
+// Two-phase occlusion culling (PIPELINE.md, Frame; shaders/vis/cull.slang says what each mode
+// tests). Compute only: the CPU never sees an instance's or a meshlet's verdict, and every count
+// the next pass needs is an indirect argument a shader wrote.
+//   cull 1   instances (frustum; last frame's pyramid, the bounds moved into last frame's view;
+//            without history, the occluders pass and the rest wait for phase 2), then the
+//            passing instances' meshlets (frustum, normal cone, last frame's pyramid): visible
+//            ones into regions 0 (occluders) and 1 of the visible list, pyramid rejects to the
+//            late lists
+//   cull 2   the late instances and late meshlets against this frame's pyramid (built from phase
+//            1's depth): visible meshlets into region 2
+// Lists (device-local; fixed capacities, generous for the slice; a list that overflows sets a
+// bit in the control buffer and draw_frame fails with vis_list_full at the frame's fence, never
+// a silent drop):
+//   visible          (instance, meshlet) per visible meshlet, three regions of VIS_REGION entries;
+//                    an ID's upper 25 bits index it
+//   control          VIS_CONTROL_WORDS u32: indirect arguments, counters, overflow bits, the
+//                    statistics (scene.slang's CTL_*), reset by the tables pass
+//   jobs             (instance, first meshlet, count) per 64 meshlets of a passing instance;
+//                    phase 1's then phase 2's, VIS_JOBS each
+//   late instances   instance index; late meshlets (instance, meshlet)
+namespace rvk {
+    const VIS_REGION: u32 = 1 << 20
+    const VIS_JOBS: u32 = 1 << 16
+    const VIS_LATE_MESHLETS: u32 = 1 << 20
+    const VIS_CONTROL_WORDS: u32 = 64
+
+    // scene.slang's CTL_* (word indexes into the control buffer).
+    const CTL_DISPATCH_JOBS1: u32 = 0
+    const CTL_DISPATCH_JOBS2: u32 = 3
+    const CTL_DISPATCH_LATE_INSTANCES: u32 = 6
+    const CTL_DISPATCH_LATE_MESHLETS: u32 = 9
+    const CTL_TASKS: u32 = 12
+    const CTL_VISIBLE: u32 = 25
+    const CTL_OVERFLOW: u32 = 28
+    const CTL_STATS: u32 = 32
+
+    // cull.slang's modes.
+    const CULL_INSTANCES_1: u32 = 0
+    const CULL_INSTANCES_2: u32 = 1
+    const CULL_JOBS_1: u32 = 2
+    const CULL_JOBS_2: u32 = 3
+    const CULL_LATE_MESHLETS: u32 = 4
+
+    // A list ran out of room this frame: which (scene.slang's OVERFLOW_* bits) and its capacity.
+    error vis_list_full{ what: []u8, capacity: u32 }
+
+    struct VisCull {
+        pipeline: u64 = 0,
+        visible: Buffer = Buffer{ .. },
+        control: Buffer = Buffer{ .. },
+        jobs: Buffer = Buffer{ .. },
+        late_instances: Buffer = Buffer{ .. },
+        late_meshlets: Buffer = Buffer{ .. },
+    }
+
+    fn create_vis_cull { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        let c = &b.vis.cull
+        c.pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d, dir, name = "vis/cull.comp.spv", layout = b.vis.layout }
+        let local = vk::MEMORY_PROPERTY_DEVICE_LOCAL
+        let usage = vk::BUFFER_USAGE_STORAGE_BUFFER
+        c.visible = try create_buffer{ vkc = &g, d, size = @as(u64, VIS_REGION) * 3 * 8, usage, want = local, prefer = 0 }
+        c.control = try create_buffer{ vkc = &g, d, size = @as(u64, VIS_CONTROL_WORDS) * 4,
+            usage = usage | vk::BUFFER_USAGE_INDIRECT_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST | vk::BUFFER_USAGE_TRANSFER_SRC, want = local, prefer = 0 }
+        c.jobs = try create_buffer{ vkc = &g, d, size = @as(u64, VIS_JOBS) * 2 * 16, usage, want = local, prefer = 0 }
+        c.late_instances = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * 4, usage, want = local, prefer = 0 }
+        c.late_meshlets = try create_buffer{ vkc = &g, d, size = @as(u64, VIS_LATE_MESHLETS) * 8, usage, want = local, prefer = 0 }
+    }
+
+    fn destroy_vis_cull { mut b: Backend } {
+        let mut g = b.gpu
+        let d = &b.dev
+        let c = b.vis.cull
+        if c.pipeline != 0 { vk::vkDestroyPipeline{ vk = &g, device = d.device, pipeline = c.pipeline, allocator = null } }
+        for buf in [c.visible, c.control, c.jobs, c.late_instances, c.late_meshlets] { destroy_buffer{ vkc = &g, d, b = buf } }
+    }
+
+    // The first error an overflow word names, or null.
+    fn check_overflow { bits: u32 } -> ! {
+        if (bits & 1) != 0 { return vis_list_full{ what = "meshlet jobs", capacity = VIS_JOBS } }
+        if (bits & 2) != 0 { return vis_list_full{ what = "late instances", capacity = MAX_INSTANCES } }
+        if (bits & 4) != 0 { return vis_list_full{ what = "late meshlets", capacity = VIS_LATE_MESHLETS } }
+        if (bits & 8) != 0 { return vis_list_full{ what = "visible meshlets (a region)", capacity = VIS_REGION } }
+    }
+
+    fn push_vis { mut b: Backend, cmd: u64, args: [4]u32 } {
+        let mut g = b.gpu
+        vk::vkCmdPushConstants{ vk = &g, cmd, layout = b.vis.layout, stage_flags = VIS_STAGES, offset = 0, size = VIS_PUSH_SIZE, values = @cast(*u8, &args[0]) }
+    }
+
+    fn bind_vis_compute { mut b: Backend, cmd: u64, pipeline: u64, set: u64 } {
+        let mut g = b.gpu
+        vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_COMPUTE, pipeline }
+        vk::vkCmdBindDescriptorSets{
+            vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_COMPUTE, layout = b.vis.layout,
+            first_set = 0, set_count = 1, sets = &set, dynamic_offset_count = 0, dynamic_offsets = null,
+        }
+    }
+
+    // A cull dispatch's writes (lists, counters, indirect arguments) for the next cull dispatch.
+    fn record_cull_handoff { mut b: Backend, cmd: u64 } {
+        let mut g = b.gpu
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_SHADER_READ,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER | vk::PIPELINE_STAGE_2_DRAW_INDIRECT,
+            dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_INDIRECT_COMMAND_READ,
+        }
+    }
+
+    // The visible list and the draw arguments, for the meshlet draw.
+    fn record_cull_to_draw { mut b: Backend, cmd: u64 } {
+        let mut g = b.gpu
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_DRAW_INDIRECT | vk::PIPELINE_STAGE_2_TASK_SHADER | vk::PIPELINE_STAGE_2_MESH_SHADER,
+            dst_access = vk::ACCESS_2_INDIRECT_COMMAND_READ | vk::ACCESS_2_SHADER_READ,
+        }
+    }
+
+    // Phase 1's culling: `count` instances (static rows, then the frame's).
+    fn record_cull1 { mut b: Backend, cmd: u64, set: u64, count: u32 } {
+        let mut g = b.gpu
+        bind_vis_compute{ &b, cmd, pipeline = b.vis.cull.pipeline, set }
+        push_vis{ &b, cmd, args = [CULL_INSTANCES_1, 0, 0, 0] }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (count + 63) / 64, group_count_y = 1, group_count_z = 1 }
+        record_cull_handoff{ &b, cmd }
+        push_vis{ &b, cmd, args = [CULL_JOBS_1, 0, 0, 0] }
+        vk::vkCmdDispatchIndirect{ vk = &g, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_DISPATCH_JOBS1) * 4 }
+        record_cull_to_draw{ &b, cmd }
+    }
+
+    // Phase 2's culling: what phase 1 sent on, against the pyramid of phase 1's depth.
+    fn record_cull2 { mut b: Backend, cmd: u64, set: u64 } {
+        let mut g = b.gpu
+        bind_vis_compute{ &b, cmd, pipeline = b.vis.cull.pipeline, set }
+        push_vis{ &b, cmd, args = [CULL_INSTANCES_2, 0, 0, 0] }
+        vk::vkCmdDispatchIndirect{ vk = &g, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_DISPATCH_LATE_INSTANCES) * 4 }
+        record_cull_handoff{ &b, cmd }
+        push_vis{ &b, cmd, args = [CULL_JOBS_2, 0, 0, 0] }
+        vk::vkCmdDispatchIndirect{ vk = &g, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_DISPATCH_JOBS2) * 4 }
+        push_vis{ &b, cmd, args = [CULL_LATE_MESHLETS, 0, 0, 0] }
+        vk::vkCmdDispatchIndirect{ vk = &g, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_DISPATCH_LATE_MESHLETS) * 4 }
+        record_cull_to_draw{ &b, cmd }
+    }
+}

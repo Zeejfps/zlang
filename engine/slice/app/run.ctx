@@ -55,7 +55,8 @@ namespace app {
             return try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, gfx = null, opts, &scratch, &frames }
         }
         let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
-            width = opts.width, height = opts.height, headless = opts.headless, title = TITLE, fullscreen = opts.fullscreen, ..
+            width = opts.width, height = opts.height, headless = opts.headless, title = TITLE, fullscreen = opts.fullscreen,
+            path = opts.path, debug_view = opts.debug_view, occlusion = opts.occlusion, ..
         } }
         let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, land, &r, &h, opts, &scratch, &frames }
         render::destroy{ &r }
@@ -173,6 +174,7 @@ namespace app {
         arena::reset{ heap = &frames }
         _ = @fmt(&io, "slice: bench: {} frames drawn\n", count)
         print_pass_averages{ &io, totals, size }
+        print_cull_stats{ &io, stats = render::read_stats{ r = gfx.r } }
     }
 
     // One line: each pass's average GPU time over the frames counted, the whole frame's last.
@@ -181,6 +183,18 @@ namespace app {
         _ = @fmt(&io, "slice: GPU ms per pass at {}x{} over {} frames:", size.width, size.height, totals.frames)
         for i in 0..totals.count { _ = @fmt(&io, " {} {:.3}", totals.names[i], render::find_pass_average{ totals, i }) }
         _ = @fmt(&io, "\n")
+    }
+
+    // The visibility path's culling counts of the newest finished frame, one line; nothing on
+    // the forward path.
+    fn print_cull_stats { mut io: Io, stats: render::Stats } {
+        if stats.frame == 0 { return }
+        let i = stats.instances
+        let m = stats.meshlets
+        let t = stats.triangles
+        _ = @fmt(&io, "slice: culling (total, after instance culling, drawn in phase 1, phase 2): instances {} {} {} {}; meshlets {} {} {} {}; triangles {} {} {} {}\n",
+            i.total, i.after_instance_cull, i.phase1, i.phase2, m.total, m.after_instance_cull, m.phase1, m.phase2,
+            t.total, t.after_instance_cull, t.phase1, t.phase2)
     }
 
     // ---- F5 / F9: the session record names their notices
@@ -462,6 +476,7 @@ namespace app {
             _ = @fmt(&io, "slice: game time per frame (paced) {:.3}..{:.3} ms, display interval {:.3} ms; longest parts: ticks {:.3} ms, building the frame {:.3} ms, draw_frame {:.3} ms\n",
                 stats.paced_min * 1000.0, stats.paced_max * 1000.0, render::frame_interval{ r = gfx.r.* } * 1000.0, stats.ticks * 1000.0, stats.build * 1000.0, stats.draw * 1000.0)
             print_pass_averages{ &io, totals = gpu_times, size = render::output_size{ r = gfx.r.* } }
+            print_cull_stats{ &io, stats = render::read_stats{ r = gfx.r } }
         }
         if ft.on {
             make_parent_dirs{ &fs, path = ft.path }

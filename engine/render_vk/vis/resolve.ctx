@@ -1,0 +1,32 @@
+// The resolve (PIPELINE.md, Frame; shaders/vis/resolve.slang): a compute pass over the output's
+// pixels, 8 x 8 a workgroup. Reads the ID target (or draws the sky where it is empty), fetches
+// the triangle, its barycentrics and their derivatives (shaders/vis/visibility.slang) and shades
+// as the forward path does: sun with the forward path's shadow atlas, hemisphere ambient, the
+// frame's point lights, emissive, fog, the interior factor. Writes `hdr` (layout GENERAL), which
+// the forward path's post pass then tonemaps. Debug views replace the shading.
+namespace rvk {
+    struct VisResolve { pipeline: u64 = 0 }
+
+    fn create_vis_resolve { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
+        let mut g = b.gpu
+        b.vis.resolve.pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/resolve.comp.spv", layout = b.vis.layout }
+    }
+
+    fn destroy_vis_resolve { mut b: Backend } {
+        let mut g = b.gpu
+        if b.vis.resolve.pipeline != 0 { vk::vkDestroyPipeline{ vk = &g, device = b.dev.device, pipeline = b.vis.resolve.pipeline, allocator = null } }
+    }
+
+    // Leaves `hdr` in GENERAL, written by the compute stage.
+    fn record_resolve { mut b: Backend, cmd: u64, set: u64 } {
+        let mut g = b.gpu
+        // Last frame's post pass read `hdr`; its contents are rewritten whole.
+        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+            image = b.hdr.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
+            src_stage = vk::PIPELINE_STAGE_2_FRAGMENT_SHADER, src_access = vk::ACCESS_2_NONE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_WRITE, ..
+        } }
+        bind_vis_compute{ &b, cmd, pipeline = b.vis.resolve.pipeline, set }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.width + 7) / 8, group_count_y = (b.height + 7) / 8, group_count_z = 1 }
+    }
+}

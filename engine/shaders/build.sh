@@ -55,7 +55,8 @@ for src in "$here"/*.slang "$here"/vis/*.slang; do
     [ "$(basename "$(dirname "$src")")" = vis ] && dest="$out/vis"
     for pair in "vs_main:vertex:vert" "fs_main:fragment:frag" "cs_main:compute:comp" "ts_main:amplification:task" "ms_main:mesh:mesh"; do
         IFS=: read -r entry stage ext <<< "$pair"
-        grep -q "\b$entry\b" "$src" || continue
+        # A definition (the name before its parameters), not a mention in a comment.
+        grep -q "\b$entry[[:space:]]*(" "$src" || continue
         spv="$dest/$name.$ext.spv"
         stale "$spv" "$src" || continue
         if "$slangc" "$src" -target spirv -profile spirv_1_6 -entry "$entry" -stage "$stage" \

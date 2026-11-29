@@ -1,7 +1,8 @@
 // The command line (DESIGN.md, Headless and LLM access):
 //
 //   slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE]
-//         [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N]
+//         [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--renderer forward|vis]
+//         [--debug-view NAME] [--no-occlusion]
 namespace app {
     error bad_args{ why: []u8 }
 
@@ -21,9 +22,14 @@ namespace app {
         // Headless: after the script and --frames, draw the final state N times and print each
         // pass's average GPU time (a timing sample without a window).
         bench: ?u32 = null,
+        // The render path (render::Path): `forward` (the default) or `vis` (the visibility path).
+        path: render::Path = render::Path::forward,
+        // The visibility path's debug view (render::DebugView's names) and its pyramid tests.
+        debug_view: render::DebugView = render::DebugView::none,
+        occlusion: bool = true,
     }
 
-    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N]"
+    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--renderer forward|vis] [--debug-view none|meshlets|instances|triangles|depth|phases] [--no-occlusion]"
 
     fn parse_u32 { s: []u8 } -> ?u32 {
         if s.len == 0 or s.len > 9 { return null }
@@ -44,6 +50,19 @@ namespace app {
                 o.headless = true
             } else if a == "--fullscreen" {
                 o.fullscreen = true
+            } else if a == "--no-occlusion" {
+                o.occlusion = false
+            } else if a == "--renderer" or a == "--debug-view" {
+                if i + 1 >= args.len { return bad_args{ why = a } }
+                let v = args[i + 1]
+                i = i + 1
+                if a == "--renderer" {
+                    if v == "forward" { o.path = render::Path::forward }
+                    else if v == "vis" { o.path = render::Path::visibility }
+                    else { return bad_args{ why = "--renderer forward|vis" } }
+                } else {
+                    o.debug_view = render::parse_debug_view{ name = v } ifnull { return bad_args{ why = "--debug-view none|meshlets|instances|triangles|depth|phases" } }
+                }
             } else if a == "--size" or a == "--state" or a == "--script" or a == "--frames" or a == "--shot" or a == "--dump" or a == "--content" or a == "--frame-trace" or a == "--bench" {
                 if i + 1 >= args.len { return bad_args{ why = a } }
                 let v = args[i + 1]

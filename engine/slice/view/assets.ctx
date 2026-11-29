@@ -1,5 +1,6 @@
 // What the view uploads once: a lit mesh and emissive meshes per mesh record, a mesh per terrain
-// cell, and the static instances (cells and scatter). Built from the World's typed mesh
+// cell, and the static instances (cells, flagged occluders, and scatter), which the renderer
+// retains (render::set_static_instances). Built from the World's typed mesh
 // definitions (game::MeshDef), so terrain::build_def_mesh's one merged mesh isn't used: an
 // emissive part needs its own instance (Instance.emissive is per instance).
 namespace view {
@@ -61,7 +62,7 @@ namespace view {
             let id = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh } }
             try list::push{ list = &a.statics, item = render::Instance{
                 mesh = id, pos = world::Pos{ cx = f.cx, cy = f.cy, x = 0.0, y = 0.0, z = 0.0 },
-                rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = WHITE, ..
+                rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = WHITE, occluder = true, ..
             } }
         }
         // Scatter: static instances of their definitions' lit meshes (no scatter part glows).
@@ -78,6 +79,8 @@ namespace view {
                 tint = render::Color{ r = shade, g = shade, b = shade, a = 1.0 }, ..
             } }
         }
+        // The renderer keeps them: build_frame's instances are only what can move or change.
+        try render::set_static_instances{ &r, instances = list::items{ list = a.statics } }
         // Static entities inside an Interior: the sky's light baked in.
         for id at i in data::view_ids{ table = world.now.bodies } {
             let body = data::view_rows{ table = world.now.bodies }[i]

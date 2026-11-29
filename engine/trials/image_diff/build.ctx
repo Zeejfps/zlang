@@ -1,0 +1,8 @@
+// The image comparison of the slice's render tests (engine/slice/tests/run_all.sh):
+// `kotor/tools/ctxc run engine/trials/image_diff -- A.png B.png [limits]` (main.ctx says which).
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "image_diff", root = "." }
+    build::add_sources{ &b, exe, dir = "../../base" }
+    build::optimize{ &b, exe, level = 2 }
+    build::trace_calls{ &b, exe, on = true }
+}

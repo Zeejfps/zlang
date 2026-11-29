@@ -27,7 +27,7 @@ validation_ok() { validated "$1" | grep -q "^validation: 0 errors"; }
 # them all, so these builds are the proof: game logic with data and world only (no phys, no
 # render); data alone; Box3D and phys without data or render; the renderer without data or
 # phys; the view without phys.
-for trial in game_logic data_demo box3d render_demo view_demo; do
+for trial in game_logic data_demo box3d render_demo view_demo terrain_view image_diff; do
     if kotor/tools/ctxc check "engine/trials/$trial" > "$logs/layers_$trial.log" 2>&1; then
         echo "PASS layers: engine/trials/$trial builds alone"
     else
@@ -40,6 +40,13 @@ done
 if ! bash engine/slice/run.sh --headless --frames 0 > "$logs/build.log" 2>&1; then
     echo "FAIL build (see $logs/build.log)"
     tail -20 "$logs/build.log"
+    exit 1
+fi
+
+# The image comparison the visibility path's tests use (engine/trials/image_diff).
+diff_exe=engine/slice/out/image_diff.exe
+if ! kotor/tools/ctxc exe engine/trials/image_diff -o "$diff_exe" > "$logs/image_diff_build.log" 2>&1; then
+    echo "FAIL build image_diff (see $logs/image_diff_build.log)"
     exit 1
 fi
 
@@ -90,6 +97,83 @@ else
     failed=1
 fi
 
+# ---- the visibility path (engine/render_vk/PIPELINE.md): --renderer vis
+# vis_script SCRIPT DIR: SCRIPT with its shots and files moved from engine/slice/out/<its folder>/ to
+# DIR, written to $logs (a text substitution of the shot paths).
+vis_script() {
+    local out="$logs/$(basename "$2").script"
+    sed -e "s#engine/slice/out/playthrough/#$2/#" -e "s#engine/slice/out/views/#$2/#" "$1" > "$out"
+    echo "$out"
+}
+
+# The playthrough on the visibility path, validated; rendering never changes simulation: its final
+# dump equals the forward run's byte for byte.
+pv=engine/slice/out/playthrough_vis
+rm -rf "$pv"
+start=$SECONDS
+if ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --script "$(vis_script "$tests/playthrough.script" "$pv")" --dump "$logs/vis.dump" > "$logs/playthrough_vis.log" 2>&1 \
+    && validation_ok "$logs/playthrough_vis.log" && cmp -s "$logs/determinism_1.dump" "$logs/vis.dump"; then
+    echo "PASS playthrough vis ($((SECONDS - start)) s; $(ls "$pv"/*.png | wc -l) shots; final dump equals the forward run's; $(validated "$logs/playthrough_vis.log"))"
+else
+    echo "FAIL playthrough vis ($logs/playthrough_vis.log):"
+    grep -m3 "^script \|error\|panic\|^validation" "$logs/playthrough_vis.log" | sed 's/^/    /'
+    cmp "$logs/determinism_1.dump" "$logs/vis.dump" | sed 's/^/    /'
+    failed=1
+fi
+
+# Each vis shot against its forward twin. Same shading maths; what differs (measured over the 7
+# shots, RTX 4090): a few pixels where the mesh and vertex shaders' rounding meet differently
+# (mean <= 0.005, max up to 230 on single pixels), and the mine chamber's coincident wall faces,
+# whose depth tie the forward path settles by draw order and the visibility path by its meshlet
+# key (render_vk/PIPELINE.md, Frame): mean 0.21, 0.45 % of pixels over 8. Limits: mean 0.5, 1 %
+# of pixels over 8 (about twice the worst measured); a missing object or a wrong light is far
+# more.
+twins_ok=1
+twins_worst=""
+for f in engine/slice/out/playthrough/*.png; do
+    n=$(basename "$f")
+    line=$("$diff_exe" "$pv/$n" "$f" --threshold 8 --max-mean 0.5 --max-diff 255 --max-over 1.0 2>&1) || { twins_ok=0; echo "    $line"; }
+    twins_worst="$twins_worst $(echo "$line" | grep -o '[0-9.]*% of pixels' | cut -d% -f1)"
+done
+if [ $twins_ok = 1 ]; then
+    echo "PASS vis shots vs forward (% of pixels over 8 per shot:$twins_worst; limit 1)"
+else
+    echo "FAIL vis shots vs forward (image_diff lines above)"
+    failed=1
+fi
+
+# Conservative culling: the same shots with the pyramid tests off (--no-occlusion) must be pixel-
+# identical, and so must views.script's (a hill from close, the mine looking out, the cabin from
+# inside). Its mine_cut.png, the first frame after a teleport across the map (phase 1 tests
+# against the hill's pyramid), must equal mine_out.png, the same view a frame later.
+pn=engine/slice/out/playthrough_vis_noocc
+vo=engine/slice/out/views_vis
+vn=engine/slice/out/views_vis_noocc
+rm -rf "$pn" "$vo" "$vn"
+cull_ok=1
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-occlusion --script "$(vis_script "$tests/playthrough.script" "$pn")" > "$logs/playthrough_vis_noocc.log" 2>&1 && validation_ok "$logs/playthrough_vis_noocc.log" || cull_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --script "$(vis_script "$tests/views.script" "$vo")" > "$logs/views_vis.log" 2>&1 && validation_ok "$logs/views_vis.log" || cull_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-occlusion --script "$(vis_script "$tests/views.script" "$vn")" > "$logs/views_vis_noocc.log" 2>&1 && validation_ok "$logs/views_vis_noocc.log" || cull_ok=0
+compared=0
+for pair in "$pv:$pn" "$vo:$vn"; do
+    for f in "${pair%%:*}"/*.png; do
+        line=$("$diff_exe" "$f" "${pair##*:}/$(basename "$f")" 2>&1) || { cull_ok=0; echo "    $line"; }
+        compared=$((compared + 1))
+    done
+done
+if [ $cull_ok = 1 ] && [ $compared -ge 11 ]; then
+    echo "PASS culling is conservative ($compared shots pixel-identical with and without --no-occlusion; validated)"
+else
+    echo "FAIL culling is conservative ($compared compared; logs $logs/playthrough_vis_noocc.log, views_vis*.log)"
+    failed=1
+fi
+if line=$("$diff_exe" "$vo/mine_cut.png" "$vo/mine_out.png" 2>&1); then
+    echo "PASS camera cut (the first frame after a teleport equals the settled one)"
+else
+    echo "FAIL camera cut: $line"
+    failed=1
+fi
+
 # The windowed path start to finish: the playthrough script drives the real window loop (pacing,
 # view, HUD, save/load, physics rebuild); about 51 s. Its final dump must equal the headless one.
 # Validated: its criterion is the dump, which the layer's slower calls don't change.
@@ -115,6 +199,16 @@ else
     failed=1
 fi
 
+# Play's window loop on the visibility path, validated.
+start=$SECONDS
+if ENGINE_VALIDATE=1 "$exe" --renderer vis --frames 200 > "$logs/windowed_frames_vis.log" 2>&1 && validation_ok "$logs/windowed_frames_vis.log"; then
+    echo "PASS windowed frames vis ($((SECONDS - start)) s; $(validated "$logs/windowed_frames_vis.log"))"
+else
+    echo "FAIL windowed frames vis ($logs/windowed_frames_vis.log):"
+    grep -m3 "error\|panic\|^validation" "$logs/windowed_frames_vis.log" | sed 's/^/    /'
+    failed=1
+fi
+
 # The renderer's trial headless, and the render_vk helpers' test (a compute pipeline on the
 # GPU), validated; the test expects 0 errors and 0 warnings itself.
 if ENGINE_VALIDATE=1 kotor/tools/ctxc run engine/trials/render_demo -- --headless --frames 30 --shot "$logs/render_demo.png" > "$logs/render_demo.log" 2>&1 \
@@ -123,6 +217,18 @@ if ENGINE_VALIDATE=1 kotor/tools/ctxc run engine/trials/render_demo -- --headles
 else
     echo "FAIL render_demo headless ($logs/render_demo.log):"
     grep -m3 "error\|panic\|^validation" "$logs/render_demo.log" | sed 's/^/    /'
+    failed=1
+fi
+# render_demo on the visibility path: headless, then windowed through minimize, restore, a burst
+# of resizes and two fullscreen toggles; validated.
+if ENGINE_VALIDATE=1 kotor/tools/ctxc run engine/trials/render_demo -- --renderer vis --headless --frames 30 --shot "$logs/render_demo_vis.png" > "$logs/render_demo_vis.log" 2>&1 \
+    && validation_ok "$logs/render_demo_vis.log" \
+    && ENGINE_VALIDATE=1 kotor/tools/ctxc run engine/trials/render_demo -- --renderer vis --frames 400 --minimize-at 60 --restore-at 160 --resize-burst 200 --fullscreen-at 260 --fullscreen-at 320 --shot "$logs/render_demo_vis_windowed.png" > "$logs/render_demo_vis_windowed.log" 2>&1 \
+    && validation_ok "$logs/render_demo_vis_windowed.log"; then
+    echo "PASS render_demo vis (headless, and windowed through minimize, resizes, fullscreen; $(validated "$logs/render_demo_vis_windowed.log"))"
+else
+    echo "FAIL render_demo vis ($logs/render_demo_vis.log, render_demo_vis_windowed.log):"
+    grep -h -m3 "error\|panic\|^validation" "$logs/render_demo_vis.log" "$logs/render_demo_vis_windowed.log" | sed 's/^/    /'
     failed=1
 fi
 if ENGINE_VALIDATE=1 kotor/tools/ctxc test engine/trials/render_demo render_vk_tests > "$logs/render_vk_tests.log" 2>&1; then

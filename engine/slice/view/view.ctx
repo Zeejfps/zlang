@@ -46,8 +46,8 @@ namespace view {
         let shade = find_shade{ world, pos = eye.pos }
         let mut instances = list::new(render::Instance){ realloc = arena::alloc, heap = scratch }
         let mut lights = list::new(render::PointLight){ realloc = arena::alloc, heap = scratch }
-        try list::reserve{ list = &instances, extra = assets.statics.len + 256 }
-        for s in list::items{ list = assets.statics } { try list::push{ list = &instances, item = s } }
+        // The statics (terrain, scatter) are the renderer's already (load_assets).
+        try list::reserve{ list = &instances, extra = 256 }
         try add_drawables{ world, assets, alpha = t, tick, inside = shade.interior >= INSIDE, viewer = eye.pos, &instances, scratch }
         try add_lights{ world, alpha = t, tick, &lights, scratch }
         try add_mouth_lights{ world, sky = style.sky, &lights }
@@ -163,7 +163,7 @@ namespace view {
             // Off (dormant): the glowing parts read as dull glass, not as lit paint.
             let tint = if glow > 0.0 { WHITE } else { render::Color{ r = 0.45, g = 0.45, b = 0.5, a = 1.0 } }
             try list::push{ list = &instances, item = render::Instance{
-                mesh = g.mesh, pos, rot, scale = one, tint, emissive = g.level * glow, casts_shadow = glow <= 0.0,
+                mesh = g.mesh, pos, rot, scale = one, tint, emissive = g.level * glow, casts_shadow = glow <= 0.0, ..
             } }
         }
     }

@@ -112,11 +112,12 @@ namespace rvk {
     // The shadow pass: every caster each cascade can see, depth only, into its square.
     fn record_shadow { mut b: Backend, cmd: u64, slot: FrameSlot, shadows: Shadows, drawn: u32 } {
         let mut g = b.gpu
-        // Last frame's scene pass sampled the map: its contents are dropped and rewritten.
+        // Last frame's scene pass (the visibility path: its resolve) sampled the map: its
+        // contents are dropped and rewritten.
         transition{
             vkc = &g, cmd, image = b.shadow_map.image, aspect = vk::IMAGE_ASPECT_DEPTH,
             old_layout = vk::IMAGE_LAYOUT_UNDEFINED, new_layout = vk::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-            src_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER, src_access = 0,
+            src_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER | vk::PIPELINE_STAGE_COMPUTE_SHADER, src_access = 0,
             dst_stage = vk::PIPELINE_STAGE_EARLY_FRAGMENT_TESTS | vk::PIPELINE_STAGE_LATE_FRAGMENT_TESTS,
             dst_access = vk::ACCESS_DEPTH_STENCIL_ATTACHMENT_READ | vk::ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE,
         }
@@ -151,7 +152,7 @@ namespace rvk {
             vkc = &g, cmd, image = b.shadow_map.image, aspect = vk::IMAGE_ASPECT_DEPTH,
             old_layout = vk::IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             src_stage = vk::PIPELINE_STAGE_LATE_FRAGMENT_TESTS, src_access = vk::ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE,
-            dst_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER, dst_access = vk::ACCESS_SHADER_READ,
+            dst_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER | vk::PIPELINE_STAGE_COMPUTE_SHADER, dst_access = vk::ACCESS_SHADER_READ,
         }
     }
 }

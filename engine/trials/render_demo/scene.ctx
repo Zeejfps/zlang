@@ -166,7 +166,7 @@ namespace scene {
         // (its own light sits inside it).
         out[n] = render::Instance{
             mesh = m.ball, pos = orb_pos{}, rot = math::quat::identity{}, scale = s3{ x = 0.6, y = 0.6, z = 0.6 },
-            tint = render::color_from_srgb{ r = 255, g = 170, b = 70 }, emissive = 3.0, casts_shadow = false,
+            tint = render::color_from_srgb{ r = 255, g = 170, b = 70 }, emissive = 3.0, casts_shadow = false, ..
         }
         return n + 1
     }

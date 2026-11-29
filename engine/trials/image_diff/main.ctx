@@ -1,0 +1,129 @@
+// Compares two PNGs of the same size (8-bit RGB or RGBA): the mean absolute difference per
+// channel, the largest difference of any channel, and the share of pixels whose largest channel
+// difference is over a threshold. Exits 1 when a limit is passed or the sizes differ, 2 for bad
+// arguments; prints one line either way.
+//
+//   image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT] [--diff OUT.png]
+//
+// Defaults: threshold 0, every limit 0 (the images must be identical). --diff writes the
+// difference, 16 times brighter, as a PNG.
+error bad_args{ why: []u8 }
+error not_rgb{ path: []u8 }
+
+const USAGE: []u8 = "image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT] [--diff OUT.png]"
+
+struct Options {
+    a: []u8 = "",
+    b: []u8 = "",
+    threshold: u32 = 0,
+    max_mean: f64 = 0.0,
+    max_diff: u32 = 0,
+    max_over: f64 = 0.0,
+    diff: ?[]u8 = null,
+}
+
+fn parse_number { s: []u8 } -> ?f64 {
+    if s.len == 0 { return null }
+    let mut whole: f64 = 0.0
+    let mut scale: f64 = 0.0
+    for c in s {
+        if c == '.' and scale == 0.0 {
+            scale = 1.0
+        } else if c >= '0' and c <= '9' {
+            whole = whole * 10.0 + @as(f64, c - '0')
+            if scale > 0.0 { scale = scale * 10.0 }
+        } else {
+            return null
+        }
+    }
+    return if scale > 0.0 { whole / scale } else { whole }
+}
+
+fn parse_options { args: Args } -> !Options {
+    let mut o = Options{ .. }
+    let mut files: u32 = 0
+    let mut i: usize = 0
+    while i < args.len {
+        let a = args[i]
+        if a.len > 2 and a[..2] == "--" {
+            if i + 1 >= args.len { return bad_args{ why = USAGE } }
+            let v = args[i + 1]
+            i = i + 1
+            if a == "--diff" {
+                o.diff = v
+            } else {
+                let n = parse_number{ s = v } ifnull { return bad_args{ why = USAGE } }
+                if a == "--threshold" { o.threshold = @round_saturate(u32, n) }
+                else if a == "--max-mean" { o.max_mean = n }
+                else if a == "--max-diff" { o.max_diff = @round_saturate(u32, n) }
+                else if a == "--max-over" { o.max_over = n }
+                else { return bad_args{ why = USAGE } }
+            }
+        } else {
+            if files == 0 { o.a = a } else if files == 1 { o.b = a } else { return bad_args{ why = USAGE } }
+            files = files + 1
+        }
+        i = i + 1
+    }
+    if files != 2 { return bad_args{ why = USAGE } }
+    return o
+}
+
+fn load { mut fs: Fs, mut heap: heap::Heap, path: []u8 } -> !png::Decoded {
+    let bytes = try fs::read_all(heap::Heap){ &fs, &heap, realloc = heap::alloc, path }
+    defer _ = heap::alloc{ &heap, mem = bytes, new = 0, align = 1 }
+    let image = try png::decode(heap::Heap){ realloc = heap::alloc, &heap, bytes }
+    if image.format != png::Format::rgb8 and image.format != png::Format::rgba8 {
+        png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image }
+        return not_rgb{ path }
+    }
+    return image
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
+    let opts = parse_options{ args } iferr err{ error } {
+        _ = @fmt(&io, "{}\n", error)
+        return 2
+    }
+    let mut h = heap::new{ &mem }
+    let a = try load{ &fs, heap = &h, path = opts.a }
+    defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = a }
+    let b = try load{ &fs, heap = &h, path = opts.b }
+    defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = b }
+    if a.width != b.width or a.height != b.height {
+        _ = @fmt(&io, "image_diff: {} is {}x{}, {} is {}x{}: FAIL\n", opts.a, a.width, a.height, opts.b, b.width, b.height)
+        return 1
+    }
+    let pixels = @as(usize, a.width) * @as(usize, a.height)
+    let sa = png::bytes_per_pixel{ format = a.format }
+    let sb = png::bytes_per_pixel{ format = b.format }
+    let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = pixels * 4 }
+    defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = out, count = 0 }
+    let mut sum: u64 = 0
+    let mut largest: u32 = 0
+    let mut over: usize = 0
+    for p in 0..pixels {
+        let mut most: u32 = 0
+        for c in 0..3 {
+            let x = @as(i32, a.data[p * sa + c])
+            let y = @as(i32, b.data[p * sb + c])
+            let d = @as(u32, if x > y { x - y } else { y - x })
+            sum = sum + @as(u64, d)
+            most = @max(most, d)
+            out[p * 4 + c] = @saturate(u8, d * 16)
+        }
+        out[p * 4 + 3] = 255
+        largest = @max(largest, most)
+        if most > opts.threshold { over = over + 1 }
+    }
+    let mean = @as(f64, sum) / @as(f64, @max(pixels * 3, 1))
+    let percent = @as(f64, over) * 100.0 / @as(f64, @max(pixels, 1))
+    let ok = mean <= opts.max_mean and largest <= opts.max_diff and percent <= opts.max_over
+    _ = @fmt(&io, "image_diff: {} vs {}: {}x{}, mean {:.4}, max {}, {:.3}% of pixels over {} (limits mean {:.4}, max {}, {:.3}%): {}\n",
+        opts.a, opts.b, a.width, a.height, mean, largest, percent, opts.threshold, opts.max_mean, opts.max_diff, opts.max_over,
+        if ok { "PASS" } else { "FAIL" })
+    if opts.diff is some{ value = path } {
+        try png::save(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path, image = png::Image{ width = a.width, height = a.height, rgba = out }, alpha = false, bottom_up = false }
+    }
+    return if ok { 0 } else { 1 }
+}

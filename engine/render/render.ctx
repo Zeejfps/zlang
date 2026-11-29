@@ -59,6 +59,7 @@ namespace render {
         tint: Color,                               // multiplies the vertex colours
         emissive: f32 = 0.0,                       // adds albedo * emissive, unlit
         casts_shadow: bool = true,                 // drawn into the sun's shadow map
+        occluder: bool = false,                    // big and opaque (terrain): drawn first, to cull what it hides
     }
 
     // A point light: `color` times `intensity`, reaching zero at `radius` meters.
@@ -124,6 +125,26 @@ namespace render {
         hud: []HudItem,
     }
 
+    // Which pipeline draws (engine/render_vk/PIPELINE.md, Two paths): `forward`, the reference, or
+    // `visibility`, the GPU-driven one (meshlets, two-phase occlusion culling, a visibility buffer).
+    enum Path: u8 { forward, visibility }
+
+    // What the visibility path shows instead of the shaded picture: each meshlet, instance or
+    // triangle in its own colour, the depth buffer, or the phase that drew each pixel (phase 1's
+    // occluders blue, phase 1's others green, phase 2 red). The forward path ignores it.
+    enum DebugView: u8 { none, meshlets, instances, triangles, depth, phases }
+
+    // The debug view named `name` (DebugView's names), or null.
+    fn parse_debug_view { name: []u8 } -> ?DebugView {
+        if name == "none" { return DebugView::none }
+        if name == "meshlets" { return DebugView::meshlets }
+        if name == "instances" { return DebugView::instances }
+        if name == "triangles" { return DebugView::triangles }
+        if name == "depth" { return DebugView::depth }
+        if name == "phases" { return DebugView::phases }
+        return null
+    }
+
     // How to open a renderer.
     struct Config {
         width: u32 = 1280,
@@ -134,6 +155,9 @@ namespace render {
         vsync: bool = true,                        // FIFO, paced to the display; false: MAILBOX or IMMEDIATE
         fullscreen: bool = false,                  // borderless, at the desktop's mode (set_fullscreen toggles)
         validation: bool = false,                  // the validation layer and its messenger; ENGINE_VALIDATE=1 also turns it on
+        path: Path = Path::forward,
+        debug_view: DebugView = DebugView::none,   // set_debug_view changes it
+        occlusion: bool = true,                    // the visibility path's depth-pyramid tests (set_occlusion)
     }
 
     struct Size { width: u32, height: u32 }
@@ -189,6 +213,22 @@ namespace render {
     fn find_pass_average { totals: PassTotals, i: u32 } -> f64 {
         if totals.counts[i] == 0 { return 0.0 }
         return totals.sums[i] / @as(f64, totals.counts[i])
+    }
+
+    // ---- culling statistics (the visibility path)
+
+    // Instances, meshlets or triangles of one frame: in the scene; in the instances that passed
+    // an instance test (frustum and depth pyramid) in phase 1 or 2; drawn in phase 1 and in
+    // phase 2. Instances count as drawn in the phase whose instance test they passed.
+    struct CullCounts { total: u32 = 0, after_instance_cull: u32 = 0, phase1: u32 = 0, phase2: u32 = 0 }
+
+    // The newest finished frame's culling (read_stats); `frame` numbers it (0: none yet, or the
+    // forward path, which has none).
+    struct Stats {
+        frame: u64 = 0,
+        instances: CullCounts = CullCounts{ .. },
+        meshlets: CullCounts = CullCounts{ .. },
+        triangles: CullCounts = CullCounts{ .. },
     }
 
     // ---- frame pacing
