@@ -11,6 +11,7 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "../../sdl" }
     build::add_sources{ &b, exe, dir = "../../record" }
     build::add_sources{ &b, exe, dir = "../../test" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
     match build::os{ &b } {
         macos => {
             build::lib_path{ &b, exe, path = "/opt/homebrew/lib" }        // Homebrew's SDL2, FreeType and HarfBuzz

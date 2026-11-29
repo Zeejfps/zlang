@@ -220,7 +220,8 @@ Writing one:
   run names.
 - Helpers that take a `Test` or exist only for tests go in `ui/tests/support` (namespace `ui_check`),
   which no program adds. `ui/test` is for what the samples use too (the driver, the script reader,
-  the test font, the PNG writer), so nothing there takes a `Test`.
+  the test font), so nothing there takes a `Test`. Pictures are written with the repository's
+  `png` package (`../../../png` from a test's `build.ctx`, `png::save`), which is not under `kotor/`.
 
 **Golden files.** A test builds something, writes it as text with `ui_rec`, and checks it with
 `@expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual, scratch })`
@@ -318,7 +319,7 @@ ui/
   record/     namespace ui_rec     the recorder: Sink with its own #write fns, write_list, write_quoted
   record_stage/ namespace ui_rec   write_staged, the dump of a Staged: its own directory, because it names ui_stage
                                    and a program that records only draw lists should not have to add ui/stage
-  test/       namespace ui_test    make_test_font, write_png, Driver (the scripted host, which speaks device pixels:
+  test/       namespace ui_test    make_test_font, Driver (the scripted host, which speaks device pixels:
                                    click, drag, tap_key, ...); the samples add it too, so nothing here takes a Test
     script.ctx  run_script: the text scripts demo_gl's --script runs (the commands are its top comment)
   tests/<name>/                    `#test` packages run by `ctxc test`: build.ctx, main.ctx, golden/*.txt

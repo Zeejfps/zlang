@@ -6,7 +6,7 @@ library directories, in dependency order:
 
 | Directory | Namespaces | What |
 |---|---|---|
-| `lib/base` | `le`, `resref`, `ci`, `text`, `path`, `lists` (and the render agent's `math`, `png`) | bounds-checked little-endian reads and writes, resource names, case-insensitive compares, the C-style text scanning the formats need, paths |
+| `lib/base` | `le`, `resref`, `ci`, `text`, `path`, `lists` (and the render agent's `math`; `png` is the repository's root `png` package) | bounds-checked little-endian reads and writes, resource names, case-insensitive compares, the C-style text scanning the formats need, paths |
 | `lib/formats` | `gff`, `gffw`, `twoda`, `tlk`, `ssf`, `lip`, `ltr`, `lyt`, `vis`, `txi`, `pth`, `ini` | parsers of bytes, and the GFF writer; no IO |
 | `lib/res` | `restype`, `key`, `erf`, `rim`, `res`, `corpus` | resource types, the archive formats, the resource manager, the corpus walk for tests |
 

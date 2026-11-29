@@ -1,3 +1,6 @@
+// png: the repository's one PNG package, shared by engine/, kotor/ and ui/. A program adds this
+// directory (`build::add_sources{ &b, exe, dir = "../../../png" }`); it needs std alone.
+//
 // PNG: a reader (`decode`, below: 8-bit gray/RGB/RGBA and 16-bit gray, real inflate), gray writers
 // (`encode_gray8/16`, `save_gray8/16`, below), and this encoder.
 //

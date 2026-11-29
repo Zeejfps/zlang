@@ -518,8 +518,8 @@ fn write_shot { mut shell: Shell, mut io: Io, mut fs: Fs, mut heap: arena::Arena
         _ = @fmt(&io, "tasks: cannot read the frame's pixels\n")
         return false
     }
-    let picture = ui_test::Picture{ width, height, channels = 4, pixels }
-    ui_test::write_png{ &fs, realloc = arena::alloc, &heap, path, picture, bottom_up = false } iferr {
+    let image = png::Image{ width, height, rgba = pixels }
+    png::save{ &fs, realloc = arena::alloc, &heap, path, image, alpha = true, bottom_up = false } iferr {
         _ = @fmt(&io, "tasks: cannot write {}\n", path)
         return false
     }

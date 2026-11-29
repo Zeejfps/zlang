@@ -1,6 +1,7 @@
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "render_demo", root = "." }
     build::add_sources{ &b, exe, dir = "../../base" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
     build::add_sources{ &b, exe, dir = "../../world" }
     build::add_sources{ &b, exe, dir = "../../platform" }
     build::add_sources{ &b, exe, dir = "../../vk" }

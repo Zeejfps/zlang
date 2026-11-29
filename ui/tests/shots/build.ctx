@@ -7,6 +7,7 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "../../stage" }
     build::add_sources{ &b, exe, dir = "../../record" }
     build::add_sources{ &b, exe, dir = "../../test" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
     build::add_sources{ &b, exe, dir = "../support" }
     build::add_sources{ &b, exe, dir = "../../gl" }
     build::add_sources{ &b, exe, dir = "../../sdl" }

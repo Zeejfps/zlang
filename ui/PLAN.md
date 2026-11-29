@@ -338,8 +338,8 @@ ui/sdl       namespace ui_sdl     the SDL2 host: its own SDL binding, a window w
                                   Vulkan surface: section 4.4), events -> ui::Event,
                                   requests -> SDL                                       needs: core; links SDL2
 ui/record    namespace ui_rec     draw list, staged draws and node list as text         needs: core, stage
-ui/test      namespace ui_test    scripted driver and its script reader, the test font,
-                                  a PNG writer (the samples add it too)                needs: core, record
+ui/test      namespace ui_test    scripted driver and its script reader, the test font
+                                  (the samples add it too)                             needs: core, record
 ui/tests/support  namespace ui_check  what the `#test` fns share and no program adds:
                                   golden compare, a test's heap, leaving out what the
                                   machine lacks                                         needs: core
@@ -374,8 +374,8 @@ fn build { mut b: Build } {
 Rules that keep this true:
 
 - Nothing under `ui/` adds a directory under `kotor/`. `ui/sdl` carries its own SDL binding and
-  `ui/test` its own PNG writer (uncompressed, about 100 lines). The duplication is about 450 lines
-  against kotor's two files, and it is what lets `ui/` be used without kotor.
+  pictures are written with the repository's root `png` package, which belongs to no project.
+  The duplicated SDL binding is what lets `ui/` be used without kotor.
 - `ui/core` uses std only and never `math::` (kotor shadows it).
 - `ui/widgets` calls only the public primitives of section 3.3, never the core's internals. The core's
   internals sit in nested namespaces (`ui::tree`, `ui::layout`, `ui::emit`), so the check is a grep with
@@ -1733,7 +1733,7 @@ has its file, so tests and their helpers inside `ui/core` would be compiled into
 and its tools. One `#test` is one coherent case, named for what it checks; a case run at several
 scales or in both themes is a test for each. The shared helpers that take a `Test` or exist only
 for tests are `ui/tests/support` (namespace `ui_check`), which no program adds; `ui/test` keeps the
-scripted driver, the script reader, the test font and the PNG writer, which the samples use too.
+scripted driver, the script reader and the test font, which the samples use too.
 
 **The test font.** `ui_test::make_test_font` builds a glyph table in code [compiled and run, a4]: 95
 cells of 8 by 16 for the printable ASCII characters, each cell's coverage a frame with the character's
@@ -1764,7 +1764,7 @@ Four kinds of check:
 4. **Screenshots from a real backend.** The OpenGL backend with a hidden window renders a hand-built
    conformance list (every shape, radii and borders that differ per corner and side, a rounded clip,
    lines at angles, quarter turns, additive, text at scales 1, 1.5 and 2) and the gallery to PNG under
-   `ui/out/` (ignored by git), written by `ui_test`'s own PNG writer. The implementing agent looks at
+   `ui/out/` (ignored by git), written by the root `png` package. The implementing agent looks at
    the PNG with the Read tool, as kotor's rule 6 requires. PNGs are not compared byte for byte within
    one backend, because GPUs differ. The conformance check between backends, which ZGF's own plan lists
    as not built, is between `ui_gl` and kotor's renderer: `kotor/tools/uispike --against` counts the

@@ -8,11 +8,12 @@ files are written to move unchanged into the libraries:
 |---|---|---|---|
 | `sdl.ctx` | `sdl` | `lib/platform` | SDL2's functions and structs, ctxlang-shaped wrappers, the tagged `Event` |
 | `gl.ctx` | `gl` | `lib/render_gl` | GL 4.1 core as a capability, optional KHR_debug, helpers, enums |
-| `png.ctx` | `png` | `lib/base` | the PNG encoder for screenshots |
+| `png.ctx` | `png` | `png` (the repository root) | the PNG encoder for screenshots |
 | `main.ctx` | (top level) | stays a tool | the spike: scene, screenshot, event and audio checks |
 
-`png` goes to `lib/base` rather than `lib/tex` so that every tool that renders can write a
-screenshot without depending on the texture decoders.
+`png` is the repository's root `png` package, shared with `engine/` and `ui/`, rather than part of
+`lib/tex`, so that every tool that renders can write a screenshot without depending on the texture
+decoders.
 
 Run it: `kotor/tools/ctxc run kotor/tools/glspike -- --headless` writes `kotor/out/glspike.png`
 (paths are from the working directory, the repository root). Without `--headless` the window

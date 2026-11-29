@@ -3,6 +3,7 @@
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "image_diff", root = "." }
     build::add_sources{ &b, exe, dir = "../../base" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
     build::optimize{ &b, exe, level = 2 }
     build::trace_calls{ &b, exe, on = true }
 }

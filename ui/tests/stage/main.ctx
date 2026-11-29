@@ -1067,7 +1067,13 @@ fn stages_the_atlas_and_writes_it_as_a_png { mut t: Test, mut io: Io, mut fs: Fs
     _ = fs::make_dir{ &fs, path = ui_check::make_out_path{ &t, name = "", out = out_buf[..] } }
     let mut png_buf: [1024]u8
     let atlas_png = ui_check::make_out_path{ &t, name = "stage-atlas.png", out = png_buf[..] }
-    let picture = ui_test::Picture{ width = staged.atlas.width, height = staged.atlas.height, channels = 1, pixels = staged.atlas.pixels }
-    try ui_test::write_png{ &fs, realloc = arena::alloc, &heap, path = atlas_png, picture, bottom_up = true }
+    // The atlas's rows are bottom first; the file's are top first.
+    let w = @as(usize, staged.atlas.width)
+    let h = @as(usize, staged.atlas.height)
+    let flipped = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = w * h }
+    for y in 0..h {
+        slice::copy(u8){ dst = flipped[y * w..(y + 1) * w], src = staged.atlas.pixels[(h - 1 - y) * w..(h - y) * w] }
+    }
+    try png::save_gray8{ &fs, realloc = arena::alloc, &heap, path = atlas_png, width = staged.atlas.width, height = staged.atlas.height, pixels = flipped }
     _ = @fmt(&io, "wrote {} ({}x{})\n", atlas_png, staged.atlas.width, staged.atlas.height)
 }

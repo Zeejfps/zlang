@@ -431,8 +431,8 @@ fn write_shot { mut io: Io, mut fs: Fs, mut heap: arena::Arena, shot: Shot, name
     let n = ui_check::join_path{ dir = out_dir, name, suffix = ".png", out = path_buf[..] }
     if n == 0 { return alloc::out_of_memory }
     let path = path_buf[..n]
-    let picture = ui_test::Picture{ width = shot.width, height = shot.height, channels = 4, pixels = shot.pixels }
-    try ui_test::write_png{ &fs, realloc = arena::alloc, &heap, path, picture, bottom_up = false }
+    let image = png::Image{ width = shot.width, height = shot.height, rgba = shot.pixels }
+    try png::save{ &fs, realloc = arena::alloc, &heap, path, image, alpha = true, bottom_up = false }
     _ = @fmt(&io, "wrote {} ({}x{})\n", path, shot.width, shot.height)
 }
 
