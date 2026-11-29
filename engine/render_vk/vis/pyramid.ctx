@@ -28,8 +28,8 @@ namespace rvk {
         let mut g = b.gpu
         let d = &b.dev
         let p = &b.vis.pyramid
-        p.width = (b.width + 1) / 2
-        p.height = (b.height + 1) / 2
+        p.width = (b.vis.width + 1) / 2
+        p.height = (b.vis.height + 1) / 2
         let mut levels: u32 = 1
         let mut w = p.width
         let mut h = p.height
@@ -91,8 +91,8 @@ namespace rvk {
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_WRITE,
         }
         bind_vis_compute{ &b, cmd, pipeline = p.pipeline, set }
-        let mut sw = b.width
-        let mut sh = b.height
+        let mut sw = b.vis.width
+        let mut sh = b.vis.height
         for level in 0..p.image.levels {
             let dw = (sw + 1) / 2
             let dh = (sh + 1) / 2

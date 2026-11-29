@@ -50,7 +50,7 @@ namespace rvk {
 
     fn create_id_image { mut b: Backend } -> ! {
         let mut g = b.gpu
-        b.vis.draw.id = try create_image{ vkc = &g, d = &b.dev, width = b.width, height = b.height, format = ID_FORMAT,
+        b.vis.draw.id = try create_image{ vkc = &g, d = &b.dev, width = b.vis.width, height = b.vis.height, format = ID_FORMAT,
             usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
     }
 
@@ -111,11 +111,11 @@ namespace rvk {
             clear_value = vk::ClearValue{ depth_stencil = vk::ClearDepthStencil{ depth = 0.0, stencil = 0 } }, ..
         }
         let info = vk::RenderingInfo{
-            render_area = vk::Rect2D{ extent = vk::Extent2D{ width = b.width, height = b.height }, .. },
+            render_area = vk::Rect2D{ extent = vk::Extent2D{ width = b.vis.width, height = b.vis.height }, .. },
             color_attachment_count = 1, color_attachments = &color, depth_attachment = &depth, ..
         }
         vk::vkCmdBeginRendering{ vk = &g, cmd, rendering_info = &info }
-        set_viewport{ vkc = &g, cmd, width = b.width, height = b.height }
+        set_viewport{ vkc = &g, cmd, width = b.vis.width, height = b.vis.height }
         vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.vis.draw.pipeline }
         vk::vkCmdBindDescriptorSets{
             vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.vis.layout,

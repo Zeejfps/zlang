@@ -23,7 +23,7 @@ namespace rvk {
     const GB_NORMAL_FORMAT: i32 = vk::FORMAT_R16G16B16A16_UNORM
     const GB_MATERIAL_FORMAT: i32 = vk::FORMAT_R8G8B8A8_UNORM
     const GB_EMISSIVE_FORMAT: i32 = vk::FORMAT_B10G11R11_UFLOAT_PACK32
-    const GB_MOTION_FORMAT: i32 = vk::FORMAT_R16G16_SFLOAT
+    const GB_MOTION_FORMAT: i32 = vk::FORMAT_R16G16B16A16_SFLOAT
 
     struct VisResolve {
         pipeline: u64 = 0,
@@ -47,7 +47,7 @@ namespace rvk {
         let mut g = b.gpu
         let formats: [5]i32 = [GB_ALBEDO_FORMAT, GB_NORMAL_FORMAT, GB_MATERIAL_FORMAT, GB_EMISSIVE_FORMAT, GB_MOTION_FORMAT]
         for f at k in formats {
-            b.vis.resolve.gbuffer[k] = try create_image{ vkc = &g, d = &b.dev, width = b.width, height = b.height, format = f,
+            b.vis.resolve.gbuffer[k] = try create_image{ vkc = &g, d = &b.dev, width = b.vis.width, height = b.vis.height, format = f,
                 usage = vk::IMAGE_USAGE_STORAGE, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
         }
         let cmd = try begin_once{ vkc = &g, d = &b.dev }
@@ -83,6 +83,6 @@ namespace rvk {
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
         }
         bind_vis_compute{ &b, cmd, pipeline = b.vis.resolve.pipeline, set }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.width + 7) / 8, group_count_y = (b.height + 7) / 8, group_count_z = 1 }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.vis.width + 7) / 8, group_count_y = (b.vis.height + 7) / 8, group_count_z = 1 }
     }
 }

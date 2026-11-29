@@ -102,7 +102,7 @@ namespace rvk {
     // The reactive mask at the output's size, in GENERAL, bound in every slot's set.
     fn create_reactive_image { mut b: Backend } -> ! {
         let mut g = b.gpu
-        b.vis.transparent.reactive = try create_image{ vkc = &g, d = &b.dev, width = b.width, height = b.height, format = REACTIVE_FORMAT,
+        b.vis.transparent.reactive = try create_image{ vkc = &g, d = &b.dev, width = b.vis.width, height = b.vis.height, format = REACTIVE_FORMAT,
             usage = vk::IMAGE_USAGE_STORAGE | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
         let cmd = try begin_once{ vkc = &g, d = &b.dev }
         record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
@@ -150,7 +150,7 @@ namespace rvk {
             dst_access = vk::ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ, ..
         } }
         let color = vk::RenderingAttachmentInfo{
-            image_view = b.hdr.view, image_layout = vk::IMAGE_LAYOUT_GENERAL,
+            image_view = b.vis.taa.color.view, image_layout = vk::IMAGE_LAYOUT_GENERAL,
             load_op = vk::ATTACHMENT_LOAD_OP_LOAD, store_op = vk::ATTACHMENT_STORE_OP_STORE,
             clear_value = vk::ClearValue{ color = [0.0, 0.0, 0.0, 0.0] }, ..
         }
@@ -160,11 +160,11 @@ namespace rvk {
             clear_value = vk::ClearValue{ depth_stencil = vk::ClearDepthStencil{ depth = 0.0, stencil = 0 } }, ..
         }
         let info = vk::RenderingInfo{
-            render_area = vk::Rect2D{ extent = vk::Extent2D{ width = b.width, height = b.height }, .. },
+            render_area = vk::Rect2D{ extent = vk::Extent2D{ width = b.vis.width, height = b.vis.height }, .. },
             color_attachment_count = 1, color_attachments = &color, depth_attachment = &depth, ..
         }
         vk::vkCmdBeginRendering{ vk = &g, cmd, rendering_info = &info }
-        set_viewport{ vkc = &g, cmd, width = b.width, height = b.height }
+        set_viewport{ vkc = &g, cmd, width = b.vis.width, height = b.vis.height }
         vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.vis.transparent.draw }
         vk::vkCmdBindDescriptorSets{
             vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.vis.layout,
@@ -179,7 +179,7 @@ namespace rvk {
         record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
             image = b.depth.image, aspect = vk::IMAGE_ASPECT_DEPTH,
             old_layout = vk::IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            src_stage = vk::PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS | vk::PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS, src_access = vk::ACCESS_2_NONE,
+            src_stage = vk::PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS | vk::PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS, src_access = vk::ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ, ..
         } }
         // The blended hdr for the resolve.
@@ -189,6 +189,6 @@ namespace rvk {
         }
         bind_vis_compute{ &b, cmd, pipeline = b.vis.transparent.compute, set }
         push_vis{ &b, cmd, args = [TRANSPARENT_MODE_RESOLVE, 0, 0, 0] }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.width + 31) / 32, group_count_y = (b.height + 31) / 32, group_count_z = 1 }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.vis.width + 31) / 32, group_count_y = (b.vis.height + 31) / 32, group_count_z = 1 }
     }
 }

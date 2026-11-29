@@ -1,9 +1,17 @@
-// Volumes (PLAN.md, Volumes): a box in a worldspace plus the property types that hold inside it.
+// Volumes (PLAN.md, Volumes): a shape in a worldspace plus the property types that hold inside it.
 // A volume is a shape and a set of property kinds; what a property means in detail (an
 // Interior's ambient light, a Territory's name) is the game's data, keyed by the volume's ID.
 //
+// Shape: an oriented box, optionally cut by up to MAX_CUTS planes (`cuts`): a convex shape
+// (PLAN's "box, convex, compound"; compound is excluded: no volume of the slice needs two
+// pieces). A cut is a plane in the box's own frame, (nx, ny, nz, d) with n a unit normal: the
+// inside is where n . p <= d. The cabin's pitched roof is its box cut by its two roof planes.
+//
+// Portals (PLAN.md, Volumes): an opening on a volume's boundary, `Portal`. They are the game's
+// data beside the volume (game::VolumeDef.portals); the type and its geometry are here.
+//
 // Point query: a linear scan over the volumes given. A spatial index is excluded: the slice has
-// three volumes (GAME.md, Volumes).
+// four volumes (GAME.md, Volumes).
 //
 // Overlap: each property kind resolves on its own, and the innermost volume wins, which is the
 // smallest by volume among those that contain the point and have that property. Equal volumes:
@@ -16,8 +24,24 @@ namespace world {
     const PROPERTY_COUNT: u8 = 7
 
     // An oriented box: `center` in the worldspace, `half` its half extents in meters along its own
-    // axes, `rot` turning its axes into the world's.
-    struct Volume { center: Pos, half: math::Vec3, rot: math::Quat, properties: u32 }
+    // axes, `rot` turning its axes into the world's; `cuts[..cut_count]` the planes that cut it
+    // (above).
+    struct Volume {
+        center: Pos, half: math::Vec3, rot: math::Quat, properties: u32,
+        cuts: [4]math::Vec4 = [math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 }; 4],
+        cut_count: u8 = 0,
+    }
+
+    const MAX_CUTS: u8 = 4
+
+    // A portal: a rectangle on one face of a volume's box, in the box's own frame (meters from
+    // its centre along its axes): `center`, and `half` extents along the box's axes, the one
+    // across the face 0. `open`: light, sound and the player pass (a door leaf, a shutter would
+    // close it).
+    struct Portal { center: math::Vec3, half: math::Vec3, open: bool = true }
+
+    // A portal this far off its face, or this much thicker than flat, is no portal on it.
+    const PORTAL_TOLERANCE: f32 = 0.01
 
     fn make_property_bit { property: Property } -> u32 {
         return @as(u32, 1) << @as(u32, @as(u8, property))
@@ -49,16 +73,58 @@ namespace world {
         return null
     }
 
-    // Whether p is inside the box or on its boundary.
-    fn contains_point { v: Volume, p: Pos } -> bool {
-        let d = delta_pos{ a = p, b = v.center }
-        let local = math::quat::rotate{ q = math::quat::conjugate{ q = v.rot }, v = d }
-        return math::abs{ x = local.x } <= v.half.x
-            and math::abs{ x = local.y } <= v.half.y
-            and math::abs{ x = local.z } <= v.half.z
+    // p in the volume's own frame: meters from its centre along its axes.
+    fn locate_in_volume { v: Volume, p: Pos } -> math::Vec3 {
+        return math::quat::rotate{ q = math::quat::conjugate{ q = v.rot }, v = delta_pos{ a = p, b = v.center } }
     }
 
-    // The box's volume in cubic meters: what "innermost" compares.
+    // How far the point `local` (the volume's frame) lies outside the volume's shape: 0 or less
+    // inside (the most it is outside any face or cut).
+    fn measure_outside { v: Volume, local: math::Vec3 } -> f32 {
+        let mut out = math::abs{ x = local.x } - v.half.x
+        out = @max(out, math::abs{ x = local.y } - v.half.y)
+        out = @max(out, math::abs{ x = local.z } - v.half.z)
+        for c in v.cuts[..@as(usize, @min(v.cut_count, MAX_CUTS))] {
+            out = @max(out, c.x * local.x + c.y * local.y + c.z * local.z - c.w)
+        }
+        return out
+    }
+
+    // Whether p is inside the shape or on its boundary.
+    fn contains_point { v: Volume, p: Pos } -> bool {
+        return measure_outside{ v, local = locate_in_volume{ v, p } } <= 0.0
+    }
+
+    // The distance from `local` (the volume's frame) to the portal's rectangle.
+    fn measure_portal_distance { portal: Portal, local: math::Vec3 } -> f32 {
+        let dx = @max(math::abs{ x = local.x - portal.center.x } - portal.half.x, 0.0)
+        let dy = @max(math::abs{ x = local.y - portal.center.y } - portal.half.y, 0.0)
+        let dz = @max(math::abs{ x = local.z - portal.center.z } - portal.half.z, 0.0)
+        return math::sqrtf{ x = dx * dx + dy * dy + dz * dz }
+    }
+
+    // The face of the volume's box the portal lies on (0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z), or
+    // null: flat across that face's axis and on it (PORTAL_TOLERANCE), within its rectangle.
+    fn find_portal_face { v: Volume, portal: Portal } -> ?u8 {
+        let c = [portal.center.x, portal.center.y, portal.center.z]
+        let h = [portal.half.x, portal.half.y, portal.half.z]
+        let box = [v.half.x, v.half.y, v.half.z]
+        for a in 0..3 {
+            if h[a] > PORTAL_TOLERANCE { continue }
+            if math::abs{ x = math::abs{ x = c[a] } - box[a] } > PORTAL_TOLERANCE { continue }
+            let mut inside = true
+            for b in 0..3 {
+                if b == a { continue }
+                if math::abs{ x = c[b] } + h[b] > box[b] + PORTAL_TOLERANCE or h[b] <= 0.0 { inside = false }
+            }
+            if not inside { continue }
+            return @as(u8, a * 2 + (if c[a] > 0.0 { 0 } else { 1 }))
+        }
+        return null
+    }
+
+    // The box's volume in cubic meters: what "innermost" compares (cuts ignored: they only trim a
+    // box, and the slice's boxes never nest closely enough for the trim to change the order).
     fn measure_volume { v: Volume } -> f32 {
         return 8.0 * v.half.x * v.half.y * v.half.z
     }

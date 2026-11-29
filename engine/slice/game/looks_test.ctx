@@ -1,7 +1,9 @@
 // Mesh records' models, material records and terrain layers (looks.ctx): parse, defaults, errors,
 // round trips through text, and the content against the files: every GLB in content/models is
 // named by a mesh, every node a mesh names is in its GLB, every material name the models use and
-// assets_src/README.md lists has a record, every texture set named is one texture_tool makes.
+// assets_src/README.md lists has a record and every record is listed there, every texture set named is
+// one texture_tool makes. Counts are derived from the records and files, never written down: the
+// content grows, and a count that mirrors it goes stale.
 namespace game_tests {
     // ---- text helpers
 
@@ -84,6 +86,32 @@ namespace game_tests {
         return make_child_path{ a = test::dir{ &t }, b = "../content", heap }
     }
 
+    // The loaded records of one kind ("mesh", "material", ...), counted from the record set, not
+    // from the definitions read from them.
+    fn count_records { world: game::World, kind: []u8 } -> usize {
+        let mut n: usize = 0
+        for rec in list::items{ list = world.records.records } {
+            if rec.kind == kind { n = n + 1 }
+        }
+        return n
+    }
+
+    // Those of them with `field`.
+    fn count_records_with { world: game::World, kind: []u8, field: []u8 } -> usize {
+        let mut n: usize = 0
+        for rec in list::items{ list = world.records.records } {
+            if rec.kind == kind and data::has_field{ rec, field } { n = n + 1 }
+        }
+        return n
+    }
+
+    // Whether `name` is a word of `words`, a space-separated list with a space at each end.
+    fn is_listed { words: []u8, name: []u8, heap: *mut arena::Arena } -> !bool {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        try @fmt(&b, " {} ", name)
+        return find_from{ text = words, part = utf8::view{ b }.bytes, from = 0 } != null
+    }
+
     // ---- parse and defaults
 
     #test
@@ -141,7 +169,12 @@ namespace game_tests {
         let wood = game::find_material{ defs = world.defs, name = "wood" }
         @require(&t, wood != null)
         @expect(&t, wood.detail == "wood_planks")
-        @expect(&t, wood.triplanar)
+        // Wood takes the models' UVs: crates and barrels move, and a world-space projection swims
+        // over a tumbling crate (friction/pipeline_models.md, 3). What never moves is triplanar.
+        @expect(&t, not wood.triplanar)
+        let bark = game::find_material{ defs = world.defs, name = "bark" }
+        @require(&t, bark != null)
+        @expect(&t, bark.triplanar)
         @expect(&t, game::find_material{ defs = world.defs, name = "marble" } == null)
         // A material by its record ID too.
         let by_id = game::find_material_def{ defs = world.defs, id = find_id{ world, name = "mat_wood" } }
@@ -282,10 +315,11 @@ namespace game_tests {
             @expect(&t, again == def)
             meshes = meshes + 1
         }
-        @expect(&t, meshes == 18)
+        @expect(&t, meshes > 0)
+        @expect(&t, meshes == count_records{ world, kind = "mesh" })
         let mut materials = 0
         for def in list::items{ list = world.defs.materials } {
-            let rec = data::find_record{ set = world.records, id = def.id } ifnull { return }
+            let rec = data::find_record{ set = world.records, id = def.id } ifnull { @expect(&t, false); continue }
             let text = try write_text{ rec = try game::write_material_def{ def, name = rec.name, heap = &scratch }, heap = &scratch }
             let back = try data::read_records{ heap = &scratch, file = "material.rec", text }
             @require(&t, back.len == 1)
@@ -294,10 +328,11 @@ namespace game_tests {
             @expect(&t, again == def)
             materials = materials + 1
         }
-        @expect(&t, materials == 18)
+        @expect(&t, materials > 0)
+        @expect(&t, materials == count_records{ world, kind = "material" })
         let mut layers = 0
         for def in list::items{ list = world.defs.terrain_layers } {
-            let rec = data::find_record{ set = world.records, id = def.id } ifnull { return }
+            let rec = data::find_record{ set = world.records, id = def.id } ifnull { @expect(&t, false); continue }
             let text = try write_text{ rec = try game::write_terrain_layer_def{ def, name = rec.name, heap = &scratch }, heap = &scratch }
             let back = try data::read_records{ heap = &scratch, file = "layer.rec", text }
             @require(&t, back.len == 1)
@@ -305,7 +340,7 @@ namespace game_tests {
             @expect(&t, again == def)
             layers = layers + 1
         }
-        @expect(&t, layers == 5)
+        @expect(&t, layers == count_records{ world, kind = "terrain_layer" })
         // A written mesh reads as authored: the lantern's text names its model and nodes.
         let lantern = game::find_mesh_def{ defs = world.defs, id = find_id{ world, name = "mesh_lantern" } } ifnull { return }
         let text = try write_text{ rec = try game::write_mesh_def{ def = lantern, heap = &scratch }, heap = &scratch }
@@ -339,7 +374,18 @@ namespace game_tests {
             if not used { try @fmt(&unnamed, "{} ", n) }
         }
         @expect(&t, utf8::view{ b = unnamed }.bytes == "")
-        @expect(&t, glbs == 18)
+        // One GLB per model the meshes name (load_world has checked each named one exists), so
+        // with none unnamed the folder holds exactly those.
+        let mut models = 0
+        for m at i in list::items{ list = world.defs.meshes } {
+            let mut first = true
+            for k in 0..i {
+                if list::items{ list = world.defs.meshes }[k].model == m.model { first = false }
+            }
+            if first { models = models + 1 }
+        }
+        @expect(&t, glbs > 0)
+        @expect(&t, glbs == models)
         let mut unknown = utf8::builder{ realloc = arena::alloc, heap = &recs }
         // Each glow, face and socket node is a node of the model's GLB; each material it uses
         // has a record.
@@ -380,6 +426,9 @@ namespace game_tests {
         let section = text[begin..end]
         let mut names = 0
         let mut missing = utf8::builder{ realloc = arena::alloc, heap = &recs }
+        // " wood wood_dark ... " with spaces around, for the other direction.
+        let mut listed = utf8::builder{ realloc = arena::alloc, heap = &recs }
+        try @fmt(&listed, " ")
         let mut at: usize = 0
         while at < section.len {
             let eol = find_from{ text = section, part = "\n", from = at } ifnull { section.len }
@@ -391,6 +440,7 @@ namespace game_tests {
                 let name = line[2..cut]
                 if name == "name" or name.len == 0 or name[0] == '-' { continue }
                 if game::find_material{ defs = world.defs, name } == null { try @fmt(&missing, "{} ", name) }
+                try @fmt(&listed, "{} ", name)
                 names = names + 1
             } else if line.len > 2 and line[0..2] == "- " {
                 // "- `rope`, `thatch` are defined but unused."
@@ -401,13 +451,22 @@ namespace game_tests {
                     let close = find_from{ text = line[0..stop], part = "`", from = open + 1 } ifnull { break }
                     let name = line[open + 1..close]
                     if game::find_material{ defs = world.defs, name } == null { try @fmt(&missing, "{} ", name) }
+                    try @fmt(&listed, "{} ", name)
                     names = names + 1
                     k = close + 1
                 }
             }
         }
         @expect(&t, utf8::view{ b = missing }.bytes == "")
-        @expect(&t, names == 18)
+        // And every material record is listed there: the README is the names' contract.
+        let words: []u8 = utf8::view{ b = listed }.bytes
+        let mut unlisted = utf8::builder{ realloc = arena::alloc, heap = &recs }
+        for m in list::items{ list = world.defs.materials } {
+            if not try is_listed{ words, name = m.name, heap = &recs } { try @fmt(&unlisted, "{} ", m.name) }
+        }
+        @expect(&t, utf8::view{ b = unlisted }.bytes == "")
+        @expect(&t, names > 0)
+        @expect(&t, names == list::items{ list = world.defs.materials }.len)
     }
 
     #test
@@ -429,19 +488,15 @@ namespace game_tests {
         let mut named = 0
         for m in list::items{ list = world.defs.materials } {
             if m.detail.len == 0 { continue }
-            @expect(&t, try is_texture_set{ sets, name = m.detail, heap = &recs })
+            @expect(&t, try is_listed{ words = sets, name = m.detail, heap = &recs })
             named = named + 1
         }
         for l in list::items{ list = world.defs.terrain_layers } {
-            @expect(&t, try is_texture_set{ sets, name = l.texture, heap = &recs })
+            @expect(&t, try is_listed{ words = sets, name = l.texture, heap = &recs })
             named = named + 1
         }
-        @expect(&t, named == 9)
-    }
-
-    fn is_texture_set { sets: []u8, name: []u8, heap: *mut arena::Arena } -> !bool {
-        let mut b = utf8::builder{ realloc = arena::alloc, heap }
-        try @fmt(&b, " {} ", name)
-        return find_from{ text = sets, part = utf8::view{ b }.bytes, from = 0 } != null
+        // Every `detail` a material record writes and every layer's texture was looked at.
+        @expect(&t, named > 0)
+        @expect(&t, named == count_records_with{ world, kind = "material", field = "detail" } + count_records{ world, kind = "terrain_layer" })
     }
 }

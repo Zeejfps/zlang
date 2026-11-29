@@ -1,0 +1,217 @@
+// Temporal anti-aliasing (PIPELINE.md, TAA; shaders/vis/taa.slang): the jitter, the frame's
+// colour target, and the passes that resolve it into the output.
+//   jitter    a Halton (2, 3) sequence of sub-pixel offsets, TAA_JITTER_PHASES phases at 1:1 (more
+//             when the render size is below the output's: 8 x the pixel ratio), sheared into every
+//             projection (scene.slang's project_jittered) and taken out of the motion vectors
+//   colour    `color` (RGBA16F at the render size, GENERAL, binding 23): what the lighting and
+//             transparent passes draw into, the exposure measures and TAA reads
+//   passes    `taa` (the resolve: history and this frame's samples -> this frame's history, the
+//             lighting's two history images, binding 37) and `sharpen` (RCAS -> `hdr`, the
+//             output, binding 62), which the post pass tonemaps; with Config.aa `off` or a debug
+//             view other than TAA's, `taa` copies the colour into `hdr` and there is no jitter
+//   history   valid from the frame after a reset: none after the targets are made (resize),
+//             a settle (render::settle), a debug view, a camera cut (TAA_CUT_*), Config.aa `off`
+// The noise frame (VisFrame.taa.w) counts frames since the last reset, so a settled shot's
+// jitter and area-light noise start the same in every run (the shot rule).
+namespace rvk {
+    const TAA_RESOLVE: u32 = 0
+    const TAA_SHARPEN: u32 = 1
+    const TAA_COPY: u32 = 2
+    // scene.slang's TAA_FLAG_* and TAA_VIEW_*.
+    const TAA_FLAG_ON: u32 = 1
+    const TAA_FLAG_HISTORY: u32 = 2
+    const TAA_FLAG_SHARPEN: u32 = 4
+    const TAA_FLAG_NOISE: u32 = 8
+    const TAA_FLAG_REFERENCE: u32 = 16
+    const TAA_FLAG_REACTIVE: u32 = 32
+    // Config.aa reference: its jitter phases, and the frames a settle draws (one sample of each).
+    const TAA_REFERENCE_FRAMES: u32 = 64
+    const TAA_VIEW_NONE: u32 = 0
+    const TAA_VIEW_HISTORY_WEIGHT: u32 = 1
+    const TAA_VIEW_DISOCCLUSION: u32 = 2
+    const TAA_VIEW_JITTER: u32 = 3
+    // Jitter phases at a render size equal to the output's; times (output / render)^2 below it,
+    // so every output pixel still sees about 8 samples a cycle.
+    const TAA_JITTER_PHASES: u32 = 8
+    // A camera cut (a teleport, a load) drops the history: the camera moved farther than this in
+    // a frame (m; running is 0.125 m a frame at 60 Hz), or turned more than 60 degrees.
+    const TAA_CUT_DISTANCE: f32 = 2.0
+    const TAA_CUT_COS: f32 = 0.5
+    // Frames render::settle draws at least with TAA (the shot rule; PIPELINE.md, TAA, has the
+    // measurement); GI's settle_frames when more.
+    const TAA_SETTLE_FRAMES: u32 = 64
+
+    struct VisTaa {
+        pipeline: u64 = 0,
+        color: Image = Image{ .. },                // the frame's colour at the render size (binding 23)
+        on: bool = true,                           // Config.aa is taa or reference
+        reference: bool = false,                   // Config.aa is reference
+        reactive: bool = true,                     // Config.reactive
+        history: bool = false,                     // last frame's history is valid
+        frame: u32 = 0,                            // frames since the last reset: the jitter's phase, the noise frame
+        jitter: [2]f32 = [0.0, 0.0],               // this frame's jitter (NDC), for the next frame's zw
+        cuts: u32 = 0,                             // camera cuts seen (statistics)
+    }
+
+    fn create_vis_taa { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
+        let mut g = b.gpu
+        b.vis.taa.pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/taa.comp.spv", layout = b.vis.layout }
+    }
+
+    fn destroy_vis_taa { mut b: Backend } {
+        let mut g = b.gpu
+        destroy_taa_targets{ &b }
+        if b.vis.taa.pipeline != 0 { vk::vkDestroyPipeline{ vk = &g, device = b.dev.device, pipeline = b.vis.taa.pipeline, allocator = null } }
+    }
+
+    // The colour target at the render size, in GENERAL; bound as 23 and the output (`hdr`) as 62
+    // in every slot's set. The history starts over.
+    fn create_taa_targets { mut b: Backend } -> ! {
+        let mut g = b.gpu
+        b.vis.taa.color = try create_image{ vkc = &g, d = &b.dev, width = b.vis.width, height = b.vis.height, format = HDR_FORMAT,
+            usage = vk::IMAGE_USAGE_STORAGE | vk::IMAGE_USAGE_COLOR_ATTACHMENT, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        let cmd = try begin_once{ vkc = &g, d = &b.dev }
+        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+            image = b.vis.taa.color.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
+            src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
+            dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE, ..
+        } }
+        try end_once{ vkc = &g, d = &b.dev }
+        let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
+        for i in 0..FRAMES_IN_FLIGHT {
+            let set = b.vis.slots[i].set
+            write_vis_image{ &b, set, binding = 23, element = 0, kind = st, view = b.vis.taa.color.view, layout = vk::IMAGE_LAYOUT_GENERAL, sampler = 0 }
+            write_vis_image{ &b, set, binding = 62, element = 0, kind = st, view = b.hdr.view, layout = vk::IMAGE_LAYOUT_GENERAL, sampler = 0 }
+        }
+        b.vis.taa.history = false
+    }
+
+    fn destroy_taa_targets { mut b: Backend } {
+        let mut g = b.gpu
+        destroy_image{ vkc = &g, d = &b.dev, im = b.vis.taa.color }
+        b.vis.taa.color = Image{ .. }
+    }
+
+    // Starts the history and the noise frame over (render::settle: a shot's frames then start
+    // from the same jitter and noise in every run).
+    fn reset_taa { mut b: Backend } {
+        b.vis.taa.history = false
+        b.vis.taa.frame = 0
+    }
+
+    // Element `index` (from 1) of the Halton sequence of `base`, 0..1.
+    fn find_halton { index: u32, base: u32 } -> f32 {
+        let mut f: f32 = 1.0
+        let mut r: f32 = 0.0
+        let mut i = index
+        while i > 0 {
+            f = f / @as(f32, base)
+            r = r + f * @as(f32, i % base)
+            i = i / base
+        }
+        return r
+    }
+
+    // The jitter's phases for a render size `rw` x `rh` and an output `ow` x `oh`.
+    fn find_jitter_phases { rw: u32, rh: u32, ow: u32, oh: u32 } -> u32 {
+        let ratio = (@as(f32, ow) * @as(f32, oh)) / @max(@as(f32, rw) * @as(f32, rh), 1.0)
+        return @max(TAA_JITTER_PHASES, @as(u32, @round(u32, @as(f32, TAA_JITTER_PHASES) * ratio)))
+    }
+
+    // Which TAA view the debug view is (TAA_VIEW_*); TAA_VIEW_NONE for none and for the others.
+    fn find_taa_view { view: render::DebugView } -> u32 {
+        return match view {
+            taa_history_weight => TAA_VIEW_HISTORY_WEIGHT,
+            taa_disocclusion => TAA_VIEW_DISOCCLUSION,
+            jitter => TAA_VIEW_JITTER,
+            else => TAA_VIEW_NONE,
+        }
+    }
+
+    // Whether this frame resolves with TAA: Config.aa taa, and no debug view but TAA's own.
+    fn is_taa_resolving { b: Backend } -> bool {
+        if not b.vis.taa.on { return false }
+        return b.vis.debug_view == render::DebugView::none or find_taa_view{ view = b.vis.debug_view } != TAA_VIEW_NONE
+    }
+
+    // The frame's TAA fields of VisFrame (`f`): the jitter, the flags, the output's size; and
+    // the debug view the other passes see (none for TAA's own). `cut`: the camera jumped (a
+    // teleport, a load): the history is dropped. Called once per frame, by write_vis_frame.
+    fn write_taa_frame { mut b: Backend, mut f: VisFrame, cut: bool } {
+        let resolving = is_taa_resolving{ b }
+        let taa_view = find_taa_view{ view = b.vis.debug_view }
+        if taa_view != TAA_VIEW_NONE { f.counts[3] = @as(u32, render::DebugView::none) }
+        if cut and b.vis.taa.history { b.vis.taa.cuts = b.vis.taa.cuts + 1 }
+        if not resolving or cut { b.vis.taa.history = false }
+        let mut jx: f32 = 0.0
+        let mut jy: f32 = 0.0
+        let phases = if b.vis.taa.reference { TAA_REFERENCE_FRAMES } else { find_jitter_phases{ rw = b.vis.width, rh = b.vis.height, ow = b.width, oh = b.height } }
+        let phase = b.vis.taa.frame % phases
+        if resolving {
+            // Pixels -0.5..0.5 (Halton from index 1: index 0 is the corner), as NDC.
+            jx = (find_halton{ index = phase + 1, base = 2 } - 0.5) * 2.0 / @as(f32, b.vis.width)
+            jy = (find_halton{ index = phase + 1, base = 3 } - 0.5) * 2.0 / @as(f32, b.vis.height)
+        }
+        let prev = b.vis.taa.jitter
+        f.jitter = v4{ x = jx, y = jy, z = prev[0], w = prev[1] }
+        b.vis.taa.jitter = [jx, jy]
+        let mut flags: u32 = 0
+        if resolving { flags = TAA_FLAG_ON | TAA_FLAG_NOISE | (if b.vis.taa.reference { TAA_FLAG_REFERENCE } else { TAA_FLAG_SHARPEN }) }
+        if resolving and b.vis.taa.history { flags = flags | TAA_FLAG_HISTORY }
+        if b.vis.taa.reactive { flags = flags | TAA_FLAG_REACTIVE }
+        f.taa = [flags, taa_view, phase, b.vis.taa.frame]
+        f.output = v4{ x = @as(f32, b.width), y = @as(f32, b.height), z = 1.0 / @as(f32, b.width), w = 1.0 / @as(f32, @max(b.height, 1)) }
+        // This frame writes a valid history for the next, and the sequence moves on.
+        b.vis.taa.history = resolving
+        if resolving { b.vis.taa.frame = b.vis.taa.frame + 1 }
+    }
+
+    // Whether the camera jumped between frames: farther than TAA_CUT_DISTANCE, or turned more
+    // than TAA_CUT_COS allows (`moved`: this frame's camera from last frame's, render space).
+    fn is_camera_cut { moved: math::Vec3, prev_fwd: math::Vec3, fwd: math::Vec3 } -> bool {
+        return math::vec3::length{ v = moved } > TAA_CUT_DISTANCE or math::vec3::dot{ a = prev_fwd, b = fwd } < TAA_CUT_COS
+    }
+
+    // The TAA passes, after the transparent pass and the exposure's measure (the colour in
+    // GENERAL, written by compute and the transparent draw): `taa` and `sharpen`, or `taa` alone
+    // copying. Leaves `hdr` in GENERAL, written by the compute stage, for the post pass.
+    fn record_taa { mut b: Backend, cmd: u64, set: u64 } {
+        let mut g = b.gpu
+        // The colour, the reactive mask and the G-buffer's motion written; last frame's history
+        // writes before this frame's reads (sampled) and writes (the other image).
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER | vk::PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT,
+            src_access = vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_COLOR_ATTACHMENT_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
+        }
+        // Last frame's post pass read `hdr`; its contents are rewritten whole.
+        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+            image = b.hdr.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
+            src_stage = vk::PIPELINE_STAGE_2_FRAGMENT_SHADER, src_access = vk::ACCESS_2_NONE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_WRITE, ..
+        } }
+        let gx = (b.width + 7) / 8
+        let gy = (b.height + 7) / 8
+        bind_vis_compute{ &b, cmd, pipeline = b.vis.taa.pipeline, set }
+        if not is_taa_resolving{ b } {
+            let t = begin_pass_time{ &b, cmd, name = "taa" }
+            push_vis{ &b, cmd, args = [TAA_COPY, 0, 0, 0] }
+            vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = gx, group_count_y = gy, group_count_z = 1 }
+            end_pass_time{ &b, cmd, scope = t }
+            return
+        }
+        let t = begin_pass_time{ &b, cmd, name = "taa" }
+        push_vis{ &b, cmd, args = [TAA_RESOLVE, 0, 0, 0] }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = gx, group_count_y = gy, group_count_z = 1 }
+        end_pass_time{ &b, cmd, scope = t }
+        // The resolved history for the sharpening's neighbours.
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
+        }
+        let s = begin_pass_time{ &b, cmd, name = "sharpen" }
+        push_vis{ &b, cmd, args = [TAA_SHARPEN, 0, 0, 0] }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = gx, group_count_y = gy, group_count_z = 1 }
+        end_pass_time{ &b, cmd, scope = s }
+    }
+}

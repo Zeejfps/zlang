@@ -71,7 +71,7 @@
 namespace rvk {
     const VIS_STAGES: u32 = vk::SHADER_STAGE_COMPUTE | vk::SHADER_STAGE_TASK | vk::SHADER_STAGE_MESH | vk::SHADER_STAGE_FRAGMENT
     const VIS_PUSH_SIZE: u32 = 16
-    const VIS_BINDING_COUNT: u32 = 63
+    const VIS_BINDING_COUNT: u32 = 64
     // Control words past the culling statistics (scene.slang's CTL_RT): rays toward the sun,
     // toward point lights, from the camera; the rt_depth_error view's pixels compared, matched,
     // left out.
@@ -102,6 +102,9 @@ namespace rvk {
         rt_eye: math::Vec4,
         rt: [4]u32,
         viewmodel: math::Vec4,                     // the viewmodel warp: fov scale, depth scale; last frame's
+        jitter: math::Vec4,                        // TAA's sub-pixel jitter (NDC): this frame's, last frame's
+        taa: [4]u32,                               // TAA's flags, its debug view, the jitter's phase, the noise frame (taa.ctx)
+        output: math::Vec4,                        // the output's size and its reciprocals
     }
 
     // Per frame in flight.
@@ -146,6 +149,10 @@ namespace rvk {
         vm_part_count: u32 = 0,
         atmosphere: VisAtmosphere = VisAtmosphere{ .. },
         gi: VisGi = VisGi{ .. },
+        taa: VisTaa = VisTaa{ .. },
+        // The render size (find_render_size): every pass's up to TAA, which writes the output.
+        width: u32 = 0,
+        height: u32 = 0,
         shadows: render::Shadows = render::Shadows::ray,
         // Last frame's camera; null without history (none drawn yet, a resize): phase 1 then
         // takes only the occluders, untested.
@@ -168,7 +175,7 @@ namespace rvk {
         let si = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE
         let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
         let sm = vk::DESCRIPTOR_TYPE_SAMPLER
-        let bindings: [63]vk::DescriptorSetLayoutBinding = [
+        let bindings: [64]vk::DescriptorSetLayoutBinding = [
             make_vis_binding{ binding = 0, kind = ub, count = 1 }, make_vis_binding{ binding = 1, kind = sb, count = 1 },
             make_vis_binding{ binding = 2, kind = sb, count = 1 }, make_vis_binding{ binding = 4, kind = si, count = 1 },
             make_vis_binding{ binding = 5, kind = sm, count = 1 }, make_vis_binding{ binding = 7, kind = ub, count = 1 },
@@ -194,6 +201,7 @@ namespace rvk {
             make_vis_binding{ binding = 54, kind = si, count = 1 }, make_vis_binding{ binding = 55, kind = st, count = 3 },
             make_vis_binding{ binding = 56, kind = st, count = 1 }, make_vis_binding{ binding = 57, kind = sb, count = 1 },
             make_vis_binding{ binding = 60, kind = sb, count = 1 }, make_vis_binding{ binding = 61, kind = st, count = 1 },
+            make_vis_binding{ binding = 62, kind = st, count = 1 },
             make_vis_binding{ binding = 70, kind = ub, count = 1 }, make_vis_binding{ binding = 71, kind = sb, count = 1 },
             make_vis_binding{ binding = 72, kind = sb, count = 1 }, make_vis_binding{ binding = 73, kind = sb, count = 1 },
             make_vis_binding{ binding = 74, kind = sb, count = 1 }, make_vis_binding{ binding = 75, kind = sb, count = 1 },
@@ -202,7 +210,7 @@ namespace rvk {
             make_vis_binding{ binding = 80, kind = st, count = 1 }, make_vis_binding{ binding = 81, kind = st, count = 1 },
             make_vis_binding{ binding = 82, kind = st, count = 1 },
         ]
-        let mut flags: [63]u32 = [0; 63]
+        let mut flags: [64]u32 = [0; 64]
         flags[20] = vk::DESCRIPTOR_BINDING_PARTIALLY_BOUND
         flags[23] = vk::DESCRIPTOR_BINDING_PARTIALLY_BOUND | vk::DESCRIPTOR_BINDING_UPDATE_AFTER_BIND
         let flag_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo{ binding_count = VIS_BINDING_COUNT, binding_flags = &flags[0], .. }
@@ -221,7 +229,7 @@ namespace rvk {
             vk::DescriptorPoolSize{ kind = sb, descriptor_count = 29 * n },
             vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, descriptor_count = n },
             vk::DescriptorPoolSize{ kind = si, descriptor_count = (11 + VIS_TEXTURES) * n },
-            vk::DescriptorPoolSize{ kind = st, descriptor_count = (PYRAMID_MAX_LEVELS + 16) * n },
+            vk::DescriptorPoolSize{ kind = st, descriptor_count = (PYRAMID_MAX_LEVELS + 17) * n },
             vk::DescriptorPoolSize{ kind = sm, descriptor_count = 4 * n },
         ]
         let pinfo = vk::DescriptorPoolCreateInfo{ flags = vk::DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND, max_sets = n, pool_size_count = 6, pool_sizes = &sizes[0], .. }
@@ -259,6 +267,7 @@ namespace rvk {
         try create_vis_rt{ &b }
         try create_vis_transparent{ &b, &fs, dir }
         try create_vis_atmosphere{ &b, &fs, dir }
+        try create_vis_taa{ &b, &fs, dir }
         let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
         let sb = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER
         let ub = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER
@@ -319,6 +328,7 @@ namespace rvk {
         try create_pyramid_image{ &b }
         try create_gbuffer{ &b }
         try create_history{ &b }
+        try create_taa_targets{ &b }
         try create_reactive_image{ &b }
         try create_gi_targets{ &b }
         b.vis.prev = null
@@ -332,7 +342,6 @@ namespace rvk {
             for level in 0..b.vis.pyramid.image.levels {
                 write_vis_image{ &b, set, binding = 22, element = level, kind = st, view = b.vis.pyramid.views[level], layout = vk::IMAGE_LAYOUT_GENERAL, sampler = 0 }
             }
-            write_vis_image{ &b, set, binding = 23, element = 0, kind = st, view = b.hdr.view, layout = vk::IMAGE_LAYOUT_GENERAL, sampler = 0 }
         }
     }
 
@@ -341,6 +350,7 @@ namespace rvk {
         destroy_pyramid_image{ &b }
         destroy_gbuffer{ &b }
         destroy_history{ &b }
+        destroy_taa_targets{ &b }
         destroy_reactive_image{ &b }
         destroy_gi_targets{ &b }
     }
@@ -357,6 +367,7 @@ namespace rvk {
             destroy_buffer{ vkc = &g, d, b = s.readback }
         }
         destroy_vis_rt{ &b }
+        destroy_vis_taa{ &b }
         destroy_vis_gi{ &b }
         destroy_vis_transparent{ &b }
         destroy_vis_atmosphere{ &b }
@@ -462,6 +473,7 @@ namespace rvk {
         }
         f.rt = [rt_flags, RT_LIGHT_SHADOW_BUDGET, 0, 0]
         f.viewmodel = v4{ x = eye.vm_scale, y = eye.vm_depth, z = p.vm_scale, w = p.vm_depth }
+        write_taa_frame{ &b, &f, cut = b.vis.prev != null and is_camera_cut{ moved, prev_fwd = p.fwd, fwd = eye.fwd } }
         link_viewmodels{ &b, slot }
         if b.vis.slots[slot].frame.mapped is some{ value = m } { @cast(*mut VisFrame, m).* = f }
         // GI lights interiors: the forward path's interior factor doesn't dim this path's sun,
@@ -472,6 +484,13 @@ namespace rvk {
         write_atmosphere_frame{ &b, frame = outdoor, slot }
         b.vis.prev = eye
         b.vis.motion.prev_time = frame.time
+    }
+
+    // The size the scene is drawn at, kept apart from the output's (Globals.screen against
+    // Globals.output, Vis.width against Backend.width): the output's. An upscaler would draw it
+    // smaller; none is built (PIPELINE.md, TAA, Excluded: upscaling).
+    fn find_render_size { b: Backend } -> render::Size {
+        return render::Size{ width = b.width, height = b.height }
     }
 
     // The camera's world position modulo 4096 m (f64, through its cell): a triplanar texture
@@ -626,6 +645,7 @@ namespace rvk {
         record_transparent{ &b, cmd, set }
         end_pass_time{ &b, cmd, scope = t_transparent }
         record_gi_exposure{ &b, cmd, set, slot }
+        record_taa{ &b, cmd, set }
         record_vis_readback{ &b, cmd, slot }
         b.vis.slots[slot].recorded = b.frames_drawn + 1
     }

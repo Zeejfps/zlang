@@ -159,7 +159,8 @@ namespace rvk {
             statics = slice::empty(StaticInstance){}, static_count = 0, static_cells = CellTable{ cx = [0; 4096], cy = [0; 4096], count = 0 },
             vis = Vis{
                 debug_view = config.debug_view, occlusion = config.occlusion, shadows = config.shadows,
-                rt = VisRt{ budget = @max(config.blas_budget ifnull BLAS_BUDGET_TRIANGLES, 1), .. }, gi = VisGi{ config = config.gi, .. }, ..
+                rt = VisRt{ budget = @max(config.blas_budget ifnull BLAS_BUDGET_TRIANGLES, 1), .. }, gi = VisGi{ config = config.gi, .. },
+                taa = VisTaa{ on = config.aa != render::Aa::off, reference = config.aa == render::Aa::reference, reactive = config.reactive, .. }, ..
             },
             shadow_map = Image{ .. }, shadow_sampler = 0, font = Image{ .. }, descriptor_pool = 0,
             slots = [FrameSlot{ .. }, FrameSlot{ .. }], frame_index = 0, frames_drawn = 0, swap_stale = false,
@@ -304,7 +305,11 @@ namespace rvk {
         // pyramid and debug view.
         b.hdr = try create_image{ vkc = &g, d, width = b.width, height = b.height, format = HDR_FORMAT,
             usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_STORAGE, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
-        b.depth = try create_image{ vkc = &g, d, width = b.width, height = b.height, format = DEPTH_FORMAT,
+        // The visibility path draws at its render size (find_render_size): its depth too.
+        let render = find_render_size{ b }
+        b.vis.width = render.width
+        b.vis.height = render.height
+        b.depth = try create_image{ vkc = &g, d, width = render.width, height = render.height, format = DEPTH_FORMAT,
             usage = vk::IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_DEPTH, levels = 1 }
         b.ldr = try create_image{ vkc = &g, d, width = b.width, height = b.height, format = LDR_FORMAT,
             usage = vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_TRANSFER_SRC, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }

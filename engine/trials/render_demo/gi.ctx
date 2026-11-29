@@ -4,7 +4,7 @@
 //                  the camera inside. No light reaches it: its picture is black
 //   gi_room_out    the same room from outside, the camera on the sunlit ground: the reference
 //                  the inside's luminance is measured against
-//   gi_door        the room with a door (1.2 x 2.2 m) in its east wall, the volume's +X face open,
+//   gi_door        the room with a door (1.2 x 2.2 m) in its east wall, a portal on the volume,
 //                  the sun shining in through it; the camera looks at the north wall from inside
 //   gi_wall        a wall 0.2 m thick between the sun and the camera, which sees its shaded face
 //   gi_wall_thick  the same face of a wall 2 m thick: the thin one's shaded face must match it
@@ -58,6 +58,10 @@ namespace gi_scene {
         s.count = s.count + 1
     }
 
+    // The door's portal on the room's volume (its +X face, the box's frame): the gap between the
+    // east wall's pieces (y 19.4 to 20.6), from the floor's top (z 0.5) to the lintel (2.7).
+    const GI_DOOR_PORTAL: [1]world::Portal = [world::Portal{ center = math::Vec3{ x = 3.0, y = 0.0, z = -0.4 }, half = math::Vec3{ x = 0.0, y = 0.6, z = 1.1 }, open = true }]
+
     // The room's slabs (its floor, walls and roof, 0.5 m thick around 6 x 6 x 3 m inside, from
     // (17, 17, 0.5) to (23, 23, 3.5)), the east wall with a 1.2 x 2.2 m door when `door`.
     fn add_room { mut s: Scene, cube: render::MeshId, door: bool } {
@@ -76,7 +80,8 @@ namespace gi_scene {
         }
         s.interiors[0] = render::InteriorVolume{
             center = at{ x = 20.0, y = 20.0, z = 2.0 }, rot = math::quat::identity{}, half = math::Vec3{ x = 3.0, y = 3.0, z = 1.5 },
-            openings = if door { render::INTERIOR_OPEN_POS_X } else { 0 },
+            portals = if door { GI_DOOR_PORTAL[..] } else { slice::empty(world::Portal){} },
+            ..
         }
         s.interior_count = 1
     }

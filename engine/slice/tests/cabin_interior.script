@@ -1,0 +1,48 @@
+// The cabin as an Interior volume (content/volumes/valley.rec, cabin_interior; run_all.sh, its
+// "interiors" block): shots inside it, settled, --no-hud. Positions are the cabin's local frame
+// turned into the world by its placement (cells/cell_0_0.rec #2004: (48.5, 40), -135 degrees: local
+// +X, the door, faces 225 degrees): world = (48.5 - 0.7071 (lx - ly), 40 - 0.7071 (lx + ly)).
+//   bash engine/slice/run.sh --headless --renderer vis --no-hud --script engine/slice/tests/cabin_interior.script
+// In through the door, to the middle of the room (local (0, 0)).
+teleport 0 0 44.5 36.0 ground
+goto_pos 0 0 45.6 37.1 0.3
+goto_pos 0 0 48.5 40.0 0.4 600
+expect at 0 0 48.5 40.0 0.4
+// From the middle: the door (local +X), the window in the +Y wall, the back wall.
+look 225 0
+step 2
+shot engine/slice/out/cabin_interior/door.png
+look -63 -6
+step 2
+shot engine/slice/out/cabin_interior/window.png
+look 45 8
+step 2
+shot engine/slice/out/cabin_interior/back.png
+// From local (1.5, 0) by the door: the far corner (local (-2.8, 2.3)).
+goto_pos 0 0 47.44 38.94 0.3 600
+look 17 -12
+step 2
+shot engine/slice/out/cabin_interior/corner.png
+// The floor, looking down: by the door (local (2.0, 0)), under the +Y window (local (0.8, 1.5),
+// looking toward it), in the far corner (local (-1.9, 1.4)).
+goto_pos 0 0 47.09 38.59 0.3 600
+look 225 -70
+step 2
+shot engine/slice/out/cabin_interior/floor_door.png
+goto_pos 0 0 48.5 40.0 0.4 600
+goto_pos 0 0 49.0 38.37 0.3 600
+look 315 -70
+step 2
+shot engine/slice/out/cabin_interior/floor_window.png
+goto_pos 0 0 48.5 40.0 0.4 600
+goto_pos 0 0 50.83 40.35 0.3 600
+look 0 -70
+step 2
+shot engine/slice/out/cabin_interior/floor_corner.png
+// Out through the door, then from outside looking in through it.
+goto_pos 0 0 48.5 40.0 0.4 600
+goto_pos 0 0 45.6 37.1 0.3 600
+goto_pos 0 0 44.2 35.7 0.3 600
+look 45 -4
+step 2
+shot engine/slice/out/cabin_interior/outside_door.png

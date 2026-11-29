@@ -21,7 +21,7 @@ float3 aces(float3 x) {
 // A small, cheap bloom: what is brighter than 1 (an emissive orb, the sun's disc), clamped, taken
 // from five rings of 8 taps around the pixel and added back, so bright things read as glowing.
 float3 glow(int2 px) {
-    int2 size = int2(g.screen.xy);
+    int2 size = int2(g.output.xy);
     float3 sum = float3(0.0, 0.0, 0.0);
     float radii[5] = { 2.0, 5.0, 9.0, 14.0, 21.0 };
     float weights[5] = { 0.020, 0.016, 0.012, 0.008, 0.005 };

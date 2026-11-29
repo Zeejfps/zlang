@@ -28,12 +28,12 @@ float3 find_depth_position(uint2 px, float2 pixel) {
     float near = g.cam_fwd.w;
     float far = g.cam_params.x;
     float d = near * far / (z * (far - near) + near);
-    float2 ndc = pixel / g.screen.xy * 2.0 - 1.0;
+    float2 ndc = find_pixel_ndc(pixel);
     return d * (g.cam_fwd.xyz + g.cam_right.xyz * (ndc.x / g.cam_right.w) - g.cam_up.xyz * (ndc.y / g.cam_up.w));
 }
 
 float3 find_view_ray(float2 pixel) {
-    float2 ndc = pixel / g.screen.xy * 2.0 - 1.0;
+    float2 ndc = find_pixel_ndc(pixel);
     return normalize(g.cam_fwd.xyz + g.cam_right.xyz * (ndc.x / g.cam_right.w) - g.cam_up.xyz * (ndc.y / g.cam_up.w));
 }
 
@@ -132,7 +132,11 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
         float3 origin = find_shadow_origin(rcv, refl);
         Hit h = trace_closest_within(origin, refl, 2.0 * rcv.reach, vf.rt_eye.w, RT_MASK_CAMERA, RAY_FLAG_NONE);
         uint shadow = 0;
-        float3 mirror = h.found ? shade_bounce_hit(h, refl, 0.002 + roughness * 0.5, true, true, shadow) : sample_sky(refl);
+        float closed;
+        float3 mirror = 0.0;
+        if (!crosses_closed_portal(origin, refl, h.found ? h.t : vf.rt_eye.w, closed)) {
+            mirror = h.found ? shade_bounce_hit(h, refl, 0.002 + roughness * 0.5, true, CACHE_INSERT, shadow) : sample_sky(refl);
+        }
         mirror = clamp_radiance(mirror);
         float t = saturate((roughness - limit * 0.6) / (limit * 0.4));
         specular = lerp(mirror, rough, t);

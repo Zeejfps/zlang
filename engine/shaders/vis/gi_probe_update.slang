@@ -15,7 +15,8 @@
 //   3. its first 8 updates may push it out of a wall: more than a quarter of back faces moves it
 //      past the nearest back face; a front face nearer than a fifth of the spacing moves it away;
 //      never past 0.45 of the spacing. More than a quarter of back faces after that: inactive
-//      (inside geometry: never interpolated)
+//      (inside geometry: never interpolated); so is an Interior probe outside its volume's shape.
+//      A ray crossing a closed portal ends there, unlit (gi.slang, crosses_closed_portal)
 #define VIS_WRITES
 #include "gi.slang"
 
@@ -34,6 +35,8 @@ static const float RELOCATE_UPDATES = 8.0;
 // updates instead of the hysteresis's dozens.
 static const float PROBE_CHANGE = 0.15;
 static const float PROBE_FAST_BLEND = 0.3;
+// An Interior probe more than this outside its volume's shape is inactive (m).
+static const float INTERIOR_PROBE_SLACK = 0.05;
 
 // Ray `i` of `n`: a spherical Fibonacci direction turned by the frame's rotation.
 float3 find_probe_ray(uint i, uint n) {
@@ -77,7 +80,10 @@ void cs_main(uint3 group : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         Hit h = trace_closest_within(origin, d, 0.0, vf.rt_eye.w, RT_MASK_BOUNCE, RAY_FLAG_NONE);
         rays += 1;
         float4 c;
-        if (!h.found) {
+        float closed;
+        if (crosses_closed_portal(origin, d, h.found ? h.t : vf.rt_eye.w, closed)) {
+            c = float4(0.0, 0.0, 0.0, closed);
+        } else if (!h.found) {
             c = float4(clamp_radiance(sample_sky(d)), 1e4);
         } else {
             bool back = dot(h.geometric_normal, d) > 0.0;
@@ -85,7 +91,7 @@ void cs_main(uint3 group : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             if (back && (geo_flags & RT_DOUBLE_SIDED) == 0) {
                 c = float4(0.0, 0.0, 0.0, -0.2 * h.t);
             } else {
-                c = float4(clamp_radiance(shade_bounce_hit(h, d, spread, false, true, shadow)), h.t);
+                c = float4(clamp_radiance(shade_bounce_hit(h, d, spread, false, CACHE_ADD, shadow)), h.t);
             }
         }
         ray_light[t] = c;
@@ -214,6 +220,11 @@ void cs_main(uint3 group : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     }
     uint flags = 0;
     if (inside) {
+        flags |= PROBE_INACTIVE;
+    }
+    // An Interior probe outside its volume's shape (above the cabin's roof, where the cuts trim
+    // the box; or pushed out through a wall): never interpolated, its light isn't the inside's.
+    if (pl.group >= 4 && measure_interior_outside(pl.group - 4, locate_in_interior(pl.group - 4, pl.position + offset)) > INTERIOR_PROBE_SLACK) {
         flags |= PROBE_INACTIVE;
     }
     if (any(offset != 0.0)) {

@@ -1,0 +1,125 @@
+// TAA while things move (run_all.sh, "taa motion"), every frame drawn as the game draws it
+// (shot_now), run with --aa taa and --aa off (and the debug views viewmodel and reactive for the
+// masks): the carried lantern while walking (the viewmodel stays sharp), the cabin's window while
+// strafing past it (glass keeps up with what is behind it: run again with --no-reactive), a
+// camera cut (the first frame after a teleport shows nothing of the view before), the ground at
+// the feet while walking (texture detail doesn't smear).
+//   bash engine/slice/run.sh --headless --renderer vis --no-hud --script engine/slice/tests/taa_motion.script
+teleport -1 0 47.8 45.6 ground
+step 10
+face lantern
+step 2
+press e
+expect has item_lantern 1
+look 180 0
+step 2
+shot engine/slice/out/taa/lantern_settled.png
+hold w
+step 1
+shot_now engine/slice/out/taa/lantern_00.png
+step 1
+shot_now engine/slice/out/taa/lantern_01.png
+step 1
+shot_now engine/slice/out/taa/lantern_02.png
+step 1
+shot_now engine/slice/out/taa/lantern_03.png
+step 1
+shot_now engine/slice/out/taa/lantern_04.png
+step 1
+shot_now engine/slice/out/taa/lantern_05.png
+step 1
+shot_now engine/slice/out/taa/lantern_06.png
+step 1
+shot_now engine/slice/out/taa/lantern_07.png
+step 1
+shot_now engine/slice/out/taa/lantern_08.png
+step 1
+shot_now engine/slice/out/taa/lantern_09.png
+step 1
+shot_now engine/slice/out/taa/lantern_10.png
+step 1
+shot_now engine/slice/out/taa/lantern_11.png
+step 1
+shot_now engine/slice/out/taa/lantern_12.png
+step 1
+shot_now engine/slice/out/taa/lantern_13.png
+step 1
+shot_now engine/slice/out/taa/lantern_14.png
+step 1
+shot_now engine/slice/out/taa/lantern_15.png
+release w
+teleport 0 0 52.2 35.2 ground
+step 10
+look 135 -4
+step 2
+shot engine/slice/out/taa/glass_settled.png
+hold d
+step 1
+shot_now engine/slice/out/taa/glass_00.png
+step 1
+shot_now engine/slice/out/taa/glass_01.png
+step 1
+shot_now engine/slice/out/taa/glass_02.png
+step 1
+shot_now engine/slice/out/taa/glass_03.png
+step 1
+shot_now engine/slice/out/taa/glass_04.png
+step 1
+shot_now engine/slice/out/taa/glass_05.png
+step 1
+shot_now engine/slice/out/taa/glass_06.png
+step 1
+shot_now engine/slice/out/taa/glass_07.png
+step 1
+shot_now engine/slice/out/taa/glass_08.png
+step 1
+shot_now engine/slice/out/taa/glass_09.png
+step 1
+shot_now engine/slice/out/taa/glass_10.png
+step 1
+shot_now engine/slice/out/taa/glass_11.png
+step 1
+shot_now engine/slice/out/taa/glass_12.png
+step 1
+shot_now engine/slice/out/taa/glass_13.png
+step 1
+shot_now engine/slice/out/taa/glass_14.png
+step 1
+shot_now engine/slice/out/taa/glass_15.png
+release d
+// the cut: from the window to the mine's chamber; the first frame drawn after it
+teleport -1 0 52.5 45.5 ground
+shot_now engine/slice/out/taa/cut_first.png
+step 1
+shot_now engine/slice/out/taa/cut_second.png
+teleport 0 0 20.0 6.0 ground
+step 10
+look 30 -45
+step 2
+shot engine/slice/out/taa/walk_settled.png
+hold w
+step 1
+shot_now engine/slice/out/taa/walk_00.png
+step 1
+shot_now engine/slice/out/taa/walk_01.png
+step 1
+shot_now engine/slice/out/taa/walk_02.png
+step 1
+shot_now engine/slice/out/taa/walk_03.png
+step 1
+shot_now engine/slice/out/taa/walk_04.png
+step 1
+shot_now engine/slice/out/taa/walk_05.png
+step 1
+shot_now engine/slice/out/taa/walk_06.png
+step 1
+shot_now engine/slice/out/taa/walk_07.png
+step 1
+shot_now engine/slice/out/taa/walk_08.png
+step 1
+shot_now engine/slice/out/taa/walk_09.png
+step 1
+shot_now engine/slice/out/taa/walk_10.png
+step 1
+shot_now engine/slice/out/taa/walk_11.png
+release w

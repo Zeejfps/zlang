@@ -28,9 +28,9 @@ float2 project_previous(float3 p) {
     return float2(x, y) / d * 0.5 + 0.5;
 }
 
-// The view ray through `pixel`'s centre (render space, not unit).
+// The view ray through `pixel`'s centre as sampled this frame (jittered; render space, not unit).
 float3 find_view_ray(float2 pixel) {
-    float2 ndc = pixel / g.screen.xy * 2.0 - 1.0;
+    float2 ndc = find_pixel_ndc(pixel);
     return g.cam_fwd.xyz + g.cam_right.xyz * (ndc.x / g.cam_right.w) - g.cam_up.xyz * (ndc.y / g.cam_up.w);
 }
 
@@ -72,13 +72,14 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     }
     uint2 px = id.xy;
     float2 pixel = float2(px) + 0.5;
-    float2 uv = pixel / g.screen.xy;
+    // Where the pixel's sample lies without the jitter: motion vectors describe motion alone.
+    float2 uv = pixel / g.screen.xy - vf.jitter.xy * 0.5;
     uint vid = id_image.Load(int3(px, 0));
     uint view = vf.counts.w;
     if (vid == NO_ID) {
-        // The sky: only the camera's turn moves it.
+        // The sky: only the camera's turn moves it; at the far plane in either view.
         float3 dir = find_view_ray(pixel);
-        gb_motion[px] = project_previous(dir) - uv;
+        gb_motion[px] = float4(project_previous(dir) - uv, vf.prev_move.w, 0.0);
         return;
     }
     VisTriangle t = fetch_triangle(vid);
@@ -121,7 +122,9 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     // Where the point was last frame.
     float3 prev[3];
     fetch_previous_positions(t, prev);
-    float2 motion = project_previous(interpolate(b, prev[0], prev[1], prev[2])) - uv;
+    float3 was = interpolate(b, prev[0], prev[1], prev[2]);
+    float2 motion = project_previous(was) - uv;
+    float prev_depth = dot(was, vf.prev_fwd.xyz);
 
     if (is_resolve_debug_view(view)) {
         s.albedo = find_triangle_debug(view, t, geometric, px);
@@ -132,5 +135,5 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     gb_normal[px] = float4(encode_octahedral(s.normal) * 0.5 + 0.5, encode_octahedral(geometric) * 0.5 + 0.5);
     gb_material[px] = float4(saturate(s.roughness), saturate(s.metallic), float(s.model) / 255.0, saturate(s.param));
     gb_emissive[px] = max(s.emissive, 0.0);
-    gb_motion[px] = motion;
+    gb_motion[px] = float4(motion, prev_depth, 0.0);
 }

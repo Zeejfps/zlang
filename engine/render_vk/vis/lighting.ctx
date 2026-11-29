@@ -63,13 +63,13 @@ namespace rvk {
             vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER | vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_TRANSFER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
         }
-        // Last frame's post pass read `hdr`; its contents are rewritten whole.
+        // Last frame's TAA read the colour; its contents are rewritten whole.
         record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
-            image = b.hdr.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
-            src_stage = vk::PIPELINE_STAGE_2_FRAGMENT_SHADER, src_access = vk::ACCESS_2_NONE,
+            image = b.vis.taa.color.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
+            src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_NONE,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_WRITE, ..
         } }
         bind_vis_compute{ &b, cmd, pipeline = b.vis.lighting.pipeline, set }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.width + 7) / 8, group_count_y = (b.height + 7) / 8, group_count_z = 1 }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.vis.width + 7) / 8, group_count_y = (b.vis.height + 7) / 8, group_count_z = 1 }
     }
 }

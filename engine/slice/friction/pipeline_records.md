@@ -59,3 +59,9 @@
 - **What happened:** the test that checks named nodes exist searched the JSON chunk for `"nodes":[` and found the scene's `"nodes":[2]` (scenes come first in Blender's output); every node check failed.
 - **Fix or workaround:** the test's scanner takes only top-level keys (depth 1, outside strings). Game logic doesn't link engine/gltf (it builds without the view's loaders), so the test reads the JSON chunk itself, for names only.
 - **Suggested real fix:** none; if more tests need GLB facts, a test-only build that adds engine/gltf (std and base only) would load the real Model.
+
+## The data-layer tests were not in the suite
+- **Area:** plan (tests)
+- **What happened:** `tests/run_all.sh` only checked that `engine/trials/game_logic` builds; it never ran its `#test` fns. Content changes over several steps (wood moved from triplanar to UVs, `grass` and `gravel` materials, the ore cart split into `mine_cart.glb`) broke five checks in `game/looks_test.ctx` unnoticed: one pinned wood's old projection, the others pinned counts (18 meshes, 18 materials, 18 GLBs, 18 README names, 9 texture sets) that mirrored the content of their day.
+- **Fix or workaround:** the counts are derived: round trips equal the loaded records of each kind; GLBs in `content/models/` equal the distinct models the meshes name; the README's material names equal the material records, checked both ways; texture sets looked at equal the records with `detail` plus the terrain layers. Wood is checked UV-projected and bark triplanar. `run_all.sh` runs `kotor/tools/ctxc test engine/trials/game_logic` right after the layer builds (PASS with the test count, FAIL with the first failing lines). No content was wrong.
+- **Suggested real fix:** a test that checks content checks properties of it (every file named, every name defined), never its size; and every trial that has `#test` fns is run by the suite, not only built (a `ctxc test` over each, listed once).

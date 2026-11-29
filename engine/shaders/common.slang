@@ -30,6 +30,8 @@ struct Globals {
     float4 shadow_params;   // x 1 when shadows are on, y/z cascade 0/1 texel size in meters, w fade start (m)
     float4 shadow_depth;    // x/y cascade 0/1 depth units per meter, z shadow distance (m), w 1 / atlas width
     float4 sun_screen;      // xy the sun disc's centre in pixels, z its radius in pixels, w 1 if in front
+    float4 output;          // the output's size (post, HUD): x width, y height, z 1/width, w 1/height;
+                            // `screen` is the scene's, smaller when the visibility path upscales
 };
 
 // One mesh instance. Position = cells[cell] + local: the CPU writes each cell's offset from the

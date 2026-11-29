@@ -17,7 +17,7 @@ struct VsOut {
 [shader("vertex")]
 VsOut vs_main(VsIn v) {
     VsOut o;
-    o.clip = float4(v.pos * g.screen.zw * 2.0 - 1.0, 0.0, 1.0);
+    o.clip = float4(v.pos * g.output.zw * 2.0 - 1.0, 0.0, 1.0);
     o.uv = v.uv;
     o.color = v.color;
     return o;

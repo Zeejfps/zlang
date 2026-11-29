@@ -15,10 +15,12 @@
 // shadow edges, where a filtered atlas and a hard ray differ by design), and says how many.
 // --chroma compares colour apart from brightness: red less green and blue less green, the mean
 // over those two and a pixel's largest (a tinted copy over a picture that lags in brightness).
+// --mask M.png, --trail, --max-trail, --sharpness, --min-sharpness, and the other modes
+// (--flicker, --crop): measure.ctx.
 error bad_args{ why: []u8 }
 error not_rgb{ path: []u8 }
 
-const USAGE: []u8 = "image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT] [--diff OUT.png] [--mask-magenta] [--mask-edges R] [--chroma]"
+const USAGE: []u8 = "image_diff A.png B.png [--threshold T] [--max-mean M] [--max-diff D] [--max-over PERCENT] [--diff OUT.png] [--mask-magenta] [--mask-edges R] [--chroma] [--mask M.png] [--mask-level L] [--trail] [--max-trail PERCENT] [--sharpness] [--min-sharpness RATIO]; image_diff --flicker [--edges-from E.png] [--edge-step S] F1.png F2.png F3.png ...; image_diff --crop X Y W H SCALE OUT.png A.png [B.png ...]"
 
 struct Options {
     a: []u8 = "",
@@ -31,6 +33,12 @@ struct Options {
     mask_magenta: bool = false,
     mask_edges: ?u32 = null,
     chroma: bool = false,
+    mask: ?[]u8 = null,
+    mask_level: u32 = 128,
+    trail: bool = false,
+    max_trail: ?f64 = null,
+    sharpness: bool = false,
+    min_sharpness: ?f64 = null,
 }
 
 fn parse_number { s: []u8 } -> ?f64 {
@@ -60,12 +68,18 @@ fn parse_options { args: Args } -> !Options {
             o.mask_magenta = true
         } else if a == "--chroma" {
             o.chroma = true
+        } else if a == "--trail" {
+            o.trail = true
+        } else if a == "--sharpness" {
+            o.sharpness = true
         } else if a.len > 2 and a[..2] == "--" {
             if i + 1 >= args.len { return bad_args{ why = USAGE } }
             let v = args[i + 1]
             i = i + 1
             if a == "--diff" {
                 o.diff = v
+            } else if a == "--mask" {
+                o.mask = v
             } else {
                 let n = parse_number{ s = v } ifnull { return bad_args{ why = USAGE } }
                 if a == "--threshold" { o.threshold = @round_saturate(u32, n) }
@@ -73,6 +87,9 @@ fn parse_options { args: Args } -> !Options {
                 else if a == "--max-diff" { o.max_diff = @round_saturate(u32, n) }
                 else if a == "--max-over" { o.max_over = n }
                 else if a == "--mask-edges" { o.mask_edges = @round_saturate(u32, n) }
+                else if a == "--max-trail" { o.max_trail = n; o.trail = true }
+                else if a == "--mask-level" { o.mask_level = @round_saturate(u32, n) }
+                else if a == "--min-sharpness" { o.min_sharpness = n; o.sharpness = true }
                 else { return bad_args{ why = USAGE } }
             }
         } else {
@@ -97,11 +114,13 @@ fn load { mut fs: Fs, mut heap: heap::Heap, path: []u8 } -> !png::Decoded {
 }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
+    let mut h = heap::new{ &mem }
+    if args.len > 0 and args[0] == "--flicker" { return try run_flicker{ &io, &fs, heap = &h, args } }
+    if args.len > 0 and args[0] == "--crop" { return try run_crop{ &io, &fs, heap = &h, args } }
     let opts = parse_options{ args } iferr err{ error } {
         _ = @fmt(&io, "{}\n", error)
         return 2
     }
-    let mut h = heap::new{ &mem }
     let a = try load{ &fs, heap = &h, path = opts.a }
     defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = a }
     let b = try load{ &fs, heap = &h, path = opts.b }
@@ -122,11 +141,40 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     if opts.mask_edges is some{ value = reach } {
         mark_near_edges{ near = near_edge, a = a.data, sa, b = b.data, sb, width = a.width, height = a.height, reach, heap = &h } iferr err{ error } { return error }
     }
+    // --mask: the pixels outside it count as masked.
+    let inside = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = pixels }
+    defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = &h, mem = inside, count = 0 }
+    for p in 0..pixels { inside[p] = true }
+    if opts.mask is some{ value = path } {
+        let m = try load{ &fs, heap = &h, path }
+        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = m }
+        if m.width != a.width or m.height != a.height {
+            _ = @fmt(&io, "image_diff: mask {} is not {}x{}: FAIL\n", path, a.width, a.height)
+            return 1
+        }
+        let sm = png::bytes_per_pixel{ format = m.format }
+        for p in 0..pixels { inside[p] = @as(u32, m.data[p * sm]) > opts.mask_level }
+    }
     let mut sum: u64 = 0
     let mut largest: u32 = 0
     let mut over: usize = 0
     let mut masked: usize = 0
+    let mut trail_sum: f64 = 0.0
+    let mut light_sum: f64 = 0.0
     for p in 0..pixels {
+        if not inside[p] {
+            masked = masked + 1
+            for c in 0..3 { out[p * 4 + c] = 0 }
+            out[p * 4 + 3] = 255
+            continue
+        }
+        if opts.trail {
+            let la = find_luma8{ data = a.data, stride = sa, p }
+            let lb = find_luma8{ data = b.data, stride = sb, p }
+            let t = @as(f64, opts.threshold)
+            trail_sum = trail_sum + @max(la - lb - t, 0.0)
+            light_sum = light_sum + @max(lb - t, 0.0)
+        }
         if near_edge[p] and not (opts.mask_magenta and a.data[p * sa] > 200 and a.data[p * sa + 1] < 12 and a.data[p * sa + 2] > 200) {
             edge_masked = edge_masked + 1
             masked = masked + 1
@@ -175,7 +223,21 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     let channels: usize = if opts.chroma { 2 } else { 3 }
     let mean = @as(f64, sum) / @as(f64, @max(compared * channels, 1))
     let percent = @as(f64, over) * 100.0 / @as(f64, @max(compared, 1))
-    let ok = mean <= opts.max_mean and largest <= opts.max_diff and percent <= opts.max_over
+    let mut ok = mean <= opts.max_mean and largest <= opts.max_diff and percent <= opts.max_over
+    if opts.trail {
+        let share = trail_sum * 100.0 / @max(light_sum, 1.0)
+        let limit = opts.max_trail ifnull 100.0
+        if share > limit { ok = false }
+        _ = @fmt(&io, "image_diff: trail: {:.3}% of {}'s light beyond {}'s over {} (limit {:.3}%)\n", share, opts.a, opts.b, opts.threshold, limit)
+    }
+    if opts.sharpness {
+        let ga = find_sharpness{ img = a, use = inside }
+        let gb = find_sharpness{ img = b, use = inside }
+        let ratio = ga / @max(gb, 1e-6)
+        let limit = opts.min_sharpness ifnull 0.0
+        if ratio < limit { ok = false }
+        _ = @fmt(&io, "image_diff: sharpness (mean luminance gradient): {:.3} against {:.3}, {:.3} of it (limit {:.3})\n", ga, gb, ratio, limit)
+    }
     if opts.mask_magenta {
         _ = @fmt(&io, "image_diff: {:.3}% of pixels masked (magenta in {})\n", @as(f64, masked - edge_masked) * 100.0 / @as(f64, @max(pixels, 1)), opts.a)
     }

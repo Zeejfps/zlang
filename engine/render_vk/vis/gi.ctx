@@ -83,6 +83,9 @@ namespace rvk {
         interior_grid: [8][4]u32,
         interior_info: [8][4]u32,
         interior_count: [4]u32,
+        interior_cut: [32]math::Vec4,
+        portal_center: [16]math::Vec4,
+        portal_half: [16]math::Vec4,
     }
 
     struct VisGi {
@@ -212,16 +215,16 @@ namespace rvk {
     fn create_gi_targets { mut b: Backend } -> ! {
         let mut g = b.gpu
         let gi = &b.vis.gi
-        gi.spacing = find_screen_spacing{ config = gi.config, height = b.height }
-        gi.across = (b.width + gi.spacing - 1) / gi.spacing
-        gi.down = (b.height + gi.spacing - 1) / gi.spacing
+        gi.spacing = find_screen_spacing{ config = gi.config, height = b.vis.height }
+        gi.across = (b.vis.width + gi.spacing - 1) / gi.spacing
+        gi.down = (b.vis.height + gi.spacing - 1) / gi.spacing
         gi.history = false
         let n = @as(u64, gi.across * gi.down)
         gi.screen = try create_buffer{ vkc = &g, d = &b.dev, size = n * 3 * GI_SCREEN_PROBE_BYTES,
             usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
         let usage = vk::IMAGE_USAGE_STORAGE | vk::IMAGE_USAGE_SAMPLED
-        gi.diffuse = try create_image{ vkc = &g, d = &b.dev, width = b.width, height = b.height, format = HDR_FORMAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
-        gi.specular = try create_image{ vkc = &g, d = &b.dev, width = b.width, height = b.height, format = HDR_FORMAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        gi.diffuse = try create_image{ vkc = &g, d = &b.dev, width = b.vis.width, height = b.vis.height, format = HDR_FORMAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        gi.specular = try create_image{ vkc = &g, d = &b.dev, width = b.vis.width, height = b.vis.height, format = HDR_FORMAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
         let cmd = try begin_once{ vkc = &g, d = &b.dev }
         vk::vkCmdFillBuffer{ vk = &g, cmd, dst = gi.screen.buffer, offset = 0, size = n * 3 * GI_SCREEN_PROBE_BYTES, data = 0 }
         for im in [gi.diffuse.image, gi.specular.image] {
@@ -421,9 +424,16 @@ namespace rvk {
             f.interior_info[k] = [0, 0, 0, 0]
         }
         for k in 0..24 { f.interior_axes[k] = v4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 } }
+        for k in 0..32 { f.interior_cut[k] = v4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 } }
+        for k in 0..16 {
+            f.portal_center[k] = v4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 }
+            f.portal_half[k] = v4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 }
+        }
+        let mut portals: u32 = 0
+        let mut closed: u32 = 0
         for v at i in volumes {
             let center = find_rt_position{ rt, p = v.center }
-            f.interior_center[i] = v4{ x = center.x, y = center.y, z = center.z, w = 0.0 }
+            f.interior_center[i] = v4{ x = center.x, y = center.y, z = center.z, w = v.margin }
             let ax_x = math::quat::rotate{ q = v.rot, v = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } }
             let ax_y = math::quat::rotate{ q = v.rot, v = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 } }
             let ax_z = math::quat::rotate{ q = v.rot, v = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 } }
@@ -432,10 +442,26 @@ namespace rvk {
             f.interior_axes[i * 3 + 2] = v4{ x = ax_z.x, y = ax_z.y, z = ax_z.z, w = v.half.z }
             let n = find_interior_dims{ v, spacing }
             f.interior_grid[i] = [n[0], n[1], n[2], first]
-            f.interior_info[i] = [@as(u32, v.openings), hash_volume{ v, n }, 0, 0]
+            let cuts = @min(@as(u32, v.cut_count), 4)
+            for k in 0..cuts { f.interior_cut[i * 4 + k] = v.cuts[k] }
+            // Its portals (render::InteriorVolume): x, y, z in the box's frame; w the blend
+            // distance (0 for a closed one); the half's w the volume, + 16 when closed.
+            let first_portal = portals
+            for p in v.portals {
+                if portals >= render::MAX_INTERIOR_PORTALS { break }
+                let h = [p.half.x, p.half.y, p.half.z]
+                let mut side: f32 = 1e9
+                for a in 0..3 { if h[a] > world::PORTAL_TOLERANCE { side = @min(side, h[a]) } }
+                let blend = if p.open { @min(render::INTERIOR_OPENING_BLEND, side) } else { 0.0 }
+                f.portal_center[portals] = v4{ x = p.center.x, y = p.center.y, z = p.center.z, w = blend }
+                f.portal_half[portals] = v4{ x = p.half.x, y = p.half.y, z = p.half.z, w = @as(f32, i) + (if p.open { 0.0 } else { 16.0 }) }
+                if not p.open { closed = closed + 1 }
+                portals = portals + 1
+            }
+            f.interior_info[i] = [first_portal | ((portals - first_portal) << 8), hash_volume{ v, n }, cuts, 0]
             first = first + n[0] * n[1] * n[2]
         }
-        f.interior_count = [@as(u32, volumes.len), 0, 0, 0]
+        f.interior_count = [@as(u32, volumes.len), portals, closed, 0]
         gi.probes = clip_probes + first
         f.counts = [clip_probes, gi.probes, @clamp(c.probe_rays, 8, 64), if gi.settling > 0 { 1 } else { @max(c.probe_period, 1) }]
         // The screen probes: this frame's rows first, then the history rows, alternating.
@@ -454,14 +480,17 @@ namespace rvk {
         if gi.frames[slot].mapped is some{ value = m } { @cast(*mut GiFrame, m).* = f }
     }
 
-    // A volume's identity: a hash of its cell, its place to the millimetre, its extents and its
-    // grid.
+    // A volume's identity: a hash of its cell, its place to the millimetre, its extents, its
+    // grid and its cuts (they decide which of its probes are used). Its portals aren't in it:
+    // they change no probe's place.
     fn hash_volume { v: render::InteriorVolume, n: [3]u32 } -> u32 {
-        let words: [10]u32 = [
+        let mut cut: u32 = @as(u32, v.cut_count)
+        for c in v.cuts { cut = hash_gi{ x = cut ^ @trunc(u32, @as(i32, c.w * 1000.0)) } }
+        let words: [11]u32 = [
             @trunc(u32, v.center.cx), @trunc(u32, v.center.cy),
             @trunc(u32, @as(i32, v.center.x * 1000.0)), @trunc(u32, @as(i32, v.center.y * 1000.0)), @trunc(u32, @as(i32, v.center.z * 1000.0)),
             @trunc(u32, @as(i32, v.half.x * 1000.0)), @trunc(u32, @as(i32, v.half.y * 1000.0)), @trunc(u32, @as(i32, v.half.z * 1000.0)),
-            n[0] | (n[1] << 10), n[2] | (@as(u32, v.openings) << 10),
+            n[0] | (n[1] << 10), n[2], cut,
         ]
         let mut h: u32 = 0x811c9dc5
         for w in words { h = hash_gi{ x = h ^ w } }
@@ -524,7 +553,7 @@ namespace rvk {
         end_pass_time{ &b, cmd, scope = t_filter }
         let t_gather = begin_pass_time{ &b, cmd, name = "gi_gather" }
         bind_vis_compute{ &b, cmd, pipeline = gi.gather_pipeline, set }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.width + 7) / 8, group_count_y = (b.height + 7) / 8, group_count_z = 1 }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.vis.width + 7) / 8, group_count_y = (b.vis.height + 7) / 8, group_count_z = 1 }
         record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = rw }
         end_pass_time{ &b, cmd, scope = t_gather }
         let t_cache = begin_pass_time{ &b, cmd, name = "gi_cache" }
@@ -556,8 +585,8 @@ namespace rvk {
         }
         let t = begin_pass_time{ &b, cmd, name = "exposure" }
         bind_vis_compute{ &b, cmd, pipeline = gi.exposure_pipeline, set }
-        let step = @max(b.height / EXPOSURE_SAMPLES_Y, 1)
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.height + step - 1) / step, group_count_y = 1, group_count_z = 1 }
+        let step = @max(b.vis.height / EXPOSURE_SAMPLES_Y, 1)
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.vis.height + step - 1) / step, group_count_y = 1, group_count_z = 1 }
         end_pass_time{ &b, cmd, scope = t }
         record_memory_barrier{
             vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE,
@@ -572,15 +601,24 @@ namespace rvk {
         b.vis.gi.recorded[slot] = b.frames_drawn + 1
     }
 
-    // render::settle (the shot rule, PIPELINE.md, GI): GI's caches, probes and history cleared,
-    // then Config.gi.settle_frames frames of `frame` drawn with every world probe updated each
-    // frame and the seeds counted from 0. Nothing on the forward path or with GI off.
+    // render::settle (the shot rule, PIPELINE.md, GI and TAA): GI's caches, probes and history
+    // cleared, TAA's history and its jitter and noise sequences started over, then
+    // Config.gi.settle_frames frames of `frame` drawn (GI's with every world probe updated each
+    // frame and the seeds counted from 0), at least TAA_SETTLE_FRAMES with TAA. Nothing on the
+    // forward path, or with neither GI nor TAA.
     fn settle_gi { mut b: Backend, frame: render::Frame } -> ! {
         // settle_frames 0: shots show the running state (the long-run checks).
-        if not b.vis.on or not b.vis.gi.config.on or b.vis.gi.config.settle_frames == 0 { return }
-        b.vis.gi.reset = true
-        b.vis.gi.settling = b.vis.gi.config.settle_frames
-        for _ in 0..b.vis.gi.config.settle_frames { try draw_frame{ &b, frame } }
+        if not b.vis.on or b.vis.gi.config.settle_frames == 0 { return }
+        let gi_frames: u32 = if b.vis.gi.config.on { b.vis.gi.config.settle_frames } else { 0 }
+        let taa_frames: u32 = if not is_taa_resolving{ b = b } { 0 } else if b.vis.taa.reference { TAA_REFERENCE_FRAMES } else { TAA_SETTLE_FRAMES }
+        let frames = @max(gi_frames, taa_frames)
+        if frames == 0 { return }
+        reset_taa{ &b }
+        if gi_frames > 0 {
+            b.vis.gi.reset = true
+            b.vis.gi.settling = gi_frames
+        }
+        for _ in 0..frames { try draw_frame{ &b, frame } }
         b.vis.gi.settling = 0
     }
 

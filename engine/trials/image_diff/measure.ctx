@@ -1,0 +1,197 @@
+// image_diff's measures beyond a pair's difference (main.ctx dispatches on the first argument):
+//
+//   image_diff --flicker [--edges-from E.png] [--edge-step S] F1.png F2.png ... Fn.png
+//       how much a sequence of frames flickers: per pixel the second difference in time of its
+//       luminance, |L(t+1) - 2 L(t) + L(t-1)| (0 for anything moving or changing steadily: a slow
+//       pan's sub-pixel slide; aliasing's crawl and a thin feature coming and going aren't), its
+//       mean over the edge pixels (luminance more than S, default 24, from a right or lower
+//       neighbour's in E.png, default F1.png, grown by a pixel) and over every pixel. Prints one line; exit 0.
+//   image_diff --crop X Y W H SCALE OUT.png A.png [B.png ...]
+//       the rectangle of each image, magnified SCALE times (nearest), side by side with a magenta
+//       gap, into OUT.png: for looking at edges with the Read tool.
+//
+// In a pair's comparison (main.ctx): --mask M.png counts only the pixels whose first channel is
+// over L (--mask-level, default 128) in M.png (a debug view's white: the viewmodel, the reactive mask); --trail prints the
+// light A has beyond B (a ghost's trail: the sum of A's luminance over B's by more than the
+// threshold, as a share of B's luminance over the threshold), --max-trail PERCENT limits it;
+// --sharpness prints the mean luminance gradient (|dx| + |dy|) of each within the mask and A's
+// against B's, --min-sharpness RATIO limits it.
+
+// A pixel's luminance (0..255) in an 8-bit RGB(A) image.
+fn find_luma8 { data: []u8, stride: usize, p: usize } -> f64 {
+    return 0.2126 * @as(f64, data[p * stride]) + 0.7152 * @as(f64, data[p * stride + 1]) + 0.0722 * @as(f64, data[p * stride + 2])
+}
+
+// The pixels within a pixel of an edge of `img`: a luminance step over 24 to its right or lower
+// neighbour.
+fn mark_luma_edges { img: png::Decoded, edge: []mut bool, step_at: f64 } {
+    let w = @as(usize, img.width)
+    let h = @as(usize, img.height)
+    let s = png::bytes_per_pixel{ format = img.format }
+    for y in 0..h {
+        for x in 0..w {
+            let p = y * w + x
+            let v = find_luma8{ data = img.data, stride = s, p }
+            let mut step = false
+            if x + 1 < w {
+                let r = find_luma8{ data = img.data, stride = s, p = p + 1 }
+                if v - r > step_at or r - v > step_at { step = true }
+            }
+            if y + 1 < h {
+                let d = find_luma8{ data = img.data, stride = s, p = p + w }
+                if v - d > step_at or d - v > step_at { step = true }
+            }
+            if step {
+                let y0 = if y > 0 { y - 1 } else { 0 }
+                let x0 = if x > 0 { x - 1 } else { 0 }
+                for yy in y0..@min(y + 2, h) {
+                    for xx in x0..@min(x + 2, w) { edge[yy * w + xx] = true }
+                }
+            }
+        }
+    }
+}
+
+fn run_flicker { mut io: Io, mut fs: Fs, mut heap: heap::Heap, args: Args } -> !i32 {
+    let mut edges_from: ?[]u8 = null
+    let mut step_at: f64 = 24.0
+    let mut first: usize = 1
+    while first + 1 < args.len and (args[first] == "--edges-from" or args[first] == "--edge-step") {
+        if args[first] == "--edges-from" { edges_from = args[first + 1] }
+        else { step_at = parse_number{ s = args[first + 1] } ifnull 24.0 }
+        first = first + 2
+    }
+    let paths = args[first..]
+    if paths.len < 3 {
+        _ = @fmt(&io, "image_diff --flicker [--edges-from E.png] [--edge-step S] F1.png F2.png F3.png ...: at least 3 frames\n")
+        return 2
+    }
+    let f0 = try load{ &fs, &heap, path = paths[0] }
+    let w = f0.width
+    let h = f0.height
+    let pixels = @as(usize, w) * @as(usize, h)
+    let edge = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, &heap, count = pixels }
+    defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, &heap, mem = edge, count = 0 }
+    if edges_from is some{ value = path } {
+        let e = try load{ &fs, &heap, path }
+        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = e }
+        if e.width != w or e.height != h {
+            png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = f0 }
+            _ = @fmt(&io, "image_diff: {} is not {}x{}: FAIL\n", path, w, h)
+            return 1
+        }
+        mark_luma_edges{ img = e, edge, step_at }
+    } else {
+        mark_luma_edges{ img = f0, edge, step_at }
+    }
+    // Luminance of the last two frames, then each new one.
+    let l0 = try alloc::make(f64, heap::Heap){ realloc = heap::alloc, &heap, count = pixels }
+    defer _ = alloc::resize(f64, heap::Heap){ realloc = heap::alloc, &heap, mem = l0, count = 0 }
+    let l1 = try alloc::make(f64, heap::Heap){ realloc = heap::alloc, &heap, count = pixels }
+    defer _ = alloc::resize(f64, heap::Heap){ realloc = heap::alloc, &heap, mem = l1, count = 0 }
+    let s0 = png::bytes_per_pixel{ format = f0.format }
+    for p in 0..pixels { l0[p] = find_luma8{ data = f0.data, stride = s0, p } }
+    png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = f0 }
+    let f1 = try load{ &fs, &heap, path = paths[1] }
+    let s1 = png::bytes_per_pixel{ format = f1.format }
+    for p in 0..pixels { l1[p] = find_luma8{ data = f1.data, stride = s1, p } }
+    png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = f1 }
+    let mut edge_sum: f64 = 0.0
+    let mut all_sum: f64 = 0.0
+    let mut edge_count: usize = 0
+    for p in 0..pixels { if edge[p] { edge_count = edge_count + 1 } }
+    for k in 2..paths.len {
+        let f = try load{ &fs, &heap, path = paths[k] }
+        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = f }
+        if f.width != w or f.height != h {
+            _ = @fmt(&io, "image_diff: {} is not {}x{}: FAIL\n", paths[k], w, h)
+            return 1
+        }
+        let s = png::bytes_per_pixel{ format = f.format }
+        for p in 0..pixels {
+            let l = find_luma8{ data = f.data, stride = s, p }
+            let d2 = l - 2.0 * l1[p] + l0[p]
+            let a = if d2 < 0.0 { -d2 } else { d2 }
+            all_sum = all_sum + a
+            if edge[p] { edge_sum = edge_sum + a }
+            l0[p] = l1[p]
+            l1[p] = l
+        }
+    }
+    let steps = @as(f64, paths.len - 2)
+    let edge_mean = edge_sum / @max(@as(f64, edge_count) * steps, 1.0)
+    let all_mean = all_sum / @max(@as(f64, pixels) * steps, 1.0)
+    _ = @fmt(&io, "image_diff: flicker over {} frames: {} edge pixels ({:.2}%), mean second difference on edges {:.4}, everywhere {:.4}\n",
+        paths.len, edge_count, @as(f64, edge_count) * 100.0 / @as(f64, @max(pixels, 1)), edge_mean, all_mean)
+    return 0
+}
+
+fn parse_count { s: []u8 } -> ?u32 {
+    let n = parse_number{ s } ifnull { return null }
+    return @round_saturate(u32, n)
+}
+
+fn run_crop { mut io: Io, mut fs: Fs, mut heap: heap::Heap, args: Args } -> !i32 {
+    if args.len < 8 {
+        _ = @fmt(&io, "image_diff --crop X Y W H SCALE OUT.png A.png [B.png ...]\n")
+        return 2
+    }
+    let x = parse_count{ s = args[1] } ifnull { return 2 }
+    let y = parse_count{ s = args[2] } ifnull { return 2 }
+    let cw = parse_count{ s = args[3] } ifnull { return 2 }
+    let ch = parse_count{ s = args[4] } ifnull { return 2 }
+    let scale = @max(parse_count{ s = args[5] } ifnull { return 2 }, 1)
+    let out_path = args[6]
+    let inputs = args[7..]
+    let gap: u32 = 4
+    let tile_w = cw * scale
+    let ow = tile_w * @as(u32, inputs.len) + gap * (@as(u32, inputs.len) - 1)
+    let oh = ch * scale
+    let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, ow) * @as(usize, oh) * 4 }
+    defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = out, count = 0 }
+    for p in 0..@as(usize, ow) * @as(usize, oh) {
+        out[p * 4] = 255
+        out[p * 4 + 1] = 0
+        out[p * 4 + 2] = 255
+        out[p * 4 + 3] = 255
+    }
+    for path at k in inputs {
+        let img = try load{ &fs, &heap, path }
+        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = img }
+        let s = png::bytes_per_pixel{ format = img.format }
+        let left = @as(u32, k) * (tile_w + gap)
+        for oy in 0..oh {
+            for ox in 0..tile_w {
+                let sx = @min(x + ox / scale, img.width - 1)
+                let sy = @min(y + oy / scale, img.height - 1)
+                let sp = @as(usize, sy) * @as(usize, img.width) + @as(usize, sx)
+                let dp = @as(usize, oy) * @as(usize, ow) + @as(usize, left + ox)
+                for c in 0..3 { out[dp * 4 + c] = img.data[sp * s + c] }
+            }
+        }
+    }
+    try png::save(heap::Heap){ &fs, realloc = heap::alloc, &heap, path = out_path, image = png::Image{ width = ow, height = oh, rgba = out }, alpha = false, bottom_up = false }
+    _ = @fmt(&io, "image_diff: wrote {} ({}x{})\n", out_path, ow, oh)
+    return 0
+}
+
+// The mean luminance gradient (|dx| + |dy|) of `img` over the pixels `use` marks.
+fn find_sharpness { img: png::Decoded, use: []bool } -> f64 {
+    let w = @as(usize, img.width)
+    let h = @as(usize, img.height)
+    let s = png::bytes_per_pixel{ format = img.format }
+    let mut sum: f64 = 0.0
+    let mut n: usize = 0
+    for y in 0..h - 1 {
+        for x in 0..w - 1 {
+            let p = y * w + x
+            if not use[p] { continue }
+            let v = find_luma8{ data = img.data, stride = s, p }
+            let dx = find_luma8{ data = img.data, stride = s, p = p + 1 } - v
+            let dy = find_luma8{ data = img.data, stride = s, p = p + w } - v
+            sum = sum + (if dx < 0.0 { -dx } else { dx }) + (if dy < 0.0 { -dy } else { dy })
+            n = n + 1
+        }
+    }
+    return sum / @max(@as(f64, n), 1.0)
+}

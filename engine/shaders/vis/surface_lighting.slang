@@ -30,7 +30,7 @@ float find_luminance(float3 c) {
 
 // The camera's ray through `pixel` (pixels from the top-left), unit.
 float3 find_camera_ray(float2 pixel) {
-    float2 ndc = pixel / g.screen.xy * 2.0 - 1.0;
+    float2 ndc = find_pixel_ndc(pixel);
     return normalize(g.cam_fwd.xyz + g.cam_right.xyz * (ndc.x / g.cam_right.w) - g.cam_up.xyz * (ndc.y / g.cam_up.w));
 }
 
@@ -59,6 +59,11 @@ float find_light_shadow(ShadowReceiver r, PointLight pl, float importance, float
     float3 to = pl.pos_radius.xyz - r.position;
     float3 ld = normalize(to);
     float3 origin = find_shadow_origin(r, ld);
+    // Toward the light's centre: a point light has no size here. Jittering the ray over a
+    // flame-sized disc was tried and excluded (PIPELINE.md, TAA, Excluded): the slice's lights
+    // sit inside cages and rings a few centimetres off, whose penumbrae then cover metres of
+    // wall in per-pixel noise, and TAA's neighbourhood clip can't reject history under that
+    // noise when the light moves (the sentinel's ring shadows trailed).
     float reach = length(pl.pos_radius.xyz - origin) - LIGHT_CLEARANCE;
     if (reach <= 0.0) {
         return 1.0;

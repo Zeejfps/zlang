@@ -37,7 +37,7 @@ Ambient find_ambient(float3 p, float3 n, float3 v, float roughness) {
         float3 origin = p + n * (0.002 + 2e-5 * length(p));
         Hit h = trace_closest_within(origin, r, 0.0, vf.rt_eye.w, RT_MASK_CAMERA, RAY_FLAG_NONE);
         uint shadow = 0;
-        float3 mirror = h.found ? shade_bounce_hit(h, r, 0.002 + roughness * 0.5, true, false, shadow) : sample_sky(r);
+        float3 mirror = h.found ? shade_bounce_hit(h, r, 0.002 + roughness * 0.5, true, CACHE_LOOKUP, shadow) : sample_sky(r);
         float t = saturate((roughness - limit * 0.6) / (limit * 0.4));
         a.specular = lerp(clamp_radiance(mirror), rough, t);
     }

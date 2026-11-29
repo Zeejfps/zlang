@@ -207,7 +207,7 @@ void ms_main(
         float3 rel = instance_position(inst, deform_vertex(vertex_position(v), v, inst, mat, vf.times.x));
         float3 drawn = warped ? warp_viewmodel(rel) : rel;
         float4 c = vertex_color(v);
-        verts[thread].clip = project(drawn);
+        verts[thread].clip = project_jittered(drawn);
         verts[thread].uv = vertex_uv(v);
         verts[thread].rel = warped ? instance_position(lit, deform_vertex(vertex_position(v), v, lit, mat, vf.times.x)) : rel;
         verts[thread].color = float4(srgb_to_linear(c.rgb), c.a);
@@ -316,6 +316,7 @@ TransparentOut fs_main(float4 pos : SV_Position, uint id : SV_PrimitiveID, float
         rcv.normal = geometric;
         rcv.instance = instance;
         rcv.reach = 0.0;
+        rcv.noise = find_receiver_noise(pos.xy);
         LitParts lit = gather_light(s, rel, v, geometric, rcv);
         float nv = saturate(dot(s.normal, v));
         float fresnel = find_luminance(fresnel_schlick(find_f0(s), nv));

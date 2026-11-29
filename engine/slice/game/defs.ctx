@@ -134,8 +134,19 @@ namespace game {
     struct BarkDef { id: data::Id, volume: data::Id, min_impulse: f32, message: data::Id, cooldown: u64 }
 
     // A volume's property parameters. `title` names a Territory (or, without one, an Interior)
-    // for the HUD; `ambient` is an Interior's light (sRGB 0..1).
-    struct VolumeDef { id: data::Id, title: []u8, ambient: math::Vec3 }
+    // for the HUD; `ambient` is an Interior's light (sRGB 0..1); `margin` how far outside the
+    // Interior's shape a surface still counts as inside it (its walls' inner faces lie on the
+    // shape within it). `portals`: the volume's openings (PLAN.md, Volumes), in its box's own
+    // frame (world::Portal).
+    struct VolumeDef {
+        id: data::Id, title: []u8, ambient: math::Vec3,
+        margin: f32 = INTERIOR_MARGIN,
+        portals: []world::Portal = slice::empty(world::Portal){},
+    }
+
+    // An Interior's default margin: the mine's box hugs rock whose relief stands a few
+    // centimetres either side of it, and its walls' far faces are rock nobody sees.
+    const INTERIOR_MARGIN: f32 = 0.3
 
     struct MessageDef { id: data::Id, text: []u8 }
 
@@ -268,7 +279,7 @@ namespace game {
                 try add_ref{ &defs, id = rec.id, table = DefTable::bark, at = defs.barks.len }
                 try list::push{ list = &defs.barks, item = def }
             } else if rec.kind == "volume" {
-                let def = try read_volume_def{ rec }
+                let def = try read_volume_def{ rec, heap }
                 try add_ref{ &defs, id = rec.id, table = DefTable::volume, at = defs.volumes.len }
                 try list::push{ list = &defs.volumes, item = def }
             } else if rec.kind == "message" {
@@ -609,17 +620,64 @@ namespace game {
         return null
     }
 
-    fn read_volume_def { rec: data::Record } -> !VolumeDef {
-        let mut def = VolumeDef{ id = rec.id, title = "", ambient = math::vec3::splat{ s = 0.1 } }
+    fn read_volume_def { rec: data::Record, heap: *mut arena::Arena } -> !VolumeDef {
+        let mut def = VolumeDef{ id = rec.id, title = "", ambient = math::vec3::splat{ s = 0.1 }, .. }
         if data::has_field{ rec, field = "interior" } {
             let b = try data::get_block{ rec, field = "interior" }
             def.title = try data::get_string_or{ rec = b, field = "title", default = "" }
             def.ambient = try data::get_vec3_or{ rec = b, field = "ambient", default = def.ambient }
+            def.margin = try data::get_f32_or{ rec = b, field = "margin", default = def.margin }
+            if def.margin < 0.0 { return bad_field{ id = rec.id, name = rec.name, field = "margin", what = "0 or more meters" } }
         }
         if data::has_field{ rec, field = "territory" } {
             let b = try data::get_block{ rec, field = "territory" }
             def.title = try data::get_string_or{ rec = b, field = "title", default = def.title }
         }
+        def.portals = try read_portals{ rec, heap }
         return def
+    }
+
+    // A volume record's box as the record writes it: in its own frame (`half`), or, attached to a
+    // placement, `min` and `max` in the placement's frame (world.ctx). `center`: the box's centre
+    // in the record's frame (0 for a box written in its own frame).
+    struct VolumeBox { half: math::Vec3, center: math::Vec3 }
+
+    fn read_volume_box { rec: data::Record } -> !VolumeBox {
+        if not data::has_field{ rec, field = "attach" } {
+            return VolumeBox{ half = try data::get_vec3{ rec, field = "half" }, center = math::vec3::zero{} }
+        }
+        let lo = try data::get_vec3{ rec, field = "min" }
+        let hi = try data::get_vec3{ rec, field = "max" }
+        if hi.x <= lo.x or hi.y <= lo.y or hi.z <= lo.z { return bad_field{ id = rec.id, name = rec.name, field = "max", what = "above `min` on every axis" } }
+        let c = math::vec3::scale{ v = math::vec3::add{ a = lo, b = hi }, s = 0.5 }
+        return VolumeBox{ half = math::vec3::scale{ v = math::vec3::sub{ a = hi, b = lo }, s = 0.5 }, center = c }
+    }
+
+    // `portals = [{ min = (x, y, z), max = (x, y, z), open = true }, ...]`: each a rectangle in
+    // the frame the record writes its box in, flat across one axis and on that face of the box
+    // (world::find_portal_face); `open` defaults to true.
+    fn read_portals { rec: data::Record, heap: *mut arena::Arena } -> ![]world::Portal {
+        if not data::has_field{ rec, field = "portals" } { return slice::empty(world::Portal){} }
+        let box = try read_volume_box{ rec }
+        let items = try data::get_list{ rec, field = "portals" }
+        let out = try alloc::make(world::Portal, arena::Arena){ realloc = arena::alloc, heap, count = items.len }
+        let shape = world::Volume{ center = world::make_pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0 }, half = box.half, rot = math::quat::identity{}, properties = 0, .. }
+        for item at i in items {
+            let b = data::unpack_block{ owner = rec, field = "portals", v = item } ifnull {
+                return bad_field{ id = rec.id, name = rec.name, field = "portals", what = "a list of blocks { min max open }" }
+            }
+            let lo = math::vec3::sub{ a = try data::get_vec3{ rec = b, field = "min" }, b = box.center }
+            let hi = math::vec3::sub{ a = try data::get_vec3{ rec = b, field = "max" }, b = box.center }
+            let p = world::Portal{
+                center = math::vec3::scale{ v = math::vec3::add{ a = lo, b = hi }, s = 0.5 },
+                half = math::vec3::scale{ v = math::vec3::sub{ a = hi, b = lo }, s = 0.5 },
+                open = try data::get_bool_or{ rec = b, field = "open", default = true },
+            }
+            if world::find_portal_face{ v = shape, portal = p } == null {
+                return bad_field{ id = rec.id, name = rec.name, field = "portals", what = "a rectangle (max >= min, flat across one axis) on a face of the volume's box, within it" }
+            }
+            out[i] = p
+        }
+        return out
     }
 }

@@ -206,7 +206,8 @@ namespace render {
         // Drawn in view space (render_vk/PIPELINE.md, Viewmodel): through its own field of view,
         // its depth squeezed toward the camera (Frame.viewmodel), so it never clips into the
         // world; not in the RT scene. Lit where its transform puts it: give it a `hidden` twin
-        // (same mesh, same transform) to cast its shadows there. The forward path draws it as a
+        // (same mesh, its own transform: the body where the carried thing is in the world) to cast
+        // its shadows and be lit there. The forward path draws it as a
         // plain instance.
         viewmodel: bool = false,
         // In the RT scene only (shadows, bounce light), never drawn: a viewmodel's world body.
@@ -226,21 +227,27 @@ namespace render {
     struct PointLight { pos: world::Pos, color: Color, intensity: f32 = 1.0, radius: f32 = 10.0, casts_shadows: bool = true, fill: bool = false }
 
     // An Interior volume (PLAN.md, Volumes): an oriented box (`center`, `rot`, `half` extents
-    // along its own axes) whose inside the visibility path lights only from its own probe volume
-    // (render_vk/PIPELINE.md, GI): light outside its walls never leaks in, and light inside
-    // never leaks out; the sun and the sky still enter through real openings, since rays are
-    // real. `openings`: the faces that are open (INTERIOR_OPEN_* bits; a cave mouth): within
-    // INTERIOR_OPENING_BLEND meters inside one, its probes blend into the outdoor ones, so
-    // walking in or out shows no seam. The forward path ignores it (Frame.interior is its).
-    struct InteriorVolume { center: world::Pos, rot: math::Quat, half: math::Vec3, openings: u8 = 0 }
+    // along its own axes), cut by `cuts[..cut_count]` (world::Volume's: planes in the box's
+    // frame, inside where n . p <= d), whose inside the visibility path lights only from its own
+    // probe volume (render_vk/PIPELINE.md, GI): light outside its walls never leaks in, and light
+    // inside never leaks out; the sun and the sky still enter through real openings, since rays
+    // are real. `margin`: how far outside its shape a surface still counts as inside (its walls'
+    // inner faces lie on it within that). `portals` (world::Portal: rectangles on the box's
+    // faces, in its frame): near an open one its probes blend into the outdoor ones (within the
+    // smaller of INTERIOR_OPENING_BLEND and half the opening's smaller side), so walking in or
+    // out shows no seam; a closed one blocks GI's rays (the RT scene's stand-in for a door leaf).
+    // The forward path ignores it (Frame.interior is its).
+    struct InteriorVolume {
+        center: world::Pos, rot: math::Quat, half: math::Vec3,
+        cuts: [4]math::Vec4 = [math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 }; 4],
+        cut_count: u8 = 0,
+        margin: f32 = 0.3,
+        portals: []world::Portal = slice::empty(world::Portal){},
+    }
 
-    const INTERIOR_OPEN_POS_X: u8 = 1
-    const INTERIOR_OPEN_NEG_X: u8 = 2
-    const INTERIOR_OPEN_POS_Y: u8 = 4
-    const INTERIOR_OPEN_NEG_Y: u8 = 8
-    const INTERIOR_OPEN_POS_Z: u8 = 16
-    const INTERIOR_OPEN_NEG_Z: u8 = 32
     const INTERIOR_OPENING_BLEND: f32 = 1.5
+    // Portals over every Interior volume of a frame (the visibility path's GI).
+    const MAX_INTERIOR_PORTALS: u32 = 16
 
     // How Instance.viewmodel instances are drawn (render_vk/PIPELINE.md, Viewmodel): seen through
     // a vertical field of view of `fov_y` radians instead of the camera's, and moved toward the
@@ -351,20 +358,28 @@ namespace render {
     // magenta where it has no entry yet), screen_probes (each pixel its nearest screen probe's
     // light; the probes' places white, tiles without one black), gi_only (the lit picture with
     // the sun and the point lights off), direct_only (with the indirect light off).
+    // TAA's views (render_vk/PIPELINE.md, TAA; the lit picture otherwise, jittered and resolved,
+    // where every other debug view turns the jitter and TAA off): taa_history_weight (grey = the
+    // history's weight in the blend: white all history, black all this frame's), taa_disocclusion
+    // (red where the history was rejected: off screen, disoccluded, a reset; the picture dimmed
+    // elsewhere), jitter (the frame's sub-pixel offset as a dot in a square at the top left, its
+    // edges half a pixel each way).
     enum DebugView: u8 {
         none, meshlets, instances, triangles, depth, phases,
         albedo, normals, roughness, metallic, emissive, motion, model, light_count, mip, reproject,
         sun_shadow, rt_primary, rt_depth_error,
         reactive, viewmodel, transparent_overdraw,
         gi, gi_probes, radiance_cache, screen_probes, gi_only, direct_only,
+        taa_history_weight, taa_disocclusion, jitter,
     }
 
-    const DEBUG_VIEW_NAMES: [28][]u8 = [
+    const DEBUG_VIEW_NAMES: [31][]u8 = [
         "none", "meshlets", "instances", "triangles", "depth", "phases",
         "albedo", "normals", "roughness", "metallic", "emissive", "motion", "model", "light_count", "mip", "reproject",
         "sun_shadow", "rt_primary", "rt_depth_error",
         "reactive", "viewmodel", "transparent_overdraw",
         "gi", "gi_probes", "radiance_cache", "screen_probes", "gi_only", "direct_only",
+        "taa_history_weight", "taa_disocclusion", "jitter",
     ]
 
     // The debug view named `name` (DEBUG_VIEW_NAMES), or null.
@@ -390,6 +405,24 @@ namespace render {
         return null
     }
 
+    // The visibility path's anti-aliasing (render_vk/PIPELINE.md, TAA): `taa`, a sub-pixel jitter
+    // in every projection resolved over frames (and the area lights' noise it averages: soft
+    // shadows); `off`, neither (one hard sample a pixel: a reference for tests); `reference`,
+    // every frame since the last reset (render::settle) averaged evenly, nothing clipped or
+    // rejected, the jitter over 64 phases: a still view's supersampled picture (64 samples a
+    // pixel over its box), what the TAA tests compare against. The forward path has none.
+    enum Aa: u8 { off, taa, reference }
+
+    const AA_NAMES: [3][]u8 = ["off", "taa", "reference"]
+
+    fn parse_aa { name: []u8 } -> ?Aa {
+        for n at i in AA_NAMES {
+            if n == name { return @as(Aa, @as(u8, i)) }
+        }
+        return null
+    }
+
+
     // How to open a renderer.
     struct Config {
         width: u32 = 1280,
@@ -411,6 +444,10 @@ namespace render {
         // null: the backend's default (render_vk/PIPELINE.md, RT scene, says why).
         blas_budget: ?u32 = null,
         gi: GiConfig = GiConfig{ .. },             // the visibility path's global illumination
+        aa: Aa = Aa::taa,                          // the visibility path's anti-aliasing
+        // TAA reads the transparents' reactive mask (glass lowers the history's weight); false:
+        // it doesn't (a test reference: glass with only the neighbourhood clip).
+        reactive: bool = true,
     }
 
     // The visibility path's global illumination (render_vk/PIPELINE.md, GI) and its quality

@@ -126,7 +126,23 @@ struct VisFrame {
     float4 rt_eye;          // xyz the camera in RT space (a ray's origin = render space + this), w the far plane
     uint4 rt;               // x RT_* shadow flags, y point lights shadowed per pixel
     float4 viewmodel;       // the viewmodel warp (viewmodel.slang): x fov scale, y depth scale; zw last frame's
+    float4 jitter;          // TAA: xy this frame's sub-pixel offset of every projection (NDC units), zw last frame's
+    uint4 taa;              // x TAA_FLAG_*, y the TAA debug view (TAA_VIEW_*), z the jitter's phase, w the noise frame (0 at a settle's start)
+    float4 output;          // the output's size: xy pixels, zw their reciprocals (the render size is g.screen's)
 };
+
+// VisFrame.taa.x
+static const uint TAA_FLAG_ON = 1;            // TAA resolves (render::Aa::taa): otherwise the colour is copied
+static const uint TAA_FLAG_HISTORY = 2;       // last frame's history is valid (not after a reset, cut, resize)
+static const uint TAA_FLAG_SHARPEN = 4;       // RCAS after the resolve
+static const uint TAA_FLAG_NOISE = 8;         // stochastic samples (the sun's disc, light radii) change per frame
+static const uint TAA_FLAG_REFERENCE = 16;    // render::Aa::reference: every frame since the reset averaged evenly
+static const uint TAA_FLAG_REACTIVE = 32;     // the reactive mask lowers the history's weight (render::Config.reactive)
+// VisFrame.taa.y: TAA's own debug views (the lit picture otherwise: VisFrame.counts.w is none).
+static const uint TAA_VIEW_NONE = 0;
+static const uint TAA_VIEW_HISTORY_WEIGHT = 1;
+static const uint TAA_VIEW_DISOCCLUSION = 2;
+static const uint TAA_VIEW_JITTER = 3;
 
 // A mesh: its bounding sphere (mesh space) and its meshlets.
 struct VisMesh {
@@ -220,9 +236,36 @@ struct PointLight {
 [[vk::binding(32, 0)]] [vk::image_format("rgba16")] RWTexture2D<float4> gb_normal;    // xy shading normal, zw geometric (octahedral, 0..1)
 [[vk::binding(33, 0)]] [vk::image_format("rgba8")] RWTexture2D<float4> gb_material;   // r roughness, g metallic, b model / 255, a the model's parameter
 [[vk::binding(34, 0)]] [vk::image_format("r11f_g11f_b10f")] RWTexture2D<float3> gb_emissive;
-[[vk::binding(35, 0)]] [vk::image_format("rg16f")] RWTexture2D<float2> gb_motion;     // last frame's uv - this frame's (uv 0..1 across the screen)
+// xy last frame's uv - this frame's (uv 0..1 across the screen, without jitter); z the point's view
+// depth in last frame's view (m: TAA's disocclusion test); w 0.
+[[vk::binding(35, 0)]] [vk::image_format("rgba16f")] RWTexture2D<float4> gb_motion;
 [[vk::binding(36, 0)]] Texture2D<float4> history_in;             // last frame's lit picture (DEBUG_REPROJECT), rgb, a its view distance
 [[vk::binding(37, 0)]] [vk::image_format("rgba16f")] RWTexture2D<float4> history_out;
+
+// TAA's jitter (PIPELINE.md, TAA): every pass that projects shears the projection by
+// VisFrame.jitter.xy (NDC), so the pixel centres sample sub-pixel offsets that change every frame.
+// Render space to clip space, jittered: what the rasterizer and the visibility buffer's
+// barycentrics use.
+float4 project_jittered(float3 p) {
+    float4 c = project(p);
+    c.xy += vf.jitter.xy * c.w;
+    return c;
+}
+
+
+// The unjittered NDC of the point a pixel position (pixels from the top-left, a centre at
+// x + 0.5) samples this frame: what a ray through the pixel needs.
+float2 find_pixel_ndc(float2 pixel) {
+    return pixel / g.screen.xy * 2.0 - 1.0 - vf.jitter.xy;
+}
+
+// A pixel's fixed noise, 0..1 (interleaved gradient noise, Jimenez 2014): where a stochastic
+// sequence starts in that pixel (sun_shadow.slang's find_receiver_noise). `salt` decorrelates
+// two uses in one pixel.
+float find_pixel_noise(float2 pixel, uint salt) {
+    float2 p = floor(pixel) + 5.588238 * float(salt) * 17.0;
+    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+}
 
 // Push constants of every visibility pass: what the pass's draw or dispatch is.
 struct VisPush {

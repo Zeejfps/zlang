@@ -79,7 +79,7 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - `Toast { kind: ToastKind, subject: data::Id, count: i32, since, until: u64 }` `toast`, on the session: logic. `message` names a message record; `picked_up`, `received`, `handed_over` an item definition.
 - `Cooldown { until: u64 }` `cooldown`, on a bark record: logic.
 - `Origin { cx, cy: i32 }` `origin`, on the session: the **shell's sync** (the physics frame's origin cell, written at each build and origin shift; a load builds physics there).
-- `world::Volume { center, half, rot, properties: u32 }` `volume`: load. Properties as empty blocks in saves (`trigger = {}`).
+- `world::Volume { center, half, rot, properties: u32, cuts, cut_count }` `volume`: load. Properties as empty blocks in saves (`trigger = {}`); `cuts` only when it has some (the box's frame).
 
 ## Queries for render prep and the sync
 - `Eye { pos (feet + eye height), yaw, pitch, forward }`.
@@ -114,7 +114,7 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - `collision { mesh body shapes = [ { shape size at rot } ] mass friction restitution }`. `body`: "static", "dynamic", "kinematic", "character". Shapes "box", "sphere", "capsule".
 - Definitions `item`, `prop`, `npc`, `fixture`, `player`: `title mesh collision focus light = { color radius at intensity } stackable dialogue follow = { distance hover speed }`. `player` adds `walk_speed run_speed jump_height air_control eye_height radius height interact_range interact_cone pitch_limit` (degrees).
 - `placement { def pos rot on_ground yaw (player, radians) count (items) dormant }`.
-- `volume { pos half rot on_ground interior = { title ambient } trigger = {} territory = { title } }` (any of PLAN's kinds as blocks).
+- `volume { pos half rot on_ground interior = { title ambient margin } trigger = {} territory = { title } cuts portals }` (any of PLAN's kinds as blocks). Or attached: `attach = @placement` with `min max` (the box in the placement's frame) instead of `pos half rot on_ground`: resolved once at load from the placement's authored transform, after every placement (the cabin's room is written in the cabin's own coordinates). `cuts = [(nx, ny, nz, d), ...]`: at most 4 planes trimming the box, inside where n . p <= d, in the frame the box is written in. `portals = [{ min max open }, ...]` (VolumeDef.portals, `world::Portal`): flat rectangles on the box's faces in that frame, `open` default true; a portal off its face is a load error. `margin` (default 0.3): how far outside the shape a surface still counts as inside (GI, the bake). An Interior without `title` is legal: the HUD keeps the Territory's or the worldspace's name.
 - `quest { title stages = [ { stage objective message done } ] rules = [ { when effects } ] }`.
 - `dialogue { quest nodes = [ { name line greeting when choices = [ { text when effects next } ] } ] }`. `next` names a node; none ends. At most 4 choices.
 - Condition block `when = { quest stage stage_min stage_below has lacks }`: all given tests hold. `quest` defaults to the quest record's / dialogue's. `has`/`lacks` name item definitions in the player's inventory.
@@ -140,10 +140,11 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - **Saves carry their schema; older ones are migrated** (`migrate_delta`, world.ctx): `SCHEMA` = 2. Schema 1 → 2: Talk's `node` was the node's index in its dialogue's list and becomes that node's key, looked up through the dialogue the row names (an index past the list: a key no node has, so the talk ends); schema 2's `Origin` needs nothing (a save without one builds physics at the player's cell, as schema 1 did). A schema below 1 or above `SCHEMA` is refused (`wrong_schema`). Why: PLAN.md, Saves (migrations are ctxlang functions over the delta's records, run after `resolve_delta`, before applying); a quick save from before a7e50151 still loads. `save_test.ctx`, `a_schema_1_talk_is_migrated_to_its_node_key`.
 
 - **A mesh's `model` is an asset name, not a path.** Why: one GLB per asset in one flat directory (PLAN, File formats); a release archive maps the same name to an entry; records don't change when the content directory moves.
-- **Material records match GLB materials by name and carry no textures of their own beyond a shared detail set.** Why: the models' albedo is vertex colour (assets_src); 18 shared names cover every model, so one record retunes every use.
+- **Material records match GLB materials by name and carry no textures of their own beyond a shared detail set.** Why: the models' albedo is vertex colour (assets_src); a shared set of names (assets_src/README.md, Materials) covers every model, so one record retunes every use.
 - **Materials are definitions, not state.** Why: never change at run time; dumps and saves hold state tables only, so they are unchanged.
 
 ## Out of scope
 - Dropping items: GAME.md's controls have no drop key. Reason: nothing calls it; adding the Body back on drop is the inverse of `pick_up`.
 - Quest-stage, location and date wake triggers: only Trigger entry by the player. Reason: the slice has one wake record.
-- Volume shapes other than boxes, and a spatial index. Reason: GAME.md, three volumes.
+- Compound volume shapes and a spatial index. Reason: GAME.md, four volumes, each a box or a box cut by planes.
+- Portals opening or closing at run time (state rows, saved): no door in the slice opens or closes (GAME.md); `open` is authored.

@@ -94,10 +94,13 @@ void cs_main(uint3 group : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         Hit hit = trace_closest_within(origin, d, 2.0 * rcv.reach, vf.rt_eye.w, RT_MASK_BOUNCE, RAY_FLAG_NONE);
         rays += 1;
         float3 l;
-        if (!hit.found) {
+        float closed;
+        if (crosses_closed_portal(origin, d, hit.found ? hit.t : vf.rt_eye.w, closed)) {
+            l = 0.0;
+        } else if (!hit.found) {
             l = sample_sky(d);
         } else {
-            l = shade_bounce_hit(hit, d, spread, true, true, shadow);
+            l = shade_bounce_hit(hit, d, spread, true, CACHE_INSERT, shadow);
         }
         l = clamp_radiance(l);
         float w = 2.0 * GI_PI / float(count);

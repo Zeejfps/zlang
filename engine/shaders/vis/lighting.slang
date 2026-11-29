@@ -50,7 +50,7 @@ float3 find_position(uint2 px, float2 pixel) {
     float n = g.cam_fwd.w;
     float f = g.cam_params.x;
     float d = n * f / (z * (f - n) + n);
-    float2 ndc = pixel / g.screen.xy * 2.0 - 1.0;
+    float2 ndc = find_pixel_ndc(pixel);
     return d * (g.cam_fwd.xyz + g.cam_right.xyz * (ndc.x / g.cam_right.w) - g.cam_up.xyz * (ndc.y / g.cam_up.w));
 }
 
@@ -204,7 +204,7 @@ uint3 light_pixel(uint2 px) {
             c = show_debug(find_sky_color(dir, pixel));
         }
         if (view == DEBUG_MOTION) {
-            c = show_debug(float3(saturate(0.5 + gb_motion[px] * g.screen.xy * 0.05), 0.5));
+            c = show_debug(float3(saturate(0.5 + gb_motion[px].xy * g.screen.xy * 0.05), 0.5));
         }
     } else {
         // Where the pixel's point is drawn (`seen`: the fog's), and where it is lit (`p`: a
@@ -239,6 +239,7 @@ uint3 light_pixel(uint2 px) {
         rcv.normal = geometric;
         rcv.instance = NO_ID;
         rcv.reach = 0.0;
+        rcv.noise = float2(0.0, 0.0);
         if ((vf.rt.x & (RT_SUN_RAY | RT_LIGHT_RAY)) != 0) {
             rcv = make_shadow_receiver(vid, pixel, geometric);
         }
@@ -291,7 +292,7 @@ uint3 light_pixel(uint2 px) {
         } else if (view == DEBUG_EMISSIVE) {
             c = show_debug(s.emissive / (1.0 + s.emissive));
         } else if (view == DEBUG_MOTION) {
-            c = show_debug(float3(saturate(0.5 + gb_motion[px] * g.screen.xy * 0.05), 0.5));
+            c = show_debug(float3(saturate(0.5 + gb_motion[px].xy * g.screen.xy * 0.05), 0.5));
         } else if (view == DEBUG_MODEL) {
             c = show_debug(find_model_color(s.model));
         } else if (view == DEBUG_LIGHT_COUNT) {
@@ -306,7 +307,7 @@ uint3 light_pixel(uint2 px) {
         // This frame's picture for the next; last frame's, moved by the motion vectors, shown.
         history_out[px] = float4(c, dist);
         float2 uv = pixel / g.screen.xy;
-        float2 was = uv + gb_motion[px];
+        float2 was = uv + gb_motion[px].xy;
         float3 magenta = show_debug(float3(1.0, 0.0, 1.0));
         if (any(was < 0.0) || any(was > 1.0)) {
             c = magenta;

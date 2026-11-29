@@ -1,0 +1,143 @@
+// TAA's ghosting (run_all.sh, "taa ghosting"), every frame drawn as the game draws it
+// (shot_now), with --aa taa and --aa off; image_diff --trail measures the light the TAA frame has
+// beyond the unfiltered one (a trail). The camera turning 90 degrees a second at 60 Hz over the
+// outpost's sky and roofs; the sentinel following the player out of the mine's chamber (a lit
+// thing moving over a dark wall), the player walking backwards to keep it in view.
+//   bash engine/slice/run.sh --headless --renderer vis --no-hud --script engine/slice/tests/taa_ghost.script
+teleport 0 0 33.8 34.4 ground
+step 10
+look 60 5
+step 2
+shot engine/slice/out/taa/turn_settled.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_00.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_01.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_02.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_03.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_04.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_05.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_06.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_07.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_08.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_09.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_10.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_11.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_12.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_13.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_14.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_15.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_16.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_17.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_18.png
+turn 1.5 0
+step 1
+shot_now engine/slice/out/taa/turn_19.png
+teleport -1 0 52.5 45.5 ground
+step 10
+goto_pos -1 0 60 44 0.5
+goto_pos -1 0 66 44 0.5
+goto_pos -1 0 52.5 45.5 0.5
+expect awake sentinel
+step 60
+face sentinel
+step 2
+hold s
+step 20
+step 1
+shot_now engine/slice/out/taa/sentinel_00.png
+step 1
+shot_now engine/slice/out/taa/sentinel_01.png
+step 1
+shot_now engine/slice/out/taa/sentinel_02.png
+step 1
+shot_now engine/slice/out/taa/sentinel_03.png
+step 1
+shot_now engine/slice/out/taa/sentinel_04.png
+step 1
+shot_now engine/slice/out/taa/sentinel_05.png
+step 1
+shot_now engine/slice/out/taa/sentinel_06.png
+step 1
+shot_now engine/slice/out/taa/sentinel_07.png
+step 1
+shot_now engine/slice/out/taa/sentinel_08.png
+step 1
+shot_now engine/slice/out/taa/sentinel_09.png
+step 1
+shot_now engine/slice/out/taa/sentinel_10.png
+step 1
+shot_now engine/slice/out/taa/sentinel_11.png
+step 1
+shot_now engine/slice/out/taa/sentinel_12.png
+step 1
+shot_now engine/slice/out/taa/sentinel_13.png
+step 1
+shot_now engine/slice/out/taa/sentinel_14.png
+step 1
+shot_now engine/slice/out/taa/sentinel_15.png
+step 1
+shot_now engine/slice/out/taa/sentinel_16.png
+step 1
+shot_now engine/slice/out/taa/sentinel_17.png
+step 1
+shot_now engine/slice/out/taa/sentinel_18.png
+step 1
+shot_now engine/slice/out/taa/sentinel_19.png
+step 1
+shot_now engine/slice/out/taa/sentinel_20.png
+step 1
+shot_now engine/slice/out/taa/sentinel_21.png
+step 1
+shot_now engine/slice/out/taa/sentinel_22.png
+step 1
+shot_now engine/slice/out/taa/sentinel_23.png
+step 1
+shot_now engine/slice/out/taa/sentinel_24.png
+step 1
+shot_now engine/slice/out/taa/sentinel_25.png
+step 1
+shot_now engine/slice/out/taa/sentinel_26.png
+step 1
+shot_now engine/slice/out/taa/sentinel_27.png
+step 1
+shot_now engine/slice/out/taa/sentinel_28.png
+step 1
+shot_now engine/slice/out/taa/sentinel_29.png
+release s

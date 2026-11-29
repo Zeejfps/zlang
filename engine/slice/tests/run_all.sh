@@ -37,6 +37,15 @@ for trial in game_logic data_demo box3d render_demo view_demo terrain_view image
     fi
 done
 
+# The data layer's #test fns (game, world, data): content changes must keep them passing.
+if kotor/tools/ctxc test engine/trials/game_logic > "$logs/game_logic_tests.log" 2>&1; then
+    echo "PASS data tests ($(grep -o "^tests: [0-9]* run" "$logs/game_logic_tests.log" | tail -1))"
+else
+    echo "FAIL data tests ($logs/game_logic_tests.log):"
+    { grep -m 5 -E ": fail: |error" "$logs/game_logic_tests.log" || tail -5 "$logs/game_logic_tests.log"; } | sed 's/^/    /'
+    failed=1
+fi
+
 if ! bash engine/slice/run.sh --headless --frames 0 > "$logs/build.log" 2>&1; then
     echo "FAIL build (see $logs/build.log)"
     tail -20 "$logs/build.log"
@@ -244,14 +253,17 @@ else
 fi
 
 # ---- the GLB models (render step 3b-view: engine/slice/view/README.md, Models) ----
-# The models load: the vis playthrough's load line names all 18 models and no material without a
+# The models load: the vis playthrough's load line names every model (N of N, at least 18) and no material without a
 # record. Then the gallery (tests/gallery.script): every model in place on the visibility path,
 # validated (0 errors, 0 warnings), every shot written to engine/slice/out/gallery/; its PASS line
 # counts the view's own warning lines (a broken texture set: view/README.md, Materials). Then the
 # before/after pairs: the vis playthrough's 7 shots (models) in engine/slice/out/compare/step3b/,
 # named as engine/slice/out/compare/before/'s.
 models_line=$(grep -m1 "^view: models:" "$logs/playthrough_vis.log")
-if echo "$models_line" | grep -q "^view: models: 18 of 18 loaded, .*(0 missing)"; then
+# Every model the records name loads (N of N), at least the 18 the slice had when this line was
+# written (other work adds models), and no material is missing.
+models_n=$(echo "$models_line" | sed -n 's/^view: models: \([0-9]*\) of \([0-9]*\) loaded, .*/\1 \2/p')
+if [ -n "$models_n" ] && [ "${models_n% *}" = "${models_n#* }" ] && [ "${models_n% *}" -ge 18 ] && echo "$models_line" | grep -q "(0 missing)"; then
     echo "PASS models load (${models_line#view: models: })"
 else
     echo "FAIL models load ($logs/playthrough_vis.log: ${models_line:-no models line})"
@@ -744,7 +756,10 @@ grep "^gi check: .*: \(PASS\|FAIL\)$" "$logs/gi_scenes.log" | sed 's/^gi check: 
 # Stability and response (render_demo's gi_door: the sun through the door lights the room by its
 # bounce alone), validated: the settled shot against 400 frames run without settling (the running
 # blends: no drift, no firefly; measured mean 1.6, max 15; limits 2.5, 32), two consecutive
-# running frames (no flicker: measured mean 0.54, max 6; limits 1, 12), and 400 frames with the
+# running frames (no flicker: measured mean 0.54, max 6 without TAA; with TAA mean 0.45, max 27 at
+# 0.023 % of the pixels: the jitter moves a crease pixel's sample between its two surfaces, whose
+# gathered indirect light differs by more than TAA's 3 x 3 neighbourhood can hide; limits mean 1,
+# max 32, at most 0.1 % of the pixels over 8), and 400 frames with the
 # camera 1.5 m aside and turned 0.5 rad for frames 200-219 against the same 400 without (it
 # converges back: measured mean 0.006; limits 1, 32). Then gi_light's light jumping across a
 # closed white room (albedo 0.5: the worst case, half its indirect light from second and later
@@ -758,7 +773,7 @@ rdd --frames 400 --gi-settle 0 --view gi_door --shot "$logs/gi_run400.png" || st
 rdd --frames 401 --gi-settle 0 --view gi_door --shot "$logs/gi_run401.png" || st_ok=0
 rdd --frames 400 --gi-settle 0 --view gi_door --detour-at 200 --shot "$logs/gi_detour.png" || st_ok=0
 st1=$("$diff_exe" "$logs/gi_settled.png" "$logs/gi_run400.png" --threshold 8 --max-mean 2.5 --max-diff 32 --max-over 100 2>&1) || st_ok=0
-st2=$("$diff_exe" "$logs/gi_run400.png" "$logs/gi_run401.png" --threshold 8 --max-mean 1 --max-diff 12 --max-over 100 2>&1) || st_ok=0
+st2=$("$diff_exe" "$logs/gi_run400.png" "$logs/gi_run401.png" --threshold 8 --max-mean 1 --max-diff 32 --max-over 0.1 2>&1) || st_ok=0
 st3=$("$diff_exe" "$logs/gi_run400.png" "$logs/gi_detour.png" --threshold 8 --max-mean 1 --max-diff 32 --max-over 100 2>&1) || st_ok=0
 rdd --frames 300 --gi-settle 0 --view gi_light --light-jump 150 --trace-luminance --debug-view gi || st_ok=0
 [ "$(grep -c '^validation: 0 errors, 0 warnings' "$logs/gi_stability.log")" = 5 ] || st_ok=0
@@ -802,23 +817,151 @@ fi
 # A fast turn inside the cabin (tests/cabin_turn.script, headless at 1280x720: 3 degrees a frame
 # for 40 frames, each drawn unsettled with shot_now), its last frame against the same pose
 # settled: the indirect light may lag a little, but no tinted, blocky copies of the logs (screen
-# probes revealed by the turn took the world probes' light, which leaks through the cabin's walls,
-# as 3 frames of history: friction/pipeline_gi.md). Measured before the fix: 2.03 % of pixels
-# over 24 apart, 1.90 % over 16 in chroma, mean 1.70; after: 0.17 %, 0.24 %, mean 0.81. Limits
-# 0.6 %, 0.6 %, mean 1.2. And the motion vectors under a fast pure turn (render_demo's reproject
+# probes revealed by the turn took the world probes' light, which leaked through the cabin's walls,
+# as 3 frames of history: friction/pipeline_gi.md 21). Measured in the `gi` view (the gather's
+# indirect light as a white surface shows it: the artifact's own source, exposure-free, and no TAA:
+# debug views draw without it). Why not the lit picture: since the cabin is an Interior volume it is
+# much brighter (its own probes, an exposure floor, no outdoor fog), so the lit frames' running
+# GI noise and TAA's mid-turn edges alone cross absolute limits (1.88 % of pixels over 24 with the
+# fix in), while the gi view still separates the fix from the bug by an order of magnitude.
+# Measured (the cabin an Interior volume, TAA on): with the fix 0.108 % over 24, mean 1.33, chroma
+# 0.045 % over 16; the pre-fix prior (62e9609f^'s gi_screen_filter.slang) 1.380 %, mean 2.11,
+# 0.268 % (blue-white blocks along the log tops mid-turn). Limits 0.5 %, mean 1.7, 0.15 %.
+# (Before the cabin was an Interior volume, in the lit picture: 2.03 / 0.17 % over 24.)
+# And the motion vectors under a fast pure turn (render_demo's reproject
 # view, 4 degrees between frames): measured mean 0.060, 0.23 % over 8 (unmoved: 7.4, 12.6 %);
 # limits mean 0.2, 1 %.
 turn_ok=1
-ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --size 1280x720 --script "$tests/cabin_turn.script" > "$logs/cabin_turn.log" 2>&1 && validation_ok "$logs/cabin_turn.log" || turn_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --size 1280x720 --debug-view gi --script "$tests/cabin_turn.script" > "$logs/cabin_turn.log" 2>&1 && validation_ok "$logs/cabin_turn.log" || turn_ok=0
 ct=engine/slice/out/cabin_turn
-turn_abs=$("$diff_exe" "$ct/turn_end.png" "$ct/turn_end_settled.png" --threshold 24 --max-mean 1.2 --max-diff 255 --max-over 0.6 2>&1) || turn_ok=0
-turn_chroma=$("$diff_exe" "$ct/turn_end.png" "$ct/turn_end_settled.png" --chroma --threshold 16 --max-mean 255 --max-diff 255 --max-over 0.6 2>&1) || turn_ok=0
+turn_abs=$("$diff_exe" "$ct/turn_end.png" "$ct/turn_end_settled.png" --threshold 24 --max-mean 1.7 --max-diff 255 --max-over 0.5 2>&1) || turn_ok=0
+turn_chroma=$("$diff_exe" "$ct/turn_end.png" "$ct/turn_end_settled.png" --chroma --threshold 16 --max-mean 255 --max-diff 255 --max-over 0.15 2>&1) || turn_ok=0
 rd --frames 10 --view 0 --reproject-shots "$cmp_dir/reproject_turn" --reproject-turn 4 > "$logs/reproject_turn.log" 2>&1 && validation_ok "$logs/reproject_turn.log" || turn_ok=0
 turn_mv=$("$diff_exe" "$cmp_dir/reproject_turn_reprojected.png" "$cmp_dir/reproject_turn_current.png" --mask-magenta --threshold 8 --max-mean 0.2 --max-diff 255 --max-over 1 2>&1) || turn_ok=0
 if [ $turn_ok = 1 ]; then
-    echo "PASS fast turn in the cabin (last frame against settled: $(echo "$turn_abs" | grep -o 'mean [0-9.]*, max [0-9]*, [0-9.]*% of pixels over 24'); chroma $(echo "$turn_chroma" | grep -o '[0-9.]*% of pixels over 16'); motion vectors at 4 degrees a frame: $(echo "$turn_mv" | tail -1 | grep -o 'mean [0-9.]*, max [0-9]*, [0-9.]*% of pixels over 8'); validated)"
+    echo "PASS fast turn in the cabin (gi view, last frame against settled: $(echo "$turn_abs" | grep -o 'mean [0-9.]*, max [0-9]*, [0-9.]*% of pixels over 24'); chroma $(echo "$turn_chroma" | grep -o '[0-9.]*% of pixels over 16'); motion vectors at 4 degrees a frame: $(echo "$turn_mv" | tail -1 | grep -o 'mean [0-9.]*, max [0-9]*, [0-9.]*% of pixels over 8'); validated)"
 else
     echo "FAIL fast turn in the cabin ($logs/cabin_turn.log, reproject_turn.log; $(echo "$turn_abs" | tail -1); $(echo "$turn_chroma" | tail -1); $(echo "$turn_mv" | tail -1))"
+    failed=1
+fi
+
+# ---- TAA (render step 6: engine/render_vk/PIPELINE.md, TAA) ----
+# Every run headless, validated (0 errors, 0 warnings); frames in motion drawn as the game draws
+# them (shot_now); shots and logs in engine/slice/out/taa_tests/. ta RUN SCRIPT ARGS...: the
+# script with its shots moved to engine/slice/out/taa_tests/RUN/.
+taa_dir=engine/slice/out/taa_tests
+rm -rf "$taa_dir"
+mkdir -p "$taa_dir"
+taa_ok_runs=1
+ta() {
+    local run=$1 script=$2
+    shift 2
+    sed "s#engine/slice/out/taa/#$taa_dir/$run/#" "$tests/$script" > "$taa_dir/$run.script"
+    ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud "$@" --script "$taa_dir/$run.script" > "$logs/taa_$run.log" 2>&1 \
+        && validated "$logs/taa_$run.log" | grep -q "^validation: 0 errors, 0 warnings$" || taa_ok_runs=0
+}
+taa_lim="--max-mean 255 --max-diff 255 --max-over 100"
+
+# Convergence (tests/taa_still.script, --gi off: the antialiasing alone): three still views
+# settled with --aa taa and --aa off against --aa reference (64 jitter phases averaged evenly: the
+# supersampled picture). TAA must be well closer to it: its share of pixels more than 8 off at most
+# half the unfiltered frame's, its mean at most 0.8 of it. Measured (mean, % over 8): TAA 0.64,
+# 0.85 / 0.90, 0.57 / 0.36, 0.36 against 1.16, 3.08 / 1.48, 3.09 / 0.65, 1.37 (the crates, the
+# forest, the rails). And still: each settled shot against its next frame (shot_now): mean at most
+# 0.3, at most 0.01 % of pixels more than 32 apart (a far branch the jitter hits in some frames;
+# measured mean 0.08 to 0.23, none over 32).
+ta still_taa taa_still.script --gi off
+ta still_off taa_still.script --gi off --aa off
+ta still_ref taa_still.script --gi off --aa reference
+conv_ok=1
+conv_line=""
+for v in crates forest rails; do
+    t=$("$diff_exe" "$taa_dir/still_taa/still_$v.png" "$taa_dir/still_ref/still_$v.png" --threshold 8 $taa_lim 2>&1 | tail -1)
+    o=$("$diff_exe" "$taa_dir/still_off/still_$v.png" "$taa_dir/still_ref/still_$v.png" --threshold 8 $taa_lim 2>&1 | tail -1)
+    tm=$(echo "$t" | grep -o 'mean [0-9.]*' | head -1 | cut -d' ' -f2); tp=$(echo "$t" | grep -o '[0-9.]*% of' | cut -d'%' -f1)
+    om=$(echo "$o" | grep -o 'mean [0-9.]*' | head -1 | cut -d' ' -f2); op=$(echo "$o" | grep -o '[0-9.]*% of' | cut -d'%' -f1)
+    awk "BEGIN { exit !(${tm:-9} <= 0.8 * ${om:-0} && ${tp:-99} <= 0.5 * ${op:-0}) }" || conv_ok=0
+    n=$("$diff_exe" "$taa_dir/still_taa/still_$v.png" "$taa_dir/still_taa/still_${v}_next.png" --threshold 32 --max-mean 0.3 --max-diff 255 --max-over 0.01 2>&1) || conv_ok=0
+    conv_line="$conv_line $v: TAA mean $tm, $tp % over 8 against $om, $op %, next frame $(echo "$n" | grep -o 'mean [0-9.]*' | head -1);"
+done
+if [ $taa_ok_runs = 1 ] && [ $conv_ok = 1 ]; then
+    echo "PASS taa converges (against the supersampled reference:$conv_line validated)"
+else
+    echo "FAIL taa converges ($logs/taa_still_*.log;$conv_line)"
+    failed=1
+fi
+
+# Edge stability (tests/taa_pan.script): a slow pan (0.6 pixels a frame) over trees against the
+# sky and the rails at the mine's mouth, 24 frames each; image_diff --flicker's mean second
+# difference in time on the edges of the unfiltered first frame must drop to at most 0.6 of
+# --aa off's. Measured: forest 4.8 to 5.2 against 9.25, rails 4.2 to 4.5 against 8.72.
+taa_ok_runs=1
+ta pan_taa taa_pan.script
+ta pan_off taa_pan.script --aa off
+edge_ok=$taa_ok_runs
+edge_line=""
+for p in forest mouth; do
+    ft=$("$diff_exe" --flicker --edges-from "$taa_dir/pan_off/${p}_00.png" "$taa_dir"/pan_taa/${p}_*.png 2>&1 | grep -o 'on edges [0-9.]*' | cut -d' ' -f3)
+    fo=$("$diff_exe" --flicker --edges-from "$taa_dir/pan_off/${p}_00.png" "$taa_dir"/pan_off/${p}_*.png 2>&1 | grep -o 'on edges [0-9.]*' | cut -d' ' -f3)
+    awk "BEGIN { exit !(${ft:-99} <= 0.6 * ${fo:-0}) }" || edge_ok=0
+    edge_line="$edge_line $p $ft against $fo;"
+done
+if [ $edge_ok = 1 ]; then
+    echo "PASS taa edges (flicker on edges under a slow pan, TAA against none:$edge_line validated)"
+else
+    echo "FAIL taa edges ($logs/taa_pan_*.log;$edge_line)"
+    failed=1
+fi
+
+# Ghosting (tests/taa_ghost.script): the camera turning 90 degrees a second over the outpost, and
+# the sentinel following the player out of the mine's chamber (its light moving its ring shadows
+# over the walls); image_diff --trail: the light TAA's frame has beyond the unfiltered one by more
+# than 16, as a share of that frame's light. Limits: the turn 0.5 %, the sentinel 3 %. Measured:
+# 0.16 %; 0.77 and 1.33 % (with the point lights' radius jitter, excluded: 6.3 %).
+taa_ok_runs=1
+ta ghost_taa taa_ghost.script
+ta ghost_off taa_ghost.script --aa off
+ghost_ok=$taa_ok_runs
+ghost_line=""
+for f in turn_19:0.5 sentinel_15:3 sentinel_29:3; do
+    t=$("$diff_exe" "$taa_dir/ghost_taa/${f%%:*}.png" "$taa_dir/ghost_off/${f%%:*}.png" --trail --threshold 16 --max-trail "${f##*:}" $taa_lim 2>&1) || ghost_ok=0
+    ghost_line="$ghost_line ${f%%:*} $(echo "$t" | grep -o 'trail: [0-9.]*%' | cut -d' ' -f2);"
+done
+if [ $ghost_ok = 1 ]; then
+    echo "PASS taa ghosting (trail beyond the unfiltered frame:$ghost_line validated)"
+else
+    echo "FAIL taa ghosting ($logs/taa_ghost_*.log;$ghost_line)"
+    failed=1
+fi
+
+# Motion (tests/taa_motion.script; the masks from the viewmodel and reactive debug views of the same
+# frames): the carried lantern while walking keeps at least 0.6 of the unfiltered frame's mean
+# luminance gradient inside the viewmodel (measured 0.70; settled, standing: 0.78, the aliasing's
+# own share); the ground at the feet while walking at least 0.7 of it (measured 0.81; settled
+# 0.89); the cabin's window while strafing: TAA's error against the unfiltered frame inside the
+# glass no more with the reactive mask than with --no-reactive (measured 1.60 against 1.71); the
+# first frame after a teleport (a camera cut) has no light of the view before: trail at most 0.5 %,
+# mean at most 1 against the unfiltered first frame (measured 0.29 %, 0.24).
+taa_ok_runs=1
+ta mo_taa taa_motion.script
+ta mo_off taa_motion.script --aa off
+ta mo_nore taa_motion.script --no-reactive
+ta mo_vm taa_motion.script --debug-view viewmodel
+ta mo_rx taa_motion.script --debug-view reactive
+ta mo_weight taa_still.script --gi off --debug-view taa_history_weight
+ta mo_disocc taa_still.script --gi off --debug-view taa_disocclusion
+ta mo_jitter taa_still.script --gi off --debug-view jitter
+mo_ok=$taa_ok_runs
+vm=$("$diff_exe" "$taa_dir/mo_taa/lantern_15.png" "$taa_dir/mo_off/lantern_15.png" --mask "$taa_dir/mo_vm/lantern_15.png" --min-sharpness 0.6 $taa_lim 2>&1) || mo_ok=0
+walk=$("$diff_exe" "$taa_dir/mo_taa/walk_11.png" "$taa_dir/mo_off/walk_11.png" --min-sharpness 0.7 $taa_lim 2>&1) || mo_ok=0
+gr=$("$diff_exe" "$taa_dir/mo_taa/glass_15.png" "$taa_dir/mo_off/glass_15.png" --mask "$taa_dir/mo_rx/glass_15.png" --mask-level 12 $taa_lim 2>&1 | tail -1 | grep -o 'mean [0-9.]*' | head -1 | cut -d' ' -f2)
+gn=$("$diff_exe" "$taa_dir/mo_nore/glass_15.png" "$taa_dir/mo_off/glass_15.png" --mask "$taa_dir/mo_rx/glass_15.png" --mask-level 12 $taa_lim 2>&1 | tail -1 | grep -o 'mean [0-9.]*' | head -1 | cut -d' ' -f2)
+awk "BEGIN { exit !(${gr:-9} <= ${gn:-0}) }" || mo_ok=0
+cut=$("$diff_exe" "$taa_dir/mo_taa/cut_first.png" "$taa_dir/mo_off/cut_first.png" --trail --threshold 16 --max-trail 0.5 --max-mean 1 --max-diff 255 --max-over 100 2>&1) || mo_ok=0
+if [ $mo_ok = 1 ]; then
+    echo "PASS taa motion (viewmodel walking $(echo "$vm" | grep -o '[0-9.]* of it'), ground walking $(echo "$walk" | grep -o '[0-9.]* of it') of the unfiltered gradient; glass $gr with the reactive mask against $gn without; camera cut $(echo "$cut" | grep -o 'trail: [0-9.]*%'), $(echo "$cut" | tail -1 | grep -o 'mean [0-9.]*' | head -1); the TAA debug views validated)"
+else
+    echo "FAIL taa motion ($logs/taa_mo_*.log; $(echo "$vm" | tail -1); $(echo "$walk" | tail -1); glass $gr / $gn; $(echo "$cut" | tail -1))"
     failed=1
 fi
 cp engine/slice/out/gi/*.png "$step5/" 2>/dev/null
@@ -837,6 +980,54 @@ else
     failed=1
 fi
 # ---- end of GI's tests ----
+
+# ---- interiors and portals (content/volumes/valley.rec; engine/render_vk/PIPELINE.md, GI) ----
+# The cabin is an Interior volume (cabin_interior, attached to the cabin's placement) with portals
+# at its door and both windows; the mine's mouth is a portal. tests/cabin_interior.script, --no-hud,
+# validated, 0 warnings: from the room's middle looking at the door, the window, the back wall, from
+# by the door into the far corner, and the floor by the door, under the window, in the far corner.
+# Readable with eye adaptation (each view's mean luminance between 0.008 and 0.5; measured door
+# 0.141, window 0.059, back 0.0165, corner 0.042). The gi view (exposure-free indirect light):
+# light comes through the openings: the floor by the door at least 5 times the far corner's
+# (measured 0.0320 against 0.0030), under the window at least 1.5 times (0.0075). No leak through
+# the walls: the same with the cabin's portals closed (a copy of the content, `open = false`: a
+# closed portal blocks GI's rays), the back wall's indirect light at most 35 % of the open room's
+# (measured 0.0017 against 0.0067: not 0, because the model has gaps no portal covers: under the
+# eaves, below the windows' sills, the gable's middle; friction/pipeline_interiors.md).
+int_ok=1
+ci=engine/slice/out/cabin_interior
+cim=engine/slice/out/compare/cabin_interior
+mkdir -p "$cim/test" "$cim/test_gi" "$cim/test_sealed"
+rm -rf "$ci"
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --script "$tests/cabin_interior.script" > "$logs/cabin_interior.log" 2>&1 \
+    && validated "$logs/cabin_interior.log" | grep -q "^validation: 0 errors, 0 warnings$" || int_ok=0
+mv "$ci"/*.png "$cim/test/" 2>/dev/null || int_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --debug-view gi --script "$tests/cabin_interior.script" > "$logs/cabin_interior_gi.log" 2>&1 && validation_ok "$logs/cabin_interior_gi.log" || int_ok=0
+mv "$ci"/*.png "$cim/test_gi/" 2>/dev/null || int_ok=0
+sealed=$logs/content_sealed
+rm -rf "$sealed"
+cp -r engine/slice/content "$sealed"
+sed -i -E '/^volume #1904 cabin_interior/,/^}/ s/(max = \([^)]*\)) \}/\1, open = false }/' "$sealed/volumes/valley.rec"
+[ "$(grep -c 'open = false' "$sealed/volumes/valley.rec")" = 3 ] || int_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --debug-view gi --content "$sealed" --script "$tests/cabin_interior.script" > "$logs/cabin_interior_sealed.log" 2>&1 && validation_ok "$logs/cabin_interior_sealed.log" || int_ok=0
+mv "$ci"/*.png "$cim/test_sealed/" 2>/dev/null || int_ok=0
+views=""
+for n in door window back corner; do
+    l=$(rdm "$cim/test/$n.png")
+    awk "BEGIN { exit !(${l:-0} > 0.008 && ${l:-1} < 0.5) }" || int_ok=0
+    views="$views $n $l"
+done
+f_door=$(rdm "$cim/test_gi/floor_door.png"); f_window=$(rdm "$cim/test_gi/floor_window.png"); f_corner=$(rdm "$cim/test_gi/floor_corner.png")
+awk "BEGIN { exit !(${f_door:-0} >= 5 * ${f_corner:-1} && ${f_window:-0} >= 1.5 * ${f_corner:-1}) }" || int_ok=0
+b_open=$(rdm "$cim/test_gi/back.png"); b_sealed=$(rdm "$cim/test_sealed/back.png")
+awk "BEGIN { exit !(${b_sealed:-1} <= 0.35 * ${b_open:-0}) }" || int_ok=0
+if [ $int_ok = 1 ]; then
+    echo "PASS cabin interior (validated, 0 warnings; mean luminance:$views; gi view floor by the door $f_door, under the window $f_window, far corner $f_corner; back wall $b_open open, $b_sealed with its portals closed)"
+else
+    echo "FAIL cabin interior ($logs/cabin_interior*.log; views:$views; floor ${f_door:-?} ${f_window:-?} ${f_corner:-?}; back ${b_open:-?} sealed ${b_sealed:-?})"
+    failed=1
+fi
+# ---- end of the interiors' and portals' tests ----
 
 if ENGINE_VALIDATE=1 kotor/tools/ctxc test engine/trials/render_demo render_vk_tests > "$logs/render_vk_tests.log" 2>&1; then
     echo "PASS render_vk tests ($(tail -1 "$logs/render_vk_tests.log"); validated: 0 errors, 0 warnings expected)"

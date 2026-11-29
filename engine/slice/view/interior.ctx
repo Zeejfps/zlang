@@ -1,28 +1,33 @@
 // Interiors (PLAN.md, Volumes): how much an Interior holds at the eye (Frame.interior), how much
 // of the sky reaches a point inside one (baked into static meshes, a tint on the rest), and the
-// daylight that comes in at its mouth: the forward path's stand-ins, which the visibility path
+// daylight that comes in at its portals: the forward path's stand-ins, which the visibility path
 // ignores (its GI lights interiors). And the volumes themselves (Frame.interiors), for that GI.
-// All pure functions of the volume rows and a position.
+// All pure functions of the volume rows, their portals (game::VolumeDef.portals) and a position.
 //
-// An Interior's mouth is its box's local +X face: the entity frame's forward, and the way the
-// mine's mouth faces (meshes.rec, mesh_mine_kit). Portals (PLAN.md, Volumes) are excluded from the
-// slice (README.md, Out of scope): one interior with one opening needs no portal graph.
+// An Interior's openings are its portals (world::Portal: rectangles on its box's faces). A
+// portal the player walks through (its lower edge on the box's floor: a door, a cave mouth) is
+// a passage: the eye's depth inside is its distance to the nearest open passage. Daylight enters
+// through every open portal (windows too).
 namespace view {
-    // An Interior fades in over this many meters inside its mouth (at the eye).
+    // An Interior fades in over this many meters inside its nearest passage (at the eye).
     const MOUTH_BLEND: f32 = 2.5
-    // Sky light inside an Interior: full at the mouth, down to SKY_FLOOR by SKY_DEPTH meters in.
+    // Sky light inside an Interior: full at an open portal, down to SKY_FLOOR by SKY_DEPTH meters
+    // from the nearest.
     const SKY_FLOOR: f32 = 0.16
     const SKY_DEPTH: f32 = 7.0
     // Boxes are cut into cells this size before the sky light is baked into their vertices.
     const BAKE_STEP: f32 = 1.0
-    // How far outside an Interior's box a vertex still counts as inside it: walls stand on the
-    // box's faces, and their far faces a wall's thickness beyond.
-    const BAKE_MARGIN: f32 = 0.3
-    // The daylight at a mouth: a point light this far inside it, at this height over its floor.
+    // The daylight at an open portal: a point light this far inside it, this high over its lower
+    // edge (at most PORTAL_LIGHT_TOP under its upper edge), its intensity MOUTH_LIGHT_INTENSITY
+    // per MOUTH_LIGHT_AREA square meters of opening (the mine's mouth, 3 x 3 m, at 3).
     const MOUTH_LIGHT_DEPTH: f32 = 1.2
     const MOUTH_LIGHT_HEIGHT: f32 = 1.8
+    const PORTAL_LIGHT_TOP: f32 = 0.2
     const MOUTH_LIGHT_RADIUS: f32 = 11.0
     const MOUTH_LIGHT_INTENSITY: f32 = 3.0
+    const MOUTH_LIGHT_AREA: f32 = 9.0
+    // A portal whose lower edge is within this of its box's floor is a passage.
+    const PASSAGE_FLOOR: f32 = 0.25
 
     struct Shade { interior: f32, ambient: render::Color }
 
@@ -33,63 +38,109 @@ namespace view {
 
     // The point in the volume's own frame (meters from its centre along its axes).
     fn locate_in { v: world::Volume, p: world::Pos } -> math::Vec3 {
-        return math::quat::rotate{ q = math::quat::conjugate{ q = v.rot }, v = world::delta_pos{ a = p, b = v.center } }
+        return world::locate_in_volume{ v, p }
     }
 
-    // How much an Interior holds at `pos`: 1 deeper than MOUTH_BLEND inside its mouth, falling
-    // smoothly to 0 at the mouth; and the Interior's ambient.
+    // The volume's portals (its definition's), or none.
+    fn find_portals { world: game::World, id: data::Id } -> []world::Portal {
+        let def = game::find_volume_def{ defs = world.defs, id } ifnull { return slice::empty(world::Portal){} }
+        return def.portals
+    }
+
+    // Whether the portal is one the player walks through: on a side face, its lower edge on the
+    // box's floor.
+    fn is_passage { v: world::Volume, portal: world::Portal } -> bool {
+        if portal.half.z <= world::PORTAL_TOLERANCE { return false }
+        return portal.center.z - portal.half.z <= -v.half.z + PASSAGE_FLOOR
+    }
+
+    // The distance from `local` (the volume's frame) to its nearest open portal (`passages`: of
+    // those, the passages only), or null when it has none.
+    fn measure_to_opening { v: world::Volume, portals: []world::Portal, local: math::Vec3, passages: bool } -> ?f32 {
+        let mut best: ?f32 = null
+        for p in portals {
+            if not p.open or (passages and not is_passage{ v, portal = p }) { continue }
+            let d = world::measure_portal_distance{ portal = p, local }
+            if best is some{ value = b } { if d >= b { continue } }
+            best = d
+        }
+        return best
+    }
+
+    // How much an Interior holds at `pos`: 1 deeper than MOUTH_BLEND from its nearest open
+    // passage (or anywhere, without one), falling smoothly to 0 at the passage; and the
+    // Interior's ambient.
     fn find_shade { world: game::World, pos: world::Pos } -> Shade {
         let none = Shade{ interior = 0.0, ambient = render::Color{ r = 0.0, g = 0.0, b = 0.0, a = 1.0 } }
         let inside = game::find_interior{ world, pos } ifnull { return none }
         let v = data::get_row{ table = world.now.volumes, id = inside.volume } ifnull { return none }
-        let local = locate_in{ v, p = pos }
+        let depth = measure_to_opening{ v, portals = find_portals{ world, id = inside.volume }, local = locate_in{ v, p = pos }, passages = true } ifnull { MOUTH_BLEND }
         return Shade{
-            interior = smooth{ k = (v.half.x - local.x) / MOUTH_BLEND },
+            interior = smooth{ k = depth / MOUTH_BLEND },
             // Light, not a surface colour: taken as linear (see README, Decisions).
             ambient = render::Color{ r = inside.ambient.x, g = inside.ambient.y, b = inside.ambient.z, a = 1.0 },
         }
     }
 
-    // How much of the sky's light reaches `p`: 1 outside every Interior; inside one, falling from
-    // 1 at its mouth to SKY_FLOOR SKY_DEPTH meters in. The darkest Interior wins.
+    // How much of the sky's light reaches `p`: 1 outside every Interior; inside one (or within its
+    // margin of it: walls' inner faces), falling from 1 at its open portals to SKY_FLOOR
+    // SKY_DEPTH meters from the nearest (SKY_FLOOR everywhere without one). The darkest wins.
     fn find_sky_light { world: game::World, p: world::Pos } -> f32 {
         let mut k: f32 = 1.0
-        for v in data::view_rows{ table = world.now.volumes } {
+        let ids = data::view_ids{ table = world.now.volumes }
+        for v at i in data::view_rows{ table = world.now.volumes } {
             if not world::has_property{ v, property = world::Property::interior } { continue }
+            let def = game::find_volume_def{ defs = world.defs, id = ids[i] } ifnull { continue }
             let l = locate_in{ v, p }
-            if math::abs{ x = l.x } > v.half.x + BAKE_MARGIN or math::abs{ x = l.y } > v.half.y + BAKE_MARGIN
-                or math::abs{ x = l.z } > v.half.z + BAKE_MARGIN { continue }
-            let depth = smooth{ k = (v.half.x - l.x) / SKY_DEPTH }
-            k = math::min{ a = k, b = math::lerp{ a = 1.0, b = SKY_FLOOR, t = depth } }
+            if world::measure_outside{ v, local = l } > def.margin { continue }
+            let d = measure_to_opening{ v, portals = def.portals, local = l, passages = false } ifnull { SKY_DEPTH }
+            k = math::min{ a = k, b = math::lerp{ a = 1.0, b = SKY_FLOOR, t = smooth{ k = d / SKY_DEPTH } } }
         }
         return k
     }
 
-    // Daylight at each Interior's mouth, the sky's horizon colour: what lets the first meters of
-    // a tunnel be seen from inside, where the frame has no sky light. A fill light: the
-    // forward path's stand-in for bounce light; the visibility path's GI leaves it out and lights
-    // the tunnel through its mouth itself (render::PointLight.fill).
+    // Daylight at each open portal of each Interior, the sky's horizon colour, as bright as the
+    // opening is large: what lets the first meters inside be seen, where the frame has no sky
+    // light. A fill light: the forward path's stand-in for light through the opening and its
+    // bounce; the visibility path's GI leaves it out and lights the inside through its portals
+    // itself (render::PointLight.fill).
     fn add_mouth_lights { world: game::World, sky: render::Sky, mut lights: list::List(render::PointLight, arena::Arena) } -> ! {
-        for v in data::view_rows{ table = world.now.volumes } {
+        let ids = data::view_ids{ table = world.now.volumes }
+        for v at i in data::view_rows{ table = world.now.volumes } {
             if not world::has_property{ v, property = world::Property::interior } { continue }
-            let at = math::Vec3{ x = v.half.x - MOUTH_LIGHT_DEPTH, y = 0.0, z = -v.half.z + MOUTH_LIGHT_HEIGHT }
-            try list::push{ list = &lights, item = render::PointLight{
-                pos = world::offset_pos{ p = v.center, d = math::quat::rotate{ q = v.rot, v = at } },
-                color = sky.horizon, intensity = MOUTH_LIGHT_INTENSITY, radius = MOUTH_LIGHT_RADIUS, fill = true, ..
-            } }
+            for p in find_portals{ world, id = ids[i] } {
+                if not p.open { continue }
+                let face = world::find_portal_face{ v, portal = p } ifnull { continue }
+                // Inward: against the face's outward normal.
+                let axis = face / 2
+                let sign: f32 = if face % 2 == 0 { -1.0 } else { 1.0 }
+                let mut at = p.center
+                if axis == 0 { at.x = at.x + sign * MOUTH_LIGHT_DEPTH } else if axis == 1 { at.y = at.y + sign * MOUTH_LIGHT_DEPTH } else { at.z = at.z + sign * MOUTH_LIGHT_DEPTH }
+                if axis != 2 { at.z = math::min{ a = p.center.z - p.half.z + MOUTH_LIGHT_HEIGHT, b = p.center.z + p.half.z - PORTAL_LIGHT_TOP } }
+                let h = [p.half.x, p.half.y, p.half.z]
+                let area = 4.0 * (if axis == 0 { h[1] * h[2] } else if axis == 1 { h[0] * h[2] } else { h[0] * h[1] })
+                try list::push{ list = &lights, item = render::PointLight{
+                    pos = world::offset_pos{ p = v.center, d = math::quat::rotate{ q = v.rot, v = at } },
+                    color = sky.horizon, intensity = MOUTH_LIGHT_INTENSITY * area / MOUTH_LIGHT_AREA, radius = MOUTH_LIGHT_RADIUS, fill = true, ..
+                } }
+            }
         }
     }
 
     // The World's Interior volumes as the renderer takes them (render::InteriorVolume; the
-    // visibility path's GI gives each its own probe volume: no light through its walls). An
-    // Interior's mouth is its box's local +X face (above): that face is open.
+    // visibility path's GI gives each its own probe volume: no light through its walls): the
+    // shape, its margin and its portals.
     fn find_interiors { world: game::World, scratch: *mut arena::Arena } -> ![]render::InteriorVolume {
         let mut out = list::new(render::InteriorVolume){ realloc = arena::alloc, heap = scratch }
-        for v in data::view_rows{ table = world.now.volumes } {
+        let ids = data::view_ids{ table = world.now.volumes }
+        for v at i in data::view_rows{ table = world.now.volumes } {
             if not world::has_property{ v, property = world::Property::interior } { continue }
             if out.len >= @as(usize, render::MAX_INTERIORS) { break }
+            let def = game::find_volume_def{ defs = world.defs, id = ids[i] }
             try list::push{ list = &out, item = render::InteriorVolume{
-                center = v.center, rot = v.rot, half = v.half, openings = render::INTERIOR_OPEN_POS_X,
+                center = v.center, rot = v.rot, half = v.half, cuts = v.cuts, cut_count = v.cut_count,
+                margin = if def is some{ value = d } { d.margin } else { game::INTERIOR_MARGIN },
+                portals = find_portals{ world, id = ids[i] },
             } }
         }
         return try list::take{ list = &out }

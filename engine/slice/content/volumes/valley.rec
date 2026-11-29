@@ -1,16 +1,50 @@
 // Volumes (GAME.md, Volumes): a box (`pos` centre, `half` extents, `rot`) and its properties,
 // each a block of parameters. `on_ground = true`: pos.z is height above the terrain at the
-// centre. Interior { title ambient }, Trigger {}, Territory { title }.
+// centre. Interior { title ambient margin }, Trigger {}, Territory { title }. Or attached to a
+// placement: `attach = @placement`, the box `min`..`max` in the placement's frame (it stands and
+// turns with it). `cuts`: planes (nx, ny, nz, d) trimming the box, inside where n . p <= d, in
+// the frame the box is written in. `portals` (PLAN.md, Volumes): the openings on the box's faces,
+// each a flat rectangle `min`..`max` in that frame, `open` (default true). game/README.md has
+// the fields. Nothing checks that every opening has a portal (the leak check is excluded:
+// ../../README.md, Out of scope).
 //
 // IDs: volumes #1901-#19ff.
 
 // Corridor (local x 54..72) and chamber (43..53, y 39..49), floor to roof.
+// The mouth: where the corridor meets the outside, at mine_kit's x = 0 (placement #2201 at x = 72,
+// the box's +X face): col_mine_kit's corridor walls' inner faces at |y| = 1.5, its floor at the
+// kit's z = 0 (the box's bottom, z = -2 here) and its ceiling's underside at z = 3.0 (1.0 here).
 volume #1901 mine_interior {
     pos = (-1, 0, 57.5, 44.0, 2.0)
     on_ground = true
     half = (14.5, 5.0, 2.0)
     interior = { title = "The Old Mine", ambient = (0.07, 0.065, 0.06) }
     territory = { title = "The Old Mine" }
+    portals = [ { min = (14.5, -1.5, -2.0), max = (14.5, 1.5, 1.0) } ]   // the mouth
+}
+
+// The outpost cabin's room (placement #2004 cabin, cells/cell_0_0.rec), in the cabin's own frame
+// (mesh_cabin and col_cabin, defs/; assets_src/cabin.py): inside the walls' inner faces (end
+// walls at x = +-2.9 and side walls at y = +-2.4, all 0.2 thick: +-2.8 and +-2.3), from the
+// floor's top (z = 0.1) to the roof's underside at the ridge (4.131), cut by the two roof
+// slabs' undersides (30 degrees, centre planes through y = +-1.4, z = 3.41, 0.15 thick:
+// 0.5 |y| + 0.866 z <= 0.5 x 1.4 + 0.866 x 3.41 - 0.075). Its walls' inner faces are on the box
+// within a millimetre (assets_src/README.md, Fit): margin 0.05, so the outer faces (0.2 out)
+// are outdoors. No title: the HUD keeps the outpost's Territory.
+volume #1904 cabin_interior {
+    attach = @cabin
+    min = (-2.8, -2.3, 0.1)
+    max = (2.8, 2.3, 4.131)
+    cuts = [ (0.0, 0.5, 0.866, 3.578), (0.0, -0.5, 0.866, 3.578) ]
+    interior = { ambient = (0.16, 0.15, 0.14), margin = 0.05 }
+    portals = [
+        // The door gap in the +X wall: col_cabin's front wall boxes leave |y| < 0.6 (cabin.py
+        // DOOR_Y), from the floor to the lintel box's underside at z = 2.1 (DOOR_Z).
+        { min = (2.8, -0.6, 0.1), max = (2.8, 0.6, 2.1) },
+        // The windows in both side walls (glass: light passes): cabin.py WIN_X, WIN_Z.
+        { min = (0.25, 2.3, 1.0), max = (1.35, 2.3, 1.8) },
+        { min = (0.25, -2.3, 1.0), max = (1.35, -2.3, 1.8) },
+    ]
 }
 
 // Across the corridor, 9 m in from the mouth (x = 63).

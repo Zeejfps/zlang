@@ -55,7 +55,7 @@
 // size, the frames skipped while minimized and render::frame_interval.
 error bad_args{ why: []u8 }
 
-const USAGE: []u8 = "render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH] [--interior] [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N] [--minimize-at N] [--restore-at N] [--resize-burst N] [--renderer forward|vis] [--debug-view NAME] [--time T] [--reproject-shots BASE] [--reproject-turn DEG] [--check-mip] [--pan] [--no-occlusion] [--shadows ray|atlas|off] [--blas-budget N] [--move] [--view sky] [--sun-elevation DEG] [--sun-azimuth DEG] [--exposure X] [--check-atmosphere]"
+const USAGE: []u8 = "render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH] [--interior] [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N] [--minimize-at N] [--restore-at N] [--resize-burst N] [--renderer forward|vis] [--debug-view NAME] [--time T] [--reproject-shots BASE] [--reproject-turn DEG] [--aa off|taa|reference] [--check-mip] [--pan] [--no-occlusion] [--shadows ray|atlas|off] [--blas-budget N] [--move] [--view sky] [--sun-elevation DEG] [--sun-azimuth DEG] [--exposure X] [--check-atmosphere]"
 
 // A scripted change to the window at loop iteration `at`.
 union Act { minimize, restore, fullscreen, resize{ w: u32, h: u32 } }
@@ -87,6 +87,7 @@ struct Options {
     gi_view: ?[]u8 = null,                         // --view gi_* (gi.ctx)
     check_gi: bool = false,
     gi: render::GiConfig = render::GiConfig{ .. },
+    aa: render::Aa = render::Aa::taa,              // --aa off|taa|reference (render_vk/PIPELINE.md, TAA)
     light_jump: ?u32 = null,
     trace_luminance: bool = false,
     detour_at: ?u32 = null,
@@ -176,6 +177,10 @@ fn parse_options { args: Args } -> !Options {
             o.check_gi = true
         } else if a == "--trace-luminance" {
             o.trace_luminance = true
+        } else if a == "--aa" {
+            if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
+            o.aa = render::parse_aa{ name = args[i + 1] } ifnull { return bad_args{ why = "--aa off|taa|reference" } }
+            i = i + 1
         } else if a == "--gi" or a == "--measure" {
             if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
             let v = args[i + 1]
@@ -377,7 +382,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
     }
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
         width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", fullscreen = opts.fullscreen, path = opts.path,
-        debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, ..
+        debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, ..
     } }
     let result = run_demo{ &io, &fs, &sdl, &r, &h, opts }
     render::destroy{ &r }

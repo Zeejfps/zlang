@@ -64,7 +64,9 @@ Sphere place_sphere(uint i, Instance inst, float4 local) {
     return s;
 }
 
-// Whether a sphere touches the view frustum: rvk::in_view's test.
+// Whether a sphere touches the view frustum: rvk::in_view's test, the frustum widened by a pixel
+// each side: TAA's jitter moves the drawn frustum by up to half a pixel (culling tests the
+// unjittered camera and stays conservative).
 bool in_frustum(Sphere s) {
     Eye e = this_eye();
     float x = dot(s.c, e.right);
@@ -73,8 +75,8 @@ bool in_frustum(Sphere s) {
     if (d + s.r < e.near || d - s.r > e.far) {
         return false;
     }
-    float tx = 1.0 / e.sx;
-    float ty = 1.0 / e.sy;
+    float tx = (1.0 + 2.0 / g.screen.x) / e.sx;
+    float ty = (1.0 + 2.0 / g.screen.y) / e.sy;
     float nx = sqrt(1.0 + tx * tx);
     if ((x - tx * d) / nx > s.r || (-x - tx * d) / nx > s.r) {
         return false;
@@ -135,9 +137,11 @@ bool is_occluded(Sphere s, Eye e) {
     // ndc x = x * sx / d; ndc y = -y * sy / d (y down).
     float2 lo = float2(min((x - s.r) / dn, (x - s.r) / df) * e.sx, min(-(y + s.r) / dn, -(y + s.r) / df) * e.sy);
     float2 hi = float2(max((x + s.r) / dn, (x + s.r) / df) * e.sx, max(-(y - s.r) / dn, -(y - s.r) / df) * e.sy);
+    // A pixel more each side: the pyramid was drawn jittered (up to half a pixel, TAA), this
+    // rectangle is the unjittered camera's.
     float2 screen = g.screen.xy;
-    int2 p0 = clamp(int2(floor((lo * 0.5 + 0.5) * screen)), int2(0, 0), int2(screen));
-    int2 p1 = clamp(int2(ceil((hi * 0.5 + 0.5) * screen)), int2(0, 0), int2(screen));
+    int2 p0 = clamp(int2(floor((lo * 0.5 + 0.5) * screen - 1.0)), int2(0, 0), int2(screen));
+    int2 p1 = clamp(int2(ceil((hi * 0.5 + 0.5) * screen + 1.0)), int2(0, 0), int2(screen));
     if (p1.x <= p0.x || p1.y <= p0.y) {
         return true;        // no pixel centre on screen
     }

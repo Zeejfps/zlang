@@ -5,6 +5,7 @@ namespace world_tests {
             half = math::Vec3{ x = hx, y = hy, z = hz },
             rot = math::quat::identity{},
             properties,
+            ..
         }
     }
 
@@ -66,5 +67,43 @@ namespace world_tests {
             @expect(&t, world::find_property{ name = world::name_property{ property = p } } == p)
         }
         @expect(&t, world::find_property{ name = "lava" } == null)
+    }
+}
+
+namespace world_tests {
+    // A pitched roof: the box to the ridge, cut by two planes (the cabin's shape).
+    fn make_roofed {} -> world::Volume {
+        let mut v = make_box{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 2.0, hx = 3.0, hy = 2.0, hz = 2.0, properties = 0 }
+        v.cuts[0] = math::Vec4{ x = 0.0, y = 0.5, z = 0.866, w = 1.0 }
+        v.cuts[1] = math::Vec4{ x = 0.0, y = -0.5, z = 0.866, w = 1.0 }
+        v.cut_count = 2
+        return v
+    }
+
+    #test
+    fn cuts_trim_the_box { mut t: Test } {
+        let v = make_roofed{}
+        // Under the ridge (local z 1.0 at y 0: 0.866 <= 1).
+        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 3.0 } })
+        // Above an eave: inside the box, outside the cut (0.5 x 1.8 + 0.866 x 1.5 = 2.2 > 1).
+        @expect(&t, not world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 0.0, y = 1.8, z = 3.5 } })
+        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 0.0, y = 1.8, z = 0.5 } })
+    }
+
+    #test
+    fn a_portal_lies_on_a_face_and_measures_distance { mut t: Test } {
+        let v = make_box{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0, hx = 3.0, hy = 2.0, hz = 2.0, properties = 0 }
+        let door = world::Portal{ center = math::Vec3{ x = 3.0, y = 0.0, z = -1.0 }, half = math::Vec3{ x = 0.0, y = 0.6, z = 1.0 }, .. }
+        @expect(&t, world::find_portal_face{ v, portal = door } == 0)
+        let window = world::Portal{ center = math::Vec3{ x = 0.5, y = -2.0, z = 0.5 }, half = math::Vec3{ x = 0.5, y = 0.0, z = 0.4 }, .. }
+        @expect(&t, world::find_portal_face{ v, portal = window } == 3)
+        // Off the face, or thicker than flat: no portal.
+        let inside = world::Portal{ center = math::Vec3{ x = 2.0, y = 0.0, z = -1.0 }, half = math::Vec3{ x = 0.0, y = 0.6, z = 1.0 }, .. }
+        @expect(&t, world::find_portal_face{ v, portal = inside } == null)
+        let thick = world::Portal{ center = math::Vec3{ x = 3.0, y = 0.0, z = -1.0 }, half = math::Vec3{ x = 0.2, y = 0.6, z = 1.0 }, .. }
+        @expect(&t, world::find_portal_face{ v, portal = thick } == null)
+        @expect(&t, world::measure_portal_distance{ portal = door, local = math::Vec3{ x = 3.0, y = 0.3, z = -1.5 } } == 0.0)
+        let d = world::measure_portal_distance{ portal = door, local = math::Vec3{ x = 1.0, y = 0.0, z = -1.0 } }
+        @expect(&t, d > 1.999 and d < 2.001)
     }
 }

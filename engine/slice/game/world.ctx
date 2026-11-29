@@ -144,6 +144,8 @@ namespace game {
             } else if rec.kind == "quest" {
                 try data::put_row{ table = &state.quests, id = rec.id, row = Quest{ stage = 0 } }
             } else if rec.kind == "volume" {
+                // Attached: after every placement (below).
+                if data::has_field{ rec, field = "attach" } { continue }
                 let mut v = try read_volume{ rec }
                 if try data::get_bool_or{ rec, field = "on_ground", default = false } {
                     v.center.z = ground{ pos = v.center } + v.center.z
@@ -154,6 +156,12 @@ namespace game {
                 try data::put_row{ table = &state.clocks, id = rec.id, row = Clock{ tick = 0 } }
             }
         }
+        // Volumes attached to a placement: a second pass, as the placement may come later.
+        for rec in data::all_records{ set = records } {
+            if rec.kind != "volume" or not data::has_field{ rec, field = "attach" } { continue }
+            let v = try read_attached_volume{ rec, transforms = state.transforms }
+            try data::put_row{ table = &state.volumes, id = rec.id, row = v }
+        }
         // Followers follow the player: a second pass, as the player may come later in the files.
         for id in data::view_ids{ table = state.instances } {
             let inst = data::get_row{ table = state.instances, id } ifnull { continue }
@@ -162,6 +170,27 @@ namespace game {
                 try data::put_row{ table = &state.followers, id, row = Follower{ target = player } }
             }
         }
+    }
+
+    // A volume record attached to a placement (`attach = @placement`): its box `min`..`max` and its
+    // `cuts` in the placement's frame (origin at its base, its axes), so the volume stands where
+    // the placement stands and turns with it: the cabin's Interior is written in the cabin
+    // model's own coordinates. Resolved once at load from the placement's authored transform.
+    fn read_attached_volume { rec: data::Record, transforms: data::Table(Transform, heap::Heap) } -> !world::Volume {
+        let at = try data::get_id{ rec, field = "attach" }
+        let t = data::get_row{ table = transforms, id = at } ifnull {
+            return bad_field{ id = rec.id, name = rec.name, field = "attach", what = "a placement" }
+        }
+        let box = try read_volume_box{ rec }
+        let mut v = world::Volume{
+            center = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = box.center } },
+            half = box.half,
+            rot = t.rot,
+            properties = try read_volume_properties{ rec },
+            ..
+        }
+        try read_cuts{ rec, center = box.center, &v }
+        return v
     }
 
     // ---- saves

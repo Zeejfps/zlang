@@ -349,10 +349,24 @@ namespace game {
         return @as(u64, v)
     }
 
-    // A volume row: its box and, as empty blocks, its property kinds (`interior = {}`). An
+    // A volume row: its box, its cuts (`cuts = [(nx, ny, nz, d), ...]`, the box's frame; none
+    // written when it has none) and, as empty blocks, its property kinds (`interior = {}`). An
     // authored volume record has the same fields, with the properties' parameters inside the
-    // blocks (read by defs.ctx).
+    // blocks (read by defs.ctx), or is attached to a placement (world.ctx, read_attached_volume).
     fn read_volume { rec: data::Record } -> !world::Volume {
+        let mut v = world::Volume{
+            center = try data::get_pos{ rec, field = "pos" },
+            half = try data::get_vec3{ rec, field = "half" },
+            rot = try data::get_quat_or{ rec, field = "rot", default = math::quat::identity{} },
+            properties = try read_volume_properties{ rec },
+            ..
+        }
+        try read_cuts{ rec, center = math::vec3::zero{}, &v }
+        return v
+    }
+
+    // The volume record's property kinds: a bit each (world::make_property_bit).
+    fn read_volume_properties { rec: data::Record } -> !u32 {
         let mut properties: u32 = 0
         for f in rec.fields {
             let p = world::find_property{ name = f.name } ifnull { continue }
@@ -361,17 +375,45 @@ namespace game {
             }
             properties = properties | world::make_property_bit{ property = p }
         }
-        return world::Volume{
-            center = try data::get_pos{ rec, field = "pos" },
-            half = try data::get_vec3{ rec, field = "half" },
-            rot = try data::get_quat_or{ rec, field = "rot", default = math::quat::identity{} },
-            properties,
-        }
+        return properties
     }
+
+    // The record's `cuts` into v: each (nx, ny, nz, d) in the frame the record writes its box in,
+    // where the box's centre is `center` (defs.ctx, VolumeBox); the normal made unit (d with it).
+    fn read_cuts { rec: data::Record, center: math::Vec3, mut v: world::Volume } -> ! {
+        if not data::has_field{ rec, field = "cuts" } { return }
+        let items = try data::get_list{ rec, field = "cuts" }
+        let what = "a list of at most 4 planes (nx, ny, nz, d), n not zero"
+        if items.len > @as(usize, world::MAX_CUTS) { return bad_field{ id = rec.id, name = rec.name, field = "cuts", what } }
+        for item at i in items {
+            let t = data::unpack_tuple{ v = item, count = 4 } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "cuts", what } }
+            let mut c: [4]f32 = [0.0; 4]
+            for k in 0..4 {
+                c[k] = @as(f32, data::unpack_f64{ v = t[k] } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "cuts", what } })
+            }
+            let n = math::Vec3{ x = c[0], y = c[1], z = c[2] }
+            let len = math::vec3::length{ v = n }
+            if len < 1e-6 { return bad_field{ id = rec.id, name = rec.name, field = "cuts", what } }
+            let u = math::vec3::scale{ v = n, s = 1.0 / len }
+            // p in the box's frame is p + center in the record's: n . (p + center) <= d
+            v.cuts[i] = math::Vec4{ x = u.x, y = u.y, z = u.z, w = c[3] / len - math::vec3::dot{ a = u, b = center } }
+        }
+        v.cut_count = @as(u8, items.len)
+    }
+
     fn write_volume { row: world::Volume, mut b: data::Builder } -> ! {
         try data::put_pos{ &b, field = "pos", v = row.center }
         try data::put_vec3{ &b, field = "half", v = row.half }
         try data::put_quat{ &b, field = "rot", v = row.rot }
+        if row.cut_count > 0 {
+            let mut items = list::new(data::Value){ realloc = arena::alloc, heap = b.heap }
+            for c in row.cuts[..@as(usize, @min(row.cut_count, world::MAX_CUTS))] {
+                let mut t = list::new(data::Value){ realloc = arena::alloc, heap = b.heap }
+                for x in [c.x, c.y, c.z, c.w] { try list::push{ list = &t, item = data::make_f32_value{ x } } }
+                try list::push{ list = &items, item = data::Value::tuple{ items = try list::take{ list = &t } } }
+            }
+            try data::put_list{ &b, field = "cuts", items = try list::take{ list = &items } }
+        }
         for i in 0..world::PROPERTY_COUNT {
             let p = @as(world::Property, i)
             if world::has_property{ v = row, property = p } {

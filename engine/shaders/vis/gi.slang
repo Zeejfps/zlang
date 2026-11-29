@@ -33,14 +33,17 @@ struct GiFrame {
     uint4 screen_buf;       // x this frame's probes' first row in gi_screen, y last frame's (history), z this frame's history, w history valid
     float4 tuning;          // x cache cell size near the camera (m), y cache blend floor, z probe blend floor, w screen probe blend floor
     float4 ray_rotation;    // this frame's world probe rays' rotation (a unit quaternion)
-    float4 tuning2;         // x reflection ray roughness limit, y the opening blend (m), z frames a cache entry lives unused, w a ray's radiance limit
+    float4 tuning2;         // x reflection ray roughness limit, y the opening blend's limit (m), z frames a cache entry lives unused, w a ray's radiance limit
     float4 clip_origin[4];  // xyz the cascade's corner probe (RT space), w its spacing (m)
     int4 clip_corner[4];    // xyz the corner probe's global index (world position / spacing)
-    float4 interior_center[8];  // xyz RT space
+    float4 interior_center[8];  // xyz RT space, w its margin (m: a surface this far outside its shape is inside)
     float4 interior_axes[24];   // per volume, its x, y, z axes: xyz unit, w the half extent along it
     uint4 interior_grid[8];     // xyz probes a side, w its first probe
-    uint4 interior_info[8];     // x openings (render::INTERIOR_OPEN_*), y identity (a hash of the box and grid)
-    uint4 interior_count;       // x volumes
+    uint4 interior_info[8];     // x its portals (first | count << 8), y identity (a hash of the box, grid and cuts), z its cuts
+    uint4 interior_count;       // x volumes, y portals, z closed portals
+    float4 interior_cut[32];    // 4 per volume: xyz a unit normal in its frame, w d (inside where n . p <= d)
+    float4 portal_center[16];   // xyz the rectangle's centre in its volume's frame, w its blend distance (m; 0 closed)
+    float4 portal_half[16];     // xyz its half extents (one 0), w its volume, + 16 when closed
 };
 
 static const uint GI_ON = 1;                   // GiFrame.anchor.w: GI is on
@@ -179,53 +182,103 @@ float find_hash_unit(uint h) {
 
 // ---- Interior volumes
 
-// The Interior volume holding render-space `p` (within `margin` m of its box), or -1.
-int find_interior(float3 p, float margin) {
-    float3 rt = p + vf.rt_eye.xyz;
+// `p` (render space) in volume `i`'s own frame (m from its centre, along its axes).
+float3 locate_in_interior(uint i, float3 p) {
+    float3 d = p + vf.rt_eye.xyz - gf.interior_center[i].xyz;
+    return float3(dot(d, gf.interior_axes[i * 3].xyz), dot(d, gf.interior_axes[i * 3 + 1].xyz), dot(d, gf.interior_axes[i * 3 + 2].xyz));
+}
+
+// A direction in volume `i`'s own frame.
+float3 turn_into_interior(uint i, float3 d) {
+    return float3(dot(d, gf.interior_axes[i * 3].xyz), dot(d, gf.interior_axes[i * 3 + 1].xyz), dot(d, gf.interior_axes[i * 3 + 2].xyz));
+}
+
+// How far `l` (volume `i`'s frame) lies outside its shape, the box cut by its planes: 0 or less
+// inside (world::measure_outside).
+float measure_interior_outside(uint i, float3 l) {
+    float out = -1e9;
+    for (uint a = 0; a < 3; a++) {
+        out = max(out, abs(l[a]) - gf.interior_axes[i * 3 + a].w);
+    }
+    uint cuts = min(gf.interior_info[i].z, 4u);
+    for (uint k = 0; k < cuts; k++) {
+        float4 c = gf.interior_cut[i * 4 + k];
+        out = max(out, dot(c.xyz, l) - c.w);
+    }
+    return out;
+}
+
+// The Interior volume holding render-space `p`, or -1: inside its shape, or, for a surface
+// (`surface`), within its margin of it (its walls' inner faces lie on the shape within that;
+// their outer faces, further out, are outdoors).
+int find_interior(float3 p, bool surface) {
     for (uint i = 0; i < gf.interior_count.x; i++) {
-        float3 d = rt - gf.interior_center[i].xyz;
-        bool inside = true;
-        for (uint a = 0; a < 3; a++) {
-            float4 axis = gf.interior_axes[i * 3 + a];
-            if (abs(dot(d, axis.xyz)) > axis.w + margin) {
-                inside = false;
-            }
-        }
-        if (inside) {
+        float margin = surface ? gf.interior_center[i].w : 0.0;
+        if (measure_interior_outside(i, locate_in_interior(i, p)) <= margin) {
             return int(i);
         }
     }
     return -1;
 }
 
-// Surfaces on an Interior's walls lie on its box's faces: this much outside still counts.
-static const float INTERIOR_MARGIN = 0.3;
-
-// `p`'s position in volume `i`'s own frame (m from its centre, along its axes).
-float3 locate_in_interior(uint i, float3 p) {
-    float3 d = p + vf.rt_eye.xyz - gf.interior_center[i].xyz;
-    return float3(dot(d, gf.interior_axes[i * 3].xyz), dot(d, gf.interior_axes[i * 3 + 1].xyz), dot(d, gf.interior_axes[i * 3 + 2].xyz));
-}
-
-// How far inside volume `i` the outdoor light still mixes in: 0 at (or outside) an open face, 1
-// from gf.tuning2.y meters in (render::INTERIOR_OPENING_BLEND); 1 everywhere without openings.
+// How far inside volume `i` the outdoor light still mixes in: 0 at an open portal, 1 from its
+// blend distance away (the smaller of render::INTERIOR_OPENING_BLEND and half the opening's
+// smaller side: a band wider than the opening would reach surfaces that see the outside only
+// through it); 1 everywhere without open portals. The distance is to the portal's rectangle, so
+// the hand-over is around each opening (its jambs too, through the wall), not along a whole face.
 float find_interior_weight(uint i, float3 p) {
-    uint open = gf.interior_info[i].x;
-    if (open == 0) {
+    uint info = gf.interior_info[i].x;
+    uint first = info & 0xFF;
+    uint count = (info >> 8) & 0xFF;
+    if (count == 0) {
         return 1.0;
     }
     float3 l = locate_in_interior(i, p);
-    float inside = 1e9;
-    for (uint a = 0; a < 3; a++) {
-        float half_extent = gf.interior_axes[i * 3 + a].w;
-        if ((open & (1u << (a * 2))) != 0) {
-            inside = min(inside, half_extent - l[a]);
+    float t = 1.0;
+    for (uint k = first; k < first + count; k++) {
+        float4 c = gf.portal_center[k];
+        if (c.w <= 0.0) {
+            continue;
         }
-        if ((open & (1u << (a * 2 + 1))) != 0) {
-            inside = min(inside, half_extent + l[a]);
+        float3 off = max(abs(l - c.xyz) - gf.portal_half[k].xyz, 0.0);
+        t = min(t, saturate(length(off) / c.w));
+    }
+    return t;
+}
+
+// Whether the ray from render-space `origin` along unit `dir` crosses a closed portal before
+// `t_max` (`t_hit`: where): GI's rays take a closed portal for an unlit wall (the RT scene's
+// stand-in for a door leaf; PLAN.md, Lighting: "a closed door is toggled in the RT scene").
+bool crosses_closed_portal(float3 origin, float3 dir, float t_max, out float t_hit) {
+    t_hit = t_max;
+    if (gf.interior_count.z == 0) {
+        return false;
+    }
+    bool found = false;
+    for (uint k = 0; k < min(gf.interior_count.y, 16u); k++) {
+        float4 h = gf.portal_half[k];
+        if (h.w < 16.0) {
+            continue;
+        }
+        uint i = uint(h.w) - 16;
+        float3 o = locate_in_interior(i, origin);
+        float3 d = turn_into_interior(i, dir);
+        float3 c = gf.portal_center[k].xyz;
+        uint a = h.x <= h.y && h.x <= h.z ? 0 : (h.y <= h.z ? 1 : 2);
+        if (abs(d[a]) < 1e-6) {
+            continue;
+        }
+        float t = (c[a] - o[a]) / d[a];
+        if (t <= 0.0 || t >= t_hit) {
+            continue;
+        }
+        float3 q = o + d * t - c;
+        if (all(abs(q) <= h.xyz + 1e-3)) {
+            t_hit = t;
+            found = true;
         }
     }
-    return saturate(inside / max(gf.tuning2.y, 1e-3));
+    return found;
 }
 
 // ---- the radiance cache's keys
@@ -261,6 +314,14 @@ uint find_cache_level(float dist) {
 // plus whole cells), its position in that cell quantized at the level's size, its normal's bin,
 // its Interior volume (0 none, else its index + 1). The same surface keeps its key when the
 // camera moves (bar a level change) and when the RT space is re-anchored.
+// shade_bounce_hit's `request`. The world probe update adds to the cells the screen probes'
+// and the reflections' requests made, and never inserts one: with insertions from both, settled
+// shots differed between runs in a few pixels (at most 1 of 255) once TAA's jitter moved the
+// screen probes every frame, and not with either alone (friction/pipeline_taa.md 5).
+static const uint CACHE_LOOKUP = 0;
+static const uint CACHE_ADD = 1;
+static const uint CACHE_INSERT = 2;
+
 CacheKey make_cache_key(float3 p, float3 n) {
     float3 rt = p + vf.rt_eye.xyz;
     uint level = find_cache_level(length(p));
@@ -269,7 +330,7 @@ CacheKey make_cache_key(float3 p, float3 n) {
     int2 cell = gf.anchor.xy + int2(whole);
     float3 local = float3(rt.xy - whole * 128.0, rt.z);
     int3 q = int3(floor(local / size + GI_CACHE_GRID_OFFSET));
-    int interior = find_interior(p, INTERIOR_MARGIN) + 1;
+    int interior = find_interior(p, true) + 1;
     CacheKey k;
     k.words.x = (uint(cell.x) & 0xFFFF) | (uint(cell.y) << 16);
     k.words.y = (uint(q.x) & 0x7FF) | ((uint(q.y) & 0x7FF) << 11) | (level << 22) | (find_normal_bin(n) << 25) | (uint(interior) << 28);
@@ -598,10 +659,10 @@ float3 find_clipmap_irradiance(float3 p, float3 n, float3 v) {
 
 // The world probes' irradiance at render-space `p` with normal `n`, seen along `v` (toward the
 // viewer): inside an Interior volume its own probes only, blended into the clipmaps within its
-// opening's band; elsewhere the clipmaps only. The light at a point inside never comes from a
+// open portals' bands; elsewhere the clipmaps only. The light at a point inside never comes from a
 // probe outside its walls.
 float3 find_world_irradiance(float3 p, float3 n, float3 v) {
-    int i = find_interior(p, INTERIOR_MARGIN);
+    int i = find_interior(p, true);
     if (i < 0) {
         return find_clipmap_irradiance(p, n, v);
     }
@@ -635,6 +696,10 @@ float3 find_direct_irradiance(float3 p, float3 n, float bias, inout uint rays) {
         if (traced) {
             rays += 1;
             lit = trace_shadow_ray(origin, l, vf.rt_eye.w);
+            float closed;
+            if (lit > 0.0 && crosses_closed_portal(origin, l, vf.rt_eye.w, closed)) {
+                lit = 0.0;
+            }
         }
         e += find_sun_light() * (nl * lit);
     }
@@ -660,7 +725,12 @@ float3 find_direct_irradiance(float3 p, float3 n, float bias, inout uint rays) {
             if (reach > 0.0) {
                 shadowed += 1;
                 rays += 1;
-                lit = trace_shadow_ray(origin, to_light / max(length(to_light), 1e-6), reach);
+                float3 ld2 = to_light / max(length(to_light), 1e-6);
+                lit = trace_shadow_ray(origin, ld2, reach);
+                float closed;
+                if (lit > 0.0 && crosses_closed_portal(origin, ld2, reach, closed)) {
+                    lit = 0.0;
+                }
             }
         }
         e += pl.color.rgb * (find_attenuation(d2, radius) * lnl * lit);
@@ -708,17 +778,18 @@ BounceSurface read_bounce_surface(Hit h, float3 dir, float spread) {
 // its cell, plus its emission (an unlit surface: its albedo and emission). A cell the cache
 // doesn't hold yet (requested now, shaded at the end of the frame) is lit on the spot: its direct
 // light with shadow rays, plus the world probes' when `probes` (the passes after the probe
-// update; the probe update itself may not read the atlases it writes). `request`: insert and
-// count the request (the cache keeps what is asked for); else a lookup only.
-float3 shade_bounce_hit(Hit h, float3 dir, float spread, bool probes, bool request, inout uint rays) {
+// update; the probe update itself may not read the atlases it writes). `request` (CACHE_*): a
+// lookup only; the request counted for a cell the cache holds; or counted, the cell inserted
+// when it has none (the cache keeps what is asked for).
+float3 shade_bounce_hit(Hit h, float3 dir, float spread, bool probes, uint request, inout uint rays) {
     BounceSurface b = read_bounce_surface(h, dir, spread);
     if (b.unlit) {
         return b.diffuse + b.emissive;
     }
     CacheKey k = make_cache_key(b.position, b.normal);
-    uint slot = find_cache_slot(k, request);
+    uint slot = find_cache_slot(k, request == CACHE_INSERT);
     float3 e;
-    if (slot != NO_ID && request) {
+    if (slot != NO_ID && request != CACHE_LOOKUP) {
         add_cache_sample(slot, k, b.position, b.normal);
     }
     if (slot != NO_ID && gi_cache[slot].normal.w > 0.0) {
@@ -812,7 +883,7 @@ float3 show_radiance_cache(float3 p, float3 n, float3 albedo) {
 // toward the sphere's normal, ringed by their group's colour; a white dot when pushed, red when
 // inactive, grey before their first update. `background` where none is hit.
 float3 show_gi_probes(float3 dir, float dist, float3 background) {
-    int inside = find_interior(float3(0.0, 0.0, 0.0), 0.0);
+    int inside = find_interior(float3(0.0, 0.0, 0.0), false);
     ProbeGrid grid = inside >= 0 ? make_interior_grid(uint(inside)) : make_cascade_grid(0);
     float s = min(grid.spacing.x, min(grid.spacing.y, grid.spacing.z));
     float radius = 0.1 * s;
@@ -887,23 +958,43 @@ uint find_inside_spans(float3 p, out float2 spans[8]) {
     uint n = 0;
     for (uint i = 0; i < gf.interior_count.x; i++) {
         spans[i] = float2(0.0, 0.0);
-        float3 o = vf.rt_eye.xyz - gf.interior_center[i].xyz;
+        float3 o = locate_in_interior(i, float3(0.0, 0.0, 0.0));
+        float3 dl = turn_into_interior(i, dir);
         float t0 = 0.0;
         float t1 = len;
         for (uint a = 0; a < 3; a++) {
-            float4 axis = gf.interior_axes[i * 3 + a];
-            float oa = dot(o, axis.xyz);
-            float da = dot(dir, axis.xyz);
+            float half_extent = gf.interior_axes[i * 3 + a].w;
+            float oa = o[a];
+            float da = dl[a];
             if (abs(da) < 1e-6) {
-                if (abs(oa) > axis.w) {
+                if (abs(oa) > half_extent) {
                     t1 = -1.0;
                 }
                 continue;
             }
-            float ta = (-axis.w - oa) / da;
-            float tb = (axis.w - oa) / da;
+            float ta = (-half_extent - oa) / da;
+            float tb = (half_extent - oa) / da;
             t0 = max(t0, min(ta, tb));
             t1 = min(t1, max(ta, tb));
+        }
+        // Its cuts: each plane keeps the side where n . p <= d.
+        uint cuts = min(gf.interior_info[i].z, 4u);
+        for (uint k = 0; k < cuts; k++) {
+            float4 c = gf.interior_cut[i * 4 + k];
+            float no = dot(c.xyz, o);
+            float nd = dot(c.xyz, dl);
+            if (abs(nd) < 1e-6) {
+                if (no > c.w) {
+                    t1 = -1.0;
+                }
+                continue;
+            }
+            float tp = (c.w - no) / nd;
+            if (nd > 0.0) {
+                t1 = min(t1, tp);
+            } else {
+                t0 = max(t0, tp);
+            }
         }
         if (t1 > t0) {
             spans[n] = float2(t0, t1);

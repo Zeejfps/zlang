@@ -53,7 +53,7 @@ VisTriangle fetch_triangle(uint id) {
             t.p[k] = instance_position(t.inst, deform_vertex(at, t.v[k], t.inst, mat, vf.times.x));
             drawn[k] = warp_viewmodel(drawn[k]);
         }
-        t.clip[k] = project(drawn[k]);
+        t.clip[k] = project_jittered(drawn[k]);
     }
     // The camera (the origin) behind the drawn triangle's plane (counter-clockwise front).
     t.back = dot(cross(drawn[1] - drawn[0], drawn[2] - drawn[0]), drawn[0]) > 0.0;

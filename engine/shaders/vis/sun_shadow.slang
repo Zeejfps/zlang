@@ -1,9 +1,12 @@
 // How much of the sun reaches a point: one function, called by the deferred lighting (and later
 // forward+). A ray query toward the sun (rt.slang) over the whole view distance; with
 // render::Shadows::atlas, the forward path's shadow atlas instead (common.slang's
-// sun_visibility: a test reference); with `off`, lit. Deterministic: the TAA step adds the
-// jitter over the sun's disc as one parameter, `float2 disc`, of find_sun_visibility, which it
-// passes to find_sun_direction (a point of the disc instead of its centre); TAA resolves it.
+// sun_visibility: a test reference); with `off`, lit. The ray goes toward a point of the sun's
+// disc (its angular radius the atmosphere's) picked by the receiver's noise, which changes every
+// frame while TAA resolves (scene.slang's find_frame_noise): TAA averages the rays into
+// penumbrae as wide as the sun makes them, growing with the distance to the caster. Without TAA
+// (and for receivers without a pixel: glass, GI's cache) the noise is 0: the disc's centre,
+// one hard, deterministic ray.
 //
 // Where a shadow ray starts (make_shadow_receiver, find_shadow_origin): the pixel's point on
 // the triangle the raster drew (the ID target's triangle and the pixel's barycentrics, not the
@@ -22,6 +25,7 @@
 #pragma once
 #include "rt.slang"
 #include "visibility.slang"
+#include "atmosphere.slang"
 
 // A surface point whose shadows are traced.
 struct ShadowReceiver {
@@ -29,7 +33,32 @@ struct ShadowReceiver {
     float3 normal;          // geometric, unit (either side)
     uint instance;          // its instance row; NO_ID: none
     float reach;            // how far its instance's rest pose may be from what was drawn (m): the sway, else 0
+    float2 noise;           // 0..1 each: where on an area light (the sun's disc, a light's radius) its rays aim; 0: the centre
 };
+
+// A receiver's noise for its area lights while TAA resolves (VisFrame.taa.x's TAA_FLAG_NOISE),
+// else 0 (the lights' centres): each pixel walks the R2 sequence (Roberts 2018: the plastic
+// number's 2D low-discrepancy steps) from its own start (interleaved gradient noise), one step a
+// frame. Any run of frames covers the disc evenly, so TAA's running mean of a thin caster's
+// shadow wavers far less than with a fresh random point a frame (consecutive settled frames
+// differed by up to 88 of 255 at thin shadows that way).
+float2 find_receiver_noise(float2 pixel) {
+    if ((vf.taa.x & TAA_FLAG_NOISE) == 0) {
+        return float2(0.0, 0.0);
+    }
+    float2 start = float2(find_pixel_noise(pixel, 0), find_pixel_noise(pixel, 1));
+    return frac(start + float(vf.taa.w % 64u) * float2(0.7548776662, 0.5698402910));
+}
+
+// A point of a disc of radius `radius` about the origin, perpendicular to unit `axis`, uniform in
+// area for noise `u` (0..1 each; u.x 0 the centre).
+float3 find_disc_offset(float3 axis, float radius, float2 u) {
+    float3 t = normalize(abs(axis.z) < 0.9 ? cross(axis, float3(0.0, 0.0, 1.0)) : cross(axis, float3(1.0, 0.0, 0.0)));
+    float3 b = cross(axis, t);
+    float r = radius * sqrt(u.x);
+    float a = 6.2831853 * u.y;
+    return (t * cos(a) + b * sin(a)) * r;
+}
 
 float find_shadow_bias(float dist) {
     return 0.001 + dist * 2e-5;
@@ -54,6 +83,7 @@ ShadowReceiver make_shadow_receiver(uint vid, float2 pixel, float3 geometric) {
     r.normal = geometric;
     r.instance = t.instance;
     r.reach = (meshes[instance_info[t.instance].x].flags & MESH_DEFORMS) != 0 ? vf.times.z : 0.0;
+    r.noise = find_receiver_noise(pixel);
     return r;
 }
 
@@ -63,9 +93,13 @@ float3 find_shadow_origin(ShadowReceiver r, float3 l) {
     return r.position + n * find_shadow_bias(length(r.position));
 }
 
-// The direction toward the sun's centre. The TAA step makes it a point of the sun's disc.
-float3 find_sun_direction() {
-    return g.sun_dir.xyz;
+// The direction toward the point of the sun's disc that noise `u` picks (u.x 0: its centre).
+float3 find_sun_direction(float2 u) {
+    float3 l = g.sun_dir.xyz;
+    if (u.x <= 0.0) {
+        return l;
+    }
+    return normalize(l + find_disc_offset(l, tan(atm.ground_albedo.w), u));
 }
 
 // A ray toward the sun from `r` along `l`, over the view distance: 1 lit, 0 shadowed.
@@ -83,5 +117,5 @@ float find_sun_visibility(ShadowReceiver r) {
     if ((mode & RT_SUN_RAY) == 0) {
         return 1.0;
     }
-    return trace_sun_ray(r, find_sun_direction());
+    return trace_sun_ray(r, find_sun_direction(r.noise));
 }

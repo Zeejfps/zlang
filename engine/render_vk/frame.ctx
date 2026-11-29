@@ -34,6 +34,7 @@ namespace rvk {
         shadow_params: math::Vec4,
         shadow_depth: math::Vec4,
         sun_screen: math::Vec4,
+        output: math::Vec4,
     }
 
     // common.slang's Instance.
@@ -135,7 +136,10 @@ namespace rvk {
     }
 
     // The uniform block of `frame`, but for the shadow fields (shadow.ctx fills them).
-    fn build_globals { frame: render::Frame, width: u32, height: u32 } -> Globals {
+    // `width` x `height`: the size the scene is drawn at (the visibility path's render size,
+    // below the output's when upscaling: PIPELINE.md, Upscaling); `output_width` x
+    // `output_height`: the output's (post, HUD).
+    fn build_globals { frame: render::Frame, width: u32, height: u32, output_width: u32, output_height: u32 } -> Globals {
         let cam = frame.camera
         let right = render::camera_right{ rot = cam.rot }
         let up = render::camera_up{ rot = cam.rot }
@@ -161,6 +165,7 @@ namespace rvk {
         g.fog_params = v4{ x = frame.fog.height_falloff, y = frame.fog.base_height, z = 0.0, w = 0.0 }
         g.ambient = rgb{ c = scale_color{ c = frame.ambient, s = interior }, w = 0.0 }
         g.screen = v4{ x = @as(f32, width), y = @as(f32, height), z = 1.0 / @as(f32, width), w = 1.0 / @as(f32, @max(height, 1)) }
+        g.output = v4{ x = @as(f32, output_width), y = @as(f32, output_height), z = 1.0 / @as(f32, output_width), w = 1.0 / @as(f32, @max(output_height, 1)) }
 
         // The sun's disc on screen: its direction projected, and an angular radius of 0.02 rad
         // (four times the real sun's, to read) at the centre's scale, so it stays round.
@@ -260,7 +265,8 @@ namespace rvk {
 
         // The tables.
         let aspect = @as(f32, b.width) / @as(f32, @max(b.height, 1))
-        let mut globals = build_globals{ frame, width = b.width, height = b.height }
+        let render = find_render_size{ b }
+        let mut globals = build_globals{ frame, width = render.width, height = render.height, output_width = b.width, output_height = b.height }
         let shadows = fit_shadows{ frame, aspect, g = &globals }
         let gp = slot.globals.mapped ifnull { return no_frame_drawn }
         @cast(*mut Globals, gp).* = globals
