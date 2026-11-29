@@ -148,3 +148,16 @@ material #1a14 mat_gravel {         // the mine's floors
     detail_scale = 1.5
     triplanar = true
 }
+
+material #1a15 mat_stone {          // laid fieldstone: the cabin's fireplace and chimney
+    name = "stone"
+    roughness = 0.90
+    detail = "fieldstone"
+    detail_scale = 1.5
+    triplanar = true
+}
+
+material #1a16 mat_stone_plain {    // single modelled stones in the fireplace and chimney: vertex colour only
+    name = "stone_plain"
+    roughness = 0.88
+}

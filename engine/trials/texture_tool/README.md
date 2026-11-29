@@ -13,7 +13,7 @@ kotor/tools/ctxc test engine/trials/texture_tool                         # codec
 - `convert`: any 8-bit gray/RGB/RGBA or 16-bit gray PNG. `--mips` full chain (clamped edges, `--wrap` for tiles), `--normal` (bc5 only) reads red/green as x/y and renormalizes the mips. Prints PSNR of level 0.
 
 ## File naming contract (what the renderer and material records rely on)
-For each material `NAME` in `grass dirt rock gravel forest_floor wood_planks bark stone_wall`:
+For each material `NAME` in `grass dirt rock gravel forest_floor wood_planks bark stone_wall fieldstone`:
 - `NAME_color.ktx2` — `VK_FORMAT_BC7_SRGB_BLOCK`, base colour. Alpha unused (decodes 254–255).
 - `NAME_normal.ktx2` — `VK_FORMAT_BC5_UNORM_BLOCK`, tangent-space normal: red = x, green = y, mapped 0..255 → −1..1; z = sqrt(1 − x² − y²). +X along +u, **+Y up the image (toward v = 0)**, +Z out: glTF / OpenGL convention.
 - `NAME_orm.ktx2` — `VK_FORMAT_BC7_UNORM_BLOCK`: R occlusion, G roughness (perceptual; mips widened by normal spread, Toksvig), B metallic (0 in all of these), **A height** (0..1, for height blending between terrain materials).
@@ -35,9 +35,10 @@ Terrain material IDs (`engine/slice/terrain/README.md`): 0 grass → `grass`, 1 
 | wood_planks | 1 | four planks, butt joints, grooves, nail holes, wavy grain, knots | 0.370 0.312 0.247 |
 | bark | 1 | long vertical plates between V furrows, fibre grooves | 0.277 0.229 0.179 |
 | stone_wall | 2 | eight courses of bevelled stones in running bond, recessed mortar | 0.384 0.329 0.259 |
-- The last three are detail maps (multiply vertex colours): near-neutral grey-brown. A shader that wants them to average 1 divides by the mean above (`build` prints it).
+| fieldstone | 1.5 | laid field and river stones of mixed sizes (additively weighted Voronoi), rounded edges, dark recessed mortar | 0.180 0.148 0.116 |
+- The last four are detail maps (multiply vertex colours): near-neutral grey-brown. A shader that wants them to average 1 divides by the mean above (`build` prints it).
 - Tileability: every generator works on the torus (lattice noise with whole periods, Worley with wrapped cells, strokes drawn modulo the size). `generators_test.ctx` checks the step across each wrap edge against the steps inside, for every channel of every material.
-- ORM channels: `generators_test.ctx` also checks every material's finished ORM map, and level 0 of its mip chain after BC7 encode and decode (256², 8-bit): occlusion mean above 0.6, 1.0 somewhere and darker somewhere; roughness above 0.05; metallic 0 (BC7: at most 2 levels); height spanning more than 10 levels. A channel a painter leaves at the canvas's zero fails it. Occlusion means: grass 0.735, dirt 0.980, rock 0.948, gravel 0.671, forest_floor 0.855, wood_planks 0.959, bark 0.796, stone_wall 0.849 (the same to 0.001 after BC7).
+- ORM channels: `generators_test.ctx` also checks every material's finished ORM map, and level 0 of its mip chain after BC7 encode and decode (256², 8-bit): occlusion mean above 0.6, 1.0 somewhere and darker somewhere; roughness above 0.05; metallic 0 (BC7: at most 2 levels); height spanning more than 10 levels. A channel a painter leaves at the canvas's zero fails it. Occlusion means: grass 0.735, dirt 0.980, rock 0.948, gravel 0.671, forest_floor 0.855, wood_planks 0.959, bark 0.796, stone_wall 0.849 (the same to 0.001 after BC7); fieldstone is checked by the same tests.
 - Blue noise: Ulichney's void-and-cluster (Gaussian sigma 1.5, cut at 7 px, toroidal); argmin/argmax kept per row so 256² takes 0.6 s. Test: flat histogram, and 3×3-blurred variance under a quarter of white noise's.
 
 ## Cache (PLAN.md, Assets: derived data keyed by content hash)
@@ -46,7 +47,7 @@ Terrain material IDs (`engine/slice/terrain/README.md`): 0 grass → `grass`, 1 
 - Second run: every texture "up to date", 0.00 s.
 
 ## Timing (32-thread machine, `-O2`)
-- `build --force`: 8.2 s wall for all nine (8.9 s with `--png`); each material 6.4–8.2 s on its own task (paint, finish, three mip chains, two BC7 maps trying modes 4/5/6, one BC5, decodes for PSNR); the tasks' times sum to 58 s.
+- `build --force`: 8.2 s wall for all nine (before fieldstone) (8.9 s with `--png`); each material 6.4–8.2 s on its own task (paint, finish, three mip chains, two BC7 maps trying modes 4/5/6, one BC5, decodes for PSNR); the tasks' times sum to 58 s.
 
 ## Adding a texture
 1. Write `fn paint_NAME { c: gen::Canvas, seed: u32 }` in `materials.ctx`: fill `c.color` (sRGB 0..1) and every channel of `c.orm` (AO = 1 unless you paint your own, roughness, metallic, height 0..1): the canvas starts at 0, and the finish multiplies its cavity occlusion into the painted AO, so an unset AO stays black. `fill` sets all four. Use `noise.ctx` (periodic noise, Worley, strokes, blobs) and only periodic functions of (u, v), so it tiles.

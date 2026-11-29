@@ -34,6 +34,8 @@ Blender 5.2 scripts that generate every model as GLB into `content/models/`. Col
 | rock | 0.90 | 0 | also ash, ore heap |
 | grass | 0.95 | 0 | the mine kit's hill: every face whose normal z > 0.72 (added for the game: on `rock` the grass took the rock detail's strata) |
 | gravel | 0.95 | 0 | the mine's floors (added for the game: rock strata on floors read as planks) |
+| stone | 0.90 | 0 | laid fieldstone masonry: the cabin's fireplace and chimney (added for the game: its detail set, `fieldstone`, carries the stones; `rock` is for natural rock) |
+| stone_plain | 0.88 | 0 | single modelled stones set into `stone` masonry (edge and corner stones, hearth flags): no detail texture, so the texture's mortar never crosses a modelled stone |
 | iron | 0.60 | 0.70 | |
 | brass | 0.35 | 1.0 | |
 | cloth | 0.95 | 0 | coat, scarf, trousers, hat felt |

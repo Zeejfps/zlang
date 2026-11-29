@@ -99,6 +99,8 @@ MATERIALS = {
     "rock":      dict(rough=0.90, metal=0.0),
     "grass":     dict(rough=0.95, metal=0.0),   # the mine kit's hill (detail: the grass set)
     "gravel":    dict(rough=0.95, metal=0.0),   # the mine's floors (detail: the gravel set)
+    "stone":     dict(rough=0.90, metal=0.0),   # laid fieldstone masonry: fireplaces, chimneys (detail: the fieldstone set)
+    "stone_plain": dict(rough=0.88, metal=0.0), # single modelled stones in masonry (no detail: one stone, not a texture of many)
     "iron":      dict(rough=0.60, metal=0.70),
     "brass":     dict(rough=0.35, metal=1.0),
     "cloth":     dict(rough=0.95, metal=0.0),

@@ -23,7 +23,7 @@ namespace tool {
         detail: bool,
     }
 
-    fn list_recipes {} -> [8]Recipe {
+    fn list_recipes {} -> [9]Recipe {
         return [
             Recipe{ name = "grass", paint = gen::paint_grass, seed = 0x6A11, version = 1, meters = 2.0,
                 finish = gen::Finish{ relief = 0.03, ao_strength = 2.5, ao_radius = 6, bake = 0.5 }, detail = false },
@@ -41,6 +41,8 @@ namespace tool {
                 finish = gen::Finish{ relief = 0.05, ao_strength = 2.0, ao_radius = 6, bake = 0.4 }, detail = true },
             Recipe{ name = "stone_wall", paint = gen::paint_stone_wall, seed = 0x5707, version = 1, meters = 2.0,
                 finish = gen::Finish{ relief = 0.03, ao_strength = 2.0, ao_radius = 6, bake = 0.3 }, detail = true },
+            Recipe{ name = "fieldstone", paint = gen::paint_fieldstone, seed = 0xF1E1, version = 2, meters = 1.5,
+                finish = gen::Finish{ relief = 0.05, ao_strength = 2.2, ao_radius = 7, bake = 0.35 }, detail = true },
         ]
     }
 

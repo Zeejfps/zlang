@@ -538,3 +538,114 @@ namespace gen {
         }
     }
 }
+
+namespace gen {
+    // ---- fieldstone: laid field and river stones of mixed sizes, packed in dark recessed
+    // mortar, for fireplaces and chimneys. The stones are an additively weighted Voronoi
+    // diagram: each site on a jittered 5 x 7 grid gets a random weight, so stones differ in
+    // size and their borders curve. Each stone is flat-topped with rounded edges, domed a
+    // little toward its centre, with its own tone, mottling and some upper-left light.
+    struct Stone { d1: f32, d2: f32, id: u32, lx: f32, ly: f32, w: f32 }
+
+    // Distances in pixels; x distances are squeezed so stones lie wider than tall.
+    fn find_stone { u: f32, v: f32, gx: i32, gy: i32, size: f32, seed: u32 } -> Stone {
+        let x = u * @as(f32, gx)
+        let y = v * @as(f32, gy)
+        let ix = @as(i32, math::floorf{ x })
+        let iy = @as(i32, math::floorf{ x = y })
+        let kx = size / @as(f32, gx)
+        let ky = size / @as(f32, gy)
+        let mut st = Stone{ d1 = 1e9, d2 = 1e9, id = 0, lx = 0.0, ly = 0.0, w = 0.0 }
+        for j in 0..5 {
+            for i in 0..5 {
+                let cx = ix + @as(i32, i) - 2
+                let cy = iy + @as(i32, j) - 2
+                let wx = wrap_cell{ i = cx, period = gx }
+                let wy = wrap_cell{ i = cy, period = gy }
+                let h = hash3{ a = wx, b = wy, seed }
+                let ox = 0.5 + 0.8 * (unit{ h } - 0.5)
+                let oy = 0.5 + 0.8 * (unit{ h = hash_u32{ x = h } } - 0.5)
+                let fx = (@as(f32, cx) + ox - x) * kx
+                let fy = (@as(f32, cy) + oy - y) * ky
+                let r = unit{ h = hash_u32{ x = h ^ 0x51ED } }
+                let w = r * r * 0.42 * ky
+                let len = math::sqrtf{ x = fx * fx * 0.64 + fy * fy }
+                let d = len - w
+                if d < st.d1 {
+                    st.d2 = st.d1
+                    st.d1 = d
+                    st.id = wy * 65536 + wx
+                    st.lx = fx
+                    st.ly = fy
+                    st.w = w
+                } else if d < st.d2 {
+                    st.d2 = d
+                }
+            }
+        }
+        return st
+    }
+
+    fn paint_fieldstone { c: Canvas, seed: u32 } {
+        let size = @as(f32, c.size)
+        let s = @as(i32, c.size)
+        let palette: [7]Rgb = [
+            rgb8{ r = 152, g = 144, b = 132 }, rgb8{ r = 164, g = 146, b = 118 }, rgb8{ r = 130, g = 130, b = 128 },
+            rgb8{ r = 126, g = 108, b = 90 }, rgb8{ r = 178, g = 170, b = 156 }, rgb8{ r = 144, g = 116, b = 90 },
+            rgb8{ r = 104, g = 98, b = 92 },
+        ]
+        let mortar = rgb8{ r = 74, g = 66, b = 58 }
+        let mortar_dark = rgb8{ r = 50, g = 44, b = 38 }
+        let gx: i32 = 5
+        let gy: i32 = 7
+        let joint = px{ c, n = 5.0 }
+        let shoulder = px{ c, n = 22.0 }
+        for y in 0..s {
+            for x in 0..s {
+                let u = coord{ c, i = x }
+                let v = coord{ c, i = y }
+                // A little wobble so borders aren't clean curves.
+                let wob = sample_fbm{ u, v, period = 20, octaves = 2, gain = 0.5, seed = seed +% 3 }
+                let st = find_stone{ u, v, gx, gy, size, seed }
+                let edge = (st.d2 - st.d1) * 0.5 + px{ c, n = 3.0 } * wob
+                let inside = edge - joint
+                let at = pixel_at{ c, x, y }
+                let grit = sample_fbm{ u, v, period = 32, octaves = 2, gain = 0.5, seed = seed +% 5 }
+                if inside <= 0.0 {
+                    let t = @clamp(-inside / joint + 0.4 + 0.3 * grit, 0.0, 1.0)
+                    put_color{ c, at, color = mix{ a = mortar, b = mortar_dark, t }, t = 1.0 }
+                    c.orm.data[at + AO] = 1.0
+                    c.orm.data[at + ROUGH] = 0.95
+                    c.orm.data[at + METAL] = 0.0
+                    c.orm.data[at + HEIGHT] = 0.05 + 0.03 * grit
+                    continue
+                }
+                let hs = hash_u32{ x = st.id ^ seed }
+                let pick = @min(@as(usize, unit{ h = hs } * 7.0), 6)
+                let tone = 0.84 + 0.26 * unit{ h = hash_u32{ x = hs } }
+                let mottle = sample_fbm{ u, v, period = 16, octaves = 3, gain = 0.55, seed = seed +% (hs & 255) }
+                // Rounded edge into a flat-ish top...
+                let e = smoothstep{ e0 = 0.0, e1 = shoulder, x = inside }
+                let rim = math::sqrtf{ x = e }
+                // ...domed toward the centre: smooth in the distance to the site.
+                let reach = @max(st.w + size / @as(f32, gy) * 0.55, 1.0)
+                let q = math::sqrtf{ x = st.lx * st.lx * 0.64 + st.ly * st.ly } / reach
+                let dome = @max(1.0 - q * q, 0.0)
+                let h = rim * (0.55 + 0.3 * dome)
+                // Upper-left light: the site lies at (lx, ly) pixels from here, so a point
+                // up-left of it (lx, ly > 0) faces the light; strongest on the rounded edge.
+                let flen = @max(math::sqrtf{ x = st.lx * st.lx + st.ly * st.ly }, 1.0)
+                let facing = (st.lx + st.ly) / (flen * 1.414)
+                let slope = (1.0 - e) * 0.8 + 0.2 * (1.0 - dome)
+                let mut col = scale_rgb{ c = palette[pick], s = tone * (1.0 + 0.09 * mottle) * (1.0 + 0.22 * facing * slope) }
+                col = mix{ a = scale_rgb{ c = col, s = 0.6 }, b = col, t = rim }
+                let lift = 0.8 + 0.2 * unit{ h = hs >> 5 }
+                put_color{ c, at, color = col, t = 1.0 }
+                c.orm.data[at + AO] = 1.0
+                c.orm.data[at + ROUGH] = 0.78 + 0.1 * (1.0 - rim) + 0.04 * mottle
+                c.orm.data[at + METAL] = 0.0
+                c.orm.data[at + HEIGHT] = @clamp(0.1 + 0.75 * h * lift + 0.03 * mottle, 0.0, 1.0)
+            }
+        }
+    }
+}
