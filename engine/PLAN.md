@@ -30,7 +30,7 @@ Data ──► Physics ──► Data (updated)
 Why: each layer can be tested, swapped or run without the others.
 
 ## Platforms
-- Desktop only: Windows, macOS, Linux.
+- Desktop only: Windows, macOS (Apple Silicon and Intel), Linux.
 
 ## Rendering
 - Native API per platform: **Direct3D 12** (Windows), **Vulkan** (Linux), **Metal** (macOS).
@@ -38,6 +38,16 @@ Why: each layer can be tested, swapped or run without the others.
 - Shaders are written once in **Slang**. The Slang compiler emits DXIL (D3D12), SPIR-V (Vulkan) and MSL (Metal).
 
 Why: each platform's own API gets the best performance and tooling. One shader source keeps three backends in step.
+
+Metal from ctxlang:
+- **No C or Objective-C code.** ctxlang calls the Objective-C runtime directly (`objc_msgSend`, `sel_registerName`, `objc_getClass`), like Apple's `metal-cpp`.
+- Each call casts `objc_msgSend` to its exact type (`@cast(extern fn{C} -> R, ...)`). Never called as variadic.
+- Selectors looked up once at startup.
+- Manual retain/release, plus an autorelease pool per frame.
+- Avoid block-taking APIs: wait on fences/events instead of completion handlers.
+- **Both Apple Silicon and Intel Macs.** On Intel, large struct returns use `objc_msgSend_stret`.
+
+Why: a shim costs the same `objc_msgSend` plus one call. No speed gain, and it would add a second language.
 
 ## Physics
 - **Box3D** (Erin Catto, MIT). Fallback: **Jolt**.
@@ -227,5 +237,4 @@ Why: an agent can build content, playtest and debug the same way a person does.
 - Large-world precision: per-cell local coordinates, or move the origin with the player?
 - Fast script iteration: run ctxlang in the engine (interpreter), or reload compiled modules while the game runs?
 - Live link: do tools talk to a running game over a local socket, so edits show without a restart?
-- Metal is an Objective-C API. How does ctxlang call it: C interop through the Objective-C runtime, or a thin C shim?
 - Bundle grain: one per cell, or per region of cells?
