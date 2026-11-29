@@ -1,0 +1,7 @@
+{"command":"doc.open","args":{"path":"G:/Dev/zlang/engine/slice/out/assets/arcform_cabin/stages/08_polish_review.arcform","discard":true}}
+{"command":"view.set_grid","args":{"visible":false}}
+{"command":"view.set_vertex_colors","args":{"show":true}}
+{"command":"view.set_camera","args":{"target":[-2.48,1.65,-1.3],"distance":4.7549,"azimuth":67.1,"elevation":-0.603,"projection":"perspective","fov_y":50.7}}
+{"command":"view.set_display","args":{"mode":"shaded"}}
+{"query":"view.capture","args":{"width":1000,"height":900,"overlays":false},"output":"G:/Dev/zlang/engine/slice/out/assets/arcform_cabin/stages/08_polish_review.png"}
+

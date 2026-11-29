@@ -1,0 +1,10 @@
+{"command":"doc.open","args":{"path":"G:/Dev/zlang/engine/slice/out/assets/arcform_cabin/stages/09_stone_tools.arcform","discard":true}}
+{"command":"view.set_grid","args":{"visible":false}}
+{"command":"view.set_vertex_colors","args":{"show":true}}
+{"command":"view.isolate","args":{"on":true,"objects":["stone_library"]}}
+{"command":"view.set_camera","args":{"target":[13.8,1,0],"distance":5.6,"azimuth":12,"elevation":23,"projection":"orthographic","fov_y":45}}
+{"command":"view.set_display","args":{"mode":"shaded"}}
+{"query":"view.capture","args":{"width":1200,"height":650,"overlays":false},"output":"G:/Dev/zlang/engine/slice/out/assets/arcform_cabin/stages/09_stone_tools.png"}
+{"command":"view.set_display","args":{"mode":"shaded_wireframe"}}
+{"query":"view.capture","args":{"width":1200,"height":650,"overlays":false},"output":"G:/Dev/zlang/engine/slice/out/assets/arcform_cabin/stages/09_stone_tools_wire.png"}
+

@@ -1,0 +1,10 @@
+{"command":"doc.open","args":{"path":"G:/Dev/zlang/engine/slice/out/assets/arcform_cabin/stages/09_stone_library.arcform","discard":true}}
+{"command":"view.set_grid","args":{"visible":false}}
+{"command":"view.set_vertex_colors","args":{"show":true}}
+{"command":"view.isolate","args":{"on":true,"objects":["lib9_0","lib9_1","lib9_2","lib9_3","lib9_4","lib9_5","lib9_6","lib9_7"]}}
+{"command":"view.set_camera","args":{"target":[14.25,3.75,0],"distance":7,"azimuth":12,"elevation":16,"projection":"orthographic","fov_y":50}}
+{"command":"view.set_display","args":{"mode":"shaded"}}
+{"query":"view.capture","args":{"width":1400,"height":850,"overlays":false},"output":"G:/Dev/zlang/engine/slice/out/assets/arcform_cabin/stages/09_stone_library.png"}
+{"command":"view.set_display","args":{"mode":"shaded_wireframe"}}
+{"query":"view.capture","args":{"width":1400,"height":850,"overlays":false},"output":"G:/Dev/zlang/engine/slice/out/assets/arcform_cabin/stages/09_stone_library_wire.png"}
+

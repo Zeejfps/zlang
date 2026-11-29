@@ -82,6 +82,9 @@ collision #1209 col_cabin {
         { shape = "box", size = (0.2, 1.2, 0.5), at = (2.9, 0.0, 2.35) },
         { shape = "box", size = (6.6, 3.3, 0.15), at = (0.0, 1.4, 3.41), rot = (0.9659, -0.2588, 0.0, 0.0) },
         { shape = "box", size = (6.6, 3.3, 0.15), at = (0.0, -1.4, 3.41), rot = (0.9659, 0.2588, 0.0, 0.0) },
+        // The fieldstone fireplace on the back wall (cabin_arcform.glb): hearth, firebox, breast.
+        { shape = "box", size = (0.92, 1.90, 1.85), at = (-2.46, 1.30, 1.025) },
+        { shape = "box", size = (0.78, 1.50, 0.65), at = (-2.53, 1.30, 2.275) },
     ]
 }
 
