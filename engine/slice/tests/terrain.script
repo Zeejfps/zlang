@@ -1,0 +1,18 @@
+// The terrain's numeric checks (run_all.sh, terrain block; engine/render_vk/PIPELINE.md, Terrain):
+// two views from 26 and 36 m up, looking straight down (85 degrees, the pitch limit), facing
+// north. Run with --no-hud (and --debug-view albedo for the statistics). Shots go to
+// engine/slice/out/terrain/.
+//   seam  the cell border x = 0 down the screen's middle column: the columns either side of it
+//         must differ no more than any two neighbouring columns do (no seam)
+//   pad   the outpost's pad, a circle of 18 m: its edge runs in every direction, so texel stairs
+//         (0.5 m, 7 pixels here) would pile its edge directions onto the axes
+teleport 0 0 0.0 20.0 40.0
+step 1
+look 90 -85
+step 1
+shot engine/slice/out/terrain/seam.png
+teleport 0 0 40.0 30.0 50.0
+step 1
+look 90 -85
+step 1
+shot engine/slice/out/terrain/pad.png

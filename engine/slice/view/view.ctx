@@ -20,6 +20,8 @@ namespace view {
     // The sun's shadow map covers this many meters from the camera (terrain_view's ground value).
     const SHADOW_DISTANCE: f32 = 160.0
     // Exposure deep inside an Interior: the eye adapts to the dark (blended by the interior factor).
+    // On both paths: the visibility path's stand-in for eye adaptation (auto-exposure from a
+    // luminance histogram is excluded: render_vk/PIPELINE.md, GI).
     const INTERIOR_EXPOSURE: f32 = 3.2
     // Above this interior factor the eye is inside: static meshes drop their baked sky light.
     const INSIDE: f32 = 0.98
@@ -81,6 +83,7 @@ namespace view {
             lights = try list::take{ list = &lights },
             hud,
             viewmodel = render::Viewmodel{ fov_y = VIEWMODEL_FOV_Y, depth_scale = VIEWMODEL_DEPTH },
+            interiors = try find_interiors{ world, scratch },
             ..
         }
     }

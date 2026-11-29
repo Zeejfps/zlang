@@ -12,6 +12,8 @@
 //   rt.ctx        the RT scene: a BLAS per mesh under a per-frame budget, the TLAS per frame
 //   transparent.ctx  forward+ for blend materials: sorted, lit, blended into `hdr`; the reactive mask
 //   atmosphere.ctx the sky's atmosphere (Hillaire 2020): its LUTs, aerial perspective, sky light
+//   gi.ctx        global illumination: world probes (clipmaps, Interior volumes), the radiance
+//                 cache, screen probes, the final gather; eye adaptation
 // and owns the frame's pass order (record_vis), each pass in a GPU timing scope:
 //   tables    reset the control buffer; copy the frame's instance rows (and their previous
 //             transforms) in after the static ones
@@ -28,10 +30,12 @@
 //   resolve   the ID target through the material library into the G-buffer and motion vectors
 //   atmosphere_luts, sky_view, aerial, sky_light  the atmosphere's (atmosphere.ctx; the first
 //             only when Frame.atmosphere changed)
-//   lighting  the G-buffer lit into `hdr`, shadows by ray queries
+//   gi_select, gi_probes, gi_screen_trace, gi_screen_filter, gi_gather, gi_cache  GI's (gi.ctx)
+//   lighting  the G-buffer lit into `hdr`, shadows by ray queries, the indirect light GI's
 //   transparent  blend meshlets against the final pyramid, sorted back to front, drawn lit into
 //             `hdr`; its alpha into the reactive mask; then the control words (statistics, ray
 //             counts) into the slot's read-back buffer
+//   exposure  eye adaptation's histogram of the finished picture (gi.ctx)
 // The post, HUD and output passes after them are the forward path's, and so is the shadow pass
 // before them when Config.shadows is `atlas`.
 //
@@ -59,11 +63,15 @@
 //                                                                4 LUTs sampled, their storage views, the sky buffer
 //                                                         60  storage  the transparent list (transparent.ctx)
 //                                                         61  storage image  the reactive mask (R8)
+//                                                         70-82  GI's (gi.ctx): GiFrame uniform, the cache's keys,
+//                                                                entries and requests, probe states, control words,
+//                                                                screen probes, the two atlases sampled and as
+//                                                                storage, the gather's diffuse and specular
 // Push constants: 16 bytes (VisPush), every stage.
 namespace rvk {
     const VIS_STAGES: u32 = vk::SHADER_STAGE_COMPUTE | vk::SHADER_STAGE_TASK | vk::SHADER_STAGE_MESH | vk::SHADER_STAGE_FRAGMENT
     const VIS_PUSH_SIZE: u32 = 16
-    const VIS_BINDING_COUNT: u32 = 50
+    const VIS_BINDING_COUNT: u32 = 63
     // Control words past the culling statistics (scene.slang's CTL_RT): rays toward the sun,
     // toward point lights, from the camera; the rt_depth_error view's pixels compared, matched,
     // left out.
@@ -137,6 +145,7 @@ namespace rvk {
         vm_parts: [64]VmPart = [VmPart{ row = 0, mesh = 0, hidden = false }; 64],
         vm_part_count: u32 = 0,
         atmosphere: VisAtmosphere = VisAtmosphere{ .. },
+        gi: VisGi = VisGi{ .. },
         shadows: render::Shadows = render::Shadows::ray,
         // Last frame's camera; null without history (none drawn yet, a resize): phase 1 then
         // takes only the occluders, untested.
@@ -159,7 +168,7 @@ namespace rvk {
         let si = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE
         let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
         let sm = vk::DESCRIPTOR_TYPE_SAMPLER
-        let bindings: [50]vk::DescriptorSetLayoutBinding = [
+        let bindings: [63]vk::DescriptorSetLayoutBinding = [
             make_vis_binding{ binding = 0, kind = ub, count = 1 }, make_vis_binding{ binding = 1, kind = sb, count = 1 },
             make_vis_binding{ binding = 2, kind = sb, count = 1 }, make_vis_binding{ binding = 4, kind = si, count = 1 },
             make_vis_binding{ binding = 5, kind = sm, count = 1 }, make_vis_binding{ binding = 7, kind = ub, count = 1 },
@@ -185,8 +194,15 @@ namespace rvk {
             make_vis_binding{ binding = 54, kind = si, count = 1 }, make_vis_binding{ binding = 55, kind = st, count = 3 },
             make_vis_binding{ binding = 56, kind = st, count = 1 }, make_vis_binding{ binding = 57, kind = sb, count = 1 },
             make_vis_binding{ binding = 60, kind = sb, count = 1 }, make_vis_binding{ binding = 61, kind = st, count = 1 },
+            make_vis_binding{ binding = 70, kind = ub, count = 1 }, make_vis_binding{ binding = 71, kind = sb, count = 1 },
+            make_vis_binding{ binding = 72, kind = sb, count = 1 }, make_vis_binding{ binding = 73, kind = sb, count = 1 },
+            make_vis_binding{ binding = 74, kind = sb, count = 1 }, make_vis_binding{ binding = 75, kind = sb, count = 1 },
+            make_vis_binding{ binding = 76, kind = sb, count = 1 }, make_vis_binding{ binding = 77, kind = si, count = 1 },
+            make_vis_binding{ binding = 78, kind = si, count = 1 }, make_vis_binding{ binding = 79, kind = st, count = 1 },
+            make_vis_binding{ binding = 80, kind = st, count = 1 }, make_vis_binding{ binding = 81, kind = st, count = 1 },
+            make_vis_binding{ binding = 82, kind = st, count = 1 },
         ]
-        let mut flags: [50]u32 = [0; 50]
+        let mut flags: [63]u32 = [0; 63]
         flags[20] = vk::DESCRIPTOR_BINDING_PARTIALLY_BOUND
         flags[23] = vk::DESCRIPTOR_BINDING_PARTIALLY_BOUND | vk::DESCRIPTOR_BINDING_UPDATE_AFTER_BIND
         let flag_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo{ binding_count = VIS_BINDING_COUNT, binding_flags = &flags[0], .. }
@@ -201,11 +217,11 @@ namespace rvk {
 
         let n = FRAMES_IN_FLIGHT
         let sizes: [6]vk::DescriptorPoolSize = [
-            vk::DescriptorPoolSize{ kind = ub, descriptor_count = 3 * n },
-            vk::DescriptorPoolSize{ kind = sb, descriptor_count = 23 * n },
+            vk::DescriptorPoolSize{ kind = ub, descriptor_count = 4 * n },
+            vk::DescriptorPoolSize{ kind = sb, descriptor_count = 29 * n },
             vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, descriptor_count = n },
-            vk::DescriptorPoolSize{ kind = si, descriptor_count = (9 + VIS_TEXTURES) * n },
-            vk::DescriptorPoolSize{ kind = st, descriptor_count = (PYRAMID_MAX_LEVELS + 12) * n },
+            vk::DescriptorPoolSize{ kind = si, descriptor_count = (11 + VIS_TEXTURES) * n },
+            vk::DescriptorPoolSize{ kind = st, descriptor_count = (PYRAMID_MAX_LEVELS + 16) * n },
             vk::DescriptorPoolSize{ kind = sm, descriptor_count = 4 * n },
         ]
         let pinfo = vk::DescriptorPoolCreateInfo{ flags = vk::DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND, max_sets = n, pool_size_count = 6, pool_sizes = &sizes[0], .. }
@@ -291,6 +307,7 @@ namespace rvk {
             write_transparent_bindings{ &b, set }
             write_atmosphere_bindings{ &b, set, slot = i }
         }
+        try create_vis_gi{ &b, &fs, dir }
         b.vis.materials.images[0] = b.vis.scene.white
         b.vis.on = true
     }
@@ -303,6 +320,7 @@ namespace rvk {
         try create_gbuffer{ &b }
         try create_history{ &b }
         try create_reactive_image{ &b }
+        try create_gi_targets{ &b }
         b.vis.prev = null
         let si = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE
         let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
@@ -324,6 +342,7 @@ namespace rvk {
         destroy_gbuffer{ &b }
         destroy_history{ &b }
         destroy_reactive_image{ &b }
+        destroy_gi_targets{ &b }
     }
 
     fn destroy_vis { mut b: Backend } {
@@ -338,6 +357,7 @@ namespace rvk {
             destroy_buffer{ vkc = &g, d, b = s.readback }
         }
         destroy_vis_rt{ &b }
+        destroy_vis_gi{ &b }
         destroy_vis_transparent{ &b }
         destroy_vis_atmosphere{ &b }
         destroy_vis_lighting{ &b }
@@ -391,6 +411,7 @@ namespace rvk {
         s.light_refs = b.vis.lights.index_count
         s.light_grid_ms = b.vis.lights.build_ms
         add_rt_stats{ b, &s }
+        add_gi_stats{ &b, &s }
         return s
     }
 
@@ -443,7 +464,12 @@ namespace rvk {
         f.viewmodel = v4{ x = eye.vm_scale, y = eye.vm_depth, z = p.vm_scale, w = p.vm_depth }
         link_viewmodels{ &b, slot }
         if b.vis.slots[slot].frame.mapped is some{ value = m } { @cast(*mut VisFrame, m).* = f }
-        write_atmosphere_frame{ &b, frame, slot }
+        // GI lights interiors: the forward path's interior factor doesn't dim this path's sun,
+        // sky light, aerial perspective or fog (gi.ctx).
+        write_gi_frame{ &b, frame, slot }
+        let mut outdoor = frame
+        outdoor.interior = 0.0
+        write_atmosphere_frame{ &b, frame = outdoor, slot }
         b.vis.prev = eye
         b.vis.motion.prev_time = frame.time
     }
@@ -592,12 +618,14 @@ namespace rvk {
         record_resolve{ &b, cmd, set }
         end_pass_time{ &b, cmd, scope = t_resolve }
         record_atmosphere{ &b, cmd, set }
+        record_gi{ &b, cmd, set, slot }
         let t_lighting = begin_pass_time{ &b, cmd, name = "lighting" }
         record_lighting{ &b, cmd, set }
         end_pass_time{ &b, cmd, scope = t_lighting }
         let t_transparent = begin_pass_time{ &b, cmd, name = "transparent" }
         record_transparent{ &b, cmd, set }
         end_pass_time{ &b, cmd, scope = t_transparent }
+        record_gi_exposure{ &b, cmd, set, slot }
         record_vis_readback{ &b, cmd, slot }
         b.vis.slots[slot].recorded = b.frames_drawn + 1
     }

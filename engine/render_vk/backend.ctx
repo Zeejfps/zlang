@@ -159,7 +159,7 @@ namespace rvk {
             statics = slice::empty(StaticInstance){}, static_count = 0, static_cells = CellTable{ cx = [0; 4096], cy = [0; 4096], count = 0 },
             vis = Vis{
                 debug_view = config.debug_view, occlusion = config.occlusion, shadows = config.shadows,
-                rt = VisRt{ budget = @max(config.blas_budget ifnull BLAS_BUDGET_TRIANGLES, 1), .. }, ..
+                rt = VisRt{ budget = @max(config.blas_budget ifnull BLAS_BUDGET_TRIANGLES, 1), .. }, gi = VisGi{ config = config.gi, .. }, ..
             },
             shadow_map = Image{ .. }, shadow_sampler = 0, font = Image{ .. }, descriptor_pool = 0,
             slots = [FrameSlot{ .. }, FrameSlot{ .. }], frame_index = 0, frames_drawn = 0, swap_stale = false,

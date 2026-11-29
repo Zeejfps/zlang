@@ -43,7 +43,9 @@ namespace game {
     // 3 gravel, 4 forest floor). `texture` names a texture set, `scale` meters per tile,
     // `triplanar` projects it from three axes where the ground is steep, `sharpness` the height
     // blend's: 1 a plain crossfade by weight, higher a narrower edge led by the texture's height
-    // (its orm alpha).
+    // (its orm alpha). `color` (sRGB 0..1) tints the texture, `roughness` scales its roughness,
+    // `steep` (degrees; 0 never) is the slope from which the layer covers the ground whatever the
+    // paint says (one layer: rock on cliffs).
     struct TerrainLayerDef {
         id: data::Id,
         material: u8,
@@ -51,6 +53,9 @@ namespace game {
         scale: f32,
         triplanar: bool,
         sharpness: f32,
+        color: math::Vec3,
+        roughness: f32,
+        steep: f32,
     }
 
     // ---- lookups
@@ -177,7 +182,11 @@ namespace game {
             scale = try read_f32_in{ rec, field = "scale", default = 2.0, lo = 0.01, hi = 1000.0, what = "meters per tile, 0.01 to 1000" },
             triplanar = try data::get_bool_or{ rec, field = "triplanar", default = false },
             sharpness = try read_f32_in{ rec, field = "sharpness", default = 4.0, lo = 1.0, hi = 64.0, what = "1 (a crossfade) to 64" },
+            color = try data::get_vec3_or{ rec, field = "color", default = math::vec3::splat{ s = 1.0 } },
+            roughness = try read_f32_in{ rec, field = "roughness", default = 1.0, lo = 0.0, hi = 4.0, what = "a factor, 0 to 4" },
+            steep = try read_f32_in{ rec, field = "steep", default = 0.0, lo = 0.0, hi = 89.0, what = "degrees, 0 (never) to 89" },
         }
+        if not is_unit_color{ c = def.color } { return bad_field{ id = rec.id, name = rec.name, field = "color", what = "sRGB, each 0 to 1" } }
         if def.texture.len == 0 { return bad_field{ id = rec.id, name = rec.name, field = "texture", what = "a texture set's name" } }
         return def
     }
@@ -261,6 +270,9 @@ namespace game {
         try data::put_f32{ &b, field = "scale", v = def.scale }
         try data::put_bool{ &b, field = "triplanar", v = def.triplanar }
         try data::put_f32{ &b, field = "sharpness", v = def.sharpness }
+        try data::put_vec3{ b = &b, field = "color", v = def.color }
+        try data::put_f32{ &b, field = "roughness", v = def.roughness }
+        try data::put_f32{ &b, field = "steep", v = def.steep }
         return data::finish_record{ &b, kind = "terrain_layer", id = def.id, name }
     }
 }

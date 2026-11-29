@@ -1,0 +1,608 @@
+// Global illumination (render step 5; PIPELINE.md, GI; shaders/vis/gi*.slang): PLAN.md,
+// Lighting's idTech 8 / Frostbite model. What it keeps on the GPU:
+//   radiance cache     GI_CACHE_SLOTS slots in buckets of 16: keys (u32), entries (64 B: the
+//                      key's words, the cell's mean point and normal, its light), requests (8 u32)
+//   world probes       clipmap cascades around the camera (render::GiConfig's sizes, at most
+//                      65 536 probes) and a grid per Interior volume (at most 16 384 in all):
+//                      their state (48 B: push, place, flags, updates), and two atlases: the
+//                      irradiance (6 x 6 octahedral texels a probe and a border, RGBA16F) and the
+//                      depth moments (8 x 8 and a border, RG16F), 512 probes a row
+//   screen probes      one per tile of the output (96 B: L1 SH x 3, the light at its normal,
+//                      point, normal), three rows: this frame's, and two histories (one written,
+//                      last frame's read)
+//   the final gather   gi_diffuse and gi_specular, RGBA16F at the output's size
+//   control words      the probe update's indirect arguments, its list, the frame's counts, the
+//                      exposure's histogram
+// Its passes (record_gi, each timed, between the atmosphere's and `lighting`): `gi_select` (which
+// world probes update), `gi_probes` (their rays and blending, indirect), `gi_screen_trace`,
+// `gi_screen_filter`, `gi_gather`, `gi_cache` (the cache's eviction and shading); and after the
+// transparents `exposure` (record_gi_exposure: eye adaptation's histogram). Bindings 70-82
+// of the visibility set: 70 the slot's GiFrame, 71-76 the buffers, 77-78 the atlases sampled,
+// 79-80 their storage views, 81-82 the gather's images.
+// The view's forward-era stand-ins (Frame.interior's dimming, Frame.ambient, fill lights) don't
+// reach this path: write_gi_frame rewrites the frame slot's Globals without them and the light
+// grid leaves fill lights out (lights.ctx).
+namespace rvk {
+    const GI_CACHE_SLOTS: u32 = 262144
+    const GI_CACHE_ACCUM_WORDS: u32 = 8
+    const GI_MAX_CLIP_PROBES: u32 = 65536
+    const GI_MAX_INTERIOR_PROBES: u32 = 16384
+    const GI_ATLAS_PROBES_X: u32 = 512
+    const GI_ATLAS_ROWS: u32 = 160                 // (65 536 + 16 384) / 512
+    const GI_IRRADIANCE_TILE: u32 = 8
+    const GI_DEPTH_TILE: u32 = 10
+    const GI_PROBE_STATE_BYTES: u64 = 48
+    const GI_SCREEN_PROBE_BYTES: u64 = 96
+    const GI_CONTROL_LIST: u32 = 128               // gi.slang's GC_LIST
+    const GI_CONTROL_WORDS: u32 = 128 + 81920
+    // The control words cleared each frame and read back: the dispatch, the count, the GS_*
+    // counts, from GI_HISTOGRAM the exposure's 64-bin histogram.
+    const GI_STATS_WORDS: u32 = 128
+    const GI_HISTOGRAM: u32 = 64
+    const EXPOSURE_BINS: u32 = 64
+    const EXPOSURE_LOG_MIN: f32 = -16.0
+    const EXPOSURE_LOG_MAX: f32 = 6.0
+    const EXPOSURE_SAMPLES_Y: u32 = 180            // gi_exposure.slang's rows
+    // Eye adaptation (PIPELINE.md, GI, Exposure): the picture's trimmed mean luminance times the
+    // exposure is brought up to EXPOSURE_KEY, by at most EXPOSURE_MAX times the game's exposure
+    // (never down: the game's own exposure holds outdoors); at EXPOSURE_SPEED per second of game
+    // time (half the way each frame while settling).
+    const EXPOSURE_KEY: f32 = 0.08
+    const EXPOSURE_MAX: f32 = 8.0
+    const EXPOSURE_SPEED: f32 = 1.5
+    // GiFrame.anchor.w (gi.slang's GI_*).
+    const GI_FLAG_ON: i32 = 1
+    const GI_FLAG_SETTLE: i32 = 2
+    // The cache's cells near the camera (m), and the blend floors: cache, world probes, screen
+    // probes (PIPELINE.md, GI, says why each).
+    const GI_CACHE_CELL: f32 = 0.25
+    const GI_CACHE_BLEND: f32 = 0.2
+    const GI_PROBE_BLEND: f32 = 0.15
+    const GI_SCREEN_BLEND: f32 = 0.12
+    const GI_SETTLE_BLEND: f32 = 0.5
+    // Reflection rays below this roughness; frames an unrequested cache entry lives; a ray's
+    // radiance limit (luminance).
+    const GI_REFLECTION_ROUGHNESS: f32 = 0.4
+    const GI_CACHE_LIFE: f32 = 60.0
+    const GI_RADIANCE_LIMIT: f32 = 16.0
+
+    // shaders/vis/gi.slang's GiFrame.
+    struct GiFrame {
+        anchor: [4]i32,
+        counts: [4]u32,
+        clip_dims: [4]u32,
+        screen: [4]u32,
+        screen_buf: [4]u32,
+        tuning: math::Vec4,
+        ray_rotation: math::Vec4,
+        tuning2: math::Vec4,
+        clip_origin: [4]math::Vec4,
+        clip_corner: [4][4]i32,
+        interior_center: [8]math::Vec4,
+        interior_axes: [24]math::Vec4,
+        interior_grid: [8][4]u32,
+        interior_info: [8][4]u32,
+        interior_count: [4]u32,
+    }
+
+    struct VisGi {
+        config: render::GiConfig = render::GiConfig{ .. },
+        select_pipeline: u64 = 0,
+        update_pipeline: u64 = 0,
+        screen_trace_pipeline: u64 = 0,
+        screen_filter_pipeline: u64 = 0,
+        gather_pipeline: u64 = 0,
+        cache_pipeline: u64 = 0,
+        exposure_pipeline: u64 = 0,
+        cache_keys: Buffer = Buffer{ .. },
+        cache: Buffer = Buffer{ .. },
+        cache_accum: Buffer = Buffer{ .. },
+        probe_state: Buffer = Buffer{ .. },
+        control: Buffer = Buffer{ .. },
+        screen: Buffer = Buffer{ .. },             // with the targets: three rows of screen probes
+        irradiance: Image = Image{ .. },
+        depth: Image = Image{ .. },
+        diffuse: Image = Image{ .. },              // with the targets
+        specular: Image = Image{ .. },
+        frames: [2]Buffer = [Buffer{ .. }, Buffer{ .. }],    // GiFrame per frame slot, host-visible
+        readback: [2]Buffer = [Buffer{ .. }, Buffer{ .. }],  // the counts per frame slot
+        recorded: [2]u64 = [0, 0],                 // the frame number each slot's counts belong to
+        counts: [16]u32 = [0; 16],                 // the newest finished frame's
+        counts_frame: u64 = 0,
+        frame: u32 = 0,                            // GI frames since the last reset: the seeds
+        reset: bool = true,                        // clear every cache and probe in the next frame
+        settling: u32 = 0,                         // frames left of render::settle
+        history: bool = false,                     // the screen probes' history rows hold a frame
+        flip: u32 = 0,                             // which history row this frame writes
+        spacing: u32 = 8,                          // screen probe spacing (px)
+        across: u32 = 0,
+        down: u32 = 0,
+        probes: u32 = 0,                           // world probes this frame (clipmaps, then Interiors)
+        exposure: f32 = 1.0,                       // eye adaptation's factor on Frame.exposure
+        exposure_time: ?f32 = null,                // the game time of the frame it was last moved at
+    }
+
+    fn create_vis_gi { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
+        let mut g = b.gpu
+        let gi = &b.vis.gi
+        let layout = b.vis.layout
+        gi.select_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_probe_select.comp.spv", layout }
+        gi.update_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_probe_update.comp.spv", layout }
+        gi.screen_trace_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_screen_trace.comp.spv", layout }
+        gi.screen_filter_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_screen_filter.comp.spv", layout }
+        gi.gather_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_gather.comp.spv", layout }
+        gi.cache_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_cache_update.comp.spv", layout }
+        gi.exposure_pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/gi_exposure.comp.spv", layout }
+        let storage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST
+        let local = vk::MEMORY_PROPERTY_DEVICE_LOCAL
+        let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
+        let slots = @as(u64, GI_CACHE_SLOTS)
+        let probes = @as(u64, GI_MAX_CLIP_PROBES + GI_MAX_INTERIOR_PROBES)
+        gi.cache_keys = try create_buffer{ vkc = &g, d = &b.dev, size = slots * 4, usage = storage, want = local, prefer = 0 }
+        gi.cache = try create_buffer{ vkc = &g, d = &b.dev, size = slots * 64, usage = storage, want = local, prefer = 0 }
+        gi.cache_accum = try create_buffer{ vkc = &g, d = &b.dev, size = slots * @as(u64, GI_CACHE_ACCUM_WORDS) * 4, usage = storage, want = local, prefer = 0 }
+        gi.probe_state = try create_buffer{ vkc = &g, d = &b.dev, size = probes * GI_PROBE_STATE_BYTES, usage = storage, want = local, prefer = 0 }
+        gi.control = try create_buffer{ vkc = &g, d = &b.dev, size = @as(u64, GI_CONTROL_WORDS) * 4,
+            usage = storage | vk::BUFFER_USAGE_INDIRECT_BUFFER | vk::BUFFER_USAGE_TRANSFER_SRC, want = local, prefer = 0 }
+        let usage = vk::IMAGE_USAGE_STORAGE | vk::IMAGE_USAGE_SAMPLED
+        gi.irradiance = try create_image{ vkc = &g, d = &b.dev, width = GI_ATLAS_PROBES_X * GI_IRRADIANCE_TILE, height = GI_ATLAS_ROWS * GI_IRRADIANCE_TILE,
+            format = vk::FORMAT_R16G16B16A16_SFLOAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        gi.depth = try create_image{ vkc = &g, d = &b.dev, width = GI_ATLAS_PROBES_X * GI_DEPTH_TILE, height = GI_ATLAS_ROWS * GI_DEPTH_TILE,
+            format = vk::FORMAT_R16G16_SFLOAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        for i in 0..FRAMES_IN_FLIGHT {
+            gi.frames[i] = try create_buffer{ vkc = &g, d = &b.dev, size = @as(u64, @size_of(GiFrame)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+            gi.readback[i] = try create_buffer{ vkc = &g, d = &b.dev, size = @as(u64, GI_STATS_WORDS) * 4, usage = vk::BUFFER_USAGE_TRANSFER_DST, want = host, prefer = vk::MEMORY_PROPERTY_HOST_CACHED }
+        }
+        let cmd = try begin_once{ vkc = &g, d = &b.dev }
+        for im in [gi.irradiance.image, gi.depth.image] {
+            record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+                image = im, new_layout = vk::IMAGE_LAYOUT_GENERAL,
+                src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
+                dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE, ..
+            } }
+        }
+        try end_once{ vkc = &g, d = &b.dev }
+        gi.reset = true
+        let si = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE
+        let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
+        let sb = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER
+        let general = vk::IMAGE_LAYOUT_GENERAL
+        for i in 0..FRAMES_IN_FLIGHT {
+            let set = b.vis.slots[i].set
+            let v = b.vis.gi
+            write_vis_buffer{ &b, set, binding = 70, kind = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, buffer = v.frames[i].buffer }
+            write_vis_buffer{ &b, set, binding = 71, kind = sb, buffer = v.cache_keys.buffer }
+            write_vis_buffer{ &b, set, binding = 72, kind = sb, buffer = v.cache.buffer }
+            write_vis_buffer{ &b, set, binding = 73, kind = sb, buffer = v.cache_accum.buffer }
+            write_vis_buffer{ &b, set, binding = 74, kind = sb, buffer = v.probe_state.buffer }
+            write_vis_buffer{ &b, set, binding = 75, kind = sb, buffer = v.control.buffer }
+            write_vis_image{ &b, set, binding = 77, element = 0, kind = si, view = v.irradiance.view, layout = general, sampler = 0 }
+            write_vis_image{ &b, set, binding = 78, element = 0, kind = si, view = v.depth.view, layout = general, sampler = 0 }
+            write_vis_image{ &b, set, binding = 79, element = 0, kind = st, view = v.irradiance.view, layout = general, sampler = 0 }
+            write_vis_image{ &b, set, binding = 80, element = 0, kind = st, view = v.depth.view, layout = general, sampler = 0 }
+        }
+    }
+
+    fn destroy_vis_gi { mut b: Backend } {
+        let mut g = b.gpu
+        let d = &b.dev
+        let gi = &b.vis.gi
+        destroy_gi_targets{ &b }
+        for p in [gi.select_pipeline, gi.update_pipeline, gi.screen_trace_pipeline, gi.screen_filter_pipeline, gi.gather_pipeline, gi.cache_pipeline, gi.exposure_pipeline] {
+            if p != 0 { vk::vkDestroyPipeline{ vk = &g, device = d.device, pipeline = p, allocator = null } }
+        }
+        for buf in [gi.cache_keys, gi.cache, gi.cache_accum, gi.probe_state, gi.control] { destroy_buffer{ vkc = &g, d, b = buf } }
+        for buf in gi.frames { destroy_buffer{ vkc = &g, d, b = buf } }
+        for buf in gi.readback { destroy_buffer{ vkc = &g, d, b = buf } }
+        destroy_image{ vkc = &g, d, im = gi.irradiance }
+        destroy_image{ vkc = &g, d, im = gi.depth }
+        let config = gi.config
+        b.vis.gi = VisGi{ config, .. }
+    }
+
+    // The screen probes' spacing at the output's height: the config's, else 8 pixels for every 720
+    // lines (the same share of the screen at any size).
+    fn find_screen_spacing { config: render::GiConfig, height: u32 } -> u32 {
+        let s = config.screen_spacing ifnull @max(@round_saturate(u32, 8.0 * @as(f32, height) / 720.0), 4)
+        return @clamp(s, 4, 64)
+    }
+
+    // The screen probes and the final gather's images at the output's size; their history starts
+    // over.
+    fn create_gi_targets { mut b: Backend } -> ! {
+        let mut g = b.gpu
+        let gi = &b.vis.gi
+        gi.spacing = find_screen_spacing{ config = gi.config, height = b.height }
+        gi.across = (b.width + gi.spacing - 1) / gi.spacing
+        gi.down = (b.height + gi.spacing - 1) / gi.spacing
+        gi.history = false
+        let n = @as(u64, gi.across * gi.down)
+        gi.screen = try create_buffer{ vkc = &g, d = &b.dev, size = n * 3 * GI_SCREEN_PROBE_BYTES,
+            usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
+        let usage = vk::IMAGE_USAGE_STORAGE | vk::IMAGE_USAGE_SAMPLED
+        gi.diffuse = try create_image{ vkc = &g, d = &b.dev, width = b.width, height = b.height, format = HDR_FORMAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        gi.specular = try create_image{ vkc = &g, d = &b.dev, width = b.width, height = b.height, format = HDR_FORMAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
+        let cmd = try begin_once{ vkc = &g, d = &b.dev }
+        vk::vkCmdFillBuffer{ vk = &g, cmd, dst = gi.screen.buffer, offset = 0, size = n * 3 * GI_SCREEN_PROBE_BYTES, data = 0 }
+        for im in [gi.diffuse.image, gi.specular.image] {
+            record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+                image = im, new_layout = vk::IMAGE_LAYOUT_GENERAL,
+                src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
+                dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE, ..
+            } }
+        }
+        try end_once{ vkc = &g, d = &b.dev }
+        let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
+        let general = vk::IMAGE_LAYOUT_GENERAL
+        for i in 0..FRAMES_IN_FLIGHT {
+            let set = b.vis.slots[i].set
+            let v = b.vis.gi
+            write_vis_buffer{ &b, set, binding = 76, kind = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER, buffer = v.screen.buffer }
+            write_vis_image{ &b, set, binding = 81, element = 0, kind = st, view = v.diffuse.view, layout = general, sampler = 0 }
+            write_vis_image{ &b, set, binding = 82, element = 0, kind = st, view = v.specular.view, layout = general, sampler = 0 }
+        }
+    }
+
+    fn destroy_gi_targets { mut b: Backend } {
+        let mut g = b.gpu
+        let d = &b.dev
+        let gi = &b.vis.gi
+        destroy_buffer{ vkc = &g, d, b = gi.screen }
+        destroy_image{ vkc = &g, d, im = gi.diffuse }
+        destroy_image{ vkc = &g, d, im = gi.specular }
+        gi.screen = Buffer{ .. }
+        gi.diffuse = Image{ .. }
+        gi.specular = Image{ .. }
+    }
+
+    // ---- per frame
+
+    // A u32 hash (PCG's output function over a mixed state).
+    fn hash_gi { x: u32 } -> u32 {
+        let state = x *% 747796405 +% 2891336453
+        let word = ((state >> ((state >> 28) + 4)) ^ state) *% 277803737
+        return (word >> 22) ^ word
+    }
+
+    fn hash_unit { x: u32 } -> f32 { return @as(f32, hash_gi{ x } >> 8) / 16777216.0 }
+
+    // The frame's world probe rays' rotation: a uniformly random rotation (Shoemake 1992) from
+    // the GI frame number: the same frames turn the same way in every run.
+    fn find_ray_rotation { frame: u32 } -> math::Vec4 {
+        let u1 = hash_unit{ x = frame *% 3 +% 1 }
+        let u2 = hash_unit{ x = frame *% 3 +% 2 }
+        let u3 = hash_unit{ x = frame *% 3 +% 3 }
+        let a = math::sqrtf{ x = 1.0 - u1 }
+        let c = math::sqrtf{ x = u1 }
+        let t2 = math::TAU * u2
+        let t3 = math::TAU * u3
+        return v4{ x = a * math::sinf{ x = t2 }, y = a * math::cosf{ x = t2 }, z = c * math::sinf{ x = t3 }, w = c * math::cosf{ x = t3 } }
+    }
+
+    // The visibility path's Globals without the forward-era interior stand-ins (Frame.interior's
+    // dimming of the sun, the sky light and the fog; Frame.ambient): GI lights interiors. The
+    // slot's Globals were written by draw_frame (frame.ctx) just before.
+    fn write_outdoor_globals { mut b: Backend, frame: render::Frame, slot: u32 } {
+        let p = b.slots[slot].globals.mapped ifnull { return }
+        let gl = @cast(*mut Globals, p)
+        gl.cam_params.w = 0.0
+        gl.sun_dir.w = frame.sun.intensity
+        gl.sky_zenith.w = 1.0
+        gl.fog_color.w = frame.fog.density
+        gl.ambient.x = 0.0
+        gl.ambient.y = 0.0
+        gl.ambient.z = 0.0
+        gl.sky_horizon.w = frame.exposure * b.vis.gi.exposure
+    }
+
+    // Eye adaptation (PIPELINE.md, GI, Exposure): the slot's last frame's measure (its fence was
+    // waited for: two frames back) moves the factor toward what brings the picture's trimmed mean
+    // luminance to EXPOSURE_KEY, between 1 and EXPOSURE_MAX.
+    fn adapt_exposure { mut b: Backend, frame: render::Frame, slot: u32 } {
+        let gi = &b.vis.gi
+        if not gi.config.on { gi.exposure = 1.0; return }
+        if gi.reset {
+            gi.exposure = 1.0
+            gi.recorded = [0, 0]
+            gi.exposure_time = null
+            return
+        }
+        if gi.recorded[slot] == 0 { return }
+        let p = gi.readback[slot].mapped ifnull { return }
+        let w = @slice(@cast(*mut u32, p), @as(usize, GI_STATS_WORDS))
+        let mean = math::powf{ x = 2.0, y = find_trimmed_log_mean{ bins = w[GI_HISTOGRAM..GI_HISTOGRAM + EXPOSURE_BINS] } } * @max(frame.exposure, 1e-4)
+        let target = math::clamp{ x = EXPOSURE_KEY / @max(mean, 1e-6), lo = 1.0, hi = EXPOSURE_MAX }
+        let dt = if gi.exposure_time is some{ value = t } { math::clamp{ x = frame.time - t, lo = 0.0, hi = 0.1 } } else { 0.0 }
+        let k = if gi.settling > 0 { 0.5 } else { 1.0 - math::expf{ x = -dt * EXPOSURE_SPEED } }
+        gi.exposure = gi.exposure + (target - gi.exposure) * k
+        gi.exposure_time = frame.time
+    }
+
+    // The histogram's mean log2 luminance between its 50th and 95th percentiles.
+    fn find_trimmed_log_mean { bins: []u32 } -> f32 {
+        let mut total: f32 = 0.0
+        for n in bins { total = total + @as(f32, n) }
+        let lo = total * 0.5
+        let hi = total * 0.95
+        let mut seen: f32 = 0.0
+        let mut sum: f32 = 0.0
+        let mut weight: f32 = 0.0
+        for n at k in bins {
+            let from = @max(seen, lo)
+            let to = @min(seen + @as(f32, n), hi)
+            if to > from {
+                let centre = EXPOSURE_LOG_MIN + (@as(f32, k) + 0.5) / @as(f32, EXPOSURE_BINS) * (EXPOSURE_LOG_MAX - EXPOSURE_LOG_MIN)
+                sum = sum + centre * (to - from)
+                weight = weight + (to - from)
+            }
+            seen = seen + @as(f32, n)
+        }
+        return if weight > 0.0 { sum / weight } else { EXPOSURE_LOG_MIN }
+    }
+
+    // A volume's probe grid: probes along each axis at most `spacing` apart, corners included.
+    fn find_interior_dims { v: render::InteriorVolume, spacing: f32 } -> [3]u32 {
+        let h = [v.half.x, v.half.y, v.half.z]
+        let mut n: [3]u32 = [2, 2, 2]
+        for a in 0..3 { n[a] = @max(@round_saturate(u32, math::ceilf{ x = 2.0 * h[a] / spacing }) + 1, 2) }
+        return n
+    }
+
+    // Each Interior volume's grid at the config's spacing, widened (by 5 % steps) until all of
+    // them fit GI_MAX_INTERIOR_PROBES.
+    fn find_interior_spacing { config: render::GiConfig, volumes: []render::InteriorVolume } -> f32 {
+        let mut spacing = @max(config.interior_spacing, 0.1)
+        for _ in 0..200 {
+            let mut total: u32 = 0
+            for v in volumes {
+                let n = find_interior_dims{ v, spacing }
+                total = total + n[0] * n[1] * n[2]
+            }
+            if total <= GI_MAX_INTERIOR_PROBES { return spacing }
+            spacing = spacing * 1.05
+        }
+        return spacing
+    }
+
+    // The frame's GiFrame into slot `slot`, and the visibility path's outdoor Globals; the GI
+    // frame advances.
+    fn write_gi_frame { mut b: Backend, frame: render::Frame, slot: u32 } {
+        adapt_exposure{ &b, frame, slot }
+        write_outdoor_globals{ &b, frame, slot }
+        let gi = &b.vis.gi
+        let c = gi.config
+        let rt = b.vis.rt
+        if gi.reset {
+            gi.frame = 0
+            gi.history = false
+        }
+        let mut f: GiFrame
+        let mut flags: i32 = 0
+        if c.on { flags = flags | GI_FLAG_ON }
+        if gi.settling > 0 { flags = flags | GI_FLAG_SETTLE }
+        f.anchor = [rt.anchor_cx, rt.anchor_cy, @as(i32, gi.frame), flags]
+        // The clipmaps: cascade k's spacing is clip_spacing x 2^k; its corner probe the camera's
+        // probe less half the cascade, every index a whole number of spacings from the world's
+        // origin (f64 through the cells), so the probes never swim.
+        let cascades = @clamp(c.cascades, 1, 4)
+        let across = @clamp(c.clip_probes, 2, 64)
+        let mut layers = @clamp(c.clip_layers, 2, 64)
+        while cascades * across * across * layers > GI_MAX_CLIP_PROBES and layers > 2 { layers = layers - 1 }
+        let clip_probes = cascades * across * across * layers
+        f.clip_dims = [across, across, layers, cascades]
+        let cell = @as(f64, world::CELL_SIZE)
+        let cam = frame.camera.pos
+        let wx = @as(f64, cam.cx) * cell + @as(f64, cam.x)
+        let wy = @as(f64, cam.cy) * cell + @as(f64, cam.y)
+        let wz = @as(f64, cam.z)
+        let ax = @as(f64, rt.anchor_cx) * cell
+        let ay = @as(f64, rt.anchor_cy) * cell
+        for k in 0..4 {
+            f.clip_origin[k] = v4{ x = 0.0, y = 0.0, z = 0.0, w = 1.0 }
+            f.clip_corner[k] = [0, 0, 0, 0]
+        }
+        for k in 0..cascades {
+            let s = @as(f64, @max(c.clip_spacing, 0.05)) * @as(f64, @as(u32, 1) << k)
+            let ix = floor_i64{ x = wx / s } - @as(i64, across / 2)
+            let iy = floor_i64{ x = wy / s } - @as(i64, across / 2)
+            let iz = floor_i64{ x = wz / s } - @as(i64, layers / 2)
+            f.clip_corner[k] = [@as(i32, ix), @as(i32, iy), @as(i32, iz), 0]
+            f.clip_origin[k] = v4{
+                x = @as(f32, @as(f64, ix) * s - ax), y = @as(f32, @as(f64, iy) * s - ay), z = @as(f32, @as(f64, iz) * s), w = @as(f32, s),
+            }
+        }
+        // The Interior volumes.
+        let volumes = frame.interiors[..@min(frame.interiors.len, @as(usize, render::MAX_INTERIORS))]
+        let spacing = find_interior_spacing{ config = c, volumes }
+        let mut first: u32 = 0
+        for k in 0..8 {
+            f.interior_center[k] = v4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 }
+            f.interior_grid[k] = [0, 0, 0, 0]
+            f.interior_info[k] = [0, 0, 0, 0]
+        }
+        for k in 0..24 { f.interior_axes[k] = v4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 } }
+        for v at i in volumes {
+            let center = find_rt_position{ rt, p = v.center }
+            f.interior_center[i] = v4{ x = center.x, y = center.y, z = center.z, w = 0.0 }
+            let ax_x = math::quat::rotate{ q = v.rot, v = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } }
+            let ax_y = math::quat::rotate{ q = v.rot, v = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 } }
+            let ax_z = math::quat::rotate{ q = v.rot, v = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 } }
+            f.interior_axes[i * 3] = v4{ x = ax_x.x, y = ax_x.y, z = ax_x.z, w = v.half.x }
+            f.interior_axes[i * 3 + 1] = v4{ x = ax_y.x, y = ax_y.y, z = ax_y.z, w = v.half.y }
+            f.interior_axes[i * 3 + 2] = v4{ x = ax_z.x, y = ax_z.y, z = ax_z.z, w = v.half.z }
+            let n = find_interior_dims{ v, spacing }
+            f.interior_grid[i] = [n[0], n[1], n[2], first]
+            f.interior_info[i] = [@as(u32, v.openings), hash_volume{ v, n }, 0, 0]
+            first = first + n[0] * n[1] * n[2]
+        }
+        f.interior_count = [@as(u32, volumes.len), 0, 0, 0]
+        gi.probes = clip_probes + first
+        f.counts = [clip_probes, gi.probes, @clamp(c.probe_rays, 8, 64), if gi.settling > 0 { 1 } else { @max(c.probe_period, 1) }]
+        // The screen probes: this frame's rows first, then the history rows, alternating.
+        let n = gi.across * gi.down
+        let write = if gi.flip == 0 { n } else { 2 * n }
+        let read = if gi.flip == 0 { 2 * n } else { n }
+        f.screen = [gi.spacing, gi.across, gi.down, @clamp(c.screen_rays, 8, 64)]
+        f.screen_buf = [0, read, write, if gi.history { 1 } else { 0 }]
+        // Settling: the first half carries the light a bounce further every frame or two (blend
+        // floors GI_SETTLE_BLEND), the second smooths it with the running floors.
+        let fast = gi.settling > 0 and gi.settling > c.settle_frames / 2
+        let k = GI_SETTLE_BLEND
+        f.tuning = if fast { v4{ x = GI_CACHE_CELL, y = k, z = k, w = k } } else { v4{ x = GI_CACHE_CELL, y = GI_CACHE_BLEND, z = GI_PROBE_BLEND, w = GI_SCREEN_BLEND } }
+        f.ray_rotation = find_ray_rotation{ frame = gi.frame }
+        f.tuning2 = v4{ x = GI_REFLECTION_ROUGHNESS, y = render::INTERIOR_OPENING_BLEND, z = GI_CACHE_LIFE, w = GI_RADIANCE_LIMIT }
+        if gi.frames[slot].mapped is some{ value = m } { @cast(*mut GiFrame, m).* = f }
+    }
+
+    // A volume's identity: a hash of its cell, its place to the millimetre, its extents and its
+    // grid.
+    fn hash_volume { v: render::InteriorVolume, n: [3]u32 } -> u32 {
+        let words: [10]u32 = [
+            @trunc(u32, v.center.cx), @trunc(u32, v.center.cy),
+            @trunc(u32, @as(i32, v.center.x * 1000.0)), @trunc(u32, @as(i32, v.center.y * 1000.0)), @trunc(u32, @as(i32, v.center.z * 1000.0)),
+            @trunc(u32, @as(i32, v.half.x * 1000.0)), @trunc(u32, @as(i32, v.half.y * 1000.0)), @trunc(u32, @as(i32, v.half.z * 1000.0)),
+            n[0] | (n[1] << 10), n[2] | (@as(u32, v.openings) << 10),
+        ]
+        let mut h: u32 = 0x811c9dc5
+        for w in words { h = hash_gi{ x = h ^ w } }
+        return h
+    }
+
+    // The GI passes of frame slot `slot` (PIPELINE.md, GI, Order): after the G-buffer and the
+    // atmosphere, before the lighting. Without GI, none (the lighting takes the sky light).
+    fn record_gi { mut b: Backend, cmd: u64, set: u64, slot: u32 } {
+        let mut g = b.gpu
+        let gi = b.vis.gi
+        if not gi.config.on { return }
+        let cs = vk::PIPELINE_STAGE_2_COMPUTE_SHADER
+        let rw = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE
+        // Last frame's passes read and wrote what this frame clears and rewrites.
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = cs | vk::PIPELINE_STAGE_2_FRAGMENT_SHADER | vk::PIPELINE_STAGE_2_DRAW_INDIRECT | vk::PIPELINE_STAGE_2_ALL_TRANSFER,
+            src_access = vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_TRANSFER_READ | vk::ACCESS_2_INDIRECT_COMMAND_READ,
+            dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE,
+        }
+        if gi.reset {
+            // The defined starting state (the shot rule): no cache entry, no probe, no history.
+            vk::vkCmdFillBuffer{ vk = &g, cmd, dst = gi.cache_keys.buffer, offset = 0, size = gi.cache_keys.size, data = 0 }
+            vk::vkCmdFillBuffer{ vk = &g, cmd, dst = gi.cache.buffer, offset = 0, size = gi.cache.size, data = 0 }
+            vk::vkCmdFillBuffer{ vk = &g, cmd, dst = gi.cache_accum.buffer, offset = 0, size = gi.cache_accum.size, data = 0 }
+            vk::vkCmdFillBuffer{ vk = &g, cmd, dst = gi.probe_state.buffer, offset = 0, size = gi.probe_state.size, data = 0 }
+            vk::vkCmdFillBuffer{ vk = &g, cmd, dst = gi.screen.buffer, offset = 0, size = gi.screen.size, data = 0 }
+            b.vis.gi.reset = false
+        }
+        let mut words: [128]u32 = [0; 128]
+        words[1] = 1
+        words[2] = 1
+        vk::vkCmdUpdateBuffer{ vk = &g, cmd, dst = gi.control.buffer, offset = 0, size = @as(u64, GI_STATS_WORDS) * 4, data = @cast(*u8, &words[0]) }
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            dst_stage = cs, dst_access = rw,
+        }
+        let t_select = begin_pass_time{ &b, cmd, name = "gi_select" }
+        bind_vis_compute{ &b, cmd, pipeline = gi.select_pipeline, set }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (gi.probes + 63) / 64, group_count_y = 1, group_count_z = 1 }
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE,
+            dst_stage = cs | vk::PIPELINE_STAGE_2_DRAW_INDIRECT, dst_access = rw | vk::ACCESS_2_INDIRECT_COMMAND_READ,
+        }
+        end_pass_time{ &b, cmd, scope = t_select }
+        let t_probes = begin_pass_time{ &b, cmd, name = "gi_probes" }
+        bind_vis_compute{ &b, cmd, pipeline = gi.update_pipeline, set }
+        vk::vkCmdDispatchIndirect{ vk = &g, cmd, buffer = gi.control.buffer, offset = 0 }
+        record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = rw }
+        end_pass_time{ &b, cmd, scope = t_probes }
+        let t_trace = begin_pass_time{ &b, cmd, name = "gi_screen_trace" }
+        bind_vis_compute{ &b, cmd, pipeline = gi.screen_trace_pipeline, set }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = gi.across, group_count_y = gi.down, group_count_z = 1 }
+        record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = rw }
+        end_pass_time{ &b, cmd, scope = t_trace }
+        let t_filter = begin_pass_time{ &b, cmd, name = "gi_screen_filter" }
+        bind_vis_compute{ &b, cmd, pipeline = gi.screen_filter_pipeline, set }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (gi.across + 7) / 8, group_count_y = (gi.down + 7) / 8, group_count_z = 1 }
+        record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = rw }
+        end_pass_time{ &b, cmd, scope = t_filter }
+        let t_gather = begin_pass_time{ &b, cmd, name = "gi_gather" }
+        bind_vis_compute{ &b, cmd, pipeline = gi.gather_pipeline, set }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.width + 7) / 8, group_count_y = (b.height + 7) / 8, group_count_z = 1 }
+        record_memory_barrier{ vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE, dst_stage = cs, dst_access = rw }
+        end_pass_time{ &b, cmd, scope = t_gather }
+        let t_cache = begin_pass_time{ &b, cmd, name = "gi_cache" }
+        bind_vis_compute{ &b, cmd, pipeline = gi.cache_pipeline, set }
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = GI_CACHE_SLOTS / 64, group_count_y = 1, group_count_z = 1 }
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE,
+            dst_stage = cs | vk::PIPELINE_STAGE_2_FRAGMENT_SHADER | vk::PIPELINE_STAGE_2_ALL_TRANSFER,
+            dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_TRANSFER_READ,
+        }
+        end_pass_time{ &b, cmd, scope = t_cache }
+        let v = &b.vis.gi
+        v.frame = v.frame + 1
+        v.history = true
+        v.flip = 1 - v.flip
+        if v.settling > 0 { v.settling = v.settling - 1 }
+    }
+
+    // The exposure pass (after the transparents: the finished picture), then the frame's counts
+    // and measure into the slot's read-back buffer.
+    fn record_gi_exposure { mut b: Backend, cmd: u64, set: u64, slot: u32 } {
+        let mut g = b.gpu
+        let gi = b.vis.gi
+        if not gi.config.on { return }
+        let cs = vk::PIPELINE_STAGE_2_COMPUTE_SHADER
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = cs | vk::PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT, src_access = vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_COLOR_ATTACHMENT_WRITE,
+            dst_stage = cs, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
+        }
+        let t = begin_pass_time{ &b, cmd, name = "exposure" }
+        bind_vis_compute{ &b, cmd, pipeline = gi.exposure_pipeline, set }
+        let step = @max(b.height / EXPOSURE_SAMPLES_Y, 1)
+        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (b.height + step - 1) / step, group_count_y = 1, group_count_z = 1 }
+        end_pass_time{ &b, cmd, scope = t }
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = cs, src_access = vk::ACCESS_2_SHADER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_READ,
+        }
+        let region = vk::BufferCopy{ size = @as(u64, GI_STATS_WORDS) * 4, .. }
+        vk::vkCmdCopyBuffer{ vk = &g, cmd, src = gi.control.buffer, dst = gi.readback[slot].buffer, region_count = 1, regions = &region }
+        record_buffer_barrier{
+            vkc = &g, cmd, buffer = gi.readback[slot].buffer, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_HOST, dst_access = vk::ACCESS_2_HOST_READ,
+        }
+        b.vis.gi.recorded[slot] = b.frames_drawn + 1
+    }
+
+    // render::settle (the shot rule, PIPELINE.md, GI): GI's caches, probes and history cleared,
+    // then Config.gi.settle_frames frames of `frame` drawn with every world probe updated each
+    // frame and the seeds counted from 0. Nothing on the forward path or with GI off.
+    fn settle_gi { mut b: Backend, frame: render::Frame } -> ! {
+        // settle_frames 0: shots show the running state (the long-run checks).
+        if not b.vis.on or not b.vis.gi.config.on or b.vis.gi.config.settle_frames == 0 { return }
+        b.vis.gi.reset = true
+        b.vis.gi.settling = b.vis.gi.config.settle_frames
+        for _ in 0..b.vis.gi.config.settle_frames { try draw_frame{ &b, frame } }
+        b.vis.gi.settling = 0
+    }
+
+    // The newest finished frame's GI counts into `s` (render::read_stats).
+    fn add_gi_stats { mut b: Backend, mut s: render::Stats } {
+        let mut g = b.gpu
+        for k in 0..FRAMES_IN_FLIGHT {
+            let recorded = b.vis.gi.recorded[k]
+            if recorded == 0 or recorded <= b.vis.gi.counts_frame { continue }
+            if vk::vkGetFenceStatus{ vk = &g, device = b.dev.device, fence = b.slots[k].fence } != vk::SUCCESS { continue }
+            let p = b.vis.gi.readback[k].mapped ifnull { continue }
+            let w = @slice(@cast(*mut u32, p), @as(usize, GI_STATS_WORDS))
+            for i in 0..16 { b.vis.gi.counts[i] = w[i] }
+            b.vis.gi.counts_frame = recorded
+        }
+        let w = b.vis.gi.counts
+        s.gi_probes_updated = w[3]
+        s.gi_probe_rays = w[8]
+        s.gi_screen_rays = w[9]
+        s.gi_cache_rays = w[10]
+        s.gi_reflection_rays = w[11]
+        s.gi_cache_entries = w[13]
+        s.gi_cache_full = w[14]
+    }
+}

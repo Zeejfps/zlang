@@ -6,13 +6,18 @@
 // `scale` meters per tile (each set's authored tile), `triplanar` projects from three axes where
 // the ground is steep (rock faces; the gentler materials stay planar and cheap), `sharpness` the
 // height blend between neighbours: 1 a plain crossfade, higher a narrower edge led by the
-// texture's height (orm alpha): stones and rock poke through, grass and soil fade.
+// texture's height (orm alpha): stones and rock poke through, grass and soil fade. `color` (sRGB)
+// tints the texture, `roughness` scales its roughness, `steep` (degrees) is the slope from which
+// the layer covers the ground whatever the paint says (rock on cliffs: the paint is 0.5 m a texel
+// seen from above and would stretch down a face; the shader knows the slope per pixel).
+// The terrain shading model and the index map: engine/render_vk/PIPELINE.md, Terrain.
 //
 // IDs: #7040-#7044 (terrain uses #7000-#7fff).
 
 terrain_layer #7040 terrain_layer_grass {
     material = 0
     texture = "grass"
+    color = (0.66, 0.73, 0.86)
     scale = 2.0
     triplanar = false
     sharpness = 4.0
@@ -21,30 +26,35 @@ terrain_layer #7040 terrain_layer_grass {
 terrain_layer #7041 terrain_layer_rock {
     material = 1
     texture = "rock"
+    color = (0.72, 0.70, 0.68)
     scale = 4.0
     triplanar = true
     sharpness = 8.0
+    steep = 40.0
 }
 
 terrain_layer #7042 terrain_layer_path {
     material = 2
     texture = "dirt"
+    color = (0.58, 0.62, 0.80)
     scale = 2.0
     triplanar = false
     sharpness = 3.0
 }
 
-terrain_layer #7043 terrain_layer_gravel {
+terrain_layer #7043 terrain_layer_gravel {   // the pads: packed earth, worn pale (the gravel set read as a heap of stones)
     material = 3
-    texture = "gravel"
-    scale = 1.5
+    texture = "dirt"
+    color = (0.90, 0.86, 1.00)
+    scale = 3.0
     triplanar = false
-    sharpness = 6.0
+    sharpness = 5.0
 }
 
 terrain_layer #7044 terrain_layer_forest_floor {
     material = 4
     texture = "forest_floor"
+    color = (0.68, 0.84, 0.80)
     scale = 2.0
     triplanar = false
     sharpness = 3.0

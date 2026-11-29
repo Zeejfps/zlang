@@ -2,7 +2,8 @@
 // G-buffer and the depth -> HDR, through surface_lighting.slang (the one lighting code, shared
 // with the transparent pass): the sun (sun_shadow.slang's visibility), the light grid's point
 // lights (lights.slang) with ray-traced shadows (a budget of the most important per pixel,
-// find_light_shadow), the ambient (ambient.slang), each through the shading model's response
+// find_light_shadow), the indirect light (GI's final gather, gi_gather.slang: gi_diffuse and
+// gi_specular; without GI the ambient, ambient.slang), each through the shading model's response
 // (shading.slang); then the emission, and the fog (sky.slang). A viewmodel's pixel
 // (viewmodel.slang) is lit at its world body's place (the same triangle point there), seen
 // along its own ray. Writes alpha 0: the transparent pass raises it to its reactive mask. Where nothing was drawn, the sky
@@ -19,6 +20,22 @@
 #include "viewmodel.slang"
 #include "debug_view.slang"
 #include "visibility.slang"
+#include "gi.slang"
+
+// GI's final gather (gi_gather.slang): the pixel's diffuse and specular indirect light.
+[[vk::binding(81, 0)]] [vk::image_format("rgba16f")] RWTexture2D<float4> gi_diffuse;
+[[vk::binding(82, 0)]] [vk::image_format("rgba16f")] RWTexture2D<float4> gi_specular;
+
+// The pixel's indirect light: GI's final gather; without GI the ambient (the sky light).
+Ambient find_pixel_ambient(uint2 px, float3 p, Surface s, float3 v) {
+    if (!is_gi_on()) {
+        return find_ambient(p, s.normal, v, s.roughness);
+    }
+    Ambient a;
+    a.diffuse = gi_diffuse[px].rgb;
+    a.specular = gi_specular[px].rgb;
+    return a;
+}
 
 // rt_depth_error: a primary ray's distance matches the raster depth's within 2 mm + 0.05 %
 // (the depth's 22 bits are 2^-13 of the distance, 0.012 %); a pixel is a silhouette when a
@@ -168,7 +185,11 @@ uint3 light_pixel(uint2 px) {
     float dist = g.cam_params.x;
     if (vid == NO_ID) {
         float3 dir = find_camera_ray(pixel);
-        c = view == DEBUG_NONE || view == DEBUG_REACTIVE ? find_sky_color(dir, pixel) : show_debug(float3(0.02, 0.02, 0.03));
+        bool lit_view = view == DEBUG_NONE || view == DEBUG_REACTIVE || view == DEBUG_GI_ONLY || view == DEBUG_DIRECT_ONLY;
+        c = lit_view ? find_sky_color(dir, pixel) : show_debug(float3(0.02, 0.02, 0.03));
+        if (view == DEBUG_GI_PROBES) {
+            c = show_debug(show_gi_probes(dir, g.cam_params.x, float3(0.02, 0.02, 0.03)));
+        }
         if (view == DEBUG_VIEWMODEL || view == DEBUG_TRANSPARENT_OVERDRAW) {
             c = float3(0.0, 0.0, 0.0);
         }
@@ -221,8 +242,23 @@ uint3 light_pixel(uint2 px) {
         if ((vf.rt.x & (RT_SUN_RAY | RT_LIGHT_RAY)) != 0) {
             rcv = make_shadow_receiver(vid, pixel, geometric);
         }
-        if (view == DEBUG_NONE || view == DEBUG_REACTIVE) {
-            c = apply_fog(shade_point(s, p, v, geometric, rcv), seen);
+        if (view == DEBUG_NONE || view == DEBUG_REACTIVE || view == DEBUG_GI_ONLY || view == DEBUG_DIRECT_ONLY) {
+            Ambient a = find_pixel_ambient(px, p, s, v);
+            if (view == DEBUG_DIRECT_ONLY) {
+                a.diffuse = 0.0;
+                a.specular = 0.0;
+            }
+            c = apply_fog(shade_point_with(s, p, v, geometric, rcv, a, view != DEBUG_GI_ONLY), seen);
+        } else if (view == DEBUG_GI) {
+            c = show_debug(gi_diffuse[px].rgb);
+        } else if (view == DEBUG_RADIANCE_CACHE) {
+            // The triangle's own point (not the depth's): the cell a ray hitting it requests.
+            c = show_debug(show_radiance_cache(rcv.position, dot(geometric, v) >= 0.0 ? geometric : -geometric, s.albedo));
+        } else if (view == DEBUG_SCREEN_PROBES) {
+            c = show_debug(show_screen_probe(px, s.normal));
+        } else if (view == DEBUG_GI_PROBES) {
+            float3 dim = s.albedo * (0.15 + 0.25 * saturate(dot(s.normal, g.sun_dir.xyz)));
+            c = show_debug(show_gi_probes(-v, dist, dim));
         } else if (view == DEBUG_VIEWMODEL) {
             c = show_debug(warped ? float3(0.75, 0.75, 0.75) : float3(0.0, 0.0, 0.0));
         } else if (view == DEBUG_TRANSPARENT_OVERDRAW) {

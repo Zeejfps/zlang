@@ -19,6 +19,10 @@ namespace terrain {
         terrain: world::Terrain,          // views `fields`
         fields: []mut world::Heightfield,
         placements: []mut Placement,      // in rule order (the records' file order)
+        // The index map's second half (README.md, Index map): per field, 257 x 257 in its
+        // layout, the second material << 8 | its share 0..255; 0 (none) for a cell without a
+        // `blend` file. Field k's at [k * 257 * 257 ..].
+        blend: []mut u16,
     }
 
     fn load_terrain(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, set: data::RecordSet } -> !Loaded {
@@ -26,24 +30,32 @@ namespace terrain {
         let mut at: usize = 0
         while data::next_of_kind{ set, kind = "terrain", &at } != null { cells = cells + 1 }
         let fields = try alloc::make(world::Heightfield, S){ realloc, &heap, count = cells }
+        let n2 = @as(usize, world::TERRAIN_SAMPLES * world::TERRAIN_SAMPLES)
+        let blend = alloc::make(u16, S){ realloc, &heap, count = cells * n2 } iferr err{ error } {
+            _ = alloc::resize(world::Heightfield, S){ realloc, &heap, mem = fields, count = 0 }
+            return error
+        }
+        slice::fill(u16){ s = blend, v = 0 }
         let mut done: usize = 0
-        read_fields(S){ &fs, realloc, &heap, set, fields, n = &done } iferr err{ error } {
+        read_fields(S){ &fs, realloc, &heap, set, fields, blend, n = &done } iferr err{ error } {
             free_field_arrays(S){ realloc, &heap, fields = fields[..done] }
             _ = alloc::resize(world::Heightfield, S){ realloc, &heap, mem = fields, count = 0 }
+            _ = alloc::resize(u16, S){ realloc, &heap, mem = blend, count = 0 }
             return error
         }
         let terrain = world::Terrain{ fields }
         let placements = expand_rules(S){ realloc, &heap, set, terrain } iferr err{ error } {
             free_field_arrays(S){ realloc, &heap, fields }
             _ = alloc::resize(world::Heightfield, S){ realloc, &heap, mem = fields, count = 0 }
+            _ = alloc::resize(u16, S){ realloc, &heap, mem = blend, count = 0 }
             return error
         }
-        return Loaded{ terrain, fields, placements }
+        return Loaded{ terrain, fields, placements, blend }
     }
 
-    // Fills `fields` from the terrain records in order; `n` counts the ones done, so a failure
-    // frees exactly those.
-    fn read_fields(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, set: data::RecordSet, fields: []mut world::Heightfield, mut n: usize } -> ! {
+    // Fills `fields` (and `blend`, a field's 257 x 257 at a time) from the terrain records in
+    // order; `n` counts the ones done, so a failure frees exactly those.
+    fn read_fields(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, set: data::RecordSet, fields: []mut world::Heightfield, blend: []mut u16, mut n: usize } -> ! {
         let mut at: usize = 0
         while true {
             let rec = data::next_of_kind{ set, kind = "terrain", &at } ifnull { break }
@@ -62,6 +74,15 @@ namespace terrain {
                 let file = try data::get_string{ rec, field = "materials" }
                 materials = read_materials(S){ &fs, realloc, &heap, rec, file } iferr err{ error } {
                     _ = alloc::resize(u16, S){ realloc, &heap, mem = heights, count = 0 }
+                    return error
+                }
+            }
+            if data::has_field{ rec, field = "blend" } {
+                let file = try data::get_string{ rec, field = "blend" }
+                let n2 = @as(usize, world::TERRAIN_SAMPLES * world::TERRAIN_SAMPLES)
+                read_blend(S){ &fs, realloc, &heap, rec, file, out = blend[n * n2..(n + 1) * n2] } iferr err{ error } {
+                    _ = alloc::resize(u16, S){ realloc, &heap, mem = heights, count = 0 }
+                    if materials.len != 0 { _ = alloc::resize(u8, S){ realloc, &heap, mem = materials, count = 0 } }
                     return error
                 }
             }
@@ -127,6 +148,19 @@ namespace terrain {
             }
         }
         return out
+    }
+
+    // The blend PNG (16-bit gray: second material << 8 | share) into `out`, in field order.
+    fn read_blend(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, rec: data::Record, file: []u8, out: []mut u16 } -> ! {
+        let image = try read_image(S){ &fs, realloc, &heap, rec, file, format = png::Format::gray16 }
+        defer png::free_decoded(S){ realloc, &heap, image }
+        let n = @as(usize, world::TERRAIN_SAMPLES)
+        for j in 0..n {
+            let r = n - 1 - j
+            for i in 0..n {
+                out[j * n + i] = png::read_gray16{ image, x = @as(u32, i), y = @as(u32, r) }
+            }
+        }
     }
 
     fn read_materials(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, rec: data::Record, file: []u8 } -> ![]mut u8 {
@@ -279,5 +313,6 @@ namespace terrain {
         free_field_arrays(S){ realloc, &heap, fields = loaded.fields }
         _ = alloc::resize(world::Heightfield, S){ realloc, &heap, mem = loaded.fields, count = 0 }
         if loaded.placements.len != 0 { _ = alloc::resize(Placement, S){ realloc, &heap, mem = loaded.placements, count = 0 } }
+        if loaded.blend.len != 0 { _ = alloc::resize(u16, S){ realloc, &heap, mem = loaded.blend, count = 0 } }
     }
 }

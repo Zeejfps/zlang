@@ -37,11 +37,14 @@ namespace view {
     error missing_texture{ path: []u8, build: []u8 }
     error bad_texture_file{ path: []u8, why: []u8 }
     error missing_node{ model: []u8, node: []u8, field: []u8 }
+    // The terrain's layers must cover every material ID from 0 to the highest one
+    // (content/terrain/layers.rec): the index map names them by number.
+    error missing_terrain_layer{ material: u8 }
 
-    // A detail texture set (a material record's `detail`), uploaded once: its three textures and
-    // the means its factors are divided by, so a detail averages 1 over the vertex colour and the
-    // record's roughness stays its roughness.
-    struct Detail { name: []u8, color: render::TextureId, normal: render::TextureId, orm: render::TextureId, mean: math::Vec3, roughness: f32, occlusion: f32 }
+    // A detail texture set (a material record's `detail`, a terrain layer's `texture`), uploaded
+    // once: its three textures and the means its factors are divided by, so a detail averages 1
+    // over the vertex colour and the record's roughness stays its roughness.
+    struct Detail { name: []u8, color: render::TextureId, normal: render::TextureId, orm: render::TextureId, mean: math::Vec3, roughness: f32 }
 
     // A material record, uploaded.
     struct Uploaded { record: data::Id, material: render::MaterialId }
@@ -123,12 +126,8 @@ namespace view {
         return LoadedTexture{ id, mean }
     }
 
-    // An ORM texture whose occlusion averages less is broken (an unpainted AO channel reads 0,
-    // which would black out every ambient-lit pixel): the set is used without it, with a warning.
-    const MIN_OCCLUSION: f32 = 0.25
-
     // The detail set `name`, uploading its three files the first time.
-    fn find_detail { mut r: render::Renderer, mut fs: Fs, mut io: Io, mut lib: Library, name: []u8, dir: []u8, mut report: LoadReport, heap: *mut heap::Heap } -> !Detail {
+    fn find_detail { mut r: render::Renderer, mut fs: Fs, mut lib: Library, name: []u8, dir: []u8, mut report: LoadReport, heap: *mut heap::Heap } -> !Detail {
         for d in list::items{ list = lib.details } {
             if d.name == name { return d }
         }
@@ -150,10 +149,6 @@ namespace view {
                 z = decode_channel{ x = @as(f32, c[2]) / 255.0 },
             },
             roughness = @as(f32, loaded[2].mean[1]) / 255.0,
-            occlusion = @as(f32, loaded[2].mean[0]) / 255.0,
-        }
-        if d.occlusion < MIN_OCCLUSION {
-            _ = @fmt(&io, "view: warning: {}/{}_orm.ktx2: its occlusion (red) averages {}: the set's ORM texture is left off (texture_tool's painter leaves AO 0)\n", dir, name, d.occlusion)
         }
         try list::push{ list = &lib.details, item = d }
         return d
@@ -197,10 +192,8 @@ namespace view {
         if detail is some{ value = d } {
             m.color_texture = d.color
             m.normal_texture = d.normal
-            if d.occlusion >= MIN_OCCLUSION {
-                m.orm_texture = d.orm
-                m.roughness = m.roughness / find_divisor{ x = d.roughness }
-            }
+            m.orm_texture = d.orm
+            m.roughness = m.roughness / find_divisor{ x = d.roughness }
             m.base_color.r = m.base_color.r / find_divisor{ x = d.mean.x }
             m.base_color.g = m.base_color.g / find_divisor{ x = d.mean.y }
             m.base_color.b = m.base_color.b / find_divisor{ x = d.mean.z }
@@ -244,7 +237,7 @@ namespace view {
         }
         let mut detail: ?Detail = null
         if def.detail.len > 0 {
-            detail = try find_detail{ &r, &fs, &io, &lib, name = def.detail, dir = sources.texture_dir, &report, heap }
+            detail = try find_detail{ &r, &fs, &lib, name = def.detail, dir = sources.texture_dir, &report, heap }
         }
         let id = try render::upload_material{ &r, material = make_material{ def, detail } }
         try list::push{ list = &lib.materials, item = Uploaded{ record = def.id, material = id } }
@@ -252,6 +245,36 @@ namespace view {
         return id
     }
 
+
+    // ---- terrain layers (render_vk/PIPELINE.md, Terrain)
+
+    // The terrain layers' look (content/terrain/layers.rec) as the renderer's layers, by
+    // material ID from 0, their texture sets shared with the models': set_terrain_layers. False
+    // when no record names a terrain layer (the terrain then draws its vertex colours).
+    fn upload_terrain_layers {
+        mut r: render::Renderer, mut fs: Fs, mut lib: Library, defs: game::Defs, sources: Sources, mut report: LoadReport, heap: *mut heap::Heap,
+    } -> !bool {
+        let mut count: usize = 0
+        for l in list::items{ list = defs.terrain_layers } { count = @max(count, @as(usize, l.material) + 1) }
+        if count == 0 { return false }
+        let layers = try alloc::make(render::TerrainLayer, heap::Heap){ realloc = heap::alloc, heap, count }
+        defer _ = alloc::resize(render::TerrainLayer, heap::Heap){ realloc = heap::alloc, heap, mem = layers, count = 0 }
+        for k in 0..count {
+            let def = game::find_terrain_layer{ defs, material = @as(u8, k) } ifnull { return missing_terrain_layer{ material = @as(u8, k) } }
+            let d = try find_detail{ &r, &fs, &lib, name = def.texture, dir = sources.texture_dir, &report, heap }
+            let tint = decode_color{ c = def.color }
+            layers[k] = render::TerrainLayer{
+                color = d.color, normal = d.normal, orm = d.orm,
+                tile = def.scale, triplanar = def.triplanar, sharpness = def.sharpness,
+                tint = render::Color{ r = tint.r, g = tint.g, b = tint.b, a = 1.0 },
+                roughness = def.roughness,
+                mean = render::Color{ r = d.mean.x, g = d.mean.y, b = d.mean.z, a = 1.0 },
+                steep = def.steep,
+            }
+        }
+        try render::set_terrain_layers{ &r, layers }
+        return true
+    }
 
     // ---- meshes
 

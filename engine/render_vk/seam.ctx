@@ -30,6 +30,11 @@ namespace render {
     // otherwise: meshes were culled and drawn by them). Waits for the frames in flight.
     fn update_material { mut r: Renderer, id: MaterialId, material: Material } -> ! { return rvk::update_material{ b = &r, id, material } }
 
+    // Sets the terrain layers (index = terrain material ID) that ShadingModel::terrain materials
+    // blend; before the first terrain material is uploaded. Again: the same count, new looks (it
+    // waits for the frames in flight). The forward path accepts them and ignores them.
+    fn set_terrain_layers { mut r: Renderer, layers: []TerrainLayer } -> ! { return rvk::set_terrain_layers{ b = &r, layers } }
+
     // Replaces the retained static instances (terrain cells, scatter, fixed kit): every frame draws
     // them before its own `instances`, which then hold only what moves. The visibility path writes
     // them to the GPU here, once. Their meshes must be uploaded already.
@@ -126,6 +131,13 @@ namespace render {
     // the per-frame budget): a shot or a test that must not depend on the budget draws frames
     // until it is. The forward path: always.
     fn is_scene_ready { r: Renderer } -> bool { return rvk::is_rt_ready{ b = r } }
+
+    // Draws `frame` until the visibility path's accumulated lighting (GI) has settled, from a
+    // fixed starting state with fixed seeds: what a screenshot taken after it shows doesn't
+    // depend on what was drawn before (render_vk/PIPELINE.md, GI: the shot rule). Call it after
+    // is_scene_ready holds. Draws Config.gi.settle_frames frames; none on the forward path or
+    // with GI off.
+    fn settle { mut r: Renderer, frame: Frame } -> ! { return rvk::settle_gi{ b = &r, frame } }
 
     // The GPU's name, for logs.
     fn device_name { r: *Renderer } -> []u8 { return rvk::device_name{ d = &r.dev } }

@@ -2,7 +2,8 @@
 // for the G-buffer's pixels and by the transparent pass (transparent.slang) for glass. The sun
 // (sun_shadow.slang's visibility, through the atmosphere's light), the light grid's point lights
 // (lights.slang) with ray-traced shadows for a budget of the most important (find_light_shadow),
-// the ambient (ambient.slang), each through the shading model's response (shading.slang).
+// the indirect light (the deferred lighting's: GI's final gather, given; the transparents': the
+// ambient, ambient.slang), each through the shading model's response (shading.slang).
 //   gather_light      the light leaving the point toward the viewer, split into its diffuse and
 //                     specular parts (glass weighs the diffuse by its opacity)
 //   shade_point       their sum plus the emission; an unlit model's albedo and emission
@@ -69,15 +70,21 @@ float find_light_shadow(ShadowReceiver r, PointLight pl, float importance, float
 
 // The light leaving the surface at render-space `p` toward the viewer along `v` (unit, toward
 // the viewer), whose geometric normal is `geometric`, its shadows traced from `rcv`; before the
-// emission and the fog.
+// emission and the fog. Its indirect light is the ambient's (find_ambient: the world probes).
 LitParts gather_light(Surface s, float3 p, float3 v, float3 geometric, ShadowReceiver rcv) {
+    return gather_light_with(s, p, v, geometric, rcv, find_ambient(p, s.normal, v, s.roughness), true);
+}
+
+// gather_light with its indirect light given (`a`: the deferred lighting's final gather, GI's
+// buffers), and the sun and the point lights left out when `direct` is false (the gi_only view).
+LitParts gather_light_with(Surface s, float3 p, float3 v, float3 geometric, ShadowReceiver rcv, Ambient a, bool direct) {
     LitParts c;
     c.diffuse = float3(0.0, 0.0, 0.0);
     c.specular = float3(0.0, 0.0, 0.0);
     // The sun.
     float3 l = g.sun_dir.xyz;
     float3 sun = find_sun_light();               // through the atmosphere (atmosphere.slang)
-    if (g.sun_dir.w > 0.0) {
+    if (direct && g.sun_dir.w > 0.0) {
         float reach = s.model == MODEL_DEFAULT || s.model == MODEL_TERRAIN ? dot(geometric, l) : 1.0;
         if (reach > -0.2) {
             add_light(c, shade_light_parts(s, v, l, sun * find_sun_visibility(rcv)));
@@ -87,6 +94,9 @@ LitParts gather_light(Surface s, float3 p, float3 v, float3 geometric, ShadowRec
     // important lights first: `top` keeps the largest importances (descending), one past the
     // budget, whose last is the cut.
     LightRange r = find_lights(p);
+    if (!direct) {
+        r.count = 0;
+    }
     bool traced = (vf.rt.x & RT_LIGHT_RAY) != 0;
     uint budget = min(vf.rt.y, MAX_LIGHT_SHADOWS);
     float top[MAX_LIGHT_SHADOWS + 1];
@@ -121,8 +131,7 @@ LitParts gather_light(Surface s, float3 p, float3 v, float3 geometric, ShadowRec
             add_light(c, shade_light_parts(s, v, ld, pl.color.rgb * (find_attenuation(d2, radius) * lit)));
         }
     }
-    // The ambient: diffuse, and specular through the environment's BRDF.
-    Ambient a = find_ambient(p, s.normal, v, s.roughness);
+    // The indirect light: diffuse, and specular through the environment's BRDF.
     float nv = saturate(dot(s.normal, v));
     float3 diffuse_color = s.albedo * (1.0 - s.metallic);
     float3 specular = find_environment_brdf(find_f0(s), max(s.roughness, MIN_ROUGHNESS), nv);
@@ -137,9 +146,15 @@ LitParts gather_light(Surface s, float3 p, float3 v, float3 geometric, ShadowRec
 // The lit colour of the surface at `p` seen along `v` (before fog): an unlit model's albedo and
 // emission; any other's light (gather_light) and emission.
 float3 shade_point(Surface s, float3 p, float3 v, float3 geometric, ShadowReceiver rcv) {
+    return shade_point_with(s, p, v, geometric, rcv, find_ambient(p, s.normal, v, s.roughness), true);
+}
+
+// shade_point with its indirect light given, and without the sun and point lights when `direct`
+// is false (gather_light_with).
+float3 shade_point_with(Surface s, float3 p, float3 v, float3 geometric, ShadowReceiver rcv, Ambient a, bool direct) {
     if (s.model == MODEL_UNLIT) {
         return s.albedo + s.emissive;
     }
-    LitParts c = gather_light(s, p, v, geometric, rcv);
+    LitParts c = gather_light_with(s, p, v, geometric, rcv, a, direct);
     return c.diffuse + c.specular + s.emissive;
 }

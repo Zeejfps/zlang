@@ -6,18 +6,21 @@ Proof: `kotor/tools/ctxc test engine/trials/terrain_view` (png, world sampling/s
 
 ## Files
 - `engine/world/terrain.ctx` (namespace `world`, pure data): `Heightfield`, `Terrain`, sampling, `ScatterRule`, `expand_scatter`, the PRNG. Tests: `terrain_test.ctx` beside it.
-- `load.ctx`: `load_terrain`, `free_terrain`. `mesh.ctx`: `build_cell_mesh`. `parts.ctx`: `build_def_mesh` (mesh records' procedural parts). `look.ctx`: `make_look`. `terrain_test.ctx`: tests on the generated content.
+- `load.ctx`: `load_terrain`, `free_terrain`. `mesh.ctx`: `build_cell_mesh`. `index.ctx`: `build_index_map`, `build_cell_uvs` (the render's index map and the cell mesh's UVs). `parts.ctx`: `build_def_mesh` (mesh records' procedural parts). `look.ctx`: `make_look`. `terrain_test.ctx`: tests on the generated content.
 - `engine/base/png.ctx`: the PNG reader (`decode`) and the gray writers (`encode_gray8/16`, `save_gray8/16`).
 - `engine/trials/terrain_tool/`: the generator. `engine/trials/terrain_view/`: the viewer.
-- `engine/slice/content/terrain/`: `cell_<cx>_<cy>.heights.png`, `cell_<cx>_<cy>.materials.png`, `terrain.rec` (generated), `scatter_defs.rec` (hand-written).
+- `engine/slice/content/terrain/`: `cell_<cx>_<cy>.heights.png`, `cell_<cx>_<cy>.materials.png`, `cell_<cx>_<cy>.blend.png`, `terrain.rec` (generated), `scatter_defs.rec`, `layers.rec` (hand-written).
 
 ## File formats
-- **terrain** record, one per cell: `cell = (cx, cy)`, `heights = "<file>"`, `min_z`, `max_z`, optional `materials = "<file>"`. Paths are relative to the directory of the record's own file (`Record.file`).
+- **terrain** record, one per cell: `cell = (cx, cy)`, `heights = "<file>"`, `min_z`, `max_z`, optional `materials = "<file>"` and `blend = "<file>"`. Paths are relative to the directory of the record's own file (`Record.file`).
 - **Heights PNG:** 16-bit gray, 257 x 257. z = min_z + (max_z − min_z) · v / 65535. Every cell uses the same range (0..80 m), so neighbours quantize alike.
 - **Row order:** PNG row 0 (top) is the cell's **north** edge (local y = 128), the last row its south edge (y = 0); column 0 its west edge (x = 0). A map viewer shows north up.
 - **In memory** (`world::Heightfield.heights`, `.materials`): row-major from the **south-west** corner, sample (i, j) at local (i · 0.5, j · 0.5) in `[j * 257 + i]`. The loader flips the PNG rows. This is `phys::HeightField`'s layout: physics takes `heights`, `min_z`, `max_z` as they are.
 - **Shared edges:** column 256 of cell (cx, cy) is column 0 of (cx + 1, cy); row 256 of (cx, cy) is row 0 of (cx, cy + 1). Identical values (one field cut into tiles; tested).
-- **Materials PNG:** 8-bit gray, 257 x 257, same order: 0 grass, 1 rock, 2 path (dirt), 3 gravel (pads), 4 forest floor (`world::MATERIAL_*`). Per **sample**; `phys::HeightField.materials` is per cell square (256 x 256): take sample (i, j) for square (i, j). 255 is never used (Box3D's hole).
+- **Materials PNG:** 8-bit gray, 257 x 257, same order: 0 grass, 1 rock, 2 path (dirt), 3 gravel (pads), 4 forest floor (`world::MATERIAL_*`). Per **sample**, the sample's dominant material; `phys::HeightField.materials` is per cell square (256 x 256): take sample (i, j) for square (i, j). 255 is never used (Box3D's hole).
+- **Blend PNG:** 16-bit gray, 257 x 257, same order: the sample's second material << 8 | its share of the two (0..255). Read into `Loaded.blend` (field k's 257 x 257 at [k * 257 * 257]); only the render reads it. Without the file: 0 (no second material).
+- **Index map** (PLAN.md, Terrain: "two IDs + blend weight per texel"; the render's, `build_index_map`): the materials and blend PNGs together, per cell one RGBA8 image of (first, second, share, 255) per sample, rows from the south, 261 x 261: the cell's 257 samples and an apron of 2 (`INDEX_APRON`) on each side holding the neighbouring cells' samples (the world's edge repeated), so the shader's warped bilinear lookups near a border read the same values from either cell. The view uploads it (`rgba8_linear`, one level, read unfiltered) and gives the cell's mesh a `terrain` material pointing at it; the mesh's UVs are cell-local meters (`build_cell_uvs`). engine/render_vk/PIPELINE.md, Terrain has the shading.
+- **How the tool makes it** (`paint_materials`): each painting rule is also a soft field whose coverage crosses 0.5 exactly where the hard rule switches (forest: +-0.06 of the grove noise and +-1.5 m of the clearance; rock: 34 to 46 degrees; path +-1 m of its edge; pads +-1.5 m), painted over each other in the rules' order; the hard choice is the materials PNG (unchanged: physics, footsteps, scatter and the headless dumps are what they were), the strongest other material and its share of the pair the blend PNG. Bilinear interpolation of a share sampled from a smooth field gives smooth edges, never 0.5 m stairs.
 - **No holes.** Terrain holes are excluded (reason: the mine is a kit standing in a cutting; no terrain passes over walkable interior; a hole map adds render and physics work with no gameplay gain in this slice). A `holes` field is a load error.
 - **scatter** record (a rule): `def` (a `prop`), `cell = (cx, cy)`, `count`, `seed` (integer ≥ 0), optional `min_slope`/`max_slope` (degrees), `min_z`/`max_z`, `min_scale`/`max_scale`, `spacing`, `density_low`/`density_z0`/`density_z1` (density by height), `densities = [ { material, density } ]` + `other_density` (density by material), `exclude = [ { center = (cx, cy, x, y, z), radius } ]`, `avoid = [ { material, margin } ]`, `attempts` (default 64 per instance).
 - **Scatter definitions** (`scatter_defs.rec`, IDs #7010–#7035): `prop` (`mesh`, `collision`) → `mesh` (GAME.md parts: pine = trunk cylinder + 3–4 cones; rock = squashed spheres or tilted boxes) and `collision` (`body = "static"`; pines a trunk capsule, rocks a box).
@@ -61,7 +64,7 @@ kotor/tools/ctxc test engine/trials/terrain_view         # the content still mee
 - Deterministic: fixed seeds, no clock, integer hashing for noise. Two runs give identical files.
 - The layout is one function, `build_valley` (tool `main.ctx`): `add_base_noise`, `add_rim`, `add_spur` (the mine's hill), `smooth`, `carve_path`, `flatten_disc` (outpost), `flatten_rect` (mine cutting), `roughen` (rock faces only), `paint_materials`.
 
-## Look-dev (terrain_view; `terrain::make_look`)
+## Look-dev (terrain_view; `terrain::make_look`; the forward path's vertex colours)
 - Sun: direction (toward it) normalize(−0.55, −0.62, 0.65) (south-west, ~38° up), colour (1.0, 0.86, 0.68) linear, intensity 3.0, shadows on; shadow distance 160 m on the ground, 400 m for an overview.
 - Sky: zenith sRGB (72, 118, 188), horizon (196, 204, 210), ground (86, 84, 70).
 - Fog: sRGB (186, 196, 206), density 0.0025, height falloff 0.045, base height 10 m.
@@ -77,7 +80,9 @@ kotor/tools/ctxc test engine/trials/terrain_view         # the content still mee
 - **One 513 x 513 field cut into tiles.** Why: shared edges can't disagree; nothing to stitch.
 - **Same min_z/max_z (0..80 m) for every cell.** Why: physics wants neighbours on the same quantization; 1.2 mm steps.
 - **PNG rows north first.** Why: the files read as maps in any viewer; the flip is one line in the loader and the tool.
-- **Materials per sample, not per square.** Why: render colours vertices; physics takes the square's south-west sample.
+- **Materials per sample, not per square.** Why: the index map's texels are the samples; physics takes the square's south-west sample.
+- **The dominant ID and the blend in two files.** Why: physics reads only the first, which stays byte-identical; PLAN's 16-bit PNGs can't hold two IDs and a weight, and the engine's PNG writer writes only gray (friction/pipeline_terrain_materials.md 1).
+- **The slope rule (rock on cliffs) in the shader as well as the paint.** The paint keeps rock past 40 degrees (footsteps on cliffs are rock); the shader also covers ground past the rock layer's `steep` with rock per pixel. Why: a texel is 0.5 m seen from above, up to 1.4 m down a 70-degree face, so the paint's edge would stair and stretch down cliffs; the per-pixel slope is exact and continuous.
 - **Scatter is expanded at load, not stored.** Why: PLAN (derived data); rules are 20 short records; the expansion is a few ms.
 - **Scatter determinism without libm.** splitmix64 for numbers, a polynomial cosine for slope limits, only `+ - * / sqrt` in the tests. Why: same output on every machine; libm's `cosf` may differ in the last bit between C libraries.
 - **Density by painted forest floor.** Why: pines in groves (thick on the rim's foothills and crest) read as a forest; a uniform sprinkle doesn't. The material is also a footstep surface.
@@ -88,5 +93,5 @@ kotor/tools/ctxc test engine/trials/terrain_view         # the content still mee
 - **Look values as code** (`make_look`). Why: the shell takes them as they are; the README repeats them for reading.
 
 ## Out of scope
-- Holes (above). LOD/CDLOD, texture splatting, GPU grass (DESIGN.md: the slice draws forward, vertex colours).
+- Holes (above). LOD/CDLOD, GPU grass: engine/render_vk/PIPELINE.md, Terrain, Excluded says why. The forward path (and the visibility path's `--primitives`) keeps the vertex colours below.
 - Cell lookup index: a linear scan (reason: four cells).

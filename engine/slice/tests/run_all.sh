@@ -138,6 +138,15 @@ fi
 # after it: mean 13.6 to 15.0, 13.4 to 24.3 % of pixels over 24 (the outdoor shots 21.3 to
 # 24.3 %, the sky alone a fifth of their pixels). The share's limit is 40 %: the mean's 20 still
 # catches a black or blown-out frame, a missing sun or a lost light.
+# GI (render step 5) lights the mine by what reaches it: the forward path's mine is lit by its
+# stand-ins (an Interior ambient, a fill light at the mouth, fog faded by the interior factor),
+# the visibility path's by daylight through the mouth, the sentinel's and the lantern's light and
+# their bounce, seen through eye adaptation. Measured on the mine's two shots: mouth mean 37.5,
+# 70.9 % over 24; chamber mean 24.9, 84.5 %. Those two get limits of mean 45, 95 % over 24, and,
+# since a black frame against forward's (mean 36 and 43 a channel) would pass that, their own mean
+# luminance must lie between 0.003 and 0.5 (render_demo --measure: not black, not blown out).
+# The terrain step (PIPELINE.md, Terrain) leaves --primitives on the cells' vertex colours: still
+# like with like.
 pvp=engine/slice/out/playthrough_vis_primitives
 rm -rf "$pvp"
 twins_ok=1
@@ -146,11 +155,17 @@ ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --primitives --script "$(vis_
     && validation_ok "$logs/playthrough_vis_primitives.log" || twins_ok=0
 for f in engine/slice/out/playthrough/*.png; do
     n=$(basename "$f")
-    line=$("$diff_exe" "$pvp/$n" "$f" --threshold 24 --max-mean 20 --max-diff 255 --max-over 40 2>&1) || { twins_ok=0; echo "    $line"; }
+    if [ "$n" = 04_mine_mouth.png ] || [ "$n" = 05_chamber_sentinel.png ]; then
+        line=$("$diff_exe" "$pvp/$n" "$f" --threshold 24 --max-mean 45 --max-diff 255 --max-over 95 2>&1) || { twins_ok=0; echo "    $line"; }
+        lum=$(kotor/tools/ctxc run engine/trials/render_demo -- --measure "$pvp/$n" 2>/dev/null | grep -o 'mean luminance [0-9.]*' | cut -d' ' -f3)
+        awk "BEGIN { exit !(${lum:-0} > 0.003 && ${lum:-1} < 0.5) }" || { twins_ok=0; echo "    $n: mean luminance ${lum:-none} (limits 0.003 .. 0.5)"; }
+    else
+        line=$("$diff_exe" "$pvp/$n" "$f" --threshold 24 --max-mean 20 --max-diff 255 --max-over 40 2>&1) || { twins_ok=0; echo "    $line"; }
+    fi
     twins_worst="$twins_worst $(echo "$line" | grep -o 'mean [0-9.]*' | head -1 | cut -d' ' -f2)"
 done
 if [ $twins_ok = 1 ]; then
-    echo "PASS vis shots vs forward (--primitives, validated; mean per shot:$twins_worst; limits mean 20, 40 % over 24)"
+    echo "PASS vis shots vs forward (--primitives, validated; mean per shot:$twins_worst; limits mean 20, 40 % over 24; the mine's two 45, 95 % and their own luminance)"
 else
     echo "FAIL vis shots vs forward (image_diff lines above)"
     failed=1
@@ -209,10 +224,22 @@ else
     echo "FAIL culling is conservative ($compared compared; logs $logs/playthrough_vis_noocc.log, views_vis*.log)"
     failed=1
 fi
-if line=$("$diff_exe" "$vo/mine_cut.png" "$vo/mine_out.png" 2>&1); then
-    echo "PASS camera cut (the first frame after a teleport equals the settled one)"
+# The camera cut with GI off (--gi off) in the albedo view: a shot settles GI over
+# Config.gi.settle_frames frames (render_vk/PIPELINE.md, GI: the shot rule), so with GI on
+# mine_cut.png would show the 65th frame after the teleport, not the first; GI off draws no settle
+# frames. The albedo view shows what was drawn and nothing lit: the lit picture now also carries
+# the sky light's one frame of lag after the teleport (the sky-view LUT's ground takes the last
+# frame's sky light; inside the mine the forward-era interior factor used to zero it): 0.18 % of
+# the pixels one level off. What the cut tests is culling (the shot rule's settling is checked by
+# "vis determinism" and "culling is conservative" above, which compare settled shots).
+vc=engine/slice/out/views_vis_cut
+rm -rf "$vc"
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --gi off --debug-view albedo --script "$(vis_script "$tests/views.script" "$vc")" > "$logs/views_vis_cut.log" 2>&1 && validation_ok "$logs/views_vis_cut.log" \
+    && line=$("$diff_exe" "$vc/mine_cut.png" "$vc/mine_out.png" 2>&1)
+if [ $? = 0 ]; then
+    echo "PASS camera cut (the first frame after a teleport equals the settled one; --gi off, validated)"
 else
-    echo "FAIL camera cut: $line"
+    echo "FAIL camera cut: ${line:-$logs/views_vis_cut.log}"
     failed=1
 fi
 
@@ -593,6 +620,200 @@ done
     && echo "PASS atmosphere cost (GPU ms at 1280x720: $(grep "GPU ms" "$logs/atmosphere_cost.log" | grep -o 'sky_view [0-9.]*\|aerial [0-9.]*\|sky_light [0-9.]*\|lighting [0-9.]*\| frame [0-9.]*' | tr '\n' ' '); $(grep -m1 -o 'atmosphere_luts [0-9.]* ms' "$logs/atmosphere_check.log") when the atmosphere changes)" \
     || { echo "FAIL atmosphere cost ($logs/atmosphere_cost.log)"; failed=1; }
 # ---- end of the atmosphere's tests ----
+
+# ---- the terrain (render step 7, terrain; engine/render_vk/PIPELINE.md, Terrain) ----
+step7t=engine/slice/out/compare/step7_terrain
+mkdir -p "$step7t"
+# The content (terrain_view's tests: the generated valley, and the index map smooth away from
+# rock and identical across cell borders, aprons included) and the picture checks' tool.
+tv=engine/slice/out/terrain_view.exe
+tcontent_ok=1
+kotor/tools/ctxc test engine/trials/terrain_view > "$logs/terrain_tests.log" 2>&1 || tcontent_ok=0
+kotor/tools/ctxc exe engine/trials/terrain_view -o "$tv" > "$logs/terrain_view_build.log" 2>&1 || tcontent_ok=0
+if [ $tcontent_ok = 1 ]; then
+    echo "PASS terrain content ($(tail -1 "$logs/terrain_tests.log"))"
+else
+    echo "FAIL terrain content ($logs/terrain_tests.log, terrain_view_build.log)"
+    grep -m3 "fail\|error" "$logs/terrain_tests.log" "$logs/terrain_view_build.log" | sed 's/^/    /'
+    failed=1
+fi
+# Straight down (tests/terrain.script, --no-hud, the albedo view: the material, no light),
+# validated, 0 warnings: the cell border x = 0 down the image's middle must be no seam (the
+# border's column step at most 1.25 times the median, measured 0.94 to 1.04; a 3-row seam drawn in
+# measures 1.75 to 1.94 and fails), and the outpost pad's round edge no 0.5 m texel stairs (its edge
+# directions no closer to the axes than midway between a smooth disc and one of 7.8-pixel
+# texels; terrain_view's check.ctx says how). Then the same views lit, twice: pixel-identical.
+tchk_ok=1
+: > "$logs/terrain_checks.log"
+for pass in albedo lit lit_again; do
+    rm -rf engine/slice/out/terrain
+    view=none
+    [ $pass = albedo ] && view=albedo
+    ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --debug-view $view --script "$tests/terrain.script" > "$logs/terrain_$pass.log" 2>&1 \
+        && validated "$logs/terrain_$pass.log" | grep -q "^validation: 0 errors, 0 warnings$" || tchk_ok=0
+    rm -rf "$step7t/checks_$pass"
+    mv engine/slice/out/terrain "$step7t/checks_$pass" 2>/dev/null || tchk_ok=0
+done
+"$tv" --check-seam "$step7t/checks_albedo/seam.png" >> "$logs/terrain_checks.log" 2>&1 || tchk_ok=0
+"$tv" --check-stairs "$step7t/checks_albedo/pad.png" 639 420 240 320 7.8 >> "$logs/terrain_checks.log" 2>&1 || tchk_ok=0
+for n in seam pad; do
+    line=$("$diff_exe" "$step7t/checks_lit/$n.png" "$step7t/checks_lit_again/$n.png" 2>&1) || { tchk_ok=0; echo "    $line"; }
+done
+if [ $tchk_ok = 1 ]; then
+    echo "PASS terrain seam and stairs (3 runs validated, 0 warnings; lit shots twice pixel-identical; shots in $step7t)"
+else
+    echo "FAIL terrain seam and stairs ($logs/terrain_*.log)"
+    failed=1
+fi
+sed 's/^/    /' "$logs/terrain_checks.log"
+# Sharp at the feet: the mip view of the gallery's ground shot (1.65 m eye, 45 degrees down):
+# the colour texture's level along the image's bottom row (1.2 m ahead) under 1 (measured 0.3:
+# texels a little finer than pixels at 1280 x 720), and nothing past level 3 below the middle.
+rm -rf engine/slice/out/terrain_mip
+sed -n '/^teleport 0 0 20.0 6.0 ground/,/terrain_feet.png/p' "$tests/gallery.script" | sed 's#out/gallery/#out/terrain_mip/#' > "$logs/terrain_mip.script"
+mip_line=""
+if ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --debug-view mip --script "$logs/terrain_mip.script" > "$logs/terrain_mip.log" 2>&1 \
+    && validation_ok "$logs/terrain_mip.log"; then
+    mip_line=$("$tv" --report-mip engine/slice/out/terrain_mip/terrain_feet.png 2>&1)
+fi
+if echo "$mip_line" | grep -q "PASS$"; then
+    echo "PASS terrain sharp at the feet ($mip_line)"
+else
+    echo "FAIL terrain sharp at the feet ($logs/terrain_mip.log: ${mip_line:-no shot})"
+    failed=1
+fi
+# Before and after: the vis playthrough's outdoor shots beside the step's start ($step7t/*_before.png,
+# the sky step's after shots), the gallery's terrain shots beside theirs (gallery_before/).
+for n in 01_start 02_outpost_mara 04_mine_mouth 07_quest_complete; do
+    cp "$pv/$n.png" "$step7t/${n}_after.png" 2>/dev/null
+done
+mkdir -p "$step7t/gallery_after"
+cp "$gal"/terrain_*.png "$gal"/forest_edge.png "$gal"/mine_hill.png "$gal"/mine_cutting.png "$gal"/mine_mouth.png "$step7t/gallery_after/" 2>/dev/null
+# The cost: the slice's bench headless at 1280x720 and 2560x1440 (not validated: the layer's time
+# would be measured); the resolve pays for the terrain.
+tcost=""
+for size in 1280x720 2560x1440; do
+    "$exe" --headless --renderer vis --bench 150 --size $size > "$logs/terrain_cost_$size.log" 2>&1 || tcost="failed"
+    tcost="$tcost $size: $(grep "GPU ms" "$logs/terrain_cost_$size.log" | grep -o 'resolve [0-9.]*\| frame [0-9.]*' | tr '\n' ' ')"
+done
+if [ "$tcost" = "${tcost#failed}" ]; then
+    echo "PASS terrain cost (GPU ms;$tcost)"
+else
+    echo "FAIL terrain cost ($logs/terrain_cost_*.log)"
+    failed=1
+fi
+# ---- end of the terrain's tests ----
+
+# ---- GI (render step 5; engine/render_vk/PIPELINE.md, GI) ----
+step5=engine/slice/out/compare/step5
+mkdir -p "$step5"
+rdm() { kotor/tools/ctxc run engine/trials/render_demo -- --measure "$1" 2>/dev/null | grep -o 'mean luminance [0-9.]*' | cut -d' ' -f3; }
+# render_demo's GI scenes (engine/trials/render_demo/gi.ctx), validated, 0 warnings. No leak: the
+# sealed room in full sun, no light inside, its mean luminance at most 0.1 % of the same room seen
+# from the sunlit ground outside (measured 0, every pixel black); the room with a door in its sunlit
+# wall: its north wall falls off away from the door (and isn't black at the back); a 0.2 m wall
+# between the sun and the camera: its shaded face within 10 % of a 2 m wall's (measured 0.4 %: no
+# glow through it). Colour bleed: the white ground beside a sunlit red wall redder than 4 m away
+# (red / green at least 1.08 times; measured 1.12). Energy: inside a sphere of albedo 0.5 whose top
+# cap emits, the light arriving everywhere is Le x cap share / (1 - albedo); the gi view within 10 %
+# after settling (measured 0.6 %), and after 600 frames run without settling (no drift or blow-up;
+# measured 0.9 %).
+gi_ok=1
+: > "$logs/gi_scenes.log"
+for v in gi_room gi_room_out gi_door gi_wall gi_wall_thick gi_bleed; do
+    rd --frames 2 --view $v --check-gi --shot "$step5/rd_$v.png" >> "$logs/gi_scenes.log" 2>&1 || gi_ok=0
+done
+rd --frames 2 --view gi_furnace --debug-view gi --check-gi --shot "$step5/rd_gi_furnace.png" >> "$logs/gi_scenes.log" 2>&1 || gi_ok=0
+rd --frames 600 --gi-settle 0 --view gi_furnace --debug-view gi --check-gi --shot "$step5/rd_gi_furnace_600.png" >> "$logs/gi_scenes.log" 2>&1 || gi_ok=0
+[ "$(grep -c '^validation: 0 errors, 0 warnings' "$logs/gi_scenes.log")" = 8 ] || gi_ok=0
+gi_in=$(grep -m1 -o 'gi_room: mean luminance [0-9.]*' "$logs/gi_scenes.log" | cut -d' ' -f4)
+gi_out=$(grep -m1 -o 'gi_room_out: mean luminance [0-9.]*' "$logs/gi_scenes.log" | cut -d' ' -f4)
+gi_thin=$(grep -m1 -o "gi_wall: the shaded face's luminance [0-9.]*" "$logs/gi_scenes.log" | cut -d' ' -f6)
+gi_thick=$(grep -m1 -o "gi_wall_thick: the shaded face's luminance [0-9.]*" "$logs/gi_scenes.log" | cut -d' ' -f6)
+awk "BEGIN { exit !(${gi_in:-1} <= 0.001 * ${gi_out:-0}) }" || gi_ok=0
+awk "BEGIN { d = ${gi_thin:-0} - ${gi_thick:-1}; if (d < 0) d = -d; exit !(d <= 0.1 * ${gi_thick:-0}) }" || gi_ok=0
+[ "$(grep -c '^gi check: .*: PASS$' "$logs/gi_scenes.log")" = 4 ] || gi_ok=0
+if [ $gi_ok = 1 ]; then
+    echo "PASS gi scenes (8 runs validated, 0 warnings; sealed room $gi_in against $gi_out outside; thin wall's shaded face $gi_thin, thick $gi_thick; door, bleed, furnace settled and run 600 frames: PASS)"
+else
+    echo "FAIL gi scenes ($logs/gi_scenes.log; sealed room ${gi_in:-?} against ${gi_out:-?}, thin wall ${gi_thin:-?} against ${gi_thick:-?})"
+    grep "gi check:.*FAIL\|^error\|panic\|^validation: [1-9]" "$logs/gi_scenes.log" | head -5 | sed 's/^/    /'
+    failed=1
+fi
+grep "^gi check: .*: \(PASS\|FAIL\)$" "$logs/gi_scenes.log" | sed 's/^gi check: /    /'
+# Stability and response (render_demo's gi_door: the sun through the door lights the room by its
+# bounce alone), validated: the settled shot against 400 frames run without settling (the running
+# blends: no drift, no firefly; measured mean 1.6, max 15; limits 2.5, 32), two consecutive
+# running frames (no flicker: measured mean 0.54, max 6; limits 1, 12), and 400 frames with the
+# camera 1.5 m aside and turned 0.5 rad for frames 200-219 against the same 400 without (it
+# converges back: measured mean 0.006; limits 1, 32). Then gi_light's light jumping across a
+# closed white room (albedo 0.5: the worst case, half its indirect light from second and later
+# bounces) at frame 150, the gi view (the indirect light alone, exposure-free): the frames it takes
+# to come within 10 % and 1 % of where it settles (measured 48 and 110).
+st_ok=1
+: > "$logs/gi_stability.log"
+rdd() { rd "$@" >> "$logs/gi_stability.log" 2>&1; }
+rdd --frames 2 --view gi_door --shot "$logs/gi_settled.png" || st_ok=0
+rdd --frames 400 --gi-settle 0 --view gi_door --shot "$logs/gi_run400.png" || st_ok=0
+rdd --frames 401 --gi-settle 0 --view gi_door --shot "$logs/gi_run401.png" || st_ok=0
+rdd --frames 400 --gi-settle 0 --view gi_door --detour-at 200 --shot "$logs/gi_detour.png" || st_ok=0
+st1=$("$diff_exe" "$logs/gi_settled.png" "$logs/gi_run400.png" --threshold 8 --max-mean 2.5 --max-diff 32 --max-over 100 2>&1) || st_ok=0
+st2=$("$diff_exe" "$logs/gi_run400.png" "$logs/gi_run401.png" --threshold 8 --max-mean 1 --max-diff 12 --max-over 100 2>&1) || st_ok=0
+st3=$("$diff_exe" "$logs/gi_run400.png" "$logs/gi_detour.png" --threshold 8 --max-mean 1 --max-diff 32 --max-over 100 2>&1) || st_ok=0
+rdd --frames 300 --gi-settle 0 --view gi_light --light-jump 150 --trace-luminance --debug-view gi || st_ok=0
+[ "$(grep -c '^validation: 0 errors, 0 warnings' "$logs/gi_stability.log")" = 5 ] || st_ok=0
+conv=$(grep -m1 -o 'within 10 % of the change after [0-9]* frames, 1 % after [0-9]*' "$logs/gi_stability.log")
+if [ $st_ok = 1 ]; then
+    echo "PASS gi stability (5 runs validated; settled against 400 running frames: $(echo "$st1" | grep -o 'mean [0-9.]*, max [0-9]*' | head -1); frame 400 against 401: $(echo "$st2" | grep -o 'mean [0-9.]*, max [0-9]*' | head -1); back from a detour: $(echo "$st3" | grep -o 'mean [0-9.]*, max [0-9]*' | head -1); a light moved: $conv)"
+else
+    echo "FAIL gi stability ($logs/gi_stability.log)"
+    for l in "$st1" "$st2" "$st3"; do echo "    $l"; done
+    failed=1
+fi
+# The game (tests/gi.script, --no-hud, validated): shots in engine/slice/out/gi/, and the same with
+# --gi off (the sky light unoccluded: the visibility path before GI) for the outdoors. The mine deep
+# in with the sentinel dormant and nothing carried: dark (mean luminance under 0.01; measured
+# 0.005); the sentinel awake, and the lantern in the hand: readable (over 0.03 and 0.012; measured
+# 0.074, 0.024); just inside the mouth looking in: dim, not black (0.002 to 0.03; measured 0.0048);
+# looking out: daylight (over 0.2). Outdoors (crates, a forest edge, the cabin): within 15 % of
+# their brightness without GI (measured 2 to 2.5 % darker: occlusion the sky light ignored).
+game_ok=1
+rm -rf engine/slice/out/gi engine/slice/out/gi_nogi
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --gi off --script "$tests/gi.script" > "$logs/gi_game_off.log" 2>&1 && validation_ok "$logs/gi_game_off.log" || game_ok=0
+mv engine/slice/out/gi engine/slice/out/gi_nogi 2>/dev/null || game_ok=0
+ENGINE_VALIDATE=1 "$exe" --headless --renderer vis --no-hud --script "$tests/gi.script" > "$logs/gi_game.log" 2>&1 \
+    && validated "$logs/gi_game.log" | grep -q "^validation: 0 errors, 0 warnings$" || game_ok=0
+gm() { rdm "engine/slice/out/gi/$1.png"; }
+deep=$(gm deep_dormant); awake=$(gm sentinel_awake); lantern=$(gm lantern_hand); mouth_in=$(gm mouth_in); mouth_out=$(gm mouth_out)
+awk "BEGIN { exit !(${deep:-1} < 0.01 && ${awake:-0} > 0.03 && ${lantern:-0} > 0.012 && ${mouth_in:-0} > 0.002 && ${mouth_in:-1} < 0.03 && ${mouth_out:-0} > 0.2) }" || game_ok=0
+outdoor=""
+for n in crates forest_edge cabin; do
+    a=$(gm $n); b=$(rdm "engine/slice/out/gi_nogi/$n.png")
+    awk "BEGIN { r = ${a:-0} / ${b:-1}; exit !(r > 0.85 && r < 1.15) }" || game_ok=0
+    outdoor="$outdoor $n $a/$b"
+done
+if [ $game_ok = 1 ]; then
+    echo "PASS gi game (mean luminance: deep in, dormant $deep; sentinel awake $awake; lantern in hand $lantern; mouth looking in $mouth_in, out $mouth_out; outdoors with/without GI:$outdoor; $(validated "$logs/gi_game.log"))"
+else
+    echo "FAIL gi game ($logs/gi_game.log, gi_game_off.log; deep ${deep:-?}, awake ${awake:-?}, lantern ${lantern:-?}, mouth in ${mouth_in:-?}, out ${mouth_out:-?};$outdoor)"
+    failed=1
+fi
+cp engine/slice/out/gi/*.png "$step5/" 2>/dev/null
+# GI's cost and rays: the slice's bench headless at 1280x720 and 2560x1440 (not validated: the
+# layer's time would be measured): each GI pass, the frame, the rays of the frame.
+cost_ok=1
+for sz in 1280x720 2560x1440; do
+    "$exe" --headless --renderer vis --size $sz --bench 120 > "$logs/gi_cost_$sz.log" 2>&1 || cost_ok=0
+done
+if [ $cost_ok = 1 ]; then
+    for sz in 1280x720 2560x1440; do
+        echo "PASS gi cost at $sz (GPU ms: $(grep "GPU ms" "$logs/gi_cost_$sz.log" | grep -o 'gi_[a-z_]* [0-9.]*\|exposure [0-9.]*\| frame [0-9.]*' | tr '\n' ' ')$(grep -m1 -o 'GI rays: .*(.* in all)' "$logs/gi_cost_$sz.log"))"
+    done
+else
+    echo "FAIL gi cost ($logs/gi_cost_*.log)"
+    failed=1
+fi
+# ---- end of GI's tests ----
 
 if ENGINE_VALIDATE=1 kotor/tools/ctxc test engine/trials/render_demo render_vk_tests > "$logs/render_vk_tests.log" 2>&1; then
     echo "PASS render_vk tests ($(tail -1 "$logs/render_vk_tests.log"); validated: 0 errors, 0 warnings expected)"

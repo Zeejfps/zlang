@@ -3,7 +3,8 @@
 //   slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE]
 //         [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--renderer forward|vis]
 //         [--debug-view NAME] [--no-occlusion] [--primitives] [--shadows ray|atlas|off] [--blas-budget N]
-//         [--no-hud]
+//         [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N]
+//         [--gi-screen-rays N] [--gi-settle N]
 namespace app {
     error bad_args{ why: []u8 }
 
@@ -38,9 +39,14 @@ namespace app {
         // Shots without the HUD: the picture alone, for comparing two shots whose HUD differs
         // (a toast, a prompt) or masks (the viewmodel debug view).
         no_hud: bool = false,
+        // The visibility path's GI and its quality knobs (render::GiConfig; render_vk/PIPELINE.md,
+        // GI): --gi off (the sky light unoccluded, the reference), --gi-probe-rays N,
+        // --gi-probe-period N, --gi-screen-spacing N (pixels), --gi-screen-rays N, --gi-settle N
+        // (the frames a shot settles GI over).
+        gi: render::GiConfig = render::GiConfig{ .. },
     }
 
-    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--renderer forward|vis] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw] [--no-occlusion] [--primitives] [--shadows ray|atlas|off] [--blas-budget N] [--no-hud]"
+    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--renderer forward|vis] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only] [--no-occlusion] [--primitives] [--shadows ray|atlas|off] [--blas-budget N] [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N] [--gi-screen-rays N] [--gi-settle N]"
 
     fn parse_u32 { s: []u8 } -> ?u32 {
         if s.len == 0 or s.len > 9 { return null }
@@ -72,6 +78,20 @@ namespace app {
                 } else {
                     o.blas_budget = parse_u32{ s = v } ifnull { return bad_args{ why = "--blas-budget N" } }
                 }
+            } else if a == "--gi" {
+                if i + 1 >= args.len { return bad_args{ why = a } }
+                let v = args[i + 1]
+                i = i + 1
+                if v == "on" { o.gi.on = true } else if v == "off" { o.gi.on = false } else { return bad_args{ why = "--gi on|off" } }
+            } else if a == "--gi-probe-rays" or a == "--gi-probe-period" or a == "--gi-screen-spacing" or a == "--gi-screen-rays" or a == "--gi-settle" {
+                if i + 1 >= args.len { return bad_args{ why = a } }
+                let n = parse_u32{ s = args[i + 1] } ifnull { return bad_args{ why = a } }
+                i = i + 1
+                if a == "--gi-probe-rays" { o.gi.probe_rays = n }
+                else if a == "--gi-probe-period" { o.gi.probe_period = n }
+                else if a == "--gi-screen-spacing" { o.gi.screen_spacing = n }
+                else if a == "--gi-screen-rays" { o.gi.screen_rays = n }
+                else { o.gi.settle_frames = n }
             } else if a == "--primitives" {
                 o.primitives = true
             } else if a == "--no-hud" {
@@ -85,7 +105,7 @@ namespace app {
                     else if v == "vis" { o.path = render::Path::visibility }
                     else { return bad_args{ why = "--renderer forward|vis" } }
                 } else {
-                    o.debug_view = render::parse_debug_view{ name = v } ifnull { return bad_args{ why = "--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw" } }
+                    o.debug_view = render::parse_debug_view{ name = v } ifnull { return bad_args{ why = "--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only" } }
                 }
             } else if a == "--size" or a == "--state" or a == "--script" or a == "--frames" or a == "--shot" or a == "--dump" or a == "--content" or a == "--frame-trace" or a == "--bench" {
                 if i + 1 >= args.len { return bad_args{ why = a } }

@@ -56,7 +56,8 @@ namespace render {
     //             meters at params.z's height (default 4 m), y translucency (0..1); swayed by
     //             shaders/vis/deform.slang, weighted by the vertex colour's alpha
     //   skin      wrapped diffuse (params.x the wrap, 0..1; 0 gives 0.5) and a softer specular
-    //   terrain   the terrain step's model: shaded as default until that step
+    //   terrain   a terrain cell: its layers blended by the cell's index map (Material.terrain,
+    //             set_terrain_layers; render_vk/PIPELINE.md, Terrain), lit as default
     //   unlit     its albedo and emission only (flames, screens)
     // Hair and eye are excluded from the slice (PIPELINE.md says why).
     enum ShadingModel: u8 { default, foliage, skin, terrain, unlit }
@@ -72,7 +73,7 @@ namespace render {
     // A material: data, read by one material library (shaders/vis/material.slang). The base
     // colour is base_color x the colour texture x the vertex colour x Instance.tint (linear);
     // roughness and metallic are the factors times the ORM texture's g and b; its r is ambient
-    // occlusion (its a, height, is unused: parallax is excluded). `emissive` is linear light,
+    // occlusion (its a, height, leads the terrain model's blend; parallax is excluded). `emissive` is linear light,
     // already times its strength, scaled by Instance.emissive. The normal texture is tangent
     // space, +Y up (toward v = 0), its tangent frame built from the UVs' screen derivatives (no
     // stored tangents). `triplanar` projects the textures along the world axes by position
@@ -93,6 +94,38 @@ namespace render {
         double_sided: bool = false,
         triplanar: bool = false,
         params: [4]f32 = [0.0, 0.0, 0.0, 0.0],
+        terrain: TerrainCell = TerrainCell{ .. },  // ShadingModel::terrain's inputs; other models ignore it
+    }
+
+    // A terrain material's cell (ShadingModel::terrain; render_vk/PIPELINE.md, Terrain). The
+    // mesh's UVs are cell-local meters (x east, y north from the cell's south-west corner).
+    // `index_map`: an rgba8_linear texture, one texel per heightfield sample, read unfiltered: r
+    // the first layer, g the second, b the second's share (0..255), a unused; texel (k, l) is the
+    // sample at cell-local ((k - apron) x spacing, (l - apron) x spacing), so `apron` texels on
+    // each side repeat the neighbouring cells' samples (lookups near a border stay continuous).
+    // The layers are set_terrain_layers'; base_color multiplies the blended albedo. Without an
+    // index map a terrain material is a plain one (its base colour and textures) lit as terrain.
+    struct TerrainCell { index_map: ?TextureId = null, cell_x: i32 = 0, cell_y: i32 = 0, spacing: f32 = 0.5, apron: u32 = 0 }
+
+    // One terrain layer: how a terrain material ID (an index map's value) looks. A texture set
+    // (colour BC7 sRGB, normal BC5 +Y up, ORM BC7 with height in alpha) at `tile` meters a tile
+    // (rounded so a cell holds a whole number of tiles: world-anchored and seamless across cells),
+    // `triplanar` where the ground is steep, `sharpness` the height blend's (1 a crossfade by the
+    // index map's weights; higher a narrower edge led by the layers' heights), `tint` and
+    // `roughness` times the textures', `mean` the colour texture's mean (linear: what ray hits
+    // see, times the tint), `steep` degrees from which the slope rule puts this layer on the
+    // ground whatever the index map says (0: never; one layer at most).
+    struct TerrainLayer {
+        color: TextureId,
+        normal: TextureId,
+        orm: TextureId,
+        tile: f32 = 2.0,
+        triplanar: bool = false,
+        sharpness: f32 = 4.0,
+        tint: Color = Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 },
+        roughness: f32 = 1.0,
+        mean: Color = Color{ r = 0.5, g = 0.5, b = 0.5, a = 1.0 },
+        steep: f32 = 0.0,
     }
 
     // An uploaded material. Materials live as long as the renderer.
@@ -187,8 +220,27 @@ namespace render {
 
     // A point light: `color` times `intensity`, reaching zero at `radius` meters. `casts_shadows`:
     // the visibility path traces shadow rays toward it (the forward path has no point-light
-    // shadows).
-    struct PointLight { pos: world::Pos, color: Color, intensity: f32 = 1.0, radius: f32 = 10.0, casts_shadows: bool = true }
+    // shadows). `fill`: a stand-in for bounce light the forward path can't compute (the mine
+    // mouth's daylight): the visibility path's GI computes that light itself and leaves fill
+    // lights out (render_vk/PIPELINE.md, GI).
+    struct PointLight { pos: world::Pos, color: Color, intensity: f32 = 1.0, radius: f32 = 10.0, casts_shadows: bool = true, fill: bool = false }
+
+    // An Interior volume (PLAN.md, Volumes): an oriented box (`center`, `rot`, `half` extents
+    // along its own axes) whose inside the visibility path lights only from its own probe volume
+    // (render_vk/PIPELINE.md, GI): light outside its walls never leaks in, and light inside
+    // never leaks out; the sun and the sky still enter through real openings, since rays are
+    // real. `openings`: the faces that are open (INTERIOR_OPEN_* bits; a cave mouth): within
+    // INTERIOR_OPENING_BLEND meters inside one, its probes blend into the outdoor ones, so
+    // walking in or out shows no seam. The forward path ignores it (Frame.interior is its).
+    struct InteriorVolume { center: world::Pos, rot: math::Quat, half: math::Vec3, openings: u8 = 0 }
+
+    const INTERIOR_OPEN_POS_X: u8 = 1
+    const INTERIOR_OPEN_NEG_X: u8 = 2
+    const INTERIOR_OPEN_POS_Y: u8 = 4
+    const INTERIOR_OPEN_NEG_Y: u8 = 8
+    const INTERIOR_OPEN_POS_Z: u8 = 16
+    const INTERIOR_OPEN_NEG_Z: u8 = 32
+    const INTERIOR_OPENING_BLEND: f32 = 1.5
 
     // How Instance.viewmodel instances are drawn (render_vk/PIPELINE.md, Viewmodel): seen through
     // a vertical field of view of `fov_y` radians instead of the camera's, and moved toward the
@@ -247,8 +299,11 @@ namespace render {
         sun: Sun,
         sky: Sky,
         fog: Fog,
-        ambient: Color,                            // an interior's own ambient light
-        interior: f32 = 0.0,                       // 1: no sun, sky light or fog; `ambient` instead
+        // The forward path's interior stand-ins: an Interior's own ambient light, and how much of
+        // one holds at the eye (1: no sun, sky light or fog; `ambient` instead). The visibility
+        // path ignores both: its GI lights interiors from `interiors` (render_vk/PIPELINE.md, GI).
+        ambient: Color,
+        interior: f32 = 0.0,
         exposure: f32 = 1.0,
         time: f32 = 0.0,                           // seconds, for animated shading
         instances: []Instance,
@@ -256,7 +311,12 @@ namespace render {
         hud: []HudItem,
         viewmodel: Viewmodel = Viewmodel{ .. },    // how viewmodel instances are drawn
         atmosphere: Atmosphere = Atmosphere{ .. }, // the visibility path's sky, sun colour, aerial perspective and sky light
+        // The frame's Interior volumes (at most MAX_INTERIORS; the visibility path's GI: each its
+        // own probe volume).
+        interiors: []InteriorVolume = slice::empty(InteriorVolume){},
     }
+
+    const MAX_INTERIORS: u32 = 8
 
     // Which pipeline draws (engine/render_vk/PIPELINE.md, Two paths): `forward`, the reference, or
     // `visibility`, the GPU-driven one (meshlets, two-phase occlusion culling, a visibility buffer).
@@ -283,18 +343,28 @@ namespace render {
     // value), viewmodel (viewmodel pixels, glass included, white; everything else black),
     // transparent_overdraw (transparent layers at each pixel: blue 1, green 2, yellow 3, red 4
     // and more, over the albedo dimmed).
+    // GI's views (render_vk/PIPELINE.md, GI): gi (the diffuse indirect light the lighting adds,
+    // as a white surface would show it), gi_probes (the probes as spheres shaded by their
+    // irradiance, ringed by cascade (blue, cyan, green, yellow) or Interior volume (orange);
+    // pushed out of a wall: a white dot; inactive, inside geometry: red), radiance_cache (the
+    // cache's light at the primary hit times the albedo, each cache cell tinted by its hash;
+    // magenta where it has no entry yet), screen_probes (each pixel its nearest screen probe's
+    // light; the probes' places white, tiles without one black), gi_only (the lit picture with
+    // the sun and the point lights off), direct_only (with the indirect light off).
     enum DebugView: u8 {
         none, meshlets, instances, triangles, depth, phases,
         albedo, normals, roughness, metallic, emissive, motion, model, light_count, mip, reproject,
         sun_shadow, rt_primary, rt_depth_error,
         reactive, viewmodel, transparent_overdraw,
+        gi, gi_probes, radiance_cache, screen_probes, gi_only, direct_only,
     }
 
-    const DEBUG_VIEW_NAMES: [22][]u8 = [
+    const DEBUG_VIEW_NAMES: [28][]u8 = [
         "none", "meshlets", "instances", "triangles", "depth", "phases",
         "albedo", "normals", "roughness", "metallic", "emissive", "motion", "model", "light_count", "mip", "reproject",
         "sun_shadow", "rt_primary", "rt_depth_error",
         "reactive", "viewmodel", "transparent_overdraw",
+        "gi", "gi_probes", "radiance_cache", "screen_probes", "gi_only", "direct_only",
     ]
 
     // The debug view named `name` (DEBUG_VIEW_NAMES), or null.
@@ -340,6 +410,25 @@ namespace render {
         // Triangles of BLAS the visibility path builds per frame (at least one mesh a frame);
         // null: the backend's default (render_vk/PIPELINE.md, RT scene, says why).
         blas_budget: ?u32 = null,
+        gi: GiConfig = GiConfig{ .. },             // the visibility path's global illumination
+    }
+
+    // The visibility path's global illumination (render_vk/PIPELINE.md, GI) and its quality
+    // knobs. `on` false: none (the sky light unoccluded, as before GI: a reference for tests).
+    // Clipmap probes: cascades x clip_probes^2 x clip_layers, at most 65 536; Interior probes:
+    // at most 16 384 over the frame's volumes (their spacing widens to fit).
+    struct GiConfig {
+        on: bool = true,
+        probe_rays: u32 = 32,                      // rays a world probe traces when updated (8..64)
+        probe_period: u32 = 4,                     // a world probe is updated every this many frames (new ones at once)
+        clip_probes: u32 = 32,                     // a cascade's probes across, x and y
+        clip_layers: u32 = 16,                     // a cascade's probes high
+        cascades: u32 = 4,                         // the clipmap's cascades, each twice the last's spacing (1..4)
+        clip_spacing: f32 = 1.0,                   // cascade 0's probe spacing (m)
+        interior_spacing: f32 = 0.75,              // an Interior volume's probe spacing (m; at most)
+        screen_spacing: ?u32 = null,               // pixels between screen probes; null: 8 for every 720 lines of output
+        screen_rays: u32 = 32,                     // rays a screen probe traces a frame (8..64)
+        settle_frames: u32 = 64,                   // frames `settle` draws (render_vk/PIPELINE.md, GI: the shot rule)
     }
 
     struct Size { width: u32, height: u32 }
@@ -446,6 +535,17 @@ namespace render {
         depth_compared: u32 = 0,
         depth_matched: u32 = 0,
         depth_excluded: u32 = 0,
+        // GI (render_vk/PIPELINE.md, GI), the newest finished frame: rays traced by the world
+        // probes, the screen probes, the radiance cache's shading (shadow rays, and the shadow
+        // rays of hits the cache didn't hold yet) and the reflections; world probes updated; the
+        // cache's live entries, and the requests it turned away (a full bucket: 0 in the slice).
+        gi_probe_rays: u32 = 0,
+        gi_screen_rays: u32 = 0,
+        gi_cache_rays: u32 = 0,
+        gi_reflection_rays: u32 = 0,
+        gi_probes_updated: u32 = 0,
+        gi_cache_entries: u32 = 0,
+        gi_cache_full: u32 = 0,
     }
 
     // ---- frame pacing

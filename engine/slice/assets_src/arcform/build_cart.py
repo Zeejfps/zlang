@@ -205,8 +205,24 @@ for row in range(3):
         rock(f'ore_lower_{row}_{k}',(-.42+k*.28+rng.uniform(-.035,.035),-.27+row*.27+rng.uniform(-.025,.025),.845+rng.uniform(-.02,.025)),(.37,.34,.27))
 for k,(x,y,z) in enumerate([(-.24,-.12,.955),(.07,.06,.967),(.31,-.08,.94),(-.16,.20,.93)]):
     rock(f'ore_crown_{k}',(x,y,z),(.37,.31,.28))
-for k,(x,y,z) in enumerate([(-.37,-.24,.94),(.17,-.23,.966),(.36,.13,.947),(-.08,.09,1.067),(-.33,.22,.966)]):
-    rock(f'brassy_ore_{k}',(x,y,z),(.102,.085,.085),True)
+def load_surface_z(x,y):
+    """Seat ore inclusions in the actual authored rock facets, not in midair."""
+    hits=[]
+    for part in manifest:
+        if part['material']!='rock': continue
+        for f in part['faces']:
+            for j in range(1,len(f)-1):
+                a,b,c=[part['positions'][i] for i in (f[0],f[j],f[j+1])]
+                den=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1])
+                if abs(den)<1e-12: continue
+                u=((b[1]-c[1])*(x-c[0])+(c[0]-b[0])*(y-c[1]))/den
+                v=((c[1]-a[1])*(x-c[0])+(a[0]-c[0])*(y-c[1]))/den
+                if u>=0 and v>=0 and u+v<=1: hits.append(u*a[2]+v*b[2]+(1-u-v)*c[2])
+    assert hits,(x,y)
+    return max(hits)
+
+for k,(x,y) in enumerate([(-.37,-.24),(.17,-.23),(.36,.13),(-.08,.09),(-.33,.22)]):
+    rock(f'brassy_ore_{k}',(x,y,load_surface_z(x,y)-.012),(.102,.085,.085),True)
 
 cmd('select.objects',objects=[])
 triangles=sum(p['triangles'] for p in manifest)

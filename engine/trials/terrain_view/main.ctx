@@ -9,10 +9,33 @@
 // looking north-east at the outpost pad), mine (on the path 25 m east of the mine pad, looking
 // west at it), rim (on the south-east rim, looking along the valley). --content: the directory
 // of records (default engine/slice/content/terrain).
+//
+//   terrain_view --check-seam FILE | --check-stairs FILE CX CY R0 R1 TEXEL | --report-mip FILE
+//
+// The terrain's picture checks on a shot (check.ctx says what each measures); no renderer. Exit
+// 0 when it passes, 1 when not.
 error bad_args{ why: []u8 }
 error view_failed{ why: []u8 }
 
-struct Options { headless: bool, width: u32, height: u32, frames: ?u32, shot: ?[]u8, view: []u8, content: []u8 }
+struct Options { headless: bool, width: u32, height: u32, frames: ?u32, shot: ?[]u8, view: []u8, content: []u8, check: []u8 = "", check_file: []u8 = "", check_numbers: [5]f32 = [0.0; 5] }
+
+// A decimal number: digits, an optional point and more digits.
+fn parse_f32 { s: []u8 } -> ?f32 {
+    if s.len == 0 or s.len > 16 { return null }
+    let mut v: f32 = 0.0
+    let mut scale: f32 = 0.0
+    for c in s {
+        if c == '.' and scale == 0.0 {
+            scale = 1.0
+        } else if c >= '0' and c <= '9' {
+            v = v * 10.0 + @as(f32, c - '0')
+            if scale > 0.0 { scale = scale * 10.0 }
+        } else {
+            return null
+        }
+    }
+    return if scale > 0.0 { v / scale } else { v }
+}
 
 fn parse_u32 { s: []u8 } -> ?u32 {
     if s.len == 0 or s.len > 9 { return null }
@@ -25,12 +48,21 @@ fn parse_u32 { s: []u8 } -> ?u32 {
 }
 
 fn parse_options { args: Args } -> !Options {
-    let mut o = Options{ headless = false, width = 1280, height = 720, frames = null, shot = null, view = "overview", content = "engine/slice/content/terrain" }
+    let mut o = Options{ headless = false, width = 1280, height = 720, frames = null, shot = null, view = "overview", content = "engine/slice/content/terrain", .. }
     let mut i: usize = 0
     while i < args.len {
         let a = args[i]
         if a == "--headless" {
             o.headless = true
+        } else if a == "--check-seam" or a == "--check-stairs" or a == "--report-mip" {
+            let wanted: usize = if a == "--check-stairs" { 6 } else { 1 }
+            if i + wanted >= args.len { return bad_args{ why = "--check-seam FILE | --check-stairs FILE CX CY R0 R1 TEXEL" } }
+            o.check = a
+            o.check_file = args[i + 1]
+            for k in 1..wanted {
+                o.check_numbers[k - 1] = parse_f32{ s = args[i + 1 + k] } ifnull { return bad_args{ why = "--check-stairs FILE CX CY R0 R1 TEXEL: numbers" } }
+            }
+            i = i + wanted
         } else if a == "--size" or a == "--frames" or a == "--shot" or a == "--view" or a == "--content" {
             if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
             let v = args[i + 1]
@@ -134,6 +166,13 @@ struct DefMesh { def: data::Id, mesh: render::MeshId }
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: render::Gpu, args: Args } -> !i32 {
     let opts = try parse_options{ args }
     let mut h = heap::new{ &mem }
+    if opts.check.len > 0 {
+        let n = opts.check_numbers
+        let ok = if opts.check == "--check-seam" { try check::check_seam{ &io, &fs, path = opts.check_file, heap = &h } }
+            else if opts.check == "--report-mip" { try check::report_mip{ &io, &fs, path = opts.check_file, heap = &h } }
+            else { try check::check_stairs{ &io, &fs, path = opts.check_file, ring = check::Ring{ cx = n[0], cy = n[1], r0 = n[2], r1 = n[3] }, texel = n[4], heap = &h } }
+        return if ok { 0 } else { 1 }
+    }
     let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
     defer data::release_arena{ &mem, a = &recs }
     // Errors name records by bytes in the arena: report one before it is released.

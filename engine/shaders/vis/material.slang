@@ -15,6 +15,7 @@
 // position and UV derivatives (a cotangent frame), so mirrored UVs work. Triplanar: each axis's
 // projection of the world position (camera-relative position + VisFrame.world), x uv_scale,
 // blended by the normal's components to the 4th power; gradients from the position's.
+// Terrain (MODEL_TERRAIN): terrain.slang, its layers blended by the cell's index map.
 #pragma once
 #include "scene.slang"
 
@@ -31,12 +32,16 @@ static const uint ALPHA_BLEND = 2;
 static const uint MATERIAL_DOUBLE_SIDED = 1 << 10;
 static const uint MATERIAL_TRIPLANAR = 1 << 11;
 static const uint MATERIAL_ALBEDO_EMITS = 1 << 12;
+static const uint MATERIAL_TERRAIN_CELL = 1 << 13;   // a terrain cell's row (terrain.slang)
 
 static const float MAX_ANISOTROPY = 8.0;      // samplers[0]'s (render_vk/vis/scene.ctx)
 
 uint material_model(GpuMaterial m) { return m.textures.w & 0xFF; }
 uint material_alpha(GpuMaterial m) { return (m.textures.w >> 8) & 3; }
 bool is_double_sided(GpuMaterial m) { return (m.textures.w & MATERIAL_DOUBLE_SIDED) != 0; }
+// A terrain cell's row: its layers blended by its index map. A terrain-model material without one
+// is a plain material lit as terrain.
+bool is_terrain_cell(GpuMaterial m) { return (m.textures.w & MATERIAL_TERRAIN_CELL) != 0; }
 
 // One surface point, as the caller found it.
 struct MaterialInputs {
@@ -71,6 +76,7 @@ struct Surface {
 struct Lookup {
     bool coarse;
     float lod;
+    float distance;         // the point's from the camera (m): terrain.slang's cost cut-offs
 };
 
 float4 sample_texture(uint tex, float2 uv, float2 dx, float2 dy, Lookup look) {
@@ -186,8 +192,13 @@ float4 find_base_color(GpuMaterial m, MaterialInputs i, Lookup look) {
     return c;
 }
 
+#include "terrain.slang"
+
 Surface evaluate_material_with(MaterialInputs i, Lookup look) {
     GpuMaterial m = materials[i.material];
+    if (is_terrain_cell(m)) {
+        return evaluate_terrain(m, i, look);
+    }
     bool triplanar = (m.textures.w & MATERIAL_TRIPLANAR) != 0;
     float2 scale = m.misc.zw;
     float4 base = find_base_color(m, i, look);
@@ -223,19 +234,19 @@ Surface evaluate_material_with(MaterialInputs i, Lookup look) {
 
 // Every texture with the inputs' explicit gradients.
 Surface evaluate_material(MaterialInputs i) {
-    Lookup look = { false, 0.0 };
+    Lookup look = { false, 0.0, length(i.position) };
     return evaluate_material_with(i, look);
 }
 
 // Every texture at mip `lod`: RT hit shading's reduced detail (no gradients at a ray hit).
 Surface evaluate_material_coarse(MaterialInputs i, float lod) {
-    Lookup look = { true, lod };
+    Lookup look = { true, lod, length(i.position) };
     return evaluate_material_with(i, look);
 }
 
 // The opacity the alpha test compares: base colour alpha x the colour texture's x the vertex's.
 float evaluate_opacity(MaterialInputs i) {
-    Lookup look = { false, 0.0 };
+    Lookup look = { false, 0.0, length(i.position) };
     return find_base_color(materials[i.material], i, look).a;
 }
 
@@ -254,7 +265,7 @@ bool is_alpha_tested_out_coarse(MaterialInputs i, float lod) {
     if (material_alpha(m) != ALPHA_MASK) {
         return false;
     }
-    Lookup look = { true, lod };
+    Lookup look = { true, lod, length(i.position) };
     return find_base_color(m, i, look).a < m.misc.y;
 }
 
@@ -279,6 +290,9 @@ float find_texture_lod(uint tex, float2 dx, float2 dy) {
 // of a triplanar one); -1 without a colour texture.
 float find_color_lod(MaterialInputs i) {
     GpuMaterial m = materials[i.material];
+    if (is_terrain_cell(m)) {
+        return find_terrain_color_lod(m, i);
+    }
     if (m.textures.x == NO_TEXTURE) {
         return -1.0;
     }

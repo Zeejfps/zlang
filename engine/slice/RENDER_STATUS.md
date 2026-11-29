@@ -12,10 +12,10 @@ Goal: replace the forward renderer, behind the render seam, with PLAN.md's pipel
 | 3b | GLB models, material records and detail textures in the game | **done** (288aae3c) | `tests/run_all.sh`: models load (18 of 18, 0 missing materials, 482 ms), gallery (35 shots looked at); dumps equal forward's. Shots: `out/compare/step3b/`, `out/gallery/` |
 | 3c | Forward+ transparents (glass, with a reactive mask); the viewmodel rule (one warp in every pass, a hidden world body in the RT scene); `PointLight.casts_shadows` | **done** | `tests/run_all.sh`: the viewmodel covers the same 0.623 % of the screen in the open and against walls; its hidden body's shadow falls on the ground; motion vectors reproject with it in view; glass drawn sorted through the meshlet path. Shots: `out/compare/step3c/` |
 | 4 | Ray tracing: BLAS/TLAS under a budget, ray queries, RT sun and point-light shadows | **done** (e7061e2e) | RT depth equals raster depth on 100.000 % of compared pixels (8 views); sun shadows differ from the atlas on at most 0.48 % of pixels; a 2048-triangle BLAS budget gives pixel-identical settled shots. Shots: `out/compare/step4/` |
-| 5 | GI: probe clipmaps, radiance cache, screen probes, Interior probe volumes | in progress | |
-| 6 | TAA; upscaler | | |
+| 5 | GI: hashed radiance cache, 4 probe clipmap cascades, a probe volume per Interior, screen-probe final gather, one reflection ray; eye adaptation; the forward-era interior stand-ins removed | **done** | `tests/run_all.sh`: a sealed room in sun is 0 inside against 0.82 outside; a door lets light fall off inward; furnace 0.6 % off the analytic value, no drift over 600 frames; colour bleed 1.12×; settled shots identical across runs. Mine: 0.005 dormant, 0.074 sentinel awake, 0.024 lantern in hand. Shots: `out/compare/step5/` |
+| 6 | TAA; upscaler | in progress | |
 | 7a | Sky: Hillaire atmosphere (four LUTs), sun colour from transmittance, aerial perspective, sky light as SH | **done** | `--check-atmosphere`: zenith transmittance (0.9399, 0.8677, 0.7622) against the expected (0.9404, 0.8676, 0.7623); monotone in zenith angle; sun red/blue at 5° 6.67 times 60°'s; no bad texels. Shots: `out/compare/step7_sky/` |
-| 7b | Terrain quality: material index blending, triplanar cliffs, near detail | in progress | |
+| 7b | Terrain shading model: index map (two IDs + weight) with height blending, a slope rule and side projection on cliffs, anti-tiling, macro variation; sharp ground at the feet | **done** | `tests/run_all.sh`: no seam at a cell border (step ratio 1.04, limit 1.25; a drawn-in seam scores 1.94), no texel stairs at material edges (12.0 %, limit 17.8 %), mip 0.24 at the feet; dumps unchanged. Shots: `out/compare/step7_terrain/` |
 | 8 | Assets: GLB loader, KTX2/BCn, Blender-made models | GLB loader, KTX2 reader/writer **done** (8bda55f1), meshoptimizer binding **done** (112d3c85); 18 Blender models **done** (0021cf4f), BCn texture tool and 8 materials' textures **done** (7e841dad); loading them in the game is step 3's | `trials/gltf_demo`: 26 tests, ALL PASS on a Blender export; `trials/meshlets`: ALL PASS |
 
 ## GPU timings per pass
@@ -25,6 +25,20 @@ Forward path (the reference), RTX 4090, `ENGINE_VALIDATE=1 run.sh --frames 300`,
 |---|---|---|---|---|---|---|
 | 1280x720 | 0.083 | 0.051 | 0.039 | 0.005 | 0.005 | 0.183 |
 | 2560x1440 | 0.079 | 0.119 | 0.140 | 0.005 | 0.013 | 0.357 |
+
+Visibility path after steps 5 and 7b (GI, terrain materials; `ENGINE_VALIDATE=1 run.sh --renderer vis --frames 300`): frame **0.998 ms** at 1280x720, **2.409 ms** at 2560x1440.
+
+| Pass | 1280x720 | 2560x1440 |
+|---|---|---|
+| tables, lights, tlas | 0.047 | 0.048 |
+| cull1, draw1, pyramid1, cull2, draw2, pyramid2 | 0.094 | 0.138 |
+| resolve | 0.090 | 0.369 |
+| sky_view, aerial, sky_light | 0.029 | 0.030 |
+| gi_select, gi_probes, gi_cache | 0.323 | 0.275 |
+| gi_screen_trace, gi_screen_filter, gi_gather | 0.203 | 0.984 |
+| lighting | 0.083 | 0.326 |
+| transparent | 0.068 | 0.070 |
+| exposure, post, hud, output | 0.048 | 0.156 |
 
 Visibility path after steps 3c and 7a (GLB models, RT shadows, glass, atmosphere; `ENGINE_VALIDATE=1 run.sh --renderer vis --frames 300`):
 
@@ -43,7 +57,7 @@ Visibility path after step 3a (primitive meshes; deferred lighting, shadow atlas
 | 2560x1440 | 0.099 | 0.007 | 0.018 | 0.022 | 0.068 | 0.035 | 0.017 | 0.002 | 0.033 | 0.139 | 0.081 | 0.172 | 0.718 |
 
 ## Next
-- Terrain materials (7b) beside GI (5); then TAA and the upscaler (6); then a look and conformance pass.
+- TAA and the upscaler (6); then a look and conformance pass.
 
 ## Open
 - None. (`smoothness` failing inside the suite was a covered window paced at 64 Hz by Windows: fixed in 454ebb32 by keeping scripted windows on top.)

@@ -8,6 +8,9 @@
 //   materials   GpuMaterial[VIS_MAX_MATERIALS]: 80 bytes (material.slang's), row 0 the default
 //               material (vertex colour x tint, roughness 0.8, albedo x Instance.emissive)
 //   textures    an Image per texture, its view swizzled to (r, r, r, 1) for one-channel formats
+//   terrain     render::set_terrain_layers' layers are rows of the materials table too (one per
+//               terrain material ID, from VisMaterials.terrain_first), read by
+//               shaders/vis/terrain.slang through a terrain material's row (PIPELINE.md, Terrain)
 namespace rvk {
     const VIS_MAX_MATERIALS: u32 = 4096
     const NO_TEXTURE: u32 = 0xFFFFFFFF
@@ -16,6 +19,7 @@ namespace rvk {
     const MATERIAL_DOUBLE_SIDED: u32 = 1 << 10
     const MATERIAL_TRIPLANAR: u32 = 1 << 11
     const MATERIAL_ALBEDO_EMITS: u32 = 1 << 12           // the default material: albedo x Instance.emissive
+    const MATERIAL_TERRAIN_CELL: u32 = 1 << 13           // a terrain cell's row (terrain.slang), not a plain material's
 
     error too_many_textures{ max: u32 }
     error too_many_materials{ max: u32 }
@@ -26,6 +30,14 @@ namespace rvk {
     // update_material can't change a material's shading model or alpha mode: meshes were culled
     // and drawn by them (the mesh's MESH_DEFORMS, the ID pass's alpha test).
     error material_kind_changed{ index: u32 }
+    // A terrain material with an index map uploaded before set_terrain_layers.
+    error terrain_layers_unset{}
+    // set_terrain_layers again with another count (the terrain materials index the rows), or more
+    // than TERRAIN_MAX_LAYERS layers (the index map's ids are bytes, the shader's slots few).
+    error terrain_layers_changed{ count: u32, was: u32 }
+    error too_many_terrain_layers{ max: u32 }
+
+    const TERRAIN_MAX_LAYERS: u32 = 32
 
     // material.slang's GpuMaterial.
     struct GpuMaterial {
@@ -39,6 +51,11 @@ namespace rvk {
     struct VisMaterials {
         table: Buffer = Buffer{ .. },
         images: []mut Image = slice::empty(Image){},   // by TextureId; 0 is the scene's white texture
+        // The terrain layers' rows (set_terrain_layers): the first, how many, and the layer the
+        // slope rule puts on steep ground (-1 none).
+        terrain_first: u32 = 0,
+        terrain_count: u32 = 0,
+        terrain_steep: i32 = -1,
     }
 
     fn create_vis_materials { mut b: Backend } -> ! {
@@ -208,6 +225,89 @@ namespace rvk {
         return NO_TEXTURE
     }
 
+    // A terrain material's row (shaders/vis/terrain.slang): base colour, the cell, the slope
+    // rule's layer and the index map's apron, texels per meter and the cell's size, the index
+    // map, the layers' rows.
+    fn make_gpu_terrain { m: render::Material, layers: VisMaterials } -> GpuMaterial {
+        let t = m.terrain
+        let c = m.base_color
+        return GpuMaterial{
+            base_color = v4{ x = c.r, y = c.g, z = c.b, w = 1.0 },
+            emissive = v4{ x = 0.0, y = 0.0, z = 0.0, w = 1.0 },
+            params = v4{ x = @as(f32, t.cell_x), y = @as(f32, t.cell_y), z = @as(f32, layers.terrain_steep), w = @as(f32, t.apron) },
+            misc = v4{ x = 0.0, y = 0.0, z = 1.0 / t.spacing, w = world::CELL_SIZE },
+            textures = [find_texture_index{ t = t.index_map }, layers.terrain_first, layers.terrain_count, @as(u32, @as(u8, render::ShadingModel::terrain)) | MATERIAL_TERRAIN_CELL],
+        }
+    }
+
+    // A terrain layer's row: tint and sharpness, the mean colour x tint and the roughness factor,
+    // whole tiles per cell and the slope rule's 1 - cos(steep) (0: none), the textures.
+    fn make_gpu_layer { l: render::TerrainLayer } -> GpuMaterial {
+        let tiles = @max(math::floorf{ x = world::CELL_SIZE / @max(l.tile, 0.01) + 0.5 }, 1.0)
+        let steep = if l.steep > 0.0 { 1.0 - math::cosf{ x = l.steep * math::PI / 180.0 } } else { 0.0 }
+        let flags = if l.triplanar { MATERIAL_TRIPLANAR } else { 0 }
+        let t = l.tint
+        return GpuMaterial{
+            base_color = v4{ x = t.r, y = t.g, z = t.b, w = @max(l.sharpness, 1.0) },
+            emissive = v4{ x = l.mean.r * t.r, y = l.mean.g * t.g, z = l.mean.b * t.b, w = @max(l.roughness, 0.0) },
+            params = v4{ x = tiles, y = steep, z = 0.0, w = 0.0 },
+            misc = v4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 },
+            textures = [l.color.index, l.normal.index, l.orm.index, flags],
+        }
+    }
+
+    // render::set_terrain_layers: the layers' rows, allocated the first time, rewritten after.
+    fn set_terrain_layers { mut b: Backend, layers: []render::TerrainLayer } -> ! {
+        let count = @as(u32, layers.len)
+        if count == 0 or count > TERRAIN_MAX_LAYERS { return too_many_terrain_layers{ max = TERRAIN_MAX_LAYERS } }
+        let first_time = b.vis.materials.terrain_count == 0
+        if not first_time and count != b.vis.materials.terrain_count { return terrain_layers_changed{ count, was = b.vis.materials.terrain_count } }
+        for l in layers {
+            try check_texture_ref{ b, t = l.color }
+            try check_texture_ref{ b, t = l.normal }
+            try check_texture_ref{ b, t = l.orm }
+        }
+        if first_time {
+            if b.material_count + count > VIS_MAX_MATERIALS { return too_many_materials{ max = VIS_MAX_MATERIALS } }
+            b.vis.materials.terrain_first = b.material_count
+            for _ in 0..count {
+                b.materials[b.material_count] = render::Material{ .. }
+                b.material_count = b.material_count + 1
+            }
+            b.vis.materials.terrain_count = count
+        } else if b.vis.on {
+            try wait_idle{ &b }
+        }
+        b.vis.materials.terrain_steep = -1
+        for l at k in layers {
+            if l.steep > 0.0 and b.vis.materials.terrain_steep < 0 { b.vis.materials.terrain_steep = @as(i32, k) }
+        }
+        if not b.vis.on { return }
+        for l at k in layers {
+            let row = make_gpu_layer{ l }
+            let index = b.vis.materials.terrain_first + @as(u32, k)
+            try upload_bytes{ &b, dst = b.vis.materials.table.buffer, dst_offset = @as(u64, index) * 80, bytes = @slice(@cast(*u8, &row), 80) }
+        }
+        // The terrain materials hold the slope rule's layer: rewritten with it.
+        for m at i in b.materials[..b.material_count] {
+            if is_terrain_cell{ m } { try write_gpu_material{ &b, index = @as(u32, i), m } }
+        }
+    }
+
+    // Whether a material is a terrain cell's: the terrain model with an index map. A terrain
+    // material without one is a plain material lit as terrain (its base colour and textures:
+    // render_demo's model samples).
+    fn is_terrain_cell { m: render::Material } -> bool {
+        return m.model == render::ShadingModel::terrain and m.terrain.index_map != null
+    }
+
+    // A terrain cell's own checks: its layers are set and its index map is uploaded.
+    fn check_terrain_material { b: Backend, m: render::Material } -> ! {
+        if not is_terrain_cell{ m } { return }
+        if b.vis.materials.terrain_count == 0 { return terrain_layers_unset{} }
+        try check_texture_ref{ b, t = m.terrain.index_map }
+    }
+
     // The material's row of the GPU table.
     fn make_gpu_material { m: render::Material, albedo_emits: bool } -> GpuMaterial {
         let mut flags = @as(u32, @as(u8, m.model)) | (@as(u32, @as(u8, m.alpha)) << MATERIAL_ALPHA_SHIFT)
@@ -226,7 +326,7 @@ namespace rvk {
     }
 
     fn write_gpu_material { mut b: Backend, index: u32, m: render::Material } -> ! {
-        let row = make_gpu_material{ m, albedo_emits = index == 0 }
+        let row = if is_terrain_cell{ m } { make_gpu_terrain{ m, layers = b.vis.materials } } else { make_gpu_material{ m, albedo_emits = index == 0 } }
         try upload_bytes{ &b, dst = b.vis.materials.table.buffer, dst_offset = @as(u64, index) * 80, bytes = @slice(@cast(*u8, &row), 80) }
     }
 
@@ -250,6 +350,7 @@ namespace rvk {
         try check_texture_ref{ b, t = material.color_texture }
         try check_texture_ref{ b, t = material.normal_texture }
         try check_texture_ref{ b, t = material.orm_texture }
+        try check_terrain_material{ b, m = material }
         let index = b.material_count
         b.materials[index] = material
         b.material_count = b.material_count + 1
@@ -267,6 +368,7 @@ namespace rvk {
         try check_texture_ref{ b, t = material.color_texture }
         try check_texture_ref{ b, t = material.normal_texture }
         try check_texture_ref{ b, t = material.orm_texture }
+        try check_terrain_material{ b, m = material }
         b.materials[id.index] = material
         // The largest sway only grows: a mesh's bounds stay padded by it.
         b.max_sway = @max(b.max_sway, find_material_sway{ b, material = id.index })

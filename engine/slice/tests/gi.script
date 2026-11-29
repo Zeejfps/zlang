@@ -1,0 +1,83 @@
+// GI in the game (run_all.sh, `gi game`; engine/render_vk/PIPELINE.md, GI): the mine lit only by
+// what reaches it, and the outpost, for their mean luminance (render_demo --measure). Run with
+// --no-hud; shots go to engine/slice/out/gi/.
+//   bash engine/slice/run.sh --headless --renderer vis --no-hud --script engine/slice/tests/gi.script
+
+// ---- outdoors: the outpost from the road, the crates, a forest edge
+teleport 0 0 33.8 34.4 ground
+step 10
+look 90 -18
+step 2
+shot engine/slice/out/gi/crates.png
+teleport 0 0 55.0 38.0 ground
+step 10
+look 0 3
+step 2
+shot engine/slice/out/gi/forest_edge.png
+teleport 0 0 42.6 33.2 ground
+step 10
+face cabin
+turn 0 10
+step 2
+shot engine/slice/out/gi/cabin.png
+
+// ---- the cabin from inside: lit through its door and windows
+teleport 0 0 44.5 36.0 ground
+goto_pos 0 0 45.6 37.1 0.3
+goto_pos 0 0 48.5 40.0 0.4 600
+look 225 0
+step 2
+shot engine/slice/out/gi/cabin_inside_out.png
+look 45 8
+step 2
+shot engine/slice/out/gi/cabin_inside.png
+
+// ---- the mine: its mouth from outside, from just inside looking in and looking out
+teleport -1 0 80.0 44.0 ground
+step 10
+look 180 4
+step 2
+shot engine/slice/out/gi/mine_mouth.png
+teleport -1 0 71.0 44.0 ground
+step 10
+look 180 0
+step 2
+shot engine/slice/out/gi/mouth_in.png
+look 0 0
+step 2
+shot engine/slice/out/gi/mouth_out.png
+
+// ---- deep in, the sentinel dormant, nothing carried: dark
+teleport -1 0 60.0 44.0 ground
+step 10
+expect dormant sentinel
+look 180 -5
+step 2
+shot engine/slice/out/gi/deep_dormant.png
+
+// ---- the chamber with the sentinel dormant, then woken (it lights the corridor)
+teleport -1 0 52.5 45.5 ground
+step 10
+face sentinel
+look 200 -8
+step 2
+shot engine/slice/out/gi/chamber_dormant.png
+goto_pos -1 0 60 44 0.5
+goto_pos -1 0 66 44 0.5
+goto_pos -1 0 52.5 45.5 0.5
+expect awake sentinel
+step 60
+face sentinel
+step 2
+shot engine/slice/out/gi/sentinel_awake.png
+
+// ---- the lantern in the hand, in the chamber
+teleport -1 0 47.8 45.6 ground
+step 10
+face lantern
+step 2
+press e
+expect has item_lantern 1
+look 180 0
+step 2
+shot engine/slice/out/gi/lantern_hand.png

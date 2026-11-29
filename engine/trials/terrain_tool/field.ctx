@@ -16,6 +16,10 @@ namespace valley {
     struct Field {
         heights: []mut f32,
         materials: []mut u8,
+        // The index map's rest (paint_materials): per sample the second material and its share
+        // of the pair (0..255), from the soft fields the hard choice in `materials` thresholds.
+        second: []mut u8,
+        share: []mut u8,
         // Meters from each sample to the path's centreline (carve_path); 1e9 away from it.
         path_distance: []mut f32,
         scratch: []mut f32,
@@ -25,9 +29,11 @@ namespace valley {
         let n = SIDE * SIDE
         let heights = try alloc::make(f32, S){ realloc, &heap, count = n }
         let materials = try alloc::make(u8, S){ realloc, &heap, count = n }
+        let second = try alloc::make(u8, S){ realloc, &heap, count = n }
+        let share = try alloc::make(u8, S){ realloc, &heap, count = n }
         let path_distance = try alloc::make(f32, S){ realloc, &heap, count = n }
         let scratch = try alloc::make(f32, S){ realloc, &heap, count = n }
-        let f = Field{ heights, materials, path_distance, scratch }
+        let f = Field{ heights, materials, second, share, path_distance, scratch }
         slice::fill(f32){ s = f.path_distance, v = 1e9 }
         return f
     }
@@ -203,6 +209,13 @@ namespace valley {
         return @as(f32, sum / @max(n, 1.0))
     }
 
+    // Meters from (x, y) to the rectangle's edge: positive outside, negative inside.
+    fn measure_rect_signed { x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32 } -> f32 {
+        let outside = measure_rect_distance{ x, y, x0, y0, x1, y1 }
+        if outside > 0.0 { return outside }
+        return -@min(@min(x - x0, x1 - x), @min(y - y0, y1 - y))
+    }
+
     // Meters from (x, y) to the rectangle [x0, x1] x [y0, y1]; 0 inside.
     fn measure_rect_distance { x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32 } -> f32 {
         let dx = @max(@max(x0 - x, x - x1), 0.0)
@@ -343,6 +356,12 @@ namespace valley {
     // sparse on the floor (none within `clear` meters of the pads, the path and `start`); rock
     // where the slope passes `rock_slope` (rise over run); the path within `path_half_width` of
     // its centreline; gravel on the pads.
+    // The index map (PLAN.md, Terrain: two IDs + a blend weight per texel): each rule is also a
+    // soft field, its coverage 0..1 crossing 0.5 exactly where the hard rule switches (blend
+    // bands: forest +-0.15 of the grove noise and +-1.5 m of `clear`, rock 34 to 46 degrees,
+    // path and pads +-1 m and +-1.5 m of their edges), painted over each other in the rules'
+    // order. `materials` keeps the hard choice (physics, footsteps and scatter read it:
+    // unchanged); `second` is the strongest other material and `share` its part of the two.
     fn paint_materials {
         mut f: Field, seed: u64, rim_seed: u64, rock_slope: f32, path_half_width: f32, clear: f32, start: V2,
         disc_center: V2, disc_radius: f32, x0: f32, y0: f32, x1: f32, y1: f32,
@@ -366,15 +385,44 @@ namespace valley {
                     or math::sqrtf{ x = ox * ox + oy * oy } < disc_radius + clear
                     or sx * sx + sy * sy < clear * clear
                 if grove > 0.0 and not near { m = world::MATERIAL_FOREST }
-                if measure_gradient{ f, i, j } > rock_slope { m = world::MATERIAL_ROCK }
+                let gradient = measure_gradient{ f, i, j }
+                if gradient > rock_slope { m = world::MATERIAL_ROCK }
                 if f.path_distance[k] <= path_half_width { m = world::MATERIAL_PATH }
                 let dx = x - disc_center.x
                 let dy = y - disc_center.y
                 if dx * dx + dy * dy <= disc_radius * disc_radius { m = world::MATERIAL_GRAVEL }
                 if measure_rect_distance{ x, y, x0, y0, x1, y1 } == 0.0 { m = world::MATERIAL_GRAVEL }
                 f.materials[k] = m
+
+                // The soft fields, painted in the same order.
+                let near_distance = @min(@min(f.path_distance[k], measure_rect_distance{ x, y, x0, y0, x1, y1 }),
+                    @min(math::sqrtf{ x = ox * ox + oy * oy } - disc_radius, math::sqrtf{ x = sx * sx + sy * sy }))
+                let mut w: [5]f32 = [1.0, 0.0, 0.0, 0.0, 0.0]
+                paint_over{ &w, m = world::MATERIAL_FOREST, a = smoothstep{ e0 = -0.15, e1 = 0.15, x = grove } * smoothstep{ e0 = clear - 1.5, e1 = clear + 1.5, x = near_distance } }
+                paint_over{ &w, m = world::MATERIAL_ROCK, a = smoothstep{ e0 = rock_slope * 0.8, e1 = rock_slope * 1.25, x = gradient } }
+                paint_over{ &w, m = world::MATERIAL_PATH, a = smoothstep{ e0 = path_half_width + 1.0, e1 = path_half_width - 1.0, x = f.path_distance[k] } }
+                let disc = smoothstep{ e0 = disc_radius + 1.5, e1 = disc_radius - 1.5, x = math::sqrtf{ x = dx * dx + dy * dy } }
+                let rect = smoothstep{ e0 = 1.5, e1 = -1.5, x = measure_rect_signed{ x, y, x0, y0, x1, y1 } }
+                paint_over{ &w, m = world::MATERIAL_GRAVEL, a = @max(disc, rect) }
+                let mut second = m
+                let mut best: f32 = 0.0
+                for c in 0..5 {
+                    if @as(u8, c) != m and w[c] > best {
+                        best = w[c]
+                        second = @as(u8, c)
+                    }
+                }
+                let pair = w[m] + best
+                f.second[k] = second
+                f.share[k] = if best > 0.0 and pair > 0.0 { @round_saturate(u8, best / pair * 255.0) } else { 0 }
             }
         }
+    }
+
+    // Paints material `m` over the weights `w` with coverage `a`: the rest keep 1 - a of theirs.
+    fn paint_over { mut w: [5]f32, m: u8, a: f32 } {
+        for c in 0..5 { w[c] = w[c] * (1.0 - a) }
+        w[m] = w[m] + a
     }
 
     // ---- value noise: a hash of the lattice point, eased between lattice points (quintic). Integer

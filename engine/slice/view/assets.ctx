@@ -110,11 +110,25 @@ namespace view {
                 try upload_def_mesh{ &r, &a, def = m, heap }
             }
         }
-        // Terrain: one mesh per cell, drawn at the cell's south-west corner.
+        // Terrain: one mesh per cell, drawn at the cell's south-west corner. With models, the
+        // terrain shading model (its layers, the cell's index map, UVs in cell-local meters);
+        // with primitive parts, the vertex colours (the forward path's look: like with like).
+        let mut layered = false
+        if sources.models { layered = try upload_terrain_layers{ &r, &fs, &lib, defs = world.defs, sources, report = &a.report, heap } }
         for f at k in land.terrain.fields {
             let mesh = try terrain::build_cell_mesh(heap::Heap){ realloc = heap::alloc, heap, terrain = land.terrain, field = k }
             defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap, mesh }
-            let id = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh } }
+            let mut data = render::view_mesh{ mesh }
+            let uvs = try terrain::build_cell_uvs(heap::Heap){ realloc = heap::alloc, heap }
+            defer _ = alloc::resize(math::Vec2, heap::Heap){ realloc = heap::alloc, heap, mem = uvs, count = 0 }
+            let mut sections: [1]render::MeshSection
+            if layered {
+                let material = try upload_cell_material{ &r, land, field = k, heap }
+                sections[0] = render::MeshSection{ first_index = 0, index_count = @as(u32, data.indices.len), material }
+                data.uvs = uvs
+                data.sections = sections[..]
+            }
+            let id = try render::upload_mesh{ &r, mesh = data }
             try list::push{ list = &a.statics, item = render::Instance{
                 mesh = id, pos = world::Pos{ cx = f.cx, cy = f.cy, x = 0.0, y = 0.0, z = 0.0 },
                 rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = WHITE, occluder = true, ..
@@ -151,6 +165,22 @@ namespace view {
             let m = game::find_mesh_def{ defs = world.defs, id = def.mesh } ifnull { continue }
             try bake_entity{ &r, &a, world, id, t, def = m, heap }
         }
+    }
+
+    // Field `field`'s terrain material: its index map uploaded (rgba8_linear, unfiltered reads),
+    // the cell's coordinates.
+    fn upload_cell_material { mut r: render::Renderer, land: terrain::Loaded, field: usize, heap: *mut heap::Heap } -> !render::MaterialId {
+        let side = terrain::find_index_map_side{}
+        let texels = try terrain::build_index_map(heap::Heap){ realloc = heap::alloc, heap, loaded = land, field }
+        defer free_bytes{ heap, s = texels }
+        let levels: [1][]u8 = [texels]
+        let map = try render::upload_texture{ &r, texture = render::TextureData{ width = side, height = side, format = render::TextureFormat::rgba8_linear, levels = levels[..] } }
+        let f = land.terrain.fields[field]
+        return try render::upload_material{ &r, material = render::Material{
+            model = render::ShadingModel::terrain,
+            terrain = render::TerrainCell{ index_map = map, cell_x = f.cx, cell_y = f.cy, spacing = world::TERRAIN_SPACING, apron = terrain::INDEX_APRON },
+            ..
+        } }
     }
 
     // Static entities (collision `static`: physics never moves them) whose picture never

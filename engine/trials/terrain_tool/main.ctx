@@ -1,7 +1,9 @@
 // The terrain tool: builds the valley of engine/slice/GAME.md (World layout) as one 513 x 513
 // field over the four cells, cuts it into 257 x 257 tiles, and writes per cell
-// `cell_<cx>_<cy>.heights.png` (16-bit gray) and `cell_<cx>_<cy>.materials.png` (8-bit gray
-// material indices), plus `terrain.rec` (the terrain records and the scatter rules).
+// `cell_<cx>_<cy>.heights.png` (16-bit gray), `cell_<cx>_<cy>.materials.png` (8-bit gray
+// material indices: each sample's dominant material) and `cell_<cx>_<cy>.blend.png` (16-bit gray:
+// the second material << 8 | its share 0..255; with the materials, the index map), plus
+// `terrain.rec` (the terrain records and the scatter rules).
 //
 //   kotor/tools/ctxc run engine/trials/terrain_tool [-- OUT_DIR]
 //
@@ -89,6 +91,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     let n = @as(usize, world::TERRAIN_SAMPLES)
     let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
     let materials = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
+    let blend = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
     for cy in -1..1 {
         for cx in -1..1 {
             // PNG rows run north to south: file row r is the cell's sample row j = 256 - r.
@@ -100,6 +103,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
                     let z = f.heights[gj * valley::SIDE + gi]
                     heights[r * n + i] = world::encode_height{ z, min_z = MIN_Z, max_z = MAX_Z }
                     materials[r * n + i] = f.materials[gj * valley::SIDE + gi]
+                    blend[r * n + i] = (@as(u16, f.second[gj * valley::SIDE + gi]) << 8) | @as(u16, f.share[gj * valley::SIDE + gi])
                 }
             }
             let mut name = utf8::builder{ realloc = heap::alloc, heap = &h }
@@ -110,6 +114,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
             defer utf8::free{ b = &mname }
             try @fmt(&mname, "{}/cell_{}_{}.materials.png", out_dir, cx, cy)
             try png::save_gray8(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = mname }.bytes, width = 257, height = 257, pixels = materials }
+            let mut bname = utf8::builder{ realloc = heap::alloc, heap = &h }
+            defer utf8::free{ b = &bname }
+            try @fmt(&bname, "{}/cell_{}_{}.blend.png", out_dir, cx, cy)
+            try png::save_gray16(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = bname }.bytes, width = 257, height = 257, pixels = blend }
         }
     }
 

@@ -1,6 +1,8 @@
 // Interiors (PLAN.md, Volumes): how much an Interior holds at the eye (Frame.interior), how much
 // of the sky reaches a point inside one (baked into static meshes, a tint on the rest), and the
-// daylight that comes in at its mouth. All pure functions of the volume rows and a position.
+// daylight that comes in at its mouth: the forward path's stand-ins, which the visibility path
+// ignores (its GI lights interiors). And the volumes themselves (Frame.interiors), for that GI.
+// All pure functions of the volume rows and a position.
 //
 // An Interior's mouth is its box's local +X face: the entity frame's forward, and the way the
 // mine's mouth faces (meshes.rec, mesh_mine_kit). Portals (PLAN.md, Volumes) are excluded from the
@@ -64,15 +66,32 @@ namespace view {
     }
 
     // Daylight at each Interior's mouth, the sky's horizon colour: what lets the first meters of
-    // a tunnel be seen from inside, where the frame has no sky light.
+    // a tunnel be seen from inside, where the frame has no sky light. A fill light: the
+    // forward path's stand-in for bounce light; the visibility path's GI leaves it out and lights
+    // the tunnel through its mouth itself (render::PointLight.fill).
     fn add_mouth_lights { world: game::World, sky: render::Sky, mut lights: list::List(render::PointLight, arena::Arena) } -> ! {
         for v in data::view_rows{ table = world.now.volumes } {
             if not world::has_property{ v, property = world::Property::interior } { continue }
             let at = math::Vec3{ x = v.half.x - MOUTH_LIGHT_DEPTH, y = 0.0, z = -v.half.z + MOUTH_LIGHT_HEIGHT }
             try list::push{ list = &lights, item = render::PointLight{
                 pos = world::offset_pos{ p = v.center, d = math::quat::rotate{ q = v.rot, v = at } },
-                color = sky.horizon, intensity = MOUTH_LIGHT_INTENSITY, radius = MOUTH_LIGHT_RADIUS, ..
+                color = sky.horizon, intensity = MOUTH_LIGHT_INTENSITY, radius = MOUTH_LIGHT_RADIUS, fill = true, ..
             } }
         }
+    }
+
+    // The World's Interior volumes as the renderer takes them (render::InteriorVolume; the
+    // visibility path's GI gives each its own probe volume: no light through its walls). An
+    // Interior's mouth is its box's local +X face (above): that face is open.
+    fn find_interiors { world: game::World, scratch: *mut arena::Arena } -> ![]render::InteriorVolume {
+        let mut out = list::new(render::InteriorVolume){ realloc = arena::alloc, heap = scratch }
+        for v in data::view_rows{ table = world.now.volumes } {
+            if not world::has_property{ v, property = world::Property::interior } { continue }
+            if out.len >= @as(usize, render::MAX_INTERIORS) { break }
+            try list::push{ list = &out, item = render::InteriorVolume{
+                center = v.center, rot = v.rot, half = v.half, openings = render::INTERIOR_OPEN_POS_X,
+            } }
+        }
+        return try list::take{ list = &out }
     }
 }

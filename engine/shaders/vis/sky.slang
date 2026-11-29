@@ -9,6 +9,7 @@
 #pragma once
 #include "scene.slang"
 #include "atmosphere.slang"
+#include "gi.slang"
 
 // The height fog's phase function: Henyey-Greenstein, mildly forward (haze droplets).
 static const float FOG_PHASE_G = 0.4;
@@ -33,16 +34,17 @@ float3 find_sky_color(float3 dir, float2 pixel) {
     // A pixel's angular size (rad) at the screen's centre: the disc's edge is antialiased over it.
     float pixel_angle = 2.0 / (g.cam_up.w * g.screen.y);
     float3 c = sample_sky(dir) + find_sun_disc(dir, pixel_angle);
-    c = lerp(c, find_fog_light(dir), fog_coverage(dir * g.cam_params.x));
+    c = lerp(c, find_fog_light(dir), find_outdoor_fog_coverage(dir * g.cam_params.x));
     return lerp(c, g.ambient.rgb, g.cam_params.w);
 }
 
 // Colour `c` of the surface at render-space point `p`, seen through the air: the aerial
-// perspective (c x its transmittance + its in-scattering), then the height fog.
+// perspective (c x its transmittance + its in-scattering), then the height fog; neither over the
+// stretches of the ray inside Interior volumes (gi.slang's find_inside_spans: no weather inside).
 float3 apply_fog(float3 c, float3 p) {
-    float4 aerial = find_aerial(p);
+    float4 aerial = find_outdoor_aerial(p);
     c = c * aerial.a + aerial.rgb;
     float dist = length(p);
     float3 dir = p / max(dist, 0.0001);
-    return lerp(c, find_fog_light(dir), fog_coverage(p));
+    return lerp(c, find_fog_light(dir), find_outdoor_fog_coverage(p));
 }

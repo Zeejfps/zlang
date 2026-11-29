@@ -139,6 +139,51 @@ look 0 3
 step 2
 shot engine/slice/out/gallery/forest_edge.png
 
+// ---- the terrain (render step 7: engine/render_vk/PIPELINE.md, Terrain): the ground at the feet
+// looking down at 45 degrees, the path's edge, the outpost's pad edge, a cliff face close and from
+// across the valley, the cell border x = 0 looked along, the valley from the rim, the mine
+// cutting's terrain meeting the kit's rock
+teleport 0 0 20.0 6.0 ground
+step 10
+look 30 -45
+step 2
+shot engine/slice/out/gallery/terrain_feet.png
+teleport 0 0 9.0 25.0 ground
+step 10
+look 100 -35
+step 2
+shot engine/slice/out/gallery/terrain_path_edge.png
+teleport 0 0 40.0 8.5 ground
+step 10
+look 90 -22
+step 2
+shot engine/slice/out/gallery/terrain_pad.png
+teleport 0 0 98.0 28.0 ground
+step 10
+look 0 12
+step 2
+shot engine/slice/out/gallery/terrain_cliff_close.png
+teleport 0 0 40.0 60.0 ground
+step 10
+look 0 6
+step 2
+shot engine/slice/out/gallery/terrain_cliff_far.png
+teleport 0 0 0.0 12.0 ground
+step 10
+look 90 -18
+step 2
+shot engine/slice/out/gallery/terrain_border.png
+teleport 0 0 127.0 99.5 ground
+step 10
+look 215 -14
+step 2
+shot engine/slice/out/gallery/terrain_rim.png
+teleport -1 0 86.0 40.0 ground
+step 10
+look 165 -6
+step 2
+shot engine/slice/out/gallery/terrain_mine_cut.png
+
 // ---- the mine: the kit in its cutting from outside, the mouth, the corridor; the chamber with
 // the pedestal, the sentinel dormant then awake, the lantern on its crate, then in the hand
 teleport -1 0 104.0 52.0 ground

@@ -1,0 +1,356 @@
+// GI's test scenes (the visibility path; engine/render_vk/PIPELINE.md, GI, Checks), each built
+// in cell (2, 2), away from the demo's terrain, on a flat grey ground in sunlight:
+//   gi_room        a sealed room (6 x 6 x 3 m inside, walls 0.5 m thick), an Interior volume;
+//                  the camera inside. No light reaches it: its picture is black
+//   gi_room_out    the same room from outside, the camera on the sunlit ground: the reference
+//                  the inside's luminance is measured against
+//   gi_door        the room with a door (1.2 x 2.2 m) in its east wall, the volume's +X face open,
+//                  the sun shining in through it; the camera looks at the north wall from inside
+//   gi_wall        a wall 0.2 m thick between the sun and the camera, which sees its shaded face
+//   gi_wall_thick  the same face of a wall 2 m thick: the thin one's shaded face must match it
+//   gi_bleed       a red wall on the white ground in sunlight; the camera looks down at the ground
+//                  beside it
+//   gi_furnace     the inside of a sphere (radius 3 m, albedo 0.5, inward facing) whose top cap
+//                  emits Le: in a sphere every point sees the same share of every other, so the
+//                  light arriving anywhere is Le x (cap area / area) / (1 - albedo) exactly
+//   gi_light       the sealed room with a point light that jumps from one corner to the other at
+//                  --light-jump N (the convergence measurement)
+// --check-gi measures the shot (check_scene): the door's north wall falls off away from the door;
+// the bleed's ground near the wall is redder than far from it; the furnace's `gi` view (the light
+// arriving, as written) against the analytic value.
+namespace gi_scene {
+    const CX: i32 = 2
+    const CY: i32 = 2
+    const MAX: usize = 24
+    const FURNACE_RADIUS: f32 = 3.0
+    const FURNACE_LE: f32 = 2.5
+    const FURNACE_ALBEDO: f32 = 0.5
+
+    struct Scene {
+        instances: [24]render::Instance,
+        count: usize,
+        interiors: [1]render::InteriorVolume,
+        interior_count: usize,
+        lights: [1]render::PointLight,
+        light_count: usize,
+        sun: math::Vec3,                           // toward the sun
+        sun_intensity: f32,
+        eye: world::Pos,
+        yaw: f32,
+        pitch: f32,
+        expected: f32,                             // gi_furnace: the analytic light arriving
+    }
+
+    fn at { x: f32, y: f32, z: f32 } -> world::Pos { return world::make_pos{ cx = CX, cy = CY, x, y, z } }
+
+    fn grey { v: f32 } -> render::Color { return render::Color{ r = v, g = v, b = v, a = 1.0 } }
+
+    fn is_scene { name: []u8 } -> bool {
+        return name == "gi_room" or name == "gi_room_out" or name == "gi_door" or name == "gi_wall" or name == "gi_wall_thick"
+            or name == "gi_bleed" or name == "gi_furnace" or name == "gi_light"
+    }
+
+    fn add_box { mut s: Scene, mesh: render::MeshId, x: f32, y: f32, z: f32, sx: f32, sy: f32, sz: f32, tint: render::Color } {
+        if s.count >= MAX { return }
+        s.instances[s.count] = render::Instance{
+            mesh, pos = at{ x, y, z }, rot = math::quat::identity{}, scale = math::Vec3{ x = sx, y = sy, z = sz }, tint, occluder = sx * sy * sz > 20.0, ..
+        }
+        s.count = s.count + 1
+    }
+
+    // The room's slabs (its floor, walls and roof, 0.5 m thick around 6 x 6 x 3 m inside, from
+    // (17, 17, 0.5) to (23, 23, 3.5)), the east wall with a 1.2 x 2.2 m door when `door`.
+    fn add_room { mut s: Scene, cube: render::MeshId, door: bool } {
+        let w = grey{ v = 0.5 }
+        add_box{ &s, mesh = cube, x = 20.0, y = 20.0, z = 0.25, sx = 7.0, sy = 7.0, sz = 0.5, tint = w }
+        add_box{ &s, mesh = cube, x = 20.0, y = 20.0, z = 3.75, sx = 7.0, sy = 7.0, sz = 0.5, tint = w }
+        add_box{ &s, mesh = cube, x = 16.75, y = 20.0, z = 2.0, sx = 0.5, sy = 7.0, sz = 3.0, tint = w }
+        add_box{ &s, mesh = cube, x = 20.0, y = 16.75, z = 2.0, sx = 6.0, sy = 0.5, sz = 3.0, tint = w }
+        add_box{ &s, mesh = cube, x = 20.0, y = 23.25, z = 2.0, sx = 6.0, sy = 0.5, sz = 3.0, tint = w }
+        if door {
+            add_box{ &s, mesh = cube, x = 23.25, y = 17.95, z = 2.0, sx = 0.5, sy = 2.9, sz = 3.0, tint = w }
+            add_box{ &s, mesh = cube, x = 23.25, y = 22.05, z = 2.0, sx = 0.5, sy = 2.9, sz = 3.0, tint = w }
+            add_box{ &s, mesh = cube, x = 23.25, y = 20.0, z = 3.1, sx = 0.5, sy = 1.2, sz = 0.8, tint = w }
+        } else {
+            add_box{ &s, mesh = cube, x = 23.25, y = 20.0, z = 2.0, sx = 0.5, sy = 7.0, sz = 3.0, tint = w }
+        }
+        s.interiors[0] = render::InteriorVolume{
+            center = at{ x = 20.0, y = 20.0, z = 2.0 }, rot = math::quat::identity{}, half = math::Vec3{ x = 3.0, y = 3.0, z = 1.5 },
+            openings = if door { render::INTERIOR_OPEN_POS_X } else { 0 },
+        }
+        s.interior_count = 1
+    }
+
+    // The furnace's sphere: inward facing (winding and normals turned), its top cap (above
+    // `cap` x the radius) a section of its own; and the cap's share of the area.
+    struct Furnace { mesh: render::MeshId, share: f32 }
+
+    fn upload_furnace { mut r: render::Renderer, mut h: heap::Heap } -> !Furnace {
+        let white = render::Rgba8{ r = 255, g = 255, b = 255, a = 255 }
+        let sphere = try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap = &h, radius = FURNACE_RADIUS, segments = 64, rings = 32, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = sphere }
+        for &v in sphere.vertices { v.normal = math::vec3::scale{ v = v.normal, s = -1.0 } }
+        // Inward: each triangle's winding turned; the cap's triangles first.
+        let n = sphere.indices.len / 3
+        let mut order = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count = sphere.indices.len }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = order, count = 0 }
+        let mut cap_area: f32 = 0.0
+        let mut area: f32 = 0.0
+        let mut k: usize = 0
+        for pass in 0..2 {
+            for t in 0..n {
+                let a = sphere.vertices[sphere.indices[t * 3]].pos
+                let b = sphere.vertices[sphere.indices[t * 3 + 1]].pos
+                let c = sphere.vertices[sphere.indices[t * 3 + 2]].pos
+                let in_cap = (a.z + b.z + c.z) / 3.0 > 0.8 * FURNACE_RADIUS
+                if (pass == 0) != in_cap { continue }
+                let e = math::vec3::length{ v = math::vec3::cross{ a = math::vec3::sub{ a = b, b = a }, b = math::vec3::sub{ a = c, b = a } } } * 0.5
+                area = area + e
+                if in_cap { cap_area = cap_area + e }
+                order[k] = sphere.indices[t * 3]
+                order[k + 1] = sphere.indices[t * 3 + 2]
+                order[k + 2] = sphere.indices[t * 3 + 1]
+                k = k + 3
+            }
+        }
+        let mut cap_count: u32 = 0
+        for t in 0..n {
+            let a = sphere.vertices[sphere.indices[t * 3]].pos
+            let b = sphere.vertices[sphere.indices[t * 3 + 1]].pos
+            let c = sphere.vertices[sphere.indices[t * 3 + 2]].pos
+            if (a.z + b.z + c.z) / 3.0 > 0.8 * FURNACE_RADIUS { cap_count = cap_count + 3 }
+        }
+        let wall = try render::upload_material{ &r, material = render::Material{ base_color = grey{ v = FURNACE_ALBEDO }, roughness = 1.0, .. } }
+        let cap = try render::upload_material{ &r, material = render::Material{
+            base_color = grey{ v = FURNACE_ALBEDO }, roughness = 1.0, emissive = grey{ v = FURNACE_LE }, ..
+        } }
+        let sections: [2]render::MeshSection = [
+            render::MeshSection{ first_index = 0, index_count = cap_count, material = cap },
+            render::MeshSection{ first_index = cap_count, index_count = @as(u32, order.len) - cap_count, material = wall },
+        ]
+        let uvs = try alloc::make(math::Vec2, heap::Heap){ realloc = heap::alloc, heap = &h, count = sphere.vertices.len }
+        defer _ = alloc::resize(math::Vec2, heap::Heap){ realloc = heap::alloc, heap = &h, mem = uvs, count = 0 }
+        let mesh = try render::upload_mesh{ &r, mesh = render::MeshData{ vertices = sphere.vertices, indices = order, uvs, sections = sections[..] } }
+        return Furnace{ mesh, share = cap_area / area }
+    }
+
+    // No scene (the other views).
+    fn make_empty {} -> Scene {
+        return Scene{
+            instances = [render::Instance{ mesh = render::MeshId{ index = 0 }, pos = at{ x = 0.0, y = 0.0, z = 0.0 }, rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = grey{ v = 1.0 }, .. }; 24],
+            count = 0, interiors = [render::InteriorVolume{ center = at{ x = 0.0, y = 0.0, z = 0.0 }, rot = math::quat::identity{}, half = math::vec3::splat{ s = 1.0 }, .. }],
+            interior_count = 0, lights = [render::PointLight{ pos = at{ x = 0.0, y = 0.0, z = 0.0 }, color = grey{ v = 1.0 }, .. }], light_count = 0,
+            sun = math::vec3::normalize{ v = math::Vec3{ x = 0.4, y = -0.3, z = 0.87 } }, sun_intensity = 4.0,
+            eye = at{ x = 18.0, y = 18.0, z = 1.6 }, yaw = -0.785, pitch = -0.15, expected = 0.0,
+        }
+    }
+
+    // --light-jump with --trace-luminance: the frames after the jump the picture took to come
+    // within 10 % (and 1 %) of its last frame's change from the frame before the jump.
+    fn print_convergence { mut io: Io, traced: []f32, jump: u32 } {
+        let j = @as(usize, jump)
+        if j < 1 or j >= traced.len { return }
+        let before = traced[j - 1]
+        let end = traced[traced.len - 1]
+        let change = end - before
+        let mut f90: ?usize = null
+        let mut f99: ?usize = null
+        for k in j..traced.len {
+            let off = math::abs{ x = traced[k] - end }
+            if f90 == null and off <= 0.1 * math::abs{ x = change } { f90 = k - j + 1 }
+            if f99 == null and off <= 0.01 * math::abs{ x = change } { f99 = k - j + 1 }
+        }
+        _ = @fmt(&io, "gi trace: the light moved at frame {}: mean luminance {:.5} -> {:.5}; within 10 % of the change after {} frames, 1 % after {}\n",
+            jump, before, end, f90 ifnull 0, f99 ifnull 0)
+    }
+
+    fn build_scene { mut r: render::Renderer, mut h: heap::Heap, name: []u8 } -> !Scene {
+        let white = render::Rgba8{ r = 255, g = 255, b = 255, a = 255 }
+        let cube_data = try render::make_box(heap::Heap){ realloc = heap::alloc, heap = &h, size = math::Vec3{ x = 1.0, y = 1.0, z = 1.0 }, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = cube_data }
+        let cube = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = cube_data } }
+        let mut s = make_empty{}
+        for &inst in s.instances { inst.mesh = cube }
+        // The ground: 80 x 80 m, grey (white under the bleed's wall), its top at z = 0.
+        add_box{ &s, mesh = cube, x = 20.0, y = 20.0, z = -0.5, sx = 80.0, sy = 80.0, sz = 1.0, tint = grey{ v = if name == "gi_bleed" { 0.5 } else { 0.35 } } }
+        if name == "gi_room" or name == "gi_light" {
+            add_room{ &s, cube, door = false }
+            if name == "gi_light" {
+                s.lights[0] = render::PointLight{ pos = at{ x = 18.0, y = 22.0, z = 3.0 }, color = render::Color{ r = 1.0, g = 0.8, b = 0.6, a = 1.0 }, intensity = 4.0, radius = 9.0, .. }
+                s.light_count = 1
+                s.eye = at{ x = 22.2, y = 18.0, z = 1.6 }
+                s.yaw = 0.785
+            }
+        } else if name == "gi_room_out" {
+            add_room{ &s, cube, door = false }
+            s.eye = at{ x = 30.0, y = 12.0, z = 1.7 }
+            s.yaw = 0.6
+            s.pitch = -0.35
+        } else if name == "gi_door" {
+            add_room{ &s, cube, door = true }
+            s.sun = math::vec3::normalize{ v = math::Vec3{ x = 0.75, y = 0.25, z = 0.6 } }
+            s.eye = at{ x = 20.0, y = 18.4, z = 1.7 }
+            s.yaw = 0.0
+            s.pitch = 0.05
+        } else if name == "gi_wall" or name == "gi_wall_thick" {
+            let thick = name == "gi_wall_thick"
+            let t: f32 = if thick { 2.0 } else { 0.2 }
+            add_box{ &s, mesh = cube, x = 29.9 + t * 0.5, y = 20.0, z = 1.5, sx = t, sy = 6.0, sz = 3.0, tint = grey{ v = 0.5 } }
+            s.sun = math::vec3::normalize{ v = math::Vec3{ x = 0.8, y = 0.1, z = 0.55 } }
+            s.eye = at{ x = 25.0, y = 20.0, z = 1.6 }
+            s.yaw = -1.5708
+            s.pitch = 0.0
+        } else if name == "gi_bleed" {
+            add_box{ &s, mesh = cube, x = 30.15, y = 20.0, z = 1.5, sx = 0.3, sy = 8.0, sz = 3.0, tint = render::Color{ r = 0.7, g = 0.04, b = 0.04, a = 1.0 } }
+            s.sun = math::vec3::normalize{ v = math::Vec3{ x = -0.7, y = 0.2, z = 0.6 } }
+            s.sun_intensity = 1.2
+            s.eye = at{ x = 22.0, y = 20.0, z = 2.0 }
+            s.yaw = -1.5708
+            s.pitch = -0.3
+        } else if name == "gi_furnace" {
+            let f = try upload_furnace{ &r, &h }
+            s.instances[s.count] = render::Instance{
+                mesh = f.mesh, pos = at{ x = 20.0, y = 20.0, z = 4.0 }, rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 },
+                tint = grey{ v = 1.0 }, emissive = 1.0, ..
+            }
+            s.count = s.count + 1
+            s.eye = at{ x = 20.0, y = 20.0, z = 4.0 }
+            s.yaw = 0.0
+            s.pitch = -0.1
+            s.expected = FURNACE_LE * f.share / (1.0 - FURNACE_ALBEDO)
+        }
+        return s
+    }
+
+    // The scene's light at frame `frame`: in gi_light, at the room's other corner from frame
+    // `jump` on.
+    fn place_light { mut s: Scene, frame: u32, jump: ?u32 } {
+        if s.light_count == 0 { return }
+        let moved = if jump is some{ value = j } { frame >= j } else { false }
+        s.lights[0].pos = if moved { at{ x = 22.0, y = 22.0, z = 3.0 } } else { at{ x = 18.0, y = 22.0, z = 3.0 } }
+    }
+
+    // The frame with the scene's sun, Interior volume and light, and no fog.
+    fn apply_scene { frame: render::Frame, s: *Scene } -> render::Frame {
+        let mut f = frame
+        f.sun.direction = s.sun
+        f.sun.intensity = s.sun_intensity
+        f.fog.density = 0.0
+        f.interiors = s.interiors[..s.interior_count]
+        f.lights = s.lights[..s.light_count]
+        return f
+    }
+
+    // ---- measuring
+
+    fn decode_channel { c: u8 } -> f32 {
+        let x = @as(f32, c) / 255.0
+        if x <= 0.04045 { return x / 12.92 }
+        return math::powf{ x = (x + 0.055) / 1.055, y = 2.4 }
+    }
+
+    // The mean linear RGB of the (2r + 1)^2 pixels around (x, y).
+    fn sample_rgb { px: render::Pixels, x: i32, y: i32, r: i32 } -> math::Vec3 {
+        let mut sum = math::vec3::zero{}
+        let mut n: f32 = 0.0
+        for dy in -r..r + 1 {
+            for dx in -r..r + 1 {
+                let xx = x + dx
+                let yy = y + dy
+                if xx < 0 or yy < 0 or xx >= @as(i32, px.width) or yy >= @as(i32, px.height) { continue }
+                let at = (@as(usize, yy) * @as(usize, px.width) + @as(usize, xx)) * 4
+                sum = math::vec3::add{ a = sum, b = math::Vec3{ x = decode_channel{ c = px.rgba[at] }, y = decode_channel{ c = px.rgba[at + 1] }, z = decode_channel{ c = px.rgba[at + 2] } } }
+                n = n + 1.0
+            }
+        }
+        return math::vec3::scale{ v = sum, s = 1.0 / @max(n, 1.0) }
+    }
+
+    fn find_luminance { c: math::Vec3 } -> f32 { return 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z }
+
+    // The pixel scene point (x, y, z) shows at, through the scene's camera.
+    struct Px { x: i32, y: i32 }
+
+    fn project { s: *Scene, width: u32, height: u32, x: f32, y: f32, z: f32 } -> Px {
+        let rot = render::look_rotation{ yaw = s.yaw, pitch = s.pitch }
+        let rel = world::delta_pos{ a = at{ x, y, z }, b = s.eye }
+        let d = math::vec3::dot{ a = rel, b = render::camera_forward{ rot } }
+        let sy = 1.0 / math::tanf{ x = 0.55 }
+        let sx = sy * @as(f32, height) / @as(f32, width)
+        let nx = math::vec3::dot{ a = rel, b = render::camera_right{ rot } } * sx / d
+        let ny = -math::vec3::dot{ a = rel, b = render::camera_up{ rot } } * sy / d
+        return Px{ x = @as(i32, (nx * 0.5 + 0.5) * @as(f32, width)), y = @as(i32, (ny * 0.5 + 0.5) * @as(f32, height)) }
+    }
+
+    fn sample_point { s: *Scene, px: render::Pixels, x: f32, y: f32, z: f32 } -> math::Vec3 {
+        let p = project{ s, width = px.width, height = px.height, x, y, z }
+        return sample_rgb{ px, x = p.x, y = p.y, r = 4 }
+    }
+
+    // The mean linear luminance of the whole picture.
+    fn find_mean_luminance { px: render::Pixels } -> f32 {
+        let mut sum: f64 = 0.0
+        let n = @as(usize, px.width) * @as(usize, px.height)
+        for i in 0..n {
+            let c = math::Vec3{ x = decode_channel{ c = px.rgba[i * 4] }, y = decode_channel{ c = px.rgba[i * 4 + 1] }, z = decode_channel{ c = px.rgba[i * 4 + 2] } }
+            sum = sum + @as(f64, find_luminance{ c })
+        }
+        return @as(f32, sum / @as(f64, @max(n, 1)))
+    }
+
+    // --check-gi: the scene's measurement on the shot's pixels, one line; false when it fails.
+    fn check_scene { mut io: Io, name: []u8, s: *Scene, px: render::Pixels } -> bool {
+        let mean = find_mean_luminance{ px }
+        _ = @fmt(&io, "gi check: {}: mean luminance {:.5}\n", name, mean)
+        if name == "gi_door" {
+            let near = find_luminance{ c = sample_point{ s, px, x = 22.0, y = 22.99, z = 2.0 } }
+            let mid = find_luminance{ c = sample_point{ s, px, x = 20.0, y = 22.99, z = 2.0 } }
+            let far = find_luminance{ c = sample_point{ s, px, x = 18.0, y = 22.99, z = 2.0 } }
+            let ok = near > mid and mid > far and far > 0.0005 and near > 2.0 * far
+            _ = @fmt(&io, "gi check: gi_door: the north wall's luminance 1 m from the door's wall {:.4}, 3 m {:.4}, 5 m {:.4} (falls off inward, the back at least 0.0005, the door side twice the back): {}\n",
+                near, mid, far, if ok { "PASS" } else { "FAIL" })
+            return ok
+        }
+        if name == "gi_bleed" {
+            let near = sample_point{ s, px, x = 29.45, y = 20.0, z = 0.0 }
+            let far = sample_point{ s, px, x = 26.0, y = 20.0, z = 0.0 }
+            let rn = near.x / @max(near.y, 1e-5)
+            let rf = far.x / @max(far.y, 1e-5)
+            let ok = rn > rf * 1.08
+            _ = @fmt(&io, "gi check: gi_bleed: the ground's red / green 0.55 m from the red wall {:.3}, 4 m from it {:.3} (ratio {:.3}, limit 1.08): {}\n",
+                rn, rf, rn / @max(rf, 1e-5), if ok { "PASS" } else { "FAIL" })
+            return ok
+        }
+        if name == "gi_furnace" {
+            // The gi view shows the light arriving as written (debug_view.slang's show_debug).
+            let c = sample_rgb{ px, x = @as(i32, px.width / 2), y = @as(i32, px.height / 2), r = 60 }
+            let got = find_luminance{ c }
+            let err = math::abs{ x = got - s.expected } / s.expected
+            let ok = err <= 0.1
+            _ = @fmt(&io, "gi check: gi_furnace: the light arriving {:.4} against the analytic Le x share / (1 - albedo) = {:.4} x {:.4} / {:.2} = {:.4}: {:.1} % off (limit 10 %): {}\n",
+                got, FURNACE_LE, s.expected * (1.0 - FURNACE_ALBEDO) / FURNACE_LE, 1.0 - FURNACE_ALBEDO, s.expected, err * 100.0, if ok { "PASS" } else { "FAIL" })
+            return ok
+        }
+        if name == "gi_wall" or name == "gi_wall_thick" {
+            let face = find_luminance{ c = sample_point{ s, px, x = 29.89, y = 20.0, z = 1.5 } }
+            _ = @fmt(&io, "gi check: {}: the shaded face's luminance {:.5}\n", name, face)
+        }
+        return true
+    }
+
+    // --measure FILE: a PNG's mean linear luminance (for run_all.sh's comparisons).
+    fn measure_file { mut io: Io, mut fs: Fs, mut h: heap::Heap, path: []u8 } -> ! {
+        let bytes = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path }
+        defer _ = heap::alloc{ heap = &h, mem = bytes, new = 0, align = 1 }
+        let image = try png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes }
+        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image }
+        let channels: usize = if image.format == png::Format::rgba8 { 4 } else { 3 }
+        let n = @as(usize, image.width) * @as(usize, image.height)
+        let mut sum: f64 = 0.0
+        for i in 0..n {
+            let c = math::Vec3{ x = decode_channel{ c = image.data[i * channels] }, y = decode_channel{ c = image.data[i * channels + 1] }, z = decode_channel{ c = image.data[i * channels + 2] } }
+            sum = sum + @as(f64, find_luminance{ c })
+        }
+        _ = @fmt(&io, "measure: {}: mean luminance {:.5}\n", path, sum / @as(f64, @max(n, 1)))
+    }
+}

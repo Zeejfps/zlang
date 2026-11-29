@@ -10,6 +10,9 @@
 //               [--debug-view NAME] [--time T] [--reproject-shots BASE] [--check-mip] [--pan] [--no-occlusion]
 //               [--shadows ray|atlas|off] [--blas-budget N] [--move]
 //               [--view sky] [--sun-elevation DEG] [--sun-azimuth DEG] [--exposure X] [--check-atmosphere]
+//               [--view gi_room|gi_room_out|gi_door|gi_wall|gi_wall_thick|gi_bleed|gi_furnace|gi_light] [--check-gi]
+//               [--gi on|off] [--gi-settle N] [--gi-probe-rays N] [--gi-screen-spacing N] [--gi-screen-rays N]
+//               [--light-jump N] [--trace-luminance] [--detour-at N] [--measure FILE]
 //
 // --resize-to resizes the window (headless: the renderer) halfway through --frames, to test
 // resizing: the shot then has the new size. --interior draws with Frame.interior = 1 (no sun,
@@ -34,6 +37,14 @@
 // headless shot waits for the RT scene: frames are drawn until render::is_scene_ready (the BLAS
 // budget's queue empty), so shots don't depend on the budget.
 // --view sky, --sun-elevation, --sun-azimuth, --exposure and --check-atmosphere: the atmosphere's (sky.ctx).
+// GI's (gi.ctx; engine/render_vk/PIPELINE.md, GI): --view gi_* its test scenes, --check-gi their
+// measurements after the shot; --gi and --gi-* render::GiConfig's knobs (--gi-settle 0: a shot
+// shows the running state, no settling); --light-jump N moves gi_light's light at frame N;
+// --trace-luminance prints every frame's mean luminance (read back) and, with --light-jump, the
+// frames the picture took to come within 10 % of its final value; --detour-at N moves the camera
+// 1.5 m aside and turns it 0.5 rad for frames N to N + 19, then puts it back; --measure FILE prints
+// a PNG's mean luminance and exits (no renderer).
+// A headless shot settles GI first (render::settle: the shot rule).
 //
 // Presentation tests (windowed; N counts loop iterations, skipped frames included):
 // --fullscreen opens borderless fullscreen; --fullscreen-at N toggles it at iteration N;
@@ -71,6 +82,13 @@ struct Options {
     sun_azimuth: ?f32 = null,                      // degrees from north toward east
     exposure: ?f32 = null,                         // --exposure X: Frame.exposure
     check_atmosphere: bool = false,
+    gi_view: ?[]u8 = null,                         // --view gi_* (gi.ctx)
+    check_gi: bool = false,
+    gi: render::GiConfig = render::GiConfig{ .. },
+    light_jump: ?u32 = null,
+    trace_luminance: bool = false,
+    detour_at: ?u32 = null,
+    measure: ?[]u8 = null,
 }
 
 // A decimal number (digits, one point).
@@ -152,6 +170,28 @@ fn parse_options { args: Args } -> !Options {
             o.move = true
         } else if a == "--check-atmosphere" {
             o.check_atmosphere = true
+        } else if a == "--check-gi" {
+            o.check_gi = true
+        } else if a == "--trace-luminance" {
+            o.trace_luminance = true
+        } else if a == "--gi" or a == "--measure" {
+            if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
+            let v = args[i + 1]
+            i = i + 1
+            if a == "--measure" { o.measure = v }
+            else if v == "on" { o.gi.on = true }
+            else if v == "off" { o.gi.on = false }
+            else { return bad_args{ why = "--gi on|off" } }
+        } else if a == "--gi-settle" or a == "--gi-probe-rays" or a == "--gi-screen-spacing" or a == "--gi-screen-rays" or a == "--light-jump" or a == "--detour-at" {
+            if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
+            let n = parse_u32{ s = args[i + 1] } ifnull { return bad_args{ why = a } }
+            i = i + 1
+            if a == "--gi-settle" { o.gi.settle_frames = n }
+            else if a == "--gi-probe-rays" { o.gi.probe_rays = n }
+            else if a == "--gi-screen-spacing" { o.gi.screen_spacing = n }
+            else if a == "--gi-screen-rays" { o.gi.screen_rays = n }
+            else if a == "--light-jump" { o.light_jump = n }
+            else { o.detour_at = n }
         } else if a == "--exposure" {
             if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
             o.exposure = parse_f32{ s = args[i + 1] } ifnull { return bad_args{ why = "--exposure X" } }
@@ -193,6 +233,8 @@ fn parse_options { args: Args } -> !Options {
             } else if a == "--view" {
                 if v == "materials" or v == "mip" or v == "tree" {
                     o.scene_view = v
+                } else if gi_scene::is_scene{ name = v } {
+                    o.gi_view = v
                 } else if v == "sky" {
                     o.sky = true
                 } else {
@@ -322,9 +364,13 @@ fn make_frame {
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: render::Gpu, args: Args } -> !i32 {
     let opts = try parse_options{ args }
     let mut h = heap::new{ &mem }
+    if opts.measure is some{ value = path } {
+        try gi_scene::measure_file{ &io, &fs, &h, path }
+        return 0
+    }
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
         width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", fullscreen = opts.fullscreen, path = opts.path,
-        debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, ..
+        debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, ..
     } }
     let result = run_demo{ &io, &fs, &sdl, &r, &h, opts }
     render::destroy{ &r }
@@ -346,6 +392,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
     let materials_scene = opts.scene_view != null
     let mut fly = Fly{ pos = world::make_pos{ cx = 0, cy = 0, x = 6.0, y = 2.0, z = 0.0 }, yaw = 0.0, pitch = 0.0 }
     let mut mat_lights = slice::empty(render::PointLight){}
+    let mut gs = gi_scene::make_empty{}
     if opts.scene_view is some{ value = name } {
         let ms = try materials::build_scene{ &r, heap = &h }
         for k in 0..ms.count { instances[k] = ms.instances[k] }
@@ -354,6 +401,11 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         lights = mat_lights
         let eye = materials::find_eye{ name }
         fly = Fly{ pos = eye.pos, yaw = eye.yaw, pitch = eye.pitch }
+    } else if opts.gi_view is some{ value = name } {
+        gs = try gi_scene::build_scene{ &r, &h, name }
+        for k in 0..gs.count { instances[k] = gs.instances[k] }
+        count = gs.count
+        fly = Fly{ pos = gs.eye, yaw = gs.yaw, pitch = gs.pitch }
     } else {
         let meshes = try scene::upload_meshes{ &r, &h }
         count = if opts.empty { 0 } else { scene::build{ m = meshes, out = instances[..] } }
@@ -368,9 +420,13 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
     // The visibility path's views hold a viewmodel and its hidden body (carried.ctx), after the
     // scene's instances; moved with the camera every frame.
     let vm_at = count
-    if not opts.empty and not opts.sky and opts.path == render::Path::visibility {
+    if not opts.empty and not opts.sky and opts.gi_view == null and opts.path == render::Path::visibility {
         count = try carried::add{ &r, &h, out = instances[..], count }
     }
+    // --trace-luminance: every frame's mean luminance.
+    let traced = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = if opts.trace_luminance { @as(usize, opts.frames ifnull 1) } else { 0 } }
+    defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = traced, count = 0 }
+    let mut shot_hud: usize = 0
     defer _ = alloc::resize(render::PointLight, heap::Heap){ realloc = heap::alloc, heap = &h, mem = mat_lights, count = 0 }
     let mut hud: [16]render::HudItem
 
@@ -441,15 +497,30 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         }
         if render::is_minimized{ r } { skipped = skipped + 1 }
         let size = render::output_size{ r }
-        let hud_count = if opts.empty or materials_scene or opts.sky { 0 } else { scene::build_hud{ width = size.width, height = size.height, frames, out = hud[..] } }
+        let hud_count = if opts.empty or materials_scene or opts.sky or opts.gi_view != null { 0 } else { scene::build_hud{ width = size.width, height = size.height, frames, out = hud[..] } }
+        shot_hud = hud_count
+        gi_scene::place_light{ s = &gs, frame = frames, jump = opts.light_jump }
+        // --detour-at: the camera 1.5 m aside and turned 0.5 rad for 20 frames.
+        let mut eye = fly
+        if opts.detour_at is some{ value = d } {
+            if frames >= d and frames < d + 20 {
+                let rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }
+                eye.pos = world::offset_pos{ p = fly.pos, d = math::vec3::scale{ v = render::camera_right{ rot }, s = 1.5 } }
+                eye.yaw = fly.yaw + 0.5
+            }
+        }
         let t = opts.time + (if opts.headless { @as(f32, frames) / 60.0 } else { @as(f32, now) })
         if opts.move and materials_scene and count > 1 { move_sphere{ inst = &instances[1], time = t } }
-        if count > vm_at { carried::place{ pair = instances[vm_at..count], pos = fly.pos, yaw = fly.yaw, pitch = fly.pitch } }
-        try render::draw_frame{ &r, frame = apply_sky_options{ frame = make_frame{
-            fly, instances = instances[..count], lights, hud = hud[..hud_count], time = t,
+        if count > vm_at { carried::place{ pair = instances[vm_at..count], pos = eye.pos, yaw = eye.yaw, pitch = eye.pitch } }
+        try render::draw_frame{ &r, frame = finish_frame{ frame = make_frame{
+            fly = eye, instances = instances[..count], lights, hud = hud[..hud_count], time = t,
             interior = if opts.interior { 1.0 } else { 0.0 }, materials_scene,
-        }, opts } }
+        }, opts, gs = &gs } }
         if frames > WARMUP or opts.headless { render::add_pass_times{ totals = &gpu_times, times = render::read_pass_times{ &r } } }
+        if opts.trace_luminance and @as(usize, frames) < traced.len {
+            traced[frames] = gi_scene::find_mean_luminance{ px = try render::read_pixels{ &r } }
+            _ = @fmt(&io, "gi trace: frame {} mean luminance {:.5}\n", frames, traced[frames])
+        }
         frames = frames + 1
     }
     let secs = plat::read_seconds{ &sdl, clock }
@@ -463,6 +534,9 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
     }
     print_pass_averages{ &io, totals = gpu_times }
     print_cull_stats{ &io, stats = render::read_stats{ &r } }
+    if opts.light_jump is some{ value = j } {
+        if traced.len > 0 { gi_scene::print_convergence{ &io, traced, jump = j } }
+    }
     if opts.check_atmosphere {
         let frame = apply_sky_options{ frame = make_frame{
             fly, instances = instances[..count], lights, hud = hud[..0], time = opts.time + @as(f32, frames) / 60.0,
@@ -478,26 +552,33 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         _ = @fmt(&io, "render_demo: output {}x{}, fullscreen {}, {} frames skipped while minimized\n", size.width, size.height, render::is_fullscreen{ r }, skipped)
     }
     if opts.shot is some{ value = path } {
-        if opts.headless and not render::is_scene_ready{ r } {
-            // The RT scene isn't whole yet (a small --blas-budget): the last frame again until it is.
+        if opts.headless {
             let t = opts.time + @as(f32, @max(frames, 1) - 1) / 60.0
-            let mut extra: u32 = 0
-            while not render::is_scene_ready{ r } {
-                try render::draw_frame{ &r, frame = apply_sky_options{ frame = make_frame{
-                    fly, instances = instances[..count], lights, hud = hud[..0], time = t,
-                    interior = if opts.interior { 1.0 } else { 0.0 }, materials_scene,
-                }, opts } }
-                extra = extra + 1
-            }
-            try render::draw_frame{ &r, frame = apply_sky_options{ frame = make_frame{
-                fly, instances = instances[..count], lights, hud = hud[..0], time = t,
+            let last = finish_frame{ frame = make_frame{
+                fly, instances = instances[..count], lights, hud = hud[..shot_hud], time = t,
                 interior = if opts.interior { 1.0 } else { 0.0 }, materials_scene,
-            }, opts } }
-            _ = @fmt(&io, "render_demo: {} more frames until the RT scene was whole\n", extra + 1)
-            print_cull_stats{ &io, stats = render::read_stats{ &r } }
+            }, opts, gs = &gs }
+            if not render::is_scene_ready{ r } {
+                // The RT scene isn't whole yet (a small --blas-budget): the last frame again until it is.
+                let mut extra: u32 = 0
+                while not render::is_scene_ready{ r } {
+                    try render::draw_frame{ &r, frame = last }
+                    extra = extra + 1
+                }
+                try render::draw_frame{ &r, frame = last }
+                _ = @fmt(&io, "render_demo: {} more frames until the RT scene was whole\n", extra + 1)
+                print_cull_stats{ &io, stats = render::read_stats{ &r } }
+            }
+            // GI settled from a fixed start: the shot doesn't depend on the frames before it.
+            try render::settle{ &r, frame = last }
         }
         try render::save_screenshot{ &r, &fs, path }
+        print_gi_stats{ &io, stats = render::read_stats{ &r } }
         _ = @fmt(&io, "render_demo: wrote {}\n", path)
+        if opts.check_gi {
+            let name = opts.gi_view ifnull ""
+            if not gi_scene::check_scene{ &io, name, s = &gs, px = try render::read_pixels{ &r } } { return gi_check_failed }
+        }
     }
     if opts.check_mip {
         let eye = materials::find_eye{ name = opts.scene_view ifnull "mip" }
@@ -510,6 +591,21 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
 }
 
 error mip_check_failed
+error gi_check_failed
+
+// The frame as the options and the GI scene (gi.ctx) set it.
+fn finish_frame { frame: render::Frame, opts: Options, gs: *gi_scene::Scene } -> render::Frame {
+    let f = apply_sky_options{ frame, opts }
+    if opts.gi_view == null { return f }
+    return gi_scene::apply_scene{ frame = f, s = gs }
+}
+
+// GI's counts of the newest finished frame (the visibility path), one line.
+fn print_gi_stats { mut io: Io, stats: render::Stats } {
+    if stats.frame == 0 { return }
+    _ = @fmt(&io, "render_demo: GI rays: world probes {}, screen probes {}, cache shadows {}, reflections {}; {} world probes updated; radiance cache {} entries, {} requests turned away\n",
+        stats.gi_probe_rays, stats.gi_screen_rays, stats.gi_cache_rays, stats.gi_reflection_rays, stats.gi_probes_updated, stats.gi_cache_entries, stats.gi_cache_full)
+}
 error atmosphere_check_failed
 
 // --move: the materials scene's first sphere round a 1.5 m circle about where it stands (a turn

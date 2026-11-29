@@ -374,6 +374,73 @@ namespace slice_terrain_tests {
         data::release_arena{ &mem, a = &recs }
     }
 
+    // Material m's amount in a texel: the first's 255 - share, the second's share.
+    fn read_amount { x: terrain::IndexTexel, m: u8 } -> i32 {
+        let mut a: i32 = 0
+        if x.first == m { a = a + 255 - @as(i32, x.share) }
+        if x.second == m and x.second != x.first { a = a + @as(i32, x.share) }
+        return a
+    }
+
+    // The index map (README.md, Index map): every cell has its blend; the first ID is the
+    // materials PNG's; the second differs from it wherever it has a share; the shares change
+    // smoothly (away from rock, no material's amount jumps by more than 192 of 255 between
+    // neighbouring samples: the hard switch at a soft field's 0.5 is one step of a smooth share;
+    // measured 178 at most); each
+    // cell's apron holds its neighbours' samples (the shared column equal from both cells).
+    #test
+    fn the_index_map_is_smooth_and_continuous { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let v = try load_valley{ &t, &fs, &h, recs = &recs }
+        let l = v.loaded
+        @require(&t, l.blend.len == l.fields.len * 257 * 257)
+        let mut shared: u32 = 0
+        let mut same_second: u32 = 0
+        let mut jumps: u32 = 0
+        let mut blended: u32 = 0
+        for gj in -256..256 {
+            for gi in -256..256 {
+                let a = terrain::read_index_texel{ loaded = l, gi, gj }
+                if a.share > 0 { blended = blended + 1 }
+                if a.share > 0 and a.second == a.first { same_second = same_second + 1 }
+                let b = terrain::read_index_texel{ loaded = l, gi = gi + 1, gj }
+                // Each of a's materials' amount (0..255) in a and its east neighbour; not where
+                // either has rock (its field is the slope, which changes within a sample on the
+                // roughened faces: there the shader's slope rule leads, per pixel).
+                let rocky = read_amount{ x = a, m = world::MATERIAL_ROCK } > 0 or read_amount{ x = b, m = world::MATERIAL_ROCK } > 0
+                for m in [a.first, a.second] {
+                    let d = read_amount{ x = a, m } - read_amount{ x = b, m }
+                    if not rocky and (d > 192 or d < -192) { jumps = jumps + 1 }
+                }
+            }
+        }
+        @expect(&t, blended > 20000)
+        @expect(&t, same_second == 0)
+        @expect(&t, jumps == 0)
+        let w = world::find_field{ terrain = l.terrain, cx = -1, cy = 0 } ifnull { return }
+        let e = world::find_field{ terrain = l.terrain, cx = 0, cy = 0 } ifnull { return }
+        let mw = try terrain::build_index_map(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = l, field = w }
+        let me = try terrain::build_index_map(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = l, field = e }
+        let side = @as(usize, terrain::find_index_map_side{})
+        let a = @as(usize, terrain::INDEX_APRON)
+        // West cell's column 256 + apron + d is east cell's column apron + d, for d in -apron..apron.
+        for row in 0..side {
+            for d in 0..2 * a + 1 {
+                let cw = 256 + d
+                let ce = d
+                for c in 0..4 {
+                    if mw[(row * side + cw) * 4 + c] != me[(row * side + ce) * 4 + c] { shared = shared + 1 }
+                }
+            }
+        }
+        @expect(&t, shared == 0)
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = mw, count = 0 }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = me, count = 0 }
+        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        data::release_arena{ &mem, a = &recs }
+    }
+
     #test
     fn bad_records_are_errors { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }

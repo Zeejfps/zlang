@@ -125,18 +125,23 @@ namespace rvk {
         let indices = @slice(@cast(*mut u32, p + LIGHTS_BYTES + CELLS_BYTES), @as(usize, VIS_LIGHT_INDICES))
         let cam = frame.camera.pos
         let levels: [2]GridLevel = [place_grid_level{ cam, size = GRID_SIZE0 }, place_grid_level{ cam, size = GRID_SIZE1 }]
-        for l at i in frame.lights {
+        // Fill lights stand in for bounce light the forward path can't compute; GI computes it
+        // (render::PointLight.fill): left out.
+        let mut count: usize = 0
+        for l in frame.lights {
+            if l.fill { continue }
             let rel = relative_pos{ cam, p = l.pos }
-            gpu_lights[i] = GpuPointLight{
+            gpu_lights[count] = GpuPointLight{
                 pos_radius = v4{ x = rel.x, y = rel.y, z = rel.z, w = @max(l.radius, 0.01) },
                 color = rgb{ c = scale_color{ c = l.color, s = l.intensity }, w = if l.casts_shadows { 1.0 } else { 0.0 } },
             }
+            count = count + 1
         }
         let counts = b.vis.lights.counts
         slice::fill(u32){ s = counts, v = 0 }
         // Count each cell's lights, then give each cell its run, then fill the runs.
         for pass in 0..2 {
-            for i in 0..frame.lights.len {
+            for i in 0..count {
                 let l = gpu_lights[i]
                 let c = math::Vec3{ x = l.pos_radius.x, y = l.pos_radius.y, z = l.pos_radius.z }
                 let r = l.pos_radius.w
@@ -170,7 +175,7 @@ namespace rvk {
             }
         }
         b.vis.lights.levels = levels
-        b.vis.lights.light_count = @as(u32, frame.lights.len)
+        b.vis.lights.light_count = @as(u32, count)
         b.vis.lights.build_ms = @as(f32, (plat::read_seconds{ sdl = &g, clock = b.clock } - started) * 1000.0)
     }
 

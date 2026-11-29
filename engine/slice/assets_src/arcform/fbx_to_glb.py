@@ -13,6 +13,7 @@ import bpy
 from mathutils import Vector
 
 HERE=Path(__file__).resolve().parent
+sys.dont_write_bytecode=True
 sys.path.insert(0,str(HERE.parent))
 import lib as L
 

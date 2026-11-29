@@ -1,0 +1,275 @@
+// The terrain's picture checks (engine/slice/tests/run_all.sh, terrain block; engine/render_vk/
+// PIPELINE.md, Terrain, Checks), on shots of tests/terrain.script taken with --debug-view albedo
+// (the material's colour, no light):
+//   --check-seam FILE      a view straight down onto the cell border x = 0, which runs down the
+//                          image between its two middle columns. Per column pair, the mean step
+//                          |L(c + 1) - L(c)| over the rows (L luminance); the border's against
+//                          the median of all; and the means of the 8 columns either side of it
+//                          against the same difference at every other column. A seam (UVs, a
+//                          lookup or a normal that jumps) raises both. The same image with its
+//                          right half moved down 3 rows must fail (the check catches a seam).
+//   --check-stairs FILE CX CY R0 R1 TEXEL
+//                          a view straight down onto the outpost's pad (a circle): its edge, in
+//                          the ring R0..R1 pixels about (CX, CY), runs in every direction, so 0.5 m
+//                          texel stairs (TEXEL pixels) would pile its edge directions onto the
+//                          image's axes. The ring's lower part (below 15 degrees under the centre's
+//                          row): above it the path's mouth and the cabin have edges of their own. The luminance blurred (two box passes of radius 4: the
+//                          textures' grain goes, the edge stays), Sobel gradients, and of the
+//                          strong ones (over a quarter of the ring's largest) the share of
+//                          magnitude within 7.5 degrees of an axis (a quarter turn: 1/6 when
+//                          isotropic). Against two drawn discs through the same steps: a smooth
+//                          one, and one made of TEXEL-pixel squares. Passes under the midpoint.
+//   --report-mip FILE      the mip debug view (grey = the colour texture's level / 16, written as
+//                          the albedo: sRGB-encoded) of the ground at the feet: the median level
+//                          along the bottom row under 1, the highest in the lower half under 3.
+namespace check {
+    struct Gray { width: usize, height: usize, l: []mut f32 }
+
+    // The PNG's luminance (0..255 per channel, Rec. 601 weights).
+    fn load_gray { mut fs: Fs, path: []u8, heap: *mut heap::Heap } -> !Gray {
+        let bytes = try fs::read_all(heap::Heap){ &fs, heap, realloc = heap::alloc, path }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = bytes, count = 0 }
+        let image = try png::decode(heap::Heap){ realloc = heap::alloc, heap, bytes }
+        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap, image }
+        let bpp = png::bytes_per_pixel{ format = image.format }
+        let w = @as(usize, image.width)
+        let h = @as(usize, image.height)
+        let l = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = w * h }
+        for k in 0..w * h {
+            let at = k * bpp
+            if bpp >= 3 {
+                l[k] = 0.299 * @as(f32, image.data[at]) + 0.587 * @as(f32, image.data[at + 1]) + 0.114 * @as(f32, image.data[at + 2])
+            } else {
+                l[k] = @as(f32, image.data[at])
+            }
+        }
+        return Gray{ width = w, height = h, l }
+    }
+
+    fn free_gray { g: Gray, heap: *mut heap::Heap } {
+        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap, mem = g.l, count = 0 }
+    }
+
+    // ---- the seam
+
+    struct SeamMeasure { step_ratio: f32, strip: f32, strip_p99: f32 }
+
+    fn measure_seam { g: Gray, heap: *mut heap::Heap } -> !SeamMeasure {
+        let w = g.width
+        let r0 = g.height / 10
+        let r1 = g.height - g.height / 10
+        let rows = @as(f32, r1 - r0)
+        let steps = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = w - 1 }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap, mem = steps, count = 0 }
+        let means = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = w }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap, mem = means, count = 0 }
+        for c in 0..w {
+            let mut m: f32 = 0.0
+            let mut s: f32 = 0.0
+            for r in r0..r1 {
+                let v = g.l[r * w + c]
+                m = m + v
+                if c + 1 < w { s = s + math::fabsf{ x = g.l[r * w + c + 1] - v } }
+            }
+            means[c] = m / rows
+            if c + 1 < w { steps[c] = s / rows }
+        }
+        let border = w / 2 - 1
+        let sorted = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = w - 1 }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap, mem = sorted, count = 0 }
+        slice::copy(f32){ dst = sorted, src = steps }
+        sort_f32{ s = sorted }
+        let median = sorted[sorted.len / 2]
+        let mut at_border: f32 = 0.0
+        for c in border - 1..border + 2 { at_border = @max(at_border, steps[c]) }
+        // The 8 columns either side of each column pair, their means' difference.
+        let strips = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = w }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap, mem = strips, count = 0 }
+        let mut n: usize = 0
+        let mut strip_border: f32 = 0.0
+        for c in 8..w - 8 {
+            let mut left: f32 = 0.0
+            let mut right: f32 = 0.0
+            for k in 0..8 {
+                left = left + means[c - k]
+                right = right + means[c + 1 + k]
+            }
+            let d = math::fabsf{ x = left - right } / 8.0
+            if c + 10 < border or c > border + 10 {
+                strips[n] = d
+                n = n + 1
+            } else if c + 1 >= border and c <= border + 1 {
+                strip_border = @max(strip_border, d)
+            }
+        }
+        sort_f32{ s = strips[..n] }
+        return SeamMeasure{ step_ratio = at_border / @max(median, 1e-3), strip = strip_border, strip_p99 = strips[n * 99 / 100] }
+    }
+
+    fn sort_f32 { s: []mut f32 } {
+        // Insertion sort: a few thousand values.
+        for i in 1..s.len {
+            let v = s[i]
+            let mut j = i
+            while j > 0 and s[j - 1] > v {
+                s[j] = s[j - 1]
+                j = j - 1
+            }
+            s[j] = v
+        }
+    }
+
+    fn is_seam_ok { m: SeamMeasure } -> bool { return m.step_ratio <= 1.25 and m.strip <= m.strip_p99 * 1.5 + 0.5 }
+
+    fn check_seam { mut io: Io, mut fs: Fs, path: []u8, heap: *mut heap::Heap } -> !bool {
+        let g = try load_gray{ &fs, path, heap }
+        defer free_gray{ g, heap }
+        let real = try measure_seam{ g, heap }
+        // The control: the right half moved down 3 rows (a seam).
+        let shifted = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = g.l.len }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap, mem = shifted, count = 0 }
+        for r in 0..g.height {
+            for c in 0..g.width {
+                let from = if c >= g.width / 2 and r >= 3 { (r - 3) * g.width + c } else { r * g.width + c }
+                shifted[r * g.width + c] = g.l[from]
+            }
+        }
+        let control = try measure_seam{ g = Gray{ width = g.width, height = g.height, l = shifted }, heap }
+        let ok = is_seam_ok{ m = real } and not is_seam_ok{ m = control }
+        _ = @fmt(&io, "terrain seam: border step / median step {:.3} (limit 1.25), strip difference {:.2} (the other columns' 99th percentile {:.2}); a 3-row seam drawn in: {:.3}, {:.2}: {}\n",
+            real.step_ratio, real.strip, real.strip_p99, control.step_ratio, control.strip, if ok { "PASS" } else { "FAIL" })
+        return ok
+    }
+
+    // ---- the stairs
+
+    // Two passes of a box blur of radius `r`, rows then columns, in place.
+    fn blur { g: Gray, r: usize, heap: *mut heap::Heap } -> ! {
+        let tmp = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = g.l.len }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap, mem = tmp, count = 0 }
+        for _ in 0..2 {
+            for y in 0..g.height {
+                for x in 0..g.width {
+                    let mut s: f32 = 0.0
+                    let mut n: f32 = 0.0
+                    let x0 = if x >= r { x - r } else { 0 }
+                    let x1 = @min(x + r + 1, g.width)
+                    for k in x0..x1 { s = s + g.l[y * g.width + k]; n = n + 1.0 }
+                    tmp[y * g.width + x] = s / n
+                }
+            }
+            for y in 0..g.height {
+                for x in 0..g.width {
+                    let mut s: f32 = 0.0
+                    let mut n: f32 = 0.0
+                    let y0 = if y >= r { y - r } else { 0 }
+                    let y1 = @min(y + r + 1, g.height)
+                    for k in y0..y1 { s = s + tmp[k * g.width + x]; n = n + 1.0 }
+                    g.l[y * g.width + x] = s / n
+                }
+            }
+        }
+    }
+
+    struct Ring { cx: f32, cy: f32, r0: f32, r1: f32 }
+
+    // The share (0..1) of the strong gradients' magnitude within 7.5 degrees of an axis, in the ring.
+    fn measure_axis_share { g: Gray, ring: Ring } -> f32 {
+        let w = g.width
+        let mut most: f32 = 0.0
+        for round in 0..2 {
+            let mut on_axis: f32 = 0.0
+            let mut all: f32 = 0.0
+            for y in 1..g.height - 1 {
+                for x in 1..w - 1 {
+                    let dx = @as(f32, x) - ring.cx
+                    let dy = @as(f32, y) - ring.cy
+                    let d = math::sqrtf{ x = dx * dx + dy * dy }
+                    // The ring's lower part only: the path's mouth and the cabin are above it.
+                    if d < ring.r0 or d > ring.r1 or dy < 0.25 * d { continue }
+                    let l = g.l
+                    let gx = (l[(y - 1) * w + x + 1] + 2.0 * l[y * w + x + 1] + l[(y + 1) * w + x + 1]) - (l[(y - 1) * w + x - 1] + 2.0 * l[y * w + x - 1] + l[(y + 1) * w + x - 1])
+                    let gy = (l[(y + 1) * w + x - 1] + 2.0 * l[(y + 1) * w + x] + l[(y + 1) * w + x + 1]) - (l[(y - 1) * w + x - 1] + 2.0 * l[(y - 1) * w + x] + l[(y - 1) * w + x + 1])
+                    let m = math::sqrtf{ x = gx * gx + gy * gy }
+                    if round == 0 {
+                        most = @max(most, m)
+                        continue
+                    }
+                    if m < most * 0.25 { continue }
+                    // The angle folded into a quarter turn: 0 and 90 degrees are the axes.
+                    let a = math::fabsf{ x = math::atan2f{ y = gy, x = gx } } * 180.0 / math::PI
+                    let q = a - 90.0 * math::floorf{ x = a / 90.0 }
+                    if q < 7.5 or q > 82.5 { on_axis = on_axis + m }
+                    all = all + m
+                }
+            }
+            if round == 1 { return on_axis / @max(all, 1e-6) }
+        }
+        return 0.0
+    }
+
+    // A disc of radius `radius` about the ring's centre, 200 inside, 0 outside: smooth (by each
+    // pixel's own centre) or made of `texel`-pixel squares (by the square's centre).
+    fn draw_disc { g: Gray, ring: Ring, radius: f32, texel: f32 } {
+        for y in 0..g.height {
+            for x in 0..g.width {
+                let mut px = @as(f32, x) + 0.5 - ring.cx
+                let mut py = @as(f32, y) + 0.5 - ring.cy
+                if texel > 0.0 {
+                    px = (math::floorf{ x = px / texel } + 0.5) * texel
+                    py = (math::floorf{ x = py / texel } + 0.5) * texel
+                }
+                g.l[y * g.width + x] = if px * px + py * py < radius * radius { 200.0 } else { 0.0 }
+            }
+        }
+    }
+
+    fn check_stairs { mut io: Io, mut fs: Fs, path: []u8, ring: Ring, texel: f32, heap: *mut heap::Heap } -> !bool {
+        let g = try load_gray{ &fs, path, heap }
+        defer free_gray{ g, heap }
+        try blur{ g, r = 4, heap }
+        let real = measure_axis_share{ g, ring }
+        let radius = (ring.r0 + ring.r1) * 0.5
+        draw_disc{ g, ring, radius, texel = 0.0 }
+        try blur{ g, r = 4, heap }
+        let smooth = measure_axis_share{ g, ring }
+        draw_disc{ g, ring, radius, texel }
+        try blur{ g, r = 4, heap }
+        let stairs = measure_axis_share{ g, ring }
+        let limit = (smooth + stairs) * 0.5
+        let ok = real < limit
+        _ = @fmt(&io, "terrain stairs: edge magnitude within 7.5 degrees of an axis {:.1} % (a smooth disc {:.1} %, a disc of {:.1}-pixel texels {:.1} %; limit {:.1} %): {}\n",
+            real * 100.0, smooth * 100.0, texel, stairs * 100.0, limit * 100.0, if ok { "PASS" } else { "FAIL" })
+        return ok
+    }
+
+    // ---- the mip view
+
+    fn decode_level { byte: u8 } -> f32 {
+        let x = @as(f32, byte) / 255.0
+        let lin = if x <= 0.04045 { x / 12.92 } else { math::powf{ x = (x + 0.055) / 1.055, y = 2.4 } }
+        return lin * 16.0
+    }
+
+    fn report_mip { mut io: Io, mut fs: Fs, path: []u8, heap: *mut heap::Heap } -> !bool {
+        let bytes = try fs::read_all(heap::Heap){ &fs, heap, realloc = heap::alloc, path }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = bytes, count = 0 }
+        let image = try png::decode(heap::Heap){ realloc = heap::alloc, heap, bytes }
+        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap, image }
+        let bpp = png::bytes_per_pixel{ format = image.format }
+        let w = @as(usize, image.width)
+        let h = @as(usize, image.height)
+        let row = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = w }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap, mem = row, count = 0 }
+        for x in 0..w { row[x] = decode_level{ byte = image.data[((h - 1) * w + x) * bpp] } }
+        sort_f32{ s = row }
+        let bottom = row[w / 2]
+        let mut highest: f32 = 0.0
+        for y in h / 2..h {
+            for x in 0..w { highest = @max(highest, decode_level{ byte = image.data[(y * w + x) * bpp] }) }
+        }
+        let ok = bottom < 1.0 and highest < 3.0
+        _ = @fmt(&io, "mip level at the bottom row {:.2} (limit 1), highest in the lower half {:.2} (limit 3): {}\n", bottom, highest, if ok { "PASS" } else { "FAIL" })
+        return ok
+    }
+}

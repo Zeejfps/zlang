@@ -62,7 +62,7 @@ namespace app {
         let on_top = opts.script != null and not opts.headless
         let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
             width = opts.width, height = opts.height, headless = opts.headless, title = TITLE, fullscreen = opts.fullscreen, on_top,
-            path = opts.path, debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, ..
+            path = opts.path, debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, ..
         } }
         let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, land, &r, &h, opts, &scratch, &frames }
         render::destroy{ &r }
@@ -161,6 +161,9 @@ namespace app {
         try render::draw_frame{ r = gfx.r, frame }
         // Until the RT scene has every mesh (the BLAS budget's queue empty): shots don't depend on it.
         while not render::is_scene_ready{ r = gfx.r.* } { try render::draw_frame{ r = gfx.r, frame } }
+        // GI accumulates over frames: settled from a fixed start, a shot doesn't depend on what
+        // was drawn before it (render_vk/PIPELINE.md, GI: the shot rule).
+        try render::settle{ r = gfx.r, frame }
         try render::save_screenshot{ r = gfx.r, &fs, path }
         print_rt_stats{ &io, stats = render::read_stats{ r = gfx.r } }
         arena::reset{ heap = &frames }
@@ -214,6 +217,9 @@ namespace app {
         _ = @fmt(&io, "slice: RT scene: {} BLAS built, {} queued, {:.2} MB of BLAS in a {:.0} MB pool ({:.2} MB given back by compaction), TLAS {:.2} MB, {} instances; rays: sun {}, lights {}, camera {}\n",
             stats.blas_built, stats.blas_queued, @as(f64, stats.blas_bytes) / 1048576.0, @as(f64, stats.blas_pool_bytes) / 1048576.0, @as(f64, stats.blas_compaction_saved) / 1048576.0,
             @as(f64, stats.tlas_bytes) / 1048576.0, stats.tlas_instances, stats.sun_rays, stats.light_rays, stats.camera_rays)
+        _ = @fmt(&io, "slice: GI rays: world probes {}, screen probes {}, cache shadows {}, reflections {} ({} in all); {} world probes updated; radiance cache {} entries, {} requests turned away\n",
+            stats.gi_probe_rays, stats.gi_screen_rays, stats.gi_cache_rays, stats.gi_reflection_rays,
+            stats.gi_probe_rays + stats.gi_screen_rays + stats.gi_cache_rays + stats.gi_reflection_rays, stats.gi_probes_updated, stats.gi_cache_entries, stats.gi_cache_full)
     }
 
     // After a shot with the rt_depth_error view: how many of its pixels matched the raster depth.

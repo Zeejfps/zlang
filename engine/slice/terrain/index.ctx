@@ -1,0 +1,62 @@
+// The render's index map (README.md, Index map; PLAN.md, Terrain: "a material index map ... two
+// IDs + blend weight per texel"): per cell an RGBA8 image of the materials PNG's dominant ID, the
+// blend PNG's second ID and its share, one texel per heightfield sample, with an apron of the
+// neighbouring cells' samples; and the cell mesh's UVs (cell-local meters), which the terrain
+// shading model reads its texels and its world-anchored projections from.
+namespace terrain {
+    // Texels beyond each edge of the cell, the neighbours' samples (the world's edge repeated):
+    // the shader's warped (up to 0.4 m) bilinear lookups near a border then read the same values
+    // from either cell.
+    const INDEX_APRON: u32 = 2
+
+    // One sample's two materials and the second's share of them (0..255).
+    struct IndexTexel { first: u8, second: u8, share: u8 }
+
+    // The sample at global index (gi, gj) (outside the cells: the nearest edge's).
+    fn read_index_texel { loaded: Loaded, gi: i64, gj: i64 } -> IndexTexel {
+        let s = world::locate_sample{ terrain = loaded.terrain, gi, gj } ifnull { return IndexTexel{ first = world::MATERIAL_GRASS, second = world::MATERIAL_GRASS, share = 0 } }
+        let f = loaded.terrain.fields[s.field]
+        let first = if f.materials.len == 0 { world::MATERIAL_GRASS } else { f.materials[s.k] }
+        let n2 = @as(usize, world::TERRAIN_SAMPLES * world::TERRAIN_SAMPLES)
+        let b: u16 = if loaded.blend.len == 0 { 0 } else { loaded.blend[s.field * n2 + s.k] }
+        return IndexTexel{ first, second = @trunc(u8, b >> 8), share = @trunc(u8, b & 0xFF) }
+    }
+
+    // The index map's side in texels: the samples and the apron on both sides.
+    fn find_index_map_side {} -> u32 { return world::TERRAIN_SAMPLES + 2 * INDEX_APRON }
+
+    // Field `field`'s index map: RGBA8 (first, second, share, 255), rows from the south (texel
+    // (k, l) is sample (k - INDEX_APRON, l - INDEX_APRON) of the cell), find_index_map_side()
+    // a side. In `heap`; the caller frees it.
+    fn build_index_map(S) { realloc: alloc::Fn(S), mut heap: S, loaded: Loaded, field: usize } -> ![]mut u8 {
+        let side = @as(usize, find_index_map_side{})
+        let out = try alloc::make(u8, S){ realloc, &heap, count = side * side * 4 }
+        let f = loaded.terrain.fields[field]
+        let gi0 = @as(i64, f.cx) * world::TERRAIN_STEPS - @as(i64, INDEX_APRON)
+        let gj0 = @as(i64, f.cy) * world::TERRAIN_STEPS - @as(i64, INDEX_APRON)
+        for l in 0..side {
+            for k in 0..side {
+                let t = read_index_texel{ loaded, gi = gi0 + @as(i64, k), gj = gj0 + @as(i64, l) }
+                let at = (l * side + k) * 4
+                out[at] = t.first
+                out[at + 1] = t.second
+                out[at + 2] = t.share
+                out[at + 3] = 255
+            }
+        }
+        return out
+    }
+
+    // The cell mesh's UVs (build_cell_mesh's vertex order): each vertex's cell-local x, y in
+    // meters. In `heap`; the caller frees it.
+    fn build_cell_uvs(S) { realloc: alloc::Fn(S), mut heap: S } -> ![]mut math::Vec2 {
+        let n = @as(usize, world::TERRAIN_SAMPLES)
+        let out = try alloc::make(math::Vec2, S){ realloc, &heap, count = n * n }
+        for j in 0..n {
+            for i in 0..n {
+                out[j * n + i] = math::Vec2{ x = @as(f32, i) * world::TERRAIN_SPACING, y = @as(f32, j) * world::TERRAIN_SPACING }
+            }
+        }
+        return out
+    }
+}
