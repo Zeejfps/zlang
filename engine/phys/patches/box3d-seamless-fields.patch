@@ -1,0 +1,52 @@
+--- a/src/height_field.c	2026-11-29 01:17:25.656469000 -0600
++++ b/src/height_field.c	2026-11-29 01:17:25.680978000 -0600
+@@ -724,6 +724,18 @@
+ 
+ 	if ( row < 0 || row >= cellRowCount || column < 0 || column >= cellColumnCount )
+ 	{
++		// zlang patch (engine/third_party/VERSIONS.md): a field whose padding[0] bit 0 is set goes on
++		// past its border in the plane of its border triangle, so a body coming from the neighbouring
++		// field meets no cliff edge there.
++		if ( heightField->padding[0] & 1 )
++		{
++			b3Triangle self = b3GetHeightFieldTriangle( heightField, triangleIndex );
++			b3Vec3 s1 = b3Sub( self.vertices[1], self.vertices[0] );
++			b3Vec3 s2 = b3Sub( self.vertices[2], self.vertices[0] );
++			*normal = b3Normalize( b3Cross( s1, s2 ) );
++			return true;
++		}
++
+ 		return false;
+ 	}
+ 
+--- a/src/mesh_contact.c	2026-11-29 01:17:25.662469200 -0600
++++ b/src/mesh_contact.c	2026-11-29 01:17:25.686976600 -0600
+@@ -688,6 +688,16 @@
+ 	int indices[3] = { triangle.i1, triangle.i2, triangle.i3 };
+ 	int vertex = indices[vertexIndex];
+ 
++	// zlang patch (engine/third_party/VERSIONS.md): on the border of a field whose padding[0] bit 0
++	// is set, the ground goes on past the border, so the fan beyond it mirrors the fan inside: a
++	// normal leaning out across the border leans into that mirrored fan too.
++	int borderColumns = shape->heightField->columnCount;
++	int borderRow = vertex / borderColumns;
++	int borderColumn = vertex - borderRow * borderColumns;
++	bool mirror = ( shape->heightField->padding[0] & 1 ) &&
++				  ( borderRow == 0 || borderRow == shape->heightField->rowCount - 1 || borderColumn == 0 ||
++					borderColumn == borderColumns - 1 );
++
+ 	int fanTriangles[6];
+ 	int fanCount = b3GetHeightFieldVertexTriangles( shape->heightField, vertex, fanTriangles );
+ 
+@@ -712,6 +722,11 @@
+ 			{
+ 				return false;
+ 			}
++
++			if ( mirror && -lean > 0.0f && lean * lean > toleranceSquared * b3LengthSquared( edges[j] ) )
++			{
++				return false;
++			}
+ 
+ 			b3Vec3 neighborNormal;
+ 			if ( b3GetNeighborNormal( shape, fanIndex, edgeIndices[j], &neighborNormal ) == false )

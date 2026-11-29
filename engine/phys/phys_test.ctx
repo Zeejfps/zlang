@@ -1,0 +1,62 @@
+// phys's own tests: `kotor/tools/ctxc test engine/trials/box3d phys_tests`.
+namespace phys_tests {
+    #test
+    fn b3_structs_match_c { mut t: Test, mut io: Io } {
+        @expect(&t, b3_layout::count_mismatches{ &io } == 0)
+    }
+
+    #test
+    fn axes_permute_exactly { mut t: Test } {
+        let v = math::Vec3{ x = 1.5, y = -2.25, z = 3.125 }
+        let b = phys::to_b3{ v }
+        @expect(&t, b.y == 3.125)
+        @expect(&t, b.z == 2.25)
+        @expect(&t, phys::from_b3{ v = b } == v)
+        let q = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = 0.7 }
+        @expect(&t, phys::quat_from_b3{ q = phys::quat_to_b3{ q } } == q)
+    }
+
+    // A box dropped on terrain in a cell with negative coordinates comes back as a world::Pos in
+    // that cell, before and after the origin moves.
+    #test
+    fn box_lands_in_a_negative_cell { mut t: Test, mut mem: Mem, physics: phys::Physics } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        defer phys::free_world{ &w }
+        let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = 257 * 257 }
+        defer _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, heap = &h, mem = heights, count = 0 }
+        // 0 is -100 m, 65535 is 400 m: 13107 is 0 m exactly.
+        slice::fill(u16){ s = heights, v = 13107 }
+        try phys::add_heightfield{ &w, field = phys::HeightField{ cx = -5, cy = -7, heights, min_z = -100.0, max_z = 400.0, .. } }
+        let start = world::Pos{ cx = -5, cy = -7, x = 64.5, y = 3.25, z = 5.0 }
+        try phys::add_body{ &w, def = phys::BodyDef{ id = 42, shape = phys::Shape::box{ half = math::Vec3{ x = 0.5, y = 0.5, z = 0.5 } }, pos = start, .. } }
+        for _ in 0..90 { try phys::step{ &w } }
+        phys::shift_origin{ &w, cx = -5, cy = -7 }
+        for _ in 0..30 { try phys::step{ &w } }
+        let s = phys::read_body{ &w, id = 42 }
+        @require(&t, s != null)
+        @expect(&t, s.pos.cx == -5)
+        @expect(&t, s.pos.cy == -7)
+        @expect(&t, math::abs{ x = s.pos.x - 64.5 } < 0.01)
+        @expect(&t, math::abs{ x = s.pos.z - 0.5 } < 0.01)
+        let hit = phys::cast_ray{ &w, from = start, dir = math::Vec3{ x = 0.0, y = 0.0, z = -1.0 }, max = 10.0 }
+        @require(&t, hit != null)
+        @expect(&t, hit.id == 42)
+    }
+
+    #test
+    fn ids_are_checked { mut t: Test, mut mem: Mem, physics: phys::Physics } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        defer phys::free_world{ &w }
+        let def = phys::BodyDef{ id = 1, shape = phys::Shape::sphere{ radius = 0.5 }, pos = world::Pos{ cx = 0, cy = 0, x = 1.0, y = 1.0, z = 1.0 }, .. }
+        try phys::add_body{ &w, def }
+        @expect(&t, phys::add_body{ &w, def } is phys::duplicate_id)
+        let mut zero = def
+        zero.id = 0
+        @expect(&t, phys::add_body{ &w, def = zero } is phys::zero_id)
+        @expect(&t, phys::remove_body{ &w, id = 2 } is phys::unknown_id)
+        try phys::remove_body{ &w, id = 1 }
+        @expect(&t, not phys::has_body{ w, id = 1 })
+    }
+}

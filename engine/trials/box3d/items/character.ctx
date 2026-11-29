@@ -1,0 +1,218 @@
+// Trial item: the character controller (PLAN.md, Physics: "good enough for first person?").
+// A scripted walk through a course on one cell, through phys::move_character.
+//
+// The course (cell (0, 0), flat ground at z = 0 where y < 40):
+//   - a wall: x 30..31, y 5..15, 3 m tall
+//   - a 0.3 m ledge: x 18..22, y 26..34
+//   - a 0.6 m ledge: x 18..22, y 36..39
+//   - a crate (dynamic, 20 kg, 0.8 m): at (10, 22)
+//   - y 40..80: a 30° ramp rising along +x from x = 40
+//   - y 80..120: a 60° slope rising along +x from x = 40
+namespace trial {
+    fn course_z { x: f32, y: f32 } -> f32 {
+        if y < 40.0 or x <= 40.0 { return 0.0 }
+        let slope = if y < 80.0 { 0.57735027 } else { 1.7320508 }
+        return @min((x - 40.0) * slope, 6.0)
+    }
+
+    fn make_course { mut h: heap::Heap } -> ![]mut u16 {
+        let out = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = SAMPLES * SAMPLES }
+        for j in 0..SAMPLES {
+            for i in 0..SAMPLES {
+                out[j * SAMPLES + i] = encode_height{ z = course_z{ x = @as(f32, i) * 0.5, y = @as(f32, j) * 0.5 } }
+            }
+        }
+        return out
+    }
+
+    struct Walk { ticks: u32, grounded_ticks: u32, max_z: f32, min_z: f32, crate_min_gap: f32 }
+
+    // `ticks` ticks of the character wishing `wish`, stepping the world too. `jump` on the first tick.
+    fn walk { mut w: phys::World, mut c: phys::Character, wish: math::Vec3, ticks: u32, jump: bool } -> !Walk {
+        let mut r = Walk{ ticks, grounded_ticks = 0, max_z = -1000.0, min_z = 1000.0, crate_min_gap = 1000.0 }
+        for t in 0..ticks {
+            phys::move_character{ &w, &c, wish_velocity = wish, jump = jump and t == 0, dt = phys::TICK }
+            try phys::step{ &w }
+            if c.grounded { r.grounded_ticks = r.grounded_ticks + 1 }
+            r.max_z = @max(r.max_z, c.pos.z)
+            r.min_z = @min(r.min_z, c.pos.z)
+            let crate = phys::read_body{ &w, id = 500 } ifnull { continue }
+            // The crate's near face less the character's front, along x.
+            r.crate_min_gap = @min(r.crate_min_gap, world::delta_pos{ a = crate.pos, b = c.pos }.x - 0.4 - c.radius)
+        }
+        return r
+    }
+
+    fn place { mut c: phys::Character, x: f32, y: f32, z: f32 } {
+        c.pos = pos{ cx = 0, cy = 0, x, y, z }
+        c.velocity = zero{}
+        c.grounded = false
+    }
+
+    // Lets the character land where it is placed.
+    fn settle { mut w: phys::World, mut c: phys::Character } -> ! {
+        _ = try walk{ &w, &c, wish = zero{}, ticks = 30, jump = false }
+    }
+
+    fn run_character { mut io: Io, mut clock: Clock, mut mem: Mem, physics: phys::Physics } -> !bool {
+        _ = @fmt(&io, "\n== Character controller\n")
+        let mut h = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        defer phys::free_world{ &w }
+        let heights = try make_course{ &h }
+        defer free_u16{ &h, s = heights }
+        try phys::add_heightfield{ &w, field = phys::HeightField{ cx = 0, cy = 0, heights, min_z = MIN_Z, max_z = MAX_Z, .. } }
+        let still = math::quat::identity{}
+        try phys::add_static_box{ &w, pos = pos{ cx = 0, cy = 0, x = 30.5, y = 10.0, z = 1.5 }, rot = still, half = vec{ x = 0.5, y = 5.0, z = 1.5 }, surface = phys::Surface{ .. } }
+        try phys::add_static_box{ &w, pos = pos{ cx = 0, cy = 0, x = 20.0, y = 30.0, z = 0.15 }, rot = still, half = vec{ x = 2.0, y = 4.0, z = 0.15 }, surface = phys::Surface{ .. } }
+        try phys::add_static_box{ &w, pos = pos{ cx = 0, cy = 0, x = 20.0, y = 37.5, z = 0.3 }, rot = still, half = vec{ x = 2.0, y = 1.5, z = 0.3 }, surface = phys::Surface{ .. } }
+        try phys::add_body{ &w, def = phys::BodyDef{ id = 500, shape = phys::Shape::box{ half = vec{ x = 0.4, y = 0.4, z = 0.4 } }, pos = pos{ cx = 0, cy = 0, x = 10.0, y = 22.0, z = 0.4 }, mass = 20.0, .. } }
+
+        let mut c = phys::Character{ pos = pos{ cx = 0, cy = 0, x = 10.0, y = 10.0, z = 2.0 }, .. }
+        let mut ok = true
+        let t0 = clock::read_monotonic{ &clock }
+        let mut ticks: u32 = 0
+
+        // 1. Land from 2 m.
+        let mut r = try walk{ &w, &c, wish = zero{}, ticks = 60, jump = false }
+        ticks = ticks + r.ticks
+        _ = @fmt(&io, "  land: z {:.4} grounded {}\n", c.pos.z, c.grounded)
+        ok = report{ &io, item = "character.land", pass = c.grounded and math::abs{ x = c.pos.z } < 0.01, why = "didn't land on the ground" } and ok
+
+        // 2. Walk 1 s at 4 m/s on flat ground.
+        let x0 = c.pos.x
+        r = try walk{ &w, &c, wish = vec{ x = 4.0, y = 0.0, z = 0.0 }, ticks = 60, jump = false }
+        ticks = ticks + r.ticks
+        _ = @fmt(&io, "  walk: {:.3} m in 1 s, z range {:.4}..{:.4}, grounded {}/{} ticks\n", c.pos.x - x0, r.min_z, r.max_z, r.grounded_ticks, r.ticks)
+        ok = report{ &io, item = "character.walk", pass = c.pos.x - x0 > 3.8 and c.pos.x - x0 < 4.05 and r.grounded_ticks == r.ticks and r.max_z - r.min_z < 0.001, why = "wrong distance, left the ground or bobbed" } and ok
+
+        // 3. Slide along the wall: walk diagonally into it.
+        place{ &c, x = 27.0, y = 6.0, z = 0.0 }
+        try settle{ &w, &c }
+        r = try walk{ &w, &c, wish = vec{ x = 4.0, y = 2.0, z = 0.0 }, ticks = 90, jump = false }
+        ticks = ticks + r.ticks
+        _ = @fmt(&io, "  wall at x = 30: stopped at x {:.4} (radius 0.35: contact at 29.65), slid to y {:.3} from 6.0, speed along it {:.2} m/s\n", c.pos.x, c.pos.y, c.velocity.y)
+        ok = report{ &io, item = "character.wall_slide", pass = c.pos.x < 29.66 and c.pos.x > 29.5 and c.pos.y > 8.5 and c.grounded, why = "went through the wall or stuck to it" } and ok
+
+        // 4. Step up a 0.3 m ledge.
+        place{ &c, x = 14.0, y = 30.0, z = 0.0 }
+        try settle{ &w, &c }
+        r = try walk{ &w, &c, wish = vec{ x = 3.0, y = 0.0, z = 0.0 }, ticks = 90, jump = false }
+        ticks = ticks + r.ticks
+        _ = @fmt(&io, "  0.3 m ledge: x {:.3} z {:.4} grounded {}\n", c.pos.x, c.pos.z, c.grounded)
+        ok = report{ &io, item = "character.step_up", pass = c.pos.x > 18.3 and math::abs{ x = c.pos.z - 0.3 } < 0.01 and c.grounded, why = "didn't step onto the ledge" } and ok
+
+        // 5. A 0.6 m ledge blocks.
+        place{ &c, x = 14.0, y = 37.5, z = 0.0 }
+        try settle{ &w, &c }
+        r = try walk{ &w, &c, wish = vec{ x = 3.0, y = 0.0, z = 0.0 }, ticks = 90, jump = false }
+        ticks = ticks + r.ticks
+        _ = @fmt(&io, "  0.6 m ledge: x {:.3} (face at 18, contact at 17.65) z max {:.4}\n", c.pos.x, r.max_z)
+        ok = report{ &io, item = "character.step_limit", pass = c.pos.x < 17.7 and r.max_z < 0.01, why = "climbed a ledge above the step height" } and ok
+
+        // 6. Walk up the 30° ramp.
+        place{ &c, x = 36.0, y = 60.0, z = 0.0 }
+        try settle{ &w, &c }
+        r = try walk{ &w, &c, wish = vec{ x = 3.0, y = 0.0, z = 0.0 }, ticks = 120, jump = false }
+        ticks = ticks + r.ticks
+        let want = course_z{ x = c.pos.x, y = c.pos.y }
+        _ = @fmt(&io, "  30 deg ramp: x {:.3} z {:.3} (ground {:.3}) grounded {}/{}\n", c.pos.x, c.pos.z, want, r.grounded_ticks, r.ticks)
+        ok = report{ &io, item = "character.slope_walk", pass = c.pos.z > 1.0 and math::abs{ x = c.pos.z - want } < 0.02 and r.grounded_ticks == r.ticks, why = "couldn't walk up a walkable slope" } and ok
+
+        // 7. Stand still on the ramp: no slide, no jitter (after it stops: 3 m/s at 60 m/s² is 0.075 m).
+        r = try walk{ &w, &c, wish = zero{}, ticks = 15, jump = false }
+        ticks = ticks + r.ticks
+        let before = c.pos
+        r = try walk{ &w, &c, wish = zero{}, ticks = 120, jump = false }
+        ticks = ticks + r.ticks
+        let moved = world::measure_distance{ a = c.pos, b = before }
+        _ = @fmt(&io, "  standing on 30 deg for 2 s: moved {:.6} m, z range {:.6}, grounded {}/{}\n", moved, r.max_z - r.min_z, r.grounded_ticks, r.ticks)
+        ok = report{ &io, item = "character.slope_stand", pass = moved < 0.001 and r.max_z - r.min_z < 0.001 and r.grounded_ticks == r.ticks, why = "slid or jittered on a walkable slope" } and ok
+        r = try walk{ &w, &c, wish = zero{}, ticks = 60, jump = false }
+        let after = c.pos
+        let r2 = try walk{ &w, &c, wish = zero{}, ticks = 60, jump = false }
+        ticks = ticks + r.ticks + r2.ticks
+        let drift = world::measure_distance{ a = c.pos, b = after }
+        _ = @fmt(&io, "  then 1 s more: moved {:.7} m\n", drift)
+        ok = report{ &io, item = "character.no_jitter", pass = drift < 0.0001, why = "kept moving while standing" } and ok
+
+        // 8. The 60° slope can't be climbed.
+        place{ &c, x = 36.0, y = 100.0, z = 0.0 }
+        try settle{ &w, &c }
+        r = try walk{ &w, &c, wish = vec{ x = 3.0, y = 0.0, z = 0.0 }, ticks = 120, jump = false }
+        ticks = ticks + r.ticks
+        _ = @fmt(&io, "  60 deg slope (limit 50): x {:.3} z max {:.3}\n", c.pos.x, r.max_z)
+        ok = report{ &io, item = "character.slope_limit", pass = r.max_z < 0.4, why = "climbed a slope past the limit" } and ok
+
+        // A steep slope pushes a character standing on it off: start on the 60° slope at z ≈ 3.
+        place{ &c, x = 41.75, y = 100.0, z = 3.1 }
+        r = try walk{ &w, &c, wish = zero{}, ticks = 120, jump = false }
+        ticks = ticks + r.ticks
+        _ = @fmt(&io, "  placed on the 60 deg slope at z 3.1: after 2 s z {:.3} x {:.3} grounded {}\n", c.pos.z, c.pos.x, c.grounded)
+        ok = report{ &io, item = "character.slope_slide", pass = c.pos.z < 0.5 and c.grounded, why = "didn't slide off a steep slope" } and ok
+
+        // 9. Jump: apex v²/2g = 1.274 m, airtime 2v/g = 1.019 s.
+        place{ &c, x = 10.0, y = 16.0, z = 0.0 }
+        try settle{ &w, &c }
+        let mut apex: f32 = 0.0
+        let mut air: u32 = 0
+        let mut landed = false
+        for t in 0..120 {
+            phys::move_character{ &w, &c, wish_velocity = zero{}, jump = t == 0, dt = phys::TICK }
+            try phys::step{ &w }
+            apex = @max(apex, c.pos.z)
+            if not c.grounded { air = air + 1 } else if t > 0 { landed = true; break }
+        }
+        ticks = ticks + 120
+        _ = @fmt(&io, "  jump at 5 m/s: apex {:.3} m (1.274), airborne {} ticks (61), landed {} at z {:.4}\n", apex, air, landed, c.pos.z)
+        ok = report{ &io, item = "character.jump", pass = math::abs{ x = apex - 1.274 } < 0.05 and air >= 58 and air <= 64 and landed and math::abs{ x = c.pos.z } < 0.01, why = "wrong jump height or airtime" } and ok
+
+        // 10. Push the crate: walk into it at 2.5 m/s for 2 s.
+        place{ &c, x = 6.0, y = 22.0, z = 0.0 }
+        try settle{ &w, &c }
+        let crate0 = phys::read_body{ &w, id = 500 } ifnull { return lost }
+        r = try walk{ &w, &c, wish = vec{ x = 2.5, y = 0.0, z = 0.0 }, ticks = 120, jump = false }
+        ticks = ticks + r.ticks
+        let crate1 = phys::read_body{ &w, id = 500 } ifnull { return lost }
+        let pushed = world::delta_pos{ a = crate1.pos, b = crate0.pos }.x
+        _ = @fmt(&io, "  crate (20 kg): pushed {:.3} m; closest gap between the capsule and the crate's face {:.3} m (never below about -0.05)\n", pushed, r.crate_min_gap)
+        ok = report{ &io, item = "character.push", pass = pushed > 1.0 and r.crate_min_gap > -0.1, why = "didn't push the crate or went into it" } and ok
+
+        // 11. A drop deeper than the step: it stands on the edge while its centre is a little past
+        // it (the sphere probe), then falls. The 0.6 m ledge's east edge is at x = 22.
+        place{ &c, x = 21.8, y = 37.5, z = 0.6 }
+        try settle{ &w, &c }
+        r = try walk{ &w, &c, wish = vec{ x = 0.5, y = 0.0, z = 0.0 }, ticks = 36, jump = false }
+        ticks = ticks + r.ticks
+        let edge_x = c.pos.x
+        let edge_z = c.pos.z
+        let edge_grounded = c.grounded
+        r = try walk{ &w, &c, wish = vec{ x = 1.0, y = 0.0, z = 0.0 }, ticks = 60, jump = false }
+        ticks = ticks + r.ticks
+        _ = @fmt(&io, "  edge of a 0.6 m drop: centre at x {:.3} (edge 22.0): z {:.3} grounded {}; 1 s on: x {:.3} z {:.3} grounded {}\n", edge_x, edge_z, edge_grounded, c.pos.x, c.pos.z, c.grounded)
+        ok = report{ &io, item = "character.edge", pass = edge_x > 22.05 and edge_grounded and math::abs{ x = edge_z - 0.6 } < 0.01 and math::abs{ x = c.pos.z } < 0.01 and c.grounded, why = "fell off the edge too early or never" } and ok
+
+        // 12. Riding a kinematic platform: 2 m east, then 1 m up, standing still on it.
+        try phys::add_body{ &w, def = phys::BodyDef{ id = 600, shape = phys::Shape::box{ half = vec{ x = 1.5, y = 1.5, z = 0.2 } }, kind = phys::BodyKind::kinematic, pos = pos{ cx = 0, cy = 0, x = 6.0, y = 32.0, z = 0.2 }, .. } }
+        place{ &c, x = 6.0, y = 32.0, z = 0.4 }
+        try settle{ &w, &c }
+        let on = c.pos
+        for k in 0..120 {
+            let s = @as(f32, k + 1) / 60.0
+            let z = if k < 60 { 0.2 } else { 0.2 + (s - 1.0) }
+            try phys::set_kinematic_target{ &w, id = 600, pos = pos{ cx = 0, cy = 0, x = 6.0 + 2.0 * @min(s, 1.0), y = 32.0, z }, rot = math::quat::identity{} }
+            phys::move_character{ &w, &c, wish_velocity = zero{}, jump = false, dt = phys::TICK }
+            try phys::step{ &w }
+        }
+        ticks = ticks + 150
+        let rode = world::delta_pos{ a = c.pos, b = on }
+        _ = @fmt(&io, "  on a kinematic platform moving 2 m east then 1 m up: carried {:.3} m east, {:.3} m up, grounded {} on id {}\n", rode.x, rode.z, c.grounded, c.ground_id)
+        ok = report{ &io, item = "character.platform", pass = math::abs{ x = rode.x - 2.0 } < 0.05 and math::abs{ x = rode.z - 1.0 } < 0.05 and c.grounded and c.ground_id == 600, why = "didn't ride the platform" } and ok
+
+        let ms = elapsed_ms{ &clock, start = t0 }
+        _ = @fmt(&io, "  {} ticks of character + world: {:.4} ms/tick\n", ticks, ms / @as(f64, ticks))
+        return ok
+    }
+
+    error lost
+}

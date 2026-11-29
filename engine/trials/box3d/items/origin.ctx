@@ -1,0 +1,166 @@
+// Trial items: origin shift (PLAN.md, Physics: "can its local frame's origin shift cheaply?")
+// and determinism (PLAN.md: "deterministic across thread counts and platforms").
+namespace trial {
+    // Two cells of hills at (cx, cy) and (cx + 1, cy), and `count` bodies over both, spread out.
+    fn build_scene { mut w: phys::World, mut h: heap::Heap, cx: i32, cy: i32, count: u64, spacing: f32 } -> ! {
+        try add_terrain{ &w, &h, t = Terrain::hills, cx, cy }
+        try add_terrain{ &w, &h, t = Terrain::hills, cx = cx + 1, cy }
+        // Hills are a function of world position: build them for (0, 0), so every scene has the
+        // same ground relative to its cells.
+        try drop_bodies{ &w, t = Terrain::hills, cx, cy, count, first_id = 1, x0 = 90.0, y0 = 40.0, spacing, per_row = 10 }
+    }
+
+    // The bodies' states relative to cell (cx, cy): a hash and the positions.
+    fn hash_bodies { mut w: phys::World, count: u64, cx: i32, cy: i32 } -> u64 {
+        let mut x: u64 = 14695981039346656037
+        for id in 1..count + 1 {
+            let s = phys::read_body{ &w, id } ifnull { continue }
+            let mut rel = s
+            rel.pos.cx = s.pos.cx - cx
+            rel.pos.cy = s.pos.cy - cy
+            x = hash_state{ h = x, s = rel }
+        }
+        return x
+    }
+
+    struct ShiftRun { hash: u64, jump: f32, shift_ms: f64 }
+
+    // The scene stepped 240 ticks, its origin moved to (1, 0) after tick `shift_at` (never if
+    // it is past the end). Leaves the world for the caller to read.
+    fn run_shifted { mut w: phys::World, mut clock: Clock, count: u64, shift_at: u32 } -> !ShiftRun {
+        let mut r = ShiftRun{ hash = 0, jump = 0.0, shift_ms = 0.0 }
+        for tick in 0..240 {
+            try phys::step{ &w }
+            if tick == shift_at {
+                // Positions just before and after the shift, as world::Pos: they must not move.
+                let mut before: [80]world::Pos
+                for id in 1..count + 1 { before[id - 1] = (phys::read_body{ &w, id } ifnull { continue }).pos }
+                let t0 = clock::read_monotonic{ &clock }
+                phys::shift_origin{ &w, cx = 1, cy = 0 }
+                r.shift_ms = elapsed_ms{ &clock, start = t0 }
+                for id in 1..count + 1 {
+                    let s = phys::read_body{ &w, id } ifnull { continue }
+                    r.jump = @max(r.jump, world::measure_distance{ a = s.pos, b = before[id - 1] })
+                }
+            }
+        }
+        r.hash = hash_bodies{ &w, count, cx = 0, cy = 0 }
+        return r
+    }
+
+    fn run_origin_shift { mut io: Io, mut clock: Clock, mut mem: Mem, physics: phys::Physics } -> !bool {
+        _ = @fmt(&io, "\n== Origin shift (large worlds)\n")
+        _ = @fmt(&io, "  Box3D has no origin-shift call. Its alternative is a double-precision build (BOX3D_DOUBLE_PRECISION: b3Pos becomes doubles, ABI changes); phys stays single precision and moves every body by whole cells.\n")
+        let count: u64 = 80
+        let mut h = heap::new{ &mem }
+
+        // A: origin (0, 0) throughout. B and B2: the same, shifted to (1, 0) after 2 s.
+        let mut a = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        defer phys::free_world{ w = &a }
+        try build_scene{ w = &a, &h, cx = 0, cy = 0, count, spacing = 6.0 }
+        let ra = try run_shifted{ w = &a, &clock, count, shift_at = 1000 }
+        let mut b = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        defer phys::free_world{ w = &b }
+        try build_scene{ w = &b, &h, cx = 0, cy = 0, count, spacing = 6.0 }
+        let rb = try run_shifted{ w = &b, &clock, count, shift_at = 119 }
+        let mut b2 = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 4 }
+        defer phys::free_world{ w = &b2 }
+        try build_scene{ w = &b2, &h, cx = 0, cy = 0, count, spacing = 6.0 }
+        let rb2 = try run_shifted{ w = &b2, &clock, count, shift_at = 119 }
+
+        let mut worst_resting: f32 = 0.0
+        let mut worst_moving: f32 = 0.0
+        let mut moving: u32 = 0
+        for id in 1..count + 1 {
+            let sa = phys::read_body{ w = &a, id } ifnull { continue }
+            let sb = phys::read_body{ w = &b, id } ifnull { continue }
+            let d = world::measure_distance{ a = sa.pos, b = sb.pos }
+            if sa.awake or sb.awake {
+                moving = moving + 1
+                worst_moving = @max(worst_moving, d)
+            } else {
+                worst_resting = @max(worst_resting, d)
+            }
+        }
+        _ = @fmt(&io, "  shift by one cell (128 m) at tick 120 of 240, {} bodies + 2 height fields: {:.3} ms ({:.2} us a body); positions across the shift moved {:.7} m\n", count, rb.shift_ms, rb.shift_ms * 1000.0 / @as(f64, count + 2), rb.jump)
+        _ = @fmt(&io, "  2 s later, against the unshifted run: resting bodies differ by at most {:.6} m; the {} still rolling on the hills by up to {:.4} m (float rounding of the moved coordinates, grown by rolling)\n", worst_resting, moving, worst_moving)
+        _ = @fmt(&io, "  the shifted run again, 4 workers: hash {:016x} vs {:016x}: {}; unshifted {:016x}\n", rb2.hash, rb.hash, if rb.hash == rb2.hash { "identical" } else { "different" }, ra.hash)
+        let mut ok = report{ &io, item = "origin.shift", pass = rb.jump < 0.0001 and rb.shift_ms < 2.0 and rb.hash == rb2.hash and worst_resting < 0.001, why = "the shift moved bodies, was slow, or isn't deterministic" }
+
+        // C: the same scene 128 km away (cells (1000, -1000) and (1001, -1000)), origin there: relative
+        // to its cell the run is the same bit for bit, which a float world could never be.
+        let mut c = phys::new_world{ physics, heap = &h, origin_cx = 1000, origin_cy = -1000, workers = 1 }
+        defer phys::free_world{ w = &c }
+        try add_terrain_shifted{ w = &c, &h, cx = 1000, cy = -1000 }
+        try add_terrain_shifted{ w = &c, &h, cx = 1001, cy = -1000 }
+        let mut a2 = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        defer phys::free_world{ w = &a2 }
+        try add_terrain_shifted{ w = &a2, &h, cx = 0, cy = 0 }
+        try add_terrain_shifted{ w = &a2, &h, cx = 1, cy = 0 }
+        try drop_far_copy{ w = &a2, count, cx = 0, cy = 0 }
+        try drop_far_copy{ w = &c, count, cx = 1000, cy = -1000 }
+        for _ in 0..240 {
+            try phys::step{ w = &a2 }
+            try phys::step{ w = &c }
+        }
+        let ha = hash_bodies{ w = &a2, count, cx = 0, cy = 0 }
+        let hc = hash_bodies{ w = &c, count, cx = 1000, cy = -1000 }
+        _ = @fmt(&io, "  the same scene at cell (1000, -1000), 128 km out: state hash {:016x}, at the origin {:016x}: {}\n", hc, ha, if ha == hc { "identical" } else { "different" })
+        ok = report{ &io, item = "origin.far_cells", pass = ha == hc, why = "a far scene ran differently from the same scene at the origin" } and ok
+        return ok
+    }
+
+    // Hills that depend only on the position inside the two-cell scene, so a scene at any cells
+    // has the same ground.
+    fn add_terrain_shifted { mut w: phys::World, mut h: heap::Heap, cx: i32, cy: i32 } -> ! {
+        let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = SAMPLES * SAMPLES }
+        defer free_u16{ &h, s = heights }
+        let x0 = @as(f32, cx % 2) * world::CELL_SIZE
+        for j in 0..SAMPLES {
+            for i in 0..SAMPLES {
+                heights[j * SAMPLES + i] = encode_height{ z = hills_z{ x = x0 + @as(f32, i) * 0.5, y = @as(f32, j) * 0.5 } }
+            }
+        }
+        try phys::add_heightfield{ &w, field = phys::HeightField{ cx, cy, heights, min_z = MIN_Z, max_z = MAX_Z, .. } }
+    }
+
+    // `count` bodies at the same places relative to cell (cx, cy), IDs from 1.
+    fn drop_far_copy { mut w: phys::World, count: u64, cx: i32, cy: i32 } -> ! {
+        for k in 0..count {
+            let x = 90.0 + @as(f32, k % 10) * 6.0
+            let y = 40.0 + @as(f32, k / 10) * 6.0
+            let z = hills_z{ x, y } + 3.0 + @as(f32, k % 5)
+            let shape = match k % 3 {
+                0 => phys::Shape::box{ half = vec{ x = 0.4, y = 0.3, z = 0.25 } },
+                1 => phys::Shape::sphere{ radius = 0.35 },
+                else => phys::Shape::capsule{ radius = 0.25, half_height = 0.4 },
+            }
+            try phys::add_body{ &w, def = phys::BodyDef{ id = 1 + k, shape, pos = pos{ cx, cy, x, y, z }, .. } }
+        }
+    }
+
+    fn run_determinism { mut io: Io, mut clock: Clock, mut mem: Mem, physics: phys::Physics } -> !bool {
+        _ = @fmt(&io, "\n== Determinism\n")
+        let count: u64 = 200
+        let mut hashes: [4]u64
+        let mut times: [4]f64
+        let workers = [1, 1, 4, 8]
+        for k in 0..4 {
+            let mut h = heap::new{ &mem }
+            let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = workers[k] }
+            defer phys::free_world{ &w }
+            try add_terrain{ &w, &h, t = Terrain::hills, cx = 0, cy = 0 }
+            // A crowded drop: 1.6 m apart, so they pile and collide.
+            try drop_bodies{ &w, t = Terrain::hills, cx = 0, cy = 0, count, first_id = 1, x0 = 50.0, y0 = 50.0, spacing = 1.6, per_row = 14 }
+            let t0 = clock::read_monotonic{ &clock }
+            for _ in 0..300 { try phys::step{ &w } }
+            times[k] = elapsed_ms{ &clock, start = t0 } / 300.0
+            hashes[k] = hash_bodies{ &w, count, cx = 0, cy = 0 }
+        }
+        _ = @fmt(&io, "  200 colliding bodies, 300 ticks: state hash, 1 worker: {:016x} and again {:016x}; 4 workers {:016x}; 8 workers {:016x}\n", hashes[0], hashes[1], hashes[2], hashes[3])
+        _ = @fmt(&io, "  ms a tick: 1 worker {:.3}, 4 workers {:.3}, 8 workers {:.3}\n", times[0], times[2], times[3])
+        let mut ok = report{ &io, item = "determinism.repeat", pass = hashes[0] == hashes[1], why = "two runs of the same scene differ" }
+        ok = report{ &io, item = "determinism.threads", pass = hashes[0] == hashes[2] and hashes[0] == hashes[3], why = "the state depends on the worker count" } and ok
+        return ok
+    }
+}

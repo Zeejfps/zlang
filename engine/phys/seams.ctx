@@ -1,0 +1,47 @@
+// phys: smooth seams between neighbouring cells' height fields.
+//
+// Box3D finds a terrain edge's neighbour from the field's own heights. A border edge has none, so
+// Box3D counts it as a cliff and its border vertices as convex, and a body rolling from one cell's
+// field onto the next is kicked up by the edge it meets: 6.5 cm for a 0.3 m sphere at 6 m/s
+// (BOX3D_TRIAL.md, Height fields). Neighbouring cells share their edge samples, so the ground goes
+// on smoothly across the border and the neighbour's face holds the body.
+//
+// Two things fix it, both per field:
+//   - Box3D carries one local patch (engine/third_party/VERSIONS.md): a field whose
+//     padding[0] bit 0 is set reports a border edge's missing neighbour as the border triangle's
+//     own plane, so the edge is flat to the contact code.
+//   - Border vertices are cleared of Box3D's convex mark here (the vertex bit array of
+//     b3HeightFieldData), unless a hole touches them.
+// The blob's hash goes stale; Box3D reads it only when recording a replay.
+namespace phys {
+    const SEAMLESS_BIT: u8 = 1
+
+    fn mark_seamless { data: *mut b3::HeightFieldData } {
+        data.padding[0] = data.padding[0] | SEAMLESS_BIT
+        let columns = @as(usize, data.columnCount)
+        let rows = @as(usize, data.rowCount)
+        let cell_columns = columns - 1
+        let cell_rows = rows - 1
+        let base = @cast(*mut u8, data)
+        let materials = @slice(base + @as(usize, data.materialOffset), cell_columns * cell_rows)
+        let vertex_bits = @slice(base + @as(usize, data.vertexFlagOffset), (columns * rows + 7) / 8)
+        for row in 0..rows {
+            for column in 0..columns {
+                if row != 0 and row != rows - 1 and column != 0 and column != columns - 1 { continue }
+                // The up to four cells around the vertex inside this field: all solid?
+                let mut solid = true
+                for dr in 0..2 {
+                    for dc in 0..2 {
+                        if row + dr < 1 or column + dc < 1 { continue }
+                        let r = row + dr - 1
+                        let c = column + dc - 1
+                        if r < cell_rows and c < cell_columns and materials[r * cell_columns + c] == b3::HOLE { solid = false }
+                    }
+                }
+                if not solid { continue }
+                let i = row * columns + column
+                vertex_bits[i / 8] = vertex_bits[i / 8] & ~(@as(u8, 1) << @trunc(u8, i % 8))
+            }
+        }
+    }
+}

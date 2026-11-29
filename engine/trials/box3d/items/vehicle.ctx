@@ -1,0 +1,99 @@
+// Trial item: vehicles (PLAN.md, Physics: "built in, or built on raycasts?"). Box3D's vehicle
+// support is the tire joint (suspension, tire friction, brake) between a ground body and the
+// chassis; the game casts for the ground under each wheel every tick and drives with forces.
+// A four-wheel car on phys's terrain, with b3 calls for the wheels.
+namespace trial {
+    struct Wheel { mount: b3::Vec3, joint: b3::JointId, ground: b3::BodyId, touching: bool }
+
+    const WHEEL_RADIUS: f32 = 0.35
+    const TRAVEL: f32 = 0.3
+
+    // Frame B of a tire joint: x along the chassis' up (Box3D's +y), z along the axle (Box3D's -z,
+    // our +y), so the tire's rolling direction is the chassis' forward (+x). A half turn about
+    // (1, 1, 0)/√2: exact in float (no √2 in the matrix it gives).
+    fn wheel_frame {} -> b3::Quat { return b3::Quat{ v = b3::Vec3{ x = 0.70710678, y = 0.70710678, z = 0.0 }, s = 0.0 } }
+
+    fn update_wheel { mut box3d: b3::Box3d, world: b3::WorldId, chassis: b3::BodyId, mut wheel: Wheel } {
+        let mount = b3::b3Body_GetWorldPoint{ &box3d, bodyId = chassis, localPoint = wheel.mount }
+        let up = b3::b3Body_GetWorldVector{ &box3d, bodyId = chassis, localVector = v3{ x = 0.0, y = 1.0, z = 0.0 } }
+        let lift: f32 = 0.2
+        let reach = lift + TRAVEL + WHEEL_RADIUS + 0.1
+        let origin = b3::Vec3{ x = mount.x + up.x * lift, y = mount.y + up.y * lift, z = mount.z + up.z * lift }
+        let ray = b3::Vec3{ x = -up.x * reach, y = -up.y * reach, z = -up.z * reach }
+        let hit = b3::b3World_CastRayClosest{ &box3d, worldId = world, origin, translation = ray, filter = phys::query_filter{} }
+        wheel.touching = hit.hit
+        if not hit.hit {
+            if b3::b3Joint_IsValid{ &box3d, id = wheel.joint } { b3::b3DestroyJoint{ &box3d, jointId = wheel.joint, wakeAttached = false } }
+            return
+        }
+        let ground = b3::b3Shape_GetBody{ &box3d, shapeId = hit.shapeId }
+        let local = b3::b3Body_GetLocalPoint{ &box3d, bodyId = ground, worldPoint = hit.point }
+        if b3::b3Joint_IsValid{ &box3d, id = wheel.joint } and wheel.ground == ground {
+            b3::b3TireJoint_SetContact{ &box3d, jointId = wheel.joint, localPointA = local, normal = hit.normal }
+            return
+        }
+        let mut def = b3::b3DefaultTireJointDef{}
+        def.base.bodyIdA = ground
+        def.base.bodyIdB = chassis
+        def.base.localFrameA = b3::Transform{ p = local, q = q_identity{} }
+        def.base.localFrameB = b3::Transform{ p = wheel.mount, q = wheel_frame{} }
+        def.base.collideConnected = true
+        def.normal = hit.normal
+        def.radius = WHEEL_RADIUS
+        def.halfWidth = 0.12
+        def.maxSuspensionLength = TRAVEL
+        def.restLength = TRAVEL
+        def.suspensionHertz = 1.8
+        def.suspensionDampingRatio = 0.6
+        def.bumpDampingRatio = 0.6
+        def.lateralFriction = 1.0
+        def.rollingFriction = 1.0
+        wheel.joint = b3::b3CreateTireJoint{ &box3d, worldId = world, def = &def }
+        wheel.ground = ground
+    }
+
+    fn run_vehicle { mut io: Io, mut mem: Mem, physics: phys::Physics } -> !bool {
+        _ = @fmt(&io, "\n== Vehicles\n")
+        _ = @fmt(&io, "  built in: the tire joint (suspension spring + bump stop, lateral and rolling tire friction, brake, rolling resistance) and the wheel joint (a body per wheel: suspension, spin motor, steering).\n")
+        _ = @fmt(&io, "  not built in: wheel ground casts, engine, gears, differential, steering input: the game's (Box3D's own wagon sample does the same in ~900 lines of C).\n")
+        let mut h = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        defer phys::free_world{ &w }
+        let t = Terrain::hills
+        try add_terrain{ &w, &h, t, cx = 0, cy = 0 }
+
+        let start = pos{ cx = 0, cy = 0, x = 20.0, y = 64.0, z = terrain_z{ t, x = 20.0, y = 64.0 } + 1.0 }
+        try phys::add_body{ &w, def = phys::BodyDef{ id = 1, shape = phys::Shape::box{ half = vec{ x = 2.0, y = 0.9, z = 0.35 } }, pos = start, mass = 1200.0, .. } }
+        let chassis = (try phys::find_body{ w, id = 1 }).body
+        let mut wheels: [4]Wheel
+        let mounts = [vec{ x = 1.4, y = 0.8, z = -0.35 }, vec{ x = 1.4, y = -0.8, z = -0.35 }, vec{ x = -1.4, y = 0.8, z = -0.35 }, vec{ x = -1.4, y = -0.8, z = -0.35 }]
+        for m at k in mounts { wheels[k].mount = phys::to_b3{ v = m } }
+
+        let mut touching_ticks: u32 = 0
+        let mut min_up: f32 = 1.0
+        for tick in 0..300 {
+            for k in 0..4 { update_wheel{ box3d = &w.physics, world = w.id, chassis, wheel = &wheels[k] } }
+            // Settle for 1 s, then 4 s of 4 kN forward (an engine through the tires is the game's).
+            if tick >= 60 {
+                let forward = b3::b3Body_GetWorldVector{ box3d = &w.physics, bodyId = chassis, localVector = v3{ x = 1.0, y = 0.0, z = 0.0 } }
+                b3::b3Body_ApplyForceToCenter{ box3d = &w.physics, bodyId = chassis, force = b3::Vec3{ x = forward.x * 4000.0, y = forward.y * 4000.0, z = forward.z * 4000.0 }, wake = true }
+            }
+            try phys::step{ &w }
+            let mut all = true
+            for wh in wheels { all = all and wh.touching }
+            if all { touching_ticks = touching_ticks + 1 }
+            let up = b3::b3Body_GetWorldVector{ box3d = &w.physics, bodyId = chassis, localVector = v3{ x = 0.0, y = 1.0, z = 0.0 } }
+            min_up = @min(min_up, up.y)
+        }
+        let s = phys::read_body{ &w, id = 1 } ifnull { return report{ &io, item = "vehicle.drive", pass = false, why = "chassis lost" } }
+        let moved = world::delta_pos{ a = s.pos, b = start }
+        let wx = @as(f32, s.pos.cx) * world::CELL_SIZE + s.pos.x
+        let wy = @as(f32, s.pos.cy) * world::CELL_SIZE + s.pos.y
+        let clearance = s.pos.z - terrain_z{ t, x = wx, y = wy }
+        let compression = b3::b3TireJoint_GetSuspensionLength{ box3d = &w.physics, jointId = wheels[0].joint }
+        _ = @fmt(&io, "  1200 kg car, 4 tire joints on ray casts, 4 kN for 4 s on hills: moved {:.1} m along x, {:.2} m sideways; speed {:.1} m/s; chassis up >= {:.3}; centre {:.2} m above the ground; all wheels down {}/300 ticks; front-left suspension {:.3} m\n",
+            moved.x, moved.y, math::vec3::length{ v = s.linear_velocity }, min_up, clearance, touching_ticks, compression)
+        let ok = moved.x > 15.0 and math::abs{ x = moved.y } < 3.0 and min_up > 0.9 and clearance > 0.4 and clearance < 1.6 and touching_ticks > 280
+        return report{ &io, item = "vehicle.drive", pass = ok, why = "the car didn't drive straight, tipped, or lost its wheels" }
+    }
+}

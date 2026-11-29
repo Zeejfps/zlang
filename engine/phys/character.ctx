@@ -1,0 +1,243 @@
+// phys: the first-person character, on Box3D's geometric mover (b3World_CastMover,
+// b3World_CollideMover, b3SolvePlanes, b3ClipVector). The character is no body: a capsule the
+// game moves each tick, which collides with the world and pushes dynamic props.
+//
+// The capsule floats `step_height` above the feet. The ground is found by a ray down from the
+// capsule's lower sphere, and the feet snap to it: so the character steps onto ledges up to
+// step_height without the capsule touching them, follows the ground down slopes and stairs, and
+// stands still on a slope without sliding or jitter. Ground steeper than slope_limit doesn't
+// hold it: it slides off. While it stands, steeper surfaces are walls (their planes are turned
+// upright), so it can't walk up them.
+namespace phys {
+    struct Character {
+        radius: f32 = 0.35,
+        // Feet to the top of the head.
+        height: f32 = 1.8,
+        step_height: f32 = 0.35,
+        // The steepest walkable ground, radians from flat.
+        slope_limit: f32 = 0.87266463,
+        jump_speed: f32 = 5.0,
+        // Acceleration toward the wished velocity, m/s², standing and in the air.
+        ground_accel: f32 = 60.0,
+        air_accel: f32 = 8.0,
+        // For pushing props: the character's mass, kg.
+        mass: f32 = 80.0,
+        // The feet: the bottom of the capsule's lower sphere less step_height.
+        pos: world::Pos,
+        velocity: math::Vec3 = math::Vec3{ x = 0.0, y = 0.0, z = 0.0 },
+        grounded: bool = false,
+        ground_normal: math::Vec3 = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 },
+        // What it stands on: an entity, or NO_ID for the terrain and anonymous statics.
+        ground_id: u64 = 0,
+    }
+
+    const MAX_PLANES: i32 = 16
+
+    // What b3World_CollideMover finds, gathered by gather_plane.
+    struct PlaneGather {
+        planes: [16]b3::CollisionPlane,
+        shapes: [16]b3::ShapeId,
+        points: [16]b3::Vec3,
+        count: i32,
+    }
+
+    #c_callback
+    fn gather_plane { shapeId: b3::ShapeId, planes: *b3::PlaneResult, planeCount: i32, context: ?*mut u8 } -> bool {
+        let p = context ifnull { return false }
+        let g = @cast(*mut PlaneGather, p)
+        for i in 0..planeCount {
+            if g.count >= MAX_PLANES { return false }
+            let r = (planes + @as(usize, i)).*
+            g.planes[g.count] = b3::CollisionPlane{ plane = r.plane, pushLimit = 3.4e38, push = 0.0, clipVelocity = true }
+            g.shapes[g.count] = shapeId
+            g.points[g.count] = r.point
+            g.count = g.count + 1
+        }
+        return true
+    }
+
+    fn add3 { a: b3::Vec3, b: b3::Vec3 } -> b3::Vec3 { return b3::Vec3{ x = a.x + b.x, y = a.y + b.y, z = a.z + b.z } }
+    fn sub3 { a: b3::Vec3, b: b3::Vec3 } -> b3::Vec3 { return b3::Vec3{ x = a.x - b.x, y = a.y - b.y, z = a.z - b.z } }
+    fn scale3 { v: b3::Vec3, s: f32 } -> b3::Vec3 { return b3::Vec3{ x = v.x * s, y = v.y * s, z = v.z * s } }
+    fn dot3 { a: b3::Vec3, b: b3::Vec3 } -> f32 { return a.x * b.x + a.y * b.y + a.z * b.z }
+    fn cross3 { a: b3::Vec3, b: b3::Vec3 } -> b3::Vec3 {
+        return b3::Vec3{ x = a.y * b.z - a.z * b.y, y = a.z * b.x - a.x * b.z, z = a.x * b.y - a.y * b.x }
+    }
+    fn mul_matrix { m: b3::Matrix3, v: b3::Vec3 } -> b3::Vec3 {
+        return add3{ a = add3{ a = scale3{ v = m.cx, s = v.x }, b = scale3{ v = m.cy, s = v.y } }, b = scale3{ v = m.cz, s = v.z } }
+    }
+
+    // The capsule in the frame of the feet, in Box3D's axes (up is +y).
+    fn character_capsule { c: Character } -> b3::Capsule {
+        return b3::Capsule{
+            center1 = b3::Vec3{ x = 0.0, y = c.step_height + c.radius, z = 0.0 },
+            center2 = b3::Vec3{ x = 0.0, y = @max(c.height - c.radius, c.step_height + c.radius + 0.01), z = 0.0 },
+            radius = c.radius,
+        }
+    }
+
+    // One tick of the character: `wish_velocity` is the horizontal velocity the player asks for
+    // (m/s, its z ignored); `jump` jumps if it stands. Moves it, pushes the dynamic bodies it
+    // walks into, and updates grounded.
+    fn move_character { mut w: World, mut c: Character, wish_velocity: math::Vec3, jump: bool, dt: f32 } {
+        // Box3D's frame (to_b3): up is +y, the ground plane is x/z.
+        let was_grounded = c.grounded
+        let cos_limit = math::cosf{ x = c.slope_limit }
+        let wish = to_b3{ v = math::Vec3{ x = wish_velocity.x, y = wish_velocity.y, z = 0.0 } }
+
+        // Velocity: accelerate toward the wish, gravity in the air.
+        let mut v = to_b3{ v = c.velocity }
+        let accel = if c.grounded { c.ground_accel } else { c.air_accel }
+        let dx = wish.x - v.x
+        let dz = wish.z - v.z
+        let gap = math::sqrtf{ x = dx * dx + dz * dz }
+        let reach = accel * dt
+        if gap <= reach {
+            v.x = wish.x
+            v.z = wish.z
+        } else {
+            v.x = v.x + dx / gap * reach
+            v.z = v.z + dz / gap * reach
+        }
+        let mut jumped = false
+        if c.grounded {
+            v.y = 0.0
+            if jump {
+                v.y = c.jump_speed
+                jumped = true
+                c.grounded = false
+            }
+        } else {
+            v.y = v.y - GRAVITY * dt
+        }
+
+        // Move: collide, solve the planes, cast what's left; a few rounds. Standing on a moving
+        // body (a platform, a lift, a drifting crate), the character also goes where its ground
+        // goes this tick.
+        let capsule = character_capsule{ c }
+        let filter = query_filter{}
+        let mut feet = to_frame{ w, p = c.pos }
+        let mut carry = b3::Vec3{ x = 0.0, y = 0.0, z = 0.0 }
+        if was_grounded and c.ground_id != NO_ID {
+            if map::get{ m = w.bodies, key = c.ground_id } is some{ value = ground } {
+                if ground.kind != BodyKind::fixed {
+                    carry = scale3{ v = b3::b3Body_GetWorldPointVelocity{ box3d = &w.physics, bodyId = ground.body, worldPoint = feet }, s = dt }
+                }
+            }
+        }
+        let target = add3{ a = add3{ a = feet, b = scale3{ v, s = dt } }, b = carry }
+        let mut g: PlaneGather
+        for _ in 0..5 {
+            g.count = 0
+            b3::b3World_CollideMover{ box3d = &w.physics, worldId = w.id, origin = feet, mover = &capsule, filter, fcn = gather_plane, context = @cast(*mut u8, &g) }
+            if c.grounded {
+                // Standing, a surface too steep to walk is a wall: turn its plane upright.
+                for k in 0..g.count {
+                    let n = g.planes[k].plane.normal
+                    if n.y < cos_limit and n.y > 0.0 {
+                        let flat = math::sqrtf{ x = n.x * n.x + n.z * n.z }
+                        if flat > 0.01 {
+                            g.planes[k].plane.normal = b3::Vec3{ x = n.x / flat, y = 0.0, z = n.z / flat }
+                            g.planes[k].plane.offset = g.planes[k].plane.offset / flat
+                        }
+                    }
+                }
+            }
+            let solved = b3::b3SolvePlanes{ targetDelta = sub3{ a = target, b = feet }, planes = &g.planes[0], count = g.count }
+            let fraction = b3::b3World_CastMover{ box3d = &w.physics, worldId = w.id, origin = feet, mover = &capsule, translation = solved.delta, filter, fcn = null, context = null }
+            let d = scale3{ v = solved.delta, s = fraction }
+            feet = add3{ a = feet, b = d }
+            if dot3{ a = d, b = d } < 0.0001 { break }
+        }
+
+        push_props{ &w, g = &g, feet, v = &v, mass = c.mass }
+        v = b3::b3ClipVector{ vector = v, planes = &g.planes[0], count = g.count }
+
+        // Ground: a ray down from the lower sphere's centre, past the feet by the snap distance
+        // when it stood last tick (so it follows the ground down a step or a slope), to the feet
+        // otherwise. Not while rising from a jump; a standing character keeps probing even when
+        // clipping on a slope turned its velocity upward. Where the ray finds no walkable ground in
+        // reach (the centre is past the edge of a drop), a sphere of 0.9 × radius cast the same
+        // way finds the edge the capsule still stands on, until the edge's normal is too steep.
+        c.grounded = false
+        c.ground_id = NO_ID
+        c.ground_normal = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }
+        let rising = jumped or (not was_grounded and v.y > 0.0)
+        if not rising {
+            let snap = if was_grounded { c.step_height } else { 0.0 }
+            let rise = c.step_height + c.radius
+            let start = add3{ a = feet, b = b3::Vec3{ x = 0.0, y = rise, z = 0.0 } }
+            let down = b3::Vec3{ x = 0.0, y = -(rise + snap + 0.01), z = 0.0 }
+            let hit = b3::b3World_CastRayClosest{ box3d = &w.physics, worldId = w.id, origin = start, translation = down, filter }
+            let mut found = GroundHit{ hit = false, shape = hit.shapeId, point = hit.point, normal = hit.normal, fraction = 1.0 }
+            if hit.hit and hit.normal.y >= cos_limit and hit.point.y - feet.y <= c.step_height + 0.01 {
+                found.hit = true
+            } else {
+                let radius = 0.9 * c.radius
+                let mut center = b3::Vec3{ x = 0.0, y = 0.0, z = 0.0 }
+                let proxy = b3::ShapeProxy{ points = &center, count = 1, radius }
+                let mut cast = GroundHit{ hit = false, shape = hit.shapeId, point = hit.point, normal = hit.normal, fraction = 1.0 }
+                _ = b3::b3World_CastShape{ box3d = &w.physics, worldId = w.id, origin = start, proxy = &proxy, translation = b3::Vec3{ x = 0.0, y = -(rise - radius + snap + 0.01), z = 0.0 }, filter, fcn = closest_ground, context = @cast(*mut u8, &cast) }
+                if cast.hit and cast.normal.y >= cos_limit and cast.point.y - feet.y <= c.step_height + 0.01 { found = cast }
+            }
+            if found.hit {
+                feet.y = found.point.y
+                v.y = 0.0
+                c.grounded = true
+                c.ground_normal = from_b3{ v = found.normal }
+                c.ground_id = owner_of_shape{ &w, shape = found.shape }
+            }
+        }
+
+        c.pos = from_frame{ w, v = feet }
+        c.velocity = from_b3{ v }
+    }
+
+    struct GroundHit { hit: bool, shape: b3::ShapeId, point: b3::Vec3, normal: b3::Vec3, fraction: f32 }
+
+    // Keeps the closest hit of a shape cast; ignores a start already touching (fraction 0, no normal).
+    #c_callback
+    fn closest_ground { shapeId: b3::ShapeId, point: b3::Vec3, normal: b3::Vec3, fraction: f32, context: ?*mut u8 } -> f32 {
+        if fraction <= 0.0 { return -1.0 }
+        let p = context ifnull { return 0.0 }
+        let g = @cast(*mut GroundHit, p)
+        if not g.hit or fraction < g.fraction {
+            g.hit = true
+            g.shape = shapeId
+            g.point = point
+            g.normal = normal
+            g.fraction = fraction
+        }
+        return fraction
+    }
+
+    // The contact impulse between the character (mass `mass`, velocity v) and each dynamic body
+    // it touches, as the solver's normal constraint: it pushes the body and slows the character.
+    fn push_props { mut w: World, g: *PlaneGather, feet: b3::Vec3, mut v: b3::Vec3, mass: f32 } {
+        for k in 0..g.count {
+            if not b3::b3Shape_IsValid{ box3d = &w.physics, id = g.shapes[k] } { continue }
+            let body = b3::b3Shape_GetBody{ box3d = &w.physics, shapeId = g.shapes[k] }
+            if b3::b3Body_GetType{ box3d = &w.physics, bodyId = body } != b3::BodyType::dynamic_body { continue }
+            // Plane normals point at the character; the push goes the other way.
+            let n = scale3{ v = g.planes[k].plane.normal, s = -1.0 }
+            let point = add3{ a = feet, b = g.points[k] }
+            let inv_mass = b3::b3Body_GetInverseMass{ box3d = &w.physics, bodyId = body }
+            let inv_inertia = b3::b3Body_GetWorldInverseRotationalInertia{ box3d = &w.physics, bodyId = body }
+            let center = b3::b3Body_GetWorldCenter{ box3d = &w.physics, bodyId = body }
+            let r = sub3{ a = point, b = center }
+            let rn = cross3{ a = r, b = n }
+            let k_normal = 1.0 / mass + inv_mass + dot3{ a = rn, b = mul_matrix{ m = inv_inertia, v = rn } }
+            if k_normal <= 0.0 { continue }
+            let vb = b3::b3Body_GetLinearVelocity{ box3d = &w.physics, bodyId = body }
+            let wb = b3::b3Body_GetAngularVelocity{ box3d = &w.physics, bodyId = body }
+            let vrel = sub3{ a = add3{ a = vb, b = cross3{ a = wb, b = r } }, b = v }
+            let vn = dot3{ a = vrel, b = n }
+            // Push only: a body moving away is left alone.
+            let impulse = @max(-vn / k_normal, 0.0)
+            if impulse <= 0.0 { continue }
+            let p = scale3{ v = n, s = impulse }
+            v = sub3{ a = v, b = scale3{ v = p, s = 1.0 / mass } }
+            b3::b3Body_ApplyLinearImpulse{ box3d = &w.physics, bodyId = body, impulse = p, point, wake = true }
+        }
+    }
+}

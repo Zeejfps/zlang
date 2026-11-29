@@ -1,0 +1,786 @@
+// phys: the physics seam (DESIGN.md, Physics seam; PLAN.md, Physics and data). The game calls
+// these, never b3. Box3D runs in a local frame whose origin is the south-west corner of one cell,
+// the **origin cell**, and in its own axes (Y up: see to_b3); every position in and out is a
+// world::Pos and every vector ours (Z up), converted here.
+//
+// Bodies are keyed by entity ID (u64, never 0). Statics without an entity (terrain, level
+// geometry) have none: queries and events report them as NO_ID.
+//
+// The world keeps the Physics capability it was made with, so the game calls phys with only the
+// world: `phys::step{ &w }`.
+namespace phys {
+    // Permission to run physics. main receives it and hands it to new_world.
+    capability Physics { ..b3::Box3d }
+
+    // ---- conventions
+    const GRAVITY: f32 = 9.81
+    // One fixed tick (DESIGN.md, Fixed tick), and Box3D's sub-steps in it (its recommended 4).
+    const TICK: f32 = 0.016666668
+    const SUBSTEPS: i32 = 4
+    // The entity ID of statics that have none.
+    const NO_ID: u64 = 0
+
+    // Terrain: 257² samples per cell, 0.5 m apart, edges shared with the neighbours.
+    const FIELD_SAMPLES: i32 = 257
+    const FIELD_SPACING: f32 = 0.5
+
+    // Collision categories (Box3D filter bits). Every shape collides with every category; queries
+    // (rays, the character, overlaps) see everything but sensors.
+    const CATEGORY_STATIC: u64 = 1
+    const CATEGORY_MOVING: u64 = 2
+    const CATEGORY_SENSOR: u64 = 4
+    const CATEGORY_QUERY: u64 = 8
+
+    error duplicate_id{ id: u64 }
+    error zero_id
+    error unknown_id{ id: u64 }
+    error duplicate_cell{ cx: i32, cy: i32 }
+    error unknown_cell{ cx: i32, cy: i32 }
+    error bad_heightfield{ why: []u8 }
+    error bad_shape{ why: []u8 }
+    error box3d_failed{ what: []u8 }
+
+    // ---- bodies
+    enum BodyKind: u8 { dynamic, kinematic, fixed }
+
+    // A body's collision shape, in its own frame (centred on its position).
+    union Shape {
+        // A box of half extents `half`.
+        box{ half: math::Vec3 },
+        sphere{ radius: f32 },
+        // A capsule along local Z: the segment from -half_height to +half_height, rounded by radius.
+        capsule{ radius: f32, half_height: f32 },
+        // The convex hull of the points (at most 128 kept).
+        hull{ points: []math::Vec3 },
+    }
+
+    struct BodyDef {
+        id: u64,
+        shape: Shape,
+        kind: BodyKind = BodyKind::dynamic,
+        pos: world::Pos,
+        rot: math::Quat = math::Quat{ w = 1.0, x = 0.0, y = 0.0, z = 0.0 },
+        linear_velocity: math::Vec3 = math::Vec3{ x = 0.0, y = 0.0, z = 0.0 },
+        angular_velocity: math::Vec3 = math::Vec3{ x = 0.0, y = 0.0, z = 0.0 },
+        // kg/m³. Water is 1000.
+        density: f32 = 500.0,
+        // kg. Above 0, the density is scaled to give this mass.
+        mass: f32 = 0.0,
+        friction: f32 = 0.6,
+        restitution: f32 = 0.0,
+        // Continuous collision against other moving bodies too (fast, small things).
+        bullet: bool = false,
+    }
+
+    // What the game writes back after a step.
+    struct BodyState {
+        pos: world::Pos,
+        rot: math::Quat,
+        linear_velocity: math::Vec3,
+        angular_velocity: math::Vec3,
+        awake: bool,
+    }
+
+    // A body the last step moved.
+    struct Moved { id: u64, state: BodyState }
+
+    // ---- statics
+    // A physics material: what a height-field cell or a body's surface is made of.
+    struct Surface { friction: f32 = 0.6, restitution: f32 = 0.0, material: u64 = 0 }
+
+    // One cell's terrain. Arrays are row-major from the south-west corner: sample (i, j) is
+    // x = i × 0.5 m, y = j × 0.5 m, at heights[j × 257 + i]; cell (i, j) is the square between
+    // samples i..i+1 and j..j+1, at [j × 256 + i].
+    struct HeightField {
+        cx: i32,
+        cy: i32,
+        // 257 × 257 heights: 0 is min_z, 65535 is max_z (the worldspace's range, the same for every
+        // cell so neighbouring fields line up).
+        heights: []u16,
+        min_z: f32,
+        max_z: f32,
+        // 256 × 256 cells; non-zero is a hole. Empty: no holes.
+        holes: []u8 = slice::empty(u8){},
+        // 256 × 256 cells: indices into surfaces (0..254). Empty: all 0.
+        materials: []u8 = slice::empty(u8){},
+        // Empty: one default surface.
+        surfaces: []Surface = slice::empty(Surface){},
+        // Treat the borders as continuing into the neighbouring cells (seams.ctx). Off: Box3D's
+        // own cliff edges, for a field with nothing beyond it.
+        seamless: bool = true,
+    }
+
+    // ---- queries and events
+    struct RayHit {
+        // The body's entity, NO_ID for a static without one.
+        id: u64,
+        pos: world::Pos,
+        normal: math::Vec3,
+        distance: f32,
+        // The surface's material (Surface.material), per cell on a height field.
+        material: u64,
+    }
+
+    // In each step's order: sensor events, then contact begins, then contact ends; within each
+    // kind, ascending by (first, second) ID.
+    union Event {
+        // `visitor` began to overlap the sensor `sensor`.
+        sensor_enter{ sensor: u64, visitor: u64 },
+        sensor_leave{ sensor: u64, visitor: u64 },
+        // Two shapes began touching. `impulse` is the total normal impulse of the step (N·s).
+        contact_begin{ a: u64, b: u64, impulse: f32 },
+        contact_end{ a: u64, b: u64 },
+    }
+
+    // ---- the world
+    struct Body { body: b3::BodyId, shape: b3::ShapeId, kind: BodyKind }
+    // What a static owns that Box3D only borrows: freed with the world.
+    // Meshes Box3D only borrows: freed with the world.
+    struct Owned { mesh: *b3::MeshData }
+    struct Cell { cx: i32, cy: i32 }
+    // A cell's height field: its static body and the data its shape borrows.
+    struct Field { body: b3::BodyId, data: *mut b3::HeightFieldData }
+
+    struct World {
+        physics: Physics,
+        id: b3::WorldId,
+        // The cell whose south-west corner is the local frame's origin.
+        origin_cx: i32,
+        origin_cy: i32,
+        heap: *mut heap::Heap,
+        bodies: map::Map(u64, Body, heap::Heap),
+        // Box3D's body (b3::store_body_id) to its entity: every body, NO_ID for anonymous statics.
+        owners: map::Map(u64, u64, heap::Heap),
+        fields: map::Map(Cell, Field, heap::Heap),
+        owned: list::List(Owned, heap::Heap),
+        moved: list::List(Moved, heap::Heap),
+        events: list::List(Event, heap::Heap),
+        // Ticks stepped.
+        ticks: u64,
+    }
+
+    // A world whose local frame starts at the cell (origin_cx, origin_cy). Gravity is -9.81 m/s²
+    // along Z. `workers` is Box3D's thread count: 1 steps on the calling thread.
+    fn new_world { physics: Physics, heap: *mut heap::Heap, origin_cx: i32, origin_cy: i32, workers: u32 } -> World {
+        let mut p = physics
+        let mut def = b3::b3DefaultWorldDef{}
+        def.gravity = to_b3{ v = math::Vec3{ x = 0.0, y = 0.0, z = -GRAVITY } }
+        def.workerCount = workers
+        let id = b3::b3CreateWorld{ box3d = &p, def = &def }
+        return World{
+            physics = p,
+            id,
+            origin_cx,
+            origin_cy,
+            heap,
+            bodies = map::make(u64, Body){ realloc = heap::alloc, heap },
+            owners = map::make(u64, u64){ realloc = heap::alloc, heap },
+            fields = map::make(Cell, Field){ realloc = heap::alloc, heap },
+            owned = list::new(Owned){ realloc = heap::alloc, heap },
+            moved = list::new(Moved){ realloc = heap::alloc, heap },
+            events = list::new(Event){ realloc = heap::alloc, heap },
+            ticks = 0,
+        }
+    }
+
+    fn free_world { mut w: World } {
+        b3::b3DestroyWorld{ box3d = &w.physics, worldId = w.id }
+        for o in list::items{ list = w.owned } { b3::b3DestroyMesh{ box3d = &w.physics, mesh = o.mesh } }
+        let mut cursor: usize = 0
+        while true {
+            let e = map::next{ m = w.fields, &cursor } ifnull { break }
+            b3::b3DestroyHeightField{ box3d = &w.physics, heightField = e.value.data }
+        }
+        map::free{ m = &w.bodies }
+        map::free{ m = &w.owners }
+        map::free{ m = &w.fields }
+        list::free{ list = &w.owned }
+        list::free{ list = &w.moved }
+        list::free{ list = &w.events }
+    }
+
+    // ---- conversions at the seam
+    // Box3D runs Y up (its height fields know no other axis): ours (x, y, z) is its (x, z, -y).
+    // A permutation, so exact both ways, and a proper rotation, so windings and handedness hold.
+    fn to_b3 { v: math::Vec3 } -> b3::Vec3 { return b3::Vec3{ x = v.x, y = v.z, z = -v.y } }
+    fn from_b3 { v: b3::Vec3 } -> math::Vec3 { return math::Vec3{ x = v.x, y = -v.z, z = v.y } }
+    // A rotation's axis turns with the frame; its angle doesn't.
+    fn quat_to_b3 { q: math::Quat } -> b3::Quat { return b3::Quat{ v = to_b3{ v = math::Vec3{ x = q.x, y = q.y, z = q.z } }, s = q.w } }
+    fn quat_from_b3 { q: b3::Quat } -> math::Quat {
+        let v = from_b3{ v = q.v }
+        return math::Quat{ w = q.s, x = v.x, y = v.y, z = v.z }
+    }
+
+    // p in the world's local frame.
+    fn to_frame { w: World, p: world::Pos } -> b3::Vec3 {
+        return to_b3{ v = world::to_local{ p, cx = w.origin_cx, cy = w.origin_cy } }
+    }
+    fn from_frame { w: World, v: b3::Vec3 } -> world::Pos {
+        return world::from_local{ v = from_b3{ v }, cx = w.origin_cx, cy = w.origin_cy }
+    }
+
+    // ---- bodies
+    fn make_filter { category: u64 } -> b3::Filter {
+        return b3::Filter{ categoryBits = category, maskBits = 0xFFFFFFFFFFFFFFFF, groupIndex = 0 }
+    }
+
+    fn query_filter {} -> b3::QueryFilter {
+        let mut f = b3::b3DefaultQueryFilter{}
+        f.categoryBits = CATEGORY_QUERY
+        f.maskBits = CATEGORY_STATIC | CATEGORY_MOVING
+        return f
+    }
+
+    // Adds a body for the entity `def.id`.
+    fn add_body { mut w: World, def: BodyDef } -> ! {
+        if def.id == NO_ID { return zero_id }
+        if map::has{ m = w.bodies, key = def.id } { return duplicate_id{ id = def.id } }
+
+        let mut bd = b3::b3DefaultBodyDef{}
+        bd.kind = match def.kind {
+            dynamic => b3::BodyType::dynamic_body,
+            kinematic => b3::BodyType::kinematic_body,
+            fixed => b3::BodyType::static_body,
+        }
+        bd.position = to_frame{ w, p = def.pos }
+        bd.rotation = quat_to_b3{ q = math::quat::normalize{ q = def.rot } }
+        bd.linearVelocity = to_b3{ v = def.linear_velocity }
+        bd.angularVelocity = to_b3{ v = def.angular_velocity }
+        bd.isBullet = def.bullet
+        let body = b3::b3CreateBody{ box3d = &w.physics, worldId = w.id, def = &bd }
+
+        let mut sd = b3::b3DefaultShapeDef{}
+        sd.density = def.density
+        sd.baseMaterial.friction = def.friction
+        sd.baseMaterial.restitution = def.restitution
+        sd.filter = make_filter{ category = if def.kind == BodyKind::fixed { CATEGORY_STATIC } else { CATEGORY_MOVING } }
+        sd.enableSensorEvents = true
+        sd.enableContactEvents = def.kind != BodyKind::fixed
+        let shape = add_shape{ &w, body, def = &sd, shape = def.shape } iferr err{ error } {
+            b3::b3DestroyBody{ box3d = &w.physics, bodyId = body }
+            return error
+        }
+        if def.mass > 0.0 and def.kind == BodyKind::dynamic {
+            // Mass from shapes at density d is m; d' = d × mass / m gives `mass`.
+            let m = b3::b3Body_GetMass{ box3d = &w.physics, bodyId = body }
+            if m > 0.0 {
+                b3::b3DestroyShape{ box3d = &w.physics, shapeId = shape, updateBodyMass = true }
+                sd.density = def.density * def.mass / m
+                let again = try add_shape{ &w, body, def = &sd, shape = def.shape }
+                try register{ &w, id = def.id, entry = Body{ body, shape = again, kind = def.kind } }
+                return
+            }
+        }
+        try register{ &w, id = def.id, entry = Body{ body, shape, kind = def.kind } }
+    }
+
+    fn register { mut w: World, id: u64, entry: Body } -> ! {
+        try map::put{ m = &w.bodies, key = id, value = entry }
+        try map::put{ m = &w.owners, key = b3::store_body_id{ id = entry.body }, value = id }
+    }
+
+    fn add_shape { mut w: World, body: b3::BodyId, def: *b3::ShapeDef, shape: Shape } -> !b3::ShapeId {
+        match shape {
+            box{ half } => {
+                if half.x <= 0.0 or half.y <= 0.0 or half.z <= 0.0 { return bad_shape{ why = "box half extents must be positive" } }
+                let hull = b3::b3MakeBoxHull{ hx = half.x, hy = half.z, hz = half.y }
+                return b3::b3CreateHullShape{ box3d = &w.physics, bodyId = body, def, hull = &hull.base }
+            }
+            sphere{ radius } => {
+                if radius <= 0.0 { return bad_shape{ why = "sphere radius must be positive" } }
+                let s = b3::Sphere{ center = b3::Vec3{ x = 0.0, y = 0.0, z = 0.0 }, radius }
+                return b3::b3CreateSphereShape{ box3d = &w.physics, bodyId = body, def, sphere = &s }
+            }
+            capsule{ radius, half_height } => {
+                if radius <= 0.0 or half_height <= 0.0 { return bad_shape{ why = "capsule radius and half height must be positive" } }
+                let c = b3::Capsule{
+                    center1 = to_b3{ v = math::Vec3{ x = 0.0, y = 0.0, z = -half_height } },
+                    center2 = to_b3{ v = math::Vec3{ x = 0.0, y = 0.0, z = half_height } },
+                    radius,
+                }
+                return b3::b3CreateCapsuleShape{ box3d = &w.physics, bodyId = body, def, capsule = &c }
+            }
+            hull{ points } => {
+                if points.len < 4 or points.len > 128 { return bad_shape{ why = "a hull needs 4 to 128 points" } }
+                let mut frame: [128]b3::Vec3
+                for p at k in points { frame[k] = to_b3{ v = p } }
+                let data = b3::b3CreateHull{ box3d = &w.physics, points = &frame[0], pointCount = @as(i32, points.len), maxVertexCount = 64 }
+                    ifnull { return bad_shape{ why = "the points have no volume" } }
+                let id = b3::b3CreateHullShape{ box3d = &w.physics, bodyId = body, def, hull = data }
+                // The shape keeps its own copy (Box3D's hull database).
+                b3::b3DestroyHull{ box3d = &w.physics, hull = data }
+                return id
+            }
+        }
+    }
+
+    fn remove_body { mut w: World, id: u64 } -> ! {
+        let entry = map::remove{ m = &w.bodies, key = id } ifnull { return unknown_id{ id } }
+        _ = map::remove{ m = &w.owners, key = b3::store_body_id{ id = entry.body } }
+        b3::b3DestroyBody{ box3d = &w.physics, bodyId = entry.body }
+    }
+
+    fn find_body { w: World, id: u64 } -> !Body {
+        return map::get{ m = w.bodies, key = id } ifnull { return unknown_id{ id } }
+    }
+
+    fn has_body { w: World, id: u64 } -> bool { return map::has{ m = w.bodies, key = id } }
+
+    // Where a kinematic body should be at the end of the next step: Box3D gives it the velocity
+    // that takes it there, so it still pushes what it meets.
+    fn set_kinematic_target { mut w: World, id: u64, pos: world::Pos, rot: math::Quat } -> ! {
+        let b = try find_body{ w, id }
+        let target = b3::Transform{ p = to_frame{ w, p = pos }, q = quat_to_b3{ q = math::quat::normalize{ q = rot } } }
+        b3::b3Body_SetTargetTransform{ box3d = &w.physics, bodyId = b.body, target, timeStep = TICK, wake = true }
+    }
+
+    // Moves a body at once (a teleport request, applied between steps).
+    fn teleport_body { mut w: World, id: u64, pos: world::Pos, rot: math::Quat } -> ! {
+        let b = try find_body{ w, id }
+        b3::b3Body_SetTransform{ box3d = &w.physics, bodyId = b.body, position = to_frame{ w, p = pos }, rotation = quat_to_b3{ q = math::quat::normalize{ q = rot } } }
+    }
+
+    fn set_velocity { mut w: World, id: u64, linear: math::Vec3, angular: math::Vec3 } -> ! {
+        let b = try find_body{ w, id }
+        b3::b3Body_SetLinearVelocity{ box3d = &w.physics, bodyId = b.body, linearVelocity = to_b3{ v = linear } }
+        b3::b3Body_SetAngularVelocity{ box3d = &w.physics, bodyId = b.body, angularVelocity = to_b3{ v = angular } }
+    }
+
+    // An impulse (N·s) through the body's centre of mass, or at `at` when given.
+    fn apply_impulse { mut w: World, id: u64, impulse: math::Vec3, at: ?world::Pos } -> ! {
+        let b = try find_body{ w, id }
+        if at is some{ value = p } {
+            b3::b3Body_ApplyLinearImpulse{ box3d = &w.physics, bodyId = b.body, impulse = to_b3{ v = impulse }, point = to_frame{ w, p }, wake = true }
+        } else {
+            b3::b3Body_ApplyLinearImpulseToCenter{ box3d = &w.physics, bodyId = b.body, impulse = to_b3{ v = impulse }, wake = true }
+        }
+    }
+
+    fn wake_body { mut w: World, id: u64 } -> ! {
+        let b = try find_body{ w, id }
+        b3::b3Body_SetAwake{ box3d = &w.physics, bodyId = b.body, awake = true }
+    }
+
+    fn read_body { mut w: World, id: u64 } -> ?BodyState {
+        let b = map::get{ m = w.bodies, key = id } ifnull { return null }
+        return read_state{ &w, body = b.body }
+    }
+
+    fn read_state { mut w: World, body: b3::BodyId } -> BodyState {
+        let t = b3::b3Body_GetTransform{ box3d = &w.physics, bodyId = body }
+        let v = b3::b3Body_GetLinearVelocity{ box3d = &w.physics, bodyId = body }
+        let omega = b3::b3Body_GetAngularVelocity{ box3d = &w.physics, bodyId = body }
+        let awake = b3::b3Body_IsAwake{ box3d = &w.physics, bodyId = body }
+        return BodyState{
+            pos = from_frame{ w, v = t.p },
+            rot = quat_from_b3{ q = t.q },
+            linear_velocity = from_b3{ v },
+            angular_velocity = from_b3{ v = omega },
+            awake,
+        }
+    }
+
+    // The entity of a Box3D shape's body: NO_ID for anonymous statics and unknown shapes.
+    fn owner_of_shape { mut w: World, shape: b3::ShapeId } -> u64 {
+        if not b3::b3Shape_IsValid{ box3d = &w.physics, id = shape } { return NO_ID }
+        let body = b3::b3Shape_GetBody{ box3d = &w.physics, shapeId = shape }
+        return map::get{ m = w.owners, key = b3::store_body_id{ id = body } } ifnull NO_ID
+    }
+
+    // ---- statics
+    fn add_anonymous_static { mut w: World, pos: b3::Vec3, rot: b3::Quat } -> !b3::BodyId {
+        let mut bd = b3::b3DefaultBodyDef{}
+        bd.position = pos
+        bd.rotation = rot
+        let body = b3::b3CreateBody{ box3d = &w.physics, worldId = w.id, def = &bd }
+        try map::put{ m = &w.owners, key = b3::store_body_id{ id = body }, value = NO_ID }
+        return body
+    }
+
+    fn static_shape_def { surface: Surface } -> b3::ShapeDef {
+        let mut sd = b3::b3DefaultShapeDef{}
+        sd.baseMaterial.friction = surface.friction
+        sd.baseMaterial.restitution = surface.restitution
+        sd.baseMaterial.userMaterialId = surface.material
+        sd.filter = make_filter{ category = CATEGORY_STATIC }
+        return sd
+    }
+
+    // Level geometry without an entity: a box of half extents `half`.
+    fn add_static_box { mut w: World, pos: world::Pos, rot: math::Quat, half: math::Vec3, surface: Surface } -> ! {
+        let body = try add_anonymous_static{ &w, pos = to_frame{ w, p = pos }, rot = quat_to_b3{ q = math::quat::normalize{ q = rot } } }
+        let sd = static_shape_def{ surface }
+        _ = try add_shape{ &w, body, def = &sd, shape = Shape::box{ half } }
+    }
+
+    // Level geometry without an entity: a triangle soup, `vertices` relative to `pos`, three
+    // indices per triangle, counter-clockwise seen from the solid side's outside.
+    fn add_static_mesh { mut w: World, pos: world::Pos, vertices: []math::Vec3, indices: []u32, surface: Surface } -> ! {
+        if vertices.len < 3 or indices.len < 3 or indices.len % 3 != 0 { return bad_shape{ why = "a mesh needs 3 or more vertices and whole triangles" } }
+        for i in indices { if @as(usize, i) >= vertices.len { return bad_shape{ why = "a mesh index is past its vertices" } } }
+        // Box3D copies what it needs: the vertices in its frame are scratch.
+        let frame = try alloc::make(b3::Vec3, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = vertices.len }
+        defer _ = alloc::resize(b3::Vec3, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = frame, count = 0 }
+        for v at k in vertices { frame[k] = to_b3{ v } }
+        let def = b3::MeshDef{
+            vertices = frame.ptr,
+            stride = 0,
+            // Indices below 2^31 have the same bits as Box3D's int32.
+            indices = @cast(*i32, indices.ptr),
+            materialIndices = null,
+            weldTolerance = 0.0,
+            vertexCount = @as(i32, vertices.len),
+            triangleCount = @as(i32, indices.len / 3),
+            weldVertices = false,
+            useMedianSplit = false,
+            identifyEdges = true,
+            clockWiseWinding = false,
+        }
+        let mesh = b3::b3CreateMesh{ box3d = &w.physics, def = &def, degenerateTriangleIndices = null, degenerateCapacity = 0 }
+            ifnull { return box3d_failed{ what = "b3CreateMesh" } }
+        try list::push{ list = &w.owned, item = Owned{ mesh } }
+        let body = try add_anonymous_static{ &w, pos = to_frame{ w, p = pos }, rot = quat_to_b3{ q = math::quat::identity{} } }
+        let sd = static_shape_def{ surface }
+        _ = b3::b3CreateMeshShape{ box3d = &w.physics, bodyId = body, def = &sd, mesh, scale = b3::Vec3{ x = 1.0, y = 1.0, z = 1.0 } }
+    }
+
+    // A cell's terrain. Box3D's field is a grid on its x/z plane, heights along y, which is our z
+    // (to_b3); its z is our −y, so its row r (z = r × 0.5) lies at our y = 128 − r × 0.5: the body
+    // sits at the cell's north-west corner and the rows are copied north to south (Box3D's row r is
+    // our row 256 − r).
+    fn add_heightfield { mut w: World, field: HeightField } -> ! {
+        let n = @as(usize, FIELD_SAMPLES)
+        let cells = n - 1
+        if field.heights.len != n * n { return bad_heightfield{ why = "heights must be 257 x 257" } }
+        if field.holes.len != 0 and field.holes.len != cells * cells { return bad_heightfield{ why = "holes must be 256 x 256 or empty" } }
+        if field.materials.len != 0 and field.materials.len != cells * cells { return bad_heightfield{ why = "materials must be 256 x 256 or empty" } }
+        if field.surfaces.len > 255 { return bad_heightfield{ why = "at most 255 surfaces" } }
+        if not (field.max_z > field.min_z) { return bad_heightfield{ why = "max_z must be above min_z" } }
+        if map::has{ m = w.fields, key = Cell{ cx = field.cx, cy = field.cy } } { return duplicate_cell{ cx = field.cx, cy = field.cy } }
+
+        let heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = n * n }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = heights, count = 0 }
+        let cell_ids = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = cells * cells }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = cell_ids, count = 0 }
+
+        // Box3D quantizes to 16 bits again over the same range, truncating: half a step up makes
+        // it land on our value instead of one below.
+        let range = field.max_z - field.min_z
+        for r in 0..n {
+            let j = n - 1 - r
+            for i in 0..n {
+                heights[r * n + i] = field.min_z + range * ((@as(f32, field.heights[j * n + i]) + 0.5) / 65535.0)
+            }
+        }
+        for r in 0..cells {
+            let j = cells - 1 - r
+            for i in 0..cells {
+                let k = j * cells + i
+                let mut id: u8 = 0
+                if field.materials.len != 0 { id = field.materials[k] }
+                if id == b3::HOLE { return bad_heightfield{ why = "material 255 is reserved for holes" } }
+                if field.surfaces.len != 0 and @as(usize, id) >= field.surfaces.len { return bad_heightfield{ why = "a material index is past the surfaces" } }
+                if field.holes.len != 0 and field.holes[k] != 0 { id = b3::HOLE }
+                cell_ids[r * cells + i] = id
+            }
+        }
+
+        let def = b3::HeightFieldDef{
+            heights = heights.ptr,
+            materialIndices = cell_ids.ptr,
+            scale = b3::Vec3{ x = FIELD_SPACING, y = 1.0, z = FIELD_SPACING },
+            countX = FIELD_SAMPLES,
+            countZ = FIELD_SAMPLES,
+            globalMinimumHeight = field.min_z,
+            globalMaximumHeight = field.max_z,
+            clockwiseWinding = false,
+        }
+        let data = b3::b3CreateHeightField{ box3d = &w.physics, data = &def } ifnull { return box3d_failed{ what = "b3CreateHeightField" } }
+        if field.seamless { mark_seamless{ data } }
+
+        let corner = world::Pos{ cx = field.cx, cy = field.cy, x = 0.0, y = world::CELL_SIZE, z = 0.0 }
+        let body = add_anonymous_static{ &w, pos = to_frame{ w, p = corner }, rot = quat_to_b3{ q = math::quat::identity{} } } iferr err{ error } {
+            b3::b3DestroyHeightField{ box3d = &w.physics, heightField = data }
+            return error
+        }
+        try map::put{ m = &w.fields, key = Cell{ cx = field.cx, cy = field.cy }, value = Field{ body, data } }
+
+        let mut surfaces: [255]b3::SurfaceMaterial
+        let count = if field.surfaces.len == 0 { 1 } else { field.surfaces.len }
+        for k in 0..count {
+            let s = if field.surfaces.len == 0 { Surface{ .. } } else { field.surfaces[k] }
+            let mut m = b3::b3DefaultSurfaceMaterial{}
+            m.friction = s.friction
+            m.restitution = s.restitution
+            m.userMaterialId = s.material
+            surfaces[k] = m
+        }
+        let mut sd = static_shape_def{ surface = if field.surfaces.len == 0 { Surface{ .. } } else { field.surfaces[0] } }
+        sd.materials = &surfaces[0]
+        sd.materialCount = @as(i32, count)
+        _ = b3::b3CreateHeightFieldShape{ box3d = &w.physics, bodyId = body, def = &sd, heightField = data }
+    }
+
+    // Removes cell (cx, cy)'s height field (a cell streaming out).
+    fn remove_heightfield { mut w: World, cx: i32, cy: i32 } -> ! {
+        let f = map::remove{ m = &w.fields, key = Cell{ cx, cy } } ifnull { return unknown_cell{ cx, cy } }
+        _ = map::remove{ m = &w.owners, key = b3::store_body_id{ id = f.body } }
+        // The body first: its shape borrows the data.
+        b3::b3DestroyBody{ box3d = &w.physics, bodyId = f.body }
+        b3::b3DestroyHeightField{ box3d = &w.physics, heightField = f.data }
+    }
+
+    // ---- sensors
+    // A trigger volume for the entity `id`: a static box that reports what enters and leaves it.
+    fn add_sensor_box { mut w: World, id: u64, pos: world::Pos, rot: math::Quat, half: math::Vec3 } -> ! {
+        if id == NO_ID { return zero_id }
+        if map::has{ m = w.bodies, key = id } { return duplicate_id{ id } }
+        let mut bd = b3::b3DefaultBodyDef{}
+        bd.position = to_frame{ w, p = pos }
+        bd.rotation = quat_to_b3{ q = math::quat::normalize{ q = rot } }
+        let body = b3::b3CreateBody{ box3d = &w.physics, worldId = w.id, def = &bd }
+        let mut sd = b3::b3DefaultShapeDef{}
+        sd.isSensor = true
+        sd.enableSensorEvents = true
+        sd.filter = make_filter{ category = CATEGORY_SENSOR }
+        let shape = try add_shape{ &w, body, def = &sd, shape = Shape::box{ half } }
+        try register{ &w, id, entry = Body{ body, shape, kind = BodyKind::fixed } }
+    }
+
+    // ---- stepping
+    // One fixed tick. Then read_moved and drain_events give what it did.
+    fn step { mut w: World } -> ! {
+        b3::b3World_Step{ box3d = &w.physics, worldId = w.id, timeStep = TICK, subStepCount = SUBSTEPS }
+        w.ticks = w.ticks + 1
+        try collect_moved{ &w }
+        try collect_events{ &w }
+    }
+
+    fn collect_moved { mut w: World } -> ! {
+        list::clear{ list = &w.moved }
+        let events = b3::b3World_GetBodyEvents{ box3d = &w.physics, worldId = w.id }
+        if events.moveEvents == null { return }
+        let moves = @slice(events.moveEvents, @as(usize, events.moveCount))
+        for e in moves {
+            let id = map::get{ m = w.owners, key = b3::store_body_id{ id = e.bodyId } } ifnull NO_ID
+            if id == NO_ID { continue }
+            let v = b3::b3Body_GetLinearVelocity{ box3d = &w.physics, bodyId = e.bodyId }
+            let omega = b3::b3Body_GetAngularVelocity{ box3d = &w.physics, bodyId = e.bodyId }
+            let state = BodyState{
+                pos = from_frame{ w, v = e.transform.p },
+                rot = quat_from_b3{ q = e.transform.q },
+                linear_velocity = from_b3{ v },
+                angular_velocity = from_b3{ v = omega },
+                awake = not e.fellAsleep,
+            }
+            try list::push{ list = &w.moved, item = Moved{ id, state } }
+        }
+        // Ascending by ID: insertion sort, the list is nearly sorted step to step.
+        let items = list::items{ list = w.moved }
+        for i in 1..items.len {
+            let x = items[i]
+            let mut j = i
+            while j > 0 and items[j - 1].id > x.id {
+                items[j] = items[j - 1]
+                j = j - 1
+            }
+            items[j] = x
+        }
+    }
+
+    // The bodies the last step moved, ascending by ID: the ones the game writes back. Valid until
+    // the next step.
+    fn read_moved { w: World } -> []Moved {
+        return list::items{ list = w.moved }
+    }
+
+    fn collect_events { mut w: World } -> ! {
+        let start = w.events.len
+        let sensors = b3::b3World_GetSensorEvents{ box3d = &w.physics, worldId = w.id }
+        if sensors.beginEvents != null {
+            for e in @slice(sensors.beginEvents, @as(usize, sensors.beginCount)) {
+                let sensor = owner_of_shape{ &w, shape = e.sensorShapeId }
+                let visitor = owner_of_shape{ &w, shape = e.visitorShapeId }
+                try list::push{ list = &w.events, item = Event::sensor_enter{ sensor, visitor } }
+            }
+        }
+        if sensors.endEvents != null {
+            for e in @slice(sensors.endEvents, @as(usize, sensors.endCount)) {
+                let sensor = owner_of_shape{ &w, shape = e.sensorShapeId }
+                let visitor = owner_of_shape{ &w, shape = e.visitorShapeId }
+                try list::push{ list = &w.events, item = Event::sensor_leave{ sensor, visitor } }
+            }
+        }
+        let contacts = b3::b3World_GetContactEvents{ box3d = &w.physics, worldId = w.id }
+        if contacts.beginEvents != null {
+            for e in @slice(contacts.beginEvents, @as(usize, contacts.beginCount)) {
+                let a = owner_of_shape{ &w, shape = e.shapeIdA }
+                let b = owner_of_shape{ &w, shape = e.shapeIdB }
+                let mut impulse: f32 = 0.0
+                if b3::b3Contact_IsValid{ box3d = &w.physics, id = e.contactId } {
+                    let data = b3::b3Contact_GetData{ box3d = &w.physics, contactId = e.contactId }
+                    if data.manifolds != null {
+                        for m in @slice(data.manifolds, @as(usize, data.manifoldCount)) {
+                            for k in 0..@as(usize, m.pointCount) { impulse = impulse + m.points[k].totalNormalImpulse }
+                        }
+                    }
+                }
+                let lo = @min(a, b)
+                let hi = @max(a, b)
+                try list::push{ list = &w.events, item = Event::contact_begin{ a = lo, b = hi, impulse } }
+            }
+        }
+        if contacts.endEvents != null {
+            for e in @slice(contacts.endEvents, @as(usize, contacts.endCount)) {
+                let a = owner_of_shape{ &w, shape = e.shapeIdA }
+                let b = owner_of_shape{ &w, shape = e.shapeIdB }
+                try list::push{ list = &w.events, item = Event::contact_end{ a = @min(a, b), b = @max(a, b) } }
+            }
+        }
+        sort_events{ events = list::items{ list = w.events }[start..] }
+    }
+
+    fn event_rank { e: Event } -> u64 {
+        return match e {
+            sensor_enter{ sensor, visitor } => 0,
+            sensor_leave{ sensor, visitor } => 1,
+            contact_begin{ a, b, impulse } => 2,
+            contact_end{ a, b } => 3,
+        }
+    }
+
+    fn event_ids { e: Event } -> [2]u64 {
+        return match e {
+            sensor_enter{ sensor, visitor } => [sensor, visitor],
+            sensor_leave{ sensor, visitor } => [sensor, visitor],
+            contact_begin{ a, b, impulse } => [a, b],
+            contact_end{ a, b } => [a, b],
+        }
+    }
+
+    fn event_before { x: Event, y: Event } -> bool {
+        let rx = event_rank{ e = x }
+        let ry = event_rank{ e = y }
+        if rx != ry { return rx < ry }
+        let ix = event_ids{ e = x }
+        let iy = event_ids{ e = y }
+        if ix[0] != iy[0] { return ix[0] < iy[0] }
+        return ix[1] < iy[1]
+    }
+
+    // Insertion sort: stable, so equal events keep Box3D's (deterministic) order.
+    fn sort_events { events: []mut Event } {
+        for i in 1..events.len {
+            let x = events[i]
+            let mut j = i
+            while j > 0 and event_before{ x, y = events[j - 1] } {
+                events[j] = events[j - 1]
+                j = j - 1
+            }
+            events[j] = x
+        }
+    }
+
+    // The events since the last drain (see Event for their order), and forgets them. Valid until
+    // the next step.
+    fn drain_events { mut w: World } -> []Event {
+        let n = w.events.len
+        w.events.len = 0
+        return w.events.items[0..n]
+    }
+
+    // ---- origin shift
+    // Moves the local frame's origin to the cell (cx, cy), between steps (PLAN.md, Positions).
+    // Box3D has no origin shift: every body is moved by the whole-cell offset, which keeps
+    // relative positions to float rounding (see BOX3D_TRIAL.md, Origin shift).
+    fn shift_origin { mut w: World, cx: i32, cy: i32 } {
+        if cx == w.origin_cx and cy == w.origin_cy { return }
+        let d = to_b3{ v = math::Vec3{
+            x = @as(f32, cx - w.origin_cx) * world::CELL_SIZE,
+            y = @as(f32, cy - w.origin_cy) * world::CELL_SIZE,
+            z = 0.0,
+        } }
+        // The map's order is the same for the same history of puts and removes, so a replay moves
+        // the bodies in the same order.
+        let mut cursor: usize = 0
+        while true {
+            let e = map::next{ m = w.owners, &cursor } ifnull { break }
+            let body = load_body_id{ x = e.key }
+            let t = b3::b3Body_GetTransform{ box3d = &w.physics, bodyId = body }
+            let p = b3::Vec3{ x = t.p.x - d.x, y = t.p.y - d.y, z = t.p.z - d.z }
+            b3::b3Body_SetTransform{ box3d = &w.physics, bodyId = body, position = p, rotation = t.q }
+        }
+        w.origin_cx = cx
+        w.origin_cy = cy
+    }
+
+    // b3LoadBodyId: the inverse of b3::store_body_id.
+    fn load_body_id { x: u64 } -> b3::BodyId {
+        return b3::BodyId{ index1 = @trunc(i32, @trunc(u32, x >> 32)), world0 = @trunc(u16, x >> 16), generation = @trunc(u16, x) }
+    }
+
+    // ---- queries
+    // The first thing a ray from `from` along `dir` (any length) meets within `max` meters.
+    // Sensors are not hit.
+    fn cast_ray { mut w: World, from: world::Pos, dir: math::Vec3, max: f32 } -> ?RayHit {
+        let len = math::vec3::length{ v = dir }
+        if len <= 0.0 or max <= 0.0 { return null }
+        let d = math::vec3::scale{ v = dir, s = max / len }
+        let r = b3::b3World_CastRayClosest{ box3d = &w.physics, worldId = w.id, origin = to_frame{ w, p = from }, translation = to_b3{ v = d }, filter = query_filter{} }
+        if not r.hit { return null }
+        return RayHit{
+            id = owner_of_shape{ &w, shape = r.shapeId },
+            pos = from_frame{ w, v = r.point },
+            normal = from_b3{ v = r.normal },
+            distance = r.fraction * max,
+            material = r.userMaterialId,
+        }
+    }
+
+    struct OverlapGather { ids: []mut u64, count: usize, total: usize }
+
+    #c_callback
+    fn gather_overlap { mut box3d: b3::Box3d, shapeId: b3::ShapeId, context: ?*mut u8 } -> bool {
+        let p = context ifnull { return false }
+        let g = @cast(*mut OverlapGather, p)
+        // The body's stored id is the key; the entity is resolved after the query.
+        let body = b3::b3Shape_GetBody{ &box3d, shapeId }
+        if g.count < g.ids.len {
+            g.ids[g.count] = b3::store_body_id{ id = body }
+            g.count = g.count + 1
+        }
+        g.total = g.total + 1
+        return true
+    }
+
+    // The entities of the bodies within `radius` of `center` (sensors not included), ascending,
+    // each once, into `into`; returns how many. Statics without an entity are left out.
+    fn overlap_sphere { mut w: World, center: world::Pos, radius: f32, into: []mut u64 } -> usize {
+        let mut point = b3::Vec3{ x = 0.0, y = 0.0, z = 0.0 }
+        let proxy = b3::ShapeProxy{ points = &point, count = 1, radius }
+        let mut g = OverlapGather{ ids = into, count = 0, total = 0 }
+        _ = b3::b3World_OverlapShape{ box3d = &w.physics, worldId = w.id, origin = to_frame{ w, p = center }, proxy = &proxy, filter = query_filter{}, fcn = gather_overlap, context = @cast(*mut u8, &g) }
+        // Body keys to entities, drop anonymous ones, sort, unique.
+        let mut n: usize = 0
+        for i in 0..g.count {
+            let id = map::get{ m = w.owners, key = into[i] } ifnull NO_ID
+            if id != NO_ID { into[n] = id; n = n + 1 }
+        }
+        for i in 1..n {
+            let x = into[i]
+            let mut j = i
+            while j > 0 and into[j - 1] > x { into[j] = into[j - 1]; j = j - 1 }
+            into[j] = x
+        }
+        let mut u: usize = 0
+        for i in 0..n {
+            if u == 0 or into[u - 1] != into[i] { into[u] = into[i]; u = u + 1 }
+        }
+        return u
+    }
+
+    // Box3D's own measures, for profiling and the trial.
+    fn count_awake { mut w: World } -> i32 { return b3::b3World_GetAwakeBodyCount{ box3d = &w.physics, worldId = w.id } }
+    fn read_step_ms { mut w: World } -> f32 { return b3::b3World_GetProfile{ box3d = &w.physics, worldId = w.id }.step }
+    fn count_bytes { mut w: World } -> i64 { return b3::b3GetByteCount{ box3d = &w.physics } }
+}

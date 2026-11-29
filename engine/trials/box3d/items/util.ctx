@@ -1,0 +1,90 @@
+// Shared pieces of the Box3D trial: terrain heights, timing, reporting.
+namespace trial {
+    // The worldspace's height range: 16-bit heights over 500 m, 7.6 mm a step.
+    const MIN_Z: f32 = -100.0
+    const MAX_Z: f32 = 400.0
+    const SAMPLES: usize = 257
+    const CELLS: usize = 256
+
+    fn encode_height { z: f32 } -> u16 {
+        return @round_saturate(u16, (z - MIN_Z) / (MAX_Z - MIN_Z) * 65535.0)
+    }
+    fn decode_height { h: u16 } -> f32 {
+        return MIN_Z + (MAX_Z - MIN_Z) * (@as(f32, h) / 65535.0)
+    }
+
+    // Rolling hills, continuous across cells: a function of the world position in meters.
+    fn hills_z { x: f32, y: f32 } -> f32 {
+        return 20.0 + 4.0 * math::sinf{ x = x * 0.045 } * math::cosf{ x = y * 0.038 } + 1.5 * math::sinf{ x = (x + y) * 0.11 }
+    }
+
+    union Terrain { flat{ z: f32 }, hills }
+
+    fn terrain_z { t: Terrain, x: f32, y: f32 } -> f32 {
+        return match t {
+            flat{ z } => z,
+            hills => hills_z{ x, y },
+        }
+    }
+
+    // The 257² heights of cell (cx, cy) for `t`, row-major from the south-west corner.
+    fn make_heights { mut h: heap::Heap, t: Terrain, cx: i32, cy: i32 } -> ![]mut u16 {
+        let out = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = SAMPLES * SAMPLES }
+        let x0 = @as(f32, cx) * world::CELL_SIZE
+        let y0 = @as(f32, cy) * world::CELL_SIZE
+        for j in 0..SAMPLES {
+            for i in 0..SAMPLES {
+                let x = x0 + @as(f32, i) * 0.5
+                let y = y0 + @as(f32, j) * 0.5
+                out[j * SAMPLES + i] = encode_height{ z = terrain_z{ t, x, y } }
+            }
+        }
+        return out
+    }
+
+    fn free_u16 { mut h: heap::Heap, s: []mut u16 } {
+        _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, heap = &h, mem = s, count = 0 }
+    }
+
+    // Milliseconds since `start` (a monotonic reading).
+    fn elapsed_ms { mut clock: Clock, start: u64 } -> f64 {
+        return @as(f64, clock::read_monotonic{ &clock } - start) / 1000000.0
+    }
+
+    fn report { mut io: Io, item: []u8, pass: bool, why: []u8 } -> bool {
+        if pass {
+            _ = @fmt(&io, "PASS {}\n", item)
+        } else {
+            _ = @fmt(&io, "FAIL {}: {}\n", item, why)
+        }
+        return pass
+    }
+
+    fn pos { cx: i32, cy: i32, x: f32, y: f32, z: f32 } -> world::Pos {
+        return world::make_pos{ cx, cy, x, y, z }
+    }
+    fn vec { x: f32, y: f32, z: f32 } -> math::Vec3 { return math::Vec3{ x, y, z } }
+    fn zero {} -> math::Vec3 { return math::Vec3{ x = 0.0, y = 0.0, z = 0.0 } }
+
+    // FNV-1a over 32-bit words.
+    fn hash_word { h: u64, w: u32 } -> u64 {
+        let mut x = h
+        for k in 0..4 {
+            x = (x ^ @as(u64, (w >> @as(u32, k * 8)) & 0xFF)) *% 1099511628211
+        }
+        return x
+    }
+    fn hash_f32 { h: u64, v: f32 } -> u64 { return hash_word{ h, w = math::f32_to_bits{ x = v } } }
+    fn hash_state { h: u64, s: phys::BodyState } -> u64 {
+        let mut x = hash_word{ h, w = @trunc(u32, s.pos.cx) }
+        x = hash_word{ h = x, w = @trunc(u32, s.pos.cy) }
+        x = hash_f32{ h = x, v = s.pos.x }
+        x = hash_f32{ h = x, v = s.pos.y }
+        x = hash_f32{ h = x, v = s.pos.z }
+        x = hash_f32{ h = x, v = s.rot.w }
+        x = hash_f32{ h = x, v = s.rot.x }
+        x = hash_f32{ h = x, v = s.rot.y }
+        x = hash_f32{ h = x, v = s.rot.z }
+        return x
+    }
+}

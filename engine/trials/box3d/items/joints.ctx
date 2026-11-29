@@ -1,0 +1,160 @@
+// Trial item: ragdoll joints (PLAN.md, Physics: "spherical / swing-twist joints with limits?").
+// A five-body mini ragdoll (pelvis, torso, head, thigh, shin) on b3 directly, in Box3D's own
+// frame (Y up), tumbling onto the ground for 5 s.
+namespace trial {
+    fn v3 { x: f32, y: f32, z: f32 } -> b3::Vec3 { return b3::Vec3{ x, y, z } }
+    fn q_axis { x: f32, y: f32, z: f32, angle: f32 } -> b3::Quat {
+        let s = math::sinf{ x = 0.5 * angle }
+        return b3::Quat{ v = b3::Vec3{ x = x * s, y = y * s, z = z * s }, s = math::cosf{ x = 0.5 * angle } }
+    }
+    fn q_identity {} -> b3::Quat { return b3::Quat{ v = b3::Vec3{ x = 0.0, y = 0.0, z = 0.0 }, s = 1.0 } }
+    fn b3_sub { a: b3::Vec3, b: b3::Vec3 } -> b3::Vec3 { return b3::Vec3{ x = a.x - b.x, y = a.y - b.y, z = a.z - b.z } }
+    fn b3_len { v: b3::Vec3 } -> f32 { return math::sqrtf{ x = v.x * v.x + v.y * v.y + v.z * v.z } }
+
+    fn add_dynamic { mut box3d: b3::Box3d, world: b3::WorldId, at: b3::Vec3 } -> b3::BodyId {
+        let mut bd = b3::b3DefaultBodyDef{}
+        bd.kind = b3::BodyType::dynamic_body
+        bd.position = at
+        // Ragdolls carry some damping so a limb doesn't swing for ever.
+        bd.angularDamping = 0.5
+        return b3::b3CreateBody{ &box3d, worldId = world, def = &bd }
+    }
+
+    fn add_capsule { mut box3d: b3::Box3d, body: b3::BodyId, radius: f32, half: f32 } {
+        let sd = b3::b3DefaultShapeDef{}
+        let c = b3::Capsule{ center1 = v3{ x = 0.0, y = -half, z = 0.0 }, center2 = v3{ x = 0.0, y = half, z = 0.0 }, radius }
+        _ = b3::b3CreateCapsuleShape{ &box3d, bodyId = body, def = &sd, capsule = &c }
+    }
+
+    // A spherical joint at world point `at` (both bodies start unrotated), its cone and twist about
+    // `bone` (the frames' z axis turned onto it).
+    fn add_spherical { mut box3d: b3::Box3d, world: b3::WorldId, a: b3::BodyId, b: b3::BodyId, at: b3::Vec3, frame: b3::Quat, cone: f32, twist: f32 } -> b3::JointId {
+        let mut def = b3::b3DefaultSphericalJointDef{}
+        def.base.bodyIdA = a
+        def.base.bodyIdB = b
+        def.base.localFrameA = b3::Transform{ p = b3_sub{ a = at, b = b3::b3Body_GetPosition{ &box3d, bodyId = a } }, q = frame }
+        def.base.localFrameB = b3::Transform{ p = b3_sub{ a = at, b = b3::b3Body_GetPosition{ &box3d, bodyId = b } }, q = frame }
+        def.enableConeLimit = true
+        def.coneAngle = cone
+        def.enableTwistLimit = true
+        def.lowerTwistAngle = -twist
+        def.upperTwistAngle = twist
+        return b3::b3CreateSphericalJoint{ &box3d, worldId = world, def = &def }
+    }
+
+    fn run_ragdoll { mut io: Io, mut box3d: b3::Box3d } -> bool {
+        _ = @fmt(&io, "\n== Ragdoll joints\n")
+        _ = @fmt(&io, "  joint types in this Box3D: spherical (cone + twist limits, spring, motor), revolute (limits, spring, motor), prismatic, distance, weld, wheel, motor, mover, pogo, parallel, motion lock, filter, tire\n")
+        let four = tumble_ragdoll{ &io, &box3d, substeps = 4 }
+        let eight = tumble_ragdoll{ &io, &box3d, substeps = 8 }
+        return report{ &io, item = "ragdoll.limits_stable", pass = four and eight, why = "a limit was overshot at rest, a joint came apart, or it didn't settle" }
+    }
+
+    // Whether it came to rest inside its limits with its joints closed, after overshooting by
+    // less than 10 degrees and opening less than 10 cm while it hit the ground.
+    fn tumble_ragdoll { mut io: Io, mut box3d: b3::Box3d, substeps: i32 } -> bool {
+        let mut wd = b3::b3DefaultWorldDef{}
+        wd.gravity = v3{ x = 0.0, y = -9.81, z = 0.0 }
+        let world = b3::b3CreateWorld{ &box3d, def = &wd }
+        defer b3::b3DestroyWorld{ &box3d, worldId = world }
+
+        let mut ground_def = b3::b3DefaultBodyDef{}
+        ground_def.position = v3{ x = 0.0, y = -0.5, z = 0.0 }
+        let ground = b3::b3CreateBody{ &box3d, worldId = world, def = &ground_def }
+        let ground_box = b3::b3MakeBoxHull{ hx = 20.0, hy = 0.5, hz = 20.0 }
+        let gsd = b3::b3DefaultShapeDef{}
+        _ = b3::b3CreateHullShape{ &box3d, bodyId = ground, def = &gsd, hull = &ground_box.base }
+
+        let pelvis = add_dynamic{ &box3d, world, at = v3{ x = 0.0, y = 3.0, z = 0.0 } }
+        let pelvis_box = b3::b3MakeBoxHull{ hx = 0.15, hy = 0.1, hz = 0.1 }
+        let psd = b3::b3DefaultShapeDef{}
+        _ = b3::b3CreateHullShape{ &box3d, bodyId = pelvis, def = &psd, hull = &pelvis_box.base }
+        let torso = add_dynamic{ &box3d, world, at = v3{ x = 0.0, y = 3.39, z = 0.0 } }
+        add_capsule{ &box3d, body = torso, radius = 0.12, half = 0.15 }
+        let head = add_dynamic{ &box3d, world, at = v3{ x = 0.0, y = 3.78, z = 0.0 } }
+        let hsd = b3::b3DefaultShapeDef{}
+        let hs = b3::Sphere{ center = v3{ x = 0.0, y = 0.0, z = 0.0 }, radius = 0.1 }
+        _ = b3::b3CreateSphereShape{ &box3d, bodyId = head, def = &hsd, sphere = &hs }
+        let thigh = add_dynamic{ &box3d, world, at = v3{ x = 0.1, y = 2.65, z = 0.0 } }
+        add_capsule{ &box3d, body = thigh, radius = 0.08, half = 0.15 }
+        let shin = add_dynamic{ &box3d, world, at = v3{ x = 0.1, y = 2.18, z = 0.0 } }
+        add_capsule{ &box3d, body = shin, radius = 0.07, half = 0.15 }
+
+        // Frames: z along the bone, up the spine, down the leg.
+        let up = q_axis{ x = 1.0, y = 0.0, z = 0.0, angle = -0.5 * math::PI }
+        let down = q_axis{ x = 1.0, y = 0.0, z = 0.0, angle = 0.5 * math::PI }
+        let cones = [0.5, 0.7, 1.0]
+        let twists = [0.35, 0.6, 0.3]
+        let spine = add_spherical{ &box3d, world, a = pelvis, b = torso, at = v3{ x = 0.0, y = 3.12, z = 0.0 }, frame = up, cone = cones[0], twist = twists[0] }
+        let neck = add_spherical{ &box3d, world, a = torso, b = head, at = v3{ x = 0.0, y = 3.67, z = 0.0 }, frame = up, cone = cones[1], twist = twists[1] }
+        let hip = add_spherical{ &box3d, world, a = pelvis, b = thigh, at = v3{ x = 0.1, y = 2.88, z = 0.0 }, frame = down, cone = cones[2], twist = twists[2] }
+        let spherical = [spine, neck, hip]
+
+        // The knee: a hinge about x (the frames' z turned onto x), bending one way only.
+        let mut kd = b3::b3DefaultRevoluteJointDef{}
+        let hinge = q_axis{ x = 0.0, y = 1.0, z = 0.0, angle = 0.5 * math::PI }
+        let knee_at = v3{ x = 0.1, y = 2.41, z = 0.0 }
+        kd.base.bodyIdA = thigh
+        kd.base.bodyIdB = shin
+        kd.base.localFrameA = b3::Transform{ p = b3_sub{ a = knee_at, b = b3::b3Body_GetPosition{ &box3d, bodyId = thigh } }, q = hinge }
+        kd.base.localFrameB = b3::Transform{ p = b3_sub{ a = knee_at, b = b3::b3Body_GetPosition{ &box3d, bodyId = shin } }, q = hinge }
+        kd.enableLimit = true
+        kd.lowerAngle = -2.0
+        kd.upperAngle = 0.0
+        let knee = b3::b3CreateRevoluteJoint{ &box3d, worldId = world, def = &kd }
+
+        // A hard tumble: spin and throw the pelvis, kick the head the other way.
+        b3::b3Body_SetAngularVelocity{ &box3d, bodyId = pelvis, angularVelocity = v3{ x = 4.0, y = 3.0, z = 6.0 } }
+        b3::b3Body_SetLinearVelocity{ &box3d, bodyId = pelvis, linearVelocity = v3{ x = 2.0, y = 3.0, z = 0.0 } }
+        b3::b3Body_SetLinearVelocity{ &box3d, bodyId = head, linearVelocity = v3{ x = -3.0, y = 0.0, z = 2.0 } }
+
+        let bodies = [pelvis, torso, head, thigh, shin]
+        let mut cone_over: f32 = 0.0
+        let mut twist_over: f32 = 0.0
+        let mut knee_over: f32 = 0.0
+        let mut separation: f32 = 0.0
+        let mut finite = true
+        let mut peak_speed: f32 = 0.0
+        for _ in 0..300 {
+            b3::b3World_Step{ &box3d, worldId = world, timeStep = phys::TICK, subStepCount = substeps }
+            for j at k in spherical {
+                cone_over = @max(cone_over, b3::b3SphericalJoint_GetConeAngle{ &box3d, jointId = j } - cones[k])
+                twist_over = @max(twist_over, math::abs{ x = b3::b3SphericalJoint_GetTwistAngle{ &box3d, jointId = j } } - twists[k])
+                separation = @max(separation, b3::b3Joint_GetLinearSeparation{ &box3d, jointId = j })
+            }
+            let a = b3::b3RevoluteJoint_GetAngle{ &box3d, jointId = knee }
+            knee_over = @max(knee_over, @max(a - 0.0, -2.0 - a))
+            separation = @max(separation, b3::b3Joint_GetLinearSeparation{ &box3d, jointId = knee })
+            for b in bodies {
+                let p = b3::b3Body_GetPosition{ &box3d, bodyId = b }
+                if not (p.x == p.x and p.y == p.y and p.z == p.z) { finite = false }
+                peak_speed = @max(peak_speed, b3_len{ v = b3::b3Body_GetLinearVelocity{ &box3d, bodyId = b } })
+            }
+        }
+        // At rest: the same measures once more, over the last step only.
+        let mut rest_over: f32 = 0.0
+        let mut rest_gap: f32 = 0.0
+        for j at k in spherical {
+            rest_over = @max(rest_over, b3::b3SphericalJoint_GetConeAngle{ &box3d, jointId = j } - cones[k])
+            rest_over = @max(rest_over, math::abs{ x = b3::b3SphericalJoint_GetTwistAngle{ &box3d, jointId = j } } - twists[k])
+            rest_gap = @max(rest_gap, b3::b3Joint_GetLinearSeparation{ &box3d, jointId = j })
+        }
+        let a = b3::b3RevoluteJoint_GetAngle{ &box3d, jointId = knee }
+        rest_over = @max(rest_over, @max(a - 0.0, -2.0 - a))
+        rest_gap = @max(rest_gap, b3::b3Joint_GetLinearSeparation{ &box3d, jointId = knee })
+        let mut end_speed: f32 = 0.0
+        let mut lowest: f32 = 100.0
+        for b in bodies {
+            end_speed = @max(end_speed, b3_len{ v = b3::b3Body_GetLinearVelocity{ &box3d, bodyId = b } })
+            lowest = @min(lowest, b3::b3Body_GetPosition{ &box3d, bodyId = b }.y)
+        }
+        let deg = 180.0 / math::PI
+        _ = @fmt(&io, "  5 bodies, 3 spherical (cone 29/40/57 deg, twist 20/34/17 deg) + 1 revolute knee (-115..0 deg), 5 s tumble, {} sub-steps:\n", substeps)
+        _ = @fmt(&io, "    during the impact: cone overshoot {:.2} deg, twist {:.2} deg, knee {:.2} deg, joint gap {:.4} m, peak speed {:.2} m/s\n",
+            @max(cone_over, 0.0) * deg, @max(twist_over, 0.0) * deg, @max(knee_over, 0.0) * deg, separation, peak_speed)
+        _ = @fmt(&io, "    at rest (5 s): worst limit overshoot {:.3} deg, joint gap {:.5} m, speed {:.4} m/s, lowest body y {:.3}; finite {}\n",
+            @max(rest_over, 0.0) * deg, rest_gap, end_speed, lowest, finite)
+        return finite and cone_over < 0.175 and twist_over < 0.175 and knee_over < 0.175 and separation < 0.1
+            and rest_over < 0.01 and rest_gap < 0.005 and end_speed < 0.1 and lowest > 0.0
+    }
+}

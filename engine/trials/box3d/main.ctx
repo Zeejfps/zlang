@@ -1,0 +1,22 @@
+// The Box3D trial: one section per PLAN.md question, each printing its measurements and a PASS
+// or FAIL line per item. Exit code 0 when every item passes. Findings: engine/phys/BOX3D_TRIAL.md.
+fn main { mut io: Io, mut clock: Clock, mut mem: Mem, mut physics: phys::Physics } -> !i32 {
+    let mut ok = true
+
+    _ = @fmt(&io, "== Binding\n")
+    let bad = b3_layout::count_mismatches{ &io }
+    _ = @fmt(&io, "  struct layouts checked against C: {} mismatches; Box3D double precision: {}\n", bad, b3::b3IsDoublePrecision{})
+    ok = trial::report{ &io, item = "binding.layout", pass = bad == 0, why = "a struct differs from C's layout" } and ok
+
+    ok = try trial::run_heightfields{ &io, &clock, &mem, physics } and ok
+    ok = try trial::run_character{ &io, &clock, &mem, physics } and ok
+    ok = trial::run_ragdoll{ &io, box3d = &physics } and ok
+    ok = try trial::run_vehicle{ &io, &mem, physics } and ok
+    ok = try trial::run_origin_shift{ &io, &clock, &mem, physics } and ok
+    ok = try trial::run_determinism{ &io, &clock, &mem, physics } and ok
+    ok = try trial::run_events{ &io, &mem, physics } and ok
+    ok = try trial::run_seam{ &io, &mem, physics } and ok
+
+    _ = @fmt(&io, "\n{}\n", if ok { "ALL PASS" } else { "SOME FAILED" })
+    return if ok { 0 } else { 1 }
+}
