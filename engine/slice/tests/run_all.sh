@@ -1,4 +1,18 @@
 #!/usr/bin/env bash
+# The slice's tests, fast by default:
+#   bash engine/slice/tests/run_all.sh           the fast lines, a few minutes: the layer builds, the
+#                                                data tests, the component and generator probes, the
+#                                                game's build, two short scripts from a state, the
+#                                                renderer's unit test, ui/tools/check, and the game
+#                                                UI's tests (tests/ui/drive.sh, motion.sh, cache.sh)
+#   bash engine/slice/tests/run_all.sh --long    everything: the fast lines' checks and builds, then
+#                                                the playthrough and the other walking scripts, the
+#                                                soak, every renderer comparison (goldens, culling,
+#                                                RT, GI, TAA, terrain, the sky), the windowed runs
+#                                                (playthrough, frames, smoothness), tests/ui/*.sh with
+#                                                backend.sh, and run_world.sh (the living world)
+# Run the long tests only when a change is likely to break what they cover (README.md, Tests).
+#
 # Every slice test: the layer proofs (each package builds without the layers it must not see),
 # then the game's scripts headless, the soak, the renderer's tests, and the playthrough in a real
 # window. Prints PASS or FAIL per test and exits non-zero if any failed. Logs go to
@@ -24,6 +38,15 @@ bin="$(dirname "$exe")"
 export SLICE_EXE="$exe"
 mkdir -p "$logs" "$bin"
 failed=0
+# The fast lines by default; --long adds every slow one (the head comment says which).
+long=0
+for arg in "$@"; do
+    case "$arg" in
+        --long) long=1 ;;
+        *) echo "usage: run_all.sh [--long]"; exit 2 ;;
+    esac
+done
+suite_start=$SECONDS
 # The validation layer (engine/render/README.md, Validation): msys2's, found through this path.
 export VK_ADD_LAYER_PATH="$(cygpath -w /g/Dev/msys64/mingw64/bin)"
 
@@ -105,6 +128,47 @@ if ! bash engine/slice/run.sh --headless --frames 0 > "$logs/build.log" 2>&1; th
     echo "FAIL build (see $logs/build.log)"
     tail -20 "$logs/build.log"
     exit 1
+fi
+
+# ---- the fast lines end here (the default): two short scripts from a state, the renderer's unit
+# test, ui/'s own check, and the game UI's tests (short scripts that start at the spot: driven by
+# widget path, motion, the glyph field cache). No walk, no tour, no windowed timing, no soak, no
+# world test: those are --long's.
+if [ "$long" = 0 ]; then
+    start=$SECONDS
+    if "$exe" --headless --state "$tests/state_start.delta" --script "$tests/state.script" > "$logs/state.log" 2>&1; then
+        echo "PASS state ($((SECONDS - start)) s)"
+    else
+        echo "FAIL state ($logs/state.log):"
+        grep -m3 "^script \|error\|panic" "$logs/state.log" | sed 's/^/    /'
+        failed=1
+    fi
+    if "$exe" --headless --state "$tests/stale.delta" --script "$tests/stale.script" > "$logs/stale.log" 2>&1 \
+        && [ "$(grep -c 'dropped changes of #2fff #2ffe ' "$logs/stale.log")" = 2 ]; then
+        echo "PASS stale (dropped IDs printed for --state and load)"
+    else
+        echo "FAIL stale ($logs/stale.log)"
+        failed=1
+    fi
+    if ENGINE_VALIDATE=1 kotor/tools/ctxc test engine/trials/render_demo render_vk_tests > "$logs/render_vk_tests.log" 2>&1; then
+        echo "PASS render_vk tests ($(tail -1 "$logs/render_vk_tests.log"))"
+    else
+        echo "FAIL render_vk tests ($logs/render_vk_tests.log)"
+        failed=1
+    fi
+    start=$SECONDS
+    if bash ui/tools/check > "$logs/ui_check.log" 2>&1; then
+        echo "PASS ui library check ($((SECONDS - start)) s; $(grep -c '^tests: ' "$logs/ui_check.log") packages, $(grep '^tests: ' "$logs/ui_check.log" | awk '{ n += $(NF - 1) } END { print n }') checks, both tours, uicompat)"
+    else
+        echo "FAIL ui library check ($logs/ui_check.log):"
+        grep -m5 "FAILED\|: fail" "$logs/ui_check.log" | sed 's/^/    /'
+        failed=1
+    fi
+    for ui_test in drive motion cache; do
+        bash "$tests/ui/$ui_test.sh" || failed=1
+    done
+    echo "run_all: the fast lines in $((SECONDS - suite_start)) s; --long adds the walks, the renderer's comparisons, the windowed runs, the soak, tests/ui/backend.sh and the world tests"
+    exit $failed
 fi
 
 # Settled game shots (GI on) are equal from run to run only within this bound since the world
