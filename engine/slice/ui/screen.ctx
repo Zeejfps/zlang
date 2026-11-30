@@ -24,6 +24,9 @@ namespace gui {
     const BOLD_FONT: []u8 = "engine/third_party/alegreya-5026800/AlegreyaSans-Bold.ttf"
     const TITLE_FONT: []u8 = "engine/third_party/alegreya-5026800/AlegreyaSC-Bold.ttf"
 
+    // How much of a location's name the Screen remembers to see it change.
+    const PLACE_ROOM: usize = 64
+
     // The output height one logical unit is a 720th of.
     const LINES: f32 = 720.0
     // Room for everything the Screen holds (the Ui's tables, the font library's, the Staged and its
@@ -53,6 +56,9 @@ namespace gui {
         time: f64,              // the game time the Ui was last given (s)
         last: Sample,           // the last frame's cost
         unclean: u32,           // frames the Ui, its draw list or staging dropped something from, or reported a problem in
+        place: [64]u8,          // the location the last frame showed (its first PLACE_ROOM bytes), and its length
+        place_len: usize,
+        place_since: f64,       // the game time the location last changed: its announcement's start (view state)
     }
 
     // What the widgets did this frame, for the next tick's game::Input: a dialogue choice pressed
@@ -107,6 +113,7 @@ namespace gui {
         } }
         let screen = try alloc::new(Screen, arena::Arena){ realloc = arena::alloc, &heap, value = Screen{
             ui = gui, lib, staged, faces = Faces{ body, bold, title, field }, art, pages, time = 0.0, last = Sample{ .. }, unclean = 0,
+            place = [0; 64], place_len = 0, place_since = -1000.0,
         } }
         // The provider points at the library where it now lives.
         ui::set_provider{ ui = &screen.ui, provider = ui_fonts::get_provider{ lib = &screen.lib } }
@@ -150,18 +157,31 @@ namespace gui {
         // The Ui adds each frame's dt to its time: a load goes back in time, which is no step.
         let dt = if now > screen.time { @as(f32, now - screen.time) } else { 0.0 }
         screen.time = now
+        note_place{ &screen, location = view.hud.location, now }
         for event in view.events { _ = ui::push_event{ ui = &screen.ui, event } }
         let height = @max(view.height, 1)
         ui::set_motion{ ui = &screen.ui, on = view.motion }
         ui::begin_frame{ ui = &screen.ui, frame = ui::FrameInfo{
             width = @as(i32, view.width), height = @as(i32, height), scale = @as(f32, height) / LINES, dt,
         } }
-        let actions = show_hud{ ui = &screen.ui, faces = screen.faces, art = screen.art, view }
+        let actions = show_hud{ ui = &screen.ui, faces = screen.faces, art = screen.art, view, place_since = screen.place_since, now }
         ui::end_frame{ ui = &screen.ui }
         _ = ui::take_requests{ ui = &screen.ui }
         let s = screen.ui.stats
         if s.dropped != 0 or s.problems != 0 or screen.ui.draw.dropped != 0 { screen.unclean = screen.unclean + 1 }
         return actions
+    }
+
+    // Remembers the location the frame shows; a new one (or the first) starts its announcement now
+    // (hud.ctx, show_announcement). A time before the start (a load went back) starts it again.
+    fn note_place { mut screen: Screen, location: []u8, now: f64 } {
+        let n = @min(location.len, PLACE_ROOM)
+        let seen: []u8 = screen.place[..screen.place_len]
+        if seen != location[..n] or now < screen.place_since {
+            slice::copy(u8){ dst = screen.place[..n], src = location[..n] }
+            screen.place_len = n
+            screen.place_since = now
+        }
     }
 
     fn add_sample { mut cost: Cost, sample: Sample } {

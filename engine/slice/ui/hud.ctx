@@ -36,6 +36,9 @@ namespace gui {
     const SMALL: f32 = 14.0                 // the clock
     const HINT_SIZE: f32 = 13.0             // the controls hint's labels
     const KEY_SIZE: f32 = 13.0              // a key cap's letters
+    // A key cap centres its letters' line box on its face, and the line box reaches further above the
+    // capitals than below them: its top pad grows by this so the capitals sit in the face's middle.
+    const KEY_NUDGE: f32 = 3.0
     const TITLE: f32 = 24.0                 // the speaker, "Inventory", the notice
     const QUEST_TITLE: f32 = 21.0
     const PLACE: f32 = 19.0                 // the location
@@ -114,9 +117,10 @@ namespace gui {
         return (if it.hovered { ui::NODE_SELECTED } else { 0 }) | (if it.held { ui::NODE_PRESSED } else { 0 })
     }
 
-    fn show_hud { mut ui: ui::Ui, faces: Faces, art: Art, view: View } -> Actions {
+    fn show_hud { mut ui: ui::Ui, faces: Faces, art: Art, view: View, place_since: f64, now: f64 } -> Actions {
         let hud = view.hud
         let mut actions = Actions{ .. }
+        show_announcement{ &ui, faces, location = hud.location, since = place_since, now }
         let top = ui::push_id{ &ui, name = "hud" }
         show_place{ &ui, faces, location = hud.location, clock = hud.clock }
         show_quest{ &ui, faces, art, title = hud.quest_title, objective = hud.objective }
@@ -204,7 +208,7 @@ namespace gui {
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
             width = ui::Size{ kind = ui::SizeKind::fit, min = @as(f32, p.nine.region.width) * p.nine.texel, .. },
             height = ui::fix{ size = @as(f32, p.nine.region.height) * p.nine.texel },
-            padding = p.pad, align_x = ui::Align::center, align_y = ui::Align::center, nine = p.nine, ..
+            padding = ui::Insets{ left = p.pad.left, top = p.pad.top + KEY_NUDGE, right = p.pad.right, bottom = p.pad.bottom }, align_x = ui::Align::center, align_y = ui::Align::center, nine = p.nine, ..
         } }
         ui::add_text{ &ui, text = key, style = ui::TextStyle{ font = faces.bold, size = KEY_SIZE, color = KEY_INK, .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = el }
@@ -229,6 +233,37 @@ namespace gui {
             ui::describe_text{ &ui, id, role = ui::Role::label, label = "clock", value = 0.0, flags = 0, text = clock }
         }
         ui::end{ &ui, scope = region }
+    }
+
+    // ---- top-centre, when the location changes: its name announced large, fading in, holding and
+    // fading out. View state (the Screen notes when the name changed), and motion: a frame built
+    // with motion off (a settled shot, a script's frames) has none, so it changes no settled
+    // picture and no node.
+
+    const ANNOUNCE_TIME: f32 = 3.5          // seconds from the change to gone
+    const ANNOUNCE_IN: f32 = 0.6            // fading in and settling
+    const ANNOUNCE_OUT: f32 = 0.9           // fading out, at the end
+    const ANNOUNCE_SIZE: f32 = 38.0         // twice the location's
+    const ANNOUNCE_CENTRE: f32 = 70.0       // its centre, down from the top
+    const ANNOUNCE_RISE: f32 = 6.0          // it settles from this far down
+
+    fn show_announcement { mut ui: ui::Ui, faces: Faces, location: []u8, since: f64, now: f64 } {
+        if location.len == 0 or not ui::has_motion{ ui } { return }
+        if now - since >= @as(f64, ANNOUNCE_TIME) { return }
+        let shown = ui::tween::sample_f32{ tween = ui::Tween{ from = 0.0, to = 1.0, start = since, duration = ANNOUNCE_IN, ease = ui::Ease::cubic_out, .. }, at = now }
+        let left = ui::tween::sample_f32{ tween = ui::Tween{ from = 1.0, to = 0.0, start = since + @as(f64, ANNOUNCE_TIME - ANNOUNCE_OUT), duration = ANNOUNCE_OUT, ease = ui::Ease::quad_in, .. }, at = now }
+        ui::set_animating{ &ui }
+        let band = begin_band{ &ui, anchor = 0.0, centre = ANNOUNCE_CENTRE, reach = ANNOUNCE_CENTRE }
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            opacity = shown * left, transform = ui::Transform{ y = (1.0 - shown) * ANNOUNCE_RISE, .. }, ..
+        } }
+        let mut style = make_title_style{ faces, size = ANNOUNCE_SIZE, color = TITLE_INK, shadow = 1.0 }
+        // The soft shadow grown with the size, so it reads over sky and sand alike.
+        style.effect.glow = SHADOW_BLUR * 2.0
+        style.effect.glow_y = SHADOW * 2.0
+        ui::add_text{ &ui, text = location, style, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = el }
+        ui::end{ &ui, scope = band }
     }
 
     // ---- top-right: the tracked quest on a panel: "QUEST", its title, its objective wrapped
@@ -448,7 +483,10 @@ namespace gui {
             }
             let pair = ui::begin_element{ &ui, id = pair_id, axis = ui::Axis::row, box = ui::Box{ gap = 5.0, align_y = ui::Align::center, .. } }
             add_key_cap{ &ui, faces, art, key = HINT_CAPS[i], id = ui::NO_ID }
+            // Nudged down as the cap's letters are, so the label sits on their line.
+            let label = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ top = KEY_NUDGE, .. }, .. } }
             add_world_text{ &ui, text = HINT_LABELS[i], style = ui::TextStyle{ font = faces.body, size = HINT_SIZE, color = TEXT, .. } }
+            ui::end{ &ui, scope = label }
             ui::end{ &ui, scope = pair }
             if button { ui::describe_text{ &ui, id = pair_id, role = ui::Role::button, label = "inventory", value = 0.0, flags, text = "Tab items" } }
         }
