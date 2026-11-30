@@ -20,6 +20,12 @@
 //   budget       every byte the view's manager holds counts: reads in flight, tiles kept, and each
 //                asset's GPU size once built (render::find_mesh_bytes, find_texture_bytes);
 //                unreferenced assets are evicted past it, least valuable first.
+//   the guard    (stream_update.ctx, the flicker guard; render/terrain_lod.ctx, the planned
+//                selection) the far terrain planned from the eye within node slots fitted to the
+//                budget (error at ERROR_LINES of output, hysteresis), drawn as far as it is
+//                ready, at most SWITCHES_MOST nodes split or merged a frame; the plan and all a
+//                frame drew or split through held, so nothing drawn is evicted; the near ring's
+//                centre sticky over a cell border. Off (--view-guard off): as it was, the control.
 // Each frame (update_view_stream, before build_frame): the cells' and nodes' references, the
 // manager's update and its events, the builder's finished jobs uploaded, new jobs, the groups, the
 // selection; its instances go into the frame (build_frame).
@@ -48,7 +54,22 @@ namespace view {
         skirts: bool = true,                       // --view-skirts off: the crack check's control
         scatter: bool = true,                      // --view-scatter off: no scatter (the crack check: trees against the sky aren't cracks)
         node_stride: u32 = 4,                      // --view-node-stride N: the pop check's control (errors stay measured at 4)
+        // The flicker guard (stream_update.ctx, the plan; friction/world_flicker.md). Off
+        // (--view-guard off): the selection and holds as they were, the flicker check's control.
+        guard: bool = true,
+        error_lines: u32 = ERROR_LINES,            // the error target's output height: the same nodes at every resolution
+        switches_most: u32 = SWITCHES_MOST,        // nodes split or merged in a frame
+        merge_ratio: f32 = 0.75,                   // a planned split merges below this share of the threshold
     }
+
+    // The error target is `max_error_px` at an output ERROR_LINES high, whatever the window's
+    // height. Why: a node's error in pixels grows with the output's height, and the nodes wanted
+    // with it (about with its square), so at 1920 x 1080 the 1 px plan wanted more than the 256
+    // MiB budget held and the view thrashed (friction/world_flicker.md 1). At 720 lines the plan
+    // is as before; at 1080 and 1440 the same nodes draw, a node's error 1.5 and 2 px.
+    const ERROR_LINES: u32 = 720
+    // At most this many nodes split or merge in a frame (the rest wait a frame, drawn as they were).
+    const SWITCHES_MOST: u32 = 4
 
     // Which unit an asset of the view's manager feeds.
     const REF_NODE_HEIGHTS: u8 = 1
@@ -146,6 +167,35 @@ namespace view {
         cut_ms_most: f64 = 0.0,
         cut_holes: u64 = 0,
         texture_memory: render::MemoryStats = render::MemoryStats{ .. },   // the newest traced frame's (its texture pool)
+        // Flicker (stream_update.ctx, track_cell_levels): each cell's drawn level a frame.
+        level_changes: u64 = 0,                    // cells whose drawn level changed, over the run
+        changes_frame: u32 = 0,                    // this frame's
+        changes_most: u32 = 0,                     // the most in a frame
+        flips: u64 = 0,                            // a cell back to the level it left under FLIP_FRAMES and FLIP_REACH before
+        flips_frame: u32 = 0,
+        needed_evicted: u64 = 0,                   // evictions of a node the last frame drew or split through
+        // The plan (guard on): slots, the most used, frames a split was refused for a slot, the
+        // walk's switches (the most in a frame) and deferrals.
+        slots: u32 = 0,
+        plan_used: u32 = 0,
+        plan_used_most: u32 = 0,
+        refused: u32 = 0,
+        refused_frames: u64 = 0,
+        switches: u32 = 0,
+        switches_most: u32 = 0,
+        deferred: u64 = 0,
+        held: u64 = 0,                             // the manager's held bytes this frame
+        held_most: u64 = 0,
+        // The units' GPU bytes, the most seen (the plan's costs: NODE_COST, NEAR_CELL_COST).
+        node_most: u64 = 0,
+        near_cell_most: u64 = 0,
+        cost_overruns: u64 = 0,                    // a unit over its stated cost
+        // Start-up: when the view was first whole (is_view_settled) after the start.
+        start_ns: u64 = 0,
+        whole_frame: u64 = 0,
+        whole_ms: f64 = 0.0,
+        whole_loads: u64 = 0,                      // the manager's loads and evictions then
+        whole_evictions: u64 = 0,
     }
 
     struct ViewStream {
@@ -174,6 +224,24 @@ namespace view {
         drawn: []mut render::TerrainNode,
         waiting: []mut render::TerrainNode,
         selection: render::TerrainSelection,
+        // The guard's plan and walk (by node index): this frame's and the last.
+        plan_split: []mut bool,
+        plan_before: []mut bool,
+        walk_split: []mut bool,
+        walk_before: []mut bool,
+        free: []mut bool,                          // held whatever the plan: the kept levels, the tile ring's cells
+        needed: []mut bool,                        // what the last frame drew or split through
+        node_wanted: []mut bool,                   // held as a node (its mesh and colour built), not only as a cell's tile
+        near_wanted: []mut bool,                   // by cell: the near terrain's to draw, ready or not
+        near_before: []mut bool,                   // by cell: drawn by the near terrain last frame
+        frontier: []mut render::TerrainNode,
+        priority: []mut f32,
+        walk: render::TerrainWalk,
+        cell_level: []mut u8,                      // by cell: its drawn level (CELL_NEAR, CELL_HOLE)
+        cell_left: []mut u8,                       // the level it had before its last change
+        cell_changed: []mut u64,                   // the frame of its last change
+        cell_eye: []mut world::Pos,                // the eye then
+        level_now: []mut u8,                       // by cell: this frame's, before it is compared
         instances: list::List(render::Instance, heap::Heap),
         statics: list::List(CellStatic, heap::Heap),
         group_items: list::List(render::Instance, heap::Heap),
@@ -181,6 +249,9 @@ namespace view {
         frame: u32,
         camera_cx: i32,
         camera_cy: i32,
+        near_cx: i32,                              // the near ring's centre (update_near_centre)
+        near_cy: i32,
+        near_reset: bool,                          // the next frame's centre is the camera's (a shot's settle)
         eye: world::Pos,
         stats: ViewStats,
         trace: utf8::Builder(heap::Heap),
@@ -220,12 +291,33 @@ namespace view {
             drawn = try alloc::make(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
             waiting = try alloc::make(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
             selection = render::TerrainSelection{ .. },
+            plan_split = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            plan_before = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            walk_split = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            walk_before = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            free = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            needed = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            node_wanted = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            near_wanted = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = cell_count },
+            near_before = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = cell_count },
+            frontier = try alloc::make(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            priority = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            walk = render::TerrainWalk{ .. },
+            cell_level = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = cell_count },
+            cell_left = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = cell_count },
+            cell_changed = try alloc::make(u64, heap::Heap){ realloc = heap::alloc, heap, count = cell_count },
+            cell_eye = try alloc::make(world::Pos, heap::Heap){ realloc = heap::alloc, heap, count = cell_count },
+            level_now = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = cell_count },
             instances = list::new(render::Instance){ realloc = heap::alloc, heap },
             statics = list::new(CellStatic){ realloc = heap::alloc, heap },
             group_items = list::new(render::Instance){ realloc = heap::alloc, heap },
-            skirt = 0.0, frame = 0, camera_cx = 0, camera_cy = 0, eye = world::Pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0 }, stats = ViewStats{ .. },
+            skirt = 0.0, frame = 0, camera_cx = 0, camera_cy = 0, near_cx = 0, near_cy = 0, near_reset = true, eye = world::Pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0 }, stats = ViewStats{ .. },
             trace = utf8::builder{ realloc = heap::alloc, heap },
         } }
+        for i in 0..cell_count {
+            vs.cell_level[i] = CELL_HOLE
+            vs.cell_left[i] = CELL_HOLE
+        }
         try fill_view_stream{ vs, set, manifests }
         vs.skirt = if config.skirts { 2.0 * try measure_coarse_error{ land, heap } + 1.0 } else { 0.0 }
         for s at i in statics {
@@ -233,7 +325,7 @@ namespace view {
             try list::push{ list = &vs.statics, item = CellStatic{ cell = k, entity = entities[i], inst = s } }
         }
         if config.trace {
-            try @fmt(&vs.trace, "frame,tick,camera_cx,camera_cy,view_resident,view_peak,view_budget,gpu_mesh,gpu_texture,gpu_blas,gpu_static,gpu_total,nodes_drawn,near_drawn,waiting,jobs,groups,upload_bytes,update_ms,over_budget,evictions,interval_ms,apply_ms,slow_part,gpu_frame_ms,gpu_top,blas_built,blas_triangles,tlas_instances,pending_upload,slow_step\n")
+            try @fmt(&vs.trace, "frame,tick,camera_cx,camera_cy,view_resident,view_peak,view_budget,gpu_mesh,gpu_texture,gpu_blas,gpu_static,gpu_total,nodes_drawn,near_drawn,waiting,jobs,groups,upload_bytes,update_ms,over_budget,evictions,interval_ms,apply_ms,slow_part,gpu_frame_ms,gpu_top,blas_built,blas_triangles,tlas_instances,pending_upload,slow_step,held,level_changes,flips,switches,plan_used,slots,refused,needed_evicted,loads\n")
         }
         return vs
     }

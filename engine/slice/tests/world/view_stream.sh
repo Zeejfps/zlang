@@ -167,9 +167,13 @@ hitch_ok() { awk -v m="$1" -v w="$2" -v o="$3" -v n="$4" 'BEGIN { exit !(m > 0 &
 budget=$(awk -F, 'NR == 2 { print $7 }' "$logs/road_trace.csv")
 peak=$(awk -F, 'NR > 1 && $6 > p { p = $6 } END { print p + 0 }' "$logs/road_trace.csv")
 cp "$logs/road_trace.csv" "$out/road_trace.csv" 2> /dev/null
-# The GPU total at the outpost once settled (the first 600 frames' most) against the end's, back there.
-start_total=$(awk -F, 'NR > 1 && NR <= 601 && $12 > p { p = $12 } END { print p + 0 }' "$logs/road_trace.csv")
-end_total=$(awk -F, 'END { print $12 }' "$logs/road_trace.csv")
+# The GPU total at the outpost once settled (the first 600 frames' most) against the end's, back
+# there, less the view's cache (its manager's resident bytes nobody holds: $5 - $32, held): the
+# cache fills what the budget leaves and is evicted on demand, so it grows over the road by design
+# (with the 352 MiB terrain budget, 255 MB resident at the start, 311 MB at the end); a leak is in
+# what is held or outside the view's manager.
+start_total=$(awk -F, 'NR > 1 && NR <= 601 && $12 - ($5 - $32) > p { p = $12 - ($5 - $32) } END { print p + 0 }' "$logs/road_trace.csv")
+end_total=$(awk -F, 'END { print $12 - ($5 - $32) }' "$logs/road_trace.csv")
 # Simulation ticks that blocked on the builder or a read since `stream mark` (stream waits + catch-ups):
 # limit 2 in real time; control: the same road headless (ticks outrun the builder thread).
 read_blocked() { grep -o "stream since mark: [0-9]* ticks, [0-9]* stream waits, [0-9]* catch-ups" "$logs/$1.log" | tail -1 | awk '{ print $6 + $9 }'; }
@@ -177,7 +181,7 @@ blocked=$(read_blocked road)
 leak_ok() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(b <= a * 1.02) }'; }
 if [ $r_exit = 0 ] && validation_ok "$logs/road.log" && [ -n "$median" ] && hitch_ok "$median" "$worst" "$over" "$count" \
     && [ "${peak:-0}" -le "${budget:-0}" ] && leak_ok "$start_total" "$end_total" && [ "${blocked:-99}" -le 2 ]; then
-    pass "view_stream road" "$count frames at 1280x720: median $median ms, worst $worst ms, $over over 1.5x the median (limits: worst 2x, 0.5 % over 1.5x); $(grep -o 'longest parts: .*' "$logs/road.log" | tail -1); view resident peak $peak of $budget B (curve $out/road_trace.csv); GPU total at the outpost $start_total B, back there $end_total B; $(grep -o 'frames drawing a coarser level for want of one not ready [0-9]*, frames with a hole [0-9]*' "$logs/road.log" | tail -1); simulation ticks blocked since the start (waits + catch-ups) $blocked (limit 2; $(grep -o 'stream waits [0-9]* ticks, catch-ups [0-9]* ticks ([^)]*)' "$logs/road.log" | tail -1) with the start's priming); $(validated "$logs/road.log")"
+    pass "view_stream road" "$count frames at 1280x720: median $median ms, worst $worst ms, $over over 1.5x the median (limits: worst 2x, 0.5 % over 1.5x); $(grep -o 'longest parts: .*' "$logs/road.log" | tail -1); view resident peak $peak of $budget B (curve $out/road_trace.csv); GPU total less the view's cache at the outpost $start_total B, back there $end_total B; $(grep -o 'frames drawing a coarser level for want of one not ready [0-9]*, frames with a hole [0-9]*' "$logs/road.log" | tail -1); simulation ticks blocked since the start (waits + catch-ups) $blocked (limit 2; $(grep -o 'stream waits [0-9]* ticks, catch-ups [0-9]* ticks ([^)]*)' "$logs/road.log" | tail -1) with the start's priming); $(validated "$logs/road.log")"
 else
     fail "view_stream road" "$logs/road.log, road_trace.csv; $frames_line; peak $peak of $budget; GPU $start_total -> $end_total"
 fi
@@ -186,12 +190,15 @@ sed -n '1,/goto_pos 1 0 102 78/p' "$tests/view_stream_road.script" > "$logs/road
 run_game road_inline --size 1280x720 --script "$logs/road_short.script" --view-inline --frame-trace "$logs/road_inline_frames.csv"
 li=$(read_frames road_inline)
 ci=$(($(wc -l < "$logs/road_inline_frames.csv") - 1))
-run_game road_noevict --headless --view-evict off --script "$tests/view_stream_shots.script" --view-trace "$logs/noevict_trace.csv"
+# Eviction off under the old 288 MiB (terrain 256): the shots' sites want more than that, not more
+# than the default 352 (friction/world_flicker.md 1), so the control runs at the smaller budget.
+run_game road_noevict --headless --view-evict off --view-budget-mb 288 --script "$tests/view_stream_shots.script" --view-trace "$logs/noevict_trace.csv"
 ne_peak=$(awk -F, 'NR > 1 && $6 > p { p = $6 } END { print p + 0 }' "$logs/noevict_trace.csv")
+ne_budget=$(awk -F, 'NR == 2 { print $7 }' "$logs/noevict_trace.csv")
 run_game road_headless --headless --script "$tests/view_stream_road.script"
 hb=$(read_blocked road_headless)
-if ! hitch_ok $(echo "$li" | awk '{print $4, $7, $12}') "$ci" && [ "${ne_peak:-0}" -gt "${budget:-0}" ] && [ "${hb:-0}" -gt 2 ]; then
-    pass "view_stream road controls" "jobs on the frame thread: $(echo "$li" | grep -o 'median.*'): FAIL; eviction off: resident peak $ne_peak of $budget B: FAIL; headless (ticks outrun the builder): $hb ticks blocked: FAIL"
+if ! hitch_ok $(echo "$li" | awk '{print $4, $7, $12}') "$ci" && [ "${ne_peak:-0}" -gt "${ne_budget:-0}" ] && [ "${hb:-0}" -gt 2 ]; then
+    pass "view_stream road controls" "jobs on the frame thread: $(echo "$li" | grep -o 'median.*'): FAIL; eviction off: resident peak $ne_peak of $ne_budget B: FAIL; headless (ticks outrun the builder): $hb ticks blocked: FAIL"
 else
     fail "view_stream road controls" "$logs/road_inline.log, road_noevict.log; inline: $li; no eviction peak $ne_peak"
 fi

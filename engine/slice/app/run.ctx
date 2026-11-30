@@ -133,7 +133,7 @@ namespace app {
             debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, reactive = opts.reactive,
             upload_budget = opts.upload_budget, ..
         } }
-        let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &threads, &world, &sync, &trace, &run, &r, &h, opts, set, manifests, &scratch, &frames }
+        let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &threads, &world, &sync, &trace, &run, &r, &h, opts, set, manifests, &scratch, &frames, t_start }
         render::destroy{ &r }
         let v = render::count_validation_errors{ r }
         if v.on { _ = @fmt(&io, "validation: {} errors, {} warnings\n", v.errors, v.warnings) }
@@ -146,7 +146,7 @@ namespace app {
     fn run_drawn {
         mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut threads: Threads, mut world: game::World, mut sync: Sync, mut trace: Trace,
         mut run: Runner, mut r: render::Renderer, mut h: heap::Heap, opts: Options, set: data::RecordSet, manifests: data::RecordSet,
-        mut scratch: arena::Arena, mut frames: arena::Arena,
+        mut scratch: arena::Arena, mut frames: arena::Arena, t_start: u64,
     } -> !i32 {
         // The records' GLB models (a record without one: its primitive parts), loaded once; the
         // terrain, scatter and static entities stream with the camera (view/stream.ctx), built on
@@ -178,7 +178,7 @@ namespace app {
             heap = &h, reader = sync.land.reader, builder = view_builder, set, manifests, land = sync.land, statics = list::items{ list = assets.statics }, entities = list::items{ list = assets.static_entities },
             config = view::ViewConfig{
                 budget = opts.view_budget - @min(opts.model_budget, opts.view_budget / 4), evict = opts.view_evict, inline_jobs = opts.view_inline, trace = opts.view_trace != null,
-                near = opts.view_near, skirts = opts.view_skirts, scatter = opts.view_scatter, node_stride = opts.view_node_stride, max_error_px = opts.view_error, ..
+                near = opts.view_near, skirts = opts.view_skirts, scatter = opts.view_scatter, node_stride = opts.view_node_stride, max_error_px = opts.view_error, guard = opts.view_guard, ..
             },
         }
         defer view::free_view_stream{ vs }
@@ -191,14 +191,20 @@ namespace app {
         defer view::free_model_stream{ ms = models }
         assets.models = models
         let t_view = clock::read_monotonic{ &clock }
-        let primed = try view::settle_view_stream{ &r, &clock, assets, world, land = sync.land, scratch = &frames, most = 4000 }
+        let primed = try view::settle_view_start{ &r, &clock, assets, world, land = sync.land, scratch = &frames, most = 4000 }
         view::reset_view_stats{ vs }
         view::reset_model_stats{ assets }
-        _ = @fmt(&io, "view: stream: {} frames until the start was whole, {:.1} ms; {} jobs; skirts {:.1} m\n",
-            primed, @as(f64, clock::read_monotonic{ &clock } - t_view) / 1000000.0, vs.stats.jobs, vs.skirt)
+        _ = @fmt(&io, "view: stream: {} frames until the start was playable (guard {}), {:.1} ms; {} jobs; skirts {:.1} m\n",
+            primed, if vs.config.guard { "on" } else { "off" }, @as(f64, clock::read_monotonic{ &clock } - t_view) / 1000000.0, vs.stats.jobs, vs.skirt)
+        // From the program's start (records, terrain store, physics ring, renderer, models, the
+        // view): the start-up check's number (tests/world/flicker.sh).
+        _ = @fmt(&io, "slice: playable {:.1} ms after the start\n", ms_between{ a = t_start, b = clock::read_monotonic{ &clock } })
         let gfx = Gfx{ r = &r, assets = &assets, no_hud = opts.no_hud, headless = opts.headless, cracks = opts.no_hud and opts.debug_view == render::DebugView::albedo }
         let result = run_drawn_loop{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, gfx, opts, &scratch, &frames }
         view::print_view_stats{ &io, vs = vs.* }
+        let ms_end = stream::get_stats{ m = vs.manager }
+        _ = @fmt(&io, "view: start: playable after {} frames; whole after {} frames, {:.1} ms from the start (0: never); after it {} loads, {} evictions\n",
+            primed, vs.stats.whole_frame, vs.stats.whole_ms, if vs.stats.whole_frame > 0 { ms_end.loads - vs.stats.whole_loads } else { 0 }, if vs.stats.whole_frame > 0 { ms_end.evictions - vs.stats.whole_evictions } else { 0 })
         view::print_model_stats{ &io, assets }
         if opts.model_trace is some{ value = path } {
             make_parent_dirs{ &fs, path }

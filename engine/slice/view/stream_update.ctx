@@ -28,6 +28,34 @@ namespace view {
         return @max(abs_i32{ x = c.cx - vs.camera_cx }, abs_i32{ x = c.cy - vs.camera_cy })
     }
 
+    // The ring around the near ring's centre: what is drawn by it (the near terrain within
+    // NEAR_RING, the scatter groups' detail). Guard off: find_ring.
+    fn find_near_ring { vs: ViewStream, ci: u32 } -> i32 {
+        let c = vs.cells[ci]
+        return @max(abs_i32{ x = c.cx - vs.near_cx }, abs_i32{ x = c.cy - vs.near_cy })
+    }
+
+    // The near ring's centre follows the camera's cell once the eye is NEAR_STICK past the
+    // centre cell's border (the larger axis); at once after a cut, at the start and for a shot
+    // (near_reset: a shot is a function of its eye). Why: drawn by the camera's cell, walking
+    // back and forth over a border swapped three cells between the near terrain and the far
+    // colour at every crossing (the flicker check's border segment: 6 cells flipped a crossing).
+    // The cells it keeps drawn are within is_near_kept's margin, so their meshes are already kept.
+    const NEAR_STICK: f32 = 16.0
+
+    fn update_near_centre { mut vs: ViewStream, cut: bool } {
+        let corner = world::Pos{ cx = vs.near_cx, cy = vs.near_cy, x = 0.0, y = 0.0, z = 0.0 }
+        let d = world::delta_pos{ a = vs.eye, b = corner }
+        let side = world::CELL_SIZE
+        let ox = @max(@max(-d.x, d.x - side), 0.0)
+        let oy = @max(@max(-d.y, d.y - side), 0.0)
+        if not vs.config.guard or cut or vs.near_reset or @max(ox, oy) > NEAR_STICK {
+            vs.near_cx = vs.camera_cx
+            vs.near_cy = vs.camera_cy
+            vs.near_reset = false
+        }
+    }
+
     // The view acquires or releases asset `id` (once each way).
     fn hold_asset { mut vs: ViewStream, id: stream::AssetId, want: bool } {
         if id.index == NO_ASSET { return }
@@ -59,7 +87,8 @@ namespace view {
         eye: world::Pos, fov_y: f32, height_px: u32,
     } -> ! {
         let t0 = clock::read_monotonic{ &clock }
-        if vs.frame > 0 and math::vec3::length{ v = world::delta_pos{ a = eye, b = vs.eye } } >= 100.0 {
+        let cut = vs.frame > 0 and math::vec3::length{ v = world::delta_pos{ a = eye, b = vs.eye } } >= 100.0
+        if cut {
             vs.stats.cuts = vs.stats.cuts + 1
             vs.stats.cut_frames = 1
             vs.stats.cut_start_ns = t0
@@ -73,6 +102,7 @@ namespace view {
         vs.camera_cx = eye.cx
         vs.camera_cy = eye.cy
         vs.eye = eye
+        update_near_centre{ &vs, cut }
         vs.stats.inline_ms = 0.0
         vs.stats.step_ms = 0.0
         vs.stats.slow_step = "-"
@@ -120,6 +150,14 @@ namespace view {
         vs.stats.update_ms_most = @max(vs.stats.update_ms_most, ms)
         vs.stats.frames = vs.stats.frames + 1
         vs.stats.peak = stream::get_stats{ m = vs.manager }.peak
+        vs.stats.held = stream::count_held_bytes{ m = vs.manager }
+        vs.stats.held_most = @max(vs.stats.held_most, vs.stats.held)
+        if vs.stats.whole_frame == 0 and vs.stats.start_ns > 0 and is_view_settled{ vs, r } {
+            vs.stats.whole_frame = vs.stats.frames
+            vs.stats.whole_ms = @as(f64, clock::read_monotonic{ &clock } - vs.stats.start_ns) / 1000000.0
+            vs.stats.whole_loads = stream::get_stats{ m = vs.manager }.loads
+            vs.stats.whole_evictions = stream::get_stats{ m = vs.manager }.evictions
+        }
         if vs.config.trace { try write_view_trace_line{ &vs, &r, tick = game::find_tick{ world } } }
     }
 
@@ -152,7 +190,9 @@ namespace view {
             for c at i in vs.cells {
                 if wanted >= SCATTER_JOBS { break }
                 let ci = @as(u32, i)
-                if find_ring{ vs, ci } != d or c.scatter_done or c.scatter_wanted or c.scatter_job { continue }
+                // By the nearer of the camera's ring and the near ring's centre's: the groups are
+                // drawn by the centre's (update_cell_groups).
+                if @min(find_ring{ vs, ci }, find_near_ring{ vs, ci }) != d or c.scatter_done or c.scatter_wanted or c.scatter_job { continue }
                 vs.cells[i].scatter_wanted = true
                 wanted = wanted + 1
                 let n = find_neighbourhood{ vs, ci, out = around[..] }
@@ -161,6 +201,34 @@ namespace view {
             d = d + 1
         }
         for n at i in vs.nodes { if n.node.level >= KEPT_LEVEL { want_node[i] = true } }
+        if vs.config.guard {
+            // The last plan (its splits and their children) and what the last frame drew or split
+            // through: held, so nothing a frame draws, or descends through to draw, is evicted;
+            // the plan's size was fitted to the budget (find_plan_slots).
+            for i in 0..vs.nodes.len {
+                if not vs.plan_split[i] and not vs.walk_split[i] { continue }
+                want_node[i] = true
+                let n = vs.nodes[i].node
+                if n.level == 0 { continue }
+                for k in 0..4 {
+                    let child = render::TerrainNode{ level = n.level - 1, x = n.x * 2 + (k % 2), y = n.y * 2 + (k / 2) }
+                    want_node[render::find_node_index{ tree = vs.tree, node = child }] = true
+                }
+            }
+            for node in vs.drawn[..@min(@as(usize, vs.selection.drawn), vs.drawn.len)] { want_node[render::find_node_index{ tree = vs.tree, node }] = true }
+            for i in 0..vs.nodes.len {
+                let n = vs.nodes[i]
+                let level0_cell = if n.node.level == 0 { want_cell[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))] } else { false }
+                vs.node_wanted[i] = want_node[i]
+                hold_asset{ &vs, id = n.heights, want = want_node[i] or level0_cell }
+                hold_asset{ &vs, id = n.far, want = want_node[i] }
+            }
+            for c at i in vs.cells {
+                hold_asset{ &vs, id = c.materials, want = want_cell[i] }
+                hold_asset{ &vs, id = c.blend, want = want_cell[i] }
+            }
+            return
+        }
         let sel = vs.selection
         // The drawn nodes and their ancestors (what draws there while a node comes back); near
         // the budget (KEPT_HEADROOM), the drawn nodes alone: ancestors below the kept levels
@@ -184,6 +252,7 @@ namespace view {
         for i in 0..vs.nodes.len {
             let n = vs.nodes[i]
             let level0_cell = if n.node.level == 0 { want_cell[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))] } else { false }
+            vs.node_wanted[i] = want_node[i] or level0_cell
             hold_asset{ &vs, id = n.heights, want = want_node[i] or level0_cell }
             hold_asset{ &vs, id = n.far, want = want_node[i] }
         }
@@ -212,6 +281,7 @@ namespace view {
                 evict{ id } => {
                     vs.stats.evictions = vs.stats.evictions + 1
                     let ref = map::get{ m = vs.refs, key = id.index } ifnull { continue }
+                    if (ref.what == REF_NODE_HEIGHTS or ref.what == REF_NODE_FAR) and vs.needed[ref.unit] { vs.stats.needed_evicted = vs.stats.needed_evicted + 1 }
                     match ref.what {
                         1 => {
                             let n = &vs.nodes[ref.unit]
@@ -253,6 +323,30 @@ namespace view {
         }
         stream::confirm_resident{ m = &vs.manager, id = n.heights, resident_bytes = bytes, keep_bytes = keep }
         if not keep { vs.nodes[ni].heights_bytes = slice::empty(u8){} }
+        note_unit_costs{ &vs, r, ni }
+    }
+
+    // The units' measured GPU bytes against the plan's costs (find_plan_slots): a node's mesh and
+    // far colour, a near cell's mesh and index map. One over its cost is counted (cost_overruns:
+    // the flicker check fails it).
+    fn note_unit_costs { mut vs: ViewStream, r: render::Renderer, ni: u32 } {
+        let n = vs.nodes[ni]
+        let mut node: u64 = 0
+        if n.mesh is some{ value = m } { node = node + render::find_mesh_bytes{ r, id = m } }
+        if n.texture is some{ value = t } { node = node + render::find_texture_bytes{ r, id = t } }
+        if node > vs.stats.node_most {
+            vs.stats.node_most = node
+            if node > NODE_BUILT_COST { vs.stats.cost_overruns = vs.stats.cost_overruns + 1 }
+        }
+        if n.node.level != 0 { return }
+        let c = vs.cells[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))]
+        let mut near: u64 = 0
+        if c.near_mesh is some{ value = m } { near = near + render::find_mesh_bytes{ r, id = m } }
+        if c.near_texture is some{ value = t } { near = near + render::find_texture_bytes{ r, id = t } }
+        if near > vs.stats.near_cell_most {
+            vs.stats.near_cell_most = near
+            if near > NEAR_CELL_COST { vs.stats.cost_overruns = vs.stats.cost_overruns + 1 }
+        }
     }
 
     // ---- jobs
@@ -290,7 +384,9 @@ namespace view {
         for i in 0..vs.nodes.len {
             if count_jobs{ vs } >= VIEW_JOBS { return }
             let n = vs.nodes[i]
-            if not vs.held[n.heights.index] and not vs.held[n.far.index] { continue }
+            // Guard on: a mesh only for a node held as one (a cell's heights held for its
+            // neighbour's scatter or near job needn't become a node mesh the plan didn't count).
+            if not vs.node_wanted[i] { continue }
             if n.mesh == null and not n.mesh_job and n.heights_bytes.len > 0 {
                 let job = try make_job{ &vs, kind = JOB_NODE_MESH, unit = @as(u32, i) }
                 job.heights = n.heights_bytes
@@ -317,7 +413,7 @@ namespace view {
             if count_jobs{ vs } >= VIEW_JOBS { return }
             let ci = @as(u32, i)
             let c = vs.cells[i]
-            if not vs.config.near or find_ring{ vs, ci } > NEAR_RING or c.near_mesh != null or c.near_job { continue }
+            if not vs.config.near or (find_ring{ vs, ci } > NEAR_RING and find_near_ring{ vs, ci } > NEAR_RING) or c.near_mesh != null or c.near_job { continue }
             if not is_near_kept{ vs, ci } { continue }
             let n = find_neighbourhood{ vs, ci, out = around[..] }
             let mut ready = true
@@ -474,6 +570,7 @@ namespace view {
             t = note_part{ &vs, &clock, name = "color_material", since = t }
             let far = vs.nodes[job.unit].far
             stream::confirm_resident{ m = &vs.manager, id = far, resident_bytes = render::find_texture_bytes{ r, id = texture }, keep_bytes = false }
+            note_unit_costs{ &vs, r, ni = job.unit }
             _ = note_part{ &vs, &clock, name = "color_confirm", since = t }
             vs.nodes[job.unit].far_bytes = slice::empty(u8){}
         } else if job.kind == JOB_NEAR {
@@ -557,7 +654,7 @@ namespace view {
 
     fn free_kept_near_cells { mut vs: ViewStream, mut r: render::Renderer } -> ! {
         for i in 0..vs.cells.len {
-            if vs.cells[i].near_mesh != null and find_ring{ vs, ci = @as(u32, i) } > NEAR_RING { try free_near_cell{ &vs, &r, ci = @as(u32, i) } }
+            if vs.cells[i].near_mesh != null and find_ring{ vs, ci = @as(u32, i) } > NEAR_RING and find_near_ring{ vs, ci = @as(u32, i) } > NEAR_RING { try free_near_cell{ &vs, &r, ci = @as(u32, i) } }
         }
     }
 
@@ -587,7 +684,7 @@ namespace view {
         find_statics_keys{ &vs, world }
         for i in 0..vs.cells.len {
             let ci = @as(u32, i)
-            let d = find_ring{ vs, ci }
+            let d = find_near_ring{ vs, ci }
             let c = vs.cells[i]
             if d > SCATTER_RING {
                 if c.group is some{ value = g } {
@@ -661,6 +758,10 @@ namespace view {
         let n = vs.nodes[ni]
         let m = n.mesh ifnull { return false }
         let t = n.texture ifnull { return false }
+        // Guard on: not a node the manager evicted this frame (confirm_resident makes room after
+        // the frame's holds; its mesh is freed when the event is drained, next frame): drawn now,
+        // it would be gone the next.
+        if vs.config.guard and (stream::get_state{ m = vs.manager, id = n.heights } != stream::State::resident or stream::get_state{ m = vs.manager, id = n.far } != stream::State::resident) { return false }
         return n.material != null and render::is_mesh_traced{ r, id = m } and render::is_texture_ready{ r, id = t }
     }
 
@@ -678,16 +779,20 @@ namespace view {
         for i in 0..vs.nodes.len { vs.ready[i] = is_node_ready{ vs, r, ni = i } }
         let mut near_wanted: u32 = 0
         for i in 0..vs.cells.len {
-            let d = find_ring{ vs, ci = @as(u32, i) }
-            // Drawn within NEAR_RING only, a pure function of the eye: a cell kept past it (the
-            // margin, is_near_kept) waits unseen, so a picture doesn't depend on where the
-            // camera was before (the shot rule; friction/world_view_stream.md 2).
-            vs.near[i] = d <= NEAR_RING and is_near_ready{ vs, r, ci = i }
+            let d = find_near_ring{ vs, ci = @as(u32, i) }
+            // Drawn within NEAR_RING of the near ring's centre only (the camera's cell, guard off;
+            // with it, the shot's eye's: near_reset), so a shot's picture doesn't depend on where
+            // the camera was before (the shot rule; friction/world_view_stream.md 2).
+            vs.near[i] = (d <= NEAR_RING or is_near_held_on{ vs, ci = @as(u32, i) }) and is_near_ready{ vs, r, ci = i }
             if vs.config.near and d <= NEAR_RING and not vs.near[i] { near_wanted = near_wanted + 1 }
         }
-        let view = render::TerrainLodView{ eye, fov_y, height_px, max_error_px = vs.config.max_error_px }
         let mut sel = render::TerrainSelection{ .. }
+        if vs.config.guard {
+            sel = select_guarded_nodes{ &vs, eye, fov_y }
+        }
+        let view = render::TerrainLodView{ eye, fov_y, height_px, max_error_px = vs.config.max_error_px }
         for pass in 0..3 {
+            if vs.config.guard { break }
             let table = render::TerrainLodTable{ errors = vs.errors, low = vs.low, high = vs.high, ready = vs.ready, near = vs.near }
             sel = render::select_terrain_nodes{ tree = vs.tree, table, view, drawn = vs.drawn, waiting = vs.waiting }
             if sel.overlaps == 0 { break }
@@ -727,6 +832,180 @@ namespace view {
         vs.stats.unready_drawn = unready
         if sel.waiting > 0 or near_wanted > 0 { vs.stats.coarse_frames = vs.stats.coarse_frames + 1 }
         if unready > 0 and sel.drawn == unready { vs.stats.hole_frames = vs.stats.hole_frames + 1 }
+        slice::copy(bool){ dst = vs.near_before, src = vs.near }
+        mark_needed_nodes{ &vs }
+        track_cell_levels{ &vs }
+    }
+
+    // Guard on: a cell the near terrain drew last frame stays drawn while it is kept (within
+    // NEAR_MARGIN past the near ring: is_near_kept), though the near ring's centre moved on.
+    // Why: entering by the centre's ring and leaving by the same ring, a cell the path passes by
+    // its corner (the road at 30 m/s) came to full detail and left it 1.3 s later: a flip. Under
+    // budget pressure free_kept_near_cells may still free it: one step to its far node.
+    fn is_near_held_on { vs: ViewStream, ci: u32 } -> bool {
+        return vs.config.guard and vs.near_before[ci] and is_near_kept{ vs, ci }
+    }
+
+    // ---- the flicker guard (render/terrain_lod.ctx, the planned selection)
+
+    // What the plan may hold, in node slots: the budget less what is held whatever the plan (the
+    // near cells, the tile ring's tiles and level-0 nodes, the kept levels, the scatter cells'
+    // tiles, the headroom), over a node's cost. Costs are stated, not measured as they come, so
+    // the plan is a function of the eye (the shot rule). Measured at 1280 x 720 to 2560 x 1440
+    // (print_view_stats: units):
+    //   NODE_COST         a node's mesh (65 x 65 with skirts, meshlets, its BLAS compacted) and far
+    //                     colour (129 x 129, mips): 0.64 MiB on average resident
+    //   NODE_BUILT_COST   the same before its BLAS is compacted (accounted at its build size for a
+    //                     frame or a few): 1.04 MiB at most; PLAN_HEADROOM covers the difference
+    //                     for the nodes in flight (the start's peak is 12 MB over its steady held set)
+    //   NEAR_CELL_COST    a near cell's mesh (257 x 257, meshlets, BLAS) and index map: 13.5 MiB at most
+    //   CELL_TILE_COST    a cell's heights (kept), materials and blend: 330 909 file bytes
+    // The near cells are the 3 x 3 drawn (cells kept past the ring are freed first under pressure:
+    // free_kept_near_cells); the tiles the 5 x 5 tile ring and 15 cells of the scatter jobs'
+    // neighbourhoods (SCATTER_JOBS cells, 5 new each at most). A unit over its cost (the as-built
+    // one for nodes) is counted: the flicker check requires none.
+    const NODE_COST: u64 = 786432
+    const NODE_BUILT_COST: u64 = 1179648
+    const NEAR_CELL_COST: u64 = 14680064
+    const CELL_TILE_COST: u64 = 340000
+    const NEAR_CELLS_HELD: u64 = 9
+    const TILE_CELLS_HELD: u64 = 40
+    const PLAN_HEADROOM: u64 = 33554432
+
+    fn find_plan_slots { vs: ViewStream, free: u32 } -> u32 {
+        let fixed = NEAR_CELLS_HELD * NEAR_CELL_COST + TILE_CELLS_HELD * CELL_TILE_COST + @as(u64, free) * NODE_COST + PLAN_HEADROOM
+        if fixed >= vs.config.budget { return 0 }
+        return @as(u32, @min((vs.config.budget - fixed) / NODE_COST, 0xFFFFFFFF))
+    }
+
+    // The plan for this eye within the budget, then the walk that draws it; a near cell a drawn
+    // coarser node still covers isn't drawn (as select_view_nodes's unguarded passes).
+    fn select_guarded_nodes { mut vs: ViewStream, eye: world::Pos, fov_y: f32 } -> render::TerrainSelection {
+        // Held whatever the plan, so free to it: the kept levels, the tile ring's level-0 nodes.
+        let mut free: u32 = 0
+        for i in 0..vs.nodes.len {
+            let n = vs.nodes[i].node
+            vs.free[i] = n.level >= KEPT_LEVEL
+            if n.level == 0 {
+                let ci = @as(u32, @as(i32, n.y) * vs.side + @as(i32, n.x))
+                if find_ring{ vs, ci } <= TILE_RING { vs.free[i] = true }
+            }
+            if vs.free[i] { free = free + 1 }
+        }
+        for i in 0..vs.cells.len { vs.near_wanted[i] = vs.config.near and (find_near_ring{ vs, ci = @as(u32, i) } <= NEAR_RING or is_near_held_on{ vs, ci = @as(u32, i) }) }
+        let config = render::TerrainPlanConfig{ slots = find_plan_slots{ vs, free }, merge_ratio = vs.config.merge_ratio, switches_most = vs.config.switches_most }
+        // The error at ERROR_LINES of output, whatever the window's (stream.ctx, ERROR_LINES).
+        let view = render::TerrainLodView{ eye, fov_y, height_px = vs.config.error_lines, max_error_px = vs.config.max_error_px }
+        slice::copy(bool){ dst = vs.plan_before, src = vs.plan_split }
+        let table0 = render::TerrainLodTable{ errors = vs.errors, low = vs.low, high = vs.high, ready = vs.ready, near = vs.near }
+        let plan = render::plan_terrain_nodes{
+            tree = vs.tree, table = table0, view, config, before = vs.plan_before, free = vs.free, near = vs.near_wanted, split = vs.plan_split,
+            scratch = render::TerrainPlanScratch{ frontier = vs.frontier, priority = vs.priority },
+        }
+        vs.stats.slots = config.slots
+        vs.stats.plan_used = plan.used
+        vs.stats.plan_used_most = @max(vs.stats.plan_used_most, plan.used)
+        vs.stats.refused = plan.refused
+        if plan.refused > 0 { vs.stats.refused_frames = vs.stats.refused_frames + 1 }
+        let mut sel = render::TerrainSelection{ .. }
+        for pass in 0..3 {
+            let table = render::TerrainLodTable{ errors = vs.errors, low = vs.low, high = vs.high, ready = vs.ready, near = vs.near }
+            sel = render::select_planned_nodes{
+                tree = vs.tree, table, plan = vs.plan_split, drawn_before = vs.walk_before, walked = vs.walk_split, config,
+                drawn = vs.drawn, waiting = vs.waiting, &vs.walk,
+            }
+            if sel.overlaps == 0 { break }
+            for node in vs.drawn[..@min(@as(usize, sel.drawn), vs.drawn.len)] {
+                if node.level == 0 { continue }
+                let step = @as(u32, 1) << node.level
+                for y in node.y * step..(node.y + 1) * step {
+                    for x in node.x * step..(node.x + 1) * step { vs.near[@as(usize, y) * @as(usize, vs.side) + @as(usize, x)] = false }
+                }
+            }
+            _ = pass
+        }
+        slice::copy(bool){ dst = vs.walk_before, src = vs.walk_split }
+        vs.stats.switches = vs.walk.switches
+        vs.stats.switches_most = @max(vs.stats.switches_most, vs.walk.switches)
+        vs.stats.deferred = vs.stats.deferred + @as(u64, vs.walk.deferred)
+        return sel
+    }
+
+    // The mean bytes the manager accounts to a node now (its mesh and far colour, a level-0 node
+    // without its near cell and kept heights): what NODE_COST states.
+    fn find_node_mean { vs: ViewStream } -> u64 {
+        let mut bytes: u64 = 0
+        let mut count: u64 = 0
+        for n in vs.nodes {
+            if n.mesh == null or n.texture == null or n.node.level == 0 { continue }
+            bytes = bytes + stream::get_asset{ m = vs.manager, id = n.heights }.accounted + stream::get_asset{ m = vs.manager, id = n.far }.accounted
+            count = count + 1
+        }
+        return if count > 0 { bytes / count } else { 0 }
+    }
+
+    // What this frame drew or split through (its drawn nodes, the near cells, and their
+    // ancestors): an eviction of one of them before the next frame's holds is counted
+    // (needed_evicted), whatever the guard.
+    fn mark_needed_nodes { mut vs: ViewStream } {
+        for i in 0..vs.needed.len { vs.needed[i] = false }
+        for node in vs.drawn[..@min(@as(usize, vs.selection.drawn), vs.drawn.len)] { mark_node_up{ &vs, node } }
+        for c at i in vs.cells {
+            if vs.near[i] { mark_node_up{ &vs, node = render::TerrainNode{ level = 0, x = @as(u32, c.cx - vs.min_cx), y = @as(u32, c.cy - vs.min_cy) } } }
+        }
+    }
+
+    fn mark_node_up { mut vs: ViewStream, node: render::TerrainNode } {
+        let mut up = node
+        while true {
+            vs.needed[render::find_node_index{ tree = vs.tree, node = up }] = true
+            if up.level + 1 >= vs.tree.levels { break }
+            up = render::TerrainNode{ level = up.level + 1, x = up.x / 2, y = up.y / 2 }
+        }
+    }
+
+    // Each cell's drawn level this frame (the near terrain CELL_NEAR, a node's level, CELL_HOLE
+    // where nothing ready covers it); a change is counted, and a flip: a cell back to the level
+    // it left, under FLIP_FRAMES after leaving it and with the eye under FLIP_REACH from where it
+    // was then (detail swapped and swapped back while the view stayed: what the eye sees as
+    // flicker). Why the reach: at 30 m/s a cell the road passes by its corner comes to full
+    // detail and leaves it 1.7 s and 50 m later, a transition, not a flicker; standing, turning
+    // or going back and forth over a border, the eye stays within it.
+    const CELL_NEAR: u8 = 254
+    const CELL_HOLE: u8 = 255
+    const FLIP_FRAMES: u64 = 240
+    const FLIP_REACH: f32 = 32.0
+
+    fn track_cell_levels { mut vs: ViewStream } {
+        let cells = vs.cells.len
+        for i in 0..cells { vs.level_now[i] = CELL_HOLE }
+        for node in vs.drawn[..@min(@as(usize, vs.selection.drawn), vs.drawn.len)] {
+            if not vs.ready[render::find_node_index{ tree = vs.tree, node }] { continue }
+            let step = @as(u32, 1) << node.level
+            for y in node.y * step..(node.y + 1) * step {
+                for x in node.x * step..(node.x + 1) * step { vs.level_now[@as(usize, y) * @as(usize, vs.side) + @as(usize, x)] = @as(u8, node.level) }
+            }
+        }
+        for i in 0..cells { if vs.near[i] { vs.level_now[i] = CELL_NEAR } }
+        let frame = @as(u64, vs.frame)
+        let mut changes: u32 = 0
+        let mut flips: u32 = 0
+        for i in 0..cells {
+            let level = vs.level_now[i]
+            if level == vs.cell_level[i] { continue }
+            changes = changes + 1
+            if level == vs.cell_left[i] and frame - vs.cell_changed[i] <= FLIP_FRAMES
+                and math::vec3::length{ v = world::delta_pos{ a = vs.eye, b = vs.cell_eye[i] } } < FLIP_REACH { flips = flips + 1 }
+            vs.cell_left[i] = vs.cell_level[i]
+            vs.cell_level[i] = level
+            vs.cell_changed[i] = frame
+            vs.cell_eye[i] = vs.eye
+        }
+        vs.stats.changes_frame = changes
+        vs.stats.changes_most = @max(vs.stats.changes_most, changes)
+        vs.stats.level_changes = vs.stats.level_changes + @as(u64, changes)
+        vs.stats.flips_frame = flips
+        vs.stats.flips = vs.stats.flips + @as(u64, flips)
     }
 
     fn make_terrain_instance { mesh: render::MeshId, pos: world::Pos } -> render::Instance {
@@ -737,8 +1016,14 @@ namespace view {
     // within NEAR_RING and the scatter groups within SCATTER_RING are in and ready.
     fn is_view_settled { vs: ViewStream, r: render::Renderer } -> bool {
         if vs.selection.waiting > 0 or vs.stats.unready_drawn > 0 or count_jobs{ vs } > 0 { return false }
+        // Guard on: the plan drawn whole (no change put off, no merge waiting for its parent) and
+        // the same as the last frame's.
+        if vs.config.guard {
+            if vs.walk.deferred > 0 or vs.walk.kept_split > 0 { return false }
+            for i in 0..vs.plan_split.len { if vs.plan_split[i] != vs.plan_before[i] { return false } }
+        }
         for c at i in vs.cells {
-            let d = find_ring{ vs, ci = @as(u32, i) }
+            let d = find_near_ring{ vs, ci = @as(u32, i) }
             if vs.config.near and d <= NEAR_RING and not vs.near[i] { return false }
             if d <= SCATTER_RING {
                 if not c.scatter_done { return false }
@@ -756,7 +1041,7 @@ namespace view {
         let mut groups_missing: u32 = 0
         let mut groups_unready: u32 = 0
         for c at i in vs.cells {
-            let d = find_ring{ vs, ci = @as(u32, i) }
+            let d = find_near_ring{ vs, ci = @as(u32, i) }
             if vs.config.near and d <= NEAR_RING and not vs.near[i] { near_missing = near_missing + 1 }
             if d <= SCATTER_RING {
                 if not c.scatter_done { scatter_missing = scatter_missing + 1 }
@@ -785,6 +1070,11 @@ namespace view {
         mut r: render::Renderer, mut clock: Clock, assets: Assets, world: game::World, land: terrain::Loaded, scratch: *mut arena::Arena, most: u32,
     } -> !u32 {
         let vs = assets.stream ifnull { return 0 }
+        // A shot doesn't depend on what came before it: the plan starts without hysteresis (its
+        // last splits forgotten), so the same eye plans the same nodes.
+        for i in 0..vs.plan_split.len { vs.plan_split[i] = false }
+        vs.near_reset = true
+        for i in 0..vs.near_before.len { vs.near_before[i] = false }
         let mut n: u32 = 0
         while n < most {
             try step_view_stream{ &r, &clock, assets, world, land, alpha = 1.0, look = Look{ .. } }
@@ -797,6 +1087,41 @@ namespace view {
         return n
     }
 
+    // The start (app/run.ctx): frames until the player can move: the near cells drawn, nothing
+    // drawn that isn't ready (the kept levels at least: the far terrain coarse, never a hole), the
+    // near ring's scatter and static groups in. The rest streams in during play, coarse meanwhile
+    // (stats.whole_ms: when the view was first whole). Guard off: the whole view first, as before
+    // (settle_view_stream: the start-up check's control).
+    fn settle_view_start {
+        mut r: render::Renderer, mut clock: Clock, assets: Assets, world: game::World, land: terrain::Loaded, scratch: *mut arena::Arena, most: u32,
+    } -> !u32 {
+        let vs = assets.stream ifnull { return 0 }
+        vs.stats.start_ns = clock::read_monotonic{ &clock }
+        if not vs.config.guard { return try settle_view_stream{ &r, &clock, assets, world, land, scratch, most } }
+        let mut n: u32 = 0
+        while n < most {
+            try step_view_stream{ &r, &clock, assets, world, land, alpha = 1.0, look = Look{ .. } }
+            if is_view_playable{ vs = vs.*, r } { return n }
+            let frame = try build_frame{ world, assets, land, alpha = 1.0, look = Look{ .. }, size = render::output_size{ r }, scratch }
+            try render::draw_frame{ &r, frame }
+            arena::reset{ heap = scratch }
+            n = n + 1
+        }
+        return n
+    }
+
+    fn is_view_playable { vs: ViewStream, r: render::Renderer } -> bool {
+        if vs.selection.drawn == 0 or vs.stats.unready_drawn > 0 { return false }
+        for c at i in vs.cells {
+            if find_near_ring{ vs, ci = @as(u32, i) } > NEAR_RING { continue }
+            if vs.config.near and not vs.near[i] { return false }
+            if not c.scatter_done { return false }
+            let g = c.group ifnull { return false }
+            if not render::is_static_group_ready{ r, group = g } { return false }
+        }
+        return true
+    }
+
     // One line at the end of a drawn run.
     fn print_view_stats { mut io: Io, vs: ViewStream } {
         let s = vs.stats
@@ -805,6 +1130,10 @@ namespace view {
             s.frames, ms.peak, vs.config.budget, s.over_budget, ms.loads, ms.evictions, s.jobs, s.job_ms_most, s.near_ms_most, s.node_ms_most, s.scatter_ms_most,
             s.update_ms_most, s.coarse_frames, s.hole_frames)
         _ = @fmt(&io, "view: slowest update step {} {:.3} ms (frame {})\n", s.slow_step_most, s.step_ms_most, s.step_frame_most)
+        // The flicker check's line (tests/world/flicker.sh).
+        _ = @fmt(&io, "view: flicker: guard {}; {} cell level changes, at most {} in a frame; {} flips (a cell back to its level of under {} frames and {:.0} m before); {} evictions of a node the last frame drew or split through; held peak {} of {} B; plan: {} slots, at most {} used, splits refused in {} frames; switches at most {} a frame (limit {}), {} deferred; units: node {} B as built (cost {}; {} B a node resident now), near cell {} B (cost {}), {} over their cost\n",
+            if vs.config.guard { "on" } else { "off" }, s.level_changes, s.changes_most, s.flips, FLIP_FRAMES, FLIP_REACH, s.needed_evicted, s.held_most, vs.config.budget,
+            s.slots, s.plan_used_most, s.refused_frames, s.switches_most, vs.config.switches_most, s.deferred, s.node_most, NODE_BUILT_COST, find_node_mean{ vs }, s.near_cell_most, NEAR_CELL_COST, s.cost_overruns)
         let tm = s.texture_memory
         _ = @fmt(&io, "view: textures: pool {} B ({} blocks added after start-up; {} B free + {} B placed), resident {} B; slowest image creation {:.3} ms, memory placement {:.3} ms, view {:.3} ms\n",
             tm.texture_pool_bytes, tm.texture_pool_grown, tm.texture_pool_free_bytes, tm.texture_pool_placed_bytes, tm.texture_bytes, tm.texture_create_ms_max, tm.texture_place_ms_max, tm.texture_view_ms_max)
@@ -818,6 +1147,15 @@ namespace view {
         vs.stats.hole_frames = 0
         vs.stats.cuts = 0
         vs.stats.cut_frames = 0
+        // The flicker counts are play's: the start's first arrivals (holes filled, levels
+        // refined) aren't flicker.
+        vs.stats.level_changes = 0
+        vs.stats.changes_most = 0
+        vs.stats.flips = 0
+        vs.stats.needed_evicted = 0
+        vs.stats.switches_most = 0
+        vs.stats.deferred = 0
+        vs.stats.refused_frames = 0
     }
 
     // ---- the trace (--view-trace FILE): one line a frame
@@ -834,11 +1172,12 @@ namespace view {
         for p in pt.passes[..pt.count] {
             if p.name == "frame" { gpu_frame = p.ms } else if p.ms > top.ms { top = p }
         }
-        try @fmt(&vs.trace, "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{:.3},{:.3},{}={:.3},{:.3},{}={:.2},{},{},{},{},{}={:.3}\n",
+        try @fmt(&vs.trace, "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{:.3},{:.3},{}={:.3},{:.3},{}={:.2},{},{},{},{},{}={:.3},{},{},{},{},{},{},{},{},{}\n",
             vs.frame, tick, vs.camera_cx, vs.camera_cy, stream::get_resident{ m = vs.manager }, stream::get_stats{ m = vs.manager }.peak, vs.config.budget,
             m.mesh_bytes, m.texture_bytes, m.blas_bytes, m.static_bytes, total, vs.stats.nodes_drawn, vs.stats.near_drawn, vs.stats.waiting,
             count_jobs{ vs }, vs.stats.groups, st.upload_bytes, vs.stats.update_ms, vs.stats.over_budget, vs.stats.evictions,
-            vs.stats.interval_ms, vs.stats.apply_ms, vs.stats.slow_part, vs.stats.slow_ms, gpu_frame, top.name, top.ms, st.blas_built, st.blas_triangles, st.tlas_instances, st.upload_pending, vs.stats.slow_step, vs.stats.step_ms)
+            vs.stats.interval_ms, vs.stats.apply_ms, vs.stats.slow_part, vs.stats.slow_ms, gpu_frame, top.name, top.ms, st.blas_built, st.blas_triangles, st.tlas_instances, st.upload_pending, vs.stats.slow_step, vs.stats.step_ms,
+            vs.stats.held, vs.stats.changes_frame, vs.stats.flips_frame, vs.stats.switches, vs.stats.plan_used, vs.stats.slots, vs.stats.refused, vs.stats.needed_evicted, stream::get_stats{ m = vs.manager }.loads)
     }
 
     fn write_view_trace { mut fs: Fs, vs: ViewStream, path: []u8 } -> ! {
@@ -870,6 +1209,14 @@ namespace view {
         _ = alloc::resize(u64, heap::Heap){ realloc = heap::alloc, heap, mem = vs.static_keys, count = 0 }
         _ = alloc::resize(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap, mem = vs.drawn, count = 0 }
         _ = alloc::resize(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap, mem = vs.waiting, count = 0 }
+        for b in [vs.plan_split, vs.plan_before, vs.walk_split, vs.walk_before, vs.free, vs.needed, vs.node_wanted, vs.near_wanted, vs.near_before] { _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap, mem = b, count = 0 } }
+        _ = alloc::resize(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap, mem = vs.frontier, count = 0 }
+        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap, mem = vs.priority, count = 0 }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = vs.cell_level, count = 0 }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = vs.cell_left, count = 0 }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = vs.level_now, count = 0 }
+        _ = alloc::resize(u64, heap::Heap){ realloc = heap::alloc, heap, mem = vs.cell_changed, count = 0 }
+        _ = alloc::resize(world::Pos, heap::Heap){ realloc = heap::alloc, heap, mem = vs.cell_eye, count = 0 }
         map::free{ m = &vs.refs }
         list::free{ list = &vs.held_jobs }
         list::free{ list = &vs.instances }

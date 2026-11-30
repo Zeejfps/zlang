@@ -1,0 +1,38 @@
+// The terrain's flicker check, windowed (tests/world/flicker.sh): at the outpost after the start
+// has streamed in, standing still, turning slowly and fast, walking a loop, and walking back and
+// forth across the cell border x = 0 (cell (0, 0) to (-1, 0)), each a segment (`log segment
+// NAME`) the check reads from the view's trace (--view-trace) by tick.
+step 30
+look 30 -4
+// Settled: the rest of the start streams in (the view is whole after about 250 frames).
+step 300
+log segment still
+step 1200
+log segment turn
+mouse_rate 90 0
+step 480
+mouse_rate 360 0
+step 240
+mouse_rate -45 -10
+step 240
+mouse_rate 0 0
+look 30 -4
+log segment walk
+goto_pos 0 0 40 30 2 3000
+goto_pos 0 0 57.5 32 2 3000
+goto_pos 0 0 74 44 2 3000
+goto_pos 0 0 92 58 2 3000
+goto_pos 0 0 74 44 2 3000
+goto_pos 0 0 57.5 32 2 3000
+goto_pos 0 0 40 30 2 3000
+goto_pos 0 0 24 12 2 3000
+log segment border
+goto_pos 0 0 3 12 0.5 3000
+goto_pos -1 0 125 12 0.5 3000
+goto_pos 0 0 3 12 0.5 3000
+goto_pos -1 0 125 12 0.5 3000
+goto_pos 0 0 3 12 0.5 3000
+goto_pos -1 0 125 12 0.5 3000
+goto_pos 0 0 3 12 0.5 3000
+log segment end
+step 30

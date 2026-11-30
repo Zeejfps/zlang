@@ -69,8 +69,11 @@ namespace app {
         // The view's streaming (view/stream.ctx): its residency manager's budget, eviction (off:
         // the budget's control), jobs on the frame thread (the hitches' control), its trace, the
         // renderer's upload budget a frame (render::Config.upload_budget).
-        // 288 MiB: the terrain's 256 (what its held set was tuned to) and the models' 32.
-        view_budget: u64 = 301989888,
+        // 384 MiB: the terrain's 352 and the models' 32. The terrain's plan at 1 px of error at
+        // 720 lines (view/stream.ctx, ERROR_LINES: the same at every output size) holds 164
+        // nodes' slots and about 234 MiB; 352 gives it 195 slots, a fifth spare (256, what its
+        // held set was first tuned to, held it with nothing spare: friction/world_flicker.md 1).
+        view_budget: u64 = 402653184,
         view_evict: bool = true,
         view_inline: bool = false,
         view_trace: ?[]u8 = null,
@@ -80,6 +83,7 @@ namespace app {
         view_scatter: bool = true,
         view_node_stride: u32 = 4,
         view_error: f32 = 1.0,
+        view_guard: bool = true,
         // The models' streaming (view/model_stream.ctx): their slice of view_budget, its trace,
         // the levels printed at each shot, the controls (no fallback held; one level forced).
         model_budget: u64 = 33554432,
@@ -91,7 +95,7 @@ namespace app {
         model_force_model: []u8 = "",
     }
 
-    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only|taa_history_weight|taa_disocclusion|jitter] [--aa off|taa|reference] [--no-reactive] [--no-occlusion] [--shadows ray|off] [--blas-budget N] [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N] [--gi-screen-rays N] [--gi-settle N] [--terrain DIR] [--manifests FILE] [--stream-io sync|async|scramble:SEED] [--stream-delay N] [--stream-budget-mb N] [--stream-trace FILE] [--no-prefetch] [--stream-nowait] [--view-budget-mb N] [--view-evict on|off] [--view-inline] [--view-trace FILE] [--upload-budget N] [--view-near on|off] [--view-skirts on|off] [--view-scatter on|off] [--view-node-stride N] [--view-error PX]"
+    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only|taa_history_weight|taa_disocclusion|jitter] [--aa off|taa|reference] [--no-reactive] [--no-occlusion] [--shadows ray|off] [--blas-budget N] [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N] [--gi-screen-rays N] [--gi-settle N] [--terrain DIR] [--manifests FILE] [--stream-io sync|async|scramble:SEED] [--stream-delay N] [--stream-budget-mb N] [--stream-trace FILE] [--no-prefetch] [--stream-nowait] [--view-budget-mb N] [--view-evict on|off] [--view-inline] [--view-trace FILE] [--upload-budget N] [--view-near on|off] [--view-skirts on|off] [--view-scatter on|off] [--view-node-stride N] [--view-error PX] [--view-guard on|off]"
 
     fn parse_u32 { s: []u8 } -> ?u32 {
         if s.len == 0 or s.len > 9 { return null }
@@ -131,6 +135,11 @@ namespace app {
                 o.prefetch = false
             } else if a == "--view-inline" {
                 o.view_inline = true
+            } else if a == "--view-guard" {
+                if i + 1 >= args.len { return bad_args{ why = a } }
+                let v = args[i + 1]
+                i = i + 1
+                if v == "on" { o.view_guard = true } else if v == "off" { o.view_guard = false } else { return bad_args{ why = "--view-guard on|off" } }
             } else if a == "--view-near" or a == "--view-skirts" or a == "--view-scatter" or a == "--view-node-stride" or a == "--view-error" {
                 if i + 1 >= args.len { return bad_args{ why = a } }
                 let v = args[i + 1]

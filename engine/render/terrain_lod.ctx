@@ -321,4 +321,185 @@ namespace render {
         if @as(usize, count) < list.len { list[count] = node }
         count = count + 1
     }
+
+    // ---- the planned selection (the view's flicker guard; engine/slice/friction/world_flicker.md)
+    //
+    // select_terrain_nodes splits a node only when its children are ready and keeps nothing
+    // resident: a view that holds what it drew loses the nodes it split through (they aren't
+    // drawn), so under a budget they are evicted, the coarse parent draws again over finer ground,
+    // its children are wanted again, load, split, and are evicted again: tiles swap detail every
+    // few frames (measured at 1920 x 1080: 11 302 evictions standing still). The planned selection
+    // separates what is wanted from what is drawn:
+    //   plan_terrain_nodes      which nodes split, from the eye alone (and last plan's splits, the
+    //                           hysteresis), within a count of node slots: the set to hold, whose
+    //                           size the caller fits to its budget before any read
+    //   select_planned_nodes    the plan drawn as far as it is ready; a split whose children aren't
+    //                           ready draws the parent (waiting); a merge whose parent isn't ready
+    //                           keeps the children; at most `switches_most` nodes change state a
+    //                           frame, the others keep last frame's state while it can be drawn.
+    // select_terrain_nodes stays as it was: render_demo's far view, and the guard's control.
+
+    struct TerrainPlanConfig {
+        slots: u32 = 0xFFFFFFFF,          // nodes the plan may hold (a node `free` costs none)
+        merge_ratio: f32 = 0.75,          // a node split in the last plan merges below this share of the threshold
+        switches_most: u32 = 0xFFFFFFFF,  // nodes the walk may split or merge in a frame
+    }
+
+    // A plan: nodes split, slots used, splits refused for want of a slot (the budget's say), splits
+    // forced (over cells the near terrain draws).
+    struct TerrainPlan { splits: u32 = 0, used: u32 = 0, refused: u32 = 0, forced: u32 = 0 }
+
+    // Scratch the plan needs, a node count long each (find_node_index's numbering).
+    struct TerrainPlanScratch { frontier: []mut TerrainNode, priority: []mut f32 }
+
+    const FORCED_PRIORITY: f32 = 1.0e30
+
+    // Whether the node covers a cell of `cells` (by cell index, as TerrainLodTable.near).
+    fn has_cell_in { tree: TerrainTree, cells: []bool, node: TerrainNode } -> bool {
+        let step = @as(u32, 1) << node.level
+        let side = count_level_nodes{ tree, level = 0 }
+        for y in node.y * step..(node.y + 1) * step {
+            for x in node.x * step..(node.x + 1) * step {
+                if cells[y * side + x] { return true }
+            }
+        }
+        return false
+    }
+
+    // How urgently a node wants to split: its screen-space error over the threshold (over 1:
+    // split), the threshold lowered to `merge_ratio` of itself for a node the last plan split;
+    // a node over a near cell always (FORCED_PRIORITY); a cell never (0).
+    fn find_plan_priority {
+        tree: TerrainTree, table: TerrainLodTable, view: TerrainLodView, config: TerrainPlanConfig, before: []bool, near: []bool, node: TerrainNode,
+    } -> f32 {
+        if node.level == 0 { return 0.0 }
+        if has_cell_in{ tree, cells = near, node } { return FORCED_PRIORITY }
+        let index = find_node_index{ tree, node }
+        let was = @as(usize, index) < before.len and before[index]
+        let threshold = view.max_error_px * (if was { config.merge_ratio } else { 1.0 })
+        return find_node_error_px{ tree, table, view, node } / @max(threshold, 0.001)
+    }
+
+    // The plan (above): from the root, the most urgent node over the threshold splits while its
+    // children fit the slots left (a child `free` costs none; a forced split always fits), into
+    // `split` (by node index). `near`: the cells the near terrain is to draw (wanted, ready or
+    // not). Deterministic: the same eye, errors and last plan give the same plan.
+    fn plan_terrain_nodes {
+        tree: TerrainTree, table: TerrainLodTable, view: TerrainLodView, config: TerrainPlanConfig,
+        before: []bool, free: []bool, near: []bool, split: []mut bool, scratch: TerrainPlanScratch,
+    } -> TerrainPlan {
+        let mut plan = TerrainPlan{ .. }
+        for i in 0..split.len { split[i] = false }
+        let root = TerrainNode{ level = tree.levels - 1, x = 0, y = 0 }
+        let mut n: usize = 1
+        scratch.frontier[0] = root
+        scratch.priority[0] = find_plan_priority{ tree, table, view, config, before, near, node = root }
+        plan.used = if free[find_node_index{ tree, node = root }] { 0 } else { 1 }
+        while true {
+            // The most urgent node of the frontier over the threshold (the first, on a tie).
+            let mut best = n
+            let mut most: f32 = 1.0
+            for k in 0..n {
+                if scratch.priority[k] > most {
+                    best = k
+                    most = scratch.priority[k]
+                }
+            }
+            if best == n { break }
+            let node = scratch.frontier[best]
+            let forced = most >= FORCED_PRIORITY
+            let mut cost: u32 = 0
+            for k in 0..4 {
+                let child = TerrainNode{ level = node.level - 1, x = node.x * 2 + (k % 2), y = node.y * 2 + (k / 2) }
+                if not free[find_node_index{ tree, node = child }] { cost = cost + 1 }
+            }
+            if not forced and plan.used + cost > config.slots {
+                plan.refused = plan.refused + 1
+                scratch.priority[best] = 0.0
+                continue
+            }
+            split[find_node_index{ tree, node }] = true
+            plan.splits = plan.splits + 1
+            plan.used = plan.used + cost
+            if forced { plan.forced = plan.forced + 1 }
+            for k in 0..4 {
+                let child = TerrainNode{ level = node.level - 1, x = node.x * 2 + (k % 2), y = node.y * 2 + (k / 2) }
+                let at = if k == 0 { best } else { n }
+                if at >= scratch.frontier.len { break }
+                scratch.frontier[at] = child
+                scratch.priority[at] = find_plan_priority{ tree, table, view, config, before, near, node = child }
+                if k > 0 { n = n + 1 }
+            }
+        }
+        return plan
+    }
+
+    // A walk's result beyond TerrainSelection's: nodes that changed state (split or merged) from
+    // last frame, changes put off by the frame's limit, merges whose parent wasn't ready (its
+    // children kept), and splits the plan wanted whose children weren't ready (`waiting`).
+    struct TerrainWalk { switches: u32 = 0, deferred: u32 = 0, kept_split: u32 = 0 }
+
+    // The plan drawn (above). `drawn_before`: last frame's walk's splits; `walked`: this frame's
+    // (by node index). A level-0 node the near terrain draws (`table.near`) isn't drawn; a node
+    // over one always splits once its children are ready.
+    fn select_planned_nodes {
+        tree: TerrainTree, table: TerrainLodTable, plan: []bool, drawn_before: []bool, walked: []mut bool, config: TerrainPlanConfig,
+        drawn: []mut TerrainNode, waiting: []mut TerrainNode, mut walk: TerrainWalk,
+    } -> TerrainSelection {
+        let mut sel = TerrainSelection{ .. }
+        walk = TerrainWalk{ .. }
+        for i in 0..walked.len { walked[i] = false }
+        let mut stack: [64]TerrainNode
+        let mut top: u32 = 1
+        stack[0] = TerrainNode{ level = tree.levels - 1, x = 0, y = 0 }
+        while top > 0 {
+            top = top - 1
+            let node = stack[top]
+            sel.visited = sel.visited + 1
+            let index = find_node_index{ tree, node }
+            if node.level == 0 {
+                if not table.near[index] { add_node{ list = drawn, count = &sel.drawn, node } }
+                continue
+            }
+            let near = has_near_cell{ tree, table, node }
+            let want = plan[index] or near
+            let mut ready = true
+            for k in 0..4 {
+                let child = TerrainNode{ level = node.level - 1, x = node.x * 2 + (k % 2), y = node.y * 2 + (k / 2) }
+                let c = find_node_index{ tree, node = child }
+                if not table.ready[c] and not (child.level == 0 and table.near[c]) { ready = false }
+            }
+            let was = drawn_before[index]
+            // What the plan asks, as far as it can be drawn.
+            let mut go = want and ready
+            if not want and not table.ready[index] and ready {
+                go = true
+                walk.kept_split = walk.kept_split + 1
+            }
+            // A change from last frame within the frame's limit; past it, last frame's state while
+            // it can still be drawn (a split's children ready; a merged node ready).
+            if go != was {
+                if walk.switches >= config.switches_most and ((was and ready) or (not was and table.ready[index])) {
+                    go = was
+                    walk.deferred = walk.deferred + 1
+                } else {
+                    walk.switches = walk.switches + 1
+                }
+            }
+            if want and not ready { add_node{ list = waiting, count = &sel.waiting, node } }
+            if not go {
+                add_node{ list = drawn, count = &sel.drawn, node }
+                if near { sel.overlaps = sel.overlaps + 1 }
+                continue
+            }
+            walked[index] = true
+            for k in 0..4 {
+                if top < 64 {
+                    stack[top] = TerrainNode{ level = node.level - 1, x = node.x * 2 + (k % 2), y = node.y * 2 + (k / 2) }
+                    top = top + 1
+                }
+            }
+        }
+        return sel
+    }
 }
