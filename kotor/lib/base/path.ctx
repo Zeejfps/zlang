@@ -1,8 +1,9 @@
 // File paths as bytes. The game names files inside its install by relative paths with mixed
 // case (`modules/M12ab.rim`, `TexturePacks/swpc_tex_tpa.erf`); `/` works as the separator on
-// every platform, Windows included.
+// every platform, Windows included. Windows' file systems ignore case and Linux's don't, so a path
+// the game names is looked up with `find`, not joined.
 
-use std::{alloc, slice}
+use std::{Fs, alloc, os, slice}
 
 namespace path {
     // `dir`, a `/` unless `dir` is empty or already ends in one, and `name`, into memory from
@@ -25,6 +26,54 @@ namespace path {
         if sep == 1 { into[dir.len] = '/' }
         slice::copy(u8){ dst = into[dir.len + sep..n], src = name }
         return into[..n]
+    }
+
+    // `rel`, a path under `dir` with `/` or `\\` between its parts, each part matched ignoring case
+    // (as Windows does) and spelled as its entry is, in memory from `realloc`. From the first part
+    // with no match on, the parts are joined as written, so opening the path fails as it would have.
+    fn find(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, dir: []u8, rel: []u8 } -> !alloc::Bytes {
+        let mut cur = try alloc::make(u8, S){ realloc, &heap, count = dir.len }
+        slice::copy(u8){ dst = cur, src = dir }
+        let mut matching = true
+        let mut start: usize = 0
+        let mut i: usize = 0
+        while i <= rel.len {
+            if i == rel.len or rel[i] == '\\' or rel[i] == '/' {
+                if i > start {
+                    let part = rel[start..i]
+                    // No file's name is longer than 255 bytes.
+                    let mut buf: [255]u8
+                    let mut name = part
+                    if matching {
+                        if let e = entry_named{ &fs, dir = cur, name = part, into = buf[..] } { name = e } else { matching = false }
+                    }
+                    let next = join(S){ realloc, &heap, dir = cur, name } iferr err{ error } {
+                        _ = alloc::resize(u8, S){ realloc, &heap, mem = cur, count = 0 }
+                        return error
+                    }
+                    _ = alloc::resize(u8, S){ realloc, &heap, mem = cur, count = 0 }
+                    cur = next
+                }
+                start = i + 1
+            }
+            i = i + 1
+        }
+        return cur
+    }
+
+    // The entry of `dir` (the working directory if empty) called `name` ignoring case, its own
+    // spelling copied into `into`; null if there is none or it doesn't fit.
+    fn entry_named { mut fs: Fs, dir: []u8, name: []u8, into: []mut u8 } -> ?[]u8 {
+        let mut d = os::dir_open{ &fs, path = if dir.len == 0 { "." } else { dir } } iferr { return null }
+        defer os::dir_close{ &fs, dir = &d }
+        while true {
+            let e = os::dir_next{ &fs, dir = &d } ifnull { break }
+            if e.len <= into.len and ci::eq{ a = e, b = name } {
+                slice::copy(u8){ dst = into[..e.len], src = e }
+                return into[..e.len]
+            }
+        }
+        return null
     }
 
     // The last component: what follows the last `/` or `\`.

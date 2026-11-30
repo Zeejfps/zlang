@@ -159,7 +159,7 @@ namespace save {
     }
 
     fn file_in { mut w: world::World, folder: []u8, name: []u8 } -> ![]mut u8 {
-        return try path::join(arena::Arena){ realloc = arena::alloc, heap = w.scratch, dir = folder, name }
+        return try path::find(arena::Arena){ fs = &w.fs, realloc = arena::alloc, heap = w.scratch, dir = folder, rel = name }
     }
 
     // The files a save folder holds, as save_game writes them; Screen.tga only with a picture.
@@ -310,11 +310,11 @@ namespace save {
         let mut i: usize = 0
         while i < 3 {
             let mut dir: []u8 = candidates[i]
-            if i == 1 { dir = path::join(arena::Arena){ realloc = arena::alloc, heap = w.scratch, dir = game, name = "saves" } iferr { "" } }
+            if i == 1 { dir = path::find(arena::Arena){ fs = &w.fs, realloc = arena::alloc, heap = w.scratch, dir = game, rel = "saves" } iferr { "" } }
             if i == 2 { dir = "" }
             i = i + 1
             let joined = if dir.len == 0 { name } else { path::join_into{ dir, name, into = buf[..] } ifnull { continue } }
-            let check = path::join(arena::Arena){ realloc = arena::alloc, heap = w.scratch, dir = joined, name = "SAVEGAME.sav" } iferr { continue }
+            let check = path::find(arena::Arena){ fs = &w.fs, realloc = arena::alloc, heap = w.scratch, dir = joined, rel = "SAVEGAME.sav" } iferr { continue }
             if fs::size{ fs = &w.fs, path = check } iferr { 0 } > 0 {
                 let out = alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = joined.len } iferr { return null }
                 slice::copy(u8){ dst = out, src = joined }

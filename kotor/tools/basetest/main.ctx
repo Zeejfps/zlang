@@ -1,16 +1,17 @@
 // basetest: checks of lib/base's data helpers (le, text, resref, ci, path, heap) on hand-made
 // inputs. Prints each failure and a count; exits 1 if any failed.
 
-use std::{Io, Mem, arena, heap, io, list, map, slice}
+use std::{Fs, Io, Mem, arena, fs, heap, io, list, map, slice}
 
 struct Tally { run: u32, failed: u32 }
 
-fn main { mut io: Io, mut mem: Mem } -> i32 {
+fn main { mut io: Io, mut mem: Mem, mut fs: Fs } -> i32 {
     let mut t = Tally{ run = 0, failed = 0 }
     check_le{ &io, &t }
     check_text{ &io, &t }
     check_resref{ &io, &t }
     check_heap{ &io, &mem, &t }
+    check_find{ &io, &fs, &t }
     _ = @fmt(&io, "basetest: {} checks, {} failed\n", t.run, t.failed)
     io::flush{ &io }
     return if t.failed == 0 { 0 } else { 1 }
@@ -95,6 +96,26 @@ fn check_text { mut io: Io, mut t: Tally } {
     let mut pb: [32]u8
     let joined = path::join_into{ dir = "F:/game", name = "chitin.key", into = pb[..] } ifnull pb[..0]
     expect{ &io, &t, ok = slice::eq_bytes{ a = joined, b = "F:/game/chitin.key" }, what = "path::join_into" }
+}
+
+// path::find on a tree made for it: a path written in another case than the files' finds them
+// (as Windows would, and Linux wouldn't by joining), and a part with no match is joined as written.
+fn check_find { mut io: Io, mut fs: Fs, mut t: Tally } {
+    let root = "basetest_find.tmp"
+    _ = fs::make_dir{ &fs, path = root }
+    _ = fs::make_dir{ &fs, path = "basetest_find.tmp/Movies" }
+    _ = fs::write_all{ &fs, path = "basetest_find.tmp/Movies/LecLogo.bik", bytes = "x" }
+    defer {
+        _ = fs::remove{ &fs, path = "basetest_find.tmp/Movies/LecLogo.bik" }
+        _ = fs::remove_dir{ &fs, path = "basetest_find.tmp/Movies" }
+        _ = fs::remove_dir{ &fs, path = root }
+    }
+    let mut buf: [256]u8
+    let mut a = arena::new{ buf = buf[..] }
+    let found = path::find(arena::Arena){ &fs, realloc = arena::alloc, heap = &a, dir = root, rel = "movies/leclogo.bik" } iferr { slice::empty(u8){} }
+    expect{ &io, &t, ok = slice::eq_bytes{ a = found, b = "basetest_find.tmp/Movies/LecLogo.bik" }, what = "path::find folds case" }
+    let missing = path::find(arena::Arena){ &fs, realloc = arena::alloc, heap = &a, dir = root, rel = "movies\\none\\x.bik" } iferr { slice::empty(u8){} }
+    expect{ &io, &t, ok = slice::eq_bytes{ a = missing, b = "basetest_find.tmp/Movies/none/x.bik" }, what = "path::find joins past a miss" }
 }
 
 fn check_resref { mut io: Io, mut t: Tally } {

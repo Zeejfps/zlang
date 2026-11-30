@@ -207,8 +207,8 @@ namespace frontend {
     // file is only read, never written (the original writes the value back; we don't touch the
     // install). `fallback`, our options file's, when there is no such file or key.
     fn install_bias { mut fs: Fs, heap: *mut heap::Heap, game: []u8, fallback: f32 } -> f32 {
-        let mut buf: [1024]u8
-        let file = path::join_into{ dir = game, name = "swkotor.ini", into = buf[..] } ifnull { return fallback }
+        let file = path::find(heap::Heap){ &fs, realloc = heap::alloc, heap, dir = game, rel = "swkotor.ini" } iferr { return fallback }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = file, count = 0 }
         let bytes = fs::read_all(heap::Heap){ &fs, heap, realloc = heap::alloc, path = file } iferr { return fallback }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = bytes, count = 0 }
         return math::clamp{ x = get_float{ data = bytes, section = "Sound Options", key = "2D3D Bias", fallback }, lo = 0.1, hi = 1.9 }

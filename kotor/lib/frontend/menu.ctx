@@ -3,7 +3,7 @@
 // .gui file; a stack of them mirrors the GUI's panel stack, and `step` turns events into
 // changes of the options or an Outcome for the engine.
 
-use std::{Fs, heap, math as libm, slice}
+use std::{Fs, alloc, heap, math as libm, slice}
 
 namespace frontend {
     const SCR_MAIN: u32 = 1
@@ -110,8 +110,13 @@ namespace frontend {
         }
         fe.config_len = copy_into{ dst = fe.config_path[..], src = config_path }
         fe.start_len = copy_into{ dst = fe.start_module[..], src = "end_m01aa" }
-        let dir = join_path{ into = fe.saves_dir[..], a = game, b = "Saves", c = "" }
-        fe.saves_dir_len = dir.len
+        let found = path::find(heap::Heap){ &fs, realloc = heap::alloc, heap, dir = game, rel = "Saves" } iferr { slice::empty(u8){} }
+        if found.len > 0 and found.len <= fe.saves_dir.len {
+            fe.saves_dir_len = copy_into{ dst = fe.saves_dir[..], src = found }
+        } else {
+            fe.saves_dir_len = join_path{ into = fe.saves_dir[..], a = game, b = "Saves", c = "" }.len
+        }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = found, count = 0 }
         return fe
     }
 

@@ -68,7 +68,7 @@ namespace movie {
     // The codec's tables, from GAME/binkw32.dll: once at start-up, kept by the caller for as long as
     // any movie plays. An error means no movies can play.
     fn load_tables(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, game: []u8 } -> !bink_tables::Tables {
-        let file = try path::join{ realloc, &heap, dir = game, name = "binkw32.dll" }
+        let file = try path::find{ &fs, realloc, &heap, dir = game, rel = "binkw32.dll" }
         defer _ = alloc::resize(u8, S){ realloc, &heap, mem = file, count = 0 }
         return try bink_tables::load{ &fs, realloc, &heap, path = file }
     }
@@ -79,7 +79,7 @@ namespace movie {
     // can't be read as a Bink movie or a texture can't be made.
     fn open(S) { mut fs: Fs, mut dev: gpu::Device, realloc: alloc::Fn(S), mut heap: S, tables: *bink_tables::Tables,
                  mixer: ?*mut mix::Mixer, game: []u8, name: []u8 } -> !Player {
-        let file = try movie_path{ realloc, &heap, game, name }
+        let file = try movie_path{ &fs, realloc, &heap, game, name }
         defer _ = alloc::resize(u8, S){ realloc, &heap, mem = file, count = 0 }
         let mut m = try bink::open{ &fs, realloc, &heap, path = file, tables }
         let planes = create_planes{ &dev, &m } iferr err{ error } {
@@ -332,28 +332,19 @@ namespace movie {
 
     // ---- the files
 
-    // GAME/movies/NAME.bik in memory from `realloc`, which the caller frees. A NAME that has an
-    // extension keeps it. (Memory from the allocator, not a buffer on the stack: the movie
-    // would count as derived from a local, and `open` couldn't return it.)
-    fn movie_path(S) { realloc: alloc::Fn(S), mut heap: S, game: []u8, name: []u8 } -> !alloc::Bytes {
+    // GAME/movies/NAME.bik in memory from `realloc`, which the caller frees, found ignoring case
+    // (path::find). A NAME that has an extension keeps it. (Memory from the allocator, not a buffer
+    // on the stack: the movie would count as derived from a local, and `open` couldn't return it.)
+    fn movie_path(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, game: []u8, name: []u8 } -> !alloc::Bytes {
         let dir = "movies/"
         let ext = if text::find_byte{ s = name, c = '.' } == null { ".bik" } else { "" }
-        let sep: usize = if game.len > 0 and game[game.len - 1] != '/' and game[game.len - 1] != '\\' { 1 } else { 0 }
-        let n = game.len + sep + dir.len + name.len + ext.len
-        let out = try alloc::make(u8, S){ realloc, &heap, count = n }
-        let mut at: usize = 0
-        slice::copy(u8){ dst = out[at..at + game.len], src = game }
-        at = at + game.len
-        if sep == 1 {
-            out[at] = '/'
-            at = at + 1
-        }
-        slice::copy(u8){ dst = out[at..at + dir.len], src = dir }
-        at = at + dir.len
-        slice::copy(u8){ dst = out[at..at + name.len], src = name }
-        at = at + name.len
-        slice::copy(u8){ dst = out[at..at + ext.len], src = ext }
-        return out
+        let mut buf: [300]u8
+        let n = dir.len + name.len + ext.len
+        if n > buf.len { return try path::join{ realloc, &heap, dir = game, name } }
+        slice::copy(u8){ dst = buf[..dir.len], src = dir }
+        slice::copy(u8){ dst = buf[dir.len..dir.len + name.len], src = name }
+        slice::copy(u8){ dst = buf[dir.len + name.len..n], src = ext }
+        return try path::find{ &fs, realloc, &heap, dir = game, rel = buf[..n] }
     }
 
     // The movie's sound as a feed in the mixer, at its own rate (the mixer resamples), or null if
