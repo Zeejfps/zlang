@@ -77,12 +77,6 @@ as the write-ups gave them.
     attributes since `304f48d`) and a generator over `build::declarations` would make a binding
     one line per function. *Hit by 1:* glspike (132 loader lines).
 
-21. **A diagnostic takes three lines** in ctxc. *Mostly solved:* `@fmt` without a sink is a writer
-    (spec §13), so 163 of 197 sites are one line (`errorf{ &c, at, msg = @fmt("...", args) }`).
-    About 50 keep a builder: reports through `flow_error` and `escape_error`, which take a
-    `utf8::String`, and messages built from more than one `@fmt` or with a loop between. *Hit by
-    1:* ctxc (about 50).
-
 22. **An inferred slice type is too mutable.** `let mut bs = list::items{ list = xs }` gives `bs`
     `[]mut T`, so a later `bs = f{}` with a `[]T` result is an error; the same for
     `slice::empty(T){}`. Inferring the type from every assignment, as literals are, would fix it.

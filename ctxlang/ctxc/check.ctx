@@ -7426,9 +7426,7 @@ namespace check {
         let r = root_var{ c, v }
         let x = get_var{ c, v = r }
         if x.tracked and not has_id{ xs = c.defs, n = r } and not c.dead {
-            let mut b = message{ c }
-            try! utf8::push_fmt{ &b, text = @fmt("`{}` may be read before it is assigned", x.name) }
-            flow_error{ &c, at, msg = utf8::view{ b } }
+            flow_errorf{ &c, at, msg = @fmt("`{}` may be read before it is assigned", x.name) }
         }
     }
 
@@ -7495,9 +7493,7 @@ namespace check {
                 c.loop_base = base
                 let v = assigned_since{ c, vars = c.maybe, since = s0.maybe, max_loop = 4294967295 }
                 if v != NONE {
-                    let mut b = message{ c }
-                    try! utf8::push_fmt{ &b, text = @fmt("cannot assign `{}` in a defer: declare it with `let mut`", get_var{ c, v }.name) }
-                    flow_error{ &c, at = s.span, msg = utf8::view{ b } }
+                    flow_errorf{ &c, at = s.span, msg = @fmt("cannot assign `{}` in a defer: declare it with `let mut`", get_var{ c, v }.name) }
                 }
                 restore{ &c, s = s0 }
             }
@@ -7597,9 +7593,7 @@ namespace check {
             if not misplaced { handle_local{ &c, t = x.ty, value = true, at = expr_at{ e = place } } }
             if x.tracked {
                 if not x.mutable and has_id{ xs = c.maybe, n = v } and not c.dead {
-                    let mut b = message{ c }
-                    try! utf8::push_fmt{ &b, text = @fmt("`{}` may be assigned more than once", x.name) }
-                    flow_error{ &c, at, msg = utf8::view{ b } }
+                    flow_errorf{ &c, at, msg = @fmt("`{}` may be assigned more than once", x.name) }
                 }
                 c.defs = set_add{ c, xs = c.defs, n = v }
                 c.maybe = set_add{ c, xs = c.maybe, n = v }
@@ -7768,10 +7762,8 @@ namespace check {
                     return
                 }
             }
-            let mut b = message{ c }
-            try! utf8::push_fmt{ &b, text = @fmt("returned value holds the address of {}", describe_local{ c, v = ds[0] }.bytes) }
             note_local{ &c, v = ds[0] }
-            escape_error{ &c, t = value_ty{ c, k = expr_key{ e = value } }, at, msg = utf8::view{ b } }
+            escape_errorf{ &c, t = value_ty{ c, k = expr_key{ e = value } }, at, msg = @fmt("returned value holds the address of {}", describe_local{ c, v = ds[0] }.bytes) }
         }
     }
 
@@ -7955,9 +7947,7 @@ namespace check {
             if not back.dead {
                 let v = assigned_since{ c, vars = back.maybe, since = s0.maybe, max_loop = c.loop_depth }
                 if v != NONE {
-                    let mut b = message{ c }
-                    try! utf8::push_fmt{ &b, text = @fmt("`{}` may be assigned more than once: it is assigned in a loop that can repeat; declare it with `let mut`", get_var{ c, v }.name) }
-                    flow_error{ &c, at, msg = utf8::view{ b } }
+                    flow_errorf{ &c, at, msg = @fmt("`{}` may be assigned more than once: it is assigned in a loop that can repeat; declare it with `let mut`", get_var{ c, v }.name) }
                     break
                 }
             }
@@ -8171,10 +8161,8 @@ namespace check {
         while i < ds.len {
             let l = get_var{ c, v = ds[i] }
             if l.depth == c.depth {
-                let mut b = message{ c }
-                try! utf8::push_fmt{ &b, text = @fmt("the value of this branch holds the address of {}, which ends with the branch", describe_local{ c, v = ds[i] }.bytes) }
                 note_local{ &c, v = ds[i] }
-                escape_error{ &c, t, at, msg = utf8::view{ b } }
+                escape_errorf{ &c, t, at, msg = @fmt("the value of this branch holds the address of {}, which ends with the branch", describe_local{ c, v = ds[i] }.bytes) }
                 return
             }
             i = i + 1
@@ -8184,9 +8172,7 @@ namespace check {
         while i < hs.len {
             let r = get_var{ c, v = hs[i].root }
             if r.depth == c.depth {
-                let mut b = message{ c }
-                try! utf8::push_fmt{ &b, text = @fmt("the value of this branch holds `{}`, which ends with the branch", r.name) }
-                flow_error{ &c, at, msg = utf8::view{ b } }
+                flow_errorf{ &c, at, msg = @fmt("the value of this branch holds `{}`, which ends with the branch", r.name) }
                 return
             }
             i = i + 1
@@ -11128,11 +11114,9 @@ namespace check {
             let f = types::find_field{ fields, name = arg }
             if f != null { t = f.ty }
         }
-        let mut b = message{ c }
         if j == WILD {
-            try! utf8::push_fmt{ &b, text = @fmt("`{}` keeps `{}` in a static, which outlives {} whose address it holds", callee.bytes, arg, local.bytes) }
             note_local{ &c, v = ds[0] }
-            escape_error{ &c, t, at, msg = utf8::view{ b } }
+            escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps `{}` in a static, which outlives {} whose address it holds", callee.bytes, arg, local.bytes) }
             return true
         }
         let f = fields[j]
@@ -11159,25 +11143,22 @@ namespace check {
             }
         }
         if through {
-            try! utf8::push_fmt{ &b, text = @fmt("`{}` keeps `{}` where `{}` points, which may outlive {} whose address it holds", callee.bytes, arg, f.name, local.bytes) }
             note_local{ &c, v = ds[0] }
-            escape_error{ &c, t, at, msg = utf8::view{ b } }
+            escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps `{}` where `{}` points, which may outlive {} whose address it holds", callee.bytes, arg, f.name, local.bytes) }
             return true
         }
         let r = get_var{ c, v = root }
         if r.indirect {
-            try! utf8::push_fmt{ &b, text = @fmt("`{}` keeps `{}` in `{}`, which belongs to the caller and outlives {} whose address it holds", callee.bytes, arg, r.name, local.bytes) }
             note_local{ &c, v = ds[0] }
             note_local{ &c, v = root }
-            escape_error{ &c, t, at, msg = utf8::view{ b } }
+            escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps `{}` in `{}`, which belongs to the caller and outlives {} whose address it holds", callee.bytes, arg, r.name, local.bytes) }
             return true
         }
         for l in ds {
             if r.depth < get_var{ c, v = l }.depth {
-                try! utf8::push_fmt{ &b, text = @fmt("`{}` keeps `{}` in `{}`, which outlives {} whose address it would hold", callee.bytes, arg, r.name, describe_local{ c, v = l }.bytes) }
                 note_local{ &c, v = l }
                 note_local{ &c, v = root }
-                escape_error{ &c, t, at, msg = utf8::view{ b } }
+                escape_errorf{ &c, t, at, msg = @fmt("`{}` keeps `{}` in `{}`, which outlives {} whose address it would hold", callee.bytes, arg, r.name, describe_local{ c, v = l }.bytes) }
                 return true
             }
         }
@@ -11878,30 +11859,24 @@ namespace check {
             }
         }
         if through {
-            let mut b = message{ c }
-            try! utf8::push_fmt{ &b, text = @fmt("cannot store the address of {} through a pointer", name.bytes) }
             note_local{ &c, v = ds[0] }
-            escape_error{ &c, t, at, msg = utf8::view{ b } }
+            escape_errorf{ &c, t, at, msg = @fmt("cannot store the address of {} through a pointer", name.bytes) }
             return
         }
         let r = get_var{ c, v = root }
         if r.indirect {
-            let mut b = message{ c }
-            try! utf8::push_fmt{ &b, text = @fmt("cannot store the address of {} in `{}`, which belongs to the caller", name.bytes, r.name) }
             note_local{ &c, v = ds[0] }
             note_local{ &c, v = root }
-            escape_error{ &c, t, at, msg = utf8::view{ b } }
+            escape_errorf{ &c, t, at, msg = @fmt("cannot store the address of {} in `{}`, which belongs to the caller", name.bytes, r.name) }
             return
         }
         let mut i: usize = 0
         while i < ds.len {
             let l = get_var{ c, v = ds[i] }
             if r.depth < l.depth {
-                let mut b = message{ c }
-                try! utf8::push_fmt{ &b, text = @fmt("`{}` outlives {} whose address it would hold", r.name, describe_local{ c, v = ds[i] }.bytes) }
                 note_local{ &c, v = ds[i] }
                 note_local{ &c, v = root }
-                escape_error{ &c, t, at, msg = utf8::view{ b } }
+                escape_errorf{ &c, t, at, msg = @fmt("`{}` outlives {} whose address it would hold", r.name, describe_local{ c, v = ds[i] }.bytes) }
                 return
             }
             i = i + 1
@@ -11917,11 +11892,9 @@ namespace check {
         while i < held.len {
             let r = get_var{ c, v = held[i].root }
             if x.depth < r.depth {
-                let mut b = message{ c }
-                try! utf8::push_fmt{ &b, text = @fmt("bound function stored in `{}` holds `{}`, which does not live as long", x.name, r.name) }
                 note_local{ &c, v = held[i].root }
                 note_local{ &c, v }
-                flow_error{ &c, at, msg = utf8::view{ b } }
+                flow_errorf{ &c, at, msg = @fmt("bound function stored in `{}` holds `{}`, which does not live as long", x.name, r.name) }
                 return
             }
             i = i + 1
@@ -13911,10 +13884,8 @@ namespace check {
     }
 
     fn forbidden { mut c: Checker, sc: Scan, at: source::Span } {
-        let mut b = message{ c }
-        try! utf8::push_fmt{ &b, text = @fmt("{} overlaps the match scrutinee; access it only through {}", place_str{ c, p = sc.forb }.bytes, sc.via.bytes) }
         note{ &c, at = sc.at, msg = utf8::from_literal{ "the match's scrutinee is here" } }
-        flow_error{ &c, at, msg = utf8::view{ b } }
+        flow_errorf{ &c, at, msg = @fmt("{} overlaps the match scrutinee; access it only through {}", place_str{ c, p = sc.forb }.bytes, sc.via.bytes) }
     }
 
     // The place an access reads, as far as it is known: through a pointer or slice, the place
@@ -14845,10 +14816,8 @@ namespace check {
                     return
                 }
             }
-            let mut b = message{ c }
-            try! utf8::push_fmt{ &b, text = @fmt("`try` would return an error that may hold the address of {}", describe_local{ c, v = ds[0] }.bytes) }
             note_local{ &c, v = ds[0] }
-            escape_error{ &c, t = errs, at = expr_at{ e }, msg = utf8::view{ b } }
+            escape_errorf{ &c, t = errs, at = expr_at{ e }, msg = @fmt("`try` would return an error that may hold the address of {}", describe_local{ c, v = ds[0] }.bytes) }
         }
     }
 
@@ -19611,6 +19580,20 @@ namespace check {
         let mut b = message{ c }
         try! utf8::push_fmt{ &b, text = msg }
         error{ &c, at, msg = utf8::view{ b } }
+    }
+
+    // flow_error, with a message that msg writes.
+    fn flow_errorf { mut c: Checker, at: source::Span, msg: fmt::Writer(alloc::Error) } {
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = msg }
+        flow_error{ &c, at, msg = utf8::view{ b } }
+    }
+
+    // escape_error, with a message that msg writes.
+    fn escape_errorf { mut c: Checker, t: Id, at: source::Span, msg: fmt::Writer(alloc::Error) } {
+        let mut b = message{ c }
+        try! utf8::push_fmt{ &b, text = msg }
+        escape_error{ &c, t, at, msg = utf8::view{ b } }
     }
 
     // Whether the lexer or the parser reported an error in file's bytes from start up to end:
