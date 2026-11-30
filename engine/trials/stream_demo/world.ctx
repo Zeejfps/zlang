@@ -8,7 +8,7 @@
 //   model 2 MiB / 512 KiB in half the cells;  texture 4 MiB / 1 MiB / 256 KiB in an eighth.
 // About 3.4 MiB a cell, 880 MiB in all; written once, then kept while the stamp's key holds.
 
-use std::{Fs, Io, alloc, fs, heap, utf8}
+use std::{Fs, Io, alloc, fs, heap, utf8, io}
 
 namespace demo {
     const KIND_COLLISION: u16 = 1
@@ -93,7 +93,7 @@ namespace demo {
 
     fn make_cell_path { dir: []u8, cx: i32, cy: i32, mut b: utf8::Builder(heap::Heap) } -> ![]u8 {
         utf8::clear(heap::Heap){ &b }
-        try @fmt(&b, "{}/cell_{}_{}.bin", dir, cx, cy)
+        try utf8::push_fmt{ &b, text = @fmt("{}/cell_{}_{}.bin", dir, cx, cy) }
         return utf8::view(heap::Heap){ b }.bytes
     }
 
@@ -117,7 +117,7 @@ namespace demo {
         defer utf8::free(heap::Heap){ &b }
         let mut sb = utf8::builder(heap::Heap){ realloc = heap::alloc, heap }
         defer utf8::free(heap::Heap){ b = &sb }
-        try @fmt(&sb, "{}/world.key", dir)
+        try utf8::push_fmt{ b = &sb, text = @fmt("{}/world.key", dir) }
         let stamp = utf8::view(heap::Heap){ b = sb }.bytes
         let key = key_world{}
         let last = try make_cell_path{ dir, cx = MAX_CELL, cy = MAX_CELL, &b }
@@ -157,10 +157,10 @@ namespace demo {
             at = at + n
         }
         utf8::clear(heap::Heap){ &b }
-        try @fmt(&b, "{}/common.bin", dir)
+        try utf8::push_fmt{ &b, text = @fmt("{}/common.bin", dir) }
         _ = try fs::write_all{ &fs, path = utf8::view(heap::Heap){ b }.bytes, bytes = buf[0..@as(usize, at)] }
         try stream::write_stamp{ &fs, stamp, key }
-        _ = @fmt(&io, "world: wrote {} MiB in {} cell files to {}\n", (total + at) >> 20, 256, dir)
+        io::print_fmt{ &io, text = @fmt("world: wrote {} MiB in {} cell files to {}\n", (total + at) >> 20, 256, dir) }
         return true
     }
 
@@ -201,7 +201,7 @@ namespace demo {
         }
         try stream::finish_manifest{ manifest = &mf }
         utf8::clear(heap::Heap){ &b }
-        try @fmt(&b, "{}/common.bin", dir)
+        try utf8::push_fmt{ &b, text = @fmt("{}/common.bin", dir) }
         let cfile = try stream::open_file{ &reader, path = utf8::view(heap::Heap){ b }.bytes }
         let specs = list_common_specs{}
         let mut common: [3]stream::Entry

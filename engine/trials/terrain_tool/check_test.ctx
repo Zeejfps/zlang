@@ -111,10 +111,10 @@ namespace world_tool_tests {
         let mut h = heap::new{ &mem }
         let mut roads_file = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &roads_file }
-        try @fmt(&roads_file, "{}/../../slice/content/world/roads.rec", test::dir{ &t })
+        try utf8::push_fmt{ b = &roads_file, text = @fmt("{}/../../slice/content/world/roads.rec", test::dir{ &t }) }
         let mut valley_dir = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &valley_dir }
-        try @fmt(&valley_dir, "{}/../../slice/content/terrain", test::dir{ &t })
+        try utf8::push_fmt{ b = &valley_dir, text = @fmt("{}/../../slice/content/terrain", test::dir{ &t }) }
         let code = try wcheck::run_checks{ &io, &fs, &mem, &clock, dir = args[0], roads_file = utf8::view{ b = roads_file }.bytes, valley_dir = utf8::view{ b = valley_dir }.bytes }
         @expect(&t, code == 0)
     }

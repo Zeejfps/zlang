@@ -8,7 +8,7 @@
 // stamp matches (and whose index is there) writes nothing. `--force` rebuilds. Bump
 // WORLD_VERSION with every change to the tool's output.
 
-use std::{Clock, Fs, Io, Mem, alloc, arena, clock, fs, heap, utf8}
+use std::{Clock, Fs, Io, Mem, alloc, arena, clock, fs, heap, utf8, io}
 
 namespace worldgen {
     const WORLD_VERSION: u32 = 3
@@ -49,21 +49,21 @@ namespace worldgen {
 
         let mut stamp = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &stamp }
-        try @fmt(&stamp, "terrain_tool world {}\nroads {:016x}\nlayers {:016x}\n", WORLD_VERSION, roads_hash, pal.hash)
+        try utf8::push_fmt{ b = &stamp, text = @fmt("terrain_tool world {}\nroads {:016x}\nlayers {:016x}\n", WORLD_VERSION, roads_hash, pal.hash) }
         let mut path = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &path }
         if not o.force {
-            try @fmt(&path, "{}/stamp.txt", o.out)
+            try utf8::push_fmt{ b = &path, text = @fmt("{}/stamp.txt", o.out) }
             let mut same = false
             if fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path = utf8::view{ b = path }.bytes } is ok{ value = old } {
                 let old_text: []u8 = old
                 same = old_text == utf8::view{ b = stamp }.bytes
             }
             utf8::clear{ b = &path }
-            try @fmt(&path, "{}/world_terrain.rec", o.out)
+            try utf8::push_fmt{ b = &path, text = @fmt("{}/world_terrain.rec", o.out) }
             let have_index = fs::size{ &fs, path = utf8::view{ b = path }.bytes } is ok
             if have_index and same {
-                _ = @fmt(&io, "terrain_tool: world up to date in {} ({:.0} ms)\n", o.out, read_ms{ &clock, since = t0 })
+                io::print_fmt{ &io, text = @fmt("terrain_tool: world up to date in {} ({:.0} ms)\n", o.out, read_ms{ &clock, since = t0 }) }
                 return 0
             }
         }
@@ -94,7 +94,7 @@ namespace worldgen {
                 if land::is_in_valley{ x = line[k - 1].x, y = line[k - 1].y } != land::is_in_valley{ x = line[k].x, y = line[k].y } {
                     let crest = land::sample_world{ f, x = line[k].x, y = line[k].y }
                     land::notch_pass{ &f, x = line[k].x, y = line[k].y, radius = PASS_RADIUS, floor = crest - PASS_DEPTH }
-                    _ = @fmt(&io, "terrain_tool: pass where {} leaves the valley, ({:.1}, {:.1}) m\n", r.name, line[k].x, line[k].y)
+                    io::print_fmt{ &io, text = @fmt("terrain_tool: pass where {} leaves the valley, ({:.1}, {:.1}) m\n", r.name, line[k].x, line[k].y) }
                 }
             }
         }
@@ -130,7 +130,7 @@ namespace worldgen {
             hi = @max(hi, z)
             q[k] = world::encode_height{ z, min_z = MIN_Z, max_z = MAX_Z }
         }
-        if lo < MIN_Z or hi > MAX_Z { _ = @fmt(&io, "terrain_tool: warning: heights {} .. {} leave the range {} .. {}\n", lo, hi, MIN_Z, MAX_Z) }
+        if lo < MIN_Z or hi > MAX_Z { io::print_fmt{ &io, text = @fmt("terrain_tool: warning: heights {} .. {} leave the range {} .. {}\n", lo, hi, MIN_Z, MAX_Z) } }
         let albedo = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count }
         defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = albedo, count = 0 }
         tiles::paint_albedo{ f, pal, out = albedo }
@@ -142,7 +142,7 @@ namespace worldgen {
         try tiles::write_index_head{ b = &index, min_z = MIN_Z, max_z = MAX_Z, roads_hash }
         let totals = try tiles::write_nodes{ &fs, heap = &h, dir = o.out, q, f, albedo, srgb_to_linear = srgb_to_linear[..], min_z = MIN_Z, max_z = MAX_Z, &index }
         utf8::clear{ b = &path }
-        try @fmt(&path, "{}/world_terrain.rec", o.out)
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/world_terrain.rec", o.out) }
         _ = try fs::write_all{ &fs, path = utf8::view{ b = path }.bytes, bytes = utf8::view{ b = index }.bytes }
         let ms_tiles = read_ms{ &clock, since = t_tiles }
 
@@ -161,20 +161,20 @@ namespace worldgen {
         let names: [5][]u8 = ["world_overview", "crop_pass", "crop_redbrook", "crop_crossroads", "crop_quarry"]
         for view at k in views {
             utf8::clear{ b = &path }
-            try @fmt(&path, "{}/{}.png", o.out, names[k])
+            try utf8::push_fmt{ b = &path, text = @fmt("{}/{}.png", o.out, names[k]) }
             try overview::draw_map{ &fs, heap = &h, path = utf8::view{ b = path }.bytes, view, f, albedo, srgb_to_linear = srgb_to_linear[..], lines, sites = plan.sites }
         }
         let ms_pictures = read_ms{ &clock, since = t_pictures }
 
         utf8::clear{ b = &path }
-        try @fmt(&path, "{}/stamp.txt", o.out)
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/stamp.txt", o.out) }
         _ = try fs::write_all{ &fs, path = utf8::view{ b = path }.bytes, bytes = utf8::view{ b = stamp }.bytes }
 
         // The report.
-        _ = @fmt(&io, "terrain_tool: world heights {:.2} .. {:.2} m (stored {} .. {}); valley outpost pad z {:.2}, mine pad z {:.2}\n", lo, hi, MIN_Z, MAX_Z, layout.outpost_z, layout.mine_z)
+        io::print_fmt{ &io, text = @fmt("terrain_tool: world heights {:.2} .. {:.2} m (stored {} .. {}); valley outpost pad z {:.2}, mine pad z {:.2}\n", lo, hi, MIN_Z, MAX_Z, layout.outpost_z, layout.mine_z) }
         for s in plan.sites {
             let p = roads::locate_pos{ x = s.x, y = s.y }
-            _ = @fmt(&io, "terrain_tool: site {} at cell ({}, {}) local ({:.1}, {:.1}) z {:.2}, radius {:.1}\n", s.name, p.cx, p.cy, p.x, p.y, s.z, s.radius)
+            io::print_fmt{ &io, text = @fmt("terrain_tool: site {} at cell ({}, {}) local ({:.1}, {:.1}) z {:.2}, radius {:.1}\n", s.name, p.cx, p.cy, p.x, p.y, s.z, s.radius) }
         }
         let mut total: f32 = 0.0
         for r at n in plan.roads {
@@ -187,13 +187,13 @@ namespace worldgen {
                 if run > 0.0 { steepest = @max(steepest, math::abs{ x = profiles[n][k] - profiles[n][k - 1] } / run) }
             }
             total = total + length
-            _ = @fmt(&io, "terrain_tool: road {} {:.0} m, steepest grade {:.3}\n", r.name, length, steepest)
+            io::print_fmt{ &io, text = @fmt("terrain_tool: road {} {:.0} m, steepest grade {:.3}\n", r.name, length, steepest) }
         }
-        _ = @fmt(&io, "terrain_tool: roads {:.0} m in all\n", total)
-        _ = @fmt(&io, "terrain_tool: {} node tiles in {} files, {} bytes (levels 0..4: {} {} {} {} {}); {} scatter rules\n",
-            341, totals.files, totals.bytes, totals.by_level[0], totals.by_level[1], totals.by_level[2], totals.by_level[3], totals.by_level[4], rules)
-        _ = @fmt(&io, "terrain_tool: valley + compose {:.0} ms, roads + pads + paint {:.0} ms, tiles {:.0} ms, scatter {:.0} ms, pictures {:.0} ms; total {:.0} ms\n",
-            ms_compose, ms_roads, ms_tiles, ms_scatter, ms_pictures, read_ms{ &clock, since = t0 })
+        io::print_fmt{ &io, text = @fmt("terrain_tool: roads {:.0} m in all\n", total) }
+        io::print_fmt{ &io, text = @fmt("terrain_tool: {} node tiles in {} files, {} bytes (levels 0..4: {} {} {} {} {}); {} scatter rules\n",
+            341, totals.files, totals.bytes, totals.by_level[0], totals.by_level[1], totals.by_level[2], totals.by_level[3], totals.by_level[4], rules) }
+        io::print_fmt{ &io, text = @fmt("terrain_tool: valley + compose {:.0} ms, roads + pads + paint {:.0} ms, tiles {:.0} ms, scatter {:.0} ms, pictures {:.0} ms; total {:.0} ms\n",
+            ms_compose, ms_roads, ms_tiles, ms_scatter, ms_pictures, read_ms{ &clock, since = t0 }) }
         return 0
     }
 
@@ -211,7 +211,7 @@ namespace worldgen {
                 or name == "world_terrain.rec" or name == "stamp.txt"
             if not ours { continue }
             utf8::clear{ b = &path }
-            try @fmt(&path, "{}/{}", dir, name)
+            try utf8::push_fmt{ b = &path, text = @fmt("{}/{}", dir, name) }
             try fs::remove{ &fs, path = utf8::view{ b = path }.bytes }
         }
     }
@@ -230,8 +230,8 @@ namespace worldgen {
         for cy in land::CELL_MIN..land::CELL_MIN + land::CELL_COUNT {
             for cx in land::CELL_MIN..land::CELL_MIN + land::CELL_COUNT {
                 utf8::clear{ b = &text }
-                try @fmt(&text, "// Generated by engine/trials/terrain_tool --world: the scatter rules of cell ({}, {}), placed at load by\n", cx, cy)
-                try @fmt(&text, "// world::expand_scatter in this file's order (engine/trials/terrain_tool/README.md, Scatter).\n\n")
+                try utf8::push_fmt{ b = &text, text = @fmt("// Generated by engine/trials/terrain_tool --world: the scatter rules of cell ({}, {}), placed at load by\n", cx, cy) }
+                try utf8::push_fmt{ b = &text, text = @fmt("// world::expand_scatter in this file's order (engine/trials/terrain_tool/README.md, Scatter).\n\n") }
                 if cx >= -1 and cx <= 0 and cy >= -1 and cy <= 0 {
                     let kinds = records::make_valley_kinds{}
                     let first = 0x7100 + @as(u32, (cy + 1) * 2 + (cx + 1)) * 6
@@ -256,7 +256,7 @@ namespace worldgen {
                 }
                 rules = rules + 6
                 utf8::clear{ b = &path }
-                try @fmt(&path, "{}/cell_{}_{}.scatter.rec", dir, cx, cy)
+                try utf8::push_fmt{ b = &path, text = @fmt("{}/cell_{}_{}.scatter.rec", dir, cx, cy) }
                 _ = try fs::write_all{ &fs, path = utf8::view{ b = path }.bytes, bytes = utf8::view{ b = text }.bytes }
             }
         }

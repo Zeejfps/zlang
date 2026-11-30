@@ -10,7 +10,7 @@
 //            ticks: game::pick_levels' mean and worst time a tick, and with every pass a full one
 //            (the far cells not skipped).
 
-use std::{Clock, Fs, Io, arena, clock, heap, list}
+use std::{Clock, Fs, Io, arena, clock, heap, list, io}
 
 namespace trial {
     fn next_bench { mut s: u64 } -> u64 {
@@ -110,9 +110,9 @@ namespace trial {
         }
         let scan_us = @as(f64, t2 - t1) / 1000.0 / @as(f64, n)
         let index_us = @as(f64, t3 - t2) / 1000.0 / @as(f64, n)
-        _ = @fmt(&io, "bench volumes: 2000 volumes, {} queries ({} inside a trigger): scan {:.3} us, index {:.4} us a query ({:.0} x), index built in {:.2} ms, {} answers differ\n",
-            n, hits, scan_us, index_us, scan_us / @max(index_us, 0.00001), @as(f64, build_ns) / 1000000.0, differ)
-        if stale > 0 { _ = @fmt(&io, "bench control: the stale index differs on {} queries after one box moved\n", stale) }
+        io::print_fmt{ &io, text = @fmt("bench volumes: 2000 volumes, {} queries ({} inside a trigger): scan {:.3} us, index {:.4} us a query ({:.0} x), index built in {:.2} ms, {} answers differ\n",
+            n, hits, scan_us, index_us, scan_us / @max(index_us, 0.00001), @as(f64, build_ns) / 1000000.0, differ) }
+        if stale > 0 { io::print_fmt{ &io, text = @fmt("bench control: the stale index differs on {} queries after one box moved\n", stale) } }
         if differ != 0 { return check_failed{ what = "the index answers as the scan does" } }
         if stale == 0 { return check_failed{ what = "the control: a stale index answers differently" } }
     }
@@ -150,8 +150,8 @@ namespace trial {
         w.switches.forced = null
         try game::pick_levels{ world = &w, ground = sample_flat_ground }
         for l in data::view_rows{ table = w.now.levels } { per[@as(usize, game::rank_level{ level = l.level })] = per[@as(usize, game::rank_level{ level = l.level })] + 1 }
-        _ = @fmt(&io, "bench relevance: {} actors, the player walking 600 ticks: pick {:.1} us a tick (worst {:.1}); every pass a full one: {:.1} us (worst {:.1}); now full {} coarse {} data_high {} data_low {}\n",
-            actors, @as(f64, ns[0]) / 600000.0, @as(f64, most[0]) / 1000.0, @as(f64, ns[1]) / 600000.0, @as(f64, most[1]) / 1000.0, per[0], per[1], per[2], per[3])
+        io::print_fmt{ &io, text = @fmt("bench relevance: {} actors, the player walking 600 ticks: pick {:.1} us a tick (worst {:.1}); every pass a full one: {:.1} us (worst {:.1}); now full {} coarse {} data_high {} data_low {}\n",
+            actors, @as(f64, ns[0]) / 600000.0, @as(f64, most[0]) / 1000.0, @as(f64, ns[1]) / 600000.0, @as(f64, most[1]) / 1000.0, per[0], per[1], per[2], per[3]) }
     }
 }
 
@@ -170,8 +170,8 @@ namespace trial {
         let path = try find_named{ world = w, name = "route_redbrook_square" }
         let rig = try find_named{ world = w, name = "rig_villager" }
         let rig_v = game::find_anim_rig{ world = w, rig } ifnull { return check_failed{ what = "rig_villager loaded" } }
-        _ = @fmt(&io, "anim bench: rig data {} bytes of files, clips {} bytes in memory, {} rigs over {} skeleton and clip sets\n",
-            w.animation.file_bytes, w.animation.clip_bytes, w.animation.rigs.len, w.animation.sets.len)
+        io::print_fmt{ &io, text = @fmt("anim bench: rig data {} bytes of files, clips {} bytes in memory, {} rigs over {} skeleton and clip sets\n",
+            w.animation.file_bytes, w.animation.clip_bytes, w.animation.rigs.len, w.animation.sets.len) }
         let levels = [game::SimLevel::full, game::SimLevel::coarse, game::SimLevel::data_high, game::SimLevel::data_low]
         for count in [@as(usize, 1), 50, 200] {
             data::clear_rows{ table = &w.now.anims }
@@ -188,7 +188,7 @@ namespace trial {
             }
             let mut line = list::new(u8){ realloc = heap::alloc, heap = &h }
             defer list::free{ list = &line }
-            _ = @fmt(&io, "anim bench: {} walkers:", count)
+            io::print_fmt{ &io, text = @fmt("anim bench: {} walkers:", count) }
             for level in levels {
                 for id in list::items{ list = ids } { try data::put_row{ table = &w.now.levels, id, row = game::Level{ level } } }
                 list::clear{ list = &w.level_changes }
@@ -200,9 +200,9 @@ namespace trial {
                     let d = clock::read_monotonic{ &clock } - t0
                     if k >= 60 { ns = ns + d }
                 }
-                _ = @fmt(&io, " {} {:.2} us", game::name_sim_level{ sim_level = level }, @as(f64, ns) / 600000.0)
+                io::print_fmt{ &io, text = @fmt(" {} {:.2} us", game::name_sim_level{ sim_level = level }, @as(f64, ns) / 600000.0) }
             }
-            _ = @fmt(&io, " a tick\n")
+            io::print_fmt{ &io, text = @fmt(" a tick\n") }
             for id in list::items{ list = ids } { try game::destroy_entity{ state = &w.now, id } }
         }
     }

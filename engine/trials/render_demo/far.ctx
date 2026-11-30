@@ -29,7 +29,7 @@
 //                  selection's threshold (default 1); --fov DEG the camera's field of view (y);
 //                  --check-far exits 1 past the limits.
 
-use std::{Fs, Io, alloc, fs, heap, math as libm, slice, utf8}
+use std::{Fs, Io, alloc, fs, heap, math as libm, slice, utf8, io}
 
 namespace far_scene {
     const TREE: render::TerrainTree = render::TerrainTree{ cx = -8, cy = -8, levels = 5 }
@@ -361,8 +361,8 @@ namespace far_scene {
             let n = render::count_level_nodes{ tree = TREE, level = l }
             for y in 0..n { for x in 0..n { by_level[l] = @max(by_level[l], errors[render::find_node_index{ tree = TREE, node = render::TerrainNode{ level = l, x, y } }]) } }
         }
-        _ = @fmt(&io, "render_demo: far terrain: {} nodes; the world's heights {:.0} ms, tiles and errors {:.0} ms, meshes (stride {}, skirts {:.1} m) and colours {:.0} ms; largest error by level (m): {:.2} {:.2} {:.2} {:.2} {:.2}\n",
-            NODE_COUNT, (tg - t0) * 1000.0, (t1 - tg) * 1000.0, MESH_STRIDE, skirt, (t2 - t1) * 1000.0, by_level[0], by_level[1], by_level[2], by_level[3], by_level[4])
+        io::print_fmt{ &io, text = @fmt("render_demo: far terrain: {} nodes; the world's heights {:.0} ms, tiles and errors {:.0} ms, meshes (stride {}, skirts {:.1} m) and colours {:.0} ms; largest error by level (m): {:.2} {:.2} {:.2} {:.2} {:.2}\n",
+            NODE_COUNT, (tg - t0) * 1000.0, (t1 - tg) * 1000.0, MESH_STRIDE, skirt, (t2 - t1) * 1000.0, by_level[0], by_level[1], by_level[2], by_level[3], by_level[4]) }
         let ready = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
         let near = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, CELLS * CELLS) }
         let nodes = try alloc::make(Resident, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
@@ -671,9 +671,9 @@ namespace far_scene {
         for i in 0..totals.count { if totals.names[i] == "frame" { gpu = render::find_pass_average{ totals, i } } }
         let mut near_cells: u32 = 0
         for c in lod.cells { if c.state == State::ready { near_cells = near_cells + 1 } }
-        _ = @fmt(&io, "render_demo: far {} {}x{}: {} frames until whole; {} nodes drawn ({} visited, {} near cells), {} node triangles; triangles drawn {} (phase 1 {}, phase 2 {}); selection {:.3} ms CPU; GPU frame {:.3} ms (60 frames)\n",
+        io::print_fmt{ &io, text = @fmt("render_demo: far {} {}x{}: {} frames until whole; {} nodes drawn ({} visited, {} near cells), {} node triangles; triangles drawn {} (phase 1 {}, phase 2 {}); selection {:.3} ms CPU; GPU frame {:.3} ms (60 frames)\n",
             eye_name, size.width, size.height, waited, sel.drawn, sel.visited, near_cells, count_triangles{ lod, sel },
-            stats.triangles.phase1 + stats.triangles.phase2, stats.triangles.phase1, stats.triangles.phase2, select_ms / 60.0, gpu)
+            stats.triangles.phase1 + stats.triangles.phase2, stats.triangles.phase1, stats.triangles.phase2, select_ms / 60.0, gpu) }
         // Cracks: the albedo view (no TAA, no lighting); the background is the top row's middle.
         render::set_debug_view{ &r, view = render::DebugView::albedo }
         for _ in 0..2 { try render::draw_frame{ &r, frame } }
@@ -703,13 +703,13 @@ namespace far_scene {
         let narrow = render::select_terrain_nodes{ tree = lod.tree, table, view = render::TerrainLodView{ eye = pose.pos, fov_y = fov * 0.5, height_px = size.height, max_error_px = max_error }, drawn = lod.drawn, waiting = lod.waiting }
         let narrow_tris = count_triangles{ lod, sel = narrow }
         let ok = cracks == 0 and depth >= 99.9 and narrow.drawn > wide.drawn and narrow_tris > wide_tris
-        _ = @fmt(&io, "render_demo: far {} checks: cracks {} (skirts {}); rt depth {} of {} ({:.3} %); field of view {:.3}: {} nodes {} triangles, half: {} nodes {} triangles; BLAS {} B in a {} B pool, {} nodes resident, {} loaded, {} evicted: {}\n",
+        io::print_fmt{ &io, text = @fmt("render_demo: far {} checks: cracks {} (skirts {}); rt depth {} of {} ({:.3} %); field of view {:.3}: {} nodes {} triangles, half: {} nodes {} triangles; BLAS {} B in a {} B pool, {} nodes resident, {} loaded, {} evicted: {}\n",
             eye_name, cracks, if lod.skirts { "on" } else { "off" }, ds.depth_matched, ds.depth_compared, depth, fov, wide.drawn, wide_tris, narrow.drawn, narrow_tris,
-            stats.blas_bytes, stats.blas_pool_bytes, lod.resident, lod.loads, lod.evictions, if ok { "PASS" } else { "FAIL" })
+            stats.blas_bytes, stats.blas_pool_bytes, lod.resident, lod.loads, lod.evictions, if ok { "PASS" } else { "FAIL" }) }
         if shot is some{ value = path } {
             try render::settle{ &r, frame }
             try render::save_screenshot{ &r, &fs, path }
-            _ = @fmt(&io, "render_demo: wrote {}\n", path)
+            io::print_fmt{ &io, text = @fmt("render_demo: wrote {}\n", path) }
         }
         return not ok
     }
@@ -776,9 +776,9 @@ namespace far_scene {
         render::set_debug_view{ &r, view = render::DebugView::none }
         let stats = render::read_stats{ &r }
         let ok = worst <= POP_LIMIT
-        _ = @fmt(&io, "render_demo: far fly: {} frames, {} selection changes; pop (pixels over {} levels) worst {:.3} %, mean {:.3} %, worst mean difference {:.3}; selection {:.3} ms CPU mean, {:.3} max; at most {} nodes drawn, {} resident (cap {}); BLAS {} B in a {} B pool; {} loads, {} evictions; limit {:.2} %: {}\n",
+        io::print_fmt{ &io, text = @fmt("render_demo: far fly: {} frames, {} selection changes; pop (pixels over {} levels) worst {:.3} %, mean {:.3} %, worst mean difference {:.3}; selection {:.3} ms CPU mean, {:.3} max; at most {} nodes drawn, {} resident (cap {}); BLAS {} B in a {} B pool; {} loads, {} evictions; limit {:.2} %: {}\n",
             frames, changes, POP_THRESHOLD, worst, sum / @as(f64, @max(changes, 1)), worst_mean, select_ms / @as(f64, frames), select_max,
-            most_nodes, most_resident, RESIDENT_CAP, stats.blas_bytes, stats.blas_pool_bytes, lod.loads, lod.evictions, POP_LIMIT, if ok { "PASS" } else { "FAIL" })
+            most_nodes, most_resident, RESIDENT_CAP, stats.blas_bytes, stats.blas_pool_bytes, lod.loads, lod.evictions, POP_LIMIT, if ok { "PASS" } else { "FAIL" }) }
         return not ok
     }
 
@@ -814,7 +814,7 @@ namespace far_scene {
         let k = @as(usize, px.width / 2) * 4
         let bg: [3]u8 = [rgba[k], rgba[k + 1], rgba[k + 2]]
         let cracks = count_cracks{ px, bg }
-        _ = @fmt(&io, "measure: {}: {} crack pixels (background ({}, {}, {}))\n", path, cracks, bg[0], bg[1], bg[2])
+        io::print_fmt{ &io, text = @fmt("measure: {}: {} crack pixels (background ({}, {}, {}))\n", path, cracks, bg[0], bg[1], bg[2]) }
         return cracks
     }
 }

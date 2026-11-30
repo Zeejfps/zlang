@@ -11,7 +11,7 @@
 //   expect at_place NAME [M]   the person is there (state stay) and within M m (default 0.3) of
 //                        its entry's place, horizontally
 
-use std::{Io, list, heap, math as libm}
+use std::{Io, list, heap, math as libm, io}
 
 namespace app {
     // A traveller's last site (the log's passes): `site` NONE once it left every site's radius.
@@ -21,7 +21,7 @@ namespace app {
 
     fn write_game_time { mut io: Io, game: u64 } {
         let t = game::split_game_tick{ tick = game }
-        _ = @fmt(&io, "Day {} {:02}:{:02}:{:02}", t.day + 1, t.hour, t.minute, t.second)
+        io::print_fmt{ &io, text = @fmt("Day {} {:02}:{:02}:{:02}", t.day + 1, t.hour, t.minute, t.second) }
     }
 
     fn print_schedule_events { mut io: Io, world: game::World, tick: u64 } {
@@ -29,25 +29,25 @@ namespace app {
             let sc = data::get_row{ table = world.now.schedules, id = e.id } ifnull { continue }
             let def = game::find_schedule_def{ defs = world.defs, id = sc.schedule } ifnull { continue }
             let entry = def.entries[@as(usize, e.entry)]
-            _ = @fmt(&io, "tick {}: schedule {} {}: ", tick, e.id, find_name{ world, id = e.id })
+            io::print_fmt{ &io, text = @fmt("tick {}: schedule {} {}: ", tick, data::write_id{ id = e.id, _ }, find_name{ world, id = e.id }) }
             let due_game = world.defs.start_tick + e.due
             if e.kind == game::ScheduleEventKind::set_off {
-                _ = @fmt(&io, "set off to {} to {}, {:.1} m, there at ", find_name{ world, id = e.place }, game::name_activity{ activity = entry.activity }, e.meters)
+                io::print_fmt{ &io, text = @fmt("set off to {} to {}, {:.1} m, there at ", find_name{ world, id = e.place }, game::name_activity{ activity = entry.activity }, e.meters) }
                 write_game_time{ &io, game = due_game }
             } else {
-                _ = @fmt(&io, "arrived at {} at ", find_name{ world, id = e.place })
+                io::print_fmt{ &io, text = @fmt("arrived at {} at ", find_name{ world, id = e.place }) }
                 write_game_time{ &io, game = due_game }
-                _ = @fmt(&io, " (tick {})", e.due)
+                io::print_fmt{ &io, text = @fmt(" (tick {})", e.due) }
             }
             if entry.due != game::NO_DUE {
                 let base = sc.since - entry.start
                 let timetable = base + entry.due
-                _ = @fmt(&io, ", timetable ")
+                io::print_fmt{ &io, text = @fmt(", timetable ") }
                 write_game_time{ &io, game = timetable }
                 let off = (@as(f64, due_game) - @as(f64, timetable)) / 60.0
-                _ = @fmt(&io, ", {:.1} min off", off)
+                io::print_fmt{ &io, text = @fmt(", {:.1} min off", off) }
             }
-            _ = @fmt(&io, "\n")
+            io::print_fmt{ &io, text = @fmt("\n") }
         }
     }
 
@@ -76,9 +76,9 @@ namespace app {
                 if s.id != id or s.site == here { continue }
                 list::items{ list = passes }[k].site = here
                 if here != data::NONE {
-                    _ = @fmt(&io, "tick {}: passed {} {} {} at ", tick, id, find_name{ world, id }, find_name{ world, id = here })
+                    io::print_fmt{ &io, text = @fmt("tick {}: passed {} {} {} at ", tick, data::write_id{ id, _ }, find_name{ world, id }, find_name{ world, id = here }) }
                     write_game_time{ &io, game = game::find_game_tick{ world } }
-                    _ = @fmt(&io, "\n")
+                    io::print_fmt{ &io, text = @fmt("\n") }
                 }
             }
         }
@@ -98,7 +98,7 @@ namespace app {
         for k in 0..def.lengths.len {
             let a = def.points[k]
             let b = def.points[(k + 1) % def.points.len]
-            if def.lengths.len <= 8 { _ = @fmt(&io, "tick {}: path {} piece {}: ({}, {}, {:.2}, {:.2}) to ({}, {}, {:.2}, {:.2})\n", game::find_tick{ world }, name, k, a.cx, a.cy, a.x, a.y, b.cx, b.cy, b.x, b.y) }
+            if def.lengths.len <= 8 { io::print_fmt{ &io, text = @fmt("tick {}: path {} piece {}: ({}, {}, {:.2}, {:.2}) to ({}, {}, {:.2}, {:.2})\n", game::find_tick{ world }, name, k, a.cx, a.cy, a.x, a.y, b.cx, b.cy, b.x, b.y) } }
             if nav::find_tile{ set = world.nav.plan, cx = a.cx, cy = a.cy } == null or nav::find_tile{ set = world.nav.plan, cx = b.cx, cy = b.cy } == null { continue }
             checked = checked + 1
             let pa = world::Pos{ cx = a.cx, cy = a.cy, x = a.x, y = a.y, z = world::sample_height{ terrain = world.nav.plan_terrain, pos = a } }
@@ -106,7 +106,7 @@ namespace app {
             let ok = nav::is_walkable_segment{ set = world.nav.plan, terrain = world.nav.plan_terrain, from = pa, to = pb } iferr { false }
             if not ok { off = off + 1 }
         }
-        _ = @fmt(&io, "tick {}: path {} {}: {} pieces, {:.1} m, {} checked on the navmesh, {} off it\n", game::find_tick{ world }, id, name, def.lengths.len, game::measure_path{ def }, checked, off)
+        io::print_fmt{ &io, text = @fmt("tick {}: path {} {}: {} pieces, {:.1} m, {} checked on the navmesh, {} off it\n", game::find_tick{ world }, data::write_id{ id, _ }, name, def.lengths.len, game::measure_path{ def }, checked, off) }
     }
 
     fn run_living_line { mut io: Io, world: game::World, sync: Sync, mut run: Runner, line: Line, words: [][]u8 } -> ! {
@@ -114,9 +114,9 @@ namespace app {
         let tick = game::find_tick{ world }
         let now = game::find_game_tick{ world }
         if cmd == "time" {
-            _ = @fmt(&io, "tick {}: time ", tick)
+            io::print_fmt{ &io, text = @fmt("tick {}: time ", tick) }
             write_game_time{ &io, game = now }
-            _ = @fmt(&io, "\n")
+            io::print_fmt{ &io, text = @fmt("\n") }
             return
         }
         if cmd == "wait" {
@@ -129,8 +129,8 @@ namespace app {
         }
         if cmd == "navigation" {
             let reads = @max(sync.navs.reads, 1)
-            _ = @fmt(&io, "tick {}: navigation: {} paths planned, {} promotions snapped (farthest {:.4} m), {} ring tiles read ({:.2} ms each)\n",
-                tick, world.nav.planned, world.nav.snaps, world.nav.snap_worst, sync.navs.reads, @as(f64, sync.navs.read_ns) / @as(f64, reads) / 1000000.0)
+            io::print_fmt{ &io, text = @fmt("tick {}: navigation: {} paths planned, {} promotions snapped (farthest {:.4} m), {} ring tiles read ({:.2} ms each)\n",
+                tick, world.nav.planned, world.nav.snaps, world.nav.snap_worst, sync.navs.reads, @as(f64, sync.navs.read_ns) / @as(f64, reads) / 1000000.0) }
             return
         }
         if cmd == "path" {
@@ -144,36 +144,36 @@ namespace app {
         let id = find_named{ world, name = words[1] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
         // An escort: its leader's route, behind it.
         if data::get_row{ table = world.now.escorts, id } is some{ value = es } {
-            _ = @fmt(&io, "tick {}: schedule {} {}: escort of {} {}, {:.1} m behind", tick, id, words[1], es.leader, find_name{ world, id = es.leader }, es.gap)
+            io::print_fmt{ &io, text = @fmt("tick {}: schedule {} {}: escort of {} {}, {:.1} m behind", tick, data::write_id{ id, _ }, words[1], data::write_id{ id = es.leader, _ }, find_name{ world, id = es.leader }, es.gap) }
         } else {
             let sc = data::get_row{ table = world.now.schedules, id } ifnull { return fail_line{ &io, run, line, what = "it has no Schedule or Escort" } }
             let def = game::find_schedule_def{ defs = world.defs, id = sc.schedule } ifnull { return fail_line{ &io, run, line, what = "its schedule record is gone" } }
             try print_entry{ &io, world, id, name = words[1], sc, def, tick }
         }
         if game::find_actor_pose{ world, id, tick } is some{ value = p } {
-            _ = @fmt(&io, "; by its route ({}, {}, {:.3}, {:.3})", p.pos.cx, p.pos.cy, p.pos.x, p.pos.y)
+            io::print_fmt{ &io, text = @fmt("; by its route ({}, {}, {:.3}, {:.3})", p.pos.cx, p.pos.cy, p.pos.x, p.pos.y) }
             if data::get_row{ table = world.now.transforms, id } is some{ value = t } {
                 let d = world::delta_pos{ a = t.pos, b = p.pos }
-                _ = @fmt(&io, ", {:.3} m off it", libm::sqrtf{ x = d.x * d.x + d.y * d.y })
+                io::print_fmt{ &io, text = @fmt(", {:.3} m off it", libm::sqrtf{ x = d.x * d.x + d.y * d.y }) }
             }
         }
-        if data::get_row{ table = world.now.levels, id } is some{ value = l } { _ = @fmt(&io, "; {}", game::name_sim_level{ sim_level = l.level }) }
+        if data::get_row{ table = world.now.levels, id } is some{ value = l } { io::print_fmt{ &io, text = @fmt("; {}", game::name_sim_level{ sim_level = l.level }) } }
         if data::get_row{ table = world.now.transforms, id } is some{ value = t } {
             let g = sample_collision_ground{ land = sync.land, pos = t.pos }
-            _ = @fmt(&io, "; feet {:.4} m over the ground (detail {})", t.pos.z - g.z, g.level)
+            io::print_fmt{ &io, text = @fmt("; feet {:.4} m over the ground (detail {})", t.pos.z - g.z, g.level) }
         }
-        _ = @fmt(&io, "\n")
+        io::print_fmt{ &io, text = @fmt("\n") }
     }
 
     fn print_entry { mut io: Io, world: game::World, id: data::Id, name: []u8, sc: game::Schedule, def: game::ScheduleDef, tick: u64 } -> ! {
-        _ = @fmt(&io, "tick {}: schedule {} {}: entry {}", tick, id, name, sc.entry)
+        io::print_fmt{ &io, text = @fmt("tick {}: schedule {} {}: entry {}", tick, data::write_id{ id, _ }, name, sc.entry) }
         if sc.entry >= 0 {
             let e = def.entries[@as(usize, sc.entry)]
-            _ = @fmt(&io, " ({} at {})", game::name_activity{ activity = e.activity }, find_name{ world, id = e.place })
+            io::print_fmt{ &io, text = @fmt(" ({} at {})", game::name_activity{ activity = e.activity }, find_name{ world, id = e.place }) }
             if game::find_place_pos{ defs = world.defs, id = e.place } is some{ value = place } {
                 if data::get_row{ table = world.now.transforms, id } is some{ value = t } {
                     let d = world::delta_pos{ a = t.pos, b = place }
-                    _ = @fmt(&io, " {} at ({}, {}, {:.3}, {:.3}, {:.3}), {:.3} m from the place", if sc.state == game::ScheduleState::stay { "there" } else { "on the way" }, t.pos.cx, t.pos.cy, t.pos.x, t.pos.y, t.pos.z, libm::sqrtf{ x = d.x * d.x + d.y * d.y })
+                    io::print_fmt{ &io, text = @fmt(" {} at ({}, {}, {:.3}, {:.3}, {:.3}), {:.3} m from the place", if sc.state == game::ScheduleState::stay { "there" } else { "on the way" }, t.pos.cx, t.pos.cy, t.pos.x, t.pos.y, t.pos.z, libm::sqrtf{ x = d.x * d.x + d.y * d.y }) }
                 }
             }
         }
@@ -187,9 +187,9 @@ namespace app {
             let want = game::parse_time_of_day{ text = words[2] } ifnull { return fail_line{ &io, run, line, what = "expect time HH:MM: a time of day" } }
             let into = game::find_game_tick{ world } % game::GAME_DAY
             if into / game::GAME_MINUTE != want / game::GAME_MINUTE {
-                _ = @fmt(&io, "tick {}: expect failed: time {} (line {}): it is ", game::find_tick{ world }, words[2], line.number)
+                io::print_fmt{ &io, text = @fmt("tick {}: expect failed: time {} (line {}): it is ", game::find_tick{ world }, words[2], line.number) }
                 write_game_time{ &io, game = game::find_game_tick{ world } }
-                _ = @fmt(&io, "\n")
+                io::print_fmt{ &io, text = @fmt("\n") }
                 return script_failed{ line = line.number }
             }
             return true
@@ -210,7 +210,7 @@ namespace app {
                 }
             }
             if sc.state != game::ScheduleState::stay or off > tol {
-                _ = @fmt(&io, "tick {}: expect failed: at_place {} (line {}): entry {} {}, {:.3} m from its place\n", game::find_tick{ world }, words[2], line.number, sc.entry, if sc.state == game::ScheduleState::stay { "there" } else { "on the way" }, off)
+                io::print_fmt{ &io, text = @fmt("tick {}: expect failed: at_place {} (line {}): entry {} {}, {:.3} m from its place\n", game::find_tick{ world }, words[2], line.number, sc.entry, if sc.state == game::ScheduleState::stay { "there" } else { "on the way" }, off) }
                 return script_failed{ line = line.number }
             }
             return true
@@ -247,7 +247,7 @@ namespace app {
     fn print_living_contacts { mut io: Io, world: game::World, tick: u64 } {
         for c in list::items{ list = world.contacts } {
             if not is_living_actor{ world, id = c.a } and not is_living_actor{ world, id = c.b } { continue }
-            _ = @fmt(&io, "tick {}: contact {} {} with {} {}, {:.3} N s\n", tick, c.a, find_name{ world, id = c.a }, c.b, find_name{ world, id = c.b }, c.impulse)
+            io::print_fmt{ &io, text = @fmt("tick {}: contact {} {} with {} {}, {:.3} N s\n", tick, data::write_id{ id = c.a, _ }, find_name{ world, id = c.a }, data::write_id{ id = c.b, _ }, find_name{ world, id = c.b }, c.impulse) }
         }
     }
 }

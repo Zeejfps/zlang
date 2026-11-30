@@ -181,7 +181,7 @@ namespace tiles {
     struct Totals { files: usize, bytes: usize, by_level: [5]usize }
 
     fn name_coord { mut b: utf8::Builder(heap::Heap), c: i32 } -> ! {
-        if c < 0 { try @fmt(&b, "m{}", -c) } else { try @fmt(&b, "{}", c) }
+        if c < 0 { try utf8::push_fmt{ &b, text = @fmt("m{}", -c) } } else { try utf8::push_fmt{ &b, text = @fmt("{}", c) } }
     }
 
     // Writes every node tile into `dir` and its record into `index`. `q`: the quantized heights
@@ -266,33 +266,33 @@ namespace tiles {
                     }
                     // Record names spell a minus `m` (names are identifiers); file names keep it, as
                     // the valley's cell files do.
-                    try @fmt(&index, "terrain_node #{:x} terrain_node_{}_", id, level)
+                    try utf8::push_fmt{ b = &index, text = @fmt("terrain_node #{:x} terrain_node_{}_", id, level) }
                     try name_coord{ b = &index, c = cx0 }
-                    try @fmt(&index, "_")
+                    try utf8::push_fmt{ b = &index, text = @fmt("_") }
                     try name_coord{ b = &index, c = cy0 }
-                    try @fmt(&index, " {{\n")
+                    try utf8::push_fmt{ b = &index, text = @fmt(" {{\n") }
                     utf8::clear{ b = &name }
-                    try @fmt(&name, "node_{}_{}_{}", level, cx0, cy0)
+                    try utf8::push_fmt{ b = &name, text = @fmt("node_{}_{}_{}", level, cx0, cy0) }
                     let base = utf8::view{ b = name }.bytes
                     let zlo = min_z + (max_z - min_z) * @as(f32, lo) / 65535.0
                     let zhi = min_z + (max_z - min_z) * @as(f32, hi) / 65535.0
-                    try @fmt(&index, "    level = {}\n    node = ({}, {})\n    cell = ({}, {})\n    cells = {}\n    spacing = {:.1}\n", level, nx, ny, cx0, cy0, @as(i32, 1) << level, 0.5 * @as(f32, stride))
-                    try @fmt(&index, "    min_z = {:.3}\n    max_z = {:.3}\n", zlo, zhi)
+                    try utf8::push_fmt{ b = &index, text = @fmt("    level = {}\n    node = ({}, {})\n    cell = ({}, {})\n    cells = {}\n    spacing = {:.1}\n", level, nx, ny, cx0, cy0, @as(i32, 1) << level, 0.5 * @as(f32, stride)) }
+                    try utf8::push_fmt{ b = &index, text = @fmt("    min_z = {:.3}\n    max_z = {:.3}\n", zlo, zhi) }
                     let hb = try write_tile{ &fs, &heap, &path, dir, base, suffix = "heights", kind = Kind::r16, texels = heights }
-                    try @fmt(&index, "    heights = \"{}.heights.ktx2\"\n    heights_bytes = {}\n", base, hb)
+                    try utf8::push_fmt{ b = &index, text = @fmt("    heights = \"{}.heights.ktx2\"\n    heights_bytes = {}\n", base, hb) }
                     let mb = try write_tile{ &fs, &heap, &path, dir, base, suffix = "materials", kind = Kind::r8, texels = materials }
-                    try @fmt(&index, "    materials = \"{}.materials.ktx2\"\n    materials_bytes = {}\n", base, mb)
+                    try utf8::push_fmt{ b = &index, text = @fmt("    materials = \"{}.materials.ktx2\"\n    materials_bytes = {}\n", base, mb) }
                     let mut bb: usize = 0
                     if level == 0 {
                         bb = try write_tile{ &fs, &heap, &path, dir, base, suffix = "blend", kind = Kind::rg8, texels = blend }
-                        try @fmt(&index, "    blend = \"{}.blend.ktx2\"\n    blend_bytes = {}\n", base, bb)
+                        try utf8::push_fmt{ b = &index, text = @fmt("    blend = \"{}.blend.ktx2\"\n    blend_bytes = {}\n", base, bb) }
                     }
                     let fb = try write_tile{ &fs, &heap, &path, dir, base, suffix = "far", kind = Kind::rgba8_srgb, texels = far }
-                    try @fmt(&index, "    far = \"{}.far.ktx2\"\n    far_bytes = {}\n", base, fb)
+                    try utf8::push_fmt{ b = &index, text = @fmt("    far = \"{}.far.ktx2\"\n    far_bytes = {}\n", base, fb) }
                     if level == 0 {
-                        try @fmt(&index, "    scatter = \"cell_{}_{}.scatter.rec\"\n", cx0, cy0)
+                        try utf8::push_fmt{ b = &index, text = @fmt("    scatter = \"cell_{}_{}.scatter.rec\"\n", cx0, cy0) }
                     }
-                    try @fmt(&index, "}}\n\n")
+                    try utf8::push_fmt{ b = &index, text = @fmt("}}\n\n") }
                     let files: usize = if level == 0 { 4 } else { 3 }
                     totals.files = totals.files + files
                     totals.bytes = totals.bytes + hb + mb + bb + fb
@@ -310,26 +310,26 @@ namespace tiles {
         let file = try write_ktx2(heap::Heap){ realloc = heap::alloc, &heap, kind, width = 257, height = 257, texels }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = file, count = 0 }
         utf8::clear{ b = &path }
-        try @fmt(&path, "{}/{}.{}.ktx2", dir, base, suffix)
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/{}.{}.ktx2", dir, base, suffix) }
         _ = try fs::write_all{ &fs, path = utf8::view{ b = path }.bytes, bytes = file }
         return file.len
     }
 
     // The index file's head: what it holds and the world record.
     fn write_index_head { mut b: utf8::Builder(heap::Heap), min_z: f32, max_z: f32, roads_hash: u64 } -> ! {
-        try @fmt(&b, "// Generated by engine/trials/terrain_tool --world: don't edit (engine/trials/terrain_tool/README.md).\n//\n")
-        try @fmt(&b, "// terrain_world: the worldspace's cells and the heights' stored range. terrain_node: one per quadtree node\n")
-        try @fmt(&b, "// tile, level 0 (a cell, 0.5 m) to 4 (the world, 8 m); `node` counts from the world's south-west corner in\n")
-        try @fmt(&b, "// nodes of its level, `cell` is its south-west cell, `cells` its side; min_z/max_z its true height range\n")
-        try @fmt(&b, "// over the finest samples it covers. Files are KTX2, 257 x 257, one level, rows from the south\n")
-        try @fmt(&b, "// (KTXorientation \"ru\"), the image at byte terrain_world.<kind>_offset of each file. heights: R16_UNORM,\n")
-        try @fmt(&b, "// z = min_z + (max_z - min_z) * v / 65535 with terrain_world's range; materials: R8_UNORM material indices;\n")
-        try @fmt(&b, "// blend (level 0): RG8_UNORM, R the second material, G its share 0..255; far: R8G8B8A8_SRGB albedo.\n\n")
-        try @fmt(&b, "terrain_world #{:x} terrain_world {{\n", WORLD_ID)
-        try @fmt(&b, "    cells = ({}, {}, {}, {})\n", land::CELL_MIN, land::CELL_MIN, land::CELL_MIN + land::CELL_COUNT - 1, land::CELL_MIN + land::CELL_COUNT - 1)
-        try @fmt(&b, "    min_z = {:.1}\n    max_z = {:.1}\n    levels = {}\n    samples = {}\n", min_z, max_z, LEVELS, SAMPLES)
-        try @fmt(&b, "    heights_offset = {}\n    materials_offset = {}\n    blend_offset = {}\n    far_offset = {}\n",
-            measure_data_offset{ kind = Kind::r16 }, measure_data_offset{ kind = Kind::r8 }, measure_data_offset{ kind = Kind::rg8 }, measure_data_offset{ kind = Kind::rgba8_srgb })
-        try @fmt(&b, "    roads_hash = \"{:016x}\"\n}}\n\n", roads_hash)
+        try utf8::push_fmt{ &b, text = @fmt("// Generated by engine/trials/terrain_tool --world: don't edit (engine/trials/terrain_tool/README.md).\n//\n") }
+        try utf8::push_fmt{ &b, text = @fmt("// terrain_world: the worldspace's cells and the heights' stored range. terrain_node: one per quadtree node\n") }
+        try utf8::push_fmt{ &b, text = @fmt("// tile, level 0 (a cell, 0.5 m) to 4 (the world, 8 m); `node` counts from the world's south-west corner in\n") }
+        try utf8::push_fmt{ &b, text = @fmt("// nodes of its level, `cell` is its south-west cell, `cells` its side; min_z/max_z its true height range\n") }
+        try utf8::push_fmt{ &b, text = @fmt("// over the finest samples it covers. Files are KTX2, 257 x 257, one level, rows from the south\n") }
+        try utf8::push_fmt{ &b, text = @fmt("// (KTXorientation \"ru\"), the image at byte terrain_world.<kind>_offset of each file. heights: R16_UNORM,\n") }
+        try utf8::push_fmt{ &b, text = @fmt("// z = min_z + (max_z - min_z) * v / 65535 with terrain_world's range; materials: R8_UNORM material indices;\n") }
+        try utf8::push_fmt{ &b, text = @fmt("// blend (level 0): RG8_UNORM, R the second material, G its share 0..255; far: R8G8B8A8_SRGB albedo.\n\n") }
+        try utf8::push_fmt{ &b, text = @fmt("terrain_world #{:x} terrain_world {{\n", WORLD_ID) }
+        try utf8::push_fmt{ &b, text = @fmt("    cells = ({}, {}, {}, {})\n", land::CELL_MIN, land::CELL_MIN, land::CELL_MIN + land::CELL_COUNT - 1, land::CELL_MIN + land::CELL_COUNT - 1) }
+        try utf8::push_fmt{ &b, text = @fmt("    min_z = {:.1}\n    max_z = {:.1}\n    levels = {}\n    samples = {}\n", min_z, max_z, LEVELS, SAMPLES) }
+        try utf8::push_fmt{ &b, text = @fmt("    heights_offset = {}\n    materials_offset = {}\n    blend_offset = {}\n    far_offset = {}\n",
+            measure_data_offset{ kind = Kind::r16 }, measure_data_offset{ kind = Kind::r8 }, measure_data_offset{ kind = Kind::rg8 }, measure_data_offset{ kind = Kind::rgba8_srgb }) }
+        try utf8::push_fmt{ &b, text = @fmt("    roads_hash = \"{:016x}\"\n}}\n\n", roads_hash) }
     }
 }

@@ -14,7 +14,7 @@ namespace game_tests {
         @expect(&t, world.animation.rigs.len == 4)
         @expect(&t, world.animation.sets.len == 1)
         let mut b = utf8::builder{ realloc = arena::alloc, heap = &recs }
-        try @fmt(&b, "{}/../content", test::dir{ &t })
+        try utf8::push_fmt{ &b, text = @fmt("{}/../content", test::dir{ &t }) }
         let dir = try list::take{ list = &b.bytes }
         try game::check_rig_meshes{ &fs, world, content_dir = dir, recs = &recs }
         // Every placement of a rigged mesh has a row on its rig; Mara hers.

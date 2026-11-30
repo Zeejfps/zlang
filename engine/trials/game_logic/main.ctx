@@ -23,8 +23,7 @@ fn main { mut io: Io, mut mem: Mem, mut fs: Fs, mut clock: Clock, args: Args } -
         defer data::release_arena{ &mem, a = &recs }
         let content: []u8 = if args.len > 1 { args[1] } else { "engine/slice/content" }
         trial::run_anim_bench{ &io, &fs, &clock, &h, &recs, content } iferr err{ error } {
-            let mut e = io::to_stderr{ &io }
-            _ = @fmt(&e, "FAIL: {}\n", error)
+            io::eprint_fmt{ &io, text = @fmt("FAIL: {}\n", error) }
             return 1
         }
         return 0
@@ -35,8 +34,7 @@ fn main { mut io: Io, mut mem: Mem, mut fs: Fs, mut clock: Clock, args: Args } -
         defer data::release_arena{ &mem, a = &recs }
         let content: []u8 = if args.len > 1 { args[1] } else { "engine/slice/content" }
         trial::run_bench{ &io, &fs, &clock, &h, &recs, content } iferr err{ error } {
-            let mut e = io::to_stderr{ &io }
-            _ = @fmt(&e, "FAIL: {}\n", error)
+            io::eprint_fmt{ &io, text = @fmt("FAIL: {}\n", error) }
             return 1
         }
         return 0

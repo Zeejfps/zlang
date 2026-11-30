@@ -22,16 +22,14 @@ error bad_input{ what: []u8 }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     let o = parse_options{ args } iferr err{ error } {
-        let mut e = io::to_stderr{ &io }
-        _ = @fmt(&e, "lod_tool: {}\n", error)
+        io::eprint_fmt{ &io, text = @fmt("lod_tool: {}\n", error) }
         return 2
     }
     let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
     defer data::release_arena{ &mem, a = &recs }
     let mut h = heap::new{ &mem }
     let code = run{ &io, &fs, &h, &recs, o } iferr err{ error } {
-        let mut e = io::to_stderr{ &io }
-        _ = @fmt(&e, "lod_tool: error: {}\n", error)
+        io::eprint_fmt{ &io, text = @fmt("lod_tool: error: {}\n", error) }
         return 1
     }
     return code
@@ -92,8 +90,8 @@ fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, o: O
     }
     fs::make_dir{ &fs, path = o.out } iferr {}
     let mut b = utf8::builder{ realloc = arena::alloc, heap = &recs }
-    try @fmt(&b, "// Derived by engine/trials/lod_tool (do not edit): per mesh record with a model, its .vmod (view/bake/bake.ctx),\n")
-    try @fmt(&b, "// the always part's end (`always`: the header, the glow and face meshes) and each lit level's range and triangles.\n")
+    try utf8::push_fmt{ &b, text = @fmt("// Derived by engine/trials/lod_tool (do not edit): per mesh record with a model, its .vmod (view/bake/bake.ctx),\n") }
+    try utf8::push_fmt{ &b, text = @fmt("// the always part's end (`always`: the header, the glow and face meshes) and each lit level's range and triangles.\n") }
     let mut c = Counts{ .. }
     let mut index_key = stream::start_key{ tool = "lod_tool_index", version = VERSION }
     let mut at: usize = 0
@@ -135,24 +133,24 @@ fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, o: O
         defer view::free_vmod{ v, heap = &h }
         c.bytes = c.bytes + @as(u64, bytes.len)
         index_key = stream::add_bytes{ key = index_key, bytes = entry }
-        try @fmt(&b, "model_lods #{:x} lods_{} {{ mesh = #{:x} file = \"{}\" always = {} levels = [", 0xD0000000 + @as(u64, c.models), rec.name, rec.id, entry, v.always_end)
+        try utf8::push_fmt{ &b, text = @fmt("model_lods #{:x} lods_{} {{ mesh = #{:x} file = \"{}\" always = {} levels = [", 0xD0000000 + @as(u64, c.models), rec.name, @as(u64, rec.id), entry, v.always_end) }
         for k in 0..@as(usize, v.level_count) {
             let l = v.levels[k]
             c.triangles[k] = c.triangles[k] + @as(u64, l.triangles)
-            try @fmt(&b, "{} {{ offset = {}, bytes = {}, triangles = {} }}", if k > 0 { "," } else { "" }, l.offset, l.bytes, l.triangles)
+            try utf8::push_fmt{ &b, text = @fmt("{} {{ offset = {}, bytes = {}, triangles = {} }}", if k > 0 { "," } else { "" }, l.offset, l.bytes, l.triangles) }
         }
-        try @fmt(&b, " ] }}\n")
+        try utf8::push_fmt{ &b, text = @fmt(" ] }}\n") }
     }
     let output = try join{ &recs, a = o.out, b = "/models.rec" }
     let stamp = try join{ &recs, a = o.out, b = "/models.stamp" }
     if c.built == 0 and stream::is_stamp_fresh{ &fs, stamp, output, key = index_key } {
-        _ = @fmt(&io, "lod_tool: {} up to date ({} models)\n", output, c.models)
+        io::print_fmt{ &io, text = @fmt("lod_tool: {} up to date ({} models)\n", output, c.models) }
         return 0
     }
     try stream::publish_entry{ &fs, path = output, bytes = utf8::view{ b }.bytes }
     try stream::write_stamp{ &fs, stamp, key = index_key }
-    _ = @fmt(&io, "lod_tool: wrote {} ({} models, {} built; triangles LOD0 {} LOD1 {} LOD2 {} LOD3 {}; {} bytes)\n",
-        output, c.models, c.built, c.triangles[0], c.triangles[1], c.triangles[2], c.triangles[3], c.bytes)
+    io::print_fmt{ &io, text = @fmt("lod_tool: wrote {} ({} models, {} built; triangles LOD0 {} LOD1 {} LOD2 {} LOD3 {}; {} bytes)\n",
+        output, c.models, c.built, c.triangles[0], c.triangles[1], c.triangles[2], c.triangles[3], c.bytes) }
     return 0
 }
 

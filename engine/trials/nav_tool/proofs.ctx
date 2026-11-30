@@ -31,7 +31,7 @@
 //   numbers       path query times (near, across a cell edge, across the world in one A*), a ring
 //                 of 25 tiles' memory.
 
-use std::{Clock, Fs, Io, Mem, Threads, alloc, clock, heap, list, math as libm, slice, utf8}
+use std::{Clock, Fs, Io, Mem, Threads, alloc, clock, heap, list, math as libm, slice, utf8, io}
 
 namespace navtool {
     const SAMPLE_STEP: f32 = 0.25
@@ -154,11 +154,11 @@ namespace navtool {
     }
 
     fn format_tally { mut b: utf8::Builder(heap::Heap), t: Tally } -> ! {
-        try @fmt(&b, "{} points: {} off the navmesh, {} steep, {} clipped, {} floating; clearance >= {:.3} m, slope <= {:.1} deg, |dz| <= {:.4} m", t.points, t.off_mesh, t.steep, t.clipped, t.floating, t.min_clear, t.max_slope, t.max_dz)
+        try utf8::push_fmt{ &b, text = @fmt("{} points: {} off the navmesh, {} steep, {} clipped, {} floating; clearance >= {:.3} m, slope <= {:.1} deg, |dz| <= {:.4} m", t.points, t.off_mesh, t.steep, t.clipped, t.floating, t.min_clear, t.max_slope, t.max_dz) }
     }
 
     fn report { mut io: Io, name: []u8, ok: bool, numbers: []u8 } -> bool {
-        _ = @fmt(&io, "{} nav {} ({})\n", if ok { "PASS" } else { "FAIL" }, name, numbers)
+        io::print_fmt{ &io, text = @fmt("{} nav {} ({})\n", if ok { "PASS" } else { "FAIL" }, name, numbers) }
         return ok
     }
 
@@ -183,7 +183,7 @@ namespace navtool {
             if not (try nav::refine_leg{ &route, leg = @as(u32, k), set = &ck.set, terrain }) {
                 ok = false
                 let bad = nav::get_leg_line{ route, leg = @as(u32, k) }
-                _ = @fmt(&io, "nav: leg {} has no navmesh path: {} points, from ({}, {}) {} {} {} to ({}, {}) {} {} {}\n", k, bad.len, bad[0].cx, bad[0].cy, bad[0].x, bad[0].y, bad[0].z, bad[bad.len - 1].cx, bad[bad.len - 1].cy, bad[bad.len - 1].x, bad[bad.len - 1].y, bad[bad.len - 1].z)
+                io::print_fmt{ &io, text = @fmt("nav: leg {} has no navmesh path: {} points, from ({}, {}) {} {} {} to ({}, {}) {} {} {}\n", k, bad.len, bad[0].cx, bad[0].cy, bad[0].x, bad[0].y, bad[0].z, bad[bad.len - 1].cx, bad[bad.len - 1].cy, bad[bad.len - 1].x, bad[bad.len - 1].y, bad[bad.len - 1].z) }
             }
             let line = nav::get_leg_line{ route, leg = @as(u32, k) }
             for p at q in line {
@@ -201,13 +201,13 @@ namespace navtool {
         let mut recs = try data::reserve_arena{ &mem, size = 1 << 31 }
         defer data::release_arena{ &mem, a = &recs }
         let b = load_world{ &fs, &mem, &threads, &clock, heap = &h, recs = &recs, opts } iferr err{ error } {
-            _ = @fmt(&io, "nav: {}\n", error)
+            io::print_fmt{ &io, text = @fmt("nav: {}\n", error) }
             return 1
         }
         let mut alone_recs = try data::reserve_arena{ &mem, size = 1 << 30 }
         defer data::release_arena{ &mem, a = &alone_recs }
         let ok = run_proofs{ &io, &fs, &mem, &clock, b, opts, alone_recs = &alone_recs } iferr err{ error } {
-            _ = @fmt(&io, "FAIL nav check ({})\n", error)
+            io::print_fmt{ &io, text = @fmt("FAIL nav check ({})\n", error) }
             return 1
         }
         return if ok { 0 } else { 1 }
@@ -242,7 +242,7 @@ namespace navtool {
             if nav::peek_tile_key{ bytes = raw } != w.keys[k] { read_back = false }
         }
         utf8::clear{ b = &line }
-        try @fmt(&line, "{} tiles, {} rects ({} a tile), {} bytes ({} a tile), every file's key its input's", n_tiles, rects, rects / @max(n_tiles, 1), bytes, bytes / @max(n_tiles, 1))
+        try utf8::push_fmt{ b = &line, text = @fmt("{} tiles, {} rects ({} a tile), {} bytes ({} a tile), every file's key its input's", n_tiles, rects, rects / @max(n_tiles, 1), bytes, bytes / @max(n_tiles, 1)) }
         ok = report{ &io, name = "tiles", ok = n_tiles == w.tiles.len and read_back, numbers = utf8::view{ b = line }.bytes } and ok
 
         // ---- borders
@@ -271,7 +271,7 @@ namespace navtool {
         for p at q in w.tiles[k00].portals { if p.side == nav::EAST and first_east == nav::NONE { first_east = @as(u32, q) } }
         let ctl = compare_edges{ a = w.tiles[k00].portals, a_side = nav::EAST, b = w.tiles[k10].portals, b_side = nav::WEST, drop = first_east }
         utf8::clear{ b = &line }
-        try @fmt(&line, "{} shared edges, {} disagree, {} columns crossable; control: one portal dropped, {} columns differ", pairs, disagree, crossable, ctl.differ)
+        try utf8::push_fmt{ b = &line, text = @fmt("{} shared edges, {} disagree, {} columns crossable; control: one portal dropped, {} columns differ", pairs, disagree, crossable, ctl.differ) }
         ok = report{ &io, name = "borders", ok = disagree == 0 and pairs > 400 and ctl.differ > 0, numbers = utf8::view{ b = line }.bytes } and ok
 
         // ---- alone: the outpost's cell, and the forest cell (its neighbours' trees reach in)
@@ -290,9 +290,9 @@ namespace navtool {
             let bb: []u8 = alone_bare.bytes
             // Shapes of the neighbours that reach in.
             let own = w.inp.cells[kk].count
-            if q > 0 { try @fmt(&line, "; ") }
-            try @fmt(&line, "tile ({}, {}) built alone in {:.0} ms from {} shapes ({} of its neighbours'): {} bytes, {}; control: without its neighbours' terrain, {}",
-                ac[0], ac[1], alone.ms, alone.shapes, alone.shapes - @min(own, alone.shapes), ab.len, if ab == wb { "equal to the world's" } else { "DIFFERENT" }, if bb == wb { "EQUAL" } else { "different" })
+            if q > 0 { try utf8::push_fmt{ b = &line, text = @fmt("; ") } }
+            try utf8::push_fmt{ b = &line, text = @fmt("tile ({}, {}) built alone in {:.0} ms from {} shapes ({} of its neighbours'): {} bytes, {}; control: without its neighbours' terrain, {}",
+                ac[0], ac[1], alone.ms, alone.shapes, alone.shapes - @min(own, alone.shapes), ab.len, if ab == wb { "equal to the world's" } else { "DIFFERENT" }, if bb == wb { "EQUAL" } else { "different" }) }
             alone_ok = alone_ok and ab == wb and bb != wb
             _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = world_bytes, count = 0 }
             _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = alone.bytes, count = 0 }
@@ -329,8 +329,8 @@ namespace navtool {
         let mut road_tally = Tally{ .. }
         check_path{ ck, path = list::items{ list = refined }, t = &road_tally }
         utf8::clear{ b = &line }
-        try @fmt(&line, "by road {}, {} legs; coarse route in {:.1} us, {:.0} m, {:.0} s; road records {:.0} m (outpost -> waystone -> crossroads -> watchtower -> Redbrook), {:.1} %; refined {:.0} m in {:.0} ms ({:.1} %); ",
-            rs.by_road, list::items{ list = route.legs }.len, fastest, coarse_len, rs.seconds, roads_len, (coarse_len / roads_len - 1.0) * 100.0, refined_len, refine_ms, (refined_len / roads_len - 1.0) * 100.0)
+        try utf8::push_fmt{ b = &line, text = @fmt("by road {}, {} legs; coarse route in {:.1} us, {:.0} m, {:.0} s; road records {:.0} m (outpost -> waystone -> crossroads -> watchtower -> Redbrook), {:.1} %; refined {:.0} m in {:.0} ms ({:.1} %); ",
+            rs.by_road, list::items{ list = route.legs }.len, fastest, coarse_len, rs.seconds, roads_len, (coarse_len / roads_len - 1.0) * 100.0, refined_len, refine_ms, (refined_len / roads_len - 1.0) * 100.0) }
         try format_tally{ b = &line, t = road_tally }
         let road_ok = rs.found and rs.by_road and all_refined and libm::fabsf{ x = coarse_len / roads_len - 1.0 } < 0.1 and libm::fabsf{ x = refined_len / roads_len - 1.0 } < 0.1 and is_clean{ t = road_tally }
         ok = report{ &io, name = "road", ok = road_ok, numbers = utf8::view{ b = line }.bytes } and ok
@@ -361,8 +361,8 @@ namespace navtool {
             check_path{ ck, path = list::items{ list = cross_line }, t = &cross_tally }
         }
         utf8::clear{ b = &line }
-        try @fmt(&line, "({}, {}) to ({}, {}), {:.0} m apart: coarse route in {:.1} us over {} entrances searched, {:.0} m, {} legs; refined {:.0} m; ",
-            cfrom.cx, cfrom.cy, cto.cx, cto.cy, world::measure_distance{ a = cfrom, b = cto }, cross_us, cs.expanded, cross_coarse, list::items{ list = cross.legs }.len, measure_polyline{ points = list::items{ list = cross_line } })
+        try utf8::push_fmt{ b = &line, text = @fmt("({}, {}) to ({}, {}), {:.0} m apart: coarse route in {:.1} us over {} entrances searched, {:.0} m, {} legs; refined {:.0} m; ",
+            cfrom.cx, cfrom.cy, cto.cx, cto.cy, world::measure_distance{ a = cfrom, b = cto }, cross_us, cs.expanded, cross_coarse, list::items{ list = cross.legs }.len, measure_polyline{ points = list::items{ list = cross_line } }) }
         try format_tally{ b = &line, t = cross_tally }
         ok = report{ &io, name = "cross", ok = cs.found and cross_refined and is_clean{ t = cross_tally }, numbers = utf8::view{ b = line }.bytes } and ok
 
@@ -371,7 +371,7 @@ namespace navtool {
         let mut wall = Tally{ .. }
         check_path{ ck, path = through[..], t = &wall }
         utf8::clear{ b = &line }
-        try @fmt(&line, "a path through the cabin's back wall: ")
+        try utf8::push_fmt{ b = &line, text = @fmt("a path through the cabin's back wall: ") }
         try format_tally{ b = &line, t = wall }
         ok = report{ &io, name = "checker", ok = wall.clipped > 0, numbers = utf8::view{ b = line }.bytes } and ok
 
@@ -519,7 +519,7 @@ namespace navtool {
         }
         let mut line = utf8::builder{ realloc = heap::alloc, heap }
         defer utf8::free{ b = &line }
-        try @fmt(&line, "a goal in a sealed room in the outpost's cell: {} in {:.0} us ({} rects searched); control: with a 1.2 m door, {} in {:.0} us", if result[0] { "FOUND" } else { "no path" }, us[0], searched[0], if result[1] { "found" } else { "NO PATH" }, us[1])
+        try utf8::push_fmt{ b = &line, text = @fmt("a goal in a sealed room in the outpost's cell: {} in {:.0} us ({} rects searched); control: with a 1.2 m door, {} in {:.0} us", if result[0] { "FOUND" } else { "no path" }, us[0], searched[0], if result[1] { "found" } else { "NO PATH" }, us[1]) }
         return report{ &io, name = "sealed", ok = not result[0] and result[1], numbers = utf8::view{ b = line }.bytes }
     }
 
@@ -564,7 +564,7 @@ namespace navtool {
         }
         let mut line = utf8::builder{ realloc = heap::alloc, heap }
         defer utf8::free{ b = &line }
-        try @fmt(&line, "a goal on a plateau behind 80-degree cliffs: {} in {:.0} us; control: with a 27-degree ramp, {} in {:.0} us", if found[0] { "FOUND" } else { "no path" }, us[0], if found[1] { "found" } else { "NO PATH" }, us[1])
+        try utf8::push_fmt{ b = &line, text = @fmt("a goal on a plateau behind 80-degree cliffs: {} in {:.0} us; control: with a 27-degree ramp, {} in {:.0} us", if found[0] { "FOUND" } else { "no path" }, us[0], if found[1] { "found" } else { "NO PATH" }, us[1]) }
         return report{ &io, name = "island", ok = not found[0] and found[1], numbers = utf8::view{ b = line }.bytes }
     }
 
@@ -615,9 +615,9 @@ namespace navtool {
         release_set{ set = &cut }
         let mut line = utf8::builder{ realloc = heap::alloc, heap }
         defer utf8::free{ b = &line }
-        try @fmt(&line, "the outpost to the waystone: {:.2} m in {:.1} ms, across the outpost's east edge at y = {:.1}; {} portal(s) there dropped: {}", a.length, ms, cross_y, dropped,
-            if not b.found { "no path" } else if b.length > a.length + 0.05 { "a longer path" } else { "THE SAME PATH" })
-        if b.found { try @fmt(&line, " ({:.2} m)", b.length) }
+        try utf8::push_fmt{ b = &line, text = @fmt("the outpost to the waystone: {:.2} m in {:.1} ms, across the outpost's east edge at y = {:.1}; {} portal(s) there dropped: {}", a.length, ms, cross_y, dropped,
+            if not b.found { "no path" } else if b.length > a.length + 0.05 { "a longer path" } else { "THE SAME PATH" }) }
+        if b.found { try utf8::push_fmt{ b = &line, text = @fmt(" ({:.2} m)", b.length) } }
         return report{ &io, name = "portal", ok = a.found and cross_y >= 0.0 and dropped > 0 and (not b.found or b.length > a.length + 0.05), numbers = utf8::view{ b = line }.bytes }
     }
 
@@ -645,9 +645,9 @@ namespace navtool {
         }
         let mut line = utf8::builder{ realloc = heap::alloc, heap }
         defer utf8::free{ b = &line }
-        try @fmt(&line, "500 points on each of 4 routes (by road to Redbrook, across country, into the mine, into the cabin), snapped, {} with no navmesh within 8 m, moved <= {:.2} m: ", missed, moved)
+        try utf8::push_fmt{ b = &line, text = @fmt("500 points on each of 4 routes (by road to Redbrook, across country, into the mine, into the cabin), snapped, {} with no navmesh within 8 m, moved <= {:.2} m: ", missed, moved) }
         try format_tally{ b = &line, t = snapped }
-        try @fmt(&line, "; control, the raw points: ")
+        try utf8::push_fmt{ b = &line, text = @fmt("; control, the raw points: ") }
         try format_tally{ b = &line, t = raw }
         return report{ &io, name = "snap", ok = missed == 0 and is_clean{ t = snapped } and count_bad{ t = raw } > 0, numbers = utf8::view{ b = line }.bytes }
     }
@@ -675,9 +675,9 @@ namespace navtool {
         let door_y = find_door_crossing{ path = list::items{ list = path } }
         let mut line = utf8::builder{ realloc = heap::alloc, heap }
         defer utf8::free{ b = &line }
-        try @fmt(&line, "mine: pad -> lantern chamber {:.1} m in {:.1} ms, ends in the chamber {} under its roof {}; ", mine_len, mine_ms, in_chamber, roofed)
+        try utf8::push_fmt{ b = &line, text = @fmt("mine: pad -> lantern chamber {:.1} m in {:.1} ms, ends in the chamber {} under its roof {}; ", mine_len, mine_ms, in_chamber, roofed) }
         try format_tally{ b = &line, t = mine }
-        try @fmt(&line, "; cabin: start -> hearth {:.1} m, through the door at {:.2} m from its middle (opening +-0.6); ", b.length, door_y)
+        try utf8::push_fmt{ b = &line, text = @fmt("; cabin: start -> hearth {:.1} m, through the door at {:.2} m from its middle (opening +-0.6); ", b.length, door_y) }
         try format_tally{ b = &line, t = cabin }
         let ok = a.found and in_chamber and roofed and is_clean{ t = mine } and b.found and libm::fabsf{ x = door_y } < 0.6 - 0.35 + 0.01 and is_clean{ t = cabin }
         return report{ &io, name = "interiors", ok, numbers = utf8::view{ b = line }.bytes }
@@ -752,9 +752,9 @@ namespace navtool {
         let ctl = nav::check_scenario{ set = ck.set, terrain, point = bad }
         let mut line = utf8::builder{ realloc = heap::alloc, heap }
         defer utf8::free{ b = &line }
-        try @fmt(&line, "{} of {} scenario points on the navmesh (", on, ps.len)
+        try utf8::push_fmt{ b = &line, text = @fmt("{} of {} scenario points on the navmesh (", on, ps.len) }
         try format_tally{ b = &line, t = tally }
-        try @fmt(&line, "); free warm_hands within 4 m of the fire with one taken: {}; control: a point in the campfire is {}", n, if ctl == null { "off the navmesh" } else { "ON IT" })
+        try utf8::push_fmt{ b = &line, text = @fmt("); free warm_hands within 4 m of the fire with one taken: {}; control: a point in the campfire is {}", n, if ctl == null { "off the navmesh" } else { "ON IT" }) }
         return report{ &io, name = "scenarios", ok = ps.len >= 5 and on == @as(u32, ps.len) and is_clean{ t = tally } and n == 2 and ctl == null, numbers = utf8::view{ b = line }.bytes }
     }
 
@@ -792,8 +792,8 @@ namespace navtool {
         release_set{ set = &ring }
         let mut line = utf8::builder{ realloc = heap::alloc, heap }
         defer utf8::free{ b = &line }
-        try @fmt(&line, "find_path near ({:.0} m) {:.2} ms, across a cell edge to the mine ({:.0} m) {:.2} ms, across the world to Redbrook in one A* ({:.0} m) {:.0} ms; a ring of {} tiles: {} bytes of tiles and scratch ({} bytes allocated)",
-            lens[0], best[0], lens[1], best[1], lens[2], best[2], tiles, bytes, after.bytes - before.bytes)
+        try utf8::push_fmt{ b = &line, text = @fmt("find_path near ({:.0} m) {:.2} ms, across a cell edge to the mine ({:.0} m) {:.2} ms, across the world to Redbrook in one A* ({:.0} m) {:.0} ms; a ring of {} tiles: {} bytes of tiles and scratch ({} bytes allocated)",
+            lens[0], best[0], lens[1], best[1], lens[2], best[2], tiles, bytes, after.bytes - before.bytes) }
         return report{ &io, name = "numbers", ok = found and tiles == 25, numbers = utf8::view{ b = line }.bytes }
     }
 }

@@ -3,20 +3,20 @@
 // each pair of ticks (rendering); `feedback` is the control: it writes the visual pose's
 // interpolated time back into the state, as a renderer must never do.
 
-use std::{Fs, Io, fs, heap, math as libm, utf8}
+use std::{Fs, Io, fs, heap, math as libm, utf8, io}
 
 namespace demo {
     fn bits { x: f32 } -> u32 { return libm::f32_to_bits{ x } }
 
     fn write_state { mut b: utf8::Builder(heap::Heap), tick: u32, s: anim::PoseState } -> ! {
-        try @fmt(&b, "tick {} state {} phase {:08x} blend {:08x} elapsed {:08x} switches {} params", tick, s.state, bits{ x = s.phase }, bits{ x = s.blend }, bits{ x = s.elapsed }, s.switches)
-        for p in s.params { try @fmt(&b, " {:08x}", bits{ x = p }) }
+        try utf8::push_fmt{ &b, text = @fmt("tick {} state {} phase {:08x} blend {:08x} elapsed {:08x} switches {} params", tick, s.state, bits{ x = s.phase }, bits{ x = s.blend }, bits{ x = s.elapsed }, s.switches) }
+        for p in s.params { try utf8::push_fmt{ &b, text = @fmt(" {:08x}", bits{ x = p }) } }
         let mut h: u32 = 2166136261
         for o in s.offsets {
             let xs: [6]f32 = [o.t.x, o.t.y, o.t.z, o.r.x, o.r.y, o.r.z]
             for x in xs { h = (h ^ bits{ x }) *% 16777619 }
         }
-        try @fmt(&b, " offsets {:08x}\n", h)
+        try utf8::push_fmt{ &b, text = @fmt(" offsets {:08x}\n", h) }
     }
 
     // The speed script: a new speed every 200 to 700 ticks from a fixed LCG, among standing,
@@ -56,8 +56,8 @@ namespace demo {
             }
             if t % 100 == 99 { try write_state{ &b, tick = t, s } }
         }
-        try @fmt(&b, "footsteps {}\n", footsteps)
+        try utf8::push_fmt{ &b, text = @fmt("footsteps {}\n", footsteps) }
         _ = try fs::write_all{ &fs, path = out, bytes = utf8::view{ b }.bytes }
-        _ = @fmt(&io, "INFO determinism {} ({} ticks, {} switches, {} footsteps) -> {}\n", if mode.len > 0 { mode } else { "plain" }, 10000, s.switches, footsteps, out)
+        io::print_fmt{ &io, text = @fmt("INFO determinism {} ({} ticks, {} switches, {} footsteps) -> {}\n", if mode.len > 0 { mode } else { "plain" }, 10000, s.switches, footsteps, out) }
     }
 }

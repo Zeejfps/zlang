@@ -1,7 +1,7 @@
 // The script's `expect` lines and the state comparison behind `expect matches_mark`. A failed
 // expect prints `script FILE:LINE: expect failed: ... (actual ...)`.
 
-use std::{Io, Mem, arena, list}
+use std::{Io, Mem, arena, list, io}
 
 namespace app {
     // The largest differences between two states: positions (Transform, Kinematic targets) and
@@ -153,7 +153,7 @@ namespace app {
             let cy = parse_i32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "CY is an integer" } }
             if sync.pw.origin_cx != cx or sync.pw.origin_cy != cy {
                 say_where{ &io, run, line }
-                _ = @fmt(&io, "expect failed: {} (actual ({}, {}))\n", line.text, sync.pw.origin_cx, sync.pw.origin_cy)
+                io::print_fmt{ &io, text = @fmt("expect failed: {} (actual ({}, {}))\n", line.text, sync.pw.origin_cx, sync.pw.origin_cy) }
                 return script_failed{ line = line.number }
             }
             return
@@ -197,9 +197,9 @@ namespace app {
             let player_tol = parse_f32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "PLAYER_TOLERANCE is a number" } }
             let mark = run.mark ifnull { return fail_line{ &io, run, line, what = "no mark yet" } }
             let c = compare_states{ a = mark, b = world.now, player = world.player }
-            _ = @fmt(&io, "tick {}: against the mark: positions {:.6} m ({} {}), velocities {:.6} m/s ({} {}), player {:.6}, rows {}, other tables {}\n",
-                game::find_tick{ world }, c.position, c.position_id, find_name{ world, id = c.position_id }, c.velocity, c.velocity_id, find_name{ world, id = c.velocity_id },
-                c.player, if c.ids_equal { "same" } else { "differ" }, if c.other_equal { "equal" } else { "differ" })
+            io::print_fmt{ &io, text = @fmt("tick {}: against the mark: positions {:.6} m ({} {}), velocities {:.6} m/s ({} {}), player {:.6}, rows {}, other tables {}\n",
+                game::find_tick{ world }, c.position, data::write_id{ id = c.position_id, _ }, find_name{ world, id = c.position_id }, c.velocity, data::write_id{ id = c.velocity_id, _ }, find_name{ world, id = c.velocity_id },
+                c.player, if c.ids_equal { "same" } else { "differ" }, if c.other_equal { "equal" } else { "differ" }) }
             if not c.ids_equal or not c.other_equal or c.position > tol or c.velocity > tol or c.player > player_tol {
                 return fail_expect_f{ &io, run, line, actual = if c.player > player_tol { c.player } else { @max(c.position, c.velocity) } }
             }
@@ -240,7 +240,7 @@ namespace app {
             if n != 2 { return fail_line{ &io, run, line, what = "usage: expect under_budget (no tick's resident bytes over the budget so far)" } }
             let s = sync.ring.stats
             if s.over_ticks > 0 or sync.land.over_budget > 0 {
-                _ = @fmt(&io, "tick {}: stream: over budget: {} ticks, {} reports; peak {} of {}\n", game::find_tick{ world }, s.over_ticks, sync.land.over_budget, s.peak_total, sync.ring.budget)
+                io::print_fmt{ &io, text = @fmt("tick {}: stream: over budget: {} ticks, {} reports; peak {} of {}\n", game::find_tick{ world }, s.over_ticks, sync.land.over_budget, s.peak_total, sync.ring.budget) }
                 return fail_expect_f{ &io, run, line, actual = @as(f32, s.peak_total) }
             }
             return
@@ -261,7 +261,7 @@ namespace app {
             let heap_growth = 100.0 * (@as(f32, now) - @as(f32, base.heap)) / @as(f32, @max(base.heap, 1))
             let box3d_growth = 100.0 * (@as(f32, box3d) - @as(f32, base.box3d)) / @as(f32, @max(base.box3d, 1))
             let growth = @max(heap_growth, box3d_growth)
-            _ = @fmt(&io, "tick {}: heap {} -> {} bytes ({:.3} %), Box3D {} -> {} bytes ({:.3} %)\n", game::find_tick{ world }, base.heap, now, heap_growth, base.box3d, box3d, box3d_growth)
+            io::print_fmt{ &io, text = @fmt("tick {}: heap {} -> {} bytes ({:.3} %), Box3D {} -> {} bytes ({:.3} %)\n", game::find_tick{ world }, base.heap, now, heap_growth, base.box3d, box3d, box3d_growth) }
             if growth > most { return fail_expect_f{ &io, run, line, actual = growth } }
             return
         }
@@ -306,7 +306,7 @@ namespace app {
             let want = count_wanting_bodies{ sync, world }
             if sync.moving.len != want {
                 say_where{ &io, run, line }
-                _ = @fmt(&io, "expect failed: bodies_match ({} moving bodies, {} full or coarse dynamic and kinematic entities)\n", sync.moving.len, want)
+                io::print_fmt{ &io, text = @fmt("expect failed: bodies_match ({} moving bodies, {} full or coarse dynamic and kinematic entities)\n", sync.moving.len, want) }
                 return script_failed{ line = line.number }
             }
             return
@@ -422,19 +422,19 @@ namespace app {
 
     fn fail_expect_i { mut io: Io, run: Runner, line: Line, actual: i32 } -> error(script_failed) {
         say_where{ &io, run, line }
-        _ = @fmt(&io, "expect failed: {} (actual {})\n", find_rest{ text = line.text, skip = 1 }, actual)
+        io::print_fmt{ &io, text = @fmt("expect failed: {} (actual {})\n", find_rest{ text = line.text, skip = 1 }, actual) }
         return script_failed{ line = line.number }
     }
 
     fn fail_expect_f { mut io: Io, run: Runner, line: Line, actual: f32 } -> error(script_failed) {
         say_where{ &io, run, line }
-        _ = @fmt(&io, "expect failed: {} (actual {:.4})\n", find_rest{ text = line.text, skip = 1 }, actual)
+        io::print_fmt{ &io, text = @fmt("expect failed: {} (actual {:.4})\n", find_rest{ text = line.text, skip = 1 }, actual) }
         return script_failed{ line = line.number }
     }
 
     fn fail_expect_t { mut io: Io, run: Runner, line: Line, actual: []u8 } -> error(script_failed) {
         say_where{ &io, run, line }
-        _ = @fmt(&io, "expect failed: {} (actual {})\n", find_rest{ text = line.text, skip = 1 }, actual)
+        io::print_fmt{ &io, text = @fmt("expect failed: {} (actual {})\n", find_rest{ text = line.text, skip = 1 }, actual) }
         return script_failed{ line = line.number }
     }
 }

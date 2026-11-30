@@ -1,7 +1,7 @@
 // The runtime's proofs: sampling, skinning, inertialization, foot IK, foot slide, timing and
 // memory. Each prints its PASS or FAIL line with the numbers, its control's included.
 
-use std::{Clock, Io, clock, math as libm}
+use std::{Clock, Io, clock, math as libm, io}
 
 namespace demo {
     // ---- grounds (world height at x, y)
@@ -52,7 +52,7 @@ namespace demo {
                 }
             }
         }
-        _ = @fmt(&io, "{} sample_at_keys ({} keys of 2 clips, worst error {:.8}; bound 0.00001)\n", verdict{ &r, ok = worst < 0.00001 and keys > 0 }, keys, worst)
+        io::print_fmt{ &io, text = @fmt("{} sample_at_keys ({} keys of 2 clips, worst error {:.8}; bound 0.00001)\n", verdict{ &r, ok = worst < 0.00001 and keys > 0 }, keys, worst) }
     }
 
     // ---- skinning
@@ -94,8 +94,8 @@ namespace demo {
         let mut bare: [32]math::Mat4
         for b at j in l.binding.bones { bare[j] = model[b] }
         let control = skin_error{ model = l.reference, palette = bare[..l.binding.bones.len] }
-        _ = @fmt(&io, "{} skin_rest_equals_mesh (max vertex error {:.7} m, bound 0.0001; control without inverse binds {:.3} m: {})\n",
-            verdict{ &r, ok = rest < 0.0001 and control >= 0.0001 }, rest, control, if control >= 0.0001 { "fails the bound" } else { "PASSES: the check measures nothing" })
+        io::print_fmt{ &io, text = @fmt("{} skin_rest_equals_mesh (max vertex error {:.7} m, bound 0.0001; control without inverse binds {:.3} m: {})\n",
+            verdict{ &r, ok = rest < 0.0001 and control >= 0.0001 }, rest, control, if control >= 0.0001 { "fails the bound" } else { "PASSES: the check measures nothing" }) }
 
         // A known pose: lower_arm_l turned 90 degrees about its own X. RIG.md by hand: the elbow
         // at (0, 0.378, 1.252), the bone toward the hand at (0, 0.562, 1.068) is its +Y, its +Z
@@ -140,8 +140,8 @@ namespace demo {
                 }
             }
         }
-        _ = @fmt(&io, "{} skin_known_pose ({} vertices at least half on lower_arm_l, turned 90 degrees: skinned off hand-computed by {:.6} m, bound 0.001)\n",
-            verdict{ &r, ok = found == 3 and worst < 0.001 }, found, worst)
+        io::print_fmt{ &io, text = @fmt("{} skin_known_pose ({} vertices at least half on lower_arm_l, turned 90 degrees: skinned off hand-computed by {:.6} m, bound 0.001)\n",
+            verdict{ &r, ok = found == 3 and worst < 0.001 }, found, worst) }
     }
 
     // ---- inertialization
@@ -176,9 +176,9 @@ namespace demo {
         let control = measure_jumps{ rig = plain }
         // Bound: a transition moves no bone further in a tick than steady walking does, plus 5 mm.
         let bound = smooth.steady + 0.005
-        _ = @fmt(&io, "{} inertialization (largest bone jump a tick over idle -> walk {:.4} m; steady walk {:.4} m; bound {:.4} m; control plain switch {:.4} m: {})\n",
+        io::print_fmt{ &io, text = @fmt("{} inertialization (largest bone jump a tick over idle -> walk {:.4} m; steady walk {:.4} m; bound {:.4} m; control plain switch {:.4} m: {})\n",
             verdict{ &r, ok = smooth.transition <= bound and control.transition > bound }, smooth.transition, smooth.steady, bound, control.transition,
-            if control.transition > bound { "exceeds the bound" } else { "PASSES: the check measures nothing" })
+            if control.transition > bound { "exceeds the bound" } else { "PASSES: the check measures nothing" }) }
     }
 
     // ---- foot IK
@@ -210,9 +210,9 @@ namespace demo {
             let ground: &fn{ x: f32, y: f32 } -> f32 = if i == 0 { side_slope } else { step_ground }
             let with = measure_feet{ rig = l.rig, root, ground, ik = true }
             let without = measure_feet{ rig = l.rig, root, ground, ik = false }
-            _ = @fmt(&io, "{} foot_ik {} (ankle off the ground {:.4} m, bound 0.01; knees forward {}; pelvis drop {:.3} m; control without IK {:.4} m: {})\n",
+            io::print_fmt{ &io, text = @fmt("{} foot_ik {} (ankle off the ground {:.4} m, bound 0.01; knees forward {}; pelvis drop {:.3} m; control without IK {:.4} m: {})\n",
                 verdict{ &r, ok = with.error < 0.01 and with.knees_forward and without.error >= 0.01 }, name, with.error, with.knees_forward, with.drop, without.error,
-                if without.error >= 0.01 { "fails the bound" } else { "PASSES: the check measures nothing" })
+                if without.error >= 0.01 { "fails the bound" } else { "PASSES: the check measures nothing" }) }
         }
     }
 
@@ -256,8 +256,8 @@ namespace demo {
         for v in speeds {
             let slide = measure_slide{ rig = l.rig, speed = v }
             let control = measure_slide{ rig = off, speed = v }
-            _ = @fmt(&io, "{} foot_slide at {:.1} m/s (planted foot {:.4} m/s, bound 0.05; control without rate matching {:.4} m/s: {})\n",
-                verdict{ &r, ok = slide < 0.05 and control >= 0.05 }, v, slide, control, if control >= 0.05 { "fails the bound" } else { "PASSES: the check measures nothing" })
+            io::print_fmt{ &io, text = @fmt("{} foot_slide at {:.1} m/s (planted foot {:.4} m/s, bound 0.05; control without rate matching {:.4} m/s: {})\n",
+                verdict{ &r, ok = slide < 0.05 and control >= 0.05 }, v, slide, control, if control >= 0.05 { "fails the bound" } else { "PASSES: the check measures nothing" }) }
         }
     }
 
@@ -292,13 +292,13 @@ namespace demo {
         let t3 = clock::read_monotonic{ &clock }
         let gameplay_us = @as(f64, t1 - t0) / 1000.0 / @as(f64, n)
         let visual_us = @as(f64, t3 - t2) / 1000.0 / @as(f64, n)
-        _ = @fmt(&io, "{} timing (gameplay pose step + {} bones {:.2} us an actor a tick; visual pose 27 bones + foot IK + look-at {:.2} us an actor a frame; -O2, one thread; checksum {:.1})\n",
-            verdict{ &r, ok = gameplay_us < 50.0 and visual_us < 200.0 }, rig.skeleton.gameplay.len, gameplay_us, visual_us, sink)
+        io::print_fmt{ &io, text = @fmt("{} timing (gameplay pose step + {} bones {:.2} us an actor a tick; visual pose 27 bones + foot IK + look-at {:.2} us an actor a frame; -O2, one thread; checksum {:.1})\n",
+            verdict{ &r, ok = gameplay_us < 50.0 and visual_us < 200.0 }, rig.skeleton.gameplay.len, gameplay_us, visual_us, sink) }
         let mut total: usize = 0
         for c in rig.clips {
-            _ = @fmt(&io, "INFO clip_memory {} ({} bones x {} keys: {} bytes uncompressed)\n", c.name, c.bones, c.frames, anim::measure_clip{ clip = c })
+            io::print_fmt{ &io, text = @fmt("INFO clip_memory {} ({} bones x {} keys: {} bytes uncompressed)\n", c.name, c.bones, c.frames, anim::measure_clip{ clip = c }) }
             total = total + anim::measure_clip{ clip = c }
         }
-        _ = @fmt(&io, "INFO clip_memory total {} bytes; pose state {} bytes an actor\n", total, @size_of(anim::PoseState))
+        io::print_fmt{ &io, text = @fmt("INFO clip_memory total {} bytes; pose state {} bytes an actor\n", total, @size_of(anim::PoseState)) }
     }
 }

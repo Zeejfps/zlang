@@ -9,7 +9,7 @@
 //   frame: add_skinned{ .. } for each chosen drawable (view.ctx, add_drawables)
 //   tests: ask_skin_probe, then build_frame, then print_skin_probe (app/run.ctx, shots)
 
-use std::{Clock, Fs, Io, alloc, arena, clock, heap, list, math as libm}
+use std::{Clock, Fs, Io, alloc, arena, clock, heap, list, math as libm, io}
 
 namespace view {
     // A rig record's skinned mesh, uploaded once (always needed: the people are few and on
@@ -90,7 +90,7 @@ namespace view {
                 return error
             }
         }
-        _ = @fmt(&io, "view: rigs: {} skinned meshes, {} triangles, kept for the run; load {:.1} ms\n", skins.meshes.len, triangles, elapsed_ms{ &clock, since = t0 })
+        io::print_fmt{ &io, text = @fmt("view: rigs: {} skinned meshes, {} triangles, kept for the run; load {:.1} ms\n", skins.meshes.len, triangles, elapsed_ms{ &clock, since = t0 }) }
         return skins
     }
 
@@ -420,11 +420,11 @@ namespace view {
         if skins.skinned == 0 { return }
         let tick = game::find_tick{ world }
         for rec in list::items{ list = skins.records } {
-            _ = @fmt(&io, "anim_view: tick {} {} {}: box {:.1} {:.1} {:.1} {:.1} anchor {:.1} {:.1} gap {:.4} {:.4} ik_off {:.4} {:.4} head {:.2} look_off {:.2} feet",
-                tick, rec.id, game::name_sim_level{ sim_level = rec.level }, rec.box[0], rec.box[1], rec.box[2], rec.box[3], rec.anchor[0], rec.anchor[1],
-                rec.gap[0], rec.gap[1], rec.gap_off[0], rec.gap_off[1], rec.head, rec.head_off)
-            for f in rec.feet { _ = @fmt(&io, " {} {} {:.4} {:.4} {:.4}", f.cx, f.cy, f.x, f.y, f.z) }
-            _ = @fmt(&io, "\n")
+            io::print_fmt{ &io, text = @fmt("anim_view: tick {} {} {}: box {:.1} {:.1} {:.1} {:.1} anchor {:.1} {:.1} gap {:.4} {:.4} ik_off {:.4} {:.4} head {:.2} look_off {:.2} feet",
+                tick, data::write_id{ id = rec.id, _ }, game::name_sim_level{ sim_level = rec.level }, rec.box[0], rec.box[1], rec.box[2], rec.box[3], rec.anchor[0], rec.anchor[1],
+                rec.gap[0], rec.gap[1], rec.gap_off[0], rec.gap_off[1], rec.head, rec.head_off) }
+            for f in rec.feet { io::print_fmt{ &io, text = @fmt(" {} {} {:.4} {:.4} {:.4}", f.cx, f.cy, f.x, f.y, f.z) } }
+            io::print_fmt{ &io, text = @fmt("\n") }
         }
         let repeat: u32 = 50
         let t0 = clock::read_monotonic{ &clock }
@@ -434,8 +434,8 @@ namespace view {
             arena::restore{ heap = scratch, to = mark }
         }
         let us = @as(f64, clock::read_monotonic{ &clock } - t0) / 1000.0 / @as(f64, repeat)
-        _ = @fmt(&io, "anim_view: tick {}: {} skinned, {} capped (rigid), {} palette matrices; animation work {:.1} us a frame\n",
-            tick, skins.skinned, skins.capped, skins.palette_count, us)
+        io::print_fmt{ &io, text = @fmt("anim_view: tick {}: {} skinned, {} capped (rigid), {} palette matrices; animation work {:.1} us a frame\n",
+            tick, skins.skinned, skins.capped, skins.palette_count, us) }
         list::clear{ list = &skins.records }
     }
 

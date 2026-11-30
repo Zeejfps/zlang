@@ -1,6 +1,6 @@
 // The view's streaming, each frame (stream.ctx says what streams and why).
 
-use std::{Clock, Fs, Io, alloc, arena, clock, fs, heap, list, map, math as libm, slice, utf8}
+use std::{Clock, Fs, Io, alloc, arena, clock, fs, heap, list, map, math as libm, slice, utf8, io}
 
 namespace view {
     // A job and the manager's assets it holds while it runs (its inputs' bytes stay put).
@@ -1049,8 +1049,8 @@ namespace view {
                 else { groups_missing = groups_missing + 1 }
             }
         }
-        _ = @fmt(&io, "view: not settled: nodes waiting {}, unready drawn {}, jobs {}, near cells missing {}, scatter missing {}, groups missing {}, groups not ready {}, RT scene ready {}\n",
-            vs.selection.waiting, vs.stats.unready_drawn, count_jobs{ vs }, near_missing, scatter_missing, groups_missing, groups_unready, render::is_scene_ready{ r })
+        io::print_fmt{ &io, text = @fmt("view: not settled: nodes waiting {}, unready drawn {}, jobs {}, near cells missing {}, scatter missing {}, groups missing {}, groups not ready {}, RT scene ready {}\n",
+            vs.selection.waiting, vs.stats.unready_drawn, count_jobs{ vs }, near_missing, scatter_missing, groups_missing, groups_unready, render::is_scene_ready{ r }) }
     }
 
     // ---- the game's calls
@@ -1126,18 +1126,18 @@ namespace view {
     fn print_view_stats { mut io: Io, vs: ViewStream } {
         let s = vs.stats
         let ms = stream::get_stats{ m = vs.manager }
-        _ = @fmt(&io, "view: stream: {} frames; peak {} of {} B budget ({} over-budget reports); {} loads, {} evictions; {} jobs (longest {:.1} ms: near cell {:.1}, node {:.1}, scatter {:.1}); update longest {:.2} ms; frames drawing a coarser level for want of one not ready {}, frames with a hole {}\n",
+        io::print_fmt{ &io, text = @fmt("view: stream: {} frames; peak {} of {} B budget ({} over-budget reports); {} loads, {} evictions; {} jobs (longest {:.1} ms: near cell {:.1}, node {:.1}, scatter {:.1}); update longest {:.2} ms; frames drawing a coarser level for want of one not ready {}, frames with a hole {}\n",
             s.frames, ms.peak, vs.config.budget, s.over_budget, ms.loads, ms.evictions, s.jobs, s.job_ms_most, s.near_ms_most, s.node_ms_most, s.scatter_ms_most,
-            s.update_ms_most, s.coarse_frames, s.hole_frames)
-        _ = @fmt(&io, "view: slowest update step {} {:.3} ms (frame {})\n", s.slow_step_most, s.step_ms_most, s.step_frame_most)
+            s.update_ms_most, s.coarse_frames, s.hole_frames) }
+        io::print_fmt{ &io, text = @fmt("view: slowest update step {} {:.3} ms (frame {})\n", s.slow_step_most, s.step_ms_most, s.step_frame_most) }
         // The flicker check's line (tests/world/flicker.sh).
-        _ = @fmt(&io, "view: flicker: guard {}; {} cell level changes, at most {} in a frame; {} flips (a cell back to its level of under {} frames and {:.0} m before); {} evictions of a node the last frame drew or split through; held peak {} of {} B; plan: {} slots, at most {} used, splits refused in {} frames; switches at most {} a frame (limit {}), {} deferred; units: node {} B as built (cost {}; {} B a node resident now), near cell {} B (cost {}), {} over their cost\n",
+        io::print_fmt{ &io, text = @fmt("view: flicker: guard {}; {} cell level changes, at most {} in a frame; {} flips (a cell back to its level of under {} frames and {:.0} m before); {} evictions of a node the last frame drew or split through; held peak {} of {} B; plan: {} slots, at most {} used, splits refused in {} frames; switches at most {} a frame (limit {}), {} deferred; units: node {} B as built (cost {}; {} B a node resident now), near cell {} B (cost {}), {} over their cost\n",
             if vs.config.guard { "on" } else { "off" }, s.level_changes, s.changes_most, s.flips, FLIP_FRAMES, FLIP_REACH, s.needed_evicted, s.held_most, vs.config.budget,
-            s.slots, s.plan_used_most, s.refused_frames, s.switches_most, vs.config.switches_most, s.deferred, s.node_most, NODE_BUILT_COST, find_node_mean{ vs }, s.near_cell_most, NEAR_CELL_COST, s.cost_overruns)
+            s.slots, s.plan_used_most, s.refused_frames, s.switches_most, vs.config.switches_most, s.deferred, s.node_most, NODE_BUILT_COST, find_node_mean{ vs }, s.near_cell_most, NEAR_CELL_COST, s.cost_overruns) }
         let tm = s.texture_memory
-        _ = @fmt(&io, "view: textures: pool {} B ({} blocks added after start-up; {} B free + {} B placed), resident {} B; slowest image creation {:.3} ms, memory placement {:.3} ms, view {:.3} ms\n",
-            tm.texture_pool_bytes, tm.texture_pool_grown, tm.texture_pool_free_bytes, tm.texture_pool_placed_bytes, tm.texture_bytes, tm.texture_create_ms_max, tm.texture_place_ms_max, tm.texture_view_ms_max)
-        _ = @fmt(&io, "view: cuts {}: settled again within {} frames, {:.1} ms at most; frames with a hole after a cut {}\n", s.cuts, s.cut_frames_most, s.cut_ms_most, s.cut_holes)
+        io::print_fmt{ &io, text = @fmt("view: textures: pool {} B ({} blocks added after start-up; {} B free + {} B placed), resident {} B; slowest image creation {:.3} ms, memory placement {:.3} ms, view {:.3} ms\n",
+            tm.texture_pool_bytes, tm.texture_pool_grown, tm.texture_pool_free_bytes, tm.texture_pool_placed_bytes, tm.texture_bytes, tm.texture_create_ms_max, tm.texture_place_ms_max, tm.texture_view_ms_max) }
+        io::print_fmt{ &io, text = @fmt("view: cuts {}: settled again within {} frames, {:.1} ms at most; frames with a hole after a cut {}\n", s.cuts, s.cut_frames_most, s.cut_ms_most, s.cut_holes) }
     }
 
     // The start is primed (settle_view_stream before the first frame shown): the per-run counts
@@ -1172,12 +1172,12 @@ namespace view {
         for p in pt.passes[..pt.count] {
             if p.name == "frame" { gpu_frame = p.ms } else if p.ms > top.ms { top = p }
         }
-        try @fmt(&vs.trace, "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{:.3},{:.3},{}={:.3},{:.3},{}={:.2},{},{},{},{},{}={:.3},{},{},{},{},{},{},{},{},{}\n",
+        try utf8::push_fmt{ b = &vs.trace, text = @fmt("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{:.3},{:.3},{}={:.3},{:.3},{}={:.2},{},{},{},{},{}={:.3},{},{},{},{},{},{},{},{},{}\n",
             vs.frame, tick, vs.camera_cx, vs.camera_cy, stream::get_resident{ m = vs.manager }, stream::get_stats{ m = vs.manager }.peak, vs.config.budget,
             m.mesh_bytes, m.texture_bytes, m.blas_bytes, m.static_bytes, total, vs.stats.nodes_drawn, vs.stats.near_drawn, vs.stats.waiting,
             count_jobs{ vs }, vs.stats.groups, st.upload_bytes, vs.stats.update_ms, vs.stats.over_budget, vs.stats.evictions,
             vs.stats.interval_ms, vs.stats.apply_ms, vs.stats.slow_part, vs.stats.slow_ms, gpu_frame, top.name, top.ms, st.blas_built, st.blas_triangles, st.tlas_instances, st.upload_pending, vs.stats.slow_step, vs.stats.step_ms,
-            vs.stats.held, vs.stats.changes_frame, vs.stats.flips_frame, vs.stats.switches, vs.stats.plan_used, vs.stats.slots, vs.stats.refused, vs.stats.needed_evicted, stream::get_stats{ m = vs.manager }.loads)
+            vs.stats.held, vs.stats.changes_frame, vs.stats.flips_frame, vs.stats.switches, vs.stats.plan_used, vs.stats.slots, vs.stats.refused, vs.stats.needed_evicted, stream::get_stats{ m = vs.manager }.loads) }
     }
 
     fn write_view_trace { mut fs: Fs, vs: ViewStream, path: []u8 } -> ! {

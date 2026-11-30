@@ -324,8 +324,8 @@ namespace demo {
         if opts.trace.len > 0 {
             let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
             defer utf8::free(heap::Heap){ &b }
-            try utf8::push_bytes(heap::Heap){ &b, s = stream::get_trace{ m = view } }
-            try utf8::push_bytes(heap::Heap){ &b, s = stream::get_trace{ m = sim } }
+            try utf8::push_bytes(heap::Heap){ &b, bytes = stream::get_trace{ m = view } }
+            try utf8::push_bytes(heap::Heap){ &b, bytes = stream::get_trace{ m = sim } }
             _ = try fs::write_all{ &fs, path = opts.trace, bytes = utf8::view(heap::Heap){ b }.bytes }
         }
         r.leaks = stream::count_leaks{ m = view } + stream::count_leaks{ m = sim }

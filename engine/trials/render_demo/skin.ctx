@@ -25,7 +25,7 @@
 //                          frames, then all freed: the memory back to its baseline
 // Exits 1 when a check it makes itself fails (rt's depth counts, churn's memory).
 
-use std::{Fs, Io, alloc, heap, math as libm, slice, utf8}
+use std::{Fs, Io, alloc, heap, math as libm, slice, utf8, io}
 
 namespace skin_scene {
     const RIGS: []u8 = "engine/slice/content/rigs/"
@@ -62,7 +62,7 @@ namespace skin_scene {
 
     fn join { mut h: heap::Heap, name: []u8 } -> !utf8::Builder(heap::Heap) {
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
-        try @fmt(&b, "{}{}", RIGS, name)
+        try utf8::push_fmt{ &b, text = @fmt("{}{}", RIGS, name) }
         return b
     }
 
@@ -323,7 +323,7 @@ namespace skin_scene {
     fn make_path { mut h: heap::Heap, shot: []u8, suffix: []u8 } -> !utf8::Builder(heap::Heap) {
         let base = if shot.len > 4 and shot[shot.len - 4..] == ".png" { shot[..shot.len - 4] } else { shot }
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
-        try @fmt(&b, "{}{}", base, suffix)
+        try utf8::push_fmt{ &b, text = @fmt("{}{}", base, suffix) }
         return b
     }
 
@@ -340,7 +340,7 @@ namespace skin_scene {
         let mut p = try make_path{ &h, shot, suffix }
         defer utf8::free{ b = &p }
         try render::save_screenshot{ &r, &fs, path = utf8::view{ b = p }.bytes }
-        _ = @fmt(&io, "render_demo: wrote {}\n", utf8::view{ b = p }.bytes)
+        io::print_fmt{ &io, text = @fmt("render_demo: wrote {}\n", utf8::view{ b = p }.bytes) }
     }
 
     // The walk's root after `t` seconds walking along +Y from y0 (facing +Y).
@@ -387,7 +387,7 @@ namespace skin_scene {
         let b: [2]render::Instance = [ground, place{ mesh = rf.mesh, pos = at{ x = 30.0, y = 30.0, z = 0.0 }, yaw = 0.0, id = 7 }]
         try take_settled{ &io, &fs, &r, &h, frame = make_frame{ eye, time = 0.0, instances = b[..], palettes = pal[..0] }, shot, suffix = "_ref.png" }
         let s = render::read_stats{ &r }
-        _ = @fmt(&io, "render_demo: skin {}: {} joints, {} triangles; skinned instances in the last frame {}\n", if time == null { "rest" } else { "pose" }, f.joints, f.triangles, s.skin_instances)
+        io::print_fmt{ &io, text = @fmt("render_demo: skin {}: {} joints, {} triangles; skinned instances in the last frame {}\n", if time == null { "rest" } else { "pose" }, f.joints, f.triangles, s.skin_instances) }
     }
 
     // rt: the rt_depth_error counts at 4 phases of a walk across the view (no ground), then the
@@ -413,12 +413,12 @@ namespace skin_scene {
                 let s = render::read_stats{ &r }
                 let pct = if s.depth_compared > 0 { 100.0 * @as(f64, s.depth_matched) / @as(f64, s.depth_compared) } else { 0.0 }
                 worst = @min(worst, pct)
-                _ = @fmt(&io, "render_demo: skin rt phase {} (t {:.2} s): rt depth {} of {} figure pixels match ({:.3} %), {} left out; refits {}, builds {}\n",
-                    phase, t, s.depth_matched, s.depth_compared, pct, s.depth_excluded, s.skin_refits, s.skin_builds)
+                io::print_fmt{ &io, text = @fmt("render_demo: skin rt phase {} (t {:.2} s): rt depth {} of {} figure pixels match ({:.3} %), {} left out; refits {}, builds {}\n",
+                    phase, t, s.depth_matched, s.depth_compared, pct, s.depth_excluded, s.skin_refits, s.skin_builds) }
                 phase = phase + 1
             }
         }
-        _ = @fmt(&io, "render_demo: skin rt depth: worst phase {:.3} % (limit 99.9): {}\n", worst, if worst >= 99.9 { "PASS" } else { "FAIL" })
+        io::print_fmt{ &io, text = @fmt("render_demo: skin rt depth: worst phase {:.3} % (limit 99.9): {}\n", worst, if worst >= 99.9 { "PASS" } else { "FAIL" }) }
         render::set_debug_view{ &r, view = render::DebugView::sun_shadow }
         for k in 0..2 {
             let t = 0.2 + 0.45 * @as(f32, k)
@@ -499,7 +499,7 @@ namespace skin_scene {
                 k_shot = k_shot + 1
                 let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
                 defer utf8::free{ b = &b }
-                try @fmt(&b, "_e{}.png", k_shot)
+                try utf8::push_fmt{ &b, text = @fmt("_e{}.png", k_shot) }
                 try save{ &io, &fs, &r, &h, shot, suffix = utf8::view{ b }.bytes }
             }
         }
@@ -536,15 +536,15 @@ namespace skin_scene {
         let s = render::read_stats{ &r }
         let m = render::read_memory{ r }
         actors = m.skin_actors
-        _ = @fmt(&io, "render_demo: skin crowd {} figures of {} triangles ({} in view): skinned vertices {}, refits a frame {}, builds {}; instances drawn {}; GPU ms over {} frames:",
-            n, f.triangles, s.skin_instances, s.skin_vertices, s.skin_refits, s.skin_builds, s.instances.phase1 + s.instances.phase2, totals.frames)
+        io::print_fmt{ &io, text = @fmt("render_demo: skin crowd {} figures of {} triangles ({} in view): skinned vertices {}, refits a frame {}, builds {}; instances drawn {}; GPU ms over {} frames:",
+            n, f.triangles, s.skin_instances, s.skin_vertices, s.skin_refits, s.skin_builds, s.instances.phase1 + s.instances.phase2, totals.frames) }
         for i in 0..totals.count {
             let name = totals.names[i]
-            if name == "skin" or name == "skin_blas" or name == "tlas" or name == "draw1" or name == "frame" { _ = @fmt(&io, " {} {:.3}", name, render::find_pass_average{ totals, i }) }
+            if name == "skin" or name == "skin_blas" or name == "tlas" or name == "draw1" or name == "frame" { io::print_fmt{ &io, text = @fmt(" {} {:.3}", name, render::find_pass_average{ totals, i }) } }
         }
-        _ = @fmt(&io, "; memory: skinned buffers reserved {:.1} MB, skin BLAS {:.2} MB for {} actors ({:.3} MB each), all BLAS {:.2} MB\n",
+        io::print_fmt{ &io, text = @fmt("; memory: skinned buffers reserved {:.1} MB, skin BLAS {:.2} MB for {} actors ({:.3} MB each), all BLAS {:.2} MB\n",
             @as(f64, m.skin_reserved_bytes) / 1048576.0, @as(f64, m.skin_blas_bytes) / 1048576.0, actors,
-            if actors > 0 { @as(f64, m.skin_blas_bytes) / 1048576.0 / @as(f64, actors) } else { 0.0 }, @as(f64, m.blas_bytes) / 1048576.0)
+            if actors > 0 { @as(f64, m.skin_blas_bytes) / 1048576.0 / @as(f64, actors) } else { 0.0 }, @as(f64, m.blas_bytes) / 1048576.0) }
     }
 
     // row: the four NPCs mid-stride, settled; its sun_shadow view.
@@ -559,7 +559,7 @@ namespace skin_scene {
             let j = try pose_figure{ rig, f = figs[i], time = 0.15 + 0.2 * @as(f32, i), shift = false, out = pal, first = used }
             insts[i + 1] = skinned{ inst = place{ mesh = figs[i].mesh, pos = at{ x = 30.0, y = 28.5 + 1.0 * @as(f32, i), z = 0.0 }, yaw = 0.0, id = 10 + @as(u64, i) }, first = used, count = j }
             used = used + j
-            _ = @fmt(&io, "render_demo: skin row: {} {} triangles, {} joints\n", name, figs[i].triangles, figs[i].joints)
+            io::print_fmt{ &io, text = @fmt("render_demo: skin row: {} {} triangles, {} joints\n", name, figs[i].triangles, figs[i].joints) }
         }
         defer for x in figs { anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = x.binding } }
         let eye = Eye{ pos = at{ x = 34.6, y = 30.0, z = 1.35 }, yaw = PI * 0.5, pitch = -0.12 }
@@ -618,8 +618,8 @@ namespace skin_scene {
         let after = render::read_memory{ r }
         let leak = after.mesh_bytes != baseline.mesh_bytes or after.meshes != baseline.meshes or after.blas_bytes != baseline.blas_bytes
             or after.skin_actors != 0 or after.skin_blas_bytes != 0 or after.retiring != 0 or after.pending_upload_bytes != 0
-        _ = @fmt(&io, "render_demo: skin churn: {} figures queued, at most {} drawn at once; mesh bytes {} -> {}, BLAS bytes {} -> {}, actors {}, retiring {}: {}\n",
-            next, drawn_max, baseline.mesh_bytes, after.mesh_bytes, baseline.blas_bytes, after.blas_bytes, after.skin_actors, after.retiring, if leak { "FAIL (leak)" } else { "PASS" })
+        io::print_fmt{ &io, text = @fmt("render_demo: skin churn: {} figures queued, at most {} drawn at once; mesh bytes {} -> {}, BLAS bytes {} -> {}, actors {}, retiring {}: {}\n",
+            next, drawn_max, baseline.mesh_bytes, after.mesh_bytes, baseline.blas_bytes, after.blas_bytes, after.skin_actors, after.retiring, if leak { "FAIL (leak)" } else { "PASS" }) }
         if leak { return skin_check_failed }
     }
 }

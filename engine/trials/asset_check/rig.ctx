@@ -9,7 +9,7 @@
 // standard clip names, keys at 30 per second from 0, loops closed, the clip extras present; a
 // `_locomotion` set has `idle` and `walk`.
 
-use std::{Fs, Io, alloc, arena, fs, math as libm, slice, utf8}
+use std::{Fs, Io, alloc, arena, fs, math as libm, slice, utf8, io}
 
 namespace asset_check {
     struct Joint { name: []u8, parent: []u8 }
@@ -154,7 +154,7 @@ namespace asset_check {
     }
 
     fn fail_rig { mut io: Io, mut r: Report, path: []u8, rule: []u8, what: []u8 } {
-        _ = @fmt(&io, "FAIL rig {} {}: {}\n", path, rule, what)
+        io::print_fmt{ &io, text = @fmt("FAIL rig {} {}: {}\n", path, rule, what) }
         r.errors = r.errors + 1
     }
 
@@ -181,21 +181,21 @@ namespace asset_check {
         for want in JOINTS {
             let node = find_node{ f, name = want.name } ifnull {
                 let mut t = utf8::builder{ realloc = arena::alloc, heap }
-                try @fmt(&t, "joint `{}` is missing (RIG.md, Skeleton)", want.name)
+                try utf8::push_fmt{ b = &t, text = @fmt("joint `{}` is missing (RIG.md, Skeleton)", want.name) }
                 fail_rig{ &io, &r, path = f.path, rule = "skeleton", what = utf8::view{ b = t }.bytes }
                 continue
             }
             let got = name_parent{ f, node }
             if got != want.parent {
                 let mut t = utf8::builder{ realloc = arena::alloc, heap }
-                try @fmt(&t, "joint `{}` has the parent `{}`, RIG.md says `{}`", want.name, got, want.parent)
+                try utf8::push_fmt{ b = &t, text = @fmt("joint `{}` has the parent `{}`, RIG.md says `{}`", want.name, got, want.parent) }
                 fail_rig{ &io, &r, path = f.path, rule = "skeleton", what = utf8::view{ b = t }.bytes }
             }
             if skeleton is some{ value = sk } {
                 if find_node{ f = sk, name = want.name } is some{ value = sn } {
                     if not equal_rest{ a = f.rests[node], b = sk.rests[sn] } {
                         let mut t = utf8::builder{ realloc = arena::alloc, heap }
-                        try @fmt(&t, "joint `{}`'s rest pose differs from the skeleton file's (tolerance 0.0001)", want.name)
+                        try utf8::push_fmt{ b = &t, text = @fmt("joint `{}`'s rest pose differs from the skeleton file's (tolerance 0.0001)", want.name) }
                         fail_rig{ &io, &r, path = f.path, rule = "rest_pose", what = utf8::view{ b = t }.bytes }
                     }
                 }
@@ -206,7 +206,7 @@ namespace asset_check {
             for want in JOINTS { if want.name == f.names[j] { known = true } }
             if not known {
                 let mut t = utf8::builder{ realloc = arena::alloc, heap }
-                try @fmt(&t, "joint `{}` is not in RIG.md's skeleton", f.names[j])
+                try utf8::push_fmt{ b = &t, text = @fmt("joint `{}` is not in RIG.md's skeleton", f.names[j]) }
                 fail_rig{ &io, &r, path = f.path, rule = "skeleton", what = utf8::view{ b = t }.bytes }
             }
         }
@@ -252,7 +252,7 @@ namespace asset_check {
                 let wv = json::member{ doc, object = attrs, key = "WEIGHTS_0" }
                 if jv == null or wv == null {
                     let mut t = utf8::builder{ realloc = arena::alloc, heap }
-                    try @fmt(&t, "mesh {} has a primitive without JOINTS_0 and WEIGHTS_0: every vertex of a rig's mesh is skinned", mi)
+                    try utf8::push_fmt{ b = &t, text = @fmt("mesh {} has a primitive without JOINTS_0 and WEIGHTS_0: every vertex of a rig's mesh is skinned", mi) }
                     fail_rig{ &io, &r, path = f.path, rule = "influences", what = utf8::view{ b = t }.bytes }
                     pe = json::after{ doc, at = pe, in_object = false }
                     continue
@@ -281,12 +281,12 @@ namespace asset_check {
                 out.vertices = out.vertices + wa.count
                 if bad_sum > 0 {
                     let mut t = utf8::builder{ realloc = arena::alloc, heap }
-                    try @fmt(&t, "{} of {} vertices of mesh {} have weights not summing to 1 (tolerance 0.001; RIG.md, Skinning)", bad_sum, wa.count, mi)
+                    try utf8::push_fmt{ b = &t, text = @fmt("{} of {} vertices of mesh {} have weights not summing to 1 (tolerance 0.001; RIG.md, Skinning)", bad_sum, wa.count, mi) }
                     fail_rig{ &io, &r, path = f.path, rule = "weights", what = utf8::view{ b = t }.bytes }
                 }
                 if on_socket > 0 {
                     let mut t = utf8::builder{ realloc = arena::alloc, heap }
-                    try @fmt(&t, "{} weights of mesh {} are on `root` or a socket (they carry no weight; RIG.md, Skinning)", on_socket, mi)
+                    try utf8::push_fmt{ b = &t, text = @fmt("{} weights of mesh {} are on `root` or a socket (they carry no weight; RIG.md, Skinning)", on_socket, mi) }
                     fail_rig{ &io, &r, path = f.path, rule = "weights", what = utf8::view{ b = t }.bytes }
                 }
                 pe = json::after{ doc, at = pe, in_object = false }
@@ -294,7 +294,7 @@ namespace asset_check {
         }
         if out.tris > @as(usize, find_budget{ class = Class::character }) {
             let mut t = utf8::builder{ realloc = arena::alloc, heap }
-            try @fmt(&t, "{} triangles, over the character budget of {}", out.tris, find_budget{ class = Class::character })
+            try utf8::push_fmt{ b = &t, text = @fmt("{} triangles, over the character budget of {}", out.tris, find_budget{ class = Class::character }) }
             fail_rig{ &io, &r, path = f.path, rule = "budget", what = utf8::view{ b = t }.bytes }
         }
         return out
@@ -319,7 +319,7 @@ namespace asset_check {
             if name == "walk" { has_walk = true }
             if not is_clip_name{ name } {
                 let mut t = utf8::builder{ realloc = arena::alloc, heap }
-                try @fmt(&t, "animation {} is named `{}`: not a clip name of RIG.md (Clips)", ai, name)
+                try utf8::push_fmt{ b = &t, text = @fmt("animation {} is named `{}`: not a clip name of RIG.md (Clips)", ai, name) }
                 fail_rig{ &io, &r, path = f.path, rule = "clips", what = utf8::view{ b = t }.bytes }
             }
             // Extras: loop, speed, stride, events.
@@ -336,7 +336,7 @@ namespace asset_check {
             }
             if not extras_ok {
                 let mut t = utf8::builder{ realloc = arena::alloc, heap }
-                try @fmt(&t, "clip `{}` lacks extras loop, speed, stride and events (RIG.md, Clip extras)", name)
+                try utf8::push_fmt{ b = &t, text = @fmt("clip `{}` lacks extras loop, speed, stride and events (RIG.md, Clip extras)", name) }
                 fail_rig{ &io, &r, path = f.path, rule = "clips", what = utf8::view{ b = t }.bytes }
             }
             // Samplers: keys from 0 at 1/30 s; a loop's last key equals its first.
@@ -367,12 +367,12 @@ namespace asset_check {
             }
             if bad_time > 0 {
                 let mut t = utf8::builder{ realloc = arena::alloc, heap }
-                try @fmt(&t, "clip `{}`: {} keys off the 30-per-second grid from 0 (RIG.md, Clips)", name, bad_time)
+                try utf8::push_fmt{ b = &t, text = @fmt("clip `{}`: {} keys off the 30-per-second grid from 0 (RIG.md, Clips)", name, bad_time) }
                 fail_rig{ &io, &r, path = f.path, rule = "clips", what = utf8::view{ b = t }.bytes }
             }
             if open_loop > 0 {
                 let mut t = utf8::builder{ realloc = arena::alloc, heap }
-                try @fmt(&t, "clip `{}` loops but {} channels end away from where they start (the last key repeats the first)", name, open_loop)
+                try utf8::push_fmt{ b = &t, text = @fmt("clip `{}` loops but {} channels end away from where they start (the last key repeats the first)", name, open_loop) }
                 fail_rig{ &io, &r, path = f.path, rule = "clips", what = utf8::view{ b = t }.bytes }
             }
         }
@@ -388,7 +388,7 @@ namespace asset_check {
         if exists{ &fs, path = skeleton_path } {
             skeleton = open_rig{ &fs, path = skeleton_path, heap = scratch } iferr err{ error } {
                 let mut t = utf8::builder{ realloc = arena::alloc, heap = scratch }
-                try @fmt(&t, "the skeleton file doesn't read: {}", error)
+                try utf8::push_fmt{ b = &t, text = @fmt("the skeleton file doesn't read: {}", error) }
                 fail_rig{ &io, &r, path = skeleton_path, rule = "skeleton", what = utf8::view{ b = t }.bytes }
                 null
             }
@@ -400,7 +400,7 @@ namespace asset_check {
             let before = r.errors
             let f = open_rig{ &fs, path, heap = scratch } iferr err{ error } {
                 let mut t = utf8::builder{ realloc = arena::alloc, heap = scratch }
-                try @fmt(&t, "doesn't read: {}", error)
+                try utf8::push_fmt{ b = &t, text = @fmt("doesn't read: {}", error) }
                 fail_rig{ &io, &r, path, rule = "load", what = utf8::view{ b = t }.bytes }
                 continue
             }
@@ -411,8 +411,8 @@ namespace asset_check {
             _ = try check_joints{ &io, &r, f, skeleton, heap = scratch }
             let skin = try check_skinning{ &io, &r, f, heap = scratch }
             let clips = try check_clips{ &io, &r, f, heap = scratch }
-            _ = @fmt(&io, "{} rig {}: {} joints, {} skinned vertices (at most {} influences), {} triangles, {} clips\n",
-                if r.errors == before { "PASS" } else { "FAIL" }, path, f.joints.len, skin.vertices, skin.most, skin.tris, clips)
+            io::print_fmt{ &io, text = @fmt("{} rig {}: {} joints, {} skinned vertices (at most {} influences), {} triangles, {} clips\n",
+                if r.errors == before { "PASS" } else { "FAIL" }, path, f.joints.len, skin.vertices, skin.most, skin.tris, clips) }
         }
     }
 }

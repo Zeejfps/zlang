@@ -19,7 +19,7 @@
 // scatter definitions (meshes, collision, props) are hand-written in OUT_DIR/scatter_defs.rec,
 // which this tool leaves alone. Deterministic: fixed seeds, no clock, integer hashing for noise.
 
-use std::{Args, Clock, Fs, Io, Mem, alloc, fs, heap, math as libm, utf8}
+use std::{Args, Clock, Fs, Io, Mem, alloc, fs, heap, math as libm, utf8, io}
 
 // The layout, in meters from the worldspace origin (cell (0, 0)'s south-west corner).
 const OUTPOST: valley::V2 = valley::V2{ x = 40.0, y = 30.0 }        // cell (0, 0) local (40, 30)
@@ -140,7 +140,7 @@ fn build_valley_tiles { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i
     let mut lo: f32 = 1e9
     let mut hi: f32 = -1e9
     for z in f.heights { lo = @min(lo, z); hi = @max(hi, z) }
-    if lo < MIN_Z or hi > MAX_Z { _ = @fmt(&io, "terrain_tool: warning: heights {} .. {} leave the range {} .. {}\n", lo, hi, MIN_Z, MAX_Z) }
+    if lo < MIN_Z or hi > MAX_Z { io::print_fmt{ &io, text = @fmt("terrain_tool: warning: heights {} .. {} leave the range {} .. {}\n", lo, hi, MIN_Z, MAX_Z) } }
 
     let n = @as(usize, world::TERRAIN_SAMPLES)
     let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
@@ -162,15 +162,15 @@ fn build_valley_tiles { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i
             }
             let mut name = utf8::builder{ realloc = heap::alloc, heap = &h }
             defer utf8::free{ b = &name }
-            try @fmt(&name, "{}/cell_{}_{}.heights.png", out_dir, cx, cy)
+            try utf8::push_fmt{ b = &name, text = @fmt("{}/cell_{}_{}.heights.png", out_dir, cx, cy) }
             try png::save_gray16(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = name }.bytes, width = 257, height = 257, pixels = heights }
             let mut mname = utf8::builder{ realloc = heap::alloc, heap = &h }
             defer utf8::free{ b = &mname }
-            try @fmt(&mname, "{}/cell_{}_{}.materials.png", out_dir, cx, cy)
+            try utf8::push_fmt{ b = &mname, text = @fmt("{}/cell_{}_{}.materials.png", out_dir, cx, cy) }
             try png::save_gray8(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = mname }.bytes, width = 257, height = 257, pixels = materials }
             let mut bname = utf8::builder{ realloc = heap::alloc, heap = &h }
             defer utf8::free{ b = &bname }
-            try @fmt(&bname, "{}/cell_{}_{}.blend.png", out_dir, cx, cy)
+            try utf8::push_fmt{ b = &bname, text = @fmt("{}/cell_{}_{}.blend.png", out_dir, cx, cy) }
             try png::save_gray16(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = bname }.bytes, width = 257, height = 257, pixels = blend }
         }
     }
@@ -180,10 +180,10 @@ fn build_valley_tiles { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i
     try records::write_records{ b = &text, outpost_z = layout.outpost_z, mine_z = layout.mine_z, min_z = MIN_Z, max_z = MAX_Z }
     let mut rec_path = utf8::builder{ realloc = heap::alloc, heap = &h }
     defer utf8::free{ b = &rec_path }
-    try @fmt(&rec_path, "{}/terrain.rec", out_dir)
+    try utf8::push_fmt{ b = &rec_path, text = @fmt("{}/terrain.rec", out_dir) }
     _ = try fs::write_all{ &fs, path = utf8::view{ b = rec_path }.bytes, bytes = utf8::view{ b = text }.bytes }
 
-    _ = @fmt(&io, "terrain_tool: heights {:.2} .. {:.2} m; outpost pad z {:.2}, mine pad z {:.2}; path {:.1} m\n", lo, hi, layout.outpost_z, layout.mine_z, layout.path_length)
-    _ = @fmt(&io, "terrain_tool: wrote 4 cells and terrain.rec to {}\n", out_dir)
+    io::print_fmt{ &io, text = @fmt("terrain_tool: heights {:.2} .. {:.2} m; outpost pad z {:.2}, mine pad z {:.2}; path {:.1} m\n", lo, hi, layout.outpost_z, layout.mine_z, layout.path_length) }
+    io::print_fmt{ &io, text = @fmt("terrain_tool: wrote 4 cells and terrain.rec to {}\n", out_dir) }
     return 0
 }

@@ -20,8 +20,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, args: Args } -
     let mut r = demo::Report{ failed = 0 }
     let command: []u8 = args[0]
     demo::run{ &io, &fs, &mem, &clock, &h, &r, command, rigs = args[1], out = args[2], mode = if args.len > 3 { args[3] } else { "" } } iferr err{ error } {
-        let mut e = io::to_stderr{ &io }
-        _ = @fmt(&e, "error: {}\n", error)
+        io::eprint_fmt{ &io, text = @fmt("error: {}\n", error) }
         return 1
     }
     return if r.failed > 0 { 1 } else { 0 }
@@ -39,7 +38,7 @@ namespace demo {
 
     fn join { mut h: heap::Heap, dir: []u8, name: []u8 } -> ![]mut u8 {
         let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
-        try @fmt(&b, "{}/{}", dir, name)
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) }
         return list::take{ list = &b.bytes }
     }
 

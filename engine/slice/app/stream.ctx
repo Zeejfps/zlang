@@ -24,7 +24,7 @@
 // Bodies exist only for full and coarse entities, which the levels keep inside this ring
 // (game/levels.ctx; sync.ctx, reconcile_bodies).
 
-use std::{Clock, Io, Mem, Threads, alloc, clock, condition, heap, list, math as libm, mutex, slice, task}
+use std::{Clock, Io, Mem, Threads, alloc, clock, condition, heap, list, math as libm, mutex, slice, task, io, utf8}
 
 namespace app {
     error no_ground_collision{ tick: u64, cx: i32, cy: i32 }
@@ -602,7 +602,7 @@ namespace app {
             sync.ring.stats.longest_wait_ms = @max(sync.ring.stats.longest_wait_ms, ms)
             if missed > 0 {
                 sync.ring.stats.wait_ticks = sync.ring.stats.wait_ticks + 1
-                if sync.log_waits { _ = @fmt(&io, "tick {}: stream wait: ring at ({}, {}), {} tiles or cells nobody asked for, {} in flight, {} reads blocked, {:.1} ms\n", tick, ox, oy, missed, caught_up, reads, ms) }
+                if sync.log_waits { io::print_fmt{ &io, text = @fmt("tick {}: stream wait: ring at ({}, {}), {} tiles or cells nobody asked for, {} in flight, {} reads blocked, {:.1} ms\n", tick, ox, oy, missed, caught_up, reads, ms) } }
             } else {
                 sync.ring.stats.catchup_ticks = sync.ring.stats.catchup_ticks + 1
             }
@@ -624,7 +624,7 @@ namespace app {
             if phys::has_heightfield{ w = sync.pw, cx = p.cx, cy = p.cy } { continue }
             sync.ring.stats.missing = sync.ring.stats.missing + 1
             if sync.ring.wait { return no_ground_collision{ tick, cx = p.cx, cy = p.cy } }
-            if sync.log_waits { _ = @fmt(&io, "tick {}: stream: no collision under the player in cell ({}, {})\n", tick, p.cx, p.cy) }
+            if sync.log_waits { io::print_fmt{ &io, text = @fmt("tick {}: stream: no collision under the player in cell ({}, {})\n", tick, p.cx, p.cy) } }
             return
         }
     }
@@ -767,10 +767,10 @@ namespace app {
         if not sync.trace_on { return }
         let ms_stats = stream::get_stats{ m = sync.land.manager }
         let p = find_player_pos{ world }
-        try @fmt(&sync.trace, "tick {} cell {} {} origin {} {} tiles {} scatter {} collision {} total {} budget {} loads {} evictions {} waits {} wait_ticks {} catchup_ticks {} over {} attached {} prepared {} jobs {} held_out {} builder {} {} ms {:.3} blocked {:.3}\n",
+        try utf8::push_fmt{ b = &sync.trace, text = @fmt("tick {} cell {} {} origin {} {} tiles {} scatter {} collision {} total {} budget {} loads {} evictions {} waits {} wait_ticks {} catchup_ticks {} over {} attached {} prepared {} jobs {} held_out {} builder {} {} ms {:.3} blocked {:.3}\n",
             tick, p.cx, p.cy, sync.pw.origin_cx, sync.pw.origin_cy, tiles, scatter, collision, total, sync.ring.budget,
             ms_stats.loads, ms_stats.evictions, ms_stats.waits, s.wait_ticks, s.catchup_ticks, sync.land.over_budget, list::items{ list = sync.ring.attached }.len,
-            list::items{ list = sync.ring.prepared }.len, list::items{ list = sync.ring.jobs }.len, sync.ring.held_out, sync.ring.builder.workers, sync.ring.builder.ran, ms, blocked)
+            list::items{ list = sync.ring.prepared }.len, list::items{ list = sync.ring.jobs }.len, sync.ring.held_out, sync.ring.builder.workers, sync.ring.builder.ran, ms, blocked) }
     }
 
     // `stream`: the stats since the start and since `stream mark`.
@@ -782,13 +782,13 @@ namespace app {
         let tiles = terrain::count_tile_bytes{ land = sync.land }
         let scatter = count_scatter_bytes{ ring = sync.ring }
         let collision = count_collision_bytes{ &sync }
-        _ = @fmt(&io, "tick {}: stream: origin ({}, {}), {} cells attached, {} prepared, {} held; resident {} (tiles {}, scatter {}, collision {}) of {} budget, peak {}, {} ticks over; loads {}, evictions {}, over-budget reports {}; stream waits {} ticks, catch-ups {} ticks ({} reads blocked, {} cells prepared on demand, {:.1} ms blocked, longest {:.1} ms); {} built ahead (longest {:.1} ms: scatter {:.1}, height field {:.1}); held out {}; no-collision ticks {}; longest tick {:.3} ms at tick {}, longest work {:.3} ms at tick {}; heap {} bytes (peak {})\n",
+        io::print_fmt{ &io, text = @fmt("tick {}: stream: origin ({}, {}), {} cells attached, {} prepared, {} held; resident {} (tiles {}, scatter {}, collision {}) of {} budget, peak {}, {} ticks over; loads {}, evictions {}, over-budget reports {}; stream waits {} ticks, catch-ups {} ticks ({} reads blocked, {} cells prepared on demand, {:.1} ms blocked, longest {:.1} ms); {} built ahead (longest {:.1} ms: scatter {:.1}, height field {:.1}); held out {}; no-collision ticks {}; longest tick {:.3} ms at tick {}, longest work {:.3} ms at tick {}; heap {} bytes (peak {})\n",
             game::find_tick{ world }, sync.pw.origin_cx, sync.pw.origin_cy, list::items{ list = sync.ring.attached }.len, list::items{ list = sync.ring.prepared }.len,
             list::items{ list = sync.ring.held }.len, tiles + scatter + collision, tiles, scatter, collision, sync.ring.budget, s.peak_total, s.over_ticks,
             ms.loads, ms.evictions, sync.land.over_budget, s.wait_ticks, s.catchup_ticks, s.reads_waited, s.inline_builds, s.wait_ms, s.longest_wait_ms, s.jobs, s.job_ms_most, s.expand_ms_most, s.build_ms_most,
-            sync.ring.held_out, s.missing, s.longest_tick_ms, s.longest_tick, s.longest_work_ms, s.longest_work_tick, live.bytes, live.peak)
-        _ = @fmt(&io, "tick {}: stream since mark: {} ticks, {} stream waits, {} catch-ups, {} prepared on demand, longest work in a tick {:.3} ms at tick {}, {} no-collision ticks\n",
-            game::find_tick{ world }, s.ticks - m.ticks, s.wait_ticks - m.wait_ticks, s.catchup_ticks - m.catchup_ticks, s.inline_builds - m.inline_builds, sync.ring.segment_longest_ms, sync.ring.segment_longest_tick, s.missing - m.missing)
+            sync.ring.held_out, s.missing, s.longest_tick_ms, s.longest_tick, s.longest_work_ms, s.longest_work_tick, live.bytes, live.peak) }
+        io::print_fmt{ &io, text = @fmt("tick {}: stream since mark: {} ticks, {} stream waits, {} catch-ups, {} prepared on demand, longest work in a tick {:.3} ms at tick {}, {} no-collision ticks\n",
+            game::find_tick{ world }, s.ticks - m.ticks, s.wait_ticks - m.wait_ticks, s.catchup_ticks - m.catchup_ticks, s.inline_builds - m.inline_builds, sync.ring.segment_longest_ms, sync.ring.segment_longest_tick, s.missing - m.missing) }
     }
 }
 
@@ -858,16 +858,16 @@ namespace app {
                         let i = all[first + k]
                         key = stream::add_u64{ key, value = (@as(u64, libm::f32_to_bits{ x = i.pos.x }) << 32) | @as(u64, libm::f32_to_bits{ x = i.pos.y }) }
                     }
-                    _ = @fmt(&io, "tick {}: stream cell ({}, {}) chained after {} cells: {} placements, hash {:016x}\n", tick, cx, cy, find_prepared{ ring = sync.ring, cx, cy } ifnull 0, n - first, key.hash)
+                    io::print_fmt{ &io, text = @fmt("tick {}: stream cell ({}, {}) chained after {} cells: {} placements, hash {:016x}\n", tick, cx, cy, find_prepared{ ring = sync.ring, cx, cy } ifnull 0, n - first, key.hash) }
                     found = true
                     break
                 }
             }
-            if not found { _ = @fmt(&io, "tick {}: stream cell ({}, {}) chained: not prepared\n", tick, cx, cy) }
+            if not found { io::print_fmt{ &io, text = @fmt("tick {}: stream cell ({}, {}) chained: not prepared\n", tick, cx, cy) } }
             return
         }
         let i = find_prepared{ ring = sync.ring, cx, cy } ifnull {
-            _ = @fmt(&io, "tick {}: stream cell ({}, {}): not prepared\n", tick, cx, cy)
+            io::print_fmt{ &io, text = @fmt("tick {}: stream cell ({}, {}): not prepared\n", tick, cx, cy) }
             return
         }
         let p = list::items{ list = sync.ring.prepared }[i]
@@ -876,8 +876,8 @@ namespace app {
         for a in list::items{ list = sync.ring.attached } {
             if a.cx == cx and a.cy == cy { statics = @as(usize, a.statics) + phys::count_static_group{ w = sync.pw, group = make_cell_group{ cx, cy } } }
         }
-        _ = @fmt(&io, "tick {}: stream cell ({}, {}): {} placements, hash {:016x}; {} statics in physics, height field {} bytes\n",
-            tick, cx, cy, p.placements.len, key.hash, statics, p.built.bytes)
+        io::print_fmt{ &io, text = @fmt("tick {}: stream cell ({}, {}): {} placements, hash {:016x}; {} statics in physics, height field {} bytes\n",
+            tick, cx, cy, p.placements.len, key.hash, statics, p.built.bytes) }
     }
 
     const CHAINED_SPACING: f32 = 40.0

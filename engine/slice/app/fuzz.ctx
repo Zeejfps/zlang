@@ -11,7 +11,7 @@
 //
 // idle: N ticks standing still, timed (std clock), with the heap's live bytes before and after.
 
-use std::{Clock, Fs, Io, Mem, arena, clock, heap, math as libm, utf8}
+use std::{Clock, Fs, Io, Mem, arena, clock, heap, math as libm, utf8, io}
 
 namespace app {
     // The highest the player may be: the world's highest summit (332.4 m) + 8 m.
@@ -81,7 +81,7 @@ namespace app {
         f.path_len = prefix.len + num.len + suffix.len
         make_parent_dirs{ &fs, path = f.path[..f.path_len] }
         trace.on = false
-        _ = @fmt(&io, "tick {}: fuzz seed {} for {} ticks (events not printed)\n", game::find_tick{ world }, seed, ticks)
+        io::print_fmt{ &io, text = @fmt("tick {}: fuzz seed {} for {} ticks (events not printed)\n", game::find_tick{ world }, seed, ticks) }
         return f
     }
 
@@ -140,17 +140,17 @@ namespace app {
             for w in f.cells {
                 for b in 0..64 { if (w >> @as(u64, b)) & 1 != 0 { cells = cells + 1 } }
             }
-            _ = @fmt(&io, "tick {}: fuzz seed {} done: {} ticks, {} saves, {} loads, {} teleports, {} talks, {} cells, lowest gap {:.3} m, highest z {:.2} m\n",
-                game::find_tick{ world }, f.seed, f.ticks, f.saves, f.loads, f.teleports, f.talks, cells, f.lowest_gap, f.highest)
-            _ = @fmt(&io, "tick {}: fuzz seed {} lowest at ", game::find_tick{ world }, f.seed)
+            io::print_fmt{ &io, text = @fmt("tick {}: fuzz seed {} done: {} ticks, {} saves, {} loads, {} teleports, {} talks, {} cells, lowest gap {:.3} m, highest z {:.2} m\n",
+                game::find_tick{ world }, f.seed, f.ticks, f.saves, f.loads, f.teleports, f.talks, cells, f.lowest_gap, f.highest) }
+            io::print_fmt{ &io, text = @fmt("tick {}: fuzz seed {} lowest at ", game::find_tick{ world }, f.seed) }
             print_pos{ &io, p = f.lowest_at }
             let slope = terrain::sample_ground_normal{ land = sync.land, pos = f.lowest_at }
-            _ = @fmt(&io, " (terrain normal z {:.3})\n", slope.z)
-            _ = @fmt(&io, "tick {}: fuzz seed {} ends with quests", game::find_tick{ world }, f.seed)
+            io::print_fmt{ &io, text = @fmt(" (terrain normal z {:.3})\n", slope.z) }
+            io::print_fmt{ &io, text = @fmt("tick {}: fuzz seed {} ends with quests", game::find_tick{ world }, f.seed) }
             for id at i in data::view_ids{ table = world.now.quests } {
-                _ = @fmt(&io, " {} {} = {}", id, find_name{ world, id }, data::view_rows{ table = world.now.quests }[i].stage)
+                io::print_fmt{ &io, text = @fmt(" {} {} = {}", data::write_id{ id, _ }, find_name{ world, id }, data::view_rows{ table = world.now.quests }[i].stage) }
             }
-            _ = @fmt(&io, "; {} held, {} dormant\n", count_held_rows{ world }, data::count_rows{ table = world.now.dormant })
+            io::print_fmt{ &io, text = @fmt("; {} held, {} dormant\n", count_held_rows{ world }, data::count_rows{ table = world.now.dormant }) }
             return null
         }
         let path = f.path[..f.path_len]
@@ -290,9 +290,9 @@ namespace app {
         }
         if what.len == 0 { return }
         say_where{ &io, run, line = run.line }
-        _ = @fmt(&io, "fuzz seed {} step {} (tick {}): {} ({} {}, {:.3}) at ", f.seed, f.k, game::find_tick{ world }, what, culprit, find_name{ world, id = culprit }, amount)
+        io::print_fmt{ &io, text = @fmt("fuzz seed {} step {} (tick {}): {} ({} {}, {:.3}) at ", f.seed, f.k, game::find_tick{ world }, what, data::write_id{ id = culprit, _ }, find_name{ world, id = culprit }, amount) }
         print_pos{ &io, p = feet }
-        _ = @fmt(&io, "\n")
+        io::print_fmt{ &io, text = @fmt("\n") }
         return script_failed{ line = run.line.number }
     }
 
@@ -331,8 +331,8 @@ namespace app {
                 max_ms = @as(f32, i.max_ms),
                 growth,
             }
-            _ = @fmt(&io, "tick {}: idle {} ticks: tick {:.4} ms (first tenth) -> {:.4} ms (last tenth), max {:.3} ms; heap {} -> {} bytes ({:.3} %); scratch arena {} -> {} bytes; awake props {}\n",
-                game::find_tick{ world }, i.ticks, r.early_ms, r.late_ms, r.max_ms, i.start_bytes, bytes, growth, i.start_scratch, arena::mark{ heap = scratch.* }, count_awake_props{ sync })
+            io::print_fmt{ &io, text = @fmt("tick {}: idle {} ticks: tick {:.4} ms (first tenth) -> {:.4} ms (last tenth), max {:.3} ms; heap {} -> {} bytes ({:.3} %); scratch arena {} -> {} bytes; awake props {}\n",
+                game::find_tick{ world }, i.ticks, r.early_ms, r.late_ms, r.max_ms, i.start_bytes, bytes, growth, i.start_scratch, arena::mark{ heap = scratch.* }, count_awake_props{ sync }) }
             run.idle = r
             return null
         }

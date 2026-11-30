@@ -8,7 +8,7 @@
 // of its own about the node's pivot (it turns toward the viewer); the `socket` node's place is
 // where a holder takes the model. Every other node's transform is baked into the lit mesh.
 
-use std::{Clock, Fs, Io, alloc, clock, fs, heap, list, utf8}
+use std::{Clock, Fs, Io, alloc, clock, fs, heap, list, utf8, io}
 
 namespace view {
     // Where the models and their textures are.
@@ -80,7 +80,7 @@ namespace view {
     // `dir`/`name``suffix` in new heap memory.
     fn make_path { dir: []u8, name: []u8, suffix: []u8, heap: *mut heap::Heap } -> ![]mut u8 {
         let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap }
-        try @fmt(&b, "{}/{}{}", dir, name, suffix)
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}{}", dir, name, suffix) }
         return try list::take{ list = &b.bytes }
     }
 
@@ -233,7 +233,7 @@ namespace view {
     } -> !render::MaterialId {
         let name: []u8 = g.name
         let def = game::find_material{ defs, name } ifnull {
-            _ = @fmt(&io, "view: warning: {}: material \"{}\" has no material record (content/defs/materials.rec): drawn with the GLB's own factors\n", model, name)
+            io::print_fmt{ &io, text = @fmt("view: warning: {}: material \"{}\" has no material record (content/defs/materials.rec): drawn with the GLB's own factors\n", model, name) }
             report.missing_materials = report.missing_materials + 1
             report.materials = report.materials + 1
             return try render::upload_material{ &r, material = make_gltf_material{ g } }
@@ -444,7 +444,7 @@ namespace view {
         sources: Sources, mut report: LoadReport, heap: *mut heap::Heap,
     } -> !render::MaterialId {
         let def = game::find_material{ defs, name = g.name } ifnull {
-            _ = @fmt(&io, "view: warning: {}: material \"{}\" has no material record (content/defs/materials.rec): drawn with the GLB's own factors\n", model, g.name)
+            io::print_fmt{ &io, text = @fmt("view: warning: {}: material \"{}\" has no material record (content/defs/materials.rec): drawn with the GLB's own factors\n", model, g.name) }
             report.missing_materials = report.missing_materials + 1
             report.materials = report.materials + 1
             return try render::upload_material{ &r, material = make_vmod_material{ g } }

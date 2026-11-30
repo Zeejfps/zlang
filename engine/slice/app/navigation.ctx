@@ -17,7 +17,7 @@
 // file is in the system's cache; a cell enters the ring once a 128 m walk.
 // Decoded tiles live in the World's TileSets (the game's heap).
 
-use std::{Fs, Io, alloc, arena, clock, fs, heap, list, map, utf8}
+use std::{Fs, Io, alloc, arena, clock, fs, heap, list, map, utf8, io}
 
 namespace app {
     error no_nav_file{ path: []u8 }
@@ -57,9 +57,9 @@ namespace app {
 
     fn join_nav_path { heap: *mut arena::Arena, dir: []u8, name: []u8 } -> ![]u8 {
         let mut b = utf8::builder{ realloc = arena::alloc, heap }
-        try utf8::push_bytes{ &b, s = dir }
-        try utf8::push_bytes{ &b, s = "/" }
-        try utf8::push_bytes{ &b, s = name }
+        try utf8::push_bytes{ &b, bytes = dir }
+        try utf8::push_bytes{ &b, bytes = "/" }
+        try utf8::push_bytes{ &b, bytes = name }
         return try list::take{ list = &b.bytes }
     }
 
@@ -117,7 +117,7 @@ namespace app {
         game::attach_navigation{ &world, graphs, plan_terrain = world::Terrain{ fields = list::items{ list = sync.navs.plan_fields } } }
         try game::check_places_on_navmesh{ world }
         try game::rebuild_paths{ &world }
-        _ = @fmt(&io, "slice: navigation: {} plan tiles, {} paths planned\n", list::items{ list = sync.navs.plan_cells }.len, map::len{ m = world.nav.paths })
+        io::print_fmt{ &io, text = @fmt("slice: navigation: {} plan tiles, {} paths planned\n", list::items{ list = sync.navs.plan_cells }.len, map::len{ m = world.nav.paths }) }
     }
 
     // Cell (cx, cy)'s tile, read whole and decoded into the game's heap.
@@ -125,7 +125,7 @@ namespace app {
         let t0 = clock::read_monotonic{ &sync.clock }
         let mut b = utf8::builder{ realloc = heap::alloc, heap = sync.heap }
         defer list::free{ list = &b.bytes }
-        try @fmt(&b, "{}/tile_{}_{}.navt", sync.navs.dir, cx, cy)
+        try utf8::push_fmt{ &b, text = @fmt("{}/tile_{}_{}.navt", sync.navs.dir, cx, cy) }
         let bytes = try read_nav_file{ &fs, heap = sync.heap, path = list::items{ list = b.bytes } }
         let tile = nav::decode_tile{ bytes, heap = sync.heap } iferr err{ error } {
             free_nav_bytes{ heap = sync.heap, bytes }

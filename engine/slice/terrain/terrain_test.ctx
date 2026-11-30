@@ -19,13 +19,13 @@ namespace slice_terrain_tests {
             return null
         }
         let mut b = utf8::builder{ realloc = arena::alloc, heap = recs }
-        try @fmt(&b, "{}/../content", test::dir{ &t })
+        try utf8::push_fmt{ &b, text = @fmt("{}/../content", test::dir{ &t }) }
         let content: []u8 = try list::take{ list = &b.bytes }
         let mut b2 = utf8::builder{ realloc = arena::alloc, heap = recs }
-        try @fmt(&b2, "{}/terrain", args[0])
+        try utf8::push_fmt{ b = &b2, text = @fmt("{}/terrain", args[0]) }
         let derived: []u8 = try list::take{ list = &b2.bytes }
         let mut b3 = utf8::builder{ realloc = arena::alloc, heap = recs }
-        try @fmt(&b3, "{}/manifests/manifests.rec", args[0])
+        try utf8::push_fmt{ b = &b3, text = @fmt("{}/manifests/manifests.rec", args[0]) }
         let mpath: []u8 = try list::take{ list = &b3.bytes }
         let set = try terrain::load_world_records{ &fs, heap = recs, content, derived }
         let manifests = try terrain::load_manifests{ &fs, heap = recs, path = mpath }

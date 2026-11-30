@@ -271,7 +271,7 @@ namespace game {
 
     fn load_rig_model { mut fs: Fs, h: *mut heap::Heap, def: RigDef, file: []u8, content_dir: []u8, recs: *mut arena::Arena, mut bytes: usize } -> !gltf::Model {
         let mut b = utf8::builder{ realloc = arena::alloc, heap = recs }
-        try @fmt(&b, "{}/{}", content_dir, file)
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", content_dir, file) }
         let path: []u8 = try list::take{ list = &b.bytes }
         let size = fs::size{ &fs, path } iferr err{ error } {
             if error is fs::not_found { return bad_rig{ id = def.id, name = def.name, what = "no such file", detail = path } }

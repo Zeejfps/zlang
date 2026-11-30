@@ -58,7 +58,7 @@ namespace navin {
 
     fn join_path { mut b: utf8::Builder(heap::Heap), dir: []u8, name: []u8 } -> ![]u8 {
         utf8::clear{ &b }
-        try @fmt(&b, "{}/{}", dir, name)
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) }
         return utf8::view{ b }.bytes
     }
 
@@ -108,7 +108,7 @@ namespace navin {
             for cx in b.cx0 - 1..b.cx1 + 2 {
                 if cx < wcx0 or cy < wcy0 or cx > wcx1 or cy > wcy1 { continue }
                 utf8::clear{ b = &path }
-                try @fmt(&path, "{}/cell_{}_{}.scatter.rec", opts.terrain, cx, cy)
+                try utf8::push_fmt{ b = &path, text = @fmt("{}/cell_{}_{}.scatter.rec", opts.terrain, cx, cy) }
                 let sp = try data::copy_bytes{ heap = recs, bytes = utf8::view{ b = path }.bytes }
                 let st = fs::read_all{ &fs, realloc = arena::alloc, heap = recs, path = sp } iferr { continue }
                 try data::add_text{ &set, file = sp, text = st }

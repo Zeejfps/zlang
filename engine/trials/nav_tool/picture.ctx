@@ -7,7 +7,7 @@
 //                       entrances and, faint, its edges), the roads red, the sites as rings, the
 //                       route outpost -> Redbrook (refined) cyan and a route across country magenta.
 
-use std::{Clock, Fs, Io, Mem, Threads, alloc, fs, heap, list, math as libm, utf8}
+use std::{Clock, Fs, Io, Mem, Threads, alloc, fs, heap, list, math as libm, utf8, io}
 
 namespace navtool {
     struct Canvas { w: u32, h: u32, rgba: []mut u8 }
@@ -58,7 +58,7 @@ namespace navtool {
     fn save_canvas { mut fs: Fs, c: Canvas, heap: *mut heap::Heap, dir: []u8, name: []u8 } -> ! {
         let mut path = utf8::builder{ realloc = heap::alloc, heap }
         defer utf8::free{ b = &path }
-        try @fmt(&path, "{}/{}", dir, name)
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/{}", dir, name) }
         try png::save{ &fs, realloc = heap::alloc, heap, path = utf8::view{ b = path }.bytes, image = png::Image{ width = c.w, height = c.h, rgba = c.rgba }, alpha = false, bottom_up = true }
     }
 
@@ -306,12 +306,12 @@ namespace navtool {
         let mut recs = try data::reserve_arena{ &mem, size = 1 << 31 }
         defer data::release_arena{ &mem, a = &recs }
         let b = load_world{ &fs, &mem, &threads, &clock, heap = &h, recs = &recs, opts } iferr err{ error } {
-            _ = @fmt(&io, "nav: {}\n", error)
+            io::print_fmt{ &io, text = @fmt("nav: {}\n", error) }
             return 1
         }
         _ = fs::make_dir{ &fs, path = shots } iferr {}
         draw_pictures{ &io, &fs, &clock, b, shots } iferr err{ error } {
-            _ = @fmt(&io, "nav picture: {}\n", error)
+            io::print_fmt{ &io, text = @fmt("nav picture: {}\n", error) }
             return 1
         }
         return 0
@@ -326,12 +326,12 @@ namespace navtool {
         defer list::free{ list = &path }
         // The outpost: from the player's start into the cabin.
         let r1 = try find_world_path{ w, &set, from = world::Pos{ cx = 0, cy = 0, x = 24.0, y = 12.0, z = 13.0 }, to = world::Pos{ cx = 0, cy = 0, x = 48.8, y = 40.3, z = 13.8 }, snap = 4.0, out = &path }
-        _ = @fmt(&io, "outpost: start -> cabin {} {:.1} m, {} corners\n", r1.found, r1.length, r1.corners)
+        io::print_fmt{ &io, text = @fmt("outpost: start -> cabin {} {:.1} m, {} corners\n", r1.found, r1.length, r1.corners) }
         try draw_cell{ &fs, w, v = View{ cx = 0, cy = 0, x0 = 0.0, y0 = 0.0, size = 128.0 }, path = list::items{ list = path }, dir = shots, name = "cell_0_0.png" }
         try draw_cell{ &fs, w, v = View{ cx = 0, cy = 0, x0 = 30.0, y0 = 22.0, size = 28.0 }, path = list::items{ list = path }, dir = shots, name = "crop_outpost.png" }
         // The mine: from the pad outside into the lantern chamber.
         let r2 = try find_world_path{ w, &set, from = world::Pos{ cx = -1, cy = 0, x = 92.0, y = 42.0, z = 13.0 }, to = world::Pos{ cx = -1, cy = 0, x = 48.0, y = 44.0, z = 13.0 }, snap = 4.0, out = &path }
-        _ = @fmt(&io, "mine: pad -> chamber {} {:.1} m, {} corners\n", r2.found, r2.length, r2.corners)
+        io::print_fmt{ &io, text = @fmt("mine: pad -> chamber {} {:.1} m, {} corners\n", r2.found, r2.length, r2.corners) }
         try draw_cell{ &fs, w, v = View{ cx = -1, cy = 0, x0 = 0.0, y0 = 0.0, size = 128.0 }, path = list::items{ list = path }, dir = shots, name = "cell_-1_0.png" }
         try draw_cell{ &fs, w, v = View{ cx = -1, cy = 0, x0 = 38.0, y0 = 26.0, size = 40.0 }, path = list::items{ list = path }, dir = shots, name = "crop_mine.png" }
         // A forest cell, corner to corner.
@@ -340,10 +340,10 @@ namespace navtool {
         let fa = world::Pos{ cx = f[0], cy = f[1], x = 8.0, y = 8.0, z = world::sample_height{ terrain, pos = world::Pos{ cx = f[0], cy = f[1], x = 8.0, y = 8.0, z = 0.0 } } }
         let fb = world::Pos{ cx = f[0], cy = f[1], x = 120.0, y = 120.0, z = world::sample_height{ terrain, pos = world::Pos{ cx = f[0], cy = f[1], x = 120.0, y = 120.0, z = 0.0 } } }
         let r3 = try find_world_path{ w, &set, from = fa, to = fb, snap = 16.0, out = &path }
-        _ = @fmt(&io, "forest ({}, {}): corner -> corner {} {:.1} m, {} corners\n", f[0], f[1], r3.found, r3.length, r3.corners)
+        io::print_fmt{ &io, text = @fmt("forest ({}, {}): corner -> corner {} {:.1} m, {} corners\n", f[0], f[1], r3.found, r3.length, r3.corners) }
         let mut name = utf8::builder{ realloc = heap::alloc, heap }
         defer utf8::free{ b = &name }
-        try @fmt(&name, "cell_{}_{}.png", f[0], f[1])
+        try utf8::push_fmt{ b = &name, text = @fmt("cell_{}_{}.png", f[0], f[1]) }
         try draw_cell{ &fs, w, v = View{ cx = f[0], cy = f[1], x0 = 0.0, y0 = 0.0, size = 128.0 }, path = list::items{ list = path }, dir = shots, name = utf8::view{ b = name }.bytes }
         _ = clock
         // The world: the route outpost -> Redbrook by road and one across country, both refined.
@@ -371,7 +371,7 @@ namespace navtool {
                 try refine_whole{ &set, terrain, &route, out = &cross_line }
             }
         }
-        _ = @fmt(&io, "world: by road {:.0} m, across country {:.0} m\n", nav::measure_line{ points = list::items{ list = road_line } }, nav::measure_line{ points = list::items{ list = cross_line } })
+        io::print_fmt{ &io, text = @fmt("world: by road {:.0} m, across country {:.0} m\n", nav::measure_line{ points = list::items{ list = road_line } }, nav::measure_line{ points = list::items{ list = cross_line } }) }
         try draw_world{ &fs, w, g = b.cells, wg = b.wg, road = list::items{ list = road_line }, cross = list::items{ list = cross_line }, dir = shots }
     }
 }

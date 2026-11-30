@@ -617,9 +617,9 @@ namespace stream {
     fn write_trace_line { mut m: Manager } -> ! {
         let mut reading: u32 = 0
         for index in list::items{ list = m.reading } { reading = reading + 1 }
-        try @fmt(&m.trace, "{} update {} resident {} peak {} budget {} reading {} handed {} issued {} loads {} evictions {} waits {} over {}\n",
+        try utf8::push_fmt{ b = &m.trace, text = @fmt("{} update {} resident {} peak {} budget {} reading {} handed {} issued {} loads {} evictions {} waits {} over {}\n",
             m.config.name, m.update, m.resident, m.stats.peak, m.config.budget, reading, m.stats.handed_last, m.stats.issued_last,
-            m.stats.loads, m.stats.evictions, m.stats.waits, m.stats.over_budget)
+            m.stats.loads, m.stats.evictions, m.stats.waits, m.stats.over_budget) }
     }
 
     // The trace so far: one line per update (ManagerConfig.trace).

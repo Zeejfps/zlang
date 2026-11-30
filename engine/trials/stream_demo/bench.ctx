@@ -6,7 +6,7 @@
 // goes to the disk. Windows only: the IoRing probe and the cold rewrite are this program's
 // externs, never engine/stream's.
 
-use std::{Clock, Fs, Io, Mem, Threads, alloc, clock, fs, heap, task, thread, utf8}
+use std::{Clock, Fs, Io, Mem, Threads, alloc, clock, fs, heap, task, thread, utf8, io}
 
 namespace bench {
     extern fn CreateFileW { mut fs: Fs, name: *u16, access: u32, share: u32, security: ?*u8, disposition: u32, flags: u32, template: u64 } -> u64
@@ -269,19 +269,19 @@ namespace bench {
                 // Warm runs read once first, so the file is in the cache.
                 if not cold { _ = try measure_reader{ &fs, &threads, &clock, heap = &h, path, data, out, backend, workers, cold } }
                 let r = try measure_reader{ &fs, &threads, &clock, heap = &h, path, data, out, backend, workers, cold }
-                _ = @fmt(&io, "bench io backend={} cache={} mib_s={} submit_us={} total_ms={} latency_us_mean={} latency_us_most={} equal={}\n",
-                    name, cache, r.mib_s, r.submit_us, r.total_ms, r.latency_mean_us, r.latency_most_us, r.equal)
+                io::print_fmt{ &io, text = @fmt("bench io backend={} cache={} mib_s={} submit_us={} total_ms={} latency_us_mean={} latency_us_most={} equal={}\n",
+                    name, cache, r.mib_s, r.submit_us, r.total_ms, r.latency_mean_us, r.latency_most_us, r.equal) }
             }
             if not cold { _ = measure_ioring{ &fs, &threads, &clock, path, data, out, cold } }
             if measure_ioring{ &fs, &threads, &clock, path, data, out, cold } is some{ value } {
-                _ = @fmt(&io, "bench io backend=ioring cache={} mib_s={} submit_us={} total_ms={} latency_us_mean={} latency_us_most={} equal={}\n",
-                    cache, value.mib_s, value.submit_us, value.total_ms, value.latency_mean_us, value.latency_most_us, value.equal)
+                io::print_fmt{ &io, text = @fmt("bench io backend=ioring cache={} mib_s={} submit_us={} total_ms={} latency_us_mean={} latency_us_most={} equal={}\n",
+                    cache, value.mib_s, value.submit_us, value.total_ms, value.latency_mean_us, value.latency_most_us, value.equal) }
             } else {
-                _ = @fmt(&io, "bench io backend=ioring cache={} unavailable\n", cache)
+                io::print_fmt{ &io, text = @fmt("bench io backend=ioring cache={} unavailable\n", cache) }
             }
         }
         let u = try measure_update{ &fs, &threads, &clock, heap = &h, path }
-        _ = @fmt(&io, "bench update assets={} held={} wishes={} steady_ns_mean={} steady_us_most={} wishes_ns_mean={} churn_ns_mean={} churn_us_most={} churn_evictions={}\n",
-            u.assets, u.held, u.wishes, u.steady_ns_mean, u.steady_us_most, u.wishes_ns_mean, u.churn_ns_mean, u.churn_us_most, u.churn_evictions)
+        io::print_fmt{ &io, text = @fmt("bench update assets={} held={} wishes={} steady_ns_mean={} steady_us_most={} wishes_ns_mean={} churn_ns_mean={} churn_us_most={} churn_evictions={}\n",
+            u.assets, u.held, u.wishes, u.steady_ns_mean, u.steady_us_most, u.wishes_ns_mean, u.churn_ns_mean, u.churn_us_most, u.churn_evictions) }
     }
 }

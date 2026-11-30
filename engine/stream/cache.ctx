@@ -122,7 +122,7 @@ namespace stream {
     fn make_entry_path(S) { realloc: alloc::Fn(S), heap: *mut S, root: []u8, kind: []u8, key: Key, ext: []u8 } -> !alloc::Bytes {
         let mut b = utf8::builder(S){ realloc, heap }
         defer utf8::free(S){ &b }
-        try @fmt(&b, "{}/{}/{:016x}.{}", root, kind, key.hash, ext)
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}/{:016x}.{}", root, kind, key.hash, ext) }
         let v = utf8::view(S){ b }.bytes
         let out = try alloc::make(u8, S){ realloc, heap, count = v.len }
         for c at i in v { out[i] = c }

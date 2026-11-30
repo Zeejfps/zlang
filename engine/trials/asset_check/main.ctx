@@ -64,20 +64,18 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
         } else if asset_check::ends_with{ s = a, suffix = ".glb" } {
             try list::push{ list = &opts.glbs, item = a }
         } else {
-            let mut e = io::to_stderr{ &io }
-            _ = @fmt(&e, "asset_check: unknown argument `{}` (see engine/trials/asset_check/main.ctx)\n", a)
+            io::eprint_fmt{ &io, text = @fmt("asset_check: unknown argument `{}` (see engine/trials/asset_check/main.ctx)\n", a) }
             return 2
         }
         i = i + 1
     }
     let mut r = asset_check::Report{ .. }
     asset_check::run{ &io, &fs, &h, &recs, &scratch, opts, &r } iferr err{ error } {
-        let mut e = io::to_stderr{ &io }
-        _ = @fmt(&e, "asset_check: error: {}\n", error)
+        io::eprint_fmt{ &io, text = @fmt("asset_check: error: {}\n", error) }
         return 1
     }
-    _ = @fmt(&io, "asset_check: {} models ({} triangles), {} rig files; {} errors, {} known defects, {} exceptions\n",
-        r.models, r.triangles, r.rigs, r.errors, r.known, r.excepted)
+    io::print_fmt{ &io, text = @fmt("asset_check: {} models ({} triangles), {} rig files; {} errors, {} known defects, {} exceptions\n",
+        r.models, r.triangles, r.rigs, r.errors, r.known, r.excepted) }
     return if r.errors > 0 { 1 } else { 0 }
 }
 
@@ -122,7 +120,7 @@ namespace asset_check {
 
     fn make_path { a: []u8, b: []u8, heap: *mut arena::Arena } -> ![]u8 {
         let mut s = utf8::builder{ realloc = arena::alloc, heap }
-        try @fmt(&s, "{}/{}", a, b)
+        try utf8::push_fmt{ b = &s, text = @fmt("{}/{}", a, b) }
         let out: []u8 = try list::take{ list = &s.bytes }
         return out
     }
@@ -231,12 +229,12 @@ namespace asset_check {
     }
 
     fn print_subject { mut io: Io, tag: []u8, s: Subject, rule: Rule } {
-        _ = @fmt(&io, "{} #{:x} {} ({}:{}, {}) {}: ", tag, @as(u64, s.id), s.name, s.file, s.line, s.glb, name_rule{ rule })
+        io::print_fmt{ &io, text = @fmt("{} #{:x} {} ({}:{}, {}) {}: ", tag, @as(u64, s.id), s.name, s.file, s.line, s.glb, name_rule{ rule }) }
     }
 
     fn fail_plain { mut io: Io, mut r: Report, s: Subject, rule: Rule, what: []u8 } {
         print_subject{ &io, tag = "FAIL", s, rule }
-        _ = @fmt(&io, "{}\n", what)
+        io::print_fmt{ &io, text = @fmt("{}\n", what) }
         r.errors = r.errors + 1
     }
 
@@ -247,18 +245,18 @@ namespace asset_check {
             if find_waiver{ waivers = a.known, rule } is some{ value = w } {
                 if count <= w.count {
                     print_subject{ &io, tag = "KNOWN", s, rule }
-                    _ = @fmt(&io, "{} (known: {} of {} allowed; {})\n", what, count, w.count, w.why)
+                    io::print_fmt{ &io, text = @fmt("{} (known: {} of {} allowed; {})\n", what, count, w.count, w.why) }
                     r.known = r.known + 1
                     return true
                 }
                 print_subject{ &io, tag = "FAIL", s, rule }
-                _ = @fmt(&io, "{} (more than the {} known: {})\n", what, w.count, w.why)
+                io::print_fmt{ &io, text = @fmt("{} (more than the {} known: {})\n", what, w.count, w.why) }
                 r.errors = r.errors + 1
                 return false
             }
         }
         print_subject{ &io, tag = "FAIL", s, rule }
-        _ = @fmt(&io, "{}\n", what)
+        io::print_fmt{ &io, text = @fmt("{}\n", what) }
         r.errors = r.errors + 1
         return false
     }
@@ -268,7 +266,7 @@ namespace asset_check {
         let a = asset ifnull { return false }
         let w = find_waiver{ waivers = a.exceptions, rule } ifnull { return false }
         print_subject{ &io, tag = "EXCEPT", s, rule }
-        _ = @fmt(&io, "{}\n", w.why)
+        io::print_fmt{ &io, text = @fmt("{}\n", w.why) }
         r.excepted = r.excepted + 1
         return true
     }
@@ -370,7 +368,7 @@ namespace asset_check {
         let class = if asset is some{ value = a } { a.class } else { Class::prop }
         let model = gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = s.glb } iferr err{ error } {
             print_subject{ &io, tag = "FAIL", s, rule = Rule::record }
-            _ = @fmt(&io, "the GLB doesn't load: {}\n", error)
+            io::print_fmt{ &io, text = @fmt("the GLB doesn't load: {}\n", error) }
             r.errors = r.errors + 1
             return
         }
@@ -395,7 +393,7 @@ namespace asset_check {
         }
         if (roots != 1 or not root_ok) and not is_excepted{ &io, &r, s, asset, rule = Rule::root } {
             let mut t = make_text{ heap = scratch }
-            try @fmt(&t, "{} root nodes, the first `{}`: one root, named `{}` (the file's name), at the origin", roots, root_name, stem)
+            try utf8::push_fmt{ b = &t, text = @fmt("{} root nodes, the first `{}`: one root, named `{}` (the file's name), at the origin", roots, root_name, stem) }
             _ = report_rule{ &io, &r, s, asset, rule = Rule::root, count = 1, what = utf8::view{ b = t }.bytes }
         }
 
@@ -403,7 +401,7 @@ namespace asset_check {
         let budget = find_budget{ class }
         if tris > budget and not is_excepted{ &io, &r, s, asset, rule = Rule::budget } {
             let mut t = make_text{ heap = scratch }
-            try @fmt(&t, "{} triangles, over the {} budget of {} (PIPELINE.md, Budgets)", tris, name_class{ class }, budget)
+            try utf8::push_fmt{ b = &t, text = @fmt("{} triangles, over the {} budget of {} (PIPELINE.md, Budgets)", tris, name_class{ class }, budget) }
             _ = report_rule{ &io, &r, s, asset, rule = Rule::budget, count = 1, what = utf8::view{ b = t }.bytes }
         }
 
@@ -424,15 +422,15 @@ namespace asset_check {
             }
             if worst_axis < 3 and not is_excepted{ &io, &r, s, asset, rule = Rule::scale } {
                 let mut t = make_text{ heap = scratch }
-                try @fmt(&t, "the model is {:.3} x {:.3} x {:.3} m, its asset record #{:x} says {:.3} x {:.3} x {:.3} m: {} is off by {:.0} % (tolerance 5 cm or 10 %; a wrong export scale?)",
+                try utf8::push_fmt{ b = &t, text = @fmt("the model is {:.3} x {:.3} x {:.3} m, its asset record #{:x} says {:.3} x {:.3} x {:.3} m: {} is off by {:.0} % (tolerance 5 cm or 10 %; a wrong export scale?)",
                     size.x, size.y, size.z, @as(u64, a.id), want.x, want.y, want.z, AXES[worst_axis],
-                    100.0 * libm::fabsf{ x = get_axis{ v = size, k = worst_axis } - get_axis{ v = want, k = worst_axis } } / @max(get_axis{ v = want, k = worst_axis }, 0.001))
+                    100.0 * libm::fabsf{ x = get_axis{ v = size, k = worst_axis } - get_axis{ v = want, k = worst_axis } } / @max(get_axis{ v = want, k = worst_axis }, 0.001)) }
                 _ = report_rule{ &io, &r, s, asset, rule = Rule::scale, count = 1, what = utf8::view{ b = t }.bytes }
             }
         }
         if class == Class::character and (size.z < CHARACTER_LO or size.z > CHARACTER_HI) and not is_excepted{ &io, &r, s, asset, rule = Rule::scale } {
             let mut t = make_text{ heap = scratch }
-            try @fmt(&t, "a character {:.3} m tall: outside 1.5 to 2.1 m (the player's capsule is 1.8 m)", size.z)
+            try utf8::push_fmt{ b = &t, text = @fmt("a character {:.3} m tall: outside 1.5 to 2.1 m (the player's capsule is 1.8 m)", size.z) }
             _ = report_rule{ &io, &r, s, asset, rule = Rule::scale, count = 1, what = utf8::view{ b = t }.bytes }
         }
 
@@ -441,9 +439,9 @@ namespace asset_check {
         if (b.min.z > TOUCH or b.min.z < -sink) and not is_excepted{ &io, &r, s, asset, rule = Rule::ground } {
             let mut t = make_text{ heap = scratch }
             if b.min.z > TOUCH {
-                try @fmt(&t, "the lowest point is {:.3} m above z = 0: the model floats (origin at the base, PIPELINE.md, Pivots)", b.min.z)
+                try utf8::push_fmt{ b = &t, text = @fmt("the lowest point is {:.3} m above z = 0: the model floats (origin at the base, PIPELINE.md, Pivots)", b.min.z) }
             } else {
-                try @fmt(&t, "the lowest point is {:.3} m below z = 0, past the {} class's {:.2} m", -b.min.z, name_class{ class }, sink)
+                try utf8::push_fmt{ b = &t, text = @fmt("the lowest point is {:.3} m below z = 0, past the {} class's {:.2} m", -b.min.z, name_class{ class }, sink) }
             }
             _ = report_rule{ &io, &r, s, asset, rule = Rule::ground, count = 1, what = utf8::view{ b = t }.bytes }
         }
@@ -453,7 +451,7 @@ namespace asset_check {
         let cy = (b.min.y + b.max.y) * 0.5
         if (libm::fabsf{ x = cx } > ORIGIN_REL * size.x or libm::fabsf{ x = cy } > ORIGIN_REL * size.y) and not is_excepted{ &io, &r, s, asset, rule = Rule::origin } {
             let mut t = make_text{ heap = scratch }
-            try @fmt(&t, "the footprint's centre is at ({:.3}, {:.3}) m, more than 25 % of its extent ({:.3} x {:.3} m) from the origin", cx, cy, size.x, size.y)
+            try utf8::push_fmt{ b = &t, text = @fmt("the footprint's centre is at ({:.3}, {:.3}) m, more than 25 % of its extent ({:.3} x {:.3} m) from the origin", cx, cy, size.x, size.y) }
             _ = report_rule{ &io, &r, s, asset, rule = Rule::origin, count = 1, what = utf8::view{ b = t }.bytes }
         }
 
@@ -471,13 +469,13 @@ namespace asset_check {
         }
         if degenerate > 0 and not is_excepted{ &io, &r, s, asset, rule = Rule::degenerate } {
             let mut t = make_text{ heap = scratch }
-            try @fmt(&t, "{} triangles with no area (two corners at one point, or in a line), the first at ({:.3}, {:.3}, {:.3})",
-                degenerate, first_degenerate.x, first_degenerate.y, first_degenerate.z)
+            try utf8::push_fmt{ b = &t, text = @fmt("{} triangles with no area (two corners at one point, or in a line), the first at ({:.3}, {:.3}, {:.3})",
+                degenerate, first_degenerate.x, first_degenerate.y, first_degenerate.z) }
             _ = report_rule{ &io, &r, s, asset, rule = Rule::degenerate, count = degenerate, what = utf8::view{ b = t }.bytes }
         }
         if @as(f32, slivers) > SLIVER_MOST * @as(f32, tris) and not is_excepted{ &io, &r, s, asset, rule = Rule::sliver } {
             let mut t = make_text{ heap = scratch }
-            try @fmt(&t, "{} of {} triangles are slivers (longest edge over 100 times the height to it), over 5 %: they stall the LOD simplifier", slivers, tris)
+            try utf8::push_fmt{ b = &t, text = @fmt("{} of {} triangles are slivers (longest edge over 100 times the height to it), over 5 %: they stall the LOD simplifier", slivers, tris) }
             _ = report_rule{ &io, &r, s, asset, rule = Rule::sliver, count = slivers, what = utf8::view{ b = t }.bytes }
         }
 
@@ -486,7 +484,7 @@ namespace asset_check {
         let edges = try find_edges{ s = soup, heap = scratch }
         if edges.non_manifold > 0 and not is_excepted{ &io, &r, s, asset, rule = Rule::non_manifold } {
             let mut t = make_text{ heap = scratch }
-            try @fmt(&t, "{} edges shared by more than two triangles", edges.non_manifold)
+            try utf8::push_fmt{ b = &t, text = @fmt("{} edges shared by more than two triangles", edges.non_manifold) }
             _ = report_rule{ &io, &r, s, asset, rule = Rule::non_manifold, count = @as(u32, edges.non_manifold), what = utf8::view{ b = t }.bytes }
         }
         let grid = try make_grid{ s = soup, heap = scratch }
@@ -516,8 +514,8 @@ namespace asset_check {
         }
         if loose > 0 and not is_excepted{ &io, &r, s, asset, rule = Rule::open } {
             let mut t = make_text{ heap = scratch }
-            try @fmt(&t, "{} open edges (a hole's border) on single-sided materials, above the ground and on no other part's surface, the first at ({:.3}, {:.3}, {:.3})",
-                loose, first_loose.x, first_loose.y, first_loose.z)
+            try utf8::push_fmt{ b = &t, text = @fmt("{} open edges (a hole's border) on single-sided materials, above the ground and on no other part's surface, the first at ({:.3}, {:.3}, {:.3})",
+                loose, first_loose.x, first_loose.y, first_loose.z) }
             _ = report_rule{ &io, &r, s, asset, rule = Rule::open, count = loose, what = utf8::view{ b = t }.bytes }
         }
 
@@ -528,8 +526,8 @@ namespace asset_check {
             let floating = try find_floating{ s = soup, &touch, emissive, heap = scratch }
             if floating.groups > 0 {
                 let mut t = make_text{ heap = scratch }
-                try @fmt(&t, "{} parts ({} groups, {} triangles) touch nothing that reaches the ground; the first ({} triangles) at ({:.3}, {:.3}, {:.3}) is {:.3} m from the rest",
-                    floating.parts, floating.groups, floating.tris, floating.first_tris, floating.first_at.x, floating.first_at.y, floating.first_at.z, floating.first_gap)
+                try utf8::push_fmt{ b = &t, text = @fmt("{} parts ({} groups, {} triangles) touch nothing that reaches the ground; the first ({} triangles) at ({:.3}, {:.3}, {:.3}) is {:.3} m from the rest",
+                    floating.parts, floating.groups, floating.tris, floating.first_tris, floating.first_at.x, floating.first_at.y, floating.first_at.z, floating.first_gap) }
                 _ = report_rule{ &io, &r, s, asset, rule = Rule::floating, count = floating.groups, what = utf8::view{ b = t }.bytes }
             }
         }
@@ -538,7 +536,7 @@ namespace asset_check {
         let lod = try measure_lods{ s = soup, heap = scratch }
         if tris >= LOD_FROM and lod.lod1 > LOD1_MOST and not is_excepted{ &io, &r, s, asset, rule = Rule::lod } {
             let mut t = make_text{ heap = scratch }
-            try @fmt(&t, "LOD1 (half the triangles at 1 % error) stops at {:.0} % of the triangles, over 75 %: open borders, slivers or many separate parts lock the simplifier", lod.lod1 * 100.0)
+            try utf8::push_fmt{ b = &t, text = @fmt("LOD1 (half the triangles at 1 % error) stops at {:.0} % of the triangles, over 75 %: open borders, slivers or many separate parts lock the simplifier", lod.lod1 * 100.0) }
             _ = report_rule{ &io, &r, s, asset, rule = Rule::lod, count = 1, what = utf8::view{ b = t }.bytes }
         }
 
@@ -555,7 +553,7 @@ namespace asset_check {
             let rec = game::find_material{ defs, name } ifnull {
                 if not is_excepted{ &io, &r, s, asset, rule = Rule::material } {
                     let mut t = make_text{ heap = scratch }
-                    try @fmt(&t, "material \"{}\" has no material record (content/defs/materials.rec; PIPELINE.md, Materials)", name)
+                    try utf8::push_fmt{ b = &t, text = @fmt("material \"{}\" has no material record (content/defs/materials.rec; PIPELINE.md, Materials)", name) }
                     _ = report_rule{ &io, &r, s, asset, rule = Rule::material, count = 1, what = utf8::view{ b = t }.bytes }
                 }
                 continue
@@ -563,12 +561,12 @@ namespace asset_check {
             if rec.detail.len == 0 { continue }
             for suffix in ["_color.ktx2", "_normal.ktx2", "_orm.ktx2"] {
                 let mut p = make_text{ heap = scratch }
-                try @fmt(&p, "{}/{}{}", opts.textures, rec.detail, suffix)
+                try utf8::push_fmt{ b = &p, text = @fmt("{}/{}{}", opts.textures, rec.detail, suffix) }
                 let path: []u8 = utf8::view{ b = p }.bytes
                 if not exists{ &fs, path } and not is_excepted{ &io, &r, s, asset, rule = Rule::texture } {
                     let mut t = make_text{ heap = scratch }
-                    try @fmt(&t, "material \"{}\" (#{:x}) names the detail set \"{}\": {} is not in the texture cache (kotor/tools/ctxc run engine/trials/texture_tool -- build)",
-                        name, @as(u64, rec.id), rec.detail, path)
+                    try utf8::push_fmt{ b = &t, text = @fmt("material \"{}\" (#{:x}) names the detail set \"{}\": {} is not in the texture cache (kotor/tools/ctxc run engine/trials/texture_tool -- build)",
+                        name, @as(u64, rec.id), rec.detail, path) }
                     _ = report_rule{ &io, &r, s, asset, rule = Rule::texture, count = 1, what = utf8::view{ b = t }.bytes }
                 }
             }
@@ -586,15 +584,15 @@ namespace asset_check {
                 let moves = c.body == game::BodyKind::dynamic or c.body == game::BodyKind::kinematic
                 let loose_fit = measure_overhang{ inner = b, outer = cb, abs = FIT_ABS, rel = FIT_REL }
                 if opts.verbose {
-                    _ = @fmt(&io, "  collision: past the model {} by {:.3} m; model past it {} by {:.3} m\n", SIDES[walls.side], walls.by, SIDES[loose_fit.side], loose_fit.by)
+                    io::print_fmt{ &io, text = @fmt("  collision: past the model {} by {:.3} m; model past it {} by {:.3} m\n", SIDES[walls.side], walls.by, SIDES[loose_fit.side], loose_fit.by) }
                 }
                 if walls.worst > 0.0 {
                     let mut t = make_text{ heap = scratch }
-                    try @fmt(&t, "collision #{:x} reaches {:.3} m past the model on {} (an invisible wall; tolerance 5 cm or 10 %)", @as(u64, c.id), walls.by, SIDES[walls.side])
+                    try utf8::push_fmt{ b = &t, text = @fmt("collision #{:x} reaches {:.3} m past the model on {} (an invisible wall; tolerance 5 cm or 10 %)", @as(u64, c.id), walls.by, SIDES[walls.side]) }
                     _ = report_rule{ &io, &r, s, asset, rule = Rule::collision_fit, count = 1, what = utf8::view{ b = t }.bytes }
                 } else if moves and loose_fit.worst > 0.0 {
                     let mut t = make_text{ heap = scratch }
-                    try @fmt(&t, "the model reaches {:.3} m past its moving body's collision #{:x} on {} (it sinks into what it hits; tolerance 5 cm or 10 %)", loose_fit.by, @as(u64, c.id), SIDES[loose_fit.side])
+                    try utf8::push_fmt{ b = &t, text = @fmt("the model reaches {:.3} m past its moving body's collision #{:x} on {} (it sinks into what it hits; tolerance 5 cm or 10 %)", loose_fit.by, @as(u64, c.id), SIDES[loose_fit.side]) }
                     _ = report_rule{ &io, &r, s, asset, rule = Rule::collision_fit, count = 1, what = utf8::view{ b = t }.bytes }
                 }
             }
@@ -604,9 +602,9 @@ namespace asset_check {
         }
 
         let passed = r.errors == errors_before
-        _ = @fmt(&io, "{} #{:x} {} {}: {}, {} triangles (budget {}), {:.2} x {:.2} x {:.2} m, {} parts, LOD1 {:.0} % LOD2 {:.0} %, {} slivers\n",
+        io::print_fmt{ &io, text = @fmt("{} #{:x} {} {}: {}, {} triangles (budget {}), {:.2} x {:.2} x {:.2} m, {} parts, LOD1 {:.0} % LOD2 {:.0} %, {} slivers\n",
             if passed { "PASS" } else { "FAIL" }, @as(u64, m.id), m.name, find_base_name{ path = s.glb }, name_class{ class }, tris, budget,
-            size.x, size.y, size.z, soup.parts, lod.lod1 * 100.0, lod.lod2 * 100.0, slivers)
+            size.x, size.y, size.z, soup.parts, lod.lod1 * 100.0, lod.lod2 * 100.0, slivers) }
     }
 
     // ---- floating groups

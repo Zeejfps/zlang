@@ -1,7 +1,7 @@
 // Loader proofs: the skeleton's bones equal RIG.md's table, the clip set's clips and extras,
 // every rig file (the reference figure and the four NPCs) repeats the skeleton and binds to it.
 
-use std::{Fs, Io, heap}
+use std::{Fs, Io, heap, io}
 
 namespace demo {
     // RIG.md's 27 joints: name, parent ("" for the root), rest head (engine axes; sockets
@@ -97,8 +97,8 @@ namespace demo {
         for i in 0..sk.names.len { bind = @max(bind, matrix_distance{ a = math::mat4::mul{ a = model[i], b = sk.inverse_bind[i] }, b = math::mat4::identity{} }) }
         let mut sorted = true
         for p at i in sk.parents { if @as(i64, p) >= @as(i64, i) { sorted = false } }
-        _ = @fmt(&io, "{} loader_skeleton (bones {}, names and parents as RIG.md {}, parents first {}, gameplay bones {}, rest heads off RIG.md by {:.6} m, rest x inverse bind off identity by {:.6})\n",
-            verdict{ &r, ok = names_ok and sorted and sk.gameplay.len == 18 and worst < 0.001 and bind < 0.0001 }, sk.names.len, names_ok, sorted, sk.gameplay.len, worst, bind)
+        io::print_fmt{ &io, text = @fmt("{} loader_skeleton (bones {}, names and parents as RIG.md {}, parents first {}, gameplay bones {}, rest heads off RIG.md by {:.6} m, rest x inverse bind off identity by {:.6})\n",
+            verdict{ &r, ok = names_ok and sorted and sk.gameplay.len == 18 and worst < 0.001 and bind < 0.0001 }, sk.names.len, names_ok, sorted, sk.gameplay.len, worst, bind) }
 
         // Joint axes in engine axes (C·M·C⁻¹, as RIG.md says to convert): which local axis runs
         // along each bone to its first child. RIG.md says +Y; the converted frames carry it in +Z
@@ -122,7 +122,7 @@ namespace demo {
             if math::vec3::dot{ a = z, b = dir } > 0.999 { along_z = along_z + 1 }
             if math::vec3::dot{ a = y, b = dir } > 0.999 { along_y = along_y + 1 }
         }
-        _ = @fmt(&io, "INFO loader_axes (engine axes: of {} joints with a child, local +Z runs along the bone on {}, +Y on {}; RIG.md's +Y holds in Blender's bone frame)\n", bones_with_child, along_z, along_y)
+        io::print_fmt{ &io, text = @fmt("INFO loader_axes (engine axes: of {} joints with a child, local +Z runs along the bone on {}, +Y on {}; RIG.md's +Y holds in Blender's bone frame)\n", bones_with_child, along_z, along_y) }
 
         // The clip set.
         let clip_sk = try rigload::make_skeleton{ &h, model = l.clips_model, path = "humanoid_locomotion.glb" }
@@ -143,8 +143,8 @@ namespace demo {
                 }
             }
         }
-        _ = @fmt(&io, "{} loader_clips (clips {}, idle 61 keys 2.0 s loop {}, walk 31 keys 1.0 s 1.2 m/s footsteps l 0.0 r 0.5 {}, skeleton off humanoid.glb by {:.7})\n",
-            verdict{ &r, ok = l.clips.len == 2 and idle_ok and walk_ok and same < 0.0001 }, l.clips.len, idle_ok, walk_ok, same)
+        io::print_fmt{ &io, text = @fmt("{} loader_clips (clips {}, idle 61 keys 2.0 s loop {}, walk 31 keys 1.0 s 1.2 m/s footsteps l 0.0 r 0.5 {}, skeleton off humanoid.glb by {:.7})\n",
+            verdict{ &r, ok = l.clips.len == 2 and idle_ok and walk_ok and same < 0.0001 }, l.clips.len, idle_ok, walk_ok, same) }
 
         // Every skinned rig file: loads, repeats the skeleton, binds, weights as RIG.md says.
         let files: [5][]u8 = ["rig_reference.glb", "npc_villager.glb", "npc_trader.glb", "npc_guard.glb", "npc_mara.glb"]
@@ -155,18 +155,18 @@ namespace demo {
 
     fn check_mesh_file { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, skeleton: anim::Skeleton, rigs: []u8, name: []u8 } -> ! {
         let model = load_file{ &fs, &h, rigs, name } iferr err{ error } {
-            _ = @fmt(&io, "{} loader_mesh {} (load failed: {})\n", verdict{ &r, ok = false }, name, error)
+            io::print_fmt{ &io, text = @fmt("{} loader_mesh {} (load failed: {})\n", verdict{ &r, ok = false }, name, error) }
             return
         }
         defer rigload::free_model{ &h, model }
         let sk = rigload::make_skeleton{ &h, model, path = name } iferr err{ error } {
-            _ = @fmt(&io, "{} loader_mesh {} (skeleton: {})\n", verdict{ &r, ok = false }, name, error)
+            io::print_fmt{ &io, text = @fmt("{} loader_mesh {} (skeleton: {})\n", verdict{ &r, ok = false }, name, error) }
             return
         }
         defer anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = sk }
         let off = compare_skeletons{ base = skeleton, other = sk }
         let binding = rigload::bind_mesh{ &h, model, skeleton, asset = name } iferr err{ error } {
-            _ = @fmt(&io, "{} loader_mesh {} (binding: {})\n", verdict{ &r, ok = false }, name, error)
+            io::print_fmt{ &io, text = @fmt("{} loader_mesh {} (binding: {})\n", verdict{ &r, ok = false }, name, error) }
             return
         }
         defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding }
@@ -192,7 +192,7 @@ namespace demo {
                 }
             }
         }
-        _ = @fmt(&io, "{} loader_mesh {} (vertices {}, triangles {}, joints {}, skeleton off humanoid.glb by {:.7}, worst weight sum error {:.6}, weights on root or sockets {})\n",
-            verdict{ &r, ok = off < 0.0001 and worst_sum < 0.001 and on_forbidden == 0 and triangles <= 12000 and vertices > 0 }, name, vertices, triangles, binding.bones.len, off, worst_sum, on_forbidden)
+        io::print_fmt{ &io, text = @fmt("{} loader_mesh {} (vertices {}, triangles {}, joints {}, skeleton off humanoid.glb by {:.7}, worst weight sum error {:.6}, weights on root or sockets {})\n",
+            verdict{ &r, ok = off < 0.0001 and worst_sum < 0.001 and on_forbidden == 0 and triangles <= 12000 and vertices > 0 }, name, vertices, triangles, binding.bones.len, off, worst_sum, on_forbidden) }
     }
 }

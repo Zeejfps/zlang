@@ -16,7 +16,7 @@
 // Exits 1 when a check fails: the leak check, the uploads over the budget, the peak memory over
 // its cap, a stale instance drawn.
 
-use std::{Fs, Io, alloc, heap, math as libm, slice, utf8}
+use std::{Fs, Io, alloc, heap, math as libm, slice, utf8, io}
 
 namespace churn {
     const CELLS_X: i32 = 12
@@ -309,9 +309,9 @@ namespace churn {
     fn count_live { m: render::MemoryStats } -> u64 { return m.mesh_bytes + m.texture_bytes + m.blas_bytes + m.static_bytes }
 
     fn print_memory { mut io: Io, label: []u8, m: render::MemoryStats } {
-        _ = @fmt(&io, "render_demo: churn memory {}: meshes {} ({} B), textures {} ({} B), materials {}, BLAS {} B (pool {} B), TLAS {} B, static rows {} in {} groups ({} B), retiring {}, queued {} B; per frame {} B, staging {} B\n",
+        io::print_fmt{ &io, text = @fmt("render_demo: churn memory {}: meshes {} ({} B), textures {} ({} B), materials {}, BLAS {} B (pool {} B), TLAS {} B, static rows {} in {} groups ({} B), retiring {}, queued {} B; per frame {} B, staging {} B\n",
             label, m.meshes, m.mesh_bytes, m.textures, m.texture_bytes, m.materials, m.blas_bytes, m.blas_pool_bytes, m.tlas_bytes,
-            m.static_rows, m.static_groups, m.static_bytes, m.retiring, m.pending_upload_bytes, m.frame_bytes, m.staging_bytes)
+            m.static_rows, m.static_groups, m.static_bytes, m.retiring, m.pending_upload_bytes, m.frame_bytes, m.staging_bytes) }
     }
 
     // The median of `xs` (sorted in place).
@@ -345,7 +345,7 @@ namespace churn {
     fn make_path { mut h: heap::Heap, shot: []u8, suffix: []u8 } -> !utf8::Builder(heap::Heap) {
         let base = if shot.len > 4 and shot[shot.len - 4..] == ".png" { shot[..shot.len - 4] } else { shot }
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
-        try @fmt(&b, "{}{}", base, suffix)
+        try utf8::push_fmt{ &b, text = @fmt("{}{}", base, suffix) }
         return b
     }
 
@@ -365,8 +365,8 @@ namespace churn {
             let full = try build_ground{ &h, &sdl, clock = build_clock, cx = k, cy = 0, n = 257, spacing = 0.5, build_ms = &full_ms }
             render::free_built_mesh{ heap = &h, mesh = full }
         }
-        _ = @fmt(&io, "render_demo: meshlet builds (render::build_mesh alone, CPU): a 257 x 257 cell {:.2} ms (mean of 3), a 129 x 129 tile {:.2} ms (mean of {})\n",
-            full_ms / 3.0, tiles_ms / @as(f64, CELL_COUNT), CELL_COUNT)
+        io::print_fmt{ &io, text = @fmt("render_demo: meshlet builds (render::build_mesh alone, CPU): a 257 x 257 cell {:.2} ms (mean of 3), a 129 x 129 tile {:.2} ms (mean of {})\n",
+            full_ms / 3.0, tiles_ms / @as(f64, CELL_COUNT), CELL_COUNT) }
         let mut w = World{ cells = [Cell{ .. }; 36], pre, clock = build_clock, fault, .. }
         let baseline = render::read_memory{ r }
         print_memory{ &io, label = "baseline", m = baseline }
@@ -460,26 +460,26 @@ namespace churn {
             let median_cpu = find_median{ xs = timed }
             let mut worst_cpu: f64 = 0.0
             for x in timed { worst_cpu = @max(worst_cpu, x) }
-            _ = @fmt(&io, "render_demo: churn frame times after {} frames: median {:.3} ms, worst {:.3} ms ({:.2} x the median), {} over 1.75 x the median{}\n",
-                WARMUP, median_frame, worst_frame, frame_ratio, spikes, if headless { " (headless: not paced)" } else { " (windowed, vsync)" })
+            io::print_fmt{ &io, text = @fmt("render_demo: churn frame times after {} frames: median {:.3} ms, worst {:.3} ms ({:.2} x the median), {} over 1.75 x the median{}\n",
+                WARMUP, median_frame, worst_frame, frame_ratio, spikes, if headless { " (headless: not paced)" } else { " (windowed, vsync)" }) }
             let median_gpu = find_median{ xs = gpu[..gpu_count] }
             let mut worst_gpu: f64 = 0.0
             for x in gpu[..gpu_count] { worst_gpu = @max(worst_gpu, x) }
-            _ = @fmt(&io, "render_demo: churn: {} frames, {} cells in, {} out; uploads at most {} B a frame (budget {} B); after {} frames: work CPU median {:.3} ms, worst {:.3} ms; GPU median {:.3} ms, worst {:.3} ms; {} frames until ready\n",
-                n, w.entered, w.left, upload_max, budget, WARMUP, median_cpu, worst_cpu, median_gpu, worst_gpu, waited)
+            io::print_fmt{ &io, text = @fmt("render_demo: churn: {} frames, {} cells in, {} out; uploads at most {} B a frame (budget {} B); after {} frames: work CPU median {:.3} ms, worst {:.3} ms; GPU median {:.3} ms, worst {:.3} ms; {} frames until ready\n",
+                n, w.entered, w.left, upload_max, budget, WARMUP, median_cpu, worst_cpu, median_gpu, worst_gpu, waited) }
         } else {
-            _ = @fmt(&io, "render_demo: churn reference: {} cells loaded at once; {} frames until ready\n", w.entered, waited)
+            io::print_fmt{ &io, text = @fmt("render_demo: churn reference: {} cells loaded at once; {} frames until ready\n", w.entered, waited) }
         }
         if shot is some{ value = path } {
             try render::settle{ &r, frame = last }
             try render::save_screenshot{ &r, &fs, path }
-            _ = @fmt(&io, "render_demo: wrote {}\n", path)
+            io::print_fmt{ &io, text = @fmt("render_demo: wrote {}\n", path) }
             // The RT scene against the raster: the rt_depth_error view's count.
             render::set_debug_view{ &r, view = render::DebugView::rt_depth_error }
             for _ in 0..3 { try render::draw_frame{ &r, frame = last } }
             let ds = render::read_stats{ &r }
-            _ = @fmt(&io, "render_demo: churn rt depth: {} of {} pixels compared match the raster depth ({:.3} %), {} left out\n",
-                ds.depth_matched, ds.depth_compared, 100.0 * @as(f64, ds.depth_matched) / @as(f64, @max(ds.depth_compared, 1)), ds.depth_excluded)
+            io::print_fmt{ &io, text = @fmt("render_demo: churn rt depth: {} of {} pixels compared match the raster depth ({:.3} %), {} left out\n",
+                ds.depth_matched, ds.depth_compared, 100.0 * @as(f64, ds.depth_matched) / @as(f64, @max(ds.depth_compared, 1)), ds.depth_excluded) }
             render::set_debug_view{ &r, view = render::DebugView::sun_shadow }
             for _ in 0..3 { try render::draw_frame{ &r, frame = last } }
             let mut sun = try make_path{ &h, shot = path, suffix = "_sun.png" }
@@ -509,12 +509,12 @@ namespace churn {
         // Windowed (vsync), no frame may miss its vblank while cells stream: none over SPIKE x the
         // median. Headless frames aren't paced; their times are reported only.
         let spiky = not reference and not headless and spikes > 0
-        _ = @fmt(&io, "render_demo: churn checks: leak {} (live {} B after, {} B at the start); uploads {} (most {} B, budget {} B); peak {} (live {} B, cap 2 x the resident end {} B); stale instances drawn {}; frame spikes {} ({} frames over 1.75 x the median{}): {}\n",
+        io::print_fmt{ &io, text = @fmt("render_demo: churn checks: leak {} (live {} B after, {} B at the start); uploads {} (most {} B, budget {} B); peak {} (live {} B, cap 2 x the resident end {} B); stale instances drawn {}; frame spikes {} ({} frames over 1.75 x the median{}): {}\n",
             if leak { "FOUND" } else { "none" }, count_live{ m = after }, count_live{ m = baseline },
             if over_budget { "OVER" } else { "within" }, upload_max, budget,
             if over_cap { "OVER" } else { "within" }, peak, cap, stale_seen,
             if spiky { "FOUND" } else { "none" }, spikes, if headless { ", headless: not checked" } else { "" },
-            if leak or over_budget or over_cap or stale_seen > 0 or spiky { "FAIL" } else { "PASS" })
+            if leak or over_budget or over_cap or stale_seen > 0 or spiky { "FAIL" } else { "PASS" }) }
         if leak or over_budget or over_cap or stale_seen > 0 or spiky { return churn_check_failed }
     }
 }

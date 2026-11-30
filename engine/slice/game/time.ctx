@@ -60,14 +60,14 @@ namespace game {
 
     fn push_two_digits { mut b: utf8::Builder(arena::Arena), n: u64 } -> ! {
         let d: [2]u8 = [@as(u8, '0' + @as(u8, (n / 10) % 10)), @as(u8, '0' + @as(u8, n % 10))]
-        try utf8::push_bytes{ &b, s = d[..] }
+        try utf8::push_bytes{ &b, bytes = d[..] }
     }
 
     // "Day 1, 06:00" (days counted from 1 for people).
     fn describe_clock { world: World, heap: *mut arena::Arena } -> ![]u8 {
         let t = split_game_tick{ tick = find_game_tick{ world } }
         let mut b = utf8::builder{ realloc = arena::alloc, heap }
-        try utf8::push_bytes{ &b, s = "Day " }
+        try utf8::push_bytes{ &b, bytes = "Day " }
         let mut digits: [20]u8 = [0; 20]
         let mut n = t.day + 1
         let mut k: usize = 20
@@ -77,10 +77,10 @@ namespace game {
             n = n / 10
             if n == 0 { break }
         }
-        try utf8::push_bytes{ &b, s = digits[k..] }
-        try utf8::push_bytes{ &b, s = ", " }
+        try utf8::push_bytes{ &b, bytes = digits[k..] }
+        try utf8::push_bytes{ &b, bytes = ", " }
         try push_two_digits{ &b, n = t.hour }
-        try utf8::push_bytes{ &b, s = ":" }
+        try utf8::push_bytes{ &b, bytes = ":" }
         try push_two_digits{ &b, n = t.minute }
         return try list::take{ list = &b.bytes }
     }

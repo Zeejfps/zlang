@@ -325,7 +325,7 @@ namespace view {
             try list::push{ list = &vs.statics, item = CellStatic{ cell = k, entity = entities[i], inst = s } }
         }
         if config.trace {
-            try @fmt(&vs.trace, "frame,tick,camera_cx,camera_cy,view_resident,view_peak,view_budget,gpu_mesh,gpu_texture,gpu_blas,gpu_static,gpu_total,nodes_drawn,near_drawn,waiting,jobs,groups,upload_bytes,update_ms,over_budget,evictions,interval_ms,apply_ms,slow_part,gpu_frame_ms,gpu_top,blas_built,blas_triangles,tlas_instances,pending_upload,slow_step,held,level_changes,flips,switches,plan_used,slots,refused,needed_evicted,loads\n")
+            try utf8::push_fmt{ b = &vs.trace, text = @fmt("frame,tick,camera_cx,camera_cy,view_resident,view_peak,view_budget,gpu_mesh,gpu_texture,gpu_blas,gpu_static,gpu_total,nodes_drawn,near_drawn,waiting,jobs,groups,upload_bytes,update_ms,over_budget,evictions,interval_ms,apply_ms,slow_part,gpu_frame_ms,gpu_top,blas_built,blas_triangles,tlas_instances,pending_upload,slow_step,held,level_changes,flips,switches,plan_used,slots,refused,needed_evicted,loads\n") }
         }
         return vs
     }

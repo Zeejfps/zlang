@@ -18,7 +18,7 @@ namespace demo {
 
     fn make_path { dir: []u8, name: []u8, mut b: utf8::Builder(heap::Heap) } -> ![]u8 {
         utf8::clear(heap::Heap){ &b }
-        try @fmt(&b, "{}/{}", dir, name)
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) }
         return utf8::view(heap::Heap){ b }.bytes
     }
 

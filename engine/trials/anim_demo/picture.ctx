@@ -1,7 +1,7 @@
 // Pictures without the renderer: a CPU triangle and line rasterizer draws the skinned figure
 // (flat shaded, vertex colours) with its skeleton over it, orthographic, one panel a pose.
 
-use std::{Fs, Io, alloc, heap, math as libm}
+use std::{Fs, Io, alloc, heap, math as libm, io}
 
 namespace demo {
     const PANEL_W: u32 = 220
@@ -165,6 +165,6 @@ namespace demo {
         let path = try join{ &h, dir = out, name = "anim_poses.png" }
         defer release_bytes{ &h, s = path }
         try png::save(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path, image = png::Image{ width = w, height = PANEL_H, rgba = c.rgba }, alpha = false, bottom_up = false }
-        _ = @fmt(&io, "INFO picture {} (idle 0 s, idle 1 s, walk phases 0, 0.25, 0.5, 0.75, 0.1 s into idle -> walk, npc_mara walking, front: feet on a 12 cm step with look-at)\n", path)
+        io::print_fmt{ &io, text = @fmt("INFO picture {} (idle 0 s, idle 1 s, walk phases 0, 0.25, 0.5, 0.75, 0.1 s into idle -> walk, npc_mara walking, front: feet on a 12 cm step with look-at)\n", path) }
     }
 }
