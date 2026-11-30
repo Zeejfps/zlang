@@ -9,7 +9,7 @@ The game and the engine stop using their own 8×8-font HUD and use the repositor
 | 1 | Vulkan backend for `ui/`'s staged draw list in `engine/render_vk` (Slang shaders, the `ui` pass after post, headless) | not started |
 | 2 | 9-slice in `ui/` | **done, verified** (merge `d81ece7b`): `ui::Nine`, `draw::add_nine`, `paint_nine`, `Box.nine`, `begin_nine_panel`, `add_nine_button`; `ui/tests/nine` 15 tests, 82 checks; `ui/tools/check` passes with every earlier count kept and no earlier golden changed; gallery page Frames looked at (`ui/out/gallery-frames-1.5.png`) |
 | 3 | Tweens in `ui/` | not started |
-| 4 | The SDF text provider in `ui/` (FreeType's SDF render mode), in the OpenGL and Vulkan backends | not started |
+| 4 | The SDF text provider in `ui/` (FreeType's SDF render mode), in the OpenGL and Vulkan backends | **`ui/` and OpenGL done, verified** (merged): `ui_fonts::add_sdf_face_file`, `TextStyle.effect` (`ui::TextEffect`: outline, glow, shadow offset), one 64 px field a glyph for every size; `ui/tools/check` passes (fonts 88 to 106 checks, stage 123 to 141, shots 157), no earlier golden or shot changed; gallery page Titles looked at (`ui/out/titles-1.5x.png`). **The Slang port of the glyph shader's field branch: not started** |
 | 5 | The slice's whole UI on `ui/` widgets with real text; the old HUD pass, the HUD items and `font8x8.ctx` removed | not started |
 | 6 | Script commands that drive the UI by widget path and assert on it; tests with known-bad controls | not started |
 | 7 | Restyle: 9-slice frames, tweens on toasts, dialogue and the quest banner, SDF titles | not started |
