@@ -1,0 +1,19 @@
+// The quest's end driven by widget path (tests/ui/drive.sh): from tests/state_start.delta (by Mara,
+// the lantern held, stage 20), talk, read the dialogue by path, press its one choice by path.
+//   bash engine/slice/run.sh --headless --state engine/slice/tests/state_start.delta --script engine/slice/tests/ui/drive_end.script
+// drive.sh also runs it with `ui press dialogue/choice_1` swapped for `press 1`: the same dump.
+step 10
+face mara
+step 1
+press e
+expect talking
+expect ui_text dialogue/speaker Warden Mara
+expect ui_text dialogue/line That's it. That's my lantern. Still warm, even. You went down there for an old woman's lamp.
+expect ui_count dialogue/choice 1
+expect ui_text dialogue/choice_1 Here. It's yours.
+ui press dialogue/choice_1
+expect quest lost_lantern 30
+expect lacks lantern
+expect has item_coin 5
+expect ui_text hud/toast Quest complete: The Lost Lantern
+step 20

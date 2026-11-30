@@ -1,0 +1,13 @@
+// Every inventory node inside the screen and its panel, its text whole (tests/ui/drive.sh runs it
+// at 1280x720, 1920x1080 and 2560x1440), from tests/state_start.delta (the lantern held).
+step 10
+press tab
+step 1
+expect inventory
+expect ui_inside inventory/title
+expect ui_inside inventory/close
+expect ui_inside inventory/item_1
+expect ui_fits inventory/title
+expect ui_fits inventory/close
+expect ui_fits inventory/item_1
+log inventory fits

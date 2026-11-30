@@ -56,6 +56,14 @@ namespace app {
         return @fmt(put, "[{} {} {} {}]", r.x, r.y, r.w, r.h)
     }
 
+    // The node's flags as words after its rectangle: " selected" (a button under the pointer, the
+    // crosshair on a target), " pressed" (held), " disabled"; nothing for none.
+    fn write_flags(E: error) { put: fmt::Put(E), flags: u8 } -> E! {
+        if (flags & ui::NODE_SELECTED) != 0 { try @fmt(put, " selected") }
+        if (flags & ui::NODE_PRESSED) != 0 { try @fmt(put, " pressed") }
+        if (flags & ui::NODE_DISABLED) != 0 { try @fmt(put, " disabled") }
+    }
+
     // Whether `path` starts with `prefix`.
     fn has_prefix { path: []u8, prefix: []u8 } -> bool {
         return path.len >= prefix.len and path[..prefix.len] == prefix
@@ -78,7 +86,7 @@ namespace app {
             for i in 0..ui::get_node_count{ ui = gui_ui } {
                 let node = ui::get_node{ ui = gui_ui, index = i } ifnull { break }
                 if not has_prefix{ path = node.path, prefix } { continue }
-                io::print_fmt{ &io, text = @fmt("tick {}: ui {} {} {} \"{}\"\n", tick, node.path, name_role{ role = node.role }, write_rect{ r = node.rect, _ }, node.text) }
+                io::print_fmt{ &io, text = @fmt("tick {}: ui {} {} {}{} \"{}\"\n", tick, node.path, name_role{ role = node.role }, write_rect{ r = node.rect, _ }, write_flags{ flags = node.flags, _ }, node.text) }
                 listed = listed + 1
             }
             io::print_fmt{ &io, text = @fmt("tick {}: ui list {}: {} nodes at {}x{}\n", tick, prefix, listed, host.width, host.height) }

@@ -1,0 +1,7 @@
+hud/location label "Warden's Outpost"
+hud/clock label "Day 1, 06:00"
+hud/quest/title label "The Lost Lantern"
+hud/quest/objective label "Bring the lantern back to Mara."
+dialogue/speaker label "Warden Mara"
+dialogue/line label "That's it. That's my lantern. Still warm, even. You went down there for an old woman's lamp."
+dialogue/choice_1 button "Here. It's yours."

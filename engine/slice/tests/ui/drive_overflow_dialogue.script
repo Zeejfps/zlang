@@ -1,0 +1,14 @@
+// Every dialogue node inside the screen and its panel, its text whole (tests/ui/drive.sh runs it
+// at 1280x720, 1920x1080 and 2560x1440), from tests/state_start.delta.
+step 10
+face mara
+step 1
+press e
+expect talking
+expect ui_inside dialogue/speaker
+expect ui_inside dialogue/line
+expect ui_inside dialogue/choice_1
+expect ui_fits dialogue/speaker
+expect ui_fits dialogue/line
+expect ui_fits dialogue/choice_1
+log dialogue fits

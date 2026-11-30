@@ -1,0 +1,8 @@
+// `ui list` in the dialogue state (tests/ui/drive.sh compares it with golden/dialogue_list.txt,
+// rectangles left out), from tests/state_start.delta.
+step 10
+face mara
+step 1
+press e
+expect talking
+ui list
