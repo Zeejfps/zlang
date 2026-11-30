@@ -60,13 +60,13 @@ namespace far_scene {
 
     // Every term of height_at is a product of a function of x and one of y, or a sine of a sum
     // (split by the angle-sum rule): the grid is made from tables over its columns and rows.
-    fn make_grid { mut h: heap::Heap } -> !Grid {
+    fn make_grid { mut heap: heap::Heap } -> !Grid {
         let n = @as(usize, GRID_SIDE)
-        let heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
-        let tx = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * TERMS }
-        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = tx, count = 0 }
-        let ty = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * TERMS }
-        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = ty, count = 0 }
+        let heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, &heap, count = n * n }
+        let tx = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, &heap, count = n * TERMS }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, &heap, mem = tx, count = 0 }
+        let ty = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, &heap, count = n * TERMS }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, &heap, mem = ty, count = 0 }
         let x0 = @as(f32, TREE.cx) * world::CELL_SIZE
         let y0 = @as(f32, TREE.cy) * world::CELL_SIZE
         for i in 0..n {
@@ -180,7 +180,7 @@ namespace far_scene {
 
     // A node's far colour: COLOR_SIDE^2 corner samples over the node (every other tile sample),
     // its height and slope from the tile, then its mip chain.
-    fn make_colors { mut h: heap::Heap, node: render::TerrainNode, tile: []f32 } -> ![8][]mut u8 {
+    fn make_colors { mut heap: heap::Heap, node: render::TerrainNode, tile: []f32 } -> ![8][]mut u8 {
         let o = find_node_origin{ node }
         let side = render::find_node_side{ level = node.level }
         let ds = side / @as(f32, COLOR_SIDE - 1)
@@ -188,7 +188,7 @@ namespace far_scene {
         let mut levels: [8][]mut u8
         let mut w = COLOR_SIDE
         for l in 0..COLOR_LEVELS {
-            levels[l] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, w * w * 4) }
+            levels[l] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, w * w * 4) }
             w = @max(w / 2, 1)
         }
         for j in 0..COLOR_SIDE {
@@ -230,20 +230,20 @@ namespace far_scene {
     // A node made ready to stream: its built mesh (at `stride`, skirts `skirt` deep), its colours.
     struct Prepared { built: render::BuiltMesh, colors: [8][]mut u8, triangles: u32 }
 
-    fn prepare_node { mut h: heap::Heap, g: Grid, node: render::TerrainNode, tile: []mut f32, stride: u32, skirt: f32 } -> !Prepared {
+    fn prepare_node { mut heap: heap::Heap, g: Grid, node: render::TerrainNode, tile: []mut f32, stride: u32, skirt: f32 } -> !Prepared {
         make_tile{ g, node, out = tile }
         let mesh = try render::make_terrain_tile_mesh(heap::Heap){
-            realloc = heap::alloc, heap = &h, heights = tile, apron = APRON, side = render::find_node_side{ level = node.level }, stride, skirt,
+            realloc = heap::alloc, &heap, heights = tile, apron = APRON, side = render::find_node_side{ level = node.level }, stride, skirt,
         }
-        defer render::free_terrain_tile_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, mesh }
+        defer render::free_terrain_tile_mesh(heap::Heap){ realloc = heap::alloc, &heap, mesh }
         let sections: [1]render::MeshSection = [render::MeshSection{ first_index = 0, index_count = @as(u32, mesh.indices.len), material = render::DEFAULT_MATERIAL }]
-        let built = try render::build_mesh{ heap = &h, mesh = render::view_terrain_tile_mesh{ mesh, sections = sections[..] } }
-        return Prepared{ built, colors = try make_colors{ &h, node, tile }, triangles = @as(u32, mesh.indices.len / 3) }
+        let built = try render::build_mesh{ &heap, mesh = render::view_terrain_tile_mesh{ mesh, sections = sections[..] } }
+        return Prepared{ built, colors = try make_colors{ &heap, node, tile }, triangles = @as(u32, mesh.indices.len / 3) }
     }
 
-    fn free_prepared { mut h: heap::Heap, p: Prepared } {
-        render::free_built_mesh{ heap = &h, mesh = p.built }
-        for c in p.colors { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = c, count = 0 } }
+    fn free_prepared { mut heap: heap::Heap, p: Prepared } {
+        render::free_built_mesh{ &heap, mesh = p.built }
+        for c in p.colors { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = c, count = 0 } }
     }
 
     fn view_levels { colors: [8][]mut u8 into out, out: []mut []u8 } -> [][]u8 from colors and out {
@@ -282,7 +282,7 @@ namespace far_scene {
     }
 
     // A node's (or a near cell's) assets in: its colour queued, its material, a copy of its built mesh queued.
-    fn load_asset { mut r: render::Renderer, mut h: heap::Heap, p: Prepared, extent: f32 } -> !Resident {
+    fn load_asset { mut r: render::Renderer, mut heap: heap::Heap, p: Prepared, extent: f32 } -> !Resident {
         let mut views: [8][]u8
         let texture = try render::queue_texture{ &r, texture = render::TextureData{
             width = COLOR_SIDE, height = COLOR_SIDE, format = render::TextureFormat::rgba8_srgb, levels = view_levels{ colors = p.colors, out = views[..] },
@@ -290,7 +290,7 @@ namespace far_scene {
         let material = try render::upload_material{ &r, material = render::Material{
             model = render::ShadingModel::terrain, roughness = 0.9, terrain_far = render::TerrainFar{ color = texture, extent }, ..
         } }
-        let copy = try render::copy_built_mesh{ heap = &h, mesh = p.built }
+        let copy = try render::copy_built_mesh{ &heap, mesh = p.built }
         copy.sections[0].material = material
         let mesh = try render::queue_built_mesh{ &r, mesh = copy }
         return Resident{ state = State::loading, mesh, texture, material, .. }
@@ -316,15 +316,15 @@ namespace far_scene {
     // Prepares every node (timed), measures their errors, then the skirts' depth: a gap between two
     // nodes is at most the sum of their errors, so a skirt as deep as twice the largest error (plus
     // a meter) closes any (render/terrain_lod.ctx).
-    fn make_lod { mut io: Io, mut sdl: sdl::Sdl, mut h: heap::Heap, skirts: bool, stride: u32 } -> !Lod {
+    fn make_lod { mut io: Io, mut sdl: sdl::Sdl, mut heap: heap::Heap, skirts: bool, stride: u32 } -> !Lod {
         let clock = plat::start_clock{ &sdl }
         let t0 = plat::read_seconds{ &sdl, clock }
-        let grid = try make_grid{ &h }
+        let grid = try make_grid{ &heap }
         let tg = plat::read_seconds{ &sdl, clock }
-        let tile = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, ROW * ROW) }
-        let errors = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
-        let low = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
-        let high = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
+        let tile = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, ROW * ROW) }
+        let errors = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, &heap, count = NODE_COUNT }
+        let low = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, &heap, count = NODE_COUNT }
+        let high = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, &heap, count = NODE_COUNT }
         let mut worst: f32 = 0.0
         for l in 0..TREE.levels {
             let n = render::count_level_nodes{ tree = TREE, level = l }
@@ -345,13 +345,13 @@ namespace far_scene {
         }
         let t1 = plat::read_seconds{ &sdl, clock }
         let skirt = if skirts { 2.0 * worst + 1.0 } else { 0.0 }
-        let prepared = try alloc::make(Prepared, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
+        let prepared = try alloc::make(Prepared, heap::Heap){ realloc = heap::alloc, &heap, count = NODE_COUNT }
         for l in 0..TREE.levels {
             let n = render::count_level_nodes{ tree = TREE, level = l }
             for y in 0..n {
                 for x in 0..n {
                     let node = render::TerrainNode{ level = l, x, y }
-                    prepared[render::find_node_index{ tree = TREE, node }] = try prepare_node{ &h, g = grid, node, tile, stride, skirt }
+                    prepared[render::find_node_index{ tree = TREE, node }] = try prepare_node{ &heap, g = grid, node, tile, stride, skirt }
                 }
             }
         }
@@ -363,35 +363,35 @@ namespace far_scene {
         }
         io::print_fmt{ &io, text = @fmt("render_demo: far terrain: {} nodes; the world's heights {:.0} ms, tiles and errors {:.0} ms, meshes (stride {}, skirts {:.1} m) and colours {:.0} ms; largest error by level (m): {:.2} {:.2} {:.2} {:.2} {:.2}\n",
             NODE_COUNT, (tg - t0) * 1000.0, (t1 - tg) * 1000.0, MESH_STRIDE, skirt, (t2 - t1) * 1000.0, by_level[0], by_level[1], by_level[2], by_level[3], by_level[4]) }
-        let ready = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
-        let near = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, CELLS * CELLS) }
-        let nodes = try alloc::make(Resident, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
-        let cells = try alloc::make(Resident, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, CELLS * CELLS) }
-        let drawn = try alloc::make(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap = &h, count = MAX_DRAWN }
-        let waiting = try alloc::make(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap = &h, count = MAX_DRAWN }
+        let ready = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, &heap, count = NODE_COUNT }
+        let near = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, CELLS * CELLS) }
+        let nodes = try alloc::make(Resident, heap::Heap){ realloc = heap::alloc, &heap, count = NODE_COUNT }
+        let cells = try alloc::make(Resident, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, CELLS * CELLS) }
+        let drawn = try alloc::make(render::TerrainNode, heap::Heap){ realloc = heap::alloc, &heap, count = MAX_DRAWN }
+        let waiting = try alloc::make(render::TerrainNode, heap::Heap){ realloc = heap::alloc, &heap, count = MAX_DRAWN }
         return Lod{ tree = TREE, prepared, errors, low, high, ready, near, nodes, cells, drawn, waiting, skirt, skirts, tile, grid, .. }
     }
 
-    fn free_lod { mut h: heap::Heap, lod: Lod } {
-        for p in lod.prepared { free_prepared{ &h, p } }
-        _ = alloc::resize(Prepared, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.prepared, count = 0 }
-        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.errors, count = 0 }
-        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.low, count = 0 }
-        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.high, count = 0 }
-        _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.ready, count = 0 }
-        _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.near, count = 0 }
-        _ = alloc::resize(Resident, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.nodes, count = 0 }
-        _ = alloc::resize(Resident, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.cells, count = 0 }
-        _ = alloc::resize(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.drawn, count = 0 }
-        _ = alloc::resize(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.waiting, count = 0 }
-        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.tile, count = 0 }
-        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.grid.heights, count = 0 }
+    fn free_lod { mut heap: heap::Heap, lod: Lod } {
+        for p in lod.prepared { free_prepared{ &heap, p } }
+        _ = alloc::resize(Prepared, heap::Heap){ realloc = heap::alloc, &heap, mem = lod.prepared, count = 0 }
+        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, &heap, mem = lod.errors, count = 0 }
+        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, &heap, mem = lod.low, count = 0 }
+        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, &heap, mem = lod.high, count = 0 }
+        _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, &heap, mem = lod.ready, count = 0 }
+        _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, &heap, mem = lod.near, count = 0 }
+        _ = alloc::resize(Resident, heap::Heap){ realloc = heap::alloc, &heap, mem = lod.nodes, count = 0 }
+        _ = alloc::resize(Resident, heap::Heap){ realloc = heap::alloc, &heap, mem = lod.cells, count = 0 }
+        _ = alloc::resize(render::TerrainNode, heap::Heap){ realloc = heap::alloc, &heap, mem = lod.drawn, count = 0 }
+        _ = alloc::resize(render::TerrainNode, heap::Heap){ realloc = heap::alloc, &heap, mem = lod.waiting, count = 0 }
+        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, &heap, mem = lod.tile, count = 0 }
+        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, &heap, mem = lod.grid.heights, count = 0 }
     }
 
     // The near cells: within one cell of the camera's, at full resolution (a 257 x 257 mesh with
     // skirts, built when it comes near: the scene's one CPU hitch, 50 ms or so a cell), as static
     // groups; the others freed.
-    fn update_near { mut r: render::Renderer, mut h: heap::Heap, mut lod: Lod, eye: world::Pos } -> ! {
+    fn update_near { mut r: render::Renderer, mut heap: heap::Heap, mut lod: Lod, eye: world::Pos } -> ! {
         for cy in 0..@as(i32, CELLS) {
             for cx in 0..@as(i32, CELLS) {
                 let k = @as(usize, cy) * @as(usize, CELLS) + @as(usize, cx)
@@ -401,9 +401,9 @@ namespace far_scene {
                 let c = lod.cells[k]
                 if want and c.state == State::none {
                     let node = render::TerrainNode{ level = 0, x = @as(u32, cx), y = @as(u32, cy) }
-                    let p = try prepare_node{ &h, g = lod.grid, node, tile = lod.tile, stride = 1, skirt = lod.skirt }
-                    defer free_prepared{ &h, p }
-                    let mut a = try load_asset{ &r, &h, p, extent = world::CELL_SIZE }
+                    let p = try prepare_node{ &heap, g = lod.grid, node, tile = lod.tile, stride = 1, skirt = lod.skirt }
+                    defer free_prepared{ &heap, p }
+                    let mut a = try load_asset{ &r, &heap, p, extent = world::CELL_SIZE }
                     let inst: [1]render::Instance = [render::Instance{
                         mesh = a.mesh, pos = render::find_node_corner{ tree = lod.tree, node }, rot = math::quat::identity{},
                         scale = math::vec3::splat{ s = 1.0 }, tint = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }, occluder = true, ..
@@ -424,10 +424,10 @@ namespace far_scene {
     }
 
     // Node `k` in, if it isn't.
-    fn request_node { mut r: render::Renderer, mut h: heap::Heap, mut lod: Lod, node: render::TerrainNode } -> ! {
+    fn request_node { mut r: render::Renderer, mut heap: heap::Heap, mut lod: Lod, node: render::TerrainNode } -> ! {
         let k = render::find_node_index{ tree = lod.tree, node }
         if lod.nodes[k].state != State::none { return }
-        lod.nodes[k] = try load_asset{ &r, &h, p = lod.prepared[k], extent = render::find_node_side{ level = node.level } }
+        lod.nodes[k] = try load_asset{ &r, &heap, p = lod.prepared[k], extent = render::find_node_side{ level = node.level } }
         lod.nodes[k].used = lod.frame                  // asked for now: not the least recently used
         lod.resident = lod.resident + 1
         lod.loads = lod.loads + 1
@@ -436,7 +436,7 @@ namespace far_scene {
     // The frame's selection (timed, `ms`), its waiting nodes' children requested, the nodes'
     // readiness updated; evictions past the cap (least recently drawn first, never levels from
     // KEEP_LEVEL up). The drawn nodes are lod.drawn[..selection.drawn].
-    fn update_lod { mut r: render::Renderer, mut h: heap::Heap, mut sdl: sdl::Sdl, clock: plat::Clock, mut lod: Lod, view: render::TerrainLodView, mut ms: f64 } -> !render::TerrainSelection {
+    fn update_lod { mut r: render::Renderer, mut heap: heap::Heap, mut sdl: sdl::Sdl, clock: plat::Clock, mut lod: Lod, view: render::TerrainLodView, mut ms: f64 } -> !render::TerrainSelection {
         lod.frame = lod.frame + 1
         for &n at k in lod.nodes {
             if n.state == State::loading and is_asset_ready{ r, a = n } { n.state = State::ready }
@@ -454,7 +454,7 @@ namespace far_scene {
                 let child = render::TerrainNode{ level = node.level - 1, x = node.x * 2 + (c % 2), y = node.y * 2 + (c / 2) }
                 let index = render::find_node_index{ tree = lod.tree, node = child }
                 lod.nodes[index].used = lod.frame
-                if not (child.level == 0 and lod.near[index]) { try request_node{ &r, &h, &lod, node = child } }
+                if not (child.level == 0 and lod.near[index]) { try request_node{ &r, &heap, &lod, node = child } }
             }
         }
         // Past the cap: the least recently used node below KEEP_LEVEL, unused for EVICT_AGE frames,
@@ -482,10 +482,10 @@ namespace far_scene {
     }
 
     // Levels KEEP_LEVEL and up, in.
-    fn load_kept { mut r: render::Renderer, mut h: heap::Heap, mut lod: Lod } -> ! {
+    fn load_kept { mut r: render::Renderer, mut heap: heap::Heap, mut lod: Lod } -> ! {
         for l in KEEP_LEVEL..lod.tree.levels {
             let n = render::count_level_nodes{ tree = lod.tree, level = l }
-            for y in 0..n { for x in 0..n { try request_node{ &r, &h, &lod, node = render::TerrainNode{ level = l, x, y } } } }
+            for y in 0..n { for x in 0..n { try request_node{ &r, &heap, &lod, node = render::TerrainNode{ level = l, x, y } } } }
         }
     }
 
@@ -516,7 +516,7 @@ namespace far_scene {
 
     // A camera at world (x, y), `lift` over the ground, turned `yaw`, `pitch`.
     fn make_pose { x: f32, y: f32, lift: f32, yaw: f32, pitch: f32 } -> Pose {
-        return Pose{ pos = world::normalize_pos{ p = world::make_pos{ cx = 0, cy = 0, x, y, z = height_at{ x, y } + lift } }, yaw, pitch }
+        return Pose{ pos = world::normalize_pos{ pos = world::make_pos{ cx = 0, cy = 0, x, y, z = height_at{ x, y } + lift } }, yaw, pitch }
     }
 
     // The shots' cameras: on the peak looking north-west over the valley to the horizon; on the
@@ -594,23 +594,23 @@ namespace far_scene {
 
     // The scene (see the header).
     fn run {
-        mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer, mut h: heap::Heap,
+        mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer, mut heap: heap::Heap,
         eye_name: []u8, fly: bool, skirts: bool, max_error: f32, fov: f32, shot: ?[]u8, check: bool, frames: ?u32, control_stride: ?u32,
     } -> ! {
         // --far-control-stride N: meshes coarser than the errors (measured at MESH_STRIDE) say: a
         // known-bad LOD whose pops the flight must count past its limit.
-        let mut lod = try make_lod{ &io, &sdl, &h, skirts, stride = control_stride ifnull MESH_STRIDE }
-        defer free_lod{ &h, lod }
+        let mut lod = try make_lod{ &io, &sdl, &heap, skirts, stride = control_stride ifnull MESH_STRIDE }
+        defer free_lod{ &heap, lod }
         let clock = plat::start_clock{ &sdl }
-        let instances = try alloc::make(render::Instance, heap::Heap){ realloc = heap::alloc, heap = &h, count = MAX_DRAWN }
-        defer _ = alloc::resize(render::Instance, heap::Heap){ realloc = heap::alloc, heap = &h, mem = instances, count = 0 }
-        try load_kept{ &r, &h, &lod }
+        let instances = try alloc::make(render::Instance, heap::Heap){ realloc = heap::alloc, &heap, count = MAX_DRAWN }
+        defer _ = alloc::resize(render::Instance, heap::Heap){ realloc = heap::alloc, &heap, mem = instances, count = 0 }
+        try load_kept{ &r, &heap, &lod }
         let size = render::output_size{ r }
         let mut failed = false
         if fly {
-            failed = try fly_over{ &io, &sdl, clock, &r, &h, &lod, instances, max_error, fov, frames = frames ifnull 600, size }
+            failed = try fly_over{ &io, &sdl, clock, &r, &heap, &lod, instances, max_error, fov, frames = frames ifnull 600, size }
         } else {
-            failed = try take_shot{ &io, &fs, &sdl, clock, &r, &h, &lod, instances, max_error, fov, eye_name, shot, size }
+            failed = try take_shot{ &io, &fs, &sdl, clock, &r, &heap, &lod, instances, max_error, fov, eye_name, shot, size }
         }
         // Everything out: the nodes, the near cells.
         for &n in lod.nodes { if n.state != State::none { try free_asset{ &r, a = n }; n.state = State::none } }
@@ -627,14 +627,14 @@ namespace far_scene {
     // The selection until it is whole (nothing waits, everything drawn ready, the RT scene
     // whole); how many frames that took.
     fn settle_selection {
-        mut sdl: sdl::Sdl, clock: plat::Clock, mut r: render::Renderer, mut h: heap::Heap, mut lod: Lod, instances: []mut render::Instance,
+        mut sdl: sdl::Sdl, clock: plat::Clock, mut r: render::Renderer, mut heap: heap::Heap, mut lod: Lod, instances: []mut render::Instance,
         pose: Pose, view: render::TerrainLodView, fov: f32, mut sel: render::TerrainSelection, mut drawn: usize,
     } -> !u32 {
         let mut frames: u32 = 0
         while frames < 4000 {
-            try update_near{ &r, &h, &lod, eye = pose.pos }
+            try update_near{ &r, &heap, &lod, eye = pose.pos }
             let mut ms: f64 = 0.0
-            sel = try update_lod{ &r, &h, &sdl, clock, &lod, view, &ms }
+            sel = try update_lod{ &r, &heap, &sdl, clock, &lod, view, &ms }
             drawn = place_nodes{ lod, sel, out = instances }
             try render::draw_frame{ &r, frame = make_frame{ pose, fov, time = 0.0, instances = instances[..drawn] } }
             frames = frames + 1
@@ -647,21 +647,21 @@ namespace far_scene {
 
     // --far-eye: the shot and its measurements; true when a check failed.
     fn take_shot {
-        mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, clock: plat::Clock, mut r: render::Renderer, mut h: heap::Heap, mut lod: Lod,
+        mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, clock: plat::Clock, mut r: render::Renderer, mut heap: heap::Heap, mut lod: Lod,
         instances: []mut render::Instance, max_error: f32, fov: f32, eye_name: []u8, shot: ?[]u8, size: render::Size,
     } -> !bool {
         let pose = find_eye{ name = eye_name }
         let view = render::TerrainLodView{ eye = pose.pos, fov_y = fov, height_px = size.height, max_error_px = max_error }
         let mut sel = render::TerrainSelection{ .. }
         let mut drawn: usize = 0
-        let waited = try settle_selection{ &sdl, clock, &r, &h, &lod, instances, pose, view, fov, &sel, &drawn }
+        let waited = try settle_selection{ &sdl, clock, &r, &heap, &lod, instances, pose, view, fov, &sel, &drawn }
         let frame = make_frame{ pose, fov, time = 0.0, instances = instances[..drawn] }
         // Its cost: GPU ms over 60 frames, the selection's CPU time, the triangles drawn.
         let mut totals = render::PassTotals{ .. }
         let mut select_ms: f64 = 0.0
         for _ in 0..60 {
             let mut ms: f64 = 0.0
-            _ = try update_lod{ &r, &h, &sdl, clock, &lod, view, &ms }
+            _ = try update_lod{ &r, &heap, &sdl, clock, &lod, view, &ms }
             select_ms = select_ms + ms
             try render::draw_frame{ &r, frame }
             render::add_pass_times{ &totals, times = render::read_pass_times{ &r } }
@@ -682,7 +682,7 @@ namespace far_scene {
         let bg: [3]u8 = [px.rgba[k], px.rgba[k + 1], px.rgba[k + 2]]
         let cracks = count_cracks{ px, bg }
         if shot is some{ value = path } {
-            let mut b = try churn::make_path{ &h, shot = path, suffix = "_albedo.png" }
+            let mut b = try churn::make_path{ &heap, shot = path, suffix = "_albedo.png" }
             defer utf8::free{ b = &b }
             try render::save_screenshot{ &r, &fs, path = utf8::view{ b }.bytes }
         }
@@ -694,8 +694,8 @@ namespace far_scene {
         render::set_debug_view{ &r, view = render::DebugView::none }
         // The field of view: the selection at it and at half of it, every node taken as ready (what
         // the selection asks for, not what is loaded).
-        let all_ready = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
-        defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = &h, mem = all_ready, count = 0 }
+        let all_ready = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, &heap, count = NODE_COUNT }
+        defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, &heap, mem = all_ready, count = 0 }
         for &x in all_ready { x = true }
         let table = render::TerrainLodTable{ errors = lod.errors, low = lod.low, high = lod.high, ready = all_ready, near = lod.near }
         let wide = render::select_terrain_nodes{ tree = lod.tree, table, view, drawn = lod.drawn, waiting = lod.waiting }
@@ -716,7 +716,7 @@ namespace far_scene {
 
     // --far-fly: the pop of each selection change in motion; true when a check failed.
     fn fly_over {
-        mut io: Io, mut sdl: sdl::Sdl, clock: plat::Clock, mut r: render::Renderer, mut h: heap::Heap, mut lod: Lod,
+        mut io: Io, mut sdl: sdl::Sdl, clock: plat::Clock, mut r: render::Renderer, mut heap: heap::Heap, mut lod: Lod,
         instances: []mut render::Instance, max_error: f32, fov: f32, frames: u32, size: render::Size,
     } -> !bool {
         // From the valley floor toward the peak, 60 m up; looking ahead and down.
@@ -726,12 +726,12 @@ namespace far_scene {
         let view0 = render::TerrainLodView{ eye = pose_at.pos, fov_y = fov, height_px = size.height, max_error_px = max_error }
         let mut sel = render::TerrainSelection{ .. }
         let mut drawn: usize = 0
-        _ = try settle_selection{ &sdl, clock, &r, &h, &lod, instances, pose = pose_at, view = view0, fov, &sel, &drawn }
+        _ = try settle_selection{ &sdl, clock, &r, &heap, &lod, instances, pose = pose_at, view = view0, fov, &sel, &drawn }
         render::set_debug_view{ &r, view = render::DebugView::normals }
-        let previous = try alloc::make(render::Instance, heap::Heap){ realloc = heap::alloc, heap = &h, count = MAX_DRAWN }
-        defer _ = alloc::resize(render::Instance, heap::Heap){ realloc = heap::alloc, heap = &h, mem = previous, count = 0 }
-        let before = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, size.width * size.height * 4) }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = before, count = 0 }
+        let previous = try alloc::make(render::Instance, heap::Heap){ realloc = heap::alloc, &heap, count = MAX_DRAWN }
+        defer _ = alloc::resize(render::Instance, heap::Heap){ realloc = heap::alloc, &heap, mem = previous, count = 0 }
+        let before = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, size.width * size.height * 4) }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = before, count = 0 }
         let mut prev_count = drawn
         for k in 0..drawn { previous[k] = instances[k] }
         let mut changes: u32 = 0
@@ -744,10 +744,10 @@ namespace far_scene {
         let mut most_resident: u32 = 0
         for f in 1..frames {
             let pose = find_fly_pose{ from, to, t = @as(f32, f) / @as(f32, frames) }
-            try update_near{ &r, &h, &lod, eye = pose.pos }
+            try update_near{ &r, &heap, &lod, eye = pose.pos }
             let mut ms: f64 = 0.0
             let view = render::TerrainLodView{ eye = pose.pos, fov_y = fov, height_px = size.height, max_error_px = max_error }
-            sel = try update_lod{ &r, &h, &sdl, clock, &lod, view, &ms }
+            sel = try update_lod{ &r, &heap, &sdl, clock, &lod, view, &ms }
             select_ms = select_ms + ms
             select_max = @max(select_max, ms)
             most_nodes = @max(most_nodes, sel.drawn)
@@ -785,7 +785,7 @@ namespace far_scene {
     fn find_fly_pose { from: [2]f32, to: [2]f32, t: f32 } -> Pose {
         let x = from[0] + (to[0] - from[0]) * t
         let y = from[1] + (to[1] - from[1]) * t
-        return Pose{ pos = world::normalize_pos{ p = world::make_pos{ cx = 0, cy = 0, x, y, z = @max(height_at{ x, y }, 0.0) + 60.0 } }, yaw = -0.8, pitch = -0.22 }
+        return Pose{ pos = world::normalize_pos{ pos = world::make_pos{ cx = 0, cy = 0, x, y, z = @max(height_at{ x, y }, 0.0) + 60.0 } }, yaw = -0.8, pitch = -0.22 }
     }
 
     // Whether two instance lists name the same meshes (the order is the selection's, deterministic).
@@ -797,14 +797,14 @@ namespace far_scene {
 
     // --measure-cracks FILE: a PNG's crack count (count_cracks: an albedo view, no HUD; the
     // background the top row's middle pixel), for the game's shots (tests/world/view_stream.sh).
-    fn measure_cracks { mut io: Io, mut fs: Fs, mut h: heap::Heap, path: []u8 } -> !u32 {
-        let bytes = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path }
-        defer _ = heap::alloc{ heap = &h, mem = bytes, new = 0, align = 1 }
-        let image = try png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes }
-        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image }
+    fn measure_cracks { mut io: Io, mut fs: Fs, mut heap: heap::Heap, path: []u8 } -> !u32 {
+        let bytes = try fs::read_all(heap::Heap){ &fs, &heap, realloc = heap::alloc, path }
+        defer _ = heap::alloc{ &heap, mem = bytes, new = 0, align = 1 }
+        let image = try png::decode(heap::Heap){ realloc = heap::alloc, &heap, bytes }
+        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image }
         let n = @as(usize, image.width) * @as(usize, image.height)
-        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * 4 }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = rgba, count = 0 }
+        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = n * 4 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = rgba, count = 0 }
         let channels: usize = if image.format == png::Format::rgba8 { 4 } else { 3 }
         for i in 0..n {
             for c in 0..3 { rgba[i * 4 + c] = image.data[i * channels + c] }

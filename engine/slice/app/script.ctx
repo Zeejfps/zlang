@@ -225,8 +225,8 @@ namespace app {
         return libm::sqrtf{ x = d.x * d.x + d.y * d.y }
     }
 
-    fn print_pos { mut io: Io, p: world::Pos } {
-        io::print_fmt{ &io, text = @fmt("({}, {}, {:.2}, {:.2}, {:.2})", p.cx, p.cy, p.x, p.y, p.z) }
+    fn print_pos { mut io: Io, pos: world::Pos } {
+        io::print_fmt{ &io, text = @fmt("({}, {}, {:.2}, {:.2}, {:.2})", pos.cx, pos.cy, pos.x, pos.y, pos.z) }
     }
 
     // One tick's input from these keys and presses and the look not yet ticked (which it takes).
@@ -341,7 +341,7 @@ namespace app {
             once{ input, used, teleport } => {
                 if teleport {
                     io::print_fmt{ &io, text = @fmt("tick {}: teleported to ", game::find_tick{ world }) }
-                    print_pos{ &io, p = find_player_pos{ world } }
+                    print_pos{ &io, pos = find_player_pos{ world } }
                     io::print_fmt{ &io, text = @fmt("\n") }
                 }
             }
@@ -390,7 +390,7 @@ namespace app {
             let grounded = if mv is some{ value = x } { x.grounded } else { false }
             let vz: f32 = if mv is some{ value = x } { x.velocity.z } else { 0.0 }
             io::print_fmt{ &io, text = @fmt("tick {}: at ", game::find_tick{ world }) }
-            print_pos{ &io, p = now }
+            print_pos{ &io, pos = now }
             io::print_fmt{ &io, text = @fmt(" speed {:.3} vz {:.3} gap {:.4} grounded {} origin ({}, {})\n", speed, vz, gap, grounded, sync.pw.origin_cx, sync.pw.origin_cy) }
         }
         m.last = now
@@ -490,7 +490,7 @@ namespace app {
             let mut focus = t.pos
             if data::get_row{ table = world.now.instances, id } is some{ value = inst } {
                 if game::find_entity_def{ defs = world.defs, id = inst.def } is some{ value = def } {
-                    focus = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
+                    focus = world::offset_pos{ t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
                 }
             }
             let eye = game::describe_eye{ world } ifnull { return fail_line{ &io, run, line, what = "the player has no eye" } }
@@ -527,7 +527,7 @@ namespace app {
             let id = find_named{ world, name = words[1] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
             let t = data::get_row{ table = world.now.transforms, id } ifnull { return fail_line{ &io, run, line, what = "near: it has no Transform" } }
             let d = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "DISTANCE is a number" } }
-            let mut to = world::normalize_pos{ p = world::offset_pos{ p = t.pos, d = math::Vec3{ x = 0.0, y = -d, z = 0.0 } } }
+            let mut to = world::normalize_pos{ pos = world::offset_pos{ t.pos, d = math::Vec3{ x = 0.0, y = -d, z = 0.0 } } }
             to.z = try terrain::sample_full_ground{ &sync.land, pos = to } + 0.02
             try data::put_row{ table = &world.now.teleports, id = world.player, row = game::Teleport{ to } }
             let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return fail_line{ &io, run, line, what = "the player has no Player row" } }
@@ -595,7 +595,7 @@ namespace app {
         if cmd == "probe" {
             let feet = find_player_pos{ world }
             io::print_fmt{ &io, text = @fmt("tick {}: player at ", tick) }
-            print_pos{ &io, p = feet }
+            print_pos{ &io, pos = feet }
             if data::get_row{ table = world.now.movers, id = world.player } is some{ value = m } {
                 io::print_fmt{ &io, text = @fmt(" velocity ({:.3}, {:.3}, {:.3}) grounded {} on {}", m.velocity.x, m.velocity.y, m.velocity.z, m.grounded, data::write_id{ id = m.ground, _ }) }
             }
@@ -708,7 +708,7 @@ namespace app {
     fn cast_sight_bones { mut sync: Sync, world: game::World, from: world::Pos, dir: math::Vec3, max: f32 } -> BoneSight {
         let mut start: f32 = 0.0
         for _ in 0..8 {
-            let at = world::normalize_pos{ p = world::offset_pos{ p = from, d = math::vec3::scale{ v = dir, s = start } } }
+            let at = world::normalize_pos{ pos = world::offset_pos{ pos = from, d = math::vec3::scale{ v = dir, s = start } } }
             let h = cast_sight{ &sync, world, from = at, dir, max = max - start } ifnull { return BoneSight{ hit = null, bone = "" } }
             let found = SightHit{ entity = h.entity, distance = h.distance + start, proxy = h.proxy }
             if h.proxy or h.entity == data::NONE { return BoneSight{ hit = found, bone = "" } }

@@ -121,13 +121,13 @@ namespace game {
         let mut hi_y: i32 = -1
         for id at i in data::view_ids{ table = world.now.levels } {
             let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
-            let p = world::normalize_pos{ p = t.pos }
+            let pos = world::normalize_pos{ t.pos }
             if hi_x < lo_x {
-                lo_x = p.cx; hi_x = p.cx; lo_y = p.cy; hi_y = p.cy
+                lo_x = pos.cx; hi_x = pos.cx; lo_y = pos.cy; hi_y = pos.cy
             } else {
-                lo_x = @min(lo_x, p.cx); hi_x = @max(hi_x, p.cx); lo_y = @min(lo_y, p.cy); hi_y = @max(hi_y, p.cy)
+                lo_x = @min(lo_x, pos.cx); hi_x = @max(hi_x, pos.cx); lo_y = @min(lo_y, pos.cy); hi_y = @max(hi_y, pos.cy)
             }
-            try list::push{ list = &g.scratch, item = GridEntry{ id, pos = p, row = @as(u32, i) } }
+            try list::push{ list = &g.scratch, item = GridEntry{ id, pos, row = @as(u32, i) } }
         }
         g.min_cx = lo_x
         g.min_cy = lo_y
@@ -218,12 +218,12 @@ namespace game {
             return world::Pos{ cx = o.cx, cy = o.cy, x = 0.0, y = 0.0, z = 0.0 }
         }
         let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return world::Pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0 } }
-        let p = world::normalize_pos{ p = t.pos }
+        let p = world::normalize_pos{ t.pos }
         return world::Pos{ cx = p.cx, cy = p.cy, x = 0.0, y = 0.0, z = 0.0 }
     }
 
     fn is_in_physics_ring { origin: world::Pos, pos: world::Pos } -> bool {
-        let p = world::normalize_pos{ p = pos }
+        let p = world::normalize_pos{ pos }
         return p.cx >= origin.cx - PHYSICS_RING and p.cx <= origin.cx + PHYSICS_RING and p.cy >= origin.cy - PHYSICS_RING and p.cy <= origin.cy + PHYSICS_RING
     }
 
@@ -305,8 +305,8 @@ namespace game {
             if angle <= v.cone_keep and dist <= v.range_keep { r.keep = @min(r.keep, 2) }
         }
         if v.interior != data::NONE and r.keep > 1 and dist <= HIGH_DOWN {
-            let probe = world::offset_pos{ p = pos, d = math::Vec3{ x = 0.0, y = 0.0, z = 0.5 } }
-            if find_volume_at{ world, property = world::Property::interior, p = probe } == v.interior {
+            let probe = world::offset_pos{ pos, d = math::Vec3{ x = 0.0, y = 0.0, z = 0.5 } }
+            if find_volume_at{ world, property = world::Property::interior, pos = probe } == v.interior {
                 r.rise = @min(r.rise, 1)
                 r.keep = @min(r.keep, 1)
             }
@@ -333,7 +333,7 @@ namespace game {
         let reach = find_reach{ v } + GRID_SLACK
         let g = world.grid
         let low = list::items{ list = g.low }
-        let eye = world::normalize_pos{ p = v.eye }
+        let eye = world::normalize_pos{ pos = v.eye }
         for cy in g.min_cy..g.min_cy + g.h {
             for cx in g.min_cx..g.min_cx + g.w {
                 let k = find_grid_cell{ grid = g, cx, cy }

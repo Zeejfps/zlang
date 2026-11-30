@@ -57,26 +57,26 @@ namespace rvk {
     }
 
     fn create_vis_cull { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         let c = &b.vis.cull
-        c.pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d, dir, name = "vis/cull.comp.spv", layout = b.vis.layout }
+        c.pipeline = try create_compute_pipeline{ &vk, &fs, heap = &b.heap, d, dir, name = "vis/cull.comp.spv", layout = b.vis.layout }
         let local = vk::MEMORY_PROPERTY_DEVICE_LOCAL
         let usage = vk::BUFFER_USAGE_STORAGE_BUFFER
-        c.visible = try create_buffer{ vkc = &g, d, size = @as(u64, VIS_REGION) * 3 * 8, usage, want = local, prefer = 0 }
-        c.control = try create_buffer{ vkc = &g, d, size = @as(u64, VIS_CONTROL_WORDS) * 4,
+        c.visible = try create_buffer{ &vk, d, size = @as(u64, VIS_REGION) * 3 * 8, usage, want = local, prefer = 0 }
+        c.control = try create_buffer{ &vk, d, size = @as(u64, VIS_CONTROL_WORDS) * 4,
             usage = usage | vk::BUFFER_USAGE_INDIRECT_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST | vk::BUFFER_USAGE_TRANSFER_SRC, want = local, prefer = 0 }
-        c.jobs = try create_buffer{ vkc = &g, d, size = @as(u64, VIS_JOBS) * 2 * 16, usage, want = local, prefer = 0 }
-        c.late_instances = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * 4, usage, want = local, prefer = 0 }
-        c.late_meshlets = try create_buffer{ vkc = &g, d, size = @as(u64, VIS_LATE_MESHLETS) * 8, usage, want = local, prefer = 0 }
+        c.jobs = try create_buffer{ &vk, d, size = @as(u64, VIS_JOBS) * 2 * 16, usage, want = local, prefer = 0 }
+        c.late_instances = try create_buffer{ &vk, d, size = @as(u64, MAX_INSTANCES) * 4, usage, want = local, prefer = 0 }
+        c.late_meshlets = try create_buffer{ &vk, d, size = @as(u64, VIS_LATE_MESHLETS) * 8, usage, want = local, prefer = 0 }
     }
 
     fn destroy_vis_cull { mut b: Backend } {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         let c = b.vis.cull
-        if c.pipeline != 0 { vk::vkDestroyPipeline{ vk = &g, device = d.device, pipeline = c.pipeline, allocator = null } }
-        for buf in [c.visible, c.control, c.jobs, c.late_instances, c.late_meshlets] { destroy_buffer{ vkc = &g, d, b = buf } }
+        if c.pipeline != 0 { vk::vkDestroyPipeline{ &vk, device = d.device, pipeline = c.pipeline, allocator = null } }
+        for buf in [c.visible, c.control, c.jobs, c.late_instances, c.late_meshlets] { destroy_buffer{ &vk, d, b = buf } }
     }
 
     // The first error an overflow word names, or null.
@@ -90,24 +90,24 @@ namespace rvk {
     }
 
     fn push_vis { mut b: Backend, cmd: u64, args: [4]u32 } {
-        let mut g = b.gpu
-        vk::vkCmdPushConstants{ vk = &g, cmd, layout = b.vis.layout, stage_flags = VIS_STAGES, offset = 0, size = VIS_PUSH_SIZE, values = @cast(*u8, &args[0]) }
+        let mut vk = b.gpu
+        vk::vkCmdPushConstants{ &vk, cmd, layout = b.vis.layout, stage_flags = VIS_STAGES, offset = 0, size = VIS_PUSH_SIZE, values = @cast(*u8, &args[0]) }
     }
 
     fn bind_vis_compute { mut b: Backend, cmd: u64, pipeline: u64, set: u64 } {
-        let mut g = b.gpu
-        vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_COMPUTE, pipeline }
+        let mut vk = b.gpu
+        vk::vkCmdBindPipeline{ &vk, cmd, bind_point = vk::PIPELINE_BIND_POINT_COMPUTE, pipeline }
         vk::vkCmdBindDescriptorSets{
-            vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_COMPUTE, layout = b.vis.layout,
+            &vk, cmd, bind_point = vk::PIPELINE_BIND_POINT_COMPUTE, layout = b.vis.layout,
             first_set = 0, set_count = 1, sets = &set, dynamic_offset_count = 0, dynamic_offsets = null,
         }
     }
 
     // A cull dispatch's writes (lists, counters, indirect arguments) for the next cull dispatch.
     fn record_cull_handoff { mut b: Backend, cmd: u64 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_SHADER_READ,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_SHADER_READ,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER | vk::PIPELINE_STAGE_2_DRAW_INDIRECT,
             dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_INDIRECT_COMMAND_READ,
         }
@@ -115,9 +115,9 @@ namespace rvk {
 
     // The visible list and the draw arguments, for the meshlet draw.
     fn record_cull_to_draw { mut b: Backend, cmd: u64 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_DRAW_INDIRECT | vk::PIPELINE_STAGE_2_TASK_SHADER | vk::PIPELINE_STAGE_2_MESH_SHADER,
             dst_access = vk::ACCESS_2_INDIRECT_COMMAND_READ | vk::ACCESS_2_SHADER_READ,
         }
@@ -125,27 +125,27 @@ namespace rvk {
 
     // Phase 1's culling: `count` instances (static rows, then the frame's).
     fn record_cull1 { mut b: Backend, cmd: u64, set: u64, count: u32 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         bind_vis_compute{ &b, cmd, pipeline = b.vis.cull.pipeline, set }
         push_vis{ &b, cmd, args = [CULL_INSTANCES_1, 0, 0, 0] }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (count + 63) / 64, group_count_y = 1, group_count_z = 1 }
+        vk::vkCmdDispatch{ &vk, cmd, group_count_x = (count + 63) / 64, group_count_y = 1, group_count_z = 1 }
         record_cull_handoff{ &b, cmd }
         push_vis{ &b, cmd, args = [CULL_JOBS_1, 0, 0, 0] }
-        vk::vkCmdDispatchIndirect{ vk = &g, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_DISPATCH_JOBS1) * 4 }
+        vk::vkCmdDispatchIndirect{ &vk, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_DISPATCH_JOBS1) * 4 }
         record_cull_to_draw{ &b, cmd }
     }
 
     // Phase 2's culling: what phase 1 sent on, against the pyramid of phase 1's depth.
     fn record_cull2 { mut b: Backend, cmd: u64, set: u64 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         bind_vis_compute{ &b, cmd, pipeline = b.vis.cull.pipeline, set }
         push_vis{ &b, cmd, args = [CULL_INSTANCES_2, 0, 0, 0] }
-        vk::vkCmdDispatchIndirect{ vk = &g, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_DISPATCH_LATE_INSTANCES) * 4 }
+        vk::vkCmdDispatchIndirect{ &vk, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_DISPATCH_LATE_INSTANCES) * 4 }
         record_cull_handoff{ &b, cmd }
         push_vis{ &b, cmd, args = [CULL_JOBS_2, 0, 0, 0] }
-        vk::vkCmdDispatchIndirect{ vk = &g, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_DISPATCH_JOBS2) * 4 }
+        vk::vkCmdDispatchIndirect{ &vk, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_DISPATCH_JOBS2) * 4 }
         push_vis{ &b, cmd, args = [CULL_LATE_MESHLETS, 0, 0, 0] }
-        vk::vkCmdDispatchIndirect{ vk = &g, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_DISPATCH_LATE_MESHLETS) * 4 }
+        vk::vkCmdDispatchIndirect{ &vk, cmd, buffer = b.vis.cull.control.buffer, offset = @as(u64, CTL_DISPATCH_LATE_MESHLETS) * 4 }
         record_cull_to_draw{ &b, cmd }
     }
 }

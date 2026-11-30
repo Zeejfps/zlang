@@ -56,7 +56,7 @@ namespace nav {
     const FACE_ROUND: u8 = 255
 
     fn make_solid { o: Obstacle, cx: i32, cy: i32 } -> Solid {
-        let c = world::to_local{ p = o.center, cx, cy }
+        let c = world::to_local{ pos = o.center, cx, cy }
         let q = math::quat::normalize{ q = o.rot }
         let ax = math::quat::rotate{ q, v = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } }
         let ay = math::quat::rotate{ q, v = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 } }

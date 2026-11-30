@@ -40,11 +40,11 @@ fn get_small {} -> ui::Capacity {
 // 16 at its own height, so at the themes' 14 units a character is 7 pixels wide and a line 14
 // high at scale 1.
 fn make_ui { mut heap: arena::Arena, dark: bool } -> !ui::Ui {
-    let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = get_small{} }
-    gui.theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} }
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = get_small{} }
+    ui.theme = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} }
     let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
-    if let font = ui::add_font{ ui = &gui, font = def } { gui.theme.font = font }
-    return gui
+    if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }
+    return ui
 }
 
 // Frames of `width` by `height` pixels at `scale`, an eighth of a second apart (a dt whose sums

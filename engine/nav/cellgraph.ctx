@@ -285,7 +285,7 @@ namespace nav {
         for e in g.entrances {
             put_i32{ &w, v = e.cx }; put_i32{ &w, v = e.cy }; put_u8{ &w, v = e.side }; put_u8{ &w, v = 0 }; put_u16{ &w, v = e.lo }; put_u16{ &w, v = e.hi }
             put_u16{ &w, v = 0 }
-            put_pos{ &w, p = e.pos }
+            put_pos{ &w, e.pos }
         }
         for e in g.edges { put_u32{ &w, v = e.a }; put_u32{ &w, v = e.b }; put_f32{ &w, v = e.cost } }
         let h = hash_fnv{ bytes = w.out[..w.at] }
@@ -417,7 +417,7 @@ namespace nav {
     fn attach_point {
         mut set: TileSet, terrain: world::Terrain, g: CellGraph, pos: world::Pos, ents: []mut u32, costs: []mut f32,
     } -> !Attach {
-        let p = world::normalize_pos{ p = pos }
+        let p = world::normalize_pos{ pos }
         let cell = get_cell_entrances{ g, cx = p.cx, cy = p.cy }
         let n = @min(cell.len, ents.len)
         for q in 0..n { ents[q] = cell[q] }
@@ -435,7 +435,7 @@ namespace nav {
                         rects[q] = find_portal_rect{ t, side = tc.side, mid = tc.mid, z = tc.z }
                         points[q] = math::Vec2{ x = tc.x, y = tc.y }
                     }
-                    let lp = world::to_local{ p = np.pos, cx = t.cx, cy = t.cy }
+                    let lp = world::to_local{ np.pos, cx = t.cx, cy = t.cy }
                     try measure_paths_from{ &set, k, start = np.poly.rect, from = math::Vec2{ x = lp.x, y = lp.y }, targets = rects, points, costs = costs[..n] }
                     return Attach{ pos = p, entrances = ents[..n], costs = costs[..n] }
                 }

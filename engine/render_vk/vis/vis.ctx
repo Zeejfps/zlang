@@ -176,8 +176,8 @@ namespace rvk {
     }
 
     fn create_vis_layout { mut b: Backend } -> ! {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         let ub = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER
         let sb = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER
         let si = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE
@@ -229,10 +229,10 @@ namespace rvk {
             next = @cast(*u8, &flag_info), flags = vk::DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL,
             binding_count = VIS_BINDING_COUNT, bindings = &bindings[0], ..
         }
-        try vk::check{ call = "vkCreateDescriptorSetLayout", result = vk::vkCreateDescriptorSetLayout{ vk = &g, device = d.device, create_info = &sinfo, allocator = null, layout = &b.vis.set_layout } }
+        try vk::check{ call = "vkCreateDescriptorSetLayout", result = vk::vkCreateDescriptorSetLayout{ &vk, device = d.device, create_info = &sinfo, allocator = null, layout = &b.vis.set_layout } }
         let push = vk::PushConstantRange{ stage_flags = VIS_STAGES, offset = 0, size = VIS_PUSH_SIZE }
         let linfo = vk::PipelineLayoutCreateInfo{ set_layout_count = 1, set_layouts = &b.vis.set_layout, push_constant_range_count = 1, push_constant_ranges = &push, .. }
-        try vk::check{ call = "vkCreatePipelineLayout", result = vk::vkCreatePipelineLayout{ vk = &g, device = d.device, create_info = &linfo, allocator = null, layout = &b.vis.layout } }
+        try vk::check{ call = "vkCreatePipelineLayout", result = vk::vkCreatePipelineLayout{ &vk, device = d.device, create_info = &linfo, allocator = null, layout = &b.vis.layout } }
 
         let n = FRAMES_IN_FLIGHT
         let sizes: [6]vk::DescriptorPoolSize = [
@@ -244,27 +244,27 @@ namespace rvk {
             vk::DescriptorPoolSize{ kind = sm, descriptor_count = 4 * n },
         ]
         let pinfo = vk::DescriptorPoolCreateInfo{ flags = vk::DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND, max_sets = n, pool_size_count = 6, pool_sizes = &sizes[0], .. }
-        try vk::check{ call = "vkCreateDescriptorPool", result = vk::vkCreateDescriptorPool{ vk = &g, device = d.device, create_info = &pinfo, allocator = null, pool = &b.vis.pool } }
+        try vk::check{ call = "vkCreateDescriptorPool", result = vk::vkCreateDescriptorPool{ &vk, device = d.device, create_info = &pinfo, allocator = null, pool = &b.vis.pool } }
     }
 
     fn write_vis_buffer { mut b: Backend, set: u64, binding: u32, kind: i32, buffer: u64 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let info = vk::DescriptorBufferInfo{ buffer, .. }
         let w = vk::WriteDescriptorSet{ dst_set = set, dst_binding = binding, descriptor_type = kind, buffer_info = &info, .. }
-        vk::vkUpdateDescriptorSets{ vk = &g, device = b.dev.device, write_count = 1, writes = &w, copy_count = 0, copies = null }
+        vk::vkUpdateDescriptorSets{ &vk, device = b.d.device, write_count = 1, writes = &w, copy_count = 0, copies = null }
     }
 
     fn write_vis_image { mut b: Backend, set: u64, binding: u32, element: u32, kind: i32, view: u64, layout: i32, sampler: u64 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let info = vk::DescriptorImageInfo{ sampler, image_view = view, image_layout = layout }
         let w = vk::WriteDescriptorSet{ dst_set = set, dst_binding = binding, dst_array_element = element, descriptor_type = kind, image_info = &info, .. }
-        vk::vkUpdateDescriptorSets{ vk = &g, device = b.dev.device, write_count = 1, writes = &w, copy_count = 0, copies = null }
+        vk::vkUpdateDescriptorSets{ &vk, device = b.d.device, write_count = 1, writes = &w, copy_count = 0, copies = null }
     }
 
     // The visibility pipeline's pipelines, tables and per-slot data; its targets come with
     // create_targets (create_vis_targets). Called by setup before create_targets.
     fn create_vis { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         try create_vis_layout{ &b }
         try create_vis_stream{ &b }
         try create_vis_groups{ &b }
@@ -286,15 +286,15 @@ namespace rvk {
         let sb = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER
         let ub = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER
         for i in 0..FRAMES_IN_FLIGHT {
-            let d = &b.dev
+            let d = &b.d
             let s = &b.vis.slots[i]
-            s.frame = try create_buffer{ vkc = &g, d, size = @as(u64, @size_of(VisFrame)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
-            s.info = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * 16, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
-            s.prev = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * PREV_INSTANCE_BYTES, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
-            s.lights = try create_buffer{ vkc = &g, d, size = LIGHTS_BYTES + CELLS_BYTES + INDICES_BYTES, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
-            s.readback = try create_buffer{ vkc = &g, d, size = @as(u64, VIS_CONTROL_WORDS) * 4, usage = vk::BUFFER_USAGE_TRANSFER_DST, want = host, prefer = vk::MEMORY_PROPERTY_HOST_CACHED }
+            s.frame = try create_buffer{ &vk, d, size = @as(u64, @size_of(VisFrame)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+            s.info = try create_buffer{ &vk, d, size = @as(u64, MAX_INSTANCES) * 16, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
+            s.prev = try create_buffer{ &vk, d, size = @as(u64, MAX_INSTANCES) * PREV_INSTANCE_BYTES, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
+            s.lights = try create_buffer{ &vk, d, size = LIGHTS_BYTES + CELLS_BYTES + INDICES_BYTES, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
+            s.readback = try create_buffer{ &vk, d, size = @as(u64, VIS_CONTROL_WORDS) * 4, usage = vk::BUFFER_USAGE_TRANSFER_DST, want = host, prefer = vk::MEMORY_PROPERTY_HOST_CACHED }
             let ainfo = vk::DescriptorSetAllocateInfo{ descriptor_pool = b.vis.pool, descriptor_set_count = 1, set_layouts = &b.vis.set_layout, .. }
-            try vk::check{ call = "vkAllocateDescriptorSets", result = vk::vkAllocateDescriptorSets{ vk = &g, device = d.device, allocate_info = &ainfo, sets = &s.set } }
+            try vk::check{ call = "vkAllocateDescriptorSets", result = vk::vkAllocateDescriptorSets{ &vk, device = d.device, allocate_info = &ainfo, sets = &s.set } }
             let set = s.set
             let fwd = b.slots[i]
             let sc = b.vis.scene
@@ -368,14 +368,14 @@ namespace rvk {
     }
 
     fn destroy_vis { mut b: Backend } {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         for s in b.vis.slots {
-            destroy_buffer{ vkc = &g, d, b = s.frame }
-            destroy_buffer{ vkc = &g, d, b = s.info }
-            destroy_buffer{ vkc = &g, d, b = s.prev }
-            destroy_buffer{ vkc = &g, d, b = s.lights }
-            destroy_buffer{ vkc = &g, d, b = s.readback }
+            destroy_buffer{ &vk, d, b = s.frame }
+            destroy_buffer{ &vk, d, b = s.info }
+            destroy_buffer{ &vk, d, b = s.prev }
+            destroy_buffer{ &vk, d, b = s.lights }
+            destroy_buffer{ &vk, d, b = s.readback }
         }
         destroy_vis_stream{ &b }
         destroy_vis_groups{ &b }
@@ -394,9 +394,9 @@ namespace rvk {
         destroy_vis_motion{ &b }
         destroy_vis_materials{ &b }
         destroy_vis_scene{ &b }
-        if b.vis.pool != 0 { vk::vkDestroyDescriptorPool{ vk = &g, device = b.dev.device, pool = b.vis.pool, allocator = null } }
-        if b.vis.layout != 0 { vk::vkDestroyPipelineLayout{ vk = &g, device = b.dev.device, layout = b.vis.layout, allocator = null } }
-        if b.vis.set_layout != 0 { vk::vkDestroyDescriptorSetLayout{ vk = &g, device = b.dev.device, layout = b.vis.set_layout, allocator = null } }
+        if b.vis.pool != 0 { vk::vkDestroyDescriptorPool{ &vk, device = b.d.device, pool = b.vis.pool, allocator = null } }
+        if b.vis.layout != 0 { vk::vkDestroyPipelineLayout{ &vk, device = b.d.device, layout = b.vis.layout, allocator = null } }
+        if b.vis.set_layout != 0 { vk::vkDestroyDescriptorSetLayout{ &vk, device = b.d.device, layout = b.vis.set_layout, allocator = null } }
     }
 
     // ---- per frame
@@ -425,9 +425,9 @@ namespace rvk {
 
     // render::read_stats: the newest frame the GPU has finished.
     fn read_vis_stats { mut b: Backend } -> render::Stats {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         for k in 0..FRAMES_IN_FLIGHT {
-            if vk::vkGetFenceStatus{ vk = &g, device = b.dev.device, fence = b.slots[k].fence } == vk::SUCCESS { take_vis_results{ &b, slot = k } }
+            if vk::vkGetFenceStatus{ &vk, device = b.d.device, fence = b.slots[k].fence } == vk::SUCCESS { take_vis_results{ &b, slot = k } }
         }
         let mut s = b.vis.stats
         s.lights = b.vis.lights.light_count
@@ -462,7 +462,7 @@ namespace rvk {
         if b.vis.occlusion { flags = flags | 2 }
         let p = b.vis.prev ifnull eye
         if b.vis.prev != null { flags = flags | 1 }
-        let moved = relative_pos{ cam = p.pos, p = cam.pos }
+        let moved = relative_pos{ cam = p.pos, cam.pos }
         f.prev_right = v4{ x = p.right.x, y = p.right.y, z = p.right.z, w = p.sx }
         f.prev_up = v4{ x = p.up.x, y = p.up.y, z = p.up.z, w = p.sy }
         f.prev_fwd = v4{ x = p.fwd.x, y = p.fwd.y, z = p.fwd.z, w = p.near }
@@ -563,10 +563,10 @@ namespace rvk {
     // The tables pass: the control words reset (indirect arguments' y and z at 1), the frame's
     // instance rows copied in after the static ones.
     fn record_vis_tables { mut b: Backend, cmd: u64, slot: u32, count: u32 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         // Last frame's draws and cull passes read the control words and the instance rows.
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, src_access = vk::ACCESS_2_NONE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, src_access = vk::ACCESS_2_NONE,
             dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE,
         }
         let mut words: [64]u32 = [0; 64]
@@ -575,19 +575,19 @@ namespace rvk {
             words[at + 2] = 1
         }
         let c = b.vis.cull.control.buffer
-        vk::vkCmdUpdateBuffer{ vk = &g, cmd, dst = c, offset = 0, size = @as(u64, VIS_CONTROL_WORDS) * 4, data = @cast(*u8, &words[0]) }
+        vk::vkCmdUpdateBuffer{ &vk, cmd, dst = c, offset = 0, size = @as(u64, VIS_CONTROL_WORDS) * 4, data = @cast(*u8, &words[0]) }
         let s = b.static_count
         if count > s {
             let n = @as(u64, count - s)
             let rows = vk::BufferCopy{ src_offset = @as(u64, s) * 64, dst_offset = @as(u64, s) * 64, size = n * 64 }
-            vk::vkCmdCopyBuffer{ vk = &g, cmd, src = b.slots[slot].instances.buffer, dst = b.vis.scene.instances.buffer, region_count = 1, regions = &rows }
+            vk::vkCmdCopyBuffer{ &vk, cmd, src = b.slots[slot].instances.buffer, dst = b.vis.scene.instances.buffer, region_count = 1, regions = &rows }
             let info = vk::BufferCopy{ src_offset = 0, dst_offset = @as(u64, s) * 16, size = n * 16 }
-            vk::vkCmdCopyBuffer{ vk = &g, cmd, src = b.vis.slots[slot].info.buffer, dst = b.vis.scene.info.buffer, region_count = 1, regions = &info }
+            vk::vkCmdCopyBuffer{ &vk, cmd, src = b.vis.slots[slot].info.buffer, dst = b.vis.scene.info.buffer, region_count = 1, regions = &info }
             let prev = vk::BufferCopy{ src_offset = 0, dst_offset = @as(u64, s) * PREV_INSTANCE_BYTES, size = n * PREV_INSTANCE_BYTES }
-            vk::vkCmdCopyBuffer{ vk = &g, cmd, src = b.vis.slots[slot].prev.buffer, dst = b.vis.scene.prev.buffer, region_count = 1, regions = &prev }
+            vk::vkCmdCopyBuffer{ &vk, cmd, src = b.vis.slots[slot].prev.buffer, dst = b.vis.scene.prev.buffer, region_count = 1, regions = &prev }
         }
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER | vk::PIPELINE_STAGE_2_TASK_SHADER | vk::PIPELINE_STAGE_2_MESH_SHADER | vk::PIPELINE_STAGE_2_DRAW_INDIRECT,
             dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_INDIRECT_COMMAND_READ,
         }
@@ -595,15 +595,15 @@ namespace rvk {
 
     // The control words into the slot's read-back buffer (statistics, overflow bits).
     fn record_vis_readback { mut b: Backend, cmd: u64, slot: u32 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_READ,
         }
         let region = vk::BufferCopy{ size = @as(u64, VIS_CONTROL_WORDS) * 4, .. }
-        vk::vkCmdCopyBuffer{ vk = &g, cmd, src = b.vis.cull.control.buffer, dst = b.vis.slots[slot].readback.buffer, region_count = 1, regions = &region }
+        vk::vkCmdCopyBuffer{ &vk, cmd, src = b.vis.cull.control.buffer, dst = b.vis.slots[slot].readback.buffer, region_count = 1, regions = &region }
         record_buffer_barrier{
-            vkc = &g, cmd, buffer = b.vis.slots[slot].readback.buffer, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            &vk, cmd, buffer = b.vis.slots[slot].readback.buffer, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_HOST, dst_access = vk::ACCESS_2_HOST_READ,
         }
     }

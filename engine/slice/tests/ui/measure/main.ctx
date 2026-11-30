@@ -127,7 +127,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
         io::print_fmt{ &io, text = @fmt("{}\n", USAGE) }
         return 2
     }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let mut box: [4]u32 = [0; 4]
     for k in 0..4 {
         box[k] = read_number{ s = args[2 + k] } ifnull {
@@ -135,10 +135,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
             return 2
         }
     }
-    let a = try load{ &fs, heap = &h, path = args[0] }
-    defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = a }
-    let b = try load{ &fs, heap = &h, path = args[1] }
-    defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = b }
+    let a = try load{ &fs, &heap, path = args[0] }
+    defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = a }
+    let b = try load{ &fs, &heap, path = args[1] }
+    defer png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image = b }
     let w = Window{ x0 = box[0], y0 = box[1], x1 = box[2], y1 = box[3] }
     if a.width != b.width or a.height != b.height or w.x1 <= w.x0 + 8 or w.y1 <= w.y0 + 8 or w.x1 > a.width or w.y1 > a.height
         or @as(usize, w.x1 - w.x0) > MOST or @as(usize, w.y1 - w.y0) > MOST {

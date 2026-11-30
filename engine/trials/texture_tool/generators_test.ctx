@@ -37,12 +37,12 @@ namespace generators_test {
 
     #test
     fn every_material_is_finite_in_range_and_seamless { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let realloc = heap::alloc
         let recipes = tool::list_recipes{}
         for r in recipes {
-            let c = try paint_small(heap::Heap){ realloc, heap = &h, r, size = 256 }
-            let normal = try gen::finish_canvas(heap::Heap){ realloc, heap = &h, c, f = r.finish }
+            let c = try paint_small(heap::Heap){ realloc, &heap, r, size = 256 }
+            let normal = try gen::finish_canvas(heap::Heap){ realloc, &heap, c, f = r.finish }
             let mut bad: usize = 0
             for v in c.color.data { if not (v >= 0.0 and v <= 1.0) { bad = bad + 1 } }
             for v in c.orm.data { if not (v >= 0.0 and v <= 1.0) { bad = bad + 1 } }
@@ -56,9 +56,9 @@ namespace generators_test {
                 if s.edge > s.inside * 1.6 + 0.002 { io::print_fmt{ &io, text = @fmt("{} channel {}: edge step {} vs inside {}\n", r.name, ch, s.edge, s.inside) } }
                 @expect(&t, s.edge <= s.inside * 1.6 + 0.002)
             }
-            texture::free_image(heap::Heap){ realloc, heap = &h, image = normal }
-            texture::free_image(heap::Heap){ realloc, heap = &h, image = c.color }
-            texture::free_image(heap::Heap){ realloc, heap = &h, image = c.orm }
+            texture::free_image(heap::Heap){ realloc, &heap, image = normal }
+            texture::free_image(heap::Heap){ realloc, &heap, image = c.color }
+            texture::free_image(heap::Heap){ realloc, &heap, image = c.orm }
         }
     }
 
@@ -104,41 +104,41 @@ namespace generators_test {
     // ORM map after finishing, and level 0 of its mip chain after BC7 encode and decode.
     #test
     fn every_material_fills_every_orm_channel { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let realloc = heap::alloc
         let recipes = tool::list_recipes{}
         let size: u32 = 256
         let n = @as(usize, size) * @as(usize, size)
-        let rgba = try alloc::make(u8, heap::Heap){ realloc, heap = &h, count = n * 4 }
+        let rgba = try alloc::make(u8, heap::Heap){ realloc, &heap, count = n * 4 }
         for r in recipes {
-            let c = try paint_small(heap::Heap){ realloc, heap = &h, r, size }
-            let normal = try gen::finish_canvas(heap::Heap){ realloc, heap = &h, c, f = r.finish }
+            let c = try paint_small(heap::Heap){ realloc, &heap, r, size }
+            let normal = try gen::finish_canvas(heap::Heap){ realloc, &heap, c, f = r.finish }
             texture::write_rgba8{ image = c.orm, kind = texture::Kind::linear, out = rgba }
             try check_orm{ &t, &io, name = r.name, stage = "painted", s = measure_orm{ rgba }, metal_slack = 0 }
-            let orm_chain = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = c.orm, kind = texture::Kind::linear, edge = texture::Edge::wrap }
-            let normal_chain = try texture::make_mips(heap::Heap){ realloc, heap = &h, image = normal, kind = texture::Kind::normal, edge = texture::Edge::wrap }
-            try texture::adjust_roughness(heap::Heap){ realloc, heap = &h, orm = orm_chain, normals = normal_chain, channel = gen::ROUGH }
+            let orm_chain = try texture::make_mips(heap::Heap){ realloc, &heap, image = c.orm, kind = texture::Kind::linear, edge = texture::Edge::wrap }
+            let normal_chain = try texture::make_mips(heap::Heap){ realloc, &heap, image = normal, kind = texture::Kind::normal, edge = texture::Edge::wrap }
+            try texture::adjust_roughness(heap::Heap){ realloc, &heap, orm = orm_chain, normals = normal_chain, channel = gen::ROUGH }
             texture::write_rgba8{ image = orm_chain[0], kind = texture::Kind::linear, out = rgba }
-            let blocks = try bcn::encode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, rgba, width = size, height = size, alpha_weight = 1.0 }
-            let decoded = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, blocks, width = size, height = size }
+            let blocks = try bcn::encode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc7, rgba, width = size, height = size, alpha_weight = 1.0 }
+            let decoded = try bcn::decode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc7, blocks, width = size, height = size }
             try check_orm{ &t, &io, name = r.name, stage = "bc7", s = measure_orm{ rgba = decoded }, metal_slack = 2 }
-            _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = decoded, count = 0 } iferr {}
-            _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = blocks, count = 0 } iferr {}
-            texture::free_mips(heap::Heap){ realloc, heap = &h, levels = normal_chain }
-            texture::free_mips(heap::Heap){ realloc, heap = &h, levels = orm_chain }
-            texture::free_image(heap::Heap){ realloc, heap = &h, image = normal }
-            texture::free_image(heap::Heap){ realloc, heap = &h, image = c.color }
-            texture::free_image(heap::Heap){ realloc, heap = &h, image = c.orm }
+            _ = alloc::resize(u8, heap::Heap){ realloc, &heap, mem = decoded, count = 0 } iferr {}
+            _ = alloc::resize(u8, heap::Heap){ realloc, &heap, mem = blocks, count = 0 } iferr {}
+            texture::free_mips(heap::Heap){ realloc, &heap, levels = normal_chain }
+            texture::free_mips(heap::Heap){ realloc, &heap, levels = orm_chain }
+            texture::free_image(heap::Heap){ realloc, &heap, image = normal }
+            texture::free_image(heap::Heap){ realloc, &heap, image = c.color }
+            texture::free_image(heap::Heap){ realloc, &heap, image = c.orm }
         }
-        _ = alloc::resize(u8, heap::Heap){ realloc, heap = &h, mem = rgba, count = 0 } iferr {}
+        _ = alloc::resize(u8, heap::Heap){ realloc, &heap, mem = rgba, count = 0 } iferr {}
     }
 
     #test
     fn blue_noise_is_flat_and_blue { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let realloc = heap::alloc
         let n: usize = 64
-        let px = try gen::make_blue_noise(heap::Heap){ realloc, heap = &h, size = 64, seed = 5 }
+        let px = try gen::make_blue_noise(heap::Heap){ realloc, &heap, size = 64, seed = 5 }
         // Every value equally often: 64 x 64 pixels over 256 values is 16 each.
         let mut hist: [256]u32
         for v in px { hist[v] = hist[v] + 1 }
@@ -150,7 +150,7 @@ namespace generators_test {
         let mut white = gen::make_rng{ seed = 9 }
         let mut blue_var: f64 = 0.0
         let mut white_var: f64 = 0.0
-        let wpx = try alloc::make(u8, heap::Heap){ realloc, heap = &h, count = n * n }
+        let wpx = try alloc::make(u8, heap::Heap){ realloc, &heap, count = n * n }
         for i in 0..n * n { wpx[i] = @as(u8, @min(gen::next_unit{ rng = &white } * 256.0, 255.0)) }
         for y in 0..n {
             for x in 0..n {

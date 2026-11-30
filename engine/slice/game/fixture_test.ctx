@@ -43,7 +43,7 @@ namespace game_tests {
         for id at i in data::view_ids{ table = world.now.movers } {
             let wish = data::view_rows{ table = world.now.movers }[i].wish
             let t = data::find_row{ table = world.now.transforms, id } ifnull { continue }
-            t.pos = world::offset_pos{ p = t.pos, d = math::vec3::scale{ v = wish, s = game::TICK } }
+            t.pos = world::offset_pos{ t.pos, d = math::vec3::scale{ v = wish, s = game::TICK } }
         }
         for id at i in data::view_ids{ table = world.now.kinematics } {
             let target = data::view_rows{ table = world.now.kinematics }[i].target
@@ -68,7 +68,7 @@ namespace game_tests {
         let t = data::get_row{ table = world.now.transforms, id } ifnull { return }
         let inst = data::get_row{ table = world.now.instances, id } ifnull { return }
         let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { return }
-        let focus = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
+        let focus = world::offset_pos{ t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
         let eye = game::describe_eye{ world } ifnull { return }
         let d = world::delta_pos{ a = focus, b = eye.pos }
         let p = data::find_row{ table = world.now.players, id = world.player } ifnull { return }
@@ -79,7 +79,7 @@ namespace game_tests {
     // Stands the player `gap` meters west of an entity, aims at it and presses E.
     fn reach_and_use { mut world: game::World, id: data::Id, gap: f32 } -> ! {
         let t = data::get_row{ table = world.now.transforms, id } ifnull { return }
-        let at = world::offset_pos{ p = t.pos, d = math::Vec3{ x = -gap, y = 0.0, z = 0.0 } }
+        let at = world::offset_pos{ t.pos, d = math::Vec3{ x = -gap, y = 0.0, z = 0.0 } }
         place_player{ &world, at = world::Pos{ cx = at.cx, cy = at.cy, x = at.x, y = at.y, z = GROUND_Z } }
         aim_at{ &world, id, turn = 0.0 }
         try run_tick{ &world, input = game::Input{ interact = true, .. } }

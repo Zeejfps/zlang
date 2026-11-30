@@ -95,23 +95,23 @@ namespace bcn_test {
 
     #test
     fn encode_decode_quality { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let realloc = heap::alloc
-        let img = try alloc::make(u8, heap::Heap){ realloc, heap = &h, count = 64 * 64 * 4 }
+        let img = try alloc::make(u8, heap::Heap){ realloc, &heap, count = 64 * 64 * 4 }
         make_image{ out = img, seed = 3 }
-        let bc7 = try bcn::encode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, rgba = img, width = 64, height = 64, alpha_weight = 1.0 }
-        let d7 = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, blocks = bc7, width = 64, height = 64 }
-        let bc5 = try bcn::encode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc5, rgba = img, width = 64, height = 64, alpha_weight = 1.0 }
-        let d5 = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc5, blocks = bc5, width = 64, height = 64 }
-        let bc4 = try bcn::encode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc4, rgba = img, width = 64, height = 64, alpha_weight = 1.0 }
-        let d4 = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc4, blocks = bc4, width = 64, height = 64 }
+        let bc7 = try bcn::encode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc7, rgba = img, width = 64, height = 64, alpha_weight = 1.0 }
+        let d7 = try bcn::decode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc7, blocks = bc7, width = 64, height = 64 }
+        let bc5 = try bcn::encode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc5, rgba = img, width = 64, height = 64, alpha_weight = 1.0 }
+        let d5 = try bcn::decode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc5, blocks = bc5, width = 64, height = 64 }
+        let bc4 = try bcn::encode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc4, rgba = img, width = 64, height = 64, alpha_weight = 1.0 }
+        let d4 = try bcn::decode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc4, blocks = bc4, width = 64, height = 64 }
         let p7 = bcn::measure_psnr{ a = img, b = d7, mask = 15 }
         let p5 = bcn::measure_psnr{ a = img, b = d5, mask = 3 }
         let p4 = bcn::measure_psnr{ a = img, b = d4, mask = 1 }
         // Opaque: alpha 255 and not counted, as the colour maps are encoded.
         for p in 0..64 * 64 { img[p * 4 + 3] = 255 }
-        let o7 = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, width = 64, height = 64,
-            blocks = try bcn::encode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, rgba = img, width = 64, height = 64, alpha_weight = 0.0 } }
+        let o7 = try bcn::decode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc7, width = 64, height = 64,
+            blocks = try bcn::encode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc7, rgba = img, width = 64, height = 64, alpha_weight = 0.0 } }
         let po = bcn::measure_psnr{ a = img, b = o7, mask = 7 }
         io::print_fmt{ &io, text = @fmt("synthetic 64x64 (four unrelated channels): BC7 RGBA {:.2} dB, BC7 opaque RGB {:.2} dB, BC5 {:.2} dB, BC4 {:.2} dB\n", p7, po, p5, p4) }
         // Four channels that follow four different gradients are the hard case for one
@@ -121,8 +121,8 @@ namespace bcn_test {
         @expect(&t, p5 > 42.0)
         @expect(&t, p4 > 42.0)
         // An image whose side isn't a multiple of 4: the edge blocks repeat the last pixels.
-        let d = try bcn::decode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, width = 6, height = 3,
-            blocks = try bcn::encode_image(heap::Heap){ realloc, heap = &h, codec = bcn::Codec::bc7, rgba = img[0..6 * 3 * 4], width = 6, height = 3, alpha_weight = 1.0 } }
+        let d = try bcn::decode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc7, width = 6, height = 3,
+            blocks = try bcn::encode_image(heap::Heap){ realloc, &heap, codec = bcn::Codec::bc7, rgba = img[0..6 * 3 * 4], width = 6, height = 3, alpha_weight = 1.0 } }
         @expect(&t, d.len == 6 * 3 * 4)
     }
 

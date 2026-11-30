@@ -31,9 +31,9 @@ namespace nav {
     // floor within SCENARIO_TOLERANCE horizontally; its z is ignored: the floor nearest the
     // terrain under it decides).
     fn check_scenario { set: TileSet, terrain: world::Terrain, point: ScenarioPoint } -> ?NavPoint {
-        let p = world::normalize_pos{ p = point.pos }
-        let ground = world::sample_height{ terrain, pos = p }
-        let q = world::Pos{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, z = ground }
+        let pos = world::normalize_pos{ point.pos }
+        let ground = world::sample_height{ terrain, pos }
+        let q = world::Pos{ cx = pos.cx, cy = pos.cy, x = pos.x, y = pos.y, z = ground }
         let np = find_nearest{ set, terrain, pos = q, radius = 1.0 } ifnull { return null }
         let d = world::delta_pos{ a = np.pos, b = q }
         if libm::sqrtf{ x = d.x * d.x + d.y * d.y } > SCENARIO_TOLERANCE { return null }
@@ -47,11 +47,11 @@ namespace nav {
         for p at k in points {
             if (p.actions & actions) != actions { continue }
             if k < busy.len and busy[k] { continue }
-            let d = world::measure_distance{ a = flatten_pos{ p = p.pos }, b = flatten_pos{ p = pos } }
+            let d = world::measure_distance{ a = flatten_pos{ p.pos }, b = flatten_pos{ pos } }
             if d > radius { continue }
             // Insert by distance (then index), keeping the nearest `into.len`.
             let mut at = n
-            while at > 0 and world::measure_distance{ a = flatten_pos{ p = points[into[at - 1]].pos }, b = flatten_pos{ p = pos } } > d { at = at - 1 }
+            while at > 0 and world::measure_distance{ a = flatten_pos{ pos = points[into[at - 1]].pos }, b = flatten_pos{ pos } } > d { at = at - 1 }
             if at >= into.len { continue }
             let mut m = @min(n, into.len - 1)
             while m > at { into[m] = into[m - 1]; m = m - 1 }

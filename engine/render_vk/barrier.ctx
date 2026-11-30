@@ -19,7 +19,7 @@ namespace rvk {
         levels: u32 = ALL_LEVELS,
     }
 
-    fn record_image_barrier { mut vkc: vk::Vk, cmd: u64, barrier: ImageBarrier } {
+    fn record_image_barrier { mut vk: vk::Vk, cmd: u64, barrier: ImageBarrier } {
         let b = vk::ImageMemoryBarrier2{
             src_stage_mask = barrier.src_stage, src_access_mask = barrier.src_access,
             dst_stage_mask = barrier.dst_stage, dst_access_mask = barrier.dst_access,
@@ -30,27 +30,27 @@ namespace rvk {
             ..
         }
         let info = vk::DependencyInfo{ image_memory_barrier_count = 1, image_memory_barriers = &b, .. }
-        vk::vkCmdPipelineBarrier2{ vk = &vkc, cmd, dependency_info = &info }
+        vk::vkCmdPipelineBarrier2{ &vk, cmd, dependency_info = &info }
     }
 
     // Makes `src_access` writes to the whole of `buffer` by `src_stage` visible to `dst_access`
     // by `dst_stage`.
-    fn record_buffer_barrier { mut vkc: vk::Vk, cmd: u64, buffer: u64, src_stage: u64, src_access: u64, dst_stage: u64, dst_access: u64 } {
+    fn record_buffer_barrier { mut vk: vk::Vk, cmd: u64, buffer: u64, src_stage: u64, src_access: u64, dst_stage: u64, dst_access: u64 } {
         let b = vk::BufferMemoryBarrier2{
             src_stage_mask = src_stage, src_access_mask = src_access,
             dst_stage_mask = dst_stage, dst_access_mask = dst_access, buffer, ..
         }
         let info = vk::DependencyInfo{ buffer_memory_barrier_count = 1, buffer_memory_barriers = &b, .. }
-        vk::vkCmdPipelineBarrier2{ vk = &vkc, cmd, dependency_info = &info }
+        vk::vkCmdPipelineBarrier2{ &vk, cmd, dependency_info = &info }
     }
 }
 
 namespace rvk {
     // Makes every `src_access` write by `src_stage` visible to `dst_access` by `dst_stage`, in
     // every buffer and image (no layout change): the visibility passes' list and table handoffs.
-    fn record_memory_barrier { mut vkc: vk::Vk, cmd: u64, src_stage: u64, src_access: u64, dst_stage: u64, dst_access: u64 } {
+    fn record_memory_barrier { mut vk: vk::Vk, cmd: u64, src_stage: u64, src_access: u64, dst_stage: u64, dst_access: u64 } {
         let m = vk::MemoryBarrier2{ src_stage_mask = src_stage, src_access_mask = src_access, dst_stage_mask = dst_stage, dst_access_mask = dst_access, .. }
         let info = vk::DependencyInfo{ memory_barrier_count = 1, memory_barriers = &m, .. }
-        vk::vkCmdPipelineBarrier2{ vk = &vkc, cmd, dependency_info = &info }
+        vk::vkCmdPipelineBarrier2{ &vk, cmd, dependency_info = &info }
     }
 }

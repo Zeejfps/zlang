@@ -39,7 +39,7 @@ namespace worldgen {
 
     fn build_world { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, o: Options } -> !i32 {
         let t0 = clock::read_monotonic{ &clock }
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 1 << 28 }
         defer data::release_arena{ &mem, a = &recs }
         let text = try fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path = o.roads }
@@ -47,10 +47,10 @@ namespace worldgen {
         let pal = try palette::read_palette{ &fs, heap = &recs, layers = o.layers, textures = o.textures }
         try make_dirs{ &fs, path = o.out }
 
-        let mut stamp = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut stamp = utf8::builder{ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &stamp }
         try utf8::push_fmt{ b = &stamp, text = @fmt("terrain_tool world {}\nroads {:016x}\nlayers {:016x}\n", WORLD_VERSION, roads_hash, pal.hash) }
-        let mut path = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut path = utf8::builder{ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &path }
         if not o.force {
             try utf8::push_fmt{ b = &path, text = @fmt("{}/stamp.txt", o.out) }
@@ -69,14 +69,14 @@ namespace worldgen {
         }
 
         let plan = try roads::read_plan{ heap = &recs, file = o.roads, text }
-        try clear_cache{ &fs, heap = &h, dir = o.out }
+        try clear_cache{ &fs, &heap, dir = o.out }
         let t_valley = clock::read_monotonic{ &clock }
-        let mut v = try valley::make_field(heap::Heap){ realloc = heap::alloc, heap = &h }
+        let mut v = try valley::make_field(heap::Heap){ realloc = heap::alloc, &heap }
         let mut vline: [256]valley::V2
         let mut vprofile: [256]f32
         let layout = build_valley{ f = &v, line = &vline, profile = &vprofile }
-        let mut f = try land::make_field(heap::Heap){ realloc = heap::alloc, heap = &h }
-        defer land::free_field(heap::Heap){ realloc = heap::alloc, heap = &h, f }
+        let mut f = try land::make_field(heap::Heap){ realloc = heap::alloc, &heap }
+        defer land::free_field(heap::Heap){ realloc = heap::alloc, &heap, f }
         land::compose_world{ &f, v }
         let ms_compose = read_ms{ &clock, since = t_valley }
 
@@ -121,8 +121,8 @@ namespace worldgen {
         // Quantize once: every tile reads this grid.
         let t_tiles = clock::read_monotonic{ &clock }
         let count = land::SIDE * land::SIDE
-        let q = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count }
-        defer _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, heap = &h, mem = q, count = 0 }
+        let q = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, &heap, count }
+        defer _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, &heap, mem = q, count = 0 }
         let mut lo: f32 = 1e9
         let mut hi: f32 = -1e9
         for z at k in f.heights {
@@ -131,23 +131,23 @@ namespace worldgen {
             q[k] = world::encode_height{ z, min_z = MIN_Z, max_z = MAX_Z }
         }
         if lo < MIN_Z or hi > MAX_Z { io::print_fmt{ &io, text = @fmt("terrain_tool: warning: heights {} .. {} leave the range {} .. {}\n", lo, hi, MIN_Z, MAX_Z) } }
-        let albedo = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count }
-        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = albedo, count = 0 }
+        let albedo = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, &heap, count }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, &heap, mem = albedo, count = 0 }
         tiles::paint_albedo{ f, pal, out = albedo }
         let mut srgb_to_linear: [256]f32
         for c in 0..256 { srgb_to_linear[c] = tiles::decode_srgb{ v = @as(f32, c) } }
 
-        let mut index = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut index = utf8::builder{ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &index }
         try tiles::write_index_head{ b = &index, min_z = MIN_Z, max_z = MAX_Z, roads_hash }
-        let totals = try tiles::write_nodes{ &fs, heap = &h, dir = o.out, q, f, albedo, srgb_to_linear = srgb_to_linear[..], min_z = MIN_Z, max_z = MAX_Z, &index }
+        let totals = try tiles::write_nodes{ &fs, &heap, dir = o.out, q, f, albedo, srgb_to_linear = srgb_to_linear[..], min_z = MIN_Z, max_z = MAX_Z, &index }
         utf8::clear{ b = &path }
         try utf8::push_fmt{ b = &path, text = @fmt("{}/world_terrain.rec", o.out) }
         _ = try fs::write_all{ &fs, path = utf8::view{ b = path }.bytes, bytes = utf8::view{ b = index }.bytes }
         let ms_tiles = read_ms{ &clock, since = t_tiles }
 
         let t_scatter = clock::read_monotonic{ &clock }
-        let rules = try write_scatter{ &fs, heap = &h, dir = o.out, f, sites = plan.sites }
+        let rules = try write_scatter{ &fs, &heap, dir = o.out, f, sites = plan.sites }
         let ms_scatter = read_ms{ &clock, since = t_scatter }
 
         let t_pictures = clock::read_monotonic{ &clock }
@@ -162,7 +162,7 @@ namespace worldgen {
         for view at k in views {
             utf8::clear{ b = &path }
             try utf8::push_fmt{ b = &path, text = @fmt("{}/{}.png", o.out, names[k]) }
-            try overview::draw_map{ &fs, heap = &h, path = utf8::view{ b = path }.bytes, view, f, albedo, srgb_to_linear = srgb_to_linear[..], lines, sites = plan.sites }
+            try overview::draw_map{ &fs, &heap, path = utf8::view{ b = path }.bytes, view, f, albedo, srgb_to_linear = srgb_to_linear[..], lines, sites = plan.sites }
         }
         let ms_pictures = read_ms{ &clock, since = t_pictures }
 

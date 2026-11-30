@@ -20,7 +20,7 @@ namespace game {
         let s = col.shapes[0]
         let radius = 0.5 * @max(s.size.x, s.size.y)
         let half = @max(0.5 * s.size.z - radius, 0.0)
-        let c = world::delta_pos{ a = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = s.at } }, b = from }
+        let c = world::delta_pos{ a = world::offset_pos{ t.pos, d = math::quat::rotate{ q = t.rot, v = s.at } }, b = from }
         return Proxy{ a = math::Vec3{ x = c.x, y = c.y, z = c.z - half }, b = math::Vec3{ x = c.x, y = c.y, z = c.z + half }, radius }
     }
 
@@ -75,7 +75,7 @@ namespace game {
         let steps = @as(i32, max / (0.25 * world::CELL_SIZE)) + 1
         for k in 0..steps + 1 {
             let along = @min(@as(f32, k) * 0.25 * world::CELL_SIZE, max)
-            let at = world::normalize_pos{ p = world::offset_pos{ p = from, d = math::vec3::scale{ v = dir, s = along } } }
+            let at = world::normalize_pos{ pos = world::offset_pos{ pos = from, d = math::vec3::scale{ v = dir, s = along } } }
             for dy in -1..2 {
                 for dx in -1..2 {
                     let cx = at.cx + dx

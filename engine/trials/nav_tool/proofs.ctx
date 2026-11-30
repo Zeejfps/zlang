@@ -90,8 +90,8 @@ namespace navtool {
     // step over `hint`; with the surface's up (normal z; 0 for a round top).
     struct Ground { z: f32, up: f32 }
 
-    fn measure_ground_under { ck: Checker, terrain: world::Terrain, p: world::Pos, hint: f32 } -> Ground {
-        let q = world::normalize_pos{ p }
+    fn measure_ground_under { ck: Checker, terrain: world::Terrain, pos: world::Pos, hint: f32 } -> Ground {
+        let q = world::normalize_pos{ pos }
         let mut g = Ground{ z = world::sample_height{ terrain, pos = q }, up = world::sample_normal{ terrain, pos = q }.z }
         for s in get_cell_solids{ ck, cx = q.cx, cy = q.cy } {
             let c = nav::cross_solid{ s, x = q.x, y = q.y } ifnull { continue }
@@ -103,19 +103,19 @@ namespace navtool {
         return g
     }
 
-    fn gather_block { ck: Checker, p: world::Pos, out: []mut world::Heightfield } -> world::Terrain {
-        let q = world::normalize_pos{ p }
+    fn gather_block { ck: Checker, pos: world::Pos, out: []mut world::Heightfield } -> world::Terrain {
+        let q = world::normalize_pos{ pos }
         return world::Terrain{ fields = navin::gather_terrain{ inp = ck.w.inp, cx = q.cx, cy = q.cy, r = 1, out } }
     }
 
     // Checks a walker standing at p (p.z its feet): on a navmesh rect, the ground under it no
     // steeper than the limit, no shape reaching into its body within the agent's radius, and its
     // feet within SNAP_TOLERANCE of the floor (when `exact`).
-    fn check_point { ck: Checker, p: world::Pos, exact: bool, mut t: Tally } {
+    fn check_point { ck: Checker, pos: world::Pos, exact: bool, mut t: Tally } {
         let mut buf: [9]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = slice::empty(u16){}, materials = slice::empty(u8){} }; 9]
-        let terrain = gather_block{ ck, p, out = buf[..] }
-        let q = world::normalize_pos{ p }
-        let g = measure_ground_under{ ck, terrain, p = q, hint = q.z }
+        let terrain = gather_block{ ck, pos, out = buf[..] }
+        let q = world::normalize_pos{ pos }
+        let g = measure_ground_under{ ck, terrain, pos = q, hint = q.z }
         t.points = t.points + 1
         let dz = libm::fabsf{ x = g.z - q.z }
         t.max_dz = @max(t.max_dz, dz)
@@ -138,17 +138,17 @@ namespace navtool {
     fn check_path { ck: Checker, path: []world::Pos, mut t: Tally } {
         let mut buf: [9]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = slice::empty(u16){}, materials = slice::empty(u8){} }; 9]
         for k in 0..path.len {
-            if k == 0 { check_point{ ck, p = path[0], exact = true, &t }; continue }
+            if k == 0 { check_point{ ck, pos = path[0], exact = true, &t }; continue }
             let a = path[k - 1]
             let d = world::delta_pos{ a = path[k], b = a }
             let len = libm::sqrtf{ x = d.x * d.x + d.y * d.y }
             let n = @as(u32, libm::ceilf{ x = len / SAMPLE_STEP })
             for s in 1..n + 1 {
                 let f = @as(f32, s) / @as(f32, n)
-                let p = world::offset_pos{ p = a, d = math::vec3::scale{ v = d, s = f } }
-                let terrain = gather_block{ ck, p, out = buf[..] }
-                let g = measure_ground_under{ ck, terrain, p, hint = p.z }
-                check_point{ ck, p = world::Pos{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, z = g.z }, exact = false, &t }
+                let pos = world::offset_pos{ pos = a, d = math::vec3::scale{ v = d, s = f } }
+                let terrain = gather_block{ ck, pos, out = buf[..] }
+                let g = measure_ground_under{ ck, terrain, pos, hint = pos.z }
+                check_point{ ck, pos = world::Pos{ cx = pos.cx, cy = pos.cy, x = pos.x, y = pos.y, z = g.z }, exact = false, &t }
             }
         }
     }
@@ -197,10 +197,10 @@ namespace navtool {
     fn measure_polyline { points: []world::Pos } -> f32 { return nav::measure_line{ points } }
 
     fn run_checks { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, opts: navin::Options } -> !i32 {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 1 << 31 }
         defer data::release_arena{ &mem, a = &recs }
-        let b = load_world{ &fs, &mem, &threads, &clock, heap = &h, recs = &recs, opts } iferr err{ error } {
+        let b = load_world{ &fs, &mem, &threads, &clock, &heap, recs = &recs, opts } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("nav: {}\n", error) }
             return 1
         }
@@ -303,8 +303,8 @@ namespace navtool {
         // ---- road: the outpost to Redbrook
         let outpost = find_site{ wg = b.wg, id = 0x8000 } ifnull { return navin::bad_input{ what = "no settlement_outpost" } }
         let redbrook = find_site{ wg = b.wg, id = 0x8001 } ifnull { return navin::bad_input{ what = "no settlement_redbrook" } }
-        let from = with_ground{ ck, p = outpost.pos }
-        let to = with_ground{ ck, p = redbrook.pos }
+        let from = with_ground{ ck, outpost.pos }
+        let to = with_ground{ ck, redbrook.pos }
         let mut route = nav::new_route{ heap }
         defer nav::free_route{ &route }
         let mut empty = nav::new_set{ heap }
@@ -344,8 +344,8 @@ namespace navtool {
         let mut cto = to
         let mut cross_us: f64 = 0.0
         for pr in pairs_at {
-            let a = nav::find_nearest{ set = ck.set, terrain = terrain_all, pos = with_ground{ ck, p = world::Pos{ cx = pr[0], cy = pr[1], x = 64.0, y = 64.0, z = 0.0 } }, radius = 48.0 } ifnull { continue }
-            let z = nav::find_nearest{ set = ck.set, terrain = terrain_all, pos = with_ground{ ck, p = world::Pos{ cx = pr[2], cy = pr[3], x = 64.0, y = 64.0, z = 0.0 } }, radius = 48.0 } ifnull { continue }
+            let a = nav::find_nearest{ set = ck.set, terrain = terrain_all, pos = with_ground{ ck, pos = world::Pos{ cx = pr[0], cy = pr[1], x = 64.0, y = 64.0, z = 0.0 } }, radius = 48.0 } ifnull { continue }
+            let z = nav::find_nearest{ set = ck.set, terrain = terrain_all, pos = with_ground{ ck, pos = world::Pos{ cx = pr[2], cy = pr[3], x = 64.0, y = 64.0, z = 0.0 } }, radius = 48.0 } ifnull { continue }
             let t0 = clock::read_monotonic{ &clock }
             cs = try nav::find_route_across{ graphs, set = &empty, terrain = terrain_all, from = a.pos, to = z.pos, route = &cross }
             cross_us = @as(f64, clock::read_monotonic{ &clock } - t0) / 1000.0
@@ -367,7 +367,7 @@ namespace navtool {
         ok = report{ &io, name = "cross", ok = cs.found and cross_refined and is_clean{ t = cross_tally }, numbers = utf8::view{ b = line }.bytes } and ok
 
         // ---- the checker's control: straight through the cabin's back wall into it
-        let through: [2]world::Pos = [with_ground{ ck, p = world::Pos{ cx = 0, cy = 0, x = 53.5, y = 44.0, z = 0.0 } }, with_ground{ ck, p = world::Pos{ cx = 0, cy = 0, x = 49.0, y = 40.5, z = 0.0 } }]
+        let through: [2]world::Pos = [with_ground{ ck, pos = world::Pos{ cx = 0, cy = 0, x = 53.5, y = 44.0, z = 0.0 } }, with_ground{ ck, pos = world::Pos{ cx = 0, cy = 0, x = 49.0, y = 40.5, z = 0.0 } }]
         let mut wall = Tally{ .. }
         check_path{ ck, path = through[..], t = &wall }
         utf8::clear{ b = &line }
@@ -380,7 +380,7 @@ namespace navtool {
         ok = (try check_island{ &io, heap, &clock }) and ok
 
         // ---- a border portal dropped: the outpost to the waystone
-        ok = (try check_portal{ &io, &ck, from, to = with_ground{ ck, p = (find_site{ wg = b.wg, id = 0x8010 } ifnull outpost).pos }, &clock }) and ok
+        ok = (try check_portal{ &io, &ck, from, to = with_ground{ ck, pos = (find_site{ wg = b.wg, id = 0x8010 } ifnull outpost).pos }, &clock }) and ok
 
         // ---- snap
         // Coarse again (the tests above refined them): Data-level travellers' lines.
@@ -388,13 +388,13 @@ namespace navtool {
         _ = try nav::find_route_across{ graphs, set = &empty, terrain = terrain_all, from = cfrom, to = cto, route = &cross }
         // And two that end indoors: the waystone to the mine's chamber across country, the
         // waystone to the cabin's hearth by road (their last coarse legs run through walls).
-        let waystone = with_ground{ ck, p = (find_site{ wg = b.wg, id = 0x8010 } ifnull outpost).pos }
+        let waystone = with_ground{ ck, pos = (find_site{ wg = b.wg, id = 0x8010 } ifnull outpost).pos }
         let mut into_mine = nav::new_route{ heap }
         defer nav::free_route{ route = &into_mine }
-        _ = try nav::find_route_across{ graphs, set = &empty, terrain = terrain_all, from = waystone, to = with_ground{ ck, p = world::Pos{ cx = -1, cy = 0, x = 48.0, y = 44.0, z = 0.0 } }, route = &into_mine }
+        _ = try nav::find_route_across{ graphs, set = &empty, terrain = terrain_all, from = waystone, to = with_ground{ ck, pos = world::Pos{ cx = -1, cy = 0, x = 48.0, y = 44.0, z = 0.0 } }, route = &into_mine }
         let mut into_cabin = nav::new_route{ heap }
         defer nav::free_route{ route = &into_cabin }
-        _ = try nav::find_route{ graphs, set = &empty, terrain = terrain_all, from = waystone, to = with_ground{ ck, p = world::Pos{ cx = 0, cy = 0, x = 50.27, y = 39.93, z = 0.0 } }, route = &into_cabin }
+        _ = try nav::find_route{ graphs, set = &empty, terrain = terrain_all, from = waystone, to = with_ground{ ck, pos = world::Pos{ cx = 0, cy = 0, x = 50.27, y = 39.93, z = 0.0 } }, route = &into_cabin }
         ok = (try check_snaps{ &io, ck, routes = [route, cross, into_mine, into_cabin] }) and ok
 
         // ---- interiors
@@ -410,8 +410,8 @@ namespace navtool {
     }
 
     // p on the terrain (its z: the ground's).
-    fn with_ground { ck: Checker, p: world::Pos } -> world::Pos {
-        let q = world::normalize_pos{ p }
+    fn with_ground { ck: Checker, pos: world::Pos } -> world::Pos {
+        let q = world::normalize_pos{ pos }
         return world::Pos{ cx = q.cx, cy = q.cy, x = q.x, y = q.y, z = navin::measure_ground{ inp = ck.w.inp, pos = q } }
     }
 
@@ -425,8 +425,8 @@ namespace navtool {
         let mut z = pts.len - 1
         let from = wg.sites[road.from].pos
         let to = wg.sites[road.to].pos
-        if world::measure_distance{ a = nav::flatten_pos{ p = pts[0] }, b = nav::flatten_pos{ p = from } } < 0.01 and world::measure_distance{ a = nav::flatten_pos{ p = pts[1] }, b = nav::flatten_pos{ p = from } } > 1.5 { a = 1 }
-        if world::measure_distance{ a = nav::flatten_pos{ p = pts[z] }, b = nav::flatten_pos{ p = to } } < 0.01 and world::measure_distance{ a = nav::flatten_pos{ p = pts[z - 1] }, b = nav::flatten_pos{ p = to } } > 1.5 { z = z - 1 }
+        if world::measure_distance{ a = nav::flatten_pos{ pos = pts[0] }, b = nav::flatten_pos{ pos = from } } < 0.01 and world::measure_distance{ a = nav::flatten_pos{ pos = pts[1] }, b = nav::flatten_pos{ pos = from } } > 1.5 { a = 1 }
+        if world::measure_distance{ a = nav::flatten_pos{ pos = pts[z] }, b = nav::flatten_pos{ pos = to } } < 0.01 and world::measure_distance{ a = nav::flatten_pos{ pos = pts[z - 1] }, b = nav::flatten_pos{ pos = to } } > 1.5 { z = z - 1 }
         return nav::measure_line{ points = pts[a..z + 1] }
     }
 
@@ -481,7 +481,7 @@ namespace navtool {
         // On the outpost's pad (level), south-west of the fire, clear of every shape.
         let ox: f32 = 30.0
         let oy: f32 = 21.0
-        let base = with_ground{ ck, p = world::Pos{ cx = 0, cy = 0, x = ox, y = oy, z = 0.0 } }
+        let base = with_ground{ ck, pos = world::Pos{ cx = 0, cy = 0, x = ox, y = oy, z = 0.0 } }
         let mut result: [2]bool = [false, false]
         let mut us: [2]f64 = [0.0, 0.0]
         let mut searched: [2]u32 = [0, 0]
@@ -511,7 +511,7 @@ namespace navtool {
             let mut path = list::new(world::Pos){ realloc = heap::alloc, heap }
             defer list::free{ list = &path }
             let t0 = clock::read_monotonic{ &clock }
-            let r = try nav::find_path{ &set, terrain, from = with_ground{ ck, p = world::Pos{ cx = 0, cy = 0, x = 24.0, y = 12.0, z = 0.0 } }, to = world::Pos{ cx = 0, cy = 0, x = ox, y = oy, z }, snap = 1.0, out = &path }
+            let r = try nav::find_path{ &set, terrain, from = with_ground{ ck, pos = world::Pos{ cx = 0, cy = 0, x = 24.0, y = 12.0, z = 0.0 } }, to = world::Pos{ cx = 0, cy = 0, x = ox, y = oy, z }, snap = 1.0, out = &path }
             us[door] = @as(f64, clock::read_monotonic{ &clock } - t0) / 1000.0
             result[door] = r.found
             searched[door] = r.expanded
@@ -584,8 +584,8 @@ namespace navtool {
         let mut cross_y: f32 = -1.0
         let ps = list::items{ list = path }
         for k in 1..ps.len {
-            let p = world::to_local{ p = ps[k - 1], cx = 0, cy = 0 }
-            let q = world::to_local{ p = ps[k], cx = 0, cy = 0 }
+            let p = world::to_local{ pos = ps[k - 1], cx = 0, cy = 0 }
+            let q = world::to_local{ pos = ps[k], cx = 0, cy = 0 }
             if p.x <= 128.0 and q.x >= 128.0 and q.x > p.x { cross_y = p.y + (q.y - p.y) * (128.0 - p.x) / (q.x - p.x) }
         }
         // The world with the outpost's tile replaced by a copy without that portal.
@@ -634,13 +634,13 @@ namespace navtool {
             if not r.found { continue }
             for _ in 0..500 {
                 let time = @as(f64, world::draw_unit{ &rng }) * r.time
-                let p = nav::locate_on_route{ route = r, time, ground }
-                check_point{ ck, p, exact = true, t = &raw }
+                let pos = nav::locate_on_route{ route = r, time, ground }
+                check_point{ ck, pos, exact = true, t = &raw }
                 let mut buf: [9]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = slice::empty(u16){}, materials = slice::empty(u8){} }; 9]
-                let terrain = gather_block{ ck, p, out = buf[..] }
-                let s = nav::find_nearest{ set = ck.set, terrain, pos = p, radius = 8.0 } ifnull { missed = missed + 1; continue }
-                moved = @max(moved, world::measure_distance{ a = s.pos, b = p })
-                check_point{ ck, p = s.pos, exact = true, t = &snapped }
+                let terrain = gather_block{ ck, pos, out = buf[..] }
+                let s = nav::find_nearest{ set = ck.set, terrain, pos, radius = 8.0 } ifnull { missed = missed + 1; continue }
+                moved = @max(moved, world::measure_distance{ a = s.pos, b = pos })
+                check_point{ ck, s.pos, exact = true, t = &snapped }
             }
         }
         let mut line = utf8::builder{ realloc = heap::alloc, heap }
@@ -660,16 +660,16 @@ namespace navtool {
         defer list::free{ list = &path }
         // The mine: from the pad outside its mouth to the chamber's middle.
         let t0 = clock::read_monotonic{ &clock }
-        let a = try nav::find_path{ set = &ck.set, terrain, from = with_ground{ ck, p = world::Pos{ cx = -1, cy = 0, x = 92.0, y = 42.0, z = 0.0 } }, to = with_ground{ ck, p = world::Pos{ cx = -1, cy = 0, x = 48.0, y = 44.0, z = 0.0 } }, snap = 2.0, out = &path }
+        let a = try nav::find_path{ set = &ck.set, terrain, from = with_ground{ ck, pos = world::Pos{ cx = -1, cy = 0, x = 92.0, y = 42.0, z = 0.0 } }, to = with_ground{ ck, pos = world::Pos{ cx = -1, cy = 0, x = 48.0, y = 44.0, z = 0.0 } }, snap = 2.0, out = &path }
         let mine_ms = read_ms{ &clock, since = t0 }
         let mut mine = Tally{ .. }
         check_path{ ck, path = list::items{ list = path }, t = &mine }
         let mine_end = list::items{ list = path }[list::items{ list = path }.len - 1]
-        let roofed = is_roofed{ ck, p = mine_end }
+        let roofed = is_roofed{ ck, pos = mine_end }
         let in_chamber = mine_end.cx == -1 and mine_end.x > 43.0 and mine_end.x < 53.0 and mine_end.y > 39.0 and mine_end.y < 49.0
         let mine_len = a.length
         // The cabin: from the start to its hearth, its door wall crossed within the opening.
-        let b = try nav::find_path{ set = &ck.set, terrain, from = with_ground{ ck, p = world::Pos{ cx = 0, cy = 0, x = 24.0, y = 12.0, z = 0.0 } }, to = with_ground{ ck, p = world::Pos{ cx = 0, cy = 0, x = 50.27, y = 39.93, z = 0.0 } }, snap = 2.0, out = &path }
+        let b = try nav::find_path{ set = &ck.set, terrain, from = with_ground{ ck, pos = world::Pos{ cx = 0, cy = 0, x = 24.0, y = 12.0, z = 0.0 } }, to = with_ground{ ck, pos = world::Pos{ cx = 0, cy = 0, x = 50.27, y = 39.93, z = 0.0 } }, snap = 2.0, out = &path }
         let mut cabin = Tally{ .. }
         check_path{ ck, path = list::items{ list = path }, t = &cabin }
         let door_y = find_door_crossing{ path = list::items{ list = path } }
@@ -684,8 +684,8 @@ namespace navtool {
     }
 
     // Whether a shape's underside is over p's head (p under a roof).
-    fn is_roofed { ck: Checker, p: world::Pos } -> bool {
-        let q = world::normalize_pos{ p }
+    fn is_roofed { ck: Checker, pos: world::Pos } -> bool {
+        let q = world::normalize_pos{ pos }
         for s in get_cell_solids{ ck, cx = q.cx, cy = q.cy } {
             let c = nav::cross_solid{ s, x = q.x, y = q.y } ifnull { continue }
             if c.lo > q.z + 1.8 and c.lo < q.z + 6.0 { return true }
@@ -699,8 +699,8 @@ namespace navtool {
         let c = libm::cosf{ x = 2.3561945 }
         let s = libm::sinf{ x = 2.3561945 }
         for k in 1..path.len {
-            let a = world::to_local{ p = path[k - 1], cx = 0, cy = 0 }
-            let b = world::to_local{ p = path[k], cx = 0, cy = 0 }
+            let a = world::to_local{ pos = path[k - 1], cx = 0, cy = 0 }
+            let b = world::to_local{ pos = path[k], cx = 0, cy = 0 }
             // Into the cabin's frame: rotate by +135 degrees (the inverse of its -135).
             let ax = (a.x - 48.5) * c - (a.y - 40.0) * s
             let ay = (a.x - 48.5) * s + (a.y - 40.0) * c
@@ -725,17 +725,17 @@ namespace navtool {
                 let name = data::unpack_string{ v } ifnull { return navin::bad_input{ what = "scenario actions are strings" } }
                 actions = actions | (nav::find_action{ name } ifnull { return navin::bad_input{ what = "a scenario action is lean, sit, warm_hands or sell" } })
             }
-            try list::push{ list = &points, item = nav::ScenarioPoint{ id = @as(u64, rec.id), pos = world::normalize_pos{ p = try data::get_pos{ rec, field = "pos" } }, facing = try data::get_f32{ rec, field = "facing" }, actions } }
+            try list::push{ list = &points, item = nav::ScenarioPoint{ id = @as(u64, rec.id), pos = world::normalize_pos{ pos = try data::get_pos{ rec, field = "pos" } }, facing = try data::get_f32{ rec, field = "facing" }, actions } }
         }
         let ps = list::items{ list = points }
         let mut on: u32 = 0
         let mut buf: [9]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = slice::empty(u16){}, materials = slice::empty(u8){} }; 9]
         let mut tally = Tally{ .. }
         for p in ps {
-            let terrain = gather_block{ ck, p = p.pos, out = buf[..] }
+            let terrain = gather_block{ ck, p.pos, out = buf[..] }
             if nav::check_scenario{ set = ck.set, terrain, point = p } is some{ value = np } {
                 on = on + 1
-                check_point{ ck, p = np.pos, exact = true, t = &tally }
+                check_point{ ck, np.pos, exact = true, t = &tally }
             }
         }
         // Near the fire, free, warming hands: one taken.
@@ -748,7 +748,7 @@ namespace navtool {
         // Control: the first point moved into the campfire.
         let mut bad = if ps.len > 0 { ps[0] } else { nav::ScenarioPoint{ id = 0, pos = fire, facing = 0.0, actions = 0 } }
         bad.pos = fire
-        let terrain = gather_block{ ck, p = fire, out = buf[..] }
+        let terrain = gather_block{ ck, pos = fire, out = buf[..] }
         let ctl = nav::check_scenario{ set = ck.set, terrain, point = bad }
         let mut line = utf8::builder{ realloc = heap::alloc, heap }
         defer utf8::free{ b = &line }
@@ -765,9 +765,9 @@ namespace navtool {
         let terrain = make_world_terrain{ w }
         let mut path = list::new(world::Pos){ realloc = heap::alloc, heap }
         defer list::free{ list = &path }
-        let near_a = with_ground{ ck, p = world::Pos{ cx = 0, cy = 0, x = 24.0, y = 12.0, z = 0.0 } }
-        let near_b = with_ground{ ck, p = world::Pos{ cx = 0, cy = 0, x = 50.27, y = 39.93, z = 0.0 } }
-        let mid_b = with_ground{ ck, p = world::Pos{ cx = -1, cy = 0, x = 48.0, y = 44.0, z = 0.0 } }
+        let near_a = with_ground{ ck, pos = world::Pos{ cx = 0, cy = 0, x = 24.0, y = 12.0, z = 0.0 } }
+        let near_b = with_ground{ ck, pos = world::Pos{ cx = 0, cy = 0, x = 50.27, y = 39.93, z = 0.0 } }
+        let mid_b = with_ground{ ck, pos = world::Pos{ cx = -1, cy = 0, x = 48.0, y = 44.0, z = 0.0 } }
         let mut best: [3]f64 = [1e30, 1e30, 1e30]
         let mut lens: [3]f32 = [0.0, 0.0, 0.0]
         let mut found = true

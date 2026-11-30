@@ -22,14 +22,14 @@ namespace rvk {
     }
 
     fn create_vis_pyramid { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
-        let mut g = b.gpu
-        b.vis.pyramid.pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/pyramid.comp.spv", layout = b.vis.layout }
+        let mut vk = b.gpu
+        b.vis.pyramid.pipeline = try create_compute_pipeline{ &vk, &fs, heap = &b.heap, &b.d, dir, name = "vis/pyramid.comp.spv", layout = b.vis.layout }
     }
 
     // The pyramid for the current output size; its contents start undefined (no history).
     fn create_pyramid_image { mut b: Backend } -> ! {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         let p = &b.vis.pyramid
         p.width = (b.vis.width + 1) / 2
         p.height = (b.vis.height + 1) / 2
@@ -41,22 +41,22 @@ namespace rvk {
             h = (h + 1) / 2
             levels = levels + 1
         }
-        p.image = try create_image{ vkc = &g, d, width = round_up_to_power_of_two{ n = p.width }, height = round_up_to_power_of_two{ n = p.height }, format = vk::FORMAT_R32_SFLOAT,
+        p.image = try create_image{ &vk, d, width = round_up_to_power_of_two{ n = p.width }, height = round_up_to_power_of_two{ n = p.height }, format = vk::FORMAT_R32_SFLOAT,
             usage = vk::IMAGE_USAGE_STORAGE | vk::IMAGE_USAGE_SAMPLED, aspect = vk::IMAGE_ASPECT_COLOR, levels }
         for i in 0..levels {
             let info = vk::ImageViewCreateInfo{
                 image = p.image.image, format = vk::FORMAT_R32_SFLOAT,
                 subresource_range = vk::ImageSubresourceRange{ base_mip_level = i, level_count = 1, .. }, ..
             }
-            try vk::check{ call = "vkCreateImageView", result = vk::vkCreateImageView{ vk = &g, device = d.device, create_info = &info, allocator = null, view = &p.views[i] } }
+            try vk::check{ call = "vkCreateImageView", result = vk::vkCreateImageView{ &vk, device = d.device, create_info = &info, allocator = null, view = &p.views[i] } }
         }
-        let cmd = try begin_once{ vkc = &g, d }
-        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+        let cmd = try begin_once{ &vk, d }
+        record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
             image = p.image.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
             src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
             dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE, ..
         } }
-        try end_once{ vkc = &g, d }
+        try end_once{ &vk, d }
     }
 
     fn round_up_to_power_of_two { n: u32 } -> u32 {
@@ -66,31 +66,31 @@ namespace rvk {
     }
 
     fn destroy_pyramid_image { mut b: Backend } {
-        let mut g = b.gpu
-        let d = &b.dev
+        let mut vk = b.gpu
+        let d = &b.d
         let p = &b.vis.pyramid
         for &v in p.views {
-            if v != 0 { vk::vkDestroyImageView{ vk = &g, device = d.device, view = v, allocator = null } }
+            if v != 0 { vk::vkDestroyImageView{ &vk, device = d.device, view = v, allocator = null } }
             v = 0
         }
-        destroy_image{ vkc = &g, d, im = p.image }
+        destroy_image{ &vk, d, im = p.image }
         p.image = Image{ .. }
     }
 
     fn destroy_vis_pyramid { mut b: Backend } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         destroy_pyramid_image{ &b }
-        if b.vis.pyramid.pipeline != 0 { vk::vkDestroyPipeline{ vk = &g, device = b.dev.device, pipeline = b.vis.pyramid.pipeline, allocator = null } }
+        if b.vis.pyramid.pipeline != 0 { vk::vkDestroyPipeline{ &vk, device = b.d.device, pipeline = b.vis.pyramid.pipeline, allocator = null } }
     }
 
     // Builds every level from `depth` (in SHADER_READ_ONLY), one dispatch each; its writes are
     // made visible to the compute passes after it.
     fn record_pyramid { mut b: Backend, cmd: u64, set: u64 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let p = b.vis.pyramid
         // The cull passes before this one read the levels about to be rewritten.
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_NONE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_NONE,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_WRITE,
         }
         bind_vis_compute{ &b, cmd, pipeline = p.pipeline, set }
@@ -100,9 +100,9 @@ namespace rvk {
             let dw = (sw + 1) / 2
             let dh = (sh + 1) / 2
             push_vis{ &b, cmd, args = [level, sw, sh, 0] }
-            vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (dw + 7) / 8, group_count_y = (dh + 7) / 8, group_count_z = 1 }
+            vk::vkCmdDispatch{ &vk, cmd, group_count_x = (dw + 7) / 8, group_count_y = (dh + 7) / 8, group_count_z = 1 }
             record_memory_barrier{
-                vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
+                &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
                 dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ,
             }
             sw = dw

@@ -110,7 +110,7 @@ namespace view {
     }
 
     fn run_view_builder { mut mem: Mem, mut threads: Threads, mut clock: Clock, shared: *mut ViewBuilder } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let s = shared
         mutex::lock{ mutex = &s.lock }
         defer {
@@ -125,7 +125,7 @@ namespace view {
                 continue
             }
             mutex::unlock{ mutex = &s.lock }
-            run_view_job{ &h, &clock, job }
+            run_view_job{ &heap, &clock, job }
             mutex::lock{ mutex = &s.lock }
             job.state = JOB_DONE
             s.ran = s.ran + 1
@@ -183,47 +183,47 @@ namespace view {
 
     // ---- the jobs (pure: only the job's own memory)
 
-    fn run_view_job { mut h: heap::Heap, mut clock: Clock, job: *mut ViewJob } {
+    fn run_view_job { mut heap: heap::Heap, mut clock: Clock, job: *mut ViewJob } {
         let t0 = clock::read_monotonic{ &clock }
         if job.kind == JOB_NODE_MESH {
-            if build_node_mesh{ &h, job } is err { job.failed = true }
+            if build_node_mesh{ &heap, job } is err { job.failed = true }
         } else if job.kind == JOB_NODE_COLOR {
-            if build_node_color{ &h, job } is err { job.failed = true }
+            if build_node_color{ &heap, job } is err { job.failed = true }
         } else if job.kind == JOB_NEAR {
-            if build_near_cell{ &h, job } is err { job.failed = true }
+            if build_near_cell{ &heap, job } is err { job.failed = true }
         } else {
-            if build_cell_scatter{ &h, job } is err { job.failed = true }
+            if build_cell_scatter{ &heap, job } is err { job.failed = true }
         }
         job.ns = clock::read_monotonic{ &clock } - t0
     }
 
     // A node's mesh at NODE_STRIDE with skirts, built; its error against its own tile.
-    fn build_node_mesh { mut h: heap::Heap, job: *mut ViewJob } -> ! {
+    fn build_node_mesh { mut heap: heap::Heap, job: *mut ViewJob } -> ! {
         let n = @as(usize, render::TERRAIN_TILE_SAMPLES)
-        let tile = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
-        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = tile, count = 0 }
+        let tile = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, &heap, count = n * n }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, &heap, mem = tile, count = 0 }
         let samples = terrain::view_u16{ bytes = job.heights }
         if samples.len < n * n { return terrain::bad_world{ what = "a node's heights are short" } }
         let range = job.max_z - job.min_z
         for k in 0..n * n { tile[k] = job.min_z + range * @as(f32, samples[k]) / 65535.0 }
         let mesh = try render::make_terrain_tile_mesh(heap::Heap){
-            realloc = heap::alloc, heap = &h, heights = tile, apron = 0, side = render::find_node_side{ level = job.level }, stride = job.stride, skirt = job.skirt,
+            realloc = heap::alloc, &heap, heights = tile, apron = 0, side = render::find_node_side{ level = job.level }, stride = job.stride, skirt = job.skirt,
         }
-        defer render::free_terrain_tile_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, mesh }
+        defer render::free_terrain_tile_mesh(heap::Heap){ realloc = heap::alloc, &heap, mesh }
         let sections: [1]render::MeshSection = [render::MeshSection{ first_index = 0, index_count = @as(u32, mesh.indices.len), material = render::DEFAULT_MATERIAL }]
-        job.built = try render::build_mesh{ heap = &h, mesh = render::view_terrain_tile_mesh{ mesh, sections = sections[..] } }
+        job.built = try render::build_mesh{ &heap, mesh = render::view_terrain_tile_mesh{ mesh, sections = sections[..] } }
         job.error = render::measure_tile_error{ heights = tile, apron = 0, stride = NODE_STRIDE, step = 2 }
     }
 
     // A far colour's mip chain (box filtered in its stored sRGB values: a far tile's colours vary
     // little, and the terrain tool filtered each sample in linear light already).
-    fn build_node_color { mut h: heap::Heap, job: *mut ViewJob } -> ! {
+    fn build_node_color { mut heap: heap::Heap, job: *mut ViewJob } -> ! {
         let full = render::TERRAIN_TILE_SAMPLES
         if job.color.len < @as(usize, full * full * 4) { return terrain::bad_world{ what = "a node's far colour is short" } }
         let side = COLOR_SIDE
         let mut w = side
         for l in 0..COLOR_LEVELS {
-            job.levels[l] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, w * w * 4) }
+            job.levels[l] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, w * w * 4) }
             w = @max(w / 2, 1)
         }
         // Texel (k, l) at the tile's sample (2k, 2l): a 1 2 1 tent each way.
@@ -272,23 +272,23 @@ namespace view {
     // A near cell: its mesh as the valley's cells were drawn (terrain::build_cell_mesh: the
     // neighbours give the edges' normals and colours), UVs cell-local meters, built; its index
     // map with the apron (the neighbours' samples; the world's edge repeated).
-    fn build_near_cell { mut h: heap::Heap, job: *mut ViewJob } -> ! {
+    fn build_near_cell { mut heap: heap::Heap, job: *mut ViewJob } -> ! {
         let terrain = world::Terrain{ fields = job.fields[..job.field_count] }
         let own = world::find_field{ terrain, cx = job.cx, cy = job.cy } ifnull { return terrain::no_cell{ cx = job.cx, cy = job.cy } }
-        let mesh = try terrain::build_cell_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, terrain, field = own }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh }
-        let uvs = try terrain::build_cell_uvs(heap::Heap){ realloc = heap::alloc, heap = &h }
-        defer _ = alloc::resize(math::Vec2, heap::Heap){ realloc = heap::alloc, heap = &h, mem = uvs, count = 0 }
+        let mesh = try terrain::build_cell_mesh(heap::Heap){ realloc = heap::alloc, &heap, terrain, field = own }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh }
+        let uvs = try terrain::build_cell_uvs(heap::Heap){ realloc = heap::alloc, &heap }
+        defer _ = alloc::resize(math::Vec2, heap::Heap){ realloc = heap::alloc, &heap, mem = uvs, count = 0 }
         let sections: [1]render::MeshSection = [render::MeshSection{ first_index = 0, index_count = @as(u32, mesh.indices.len), material = render::DEFAULT_MATERIAL }]
-        job.built = try render::build_mesh{ heap = &h, mesh = render::MeshData{ vertices = mesh.vertices, indices = mesh.indices, uvs, sections = sections[..], .. } }
-        job.index_map = try build_view_index_map{ &h, terrain, blends = job.blends[..job.field_count], cx = job.cx, cy = job.cy }
+        job.built = try render::build_mesh{ &heap, mesh = render::MeshData{ vertices = mesh.vertices, indices = mesh.indices, uvs, sections = sections[..], .. } }
+        job.index_map = try build_view_index_map{ &heap, terrain, blends = job.blends[..job.field_count], cx = job.cx, cy = job.cy }
     }
 
     // terrain::build_index_map's texels (index.ctx) from the job's fields and blend tiles (RG8: R
     // the second material, G its share).
-    fn build_view_index_map { mut h: heap::Heap, terrain: world::Terrain, blends: [][]u8, cx: i32, cy: i32 } -> ![]mut u8 {
+    fn build_view_index_map { mut heap: heap::Heap, terrain: world::Terrain, blends: [][]u8, cx: i32, cy: i32 } -> ![]mut u8 {
         let side = @as(usize, terrain::find_index_map_side{})
-        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = side * side * 4 }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = side * side * 4 }
         let apron = @as(i64, terrain::INDEX_APRON)
         let gi0 = @as(i64, cx) * world::TERRAIN_STEPS - apron
         let gj0 = @as(i64, cy) * world::TERRAIN_STEPS - apron
@@ -319,12 +319,12 @@ namespace view {
 
     // A cell's scatter, as the simulation's ring expands it (terrain::expand_cell: the same
     // instances on any thread, in any order of cells).
-    fn build_cell_scatter { mut h: heap::Heap, job: *mut ViewJob } -> ! {
+    fn build_cell_scatter { mut heap: heap::Heap, job: *mut ViewJob } -> ! {
         let rules = job.rules ifnull { return }
         let terrain = world::Terrain{ fields = job.fields[..job.field_count] }
-        let scratch = try alloc::make(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, heap = &h, count = @max(job.capacity, 1) }
-        defer _ = alloc::resize(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, heap = &h, mem = scratch, count = 0 }
-        job.placements = try alloc::make(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap = &h, count = @max(job.capacity, 1) }
+        let scratch = try alloc::make(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, &heap, count = @max(job.capacity, 1) }
+        defer _ = alloc::resize(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, &heap, mem = scratch, count = 0 }
+        job.placements = try alloc::make(terrain::Placement, heap::Heap){ realloc = heap::alloc, &heap, count = @max(job.capacity, 1) }
         job.placed = terrain::expand_cell{ rules, terrain, scratch, into = job.placements }
     }
 }

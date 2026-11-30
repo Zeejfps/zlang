@@ -79,7 +79,7 @@ namespace view {
     struct ModelStream {
         heap: *mut heap::Heap,
         reader: *mut stream::Reader,
-        manager: stream::Manager,
+        m: stream::Manager,
         config: ModelConfig,
         units: []mut ModelUnit,
         cells: list::List(CellModels, heap::Heap),
@@ -109,7 +109,7 @@ namespace view {
         let infos = list::items{ list = assets.model_infos }
         let ms = try alloc::new(ModelStream, heap::Heap){ realloc = heap::alloc, heap, value = ModelStream{
             heap, reader,
-            manager = stream::new_manager{ heap, config = stream::ManagerConfig{ budget = config.budget, evict = config.evict, trace = false, name = "models", .. } },
+            m = stream::new_manager{ heap, config = stream::ManagerConfig{ budget = config.budget, evict = config.evict, trace = false, name = "models", .. } },
             config,
             units = try alloc::make(ModelUnit, heap::Heap){ realloc = heap::alloc, heap, count = infos.len },
             cells = list::new(CellModels){ realloc = heap::alloc, heap },
@@ -136,12 +136,12 @@ namespace view {
             }
             for k in 0..@as(usize, info.level_count) {
                 let l = info.levels[k]
-                let id = try stream::declare{ m = &ms.manager, key = stream::AssetKey{ kind = MODEL_KIND, detail = @as(u8, k), id = @as(u64, info.mesh_def) },
+                let id = try stream::declare{ &ms.m, key = stream::AssetKey{ kind = MODEL_KIND, detail = @as(u8, k), id = @as(u64, info.mesh_def) },
                     source = stream::Source{ file, offset = @as(u64, l.offset), length = l.bytes }, class = stream::Class::render }
                 u.assets[k] = id
                 try map::put{ m = &ms.refs, key = id.index, value = @as(u32, i) * 4 + @as(u32, k) }
             }
-            if u.pinned { stream::pin{ m = &ms.manager, id = u.assets[0] } }
+            if u.pinned { stream::pin{ &ms.m, id = u.assets[0] } }
             ms.units[i] = u
             try map::put{ m = &ms.by_def, key = info.mesh_def, value = @as(u32, i) }
         }
@@ -193,7 +193,7 @@ namespace view {
         // Cells: their scatter detail within SCATTER_RING; one ring out, a wish at the coarsest, while
         // the held set leaves a quarter of the budget (wishes past it only churn: read, evicted, wished).
         let all_units = list::items{ list = ms.cell_units }
-        let wish = ms.config.prefetch and stream::count_held_bytes{ m = ms.manager } < ms.config.budget / 4 * 3
+        let wish = ms.config.prefetch and stream::count_held_bytes{ ms.m } < ms.config.budget / 4 * 3
         for c in list::items{ list = ms.cells } {
             let d = @max(abs_i32{ x = c.cx - eye.cx }, abs_i32{ x = c.cy - eye.cy })
             if d > SCATTER_RING + 1 { continue }
@@ -203,7 +203,7 @@ namespace view {
                 let level = @min(@as(usize, if is_forced{ ms = ms.*, u = u.* } { @as(u8, ms.config.force_level) } else { lod }), @as(usize, u.info.level_count) - 1)
                 if d > SCATTER_RING {
                     if not wish { continue }
-                    stream::prefetch{ m = &ms.manager, id = u.assets[level], distance = @as(f32, d) * 128.0, visible = false }
+                    stream::prefetch{ &ms.m, id = u.assets[level], distance = @as(f32, d) * 128.0, visible = false }
                 } else {
                     u.users[level] = u.users[level] + 1
                 }
@@ -236,16 +236,16 @@ namespace view {
             }
             for k in 0..@as(usize, u.info.level_count) {
                 while u.held[k] < want[k] {
-                    stream::acquire{ m = &ms.manager, id = u.assets[k] }
+                    stream::acquire{ &ms.m, id = u.assets[k] }
                     u.held[k] = u.held[k] + 1
                 }
                 while u.held[k] > want[k] {
-                    stream::release{ m = &ms.manager, id = u.assets[k] }
+                    stream::release{ &ms.m, id = u.assets[k] }
                     u.held[k] = u.held[k] - 1
                 }
             }
         }
-        try stream::update{ m = &ms.manager, reader = ms.reader }
+        try stream::update{ &ms.m, reader = ms.reader }
         try drain_model_events{ ms, &r, assets }
         // Freed meshes a group named: retried until it lets go.
         let mut kept: usize = 0
@@ -332,7 +332,7 @@ namespace view {
     // is freed (or deferred while a group names it).
     fn drain_model_events { ms: *mut ModelStream, mut r: render::Renderer, assets: Assets } -> ! {
         while true {
-            let e = stream::next_event{ m = &ms.manager } ifnull { break }
+            let e = stream::next_event{ &ms.m } ifnull { break }
             match e {
                 loaded{ id, bytes } => {
                     ms.stats.loads = ms.stats.loads + 1
@@ -344,7 +344,7 @@ namespace view {
                     let built = try read_built_mesh{ bytes, materials, heap = ms.heap }
                     let mesh = try render::queue_built_mesh{ &r, mesh = built }
                     u.meshes[level] = mesh
-                    stream::confirm_resident{ m = &ms.manager, id, resident_bytes = render::find_mesh_bytes{ r, id = mesh }, keep_bytes = false }
+                    stream::confirm_resident{ &ms.m, id, resident_bytes = render::find_mesh_bytes{ r, id = mesh }, keep_bytes = false }
                 }
                 evict{ id } => {
                     ms.stats.evictions = ms.stats.evictions + 1
@@ -444,7 +444,7 @@ namespace view {
     fn print_model_stats { mut io: Io, assets: Assets } {
         let ms = assets.models ifnull { return }
         let s = ms.stats
-        let st = stream::get_stats{ m = ms.manager }
+        let st = stream::get_stats{ ms.m }
         io::print_fmt{ &io, text = @fmt("models: stream: {} frames; peak {} of {} B budget; {} loads (L0 {} L1 {} L2 {} L3 {}), {} evictions; referenced evicted {}; over budget {}; failed {}; frames with a hole {} (most {} models, {} frames in a row); deferred frees most {}; update longest {:.2} ms\n",
             s.frames, st.peak, ms.config.budget, s.loads, s.level_loads[0], s.level_loads[1], s.level_loads[2], s.level_loads[3], s.evictions,
             s.referenced_evicted, s.over_budget, s.failed, s.hole_frames, s.holes_most, s.hole_run_most, s.deferred_most, s.update_ms_most) }
@@ -462,18 +462,18 @@ namespace view {
     fn write_model_trace_line { ms: *mut ModelStream, assets: Assets, r: render::Renderer, tick: u64, eye: world::Pos, update_ms: f64 } -> ! {
         let mut ready: [4]u32 = [0, 0, 0, 0]
         for u in ms.units { for k in 0..4 { if is_level_ready{ u, r, level = k } { ready[k] = ready[k] + 1 } } }
-        let model_resident = stream::get_resident{ m = ms.manager }
+        let model_resident = stream::get_resident{ ms.m }
         let mut terrain_resident: u64 = 0
         let mut terrain_budget: u64 = 0
         if assets.stream is some{ value = vs } {
-            terrain_resident = stream::get_resident{ m = vs.manager }
+            terrain_resident = stream::get_resident{ vs.m }
             terrain_budget = vs.config.budget
         }
         try utf8::push_fmt{ b = &ms.trace, text = @fmt("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{}\n",
-            ms.frame, tick, eye.cx, eye.cy, model_resident, stream::get_stats{ m = ms.manager }.peak, ms.config.budget,
+            ms.frame, tick, eye.cx, eye.cy, model_resident, stream::get_stats{ ms.m }.peak, ms.config.budget,
             terrain_resident, terrain_budget, model_resident + terrain_resident, ms.config.budget + terrain_budget,
             ms.stats.loads, ms.stats.evictions, ms.stats.wanted, ms.stats.missing, ms.stats.holes_now, ms.stats.deferred,
-            ready[0], ready[1], ready[2], ready[3], update_ms, stream::count_held_bytes{ m = ms.manager }) }
+            ready[0], ready[1], ready[2], ready[3], update_ms, stream::count_held_bytes{ ms.m }) }
     }
 
     fn write_model_trace { mut fs: Fs, assets: Assets, path: []u8 } -> ! {
@@ -490,13 +490,13 @@ namespace view {
             let u = &ms.units[i]
             for k in 0..@as(usize, u.info.level_count) {
                 while u.held[k] > 0 {
-                    stream::release{ m = &ms.manager, id = u.assets[k] }
+                    stream::release{ &ms.m, id = u.assets[k] }
                     u.held[k] = u.held[k] - 1
                 }
             }
-            if u.pinned { stream::unpin{ m = &ms.manager, id = u.assets[0] } }
+            if u.pinned { stream::unpin{ &ms.m, id = u.assets[0] } }
         }
-        try stream::close_manager{ m = &ms.manager, reader = ms.reader }
+        try stream::close_manager{ &ms.m, reader = ms.reader }
     }
 
     fn free_model_stream { ms: *mut ModelStream } {

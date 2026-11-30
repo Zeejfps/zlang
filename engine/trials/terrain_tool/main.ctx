@@ -128,11 +128,11 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, args: Args } -
 
 fn build_valley_tiles { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     let out_dir: []u8 = if args.len > 0 { args[0] } else { "engine/slice/content/terrain" }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     fs::make_dir{ &fs, path = out_dir } iferr err{ error } {
         if not (error is fs::exists) { return error }
     }
-    let mut f = try valley::make_field(heap::Heap){ realloc = heap::alloc, heap = &h }
+    let mut f = try valley::make_field(heap::Heap){ realloc = heap::alloc, &heap }
     let mut line: [256]valley::V2
     let mut profile: [256]f32
     let layout = build_valley{ &f, &line, &profile }
@@ -143,9 +143,9 @@ fn build_valley_tiles { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i
     if lo < MIN_Z or hi > MAX_Z { io::print_fmt{ &io, text = @fmt("terrain_tool: warning: heights {} .. {} leave the range {} .. {}\n", lo, hi, MIN_Z, MAX_Z) } }
 
     let n = @as(usize, world::TERRAIN_SAMPLES)
-    let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
-    let materials = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
-    let blend = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
+    let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, &heap, count = n * n }
+    let materials = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = n * n }
+    let blend = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, &heap, count = n * n }
     for cy in -1..1 {
         for cx in -1..1 {
             // PNG rows run north to south: file row r is the cell's sample row j = 256 - r.
@@ -160,25 +160,25 @@ fn build_valley_tiles { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i
                     blend[r * n + i] = (@as(u16, f.second[gj * valley::SIDE + gi]) << 8) | @as(u16, f.share[gj * valley::SIDE + gi])
                 }
             }
-            let mut name = utf8::builder{ realloc = heap::alloc, heap = &h }
+            let mut name = utf8::builder{ realloc = heap::alloc, &heap }
             defer utf8::free{ b = &name }
             try utf8::push_fmt{ b = &name, text = @fmt("{}/cell_{}_{}.heights.png", out_dir, cx, cy) }
-            try png::save_gray16(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = name }.bytes, width = 257, height = 257, pixels = heights }
-            let mut mname = utf8::builder{ realloc = heap::alloc, heap = &h }
+            try png::save_gray16(heap::Heap){ &fs, realloc = heap::alloc, &heap, path = utf8::view{ b = name }.bytes, width = 257, height = 257, pixels = heights }
+            let mut mname = utf8::builder{ realloc = heap::alloc, &heap }
             defer utf8::free{ b = &mname }
             try utf8::push_fmt{ b = &mname, text = @fmt("{}/cell_{}_{}.materials.png", out_dir, cx, cy) }
-            try png::save_gray8(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = mname }.bytes, width = 257, height = 257, pixels = materials }
-            let mut bname = utf8::builder{ realloc = heap::alloc, heap = &h }
+            try png::save_gray8(heap::Heap){ &fs, realloc = heap::alloc, &heap, path = utf8::view{ b = mname }.bytes, width = 257, height = 257, pixels = materials }
+            let mut bname = utf8::builder{ realloc = heap::alloc, &heap }
             defer utf8::free{ b = &bname }
             try utf8::push_fmt{ b = &bname, text = @fmt("{}/cell_{}_{}.blend.png", out_dir, cx, cy) }
-            try png::save_gray16(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = bname }.bytes, width = 257, height = 257, pixels = blend }
+            try png::save_gray16(heap::Heap){ &fs, realloc = heap::alloc, &heap, path = utf8::view{ b = bname }.bytes, width = 257, height = 257, pixels = blend }
         }
     }
 
-    let mut text = utf8::builder{ realloc = heap::alloc, heap = &h }
+    let mut text = utf8::builder{ realloc = heap::alloc, &heap }
     defer utf8::free{ b = &text }
     try records::write_records{ b = &text, outpost_z = layout.outpost_z, mine_z = layout.mine_z, min_z = MIN_Z, max_z = MAX_Z }
-    let mut rec_path = utf8::builder{ realloc = heap::alloc, heap = &h }
+    let mut rec_path = utf8::builder{ realloc = heap::alloc, &heap }
     defer utf8::free{ b = &rec_path }
     try utf8::push_fmt{ b = &rec_path, text = @fmt("{}/terrain.rec", out_dir) }
     _ = try fs::write_all{ &fs, path = utf8::view{ b = rec_path }.bytes, bytes = utf8::view{ b = text }.bytes }

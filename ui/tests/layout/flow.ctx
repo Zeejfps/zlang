@@ -520,9 +520,9 @@ fn record_scene { mut io: Io, mut t: Test, mut sink: ui_rec::Sink, mut ui: ui::U
 fn shares_grow_room_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut s = try make_scene{ &heap }
-    try record_scene{ &io, &t, sink = &s.sink, ui = &s.gui, scale = 1.0, show = show_grow,
+    try record_scene{ &io, &t, sink = &s.sink, ui = &s.ui, scale = 1.0, show = show_grow,
         title = "grow: an equal split, a max with the rest shared again, a min above the share, content first, shrinking" }
-    try record_scene{ &io, &t, sink = &s.sink, ui = &s.gui, scale = 1.5, show = show_thirds, title = "three grow children share 100 at scale 1.5" }
+    try record_scene{ &io, &t, sink = &s.sink, ui = &s.ui, scale = 1.5, show = show_thirds, title = "three grow children share 100 at scale 1.5" }
     // the flow dump fit its buffer
     @expect(&t, s.sink.lost == 0)
     @expect(&t, compare_scene{ &io, &fs, &t, s, name = "flow-grow" })
@@ -532,7 +532,7 @@ fn shares_grow_room_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem
 fn divides_whole_pixels_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut s = try make_scene{ &heap }
-    try record_scene{ &io, &t, sink = &s.sink, ui = &s.gui, scale = 1.0, show = show_remainders,
+    try record_scene{ &io, &t, sink = &s.sink, ui = &s.ui, scale = 1.0, show = show_remainders,
         title = "whole pixels: 100 among three, 101 with a cap, shrinking by 20 among three, an odd spare centred, take rounds down, 100 among seven" }
     // the flow dump fit its buffer
     @expect(&t, s.sink.lost == 0)
@@ -543,7 +543,7 @@ fn divides_whole_pixels_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut
 fn takes_parts_of_the_room_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut s = try make_scene{ &heap }
-    try record_scene{ &io, &t, sink = &s.sink, ui = &s.gui, scale = 1.0, show = show_take,
+    try record_scene{ &io, &t, sink = &s.sink, ui = &s.ui, scale = 1.0, show = show_take,
         title = "take: beside fix, across the axis, past the whole, with min and max, in a fit parent, placed" }
     // the flow dump fit its buffer
     @expect(&t, s.sink.lost == 0)
@@ -554,7 +554,7 @@ fn takes_parts_of_the_room_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, 
 fn aligns_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut s = try make_scene{ &heap }
-    try record_scene{ &io, &t, sink = &s.sink, ui = &s.gui, scale = 1.0, show = show_align,
+    try record_scene{ &io, &t, sink = &s.sink, ui = &s.ui, scale = 1.0, show = show_align,
         title = "alignment: centre and end on both axes, in a row and in a column; grow leaves nothing to align" }
     // the flow dump fit its buffer
     @expect(&t, s.sink.lost == 0)
@@ -565,7 +565,7 @@ fn aligns_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } ->
 fn wraps_flow_text_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut s = try make_scene{ &heap }
-    try record_scene{ &io, &t, sink = &s.sink, ui = &s.gui, scale = 1.0, show = show_text,
+    try record_scene{ &io, &t, sink = &s.sink, ui = &s.ui, scale = 1.0, show = show_text,
         title = "wrapped text: in a fit panel, in a grow column, with a newline in a fixed width, beside a fixed sibling" }
     // the flow dump fit its buffer
     @expect(&t, s.sink.lost == 0)
@@ -576,7 +576,7 @@ fn wraps_flow_text_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem:
 fn cuts_text_with_dots_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut s = try make_scene{ &heap }
-    try record_scene{ &io, &t, sink = &s.sink, ui = &s.gui, scale = 1.0, show = show_ellipsis,
+    try record_scene{ &io, &t, sink = &s.sink, ui = &s.ui, scale = 1.0, show = show_ellipsis,
         title = "ellipsis: a short row, a row with room, a narrow column, a fixed width, clip, no room for the dots, an exact fit" }
     // the flow dump fit its buffer
     @expect(&t, s.sink.lost == 0)
@@ -587,7 +587,7 @@ fn cuts_text_with_dots_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut 
 fn overflows_from_the_start_edge_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut s = try make_scene{ &heap }
-    try record_scene{ &io, &t, sink = &s.sink, ui = &s.gui, scale = 1.0, show = show_overflow,
+    try record_scene{ &io, &t, sink = &s.sink, ui = &s.ui, scale = 1.0, show = show_overflow,
         title = "overflow starts at the start edge whatever the alignment, and leaves the parent's size alone" }
     // the flow dump fit its buffer
     @expect(&t, s.sink.lost == 0)
@@ -598,7 +598,7 @@ fn overflows_from_the_start_edge_as_the_golden { mut t: Test, mut io: Io, mut fs
 fn places_children_outside_the_flow_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut s = try make_scene{ &heap }
-    try record_scene{ &io, &t, sink = &s.sink, ui = &s.gui, scale = 1.0, show = show_placed,
+    try record_scene{ &io, &t, sink = &s.sink, ui = &s.ui, scale = 1.0, show = show_placed,
         title = "placed children and paints take no room: a fit parent keeps its size, grow siblings share as if alone" }
     // the flow dump fit its buffer
     @expect(&t, s.sink.lost == 0)
@@ -609,7 +609,7 @@ fn places_children_outside_the_flow_as_the_golden { mut t: Test, mut io: Io, mut
 fn nests_grow_rows_in_a_column_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut s = try make_scene{ &heap }
-    try record_scene{ &io, &t, sink = &s.sink, ui = &s.gui, scale = 1.0, show = show_nested,
+    try record_scene{ &io, &t, sink = &s.sink, ui = &s.ui, scale = 1.0, show = show_nested,
         title = "rows inside a column with grow at both levels" }
     // the flow dump fit its buffer
     @expect(&t, s.sink.lost == 0)
@@ -631,12 +631,12 @@ fn solves_the_same_tree_identically { mut t: Test, mut io: Io, mut mem: Mem } ->
     let again_out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 32768 }
     let mut first = ui_rec::make_sink{ bytes = first_out }
     let mut again = ui_rec::make_sink{ bytes = again_out }
-    let mut gui = try make_ui{ &heap, cap = get_small{} }
+    let mut ui = try make_ui{ &heap, cap = get_small{} }
 
-    try record_scene{ &io, &t, sink = &first, ui = &gui, scale = 1.5, title = "frame", show = show_everything }
-    try record_scene{ &io, &t, sink = &again, ui = &gui, scale = 1.0, title = "between", show = show_grow }
+    try record_scene{ &io, &t, sink = &first, &ui, scale = 1.5, title = "frame", show = show_everything }
+    try record_scene{ &io, &t, sink = &again, &ui, scale = 1.0, title = "between", show = show_grow }
     ui_rec::reset_sink{ sink = &again }
-    try record_scene{ &io, &t, sink = &again, ui = &gui, scale = 1.5, title = "frame", show = show_everything }
+    try record_scene{ &io, &t, sink = &again, &ui, scale = 1.5, title = "frame", show = show_everything }
     // the same flow tree two frames on gives a byte-identical dump
     @expect(&t, first.len > 2000 and slice::eq_bytes{ a = ui_rec::get_text{ sink = first }, b = ui_rec::get_text{ sink = again } })
 
@@ -663,104 +663,104 @@ fn has_solved { ui: ui::Ui, at: usize, x: i32, y: i32, w: i32, h: i32 } -> bool 
 #test
 fn solves_each_single_rule { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, cap = get_small{} }
+    let mut ui = try make_ui{ &heap, cap = get_small{} }
     let high = ui::fix{ size = 20.0 }
 
     // What a box's content comes to, which is what a scroll region measures its range by: a
     // column of 100 by 50 with padding 4 and gap 5 holding three children of 80 by 30 has content
     // of 80 by 30 * 3 + 2 * 5 = 100, and a scroll offset of 20 moves the children up by it.
-    start_frame{ ui = &gui, scale = 1.0 }
-    let region = begin_at{ ui = &gui, x = 0.0, y = 0.0, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 100.0 }, height = ui::fix{ size = 50.0 }, padding = pad_by{ all = 4.0 }, gap = 5.0, .. } }
-    gui.tree.elements[1].scroll_y = 20
-    add_cell{ ui = &gui, width = ui::fix{ size = 80.0 }, height = ui::fix{ size = 30.0 }, color = ACCENT }
-    add_cell{ ui = &gui, width = ui::fix{ size = 80.0 }, height = ui::fix{ size = 30.0 }, color = ACCENT }
-    add_cell{ ui = &gui, width = ui::fix{ size = 80.0 }, height = ui::fix{ size = 30.0 }, color = ACCENT }
-    ui::end{ ui = &gui, scope = region }
-    ui::end_frame{ ui = &gui }
+    start_frame{ &ui, scale = 1.0 }
+    let region = begin_at{ &ui, x = 0.0, y = 0.0, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 100.0 }, height = ui::fix{ size = 50.0 }, padding = pad_by{ all = 4.0 }, gap = 5.0, .. } }
+    ui.tree.elements[1].scroll_y = 20
+    add_cell{ &ui, width = ui::fix{ size = 80.0 }, height = ui::fix{ size = 30.0 }, color = ACCENT }
+    add_cell{ &ui, width = ui::fix{ size = 80.0 }, height = ui::fix{ size = 30.0 }, color = ACCENT }
+    add_cell{ &ui, width = ui::fix{ size = 80.0 }, height = ui::fix{ size = 30.0 }, color = ACCENT }
+    ui::end{ &ui, scope = region }
+    ui::end_frame{ &ui }
     // a box's content is what its flow children take: the largest across its axis, their sum and gaps along it
-    @expect(&t, is_clean{ ui = gui } and gui.tree.elements[1].content_w == 80 and gui.tree.elements[1].content_h == 100)
+    @expect(&t, is_clean{ ui } and ui.tree.elements[1].content_w == 80 and ui.tree.elements[1].content_h == 100)
     // children that overflow keep their sizes and are moved by the scroll offset
-    @expect(&t, has_solved{ ui = gui, at = 1, x = 0, y = 0, w = 100, h = 50 } and has_solved{ ui = gui, at = 2, x = 4, y = -16, w = 80, h = 30 } and
-        has_solved{ ui = gui, at = 4, x = 4, y = 54, w = 80, h = 30 })
+    @expect(&t, has_solved{ ui, at = 1, x = 0, y = 0, w = 100, h = 50 } and has_solved{ ui, at = 2, x = 4, y = -16, w = 80, h = 30 } and
+        has_solved{ ui, at = 4, x = 4, y = 54, w = 80, h = 30 })
 
     // The content is of the final sizes: a grow child fitted to 200 and shrunk to 60 counts as 60.
-    start_frame{ ui = &gui, scale = 1.0 }
-    let short = begin_at{ ui = &gui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 100.0 }, .. } }
-    add_holder{ ui = &gui, width = ui::GROW, content = 200.0, color = ACCENT }
-    add_cell{ ui = &gui, width = ui::fix{ size = 40.0 }, height = high, color = ACCENT }
-    ui::end{ ui = &gui, scope = short }
-    ui::end_frame{ ui = &gui }
+    start_frame{ &ui, scale = 1.0 }
+    let short = begin_at{ &ui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 100.0 }, .. } }
+    add_holder{ &ui, width = ui::GROW, content = 200.0, color = ACCENT }
+    add_cell{ &ui, width = ui::fix{ size = 40.0 }, height = high, color = ACCENT }
+    ui::end{ &ui, scope = short }
+    ui::end_frame{ &ui }
     // a box's content counts a shrunk child at the size it ended with
-    @expect(&t, gui.tree.elements[2].w == 60 and gui.tree.elements[1].content_w == 100 and gui.tree.elements[2].content_w == 200)
+    @expect(&t, ui.tree.elements[2].w == 60 and ui.tree.elements[1].content_w == 100 and ui.tree.elements[2].content_w == 200)
 
     // What a scroll region is built on: a column of 200 by 100 with a header and a footer of 20
     // and between them a region that grows both ways and holds ten rows of 30. The region is
     // fitted to its 300 of content, the column is 240 short, and the region alone gives that up:
     // it is 60 high, its rows keep their height and run past it, and its content is still 300.
-    start_frame{ ui = &gui, scale = 1.0 }
-    let window = begin_at{ ui = &gui, x = 0.0, y = 0.0, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 200.0 }, height = ui::fix{ size = 100.0 }, .. } }
-    add_cell{ ui = &gui, width = ui::GROW, height = high, color = ACCENT }
-    let rows = ui::begin_element{ ui = &gui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, clip = true, .. } }
-    for k in 0..10 { add_cell{ ui = &gui, width = ui::GROW, height = ui::fix{ size = 30.0 }, color = if k % 2 == 0 { CONTROL } else { EDGE } } }
-    ui::end{ ui = &gui, scope = rows }
-    add_cell{ ui = &gui, width = ui::GROW, height = high, color = ACCENT }
-    ui::end{ ui = &gui, scope = window }
-    ui::end_frame{ ui = &gui }
+    start_frame{ &ui, scale = 1.0 }
+    let window = begin_at{ &ui, x = 0.0, y = 0.0, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 200.0 }, height = ui::fix{ size = 100.0 }, .. } }
+    add_cell{ &ui, width = ui::GROW, height = high, color = ACCENT }
+    let rows = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, clip = true, .. } }
+    for k in 0..10 { add_cell{ &ui, width = ui::GROW, height = ui::fix{ size = 30.0 }, color = if k % 2 == 0 { CONTROL } else { EDGE } } }
+    ui::end{ &ui, scope = rows }
+    add_cell{ &ui, width = ui::GROW, height = high, color = ACCENT }
+    ui::end{ &ui, scope = window }
+    ui::end_frame{ &ui }
     // Elements: 1 the column, 2 the header, 3 the region, 4 to 13 its rows, 14 the footer.
     // a grow region between a header and a footer gets the room they leave, whatever it holds
-    @expect(&t, is_clean{ ui = gui } and has_solved{ ui = gui, at = 3, x = 0, y = 20, w = 200, h = 60 } and has_solved{ ui = gui, at = 14, x = 0, y = 80, w = 200, h = 20 })
+    @expect(&t, is_clean{ ui } and has_solved{ ui, at = 3, x = 0, y = 20, w = 200, h = 60 } and has_solved{ ui, at = 14, x = 0, y = 80, w = 200, h = 20 })
     // its content keeps its size, runs past it and is measured whole
-    @expect(&t, gui.tree.elements[3].content_h == 300 and gui.tree.elements[3].content_w == 200 and
-        has_solved{ ui = gui, at = 13, x = 0, y = 290, w = 200, h = 30 })
+    @expect(&t, ui.tree.elements[3].content_h == 300 and ui.tree.elements[3].content_w == 200 and
+        has_solved{ ui, at = 13, x = 0, y = 290, w = 200, h = 30 })
 
     // A FIT parent has no spare room. Along its axis a grow child keeps the size it was fitted
     // to; across it a grow child fills the parent, which is as large as the largest sibling.
-    start_frame{ ui = &gui, scale = 1.0 }
-    let fitted = begin_at{ ui = &gui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ .. } }
-    add_holder{ ui = &gui, width = ui::GROW, content = 30.0, color = ACCENT }
-    add_cell{ ui = &gui, width = ui::fix{ size = 50.0 }, height = ui::fix{ size = 40.0 }, color = ACCENT }
-    add_cell{ ui = &gui, width = ui::fix{ size = 10.0 }, height = ui::GROW, color = ACCENT }
-    ui::end{ ui = &gui, scope = fitted }
-    ui::end_frame{ ui = &gui }
+    start_frame{ &ui, scale = 1.0 }
+    let fitted = begin_at{ &ui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ .. } }
+    add_holder{ &ui, width = ui::GROW, content = 30.0, color = ACCENT }
+    add_cell{ &ui, width = ui::fix{ size = 50.0 }, height = ui::fix{ size = 40.0 }, color = ACCENT }
+    add_cell{ &ui, width = ui::fix{ size = 10.0 }, height = ui::GROW, color = ACCENT }
+    ui::end{ &ui, scope = fitted }
+    ui::end_frame{ &ui }
     // a fit row is as wide as its children and as high as the highest
-    @expect(&t, has_solved{ ui = gui, at = 1, x = 0, y = 0, w = 90, h = 40 })
+    @expect(&t, has_solved{ ui, at = 1, x = 0, y = 0, w = 90, h = 40 })
     // a grow child along a fit parent's axis keeps its fitted size
-    @expect(&t, has_solved{ ui = gui, at = 2, x = 0, y = 0, w = 30, h = 20 })
+    @expect(&t, has_solved{ ui, at = 2, x = 0, y = 0, w = 30, h = 20 })
     // a grow child across a fit parent's axis fills it: as high as the highest sibling
-    @expect(&t, has_solved{ ui = gui, at = 5, x = 80, y = 0, w = 10, h = 40 })
+    @expect(&t, has_solved{ ui, at = 5, x = 80, y = 0, w = 10, h = 40 })
 
     // min wins over max, and a child held by its min takes no share.
-    start_frame{ ui = &gui, scale = 1.0 }
-    let limits = begin_at{ ui = &gui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 300.0 }, .. } }
-    add_cell{ ui = &gui, width = grow_within{ min = 80.0, max = 40.0 }, height = high, color = ACCENT }
-    add_cell{ ui = &gui, width = ui::GROW, height = high, color = ACCENT }
-    add_cell{ ui = &gui, width = ui::Size{ min = 30.0, max = 10.0, .. }, height = high, color = ACCENT }
-    add_cell{ ui = &gui, width = take_within{ part = 0.5, min = 20.0, max = 5.0 }, height = high, color = ACCENT }
-    ui::end{ ui = &gui, scope = limits }
-    ui::end_frame{ ui = &gui }
+    start_frame{ &ui, scale = 1.0 }
+    let limits = begin_at{ &ui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 300.0 }, .. } }
+    add_cell{ &ui, width = grow_within{ min = 80.0, max = 40.0 }, height = high, color = ACCENT }
+    add_cell{ &ui, width = ui::GROW, height = high, color = ACCENT }
+    add_cell{ &ui, width = ui::Size{ min = 30.0, max = 10.0, .. }, height = high, color = ACCENT }
+    add_cell{ &ui, width = take_within{ part = 0.5, min = 20.0, max = 5.0 }, height = high, color = ACCENT }
+    ui::end{ &ui, scope = limits }
+    ui::end_frame{ &ui }
     // a min larger than the max wins, for grow, fit and take
-    @expect(&t, gui.tree.elements[2].w == 80 and gui.tree.elements[4].w == 30 and gui.tree.elements[5].w == 20)
+    @expect(&t, ui.tree.elements[2].w == 80 and ui.tree.elements[4].w == 30 and ui.tree.elements[5].w == 20)
     // and the grow child beside them takes all that is left
-    @expect(&t, gui.tree.elements[3].w == 170 and gui.tree.elements[5].x == 280)
+    @expect(&t, ui.tree.elements[3].w == 170 and ui.tree.elements[5].x == 280)
 
     // A root stands in the surface as a placed child stands in its parent: GROW fills it, take
     // is a fraction of it. Its own children are laid out in it as in any element.
-    start_frame{ ui = &gui, scale = 1.0 }
-    let layer = ui::tree::open_element{ ui = &gui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::take{ part = 0.5 }, padding = pad_by{ all = 10.0 }, .. },
+    start_frame{ &ui, scale = 1.0 }
+    let layer = ui::tree::open_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::take{ part = 0.5 }, padding = pad_by{ all = 10.0 }, .. },
         root = ui::tree::RootOpts{ order = ui::tree::BASE_ORDER + 1, .. }, on_end = null }
-    add_cell{ ui = &gui, width = ui::GROW, height = ui::GROW, color = ACCENT }
-    ui::end{ ui = &gui, scope = layer }
-    let tip = ui::tree::open_element{ ui = &gui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ padding = pad_by{ all = 3.0 }, place = ui::Place{ anchor_x = 1.0, x = -100.0, y = 40.0, .. }, .. },
+    add_cell{ &ui, width = ui::GROW, height = ui::GROW, color = ACCENT }
+    ui::end{ &ui, scope = layer }
+    let tip = ui::tree::open_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ padding = pad_by{ all = 3.0 }, place = ui::Place{ anchor_x = 1.0, x = -100.0, y = 40.0, .. }, .. },
         root = ui::tree::RootOpts{ order = ui::tree::BASE_ORDER + 2, .. }, on_end = null }
-    add_cell{ ui = &gui, width = ui::fix{ size = 50.0 }, height = high, color = ACCENT }
-    ui::end{ ui = &gui, scope = tip }
-    ui::end_frame{ ui = &gui }
+    add_cell{ &ui, width = ui::fix{ size = 50.0 }, height = high, color = ACCENT }
+    ui::end{ &ui, scope = tip }
+    ui::end_frame{ &ui }
     // a root that grows fills the surface, and one that takes a part takes it of the surface
-    @expect(&t, is_clean{ ui = gui } and has_solved{ ui = gui, at = 1, x = 0, y = 0, w = 800, h = 300 })
+    @expect(&t, is_clean{ ui } and has_solved{ ui, at = 1, x = 0, y = 0, w = 800, h = 300 })
     // a root's children are laid out inside it
-    @expect(&t, has_solved{ ui = gui, at = 2, x = 10, y = 10, w = 780, h = 280 })
+    @expect(&t, has_solved{ ui, at = 2, x = 10, y = 10, w = 780, h = 280 })
     // a fit root is sized by its content and stands at its anchor
-    @expect(&t, has_solved{ ui = gui, at = 3, x = 700, y = 40, w = 56, h = 26 })
+    @expect(&t, has_solved{ ui, at = 3, x = 700, y = 40, w = 56, h = 26 })
 
     // Many grow children, each with its own max: child k stops at 3 * k * k, the room is 20000,
     // and all of it is given out, to the pixel. The first 14 stop at their caps, which add up to
@@ -794,24 +794,24 @@ fn solves_each_single_rule { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     // The integer rules, one at a time, read from the tree (the golden flow-pixels pins the same
     // as shapes). 100 among three; 101 with a cap; shrinking 20 among three; an odd spare
     // centred; take rounds down.
-    start_frame{ ui = &gui, scale = 1.0 }
-    show_remainders{ ui = &gui }
-    ui::end_frame{ ui = &gui }
+    start_frame{ &ui, scale = 1.0 }
+    show_remainders{ &ui }
+    ui::end_frame{ &ui }
     // Elements: 1 the first row and 2 to 4 its children; 5 the second row, 6 and 7; 8 the third
     // row, its holders 9, 11 and 13 (each with a cell inside); 15 the fourth row and 16 its
     // child; 17 the fifth row, 18 and 19.
     // 100 pixels among three grow children are 34, 33 and 33
-    @expect(&t, is_clean{ ui = gui } and gui.tree.elements[2].w == 34 and gui.tree.elements[3].w == 33 and gui.tree.elements[4].w == 33)
+    @expect(&t, is_clean{ ui } and ui.tree.elements[2].w == 34 and ui.tree.elements[3].w == 33 and ui.tree.elements[4].w == 33)
     // and they fill the row exactly
-    @expect(&t, gui.tree.elements[4].x + gui.tree.elements[4].w == gui.tree.elements[1].x + gui.tree.elements[1].w)
+    @expect(&t, ui.tree.elements[4].x + ui.tree.elements[4].w == ui.tree.elements[1].x + ui.tree.elements[1].w)
     // 101 pixels among a grow child capped at 30 and another are 30 and 71
-    @expect(&t, gui.tree.elements[6].w == 30 and gui.tree.elements[7].w == 71)
+    @expect(&t, ui.tree.elements[6].w == 30 and ui.tree.elements[7].w == 71)
     // three grow children of 40 in 100 pixels give up 6, 7 and 7: the last ones give the odd pixels
-    @expect(&t, gui.tree.elements[9].w == 34 and gui.tree.elements[11].w == 33 and gui.tree.elements[13].w == 33)
+    @expect(&t, ui.tree.elements[9].w == 34 and ui.tree.elements[11].w == 33 and ui.tree.elements[13].w == 33)
     // an odd spare is centred rounded down: 61 puts 30 before, 11 puts 5 above
-    @expect(&t, has_solved{ ui = gui, at = 16, x = 40, y = 105, w = 40, h = 10 })
+    @expect(&t, has_solved{ ui, at = 16, x = 40, y = 105, w = 40, h = 10 })
     // take 0.5 of 101 pixels is 50: a fraction rounds down
-    @expect(&t, gui.tree.elements[18].w == 50 and gui.tree.elements[19].w == 50 and gui.tree.elements[19].x == 60)
+    @expect(&t, ui.tree.elements[18].w == 50 and ui.tree.elements[19].w == 50 and ui.tree.elements[19].x == 60)
 }
 
 // ---- text between the width pass and the height pass
@@ -819,87 +819,87 @@ fn solves_each_single_rule { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 #test
 fn wraps_text_between_the_width_and_height_passes { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, cap = get_small{} }
+    let mut ui = try make_ui{ &heap, cap = get_small{} }
     let wrapped = ui::TextStyle{ wrap = true, .. }
 
     // The same wrapped text in a grow column beside a fixed cell, in rows of two widths: the
     // column's width comes from sharing, the text is wrapped at it, and the heights follow.
     // 23 characters are 184 wide. In a row of 300 the column gets 300 - 100 = 200: one line. In a
     // row of 196 it gets 96, 12 characters a line: "aaa bbb ccc" and "ddd eee fff", two lines.
-    start_frame{ ui = &gui, scale = 1.0 }
-    let roomy = begin_at{ ui = &gui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 300.0 }, .. } }
-    add_cell{ ui = &gui, width = ui::fix{ size = 100.0 }, height = ui::fix{ size = 10.0 }, color = ACCENT }
-    let one = ui::begin_element{ ui = &gui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, .. } }
-    ui::add_text{ ui = &gui, text = "aaa bbb ccc ddd eee fff", style = wrapped, box = ui::Box{ .. } }
-    ui::end{ ui = &gui, scope = one }
-    ui::end{ ui = &gui, scope = roomy }
-    let tight = begin_at{ ui = &gui, x = 0.0, y = 100.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 196.0 }, .. } }
-    add_cell{ ui = &gui, width = ui::fix{ size = 100.0 }, height = ui::fix{ size = 10.0 }, color = ACCENT }
-    let two = ui::begin_element{ ui = &gui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, .. } }
-    ui::add_text{ ui = &gui, text = "aaa bbb ccc ddd eee fff", style = wrapped, box = ui::Box{ .. } }
-    ui::end{ ui = &gui, scope = two }
-    ui::end{ ui = &gui, scope = tight }
-    ui::end_frame{ ui = &gui }
+    start_frame{ &ui, scale = 1.0 }
+    let roomy = begin_at{ &ui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 300.0 }, .. } }
+    add_cell{ &ui, width = ui::fix{ size = 100.0 }, height = ui::fix{ size = 10.0 }, color = ACCENT }
+    let one = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, .. } }
+    ui::add_text{ &ui, text = "aaa bbb ccc ddd eee fff", style = wrapped, box = ui::Box{ .. } }
+    ui::end{ &ui, scope = one }
+    ui::end{ &ui, scope = roomy }
+    let tight = begin_at{ &ui, x = 0.0, y = 100.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 196.0 }, .. } }
+    add_cell{ &ui, width = ui::fix{ size = 100.0 }, height = ui::fix{ size = 10.0 }, color = ACCENT }
+    let two = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, .. } }
+    ui::add_text{ &ui, text = "aaa bbb ccc ddd eee fff", style = wrapped, box = ui::Box{ .. } }
+    ui::end{ &ui, scope = two }
+    ui::end{ &ui, scope = tight }
+    ui::end_frame{ &ui }
     // Elements: 1 the first row, 2 its cell, 3 its column, 4 its text; 5 to 8 the second row's.
     // wrapped text in a grow column with room is one line
-    @expect(&t, is_clean{ ui = gui } and has_solved{ ui = gui, at = 4, x = 100, y = 0, w = 200, h = 16 } and gui.tree.elements[4].line_count == 1)
+    @expect(&t, is_clean{ ui } and has_solved{ ui, at = 4, x = 100, y = 0, w = 200, h = 16 } and ui.tree.elements[4].line_count == 1)
     // the same text in a column that sharing left narrower is wrapped at that width
-    @expect(&t, has_solved{ ui = gui, at = 8, x = 100, y = 100, w = 96, h = 32 } and gui.tree.elements[8].line_count == 2)
+    @expect(&t, has_solved{ ui, at = 8, x = 100, y = 100, w = 96, h = 32 } and ui.tree.elements[8].line_count == 2)
     // and the column and the row are as high as the wrapped lines
-    @expect(&t, gui.tree.elements[1].h == 16 and gui.tree.elements[7].h == 32 and gui.tree.elements[5].h == 32)
-    let lines = gui.layout.lines
+    @expect(&t, ui.tree.elements[1].h == 16 and ui.tree.elements[7].h == 32 and ui.tree.elements[5].h == 32)
+    let lines = ui.layout.lines
     // its lines are byte ranges of its own text, after the lines of the texts before it
-    @expect(&t, gui.layout.line_count == 3 and gui.tree.elements[8].first_line == 1 and lines[1].start == 0 and lines[1].end == 11 and lines[2].start == 12 and lines[2].end == 23 and
+    @expect(&t, ui.layout.line_count == 3 and ui.tree.elements[8].first_line == 1 and lines[1].start == 0 and lines[1].end == 11 and lines[2].start == 12 and lines[2].end == 23 and
         lines[1].width == 88)
     // a text's content is as high as its lines and as wide as its one line was measured
-    @expect(&t, gui.tree.elements[8].content_h == 32 and gui.tree.elements[8].content_w == 184)
+    @expect(&t, ui.tree.elements[8].content_h == 32 and ui.tree.elements[8].content_w == 184)
 
     // Wrapped text that holds a newline asks for its longest paragraph, not for all of it on one
     // line: "ab\ncdefgh" is 48 wide in a fit box, and two lines high.
-    start_frame{ ui = &gui, scale = 1.0 }
-    let around = begin_at{ ui = &gui, x = 0.0, y = 0.0, axis = ui::Axis::column, box = ui::Box{ .. } }
-    ui::add_text{ ui = &gui, text = "ab\ncdefgh", style = wrapped, box = ui::Box{ .. } }
-    ui::end{ ui = &gui, scope = around }
-    ui::end_frame{ ui = &gui }
+    start_frame{ &ui, scale = 1.0 }
+    let around = begin_at{ &ui, x = 0.0, y = 0.0, axis = ui::Axis::column, box = ui::Box{ .. } }
+    ui::add_text{ &ui, text = "ab\ncdefgh", style = wrapped, box = ui::Box{ .. } }
+    ui::end{ &ui, scope = around }
+    ui::end_frame{ &ui }
     // a fit box around wrapped text with a newline is as wide as its longest paragraph
-    @expect(&t, has_solved{ ui = gui, at = 1, x = 0, y = 0, w = 48, h = 32 } and gui.tree.elements[2].line_count == 2)
+    @expect(&t, has_solved{ ui, at = 1, x = 0, y = 0, w = 48, h = 32 } and ui.tree.elements[2].line_count == 2)
 
     // Text that neither wraps nor has dots keeps its width whatever its parent has, and is one
     // line: 14 characters and a newline, which has no width.
-    start_frame{ ui = &gui, scale = 1.0 }
-    let narrow = begin_at{ ui = &gui, x = 0.0, y = 0.0, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 40.0 }, .. } }
-    ui::add_text{ ui = &gui, text = "plain text\nkept", style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
-    ui::end{ ui = &gui, scope = narrow }
-    ui::end_frame{ ui = &gui }
+    start_frame{ &ui, scale = 1.0 }
+    let narrow = begin_at{ &ui, x = 0.0, y = 0.0, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 40.0 }, .. } }
+    ui::add_text{ &ui, text = "plain text\nkept", style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
+    ui::end{ &ui, scope = narrow }
+    ui::end_frame{ &ui }
     // text that does not wrap is one line of its own width
-    @expect(&t, has_solved{ ui = gui, at = 2, x = 0, y = 0, w = 112, h = 16 } and gui.tree.elements[2].line_count == 1 and not gui.tree.elements[2].dots)
+    @expect(&t, has_solved{ ui, at = 2, x = 0, y = 0, w = 112, h = 16 } and ui.tree.elements[2].line_count == 1 and not ui.tree.elements[2].dots)
 
     // A status bar: a note that may be cut and counts that must not be, in a row too short for
     // both (200 for 304 and 120). The note is GROW with dots; the counts are plain text, FIT, which
     // never gives room up: they keep all 120 and the note gets the other 80, with dots.
     let note = "Deleted a task. Ctrl+Z brings it back."
     let counts = "8 tasks, 3 done"
-    start_frame{ ui = &gui, scale = 1.0 }
-    let bar = begin_at{ ui = &gui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 200.0 }, .. } }
-    ui::add_text{ ui = &gui, text = note, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-    ui::add_text{ ui = &gui, text = counts, style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
-    ui::end{ ui = &gui, scope = bar }
-    ui::end_frame{ ui = &gui }
+    start_frame{ &ui, scale = 1.0 }
+    let bar = begin_at{ &ui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 200.0 }, .. } }
+    ui::add_text{ &ui, text = note, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    ui::add_text{ &ui, text = counts, style = ui::TextStyle{ .. }, box = ui::Box{ .. } }
+    ui::end{ &ui, scope = bar }
+    ui::end_frame{ &ui }
     // status bar: plain counts keep their width, and the note that may be cut gives up the room, with dots
-    @expect(&t, is_clean{ ui = gui } and has_solved{ ui = gui, at = 2, x = 0, y = 0, w = 80, h = 16 } and gui.tree.elements[2].dots
-        and has_solved{ ui = gui, at = 3, x = 80, y = 0, w = 120, h = 16 } and not gui.tree.elements[3].dots)
+    @expect(&t, is_clean{ ui } and has_solved{ ui, at = 2, x = 0, y = 0, w = 80, h = 16 } and ui.tree.elements[2].dots
+        and has_solved{ ui, at = 3, x = 80, y = 0, w = 120, h = 16 } and not ui.tree.elements[3].dots)
     // The same counts marked `Overflow::ellipsis` with no width of their own may give room up too
     // (a FIT line with dots is sized GROW, at most its own width): the bar is 224 short, and the
     // two give it up alike, 112 each, so the counts are cut. This is the rule the
     // option's comment and AGENTS.md state: dots mean "may be cut".
-    start_frame{ ui = &gui, scale = 1.0 }
-    let bar2 = begin_at{ ui = &gui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 200.0 }, .. } }
-    ui::add_text{ ui = &gui, text = note, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-    ui::add_text{ ui = &gui, text = counts, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-    ui::end{ ui = &gui, scope = bar2 }
-    ui::end_frame{ ui = &gui }
+    start_frame{ &ui, scale = 1.0 }
+    let bar2 = begin_at{ &ui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 200.0 }, .. } }
+    ui::add_text{ &ui, text = note, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    ui::add_text{ &ui, text = counts, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+    ui::end{ &ui, scope = bar2 }
+    ui::end_frame{ &ui }
     // status bar: counts with dots and no width give room up alike with the note: 192 and 8, too narrow even for the dots
-    @expect(&t, is_clean{ ui = gui } and has_solved{ ui = gui, at = 2, x = 0, y = 0, w = 192, h = 16 } and has_solved{ ui = gui, at = 3, x = 192, y = 0, w = 8, h = 16 })
+    @expect(&t, is_clean{ ui } and has_solved{ ui, at = 2, x = 0, y = 0, w = 192, h = 16 } and has_solved{ ui, at = 3, x = 192, y = 0, w = 8, h = 16 })
 
     // A line table too small: the lines that fit are laid out, the text that lost lines and the
     // text that got none are each counted once, and solving the frame again does not count them twice.
@@ -970,53 +970,53 @@ fn solves_at_the_deepest_nesting_and_largest_sizes { mut t: Test, mut io: Io, mu
     // children, so the share is 0 and the pixels left over, all of them, go one each to the first
     // 800 children and the first 600 rows; the rest have no size and stand at the far edge. Sums
     // of thousands of whole sizes are exact: the last child ends on the row's last pixel.
-    let mut gui = try make_ui{ &heap, cap = ui::Capacity{ .. } }
-    start_frame{ ui = &gui, scale = 1.0 }
-    let row = begin_at{ ui = &gui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 800.0 }, height = ui::fix{ size = 20.0 }, .. } }
-    for k in 0..4000 { add_cell{ ui = &gui, width = ui::GROW, height = ui::GROW, color = if k % 2 == 0 { ACCENT } else { CONTROL } } }
-    ui::end{ ui = &gui, scope = row }
-    let column = begin_at{ ui = &gui, x = 0.0, y = 0.0, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 800.0 }, height = ui::fix{ size = 600.0 }, .. } }
+    let mut ui = try make_ui{ &heap, cap = ui::Capacity{ .. } }
+    start_frame{ &ui, scale = 1.0 }
+    let row = begin_at{ &ui, x = 0.0, y = 0.0, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 800.0 }, height = ui::fix{ size = 20.0 }, .. } }
+    for k in 0..4000 { add_cell{ &ui, width = ui::GROW, height = ui::GROW, color = if k % 2 == 0 { ACCENT } else { CONTROL } } }
+    ui::end{ &ui, scope = row }
+    let column = begin_at{ &ui, x = 0.0, y = 0.0, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 800.0 }, height = ui::fix{ size = 600.0 }, .. } }
     for k in 0..1000 {
-        let line = ui::begin_element{ ui = &gui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = if k % 2 == 0 { 2.0 } else { 0.0 }, .. } }
-        add_cell{ ui = &gui, width = ui::fix{ size = 100.0 }, height = ui::GROW, color = CLEAR }
-        add_cell{ ui = &gui, width = ui::GROW, height = ui::GROW, color = CLEAR }
-        ui::end{ ui = &gui, scope = line }
+        let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = if k % 2 == 0 { 2.0 } else { 0.0 }, .. } }
+        add_cell{ &ui, width = ui::fix{ size = 100.0 }, height = ui::GROW, color = CLEAR }
+        add_cell{ &ui, width = ui::GROW, height = ui::GROW, color = CLEAR }
+        ui::end{ &ui, scope = line }
     }
-    ui::end{ ui = &gui, scope = column }
-    ui::end_frame{ ui = &gui }
+    ui::end{ &ui, scope = column }
+    ui::end_frame{ &ui }
     // a frame of 7002 elements is solved and emitted with nothing dropped
-    @expect(&t, is_clean{ ui = gui } and gui.stats.elements == 7002)
-    let last = gui.tree.elements[4001]
+    @expect(&t, is_clean{ ui } and ui.stats.elements == 7002)
+    let last = ui.tree.elements[4001]
     // Children 0 to 799 are elements 2 to 801, a pixel each; child 800, element 802, is the first with none.
     // 4000 grow children share a row of 800 pixels: the first 800 get one each
-    @expect(&t, gui.tree.elements[2].w == 1 and has_solved{ ui = gui, at = 801, x = 799, y = 0, w = 1, h = 20 } and has_solved{ ui = gui, at = 802, x = 800, y = 0, w = 0, h = 20 })
+    @expect(&t, ui.tree.elements[2].w == 1 and has_solved{ ui, at = 801, x = 799, y = 0, w = 1, h = 20 } and has_solved{ ui, at = 802, x = 800, y = 0, w = 0, h = 20 })
     // and the last ends exactly at the row's far edge
     @expect(&t, last.x + last.w == 800 and last.h == 20)
     // The column is element 4002, its first row 4003 with children 4004 and 4005, its last row 7000.
     // Row 599 is element 5800, the last with a pixel; row 600 is element 5803.
     // 1000 grow rows share a column of 600 pixels, each with its own children laid out
-    @expect(&t, gui.tree.elements[4003].h == 1 and has_solved{ ui = gui, at = 4005, x = 102, y = 0, w = 698, h = 1 } and
-        has_solved{ ui = gui, at = 5800, x = 0, y = 599, w = 800, h = 1 } and has_solved{ ui = gui, at = 5803, x = 0, y = 600, w = 800, h = 0 } and
-        gui.tree.elements[7000].y + gui.tree.elements[7000].h == 600)
+    @expect(&t, ui.tree.elements[4003].h == 1 and has_solved{ ui, at = 4005, x = 102, y = 0, w = 698, h = 1 } and
+        has_solved{ ui, at = 5800, x = 0, y = 599, w = 800, h = 1 } and has_solved{ ui, at = 5803, x = 0, y = 600, w = 800, h = 0 } and
+        ui.tree.elements[7000].y + ui.tree.elements[7000].h == 600)
 
     // A surface of no size: everything that grows or takes is nothing, and what is fixed stays.
-    ui::begin_frame{ ui = &gui, frame = ui::FrameInfo{ width = 0, height = 0, scale = 1.0, dt = 0.0 } }
-    let lost = ui::begin_element{ ui = &gui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::take{ part = 0.5 }, padding = pad_by{ all = 10.0 }, gap = 4.0, .. } }
-    add_cell{ ui = &gui, width = ui::GROW, height = ui::GROW, color = ACCENT }
-    add_cell{ ui = &gui, width = ui::take{ part = 0.5 }, height = ui::fix{ size = 7.0 }, color = ACCENT }
-    ui::add_text{ ui = &gui, text = "no room at all", style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ .. } }
-    ui::add_text{ ui = &gui, text = "no room at all", style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-    ui::end{ ui = &gui, scope = lost }
-    ui::end_frame{ ui = &gui }
+    ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = 0, height = 0, scale = 1.0, dt = 0.0 } }
+    let lost = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::take{ part = 0.5 }, padding = pad_by{ all = 10.0 }, gap = 4.0, .. } }
+    add_cell{ &ui, width = ui::GROW, height = ui::GROW, color = ACCENT }
+    add_cell{ &ui, width = ui::take{ part = 0.5 }, height = ui::fix{ size = 7.0 }, color = ACCENT }
+    ui::add_text{ &ui, text = "no room at all", style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ .. } }
+    ui::add_text{ &ui, text = "no room at all", style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+    ui::end{ &ui, scope = lost }
+    ui::end_frame{ &ui }
     // on a surface of no size what grows or takes is nothing, without a problem
-    @expect(&t, is_clean{ ui = gui } and has_solved{ ui = gui, at = 1, x = 0, y = 0, w = 0, h = 0 } and has_solved{ ui = gui, at = 2, x = 10, y = 10, w = 0, h = 0 } and
-        has_solved{ ui = gui, at = 3, x = 14, y = 10, w = 0, h = 7 })
+    @expect(&t, is_clean{ ui } and has_solved{ ui, at = 1, x = 0, y = 0, w = 0, h = 0 } and has_solved{ ui, at = 2, x = 10, y = 10, w = 0, h = 0 } and
+        has_solved{ ui, at = 3, x = 14, y = 10, w = 0, h = 7 })
     // The wrapped text has no width, so every line is one character: the 11 that are not the
     // spaces the lines break at.
     // wrapped text with no width is a character a line, and still ends
-    @expect(&t, gui.tree.elements[4].w == 0 and gui.tree.elements[4].line_count == 11 and gui.tree.elements[4].h == 176)
+    @expect(&t, ui.tree.elements[4].w == 0 and ui.tree.elements[4].line_count == 11 and ui.tree.elements[4].h == 176)
     // a line with dots and no width keeps nothing of its text
-    @expect(&t, gui.tree.elements[5].w == 0 and gui.tree.elements[5].line_count == 1 and gui.layout.lines[@as(usize, gui.tree.elements[5].first_line)].end == 0)
+    @expect(&t, ui.tree.elements[5].w == 0 and ui.tree.elements[5].line_count == 1 and ui.layout.lines[@as(usize, ui.tree.elements[5].first_line)].end == 0)
 }
 
 // ---- trees made from a seed
@@ -1385,7 +1385,7 @@ fn pick_scale { seed: u32 } -> f32 {
 #test
 fn holds_every_rule_on_seeded_trees { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, cap = get_roomy{} }
+    let mut ui = try make_ui{ &heap, cap = get_roomy{} }
     let shots = try alloc::make(Shot, arena::Arena){ realloc = arena::alloc, &heap, count = 4097 }
     let mut faults = Faults{ .. }
     let mut unclean: u32 = 0
@@ -1396,32 +1396,32 @@ fn holds_every_rule_on_seeded_trees { mut t: Test, mut io: Io, mut mem: Mem } ->
     let seeds: u32 = 400
     for seed in 0..seeds {
         let scale = pick_scale{ seed }
-        start_frame{ ui = &gui, scale }
-        show_random{ ui = &gui, seed, odd = null }
-        ui::end_frame{ ui = &gui }
-        if not is_clean{ ui = gui } { unclean = unclean + 1 }
-        elements = elements + gui.stats.elements
-        texts = texts + gui.layout.line_count
-        check_tree{ &io, ui = gui, seed, &faults }
+        start_frame{ &ui, scale }
+        show_random{ &ui, seed, odd = null }
+        ui::end_frame{ &ui }
+        if not is_clean{ ui } { unclean = unclean + 1 }
+        elements = elements + ui.stats.elements
+        texts = texts + ui.layout.line_count
+        check_tree{ &io, ui, seed, &faults }
 
         // Solving the same tree again, and working out positions again, changes nothing.
-        take_shots{ ui = gui, shots }
-        let lines = gui.layout.line_count
-        ui::layout::solve{ ui = &gui }
-        ui::layout::position{ ui = &gui }
-        resolved = resolved + count_changed{ ui = gui, shots = shots, sizes = false }
-        if gui.layout.line_count != lines { resolved = resolved + 1 }
+        take_shots{ ui, shots }
+        let lines = ui.layout.line_count
+        ui::layout::solve{ &ui }
+        ui::layout::position{ &ui }
+        resolved = resolved + count_changed{ ui, shots = shots, sizes = false }
+        if ui.layout.line_count != lines { resolved = resolved + 1 }
 
         // The same seed after another frame gives the same tree and the same solve.
-        let count = gui.tree.count
-        start_frame{ ui = &gui, scale = 1.0 }
-        show_random{ ui = &gui, seed = seed + 7919, odd = null }
-        ui::end_frame{ ui = &gui }
-        start_frame{ ui = &gui, scale }
-        show_random{ ui = &gui, seed, odd = null }
-        ui::end_frame{ ui = &gui }
-        repeated = repeated + count_changed{ ui = gui, shots = shots, sizes = false }
-        if gui.tree.count != count { repeated = repeated + 1 }
+        let count = ui.tree.count
+        start_frame{ &ui, scale = 1.0 }
+        show_random{ &ui, seed = seed + 7919, odd = null }
+        ui::end_frame{ &ui }
+        start_frame{ &ui, scale }
+        show_random{ &ui, seed, odd = null }
+        ui::end_frame{ &ui }
+        repeated = repeated + count_changed{ ui, shots = shots, sizes = false }
+        if ui.tree.count != count { repeated = repeated + 1 }
     }
     // the seeded trees are thousands of elements and lines of text
     @expect(&t, elements > 20000 and texts > 2000)

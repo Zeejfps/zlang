@@ -172,11 +172,11 @@ namespace rvk {
     }
 
     // The device's extensions, in `heap` (the caller frees them).
-    fn read_device_extensions { mut vkc: vk::Vk, mut heap: heap::Heap, physical: u64 } -> ![]mut vk::ExtensionProperties {
+    fn read_device_extensions { mut vk: vk::Vk, mut heap: heap::Heap, physical: u64 } -> ![]mut vk::ExtensionProperties {
         let mut count: u32 = 0
-        try vk::check{ call = "vkEnumerateDeviceExtensionProperties", result = vk::vkEnumerateDeviceExtensionProperties{ vk = &vkc, physical_device = physical, layer_name = null, count = &count, properties = null } }
+        try vk::check{ call = "vkEnumerateDeviceExtensionProperties", result = vk::vkEnumerateDeviceExtensionProperties{ &vk, physical_device = physical, layer_name = null, count = &count, properties = null } }
         let props = try alloc::make(vk::ExtensionProperties, heap::Heap){ realloc = heap::alloc, &heap, count = @as(usize, @max(count, 1)) }
-        let r = vk::vkEnumerateDeviceExtensionProperties{ vk = &vkc, physical_device = physical, layer_name = null, count = &count, properties = &props[0] }
+        let r = vk::vkEnumerateDeviceExtensionProperties{ &vk, physical_device = physical, layer_name = null, count = &count, properties = &props[0] }
         if r != vk::SUCCESS and r != vk::INCOMPLETE { return vk::failed{ call = "vkEnumerateDeviceExtensionProperties", result = r } }
         return props[..count]
     }
@@ -191,7 +191,7 @@ namespace rvk {
     // with `validation`, the validation layer and its messenger; picks the GPU (pick_gpu); and
     // creates the device with every feature and extension the backend uses (FEATURES,
     // DEVICE_EXTENSIONS), plus VK_KHR_swapchain when `swapchain`, failing with what is missing.
-    fn create_device { mut vkc: vk::Vk, mut heap: heap::Heap, extensions: []?cstr, swapchain: bool, validation: bool } -> !Device {
+    fn create_device { mut vk: vk::Vk, mut heap: heap::Heap, extensions: []?cstr, swapchain: bool, validation: bool } -> !Device {
         let bad = vk::check_layout{}
         if bad != null { return bad_layout{ what = bad } }
 
@@ -202,7 +202,7 @@ namespace rvk {
         let layers: [1]?cstr = [vk::LAYER_KHRONOS_VALIDATION]
         let mut messenger_info = vk::DebugUtilsMessengerCreateInfo{ .. }
         if validation {
-            if not has_validation_layer{ &vkc, &heap } { return no_validation_layer{ hint = "set VK_ADD_LAYER_PATH to the folder of VkLayer_khronos_validation.json (engine/slice/run.sh does with ENGINE_VALIDATE=1)" } }
+            if not has_validation_layer{ &vk, &heap } { return no_validation_layer{ hint = "set VK_ADD_LAYER_PATH to the folder of VkLayer_khronos_validation.json (engine/slice/run.sh does with ENGINE_VALIDATE=1)" } }
             ext_names[ext_count] = vk::EXT_DEBUG_UTILS
             ext_count = ext_count + 1
             d.validation.log = try alloc::new(ValidationLog, heap::Heap){ realloc = heap::alloc, &heap, value = ValidationLog{ .. } }
@@ -219,19 +219,19 @@ namespace rvk {
             enabled_extension_names = if ext_count > 0 { &ext_names[0] } else { null },
             ..
         }
-        try vk::check{ call = "vkCreateInstance", result = vk::vkCreateInstance{ vk = &vkc, create_info = &ici, allocator = null, instance = &d.instance } }
-        if validation { try start_messenger{ &vkc, &d, info = messenger_info } }
+        try vk::check{ call = "vkCreateInstance", result = vk::vkCreateInstance{ &vk, create_info = &ici, allocator = null, instance = &d.instance } }
+        if validation { try start_messenger{ &vk, &d, info = messenger_info } }
 
-        d.physical = try pick_gpu{ &vkc, &heap, instance = d.instance }
+        d.physical = try pick_gpu{ &vk, &heap, instance = d.instance }
         let mut props: vk::PhysicalDeviceProperties
-        vk::vkGetPhysicalDeviceProperties{ vk = &vkc, physical_device = d.physical, properties = &props }
+        vk::vkGetPhysicalDeviceProperties{ &vk, physical_device = d.physical, properties = &props }
         d.name = props.device_name
 
         let mut qcount: u32 = 0
-        vk::vkGetPhysicalDeviceQueueFamilyProperties{ vk = &vkc, physical_device = d.physical, count = &qcount, properties = null }
+        vk::vkGetPhysicalDeviceQueueFamilyProperties{ &vk, physical_device = d.physical, count = &qcount, properties = null }
         let mut families: [16]vk::QueueFamilyProperties
         if qcount > 16 { qcount = 16 }
-        vk::vkGetPhysicalDeviceQueueFamilyProperties{ vk = &vkc, physical_device = d.physical, count = &qcount, properties = &families[0] }
+        vk::vkGetPhysicalDeviceQueueFamilyProperties{ &vk, physical_device = d.physical, count = &qcount, properties = &families[0] }
         let mut family: ?u32 = null
         for i in 0..qcount {
             if family == null and (families[i].queue_flags & vk::QUEUE_GRAPHICS) != 0 { family = i }
@@ -243,11 +243,11 @@ namespace rvk {
         d.timestamp_mask = if bits >= 64 { 0xFFFFFFFFFFFFFFFF } else { (@as(u64, 1) << @as(u64, bits)) - 1 }
         d.timestamp_period = @as(f64, props.timestamp_period)
 
-        vk::vkGetPhysicalDeviceMemoryProperties{ vk = &vkc, physical_device = d.physical, properties = &d.memory }
+        vk::vkGetPhysicalDeviceMemoryProperties{ &vk, physical_device = d.physical, properties = &d.memory }
 
         // The extensions: every one of DEVICE_EXTENSIONS, the swapchain windowed, and the present
         // pair when the device has it.
-        let available = try read_device_extensions{ &vkc, &heap, physical = d.physical }
+        let available = try read_device_extensions{ &vk, &heap, physical = d.physical }
         defer _ = alloc::resize(vk::ExtensionProperties, heap::Heap){ realloc = heap::alloc, &heap, mem = available, count = 0 }
         let mut device_exts: [8]?cstr
         let mut device_ext_count: u32 = 0
@@ -273,7 +273,7 @@ namespace rvk {
         // The features: read what the device has, then ask for FEATURES.
         let mut have = new_feature_chain{}
         link_feature_chain{ c = &have, tail = null }
-        vk::vkGetPhysicalDeviceFeatures2{ vk = &vkc, physical_device = d.physical, features = &have.core }
+        vk::vkGetPhysicalDeviceFeatures2{ &vk, physical_device = d.physical, features = &have.core }
         let mut want = new_feature_chain{}
         for f in FEATURES {
             if find_feature_flag{ c = &have, f }.* == 0 {
@@ -283,7 +283,7 @@ namespace rvk {
         }
         if missing is some{ value = what } { return device_lacks{ what, more } }
 
-        let present_wait = swapchain and has_present_wait{ &vkc, physical = d.physical, props = available }
+        let present_wait = swapchain and has_present_wait{ &vk, physical = d.physical, props = available }
         if present_wait {
             device_exts[device_ext_count] = "VK_KHR_present_id"
             device_exts[device_ext_count + 1] = "VK_KHR_present_wait"
@@ -303,24 +303,24 @@ namespace rvk {
             enabled_extension_names = &device_exts[0],
             ..
         }
-        try vk::check{ call = "vkCreateDevice", result = vk::vkCreateDevice{ vk = &vkc, physical_device = d.physical, create_info = &dci, allocator = null, device = &d.device } }
-        vk::vkGetDeviceQueue{ vk = &vkc, device = d.device, queue_family_index = d.queue_family, queue_index = 0, queue = &d.queue }
+        try vk::check{ call = "vkCreateDevice", result = vk::vkCreateDevice{ &vk, physical_device = d.physical, create_info = &dci, allocator = null, device = &d.device } }
+        vk::vkGetDeviceQueue{ &vk, device = d.device, queue_family_index = d.queue_family, queue_index = 0, queue = &d.queue }
         if present_wait {
-            if vk::vkGetDeviceProcAddr{ vk = &vkc, device = d.device, name = "vkWaitForPresentKHR" } is some{ value = f } {
+            if vk::vkGetDeviceProcAddr{ &vk, device = d.device, name = "vkWaitForPresentKHR" } is some{ value = f } {
                 d.wait_for_present = @cast(vk::WaitForPresentFn, f)
             }
         }
 
-        d.mesh_draws = vk::load_mesh_draws{ vk = &vkc, device = d.device }
+        d.mesh_draws = vk::load_mesh_draws{ &vk, device = d.device }
         if d.mesh_draws == null { return device_lacks{ what = "vkCmdDrawMeshTasksIndirectEXT", more = 0 } }
-        d.rt = vk::load_rt_fns{ vk = &vkc, device = d.device }
+        d.rt = vk::load_rt_fns{ &vk, device = d.device }
         if d.rt == null { return device_lacks{ what = "vkCreateAccelerationStructureKHR (or another acceleration structure function)", more = 0 } }
 
         let pci = vk::CommandPoolCreateInfo{ flags = vk::COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER, queue_family_index = d.queue_family, .. }
-        try vk::check{ call = "vkCreateCommandPool", result = vk::vkCreateCommandPool{ vk = &vkc, device = d.device, create_info = &pci, allocator = null, pool = &d.pool } }
-        d.once_cmd = try allocate_command_buffer{ &vkc, d }
+        try vk::check{ call = "vkCreateCommandPool", result = vk::vkCreateCommandPool{ &vk, device = d.device, create_info = &pci, allocator = null, pool = &d.pool } }
+        d.once_cmd = try allocate_command_buffer{ &vk, d }
         let fci = vk::FenceCreateInfo{ .. }
-        try vk::check{ call = "vkCreateFence", result = vk::vkCreateFence{ vk = &vkc, device = d.device, create_info = &fci, allocator = null, fence = &d.once_fence } }
+        try vk::check{ call = "vkCreateFence", result = vk::vkCreateFence{ &vk, device = d.device, create_info = &fci, allocator = null, fence = &d.once_fence } }
         return d
     }
 
@@ -328,26 +328,26 @@ namespace rvk {
     // discrete GPU with ray queries, else the first other device with them (an integrated GPU,
     // then a CPU: Mesa's lavapipe, slow but complete, lets a machine without one run the game),
     // else an error saying so.
-    fn pick_gpu { mut vkc: vk::Vk, mut heap: heap::Heap, instance: u64 } -> !u64 {
+    fn pick_gpu { mut vk: vk::Vk, mut heap: heap::Heap, instance: u64 } -> !u64 {
         let mut count: u32 = 0
-        try vk::check{ call = "vkEnumeratePhysicalDevices", result = vk::vkEnumeratePhysicalDevices{ vk = &vkc, instance, count = &count, devices = null } }
+        try vk::check{ call = "vkEnumeratePhysicalDevices", result = vk::vkEnumeratePhysicalDevices{ &vk, instance, count = &count, devices = null } }
         let mut devices: [16]u64
         if count > 16 { count = 16 }
         if count == 0 { return no_vulkan_device }
-        let r = vk::vkEnumeratePhysicalDevices{ vk = &vkc, instance, count = &count, devices = &devices[0] }
+        let r = vk::vkEnumeratePhysicalDevices{ &vk, instance, count = &count, devices = &devices[0] }
         if r != vk::SUCCESS and r != vk::INCOMPLETE { return vk::failed{ call = "vkEnumeratePhysicalDevices", result = r } }
         for i in 0..count {
             let mut props: vk::PhysicalDeviceProperties
-            vk::vkGetPhysicalDeviceProperties{ vk = &vkc, physical_device = devices[i], properties = &props }
+            vk::vkGetPhysicalDeviceProperties{ &vk, physical_device = devices[i], properties = &props }
             if props.device_type == vk::PHYSICAL_DEVICE_TYPE_DISCRETE_GPU and props.vendor_id == vk::VENDOR_NVIDIA { return devices[i] }
         }
         let kinds = [vk::PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, vk::PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, vk::PHYSICAL_DEVICE_TYPE_CPU]
         for kind in kinds {
             for i in 0..count {
                 let mut props: vk::PhysicalDeviceProperties
-                vk::vkGetPhysicalDeviceProperties{ vk = &vkc, physical_device = devices[i], properties = &props }
+                vk::vkGetPhysicalDeviceProperties{ &vk, physical_device = devices[i], properties = &props }
                 if props.device_type == kind {
-                    let available = try read_device_extensions{ &vkc, &heap, physical = devices[i] }
+                    let available = try read_device_extensions{ &vk, &heap, physical = devices[i] }
                     let found = has_extension{ props = available, name = vk::KHR_RAY_QUERY }
                     _ = alloc::resize(vk::ExtensionProperties, heap::Heap){ realloc = heap::alloc, &heap, mem = available, count = 0 }
                     if found { return devices[i] }
@@ -360,23 +360,23 @@ namespace rvk {
     // Whether the device has VK_KHR_present_id and VK_KHR_present_wait with both features on.
     // The features are read through vkGetPhysicalDeviceFeatures2's chain, which also checks the
     // structure types typed into engine/vk: a driver leaves a struct it doesn't know untouched.
-    fn has_present_wait { mut vkc: vk::Vk, physical: u64, props: []vk::ExtensionProperties } -> bool {
+    fn has_present_wait { mut vk: vk::Vk, physical: u64, props: []vk::ExtensionProperties } -> bool {
         if not has_extension{ props, name = "VK_KHR_present_id" } or not has_extension{ props, name = "VK_KHR_present_wait" } { return false }
         let mut wait_features = vk::PhysicalDevicePresentWaitFeatures{ .. }
         let mut id_features = vk::PhysicalDevicePresentIdFeatures{ next = @cast(*u8, &wait_features), .. }
         let mut features = vk::PhysicalDeviceFeatures2{ next = @cast(*u8, &id_features), .. }
-        vk::vkGetPhysicalDeviceFeatures2{ vk = &vkc, physical_device = physical, features = &features }
+        vk::vkGetPhysicalDeviceFeatures2{ &vk, physical_device = physical, features = &features }
         return id_features.present_id != 0 and wait_features.present_wait != 0
     }
 
     // Destroys the device, then the instance; in validation mode the messenger in between, and
     // `d.validation` keeps the final counts (validation.ctx).
-    fn destroy_device { mut vkc: vk::Vk, mut heap: heap::Heap, mut d: Device } {
-        vk::vkDestroyFence{ vk = &vkc, device = d.device, fence = d.once_fence, allocator = null }
-        vk::vkDestroyCommandPool{ vk = &vkc, device = d.device, pool = d.pool, allocator = null }
-        vk::vkDestroyDevice{ vk = &vkc, device = d.device, allocator = null }
-        stop_messenger{ &vkc, &d }
-        vk::vkDestroyInstance{ vk = &vkc, instance = d.instance, allocator = null }
+    fn destroy_device { mut vk: vk::Vk, mut heap: heap::Heap, mut d: Device } {
+        vk::vkDestroyFence{ &vk, device = d.device, fence = d.once_fence, allocator = null }
+        vk::vkDestroyCommandPool{ &vk, device = d.device, pool = d.pool, allocator = null }
+        vk::vkDestroyDevice{ &vk, device = d.device, allocator = null }
+        stop_messenger{ &vk, &d }
+        vk::vkDestroyInstance{ &vk, instance = d.instance, allocator = null }
         free_validation_log{ &heap, v = &d.validation }
     }
 
@@ -387,10 +387,10 @@ namespace rvk {
         return d.name[..n]
     }
 
-    fn allocate_command_buffer { mut vkc: vk::Vk, d: Device } -> !u64 {
+    fn allocate_command_buffer { mut vk: vk::Vk, d: Device } -> !u64 {
         let info = vk::CommandBufferAllocateInfo{ command_pool = d.pool, command_buffer_count = 1, .. }
         let mut cmd: u64 = 0
-        try vk::check{ call = "vkAllocateCommandBuffers", result = vk::vkAllocateCommandBuffers{ vk = &vkc, device = d.device, allocate_info = &info, command_buffers = &cmd } }
+        try vk::check{ call = "vkAllocateCommandBuffers", result = vk::vkAllocateCommandBuffers{ &vk, device = d.device, allocate_info = &info, command_buffers = &cmd } }
         return cmd
     }
 
@@ -411,35 +411,35 @@ namespace rvk {
     // A buffer of `size` bytes with `usage`, in memory with `want` flags; mapped if host-visible.
     // A buffer with BUFFER_USAGE_SHADER_DEVICE_ADDRESS gets memory that has addresses
     // (find_buffer_address).
-    fn create_buffer { mut vkc: vk::Vk, d: *Device, size: u64, usage: u32, want: u32, prefer: u32 } -> !Buffer {
+    fn create_buffer { mut vk: vk::Vk, d: *Device, size: u64, usage: u32, want: u32, prefer: u32 } -> !Buffer {
         let mut b = Buffer{ size, .. }
         let info = vk::BufferCreateInfo{ size, usage, .. }
-        try vk::check{ call = "vkCreateBuffer", result = vk::vkCreateBuffer{ vk = &vkc, device = d.device, create_info = &info, allocator = null, buffer = &b.buffer } }
+        try vk::check{ call = "vkCreateBuffer", result = vk::vkCreateBuffer{ &vk, device = d.device, create_info = &info, allocator = null, buffer = &b.buffer } }
         let mut req: vk::MemoryRequirements
-        vk::vkGetBufferMemoryRequirements{ vk = &vkc, device = d.device, buffer = b.buffer, requirements = &req }
+        vk::vkGetBufferMemoryRequirements{ &vk, device = d.device, buffer = b.buffer, requirements = &req }
         let kind = try find_memory_type{ d, bits = req.memory_type_bits, want, prefer }
         let addressed = (usage & vk::BUFFER_USAGE_SHADER_DEVICE_ADDRESS) != 0
         let flags = vk::MemoryAllocateFlagsInfo{ flags = vk::MEMORY_ALLOCATE_DEVICE_ADDRESS, .. }
         let alloc_info = vk::MemoryAllocateInfo{ next = if addressed { @cast(*u8, &flags) } else { null }, allocation_size = req.size, memory_type_index = kind, .. }
-        try vk::check{ call = "vkAllocateMemory", result = vk::vkAllocateMemory{ vk = &vkc, device = d.device, allocate_info = &alloc_info, allocator = null, memory = &b.memory } }
-        try vk::check{ call = "vkBindBufferMemory", result = vk::vkBindBufferMemory{ vk = &vkc, device = d.device, buffer = b.buffer, memory = b.memory, offset = 0 } }
+        try vk::check{ call = "vkAllocateMemory", result = vk::vkAllocateMemory{ &vk, device = d.device, allocate_info = &alloc_info, allocator = null, memory = &b.memory } }
+        try vk::check{ call = "vkBindBufferMemory", result = vk::vkBindBufferMemory{ &vk, device = d.device, buffer = b.buffer, memory = b.memory, offset = 0 } }
         if (want & vk::MEMORY_PROPERTY_HOST_VISIBLE) != 0 {
-            try vk::check{ call = "vkMapMemory", result = vk::vkMapMemory{ vk = &vkc, device = d.device, memory = b.memory, offset = 0, size = vk::WHOLE_SIZE, flags = 0, data = &b.mapped } }
+            try vk::check{ call = "vkMapMemory", result = vk::vkMapMemory{ &vk, device = d.device, memory = b.memory, offset = 0, size = vk::WHOLE_SIZE, flags = 0, data = &b.mapped } }
         }
         return b
     }
 
     // The device address of a buffer made with BUFFER_USAGE_SHADER_DEVICE_ADDRESS.
-    fn find_buffer_address { mut vkc: vk::Vk, d: *Device, b: Buffer } -> u64 {
+    fn find_buffer_address { mut vk: vk::Vk, d: *Device, b: Buffer } -> u64 {
         let info = vk::BufferDeviceAddressInfo{ buffer = b.buffer, .. }
-        return vk::vkGetBufferDeviceAddress{ vk = &vkc, device = d.device, info = &info }
+        return vk::vkGetBufferDeviceAddress{ &vk, device = d.device, info = &info }
     }
 
-    fn destroy_buffer { mut vkc: vk::Vk, d: *Device, b: Buffer } {
+    fn destroy_buffer { mut vk: vk::Vk, d: *Device, b: Buffer } {
         if b.buffer == 0 { return }
-        if b.mapped != null { vk::vkUnmapMemory{ vk = &vkc, device = d.device, memory = b.memory } }
-        vk::vkDestroyBuffer{ vk = &vkc, device = d.device, buffer = b.buffer, allocator = null }
-        vk::vkFreeMemory{ vk = &vkc, device = d.device, memory = b.memory, allocator = null }
+        if b.mapped != null { vk::vkUnmapMemory{ &vk, device = d.device, memory = b.memory } }
+        vk::vkDestroyBuffer{ &vk, device = d.device, buffer = b.buffer, allocator = null }
+        vk::vkFreeMemory{ &vk, device = d.device, memory = b.memory, allocator = null }
     }
 
     // The bytes of a mapped buffer.
@@ -450,58 +450,58 @@ namespace rvk {
 
     // A device-local 2D image of `levels` mip levels (1 for none), with `usage` and a view of
     // `aspect` over every level.
-    fn create_image { mut vkc: vk::Vk, d: *Device, width: u32, height: u32, format: i32, usage: u32, aspect: u32, levels: u32 } -> !Image {
+    fn create_image { mut vk: vk::Vk, d: *Device, width: u32, height: u32, format: i32, usage: u32, aspect: u32, levels: u32 } -> !Image {
         let mut im = Image{ format, width, height, levels, .. }
         let info = vk::ImageCreateInfo{ format, extent = vk::Extent3D{ width, height, depth = 1 }, mip_levels = levels, usage, .. }
-        try vk::check{ call = "vkCreateImage", result = vk::vkCreateImage{ vk = &vkc, device = d.device, create_info = &info, allocator = null, image = &im.image } }
+        try vk::check{ call = "vkCreateImage", result = vk::vkCreateImage{ &vk, device = d.device, create_info = &info, allocator = null, image = &im.image } }
         let mut req: vk::MemoryRequirements
-        vk::vkGetImageMemoryRequirements{ vk = &vkc, device = d.device, image = im.image, requirements = &req }
+        vk::vkGetImageMemoryRequirements{ &vk, device = d.device, image = im.image, requirements = &req }
         let kind = try find_memory_type{ d, bits = req.memory_type_bits, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
         let alloc_info = vk::MemoryAllocateInfo{ allocation_size = req.size, memory_type_index = kind, .. }
-        try vk::check{ call = "vkAllocateMemory", result = vk::vkAllocateMemory{ vk = &vkc, device = d.device, allocate_info = &alloc_info, allocator = null, memory = &im.memory } }
-        try vk::check{ call = "vkBindImageMemory", result = vk::vkBindImageMemory{ vk = &vkc, device = d.device, image = im.image, memory = im.memory, offset = 0 } }
+        try vk::check{ call = "vkAllocateMemory", result = vk::vkAllocateMemory{ &vk, device = d.device, allocate_info = &alloc_info, allocator = null, memory = &im.memory } }
+        try vk::check{ call = "vkBindImageMemory", result = vk::vkBindImageMemory{ &vk, device = d.device, image = im.image, memory = im.memory, offset = 0 } }
         let vinfo = vk::ImageViewCreateInfo{
             image = im.image, format,
             subresource_range = vk::ImageSubresourceRange{ aspect_mask = aspect, level_count = levels, .. },
             ..
         }
-        try vk::check{ call = "vkCreateImageView", result = vk::vkCreateImageView{ vk = &vkc, device = d.device, create_info = &vinfo, allocator = null, view = &im.view } }
+        try vk::check{ call = "vkCreateImageView", result = vk::vkCreateImageView{ &vk, device = d.device, create_info = &vinfo, allocator = null, view = &im.view } }
         return im
     }
 
-    fn destroy_image { mut vkc: vk::Vk, d: *Device, im: Image } {
+    fn destroy_image { mut vk: vk::Vk, d: *Device, im: Image } {
         if im.image == 0 { return }
-        vk::vkDestroyImageView{ vk = &vkc, device = d.device, view = im.view, allocator = null }
-        vk::vkDestroyImage{ vk = &vkc, device = d.device, image = im.image, allocator = null }
-        vk::vkFreeMemory{ vk = &vkc, device = d.device, memory = im.memory, allocator = null }
+        vk::vkDestroyImageView{ &vk, device = d.device, view = im.view, allocator = null }
+        vk::vkDestroyImage{ &vk, device = d.device, image = im.image, allocator = null }
+        vk::vkFreeMemory{ &vk, device = d.device, memory = im.memory, allocator = null }
     }
 
     // Starts recording the one-shot command buffer.
-    fn begin_once { mut vkc: vk::Vk, d: *Device } -> !u64 {
-        try vk::check{ call = "vkResetCommandBuffer", result = vk::vkResetCommandBuffer{ vk = &vkc, cmd = d.once_cmd, flags = 0 } }
+    fn begin_once { mut vk: vk::Vk, d: *Device } -> !u64 {
+        try vk::check{ call = "vkResetCommandBuffer", result = vk::vkResetCommandBuffer{ &vk, cmd = d.once_cmd, flags = 0 } }
         let begin = vk::CommandBufferBeginInfo{ flags = vk::COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT, .. }
-        try vk::check{ call = "vkBeginCommandBuffer", result = vk::vkBeginCommandBuffer{ vk = &vkc, cmd = d.once_cmd, begin_info = &begin } }
+        try vk::check{ call = "vkBeginCommandBuffer", result = vk::vkBeginCommandBuffer{ &vk, cmd = d.once_cmd, begin_info = &begin } }
         return d.once_cmd
     }
 
     // Submits the one-shot command buffer and waits for it.
-    fn end_once { mut vkc: vk::Vk, d: *Device } -> ! {
-        try vk::check{ call = "vkEndCommandBuffer", result = vk::vkEndCommandBuffer{ vk = &vkc, cmd = d.once_cmd } }
+    fn end_once { mut vk: vk::Vk, d: *Device } -> ! {
+        try vk::check{ call = "vkEndCommandBuffer", result = vk::vkEndCommandBuffer{ &vk, cmd = d.once_cmd } }
         let submit = vk::SubmitInfo{ command_buffer_count = 1, command_buffers = &d.once_cmd, .. }
-        try vk::check{ call = "vkQueueSubmit", result = vk::vkQueueSubmit{ vk = &vkc, queue = d.queue, submit_count = 1, submits = &submit, fence = d.once_fence } }
-        try vk::check{ call = "vkWaitForFences", result = vk::vkWaitForFences{ vk = &vkc, device = d.device, fence_count = 1, fences = &d.once_fence, wait_all = 1, timeout = vk::TIMEOUT_FOREVER } }
-        try vk::check{ call = "vkResetFences", result = vk::vkResetFences{ vk = &vkc, device = d.device, fence_count = 1, fences = &d.once_fence } }
+        try vk::check{ call = "vkQueueSubmit", result = vk::vkQueueSubmit{ &vk, queue = d.queue, submit_count = 1, submits = &submit, fence = d.once_fence } }
+        try vk::check{ call = "vkWaitForFences", result = vk::vkWaitForFences{ &vk, device = d.device, fence_count = 1, fences = &d.once_fence, wait_all = 1, timeout = vk::TIMEOUT_FOREVER } }
+        try vk::check{ call = "vkResetFences", result = vk::vkResetFences{ &vk, device = d.device, fence_count = 1, fences = &d.once_fence } }
     }
 
     // One image layout transition, with the stages and accesses on each side, in 32-bit flags
     // (the post, UI and output passes' call sites): barrier.ctx's
     // record_image_barrier does it.
     fn transition {
-        mut vkc: vk::Vk, cmd: u64, image: u64, aspect: u32, old_layout: i32, new_layout: i32,
+        mut vk: vk::Vk, cmd: u64, image: u64, aspect: u32, old_layout: i32, new_layout: i32,
         src_stage: u32, src_access: u32, dst_stage: u32, dst_access: u32,
     } {
         record_image_barrier{
-            &vkc, cmd, barrier = ImageBarrier{
+            &vk, cmd, barrier = ImageBarrier{
                 image, aspect, old_layout, new_layout,
                 src_stage = @as(u64, src_stage), src_access = @as(u64, src_access),
                 dst_stage = @as(u64, dst_stage), dst_access = @as(u64, dst_access), ..

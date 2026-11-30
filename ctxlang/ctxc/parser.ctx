@@ -1671,9 +1671,9 @@ namespace parser {
         let ty = type_expr{ &p }
         let close = p.i
         expect{ &p, k = tok::Kind::rparen }
-        let x = prefix{ &p }
-        let span = source::Span{ file = p.file, start = p.toks[first].span.start, end = x.span.end }
-        return as_builtin{ &p, x, ty, at = tokens_span{ p, a = first, b = close }, span, msg = utf8::from_literal{ "a conversion is the builtin `@as` in ctxlang: write `@as(T, x)`, not `(T)x`" } }
+        let e = prefix{ &p }
+        let span = source::Span{ file = p.file, start = p.toks[first].span.start, end = e.span.end }
+        return as_builtin{ &p, e, ty, at = tokens_span{ p, a = first, b = close }, span, msg = utf8::from_literal{ "a conversion is the builtin `@as` in ctxlang: write `@as(T, x)`, not `(T)x`" } }
     }
 
     // At `(` after a name, where what is in the parentheses isn't types: a call written with
@@ -2005,8 +2005,8 @@ namespace parser {
     // The right side of `ifnull`, if it isn't a block: a block of it alone.
     fn null_value { mut p: Parser } -> syntax::Block {
         let id = new_id{ &p }
-        let x = null_expr{ &p }
-        return one{ &p, s = syntax::Stmt{ id, span = x.span, k = syntax::StmtKind::eval{ e = x } } }
+        let e = null_expr{ &p }
+        return one{ &p, s = syntax::Stmt{ id, span = e.span, k = syntax::StmtKind::eval{ e } } }
     }
 
     // A name the parser makes up, where there is none in the source.
@@ -2184,7 +2184,7 @@ namespace parser {
                 skip{ &p }
                 let ty = type_expr{ &p }
                 let span = source::Span{ file = p.file, start = e.span.start, end = ty.span.end }
-                e = as_builtin{ &p, x = e, ty, at = t.span, span, msg = utf8::from_literal{ "a conversion is the builtin `@as` in ctxlang: write `@as(T, x)`, not `x as T`" } }
+                e = as_builtin{ &p, e, ty, at = t.span, span, msg = utf8::from_literal{ "a conversion is the builtin `@as` in ctxlang: write `@as(T, x)`, not `x as T`" } }
             } else if k == tok::Kind::lbracket and not t.nl {
                 skip{ &p }
                 let base = box{ &p, value = e }
@@ -2896,13 +2896,13 @@ namespace parser {
 
     // `@as(T, x)` for `x as T` and `(T)x`, which span holds: msg's error at `at`, with the fix,
     // and the builtin the parse goes on with.
-    fn as_builtin { mut p: Parser, x: syntax::Expr, ty: syntax::TypeExpr, at: source::Span, span: source::Span, msg: utf8::String } -> syntax::Expr {
+    fn as_builtin { mut p: Parser, e: syntax::Expr, ty: syntax::TypeExpr, at: source::Span, span: source::Span, msg: utf8::String } -> syntax::Expr {
         let mut b = message{ p }
-        try! utf8::push_fmt{ &b, text = @fmt("@as({}, {})", raw{ p, span = ty.span }, raw{ p, span = x.span }) }
+        try! utf8::push_fmt{ &b, text = @fmt("@as({}, {})", raw{ p, span = ty.span }, raw{ p, span = e.span }) }
         fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write `@as`" } }
         slip{ &p, span = at, msg }
         let args = try! alloc::make(syntax::Expr, arena::Arena){ realloc = arena::alloc, heap = p.heap, count = 1 }
-        args[0] = x
+        args[0] = e
         let k = syntax::ExprKind::builtin{ name = made_name{ &p, at, text = "as" }, targ = box{ &p, value = ty }, args }
         return syntax::Expr{ id = new_id{ &p }, span, at = span.start, k }
     }

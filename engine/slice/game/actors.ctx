@@ -36,7 +36,7 @@ namespace game {
         let d = world::delta_pos{ a = ends[1], b = ends[0] }
         let len = def.lengths[@as(usize, leg)]
         let t = math::clamp{ x = along / len, lo = 0.0, hi = 1.0 }
-        let p = world::offset_pos{ p = ends[0], d = math::Vec3{ x = d.x * t, y = d.y * t, z = 0.0 } }
+        let p = world::offset_pos{ pos = ends[0], d = math::Vec3{ x = d.x * t, y = d.y * t, z = 0.0 } }
         return world::Pos{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, z = 0.0 }
     }
 

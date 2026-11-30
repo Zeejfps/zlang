@@ -33,14 +33,14 @@ namespace trial {
 
     fn sample_flat_ground { pos: world::Pos } -> world::GroundSample { return world::GroundSample{ z = GROUND_Z, level = 0 } }
 
-    fn run_bench { mut io: Io, mut fs: Fs, mut clock: Clock, mut h: heap::Heap, mut recs: arena::Arena, content: []u8 } -> ! {
-        try bench_volumes{ &io, &clock, &h }
-        try bench_relevance{ &io, &fs, &clock, &h, &recs, content }
+    fn run_bench { mut io: Io, mut fs: Fs, mut clock: Clock, mut heap: heap::Heap, mut recs: arena::Arena, content: []u8 } -> ! {
+        try bench_volumes{ &io, &clock, &heap }
+        try bench_relevance{ &io, &fs, &clock, &heap, &recs, content }
     }
 
-    fn bench_volumes { mut io: Io, mut clock: Clock, mut h: heap::Heap } -> ! {
+    fn bench_volumes { mut io: Io, mut clock: Clock, mut heap: heap::Heap } -> ! {
         let mut s: u64 = 0x9e3779b97f4a7c15
-        let mut volumes = list::new(world::Volume){ realloc = heap::alloc, heap = &h }
+        let mut volumes = list::new(world::Volume){ realloc = heap::alloc, &heap }
         defer list::free{ list = &volumes }
         let up = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }
         for _ in 0..2000 {
@@ -56,37 +56,37 @@ namespace trial {
             } }
         }
         let vs = list::items{ list = volumes }
-        let mut index = world::new_volume_index{ heap = &h }
+        let mut index = world::new_volume_index{ &heap }
         defer world::free_volume_index{ index = &index }
         let t0 = clock::read_monotonic{ &clock }
         try world::build_volume_index{ &index, volumes = vs }
         let build_ns = clock::read_monotonic{ &clock } - t0
         // The queries: half anywhere, half near a box's centre (inside it, mostly).
         let n: usize = 100000
-        let mut points = list::new(world::Pos){ realloc = heap::alloc, heap = &h }
+        let mut points = list::new(world::Pos){ realloc = heap::alloc, &heap }
         defer list::free{ list = &points }
         for k in 0..n {
             if k % 2 == 0 { try list::push{ list = &points, item = bench_pos{ &s, z_most = 100.0 } } } else {
                 let v = vs[@as(usize, next_bench{ &s } % 2000)]
                 let dx = (bench_unit{ &s } - 0.5) * v.half.x
                 let dy = (bench_unit{ &s } - 0.5) * v.half.y
-                try list::push{ list = &points, item = world::offset_pos{ p = v.center, d = math::Vec3{ x = dx, y = dy, z = 0.0 } } }
+                try list::push{ list = &points, item = world::offset_pos{ pos = v.center, d = math::Vec3{ x = dx, y = dy, z = 0.0 } } }
             }
         }
         let ps = list::items{ list = points }
-        let mut by_scan = list::new(i64){ realloc = heap::alloc, heap = &h }
+        let mut by_scan = list::new(i64){ realloc = heap::alloc, &heap }
         defer list::free{ list = &by_scan }
         let t1 = clock::read_monotonic{ &clock }
-        for p in ps {
-            let at = world::find_innermost{ volumes = vs, property = world::Property::trigger, p } ifnull { try list::push{ list = &by_scan, item = -1 }; continue }
+        for pos in ps {
+            let at = world::find_innermost{ volumes = vs, property = world::Property::trigger, pos } ifnull { try list::push{ list = &by_scan, item = -1 }; continue }
             try list::push{ list = &by_scan, item = @as(i64, at) }
         }
         let t2 = clock::read_monotonic{ &clock }
         let mut differ: usize = 0
         let mut hits: usize = 0
         let scan = list::items{ list = by_scan }
-        for p at k in ps {
-            let at: i64 = if world::find_innermost_in{ volumes = vs, index, property = world::Property::trigger, p } is some{ value = i } { @as(i64, i) } else { -1 }
+        for pos at k in ps {
+            let at: i64 = if world::find_innermost_in{ volumes = vs, index, property = world::Property::trigger, pos } is some{ value = i } { @as(i64, i) } else { -1 }
             if at != scan[k] { differ = differ + 1 }
             if at >= 0 { hits = hits + 1 }
         }
@@ -95,17 +95,17 @@ namespace trial {
         // entries don't cover); the index doesn't know.
         let mut moved: usize = 0
         for k in 0..n { if scan[k] >= 0 { moved = @as(usize, scan[k]); break } }
-        vs[moved].center = world::normalize_pos{ p = world::offset_pos{ p = vs[moved].center, d = math::Vec3{ x = 300.0, y = 0.0, z = 0.0 } } }
+        vs[moved].center = world::normalize_pos{ pos = world::offset_pos{ pos = vs[moved].center, d = math::Vec3{ x = 300.0, y = 0.0, z = 0.0 } } }
         let mut stale: usize = 0
         for k in 0..n + 100 {
             // The queries, and 100 more about the moved box's new place.
-            let p = if k < n { ps[k] } else {
+            let pos = if k < n { ps[k] } else {
                 let dx = (bench_unit{ &s } - 0.5) * vs[moved].half.x
                 let dy = (bench_unit{ &s } - 0.5) * vs[moved].half.y
-                world::offset_pos{ p = vs[moved].center, d = math::Vec3{ x = dx, y = dy, z = 0.0 } }
+                world::offset_pos{ pos = vs[moved].center, d = math::Vec3{ x = dx, y = dy, z = 0.0 } }
             }
-            let a = world::find_innermost{ volumes = vs, property = world::Property::trigger, p }
-            let b = world::find_innermost_in{ volumes = vs, index, property = world::Property::trigger, p }
+            let a = world::find_innermost{ volumes = vs, property = world::Property::trigger, pos }
+            let b = world::find_innermost_in{ volumes = vs, index, property = world::Property::trigger, pos }
             if a != b { stale = stale + 1 }
         }
         let scan_us = @as(f64, t2 - t1) / 1000.0 / @as(f64, n)
@@ -117,17 +117,17 @@ namespace trial {
         if stale == 0 { return check_failed{ what = "the control: a stale index answers differently" } }
     }
 
-    fn bench_relevance { mut io: Io, mut fs: Fs, mut clock: Clock, mut h: heap::Heap, mut recs: arena::Arena, content: []u8 } -> ! {
-        let mut w = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = content, ground = measure_flat_ground }
+    fn bench_relevance { mut io: Io, mut fs: Fs, mut clock: Clock, mut heap: heap::Heap, mut recs: arena::Arena, content: []u8 } -> ! {
+        let mut w = try game::load_world{ &fs, &heap, recs = &recs, content_dir = content, ground = measure_flat_ground }
         defer game::free_world{ world = &w }
         let def = try find_named{ world = w, name = "npc_local" }
         let mut s: u64 = 0x1234567887654321
         for _ in 0..5000 {
             let id = data::make_runtime_id{ counter = &w.now.runtime_ids }
-            let mut p = bench_pos{ &s, z_most = 0.0 }
-            p.z = GROUND_Z
+            let mut pos = bench_pos{ &s, z_most = 0.0 }
+            pos.z = GROUND_Z
             try data::put_row{ table = &w.now.instances, id, row = game::Instance{ def } }
-            try data::put_row{ table = &w.now.transforms, id, row = game::Transform{ pos = p, .. } }
+            try data::put_row{ table = &w.now.transforms, id, row = game::Transform{ pos, .. } }
             try data::put_row{ table = &w.now.levels, id, row = game::Level{ level = game::SimLevel::data_low } }
         }
         let actors = data::count_rows{ table = w.now.levels }
@@ -137,7 +137,7 @@ namespace trial {
             w.switches.forced = if pass == 1 { game::SimLevel::data_low } else { null }
             for _ in 0..600 {
                 if data::find_row{ table = w.now.transforms, id = w.player } is some{ value = t } {
-                    t.pos = world::normalize_pos{ p = world::offset_pos{ p = t.pos, d = math::Vec3{ x = 0.075, y = 0.05, z = 0.0 } } }
+                    t.pos = world::normalize_pos{ pos = world::offset_pos{ t.pos, d = math::Vec3{ x = 0.075, y = 0.05, z = 0.0 } } }
                 }
                 let t0 = clock::read_monotonic{ &clock }
                 try game::pick_levels{ world = &w, ground = sample_flat_ground }
@@ -163,8 +163,8 @@ namespace trial {
 // own rows removed, each count at every level for 600 ticks: game::step_anims alone, mean us a
 // tick (full steps every actor every tick, coarse a quarter of them, data reduces the due ones).
 namespace trial {
-    fn run_anim_bench { mut io: Io, mut fs: Fs, mut clock: Clock, mut h: heap::Heap, mut recs: arena::Arena, content: []u8 } -> ! {
-        let mut w = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = content, ground = measure_flat_ground }
+    fn run_anim_bench { mut io: Io, mut fs: Fs, mut clock: Clock, mut heap: heap::Heap, mut recs: arena::Arena, content: []u8 } -> ! {
+        let mut w = try game::load_world{ &fs, &heap, recs = &recs, content_dir = content, ground = measure_flat_ground }
         defer game::free_world{ world = &w }
         let def = try find_named{ world = w, name = "npc_local" }
         let path = try find_named{ world = w, name = "route_redbrook_square" }
@@ -175,7 +175,7 @@ namespace trial {
         let levels = [game::SimLevel::full, game::SimLevel::coarse, game::SimLevel::data_high, game::SimLevel::data_low]
         for count in [@as(usize, 1), 50, 200] {
             data::clear_rows{ table = &w.now.anims }
-            let mut ids = list::new(data::Id){ realloc = heap::alloc, heap = &h }
+            let mut ids = list::new(data::Id){ realloc = heap::alloc, &heap }
             defer list::free{ list = &ids }
             let tick = game::find_tick{ world = w }
             for i in 0..count {
@@ -186,7 +186,7 @@ namespace trial {
                 try data::put_row{ table = &w.now.routes, id, row = game::Route{ path, along = @as(f32, i) * 0.37, speed = 1.4, tick, .. } }
                 try data::put_row{ table = &w.now.anims, id, row = game::Anim{ rig, tick, pose = anim::start_pose{ rig = rig_v } } }
             }
-            let mut line = list::new(u8){ realloc = heap::alloc, heap = &h }
+            let mut line = list::new(u8){ realloc = heap::alloc, &heap }
             defer list::free{ list = &line }
             io::print_fmt{ &io, text = @fmt("anim bench: {} walkers:", count) }
             for level in levels {

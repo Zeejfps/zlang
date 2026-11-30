@@ -18,22 +18,22 @@ use std::{Args, Clock, Fs, Io, Mem, arena, fs, heap, io, list, math as libm, utf
 // playthrough.delta and dump.txt. Exits 0 only if every expectation holds.
 fn main { mut io: Io, mut mem: Mem, mut fs: Fs, mut clock: Clock, args: Args } -> !i32 {
     if args.len > 0 and args[0] == "anim_bench" {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 256 << 20 }
         defer data::release_arena{ &mem, a = &recs }
         let content: []u8 = if args.len > 1 { args[1] } else { "engine/slice/content" }
-        trial::run_anim_bench{ &io, &fs, &clock, &h, &recs, content } iferr err{ error } {
+        trial::run_anim_bench{ &io, &fs, &clock, &heap, &recs, content } iferr err{ error } {
             io::eprint_fmt{ &io, text = @fmt("FAIL: {}\n", error) }
             return 1
         }
         return 0
     }
     if args.len > 0 and args[0] == "bench" {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 256 << 20 }
         defer data::release_arena{ &mem, a = &recs }
         let content: []u8 = if args.len > 1 { args[1] } else { "engine/slice/content" }
-        trial::run_bench{ &io, &fs, &clock, &h, &recs, content } iferr err{ error } {
+        trial::run_bench{ &io, &fs, &clock, &heap, &recs, content } iferr err{ error } {
             io::eprint_fmt{ &io, text = @fmt("FAIL: {}\n", error) }
             return 1
         }
@@ -41,13 +41,13 @@ fn main { mut io: Io, mut mem: Mem, mut fs: Fs, mut clock: Clock, args: Args } -
     }
     let root: []u8 = if args.len > 0 { args[0] } else { "engine/trials/game_logic" }
     let content: []u8 = if args.len > 1 { args[1] } else { "engine/slice/content" }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let mut recs = try data::reserve_arena{ &mem, size = 256 << 20 }
     defer data::release_arena{ &mem, a = &recs }
     let mut scratch = try data::reserve_arena{ &mem, size = 256 << 20 }
     defer data::release_arena{ &mem, a = &scratch }
     // Errors name records by bytes in the arenas: write one before they are released.
-    run_trial{ &io, &fs, &h, &recs, &scratch, root, content } iferr err{ error } {
+    run_trial{ &io, &fs, &heap, &recs, &scratch, root, content } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("FAIL: {}\n", error) }
         return 1
     }
@@ -55,18 +55,18 @@ fn main { mut io: Io, mut mem: Mem, mut fs: Fs, mut clock: Clock, args: Args } -
     return 0
 }
 
-fn run_trial { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, root: []u8, content: []u8 } -> ! {
+fn run_trial { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, root: []u8, content: []u8 } -> ! {
     let out_dir = try join_path{ heap = &recs, a = root, b = "out" }
     fs::make_dir{ &fs, path = out_dir } iferr err{ error } {
         if not (error is fs::exists) { return error }
     }
-    let mut a = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = content, ground = trial::measure_flat_ground }
+    let mut a = try game::load_world{ &fs, &heap, recs = &recs, content_dir = content, ground = trial::measure_flat_ground }
     defer game::free_world{ world = &a }
     io::print_fmt{ &io, text = @fmt("loaded: {} records, {} entities, {} volumes\n", data::count_records{ set = a.records },
         data::count_rows{ table = a.now.instances }, data::count_rows{ table = a.now.volumes }) }
     try play_route_a{ &io, &fs, world = &a, &scratch, &recs, out_dir }
 
-    let mut b = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = content, ground = trial::measure_flat_ground }
+    let mut b = try game::load_world{ &fs, &heap, recs = &recs, content_dir = content, ground = trial::measure_flat_ground }
     defer game::free_world{ world = &b }
     try play_route_b{ &io, world = &b, &scratch }
 }
@@ -103,7 +103,7 @@ fn play_route_a { mut io: Io, mut fs: Fs, mut world: game::World, mut scratch: a
 
     // A coin on the path.
     let coin_at = try trial::find_place{ world, name = "coin_2" }
-    try trial::walk_to{ &world, &watch, target = world::offset_pos{ p = coin_at, d = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } }, run = true }
+    try trial::walk_to{ &world, &watch, target = world::offset_pos{ pos = coin_at, d = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } }, run = true }
     try trial::interact_with{ &world, &watch, id = coin }
     let coins_before = try trial::count_held_named{ world, name = "item_coin" }
     try trial::expect{ ok = coins_before == 1, what = "A: the path's coin is held" }

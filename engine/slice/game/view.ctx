@@ -19,7 +19,7 @@ namespace game {
     fn describe_eye { world: World } -> ?Eye {
         let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return null }
         let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return null }
-        let pos = world::offset_pos{ p = t.pos, d = math::Vec3{ x = 0.0, y = 0.0, z = world.defs.player.eye_height } }
+        let pos = world::offset_pos{ t.pos, d = math::Vec3{ x = 0.0, y = 0.0, z = world.defs.player.eye_height } }
         return Eye{ pos, yaw = p.yaw, pitch = p.pitch, forward = make_look_dir{ yaw = p.yaw, pitch = p.pitch } }
     }
 
@@ -50,8 +50,8 @@ namespace game {
             let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
             if not def.has_light or data::has_row{ table = world.now.dormant, id } { continue }
             let prev = data::get_row{ table = world.prev, id } ifnull { t }
-            let pos = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = def.light.at } }
-            let prev_pos = world::offset_pos{ p = prev.pos, d = math::quat::rotate{ q = prev.rot, v = def.light.at } }
+            let pos = world::offset_pos{ t.pos, d = math::quat::rotate{ q = t.rot, v = def.light.at } }
+            let prev_pos = world::offset_pos{ prev.pos, d = math::quat::rotate{ q = prev.rot, v = def.light.at } }
             try list::push{ list = &out, item = Light{ id, pos, prev_pos, color = def.light.color, radius = def.light.radius, intensity = def.light.intensity } }
         }
         let items = try list::take{ list = &out }
@@ -60,7 +60,7 @@ namespace game {
 
     // The innermost Interior volume containing `pos`, or null (outdoors).
     fn find_interior { world: World, pos: world::Pos } -> ?Interior {
-        let id = find_volume_at{ world, property = world::Property::interior, p = pos }
+        let id = find_volume_at{ world, property = world::Property::interior, pos }
         if id == data::NONE { return null }
         let def = find_volume_def{ defs = world.defs, id } ifnull { return Interior{ volume = id, title = "" } }
         return Interior{ volume = id, title = def.title }

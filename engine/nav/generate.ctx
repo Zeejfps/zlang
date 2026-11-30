@@ -136,7 +136,7 @@ namespace nav {
         for o in input.obstacles {
             let mut ow = Writer{ out = ob[..], at = 0 }
             put_u8{ w = &ow, v = @as(u8, o.kind) }; put_u8{ w = &ow, v = 0 }; put_u8{ w = &ow, v = 0 }; put_u8{ w = &ow, v = 0 }
-            put_pos{ w = &ow, p = o.center }
+            put_pos{ w = &ow, pos = o.center }
             put_f32{ w = &ow, v = o.rot.w }; put_f32{ w = &ow, v = o.rot.x }; put_f32{ w = &ow, v = o.rot.y }; put_f32{ w = &ow, v = o.rot.z }
             put_f32{ w = &ow, v = o.half.x }; put_f32{ w = &ow, v = o.half.y }; put_f32{ w = &ow, v = o.half.z }
             for b in ob { try list::push{ list = &out, item = b } }

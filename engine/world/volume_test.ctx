@@ -14,20 +14,20 @@ namespace world_tests {
     #test
     fn a_box_contains_its_inside_and_boundary { mut t: Test } {
         let v = make_box{ cx = 0, cy = 0, x = 10.0, y = 10.0, z = 0.0, hx = 2.0, hy = 1.0, hz = 3.0, properties = 0 }
-        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 11.5, y = 10.5, z = 2.0 } })
-        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 12.0, y = 10.0, z = 0.0 } })
-        @expect(&t, not world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 12.1, y = 10.0, z = 0.0 } })
-        @expect(&t, not world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 10.0, y = 11.2, z = 0.0 } })
-        @expect(&t, not world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 10.0, y = 10.0, z = -3.5 } })
+        @expect(&t, world::contains_point{ v, pos = world::make_pos{ cx = 0, cy = 0, x = 11.5, y = 10.5, z = 2.0 } })
+        @expect(&t, world::contains_point{ v, pos = world::make_pos{ cx = 0, cy = 0, x = 12.0, y = 10.0, z = 0.0 } })
+        @expect(&t, not world::contains_point{ v, pos = world::make_pos{ cx = 0, cy = 0, x = 12.1, y = 10.0, z = 0.0 } })
+        @expect(&t, not world::contains_point{ v, pos = world::make_pos{ cx = 0, cy = 0, x = 10.0, y = 11.2, z = 0.0 } })
+        @expect(&t, not world::contains_point{ v, pos = world::make_pos{ cx = 0, cy = 0, x = 10.0, y = 10.0, z = -3.5 } })
     }
 
     #test
     fn a_box_across_a_cell_border_contains_both_sides { mut t: Test } {
         // Centered on the border between cells (-1, 0) and (0, 0).
         let v = make_box{ cx = 0, cy = 0, x = 0.0, y = 50.0, z = 0.0, hx = 4.0, hy = 4.0, hz = 4.0, properties = 0 }
-        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = -1, cy = 0, x = 125.0, y = 50.0, z = 0.0 } })
-        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 3.0, y = 52.0, z = 0.0 } })
-        @expect(&t, not world::contains_point{ v, p = world::make_pos{ cx = -1, cy = 0, x = 123.0, y = 50.0, z = 0.0 } })
+        @expect(&t, world::contains_point{ v, pos = world::make_pos{ cx = -1, cy = 0, x = 125.0, y = 50.0, z = 0.0 } })
+        @expect(&t, world::contains_point{ v, pos = world::make_pos{ cx = 0, cy = 0, x = 3.0, y = 52.0, z = 0.0 } })
+        @expect(&t, not world::contains_point{ v, pos = world::make_pos{ cx = -1, cy = 0, x = 123.0, y = 50.0, z = 0.0 } })
     }
 
     #test
@@ -35,8 +35,8 @@ namespace world_tests {
         // A long thin box along x, turned 90 degrees about z: long along y.
         let mut v = make_box{ cx = 0, cy = 0, x = 50.0, y = 50.0, z = 0.0, hx = 5.0, hy = 0.5, hz = 1.0, properties = 0 }
         v.rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = math::PI * 0.5 }
-        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 50.0, y = 54.0, z = 0.0 } })
-        @expect(&t, not world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 54.0, y = 50.0, z = 0.0 } })
+        @expect(&t, world::contains_point{ v, pos = world::make_pos{ cx = 0, cy = 0, x = 50.0, y = 54.0, z = 0.0 } })
+        @expect(&t, not world::contains_point{ v, pos = world::make_pos{ cx = 0, cy = 0, x = 54.0, y = 50.0, z = 0.0 } })
     }
 
     #test
@@ -50,16 +50,16 @@ namespace world_tests {
             make_box{ cx = 0, cy = 0, x = 52.0, y = 50.0, z = 0.0, hx = 0.5, hy = 5.0, hz = 3.0, properties = trigger },
         ]
         let inside = world::make_pos{ cx = 0, cy = 0, x = 52.0, y = 50.0, z = 1.0 }
-        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::territory, p = inside } == 1)
-        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::interior, p = inside } == 1)
-        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::trigger, p = inside } == 2)
-        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::water, p = inside } == null)
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::territory, pos = inside } == 1)
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::interior, pos = inside } == 1)
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::trigger, pos = inside } == 2)
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::water, pos = inside } == null)
         // Out of the small boxes: the big territory alone.
         let outer = world::make_pos{ cx = 0, cy = 0, x = 65.0, y = 50.0, z = 1.0 }
-        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::territory, p = outer } == 0)
-        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::interior, p = outer } == null)
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::territory, pos = outer } == 0)
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::interior, pos = outer } == null)
         let away = world::make_pos{ cx = 3, cy = 0, x = 65.0, y = 50.0, z = 1.0 }
-        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::territory, p = away } == null)
+        @expect(&t, world::find_innermost{ volumes = volumes[..], property = world::Property::territory, pos = away } == null)
     }
 
     #test
@@ -86,10 +86,10 @@ namespace world_tests {
     fn cuts_trim_the_box { mut t: Test } {
         let v = make_roofed{}
         // Under the ridge (local z 1.0 at y 0: 0.866 <= 1).
-        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 3.0 } })
+        @expect(&t, world::contains_point{ v, pos = world::make_pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 3.0 } })
         // Above an eave: inside the box, outside the cut (0.5 x 1.8 + 0.866 x 1.5 = 2.2 > 1).
-        @expect(&t, not world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 0.0, y = 1.8, z = 3.5 } })
-        @expect(&t, world::contains_point{ v, p = world::make_pos{ cx = 0, cy = 0, x = 0.0, y = 1.8, z = 0.5 } })
+        @expect(&t, not world::contains_point{ v, pos = world::make_pos{ cx = 0, cy = 0, x = 0.0, y = 1.8, z = 3.5 } })
+        @expect(&t, world::contains_point{ v, pos = world::make_pos{ cx = 0, cy = 0, x = 0.0, y = 1.8, z = 0.5 } })
     }
 
     #test

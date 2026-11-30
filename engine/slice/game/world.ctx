@@ -248,7 +248,7 @@ namespace game {
         }
         let box = try read_volume_box{ rec }
         let mut v = world::Volume{
-            center = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = box.center } },
+            center = world::offset_pos{ t.pos, d = math::quat::rotate{ q = t.rot, v = box.center } },
             half = box.half,
             rot = t.rot,
             properties = try read_volume_properties{ rec },
@@ -277,7 +277,7 @@ namespace game {
             if find_schedule_def{ defs, id = schedule } == null { return bad_field{ id = rec.id, name = rec.name, field = "schedule", what = "a schedule record" } }
             let speed = try data::get_f32_or{ rec, field = "speed", default = 1.4 }
             if not (speed > 0.0 and speed < 50.0) { return bad_field{ id = rec.id, name = rec.name, field = "speed", what = "meters a second, above 0 and below 50" } }
-            let here = flatten_pos{ p = t.pos }
+            let here = flatten_pos{ t.pos }
             try data::put_row{ table = &state.schedules, id = rec.id, row = Schedule{ schedule, .. } }
             try data::put_row{ table = &state.routes, id = rec.id, row = Route{ path = data::NONE, speed, done = true, from = here, to = here, .. } }
             return
@@ -286,7 +286,7 @@ namespace game {
             let leader = try data::get_id{ rec, field = "escort" }
             let gap = try data::get_f32_or{ rec, field = "gap", default = 4.0 }
             if not (gap > 0.0 and gap < 100.0) { return bad_field{ id = rec.id, name = rec.name, field = "gap", what = "meters behind the leader, above 0 and below 100" } }
-            try data::put_row{ table = &state.escorts, id = rec.id, row = Escort{ leader, gap, parked = flatten_pos{ p = t.pos } } }
+            try data::put_row{ table = &state.escorts, id = rec.id, row = Escort{ leader, gap, parked = flatten_pos{ t.pos } } }
             return
         }
         if not data::has_field{ rec, field = "route" } { return }

@@ -59,8 +59,8 @@ namespace app {
     // In [0, 1).
     fn random_unit { mut state: u64 } -> f32 { return @as(f32, next_random{ &state } >> 40) / 16777216.0 }
 
-    fn is_finite_pos { p: world::Pos } -> bool {
-        return p.x - p.x == 0.0 and p.y - p.y == 0.0 and p.z - p.z == 0.0
+    fn is_finite_pos { pos: world::Pos } -> bool {
+        return pos.x - pos.x == 0.0 and pos.y - pos.y == 0.0 and pos.z - pos.z == 0.0
     }
 
     fn start_fuzz { mut io: Io, mut fs: Fs, mut clock: Clock, world: game::World, mut trace: Trace, seed: u32, ticks: u32, scratch: *mut arena::Arena } -> !Fuzz {
@@ -119,8 +119,8 @@ namespace app {
     }
 
     // Whether a goal is outside the valley's four cells (mostly reached by a teleport).
-    fn is_far_goal { p: world::Pos } -> bool {
-        return p.cx < -1 or p.cx > 0 or p.cy < -1 or p.cy > 0
+    fn is_far_goal { pos: world::Pos } -> bool {
+        return pos.cx < -1 or pos.cx > 0 or pos.cy < -1 or pos.cy > 0
     }
 
     // Anywhere in the valley, 30 m in from its outer edge.
@@ -143,7 +143,7 @@ namespace app {
             io::print_fmt{ &io, text = @fmt("tick {}: fuzz seed {} done: {} ticks, {} saves, {} loads, {} teleports, {} talks, {} cells, lowest gap {:.3} m, highest z {:.2} m\n",
                 game::find_tick{ world }, f.seed, f.ticks, f.saves, f.loads, f.teleports, f.talks, cells, f.lowest_gap, f.highest) }
             io::print_fmt{ &io, text = @fmt("tick {}: fuzz seed {} lowest at ", game::find_tick{ world }, f.seed) }
-            print_pos{ &io, p = f.lowest_at }
+            print_pos{ &io, pos = f.lowest_at }
             let slope = terrain::sample_ground_normal{ land = sync.land, pos = f.lowest_at }
             io::print_fmt{ &io, text = @fmt(" (terrain normal z {:.3})\n", slope.z) }
             io::print_fmt{ &io, text = @fmt("tick {}: fuzz seed {} ends with quests", game::find_tick{ world }, f.seed) }
@@ -167,7 +167,7 @@ namespace app {
         if f.goal_left == 0 {
             f.goal = pick_goal{ rng = &f.rng }
             f.goal_left = 300 + random_below{ state = &f.rng, n = 900 }
-            let chance: u32 = if is_far_goal{ p = f.goal } { 70 } else { 12 }
+            let chance: u32 = if is_far_goal{ pos = f.goal } { 70 } else { 12 }
             if random_below{ state = &f.rng, n = 100 } < chance {
                 let mut to = f.goal
                 to.z = try terrain::sample_full_ground{ &sync.land, pos = to } + 0.02
@@ -238,7 +238,7 @@ namespace app {
             let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
             if not game::is_interactable{ world, id, def } { continue }
             let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
-            let focus = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
+            let focus = world::offset_pos{ t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
             let d = world::delta_pos{ a = focus, b = eye.pos }
             let dist = math::vec3::length{ v = d }
             if dist >= best_dist { continue }
@@ -256,7 +256,7 @@ namespace app {
         let feet = find_player_pos{ world }
         let mut what: []u8 = ""
         let mut amount: f32 = 0.0
-        if not is_finite_pos{ p = feet } {
+        if not is_finite_pos{ pos = feet } {
             what = "the player's position isn't finite"
         } else if feet.cx < w.min_cx or feet.cx > w.max_cx or feet.cy < w.min_cy or feet.cy > w.max_cy {
             what = "the player left the world's cells"
@@ -275,7 +275,7 @@ namespace app {
             for id at i in data::view_ids{ table = world.now.transforms } {
                 let t = data::view_rows{ table = world.now.transforms }[i]
                 let q = t.rot
-                if not is_finite_pos{ p = t.pos } or not (q.w - q.w == 0.0 and q.x - q.x == 0.0 and q.y - q.y == 0.0 and q.z - q.z == 0.0) {
+                if not is_finite_pos{ t.pos } or not (q.w - q.w == 0.0 and q.x - q.x == 0.0 and q.y - q.y == 0.0 and q.z - q.z == 0.0) {
                     what = "a transform isn't finite"
                     culprit = id
                     break
@@ -291,7 +291,7 @@ namespace app {
         if what.len == 0 { return }
         say_where{ &io, run, line = run.line }
         io::print_fmt{ &io, text = @fmt("fuzz seed {} step {} (tick {}): {} ({} {}, {:.3}) at ", f.seed, f.k, game::find_tick{ world }, what, data::write_id{ id = culprit, _ }, find_name{ world, id = culprit }, amount) }
-        print_pos{ &io, p = feet }
+        print_pos{ &io, pos = feet }
         io::print_fmt{ &io, text = @fmt("\n") }
         return script_failed{ line = run.line.number }
     }

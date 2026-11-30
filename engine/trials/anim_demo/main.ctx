@@ -16,10 +16,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, args: Args } -
         io::println{ &io, s = utf8::from_literal{ "usage: anim_demo checks RIGS OUT | determinism RIGS OUT [visual|feedback]" } }
         return 2
     }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let mut r = demo::Report{ failed = 0 }
     let command: []u8 = args[0]
-    demo::run{ &io, &fs, &mem, &clock, &h, &r, command, rigs = args[1], out = args[2], mode = if args.len > 3 { args[3] } else { "" } } iferr err{ error } {
+    demo::run{ &io, &fs, &mem, &clock, &heap, &r, command, rigs = args[1], out = args[2], mode = if args.len > 3 { args[3] } else { "" } } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("error: {}\n", error) }
         return 1
     }
@@ -36,13 +36,13 @@ namespace demo {
         return if ok { "PASS" } else { "FAIL" }
     }
 
-    fn join { mut h: heap::Heap, dir: []u8, name: []u8 } -> ![]mut u8 {
-        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+    fn join { mut heap: heap::Heap, dir: []u8, name: []u8 } -> ![]mut u8 {
+        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
         try utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) }
         return list::take{ list = &b.bytes }
     }
 
-    fn release_bytes { mut h: heap::Heap, s: []mut u8 } { gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s } }
+    fn release_bytes { mut heap: heap::Heap, s: []mut u8 } { gltf::release(u8, heap::Heap){ realloc = heap::alloc, &heap, s } }
 
     // Everything the proofs share, loaded once.
     struct Loaded {
@@ -55,47 +55,47 @@ namespace demo {
         rig: anim::Rig,
     }
 
-    fn load_file { mut fs: Fs, mut h: heap::Heap, rigs: []u8, name: []u8 } -> !gltf::Model {
-        let path = try join{ &h, dir = rigs, name }
-        defer release_bytes{ &h, s = path }
-        return rigload::load_model{ &fs, &h, path }
+    fn load_file { mut fs: Fs, mut heap: heap::Heap, rigs: []u8, name: []u8 } -> !gltf::Model {
+        let path = try join{ &heap, dir = rigs, name }
+        defer release_bytes{ &heap, s = path }
+        return rigload::load_model{ &fs, &heap, path }
     }
 
-    fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut h: heap::Heap, mut r: Report, command: []u8, rigs: []u8, out: []u8, mode: []u8 } -> ! {
-        let skeleton_model = try load_file{ &fs, &h, rigs, name = "humanoid.glb" }
-        defer rigload::free_model{ &h, model = skeleton_model }
-        let clips_model = try load_file{ &fs, &h, rigs, name = "humanoid_locomotion.glb" }
-        defer rigload::free_model{ &h, model = clips_model }
-        let reference = try load_file{ &fs, &h, rigs, name = "rig_reference.glb" }
-        defer rigload::free_model{ &h, model = reference }
-        let skeleton = try rigload::make_skeleton{ &h, model = skeleton_model, path = "humanoid.glb" }
-        defer anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton }
-        let clips = try rigload::make_clips{ &h, model = clips_model, skeleton }
-        defer rigload::free_clips{ &h, clips }
-        let binding = try rigload::bind_mesh{ &h, model = reference, skeleton, asset = "rig_reference.glb" }
-        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding }
+    fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut heap: heap::Heap, mut r: Report, command: []u8, rigs: []u8, out: []u8, mode: []u8 } -> ! {
+        let skeleton_model = try load_file{ &fs, &heap, rigs, name = "humanoid.glb" }
+        defer rigload::free_model{ &heap, model = skeleton_model }
+        let clips_model = try load_file{ &fs, &heap, rigs, name = "humanoid_locomotion.glb" }
+        defer rigload::free_model{ &heap, model = clips_model }
+        let reference = try load_file{ &fs, &heap, rigs, name = "rig_reference.glb" }
+        defer rigload::free_model{ &heap, model = reference }
+        let skeleton = try rigload::make_skeleton{ &heap, model = skeleton_model, path = "humanoid.glb" }
+        defer anim::free_skeleton(heap::Heap){ realloc = heap::alloc, &heap, skeleton }
+        let clips = try rigload::make_clips{ &heap, model = clips_model, skeleton }
+        defer rigload::free_clips{ &heap, clips }
+        let binding = try rigload::bind_mesh{ &heap, model = reference, skeleton, asset = "rig_reference.glb" }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, &heap, binding }
 
         let mut recs = try data::reserve_arena{ &mem, size = 1 << 24 }
         defer data::release_arena{ &mem, a = &recs }
-        let graph_path = try join{ &h, dir = rigs, name = "anim_graphs.rec" }
-        defer release_bytes{ &h, s = graph_path }
+        let graph_path = try join{ &heap, dir = rigs, name = "anim_graphs.rec" }
+        defer release_bytes{ &heap, s = graph_path }
         let desc = try rigload::load_graph_desc{ &fs, heap = &recs, path = graph_path, name = "graph_humanoid_locomotion" }
         let rig = try anim::make_rig{ skeleton, clips, desc }
         let l = Loaded{ skeleton_model, clips_model, reference, skeleton, clips, binding, rig }
 
         if command == "checks" {
-            try check_loader{ &io, &fs, &h, &r, l, rigs }
+            try check_loader{ &io, &fs, &heap, &r, l, rigs }
             check_sampling{ &io, &r, l }
             check_skinning{ &io, &r, l }
             check_inertialization{ &io, &r, l }
             check_feet{ &io, &r, l }
             check_slide{ &io, &r, l }
             check_numbers{ &io, &clock, &r, l }
-            try draw_pictures{ &io, &fs, &h, l, rigs, out }
+            try draw_pictures{ &io, &fs, &heap, l, rigs, out }
             return
         }
         if command == "determinism" {
-            try run_determinism{ &io, &fs, &h, l, out, mode }
+            try run_determinism{ &io, &fs, &heap, l, out, mode }
             return
         }
         return unknown_command

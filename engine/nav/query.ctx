@@ -45,7 +45,7 @@ namespace nav {
 
     // The tile-local point of `pos` in tile t's frame.
     fn locate_in_tile { t: Tile, pos: world::Pos } -> math::Vec3 {
-        return world::to_local{ p = pos, cx = t.cx, cy = t.cy }
+        return world::to_local{ pos, cx = t.cx, cy = t.cy }
     }
 
     // ---- points
@@ -53,7 +53,7 @@ namespace nav {
     // The navmesh point nearest `pos` within `radius` meters (3D: the floor's height counts), or
     // null.
     fn find_nearest { set: TileSet, terrain: world::Terrain, pos: world::Pos, radius: f32 } -> ?NavPoint {
-        let p = world::normalize_pos{ p = pos }
+        let p = world::normalize_pos{ pos }
         let reach = @as(i32, libm::ceilf{ x = radius / world::CELL_SIZE })
         let mut best: ?NavPoint = null
         let mut best_d2 = radius * radius
@@ -95,7 +95,7 @@ namespace nav {
 
     // The rect under `pos` whose floor is nearest pos.z, within `tolerance` meters up or down.
     fn find_poly_at { set: TileSet, terrain: world::Terrain, pos: world::Pos, tolerance: f32 } -> ?PolyRef {
-        let p = world::normalize_pos{ p = pos }
+        let p = world::normalize_pos{ pos }
         let mut best: ?PolyRef = null
         let mut best_dz = tolerance
         // A point on a cell's edge is in both tiles.
@@ -423,8 +423,8 @@ namespace nav {
         let b = find_nearest{ set, terrain, pos = to, radius = snap } ifnull { return no_navmesh{ cx = to.cx, cy = to.cy, x = to.x, y = to.y } }
         let rx = a.pos.cx
         let ry = a.pos.cy
-        let fa = world::to_local{ p = a.pos, cx = rx, cy = ry }
-        let fb = world::to_local{ p = b.pos, cx = rx, cy = ry }
+        let fa = world::to_local{ a.pos, cx = rx, cy = ry }
+        let fb = world::to_local{ b.pos, cx = rx, cy = ry }
         let from2 = math::Vec2{ x = fa.x, y = fa.y }
         let to2 = math::Vec2{ x = fb.x, y = fb.y }
         let mut corridor = list::new(PolyRef){ realloc = heap::alloc, heap = set.heap }
@@ -455,8 +455,8 @@ namespace nav {
         let start = find_poly_at{ set, terrain, pos = from, tolerance = 0.5 } ifnull { return false }
         let rx = from.cx
         let ry = from.cy
-        let fa = world::to_local{ p = world::normalize_pos{ p = from }, cx = rx, cy = ry }
-        let fb = world::to_local{ p = world::normalize_pos{ p = to }, cx = rx, cy = ry }
+        let fa = world::to_local{ pos = world::normalize_pos{ pos = from }, cx = rx, cy = ry }
+        let fb = world::to_local{ pos = world::normalize_pos{ pos = to }, cx = rx, cy = ry }
         let mut steps = list::new(Step){ realloc = heap::alloc, heap = set.heap }
         defer list::free{ list = &steps }
         let end = try walk_segment{ set, start, p = math::Vec2{ x = fa.x, y = fa.y }, q = math::Vec2{ x = fb.x, y = fb.y }, rx, ry, &steps }

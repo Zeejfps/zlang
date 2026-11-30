@@ -18,11 +18,11 @@ namespace carried {
     const ID: u64 = 0x7700
 
     // The viewmodel and its body appended to `out` after `count` instances; the new count.
-    fn add { mut r: render::Renderer, mut h: heap::Heap, out: []mut render::Instance, count: usize } -> !usize {
+    fn add { mut r: render::Renderer, mut heap: heap::Heap, out: []mut render::Instance, count: usize } -> !usize {
         if count + 2 > out.len { return count }
         let white = render::Rgba8{ r = 255, g = 255, b = 255, a = 255 }
-        let sphere = try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap = &h, radius = RADIUS, segments = 32, rings = 16, color = white }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = sphere }
+        let sphere = try render::make_sphere(heap::Heap){ realloc = heap::alloc, &heap, radius = RADIUS, segments = 32, rings = 16, color = white }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = sphere }
         let gold = try render::upload_material{ &r, material = render::Material{ base_color = render::Color{ r = 1.0, g = 0.77, b = 0.34, a = 1.0 }, roughness = 0.3, metallic = 1.0, .. } }
         let sections: [1]render::MeshSection = [render::MeshSection{ first_index = 0, index_count = @as(u32, sphere.indices.len), material = gold }]
         let mesh = try render::upload_mesh{ &r, mesh = render::MeshData{ vertices = sphere.vertices, indices = sphere.indices, sections = sections[..], .. } }
@@ -48,13 +48,13 @@ namespace carried {
         let fwd = render::camera_forward{ rot }
         let up = render::camera_up{ rot }
         let d = math::vec3::sub{ a = math::vec3::add{ a = math::vec3::scale{ v = right, s = SHOWN.x }, b = math::vec3::scale{ v = fwd, s = SHOWN.y } }, b = math::vec3::scale{ v = up, s = SHOWN.z } }
-        pair[0].pos = world::offset_pos{ p = pos, d }
+        pair[0].pos = world::offset_pos{ pos, d }
         pair[0].rot = rot
         let flat = render::look_rotation{ yaw, pitch = 0.0 }
         let fr = render::camera_right{ rot = flat }
         let ff = render::camera_forward{ rot = flat }
         let b = math::vec3::add{ a = math::vec3::scale{ v = fr, s = BODY.x }, b = math::vec3::scale{ v = ff, s = BODY.y } }
-        pair[1].pos = world::offset_pos{ p = pos, d = math::Vec3{ x = b.x, y = b.y, z = -BODY.z } }
+        pair[1].pos = world::offset_pos{ pos, d = math::Vec3{ x = b.x, y = b.y, z = -BODY.z } }
         pair[1].rot = rot
     }
 }

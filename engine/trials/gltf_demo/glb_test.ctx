@@ -10,25 +10,25 @@ namespace glb_tests {
         \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
         \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
 
-    fn load { mut h: heap::Heap, bytes: []u8 } -> !gltf::Model {
-        return gltf::parse_model(heap::Heap){ realloc = heap::alloc, heap = &h, bytes }
+    fn load { mut heap: heap::Heap, bytes: []u8 } -> !gltf::Model {
+        return gltf::parse_model(heap::Heap){ realloc = heap::alloc, &heap, bytes }
     }
 
-    fn free { mut h: heap::Heap, model: gltf::Model } {
-        gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+    fn free { mut heap: heap::Heap, model: gltf::Model } {
+        gltf::free_model(heap::Heap){ realloc = heap::alloc, &heap, model }
     }
 
-    fn free_bytes { mut h: heap::Heap, s: []mut u8 } {
-        gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s }
+    fn free_bytes { mut heap: heap::Heap, s: []mut u8 } {
+        gltf::release(u8, heap::Heap){ realloc = heap::alloc, &heap, s }
     }
 
     #test
     fn a_minimal_glb_loads_in_engine_axes { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let before = heap::count_live{ mem }
-        let bytes = try kit::triangle_glb{ &h, head = HEAD_TRIANGLE }
-        let model = try load{ &h, bytes }
-        free_bytes{ &h, s = bytes }
+        let bytes = try kit::triangle_glb{ &heap, head = HEAD_TRIANGLE }
+        let model = try load{ &heap, bytes }
+        free_bytes{ &heap, s = bytes }
         @require(&t, model.parts.len == 1)
         let name: []u8 = model.parts[0].name
         @expect(&t, name == "tri")
@@ -48,14 +48,14 @@ namespace glb_tests {
         @expect(&t, p.material == null)
         @expect(&t, kit::near3{ a = p.bounds.max, x = 1.0, y = 0.0, z = 1.0 })
         @expect(&t, p.uvs.len == 0 and p.colors.len == 0 and p.tangents.len == 0)
-        free{ &h, model }
+        free{ &heap, model }
         let after = heap::count_live{ mem }
         @expect(&t, after.bytes == before.bytes)
     }
 
     #test
     fn each_accessor_type_reads { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut b: kit::Bin
         // 0: POSITION, normalized i16, interleaved with a 2-byte gap (stride 8).
         _ = kit::begin{ &b }
@@ -148,10 +148,10 @@ namespace glb_tests {
             \\ {"bufferView":10,"componentType":5126,"count":3,"type":"VEC2"},
             \\ {"bufferView":11,"componentType":5125,"count":3,"type":"SCALAR"},
             \\ {"bufferView":12,"componentType":5120,"count":3,"type":"VEC2"}],
-        let bytes = try kit::glb_with{ &h, head, bin = b }
-        defer free_bytes{ &h, s = bytes }
-        let model = try load{ &h, bytes }
-        defer free{ &h, model }
+        let bytes = try kit::glb_with{ &heap, head, bin = b }
+        defer free_bytes{ &heap, s = bytes }
+        let model = try load{ &heap, bytes }
+        defer free{ &heap, model }
         let ps = model.meshes[0].primitives
         @require(&t, ps.len == 4)
 
@@ -191,7 +191,7 @@ namespace glb_tests {
 
     #test
     fn the_scene_flattens_with_world_transforms_and_extras { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         // Root at glTF (0, 2, 0) (engine z = 2), turned 90 degrees about glTF +Y (engine +Z);
         // its child 1 m along glTF +X, scaled 2. A matrix node, a camera, an empty socket with
         // extras, and a point light.
@@ -207,10 +207,10 @@ namespace glb_tests {
             \\ {"name":"light","extensions":{"KHR_lights_punctual":{"light":0}}}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let bytes = try kit::triangle_glb{ &h, head }
-        defer free_bytes{ &h, s = bytes }
-        let model = try load{ &h, bytes }
-        defer free{ &h, model }
+        let bytes = try kit::triangle_glb{ &heap, head }
+        defer free_bytes{ &heap, s = bytes }
+        let model = try load{ &heap, bytes }
+        defer free{ &heap, model }
         @require(&t, model.parts.len == 5)
         // Depth first in the scene's order: root, child, light, socket, mat.
         let names: [5][]u8 = ["root", "child", "light", "socket_hand", "mat"]
@@ -246,7 +246,7 @@ namespace glb_tests {
 
     #test
     fn materials_textures_and_samplers_read { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let head: []u8 =
             \\{"asset":{"version":"2.0"},"extensionsUsed":["KHR_materials_emissive_strength","KHR_texture_basisu"],
             \\"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
@@ -262,10 +262,10 @@ namespace glb_tests {
             \\"images":[{"uri":"tex/stone%20wall.png"},{"uri":"../shared/n.KTX2"},{"uri":"b.ktx2"}],
             \\"samplers":[{"magFilter":9728,"minFilter":9985,"wrapS":33071,"wrapT":33648}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let bytes = try kit::triangle_glb{ &h, head }
-        defer free_bytes{ &h, s = bytes }
-        let model = try load{ &h, bytes }
-        defer free{ &h, model }
+        let bytes = try kit::triangle_glb{ &heap, head }
+        defer free_bytes{ &heap, s = bytes }
+        let model = try load{ &heap, bytes }
+        defer free{ &heap, model }
         @require(&t, model.materials.len == 2 and model.textures.len == 3)
         let plain = model.materials[0]
         @expect(&t, plain.base_color.x == 1.0 and plain.metallic == 1.0 and plain.roughness == 1.0)
@@ -299,255 +299,255 @@ namespace glb_tests {
 
     // ---- errors
 
-    fn fails_with_head { mut h: heap::Heap, head: []u8 } -> !gltf::Model {
-        let bytes = try kit::triangle_glb{ &h, head }
-        defer free_bytes{ &h, s = bytes }
-        return load{ &h, bytes }
+    fn fails_with_head { mut heap: heap::Heap, head: []u8 } -> !gltf::Model {
+        let bytes = try kit::triangle_glb{ &heap, head }
+        defer free_bytes{ &heap, s = bytes }
+        return load{ &heap, bytes }
     }
 
     // A one-triangle file with `extra` spliced into the head after the accessors.
-    fn with_extra { mut h: heap::Heap, extra: []u8 } -> !gltf::Model {
-        let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+    fn with_extra { mut heap: heap::Heap, extra: []u8 } -> !gltf::Model {
+        let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &j }
         try utf8::push_bytes{ b = &j, bytes = HEAD_TRIANGLE }
         try utf8::push_bytes{ b = &j, bytes = extra }
-        return fails_with_head{ &h, head = utf8::view{ b = j }.bytes }
+        return fails_with_head{ &heap, head = utf8::view{ b = j }.bytes }
     }
 
-    fn drop { mut h: heap::Heap, r: !gltf::Model } {
-        if r is ok{ value } { free{ &h, model = value } }
+    fn drop { mut heap: heap::Heap, r: !gltf::Model } {
+        if r is ok{ value } { free{ &heap, model = value } }
     }
 
     #test
     fn container_errors_are_not_glb { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let bytes = try kit::triangle_glb{ &h, head = HEAD_TRIANGLE }
-        defer free_bytes{ &h, s = bytes }
-        let r1 = load{ &h, bytes = bytes[..bytes.len - 4] }
+        let mut heap = heap::new{ &mem }
+        let bytes = try kit::triangle_glb{ &heap, head = HEAD_TRIANGLE }
+        defer free_bytes{ &heap, s = bytes }
+        let r1 = load{ &heap, bytes = bytes[..bytes.len - 4] }
         @expect(&t, r1 is gltf::not_glb)
-        let r2 = load{ &h, bytes = "glTF" }
+        let r2 = load{ &heap, bytes = "glTF" }
         @expect(&t, r2 is gltf::not_glb)
         bytes[0] = 'x'
-        let r3 = load{ &h, bytes }
+        let r3 = load{ &heap, bytes }
         @expect(&t, r3 is gltf::not_glb)
         bytes[0] = 'g'
         bytes[4] = 1
-        let r4 = load{ &h, bytes }
+        let r4 = load{ &heap, bytes }
         @expect(&t, r4 is gltf::not_glb)
     }
 
     #test
     fn embedded_images_are_refused { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let r1 = with_extra{ &h, extra = "\"textures\":[{\"source\":0}],\"images\":[{\"bufferView\":0,\"mimeType\":\"image/png\"}]," }
+        let mut heap = heap::new{ &mem }
+        let r1 = with_extra{ &heap, extra = "\"textures\":[{\"source\":0}],\"images\":[{\"bufferView\":0,\"mimeType\":\"image/png\"}]," }
         @expect(&t, fail{ r = r1 } == Failure{ name = "embedded_image", index = 0, .. })
-        drop{ &h, r = r1 }
-        let r2 = with_extra{ &h, extra = "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"data:image/png;base64,AAAA\"}]," }
+        drop{ &heap, r = r1 }
+        let r2 = with_extra{ &heap, extra = "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"data:image/png;base64,AAAA\"}]," }
         @expect(&t, r2 is gltf::embedded_image)
-        drop{ &h, r = r2 }
-        let r3 = with_extra{ &h, extra = "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.jpg\"}]," }
+        drop{ &heap, r = r2 }
+        let r3 = with_extra{ &heap, extra = "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.jpg\"}]," }
         @expect(&t, fail{ r = r3 } == Failure{ name = "outside_subset", list = "images", index = 0, detail = "an image that is not a .png or .ktx2 file" })
-        drop{ &h, r = r3 }
-        let r4 = with_extra{ &h, extra = "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"C:/x.png\"}]," }
+        drop{ &heap, r = r3 }
+        let r4 = with_extra{ &heap, extra = "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"C:/x.png\"}]," }
         @expect(&t, r4 is gltf::outside_subset)
-        drop{ &h, r = r4 }
+        drop{ &heap, r = r4 }
     }
 
     #test
     fn extensions_outside_the_subset_are_named { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let r1 = with_extra{ &h, extra = "\"extensionsUsed\":[\"EXT_meshopt_compression\"]," }
+        let mut heap = heap::new{ &mem }
+        let r1 = with_extra{ &heap, extra = "\"extensionsUsed\":[\"EXT_meshopt_compression\"]," }
         @expect(&t, fail{ r = r1 } == Failure{ name = "release_only", detail = "EXT_meshopt_compression", .. })
-        drop{ &h, r = r1 }
-        let r2 = with_extra{ &h, extra = "\"extensionsRequired\":[\"MSFT_lod\"]," }
+        drop{ &heap, r = r1 }
+        let r2 = with_extra{ &heap, extra = "\"extensionsRequired\":[\"MSFT_lod\"]," }
         @expect(&t, fail{ r = r2 } == Failure{ name = "release_only", detail = "MSFT_lod", .. })
-        drop{ &h, r = r2 }
-        let r3 = with_extra{ &h, extra = "\"extensionsUsed\":[\"KHR_draco_mesh_compression\"]," }
+        drop{ &heap, r = r2 }
+        let r3 = with_extra{ &heap, extra = "\"extensionsUsed\":[\"KHR_draco_mesh_compression\"]," }
         @expect(&t, r3 is gltf::draco)
-        drop{ &h, r = r3 }
-        let r4 = with_extra{ &h, extra = "\"extensionsUsed\":[\"KHR_materials_clearcoat\"]," }
+        drop{ &heap, r = r3 }
+        let r4 = with_extra{ &heap, extra = "\"extensionsUsed\":[\"KHR_materials_clearcoat\"]," }
         @expect(&t, fail{ r = r4 } == Failure{ name = "unsupported_extension", list = "extensionsUsed", index = 0, detail = "KHR_materials_clearcoat" })
-        drop{ &h, r = r4 }
-        let r5 = with_extra{ &h, extra = "\"extensionsUsed\":[\"VENDOR_thing\"]," }
+        drop{ &heap, r = r4 }
+        let r5 = with_extra{ &heap, extra = "\"extensionsUsed\":[\"VENDOR_thing\"]," }
         @expect(&t, fail{ r = r5 } == Failure{ name = "unsupported_extension", list = "extensionsUsed", index = 0, detail = "(an extension this loader doesn't know)" })
-        drop{ &h, r = r5 }
+        drop{ &heap, r = r5 }
         // Used without being declared: caught where it is.
-        let r6 = with_extra{ &h, extra = "\"materials\":[{\"extensions\":{\"KHR_materials_ior\":{}}}]," }
+        let r6 = with_extra{ &heap, extra = "\"materials\":[{\"extensions\":{\"KHR_materials_ior\":{}}}]," }
         @expect(&t, fail{ r = r6 } == Failure{ name = "unsupported_extension", list = "materials", index = 0, detail = "KHR_materials_ior" })
-        drop{ &h, r = r6 }
-        let r7 = with_extra{ &h, extra = "\"materials\":[{\"emissiveTexture\":{\"index\":0,\"extensions\":{\"KHR_texture_transform\":{}}}}],\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.png\"}]," }
+        drop{ &heap, r = r6 }
+        let r7 = with_extra{ &heap, extra = "\"materials\":[{\"emissiveTexture\":{\"index\":0,\"extensions\":{\"KHR_texture_transform\":{}}}}],\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.png\"}]," }
         @expect(&t, fail{ r = r7 } == Failure{ name = "outside_subset", list = "materials", index = 0, detail = "a texture transform (KHR_texture_transform)" })
-        drop{ &h, r = r7 }
-        let r8 = with_extra{ &h, extra = "\"materials\":[{\"normalTexture\":{\"index\":0,\"texCoord\":1}}],\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.png\"}]," }
+        drop{ &heap, r = r7 }
+        let r8 = with_extra{ &heap, extra = "\"materials\":[{\"normalTexture\":{\"index\":0,\"texCoord\":1}}],\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.png\"}]," }
         @expect(&t, r8 is gltf::outside_subset)
-        drop{ &h, r = r8 }
-        let r9 = with_extra{ &h, extra = "\"extensionsRequired\":[\"KHR_meshopt_compression\"]," }
+        drop{ &heap, r = r8 }
+        let r9 = with_extra{ &heap, extra = "\"extensionsRequired\":[\"KHR_meshopt_compression\"]," }
         @expect(&t, fail{ r = r9 } == Failure{ name = "release_only", detail = "KHR_meshopt_compression", .. })
-        drop{ &h, r = r9 }
+        drop{ &heap, r = r9 }
         let no_view: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1}}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"componentType":5126,"count":3,"type":"VEC3"}],
-        let r10 = fails_with_head{ &h, head = no_view }
+        let r10 = fails_with_head{ &heap, head = no_view }
         @expect(&t, fail{ r = r10 } == Failure{ name = "outside_subset", list = "accessors", index = 1, detail = "an accessor without a bufferView (all zeros: glTF uses it under sparse data)" })
-        drop{ &h, r = r10 }
-        let root_extras = with_extra{ &h, extra = "\"extras\":{}," }
+        drop{ &heap, r = r10 }
+        let root_extras = with_extra{ &heap, extra = "\"extras\":{}," }
         @expect(&t, fail{ r = root_extras } == Failure{ name = "ok", .. })
-        drop{ &h, r = root_extras }
+        drop{ &heap, r = root_extras }
     }
 
     #test
     fn skins_and_animations_are_checked { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         // A skin without inverse bind matrices: glTF's identity.
-        let r1 = with_extra{ &h, extra = "\"skins\":[{\"joints\":[0]}]," }
+        let r1 = with_extra{ &heap, extra = "\"skins\":[{\"joints\":[0]}]," }
         @expect(&t, fail{ r = r1 } == Failure{ name = "ok", .. })
         if r1 is ok{ value } {
             @expect(&t, value.skins.len == 1)
             @expect(&t, value.skins[0].joints[0] == 0)
             @expect(&t, value.skins[0].inverse_bind[0] == math::mat4::identity{})
         }
-        drop{ &h, r = r1 }
-        let r2 = with_extra{ &h, extra = "\"skins\":[{\"joints\":[3]}]," }
+        drop{ &heap, r = r1 }
+        let r2 = with_extra{ &heap, extra = "\"skins\":[{\"joints\":[3]}]," }
         @expect(&t, fail{ r = r2 } == Failure{ name = "malformed", list = "skins", index = 0, detail = "joints" })
-        drop{ &h, r = r2 }
-        let r3 = with_extra{ &h, extra = "\"animations\":[{\"channels\":[],\"samplers\":[]}]," }
+        drop{ &heap, r = r2 }
+        let r3 = with_extra{ &heap, extra = "\"animations\":[{\"channels\":[],\"samplers\":[]}]," }
         @expect(&t, fail{ r = r3 } == Failure{ name = "malformed", list = "animations", index = 0, detail = "channels" })
-        drop{ &h, r = r3 }
-        let r4 = with_extra{ &h, extra = "\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}],\"samplers\":[{\"input\":0,\"output\":0,\"interpolation\":\"CUBICSPLINE\"}]}]," }
+        drop{ &heap, r = r3 }
+        let r4 = with_extra{ &heap, extra = "\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}],\"samplers\":[{\"input\":0,\"output\":0,\"interpolation\":\"CUBICSPLINE\"}]}]," }
         @expect(&t, fail{ r = r4 } == Failure{ name = "outside_subset", list = "animations", index = 0, detail = "CUBICSPLINE keys (RIG.md keys every frame at 30 Hz, LINEAR)" })
-        drop{ &h, r = r4 }
-        let r5 = with_extra{ &h, extra = "\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"weights\"}}],\"samplers\":[{\"input\":0,\"output\":0}]}]," }
+        drop{ &heap, r = r4 }
+        let r5 = with_extra{ &heap, extra = "\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"weights\"}}],\"samplers\":[{\"input\":0,\"output\":0}]}]," }
         @expect(&t, fail{ r = r5 } == Failure{ name = "no_animation_runtime", list = "animations", index = 0, detail = "morph target weights" })
-        drop{ &h, r = r5 }
+        drop{ &heap, r = r5 }
         // Key times must be a SCALAR: accessor 0 is the triangle's VEC3.
-        let r6 = with_extra{ &h, extra = "\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}],\"samplers\":[{\"input\":0,\"output\":0}]}]," }
+        let r6 = with_extra{ &heap, extra = "\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}],\"samplers\":[{\"input\":0,\"output\":0}]}]," }
         @expect(&t, fail{ r = r6 } == Failure{ name = "malformed", list = "accessors", index = 0, detail = "input" })
-        drop{ &h, r = r6 }
+        drop{ &heap, r = r6 }
         let head7: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":0}]}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let r7 = fails_with_head{ &h, head = head7 }
+        let r7 = fails_with_head{ &heap, head = head7 }
         @expect(&t, fail{ r = r7 } == Failure{ name = "no_animation_runtime", list = "meshes", index = 0, detail = "morph targets" })
-        drop{ &h, r = r7 }
+        drop{ &heap, r = r7 }
         let head8: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":0}}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let r8 = fails_with_head{ &h, head = head8 }
+        let r8 = fails_with_head{ &heap, head = head8 }
         @expect(&t, fail{ r = r8 } == Failure{ name = "malformed", list = "meshes", index = 0, detail = "attributes" })
-        drop{ &h, r = r8 }
+        drop{ &heap, r = r8 }
         let head9: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_1":0}}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let r9 = fails_with_head{ &h, head = head9 }
+        let r9 = fails_with_head{ &heap, head = head9 }
         @expect(&t, r9 is gltf::outside_subset)
-        drop{ &h, r = r9 }
+        drop{ &heap, r = r9 }
         // A skin on a node: its mesh must be skinned.
         let head10: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"skin":0}],"skins":[{"joints":[0]}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let r10 = fails_with_head{ &h, head = head10 }
+        let r10 = fails_with_head{ &heap, head = head10 }
         @expect(&t, fail{ r = r10 } == Failure{ name = "malformed", list = "meshes", index = 0, detail = "attributes" })
-        drop{ &h, r = r10 }
+        drop{ &heap, r = r10 }
     }
 
     #test
     fn accessor_and_mesh_errors_are_named { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let sparse: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","sparse":{"count":1}}],
-        let r1 = fails_with_head{ &h, head = sparse }
+        let r1 = fails_with_head{ &heap, head = sparse }
         @expect(&t, fail{ r = r1 } == Failure{ name = "sparse_accessor", index = 0, .. })
-        drop{ &h, r = r1 }
+        drop{ &heap, r = r1 }
         let lines: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":1}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let r2 = fails_with_head{ &h, head = lines }
+        let r2 = fails_with_head{ &heap, head = lines }
         @expect(&t, fail{ r = r2 } == Failure{ name = "outside_subset", list = "meshes", index = 0, detail = "a primitive that is not a triangle list (mode 4)" })
-        drop{ &h, r = r2 }
+        drop{ &heap, r = r2 }
         let uv1: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_1":0}}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let r3 = fails_with_head{ &h, head = uv1 }
+        let r3 = fails_with_head{ &heap, head = uv1 }
         @expect(&t, r3 is gltf::outside_subset)
-        drop{ &h, r = r3 }
+        drop{ &heap, r = r3 }
         let past: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3"}],
-        let r4 = fails_with_head{ &h, head = past }
+        let r4 = fails_with_head{ &heap, head = past }
         @expect(&t, fail{ r = r4 } == Failure{ name = "malformed", list = "accessors", index = 0, detail = "count" })
-        drop{ &h, r = r4 }
+        drop{ &heap, r = r4 }
         let quant: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
             \\"accessors":[{"bufferView":0,"componentType":5122,"count":3,"type":"VEC3"}],
-        let r5 = fails_with_head{ &h, head = quant }
+        let r5 = fails_with_head{ &heap, head = quant }
         @expect(&t, fail{ r = r5 } == Failure{ name = "malformed", list = "accessors", index = 0, detail = "POSITION" })
-        drop{ &h, r = r5 }
+        drop{ &heap, r = r5 }
         let draco_prim: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0},"extensions":{"KHR_draco_mesh_compression":{}}}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let r6 = fails_with_head{ &h, head = draco_prim }
+        let r6 = fails_with_head{ &heap, head = draco_prim }
         @expect(&t, fail{ r = r6 } == Failure{ name = "draco", list = "meshes", index = 0, .. })
-        drop{ &h, r = r6 }
+        drop{ &heap, r = r6 }
         let no_position: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             \\"meshes":[{"primitives":[{"attributes":{"NORMAL":0}}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let r7 = fails_with_head{ &h, head = no_position }
+        let r7 = fails_with_head{ &heap, head = no_position }
         @expect(&t, fail{ r = r7 } == Failure{ name = "malformed", list = "meshes", index = 0, detail = "attributes" })
-        drop{ &h, r = r7 }
-        let r8 = with_extra{ &h, extra = "\"extras\":0,\"buffers\":[{\"byteLength\":36},{\"uri\":\"more.bin\",\"byteLength\":4}]," }
+        drop{ &heap, r = r7 }
+        let r8 = with_extra{ &heap, extra = "\"extras\":0,\"buffers\":[{\"byteLength\":36},{\"uri\":\"more.bin\",\"byteLength\":4}]," }
         @expect(&t, r8 is json::syntax)
-        drop{ &h, r = r8 }
+        drop{ &heap, r = r8 }
         let cycle: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"children":[1]},{"children":[0]}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let r9 = fails_with_head{ &h, head = cycle }
+        let r9 = fails_with_head{ &heap, head = cycle }
         @expect(&t, fail{ r = r9 } == Failure{ name = "malformed", list = "nodes", index = 0, detail = "" })
-        drop{ &h, r = r9 }
+        drop{ &heap, r = r9 }
     }
 
     #test
     fn a_second_buffer_is_external { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        let mut heap = heap::new{ &mem }
+        let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &j }
         try utf8::push_bytes{ b = &j, bytes = HEAD_TRIANGLE }
         try utf8::push_bytes{ b = &j, bytes = "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"buffers\":[{\"byteLength\":36},{\"uri\":\"more.bin\",\"byteLength\":4}]}" }
         let mut b: kit::Bin
         kit::put_f32s{ &b, vs = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] }
-        let bytes = try kit::glb_of{ &h, json = utf8::view{ b = j }.bytes, bin = b.data[..b.len] }
-        defer free_bytes{ &h, s = bytes }
-        let r = load{ &h, bytes }
+        let bytes = try kit::glb_of{ &heap, json = utf8::view{ b = j }.bytes, bin = b.data[..b.len] }
+        defer free_bytes{ &heap, s = bytes }
+        let r = load{ &heap, bytes }
         @expect(&t, fail{ r } == Failure{ name = "external_buffer", index = 1, .. })
-        drop{ &h, r }
+        drop{ &heap, r }
     }
 
     #test
     fn a_failed_load_frees_what_it_built { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let before = heap::count_live{ mem }
         // Materials and textures are built before the mesh fails.
-        let r = with_extra{ &h, extra = "\"materials\":[{\"name\":\"m\"}],\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.png\"}],\"skins\":[{}]," }
+        let r = with_extra{ &heap, extra = "\"materials\":[{\"name\":\"m\"}],\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.png\"}],\"skins\":[{}]," }
         @expect(&t, r is gltf::malformed)
         let head: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"name":"n"}],
             \\"materials":[{"name":"m"}],"textures":[{"source":0}],"images":[{"uri":"a.png"}],
             \\"meshes":[{"name":"x","primitives":[{"attributes":{"POSITION":0}},{"attributes":{"POSITION":0},"mode":0}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let r2 = fails_with_head{ &h, head }
+        let r2 = fails_with_head{ &heap, head }
         @expect(&t, r2 is gltf::outside_subset)
         let after = heap::count_live{ mem }
         @expect(&t, after.bytes == before.bytes)

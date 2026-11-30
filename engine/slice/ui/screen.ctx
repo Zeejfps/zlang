@@ -128,27 +128,27 @@ namespace gui {
         let pages = mem::reserve{ &mem, size = ROOM } ifnull { return no_room }
         let mut heap = arena::new{ buf = pages }
         let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ faces = 5, sizes = 64, .. } }
-        let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{
+        let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{
             elements = 1024, text = 65536, cmds = 4096, clips = 32, hits = 256, states = 256, nodes = 256, fonts = 8, scopes = 64, layers = 8, lines = 512, ..
         } }
         let body_face = try ui_fonts::add_face_file{ &lib, path = BODY_FONT, index = 0 }
-        let body = ui_fonts::make_font{ &lib, ui = &gui, face = body_face } ifnull { return ui_fonts::closed }
+        let body = ui_fonts::make_font{ &lib, &ui, face = body_face } ifnull { return ui_fonts::closed }
         let tabular: [2]ui_fonts::Feature = [ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "lnum" }, .. }, ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "tnum" }, .. }]
-        let figures = ui_fonts::make_font_with{ &lib, ui = &gui, face = body_face, features = tabular[..] } ifnull { return ui_fonts::closed }
+        let figures = ui_fonts::make_font_with{ &lib, &ui, face = body_face, features = tabular[..] } ifnull { return ui_fonts::closed }
         let bold_face = try ui_fonts::add_face_file{ &lib, path = BOLD_FONT, index = 0 }
-        let bold = ui_fonts::make_font{ &lib, ui = &gui, face = bold_face } ifnull { return ui_fonts::closed }
+        let bold = ui_fonts::make_font{ &lib, &ui, face = bold_face } ifnull { return ui_fonts::closed }
         let lining: [1]ui_fonts::Feature = [ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "lnum" }, .. }]
-        let keys = ui_fonts::make_font_with{ &lib, ui = &gui, face = bold_face, features = lining[..] } ifnull { return ui_fonts::closed }
-        let title = try add_face{ &lib, &gui, path = TITLE_FONT }
+        let keys = ui_fonts::make_font_with{ &lib, &ui, face = bold_face, features = lining[..] } ifnull { return ui_fonts::closed }
+        let title = try add_face{ &lib, &ui, path = TITLE_FONT }
         let field_face = try ui_fonts::add_sdf_face_file{ &lib, path = TITLE_FONT, index = 0, sdf = ui_fonts::SdfOpts{ .. } }
-        let field = ui_fonts::make_font{ &lib, ui = &gui, face = field_face } ifnull { return ui_fonts::closed }
+        let field = ui_fonts::make_font{ &lib, &ui, face = field_face } ifnull { return ui_fonts::closed }
         let shadow_face = try ui_fonts::add_sdf_face_file{ &lib, path = BODY_FONT, index = 0, sdf = SHADOW_FIELD }
-        let shadow = ui_fonts::make_font{ &lib, ui = &gui, face = shadow_face } ifnull { return ui_fonts::closed }
-        let shadow_figures = ui_fonts::make_font_with{ &lib, ui = &gui, face = shadow_face, features = tabular[..] } ifnull { return ui_fonts::closed }
+        let shadow = ui_fonts::make_font{ &lib, &ui, face = shadow_face } ifnull { return ui_fonts::closed }
+        let shadow_figures = ui_fonts::make_font_with{ &lib, &ui, face = shadow_face, features = tabular[..] } ifnull { return ui_fonts::closed }
         let mut fields = try make_field_cache{ &heap }
         fields.faces = [field_face.id, shadow_face.id]
         fields.fonts = [try find_font_key{ &fs, path = TITLE_FONT }, try find_font_key{ &fs, path = BODY_FONT }]
-        gui.theme.font = body
+        ui.theme.font = body
         let art = try read_art{ &fs, content, heap = &heap }
         // The atlas and the cache hold every glyph warm_glyphs warms, at two output heights, with
         // room: they never grow or empty in play (README.md, Fonts and effects).
@@ -158,14 +158,14 @@ namespace gui {
         } }
         // The warm list names the Ui's fonts by the same indexes (a list keeps its fonts across resets).
         let mut warm = try ui::draw::make{ realloc = arena::alloc, &heap, cmds = 4, text = PAIRS_BYTES, clips = 1, fonts = 16 }
-        for i in 0..gui.draw.font_count {
-            let def = ui::draw::get_font{ list = gui.draw, font = ui::Font{ index = @trunc(u16, i) } } ifnull { break }
+        for i in 0..ui.draw.font_count {
+            let def = ui::draw::get_font{ list = ui.draw, font = ui::Font{ index = @trunc(u16, i) } } ifnull { break }
             _ = ui::draw::add_font{ list = &warm, font = def }
         }
         let pairs = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = PAIRS_BYTES }
         fill_pairs{ out = pairs }
         let screen = try alloc::new(Screen, arena::Arena){ realloc = arena::alloc, &heap, value = Screen{
-            ui = gui, lib, staged, faces = Faces{ body, bold, title, field, keys, figures, shadow, shadow_figures }, art, pages, time = 0.0, last = Sample{ .. }, unclean = 0,
+            ui, lib, staged, faces = Faces{ body, bold, title, field, keys, figures, shadow, shadow_figures }, art, pages, time = 0.0, last = Sample{ .. }, unclean = 0,
             place = [0; 64], place_len = 0, place_since = -1000.0, warm, pairs, warmth = Warmth{ .. }, dropped = 0, fields,
         } }
         // The provider points at the library where it now lives.
@@ -174,9 +174,9 @@ namespace gui {
     }
 
     // A face from its file, registered with the Ui.
-    fn add_face { mut lib: ui_fonts::Library, mut gui: ui::Ui, path: []u8 } -> !ui::Font {
+    fn add_face { mut lib: ui_fonts::Library, mut ui: ui::Ui, path: []u8 } -> !ui::Font {
         let face = try ui_fonts::add_face_file{ &lib, path, index = 0 }
-        return ui_fonts::make_font{ &lib, ui = &gui, face } ifnull { return ui_fonts::closed }
+        return ui_fonts::make_font{ &lib, &ui, face } ifnull { return ui_fonts::closed }
     }
 
     // Closes the font library (its files unmapped) and gives the Screen's memory back: nothing may

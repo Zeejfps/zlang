@@ -109,24 +109,24 @@ namespace demo {
     }
 
     fn run_walk { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, opts: WalkOptions } -> !WalkResult {
-        let mut h = heap::new{ &mem }
-        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = opts.backend, seed = opts.seed, most_delay = opts.delay, .. } }
+        let mut heap = heap::new{ &mem }
+        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = opts.backend, seed = opts.seed, most_delay = opts.delay, .. } }
         let mut w0: task::Task(!)
         let mut w1: task::Task(!)
         if opts.backend == stream::Backend::worker {
             try stream::start_worker{ &fs, &threads, &reader, task = &w0 }
             if opts.workers > 1 { try stream::start_worker{ &fs, &threads, &reader, task = &w1 } }
         }
-        let world = try load_world{ &reader, heap = &h, dir = opts.dir }
+        let world = try load_world{ &reader, &heap, dir = opts.dir }
         let huge: u64 = 1 << 40
-        let mut view = stream::new_manager{ heap = &h, config = stream::ManagerConfig{
+        let mut view = stream::new_manager{ &heap, config = stream::ManagerConfig{
             budget = opts.budget, evict = opts.evict, trace = opts.trace.len > 0, name = "view",
             issue_bytes = if opts.bounded { opts.issue_bytes } else { huge },
             issue_count = if opts.bounded { 32 } else { 100000 },
             handover_bytes = if opts.bounded { opts.handover_bytes } else { huge },
             handover_count = if opts.bounded { 32 } else { 100000 }, ..
         } }
-        let mut sim = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = opts.sim_budget, evict = opts.evict, trace = opts.trace.len > 0, name = "sim", .. } }
+        let mut sim = stream::new_manager{ &heap, config = stream::ManagerConfig{ budget = opts.sim_budget, evict = opts.evict, trace = opts.trace.len > 0, name = "sim", .. } }
         // Every manifest entry into its class's manager.
         for e in list::items{ list = world.manifest.entries } {
             if e.entry.class == stream::Class::simulation {
@@ -144,21 +144,21 @@ namespace demo {
         let view_policy = stream::Policy{ .. }
         let sim_policy = stream::Policy{ rings = [128.0, 0.0, 0.0, 0.0], lead_seconds = 0.0, .. }
         let warm_policy = stream::Policy{ rings = [256.0, 0.0, 0.0, 0.0], .. }
-        let mut view_plan = list::new(stream::WantedCell){ realloc = heap::alloc, heap = &h }
-        let mut view_prev = list::new(stream::WantedCell){ realloc = heap::alloc, heap = &h }
-        let mut sim_plan = list::new(stream::WantedCell){ realloc = heap::alloc, heap = &h }
-        let mut sim_prev = list::new(stream::WantedCell){ realloc = heap::alloc, heap = &h }
-        let mut warm_plan = list::new(stream::WantedCell){ realloc = heap::alloc, heap = &h }
-        let mut picked = list::new(stream::Entry){ realloc = heap::alloc, heap = &h }
-        let mut wishes = list::new(stream::AssetId){ realloc = heap::alloc, heap = &h }
-        let mut wish_distance = list::new(f32){ realloc = heap::alloc, heap = &h }
-        let mut wish_visible = list::new(bool){ realloc = heap::alloc, heap = &h }
-        let mut near = list::new(stream::AssetId){ realloc = heap::alloc, heap = &h }
-        let mut near_next = list::new(stream::AssetId){ realloc = heap::alloc, heap = &h }
-        let mut held = list::new(Held){ realloc = heap::alloc, heap = &h }
-        let mut held_next = list::new(Held){ realloc = heap::alloc, heap = &h }
-        let marks = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count = stream::count_assets{ m = view } }
-        let scratch = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 4194304 }
+        let mut view_plan = list::new(stream::WantedCell){ realloc = heap::alloc, &heap }
+        let mut view_prev = list::new(stream::WantedCell){ realloc = heap::alloc, &heap }
+        let mut sim_plan = list::new(stream::WantedCell){ realloc = heap::alloc, &heap }
+        let mut sim_prev = list::new(stream::WantedCell){ realloc = heap::alloc, &heap }
+        let mut warm_plan = list::new(stream::WantedCell){ realloc = heap::alloc, &heap }
+        let mut picked = list::new(stream::Entry){ realloc = heap::alloc, &heap }
+        let mut wishes = list::new(stream::AssetId){ realloc = heap::alloc, &heap }
+        let mut wish_distance = list::new(f32){ realloc = heap::alloc, &heap }
+        let mut wish_visible = list::new(bool){ realloc = heap::alloc, &heap }
+        let mut near = list::new(stream::AssetId){ realloc = heap::alloc, &heap }
+        let mut near_next = list::new(stream::AssetId){ realloc = heap::alloc, &heap }
+        let mut held = list::new(Held){ realloc = heap::alloc, &heap }
+        let mut held_next = list::new(Held){ realloc = heap::alloc, &heap }
+        let marks = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, &heap, count = stream::count_assets{ m = view } }
+        let scratch = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = 4194304 }
 
         let mut r = WalkResult{ ticks = 0, sim_hash = 0xC0FFEE, peak = 0, sim_peak = 0, over = 0, handed_most = 0, issued_most = 0, waits = 0,
             sim_loads = 0, loads = 0, evictions = 0, sim_evictions = 0, corrupt = 0, missing = 0, reads = 0, read_bytes = 0, wall_ms = 0,
@@ -322,7 +322,7 @@ namespace demo {
         r.reads = reader.stats.completed
         r.read_bytes = reader.stats.bytes
         if opts.trace.len > 0 {
-            let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+            let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
             defer utf8::free(heap::Heap){ &b }
             try utf8::push_bytes(heap::Heap){ &b, bytes = stream::get_trace{ m = view } }
             try utf8::push_bytes(heap::Heap){ &b, bytes = stream::get_trace{ m = sim } }

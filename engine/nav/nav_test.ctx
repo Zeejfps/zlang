@@ -8,9 +8,9 @@ namespace nav_tests {
     // A cell's heightfield from z(x, y) in the cell's frame, every sample.
     struct Field { field: world::Heightfield }
 
-    fn make_field { mut h: heap::Heap, cx: i32, cy: i32, kind: u8 } -> !world::Heightfield {
+    fn make_field { mut heap: heap::Heap, cx: i32, cy: i32, kind: u8 } -> !world::Heightfield {
         let n: usize = 257
-        let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
+        let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, &heap, count = n * n }
         let f = world::Heightfield{ cx, cy, min_z = 0.0, max_z = 100.0, heights, materials = slice::empty(u8){} }
         for j in 0..n {
             for i in 0..n {
@@ -42,9 +42,9 @@ namespace nav_tests {
         return nav::Obstacle{ kind = nav::ShapeKind::box, center = world::Pos{ cx, cy, x, y, z }, rot = math::quat::identity{}, half = math::Vec3{ x = hx, y = hy, z = hz } }
     }
 
-    fn build { mut h: heap::Heap, fields: []world::Heightfield, cx: i32, cy: i32, obstacles: []nav::Obstacle } -> !nav::Tile {
+    fn build { mut heap: heap::Heap, fields: []world::Heightfield, cx: i32, cy: i32, obstacles: []nav::Obstacle } -> !nav::Tile {
         let input = nav::TileInput{ cx, cy, terrain = world::Terrain{ fields }, obstacles, agent = nav::Agent{ .. } }
-        return try nav::build_tile{ input, key = 1, heap = &h }
+        return try nav::build_tile{ input, key = 1, &heap }
     }
 
     // A room of four 0.2 m walls, 6 x 6 m inside, 3 m tall, on flat ground at 10 m, centred at
@@ -64,30 +64,30 @@ namespace nav_tests {
 
     #test
     fn flat_ground_is_one_walkable_cell { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let f = try make_field{ &h, cx = 0, cy = 0, kind = 0 }
+        let mut heap = heap::new{ &mem }
+        let f = try make_field{ &heap, cx = 0, cy = 0, kind = 0 }
         let fields: [1]world::Heightfield = [f]
-        let mut tile = try build{ &h, fields = fields[..], cx = 0, cy = 0, obstacles = slice::empty(nav::Obstacle){} }
+        let mut tile = try build{ &heap, fields = fields[..], cx = 0, cy = 0, obstacles = slice::empty(nav::Obstacle){} }
         @expect(&t, nav::measure_walkable_area{ t = tile } == 16384.0)
         @expect(&t, tile.rects.len == 64)
         // No neighbour terrain: the ring repeats the edge, so every edge column is a portal.
         let mut edge: u32 = 0
         for p in tile.portals { edge = edge + @as(u32, p.hi - p.lo) }
         @expect(&t, edge == 4096)
-        nav::free_tile{ t = &tile, heap = &h }
+        nav::free_tile{ t = &tile, &heap }
     }
 
     #test
     fn a_pillar_is_cut_out_by_the_radius_exactly { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let f = try make_field{ &h, cx = 0, cy = 0, kind = 0 }
+        let mut heap = heap::new{ &mem }
+        let f = try make_field{ &heap, cx = 0, cy = 0, kind = 0 }
         let fields: [1]world::Heightfield = [f]
         // A 1 m square pillar, turned 30 degrees, and a capsule trunk.
         let obstacles: [2]nav::Obstacle = [
             nav::Obstacle{ kind = nav::ShapeKind::box, center = world::Pos{ cx = 0, cy = 0, x = 40.3, y = 40.7, z = 12.0 }, rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = 0.5236 }, half = math::Vec3{ x = 0.5, y = 0.5, z = 2.0 } },
             nav::Obstacle{ kind = nav::ShapeKind::capsule, center = world::Pos{ cx = 0, cy = 0, x = 80.1, y = 30.2, z = 11.6 }, rot = math::quat::identity{}, half = math::Vec3{ x = 0.2, y = 0.2, z = 1.4 } },
         ]
-        let mut tile = try build{ &h, fields = fields[..], cx = 0, cy = 0, obstacles = obstacles[..] }
+        let mut tile = try build{ &heap, fields = fields[..], cx = 0, cy = 0, obstacles = obstacles[..] }
         // Every rect corner and every rect's nearest point to each shape is at least the radius away.
         let mut closest: f32 = 1e30
         for r in tile.rects {
@@ -102,13 +102,13 @@ namespace nav_tests {
         let lost = 16384.0 - nav::measure_walkable_area{ t = tile }
         @expect(&t, lost > 3.5)
         @expect(&t, lost < 6.5)
-        nav::free_tile{ t = &tile, heap = &h }
+        nav::free_tile{ t = &tile, &heap }
     }
 
     #test
     fn a_sealed_room_has_no_path_and_a_door_has_one { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let f = try make_field{ &h, cx = 0, cy = 0, kind = 0 }
+        let mut heap = heap::new{ &mem }
+        let f = try make_field{ &heap, cx = 0, cy = 0, kind = 0 }
         let fields: [1]world::Heightfield = [f]
         let terrain = world::Terrain{ fields = fields[..] }
         let inside = world::Pos{ cx = 0, cy = 0, x = 60.0, y = 60.0, z = 10.0 }
@@ -116,10 +116,10 @@ namespace nav_tests {
         for door in 0..2 {
             let mut room: [5]nav::Obstacle = [make_box{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0, hx = 0.1, hy = 0.1, hz = 0.1 }; 5]
             let n = make_room{ door = door == 1, out = &room }
-            let tile = try build{ &h, fields = fields[..], cx = 0, cy = 0, obstacles = room[..n] }
-            let mut set = nav::new_set{ heap = &h }
+            let tile = try build{ &heap, fields = fields[..], cx = 0, cy = 0, obstacles = room[..n] }
+            let mut set = nav::new_set{ &heap }
             try nav::add_tile{ &set, tile }
-            let mut path = list::new(world::Pos){ realloc = heap::alloc, heap = &h }
+            let mut path = list::new(world::Pos){ realloc = heap::alloc, &heap }
             let r = try nav::find_path{ &set, terrain, from = outside, to = inside, snap = 1.0, out = &path }
             if door == 0 {
                 @expect(&t, not r.found)
@@ -138,14 +138,14 @@ namespace nav_tests {
 
     #test
     fn a_plateau_behind_cliffs_has_no_path { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let f = try make_field{ &h, cx = 0, cy = 0, kind = 2 }
+        let mut heap = heap::new{ &mem }
+        let f = try make_field{ &heap, cx = 0, cy = 0, kind = 2 }
         let fields: [1]world::Heightfield = [f]
         let terrain = world::Terrain{ fields = fields[..] }
-        let tile = try build{ &h, fields = fields[..], cx = 0, cy = 0, obstacles = slice::empty(nav::Obstacle){} }
-        let mut set = nav::new_set{ heap = &h }
+        let tile = try build{ &heap, fields = fields[..], cx = 0, cy = 0, obstacles = slice::empty(nav::Obstacle){} }
+        let mut set = nav::new_set{ &heap }
         try nav::add_tile{ &set, tile }
-        let mut path = list::new(world::Pos){ realloc = heap::alloc, heap = &h }
+        let mut path = list::new(world::Pos){ realloc = heap::alloc, &heap }
         let top = world::Pos{ cx = 0, cy = 0, x = 64.0, y = 64.0, z = 40.0 }
         let r = try nav::find_path{ &set, terrain, from = world::Pos{ cx = 0, cy = 0, x = 10.0, y = 10.0, z = 10.0 }, to = top, snap = 1.0, out = &path }
         @expect(&t, not r.found)
@@ -158,21 +158,21 @@ namespace nav_tests {
 
     #test
     fn two_tiles_agree_on_their_edge_and_a_path_crosses_it { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let a = try make_field{ &h, cx = 0, cy = 0, kind = 1 }
-        let b = try make_field{ &h, cx = 1, cy = 0, kind = 1 }
+        let mut heap = heap::new{ &mem }
+        let a = try make_field{ &heap, cx = 0, cy = 0, kind = 1 }
+        let b = try make_field{ &heap, cx = 1, cy = 0, kind = 1 }
         let fields: [2]world::Heightfield = [a, b]
         let terrain = world::Terrain{ fields = fields[..] }
         // A wall across the shared edge, half in each cell.
         let wall: [1]nav::Obstacle = [make_box{ cx = 1, cy = 0, x = 0.0, y = 70.0, z = 25.0, hx = 2.0, hy = 0.2, hz = 3.0 }]
-        let ta = try build{ &h, fields = fields[..], cx = 0, cy = 0, obstacles = wall[..] }
-        let tb = try build{ &h, fields = fields[..], cx = 1, cy = 0, obstacles = wall[..] }
+        let ta = try build{ &heap, fields = fields[..], cx = 0, cy = 0, obstacles = wall[..] }
+        let tb = try build{ &heap, fields = fields[..], cx = 1, cy = 0, obstacles = wall[..] }
         @expect(&t, count_edge_columns{ tile = ta, side = nav::EAST } == count_edge_columns{ tile = tb, side = nav::WEST })
         @expect(&t, same_edge{ a = ta, b = tb })
-        let mut set = nav::new_set{ heap = &h }
+        let mut set = nav::new_set{ &heap }
         try nav::add_tile{ &set, tile = ta }
         try nav::add_tile{ &set, tile = tb }
-        let mut path = list::new(world::Pos){ realloc = heap::alloc, heap = &h }
+        let mut path = list::new(world::Pos){ realloc = heap::alloc, &heap }
         let r = try nav::find_path{ &set, terrain, from = world::Pos{ cx = 0, cy = 0, x = 100.0, y = 70.0, z = 19.0 }, to = world::Pos{ cx = 1, cy = 0, x = 30.0, y = 70.0, z = 22.0 }, snap = 2.0, out = &path }
         @expect(&t, r.found)
         // Around the wall's 4 m: longer than the 58 m straight line.
@@ -199,50 +199,50 @@ namespace nav_tests {
 
     #test
     fn a_tile_survives_its_file { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
-        let f = try make_field{ &h, cx = 0, cy = 0, kind = 0 }
+        let mut heap = heap::new{ &mem }
+        let f = try make_field{ &heap, cx = 0, cy = 0, kind = 0 }
         let fields: [1]world::Heightfield = [f]
         let mut room: [5]nav::Obstacle = [make_box{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0, hx = 0.1, hy = 0.1, hz = 0.1 }; 5]
         let n = make_room{ door = true, out = &room }
-        let mut tile = try build{ &h, fields = fields[..], cx = 0, cy = 0, obstacles = room[..n] }
-        let bytes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = nav::measure_tile_bytes{ t = tile } }
+        let mut tile = try build{ &heap, fields = fields[..], cx = 0, cy = 0, obstacles = room[..n] }
+        let bytes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = nav::measure_tile_bytes{ t = tile } }
         nav::encode_tile{ t = tile, out = bytes }
-        let mut back = try nav::decode_tile{ bytes, heap = &h }
+        let mut back = try nav::decode_tile{ bytes, &heap }
         @expect(&t, back.rects.len == tile.rects.len)
         @expect(&t, back.links.len == tile.links.len)
         @expect(&t, back.portals.len == tile.portals.len)
-        let again = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = nav::measure_tile_bytes{ t = back } }
+        let again = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = nav::measure_tile_bytes{ t = back } }
         nav::encode_tile{ t = back, out = again }
         @expect(&t, again.len == bytes.len)
         let same: []u8 = again
         @expect(&t, same == bytes)
         // A flipped byte is caught by the hash.
         bytes[100] = bytes[100] ^ 1
-        @expect(&t, nav::decode_tile{ bytes, heap = &h } is nav::bad_tile)
-        nav::free_tile{ t = &tile, heap = &h }
-        nav::free_tile{ t = &back, heap = &h }
+        @expect(&t, nav::decode_tile{ bytes, &heap } is nav::bad_tile)
+        nav::free_tile{ t = &tile, &heap }
+        nav::free_tile{ t = &back, &heap }
     }
 
     // The input's bytes (what a tile is keyed by) change with one height sample, and with one
     // obstacle moved a millimetre; they don't change when nothing does.
     #test
     fn a_tile_input_s_bytes_see_every_change { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let n: usize = 257
-        let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
+        let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, &heap, count = n * n }
         let fields: [1]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 100.0, heights, materials = slice::empty(u8){} }]
         let mut obstacles: [1]nav::Obstacle = [make_box{ cx = 0, cy = 0, x = 10.0, y = 10.0, z = 1.0, hx = 1.0, hy = 1.0, hz = 1.0 }]
-        let mut a = list::new(u8){ realloc = heap::alloc, heap = &h }
-        let mut b = list::new(u8){ realloc = heap::alloc, heap = &h }
-        let mut c = list::new(u8){ realloc = heap::alloc, heap = &h }
-        let mut d = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let mut a = list::new(u8){ realloc = heap::alloc, &heap }
+        let mut b = list::new(u8){ realloc = heap::alloc, &heap }
+        let mut c = list::new(u8){ realloc = heap::alloc, &heap }
+        let mut d = list::new(u8){ realloc = heap::alloc, &heap }
         let input = nav::TileInput{ cx = 0, cy = 0, terrain = world::Terrain{ fields = fields[..] }, obstacles = obstacles[..], agent = nav::Agent{ .. } }
-        try nav::write_input_bytes{ input, out = &a, heap = &h }
-        try nav::write_input_bytes{ input, out = &b, heap = &h }
+        try nav::write_input_bytes{ input, out = &a, &heap }
+        try nav::write_input_bytes{ input, out = &b, &heap }
         heights[100 * n + 7] = 1
-        try nav::write_input_bytes{ input, out = &c, heap = &h }
+        try nav::write_input_bytes{ input, out = &c, &heap }
         obstacles[0].center.x = 10.001
-        try nav::write_input_bytes{ input = nav::TileInput{ cx = 0, cy = 0, terrain = world::Terrain{ fields = fields[..] }, obstacles = obstacles[..], agent = nav::Agent{ .. } }, out = &d, heap = &h }
+        try nav::write_input_bytes{ input = nav::TileInput{ cx = 0, cy = 0, terrain = world::Terrain{ fields = fields[..] }, obstacles = obstacles[..], agent = nav::Agent{ .. } }, out = &d, &heap }
         let av: []u8 = list::items{ list = a }
         let bv: []u8 = list::items{ list = b }
         let cv: []u8 = list::items{ list = c }

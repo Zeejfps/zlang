@@ -111,8 +111,8 @@ fn aim { eye: world::Pos, target: world::Pos } -> Fly {
 }
 
 fn stand { terrain: world::Terrain, x: f32, y: f32, above: f32 } -> world::Pos {
-    let p = locate{ x, y, z = 0.0 }
-    return world::Pos{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, z = world::sample_height{ terrain, pos = p } + above }
+    let pos = locate{ x, y, z = 0.0 }
+    return world::Pos{ cx = pos.cx, cy = pos.cy, x = pos.x, y = pos.y, z = world::sample_height{ terrain, pos } + above }
 }
 
 // The path's middle at world x, between y0 and y1: the centre of the path-material samples there.
@@ -162,7 +162,7 @@ fn move_fly { mut sdl: sdl::Sdl, mut fly: Fly, input: plat::Input, dt: f32 } {
     if plat::is_key_down{ &sdl, scancode = sdl::scan::C } { d.z = d.z - 1.0 }
     let speed: f32 = if plat::is_key_down{ &sdl, scancode = sdl::scan::LSHIFT } { 40.0 } else { 8.0 }
     if math::vec3::length{ v = d } > 0.0 {
-        fly.pos = world::offset_pos{ p = fly.pos, d = math::vec3::scale{ v = math::vec3::normalize{ v = d }, s = speed * dt } }
+        fly.pos = world::offset_pos{ fly.pos, d = math::vec3::scale{ v = math::vec3::normalize{ v = d }, s = speed * dt } }
     }
 }
 
@@ -171,25 +171,25 @@ struct DefMesh { def: data::Id, mesh: render::MeshId }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: render::Gpu, args: Args } -> !i32 {
     let opts = try parse_options{ args }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     if opts.check.len > 0 {
         let n = opts.check_numbers
-        let ok = if opts.check == "--check-seam" { try check::check_seam{ &io, &fs, path = opts.check_file, heap = &h } }
-            else if opts.check == "--report-mip" { try check::report_mip{ &io, &fs, path = opts.check_file, heap = &h } }
-            else { try check::check_stairs{ &io, &fs, path = opts.check_file, ring = check::Ring{ cx = n[0], cy = n[1], r0 = n[2], r1 = n[3] }, texel = n[4], heap = &h } }
+        let ok = if opts.check == "--check-seam" { try check::check_seam{ &io, &fs, path = opts.check_file, &heap } }
+            else if opts.check == "--report-mip" { try check::report_mip{ &io, &fs, path = opts.check_file, &heap } }
+            else { try check::check_stairs{ &io, &fs, path = opts.check_file, ring = check::Ring{ cx = n[0], cy = n[1], r0 = n[2], r1 = n[3] }, texel = n[4], &heap } }
         return if ok { 0 } else { 1 }
     }
     let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
     defer data::release_arena{ &mem, a = &recs }
     // Errors name records by bytes in the arena: report one before it is released.
-    run{ &io, &fs, &mem, &sdl, gpu, &h, &recs, opts } iferr err{ error } {
+    run{ &io, &fs, &mem, &sdl, gpu, &heap, &recs, opts } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("error: {}\n", error) }
         return 1
     }
     return 0
 }
 
-fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::Gpu, mut h: heap::Heap, mut recs: arena::Arena, opts: Options } -> ! {
+fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::Gpu, mut heap: heap::Heap, mut recs: arena::Arena, opts: Options } -> ! {
     let mut b = utf8::builder{ realloc = arena::alloc, heap = &recs }
     try utf8::push_fmt{ &b, text = @fmt("{}/terrain", opts.derived) }
     let derived: []u8 = try list::take{ list = &b.bytes }
@@ -198,22 +198,22 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::G
     let mpath: []u8 = try list::take{ list = &b2.bytes }
     let set = try terrain::load_world_records{ &fs, heap = &recs, content = opts.content, derived }
     let manifests = try terrain::load_manifests{ &fs, heap = &recs, path = mpath }
-    let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, value = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } } }
+    let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, &heap, value = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } } }
     defer {
         stream::close_reader{ reader }
-        alloc::free(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, p = reader }
+        alloc::free(stream::Reader, heap::Heap){ realloc = heap::alloc, &heap, p = reader }
     }
-    let mut loaded = try terrain::open_store{ &fs, heap = &h, set, manifests, reader, config = terrain::StoreConfig{ .. } }
+    let mut loaded = try terrain::open_store{ &fs, &heap, set, manifests, reader, config = terrain::StoreConfig{ .. } }
     defer _ = terrain::close_store{ land = &loaded } iferr {}
     // The valley's four cells, and each one's scatter (expanded with its neighbours).
-    let mut placements = list::new(terrain::Placement){ realloc = heap::alloc, heap = &h }
+    let mut placements = list::new(terrain::Placement){ realloc = heap::alloc, &heap }
     defer list::free{ list = &placements }
     for cy in -1..1 {
         for cx in -1..1 {
             try terrain::hold_tiles{ land = &loaded, cx, cy }
-            let got = try terrain::expand_cell_now{ land = &loaded, heap = &h, cx, cy }
+            let got = try terrain::expand_cell_now{ land = &loaded, &heap, cx, cy }
             for p in got { try list::push{ list = &placements, item = p } }
-            _ = alloc::resize(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap = &h, mem = got, count = 0 }
+            _ = alloc::resize(terrain::Placement, heap::Heap){ realloc = heap::alloc, &heap, mem = got, count = 0 }
         }
     }
     defer {
@@ -230,28 +230,28 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::G
     defer render::destroy{ &r }
 
     // Meshes: one per cell, one per scatter definition.
-    let mut instances = list::new(render::Instance){ realloc = heap::alloc, heap = &h }
+    let mut instances = list::new(render::Instance){ realloc = heap::alloc, &heap }
     defer list::free{ list = &instances }
     let white = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }
     for f at k in t.fields {
-        let data = try terrain::build_cell_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, terrain = t, field = k }
-        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = data }
+        let data = try terrain::build_cell_mesh(heap::Heap){ realloc = heap::alloc, &heap, terrain = t, field = k }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = data }
         let mesh = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = data } }
         try list::push{ list = &instances, item = render::Instance{
             mesh, pos = world::Pos{ cx = f.cx, cy = f.cy, x = 0.0, y = 0.0, z = 0.0 },
             rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = white, ..
         } }
     }
-    let mut meshes = list::new(DefMesh){ realloc = heap::alloc, heap = &h }
+    let mut meshes = list::new(DefMesh){ realloc = heap::alloc, &heap }
     defer list::free{ list = &meshes }
-    let mut counts = map::make(data::Id, u32){ realloc = heap::alloc, heap = &h }
+    let mut counts = map::make(data::Id, u32){ realloc = heap::alloc, &heap }
     defer map::free{ m = &counts }
     for p in list::items{ list = placements } {
         let mut found: ?render::MeshId = null
         for m in list::items{ list = meshes } { if m.def == p.def { found = m.mesh } }
         if found == null {
-            let data = try terrain::build_def_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, set, def = p.def }
-            defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = data }
+            let data = try terrain::build_def_mesh(heap::Heap){ realloc = heap::alloc, &heap, set, def = p.def }
+            defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = data }
             let id = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = data } }
             try list::push{ list = &meshes, item = DefMesh{ def = p.def, mesh = id } }
             found = id

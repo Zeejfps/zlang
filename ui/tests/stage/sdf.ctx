@@ -98,29 +98,29 @@ const FIELD_GLOW: ui::Color = ui::Color{ r = 255, g = 190, b = 60, a = 160 }
 fn stage_field_scene { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, scale: f32, name: []u8 } -> ! {
     let mut fake = FakeField{ .. }
     let provider = make_field_provider{ fake = &fake }
-    let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ elements = 64, text = 4096, cmds = 256, hits = 64, states = 64, nodes = 64, lines = 64, .. } }
-    ui::set_provider{ ui = &gui, provider }
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ elements = 64, text = 4096, cmds = 256, hits = 64, states = 64, nodes = 64, lines = 64, .. } }
+    ui::set_provider{ &ui, provider }
     let def = ui::FontDef{ kind = ui::FontKind::outline{ handle = FIELD_HANDLE }, encoding = ui::Encoding::utf8, height = 0.0, ascent = 0.0 }
-    gui.theme.font = ui::add_font{ ui = &gui, font = def } ifnull { return ui_check::refused }
-    ui::begin_frame{ ui = &gui, frame = ui::FrameInfo{ width = ui::round_pixels{ v = 200.0 * scale }, height = ui::round_pixels{ v = 120.0 * scale }, scale, dt = 0.016 } }
-    let column = ui::begin_element{ ui = &gui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ padding = ui::inset{ by = 4.0 }, gap = 2.0, .. } }
-    ui::add_text{ ui = &gui, text = "AB", style = ui::TextStyle{ size = 24.0, color = FIELD_INK, .. }, box = ui::Box{ .. } }
-    ui::add_text{ ui = &gui, text = "AB", style = ui::TextStyle{ size = 24.0, color = FIELD_INK,
+    ui.theme.font = ui::add_font{ &ui, font = def } ifnull { return ui_check::refused }
+    ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = ui::round_pixels{ v = 200.0 * scale }, height = ui::round_pixels{ v = 120.0 * scale }, scale, dt = 0.016 } }
+    let column = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ padding = ui::inset{ by = 4.0 }, gap = 2.0, .. } }
+    ui::add_text{ &ui, text = "AB", style = ui::TextStyle{ size = 24.0, color = FIELD_INK, .. }, box = ui::Box{ .. } }
+    ui::add_text{ &ui, text = "AB", style = ui::TextStyle{ size = 24.0, color = FIELD_INK,
         effect = ui::TextEffect{ outline = 2.0, outline_color = FIELD_LINE, .. }, .. }, box = ui::Box{ .. } }
-    ui::add_text{ ui = &gui, text = "AB", style = ui::TextStyle{ size = 24.0, color = FIELD_INK,
+    ui::add_text{ &ui, text = "AB", style = ui::TextStyle{ size = 24.0, color = FIELD_INK,
         effect = ui::TextEffect{ glow = 2.0, glow_color = FIELD_GLOW, glow_x = 1.0, glow_y = 1.0, .. }, .. }, box = ui::Box{ .. } }
-    ui::end{ ui = &gui, scope = column }
-    ui::end_frame{ ui = &gui }
+    ui::end{ &ui, scope = column }
+    ui::end_frame{ &ui }
     // the frame was well formed
-    @expect(&t, gui.stats.dropped == 0 and gui.stats.problems == 0)
+    @expect(&t, ui.stats.dropped == 0 and ui.stats.problems == 0)
     let mut staged = try make_small{ &heap }
-    ui_stage::stage{ out = &staged, list = &gui.draw, provider }
+    ui_stage::stage{ out = &staged, list = &ui.draw, provider }
     // nothing was dropped; six fills and, under the two lines with an effect, four outline or glow glyphs, from two fields
     @expect(&t, staged.dropped == 0 and staged.glyph_count == 10 and fake.fields == 2)
     let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
     let scratch = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
     let mut sink = ui_rec::make_sink{ bytes = out }
-    try ui_rec::write_list{ &sink, list = &gui.draw }
+    try ui_rec::write_list{ &sink, list = &ui.draw }
     try ui_rec::write_staged{ &sink, staged = &staged }
     // the dump fit its buffer
     @expect(&t, sink.lost == 0)

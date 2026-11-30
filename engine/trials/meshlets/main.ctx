@@ -7,11 +7,11 @@ use std::{Clock, Io, Mem, alloc, clock, heap, io, math as libm, utf8}
 struct TrialMesh { name: []u8, mesh: render::MeshBuffers }
 
 fn main { mut io: Io, mut mem: Mem, mut clock: Clock } -> !i32 {
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let white = render::Rgba8{ r = 255, g = 255, b = 255, a = 255 }
     let n = 257
-    let mut heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
-    defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = heights, count = 0 }
+    let mut heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, &heap, count = n * n }
+    defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, &heap, mem = heights, count = 0 }
     for j in 0..n {
         for i in 0..n {
             let x = @as(f32, i) * 0.5
@@ -20,12 +20,12 @@ fn main { mut io: Io, mut mem: Mem, mut clock: Clock } -> !i32 {
         }
     }
     let meshes: [4]TrialMesh = [
-        TrialMesh{ name = "box", mesh = try render::make_box(heap::Heap){ realloc = heap::alloc, heap = &h, size = math::Vec3{ x = 1.0, y = 2.0, z = 0.5 }, color = white } },
-        TrialMesh{ name = "sphere", mesh = try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 1.0, segments = 64, rings = 32, color = white } },
+        TrialMesh{ name = "box", mesh = try render::make_box(heap::Heap){ realloc = heap::alloc, &heap, size = math::Vec3{ x = 1.0, y = 2.0, z = 0.5 }, color = white } },
+        TrialMesh{ name = "sphere", mesh = try render::make_sphere(heap::Heap){ realloc = heap::alloc, &heap, radius = 1.0, segments = 64, rings = 32, color = white } },
         TrialMesh{ name = "heightfield", mesh = try render::make_heightfield(heap::Heap){
-            realloc = heap::alloc, heap = &h, heights, columns = 257, rows = 257, spacing = 0.5, color_low = white, color_high = white,
+            realloc = heap::alloc, &heap, heights, columns = 257, rows = 257, spacing = 0.5, color_low = white, color_high = white,
         } },
-        TrialMesh{ name = "capsule", mesh = try render::make_capsule(heap::Heap){ realloc = heap::alloc, heap = &h, radius = 0.5, length = 1.0, segments = 32, rings = 16, color = white } },
+        TrialMesh{ name = "capsule", mesh = try render::make_capsule(heap::Heap){ realloc = heap::alloc, &heap, radius = 0.5, length = 1.0, segments = 32, rings = 16, color = white } },
     ]
     let options = meshopt::MeshletOptions{ .. }
     let mut failures: u32 = 0
@@ -33,10 +33,10 @@ fn main { mut io: Io, mut mem: Mem, mut clock: Clock } -> !i32 {
         let vertices: []render::Vertex = tm.mesh.vertices
         let indices: []u32 = tm.mesh.indices
         let t0 = clock::read_monotonic{ &clock }
-        let m = try meshopt::build_meshlets(render::Vertex, heap::Heap){ realloc = heap::alloc, heap = &h, vertices, indices, options }
+        let m = try meshopt::build_meshlets(render::Vertex, heap::Heap){ realloc = heap::alloc, &heap, vertices, indices, options }
         let ms = @as(f64, clock::read_monotonic{ &clock } - t0) / 1e6
         let fill = checks::measure_fill{ m, options }
-        let found = try checks::check_meshlets(heap::Heap){ realloc = heap::alloc, heap = &h, vertices, indices, m, options }
+        let found = try checks::check_meshlets(heap::Heap){ realloc = heap::alloc, &heap, vertices, indices, m, options }
         io::print_fmt{ &io, text = @fmt("{:<12} {:>7} triangles {:>5} meshlets  fill {:.1}% triangles {:.1}% vertices  {:.2} ms  {}\n",
             tm.name, indices.len / 3, m.meshlets.len, fill.triangles * 100.0, fill.vertices * 100.0, ms,
             if found == null { "pass" } else { "FAIL" }) }
@@ -44,7 +44,7 @@ fn main { mut io: Io, mut mem: Mem, mut clock: Clock } -> !i32 {
             print_failure{ &io, name = tm.name, f = found }
             failures = failures + 1
         }
-        meshopt::free_meshlets(heap::Heap){ realloc = heap::alloc, heap = &h, meshlets = m }
+        meshopt::free_meshlets(heap::Heap){ realloc = heap::alloc, &heap, meshlets = m }
     }
 
     // Simplify the sphere to half its triangles within 1% of its extent.
@@ -52,7 +52,7 @@ fn main { mut io: Io, mut mem: Mem, mut clock: Clock } -> !i32 {
     let target = sphere.indices.len / 6 * 3
     let t0 = clock::read_monotonic{ &clock }
     let s = try meshopt::simplify(render::Vertex, heap::Heap){
-        realloc = heap::alloc, heap = &h, vertices = sphere.vertices, indices = sphere.indices,
+        realloc = heap::alloc, &heap, vertices = sphere.vertices, indices = sphere.indices,
         options = meshopt::SimplifyOptions{ target_index_count = target, target_error = 0.01, .. },
     }
     let ms = @as(f64, clock::read_monotonic{ &clock } - t0) / 1e6
@@ -64,9 +64,9 @@ fn main { mut io: Io, mut mem: Mem, mut clock: Clock } -> !i32 {
         print_failure{ &io, name = "simplify", f = found }
         failures = failures + 1
     }
-    meshopt::free_simplified(heap::Heap){ realloc = heap::alloc, heap = &h, simplified = s }
+    meshopt::free_simplified(heap::Heap){ realloc = heap::alloc, &heap, simplified = s }
 
-    for tm in meshes { render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = tm.mesh } }
+    for tm in meshes { render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh = tm.mesh } }
     if failures > 0 {
         io::print_fmt{ &io, text = @fmt("{} FAILED\n", failures) }
         return 1

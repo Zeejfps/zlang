@@ -9,20 +9,20 @@ namespace textures {
     // A texture's levels, owned (free_levels frees them).
     struct Levels { data: []mut []mut u8, count: usize, size: u32 }
 
-    fn alloc_levels { mut h: heap::Heap, size: u32, bytes_per_texel: u32 } -> !Levels {
+    fn alloc_levels { mut heap: heap::Heap, size: u32, bytes_per_texel: u32 } -> !Levels {
         let mut count: usize = 1
         while (size >> @as(u32, count)) > 0 { count = count + 1 }
-        let data = try alloc::make([]mut u8, heap::Heap){ realloc = heap::alloc, heap = &h, count }
+        let data = try alloc::make([]mut u8, heap::Heap){ realloc = heap::alloc, &heap, count }
         for k in 0..count {
             let s = @as(usize, @max(size >> @as(u32, k), 1))
-            data[k] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = s * s * @as(usize, bytes_per_texel) }
+            data[k] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = s * s * @as(usize, bytes_per_texel) }
         }
         return Levels{ data, count, size }
     }
 
-    fn free_levels { mut h: heap::Heap, levels: Levels } {
-        for k in 0..levels.count { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = levels.data[k], count = 0 } }
-        _ = alloc::resize([]mut u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = levels.data, count = 0 }
+    fn free_levels { mut heap: heap::Heap, levels: Levels } {
+        for k in 0..levels.count { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = levels.data[k], count = 0 } }
+        _ = alloc::resize([]mut u8, heap::Heap){ realloc = heap::alloc, &heap, mem = levels.data, count = 0 }
     }
 
     fn level_size { levels: Levels, k: usize } -> u32 { return @max(levels.size >> @as(u32, k), 1) }
@@ -317,21 +317,21 @@ namespace textures {
     }
 
     // A level's blocks of `bytes` each, written by block_fn.
-    fn alloc_block_levels { mut h: heap::Heap, size: u32, bytes: u32 } -> !Levels {
+    fn alloc_block_levels { mut heap: heap::Heap, size: u32, bytes: u32 } -> !Levels {
         let mut count: usize = 1
         while (size >> @as(u32, count)) > 0 { count = count + 1 }
-        let data = try alloc::make([]mut u8, heap::Heap){ realloc = heap::alloc, heap = &h, count }
+        let data = try alloc::make([]mut u8, heap::Heap){ realloc = heap::alloc, &heap, count }
         for k in 0..count {
             let blocks = @as(usize, (@max(size >> @as(u32, k), 1) + 3) / 4)
-            data[k] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = blocks * blocks * @as(usize, bytes) }
+            data[k] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = blocks * blocks * @as(usize, bytes) }
         }
         return Levels{ data, count, size }
     }
 
     // BC4 of channel r, or BC5 of r and g.
-    fn encode_bc45 { mut h: heap::Heap, src: Levels, two: bool } -> !Levels {
+    fn encode_bc45 { mut heap: heap::Heap, src: Levels, two: bool } -> !Levels {
         let block_bytes: u32 = if two { 16 } else { 8 }
-        let out = try alloc_block_levels{ &h, size = src.size, bytes = block_bytes }
+        let out = try alloc_block_levels{ &heap, size = src.size, bytes = block_bytes }
         for k in 0..src.count {
             let size = @as(usize, level_size{ levels = src, k })
             let blocks = (size + 3) / 4
@@ -418,8 +418,8 @@ namespace textures {
         for i in 1..16 { put_bits{ &b, value = index[i], count = 4 } }
     }
 
-    fn encode_bc7 { mut h: heap::Heap, src: Levels } -> !Levels {
-        let out = try alloc_block_levels{ &h, size = src.size, bytes = 16 }
+    fn encode_bc7 { mut heap: heap::Heap, src: Levels } -> !Levels {
+        let out = try alloc_block_levels{ &heap, size = src.size, bytes = 16 }
         for k in 0..src.count {
             let size = @as(usize, level_size{ levels = src, k })
             let blocks = (size + 3) / 4
@@ -439,8 +439,8 @@ namespace textures {
     }
 
     // R8 from an RGBA8 picture's r.
-    fn take_red { mut h: heap::Heap, src: Levels } -> !Levels {
-        let out = try alloc_levels{ &h, size = src.size, bytes_per_texel = 1 }
+    fn take_red { mut heap: heap::Heap, src: Levels } -> !Levels {
+        let out = try alloc_levels{ &heap, size = src.size, bytes_per_texel = 1 }
         for k in 0..src.count {
             for &x at i in out.data[k] { x = src.data[k][i * 4] }
         }

@@ -455,7 +455,7 @@ fn move_fly { mut sdl: sdl::Sdl, mut fly: Fly, input: plat::Input, dt: f32 } {
     if plat::is_key_down{ &sdl, scancode = sdl::scan::C } { d.z = d.z - 1.0 }
     let speed: f32 = if plat::is_key_down{ &sdl, scancode = sdl::scan::LSHIFT } { 40.0 } else { 8.0 }
     if math::vec3::length{ v = d } > 0.0 {
-        fly.pos = world::offset_pos{ p = fly.pos, d = math::vec3::scale{ v = math::vec3::normalize{ v = d }, s = speed * dt } }
+        fly.pos = world::offset_pos{ fly.pos, d = math::vec3::scale{ v = math::vec3::normalize{ v = d }, s = speed * dt } }
     }
 }
 
@@ -481,13 +481,13 @@ fn make_frame {
 // too), prints the layer's counts; exit code 3 when it reported errors.
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: render::Gpu, args: Args } -> !i32 {
     let opts = try parse_options{ args }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     if opts.measure_cracks is some{ value = path } {
-        let n = try far_scene::measure_cracks{ &io, &fs, &h, path }
+        let n = try far_scene::measure_cracks{ &io, &fs, &heap, path }
         return if n > 0 { 1 } else { 0 }
     }
     if opts.measure is some{ value = path } {
-        try gi_scene::measure_file{ &io, &fs, &h, path }
+        try gi_scene::measure_file{ &io, &fs, &heap, path }
         return 0
     }
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
@@ -497,7 +497,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
         on_top = opts.churn and not opts.headless,         // a timed window (README.md, Pacing)
         ..
     } }
-    let result = run_demo{ &io, &fs, &sdl, &r, &h, opts }
+    let result = run_demo{ &io, &fs, &sdl, &r, &heap, opts }
     render::destroy{ &r }
     let v = render::count_validation_errors{ r }
     if v.on { io::print_fmt{ &io, text = @fmt("validation: {} errors, {} warnings\n", v.errors, v.warnings) } }
@@ -506,22 +506,22 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
 }
 
 // The demo's loop, its prints and its shot, with the renderer open.
-fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer, mut h: heap::Heap, opts: Options } -> ! {
+fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer, mut heap: heap::Heap, opts: Options } -> ! {
     io::print_fmt{ &io, text = @fmt("render_demo: {} {}x{}{}{}\n", render::device_name{ r = &r }, r.width, r.height,
         if opts.headless { " headless" } else { "" }, if render::is_fullscreen{ r } { " fullscreen" } else { "" }) }
     if opts.far {
         return try far_scene::run{
-            &io, &fs, &sdl, &r, &h, eye_name = opts.far_eye, fly = opts.far_fly, skirts = opts.far_skirts, max_error = opts.far_error,
+            &io, &fs, &sdl, &r, &heap, eye_name = opts.far_eye, fly = opts.far_fly, skirts = opts.far_skirts, max_error = opts.far_error,
             fov = opts.fov ifnull 1.1, shot = opts.shot, check = opts.check_far, frames = opts.frames, control_stride = opts.far_control_stride,
         }
     }
     if opts.skin_test is some{ value = test } {
-        return try skin_scene::run{ &io, &fs, &r, &h, test, shot = opts.shot ifnull "engine/slice/out/skin/skin.png", control = opts.skin_control, count = opts.skin_count }
+        return try skin_scene::run{ &io, &fs, &r, &heap, test, shot = opts.shot ifnull "engine/slice/out/skin/skin.png", control = opts.skin_control, count = opts.skin_count }
     }
     if opts.churn {
 
         return try churn::run{
-            &io, &fs, &sdl, &r, &h, frames = opts.frames, shot = opts.shot, headless = opts.headless, reference = opts.churn_reference,
+            &io, &fs, &sdl, &r, &heap, frames = opts.frames, shot = opts.shot, headless = opts.headless, reference = opts.churn_reference,
             fault = opts.churn_fault, budget = opts.upload_budget ifnull 8388608,
         }
     }
@@ -536,7 +536,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
     let mut gs = gi_scene::make_empty{}
     let mut shadow: ?shadow_scene::Scene = null
     if opts.scene_view is some{ value = name } {
-        let ms = try materials::build_scene{ &r, heap = &h }
+        let ms = try materials::build_scene{ &r, &heap }
         for k in 0..ms.count { instances[k] = ms.instances[k] }
         count = ms.count
         mat_lights = ms.lights
@@ -544,18 +544,18 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         let eye = materials::find_eye{ name }
         fly = Fly{ pos = eye.pos, yaw = eye.yaw, pitch = eye.pitch }
     } else if opts.gi_view is some{ value = name } {
-        gs = try gi_scene::build_scene{ &r, &h, name }
+        gs = try gi_scene::build_scene{ &r, &heap, name }
         for k in 0..gs.count { instances[k] = gs.instances[k] }
         count = gs.count
         fly = Fly{ pos = gs.eye, yaw = gs.yaw, pitch = gs.pitch }
     } else if opts.shadow_view {
-        let s = try shadow_scene::build_scene{ &r, &h }
+        let s = try shadow_scene::build_scene{ &r, &heap }
         for k in 0..s.count { instances[k] = s.instances[k] }
         count = s.count
         fly = Fly{ pos = s.eye, yaw = s.yaw, pitch = s.pitch }
         shadow = s
     } else {
-        let meshes = try scene::upload_meshes{ &r, &h }
+        let meshes = try scene::upload_meshes{ &r, &heap }
         count = if opts.empty { 0 } else { scene::build{ m = meshes, out = instances[..] } }
         // Cell (0, 0), 2 m in, looking north-north-west across both cells.
         fly = match opts.view {
@@ -569,18 +569,18 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
     // moved with the camera every frame.
     let vm_at = count
     if not opts.empty and not opts.sky and opts.gi_view == null and not opts.shadow_view {
-        count = try carried::add{ &r, &h, out = instances[..], count }
+        count = try carried::add{ &r, &heap, out = instances[..], count }
     }
     // --trace-luminance: every frame's mean luminance.
-    let traced = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = if opts.trace_luminance { @as(usize, opts.frames ifnull 1) } else { 0 } }
-    defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = traced, count = 0 }
+    let traced = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, &heap, count = if opts.trace_luminance { @as(usize, opts.frames ifnull 1) } else { 0 } }
+    defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, &heap, mem = traced, count = 0 }
     let mut shot_panel = false
-    defer _ = alloc::resize(render::PointLight, heap::Heap){ realloc = heap::alloc, heap = &h, mem = mat_lights, count = 0 }
+    defer _ = alloc::resize(render::PointLight, heap::Heap){ realloc = heap::alloc, &heap, mem = mat_lights, count = 0 }
     // The caption panel (scene::build_panel): a bare ui draw list in font8x8's table, staged into
     // Frame.ui each frame it shows.
-    let mut panel = try ui::draw::make(heap::Heap){ realloc = heap::alloc, heap = &h, cmds = 32, text = 512, clips = 1, fonts = 3 }
-    let panel_fonts = try scene::add_panel_fonts(heap::Heap){ list = &panel, realloc = heap::alloc, heap = &h } ifnull { return panel_fonts_full }
-    let mut staged = try ui_stage::make(heap::Heap){ realloc = heap::alloc, heap = &h, cap = ui_stage::Capacity{
+    let mut panel = try ui::draw::make(heap::Heap){ realloc = heap::alloc, &heap, cmds = 32, text = 512, clips = 1, fonts = 3 }
+    let panel_fonts = try scene::add_panel_fonts(heap::Heap){ list = &panel, realloc = heap::alloc, &heap } ifnull { return panel_fonts_full }
+    let mut staged = try ui_stage::make(heap::Heap){ realloc = heap::alloc, &heap, cap = ui_stage::Capacity{
         rects = 64, glyphs = 512, images = 16, shapes = 16, draws = 32, passes = 2,
         atlas_width = 512, atlas_height = 512, atlas_max_height = 512, glyph_cache = 256, raster_bytes = 4096,
     } }
@@ -592,7 +592,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
     }
     // Loop times after the first WARMUP frames, for the distribution printed at the end.
     let mut stats = Stats{ count = 0, sum = 0.0, min = 1e9, max = 0.0 }
-    let times = try alloc::make(f64, heap::Heap){ realloc = heap::alloc, heap = &h, count = MAX_TIMED }
+    let times = try alloc::make(f64, heap::Heap){ realloc = heap::alloc, &heap, count = MAX_TIMED }
     // The camera's clock: render::pace_delta of the loop time, and its range after warm-up.
     let mut carry: f64 = 0.0
     let mut paced = Stats{ count = 0, sum = 0.0, min = 1e9, max = 0.0 }
@@ -647,7 +647,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         if opts.pan and opts.headless {
             // 0.15 m right and 0.006 rad left a frame: the motion debug view has something to show.
             let rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }
-            fly.pos = world::offset_pos{ p = fly.pos, d = math::vec3::scale{ v = render::camera_right{ rot }, s = 0.15 } }
+            fly.pos = world::offset_pos{ fly.pos, d = math::vec3::scale{ v = render::camera_right{ rot }, s = 0.15 } }
             fly.yaw = fly.yaw + 0.006
         }
         if render::is_minimized{ r } { skipped = skipped + 1 }
@@ -666,7 +666,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         if opts.detour_at is some{ value = d } {
             if frames >= d and frames < d + 20 {
                 let rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }
-                eye.pos = world::offset_pos{ p = fly.pos, d = math::vec3::scale{ v = render::camera_right{ rot }, s = 1.5 } }
+                eye.pos = world::offset_pos{ fly.pos, d = math::vec3::scale{ v = render::camera_right{ rot }, s = 1.5 } }
                 eye.yaw = fly.yaw + 0.5
             }
         }
@@ -704,7 +704,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         if not try check_atmosphere{ &io, &r, frame } { return atmosphere_check_failed }
     }
     if opts.reproject is some{ value = base } {
-        try take_reproject_shots{ &io, &fs, &r, &h, base, fly, instances = instances[..count], vm_at, lights, materials_scene, time = opts.time + @as(f32, frames) / 60.0, turn = opts.reproject_turn }
+        try take_reproject_shots{ &io, &fs, &r, &heap, base, fly, instances = instances[..count], vm_at, lights, materials_scene, time = opts.time + @as(f32, frames) / 60.0, turn = opts.reproject_turn }
     }
     if not opts.headless {
         let size = render::output_size{ r }
@@ -742,7 +742,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
                 // The shot's frame again: its camera and sun.
                 let shown = finish_frame{ frame = make_frame{ fly, instances = instances[..count], lights, ui = null, time = opts.time, materials_scene }, opts, gs = &gs }
                 if not try shadow_scene::check_sun_shadow{
-                    &io, &fs, &h, s = &s, camera = shown.camera, sun = shown.sun.direction, skew = opts.sun_skew, shot = path, px = try render::read_pixels{ &r },
+                    &io, &fs, &heap, s = &s, camera = shown.camera, sun = shown.sun.direction, skew = opts.sun_skew, shot = path, px = try render::read_pixels{ &r },
                 } { return sun_shadow_check_failed }
             }
         }
@@ -798,14 +798,14 @@ fn move_sphere { mut inst: render::Instance, time: f32 } {
 // motion vectors), then the moved camera again at the same time (unmoved: BASE_current.png).
 // The viewmodel (instances from `vm_at`, carried.ctx) moves with the camera: still on screen.
 fn take_reproject_shots {
-    mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, base: []u8, fly: Fly,
+    mut io: Io, mut fs: Fs, mut r: render::Renderer, mut heap: heap::Heap, base: []u8, fly: Fly,
     instances: []mut render::Instance, vm_at: usize, lights: []render::PointLight, materials_scene: bool, time: f32, turn: ?f32,
 } -> ! {
     let mut moved = fly
     let rot = render::look_rotation{ yaw = fly.yaw, pitch = fly.pitch }
     // The slide and small turn; or, with `turn` (radians), a pure turn.
     let slide: f32 = if turn == null { 0.3 } else { 0.0 }
-    moved.pos = world::offset_pos{ p = fly.pos, d = math::vec3::scale{ v = render::camera_right{ rot }, s = slide } }
+    moved.pos = world::offset_pos{ fly.pos, d = math::vec3::scale{ v = render::camera_right{ rot }, s = slide } }
     moved.yaw = fly.yaw + (turn ifnull 0.02)
     let t2 = time + 1.0 / 60.0
     render::set_debug_view{ &r, view = render::DebugView::reproject }
@@ -815,7 +815,7 @@ fn take_reproject_shots {
         if instances.len > vm_at { carried::place{ pair = instances[vm_at..], pos = eye.pos, yaw = eye.yaw, pitch = eye.pitch } }
         try render::draw_frame{ &r, frame = make_frame{ fly = eye, instances, lights, ui = null, time = if k < 2 { time } else { t2 }, materials_scene } }
         if k > 0 {
-            let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+            let mut b = utf8::builder{ realloc = heap::alloc, &heap }
             defer utf8::free{ b = &b }
             try utf8::push_fmt{ &b, text = @fmt("{}_{}.png", base, names[k - 1]) }
             try render::save_screenshot{ &r, &fs, path = utf8::view{ b }.bytes }

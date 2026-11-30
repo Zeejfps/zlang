@@ -22,23 +22,23 @@ namespace trial {
         }
     }
 
-    fn add_terrain { mut w: phys::World, mut h: heap::Heap, t: Terrain, cx: i32, cy: i32 } -> ! {
-        let heights = try make_heights{ &h, t, cx, cy }
-        defer free_u16{ &h, s = heights }
+    fn add_terrain { mut w: phys::World, mut heap: heap::Heap, t: Terrain, cx: i32, cy: i32 } -> ! {
+        let heights = try make_heights{ &heap, t, cx, cy }
+        defer free_u16{ &heap, s = heights }
         try phys::add_heightfield{ &w, field = phys::HeightField{ cx, cy, heights, min_z = MIN_Z, max_z = MAX_Z, .. } }
     }
 
     fn run_heightfields { mut io: Io, mut clock: Clock, mut mem: Mem, physics: phys::Physics } -> !bool {
         io::print_fmt{ &io, text = @fmt("\n== Height fields\n") }
         let mut ok = true
-        let mut h = heap::new{ &mem }
-        let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        let mut heap = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ &w }
         let t = Terrain::hills
 
         // Creation: our u16 → f32 copy (rows flipped) plus Box3D's quantization and its per-triangle flags.
-        let heights = try make_heights{ &h, t, cx = 0, cy = 0 }
-        defer free_u16{ &h, s = heights }
+        let heights = try make_heights{ &heap, t, cx = 0, cy = 0 }
+        defer free_u16{ &heap, s = heights }
         let bytes0 = phys::count_bytes{ &w }
         let t0 = clock::read_monotonic{ &clock }
         try phys::add_heightfield{ &w, field = phys::HeightField{ cx = 0, cy = 0, heights, min_z = MIN_Z, max_z = MAX_Z, .. } }
@@ -101,15 +101,15 @@ namespace trial {
 
     // Holes (cell material 0xFF) and per-cell materials.
     fn run_holes_and_materials { mut io: Io, mut mem: Mem, physics: phys::Physics } -> !bool {
-        let mut h = heap::new{ &mem }
-        let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        let mut heap = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ &w }
-        let heights = try make_heights{ &h, t = Terrain::flat{ z = 10.0 }, cx = 0, cy = 0 }
-        defer free_u16{ &h, s = heights }
-        let holes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = CELLS * CELLS }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = holes, count = 0 }
-        let materials = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = CELLS * CELLS }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = materials, count = 0 }
+        let heights = try make_heights{ &heap, t = Terrain::flat{ z = 10.0 }, cx = 0, cy = 0 }
+        defer free_u16{ &heap, s = heights }
+        let holes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = CELLS * CELLS }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = holes, count = 0 }
+        let materials = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = CELLS * CELLS }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = materials, count = 0 }
         // A 4 m × 4 m hole at x, y in 20..24 (cells 40..47); material 1 (mud) for x in 64..128.
         for j in 40..48 { for i in 40..48 { holes[j * CELLS + i] = 1 } }
         for j in 0..CELLS { for i in 128..CELLS { materials[j * CELLS + i] = 1 } }
@@ -142,14 +142,14 @@ namespace trial {
     // crosses the corner where all four meet. A seam shows as a jump in height. `seamless` false is
     // Box3D's own border handling; true adds phys's seam filter (seams.ctx).
     fn run_seams { mut io: Io, mut mem: Mem, physics: phys::Physics, seamless: bool } -> !bool {
-        let mut h = heap::new{ &mem }
-        let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        let mut heap = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ &w }
         // Four cells around the point (128, 0): (0, 0), (1, 0), (0, -1), (1, -1).
         for cy in -1..1 {
             for cx in 0..2 {
-                let heights = try make_heights{ &h, t = Terrain::flat{ z = 10.0 }, cx, cy }
-                defer free_u16{ &h, s = heights }
+                let heights = try make_heights{ &heap, t = Terrain::flat{ z = 10.0 }, cx, cy }
+                defer free_u16{ &heap, s = heights }
                 try phys::add_heightfield{ &w, field = phys::HeightField{ cx, cy, heights, min_z = MIN_Z, max_z = MAX_Z, seamless, .. } }
             }
         }
@@ -194,12 +194,12 @@ namespace trial {
     // A sphere rolling east over hills across x = 128 (two fields), and the same start shifted to
     // cross x = 64 inside one field: the worst one-tick change of its vertical speed near each line.
     fn roll_on_hills { mut mem: Mem, physics: phys::Physics, seamless: bool } -> ![2]f32 {
-        let mut h = heap::new{ &mem }
-        let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        let mut heap = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ &w }
         for cx in 0..2 {
-            let heights = try make_heights{ &h, t = Terrain::hills, cx, cy = 0 }
-            defer free_u16{ &h, s = heights }
+            let heights = try make_heights{ &heap, t = Terrain::hills, cx, cy = 0 }
+            defer free_u16{ &heap, s = heights }
             try phys::add_heightfield{ &w, field = phys::HeightField{ cx, cy = 0, heights, min_z = MIN_Z, max_z = MAX_Z, seamless, .. } }
         }
         let mut out = [0.0, 0.0]

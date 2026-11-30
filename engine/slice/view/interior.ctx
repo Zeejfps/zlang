@@ -52,7 +52,7 @@ namespace view {
     fn find_interior_factor { world: game::World, pos: world::Pos } -> f32 {
         let inside = game::find_interior{ world, pos } ifnull { return 0.0 }
         let v = data::get_row{ table = world.now.volumes, id = inside.volume } ifnull { return 0.0 }
-        let depth = measure_to_passage{ v, portals = find_portals{ world, id = inside.volume }, local = world::locate_in_volume{ v, p = pos } } ifnull { MOUTH_BLEND }
+        let depth = measure_to_passage{ v, portals = find_portals{ world, id = inside.volume }, local = world::locate_in_volume{ v, pos } } ifnull { MOUTH_BLEND }
         return smooth{ k = depth / MOUTH_BLEND }
     }
 

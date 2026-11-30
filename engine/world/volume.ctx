@@ -80,8 +80,8 @@ namespace world {
     }
 
     // p in the volume's own frame: meters from its centre along its axes.
-    fn locate_in_volume { v: Volume, p: Pos } -> math::Vec3 {
-        return math::quat::rotate{ q = math::quat::conjugate{ q = v.rot }, v = delta_pos{ a = p, b = v.center } }
+    fn locate_in_volume { v: Volume, pos: Pos } -> math::Vec3 {
+        return math::quat::rotate{ q = math::quat::conjugate{ q = v.rot }, v = delta_pos{ a = pos, b = v.center } }
     }
 
     // How far the point `local` (the volume's frame) lies outside the volume's shape: 0 or less
@@ -97,8 +97,8 @@ namespace world {
     }
 
     // Whether p is inside the shape or on its boundary.
-    fn contains_point { v: Volume, p: Pos } -> bool {
-        return measure_outside{ v, local = locate_in_volume{ v, p } } <= 0.0
+    fn contains_point { v: Volume, pos: Pos } -> bool {
+        return measure_outside{ v, local = locate_in_volume{ v, pos } } <= 0.0
     }
 
     // The distance from `local` (the volume's frame) to the portal's rectangle.
@@ -136,11 +136,11 @@ namespace world {
     }
 
     // The index in `volumes` of the innermost volume with `property` that contains p, or null.
-    fn find_innermost { volumes: []Volume, property: Property, p: Pos } -> ?usize {
+    fn find_innermost { volumes: []Volume, property: Property, pos: Pos } -> ?usize {
         let mut best: ?usize = null
         let mut best_size: f32 = 0.0
         for v at i in volumes {
-            if not has_property{ v, property } or not contains_point{ v, p } { continue }
+            if not has_property{ v, property } or not contains_point{ v, pos } { continue }
             let size = measure_volume{ v }
             if best == null or size < best_size {
                 best = i
@@ -184,8 +184,8 @@ namespace world {
         let az = math::quat::rotate{ q = v.rot, v = math::Vec3{ x = 0.0, y = 0.0, z = v.half.z } }
         let ex = math::abs{ x = ax.x } + math::abs{ x = ay.x } + math::abs{ x = az.x }
         let ey = math::abs{ x = ax.y } + math::abs{ x = ay.y } + math::abs{ x = az.y }
-        let lo = normalize_pos{ p = offset_pos{ p = v.center, d = math::Vec3{ x = -ex, y = -ey, z = 0.0 } } }
-        let hi = normalize_pos{ p = offset_pos{ p = v.center, d = math::Vec3{ x = ex, y = ey, z = 0.0 } } }
+        let lo = normalize_pos{ pos = offset_pos{ pos = v.center, d = math::Vec3{ x = -ex, y = -ey, z = 0.0 } } }
+        let hi = normalize_pos{ pos = offset_pos{ pos = v.center, d = math::Vec3{ x = ex, y = ey, z = 0.0 } } }
         return [lo.cx, lo.cy, hi.cx, hi.cy]
     }
 
@@ -248,9 +248,9 @@ namespace world {
 
     // find_innermost through the index: the same answer, reading only p's cell's volumes. An
     // index built from another slice (a different length) scans instead.
-    fn find_innermost_in { volumes: []Volume, index: VolumeIndex, property: Property, p: Pos } -> ?usize {
-        if index.volumes != volumes.len { return find_innermost{ volumes, property, p } }
-        let q = normalize_pos{ p }
+    fn find_innermost_in { volumes: []Volume, index: VolumeIndex, property: Property, pos: Pos } -> ?usize {
+        if index.volumes != volumes.len { return find_innermost{ volumes, property, pos } }
+        let q = normalize_pos{ pos }
         let r = map::get{ m = index.cells, key = VolumeCell{ cx = q.cx, cy = q.cy } } ifnull { return null }
         let entries = list::items{ list = index.entries }
         let mut best: ?usize = null
@@ -258,7 +258,7 @@ namespace world {
         for k in 0..r.count {
             let i = @as(usize, entries[@as(usize, r.first - 1 + k)])
             let v = volumes[i]
-            if not has_property{ v, property } or not contains_point{ v, p } { continue }
+            if not has_property{ v, property } or not contains_point{ v, pos } { continue }
             let size = measure_volume{ v }
             if best == null or size < best_size {
                 best = i

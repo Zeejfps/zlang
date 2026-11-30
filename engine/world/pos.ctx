@@ -13,14 +13,14 @@ namespace world {
     struct Pos { cx: i32, cy: i32, x: f32, y: f32, z: f32 }
 
     fn make_pos { cx: i32, cy: i32, x: f32, y: f32, z: f32 } -> Pos {
-        return normalize_pos{ p = Pos{ cx, cy, x, y, z } }
+        return normalize_pos{ pos = Pos{ cx, cy, x, y, z } }
     }
 
     // Carries an offset that left its cell into the cell coordinates.
-    fn normalize_pos { p: Pos } -> Pos {
-        let kx = libm::floorf{ x = p.x / CELL_SIZE }
-        let ky = libm::floorf{ x = p.y / CELL_SIZE }
-        let mut out = Pos{ cx = p.cx + @as(i32, kx), cy = p.cy + @as(i32, ky), x = p.x - kx * CELL_SIZE, y = p.y - ky * CELL_SIZE, z = p.z }
+    fn normalize_pos { pos: Pos } -> Pos {
+        let kx = libm::floorf{ x = pos.x / CELL_SIZE }
+        let ky = libm::floorf{ x = pos.y / CELL_SIZE }
+        let mut out = Pos{ cx = pos.cx + @as(i32, kx), cy = pos.cy + @as(i32, ky), x = pos.x - kx * CELL_SIZE, y = pos.y - ky * CELL_SIZE, z = pos.z }
         // x - k * size can round up to size itself for a tiny negative x.
         if out.x >= CELL_SIZE { out.x = 0.0; out.cx = out.cx + 1 }
         if out.y >= CELL_SIZE { out.y = 0.0; out.cy = out.cy + 1 }
@@ -28,8 +28,8 @@ namespace world {
     }
 
     // p moved by d meters.
-    fn offset_pos { p: Pos, d: math::Vec3 } -> Pos {
-        return normalize_pos{ p = Pos{ cx = p.cx, cy = p.cy, x = p.x + d.x, y = p.y + d.y, z = p.z + d.z } }
+    fn offset_pos { pos: Pos, d: math::Vec3 } -> Pos {
+        return normalize_pos{ pos = Pos{ cx = pos.cx, cy = pos.cy, x = pos.x + d.x, y = pos.y + d.y, z = pos.z + d.z } }
     }
 
     // a - b in meters: the cells' difference first, so two positions far from the origin and
@@ -44,13 +44,13 @@ namespace world {
 
     // p as an offset from the south-west corner of the cell (cx, cy): what physics and render use
     // as local coordinates.
-    fn to_local { p: Pos, cx: i32, cy: i32 } -> math::Vec3 {
-        return delta_pos{ a = p, b = Pos{ cx, cy, x = 0.0, y = 0.0, z = 0.0 } }
+    fn to_local { pos: Pos, cx: i32, cy: i32 } -> math::Vec3 {
+        return delta_pos{ a = pos, b = Pos{ cx, cy, x = 0.0, y = 0.0, z = 0.0 } }
     }
 
     // The position that is `v` meters from the south-west corner of the cell (cx, cy).
     fn from_local { v: math::Vec3, cx: i32, cy: i32 } -> Pos {
-        return normalize_pos{ p = Pos{ cx, cy, x = v.x, y = v.y, z = v.z } }
+        return normalize_pos{ pos = Pos{ cx, cy, x = v.x, y = v.y, z = v.z } }
     }
 
     fn measure_distance { a: Pos, b: Pos } -> f32 {

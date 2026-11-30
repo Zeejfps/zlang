@@ -57,29 +57,29 @@ namespace rvk {
     }
 
     fn create_vis_taa { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
-        let mut g = b.gpu
-        b.vis.taa.pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d = &b.dev, dir, name = "vis/taa.comp.spv", layout = b.vis.layout }
+        let mut vk = b.gpu
+        b.vis.taa.pipeline = try create_compute_pipeline{ &vk, &fs, heap = &b.heap, &b.d, dir, name = "vis/taa.comp.spv", layout = b.vis.layout }
     }
 
     fn destroy_vis_taa { mut b: Backend } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         destroy_taa_targets{ &b }
-        if b.vis.taa.pipeline != 0 { vk::vkDestroyPipeline{ vk = &g, device = b.dev.device, pipeline = b.vis.taa.pipeline, allocator = null } }
+        if b.vis.taa.pipeline != 0 { vk::vkDestroyPipeline{ &vk, device = b.d.device, pipeline = b.vis.taa.pipeline, allocator = null } }
     }
 
     // The colour target at the render size, in GENERAL; bound as 23 and the output (`hdr`) as 62
     // in every slot's set. The history starts over.
     fn create_taa_targets { mut b: Backend } -> ! {
-        let mut g = b.gpu
-        b.vis.taa.color = try create_image{ vkc = &g, d = &b.dev, width = b.vis.width, height = b.vis.height, format = HDR_FORMAT,
+        let mut vk = b.gpu
+        b.vis.taa.color = try create_image{ &vk, &b.d, width = b.vis.width, height = b.vis.height, format = HDR_FORMAT,
             usage = vk::IMAGE_USAGE_STORAGE | vk::IMAGE_USAGE_COLOR_ATTACHMENT, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
-        let cmd = try begin_once{ vkc = &g, d = &b.dev }
-        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+        let cmd = try begin_once{ &vk, &b.d }
+        record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
             image = b.vis.taa.color.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
             src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
             dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE, ..
         } }
-        try end_once{ vkc = &g, d = &b.dev }
+        try end_once{ &vk, &b.d }
         let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
         for i in 0..FRAMES_IN_FLIGHT {
             let set = b.vis.slots[i].set
@@ -90,8 +90,8 @@ namespace rvk {
     }
 
     fn destroy_taa_targets { mut b: Backend } {
-        let mut g = b.gpu
-        destroy_image{ vkc = &g, d = &b.dev, im = b.vis.taa.color }
+        let mut vk = b.gpu
+        destroy_image{ &vk, &b.d, im = b.vis.taa.color }
         b.vis.taa.color = Image{ .. }
     }
 
@@ -179,16 +179,16 @@ namespace rvk {
     // GENERAL, written by compute and the transparent draw): `taa` and `sharpen`, or `taa` alone
     // copying. Leaves `hdr` in GENERAL, written by the compute stage, for the post pass.
     fn record_taa { mut b: Backend, cmd: u64, set: u64 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         // The colour, the reactive mask and the G-buffer's motion written; last frame's history
         // writes before this frame's reads (sampled) and writes (the other image).
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER | vk::PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER | vk::PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT,
             src_access = vk::ACCESS_2_SHADER_WRITE | vk::ACCESS_2_COLOR_ATTACHMENT_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
         }
         // Last frame's post pass read `hdr`; its contents are rewritten whole.
-        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+        record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
             image = b.hdr.image, new_layout = vk::IMAGE_LAYOUT_GENERAL,
             src_stage = vk::PIPELINE_STAGE_2_FRAGMENT_SHADER, src_access = vk::ACCESS_2_NONE,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_WRITE, ..
@@ -199,22 +199,22 @@ namespace rvk {
         if not is_taa_resolving{ b } {
             let t = begin_pass_time{ &b, cmd, name = "taa" }
             push_vis{ &b, cmd, args = [TAA_COPY, 0, 0, 0] }
-            vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = gx, group_count_y = gy, group_count_z = 1 }
+            vk::vkCmdDispatch{ &vk, cmd, group_count_x = gx, group_count_y = gy, group_count_z = 1 }
             end_pass_time{ &b, cmd, scope = t }
             return
         }
         let t = begin_pass_time{ &b, cmd, name = "taa" }
         push_vis{ &b, cmd, args = [TAA_RESOLVE, 0, 0, 0] }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = gx, group_count_y = gy, group_count_z = 1 }
+        vk::vkCmdDispatch{ &vk, cmd, group_count_x = gx, group_count_y = gy, group_count_z = 1 }
         end_pass_time{ &b, cmd, scope = t }
         // The resolved history for the sharpening's neighbours.
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
+            &vk, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_SHADER_WRITE,
         }
         let s = begin_pass_time{ &b, cmd, name = "sharpen" }
         push_vis{ &b, cmd, args = [TAA_SHARPEN, 0, 0, 0] }
-        vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = gx, group_count_y = gy, group_count_z = 1 }
+        vk::vkCmdDispatch{ &vk, cmd, group_count_x = gx, group_count_y = gy, group_count_z = 1 }
         end_pass_time{ &b, cmd, scope = s }
     }
 }

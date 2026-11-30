@@ -240,7 +240,7 @@ namespace navin {
     // sync.ctx's add_statics with make_shape: each shape of `col` at the pose, as an obstacle.
     fn add_shapes { mut inp: Inputs, col: ColDef, pos: world::Pos, rot: math::Quat, scale: f32 } -> ! {
         for s in list::items{ list = inp.shapes }[col.first..col.first + col.count] {
-            let at = world::offset_pos{ p = pos, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = s.at, s = scale } } }
+            let at = world::offset_pos{ pos, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = s.at, s = scale } } }
             let r = math::quat::normalize{ q = math::quat::mul{ a = rot, b = s.rot } }
             let size = math::vec3::scale{ v = s.size, s = scale }
             let mut o = nav::Obstacle{ kind = nav::ShapeKind::box, center = at, rot = r, half = math::vec3::scale{ v = size, s = 0.5 } }
@@ -263,7 +263,7 @@ namespace navin {
     // The terrain under `pos` (the game's on_ground: level-0 heights).
     fn measure_ground { inp: Inputs, pos: world::Pos } -> f32 {
         let mut buf: [9]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = slice::empty(u16){}, materials = slice::empty(u8){} }; 9]
-        let p = world::normalize_pos{ p = pos }
+        let p = world::normalize_pos{ pos }
         let fields = gather_terrain{ inp, cx = p.cx, cy = p.cy, r = 1, out = buf[..] }
         return world::sample_height{ terrain = world::Terrain{ fields }, pos = p }
     }
@@ -272,7 +272,7 @@ namespace navin {
     struct Pose { pos: world::Pos, rot: math::Quat }
 
     fn read_pose { inp: Inputs, rec: data::Record } -> !Pose {
-        let mut pos = world::normalize_pos{ p = try data::get_pos{ rec, field = "pos" } }
+        let mut pos = world::normalize_pos{ pos = try data::get_pos{ rec, field = "pos" } }
         if try data::get_bool_or{ rec, field = "on_ground", default = false } {
             pos.z = measure_ground{ inp, pos } + pos.z
         }

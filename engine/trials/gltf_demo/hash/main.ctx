@@ -3,9 +3,9 @@ use std::{Args, Fs, Io, Mem, heap, math as libm}
 // gltf_hash FILE.glb ...: one line a file, its counts and an FNV-1a hash of every field the
 // loader filled before skins (parts, meshes, materials, textures, lights), or its error.
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     for path in args {
-        let model = gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path } iferr err{ error } {
+        let model = gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, &heap, path } iferr err{ error } {
             _ = @fmt(&io, "{} error {}\n", path, error)
             continue
         }
@@ -14,7 +14,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         let mut vertices: usize = 0
         for m in model.meshes { for p in m.primitives { vertices = vertices + p.positions.len } }
         _ = @fmt(&io, "{} parts {} meshes {} materials {} textures {} lights {} vertices {} hash {:016x}\n", path, model.parts.len, model.meshes.len, model.materials.len, model.textures.len, model.lights.len, vertices, x.h)
-        gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+        gltf::free_model(heap::Heap){ realloc = heap::alloc, &heap, model }
     }
     return 0
 }

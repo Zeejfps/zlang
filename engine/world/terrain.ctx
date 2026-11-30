@@ -130,10 +130,10 @@ namespace world {
     // each way.
     fn sample_normal { terrain: Terrain, pos: Pos } -> math::Vec3 {
         let e = TERRAIN_SPACING
-        let hx0 = sample_height{ terrain, pos = offset_pos{ p = pos, d = math::Vec3{ x = -e, y = 0.0, z = 0.0 } } }
-        let hx1 = sample_height{ terrain, pos = offset_pos{ p = pos, d = math::Vec3{ x = e, y = 0.0, z = 0.0 } } }
-        let hy0 = sample_height{ terrain, pos = offset_pos{ p = pos, d = math::Vec3{ x = 0.0, y = -e, z = 0.0 } } }
-        let hy1 = sample_height{ terrain, pos = offset_pos{ p = pos, d = math::Vec3{ x = 0.0, y = e, z = 0.0 } } }
+        let hx0 = sample_height{ terrain, pos = offset_pos{ pos, d = math::Vec3{ x = -e, y = 0.0, z = 0.0 } } }
+        let hx1 = sample_height{ terrain, pos = offset_pos{ pos, d = math::Vec3{ x = e, y = 0.0, z = 0.0 } } }
+        let hy0 = sample_height{ terrain, pos = offset_pos{ pos, d = math::Vec3{ x = 0.0, y = -e, z = 0.0 } } }
+        let hy1 = sample_height{ terrain, pos = offset_pos{ pos, d = math::Vec3{ x = 0.0, y = e, z = 0.0 } } }
         return math::vec3::normalize{ v = math::Vec3{ x = (hx0 - hx1) / (2.0 * e), y = (hy0 - hy1) / (2.0 * e), z = 1.0 } }
     }
 
@@ -175,7 +175,7 @@ namespace world {
     // that covers it (bilinear on its grid). A place outside every node is clamped to the nodes'
     // nearest edge first (the world's edge repeated outward).
     fn sample_best_height { terrain: Terrain, nodes: []NodeHeights, pos: Pos } -> GroundSample {
-        let p = normalize_pos{ p = pos }
+        let p = normalize_pos{ pos }
         if find_field{ terrain, cx = p.cx, cy = p.cy } is some{ value = k } {
             return GroundSample{ z = sample_field_height{ field = terrain.fields[k], x = p.x, y = p.y }, level = 0 }
         }
@@ -211,10 +211,10 @@ namespace world {
     // cells' own fields are resident).
     fn sample_best_normal { terrain: Terrain, nodes: []NodeHeights, pos: Pos } -> math::Vec3 {
         let e = TERRAIN_SPACING
-        let hx0 = sample_best_height{ terrain, nodes, pos = offset_pos{ p = pos, d = math::Vec3{ x = -e, y = 0.0, z = 0.0 } } }.z
-        let hx1 = sample_best_height{ terrain, nodes, pos = offset_pos{ p = pos, d = math::Vec3{ x = e, y = 0.0, z = 0.0 } } }.z
-        let hy0 = sample_best_height{ terrain, nodes, pos = offset_pos{ p = pos, d = math::Vec3{ x = 0.0, y = -e, z = 0.0 } } }.z
-        let hy1 = sample_best_height{ terrain, nodes, pos = offset_pos{ p = pos, d = math::Vec3{ x = 0.0, y = e, z = 0.0 } } }.z
+        let hx0 = sample_best_height{ terrain, nodes, pos = offset_pos{ pos, d = math::Vec3{ x = -e, y = 0.0, z = 0.0 } } }.z
+        let hx1 = sample_best_height{ terrain, nodes, pos = offset_pos{ pos, d = math::Vec3{ x = e, y = 0.0, z = 0.0 } } }.z
+        let hy0 = sample_best_height{ terrain, nodes, pos = offset_pos{ pos, d = math::Vec3{ x = 0.0, y = -e, z = 0.0 } } }.z
+        let hy1 = sample_best_height{ terrain, nodes, pos = offset_pos{ pos, d = math::Vec3{ x = 0.0, y = e, z = 0.0 } } }.z
         return math::vec3::normalize{ v = math::Vec3{ x = (hx0 - hx1) / (2.0 * e), y = (hy0 - hy1) / (2.0 * e), z = 1.0 } }
     }
 

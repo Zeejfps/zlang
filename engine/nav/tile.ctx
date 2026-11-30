@@ -161,9 +161,9 @@ namespace nav {
         return math::Vec4{ x, y, z, w = get_f32{ &r } }
     }
 
-    fn put_pos { mut w: Writer, p: world::Pos } {
-        put_i32{ &w, v = p.cx }; put_i32{ &w, v = p.cy }
-        put_f32{ &w, v = p.x }; put_f32{ &w, v = p.y }; put_f32{ &w, v = p.z }
+    fn put_pos { mut w: Writer, pos: world::Pos } {
+        put_i32{ &w, v = pos.cx }; put_i32{ &w, v = pos.cy }
+        put_f32{ &w, v = pos.x }; put_f32{ &w, v = pos.y }; put_f32{ &w, v = pos.z }
     }
 
     fn get_pos { mut r: Reader } -> world::Pos {
@@ -206,7 +206,7 @@ namespace nav {
         }
         for o in t.obstacles {
             put_u8{ &w, v = @as(u8, o.kind) }; put_u8{ &w, v = 0 }; put_u8{ &w, v = 0 }; put_u8{ &w, v = 0 }
-            put_pos{ &w, p = o.center }
+            put_pos{ &w, pos = o.center }
             put_f32{ &w, v = o.rot.w }; put_f32{ &w, v = o.rot.x }; put_f32{ &w, v = o.rot.y }; put_f32{ &w, v = o.rot.z }
             put_f32{ &w, v = o.half.x }; put_f32{ &w, v = o.half.y }; put_f32{ &w, v = o.half.z }
         }

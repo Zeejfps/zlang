@@ -5,9 +5,9 @@ use std::{Clock, Io, Mem, alloc, clock, heap, io}
 
 namespace trial {
     // Two cells of hills at (cx, cy) and (cx + 1, cy), and `count` bodies over both, spread out.
-    fn build_scene { mut w: phys::World, mut h: heap::Heap, cx: i32, cy: i32, count: u64, spacing: f32 } -> ! {
-        try add_terrain{ &w, &h, t = Terrain::hills, cx, cy }
-        try add_terrain{ &w, &h, t = Terrain::hills, cx = cx + 1, cy }
+    fn build_scene { mut w: phys::World, mut heap: heap::Heap, cx: i32, cy: i32, count: u64, spacing: f32 } -> ! {
+        try add_terrain{ &w, &heap, t = Terrain::hills, cx, cy }
+        try add_terrain{ &w, &heap, t = Terrain::hills, cx = cx + 1, cy }
         // Hills are a function of world position: build them for (0, 0), so every scene has the
         // same ground relative to its cells.
         try drop_bodies{ &w, t = Terrain::hills, cx, cy, count, first_id = 1, x0 = 90.0, y0 = 40.0, spacing, per_row = 10 }
@@ -55,20 +55,20 @@ namespace trial {
         io::print_fmt{ &io, text = @fmt("\n== Origin shift (large worlds)\n") }
         io::print_fmt{ &io, text = @fmt("  Box3D has no origin-shift call. Its alternative is a double-precision build (BOX3D_DOUBLE_PRECISION: b3Pos becomes doubles, ABI changes); phys stays single precision and moves every body by whole cells.\n") }
         let count: u64 = 80
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
 
         // A: origin (0, 0) throughout. B and B2: the same, shifted to (1, 0) after 2 s.
-        let mut a = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        let mut a = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ w = &a }
-        try build_scene{ w = &a, &h, cx = 0, cy = 0, count, spacing = 6.0 }
+        try build_scene{ w = &a, &heap, cx = 0, cy = 0, count, spacing = 6.0 }
         let ra = try run_shifted{ w = &a, &clock, count, shift_at = 1000 }
-        let mut b = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        let mut b = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ w = &b }
-        try build_scene{ w = &b, &h, cx = 0, cy = 0, count, spacing = 6.0 }
+        try build_scene{ w = &b, &heap, cx = 0, cy = 0, count, spacing = 6.0 }
         let rb = try run_shifted{ w = &b, &clock, count, shift_at = 119 }
-        let mut b2 = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 4 }
+        let mut b2 = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = 4 }
         defer phys::free_world{ w = &b2 }
-        try build_scene{ w = &b2, &h, cx = 0, cy = 0, count, spacing = 6.0 }
+        try build_scene{ w = &b2, &heap, cx = 0, cy = 0, count, spacing = 6.0 }
         let rb2 = try run_shifted{ w = &b2, &clock, count, shift_at = 119 }
 
         let mut worst_resting: f32 = 0.0
@@ -92,14 +92,14 @@ namespace trial {
 
         // C: the same scene 128 km away (cells (1000, -1000) and (1001, -1000)), origin there: relative
         // to its cell the run is the same bit for bit, which a float world could never be.
-        let mut c = phys::new_world{ physics, heap = &h, origin_cx = 1000, origin_cy = -1000, workers = 1 }
+        let mut c = phys::new_world{ physics, &heap, origin_cx = 1000, origin_cy = -1000, workers = 1 }
         defer phys::free_world{ w = &c }
-        try add_terrain_shifted{ w = &c, &h, cx = 1000, cy = -1000 }
-        try add_terrain_shifted{ w = &c, &h, cx = 1001, cy = -1000 }
-        let mut a2 = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        try add_terrain_shifted{ w = &c, &heap, cx = 1000, cy = -1000 }
+        try add_terrain_shifted{ w = &c, &heap, cx = 1001, cy = -1000 }
+        let mut a2 = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ w = &a2 }
-        try add_terrain_shifted{ w = &a2, &h, cx = 0, cy = 0 }
-        try add_terrain_shifted{ w = &a2, &h, cx = 1, cy = 0 }
+        try add_terrain_shifted{ w = &a2, &heap, cx = 0, cy = 0 }
+        try add_terrain_shifted{ w = &a2, &heap, cx = 1, cy = 0 }
         try drop_far_copy{ w = &a2, count, cx = 0, cy = 0 }
         try drop_far_copy{ w = &c, count, cx = 1000, cy = -1000 }
         for _ in 0..240 {
@@ -115,9 +115,9 @@ namespace trial {
 
     // Hills that depend only on the position inside the two-cell scene, so a scene at any cells
     // has the same ground.
-    fn add_terrain_shifted { mut w: phys::World, mut h: heap::Heap, cx: i32, cy: i32 } -> ! {
-        let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = SAMPLES * SAMPLES }
-        defer free_u16{ &h, s = heights }
+    fn add_terrain_shifted { mut w: phys::World, mut heap: heap::Heap, cx: i32, cy: i32 } -> ! {
+        let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, &heap, count = SAMPLES * SAMPLES }
+        defer free_u16{ &heap, s = heights }
         let x0 = @as(f32, cx % 2) * world::CELL_SIZE
         for j in 0..SAMPLES {
             for i in 0..SAMPLES {
@@ -149,10 +149,10 @@ namespace trial {
         let mut times: [4]f64
         let workers = [1, 1, 4, 8]
         for k in 0..4 {
-            let mut h = heap::new{ &mem }
-            let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = workers[k] }
+            let mut heap = heap::new{ &mem }
+            let mut w = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = workers[k] }
             defer phys::free_world{ &w }
-            try add_terrain{ &w, &h, t = Terrain::hills, cx = 0, cy = 0 }
+            try add_terrain{ &w, &heap, t = Terrain::hills, cx = 0, cy = 0 }
             // A crowded drop: 1.6 m apart, so they pile and collide.
             try drop_bodies{ &w, t = Terrain::hills, cx = 0, cy = 0, count, first_id = 1, x0 = 50.0, y0 = 50.0, spacing = 1.6, per_row = 14 }
             let t0 = clock::read_monotonic{ &clock }

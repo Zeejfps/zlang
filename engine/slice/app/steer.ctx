@@ -45,7 +45,7 @@ namespace app {
             math::Vec3{ x = 0.0, y = 0.0, z = 1.4 },
         ]
         for o in offsets {
-            let from = world::offset_pos{ p = feet, d = o }
+            let from = world::offset_pos{ pos = feet, d = o }
             if phys::cast_ray{ w = &sync.pw, from, dir, max = reach } is some{ value = hit } {
                 if hit.normal.z < WALKABLE_NORMAL_Z { return false }
             }
@@ -78,9 +78,9 @@ namespace app {
         if w.k >= w.timeout {
             say_where{ &io, run, line = run.line }
             io::print_fmt{ &io, text = @fmt("goto timed out after {} ticks: stuck at ", w.timeout) }
-            print_pos{ &io, p = feet }
+            print_pos{ &io, pos = feet }
             io::print_fmt{ &io, text = @fmt(", {:.2} m from ", dist) }
-            print_pos{ &io, p = w.target }
+            print_pos{ &io, pos = w.target }
             io::print_fmt{ &io, text = @fmt(" (unstuck tries {}; line: {})\n", w.unstucks, run.line.text) }
             return script_failed{ line = run.line.number }
         }

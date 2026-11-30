@@ -96,10 +96,10 @@ namespace data_tests {
 
     #test
     fn an_unchanged_world_has_an_empty_delta { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
         defer data::release_arena{ &mem, &a }
-        let mut u = try load_units{ heap = &h, recs = &a }
+        let mut u = try load_units{ &heap, recs = &a }
         defer free_units{ &u }
         let text = try diff_units{ u, heap = &a }
         @expect(&t, text == "header { schema = 3 runtime_ids = 0 }\n")
@@ -107,10 +107,10 @@ namespace data_tests {
 
     #test
     fn a_delta_holds_changes_additions_removals_and_tombstones { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
         defer data::release_arena{ &mem, &a }
-        let mut u = try load_units{ heap = &h, recs = &a }
+        let mut u = try load_units{ &heap, recs = &a }
         defer free_units{ &u }
         try change_units{ &u }
         let text = try diff_units{ u, heap = &a }
@@ -119,13 +119,13 @@ namespace data_tests {
 
     #test
     fn applying_a_delta_and_diffing_again_gives_it_back { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
         defer data::release_arena{ &mem, &a }
-        let mut played = try load_units{ heap = &h, recs = &a }
+        let mut played = try load_units{ &heap, recs = &a }
         defer free_units{ u = &played }
         try change_units{ u = &played }
-        let mut loaded = try load_units{ heap = &h, recs = &a }
+        let mut loaded = try load_units{ &heap, recs = &a }
         defer free_units{ u = &loaded }
         let d = try apply_units{ u = &loaded, heap = &a, text = CHANGED }
         @expect(&t, d.dropped.len == 0)
@@ -141,10 +141,10 @@ namespace data_tests {
 
     #test
     fn changes_to_entities_authored_data_lost_are_dropped { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
         defer data::release_arena{ &mem, &a }
-        let mut u = try load_units{ heap = &h, recs = &a }
+        let mut u = try load_units{ &heap, recs = &a }
         defer free_units{ &u }
         let text: []u8 =
             \\header { schema = 3 runtime_ids = 5 }
@@ -166,10 +166,10 @@ namespace data_tests {
 
     #test
     fn a_hand_written_delta_may_name_entities { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
         defer data::release_arena{ &mem, &a }
-        let mut u = try load_units{ heap = &h, recs = &a }
+        let mut u = try load_units{ &heap, recs = &a }
         defer free_units{ &u }
         let text: []u8 =
             \\// A playtest start: the hero is hurt, the crate is gone.
@@ -186,14 +186,14 @@ namespace data_tests {
         let saved = try diff_units{ u, heap = &a }
         @expect(&t, saved == "header { schema = 3 runtime_ids = 0 }\nset #2001 health { hp = 2 max = 10 }\ntombstone #2003 {}\n")
         // An unknown name is an error, not a drop: only a person writes names.
-        let mut v = try load_units{ heap = &h, recs = &a }
+        let mut v = try load_units{ &heap, recs = &a }
         defer free_units{ u = &v }
         @expect(&t, apply_units{ u = &v, heap = &a, text = "header { schema = 3 runtime_ids = 0 }\nset @nobody health { hp = 1 max = 1 }" } is data::unknown_name)
     }
 
     #test
     fn bad_deltas_are_errors { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
         defer data::release_arena{ &mem, &a }
         @expect(&t, data::read_delta{ heap = &a, file = "x", text = "set #1 health {}" } is data::bad_delta)
@@ -203,7 +203,7 @@ namespace data_tests {
         @expect(&t, data::read_delta{ heap = &a, file = "x", text = "header { schema = 1 runtime_ids = 0 }\nset #1 {}" } is data::bad_delta)
         @expect(&t, data::read_delta{ heap = &a, file = "x", text = "header { schema = 1 runtime_ids = 0 }\ntombstone {}" } is data::bad_delta)
         // A set the codec can't read names the entity and the component.
-        let mut u = try load_units{ heap = &h, recs = &a }
+        let mut u = try load_units{ &heap, recs = &a }
         defer free_units{ &u }
         let r = apply_units{ &u, heap = &a, text = "header { schema = 3 runtime_ids = 0 }\nset #2001 health { hp = \"full\" max = 1 }" }
         @expect(&t, r is data::wrong_type)
@@ -216,10 +216,10 @@ namespace data_tests {
 
     #test
     fn changes_no_table_takes_are_counted { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
         defer data::release_arena{ &mem, &a }
-        let mut u = try load_units{ heap = &h, recs = &a }
+        let mut u = try load_units{ &heap, recs = &a }
         defer free_units{ &u }
         let d = try apply_units{ &u, heap = &a, text = "header { schema = 3 runtime_ids = 0 }\nset #2001 mana { mp = 3 }\nset #2002 health { hp = 1 max = 3 }" }
         @expect(&t, data::count_unused{ delta = d } == 1)
@@ -228,10 +228,10 @@ namespace data_tests {
 
     #test
     fn a_dump_is_every_row_by_id { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
         defer data::release_arena{ &mem, &a }
-        let mut u = try load_units{ heap = &h, recs = &a }
+        let mut u = try load_units{ &heap, recs = &a }
         defer free_units{ &u }
         _ = data::remove_row{ table = &u.now, id = make_id{ n = 0x2001 } }
         try data::put_row{ table = &u.now, id = make_id{ n = 0x2001 }, row = Health{ hp = 7, max = 10 } }   // now last in row order
@@ -243,7 +243,7 @@ namespace data_tests {
         let text: []u8 = list::items{ list = b.bytes }
         @expect(&t, text == "header { schema = 3 runtime_ids = 0 }\nset #2001 health { hp = 7 max = 10 }  // hero\nset #2002 health { hp = 3 max = 3 }  // rat\nset #2003 health { hp = 1 max = 1 }  // crate\n")
         // A dump reads back as a state: applied over the baseline it gives the same rows.
-        let mut v = try load_units{ heap = &h, recs = &a }
+        let mut v = try load_units{ &heap, recs = &a }
         defer free_units{ u = &v }
         _ = try apply_units{ u = &v, heap = &a, text }
         @expect(&t, data::equal_tables{ a = u.now, b = v.now })
@@ -257,10 +257,10 @@ namespace data_tests {
 
     #test
     fn a_save_carries_the_layouts_of_the_kinds_it_sets { mut t: Test, mut mem: Mem } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut a = try data::reserve_arena{ &mem, size = 16 << 20 }
         defer data::release_arena{ &mem, &a }
-        let mut u = try load_units{ heap = &h, recs = &a }
+        let mut u = try load_units{ &heap, recs = &a }
         defer free_units{ &u }
         try change_units{ &u }
         let mut d = data::new_delta{ heap = &a, schema = 3, runtime_ids = u.runtime_ids }

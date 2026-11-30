@@ -19,10 +19,10 @@ namespace trial {
     fn run_events { mut io: Io, mut mem: Mem, physics: phys::Physics } -> !bool {
         io::print_fmt{ &io, text = @fmt("\n== Events\n") }
         io::print_fmt{ &io, text = @fmt("  Box3D: contact begin/end (opt-in per shape) and hit events (approach speed over a threshold), sensor begin/end (opt-in on the sensor and on visitors; convex visitors only), body move events (every body the step moved, with a fell-asleep flag), joint events (force or torque over a threshold).\n") }
-        let mut h = heap::new{ &mem }
-        let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        let mut heap = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ &w }
-        try add_terrain{ &w, &h, t = Terrain::flat{ z = 0.0 }, cx = 0, cy = 0 }
+        try add_terrain{ &w, &heap, t = Terrain::flat{ z = 0.0 }, cx = 0, cy = 0 }
         // A trigger volume 5..7 m up; a sphere falls through it onto the ground.
         try phys::add_sensor_box{ &w, id = 100, pos = pos{ cx = 0, cy = 0, x = 64.0, y = 64.0, z = 6.0 }, rot = math::quat::identity{}, half = vec{ x = 2.0, y = 2.0, z = 1.0 } }
         try phys::add_body{ &w, def = phys::BodyDef{ id = 5, shape = phys::Shape::sphere{ radius = 0.3 }, pos = pos{ cx = 0, cy = 0, x = 64.0, y = 64.0, z = 10.0 }, .. } }
@@ -73,14 +73,14 @@ namespace trial {
     // Every phys function once, on cells (-3, -2) and (-2, -2).
     fn run_seam { mut io: Io, mut mem: Mem, physics: phys::Physics } -> !bool {
         io::print_fmt{ &io, text = @fmt("\n== The phys seam (cells (-3, -2) and (-2, -2))\n") }
-        let mut h = heap::new{ &mem }
-        let mut w = phys::new_world{ physics, heap = &h, origin_cx = -3, origin_cy = -2, workers = 1 }
+        let mut heap = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, &heap, origin_cx = -3, origin_cy = -2, workers = 1 }
         defer phys::free_world{ &w }
         let mut fails: u32 = 0
         let mut checks: u32 = 0
 
-        try add_terrain{ &w, &h, t = Terrain::flat{ z = -40.0 }, cx = -3, cy = -2 }
-        try add_terrain{ &w, &h, t = Terrain::flat{ z = -40.0 }, cx = -2, cy = -2 }
+        try add_terrain{ &w, &heap, t = Terrain::flat{ z = -40.0 }, cx = -3, cy = -2 }
+        try add_terrain{ &w, &heap, t = Terrain::flat{ z = -40.0 }, cx = -2, cy = -2 }
         let still = math::quat::identity{}
         // A wall and a mesh ramp (two triangles rising 2 m over 8 m along +x).
         try phys::add_static_box{ &w, pos = pos{ cx = -3, cy = -2, x = 100.0, y = 20.0, z = -38.0 }, rot = still, half = vec{ x = 0.5, y = 5.0, z = 2.0 }, surface = phys::Surface{ material = 7, .. } }
@@ -193,8 +193,8 @@ namespace trial {
         try phys::step{ &w }
 
         // A cell streams out: its field goes, a second one for a cell is refused, an unknown cell fails.
-        let heights = try make_heights{ &h, t = Terrain::flat{ z = -40.0 }, cx = -3, cy = -2 }
-        defer free_u16{ &h, s = heights }
+        let heights = try make_heights{ &heap, t = Terrain::flat{ z = -40.0 }, cx = -3, cy = -2 }
+        defer free_u16{ &heap, s = heights }
         checks = checks + 1
         if phys::add_heightfield{ &w, field = phys::HeightField{ cx = -3, cy = -2, heights, min_z = MIN_Z, max_z = MAX_Z, .. } } is phys::duplicate_cell { } else { fails = fails + 1 }
         try phys::remove_heightfield{ &w, cx = -2, cy = -2 }

@@ -8,12 +8,12 @@ namespace rigload {
     error no_skin{ path: []u8 }
     error bad_extras{ what: []u8 }
 
-    fn load_model { mut fs: Fs, mut h: heap::Heap, path: []u8 } -> !gltf::Model {
-        return gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path }
+    fn load_model { mut fs: Fs, mut heap: heap::Heap, path: []u8 } -> !gltf::Model {
+        return gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, &heap, path }
     }
 
-    fn free_model { mut h: heap::Heap, model: gltf::Model } {
-        gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+    fn free_model { mut heap: heap::Heap, model: gltf::Model } {
+        gltf::free_model(heap::Heap){ realloc = heap::alloc, &heap, model }
     }
 
     fn joint_of_part { skin: gltf::Skin, part: u32 } -> ?u32 {
@@ -24,27 +24,27 @@ namespace rigload {
     }
 
     // A string member of a JSON object given as text ("" if absent), in new memory.
-    fn read_extras_string { mut h: heap::Heap, extras: []u8, key: []u8 } -> ![]mut u8 {
+    fn read_extras_string { mut heap: heap::Heap, extras: []u8, key: []u8 } -> ![]mut u8 {
         if extras.len == 0 { return slice::empty(u8){} }
-        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text = extras }
-        defer json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc }
+        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, &heap, text = extras }
+        defer json::free(heap::Heap){ realloc = heap::alloc, &heap, doc }
         let v = json::member{ doc, object = json::ROOT, key } ifnull { return slice::empty(u8){} }
         if doc.nodes[v].kind != json::Kind::string { return bad_extras{ what = key } }
-        return json::read_string(heap::Heap){ realloc = heap::alloc, heap = &h, doc, at = v }
+        return json::read_string(heap::Heap){ realloc = heap::alloc, &heap, doc, at = v }
     }
 
     // The skeleton of a rig file: skin 0's joints (their part names, parents, rest TRS), its
     // inverse bind matrices, and the gameplay list from the armature node's extras.
-    fn make_skeleton { mut h: heap::Heap, model: gltf::Model, path: []u8 } -> !anim::Skeleton {
+    fn make_skeleton { mut heap: heap::Heap, model: gltf::Model, path: []u8 } -> !anim::Skeleton {
         if model.skins.len == 0 { return no_skin{ path } }
         let skin = model.skins[0]
         let n = skin.joints.len
-        let names = try alloc::make([]u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = n }
-        defer gltf::release([]u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = names }
-        let parents = try alloc::make(?u32, heap::Heap){ realloc = heap::alloc, heap = &h, count = n }
-        defer gltf::release(?u32, heap::Heap){ realloc = heap::alloc, heap = &h, s = parents }
-        let rest = try alloc::make(anim::Xform, heap::Heap){ realloc = heap::alloc, heap = &h, count = n }
-        defer gltf::release(anim::Xform, heap::Heap){ realloc = heap::alloc, heap = &h, s = rest }
+        let names = try alloc::make([]u8, heap::Heap){ realloc = heap::alloc, &heap, count = n }
+        defer gltf::release([]u8, heap::Heap){ realloc = heap::alloc, &heap, s = names }
+        let parents = try alloc::make(?u32, heap::Heap){ realloc = heap::alloc, &heap, count = n }
+        defer gltf::release(?u32, heap::Heap){ realloc = heap::alloc, &heap, s = parents }
+        let rest = try alloc::make(anim::Xform, heap::Heap){ realloc = heap::alloc, &heap, count = n }
+        defer gltf::release(anim::Xform, heap::Heap){ realloc = heap::alloc, &heap, s = rest }
         let mut armature: ?u32 = null
         for p at i in skin.joints {
             let part = model.parts[p]
@@ -57,27 +57,27 @@ namespace rigload {
             rest[i] = anim::Xform{ t = part.local.t, r = part.local.r, s = part.local.s }
         }
         let mut gameplay: []mut u8 = slice::empty(u8){}
-        if armature is some{ value } { gameplay = try read_extras_string{ &h, extras = model.parts[value].extras, key = "gameplay_bones" } }
-        defer gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = gameplay }
-        return anim::make_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, names, parents, rest, inverse_bind = skin.inverse_bind, gameplay }
+        if armature is some{ value } { gameplay = try read_extras_string{ &heap, extras = model.parts[value].extras, key = "gameplay_bones" } }
+        defer gltf::release(u8, heap::Heap){ realloc = heap::alloc, &heap, s = gameplay }
+        return anim::make_skeleton(heap::Heap){ realloc = heap::alloc, &heap, names, parents, rest, inverse_bind = skin.inverse_bind, gameplay }
     }
 
     // Every animation of a clip set, bound to `skeleton` by bone name; its extras give the loop
     // flag, speed, stride and events (RIG.md, Clip extras).
-    fn make_clips { mut h: heap::Heap, model: gltf::Model, skeleton: anim::Skeleton } -> ![]mut anim::Clip {
-        let clips = try alloc::make(anim::Clip, heap::Heap){ realloc = heap::alloc, heap = &h, count = model.animations.len }
-        for a at i in model.animations { clips[i] = try make_clip{ &h, model, a, skeleton } }
+    fn make_clips { mut heap: heap::Heap, model: gltf::Model, skeleton: anim::Skeleton } -> ![]mut anim::Clip {
+        let clips = try alloc::make(anim::Clip, heap::Heap){ realloc = heap::alloc, &heap, count = model.animations.len }
+        for a at i in model.animations { clips[i] = try make_clip{ &heap, model, a, skeleton } }
         return clips
     }
 
-    fn free_clips { mut h: heap::Heap, clips: []mut anim::Clip } {
-        for c in clips { anim::free_clip(heap::Heap){ realloc = heap::alloc, heap = &h, clip = c } }
-        gltf::release(anim::Clip, heap::Heap){ realloc = heap::alloc, heap = &h, s = clips }
+    fn free_clips { mut heap: heap::Heap, clips: []mut anim::Clip } {
+        for c in clips { anim::free_clip(heap::Heap){ realloc = heap::alloc, &heap, clip = c } }
+        gltf::release(anim::Clip, heap::Heap){ realloc = heap::alloc, &heap, s = clips }
     }
 
-    fn make_clip { mut h: heap::Heap, model: gltf::Model, a: gltf::Animation, skeleton: anim::Skeleton } -> !anim::Clip {
-        let tracks = try alloc::make(anim::Track, heap::Heap){ realloc = heap::alloc, heap = &h, count = a.channels.len }
-        defer gltf::release(anim::Track, heap::Heap){ realloc = heap::alloc, heap = &h, s = tracks }
+    fn make_clip { mut heap: heap::Heap, model: gltf::Model, a: gltf::Animation, skeleton: anim::Skeleton } -> !anim::Clip {
+        let tracks = try alloc::make(anim::Track, heap::Heap){ realloc = heap::alloc, &heap, count = a.channels.len }
+        defer gltf::release(anim::Track, heap::Heap){ realloc = heap::alloc, &heap, s = tracks }
         for c at i in a.channels {
             tracks[i] = anim::Track{
                 bone = model.parts[c.part].name,
@@ -90,10 +90,10 @@ namespace rigload {
         let mut events: [16]anim::Event
         let mut count: usize = 0
         let mut names: [16][]mut u8
-        defer for k in 0..count { gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = names[k] } }
+        defer for k in 0..count { gltf::release(u8, heap::Heap){ realloc = heap::alloc, &heap, s = names[k] } }
         if a.extras.len > 0 {
-            let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text = a.extras }
-            defer json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc }
+            let doc = try json::parse(heap::Heap){ realloc = heap::alloc, &heap, text = a.extras }
+            defer json::free(heap::Heap){ realloc = heap::alloc, &heap, doc }
             info.looping = read_bool{ doc, object = json::ROOT, key = "loop" }
             info.root_motion = read_bool{ doc, object = json::ROOT, key = "root_motion" }
             info.speed = read_number{ doc, object = json::ROOT, key = "speed" }
@@ -103,7 +103,7 @@ namespace rigload {
                 let mut e = json::first{ at = value }
                 for _ in 0..doc.nodes[value].count {
                     let name_at = json::member{ doc, object = e, key = "name" } ifnull { return bad_extras{ what = "an event without a name" } }
-                    names[count] = try json::read_string(heap::Heap){ realloc = heap::alloc, heap = &h, doc, at = name_at }
+                    names[count] = try json::read_string(heap::Heap){ realloc = heap::alloc, &heap, doc, at = name_at }
                     let mut foot = anim::Foot::none
                     if json::member{ doc, object = e, key = "foot" } is some{ value = f } {
                         if json::string_equals{ doc, at = f, text = "l" } { foot = anim::Foot::left }
@@ -115,7 +115,7 @@ namespace rigload {
                 }
             }
         }
-        return anim::make_clip(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton, name = a.name, duration = a.duration, info, tracks, events = events[..count] }
+        return anim::make_clip(heap::Heap){ realloc = heap::alloc, &heap, skeleton, name = a.name, duration = a.duration, info, tracks, events = events[..count] }
     }
 
     fn read_bool { doc: json::Doc, object: u32, key: []u8 } -> bool {
@@ -130,13 +130,13 @@ namespace rigload {
     }
 
     // A skinned mesh file's skin bound to `skeleton` by joint name.
-    fn bind_mesh { mut h: heap::Heap, model: gltf::Model, skeleton: anim::Skeleton, asset: []u8 } -> !anim::Binding {
+    fn bind_mesh { mut heap: heap::Heap, model: gltf::Model, skeleton: anim::Skeleton, asset: []u8 } -> !anim::Binding {
         if model.skins.len == 0 { return no_skin{ path = asset } }
         let skin = model.skins[0]
-        let names = try alloc::make([]u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = skin.joints.len }
-        defer gltf::release([]u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = names }
+        let names = try alloc::make([]u8, heap::Heap){ realloc = heap::alloc, &heap, count = skin.joints.len }
+        defer gltf::release([]u8, heap::Heap){ realloc = heap::alloc, &heap, s = names }
         for p at i in skin.joints { names[i] = model.parts[p].name }
-        return anim::bind_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton, joint_names = names, inverse_bind = skin.inverse_bind, asset }
+        return anim::bind_mesh(heap::Heap){ realloc = heap::alloc, &heap, skeleton, joint_names = names, inverse_bind = skin.inverse_bind, asset }
     }
 
     // ---- the anim_graph record (the adapter the game's codec repeats)

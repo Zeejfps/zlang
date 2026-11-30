@@ -42,8 +42,8 @@ namespace nav {
 
     struct V2 { x: f32, y: f32 }
 
-    fn locate_meters { p: world::Pos } -> V2 {
-        return V2{ x = @as(f32, p.cx) * world::CELL_SIZE + p.x, y = @as(f32, p.cy) * world::CELL_SIZE + p.y }
+    fn locate_meters { pos: world::Pos } -> V2 {
+        return V2{ x = @as(f32, pos.cx) * world::CELL_SIZE + pos.x, y = @as(f32, pos.cy) * world::CELL_SIZE + pos.y }
     }
 
     // terrain_tool's catmull_rom (field.ctx).
@@ -72,14 +72,14 @@ namespace nav {
             let ctl = r.points
             if ctl.len < 2 { return bad_tile{ what = "a road with fewer than two way points" } }
             // The site's centre first, when the way points start off it.
-            let s0 = locate_meters{ p = sites[r.from].pos }
-            let c0 = locate_meters{ p = ctl[0] }
+            let s0 = locate_meters{ sites[r.from].pos }
+            let c0 = locate_meters{ pos = ctl[0] }
             if measure_v2{ a = s0, b = c0 } > 0.5 { try list::push{ list = &line, item = s0 } }
             for k in 0..ctl.len - 1 {
-                let p0 = locate_meters{ p = ctl[if k > 0 { k - 1 } else { k }] }
-                let p1 = locate_meters{ p = ctl[k] }
-                let p2 = locate_meters{ p = ctl[k + 1] }
-                let p3 = locate_meters{ p = ctl[@min(k + 2, ctl.len - 1)] }
+                let p0 = locate_meters{ pos = ctl[if k > 0 { k - 1 } else { k }] }
+                let p1 = locate_meters{ pos = ctl[k] }
+                let p2 = locate_meters{ pos = ctl[k + 1] }
+                let p3 = locate_meters{ pos = ctl[@min(k + 2, ctl.len - 1)] }
                 let dx = p2.x - p1.x
                 let dy = p2.y - p1.y
                 let steps = @as(usize, libm::sqrtf{ x = dx * dx + dy * dy }) + 1
@@ -88,17 +88,17 @@ namespace nav {
                     try list::push{ list = &line, item = trace_catmull_rom{ p0, p1, p2, p3, t } }
                 }
             }
-            try list::push{ list = &line, item = locate_meters{ p = ctl[ctl.len - 1] } }
-            let s1 = locate_meters{ p = sites[r.to].pos }
-            if measure_v2{ a = s1, b = locate_meters{ p = ctl[ctl.len - 1] } } > 0.5 { try list::push{ list = &line, item = s1 } }
+            try list::push{ list = &line, item = locate_meters{ pos = ctl[ctl.len - 1] } }
+            let s1 = locate_meters{ sites[r.to].pos }
+            if measure_v2{ a = s1, b = locate_meters{ pos = ctl[ctl.len - 1] } } > 0.5 { try list::push{ list = &line, item = s1 } }
             let first = @as(u32, list::items{ list = pts }.len)
             let mut length: f32 = 0.0
             let ln = list::items{ list = line }
             for v at k in ln {
                 if k > 0 { length = length + measure_v2{ a = ln[k - 1], b = v } }
-                let mut p = world::make_pos{ cx = 0, cy = 0, x = v.x, y = v.y, z = 0.0 }
-                p.z = ground{ pos = p }
-                try list::push{ list = &pts, item = p }
+                let mut pos = world::make_pos{ cx = 0, cy = 0, x = v.x, y = v.y, z = 0.0 }
+                pos.z = ground{ pos }
+                try list::push{ list = &pts, item = pos }
             }
             try list::push{ list = &out, item = Road{ id = r.id, from = r.from, to = r.to, first, count = @as(u32, ln.len), length, time = length / ROAD_SPEED, width = r.width } }
         }
@@ -107,7 +107,7 @@ namespace nav {
         for rd in list::items{ list = out } {
             let mut s: f32 = 0.0
             for k in rd.first..rd.first + rd.count {
-                if k > rd.first { s = s + world::measure_distance{ a = flatten_pos{ p = points[k - 1] }, b = flatten_pos{ p = points[k] } } }
+                if k > rd.first { s = s + world::measure_distance{ a = flatten_pos{ pos = points[k - 1] }, b = flatten_pos{ pos = points[k] } } }
                 along[k] = s
             }
         }
@@ -129,7 +129,7 @@ namespace nav {
         return libm::sqrtf{ x = dx * dx + dy * dy }
     }
 
-    fn flatten_pos { p: world::Pos } -> world::Pos { return world::Pos{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, z = 0.0 } }
+    fn flatten_pos { pos: world::Pos } -> world::Pos { return world::Pos{ cx = pos.cx, cy = pos.cy, x = pos.x, y = pos.y, z = 0.0 } }
 
     fn free_world_graph { mut w: WorldGraph, heap: *mut heap::Heap } {
         free_slice(Site){ s = w.sites, heap }
@@ -187,7 +187,7 @@ namespace nav {
                     let seg = w.along[i + 1] - w.along[i]
                     best = RoadPoint{
                         road = @as(u32, k), i = i, t, along = w.along[i] + seg * t, distance = d,
-                        pos = world::offset_pos{ p = flatten_pos{ p = pos }, d = math::Vec3{ x, y, z = w.points[i].z + (w.points[i + 1].z - w.points[i].z) * t } },
+                        pos = world::offset_pos{ pos = flatten_pos{ pos }, d = math::Vec3{ x, y, z = w.points[i].z + (w.points[i + 1].z - w.points[i].z) * t } },
                     }
                 }
             }
@@ -212,14 +212,14 @@ namespace nav {
         put_u32{ w = &wr, v = @as(u32, w.links.len) }
         while wr.at < 48 { put_u8{ w = &wr, v = 0 } }
         for s in w.sites {
-            put_u64{ w = &wr, v = s.id }; put_pos{ w = &wr, p = s.pos }; put_f32{ w = &wr, v = s.radius }; put_u32{ w = &wr, v = if s.settlement { 1 } else { 0 } }
+            put_u64{ w = &wr, v = s.id }; put_pos{ w = &wr, s.pos }; put_f32{ w = &wr, v = s.radius }; put_u32{ w = &wr, v = if s.settlement { 1 } else { 0 } }
         }
         for r in w.roads {
             put_u64{ w = &wr, v = r.id }; put_u32{ w = &wr, v = r.from }; put_u32{ w = &wr, v = r.to }; put_u32{ w = &wr, v = r.first }; put_u32{ w = &wr, v = r.count }
             put_f32{ w = &wr, v = r.length }; put_f32{ w = &wr, v = r.time }; put_f32{ w = &wr, v = r.width }
         }
-        for k in 0..w.points.len { put_pos{ w = &wr, p = w.points[k] }; put_f32{ w = &wr, v = w.along[k] } }
-        for a in w.anchors { put_pos{ w = &wr, p = a } }
+        for k in 0..w.points.len { put_pos{ w = &wr, pos = w.points[k] }; put_f32{ w = &wr, v = w.along[k] } }
+        for a in w.anchors { put_pos{ w = &wr, pos = a } }
         for l in w.links { put_u32{ w = &wr, v = l.site }; put_u32{ w = &wr, v = l.entrance }; put_f32{ w = &wr, v = l.cost } }
         let h = hash_fnv{ bytes = wr.out[..wr.at] }
         put_u64{ w = &wr, v = h }

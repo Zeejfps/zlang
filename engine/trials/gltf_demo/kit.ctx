@@ -56,11 +56,11 @@ namespace kit {
     fn pad4 { n: usize } -> usize { return (n + 3) / 4 * 4 }
 
     // A GLB of `json` and `bin` (no BIN chunk if empty). Free with alloc::resize.
-    fn glb_of { mut h: heap::Heap, json: []u8, bin: []u8 } -> ![]mut u8 {
+    fn glb_of { mut heap: heap::Heap, json: []u8, bin: []u8 } -> ![]mut u8 {
         let jl = pad4{ n = json.len }
         let bl = pad4{ n = bin.len }
         let total = 12 + 8 + jl + if bin.len > 0 { 8 + bl } else { 0 }
-        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = total }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = total }
         put_u32_le{ out, at = 0, v = 0x46546C67 }
         put_u32_le{ out, at = 4, v = 2 }
         put_u32_le{ out, at = 8, v = @as(u32, total) }
@@ -79,8 +79,8 @@ namespace kit {
 
     // A GLB whose JSON is `head` (an object's opening, ending with ',') followed by the bin's
     // bufferViews and its one buffer.
-    fn glb_with { mut h: heap::Heap, head: []u8, bin: Bin } -> ![]mut u8 {
-        let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+    fn glb_with { mut heap: heap::Heap, head: []u8, bin: Bin } -> ![]mut u8 {
+        let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &j }
         try utf8::push_bytes{ b = &j, bytes = head }
         try utf8::push_bytes{ b = &j, bytes = "\"bufferViews\":[" }
@@ -94,16 +94,16 @@ namespace kit {
             }
         }
         try utf8::push_fmt{ b = &j, text = @fmt("],\"buffers\":[{{\"byteLength\":{}}}]}}", bin.len) }
-        return glb_of{ &h, json = utf8::view{ b = j }.bytes, bin = bin.data[..bin.len] }
+        return glb_of{ &heap, json = utf8::view{ b = j }.bytes, bin = bin.data[..bin.len] }
     }
 
     // A one-triangle GLB around `json`, which names accessor 0 as a VEC3 float POSITION of 3.
-    fn triangle_glb { mut h: heap::Heap, head: []u8 } -> ![]mut u8 {
+    fn triangle_glb { mut heap: heap::Heap, head: []u8 } -> ![]mut u8 {
         let mut b: Bin
         _ = begin{ &b }
         put_f32s{ &b, vs = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] }
         end{ &b, stride = 0 }
-        return glb_with{ &h, head, bin = b }
+        return glb_with{ &heap, head, bin = b }
     }
 
     fn near { a: f32, b: f32 } -> bool { return math::abs{ x = a - b } < 0.0001 }

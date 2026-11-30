@@ -85,8 +85,8 @@ namespace materials {
     }
 
     // A generated texture uploaded (its levels freed).
-    fn upload_levels { mut r: render::Renderer, mut h: heap::Heap, levels: textures::Levels, format: render::TextureFormat } -> !render::TextureId {
-        defer textures::free_levels{ &h, levels }
+    fn upload_levels { mut r: render::Renderer, mut heap: heap::Heap, levels: textures::Levels, format: render::TextureFormat } -> !render::TextureId {
+        defer textures::free_levels{ &heap, levels }
         return render::upload_texture{ &r, texture = textures::view_texture{ levels, format } }
     }
 
@@ -95,51 +95,51 @@ namespace materials {
         grate: render::TextureId, leaf: render::TextureId, bricks: render::TextureId, ramp: render::TextureId, dot: render::TextureId,
     }
 
-    fn make_textures { mut r: render::Renderer, mut h: heap::Heap } -> !Textures {
-        let ground = try textures::alloc_levels{ &h, size = GROUND_TEXELS, bytes_per_texel = 4 }
+    fn make_textures { mut r: render::Renderer, mut heap: heap::Heap } -> !Textures {
+        let ground = try textures::alloc_levels{ &heap, size = GROUND_TEXELS, bytes_per_texel = 4 }
         textures::draw_ground{ levels = ground }
         textures::fill_rgba_mips{ levels = ground, srgb = true }
-        let ground_id = try upload_levels{ &r, &h, levels = ground, format = render::TextureFormat::rgba8_srgb }
+        let ground_id = try upload_levels{ &r, &heap, levels = ground, format = render::TextureFormat::rgba8_srgb }
 
-        let normals = try textures::alloc_levels{ &h, size = GROUND_TEXELS, bytes_per_texel = 4 }
-        defer textures::free_levels{ &h, levels = normals }
+        let normals = try textures::alloc_levels{ &heap, size = GROUND_TEXELS, bytes_per_texel = 4 }
+        defer textures::free_levels{ &heap, levels = normals }
         textures::draw_ground_normals{ levels = normals }
         textures::fill_normal_mips{ levels = normals }
-        let normal_id = try upload_levels{ &r, &h, levels = try textures::encode_bc45{ &h, src = normals, two = true }, format = render::TextureFormat::bc5 }
+        let normal_id = try upload_levels{ &r, &heap, levels = try textures::encode_bc45{ &heap, src = normals, two = true }, format = render::TextureFormat::bc5 }
 
-        let orm = try textures::alloc_levels{ &h, size = GROUND_TEXELS, bytes_per_texel = 4 }
-        defer textures::free_levels{ &h, levels = orm }
+        let orm = try textures::alloc_levels{ &heap, size = GROUND_TEXELS, bytes_per_texel = 4 }
+        defer textures::free_levels{ &heap, levels = orm }
         textures::draw_ground_orm{ levels = orm }
         textures::fill_rgba_mips{ levels = orm, srgb = false }
-        let orm_id = try upload_levels{ &r, &h, levels = try textures::encode_bc7{ &h, src = orm }, format = render::TextureFormat::bc7_linear }
+        let orm_id = try upload_levels{ &r, &heap, levels = try textures::encode_bc7{ &heap, src = orm }, format = render::TextureFormat::bc7_linear }
 
-        let grate = try textures::alloc_levels{ &h, size = 128, bytes_per_texel = 4 }
+        let grate = try textures::alloc_levels{ &heap, size = 128, bytes_per_texel = 4 }
         textures::draw_grate{ levels = grate }
         textures::fill_rgba_mips{ levels = grate, srgb = true }
-        let grate_id = try upload_levels{ &r, &h, levels = grate, format = render::TextureFormat::rgba8_srgb }
+        let grate_id = try upload_levels{ &r, &heap, levels = grate, format = render::TextureFormat::rgba8_srgb }
 
-        let leaf = try textures::alloc_levels{ &h, size = 128, bytes_per_texel = 4 }
+        let leaf = try textures::alloc_levels{ &heap, size = 128, bytes_per_texel = 4 }
         textures::draw_leaf{ levels = leaf }
         textures::fill_rgba_mips{ levels = leaf, srgb = true }
-        let leaf_id = try upload_levels{ &r, &h, levels = leaf, format = render::TextureFormat::rgba8_srgb }
+        let leaf_id = try upload_levels{ &r, &heap, levels = leaf, format = render::TextureFormat::rgba8_srgb }
 
-        let bricks = try textures::alloc_levels{ &h, size = 256, bytes_per_texel = 4 }
-        defer textures::free_levels{ &h, levels = bricks }
+        let bricks = try textures::alloc_levels{ &heap, size = 256, bytes_per_texel = 4 }
+        defer textures::free_levels{ &heap, levels = bricks }
         textures::draw_bricks{ levels = bricks }
         textures::fill_rgba_mips{ levels = bricks, srgb = true }
-        let bricks_id = try upload_levels{ &r, &h, levels = try textures::encode_bc7{ &h, src = bricks }, format = render::TextureFormat::bc7_srgb }
+        let bricks_id = try upload_levels{ &r, &heap, levels = try textures::encode_bc7{ &heap, src = bricks }, format = render::TextureFormat::bc7_srgb }
 
-        let ramp = try textures::alloc_levels{ &h, size = 64, bytes_per_texel = 4 }
-        defer textures::free_levels{ &h, levels = ramp }
+        let ramp = try textures::alloc_levels{ &heap, size = 64, bytes_per_texel = 4 }
+        defer textures::free_levels{ &heap, levels = ramp }
         textures::draw_ramp{ levels = ramp, radial = false }
         textures::fill_rgba_mips{ levels = ramp, srgb = false }
-        let ramp_id = try upload_levels{ &r, &h, levels = try textures::take_red{ &h, src = ramp }, format = render::TextureFormat::r8 }
+        let ramp_id = try upload_levels{ &r, &heap, levels = try textures::take_red{ &heap, src = ramp }, format = render::TextureFormat::r8 }
 
-        let dot = try textures::alloc_levels{ &h, size = 64, bytes_per_texel = 4 }
-        defer textures::free_levels{ &h, levels = dot }
+        let dot = try textures::alloc_levels{ &heap, size = 64, bytes_per_texel = 4 }
+        defer textures::free_levels{ &heap, levels = dot }
         textures::draw_ramp{ levels = dot, radial = true }
         textures::fill_rgba_mips{ levels = dot, srgb = false }
-        let dot_id = try upload_levels{ &r, &h, levels = try textures::encode_bc45{ &h, src = dot, two = false }, format = render::TextureFormat::bc4 }
+        let dot_id = try upload_levels{ &r, &heap, levels = try textures::encode_bc45{ &heap, src = dot, two = false }, format = render::TextureFormat::bc4 }
 
         return Textures{ ground = ground_id, ground_normal = normal_id, ground_orm = orm_id, grate = grate_id, leaf = leaf_id, bricks = bricks_id, ramp = ramp_id, dot = dot_id }
     }
@@ -148,7 +148,7 @@ namespace materials {
 
     // Uploads the textures, materials and meshes, and lays out the instances and lights.
     fn build_scene { mut r: render::Renderer, heap: *mut heap::Heap } -> !Scene {
-        let t = try make_textures{ &r, h = heap }
+        let t = try make_textures{ &r, heap }
         let mut s = Scene{ instances = [render::Instance{ mesh = render::MeshId{ index = 0, .. }, pos = at{ x = 0.0, y = 0.0, z = 0.0 }, rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = color{ r = 1.0, g = 1.0, b = 1.0 }, .. }; 32], count = 0, lights = slice::empty(render::PointLight){} }
         let one = math::vec3::splat{ s = 1.0 }
         let up = math::quat::identity{}

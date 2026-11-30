@@ -105,8 +105,8 @@ namespace rvk {
 
     fn create_vis_materials { mut b: Backend } -> ! {
         if @size_of(GpuMaterial) != 80 { return bad_layout{ what = "the materials table (vis/material.ctx)" } }
-        let mut g = b.gpu
-        b.vis.materials.table = try create_buffer{ vkc = &g, d = &b.dev, size = @as(u64, VIS_MAX_MATERIALS) * 80,
+        let mut vk = b.gpu
+        b.vis.materials.table = try create_buffer{ &vk, &b.d, size = @as(u64, VIS_MAX_MATERIALS) * 80,
             usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
         b.vis.materials.images = try alloc::make(Image, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, VIS_TEXTURES) }
         b.vis.materials.slots = try alloc::make(TextureSlot, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, VIS_TEXTURES) }
@@ -123,14 +123,14 @@ namespace rvk {
     }
 
     fn destroy_vis_materials { mut b: Backend } {
-        let mut g = b.gpu
-        destroy_buffer{ vkc = &g, d = &b.dev, b = b.vis.materials.table }
+        let mut vk = b.gpu
+        destroy_buffer{ &vk, &b.d, b = b.vis.materials.table }
         // Image 0 is the scene's white texture, destroyed with the scene; retiring ones by the
         // stream (stream.ctx).
         for im at i in b.vis.materials.images {
-            if i > 0 and i < @as(usize, b.texture_count) and b.vis.materials.slots[i].state != SlotState::free { destroy_image{ vkc = &g, d = &b.dev, im } }
+            if i > 0 and i < @as(usize, b.texture_count) and b.vis.materials.slots[i].state != SlotState::free { destroy_image{ &vk, &b.d, im } }
         }
-        for c in b.vis.materials.chunks[..b.vis.materials.chunk_count] { vk::vkFreeMemory{ vk = &g, device = b.dev.device, memory = c.memory, allocator = null } }
+        for c in b.vis.materials.chunks[..b.vis.materials.chunk_count] { vk::vkFreeMemory{ &vk, device = b.d.device, memory = c.memory, allocator = null } }
         b.vis.materials.chunk_count = 0
         b.vis.materials.free_count = 0
         b.vis.materials.pool_bytes = 0
@@ -315,29 +315,29 @@ namespace rvk {
     // The texture's image (bound to a pool range: `range`) and a view of all its levels;
     // one-channel formats read as grey.
     fn create_texture_image { mut b: Backend, t: render::TextureData, mut bytes: u64, mut range: TextureRange } -> !Image {
-        let mut g = b.gpu
-        let device = b.dev.device
-        let t0 = plat::read_seconds{ sdl = &g, clock = b.clock }
+        let mut vk = b.gpu
+        let device = b.d.device
+        let t0 = plat::read_seconds{ sdl = &vk, clock = b.clock }
         let format = find_texture_format{ f = t.format }
         let levels = @as(u32, t.levels.len)
         let mut im = Image{ format, width = t.width, height = t.height, levels, .. }
         let info = vk::ImageCreateInfo{ format, extent = vk::Extent3D{ width = t.width, height = t.height, depth = 1 }, mip_levels = levels,
             usage = vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST, .. }
-        try vk::check{ call = "vkCreateImage", result = vk::vkCreateImage{ vk = &g, device, create_info = &info, allocator = null, image = &im.image } }
+        try vk::check{ call = "vkCreateImage", result = vk::vkCreateImage{ &vk, device, create_info = &info, allocator = null, image = &im.image } }
         let mut req: vk::MemoryRequirements
-        vk::vkGetImageMemoryRequirements{ vk = &g, device, image = im.image, requirements = &req }
-        let t1 = plat::read_seconds{ sdl = &g, clock = b.clock }
+        vk::vkGetImageMemoryRequirements{ &vk, device, image = im.image, requirements = &req }
+        let t1 = plat::read_seconds{ sdl = &vk, clock = b.clock }
         let placed = place_image_memory{ &b, req } iferr err{ error } {
-            vk::vkDestroyImage{ vk = &g, device, image = im.image, allocator = null }
+            vk::vkDestroyImage{ &vk, device, image = im.image, allocator = null }
             return error
         }
-        let r = vk::vkBindImageMemory{ vk = &g, device, image = im.image, memory = b.vis.materials.chunks[placed.chunk].memory, offset = placed.offset }
+        let r = vk::vkBindImageMemory{ &vk, device, image = im.image, memory = b.vis.materials.chunks[placed.chunk].memory, offset = placed.offset }
         if r != vk::SUCCESS {
             give_texture_range{ &b, range = placed }
-            vk::vkDestroyImage{ vk = &g, device, image = im.image, allocator = null }
+            vk::vkDestroyImage{ &vk, device, image = im.image, allocator = null }
             return vk::failed{ call = "vkBindImageMemory", result = r }
         }
-        let t2 = plat::read_seconds{ sdl = &g, clock = b.clock }
+        let t2 = plat::read_seconds{ sdl = &vk, clock = b.clock }
         // The pool's memory: destroy_image frees none for a pooled image (memory 0).
         im.memory = 0
         range = placed
@@ -352,13 +352,13 @@ namespace rvk {
             image = im.image, format, components,
             subresource_range = vk::ImageSubresourceRange{ aspect_mask = vk::IMAGE_ASPECT_COLOR, level_count = levels, .. }, ..
         }
-        let rv = vk::vkCreateImageView{ vk = &g, device, create_info = &vinfo, allocator = null, view = &im.view }
+        let rv = vk::vkCreateImageView{ &vk, device, create_info = &vinfo, allocator = null, view = &im.view }
         if rv != vk::SUCCESS {
             give_texture_range{ &b, range = placed }
-            vk::vkDestroyImage{ vk = &g, device, image = im.image, allocator = null }
+            vk::vkDestroyImage{ &vk, device, image = im.image, allocator = null }
             return vk::failed{ call = "vkCreateImageView", result = rv }
         }
-        let t3 = plat::read_seconds{ sdl = &g, clock = b.clock }
+        let t3 = plat::read_seconds{ sdl = &vk, clock = b.clock }
         b.vis.materials.create_ms_max = @max(b.vis.materials.create_ms_max, (t1 - t0) * 1000.0)
         b.vis.materials.place_ms_max = @max(b.vis.materials.place_ms_max, (t2 - t1) * 1000.0)
         b.vis.materials.view_ms_max = @max(b.vis.materials.view_ms_max, (t3 - t2) * 1000.0)
@@ -369,23 +369,23 @@ namespace rvk {
 
     // An image's memory: a pool range of a block in a memory type its requirements allow.
     fn place_image_memory { mut b: Backend, req: vk::MemoryRequirements } -> !TextureRange {
-        let kind = try find_memory_type{ d = &b.dev, bits = req.memory_type_bits, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
+        let kind = try find_memory_type{ &b.d, bits = req.memory_type_bits, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
         return try place_texture_memory{ &b, size = req.size, align = req.alignment, kind }
     }
 
     // The start-up blocks, in the memory type a sampled image's requirements name (a probe
     // image's: a texture whose type differs gets a block of its own).
     fn reserve_texture_pool { mut b: Backend } -> ! {
-        let mut g = b.gpu
-        let device = b.dev.device
+        let mut vk = b.gpu
+        let device = b.d.device
         let info = vk::ImageCreateInfo{ format = vk::FORMAT_R8G8B8A8_UNORM, extent = vk::Extent3D{ width = 4, height = 4, depth = 1 }, mip_levels = 1,
             usage = vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST, .. }
         let mut probe: u64 = 0
-        try vk::check{ call = "vkCreateImage", result = vk::vkCreateImage{ vk = &g, device, create_info = &info, allocator = null, image = &probe } }
+        try vk::check{ call = "vkCreateImage", result = vk::vkCreateImage{ &vk, device, create_info = &info, allocator = null, image = &probe } }
         let mut req: vk::MemoryRequirements
-        vk::vkGetImageMemoryRequirements{ vk = &g, device, image = probe, requirements = &req }
-        vk::vkDestroyImage{ vk = &g, device, image = probe, allocator = null }
-        let kind = try find_memory_type{ d = &b.dev, bits = req.memory_type_bits, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
+        vk::vkGetImageMemoryRequirements{ &vk, device, image = probe, requirements = &req }
+        vk::vkDestroyImage{ &vk, device, image = probe, allocator = null }
+        let kind = try find_memory_type{ &b.d, bits = req.memory_type_bits, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
         for _ in 0..TEXTURE_START_CHUNKS { try add_texture_chunk{ &b, size = TEXTURE_CHUNK_BYTES, kind } }
     }
 
@@ -393,11 +393,11 @@ namespace rvk {
     fn add_texture_chunk { mut b: Backend, size: u64, kind: u32 } -> ! {
         let count = b.vis.materials.chunk_count
         if count >= MAX_TEXTURE_CHUNKS { return texture_pool_full{ needed = size, chunks = count } }
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let bytes = @max(TEXTURE_CHUNK_BYTES, align_up{ x = size, a = 1 << 20 })
         let alloc_info = vk::MemoryAllocateInfo{ allocation_size = bytes, memory_type_index = kind, .. }
         let mut memory: u64 = 0
-        try vk::check{ call = "vkAllocateMemory", result = vk::vkAllocateMemory{ vk = &g, device = b.dev.device, allocate_info = &alloc_info, allocator = null, memory = &memory } }
+        try vk::check{ call = "vkAllocateMemory", result = vk::vkAllocateMemory{ &vk, device = b.d.device, allocate_info = &alloc_info, allocator = null, memory = &memory } }
         b.vis.materials.chunks[count] = TextureChunk{ memory, size = bytes, kind }
         b.vis.materials.chunk_count = count + 1
         b.vis.materials.pool_bytes = b.vis.materials.pool_bytes + bytes
@@ -507,14 +507,14 @@ namespace rvk {
     // Copies every level into the image through the staging buffer, as many whole (block) rows
     // at a time as fit, and leaves it in SHADER_READ_ONLY.
     fn fill_texture { mut b: Backend, im: Image, t: render::TextureData } -> ! {
-        let mut g = b.gpu
-        let d = &b.dev
-        let cmd = try begin_once{ vkc = &g, d }
-        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+        let mut vk = b.gpu
+        let d = &b.d
+        let cmd = try begin_once{ &vk, d }
+        record_image_barrier{ &vk, cmd, barrier = ImageBarrier{
             image = im.image, new_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels = im.levels,
             src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE, ..
         } }
-        try end_once{ vkc = &g, d }
+        try end_once{ &vk, d }
         let u = find_texel_unit{ f = t.format }
         let staging = mapped_bytes{ b = b.staging }
         for data at k in t.levels {
@@ -533,19 +533,19 @@ namespace rvk {
                     image_offset = vk::Offset3D{ x = 0, y = @as(i32, y), z = 0 },
                     image_extent = vk::Extent3D{ width = w, height = @min(@as(u32, n) * u.side, h - y), depth = 1 }, ..
                 }
-                let c = try begin_once{ vkc = &g, d }
-                vk::vkCmdCopyBufferToImage{ vk = &g, cmd = c, buffer = b.staging.buffer, image = im.image, image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count = 1, regions = &region }
-                try end_once{ vkc = &g, d }
+                let c = try begin_once{ &vk, d }
+                vk::vkCmdCopyBufferToImage{ &vk, cmd = c, buffer = b.staging.buffer, image = im.image, image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count = 1, regions = &region }
+                try end_once{ &vk, d }
                 row = row + n
             }
         }
-        let done = try begin_once{ vkc = &g, d }
-        record_image_barrier{ vkc = &g, cmd = done, barrier = ImageBarrier{
+        let done = try begin_once{ &vk, d }
+        record_image_barrier{ &vk, cmd = done, barrier = ImageBarrier{
             image = im.image, old_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, levels = im.levels,
             src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, dst_access = vk::ACCESS_2_SHADER_READ, ..
         } }
-        try end_once{ vkc = &g, d }
+        try end_once{ &vk, d }
     }
 
     // ---- materials

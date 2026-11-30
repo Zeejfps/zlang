@@ -104,7 +104,7 @@ namespace view {
         let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return no_eye }
         let prev = data::get_row{ table = world.prev, id = world.player } ifnull { now }
         let feet = blend_pos{ a = prev.pos, b = now.pos, t = alpha }
-        let pos = world::offset_pos{ p = feet, d = math::Vec3{ x = 0.0, y = 0.0, z = world.defs.player.eye_height } }
+        let pos = world::offset_pos{ pos = feet, d = math::Vec3{ x = 0.0, y = 0.0, z = world.defs.player.eye_height } }
         let limit = world.defs.player.pitch_limit
         let yaw = p.yaw + look.yaw
         let pitch = math::clamp{ x = p.pitch + look.pitch, lo = -limit, hi = limit }
@@ -114,7 +114,7 @@ namespace view {
 
     // b blended from a by t, through the cells' difference (no f32 world coordinates).
     fn blend_pos { a: world::Pos, b: world::Pos, t: f32 } -> world::Pos {
-        return world::offset_pos{ p = a, d = math::vec3::scale{ v = world::delta_pos{ a = b, b = a }, s = t } }
+        return world::offset_pos{ pos = a, d = math::vec3::scale{ v = world::delta_pos{ a = b, b = a }, s = t } }
     }
 
     // A light's colour as the renderer takes it: as written (linear). Decoding it as sRGB, like a
@@ -196,7 +196,7 @@ namespace view {
             return Pose{ body, head = body }
         }
         // The viewer's bearing from the head's pivot, in the body's frame.
-        let pivot = world::offset_pos{ p = pos, d = math::quat::rotate{ q = rot, v = dm.pivot } }
+        let pivot = world::offset_pos{ pos, d = math::quat::rotate{ q = rot, v = dm.pivot } }
         let local = math::quat::rotate{ q = math::quat::conjugate{ q = rot }, v = world::delta_pos{ a = viewer, b = pivot } }
         let bearing = libm::atan2f{ y = local.y, x = local.x }
         let turn = bearing * t * t
@@ -224,7 +224,7 @@ namespace view {
             }
         }
         if dm.face is some{ value = mesh } {
-            let at = world::offset_pos{ p = pos, d = math::quat::rotate{ q = rot, v = dm.pivot } }
+            let at = world::offset_pos{ pos, d = math::quat::rotate{ q = rot, v = dm.pivot } }
             try list::push{ list = &instances, item = render::Instance{ mesh, pos = at, rot = pose.head, scale = one, tint, emissive = dm.lit_emissive, id = base + FACE_ID, .. } }
         }
         for g at k in list::items{ list = assets.glows }[dm.glow_at..dm.glow_at + dm.glow_count] {
@@ -328,7 +328,7 @@ namespace view {
             }
         }
         try list::push{ list = &lights, item = render::PointLight{
-            pos = world::offset_pos{ p = body.pos, d = math::quat::rotate{ q = body.rot, v = math::vec3::scale{ v = def.light.at, s = BODY_SCALE } } },
+            pos = world::offset_pos{ body.pos, d = math::quat::rotate{ q = body.rot, v = math::vec3::scale{ v = def.light.at, s = BODY_SCALE } } },
             color = make_light_color{ c = def.light.color },
             intensity = def.light.intensity * flicker,
             radius = def.light.radius, ..
@@ -350,10 +350,10 @@ namespace view {
         let lift = -hand.z + 0.011 * reach * walk * libm::sinf{ x = 2.0 * phase }
         let d = math::vec3::add{ a = math::vec3::scale{ v = right, s = side }, b = math::vec3::scale{ v = forward, s = reach } }
         // The handle, where the hand holds it; the mesh swings below it about the view's axis.
-        let handle = world::offset_pos{ p = eye.pos, d = math::Vec3{ x = d.x, y = d.y, z = lift } }
+        let handle = world::offset_pos{ eye.pos, d = math::Vec3{ x = d.x, y = d.y, z = lift } }
         let yaw = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = eye.yaw }
         let swing = math::quat::from_axis_angle{ axis = forward, angle = 0.16 * walk * libm::sinf{ x = phase + 0.6 } }
         let rot = math::quat::mul{ a = swing, b = yaw }
-        return CarryPose{ pos = world::offset_pos{ p = handle, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = socket, s = -scale } } }, rot }
+        return CarryPose{ pos = world::offset_pos{ pos = handle, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = socket, s = -scale } } }, rot }
     }
 }

@@ -141,7 +141,7 @@ namespace game {
             let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
             if not is_interactable{ world, id, def } { continue }
             let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
-            let focus = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
+            let focus = world::offset_pos{ t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
             let d = world::delta_pos{ a = focus, b = eye.pos }
             let dist = math::vec3::length{ v = d }
             if dist > pdef.interact_range or dist < 0.0001 { continue }
@@ -271,12 +271,12 @@ namespace game {
             let dir = if flat > 0.001 { math::Vec3{ x = away.x / flat, y = away.y / flat, z = 0.0 } } else { math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } }
             let phase = @as(f32, @as(u32, tick % 120)) * (2.0 * math::PI / 120.0)
             let bob = 0.15 * libm::sinf{ x = phase }
-            let goal = world::offset_pos{ p = target.pos, d = math::Vec3{ x = dir.x * follow.distance, y = dir.y * follow.distance, z = follow.hover + bob } }
+            let goal = world::offset_pos{ target.pos, d = math::Vec3{ x = dir.x * follow.distance, y = dir.y * follow.distance, z = follow.hover + bob } }
             let mut step = world::delta_pos{ a = goal, b = me.pos }
             let len = math::vec3::length{ v = step }
             let most = follow.speed * TICK
             if len > most { step = math::vec3::scale{ v = step, s = most / len } }
-            try data::put_row{ table = &world.now.kinematics, id, row = Kinematic{ target = world::offset_pos{ p = me.pos, d = step } } }
+            try data::put_row{ table = &world.now.kinematics, id, row = Kinematic{ target = world::offset_pos{ me.pos, d = step } } }
         }
     }
 
@@ -287,12 +287,12 @@ namespace game {
     // Dormant row is removed and nothing adds it back.
     fn update_occupancy { mut world: World } -> ! {
         let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return }
-        let probe = world::offset_pos{ p = t.pos, d = math::Vec3{ x = 0.0, y = 0.0, z = world.defs.player.height * 0.5 } }
+        let probe = world::offset_pos{ t.pos, d = math::Vec3{ x = 0.0, y = 0.0, z = world.defs.player.height * 0.5 } }
         let old = data::get_row{ table = world.now.occupants, id = world.player } ifnull { Occupant{ interior = data::NONE, trigger = data::NONE, territory = data::NONE } }
         let now = Occupant{
-            interior = find_volume_at{ world, property = world::Property::interior, p = probe },
-            trigger = find_volume_at{ world, property = world::Property::trigger, p = probe },
-            territory = find_volume_at{ world, property = world::Property::territory, p = probe },
+            interior = find_volume_at{ world, property = world::Property::interior, pos = probe },
+            trigger = find_volume_at{ world, property = world::Property::trigger, pos = probe },
+            territory = find_volume_at{ world, property = world::Property::territory, pos = probe },
         }
         if now != old { try data::put_row{ table = &world.now.occupants, id = world.player, row = now } }
         if now.trigger != data::NONE and now.trigger != old.trigger {
@@ -306,8 +306,8 @@ namespace game {
 
     // The ID of the innermost volume with `property` containing p, or NONE (through the volume
     // index: world::find_innermost_in).
-    fn find_volume_at { world: World, property: world::Property, p: world::Pos } -> data::Id {
-        let at = world::find_innermost_in{ volumes = data::view_rows{ table = world.now.volumes }, index = world.volume_index, property, p } ifnull { return data::NONE }
+    fn find_volume_at { world: World, property: world::Property, pos: world::Pos } -> data::Id {
+        let at = world::find_innermost_in{ volumes = data::view_rows{ table = world.now.volumes }, index = world.volume_index, property, pos } ifnull { return data::NONE }
         return data::view_ids{ table = world.now.volumes }[at]
     }
 
@@ -365,7 +365,7 @@ namespace game {
         let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { return false }
         if def.kind != DefKind::prop { return false }
         let t = data::get_row{ table = world.now.transforms, id } ifnull { return false }
-        return world::contains_point{ v = volume, p = t.pos }
+        return world::contains_point{ v = volume, t.pos }
     }
 
     // A contact hard enough on a prop inside a bark's volume shows the bark's message, then the

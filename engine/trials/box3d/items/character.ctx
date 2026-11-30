@@ -18,8 +18,8 @@ namespace trial {
         return @min((x - 40.0) * slope, 6.0)
     }
 
-    fn make_course { mut h: heap::Heap } -> ![]mut u16 {
-        let out = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = SAMPLES * SAMPLES }
+    fn make_course { mut heap: heap::Heap } -> ![]mut u16 {
+        let out = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, &heap, count = SAMPLES * SAMPLES }
         for j in 0..SAMPLES {
             for i in 0..SAMPLES {
                 out[j * SAMPLES + i] = encode_height{ z = course_z{ x = @as(f32, i) * 0.5, y = @as(f32, j) * 0.5 } }
@@ -59,11 +59,11 @@ namespace trial {
 
     fn run_character { mut io: Io, mut clock: Clock, mut mem: Mem, physics: phys::Physics } -> !bool {
         io::print_fmt{ &io, text = @fmt("\n== Character controller\n") }
-        let mut h = heap::new{ &mem }
-        let mut w = phys::new_world{ physics, heap = &h, origin_cx = 0, origin_cy = 0, workers = 1 }
+        let mut heap = heap::new{ &mem }
+        let mut w = phys::new_world{ physics, &heap, origin_cx = 0, origin_cy = 0, workers = 1 }
         defer phys::free_world{ &w }
-        let heights = try make_course{ &h }
-        defer free_u16{ &h, s = heights }
+        let heights = try make_course{ &heap }
+        defer free_u16{ &heap, s = heights }
         try phys::add_heightfield{ &w, field = phys::HeightField{ cx = 0, cy = 0, heights, min_z = MIN_Z, max_z = MAX_Z, .. } }
         let still = math::quat::identity{}
         try phys::add_static_box{ &w, pos = pos{ cx = 0, cy = 0, x = 30.5, y = 10.0, z = 1.5 }, rot = still, half = vec{ x = 0.5, y = 5.0, z = 1.5 }, surface = phys::Surface{ .. } }

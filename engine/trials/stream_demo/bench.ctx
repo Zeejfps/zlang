@@ -251,15 +251,15 @@ namespace bench {
     }
 
     fn run_bench { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, dir: []u8 } -> ! {
-        let mut h = heap::new{ &mem }
-        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        let mut heap = heap::new{ &mem }
+        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
         defer utf8::free(heap::Heap){ &b }
         try demo::make_dirs{ &fs, path = dir }
         let path = try demo::make_path{ dir, name = "bench.bin", &b }
-        let data = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 64 * MIB }
+        let data = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = 64 * MIB }
         demo::fill_asset{ key = stream::AssetKey{ kind = 11, detail = 0, id = 0 }, into = data }
         _ = try fs::write_all{ &fs, path, bytes = data }
-        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 64 * MIB }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = 64 * MIB }
         for cold in [false, true] {
             let cache = if cold { "cold" } else { "warm" }
             for k in 0..3 {
@@ -267,8 +267,8 @@ namespace bench {
                 let workers: u32 = if k == 0 { 0 } else { @as(u32, k) }
                 let name = match k { 0 => "sync", 1 => "worker1", else => "worker2" }
                 // Warm runs read once first, so the file is in the cache.
-                if not cold { _ = try measure_reader{ &fs, &threads, &clock, heap = &h, path, data, out, backend, workers, cold } }
-                let r = try measure_reader{ &fs, &threads, &clock, heap = &h, path, data, out, backend, workers, cold }
+                if not cold { _ = try measure_reader{ &fs, &threads, &clock, &heap, path, data, out, backend, workers, cold } }
+                let r = try measure_reader{ &fs, &threads, &clock, &heap, path, data, out, backend, workers, cold }
                 io::print_fmt{ &io, text = @fmt("bench io backend={} cache={} mib_s={} submit_us={} total_ms={} latency_us_mean={} latency_us_most={} equal={}\n",
                     name, cache, r.mib_s, r.submit_us, r.total_ms, r.latency_mean_us, r.latency_most_us, r.equal) }
             }
@@ -280,7 +280,7 @@ namespace bench {
                 io::print_fmt{ &io, text = @fmt("bench io backend=ioring cache={} unavailable\n", cache) }
             }
         }
-        let u = try measure_update{ &fs, &threads, &clock, heap = &h, path }
+        let u = try measure_update{ &fs, &threads, &clock, &heap, path }
         io::print_fmt{ &io, text = @fmt("bench update assets={} held={} wishes={} steady_ns_mean={} steady_us_most={} wishes_ns_mean={} churn_ns_mean={} churn_us_most={} churn_evictions={}\n",
             u.assets, u.held, u.wishes, u.steady_ns_mean, u.steady_us_most, u.wishes_ns_mean, u.churn_ns_mean, u.churn_us_most, u.churn_evictions) }
     }

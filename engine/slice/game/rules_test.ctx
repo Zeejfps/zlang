@@ -3,9 +3,9 @@ use std::{Fs, Mem, Test, heap, list, slice}
 namespace game_tests {
     #test
     fn coins_stack_in_the_inventory { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let coin_1 = find_id{ world, name = "coin_1" }
         let coin_2 = find_id{ world, name = "coin_2" }
@@ -34,9 +34,9 @@ namespace game_tests {
 
     #test
     fn mara_greets_by_quest_stage_and_lantern { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let mara = find_id{ world, name = "mara" }
         let lantern_def = find_id{ world, name = "item_lantern" }
@@ -61,9 +61,9 @@ namespace game_tests {
 
     #test
     fn a_choice_runs_its_effects_and_moves_on { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let mara = find_id{ world, name = "mara" }
         try reach_and_use{ &world, id = mara, gap = 2.0 }
@@ -86,9 +86,9 @@ namespace game_tests {
 
     #test
     fn handing_over_the_lantern_takes_it_and_pays_five_coins { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         try set_stage{ &world, name = "lost_lantern", stage = 20 }
         try game::give_item{ &world, owner = world.player, def = find_id{ world, name = "item_lantern" }, count = 1 }
@@ -105,9 +105,9 @@ namespace game_tests {
 
     #test
     fn the_lantern_in_hand_advances_the_accepted_quest_only { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let lantern = find_id{ world, name = "lantern" }
         // Stage 0: picking the lantern up changes nothing.
@@ -124,9 +124,9 @@ namespace game_tests {
 
     #test
     fn the_sentinel_wakes_on_entering_the_trigger_and_stays_awake { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let sentinel = find_id{ world, name = "sentinel" }
         let trigger = find_id{ world, name = "mine_trigger" }
@@ -159,9 +159,9 @@ namespace game_tests {
 
     #test
     fn standing_in_the_trigger_since_before_is_no_entry { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let sentinel = find_id{ world, name = "sentinel" }
         let trigger = find_id{ world, name = "mine_trigger" }
@@ -182,9 +182,9 @@ namespace game_tests {
 
     #test
     fn a_hard_hit_on_an_outpost_prop_barks_once_per_cooldown { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let crate_id = find_id{ world, name = "crate_1" }
         let mine_crate = find_id{ world, name = "mine_crate_1" }

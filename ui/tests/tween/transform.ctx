@@ -67,13 +67,13 @@ fn make_tween_driver { mut heap: arena::Arena, scale: f32 } -> !ui_test::Driver 
 
 // The scene's draw list after two frames (the second sees the first's hits), as the dump.
 fn dump_scene { mut heap: arena::Arena, scale: f32, s: Scene, out: []mut u8 } -> ![]u8 {
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_tween_driver{ &heap, scale }
     let mut scene = s
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ s = &scene, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ s = &scene, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ s = &scene, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ s = &scene, _ } }
     let mut sink = ui_rec::make_sink{ bytes = out }
-    try ui_rec::write_list{ &sink, list = &gui.draw }
+    try ui_rec::write_list{ &sink, list = &ui.draw }
     if sink.lost != 0 or d.unclean != 0 { return "lost or unclean" }
     return ui_rec::get_text{ sink }
 }
@@ -197,7 +197,7 @@ fn find_fill { list: ui::DrawList, fill: ui::Color } -> ?ui::Rect {
 #test
 fn keeps_touching_shapes_touching_at_every_scale { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     // room for the scene grown 3 times about its centre and moved 70 each way: nothing is cut
     let mut d = try ui_test::make_driver{ realloc = arena::alloc, &heap, width = 300, height = 240, scale = 1.0, dt = 0.125, clipboard = 16 }
     let mut bad: u32 = 0
@@ -205,9 +205,9 @@ fn keeps_touching_shapes_touching_at_every_scale { mut t: Test, mut io: Io, mut 
     for step in 1..61 {
         for dx in 0..4 {
             let c = Cells{ scale = @as(f32, step) * 0.05, dx = @as(f32, dx) }
-            ui_test::step_frame{ &d, ui = &gui, show = show_cells{ c, _ } }
+            ui_test::step_frame{ &d, &ui, show = show_cells{ c, _ } }
             frames = frames + 1
-            let list = gui.draw
+            let list = ui.draw
             // a row scaled to no height is not drawn, and then neither is any cell
             let found = find_fill{ list, fill = ui::Color{ r = 0, g = 0, b = 99, a = 255 } }
             let row = found ifnull ui::Rect{ .. }
@@ -250,11 +250,11 @@ fn keeps_touching_shapes_touching_at_every_scale { mut t: Test, mut io: Io, mut 
 #test
 fn moves_by_the_position_rule { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_tween_driver{ &heap, scale = 1.5 }
     let mut s = make_scene{ transform = ui::Transform{ x = 0.2, y = -1.0, .. } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
-    let fill = find_fill{ list = gui.draw, fill = ui::Color{ r = 40, g = 44, b = 52, a = 255 } } ifnull ui::Rect{ .. }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    let fill = find_fill{ list = ui.draw, fill = ui::Color{ r = 40, g = 44, b = 52, a = 255 } } ifnull ui::Rect{ .. }
     // "moved" is laid out at (15, 15): drawn 0 across and 1 up from there
     @expect(&t, fill.x == 15 and fill.y == 14)
 }
@@ -266,12 +266,12 @@ fn moves_by_the_position_rule { mut t: Test, mut mem: Mem } -> ! {
 #test
 fn composes_a_transform_inside_another { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_tween_driver{ &heap, scale = 1.0 }
     let mut s = make_scene{ transform = ui::Transform{ x = 10.0, scale = 2.0, pivot_x = 0.0, pivot_y = 0.0, .. } }
     s.inner = ui::Transform{ x = 3.0, .. }
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
-    let r = find_fill{ list = gui.draw, fill = ui::Color{ r = 74, g = 144, b = 226, a = 255 } } ifnull ui::Rect{ .. }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    let r = find_fill{ list = ui.draw, fill = ui::Color{ r = 74, g = 144, b = 226, a = 255 } } ifnull ui::Rect{ .. }
     @expect(&t, r == ui::Rect{ x = 26, y = 62, w = 60, h = 24 })
 }
 
@@ -283,25 +283,25 @@ fn composes_a_transform_inside_another { mut t: Test, mut mem: Mem } -> ! {
 #test
 fn hits_what_is_drawn { mut t: Test, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_tween_driver{ &heap, scale = 1.0 }
     let mut s = make_scene{ transform = ui::Transform{ x = 60.0, y = 20.0, scale = 1.5, .. } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
-    let drawn = find_fill{ list = gui.draw, fill = ui::Color{ r = 40, g = 44, b = 52, a = 255 } } ifnull ui::Rect{ .. }
-    let hit = ui::get_rect{ ui = gui, id = s.moved } ifnull ui::Rect{ .. }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    let drawn = find_fill{ list = ui.draw, fill = ui::Color{ r = 40, g = 44, b = 52, a = 255 } } ifnull ui::Rect{ .. }
+    let hit = ui::get_rect{ ui, id = s.moved } ifnull ui::Rect{ .. }
     // the region is the drawn rectangle, which is not the laid-out one (10, 10, 38, 70)
     @expect(&t, hit == drawn and hit != ui::Rect{ x = 10, y = 10, w = 38, h = 70 })
-    let button = ui::get_rect{ ui = gui, id = s.button } ifnull ui::Rect{ .. }
+    let button = ui::get_rect{ ui, id = s.button } ifnull ui::Rect{ .. }
     let x = button.x + button.w / 2
     let y = button.y + button.h / 2
     // the drawn centre is outside the laid-out button (10, 52, 38, 28)
     @expect(&t, x >= 48 or y >= 80)
-    _ = ui_test::move_pointer{ ui = &gui, x, y }
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
-    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    _ = ui_test::move_pointer{ &ui, x, y }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    _ = ui_test::push_button{ &ui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
     // pressed where it is seen, it clicked
     @expect(&t, s.clicks == 1 and d.unclean == 0)
 }
@@ -367,20 +367,20 @@ fn tints_every_colour_under_it { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
 // ---- the extremes
 
 fn count_shapes { mut heap: arena::Arena, transform: ui::Transform, inner: ?ui::Transform } -> !Shapes {
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_tween_driver{ &heap, scale = 1.0 }
     let mut s = make_scene{ transform }
     s.inner = inner
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
-    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_scene{ &s, _ } }
     let mut area = ui::Rect{ .. }
     let mut inside = ui::Rect{ .. }
-    for h in gui.emit.hits[..@as(usize, gui.emit.hit_count)] {
+    for h in ui.emit.hits[..@as(usize, ui.emit.hit_count)] {
         if h.id == s.moved { area = h.area }
         if h.id == s.box { inside = h.rect }
     }
-    let fill = find_fill{ list = gui.draw, fill = ui::Color{ r = 40, g = 44, b = 52, a = 255 } } ifnull ui::Rect{ .. }
-    return Shapes{ count = gui.draw.count, clean = d.unclean == 0, area, fill, inside }
+    let fill = find_fill{ list = ui.draw, fill = ui::Color{ r = 40, g = 44, b = 52, a = 255 } } ifnull ui::Rect{ .. }
+    return Shapes{ count = ui.draw.count, clean = d.unclean == 0, area, fill, inside }
 }
 
 // `inside` is the hit rectangle of "box", which is where it is drawn whether or not it shows.
@@ -460,21 +460,21 @@ fn find_text { list: ui::DrawList } -> TextSeen {
 // The text "Banner" drawn under `transform` at UI scale 1, after one frame; `clean` whether the
 // frame was.
 fn draw_effect_text { mut heap: arena::Arena, transform: ?ui::Transform } -> !EffectFrame {
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_tween_driver{ &heap, scale = 1.0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_effect_text{ transform, _ } }
-    return EffectFrame{ seen = find_text{ list = gui.draw }, clean = d.unclean == 0 }
+    ui_test::step_frame{ &d, &ui, show = show_effect_text{ transform, _ } }
+    return EffectFrame{ seen = find_text{ list = ui.draw }, clean = d.unclean == 0 }
 }
 
 struct EffectFrame { seen: TextSeen, clean: bool }
 
 // The same frame's draw list, as the dump.
 fn dump_effect_text { mut heap: arena::Arena, transform: ?ui::Transform, out: []mut u8 } -> ![]u8 {
-    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut ui = try make_ui{ &heap, states = 16 }
     let mut d = try make_tween_driver{ &heap, scale = 1.0 }
-    ui_test::step_frame{ &d, ui = &gui, show = show_effect_text{ transform, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_effect_text{ transform, _ } }
     let mut sink = ui_rec::make_sink{ bytes = out }
-    try ui_rec::write_list{ &sink, list = &gui.draw }
+    try ui_rec::write_list{ &sink, list = &ui.draw }
     if sink.lost != 0 or d.unclean != 0 { return "lost or unclean" }
     return ui_rec::get_text{ sink }
 }

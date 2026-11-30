@@ -6,14 +6,14 @@ use std::{Fs, Mem, Test, arena, heap, list, utf8}
 namespace probe_tests {
     #test
     fn the_probe_table_is_in_every_state_function { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_probe_world{ &t, &fs, heap = &h, recs = &recs, content = "../../slice/content" }
+        let mut world = load_probe_world{ &t, &fs, &heap, recs = &recs, content = "../../slice/content" }
         defer game::free_world{ world = &world }
         @require(&t, game::equal_states{ a = world.now, b = world.base })
         try data::put_row{ table = &world.now.probes, id = world.player, row = game::Probe{ n = 5, .. } }
         @expect(&t, not game::equal_states{ a = world.now, b = world.base })
-        let mut copy = try game::copy_state{ state = world.now, heap = &h }
+        let mut copy = try game::copy_state{ state = world.now, &heap }
         defer game::free_state{ state = &copy }
         @expect(&t, (data::get_row{ table = copy.probes, id = world.player } ifnull game::Probe{ n = 0, .. }).n == 5)
         @expect(&t, game::equal_states{ a = copy, b = world.now })
@@ -23,10 +23,10 @@ namespace probe_tests {
 
     #test
     fn a_probe_of_its_old_layout_is_migrated { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
-        let mut world = load_probe_world{ &t, &fs, heap = &h, recs = &recs, content = "../../slice/content" }
+        let mut world = load_probe_world{ &t, &fs, &heap, recs = &recs, content = "../../slice/content" }
         defer game::free_world{ world = &world }
         let old = data::Layout{ kind = "probe", hash = data::hash_layout{ fields = "m: i32, owner: data::Id" }, fields = "m: i32, owner: data::Id" }
         let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }

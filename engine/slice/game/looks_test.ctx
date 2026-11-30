@@ -118,9 +118,9 @@ namespace game_tests {
 
     #test
     fn content_meshes_name_their_models_and_nodes { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let lantern = game::find_mesh_def{ defs = world.defs, id = find_id{ world, name = "mesh_lantern" } }
         @require(&t, lantern != null)
@@ -151,9 +151,9 @@ namespace game_tests {
 
     #test
     fn content_materials_and_layers_load { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let glass = game::find_material{ defs = world.defs, name = "glass" }
         @require(&t, glass != null)
@@ -303,10 +303,10 @@ namespace game_tests {
 
     #test
     fn every_mesh_material_and_layer_round_trips { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let mut meshes = 0
         for def in list::items{ list = world.defs.meshes } {
@@ -355,10 +355,10 @@ namespace game_tests {
 
     #test
     fn every_model_is_named_and_every_named_node_exists { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
         let mut scratch = try data::reserve_arena{ &mem, size = 256 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let content = try make_content_dir{ &t, heap = &recs }
         let models_dir = try make_child_path{ a = content, b = "models", heap = &recs }
@@ -417,9 +417,9 @@ namespace game_tests {
 
     #test
     fn every_material_name_in_assets_src_has_a_record { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let path = try make_child_path{ a = test::dir{ &t }, b = "../assets_src/README.md", heap = &recs }
         let text = try read_text{ &fs, path, heap = &recs }
@@ -473,9 +473,9 @@ namespace game_tests {
 
     #test
     fn every_texture_set_named_is_one_the_texture_tool_makes { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        let mut world = load_test_world{ &t, &fs, &heap, recs = &recs }
         defer game::free_world{ world = &world }
         let path = try make_child_path{ a = test::dir{ &t }, b = "../../trials/texture_tool/README.md", heap = &recs }
         let text = try read_text{ &fs, path, heap = &recs }

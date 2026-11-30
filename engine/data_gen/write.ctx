@@ -27,7 +27,7 @@ namespace data_gen {
             rows = @max(rows, c.row.len)
         }
         for c in comps {
-            let place = name_place{ heap = m.heap, d = c.decl }
+            let place = name_place{ heap = m.heap, c.d }
             if c.generated {
                 linef{ &out, at = 0, text = @fmt("//   {}{}{}{}{}", c.kind, pad{ n = kinds - c.kind.len + 2 }, c.row, pad{ n = rows - c.row.len + 2 }, place) }
             } else {
@@ -66,9 +66,9 @@ namespace data_gen {
     // ---- codecs
 
     fn write_codec { mut out: Out, m: Model, c: Component } {
-        let d = c.decl
+        let d = c.d
         line{ &out, at = 0, s = "" }
-        linef{ &out, at = 0, text = @fmt("// {}: {}", c.kind, name_place{ heap = m.heap, d }) }
+        linef{ &out, at = 0, text = @fmt("// {}: {}", c.kind, name_place{ m.heap, d }) }
         if c.slots.len == 0 {
             linef{ &out, at = 0, text = @fmt("fn read_{} {{ rec: data::Record }} -> !{} {{ return {}{{}} }}", c.kind, d.name, d.name) }
         } else if c.slots.len == 1 {
@@ -101,7 +101,7 @@ namespace data_gen {
     // A hand-written codec's fns, paired under its kind.
     fn write_hand_codec { mut out: Out, m: Model, c: Component } {
         line{ &out, at = 0, s = "" }
-        linef{ &out, at = 0, text = @fmt("// {}: {}, its codec hand-written: {} and write_{}", c.kind, name_place{ heap = m.heap, d = c.decl }, c.read, c.kind) }
+        linef{ &out, at = 0, text = @fmt("// {}: {}, its codec hand-written: {} and write_{}", c.kind, name_place{ m.heap, c.d }, c.read, c.kind) }
         linef{ &out, at = 0, text = @fmt("fn {} {{}} -> data::Codec({}) {{", c.codec, c.row) }
         linef{ &out, at = 1, text = @fmt("return data::Codec{{ kind = \"{}\", read = {}, write = write_{} }}", c.kind, c.read, c.kind) }
         line{ &out, at = 0, s = "}" }
@@ -192,12 +192,12 @@ namespace data_gen {
 
     // An enum's names as records write them, and back.
     fn write_enum { mut out: Out, m: Model, e: Enum } {
-        let d = e.decl
+        let d = e.d
         let h = e.helper
         let names = try! alloc::make([]u8, Heap){ realloc = arena::alloc, heap = m.heap, count = d.variants.len }
         for v at i in d.variants { names[i] = v.name }
         line{ &out, at = 0, s = "" }
-        linef{ &out, at = 0, text = @fmt("// {}, written as its variant's name: {}", d.name, name_place{ heap = m.heap, d }) }
+        linef{ &out, at = 0, text = @fmt("// {}, written as its variant's name: {}", d.name, name_place{ m.heap, d }) }
         linef{ &out, at = 0, text = @fmt("fn name_{} {{ {}: {} }} -> []u8 {{", h, h, d.name) }
         linef{ &out, at = 1, text = @fmt("return match {} {{", h) }
         for n in names {

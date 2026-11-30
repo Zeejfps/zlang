@@ -477,7 +477,7 @@ namespace app {
         for id in ids {
             let body = data::get_row{ table = world.now.bodies, id } ifnull { continue }
             let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
-            let pos = world::normalize_pos{ p = t.pos }
+            let pos = world::normalize_pos{ t.pos }
             if pos.cx != cx or pos.cy != cy { continue }
             let col = game::find_collision_def{ defs = world.defs, id = body.collision } ifnull { return no_collision{ id, collision = body.collision } }
             if col.body == game::BodyKind::fixed { try add_statics{ &sync, pos = t.pos, rot = t.rot, scale = 1.0, col, group, &next } }
@@ -522,7 +522,7 @@ namespace app {
     // can still be running when it is needed; that is the headless speed, not the policy.
     fn update_ring { mut io: Io, mut sync: Sync, world: game::World, tick: u64 } -> ! {
         let t0 = clock::read_monotonic{ &sync.clock }
-        let waits_before = stream::get_stats{ m = sync.land.manager }.waits
+        let waits_before = stream::get_stats{ sync.land.m }.waits
         let ox = sync.pw.origin_cx
         let oy = sync.pw.origin_cy
         let mut missed: u32 = 0
@@ -592,7 +592,7 @@ namespace app {
             for k in i + 1..items.len { items[k - 1] = items[k] }
             sync.ring.held.len = items.len - 1
         }
-        let reads = stream::get_stats{ m = sync.land.manager }.waits - waits_before
+        let reads = stream::get_stats{ sync.land.m }.waits - waits_before
         sync.ring.stats.reads_waited = sync.ring.stats.reads_waited + reads
         sync.ring.blocked_ns = 0
         if missed > 0 or caught_up > 0 or reads > 0 {
@@ -619,7 +619,7 @@ namespace app {
         for k in 0..4 {
             let dx: f32 = if k % 2 == 0 { -GROUND_REACH } else { GROUND_REACH }
             let dy: f32 = if k < 2 { -GROUND_REACH } else { GROUND_REACH }
-            let p = world::offset_pos{ p = t.pos, d = math::Vec3{ x = dx, y = dy, z = 0.0 } }
+            let p = world::offset_pos{ t.pos, d = math::Vec3{ x = dx, y = dy, z = 0.0 } }
             if not terrain::is_in_world{ land = sync.land, cx = p.cx, cy = p.cy } { continue }
             if phys::has_heightfield{ w = sync.pw, cx = p.cx, cy = p.cy } { continue }
             sync.ring.stats.missing = sync.ring.stats.missing + 1
@@ -635,10 +635,10 @@ namespace app {
     fn plan_ahead { mut sync: Sync, world: game::World } -> ! {
         let t = data::get_row{ table = world.now.transforms, id = world.player }
         let mut here = world::Pos{ cx = sync.pw.origin_cx, cy = sync.pw.origin_cy, x = 64.0, y = 64.0, z = 0.0 }
-        if t is some{ value = tr } { here = world::normalize_pos{ p = tr.pos } }
+        if t is some{ value = tr } { here = world::normalize_pos{ tr.pos } }
         let mut lead = here
         if data::get_row{ table = world.now.movers, id = world.player } is some{ value = m } {
-            lead = world::offset_pos{ p = here, d = math::Vec3{ x = m.velocity.x * LEAD_SECONDS, y = m.velocity.y * LEAD_SECONDS, z = 0.0 } }
+            lead = world::offset_pos{ pos = here, d = math::Vec3{ x = m.velocity.x * LEAD_SECONDS, y = m.velocity.y * LEAD_SECONDS, z = 0.0 } }
         }
         if sync.ring.prefetch {
             // Tiles: the 5 x 5 around the player's cell and around the lead's.
@@ -649,7 +649,7 @@ namespace app {
                         let cx = c.cx + dx
                         let cy = c.cy + dy
                         if not terrain::is_in_world{ land = sync.land, cx, cy } { continue }
-                        terrain::wish_tiles{ &sync.land, cx, cy, distance = measure_to_cell{ p = here, cx, cy } }
+                        terrain::wish_tiles{ &sync.land, cx, cy, distance = measure_to_cell{ pos = here, cx, cy } }
                     }
                 }
             }
@@ -666,7 +666,7 @@ namespace app {
                             if not terrain::is_in_world{ land = sync.land, cx, cy } { continue }
                             if find_prepared{ ring = sync.ring, cx, cy } != null or find_job{ ring = sync.ring, cx, cy } != null { continue }
                             if not are_neighbours_in_memory{ sync, cx, cy } { continue }
-                            let d = measure_to_cell{ p = here, cx, cy }
+                            let d = measure_to_cell{ pos = here, cx, cy }
                             if d < best_d { best_d = d; best = CellAt{ cx, cy } }
                         }
                     }
@@ -725,9 +725,9 @@ namespace app {
     }
 
     // Meters from `p` to cell (cx, cy)'s square (0 inside).
-    fn measure_to_cell { p: world::Pos, cx: i32, cy: i32 } -> f32 {
-        let rx = @as(f32, p.cx - cx) * world::CELL_SIZE + p.x
-        let ry = @as(f32, p.cy - cy) * world::CELL_SIZE + p.y
+    fn measure_to_cell { pos: world::Pos, cx: i32, cy: i32 } -> f32 {
+        let rx = @as(f32, pos.cx - cx) * world::CELL_SIZE + pos.x
+        let ry = @as(f32, pos.cy - cy) * world::CELL_SIZE + pos.y
         let dx = if rx < 0.0 { -rx } else if rx > world::CELL_SIZE { rx - world::CELL_SIZE } else { 0.0 }
         let dy = if ry < 0.0 { -ry } else if ry > world::CELL_SIZE { ry - world::CELL_SIZE } else { 0.0 }
         return libm::sqrtf{ x = dx * dx + dy * dy }
@@ -765,7 +765,7 @@ namespace app {
         if total > sync.ring.budget { sync.ring.stats.over_ticks = sync.ring.stats.over_ticks + 1 }
         let s = sync.ring.stats
         if not sync.trace_on { return }
-        let ms_stats = stream::get_stats{ m = sync.land.manager }
+        let ms_stats = stream::get_stats{ sync.land.m }
         let p = find_player_pos{ world }
         try utf8::push_fmt{ b = &sync.trace, text = @fmt("tick {} cell {} {} origin {} {} tiles {} scatter {} collision {} total {} budget {} loads {} evictions {} waits {} wait_ticks {} catchup_ticks {} over {} attached {} prepared {} jobs {} held_out {} builder {} {} ms {:.3} blocked {:.3}\n",
             tick, p.cx, p.cy, sync.pw.origin_cx, sync.pw.origin_cy, tiles, scatter, collision, total, sync.ring.budget,
@@ -777,7 +777,7 @@ namespace app {
     fn print_stream { mut io: Io, mut sync: Sync, world: game::World, mem: Mem } {
         let s = sync.ring.stats
         let m = sync.ring.mark
-        let ms = stream::get_stats{ m = sync.land.manager }
+        let ms = stream::get_stats{ sync.land.m }
         let live = heap::count_live{ mem }
         let tiles = terrain::count_tile_bytes{ land = sync.land }
         let scatter = count_scatter_bytes{ ring = sync.ring }

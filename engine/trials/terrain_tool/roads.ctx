@@ -32,13 +32,13 @@ namespace roads {
 
     struct Plan { sites: []mut Site, roads: []mut Road }
 
-    fn locate_world { p: world::Pos } -> valley::V2 {
-        return valley::V2{ x = @as(f32, p.cx) * world::CELL_SIZE + p.x, y = @as(f32, p.cy) * world::CELL_SIZE + p.y }
+    fn locate_world { pos: world::Pos } -> valley::V2 {
+        return valley::V2{ x = @as(f32, pos.cx) * world::CELL_SIZE + pos.x, y = @as(f32, pos.cy) * world::CELL_SIZE + pos.y }
     }
 
     // The world position (cell + local, z 0) of tool coordinates.
     fn locate_pos { x: f32, y: f32 } -> world::Pos {
-        return world::normalize_pos{ p = world::Pos{ cx = 0, cy = 0, x, y, z = 0.0 } }
+        return world::normalize_pos{ pos = world::Pos{ cx = 0, cy = 0, x, y, z = 0.0 } }
     }
 
     fn find_site { sites: []Site, id: data::Id } -> ?usize {
@@ -66,7 +66,7 @@ namespace roads {
         for rec in data::all_records{ set } {
             if rec.kind != "settlement" and rec.kind != "landmark" { continue }
             let settlement = rec.kind == "settlement"
-            let center = locate_world{ p = try data::get_pos{ rec, field = "center" } }
+            let center = locate_world{ pos = try data::get_pos{ rec, field = "center" } }
             let radius = try data::get_f32{ rec, field = "radius" }
             if radius < 2.0 or radius > 100.0 { return bad_road{ id = rec.id, name = rec.name, what = "radius outside 2..100 m" } }
             sites[ns] = Site{
@@ -88,8 +88,8 @@ namespace roads {
             if items.len < 2 { return bad_road{ id = rec.id, name = rec.name, what = "fewer than two points" } }
             let points = try alloc::make(valley::V2, arena::Arena){ realloc = arena::alloc, heap, count = items.len }
             for v at k in items {
-                let p = data::unpack_pos{ v } ifnull { return bad_road{ id = rec.id, name = rec.name, what = "a point that isn't a position" } }
-                points[k] = locate_world{ p }
+                let pos = data::unpack_pos{ v } ifnull { return bad_road{ id = rec.id, name = rec.name, what = "a point that isn't a position" } }
+                points[k] = locate_world{ pos }
             }
             road_list[nr] = Road{ id = rec.id, name = rec.name, from, to, width, points }
             nr = nr + 1

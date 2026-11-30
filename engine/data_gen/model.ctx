@@ -17,7 +17,7 @@ namespace data_gen {
     // A component: its struct, whose codec the file writes, or the read fn of its hand-written
     // codec, beside which the program has write_KIND.
     struct Component {
-        decl: build::Decl,
+        d: build::Decl,
         kind: []u8,             // its name in records, saves and dumps
         table: []u8,            // the State's field for its table
         row: []u8,              // its row type, as written
@@ -34,7 +34,7 @@ namespace data_gen {
 
     // An enum that a component has a field of: the file writes its name_, find_ and get_ fns,
     // and get_..._or where such a field has a default, `helper` being its name in snake case.
-    struct Enum { decl: build::Decl, helper: []u8, with_default: bool }
+    struct Enum { d: build::Decl, helper: []u8, with_default: bool }
 
     struct Model {
         heap: *mut Heap,
@@ -72,7 +72,7 @@ namespace data_gen {
             read_component{ &m, d }
         }
         if m.comps.len == 0 { return m }
-        m.space = m.comps.items[0].decl.path
+        m.space = m.comps.items[0].d.path
         for d in decls {
             read_migration{ &m, d }
         }
@@ -124,7 +124,7 @@ namespace data_gen {
                 if m.errors.len > before { return }
                 let layout = make_layout{ heap = m.heap, slots }
                 add{ &m, c = Component{
-                    decl = d, kind, table, row = d.name, read = join3{ heap = m.heap, a = "read_", b = kind, c = "" },
+                    d, kind, table, row = d.name, read = join3{ heap = m.heap, a = "read_", b = kind, c = "" },
                     codec = join3{ heap = m.heap, a = "make_", b = kind, c = "_codec" }, generated = true, slots, record,
                     layout, hash = hash_text{ text = layout }, hook = join3{ heap = m.heap, a = "migrate_", b = kind, c = "_layout" }, hook_written = false,
                 } }
@@ -149,7 +149,7 @@ namespace data_gen {
                 }
                 if not check_write{ &m, d, kind, row } { return }
                 add{ &m, c = Component{
-                    decl = d, kind, table, row, read = d.name, codec = join3{ heap = m.heap, a = "make_", b = kind, c = "_codec" },
+                    d, kind, table, row, read = d.name, codec = join3{ heap = m.heap, a = "make_", b = kind, c = "_codec" },
                     generated = false, slots = slice::empty(Slot){}, record, layout = "", hash = 0, hook = "", hook_written = false,
                 } }
             }
@@ -294,14 +294,14 @@ namespace data_gen {
     // The index in m.enums of the enum `name` of namespace `path`, added on first use.
     fn find_enum { mut m: Model, path: []u8, name: []u8, with_default: bool } -> ?usize {
         for &e at i in list::items{ list = m.enums } {
-            if e.decl.path == path and e.decl.name == name {
+            if e.d.path == path and e.d.name == name {
                 if with_default { e.with_default = true }
                 return i
             }
         }
         for d in m.decls {
             if d.kind == build::Kind::enumeration and d.path == path and d.name == name {
-                try! list::push{ list = &m.enums, item = Enum{ decl = d, helper = make_snake{ heap = m.heap, name }, with_default } }
+                try! list::push{ list = &m.enums, item = Enum{ d, helper = make_snake{ heap = m.heap, name }, with_default } }
                 return m.enums.len - 1
             }
         }
@@ -312,10 +312,10 @@ namespace data_gen {
 
     // The generated file is in one namespace, whose names its code uses as written.
     fn check_space { mut m: Model } {
-        let first = m.comps.items[0].decl
+        let first = m.comps.items[0].d
         for c in list::items{ list = m.comps } {
-            if c.decl.path != m.space {
-                fail{ &m, d = c.decl, msg = @fmt("the components are in one namespace, the generated file's: `{}` is in `{}`, and `{}` in `{}`", first.name, m.space, c.decl.name, c.decl.path) }
+            if c.d.path != m.space {
+                fail{ &m, c.d, msg = @fmt("the components are in one namespace, the generated file's: `{}` is in `{}`, and `{}` in `{}`", first.name, m.space, c.d.name, c.d.path) }
             }
         }
     }
@@ -326,15 +326,15 @@ namespace data_gen {
         for c at i in comps {
             for k in 0..i {
                 if c.kind == comps[k].kind {
-                    fail{ &m, d = c.decl, msg = @fmt("`{}` and `{}` are both components of kind \"{}\"", comps[k].decl.name, c.decl.name, c.kind) }
+                    fail{ &m, c.d, msg = @fmt("`{}` and `{}` are both components of kind \"{}\"", comps[k].d.name, c.d.name, c.kind) }
                 }
                 if c.table == comps[k].table {
-                    fail{ &m, d = c.decl, msg = @fmt("`{}` and `{}` would both be the State's table `{}`: give one a #data::table{{ name = \"...\" }}", comps[k].decl.name, c.decl.name, c.table) }
+                    fail{ &m, c.d, msg = @fmt("`{}` and `{}` would both be the State's table `{}`: give one a #data::table{{ name = \"...\" }}", comps[k].d.name, c.d.name, c.table) }
                 }
             }
             for s in STATE_FIELDS {
                 if c.table == s {
-                    fail{ &m, d = c.decl, msg = @fmt("`{}`'s table would be the State's `{}`, which holds its own: give it a #data::table{{ name = \"...\" }}", c.decl.name, s) }
+                    fail{ &m, c.d, msg = @fmt("`{}`'s table would be the State's `{}`, which holds its own: give it a #data::table{{ name = \"...\" }}", c.d.name, s) }
                 }
             }
         }
@@ -345,7 +345,7 @@ namespace data_gen {
         for d in m.decls {
             if d.kind == build::Kind::constant and d.name == "SCHEMA" and d.path == m.space { return }
         }
-        fail{ &m, d = m.comps.items[0].decl, msg = @fmt("the generated diff_state and dump_state write `{}`'s const SCHEMA, the save format's version, into deltas, and it has none: declare `const SCHEMA: i64 = 1` beside the components", m.space) }
+        fail{ &m, m.comps.items[0].d, msg = @fmt("the generated diff_state and dump_state write `{}`'s const SCHEMA, the save format's version, into deltas, and it has none: declare `const SCHEMA: i64 = 1` beside the components", m.space) }
     }
 
     // A name the generated file declares can't be the program's too: a hand-written codec left
@@ -378,22 +378,22 @@ namespace data_gen {
         }
         for c in list::items{ list = m.comps } {
             if not c.generated {
-                let why = join3{ heap = m.heap, a = "to pair the hand-written codec's fns of the component `", b = c.decl.name, c = "`" }
+                let why = join3{ heap = m.heap, a = "to pair the hand-written codec's fns of the component `", b = c.d.name, c = "`" }
                 try! list::push{ list = &out, item = Name{ name = c.codec, why } }
                 continue
             }
-            let why = join3{ heap = m.heap, a = "as the codec of the component `", b = c.decl.name, c = "` (to write it by hand, mark its read_KIND fn #data::component instead of the struct)" }
+            let why = join3{ heap = m.heap, a = "as the codec of the component `", b = c.d.name, c = "` (to write it by hand, mark its read_KIND fn #data::component instead of the struct)" }
             for prefix in ["read_", "write_"] {
                 try! list::push{ list = &out, item = Name{ name = join3{ heap = m.heap, a = prefix, b = c.kind, c = "" }, why } }
             }
             try! list::push{ list = &out, item = Name{ name = c.codec, why } }
             if not c.hook_written {
-                let stub = join3{ heap = m.heap, a = "as the migration stub of the component `", b = c.decl.name, c = "` (to migrate its saves, mark your fn #data::migration{ kind = ... } instead)" }
+                let stub = join3{ heap = m.heap, a = "as the migration stub of the component `", b = c.d.name, c = "` (to migrate its saves, mark your fn #data::migration{ kind = ... } instead)" }
                 try! list::push{ list = &out, item = Name{ name = c.hook, why = stub } }
             }
         }
         for e in list::items{ list = m.enums } {
-            let why = join3{ heap = m.heap, a = "for the enum `", b = e.decl.name, c = "` that a component's field has" }
+            let why = join3{ heap = m.heap, a = "for the enum `", b = e.d.name, c = "` that a component's field has" }
             for prefix in ["name_", "find_", "get_"] {
                 try! list::push{ list = &out, item = Name{ name = join3{ heap = m.heap, a = prefix, b = e.helper, c = "" }, why } }
             }

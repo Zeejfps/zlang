@@ -13,9 +13,9 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut zstd: ktx2
         io::println{ &io, s = utf8::from_literal{ "usage: gltf_demo SAMPLE.glb (make it with make_sample.py)" } }
         return 2
     }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let mut c = demo::Checks{ run = 0, failed = 0 }
-    demo::run{ &io, &fs, &mem, &clock, &zstd, &h, &c, path = args[0] } iferr err{ error } {
+    demo::run{ &io, &fs, &mem, &clock, &zstd, &heap, &c, path = args[0] } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("error: {}\n", error) }
         return 1
     }
@@ -42,25 +42,25 @@ namespace demo {
 
     fn near { a: f32, b: f32 } -> bool { return math::abs{ x = a - b } < 0.0001 }
 
-    fn release { mut h: heap::Heap, s: []mut u8 } { gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s } }
+    fn release { mut heap: heap::Heap, s: []mut u8 } { gltf::release(u8, heap::Heap){ realloc = heap::alloc, &heap, s } }
 
-    fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut zstd: ktx2::Zstd, mut h: heap::Heap, mut c: Checks, path: []u8 } -> ! {
+    fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut zstd: ktx2::Zstd, mut heap: heap::Heap, mut c: Checks, path: []u8 } -> ! {
         // Load once, then time the mean of 100 loads (read, parse, convert, free).
-        let model = try gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path }
-        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+        let model = try gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, &heap, path }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, &heap, model }
         let start = clock::read_monotonic{ &clock }
         for _ in 0..100 {
-            let m = try gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path }
-            gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model = m }
+            let m = try gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, &heap, path }
+            gltf::free_model(heap::Heap){ realloc = heap::alloc, &heap, model = m }
         }
         let mean_us = (clock::read_monotonic{ &clock } - start) / 100 / 1000
         let size = try fs::size{ &fs, path }
         io::print_fmt{ &io, text = @fmt("{}: {} bytes, loaded in {} us (mean of 100)\n", path, size, mean_us) }
 
         try print_summary{ &io, model }
-        try check_against_blender{ &io, &fs, &h, &c, model, path }
+        try check_against_blender{ &io, &fs, &heap, &c, model, path }
         try check_winding{ &io, &c, model }
-        try round_trip_ktx2{ &io, &fs, &zstd, &h, &c, path }
+        try round_trip_ktx2{ &io, &fs, &zstd, &heap, &c, path }
     }
 
     fn yes_no { b: bool } -> []u8 { return if b { "yes" } else { "no" } }
@@ -132,22 +132,22 @@ namespace demo {
 
     fn near3 { a: math::Vec3, b: math::Vec3 } -> bool { return near{ a = a.x, b = b.x } and near{ a = a.y, b = b.y } and near{ a = a.z, b = b.z } }
 
-    fn string_of { mut h: heap::Heap, doc: json::Doc, object: u32, key: []u8 } -> ![]mut u8 {
+    fn string_of { mut heap: heap::Heap, doc: json::Doc, object: u32, key: []u8 } -> ![]mut u8 {
         let v = json::member{ doc, object, key } ifnull { return slice::empty(u8){} }
-        return json::read_string(heap::Heap){ realloc = heap::alloc, heap = &h, doc, at = v }
+        return json::read_string(heap::Heap){ realloc = heap::alloc, &heap, doc, at = v }
     }
 
-    fn check_against_blender { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut c: Checks, model: gltf::Model, path: []u8 } -> ! {
+    fn check_against_blender { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut c: Checks, model: gltf::Model, path: []u8 } -> ! {
         if path.len < 4 { return no_expected_values{ path } }
-        let mut p = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        let mut p = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &p }
         try utf8::push_fmt{ b = &p, text = @fmt("{}.expected.json", path[..path.len - 4]) }
-        let text = fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b = p }.bytes } iferr {
+        let text = fs::read_all(heap::Heap){ &fs, &heap, realloc = heap::alloc, path = utf8::view{ b = p }.bytes } iferr {
             return no_expected_values{ path }
         }
-        defer release{ &h, s = text }
-        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text }
-        defer json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc }
+        defer release{ &heap, s = text }
+        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, &heap, text }
+        defer json::free(heap::Heap){ realloc = heap::alloc, &heap, doc }
 
         check{ &io, &c, ok = model.parts.len == 4, what = "4 parts (Base, Arm, Knob, socket_hand)" }
         check{ &io, &c, ok = model.meshes.len == 3, what = "3 meshes" }
@@ -157,10 +157,10 @@ namespace demo {
         let objects = json::member{ doc, object = json::ROOT, key = "objects" } ifnull { return no_expected_values{ path } }
         let mut o = json::first{ at = objects }
         for _ in 0..doc.nodes[objects].count {
-            let name = try string_of{ &h, doc, object = o, key = "name" }
-            defer release{ &h, s = name }
-            let parent = try string_of{ &h, doc, object = o, key = "parent" }
-            defer release{ &h, s = parent }
+            let name = try string_of{ &heap, doc, object = o, key = "name" }
+            defer release{ &heap, s = name }
+            let parent = try string_of{ &heap, doc, object = o, key = "parent" }
+            defer release{ &heap, s = parent }
             let found = find_part{ model, name }
             check{ &io, &c, ok = found != null, what = "a part for each Blender object" }
             if found is some{ value } {
@@ -190,8 +190,8 @@ namespace demo {
         let mats = json::member{ doc, object = json::ROOT, key = "materials" } ifnull { return no_expected_values{ path } }
         let mut e = json::first{ at = mats }
         for _ in 0..doc.nodes[mats].count {
-            let name = try string_of{ &h, doc, object = e, key = "name" }
-            defer release{ &h, s = name }
+            let name = try string_of{ &heap, doc, object = e, key = "name" }
+            defer release{ &heap, s = name }
             let found = find_material{ model, name }
             check{ &io, &c, ok = found != null, what = "each Blender material is there by name" }
             if found is some{ value } {
@@ -207,13 +207,13 @@ namespace demo {
 
         // The texture is a reference to the PNG beside the GLB, which load_image reads.
         let tex = json::member{ doc, object = json::ROOT, key = "texture" } ifnull { return no_expected_values{ path } }
-        let uri = try string_of{ &h, doc, object = tex, key = "uri" }
-        defer release{ &h, s = uri }
+        let uri = try string_of{ &heap, doc, object = tex, key = "uri" }
+        defer release{ &heap, s = uri }
         let want_uri: []u8 = uri
         let got_uri: []u8 = model.textures[0].uri
         check{ &io, &c, ok = got_uri == want_uri and model.textures[0].kind == gltf::ImageKind::png, what = "the texture is the PNG's relative URI" }
-        let image = try gltf::load_image(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, model_path = path, texture = model.textures[0] }
-        defer gltf::free_image(heap::Heap){ realloc = heap::alloc, heap = &h, image }
+        let image = try gltf::load_image(heap::Heap){ &fs, realloc = heap::alloc, &heap, model_path = path, texture = model.textures[0] }
+        defer gltf::free_image(heap::Heap){ realloc = heap::alloc, &heap, image }
         let read_ok = if image is png{ image } { image.width == 8 and image.height == 8 } else { false }
         check{ &io, &c, ok = read_ok, what = "load_image reads the 8x8 PNG" }
 
@@ -221,11 +221,11 @@ namespace demo {
         let socket = find_part{ model, name = "socket_hand" } ifnull { return no_expected_values{ path } }
         let sp = model.parts[socket]
         check{ &io, &c, ok = sp.mesh == null, what = "the socket has no mesh" }
-        let extras = json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text = sp.extras } iferr {
+        let extras = json::parse(heap::Heap){ realloc = heap::alloc, &heap, text = sp.extras } iferr {
             check{ &io, &c, ok = false, what = "the socket's extras are JSON" }
             return
         }
-        defer json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc = extras }
+        defer json::free(heap::Heap){ realloc = heap::alloc, &heap, doc = extras }
         let kind = json::member{ doc = extras, object = json::ROOT, key = "socket" }
         let slot = json::member{ doc = extras, object = json::ROOT, key = "slot_size" }
         check{ &io, &c, ok = kind != null and json::string_equals{ doc = extras, at = kind, text = "hand" }, what = "the socket's extras say socket = hand" }
@@ -286,12 +286,12 @@ namespace demo {
 
     // ---- KTX2: a file of each engine format, written, read back and compared, plain and Zstd.
 
-    fn round_trip_ktx2 { mut io: Io, mut fs: Fs, mut zstd: ktx2::Zstd, mut h: heap::Heap, mut c: Checks, path: []u8 } -> ! {
+    fn round_trip_ktx2 { mut io: Io, mut fs: Fs, mut zstd: ktx2::Zstd, mut heap: heap::Heap, mut c: Checks, path: []u8 } -> ! {
         let mut dir_end: usize = 0
         for ch at i in path {
             if ch == '/' or ch == '\\' { dir_end = i + 1 }
         }
-        let mut d = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        let mut d = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
         defer utf8::free{ b = &d }
         try utf8::push_fmt{ b = &d, text = @fmt("{}ktx2", path[..dir_end]) }
         fs::make_dir{ &fs, path = utf8::view{ b = d }.bytes } iferr err{ error } {
@@ -311,26 +311,26 @@ namespace demo {
                 let mut data: [6][]mut u8
                 let mut views: [6][]u8
                 for i in 0..6 {
-                    data[i] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = ktx2::level_size{ format = f, width, height, level = @as(u32, i) } }
+                    data[i] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = ktx2::level_size{ format = f, width, height, level = @as(u32, i) } }
                     for &b at k in data[i] { b = @trunc(u8, k *% 31 +% i) }
                     views[i] = data[i]
                 }
-                defer for i in 0..6 { release{ &h, s = data[i] } }
+                defer for i in 0..6 { release{ &heap, s = data[i] } }
                 let file = if packed {
-                    try ktx2::write_zstd(heap::Heap){ &zstd, realloc = heap::alloc, heap = &h, format = f, width, height, levels = views[..], level = 19 }
+                    try ktx2::write_zstd(heap::Heap){ &zstd, realloc = heap::alloc, &heap, format = f, width, height, levels = views[..], level = 19 }
                 } else {
-                    try ktx2::write(heap::Heap){ realloc = heap::alloc, heap = &h, format = f, width, height, levels = views[..] }
+                    try ktx2::write(heap::Heap){ realloc = heap::alloc, &heap, format = f, width, height, levels = views[..] }
                 }
-                defer release{ &h, s = file }
-                let mut name = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+                defer release{ &heap, s = file }
+                let mut name = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
                 defer utf8::free{ b = &name }
                 try utf8::push_fmt{ b = &name, text = @fmt("{}/{}{}.ktx2", utf8::view{ b = d }.bytes, ktx2::name_of{ format = f }, if packed { "_zstd" } else { "" }) }
                 _ = try fs::write_all{ &fs, path = utf8::view{ b = name }.bytes, bytes = file }
-                let back = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b = name }.bytes }
-                defer release{ &h, s = back }
+                let back = try fs::read_all(heap::Heap){ &fs, &heap, realloc = heap::alloc, path = utf8::view{ b = name }.bytes }
+                defer release{ &heap, s = back }
                 let t = try ktx2::parse{ bytes = back }
-                let u = try ktx2::unpack(heap::Heap){ &zstd, realloc = heap::alloc, heap = &h, bytes = back, texture = t }
-                defer release{ &h, s = u.data }
+                let u = try ktx2::unpack(heap::Heap){ &zstd, realloc = heap::alloc, &heap, bytes = back, texture = t }
+                defer release{ &heap, s = u.data }
                 let mut equal = t.format == f and t.width == width and t.height == height and t.level_count == 6
                 for i in 0..6 {
                     let l = u.texture.levels[i]

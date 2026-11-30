@@ -69,9 +69,9 @@ namespace rvk {
     }
 
     // `p` relative to the camera, through its cell's offset.
-    fn relative_pos { cam: world::Pos, p: world::Pos } -> math::Vec3 {
-        let o = cell_offset{ cam, cx = p.cx, cy = p.cy }
-        return math::Vec3{ x = o.x + p.x, y = o.y + p.y, z = o.z + p.z }
+    fn relative_pos { cam: world::Pos, pos: world::Pos } -> math::Vec3 {
+        let o = cell_offset{ cam, cx = pos.cx, cy = pos.cy }
+        return math::Vec3{ x = o.x + pos.x, y = o.y + pos.y, z = o.z + pos.z }
     }
 
     // The slot of cell (cx, cy) in the table, added if new; null when the table is full.
@@ -117,7 +117,7 @@ namespace rvk {
     // or 0 x 0, after a short sleep, so a game loop that keeps calling doesn't spin a core; an
     // out-of-date swapchain is made again and the frame drawn into the new one.
     fn draw_frame { mut b: Backend, frame: render::Frame } -> ! {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         if not b.headless {
             if not try prepare_window{ &b } {
                 skip_frame{ &b }
@@ -127,7 +127,7 @@ namespace rvk {
         }
         track_interval{ &b }
         let slot = b.slots[b.frame_index]
-        try vk::check{ call = "vkWaitForFences", result = vk::vkWaitForFences{ vk = &g, device = b.dev.device, fence_count = 1, fences = &slot.fence, wait_all = 1, timeout = vk::TIMEOUT_FOREVER } }
+        try vk::check{ call = "vkWaitForFences", result = vk::vkWaitForFences{ &vk, device = b.d.device, fence_count = 1, fences = &slot.fence, wait_all = 1, timeout = vk::TIMEOUT_FOREVER } }
         // The slot's last frame is done: its culling counts, whether a list overflowed, and its
         // picture's brightness for eye adaptation.
         take_vis_results{ &b, slot = b.frame_index }
@@ -145,7 +145,7 @@ namespace rvk {
             for attempt in 0..2 {
                 if not acquired {
                     let r = vk::vkAcquireNextImageKHR{
-                        vk = &g, device = b.dev.device, swapchain = b.swap.swapchain, timeout = ACQUIRE_TIMEOUT,
+                        &vk, device = b.d.device, swapchain = b.swap.swapchain, timeout = ACQUIRE_TIMEOUT,
                         semaphore = slot.acquired, fence = 0, image_index = &image_index,
                     }
                     if r == vk::SUCCESS or r == vk::SUBOPTIMAL_KHR {
@@ -167,7 +167,7 @@ namespace rvk {
                 }
             }
         }
-        try vk::check{ call = "vkResetFences", result = vk::vkResetFences{ vk = &g, device = b.dev.device, fence_count = 1, fences = &slot.fence } }
+        try vk::check{ call = "vkResetFences", result = vk::vkResetFences{ &vk, device = b.d.device, fence_count = 1, fences = &slot.fence } }
 
         // Streaming (vis/stream.ctx, vis/groups.ctx): this frame's share of the queued uploads
         // (meshes and textures they complete), the static groups whose meshes are now all drawable,
@@ -225,9 +225,9 @@ namespace rvk {
 
         // The frame graph.
         let cmd = slot.cmd
-        try vk::check{ call = "vkResetCommandBuffer", result = vk::vkResetCommandBuffer{ vk = &g, cmd, flags = 0 } }
+        try vk::check{ call = "vkResetCommandBuffer", result = vk::vkResetCommandBuffer{ &vk, cmd, flags = 0 } }
         let begin = vk::CommandBufferBeginInfo{ flags = vk::COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT, .. }
-        try vk::check{ call = "vkBeginCommandBuffer", result = vk::vkBeginCommandBuffer{ vk = &g, cmd, begin_info = &begin } }
+        try vk::check{ call = "vkBeginCommandBuffer", result = vk::vkBeginCommandBuffer{ &vk, cmd, begin_info = &begin } }
         // Each pass in a GPU timing scope (timing.ctx), the whole frame in one around them.
         start_pass_clock{ &b }
         let whole = begin_pass_time{ &b, cmd, name = "frame" }
@@ -244,7 +244,7 @@ namespace rvk {
         }
         let t_output = begin_pass_time{ &b, cmd, name = "output" }
         transition{
-            vkc = &g, cmd, image = b.ldr.image, aspect = vk::IMAGE_ASPECT_COLOR,
+            &vk, cmd, image = b.ldr.image, aspect = vk::IMAGE_ASPECT_COLOR,
             old_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             src_stage = vk::PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT, src_access = vk::ACCESS_COLOR_ATTACHMENT_WRITE,
             dst_stage = vk::PIPELINE_STAGE_TRANSFER, dst_access = vk::ACCESS_TRANSFER_READ,
@@ -252,7 +252,7 @@ namespace rvk {
         if not b.headless { record_blit_to_swapchain{ &b, cmd, image_index } }
         end_pass_time{ &b, cmd, scope = t_output }
         end_pass_time{ &b, cmd, scope = whole }
-        try vk::check{ call = "vkEndCommandBuffer", result = vk::vkEndCommandBuffer{ vk = &g, cmd } }
+        try vk::check{ call = "vkEndCommandBuffer", result = vk::vkEndCommandBuffer{ &vk, cmd } }
 
         let wait_stage = vk::PIPELINE_STAGE_TRANSFER
         let done = b.swap.render_done[image_index]
@@ -265,7 +265,7 @@ namespace rvk {
                 signal_semaphore_count = 1, signal_semaphores = &done, ..
             }
         }
-        try vk::check{ call = "vkQueueSubmit", result = vk::vkQueueSubmit{ vk = &g, queue = b.dev.queue, submit_count = 1, submits = &submit, fence = slot.fence } }
+        try vk::check{ call = "vkQueueSubmit", result = vk::vkQueueSubmit{ &vk, queue = b.d.queue, submit_count = 1, submits = &submit, fence = slot.fence } }
         b.frames_drawn = b.frames_drawn + 1
         b.frame_index = (b.frame_index + 1) % FRAMES_IN_FLIGHT
 
@@ -274,11 +274,11 @@ namespace rvk {
             let id = b.present_id + 1
             let ids = vk::PresentId{ swapchain_count = 1, present_ids = &id, .. }
             let present = vk::PresentInfo{
-                next = if b.dev.wait_for_present != null { @cast(*u8, &ids) } else { null },
+                next = if b.d.wait_for_present != null { @cast(*u8, &ids) } else { null },
                 wait_semaphore_count = 1, wait_semaphores = &done,
                 swapchain_count = 1, swapchains = &b.swap.swapchain, image_indices = &image_index, ..
             }
-            let r = vk::vkQueuePresentKHR{ vk = &g, queue = b.dev.queue, present_info = &present }
+            let r = vk::vkQueuePresentKHR{ &vk, queue = b.d.queue, present_info = &present }
             // Out of date or not, the present was queued (its semaphore wait runs): its id is used.
             b.present_id = id
             if r == vk::ERROR_OUT_OF_DATE_KHR or r == vk::SUBOPTIMAL_KHR {
@@ -363,26 +363,26 @@ namespace rvk {
     // at times for a whole run. Here no frame starts before its vblank: dt is one interval.
     // A timeout (the window hidden, the display asleep) lets the frame go on unpaced.
     fn wait_for_display { mut b: Backend } {
-        let wait = b.dev.wait_for_present ifnull { return }
+        let wait = b.d.wait_for_present ifnull { return }
         if b.present_id < QUEUED_PRESENTS { return }
         let target = b.present_id + 1 - QUEUED_PRESENTS
         if target == 0 { return }
-        let mut g = b.gpu
-        let r = wait{ vk = &g, device = b.dev.device, swapchain = b.swap.swapchain, present_id = target, timeout = PRESENT_WAIT_TIMEOUT }
+        let mut vk = b.gpu
+        let r = wait{ &vk, device = b.d.device, swapchain = b.swap.swapchain, present_id = target, timeout = PRESENT_WAIT_TIMEOUT }
         if r == vk::ERROR_OUT_OF_DATE_KHR or r == vk::ERROR_SURFACE_LOST_KHR { b.swap_stale = true }
     }
 
-    fn set_viewport { mut vkc: vk::Vk, cmd: u64, width: u32, height: u32 } {
+    fn set_viewport { mut vk: vk::Vk, cmd: u64, width: u32, height: u32 } {
         let viewport = vk::Viewport{ width = @as(f32, width), height = @as(f32, height), .. }
         let scissor = vk::Rect2D{ extent = vk::Extent2D{ width, height }, .. }
-        vk::vkCmdSetViewport{ vk = &vkc, cmd, first_viewport = 0, viewport_count = 1, viewports = &viewport }
-        vk::vkCmdSetScissor{ vk = &vkc, cmd, first_scissor = 0, scissor_count = 1, scissors = &scissor }
+        vk::vkCmdSetViewport{ &vk, cmd, first_viewport = 0, viewport_count = 1, viewports = &viewport }
+        vk::vkCmdSetScissor{ &vk, cmd, first_scissor = 0, scissor_count = 1, scissors = &scissor }
     }
 
     fn bind_set { mut b: Backend, cmd: u64, slot: FrameSlot } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         vk::vkCmdBindDescriptorSets{
-            vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.pipes.layout,
+            &vk, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, layout = b.pipes.layout,
             first_set = 0, set_count = 1, sets = &slot.set, dynamic_offset_count = 0, dynamic_offsets = null,
         }
     }
@@ -390,16 +390,16 @@ namespace rvk {
     // The post pass: tonemap `hdr` into `ldr`. record_vis leaves `hdr` in GENERAL, last
     // written by a compute pass.
     fn record_post { mut b: Backend, cmd: u64, slot: FrameSlot } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         transition{
-            vkc = &g, cmd, image = b.hdr.image, aspect = vk::IMAGE_ASPECT_COLOR,
+            &vk, cmd, image = b.hdr.image, aspect = vk::IMAGE_ASPECT_COLOR,
             old_layout = vk::IMAGE_LAYOUT_GENERAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             src_stage = vk::PIPELINE_STAGE_COMPUTE_SHADER, src_access = vk::ACCESS_SHADER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER, dst_access = vk::ACCESS_SHADER_READ,
         }
         // `ldr` was last read by a copy or blit (the previous frame's output).
         transition{
-            vkc = &g, cmd, image = b.ldr.image, aspect = vk::IMAGE_ASPECT_COLOR,
+            &vk, cmd, image = b.ldr.image, aspect = vk::IMAGE_ASPECT_COLOR,
             old_layout = vk::IMAGE_LAYOUT_UNDEFINED, new_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             src_stage = vk::PIPELINE_STAGE_TRANSFER, src_access = 0,
             dst_stage = vk::PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT, dst_access = vk::ACCESS_COLOR_ATTACHMENT_WRITE,
@@ -413,21 +413,21 @@ namespace rvk {
             render_area = vk::Rect2D{ extent = vk::Extent2D{ width = b.width, height = b.height }, .. },
             color_attachment_count = 1, color_attachments = &color, ..
         }
-        vk::vkCmdBeginRendering{ vk = &g, cmd, rendering_info = &info }
-        set_viewport{ vkc = &g, cmd, width = b.width, height = b.height }
-        vk::vkCmdBindPipeline{ vk = &g, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.pipes.tonemap }
+        vk::vkCmdBeginRendering{ &vk, cmd, rendering_info = &info }
+        set_viewport{ &vk, cmd, width = b.width, height = b.height }
+        vk::vkCmdBindPipeline{ &vk, cmd, bind_point = vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline = b.pipes.tonemap }
         bind_set{ &b, cmd, slot }
-        vk::vkCmdDraw{ vk = &g, cmd, vertex_count = 3, instance_count = 1, first_vertex = 0, first_instance = 0 }
-        vk::vkCmdEndRendering{ vk = &g, cmd }
+        vk::vkCmdDraw{ &vk, cmd, vertex_count = 3, instance_count = 1, first_vertex = 0, first_instance = 0 }
+        vk::vkCmdEndRendering{ &vk, cmd }
     }
 
     // The output pass, windowed: `ldr` (in TRANSFER_SRC) blitted into the swapchain image,
     // which is then ready to present.
     fn record_blit_to_swapchain { mut b: Backend, cmd: u64, image_index: u32 } {
-        let mut g = b.gpu
+        let mut vk = b.gpu
         let target = b.swap.images[image_index]
         transition{
-            vkc = &g, cmd, image = target, aspect = vk::IMAGE_ASPECT_COLOR,
+            &vk, cmd, image = target, aspect = vk::IMAGE_ASPECT_COLOR,
             old_layout = vk::IMAGE_LAYOUT_UNDEFINED, new_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             src_stage = vk::PIPELINE_STAGE_TRANSFER, src_access = 0,
             dst_stage = vk::PIPELINE_STAGE_TRANSFER, dst_access = vk::ACCESS_TRANSFER_WRITE,
@@ -438,12 +438,12 @@ namespace rvk {
             ..
         }
         vk::vkCmdBlitImage{
-            vk = &g, cmd, src_image = b.ldr.image, src_image_layout = vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            &vk, cmd, src_image = b.ldr.image, src_image_layout = vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             dst_image = target, dst_image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             region_count = 1, regions = &blit, filter = vk::FILTER_LINEAR,
         }
         transition{
-            vkc = &g, cmd, image = target, aspect = vk::IMAGE_ASPECT_COLOR,
+            &vk, cmd, image = target, aspect = vk::IMAGE_ASPECT_COLOR,
             old_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_PRESENT_SRC_KHR,
             src_stage = vk::PIPELINE_STAGE_TRANSFER, src_access = vk::ACCESS_TRANSFER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_BOTTOM_OF_PIPE, dst_access = 0,

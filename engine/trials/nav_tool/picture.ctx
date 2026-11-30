@@ -150,7 +150,7 @@ namespace navtool {
             let def = try data::get_id{ rec, field = "def" }
             let col = try navin::find_def_col{ inp = w.inp, def } ifnull { continue }
             if col.fixed { continue }
-            let p = world::normalize_pos{ p = try data::get_pos{ rec, field = "pos" } }
+            let p = world::normalize_pos{ pos = try data::get_pos{ rec, field = "pos" } }
             if p.cx != cx or p.cy != cy { continue }
             let sh = list::items{ list = w.inp.shapes }[col.first]
             let a = locate_view_pixel{ v, x = p.x - sh.size.x * 0.5, y = p.y - sh.size.y * 0.5 }
@@ -167,14 +167,14 @@ namespace navtool {
         }
         // The path, white, its corners ringed.
         for q in 1..path.len {
-            let a = world::to_local{ p = path[q - 1], cx, cy }
-            let b = world::to_local{ p = path[q], cx, cy }
+            let a = world::to_local{ pos = path[q - 1], cx, cy }
+            let b = world::to_local{ pos = path[q], cx, cy }
             let pa = locate_view_pixel{ v, x = a.x, y = a.y }
             let pb = locate_view_pixel{ v, x = b.x, y = b.y }
             draw_line{ c, x0 = pa.x, y0 = pa.y, x1 = pb.x, y1 = pb.y, r = 255, g = 255, b = 255, a = 1.0, width = 3 }
         }
         for p in path {
-            let a = world::to_local{ p, cx, cy }
+            let a = world::to_local{ pos = p, cx, cy }
             let pa = locate_view_pixel{ v, x = a.x, y = a.y }
             draw_ring{ c, x = pa.x, y = pa.y, radius = 4.0, r = 30, g = 30, b = 30 }
         }
@@ -194,9 +194,9 @@ namespace navtool {
         _ = all
         for j in 0..1024 {
             for i in 0..1024 {
-                let p = world::make_pos{ cx = 0, cy = 0, x = x0 + (@as(f32, i) + 0.5) / scale, y = y0 + (@as(f32, j) + 0.5) / scale, z = 0.0 }
-                let terrain = world::Terrain{ fields = navin::gather_terrain{ inp = w.inp, cx = p.cx, cy = p.cy, r = 0, out = buf[..] } }
-                let s = shade_ground{ terrain, pos = p, lo = 0.0, hi = 300.0 }
+                let pos = world::make_pos{ cx = 0, cy = 0, x = x0 + (@as(f32, i) + 0.5) / scale, y = y0 + (@as(f32, j) + 0.5) / scale, z = 0.0 }
+                let terrain = world::Terrain{ fields = navin::gather_terrain{ inp = w.inp, cx = pos.cx, cy = pos.cy, r = 0, out = buf[..] } }
+                let s = shade_ground{ terrain, pos, lo = 0.0, hi = 300.0 }
                 paint{ c, x = i, y = j, r = s[0], g = s[1], b = s[2], a = 1.0 }
             }
         }
@@ -208,24 +208,24 @@ namespace navtool {
         }
         // The cell graph: edges faint, entrances as dots.
         for e in g.edges {
-            let a = locate_world_pixel{ p = g.entrances[e.a].pos, x0, y0, scale }
-            let b = locate_world_pixel{ p = g.entrances[e.b].pos, x0, y0, scale }
+            let a = locate_world_pixel{ g.entrances[e.a].pos, x0, y0, scale }
+            let b = locate_world_pixel{ g.entrances[e.b].pos, x0, y0, scale }
             draw_line{ c, x0 = a.x, y0 = a.y, x1 = b.x, y1 = b.y, r = 40, g = 90, b = 200, a = 0.008, width = 1 }
         }
         for e in g.entrances {
-            let a = locate_world_pixel{ p = e.pos, x0, y0, scale }
+            let a = locate_world_pixel{ e.pos, x0, y0, scale }
             draw_line{ c, x0 = a.x - 1.0, y0 = a.y, x1 = a.x + 1.0, y1 = a.y, r = 30, g = 70, b = 230, a = 0.9, width = 2 }
         }
         // Roads and sites.
         for r in wg.roads {
             for k in r.first + 1..r.first + r.count {
-                let a = locate_world_pixel{ p = wg.points[k - 1], x0, y0, scale }
-                let b = locate_world_pixel{ p = wg.points[k], x0, y0, scale }
+                let a = locate_world_pixel{ pos = wg.points[k - 1], x0, y0, scale }
+                let b = locate_world_pixel{ pos = wg.points[k], x0, y0, scale }
                 draw_line{ c, x0 = a.x, y0 = a.y, x1 = b.x, y1 = b.y, r = 220, g = 30, b = 30, a = 1.0, width = 6 }
             }
         }
         for s in wg.sites {
-            let a = locate_world_pixel{ p = s.pos, x0, y0, scale }
+            let a = locate_world_pixel{ s.pos, x0, y0, scale }
             draw_ring{ c, x = a.x, y = a.y, radius = @max(s.radius * scale, 4.0), r = 255, g = 255, b = 255 }
         }
         draw_polyline{ c, points = road, x0, y0, scale, r = 40, g = 240, b = 240 }
@@ -233,20 +233,20 @@ namespace navtool {
         try save_canvas{ &fs, c, heap, dir, name = "world.png" }
     }
 
-    fn locate_world_pixel { p: world::Pos, x0: f32, y0: f32, scale: f32 } -> math::Vec2 {
-        return math::Vec2{ x = (@as(f32, p.cx) * world::CELL_SIZE + p.x - x0) * scale, y = (@as(f32, p.cy) * world::CELL_SIZE + p.y - y0) * scale }
+    fn locate_world_pixel { pos: world::Pos, x0: f32, y0: f32, scale: f32 } -> math::Vec2 {
+        return math::Vec2{ x = (@as(f32, pos.cx) * world::CELL_SIZE + pos.x - x0) * scale, y = (@as(f32, pos.cy) * world::CELL_SIZE + pos.y - y0) * scale }
     }
 
     fn draw_polyline { c: Canvas, points: []world::Pos, x0: f32, y0: f32, scale: f32, r: u8, g: u8, b: u8 } {
         for k in 1..points.len {
-            let a = locate_world_pixel{ p = points[k - 1], x0, y0, scale }
-            let bb = locate_world_pixel{ p = points[k], x0, y0, scale }
+            let a = locate_world_pixel{ pos = points[k - 1], x0, y0, scale }
+            let bb = locate_world_pixel{ pos = points[k], x0, y0, scale }
             draw_line{ c, x0 = a.x, y0 = a.y, x1 = bb.x, y1 = bb.y, r, g, b, a = 1.0, width = 2 }
         }
     }
 
-    fn with_terrain { terrain: world::Terrain, p: world::Pos } -> world::Pos {
-        return world::Pos{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, z = world::sample_height{ terrain, pos = p } }
+    fn with_terrain { terrain: world::Terrain, pos: world::Pos } -> world::Pos {
+        return world::Pos{ cx = pos.cx, cy = pos.cy, x = pos.x, y = pos.y, z = world::sample_height{ terrain, pos } }
     }
 
     // Every leg of the route refined; the whole line into `out`.
@@ -302,10 +302,10 @@ namespace navtool {
     }
 
     fn run_pictures { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, opts: navin::Options, shots: []u8 } -> !i32 {
-        let mut h = heap::new{ &mem }
+        let mut heap = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 1 << 31 }
         defer data::release_arena{ &mem, a = &recs }
-        let b = load_world{ &fs, &mem, &threads, &clock, heap = &h, recs = &recs, opts } iferr err{ error } {
+        let b = load_world{ &fs, &mem, &threads, &clock, &heap, recs = &recs, opts } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("nav: {}\n", error) }
             return 1
         }
@@ -363,8 +363,8 @@ namespace navtool {
         let to = world::Pos{ cx = redbrook.pos.cx, cy = redbrook.pos.cy, x = redbrook.pos.x, y = redbrook.pos.y, z = ground{ pos = redbrook.pos } }
         _ = try nav::find_route{ graphs, set = &empty, terrain, from, to, &route }
         try refine_whole{ &set, terrain, &route, out = &road_line }
-        let ca = nav::find_nearest{ set, terrain, pos = with_terrain{ terrain, p = world::Pos{ cx = -5, cy = -4, x = 64.0, y = 64.0, z = 0.0 } }, radius = 48.0 }
-        let cb = nav::find_nearest{ set, terrain, pos = with_terrain{ terrain, p = world::Pos{ cx = 5, cy = 3, x = 64.0, y = 64.0, z = 0.0 } }, radius = 48.0 }
+        let ca = nav::find_nearest{ set, terrain, pos = with_terrain{ terrain, pos = world::Pos{ cx = -5, cy = -4, x = 64.0, y = 64.0, z = 0.0 } }, radius = 48.0 }
+        let cb = nav::find_nearest{ set, terrain, pos = with_terrain{ terrain, pos = world::Pos{ cx = 5, cy = 3, x = 64.0, y = 64.0, z = 0.0 } }, radius = 48.0 }
         if ca is some{ value = pa } {
             if cb is some{ value = pb } {
                 _ = try nav::find_route_across{ graphs, set = &empty, terrain, from = pa.pos, to = pb.pos, &route }
