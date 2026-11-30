@@ -124,7 +124,7 @@ namespace app {
         // needs no renderer, so a script's `ui` commands and `expect ui*` build its frames headless
         // without a GPU (at --size, motion off); the window's are at its size, motion on.
         let mut ui_mem = mem
-        let screen = try gui::make{ &fonts, mem = &ui_mem }
+        let screen = try gui::make{ &fonts, &fs, content = opts.content, mem = &ui_mem }
         defer gui::free{ screen, mem = &ui_mem }
         run.ui = UiHost{ screen, width = opts.width, height = opts.height, motion = not opts.headless }
         if opts.headless and not has_shots{ run } and opts.shot == null and opts.bench == null {
@@ -142,6 +142,11 @@ namespace app {
             debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, reactive = opts.reactive,
             upload_budget = opts.upload_budget, ..
         } }
+        // The UI's pictures as this renderer's images (gui::upload_art); they go with it.
+        gui::upload_art{ screen, &r } iferr err{ error } {
+            render::destroy{ &r }
+            return error
+        }
         let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &threads, screen, &world, &sync, &trace, &run, &r, &h, opts, set, manifests, &scratch, &frames, t_start }
         render::destroy{ &r }
         let v = render::count_validation_errors{ r }
