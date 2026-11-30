@@ -1,0 +1,78 @@
+// gallery: the titles page: text in a distance-field face (plan section 2.7, "Distance fields"),
+// as a game draws a banner or a location title: one field a glyph drawn at any size, outlined,
+// glowing or shadowed, the effect changed every frame without another font. The face is the
+// host's (`Gallery.title_font`: demo_gl adds its font a second time with
+// `ui_fonts::add_sdf_face_file`); with none the page says so.
+
+use std::math as libm
+
+namespace gallery {
+    const TITLES_PAGE_TITLE: []u8 = "Titles"
+    const TITLES_PAGE_LISTED: bool = true
+
+    struct TitlesPage { outline: f32, glow: f32, size: f32 }
+
+    fn make_titles_page {} -> TitlesPage {
+        return TitlesPage{ outline = 3.0, glow = 10.0, size = 72.0 }
+    }
+
+    const TITLE_INK: ui::Color = ui::Color{ r = 250, g = 244, b = 226, a = 255 }
+    const TITLE_LINE: ui::Color = ui::Color{ r = 120, g = 36, b = 18, a = 255 }
+    const TITLE_GLOW: ui::Color = ui::Color{ r = 255, g = 176, b = 48, a = 230 }
+    const TITLE_SHADOW: ui::Color = ui::Color{ r = 0, g = 0, b = 0, a = 190 }
+    const TITLE_COOL: ui::Color = ui::Color{ r = 90, g = 190, b = 255, a = 220 }
+
+    fn show_titles_page { mut ui: ui::Ui, mut page: TitlesPage, font: ?ui::Font } {
+        let t = ui.theme
+        let column = ui::begin_column{ &ui, opts = ui::Opts{ id = "titles", box = ui::Box{ width = ui::GROW, gap = t.gap * 2.0, .. }, .. } }
+        let field = font ifnull {
+            ui::add_label{ &ui, text = "No distance-field face: the host registers one as the gallery's title font (demo_gl does).", opts = ui::Opts{ .. } }
+            ui::end{ &ui, scope = column }
+            return
+        }
+        // The look, changed every frame: the glow breathes, and the sliders set the rest.
+        let time = ui::get_time{ ui }
+        let breath = 0.5 + 0.5 * libm::sinf{ x = time * 2.4 }
+        ui::set_animating{ &ui }
+        let banner = begin_section{ &ui, id = "banner", title = "A banner: outlined, its glow breathing (one field a glyph, any size)" }
+        ui::add_text{ &ui, text = "Quest complete", box = ui::Box{ .. }, style = ui::TextStyle{ font = field, size = page.size, color = TITLE_INK,
+            effect = ui::TextEffect{ outline = page.outline, outline_color = TITLE_LINE, glow = page.glow * (0.6 + 0.4 * breath), glow_color = TITLE_GLOW, .. }, .. } }
+        ui::end{ &ui, scope = banner }
+
+        let location = begin_section{ &ui, id = "location", title = "A location title: a soft shadow, and a cool glow" }
+        ui::add_text{ &ui, text = "Dantooine", box = ui::Box{ .. }, style = ui::TextStyle{ font = field, size = 48.0, color = TITLE_INK,
+            effect = ui::TextEffect{ glow = 3.0, glow_color = TITLE_SHADOW, glow_x = 3.0, glow_y = 3.0, .. }, .. } }
+        ui::add_text{ &ui, text = "The Jedi Enclave", box = ui::Box{ .. }, style = ui::TextStyle{ font = field, size = 28.0, color = TITLE_INK,
+            effect = ui::TextEffect{ glow = 6.0, glow_color = TITLE_COOL, .. }, .. } }
+        ui::end{ &ui, scope = location }
+
+        let sizes = begin_section{ &ui, id = "sizes", title = "Sizes: the same field at 16, 24, 40 and 64" }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ align_y = ui::Align::end, gap = t.gap * 3.0, .. }, .. } }
+        let each: [4]f32 = [16.0, 24.0, 40.0, 64.0]
+        for size in each {
+            ui::add_text{ &ui, text = "Field", box = ui::Box{ .. }, style = ui::TextStyle{ font = field, size, color = t.text, .. } }
+        }
+        ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope = sizes }
+
+        let look = begin_section{ &ui, id = "look", title = "The banner's look, in logical units (an effect reaches no further than the field: 16 pixels at 64)" }
+        ui::write_fmt{ &ui, text = @fmt("Size {:.0}", page.size) }
+        show_look_slider{ &ui, id = "size", value = &page.size, range = ui::Range{ min = 24.0, max = 120.0, step = 1.0, digits = 0 } }
+        ui::write_fmt{ &ui, text = @fmt("Outline {:.1}", page.outline) }
+        show_look_slider{ &ui, id = "outline", value = &page.outline, range = ui::Range{ min = 0.0, max = 8.0, step = 0.5, digits = 1 } }
+        ui::write_fmt{ &ui, text = @fmt("Glow {:.1}", page.glow) }
+        show_look_slider{ &ui, id = "glow", value = &page.glow, range = ui::Range{ min = 0.0, max = 20.0, step = 0.5, digits = 1 } }
+        ui::end{ &ui, scope = look }
+        ui::end{ &ui, scope = column }
+    }
+
+    // A row: the text the caller formatted into the Ui, then a slider over `value`.
+    fn show_look_slider { mut ui: ui::Ui, id: []u8, mut value: f32, range: ui::Range } {
+        let t = ui.theme
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        let text = ui::take_text{ &ui }
+        ui::add_label{ &ui, text, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = t.font_size * 8.0 }, .. }, .. } }
+        _ = ui::add_slider{ &ui, label = id, value = &value, range, opts = ui::Opts{ .. } }
+        ui::end{ &ui, scope = row }
+    }
+}

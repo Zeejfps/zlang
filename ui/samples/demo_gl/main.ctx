@@ -7,7 +7,8 @@
 //
 //   --font PATH       the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows)
 //   --theme dark|light
-//   --page TITLE      the gallery page shown first (Basic; the others as their stages list them)
+//   --page TITLE      the gallery page shown first (Basic; the others as their stages list them;
+//                     Titles shows the font added a second time as a distance-field face)
 //   --scale S         device pixels a logical unit; in a window, the monitor's scale times S (default 1)
 //   --size WxH        the surface in logical units (default 1040x720)
 //   --script PATH     drive the gallery with a script (ui/test/script.ctx says how they are written),
@@ -66,8 +67,15 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts:
     }
     io::print_fmt{ &io, text = @fmt("demo_gl: font {}\n", font.path) }
     io::flush{ &io }
+    // The same file again as a distance-field face, for the titles page: mapped a second time,
+    // which costs only the pages read.
+    let titles = ui_fonts::add_sdf_face_file{ &lib, path = font.path, index = 0, sdf = ui_fonts::SdfOpts{ .. } } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("demo_gl: {} as a distance-field face: {}\n", font.path, error) }
+        io::flush{ &io }
+        return 1
+    }
     let mut log: [16384]u8
-    let code = run{ &io, &fs, &sdl, &lib, face, &heap, opts, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &fs, &sdl, &lib, face, titles, &heap, opts, log = log[..] } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("demo_gl: failed: {}\n", error) }
         match error {
             ui_gl::compile_failed{ shader, log_len } => { io::print_fmt{ &io, text = @fmt("{}:\n{}\n", shader, log[..log_len]) } }
@@ -190,7 +198,7 @@ struct Demo {
 }
 
 fn run {
-    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, mut heap: arena::Arena,
+    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, face: ui_fonts::Face, titles: ui_fonts::Face, mut heap: arena::Arena,
     opts: Options, log: []mut u8,
 } -> !i32 {
     try ui_sdl::init{ &sdl }
@@ -215,6 +223,7 @@ fn run {
     let picture = try make_picture{ &dev, &heap }
     let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
     let mut g = gallery::make_gallery{ picture }
+    g.title_font = ui_fonts::make_font{ &lib, ui = &gui, face = titles }
     g.dark = opts.dark
     if let title = opts.page {
         g.page = gallery::find_page{ title } ifnull {
