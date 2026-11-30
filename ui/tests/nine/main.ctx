@@ -1,0 +1,452 @@
+// The 9-slice tests (plan section 11.1): `ui::draw::add_nine` on a bare draw list (this file),
+// and `Box.nine`, `paint_nine`, the framed panel and the framed button through a Ui (ui.ctx).
+//
+//   kotor/tools/ctxc test ui/tests/nine                          (from anywhere)
+//   kotor/tools/ctxc test ui/tests/nine -- --update-goldens   (after an intended change: rewrites the goldens)
+//
+// The pictures are numbers only (no backend here): picture 5 is 16 by 16 texels with borders 2,
+// 3, 4 and 5 (left, top, right, bottom), every side different so a swapped side shows; picture 6
+// is 16 by 16 with borders of 4 and a middle 8 texels square. Both are drawn at 1 logical unit a
+// texel, so at scale 1 a corner is its texels in pixels, and at 1.5 each length is rounded by the
+// length rule (3 texels: 4.5, so 5; 5 texels: 7.5, so 8). Their uv are sixteenths, which the dump
+// writes exactly.
+//
+// Each property check says in its comment what wrong implementation it catches; the goldens were
+// written out from the rules and compared line by line (golden/nine-draw-*.txt, nine-ui-*.txt).
+
+use std::{Fs, Io, Mem, Test, alloc, arena, io, math as libm}
+
+const WHITE: ui::Color = ui::Color{ r = 255, g = 255, b = 255, a = 255 }
+
+fn make_uneven { edges: ui::NineFill, center: ui::NineFill } -> ui::Nine {
+    return ui::Nine{
+        region = ui::Region{ image = ui::Image{ id = 5, width = 16, height = 16 }, width = 16, height = 16, .. },
+        left = 2, top = 3, right = 4, bottom = 5, texel = 1.0, edges, center, tint = WHITE,
+    }
+}
+
+fn make_even { edges: ui::NineFill, center: ui::NineFill } -> ui::Nine {
+    return ui::Nine{
+        region = ui::Region{ image = ui::Image{ id = 6, width = 16, height = 16 }, width = 16, height = 16, .. },
+        left = 4, top = 4, right = 4, bottom = 4, texel = 1.0, edges, center, tint = WHITE,
+    }
+}
+
+// A rectangle in logical units as pixels at `s`, as a widget's paint is: its corner the nearest
+// pixel, its size its own length rounded, each on its own.
+fn make_rect { s: f32, x: f32, y: f32, w: f32, h: f32 } -> ui::Rect {
+    return ui::Rect{ x = ui::scale_position{ position = x, scale = s }, y = ui::scale_position{ position = y, scale = s }, w = ui::scale_length{ length = w, scale = s }, h = ui::scale_length{ length = h, scale = s } }
+}
+
+// An image shape's parts, or null for any other shape.
+struct Piece { rect: ui::Rect, uv: ui::Uv, tint: ui::Color, image: u32 }
+const NO_PIECE: Piece = Piece{ rect = ui::Rect{ .. }, uv = ui::Uv{ .. }, tint = WHITE, image = 0 }
+
+fn get_piece { cmd: ui::Cmd } -> ?Piece {
+    if cmd is image{ rect, image, uv, tint } { return Piece{ rect, uv, tint, image = image.id } }
+    return null
+}
+
+fn make_list { mut heap: arena::Arena, cmds: u32, width: i32, height: i32 } -> !ui::DrawList {
+    let mut list = try ui::draw::make{ realloc = arena::alloc, &heap, cmds, text = 64, clips = 8, fonts = 1 }
+    ui::draw::reset{ &list, width, height }
+    return list
+}
+
+fn write_list_golden { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, list: ui::DrawList, name: []u8 } -> ! {
+    let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
+    let scratch = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
+    let mut sink = ui_rec::make_sink{ bytes = out }
+    try ui_rec::write_list{ &sink, list = &list }
+    // the dump fit its buffer
+    @expect(&t, sink.lost == 0)
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch })
+}
+
+// ---- the goldens
+
+// Four nines, each declared in logical units and drawn at `s`: picture 5 stretched over 40 by 30;
+// picture 6 with tiled edges and centre over 30 by 20, so the last tile each way is cut; picture 6
+// over 7 by 5, smaller than its corners; and picture 6 hollow (no centre) over 20 by 20.
+fn build_scenes { mut list: ui::DrawList, s: f32 } {
+    let stretched = ui::scale_nine{ nine = make_uneven{ edges = ui::NineFill::stretch, center = ui::NineFill::stretch }, scale = s }
+    ui::draw::add_nine{ &list, rect = make_rect{ s, x = 10.0, y = 10.0, w = 40.0, h = 30.0 }, nine = stretched, clip = 0 }
+    let tiled = ui::scale_nine{ nine = make_even{ edges = ui::NineFill::tile, center = ui::NineFill::tile }, scale = s }
+    ui::draw::add_nine{ &list, rect = make_rect{ s, x = 60.0, y = 10.0, w = 30.0, h = 20.0 }, nine = tiled, clip = 0 }
+    let even = ui::scale_nine{ nine = make_even{ edges = ui::NineFill::stretch, center = ui::NineFill::stretch }, scale = s }
+    ui::draw::add_nine{ &list, rect = make_rect{ s, x = 100.0, y = 10.0, w = 7.0, h = 5.0 }, nine = even, clip = 0 }
+    let hollow = ui::scale_nine{ nine = make_even{ edges = ui::NineFill::stretch, center = ui::NineFill::none }, scale = s }
+    ui::draw::add_nine{ &list, rect = make_rect{ s, x = 120.0, y = 10.0, w = 20.0, h = 20.0 }, nine = hollow, clip = 0 }
+}
+
+fn record_scenes { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, s: f32, name: []u8 } -> ! {
+    let mut list = try make_list{ &heap, cmds = 256, width = ui::round_pixels{ v = 160.0 * s }, height = ui::round_pixels{ v = 60.0 * s } }
+    build_scenes{ &list, s }
+    // every piece fit and none was dropped
+    @expect(&t, list.dropped == 0)
+    try write_list_golden{ &io, &fs, &t, &heap, list, name }
+}
+
+#test
+fn draws_the_four_kinds_as_the_golden_at_scale_1 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try record_scenes{ &io, &fs, &t, &heap, s = 1.0, name = "nine-draw-1" }
+}
+
+#test
+fn draws_the_four_kinds_as_the_golden_at_scale_1_5 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try record_scenes{ &io, &fs, &t, &heap, s = 1.5, name = "nine-draw-1.5" }
+}
+
+// ---- the pixel properties
+
+// Whether the image shapes of `list` cover `rect` exactly: every pixel of it once, none outside
+// it. `grid` is a 64 by 64 count, `rect` lies inside it.
+fn is_covered_once { list: ui::DrawList, rect: ui::Rect, grid: []mut u8 } -> bool {
+    for &g in grid { g = 0 }
+    for i in 0..@as(usize, list.count) {
+        let p = get_piece{ cmd = list.cmds[i] } ifnull { return false }
+        if p.rect.w <= 0 or p.rect.h <= 0 or p.rect.x < 0 or p.rect.y < 0 or p.rect.x + p.rect.w > 64 or p.rect.y + p.rect.h > 64 { return false }
+        for y in p.rect.y..p.rect.y + p.rect.h {
+            for x in p.rect.x..p.rect.x + p.rect.w {
+                let at = y * 64 + x
+                if grid[at] == 255 { return false }
+                grid[at] = grid[at] + 1
+            }
+        }
+    }
+    for y in 0..64 {
+        for x in 0..64 {
+            let inside = x >= rect.x and x < rect.x + rect.w and y >= rect.y and y < rect.y + rect.h
+            let want: u8 = if inside { 1 } else { 0 }
+            if grid[y * 64 + x] != want { return false }
+        }
+    }
+    return true
+}
+
+// Every size from 0 by 0 to 40 by 40, at four scales, both pictures, every way of filling the
+// edges and the centre: the pieces cover the rectangle exactly. It catches a gap or an overlap
+// between bands (an edge that starts a pixel off its corner), a last tile drawn whole and running
+// into the far corner, corners shrunk both rounded up (an overlap) or both down (a gap), a piece
+// drawn outside the rectangle, and a piece of no size added.
+#test
+fn covers_every_pixel_once_at_every_size { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut list = try make_list{ &heap, cmds = 1024, width = 64, height = 64 }
+    let grid = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 64 * 64 }
+    let scales: [4]f32 = [1.0, 1.25, 1.5, 2.0]
+    let fills: [2]ui::NineFill = [ui::NineFill::stretch, ui::NineFill::tile]
+    let mut cases: u32 = 0
+    let mut bad: u32 = 0
+    for s in scales {
+        for edges in fills {
+            for center in fills {
+                for uneven in [false, true] {
+                    let nine = if uneven { make_uneven{ edges, center } } else { make_even{ edges, center } }
+                    let px = ui::scale_nine{ nine, scale = s }
+                    for w in 0..41 {
+                        for h in 0..41 {
+                            ui::draw::reset{ &list, width = 64, height = 64 }
+                            let rect = ui::Rect{ x = 3, y = 2, w, h }
+                            ui::draw::add_nine{ &list, rect, nine = px, clip = 0 }
+                            cases = cases + 1
+                            if not is_covered_once{ list, rect, grid } or list.dropped != 0 {
+                                if bad == 0 {
+                                    io::print_fmt{ &io, text = @fmt("first gap or overlap: scale {} edges {} center {} uneven {} size {}x{}\n", s, @as(u8, edges), @as(u8, center), uneven, w, h) }
+                                }
+                                bad = bad + 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // every case was tried
+    @expect(&t, cases == 4 * 2 * 2 * 2 * 41 * 41)
+    // in every case the pieces covered the rectangle exactly (the first one that did not is printed)
+    @expect(&t, bad == 0)
+}
+
+// The piece whose rectangle starts at (x, y), or null.
+fn find_piece_at { list: ui::DrawList, x: i32, y: i32 } -> ?Piece {
+    for i in 0..@as(usize, list.count) {
+        let p = get_piece{ cmd = list.cmds[i] } ifnull { continue }
+        if p.rect.x == x and p.rect.y == y { return p }
+    }
+    return null
+}
+
+// At every size that holds them, the four corners are their pixels exactly, at the rectangle's
+// four corners, showing their part of the picture. It catches corners scaled with the rectangle
+// (a plain stretched image), sides swapped (left's width on the right), and a corner's uv taken
+// from the wrong border.
+#test
+fn keeps_the_corners_fixed_at_every_size { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut list = try make_list{ &heap, cmds = 64, width = 200, height = 200 }
+    // Picture 5 at 1.5: corners 3 (2 texels), 5 (3), 6 (4) and 8 (5) pixels.
+    let px = ui::scale_nine{ nine = make_uneven{ edges = ui::NineFill::stretch, center = ui::NineFill::stretch }, scale = 1.5 }
+    // the borders are the length rule's pixels of 2, 3, 4 and 5 units at 1.5
+    @expect(&t, px.border == ui::Sides{ top = 5, right = 6, bottom = 8, left = 3 })
+    let mut bad: u32 = 0
+    for w in 9..120 {
+        for h in 13..90 {
+            ui::draw::reset{ &list, width = 200, height = 200 }
+            ui::draw::add_nine{ &list, rect = ui::Rect{ x = 7, y = 11, w, h }, nine = px, clip = 0 }
+            let tl = find_piece_at{ list, x = 7, y = 11 } ifnull NO_PIECE
+            let tr = find_piece_at{ list, x = 7 + w - 6, y = 11 } ifnull NO_PIECE
+            let bl = find_piece_at{ list, x = 7, y = 11 + h - 8 } ifnull NO_PIECE
+            let br = find_piece_at{ list, x = 7 + w - 6, y = 11 + h - 8 } ifnull NO_PIECE
+            let ok = tl.rect == ui::Rect{ x = 7, y = 11, w = 3, h = 5 } and tl.uv == ui::Uv{ u0 = 0.0, v0 = 0.0, u1 = 0.125, v1 = 0.1875 }
+                and tr.rect == ui::Rect{ x = 7 + w - 6, y = 11, w = 6, h = 5 } and tr.uv == ui::Uv{ u0 = 0.75, v0 = 0.0, u1 = 1.0, v1 = 0.1875 }
+                and bl.rect == ui::Rect{ x = 7, y = 11 + h - 8, w = 3, h = 8 } and bl.uv == ui::Uv{ u0 = 0.0, v0 = 0.6875, u1 = 0.125, v1 = 1.0 }
+                and br.rect == ui::Rect{ x = 7 + w - 6, y = 11 + h - 8, w = 6, h = 8 } and br.uv == ui::Uv{ u0 = 0.75, v0 = 0.6875, u1 = 1.0, v1 = 1.0 }
+            if not ok {
+                if bad == 0 { io::print_fmt{ &io, text = @fmt("first wrong corner at size {}x{}\n", w, h) } }
+                bad = bad + 1
+            }
+        }
+    }
+    // at every size the four corners were exactly their pixels and their part of the picture
+    @expect(&t, bad == 0)
+}
+
+// The same nine at sixty-four positions a pixel apart draws the same pieces moved by exactly the
+// offset: no piece's size depends on where the rectangle stands. It catches an edge worked out
+// from absolute coordinates (rounding x * scale, or tiling from the surface's origin instead of
+// the corner).
+#test
+fn draws_the_same_pieces_at_every_position { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut base = try make_list{ &heap, cmds = 128, width = 100, height = 100 }
+    let mut moved = try make_list{ &heap, cmds = 128, width = 100, height = 100 }
+    let px = ui::scale_nine{ nine = make_uneven{ edges = ui::NineFill::tile, center = ui::NineFill::tile }, scale = 1.5 }
+    ui::draw::add_nine{ list = &base, rect = ui::Rect{ x = 0, y = 0, w = 37, h = 41 }, nine = px, clip = 0 }
+    let mut bad: u32 = 0
+    for dy in 0..8 {
+        for dx in 0..8 {
+            ui::draw::reset{ list = &moved, width = 100, height = 100 }
+            ui::draw::add_nine{ list = &moved, rect = ui::Rect{ x = dx, y = dy, w = 37, h = 41 }, nine = px, clip = 0 }
+            if moved.count != base.count { bad = bad + 1 }
+            for i in 0..@as(usize, ui::pick_min_u32{ a = moved.count, b = base.count }) {
+                let a = get_piece{ cmd = base.cmds[i] } ifnull { continue }
+                let b = get_piece{ cmd = moved.cmds[i] } ifnull { continue }
+                let shifted = ui::Rect{ x = a.rect.x + dx, y = a.rect.y + dy, w = a.rect.w, h = a.rect.h }
+                if b.rect != shifted or b.uv != a.uv { bad = bad + 1 }
+            }
+        }
+    }
+    // the tiled nine has pieces to compare
+    @expect(&t, base.count > 9)
+    // at every offset every piece is the first one's moved by the offset, with the same uv
+    @expect(&t, bad == 0)
+}
+
+// A rectangle smaller than its corners shrinks them to their shares, the left and the top one
+// rounded up. It catches both shares rounded down (a pixel gap), both up (a pixel drawn twice),
+// and the odd pixel given to the last corner instead of the first.
+#test
+fn shrinks_the_corners_giving_the_odd_pixel_to_the_first { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    // Spans, on their own: 8 and 8 in 15 is 8 and 7; in 1 is 1 and 0; 2 and 4 in 3 is 1 and 2.
+    @expect(&t, ui::split_nine_span{ size = 15, first = 8, last = 8 } == ui::NineSpan{ first = 8, last = 7 })
+    @expect(&t, ui::split_nine_span{ size = 1, first = 8, last = 8 } == ui::NineSpan{ first = 1, last = 0 })
+    @expect(&t, ui::split_nine_span{ size = 3, first = 2, last = 4 } == ui::NineSpan{ first = 1, last = 2 })
+    // corners that fit are kept as they are
+    @expect(&t, ui::split_nine_span{ size = 16, first = 8, last = 8 } == ui::NineSpan{ first = 8, last = 8 })
+    // the largest corners share a small span without overflow: 5 of 10^9 + 10^9 is 3 and 2
+    @expect(&t, ui::split_nine_span{ size = 5, first = 2147483647, last = 2147483647 } == ui::NineSpan{ first = 3, last = 2 })
+
+    // Picture 6 at scale 1 (corners of 4) over 7 by 5: four corners, 4 and 3 across, 3 and 2 down.
+    let mut list = try make_list{ &heap, cmds = 16, width = 20, height = 20 }
+    let px = ui::scale_nine{ nine = make_even{ edges = ui::NineFill::stretch, center = ui::NineFill::stretch }, scale = 1.0 }
+    ui::draw::add_nine{ &list, rect = ui::Rect{ x = 0, y = 0, w = 7, h = 5 }, nine = px, clip = 0 }
+    // only the four corners are drawn: the middle has no pixels
+    @require(&t, list.count == 4)
+    let a = get_piece{ cmd = list.cmds[0] } ifnull { return }
+    let b = get_piece{ cmd = list.cmds[1] } ifnull { return }
+    let c = get_piece{ cmd = list.cmds[2] } ifnull { return }
+    let d = get_piece{ cmd = list.cmds[3] } ifnull { return }
+    @expect(&t, a.rect == ui::Rect{ x = 0, y = 0, w = 4, h = 3 })
+    @expect(&t, b.rect == ui::Rect{ x = 4, y = 0, w = 3, h = 3 })
+    @expect(&t, c.rect == ui::Rect{ x = 0, y = 3, w = 4, h = 2 })
+    @expect(&t, d.rect == ui::Rect{ x = 4, y = 3, w = 3, h = 2 })
+    // a shrunk corner shows its whole part of the picture, squeezed
+    @expect(&t, d.uv == ui::Uv{ u0 = 0.75, v0 = 0.75, u1 = 1.0, v1 = 1.0 })
+}
+
+// Tiles are whole pixels from the corner they start at, and the last one is cut by its uv. Picture
+// 6 at scale 1 has 8-pixel tiles; over 30 by 20 the top edge is 22 long, so tiles of 8, 8 and 6,
+// and the left edge 12 high, so 8 and 4. It catches the last tile drawn whole (over the corner),
+// cut in its rectangle but not its uv (the picture squeezed), and tiles stretched to share the
+// length evenly.
+#test
+fn cuts_the_last_tile_by_its_uv { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut list = try make_list{ &heap, cmds = 64, width = 40, height = 40 }
+    let px = ui::scale_nine{ nine = make_even{ edges = ui::NineFill::tile, center = ui::NineFill::none }, scale = 1.0 }
+    // picture 6's middle, 8 texels, is an 8-pixel tile at scale 1
+    @expect(&t, px.tile_w == 8 and px.tile_h == 8)
+    ui::draw::add_nine{ &list, rect = ui::Rect{ x = 0, y = 0, w = 30, h = 20 }, nine = px, clip = 0 }
+    // four corners, three tiles on the top and the bottom, two down each side
+    @require(&t, list.count == 14)
+    // In row-major order: the top-left corner, then the top edge's tiles.
+    let first = get_piece{ cmd = list.cmds[1] } ifnull { return }
+    let last = get_piece{ cmd = list.cmds[3] } ifnull { return }
+    @expect(&t, first.rect == ui::Rect{ x = 4, y = 0, w = 8, h = 4 })
+    @expect(&t, first.uv == ui::Uv{ u0 = 0.25, v0 = 0.0, u1 = 0.75, v1 = 0.25 })
+    // the last tile is the 6 pixels left, and shows 6 of the tile's 8 texels: u from 0.25 to 0.625
+    @expect(&t, last.rect == ui::Rect{ x = 20, y = 0, w = 6, h = 4 })
+    @expect(&t, last.uv == ui::Uv{ u0 = 0.25, v0 = 0.0, u1 = 0.625, v1 = 0.25 })
+    // Down the left: after the top row (corner, 3 tiles, corner), 8 then the 4 left, v to 0.5.
+    let down = get_piece{ cmd = list.cmds[6] } ifnull { return }
+    @expect(&t, down.rect == ui::Rect{ x = 0, y = 12, w = 4, h = 4 })
+    @expect(&t, down.uv == ui::Uv{ u0 = 0.0, v0 = 0.25, u1 = 0.25, v1 = 0.5 })
+}
+
+// What draws nothing and what must not panic: no area, no picture, a texel size or a scale that is
+// no positive number, i32's extremes, borders outside the picture, a clip that names no entry. A
+// nine that panics fails the test, so each line also checks that sums and conversions are held.
+#test
+fn draws_nothing_for_the_extremes { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut list = try make_list{ &heap, cmds = 64, width = 100, height = 100 }
+    let nine = make_even{ edges = ui::NineFill::tile, center = ui::NineFill::tile }
+    let px = ui::scale_nine{ nine, scale = 1.0 }
+    let max = 2147483647
+    let min = -2147483647 - 1
+    let sizes: [6]ui::Rect = [
+        ui::Rect{ x = 10, y = 10, w = 0, h = 20 }, ui::Rect{ x = 10, y = 10, w = 20, h = 0 },
+        ui::Rect{ x = 10, y = 10, w = -5, h = 20 }, ui::Rect{ x = 10, y = 10, w = 20, h = min },
+        ui::Rect{ x = max, y = max, w = max, h = max }, ui::Rect{ x = min, y = min, w = 20, h = 20 },
+    ]
+    for r in sizes {
+        ui::draw::add_nine{ &list, rect = r, nine = px, clip = 0 }
+    }
+    // no area, or lying wholly off the surface: nothing, and nothing dropped
+    @expect(&t, list.count == 0 and list.dropped == 0)
+
+    let mut empty = nine
+    empty.region.width = 0
+    ui::draw::add_nine{ &list, rect = ui::Rect{ x = 0, y = 0, w = 50, h = 50 }, nine = ui::scale_nine{ nine = empty, scale = 1.0 }, clip = 0 }
+    empty.region.width = 16
+    empty.region.height = -3
+    ui::draw::add_nine{ &list, rect = ui::Rect{ x = 0, y = 0, w = 50, h = 50 }, nine = ui::scale_nine{ nine = empty, scale = 1.0 }, clip = 0 }
+    // a picture with no texels draws nothing
+    @expect(&t, list.count == 0)
+
+    let nan = libm::NAN_F32
+    let bad_scales: [4]f32 = [0.0, -1.0, nan, -libm::INF_F32]
+    for s in bad_scales {
+        ui::draw::add_nine{ &list, rect = ui::Rect{ x = 0, y = 0, w = 50, h = 50 }, nine = ui::scale_nine{ nine, scale = s }, clip = 0 }
+    }
+    let mut no_texel = nine
+    for texel in bad_scales {
+        no_texel.texel = texel
+        ui::draw::add_nine{ &list, rect = ui::Rect{ x = 0, y = 0, w = 50, h = 50 }, nine = ui::scale_nine{ nine = no_texel, scale = 1.0 }, clip = 0 }
+        // a texel size that is no positive number gives no padding either
+        @expect(&t, ui::get_nine_insets{ nine = no_texel } == ui::Insets{ .. })
+    }
+    // a scale or a texel size of 0, below 0 or NaN draws nothing
+    @expect(&t, list.count == 0 and list.dropped == 0)
+
+    // An endless texel size: every corner and tile held at MAX_PIXELS, the corners shrunk to
+    // halves of 50, and no middle: four corners.
+    no_texel.texel = libm::INF_F32
+    let huge = ui::scale_nine{ nine = no_texel, scale = 1.0 }
+    @expect(&t, huge.border.left == ui::MAX_PIXELS and huge.tile_w == ui::MAX_PIXELS)
+    ui::draw::add_nine{ &list, rect = ui::Rect{ x = 0, y = 0, w = 50, h = 50 }, nine = huge, clip = 0 }
+    @expect(&t, list.count == 4)
+
+    // Borders past the picture are held inside it: 100 and 100 of 16 are 16 and 0, so the
+    // picture has no middle across and no right column; -7 is 0, so it has no top row. Left: the
+    // left edge, 26 high in tiles of 12 (12, 12 and 2), and the bottom-left corner.
+    ui::draw::reset{ &list, width = 100, height = 100 }
+    let mut wide = nine
+    wide.left = 100
+    wide.right = 100
+    wide.top = -7
+    ui::draw::add_nine{ &list, rect = ui::Rect{ x = 0, y = 0, w = 30, h = 30 }, nine = ui::scale_nine{ nine = wide, scale = 1.0 }, clip = 0 }
+    @expect(&t, list.count == 4)
+
+    // A picture with no texels between its borders (8 by 8, borders of 4) has only corners.
+    ui::draw::reset{ &list, width = 100, height = 100 }
+    let mut corners = nine
+    corners.region.width = 8
+    corners.region.height = 8
+    ui::draw::add_nine{ &list, rect = ui::Rect{ x = 0, y = 0, w = 20, h = 20 }, nine = ui::scale_nine{ nine = corners, scale = 1.0 }, clip = 0 }
+    @expect(&t, list.count == 4)
+
+    // A clip index that names no entry drops the nine and counts it once.
+    ui::draw::reset{ &list, width = 100, height = 100 }
+    ui::draw::add_nine{ &list, rect = ui::Rect{ x = 0, y = 0, w = 20, h = 20 }, nine = px, clip = 9 }
+    @expect(&t, list.count == 0 and list.dropped == 1)
+}
+
+// A tiled nine far larger than the surface adds the tiles that show and no more, and counts those
+// that do not fit the list. The rectangle runs 10^9 pixels each way from -5 * 10^8, so only its
+// centre shows: picture 6's 8-pixel tiles start 4 pixels left of the surface, 13 across and 13
+// down. It catches a loop over every tile (10^16 of them: the test would not end), positions
+// summed in i32 (a panic), and drops not counted.
+#test
+fn culls_tiles_off_the_clip_and_counts_what_does_not_fit { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let far = ui::Rect{ x = -500000000, y = -500000000, w = 2147483647, h = 2147483647 }
+    let px = ui::scale_nine{ nine = make_even{ edges = ui::NineFill::tile, center = ui::NineFill::tile }, scale = 1.0 }
+    let mut roomy = try make_list{ &heap, cmds = 256, width = 100, height = 100 }
+    ui::draw::add_nine{ list = &roomy, rect = far, nine = px, clip = 0 }
+    // 13 by 13 centre tiles, nothing else on the surface
+    @expect(&t, roomy.count == 169 and roomy.dropped == 0)
+    let first = get_piece{ cmd = roomy.cmds[0] } ifnull { return }
+    // the first tile starts 4 pixels before the surface, on the tiling that starts at the corner
+    @expect(&t, first.rect == ui::Rect{ x = -4, y = -4, w = 8, h = 8 })
+
+    let mut tight = try make_list{ &heap, cmds = 64, width = 100, height = 100 }
+    ui::draw::add_nine{ list = &tight, rect = far, nine = px, clip = 0 }
+    // 64 fit, and the other 105 are counted
+    @expect(&t, tight.count == 64 and tight.dropped == 105)
+
+    // A 3 by 3 picture with borders of 1 tiles by single pixels: 10000 show, 64 fit.
+    let mut dots = make_even{ edges = ui::NineFill::tile, center = ui::NineFill::tile }
+    dots.region = ui::Region{ image = ui::Image{ id = 6, width = 3, height = 3 }, width = 3, height = 3, .. }
+    dots.left = 1
+    dots.top = 1
+    dots.right = 1
+    dots.bottom = 1
+    ui::draw::reset{ list = &tight, width = 100, height = 100 }
+    ui::draw::add_nine{ list = &tight, rect = far, nine = ui::scale_nine{ nine = dots, scale = 1.0 }, clip = 0 }
+    @expect(&t, tight.count == 64 and tight.dropped == 10000 - 64)
+
+    // A clip of its own cuts the tiles too: a clip 10 by 10 at (20, 20) meets 2 by 2 of them.
+    let mut clipped = try make_list{ &heap, cmds = 64, width = 100, height = 100 }
+    let k = ui::draw::add_clip{ list = &clipped, clip = ui::Clip{ rect = ui::Rect{ x = 20, y = 20, w = 10, h = 10 }, .. } } ifnull 0
+    ui::draw::add_nine{ list = &clipped, rect = far, nine = px, clip = k }
+    @expect(&t, k == 1 and clipped.count == 4)
+}
+
+// The corners and tiles follow the length rule at every scale: 4 texels at a unit a texel are 4,
+// 5, 6, 7 and 8 pixels at 1, 1.25, 1.5, 1.75 and 2, the 8-texel middle 8, 10, 12, 14 and 16; and
+// the padding `get_nine_insets` gives becomes the same pixels as the corner. It catches a texel
+// rounded to whole pixels first (4 times round(1.25) is 4, not 5) and a padding that misses the
+// corner by a pixel.
+#test
+fn scales_the_corners_by_the_length_rule { mut t: Test } {
+    let nine = make_even{ edges = ui::NineFill::tile, center = ui::NineFill::tile }
+    let scales: [5]f32 = [1.0, 1.25, 1.5, 1.75, 2.0]
+    let corners: [5]i32 = [4, 5, 6, 7, 8]
+    let tiles: [5]i32 = [8, 10, 12, 14, 16]
+    for s at i in scales {
+        let px = ui::scale_nine{ nine, scale = s }
+        @expect(&t, px.border == ui::stroke{ width = corners[i] })
+        @expect(&t, px.tile_w == tiles[i] and px.tile_h == tiles[i])
+        let pad = ui::get_nine_insets{ nine }
+        @expect(&t, ui::scale_length{ length = pad.left, scale = s } == px.border.left)
+    }
+    // Half a unit a texel: 2 texels of picture 5 are 1 unit, 3 are 1.5 units (2 pixels at scale 1).
+    let mut half = make_uneven{ edges = ui::NineFill::stretch, center = ui::NineFill::stretch }
+    half.texel = 0.5
+    @expect(&t, ui::scale_nine{ nine = half, scale = 1.0 }.border == ui::Sides{ top = 2, right = 2, bottom = 3, left = 1 })
+}
