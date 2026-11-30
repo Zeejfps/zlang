@@ -1161,7 +1161,7 @@ fi
 # The UI (UI_STATUS.md; README.md, Tests): the Vulkan ui pass against ui/'s OpenGL backend, the
 # game's UI driven by widget path, and its motion. Each file prints its own PASS and FAIL lines,
 # runs a known-bad control a line, and takes about a minute (short scripts from a state: no walks).
-for ui_test in backend drive motion; do
+for ui_test in backend drive motion cache; do
     bash "$tests/ui/$ui_test.sh" || failed=1
 done
 
