@@ -1,0 +1,412 @@
+// Routes (README.md, Routes): top-down HPA* (PLAN.md, Navigation). `find_route` plans at once on
+// the world graph (roads) and the cell graph (across country) and keeps the faster; the route is
+// legs of coarse lines (road pieces, cell crossings). `refine_leg` replaces one leg's line with
+// its navmesh path, on request, near the actor. `locate_on_route` says where a Data-level
+// traveller is at a time: on the route's lines, never off them, on the ground. `snap_on_promotion`
+// puts that point on the navmesh.
+//
+//   var route = nav::new_route{ heap }
+//   let s = try nav::find_route{ graphs, &set, terrain, from, to, &route }
+//   let p = nav::locate_on_route{ route, time, ground }
+//   _ = try nav::refine_leg{ &route, leg = nav::find_leg{ route, time }, &set, terrain }
+//   let stand = nav::snap_on_promotion{ set, terrain, route, time, ground, radius = 8.0 }
+
+use std::{heap, list, math as libm}
+
+namespace nav {
+    enum LegKind: u8 { road, cross }
+
+    // A road piece is at most this long (so a refinement's A* stays within a cell or two).
+    const ROAD_PIECE: f32 = 32.0
+
+    // A leg: from t0 to t1 seconds along its line, points[first .. first + count] (count >= 2),
+    // `length` meters long. `road` for a road piece, NONE across country.
+    struct Leg { kind: LegKind, road: u32, t0: f64, t1: f64, first: u32, count: u32, length: f32, refined: bool }
+
+    struct Route {
+        heap: *mut heap::Heap,
+        legs: list::List(Leg, heap::Heap),
+        points: list::List(world::Pos, heap::Heap),
+        time: f64,
+        found: bool,
+        by_road: bool,
+        from: world::Pos,               // the route's ends as asked
+        to: world::Pos,
+    }
+
+    struct Graphs { cells: CellGraph, world: WorldGraph }
+
+    fn new_route { heap: *mut heap::Heap } -> Route {
+        let zero = world::Pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0 }
+        return Route{ heap, legs = list::new(Leg){ realloc = heap::alloc, heap }, points = list::new(world::Pos){ realloc = heap::alloc, heap }, time = 0.0, found = false, by_road = false, from = zero, to = zero }
+    }
+
+    fn free_route { mut route: Route } {
+        list::free{ list = &route.legs }
+        list::free{ list = &route.points }
+    }
+
+    fn clear_route { mut route: Route } {
+        list::clear{ list = &route.legs }
+        list::clear{ list = &route.points }
+        route.time = 0.0
+        route.found = false
+        route.by_road = false
+    }
+
+    fn measure_line { points: []world::Pos } -> f32 {
+        let mut s: f32 = 0.0
+        for k in 1..points.len { s = s + world::measure_distance{ a = flatten_pos{ p = points[k - 1] }, b = flatten_pos{ p = points[k] } } }
+        return s
+    }
+
+    // Appends a leg over `line`, `seconds` long (none for a line shorter than a centimetre: a
+    // route that starts on a road has no leg onto it).
+    fn add_leg { mut route: Route, kind: LegKind, road: u32, line: []world::Pos, seconds: f64 } -> ! {
+        if line.len < 2 or measure_line{ points = line } < 0.01 { return }
+        let first = @as(u32, list::items{ list = route.points }.len)
+        for p in line { try list::push{ list = &route.points, item = p } }
+        try list::push{ list = &route.legs, item = Leg{
+            kind, road, t0 = route.time, t1 = route.time + seconds, first, count = @as(u32, line.len), length = measure_line{ points = line }, refined = false,
+        } }
+        route.time = route.time + seconds
+    }
+
+    // A cell-graph route from `from` to `to` (cost in meters), its entrances into `out`.
+    struct CrossPlan { found: bool, cost: f32, expanded: u32 }
+
+    fn plan_crossing {
+        graphs: Graphs, mut set: TileSet, terrain: world::Terrain, from: world::Pos, to: world::Pos, mut out: list::List(u32, heap::Heap),
+    } -> !CrossPlan {
+        let heap = set.heap
+        let ea = try make_slice(u32){ count = 256, heap }
+        defer free_slice(u32){ s = ea, heap }
+        let ca = try make_slice(f32){ count = 256, heap }
+        defer free_slice(f32){ s = ca, heap }
+        let eb = try make_slice(u32){ count = 256, heap }
+        defer free_slice(u32){ s = eb, heap }
+        let cb = try make_slice(f32){ count = 256, heap }
+        defer free_slice(f32){ s = cb, heap }
+        let a = try attach_point{ &set, terrain, g = graphs.cells, pos = from, ents = ea, costs = ca }
+        let b = try attach_point{ &set, terrain, g = graphs.cells, pos = to, ents = eb, costs = cb }
+        let pa = world::normalize_pos{ p = from }
+        let pb = world::normalize_pos{ p = to }
+        let mut direct: f32 = -1.0
+        if pa.cx == pb.cx and pa.cy == pb.cy {
+            direct = try measure_direct{ &set, terrain, from = pa, to = pb }
+        }
+        let r = try search_cell_graph{ g = graphs.cells, from = a, to = b, direct, &out, heap }
+        return CrossPlan{ found = r.found, cost = r.cost, expanded = r.expanded }
+    }
+
+    // In one cell: the navmesh length when its tile is loaded (-1 when not connected), else the
+    // straight line times DETOUR.
+    fn measure_direct { mut set: TileSet, terrain: world::Terrain, from: world::Pos, to: world::Pos } -> !f32 {
+        if find_tile{ set, cx = from.cx, cy = from.cy } is some{ value = k } {
+            let a = find_nearest{ set, terrain, pos = from, radius = 4.0 }
+            let b = find_nearest{ set, terrain, pos = to, radius = 4.0 }
+            if a is some{ value = na } {
+                if b is some{ value = nb } {
+                    if na.poly.tile == k and nb.poly.tile == k {
+                        let t = get_tile{ set, k }.tile
+                        let la = world::to_local{ p = na.pos, cx = t.cx, cy = t.cy }
+                        let lb = world::to_local{ p = nb.pos, cx = t.cx, cy = t.cy }
+                        let targets: [1]u32 = [nb.poly.rect]
+                        let points: [1]math::Vec2 = [math::Vec2{ x = lb.x, y = lb.y }]
+                        let mut costs: [1]f32 = [0.0]
+                        try measure_paths_from{ &set, k, start = na.poly.rect, from = math::Vec2{ x = la.x, y = la.y }, targets = targets[..], points = points[..], costs = costs[..] }
+                        return costs[0]
+                    }
+                }
+            }
+        }
+        return world::measure_distance{ a = from, b = to } * DETOUR
+    }
+
+    // Cross legs along a crossing: from, each entrance, to; one leg per cell crossed, each its
+    // share of `seconds` by its straight length.
+    fn add_crossing_legs { mut route: Route, graphs: Graphs, from: world::Pos, to: world::Pos, entrances: []u32, seconds: f64 } -> ! {
+        let mut pts = list::new(world::Pos){ realloc = heap::alloc, heap = route.heap }
+        defer list::free{ list = &pts }
+        try list::push{ list = &pts, item = from }
+        for e in entrances { try list::push{ list = &pts, item = graphs.cells.entrances[e].pos } }
+        try list::push{ list = &pts, item = to }
+        let ps = list::items{ list = pts }
+        let total = measure_line{ points = ps }
+        for k in 1..ps.len {
+            let piece = world::measure_distance{ a = flatten_pos{ p = ps[k - 1] }, b = flatten_pos{ p = ps[k] } }
+            let share = if total > 0.0 { @as(f64, piece / total) } else { 1.0 / @as(f64, ps.len - 1) }
+            try add_leg{ &route, kind = LegKind::cross, road = NONE, line = ps[k - 1..k + 1], seconds = seconds * share }
+        }
+    }
+
+    // A road stretch: road `road` from `a` to `b` meters along it (b < a: walked backwards), as
+    // legs of at most ROAD_PIECE meters.
+    fn add_road_legs { mut route: Route, w: WorldGraph, road: u32, a: f32, b: f32 } -> ! {
+        let r = w.roads[road]
+        let total = libm::fabsf{ x = b - a }
+        if total <= 0.0 { return }
+        let pieces = @as(u32, libm::ceilf{ x = total / ROAD_PIECE })
+        let mut line = list::new(world::Pos){ realloc = heap::alloc, heap = route.heap }
+        defer list::free{ list = &line }
+        for q in 0..pieces {
+            let s0 = a + (b - a) * (@as(f32, q) / @as(f32, pieces))
+            let s1 = a + (b - a) * (@as(f32, q + 1) / @as(f32, pieces))
+            list::clear{ list = &line }
+            try list::push{ list = &line, item = locate_along{ w, road, s = s0 } }
+            // The road's own points strictly between s0 and s1, in walking order.
+            let lo = @min(s0, s1)
+            let hi = @max(s0, s1)
+            if s1 >= s0 {
+                for k in r.first..r.first + r.count { if w.along[k] > lo and w.along[k] < hi { try list::push{ list = &line, item = w.points[k] } } }
+            } else {
+                let mut k = r.first + r.count
+                while k > r.first {
+                    k = k - 1
+                    if w.along[k] > lo and w.along[k] < hi { try list::push{ list = &line, item = w.points[k] } }
+                }
+            }
+            try list::push{ list = &line, item = locate_along{ w, road, s = s1 } }
+            try add_leg{ &route, kind = LegKind::road, road, line = list::items{ list = line }, seconds = @as(f64, (hi - lo) / ROAD_SPEED) }
+        }
+    }
+
+    // The point `s` meters along road `road`.
+    fn locate_along { w: WorldGraph, road: u32, s: f32 } -> world::Pos {
+        let r = w.roads[road]
+        let last = r.first + r.count - 1
+        if s <= 0.0 { return w.points[r.first] }
+        for k in r.first..last {
+            if w.along[k + 1] >= s {
+                let seg = w.along[k + 1] - w.along[k]
+                let t = if seg > 0.0 { (s - w.along[k]) / seg } else { 0.0 }
+                let d = world::delta_pos{ a = w.points[k + 1], b = w.points[k] }
+                return world::offset_pos{ p = w.points[k], d = math::vec3::scale{ v = d, s = t } }
+            }
+        }
+        return w.points[last]
+    }
+
+    // One road traversed: road `road` from `a` to `b` meters along it.
+    struct RoadStep { road: u32, a: f32, b: f32 }
+
+    // Roads from road point `ea` to road point `eb` (Dijkstra over the sites; both ends may lie
+    // inside a road): the steps into `out`, the meters walked.
+    fn search_roads { w: WorldGraph, ea: RoadPoint, eb: RoadPoint, mut out: list::List(RoadStep, heap::Heap), heap: *mut heap::Heap } -> !f32 {
+        list::clear{ list = &out }
+        let n = w.sites.len
+        let dist = try make_slice(f32){ count = n, heap }
+        defer free_slice(f32){ s = dist, heap }
+        let via = try make_slice(u32){ count = n, heap }       // the road taken into the site
+        defer free_slice(u32){ s = via, heap }
+        let done = try make_slice(bool){ count = n, heap }
+        defer free_slice(bool){ s = done, heap }
+        for k in 0..n { dist[k] = 1e30; via[k] = NONE }
+        let ra = w.roads[ea.road]
+        // Seeds: the start road's two ends (NONE - 1 marks "from the start point").
+        dist[ra.from] = ea.along
+        via[ra.from] = NONE - 1
+        if ra.length - ea.along < dist[ra.to] { dist[ra.to] = ra.length - ea.along; via[ra.to] = NONE - 1 }
+        while true {
+            let mut u = NONE
+            for k in 0..n { if not done[k] and dist[k] < 1e30 and (u == NONE or dist[k] < dist[u]) { u = @as(u32, k) } }
+            if u == NONE { break }
+            done[u] = true
+            for r at k in w.roads {
+                let other = if r.from == u { r.to } else if r.to == u { r.from } else { continue }
+                if dist[u] + r.length < dist[other] { dist[other] = dist[u] + r.length; via[other] = @as(u32, k) }
+            }
+        }
+        let rb = w.roads[eb.road]
+        let mut best: f32 = 1e30
+        let mut end_site = NONE
+        if ea.road == eb.road { best = libm::fabsf{ x = eb.along - ea.along } }
+        if dist[rb.from] + eb.along < best { best = dist[rb.from] + eb.along; end_site = rb.from }
+        if dist[rb.to] + (rb.length - eb.along) < best { best = dist[rb.to] + (rb.length - eb.along); end_site = rb.to }
+        if end_site == NONE {
+            try list::push{ list = &out, item = RoadStep{ road = ea.road, a = ea.along, b = eb.along } }
+            return best
+        }
+        // Back from the end: the last step, then the roads into each site, then the first step.
+        let mut rev = list::new(RoadStep){ realloc = heap::alloc, heap }
+        defer list::free{ list = &rev }
+        try list::push{ list = &rev, item = RoadStep{ road = eb.road, a = if end_site == rb.from { 0.0 } else { rb.length }, b = eb.along } }
+        let mut s = end_site
+        while via[s] != NONE - 1 {
+            let r = w.roads[via[s]]
+            let prev = if r.to == s { r.from } else { r.to }
+            try list::push{ list = &rev, item = RoadStep{ road = via[s], a = if r.from == prev { 0.0 } else { r.length }, b = if r.from == s { 0.0 } else { r.length } } }
+            s = prev
+        }
+        try list::push{ list = &rev, item = RoadStep{ road = ea.road, a = ea.along, b = if s == ra.from { 0.0 } else { ra.length } } }
+        let rv = list::items{ list = rev }
+        let mut k = rv.len
+        while k > 0 {
+            k = k - 1
+            if rv[k].a != rv[k].b { try list::push{ list = &out, item = rv[k] } }
+        }
+        return best
+    }
+
+    struct RouteStats { found: bool, by_road: bool, seconds: f64, cross_seconds: f64, road_seconds: f64, expanded: u32 }
+
+    // The route from `from` to `to`, planned now (coarse): by road (onto the nearest road point,
+    // along the roads, off at the one nearest the goal) or across country (the cell graph),
+    // whichever takes less time. Tiles loaded in `set` make the ends exact.
+    fn find_route {
+        graphs: Graphs, mut set: TileSet, terrain: world::Terrain, from: world::Pos, to: world::Pos, mut route: Route,
+    } -> !RouteStats {
+        clear_route{ &route }
+        route.from = from
+        route.to = to
+        let heap = route.heap
+        let mut e1 = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &e1 }
+        let mut e2 = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &e2 }
+        let mut e3 = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &e3 }
+        let mut steps = list::new(RoadStep){ realloc = heap::alloc, heap }
+        defer list::free{ list = &steps }
+        // Across country.
+        let c = try plan_crossing{ graphs, &set, terrain, from, to, out = &e1 }
+        let cross_seconds = if c.found { @as(f64, c.cost / CROSS_SPEED) } else { 1e30 }
+        let mut expanded = c.expanded
+        // By road.
+        let mut road_seconds: f64 = 1e30
+        let mut on = RoadPoint{ road = 0, i = 0, t = 0.0, along = 0.0, distance = 0.0, pos = from }
+        let mut off = on
+        let mut c_on = CrossPlan{ found = false, cost = 0.0, expanded = 0 }
+        let mut c_off = c_on
+        let mut road_m: f32 = 0.0
+        if find_road_point{ w = graphs.world, pos = from } is some{ value = ra } {
+            if find_road_point{ w = graphs.world, pos = to } is some{ value = rb } {
+                on = ra
+                off = rb
+                c_on = try plan_crossing{ graphs, &set, terrain, from, to = ra.pos, out = &e2 }
+                c_off = try plan_crossing{ graphs, &set, terrain, from = rb.pos, to, out = &e3 }
+                expanded = expanded + c_on.expanded + c_off.expanded
+                road_m = try search_roads{ w = graphs.world, ea = ra, eb = rb, out = &steps, heap }
+                if c_on.found and c_off.found and road_m < 1e29 {
+                    road_seconds = @as(f64, (c_on.cost + c_off.cost) / CROSS_SPEED + road_m / ROAD_SPEED)
+                }
+            }
+        }
+        if cross_seconds >= 1e29 and road_seconds >= 1e29 {
+            return RouteStats{ found = false, by_road = false, seconds = 0.0, cross_seconds, road_seconds, expanded }
+        }
+        route.found = true
+        if road_seconds < cross_seconds {
+            route.by_road = true
+            try add_crossing_legs{ &route, graphs, from, to = on.pos, entrances = list::items{ list = e2 }, seconds = @as(f64, c_on.cost / CROSS_SPEED) }
+            for st in list::items{ list = steps } { try add_road_legs{ &route, w = graphs.world, road = st.road, a = st.a, b = st.b } }
+            try add_crossing_legs{ &route, graphs, from = off.pos, to, entrances = list::items{ list = e3 }, seconds = @as(f64, c_off.cost / CROSS_SPEED) }
+        } else {
+            try add_crossing_legs{ &route, graphs, from, to, entrances = list::items{ list = e1 }, seconds = cross_seconds }
+        }
+        return RouteStats{ found = true, by_road = route.by_road, seconds = route.time, cross_seconds, road_seconds, expanded }
+    }
+
+    // The route across country only (the cell graph), whatever the roads offer.
+    fn find_route_across {
+        graphs: Graphs, mut set: TileSet, terrain: world::Terrain, from: world::Pos, to: world::Pos, mut route: Route,
+    } -> !RouteStats {
+        clear_route{ &route }
+        route.from = from
+        route.to = to
+        let mut ents = list::new(u32){ realloc = heap::alloc, heap = route.heap }
+        defer list::free{ list = &ents }
+        let c = try plan_crossing{ graphs, &set, terrain, from, to, out = &ents }
+        if not c.found { return RouteStats{ found = false, by_road = false, seconds = 0.0, cross_seconds = 0.0, road_seconds = 0.0, expanded = c.expanded } }
+        route.found = true
+        let seconds = @as(f64, c.cost / CROSS_SPEED)
+        try add_crossing_legs{ &route, graphs, from, to, entrances = list::items{ list = ents }, seconds }
+        return RouteStats{ found = true, by_road = false, seconds, cross_seconds = seconds, road_seconds = 0.0, expanded = c.expanded }
+    }
+
+    // The leg at `time` (the last one past the end).
+    fn find_leg { route: Route, time: f64 } -> u32 {
+        let legs = list::items{ list = route.legs }
+        if legs.len == 0 { return NONE }
+        for l at k in legs { if time < l.t1 { return @as(u32, k) } }
+        return @as(u32, legs.len) - 1
+    }
+
+    fn get_leg_line { route: Route, leg: u32 } -> []world::Pos {
+        let l = list::items{ list = route.legs }[leg]
+        return list::items{ list = route.points }[@as(usize, l.first)..@as(usize, l.first + l.count)]
+    }
+
+    // Where a traveller on the route is at `time` (seconds from its start, clamped): on its leg's
+    // line, at constant speed through the leg, z from `ground`.
+    fn locate_on_route { route: Route, time: f64, ground: &fn{ pos: world::Pos } -> f32 } -> world::Pos {
+        let legs = list::items{ list = route.legs }
+        if legs.len == 0 {
+            // From and to the same place: no legs.
+            let mut p = flatten_pos{ p = route.from }
+            p.z = ground{ pos = p }
+            return p
+        }
+        let k = find_leg{ route, time }
+        let l = legs[k]
+        let span = l.t1 - l.t0
+        let u = if span > 0.0 { @clamp((time - l.t0) / span, 0.0, 1.0) } else { 1.0 }
+        let line = get_leg_line{ route, leg = k }
+        let want = @as(f32, u) * l.length
+        let mut walked: f32 = 0.0
+        let mut p = line[line.len - 1]
+        for i in 1..line.len {
+            let d = world::delta_pos{ a = flatten_pos{ p = line[i] }, b = flatten_pos{ p = line[i - 1] } }
+            let seg = libm::sqrtf{ x = d.x * d.x + d.y * d.y }
+            if walked + seg >= want {
+                let t = if seg > 0.0 { (want - walked) / seg } else { 0.0 }
+                p = world::offset_pos{ p = flatten_pos{ p = line[i - 1] }, d = math::Vec3{ x = d.x * t, y = d.y * t, z = 0.0 } }
+                break
+            }
+            walked = walked + seg
+        }
+        let mut out = flatten_pos{ p }
+        out.z = ground{ pos = out }
+        return out
+    }
+
+    // Leg `leg`'s line replaced by its navmesh path (its tiles must be in `set`); false when no
+    // path joins its ends (the leg stays coarse). Its times stay: the traveller arrives when the
+    // plan said.
+    fn refine_leg { mut route: Route, leg: u32, mut set: TileSet, terrain: world::Terrain } -> !bool {
+        let l = list::items{ list = route.legs }[leg]
+        if l.refined { return true }
+        let line = get_leg_line{ route, leg }
+        let a = line[0]
+        let b = line[line.len - 1]
+        let mut path = list::new(world::Pos){ realloc = heap::alloc, heap = route.heap }
+        defer list::free{ list = &path }
+        let r = find_path{ &set, terrain, from = a, to = b, snap = 4.0, out = &path } iferr { return false }
+        if not r.found { return false }
+        let ps = list::items{ list = path }
+        if ps.len < 2 { return false }
+        let first = @as(u32, list::items{ list = route.points }.len)
+        for p in ps { try list::push{ list = &route.points, item = p } }
+        let lp = list::at{ list = route.legs, i = @as(usize, leg) }
+        lp.first = first
+        lp.count = @as(u32, ps.len)
+        lp.length = measure_line{ points = ps }
+        lp.refined = true
+        return true
+    }
+
+    // Where a Data-level traveller comes into view (PLAN.md, Navigation: snap on promotion): its
+    // point on the route at `time`, then the nearest navmesh point within `radius`.
+    fn snap_on_promotion {
+        set: TileSet, terrain: world::Terrain, route: Route, time: f64, ground: &fn{ pos: world::Pos } -> f32, radius: f32,
+    } -> ?NavPoint {
+        let p = locate_on_route{ route, time, ground }
+        return find_nearest{ set, terrain, pos = p, radius }
+    }
+
+    fn measure_route_length { route: Route } -> f32 {
+        let mut s: f32 = 0.0
+        for l in list::items{ list = route.legs } { s = s + l.length }
+        return s
+    }
+}

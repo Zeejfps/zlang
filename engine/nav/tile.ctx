@@ -1,0 +1,322 @@
+// A navmesh tile (README.md, Tiles): one cell's walkable area as convex polygons, each an
+// axis-aligned rectangle of whole 0.125 m columns on one surface (the terrain, or one face of a
+// box), with the links between them, the portals on the cell's four edges, the box faces they
+// stand on, and the static shapes that shaped them.
+//
+// The file (`tile_<cx>_<cy>.navt` in the derived cache) is a cache entry, not an asset format: a
+// plain little-endian dump of the struct below, its version and the key of the input it was built
+// from at the head, an FNV-1a 64 hash of everything before it at the end. Any change to the layout
+// or to what the generator makes raises TILE_VERSION; an entry of another version is rebuilt.
+
+use std::{alloc, heap, math as libm, slice}
+
+namespace nav {
+    const VOXEL: f32 = 0.125
+    const COLUMNS: i32 = 1024
+    const TILE_VERSION: u32 = 2
+    const NONE: u32 = 0xFFFFFFFF
+
+    // Sides of a rectangle or a tile, counter-clockwise from east.
+    const EAST: u8 = 0
+    const NORTH: u8 = 1
+    const WEST: u8 = 2
+    const SOUTH: u8 = 3
+
+    // Columns [x0, x1) x [y0, y1) of the tile; `surface` 0 the terrain, k the tile's surfaces[k - 1].
+    struct Rect { x0: u16, y0: u16, x1: u16, y1: u16, surface: u32 }
+
+    // Rect `other` beyond `side`, over columns [lo, hi) along that side.
+    struct Link { other: u32, side: u8, lo: u16, hi: u16 }
+
+    // A run of columns [lo, hi) along the tile's `side` where rect `rect` connects to the
+    // neighbouring cell; z_lo..z_hi the floors' heights on both sides of the edge.
+    struct Portal { rect: u32, side: u8, lo: u16, hi: u16, z_lo: f32, z_hi: f32 }
+
+    // A box face that rects stand on: its plane in the tile's frame (n . p = w) and the obstacle.
+    struct Surface { plane: math::Vec4, obstacle: u32 }
+
+    struct Tile {
+        cx: i32,
+        cy: i32,
+        key: u64,                       // the input's key (the tool's content hash)
+        agent: Agent,
+        rects: []mut Rect,
+        link_start: []mut u32,          // rect k's links: links[link_start[k]..link_start[k + 1]]
+        links: []mut Link,
+        portals: []mut Portal,          // by side, then lo
+        surfaces: []mut Surface,
+        obstacles: []mut Obstacle,
+        solids: []mut Solid,            // the obstacles in the tile's frame (not stored: made at load)
+    }
+
+    error bad_tile{ what: []u8 }
+
+    fn free_tile { mut t: Tile, heap: *mut heap::Heap } {
+        free_slice(Rect){ s = t.rects, heap }
+        free_slice(u32){ s = t.link_start, heap }
+        free_slice(Link){ s = t.links, heap }
+        free_slice(Portal){ s = t.portals, heap }
+        free_slice(Surface){ s = t.surfaces, heap }
+        free_slice(Obstacle){ s = t.obstacles, heap }
+        free_slice(Solid){ s = t.solids, heap }
+        t.rects = t.rects[..0]
+        t.link_start = t.link_start[..0]
+        t.links = t.links[..0]
+        t.portals = t.portals[..0]
+        t.surfaces = t.surfaces[..0]
+        t.obstacles = t.obstacles[..0]
+        t.solids = t.solids[..0]
+    }
+
+    fn free_slice(T) { s: []mut T, heap: *mut heap::Heap } {
+        if s.len == 0 { return }
+        _ = alloc::resize(T, heap::Heap){ realloc = heap::alloc, heap, mem = s, count = 0 }
+    }
+
+    fn make_slice(T) { count: usize, heap: *mut heap::Heap } -> ![]mut T {
+        return try alloc::make(T, heap::Heap){ realloc = heap::alloc, heap, count }
+    }
+
+    fn get_rect_links { t: Tile, rect: u32 } -> []Link {
+        return t.links[@as(usize, t.link_start[rect])..@as(usize, t.link_start[rect + 1])]
+    }
+
+    // The rect's area in square meters.
+    fn measure_rect_area { r: Rect } -> f32 {
+        return @as(f32, @as(u32, r.x1 - r.x0) * @as(u32, r.y1 - r.y0)) * VOXEL * VOXEL
+    }
+
+    fn measure_walkable_area { t: Tile } -> f32 {
+        let mut a: f64 = 0.0
+        for r in t.rects { a = a + @as(f64, measure_rect_area{ r }) }
+        return @as(f32, a)
+    }
+
+    // The rect's bounds in the tile's frame (meters).
+    fn locate_rect { r: Rect } -> math::Vec4 {
+        return math::Vec4{ x = @as(f32, r.x0) * VOXEL, y = @as(f32, r.y0) * VOXEL, z = @as(f32, r.x1) * VOXEL, w = @as(f32, r.y1) * VOXEL }
+    }
+
+    // ---- the file
+
+    const MAGIC: u32 = 0x5456414E               // "NAVT"
+    const HEAD_BYTES: usize = 64
+    const RECT_BYTES: usize = 12
+    const LINK_BYTES: usize = 10
+    const PORTAL_BYTES: usize = 18
+    const SURFACE_BYTES: usize = 20
+    const OBSTACLE_BYTES: usize = 52
+
+    fn measure_tile_bytes { t: Tile } -> usize {
+        return HEAD_BYTES + t.rects.len * RECT_BYTES + (t.rects.len + 1) * 4 + t.links.len * LINK_BYTES
+            + t.portals.len * PORTAL_BYTES + t.surfaces.len * SURFACE_BYTES + t.obstacles.len * OBSTACLE_BYTES + 8
+    }
+
+    struct Writer { out: []mut u8, at: usize }
+
+    fn put_u8 { mut w: Writer, v: u8 } { w.out[w.at] = v; w.at = w.at + 1 }
+    fn put_u16 { mut w: Writer, v: u16 } { w.out[w.at] = @trunc(u8, v); w.out[w.at + 1] = @trunc(u8, v >> 8); w.at = w.at + 2 }
+    fn put_u32 { mut w: Writer, v: u32 } {
+        for k in 0..4 { w.out[w.at + k] = @trunc(u8, v >> @as(u32, k * 8)) }
+        w.at = w.at + 4
+    }
+    fn put_u64 { mut w: Writer, v: u64 } {
+        for k in 0..8 { w.out[w.at + k] = @trunc(u8, v >> @as(u64, k * 8)) }
+        w.at = w.at + 8
+    }
+    fn put_i32 { mut w: Writer, v: i32 } { put_u32{ &w, v = @trunc(u32, v) } }
+    fn put_f32 { mut w: Writer, v: f32 } { put_u32{ &w, v = libm::f32_to_bits{ x = v } } }
+
+    struct Reader { bytes: []u8, at: usize }
+
+    fn get_u8 { mut r: Reader } -> u8 { let v = r.bytes[r.at]; r.at = r.at + 1; return v }
+    fn get_u16 { mut r: Reader } -> u16 { let v = @as(u16, r.bytes[r.at]) | (@as(u16, r.bytes[r.at + 1]) << 8); r.at = r.at + 2; return v }
+    fn get_u32 { mut r: Reader } -> u32 {
+        let mut v: u32 = 0
+        for k in 0..4 { v = v | (@as(u32, r.bytes[r.at + k]) << @as(u32, k * 8)) }
+        r.at = r.at + 4
+        return v
+    }
+    fn get_u64 { mut r: Reader } -> u64 {
+        let mut v: u64 = 0
+        for k in 0..8 { v = v | (@as(u64, r.bytes[r.at + k]) << @as(u64, k * 8)) }
+        r.at = r.at + 8
+        return v
+    }
+    fn get_i32 { mut r: Reader } -> i32 { return @trunc(i32, get_u32{ &r }) }
+    fn get_f32 { mut r: Reader } -> f32 { return libm::f32_from_bits{ bits = get_u32{ &r } } }
+
+    // FNV-1a, 64 bits: the file's own integrity hash (not a content key: the tool keys inputs
+    // with engine/stream's XXH64).
+    fn hash_fnv { bytes: []u8 } -> u64 {
+        let mut h: u64 = 0xCBF29CE484222325
+        for b in bytes { h = (h ^ @as(u64, b)) *% 0x100000001B3 }
+        return h
+    }
+
+    fn get_vec4 { mut r: Reader } -> math::Vec4 {
+        let x = get_f32{ &r }
+        let y = get_f32{ &r }
+        let z = get_f32{ &r }
+        return math::Vec4{ x, y, z, w = get_f32{ &r } }
+    }
+
+    fn put_pos { mut w: Writer, p: world::Pos } {
+        put_i32{ &w, v = p.cx }; put_i32{ &w, v = p.cy }
+        put_f32{ &w, v = p.x }; put_f32{ &w, v = p.y }; put_f32{ &w, v = p.z }
+    }
+
+    fn get_pos { mut r: Reader } -> world::Pos {
+        let cx = get_i32{ &r }
+        let cy = get_i32{ &r }
+        let x = get_f32{ &r }
+        let y = get_f32{ &r }
+        let z = get_f32{ &r }
+        return world::Pos{ cx, cy, x, y, z }
+    }
+
+    // The tile as its file's bytes, into `out` (measure_tile_bytes long).
+    fn encode_tile { t: Tile, out: []mut u8 } {
+        let mut w = Writer{ out, at = 0 }
+        put_u32{ &w, v = MAGIC }
+        put_u32{ &w, v = TILE_VERSION }
+        put_i32{ &w, v = t.cx }
+        put_i32{ &w, v = t.cy }
+        put_u64{ &w, v = t.key }
+        put_f32{ &w, v = t.agent.radius }
+        put_f32{ &w, v = t.agent.height }
+        put_f32{ &w, v = t.agent.step }
+        put_f32{ &w, v = t.agent.slope_degrees }
+        put_u32{ &w, v = @as(u32, t.rects.len) }
+        put_u32{ &w, v = @as(u32, t.links.len) }
+        put_u32{ &w, v = @as(u32, t.portals.len) }
+        put_u32{ &w, v = @as(u32, t.surfaces.len) }
+        put_u32{ &w, v = @as(u32, t.obstacles.len) }
+        while w.at < HEAD_BYTES { put_u8{ &w, v = 0 } }
+        for r in t.rects { put_u16{ &w, v = r.x0 }; put_u16{ &w, v = r.y0 }; put_u16{ &w, v = r.x1 }; put_u16{ &w, v = r.y1 }; put_u32{ &w, v = r.surface } }
+        for s in t.link_start { put_u32{ &w, v = s } }
+        for l in t.links { put_u32{ &w, v = l.other }; put_u8{ &w, v = l.side }; put_u8{ &w, v = 0 }; put_u16{ &w, v = l.lo }; put_u16{ &w, v = l.hi } }
+        for p in t.portals {
+            put_u32{ &w, v = p.rect }; put_u8{ &w, v = p.side }; put_u8{ &w, v = 0 }; put_u16{ &w, v = p.lo }; put_u16{ &w, v = p.hi }
+            put_f32{ &w, v = p.z_lo }; put_f32{ &w, v = p.z_hi }
+        }
+        for s in t.surfaces {
+            put_f32{ &w, v = s.plane.x }; put_f32{ &w, v = s.plane.y }; put_f32{ &w, v = s.plane.z }; put_f32{ &w, v = s.plane.w }
+            put_u32{ &w, v = s.obstacle }
+        }
+        for o in t.obstacles {
+            put_u8{ &w, v = @as(u8, o.kind) }; put_u8{ &w, v = 0 }; put_u8{ &w, v = 0 }; put_u8{ &w, v = 0 }
+            put_pos{ &w, p = o.center }
+            put_f32{ &w, v = o.rot.w }; put_f32{ &w, v = o.rot.x }; put_f32{ &w, v = o.rot.y }; put_f32{ &w, v = o.rot.z }
+            put_f32{ &w, v = o.half.x }; put_f32{ &w, v = o.half.y }; put_f32{ &w, v = o.half.z }
+        }
+        let h = hash_fnv{ bytes = w.out[..w.at] }
+        put_u64{ &w, v = h }
+    }
+
+    // The input key in a tile file's head, or null when the bytes aren't a tile of this version.
+    fn peek_tile_key { bytes: []u8 } -> ?u64 {
+        if bytes.len < HEAD_BYTES { return null }
+        let mut r = Reader{ bytes, at = 0 }
+        if get_u32{ &r } != MAGIC or get_u32{ &r } != TILE_VERSION { return null }
+        r.at = 16
+        return get_u64{ &r }
+    }
+
+    // A tile from its file's bytes (checked: magic, version, sizes, hash, indices).
+    fn decode_tile { bytes: []u8, heap: *mut heap::Heap } -> !Tile {
+        if bytes.len < HEAD_BYTES + 8 { return bad_tile{ what = "short" } }
+        let mut r = Reader{ bytes, at = 0 }
+        if get_u32{ &r } != MAGIC { return bad_tile{ what = "not a navmesh tile" } }
+        if get_u32{ &r } != TILE_VERSION { return bad_tile{ what = "another version" } }
+        let cx = get_i32{ &r }
+        let cy = get_i32{ &r }
+        let key = get_u64{ &r }
+        let ag = get_vec4{ &r }
+        let agent = Agent{ radius = ag.x, height = ag.y, step = ag.z, slope_degrees = ag.w }
+        let nr = @as(usize, get_u32{ &r })
+        let nl = @as(usize, get_u32{ &r })
+        let np = @as(usize, get_u32{ &r })
+        let ns = @as(usize, get_u32{ &r })
+        let no = @as(usize, get_u32{ &r })
+        let want = HEAD_BYTES + nr * RECT_BYTES + (nr + 1) * 4 + nl * LINK_BYTES + np * PORTAL_BYTES + ns * SURFACE_BYTES + no * OBSTACLE_BYTES + 8
+            ifoverflow { return bad_tile{ what = "counts out of range" } }
+        if want != bytes.len { return bad_tile{ what = "its size isn't its counts'" } }
+        let mut hr = Reader{ bytes, at = bytes.len - 8 }
+        if get_u64{ r = &hr } != hash_fnv{ bytes = bytes[..bytes.len - 8] } { return bad_tile{ what = "its hash doesn't match" } }
+        r.at = HEAD_BYTES
+        let mut t = Tile{
+            cx, cy, key, agent,
+            rects = try make_slice(Rect){ count = nr, heap },
+            link_start = try make_slice(u32){ count = nr + 1, heap },
+            links = try make_slice(Link){ count = nl, heap },
+            portals = try make_slice(Portal){ count = np, heap },
+            surfaces = try make_slice(Surface){ count = ns, heap },
+            obstacles = try make_slice(Obstacle){ count = no, heap },
+            solids = try make_slice(Solid){ count = no, heap },
+        }
+        for k in 0..nr {
+            let x0 = get_u16{ &r }
+            let y0 = get_u16{ &r }
+            let x1 = get_u16{ &r }
+            let y1 = get_u16{ &r }
+            t.rects[k] = Rect{ x0, y0, x1, y1, surface = get_u32{ &r } }
+        }
+        for k in 0..nr + 1 { t.link_start[k] = get_u32{ &r } }
+        for k in 0..nl {
+            let other = get_u32{ &r }
+            let side = get_u8{ &r }
+            _ = get_u8{ &r }
+            let lo = get_u16{ &r }
+            t.links[k] = Link{ other, side, lo, hi = get_u16{ &r } }
+        }
+        for k in 0..np {
+            let rect = get_u32{ &r }
+            let side = get_u8{ &r }
+            _ = get_u8{ &r }
+            let lo = get_u16{ &r }
+            let hi = get_u16{ &r }
+            let z_lo = get_f32{ &r }
+            t.portals[k] = Portal{ rect, side, lo, hi, z_lo, z_hi = get_f32{ &r } }
+        }
+        for k in 0..ns {
+            let plane = get_vec4{ &r }
+            t.surfaces[k] = Surface{ plane, obstacle = get_u32{ &r } }
+        }
+        for k in 0..no {
+            let kind = get_u8{ &r }
+            r.at = r.at + 3
+            if kind > 2 { free_tile{ &t, heap }; return bad_tile{ what = "an obstacle's kind" } }
+            let center = get_pos{ &r }
+            let q = get_vec4{ &r }
+            let rot = math::Quat{ w = q.x, x = q.y, y = q.z, z = q.w }
+            let hx = get_f32{ &r }
+            let hy = get_f32{ &r }
+            let half = math::Vec3{ x = hx, y = hy, z = get_f32{ &r } }
+            t.obstacles[k] = Obstacle{ kind = @as(ShapeKind, kind), center, rot, half }
+            t.solids[k] = make_solid{ o = t.obstacles[k], cx, cy }
+        }
+        // Indices in range: a bad file must not panic a query.
+        let mut ok = t.link_start[nr] == @as(u32, nl) and t.link_start[0] == 0
+        for k in 0..nr {
+            let rr = t.rects[k]
+            if rr.x0 >= rr.x1 or rr.y0 >= rr.y1 or @as(i32, rr.x1) > COLUMNS or @as(i32, rr.y1) > COLUMNS or rr.surface > @as(u32, ns) { ok = false }
+            if t.link_start[k] > t.link_start[k + 1] { ok = false }
+        }
+        for l in t.links { if l.other >= @as(u32, nr) or l.side > 3 or l.lo >= l.hi { ok = false } }
+        for p in t.portals { if p.rect >= @as(u32, nr) or p.side > 3 or p.lo >= p.hi or @as(i32, p.hi) > COLUMNS { ok = false } }
+        for s in t.surfaces { if s.obstacle >= @as(u32, no) { ok = false } }
+        if not ok { free_tile{ &t, heap }; return bad_tile{ what = "an index out of range" } }
+        return t
+    }
+
+    // A copy of no slices: an empty tile for cell (cx, cy).
+    fn make_empty_tile { cx: i32, cy: i32 } -> Tile {
+        return Tile{
+            cx, cy, key = 0, agent = Agent{ .. },
+            rects = slice::empty(Rect){}, link_start = slice::empty(u32){}, links = slice::empty(Link){},
+            portals = slice::empty(Portal){}, surfaces = slice::empty(Surface){}, obstacles = slice::empty(Obstacle){},
+            solids = slice::empty(Solid){},
+        }
+    }
+}

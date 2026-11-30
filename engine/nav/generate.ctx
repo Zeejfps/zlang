@@ -1,0 +1,630 @@
+// The navmesh generator (README.md, Generator): our own span-based voxel generator, Recast's first
+// half without its contours.
+//
+//   1. Columns: the cell in 1024 x 1024 columns of 0.125 m, plus a ring of one column around it
+//      (the neighbours' edge columns: what a border link needs).
+//   2. Spans: per column, the solid z ranges where its centre line meets the terrain (from below)
+//      and every shape (boxes, capsules, spheres); overlapping ranges merge. Each span's top is a
+//      floor: the terrain, a box face, or a round top (never walkable).
+//   3. Walkable floors: head room for the agent's height; slope under the limit (the terrain at
+//      the column's centre and four corners; a box face by its normal); and no shape within the
+//      agent's radius of the column's whole square that reaches into the agent's body above its
+//      step (an exact distance from the square to the shape's footprint). So every point of a
+//      walkable column's square is a place the agent's centre can stand: no erosion pass, no
+//      clearance lost to it, and none gained by rounding.
+//   4. Links: a floor connects to the floor of each 4-neighbour within the step whose head room
+//      overlaps its own by the agent's height.
+//   5. Islands under MIN_ISLAND_AREA that don't reach the cell's edge are dropped (rock tops).
+//   6. Polygons: rectangles of whole columns on one surface: each row's runs (inside blocks of
+//      MAX_SIDE columns), merged north while the run above spans the same columns; each
+//      internally connected, at most MAX_SIDE columns a side. Rectangles are convex, need no simplification (which would
+//      move edges toward shapes) and no triangulation.
+//   7. Links between rectangles where their columns connect; portals where the tile's edge columns
+//      connect to the ring.
+// The arithmetic is exact on the column grid (centres and corners are binary fractions), so two
+// tiles see the same floors on their shared edge and a tile built alone is the same bytes.
+
+use std::{heap, list, math as libm}
+
+namespace nav {
+    // The build grid: the cell's columns plus a ring of one.
+    const GRID: i32 = 1026
+    // Local terrain samples -3..260 around the cell's 0..256 (bilinear and normals near the ring).
+    const LOCAL_SAMPLES: i32 = 264
+    const LOCAL_ORIGIN: i32 = 3
+    const MAX_SIDE: u16 = 128                // a rectangle's longest side in columns: 16 m
+    const MIN_ISLAND_AREA: f32 = 12.0        // m²
+    // A shape counts against the body from this far under the step's top, and to this far over
+    // the head: the floor under a column's square varies by up to 0.105 m from its centre's on a
+    // 50-degree slope.
+    const STEP_MARGIN: f32 = 0.12
+    const HEAD_MARGIN: f32 = 0.1
+    // The terrain's slope is tested this much under the limit, at five points of the square.
+    const SLOPE_MARGIN_DEGREES: f32 = 0.5
+    const MERGE_GAP: f32 = 0.001
+    const NO_CONN: u8 = 255
+    const SURFACE_ROUND: u32 = 0xFFFFFFFF
+
+    struct Floor { z: f32, ceil: f32, surf: u32, walk: bool, conn: [4]u8 }
+
+    struct Crossed { col: u32, lo: f32, hi: f32, surf: u32 }
+
+    struct Builder {
+        heap: *mut heap::Heap,
+        cx: i32,
+        cy: i32,
+        agent: Agent,
+        heights: []mut f32,          // LOCAL_SAMPLES², [(j + 3) * 264 + i + 3]
+        col_start: []mut u32,        // GRID² + 1
+        floors: list::List(Floor, heap::Heap),
+        solids: []mut Solid,
+        tan2: f32,
+        cos_limit: f32,
+    }
+
+    // Column (i, j), i and j from -1 to 1024, as an index of the build grid.
+    fn index_column { i: i32, j: i32 } -> usize { return @as(usize, (j + 1) * GRID + i + 1) }
+
+    // ---- the terrain, locally
+
+    // The input's terrain samples around the cell, decoded (world::read_sample_height: across
+    // cells, the edge repeated outside the loaded ones).
+    fn read_local_heights { input: TileInput, out: []mut f32 } {
+        for j in 0..LOCAL_SAMPLES {
+            for i in 0..LOCAL_SAMPLES {
+                let gi = @as(i64, input.cx) * world::TERRAIN_STEPS + @as(i64, i - LOCAL_ORIGIN)
+                let gj = @as(i64, input.cy) * world::TERRAIN_STEPS + @as(i64, j - LOCAL_ORIGIN)
+                out[@as(usize, j * LOCAL_SAMPLES + i)] = world::read_sample_height{ terrain = input.terrain, gi, gj }
+            }
+        }
+    }
+
+    // world::sample_height's arithmetic on the local samples, at (x, y) in the cell's frame.
+    fn sample_local { heights: []f32, x: f32, y: f32 } -> f32 {
+        let u = x / world::TERRAIN_SPACING
+        let v = y / world::TERRAIN_SPACING
+        let fu = libm::floorf{ x = u }
+        let fv = libm::floorf{ x = v }
+        let i = @as(i32, fu) + LOCAL_ORIGIN
+        let j = @as(i32, fv) + LOCAL_ORIGIN
+        let tx = u - fu
+        let ty = v - fv
+        let k = @as(usize, j * LOCAL_SAMPLES + i)
+        let h00 = heights[k]
+        let h10 = heights[k + 1]
+        let h01 = heights[k + @as(usize, LOCAL_SAMPLES)]
+        let h11 = heights[k + @as(usize, LOCAL_SAMPLES) + 1]
+        let south = h00 + (h10 - h00) * tx
+        let north = h01 + (h11 - h01) * tx
+        return south + (north - south) * ty
+    }
+
+    // The squared slope (gradient) world::sample_normal sees at (x, y).
+    fn measure_local_slope2 { heights: []f32, x: f32, y: f32 } -> f32 {
+        let e = world::TERRAIN_SPACING
+        let hx0 = sample_local{ heights, x = x - e, y }
+        let hx1 = sample_local{ heights, x = x + e, y }
+        let hy0 = sample_local{ heights, x, y = y - e }
+        let hy1 = sample_local{ heights, x, y = y + e }
+        let gx = (hx0 - hx1) / (2.0 * e)
+        let gy = (hy0 - hy1) / (2.0 * e)
+        return gx * gx + gy * gy
+    }
+
+    // ---- the input's canonical bytes (what the tool keys a tile by)
+
+    // Every number the tile depends on: the version, the agent, the cell, its local terrain and
+    // its obstacles, appended to `out`.
+    fn write_input_bytes { input: TileInput, mut out: list::List(u8, heap::Heap), heap: *mut heap::Heap } -> ! {
+        let heights = try make_slice(f32){ count = @as(usize, LOCAL_SAMPLES * LOCAL_SAMPLES), heap }
+        defer free_slice(f32){ s = heights, heap }
+        read_local_heights{ input, out = heights }
+        let mut head: [36]u8 = [0; 36]
+        let mut w = Writer{ out = head[..], at = 0 }
+        put_u32{ &w, v = TILE_VERSION }
+        put_f32{ &w, v = input.agent.radius }; put_f32{ &w, v = input.agent.height }
+        put_f32{ &w, v = input.agent.step }; put_f32{ &w, v = input.agent.slope_degrees }
+        put_i32{ &w, v = input.cx }; put_i32{ &w, v = input.cy }
+        put_u32{ &w, v = @as(u32, input.obstacles.len) }
+        put_u32{ &w, v = @as(u32, LOCAL_SAMPLES) }
+        for b in head { try list::push{ list = &out, item = b } }
+        for h in heights {
+            let bits = libm::f32_to_bits{ x = h }
+            for k in 0..4 { try list::push{ list = &out, item = @trunc(u8, bits >> @as(u32, k * 8)) } }
+        }
+        let mut ob: [OBSTACLE_BYTES]u8 = [0; OBSTACLE_BYTES]
+        for o in input.obstacles {
+            let mut ow = Writer{ out = ob[..], at = 0 }
+            put_u8{ w = &ow, v = @as(u8, o.kind) }; put_u8{ w = &ow, v = 0 }; put_u8{ w = &ow, v = 0 }; put_u8{ w = &ow, v = 0 }
+            put_pos{ w = &ow, p = o.center }
+            put_f32{ w = &ow, v = o.rot.w }; put_f32{ w = &ow, v = o.rot.x }; put_f32{ w = &ow, v = o.rot.y }; put_f32{ w = &ow, v = o.rot.z }
+            put_f32{ w = &ow, v = o.half.x }; put_f32{ w = &ow, v = o.half.y }; put_f32{ w = &ow, v = o.half.z }
+            for b in ob { try list::push{ list = &out, item = b } }
+        }
+    }
+
+    // ---- building
+
+    // The tile of `input`, tagged with `key` (the tool's hash of write_input_bytes).
+    fn build_tile { input: TileInput, key: u64, heap: *mut heap::Heap } -> !Tile {
+        let mut b = Builder{
+            heap, cx = input.cx, cy = input.cy, agent = input.agent,
+            heights = try make_slice(f32){ count = @as(usize, LOCAL_SAMPLES * LOCAL_SAMPLES), heap },
+            col_start = try make_slice(u32){ count = @as(usize, GRID * GRID) + 1, heap },
+            floors = list::new(Floor){ realloc = heap::alloc, heap },
+            solids = try make_solids{ obstacles = input.obstacles, cx = input.cx, cy = input.cy, heap },
+            tan2 = 0.0,
+            cos_limit = libm::cosf{ x = input.agent.slope_degrees * (math::PI / 180.0) },
+        }
+        let t = libm::tanf{ x = (input.agent.slope_degrees - SLOPE_MARGIN_DEGREES) * (math::PI / 180.0) }
+        b.tan2 = t * t
+        defer free_builder{ &b }
+        read_local_heights{ input, out = b.heights }
+        try make_floors{ &b }
+        block_floors{ &b }
+        connect_floors{ &b }
+        try drop_islands{ &b }
+        return try make_tile{ &b, input, key }
+    }
+
+    fn free_builder { mut b: Builder } {
+        free_slice(f32){ s = b.heights, heap = b.heap }
+        free_slice(u32){ s = b.col_start, heap = b.heap }
+        list::free{ list = &b.floors }
+        free_solids{ solids = b.solids, heap = b.heap }
+    }
+
+    // Steps 2 and 3 (less the shapes' reach): every column's floors.
+    fn make_floors { mut b: Builder } -> ! {
+        let g = @as(usize, GRID)
+        // Slope at the column corners: lattice (i, j), -1..1025, at (i, j) * VOXEL.
+        let side = g + 1
+        let corner_ok = try make_slice(bool){ count = side * side, heap = b.heap }
+        defer free_slice(bool){ s = corner_ok, heap = b.heap }
+        for j in 0..side {
+            for i in 0..side {
+                let x = @as(f32, @as(i32, i) - 1) * VOXEL
+                let y = @as(f32, @as(i32, j) - 1) * VOXEL
+                corner_ok[j * side + i] = measure_local_slope2{ heights = b.heights, x, y } <= b.tan2
+            }
+        }
+        // The shapes' crossings, by column.
+        let mut crossed = list::new(Crossed){ realloc = heap::alloc, heap = b.heap }
+        defer list::free{ list = &crossed }
+        for s at k in b.solids {
+            let i0 = @max(@as(i32, libm::floorf{ x = s.min_x / VOXEL - 0.5 }), -1)
+            let i1 = @min(@as(i32, libm::ceilf{ x = s.max_x / VOXEL - 0.5 }), COLUMNS)
+            let j0 = @max(@as(i32, libm::floorf{ x = s.min_y / VOXEL - 0.5 }), -1)
+            let j1 = @min(@as(i32, libm::ceilf{ x = s.max_y / VOXEL - 0.5 }), COLUMNS)
+            if i0 > i1 or j0 > j1 { continue }
+            for j in j0..j1 + 1 {
+                for i in i0..i1 + 1 {
+                    let x = (@as(f32, i) + 0.5) * VOXEL
+                    let y = (@as(f32, j) + 0.5) * VOXEL
+                    let c = cross_solid{ s, x, y } ifnull { continue }
+                    let surf = if c.face == FACE_ROUND { SURFACE_ROUND } else { 1 + @as(u32, k) * 6 + @as(u32, c.face) }
+                    try list::push{ list = &crossed, item = Crossed{ col = @as(u32, index_column{ i, j }), lo = c.lo, hi = c.hi, surf } }
+                }
+            }
+        }
+        // Counting sort by column, keeping each column's crossings in shape order.
+        let items = list::items{ list = crossed }
+        let starts = try make_slice(u32){ count = g * g + 1, heap = b.heap }
+        defer free_slice(u32){ s = starts, heap = b.heap }
+        for c in items { starts[@as(usize, c.col) + 1] = starts[@as(usize, c.col) + 1] + 1 }
+        for k in 0..g * g { starts[k + 1] = starts[k + 1] + starts[k] }
+        let order = try make_slice(u32){ count = items.len, heap = b.heap }
+        defer free_slice(u32){ s = order, heap = b.heap }
+        let fill = try make_slice(u32){ count = g * g, heap = b.heap }
+        defer free_slice(u32){ s = fill, heap = b.heap }
+        for c at k in items {
+            let col = @as(usize, c.col)
+            order[@as(usize, starts[col] + fill[col])] = @as(u32, k)
+            fill[col] = fill[col] + 1
+        }
+        let mut column = list::new(Crossed){ realloc = heap::alloc, heap = b.heap }
+        defer list::free{ list = &column }
+        let mut spans = list::new(Crossed){ realloc = heap::alloc, heap = b.heap }
+        defer list::free{ list = &spans }
+        let h = b.agent.height
+        for j in -1..COLUMNS + 1 {
+            for i in -1..COLUMNS + 1 {
+                let col = index_column{ i, j }
+                b.col_start[col] = @as(u32, list::items{ list = b.floors }.len)
+                let x = (@as(f32, i) + 0.5) * VOXEL
+                let y = (@as(f32, j) + 0.5) * VOXEL
+                let zt = sample_local{ heights = b.heights, x, y }
+                // The column's crossings by lo (insertion sort: a few at most).
+                list::clear{ list = &column }
+                for k in starts[col]..starts[col + 1] { try list::push{ list = &column, item = items[@as(usize, order[@as(usize, k)])] } }
+                let cs = list::items{ list = column }
+                for a in 1..cs.len {
+                    let v = cs[a]
+                    let mut m = a
+                    while m > 0 and cs[m - 1].lo > v.lo { cs[m] = cs[m - 1]; m = m - 1 }
+                    cs[m] = v
+                }
+                // Merge with the terrain's span (from far below to zt).
+                list::clear{ list = &spans }
+                let mut cur = Crossed{ col = @as(u32, col), lo = -1e30, hi = zt, surf = 0 }
+                for c in cs {
+                    if c.lo <= cur.hi + MERGE_GAP {
+                        if c.hi > cur.hi { cur.hi = c.hi; cur.surf = c.surf }
+                    } else {
+                        try list::push{ list = &spans, item = cur }
+                        cur = c
+                    }
+                }
+                try list::push{ list = &spans, item = cur }
+                let sp = list::items{ list = spans }
+                let terrain_ok = corner_ok[@as(usize, j + 1) * side + @as(usize, i + 1)] and corner_ok[@as(usize, j + 1) * side + @as(usize, i + 2)]
+                    and corner_ok[@as(usize, j + 2) * side + @as(usize, i + 1)] and corner_ok[@as(usize, j + 2) * side + @as(usize, i + 2)]
+                    and measure_local_slope2{ heights = b.heights, x, y } <= b.tan2
+                for s at k in sp {
+                    let ceil = if k + 1 < sp.len { sp[k + 1].lo } else { 1e30 }
+                    let mut walk = ceil - s.hi >= h
+                    if s.surf == 0 {
+                        walk = walk and terrain_ok
+                    } else if s.surf == SURFACE_ROUND {
+                        walk = false
+                    } else {
+                        let solid = b.solids[@as(usize, (s.surf - 1) / 6)]
+                        let plane = find_face_plane{ s = solid, face = @as(u8, (s.surf - 1) % 6) }
+                        walk = walk and plane.z >= b.cos_limit
+                    }
+                    try list::push{ list = &b.floors, item = Floor{ z = s.hi, ceil, surf = s.surf, walk, conn = [NO_CONN; 4] } }
+                }
+            }
+        }
+        b.col_start[g * g] = @as(u32, list::items{ list = b.floors }.len)
+    }
+
+    // Step 3, the shapes' reach: a floor is unwalkable where a shape within the agent's radius of
+    // its column's square reaches into the body (over the step, under the head).
+    fn block_floors { mut b: Builder } {
+        let r = b.agent.radius
+        let floors = list::items{ list = b.floors }
+        for s in b.solids {
+            let i0 = @max(@as(i32, libm::floorf{ x = (s.min_x - r) / VOXEL }) - 1, -1)
+            let i1 = @min(@as(i32, libm::ceilf{ x = (s.max_x + r) / VOXEL }) + 1, COLUMNS)
+            let j0 = @max(@as(i32, libm::floorf{ x = (s.min_y - r) / VOXEL }) - 1, -1)
+            let j1 = @min(@as(i32, libm::ceilf{ x = (s.max_y + r) / VOXEL }) + 1, COLUMNS)
+            if i0 > i1 or j0 > j1 { continue }
+            for j in j0..j1 + 1 {
+                for i in i0..i1 + 1 {
+                    let col = index_column{ i, j }
+                    let f0 = @as(usize, b.col_start[col])
+                    let f1 = @as(usize, b.col_start[col + 1])
+                    let mut any = false
+                    for f in f0..f1 {
+                        if floors[f].walk and s.zmax > floors[f].z + b.agent.step - STEP_MARGIN and s.zmin < floors[f].z + b.agent.height + HEAD_MARGIN { any = true }
+                    }
+                    if not any { continue }
+                    let x0 = @as(f32, i) * VOXEL
+                    let y0 = @as(f32, j) * VOXEL
+                    if measure_rect_solid_distance{ s, x0, y0, x1 = x0 + VOXEL, y1 = y0 + VOXEL } >= r { continue }
+                    for f in f0..f1 {
+                        if floors[f].walk and s.zmax > floors[f].z + b.agent.step - STEP_MARGIN and s.zmin < floors[f].z + b.agent.height + HEAD_MARGIN { floors[f].walk = false }
+                    }
+                }
+            }
+        }
+    }
+
+    const DIR_DX: [4]i32 = [1, 0, -1, 0]
+    const DIR_DY: [4]i32 = [0, 1, 0, -1]
+
+    // The floor of column `col` that floor `f` (of a neighbouring column) connects to, or NO_CONN.
+    fn find_connection { b: Builder, floors: []Floor, f: Floor, col: usize } -> u8 {
+        let f0 = @as(usize, b.col_start[col])
+        let f1 = @as(usize, b.col_start[col + 1])
+        let mut best: u8 = NO_CONN
+        let mut best_dz: f32 = 1e30
+        for k in f0..f1 {
+            let o = floors[k]
+            if not o.walk { continue }
+            let dz = libm::fabsf{ x = o.z - f.z }
+            if dz > b.agent.step { continue }
+            if @min(o.ceil, f.ceil) - @max(o.z, f.z) < b.agent.height { continue }
+            if dz < best_dz { best = @as(u8, k - f0); best_dz = dz }
+        }
+        return best
+    }
+
+    // Step 4: each walkable floor's links to its 4 neighbours' floors, kept only where both
+    // sides name each other.
+    fn connect_floors { mut b: Builder } {
+        let floors = list::items{ list = b.floors }
+        for j in -1..COLUMNS + 1 {
+            for i in -1..COLUMNS + 1 {
+                let col = index_column{ i, j }
+                for f in @as(usize, b.col_start[col])..@as(usize, b.col_start[col + 1]) {
+                    if not floors[f].walk { continue }
+                    for d in 0..4 {
+                        let ni = i + DIR_DX[d]
+                        let nj = j + DIR_DY[d]
+                        if ni < -1 or nj < -1 or ni > COLUMNS or nj > COLUMNS { continue }
+                        floors[f].conn[d] = find_connection{ b, floors, f = floors[f], col = index_column{ i = ni, j = nj } }
+                    }
+                }
+            }
+        }
+        for j in -1..COLUMNS + 1 {
+            for i in -1..COLUMNS + 1 {
+                let col = index_column{ i, j }
+                let f0 = @as(usize, b.col_start[col])
+                for f in f0..@as(usize, b.col_start[col + 1]) {
+                    for d in 0..4 {
+                        let c = floors[f].conn[d]
+                        if c == NO_CONN { continue }
+                        let ncol = index_column{ i = i + DIR_DX[d], j = j + DIR_DY[d] }
+                        let back = floors[@as(usize, b.col_start[ncol]) + @as(usize, c)].conn[(d + 2) % 4]
+                        if back != @as(u8, f - f0) { floors[f].conn[d] = NO_CONN }
+                    }
+                }
+            }
+        }
+    }
+
+    // The floor index floor `f` of column (i, j) links to in direction d, or NONE.
+    fn follow_floor { b: Builder, floors: []Floor, f: usize, i: i32, j: i32, d: usize } -> u32 {
+        let c = floors[f].conn[d]
+        if c == NO_CONN { return NONE }
+        return b.col_start[index_column{ i = i + DIR_DX[d], j = j + DIR_DY[d] }] + @as(u32, c)
+    }
+
+    fn is_inside { i: i32, j: i32 } -> bool { return i >= 0 and j >= 0 and i < COLUMNS and j < COLUMNS }
+
+    // The column (i, j) a floor index lies in (a binary search of col_start).
+    fn locate_floor { b: Builder, f: u32 } -> [2]i32 {
+        let mut lo: usize = 0
+        let mut hi: usize = @as(usize, GRID * GRID)
+        while hi - lo > 1 {
+            let m = (lo + hi) / 2
+            if b.col_start[m] <= f { lo = m } else { hi = m }
+        }
+        // Columns without floors share a start: the last column starting at or before f with a floor.
+        while b.col_start[lo + 1] <= f { lo = lo + 1 }
+        return [@as(i32, lo) % GRID - 1, @as(i32, lo) / GRID - 1]
+    }
+
+    // Step 5: components of the cell's own floors under MIN_ISLAND_AREA that don't reach the
+    // cell's edge become unwalkable.
+    fn drop_islands { mut b: Builder } -> ! {
+        let floors = list::items{ list = b.floors }
+        let n = floors.len
+        let comp = try make_slice(u32){ count = n, heap = b.heap }
+        defer free_slice(u32){ s = comp, heap = b.heap }
+        let queue = try make_slice(u32){ count = n, heap = b.heap }
+        defer free_slice(u32){ s = queue, heap = b.heap }
+        for k in 0..n { comp[k] = NONE }
+        let mut next_comp: u32 = 0
+        for j in 0..COLUMNS {
+            for i in 0..COLUMNS {
+                let col = index_column{ i, j }
+                for f in @as(usize, b.col_start[col])..@as(usize, b.col_start[col + 1]) {
+                    if not floors[f].walk or comp[f] != NONE { continue }
+                    // Breadth first over the cell's own columns.
+                    let mut head: usize = 0
+                    let mut tail: usize = 0
+                    queue[tail] = @as(u32, f); tail = tail + 1
+                    comp[f] = next_comp
+                    let mut edge = false
+                    while head < tail {
+                        let g = queue[head]
+                        head = head + 1
+                        let ij = locate_floor{ b, f = g }
+                        for d in 0..4 {
+                            let o = follow_floor{ b, floors, f = @as(usize, g), i = ij[0], j = ij[1], d }
+                            if o == NONE { continue }
+                            if not is_inside{ i = ij[0] + DIR_DX[d], j = ij[1] + DIR_DY[d] } { edge = true; continue }
+                            if comp[o] != NONE { continue }
+                            comp[o] = next_comp
+                            queue[tail] = o
+                            tail = tail + 1
+                        }
+                    }
+                    let area = @as(f32, tail) * VOXEL * VOXEL
+                    if not edge and area < MIN_ISLAND_AREA {
+                        for q in queue[..tail] {
+                            floors[q].walk = false
+                            floors[q].conn = [NO_CONN; 4]
+                        }
+                    }
+                    next_comp = next_comp + 1
+                }
+            }
+        }
+    }
+
+    // ---- polygons
+
+    struct Run { rect: u32, side: u8, lo: u16, hi: u16, z_lo: f32, z_hi: f32, other: u32 }
+
+    // Steps 6 and 7: the rectangles, their links and the edge's portals, as a Tile.
+    fn make_tile { mut b: Builder, input: TileInput, key: u64 } -> !Tile {
+        let floors = list::items{ list = b.floors }
+        let rect_of = try make_slice(u32){ count = floors.len, heap = b.heap }
+        defer free_slice(u32){ s = rect_of, heap = b.heap }
+        for k in 0..floors.len { rect_of[k] = NONE }
+        let mut rects = list::new(Rect){ realloc = heap::alloc, heap = b.heap }
+        defer list::free{ list = &rects }
+        // Row runs: each floor's run along its row (east-connected, one surface, inside one
+        // block of MAX_SIDE columns), [run_x0, run_x1).
+        let run_x0 = try make_slice(u16){ count = floors.len, heap = b.heap }
+        defer free_slice(u16){ s = run_x0, heap = b.heap }
+        let run_x1 = try make_slice(u16){ count = floors.len, heap = b.heap }
+        defer free_slice(u16){ s = run_x1, heap = b.heap }
+        let mut row: [128]u32 = [NONE; 128]
+        let mut up: [128]u32 = [NONE; 128]
+        for j in 0..COLUMNS {
+            for i in 0..COLUMNS {
+                let col = index_column{ i, j }
+                for f in @as(usize, b.col_start[col])..@as(usize, b.col_start[col + 1]) {
+                    if not floors[f].walk or run_x1[f] != 0 { continue }
+                    row[0] = @as(u32, f)
+                    let mut w: i32 = 1
+                    while (i + w) % @as(i32, MAX_SIDE) != 0 {
+                        let nx = follow_floor{ b, floors, f = @as(usize, row[@as(usize, w - 1)]), i = i + w - 1, j, d = 0 }
+                        if nx == NONE or run_x1[nx] != 0 or floors[nx].surf != floors[f].surf { break }
+                        row[@as(usize, w)] = nx
+                        w = w + 1
+                    }
+                    for x in 0..w { run_x0[row[@as(usize, x)]] = @as(u16, i); run_x1[row[@as(usize, x)]] = @as(u16, i + w) }
+                }
+            }
+        }
+        // Rects: a run, grown north while the run above spans the same columns, every column
+        // linked north to it.
+        for j in 0..COLUMNS {
+            for i in 0..COLUMNS {
+                let col = index_column{ i, j }
+                for f in @as(usize, b.col_start[col])..@as(usize, b.col_start[col + 1]) {
+                    if not floors[f].walk or rect_of[f] != NONE or @as(i32, run_x0[f]) != i { continue }
+                    let surf = floors[f].surf
+                    let id = @as(u32, list::items{ list = rects }.len)
+                    let w = @as(i32, run_x1[f]) - i
+                    row[0] = @as(u32, f)
+                    for x in 1..w { row[@as(usize, x)] = follow_floor{ b, floors, f = @as(usize, row[@as(usize, x - 1)]), i = i + x - 1, j, d = 0 } }
+                    for x in 0..w { rect_of[row[@as(usize, x)]] = id }
+                    let mut h: i32 = 1
+                    while j + h < COLUMNS and h < @as(i32, MAX_SIDE) {
+                        let u0 = follow_floor{ b, floors, f = @as(usize, row[0]), i, j = j + h - 1, d = 1 }
+                        if u0 == NONE or rect_of[u0] != NONE or run_x0[u0] != run_x0[f] or run_x1[u0] != run_x1[f] or floors[u0].surf != surf { break }
+                        up[0] = u0
+                        let mut ok = true
+                        for x in 1..w {
+                            let e = follow_floor{ b, floors, f = @as(usize, up[@as(usize, x - 1)]), i = i + x - 1, j = j + h, d = 0 }
+                            if e == NONE or rect_of[e] != NONE { ok = false; break }
+                            up[@as(usize, x)] = e
+                        }
+                        if ok {
+                            for x in 0..w {
+                                if follow_floor{ b, floors, f = @as(usize, row[@as(usize, x)]), i = i + x, j = j + h - 1, d = 1 } != up[@as(usize, x)] { ok = false; break }
+                            }
+                        }
+                        if not ok { break }
+                        for x in 0..w { row[@as(usize, x)] = up[@as(usize, x)]; rect_of[up[@as(usize, x)]] = id }
+                        h = h + 1
+                    }
+                    try list::push{ list = &rects, item = Rect{ x0 = @as(u16, i), y0 = @as(u16, j), x1 = @as(u16, i + w), y1 = @as(u16, j + h), surface = surf } }
+                }
+            }
+        }
+        // Links and portals, side by side.
+        let rs = list::items{ list = rects }
+        let mut links = list::new(Link){ realloc = heap::alloc, heap = b.heap }
+        defer list::free{ list = &links }
+        let mut runs = list::new(Run){ realloc = heap::alloc, heap = b.heap }
+        defer list::free{ list = &runs }
+        let link_start = try make_slice(u32){ count = rs.len + 1, heap = b.heap }
+        for r at k in rs {
+            link_start[k] = @as(u32, list::items{ list = links }.len)
+            for side in 0..4 {
+                let n = if side == 0 or side == 2 { @as(i32, r.y1 - r.y0) } else { @as(i32, r.x1 - r.x0) }
+                let mut open: ?Run = null
+                for t in 0..n {
+                    // The rect's column on this side, and the one beyond.
+                    let i = if side == 0 { @as(i32, r.x1) - 1 } else if side == 2 { @as(i32, r.x0) } else { @as(i32, r.x0) + t }
+                    let j = if side == 1 { @as(i32, r.y1) - 1 } else if side == 3 { @as(i32, r.y0) } else { @as(i32, r.y0) + t }
+                    let along = @as(u16, if side == 0 or side == 2 { j } else { i })
+                    let mut cur: ?Run = null
+                    let f = find_rect_floor{ b, rect_of, i, j, rect = @as(u32, k) }
+                    if f != NONE {
+                        let o = follow_floor{ b, floors, f = @as(usize, f), i, j, d = side }
+                        if o != NONE {
+                            let ni = i + DIR_DX[side]
+                            let nj = j + DIR_DY[side]
+                            let zl = @min(floors[f].z, floors[o].z)
+                            let zh = @max(floors[f].z, floors[o].z)
+                            if is_inside{ i = ni, j = nj } {
+                                cur = Run{ rect = @as(u32, k), side = @as(u8, side), lo = along, hi = along + 1, z_lo = zl, z_hi = zh, other = rect_of[o] }
+                            } else {
+                                cur = Run{ rect = @as(u32, k), side = @as(u8, side), lo = along, hi = along + 1, z_lo = zl, z_hi = zh, other = NONE - 1 }
+                            }
+                        }
+                    }
+                    // Extend the open run, or close it.
+                    if open is some{ value = op } {
+                        if cur is some{ value = c } {
+                            if c.other == op.other {
+                                open = Run{ rect = op.rect, side = op.side, lo = op.lo, hi = c.hi, z_lo = @min(op.z_lo, c.z_lo), z_hi = @max(op.z_hi, c.z_hi), other = op.other }
+                                continue
+                            }
+                        }
+                        try close_run{ run = op, &links, &runs }
+                    }
+                    open = cur
+                }
+                if open is some{ value = op } { try close_run{ run = op, &links, &runs } }
+            }
+        }
+        link_start[rs.len] = @as(u32, list::items{ list = links }.len)
+        // Portals by side, then lo, then rect.
+        let ps = list::items{ list = runs }
+        for a in 1..ps.len {
+            let v = ps[a]
+            let mut m = a
+            while m > 0 and is_run_after{ a = ps[m - 1], b = v } { ps[m] = ps[m - 1]; m = m - 1 }
+            ps[m] = v
+        }
+        // Surfaces: the box faces the rects stand on, numbered in first use.
+        let remap = try make_slice(u32){ count = b.solids.len * 6 + 1, heap = b.heap }
+        defer free_slice(u32){ s = remap, heap = b.heap }
+        for k in 0..remap.len { remap[k] = NONE }
+        let mut surfaces = list::new(Surface){ realloc = heap::alloc, heap = b.heap }
+        defer list::free{ list = &surfaces }
+        for &r in rs {
+            if r.surface == 0 { continue }
+            let code = @as(usize, r.surface)
+            if remap[code] == NONE {
+                remap[code] = @as(u32, list::items{ list = surfaces }.len)
+                let solid = (code - 1) / 6
+                try list::push{ list = &surfaces, item = Surface{ plane = find_face_plane{ s = b.solids[solid], face = @as(u8, (code - 1) % 6) }, obstacle = @as(u32, solid) } }
+            }
+            r.surface = remap[code] + 1
+        }
+        let mut tile = Tile{
+            cx = b.cx, cy = b.cy, key, agent = b.agent,
+            rects = try copy_list(Rect){ items = rs, heap = b.heap },
+            link_start,
+            links = try copy_list(Link){ items = list::items{ list = links }, heap = b.heap },
+            portals = try make_slice(Portal){ count = ps.len, heap = b.heap },
+            surfaces = try copy_list(Surface){ items = list::items{ list = surfaces }, heap = b.heap },
+            obstacles = try copy_list(Obstacle){ items = input.obstacles, heap = b.heap },
+            solids = try copy_list(Solid){ items = b.solids, heap = b.heap },
+        }
+        for p at k in ps { tile.portals[k] = Portal{ rect = p.rect, side = p.side, lo = p.lo, hi = p.hi, z_lo = p.z_lo, z_hi = p.z_hi } }
+        return tile
+    }
+
+    fn is_run_after { a: Run, b: Run } -> bool {
+        if a.side != b.side { return a.side > b.side }
+        if a.lo != b.lo { return a.lo > b.lo }
+        return a.rect > b.rect
+    }
+
+    // A link to another rect, or (other = NONE - 1) a portal on the tile's edge.
+    fn close_run { run: Run, mut links: list::List(Link, heap::Heap), mut runs: list::List(Run, heap::Heap) } -> ! {
+        if run.other == NONE - 1 {
+            try list::push{ list = &runs, item = run }
+        } else if run.other != NONE {
+            try list::push{ list = &links, item = Link{ other = run.other, side = run.side, lo = run.lo, hi = run.hi } }
+        }
+    }
+
+    // The floor of column (i, j) in rect `rect`, or NONE.
+    fn find_rect_floor { b: Builder, rect_of: []u32, i: i32, j: i32, rect: u32 } -> u32 {
+        let col = index_column{ i, j }
+        for f in b.col_start[col]..b.col_start[col + 1] {
+            if rect_of[f] == rect { return f }
+        }
+        return NONE
+    }
+
+    fn copy_list(T) { items: []T, heap: *mut heap::Heap } -> ![]mut T {
+        let out = try make_slice(T){ count = items.len, heap }
+        for v at k in items { out[k] = v }
+        return out
+    }
+}

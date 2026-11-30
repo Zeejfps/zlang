@@ -1,0 +1,284 @@
+// The loaded tiles (README.md, Queries): a ring of cells' navmesh tiles, linked across their shared
+// edges where their portals meet, with a coarse grid of rects per tile for point queries and the
+// A* scratch sized to every rect loaded.
+//
+//   let mut set = nav::new_set{ heap }
+//   try nav::add_tile{ &set, tile }        // the set owns the tile now; links its edges
+//   nav::remove_tile{ &set, cx, cy }       // frees it; unlinks its neighbours
+//   nav::free_set{ &set }
+
+use std::{heap, list, slice}
+
+namespace nav {
+    const BUCKETS: i32 = 16                     // per side: 8 m buckets
+    const BUCKET_COLUMNS: i32 = 64
+
+    // A link to a rect of a neighbouring tile (set index `tile`).
+    struct ExtLink { rect: u32, side: u8, lo: u16, hi: u16, tile: u32, other: u32 }
+
+    struct Loaded {
+        live: bool,
+        tile: Tile,
+        base: u32,                              // its rects' first index in the A* scratch
+        bucket_start: []mut u32,                // BUCKETS² + 1
+        bucket_items: []mut u32,
+        ext: []mut ExtLink,                     // by rect
+        ext_start: []mut u32,                   // rects + 1
+    }
+
+    struct PolyRef { tile: u32, rect: u32 }
+
+    struct TileSet {
+        heap: *mut heap::Heap,
+        tiles: list::List(Loaded, heap::Heap),
+        total: u32,
+        // A* scratch, one entry per loaded rect: generation seen, closed, g, parent, entry point.
+        gen: u32,
+        seen: []mut u32,
+        closed: []mut bool,
+        g: []mut f32,
+        parent: []mut u32,
+        entry: []mut math::Vec2,
+    }
+
+    fn new_set { heap: *mut heap::Heap } -> TileSet {
+        return TileSet{
+            heap, tiles = list::new(Loaded){ realloc = heap::alloc, heap }, total = 0, gen = 0,
+            seen = slice::empty(u32){}, closed = slice::empty(bool){}, g = slice::empty(f32){},
+            parent = slice::empty(u32){}, entry = slice::empty(math::Vec2){},
+        }
+    }
+
+    fn free_set { mut set: TileSet } {
+        for &l in list::items{ list = set.tiles } {
+            if l.live { free_loaded{ l = &l, heap = set.heap } }
+        }
+        list::free{ list = &set.tiles }
+        free_scratch{ &set }
+    }
+
+    fn free_scratch { mut set: TileSet } {
+        free_slice(u32){ s = set.seen, heap = set.heap }
+        free_slice(bool){ s = set.closed, heap = set.heap }
+        free_slice(f32){ s = set.g, heap = set.heap }
+        free_slice(u32){ s = set.parent, heap = set.heap }
+        free_slice(math::Vec2){ s = set.entry, heap = set.heap }
+        set.seen = slice::empty(u32){}
+        set.closed = slice::empty(bool){}
+        set.g = slice::empty(f32){}
+        set.parent = slice::empty(u32){}
+        set.entry = slice::empty(math::Vec2){}
+    }
+
+    fn free_loaded { mut l: Loaded, heap: *mut heap::Heap } {
+        free_tile{ t = &l.tile, heap }
+        free_slice(u32){ s = l.bucket_start, heap }
+        free_slice(u32){ s = l.bucket_items, heap }
+        free_slice(ExtLink){ s = l.ext, heap }
+        free_slice(u32){ s = l.ext_start, heap }
+        l.live = false
+    }
+
+    // The set index of cell (cx, cy)'s tile, or null.
+    fn find_tile { set: TileSet, cx: i32, cy: i32 } -> ?u32 {
+        for l at k in list::items{ list = set.tiles } {
+            if l.live and l.tile.cx == cx and l.tile.cy == cy { return @as(u32, k) }
+        }
+        return null
+    }
+
+    fn get_tile { set: TileSet, k: u32 } -> *mut Loaded { return list::at{ list = set.tiles, i = @as(usize, k) } }
+
+    // Adds a tile (the set owns it from here, and frees it on failure too): its buckets, its links
+    // with the loaded neighbours, the scratch resized.
+    fn add_tile { mut set: TileSet, tile: Tile } -> ! {
+        if find_tile{ set, cx = tile.cx, cy = tile.cy } != null {
+            let mut t = tile
+            free_tile{ &t, heap = set.heap }
+            return bad_tile{ what = "a second tile for one cell" }
+        }
+        let mut l = Loaded{
+            live = true, tile, base = 0,
+            bucket_start = slice::empty(u32){}, bucket_items = slice::empty(u32){},
+            ext = slice::empty(ExtLink){}, ext_start = slice::empty(u32){},
+        }
+        fill_buckets{ &l, heap = set.heap } iferr err{ error } {
+            free_loaded{ &l, heap = set.heap }
+            return error
+        }
+        // A free slot, or a new one.
+        let mut slot: ?usize = null
+        for s at k in list::items{ list = set.tiles } { if not s.live and slot == null { slot = k } }
+        let k = if slot is some{ value = v } { v } else {
+            list::push{ list = &set.tiles, item = l } iferr err{ error } {
+                free_loaded{ &l, heap = set.heap }
+                return error
+            }
+            list::items{ list = set.tiles }.len - 1
+        }
+        if slot != null { list::items{ list = set.tiles }[k] = l }
+        try relink_around{ &set, cx = tile.cx, cy = tile.cy }
+        try renumber{ &set }
+    }
+
+    // Adds several tiles (a ring at load), linking and renumbering once.
+    fn add_tiles { mut set: TileSet, tiles: []Tile } -> ! {
+        for tile in tiles {
+            if find_tile{ set, cx = tile.cx, cy = tile.cy } != null { return bad_tile{ what = "a second tile for one cell" } }
+            let mut l = Loaded{
+                live = true, tile, base = 0,
+                bucket_start = slice::empty(u32){}, bucket_items = slice::empty(u32){},
+                ext = slice::empty(ExtLink){}, ext_start = slice::empty(u32){},
+            }
+            try fill_buckets{ &l, heap = set.heap }
+            try list::push{ list = &set.tiles, item = l }
+        }
+        for k in 0..list::items{ list = set.tiles }.len {
+            if get_tile{ set, k = @as(u32, k) }.live { try relink_tile{ &set, k = @as(u32, k) } }
+        }
+        try renumber{ &set }
+    }
+
+    fn remove_tile { mut set: TileSet, cx: i32, cy: i32 } -> ! {
+        let k = find_tile{ set, cx, cy } ifnull { return }
+        free_loaded{ l = get_tile{ set, k }, heap = set.heap }
+        try relink_around{ &set, cx, cy }
+        try renumber{ &set }
+    }
+
+    // Cell (cx, cy)'s tile and its four neighbours' links rebuilt.
+    fn relink_around { mut set: TileSet, cx: i32, cy: i32 } -> ! {
+        let dx: [5]i32 = [0, 1, 0, -1, 0]
+        let dy: [5]i32 = [0, 0, 1, 0, -1]
+        for d in 0..5 {
+            if find_tile{ set, cx = cx + dx[d], cy = cy + dy[d] } is some{ value = k } { try relink_tile{ &set, k } }
+        }
+    }
+
+    fn renumber { mut set: TileSet } -> ! {
+        let mut total: u32 = 0
+        for &l in list::items{ list = set.tiles } {
+            if not l.live { continue }
+            l.base = total
+            total = total + @as(u32, l.tile.rects.len)
+        }
+        set.total = total
+        free_scratch{ &set }
+        let n = @as(usize, total)
+        set.seen = try make_slice(u32){ count = n, heap = set.heap }
+        set.closed = try make_slice(bool){ count = n, heap = set.heap }
+        set.g = try make_slice(f32){ count = n, heap = set.heap }
+        set.parent = try make_slice(u32){ count = n, heap = set.heap }
+        set.entry = try make_slice(math::Vec2){ count = n, heap = set.heap }
+        set.gen = 0
+    }
+
+    // Tile k's links to its loaded neighbours, from both sides' portals: a portal meets another
+    // where their columns overlap and their heights are within a step.
+    fn relink_tile { mut set: TileSet, k: u32 } -> ! {
+        let l = get_tile{ set, k }
+        let t = l.tile
+        let mut ext = list::new(ExtLink){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &ext }
+        for side in 0..4 {
+            let ncx = t.cx + DIR_DX[side]
+            let ncy = t.cy + DIR_DY[side]
+            let nk = find_tile{ set, cx = ncx, cy = ncy } ifnull { continue }
+            let other = get_tile{ set, k = nk }.tile
+            let back = @as(u8, (side + 2) % 4)
+            for p in t.portals {
+                if p.side != @as(u8, side) { continue }
+                for q in other.portals {
+                    if q.side != back or q.lo >= p.hi or q.hi <= p.lo { continue }
+                    if p.z_lo > q.z_hi + t.agent.step or q.z_lo > p.z_hi + t.agent.step { continue }
+                    try list::push{ list = &ext, item = ExtLink{ rect = p.rect, side = p.side, lo = @max(p.lo, q.lo), hi = @min(p.hi, q.hi), tile = nk, other = q.rect } }
+                }
+            }
+        }
+        // By rect (counting sort, keeping order).
+        let items = list::items{ list = ext }
+        let n = t.rects.len
+        free_slice(ExtLink){ s = l.ext, heap = set.heap }
+        free_slice(u32){ s = l.ext_start, heap = set.heap }
+        l.ext = slice::empty(ExtLink){}
+        l.ext_start = slice::empty(u32){}
+        let starts = try make_slice(u32){ count = n + 1, heap = set.heap }
+        let sorted = make_slice(ExtLink){ count = items.len, heap = set.heap } iferr err{ error } {
+            free_slice(u32){ s = starts, heap = set.heap }
+            return error
+        }
+        for e in items { starts[@as(usize, e.rect) + 1] = starts[@as(usize, e.rect) + 1] + 1 }
+        for r in 0..n { starts[r + 1] = starts[r + 1] + starts[r] }
+        let fill = make_slice(u32){ count = n, heap = set.heap } iferr err{ error } {
+            free_slice(u32){ s = starts, heap = set.heap }
+            free_slice(ExtLink){ s = sorted, heap = set.heap }
+            return error
+        }
+        defer free_slice(u32){ s = fill, heap = set.heap }
+        for e in items {
+            let r = @as(usize, e.rect)
+            sorted[@as(usize, starts[r] + fill[r])] = e
+            fill[r] = fill[r] + 1
+        }
+        l.ext = sorted
+        l.ext_start = starts
+    }
+
+    fn get_ext_links { l: Loaded, rect: u32 } -> []ExtLink {
+        if l.ext_start.len == 0 { return l.ext[..0] }
+        return l.ext[@as(usize, l.ext_start[rect])..@as(usize, l.ext_start[rect + 1])]
+    }
+
+    // Each rect listed in every bucket it overlaps.
+    fn fill_buckets { mut l: Loaded, heap: *mut heap::Heap } -> ! {
+        let nb = @as(usize, BUCKETS * BUCKETS)
+        l.bucket_start = try make_slice(u32){ count = nb + 1, heap }
+        let mut count: usize = 0
+        for r in l.tile.rects {
+            let b0 = locate_bucket_range{ r }
+            count = count + @as(usize, (b0[2] - b0[0] + 1) * (b0[3] - b0[1] + 1))
+        }
+        l.bucket_items = try make_slice(u32){ count, heap }
+        for r in l.tile.rects {
+            let b0 = locate_bucket_range{ r }
+            for by in b0[1]..b0[3] + 1 {
+                for bx in b0[0]..b0[2] + 1 { l.bucket_start[@as(usize, by * BUCKETS + bx) + 1] = l.bucket_start[@as(usize, by * BUCKETS + bx) + 1] + 1 }
+            }
+        }
+        for b in 0..nb { l.bucket_start[b + 1] = l.bucket_start[b + 1] + l.bucket_start[b] }
+        let fill = try make_slice(u32){ count = nb, heap }
+        defer free_slice(u32){ s = fill, heap }
+        for r at k in l.tile.rects {
+            let b0 = locate_bucket_range{ r }
+            for by in b0[1]..b0[3] + 1 {
+                for bx in b0[0]..b0[2] + 1 {
+                    let b = @as(usize, by * BUCKETS + bx)
+                    l.bucket_items[@as(usize, l.bucket_start[b] + fill[b])] = @as(u32, k)
+                    fill[b] = fill[b] + 1
+                }
+            }
+        }
+    }
+
+    // The buckets a rect overlaps: [bx0, by0, bx1, by1].
+    fn locate_bucket_range { r: Rect } -> [4]i32 {
+        return [
+            @as(i32, r.x0) / BUCKET_COLUMNS, @as(i32, r.y0) / BUCKET_COLUMNS,
+            (@as(i32, r.x1) - 1) / BUCKET_COLUMNS, (@as(i32, r.y1) - 1) / BUCKET_COLUMNS,
+        ]
+    }
+
+    // Bytes the set holds for its tiles (their arrays, buckets and links) and its scratch.
+    fn measure_set_bytes { set: TileSet } -> usize {
+        let mut n: usize = 0
+        for l in list::items{ list = set.tiles } {
+            if not l.live { continue }
+            let t = l.tile
+            n = n + t.rects.len * @size_of(Rect) + t.link_start.len * 4 + t.links.len * @size_of(Link) + t.portals.len * @size_of(Portal)
+                + t.surfaces.len * @size_of(Surface) + t.obstacles.len * @size_of(Obstacle) + t.solids.len * @size_of(Solid)
+                + l.bucket_start.len * 4 + l.bucket_items.len * 4 + l.ext.len * @size_of(ExtLink) + l.ext_start.len * 4
+        }
+        n = n + @as(usize, set.total) * (4 + 1 + 4 + 4 + 8)
+        return n
+    }
+}

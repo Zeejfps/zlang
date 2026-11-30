@@ -1,0 +1,426 @@
+// The adapter (engine/nav/README.md, Input): records and derived terrain into nav's plain structs.
+// engine/nav takes no records; this file reads them, as the game does:
+//   - terrain: the derived world's level-0 tiles (engine/trials/terrain_tool/README.md, Output):
+//     heights and materials, KTX2 images at the index's offsets, rows from the south.
+//   - statics: `placement` records whose definition's collision record is `static`, every shape
+//     at the placement's pose (on_ground: z over the terrain), as engine/slice/app/sync.ctx's
+//     add_statics and make_shape turn them into Box3D statics. Dynamic, kinematic and character
+//     bodies are left out (crates move; the navmesh is static collision).
+//   - scatter: each cell's `scatter` rules (the derived cell_<cx>_<cy>.scatter.rec), expanded as
+//     engine/slice/terrain/store.ctx's `expand_cell` does (each rule clear of the same cell's
+//     earlier instances only, over the cell and its neighbours' terrain), the rules read as
+//     rules.ctx's `read_rule` reads them; each instance's collision shapes yawed and scaled as
+//     sync.ctx's fill_physics does.
+//   - sites and roads: roads.rec's `settlement`, `landmark`, `road` records.
+//   - scenario points: scenario.rec's `scenario` records.
+
+use std::{Fs, alloc, arena, fs, heap, list, slice, utf8}
+
+namespace navin {
+    error bad_input{ what: []u8 }
+
+    struct Options {
+        content: []u8 = "engine/slice/content",
+        terrain: []u8 = "engine/slice/out/derived/terrain",
+        out: []u8 = "engine/slice/out/derived/nav",
+        force: bool = false,
+    }
+
+    enum ShapeName: u8 { box, sphere, capsule }
+    struct ColShape { shape: ShapeName, size: math::Vec3, at: math::Vec3, rot: math::Quat }
+    struct ColDef { id: data::Id, fixed: bool, first: usize, count: usize }
+
+    // A cell's obstacles: obstacles[first .. first + count] of the Inputs' list.
+    struct CellRange { first: usize, count: usize, statics: usize }
+
+    struct Inputs {
+        heap: *mut heap::Heap,
+        set: data::RecordSet,
+        min_cx: i32,
+        min_cy: i32,
+        max_cx: i32,
+        max_cy: i32,
+        fields: []mut world::Heightfield,      // by cell (index_cell), cx-major rows from the south
+        loaded: []mut bool,
+        owned_h: list::List([]mut u16, heap::Heap),
+        owned_m: list::List([]mut u8, heap::Heap),
+        shapes: list::List(ColShape, heap::Heap),
+        cols: list::List(ColDef, heap::Heap),
+        obstacles: list::List(nav::Obstacle, heap::Heap),
+        cells: []mut CellRange,
+        terrain_bytes: usize,
+    }
+
+    fn index_cell { inp: Inputs, cx: i32, cy: i32 } -> ?usize {
+        if cx < inp.min_cx or cy < inp.min_cy or cx > inp.max_cx or cy > inp.max_cy { return null }
+        return @as(usize, (cy - inp.min_cy) * (inp.max_cx - inp.min_cx + 1) + (cx - inp.min_cx))
+    }
+
+    fn join_path { mut b: utf8::Builder(heap::Heap), dir: []u8, name: []u8 } -> ![]u8 {
+        utf8::clear{ &b }
+        try @fmt(&b, "{}/{}", dir, name)
+        return utf8::view{ b }.bytes
+    }
+
+    // Everything the tiles of cells [cx0, cx1] x [cy0, cy1] need: those cells' scatter and
+    // statics, and the terrain of that block and one more cell around it (scatter reads its
+    // neighbours'). The whole world: the index's cells.
+    struct Block { cx0: i32, cy0: i32, cx1: i32, cy1: i32, all: bool }
+
+    fn load_inputs { mut fs: Fs, heap: *mut heap::Heap, recs: *mut arena::Arena, opts: Options, block: Block } -> !Inputs {
+        let mut set = data::new_record_set{ heap = recs }
+        let mut path = utf8::builder{ realloc = heap::alloc, heap }
+        defer utf8::free{ b = &path }
+        // The content as the game loads it (names resolve across it), less terrain/: its valley
+        // scatter rules are the derived world's cell files' (the same IDs), read below.
+        let names = try fs::list{ &fs, realloc = arena::alloc, heap = recs, path = opts.content }
+        for name in names {
+            if name == "terrain" { continue }
+            let sub = try data::copy_bytes{ heap = recs, bytes = try join_path{ b = &path, dir = opts.content, name } }
+            if name.len > 4 and name[name.len - 4..] == ".rec" {
+                let t = try fs::read_all{ &fs, realloc = arena::alloc, heap = recs, path = sub }
+                try data::add_text{ &set, file = sub, text = t }
+            } else {
+                data::add_dir{ &fs, &set, dir = sub } iferr err{ error } {
+                    if not (error is fs::not_directory) { return error }
+                }
+            }
+        }
+        let p = try join_path{ b = &path, dir = opts.content, name = "terrain/scatter_defs.rec" }
+        let text = try fs::read_all{ &fs, realloc = arena::alloc, heap = recs, path = p }
+        let copied = try data::copy_bytes{ heap = recs, bytes = p }
+        try data::add_text{ &set, file = copied, text }
+        let ip = try join_path{ b = &path, dir = opts.terrain, name = "world_terrain.rec" }
+        let itext = fs::read_all{ &fs, realloc = arena::alloc, heap = recs, path = ip } iferr { return bad_input{ what = "no derived terrain: run kotor/tools/ctxc run engine/trials/terrain_tool -- --world" } }
+        try data::add_text{ &set, file = "world_terrain.rec", text = itext }
+        // The world's cells, from its index (before the scatter files, which the block picks).
+        let mut index_set = data::new_record_set{ heap = recs }
+        try data::add_text{ set = &index_set, file = "world_terrain.rec", text = itext }
+        let head = data::find_named{ set = index_set, name = "terrain_world" } ifnull { return bad_input{ what = "world_terrain.rec has no terrain_world" } }
+        let cells = data::unpack_tuple{ v = try data::get_value{ rec = head, field = "cells" }, count = 4 } ifnull { return bad_input{ what = "terrain_world.cells" } }
+        let wcx0 = @as(i32, data::unpack_int{ v = cells[0] } ifnull 0)
+        let wcy0 = @as(i32, data::unpack_int{ v = cells[1] } ifnull 0)
+        let wcx1 = @as(i32, data::unpack_int{ v = cells[2] } ifnull 0)
+        let wcy1 = @as(i32, data::unpack_int{ v = cells[3] } ifnull 0)
+        let b = if block.all { Block{ cx0 = wcx0, cy0 = wcy0, cx1 = wcx1, cy1 = wcy1, all = true } } else { block }
+        // Scatter rule files of the block and one cell around (their instances may reach in).
+        for cy in b.cy0 - 1..b.cy1 + 2 {
+            for cx in b.cx0 - 1..b.cx1 + 2 {
+                if cx < wcx0 or cy < wcy0 or cx > wcx1 or cy > wcy1 { continue }
+                utf8::clear{ b = &path }
+                try @fmt(&path, "{}/cell_{}_{}.scatter.rec", opts.terrain, cx, cy)
+                let sp = try data::copy_bytes{ heap = recs, bytes = utf8::view{ b = path }.bytes }
+                let st = fs::read_all{ &fs, realloc = arena::alloc, heap = recs, path = sp } iferr { continue }
+                try data::add_text{ &set, file = sp, text = st }
+            }
+        }
+        try data::resolve_names{ &set }
+        // Terrain: the block and two cells around (scatter's terrain is a cell's neighbours).
+        let mut inp = Inputs{
+            heap, set,
+            min_cx = @max(b.cx0 - 2, wcx0), min_cy = @max(b.cy0 - 2, wcy0), max_cx = @min(b.cx1 + 2, wcx1), max_cy = @min(b.cy1 + 2, wcy1),
+            fields = slice::empty(world::Heightfield){}, loaded = slice::empty(bool){},
+            owned_h = list::new([]mut u16){ realloc = heap::alloc, heap }, owned_m = list::new([]mut u8){ realloc = heap::alloc, heap },
+            shapes = list::new(ColShape){ realloc = heap::alloc, heap },
+            cols = list::new(ColDef){ realloc = heap::alloc, heap },
+            obstacles = list::new(nav::Obstacle){ realloc = heap::alloc, heap },
+            cells = slice::empty(CellRange){},
+            terrain_bytes = 0,
+        }
+        let ncell = @as(usize, (inp.max_cx - inp.min_cx + 1) * (inp.max_cy - inp.min_cy + 1))
+        inp.fields = try alloc::make(world::Heightfield, heap::Heap){ realloc = heap::alloc, heap, count = ncell }
+        inp.loaded = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = ncell }
+        inp.cells = try alloc::make(CellRange, heap::Heap){ realloc = heap::alloc, heap, count = ncell }
+        let min_z = try data::get_f32{ rec = head, field = "min_z" }
+        let max_z = try data::get_f32{ rec = head, field = "max_z" }
+        let h_off = @as(usize, try data::get_u64{ rec = head, field = "heights_offset" })
+        let m_off = @as(usize, try data::get_u64{ rec = head, field = "materials_offset" })
+        let n = @as(usize, world::TERRAIN_SAMPLES * world::TERRAIN_SAMPLES)
+        for rec in data::all_records{ set = index_set } {
+            if rec.kind != "terrain_node" or try data::get_int{ rec, field = "level" } != 0 { continue }
+            let cell = data::unpack_tuple{ v = try data::get_value{ rec, field = "cell" }, count = 2 } ifnull { return bad_input{ what = "terrain_node.cell" } }
+            let cx = @as(i32, data::unpack_int{ v = cell[0] } ifnull 0)
+            let cy = @as(i32, data::unpack_int{ v = cell[1] } ifnull 0)
+            let k = index_cell{ inp, cx, cy } ifnull { continue }
+            let hb = try fs::read_all{ &fs, realloc = heap::alloc, heap, path = try join_path{ b = &path, dir = opts.terrain, name = try data::get_string{ rec, field = "heights" } } }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = hb, count = 0 }
+            let mb = try fs::read_all{ &fs, realloc = heap::alloc, heap, path = try join_path{ b = &path, dir = opts.terrain, name = try data::get_string{ rec, field = "materials" } } }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = mb, count = 0 }
+            if hb.len < h_off + n * 2 or mb.len < m_off + n { return bad_input{ what = "a terrain tile is short" } }
+            let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap, count = n }
+            let materials = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = n }
+            for s in 0..n {
+                heights[s] = @as(u16, hb[h_off + s * 2]) | (@as(u16, hb[h_off + s * 2 + 1]) << 8)
+                materials[s] = mb[m_off + s]
+            }
+            try list::push{ list = &inp.owned_h, item = heights }
+            try list::push{ list = &inp.owned_m, item = materials }
+            inp.fields[k] = world::Heightfield{ cx, cy, min_z, max_z, heights, materials }
+            inp.loaded[k] = true
+            inp.terrain_bytes = inp.terrain_bytes + n * 3
+        }
+        try read_collisions{ &inp }
+        try place_scatter{ &inp, b }
+        return inp
+    }
+
+    fn free_inputs { mut inp: Inputs } {
+        for h in list::items{ list = inp.owned_h } { _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, heap = inp.heap, mem = h, count = 0 } }
+        for m in list::items{ list = inp.owned_m } { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = inp.heap, mem = m, count = 0 } }
+        list::free{ list = &inp.owned_h }
+        list::free{ list = &inp.owned_m }
+        _ = alloc::resize(world::Heightfield, heap::Heap){ realloc = heap::alloc, heap = inp.heap, mem = inp.fields, count = 0 }
+        _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = inp.heap, mem = inp.loaded, count = 0 }
+        _ = alloc::resize(CellRange, heap::Heap){ realloc = heap::alloc, heap = inp.heap, mem = inp.cells, count = 0 }
+        list::free{ list = &inp.shapes }
+        list::free{ list = &inp.cols }
+        list::free{ list = &inp.obstacles }
+    }
+
+    // The terrain of cells within `r` of (cx, cy) that are loaded, into `out`; returns them.
+    fn gather_terrain { inp: Inputs, cx: i32, cy: i32, r: i32, out: []mut world::Heightfield } -> []world::Heightfield {
+        let mut n: usize = 0
+        for dy in -r..r + 1 {
+            for dx in -r..r + 1 {
+                let k = index_cell{ inp, cx = cx + dx, cy = cy + dy } ifnull { continue }
+                if not inp.loaded[k] or n >= out.len { continue }
+                out[n] = inp.fields[k]
+                n = n + 1
+            }
+        }
+        return out[..n]
+    }
+
+    // Every loaded cell's terrain: the whole block's.
+    fn gather_all_terrain { inp: Inputs, out: []mut world::Heightfield } -> []world::Heightfield {
+        let mut n: usize = 0
+        for &f at k in inp.fields {
+            if inp.loaded[k] and n < out.len { out[n] = f; n = n + 1 }
+        }
+        return out[..n]
+    }
+
+    // ---- collision
+
+    fn read_collisions { mut inp: Inputs } -> ! {
+        for rec in data::all_records{ set = inp.set } {
+            if rec.kind != "collision" { continue }
+            let body = try data::get_string{ rec, field = "body" }
+            let blocks = try data::get_list{ rec, field = "shapes" }
+            let first = list::items{ list = inp.shapes }.len
+            for v in blocks {
+                let bk = data::unpack_block{ owner = rec, field = "shapes", v } ifnull { return bad_input{ what = "collision shapes must be blocks" } }
+                let name = try data::get_string{ rec = bk, field = "shape" }
+                let shape = if name == "box" { ShapeName::box } else if name == "sphere" { ShapeName::sphere } else if name == "capsule" { ShapeName::capsule } else {
+                    return bad_input{ what = "a collision shape is box, sphere or capsule" }
+                }
+                try list::push{ list = &inp.shapes, item = ColShape{
+                    shape,
+                    size = try data::get_vec3{ rec = bk, field = "size" },
+                    at = try data::get_vec3_or{ rec = bk, field = "at", default = math::vec3::zero{} },
+                    rot = try data::get_quat_or{ rec = bk, field = "rot", default = math::quat::identity{} },
+                } }
+            }
+            try list::push{ list = &inp.cols, item = ColDef{ id = rec.id, fixed = body == "static", first, count = blocks.len } }
+        }
+    }
+
+    fn find_col { inp: Inputs, id: data::Id } -> ?ColDef {
+        for c in list::items{ list = inp.cols } { if c.id == id { return c } }
+        return null
+    }
+
+    // The collision record a definition names, or null.
+    fn find_def_col { inp: Inputs, def: data::Id } -> !?ColDef {
+        let rec = data::find_record{ set = inp.set, id = def } ifnull { return null }
+        if not data::has_field{ rec, field = "collision" } { return null }
+        return find_col{ inp, id = try data::get_id{ rec, field = "collision" } }
+    }
+
+    // sync.ctx's add_statics with make_shape: each shape of `col` at the pose, as an obstacle.
+    fn add_shapes { mut inp: Inputs, col: ColDef, pos: world::Pos, rot: math::Quat, scale: f32 } -> ! {
+        for s in list::items{ list = inp.shapes }[col.first..col.first + col.count] {
+            let at = world::offset_pos{ p = pos, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = s.at, s = scale } } }
+            let r = math::quat::normalize{ q = math::quat::mul{ a = rot, b = s.rot } }
+            let size = math::vec3::scale{ v = s.size, s = scale }
+            let mut o = nav::Obstacle{ kind = nav::ShapeKind::box, center = at, rot = r, half = math::vec3::scale{ v = size, s = 0.5 } }
+            if s.shape == ShapeName::sphere {
+                let radius = 0.5 * size.x
+                o = nav::Obstacle{ kind = nav::ShapeKind::sphere, center = at, rot = r, half = math::Vec3{ x = radius, y = radius, z = radius } }
+            } else if s.shape == ShapeName::capsule {
+                let radius = 0.5 * size.x
+                let half = 0.5 * size.z - radius
+                o = if half > 0.001 {
+                    nav::Obstacle{ kind = nav::ShapeKind::capsule, center = at, rot = r, half = math::Vec3{ x = radius, y = radius, z = half } }
+                } else {
+                    nav::Obstacle{ kind = nav::ShapeKind::sphere, center = at, rot = r, half = math::Vec3{ x = radius, y = radius, z = radius } }
+                }
+            }
+            try list::push{ list = &inp.obstacles, item = o }
+        }
+    }
+
+    // The terrain under `pos` (the game's on_ground: level-0 heights).
+    fn measure_ground { inp: Inputs, pos: world::Pos } -> f32 {
+        let mut buf: [9]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = slice::empty(u16){}, materials = slice::empty(u8){} }; 9]
+        let p = world::normalize_pos{ p = pos }
+        let fields = gather_terrain{ inp, cx = p.cx, cy = p.cy, r = 1, out = buf[..] }
+        return world::sample_height{ terrain = world::Terrain{ fields }, pos = p }
+    }
+
+    // The placement's pose: its pos (on_ground: over the terrain) and normalized rot.
+    struct Pose { pos: world::Pos, rot: math::Quat }
+
+    fn read_pose { inp: Inputs, rec: data::Record } -> !Pose {
+        let mut pos = world::normalize_pos{ p = try data::get_pos{ rec, field = "pos" } }
+        if try data::get_bool_or{ rec, field = "on_ground", default = false } {
+            pos.z = measure_ground{ inp, pos } + pos.z
+        }
+        let rot = math::quat::normalize{ q = try data::get_quat_or{ rec, field = "rot", default = math::quat::identity{} } }
+        return Pose{ pos, rot }
+    }
+
+    // A scatter rule as rules.ctx's read_rule reads it, its lists in `heap`.
+    struct OwnedRule { rule: world::ScatterRule, discs: []mut world::ExclusionDisc, margins: []mut world::MaterialMargin, densities: []mut world::MaterialDensity }
+
+    fn read_list { rec: data::Record, field: []u8 } -> ![]data::Value {
+        if not data::has_field{ rec, field } { return slice::empty(data::Value){} }
+        return try data::get_list{ rec, field }
+    }
+
+    fn read_rule { rec: data::Record, heap: *mut heap::Heap } -> !OwnedRule {
+        let cell = data::unpack_tuple{ v = try data::get_value{ rec, field = "cell" }, count = 2 } ifnull { return bad_input{ what = "scatter cell" } }
+        let cx = @as(i32, data::unpack_int{ v = cell[0] } ifnull 0)
+        let cy = @as(i32, data::unpack_int{ v = cell[1] } ifnull 0)
+        let count = try data::get_i32{ rec, field = "count" }
+        let seed = try data::get_int{ rec, field = "seed" }
+        let attempts = try data::get_i32_or{ rec, field = "attempts", default = 64 }
+        if count < 0 or seed < 0 or attempts < 1 { return bad_input{ what = "a scatter rule's count, seed or attempts" } }
+        let exclude = try read_list{ rec, field = "exclude" }
+        let avoid = try read_list{ rec, field = "avoid" }
+        let dens = try read_list{ rec, field = "densities" }
+        let mut o = OwnedRule{
+            rule = world::ScatterRule{
+                cx, cy, count = @as(u32, count), seed = @as(u64, seed),
+                min_slope = try data::get_f32_or{ rec, field = "min_slope", default = 0.0 },
+                max_slope = try data::get_f32_or{ rec, field = "max_slope", default = 90.0 },
+                min_z = try data::get_f32_or{ rec, field = "min_z", default = -100000.0 },
+                max_z = try data::get_f32_or{ rec, field = "max_z", default = 100000.0 },
+                min_scale = try data::get_f32_or{ rec, field = "min_scale", default = 1.0 },
+                max_scale = try data::get_f32_or{ rec, field = "max_scale", default = 1.0 },
+                spacing = try data::get_f32_or{ rec, field = "spacing", default = 0.0 },
+                density_low = try data::get_f32_or{ rec, field = "density_low", default = 1.0 },
+                density_z0 = try data::get_f32_or{ rec, field = "density_z0", default = 0.0 },
+                density_z1 = try data::get_f32_or{ rec, field = "density_z1", default = 0.0 },
+                other_density = try data::get_f32_or{ rec, field = "other_density", default = 1.0 },
+                attempts = @as(u32, attempts),
+                ..
+            },
+            discs = try alloc::make(world::ExclusionDisc, heap::Heap){ realloc = heap::alloc, heap, count = exclude.len },
+            margins = try alloc::make(world::MaterialMargin, heap::Heap){ realloc = heap::alloc, heap, count = avoid.len },
+            densities = try alloc::make(world::MaterialDensity, heap::Heap){ realloc = heap::alloc, heap, count = dens.len },
+        }
+        for v at i in exclude {
+            let bk = data::unpack_block{ owner = rec, field = "exclude", v } ifnull { return bad_input{ what = "scatter exclude" } }
+            o.discs[i] = world::ExclusionDisc{ center = try data::get_pos{ rec = bk, field = "center" }, radius = try data::get_f32{ rec = bk, field = "radius" } }
+        }
+        for v at i in avoid {
+            let bk = data::unpack_block{ owner = rec, field = "avoid", v } ifnull { return bad_input{ what = "scatter avoid" } }
+            o.margins[i] = world::MaterialMargin{ material = @as(u8, try data::get_int{ rec = bk, field = "material" }), margin = try data::get_f32{ rec = bk, field = "margin" } }
+        }
+        for v at i in dens {
+            let bk = data::unpack_block{ owner = rec, field = "densities", v } ifnull { return bad_input{ what = "scatter densities" } }
+            o.densities[i] = world::MaterialDensity{ material = @as(u8, try data::get_int{ rec = bk, field = "material" }), density = try data::get_f32{ rec = bk, field = "density" } }
+        }
+        o.rule.discs = o.discs
+        o.rule.avoid = o.margins
+        o.rule.densities = o.densities
+        return o
+    }
+
+    fn free_rule { o: OwnedRule, heap: *mut heap::Heap } {
+        _ = alloc::resize(world::ExclusionDisc, heap::Heap){ realloc = heap::alloc, heap, mem = o.discs, count = 0 }
+        _ = alloc::resize(world::MaterialMargin, heap::Heap){ realloc = heap::alloc, heap, mem = o.margins, count = 0 }
+        _ = alloc::resize(world::MaterialDensity, heap::Heap){ realloc = heap::alloc, heap, mem = o.densities, count = 0 }
+    }
+
+    // Every cell of the block and one around it: its statics (placements in the cell, record
+    // order), then its scatter (store.ctx's expand_cell), as one run of the obstacle list.
+    fn place_scatter { mut inp: Inputs, b: Block } -> ! {
+        let mut buf: [9]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = slice::empty(u16){}, materials = slice::empty(u8){} }; 9]
+        let mut scratch = list::new(world::ScatterInstance){ realloc = heap::alloc, heap = inp.heap }
+        defer list::free{ list = &scratch }
+        for cy in b.cy0 - 1..b.cy1 + 2 {
+            for cx in b.cx0 - 1..b.cx1 + 2 {
+                let k = index_cell{ inp, cx, cy } ifnull { continue }
+                let first = list::items{ list = inp.obstacles }.len
+                // Statics standing in this cell.
+                for rec in data::all_records{ set = inp.set } {
+                    if rec.kind != "placement" { continue }
+                    let def = try data::get_id{ rec, field = "def" }
+                    let col = try find_def_col{ inp, def } ifnull { continue }
+                    if not col.fixed { continue }
+                    let pose = try read_pose{ inp, rec }
+                    if pose.pos.cx != cx or pose.pos.cy != cy { continue }
+                    try add_shapes{ &inp, col, pos = pose.pos, rot = pose.rot, scale = 1.0 }
+                }
+                let statics = list::items{ list = inp.obstacles }.len - first
+                // Scatter: the cell's rules in file order.
+                let terrain = world::Terrain{ fields = gather_terrain{ inp, cx, cy, r = 1, out = buf[..] } }
+                let mut capacity: usize = 0
+                for rec in data::all_records{ set = inp.set } {
+                    if rec.kind != "scatter" or not is_rule_of{ rec, cx, cy } { continue }
+                    capacity = capacity + @as(usize, @max(try data::get_i32{ rec, field = "count" }, 0))
+                }
+                list::clear{ list = &scratch }
+                for _ in 0..capacity { try list::push{ list = &scratch, item = world::ScatterInstance{ pos = world::Pos{ cx, cy, x = 0.0, y = 0.0, z = 0.0 }, yaw = 0.0, scale = 1.0 } } }
+                let sc = list::items{ list = scratch }
+                let mut n: usize = 0
+                for rec in data::all_records{ set = inp.set } {
+                    if rec.kind != "scatter" or not is_rule_of{ rec, cx, cy } { continue }
+                    let def = try data::get_id{ rec, field = "def" }
+                    let o = try read_rule{ rec, heap = inp.heap }
+                    let placed: []world::ScatterInstance = sc[..n]
+                    let got = world::expand_scatter{ rule = o.rule, terrain, placed, out = sc[n..] }
+                    let m = got.len
+                    free_rule{ o, heap = inp.heap }
+                    let col = try find_def_col{ inp, def }
+                    for q in n..n + m {
+                        let c = col ifnull { break }
+                        let inst = sc[q]
+                        let rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = inst.yaw }
+                        try add_shapes{ &inp, col = c, pos = inst.pos, rot, scale = inst.scale }
+                    }
+                    n = n + m
+                }
+                inp.cells[k] = CellRange{ first, count = list::items{ list = inp.obstacles }.len - first, statics }
+            }
+        }
+    }
+
+    fn is_rule_of { rec: data::Record, cx: i32, cy: i32 } -> bool {
+        let v = data::find_field{ rec, field = "cell" } ifnull { return false }
+        let c = data::unpack_tuple{ v, count = 2 } ifnull { return false }
+        return (data::unpack_int{ v = c[0] } ifnull -9999) == @as(i64, cx) and (data::unpack_int{ v = c[1] } ifnull -9999) == @as(i64, cy)
+    }
+
+    // The obstacles of cell (cx, cy) and its neighbours that reach it (nav::REACH), in cell order
+    // (south-west to north-east) and each cell's order, into `out` (cleared).
+    fn gather_obstacles { inp: Inputs, cx: i32, cy: i32, mut out: list::List(nav::Obstacle, heap::Heap) } -> ! {
+        list::clear{ list = &out }
+        let all = list::items{ list = inp.obstacles }
+        let lo = -nav::REACH
+        let hi = world::CELL_SIZE + nav::REACH
+        for dy in -1..2 {
+            for dx in -1..2 {
+                let k = index_cell{ inp, cx = cx + dx, cy = cy + dy } ifnull { continue }
+                let r = inp.cells[k]
+                for o in all[r.first..r.first + r.count] {
+                    let s = nav::make_solid{ o, cx, cy }
+                    if s.max_x < lo or s.max_y < lo or s.min_x > hi or s.min_y > hi { continue }
+                    try list::push{ list = &out, item = o }
+                }
+            }
+        }
+    }
+}

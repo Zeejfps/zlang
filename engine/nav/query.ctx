@@ -1,0 +1,533 @@
+// Queries on the loaded tiles (README.md, Queries): the floor under a point, the nearest navmesh
+// point, a path (A* over the rects, then the funnel), and a segment's walkability.
+//
+// Heights come from the ground itself, never from the polygons: a rect on the terrain stands at
+// world::sample_height, one on a box face at the face; and where a shape's top lies within a step
+// over that (a floor's edge), at the shape's top. So a point found here is on what is under it,
+// to the float.
+//
+// Planning runs in a frame of meters from one cell's south-west corner (the start's), in f32:
+// within the 2 km world that is 0.25 mm at worst; positions given and returned are world::Pos.
+
+use std::{heap, list, math as libm}
+
+namespace nav {
+    error no_navmesh{ cx: i32, cy: i32, x: f32, y: f32 }
+
+    struct NavPoint { pos: world::Pos, poly: PolyRef }
+
+    // ---- heights
+
+    // The ground at (x, y) of tile t's frame for a walker whose floor is near `hint`: the terrain,
+    // or the highest shape top over it no more than a step above `hint`.
+    fn measure_floor { t: Tile, terrain: world::Terrain, x: f32, y: f32, hint: f32 } -> f32 {
+        let mut best = world::sample_height{ terrain, pos = world::Pos{ cx = t.cx, cy = t.cy, x, y, z = 0.0 } }
+        for s in t.solids {
+            let c = cross_solid{ s, x, y } ifnull { continue }
+            if c.hi <= hint + t.agent.step and c.hi > best { best = c.hi }
+        }
+        return best
+    }
+
+    // The rect's own surface height at (x, y): the terrain's, or its box face's plane.
+    fn measure_surface { t: Tile, terrain: world::Terrain, rect: u32, x: f32, y: f32 } -> f32 {
+        let r = t.rects[rect]
+        if r.surface == 0 { return world::sample_height{ terrain, pos = world::Pos{ cx = t.cx, cy = t.cy, x, y, z = 0.0 } } }
+        let p = t.surfaces[r.surface - 1].plane
+        return (p.w - p.x * x - p.y * y) / p.z
+    }
+
+    // The floor a walker on poly stands on at (x, y) of the poly's tile.
+    fn measure_poly_floor { set: TileSet, terrain: world::Terrain, poly: PolyRef, x: f32, y: f32 } -> f32 {
+        let t = get_tile{ set, k = poly.tile }.tile
+        return measure_floor{ t, terrain, x, y, hint = measure_surface{ t, terrain, rect = poly.rect, x, y } }
+    }
+
+    // The tile-local point of `pos` in tile t's frame.
+    fn locate_in_tile { t: Tile, pos: world::Pos } -> math::Vec3 {
+        return world::to_local{ p = pos, cx = t.cx, cy = t.cy }
+    }
+
+    // ---- points
+
+    // The navmesh point nearest `pos` within `radius` meters (3D: the floor's height counts), or
+    // null.
+    fn find_nearest { set: TileSet, terrain: world::Terrain, pos: world::Pos, radius: f32 } -> ?NavPoint {
+        let p = world::normalize_pos{ p = pos }
+        let reach = @as(i32, libm::ceilf{ x = radius / world::CELL_SIZE })
+        let mut best: ?NavPoint = null
+        let mut best_d2 = radius * radius
+        for dy in -reach..reach + 1 {
+            for dx in -reach..reach + 1 {
+                let k = find_tile{ set, cx = p.cx + dx, cy = p.cy + dy } ifnull { continue }
+                let l = get_tile{ set, k }
+                let t = l.tile
+                let q = locate_in_tile{ t, pos = p }
+                let bx0 = @clamp(@as(i32, libm::floorf{ x = (q.x - radius) / (VOXEL * @as(f32, BUCKET_COLUMNS)) }), 0, BUCKETS - 1)
+                let bx1 = @clamp(@as(i32, libm::floorf{ x = (q.x + radius) / (VOXEL * @as(f32, BUCKET_COLUMNS)) }), 0, BUCKETS - 1)
+                let by0 = @clamp(@as(i32, libm::floorf{ x = (q.y - radius) / (VOXEL * @as(f32, BUCKET_COLUMNS)) }), 0, BUCKETS - 1)
+                let by1 = @clamp(@as(i32, libm::floorf{ x = (q.y + radius) / (VOXEL * @as(f32, BUCKET_COLUMNS)) }), 0, BUCKETS - 1)
+                if q.x + radius < 0.0 or q.y + radius < 0.0 or q.x - radius > world::CELL_SIZE or q.y - radius > world::CELL_SIZE { continue }
+                for by in by0..by1 + 1 {
+                    for bx in bx0..bx1 + 1 {
+                        let b = @as(usize, by * BUCKETS + bx)
+                        for ri in l.bucket_items[@as(usize, l.bucket_start[b])..@as(usize, l.bucket_start[b + 1])] {
+                            let r = locate_rect{ r = t.rects[ri] }
+                            let x = @clamp(q.x, r.x, r.z)
+                            let y = @clamp(q.y, r.y, r.w)
+                            let ddx = x - q.x
+                            let ddy = y - q.y
+                            if ddx * ddx + ddy * ddy >= best_d2 { continue }
+                            let z = measure_floor{ t, terrain, x, y, hint = measure_surface{ t, terrain, rect = ri, x, y } }
+                            let dz = z - q.z
+                            let d2 = ddx * ddx + ddy * ddy + dz * dz
+                            if d2 < best_d2 {
+                                best_d2 = d2
+                                best = NavPoint{ pos = world::Pos{ cx = t.cx, cy = t.cy, x, y, z }, poly = PolyRef{ tile = k, rect = ri } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return best
+    }
+
+    // The rect under `pos` whose floor is nearest pos.z, within `tolerance` meters up or down.
+    fn find_poly_at { set: TileSet, terrain: world::Terrain, pos: world::Pos, tolerance: f32 } -> ?PolyRef {
+        let p = world::normalize_pos{ p = pos }
+        let mut best: ?PolyRef = null
+        let mut best_dz = tolerance
+        // A point on a cell's edge is in both tiles.
+        for dy in -1..2 {
+            for dx in -1..2 {
+                let k = find_tile{ set, cx = p.cx + dx, cy = p.cy + dy } ifnull { continue }
+                let l = get_tile{ set, k }
+                let t = l.tile
+                let q = locate_in_tile{ t, pos = p }
+                if q.x < -0.001 or q.y < -0.001 or q.x > world::CELL_SIZE + 0.001 or q.y > world::CELL_SIZE + 0.001 { continue }
+                let bx = @clamp(@as(i32, q.x / (VOXEL * @as(f32, BUCKET_COLUMNS))), 0, BUCKETS - 1)
+                let by = @clamp(@as(i32, q.y / (VOXEL * @as(f32, BUCKET_COLUMNS))), 0, BUCKETS - 1)
+                let b = @as(usize, by * BUCKETS + bx)
+                for ri in l.bucket_items[@as(usize, l.bucket_start[b])..@as(usize, l.bucket_start[b + 1])] {
+                    let r = locate_rect{ r = t.rects[ri] }
+                    if q.x < r.x - 0.0005 or q.x > r.z + 0.0005 or q.y < r.y - 0.0005 or q.y > r.w + 0.0005 { continue }
+                    let z = measure_floor{ t, terrain, x = q.x, y = q.y, hint = measure_surface{ t, terrain, rect = ri, x = q.x, y = q.y } }
+                    let dz = libm::fabsf{ x = z - q.z }
+                    if dz <= best_dz { best_dz = dz; best = PolyRef{ tile = k, rect = ri } }
+                }
+            }
+        }
+        return best
+    }
+
+    // The floor under `pos` on the navmesh (the rect nearest pos.z within 1 m), or null off it.
+    fn sample_height { set: TileSet, terrain: world::Terrain, pos: world::Pos } -> ?f32 {
+        let poly = find_poly_at{ set, terrain, pos, tolerance = 1.0 } ifnull { return null }
+        let t = get_tile{ set, k = poly.tile }.tile
+        let q = locate_in_tile{ t, pos }
+        return measure_poly_floor{ set, terrain, poly, x = q.x, y = q.y }
+    }
+
+    // ---- frames
+
+    // Tile k's south-west corner in the frame of cell (rx, ry).
+    fn locate_tile_origin { set: TileSet, k: u32, rx: i32, ry: i32 } -> math::Vec2 {
+        let t = get_tile{ set, k }.tile
+        return math::Vec2{ x = @as(f32, t.cx - rx) * world::CELL_SIZE, y = @as(f32, t.cy - ry) * world::CELL_SIZE }
+    }
+
+    // The segment a rect shares with its neighbour across `side` over columns [lo, hi), in the
+    // frame: [left, right] as seen walking out through that side.
+    fn locate_portal { set: TileSet, k: u32, rect: u32, side: u8, lo: u16, hi: u16, rx: i32, ry: i32 } -> [2]math::Vec2 {
+        let o = locate_tile_origin{ set, k, rx, ry }
+        let r = get_tile{ set, k }.tile.rects[rect]
+        let a = o.x + @as(f32, lo) * VOXEL
+        let b = o.x + @as(f32, hi) * VOXEL
+        let c = o.y + @as(f32, lo) * VOXEL
+        let d = o.y + @as(f32, hi) * VOXEL
+        if side == EAST {
+            let x = o.x + @as(f32, r.x1) * VOXEL
+            return [math::Vec2{ x, y = d }, math::Vec2{ x, y = c }]
+        }
+        if side == WEST {
+            let x = o.x + @as(f32, r.x0) * VOXEL
+            return [math::Vec2{ x, y = c }, math::Vec2{ x, y = d }]
+        }
+        if side == NORTH {
+            let y = o.y + @as(f32, r.y1) * VOXEL
+            return [math::Vec2{ x = a, y }, math::Vec2{ x = b, y }]
+        }
+        let y = o.y + @as(f32, r.y0) * VOXEL
+        return [math::Vec2{ x = b, y }, math::Vec2{ x = a, y }]
+    }
+
+    // The point of segment ab nearest p.
+    fn locate_closest_on_segment { p: math::Vec2, a: math::Vec2, b: math::Vec2 } -> math::Vec2 {
+        let abx = b.x - a.x
+        let aby = b.y - a.y
+        let len2 = abx * abx + aby * aby
+        let t = if len2 > 0.0 { @clamp(((p.x - a.x) * abx + (p.y - a.y) * aby) / len2, 0.0, 1.0) } else { 0.0 }
+        return math::Vec2{ x = a.x + abx * t, y = a.y + aby * t }
+    }
+
+    fn measure_distance_2d { a: math::Vec2, b: math::Vec2 } -> f32 {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        return libm::sqrtf{ x = dx * dx + dy * dy }
+    }
+
+    // A step of A*: the neighbour, and the portal between.
+    struct Step { tile: u32, rect: u32, side: u8, lo: u16, hi: u16 }
+
+    // Every neighbour of poly, into `out` (cleared first).
+    fn list_steps { set: TileSet, poly: PolyRef, mut out: list::List(Step, heap::Heap) } -> ! {
+        list::clear{ list = &out }
+        let l = get_tile{ set, k = poly.tile }
+        for lk in get_rect_links{ t = l.tile, rect = poly.rect } {
+            try list::push{ list = &out, item = Step{ tile = poly.tile, rect = lk.other, side = lk.side, lo = lk.lo, hi = lk.hi } }
+        }
+        for e in get_ext_links{ l = l.*, rect = poly.rect } {
+            try list::push{ list = &out, item = Step{ tile = e.tile, rect = e.other, side = e.side, lo = e.lo, hi = e.hi } }
+        }
+    }
+
+    struct Open { f: f32, node: u32 }
+
+    fn push_open { mut heap_list: list::List(Open, heap::Heap), item: Open } -> ! {
+        try list::push{ list = &heap_list, item }
+        let items = list::items{ list = heap_list }
+        let mut i = items.len - 1
+        while i > 0 {
+            let p = (i - 1) / 2
+            if items[p].f <= items[i].f { break }
+            let t = items[p]; items[p] = items[i]; items[i] = t
+            i = p
+        }
+    }
+
+    fn pop_open { mut heap_list: list::List(Open, heap::Heap) } -> ?Open {
+        let items = list::items{ list = heap_list }
+        if items.len == 0 { return null }
+        let top = items[0]
+        let last = items[items.len - 1]
+        heap_list.len = heap_list.len - 1
+        let n = items.len - 1
+        if n > 0 {
+            items[0] = last
+            let mut i: usize = 0
+            while true {
+                let a = 2 * i + 1
+                let b = a + 1
+                let mut m = i
+                if a < n and items[a].f < items[m].f { m = a }
+                if b < n and items[b].f < items[m].f { m = b }
+                if m == i { break }
+                let t = items[m]; items[m] = items[i]; items[i] = t
+                i = m
+            }
+        }
+        return top
+    }
+
+    fn locate_node { set: TileSet, node: u32 } -> PolyRef {
+        for l at k in list::items{ list = set.tiles } {
+            if l.live and node >= l.base and node < l.base + @as(u32, l.tile.rects.len) { return PolyRef{ tile = @as(u32, k), rect = node - l.base } }
+        }
+        return PolyRef{ tile = NONE, rect = NONE }
+    }
+
+    fn index_node { set: TileSet, poly: PolyRef } -> u32 { return get_tile{ set, k = poly.tile }.base + poly.rect }
+
+    // A path's result: whether the goal was reached, the polys searched.
+    struct Search { found: bool, expanded: u32 }
+
+    // A* from `from` (in poly `start`) to `to` (in poly `goal`), both in the frame of cell
+    // (rx, ry); the corridor (start .. goal) into `corridor`. Costs: a walk through each portal at
+    // its point nearest the previous one (a real path through the corridor: tighter than the
+    // portals' midpoints on large rects), the straight line to the goal as the heuristic.
+    fn search_corridor {
+        mut set: TileSet, start: PolyRef, goal: PolyRef, from: math::Vec2, to: math::Vec2, rx: i32, ry: i32,
+        mut corridor: list::List(PolyRef, heap::Heap),
+    } -> !Search {
+        list::clear{ list = &corridor }
+        set.gen = set.gen + 1
+        if set.gen == 0 {
+            for k in 0..set.seen.len { set.seen[k] = 0 }
+            set.gen = 1
+        }
+        let mut open = list::new(Open){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &open }
+        let mut steps = list::new(Step){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &steps }
+        let s = index_node{ set, poly = start }
+        let goal_node = index_node{ set, poly = goal }
+        set.seen[s] = set.gen
+        set.closed[s] = false
+        set.g[s] = 0.0
+        set.parent[s] = NONE
+        set.entry[s] = from
+        try push_open{ heap_list = &open, item = Open{ f = measure_distance_2d{ a = from, b = to }, node = s } }
+        let mut expanded: u32 = 0
+        let mut found = false
+        while true {
+            let top = pop_open{ heap_list = &open } ifnull { break }
+            let n = top.node
+            if set.closed[n] { continue }
+            set.closed[n] = true
+            expanded = expanded + 1
+            if n == goal_node { found = true; break }
+            let poly = locate_node{ set, node = n }
+            try list_steps{ set, poly, out = &steps }
+            for st in list::items{ list = steps } {
+                let m = index_node{ set, poly = PolyRef{ tile = st.tile, rect = st.rect } }
+                let seg = locate_portal{ set, k = poly.tile, rect = poly.rect, side = st.side, lo = st.lo, hi = st.hi, rx, ry }
+                let mid = locate_closest_on_segment{ p = set.entry[n], a = seg[0], b = seg[1] }
+                let mut g = set.g[n] + measure_distance_2d{ a = set.entry[n], b = mid }
+                if m == goal_node { g = g + measure_distance_2d{ a = mid, b = to } }
+                if set.seen[m] == set.gen {
+                    if set.closed[m] or set.g[m] <= g { continue }
+                }
+                set.seen[m] = set.gen
+                set.closed[m] = false
+                set.g[m] = g
+                set.parent[m] = n
+                set.entry[m] = mid
+                let h = if m == goal_node { 0.0 } else { measure_distance_2d{ a = mid, b = to } }
+                try push_open{ heap_list = &open, item = Open{ f = g + h, node = m } }
+            }
+        }
+        if not found { return Search{ found = false, expanded } }
+        let mut n = goal_node
+        while n != NONE {
+            try list::push{ list = &corridor, item = locate_node{ set, node = n } }
+            n = set.parent[n]
+        }
+        let c = list::items{ list = corridor }
+        for i in 0..c.len / 2 {
+            let t = c[i]; c[i] = c[c.len - 1 - i]; c[c.len - 1 - i] = t
+        }
+        return Search{ found = true, expanded }
+    }
+
+    // The step from a to b, or null when they aren't neighbours.
+    fn find_step { set: TileSet, a: PolyRef, b: PolyRef, mut steps: list::List(Step, heap::Heap) } -> !?Step {
+        try list_steps{ set, poly = a, out = &steps }
+        for st in list::items{ list = steps } {
+            if st.tile == b.tile and st.rect == b.rect { return st }
+        }
+        return null
+    }
+
+    // Mononen's triarea2 in this frame (Y north): negative when c is left of a -> b.
+    fn measure_triarea2 { a: math::Vec2, b: math::Vec2, c: math::Vec2 } -> f32 {
+        let ax = b.x - a.x
+        let ay = b.y - a.y
+        let bx = c.x - a.x
+        let by = c.y - a.y
+        return bx * ay - ax * by
+    }
+
+    fn is_same_point { a: math::Vec2, b: math::Vec2 } -> bool {
+        let dx = a.x - b.x
+        let dy = a.y - b.y
+        return dx * dx + dy * dy < 1e-8
+    }
+
+    struct Corner { p: math::Vec2, poly: PolyRef }
+
+    // The straight path through the corridor's portals from `from` to `to` (the simple stupid
+    // funnel), into `out` as corners and the poly each stands in.
+    fn pull_string {
+        set: TileSet, corridor: []PolyRef, from: math::Vec2, to: math::Vec2, rx: i32, ry: i32, mut out: list::List(Corner, heap::Heap),
+    } -> ! {
+        list::clear{ list = &out }
+        let n = corridor.len
+        let mut lefts = list::new(math::Vec2){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &lefts }
+        let mut rights = list::new(math::Vec2){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &rights }
+        let mut polys = list::new(PolyRef){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &polys }
+        let mut steps = list::new(Step){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &steps }
+        try list::push{ list = &lefts, item = from }
+        try list::push{ list = &rights, item = from }
+        try list::push{ list = &polys, item = corridor[0] }
+        for i in 0..n - 1 {
+            let st = try find_step{ set, a = corridor[i], b = corridor[i + 1], &steps } ifnull { return no_navmesh{ cx = rx, cy = ry, x = from.x, y = from.y } }
+            let seg = locate_portal{ set, k = corridor[i].tile, rect = corridor[i].rect, side = st.side, lo = st.lo, hi = st.hi, rx, ry }
+            try list::push{ list = &lefts, item = seg[0] }
+            try list::push{ list = &rights, item = seg[1] }
+            try list::push{ list = &polys, item = corridor[i] }
+        }
+        try list::push{ list = &lefts, item = to }
+        try list::push{ list = &rights, item = to }
+        try list::push{ list = &polys, item = corridor[n - 1] }
+        let ls = list::items{ list = lefts }
+        let rs = list::items{ list = rights }
+        let ps = list::items{ list = polys }
+        let m = ls.len
+        let mut apex = ls[0]
+        let mut left = ls[0]
+        let mut right = rs[0]
+        let mut apex_i: usize = 0
+        let mut left_i: usize = 0
+        let mut right_i: usize = 0
+        try list::push{ list = &out, item = Corner{ p = apex, poly = ps[0] } }
+        let mut i: usize = 1
+        while i < m {
+            let l = ls[i]
+            let r = rs[i]
+            let mut restart = false
+            if measure_triarea2{ a = apex, b = right, c = r } <= 0.0 {
+                if is_same_point{ a = apex, b = right } or measure_triarea2{ a = apex, b = left, c = r } > 0.0 {
+                    right = r
+                    right_i = i
+                } else {
+                    apex = left
+                    apex_i = left_i
+                    try list::push{ list = &out, item = Corner{ p = apex, poly = ps[apex_i] } }
+                    left = apex; right = apex; left_i = apex_i; right_i = apex_i
+                    restart = true
+                }
+            }
+            if not restart and measure_triarea2{ a = apex, b = left, c = l } >= 0.0 {
+                if is_same_point{ a = apex, b = left } or measure_triarea2{ a = apex, b = right, c = l } < 0.0 {
+                    left = l
+                    left_i = i
+                } else {
+                    apex = right
+                    apex_i = right_i
+                    try list::push{ list = &out, item = Corner{ p = apex, poly = ps[apex_i] } }
+                    left = apex; right = apex; left_i = apex_i; right_i = apex_i
+                    restart = true
+                }
+            }
+            i = if restart { apex_i + 1 } else { i + 1 }
+        }
+        let last = list::items{ list = out }[list::items{ list = out }.len - 1].p
+        if not is_same_point{ a = last, b = to } { try list::push{ list = &out, item = Corner{ p = to, poly = ps[m - 1] } } }
+    }
+
+    struct PathResult { found: bool, length: f32, expanded: u32, corners: u32 }
+
+    // The navmesh path from `from` to `to` (each snapped to the navmesh within `snap` meters):
+    // its corners as positions on the ground into `out` (cleared first). Not found: `found` false,
+    // `out` empty. A start or goal with no navmesh within `snap`: no_navmesh.
+    fn find_path {
+        mut set: TileSet, terrain: world::Terrain, from: world::Pos, to: world::Pos, snap: f32, mut out: list::List(world::Pos, heap::Heap),
+    } -> !PathResult {
+        list::clear{ list = &out }
+        let a = find_nearest{ set, terrain, pos = from, radius = snap } ifnull { return no_navmesh{ cx = from.cx, cy = from.cy, x = from.x, y = from.y } }
+        let b = find_nearest{ set, terrain, pos = to, radius = snap } ifnull { return no_navmesh{ cx = to.cx, cy = to.cy, x = to.x, y = to.y } }
+        let rx = a.pos.cx
+        let ry = a.pos.cy
+        let fa = world::to_local{ p = a.pos, cx = rx, cy = ry }
+        let fb = world::to_local{ p = b.pos, cx = rx, cy = ry }
+        let from2 = math::Vec2{ x = fa.x, y = fa.y }
+        let to2 = math::Vec2{ x = fb.x, y = fb.y }
+        let mut corridor = list::new(PolyRef){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &corridor }
+        let s = try search_corridor{ &set, start = a.poly, goal = b.poly, from = from2, to = to2, rx, ry, &corridor }
+        if not s.found { return PathResult{ found = false, length = 0.0, expanded = s.expanded, corners = 0 } }
+        let mut corners = list::new(Corner){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &corners }
+        try pull_string{ set, corridor = list::items{ list = corridor }, from = from2, to = to2, rx, ry, out = &corners }
+        try straighten_corners{ set, rx, ry, &corners }
+        let mut length: f32 = 0.0
+        let cs = list::items{ list = corners }
+        for c at k in cs {
+            if k > 0 { length = length + measure_distance_2d{ a = cs[k - 1].p, b = c.p } }
+            let t = get_tile{ set, k = c.poly.tile }.tile
+            let o = locate_tile_origin{ set, k = c.poly.tile, rx, ry }
+            let x = c.p.x - o.x
+            let y = c.p.y - o.y
+            let z = measure_poly_floor{ set, terrain, poly = c.poly, x, y }
+            try list::push{ list = &out, item = world::Pos{ cx = t.cx, cy = t.cy, x, y, z } }
+        }
+        return PathResult{ found = true, length, expanded = s.expanded, corners = @as(u32, cs.len) }
+    }
+
+    // Whether the straight segment from `from` to `to` stays on the navmesh (walking it rect to
+    // rect through their links); `from` must be on it (within 0.5 m of a floor under it).
+    fn is_walkable_segment { set: TileSet, terrain: world::Terrain, from: world::Pos, to: world::Pos } -> !bool {
+        let start = find_poly_at{ set, terrain, pos = from, tolerance = 0.5 } ifnull { return false }
+        let rx = from.cx
+        let ry = from.cy
+        let fa = world::to_local{ p = world::normalize_pos{ p = from }, cx = rx, cy = ry }
+        let fb = world::to_local{ p = world::normalize_pos{ p = to }, cx = rx, cy = ry }
+        let mut steps = list::new(Step){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &steps }
+        let end = try walk_segment{ set, start, p = math::Vec2{ x = fa.x, y = fa.y }, q = math::Vec2{ x = fb.x, y = fb.y }, rx, ry, &steps }
+        return end != null
+    }
+
+    // Walks segment p -> q (frame of cell (rx, ry)) from rect `start` through the links: the rect
+    // holding q, or null where the segment leaves the navmesh.
+    fn walk_segment { set: TileSet, start: PolyRef, p: math::Vec2, q: math::Vec2, rx: i32, ry: i32, mut steps: list::List(Step, heap::Heap) } -> !?PolyRef {
+        let d = math::Vec2{ x = q.x - p.x, y = q.y - p.y }
+        let mut cur = start
+        let mut guard: u32 = 0
+        while guard < 100000 {
+            guard = guard + 1
+            let o = locate_tile_origin{ set, k = cur.tile, rx, ry }
+            let rr = locate_rect{ r = get_tile{ set, k = cur.tile }.tile.rects[cur.rect] }
+            let x0 = o.x + rr.x
+            let y0 = o.y + rr.y
+            let x1 = o.x + rr.z
+            let y1 = o.y + rr.w
+            let eps: f32 = 0.0005
+            if q.x >= x0 - eps and q.x <= x1 + eps and q.y >= y0 - eps and q.y <= y1 + eps { return cur }
+            // Where the segment leaves the rect.
+            let tx = if d.x > 0.0 { (x1 - p.x) / d.x } else if d.x < 0.0 { (x0 - p.x) / d.x } else { 1e30 }
+            let ty = if d.y > 0.0 { (y1 - p.y) / d.y } else if d.y < 0.0 { (y0 - p.y) / d.y } else { 1e30 }
+            let t = @min(tx, ty)
+            let e = math::Vec2{ x = p.x + d.x * t, y = p.y + d.y * t }
+            try list_steps{ set, poly = cur, out = &steps }
+            let mut next: ?PolyRef = null
+            for pass in 0..2 {
+                let use_x = if pass == 0 { tx <= ty } else { tx > ty }
+                let tt = if use_x { tx } else { ty }
+                if tt > t + 1e-4 { continue }
+                let side = if use_x { if d.x > 0.0 { EAST } else { WEST } } else { if d.y > 0.0 { NORTH } else { SOUTH } }
+                let along = if use_x { e.y } else { e.x }
+                for st in list::items{ list = steps } {
+                    if st.side != side { continue }
+                    let base = if use_x { o.y } else { o.x }
+                    let lo = base + @as(f32, st.lo) * VOXEL
+                    let hi = base + @as(f32, st.hi) * VOXEL
+                    if along >= lo - eps and along <= hi + eps { next = PolyRef{ tile = st.tile, rect = st.rect }; break }
+                }
+                if next != null { break }
+            }
+            cur = next ifnull { return null }
+        }
+        return null
+    }
+
+    // The funnel's corners with every corner dropped that a straight walk on the navmesh can skip
+    // (from each kept corner, the farthest corner it sees), in place.
+    fn straighten_corners { set: TileSet, rx: i32, ry: i32, mut corners: list::List(Corner, heap::Heap) } -> ! {
+        let cs = list::items{ list = corners }
+        if cs.len < 3 { return }
+        let mut steps = list::new(Step){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &steps }
+        let mut kept: usize = 1
+        let mut i: usize = 0
+        while i < cs.len - 1 {
+            let mut j = cs.len - 1
+            while j > i + 1 {
+                if try walk_segment{ set, start = cs[i].poly, p = cs[i].p, q = cs[j].p, rx, ry, &steps } is some{ value = end } {
+                    cs[j].poly = end
+                    break
+                }
+                j = j - 1
+            }
+            cs[kept] = cs[j]
+            kept = kept + 1
+            i = j
+        }
+        corners.len = kept
+    }
+}

@@ -1,0 +1,502 @@
+// nav_tool build: every cell's navmesh tile, the cell graph and the world graph into the derived
+// cache (engine/nav/README.md, Derived data). A tile is keyed by engine/stream's XXH64 of its whole
+// input (nav::write_input_bytes: its local terrain, every obstacle that reaches it, the agent, the
+// tile version) and rebuilt only when its file's key differs; the cell graph by its tiles' keys;
+// the world graph by the road records' bytes and the cell graph's key.
+
+use std::{Clock, Fs, Io, Mem, Threads, alloc, arena, clock, fs, heap, list, task, utf8}
+
+namespace navtool {
+    // The loaded world: inputs, every cell's tile (built or read), its key.
+    struct World {
+        inp: navin::Inputs,
+        tiles: []mut nav::Tile,
+        keys: []mut u64,
+        have: []mut bool,
+    }
+
+    struct Stats {
+        built: u32 = 0,
+        fresh: u32 = 0,
+        ms_min: f64 = 1e30,
+        ms_max: f64 = 0.0,
+        ms_sum: f64 = 0.0,
+        bytes_min: usize = 0xFFFFFFFFFFFF,
+        bytes_max: usize = 0,
+        bytes_sum: usize = 0,
+        rects_min: usize = 0xFFFFFFFFFFFF,
+        rects_max: usize = 0,
+        rects_sum: usize = 0,
+        graph_built: bool = false,
+        graph_ms: f64 = 0.0,
+        world_built: bool = false,
+        world_ms: f64 = 0.0,
+        total_ms: f64 = 0.0,
+        load_ms: f64 = 0.0,
+        wall_ms: f64 = 0.0,                     // the tiles' build, all workers
+    }
+
+    fn read_ms { mut clock: Clock, since: u64 } -> f64 {
+        return @as(f64, clock::read_monotonic{ &clock } - since) / 1000000.0
+    }
+
+    fn format_tile_path { mut b: utf8::Builder(heap::Heap), dir: []u8, cx: i32, cy: i32 } -> ![]u8 {
+        utf8::clear{ &b }
+        try @fmt(&b, "{}/tile_{}_{}.navt", dir, cx, cy)
+        return utf8::view{ b }.bytes
+    }
+
+    // Tile (cx, cy)'s input (its obstacles in `obstacles`, its terrain in `fields`) and key.
+    fn make_input { inp: navin::Inputs, cx: i32, cy: i32, mut obstacles: list::List(nav::Obstacle, heap::Heap), fields: []mut world::Heightfield, mut bytes: list::List(u8, heap::Heap), heap: *mut heap::Heap } -> !nav::TileInput {
+        try navin::gather_obstacles{ inp, cx, cy, out = &obstacles }
+        let terrain = world::Terrain{ fields = navin::gather_terrain{ inp, cx, cy, r = 1, out = fields } }
+        let input = nav::TileInput{ cx, cy, terrain, obstacles = list::items{ list = obstacles }, agent = nav::Agent{ .. } }
+        list::clear{ list = &bytes }
+        try nav::write_input_bytes{ input, out = &bytes, heap }
+        return input
+    }
+
+    fn make_key { bytes: []u8 } -> u64 {
+        return stream::add_bytes{ key = stream::start_key{ tool = "nav_tile", version = nav::TILE_VERSION }, bytes }.hash
+    }
+
+    // A tile built by a worker: cell index k's, and how long it took (ms).
+    struct Done { k: u32, tile: nav::Tile, ms: f64 }
+
+    // Workers building stale tiles at once (each a task with its own heap).
+    const WORKERS: usize = 8
+
+    // One worker's share of the stale cells (cells[worker], cells[worker + WORKERS], ...): their
+    // tiles into out[0], out[1], ..., built in `heap`.
+    fn build_share { inp: navin::Inputs, cells: []u32, worker: usize, out: []mut Done, mut heap: heap::Heap, mut clock: Clock } -> ! {
+        let mut obstacles = list::new(nav::Obstacle){ realloc = heap::alloc, heap = &heap }
+        defer list::free{ list = &obstacles }
+        let mut bytes = list::new(u8){ realloc = heap::alloc, heap = &heap }
+        defer list::free{ list = &bytes }
+        let mut fields: [9]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = std::slice::empty(u16){}, materials = std::slice::empty(u8){} }; 9]
+        let width = inp.max_cx - inp.min_cx + 1
+        let mut q: usize = 0
+        let mut i = worker
+        while i < cells.len {
+            let k = cells[i]
+            let cx = inp.min_cx + @as(i32, k) % width
+            let cy = inp.min_cy + @as(i32, k) / width
+            let input = try make_input{ inp, cx, cy, &obstacles, fields = fields[..], &bytes, heap = &heap }
+            let key = make_key{ bytes = list::items{ list = bytes } }
+            let t0 = clock::read_monotonic{ &clock }
+            let t = try nav::build_tile{ input, key, heap = &heap }
+            out[q] = Done{ k, tile = t, ms = read_ms{ &clock, since = t0 } }
+            q = q + 1
+            i = i + WORKERS
+        }
+    }
+
+    // Every tile of the world: read when its file's key is the input's, else built (by WORKERS
+    // tasks) and written.
+    fn build_tiles { mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, mut w: World, opts: navin::Options, mut st: Stats } -> ! {
+        let heap = w.inp.heap
+        let mut obstacles = list::new(nav::Obstacle){ realloc = heap::alloc, heap }
+        defer list::free{ list = &obstacles }
+        let mut bytes = list::new(u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &bytes }
+        let mut path = utf8::builder{ realloc = heap::alloc, heap }
+        defer utf8::free{ b = &path }
+        let mut stale = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &stale }
+        let mut fields: [9]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = std::slice::empty(u16){}, materials = std::slice::empty(u8){} }; 9]
+        for cy in w.inp.min_cy..w.inp.max_cy + 1 {
+            for cx in w.inp.min_cx..w.inp.max_cx + 1 {
+                let k = navin::index_cell{ inp = w.inp, cx, cy } ifnull { continue }
+                _ = try make_input{ inp = w.inp, cx, cy, &obstacles, fields = fields[..], &bytes, heap }
+                let key = make_key{ bytes = list::items{ list = bytes } }
+                w.keys[k] = key
+                let p = try format_tile_path{ b = &path, dir = opts.out, cx, cy }
+                if not opts.force {
+                    if fs::read_all{ &fs, realloc = heap::alloc, heap, path = p } is ok{ value = old } {
+                        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = old, count = 0 }
+                        if nav::peek_tile_key{ bytes = old } == key {
+                            if nav::decode_tile{ bytes = old, heap } is ok{ value = t } {
+                                w.tiles[k] = t
+                                w.have[k] = true
+                                st.fresh = st.fresh + 1
+                                continue
+                            }
+                        }
+                    }
+                }
+                try list::push{ list = &stale, item = @as(u32, k) }
+            }
+        }
+        let cells = list::items{ list = stale }
+        if cells.len > 0 {
+            let share = (cells.len + WORKERS - 1) / WORKERS
+            let mut outs: [WORKERS][]mut Done = [std::slice::empty(Done){}; WORKERS]
+            for o in 0..WORKERS { outs[o] = try alloc::make(Done, heap::Heap){ realloc = heap::alloc, heap, count = share } }
+            defer for o in 0..WORKERS { _ = alloc::resize(Done, heap::Heap){ realloc = heap::alloc, heap, mem = outs[o], count = 0 } }
+            // A heap and a clock per worker (a loop's index lends the whole array: the checker
+            // can't tell ts[o]'s heaps[o] from ts[o + 1]'s), so eight of each, named.
+            let mut h0 = heap::new{ &mem }
+            let mut h1 = heap::new{ &mem }
+            let mut h2 = heap::new{ &mem }
+            let mut h3 = heap::new{ &mem }
+            let mut h4 = heap::new{ &mem }
+            let mut h5 = heap::new{ &mem }
+            let mut h6 = heap::new{ &mem }
+            let mut h7 = heap::new{ &mem }
+            let mut c0 = clock
+            let mut c1 = clock
+            let mut c2 = clock
+            let mut c3 = clock
+            let mut c4 = clock
+            let mut c5 = clock
+            let mut c6 = clock
+            let mut c7 = clock
+            let t0 = clock::read_monotonic{ &clock }
+            {
+                let mut t0: task::Task(!)
+                let mut t1: task::Task(!)
+                let mut t2: task::Task(!)
+                let mut t3: task::Task(!)
+                let mut t4: task::Task(!)
+                let mut t5: task::Task(!)
+                let mut t6: task::Task(!)
+                let mut t7: task::Task(!)
+                task::start{ &threads, task = &t0, run = build_share{ inp = w.inp, cells, worker = 0, out = outs[0], heap = &h0, clock = &c0, _ } }
+                task::start{ &threads, task = &t1, run = build_share{ inp = w.inp, cells, worker = 1, out = outs[1], heap = &h1, clock = &c1, _ } }
+                task::start{ &threads, task = &t2, run = build_share{ inp = w.inp, cells, worker = 2, out = outs[2], heap = &h2, clock = &c2, _ } }
+                task::start{ &threads, task = &t3, run = build_share{ inp = w.inp, cells, worker = 3, out = outs[3], heap = &h3, clock = &c3, _ } }
+                task::start{ &threads, task = &t4, run = build_share{ inp = w.inp, cells, worker = 4, out = outs[4], heap = &h4, clock = &c4, _ } }
+                task::start{ &threads, task = &t5, run = build_share{ inp = w.inp, cells, worker = 5, out = outs[5], heap = &h5, clock = &c5, _ } }
+                task::start{ &threads, task = &t6, run = build_share{ inp = w.inp, cells, worker = 6, out = outs[6], heap = &h6, clock = &c6, _ } }
+                task::start{ &threads, task = &t7, run = build_share{ inp = w.inp, cells, worker = 7, out = outs[7], heap = &h7, clock = &c7, _ } }
+                try task::wait{ &threads, task = &t0 }
+                try task::wait{ &threads, task = &t1 }
+                try task::wait{ &threads, task = &t2 }
+                try task::wait{ &threads, task = &t3 }
+                try task::wait{ &threads, task = &t4 }
+                try task::wait{ &threads, task = &t5 }
+                try task::wait{ &threads, task = &t6 }
+                try task::wait{ &threads, task = &t7 }
+            }
+            st.wall_ms = read_ms{ &clock, since = t0 }
+            for o in 0..WORKERS {
+                let mut q: usize = 0
+                let mut i = o
+                while i < cells.len {
+                    let d = outs[o][q]
+                    let t = d.tile
+                    let k = @as(usize, d.k)
+                    let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = nav::measure_tile_bytes{ t } }
+                    nav::encode_tile{ t, out }
+                    let p = try format_tile_path{ b = &path, dir = opts.out, cx = t.cx, cy = t.cy }
+                    stream::publish_entry{ &fs, path = p, bytes = out } iferr err{ error } {
+                        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = out, count = 0 }
+                        return error
+                    }
+                    _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = out, count = 0 }
+                    w.tiles[k] = t
+                    w.have[k] = true
+                    st.built = st.built + 1
+                    st.ms_min = @min(st.ms_min, d.ms)
+                    st.ms_max = @max(st.ms_max, d.ms)
+                    st.ms_sum = st.ms_sum + d.ms
+                    q = q + 1
+                    i = i + WORKERS
+                }
+            }
+        }
+        for t at k in w.tiles {
+            if not w.have[k] { continue }
+            let b = nav::measure_tile_bytes{ t }
+            st.bytes_min = @min(st.bytes_min, b)
+            st.bytes_max = @max(st.bytes_max, b)
+            st.bytes_sum = st.bytes_sum + b
+            st.rects_min = @min(st.rects_min, t.rects.len)
+            st.rects_max = @max(st.rects_max, t.rects.len)
+            st.rects_sum = st.rects_sum + t.rects.len
+        }
+    }
+
+    // The cell graph of the world's tiles (each tile alone in a set while its cell's costs are
+    // measured).
+    fn make_cell_graph { mut w: World, key: u64 } -> !nav::CellGraph {
+        let heap = w.inp.heap
+        let mut ents = list::new(nav::Entrance){ realloc = heap::alloc, heap }
+        defer list::free{ list = &ents }
+        for t at k in w.tiles {
+            if not w.have[k] { continue }
+            // Only edges with a cell beyond them.
+            if navin::index_cell{ inp = w.inp, cx = t.cx + 1, cy = t.cy } != null { try nav::find_entrances{ t, side = nav::EAST, out = &ents } }
+            if navin::index_cell{ inp = w.inp, cx = t.cx, cy = t.cy + 1 } != null { try nav::find_entrances{ t, side = nav::NORTH, out = &ents } }
+        }
+        let all = list::items{ list = ents }
+        // The cells' entrance lists, from a graph without edges.
+        let mut bare = try nav::make_cell_graph{ entrances = all, edges = list::items{ list = list::new(nav::CellEdge){ realloc = heap::alloc, heap } }, min_cx = w.inp.min_cx, min_cy = w.inp.min_cy, max_cx = w.inp.max_cx, max_cy = w.inp.max_cy, key, heap }
+        defer nav::free_cell_graph{ g = &bare, heap }
+        let mut edges = list::new(nav::CellEdge){ realloc = heap::alloc, heap }
+        defer list::free{ list = &edges }
+        for k in 0..w.tiles.len {
+            if not w.have[k] { continue }
+            let t = w.tiles[k]
+            let mut set = nav::new_set{ heap }
+            // The set borrows the tile: a copy of its handle, taken back before the set is freed.
+            try nav::add_tile{ &set, tile = t }
+            try nav::measure_cell_edges{ &set, k = 0, all, entrances = nav::get_cell_entrances{ g = bare, cx = t.cx, cy = t.cy }, out = &edges }
+            release_set{ &set }
+        }
+        return try nav::make_cell_graph{ entrances = all, edges = list::items{ list = edges }, min_cx = w.inp.min_cx, min_cy = w.inp.min_cy, max_cx = w.inp.max_cx, max_cy = w.inp.max_cy, key, heap }
+    }
+
+    // Frees a set whose tiles are borrowed (World owns them): its own arrays only.
+    fn release_set { mut set: nav::TileSet } {
+        for &l in list::items{ list = set.tiles } {
+            if not l.live { continue }
+            l.tile = nav::make_empty_tile{ cx = l.tile.cx, cy = l.tile.cy }
+            nav::free_loaded{ l = &l, heap = set.heap }
+        }
+        list::free{ list = &set.tiles }
+        nav::free_scratch{ &set }
+    }
+
+    // A set over the world's tiles within `r` of (cx, cy) (borrowed: release_set).
+    fn make_ring { w: World, cx: i32, cy: i32, r: i32 } -> !nav::TileSet {
+        let mut set = nav::new_set{ heap = w.inp.heap }
+        for dy in -r..r + 1 {
+            for dx in -r..r + 1 {
+                let k = navin::index_cell{ inp = w.inp, cx = cx + dx, cy = cy + dy } ifnull { continue }
+                if not w.have[k] { continue }
+                try nav::add_tile{ &set, tile = w.tiles[k] }
+            }
+        }
+        return set
+    }
+
+    // Sites and roads from the road records.
+    struct Roads { sites: list::List(nav::Site, heap::Heap), roads: list::List(nav::RoadInput, heap::Heap), names: list::List([]u8, heap::Heap) }
+
+    fn read_roads { inp: navin::Inputs } -> !Roads {
+        let heap = inp.heap
+        let mut r = Roads{ sites = list::new(nav::Site){ realloc = heap::alloc, heap }, roads = list::new(nav::RoadInput){ realloc = heap::alloc, heap }, names = list::new([]u8){ realloc = heap::alloc, heap } }
+        for rec in data::all_records{ set = inp.set } {
+            if rec.kind != "settlement" and rec.kind != "landmark" { continue }
+            try list::push{ list = &r.sites, item = nav::Site{
+                id = @as(u64, rec.id), pos = world::normalize_pos{ p = try data::get_pos{ rec, field = "center" } },
+                radius = try data::get_f32{ rec, field = "radius" }, settlement = rec.kind == "settlement",
+            } }
+            try list::push{ list = &r.names, item = rec.name }
+        }
+        for rec in data::all_records{ set = inp.set } {
+            if rec.kind != "road" { continue }
+            let from = @as(u64, try data::get_id{ rec, field = "from" })
+            let to = @as(u64, try data::get_id{ rec, field = "to" })
+            let mut fi = nav::NONE
+            let mut ti = nav::NONE
+            for s at k in list::items{ list = r.sites } {
+                if s.id == from { fi = @as(u32, k) }
+                if s.id == to { ti = @as(u32, k) }
+            }
+            if fi == nav::NONE or ti == nav::NONE { return navin::bad_input{ what = "a road's from or to isn't a site" } }
+            let items = try data::get_list{ rec, field = "points" }
+            let pts = try alloc::make(world::Pos, heap::Heap){ realloc = heap::alloc, heap, count = items.len }
+            for v at k in items {
+                pts[k] = world::normalize_pos{ p = data::unpack_pos{ v } ifnull { return navin::bad_input{ what = "a road point" } } }
+            }
+            try list::push{ list = &r.roads, item = nav::RoadInput{ id = @as(u64, rec.id), from = fi, to = ti, width = try data::get_f32{ rec, field = "width" }, points = pts } }
+        }
+        return r
+    }
+
+    fn free_roads { mut r: Roads, heap: *mut heap::Heap } {
+        for rd in list::items{ list = r.roads } {
+            let mut pts = rd.points
+            _ = pts
+        }
+        list::free{ list = &r.sites }
+        list::free{ list = &r.roads }
+        list::free{ list = &r.names }
+        _ = heap
+    }
+
+    // The world graph: roads traced over the terrain, sites linked to the cell graph.
+    fn make_world_graph { w: World, g: nav::CellGraph, key: u64 } -> !nav::WorldGraph {
+        let heap = w.inp.heap
+        let mut roads = try read_roads{ inp = w.inp }
+        defer free_roads{ r = &roads, heap }
+        let mut wg = try nav::trace_world_graph{ sites = list::items{ list = roads.sites }, roads = list::items{ list = roads.roads }, ground = navin::measure_ground{ inp = w.inp, _ }, heap }
+        wg.key = key
+        // Each site's cell and its neighbours, for its anchor and links.
+        for s in list::items{ list = roads.sites } {
+            let mut set = try make_ring{ w, cx = s.pos.cx, cy = s.pos.cy, r = 1 }
+            let mut buf: [9]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = std::slice::empty(u16){}, materials = std::slice::empty(u8){} }; 9]
+            let terrain = world::Terrain{ fields = navin::gather_terrain{ inp = w.inp, cx = s.pos.cx, cy = s.pos.cy, r = 1, out = buf[..] } }
+            // link_world_graph does every site; one site's tiles at a time: keep this site's.
+            let before = wg.links.len
+            _ = before
+            try link_site{ &wg, &set, terrain, g, site = s.id }
+            release_set{ &set }
+        }
+        return wg
+    }
+
+    // One site's anchor and links (nav::link_world_graph for one site, with only its tiles).
+    fn link_site { mut wg: nav::WorldGraph, mut set: nav::TileSet, terrain: world::Terrain, g: nav::CellGraph, site: u64 } -> ! {
+        let heap = set.heap
+        let mut links = list::new(nav::SiteLink){ realloc = heap::alloc, heap }
+        defer list::free{ list = &links }
+        for l in wg.links { try list::push{ list = &links, item = l } }
+        let ents = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = 256 }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = ents, count = 0 }
+        let costs = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = 256 }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap, mem = costs, count = 0 }
+        for s at k in wg.sites {
+            if s.id != site { continue }
+            let np = nav::find_nearest{ set, terrain, pos = s.pos, radius = @max(s.radius, 4.0) }
+            wg.anchors[k] = if np is some{ value = v } { v.pos } else { s.pos }
+            let a = try nav::attach_point{ &set, terrain, g, pos = wg.anchors[k], ents, costs }
+            for e at q in a.entrances {
+                if a.costs[q] < 0.0 { continue }
+                try list::push{ list = &links, item = nav::SiteLink{ site = @as(u32, k), entrance = e, cost = a.costs[q] } }
+            }
+        }
+        nav::free_slice(nav::SiteLink){ s = wg.links, heap }
+        wg.links = try nav::copy_list(nav::SiteLink){ items = list::items{ list = links }, heap }
+    }
+
+    fn write_file { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, name: []u8, bytes: []u8 } -> ! {
+        let mut path = utf8::builder{ realloc = heap::alloc, heap }
+        defer utf8::free{ b = &path }
+        try @fmt(&path, "{}/{}", dir, name)
+        try stream::publish_entry{ &fs, path = utf8::view{ b = path }.bytes, bytes }
+    }
+
+    fn read_file { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, name: []u8 } -> ?alloc::Bytes {
+        let mut path = utf8::builder{ realloc = heap::alloc, heap }
+        defer utf8::free{ b = &path }
+        _ = @fmt(&path, "{}/{}", dir, name) iferr { return null }
+        return fs::read_all{ &fs, realloc = heap::alloc, heap, path = utf8::view{ b = path }.bytes } iferr { return null }
+    }
+
+    // The loaded world with every tile (built where stale), and the graphs.
+    struct Built { world: World, cells: nav::CellGraph, wg: nav::WorldGraph, stats: Stats }
+
+    fn load_world { mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, heap: *mut heap::Heap, recs: *mut arena::Arena, opts: navin::Options } -> !Built {
+        let t0 = clock::read_monotonic{ &clock }
+        _ = fs::make_dir{ &fs, path = opts.out } iferr {}
+        let inp = try navin::load_inputs{ &fs, heap, recs, opts, block = navin::Block{ cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0, all = true } }
+        let n = inp.fields.len
+        let mut st = Stats{ .. }
+        st.load_ms = read_ms{ &clock, since = t0 }
+        let mut w = World{
+            inp,
+            tiles = try alloc::make(nav::Tile, heap::Heap){ realloc = heap::alloc, heap, count = n },
+            keys = try alloc::make(u64, heap::Heap){ realloc = heap::alloc, heap, count = n },
+            have = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = n },
+        }
+        let tb = clock::read_monotonic{ &clock }
+        try build_tiles{ &fs, &mem, &threads, &clock, &w, opts, &st }
+        let tiles_ms = read_ms{ &clock, since = tb }
+        _ = tiles_ms
+        // The cell graph.
+        let mut gk = stream::start_key{ tool = "nav_cells", version = nav::GRAPH_VERSION }
+        for k in w.keys { gk = stream::add_u64{ key = gk, value = k } }
+        let mut cells: ?nav::CellGraph = null
+        if not opts.force {
+            if read_file{ &fs, heap, dir = opts.out, name = "cellgraph.navg" } is some{ value = old } {
+                if nav::peek_cell_graph_key{ bytes = old } == gk.hash {
+                    if nav::decode_cell_graph{ bytes = old, heap } is ok{ value = g } { cells = g }
+                }
+                _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = old, count = 0 }
+            }
+        }
+        let g = if cells is some{ value = c } { c } else {
+            let t1 = clock::read_monotonic{ &clock }
+            let made = try make_cell_graph{ &w, key = gk.hash }
+            let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = nav::measure_cell_graph_bytes{ g = made } }
+            nav::encode_cell_graph{ g = made, out }
+            try write_file{ &fs, heap, dir = opts.out, name = "cellgraph.navg", bytes = out }
+            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = out, count = 0 }
+            st.graph_built = true
+            st.graph_ms = read_ms{ &clock, since = t1 }
+            made
+        }
+        // The world graph.
+        let mut roads_path = utf8::builder{ realloc = heap::alloc, heap }
+        defer utf8::free{ b = &roads_path }
+        try @fmt(&roads_path, "{}/world/roads.rec", opts.content)
+        let roads_text = try fs::read_all{ &fs, realloc = heap::alloc, heap, path = utf8::view{ b = roads_path }.bytes }
+        let mut wk = stream::start_key{ tool = "nav_world", version = nav::WORLD_VERSION }
+        wk = stream::add_bytes{ key = wk, bytes = roads_text }
+        wk = stream::add_u64{ key = wk, value = gk.hash }
+        // The roads' heights come from the terrain under them: its tiles' keys.
+        for k in w.keys { wk = stream::add_u64{ key = wk, value = k } }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = roads_text, count = 0 }
+        let mut wgo: ?nav::WorldGraph = null
+        if not opts.force {
+            if read_file{ &fs, heap, dir = opts.out, name = "worldgraph.navw" } is some{ value = old } {
+                if nav::peek_world_graph_key{ bytes = old } == wk.hash {
+                    if nav::decode_world_graph{ bytes = old, heap } is ok{ value = v } { wgo = v }
+                }
+                _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = old, count = 0 }
+            }
+        }
+        let wg = if wgo is some{ value = v } { v } else {
+            let t2 = clock::read_monotonic{ &clock }
+            let made = try make_world_graph{ w, g, key = wk.hash }
+            let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = nav::measure_world_graph_bytes{ w = made } }
+            nav::encode_world_graph{ w = made, out }
+            try write_file{ &fs, heap, dir = opts.out, name = "worldgraph.navw", bytes = out }
+            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = out, count = 0 }
+            st.world_built = true
+            st.world_ms = read_ms{ &clock, since = t2 }
+            made
+        }
+        if st.built > 0 or st.graph_built or st.world_built { try write_index{ &fs, w, g, wg, dir = opts.out } }
+        st.total_ms = read_ms{ &clock, since = t0 }
+        return Built{ world = w, cells = g, wg, stats = st }
+    }
+
+    // nav.rec: the cache's index (one nav_tile record per cell: file, key, bytes, rects).
+    fn write_index { mut fs: Fs, w: World, g: nav::CellGraph, wg: nav::WorldGraph, dir: []u8 } -> ! {
+        let heap = w.inp.heap
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        defer utf8::free{ b = &b }
+        try @fmt(&b, "// Generated by engine/trials/nav_tool build: the navigation cache's index (engine/nav/README.md, Derived data).\n")
+        try @fmt(&b, "// nav_tile: a cell's navmesh tile file, the key of the input it was built from, its bytes and rects.\n\n")
+        try @fmt(&b, "nav_world #8300 nav_world {{\n    tile_version = {}\n    cell_graph = \"cellgraph.navg\"\n    cell_graph_key = \"{:016x}\"\n    entrances = {}\n    cell_edges = {}\n", nav::TILE_VERSION, g.key, g.entrances.len, g.edges.len)
+        try @fmt(&b, "    world_graph = \"worldgraph.navw\"\n    world_graph_key = \"{:016x}\"\n    sites = {}\n    roads = {}\n}}\n", wg.key, wg.sites.len, wg.roads.len)
+        let mut id: u32 = 0x8400
+        for t at k in w.tiles {
+            if not w.have[k] { continue }
+            try @fmt(&b, "\nnav_tile #{:x} nav_tile_{}_{} {{\n    cell = ({}, {})\n    file = \"tile_{}_{}.navt\"\n    key = \"{:016x}\"\n    bytes = {}\n    rects = {}\n}}\n",
+                id, t.cx, t.cy, t.cx, t.cy, t.cx, t.cy, w.keys[k], nav::measure_tile_bytes{ t }, t.rects.len)
+            id = id + 1
+        }
+        try write_file{ &fs, heap, dir, name = "nav.rec", bytes = utf8::view{ b }.bytes }
+    }
+
+    fn run_build { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, opts: navin::Options } -> !i32 {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 1 << 31 }
+        defer data::release_arena{ &mem, a = &recs }
+        let b = load_world{ &fs, &mem, &threads, &clock, heap = &h, recs = &recs, opts } iferr err{ error } {
+            _ = @fmt(&io, "nav: {}\n", error)
+            return 1
+        }
+        let st = b.stats
+        let n = st.built + st.fresh
+        if st.built == 0 and not st.graph_built and not st.world_built {
+            _ = @fmt(&io, "nav: up to date ({} tiles, {:.1} ms)\n", n, st.total_ms)
+        } else {
+            _ = @fmt(&io, "nav: built {} of {} tiles", st.built, n)
+            if st.built > 0 { _ = @fmt(&io, ", {:.1} ms a tile ({:.1}..{:.1}) on {} workers, {:.0} ms of work in {:.0} ms", st.ms_sum / @as(f64, st.built), st.ms_min, st.ms_max, WORKERS, st.ms_sum, st.wall_ms) }
+            _ = @fmt(&io, "; cell graph {}", if st.graph_built { "built" } else { "fresh" })
+            if st.graph_built { _ = @fmt(&io, " ({:.0} ms)", st.graph_ms) }
+            _ = @fmt(&io, "; world graph {}", if st.world_built { "built" } else { "fresh" })
+            if st.world_built { _ = @fmt(&io, " ({:.0} ms)", st.world_ms) }
+            _ = @fmt(&io, "; {:.0} ms in all (inputs {:.0} ms)\n", st.total_ms, st.load_ms)
+        }
+        _ = @fmt(&io, "nav: tiles {}..{} bytes ({} in all), rects {}..{} (mean {}); cell graph {} entrances {} edges; world graph {} sites {} roads\n",
+            st.bytes_min, st.bytes_max, st.bytes_sum, st.rects_min, st.rects_max, st.rects_sum / @as(usize, @max(n, 1)), b.cells.entrances.len, b.cells.edges.len, b.wg.sites.len, b.wg.roads.len)
+        return 0
+    }
+}

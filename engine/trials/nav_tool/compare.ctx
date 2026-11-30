@@ -1,0 +1,50 @@
+// nav_tool compare DIR_A DIR_B: every file of A's cache (nav.rec's tiles, the graphs, the index)
+// byte-identical in B: two builds of the same inputs (engine/slice/tests/world/nav.sh).
+
+use std::{Fs, Io, Mem, alloc, fs, heap, utf8}
+
+namespace navtool {
+    fn run_compare { mut io: Io, mut fs: Fs, mut mem: Mem, a: []u8, b: []u8 } -> !i32 {
+        let mut h = heap::new{ &mem }
+        let names = try fs::list{ &fs, realloc = heap::alloc, heap = &h, path = a }
+        defer fs::list_free{ realloc = heap::alloc, heap = &h, names }
+        fs::sort{ names }
+        let mut pa = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &pa }
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &pb }
+        let mut files: usize = 0
+        let mut bytes: usize = 0
+        let mut differ: usize = 0
+        let mut first: []u8 = ""
+        for name in names {
+            let ends = name.len > 5 and (name[name.len - 5..] == ".navt" or name[name.len - 5..] == ".navg" or name[name.len - 5..] == ".navw")
+            if not ends and name != "nav.rec" { continue }
+            utf8::clear{ b = &pa }
+            utf8::clear{ b = &pb }
+            try @fmt(&pa, "{}/{}", a, name)
+            try @fmt(&pb, "{}/{}", b, name)
+            let x = try fs::read_all{ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = pa }.bytes }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = x, count = 0 }
+            let same = if fs::read_all{ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = pb }.bytes } is ok{ value = y } {
+                let xs: []u8 = x
+                let ys: []u8 = y
+                let eq = xs == ys
+                _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = y, count = 0 }
+                eq
+            } else { false }
+            files = files + 1
+            bytes = bytes + x.len
+            if not same {
+                if differ == 0 { first = name }
+                differ = differ + 1
+            }
+        }
+        if files == 0 or differ > 0 {
+            _ = @fmt(&io, "FAIL nav deterministic ({} of {} files differ, first {})\n", differ, files, first)
+            return 1
+        }
+        _ = @fmt(&io, "PASS nav deterministic ({} files, {} bytes, byte-identical)\n", files, bytes)
+        return 0
+    }
+}

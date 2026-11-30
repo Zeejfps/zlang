@@ -1,0 +1,17 @@
+use std::{Build, build}
+
+// The navigation tool (engine/nav/README.md): `kotor/tools/ctxc run engine/trials/nav_tool -- COMMAND`.
+// `build` writes every cell's navmesh tile, the cell graph and the world graph into the derived
+// cache (engine/slice/out/derived/nav/), rebuilding what changed; `check` runs the proofs; `picture`
+// draws the cells and the world. engine/slice/tests/world/nav.sh runs them all.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "nav_tool", root = "." }
+    build::add_sources{ &b, exe, dir = "../../base" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
+    build::add_sources{ &b, exe, dir = "../../world" }
+    build::add_sources{ &b, exe, dir = "../../data" }
+    build::add_sources{ &b, exe, dir = "../../stream" }
+    build::add_sources{ &b, exe, dir = "../../nav" }
+    build::optimize{ &b, exe, level = 2 }
+    build::trace_calls{ &b, exe, on = true }
+}

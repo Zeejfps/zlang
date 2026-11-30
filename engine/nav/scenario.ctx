@@ -1,0 +1,63 @@
+// Scenario points (PLAN.md, Navigation; README.md, Scenario points): authored spots where a person
+// can do something (lean, sit, warm their hands, sell). Used at Full: a walker picks a free one
+// near it, walks there on the navmesh, turns to `facing`. Records (`scenario`) are read by an
+// adapter outside this package (the tool's); here they are plain structs.
+
+use std::math as libm
+
+namespace nav {
+    const ACTION_LEAN: u32 = 1
+    const ACTION_SIT: u32 = 2
+    const ACTION_WARM_HANDS: u32 = 4
+    const ACTION_SELL: u32 = 8
+
+    // `pos` (its z: the floor there, set by check_scenario), `facing` (radians about Z from +X),
+    // `actions` (ACTION_* bits).
+    struct ScenarioPoint { id: u64, pos: world::Pos, facing: f32, actions: u32 }
+
+    // The action bit a record's name stands for, or null.
+    fn find_action { name: []u8 } -> ?u32 {
+        if name == "lean" { return ACTION_LEAN }
+        if name == "sit" { return ACTION_SIT }
+        if name == "warm_hands" { return ACTION_WARM_HANDS }
+        if name == "sell" { return ACTION_SELL }
+        return null
+    }
+
+    // How far (horizontally) a scenario point may be from the navmesh and still count as on it.
+    const SCENARIO_TOLERANCE: f32 = 0.05
+
+    // The navmesh point a scenario point stands on, or null when it isn't on the navmesh (no
+    // floor within SCENARIO_TOLERANCE horizontally; its z is ignored: the floor nearest the
+    // terrain under it decides).
+    fn check_scenario { set: TileSet, terrain: world::Terrain, point: ScenarioPoint } -> ?NavPoint {
+        let p = world::normalize_pos{ p = point.pos }
+        let ground = world::sample_height{ terrain, pos = p }
+        let q = world::Pos{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, z = ground }
+        let np = find_nearest{ set, terrain, pos = q, radius = 1.0 } ifnull { return null }
+        let d = world::delta_pos{ a = np.pos, b = q }
+        if libm::sqrtf{ x = d.x * d.x + d.y * d.y } > SCENARIO_TOLERANCE { return null }
+        return np
+    }
+
+    // The free points offering every action of `actions` within `radius` of `pos`, nearest first:
+    // their indices into `points` written to `into`; returns how many. `busy[k]`: point k taken.
+    fn find_free_scenarios { points: []ScenarioPoint, busy: []bool, pos: world::Pos, radius: f32, actions: u32, into: []mut u32 } -> usize {
+        let mut n: usize = 0
+        for p at k in points {
+            if (p.actions & actions) != actions { continue }
+            if k < busy.len and busy[k] { continue }
+            let d = world::measure_distance{ a = flatten_pos{ p = p.pos }, b = flatten_pos{ p = pos } }
+            if d > radius { continue }
+            // Insert by distance (then index), keeping the nearest `into.len`.
+            let mut at = n
+            while at > 0 and world::measure_distance{ a = flatten_pos{ p = points[into[at - 1]].pos }, b = flatten_pos{ p = pos } } > d { at = at - 1 }
+            if at >= into.len { continue }
+            let mut m = @min(n, into.len - 1)
+            while m > at { into[m] = into[m - 1]; m = m - 1 }
+            into[at] = @as(u32, k)
+            if n < into.len { n = n + 1 }
+        }
+        return n
+    }
+}

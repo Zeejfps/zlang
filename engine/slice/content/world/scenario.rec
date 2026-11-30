@@ -1,0 +1,54 @@
+// Scenario points (engine/PLAN.md, Navigation: "authored spots saying 'a person can do X here'"):
+// where a walker at Full level can lean, sit, warm their hands or sell. engine/nav reads them through
+// the navigation tool's adapter (engine/trials/nav_tool/inputs.ctx); its check puts each on the
+// navmesh. Hand-written.
+//
+// scenario: `pos` (cell x, cell y, local x, y, z; z unused: the floor there decides), `facing`
+//   (radians about Z from east, counter-clockwise: where the person looks), `actions` (a list of
+//   "lean", "sit", "warm_hands", "sell").
+// A point stands at least 0.53 m from what it leans on or faces: the agent's radius (0.35 m) plus
+// half a navmesh column's diagonal, so the column under it is walkable whole.
+//
+// IDs: #8100-#81ff. Names start `scenario_`. More come with Redbrook.
+
+// Around the outpost's campfire (cell (0, 0), its box 1.3 m square at (40, 30)).
+scenario #8100 scenario_fire_warm_west {
+    pos = (0, 0, 38.2, 30.0, 0.0)
+    facing = 0.0
+    actions = ["warm_hands"]
+}
+
+scenario #8101 scenario_fire_warm_south {
+    pos = (0, 0, 40.0, 28.2, 0.0)
+    facing = 1.5708
+    actions = ["warm_hands"]
+}
+
+// North-west of the fire, facing it: sit on the ground and warm your hands.
+scenario #8102 scenario_fire_sit {
+    pos = (0, 0, 38.6, 31.7, 0.0)
+    facing = -0.882
+    actions = ["sit", "warm_hands"]
+}
+
+// The cabin (centre (48.5, 40), turned -135 degrees): against the outside of its north-west side
+// wall, 0.55 m out, looking away from it.
+scenario #8103 scenario_cabin_lean {
+    pos = (0, 0, 49.95, 37.136, 0.0)
+    facing = -0.785
+    actions = ["lean"]
+}
+
+// Inside the cabin, on its floor, facing the fireplace.
+scenario #8104 scenario_cabin_hearth {
+    pos = (0, 0, 50.27, 39.93, 0.0)
+    facing = 0.785
+    actions = ["sit", "warm_hands"]
+}
+
+// Against lamp post 1 on the path, on its south side.
+scenario #8105 scenario_lamp_lean {
+    pos = (0, 0, 27.0, 33.65, 0.0)
+    facing = -1.5708
+    actions = ["lean"]
+}

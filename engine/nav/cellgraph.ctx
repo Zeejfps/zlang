@@ -1,0 +1,447 @@
+// The cell graph (README.md, Cell graph): derived from the navmesh tiles, used at Data high.
+//
+// Nodes are entrances: a run of crossable columns on one shared cell edge (from the tiles'
+// portals), at most ENTRANCE_MAX columns long, represented by its middle column's point on the
+// edge. Edges join two entrances of one cell with the length of the navmesh path between them
+// inside that cell (A* corridor, then the funnel), so a route over the graph is a chain of
+// crossing points with a cost the walker will really walk. An entrance belongs to the two cells
+// it joins; crossing it costs nothing.
+//
+// The file (`cellgraph.navg`) is a cache entry: magic, version, key, counts, the arrays,
+// FNV-1a 64 at the end.
+
+use std::{heap, list}
+
+namespace nav {
+    const ENTRANCE_MAX: u16 = 128              // 16 m
+    const GRAPH_VERSION: u32 = 3
+    const GRAPH_MAGIC: u32 = 0x4756414E        // "NAVG"
+
+    // A run [lo, hi) of columns on the east (EAST) or north (NORTH) edge of cell (cx, cy).
+    struct Entrance { cx: i32, cy: i32, side: u8, lo: u16, hi: u16, pos: world::Pos }
+
+    struct CellEdge { a: u32, b: u32, cost: f32 }
+
+    struct CellGraph {
+        key: u64,
+        entrances: []mut Entrance,
+        edges: []mut CellEdge,
+        adj_start: []mut u32,                  // entrance k's edges: adj[adj_start[k]..adj_start[k + 1]]
+        adj: []mut u32,
+        cell_start: []mut u32,                 // cells' entrances (index_cell), by cell
+        cell_items: []mut u32,
+        min_cx: i32,
+        min_cy: i32,
+        max_cx: i32,
+        max_cy: i32,
+    }
+
+    // The entrances on tile t's own east or north edge (`side`), into `out`.
+    fn find_entrances { t: Tile, side: u8, mut out: list::List(Entrance, heap::Heap) } -> ! {
+        let mut mask: [1024]bool = [false; 1024]
+        for p in t.portals { if p.side == side { for k in p.lo..p.hi { mask[k] = true } } }
+        let mut k: usize = 0
+        while k < 1024 {
+            if not mask[k] { k = k + 1; continue }
+            let mut e = k
+            while e < 1024 and mask[e] { e = e + 1 }
+            let len = e - k
+            let pieces = (len + @as(usize, ENTRANCE_MAX) - 1) / @as(usize, ENTRANCE_MAX)
+            for q in 0..pieces {
+                let lo = k + len * q / pieces
+                let hi = k + len * (q + 1) / pieces
+                let mid = (lo + hi) / 2
+                let along = (@as(f32, mid) + 0.5) * VOXEL
+                let mut z: f32 = 0.0
+                for p in t.portals {
+                    if p.side == side and @as(usize, p.lo) <= mid and @as(usize, p.hi) > mid { z = (p.z_lo + p.z_hi) * 0.5; break }
+                }
+                let x = if side == EAST { world::CELL_SIZE } else { along }
+                let y = if side == EAST { along } else { world::CELL_SIZE }
+                try list::push{ list = &out, item = Entrance{
+                    cx = t.cx, cy = t.cy, side, lo = @as(u16, lo), hi = @as(u16, hi),
+                    pos = world::make_pos{ cx = t.cx, cy = t.cy, x, y, z },
+                } }
+            }
+            k = e
+        }
+    }
+
+    // Where entrance e touches cell (cx, cy): the side of that cell, and the point in its frame.
+    struct Touch { side: u8, x: f32, y: f32, mid: u16, z: f32 }
+
+    fn touch_entrance { e: Entrance, cx: i32, cy: i32 } -> ?Touch {
+        let mid = (e.lo + e.hi) / 2
+        let along = (@as(f32, mid) + 0.5) * VOXEL
+        if e.cx == cx and e.cy == cy {
+            if e.side == EAST { return Touch{ side = EAST, x = world::CELL_SIZE, y = along, mid, z = e.pos.z } }
+            return Touch{ side = NORTH, x = along, y = world::CELL_SIZE, mid, z = e.pos.z }
+        }
+        if e.side == EAST and e.cx + 1 == cx and e.cy == cy { return Touch{ side = WEST, x = 0.0, y = along, mid, z = e.pos.z } }
+        if e.side == NORTH and e.cx == cx and e.cy + 1 == cy { return Touch{ side = SOUTH, x = along, y = 0.0, mid, z = e.pos.z } }
+        return null
+    }
+
+    // The rect of tile t on `side` whose portal holds column `mid` nearest height z, or NONE.
+    fn find_portal_rect { t: Tile, side: u8, mid: u16, z: f32 } -> u32 {
+        let mut best = NONE
+        let mut best_dz: f32 = 1e30
+        for p in t.portals {
+            if p.side != side or p.lo > mid or p.hi <= mid { continue }
+            let dz = if z < p.z_lo { p.z_lo - z } else if z > p.z_hi { z - p.z_hi } else { 0.0 }
+            if dz < best_dz { best_dz = dz; best = p.rect }
+        }
+        return best
+    }
+
+    // Navmesh path lengths inside tile k (the set's only tile, or with its links ignored: the
+    // search keeps to tile k) from (start rect, from) to each target; NONE-cost (-1) for those
+    // not reached. One Dijkstra over the rects, then the funnel down each target's corridor.
+    fn measure_paths_from {
+        mut set: TileSet, k: u32, start: u32, from: math::Vec2, targets: []u32, points: []math::Vec2, costs: []mut f32,
+    } -> ! {
+        set.gen = set.gen + 1
+        if set.gen == 0 {
+            for q in 0..set.seen.len { set.seen[q] = 0 }
+            set.gen = 1
+        }
+        let l = get_tile{ set, k }
+        let base = l.base
+        let t = l.tile
+        let rx = t.cx
+        let ry = t.cy
+        let mut open = list::new(Open){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &open }
+        let s = base + start
+        set.seen[s] = set.gen
+        set.closed[s] = false
+        set.g[s] = 0.0
+        set.parent[s] = NONE
+        set.entry[s] = from
+        try push_open{ heap_list = &open, item = Open{ f = 0.0, node = s } }
+        while true {
+            let top = pop_open{ heap_list = &open } ifnull { break }
+            let n = top.node
+            if set.closed[n] { continue }
+            set.closed[n] = true
+            let rect = n - base
+            for lk in get_rect_links{ t, rect } {
+                let m = base + lk.other
+                let seg = locate_portal{ set, k, rect, side = lk.side, lo = lk.lo, hi = lk.hi, rx, ry }
+                let mid = locate_closest_on_segment{ p = set.entry[n], a = seg[0], b = seg[1] }
+                let g = set.g[n] + measure_distance_2d{ a = set.entry[n], b = mid }
+                if set.seen[m] == set.gen {
+                    if set.closed[m] or set.g[m] <= g { continue }
+                }
+                set.seen[m] = set.gen
+                set.closed[m] = false
+                set.g[m] = g
+                set.parent[m] = n
+                set.entry[m] = mid
+                try push_open{ heap_list = &open, item = Open{ f = g, node = m } }
+            }
+        }
+        let mut corridor = list::new(PolyRef){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &corridor }
+        let mut corners = list::new(Corner){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &corners }
+        for target at q in targets {
+            costs[q] = -1.0
+            if target == NONE { continue }
+            let m = base + target
+            if set.seen[m] != set.gen { continue }
+            list::clear{ list = &corridor }
+            let mut n = m
+            while n != NONE {
+                try list::push{ list = &corridor, item = PolyRef{ tile = k, rect = n - base } }
+                n = set.parent[n]
+            }
+            let c = list::items{ list = corridor }
+            for i in 0..c.len / 2 {
+                let tmp = c[i]; c[i] = c[c.len - 1 - i]; c[c.len - 1 - i] = tmp
+            }
+            try pull_string{ set, corridor = c, from, to = points[q], rx, ry, out = &corners }
+            try straighten_corners{ set, rx, ry, &corners }
+            let cs = list::items{ list = corners }
+            let mut length: f32 = 0.0
+            for i in 1..cs.len { length = length + measure_distance_2d{ a = cs[i - 1].p, b = cs[i].p } }
+            costs[q] = length
+        }
+    }
+
+    // The edges inside one cell: tile k's (the set's) costs between every pair of `entrances`
+    // (indices into `all`), into `out`.
+    fn measure_cell_edges { mut set: TileSet, k: u32, all: []Entrance, entrances: []u32, mut out: list::List(CellEdge, heap::Heap) } -> ! {
+        let t = get_tile{ set, k }.tile
+        let n = entrances.len
+        if n < 2 { return }
+        let rects = try make_slice(u32){ count = n, heap = set.heap }
+        defer free_slice(u32){ s = rects, heap = set.heap }
+        let points = try make_slice(math::Vec2){ count = n, heap = set.heap }
+        defer free_slice(math::Vec2){ s = points, heap = set.heap }
+        let costs = try make_slice(f32){ count = n, heap = set.heap }
+        defer free_slice(f32){ s = costs, heap = set.heap }
+        for e at q in entrances {
+            let tc = touch_entrance{ e = all[e], cx = t.cx, cy = t.cy } ifnull { rects[q] = NONE; continue }
+            rects[q] = find_portal_rect{ t, side = tc.side, mid = tc.mid, z = tc.z }
+            points[q] = math::Vec2{ x = tc.x, y = tc.y }
+        }
+        for a in 0..n {
+            if rects[a] == NONE { continue }
+            try measure_paths_from{ &set, k, start = rects[a], from = points[a], targets = rects, points, costs }
+            for b in a + 1..n {
+                if costs[b] < 0.0 { continue }
+                try list::push{ list = &out, item = CellEdge{ a = entrances[a], b = entrances[b], cost = costs[b] } }
+            }
+        }
+    }
+
+    fn index_cell { g: CellGraph, cx: i32, cy: i32 } -> ?usize {
+        if cx < g.min_cx or cy < g.min_cy or cx > g.max_cx or cy > g.max_cy { return null }
+        return @as(usize, (cy - g.min_cy) * (g.max_cx - g.min_cx + 1) + (cx - g.min_cx))
+    }
+
+    // Entrances that touch cell (cx, cy).
+    fn get_cell_entrances { g: CellGraph, cx: i32, cy: i32 } -> []u32 {
+        let c = index_cell{ g, cx, cy } ifnull { return g.cell_items[..0] }
+        return g.cell_items[@as(usize, g.cell_start[c])..@as(usize, g.cell_start[c + 1])]
+    }
+
+    // The graph from its entrances and edges (both copied into `heap`): adjacency and the cells'
+    // entrance lists.
+    fn make_cell_graph {
+        entrances: []Entrance, edges: []CellEdge, min_cx: i32, min_cy: i32, max_cx: i32, max_cy: i32, key: u64, heap: *mut heap::Heap,
+    } -> !CellGraph {
+        let mut g = CellGraph{
+            key, entrances = try copy_list(Entrance){ items = entrances, heap }, edges = try copy_list(CellEdge){ items = edges, heap },
+            adj_start = try make_slice(u32){ count = entrances.len + 1, heap },
+            adj = try make_slice(u32){ count = edges.len * 2, heap },
+            cell_start = try make_slice(u32){ count = @as(usize, (max_cx - min_cx + 1) * (max_cy - min_cy + 1)) + 1, heap },
+            cell_items = try make_slice(u32){ count = entrances.len * 2, heap },
+            min_cx, min_cy, max_cx, max_cy,
+        }
+        for e in edges {
+            g.adj_start[@as(usize, e.a) + 1] = g.adj_start[@as(usize, e.a) + 1] + 1
+            g.adj_start[@as(usize, e.b) + 1] = g.adj_start[@as(usize, e.b) + 1] + 1
+        }
+        for k in 0..entrances.len { g.adj_start[k + 1] = g.adj_start[k + 1] + g.adj_start[k] }
+        let fill = try make_slice(u32){ count = entrances.len, heap }
+        defer free_slice(u32){ s = fill, heap }
+        for e at k in edges {
+            for end in 0..2 {
+                let v = @as(usize, if end == 0 { e.a } else { e.b })
+                g.adj[@as(usize, g.adj_start[v] + fill[v])] = @as(u32, k)
+                fill[v] = fill[v] + 1
+            }
+        }
+        // Cells: each entrance in the two cells it touches.
+        let ncell = g.cell_start.len - 1
+        for e in entrances {
+            let other = if e.side == EAST { [e.cx + 1, e.cy] } else { [e.cx, e.cy + 1] }
+            if index_cell{ g, cx = e.cx, cy = e.cy } is some{ value = c } { g.cell_start[c + 1] = g.cell_start[c + 1] + 1 }
+            if index_cell{ g, cx = other[0], cy = other[1] } is some{ value = c } { g.cell_start[c + 1] = g.cell_start[c + 1] + 1 }
+        }
+        for c in 0..ncell { g.cell_start[c + 1] = g.cell_start[c + 1] + g.cell_start[c] }
+        let cfill = try make_slice(u32){ count = ncell, heap }
+        defer free_slice(u32){ s = cfill, heap }
+        for e at k in entrances {
+            let other = if e.side == EAST { [e.cx + 1, e.cy] } else { [e.cx, e.cy + 1] }
+            if index_cell{ g, cx = e.cx, cy = e.cy } is some{ value = c } {
+                g.cell_items[@as(usize, g.cell_start[c] + cfill[c])] = @as(u32, k)
+                cfill[c] = cfill[c] + 1
+            }
+            if index_cell{ g, cx = other[0], cy = other[1] } is some{ value = c } {
+                g.cell_items[@as(usize, g.cell_start[c] + cfill[c])] = @as(u32, k)
+                cfill[c] = cfill[c] + 1
+            }
+        }
+        return g
+    }
+
+    fn free_cell_graph { mut g: CellGraph, heap: *mut heap::Heap } {
+        free_slice(Entrance){ s = g.entrances, heap }
+        free_slice(CellEdge){ s = g.edges, heap }
+        free_slice(u32){ s = g.adj_start, heap }
+        free_slice(u32){ s = g.adj, heap }
+        free_slice(u32){ s = g.cell_start, heap }
+        free_slice(u32){ s = g.cell_items, heap }
+    }
+
+    // ---- the file
+
+    fn measure_cell_graph_bytes { g: CellGraph } -> usize {
+        return 48 + g.entrances.len * 36 + g.edges.len * 12 + 8
+    }
+
+    fn encode_cell_graph { g: CellGraph, out: []mut u8 } {
+        let mut w = Writer{ out, at = 0 }
+        put_u32{ &w, v = GRAPH_MAGIC }
+        put_u32{ &w, v = GRAPH_VERSION }
+        put_u64{ &w, v = g.key }
+        put_i32{ &w, v = g.min_cx }; put_i32{ &w, v = g.min_cy }; put_i32{ &w, v = g.max_cx }; put_i32{ &w, v = g.max_cy }
+        put_u32{ &w, v = @as(u32, g.entrances.len) }
+        put_u32{ &w, v = @as(u32, g.edges.len) }
+        while w.at < 48 { put_u8{ &w, v = 0 } }
+        for e in g.entrances {
+            put_i32{ &w, v = e.cx }; put_i32{ &w, v = e.cy }; put_u8{ &w, v = e.side }; put_u8{ &w, v = 0 }; put_u16{ &w, v = e.lo }; put_u16{ &w, v = e.hi }
+            put_u16{ &w, v = 0 }
+            put_pos{ &w, p = e.pos }
+        }
+        for e in g.edges { put_u32{ &w, v = e.a }; put_u32{ &w, v = e.b }; put_f32{ &w, v = e.cost } }
+        let h = hash_fnv{ bytes = w.out[..w.at] }
+        put_u64{ &w, v = h }
+    }
+
+    fn peek_cell_graph_key { bytes: []u8 } -> ?u64 {
+        if bytes.len < 48 { return null }
+        let mut r = Reader{ bytes, at = 0 }
+        if get_u32{ &r } != GRAPH_MAGIC or get_u32{ &r } != GRAPH_VERSION { return null }
+        return get_u64{ &r }
+    }
+
+    fn decode_cell_graph { bytes: []u8, heap: *mut heap::Heap } -> !CellGraph {
+        if bytes.len < 56 { return bad_tile{ what = "a short cell graph" } }
+        let mut r = Reader{ bytes, at = 0 }
+        if get_u32{ &r } != GRAPH_MAGIC or get_u32{ &r } != GRAPH_VERSION { return bad_tile{ what = "not a cell graph of this version" } }
+        let key = get_u64{ &r }
+        let min_cx = get_i32{ &r }
+        let min_cy = get_i32{ &r }
+        let max_cx = get_i32{ &r }
+        let max_cy = get_i32{ &r }
+        let ne = @as(usize, get_u32{ &r })
+        let nd = @as(usize, get_u32{ &r })
+        let want = 48 + ne * 36 + nd * 12 + 8 ifoverflow { return bad_tile{ what = "cell graph counts" } }
+        if want != bytes.len or max_cx < min_cx or max_cy < min_cy or max_cx - min_cx > 4096 or max_cy - min_cy > 4096 { return bad_tile{ what = "cell graph size" } }
+        let mut hr = Reader{ bytes, at = bytes.len - 8 }
+        if get_u64{ r = &hr } != hash_fnv{ bytes = bytes[..bytes.len - 8] } { return bad_tile{ what = "cell graph hash" } }
+        r.at = 48
+        let entrances = try make_slice(Entrance){ count = ne, heap }
+        defer free_slice(Entrance){ s = entrances, heap }
+        let edges = try make_slice(CellEdge){ count = nd, heap }
+        defer free_slice(CellEdge){ s = edges, heap }
+        for k in 0..ne {
+            let cx = get_i32{ &r }
+            let cy = get_i32{ &r }
+            let side = get_u8{ &r }
+            _ = get_u8{ &r }
+            let lo = get_u16{ &r }
+            let hi = get_u16{ &r }
+            _ = get_u16{ &r }
+            entrances[k] = Entrance{ cx, cy, side, lo, hi, pos = get_pos{ &r } }
+        }
+        for k in 0..nd {
+            let a = get_u32{ &r }
+            let b = get_u32{ &r }
+            edges[k] = CellEdge{ a, b, cost = get_f32{ &r } }
+            if a >= @as(u32, ne) or b >= @as(u32, ne) { return bad_tile{ what = "a cell graph edge out of range" } }
+        }
+        return try make_cell_graph{ entrances, edges, min_cx, min_cy, max_cx, max_cy, key, heap }
+    }
+
+    // ---- searching
+
+    // An end of a cell-graph search: a point and its costs (meters) to its cell's entrances.
+    struct Attach { pos: world::Pos, entrances: []u32, costs: []f32 }
+
+    struct CellRoute { found: bool, cost: f32, expanded: u32 }
+
+    // A* over the cell graph from `from` to `to` (each attached to its cell's entrances): the
+    // entrances crossed, in order, into `out`. Both in one cell with a direct cost (`direct`, -1
+    // for none): that is a candidate too.
+    fn search_cell_graph {
+        g: CellGraph, from: Attach, to: Attach, direct: f32, mut out: list::List(u32, heap::Heap), heap: *mut heap::Heap,
+    } -> !CellRoute {
+        list::clear{ list = &out }
+        let n = g.entrances.len
+        let gs = try make_slice(f32){ count = n, heap }
+        defer free_slice(f32){ s = gs, heap }
+        let parent = try make_slice(u32){ count = n, heap }
+        defer free_slice(u32){ s = parent, heap }
+        let closed = try make_slice(bool){ count = n, heap }
+        defer free_slice(bool){ s = closed, heap }
+        // Goal costs by entrance.
+        let goal_cost = try make_slice(f32){ count = n, heap }
+        defer free_slice(f32){ s = goal_cost, heap }
+        for k in 0..n { gs[k] = 1e30; parent[k] = NONE; goal_cost[k] = -1.0 }
+        for e at q in to.entrances { goal_cost[e] = to.costs[q] }
+        let mut open = list::new(Open){ realloc = heap::alloc, heap }
+        defer list::free{ list = &open }
+        for e at q in from.entrances {
+            if from.costs[q] < 0.0 { continue }
+            if from.costs[q] < gs[e] {
+                gs[e] = from.costs[q]
+                try push_open{ heap_list = &open, item = Open{ f = gs[e] + world::measure_distance{ a = g.entrances[e].pos, b = to.pos }, node = e } }
+            }
+        }
+        let mut best = if direct >= 0.0 { direct } else { 1e30 }
+        let mut best_end = NONE
+        let mut expanded: u32 = 0
+        while true {
+            let top = pop_open{ heap_list = &open } ifnull { break }
+            if top.f >= best { break }
+            let e = top.node
+            if closed[e] { continue }
+            closed[e] = true
+            expanded = expanded + 1
+            if goal_cost[e] >= 0.0 and gs[e] + goal_cost[e] < best { best = gs[e] + goal_cost[e]; best_end = e }
+            for ek in g.adj[@as(usize, g.adj_start[e])..@as(usize, g.adj_start[e + 1])] {
+                let ed = g.edges[ek]
+                let m = if ed.a == e { ed.b } else { ed.a }
+                let c = gs[e] + ed.cost
+                if c < gs[m] and not closed[m] {
+                    gs[m] = c
+                    parent[m] = e
+                    try push_open{ heap_list = &open, item = Open{ f = c + world::measure_distance{ a = g.entrances[m].pos, b = to.pos }, node = m } }
+                }
+            }
+        }
+        if best >= 1e30 { return CellRoute{ found = false, cost = 0.0, expanded } }
+        let mut e = best_end
+        while e != NONE {
+            try list::push{ list = &out, item = e }
+            e = parent[e]
+        }
+        let o = list::items{ list = out }
+        for i in 0..o.len / 2 {
+            let tmp = o[i]; o[i] = o[o.len - 1 - i]; o[o.len - 1 - i] = tmp
+        }
+        return CellRoute{ found = true, cost = best, expanded }
+    }
+
+    // How the ends attach without their tile: a straight line, this much longer.
+    const DETOUR: f32 = 1.25
+
+    // `pos` attached to its cell's entrances: through tile `k` of `set` when it is loaded (exact,
+    // only the entrances it reaches), else by straight lines times DETOUR. `ents` and `costs`
+    // must hold the cell's entrances.
+    fn attach_point {
+        mut set: TileSet, terrain: world::Terrain, g: CellGraph, pos: world::Pos, ents: []mut u32, costs: []mut f32,
+    } -> !Attach {
+        let p = world::normalize_pos{ p = pos }
+        let cell = get_cell_entrances{ g, cx = p.cx, cy = p.cy }
+        let n = @min(cell.len, ents.len)
+        for q in 0..n { ents[q] = cell[q] }
+        if find_tile{ set, cx = p.cx, cy = p.cy } is some{ value = k } {
+            if find_nearest{ set, terrain, pos = p, radius = 4.0 } is some{ value = np } {
+                if np.poly.tile == k {
+                    let t = get_tile{ set, k }.tile
+                    let rects = try make_slice(u32){ count = n, heap = set.heap }
+                    defer free_slice(u32){ s = rects, heap = set.heap }
+                    let points = try make_slice(math::Vec2){ count = n, heap = set.heap }
+                    defer free_slice(math::Vec2){ s = points, heap = set.heap }
+                    for q in 0..n {
+                        rects[q] = NONE
+                        let tc = touch_entrance{ e = g.entrances[ents[q]], cx = t.cx, cy = t.cy } ifnull { continue }
+                        rects[q] = find_portal_rect{ t, side = tc.side, mid = tc.mid, z = tc.z }
+                        points[q] = math::Vec2{ x = tc.x, y = tc.y }
+                    }
+                    let lp = world::to_local{ p = np.pos, cx = t.cx, cy = t.cy }
+                    try measure_paths_from{ &set, k, start = np.poly.rect, from = math::Vec2{ x = lp.x, y = lp.y }, targets = rects, points, costs = costs[..n] }
+                    return Attach{ pos = p, entrances = ents[..n], costs = costs[..n] }
+                }
+            }
+        }
+        for q in 0..n { costs[q] = world::measure_distance{ a = p, b = g.entrances[ents[q]].pos } * DETOUR }
+        return Attach{ pos = p, entrances = ents[..n], costs = costs[..n] }
+    }
+}

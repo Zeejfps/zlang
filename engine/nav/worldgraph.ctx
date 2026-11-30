@@ -1,0 +1,287 @@
+// The world graph (README.md, World graph): settlements and landmarks (nodes) and the roads
+// between them (edges holding travel time), from the authored records through plain structs; plus
+// the derived links from each site to the cell graph. Used at Data low.
+//
+// A road's line is the Catmull-Rom curve through its way points that the terrain tool carves
+// (engine/trials/terrain_tool/field.ctx, trace_path: about a meter a step), from its `from` site's
+// centre to its `to` site's, each point on the ground.
+//
+// The file (`worldgraph.navw`) is a cache entry: magic, version, key, counts, arrays, FNV-1a 64.
+
+use std::{heap, list, math as libm, slice}
+
+namespace nav {
+    const WORLD_MAGIC: u32 = 0x5756414E        // "NAVW"
+    const WORLD_VERSION: u32 = 1
+    // Travel speeds, m/s: on a road the walk of GAME.md; across country slower (rough ground,
+    // the detours a coarse line hides). Why: a Data-level traveller keeps to the roads unless a
+    // shortcut saves a third of the way.
+    const ROAD_SPEED: f32 = 4.5
+    const CROSS_SPEED: f32 = 3.0
+
+    struct Site { id: u64, pos: world::Pos, radius: f32, settlement: bool }
+
+    // A road record: its sites (indices into the sites) and way points.
+    struct RoadInput { id: u64, from: u32, to: u32, width: f32, points: []world::Pos }
+
+    // A road's line: points[first .. first + count] from `from` to `to`; `time` = length / ROAD_SPEED.
+    struct Road { id: u64, from: u32, to: u32, first: u32, count: u32, length: f32, time: f32, width: f32 }
+
+    // A site's derived link to the cell graph: the navmesh length from its anchor to `entrance`.
+    struct SiteLink { site: u32, entrance: u32, cost: f32 }
+
+    struct WorldGraph {
+        key: u64,
+        sites: []mut Site,
+        roads: []mut Road,
+        points: []mut world::Pos,
+        along: []mut f32,                      // meters from the road's start, per point
+        anchors: []mut world::Pos,             // each site's navmesh point (its centre snapped)
+        links: []mut SiteLink,
+    }
+
+    struct V2 { x: f32, y: f32 }
+
+    fn locate_meters { p: world::Pos } -> V2 {
+        return V2{ x = @as(f32, p.cx) * world::CELL_SIZE + p.x, y = @as(f32, p.cy) * world::CELL_SIZE + p.y }
+    }
+
+    // terrain_tool's catmull_rom (field.ctx).
+    fn trace_catmull_rom { p0: V2, p1: V2, p2: V2, p3: V2, t: f32 } -> V2 {
+        let t2 = t * t
+        let t3 = t2 * t
+        let a = -0.5 * t3 + t2 - 0.5 * t
+        let b = 1.5 * t3 - 2.5 * t2 + 1.0
+        let c = -1.5 * t3 + 2.0 * t2 + 0.5 * t
+        let d = 0.5 * t3 - 0.5 * t2
+        return V2{ x = a * p0.x + b * p1.x + c * p2.x + d * p3.x, y = a * p0.y + b * p1.y + c * p2.y + d * p3.y }
+    }
+
+    // The world graph's roads traced from their way points, each point's z from `ground`.
+    fn trace_world_graph {
+        sites: []Site, roads: []RoadInput, ground: &fn{ pos: world::Pos } -> f32, heap: *mut heap::Heap,
+    } -> !WorldGraph {
+        let mut pts = list::new(world::Pos){ realloc = heap::alloc, heap }
+        defer list::free{ list = &pts }
+        let mut out = list::new(Road){ realloc = heap::alloc, heap }
+        defer list::free{ list = &out }
+        let mut line = list::new(V2){ realloc = heap::alloc, heap }
+        defer list::free{ list = &line }
+        for r in roads {
+            list::clear{ list = &line }
+            let ctl = r.points
+            if ctl.len < 2 { return bad_tile{ what = "a road with fewer than two way points" } }
+            // The site's centre first, when the way points start off it.
+            let s0 = locate_meters{ p = sites[r.from].pos }
+            let c0 = locate_meters{ p = ctl[0] }
+            if measure_v2{ a = s0, b = c0 } > 0.5 { try list::push{ list = &line, item = s0 } }
+            for k in 0..ctl.len - 1 {
+                let p0 = locate_meters{ p = ctl[if k > 0 { k - 1 } else { k }] }
+                let p1 = locate_meters{ p = ctl[k] }
+                let p2 = locate_meters{ p = ctl[k + 1] }
+                let p3 = locate_meters{ p = ctl[@min(k + 2, ctl.len - 1)] }
+                let dx = p2.x - p1.x
+                let dy = p2.y - p1.y
+                let steps = @as(usize, libm::sqrtf{ x = dx * dx + dy * dy }) + 1
+                for s in 0..steps {
+                    let t = @as(f32, s) / @as(f32, steps)
+                    try list::push{ list = &line, item = trace_catmull_rom{ p0, p1, p2, p3, t } }
+                }
+            }
+            try list::push{ list = &line, item = locate_meters{ p = ctl[ctl.len - 1] } }
+            let s1 = locate_meters{ p = sites[r.to].pos }
+            if measure_v2{ a = s1, b = locate_meters{ p = ctl[ctl.len - 1] } } > 0.5 { try list::push{ list = &line, item = s1 } }
+            let first = @as(u32, list::items{ list = pts }.len)
+            let mut length: f32 = 0.0
+            let ln = list::items{ list = line }
+            for v at k in ln {
+                if k > 0 { length = length + measure_v2{ a = ln[k - 1], b = v } }
+                let mut p = world::make_pos{ cx = 0, cy = 0, x = v.x, y = v.y, z = 0.0 }
+                p.z = ground{ pos = p }
+                try list::push{ list = &pts, item = p }
+            }
+            try list::push{ list = &out, item = Road{ id = r.id, from = r.from, to = r.to, first, count = @as(u32, ln.len), length, time = length / ROAD_SPEED, width = r.width } }
+        }
+        let points = list::items{ list = pts }
+        let along = try make_slice(f32){ count = points.len, heap }
+        for rd in list::items{ list = out } {
+            let mut s: f32 = 0.0
+            for k in rd.first..rd.first + rd.count {
+                if k > rd.first { s = s + world::measure_distance{ a = flatten_pos{ p = points[k - 1] }, b = flatten_pos{ p = points[k] } } }
+                along[k] = s
+            }
+        }
+        return WorldGraph{
+            key = 0,
+            sites = try copy_list(Site){ items = sites, heap },
+            roads = try copy_list(Road){ items = list::items{ list = out }, heap },
+            points = try copy_list(world::Pos){ items = points, heap },
+            along,
+            anchors = try make_slice(world::Pos){ count = sites.len, heap },
+            links = slice::empty(SiteLink){},
+        }
+    }
+
+
+    fn measure_v2 { a: V2, b: V2 } -> f32 {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        return libm::sqrtf{ x = dx * dx + dy * dy }
+    }
+
+    fn flatten_pos { p: world::Pos } -> world::Pos { return world::Pos{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, z = 0.0 } }
+
+    fn free_world_graph { mut w: WorldGraph, heap: *mut heap::Heap } {
+        free_slice(Site){ s = w.sites, heap }
+        free_slice(Road){ s = w.roads, heap }
+        free_slice(world::Pos){ s = w.points, heap }
+        free_slice(f32){ s = w.along, heap }
+        free_slice(world::Pos){ s = w.anchors, heap }
+        free_slice(SiteLink){ s = w.links, heap }
+    }
+
+    // The derived links: each site's centre snapped to the navmesh within its radius (its anchor;
+    // the centre itself where there is none), and the anchor's navmesh lengths to its cell's
+    // entrances (tile loaded in `set`). Replaces w.anchors and w.links.
+    fn link_world_graph { mut w: WorldGraph, mut set: TileSet, terrain: world::Terrain, g: CellGraph } -> ! {
+        let mut links = list::new(SiteLink){ realloc = heap::alloc, heap = set.heap }
+        defer list::free{ list = &links }
+        let ents = try make_slice(u32){ count = 256, heap = set.heap }
+        defer free_slice(u32){ s = ents, heap = set.heap }
+        let costs = try make_slice(f32){ count = 256, heap = set.heap }
+        defer free_slice(f32){ s = costs, heap = set.heap }
+        for s at k in w.sites {
+            let np = find_nearest{ set, terrain, pos = s.pos, radius = @max(s.radius, 4.0) }
+            w.anchors[k] = if np is some{ value = v } { v.pos } else { s.pos }
+            let a = try attach_point{ &set, terrain, g, pos = w.anchors[k], ents, costs }
+            for e at q in a.entrances {
+                if a.costs[q] < 0.0 { continue }
+                try list::push{ list = &links, item = SiteLink{ site = @as(u32, k), entrance = e, cost = a.costs[q] } }
+            }
+        }
+        free_slice(SiteLink){ s = w.links, heap = set.heap }
+        w.links = try copy_list(SiteLink){ items = list::items{ list = links }, heap = set.heap }
+    }
+
+    // A point on a road: road k, between its points i and i + 1, `t` of the way; `along` meters
+    // from its start; `distance` from the query.
+    struct RoadPoint { road: u32, i: u32, t: f32, along: f32, distance: f32, pos: world::Pos }
+
+    // The road point nearest `pos` (horizontally), or null with no roads.
+    fn find_road_point { w: WorldGraph, pos: world::Pos } -> ?RoadPoint {
+        let mut best: ?RoadPoint = null
+        let mut best_d: f32 = 1e30
+        for r at k in w.roads {
+            for i in r.first..r.first + r.count - 1 {
+                let a = world::delta_pos{ a = w.points[i], b = pos }
+                let b = world::delta_pos{ a = w.points[i + 1], b = pos }
+                let abx = b.x - a.x
+                let aby = b.y - a.y
+                let len2 = abx * abx + aby * aby
+                let t = if len2 > 0.0 { @clamp(-(a.x * abx + a.y * aby) / len2, 0.0, 1.0) } else { 0.0 }
+                let x = a.x + abx * t
+                let y = a.y + aby * t
+                let d = libm::sqrtf{ x = x * x + y * y }
+                if d < best_d {
+                    best_d = d
+                    let seg = w.along[i + 1] - w.along[i]
+                    best = RoadPoint{
+                        road = @as(u32, k), i = i, t, along = w.along[i] + seg * t, distance = d,
+                        pos = world::offset_pos{ p = flatten_pos{ p = pos }, d = math::Vec3{ x, y, z = w.points[i].z + (w.points[i + 1].z - w.points[i].z) * t } },
+                    }
+                }
+            }
+        }
+        return best
+    }
+
+    // ---- the file
+
+    fn measure_world_graph_bytes { w: WorldGraph } -> usize {
+        return 48 + w.sites.len * (8 + 20 + 4 + 4) + w.roads.len * (8 + 4 * 7) + w.points.len * 24 + w.anchors.len * 20 + w.links.len * 12 + 8
+    }
+
+    fn encode_world_graph { w: WorldGraph, out: []mut u8 } {
+        let mut wr = Writer{ out, at = 0 }
+        put_u32{ w = &wr, v = WORLD_MAGIC }
+        put_u32{ w = &wr, v = WORLD_VERSION }
+        put_u64{ w = &wr, v = w.key }
+        put_u32{ w = &wr, v = @as(u32, w.sites.len) }
+        put_u32{ w = &wr, v = @as(u32, w.roads.len) }
+        put_u32{ w = &wr, v = @as(u32, w.points.len) }
+        put_u32{ w = &wr, v = @as(u32, w.links.len) }
+        while wr.at < 48 { put_u8{ w = &wr, v = 0 } }
+        for s in w.sites {
+            put_u64{ w = &wr, v = s.id }; put_pos{ w = &wr, p = s.pos }; put_f32{ w = &wr, v = s.radius }; put_u32{ w = &wr, v = if s.settlement { 1 } else { 0 } }
+        }
+        for r in w.roads {
+            put_u64{ w = &wr, v = r.id }; put_u32{ w = &wr, v = r.from }; put_u32{ w = &wr, v = r.to }; put_u32{ w = &wr, v = r.first }; put_u32{ w = &wr, v = r.count }
+            put_f32{ w = &wr, v = r.length }; put_f32{ w = &wr, v = r.time }; put_f32{ w = &wr, v = r.width }
+        }
+        for k in 0..w.points.len { put_pos{ w = &wr, p = w.points[k] }; put_f32{ w = &wr, v = w.along[k] } }
+        for a in w.anchors { put_pos{ w = &wr, p = a } }
+        for l in w.links { put_u32{ w = &wr, v = l.site }; put_u32{ w = &wr, v = l.entrance }; put_f32{ w = &wr, v = l.cost } }
+        let h = hash_fnv{ bytes = wr.out[..wr.at] }
+        put_u64{ w = &wr, v = h }
+    }
+
+    fn peek_world_graph_key { bytes: []u8 } -> ?u64 {
+        if bytes.len < 48 { return null }
+        let mut r = Reader{ bytes, at = 0 }
+        if get_u32{ &r } != WORLD_MAGIC or get_u32{ &r } != WORLD_VERSION { return null }
+        return get_u64{ &r }
+    }
+
+    fn decode_world_graph { bytes: []u8, heap: *mut heap::Heap } -> !WorldGraph {
+        if bytes.len < 56 { return bad_tile{ what = "a short world graph" } }
+        let mut r = Reader{ bytes, at = 0 }
+        if get_u32{ &r } != WORLD_MAGIC or get_u32{ &r } != WORLD_VERSION { return bad_tile{ what = "not a world graph of this version" } }
+        let key = get_u64{ &r }
+        let ns = @as(usize, get_u32{ &r })
+        let nr = @as(usize, get_u32{ &r })
+        let np = @as(usize, get_u32{ &r })
+        let nl = @as(usize, get_u32{ &r })
+        let want = 48 + ns * 36 + nr * 36 + np * 24 + ns * 20 + nl * 12 + 8 ifoverflow { return bad_tile{ what = "world graph counts" } }
+        if want != bytes.len { return bad_tile{ what = "world graph size" } }
+        let mut hr = Reader{ bytes, at = bytes.len - 8 }
+        if get_u64{ r = &hr } != hash_fnv{ bytes = bytes[..bytes.len - 8] } { return bad_tile{ what = "world graph hash" } }
+        r.at = 48
+        let mut w = WorldGraph{
+            key,
+            sites = try make_slice(Site){ count = ns, heap },
+            roads = try make_slice(Road){ count = nr, heap },
+            points = try make_slice(world::Pos){ count = np, heap },
+            along = try make_slice(f32){ count = np, heap },
+            anchors = try make_slice(world::Pos){ count = ns, heap },
+            links = try make_slice(SiteLink){ count = nl, heap },
+        }
+        for k in 0..ns {
+            let id = get_u64{ &r }
+            let pos = get_pos{ &r }
+            let radius = get_f32{ &r }
+            w.sites[k] = Site{ id, pos, radius, settlement = get_u32{ &r } != 0 }
+        }
+        let mut ok = true
+        for k in 0..nr {
+            let id = get_u64{ &r }
+            let from = get_u32{ &r }
+            let to = get_u32{ &r }
+            let first = get_u32{ &r }
+            let count = get_u32{ &r }
+            let length = get_f32{ &r }
+            let time = get_f32{ &r }
+            w.roads[k] = Road{ id, from, to, first, count, length, time, width = get_f32{ &r } }
+            if from >= @as(u32, ns) or to >= @as(u32, ns) or count < 2 or @as(u64, first) + @as(u64, count) > @as(u64, np) { ok = false }
+        }
+        for k in 0..np { w.points[k] = get_pos{ &r }; w.along[k] = get_f32{ &r } }
+        for k in 0..ns { w.anchors[k] = get_pos{ &r } }
+        for k in 0..nl {
+            let site = get_u32{ &r }
+            let entrance = get_u32{ &r }
+            w.links[k] = SiteLink{ site, entrance, cost = get_f32{ &r } }
+            if site >= @as(u32, ns) { ok = false }
+        }
+        if not ok { free_world_graph{ &w, heap }; return bad_tile{ what = "a world graph index out of range" } }
+        return w
+    }
+}

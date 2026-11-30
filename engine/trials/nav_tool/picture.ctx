@@ -1,0 +1,377 @@
+// nav_tool picture: top-down PNGs (engine/nav/README.md, Pictures), north up.
+//   cell_<cx>_<cy>.png  1024 x 1024, a pixel a column (0.125 m): the terrain shaded by height and
+//                       slope; walkable rects (terrain green, box faces blue) with their outlines;
+//                       static shapes red (footprints); moving props orange outlines (not in the
+//                       navmesh); edge portals yellow; a found path white with its corners.
+//   world.png           1024 x 1024, 2 m a pixel: relief, the cell grid, the cell graph (its
+//                       entrances and, faint, its edges), the roads red, the sites as rings, the
+//                       route outpost -> Redbrook (refined) cyan and a route across country magenta.
+
+use std::{Clock, Fs, Io, Mem, Threads, alloc, fs, heap, list, math as libm, utf8}
+
+namespace navtool {
+    struct Canvas { w: u32, h: u32, rgba: []mut u8 }
+
+    fn make_canvas { w: u32, h: u32, heap: *mut heap::Heap } -> !Canvas {
+        return Canvas{ w, h, rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = @as(usize, w * h * 4) } }
+    }
+
+    fn free_canvas { c: Canvas, heap: *mut heap::Heap } { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = c.rgba, count = 0 } }
+
+    // Pixel (x, y), y up from the south edge, blended `a` of the way to (r, g, b).
+    fn paint { c: Canvas, x: i32, y: i32, r: u8, g: u8, b: u8, a: f32 } {
+        if x < 0 or y < 0 or x >= @as(i32, c.w) or y >= @as(i32, c.h) { return }
+        let k = (@as(usize, y) * @as(usize, c.w) + @as(usize, x)) * 4
+        c.rgba[k] = mix_byte{ from = c.rgba[k], to = r, a }
+        c.rgba[k + 1] = mix_byte{ from = c.rgba[k + 1], to = g, a }
+        c.rgba[k + 2] = mix_byte{ from = c.rgba[k + 2], to = b, a }
+        c.rgba[k + 3] = 255
+    }
+
+    fn mix_byte { from: u8, to: u8, a: f32 } -> u8 {
+        return @round_saturate(u8, @as(f32, from) + (@as(f32, to) - @as(f32, from)) * a)
+    }
+
+    fn draw_line { c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, r: u8, g: u8, b: u8, a: f32, width: i32 } {
+        let dx = x1 - x0
+        let dy = y1 - y0
+        let n = @as(i32, @max(libm::fabsf{ x = dx }, libm::fabsf{ x = dy })) + 1
+        for s in 0..n + 1 {
+            let t = @as(f32, s) / @as(f32, n)
+            let x = @as(i32, libm::floorf{ x = x0 + dx * t })
+            let y = @as(i32, libm::floorf{ x = y0 + dy * t })
+            for oy in -(width / 2)..width - width / 2 {
+                for ox in -(width / 2)..width - width / 2 { paint{ c, x = x + ox, y = y + oy, r, g, b, a } }
+            }
+        }
+    }
+
+    fn draw_ring { c: Canvas, x: f32, y: f32, radius: f32, r: u8, g: u8, b: u8 } {
+        let n = @as(i32, radius * 8.0) + 16
+        for s in 0..n {
+            let a0 = @as(f32, s) / @as(f32, n) * math::TAU
+            let a1 = @as(f32, s + 1) / @as(f32, n) * math::TAU
+            draw_line{ c, x0 = x + radius * libm::cosf{ x = a0 }, y0 = y + radius * libm::sinf{ x = a0 }, x1 = x + radius * libm::cosf{ x = a1 }, y1 = y + radius * libm::sinf{ x = a1 }, r, g, b, a = 1.0, width = 2 }
+        }
+    }
+
+    fn save_canvas { mut fs: Fs, c: Canvas, heap: *mut heap::Heap, dir: []u8, name: []u8 } -> ! {
+        let mut path = utf8::builder{ realloc = heap::alloc, heap }
+        defer utf8::free{ b = &path }
+        try @fmt(&path, "{}/{}", dir, name)
+        try png::save{ &fs, realloc = heap::alloc, heap, path = utf8::view{ b = path }.bytes, image = png::Image{ width = c.w, height = c.h, rgba = c.rgba }, alpha = false, bottom_up = true }
+    }
+
+    // Grey by height (over lo..hi) and lit from the north-west.
+    fn shade_ground { terrain: world::Terrain, pos: world::Pos, lo: f32, hi: f32 } -> [3]u8 {
+        let z = world::sample_height{ terrain, pos }
+        let n = world::sample_normal{ terrain, pos }
+        let light = @clamp(0.55 + 0.45 * (n.x * -0.6 + n.y * 0.6 + n.z * 0.53), 0.0, 1.0)
+        let t = @clamp((z - lo) / @max(hi - lo, 1.0), 0.0, 1.0)
+        let v = (70.0 + 120.0 * t) * light
+        return [@round_saturate(u8, v), @round_saturate(u8, v * 0.97), @round_saturate(u8, v * 0.92)]
+    }
+
+    // A view of one cell: meters [x0, x0 + size) x [y0, y0 + size) of its frame in 1024 pixels.
+    struct View { cx: i32, cy: i32, x0: f32, y0: f32, size: f32 }
+
+    fn locate_view_pixel { v: View, x: f32, y: f32 } -> math::Vec2 {
+        let s = 1024.0 / v.size
+        return math::Vec2{ x = (x - v.x0) * s, y = (y - v.y0) * s }
+    }
+
+    fn draw_box { c: Canvas, a: math::Vec2, b: math::Vec2, r: u8, g: u8, bl: u8, alpha: f32, width: i32 } {
+        draw_line{ c, x0 = a.x, y0 = a.y, x1 = b.x, y1 = a.y, r, g, b = bl, a = alpha, width }
+        draw_line{ c, x0 = b.x, y0 = a.y, x1 = b.x, y1 = b.y, r, g, b = bl, a = alpha, width }
+        draw_line{ c, x0 = b.x, y0 = b.y, x1 = a.x, y1 = b.y, r, g, b = bl, a = alpha, width }
+        draw_line{ c, x0 = a.x, y0 = b.y, x1 = a.x, y1 = a.y, r, g, b = bl, a = alpha, width }
+    }
+
+    // One cell's picture (or a part of it: `v`), with `path` (corners) drawn over it.
+    fn draw_cell { mut fs: Fs, w: World, v: View, path: []world::Pos, dir: []u8, name: []u8 } -> ! {
+        let heap = w.inp.heap
+        let cx = v.cx
+        let cy = v.cy
+        let k = navin::index_cell{ inp = w.inp, cx, cy } ifnull { return }
+        let t = w.tiles[k]
+        let c = try make_canvas{ w = 1024, h = 1024, heap }
+        defer free_canvas{ c, heap }
+        let mut buf: [9]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = std::slice::empty(u16){}, materials = std::slice::empty(u8){} }; 9]
+        let terrain = world::Terrain{ fields = navin::gather_terrain{ inp = w.inp, cx, cy, r = 1, out = buf[..] } }
+        let px = v.size / 1024.0
+        let mut lo: f32 = 1e30
+        let mut hi: f32 = -1e30
+        for j in 0..33 {
+            for i in 0..33 {
+                let z = world::sample_height{ terrain, pos = world::Pos{ cx, cy, x = v.x0 + @as(f32, i) * v.size / 32.0, y = v.y0 + @as(f32, j) * v.size / 32.0, z = 0.0 } }
+                lo = @min(lo, z)
+                hi = @max(hi, z)
+            }
+        }
+        for j in 0..1024 {
+            for i in 0..1024 {
+                let g = shade_ground{ terrain, pos = world::Pos{ cx, cy, x = v.x0 + (@as(f32, i) + 0.5) * px, y = v.y0 + (@as(f32, j) + 0.5) * px, z = 0.0 }, lo, hi }
+                paint{ c, x = i, y = j, r = g[0], g = g[1], b = g[2], a = 1.0 }
+            }
+        }
+        // Walkable rects (terrain green, box faces blue), then their outlines.
+        for r in t.rects {
+            let b = nav::locate_rect{ r }
+            let p0 = locate_view_pixel{ v, x = b.x, y = b.y }
+            let p1 = locate_view_pixel{ v, x = b.z, y = b.w }
+            if p1.x < 0.0 or p1.y < 0.0 or p0.x > 1024.0 or p0.y > 1024.0 { continue }
+            let col: [3]u8 = if r.surface == 0 { [60, 200, 70] } else { [60, 120, 240] }
+            for y in @max(@as(i32, p0.y), 0)..@min(@as(i32, libm::ceilf{ x = p1.y }), 1024) {
+                for x in @max(@as(i32, p0.x), 0)..@min(@as(i32, libm::ceilf{ x = p1.x }), 1024) { paint{ c, x, y, r = col[0], g = col[1], b = col[2], a = if r.surface == 0 { 0.4 } else { 0.65 } } }
+            }
+            draw_box{ c, a = p0, b = p1, r = 20, g = 70, bl = 25, alpha = 0.6, width = 1 }
+        }
+        // Static shapes: their footprints, red (outline strong, inside light).
+        for s in t.solids {
+            let p0 = locate_view_pixel{ v, x = s.min_x, y = s.min_y }
+            let p1 = locate_view_pixel{ v, x = s.max_x, y = s.max_y }
+            if p1.x < 0.0 or p1.y < 0.0 or p0.x > 1024.0 or p0.y > 1024.0 { continue }
+            for j in @max(@as(i32, p0.y) - 1, 0)..@min(@as(i32, p1.y) + 2, 1024) {
+                for i in @max(@as(i32, p0.x) - 1, 0)..@min(@as(i32, p1.x) + 2, 1024) {
+                    let p = math::Vec2{ x = v.x0 + (@as(f32, i) + 0.5) * px, y = v.y0 + (@as(f32, j) + 0.5) * px }
+                    if nav::measure_point_solid_distance{ s, p } > 0.0 { continue }
+                    let mut edge = false
+                    for d in 0..4 {
+                        let q = math::Vec2{ x = p.x + @as(f32, nav::DIR_DX[d]) * px, y = p.y + @as(f32, nav::DIR_DY[d]) * px }
+                        if nav::measure_point_solid_distance{ s, p = q } > 0.0 { edge = true }
+                    }
+                    paint{ c, x = i, y = j, r = 210, g = 40, b = 30, a = if edge { 0.95 } else { 0.18 } }
+                }
+            }
+        }
+        // Moving props (not in the navmesh): an orange outline where they stand.
+        for rec in data::all_records{ set = w.inp.set } {
+            if rec.kind != "placement" { continue }
+            let def = try data::get_id{ rec, field = "def" }
+            let col = try navin::find_def_col{ inp = w.inp, def } ifnull { continue }
+            if col.fixed { continue }
+            let p = world::normalize_pos{ p = try data::get_pos{ rec, field = "pos" } }
+            if p.cx != cx or p.cy != cy { continue }
+            let sh = list::items{ list = w.inp.shapes }[col.first]
+            let a = locate_view_pixel{ v, x = p.x - sh.size.x * 0.5, y = p.y - sh.size.y * 0.5 }
+            let b = locate_view_pixel{ v, x = p.x + sh.size.x * 0.5, y = p.y + sh.size.y * 0.5 }
+            draw_box{ c, a, b, r = 255, g = 150, bl = 20, alpha = 1.0, width = 2 }
+        }
+        // Edge portals, yellow.
+        for p in t.portals {
+            let a0 = @as(f32, p.lo) * nav::VOXEL
+            let a1 = @as(f32, p.hi) * nav::VOXEL
+            let e0 = if p.side == nav::EAST { locate_view_pixel{ v, x = 128.0, y = a0 } } else if p.side == nav::WEST { locate_view_pixel{ v, x = 0.0, y = a0 } } else if p.side == nav::NORTH { locate_view_pixel{ v, x = a0, y = 128.0 } } else { locate_view_pixel{ v, x = a0, y = 0.0 } }
+            let e1 = if p.side == nav::EAST { locate_view_pixel{ v, x = 128.0, y = a1 } } else if p.side == nav::WEST { locate_view_pixel{ v, x = 0.0, y = a1 } } else if p.side == nav::NORTH { locate_view_pixel{ v, x = a1, y = 128.0 } } else { locate_view_pixel{ v, x = a1, y = 0.0 } }
+            draw_line{ c, x0 = e0.x, y0 = e0.y, x1 = e1.x, y1 = e1.y, r = 250, g = 230, b = 40, a = 1.0, width = 6 }
+        }
+        // The path, white, its corners ringed.
+        for q in 1..path.len {
+            let a = world::to_local{ p = path[q - 1], cx, cy }
+            let b = world::to_local{ p = path[q], cx, cy }
+            let pa = locate_view_pixel{ v, x = a.x, y = a.y }
+            let pb = locate_view_pixel{ v, x = b.x, y = b.y }
+            draw_line{ c, x0 = pa.x, y0 = pa.y, x1 = pb.x, y1 = pb.y, r = 255, g = 255, b = 255, a = 1.0, width = 3 }
+        }
+        for p in path {
+            let a = world::to_local{ p, cx, cy }
+            let pa = locate_view_pixel{ v, x = a.x, y = a.y }
+            draw_ring{ c, x = pa.x, y = pa.y, radius = 4.0, r = 30, g = 30, b = 30 }
+        }
+        try save_canvas{ &fs, c, heap, dir, name }
+    }
+
+    // The world's picture with routes (each a list of positions) drawn over it.
+    fn draw_world { mut fs: Fs, w: World, g: nav::CellGraph, wg: nav::WorldGraph, road: []world::Pos, cross: []world::Pos, dir: []u8 } -> ! {
+        let heap = w.inp.heap
+        let c = try make_canvas{ w = 1024, h = 1024, heap }
+        defer free_canvas{ c, heap }
+        let x0 = @as(f32, w.inp.min_cx) * world::CELL_SIZE
+        let y0 = @as(f32, w.inp.min_cy) * world::CELL_SIZE
+        let scale: f32 = 0.5                                  // pixels a meter
+        let mut all: [512]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = std::slice::empty(u16){}, materials = std::slice::empty(u8){} }; 512]
+        let mut buf: [9]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = std::slice::empty(u16){}, materials = std::slice::empty(u8){} }; 9]
+        _ = all
+        for j in 0..1024 {
+            for i in 0..1024 {
+                let p = world::make_pos{ cx = 0, cy = 0, x = x0 + (@as(f32, i) + 0.5) / scale, y = y0 + (@as(f32, j) + 0.5) / scale, z = 0.0 }
+                let terrain = world::Terrain{ fields = navin::gather_terrain{ inp = w.inp, cx = p.cx, cy = p.cy, r = 0, out = buf[..] } }
+                let s = shade_ground{ terrain, pos = p, lo = 0.0, hi = 300.0 }
+                paint{ c, x = i, y = j, r = s[0], g = s[1], b = s[2], a = 1.0 }
+            }
+        }
+        // The cell grid.
+        for k in 0..17 {
+            let v = @as(f32, k) * world::CELL_SIZE * scale
+            draw_line{ c, x0 = v, y0 = 0.0, x1 = v, y1 = 1023.0, r = 0, g = 0, b = 0, a = 0.25, width = 1 }
+            draw_line{ c, x0 = 0.0, y0 = v, x1 = 1023.0, y1 = v, r = 0, g = 0, b = 0, a = 0.25, width = 1 }
+        }
+        // The cell graph: edges faint, entrances as dots.
+        for e in g.edges {
+            let a = locate_world_pixel{ p = g.entrances[e.a].pos, x0, y0, scale }
+            let b = locate_world_pixel{ p = g.entrances[e.b].pos, x0, y0, scale }
+            draw_line{ c, x0 = a.x, y0 = a.y, x1 = b.x, y1 = b.y, r = 40, g = 90, b = 200, a = 0.008, width = 1 }
+        }
+        for e in g.entrances {
+            let a = locate_world_pixel{ p = e.pos, x0, y0, scale }
+            draw_line{ c, x0 = a.x - 1.0, y0 = a.y, x1 = a.x + 1.0, y1 = a.y, r = 30, g = 70, b = 230, a = 0.9, width = 2 }
+        }
+        // Roads and sites.
+        for r in wg.roads {
+            for k in r.first + 1..r.first + r.count {
+                let a = locate_world_pixel{ p = wg.points[k - 1], x0, y0, scale }
+                let b = locate_world_pixel{ p = wg.points[k], x0, y0, scale }
+                draw_line{ c, x0 = a.x, y0 = a.y, x1 = b.x, y1 = b.y, r = 220, g = 30, b = 30, a = 1.0, width = 6 }
+            }
+        }
+        for s in wg.sites {
+            let a = locate_world_pixel{ p = s.pos, x0, y0, scale }
+            draw_ring{ c, x = a.x, y = a.y, radius = @max(s.radius * scale, 4.0), r = 255, g = 255, b = 255 }
+        }
+        draw_polyline{ c, points = road, x0, y0, scale, r = 40, g = 240, b = 240 }
+        draw_polyline{ c, points = cross, x0, y0, scale, r = 250, g = 60, b = 250 }
+        try save_canvas{ &fs, c, heap, dir, name = "world.png" }
+    }
+
+    fn locate_world_pixel { p: world::Pos, x0: f32, y0: f32, scale: f32 } -> math::Vec2 {
+        return math::Vec2{ x = (@as(f32, p.cx) * world::CELL_SIZE + p.x - x0) * scale, y = (@as(f32, p.cy) * world::CELL_SIZE + p.y - y0) * scale }
+    }
+
+    fn draw_polyline { c: Canvas, points: []world::Pos, x0: f32, y0: f32, scale: f32, r: u8, g: u8, b: u8 } {
+        for k in 1..points.len {
+            let a = locate_world_pixel{ p = points[k - 1], x0, y0, scale }
+            let bb = locate_world_pixel{ p = points[k], x0, y0, scale }
+            draw_line{ c, x0 = a.x, y0 = a.y, x1 = bb.x, y1 = bb.y, r, g, b, a = 1.0, width = 2 }
+        }
+    }
+
+    fn with_terrain { terrain: world::Terrain, p: world::Pos } -> world::Pos {
+        return world::Pos{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, z = world::sample_height{ terrain, pos = p } }
+    }
+
+    // Every leg of the route refined; the whole line into `out`.
+    fn refine_whole { mut set: nav::TileSet, terrain: world::Terrain, mut route: nav::Route, mut out: list::List(world::Pos, heap::Heap) } -> ! {
+        list::clear{ list = &out }
+        for k in 0..list::items{ list = route.legs }.len {
+            _ = try nav::refine_leg{ &route, leg = @as(u32, k), &set, terrain }
+            for p at q in nav::get_leg_line{ route, leg = @as(u32, k) } {
+                if q == 0 and list::items{ list = out }.len > 0 { continue }
+                try list::push{ list = &out, item = p }
+            }
+        }
+    }
+
+    // The cell with the most scatter: a forest cell.
+    fn find_forest_cell { w: World } -> [2]i32 {
+        let mut best: usize = 0
+        let mut at: [2]i32 = [0, 0]
+        for cy in w.inp.min_cy..w.inp.max_cy + 1 {
+            for cx in w.inp.min_cx..w.inp.max_cx + 1 {
+                let k = navin::index_cell{ inp = w.inp, cx, cy } ifnull { continue }
+                let r = w.inp.cells[k]
+                if r.count - r.statics > best { best = r.count - r.statics; at = [cx, cy] }
+            }
+        }
+        return at
+    }
+
+    // The navmesh path between two positions with the world's tiles in a set.
+    fn find_world_path { w: World, mut set: nav::TileSet, from: world::Pos, to: world::Pos, snap: f32, mut out: list::List(world::Pos, heap::Heap) } -> !nav::PathResult {
+        let mut buf: [25]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = std::slice::empty(u16){}, materials = std::slice::empty(u8){} }; 25]
+        _ = buf
+        let terrain = make_world_terrain{ w }
+        return try nav::find_path{ &set, terrain, from, to, snap, &out }
+    }
+
+    // All the world's terrain as one world::Terrain (a scan of 256 fields per sample: for tools).
+    fn make_world_terrain { w: World } -> world::Terrain {
+        return world::Terrain{ fields = w.inp.fields }
+    }
+
+    // A set over all the world's tiles (borrowed: release_set).
+    fn make_world_set { w: World } -> !nav::TileSet {
+        let mut set = nav::new_set{ heap = w.inp.heap }
+        let mut n: usize = 0
+        for k in 0..w.tiles.len { if w.have[k] { n = n + 1 } }
+        let tiles = try alloc::make(nav::Tile, heap::Heap){ realloc = heap::alloc, heap = w.inp.heap, count = n }
+        defer _ = alloc::resize(nav::Tile, heap::Heap){ realloc = heap::alloc, heap = w.inp.heap, mem = tiles, count = 0 }
+        let mut m: usize = 0
+        for k in 0..w.tiles.len { if w.have[k] { tiles[m] = w.tiles[k]; m = m + 1 } }
+        try nav::add_tiles{ &set, tiles }
+        return set
+    }
+
+    fn run_pictures { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, opts: navin::Options, shots: []u8 } -> !i32 {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 1 << 31 }
+        defer data::release_arena{ &mem, a = &recs }
+        let b = load_world{ &fs, &mem, &threads, &clock, heap = &h, recs = &recs, opts } iferr err{ error } {
+            _ = @fmt(&io, "nav: {}\n", error)
+            return 1
+        }
+        _ = fs::make_dir{ &fs, path = shots } iferr {}
+        draw_pictures{ &io, &fs, &clock, b, shots } iferr err{ error } {
+            _ = @fmt(&io, "nav picture: {}\n", error)
+            return 1
+        }
+        return 0
+    }
+
+    fn draw_pictures { mut io: Io, mut fs: Fs, mut clock: Clock, b: Built, shots: []u8 } -> ! {
+        let w = b.world
+        let heap = w.inp.heap
+        let mut set = try make_world_set{ w }
+        defer release_set{ &set }
+        let mut path = list::new(world::Pos){ realloc = heap::alloc, heap }
+        defer list::free{ list = &path }
+        // The outpost: from the player's start into the cabin.
+        let r1 = try find_world_path{ w, &set, from = world::Pos{ cx = 0, cy = 0, x = 24.0, y = 12.0, z = 13.0 }, to = world::Pos{ cx = 0, cy = 0, x = 48.8, y = 40.3, z = 13.8 }, snap = 4.0, out = &path }
+        _ = @fmt(&io, "outpost: start -> cabin {} {:.1} m, {} corners\n", r1.found, r1.length, r1.corners)
+        try draw_cell{ &fs, w, v = View{ cx = 0, cy = 0, x0 = 0.0, y0 = 0.0, size = 128.0 }, path = list::items{ list = path }, dir = shots, name = "cell_0_0.png" }
+        try draw_cell{ &fs, w, v = View{ cx = 0, cy = 0, x0 = 30.0, y0 = 22.0, size = 28.0 }, path = list::items{ list = path }, dir = shots, name = "crop_outpost.png" }
+        // The mine: from the pad outside into the lantern chamber.
+        let r2 = try find_world_path{ w, &set, from = world::Pos{ cx = -1, cy = 0, x = 92.0, y = 42.0, z = 13.0 }, to = world::Pos{ cx = -1, cy = 0, x = 48.0, y = 44.0, z = 13.0 }, snap = 4.0, out = &path }
+        _ = @fmt(&io, "mine: pad -> chamber {} {:.1} m, {} corners\n", r2.found, r2.length, r2.corners)
+        try draw_cell{ &fs, w, v = View{ cx = -1, cy = 0, x0 = 0.0, y0 = 0.0, size = 128.0 }, path = list::items{ list = path }, dir = shots, name = "cell_-1_0.png" }
+        try draw_cell{ &fs, w, v = View{ cx = -1, cy = 0, x0 = 38.0, y0 = 26.0, size = 40.0 }, path = list::items{ list = path }, dir = shots, name = "crop_mine.png" }
+        // A forest cell, corner to corner.
+        let f = find_forest_cell{ w }
+        let terrain = make_world_terrain{ w }
+        let fa = world::Pos{ cx = f[0], cy = f[1], x = 8.0, y = 8.0, z = world::sample_height{ terrain, pos = world::Pos{ cx = f[0], cy = f[1], x = 8.0, y = 8.0, z = 0.0 } } }
+        let fb = world::Pos{ cx = f[0], cy = f[1], x = 120.0, y = 120.0, z = world::sample_height{ terrain, pos = world::Pos{ cx = f[0], cy = f[1], x = 120.0, y = 120.0, z = 0.0 } } }
+        let r3 = try find_world_path{ w, &set, from = fa, to = fb, snap = 16.0, out = &path }
+        _ = @fmt(&io, "forest ({}, {}): corner -> corner {} {:.1} m, {} corners\n", f[0], f[1], r3.found, r3.length, r3.corners)
+        let mut name = utf8::builder{ realloc = heap::alloc, heap }
+        defer utf8::free{ b = &name }
+        try @fmt(&name, "cell_{}_{}.png", f[0], f[1])
+        try draw_cell{ &fs, w, v = View{ cx = f[0], cy = f[1], x0 = 0.0, y0 = 0.0, size = 128.0 }, path = list::items{ list = path }, dir = shots, name = utf8::view{ b = name }.bytes }
+        _ = clock
+        // The world: the route outpost -> Redbrook by road and one across country, both refined.
+        let graphs = nav::Graphs{ cells = b.cells, world = b.wg }
+        let mut empty = nav::new_set{ heap }
+        defer nav::free_set{ set = &empty }
+        let mut route = nav::new_route{ heap }
+        defer nav::free_route{ &route }
+        let mut road_line = list::new(world::Pos){ realloc = heap::alloc, heap }
+        defer list::free{ list = &road_line }
+        let mut cross_line = list::new(world::Pos){ realloc = heap::alloc, heap }
+        defer list::free{ list = &cross_line }
+        let outpost = find_site{ wg = b.wg, id = 0x8000 } ifnull { return }
+        let redbrook = find_site{ wg = b.wg, id = 0x8001 } ifnull { return }
+        let ground = navin::measure_ground{ inp = w.inp, _ }
+        let from = world::Pos{ cx = outpost.pos.cx, cy = outpost.pos.cy, x = outpost.pos.x, y = outpost.pos.y, z = ground{ pos = outpost.pos } }
+        let to = world::Pos{ cx = redbrook.pos.cx, cy = redbrook.pos.cy, x = redbrook.pos.x, y = redbrook.pos.y, z = ground{ pos = redbrook.pos } }
+        _ = try nav::find_route{ graphs, set = &empty, terrain, from, to, &route }
+        try refine_whole{ &set, terrain, &route, out = &road_line }
+        let ca = nav::find_nearest{ set, terrain, pos = with_terrain{ terrain, p = world::Pos{ cx = -5, cy = -4, x = 64.0, y = 64.0, z = 0.0 } }, radius = 48.0 }
+        let cb = nav::find_nearest{ set, terrain, pos = with_terrain{ terrain, p = world::Pos{ cx = 5, cy = 3, x = 64.0, y = 64.0, z = 0.0 } }, radius = 48.0 }
+        if ca is some{ value = pa } {
+            if cb is some{ value = pb } {
+                _ = try nav::find_route_across{ graphs, set = &empty, terrain, from = pa.pos, to = pb.pos, &route }
+                try refine_whole{ &set, terrain, &route, out = &cross_line }
+            }
+        }
+        _ = @fmt(&io, "world: by road {:.0} m, across country {:.0} m\n", nav::measure_line{ points = list::items{ list = road_line } }, nav::measure_line{ points = list::items{ list = cross_line } })
+        try draw_world{ &fs, w, g = b.cells, wg = b.wg, road = list::items{ list = road_line }, cross = list::items{ list = cross_line }, dir = shots }
+    }
+}
