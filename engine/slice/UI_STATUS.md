@@ -6,7 +6,7 @@ The game and the engine stop using their own 8×8-font HUD and use the repositor
 | # | Step | Status |
 |---|------|--------|
 | 0 | Baseline: before shots, frame pacing, `ui/tools/check` | done (Baseline, below) |
-| 1 | Vulkan backend for `ui/`'s staged draw list in `engine/render_vk` (Slang shaders, the `ui` pass after post, headless) | not started |
+| 1 | Vulkan backend for `ui/`'s staged draw list in `engine/render_vk` (Slang shaders, the `ui` pass after post, headless) | **done, verified** (merge `61134598`): `render::Frame.ui`, `create_ui_image`, `free_ui_image`, `read_ui_stats`; `render_vk/ui.ctx`, `shaders/ui_*.slang`; trial `engine/trials/ui_demo`; `tests/ui/backend.sh` 7 of 7 PASS on the merged tree, every control failing (below). The old `hud` pass still draws until step 5 |
 | 2 | 9-slice in `ui/` | **done, verified** (merge `d81ece7b`): `ui::Nine`, `draw::add_nine`, `paint_nine`, `Box.nine`, `begin_nine_panel`, `add_nine_button`; `ui/tests/nine` 15 tests, 82 checks; `ui/tools/check` passes with every earlier count kept and no earlier golden changed; gallery page Frames looked at (`ui/out/gallery-frames-1.5.png`) |
 | 3 | Tweens in `ui/` | not started |
 | 4 | The SDF text provider in `ui/` (FreeType's SDF render mode), in the OpenGL and Vulkan backends | **`ui/` and OpenGL done, verified** (merged): `ui_fonts::add_sdf_face_file`, `TextStyle.effect` (`ui::TextEffect`: outline, glow, shadow offset), one 64 px field a glyph for every size; `ui/tools/check` passes (fonts 88 to 106 checks, stage 123 to 141, shots 157), no earlier golden or shot changed; gallery page Titles looked at (`ui/out/titles-1.5x.png`). **The Slang port of the glyph shader's field branch: not started** |
@@ -37,7 +37,8 @@ The game and the engine stop using their own 8×8-font HUD and use the repositor
 - The known regression (10.2 ms average at 1080p, 22 ms ticks at schedule changes) did not show in this script's 38 s at the outpost: its ticks peak at 3.1 ms. It is measured again at the end on the same script.
 
 ## Metrics
-(filled as steps land)
+- **The UI pass against `ui/`'s OpenGL backend** (`tests/ui/backend.sh`, manager's run on the merged tree): 16 gallery pictures (4 pages, dark and light, scale 1 and 1.5): 6 identical, 10 differ by 1 level on 1 to 8 antialiased line pixels (the same triangles rasterised mirrored: Vulkan's framebuffer is top row first; drawn upside down and flipped back, all 16 were identical). The extra scene (rounded and rotated images, additive blend, a rounded clip, lines with each cap): 11 pixels differ at scale 1, 4 of them by up to 54 levels where a round-capped line crosses a rounded clip's corner (`ui/shaders/canvas_shape.frag.glsl` takes `fwidth` after its clip discards, undefined in GLSL; the Slang port is the defined one). Validation: 25 runs, 0 errors, 0 warnings.
+- **The `ui` pass's GPU time, the gallery** (a tool-sized UI, about 450 shapes): 0.024 ms at 1920×1080, 0.031 ms at 2560×1440. An unchanged list uploads 0 bytes.
 
 ## Blockers
 None.
