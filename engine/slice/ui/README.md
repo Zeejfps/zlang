@@ -8,24 +8,29 @@ back as `Actions`, which the shell puts into the next tick's `game::Input` where
 
 ## Signatures
 ```
-struct Screen { ui: ui::Ui, lib: ui_fonts::Library, staged: ui_stage::Staged, faces: Faces, pages, time: f64, last: Sample, unclean: u32 }
-struct Faces { body: ui::Font, bold: ui::Font, title: ui::Font }
+struct Screen { ui: ui::Ui, lib: ui_fonts::Library, staged: ui_stage::Staged, faces: Faces, art: Art, pages, time: f64, last: Sample, unclean: u32,
+                place: [64]u8, place_len: usize, place_since: f64 }   // the location last shown and when it changed
+struct Faces { body: ui::Font, bold: ui::Font, title: ui::Font, field: ui::Font }   // field: the title face as a distance field
+struct Art { pictures: [13]Picture, uploaded: u32 }                                  // art.ctx: frames.txt's pictures, by `Frame`
+struct Picture { nine: ui::Nine, pad: ui::Insets, rgba: []u8, listed: bool }
 struct View { hud: game::Hud, toast: ?game::Toast = null, tick: u64, alpha: f32, carrying: bool = false, notice: []u8 = "", width: u32, height: u32,
               events: []ui::Event = (none), motion: bool = true }
 struct Actions { choice: i32 = 0, toggle_inventory: bool = false, back: bool = false }   // what the buttons did this frame
 struct Drawn { staged: *ui_stage::Staged, actions: Actions }
 struct Sample { build_ns: u64, stage_ns: u64, shapes: u32, glyphs: u32 }   // one frame's CPU cost
 struct Cost { frames, build_ns, stage_ns, shapes, glyphs }                  // samples added up
-fn make { mut fonts: ui_fonts::Fonts, mut mem: Mem } -> !*mut Screen            // the faces from their files; error gui::no_room, ui_fonts's
+fn make { mut fonts: ui_fonts::Fonts, mut fs: Fs, content: []u8, mut mem: Mem } -> !*mut Screen   // the faces, the art of content/ui; errors gui::no_room, bad_frames, missing_frame, bad_picture, ui_fonts's, fs's, png's
+fn upload_art { mut screen: Screen, mut r: render::Renderer } -> !                 // the pictures as the renderer's UI images (once)
 fn free { screen: *mut Screen, mut mem: Mem }
 fn draw_screen { mut screen: Screen, mut clock: Clock, view: View } -> Drawn   // build + stage; the staged list valid until the next call
 fn build_screen { mut screen: Screen, view: View } -> Actions                // build only (a script's frames): events, widgets, layout, emit
 fn add_sample { mut cost: Cost, sample: Sample }
 fn find_node { screen: Screen, path: []u8 } -> ?ui::Node                        // the last finished frame's node at a path
 ```
-- **No renderer needed.** The Screen draws no image of its own; its glyphs reach the renderer
-  through the Staged's atlas. So a frame of UI can be built headless, without a GPU, and read by
-  path (`find_node`).
+- **No renderer needed.** `make` reads the art (below) into memory with image id 0; a frame of UI
+  is built headless, without a GPU, laid out exactly as with one, and read by path (`find_node`).
+  With a renderer the shell calls `upload_art` once, right after `render::create`; the images are
+  the renderer's and `render::destroy` frees them.
 - **Memory:** `make` reserves 64 MiB of address space (`mem::reserve`) and commits what its
   arena reaches: the Ui's tables, the font library's, the Staged and a 1024 x 512 atlas that may
   grow to 2048 rows.
@@ -50,7 +55,7 @@ and agents press and read these (`ui::find_node{ ui, path }`):
 |---|---|---|---|
 | `hud/location` | label | the place's name | always (unless empty) |
 | `hud/clock` | label | "Day 1, 06:00" | always |
-| `hud/toast` | label | the toast; `value` its fade, 0 to 1 | while a toast shows |
+| `hud/toast` | label | the toast, whole (a quest's completion is drawn on the banner); `value` its opacity, 0 to 1 | while a toast shows |
 | `hud/quest/title` | label | the tracked quest's title | while a quest is under way |
 | `hud/quest/objective` | label | its objective | with the title |
 | `hud/crosshair` | image | "target" on a target, else ""; `value` 1 and flag `NODE_SELECTED` on one | while not talking |
@@ -82,63 +87,85 @@ A button's flags: `NODE_SELECTED` while the pointer is over it, `NODE_PRESSED` w
   no leave button in its look (Esc leaves), and adding one is the restyle's (UI_STATUS.md, step 7).
   The shell ORs them into `app::Presses` (`app::add_actions`) exactly where the keys go, so a
   clicked choice is the tick `press N` makes; the UI never writes the World.
-- **Look:** a choice row under the pointer gets an accent fill at 12 % (22 % while held); nothing
-  else changes under the pointer.
+- **Look:** a choice row under the pointer fades `choice_hovered` in over its frame and brightens
+  its text (kept tweens, below); held, `choice_pressed` is over it at once; nothing else changes
+  under the pointer.
 
-## Layout
-Units: a logical unit is 1/720 of the output's height (`FrameInfo.scale = height / 720`: 1.5 at
-1080 lines, 2 at 1440). Everything is declared in units through `ui::Box` and `ui::TextStyle`; the
-crosshair's marks are the one piece worked out in pixels. Text sizes are even numbers of units, so
-whole pixels at 720, 1080 and 1440 lines:
+## Look
+The art director's style: `engine/slice/assets_src/ui/STYLE.md` (palette, type, spacing, each
+picture). Every length is in logical units: one is 1/720 of the output's height
+(`FrameInfo.scale = height / 720`: 1.5 at 1080 lines, 2 at 1440), so the layout is the same at every
+size. Each piece is a region (an element out of the flow over the screen, or a band across it) that
+aligns its content, so a panel is sized by its text and the layout places it; the screen margin is
+20.
 
-| Size | Units | Pixels at 1080 / 1440 | For |
-|---|---|---|---|
-| body | 18 | 27 / 36 | the toast, the prompt, the dialogue's line and choices, the inventory, key caps |
-| small | 14 | 21 / 28 | location, clock, the hint, the objective, "Tab" |
-| title | 24 | 36 / 48 | the speaker, "Inventory", the notice |
-| label | 12 | 18 / 24 | "Quest" over the quest's title (title face at body size) |
+### The art
+`content/ui/frames.txt` (written by `assets_src/ui/make_art.py`, never by hand) lists each picture:
+its file, its 9-slice borders in texels, its texel size (0.5 units), how its edges and centre fill,
+and its content padding (`pad_*`, units from the picture's outer edge). `art.ctx` reads it at
+`make` (a picture it doesn't list, a malformed line or a file that isn't 8-bit RGBA is an error),
+decodes the PNGs (the repository's `png`) and keeps each as a `ui::Nine` and its pad: no number of
+it is in the code. `upload_art` makes each a UI image with `render::create_ui_image`, linear filter.
+A picture's outer texels are its soft shadow: the visible band is inside the element's rectangle.
 
-Each piece is a region: an element out of the flow that fills the screen and aligns its content to a
-side, 20 units in (the margin), so a panel is sized by its text and the layout places it.
+| Piece | Frame | Content |
+|---|---|---|
+| quest tracker (top right, 300 wide) | `panel` | "QUEST" (label), the title (field, 21, title colour, shadow 0.6), the objective (body 15, wrapped) |
+| dialogue (bottom, 860 wide, 20 up) | `panel` | the speaker (field, 24, shadow 0.6), the line (body 17, wrapped), a `divider` 4 units past the text each side, the choices |
+| a choice | `choice_normal`, `choice_hovered`, `choice_pressed` | 6 units past the text column each side, at least 30 tall, 3 apart; its number on a `keycap` at the row's pad, the text (body 17) beside it |
+| inventory (left, centred, 300 wide) | `panel` | "Inventory" (field, 24, shadow 0.6), "Tab" on a `keycap` (`inventory/close`), a `divider`, a row a stack: an amber diamond, the name (body 16), the count (bold 16, accent) right |
+| toast (centred 202 down) | `toast` | body 17, wrapped at 60 % of the width, centred |
+| quest complete (centred 150 down) | `banner`, at its picture's own height (80) | "QUEST COMPLETE" (label) under the top rule, the quest's title (field, 30, outline 1 unit #0B0806 at 92 %, amber glow 0.22 x size at 35 %) |
+| prompt (centred 54 under the centre) | `toast` | the key on a `keycap`, the action (body 17) |
+| controls hint (bottom, 20 up) | none: on the world | each key on a `keycap` ("W A S D", "Shift", "Space", ...), its label (body 13) beside it, 18 between items |
+| key caps | `keycap` | bold 13, #2B1D12, centred on the face (not the lip); never taller than the picture, wider for a longer name |
+| crosshair | `crosshair_dot`, and on a target the four `reticle_*` 11 units out | each at its own size, tinted white idle, accent on a target |
+| location, clock (top left) | none: on the world | the location (field, 19, title colour, soft shadow), the clock (body 14, #DED4C2) |
+| notice ("Click to play") | `toast` | field, 24 |
 
-- **Top-left:** a 3-unit accent bar beside the location, the clock under it (9 units in).
-- **Top-right:** the quest panel: "Quest" (label), the title (title face, body size, accent), the
-  objective wrapped at 340 units.
-- **Top-centre, at 25 % of the height:** the toast on a panel, wrapped at 60 % of the width, its lines
-  centred. It fades in over its first 12 ticks and out over its last 45 (`Box.opacity`) and slides
-  down 12 units as it appears: a pure function of the Toast row's ticks and the frame's alpha.
-- **Centre:** the crosshair: a dot `p` pixels square (`to_pixels(2)`, at least 2) in a 3p dark rim;
-  on a target the dot turns accent and four accent corner brackets (3p arms) appear 6p out.
-  54 units under the centre: the prompt panel, the key as a cap, then the action.
-- **Bottom, while talking:** the dialogue panel, 880 units wide (less on a narrow screen), 30 units
-  up: the speaker (title), the line wrapped, a divider, the choices with their numbers as key caps,
-  each wrapped beside its cap.
-- **Bottom, otherwise:** the controls hint centred, keys (bold) in the accent, labels dim; while a
-  light is carried (it hangs bottom-right) the first five only, from the left margin.
-- **Left, centred (Tab):** the inventory panel, 320 units wide: "Inventory" (title) with "Tab" at the
-  right, a divider, a line a stack with an accent bullet and the count right-aligned (bold, accent).
-- **Centre, over everything:** the notice on a panel, title size.
-- **Panels:** fill (14, 13, 12) at 72 %, a 2-unit accent top line at 90 %, a 1-unit accent border at
-  35 %. Text (240, 234, 222), dim (178, 172, 160), accent (240, 182, 92), key caps' letters
-  (24, 18, 10) on accent at 92 %. sRGB bytes, straight alpha, as the old HUD's.
-- **Drop shadow:** text straight over the world (location, clock, hint) is drawn twice, a copy in
-  black at 85 % one unit down and right (2 pixels at 1080 and 1440) under it. Why twice: the
-  `TextEffect` shadow is drawn by a distance-field face only, and the Vulkan glyph shader has no
-  distance-field branch; a backing panel would cover more of the scene than the old HUD did.
+Colours are STYLE.md's palette (sRGB bytes, straight alpha): text #F2EADB, dim #B9AE9A, accent
+#F0B65C, title #F6C878, a choice not under the pointer (226, 218, 203); the panels' fill is in
+their pictures.
 
-## Fonts
+### Fonts and effects
 In `engine/third_party/alegreya-5026800/` (SIL OFL 1.1; UI_STATUS.md, Decisions), added from their
 files (`ui_fonts::add_face_file`, mapped, never read whole), paths from the repository's root:
 `AlegreyaSans-Medium.ttf` (body: `Faces.body`, the theme's font), `AlegreyaSans-Bold.ttf` (key caps,
-hint keys, counts: `Faces.bold`), `AlegreyaSC-Bold.ttf` (titles: the speaker, the quest's title and
-"Quest", "Inventory", the notice: `Faces.title`). Coverage faces only: the Vulkan glyph shader has no
-distance-field branch yet (UI_STATUS.md, step 4), so neither `add_sdf_face_file` nor
-`TextStyle.effect`.
+counts: `Faces.bold`), `AlegreyaSC-Bold.ttf` twice: as coverage (`Faces.title`: the 12-unit label
+caps "QUEST" and "QUEST COMPLETE", sharpest that small) and as a distance field
+(`Faces.field`, `ui_fonts::add_sdf_face_file`, 64-pixel fields: every title). Body text is coverage
+(sharpest at small sizes). Effects (`TextStyle.effect`), only on field text: the soft shadow
+(#0B0806, a glow of radius 0.9 units moved 1 unit down; strength 1 on the world, 0.6 for titles in a
+panel) and the banner's outline and glow. The clock and the hint's labels, body text on the world,
+keep the twice-drawn shadow (a copy in #0B0806 at 85 % a unit down and right): an effect needs a
+field face. The location title was looked at both ways at 1080 lines (twice-drawn coverage, and the
+field with the soft shadow): both read over sky and cliff; the field's is kept, as STYLE.md asks.
+
+### Motion
+UI_STATUS.md, Decisions, "Animations and shots": what the World timestamps is a pure function of
+tick + alpha (sampled tweens), what only the view knows is a kept tween in the Ui; motion off
+(`View.motion`: a settled `shot`, every frame a script command builds headless) puts each entrance
+at its end, so a settled picture never depends on the frames before it (`tests/ui/motion.sh`).
+
+| What | Kind | How |
+|---|---|---|
+| the toast | sampled from the Toast row's `since` | slides down 12 units and fades in over 0.25 s (cubic out, quad out) |
+| the toast and the banner leaving | sampled from `until` | fade out over the last 0.75 s (quad in). Not motion: the toast's own lifetime, so it is sampled without the Ui (`ui::tween::sample_f32`) and a settled frame near the end shows it fading as the World says; `hud/toast`'s `value` is the opacity |
+| the banner | sampled from `since` | grows from 0.6 of its size past it and settles over 0.5 s (back out), fades in over 0.2 s; its glow breathes (55 % to 100 % of its strength, 1.8 s a breath) while motion is on, full strength off |
+| the dialogue | kept, under `dialogue`'s `open` | slides up 16 units and fades in over 0.22 s (cubic out) each time it opens |
+| the inventory | kept, under `inventory`'s `open` | the same from 16 units left |
+| a choice | kept, under the choice's id | `choice_hovered` and the brighter text fade in over 0.12 s under the pointer and out after it |
+| a new location | view state (the Screen notes when the name changed), motion on only | its name large (field, 38) at the top centre, 70 down: fades in and rises 6 units over 0.6 s, holds, fades out over the last 0.9 s of 3.5 s; absent with motion off, so no settled shot and no node has it |
+
+Offsets and scales are `Box.transform` (applied at emit, never in the layout), fades `Box.opacity`;
+a node's rectangle at rest is where it was without motion.
 
 ## Measured (RTX 4090)
 - `tests/ui/pacing.script`, windowed at 1920x1080 (prompt, dialogue and inventory segments of 300 ticks): average 6.944 ms, max 8.956 ms, 0 frames over 1.5x the average (before: 6.945 and 10.26); `ui` pass 0.007 ms of GPU (the old `hud` pass: 0.007); `slice: UI CPU ms per frame: build 0.0429 (widgets, layout, emit), stage 0.0136; 41 shapes, 223 glyphs`.
+- The restyle (frames, field titles, motion), `--bench 60` after `tests/ui/shots_end.script` (the inventory over the quest's end), headless: 1920x1080 build 0.0305, stage 0.0142 ms, `ui` pass 0.009 ms; 2560x1440 build 0.0351, stage 0.0154 ms, `ui` pass 0.012 ms; 75 shapes, 265 glyphs. The plain look the same way, back to back: 0.0268, 0.0100, 0.013 ms and 0.0272, 0.0101, 0.009 ms; 21 shapes, 203 glyphs (a first run of it measured 0.0796 and 0.0452 ms to build: the numbers move by more than the change between runs).
 - `--bench 300` with the dialogue open (from `tests/state_start.delta`): 1920x1080 build 0.033, stage 0.016 ms, `ui` pass 0.018 ms; 2560x1440 build 0.021, stage 0.010 ms, `ui` pass 0.008 ms; 16 shapes, 197 glyphs at both.
 
 ## Files
 - `screen.ctx`: `Screen`, `View`, `Actions`, `make`, `free`, `draw_screen`, `build_screen`, the cost.
-- `hud.ctx`: the pieces, their sizes and colours, the buttons.
+- `hud.ctx`: the pieces, their frames, sizes, colours and motion, the buttons.
+- `art.ctx`: `Art`, `read_art` (content/ui/frames.txt and its pictures), `upload_art`.
