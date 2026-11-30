@@ -209,7 +209,7 @@ namespace gui {
             width = ui::take{ part = 1.0 }, place = ui::Place{ anchor_y = 0.25, y = -(1.0 - k) * TOAST_SLIDE, .. }, align_x = ui::Align::center, ..
         } }
         let id = ui::make_id{ ui, name = "toast" }
-        let mut box = make_panel_box{ axis_gap = 0.0, padding = ui::Insets{ left = 24.0, right = 24.0, top = 10.0, bottom = 11.0 }, width = null, opacity = k }
+        let box = make_panel_box{ axis_gap = 0.0, padding = ui::Insets{ left = 24.0, right = 24.0, top = 10.0, bottom = 11.0 }, width = null, opacity = k }
         let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box }
         ui::add_text{ &ui, text, style = ui::TextStyle{ font = faces.body, size = BODY, color = TEXT, wrap = true, align = ui::Align::center, .. },
             box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::fit, max = screen_w * TOAST_SHARE, .. }, .. } }
@@ -438,7 +438,7 @@ namespace gui {
         let region = begin_region{ &ui, align_x = ui::Align::center, align_y = ui::Align::center, padding = ui::inset{ by = MARGIN } }
         let scope = ui::push_id{ &ui, name = "notice" }
         let id = ui::make_id{ ui, name = "click_to_play" }
-        let mut box = make_panel_box{ axis_gap = 0.0, padding = ui::Insets{ left = 30.0, right = 30.0, top = 12.0, bottom = 14.0 }, width = null, opacity = 1.0 }
+        let box = make_panel_box{ axis_gap = 0.0, padding = ui::Insets{ left = 30.0, right = 30.0, top = 12.0, bottom = 14.0 }, width = null, opacity = 1.0 }
         let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box }
         ui::add_text{ &ui, text, style = ui::TextStyle{ font = faces.title, size = TITLE, color = TEXT, .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = panel }
