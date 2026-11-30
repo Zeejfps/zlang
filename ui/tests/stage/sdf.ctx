@@ -1,0 +1,231 @@
+// Distance-field text in the staged level (plan section 2.7, "Distance fields"), through a fake
+// provider whose face FIELD_HANDLE makes fields: each glyph's field is made once at FIELD_PIXELS
+// and named by one sized face at every size, as ui_fonts' SDF faces do. Its other faces make
+// coverage, as main.ctx's Fake does.
+//
+// Checks: a field text recorded through a Ui (plain, outlined, glowing) stages as its golden at
+// scales 1 and 1.5, the draw list and the Staged both; one glyph at five sizes is one raster and
+// one cache entry, and its quad is the field scaled to each size; an effect wider than the field
+// reaches is held to the reach.
+
+use std::{Fs, Io, Mem, Test, alloc, arena, math as libm, slice}
+
+// The face that makes fields, the size it makes them at, and their spread.
+const FIELD_HANDLE: u32 = 7
+const FIELD_PIXELS: u32 = 32
+const FIELD_SPREAD: u32 = 8
+
+struct FakeField { rasters: u32 = 0, fields: u32 = 0 }
+
+fn make_field_provider { fake: *mut FakeField } -> ui::TextProvider {
+    return ui::TextProvider{ state = @cast(*mut ui::Opaque, fake), metrics = fake_metrics, shape = shape_field, rasterize = rasterize_field }
+}
+
+// One glyph a byte, `pixels / 2` apart. The field face names its one sized face at every size.
+fn shape_field { mut state: ui::Opaque, handle: u32, pixels: u32, text: []u8, out: []mut ui::Shaped } -> usize {
+    let face = if handle == FIELD_HANDLE { handle * 1000 + FIELD_PIXELS } else { handle * 1000 + pixels }
+    let mut n: usize = 0
+    while n < text.len and n < out.len {
+        out[n] = ui::Shaped{ glyph = @as(u32, text[n]), face, x_advance = @as(f32, pixels) * 0.5, cluster = @as(u32, n), .. }
+        n = n + 1
+    }
+    return n
+}
+
+// A field glyph's ink is a box 8 + glyph % 5 wide and 12 + glyph % 4 high, a pixel right of the
+// pen, on the baseline, at FIELD_PIXELS. Its field is the exact distance to that box, as FreeType
+// writes it (128 on the edge, 128 * (d / spread + 1), clamped), `spread` larger on every side,
+// its bearings moved to match. A coverage face's glyph is main.ctx's box.
+fn rasterize_field { mut state: ui::Opaque, face: u32, glyph: u32, mut out: ui::GlyphBitmap } -> bool {
+    let fake = @cast(*mut FakeField, &state)
+    fake.rasters = fake.rasters + 1
+    if face / 1000 != FIELD_HANDLE {
+        // Coverage: a solid box 4 by 8 on the baseline.
+        if out.pixels.len < 32 { return false }
+        slice::fill(u8){ s = out.pixels[..32], v = 255 }
+        out.width = 4
+        out.height = 8
+        out.left = 0
+        out.top = 8
+        return true
+    }
+    fake.fields = fake.fields + 1
+    out.field = FIELD_PIXELS
+    out.spread = @as(f32, FIELD_SPREAD)
+    if glyph == 32 {
+        out.width = 0
+        out.height = 0
+        out.left = 0
+        out.top = 0
+        return true
+    }
+    let ink_w = 8 + glyph % 5
+    let ink_h = 12 + glyph % 4
+    let w = ink_w + FIELD_SPREAD * 2
+    let h = ink_h + FIELD_SPREAD * 2
+    if @as(usize, w * h) > out.pixels.len { return false }
+    let s = @as(f32, FIELD_SPREAD)
+    for y in 0..h {
+        for x in 0..w {
+            let d = measure_inside{ x = @as(f32, x) + 0.5 - s, y = @as(f32, y) + 0.5 - s, w = @as(f32, ink_w), h = @as(f32, ink_h) }
+            let v = 128.0 * (d / s + 1.0)
+            out.pixels[@as(usize, y * w + x)] = @as(u8, ui::clamp_f32{ v = libm::floorf{ x = v + 0.5 }, lo = 0.0, hi = 255.0 })
+        }
+    }
+    out.width = w
+    out.height = h
+    out.left = 1 - @as(i32, FIELD_SPREAD)
+    out.top = @as(i32, ink_h + FIELD_SPREAD)
+    return true
+}
+
+// The signed distance from (x, y) to the box [0, w] by [0, h], positive inside.
+fn measure_inside { x: f32, y: f32, w: f32, h: f32 } -> f32 {
+    let dx = ui::pick_max_f32{ a = -x, b = x - w }
+    let dy = ui::pick_max_f32{ a = -y, b = y - h }
+    if dx <= 0.0 and dy <= 0.0 { return -ui::pick_max_f32{ a = dx, b = dy } }
+    let ox = ui::pick_max_f32{ a = dx, b = 0.0 }
+    let oy = ui::pick_max_f32{ a = dy, b = 0.0 }
+    return -libm::sqrtf{ x = ox * ox + oy * oy }
+}
+
+const FIELD_INK: ui::Color = ui::Color{ r = 240, g = 236, b = 220, a = 255 }
+const FIELD_LINE: ui::Color = ui::Color{ r = 20, g = 24, b = 40, a = 255 }
+const FIELD_GLOW: ui::Color = ui::Color{ r = 255, g = 190, b = 60, a = 160 }
+
+// A Ui at `scale` with the field face as its theme's font, three lines of text in it (plain,
+// outlined, glowing, each declared in logical units), staged; the list and the Staged as one golden.
+fn stage_field_scene { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, scale: f32, name: []u8 } -> ! {
+    let mut fake = FakeField{ .. }
+    let provider = make_field_provider{ fake = &fake }
+    let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ elements = 64, text = 4096, cmds = 256, hits = 64, states = 64, nodes = 64, lines = 64, .. } }
+    ui::set_provider{ ui = &gui, provider }
+    let def = ui::FontDef{ kind = ui::FontKind::outline{ handle = FIELD_HANDLE }, encoding = ui::Encoding::utf8, height = 0.0, ascent = 0.0 }
+    gui.theme.font = ui::add_font{ ui = &gui, font = def } ifnull { return ui_check::refused }
+    ui::begin_frame{ ui = &gui, frame = ui::FrameInfo{ width = ui::round_pixels{ v = 200.0 * scale }, height = ui::round_pixels{ v = 120.0 * scale }, scale, dt = 0.016 } }
+    let column = ui::begin_element{ ui = &gui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ padding = ui::inset{ by = 4.0 }, gap = 2.0, .. } }
+    ui::add_text{ ui = &gui, text = "AB", style = ui::TextStyle{ size = 24.0, color = FIELD_INK, .. }, box = ui::Box{ .. } }
+    ui::add_text{ ui = &gui, text = "AB", style = ui::TextStyle{ size = 24.0, color = FIELD_INK,
+        effect = ui::TextEffect{ outline = 2.0, outline_color = FIELD_LINE, .. }, .. }, box = ui::Box{ .. } }
+    ui::add_text{ ui = &gui, text = "AB", style = ui::TextStyle{ size = 24.0, color = FIELD_INK,
+        effect = ui::TextEffect{ glow = 2.0, glow_color = FIELD_GLOW, glow_x = 1.0, glow_y = 1.0, .. }, .. }, box = ui::Box{ .. } }
+    ui::end{ ui = &gui, scope = column }
+    ui::end_frame{ ui = &gui }
+    // the frame was well formed
+    @expect(&t, gui.stats.dropped == 0 and gui.stats.problems == 0)
+    let mut staged = try make_small{ &heap }
+    ui_stage::stage{ out = &staged, list = &gui.draw, provider }
+    // nothing was dropped, and two fields were made for six glyphs
+    @expect(&t, staged.dropped == 0 and staged.glyph_count == 6 and fake.fields == 2)
+    let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
+    let scratch = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
+    let mut sink = ui_rec::make_sink{ bytes = out }
+    try ui_rec::write_list{ &sink, list = &gui.draw }
+    try ui_rec::write_staged{ &sink, staged = &staged }
+    // the dump fit its buffer
+    @expect(&t, sink.lost == 0)
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch })
+}
+
+// Catches: the effect not converted to pixels (scale 1.5's outline 2 not 3), an effect lost on the
+// way (a missing outline= or glow=), the glow's y not flipped into canvas space, a field quad not
+// scaled by size / FIELD_PIXELS, the dump writing a default effect (the plain line would differ).
+#test
+fn stages_field_text_as_the_golden_at_scale_1 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try stage_field_scene{ &io, &fs, &t, &heap, scale = 1.0, name = "field-1x" }
+}
+
+#test
+fn stages_field_text_as_the_golden_at_scale_1_5 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try stage_field_scene{ &io, &fs, &t, &heap, scale = 1.5, name = "field-1.5x" }
+}
+
+// "AB" at five sizes is two rasters and two cache entries, each quad the field scaled to its
+// size; the same in a coverage face is ten. Catches: a cache keyed by the text's size, a field
+// drawn at its own size whatever the text's.
+#test
+fn caches_one_field_a_glyph_at_five_sizes { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let font = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
+    let mut fake = FakeField{ .. }
+    let provider = make_field_provider{ fake = &fake }
+    let mut list = try make_list{ &heap, font, width = 600, height = 400, cmds = 32 }
+    let field = add_outline_font{ &list, handle = FIELD_HANDLE }
+    let cover = add_outline_font{ &list, handle = 3 }
+    let sizes: [5]i32 = [12, 18, 24, 48, 96]
+    let mut y: i32 = 0
+    for size in sizes {
+        ui::draw::add_text{ &list, font = field, size, x = 10, y, text = "AB", color = FIELD_INK, clip = 0 }
+        y = y + size
+    }
+    let mut staged = try make_staged{ &heap, cap = ui_stage::Capacity{ rects = 64, glyphs = 256, images = 16, shapes = 16, draws = 16, passes = 2,
+        atlas_width = 256, atlas_height = 128, atlas_max_height = 512, glyph_cache = 256, raster_bytes = 16384 } }
+    ui_stage::stage{ out = &staged, list = &list, provider }
+    // ten glyphs from two rasters and two cache entries
+    @expect(&t, staged.dropped == 0 and staged.glyph_count == 10 and fake.rasters == 2 and staged.cache_used == 2)
+    // 'A' (65) is a box 8 by 13 with 8 of field round it: 24 by 29 texels at 32 pixels
+    let mut scaled = true
+    for size at i in sizes {
+        let g = staged.glyphs[i * 2]
+        let k = @as(f32, size) / 32.0
+        if not is_near{ a = g.w, b = 24.0 * k } or not is_near{ a = g.h, b = 29.0 * k } or not is_near{ a = g.field, b = 8.0 * k } { scaled = false }
+        // the pen (10) plus the field's left bearing (1 - 8) times k
+        if not is_near{ a = g.x, b = 10.0 - 7.0 * k } { scaled = false }
+    }
+    // each quad is the field scaled to its size, at the pen and its bearing scaled
+    @expect(&t, scaled)
+    // every one names the same texels
+    @expect(&t, staged.glyphs[0].u == staged.glyphs[8].u and staged.glyphs[0].v == staged.glyphs[8].v)
+
+    // The same text in a coverage face: a raster and an entry a size (the check above can fail).
+    ui::draw::reset{ &list, width = 600, height = 400 }
+    y = 0
+    for size in sizes {
+        ui::draw::add_text{ &list, font = cover, size, x = 10, y, text = "AB", color = FIELD_INK, clip = 0 }
+        y = y + size
+    }
+    let before = fake.rasters
+    ui_stage::stage{ out = &staged, list = &list, provider }
+    // a coverage face caches a glyph once a size
+    @expect(&t, fake.rasters == before + 10 and staged.glyphs[0].field == 0.0)
+}
+
+// An effect the field cannot reach is held to the reach (spread * size / FIELD_PIXELS): the
+// outline first, then the glow's offset, then its radius; a clear colour draws none and is
+// written as 0; NaN is none. Catches: a glow drawn past the field's edge (a hard rim at the quad),
+// an effect with a clear colour still taking room.
+#test
+fn holds_an_effect_to_the_fields_reach { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let font = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
+    let mut fake = FakeField{ .. }
+    let provider = make_field_provider{ fake = &fake }
+    let mut list = try make_list{ &heap, font, width = 600, height = 400, cmds = 32 }
+    let field = add_outline_font{ &list, handle = FIELD_HANDLE }
+    // At 64 pixels the field reaches 16.
+    ui::draw::add_text_effect{ &list, font = field, size = 64, x = 0, y = 0, text = "A", color = FIELD_INK, clip = 0,
+        effect = ui::TextEffect{ outline = 40.0, outline_color = FIELD_LINE, glow = 4.0, glow_color = FIELD_GLOW, .. } }
+    ui::draw::add_text_effect{ &list, font = field, size = 64, x = 0, y = 80, text = "A", color = FIELD_INK, clip = 0,
+        effect = ui::TextEffect{ outline = 4.0, outline_color = FIELD_LINE, glow = 30.0, glow_color = FIELD_GLOW, glow_x = 6.0, glow_y = 8.0 } }
+    ui::draw::add_text_effect{ &list, font = field, size = 64, x = 0, y = 160, text = "A", color = FIELD_INK, clip = 0,
+        effect = ui::TextEffect{ outline = 4.0, glow = 30.0, glow_x = libm::NAN_F32, glow_y = 2.0, .. } }
+    ui::draw::add_text_effect{ &list, font = field, size = 64, x = 0, y = 240, text = "A", color = FIELD_INK, clip = 0,
+        effect = ui::TextEffect{ glow = libm::NAN_F32, glow_color = FIELD_GLOW, glow_x = 100.0, glow_y = libm::NAN_F32, .. } }
+    let mut staged = try make_small{ &heap }
+    ui_stage::stage{ out = &staged, list = &list, provider }
+    @require(&t, staged.glyph_count == 4)
+    let a = staged.glyphs[0]
+    // an outline wider than the reach is the reach, and leaves the glow no room
+    @expect(&t, a.field == 16.0 and a.outline == 16.0 and a.glow == 0.0 and a.glow_color != 0)
+    let b = staged.glyphs[1]
+    // the offset (6, 8), 10 long, fits the 12 the outline leaves; the radius gets the last 2; y is flipped
+    @expect(&t, b.outline == 4.0 and is_near{ a = b.glow_x, b = 6.0 } and is_near{ a = b.glow_y, b = -8.0 } and is_near{ a = b.glow, b = 2.0 })
+    let c = staged.glyphs[2]
+    // clear colours draw nothing and are written as nothing
+    @expect(&t, c.outline == 0.0 and c.outline_color == 0 and c.glow == 0.0 and c.glow_x == 0.0 and c.glow_y == 0.0 and c.glow_color == 0)
+    let d = staged.glyphs[3]
+    // NaN is none, and an offset past the reach is cut to it
+    @expect(&t, d.glow == 0.0 and is_near{ a = d.glow_x, b = 16.0 } and d.glow_y == 0.0)
+}
