@@ -8,8 +8,7 @@
 # SLICE_EXE (default engine/slice/out/render_stream/slice.exe): the game for the smoke line, built
 # by run.sh. SLICE_LOGS (default engine/slice/out/tests): logs in $SLICE_LOGS/render_stream.
 # render_demo and image_diff are built to engine/slice/out/render_stream/, the shots written there.
-# The smoke line compares the game's shots with HEAD's, kept in engine/slice/out/render_stream/
-# views_head and playthrough_head (the suite's baseline run before the streaming changes).
+# The last line runs the game: its shots must not depend on what was drawn before them.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 cd "$root"
@@ -132,32 +131,40 @@ else
     fail "render_stream render_demo unchanged" "$logs/existing.log, existing_windowed.log"
 fi
 
-# ---- the game draws the same: views.script and the playthrough with this build, against HEAD's
-# shots from before the streaming changes (pixel-identical).
+# ---- the game's shots follow the shot rule (PIPELINE.md, GI: a shot doesn't depend on what was
+# drawn before): views.script twice, pixel-identical; the playthrough windowed (frames drawn all
+# along the walk) and headless (frames drawn only at the shots), pixel-identical. Control: the
+# views one tick later (a `step 1` before each shot) must differ.
 smoke_ok=1
 smoke_n=0
-if [ -d "$out/views_head" ] && [ -d "$out/playthrough_head" ]; then
-    vs="$logs/views.script"
-    ps="$logs/playthrough.script"
-    sed -e "s#engine/slice/out/views/#$out/views/#" engine/slice/tests/views.script > "$vs"
-    sed -e "s#engine/slice/out/playthrough/#$out/playthrough/#" engine/slice/tests/playthrough.script > "$ps"
-    mkdir -p "$out/views" "$out/playthrough"
-    SLICE_EXE="$game" ENGINE_VALIDATE=1 bash engine/slice/run.sh --headless --script "$vs" > "$logs/smoke_views.log" 2> "$logs/smoke_build.log" || smoke_ok=0
-    validation_ok "$logs/smoke_views.log" || smoke_ok=0
-    ENGINE_VALIDATE=1 "$game" --headless --script "$ps" > "$logs/smoke_playthrough.log" 2>&1 || smoke_ok=0
-    validation_ok "$logs/smoke_playthrough.log" || smoke_ok=0
-    for pair in views playthrough; do
-        for f in "$out/${pair}_head"/*.png; do
-            line=$("$diff_exe" "$out/$pair/$(basename "$f")" "$f" 2>&1) || { smoke_ok=0; echo "    $line"; }
-            smoke_n=$((smoke_n + 1))
-        done
-    done
-else
-    smoke_ok=0
-fi
+mkdir -p "$out/views_a" "$out/views_b" "$out/views_late" "$out/pt_headless" "$out/pt_windowed"
+sed -e "s#engine/slice/out/views/#$out/views_a/#" engine/slice/tests/views.script > "$logs/views_a.script"
+sed -e "s#engine/slice/out/views/#$out/views_b/#" engine/slice/tests/views.script > "$logs/views_b.script"
+sed -e "s#engine/slice/out/views/#$out/views_late/#" -e 's#^shot #step 1\nshot #' engine/slice/tests/views.script > "$logs/views_late.script"
+sed -e "s#engine/slice/out/playthrough/#$out/pt_headless/#" engine/slice/tests/playthrough.script > "$logs/pt_headless.script"
+sed -e "s#engine/slice/out/playthrough/#$out/pt_windowed/#" engine/slice/tests/playthrough.script > "$logs/pt_windowed.script"
+SLICE_EXE="$game" ENGINE_VALIDATE=1 bash engine/slice/run.sh --headless --script "$logs/views_a.script" > "$logs/smoke_views_a.log" 2> "$logs/smoke_build.log" || smoke_ok=0
+for run in views_b views_late pt_headless; do
+    ENGINE_VALIDATE=1 "$game" --headless --script "$logs/$run.script" > "$logs/smoke_$run.log" 2>&1 || smoke_ok=0
+    validation_ok "$logs/smoke_$run.log" || smoke_ok=0
+done
+ENGINE_VALIDATE=1 "$game" --script "$logs/pt_windowed.script" > "$logs/smoke_pt_windowed.log" 2>&1 || smoke_ok=0
+validation_ok "$logs/smoke_views_a.log" && validation_ok "$logs/smoke_pt_windowed.log" || smoke_ok=0
+late_differ=0
+for f in "$out/views_a"/*.png; do
+    n=$(basename "$f")
+    line=$("$diff_exe" "$f" "$out/views_b/$n" 2>&1) || { smoke_ok=0; echo "    $line"; }
+    "$diff_exe" "$f" "$out/views_late/$n" > /dev/null 2>&1 || late_differ=$((late_differ + 1))
+    smoke_n=$((smoke_n + 1))
+done
+for f in "$out/pt_headless"/*.png; do
+    line=$("$diff_exe" "$f" "$out/pt_windowed/$(basename "$f")" 2>&1) || { smoke_ok=0; echo "    $line"; }
+    smoke_n=$((smoke_n + 1))
+done
+[ "$late_differ" -ge 1 ] || smoke_ok=0
 if [ $smoke_ok = 1 ] && [ $smoke_n -ge 11 ]; then
-    pass "render_stream game draws the same" "$smoke_n shots of views.script and the playthrough pixel-identical to HEAD's; $(validated "$logs/smoke_views.log"); $(validated "$logs/smoke_playthrough.log")"
+    pass "render_stream game shots" "$smoke_n shots pixel-identical: views.script twice, the playthrough windowed and headless; control: one tick later differs in $late_differ shots; $(validated "$logs/smoke_views_a.log"); $(validated "$logs/smoke_pt_windowed.log")"
 else
-    fail "render_stream game draws the same" "$logs/smoke_*.log; $smoke_n compared"
+    fail "render_stream game shots" "$logs/smoke_*.log; $smoke_n compared, one tick later differs in $late_differ"
 fi
 exit $failed

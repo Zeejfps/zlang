@@ -8,13 +8,16 @@
 // of its own about the node's pivot (it turns toward the viewer); the `socket` node's place is
 // where a holder takes the model. Every other node's transform is baked into the lit mesh.
 
-use std::{Clock, Fs, Io, alloc, clock, fs, heap, list, math as libm, utf8, io}
+use std::{Clock, Fs, Io, alloc, clock, fs, heap, list, map, math as libm, utf8}
 
 namespace view {
     // Where the models and their textures are.
     struct Sources {
         content_dir: []u8 = "engine/slice/content",
         texture_dir: []u8 = "engine/slice/out/derived/textures",
+        // The world streams (stream.ctx): load_assets uploads the models and lists the static
+        // entities; terrain, scatter and statics are the stream's.
+        streamed: bool = false,
     }
 
     // What loading the models took (load_assets prints it).
@@ -25,6 +28,9 @@ namespace view {
         missing_materials: u32 = 0,     // GLB materials with no record (each warned once per model)
         textures: u32 = 0,              // textures uploaded
         triangles: u32 = 0,             // in every model mesh uploaded
+        lod_triangles: u32 = 0,         // in their LODs (LOD1 to LOD3)
+        lod_levels: [4]u32 = [0, 0, 0, 0],   // the lit meshes with LODs (LOD0), then each LOD's
+        lod_ms: f64 = 0.0,              // of build_ms: the lit meshes and their LODs (simplify and upload)
         glb_ms: f64 = 0.0,              // reading and parsing the GLBs
         build_ms: f64 = 0.0,            // baking nodes, uploading meshes (meshlets)
         texture_ms: f64 = 0.0,          // reading the KTX2 files and uploading them
@@ -74,7 +80,7 @@ namespace view {
     // `dir`/`name``suffix` in new heap memory.
     fn make_path { dir: []u8, name: []u8, suffix: []u8, heap: *mut heap::Heap } -> ![]mut u8 {
         let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap }
-        try utf8::push_fmt{ &b, text = @fmt("{}/{}{}", dir, name, suffix) }
+        try @fmt(&b, "{}/{}{}", dir, name, suffix)
         return try list::take{ list = &b.bytes }
     }
 
@@ -227,7 +233,7 @@ namespace view {
     } -> !render::MaterialId {
         let name: []u8 = g.name
         let def = game::find_material{ defs, name } ifnull {
-            io::print_fmt{ &io, text = @fmt("view: warning: {}: material \"{}\" has no material record (content/defs/materials.rec): drawn with the GLB's own factors\n", model, name) }
+            _ = @fmt(&io, "view: warning: {}: material \"{}\" has no material record (content/defs/materials.rec): drawn with the GLB's own factors\n", model, name)
             report.missing_materials = report.missing_materials + 1
             report.materials = report.materials + 1
             return try render::upload_material{ &r, material = make_gltf_material{ g } }
@@ -286,7 +292,7 @@ namespace view {
     // section per GLB material in the material's order. Null when no triangle has the role.
     fn upload_model_mesh {
         mut r: render::Renderer, model: gltf::Model, roles: []Role, role: Role, only: ?u32, origin: math::Vec3,
-        materials: []render::MaterialId, mut report: LoadReport, heap: *mut heap::Heap,
+        materials: []render::MaterialId, mut report: LoadReport, heap: *mut heap::Heap, mut lods: [3]?render::MeshId,
     } -> !?render::MeshId {
         let mut vertices = list::new(render::Vertex){ realloc = heap::alloc, heap }
         defer list::free{ list = &vertices }
@@ -337,11 +343,79 @@ namespace view {
         }
         if indices.len == 0 { return null }
         report.triangles = report.triangles + @as(u32, indices.len / 3)
-        let id = try render::upload_mesh{ &r, mesh = render::MeshData{
+        let data = render::MeshData{
             vertices = list::items{ list = vertices }, indices = list::items{ list = indices },
             uvs = list::items{ list = uvs }, sections = list::items{ list = sections },
-        } }
+        }
+        let id = try render::upload_mesh{ &r, mesh = data }
+        if role == Role::lit and indices.len / 3 >= LOD_MIN_TRIANGLES {
+            report.lod_levels[0] = report.lod_levels[0] + @as(u32, indices.len / 3)
+            for k in 0..3 {
+                let before = report.lod_triangles
+                lods[k] = try upload_model_lod{ &r, data, fraction = LOD_FRACTIONS[k], error = LOD_ERRORS[k], &report, heap }
+                report.lod_levels[k + 1] = report.lod_levels[k + 1] + report.lod_triangles - before
+            }
+        }
         return id
+    }
+
+    // LODs (assets_src/PIPELINE.md, LODs): meshoptimizer's simplifier from LOD0, each section
+    // apart (its material kept): LOD1 half the triangles at 1 % of the model's extent, LOD2 a
+    // quarter at 3 %, LOD3 a tenth at 8 %; none under 256 triangles. Built at load (the models
+    // stay resident: view/README.md, Streaming says why not as derived data).
+    const LOD_MIN_TRIANGLES: usize = 256
+    const LOD_FRACTIONS: [3]f32 = [0.5, 0.25, 0.1]
+    const LOD_ERRORS: [3]f32 = [0.01, 0.03, 0.08]
+
+    fn upload_model_lod {
+        mut r: render::Renderer, data: render::MeshData, fraction: f32, error: f32, mut report: LoadReport, heap: *mut heap::Heap,
+    } -> !?render::MeshId {
+        let mut indices = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &indices }
+        let mut sections = list::new(render::MeshSection){ realloc = heap::alloc, heap }
+        defer list::free{ list = &sections }
+        // Welded by position, within 0.1 mm (asset_check's weld): the simplifier sees each place
+        // once (a vertex split by a normal or UV seam, given apart, is a seam it won't collapse
+        // across, and a coincident vertex no triangle uses locks its twin), so it reaches the
+        // targets; each simplified corner takes the first vertex at its place (its normal and UV:
+        // a far LOD's hard edges soften a little).
+        let mut first_at = map::make([3]i64, u32){ realloc = heap::alloc, heap }
+        defer map::free{ m = &first_at }
+        let mut points = list::new(math::Vec3){ realloc = heap::alloc, heap }
+        defer list::free{ list = &points }
+        let mut back = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &back }
+        let remap = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = data.vertices.len }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = remap, count = 0 }
+        for v at i in data.vertices {
+            let key: [3]i64 = [@round(i64, @as(f64, v.pos.x) * 10000.0), @round(i64, @as(f64, v.pos.y) * 10000.0), @round(i64, @as(f64, v.pos.z) * 10000.0)]
+            if map::get{ m = first_at, key } is some{ value = k } {
+                remap[i] = k
+            } else {
+                let k = @as(u32, points.len)
+                try map::put{ m = &first_at, key, value = k }
+                try list::push{ list = &points, item = v.pos }
+                try list::push{ list = &back, item = @as(u32, i) }
+                remap[i] = k
+            }
+        }
+        let welded = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = data.indices.len }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = welded, count = 0 }
+        for x at i in data.indices { welded[i] = remap[x] }
+        let firsts = list::items{ list = back }
+        for s in data.sections {
+            let run = welded[@as(usize, s.first_index)..@as(usize, s.first_index + s.index_count)]
+            let target = @max(@as(usize, @as(f32, run.len / 3) * fraction) * 3, 3)
+            let simple = try meshopt::simplify(math::Vec3, heap::Heap){ realloc = heap::alloc, heap, vertices = list::items{ list = points }, indices = run, options = meshopt::SimplifyOptions{ target_index_count = target, target_error = error, .. } }
+            defer meshopt::free_simplified(heap::Heap){ realloc = heap::alloc, heap, simplified = simple }
+            if simple.indices.len == 0 { continue }
+            let first = @as(u32, indices.len)
+            for x in simple.indices { try list::push{ list = &indices, item = firsts[x] } }
+            try list::push{ list = &sections, item = render::MeshSection{ first_index = first, index_count = @as(u32, simple.indices.len), material = s.material } }
+        }
+        if indices.len == 0 { return null }
+        report.lod_triangles = report.lod_triangles + @as(u32, indices.len / 3)
+        return try render::upload_mesh{ &r, mesh = render::MeshData{ vertices = data.vertices, indices = list::items{ list = indices }, uvs = data.uvs, sections = list::items{ list = sections } } }
     }
 
     // A linear 0..1 channel as an sRGB byte (vertex colours are sRGB bytes; glTF's are linear).
@@ -422,14 +496,18 @@ namespace view {
         }
         for g in def.glow {
             let at = find_part{ model, name = g.node } ifnull { continue }
-            let mesh = try upload_model_mesh{ &r, model, roles, role = Role::glow, only = at, origin = zero, materials, &report, heap } ifnull { continue }
+            let mut none: [3]?render::MeshId = [null, null, null]
+            let mesh = try upload_model_mesh{ &r, model, roles, role = Role::glow, only = at, origin = zero, materials, &report, heap, lods = &none } ifnull { continue }
             try list::push{ list = &a.glows, item = Glow{ mesh, level = g.level } }
             dm.glow_count = dm.glow_count + 1
         }
-        dm.lit = try upload_model_mesh{ &r, model, roles, role = Role::lit, only = null, origin = zero, materials, &report, heap }
+        let tl = clock::read_monotonic{ &clock }
+        dm.lit = try upload_model_mesh{ &r, model, roles, role = Role::lit, only = null, origin = zero, materials, &report, heap, lods = &dm.lods }
+        report.lod_ms = report.lod_ms + elapsed_ms{ &clock, since = tl }
         if face is some{ value = f } {
             let pivot = find_translation{ m = model.parts[f].transform }
-            dm.face = try upload_model_mesh{ &r, model, roles, role = Role::face, only = null, origin = pivot, materials, &report, heap }
+            let mut none: [3]?render::MeshId = [null, null, null]
+            dm.face = try upload_model_mesh{ &r, model, roles, role = Role::face, only = null, origin = pivot, materials, &report, heap, lods = &none }
             dm.pivot = pivot
             dm.face_limit = def.face_limit * math::PI / 180.0
         }

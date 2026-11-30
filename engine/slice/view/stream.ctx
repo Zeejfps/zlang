@@ -1,0 +1,322 @@
+// The view streams (README.md, Streaming; PLAN.md, Assets, Terrain, Visibility): the world drawn
+// to the horizon from render data that comes and goes with the camera, through a residency manager
+// of its own (engine/stream, render class, its GPU byte budget; the game's reader shared). The
+// simulation's store never sees it, and it never reads the store's manager (WORLD_DESIGN.md,
+// Streaming: render data arrives when it arrives).
+//   near cells   the 3 x 3 cells around the camera's at full detail, as the valley was drawn (the
+//                terrain model over each cell's index map): their tiles (heights, materials,
+//                blend: the cell and its neighbours, for normals and the map's apron) held for the
+//                5 x 5; built on the builder thread (builder.ctx); drawn as frame instances, each
+//                only once no coarser node covers it; kept to 2 cells away, then freed.
+//   far terrain  the quadtree's nodes (engine/render/terrain_lod.ctx): levels 2 to 4 always
+//                resident (21 nodes); the others held while the selection draws them or wants
+//                their parent split; a node's heights become its mesh (65 x 65, skirts), its far
+//                colour its texture (each asset's GPU object, freed when the manager evicts it);
+//                a material per node for the run, its texture set when it arrives.
+//   scatter      each cell's scatter expanded once (as the simulation's ring does) and kept; cells
+//                within 5 of the camera's drawn as a static group (with the cell's static
+//                entities): LOD0 within 1 cell, LOD1 at 2, LOD2 at 3, LOD3 at 4 and 5, half the
+//                instances at 5 (models.ctx: the LODs).
+//   budget       every byte the view's manager holds counts: reads in flight, tiles kept, and each
+//                asset's GPU size once built (render::find_mesh_bytes, find_texture_bytes);
+//                unreferenced assets are evicted past it, least valuable first.
+// Each frame (update_view_stream, before build_frame): the cells' and nodes' references, the
+// manager's update and its events, the builder's finished jobs uploaded, new jobs, the groups, the
+// selection; its instances go into the frame (build_frame).
+
+use std::{alloc, heap, list, map, slice, utf8}
+
+namespace view {
+    const NEAR_RING: i32 = 1
+    const TILE_RING: i32 = 2
+    const SCATTER_RING: i32 = 5
+    const KEPT_LEVEL: u32 = 2
+    const NODE_STRIDE: u32 = 4
+    const VIEW_JOBS: usize = 8
+    const SCATTER_JOBS: u32 = 3
+    const NO_ASSET: u32 = 0xFFFFFFFF
+
+    error view_stream_failed{ what: []u8 }
+
+    struct ViewConfig {
+        budget: u64 = 268435456,                   // 256 MiB of streamed terrain and its tiles
+        evict: bool = true,                        // --view-evict off: the budget's control
+        inline_jobs: bool = false,                 // --view-inline: jobs on the frame thread (the hitches' control)
+        max_error_px: f32 = 1.0,                   // the selection's threshold
+        trace: bool = false,
+        near: bool = true,                         // --view-near off: far nodes everywhere (the near/far colour check)
+        skirts: bool = true,                       // --view-skirts off: the crack check's control
+        node_stride: u32 = 4,                      // --view-node-stride N: the pop check's control (errors stay measured at 4)
+    }
+
+    // Which unit an asset of the view's manager feeds.
+    const REF_NODE_HEIGHTS: u8 = 1
+    const REF_NODE_FAR: u8 = 2
+    const REF_CELL_HEIGHTS: u8 = 3
+    const REF_CELL_MATERIALS: u8 = 4
+    const REF_CELL_BLEND: u8 = 5
+    struct AssetRef { what: u8, unit: u32 }
+
+    struct NodeUnit {
+        node: render::TerrainNode = render::TerrainNode{ .. },
+        heights: stream::AssetId = stream::AssetId{ index = 0xFFFFFFFF },
+        far: stream::AssetId = stream::AssetId{ index = 0xFFFFFFFF },
+        heights_bytes: []u8 = slice::empty(u8){},
+        far_bytes: []u8 = slice::empty(u8){},
+        held: bool = false,
+        mesh: ?render::MeshId = null,
+        mesh_job: bool = false,
+        texture: ?render::TextureId = null,
+        color_job: bool = false,
+        material: ?render::MaterialId = null,
+        error: f32 = 0.0,
+        low: f32 = 0.0,
+        high: f32 = 0.0,
+    }
+
+    struct CellUnit {
+        cx: i32 = 0,
+        cy: i32 = 0,
+        heights: stream::AssetId = stream::AssetId{ index = 0xFFFFFFFF },
+        materials: stream::AssetId = stream::AssetId{ index = 0xFFFFFFFF },
+        blend: stream::AssetId = stream::AssetId{ index = 0xFFFFFFFF },
+        heights_bytes: []u8 = slice::empty(u8){},
+        materials_bytes: []u8 = slice::empty(u8){},
+        blend_bytes: []u8 = slice::empty(u8){},
+        held: bool = false,                        // its three tiles acquired
+        near_mesh: ?render::MeshId = null,
+        near_texture: ?render::TextureId = null,
+        near_material: ?render::MaterialId = null,
+        near_job: bool = false,
+        scatter: []mut terrain::Placement = slice::empty(terrain::Placement){},
+        scatter_done: bool = false,
+        scatter_job: bool = false,
+        scatter_wanted: bool = false,
+        group: ?render::StaticGroupId = null,
+        group_lod: u8 = 255,
+    }
+
+    // A static entity's instance, by its cell (drawn in the cell's group).
+    struct CellStatic { cell: u32, inst: render::Instance }
+
+    // Per frame, for the trace and the checks.
+    struct ViewStats {
+        frames: u64 = 0,
+        jobs: u64 = 0,
+        job_ms_most: f64 = 0.0,
+        near_ms_most: f64 = 0.0,
+        node_ms_most: f64 = 0.0,
+        scatter_ms_most: f64 = 0.0,
+        inline_ms: f64 = 0.0,                      // this frame's jobs run on the frame thread
+        update_ms: f64 = 0.0,                      // this frame's update_view_stream
+        update_ms_most: f64 = 0.0,
+        nodes_drawn: u32 = 0,
+        near_drawn: u32 = 0,
+        waiting: u32 = 0,
+        unready_drawn: u32 = 0,                    // selected nodes not ready: what drew instead is the coarser parent
+        coarse_frames: u64 = 0,                    // frames where a near cell or a wanted node wasn't ready (a coarser level drew)
+        hole_frames: u64 = 0,                      // frames where no node at all covered a place (never: the coarse levels)
+        over_budget: u64 = 0,
+        failed: u64 = 0,
+        evictions: u64 = 0,
+        loads: u64 = 0,
+        groups: u32 = 0,
+        scatter_instances: u64 = 0,
+        peak: u64 = 0,
+    }
+
+    struct ViewStream {
+        heap: *mut heap::Heap,
+        reader: *mut stream::Reader,
+        builder: *mut ViewBuilder,
+        manager: stream::Manager,
+        config: ViewConfig,
+        tree: render::TerrainTree,
+        min_z: f32,
+        max_z: f32,
+        min_cx: i32,
+        min_cy: i32,
+        side: i32,
+        nodes: []mut NodeUnit,
+        cells: []mut CellUnit,
+        refs: map::Map(u32, AssetRef, heap::Heap),
+        held: []mut bool,                          // by AssetId.index: acquired by the view
+        held_jobs: list::List(HeldJob, heap::Heap),
+        errors: []mut f32,
+        low: []mut f32,
+        high: []mut f32,
+        ready: []mut bool,
+        near: []mut bool,
+        drawn: []mut render::TerrainNode,
+        waiting: []mut render::TerrainNode,
+        selection: render::TerrainSelection,
+        instances: list::List(render::Instance, heap::Heap),
+        statics: list::List(CellStatic, heap::Heap),
+        group_items: list::List(render::Instance, heap::Heap),
+        skirt: f32,
+        frame: u32,
+        camera_cx: i32,
+        camera_cy: i32,
+        eye: world::Pos,
+        stats: ViewStats,
+        trace: utf8::Builder(heap::Heap),
+    }
+
+    // ---- opening
+
+    // The view's streaming over the derived world: every cell's and node's render tiles declared
+    // from the cell manifests (`manifests`) and the index's terrain_node records (`set`), the
+    // static entities taken from `assets` (their cells' groups), the kept levels asked for.
+    fn open_view_stream {
+        heap: *mut heap::Heap, reader: *mut stream::Reader, builder: *mut ViewBuilder, set: data::RecordSet, manifests: data::RecordSet,
+        land: terrain::Loaded, statics: []render::Instance, config: ViewConfig,
+    } -> !*mut ViewStream {
+        let idx = land.index
+        let side = idx.max_cx - idx.min_cx + 1
+        let mut levels: u32 = 1
+        while (@as(i32, 1) << @as(i32, levels - 1)) < side { levels = levels + 1 }
+        let tree = render::TerrainTree{ cx = idx.min_cx, cy = idx.min_cy, levels }
+        let node_count = @as(usize, render::count_tree_nodes{ tree })
+        let cell_count = @as(usize, side * side)
+        let vs = try alloc::new(ViewStream, heap::Heap){ realloc = heap::alloc, heap, value = ViewStream{
+            heap, reader, builder,
+            manager = stream::new_manager{ heap, config = stream::ManagerConfig{ budget = config.budget, evict = config.evict, trace = false, name = "view", .. } },
+            config, tree, min_z = idx.min_z, max_z = idx.max_z, min_cx = idx.min_cx, min_cy = idx.min_cy, side,
+            nodes = try alloc::make(NodeUnit, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            cells = try alloc::make(CellUnit, heap::Heap){ realloc = heap::alloc, heap, count = cell_count },
+            refs = map::make(u32, AssetRef){ realloc = heap::alloc, heap },
+            held = slice::empty(bool){},
+            held_jobs = list::new(HeldJob){ realloc = heap::alloc, heap },
+            errors = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            low = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            high = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            ready = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            near = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = cell_count },
+            drawn = try alloc::make(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            waiting = try alloc::make(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
+            selection = render::TerrainSelection{ .. },
+            instances = list::new(render::Instance){ realloc = heap::alloc, heap },
+            statics = list::new(CellStatic){ realloc = heap::alloc, heap },
+            group_items = list::new(render::Instance){ realloc = heap::alloc, heap },
+            skirt = 0.0, frame = 0, camera_cx = 0, camera_cy = 0, eye = world::Pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0 }, stats = ViewStats{ .. },
+            trace = utf8::builder{ realloc = heap::alloc, heap },
+        } }
+        try fill_view_stream{ vs, set, manifests }
+        vs.skirt = if config.skirts { 2.0 * try measure_coarse_error{ land, heap } + 1.0 } else { 0.0 }
+        for s in statics {
+            let k = find_cell_index{ vs = vs.*, cx = s.pos.cx, cy = s.pos.cy } ifnull { continue }
+            try list::push{ list = &vs.statics, item = CellStatic{ cell = k, inst = s } }
+        }
+        if config.trace {
+            try @fmt(&vs.trace, "frame,tick,camera_cx,camera_cy,view_resident,view_peak,view_budget,gpu_mesh,gpu_texture,gpu_blas,gpu_static,gpu_total,nodes_drawn,near_drawn,waiting,jobs,groups,upload_bytes,update_ms,over_budget,evictions\n")
+        }
+        return vs
+    }
+
+    // The largest error of the coarse nodes' meshes (the store's pinned levels: KEPT_LEVEL and up),
+    // at NODE_STRIDE: a gap between two nodes is at most the sum of their errors, and the finer
+    // levels' are smaller, so skirts twice this (and a meter) close every gap
+    // (render/terrain_lod.ctx).
+    fn measure_coarse_error { land: terrain::Loaded, heap: *mut heap::Heap } -> !f32 {
+        let n = @as(usize, render::TERRAIN_TILE_SAMPLES)
+        let tile = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = n * n }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap, mem = tile, count = 0 }
+        let mut worst: f32 = 0.0
+        for c in list::items{ list = land.coarse } {
+            if c.heights.len < n * n { continue }
+            for k in 0..n * n { tile[k] = c.min_z + (c.max_z - c.min_z) * @as(f32, c.heights[k]) / 65535.0 }
+            worst = @max(worst, render::measure_tile_error{ heights = tile, apron = 0, stride = NODE_STRIDE, step = 2 })
+        }
+        return worst
+    }
+
+    fn find_cell_index { vs: ViewStream, cx: i32, cy: i32 } -> ?u32 {
+        let x = cx - vs.min_cx
+        let y = cy - vs.min_cy
+        if x < 0 or y < 0 or x >= vs.side or y >= vs.side { return null }
+        return @as(u32, y * vs.side + x)
+    }
+
+    // The manifests' render tiles of the terrain declared in the view's manager (a coarse node is
+    // in many cells' manifests: declared once), files opened through the shared reader.
+    fn fill_view_stream { vs: *mut ViewStream, set: data::RecordSet, manifests: data::RecordSet } -> ! {
+        let mut files = map::make([]u8, stream::FileId){ realloc = heap::alloc, heap = vs.heap }
+        defer map::free{ m = &files }
+        let mut at: usize = 0
+        while true {
+            let rec = data::next_of_kind{ set = manifests, kind = "cell_manifest", &at } ifnull { break }
+            for v in try data::get_list{ rec, field = "assets" } {
+                let b = data::unpack_block{ owner = rec, field = "assets", v } ifnull { return view_stream_failed{ what = "a manifest's assets aren't blocks" } }
+                let kind = try data::get_string{ rec = b, field = "kind" }
+                let detail = try data::get_i32{ rec = b, field = "detail" }
+                let k: u16 = if kind == "terrain_heights" { terrain::KIND_HEIGHTS }
+                    else if kind == "terrain_materials" and detail == 0 { terrain::KIND_MATERIALS }
+                    else if kind == "terrain_blend" and detail == 0 { terrain::KIND_BLEND }
+                    else if kind == "terrain_far" { terrain::KIND_FAR }
+                    else { 0 }
+                if k == 0 { continue }
+                let file = try data::get_string{ rec = b, field = "file" }
+                let offset = try data::get_u64{ rec = b, field = "offset" }
+                let bytes = try data::get_u64{ rec = b, field = "bytes" }
+                let id = try data::get_id{ rec = b, field = "id" }
+                let key = stream::AssetKey{ kind = k, detail = @as(u8, detail), id = @as(u64, id) }
+                if stream::find_asset{ m = vs.manager, key } != null { continue }
+                let fid = map::get{ m = files, key = file } ifnull {
+                    let opened = try stream::open_file{ reader = vs.reader, path = file }
+                    try map::put{ m = &files, key = file, value = opened }
+                    opened
+                }
+                _ = try stream::declare{ m = &vs.manager, key, source = stream::Source{ file = fid, offset, length = @as(u32, bytes) }, class = stream::Class::render }
+            }
+        }
+        vs.held = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = vs.heap, count = stream::count_assets{ m = vs.manager } }
+        // The nodes: their assets by their record's id, and their height ranges.
+        at = 0
+        while true {
+            let rec = data::next_of_kind{ set, kind = "terrain_node", &at } ifnull { break }
+            let level = try data::get_i32{ rec, field = "level" }
+            let xy = try data::get_value{ rec, field = "node" }
+            let n = try read_pair{ v = xy }
+            let node = render::TerrainNode{ level = @as(u32, level), x = @as(u32, n[0]), y = @as(u32, n[1]) }
+            let ni = render::find_node_index{ tree = vs.tree, node }
+            let id = @as(u64, rec.id)
+            let unit = &vs.nodes[ni]
+            unit.node = node
+            unit.low = try data::get_f32{ rec, field = "min_z" }
+            unit.high = try data::get_f32{ rec, field = "max_z" }
+            vs.low[ni] = unit.low
+            vs.high[ni] = unit.high
+            unit.heights = try find_view_asset{ vs = vs.*, kind = terrain::KIND_HEIGHTS, detail = level, id }
+            unit.far = try find_view_asset{ vs = vs.*, kind = terrain::KIND_FAR, detail = level, id }
+            try map::put{ m = &vs.refs, key = unit.heights.index, value = AssetRef{ what = REF_NODE_HEIGHTS, unit = ni } }
+            try map::put{ m = &vs.refs, key = unit.far.index, value = AssetRef{ what = REF_NODE_FAR, unit = ni } }
+            if level == 0 {
+                let cell = try read_pair{ v = try data::get_value{ rec, field = "cell" } }
+                let ci = find_cell_index{ vs = vs.*, cx = cell[0], cy = cell[1] } ifnull { return view_stream_failed{ what = "a node's cell is outside the world" } }
+                let c = &vs.cells[ci]
+                c.cx = cell[0]
+                c.cy = cell[1]
+                c.heights = unit.heights
+                c.materials = try find_view_asset{ vs = vs.*, kind = terrain::KIND_MATERIALS, detail = 0, id }
+                c.blend = try find_view_asset{ vs = vs.*, kind = terrain::KIND_BLEND, detail = 0, id }
+                // A level-0 node's heights feed both its node mesh and its cell's near mesh and
+                // scatter: the node's ref names it, its bytes are kept (the cell reads them from
+                // the node: find_cell_heights).
+                try map::put{ m = &vs.refs, key = c.materials.index, value = AssetRef{ what = REF_CELL_MATERIALS, unit = ci } }
+                try map::put{ m = &vs.refs, key = c.blend.index, value = AssetRef{ what = REF_CELL_BLEND, unit = ci } }
+            }
+        }
+    }
+
+    fn read_pair { v: data::Value } -> ![2]i32 {
+        let bad = view_stream_failed{ what = "a node's `node` or `cell` isn't two integers" }
+        let items = data::unpack_tuple{ v, count = 2 } ifnull { return bad }
+        let x = data::unpack_int{ v = items[0] } ifnull { return bad }
+        let y = data::unpack_int{ v = items[1] } ifnull { return bad }
+        return [@as(i32, x), @as(i32, y)]
+    }
+
+    fn find_view_asset { vs: ViewStream, kind: u16, detail: i32, id: u64 } -> !stream::AssetId {
+        return stream::find_asset{ m = vs.manager, key = stream::AssetKey{ kind, detail = @as(u8, detail), id } } ifnull view_stream_failed{ what = "a node's tile isn't in the manifests (run engine/trials/manifest_tool)" }
+    }
+}

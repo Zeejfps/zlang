@@ -7,7 +7,7 @@
 // (game::MeshDef): terrain::build_def_mesh's one merged mesh isn't used, an emissive part needs
 // its own instance (Instance.emissive is per instance).
 
-use std::{Clock, Fs, Io, alloc, clock, heap, list, math as libm, io}
+use std::{Clock, Fs, Io, alloc, clock, heap, list, math as libm}
 
 namespace view {
     // A mesh record's uploaded meshes: the lit mesh (parts with emissive 0, or a model's nodes
@@ -28,6 +28,8 @@ namespace view {
         // Where a holder takes it (the model's socket node; parts: the handle's top at size 1).
         socket: math::Vec3 = math::Vec3{ x = 0.0, y = 0.0, z = CARRY_HEIGHT },
         big: bool = false,                      // a static instance of it is an occluder
+        // Its lit mesh simplified (models.ctx: LOD1 to LOD3; null where the model has none).
+        lods: [3]?render::MeshId = [null, null, null],
     }
 
     // An emissive part group or glow node: drawn with Instance.emissive = level x Drawable.emissive.
@@ -42,6 +44,9 @@ namespace view {
         // The entities whose lit mesh is a static instance: build_frame skips it.
         static_entities: list::List(data::Id, heap::Heap),
         report: LoadReport,
+        // The view's streaming (stream.ctx), when the world streams: its instances (far nodes,
+        // near cells) go into every frame.
+        stream: ?*mut ViewStream = null,
     }
 
     error missing_mesh{ def: data::Id, mesh: data::Id }
@@ -60,6 +65,7 @@ namespace view {
             statics = list::new(render::Instance){ realloc = heap::alloc, heap },
             static_entities = list::new(data::Id){ realloc = heap::alloc, heap },
             report = LoadReport{ .. },
+            stream = null,
         }
         fill_assets{ &r, &fs, &io, &clock, &a, world, land, sources, heap } iferr err{ error } {
             free_assets{ assets = &a }
@@ -67,8 +73,8 @@ namespace view {
         }
         a.report.total_ms = elapsed_ms{ &clock, since = t0 }
         let p = a.report
-        io::print_fmt{ &io, text = @fmt("view: models: {} of {} loaded, {} triangles; {} materials ({} missing), {} textures; load {:.1} ms (GLB {:.1}, meshes {:.1}, textures {:.1})\n",
-            p.models, p.model_records, p.triangles, p.materials, p.missing_materials, p.textures, p.total_ms, p.glb_ms, p.build_ms, p.texture_ms) }
+        _ = @fmt(&io, "view: models: {} of {} loaded, {} triangles (LODs of {}: {} {} {}); {} materials ({} missing), {} textures; load {:.1} ms (GLB {:.1}, meshes {:.1}, of which lit and LODs {:.1}, textures {:.1})\n",
+            p.models, p.model_records, p.triangles, p.lod_levels[0], p.lod_levels[1], p.lod_levels[2], p.lod_levels[3], p.materials, p.missing_materials, p.textures, p.total_ms, p.glb_ms, p.build_ms, p.lod_ms, p.texture_ms)
         return a
     }
 
@@ -103,6 +109,12 @@ namespace view {
         // shading model (its layers, the cell's index map, UVs in cell-local meters); with no
         // terrain layer records, its vertex colours.
         let layered = try upload_terrain_layers{ &r, &fs, &lib, defs = world.defs, sources, report = &a.report, heap }
+        // Streamed (stream.ctx): the terrain, the scatter and the static entities' cells come and
+        // go with the camera; only the static entities are listed here, for the stream's groups.
+        if sources.streamed {
+            try add_static_entities{ &a, world }
+            return
+        }
         for f at k in land.terrain.fields {
             // The ring's cells at load (the store holds their neighbours too, for the edges).
             if not terrain::is_view_cell{ land, cx = f.cx, cy = f.cy } { continue }

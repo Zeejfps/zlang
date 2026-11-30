@@ -596,6 +596,11 @@ namespace rvk {
         let taa_frames: u32 = if not is_taa_resolving{ b = b } { 0 } else if b.vis.taa.reference { TAA_REFERENCE_FRAMES } else { TAA_SETTLE_FRAMES }
         let frames = @max(gi_frames, taa_frames)
         if frames == 0 { return }
+        // RT space anchored afresh at the camera's cell (rt.ctx): the anchor otherwise keeps the
+        // cell the camera came from (32 m of hysteresis), so a shot would depend on the path that
+        // led to it (rays' and GI's positions and cache keys are anchor-relative): a windowed
+        // run's shots differed from a headless run's of the same frame.
+        b.vis.rt.anchored = false
         reset_taa{ &b }
         if gi_frames > 0 {
             b.vis.gi.reset = true

@@ -111,6 +111,7 @@ struct Options {
     trace_luminance: bool = false,
     detour_at: ?u32 = null,
     measure: ?[]u8 = null,
+    measure_cracks: ?[]u8 = null,                  // --measure-cracks FILE (far.ctx)
     shadow_view: bool = false,                     // --view shadow (sun_shadow.ctx)
     churn: bool = false,                           // --view churn (churn.ctx)
     churn_reference: bool = false,
@@ -250,6 +251,10 @@ fn parse_options { args: Args } -> !Options {
         } else if a == "--aa" {
             if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
             o.aa = render::parse_aa{ name = args[i + 1] } ifnull { return bad_args{ why = "--aa off|taa|reference" } }
+            i = i + 1
+        } else if a == "--measure-cracks" {
+            if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
+            o.measure_cracks = args[i + 1]
             i = i + 1
         } else if a == "--gi" or a == "--measure" {
             if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
@@ -452,6 +457,10 @@ fn make_frame {
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: render::Gpu, args: Args } -> !i32 {
     let opts = try parse_options{ args }
     let mut h = heap::new{ &mem }
+    if opts.measure_cracks is some{ value = path } {
+        let n = try far_scene::measure_cracks{ &io, &fs, &h, path }
+        return if n > 0 { 1 } else { 0 }
+    }
     if opts.measure is some{ value = path } {
         try gi_scene::measure_file{ &io, &fs, &h, path }
         return 0

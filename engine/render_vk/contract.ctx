@@ -48,6 +48,8 @@ namespace render_contract {
         let replace_static_group: fn{ mut r: render::Renderer, group: render::StaticGroupId, instances: []render::Instance } -> ! = render::replace_static_group
         let remove_static_group: fn{ mut r: render::Renderer, group: render::StaticGroupId } -> ! = render::remove_static_group
         let is_static_group_ready: fn{ r: render::Renderer, group: render::StaticGroupId } -> bool = render::is_static_group_ready
+        let find_mesh_bytes: fn{ r: render::Renderer, id: render::MeshId } -> u64 = render::find_mesh_bytes
+        let find_texture_bytes: fn{ r: render::Renderer, id: render::TextureId } -> u64 = render::find_texture_bytes
         let read_memory: fn{ r: render::Renderer } -> render::MemoryStats = render::read_memory
     }
 }

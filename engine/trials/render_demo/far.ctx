@@ -29,7 +29,7 @@
 //                  selection's threshold (default 1); --fov DEG the camera's field of view (y);
 //                  --check-far exits 1 past the limits.
 
-use std::{Fs, Io, alloc, heap, math as libm, slice, utf8}
+use std::{Fs, Io, alloc, fs, heap, math as libm, slice, utf8}
 
 namespace far_scene {
     const TREE: render::TerrainTree = render::TerrainTree{ cx = -8, cy = -8, levels = 5 }
@@ -793,5 +793,28 @@ namespace far_scene {
         if a.len != b.len { return false }
         for x at k in a { if x.mesh != b[k].mesh { return false } }
         return true
+    }
+
+    // --measure-cracks FILE: a PNG's crack count (count_cracks: an albedo view, no HUD; the
+    // background the top row's middle pixel), for the game's shots (tests/world/view_stream.sh).
+    fn measure_cracks { mut io: Io, mut fs: Fs, mut h: heap::Heap, path: []u8 } -> !u32 {
+        let bytes = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path }
+        defer _ = heap::alloc{ heap = &h, mem = bytes, new = 0, align = 1 }
+        let image = try png::decode(heap::Heap){ realloc = heap::alloc, heap = &h, bytes }
+        defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image }
+        let n = @as(usize, image.width) * @as(usize, image.height)
+        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * 4 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = rgba, count = 0 }
+        let channels: usize = if image.format == png::Format::rgba8 { 4 } else { 3 }
+        for i in 0..n {
+            for c in 0..3 { rgba[i * 4 + c] = image.data[i * channels + c] }
+            rgba[i * 4 + 3] = 255
+        }
+        let px = render::Pixels{ width = image.width, height = image.height, rgba }
+        let k = @as(usize, px.width / 2) * 4
+        let bg: [3]u8 = [rgba[k], rgba[k + 1], rgba[k + 2]]
+        let cracks = count_cracks{ px, bg }
+        _ = @fmt(&io, "measure: {}: {} crack pixels (background ({}, {}, {}))\n", path, cracks, bg[0], bg[1], bg[2])
+        return cracks
     }
 }

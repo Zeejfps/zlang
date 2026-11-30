@@ -30,10 +30,12 @@
 use std::{alloc, heap, list, math as libm, slice}
 
 namespace rvk {
-    const VIS_MAX_VERTICES: u64 = 2 << 20
-    const VIS_MAX_MESHLETS: u64 = 256 << 10
-    const VIS_MAX_MESHLET_VERTICES: u64 = 8 << 20
-    const VIS_MAX_TRIANGLE_BYTES: u64 = 32 << 20
+    // Sized for the streamed world (engine/slice/view/stream.ctx): nine full-detail near cells
+    // (66 049 vertices each) and a few more kept, far nodes, models and their LODs.
+    const VIS_MAX_VERTICES: u64 = 4 << 20
+    const VIS_MAX_MESHLETS: u64 = 512 << 10
+    const VIS_MAX_MESHLET_VERTICES: u64 = 16 << 20
+    const VIS_MAX_TRIANGLE_BYTES: u64 = 64 << 20
     const VIS_TEXTURES: u32 = 4096
     const INSTANCE_OCCLUDER: u32 = 1
     // Instance.viewmodel: drawn warped in view space (shaders/vis/viewmodel.slang), never
@@ -352,6 +354,17 @@ namespace rvk {
         if id.index >= b.mesh_count { return false }
         let m = b.mesh_slots[id.index]
         return m.state == SlotState::ready and m.generation == id.generation
+    }
+
+    // render::find_mesh_bytes: a live mesh's table space and its BLAS (built or compacted; its
+    // build size while it waits), in bytes; 0 for a freed id.
+    fn find_vis_mesh_bytes { b: Backend, id: render::MeshId } -> u64 {
+        if not is_mesh_live{ b, id } { return 0 }
+        let m = b.mesh_slots[id.index]
+        let mut n: u64 = 0
+        for k in 0..MESH_SPACES { n = n + m.spans[k].count * SPACE_ELEMENT_BYTES[k] }
+        let x = b.vis.rt.blas[id.index]
+        return n + (if x.structure != 0 { x.size } else { x.build_size })
     }
 
     // A free mesh slot (not retiring), or a new one.

@@ -258,6 +258,14 @@ namespace rvk {
         t.generation = t.generation + 1
     }
 
+    // render::find_texture_bytes: a live texture's image memory; 0 for a freed id.
+    fn find_vis_texture_bytes { b: Backend, id: render::TextureId } -> u64 {
+        if id.index >= b.texture_count { return 0 }
+        let t = b.vis.materials.slots[id.index]
+        if t.state == SlotState::free or t.generation != id.generation { return 0 }
+        return t.bytes
+    }
+
     // Whether a texture's texels are all on the GPU (render::is_texture_ready).
     fn is_vis_texture_ready { b: Backend, id: render::TextureId } -> bool {
         if id.index >= b.texture_count { return false }
@@ -561,7 +569,8 @@ namespace rvk {
         b.materials[id.index] = material
         // The largest sway only grows: a mesh's bounds stay padded by it.
         b.max_sway = @max(b.max_sway, find_material_sway{ b, material = id.index })
-        try wait_idle{ &b }
+        // The row is written inline in the next frame's uploads pass, after every frame in flight
+        // (vis/stream.ctx): no wait.
         try write_gpu_material{ &b, index = id.index, m = material }
     }
 }

@@ -94,11 +94,16 @@ namespace render {
     // Whether a group's newest instances are drawn.
     fn is_static_group_ready { r: Renderer, group: StaticGroupId } -> bool { return rvk::is_vis_group_ready{ b = r, id = group } }
 
+    // A live mesh's GPU bytes (its table space and BLAS) and a live texture's; 0 for freed ids.
+    fn find_mesh_bytes { r: Renderer, id: MeshId } -> u64 { return rvk::find_vis_mesh_bytes{ b = r, id } }
+    fn find_texture_bytes { r: Renderer, id: TextureId } -> u64 { return rvk::find_vis_texture_bytes{ b = r, id } }
+
     // GPU memory by category (MemoryStats), now.
     fn read_memory { r: Renderer } -> MemoryStats { return rvk::read_vis_memory{ b = r } }
 
     // Changes a material from the next frame on; its shading model and alpha mode stay (an error
-    // otherwise: meshes were culled and drawn by them). Waits for the frames in flight.
+    // otherwise: meshes were culled and drawn by them). Waits for nothing: the row is written in the
+    // next frame, after the frames in flight.
     fn update_material { mut r: Renderer, id: MaterialId, material: Material } -> ! { return rvk::update_material{ b = &r, id, material } }
 
     // Sets the terrain layers (index = terrain material ID) that ShadingModel::terrain materials
