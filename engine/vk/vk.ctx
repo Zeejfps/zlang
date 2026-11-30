@@ -263,6 +263,7 @@ namespace vk {
     // ---- enums
     const PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: i32 = 1
     const PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: i32 = 2
+    const PHYSICAL_DEVICE_TYPE_CPU: i32 = 4
 
     const IMAGE_TYPE_2D: i32 = 1
     const IMAGE_VIEW_TYPE_2D: i32 = 1

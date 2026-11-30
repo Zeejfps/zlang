@@ -325,7 +325,9 @@ namespace rvk {
     }
 
     // The GPU (PIPELINE.md, Device): the NVIDIA discrete GPU when there is one, else the first
-    // discrete GPU with ray queries, else an error saying so.
+    // discrete GPU with ray queries, else the first other device with them (an integrated GPU,
+    // then a CPU: Mesa's lavapipe, slow but complete, lets a machine without one run the game),
+    // else an error saying so.
     fn pick_gpu { mut vkc: vk::Vk, mut heap: heap::Heap, instance: u64 } -> !u64 {
         let mut count: u32 = 0
         try vk::check{ call = "vkEnumeratePhysicalDevices", result = vk::vkEnumeratePhysicalDevices{ vk = &vkc, instance, count = &count, devices = null } }
@@ -339,17 +341,20 @@ namespace rvk {
             vk::vkGetPhysicalDeviceProperties{ vk = &vkc, physical_device = devices[i], properties = &props }
             if props.device_type == vk::PHYSICAL_DEVICE_TYPE_DISCRETE_GPU and props.vendor_id == vk::VENDOR_NVIDIA { return devices[i] }
         }
-        for i in 0..count {
-            let mut props: vk::PhysicalDeviceProperties
-            vk::vkGetPhysicalDeviceProperties{ vk = &vkc, physical_device = devices[i], properties = &props }
-            if props.device_type == vk::PHYSICAL_DEVICE_TYPE_DISCRETE_GPU {
-                let available = try read_device_extensions{ &vkc, &heap, physical = devices[i] }
-                let found = has_extension{ props = available, name = vk::KHR_RAY_QUERY }
-                _ = alloc::resize(vk::ExtensionProperties, heap::Heap){ realloc = heap::alloc, &heap, mem = available, count = 0 }
-                if found { return devices[i] }
+        let kinds = [vk::PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, vk::PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, vk::PHYSICAL_DEVICE_TYPE_CPU]
+        for kind in kinds {
+            for i in 0..count {
+                let mut props: vk::PhysicalDeviceProperties
+                vk::vkGetPhysicalDeviceProperties{ vk = &vkc, physical_device = devices[i], properties = &props }
+                if props.device_type == kind {
+                    let available = try read_device_extensions{ &vkc, &heap, physical = devices[i] }
+                    let found = has_extension{ props = available, name = vk::KHR_RAY_QUERY }
+                    _ = alloc::resize(vk::ExtensionProperties, heap::Heap){ realloc = heap::alloc, &heap, mem = available, count = 0 }
+                    if found { return devices[i] }
+                }
             }
         }
-        return no_suitable_gpu{ what = "an NVIDIA discrete GPU, or a discrete GPU with VK_KHR_ray_query" }
+        return no_suitable_gpu{ what = "an NVIDIA discrete GPU, or a device with VK_KHR_ray_query" }
     }
 
     // Whether the device has VK_KHR_present_id and VK_KHR_present_wait with both features on.

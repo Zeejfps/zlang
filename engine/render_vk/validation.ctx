@@ -180,7 +180,7 @@ namespace rvk {
         if line.n == line.bytes.len { line.n = line.n - 1 }
         line.bytes[line.n] = '\n'
         line.n = line.n + 1
-        _ = vk::write_fd{ vk = &vkc, fd = 2, bytes = &line.bytes[0], count = @as(u32, line.n) }
+        _ = vk::write_fd{ vk = &vkc, fd = 2, bytes = &line.bytes[0], count = @as(usize, line.n) }
         return 0
     }
 }

@@ -14,6 +14,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 slangc="$here/../third_party/slang-2026.23/bin/slangc.exe"
+[ -x "$slangc" ] || slangc="$here/../third_party/slang-2026.23/bin/slangc"     # Linux's and macOS's release
 out="$here/spv"
 mkdir -p "$out" "$out/vis"
 

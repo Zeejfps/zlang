@@ -46,9 +46,11 @@ namespace vk {
     // (VK_ADD_LAYER_PATH), within the permission to set Vulkan up.
     extern fn getenv { mut vk: Vk, name: cstr } -> ?cstr
 
-    // The C runtime's _write (Windows, as vulkan-1 is): the validation callback prints to standard
-    // error from inside a Vulkan call, where no Io is at hand (a callback can't take Io: it has
-    // fields). Standard error is unbuffered, so its lines come out as the layer finds them.
-    #c_symbol{ name = "_write" }
-    extern fn write_fd { mut vk: Vk, fd: i32, bytes: *u8, count: u32 } -> i32
+    // The C runtime's write (POSIX's; mingw's C runtime has it too, as its _write): the validation
+    // callback prints to standard error from inside a Vulkan call, where no Io is at hand (a
+    // callback can't take Io: it has fields). Standard error is unbuffered, so its lines come out
+    // as the layer finds them. `count` is size_t on POSIX and unsigned int on Windows, whose x64
+    // convention reads its low half; the result, ssize_t or int, is only ever discarded.
+    #c_symbol{ name = "write" }
+    extern fn write_fd { mut vk: Vk, fd: i32, bytes: *u8, count: usize } -> i32
 }

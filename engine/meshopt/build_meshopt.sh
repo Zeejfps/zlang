@@ -9,7 +9,8 @@
 #   -fno-threadsafe-statics   but operator new and delete (no __cxa_guard_*)
 # The library's default allocator is `operator new` / `operator delete` (meshoptimizer.h,
 # meshopt_Allocator). objcopy renames those two references to `malloc` and `free` in every object
-# (same C ABI: size_t -> void*, void* -> void), so a ctxc-built exe (linked by gcc, not g++) links
+# (same C ABI: size_t -> void*, void* -> void; `new` is _Znwy where size_t is unsigned long long,
+# Windows, and _Znwm where it is unsigned long, Linux and macOS), so a ctxc-built exe (linked by gcc, not g++) links
 # the archive without libstdc++, statically, and no DLL ships with the game. Out of memory then
 # crashes inside meshoptimizer instead of throwing: it never checked either way (-fno-exceptions).
 # What remains undefined is the C runtime only: memcpy, memset, memmove, memcmp, sqrtf,
@@ -47,16 +48,17 @@ cxxflags=(-std=c++11 -O2 -DNDEBUG -fno-exceptions -fno-rtti -fno-threadsafe-stat
 log="$out/build.log"
 : > "$log"
 status=0
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) new=_Znwy ;; *) new=_Znwm ;; esac
 # One g++ and one objcopy per source, 8 at a time.
 ls "$root/src"/*.cpp | xargs -P 8 -I{} sh -c '
-    src="$1"; shift; obj="$1"; shift; log="$1"; shift
+    src="$1"; shift; obj="$1"; shift; log="$1"; shift; new="$1"; shift
     name="$(basename "$src" .cpp)"
     if ! g++ "$@" -c "$src" -o "$obj/$name.o" >>"$log.$name" 2>&1; then
         cat "$log.$name" >&2
         exit 1
     fi
-    objcopy --redefine-sym _Znwy=malloc --redefine-sym _ZdlPv=free "$obj/$name.o"
-' _ {} "$obj" "$log" "${cxxflags[@]}" || status=1
+    objcopy --redefine-sym "$new"=malloc --redefine-sym _ZdlPv=free "$obj/$name.o"
+' _ {} "$obj" "$log" "$new" "${cxxflags[@]}" || status=1
 cat "$log".* >> "$log" 2>/dev/null || true
 rm -f "$log".*
 
