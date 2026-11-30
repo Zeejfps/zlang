@@ -1,18 +1,14 @@
-// A distinct type over one the language writes is written as its base (§13, Formatting,
-// rule 5); one written another way names its writer in the hole.
+// A distinct type isn't written as its base (§13, Formatting, rule 7): a hole names its
+// writer, or `@as` gives the base, which the language writes, a spec's layout included.
 
 use std::{Io, fmt, io}
 
 type Meters = distinct f64
-type Seconds = distinct f64
 type UserId = distinct u64
-type Small = distinct u8
 type Name = distinct []u8
-struct P { x: i32, y: i32 }
-type Pos = distinct P
 type Flag = distinct bool
+struct P { x: i32, y: i32 }
 type Id(T) = distinct u32
-
 type Kg = distinct f64
 
 fn write_kg(E: error) { put: fmt::Put(E), w: Kg } -> E! {
@@ -26,7 +22,7 @@ fn main { mut io: Io } {
     let a: Id(P) = 9
     let n = @as(Name, "x")
     let f = @as(Flag, true)
-    io::print_fmt{ &io, text = @fmt("{} {} {} {} {} {} {:>4}\n", d, u, write_kg{ w, _ }, a, n, f, u) }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {} {} {:>4}\n", @as(f64, d), @as(u64, u), write_kg{ w, _ }, @as(u32, a), @as([]u8, n), @as(bool, f), @as(u64, u)) }
 }
 
 //# stdout:

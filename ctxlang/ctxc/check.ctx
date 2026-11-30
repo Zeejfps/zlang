@@ -18206,6 +18206,11 @@ namespace check {
                 ps[i - 1].push = "derived"
                 continue
             }
+            // A distinct type isn't written as its base (rule 7): it was named apart from it.
+            if is_distinct{ c, t } {
+                no_distinct{ &c, x, t, at }
+                continue
+            }
             let kind = written_as{ c, t }
             if kind.len > 0 {
                 ps[i - 1].push = kind
@@ -18283,6 +18288,32 @@ namespace check {
         }
         errorf{ &c, at, msg = @fmt("@fmt doesn't write {} itself: name a writer of it in the hole, a fn of a put and the value bound to it{}, or write `{{:?}}` for its derived text{}", a_type{ c, t }.bytes, utf8::view{ b = say }.bytes, utf8::view{ b = hint }.bytes) }
         _ = text
+    }
+
+    // A hole of distinct type t, with or without a spec (rule 7): an error. Written as its base
+    // it would read as a plain number or text, which a `data::Id` printed as `8193` showed. The
+    // error names t's writers, each a suggestion, `@as(BASE, x)` for its base's text, a
+    // suggestion too, and `{:?}`; it picks none.
+    fn no_distinct { mut c: Checker, x: syntax::Expr, t: Id, at: source::Span } {
+        let base = distinct_base{ c, t }
+        let text = source_text{ c, span = x.span }
+        let mut say = message{ c }
+        let ws = put_writers{ &c, t }
+        for d at k in ws {
+            let call = call_name{ c, d, file = x.span.file }
+            let piece = writer_piece{ c, d, name = call.text, x, value = put_value_field{ c, d } }
+            let mut m = message{ c }
+            try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", piece) }
+            suggest_at{ &c, at = x.span, text = piece, msg = utf8::view{ b = m } }
+            try! utf8::push{ b = &say, s = if k == 0 { utf8::from_literal{ ", " } } else if k + 1 == ws.len { utf8::from_literal{ " or " } } else { utf8::from_literal{ ", " } } }
+            try! utf8::push_fmt{ b = &say, text = @fmt("`{}`", piece) }
+        }
+        let mut cast = message{ c }
+        try! utf8::push_fmt{ b = &cast, text = @fmt("@as({}, {})", tstr{ c, t = base }.bytes, text) }
+        let mut m = message{ c }
+        try! utf8::push_fmt{ b = &m, text = @fmt("write `{}`", utf8::view{ b = cast }.bytes) }
+        suggest_at{ &c, at = x.span, text = utf8::view{ b = cast }.bytes, msg = utf8::view{ b = m } }
+        errorf{ &c, at, msg = @fmt("@fmt doesn't write {} as its base, {}, a distinct type being named apart from it: name a writer of it in the hole{}, write `{}` for its base's text, or write `{{:?}}` for its derived text", a_type{ c, t }.bytes, tstr{ c, t = base }.bytes, utf8::view{ b = say }.bytes, utf8::view{ b = cast }.bytes) }
     }
 
     // The one field of struct type t, if rule 5 writes it.
@@ -18675,7 +18706,7 @@ namespace check {
         let first: u8 = if name.bytes.len > 0 { name.bytes[0] } else { 0 }
         // As it is said: "an f64" and "an i32", "a u8" and "a utf8::String".
         let floating = name.bytes.len == 3 and first == 'f'
-        let vowel = first == 'a' or first == 'e' or first == 'i' or first == 'o' or floating
+        let vowel = first == 'a' or first == 'e' or first == 'i' or first == 'o' or first == 'A' or first == 'E' or first == 'I' or first == 'O' or floating
         try! utf8::push_fmt{ b = &m, text = @fmt("{} {}", if vowel { "an" } else { "a" }, name.bytes) }
         return utf8::view{ b = m }
     }

@@ -1,0 +1,15 @@
+// A distinct type in a hole, with or without a spec, is an error, not its base's text: it
+// names the type's writers and `@as` for the base, each a suggestion, and picks none
+// (§13, Formatting, rule 7).
+
+use std::{Io, fmt, io}
+
+type Id = distinct u64
+type Meters = distinct f64
+fn write_id(E: error) { put: fmt::Put(E), id: Id } -> E! { return @fmt(put, "#{}", @as(u64, id)) }
+fn main { mut io: Io } {
+    let id: Id = 2001
+    let m: Meters = 1.5
+    io::print_fmt{ &io, text = @fmt("{}\n", id) }  //~ error at 45: @fmt doesn't write an Id as its base, u64, a distinct type being named apart from it: name a writer of it in the hole, `write_id{ id, _ }`, write `@as(u64, id)` for its base's text, or write `{:?}` for its derived text
+    io::print_fmt{ &io, text = @fmt("{:>6}\n", m) }  //~ error at 48: @fmt doesn't write a Meters as its base, f64, a distinct type being named apart from it: name a writer of it in the hole, write `@as(f64, m)` for its base's text, or write `{:?}` for its derived text
+}

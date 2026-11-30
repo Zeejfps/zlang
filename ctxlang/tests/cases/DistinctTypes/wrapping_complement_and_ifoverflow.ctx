@@ -12,7 +12,7 @@ fn main { mut io: Io } {
     let b: Meters = 1000000000
     let f: Flags = 0x0F
     let t = Track{ .. }
-    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", a + b ifoverflow @as(Meters, 1), a +% b, ~f, t.len, a <<% 4) }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {}\n", @as(u32, a + b ifoverflow @as(Meters, 1)), @as(u32, a +% b), @as(u8, ~f), @as(u32, t.len), @as(u32, a <<% 4)) }
 }
 
 //# stdout:

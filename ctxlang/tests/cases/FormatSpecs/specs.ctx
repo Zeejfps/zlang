@@ -23,9 +23,9 @@ fn main { mut io: Io, mut mem: Mem } {
     io::print_fmt{ &io, text = @fmt("[{:>5}] [{:5}] [{:^6}] [{:4}]\n", "ab", "abcdefg", "ab", owned[..]) }
     // A number is at the right unless told; `0` puts zeros after the sign.
     io::print_fmt{ &io, text = @fmt("[{:>6}] [{:<6}] [{:^6}] [{:06}] [{:6}] [{:1}]\n", n, n, n, n, n, n) }
-    io::print_fmt{ &io, text = @fmt("[{:24}] [{:021}] [{:4}] [{:<4}]\n", big, low, id, u) }
+    io::print_fmt{ &io, text = @fmt("[{:24}] [{:021}] [{:4}] [{:<4}]\n", big, low, @as(u32, id), u) }
     // Bases: an integer's bits, a negative one's as its type has them.
-    io::print_fmt{ &io, text = @fmt("[{:x}] [{:X}] [{:08x}] [{:b}] [{:o}] [{:x}] [{:x}] [{:X}] [{:4x}]\n", u, u, u, u, u, n, tiny, big, id) }
+    io::print_fmt{ &io, text = @fmt("[{:x}] [{:X}] [{:08x}] [{:b}] [{:o}] [{:x}] [{:x}] [{:X}] [{:4x}]\n", u, u, u, u, u, n, tiny, big, @as(u32, id)) }
     io::print_fmt{ &io, text = @fmt("[{:>6x}] [{:<6X}] [{:^6b}] [{:012b}] [{:x}]\n", u, u, 5, 5, low) }
     // A precision: a float's digits after the point, rounded to nearest, a half to even.
     io::print_fmt{ &io, text = @fmt("[{:.3}] [{:.0}] [{:8.2}] [{:08.2}] [{:<8.1}] [{:^9.1}] [{:10}] [{:.2}]\n", x, x, x, -x, x, x, x, y) }
