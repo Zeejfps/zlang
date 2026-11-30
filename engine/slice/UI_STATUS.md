@@ -2,6 +2,10 @@
 
 The game and the engine stop using their own 8×8-font HUD and use the repository's UI library, `ui/` (engine/PLAN.md, UI). Branch `ui-transition`, from `main` at `81f42cfd`. This file: the steps, what is verified, the numbers, the decisions, what is open.
 
+## Now (step 8, 14:10)
+- **Being fixed, and why:** the art director reviewed the restyled UI in the game's own shots and passed it "after three code fixes": (1) the key caps' digits sit low, because Alegreya's default figures are old-style: lining figures need OpenType features, which `ui_fonts` did not pass to HarfBuzz, so that is added to `ui/` with tests; (2) the banner title's glow was heavier than the style (a brown haze): set to STYLE.md's 0.15 x size at 20 %; (3) small text drawn over the world (the clock, the hint's labels) had a hard offset shadow that read as doubled letters on sand: a soft shadow under the crisp text. One agent, in `ui-vk`; it also takes five shots the director could not judge (a pressed choice, the idle crosshair, a toast over sky at 1440, the location announcement, a long objective). Its checks are the short ones (`ui/tools/check`, the 16 shots, `drive.sh`, `motion.sh`).
+- **Then, in order:** merge and verify the fixes by the short checks; UI cost and frame pacing at 1080 and 1440 lines (the 17 s `pacing.script`, baseline exe and final exe back to back); the playthrough's goldens refreshed once (they hold the 8x8 HUD's pixels: one playthrough run each for the picture and the sun-shadow view, the long run rule 5 allows because the suite's golden lines cannot pass without it); the full suite once; the report. A suite failure unrelated to the UI is recorded as open, not fixed here.
+
 ## Steps
 | # | Step | Status |
 |---|------|--------|
