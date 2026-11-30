@@ -108,6 +108,12 @@ namespace ui {
         // left at the pixel (`x`, `y`). Copies `text` into the list's text arena, so the caller's
         // bytes need not outlive the call. A text that does not fit in the arena drops the whole shape.
         fn add_text { mut list: DrawList, font: Font, size: i32, x: i32, y: i32, text: []u8, color: Color, clip: u16 } {
+            add_text_effect{ &list, font, size, x, y, text, color, clip, effect = TextEffect{ .. } }
+        }
+
+        // add_text with an outline and a glow (`TextEffect`, in pixels), which a distance-field
+        // face's glyphs draw.
+        fn add_text_effect { mut list: DrawList, font: Font, size: i32, x: i32, y: i32, text: []u8, color: Color, clip: u16, effect: TextEffect } {
             let start = @as(usize, list.text_len)
             if not has_clip{ list, clip } or text.len > list.text.len - start or text.len > 4294967295 {
                 list.dropped = list.dropped + 1
@@ -119,7 +125,7 @@ namespace ui {
             }
             slice::copy(u8){ dst = list.text[start..start + text.len], src = text }
             list.text_len = list.text_len + @as(u32, text.len)
-            add{ &list, cmd = Cmd::text{ font, size, x, y, text = Span{ start = @as(u32, start), len = @as(u32, text.len) }, color, clip } }
+            add{ &list, cmd = Cmd::text{ font, size, x, y, text = Span{ start = @as(u32, start), len = @as(u32, text.len) }, color, clip, effect } }
         }
 
         // A rectangle the host draws itself, in order: shapes before it are under it.

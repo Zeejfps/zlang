@@ -23,6 +23,14 @@
 // A face comes from a file (`add_face_file`, which maps it: the program never holds its bytes, and
 // only the pages read are resident) or from bytes the program holds (`add_face`, which copies
 // them). A font that is a file is added from its file.
+//
+// A face added as a distance field (`add_sdf_face_file`, `add_sdf_face`: plan section 2.7,
+// "Distance fields") is shaped and measured as any face, at the text's size, but its glyphs are
+// rasterised once each, at one size (`SdfOpts.pixels`), as FreeType's signed distance field
+// (FT_RENDER_MODE_SDF), and that one bitmap serves every size: a `Shaped` of it names the sized
+// variant at that one size whatever size it was shaped at, so the staged level's glyph cache, keyed
+// by (sized face, glyph), holds one entry a glyph. `rasterize` says what it made in the bitmap's
+// `field` and `spread`; the staged level scales the field to the text's size.
 
 use std::{alloc, math as libm, slice}
 
@@ -44,6 +52,7 @@ namespace ui_fonts {
     error closed                                               // the library was closed
     error no_file{ path: []u8 }                                // add_face_file: HarfBuzz could not open the file (missing, a directory, unreadable)
     error bad_path{ path: []u8 }                               // add_face_file: an empty path, one of MAX_PATH bytes or more, or one holding a NUL
+    error bad_field{ pixels: u32, spread: u32 }                // add_sdf_face, add_sdf_face_file: a size or spread out of range (SdfOpts)
 
     // Pixel sizes past this are refused: no glyph of a UI is that big.
     const MAX_PIXELS: u32 = 2048
@@ -53,6 +62,18 @@ namespace ui_fonts {
     const CHECK_PIXELS: u32 = 32
     // add_face_file's limit on a path, in bytes, with the NUL C needs after it (POSIX's PATH_MAX).
     const MAX_PATH: usize = 4096
+    // The sizes a distance field may be rasterised at.
+    const MIN_FIELD_PIXELS: u32 = 8
+    const MAX_FIELD_PIXELS: u32 = 512
+
+    // How a distance-field face rasterises: every glyph once, at `pixels` (a pixel size, as a
+    // text's), with distances up to `spread` pixels of that size each side of the outline
+    // (FreeType's 2 to 32). The field reaches `spread * size / pixels` pixels at a text's size: an
+    // outline and a glow reach no further than that. A larger `pixels` keeps corners sharp at larger
+    // sizes, a larger `spread` lets effects reach further; each costs atlas room (a glyph is its ink
+    // plus `spread` on every side). The defaults draw a 96 pixel title at 1.5 pixels a texel, and
+    // let 16 pixel text have an outline and glow of 4 pixels together.
+    struct SdfOpts { pixels: u32 = 64, spread: u32 = 16 }
 
     // How much room `open` allocates: faces and their sized variants alive at once; the run cache's
     // generations (each holds `runs` shaped runs, `run_bytes` bytes of their text and `run_glyphs`
@@ -64,8 +85,9 @@ namespace ui_fonts {
     struct Face { id: u32 = 0 }
 
     // A face: its FreeType and HarfBuzz objects over one copy of the bytes, or one mapping of the
-    // file, which the blob owns. id 0: free.
-    struct FaceSlot { id: u32, ft: ?*mut FtFace, hb: ?*mut HbFace, blob: ?*mut HbBlob, units_per_em: u32, glyph_count: u32 }
+    // file, which the blob owns. id 0: free. `field` is the pixel size a distance-field face
+    // rasterises at and `spread` its spread; both 0 for a coverage face.
+    struct FaceSlot { id: u32, ft: ?*mut FtFace, hb: ?*mut HbFace, blob: ?*mut HbBlob, units_per_em: u32, glyph_count: u32, field: u32 = 0, spread: u32 = 0 }
     // A sized variant of face `face` at `pixels`. ascent, descent and height are in device pixels. id 0: free.
     struct SizeSlot { id: u32, face: u32, pixels: u32, ft: ?*mut FtSize, hb: ?*mut HbFont, ascent: f32, descent: f32, height: f32 }
 
@@ -81,6 +103,7 @@ namespace ui_fonts {
         missing: u64 = 0,           // glyphs of characters no face has (glyph 0, which draws nothing)
         invalid: u64 = 0,           // bytes that are not UTF-8, each shaped as U+FFFD
         rasterized: u64 = 0,        // glyphs rasterised
+        fields: u64 = 0,            // of which distance fields
         too_big: u64 = 0,           // bitmaps larger than the buffer they were asked into
         bad_bitmap: u64 = 0,        // bitmaps that are not 8-bit coverage
         failed: u64 = 0,            // FreeType errors loading a glyph or making a size
@@ -232,6 +255,44 @@ namespace ui_fonts {
         return try add_blob{ &lib, blob, slot, index }
     }
 
+    // add_face_file for a distance-field face (the comment at the top of the file): shaped and
+    // measured as the same face added by add_face_file is, its glyphs rasterised once each at
+    // `sdf.pixels` as signed distance fields. Fails with `bad_field` when `sdf.pixels` is outside
+    // MIN_FIELD_PIXELS to MAX_FIELD_PIXELS or `sdf.spread` outside FreeType's 2 to 32, and as
+    // add_face_file does.
+    fn add_sdf_face_file { mut lib: Library, path: []u8, index: u32, sdf: SdfOpts } -> !Face {
+        try check_field{ sdf }
+        let face = try add_face_file{ &lib, path, index }
+        set_field{ &lib, face, sdf }
+        return face
+    }
+
+    // add_face for a distance-field face: add_sdf_face_file's rules over bytes the program holds.
+    fn add_sdf_face { mut lib: Library, data: []u8, index: u32, sdf: SdfOpts } -> !Face {
+        try check_field{ sdf }
+        let face = try add_face{ &lib, data, index }
+        set_field{ &lib, face, sdf }
+        return face
+    }
+
+    fn check_field { sdf: SdfOpts } -> ! {
+        if sdf.pixels < MIN_FIELD_PIXELS or sdf.pixels > MAX_FIELD_PIXELS or sdf.spread < MIN_SPREAD or sdf.spread > MAX_SPREAD {
+            return bad_field{ pixels = sdf.pixels, spread = sdf.spread }
+        }
+    }
+
+    fn set_field { mut lib: Library, face: Face, sdf: SdfOpts } {
+        let index = find_face{ lib, id = face.id } ifnull { return }
+        lib.faces[index].field = sdf.pixels
+        lib.faces[index].spread = sdf.spread
+    }
+
+    // Whether `face` is alive and was added as a distance field.
+    fn is_sdf_face { lib: Library, face: Face } -> bool {
+        let index = find_face{ lib, id = face.id } ifnull { return false }
+        return lib.faces[index].field > 0
+    }
+
     // The first free face slot.
     fn find_free_face { lib: Library } -> !usize {
         for f at i in lib.faces { if f.id == 0 { return i } }
@@ -249,7 +310,7 @@ namespace ui_fonts {
         lib.live.hb_blobs = lib.live.hb_blobs + 1
         let id = lib.next_face
         lib.next_face = lib.next_face + 1
-        lib.faces[slot] = FaceSlot{ id, ft = null, hb = null, blob, units_per_em = 0, glyph_count = 0 }
+        lib.faces[slot] = FaceSlot{ id, ft = null, hb = null, blob, units_per_em = 0, glyph_count = 0, .. }
         let mut length: u32 = 0
         let bytes = hb_blob_get_data{ &lib.fonts, blob, length = &length } ifnull {
             drop_face{ &lib, index = slot }
@@ -372,7 +433,7 @@ namespace ui_fonts {
             hb_blob_destroy{ &lib.fonts, blob }
             lib.live.hb_blobs = lib.live.hb_blobs - 1
         }
-        lib.faces[index] = FaceSlot{ id = 0, ft = null, hb = null, blob = null, units_per_em = 0, glyph_count = 0 }
+        lib.faces[index] = FaceSlot{ id = 0, ft = null, hb = null, blob = null, units_per_em = 0, glyph_count = 0, .. }
     }
 
     fn drop_size { mut lib: Library, index: usize } {
@@ -611,6 +672,13 @@ namespace ui_fonts {
     // False for glyph 0 (a character no face has: ZGF draws nothing for it), and, counted, for a
     // sized face that is gone, a FreeType error, a bitmap that is not 8-bit coverage, and one larger
     // than `out.pixels`.
+    //
+    // A sized variant of a distance-field face is rasterised as FreeType's signed distance field
+    // at its size instead (the outline unhinted, FT_RENDER_MODE_SDF with the face's spread): `out`
+    // then has `field` set to that size and `spread` to the spread, its bitmap is the field (128 on
+    // the outline, more inside) and its bearings are the field's, which is `spread` pixels larger on
+    // every side than the glyph's ink. A glyph with no ink is still width and height 0. A coverage
+    // bitmap has `field` 0.
     fn rasterize_glyph { mut lib: Library, face: u32, glyph: u32, mut out: ui::GlyphBitmap } -> bool {
         let s = find_size{ lib, id = face } ifnull {
             lib.stats.unknown = lib.stats.unknown + 1
@@ -623,7 +691,16 @@ namespace ui_fonts {
         }
         let f = lib.faces[owner].ft ifnull { return false }
         let size = lib.sizes[s].ft ifnull { return false }
-        if FT_Activate_Size{ &lib.fonts, size } != 0 or FT_Load_Glyph{ &lib.fonts, face = f, glyph_index = glyph, load_flags = LOAD_FLAGS } != 0 {
+        let spread = lib.faces[owner].spread
+        let is_field = lib.faces[owner].field > 0
+        out.field = 0
+        out.spread = 0.0
+        let flags = if is_field { FIELD_LOAD_FLAGS } else { LOAD_FLAGS }
+        if FT_Activate_Size{ &lib.fonts, size } != 0 or FT_Load_Glyph{ &lib.fonts, face = f, glyph_index = glyph, load_flags = flags } != 0 {
+            lib.stats.failed = lib.stats.failed + 1
+            return false
+        }
+        if is_field and not render_field{ &lib, face = f, spread } {
             lib.stats.failed = lib.stats.failed + 1
             return false
         }
@@ -633,6 +710,11 @@ namespace ui_fonts {
             return false
         }
         lib.stats.rasterized = lib.stats.rasterized + 1
+        if is_field {
+            lib.stats.fields = lib.stats.fields + 1
+            out.field = lib.sizes[s].pixels
+            out.spread = @as(f32, spread)
+        }
         out.left = slot.left
         out.top = slot.top
         if slot.width == 0 or slot.rows == 0 {
@@ -643,7 +725,9 @@ namespace ui_fonts {
         let row = slot.row
         let width = @as(usize, slot.width)
         let rows = @as(usize, slot.rows)
-        if slot.pixel_mode != PIXEL_MODE_GRAY or slot.num_grays != 256 or row < width or slot.pixels.len < row * rows {
+        // FreeType's `sdf` renderer marks its 8-bit field with 255 grays where coverage has 256.
+        let grays: u16 = if is_field { 255 } else { 256 }
+        if slot.pixel_mode != PIXEL_MODE_GRAY or slot.num_grays != grays or row < width or slot.pixels.len < row * rows {
             lib.stats.bad_bitmap = lib.stats.bad_bitmap + 1
             return false
         }
@@ -659,5 +743,16 @@ namespace ui_fonts {
         out.width = slot.width
         out.height = slot.rows
         return true
+    }
+
+    // Renders the outline loaded in `face`'s glyph slot as a signed distance field with `spread`.
+    // The spread is the `sdf` renderer's property, one for the library, so it is set before each
+    // field: faces with different spreads take turns. A glyph with no outline (a space) has nothing
+    // to render and is left empty. False for a FreeType error.
+    fn render_field { mut lib: Library, face: *mut FtFace, spread: u32 } -> bool {
+        let ft = lib.ft ifnull { return false }
+        let mut value = @as(i32, spread)
+        if FT_Property_Set{ &lib.fonts, library = ft, module_name = "sdf", property_name = "spread", &value } != 0 { return false }
+        return FT_Render_Glyph{ &lib.fonts, slot = get_glyph_slot{ face, layout = lib.layout }, render_mode = RENDER_MODE_SDF } == 0
     }
 }

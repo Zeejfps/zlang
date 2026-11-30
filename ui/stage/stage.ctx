@@ -12,7 +12,9 @@
 //   text    in a glyph table with pixels: one GlyphInstance a glyph, its picture copied into the
 //           atlas once. In a glyph table on a backend image: one ImageInstance a glyph on that
 //           image, tinted, blended alpha. In an outline font: shaped by the provider, one
-//           GlyphInstance a glyph with ink, rasterised into the atlas once.
+//           GlyphInstance a glyph with ink, rasterised into the atlas once. A distance-field
+//           glyph's instance is its field scaled to the text's size and carries the text's
+//           effect (`stage_field_glyph`).
 //   line    one ShapeInstance of type 2, as RenderedCanvasBase.DrawLine builds it: the bounding box
 //           padded by half the width and 1.5 (and half the width again for a square cap), the end
 //           points, the half width, the cap in flags bits 0 and 1.
@@ -23,7 +25,9 @@
 // exact: a rectangle, a clip and every glyph of a text land on whole pixels as floats. Nothing is
 // scaled or rounded here but where an outline glyph is put: the pen inside a shaped run moves by
 // the provider's fractional advances, and each glyph is put on the pixel grid from it
-// (`stage_outline_glyph`). A glyph table's glyphs come from `ui::lay_glyphs` already whole.
+// (`stage_outline_glyph`). A glyph table's glyphs come from `ui::lay_glyphs` already whole. The
+// one quad not on whole pixels is a distance-field glyph's: its field is resampled, not shown
+// texel for pixel, so it is scaled to the text's size from the pixel its pen rounds to.
 //
 // A frame whose instances, clip table and passes are the same bytes as the last frame's keeps the
 // last frame's draws and its revision: the batching is skipped, and so is a backend's upload.
@@ -152,12 +156,12 @@ namespace ui_stage {
                 add_image{ &out, x = to_f32{ v = @as(i64, rect.x) }, y = to_f32{ v = @as(i64, rect.y) }, w = to_f32{ v = @as(i64, rect.w) }, h = to_f32{ v = @as(i64, rect.h) },
                     image = image.id, uv, tint, quarter, angle, radius, blend, clip }
             }
-            text{ font, size, x, y, text, color, clip } => {
+            text{ font, size, x, y, text, color, clip, effect } => {
                 if not has_clip{ out, clip } {
                     out.dropped = out.dropped + 1
                     return
                 }
-                stage_text{ &out, list, provider, font, size, x, y, span = text, color, clip }
+                stage_text{ &out, list, provider, font, size, x, y, span = text, color, clip, effect }
             }
             line{ x0, y0, x1, y1, width, color, cap, clip } => {
                 if not has_clip{ out, clip } {
@@ -284,7 +288,7 @@ namespace ui_stage {
         out.front.glyphs[@as(usize, n)] = GlyphInstance{
             x, y = @as(f32, out.front.height) - y - h, w, h,
             u = @as(f32, u), v = @as(f32, v), uw = @as(f32, uw), vh = @as(f32, vh),
-            color, clip = @as(u32, clip), angle = 0.0,
+            color, clip = @as(u32, clip), angle = 0.0, ..
         }
         out.front.glyph_count = n + 1
         push_item{ &out, kind = Kind::glyph, index = n, image = 0, blend = ui::Blend::alpha }
@@ -292,7 +296,7 @@ namespace ui_stage {
 
     // ---- text
 
-    fn stage_text { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, font: ui::Font, size: i32, x: i32, y: i32, span: ui::Span, color: ui::Color, clip: u16 } {
+    fn stage_text { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, font: ui::Font, size: i32, x: i32, y: i32, span: ui::Span, color: ui::Color, clip: u16, effect: ui::TextEffect } {
         let def = ui::draw::get_font{ list = list.*, font } ifnull {
             out.dropped = out.dropped + 1
             return
@@ -313,7 +317,7 @@ namespace ui_stage {
                     out.dropped = out.dropped + 1
                     return
                 }
-                stage_outline_text{ &out, list, provider = p, handle, size, x, y, text, color = pack_color{ color }, clip }
+                stage_outline_text{ &out, list, provider = p, handle, size, x, y, text, color = pack_color{ color }, clip, effect }
             }
         }
     }
@@ -400,7 +404,21 @@ namespace ui_stage {
     // face's ascent below it, rounded to a pixel as the core rounds it (`ui::text::round_metrics`),
     // so every glyph's bitmap lands texel for pixel. The pen itself moves by the shaped advances,
     // which are fractional, and is never rounded as it goes: only where a glyph is put.
-    fn stage_outline_text { mut out: Staged, list: *ui::DrawList, provider: ui::TextProvider, handle: u32, size: i32, x: i32, y: i32, text: []u8, color: u32, clip: u16 } {
+    //
+    // A text with an effect is staged twice: first its distance-field glyphs with the effect and a
+    // clear fill (the outline and glow under the whole run), then every glyph's fill with no
+    // effect. So no glyph's outline, glow or shadow is drawn over the fill of the glyph before it,
+    // which one pass a glyph would do wherever glyphs sit closer than their effect reaches. The
+    // second shaping is the provider's run cache's, and the glyphs are cached already.
+    fn stage_outline_text { mut out: Staged, list: *ui::DrawList, provider: ui::TextProvider, handle: u32, size: i32, x: i32, y: i32, text: []u8, color: u32, clip: u16, effect: ui::TextEffect } {
+        if ui::has_effect_ink{ effect } {
+            stage_outline_run{ &out, provider, handle, size, x, y, text, color = 0, clip, effect, under = true }
+        }
+        stage_outline_run{ &out, provider, handle, size, x, y, text, color, clip, effect = ui::TextEffect{ .. }, under = false }
+    }
+
+    // One pass of stage_outline_text. `under`: the distance-field glyphs alone, the coverage ones left out.
+    fn stage_outline_run { mut out: Staged, provider: ui::TextProvider, handle: u32, size: i32, x: i32, y: i32, text: []u8, color: u32, clip: u16, effect: ui::TextEffect, under: bool } {
         let pixels = ui::text::get_pixel_size{ size }
         let metrics = ui::text::round_metrics{ m = provider.metrics{ state = provider.state, handle, pixels } }
         let baseline = @as(f32, ui::add_pixels{ a = y, b = metrics.ascent })
@@ -436,7 +454,7 @@ namespace ui_stage {
             let mut k: usize = 0
             while k < count {
                 let g = out.shaped[k]
-                stage_outline_glyph{ &out, provider, g, pen, baseline, color, clip }
+                stage_outline_glyph{ &out, provider, g, pen, baseline, pixels, color, clip, effect, under }
                 pen = pen + g.x_advance
                 k = k + 1
             }
@@ -444,9 +462,14 @@ namespace ui_stage {
         }
     }
 
-    fn stage_outline_glyph { mut out: Staged, provider: ui::TextProvider, g: ui::Shaped, pen: f32, baseline: f32, color: u32, clip: u16 } {
+    fn stage_outline_glyph { mut out: Staged, provider: ui::TextProvider, g: ui::Shaped, pen: f32, baseline: f32, pixels: u32, color: u32, clip: u16, effect: ui::TextEffect, under: bool } {
         let cached = get_outline_glyph{ &out, provider, face = g.face, glyph = g.glyph } ifnull { return }
         if cached.w == 0 or cached.h == 0 { return }
+        if under and cached.field == 0 { return }
+        if cached.field > 0 {
+            stage_field_glyph{ &out, cached, g, pen, baseline, pixels, color, clip, effect }
+            return
+        }
         let left = libm::roundf{ x = pen + g.x_offset } + @as(f32, cached.left)
         let top = libm::roundf{ x = baseline - g.y_offset } - @as(f32, cached.top)
         add_glyph{ &out, x = left, y = top, w = @as(f32, cached.w), h = @as(f32, cached.h), u = cached.x, v = cached.y, uw = cached.w, vh = cached.h, color, clip }
@@ -484,5 +507,70 @@ namespace ui_stage {
             i = i + 1
         }
         return true
+    }
+
+    // ---- distance-field glyphs
+
+    // A glow offset in pixels: 0 for NaN, and held to a million either way, so squaring it stays finite.
+    fn hold_offset { v: f32 } -> f32 {
+        return ui::clamp_f32{ v = if v == v { v } else { 0.0 }, lo = -1000000.0, hi = 1000000.0 }
+    }
+
+    // A distance-field glyph (plan section 2.7, "Distance fields"): its field, made at `cached.field`
+    // pixels, scaled by k = pixels / cached.field to the text's size. Its quad is the field's
+    // bitmap times k with its bearings times k, from the pixel the pen rounds to on the baseline,
+    // as a coverage glyph's bitmap is put: so a field glyph's origin is the one the same glyph has
+    // in a coverage face, and its ink lies where its outline does, the bearings' fractions kept
+    // (the quad is the one not on whole pixels: the field is resampled, not shown texel for
+    // pixel). Its reach is spread times k pixels: the effect is held to it, the outline first,
+    // then the glow's offset, then its radius, so a glow ends inside the quad and never at its edge.
+    // A colour with alpha 0 draws nothing and is written as 0, its lengths with it.
+    fn stage_field_glyph { mut out: Staged, cached: Cached, g: ui::Shaped, pen: f32, baseline: f32, pixels: u32, color: u32, clip: u16, effect: ui::TextEffect } {
+        let k = @as(f32, pixels) / @as(f32, cached.field)
+        let reach = cached.spread * k
+        let x = libm::roundf{ x = pen + g.x_offset } + @as(f32, cached.left) * k
+        let top = libm::roundf{ x = baseline - g.y_offset } - @as(f32, cached.top) * k
+        let w = @as(f32, cached.w) * k
+        let h = @as(f32, cached.h) * k
+        let n = out.front.glyph_count
+        if @as(usize, n) >= out.front.glyphs.len {
+            out.dropped = out.dropped + 1
+            return
+        }
+        let mut outline: f32 = 0.0
+        let mut outline_color: u32 = 0
+        if effect.outline_color.a > 0 and effect.outline > 0.0 {
+            outline = ui::pick_min_f32{ a = effect.outline, b = reach }
+            outline_color = pack_color{ color = effect.outline_color }
+        }
+        let mut glow: f32 = 0.0
+        let mut glow_x: f32 = 0.0
+        let mut glow_y: f32 = 0.0
+        let mut glow_color: u32 = 0
+        if effect.glow_color.a > 0 {
+            let room = reach - outline
+            // y down in the list, y up in the canvas. An offset that is not a finite number is none.
+            let mut dx = hold_offset{ v = effect.glow_x }
+            let mut dy = -hold_offset{ v = effect.glow_y }
+            let shift = libm::sqrtf{ x = dx * dx + dy * dy }
+            if shift > room and shift > 0.0 {
+                dx = dx * room / shift
+                dy = dy * room / shift
+            }
+            let left = room - ui::pick_min_f32{ a = shift, b = room }
+            let asked = if effect.glow > 0.0 { effect.glow } else { 0.0 }
+            glow = ui::pick_min_f32{ a = asked, b = left }
+            glow_x = dx
+            glow_y = dy
+            glow_color = pack_color{ color = effect.glow_color }
+        }
+        out.front.glyphs[@as(usize, n)] = GlyphInstance{
+            x, y = @as(f32, out.front.height) - top - h, w, h,
+            u = @as(f32, cached.x), v = @as(f32, cached.y), uw = @as(f32, cached.w), vh = @as(f32, cached.h),
+            color, clip = @as(u32, clip), angle = 0.0,
+            field = reach, outline, glow, glow_x, glow_y, outline_color, glow_color,
+        }
+        out.front.glyph_count = n + 1
+        push_item{ &out, kind = Kind::glyph, index = n, image = 0, blend = ui::Blend::alpha }
     }
 }

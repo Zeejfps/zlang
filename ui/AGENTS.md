@@ -50,7 +50,10 @@ What follows from it, and what a reviewer checks:
   glyph table is magnified by size / height with every glyph put on whole pixels (`ui::lay_glyphs`),
   and only the pen inside a run is fractional. KOTOR text drawn through the framework does not
   reproduce `lib/gui`'s fractional sizes (the owner's decision, PLAN.md section 2.7): do not add a
-  path that keeps a text size or a glyph between pixels.
+  path that keeps a text size or a glyph between pixels. The one quad that is not whole pixels is a
+  distance-field glyph's: its field is scaled to the text's whole pixel size and put from the pixel
+  its pen rounds to, as a coverage glyph is, but its width and bearings are the field's times
+  size / field (PLAN.md section 2.7, "Distance fields").
 - Dots mean "may be cut". A single line marked `Overflow::ellipsis` with a FIT width is laid out as
   GROW capped at its own width: it gives room up when its row is short, shared alike with every
   other child that may (a stock label is one). Text that must never be cut (a status bar's counts)
@@ -153,7 +156,7 @@ ui/tools/check                                         # everything: the shader 
 ```
 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
-Windows), `--theme dark|light`, `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames),
+Windows), `--theme dark|light`, `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles),
 `--scale S` (device pixels a logical unit; in a window, the monitor's scale times S), `--size WxH`
 (the surface in logical units, default 1040x720), `--script PATH` (drive the gallery with a
 script, then stop), `--frames N` (headless without a script: 2), `--headless` (an offscreen target
@@ -176,6 +179,15 @@ set, measured). Do not read a font file to hand its bytes to `add_face`, which c
 keeps the copy resident; that is for a font a program holds in memory anyway. While a face is alive
 its file is mapped (on Windows it cannot be written over); `release_face` or `close` unmaps it. The
 rules (path encoding, errors) are the comment at `add_face_file`.
+
+A face is coverage (hinted, rasterised at each size: small and ordinary text) or a distance field
+(`ui_fonts::add_sdf_face_file{ &lib, path, index, sdf = ui_fonts::SdfOpts{ .. } }`: each glyph made
+once, at `SdfOpts.pixels`, by FreeType's SDF render mode, and scaled to every size: titles, banners,
+text whose size or look animates). A program that wants both adds the file twice; both are shaped and
+measured alike, so the same text lays out the same in either. Only a field face's glyphs draw an
+outline and a glow: `TextStyle.effect` (logical units), `ui::paint_text_effect` and
+`ui::draw::add_text_effect` (pixels) take a `ui::TextEffect`, which may change every frame. The design
+and its limits are PLAN.md section 2.7, "Distance fields"; the gallery's Titles page shows it.
 
 **Tests.** A test is a `#test` fn (ctxlang spec section 20) in a package under `ui/tests/<name>/`,
 run by `ctxc test`, each in a process of its own. The runner prints one line a failure, at the
@@ -244,13 +256,14 @@ are ignored in the compare, so a checkout with Windows line ends still matches.
 ui/
   AGENTS.md PLAN.md .gitignore     (.gitignore: /out/ and *.actual.txt)
   core/       namespace ui         values, draw list, numbers, fonts and text, the Ui, ids, tree, layout, emit
-    types.ctx   Rect (i32 pixels), Color, Uv, Sides (i32), RectStyle, Cmd, Clip, Region, FontDef, DrawList
-    draw.ctx    ui::draw: make, reset, add, add_clip, add_rect, add_image, add_line, add_text, add_host
+    types.ctx   Rect (i32 pixels), Color, Uv, Sides (i32), RectStyle, TextEffect, Cmd, Clip, Region, FontDef, DrawList
+    draw.ctx    ui::draw: make, reset, add, add_clip, add_rect, add_image, add_line, add_text, add_text_effect, add_host
     num.ctx     pick_min/max, clamp_f32, clamp_i32; the pixel helpers: MAX_PIXELS,
                 hold_pixels, add_pixels, sub_pixels, floor_pixels, ceil_pixels, round_pixels, hold_scale,
                 scale_length, scale_font_size, scale_position, take_fraction
     format.ctx  format_fixed (a runtime digit count, trimmed or not, over std's fmt), format_hex, format_color
-    font.ctx    the provider hook types, decode_char, get_font_scale; ui::draw: add_font, has_font, get_font, add_known_text
+    font.ctx    the provider hook types (GlyphBitmap: coverage or a distance field), decode_char, get_font_scale;
+                to_pixel_effect, fade_effect, has_effect_ink; ui::draw: add_font, has_font, get_font, add_known_text
     text.ctx    lay_glyphs, LineBox; ui::text: Cache, measure_text (i32, rounded up), sum_text, get_line_metrics,
                 wrap_text, fit_ellipsis, step_caret, locate_caret, pick_index, ceil_width, round_metrics
     ui.ctx      Ui, Capacity, Theme, Config, Stats, Problem, FrameInfo; make, begin_frame, end_frame; report_problem,
@@ -259,7 +272,8 @@ ui/
                 the Ui as an @fmt sink (every spec), write_fixed (a runtime digit count), take_text
     id.ctx      Id, Scope, make_id, push_id, push_key, end; ui::id: the scope stack, write_path
     tree.ctx    Box, Size, Place, Insets, TextStyle, Opts (logical units); fix, fix_pixels, take, place, place_pixels, inset;
-                begin_element, add_text, add_host_slot, paint_* (pixels); ui::tree: Element (pixels), Extent, open_element
+                begin_element, add_text, add_host_slot, paint_* (pixels, paint_text_effect among them); ui::tree:
+                Element (pixels), Extent, open_element
     nine.ctx    9-slice pictures (PLAN.md section 11.1): Nine (logical), NineFill, NinePixels, scale_nine, to_nine_pixels,
                 get_nine_insets, paint_nine; ui::draw::add_nine (image pieces: exact cover, cut last tiles, culled to
                 the clip); ui::emit::put_nine (what Box.nine draws, faded by the opacity around it)
@@ -307,7 +321,8 @@ ui/
   samples/gallery/  namespace gallery  every widget, no main: gallery.ctx (the page switcher, the theme
                                    switch) and one page a file, page_basic.ctx, page_text.ctx,
                                    page_windows.ctx, page_data.ctx, page_frames.ctx (9-slices; the
-                                   program puts its frame picture in `frames.frame`), each with its
+                                   program puts its frame picture in `frames.frame`), page_titles.ctx
+                                   (distance-field text in the host's `title_font`), each with its
                                    LISTED flag; tour.txt
                                    (a script through the basic page)
   samples/demo_gl/                 program: the gallery on OpenGL and SDL (options under Commands)
@@ -318,8 +333,10 @@ ui/
                                    its canvas is the surface in device pixels
   fonts/      namespace ui_fonts   outline fonts: FreeType rasterises, HarfBuzz shapes; the TextProvider.
                                    A face comes from a file (add_face_file: HarfBuzz maps it, the program never
-                                   holds its bytes) or from bytes a program holds (add_face: copied)
-  shaders/    (GLSL)               ZGF's four shader pairs
+                                   holds its bytes) or from bytes a program holds (add_face: copied); a
+                                   distance-field face from add_sdf_face_file or add_sdf_face (SdfOpts)
+  shaders/    (GLSL)               ZGF's four shader pairs; canvas_glyph has a distance-field branch, each part
+                                   of it marked `distance field (ui)`
   gl/         namespace ui_gl      the OpenGL 4.1 backend
     glsl/       shaders_glsl.ctx   the shaders' text (generated by tools/build_shaders), a directory of its own
                                    so kotor's renderer adds it without the backend (PLAN.md section 8.1)
@@ -342,7 +359,9 @@ ui/
                                    the extremes) and ui.ctx (Box.nine, paint_nine, the framed widgets, opacity),
                                    goldens golden/nine-draw-*, nine-ui-*; tests/shots/nine.ctx draws them on OpenGL
                                    (nine-gl-1x.png, nine-gl-1.5x.png)
-  tests/fonts/, tests/shots/       their tests skip themselves (`test::skip`) when the machine lacks a font or an OpenGL window
+  tests/fonts/, tests/shots/       their tests skip themselves (`test::skip`) when the machine lacks a font or an OpenGL window;
+                                   each has an sdf.ctx for distance-field faces (shots writes ui/out/sdf-gl.png)
+  tests/stage/sdf.ctx              distance-field staging through a fake provider: goldens field-1x, field-1.5x
   tests/widgets/                   main.ctx (make_ui, make_driver, make_dump, write_frame, write_nodes, count_text)
                                    and a file of tests a stage: basic.ctx (9), field.ctx (10), windows.ctx (11), data.ctx
                                    (12), with goldens golden/basic-*, field-*, windows-*, data-*
@@ -361,9 +380,12 @@ live under a directory another program adds.
 pixels) and the clip table. Radii run top-left, top-right, bottom-right, bottom-left; border widths and
 colours run top, right, bottom, left; colours are `RRGGBBAA`. What the list holds as whole pixels
 (rectangles, text positions and sizes, border widths, the frame's size) is written as an integer and
-cannot print a fraction; what it holds as a float (radii, a line's end points and width, uv, angles)
-has up to four digits after the point with trailing zeros dropped. Entry 0 of the clip table
-(the whole surface) is not listed. A list that dropped shapes ends with a `dropped N` line. The exact
+cannot print a fraction; what it holds as a float (radii, a line's end points and width, uv, angles,
+a text effect's lengths) has up to four digits after the point with trailing zeros dropped. Entry 0
+of the clip table (the whole surface) is not listed. A text's effect is written only where it is not
+the default, before the quoted text: `outline=W RRGGBBAA`, `glow=R RRGGBBAA at=X,Y`. In the dump of a
+Staged (`ui_rec::write_staged`) a distance-field glyph adds `field=F` and its outline and glow the
+same way (ARGB, canvas space); a coverage glyph's line is as it was. A list that dropped shapes ends with a `dropped N` line. The exact
 format is the comment at the top of `ui/record/dump.ctx`. A scene recorded at scale 1.5 is in pixels:
 a box declared 100 units wide is `150` in its golden.
 

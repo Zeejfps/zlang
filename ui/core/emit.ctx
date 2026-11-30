@@ -198,7 +198,8 @@ namespace ui {
         fn emit_lines { mut ui: Ui, e: tree::Element, level: Level, opacity: f32 } {
             if not draw::has_font{ list = ui.draw, font = e.font } { return }
             let color = fade_color{ c = e.color, opacity }
-            if color.a == 0 { return }
+            let effect = fade_effect{ effect = e.effect, opacity }
+            if color.a == 0 and not has_effect_ink{ effect } { return }
             let left = add_pixels{ a = e.x, b = e.padding.left }
             let top = add_pixels{ a = e.y, b = e.padding.top }
             let inner = hold_pixels{ v = @as(i64, e.w) - @as(i64, e.padding.left) - @as(i64, e.padding.right) }
@@ -221,7 +222,7 @@ namespace ui {
                 if dotted {
                     span = join_dots{ &ui, start = @as(usize, span.start), len = @as(usize, span.len) } ifnull { continue }
                 }
-                put_shape{ &ui, level, cmd = Cmd::text{ font = e.font, size = e.text_size, x, y, text = span, color, clip = level.clip } }
+                put_shape{ &ui, level, cmd = Cmd::text{ font = e.font, size = e.text_size, x, y, text = span, color, clip = level.clip, effect } }
             }
         }
 
@@ -266,12 +267,13 @@ namespace ui {
                         put_shape{ &ui, level, cmd = Cmd::image{ rect = r, image, uv, tint = faded, quarter, angle, radius, blend, clip = level.clip } }
                     }
                 }
-                text{ font, size, x, y, text, color } => {
+                text{ font, size, x, y, text, color, effect } => {
                     let faded = fade_color{ c = color, opacity = level.opacity }
+                    let faded_effect = fade_effect{ effect, opacity = level.opacity }
                     let px = add_pixels{ a = ox, b = x }
                     let py = add_pixels{ a = oy, b = y }
-                    if faded.a > 0 and text.len > 0 and is_text_shown{ clip = level.rect, x = px, y = py, height = size } {
-                        put_shape{ &ui, level, cmd = Cmd::text{ font, size, x = px, y = py, text, color = faded, clip = level.clip } }
+                    if (faded.a > 0 or has_effect_ink{ effect = faded_effect }) and text.len > 0 and is_text_shown{ clip = level.rect, x = px, y = py, height = size } {
+                        put_shape{ &ui, level, cmd = Cmd::text{ font, size, x = px, y = py, text, color = faded, clip = level.clip, effect = faded_effect } }
                     }
                 }
                 line{ x0, y0, x1, y1, width, color, cap } => {

@@ -31,6 +31,19 @@ namespace ui_fonts {
     const LOAD_FLAGS: i32 = 12
     const PIXEL_MODE_GRAY: u8 = 2
 
+    // A distance field (ui_fonts' SDF faces): the glyph's outline loaded unhinted (FT_LOAD_NO_HINTING |
+    // FT_LOAD_NO_BITMAP), then FT_Render_Glyph with FT_RENDER_MODE_SDF, FreeType's `sdf` renderer
+    // (since 2.11). Its bitmap is 8-bit: 128 on the outline, 128 * (distance / spread + 1) clamped
+    // to 0..255, more inside; it is `spread` pixels larger on every side than the glyph's ink, with
+    // the bearings moved to match.
+    struct FtGlyphSlot {}       // FT_GlyphSlotRec, only behind a pointer
+    const LOAD_NO_HINTING: i32 = 2
+    const FIELD_LOAD_FLAGS: i32 = 10
+    const RENDER_MODE_SDF: i32 = 5
+    // FreeType's limits on the `spread` property (ftsdfcommon.h: MIN_SPREAD, MAX_SPREAD).
+    const MIN_SPREAD: u32 = 2
+    const MAX_SPREAD: u32 = 32
+
     extern fn FT_Init_FreeType { mut fonts: Fonts, mut library: ?*mut FtLibrary } -> i32
     extern fn FT_Done_FreeType { mut fonts: Fonts, library: *mut FtLibrary } -> i32
     extern fn FT_Library_Version { mut fonts: Fonts, library: *mut FtLibrary, mut major: i32, mut minor: i32, mut patch: i32 }
@@ -44,6 +57,10 @@ namespace ui_fonts {
     // charcode is FT_ULong.
     extern fn FT_Get_Char_Index { mut fonts: Fonts, face: *mut FtFace, charcode: u64 } -> u32
     extern fn FT_Load_Glyph { mut fonts: Fonts, face: *mut FtFace, glyph_index: u32, load_flags: i32 } -> i32
+    // render_mode is the FT_Render_Mode enum, a C int.
+    extern fn FT_Render_Glyph { mut fonts: Fonts, slot: *mut FtGlyphSlot, render_mode: i32 } -> i32
+    // value is `const void *`: here the FT_Int the `spread` property takes.
+    extern fn FT_Property_Set { mut fonts: Fonts, library: *mut FtLibrary, module_name: cstr, property_name: cstr, mut value: i32 } -> i32
 
     // Byte offsets of the fields read, and the size of C's long. Source of the Windows table: a C
     // program compiled against this machine's FreeType 2.13.3 headers (MSYS2 mingw64) printed each
@@ -155,6 +172,11 @@ namespace ui_fonts {
         rows: u32, width: u32, pitch: i32, row: usize, num_grays: u16, pixel_mode: u8,
         left: i32, top: i32,
         pixels: []u8,
+    }
+
+    // The face's glyph slot (FT_FaceRec.glyph), which FT_Render_Glyph takes.
+    fn get_glyph_slot { face: *mut FtFace, layout: Layout } -> *mut FtGlyphSlot {
+        return @cast(**mut FtGlyphSlot, face_bytes{ face } + layout.face_glyph).*
     }
 
     fn read_slot { face: *mut FtFace, layout: Layout } -> Slot {

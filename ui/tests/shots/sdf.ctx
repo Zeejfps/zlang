@@ -1,0 +1,274 @@
+// Distance-field text drawn by ui_gl (plan section 2.7, "Distance fields"): UI_FONT added twice,
+// as a coverage face (font 0) and as a distance-field face (font 1), in a window of its own; it
+// shares main.ctx's `Shot`, `write_shot`, `BG` and the GL helpers.
+//
+// Writes sdf-gl.png: "Quest complete" at 16, 24, 48 and 96 pixels, each in the coverage face and
+// below it in the field face; then the field face outlined, glowing, with a soft shadow, and a
+// line turned by 20 degrees.
+//
+// Checks: nothing dropped, the device draws what was staged; at 48 and 96 pixels the field line's
+// pixels differ from the coverage line's by a mean of at most FIELD_AGREEMENT over the pixels
+// either inks, and a control (the same field read with its edge EDGE_SHIFT levels off, which is
+// what a wrong edge threshold in the shader does) differs by more; the outline, the glow and the
+// shadow put their colours where the plain line has none; the turned line's ink spans the height
+// its turn gives it.
+
+use std::{Fs, Io, Mem, Proc, Test, alloc, arena, math as libm, io}
+
+const SDF_WIDTH: i32 = 720
+const SDF_HEIGHT: i32 = 1080
+const SDF_INK: ui::Color = ui::Color{ r = 236, g = 232, b = 220, a = 255 }
+const SDF_LINE: ui::Color = ui::Color{ r = 150, g = 30, b = 20, a = 255 }
+const SDF_GLOW: ui::Color = ui::Color{ r = 255, g = 180, b = 40, a = 220 }
+const SDF_SHADOW: ui::Color = ui::Color{ r = 0, g = 0, b = 0, a = 200 }
+const SDF_TEXT: []u8 = "Quest complete"
+// The turned line's angle, counterclockwise.
+const SDF_TURN: f32 = 0.3490658503988659
+
+// The bound on the mean difference of a field line from its coverage line at 48 pixels and up,
+// in levels of 255, over the pixels either inks. Measured on Segoe UI: 24.5 at 48 and 5.2 at 96
+// (16 px 22.9, 24 px 19.2). What is left is hinting: FreeType moves the coverage glyph's
+// horizontal edges (the x-height, the baseline) onto pixel rows, which at 48 is a large share of
+// the inked pixels and at 96 a small one; both put a glyph from the pixel its pen rounds to. The
+// control, the edge moved EDGE_SHIFT levels (a threshold of 120 / 255 for 128 / 255: 0.75 pixels
+// at 48, 1.5 at 96), measures 54.4 and 58.1.
+const FIELD_AGREEMENT: f32 = 32.0
+const EDGE_SHIFT: i32 = 8
+
+// Where a line of the scene is, to compare and to look for colours in.
+struct LineBox { x: i32, y: i32, w: i32, h: i32 }
+
+#test
+fn draws_distance_field_text_beside_coverage { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    skip_without_gl_window{ &t, &sdl, &heap }
+    let path = ui_check::get_latin_font{ &t, &fs, &proc }
+    let mut log: [16384]u8
+    let mut out_buf: [1024]u8
+    run_sdf{ &io, &fs, &sdl, &fonts, &t, &heap, path, out_dir = get_out_dir{ &t, &proc, buf = out_buf[..] }, log = log[..] } iferr err{ error } {
+        say_gl_error{ &io, &sdl, error, log = log[..] }
+        return error
+    }
+}
+
+fn run_sdf { mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, mut t: Test, mut heap: arena::Arena, path: []u8, out_dir: []u8, log: []mut u8 } -> ! {
+    try ui_sdl::init{ &sdl }
+    defer ui_sdl::quit{ &sdl }
+    let mut host = try ui_sdl::open_gl_window{ &sdl, realloc = arena::alloc, &heap, title = "ui sdf shots",
+        width = SDF_WIDTH, height = 480, hidden = true, resizable = false, clipboard = 4096 }
+    defer ui_sdl::close_window{ &sdl, &host }
+    let mut dev = try ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc = arena::alloc, &heap, options = ui_gl::Options{ .. }, log }
+    defer ui_gl::close{ &dev }
+
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    defer ui_fonts::close{ &lib }
+    let cover = try ui_fonts::add_face_file{ &lib, path, index = 0 }
+    let field = try ui_fonts::add_sdf_face_file{ &lib, path, index = 0, sdf = ui_fonts::SdfOpts{ .. } }
+    let mut list = try ui::draw::make{ realloc = arena::alloc, &heap, cmds = 64, text = 4096, clips = 4, fonts = 4 }
+    ui::draw::reset{ &list, width = SDF_WIDTH, height = SDF_HEIGHT }
+    let cover_def = ui_fonts::describe_face{ lib, face = cover } ifnull { return ui_fonts::closed }
+    let field_def = ui_fonts::describe_face{ lib, face = field } ifnull { return ui_fonts::closed }
+    let cover_font = ui::draw::add_font{ &list, font = cover_def } ifnull { return ui_check::refused }
+    let field_font = ui::draw::add_font{ &list, font = field_def } ifnull { return ui_check::refused }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    let mut cache = try ui::text::make_cache{ realloc = arena::alloc, &heap, entries = 64, shaped = 256 }
+    let mut staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{
+        rects = 64, glyphs = 1024, images = 16, shapes = 64, draws = 64, passes = 2,
+        atlas_width = 1024, atlas_height = 512, atlas_max_height = 2048, glyph_cache = 1024, raster_bytes = 65536 } }
+
+    // The four sizes, each a coverage line and a field line under it.
+    let sizes: [4]i32 = [16, 24, 48, 96]
+    let mut pairs: [8]LineBox
+    let x: i32 = 16
+    let mut y: i32 = 8
+    for size at i in sizes {
+        let m = ui::text::get_line_metrics{ &cache, list, provider, font = cover_font, size }
+        let w = ui::text::measure_text{ &cache, list, provider, font = cover_font, size, text = SDF_TEXT }
+        ui::draw::add_text{ &list, font = cover_font, size, x, y, text = SDF_TEXT, color = SDF_INK, clip = 0 }
+        pairs[i * 2] = LineBox{ x, y, w, h = m.height }
+        y = y + m.height
+        ui::draw::add_text{ &list, font = field_font, size, x, y, text = SDF_TEXT, color = SDF_INK, clip = 0 }
+        pairs[i * 2 + 1] = LineBox{ x, y, w, h = m.height }
+        y = y + m.height + 6
+    }
+    // Outlined, glowing, a soft shadow: 48 pixels in the field face, each with a reach of 12.
+    let m48 = ui::text::get_line_metrics{ &cache, list, provider, font = field_font, size = 48 }
+    let w48 = ui::text::measure_text{ &cache, list, provider, font = field_font, size = 48, text = SDF_TEXT }
+    let outlined = LineBox{ x, y, w = w48, h = m48.height }
+    ui::draw::add_text_effect{ &list, font = field_font, size = 48, x, y, text = SDF_TEXT, color = SDF_INK, clip = 0,
+        effect = ui::TextEffect{ outline = 3.0, outline_color = SDF_LINE, .. } }
+    y = y + m48.height + 8
+    let glowing = LineBox{ x, y, w = w48, h = m48.height }
+    ui::draw::add_text_effect{ &list, font = field_font, size = 48, x, y, text = SDF_TEXT, color = SDF_INK, clip = 0,
+        effect = ui::TextEffect{ outline = 1.5, outline_color = SDF_LINE, glow = 9.0, glow_color = SDF_GLOW, .. } }
+    y = y + m48.height + 8
+    let shadowed = LineBox{ x, y, w = w48, h = m48.height }
+    ui::draw::add_text_effect{ &list, font = field_font, size = 48, x, y, text = SDF_TEXT, color = SDF_INK, clip = 0,
+        effect = ui::TextEffect{ glow = 3.0, glow_color = SDF_SHADOW, glow_x = 4.0, glow_y = 4.0, .. } }
+    y = y + m48.height + 4
+    // The plain lines all stage before the turned one: its glyphs are the instances after them.
+    ui_stage::stage{ out = &staged, list = &list, provider }
+    let before = staged.glyph_count
+    let turned_y = y + 210
+    ui::draw::add_text{ &list, font = field_font, size = 48, x = x + 40, y = turned_y, text = "Turned, and still sharp", color = SDF_INK, clip = 0 }
+    ui_stage::stage{ out = &staged, list = &list, provider }
+    // sdf: the scene stages with nothing dropped, as one draw of glyphs
+    @require(&t, list.dropped == 0 and staged.dropped == 0 and staged.draw_count == 1 and staged.glyph_count > before)
+    // Turn the last line's glyphs about the start of its baseline, as a turned text would stage
+    // them (the list has no turned text): each glyph's centre goes round the pivot and the glyph
+    // turns about its centre by the same angle.
+    let pivot_x = @as(f32, x + 40)
+    let pivot_y = @as(f32, SDF_HEIGHT - turned_y - 36)
+    let cs = libm::cosf{ x = SDF_TURN }
+    let sn = libm::sinf{ x = SDF_TURN }
+    for i in @as(usize, before)..@as(usize, staged.glyph_count) {
+        let g = staged.glyphs[i]
+        let cx = g.x + g.w * 0.5 - pivot_x
+        let cy = g.y + g.h * 0.5 - pivot_y
+        staged.glyphs[i].x = pivot_x + cs * cx - sn * cy - g.w * 0.5
+        staged.glyphs[i].y = pivot_y + sn * cx + cs * cy - g.h * 0.5
+        staged.glyphs[i].angle = SDF_TURN
+    }
+    staged.revision = staged.revision + 2
+
+    try ui_gl::make_target{ &dev, width = @as(u32, SDF_WIDTH), height = @as(u32, SDF_HEIGHT) }
+    ui_gl::clear{ &dev, color = BG }
+    try ui_gl::render{ &dev, staged = &staged }
+    // sdf: the device drew what was staged
+    @expect(&t, dev.stats.draws == staged.draw_count and dev.stats.dropped == 0)
+    let pixels = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, SDF_WIDTH) * @as(usize, SDF_HEIGHT) * 4 }
+    try ui_gl::read_pixels{ &dev, into = pixels }
+    let shot = Shot{ pixels, width = @as(u32, SDF_WIDTH), height = @as(u32, SDF_HEIGHT) }
+    try write_shot{ &io, &fs, &heap, shot, name = "sdf-gl", out_dir }
+
+    // How far each field line is from its coverage line.
+    let mut means: [4]f32
+    for size at i in sizes {
+        means[i] = compare_lines{ shot, a = pairs[i * 2], b = pairs[i * 2 + 1] }
+    }
+    io::print_fmt{ &io, text = @fmt("sdf: field against coverage, mean difference over inked pixels: 16 px {}, 24 px {}, 48 px {}, 96 px {}\n",
+        write_level{ v = means[0], _ }, write_level{ v = means[1], _ }, write_level{ v = means[2], _ }, write_level{ v = means[3], _ }) }
+    // sdf: at 48 pixels and up the field line agrees with the coverage line
+    @expect(&t, means[2] <= FIELD_AGREEMENT and means[3] <= FIELD_AGREEMENT)
+
+    // The control: every field texel EDGE_SHIFT levels up, so the edge the shader finds lies where
+    // a threshold EDGE_SHIFT levels low would put it, and the same frame drawn again.
+    shift_fields{ &staged, by = EDGE_SHIFT }
+    staged.revision = staged.revision + 2
+    ui_gl::clear{ &dev, color = BG }
+    try ui_gl::render{ &dev, staged = &staged }
+    let control = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = pixels.len }
+    try ui_gl::read_pixels{ &dev, into = control }
+    let wrong = Shot{ pixels = control, width = shot.width, height = shot.height }
+    let off48 = compare_shots{ a = shot, b = wrong, from = pairs[4], to = pairs[5] }
+    let off96 = compare_shots{ a = shot, b = wrong, from = pairs[6], to = pairs[7] }
+    io::print_fmt{ &io, text = @fmt("sdf: the control, the edge {} levels off: 48 px {}, 96 px {}\n", EDGE_SHIFT, write_level{ v = off48, _ }, write_level{ v = off96, _ }) }
+    // sdf: a field read with the wrong edge threshold fails the bound (the check above can fail)
+    @expect(&t, off48 > FIELD_AGREEMENT and off96 > FIELD_AGREEMENT)
+
+    // The effects put their colours where the plain 48 pixel line has none.
+    let plain = pairs[5]
+    let reds = count_near{ shot, box = outlined, want = SDF_LINE } - count_near{ shot, box = plain, want = SDF_LINE }
+    let golds = count_near{ shot, box = glowing, want = ui::Color{ r = 220, g = 156, b = 40, a = 255 } }
+    let darks = count_darker{ shot, box = shadowed } - count_darker{ shot, box = plain }
+    io::print_fmt{ &io, text = @fmt("sdf: outline pixels {}, glow pixels {}, shadow pixels {}\n", reds, golds, darks) }
+    // sdf: the outline, the glow and the shadow are drawn
+    @expect(&t, reds > 500 and golds > 500 and darks > 500)
+
+    // The turned line: its ink rises across the picture as its turn makes it.
+    let rows = count_inked_rows{ shot, x0 = x + 40, x1 = SDF_WIDTH, y0 = turned_y - 200, y1 = SDF_HEIGHT }
+    let length = @as(f32, ui::text::measure_text{ &cache, list, provider, font = field_font, size = 48, text = "Turned, and still sharp" })
+    io::print_fmt{ &io, text = @fmt("sdf: the turned line's ink spans {} rows, for a run of {} pixels\n", rows, write_level{ v = length, _ }) }
+    // sdf: the turned line is drawn turned
+    @expect(&t, @as(f32, rows) > length * sn * 0.8)
+}
+
+fn write_level(E: error) { put: std::fmt::Put(E), v: f32 } -> E! {
+    let mut text: [48]u8
+    let n = ui::format_fixed{ v, digits = 1, trim = false, into = text[..] }
+    return put{ bytes = text[..n] }
+}
+
+// A pixel's brightness, its red, green and blue summed over three.
+fn get_level { shot: Shot, x: i32, y: i32 } -> f32 {
+    let at = (@as(usize, y) * @as(usize, shot.width) + @as(usize, x)) * 4
+    return (@as(f32, shot.pixels[at]) + @as(f32, shot.pixels[at + 1]) + @as(f32, shot.pixels[at + 2])) / 3.0
+}
+
+// The mean difference of brightness between box `a` and box `b` of one picture, pixel for pixel,
+// over the pixels that either inks (brighter than the background by more than 8).
+fn compare_lines { shot: Shot, a: LineBox, b: LineBox } -> f32 {
+    return compare_shots{ a = shot, b = shot, from = a, to = b }
+}
+
+fn compare_shots { a: Shot, b: Shot, from: LineBox, to: LineBox } -> f32 {
+    let bg = (@as(f32, BG.r) + @as(f32, BG.g) + @as(f32, BG.b)) / 3.0
+    let mut sum: f32 = 0.0
+    let mut count: u32 = 0
+    for dy in 0..from.h {
+        for dx in 0..from.w + 2 {
+            let p = get_level{ shot = a, x = from.x + dx, y = from.y + dy }
+            let q = get_level{ shot = b, x = to.x + dx, y = to.y + dy }
+            if p - bg > 8.0 or q - bg > 8.0 {
+                sum = sum + libm::fabsf{ x = p - q }
+                count = count + 1
+            }
+        }
+    }
+    return if count > 0 { sum / @as(f32, count) } else { 0.0 }
+}
+
+// Pixels of the box within 40 of `want` in each of red, green and blue.
+fn count_near { shot: Shot, box: LineBox, want: ui::Color } -> i32 {
+    let mut n: i32 = 0
+    for y in box.y..box.y + box.h {
+        for x in box.x - 8..box.x + box.w + 8 {
+            let at = (@as(usize, y) * @as(usize, shot.width) + @as(usize, x)) * 4
+            let near = is_near{ a = shot.pixels[at], b = want.r, slack = 40 } and is_near{ a = shot.pixels[at + 1], b = want.g, slack = 40 }
+                and is_near{ a = shot.pixels[at + 2], b = want.b, slack = 40 }
+            if near { n = n + 1 }
+        }
+    }
+    return n
+}
+
+// Pixels of the box (and 8 past it) darker than the background by more than 6.
+fn count_darker { shot: Shot, box: LineBox } -> i32 {
+    let bg = (@as(f32, BG.r) + @as(f32, BG.g) + @as(f32, BG.b)) / 3.0
+    let mut n: i32 = 0
+    for y in box.y..box.y + box.h + 8 {
+        for x in box.x..box.x + box.w + 8 {
+            if get_level{ shot, x, y } < bg - 6.0 { n = n + 1 }
+        }
+    }
+    return n
+}
+
+// Rows of [y0, y1) with a pixel brighter than half the ink in [x0, x1).
+fn count_inked_rows { shot: Shot, x0: i32, x1: i32, y0: i32, y1: i32 } -> i32 {
+    let mut rows: i32 = 0
+    for y in ui::pick_max_i32{ a = y0, b = 0 }..y1 {
+        let mut inked = false
+        for x in x0..x1 {
+            if get_level{ shot, x, y } > 128.0 { inked = true }
+        }
+        if inked { rows = rows + 1 }
+    }
+    return rows
+}
+
+// Moves every distance-field texel of the atlas `by` levels (held to 0..255), the glyphs found
+// from the cache, and makes the atlas go up whole with the next revision.
+fn shift_fields { mut staged: ui_stage::Staged, by: i32 } {
+    let width = @as(usize, staged.atlas.width)
+    for entry in staged.cache {
+        if entry.state != ui_stage::SLOT_USED or entry.field == 0 { continue }
+        for r in 0..@as(usize, entry.h) {
+            let row = (@as(usize, entry.y) + r) * width + @as(usize, entry.x)
+            for c in 0..@as(usize, entry.w) {
+                let v = @as(i32, staged.atlas.pixels[row + c]) + by
+                staged.atlas.pixels[row + c] = @as(u8, ui::clamp_i32{ v, lo = 0, hi = 255 })
+            }
+        }
+    }
+}

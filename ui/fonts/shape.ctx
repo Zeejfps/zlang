@@ -199,6 +199,19 @@ namespace ui_fonts {
         return shape_one{ &lib, chain, size, pixels, k = run_face, text, start = run_start, end = text.len, n }
     }
 
+    // The sized face a glyph shaped with sized face slot `size` of face slot `face` names, which
+    // the staged level rasterises and caches it by: that sized face for a coverage face, and for a
+    // distance-field face its variant at the field's size, the same for every size the text is
+    // shaped at. Where that variant cannot be made (the size table is full) the glyph names `size`,
+    // whose field is made at the text's size instead: drawn the same, cached once a size.
+    fn pick_glyph_size { mut lib: Library, face: usize, size: usize } -> u32 {
+        let field = lib.faces[face].field
+        if field > 0 and lib.sizes[size].pixels != field {
+            if let base = get_size{ &lib, face, pixels = field } { return lib.sizes[base].id }
+        }
+        return lib.sizes[size].id
+    }
+
     // Shapes bytes [start, end) of `text` with face `chain[k]` at `pixels`, appending to the scratch
     // buffer after its first `n` glyphs. A fallback whose size cannot be made shapes with the face
     // asked for (`size`). The glyphs in the scratch buffer after it.
@@ -210,7 +223,7 @@ namespace ui_fonts {
         }
         let buffer = lib.buffer ifnull { return n }
         let font = lib.sizes[s].hb ifnull { return n }
-        let id = lib.sizes[s].id
+        let id = pick_glyph_size{ &lib, face = chain[k], size = s }
         hb_buffer_clear_contents{ &lib.fonts, buffer }
         hb_buffer_add_utf8{ &lib.fonts, buffer, text = text.ptr, text_length = @as(i32, text.len), item_offset = @as(u32, start), item_length = @as(i32, end - start) }
         hb_buffer_guess_segment_properties{ &lib.fonts, buffer }

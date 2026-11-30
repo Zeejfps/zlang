@@ -9,6 +9,7 @@
 //   clip 1 24,24 600x450 round 24,24 600x450 r=12
 //   rect 24,24 180x42 fill=30343EFF radius=6,6,0,0 border=2,2,0,2 404552FF,404552FF,00000000,404552FF clip=1
 //   text 36,33 font=0 size=24 E4E7EDFF clip=1 "Add"
+//   text 36,80 font=1 size=48 FFFFFFFF clip=0 outline=2 202020FF glow=6 FFC04080 at=0,2 "Title"
 //   image 15,15 48x48 img=3 uv=0,0,1,1 tint=FFFFFFFF quarter=1 angle=0 radius=0,0,0,0 blend=alpha clip=0
 //   line 60.5,90 78,108.25 width=1.5 cap=round E4E7EDFF clip=0
 //   host 1 480,90 420x540
@@ -20,6 +21,11 @@
 // Radii run top-left, top-right, bottom-right, bottom-left; border widths and colours run top,
 // right, bottom, left; colours are RRGGBBAA. Entry 0 of the clip table is the whole surface and
 // is not listed.
+//
+// A text's effect (`ui::TextEffect`) is written only where it is not the default, before the
+// quoted text: `outline=W RRGGBBAA` when its outline's width or colour is not 0, and `glow=R
+// RRGGBBAA at=X,Y` (radius, colour, offset, y down) when anything of its glow is not 0. The
+// lengths are floats, written as radii are. A text with no effect is written as it always was.
 
 use std::{fmt}
 
@@ -171,9 +177,10 @@ namespace ui_rec {
                     write_number{ v = uv.u0, _ }, write_number{ v = uv.v0, _ }, write_number{ v = uv.u1, _ }, write_number{ v = uv.v1, _ },
                     write_color{ color = tint, _ }, quarter, write_number{ v = angle, _ }, write_corners{ c = radius, _ }, name_blend{ blend }, clip) }
             }
-            text{ font, size, x, y, text, color, clip } => {
-                write_fmt{ &sink, text = @fmt("text {},{} font={} size={} {} clip={} {}\n", x, y, font.index,
-                    size, write_color{ color, _ }, clip, write_quoted{ s = ui::draw::get_text{ list = list.*, span = text }, _ }) }
+            text{ font, size, x, y, text, color, clip, effect } => {
+                write_fmt{ &sink, text = @fmt("text {},{} font={} size={} {} clip={} ", x, y, font.index, size, write_color{ color, _ }, clip) }
+                write_effect{ &sink, effect }
+                write_fmt{ &sink, text = @fmt("{}\n", write_quoted{ s = ui::draw::get_text{ list = list.*, span = text }, _ }) }
             }
             line{ x0, y0, x1, y1, width, color, cap, clip } => {
                 write_fmt{ &sink, text = @fmt("line {},{} {},{} width={} cap={} {} clip={}\n", write_number{ v = x0, _ }, write_number{ v = y0, _ },
@@ -182,6 +189,18 @@ namespace ui_rec {
             host{ slot, rect } => {
                 write_fmt{ &sink, text = @fmt("host {} {}\n", slot, write_rect{ rect, _ }) }
             }
+        }
+    }
+
+    // A text's effect, each part only where it is not the default, each followed by a space.
+    fn write_effect { mut sink: Sink, effect: ui::TextEffect } {
+        let none = ui::TextEffect{ .. }
+        if effect.outline != none.outline or effect.outline_color != none.outline_color {
+            write_fmt{ &sink, text = @fmt("outline={} {} ", write_number{ v = effect.outline, _ }, write_color{ color = effect.outline_color, _ }) }
+        }
+        if effect.glow != none.glow or effect.glow_color != none.glow_color or effect.glow_x != none.glow_x or effect.glow_y != none.glow_y {
+            write_fmt{ &sink, text = @fmt("glow={} {} at={},{} ", write_number{ v = effect.glow, _ }, write_color{ color = effect.glow_color, _ },
+                write_number{ v = effect.glow_x, _ }, write_number{ v = effect.glow_y, _ }) }
         }
     }
 

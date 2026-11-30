@@ -1,0 +1,373 @@
+// The distance-field faces of ui_fonts (plan section 2.7, "Distance fields"): a face added with
+// add_sdf_face_file rasterises each glyph once, at SdfOpts.pixels, as FreeType's signed distance
+// field, names that one sized face for the glyph at every text size, and is shaped and measured
+// exactly as the same file added as a coverage face. The faces are UI_FONT's (main.ctx).
+//
+// Checks: a bar's field is a distance field (inside above the midpoint, outside below, monotone
+// across its edges, and within FIELD_TOLERANCE pixels of the distances the coverage bitmap's edges
+// give); one glyph at several sizes is one sized face, one raster and one atlas entry; advances,
+// offsets, clusters, line metrics and measured widths equal the coverage face's at every size,
+// and the ink's edges lie within INK_TOLERANCE pixels of the coverage glyph's (hinted) edges; a
+// size or spread out of range is refused, leaving nothing behind.
+
+use std::{Fs, Io, Mem, Proc, Test, arena, math as libm, test, io}
+
+// How far a field's distances may be from the ones the coverage bitmap's edges give, in pixels of
+// the field's size. Measured on Segoe UI's 'I' at 64 pixels: at most 0.25, a mean of 0.02
+// (FreeType hints the coverage glyph's horizontal edges onto the grid, the field's outline is
+// unhinted, and the field is 8 bits over 16 pixels each side, an eighth of a pixel a level).
+const FIELD_TOLERANCE: f32 = 0.5
+// How far the ink's edges of a field drawn at 48 pixels may be from the coverage glyph's at 48,
+// in pixels. Measured on Segoe UI's 'H': at most 0.41, the coverage glyph's top hinted onto a row.
+const INK_TOLERANCE: f32 = 0.75
+
+// The face the SDF tests use: UI_FONT added as a distance field, with the default options.
+fn add_sdf_latin { mut t: Test, mut fs: Fs, mut proc: Proc, mut lib: ui_fonts::Library } -> !ui_fonts::Face {
+    let path = ui_check::get_latin_font{ &t, &fs, &proc }
+    return try ui_fonts::add_sdf_face_file{ &lib, path, index = 0, sdf = ui_fonts::SdfOpts{ .. } }
+}
+
+// One glyph of `text` rasterised into `pixels`: its shaped glyph, then its bitmap.
+struct Raster { glyph: ui::Shaped, bitmap: ui::GlyphBitmap, ok: bool }
+
+fn rasterize_first { provider: ui::TextProvider, face: ui_fonts::Face, pixels: u32, text: []u8, buffer: []mut u8 } -> Raster {
+    let mut out: [8]ui::Shaped
+    let n = provider.shape{ state = provider.state, handle = face.id, pixels, text, out = out[..] }
+    let mut bitmap = ui::GlyphBitmap{ pixels = buffer, width = 0, height = 0, left = 0, top = 0, .. }
+    if n == 0 { return Raster{ glyph = ui::Shaped{ .. }, bitmap, ok = false } }
+    let ok = provider.rasterize{ state = provider.state, face = out[0].face, glyph = out[0].glyph, out = &bitmap }
+    return Raster{ glyph = out[0], bitmap, ok }
+}
+
+fn get_texel { b: ui::GlyphBitmap, x: u32, y: u32 } -> f32 {
+    return @as(f32, b.pixels[@as(usize, y * b.width + x)])
+}
+
+// A field's texel as a signed distance in pixels of the field's size, positive inside.
+fn to_distance { b: ui::GlyphBitmap, x: u32, y: u32 } -> f32 {
+    return (get_texel{ b, x, y } - 128.0) / 128.0 * b.spread
+}
+
+// The edges of a coverage bitmap's ink along row `y`, in pixels from the pen (the left edge of
+// the first inked pixel moved in by what it lacks, the right edge of the last moved out by what
+// it has); null for a row with no ink.
+struct Span { lo: f32, hi: f32 }
+
+fn find_coverage_row { b: ui::GlyphBitmap, y: u32 } -> ?Span {
+    let mut first: ?u32 = null
+    let mut last: u32 = 0
+    for x in 0..b.width {
+        if get_texel{ b, x, y } > 0.0 {
+            if first == null { first = x }
+            last = x
+        }
+    }
+    let lo = first ifnull { return null }
+    let left = @as(f32, b.left)
+    return Span{ lo = left + @as(f32, lo) + 1.0 - get_texel{ b, x = lo, y } / 255.0, hi = left + @as(f32, last) + get_texel{ b, x = last, y } / 255.0 }
+}
+
+// The same along column `x`, as heights above the baseline: `hi` the top edge, `lo` the bottom.
+fn find_coverage_column { b: ui::GlyphBitmap, x: u32 } -> ?Span {
+    let mut first: ?u32 = null
+    let mut last: u32 = 0
+    for y in 0..b.height {
+        if get_texel{ b, x, y } > 0.0 {
+            if first == null { first = y }
+            last = y
+        }
+    }
+    let top_row = first ifnull { return null }
+    let top = @as(f32, b.top)
+    return Span{ hi = top - @as(f32, top_row) - 1.0 + get_texel{ b, x, y = top_row } / 255.0, lo = top - @as(f32, last) - get_texel{ b, x, y = last } / 255.0 }
+}
+
+// Where a field crosses its midpoint (the outline) between texel centres a and b, as a fraction
+// of the way from a to b.
+fn cross { a: f32, b: f32 } -> f32 {
+    if b == a { return 0.5 }
+    return (128.0 - a) / (b - a)
+}
+
+// The outline's crossings of a field along row `y`, in pixels of the field's size from the pen:
+// the first rise above the midpoint and the last fall below it. Null when the row has no ink.
+fn find_field_row { b: ui::GlyphBitmap, y: u32 } -> ?Span {
+    let mut lo: ?f32 = null
+    let mut hi: f32 = 0.0
+    for x in 1..b.width {
+        let a = get_texel{ b, x = x - 1, y }
+        let c = get_texel{ b, x, y }
+        let at = @as(f32, b.left) + @as(f32, x) - 0.5 + cross{ a, b = c }
+        if a < 128.0 and c >= 128.0 and lo == null { lo = at }
+        if a >= 128.0 and c < 128.0 { hi = at }
+    }
+    let first = lo ifnull { return null }
+    return Span{ lo = first, hi }
+}
+
+// The same along column `x`, as heights above the baseline.
+fn find_field_column { b: ui::GlyphBitmap, x: u32 } -> ?Span {
+    let mut hi: ?f32 = null
+    let mut lo: f32 = 0.0
+    for y in 1..b.height {
+        let a = get_texel{ b, x, y = y - 1 }
+        let c = get_texel{ b, x, y }
+        let at = @as(f32, b.top) - (@as(f32, y) - 0.5 + cross{ a, b = c })
+        if a < 128.0 and c >= 128.0 and hi == null { hi = at }
+        if a >= 128.0 and c < 128.0 { lo = at }
+    }
+    let top = hi ifnull { return null }
+    return Span{ lo, hi = top }
+}
+
+// The signed distance from (x, y) to the rectangle [x0, x1] by [y0, y1], positive inside.
+fn measure_box_distance { x: f32, y: f32, x0: f32, x1: f32, y0: f32, y1: f32 } -> f32 {
+    let dx = ui::pick_max_f32{ a = x0 - x, b = x - x1 }
+    let dy = ui::pick_max_f32{ a = y0 - y, b = y - y1 }
+    if dx <= 0.0 and dy <= 0.0 { return -ui::pick_max_f32{ a = dx, b = dy } }
+    let ox = ui::pick_max_f32{ a = dx, b = 0.0 }
+    let oy = ui::pick_max_f32{ a = dy, b = 0.0 }
+    return -libm::sqrtf{ x = ox * ox + oy * oy }
+}
+
+// The field of 'I', a plain bar in a sans-serif face, against the distances to the bar the
+// coverage glyph's edges give. Catches: a coverage bitmap handed back as a field (its distances
+// are a pixel at most, the comparison is off by up to the spread), a field whose spread is not
+// the one asked for (distances scaled wrong), bearings not moved by the spread (the bar lands
+// `spread` pixels off), a field with its sign flipped (inside below the midpoint).
+#test
+fn rasterises_a_bar_as_a_distance_field { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    let cover = try add_latin{ &t, &fs, &proc, &lib }
+    let field = try add_sdf_latin{ &t, &fs, &proc, &lib }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    let mut cover_pixels: [65536]u8
+    let mut field_pixels: [65536]u8
+    let c = rasterize_first{ provider, face = cover, pixels = 64, text = "I", buffer = cover_pixels[..] }
+    let f = rasterize_first{ provider, face = field, pixels = 64, text = "I", buffer = field_pixels[..] }
+    io::print_fmt{ &io, text = @fmt("'I' at 64: coverage {}x{} left {} top {}; field {}x{} left {} top {}, made at {} spread {}\n",
+        c.bitmap.width, c.bitmap.height, c.bitmap.left, c.bitmap.top, f.bitmap.width, f.bitmap.height, f.bitmap.left, f.bitmap.top,
+        f.bitmap.field, write_number{ v = f.bitmap.spread, _ }) }
+    // both rasterise; the field says it is one, made at 64 pixels with a spread of 16
+    @require(&t, c.ok and f.ok and c.bitmap.field == 0 and f.bitmap.field == 64 and f.bitmap.spread == 16.0)
+    // the field is the bar and the spread round it on every side
+    @expect(&t, f.bitmap.width == c.bitmap.width + 32 and f.bitmap.height >= c.bitmap.height + 31 and f.bitmap.height <= c.bitmap.height + 33)
+    // The bar from the coverage bitmap: its left and right edges on its middle row, its top and
+    // bottom on its middle column, in pixels from the pen and up from the baseline.
+    let mid_row = c.bitmap.height / 2
+    let mid_column = c.bitmap.width / 2
+    let across = find_coverage_row{ b = c.bitmap, y = mid_row } ifnull { return ui_check::refused }
+    let up = find_coverage_column{ b = c.bitmap, x = mid_column } ifnull { return ui_check::refused }
+    // A bar is the same on every row: else the face's 'I' is not one, and the test cannot use it.
+    let mut plain = true
+    for y in 1..c.bitmap.height - 1 {
+        let row = find_coverage_row{ b = c.bitmap, y } ifnull { Span{ lo = 0.0, hi = 0.0 } }
+        if libm::fabsf{ x = row.lo - across.lo } > 0.02 or libm::fabsf{ x = row.hi - across.hi } > 0.02 { plain = false }
+    }
+    if not plain {
+        test::skip{ &t, why = "UI_FONT's 'I' is not a plain bar" }
+        return
+    }
+    // Every texel the field holds unclamped against the distance to that bar.
+    let b = f.bitmap
+    let mut worst: f32 = 0.0
+    let mut sum: f32 = 0.0
+    let mut count: u32 = 0
+    for y in 0..b.height {
+        for x in 0..b.width {
+            let d = to_distance{ b, x, y }
+            if libm::fabsf{ x = d } > b.spread - 1.0 { continue }
+            let px = @as(f32, b.left) + @as(f32, x) + 0.5
+            let py = @as(f32, b.top) - @as(f32, y) - 0.5
+            let want = measure_box_distance{ x = px, y = py, x0 = across.lo, x1 = across.hi, y0 = up.lo, y1 = up.hi }
+            let error = libm::fabsf{ x = d - want }
+            worst = ui::pick_max_f32{ a = worst, b = error }
+            sum = sum + error
+            count = count + 1
+        }
+    }
+    io::print_fmt{ &io, text = @fmt("'I' field against the coverage bar ({},{} to {},{}): {} texels, mean error {} px, worst {} px\n",
+        write_number{ v = across.lo, _ }, write_number{ v = up.lo, _ }, write_number{ v = across.hi, _ }, write_number{ v = up.hi, _ },
+        count, write_number{ v = sum / @as(f32, ui::pick_max_u32{ a = count, b = 1 }), _ }, write_number{ v = worst, _ }) }
+    // the field's distances are the bar's, within the tolerance, over most of the bitmap
+    @expect(&t, count > b.width * b.height / 2 and worst <= FIELD_TOLERANCE)
+    // inside the bar above the midpoint, outside below: the centre and a corner
+    @expect(&t, get_texel{ b, x = b.width / 2, y = b.height / 2 } > 128.0 and get_texel{ b, x = 0, y = 0 } < 128.0)
+    // Across the middle row: rising to the centre, falling after it, through the midpoint once each way.
+    let row = b.height / 2
+    let mut rising = true
+    let mut falling = true
+    for x in 1..b.width {
+        let a = get_texel{ b, x = x - 1, y = row }
+        let next = get_texel{ b, x, y = row }
+        if x <= b.width / 2 and next < a { rising = false }
+        if x > b.width / 2 + 1 and next > a { falling = false }
+    }
+    // the field is monotone across the bar's edges
+    @expect(&t, rising and falling)
+    let mut blank_pixels: [256]u8
+    let space = rasterize_first{ provider, face = field, pixels = 64, text = " ", buffer = blank_pixels[..] }
+    // a space in a field face rasterises to no ink, and true, as in a coverage face
+    @expect(&t, space.ok and space.bitmap.width == 0 and space.bitmap.height == 0)
+}
+
+// One glyph at many sizes is one field. Catches: a provider that names the sized face of each
+// text size (a field a size: five rasters and five entries), and a staged level that keys the
+// cache by the text's size.
+#test
+fn makes_one_field_a_glyph_for_every_size { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    let cover = try add_latin{ &t, &fs, &proc, &lib }
+    let field = try add_sdf_latin{ &t, &fs, &proc, &lib }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    let sizes: [5]u32 = [13, 16, 24, 48, 96]
+    let mut first: [4]ui::Shaped
+    let base = shape{ provider, face = field, pixels = 64, text = "Ag", out = first[..] }
+    @require(&t, base.len == 2)
+    let mut same = true
+    let mut cover_faces: [5]u32
+    for size at i in sizes {
+        let mut out: [4]ui::Shaped
+        let got = shape{ provider, face = field, pixels = size, text = "Ag", out = out[..] }
+        if got.len != 2 or got[0].face != base[0].face or got[1].face != base[1].face { same = false }
+        let mut covered: [4]ui::Shaped
+        let c = shape{ provider, face = cover, pixels = size, text = "Ag", out = covered[..] }
+        cover_faces[i] = if c.len > 0 { c[0].face } else { 0 }
+    }
+    // the field face's glyphs name one sized face at every size: the one at its field's size
+    @expect(&t, same)
+    // the coverage face's name one a size (the check above can fail)
+    @expect(&t, cover_faces[0] != cover_faces[1] and cover_faces[3] != cover_faces[4])
+
+    let mut list = try ui::draw::make{ realloc = arena::alloc, &heap, cmds = 64, text = 4096, clips = 4, fonts = 4 }
+    ui::draw::reset{ &list, width = 640, height = 400 }
+    let def = ui_fonts::describe_face{ lib, face = field } ifnull { return ui_fonts::closed }
+    let font = ui::draw::add_font{ &list, font = def } ifnull { return ui_fonts::closed }
+    let mut y: i32 = 0
+    for size in sizes {
+        ui::draw::add_text{ &list, font, size = @as(i32, size), x = 4, y, text = "Ag", color = ui::Color{ r = 255, g = 255, b = 255, .. }, clip = 0 }
+        y = y + @as(i32, size)
+    }
+    let mut staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{
+        rects = 64, glyphs = 1024, images = 16, shapes = 16, draws = 64, passes = 2,
+        atlas_width = 512, atlas_height = 256, atlas_max_height = 1024, glyph_cache = 512, raster_bytes = 65536 } }
+    let fields = lib.stats.fields
+    ui_stage::stage{ out = &staged, list = &list, provider }
+    io::print_fmt{ &io, text = @fmt("'Ag' at 5 sizes: {} glyphs staged, {} cache entries, {} fields rasterised\n",
+        staged.glyph_count, staged.cache_used, lib.stats.fields - fields) }
+    // ten glyphs staged from two fields, rasterised once each and cached once each
+    @expect(&t, staged.dropped == 0 and staged.glyph_count == 10 and staged.cache_used == 2 and lib.stats.fields == fields + 2)
+    // every staged glyph is a field, scaled: the 96 pixel 'A' is six times the 16 pixel one
+    let a16 = staged.glyphs[2]
+    let a96 = staged.glyphs[8]
+    @expect(&t, a16.field > 0.0 and a96.field > 0.0 and is_near{ a = a96.w, b = a16.w * 6.0 } and is_near{ a = a96.field, b = a16.field * 6.0 })
+}
+
+fn is_near { a: f32, b: f32 } -> bool {
+    return libm::fabsf{ x = a - b } < 0.01
+}
+
+// A field face is shaped and measured as its coverage face. Catches: a field face shaped at its
+// field's size and scaled (advances off by the rounding of 26.6 units at another scale, and
+// metrics rounded at 64 pixels), and a field whose bearings or scale put the ink elsewhere than
+// the coverage glyph's.
+#test
+fn measures_a_field_face_as_its_coverage_face { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    let cover = try add_latin{ &t, &fs, &proc, &lib }
+    let field = try add_sdf_latin{ &t, &fs, &proc, &lib }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    let mut by_cover = try make_measure{ &heap, lib, face = cover }
+    let mut by_field = try make_measure{ &heap, lib, face = field }
+    let text = "Quest complete: AVATAR, office, Wa 0123"
+    let sizes: [6]u32 = [11, 13, 16, 24, 48, 96]
+    let mut same = true
+    for size in sizes {
+        let mut a: [64]ui::Shaped
+        let mut b: [64]ui::Shaped
+        let x = shape{ provider, face = cover, pixels = size, text, out = a[..] }
+        let y = shape{ provider, face = field, pixels = size, text, out = b[..] }
+        if x.len != y.len { same = false }
+        for g at i in x {
+            if i < y.len {
+                let h = y[i]
+                if g.glyph != h.glyph or g.x_advance != h.x_advance or g.x_offset != h.x_offset or g.y_offset != h.y_offset or g.cluster != h.cluster { same = false }
+            }
+        }
+        let m = provider.metrics{ state = provider.state, handle = cover.id, pixels = size }
+        let n = provider.metrics{ state = provider.state, handle = field.id, pixels = size }
+        if m.height != n.height or m.ascent != n.ascent { same = false }
+        let size_i = @as(i32, size)
+        if measure{ m = &by_cover, provider, size = size_i, text } != measure{ m = &by_field, provider, size = size_i, text } { same = false }
+    }
+    // glyphs, advances, offsets, clusters, line metrics and measured widths are the coverage face's at every size
+    @expect(&t, same)
+
+    // Where the ink is: 'H' at 48 pixels, its outer edges across a row of its stems and its top
+    // and bottom along its left stem, coverage against the field scaled from 64 to 48.
+    let mut cover_pixels: [65536]u8
+    let mut field_pixels: [65536]u8
+    let c = rasterize_first{ provider, face = cover, pixels = 48, text = "H", buffer = cover_pixels[..] }
+    let f = rasterize_first{ provider, face = field, pixels = 48, text = "H", buffer = field_pixels[..] }
+    @require(&t, c.ok and f.ok and f.bitmap.field == 64)
+    let k: f32 = 48.0 / 64.0
+    // A row a quarter of the way up and a column a little in from the left edge, in each bitmap.
+    let cover_row = c.bitmap.height * 3 / 4
+    let height_px = @as(f32, c.bitmap.top) - @as(f32, cover_row) - 0.5
+    let field_row = @as(u32, libm::roundf{ x = @as(f32, f.bitmap.top) - height_px / k - 0.5 })
+    let cover_across = find_coverage_row{ b = c.bitmap, y = cover_row } ifnull { return ui_check::refused }
+    let field_across = find_field_row{ b = f.bitmap, y = field_row } ifnull { return ui_check::refused }
+    let cover_column = @as(u32, ui::pick_max_f32{ a = cover_across.lo - @as(f32, c.bitmap.left) + 2.0, b = 0.0 })
+    let at_x = @as(f32, c.bitmap.left) + @as(f32, cover_column) + 0.5
+    let field_column = @as(u32, libm::roundf{ x = at_x / k - @as(f32, f.bitmap.left) - 0.5 })
+    let cover_up = find_coverage_column{ b = c.bitmap, x = cover_column } ifnull { return ui_check::refused }
+    let field_up = find_field_column{ b = f.bitmap, x = field_column } ifnull { return ui_check::refused }
+    let dl = libm::fabsf{ x = field_across.lo * k - cover_across.lo }
+    let dr = libm::fabsf{ x = field_across.hi * k - cover_across.hi }
+    let dt = libm::fabsf{ x = field_up.hi * k - cover_up.hi }
+    let db = libm::fabsf{ x = field_up.lo * k - cover_up.lo }
+    io::print_fmt{ &io, text = @fmt("'H' at 48: ink left {} / {}, right {} / {}, top {} / {}, bottom {} / {} (coverage / field)\n",
+        write_number{ v = cover_across.lo, _ }, write_number{ v = field_across.lo * k, _ }, write_number{ v = cover_across.hi, _ }, write_number{ v = field_across.hi * k, _ },
+        write_number{ v = cover_up.hi, _ }, write_number{ v = field_up.hi * k, _ }, write_number{ v = cover_up.lo, _ }, write_number{ v = field_up.lo * k, _ }) }
+    // the field's ink edges are the coverage glyph's, to within what hinting moves an edge
+    @expect(&t, dl <= INK_TOLERANCE and dr <= INK_TOLERANCE and dt <= INK_TOLERANCE and db <= INK_TOLERANCE)
+}
+
+// Options out of range are refused, with nothing left behind; a field face is told from a
+// coverage face. Catches: an add that keeps the face when the options are bad.
+#test
+fn refuses_field_options_out_of_range { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    let path = ui_check::get_latin_font{ &t, &fs, &proc }
+    let live = lib.live
+    let small = is_bad_field{ &lib, path, sdf = ui_fonts::SdfOpts{ pixels = 4, .. }, pixels = 4, spread = 16 }
+    let wide = is_bad_field{ &lib, path, sdf = ui_fonts::SdfOpts{ spread = 33, .. }, pixels = 64, spread = 33 }
+    let thin = is_bad_field{ &lib, path, sdf = ui_fonts::SdfOpts{ spread = 1, .. }, pixels = 64, spread = 1 }
+    // a field size below 8, a spread past 32 or below 2 is refused with bad_field
+    @expect(&t, small and wide and thin)
+    // and leaves no FreeType or HarfBuzz object behind
+    @expect(&t, lib.live == live)
+    let cover = try ui_fonts::add_face_file{ &lib, path, index = 0 }
+    let field = try ui_fonts::add_sdf_face_file{ &lib, path, index = 0, sdf = ui_fonts::SdfOpts{ pixels = 32, spread = 4 } }
+    // a field face is one, a coverage face is not
+    @expect(&t, ui_fonts::is_sdf_face{ lib, face = field } and not ui_fonts::is_sdf_face{ lib, face = cover })
+    ui_fonts::close{ &lib }
+    // closing releases the field face's objects as any face's
+    @expect(&t, lib.live.ft_faces == 0 and lib.live.ft_sizes == 0 and lib.live.hb_blobs == 0)
+}
+
+// Whether adding the face with `sdf` fails with bad_field naming `pixels` and `spread`.
+fn is_bad_field { mut lib: ui_fonts::Library, path: []u8, sdf: ui_fonts::SdfOpts, pixels: u32, spread: u32 } -> bool {
+    let face = ui_fonts::add_sdf_face_file{ &lib, path, index = 0, sdf } iferr err{ error } {
+        match error {
+            ui_fonts::bad_field{ pixels = p, spread = s } => { return p == pixels and s == spread }
+            else => { return false }
+        }
+    }
+    ui_fonts::release_face{ &lib, face }
+    return false
+}
