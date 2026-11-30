@@ -147,6 +147,14 @@ namespace app {
             render::destroy{ &r }
             return error
         }
+        // Every glyph the HUD can show, rasterised now at the output's size (gui::warm_glyphs), so no
+        // frame in play pays for one; a resize warms the new size at its first frame.
+        let out_size = render::output_size{ r }
+        gui::warm_glyphs{ screen, &clock, width = out_size.width, height = out_size.height }
+        let warmth = screen.warmth
+        io::print_fmt{ &io, text = @fmt("slice: UI glyphs warmed at {}x{}: {} coverage in {:.1} ms, {} distance fields in {:.1} ms; atlas {}x{}, {} rows used\n",
+            out_size.width, out_size.height, warmth.coverage, @as(f64, warmth.coverage_ns) / 1000000.0, warmth.fields, @as(f64, warmth.fields_ns) / 1000000.0,
+            screen.staged.atlas.width, screen.staged.atlas.height, gui::find_atlas_rows{ screen = screen.* }) }
         let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &threads, screen, &world, &sync, &trace, &run, &r, &h, opts, set, manifests, &scratch, &frames, t_start }
         render::destroy{ &r }
         let v = render::count_validation_errors{ r }
@@ -497,8 +505,9 @@ namespace app {
     fn print_ui_cost { mut io: Io, cost: gui::Cost } {
         if cost.frames == 0 { return }
         let n = @as(f64, cost.frames)
-        io::print_fmt{ &io, text = @fmt("slice: UI CPU ms per frame: build {:.4} (widgets, layout, emit), stage {:.4}; {} shapes, {} glyphs\n",
-            @as(f64, cost.build_ns) / n / 1000000.0, @as(f64, cost.stage_ns) / n / 1000000.0, cost.shapes / cost.frames, cost.glyphs / cost.frames) }
+        io::print_fmt{ &io, text = @fmt("slice: UI CPU ms per frame: build {:.4} (widgets, layout, emit), stage {:.4}; {} shapes, {} glyphs; atlas {}x{}, {} growths, {} glyphs rasterised after the start, {} dropped\n",
+            @as(f64, cost.build_ns) / n / 1000000.0, @as(f64, cost.stage_ns) / n / 1000000.0, cost.shapes / cost.frames, cost.glyphs / cost.frames,
+            cost.atlas_width, cost.atlas_height, cost.growths, cost.late, cost.dropped) }
     }
 
     // One line: each pass's average GPU time over the frames counted, the whole frame's last.

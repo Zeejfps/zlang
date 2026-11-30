@@ -147,7 +147,18 @@ its glow; shaped and measured as the coverage face is, it registers with the tex
 1080 lines, 0 px across and 0.3 to 0.5 px lower (the coverage glyphs are hinted onto the grid),
 under a blur of 1.35 px. The field reaches 16 x size / 64 px (5 px at 13 units, 1080 lines), the
 shadow's offset and blur need 2.9. Drawn all in the field face instead, the letters are softer;
-the pair is kept. The location title was looked at both ways at 1080 lines (twice-drawn coverage, and the
+the pair is kept.
+
+**Warm glyphs.** No frame in play rasterises a glyph: `warm_glyphs` stages every ordered pair of printable
+ASCII characters (the content's texts and the HUD's are ASCII; a pair makes the ligatures and the
+contextual alternates, `f.t` in "Shift") in each font at each size hud.ctx draws it at, once at start-up (app/run.ctx, after the renderer is made, at the
+output's size) and again at the first frame of a new output height. Measured: 801 coverage glyphs
+in 8 ms and 203 distance fields in 1.86 s, at 1080 and at 1440 lines. FreeType's `sdf` renderer
+costs about 10 ms a glyph for the title field (64 pixels, spread 16) and 5 ms for the shadow's (32,
+spread 8: `SHADOW_FIELD`, its reach the default's at the sizes it draws). The atlas starts at
+1024 x 2048 (it never grows) and the cache has 8192 slots; the warmed set takes 798 rows at 1080
+lines, 881 at 1440. The window's `slice: UI CPU ms per frame` line ends with the atlas's size, its
+growths, the glyphs rasterised after the start and the glyphs dropped: 0, 0 and 0 in play. The location title was looked at both ways at 1080 lines (twice-drawn coverage, and the
 field with the soft shadow): both read over sky and cliff; the field's is kept, as STYLE.md asks.
 
 ### Motion
