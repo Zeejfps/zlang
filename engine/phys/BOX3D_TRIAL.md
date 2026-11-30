@@ -87,7 +87,8 @@ No dealbreaker: stay on Box3D. The cost found: one local patch for seamless terr
 - 200 colliding bodies piled on hills, 300 ticks: the state hash is the same run to run, and the same with 1, 4 and 8 workers (Box3D's own scheduler and threads, `workerCount`).
 - Built with `-ffp-contract=off` (as Box3D's CMake does) so gcc never fuses multiply-adds.
 - 4 workers: 0.115 ms a tick, 1 worker 0.26 ms.
-- **Verdict: as advertised. Not a dealbreaker.** Cross-platform (Linux, macOS ARM) is untested here: no other machine.
+- Linux (Debian 13, gcc 14.2, 2026-11-29): `determinism.*` passes; the state hash is `814f265e8262eff5` with 1, 4 and 8 workers. The Windows run's hash wasn't recorded, so the two are yet to be compared.
+- **Verdict: as advertised. Not a dealbreaker.** Across platforms it is unchecked: the Windows hash is still to compare against Linux's, and macOS ARM has no run.
 
 ## Events
 - **Box3D has:** contact begin/end (opt-in per shape) and hit events (approach speed over a threshold, with point and normal); sensor begin/end (opt-in on the sensor and on each visitor; visitors must be convex; computed at the end of the step); body move events (every body the step moved, with a fell-asleep flag); joint events (force or torque over a threshold).
@@ -102,4 +103,4 @@ No dealbreaker: stay on Box3D. The cost found: one local patch for seamless terr
 
 ## Open questions
 - Carry the seam patch, or build one physics field per block of resident cells?
-- Determinism across platforms: needs a Linux and an Apple Silicon run of `determinism.*` with the hashes compared.
+- Determinism across platforms: Linux's hash is recorded (Determinism, above); needs the Windows hash compared against it, and an Apple Silicon run.

@@ -58,4 +58,4 @@ Box3D (namespace `b3`) and the physics seam the game calls (namespace `phys`). T
 - **Seamless fields assume flat ground past a border.** On curved ground a body rolling across a seam gets about twice the vertical jolt of an interior grid line (0.16 vs 0.09 m/s a tick); unpatched it is 0.32 (BOX3D_TRIAL.md).
 - **`shift_origin` changes float rounding,** so a shifted run differs slightly from an unshifted one (resting bodies by < 1 mm). It is deterministic itself: replays shift at the same tick.
 - **A resting body reads about −0.12 m/s vertical velocity** (Box3D's soft contacts): don't take a small negative `vz` to mean falling; use contacts or `Character.grounded`.
-- **Determinism is checked on one Windows machine.** Box3D claims it across platforms; checking needs a Linux and an Apple Silicon run of the trial's `determinism.*` hashes.
+- **Determinism is checked within one machine,** on Windows and on Linux (Linux's hash is in BOX3D_TRIAL.md). Box3D claims it across platforms; checking needs the Windows hash compared against Linux's, and an Apple Silicon run.
