@@ -11,7 +11,7 @@ Most important first, over the whole log.
 1. **424, 428, 462, 413, 378, 456 (139, 265 again)**: once the world streamed, settled shots stopped being pixel-identical from run to run. One cause was a write-after-write race in the renderer's upload pass that only synchronization validation could see (plain validation was clean); a residual of up to 19 levels on 0.27 % of pixels is still not found. Tables a shader reads must be ordered by content, never by arrival, and tests need sync validation.
 2. **463, 465 (388, 436 again)**: the first person to play the living world by hand, at 1920x1080, saw the terrain flicker between high and low detail all the time, and the start take 28 s: every streaming test had run at 1280x720, where the view's held set filled its budget exactly. The selection split a node only when its children were resident but the view held only what it drew, so the nodes it split through were evicted and reloaded, 82 000 times on a 3-minute tour. Tests must run at the sizes people play at, and a budget needs room to spare that a test measures.
 3. **452, 390, 394**: "wire streaming into the view" was one brief; three agents ran out of context on it (one resumed with a full context died without a report). Narrow briefs with one proof file and a written hand-over fixed it, two hours late.
-4. **470, 504**: the UI transition's first half tested UI steps by walking the world: briefs asked for the suite's lines, the playthrough and "the whole of run_all.sh", the baseline scripts walked to Mara, and one agent ran the world tests for a HUD port. The user stopped it twice in an hour, the second time by killing the runs. The rules that followed (short scripts that start at the spot, one short windowed check a step, the suite once at the end) cut a step's checks from tens of minutes to about a minute and lost nothing.
+4. **470, 504, 514**: the UI transition's first half tested UI steps by walking the world: briefs asked for the suite's lines, the playthrough and "the whole of run_all.sh", the baseline scripts walked to Mara, and one agent ran the world tests for a HUD port. The user stopped it twice in an hour, the second time by killing the runs. The rules that followed (short scripts that start at the spot, one short windowed check a step, the suite once at the end) cut a step's checks from tens of minutes to about a minute and lost nothing. One thing the short checks did not time: a distance-field glyph costs 10 ms to rasterise, and the first frame showing a text paid for it (107 ms at the start) until the pacing run at the end found it; glyphs are now warmed and cached as derived data.
 5. **483 to 490, 501, 505 to 509 (`ui/` met its first game)**: the library was complete for tools and lacked what a HUD needs: an anchor by any corner, a shadow for small text, line height and letter spacing, alignment by the letters, a framed button with content, a crossfade between frames, a public word on whether a text was cut. Each was worked around in `engine/slice/ui`; the list is the library's next work.
 6. **453 (272 again), 355, 359, 377, 435, 447, 454, 458**: every agent built in one checkout: half-edited files broke others' builds, content changed between the two halves of a comparison, a shader rebuild killed running games (two hung unkillable), an agent killed others' runs by image name, and windowed timings were measured under three other programs' GPU load. Wants a worktree and a derived cache per agent, and a lock for timed runs.
 7. **448, 392, 450**: the last streaming hitches were not streaming: one `vkAllocateMemory` per texture stalled a frame for 20 to 34 ms, and a big mesh was placed on the frame thread. The view's trace had to name each frame's slowest renderer call before anyone found them.
@@ -3403,7 +3403,7 @@ Topic-file entries up to these numbers are merged; append later ones as new numb
 
 # The UI transition (2026-11-30)
 
-The game's HUD moved onto `ui/` (UI_STATUS.md). Entries 469 to 512; sources are `friction/ui_*.md`.
+The game's HUD moved onto `ui/` (UI_STATUS.md). Entries 469 to 517; sources are `friction/ui_*.md`.
 
 ## 469. The worktree the manager's brief named did not exist
 - **Area:** process.
@@ -3712,3 +3712,38 @@ The game's HUD moved onto `ui/` (UI_STATUS.md). Entries 469 to 512; sources are 
 - **Fix or workaround:** as said.
 - **Suggested real fix:** a small `ui_art` package beside `ui/fonts` (not in `ui/core`, which stays file-free).
 - Source: ui_style.md.
+
+## 513. Small text needs a second face for a soft shadow, and every feature set is another font
+- **Area:** `ui/` fonts and effects.
+- **What happened:** an effect is a distance-field face's only, and body text is sharpest as coverage: the game adds the body face again as a field and draws labels twice (the field copy with a clear fill and its glow as the shadow, the coverage text over it; they register to 0 px across and 0.3 to 0.5 px down). Lining figures on key caps and tabular figures on the clock are further fonts: the game's font table went from 4 to 8 of 8 slots.
+- **Fix or workaround:** `gui::add_world_text`, `ui_fonts::make_font_with` a feature set.
+- **Suggested real fix:** a field twin a coverage face names for its effects; `TextStyle.features`.
+- Source: ui_style.md.
+
+## 514. A distance-field glyph costs 10 ms to rasterise, and the first frame that showed a text paid for it
+- **Area:** `ui/` fonts; the game's start.
+- **What happened:** FreeType's `sdf` renderer takes about 10 ms a glyph at 64 px with spread 16 (5 ms at 32 and 8). Once the soft shadow made every label's letters field glyphs, the first UI frame took 107 ms to build and the prompt, the dialogue and the inventory 16 to 30 ms each when they first opened. No test saw it: the shot scripts and `drive.sh` do not time frames, and the one windowed check of the restyle step was `drive.sh`'s 57 frames. The manager's pacing run at the end found it. Warming every glyph at start cost 1.86 s; the `bsdf` renderer is four times faster and made the banner's glow visibly fainter.
+- **Fix or workaround:** every glyph warmed when the Screen is made (`gui::warm_glyphs`), the fields kept as derived data (`out/derived/ui/fields.bin`, keyed by the font's bytes, the field's size and spread and the glyph; `tests/ui/cache.sh`): 1.88 s on the first run, 39 ms after; 0 glyphs rasterised in play.
+- **Suggested real fix:** `ui_fonts` owns the cache (any program with field text meets this), or fields are built offline as derived data, as PLAN says of MSDF. A restyle step's checks include the windowed pacing script.
+- Source: ui_style.md, manager.
+
+## 515. A glyph is not a character: warming by characters missed ligatures
+- **Area:** `ui/` fonts.
+- **What happened:** warming printable ASCII a character at a time still left glyphs to rasterise in play: Alegreya's `liga` makes `f.t` (in "Shift"), `f.f`, `f.l` by context.
+- **Fix or workaround:** the warm text is every ordered pair of printable ASCII.
+- **Suggested real fix:** a `ui_fonts` call that lists the glyphs a face's features can reach from a set of characters (HarfBuzz's substitute closure).
+- Source: ui_style.md.
+
+## 516. A settled shot depended on the frames before it, through the atlas's layout
+- **Area:** `ui/` staging; the shot rule.
+- **What happened:** `motion.sh`'s "settled shots" line failed after the soft shadow: the same frame differed by up to 3 levels in a few pixels when earlier frames had filled the atlas in another order. A field glyph is resampled, so where its texels lie changes the filter's rounding; coverage glyphs are copied texel for pixel.
+- **Fix or workaround:** the warm fills the atlas in one order at start.
+- **Suggested real fix:** none while every glyph is warmed. The line that caught it is the control PLAN's Testing asks for: it failed on a real change.
+- Source: ui_style.md.
+
+## 517. The baseline exe stopped running when its shader was deleted
+- **Area:** testing (272 again: one SPIR-V directory).
+- **What happened:** the exe built at the start for before-and-after numbers reads `engine/shaders/spv/` from the checkout; removing `hud.slang` removed its `hud.*.spv`, and `build.sh` deletes them again on every build. The baseline could not be run back to back with the final exe.
+- **Fix or workaround:** the two files compiled from the baseline commit's sources into the ignored folder before each baseline run.
+- **Suggested real fix:** an exe keeps its shaders beside it (copied at build, as `SDL2.dll` is), so an old build stays runnable.
+- Source: manager.
