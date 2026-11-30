@@ -1,0 +1,449 @@
+// The HUD as ui/ widgets: game::Hud's text placed where engine/slice/view/README.md's old layout
+// had it, every length in logical units (a 720th of the output's height). Each piece is a region:
+// an element out of the flow that fills the screen and aligns its content to a side, so a panel's
+// size comes from its text and the layout puts it.
+//
+//   top-left     location, clock       top-centre (25 %)  toast         top-right  quest tracker
+//   centre       crosshair, the prompt under it
+//   left         inventory (Tab)
+//   bottom       dialogue panel while talking, else the controls hint
+//   centre       the notice ("Click to play"), over everything
+//
+// Every piece is a node with a stable path and its text (README.md, Paths). Text straight over the
+// world (location, clock, hint) is drawn twice, a dark copy a unit down and right under it: the
+// old HUD's drop shadow. Why twice and not `TextEffect`'s shadow: that is drawn by a distance-field
+// face only, and the Vulkan glyph shader has no distance-field branch; and a backing panel would
+// cover more of the scene than the old HUD did.
+
+use std::slice
+
+namespace gui {
+    // ---- sizes, logical units
+
+    const MARGIN: f32 = 20.0                // from the screen's edges
+    const BODY: f32 = 18.0                  // text sizes: even, so whole pixels at 1080 lines (1.5 a unit)
+    const SMALL: f32 = 14.0
+    const TITLE: f32 = 24.0
+    const LABEL: f32 = 12.0
+    const SHADOW: f32 = 1.0                 // the drop shadow's offset
+    const KEY_WIDTH: f32 = 20.0             // a key cap at least: one digit or letter, so choices line up
+    const LINE: f32 = 1.0                   // a panel's border and a divider
+    const TOP_LINE: f32 = 2.0               // a panel's accent line on top
+    const QUEST_WIDTH: f32 = 340.0          // the objective wraps here
+    const DIALOGUE_WIDTH: f32 = 880.0       // at most; less on a narrow screen
+    const INVENTORY_WIDTH: f32 = 320.0
+    const PROMPT_BELOW: f32 = 54.0          // the prompt's top under the screen's centre
+    const TOAST_SLIDE: f32 = 12.0           // how far the toast slides down as it appears
+    const TOAST_SHARE: f32 = 0.6            // of the screen's width, at most
+
+    // The toast's fade, in ticks: in over its first 12, out over its last 45.
+    const TOAST_IN: f32 = 12.0
+    const TOAST_OUT: f32 = 45.0
+
+    // ---- colours: sRGB bytes, straight alpha (the old HUD's)
+
+    const TEXT: ui::Color = ui::Color{ r = 240, g = 234, b = 222, a = 255 }
+    const DIM: ui::Color = ui::Color{ r = 178, g = 172, b = 160, a = 255 }
+    const ACCENT: ui::Color = ui::Color{ r = 240, g = 182, b = 92, a = 255 }
+    const PANEL: ui::Color = ui::Color{ r = 14, g = 13, b = 12, a = 184 }        // 72 %
+    const INK: ui::Color = ui::Color{ r = 24, g = 18, b = 10, a = 255 }          // a key cap's letters
+    const SHADE: ui::Color = ui::Color{ r = 0, g = 0, b = 0, a = 217 }           // the drop shadow, 85 %
+    const RIM: ui::Color = ui::Color{ r = 0, g = 0, b = 0, a = 153 }             // the crosshair's, 60 %
+    const DOT: ui::Color = ui::Color{ r = 255, g = 255, b = 255, a = 230 }       // 90 %
+
+    // `c` with its alpha times `k` (0 to 1).
+    fn fade { c: ui::Color, k: f32 } -> ui::Color {
+        return ui::Color{ r = c.r, g = c.g, b = c.b, a = @round_saturate(u8, @as(f32, c.a) * @clamp(k, 0.0, 1.0)) }
+    }
+
+    // The controls hint's keys and what they do; compact (a light carried in the right hand): the
+    // first five, from the left margin, clear of it.
+    const HINT_KEYS: [7][]u8 = ["WASD", "Shift", "Space", "E", "Tab", "F5", "F9"]
+    const HINT_LABELS: [7][]u8 = ["move", "run", "jump", "use", "items", "save", "load"]
+    const HINT_TEXT: []u8 = "WASD move  Shift run  Space jump  E use  Tab items  F5 save  F9 load"
+    const HINT_COMPACT: []u8 = "WASD move  Shift run  Space jump  E use  Tab items"
+    const CHOICE_NAMES: [9][]u8 = ["choice_1", "choice_2", "choice_3", "choice_4", "choice_5", "choice_6", "choice_7", "choice_8", "choice_9"]
+
+    fn show_hud { mut ui: ui::Ui, faces: Faces, view: View } {
+        let hud = view.hud
+        let top = ui::push_id{ &ui, name = "hud" }
+        show_place{ &ui, faces, location = hud.location, clock = hud.clock }
+        show_quest{ &ui, faces, title = hud.quest_title, objective = hud.objective }
+        show_toast{ &ui, faces, view }
+        if not hud.talking {
+            show_crosshair{ &ui, on = hud.highlight != data::NONE }
+            show_prompt{ &ui, faces, text = hud.prompt }
+            show_hint{ &ui, faces, compact = view.carrying }
+        }
+        ui::end{ &ui, scope = top }
+        if hud.talking { show_dialogue{ &ui, faces, speaker = hud.speaker, line = hud.line, choices = hud.choices } }
+        if hud.inventory_open { show_inventory{ &ui, faces, lines = hud.inventory } }
+        if view.notice.len > 0 { show_notice{ &ui, faces, text = view.notice } }
+    }
+
+    // ---- the parts every piece is made of
+
+    // A region: out of the flow, the whole screen, its content aligned to a side and kept
+    // `padding` from the edges.
+    fn begin_region { mut ui: ui::Ui, align_x: ui::Align, align_y: ui::Align, padding: ui::Insets } -> ui::Scope {
+        return ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::GROW, height = ui::GROW, place = ui::Place{ .. }, padding, align_x, align_y, ..
+        } }
+    }
+
+    // A panel's look: the translucent dark fill, an accent line on top and a thin accent border.
+    fn make_panel_box { axis_gap: f32, padding: ui::Insets, width: ?ui::Size, opacity: f32 } -> ui::Box {
+        let edge = fade{ c = ACCENT, k = 0.35 }
+        return ui::Box{
+            width, padding, gap = axis_gap, fill = PANEL,
+            border = ui::SideColors{ top = fade{ c = ACCENT, k = 0.9 }, right = edge, bottom = edge, left = edge },
+            border_width = ui::Insets{ top = TOP_LINE, right = LINE, bottom = LINE, left = LINE },
+            opacity, ..
+        }
+    }
+
+    // A thin accent rule across a column.
+    fn add_divider { mut ui: ui::Ui } {
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = LINE }, fill = fade{ c = ACCENT, k = 0.3 }, ..
+        } }
+        ui::end{ &ui, scope = el }
+    }
+
+    // Room that takes what its row has spare.
+    fn add_spring { mut ui: ui::Ui } {
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = el }
+    }
+
+    // Text drawn straight over the world: a dark copy SHADOW units down and right, then the text.
+    fn add_world_text { mut ui: ui::Ui, text: []u8, style: ui::TextStyle } {
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ .. } }
+        let mut dark = style
+        dark.color = fade{ c = SHADE, k = @as(f32, (style.color ifnull TEXT).a) / 255.0 }
+        let under = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ x = SHADOW, y = SHADOW, .. }, .. } }
+        ui::add_text{ &ui, text, style = dark, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = under }
+        ui::add_text{ &ui, text, style, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = el }
+    }
+
+    // A key cap: the key's name in dark bold letters on an accent box.
+    fn add_key_cap { mut ui: ui::Ui, faces: Faces, key: []u8 } {
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            padding = ui::Insets{ left = 5.0, right = 5.0, top = 0.0, bottom = 0.0 }, align_x = ui::Align::center,
+            width = ui::Size{ kind = ui::SizeKind::fit, min = KEY_WIDTH, .. }, fill = fade{ c = ACCENT, k = 0.92 }, radius = ui::round{ radius = 2.0 }, ..
+        } }
+        ui::add_text{ &ui, text = key, style = ui::TextStyle{ font = faces.bold, size = BODY, color = INK, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = el }
+    }
+
+    // ---- top-left: an accent bar and the place's name; the game time under it
+
+    fn show_place { mut ui: ui::Ui, faces: Faces, location: []u8, clock: []u8 } {
+        let region = begin_region{ &ui, align_x = ui::Align::start, align_y = ui::Align::start, padding = ui::inset{ by = MARGIN } }
+        let style = ui::TextStyle{ font = faces.body, size = SMALL, color = TEXT, .. }
+        if location.len > 0 {
+            let id = ui::make_id{ ui, name = "location" }
+            let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ gap = 6.0, .. } }
+            let bar = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 3.0 }, height = ui::GROW, fill = ACCENT, .. } }
+            ui::end{ &ui, scope = bar }
+            add_world_text{ &ui, text = location, style }
+            ui::end{ &ui, scope = row }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = "location", value = 0.0, flags = 0, text = location }
+        }
+        if clock.len > 0 {
+            let id = ui::make_id{ ui, name = "clock" }
+            let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ left = 9.0, .. }, .. } }
+            add_world_text{ &ui, text = clock, style }
+            ui::end{ &ui, scope = el }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = "clock", value = 0.0, flags = 0, text = clock }
+        }
+        ui::end{ &ui, scope = region }
+    }
+
+    // ---- top-right: the tracked quest, its title and its objective wrapped, on a panel
+
+    fn show_quest { mut ui: ui::Ui, faces: Faces, title: []u8, objective: []u8 } {
+        if title.len == 0 { return }
+        let region = begin_region{ &ui, align_x = ui::Align::end, align_y = ui::Align::start, padding = ui::inset{ by = MARGIN } }
+        let scope = ui::push_id{ &ui, name = "quest" }
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = make_panel_box{
+            axis_gap = 3.0, padding = ui::Insets{ left = 16.0, right = 16.0, top = 9.0, bottom = 12.0 }, width = null, opacity = 1.0,
+        } }
+        ui::add_text{ &ui, text = "Quest", style = ui::TextStyle{ font = faces.title, size = LABEL, color = fade{ c = ACCENT, k = 0.75 }, .. }, box = ui::Box{ .. } }
+        let title_id = ui::make_id{ ui, name = "title" }
+        let t = ui::begin_element{ &ui, id = title_id, axis = ui::Axis::row, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ font = faces.title, size = BODY, color = ACCENT, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = t }
+        ui::describe_text{ &ui, id = title_id, role = ui::Role::label, label = "title", value = 0.0, flags = 0, text = title }
+        let objective_id = ui::make_id{ ui, name = "objective" }
+        let o = ui::begin_element{ &ui, id = objective_id, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = QUEST_WIDTH }, padding = ui::Insets{ top = 2.0, .. }, .. } }
+        ui::add_text{ &ui, text = objective, style = ui::TextStyle{ font = faces.body, size = SMALL, color = TEXT, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = o }
+        ui::describe_text{ &ui, id = objective_id, role = ui::Role::label, label = "objective", value = 0.0, flags = 0, text = objective }
+        ui::end{ &ui, scope = panel }
+        ui::end{ &ui, scope = scope }
+        ui::end{ &ui, scope = region }
+    }
+
+    // ---- top-centre: the toast, fading in over 12 ticks and out over its last 45, sliding down
+    // as it appears: a pure function of its row's ticks and the frame's alpha
+
+    // How shown the toast is, 0 to 1.
+    fn find_toast_fade { toast: game::Toast, tick: u64, alpha: f32 } -> f32 {
+        let now = @as(f32, tick) + alpha
+        let shown = (now - @as(f32, toast.since)) / TOAST_IN
+        let left = (@as(f32, toast.until) - now) / TOAST_OUT
+        return @clamp(@min(shown, left), 0.0, 1.0)
+    }
+
+    fn show_toast { mut ui: ui::Ui, faces: Faces, view: View } {
+        let text = view.hud.toast
+        if text.len == 0 { return }
+        let toast = view.toast ifnull { return }
+        let k = find_toast_fade{ toast, tick = view.tick, alpha = view.alpha }
+        if k <= 0.0 { return }
+        let screen_w = @as(f32, view.width) / ui::get_scale{ ui }
+        let region = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::take{ part = 1.0 }, place = ui::Place{ anchor_y = 0.25, y = -(1.0 - k) * TOAST_SLIDE, .. }, align_x = ui::Align::center, ..
+        } }
+        let id = ui::make_id{ ui, name = "toast" }
+        let mut box = make_panel_box{ axis_gap = 0.0, padding = ui::Insets{ left = 24.0, right = 24.0, top = 10.0, bottom = 11.0 }, width = null, opacity = k }
+        let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ font = faces.body, size = BODY, color = TEXT, wrap = true, align = ui::Align::center, .. },
+            box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::fit, max = screen_w * TOAST_SHARE, .. }, .. } }
+        ui::end{ &ui, scope = panel }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "toast", value = k, flags = 0, text }
+        ui::end{ &ui, scope = region }
+    }
+
+    // ---- centre: a dot in a dark rim; on a target the dot turns accent and four accent corner
+    // brackets appear. Its marks are worked out in whole pixels from the screen's centre (the one
+    // piece declared in pixels): a mark p pixels thick, 2 units at least 2 pixels.
+
+    fn show_crosshair { mut ui: ui::Ui, on: bool } {
+        let w = ui.info.width
+        let h = ui.info.height
+        let p = @max(ui::to_pixels{ ui, length = 2.0 }, 2)
+        let half = p * 6
+        let id = ui::make_id{ ui, name = "crosshair" }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::place_pixels{ rect = ui::Rect{ x = w / 2 - half, y = h / 2 - half, w = half * 2, h = half * 2 } } }
+        let d = half - p / 2
+        ui::paint_rect{ &ui, rect = ui::Rect{ x = d - p, y = d - p, w = p * 3, h = p * 3 }, style = ui::RectStyle{ fill = RIM, .. } }
+        ui::paint_rect{ &ui, rect = ui::Rect{ x = d, y = d, w = p, h = p }, style = ui::RectStyle{ fill = if on { ACCENT } else { DOT }, .. } }
+        if on {
+            let arm = p * 3
+            let far = half * 2
+            for corner in 0..4 {
+                let left = corner % 2 == 0
+                let upper = corner < 2
+                let x = if left { 0 } else { far }
+                let y = if upper { 0 } else { far }
+                let hx = if left { x } else { x - arm }
+                let hy = if upper { y } else { y - p }
+                let vx = if left { x } else { x - p }
+                let vy = if upper { y } else { y - arm }
+                ui::paint_rect{ &ui, rect = ui::Rect{ x = hx, y = hy, w = arm, h = p }, style = ui::RectStyle{ fill = ACCENT, .. } }
+                ui::paint_rect{ &ui, rect = ui::Rect{ x = vx, y = vy, w = p, h = arm }, style = ui::RectStyle{ fill = ACCENT, .. } }
+            }
+        }
+        ui::end{ &ui, scope = el }
+        ui::describe_text{ &ui, id, role = ui::Role::image, label = "crosshair", value = if on { 1.0 } else { 0.0 },
+            flags = if on { ui::NODE_SELECTED } else { 0 }, text = if on { "target" } else { "" } }
+    }
+
+    // ---- under the crosshair: "[E] Talk to Warden Mara", the key as a cap, on a panel
+
+    struct KeyText { key: []u8, rest: []u8 }
+
+    // "[E] Talk to Mara" -> key "E", rest "Talk to Mara"; no brackets: no key.
+    fn split_key { text: []u8 } -> KeyText {
+        if text.len > 2 and text[0] == '[' {
+            for c at i in text {
+                if c != ']' { continue }
+                let mut rest = i + 1
+                while rest < text.len and text[rest] == ' ' { rest = rest + 1 }
+                return KeyText{ key = text[1..i], rest = text[rest..] }
+            }
+        }
+        return KeyText{ key = "", rest = text }
+    }
+
+    fn show_prompt { mut ui: ui::Ui, faces: Faces, text: []u8 } {
+        if text.len == 0 { return }
+        let split = split_key{ text }
+        let region = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::take{ part = 1.0 }, place = ui::Place{ anchor_y = 0.5, y = PROMPT_BELOW, .. }, align_x = ui::Align::center, ..
+        } }
+        let id = ui::make_id{ ui, name = "prompt" }
+        let panel = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            padding = ui::Insets{ left = 16.0, right = 16.0, top = 7.0, bottom = 7.0 }, gap = 8.0, align_y = ui::Align::center, fill = PANEL, ..
+        } }
+        if split.key.len > 0 { add_key_cap{ &ui, faces, key = split.key } }
+        ui::add_text{ &ui, text = split.rest, style = ui::TextStyle{ font = faces.body, size = BODY, color = TEXT, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = panel }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "prompt", value = 0.0, flags = 0, text }
+        ui::end{ &ui, scope = region }
+    }
+
+    // ---- bottom, while no dialogue is open: the controls, keys in the accent colour
+
+    fn show_hint { mut ui: ui::Ui, faces: Faces, compact: bool } {
+        let n: usize = if compact { 5 } else { 7 }
+        let region = begin_region{ &ui, align_x = if compact { ui::Align::start } else { ui::Align::center }, align_y = ui::Align::end, padding = ui::inset{ by = MARGIN } }
+        let id = ui::make_id{ ui, name = "hint" }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ gap = 18.0, .. } }
+        for i in 0..n {
+            let pair = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 5.0, .. } }
+            add_world_text{ &ui, text = HINT_KEYS[i], style = ui::TextStyle{ font = faces.bold, size = SMALL, color = fade{ c = ACCENT, k = 0.9 }, .. } }
+            add_world_text{ &ui, text = HINT_LABELS[i], style = ui::TextStyle{ font = faces.body, size = SMALL, color = fade{ c = DIM, k = 0.9 }, .. } }
+            ui::end{ &ui, scope = pair }
+        }
+        ui::end{ &ui, scope = row }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "hint", value = 0.0, flags = 0, text = if compact { HINT_COMPACT } else { HINT_TEXT } }
+        ui::end{ &ui, scope = region }
+    }
+
+    // ---- bottom, while talking: the speaker, the line wrapped, a divider, then the choices with
+    // their numbers as key caps
+
+    // "1. I'll bring it back." -> key "1", rest "I'll bring it back."
+    fn split_number { text: []u8 } -> KeyText {
+        for c at i in text {
+            if c >= '0' and c <= '9' { continue }
+            if c == '.' and i > 0 {
+                let mut rest = i + 1
+                while rest < text.len and text[rest] == ' ' { rest = rest + 1 }
+                return KeyText{ key = text[..i], rest = text[rest..] }
+            }
+            break
+        }
+        return KeyText{ key = "", rest = text }
+    }
+
+    fn show_dialogue { mut ui: ui::Ui, faces: Faces, speaker: []u8, line: []u8, choices: [][]u8 } {
+        let screen_w = @as(f32, ui.info.width) / ui::get_scale{ ui }
+        let region = begin_region{ &ui, align_x = ui::Align::center, align_y = ui::Align::end, padding = ui::Insets{ left = MARGIN, right = MARGIN, top = MARGIN, bottom = MARGIN * 1.5 } }
+        let scope = ui::push_id{ &ui, name = "dialogue" }
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = make_panel_box{
+            axis_gap = 6.0, padding = ui::Insets{ left = 24.0, right = 24.0, top = 10.0, bottom = 14.0 },
+            width = ui::fix{ size = @min(DIALOGUE_WIDTH, screen_w - MARGIN * 2.0) }, opacity = 1.0,
+        } }
+        let speaker_id = ui::make_id{ ui, name = "speaker" }
+        let s = ui::begin_element{ &ui, id = speaker_id, axis = ui::Axis::row, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = speaker, style = ui::TextStyle{ font = faces.title, size = TITLE, color = ACCENT, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = s }
+        ui::describe_text{ &ui, id = speaker_id, role = ui::Role::label, label = "speaker", value = 0.0, flags = 0, text = speaker }
+        let line_id = ui::make_id{ ui, name = "line" }
+        let l = ui::begin_element{ &ui, id = line_id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = line, style = ui::TextStyle{ font = faces.body, size = BODY, color = TEXT, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = l }
+        ui::describe_text{ &ui, id = line_id, role = ui::Role::label, label = "line", value = 0.0, flags = 0, text = line }
+        let space = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top = 4.0, bottom = 4.0, .. }, .. } }
+        add_divider{ &ui }
+        ui::end{ &ui, scope = space }
+        for c at i in choices {
+            if i >= CHOICE_NAMES.len { break }
+            let split = split_number{ text = c }
+            let id = ui::make_id{ ui, name = CHOICE_NAMES[i] }
+            let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 10.0, padding = ui::Insets{ top = 1.0, bottom = 1.0, .. }, .. } }
+            if split.key.len > 0 { add_key_cap{ &ui, faces, key = split.key } }
+            ui::add_text{ &ui, text = split.rest, style = ui::TextStyle{ font = faces.body, size = BODY, color = TEXT, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = row }
+            ui::describe_text{ &ui, id, role = ui::Role::button, label = CHOICE_NAMES[i], value = @as(f32, i + 1), flags = 0, text = split.rest }
+        }
+        ui::end{ &ui, scope = panel }
+        ui::end{ &ui, scope = scope }
+        ui::end{ &ui, scope = region }
+    }
+
+    // ---- left, centred (Tab): the inventory, a line a stack, counts right-aligned
+
+    // "Old coin x5" -> key "Old coin", rest "x5"; no count: rest "".
+    fn split_count { text: []u8 } -> KeyText {
+        let mut i = text.len
+        while i > 0 and text[i - 1] >= '0' and text[i - 1] <= '9' { i = i - 1 }
+        if i < text.len and i >= 2 and text[i - 1] == 'x' and text[i - 2] == ' ' {
+            return KeyText{ key = text[..i - 2], rest = text[i - 1..] }
+        }
+        return KeyText{ key = text, rest = "" }
+    }
+
+    // `prefix` and `n` in decimal, written into `out`: "item_12".
+    fn write_name { prefix: []u8, n: usize, out: []mut u8 } -> []u8 {
+        let mut digits: [20]u8 = [0; 20]
+        let mut count: usize = 0
+        let mut v = n
+        while true {
+            digits[count] = @trunc(u8, v % 10) + '0'
+            count = count + 1
+            v = v / 10
+            if v == 0 { break }
+        }
+        let len = prefix.len + count
+        if len > out.len { return prefix }
+        slice::copy(u8){ dst = out[..prefix.len], src = prefix }
+        for k in 0..count { out[prefix.len + k] = digits[count - 1 - k] }
+        return out[..len]
+    }
+
+    fn show_inventory { mut ui: ui::Ui, faces: Faces, lines: [][]u8 } {
+        let region = begin_region{ &ui, align_x = ui::Align::start, align_y = ui::Align::center, padding = ui::inset{ by = MARGIN } }
+        let scope = ui::push_id{ &ui, name = "inventory" }
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = make_panel_box{
+            axis_gap = 6.0, padding = ui::Insets{ left = 18.0, right = 18.0, top = 9.0, bottom = 12.0 }, width = ui::fix{ size = INVENTORY_WIDTH }, opacity = 1.0,
+        } }
+        let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. } }
+        let title_id = ui::make_id{ ui, name = "title" }
+        let t = ui::begin_element{ &ui, id = title_id, axis = ui::Axis::row, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = "Inventory", style = ui::TextStyle{ font = faces.title, size = TITLE, color = ACCENT, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = t }
+        ui::describe_text{ &ui, id = title_id, role = ui::Role::label, label = "title", value = 0.0, flags = 0, text = "Inventory" }
+        add_spring{ &ui }
+        ui::add_text{ &ui, text = "Tab", style = ui::TextStyle{ font = faces.body, size = SMALL, color = DIM, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = head }
+        add_divider{ &ui }
+        if lines.len == 0 {
+            let id = ui::make_id{ ui, name = "empty" }
+            let e = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = "Nothing yet", style = ui::TextStyle{ font = faces.body, size = BODY, color = DIM, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = e }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = "empty", value = 0.0, flags = 0, text = "Nothing yet" }
+        }
+        for line at i in lines {
+            let split = split_count{ text = line }
+            let mut room: [24]u8 = [0; 24]
+            let name = write_name{ prefix = "item_", n = i + 1, out = room[..] }
+            let id = ui::make_id{ ui, name }
+            let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. } }
+            let bullet = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+                width = ui::fix{ size = 4.0 }, height = ui::fix{ size = 4.0 }, fill = fade{ c = ACCENT, k = 0.8 }, ..
+            } }
+            ui::end{ &ui, scope = bullet }
+            ui::add_text{ &ui, text = split.key, style = ui::TextStyle{ font = faces.body, size = BODY, color = TEXT, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            add_spring{ &ui }
+            if split.rest.len > 0 { ui::add_text{ &ui, text = split.rest, style = ui::TextStyle{ font = faces.bold, size = BODY, color = ACCENT, .. }, box = ui::Box{ .. } } }
+            ui::end{ &ui, scope = row }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = name, value = 0.0, flags = 0, text = line }
+        }
+        ui::end{ &ui, scope = panel }
+        ui::end{ &ui, scope = scope }
+        ui::end{ &ui, scope = region }
+    }
+
+    // ---- centre, over everything: the notice ("Click to play") on a panel
+
+    fn show_notice { mut ui: ui::Ui, faces: Faces, text: []u8 } {
+        let region = begin_region{ &ui, align_x = ui::Align::center, align_y = ui::Align::center, padding = ui::inset{ by = MARGIN } }
+        let scope = ui::push_id{ &ui, name = "notice" }
+        let id = ui::make_id{ ui, name = "click_to_play" }
+        let mut box = make_panel_box{ axis_gap = 0.0, padding = ui::Insets{ left = 30.0, right = 30.0, top = 12.0, bottom = 14.0 }, width = null, opacity = 1.0 }
+        let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ font = faces.title, size = TITLE, color = TEXT, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = panel }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "click_to_play", value = 0.0, flags = 0, text }
+        ui::end{ &ui, scope = scope }
+        ui::end{ &ui, scope = region }
+    }
+}

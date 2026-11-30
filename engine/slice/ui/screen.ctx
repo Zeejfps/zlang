@@ -1,0 +1,139 @@
+// The game's UI (namespace gui; README.md): a `Screen` owns a ui::Ui, the font library with the
+// game's three faces, and the staged draw list the renderer draws as `render::Frame.ui`. Each drawn
+// frame, `draw_screen` builds the HUD (hud.ctx) from `game::Hud` and the few things the old HUD
+// read beside it, and stages it. The Screen needs no renderer: it draws no image of its own, and
+// its glyphs go to the renderer through the Staged's atlas.
+//
+// Units (engine/slice/UI_STATUS.md, Decisions): a logical unit is 1/720 of the output's height,
+// `FrameInfo.scale = height / 720`, so the layout is the same at every size and the text sizes in
+// hud.ctx (even numbers of units) are whole pixels at 720, 1080 and 1440 lines.
+
+use std::{Clock, Mem, alloc, arena, clock, mem}
+
+namespace gui {
+    // The faces (engine/third_party/alegreya-5026800, VERSIONS.md), from the repository's root, as
+    // the content is. Coverage faces: the Vulkan glyph shader has no distance-field branch.
+    const BODY_FONT: []u8 = "engine/third_party/alegreya-5026800/AlegreyaSans-Medium.ttf"
+    const BOLD_FONT: []u8 = "engine/third_party/alegreya-5026800/AlegreyaSans-Bold.ttf"
+    const TITLE_FONT: []u8 = "engine/third_party/alegreya-5026800/AlegreyaSC-Bold.ttf"
+
+    // The output height one logical unit is a 720th of.
+    const LINES: f32 = 720.0
+    // Room for everything the Screen holds (the Ui's tables, the font library's, the Staged and its
+    // atlas): reserved, committed as the arena reaches it.
+    const ROOM: usize = 64 << 20
+
+    error no_room
+
+    // The fonts the HUD draws with: body text, key caps and emphasis, titles.
+    struct Faces { body: ui::Font, bold: ui::Font, title: ui::Font }
+
+    // One frame's CPU cost: building (widgets, layout, emit: begin_frame to end_frame) and staging,
+    // in nanoseconds, and what it came to.
+    struct Sample { build_ns: u64 = 0, stage_ns: u64 = 0, shapes: u32 = 0, glyphs: u32 = 0 }
+
+    // Samples added up (add_sample), for the averages print_cost writes.
+    struct Cost { frames: u64 = 0, build_ns: u64 = 0, stage_ns: u64 = 0, shapes: u64 = 0, glyphs: u64 = 0 }
+
+    struct Screen {
+        ui: ui::Ui,
+        lib: ui_fonts::Library,
+        staged: ui_stage::Staged,
+        faces: Faces,
+        pages: []mut u8,        // what the Screen lives in, released by `free`
+        time: f64,              // the game time the Ui was last given (s)
+        last: Sample,           // the last frame's cost
+        unclean: u32,           // frames the Ui, its draw list or staging dropped something from, or reported a problem in
+    }
+
+    // What a frame of the HUD is built from. `hud` is the view model (game::describe_hud); `toast`
+    // the session's Toast row, whose ticks time the toast's fade; `tick` and `alpha` the game clock
+    // (the frame's blend between the last tick and this one); `carrying` whether a light is carried
+    // (the hint goes compact); `notice` a line over the middle of the screen ("" for none: the
+    // shell's "Click to play"); `width` and `height` the output in pixels.
+    struct View {
+        hud: game::Hud,
+        toast: ?game::Toast = null,
+        tick: u64, alpha: f32,
+        carrying: bool = false,
+        notice: []u8 = "",
+        width: u32, height: u32,
+    }
+
+    // A Screen with the game's faces, in memory of its own. Fails when a face's file is missing or
+    // FreeType refuses it.
+    fn make { mut fonts: ui_fonts::Fonts, mut mem: Mem } -> !*mut Screen {
+        let pages = mem::reserve{ &mem, size = ROOM } ifnull { return no_room }
+        let mut heap = arena::new{ buf = pages }
+        let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ faces = 4, sizes = 32, .. } }
+        let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{
+            elements = 1024, text = 65536, cmds = 4096, clips = 32, hits = 256, states = 256, nodes = 256, fonts = 8, scopes = 64, layers = 8, lines = 512, ..
+        } }
+        let body = try add_face{ &lib, &gui, path = BODY_FONT }
+        let bold = try add_face{ &lib, &gui, path = BOLD_FONT }
+        let title = try add_face{ &lib, &gui, path = TITLE_FONT }
+        gui.theme.font = body
+        let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{
+            rects = 1024, glyphs = 4096, images = 64, shapes = 64, draws = 128, passes = 4,
+            atlas_width = 1024, atlas_height = 512, atlas_max_height = 2048, glyph_cache = 2048, ..
+        } }
+        let screen = try alloc::new(Screen, arena::Arena){ realloc = arena::alloc, &heap, value = Screen{
+            ui = gui, lib, staged, faces = Faces{ body, bold, title }, pages, time = 0.0, last = Sample{ .. }, unclean = 0,
+        } }
+        // The provider points at the library where it now lives.
+        ui::set_provider{ ui = &screen.ui, provider = ui_fonts::get_provider{ lib = &screen.lib } }
+        return screen
+    }
+
+    // A face from its file, registered with the Ui.
+    fn add_face { mut lib: ui_fonts::Library, mut gui: ui::Ui, path: []u8 } -> !ui::Font {
+        let face = try ui_fonts::add_face_file{ &lib, path, index = 0 }
+        return ui_fonts::make_font{ &lib, ui = &gui, face } ifnull { return ui_fonts::closed }
+    }
+
+    // Closes the font library (its files unmapped) and gives the Screen's memory back: nothing may
+    // use the Screen, or a Staged it returned, after.
+    fn free { screen: *mut Screen, mut mem: Mem } {
+        ui_fonts::close{ lib = &screen.lib }
+        let pages = screen.pages
+        mem::release{ &mem, pages }
+    }
+
+    // Builds the HUD for `view` and stages it: the result is `render::Frame.ui`, valid until the
+    // next call. The Ui's time is the game's, (tick + alpha) x TICK: a frame repeated at one game
+    // time (a settled shot) is the same frame. The cost is `screen.last`.
+    fn draw_screen { mut screen: Screen, mut clock: Clock, view: View } -> *ui_stage::Staged {
+        let t0 = clock::read_monotonic{ &clock }
+        let now = (@as(f64, view.tick) + @as(f64, view.alpha)) * @as(f64, game::TICK)
+        // The Ui adds each frame's dt to its time: a load goes back in time, which is no step.
+        let dt = if now > screen.time { @as(f32, now - screen.time) } else { 0.0 }
+        screen.time = now
+        let height = @max(view.height, 1)
+        ui::begin_frame{ ui = &screen.ui, frame = ui::FrameInfo{
+            width = @as(i32, view.width), height = @as(i32, height), scale = @as(f32, height) / LINES, dt,
+        } }
+        show_hud{ ui = &screen.ui, faces = screen.faces, view }
+        ui::end_frame{ ui = &screen.ui }
+        _ = ui::take_requests{ ui = &screen.ui }
+        let t1 = clock::read_monotonic{ &clock }
+        ui_stage::stage{ out = &screen.staged, list = &screen.ui.draw, provider = ui_fonts::get_provider{ lib = &screen.lib } }
+        let t2 = clock::read_monotonic{ &clock }
+        let s = screen.ui.stats
+        if s.dropped != 0 or s.problems != 0 or screen.ui.draw.dropped != 0 or screen.staged.dropped != 0 { screen.unclean = screen.unclean + 1 }
+        screen.last = Sample{ build_ns = t1 - t0, stage_ns = t2 - t1, shapes = s.shapes, glyphs = screen.staged.glyph_count }
+        return &screen.staged
+    }
+
+    fn add_sample { mut cost: Cost, sample: Sample } {
+        cost.frames = cost.frames + 1
+        cost.build_ns = cost.build_ns + sample.build_ns
+        cost.stage_ns = cost.stage_ns + sample.stage_ns
+        cost.shapes = cost.shapes + @as(u64, sample.shapes)
+        cost.glyphs = cost.glyphs + @as(u64, sample.glyphs)
+    }
+
+    // The node of the last finished frame at `path` (README.md lists them); null when there is none.
+    fn find_node { screen: Screen, path: []u8 } -> ?ui::Node {
+        return ui::find_node{ ui = screen.ui, path }
+    }
+}

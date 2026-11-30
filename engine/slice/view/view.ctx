@@ -6,7 +6,7 @@
 //   per frame: let frame = try view::build_frame{ world = w, assets, land, alpha, look, size, scratch = &frame_arena }
 //              try render::draw_frame{ &r, frame }; arena::reset{ &frame_arena }
 
-use std::{arena, list, math as libm}
+use std::{arena, list, math as libm, slice}
 
 namespace view {
     // Mouse motion not yet consumed by a tick, so looking around is smooth at any frame rate.
@@ -78,7 +78,6 @@ namespace view {
         // The streamed terrain: far nodes and near cells (stream.ctx: update_view_stream ran).
         if assets.stream is some{ value = vs } { for x in list::items{ list = vs.instances } { try list::push{ list = &instances, item = x } } }
         try add_carried{ world, assets, eye, tick, alpha = t, &instances, &lights }
-        let hud = try build_hud{ world, alpha = t, size, carrying = find_carried{ world } != null, scratch }
 
         return render::Frame{
             camera = render::Camera{ pos = eye.pos, rot = eye.rot, fov_y = FOV_Y, near = NEAR, far = FAR },
@@ -88,7 +87,8 @@ namespace view {
             instances = try list::take{ list = &instances },
             lights = try list::take{ list = &lights },
             palettes = try list::take{ list = &palettes },
-            hud,
+            // The HUD is the shell's UI (engine/slice/ui, gui), drawn as render::Frame.ui.
+            hud = slice::empty(render::HudItem){},
             viewmodel = render::Viewmodel{ fov_y = VIEWMODEL_FOV_Y, depth_scale = VIEWMODEL_DEPTH },
             interiors = try find_interiors{ world, scratch },
             ..
