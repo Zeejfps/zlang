@@ -1148,4 +1148,7 @@ else
     failed=1
 fi
 
+# The living world's tests (WORLD_DESIGN.md, Tests): one file per topic in tests/world/.
+bash "$tests/run_world.sh" || failed=1
+
 exit $failed

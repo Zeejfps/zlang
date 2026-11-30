@@ -12,9 +12,11 @@ SLICE=$(dirname "$HERE")
 OUT="$SLICE/out/assets"
 BLENDER=${BLENDER:-"/c/Program Files/Blender Foundation/Blender 5.2/blender.exe"}
 
-# module:model, in the order of the README
+# module:model, in the order of the README. The cabin is not here: the game's cabin is the
+# Arcform one (arcform_cabin/, cabin_arcform.glb); cabin.py stays as the shape it was fitted to,
+# and its GLB is not in content/models (a model no record names fails the data tests).
 ALL="props:crate props:barrel props:coin props:apple props:pedestal lantern:lantern campfire:campfire
-lamp_post:lamp_post cabin:cabin mara:mara sentinel:sentinel mine_kit:mine_kit trees:pine_a trees:pine_b
+lamp_post:lamp_post mara:mara sentinel:sentinel mine_kit:mine_kit trees:pine_a trees:pine_b
 trees:pine_c rocks:rock_a rocks:rock_b rocks:rock_c"
 
 RENDER=1
