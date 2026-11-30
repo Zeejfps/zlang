@@ -1,0 +1,77 @@
+// ui: widgets framed by a 9-slice picture (plan section 11.1): a panel and a button whose look is
+// art, as a game's HUD wants, beside the stock widgets whose look is the theme's rectangles.
+//
+// The smallest API that fits how the rest works:
+//
+//  - A nine is a decoration of a `Box` (`Box.nine`), as a fill and a border are, so any element
+//    can have one as its background and `merge_box` lays a caller's over a widget's: the core
+//    draws it over whatever size the layout gives the element, and fades it with the element's
+//    opacity. No caller works a rectangle out.
+//  - The frames come in through the call, not the theme. A theme is colours and metrics made in
+//    code before any backend exists, and a picture is an image a backend made at run time; and a
+//    theme field would be one frame for every panel. A program keeps its `Nine`s (or a
+//    `NineLooks`) beside its images and passes them, as it passes a picture to `add_image`.
+//  - A panel needs one frame, so it is `begin_nine_panel{ nine }`. A button needs one a state,
+//    which one `Box` cannot say, so it is `add_nine_button{ looks }` with the states in a
+//    `NineLooks`.
+//  - The content is kept off the frame by a padding of the nine's borders (`get_nine_insets`),
+//    which the core converts by the rule it converts the corners by, so the content starts where a
+//    corner ends at any scale. A padding in `opts.box` replaces it.
+namespace ui {
+    // A framed button's frame in each state. A state left null takes another's: `hovered` the
+    // normal one, `pressed` the hovered one, and `disabled` the normal one with its alpha
+    // scaled by 96 / 255, as `add_image` dims a picture that is not enabled.
+    struct NineLooks { normal: Nine = Nine{ .. }, hovered: ?Nine = null, pressed: ?Nine = null, disabled: ?Nine = null }
+
+    // The frame of a button in this state.
+    fn pick_nine_look { looks: NineLooks, enabled: bool, it: Interaction } -> Nine {
+        if not enabled {
+            if let d = looks.disabled { return d }
+            let mut n = looks.normal
+            n.tint.a = @as(u8, @as(u32, n.tint.a) * 96 / 255)
+            return n
+        }
+        let hovered = looks.hovered ifnull looks.normal
+        if it.held and it.hovered { return looks.pressed ifnull hovered }
+        if it.hovered { return hovered }
+        return looks.normal
+    }
+
+    // A column framed by `nine`, padded by its borders (`get_nine_insets`), the theme's gap apart,
+    // laid out by `opts.box` over that. With an `opts.id` it is an id scope and a panel node, as
+    // `begin_panel` is. The scope is closed by `ui::end`.
+    fn begin_nine_panel { mut ui: Ui, nine: Nine, opts: Opts } -> Scope {
+        let base = Box{ padding = get_nine_insets{ nine }, gap = ui.theme.gap, nine, .. }
+        return begin_group{ &ui, axis = Axis::column, base, role = Role::panel, opts }
+    }
+
+    // A push button framed by `looks`, a frame a state: `label` centred, padded by the normal
+    // frame's borders and at least `control_height` each way. It works as `add_button` does: true
+    // on the frame it is clicked, or worked by Enter, Space or its shortcut; not enabled, its label
+    // is `text_disabled` and it takes no input. The padding comes from the normal frame alone, so the
+    // label does not move when the state changes the frame.
+    fn add_nine_button { mut ui: Ui, label: []u8, looks: NineLooks, opts: Opts } -> bool {
+        let t = ui.theme
+        let name = get_widget_name{ opts, label }
+        let id = make_id{ ui, name }
+        let it = press{ &ui, id, opts = make_press_opts{ ui, opts } }
+        let activated = opts.enabled and take_activation{ &ui, it }
+        let keyed = activated or (opts.enabled and take_shortcut{ &ui, shortcut = opts.shortcut })
+        let base = Box{
+            width = Size{ kind = SizeKind::fit, min = t.control_height, .. },
+            height = Size{ kind = SizeKind::fit, min = t.control_height, .. },
+            padding = get_nine_insets{ nine = looks.normal },
+            align_x = Align::center, align_y = Align::center,
+            nine = pick_nine_look{ looks, enabled = opts.enabled, it }, ..
+        }
+        let box = merge_box{ box = opts.box, base }
+        let el = begin_element{ &ui, id, axis = Axis::row, box }
+        let color = if opts.enabled { t.text } else { t.text_disabled }
+        add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ .. } }
+        if it.focused { add_focus_ring{ &ui, radius = 0.0 } }
+        end{ &ui, scope = el }
+        describe{ &ui, id, role = Role::button, label = name, value = 0.0, flags = get_widget_flags{ opts, it } }
+        finish_widget{ &ui, id, it, opts }
+        return it.clicked or keyed
+    }
+}

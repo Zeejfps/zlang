@@ -328,6 +328,7 @@ namespace ui {
             if opacity > 0.0 and is_shown{ clip = level.rect, r = rect } {
                 let style = fade_style{ style = e.style, opacity }
                 if has_ink{ style } { put_shape{ &ui, level, cmd = Cmd::rect{ rect, style, clip = level.clip } } }
+                if let n = e.nine { put_nine{ &ui, level, rect, nine = n, opacity } }
                 if e.kind == tree::Kind::text { emit_lines{ &ui, e, level, opacity } }
                 if e.kind == tree::Kind::host { draw::add_host{ list = &ui.draw, slot = e.data, rect } }
             }

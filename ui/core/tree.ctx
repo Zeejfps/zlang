@@ -82,6 +82,8 @@ namespace ui {
     // or radius, not clipping, opaque, in the flow, a hit region that is exactly its rectangle.
     // `pixels` is a placement in device pixels: the element is out of the flow on exactly that
     // rectangle of the parent's own coordinates, whatever `width`, `height` and `place` say.
+    // `nine` is a 9-slice picture drawn over the whole rectangle, over the fill and the border
+    // (ui/core/nine.ctx): what a framed panel or button is.
     struct Box {
         width: ?Size = null, height: ?Size = null,
         padding: ?Insets = null, gap: ?f32 = null,
@@ -91,6 +93,7 @@ namespace ui {
         place: ?Place = null,
         pixels: ?Rect = null,
         hit_outset: ?Insets = null,
+        nine: ?Nine = null,
     }
 
     // The options a widget takes (plan section 3.3), in logical units: the name its id is made from
@@ -260,6 +263,7 @@ namespace ui {
             opacity: f32 = 1.0,
             hit_outset: Sides = Sides{ .. },
             style: RectStyle = RectStyle{ .. },         // its own decoration
+            nine: ?NinePixels = null,                   // and its 9-slice, over the style
             // kind text
             font: Font = Font{ .. }, text_size: i32 = 0, color: Color = Color{ .. },
             text: Span = Span{ .. },
@@ -399,6 +403,7 @@ namespace ui {
                 e.height = Extent{ kind = SizeKind::fixed, value = clamp_i32{ v = r.h, lo = 0, hi = MAX_PIXELS }, .. }
             }
             e.hit_outset = to_pixel_sides{ ui, insets = box.hit_outset ifnull Insets{ .. } }
+            if let n = box.nine { e.nine = to_nine_pixels{ ui, nine = n } }
             return e
         }
 
