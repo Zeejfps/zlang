@@ -1,10 +1,11 @@
 # Slice design
 
 The vertical slice of [../PLAN.md](../PLAN.md). Every agent reads this file first, then the PLAN sections its task names.
+The living world (the streamed 16×16-cell world, simulation levels, navigation, schedules, animation) extends it: its contract is [WORLD_DESIGN.md](WORLD_DESIGN.md), its stages and numbers [WORLD_STATUS.md](WORLD_STATUS.md); an agent of that build reads WORLD_DESIGN.md after this file.
 Doc style: PLAN.md's (bullets, one idea per line, decisions carry a `Why:`).
 
 ## Game: "The Lost Lantern"
-- A small valley on heightfield terrain, 2×2 cells (256 m × 256 m), ringed by hills.
+- A small valley on heightfield terrain, 2×2 cells (256 m × 256 m), ringed by hills, in the south-west of a streamed world of 16×16 cells (2048 m × 2048 m): a pass, a road and its landmarks, a second settlement (Redbrook), people on schedules, a caravan (GAME.md).
 - An outpost with an NPC, Warden Mara. She gives one quest through data records: fetch her lantern from the old mine.
 - The mine is an Interior volume. A Trigger volume inside wakes a dormant sentinel (a glowing orb that then follows the player).
 - Physics props (crates, barrels) to knock over. Pick-up items. Save and load.
@@ -23,6 +24,9 @@ engine/
   shaders/       Slang sources; compiled to SPIR-V by slangc into shaders/spv/ (ignored)
   shaders/vis/   the pipeline's Slang: the material library, lighting, RT, GI, sky, terrain
   meshopt/       meshoptimizer 0.24 binding: meshlets, vertex order, simplify  (namespace meshopt)
+  stream/        async reads, the residency manager, cell manifests; std only   (namespace stream)
+  nav/           navmesh tiles from collision, the cell and world graphs, HPA* routes (namespace nav)
+  anim/          skeletons, clips, the graph, IK, the gameplay and visual poses   (namespace anim)
   gltf/          the GLB subset loader and a strict JSON reader                (namespace gltf, json)
   texture/       BC7/BC5/BC4 codecs, mip chains                                (namespace bcn, texture)
   phys/          Box3D binding (namespace b3) and the physics seam (namespace phys)
@@ -34,7 +38,7 @@ engine/
   slice/content/models/  the GLBs, one per asset
   third_party/   downloads, one directory each, versions in VERSIONS.md
 ```
-- A package never reaches into another package's internals. `render` does not import `data`, `phys` or `gltf`. `phys` does not import `data` or `render`. `data` imports neither. `gltf` never imports `render`; `render_vk` may use `meshopt` (PIPELINE.md, Seam rules).
+- A package never reaches into another package's internals. `render` does not import `data`, `phys` or `gltf`. `phys` does not import `data` or `render`. `data` imports neither. `gltf` never imports `render`; `render_vk` may use `meshopt` (PIPELINE.md, Seam rules). `stream` imports std only; `nav` imports `world`, `math` and std; `anim` imports `math` and std (WORLD_DESIGN.md).
 - Only `slice/` joins them: it loads data, syncs physics, and builds the render frame. Its `view` turns GLB models and material records into render meshes and materials.
 - The render pipeline's design contract: [../render_vk/PIPELINE.md](../render_vk/PIPELINE.md); its steps and measurements: [RENDER_STATUS.md](RENDER_STATUS.md).
 
@@ -93,11 +97,11 @@ input ─► game logic (data only) ─► requests ─► physics step ─► w
 - **Out of scope for the slice**, each with its reason:
   - Metal backend (and macOS, Linux builds): time.
   - The upscaler (FSR through its C API, or our own temporal upscaling). Reason: the user stopped the render slice after TAA; RENDER_STATUS.md, Open issues.
-  - CDLOD terrain: four cells within 256 m, each one full-resolution mesh, meshlet-culled (PIPELINE.md, Terrain).
+  - CDLOD morphing on a GPU quadtree: far terrain is node tiles with skirts, selected on the CPU (PIPELINE.md, Far terrain; WORLD_STATUS.md, Decisions).
   - GPU grass, clouds, froxel fog, weather: not in the slice's render steps (PIPELINE.md, Terrain and Sky).
-  - Four sun cascades and a local-light shadow atlas: the RT scene holds the whole 256 m world, so one ray per pixel toward the sun replaces the cascades, and a shadow ray for each pixel's 4 most important point lights the atlas (PIPELINE.md, RT scene).
+  - Four sun cascades and a local-light shadow atlas: the RT scene holds the terrain to the horizon (the near cells and the far nodes), so one ray per pixel toward the sun replaces the cascades, and a shadow ray for each pixel's 4 most important point lights the atlas (PIPELINE.md, RT scene).
   - Decals, particles, water, hair and eye models, skin's SSS pass: GAME.md has none of them, or one character in daylight (PIPELINE.md, Frame, Transparents).
-  - Skinning and skinned BLAS refits: no animated characters (README.md, Out of scope).
+  - Vertex animation textures and impostors for distant actors: far actors are skinned like near ones up to a cap of 64 (view/README.md, Skinned people). Skinning and skinned BLAS refits are in (PIPELINE.md, Skinning).
   - The leak check, and culling, sound and AI through portals: README.md, Out of scope.
   - Each further exclusion: PIPELINE.md's Excluded lists.
 

@@ -47,7 +47,11 @@ Design: [DESIGN.md](DESIGN.md). Game spec: [GAME.md](GAME.md). How to run: [READ
 - Box3D carries one local patch (seamless height fields between cells); re-apply on update.
 - One renderer, PLAN's pipeline (render steps 0-8 done but the upscaler: RENDER_STATUS.md, with its open issues). The upscaler is not built: the user stopped the render slice after TAA. Metal is excluded (reason: time).
 - Headless shots need a GPU with ray tracing and mesh shaders (README.md, Build and run); headless runs without a shot need no GPU.
-- Remaining holes against PLAN.md: CONFORMANCE.md.
+- Remaining holes against PLAN.md: CONFORMANCE.md (the living world's: its section "The living world").
+- The "data tests" failure on the unnamed `content/models/cabin.glb` (42966794) is closed: the living world's stage 0 removed the file (data tests 81 of 81; WORLD_STATUS.md, Stage 0).
 
 ## Blockers
 - None.
+
+## The living world
+- The build on branch `living-world` (from 97156a65) grows the valley into a streamed 16×16-cell world: derived terrain, engine/stream, the renderer's streaming and far terrain, simulation levels and activation, engine/nav, schedules and a caravan, engine/anim and skinned people. Stages, verified numbers, decisions and exclusions: [WORLD_STATUS.md](WORLD_STATUS.md); the contract: [WORLD_DESIGN.md](WORLD_DESIGN.md); how to play it and its tests: [README.md](README.md), How to play the bigger world, World tests; the audit: [CONFORMANCE.md](CONFORMANCE.md), The living world.
