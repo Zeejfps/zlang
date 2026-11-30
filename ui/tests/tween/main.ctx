@@ -1,0 +1,36 @@
+// What the tween tests share: a Ui in the tests' font, a driver, and the curves listed.
+//
+// The files: ease.ctx (the curves and sampled tweens, pure), kept.ctx (kept tweens and motion off,
+// stepped by the driver's clock), transform.ctx (transforms at emit: goldens, identity, the pixel
+// properties, hits, tint, the extremes).
+
+use std::arena
+
+const WHITE: ui::Color = ui::Color{ r = 255, g = 255, b = 255, a = 255 }
+
+// Every curve, in the order of the enum.
+const CURVES: [12]ui::Ease = [
+    ui::Ease::linear,
+    ui::Ease::quad_in, ui::Ease::quad_out, ui::Ease::quad_in_out,
+    ui::Ease::cubic_in, ui::Ease::cubic_out, ui::Ease::cubic_in_out,
+    ui::Ease::back_in, ui::Ease::back_out, ui::Ease::back_in_out,
+    ui::Ease::bounce_out,
+    ui::Ease::elastic_out,
+]
+
+// A Ui with room for `states` kept tweens, in the tests' font at the dark theme.
+fn make_ui { mut heap: arena::Arena, states: u32 } -> !ui::Ui {
+    let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{
+        elements = 256, text = 4096, cmds = 512, clips = 16, hits = 64, states, nodes = 32,
+        fonts = 2, scopes = 32, layers = 4, lines = 64, measures = 16, shaped = 16,
+    } }
+    gui.theme = ui::make_dark_theme{}
+    let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
+    if let font = ui::add_font{ ui = &gui, font = def } { gui.theme.font = font }
+    return gui
+}
+
+// Frames of 160 by 120 logical units at `scale`, an eighth of a second apart.
+fn make_driver { mut heap: arena::Arena, scale: f32 } -> !ui_test::Driver {
+    return ui_test::make_driver{ realloc = arena::alloc, &heap, width = ui::round_pixels{ v = 160.0 * scale }, height = ui::round_pixels{ v = 120.0 * scale }, scale, dt = 0.125, clipboard = 16 }
+}

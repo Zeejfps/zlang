@@ -1,0 +1,98 @@
+// ui: easing curves (plan section 11.2). A curve maps a tween's progress `t`, the fraction of its
+// time gone by, to how far its value has gone from `from` to `to`: 0 at the start, 1 at the end,
+// and between them what the curve says, below 0 or above 1 where a curve overshoots (`back_*`,
+// `elastic_out`). The formulas are the common ones (Robert Penner's, as easings.net writes them).
+//
+// Every curve is total, so a tween never asks what a curve does with a strange number:
+//
+//  - `t` at or below 0 is exactly 0, and `t` at or above 1 is exactly 1, so a tween starts on its
+//    `from` and rests on its `to` exactly, whatever the curve's formula gives at its ends (an
+//    elastic one's is 1 only to within a rounding).
+//  - `t` that is not a number is 1: a broken clock shows the settled picture, never a hidden one.
+//
+// Pure: no state, no clock. A tween (ui/core/tween.ctx) works `t` out and calls `ease`.
+
+use std::math as libm
+
+namespace ui {
+    // The curves. `in` starts slowly, `out` ends slowly, `in_out` does both. `back` goes past its
+    // end a little (about 10 %) and comes back; `bounce_out` lands and bounces under its end;
+    // `elastic_out` swings about its end, past it and back, and settles.
+    enum Ease: u8 {
+        linear,
+        quad_in, quad_out, quad_in_out,
+        cubic_in, cubic_out, cubic_in_out,
+        back_in, back_out, back_in_out,
+        bounce_out,
+        elastic_out,
+    }
+
+    // How far a tween eased by `curve` has gone at progress `t` (the rules are at the top of the
+    // file): 0 at or before the start, 1 at or after the end, and 1 for a `t` that is not a number.
+    fn ease { curve: Ease, t: f32 } -> f32 {
+        if not (t == t) or t >= 1.0 { return 1.0 }
+        if t <= 0.0 { return 0.0 }
+        match curve {
+            linear => { return t }
+            quad_in => { return t * t }
+            quad_out => { return 1.0 - (1.0 - t) * (1.0 - t) }
+            quad_in_out => {
+                if t < 0.5 { return 2.0 * t * t }
+                let u = 2.0 - 2.0 * t
+                return 1.0 - u * u * 0.5
+            }
+            cubic_in => { return t * t * t }
+            cubic_out => {
+                let u = 1.0 - t
+                return 1.0 - u * u * u
+            }
+            cubic_in_out => {
+                if t < 0.5 { return 4.0 * t * t * t }
+                let u = 2.0 - 2.0 * t
+                return 1.0 - u * u * u * 0.5
+            }
+            back_in => { return BACK_C3 * t * t * t - BACK_C1 * t * t }
+            back_out => {
+                let u = t - 1.0
+                return 1.0 + BACK_C3 * u * u * u + BACK_C1 * u * u
+            }
+            back_in_out => {
+                if t < 0.5 {
+                    let u = 2.0 * t
+                    return u * u * ((BACK_C2 + 1.0) * u - BACK_C2) * 0.5
+                }
+                let u = 2.0 * t - 2.0
+                return (u * u * ((BACK_C2 + 1.0) * u + BACK_C2) + 2.0) * 0.5
+            }
+            bounce_out => { return bounce_out{ t } }
+            elastic_out => {
+                let swing = libm::sinf{ x = (t * 10.0 - 0.75) * ELASTIC_C4 }
+                return libm::exp2f{ x = -10.0 * t } * swing + 1.0
+            }
+        }
+    }
+
+    // How far `back_*` goes past its end: back_out peaks at 1.1 (at t near 0.6).
+    const BACK_C1: f32 = 1.70158
+    const BACK_C3: f32 = 2.70158                // BACK_C1 + 1
+    const BACK_C2: f32 = 2.5949095              // BACK_C1 * 1.525: the same overshoot over half the time
+    // elastic_out's swing: a third of a turn a tenth of the time.
+    const ELASTIC_C4: f32 = 2.0943951           // 2 pi / 3
+
+    // A ball dropped on the end: it lands at t = 1 / 2.75 and bounces three times, lower each time.
+    fn bounce_out { t: f32 } -> f32 {
+        let n: f32 = 7.5625
+        let d: f32 = 2.75
+        if t < 1.0 / d { return n * t * t }
+        if t < 2.0 / d {
+            let u = t - 1.5 / d
+            return n * u * u + 0.75
+        }
+        if t < 2.5 / d {
+            let u = t - 2.25 / d
+            return n * u * u + 0.9375
+        }
+        let u = t - 2.625 / d
+        return n * u * u + 0.984375
+    }
+}
