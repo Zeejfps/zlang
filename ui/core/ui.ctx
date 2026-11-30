@@ -149,6 +149,7 @@ namespace ui {
         nodes: nodes::State,
         layers: layers::State,
         scroll: scroll::State,
+        tween: tween::State,            // the kept tweens and the motion switch (ui/core/tween.ctx)
     }
 
     // Allocates every buffer once. The Ui is not generic, so nothing that takes one is.
@@ -167,6 +168,7 @@ namespace ui {
         let nodes_state = try nodes::make_state{ realloc, &heap, cap }
         let layers_state = try layers::make_state{ realloc, &heap, cap }
         let scroll_state = try scroll::make_state{ realloc, &heap, cap }
+        let tween_state = try tween::make_state{ realloc, &heap, cap }
         return Ui{
             draw = list, theme = Theme{ .. }, config = Config{ .. },
             info = FrameInfo{ width = 0, height = 0, scale = 1.0, dt = 0.0 }, scale = 1.0,
@@ -175,7 +177,7 @@ namespace ui {
             provider = null, cache, pending = 0,
             ids, tree = tree_state, layout = layout_state, emit = emit_state,
             input = input_state, interact = interact_state, focus = focus_state, state = state_state,
-            nodes = nodes_state, layers = layers_state, scroll = scroll_state,
+            nodes = nodes_state, layers = layers_state, scroll = scroll_state, tween = tween_state,
         }
     }
 
@@ -183,7 +185,7 @@ namespace ui {
 
     // Starts a frame: empties the frame's buffers and opens the base tree, a column the size of the
     // surface. The subsystems start their frame in the order ids, tree, layout, emit, input,
-    // interact, focus, state, nodes, layers, scroll; last frame's hit regions (`ui.emit.hits`) are
+    // interact, focus, state, nodes, layers, scroll, tween; last frame's hit regions (`ui.emit.hits`) are
     // still there for them. Called while a frame is open, it abandons that frame, of which nothing
     // is emitted, and reports it.
     fn begin_frame { mut ui: Ui, frame: FrameInfo } {
@@ -209,6 +211,7 @@ namespace ui {
         nodes::reset_state{ &ui }
         layers::reset_state{ &ui }
         scroll::reset_state{ &ui }
+        tween::reset_state{ &ui }
         if reopened { report_problem{ &ui, kind = ProblemKind::frame_open, id = NO_ID } }
     }
 
@@ -241,6 +244,7 @@ namespace ui {
         interact::finish_frame{ &ui }
         focus::finish_frame{ &ui }
         state::finish_frame{ &ui }
+        tween::finish_frame{ &ui }
         layers::finish_frame{ &ui }
         scroll::finish_frame{ &ui }
         input::finish_frame{ &ui }

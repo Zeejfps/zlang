@@ -34,7 +34,7 @@ namespace ui {
             clip = box.clip ifnull base.clip, opacity = box.opacity ifnull base.opacity,
             place = box.place ifnull base.place, pixels = box.pixels ifnull base.pixels,
             hit_outset = box.hit_outset ifnull base.hit_outset,
-            nine = box.nine ifnull base.nine,
+            nine = box.nine ifnull base.nine, transform = box.transform ifnull base.transform,
         }
     }
 

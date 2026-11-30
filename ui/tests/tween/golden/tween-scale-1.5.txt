@@ -1,0 +1,13 @@
+frame 300x240
+rect 1,-11 85x157 fill=282C34FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+image 1,-2 9x31 img=6 uv=0,0.25,0.25,0.75 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+image 10,-2 31x31 img=6 uv=0.25,0.25,0.75,0.75 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+image 41,-2 9x31 img=6 uv=0.75,0.25,1,0.75 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+image 1,29 9x9 img=6 uv=0,0.75,0.25,1 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+image 10,29 31x9 img=6 uv=0.25,0.75,0.75,1 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+image 41,29 9x9 img=6 uv=0.75,0.75,1,1 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+text 10,-2 font=0 size=32 E4E7EDFF clip=0 "Hi"
+rect 1,47 67x27 fill=4A90E2FF radius=6.75,6.75,6.75,6.75 border=3,3,3,3 C8C8C8FF,C8C8C8FF,C8C8C8FF,C8C8C8FF clip=0
+line 5.25,51.75 45.75,65.25 width=3.375 cap=round FAFAFAFF clip=0
+rect 1,83 85x63 fill=303641FF radius=9,9,9,9 border=3,3,3,3 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 28,98 font=0 size=32 E4E7EDFF clip=0 "Go"

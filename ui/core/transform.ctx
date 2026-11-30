@@ -1,0 +1,256 @@
+// ui: an element's transform (plan section 11.2): an offset, a scale about a pivot and a tint,
+// applied when the frame is emitted to the element and everything in it, so a panel slides, a
+// banner grows and a flash colours a whole subtree without the caller working out a rectangle.
+// Opacity is the element's `Box.opacity`, which emit already multiplies down the tree.
+//
+// Units, by the rule of plan section 2.0:
+//
+//  - `Transform` is a declaration (`Box.transform`): the offset `x`, `y` is logical units and
+//    becomes whole pixels when the element is recorded, by the position rule (`to_pixel_position`),
+//    so a slide moves in whole pixels. `scale` is a factor (1: as laid out), `pivot_x` and
+//    `pivot_y` the point it scales about as fractions of the element's rectangle (0.5, 0.5: its
+//    centre), `tint` a colour every colour drawn under it is multiplied by (white: none).
+//  - The layout never sees a transform: it lays the element out as declared, and emit maps what it
+//    draws. A transform inside a transformed element applies inside its parent's, so they compose.
+//
+// What is drawn under a transform (the reasons are plan section 11.2):
+//
+//  - A rectangle's edges are mapped one by one, each to the nearest pixel, a half up
+//    (floor(v * scale + offset + 0.5)), and its size is the distance between its mapped edges.
+//    Two shapes that shared an edge share it after the transform, so a panel and its border, a
+//    nine's pieces, and a box and the children that filled it still touch: no gap opens and
+//    nothing is drawn twice. The price is that, while an element is scaled, a size may differ by
+//    a pixel with where it stands; at scale 1 a rectangle is only moved, by whole pixels.
+//  - A text's position is a mapped point; its size is a whole pixel size, the nearest to its size
+//    times the scale, and a text smaller than half a pixel is not drawn. It is shaped at that
+//    size, so its width follows the scale to within the shaping's rounding.
+//  - Border widths and a nine's corners and tiles are lengths by the length rule (the nearest
+//    pixel, a half away from zero, never 0 unless 0), the same on opposite sides: a scaled frame
+//    is as even as one laid out at that size. They are drawn inside their rectangle, whose edges
+//    are mapped, so they never leave a gap.
+//  - Radii, a line's end points and width are f32 and scaled exactly.
+//  - Hit regions and node rectangles follow what is drawn: `get_rect` answers the mapped
+//    rectangle, so the pointer hits a scaled button where it is seen.
+//  - Colours are multiplied by the tint channel by channel, alpha too: (c * t + 127) / 255, which
+//    is exact for a white tint.
+//
+// Totality. A scale that is not a positive number (0, a negative, NaN) is 0, which draws nothing
+// and makes no hit area; one above MAX_TRANSFORM_SCALE is held to it, and so is the scale of
+// transforms inside transforms together. A pivot is held to 0..1 (NaN is the centre). Offsets are
+// held to MAX_PIXELS when they are converted, and mapped edges again, so no number panics.
+//
+// A transform of exactly nothing (offset 0, scale 1, white tint) is not a transform: emit takes
+// the path it takes without one, and the draw list is the same to the byte.
+
+use std::math as libm
+
+namespace ui {
+    // An element's transform, in logical units (the rules are at the top of the file).
+    struct Transform {
+        x: f32 = 0.0, y: f32 = 0.0,
+        scale: f32 = 1.0,
+        pivot_x: f32 = 0.5, pivot_y: f32 = 0.5,
+        tint: Color = Color{ r = 255, g = 255, b = 255, a = 255 },
+    }
+
+    // The same in device pixels: the offset whole pixels, the scale and pivot held.
+    struct TransformPixels {
+        dx: i32 = 0, dy: i32 = 0,
+        scale: f32 = 1.0,
+        pivot_x: f32 = 0.5, pivot_y: f32 = 0.5,
+        tint: Color = Color{ r = 255, g = 255, b = 255, a = 255 },
+    }
+
+    // The largest scale a transform draws at, alone or nested. A text is shaped and rasterised at
+    // its size, and 16 keeps a 14-pixel text at 224 pixels, inside what a glyph cache holds.
+    const MAX_TRANSFORM_SCALE: f32 = 16.0
+
+    const WHITE: Color = Color{ r = 255, g = 255, b = 255, a = 255 }
+
+    // A transform's scale as emit uses it: 0 for one that is not a positive number, at most
+    // MAX_TRANSFORM_SCALE.
+    fn hold_transform_scale { scale: f32 } -> f32 {
+        if not (scale > 0.0) { return 0.0 }
+        return if scale > MAX_TRANSFORM_SCALE { MAX_TRANSFORM_SCALE } else { scale }
+    }
+
+    // A pivot fraction held to 0..1; NaN is the centre.
+    fn hold_pivot { fraction: f32 } -> f32 {
+        if not (fraction == fraction) { return 0.5 }
+        return clamp_f32{ v = fraction, lo = 0.0, hi = 1.0 }
+    }
+
+    // `transform` in device pixels at this frame's scale: the offset by the position rule.
+    fn to_transform_pixels { ui: Ui, transform: Transform } -> TransformPixels {
+        return TransformPixels{
+            dx = to_pixel_position{ ui, position = transform.x },
+            dy = to_pixel_position{ ui, position = transform.y },
+            scale = hold_transform_scale{ scale = transform.scale },
+            pivot_x = hold_pivot{ fraction = transform.pivot_x },
+            pivot_y = hold_pivot{ fraction = transform.pivot_y },
+            tint = transform.tint,
+        }
+    }
+
+    // `c` multiplied by `tint`, channel by channel: (c * t + 127) / 255, so a white tint keeps `c`
+    // exactly and a black one makes it black.
+    fn tint_color { c: Color, tint: Color } -> Color {
+        return Color{
+            r = tint_channel{ c = c.r, t = tint.r }, g = tint_channel{ c = c.g, t = tint.g },
+            b = tint_channel{ c = c.b, t = tint.b }, a = tint_channel{ c = c.a, t = tint.a },
+        }
+    }
+
+    fn tint_channel { c: u8, t: u8 } -> u8 {
+        return @as(u8, (@as(u32, c) * @as(u32, t) + 127) / 255)
+    }
+
+    namespace emit {
+        // What a level of the tree is drawn through: every transform around it composed into one
+        // map from the layout's pixels to the surface's, p -> p * scale + (x, y), and one tint.
+        // `moved` is false exactly when the map is nothing (scale 1, no offset, white): then every
+        // `map_*` gives back what it was given.
+        struct Mapping { scale: f64 = 1.0, x: f64 = 0.0, y: f64 = 0.0, tint: Color = WHITE, moved: bool = false }
+
+        // `outer` with an element's own transform inside it: the element's map is its scale about
+        // its pivot (a point of `rect`, the element as laid out) and its offset, then `outer`.
+        fn compose_mapping { outer: Mapping, own: TransformPixels, rect: Rect } -> Mapping {
+            let s = @as(f64, hold_transform_scale{ scale = own.scale })
+            let px = @as(f64, rect.x) + @as(f64, rect.w) * @as(f64, hold_pivot{ fraction = own.pivot_x })
+            let py = @as(f64, rect.y) + @as(f64, rect.h) * @as(f64, hold_pivot{ fraction = own.pivot_y })
+            let cx = px * (1.0 - s) + @as(f64, own.dx)
+            let cy = py * (1.0 - s) + @as(f64, own.dy)
+            let mut scale = outer.scale * s
+            if scale > @as(f64, MAX_TRANSFORM_SCALE) { scale = @as(f64, MAX_TRANSFORM_SCALE) }
+            let x = outer.scale * cx + outer.x
+            let y = outer.scale * cy + outer.y
+            let tint = tint_color{ c = outer.tint, tint = own.tint }
+            return Mapping{ scale, x, y, tint, moved = scale != 1.0 or x != 0.0 or y != 0.0 or tint != WHITE }
+        }
+
+        // A float that already is whole as a pixel: NaN is 0, and what is out of range is held.
+        fn hold_whole_f64 { v: f64 } -> i32 {
+            if not (v == v) { return 0 }
+            if v >= 1000000000.0 { return MAX_PIXELS }
+            if v <= -1000000000.0 { return -MAX_PIXELS }
+            return @as(i32, v)
+        }
+
+        // A coordinate across (`map_x`) or down (`map_y`) mapped to the nearest pixel, a half up.
+        fn map_x { m: Mapping, v: i64 } -> i32 {
+            if not m.moved { return hold_pixels{ v } }
+            return hold_whole_f64{ v = libm::floor{ x = @as(f64, v) * m.scale + m.x + 0.5 } }
+        }
+
+        fn map_y { m: Mapping, v: i64 } -> i32 {
+            if not m.moved { return hold_pixels{ v } }
+            return hold_whole_f64{ v = libm::floor{ x = @as(f64, v) * m.scale + m.y + 0.5 } }
+        }
+
+        // A rectangle with its edges mapped one by one: what touched still touches.
+        fn map_rect { m: Mapping, r: Rect } -> Rect {
+            if not m.moved { return r }
+            let w = clamp_i32{ v = r.w, lo = 0, hi = MAX_PIXELS }
+            let h = clamp_i32{ v = r.h, lo = 0, hi = MAX_PIXELS }
+            let x0 = map_x{ m, v = @as(i64, r.x) }
+            let y0 = map_y{ m, v = @as(i64, r.y) }
+            let x1 = map_x{ m, v = @as(i64, r.x) + @as(i64, w) }
+            let y1 = map_y{ m, v = @as(i64, r.y) + @as(i64, h) }
+            return Rect{ x = x0, y = y0, w = hold_pixels{ v = pick_max_i64{ a = 0, b = @as(i64, x1) - @as(i64, x0) } }, h = hold_pixels{ v = pick_max_i64{ a = 0, b = @as(i64, y1) - @as(i64, y0) } } }
+        }
+
+        // A point that may be fractional (a line's end), mapped exactly.
+        fn map_fx { m: Mapping, v: f32 } -> f32 {
+            if not m.moved { return v }
+            return @as(f32, @as(f64, v) * m.scale + m.x)
+        }
+
+        fn map_fy { m: Mapping, v: f32 } -> f32 {
+            if not m.moved { return v }
+            return @as(f32, @as(f64, v) * m.scale + m.y)
+        }
+
+        // A length that stays fractional (a radius, a line's width), scaled exactly.
+        fn map_f32 { m: Mapping, v: f32 } -> f32 {
+            if not m.moved { return v }
+            return @as(f32, @as(f64, v) * m.scale)
+        }
+
+        // A whole length (a border width, a corner, a tile) by the length rule: the nearest pixel,
+        // a half away from zero, never 0 unless 0.
+        fn map_length { m: Mapping, v: i32 } -> i32 {
+            if not m.moved or v == 0 { return v }
+            let s = @as(f64, v) * m.scale
+            if not (s == s) or m.scale == 0.0 { return 0 }
+            let r = if s > 0.0 { libm::floor{ x = s + 0.5 } } else { 0.0 - libm::floor{ x = 0.5 - s } }
+            if v > 0 and r < 1.0 { return 1 }
+            if v < 0 and r > -1.0 { return -1 }
+            return hold_whole_f64{ v = r }
+        }
+
+        // A text size: the nearest whole pixel size to `size` times the scale; 0, which draws
+        // nothing, when that is below half a pixel.
+        fn map_text_size { m: Mapping, size: i32 } -> i32 {
+            if not m.moved { return size }
+            let v = libm::floor{ x = @as(f64, size) * m.scale + 0.5 }
+            if not (v >= 1.0) { return 0 }
+            return hold_whole_f64{ v }
+        }
+
+        fn map_color { m: Mapping, c: Color } -> Color {
+            if not m.moved { return c }
+            return tint_color{ c, tint = m.tint }
+        }
+
+        // A text's effect (font.ctx, TextEffect): its widths and its offset scale exactly, as a
+        // radius does, and its colours take the tint.
+        fn map_effect { m: Mapping, effect: TextEffect } -> TextEffect {
+            if not m.moved { return effect }
+            return TextEffect{
+                outline = map_f32{ m, v = effect.outline }, outline_color = map_color{ m, c = effect.outline_color },
+                glow = map_f32{ m, v = effect.glow }, glow_color = map_color{ m, c = effect.glow_color },
+                glow_x = map_f32{ m, v = effect.glow_x }, glow_y = map_f32{ m, v = effect.glow_y },
+            }
+        }
+
+        fn map_corners { m: Mapping, c: Corners } -> Corners {
+            if not m.moved { return c }
+            return Corners{
+                top_left = map_f32{ m, v = c.top_left }, top_right = map_f32{ m, v = c.top_right },
+                bottom_right = map_f32{ m, v = c.bottom_right }, bottom_left = map_f32{ m, v = c.bottom_left },
+            }
+        }
+
+        // A rectangle's look: radii scaled, border widths by the length rule, colours tinted.
+        fn map_style { m: Mapping, style: RectStyle } -> RectStyle {
+            if not m.moved { return style }
+            return RectStyle{
+                fill = map_color{ m, c = style.fill },
+                radius = map_corners{ m, c = style.radius },
+                border = Sides{
+                    top = map_length{ m, v = style.border.top }, right = map_length{ m, v = style.border.right },
+                    bottom = map_length{ m, v = style.border.bottom }, left = map_length{ m, v = style.border.left },
+                },
+                border_color = SideColors{
+                    top = map_color{ m, c = style.border_color.top }, right = map_color{ m, c = style.border_color.right },
+                    bottom = map_color{ m, c = style.border_color.bottom }, left = map_color{ m, c = style.border_color.left },
+                },
+            }
+        }
+
+        // A nine: its corners and tiles by the length rule, its tint tinted. Its rectangle is
+        // mapped by the caller, and `add_nine` covers it exactly.
+        fn map_nine { m: Mapping, nine: NinePixels } -> NinePixels {
+            if not m.moved { return nine }
+            let mut out = nine
+            out.border = Sides{
+                top = map_length{ m, v = nine.border.top }, right = map_length{ m, v = nine.border.right },
+                bottom = map_length{ m, v = nine.border.bottom }, left = map_length{ m, v = nine.border.left },
+            }
+            out.tile_w = map_length{ m, v = nine.tile_w }
+            out.tile_h = map_length{ m, v = nine.tile_h }
+            out.nine.tint = map_color{ m, c = nine.nine.tint }
+            return out
+        }
+    }
+}

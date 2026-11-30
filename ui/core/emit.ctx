@@ -4,8 +4,9 @@
 // Trees are emitted in the order of their roots' `order` (ties as recorded), each in pre-order: an
 // element's decoration, then its paints and children as they were recorded.
 //
-//  - Nothing is rounded or converted here. The tree is whole device pixels already (the layout is
-//    integer arithmetic), so an element's rectangle goes into the list as it was solved, and a
+//  - Nothing is rounded or converted here but under a transform (below). The tree is whole device
+//    pixels already (the layout is integer arithmetic), so an element's rectangle goes into the
+//    list as it was solved, and a
 //    paint's rectangle and a text's position are moved by their element's whole corner. An image's
 //    rectangle is the one it covers after its quarter turns. A line's end points are moved the
 //    same way and stay fractional. Sums are held to MAX_PIXELS, so nothing here can overflow.
@@ -19,6 +20,9 @@
 //    alpha, no size). When the clip table is full, the shapes under the clip that did not fit are
 //    dropped and counted; nothing is ever drawn unclipped in their place.
 //  - Opacity multiplies down the tree into the alpha of every colour.
+//  - An element's transform (ui/core/transform.ctx) composes down the tree into a `Mapping`, which
+//    every rectangle, text, line, nine and hit region under it is drawn through. Without one the
+//    mapping is nothing and every shape is emitted exactly as it was solved.
 //  - Every element with an id adds a hit region, in emission order: `rect` is its rectangle,
 //    `area` that rectangle grown by its hit outset and cut to its clip, which is where
 //    it takes the pointer. The topmost region under a point is the last one whose `area` holds it.
@@ -50,8 +54,8 @@ namespace ui {
     namespace emit {
         // What an element hands down to its content: the clip (its rectangle, its rounded
         // rectangle and its index in the table, or `lost` when the table had no room for it) and
-        // the opacity so far.
-        struct Level { rect: Rect, round: Rect, radius: f32, clip: u16, lost: bool, opacity: f32 }
+        // the opacity so far, and the transforms so far (`mapping`; the clip is already mapped).
+        struct Level { rect: Rect, round: Rect, radius: f32, clip: u16, lost: bool, opacity: f32, mapping: Mapping }
 
         struct State {
             hits: []mut Hit, hit_count: u32,        // the last finished frame's regions
@@ -194,12 +198,15 @@ namespace ui {
             return Span{ start = @as(u32, at), len = @as(u32, len + dots.len) }
         }
 
-        // The lines the layout gave a text element, each at its place in the element's inner width.
-        fn emit_lines { mut ui: Ui, e: tree::Element, level: Level, opacity: f32 } {
+        // The lines the layout gave a text element, each at its place in the element's inner width,
+        // drawn through `m`, the element's mapping.
+        fn emit_lines { mut ui: Ui, e: tree::Element, level: Level, opacity: f32, m: Mapping } {
             if not draw::has_font{ list = ui.draw, font = e.font } { return }
-            let color = fade_color{ c = e.color, opacity }
-            let effect = fade_effect{ effect = e.effect, opacity }
+            let color = fade_color{ c = map_color{ m, c = e.color }, opacity }
+            let effect = fade_effect{ effect = map_effect{ m, effect = e.effect }, opacity }
             if color.a == 0 and not has_effect_ink{ effect } { return }
+            let size = map_text_size{ m, size = e.text_size }
+            if m.moved and size == 0 { return }
             let left = add_pixels{ a = e.x, b = e.padding.left }
             let top = add_pixels{ a = e.y, b = e.padding.top }
             let inner = hold_pixels{ v = @as(i64, e.w) - @as(i64, e.padding.left) - @as(i64, e.padding.right) }
@@ -217,12 +224,15 @@ namespace ui {
                 let y = hold_pixels{ v = @as(i64, top) + @as(i64, i) * @as(i64, e.line_height) }
                 i = i + 1
                 if end == start and not dotted { continue }
-                if not is_text_shown{ clip = level.rect, x, y, height = e.line_height } { continue }
+                let px = map_x{ m, v = @as(i64, x) }
+                let py = map_y{ m, v = @as(i64, y) }
+                let height = if m.moved { sub_pixels{ a = map_y{ m, v = @as(i64, y) + @as(i64, e.line_height) }, b = py } } else { e.line_height }
+                if not is_text_shown{ clip = level.rect, x = px, y = py, height } { continue }
                 let mut span = Span{ start = e.text.start + start, len = end - start }
                 if dotted {
                     span = join_dots{ &ui, start = @as(usize, span.start), len = @as(usize, span.len) } ifnull { continue }
                 }
-                put_shape{ &ui, level, cmd = Cmd::text{ font = e.font, size = e.text_size, x, y, text = span, color, clip = level.clip, effect } }
+                put_shape{ &ui, level, cmd = Cmd::text{ font = e.font, size, x = px, y = py, text = span, color, clip = level.clip, effect } }
             }
         }
 
@@ -234,24 +244,26 @@ namespace ui {
                 and @as(i64, y) + @as(i64, height) > @as(i64, clip.y)
         }
 
-        // A paint: its shape moved from its element's coordinates to the surface's.
+        // A paint: its shape moved from its element's coordinates to the surface's, through the
+        // level's mapping.
         fn emit_paint { mut ui: Ui, e: tree::Element, level: Level } {
             if e.parent == tree::NONE or @as(usize, e.data) >= @as(usize, ui.tree.paint_count) { return }
             if not (level.opacity > 0.0) { return }
+            let m = level.mapping
             let ox = ui.tree.elements[@as(usize, e.parent)].x
             let oy = ui.tree.elements[@as(usize, e.parent)].y
             let shape = ui.tree.paints[@as(usize, e.data)]
             match shape {
                 rect{ rect, style } => {
-                    let r = move_rect{ r = rect, dx = ox, dy = oy }
-                    let faded = fade_style{ style, opacity = level.opacity }
+                    let r = map_rect{ m, r = move_rect{ r = rect, dx = ox, dy = oy } }
+                    let faded = fade_style{ style = map_style{ m, style }, opacity = level.opacity }
                     if is_shown{ clip = level.rect, r } and has_ink{ style = faded } {
                         put_shape{ &ui, level, cmd = Cmd::rect{ rect = r, style = faded, clip = level.clip } }
                     }
                 }
                 image{ rect, image, uv, tint, quarter, angle, radius, blend } => {
-                    let r = move_rect{ r = rect, dx = ox, dy = oy }
-                    let faded = fade_color{ c = tint, opacity = level.opacity }
+                    let r = map_rect{ m, r = move_rect{ r = rect, dx = ox, dy = oy } }
+                    let faded = fade_color{ c = map_color{ m, c = tint }, opacity = level.opacity }
                     // A picture turned by a free angle covers more than its rectangle: the square
                     // around its centre that holds it at any angle.
                     let mut shown = is_shown{ clip = level.rect, r }
@@ -264,56 +276,65 @@ namespace ui {
                         shown = is_box_shown{ clip = level.rect, lo_x = cx - half, lo_y = cy - half, hi_x = cx + half, hi_y = cy + half }
                     }
                     if has_area{ r } and shown and faded.a > 0 {
-                        put_shape{ &ui, level, cmd = Cmd::image{ rect = r, image, uv, tint = faded, quarter, angle, radius, blend, clip = level.clip } }
+                        put_shape{ &ui, level, cmd = Cmd::image{ rect = r, image, uv, tint = faded, quarter, angle, radius = map_corners{ m, c = radius }, blend, clip = level.clip } }
                     }
                 }
                 text{ font, size, x, y, text, color, effect } => {
-                    let faded = fade_color{ c = color, opacity = level.opacity }
-                    let faded_effect = fade_effect{ effect, opacity = level.opacity }
-                    let px = add_pixels{ a = ox, b = x }
-                    let py = add_pixels{ a = oy, b = y }
-                    if (faded.a > 0 or has_effect_ink{ effect = faded_effect }) and text.len > 0 and is_text_shown{ clip = level.rect, x = px, y = py, height = size } {
-                        put_shape{ &ui, level, cmd = Cmd::text{ font, size, x = px, y = py, text, color = faded, clip = level.clip, effect = faded_effect } }
+                    let faded = fade_color{ c = map_color{ m, c = color }, opacity = level.opacity }
+                    let faded_effect = fade_effect{ effect = map_effect{ m, effect }, opacity = level.opacity }
+                    let px = map_x{ m, v = @as(i64, ox) + @as(i64, x) }
+                    let py = map_y{ m, v = @as(i64, oy) + @as(i64, y) }
+                    let sized = map_text_size{ m, size }
+                    if m.moved and sized == 0 { return }
+                    if (faded.a > 0 or has_effect_ink{ effect = faded_effect }) and text.len > 0 and is_text_shown{ clip = level.rect, x = px, y = py, height = sized } {
+                        put_shape{ &ui, level, cmd = Cmd::text{ font, size = sized, x = px, y = py, text, color = faded, clip = level.clip, effect = faded_effect } }
                     }
                 }
                 line{ x0, y0, x1, y1, width, color, cap } => {
-                    let faded = fade_color{ c = color, opacity = level.opacity }
+                    let faded = fade_color{ c = map_color{ m, c = color }, opacity = level.opacity }
                     let fx = @as(f32, ox)
                     let fy = @as(f32, oy)
+                    let ax = map_fx{ m, v = fx + x0 }
+                    let ay = map_fy{ m, v = fy + y0 }
+                    let bx = map_fx{ m, v = fx + x1 }
+                    let by = map_fy{ m, v = fy + y1 }
+                    let wide = map_f32{ m, v = width }
                     // A cap reaches half the width past each end, so the box is grown by the width.
-                    let lo_x = fx + pick_min_f32{ a = x0, b = x1 } - width
-                    let lo_y = fy + pick_min_f32{ a = y0, b = y1 } - width
-                    let hi_x = fx + pick_max_f32{ a = x0, b = x1 } + width
-                    let hi_y = fy + pick_max_f32{ a = y0, b = y1 } + width
-                    if width > 0.0 and faded.a > 0 and is_box_shown{ clip = level.rect, lo_x, lo_y, hi_x, hi_y } {
-                        put_shape{ &ui, level, cmd = Cmd::line{ x0 = fx + x0, y0 = fy + y0, x1 = fx + x1, y1 = fy + y1, width, color = faded, cap, clip = level.clip } }
+                    let lo_x = pick_min_f32{ a = ax, b = bx } - wide
+                    let lo_y = pick_min_f32{ a = ay, b = by } - wide
+                    let hi_x = pick_max_f32{ a = ax, b = bx } + wide
+                    let hi_y = pick_max_f32{ a = ay, b = by } + wide
+                    if wide > 0.0 and faded.a > 0 and is_box_shown{ clip = level.rect, lo_x, lo_y, hi_x, hi_y } {
+                        put_shape{ &ui, level, cmd = Cmd::line{ x0 = ax, y0 = ay, x1 = bx, y1 = by, width = wide, color = faded, cap, clip = level.clip } }
                     }
                 }
                 host => {}
             }
         }
 
-        // The hit region of an identified element. `takes` is false where the tree takes no pointer.
-        fn add_hit { mut ui: Ui, e: tree::Element, rect: Rect, clip: Rect, order: u32, takes: bool } {
+        // The hit region of an identified element: `rect` is the element as laid out, and the
+        // region is where it is drawn, through `m`. `takes` is false where the tree takes no pointer.
+        fn add_hit { mut ui: Ui, e: tree::Element, rect: Rect, m: Mapping, clip: Rect, order: u32, takes: bool } {
             let n = @as(usize, ui.emit.next_count)
             if n >= ui.emit.next.len {
                 report_drop{ &ui, kind = ProblemKind::hits_full }
                 return
             }
             // An element with no hit area has an area of no size at its own top left.
-            let none = Rect{ x = rect.x, y = rect.y, w = 0, h = 0 }
+            let shown = map_rect{ m, r = rect }
+            let none = Rect{ x = shown.x, y = shown.y, w = 0, h = 0 }
             let mut area = none
-            if takes and has_area{ r = rect } {
+            if takes and has_area{ r = shown } {
                 let o = e.hit_outset
                 let grown = Rect{
                     x = sub_pixels{ a = rect.x, b = o.left }, y = sub_pixels{ a = rect.y, b = o.top },
                     w = hold_pixels{ v = @as(i64, rect.w) + @as(i64, o.left) + @as(i64, o.right) },
                     h = hold_pixels{ v = @as(i64, rect.h) + @as(i64, o.top) + @as(i64, o.bottom) },
                 }
-                area = cut_rect{ a = clip, b = grown }
+                area = cut_rect{ a = clip, b = map_rect{ m, r = grown } }
                 if not has_area{ r = area } { area = none }
             }
-            ui.emit.next[n] = Hit{ id = e.id, rect, area, order }
+            ui.emit.next[n] = Hit{ id = e.id, rect = shown, area, order }
             ui.emit.next_count = ui.emit.next_count + 1
         }
 
@@ -324,20 +345,23 @@ namespace ui {
                 emit_paint{ &ui, e, level }
                 return level
             }
-            let rect = Rect{ x = e.x, y = e.y, w = e.w, h = e.h }
-            if e.id != NO_ID { add_hit{ &ui, e, rect, clip = level.rect, order, takes } }
+            let laid = Rect{ x = e.x, y = e.y, w = e.w, h = e.h }
+            let mut m = level.mapping
+            if let t = e.transform { m = compose_mapping{ outer = level.mapping, own = t, rect = laid } }
+            let rect = map_rect{ m, r = laid }
+            if e.id != NO_ID { add_hit{ &ui, e, rect = laid, m, clip = level.rect, order, takes } }
             let opacity = level.opacity * e.opacity
             if opacity > 0.0 and is_shown{ clip = level.rect, r = rect } {
-                let style = fade_style{ style = e.style, opacity }
+                let style = fade_style{ style = map_style{ m, style = e.style }, opacity }
                 if has_ink{ style } { put_shape{ &ui, level, cmd = Cmd::rect{ rect, style, clip = level.clip } } }
-                if let n = e.nine { put_nine{ &ui, level, rect, nine = n, opacity } }
-                if e.kind == tree::Kind::text { emit_lines{ &ui, e, level, opacity } }
+                if let n = e.nine { put_nine{ &ui, level, rect, nine = map_nine{ m, nine = n }, opacity } }
+                if e.kind == tree::Kind::text { emit_lines{ &ui, e, level, opacity, m } }
                 if e.kind == tree::Kind::host { draw::add_host{ list = &ui.draw, slot = e.data, rect } }
             }
-            let mut inner = Level{ rect = level.rect, round = level.round, radius = level.radius, clip = level.clip, lost = level.lost, opacity }
+            let mut inner = Level{ rect = level.rect, round = level.round, radius = level.radius, clip = level.clip, lost = level.lost, opacity, mapping = m }
             if e.clip {
                 inner.rect = cut_rect{ a = level.rect, b = rect }
-                let radius = pick_clip_radius{ c = e.style.radius }
+                let radius = pick_clip_radius{ c = map_corners{ m, c = e.style.radius } }
                 if radius > 0.0 {
                     inner.round = rect
                     inner.radius = radius
@@ -362,7 +386,7 @@ namespace ui {
             if @as(usize, top) >= @as(usize, ui.tree.count) or ui.emit.levels.len == 0 { return }
             ui.emit.levels[0] = Level{
                 rect = Rect{ x = 0, y = 0, w = ui.draw.width, h = ui.draw.height },
-                round = Rect{ .. }, radius = 0.0, clip = 0, lost = false, opacity = 1.0,
+                round = Rect{ .. }, radius = 0.0, clip = 0, lost = false, opacity = 1.0, mapping = Mapping{ .. },
             }
             let mut depth: usize = 0
             let mut cur = top
