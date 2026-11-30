@@ -1,0 +1,199 @@
+// The art team's mesh records (engine/slice/assets_src/STYLE.md, REVIEWS.md): approved models only,
+// each built by its asset folder's script (assets_src/<asset>/) and checked by asset_check
+// (asset records in engine/trials/asset_check/assets.rec). Format: meshes.rec's.
+//
+// IDs: meshes #9100-#91ff (STYLE.md, ID ranges).
+
+// The caravan's covered wagon (assets_src/wagon/, round 2: canvas ribs): origin between the axles, +X the way it rolls.
+mesh #9101 mesh_wagon {
+    model = "wagon.glb"
+    socket = "socket_hitch"
+    parts = [
+        // Board bed and its chassis.
+        { shape = "box", size = (3.0, 1.3, 0.55), at = (-0.05, 0.0, 1.125), color = (0.60, 0.43, 0.26) },
+        // Pale cover, coarse fallback mass.
+        { shape = "box", size = (2.7, 1.36, 1.18), at = (-0.18, 0.0, 1.97), color = (0.78, 0.71, 0.56) },
+        // Front left and right wheels, cylinders turned onto their Y axes.
+        { shape = "cylinder", size = (0.90, 0.90, 0.105), at = (1.05, 0.78, 0.45), rot = (0.707107, 0.707107, 0.0, 0.0), color = (0.36, 0.24, 0.14) },
+        { shape = "cylinder", size = (0.90, 0.90, 0.105), at = (1.05, -0.78, 0.45), rot = (0.707107, 0.707107, 0.0, 0.0), color = (0.36, 0.24, 0.14) },
+        // Rear left and right wheels.
+        { shape = "cylinder", size = (1.10, 1.10, 0.105), at = (-1.05, 0.78, 0.55), rot = (0.707107, 0.707107, 0.0, 0.0), color = (0.36, 0.24, 0.14) },
+        { shape = "cylinder", size = (1.10, 1.10, 0.105), at = (-1.05, -0.78, 0.55), rot = (0.707107, 0.707107, 0.0, 0.0), color = (0.36, 0.24, 0.14) },
+    ]
+}
+
+// sack_a (assets_src/goods/, round 1).
+mesh #9102 mesh_sack_a {
+    model = "sack_a.glb"
+    parts = [
+        { shape = "sphere", size = (0.45, 0.38, 0.51), at = (0.0, 0.0, 0.255), color = (0.74, 0.665, 0.515) },
+        { shape = "cylinder", size = (0.13, 0.12, 0.12), at = (0.03, -0.01, 0.55), color = (0.74, 0.665, 0.515) },
+    ]
+}
+
+// chest (assets_src/goods/, round 1).
+mesh #9104 mesh_chest {
+    model = "chest.glb"
+    parts = [
+        { shape = "box", size = (0.55, 0.90, 0.45), at = (0.0, 0.0, 0.225), color = (0.36, 0.24, 0.14) },
+        { shape = "box", size = (0.55, 0.90, 0.13), at = (0.0, 0.0, 0.515), color = (0.36, 0.24, 0.14) },
+        { shape = "box", size = (0.58, 0.065, 0.58), at = (0.0, -0.28, 0.29), color = (0.30, 0.29, 0.28) },
+        { shape = "box", size = (0.58, 0.065, 0.58), at = (0.0, 0.28, 0.29), color = (0.30, 0.29, 0.28) },
+    ]
+}
+
+// crate_bundle (assets_src/goods/, round 1).
+mesh #9105 mesh_crate_bundle {
+    model = "crate_bundle.glb"
+    parts = [
+        { shape = "box", size = (0.60, 0.60, 0.60), at = (-0.307, 0.0, 0.30), color = (0.60, 0.43, 0.26) },
+        { shape = "box", size = (0.60, 0.60, 0.60), at = (0.307, 0.0, 0.30), color = (0.57, 0.41, 0.25) },
+        { shape = "box", size = (0.60, 0.60, 0.60), at = (0.0, 0.0, 0.899), rot = (0.99863, 0.0, 0.0, 0.05234), color = (0.63, 0.45, 0.27) },
+    ]
+}
+
+// mule (assets_src/mule/, round 2).
+// Static resting pose: RIG.md has no quadruped skeleton or quadruped clips.
+mesh #9106 mesh_mule {
+    model = "mule.glb"
+    face = "head"
+    face_limit = 40.0
+    parts = [
+        { shape = "capsule", size = (1.35, 0.55, 0.60), at = (-0.10, 0.0, 1.0), color = (0.42, 0.35, 0.28) },
+        { shape = "box", size = (0.34, 0.27, 0.50), at = (0.50, 0.0, 1.20), color = (0.42, 0.35, 0.28) },
+        { shape = "box", size = (0.55, 0.25, 0.30), at = (0.86, 0.05, 1.28), color = (0.42, 0.35, 0.28) },
+        { shape = "box", size = (0.14, 0.12, 0.87), at = (0.43, -0.185, 0.435), color = (0.42, 0.35, 0.28) },
+        { shape = "box", size = (0.14, 0.12, 0.87), at = (0.43, 0.185, 0.435), color = (0.42, 0.35, 0.28) },
+        { shape = "box", size = (0.14, 0.12, 0.87), at = (-0.43, -0.185, 0.435), color = (0.42, 0.35, 0.28) },
+        { shape = "box", size = (0.14, 0.12, 0.87), at = (-0.48, 0.185, 0.435), color = (0.42, 0.35, 0.28) },
+        { shape = "box", size = (0.68, 1.03, 0.43), at = (-0.11, 0.0, 1.0), color = (0.73, 0.66, 0.51) }
+    ]
+}
+
+// sack_pile (assets_src/goods/, round 2).
+mesh #9103 mesh_sack_pile {
+    model = "sack_pile.glb"
+    parts = [
+        { shape = "box", size = (0.44, 0.66, 0.31), at = (-0.405, 0.025, 0.155), color = (0.77, 0.69, 0.54) },
+        { shape = "box", size = (0.85, 0.69, 0.31), at = (0.205, 0.015, 0.155), color = (0.71, 0.64, 0.49) },
+        { shape = "box", size = (0.46, 0.64, 0.34), at = (-0.205, 0.075, 0.435), color = (0.78, 0.71, 0.55) },
+        { shape = "box", size = (0.52, 0.60, 0.35), at = (0.205, -0.035, 0.44), color = (0.55, 0.42, 0.28) },
+    ]
+}
+
+// redbrook_house (assets_src/redbrook/, round 2: the thatch and chimney polished).
+mesh #9107 mesh_redbrook_house {
+    model = "redbrook_house.glb"
+    parts = [
+        { shape = "box", size = (5.16, 7.16, 0.45), at = (0, 0, 0.225), color = (0.50, 0.45, 0.39) },
+        { shape = "box", size = (5, 7, 2.7), at = (0, 0, 1.8), color = (0.55, 0.20, 0.14) },
+        { shape = "box", size = (4.24, 7.7, 0.22), at = (1.5, 0, 4.3), rot = (0.92388, 0, 0.38268, 0), color = (0.68, 0.58, 0.36) },
+        { shape = "box", size = (4.24, 7.7, 0.22), at = (-1.5, 0, 4.3), rot = (0.92388, 0, -0.38268, 0), color = (0.68, 0.58, 0.36) },
+        { shape = "box", size = (0.8, 0.8, 6.85), at = (-0.9, -3.5, 3.425), color = (0.47, 0.45, 0.42) },
+        { shape = "box", size = (0.16, 1.2, 2.15), at = (2.56, 0, 1.525), color = (0.36, 0.24, 0.14) },
+    ]
+}
+
+// redbrook_barn (assets_src/redbrook/, round 1).
+mesh #9108 mesh_redbrook_barn {
+    model = "redbrook_barn.glb"
+    parts = [
+        { shape = "box", size = (10.16, 7.16, 0.45), at = (0, 0, 0.225), color = (0.50, 0.45, 0.39) },
+        { shape = "box", size = (10, 7, 3.6), at = (0, 0, 2.25), color = (0.55, 0.20, 0.14) },
+        { shape = "box", size = (10.9, 5.16, 0.18), at = (0, 1.975, 5.40), rot = (0.939693, -0.342020, 0, 0), color = (0.36, 0.24, 0.14) },
+        { shape = "box", size = (10.9, 5.16, 0.18), at = (0, -1.975, 5.40), rot = (0.939693, 0.342020, 0, 0), color = (0.36, 0.24, 0.14) },
+        { shape = "box", size = (0.14, 3.2, 3.2), at = (5.07, 0, 2.05), color = (0.55, 0.20, 0.14) },
+        { shape = "box", size = (0.16, 1.2, 1.2), at = (5.07, 0, 5.10), color = (0.55, 0.20, 0.14) },
+    ]
+}
+
+// well (assets_src/village/, round 1).
+mesh #910a mesh_well {
+    model = "well.glb"
+    parts = [
+        { shape = "box", size = (1.60, 1.60, 0.80), at = (0, 0, 0.40), color = (0.47, 0.45, 0.42) },
+        { shape = "box", size = (0.14, 0.14, 2.10), at = (0, -0.70, 1.05), color = (0.60, 0.43, 0.26) },
+        { shape = "box", size = (0.14, 0.14, 2.10), at = (0, 0.70, 1.05), color = (0.60, 0.43, 0.26) },
+        { shape = "box", size = (0.84, 1.90, 0.06), at = (0.33, 0, 2.25), rot = (0.95372, 0, 0.30071, 0), color = (0.36, 0.24, 0.14) },
+        { shape = "box", size = (0.84, 1.90, 0.06), at = (-0.33, 0, 2.25), rot = (0.95372, 0, -0.30071, 0), color = (0.36, 0.24, 0.14) },
+    ]
+}
+
+// market_stall (assets_src/village/, round 1).
+mesh #9109 mesh_market_stall {
+    model = "market_stall.glb"
+    parts = [
+        { shape = "box", size = (0.60, 2.60, 0.95), at = (0.50, 0, 0.475), color = (0.55, 0.20, 0.14) },
+        { shape = "box", size = (0.12, 0.12, 2.60), at = (-0.70, -1.20, 1.30), color = (0.36, 0.24, 0.14) },
+        { shape = "box", size = (0.12, 0.12, 2.60), at = (-0.70, 1.20, 1.30), color = (0.36, 0.24, 0.14) },
+        { shape = "box", size = (0.12, 0.12, 2.30), at = (0.70, -1.20, 1.15), color = (0.36, 0.24, 0.14) },
+        { shape = "box", size = (0.12, 0.12, 2.30), at = (0.70, 1.20, 1.15), color = (0.36, 0.24, 0.14) },
+        { shape = "box", size = (1.79, 2.75, 0.05), at = (0, 0, 2.49), rot = (0.9964, 0, 0.0846, 0), color = (0.80, 0.74, 0.60) },
+    ]
+}
+
+// notice_board (assets_src/village/, round 1).
+mesh #910c mesh_notice_board {
+    model = "notice_board.glb"
+    parts = [
+        { shape = "box", size = (0.12, 0.12, 2.20), at = (0, -0.72, 1.10), color = (0.36, 0.24, 0.14) },
+        { shape = "box", size = (0.12, 0.12, 2.20), at = (0, 0.72, 1.10), color = (0.36, 0.24, 0.14) },
+        { shape = "box", size = (0.10, 1.30, 0.90), at = (0, 0, 1.45), color = (0.60, 0.43, 0.26) },
+        { shape = "box", size = (0.50, 1.72, 0.10), at = (0, 0, 2.16), color = (0.36, 0.24, 0.14) },
+    ]
+}
+
+// fence_a (assets_src/village/, round 1).
+mesh #910b mesh_fence_a {
+    model = "fence_a.glb"
+    parts = [
+        { shape = "box", size = (0.11, 0.11, 1.15), at = (-1.25, 0, 0.575), color = (0.50, 0.44, 0.37) },
+        { shape = "box", size = (2.50, 0.04, 0.09), at = (0.05, 0.072, 0.45), color = (0.50, 0.44, 0.37) },
+        { shape = "box", size = (2.50, 0.04, 0.09), at = (0.05, 0.072, 0.94), color = (0.50, 0.44, 0.37) },
+    ]
+}
+
+// signpost (assets_src/road_kit/, round 1).
+// Road kit; all collision dimensions are full extents in model X/Y/Z.
+mesh #910d mesh_signpost {
+    model = "signpost.glb"
+    parts = [
+        { shape = "box", size = (0.14, 0.14, 2.6), at = (0.027, 0.014, 1.3), color = (0.36, 0.24, 0.14) },
+        { shape = "box", size = (1.05, 0.04, 0.18), at = (0.47, 0.024, 2.25), color = (0.60, 0.43, 0.26) },
+        { shape = "box", size = (0.93, 0.04, 0.18), at = (-0.14, 0.33, 2.0), rot = (0.5, 0, 0, 0.8660254), color = (0.56, 0.40, 0.24) },
+        { shape = "box", size = (0.87, 0.04, 0.18), at = (-0.24, -0.18, 1.75), rot = (-0.3007058, 0, 0, 0.953717), color = (0.60, 0.43, 0.26) },
+    ]
+}
+
+// cairn (assets_src/road_kit/, round 1).
+mesh #910f mesh_cairn {
+    model = "cairn.glb"
+    parts = [
+        { shape = "box", size = (0.9, 0.9, 0.25), at = (0, 0, 0.085), color = (0.47, 0.45, 0.42) },
+        { shape = "box", size = (0.8, 0.66, 0.24), at = (0, 0, 0.30), color = (0.50, 0.45, 0.39) },
+        { shape = "box", size = (0.57, 0.53, 0.25), at = (0.015, 0.005, 0.525), color = (0.47, 0.45, 0.42) },
+        { shape = "box", size = (0.24, 0.26, 0.48), at = (-0.015, 0.015, 0.86), color = (0.50, 0.45, 0.39) },
+    ]
+}
+
+// watchtower_ruin (assets_src/watchtower/, round 1).
+mesh #9110 mesh_watchtower_ruin {
+    model = "watchtower_ruin.glb"
+    parts = [
+        { shape = "box", size = (0.8, 4.8, 10.2), at = (2.0, 0, 5.1), color = (0.47, 0.45, 0.42) },
+        { shape = "box", size = (0.8, 4.8, 9.5), at = (-2.0, 0, 4.75), color = (0.47, 0.45, 0.42) },
+        { shape = "box", size = (4.8, 0.8, 8.05), at = (0, 2.0, 4.025), color = (0.47, 0.45, 0.42) },
+        { shape = "box", size = (4.8, 0.8, 6.0), at = (0, -2.0, 3.0), color = (0.47, 0.45, 0.42) },
+        { shape = "box", size = (0.8, 2.0, 2.8), at = (1.9, 1.1, 11.6), color = (0.50, 0.45, 0.39) },
+        { shape = "box", size = (0.9, 1.2, 1.8), at = (2.1, 0, 0.9), color = (0.50, 0.45, 0.39) },
+    ]
+}
+
+// waystone (assets_src/road_kit/, round 2).
+mesh #910e mesh_waystone {
+    model = "waystone.glb"
+    parts = [
+        { shape = "box", size = (0.55, 0.9, 2.64), at = (0, 0, 1.28), color = (0.50, 0.45, 0.39) },
+        { shape = "box", size = (0.54, 0.89, 0.10), at = (0, 0, 0), color = (0.47, 0.45, 0.42) },
+    ]
+}

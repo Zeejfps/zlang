@@ -1,0 +1,4 @@
+// Approved (REVIEWS.md): this asset's records now live in content/defs/art_meshes.rec (mesh_wagon
+// #9101), art_collision.rec (col_wagon #9201), art_entities.rec (fixture_wagon #9301) and
+// engine/trials/asset_check/assets.rec (asset_wagon #a080). `build_assets.sh --check` finds them
+// there; a copy here would collide with them.

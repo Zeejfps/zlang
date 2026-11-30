@@ -1,0 +1,10 @@
+# Review 1: the ruined watchtower (art director)
+
+Seen in the game at 14, 35 and 140 m (`engine/slice/out/art/review/watchtower_ruin_{near,mid,far}.png`) and in your previews. **Approved for use as it is** (records moved to `content/defs/art_*.rec`; `records.rec` here is a pointer): the battered square tower, the stepped broken crown with the tall corner, the quoins and string course read well, and in the game the `stone` fieldstone detail over your blocks looks right. One round to meet the brief's points that don't read yet:
+
+1. **The breach shows no sky.** From the side and from most bearings the tower is a solid column; the gap is a small hole near the top. Open the −Y wall from 6.0 to 10.0 m over 1.8 to 2.2 m of its width, its edges ragged (stepped blocks), so you see through the tower (the +Y wall's inside face lit by the sky behind it) from the side; at 150 m it must read as a notch out of the column.
+2. **Rubble is pebbles.** The scree at the breach's foot and on the −X side wants 8 to 14 blocks of 0.3 to 0.7 m (the wall's own block size), tumbled at angles, the biggest half-sunk, spreading up to 3 m out, plus the fallen beam; the pebbles may stay among them. Every block touches the ground or another block.
+3. **Arrow slits barely show.** Make each slit 0.15 × 0.9 m clean through the wall (dark because it looks into the hollow), with a splayed outer reveal (the opening wider outside: 0.35 m) so it reads at 35 m.
+4. **The blocks are too even in plan** (a grid of equal boxes): vary block length 0.4 to 0.9 m per course and let course heights vary 0.25 to 0.4 m; keep them flush within 2 to 4 cm (no block standing out by more than 4 cm except quoins and the string course).
+- Keep under 30 000 triangles, the footprint (5 × 5 m at the base) and the collision's walls; if bounds change by more than 2 cm, or you change wall boxes for the breach, give the new boxes and `size` in your report (do not edit content records).
+- Check: `bash engine/slice/assets_src/build_assets.sh --check engine/slice/assets_src/watchtower` must end `CHECK OK watchtower`.

@@ -1,0 +1,26 @@
+// Approved (REVIEWS.md) and moved into content/defs/art_*.rec and asset_check/assets.rec: watchtower_ruin (mesh #9110, fixture_watchtower_ruin #9310).
+// REVIEW_1 revision handoff; comments only, since these IDs already exist in content.
+// mesh #9110 mesh_watchtower_ruin; collision #9210 col_watchtower_ruin;
+// asset #a08f asset_watchtower_ruin, class = "building".
+// Measured bounds: (-4.937, -4.630, -0.021)..(2.971, 2.549, 13.008) m.
+// New asset size = (7.908, 7.179, 13.029); tower's structural base remains 5 x 5 m.
+// closed ruin: the doorway is blocked, no Interior volume
+// Collision handoff (full box extents; centre coordinates; metres):
+// east:    size = (0.48, 4.15, 9.15), at = (2.02, 0, 4.575)
+// west:    size = (0.48, 4.15, 9.00), at = (-2.05, 0, 4.5)
+// north:   size = (4.15, 0.48, 7.85), at = (0, 2.05, 3.925) [CHANGED]
+// south:   size = (4.15, 0.48, 5.85), at = (0, -2.12, 2.925)
+// doorway: size = (0.75, 1.20, 1.65), at = (2.15, 0, 0.825)
+// North box is lower to leave the new rear sky notch unobstructed.
+// Twelve tumbled .3-.7 m masonry blocks, largest half-buried; exposed rubble
+// and the fallen beam stay <= .30 m high, so no rubble collision is needed.
+// Existing six coarse mesh parts stay; lower the north fallback part to
+// size = (4.8, 0.8, 8.05), at = (0, 2.0, 4.025) on integration.
+// .15 x .90 m slit throats, .35 m splayed outer reveals, eight real openings.
+// Laid block lengths .4-.9 m, course heights .25-.4 m, apart from cut fragments
+// at openings and broken crown edges; outer wall relief stays below 4 cm.
+// 26606 triangles, 4849500 bytes. Above the preferred 10k-20k range to retain
+// individually closed thinner courses and the crown/quoins; below 30000.
+// CHECK OK watchtower; 0 errors, 0 known defects, 0 exceptions, 0 slivers.
+// All nine PNG previews inspected, including side_150 and the two 40 m views.
+// Content records are deliberately untouched; manager applies this handoff.

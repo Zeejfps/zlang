@@ -1,0 +1,47 @@
+// The art team's review scene (engine/slice/assets_src/REVIEWS.md): every approved asset placed on
+// the valley floor in cell (-1, -1), south-west of the outpost, 70 to 110 m from the quest path and
+// behind every playthrough view (the start looks north-east, the outpost shots south-east, the mine
+// shot west into the hill). Not the real settlements: the gameplay stage that builds Redbrook and the
+// caravan places the assets for real and removes this file. `pos` = (cell x, cell y, local x, y, z).
+//
+// Rows: the caravan at y 96..104 (wagon, mule, goods), Redbrook's buildings and yard at y 62..90,
+// the road kit and the watchtower east of them (x 104..118).
+//
+// IDs: placements #9400-#94ff.
+
+placement #9401 art_wagon { def = @fixture_wagon pos = (-1, -1, 80.0, 100.0, 0.0) on_ground = true }
+
+// Person-sized references beside the caravan: a standing figure (Mara's model) and a supply crate.
+placement #94f0 art_ref_figure { def = @fixture_art_figure pos = (-1, -1, 81.5, 97.6, 0.0) on_ground = true rot = (0.7071, 0.0, 0.0, -0.7071) }
+placement #94f1 art_ref_crate { def = @prop_crate pos = (-1, -1, 82.6, 97.4, 0.0) on_ground = true }
+
+// The caravan's goods, unloaded on the wagon's south side.
+placement #9402 art_sack_a { def = @prop_sack_a pos = (-1, -1, 77.2, 97.4, 0.0) on_ground = true }
+placement #9404 art_chest { def = @fixture_chest pos = (-1, -1, 78.6, 97.3, 0.0) on_ground = true rot = (0.7071, 0.0, 0.0, -0.7071) }
+placement #9405 art_crate_bundle { def = @fixture_crate_bundle pos = (-1, -1, 76.0, 103.0, 0.0) on_ground = true }
+
+// The pack mule, in front of the wagon's tongue, facing the way the wagon rolls.
+placement #9406 art_mule { def = @fixture_mule pos = (-1, -1, 85.6, 100.0, 0.0) on_ground = true }
+placement #9403 art_sack_pile { def = @fixture_sack_pile pos = (-1, -1, 76.5, 106.0, 0.0) on_ground = true rot = (0.9659, 0.0, 0.0, 0.2588) }
+
+// Redbrook's buildings, fronts (+X) to the east, 26 m apart, as a lane would have them.
+placement #9407 art_redbrook_house { def = @fixture_redbrook_house pos = (-1, -1, 64.0, 74.0, 0.0) on_ground = true }
+placement #9408 art_redbrook_barn { def = @fixture_redbrook_barn pos = (-1, -1, 90.0, 70.0, 0.0) on_ground = true }
+
+// Redbrook's yard: the well, the market stall and the notice board around a square between the
+// house and the barn, and a run of four fence sections along the house's garden (y 66).
+placement #9409 art_market_stall { def = @fixture_market_stall pos = (-1, -1, 84.0, 86.0, 0.0) on_ground = true }
+placement #940a art_well { def = @fixture_well pos = (-1, -1, 78.0, 82.0, 0.0) on_ground = true }
+placement #940c art_notice_board { def = @fixture_notice_board pos = (-1, -1, 72.0, 86.0, 0.0) on_ground = true }
+placement #940b art_fence_a { def = @fixture_fence_a pos = (-1, -1, 60.0, 66.0, 0.0) on_ground = true }
+placement #940d art_fence_a_2 { def = @fixture_fence_a pos = (-1, -1, 62.5, 66.0, 0.0) on_ground = true }
+placement #940e art_fence_a_3 { def = @fixture_fence_a pos = (-1, -1, 65.0, 66.0, 0.0) on_ground = true }
+placement #940f art_fence_a_4 { def = @fixture_fence_a pos = (-1, -1, 67.5, 66.0, 0.0) on_ground = true }
+
+// The road kit, east of the square: the signpost and a cairn as the road would have them.
+placement #9411 art_signpost { def = @fixture_signpost pos = (-1, -1, 108.0, 92.0, 0.0) on_ground = true }
+placement #9412 art_cairn { def = @fixture_cairn pos = (-1, -1, 108.0, 106.0, 0.0) on_ground = true }
+
+// The ruined watchtower, south-east of the square, its blocked door (+X) to the east.
+placement #9410 art_watchtower_ruin { def = @fixture_watchtower_ruin pos = (-1, -1, 114.0, 64.0, 0.0) on_ground = true }
+placement #9413 art_waystone { def = @fixture_waystone pos = (-1, -1, 112.0, 99.0, 0.0) on_ground = true }

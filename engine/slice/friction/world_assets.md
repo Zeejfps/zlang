@@ -67,3 +67,35 @@ Entry form: **Area** · what happened · fix or workaround · suggested real fix
 - **What happened:** union-find helpers written `fn find_root { mut up: []mut u32, ... }` wanted `&up` of a `let mut` slice; the slice's elements were already mutable through `[]mut`.
 - **Fix or workaround:** `up: []mut u32`, passed as is. The compiler's error said both what and where.
 - **Suggested real fix:** none; the quickref could say a `[]mut T` field needs no `mut` to write its elements.
+
+## Art director (living world, topic `art`): entries below are the art team's
+
+## A1. Two Codex runs started together deadlock in the Windows sandbox's setup
+- **Area:** Codex.
+- **What happened:** two `codex exec --sandbox workspace-write` runs started within a second of each other both read their first file, then every later shell call hung; each left three `codex-windows-sandbox-setup.exe` processes waiting, and both modellers gave up after 6 minutes ("workspace tool failures"), having written nothing. One run alone works (smoke test: two commands, 6 262 tokens).
+- **Fix or workaround:** stopped the stuck processes; start the second modeller only after the first one's first build has begun (a minute or more apart).
+- **Suggested real fix:** Codex's Windows sandbox setup should serialise itself (a named mutex) instead of racing; until then a launcher that waits for the previous run's sandbox setup to exit.
+
+## A2. A delta's tombstones don't remove streamed static placements
+- **Area:** plan.
+- **What happened:** art.sh first measured "the asset is visible" against the same cameras run with `--state` holding a `tombstone` for every review placement. With the streamed world (cell manifests), the off shots were byte-identical to the on shots: the static fixtures were still drawn (`slice: state ... (dropped 0, unused 0)`). Static instances come from the cell manifests, built from the authored records, and the delta's tombstones never reach them.
+- **Fix or workaround:** the off run uses a copy of the content without `art_review.rec` and its own manifests (`manifest_tool --content --out`, the exe's `--content --manifests`).
+- **Suggested real fix:** the streaming agent: a static placement tombstoned in the state must not be drawn or collided (a destroyed static, e.g. a broken fence, a burnt house, would otherwise reappear); filter manifest statics through the tombstones at load, with a test.
+
+## A3. Another agent's half-written file breaks a test between its two runs
+- **Area:** toolchain.
+- **What happened:** art.sh ran the game twice through run.sh; the second run's rebuild met another agent's half-written `game/levels.ctx` and failed; asset_check (which imports the slice's game package) failed to build the same way.
+- **Fix or workaround:** art.sh builds once (run.sh with `--frames 1`), then runs the exe directly for both runs; when a build fails and an exe from an earlier build exists, it says so and uses it.
+- **Suggested real fix:** run.sh `--no-build` (run the existing exe with run.sh's environment), so every test can build once and run many times.
+
+## A4. My own brief contradicted itself; Codex said so
+- **Area:** assets.
+- **What happened:** the mule's brief asked for ears at about 1.75 m and, in its acceptance list, ears "above the capsule's head" (1.80 m). Codex kept 1.75 m and reported the contradiction instead of guessing.
+- **Fix or workaround:** the brief was wrong; 1.75 m stands.
+- **Suggested real fix:** a brief's acceptance list is derived from its dimensions, never written separately.
+
+## A5. Codex's sandbox can't run asset_check
+- **Area:** Codex.
+- **What happened:** the NPC modeller's brief named `kotor/tools/ctxc run engine/trials/asset_check -- <glbs>` as its self-check; ctxc writes its build cache under `ctxlang/build/`, which the modeller was told never to touch and which its sandbox refused; it stopped and asked. (Asset folders check through `build_assets.sh --check`, which also runs asset_check: the other modellers' checks worked, so the cache was already built for them.)
+- **Fix or workaround:** I ran asset_check on its GLBs and told it so in the review.
+- **Suggested real fix:** a prebuilt `asset_check.exe` the modeller-side command calls (as assets.sh builds one into its logs), so a modeller's check needs no compiler cache.

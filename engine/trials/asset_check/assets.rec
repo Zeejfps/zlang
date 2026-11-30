@@ -148,3 +148,117 @@ asset #a013 asset_rock_c {
     class = "scatter"
     size = (1.22, 1.08, 2.16)
 }
+
+// ---- the art team's assets (engine/slice/assets_src/STYLE.md: #a080-#a0bf)
+
+asset #a080 asset_wagon {
+    // assets_src/wagon/ (Codex, round 2)
+    mesh = @mesh_wagon
+    class = "vehicle"
+    size = (4.911, 1.874, 2.585)
+}
+
+asset #a081 asset_sack_a {
+    // assets_src/goods/ (Codex, round 1)
+    mesh = @mesh_sack_a
+    class = "prop"
+    size = (0.46, 0.38, 0.62)
+}
+
+asset #a083 asset_chest {
+    // assets_src/goods/ (Codex, round 1)
+    mesh = @mesh_chest
+    class = "prop"
+    size = (0.599, 1.010, 0.635)
+}
+
+asset #a084 asset_crate_bundle {
+    // assets_src/goods/ (Codex, round 1)
+    mesh = @mesh_crate_bundle
+    class = "prop"
+    size = (1.254, 0.660, 1.243)
+}
+
+asset #a085 asset_mule {
+    // assets_src/mule/ (Codex, round 2)
+    mesh = @mesh_mule
+    class = "character"
+    size = (2.204, 1.060, 1.755)
+}
+
+asset #a082 asset_sack_pile {
+    // assets_src/goods/ (Codex, round 2)
+    mesh = @mesh_sack_pile
+    class = "prop"
+    size = (1.251, 0.945, 0.622)
+}
+
+asset #a086 asset_redbrook_house {
+    // assets_src/redbrook/ (Codex, round 2)
+    mesh = @mesh_redbrook_house
+    class = "building"
+    size = (6.68, 8.15, 6.85)
+}
+
+asset #a087 asset_redbrook_barn {
+    // assets_src/redbrook/ (Codex, round 1)
+    mesh = @mesh_redbrook_barn
+    class = "building"
+    size = (11.655, 8.690, 7.228)
+}
+
+asset #a089 asset_well {
+    // assets_src/village/ (Codex, round 1)
+    mesh = @mesh_well
+    class = "prop"
+    size = (1.6368, 2.1138, 2.5492)
+}
+
+asset #a088 asset_market_stall {
+    // assets_src/village/ (Codex, round 1)
+    mesh = @mesh_market_stall
+    class = "prop"
+    size = (1.772, 2.75, 2.68)
+}
+
+asset #a08b asset_notice_board {
+    // assets_src/village/ (Codex, round 1)
+    mesh = @mesh_notice_board
+    class = "kit"
+    size = (0.5111, 1.8041, 2.2292)
+}
+
+asset #a08a asset_fence_a {
+    // assets_src/village/ (Codex, round 1)
+    mesh = @mesh_fence_a
+    class = "kit"
+    size = (2.6095, 0.147, 1.1590)
+}
+
+asset #a08c asset_signpost {
+    // assets_src/road_kit/ (Codex, round 1)
+    mesh = @mesh_signpost
+    class = "kit"
+    size = (1.585, 1.171, 2.686)
+}
+
+asset #a08e asset_cairn {
+    // assets_src/road_kit/ (Codex, round 1)
+    mesh = @mesh_cairn
+    class = "kit"
+    size = (0.90, 0.90, 1.14)
+}
+
+asset #a08f asset_watchtower_ruin {
+    // assets_src/watchtower/ (Codex, round 2)
+    mesh = @mesh_watchtower_ruin
+    class = "building"
+    size = (7.908, 7.179, 13.029)
+}
+
+asset #a08d asset_waystone {
+    // assets_src/road_kit/ (Codex, round 2)
+    mesh = @mesh_waystone
+    class = "kit"
+    size = (0.55, 0.90, 2.65)
+}

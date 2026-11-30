@@ -1,0 +1,109 @@
+// The art team's definitions (STYLE.md, REVIEWS.md): one per approved model, for the review scene
+// (content/cells/art_review.rec) and for the gameplay stages that place them for real. Closed
+// buildings have solid collision and no Interior volume (PLAN: every enclosed walkable space is an
+// Interior; nothing here is walkable inside). Format: entities.rec's.
+//
+// IDs: definitions #9300-#93ff.
+
+fixture #9301 fixture_wagon {
+    title = "Covered wagon"
+    mesh = @mesh_wagon
+    collision = @col_wagon
+}
+
+// A person-sized reference for the review scene: Mara's model, static, no dialogue.
+fixture #93f0 fixture_art_figure {
+    title = "Traveller"
+    mesh = @mesh_mara
+    collision = @col_mara
+}
+
+prop #9302 prop_sack_a {
+    title = "Grain sack"
+    mesh = @mesh_sack_a
+    collision = @col_sack_a
+}
+
+fixture #9304 fixture_chest {
+    title = "Strongbox"
+    mesh = @mesh_chest
+    collision = @col_chest
+}
+
+fixture #9305 fixture_crate_bundle {
+    title = "Bundled crates"
+    mesh = @mesh_crate_bundle
+    collision = @col_crate_bundle
+}
+
+fixture #9306 fixture_mule {
+    title = "Pack mule"
+    mesh = @mesh_mule
+    collision = @col_mule
+}
+
+fixture #9303 fixture_sack_pile {
+    title = "Sacks of grain"
+    mesh = @mesh_sack_pile
+    collision = @col_sack_pile
+}
+
+fixture #9307 fixture_redbrook_house {
+    title = "House"
+    mesh = @mesh_redbrook_house
+    collision = @col_redbrook_house
+}
+
+fixture #9308 fixture_redbrook_barn {
+    title = "Barn"
+    mesh = @mesh_redbrook_barn
+    collision = @col_redbrook_barn
+}
+
+fixture #930a fixture_well {
+    title = "Well"
+    mesh = @mesh_well
+    collision = @col_well
+}
+
+fixture #9309 fixture_market_stall {
+    title = "Market stall"
+    mesh = @mesh_market_stall
+    collision = @col_market_stall
+}
+
+fixture #930c fixture_notice_board {
+    title = "Notice board"
+    mesh = @mesh_notice_board
+    collision = @col_notice_board
+}
+
+fixture #930b fixture_fence_a {
+    title = "Fence"
+    mesh = @mesh_fence_a
+    collision = @col_fence_a
+}
+
+fixture #930d fixture_signpost {
+    title = "Signpost"
+    mesh = @mesh_signpost
+    collision = @col_signpost
+}
+
+fixture #930f fixture_cairn {
+    title = "Cairn"
+    mesh = @mesh_cairn
+    collision = @col_cairn
+}
+
+fixture #9310 fixture_watchtower_ruin {
+    title = "The Old Watchtower"
+    mesh = @mesh_watchtower_ruin
+    collision = @col_watchtower_ruin
+}
+
+fixture #930e fixture_waystone {
+    title = "The Waystone"
+    mesh = @mesh_waystone
+    collision = @col_waystone
+}
