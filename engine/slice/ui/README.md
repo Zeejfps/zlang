@@ -147,8 +147,36 @@ its glow; shaped and measured as the coverage face is, it registers with the tex
 1080 lines, 0 px across and 0.3 to 0.5 px lower (the coverage glyphs are hinted onto the grid),
 under a blur of 1.35 px. The field reaches 16 x size / 64 px (5 px at 13 units, 1080 lines), the
 shadow's offset and blur need 2.9. Drawn all in the field face instead, the letters are softer;
-the pair is kept. The location title was looked at both ways at 1080 lines (twice-drawn coverage, and the
-field with the soft shadow): both read over sky and cliff; the field's is kept, as STYLE.md asks.
+the pair is kept.
+
+The location title was looked at both ways at 1080 lines (twice-drawn coverage, and the field with
+the soft shadow): both read over sky and cliff; the field's is kept, as STYLE.md asks.
+
+**Warm glyphs.** No frame in play rasterises a glyph: `warm_glyphs` stages every ordered pair of
+printable ASCII characters (the content's texts and the HUD's are ASCII; a pair makes the ligatures
+and the contextual alternates, `f.t` in "Shift") in each font at each size hud.ctx draws it at, once
+at start-up (app/run.ctx, after the renderer is made, at the output's size) and again at the first
+frame of a new output height. That is 902 coverage glyphs (32 ms) and 226 distance fields. FreeType's
+`sdf` renderer costs about 10 ms a field glyph for the title face (64 pixels, spread 16) and 5 ms for
+the shadow's (32 pixels, spread 8: `SHADOW_FIELD`, its reach the default's at the sizes it draws):
+1.86 s for the fields. The atlas starts at 1024 x 2048 (it never grows) and its cache has 8192 slots;
+the warmed set takes 905 rows at 1080 lines, 1004 at 1440. The window's `slice: UI CPU ms per frame`
+line ends with the atlas's size, its growths, the glyphs rasterised after the start and the glyphs
+dropped: 0, 0 and 0 in play.
+
+**The field cache.** The distance fields are derived data (fields.ctx): their bitmaps are kept in
+`engine/slice/out/derived/ui/fields.bin`, keyed by a hash of the font file's bytes and their count,
+the field's pixels and spread and the glyph id, in a file with a format version and a checksum.
+The Screen stages through a provider of its own (`get_stage_provider`): ui_fonts' metrics and
+shaping, and a rasterize that copies a field the cache has and rasterises and keeps one it lacks;
+coverage glyphs are not cached. The file is rewritten (a temporary name, then renamed) only when a
+field was added or one it held went unused, keeping the fields that run used. A file cut short, of
+another version, failing its checksum or with an entry out of range is ignored and rebuilt.
+Measured at 1080 and 1440 lines: the first run (no cache) warms in 1.88 s, every run after in
+39 ms (226 fields from the cache, 7 ms; 902 coverage glyphs, 32 ms), and its pictures are
+byte-identical to the first run's. The start-up line says it: `slice: UI glyphs warmed at WxH in X
+ms: ... distance fields: F from the cache, R rasterised (Y ms); field cache read (N fields)`.
+`tests/ui/cache.sh` checks it.
 
 ### Motion
 UI_STATUS.md, Decisions, "Animations and shots": what the World timestamps is a pure function of

@@ -1,0 +1,53 @@
+use std::{Args, Fs, Io, Mem, fs, heap, io}
+
+// A field cache (engine/slice/ui/fields.ctx's file) as if its fields were built at another field
+// size, for tests/ui/cache.sh: every entry's pixel size plus one, and the checksum made right
+// again, so the file is well formed and only its keys are wrong. The game must use none of it.
+//
+//   ui_recache IN OUT
+//
+// Exits 2 for bad arguments or a file that is not a field cache.
+const USAGE: []u8 = "ui_recache IN OUT"
+const HEAD_BYTES: usize = 16
+const ENTRY_BYTES: usize = 48
+const TAIL_BYTES: usize = 8
+
+fn get_u32 { b: []u8, at: usize } -> u32 {
+    let mut v: u32 = 0
+    for k in 0..4 { v = v | (@as(u32, b[at + k]) << @as(u32, k * 8)) }
+    return v
+}
+
+fn put_u32 { out: []mut u8, at: usize, v: u32 } {
+    for k in 0..4 { out[at + k] = @trunc(u8, v >> @as(u32, k * 8)) }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
+    if args.len != 2 {
+        io::print_fmt{ &io, text = @fmt("{}\n", USAGE) }
+        return 2
+    }
+    let mut h = heap::new{ &mem }
+    let bytes = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path = args[0] }
+    let b: []mut u8 = bytes
+    if b.len < HEAD_BYTES + TAIL_BYTES or get_u32{ b, at = 0 } != 0x43464955 {
+        io::print_fmt{ &io, text = @fmt("ui_recache: {} is not a field cache\n", args[0]) }
+        return 2
+    }
+    let count = @as(usize, get_u32{ b, at = 8 })
+    let body = b.len - TAIL_BYTES
+    if HEAD_BYTES + count * ENTRY_BYTES > body {
+        io::print_fmt{ &io, text = @fmt("ui_recache: {} is cut short\n", args[0]) }
+        return 2
+    }
+    for i in 0..count {
+        let at = HEAD_BYTES + i * ENTRY_BYTES + 16
+        put_u32{ out = b, at, v = get_u32{ b, at } + 1 }
+    }
+    let mut sum: u64 = 14695981039346656037
+    for x in b[..body] { sum = (sum ^ @as(u64, x)) *% 1099511628211 }
+    for k in 0..8 { b[body + k] = @trunc(u8, sum >> @as(u64, k * 8)) }
+    _ = try fs::write_all{ &fs, path = args[1], bytes = b }
+    io::print_fmt{ &io, text = @fmt("ui_recache: {} entries re-keyed to another field size\n", count) }
+    return 0
+}

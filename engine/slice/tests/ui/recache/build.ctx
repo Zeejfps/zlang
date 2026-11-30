@@ -1,0 +1,8 @@
+use std::{Build, build}
+
+// tests/ui/cache.sh's known-bad field cache (main.ctx says what it writes):
+// `kotor/tools/ctxc exe engine/slice/tests/ui/recache -o OUT.exe`.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "ui_recache", root = "." }
+    build::optimize{ &b, exe, level = 2 }
+}
