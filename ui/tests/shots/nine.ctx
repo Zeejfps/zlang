@@ -1,0 +1,129 @@
+// The 9-slice through the OpenGL backend (plan section 11.1): the frame picture of ui/test/frame.ctx
+// (12 by 12 texels, borders of 4, every part its own colour) drawn by `ui::draw::add_nine` at
+// scales 1 and 1.5 into nine-gl-1x.png and nine-gl-1.5x.png, in ui/out (UI_SHOTS_DIR), to look at.
+//
+// Row 1 stretches the edges and the centre over 24 by 24, 64 by 40 and 120 by 64; row 2 tiles
+// them over the same sizes but the middle one is 66 wide, so its last tile along the top and
+// bottom is cut to half; row 3 is a nine over 6 by 5 (corners shrunk) and one with no centre over
+// a pink rectangle, which shows through. The picture is sampled nearest, so the checks below are
+// exact colours at known places: each corner, a stretched edge's two bands, a tiled edge's
+// repeats and its cut last tile, the stretched centre's checker, the hollow centre, and the
+// background just outside.
+
+use std::{Fs, Io, Mem, Proc, Test, alloc, arena, fs, io}
+
+const NINE_WIDTH: f32 = 280.0
+const NINE_HEIGHT: f32 = 212.0
+
+fn build_nines { mut list: ui::DrawList, image: ui::Image, s: f32 } {
+    let stretched = ui::scale_nine{ nine = ui_test::make_frame_nine{ image, edges = ui::NineFill::stretch, center = ui::NineFill::stretch }, scale = s }
+    let tiled = ui::scale_nine{ nine = ui_test::make_frame_nine{ image, edges = ui::NineFill::tile, center = ui::NineFill::tile }, scale = s }
+    let hollow = ui::scale_nine{ nine = ui_test::make_frame_nine{ image, edges = ui::NineFill::stretch, center = ui::NineFill::none }, scale = s }
+    ui::draw::add_nine{ &list, rect = make_rect{ s, x = 16.0, y = 16.0, w = 24.0, h = 24.0 }, nine = stretched, clip = 0 }
+    ui::draw::add_nine{ &list, rect = make_rect{ s, x = 56.0, y = 16.0, w = 64.0, h = 40.0 }, nine = stretched, clip = 0 }
+    ui::draw::add_nine{ &list, rect = make_rect{ s, x = 136.0, y = 16.0, w = 120.0, h = 64.0 }, nine = stretched, clip = 0 }
+    ui::draw::add_nine{ &list, rect = make_rect{ s, x = 16.0, y = 104.0, w = 24.0, h = 24.0 }, nine = tiled, clip = 0 }
+    ui::draw::add_nine{ &list, rect = make_rect{ s, x = 56.0, y = 104.0, w = 66.0, h = 40.0 }, nine = tiled, clip = 0 }
+    ui::draw::add_nine{ &list, rect = make_rect{ s, x = 136.0, y = 104.0, w = 120.0, h = 64.0 }, nine = tiled, clip = 0 }
+    ui::draw::add_nine{ &list, rect = make_rect{ s, x = 16.0, y = 184.0, w = 6.0, h = 5.0 }, nine = stretched, clip = 0 }
+    ui::draw::add_rect{ &list, rect = make_rect{ s, x = 56.0, y = 176.0, w = 64.0, h = 24.0 }, clip = 0, style = ui::RectStyle{ fill = PINK, .. } }
+    ui::draw::add_nine{ &list, rect = make_rect{ s, x = 56.0, y = 176.0, w = 64.0, h = 24.0 }, nine = hollow, clip = 0 }
+}
+
+#test
+fn draws_nines_at_two_scales { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    skip_without_gl_window{ &t, &sdl, &heap }
+    let mut log: [16384]u8
+    let mut out_buf: [1024]u8
+    shoot_nines{ &io, &fs, &sdl, &t, &heap, out_dir = get_out_dir{ &t, &proc, buf = out_buf[..] }, log = log[..] } iferr err{ error } {
+        say_gl_error{ &io, &sdl, error, log = log[..] }
+        return error
+    }
+}
+
+fn shoot_nines { mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut t: Test, mut heap: arena::Arena, out_dir: []u8, log: []mut u8 } -> ! {
+    try ui_sdl::init{ &sdl }
+    defer ui_sdl::quit{ &sdl }
+    let mut host = try ui_sdl::open_gl_window{ &sdl, realloc = arena::alloc, &heap, title = "ui nine shots",
+        width = 420, height = 320, hidden = true, resizable = false, clipboard = 64 }
+    defer ui_sdl::close_window{ &sdl, &host }
+    let mut dev = try ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc = arena::alloc, &heap, options = ui_gl::Options{ .. }, log }
+    defer ui_gl::close{ &dev }
+    let rgba = try ui_test::make_frame_texels{ realloc = arena::alloc, &heap }
+    let image = try ui_gl::create_image{ &dev, width = @as(u32, ui_test::FRAME_TEXELS), height = @as(u32, ui_test::FRAME_TEXELS), rgba, smooth = false }
+    let mut staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{
+        rects = 64, glyphs = 64, images = 1024, shapes = 16, draws = 64, passes = 4,
+        atlas_width = 256, atlas_height = 256, atlas_max_height = 256, glyph_cache = 64, raster_bytes = 1024 } }
+    let mut list = try ui::draw::make{ realloc = arena::alloc, &heap, cmds = 1024, text = 64, clips = 8, fonts = 1 }
+    _ = fs::make_dir{ &fs, path = out_dir }
+    try shoot_nine_scale{ &io, &fs, &t, &heap, &dev, &staged, &list, image, scale = 1.0, name = "nine-gl-1x", out_dir }
+    try shoot_nine_scale{ &io, &fs, &t, &heap, &dev, &staged, &list, image, scale = 1.5, name = "nine-gl-1.5x", out_dir }
+}
+
+fn shoot_nine_scale {
+    mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, mut dev: ui_gl::Device,
+    mut staged: ui_stage::Staged, mut list: ui::DrawList, image: ui::Image, scale: f32, name: []u8, out_dir: []u8,
+} -> ! {
+    ui::draw::reset{ &list, width = ui::round_pixels{ v = NINE_WIDTH * scale }, height = ui::round_pixels{ v = NINE_HEIGHT * scale } }
+    build_nines{ &list, image, s = scale }
+    // every piece fit the list
+    @expect(&t, list.dropped == 0)
+    ui_stage::stage{ out = &staged, list = &list, provider = null }
+    // every piece staged
+    @expect(&t, staged.dropped == 0)
+    let width = @as(u32, staged.width)
+    let height = @as(u32, staged.height)
+    try ui_gl::make_target{ &dev, width, height }
+    ui_gl::clear{ &dev, color = BG }
+    try ui_gl::render{ &dev, staged = &staged }
+    io::print_fmt{ &io, text = @fmt("scale {}: {}x{} pixels, {} pieces, {} image instances, {} draws\n", name, width, height, list.count, staged.image_count, dev.stats.draws) }
+    // the device drew as many draws as were staged, and skipped none
+    @expect(&t, dev.stats.draws == staged.draw_count and dev.stats.dropped == 0)
+    let pixels = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, width) * @as(usize, height) * 4 }
+    try ui_gl::read_pixels{ &dev, into = pixels }
+    let shot = Shot{ pixels, width, height }
+    try write_shot{ &io, &fs, &heap, shot, name, out_dir }
+    check_nine_pixels{ &io, &t, shot, scale }
+}
+
+fn get_frame_part { x: i32, y: i32 } -> ui::Color {
+    return ui_test::get_frame_color{ x, y }
+}
+
+// The checks, at logical positions (a pixel of the shot at floor(position * scale)).
+fn check_nine_pixels { mut io: Io, mut t: Test, shot: Shot, scale: f32 } {
+    let red = get_frame_part{ x = 1, y = 1 }
+    let green = get_frame_part{ x = 10, y = 1 }
+    let blue = get_frame_part{ x = 1, y = 10 }
+    let yellow = get_frame_part{ x = 10, y = 10 }
+    let white = get_frame_part{ x = 0, y = 0 }
+    let cyan = get_frame_part{ x = 4, y = 1 }
+    let teal = get_frame_part{ x = 6, y = 1 }
+    let light = get_frame_part{ x = 4, y = 4 }
+    let dark = get_frame_part{ x = 6, y = 4 }
+    // The stretched nine over 64 by 40 at (56, 16): corners, each 4 units.
+    check_pixel{ &io, &t, shot, scale, x = 56.2, y = 16.2, want = white, slack = 1, what = "the top-left corner's outer texel" }
+    check_pixel{ &io, &t, shot, scale, x = 58.0, y = 18.0, want = red, slack = 1, what = "the top-left corner" }
+    check_pixel{ &io, &t, shot, scale, x = 118.0, y = 18.0, want = green, slack = 1, what = "the top-right corner" }
+    check_pixel{ &io, &t, shot, scale, x = 58.0, y = 54.0, want = blue, slack = 1, what = "the bottom-left corner" }
+    check_pixel{ &io, &t, shot, scale, x = 118.0, y = 54.0, want = yellow, slack = 1, what = "the bottom-right corner" }
+    // Its top edge, 56 long, is two bands of 28: cyan, then teal.
+    check_pixel{ &io, &t, shot, scale, x = 62.0, y = 17.0, want = cyan, slack = 1, what = "a stretched edge's first band" }
+    check_pixel{ &io, &t, shot, scale, x = 112.0, y = 17.0, want = teal, slack = 1, what = "a stretched edge's second band" }
+    // Its centre, 56 by 32, is a checker of 28 by 16.
+    check_pixel{ &io, &t, shot, scale, x = 62.0, y = 22.0, want = light, slack = 1, what = "the stretched centre's first square" }
+    check_pixel{ &io, &t, shot, scale, x = 112.0, y = 22.0, want = dark, slack = 1, what = "the stretched centre's second square" }
+    // The tiled nine over 66 by 40 at (56, 104): its top edge repeats every 4 units from 60.
+    check_pixel{ &io, &t, shot, scale, x = 61.0, y = 105.0, want = cyan, slack = 1, what = "a tiled edge's first tile, first stripe" }
+    check_pixel{ &io, &t, shot, scale, x = 63.0, y = 105.0, want = teal, slack = 1, what = "a tiled edge's first tile, second stripe" }
+    check_pixel{ &io, &t, shot, scale, x = 65.0, y = 105.0, want = cyan, slack = 1, what = "a tiled edge's second tile" }
+    // The last tile is the 2 units before the corner at 118: cut to its first stripe.
+    check_pixel{ &io, &t, shot, scale, x = 117.0, y = 105.0, want = cyan, slack = 1, what = "a tiled edge's cut last tile" }
+    check_pixel{ &io, &t, shot, scale, x = 119.0, y = 106.0, want = green, slack = 1, what = "the corner after the cut tile" }
+    // The hollow nine's centre shows the pink rectangle under it; its corner covers it.
+    check_pixel{ &io, &t, shot, scale, x = 88.0, y = 188.0, want = PINK, slack = 1, what = "through a hollow nine's centre" }
+    check_pixel{ &io, &t, shot, scale, x = 58.0, y = 178.0, want = red, slack = 1, what = "the hollow nine's corner over the rectangle" }
+    // Just outside a nine: the background.
+    check_pixel{ &io, &t, shot, scale, x = 54.0, y = 30.0, want = BG, slack = 1, what = "outside the nines" }
+}
