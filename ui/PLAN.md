@@ -2437,6 +2437,97 @@ fixed in the language on its own branch, as kotor's rules require.
 
 ---
 
+## 11. Game UI additions
+
+What a game's HUD needs of the library beyond the stock widgets, added to `ui/` itself so the game
+and the tools share it. Each follows the units rule of section 2.0 and adds no draw command, no
+staged instance kind and no shader.
+
+### 11.1 9-slice pictures
+
+- **What it is.** A picture cut by four lines into four corners, four edges and a centre, drawn into
+  a rectangle of any size: the corners keep their size, the edges run along the sides (stretched, or
+  repeated as tiles) and the centre fills the rest (stretched, tiled, or not drawn). It is how a
+  game frame, a dialogue box or a framed button takes its look from art.
+- **Built on the image shape.** Every piece is one `Cmd::image` of a part of the picture, so the
+  staged level batches it with the other images of its texture and every backend draws it already.
+  A tiled edge is more pieces, each a whole tile or the last one cut; nothing new crosses the seam.
+- **Units.** `ui::Nine` is a declaration: the picture (`Region`, its size in texels), the four border
+  widths in texels (`left`, `top`, `right`, `bottom`), `texel` (logical units a texel), `edges` and
+  `center` (`NineFill`: `stretch`, `tile`, `none`) and a `tint`. `ui::scale_nine{ nine, scale }`
+  (`ui::to_nine_pixels{ ui, nine }` at the frame's scale) makes `NinePixels`: each corner's pixels
+  and a tile's pixels, each the length of its texels times `texel` by the length rule, so a 4-texel
+  corner at a unit a texel is 4, 5, 6, 7 and 8 pixels at scales 1 to 2, and the padding of the
+  same lengths (`ui::get_nine_insets`) is the same pixels. A frame's corners are one size at any
+  panel size and grow with the UI scale.
+- **The rules** (`ui::draw::add_nine`; the comment at the top of `ui/core/nine.ctx`):
+  - Every piece is a whole-pixel rectangle and the pieces cover the rectangle exactly: no gap, no
+    pixel drawn twice. A piece's size depends on the rectangle's size, never on its position.
+  - A rectangle narrower than its two corners shrinks them to their shares: the left (top) one gets
+    `ceil(w * left / (left + right))`, so of two alike the first gets the odd pixel, as the layout
+    gives a remainder to the first children. A shrunk corner is the whole corner, squeezed.
+  - Tiles are whole pixels from the corner they start at; the last one is cut short in its rectangle
+    and its uv alike, never by a clip-table entry (the table has 256, and a frame may have hundreds
+    of tiles). A tile size that is not positive stretches.
+  - A picture with no texels between two borders has no edge or centre that way, which are then
+    not drawn.
+  - No area, no texels, or a `texel` or scale that is not a positive number: nothing drawn. Every
+    number is held to `MAX_PIXELS` and sums are `i64`, so no `i32` extreme panics. Tiles wholly
+    outside the clip are not added, so a tiled rectangle larger than the surface costs what shows;
+    a full list counts every piece that did not fit.
+- **The API.**
+
+  ```
+  namespace ui {
+      enum NineFill: u8 { stretch, tile, none }
+      struct Nine { region: Region, left: i32, top: i32, right: i32, bottom: i32, texel: f32 = 1.0,
+                    edges: NineFill, center: NineFill, tint: Color }          // logical: texels and units a texel
+      struct NinePixels { nine: Nine, border: Sides, tile_w: i32, tile_h: i32 }   // pixels
+      fn scale_nine { nine: Nine, scale: f32 } -> NinePixels
+      fn to_nine_pixels { ui: Ui, nine: Nine } -> NinePixels
+      fn get_nine_insets { nine: Nine } -> Insets                             // a padding that clears the borders
+      namespace draw { fn add_nine { mut list: DrawList, rect: Rect, nine: NinePixels, clip: u16 } }
+      fn paint_nine { mut ui: Ui, rect: Rect, nine: NinePixels }              // in the open element's pixels
+      // Box gains `nine: ?Nine`: the element's background, over its fill and border
+      struct NineLooks { normal: Nine, hovered: ?Nine, pressed: ?Nine, disabled: ?Nine }
+      fn begin_nine_panel { mut ui: Ui, nine: Nine, opts: Opts } -> Scope
+      fn add_nine_button { mut ui: Ui, label: []u8, looks: NineLooks, opts: Opts } -> bool
+  }
+  ```
+
+- **Why this shape.**
+  - Two levels, as the rest of the library has: `draw::add_nine` on a bare list (a minimap pass, a
+    tool that draws without a `Ui`), and the element level for widgets.
+  - A nine is a decoration of a `Box`, as a fill and a border are: emit draws it over whatever size
+    the layout gives the element and fades its tint with the opacity of every element around it, so
+    no caller works out a rectangle and a framed panel fits its content. `merge_box` lays a caller's
+    nine over a widget's like any field. `paint_nine` is a leaf placed on exactly its pixels
+    (`place_pixels`) carrying the nine, so it is drawn in the order of the calls like a paint.
+  - Frames come through the call, not the theme: a theme is colours and metrics made in code
+    before a backend exists, a picture is an image a backend made at run time, and a theme field
+    would be one frame for every panel. A button needs a frame a state, which one `Box` cannot say,
+    hence `NineLooks`; a panel needs one, hence `begin_nine_panel{ nine }`. A state left null takes
+    another's (hovered the normal, pressed the hovered, disabled the normal dimmed to 96 / 255).
+  - Content padding is the frame's borders by default, given in `opts.box.padding` otherwise.
+  - Blend is alpha and pieces are not turned: a frame is drawn upright; a turned or additive piece
+    is `paint_image`.
+- **Files.** `ui/core/nine.ctx` (new), `ui/core/tree.ctx` (`Box.nine`, `Element.nine`, one line in
+  `make_element`), `ui/core/emit.ctx` (one line in `emit_element`), `ui/widgets/opts.ctx`
+  (`merge_box`), `ui/widgets/nine.ctx` (new), `ui/test/frame.ctx` (a frame picture made in code),
+  `ui/tests/nine/` (new package), `ui/tests/shots/nine.ctx`, `ui/samples/gallery/page_frames.ctx`,
+  `gallery.ctx`, `ui/samples/demo_gl/main.ctx`.
+- **Acceptance.** Goldens of `add_nine` (stretched, tiled with cut last tiles, shrunk, hollow) and of
+  a Ui scene (a framed panel, a framed button, a tiled panel under opacity, a `paint_nine`) at scales
+  1 and 1.5, each line checked by hand; `==` checks that the pieces cover every rectangle from 0 by
+  0 to 40 by 40 exactly at four scales and every fill, that the corners are fixed at every size,
+  that 64 positions draw the same pieces moved, the shrink rule, the cut tile's rectangle and uv,
+  the extremes, culling and drop counts, opacity, the button's state frames, and the padding; each
+  property was shown to fail against a broken implementation. `nine-gl-1x.png` and
+  `nine-gl-1.5x.png` from the OpenGL backend, checked by colour at known places and looked at; the
+  gallery's Frames page in both themes at scales 1 and 1.5.
+
+---
+
 ## Appendix: the probes
 
 All under `scratchpad\ctxprobe\`, built with `ctxc0.exe` and `CTX_HOME=ctxprobe\home`.
