@@ -63,6 +63,7 @@ fn build { mut b: Build } {
             build::link{ &b, exe, lib = "SDL2" }
         }
         windows => { build::link{ &b, exe, lib = "SDL2" } }
-        linux => { build::link{ &b, exe, lib = "SDL2" } }
+        // The runtime's soname, as std links OpenSSL (net.md): no development package needed.
+        linux => { build::link{ &b, exe, lib = ":libSDL2-2.0.so.0" } }
     }
 }

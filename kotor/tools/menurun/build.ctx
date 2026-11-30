@@ -31,6 +31,6 @@ fn build { mut b: Build } {
             build::link{ &b, exe, lib = "SDL2" }
         }
         windows => { build::link{ &b, exe, lib = "SDL2" } }
-        linux => { build::link{ &b, exe, lib = "SDL2" } }
+        linux => { build::link{ &b, exe, lib = ":libSDL2-2.0.so.0" } }
     }
 }
