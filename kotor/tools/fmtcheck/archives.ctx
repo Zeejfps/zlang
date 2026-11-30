@@ -6,6 +6,9 @@
 // archive has the same block layout, but BioWare's packer left uninitialised memory in the
 // DescriptionStrRef, which the writer sets to 0, as the engine does. So shipped archives are
 // compared with that field masked, and the saves, which the engine wrote, byte for byte and whole.
+
+use std::{Fs, Io, alloc, fs, heap, slice}
+
 namespace archive_check {
     struct Stats { archives: u32, identical: u32, masked: u32, saves: u32, saves_identical: u32, failed: u32 }
 

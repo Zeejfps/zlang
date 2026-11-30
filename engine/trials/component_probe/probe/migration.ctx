@@ -1,5 +1,8 @@
 // The probe's migration: a save written when Probe's `n` was called `m` loads, its records
 // renamed; any other layout is refused, as the generated stub would refuse every one.
+
+use std::list
+
 namespace game {
     #data::migration{ kind = "probe" }
     fn migrate_probe_m_to_n { mut delta: data::Delta, saved: data::Layout } -> ! {

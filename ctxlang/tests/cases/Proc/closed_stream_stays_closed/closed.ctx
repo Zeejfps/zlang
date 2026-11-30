@@ -1,6 +1,8 @@
 // Becomes the program args[1] with the arguments after it, with the descriptors that args[0]
 // names closed (`0`, `012`): what a shell's `exec PROGRAM ARGS... <&- >&- 2>&-` does.
 
+use std::{Args, Proc}
+
 extern fn close { mut proc: Proc, fd: i32 } -> i32
 
 #c_symbol{ name = "execv" }

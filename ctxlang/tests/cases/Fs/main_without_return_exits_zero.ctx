@@ -1,3 +1,5 @@
+use std::Io
+
 fn main { mut io: Io } { }
 
 //# exit: 0

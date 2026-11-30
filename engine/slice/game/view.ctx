@@ -1,4 +1,7 @@
 // Read-only queries for the shell's render prep and physics sync. None of them writes data.
+
+use std::{arena, list}
+
 namespace game {
     // The player's eye: `pos` is the feet (the player's Transform) plus eye height.
     struct Eye { pos: world::Pos, yaw: f32, pitch: f32, forward: math::Vec3 }

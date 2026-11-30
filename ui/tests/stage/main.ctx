@@ -11,6 +11,8 @@
 
 // ---- the fake outline provider: one glyph a byte, `pixels / 2` apart, each a box
 
+use std::{Fs, Io, Mem, Test, alloc, arena, fs, math as libm, slice}
+
 struct Fake { shapes: u32 = 0, rasters: u32 = 0 }
 
 // The provider over a Fake, which counts what it was asked.
@@ -73,7 +75,7 @@ fn make_rect { x: i32, y: i32, w: i32, h: i32 } -> ui::Rect {
 }
 
 fn is_near { a: f32, b: f32 } -> bool {
-    return ui::abs_f32{ x = a - b } < 0.001
+    return libm::fabsf{ x = a - b } < 0.001
 }
 
 // A list for a surface of `width` by `height` pixels with the test font registered as font 0.
@@ -865,7 +867,7 @@ fn build_random_list { mut list: ui::DrawList, mut rng: Rng, count: u32, expect:
 struct Seen { id: u32, kind: ui_stage::Kind, image: u32, blend: ui::Blend, min_x: f32, min_y: f32, max_x: f32, max_y: f32 }
 
 fn is_between_pixels { v: f32 } -> bool {
-    return ui::abs_f32{ x = v - ui::round_f32{ x = v } } >= 1.0 / 256.0
+    return libm::fabsf{ x = v - libm::roundf{ x = v } } >= 1.0 / 256.0
 }
 
 fn make_seen { staged: *ui_stage::Staged, kind: ui_stage::Kind, image: u32, blend: ui::Blend, color: u32, clip: u32, x: f32, y: f32, w: f32, h: f32, angle: f32, grows: bool } -> Seen {
@@ -874,8 +876,8 @@ fn make_seen { staged: *ui_stage::Staged, kind: ui_stage::Kind, image: u32, blen
         // The corners of the turned rectangle.
         let cx = x + w * 0.5
         let cy = y + h * 0.5
-        let cs = ui::cos_f32{ x = angle }
-        let sn = ui::sin_f32{ x = angle }
+        let cs = libm::cosf{ x = angle }
+        let sn = libm::sinf{ x = angle }
         let hx = [0.0 - w * 0.5, w * 0.5]
         let hy = [0.0 - h * 0.5, h * 0.5]
         s.min_x = 1.0e30

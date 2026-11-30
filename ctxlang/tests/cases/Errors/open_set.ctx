@@ -1,6 +1,8 @@
 // `error(a, b, ..)` is open (spec §8, Errors, rule 15): it may gain errors, so a match on
 // it, or on a set it joined, needs `else` or `err` even when it lists every one.
 
+use std::{Io, io}
+
 namespace store {
     error missing
     error locked

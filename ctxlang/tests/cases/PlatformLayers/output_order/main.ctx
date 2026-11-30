@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     io::print{ &io, s = "1" }
     io::eprint{ &io, s = "2" }

@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct S { is: bool }
 union U { is, isnt{ is: i32 } }
 namespace is { fn two {} -> i32 { return 2 } }

@@ -1,3 +1,5 @@
+use std::{Io, Mem, arena, io, math as libm, mem, slice}
+
 // uicompat: ui/core and ui/record compiled and run in the same program as kotor's base, platform,
 // render and gui libraries. Nothing here tests ui (ui/tests/ does that); it fails to build when a
 // ui name collides with a kotor name, or when ui reaches for kotor's `math`, and it checks that
@@ -22,11 +24,11 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
         failed = failed + 1
     }
 
-    // kotor's `math` and ui's own libm functions are both there.
-    let a = math::sqrtf{ x = 16.0 }
-    let b = ui::sqrt_f32{ x = 16.0 }
+    // kotor's `math` and std's, named `libm` here as in ui's files, are both there.
+    let a = math::lerp{ a = 0.0, b = 8.0, t = 0.5 }
+    let b = libm::sqrtf{ x = 16.0 }
     if a != 4.0 or b != 4.0 {
-        _ = @fmt(&io, "FAIL: sqrt: kotor math {} ui {}\n", @as(i32, a), @as(i32, b))
+        _ = @fmt(&io, "FAIL: kotor math {} std math {}\n", @as(i32, a), @as(i32, b))
         failed = failed + 1
     }
     _ = @fmt(&io, "uicompat: {} failed\n", failed)

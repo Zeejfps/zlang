@@ -13,6 +13,9 @@
 //   FRAME ui sweep             the pointer to the centre of each control: a hover test of every shown panel
 //   FRAME ui anims             each party member's animation, moving flag and speed
 //   FRAME ui list | pick | info | party   print selectable objects / the pick under the pointer / the target / the party
+
+use std::{ascii, list}
+
 namespace ingame {
     // The scripted `ui` line (play.ctx hands each line to every owner in turn; the conversation
     // panels' `ui` lines come first). True if the word is `ui`.

@@ -6,6 +6,9 @@
 // An Interior's openings are its portals (world::Portal: rectangles on its box's faces). A
 // portal the player walks through (its lower edge on the box's floor: a door, a cave mouth) is
 // a passage: the eye's depth inside is its distance to the nearest open passage.
+
+use std::{arena, list, slice}
+
 namespace view {
     // An Interior fades in over this many meters inside its nearest passage (at the eye).
     const MOUTH_BLEND: f32 = 2.5

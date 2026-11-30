@@ -15,6 +15,9 @@
 // The widgets read the theme when each is recorded, so assigning a field in the middle of a frame
 // changes what comes after. There is no style stack: one widget's look is changed through its
 // `opts.box`, and a different look altogether is a different widget over the primitives.
+
+use std::math as libm
+
 namespace ui {
     // `a` moved towards `b` by `amount` (0: `a`, 1: `b`), channel by channel, alpha included,
     // rounded to the nearest level.
@@ -28,7 +31,7 @@ namespace ui {
 
     fn mix_channel { a: u8, b: u8, t: f32 } -> u8 {
         let v = @as(f32, a) + (@as(f32, b) - @as(f32, a)) * t
-        return @as(u8, clamp_f32{ v = floor_f32{ x = v + 0.5 }, lo = 0.0, hi = 255.0 })
+        return @as(u8, clamp_f32{ v = libm::floorf{ x = v + 0.5 }, lo = 0.0, hi = 255.0 })
     }
 
     // `theme` with each state colour that is left at alpha 0 worked out from its base role.

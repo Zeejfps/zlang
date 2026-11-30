@@ -1,4 +1,6 @@
 
+use std::{Io, arena, c, io, list, slice, utf8}
+
 fn table {} -> [256]u8 {
     let mut t: [256]u8
     let mut i: usize = 0

@@ -6,6 +6,9 @@
 // equal_states, destroy_entity, diff_state, apply_state, dump_state) are generated from the
 // components in schema.ctx, into components.ctx (engine/data_gen): a new component is a struct
 // there and nothing here. What they need of this file is SCHEMA.
+
+use std::heap
+
 namespace game {
     // The schema version saves carry. Raise it when a component's meaning changes in a way its
     // layout doesn't show (the layouts in components.ctx catch a renamed, retyped, added or

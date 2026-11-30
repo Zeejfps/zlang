@@ -36,6 +36,9 @@
 // Frames (section 3): a WOK's vertices are in area space. A PWK's or DWK's are kept as stored,
 // in the walkmesh node's space; vertex + `position` is model space, and transform_placed takes
 // them on to area space.
+
+use std::{alloc, math as libm, slice}
+
 namespace bwm {
     const HEADER_SIZE: usize = 136
 
@@ -563,7 +566,7 @@ namespace bwm {
     fn edge_side { a: math::Vec3, b: math::Vec3, x: f32, y: f32 } -> f32 {
         let ex = b.x - a.x
         let ey = b.y - a.y
-        let len = math::sqrtf{ x = ex * ex + ey * ey }
+        let len = libm::sqrtf{ x = ex * ex + ey * ey }
         if len < math::EPSILON { return 0.0 }
         return (ex * (y - a.y) - ey * (x - a.x)) / len
     }
@@ -683,7 +686,7 @@ namespace bwm {
     // ---- placing a placeable's or door's walkmesh
 
     fn place_point { at: Placement, p: math::Vec3 } -> math::Vec3 {
-        return turn{ at, c = math::cosf{ x = at.bearing }, s = math::sinf{ x = at.bearing }, p }
+        return turn{ at, c = libm::cosf{ x = at.bearing }, s = libm::sinf{ x = at.bearing }, p }
     }
 
     fn turn { at: Placement, c: f32, s: f32, p: math::Vec3 } -> math::Vec3 {
@@ -699,8 +702,8 @@ namespace bwm {
     // as hook_point gives it (so hook_point works on the result), and the absolute ones as
     // stored. The result's position is zero. Every table is copied: w may go first.
     fn transform_placed(S) { realloc: alloc::Fn(S), mut heap: S, w: Walkmesh, at: Placement } -> !Walkmesh {
-        let c = math::cosf{ x = at.bearing }
-        let s = math::sinf{ x = at.bearing }
+        let c = libm::cosf{ x = at.bearing }
+        let s = libm::sinf{ x = at.bearing }
         let vertices = try alloc::make(math::Vec3, S){ realloc, &heap, count = w.vertices.len }
         let mut i: usize = 0
         while i < vertices.len {
@@ -819,7 +822,7 @@ namespace bwm {
     }
 
     fn f32_at { bytes: []u8, at: usize } -> f32 {
-        return math::f32_from_bits{ bits = u32_at{ bytes, at } }
+        return libm::f32_from_bits{ bits = u32_at{ bytes, at } }
     }
 
     fn vec3_at { bytes: []u8, at: usize } -> math::Vec3 {

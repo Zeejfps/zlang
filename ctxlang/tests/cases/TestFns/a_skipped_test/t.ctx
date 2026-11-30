@@ -1,3 +1,5 @@
+use std::{Io, Proc, Test, io, os, test}
+
 fn at { xs: []i32, i: usize } -> i32 { return xs[i] }
 const XS: [2]i32 = [1, 2]
 

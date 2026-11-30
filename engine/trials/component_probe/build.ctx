@@ -1,3 +1,5 @@
+use std::{Build, Fs, Mem, build}
+
 // The throwaway-component trial: adding a component to the game is one struct and one attribute.
 // probe/ holds only `#data::component{ kind = "probe" } struct Probe` and its #data::migration;
 // the game (engine/slice/game) is compiled as it is, and engine/data_gen gives Probe its codec,

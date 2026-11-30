@@ -1,4 +1,7 @@
 // The bench panels: opening, the category and item lists, and the slots of one item.
+
+use std::{heap, list, slice, utf8}
+
 namespace ups {
     const CAT_TAGS: [_][]u8 = ["BTN_LIGHTSABER", "BTN_RANGED", "BTN_MELEE", "BTN_ARMOR"]
     const CAT_ICON_LABELS: [_][]u8 = ["LBL_LSABER", "LBL_RANGED", "LBL_MELEE", "LBL_ARMOR"]

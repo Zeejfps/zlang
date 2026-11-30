@@ -1,4 +1,6 @@
 
+use std::{Io, io, utf8}
+
 fn show { mut io: Io, r: ?f64 } {
     match r {
         null => { io::println_bool{ &io, n = false } }

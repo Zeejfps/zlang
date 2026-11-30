@@ -3,43 +3,43 @@
 // the function that called std's `rt::fail`. The interpreter gives the same for each.
 //# program: main.ctx
 //# args: panic
-//# panic: main.ctx:3:34: panic: stopped
+//# panic: main.ctx:5:34: panic: stopped
 //# path:
-//|   at stop (main.ctx:3:34)
-//|   at run (main.ctx:22:30)
-//|   at main (main.ctx:31:8)
+//|   at stop (main.ctx:5:34)
+//|   at run (main.ctx:24:30)
+//|   at main (main.ctx:33:8)
 //# program: main.ctx
 //# args: index
-//# panic: main.ctx:5:54: panic: index 2 out of bounds for length 2
+//# panic: main.ctx:7:54: panic: index 2 out of bounds for length 2
 //# path:
-//|   at element (main.ctx:5:54)
-//|   at run (main.ctx:23:37)
-//|   at main (main.ctx:31:8)
+//|   at element (main.ctx:7:54)
+//|   at run (main.ctx:25:37)
+//|   at main (main.ctx:33:8)
 //# program: main.ctx
 //# args: overflow
-//# panic: main.ctx:7:38: panic: integer overflow
+//# panic: main.ctx:9:38: panic: integer overflow
 //# path:
-//|   at double (main.ctx:7:38)
-//|   at run (main.ctx:24:39)
-//|   at main (main.ctx:31:8)
+//|   at double (main.ctx:9:38)
+//|   at run (main.ctx:26:39)
+//|   at main (main.ctx:33:8)
 //# program: main.ctx
 //# args: try
-//# panic: main.ctx:14:39: panic: try! failed: empty
+//# panic: main.ctx:16:39: panic: try! failed: empty
 //# path:
-//|   at must (main.ctx:14:39)
-//|   at run (main.ctx:25:32)
-//|   at main (main.ctx:31:8)
+//|   at must (main.ctx:16:39)
+//|   at run (main.ctx:27:32)
+//|   at main (main.ctx:33:8)
 //# program: main.ctx
 //# args: as
-//# panic: main.ctx:16:37: panic: @as: 300 is not representable in u8
+//# panic: main.ctx:18:37: panic: @as: 300 is not representable in u8
 //# path:
-//|   at narrow (main.ctx:16:37)
-//|   at run (main.ctx:26:33)
-//|   at main (main.ctx:31:8)
+//|   at narrow (main.ctx:18:37)
+//|   at run (main.ctx:28:33)
+//|   at main (main.ctx:33:8)
 //# program: main.ctx
 //# args: fail
 //# panic: program: panic: std's own
 //# path:
-//|   at fails (main.ctx:18:23)
-//|   at run (main.ctx:27:30)
-//|   at main (main.ctx:31:8)
+//|   at fails (main.ctx:20:23)
+//|   at run (main.ctx:29:30)
+//|   at main (main.ctx:33:8)

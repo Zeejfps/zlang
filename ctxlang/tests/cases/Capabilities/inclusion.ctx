@@ -3,6 +3,8 @@
 // as a copy when they don't (C's), and a value converts too. A literal of one made in
 // its namespace may spread one it includes.
 
+use std::{Io, io}
+
 namespace m {
     capability L
     #c_symbol{ name = "llabs" }

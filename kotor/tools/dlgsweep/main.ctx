@@ -1,3 +1,5 @@
+use std::{Args, Fs, Io, Mem, arena, fs, heap, io, list, mem, slice}
+
 // dlgsweep: walks every node of the conversations the install carries and runs their scripts.
 //
 //   dlgsweep --module M [--list | --dlg NAME | --dlgs FILE] [--settle N] [--game DIR]

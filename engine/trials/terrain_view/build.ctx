@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The terrain viewer: `kotor/tools/ctxc run engine/trials/terrain_view -- [--headless] [--view NAME]
 // [--shot FILE]` loads engine/slice/content/terrain through engine/slice/terrain and draws it;
 // `kotor/tools/ctxc test engine/trials/terrain_view` runs the tests of base (png), world (terrain

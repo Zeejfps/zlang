@@ -1,3 +1,5 @@
+use std::{Io, c, io}
+
 // A cstr is a *u8 (spec §12, Pointers, rule 9): it reads, steps and widens as one, and a *u8
 // becomes one only through @cast.
 fn first { p: *u8 } -> u8 { return p.* }

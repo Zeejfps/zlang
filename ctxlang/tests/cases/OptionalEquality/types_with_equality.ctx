@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 enum Access: u8 { field, method }
 fn main { mut io: Io } {
     let w: ?u64 = 300

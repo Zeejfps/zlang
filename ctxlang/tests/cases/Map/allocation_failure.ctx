@@ -1,4 +1,6 @@
 
+use std::{Io, arena, io, map}
+
 fn main { mut io: Io } {
     let mut mem: [256]u8
     let mut heap = arena::new{ buf = mem[..] }

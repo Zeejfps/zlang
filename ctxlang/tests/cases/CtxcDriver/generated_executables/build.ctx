@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 fn build { mut b: Build } {
-    build::gen_file{ &b, exe = build::exe{ &b, name = "t", root = "empty" }, name = "main", text = "fn main { mut io: Io } { io::println_i64{ &io, n = 6 } }\n" }
+    build::gen_file{ &b, exe = build::exe{ &b, name = "t", root = "empty" }, name = "main", text = "use std::{Io, io}\n\nfn main { mut io: Io } { io::println_i64{ &io, n = 6 } }\n" }
 }

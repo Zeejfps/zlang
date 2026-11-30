@@ -1,0 +1,8 @@
+use std::utf8::{String, of}
+
+namespace gff {
+    struct Gff { size: usize }
+    fn read { bytes: []u8 } -> Gff { return Gff{ size = bytes.len } }
+    fn name { g: Gff } -> String { return of{ chars = "gff" } }
+    fn check { g: Gff } -> bool { return g.size > 0 }
+}

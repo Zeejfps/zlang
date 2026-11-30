@@ -1,0 +1,11 @@
+use std::utf8 as u8s
+use std::Mem
+
+namespace txt {
+    // A line of text.
+    struct Line { s: u8s::String, n: u32 }
+    fn make { mut mem: Mem, s: []u8 } -> Line {
+        return Line{ s = u8s::of{ chars = s }, n = 1 }
+    }
+    fn width { l: Line, a: alloc::Fn(arena::Arena) } -> usize { return l.s.bytes.len }
+}

@@ -21,6 +21,9 @@
 // 79-80 their storage views, 81-82 the gather's images.
 // GI is what lights an interior: the seam has no ambient term and no interior dimming of the sun,
 // the sky light or the fog (the forward renderer's stand-ins were removed with it).
+
+use std::{Fs, math as libm}
+
 namespace rvk {
     const GI_CACHE_SLOTS: u32 = 262144
     const GI_CACHE_ACCUM_WORDS: u32 = 8
@@ -274,11 +277,11 @@ namespace rvk {
         let u1 = hash_unit{ x = frame *% 3 +% 1 }
         let u2 = hash_unit{ x = frame *% 3 +% 2 }
         let u3 = hash_unit{ x = frame *% 3 +% 3 }
-        let a = math::sqrtf{ x = 1.0 - u1 }
-        let c = math::sqrtf{ x = u1 }
+        let a = libm::sqrtf{ x = 1.0 - u1 }
+        let c = libm::sqrtf{ x = u1 }
         let t2 = math::TAU * u2
         let t3 = math::TAU * u3
-        return v4{ x = a * math::sinf{ x = t2 }, y = a * math::cosf{ x = t2 }, z = c * math::sinf{ x = t3 }, w = c * math::cosf{ x = t3 } }
+        return v4{ x = a * libm::sinf{ x = t2 }, y = a * libm::cosf{ x = t2 }, z = c * libm::sinf{ x = t3 }, w = c * libm::cosf{ x = t3 } }
     }
 
     // Eye adaptation (PIPELINE.md, GI, Exposure): the slot's last frame's measure (its fence was
@@ -296,10 +299,10 @@ namespace rvk {
         if gi.recorded[slot] == 0 { return }
         let p = gi.readback[slot].mapped ifnull { return }
         let w = @slice(@cast(*mut u32, p), @as(usize, GI_STATS_WORDS))
-        let mean = math::powf{ x = 2.0, y = find_trimmed_log_mean{ bins = w[GI_HISTOGRAM..GI_HISTOGRAM + EXPOSURE_BINS] } } * @max(frame.exposure, 1e-4)
+        let mean = libm::powf{ x = 2.0, y = find_trimmed_log_mean{ bins = w[GI_HISTOGRAM..GI_HISTOGRAM + EXPOSURE_BINS] } } * @max(frame.exposure, 1e-4)
         let target = math::clamp{ x = EXPOSURE_KEY / @max(mean, 1e-6), lo = 1.0, hi = EXPOSURE_MAX }
         let dt = if gi.exposure_time is some{ value = t } { math::clamp{ x = frame.time - t, lo = 0.0, hi = 0.1 } } else { 0.0 }
-        let k = if gi.settling > 0 { 0.5 } else { 1.0 - math::expf{ x = -dt * EXPOSURE_SPEED } }
+        let k = if gi.settling > 0 { 0.5 } else { 1.0 - libm::expf{ x = -dt * EXPOSURE_SPEED } }
         gi.exposure = gi.exposure + (target - gi.exposure) * k
         gi.exposure_time = frame.time
     }
@@ -330,7 +333,7 @@ namespace rvk {
     fn find_interior_dims { v: render::InteriorVolume, spacing: f32 } -> [3]u32 {
         let h = [v.half.x, v.half.y, v.half.z]
         let mut n: [3]u32 = [2, 2, 2]
-        for a in 0..3 { n[a] = @max(@round_saturate(u32, math::ceilf{ x = 2.0 * h[a] / spacing }) + 1, 2) }
+        for a in 0..3 { n[a] = @max(@round_saturate(u32, libm::ceilf{ x = 2.0 * h[a] / spacing }) + 1, 2) }
         return n
     }
 

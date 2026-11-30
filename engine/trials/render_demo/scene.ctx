@@ -1,5 +1,8 @@
 // The demo's scene: heightfield terrain over four cells (two at cell x = -1) inside a ring of flat
 // grid cells, primitives and props on it, an emissive orb, two point lights, and the HUD.
+
+use std::{alloc, heap, math as libm}
+
 namespace scene {
     // The four terrain cells: x from -1 to 0, y from 0 to 1. Their heights fall to 0 at the
     // block's outer edges, where the flat cells around them start.
@@ -12,9 +15,9 @@ namespace scene {
         // Meters from the block's south-west corner, (-128, 0): within 0..256.
         let bx = @as(f32, cx + 1) * world::CELL_SIZE + x
         let by = @as(f32, cy) * world::CELL_SIZE + y
-        let edge = math::sinf{ x = math::PI * bx / 256.0 } * math::sinf{ x = math::PI * by / 256.0 }
-        let hills = 2.5 + 2.0 * math::sinf{ x = bx * 0.05 } * math::cosf{ x = by * 0.04 }
-        let bumps = 0.35 * math::sinf{ x = bx * 0.31 } * math::sinf{ x = by * 0.27 }
+        let edge = libm::sinf{ x = math::PI * bx / 256.0 } * libm::sinf{ x = math::PI * by / 256.0 }
+        let hills = 2.5 + 2.0 * libm::sinf{ x = bx * 0.05 } * libm::cosf{ x = by * 0.04 }
+        let bumps = 0.35 * libm::sinf{ x = bx * 0.31 } * libm::sinf{ x = by * 0.27 }
         return edge * (hills + bumps)
     }
 

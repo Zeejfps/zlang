@@ -10,6 +10,9 @@
 //
 // The argmin/argmax searches keep each row's best and rescan only the rows an update touched,
 // so a 256 x 256 texture takes well under a second at -O2.
+
+use std::{alloc, math as libm, slice}
+
 namespace gen {
     const BLUE_SIGMA: f32 = 1.5
     const BLUE_REACH: i32 = 7
@@ -117,7 +120,7 @@ namespace gen {
             for dx in 0..side {
                 let fx = @as(f32, dx - BLUE_REACH)
                 let fy = @as(f32, dy - BLUE_REACH)
-                kernel[dy * side + dx] = math::expf{ x = -(fx * fx + fy * fy) / (2.0 * BLUE_SIGMA * BLUE_SIGMA) }
+                kernel[dy * side + dx] = libm::expf{ x = -(fx * fx + fy * fy) / (2.0 * BLUE_SIGMA * BLUE_SIGMA) }
             }
         }
         let vc = VoidCluster{ size = n, energy, set, kernel, row_max, row_min }

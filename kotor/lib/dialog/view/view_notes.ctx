@@ -1,5 +1,8 @@
 // What the view takes from the world besides a conversation (docs/re/dialogue.md 9.6, 10.1): the
 // outbox's global fades and barks, and the input that belongs to the panels.
+
+use std::{alloc, heap, slice}
+
 namespace dlgview {
     // One outbox note, if it is a fade or a bark.
     fn take_note { mut v: View, mut w: world::World, mut g: gui::Gui, mut dev: gpu::Device, note: outbox::Note } {

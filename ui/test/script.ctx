@@ -39,6 +39,9 @@
 // (a node that is not there, a flag it does not have, a word the reader does not know) is printed
 // with its number and counted; the script goes on. The host runs the frames and takes the pictures,
 // through one hook, so the reader needs no window and no backend.
+
+use std::{Io, slice}
+
 namespace ui_test {
     // What the reader asks of its host: run one frame (`step`), write the frame drawn last to `path`
     // (`shoot`), make its surface `width` by `height` device pixels (`resize`), or run its own loop

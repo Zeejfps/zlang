@@ -12,6 +12,9 @@
 // line both ways and writes `<name>.actual.txt` next to the golden (git ignores it). With the
 // argument `--update-goldens` after `--` (`ctxc test PACKAGE -- --update-goldens`) it rewrites the
 // golden instead, and the reviewer reads the git diff of the golden files.
+
+use std::{Fs, Io, Mem, Test, alloc, arena, fs, io, mem, slice, test}
+
 namespace ui_check {
     // The argument of a run that makes `compare_golden` rewrite the goldens.
     const UPDATE_ARGUMENT: []u8 = "--update-goldens"

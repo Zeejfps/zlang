@@ -1,5 +1,8 @@
 // A handle declared with its literal holds loans as one declared without a value does (spec §15,
 // Tasks, rules 4, 7 and 9).
+
+use std::{Threads, task}
+
 namespace jobs {
     #loan_holder
     struct Job {
@@ -25,5 +28,5 @@ fn main { mut threads: Threads } {
     let mut n: u64 = 1
     let mut job = jobs::Job{ bonus = 1, .. }
     jobs::submit{ &threads, &job, run = count{ &n, _ } }
-    n = 2  //~ error at 5: `n` is lent into `job` at 27:17, and held until `job` is ended
+    n = 2  //~ error at 5: `n` is lent into `job` at 30:17, and held until `job` is ended
 }

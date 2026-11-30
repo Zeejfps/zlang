@@ -1,5 +1,7 @@
 // `try @fmt` fails a writer with alloc::out_of_memory alone, so this match is exhaustive.
 
+use std::{Io, alloc, arena, io, utf8}
+
 fn pair { mut b: utf8::Builder(arena::Arena), x: i64, y: i64 } -> ! {
     try @fmt(&b, "<{}, {}>", x, y)
 }

@@ -2,6 +2,9 @@
 // included) goes through rules::read_creature, and the derived numbers are checked for sanity:
 // finite and in the ranges the original data keeps (docs/formats/gff-templates.md, the value
 // columns). A copy that fails a check is named once; the totals say how many there were.
+
+use std::{Fs, Io, alloc, arena, heap}
+
 namespace check {
     struct Census {
         copies: i32 = 0,

@@ -1,1 +1,3 @@
+use std::Build
+
 fn build { mut b: Build } { }

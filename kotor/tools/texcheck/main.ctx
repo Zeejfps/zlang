@@ -30,6 +30,8 @@
 //
 // Exit status: 0 if nothing failed, 1 otherwise, 2 for bad arguments.
 
+use std::{Args, Fs, Io, Mem, Threads, alloc, arena, ascii, fs, io, mem, slice, task, utf8}
+
 struct Options { dir: []u8, sheet: []u8, every: usize, pngs: bool, fuzz: usize, normal: f32 }
 
 // Memory for one texture at a time, reset before each; and for what lasts the whole run.

@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn first { xs: []i32 } -> i32 { return xs[0] }
 fn opt { xs: ?[]i32 } -> usize {
     let some{ value } = xs else { return 0 }

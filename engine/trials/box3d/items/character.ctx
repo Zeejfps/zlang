@@ -8,6 +8,9 @@
 //   - a crate (dynamic, 20 kg, 0.8 m): at (10, 22)
 //   - y 40..80: a 30° ramp rising along +x from x = 40
 //   - y 80..120: a 60° slope rising along +x from x = 40
+
+use std::{Clock, Io, Mem, alloc, clock, heap}
+
 namespace trial {
     fn course_z { x: f32, y: f32 } -> f32 {
         if y < 40.0 or x <= 40.0 { return 0.0 }

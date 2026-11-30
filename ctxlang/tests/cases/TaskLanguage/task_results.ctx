@@ -1,3 +1,5 @@
+use std::{Io, Threads, io, task}
+
 // What a task returns is judged as a direct call's result would be (§14, Escape check, rule
 // 9): it may point into what the task read only where that is still alive. Each fn here has a
 // direct-call twin that compiles too; errors/38.ctx to errors/40.ctx have the ones that don't.

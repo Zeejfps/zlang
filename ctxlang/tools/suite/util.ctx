@@ -1,6 +1,8 @@
 // Text, paths and files for the suite's runner. Everything is allocated in one arena, which
 // lives as long as the process does: the runner starts a process for each case.
 
+use std::{Fs, alloc, arena, build, fs, list, os, slice, utf8}
+
 type Heap = arena::Arena
 type Strs = list::List([]u8, Heap)
 type Text = utf8::Builder(Heap)

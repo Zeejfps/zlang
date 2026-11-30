@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn f { x: ?i32 } -> i32 {
     if x == null { return 0 }
     let x = x * 10

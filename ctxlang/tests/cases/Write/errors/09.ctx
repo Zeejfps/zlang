@@ -1,4 +1,6 @@
 
+use std::{Io, arena, io, utf8}
+
 namespace out {
     error full
     struct Line { b: utf8::Builder(arena::Arena), pieces: u32, cap: u32 }
@@ -34,7 +36,7 @@ fn main { mut io: Io } {
     let mut heap = arena::new{ buf = mem[..] }
     let mut line = out::line{ &heap, cap = 100 }
     let mut r = @fmt(&line, "x")
-    r = fails{}  //~ error at 14: expected ! failing with the errors of `@fmt` at 36:17, got one failing with the errors of `fails`: errors join only the result of the function that returns them
+    r = fails{}  //~ error at 14: expected ! failing with the errors of `@fmt` at 38:17, got one failing with the errors of `fails`: errors join only the result of the function that returns them
     try! r  //~ error at 5: an expression statement must be a call: `try` one, as in `try f{ ... }`
     io::println{ &io, s = utf8::view{ b = line.b } }
 }

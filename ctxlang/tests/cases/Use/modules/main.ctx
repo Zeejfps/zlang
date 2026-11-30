@@ -1,0 +1,10 @@
+use std::{Io, io}
+use gff::read
+use gff::check
+use gff::String
+
+fn main { mut io: Io } {
+    let g = read{ bytes = "GFF" }
+    io::println{ &io, s = gff::name{ g } }
+    _ = check{ g }
+}

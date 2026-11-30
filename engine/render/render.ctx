@@ -8,6 +8,9 @@
 //
 // Space: right-handed, Z up, meters (DESIGN.md). Positions are `world::Pos`: the backend turns
 // them into camera-relative f32 per frame, from cell offsets computed in f64.
+
+use std::{math as libm, slice}
+
 namespace render {
     // A linear RGB colour (not sRGB) and alpha.
     struct Color { r: f32, g: f32, b: f32, a: f32 = 1.0 }
@@ -605,6 +608,6 @@ namespace render {
     fn decode_srgb { c: u8 } -> f32 {
         let x = @as(f32, c) / 255.0
         if x <= 0.04045 { return x / 12.92 }
-        return math::powf{ x = (x + 0.055) / 1.055, y = 2.4 }
+        return libm::powf{ x = (x + 0.055) / 1.055, y = 2.4 }
     }
 }

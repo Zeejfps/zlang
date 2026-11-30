@@ -73,6 +73,8 @@
 // the rest are extern. A unit's C then depends on its copies too, and on which of its functions
 // other units name: an edit to a small function recompiles the units that call it as well.
 
+use std::{alloc, arena, ascii, list, map, math, slice, utf8}
+
 namespace emit {
     type Out = ir_print::Out
 
@@ -1812,7 +1814,7 @@ namespace emit {
             choose{ scrut, through, arms } => {
                 let k = fresh{ &e }
                 let union_t = union_type{ e, t = scrut.ty, through }
-                use{ &e, t = union_t }
+                need_type{ &e, t = union_t }
                 put{ &e, a = "{ " }
                 declare{ &e, t = scrut.ty, k }
                 expr{ &e, x = scrut }
@@ -2066,7 +2068,7 @@ namespace emit {
 
     fn expr { mut e: E, x: ir::Expr } {
         e.nodes = e.nodes + 1
-        use{ &e, t = x.ty }
+        need_type{ &e, t = x.ty }
         let given = e.given
         e.given = Given::other
         match x.k {
@@ -2245,7 +2247,7 @@ namespace emit {
             }
             ptradd{ p, n } => {
                 // C's pointer arithmetic needs the type pointed to.
-                if ty{ e, id = x.ty } is ptr{ elem } { use{ &e, t = elem } }
+                if ty{ e, id = x.ty } is ptr{ elem } { need_type{ &e, t = elem } }
                 infix{ &e, a = p.*, op = " + ", b = n.* }
             }
             isnull{ e = a } => {
@@ -2369,7 +2371,7 @@ namespace emit {
                 let res = fresh{ &e }
                 let k = fresh{ &e }
                 let union_t = union_type{ e, t = scrut.ty, through }
-                use{ &e, t = union_t }
+                need_type{ &e, t = union_t }
                 put{ &e, a = "({ " }
                 result_var{ &e, t = x.ty, k = res }
                 declare{ &e, t = scrut.ty, k }
@@ -2600,7 +2602,7 @@ namespace emit {
     // (S){ .m_ptr = s.m_ptr + lo, .m_len = hi - lo }; })`, where HI defaults to s.m_len.
     fn ssub { mut e: E, t: ir::TypeId, base: ir::Expr, lo: ir::Expr, hi: ?*ir::Expr, pos: ir::Pos } {
         // C's pointer arithmetic needs the elements' type.
-        if ty{ e, id = struct_members{ e, t }[0].ty } is ptr{ elem } { use{ &e, t = elem } }
+        if ty{ e, id = struct_members{ e, t }[0].ty } is ptr{ elem } { need_type{ &e, t = elem } }
         let ks = fresh{ &e }
         let kl = fresh{ &e }
         let kh = fresh{ &e }
@@ -4386,7 +4388,7 @@ namespace emit {
 
     // Type t, whose definition the function needs whether or not its text names it: the type of
     // an expression, or one its C reaches through a pointer.
-    fn use { mut e: E, t: ir::TypeId } {
+    fn need_type { mut e: E, t: ir::TypeId } {
         if e.direct { return }
         if e.assembling {
             _ = number{ l = &e.lt, id = t }

@@ -5,11 +5,13 @@
 //# $ ctxc check {dir}/a.ctx
 //# exit: 1
 //# stderr:
-//| {dir}/a.ctx:13:17: error: literal 300 does not fit in u8
+//| {dir}/a.ctx:15:17: error: literal 300 does not fit in u8
 //| check: 1 error; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code
 
 // Without that error, the call's two places are checked, and the const still waits.
 //# write a.ctx:
+//| use std::Io
+//|
 //| struct P { x: i32, y: i32 }
 //| const LAST: u8 = pick{ at = 5 }
 //| fn pick { at: usize } -> u8 {
@@ -27,13 +29,15 @@
 //# $ ctxc check {dir}/a.ctx
 //# exit: 1
 //# stderr:
-//| {dir}/a.ctx:12:9: error: two mut references to `p` in one call: `swap` changes `p.x` through its field `a` at 8:5, and reads `p.x` through its field `b` at 8:11; pass one of them, or change `swap` to use `p.x` through one of them only
-//|   {dir}/a.ctx:8:5: note: `swap` changes `p.x` here, through `a`
-//|   {dir}/a.ctx:8:11: note: `swap` reads `p.x` here, through `b`
+//| {dir}/a.ctx:14:9: error: two mut references to `p` in one call: `swap` changes `p.x` through its field `a` at 10:5, and reads `p.x` through its field `b` at 10:11; pass one of them, or change `swap` to use `p.x` through one of them only
+//|   {dir}/a.ctx:10:5: note: `swap` changes `p.x` here, through `a`
+//|   {dir}/a.ctx:10:11: note: `swap` reads `p.x` here, through `b`
 //| check: 1 error; not checked until the program has no other error: consts computed by running code
 
 // And then the const is computed.
 //# write a.ctx:
+//| use std::Io
+//|
 //| struct P { x: i32, y: i32 }
 //| const LAST: u8 = pick{ at = 5 }
 //| fn pick { at: usize } -> u8 {
@@ -47,5 +51,5 @@
 //# $ ctxc check {dir}/a.ctx
 //# exit: 1
 //# stderr:
-//| {dir}/a.ctx:2:22: error: const `LAST` panicked while compiling: index 5 out of bounds for length 3, at 5:14
+//| {dir}/a.ctx:4:22: error: const `LAST` panicked while compiling: index 5 out of bounds for length 3, at 7:14
 //| check: 1 error

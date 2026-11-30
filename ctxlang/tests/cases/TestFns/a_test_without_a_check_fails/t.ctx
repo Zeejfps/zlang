@@ -1,4 +1,6 @@
 
+use std::Test
+
 fn work {} -> i32 { return 1 }
 #test
 fn checks_nothing { mut t: Test } { _ = work{} }

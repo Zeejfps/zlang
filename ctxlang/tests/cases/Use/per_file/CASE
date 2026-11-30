@@ -1,0 +1,18 @@
+// A `use` applies to its own file only (spec §10, `use`, rule 2): a.ctx and b.ctx both declare
+// into `app`, which joins across them, but the names a.ctx's `use`s give, `sqrtf` and `Point`,
+// aren't b.ctx's. Without b.ctx's errors the program runs.
+//# program: a.ctx b.ctx shapes.ctx
+//# errors:
+//| b.ctx:3:21: error: unknown type or namespace `Point`
+//| b.ctx:2:43: error: unknown name `sqrtf`
+//| b.ctx:3:36: error: unknown name `Point`
+//# write good.ctx:
+//| use std::math::sqrtf
+//|
+//| namespace app {
+//|     fn doubled { x: f32 } -> f32 { return sqrtf{ x } * 2.0 }
+//| }
+//# program: a.ctx good.ctx shapes.ctx
+//# stdout:
+//| 5.0
+//| 2.828427

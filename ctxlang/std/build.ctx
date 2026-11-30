@@ -47,268 +47,270 @@
 //       "src/decode",             // the decoder's inner loops
 //   ] }
 
-// Permission to describe a build: only a build program's `fn build` receives one. It includes
-// the console, where the build's graph goes without CTX_BUILD_OUT. Its state is one thread's,
-// so no task takes it (spec §15, Tasks).
-#thread_bound
-capability Build { ..Io, ..build::State }
+namespace std {
+    // Permission to describe a build: only a build program's `fn build` receives one. It includes
+    // the console, where the build's graph goes without CTX_BUILD_OUT. Its state is one thread's,
+    // so no task takes it (spec §15, Tasks).
+    #thread_bound
+    capability Build { ..Io, ..build::State }
 
-namespace build {
-    // An executable the build describes.
-    struct Exe { id: u32 }
+    namespace build {
+        // An executable the build describes.
+        struct Exe { id: u32 }
 
-    // The operating system the build is for: the one it runs on, for now.
-    enum Os: u32 { windows, macos, linux }
+        // The operating system the build is for: the one it runs on, for now.
+        enum Os: u32 { windows, macos, linux }
 
-    // On a build program's `fn build`: the .ctx files under directory `dir` are the build
-    // program's too, as add_sources adds them to an executable (spec §19). The driver reads it
-    // before it compiles the build program, so `dir` is a string literal.
-    struct sources { dir: []u8 }
+        // On a build program's `fn build`: the .ctx files under directory `dir` are the build
+        // program's too, as add_sources adds them to an executable (spec §19). The driver reads it
+        // before it compiles the build program, so `dir` is a string literal.
+        struct sources { dir: []u8 }
 
-    // An executable `name`, from the .ctx files in directory `root`, but not in its
-    // subdirectories. A name is also the name of its files, so it is ASCII letters, digits, `_`,
-    // `-` and `.`, whose case Windows folds as ASCII does, and doesn't end in `.`, which Windows
-    // drops from a file's name.
-    fn exe { mut b: Build, name: []u8, root: []u8 } -> Exe {
-        field{ s = name, what = "name" }
-        field{ s = root, what = "root" }
-        // A name names the executable's files and the directory of its generated ones, and is
-        // the C string its panics print.
-        let mut i: usize = 0
-        while i < name.len {
-            let c = name[i]
-            if not (ascii::is_alnum{ c } or c == '_' or c == '-' or c == '.') { rt::fail{ msg = "build: a name can hold only ASCII letters, digits, _, - and ." } }
-            i = i + 1
-        }
-        if name[name.len - 1] == '.' { rt::fail{ msg = "build: a name cannot end in ." } }
-        let g = &b.graph
-        let exe = Exe{ id = g.exes }
-        g.exes = g.exes + 1
-        record{ &b, kind = "exe", exe, a = name, more = root }
-        remember{ &b, exe, path = root }
-        return exe
-    }
-
-    // Adds the .ctx files under directory `dir` to exe: those in it and, at any depth, in its
-    // subdirectories. A file that two directories reach is compiled once.
-    fn add_sources { mut b: Build, exe: Exe, dir: []u8 } {
-        check{ &b, exe }
-        field{ s = dir, what = "directory" }
-        record{ &b, kind = "sources", exe, a = dir, more = "" }
-        remember{ &b, exe, path = dir }
-    }
-
-    // Gives exe a file of ctxlang source, `text`, as if it were in one of its directories: the
-    // driver writes it to NAME.ctx in the program's build directory, where errors in it point,
-    // and rewrites it only when the text changes. A name is ASCII letters, digits, `_` and `-`,
-    // but not `build` (a file named build.ctx is never an executable's) or `api` (an api.ctx is
-    // a module's, written by hand: spec §10, Modules), and one executable
-    // can't have two files of one name. The build program itself never sees the files it
-    // generates.
-    fn gen_file { mut b: Build, exe: Exe, name: []u8, text: []u8 } {
-        check{ &b, exe }
-        field{ s = name, what = "file name" }
-        let mut i: usize = 0
-        while i < name.len {
-            let c = name[i]
-            if not (ascii::is_alnum{ c } or c == '_' or c == '-') { rt::fail{ msg = "build: a file name can hold only ASCII letters, digits, _ and -" } }
-            i = i + 1
-        }
-        if names_word{ name, word = "build" } { rt::fail{ msg = "build: a file name cannot be build" } }
-        // A generated file is in no folder of its own, so it can't make one a module (spec
-        // §10, Modules): an api.ctx is written by hand.
-        if names_word{ name, word = "api" } { rt::fail{ msg = "build: a file name cannot be api" } }
-        // The text follows its record's line, which gives its size.
-        let mut digits: [20]u8
-        record{ &b, kind = "gen", exe, a = name, more = utf8::fmt_u64{ n = text.len, into = digits[..] }.bytes }
-        let g = &b.graph
-        write{ &b, g, s = text }
-        write{ &b, g, s = "\n" }
-        if g.file != 0 { _ = fflush{ &b, file = g.file } }
-    }
-
-    // Whether name is word, in any case.
-    fn names_word { name: []u8, word: []u8 } -> bool {
-        if name.len != word.len { return false }
-        let mut i: usize = 0
-        while i < name.len {
-            if ascii::to_lower{ c = name[i] } != word[i] { return false }
-            i = i + 1
-        }
-        return true
-    }
-
-    // Compiles exe's C at optimization level `level`, 0 to 3 (`-O0` to `-O3`), instead of 1.
-    fn optimize { mut b: Build, exe: Exe, level: u32 } {
-        check{ &b, exe }
-        if level > 3 {
-            let mut m = rt::message{ s = "build: optimization level " }
-            rt::add_u64{ &m, n = level }
-            rt::add{ &m, s = " is not 0, 1, 2 or 3" }
-            rt::fail_with{ m }
-        }
-        let digit: [1]u8 = [@trunc(u8, level) + '0']
-        record{ &b, kind = "optimize", exe, a = digit[..], more = "" }
-    }
-
-    // Whether exe keeps its call paths (spec §15, Call paths, rule 7). Unsaid, it does at
-    // optimization levels 0 and 1, and its test build at any level. Without them a panic names
-    // the function it is in, and not the calls that led there, and its calls don't pay for
-    // the path.
-    fn trace_calls { mut b: Build, exe: Exe, on: bool } {
-        check{ &b, exe }
-        record{ &b, kind = "paths", exe, a = if on { "1" } else { "0" }, more = "" }
-    }
-
-    // Links exe with library `lib`: `-l lib`.
-    fn link { mut b: Build, exe: Exe, lib: []u8 } {
-        check{ &b, exe }
-        field{ s = lib, what = "library" }
-        record{ &b, kind = "link", exe, a = lib, more = "" }
-    }
-
-    // Links exe with a macOS framework: `-framework name`.
-    fn framework { mut b: Build, exe: Exe, name: []u8 } {
-        check{ &b, exe }
-        field{ s = name, what = "framework" }
-        record{ &b, kind = "framework", exe, a = name, more = "" }
-    }
-
-    // Makes the unchecked operations (spec §13, Unchecked operations) errors in exe's files,
-    // those added after the call too, but for the files under each directory of `except`, at
-    // any depth: `except = []` for none. std's files are never denied them, and a file the
-    // build program generates always is, being under no directory of the program's. Each
-    // directory must hold a file of exe's, or the build fails, naming it. Without this call exe
-    // may use them anywhere; with several, a file is excepted if any of them excepts it.
-    fn deny_unchecked { mut b: Build, exe: Exe, except: [][]u8 } {
-        check{ &b, exe }
-        let mut i: usize = 0
-        while i < except.len {
-            field{ s = except[i], what = "directory" }
-            i = i + 1
-        }
-        let mut digits: [20]u8
-        record{ &b, kind = "deny", exe, a = utf8::fmt_u64{ n = except.len, into = digits[..] }.bytes, more = "" }
-        i = 0
-        while i < except.len {
-            record{ &b, kind = "except", exe, a = except[i], more = "" }
-            i = i + 1
-        }
-    }
-
-    // Looks for exe's libraries in directory `path` too: `-L path`.
-    fn lib_path { mut b: Build, exe: Exe, path: []u8 } {
-        check{ &b, exe }
-        field{ s = path, what = "library path" }
-        record{ &b, kind = "libpath", exe, a = path, more = "" }
-    }
-
-    fn os { mut b: Build } -> Os {
-        return os::OS
-    }
-
-    // ---- the graph: one record per line, its fields separated by tabs, to the file
-    // CTX_BUILD_OUT names (ctxc/drive.ctx reads it), or to standard output without it:
-    //   exe ID NAME ROOT    sources ID DIR    optimize ID LEVEL    paths ID 0|1
-    //   link ID LIB    framework ID NAME    libpath ID PATH
-    //   deny ID COUNT, then COUNT of except ID DIR
-    //   gen ID NAME SIZE, then SIZE bytes of text and a line break
-
-    // build's state for the whole program (spec §15, rule 13): what the build program has
-    // described, what `declarations` needs to know of it, and the memory `declarations` parses
-    // in, kept for its next call (std/build/declarations.ctx).
-    capability State { static graph: Graph, static known: Known, static scratch: alloc::Bytes }
-
-    // How many executables, and once `opened`, the C library's FILE for CTX_BUILD_OUT, or 0 for
-    // standard output.
-    struct Graph { exes: u32, opened: bool, file: u64 }
-
-    // The C library's, to write CTX_BUILD_OUT's file as the program goes. A FILE * is a number
-    // here, as a DIR * is in std/os/posix.
-    extern fn getenv { mut b: Build, name: cstr } -> ?cstr
-    extern fn fopen { mut b: Build, path: cstr, mode: cstr } -> u64
-    extern fn fwrite { mut b: Build, bytes: *u8, size: usize, count: usize, file: u64 } -> usize
-    extern fn fflush { mut b: Build, file: u64 } -> i32
-
-    // Each executable's root and the directories added to it so far, for `declarations`: lines
-    // "ID\tPATH\n", in the order they came. A build that gives more than fit can't call
-    // `declarations`, which `full` says; one that never calls it loses nothing.
-    struct Known { len: usize, full: bool, bytes: [65536]u8 }
-
-    fn remember { mut b: Build, exe: Exe, path: []u8 } {
-        let k = &b.known
-        let mut digits: [20]u8
-        let id = utf8::fmt_u64{ n = exe.id, into = digits[..] }.bytes
-        let n = id.len + path.len + 2
-        if k.full or n > k.bytes.len - k.len {
-            k.full = true
-            return
-        }
-        slice::copy(u8){ dst = k.bytes[k.len..k.len + id.len], src = id }
-        k.bytes[k.len + id.len] = '\t'
-        slice::copy(u8){ dst = k.bytes[k.len + id.len + 1..k.len + n - 1], src = path }
-        k.bytes[k.len + n - 1] = '\n'
-        k.len = k.len + n
-    }
-
-    fn record { mut b: Build, kind: []u8, exe: Exe, a: []u8, more: []u8 } {
-        let g = &b.graph
-        if not g.opened {
-            g.opened = true
-            let path = getenv{ &b, name = "CTX_BUILD_OUT" }
-            if path is some{ value } and c::len{ s = value } > 0 {
-                g.file = fopen{ &b, path = value, mode = "wb" }
-                if g.file == 0 { rt::fail{ msg = "build: cannot write CTX_BUILD_OUT" } }
+        // An executable `name`, from the .ctx files in directory `root`, but not in its
+        // subdirectories. A name is also the name of its files, so it is ASCII letters, digits, `_`,
+        // `-` and `.`, whose case Windows folds as ASCII does, and doesn't end in `.`, which Windows
+        // drops from a file's name.
+        fn exe { mut b: Build, name: []u8, root: []u8 } -> Exe {
+            field{ s = name, what = "name" }
+            field{ s = root, what = "root" }
+            // A name names the executable's files and the directory of its generated ones, and is
+            // the C string its panics print.
+            let mut i: usize = 0
+            while i < name.len {
+                let c = name[i]
+                if not (ascii::is_alnum{ c } or c == '_' or c == '-' or c == '.') { rt::fail{ msg = "build: a name can hold only ASCII letters, digits, _, - and ." } }
+                i = i + 1
             }
+            if name[name.len - 1] == '.' { rt::fail{ msg = "build: a name cannot end in ." } }
+            let g = &b.graph
+            let exe = Exe{ id = g.exes }
+            g.exes = g.exes + 1
+            record{ &b, kind = "exe", exe, a = name, more = root }
+            remember{ &b, exe, path = root }
+            return exe
         }
-        let mut digits: [20]u8
-        write{ &b, g, s = kind }
-        write{ &b, g, s = "\t" }
-        write{ &b, g, s = utf8::fmt_u64{ n = exe.id, into = digits[..] }.bytes }
-        write{ &b, g, s = "\t" }
-        write{ &b, g, s = a }
-        if more.len > 0 {
-            write{ &b, g, s = "\t" }
-            write{ &b, g, s = more }
-        }
-        write{ &b, g, s = "\n" }
-        if g.file != 0 { _ = fflush{ &b, file = g.file } }
-    }
 
-    fn write { mut b: Build, g: *mut Graph, s: []u8 } {
-        if g.file == 0 {
-            io::write{ io = &b, to = io::Stream::out, bytes = s }
-        } else if s.len > 0 {
-            _ = fwrite{ &b, bytes = s.ptr, size = 1, count = s.len, file = g.file }
+        // Adds the .ctx files under directory `dir` to exe: those in it and, at any depth, in its
+        // subdirectories. A file that two directories reach is compiled once.
+        fn add_sources { mut b: Build, exe: Exe, dir: []u8 } {
+            check{ &b, exe }
+            field{ s = dir, what = "directory" }
+            record{ &b, kind = "sources", exe, a = dir, more = "" }
+            remember{ &b, exe, path = dir }
         }
-    }
 
-    // Panics unless s can be a record's field: not empty, without a tab, a line break or a zero.
-    fn field { s: []u8, what: []u8 } {
-        if s.len == 0 {
-            let mut m = rt::message{ s = "build: empty " }
-            rt::add{ &m, s = what }
-            rt::fail_with{ m }
+        // Gives exe a file of ctxlang source, `text`, as if it were in one of its directories: the
+        // driver writes it to NAME.ctx in the program's build directory, where errors in it point,
+        // and rewrites it only when the text changes. A name is ASCII letters, digits, `_` and `-`,
+        // but not `build` (a file named build.ctx is never an executable's) or `api` (an api.ctx is
+        // a module's, written by hand: spec §10, Modules), and one executable
+        // can't have two files of one name. The build program itself never sees the files it
+        // generates.
+        fn gen_file { mut b: Build, exe: Exe, name: []u8, text: []u8 } {
+            check{ &b, exe }
+            field{ s = name, what = "file name" }
+            let mut i: usize = 0
+            while i < name.len {
+                let c = name[i]
+                if not (ascii::is_alnum{ c } or c == '_' or c == '-') { rt::fail{ msg = "build: a file name can hold only ASCII letters, digits, _ and -" } }
+                i = i + 1
+            }
+            if names_word{ name, word = "build" } { rt::fail{ msg = "build: a file name cannot be build" } }
+            // A generated file is in no folder of its own, so it can't make one a module (spec
+            // §10, Modules): an api.ctx is written by hand.
+            if names_word{ name, word = "api" } { rt::fail{ msg = "build: a file name cannot be api" } }
+            // The text follows its record's line, which gives its size.
+            let mut digits: [20]u8
+            record{ &b, kind = "gen", exe, a = name, more = utf8::fmt_u64{ n = text.len, into = digits[..] }.bytes }
+            let g = &b.graph
+            write{ &b, g, s = text }
+            write{ &b, g, s = "\n" }
+            if g.file != 0 { _ = fflush{ &b, file = g.file } }
         }
-        let mut i: usize = 0
-        while i < s.len {
-            let c = s[i]
-            if c == '\t' or c == '\n' or c == '\r' or c == 0 {
-                let mut m = rt::message{ s = "build: a " }
-                rt::add{ &m, s = what }
-                rt::add{ &m, s = " cannot hold a tab, a line break or a zero byte" }
+
+        // Whether name is word, in any case.
+        fn names_word { name: []u8, word: []u8 } -> bool {
+            if name.len != word.len { return false }
+            let mut i: usize = 0
+            while i < name.len {
+                if ascii::to_lower{ c = name[i] } != word[i] { return false }
+                i = i + 1
+            }
+            return true
+        }
+
+        // Compiles exe's C at optimization level `level`, 0 to 3 (`-O0` to `-O3`), instead of 1.
+        fn optimize { mut b: Build, exe: Exe, level: u32 } {
+            check{ &b, exe }
+            if level > 3 {
+                let mut m = rt::message{ s = "build: optimization level " }
+                rt::add_u64{ &m, n = level }
+                rt::add{ &m, s = " is not 0, 1, 2 or 3" }
                 rt::fail_with{ m }
             }
-            i = i + 1
+            let digit: [1]u8 = [@trunc(u8, level) + '0']
+            record{ &b, kind = "optimize", exe, a = digit[..], more = "" }
         }
-    }
 
-    // Panics unless exe is one of the build's.
-    fn check { mut b: Build, exe: Exe } {
-        if exe.id >= b.graph.exes {
-            let mut m = rt::message{ s = "build: no executable " }
-            rt::add_u64{ &m, n = exe.id }
-            rt::fail_with{ m }
+        // Whether exe keeps its call paths (spec §15, Call paths, rule 7). Unsaid, it does at
+        // optimization levels 0 and 1, and its test build at any level. Without them a panic names
+        // the function it is in, and not the calls that led there, and its calls don't pay for
+        // the path.
+        fn trace_calls { mut b: Build, exe: Exe, on: bool } {
+            check{ &b, exe }
+            record{ &b, kind = "paths", exe, a = if on { "1" } else { "0" }, more = "" }
+        }
+
+        // Links exe with library `lib`: `-l lib`.
+        fn link { mut b: Build, exe: Exe, lib: []u8 } {
+            check{ &b, exe }
+            field{ s = lib, what = "library" }
+            record{ &b, kind = "link", exe, a = lib, more = "" }
+        }
+
+        // Links exe with a macOS framework: `-framework name`.
+        fn framework { mut b: Build, exe: Exe, name: []u8 } {
+            check{ &b, exe }
+            field{ s = name, what = "framework" }
+            record{ &b, kind = "framework", exe, a = name, more = "" }
+        }
+
+        // Makes the unchecked operations (spec §13, Unchecked operations) errors in exe's files,
+        // those added after the call too, but for the files under each directory of `except`, at
+        // any depth: `except = []` for none. std's files are never denied them, and a file the
+        // build program generates always is, being under no directory of the program's. Each
+        // directory must hold a file of exe's, or the build fails, naming it. Without this call exe
+        // may use them anywhere; with several, a file is excepted if any of them excepts it.
+        fn deny_unchecked { mut b: Build, exe: Exe, except: [][]u8 } {
+            check{ &b, exe }
+            let mut i: usize = 0
+            while i < except.len {
+                field{ s = except[i], what = "directory" }
+                i = i + 1
+            }
+            let mut digits: [20]u8
+            record{ &b, kind = "deny", exe, a = utf8::fmt_u64{ n = except.len, into = digits[..] }.bytes, more = "" }
+            i = 0
+            while i < except.len {
+                record{ &b, kind = "except", exe, a = except[i], more = "" }
+                i = i + 1
+            }
+        }
+
+        // Looks for exe's libraries in directory `path` too: `-L path`.
+        fn lib_path { mut b: Build, exe: Exe, path: []u8 } {
+            check{ &b, exe }
+            field{ s = path, what = "library path" }
+            record{ &b, kind = "libpath", exe, a = path, more = "" }
+        }
+
+        fn os { mut b: Build } -> Os {
+            return os::OS
+        }
+
+        // ---- the graph: one record per line, its fields separated by tabs, to the file
+        // CTX_BUILD_OUT names (ctxc/drive.ctx reads it), or to standard output without it:
+        //   exe ID NAME ROOT    sources ID DIR    optimize ID LEVEL    paths ID 0|1
+        //   link ID LIB    framework ID NAME    libpath ID PATH
+        //   deny ID COUNT, then COUNT of except ID DIR
+        //   gen ID NAME SIZE, then SIZE bytes of text and a line break
+
+        // build's state for the whole program (spec §15, rule 13): what the build program has
+        // described, what `declarations` needs to know of it, and the memory `declarations` parses
+        // in, kept for its next call (std/build/declarations.ctx).
+        capability State { static graph: Graph, static known: Known, static scratch: alloc::Bytes }
+
+        // How many executables, and once `opened`, the C library's FILE for CTX_BUILD_OUT, or 0 for
+        // standard output.
+        struct Graph { exes: u32, opened: bool, file: u64 }
+
+        // The C library's, to write CTX_BUILD_OUT's file as the program goes. A FILE * is a number
+        // here, as a DIR * is in std/os/posix.
+        extern fn getenv { mut b: Build, name: cstr } -> ?cstr
+        extern fn fopen { mut b: Build, path: cstr, mode: cstr } -> u64
+        extern fn fwrite { mut b: Build, bytes: *u8, size: usize, count: usize, file: u64 } -> usize
+        extern fn fflush { mut b: Build, file: u64 } -> i32
+
+        // Each executable's root and the directories added to it so far, for `declarations`: lines
+        // "ID\tPATH\n", in the order they came. A build that gives more than fit can't call
+        // `declarations`, which `full` says; one that never calls it loses nothing.
+        struct Known { len: usize, full: bool, bytes: [65536]u8 }
+
+        fn remember { mut b: Build, exe: Exe, path: []u8 } {
+            let k = &b.known
+            let mut digits: [20]u8
+            let id = utf8::fmt_u64{ n = exe.id, into = digits[..] }.bytes
+            let n = id.len + path.len + 2
+            if k.full or n > k.bytes.len - k.len {
+                k.full = true
+                return
+            }
+            slice::copy(u8){ dst = k.bytes[k.len..k.len + id.len], src = id }
+            k.bytes[k.len + id.len] = '\t'
+            slice::copy(u8){ dst = k.bytes[k.len + id.len + 1..k.len + n - 1], src = path }
+            k.bytes[k.len + n - 1] = '\n'
+            k.len = k.len + n
+        }
+
+        fn record { mut b: Build, kind: []u8, exe: Exe, a: []u8, more: []u8 } {
+            let g = &b.graph
+            if not g.opened {
+                g.opened = true
+                let path = getenv{ &b, name = "CTX_BUILD_OUT" }
+                if path is some{ value } and c::len{ s = value } > 0 {
+                    g.file = fopen{ &b, path = value, mode = "wb" }
+                    if g.file == 0 { rt::fail{ msg = "build: cannot write CTX_BUILD_OUT" } }
+                }
+            }
+            let mut digits: [20]u8
+            write{ &b, g, s = kind }
+            write{ &b, g, s = "\t" }
+            write{ &b, g, s = utf8::fmt_u64{ n = exe.id, into = digits[..] }.bytes }
+            write{ &b, g, s = "\t" }
+            write{ &b, g, s = a }
+            if more.len > 0 {
+                write{ &b, g, s = "\t" }
+                write{ &b, g, s = more }
+            }
+            write{ &b, g, s = "\n" }
+            if g.file != 0 { _ = fflush{ &b, file = g.file } }
+        }
+
+        fn write { mut b: Build, g: *mut Graph, s: []u8 } {
+            if g.file == 0 {
+                io::write{ io = &b, to = io::Stream::out, bytes = s }
+            } else if s.len > 0 {
+                _ = fwrite{ &b, bytes = s.ptr, size = 1, count = s.len, file = g.file }
+            }
+        }
+
+        // Panics unless s can be a record's field: not empty, without a tab, a line break or a zero.
+        fn field { s: []u8, what: []u8 } {
+            if s.len == 0 {
+                let mut m = rt::message{ s = "build: empty " }
+                rt::add{ &m, s = what }
+                rt::fail_with{ m }
+            }
+            let mut i: usize = 0
+            while i < s.len {
+                let c = s[i]
+                if c == '\t' or c == '\n' or c == '\r' or c == 0 {
+                    let mut m = rt::message{ s = "build: a " }
+                    rt::add{ &m, s = what }
+                    rt::add{ &m, s = " cannot hold a tab, a line break or a zero byte" }
+                    rt::fail_with{ m }
+                }
+                i = i + 1
+            }
+        }
+
+        // Panics unless exe is one of the build's.
+        fn check { mut b: Build, exe: Exe } {
+            if exe.id >= b.graph.exes {
+                let mut m = rt::message{ s = "build: no executable " }
+                rt::add_u64{ &m, n = exe.id }
+                rt::fail_with{ m }
+            }
         }
     }
 }

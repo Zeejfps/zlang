@@ -2,4 +2,4 @@
 //# $ ctxc test . --list b::
 //# exit: 0
 //# stdout:
-//| ./t.ctx:10: b::one
+//| ./t.ctx:12: b::one

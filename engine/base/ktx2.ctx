@@ -19,6 +19,9 @@
 // `#c_link` only into programs that call `unpack` or `write_zstd`: `main` takes
 // `mut zstd: ktx2::Zstd` and passes it down. `parse` needs none: it reads the level index,
 // which a Zstd file has too.
+
+use std::{alloc, slice}
+
 namespace ktx2 {
     error malformed{ why: []u8 }
     error unsupported{ why: []u8 }

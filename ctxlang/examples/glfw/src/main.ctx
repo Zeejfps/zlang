@@ -2,6 +2,8 @@
 // binding in glfw.ctx, and fills it with a colour that fades, through the GL functions gl.ctx
 // looks up.
 
+use std::{Io, arena, c, io, utf8}
+
 // What the key callback records, for main to report.
 struct App { keys: i64 }
 

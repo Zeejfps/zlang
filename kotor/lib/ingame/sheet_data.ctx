@@ -13,6 +13,9 @@
 //
 // Every 2DA the fallback reads goes into the frame's scratch memory (nothing to free), so a caller
 // uses what these return in the frame it asked in.
+
+use std::{arena, slice}
+
 namespace sheet {
     const SKILLS: usize = 8
     const MAX_FEATS: usize = 192

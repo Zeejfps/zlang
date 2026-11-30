@@ -1,5 +1,7 @@
 // The handler may run before or after what e assigns.
 
+use std::Io
+
 fn main { mut io: Io } {
     let a: i32 = 5
     let x: i32

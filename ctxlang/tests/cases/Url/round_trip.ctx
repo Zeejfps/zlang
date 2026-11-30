@@ -3,6 +3,8 @@
 // "http://h?x" doesn't hold. A URL built by hand is written from its parts, its authority from
 // `authority`.
 
+use std::{Io, arena, io, slice, url, utf8}
+
 fn same { a: ?[]u8, b: ?[]u8 } -> bool {
     if a == null or b == null { return a == null and b == null }
     return slice::eq_bytes{ a, b }

@@ -1,1 +1,3 @@
+use std::{Io, io}
+
 fn main { mut io: Io } { io::println_i64{ &io, n = "x" } }  //~ error at 52: expected i64, got []u8

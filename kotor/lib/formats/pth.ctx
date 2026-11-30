@@ -9,6 +9,9 @@
 // `read` checks what the engine's data always satisfies: every point's links lie inside the link
 // list and every destination is a point. Self links (18 in the install) are kept; skip them when
 // searching.
+
+use std::alloc
+
 namespace pth {
     // No `Path_Points` or `Path_Conections` list, or a point without its fields.
     error bad_schema{ point: u32 }

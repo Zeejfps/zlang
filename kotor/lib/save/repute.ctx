@@ -1,6 +1,9 @@
 // The faction standings in a save (the original's repute.fac, docs/formats/gff-schemas.md "FAC"): what AdjustReputation and the
 // faction routines changed stays changed across modules (the world keeps the table) and across a save and a load. The pairs are
 // written as the schema has them, `FactionID2` regarding `FactionID1` with `FactionRep`; the table is the one world::repute holds.
+
+use std::arena
+
 namespace save {
     const KIND_FAC: u16 = 2038
 

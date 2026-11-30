@@ -1,4 +1,6 @@
 
+use std::{Args, Fs, Io, Proc, fs, proc, slice}
+
 fn stdio_of { name: []u8, file: fs::File } -> proc::Stdio {
     if slice::eq_bytes{ a = name, b = "ignore" } { return proc::Stdio::ignore }
     if slice::eq_bytes{ a = name, b = "file" } { return proc::Stdio::file{ file } }

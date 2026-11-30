@@ -5,6 +5,9 @@
 //   centre       crosshair, prompt under it
 //   left         inventory (Tab)
 //   bottom       dialogue panel while talking, else the controls hint
+
+use std::{alloc, arena, list, math as libm, slice}
+
 namespace view {
     // Sizes for one output size: `scale` is the body font's pixels per font pixel.
     struct Ui {
@@ -24,7 +27,7 @@ namespace view {
             w = @as(f32, @max(size.width, 1)), h,
             u = h / 720.0,
             body = @as(f32, 8 * s), small = @as(f32, small), title = @as(f32, 8 * (s + 1)),
-            pad = math::floorf{ x = 20.0 * h / 720.0 },
+            pad = libm::floorf{ x = 20.0 * h / 720.0 },
         }
     }
 
@@ -48,7 +51,7 @@ namespace view {
     fn put { mut hud: Hud, item: render::HudItem } -> ! { try list::push{ list = &hud.items, item } }
 
     fn put_text { mut hud: Hud, x: f32, y: f32, size: f32, color: render::Color, text: []u8 } -> ! {
-        try put{ &hud, item = render::HudItem::text_shadow{ x = math::floorf{ x }, y = math::floorf{ x = y }, size, color, shadow = fade{ c = shadow_color{}, k = color.a }, text } }
+        try put{ &hud, item = render::HudItem::text_shadow{ x = libm::floorf{ x }, y = libm::floorf{ x = y }, size, color, shadow = fade{ c = shadow_color{}, k = color.a }, text } }
     }
 
     // The distance between lines of wrapped text: 1.5 x the font size (the font's own is 1.25).
@@ -75,11 +78,11 @@ namespace view {
 
     // A translucent dark panel with a thin accent border and a stronger accent line on top.
     fn put_panel { mut hud: Hud, x: f32, y: f32, w: f32, h: f32, k: f32 } -> ! {
-        let x0 = math::floorf{ x }
-        let y0 = math::floorf{ x = y }
-        let w0 = math::floorf{ x = w }
-        let h0 = math::floorf{ x = h }
-        let line = @max(math::floorf{ x = hud.ui.u }, 1.0)
+        let x0 = libm::floorf{ x }
+        let y0 = libm::floorf{ x = y }
+        let w0 = libm::floorf{ x = w }
+        let h0 = libm::floorf{ x = h }
+        let line = @max(libm::floorf{ x = hud.ui.u }, 1.0)
         let edge = fade{ c = accent_color{}, k = 0.35 * k }
         try put{ &hud, item = render::HudItem::rect{ x = x0, y = y0, w = w0, h = h0, color = fade{ c = panel_color{}, k } } }
         try put{ &hud, item = render::HudItem::rect{ x = x0, y = y0, w = w0, h = line * 2.0, color = fade{ c = accent_color{}, k = 0.9 * k } } }
@@ -93,8 +96,8 @@ namespace view {
         let scale = @as(f32, render::text_scale{ size })
         let w = render::measure_text{ text = key, size } + scale * 6.0
         let h = size + scale * 4.0
-        try put{ &hud, item = render::HudItem::rect{ x = math::floorf{ x }, y = math::floorf{ x = y - scale * 2.0 }, w = w, h, color = fade{ c = accent_color{}, k = 0.92 * k } } }
-        try put{ &hud, item = render::HudItem::text{ x = math::floorf{ x = x + scale * 3.0 }, y = math::floorf{ x = y }, size, color = rgba{ r = 24, g = 18, b = 10, a = k }, text = key } }
+        try put{ &hud, item = render::HudItem::rect{ x = libm::floorf{ x }, y = libm::floorf{ x = y - scale * 2.0 }, w = w, h, color = fade{ c = accent_color{}, k = 0.92 * k } } }
+        try put{ &hud, item = render::HudItem::text{ x = libm::floorf{ x = x + scale * 3.0 }, y = libm::floorf{ x = y }, size, color = rgba{ r = 24, g = 18, b = 10, a = k }, text = key } }
         return w
     }
 
@@ -158,7 +161,7 @@ namespace view {
         if title.len == 0 { return }
         let ui = hud.ui
         let scale = @as(f32, render::text_scale{ size = ui.small })
-        let inner = math::floorf{ x = 340.0 * ui.u }
+        let inner = libm::floorf{ x = 340.0 * ui.u }
         let wrapped = try wrap_text{ text = objective, columns = count_columns{ width = inner, size = ui.small }, heap = scratch }
         let label: []u8 = "QUEST"
         let w = @max(inner, render::measure_text{ text = title, size = ui.body }) + ui.pad * 1.6
@@ -201,9 +204,9 @@ namespace view {
     // Centre: a small dot with a dark rim; on a target, accent corner brackets around it.
     fn put_crosshair { mut hud: Hud, on: bool } -> ! {
         let ui = hud.ui
-        let cx = math::floorf{ x = ui.w * 0.5 }
-        let cy = math::floorf{ x = ui.h * 0.5 }
-        let p = @max(math::floorf{ x = 2.0 * ui.u + 0.5 }, 2.0)
+        let cx = libm::floorf{ x = ui.w * 0.5 }
+        let cy = libm::floorf{ x = ui.h * 0.5 }
+        let p = @max(libm::floorf{ x = 2.0 * ui.u + 0.5 }, 2.0)
         let rim = render::Color{ r = 0.0, g = 0.0, b = 0.0, a = 0.6 }
         let dot = if on { accent_color{} } else { render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 0.9 } }
         try put{ &hud, item = render::HudItem::rect{ x = cx - p * 1.5, y = cy - p * 1.5, w = p * 3.0, h = p * 3.0, color = rim } }
@@ -237,8 +240,8 @@ namespace view {
         let rest_w = render::measure_text{ text = split.rest, size = ui.body }
         let w = key_w + rest_w + ui.pad * 1.6
         let h = ui.body + scale * 10.0
-        let x = math::floorf{ x = (ui.w - w) * 0.5 }
-        let y = math::floorf{ x = ui.h * 0.5 + 54.0 * ui.u }
+        let x = libm::floorf{ x = (ui.w - w) * 0.5 }
+        let y = libm::floorf{ x = ui.h * 0.5 + 54.0 * ui.u }
         try put{ &hud, item = render::HudItem::rect{ x, y, w, h, color = panel_color{} } }
         let mut tx = x + ui.pad * 0.8
         let ty = y + scale * 5.0
@@ -277,7 +280,7 @@ namespace view {
         let mut total: f32 = 0.0
         for k at i in keys { total = total + render::measure_text{ text = k, size } + char_w + render::measure_text{ text = labels[i], size } }
         total = total + char_w * 2.5 * @as(f32, n - 1)
-        let mut x = if compact { ui.pad } else { math::floorf{ x = (ui.w - total) * 0.5 } }
+        let mut x = if compact { ui.pad } else { libm::floorf{ x = (ui.w - total) * 0.5 } }
         let y = ui.h - ui.pad - size
         for k at i in keys {
             try put_text{ &hud, x, y, size, color = fade{ c = accent_color{}, k = 0.9 }, text = k }
@@ -292,7 +295,7 @@ namespace view {
     fn put_dialogue { mut hud: Hud, speaker: []u8, line: []u8, choices: [][]u8, scratch: *mut arena::Arena } -> ! {
         let ui = hud.ui
         let scale = @as(f32, render::text_scale{ size = ui.body })
-        let w = math::floorf{ x = math::min{ a = ui.w - ui.pad * 2.0, b = 880.0 * ui.u } }
+        let w = libm::floorf{ x = math::min{ a = ui.w - ui.pad * 2.0, b = 880.0 * ui.u } }
         let inner = w - ui.pad * 2.4
         let columns = count_columns{ width = inner, size = ui.body }
         let said = try wrap_text{ text = line, columns, heap = scratch }
@@ -310,8 +313,8 @@ namespace view {
         }
         let name_h = ui.title + scale * 5.0
         let h = scale * 9.0 + name_h + measure_lines{ text = said, size = ui.body } + scale * 10.0 + choices_h + scale * 4.0
-        let x = math::floorf{ x = (ui.w - w) * 0.5 }
-        let y = math::floorf{ x = ui.h - ui.pad * 1.5 - h }
+        let x = libm::floorf{ x = (ui.w - w) * 0.5 }
+        let y = libm::floorf{ x = ui.h - ui.pad * 1.5 - h }
         try put_panel{ &hud, x, y, w, h, k = 1.0 }
         let tx = x + ui.pad * 1.2
         let mut ty = y + scale * 9.0
@@ -320,7 +323,7 @@ namespace view {
         try put_lines{ &hud, x = tx, y = ty, size = ui.body, color = text_color{}, text = said }
         ty = ty + measure_lines{ text = said, size = ui.body } + scale * 6.0
         // A thin divider between the line and the choices.
-        try put{ &hud, item = render::HudItem::rect{ x = tx, y = ty, w = inner, h = @max(math::floorf{ x = ui.u }, 1.0), color = fade{ c = accent_color{}, k = 0.3 } } }
+        try put{ &hud, item = render::HudItem::rect{ x = tx, y = ty, w = inner, h = @max(libm::floorf{ x = ui.u }, 1.0), color = fade{ c = accent_color{}, k = 0.3 } } }
         ty = ty + scale * 6.0
         for text at i in texts {
             _ = try put_key{ &hud, x = tx, y = ty + scale * 1.0, size = ui.body, key = keys[i], k = 1.0 }
@@ -348,11 +351,11 @@ namespace view {
         let ui = hud.ui
         let scale = @as(f32, render::text_scale{ size = ui.body })
         let lh = render::line_height{ size = ui.body } + scale * 3.0
-        let w = math::floorf{ x = 320.0 * ui.u }
+        let w = libm::floorf{ x = 320.0 * ui.u }
         let rows = @max(lines.len, 1)
         let h = scale * 9.0 + ui.title + scale * 8.0 + lh * @as(f32, rows) + scale * 4.0
         let x = ui.pad
-        let y = math::floorf{ x = ui.h * 0.5 - h * 0.5 }
+        let y = libm::floorf{ x = ui.h * 0.5 - h * 0.5 }
         try put_panel{ &hud, x, y, w, h, k = 1.0 }
         let tx = x + ui.pad * 0.9
         let right = x + w - ui.pad * 0.9
@@ -362,7 +365,7 @@ namespace view {
         let tab_w = render::measure_text{ text = tab, size = ui.small }
         try put_text{ &hud, x = right - tab_w, y = ty + (ui.title - ui.small) * 0.5, size = ui.small, color = dim_color{}, text = tab }
         ty = ty + ui.title + scale * 4.0
-        try put{ &hud, item = render::HudItem::rect{ x = tx, y = ty, w = right - tx, h = @max(math::floorf{ x = ui.u }, 1.0), color = fade{ c = accent_color{}, k = 0.3 } } }
+        try put{ &hud, item = render::HudItem::rect{ x = tx, y = ty, w = right - tx, h = @max(libm::floorf{ x = ui.u }, 1.0), color = fade{ c = accent_color{}, k = 0.3 } } }
         ty = ty + scale * 4.0
         if lines.len == 0 {
             try put_text{ &hud, x = tx, y = ty + scale * 1.5, size = ui.body, color = dim_color{}, text = "Nothing yet" }

@@ -2,6 +2,8 @@
 // filled and freed, then taken again at the same sizes, hold zeros, and so do the bytes a
 // resize adds to a block taken again, small and over-aligned blocks alike.
 
+use std::{Io, Mem, alloc, heap, slice}
+
 fn check_zero { bytes: []u8 } -> bool {
     for i in 0..bytes.len { if bytes[i] != 0 { return false } }
     return true

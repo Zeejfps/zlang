@@ -8,6 +8,9 @@
 // 0x004acac0 takes its first angle about Z). A powered base item plays `powered`, armour
 // `neutral`. Armour is shown as the body of appearance row 137 its body variation picks, in its
 // texture. The view is drawn over 3D_MODEL_LS for a lightsaber and 3D_MODEL for the others.
+
+use std::{alloc, arena, ascii, heap, slice}
+
 namespace ups {
     const VIEW_MODELS_MEMORY: usize = 16777216
     const VIEW_SCENE_MEMORY: usize = 4194304

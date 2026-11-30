@@ -8,6 +8,9 @@
 //   // info.codec, .channels, .rate, and the samples at bytes[info.data..info.data + info.size]
 //
 // A raw MP3 (an ID3v2 tag or a run of MPEG frames) is accepted too, for files a mod adds.
+
+use std::slice
+
 namespace wav {
     error not_audio             // none of the shapes above
     error truncated             // a header or chunk runs past the end of the file

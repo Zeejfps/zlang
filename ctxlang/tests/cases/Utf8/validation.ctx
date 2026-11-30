@@ -1,4 +1,6 @@
 
+use std::{Io, io, utf8}
+
 fn check { mut io: Io, bytes: []u8 } {
     match utf8::from{ bytes } {
         ok                  => { io::println_i64{ &io, n = -1 } }

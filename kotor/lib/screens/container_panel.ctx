@@ -2,6 +2,9 @@
 // a body holds. Its rows are only shown (ShowContainerItems 0x006b8130 gives them no click handler):
 // Get Items takes everything and closes; Switch To lists the party's non-plot items, a click on one
 // puts one in; Close leaves the rest. The moves are lib/engine/container.ctx's.
+
+use std::{list, slice}
+
 namespace container_panel {
     const STR_PLACE_ITEMS: u32 = 392         // the file's own title: items available to place in the container
 

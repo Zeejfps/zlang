@@ -34,23 +34,23 @@
 //| pipelined: 200 'hello\n'; 200 'ping'; 200 'hello\n'; 200 'hello\n', ended: peer_finished
 //| 100-continue: 100, then 200 'hello'
 //| unread with 100-continue: 200 'hello\n', closed: True, ended: closed
-//| bad field: 400 '' (Connection: close), closed: True, ended: refused 400: http::malformed{ at = 28 }
-//| no Host: 400 '' (Connection: close), closed: True, ended: refused 400: http::malformed{ at = 16 }
-//| both lengths: 400 '' (Connection: close), closed: True, ended: refused 400: http::malformed{ at = 45 }
-//| head too large: 431 '' (Connection: close), closed: True, ended: refused 431: http::head_too_large
-//| too many fields: 431 '' (Connection: close), closed: True, ended: refused 431: http::too_many_headers
-//| gzip: 501 '' (Connection: close), closed: True, ended: refused 501: http::unsupported_coding
-//| HTTP/2.0: 505 '' (Connection: close), closed: True, ended: refused 505: http::unsupported_version
+//| bad field: 400 '' (Connection: close), closed: True, ended: refused 400: std::http::malformed{ at = 28 }
+//| no Host: 400 '' (Connection: close), closed: True, ended: refused 400: std::http::malformed{ at = 16 }
+//| both lengths: 400 '' (Connection: close), closed: True, ended: refused 400: std::http::malformed{ at = 45 }
+//| head too large: 431 '' (Connection: close), closed: True, ended: refused 431: std::http::head_too_large
+//| too many fields: 431 '' (Connection: close), closed: True, ended: refused 431: std::http::too_many_headers
+//| gzip: 501 '' (Connection: close), closed: True, ended: refused 501: std::http::unsupported_coding
+//| HTTP/2.0: 505 '' (Connection: close), closed: True, ended: refused 505: std::http::unsupported_version
 //| client's close: 200 'hello\n' (Connection: close), closed: True, ended: closed
 //| server's close: 200 'bye\n' (Connection: close), closed: True, ended: closed
 //| HTTP/1.0: 200 'hello\n' (Connection: close), closed: True, ended: closed
 //| HTTP/1.0 keep-alive: 200 'hello\n' (Connection: keep-alive), then 200 'one,two,three' (Connection: close) (no chunks), ended: closed
-//| reset inside a head, ended: failed: net::reset
-//| finished inside a head: closed: True, ended: failed: http::ended_early
+//| reset inside a head, ended: failed: std::net::reset
+//| finished inside a head: closed: True, ended: failed: std::http::ended_early
 //| 2 requests a connection: 200 'hello\n', then 200 'hello\n' (Connection: close), closed: True, ended: closed
 //| sends nothing: closed: True, after the deadline: True, ended: idle
 //| sends empty lines: closed: True, after the deadline: True, ended: idle
 //| sends a request, then nothing: closed: True, after the deadline: True, ended: idle
-//| sends half a head: closed: True, after the deadline: True, ended: failed: http::timed_out
-//| sends a request, then half a head: closed: True, after the deadline: True, ended: failed: http::timed_out
+//| sends half a head: closed: True, after the deadline: True, ended: failed: std::http::timed_out
+//| sends a request, then half a head: closed: True, after the deadline: True, ended: failed: std::http::timed_out
 //| python ended: 0

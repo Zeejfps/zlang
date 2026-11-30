@@ -1,5 +1,8 @@
 // Pure checks of meshopt's results, shared by main.ctx and the #test fns in meshlets_test.ctx.
 // Each returns the first failure it finds, or null.
+
+use std::{alloc, map}
+
 namespace checks {
     union Failure {
         // A source triangle is in no meshlet (`at` is its first index's position in `indices`).

@@ -15,6 +15,9 @@
 // Nothing here fails. The stack has `Capacity.scopes` places; scopes past them are still counted
 // (so every `end` finds its begin) but not kept, what is recorded inside them is dropped, and the
 // frame reports `scopes_full`.
+
+use std::{alloc, utf8}
+
 namespace ui {
     type Id = distinct u64
     const NO_ID: Id = @as(Id, 0)

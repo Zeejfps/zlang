@@ -1,6 +1,9 @@
 // A handle declared with its literal (spec §15, Tasks, rule 4): the literal gives the holder's
 // settings, its `..` leaves the rest zero, no task, and the handle is then used as one declared
 // without a value is: a task is started into it, waited for, or ended by its scope.
+
+use std::{Io, Threads, io, task}
+
 namespace jobs {
     enum Mode: u8 { once, twice }
 

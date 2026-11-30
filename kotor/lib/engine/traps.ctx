@@ -3,6 +3,9 @@
 // do to it (disable, recover, flag, examine: Demolitions), what sets it off, and laying one from a
 // trap kit. Only triggers carry traps in the shipped data (no door or placeable blueprint has
 // TrapFlag set), so only triggers have one here.
+
+use std::{alloc, heap, list, math as libm, slice, utf8}
+
 namespace traps {
     // A trigger's Type for a trap.
     const TRIGGER_TYPE: u32 = 2
@@ -201,7 +204,7 @@ namespace traps {
         if len2 > 0.000001 { s = math::clamp{ x = ((at.x - a.x) * dx + (at.y - a.y) * dy) / len2, lo = 0.0, hi = 1.0 } }
         let px = a.x + dx * s - at.x
         let py = a.y + dy * s - at.y
-        return math::sqrtf{ x = px * px + py * py }
+        return libm::sqrtf{ x = px * px + py * py }
     }
 
     // A <CUSTOMn> hole of a dialog.tlk line.
@@ -540,7 +543,7 @@ namespace traps {
         if a.phase == 0 {
             // Where to stand: a metre off the spot, away from the setter ((1, 0, 0) when on it).
             let away = math::vec3::sub{ a = me.position, b = at }
-            let len = math::sqrtf{ x = away.x * away.x + away.y * away.y }
+            let len = libm::sqrtf{ x = away.x * away.x + away.y * away.y }
             let dir = if len < 0.0001 { math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } } else { math::Vec3{ x = away.x / len, y = away.y / len, z = 0.0 } }
             let spot = math::Vec3{ x = at.x - dir.x, y = at.y - dir.y, z = at.z }
             if movement::distance_2d{ a = me.position, b = spot } >= 1.5 {

@@ -1,4 +1,6 @@
 
+use std::{Args, Io, Proc, Threads, arena, io, list, proc, slice, task, thread}
+
 // The clock: a task that ends after `ns`.
 fn nap { mut threads: Threads, ns: u64 } -> !u64 {
     thread::sleep{ &threads, nanoseconds = ns }

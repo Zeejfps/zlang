@@ -1,5 +1,7 @@
 // An error of a generic set goes up into any error.
 
+use std::{Io, io}
+
 error a
 error b{ n: u64 }
 fn db {} -> error(b)!u64 { return b{ n = 7 } }

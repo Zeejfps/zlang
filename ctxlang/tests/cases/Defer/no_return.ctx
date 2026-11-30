@@ -1,4 +1,6 @@
 
+use std::Io
+
 fn f {} -> i32 {
     defer { return 1 }  //~ error at 13: cannot `return` from a defer
     return 2

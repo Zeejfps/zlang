@@ -21,6 +21,8 @@
 // dropped, no problem recorded), the backend reported no GL error, the font library refused
 // nothing, and every line of the script held; 1 otherwise, saying why.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, io, mem, slice, target}
+
 const WIDTH_DEFAULT: f32 = 1040.0
 const HEIGHT_DEFAULT: f32 = 720.0
 const STEP_DT: f32 = 0.0166667                  // a headless or scripted frame's time: a 60th of a second

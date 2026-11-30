@@ -1,4 +1,6 @@
 
+use std::Io
+
 fn count { mut n: i32, by: i32 } { n = n + by }
 fn main { mut io: Io } {
     let mut c = 0

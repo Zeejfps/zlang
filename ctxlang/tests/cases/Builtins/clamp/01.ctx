@@ -1,6 +1,8 @@
 // §13: `@clamp(x, lo, hi)`, the bounds widening with the value; a NaN value stays NaN,
 // and bounds out of order panic, or are an error where both are integer literals.
 
+use std::{Io, math}
+
 const BYTE: i32 = @clamp(300, 0, 255)
 const UNIT: f64 = @clamp(-0.25, 0.0, 1.0)
 

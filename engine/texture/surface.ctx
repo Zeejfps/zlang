@@ -7,6 +7,9 @@
 // (r, g, 0, 255) and BC4 as (r, 0, 0, 255). An image whose side isn't a multiple of 4 has its
 // last blocks filled by repeating the last row and column (a mip of 2x2 or 1x1 is one block).
 // Blocks are stored row by row, as KTX2 and Vulkan lay them out.
+
+use std::{alloc, math as libm}
+
 namespace bcn {
     enum Codec: u8 { bc7, bc5, bc4 }
 
@@ -144,6 +147,6 @@ namespace bcn {
         }
         if sum == 0.0 or n == 0.0 { return 99.0 }
         let mse = sum / n
-        return 10.0 * math::log{ x = 255.0 * 255.0 / mse } / math::log{ x = 10.0 }
+        return 10.0 * libm::log{ x = 255.0 * 255.0 / mse } / libm::log{ x = 10.0 }
     }
 }

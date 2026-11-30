@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let a = [1, 2, 3]
     let mut i: usize = 3

@@ -1,6 +1,8 @@
 // RFC 3986 §5.4.1's normal examples, all of them, resolved against its base
 // "http://a/b/c/d;p?q": each line is the reference, then what resolve gives, written by push_url.
 
+use std::{Io, arena, url, utf8}
+
 fn show { mut io: Io, base: url::Url, reference: []u8 } {
     let mut buf: [128]u8
     let mut mem: [512]u8

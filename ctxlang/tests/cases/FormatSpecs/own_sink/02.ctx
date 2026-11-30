@@ -9,5 +9,5 @@ fn put_i32 { mut l: Line, v: i32 } { l.n = l.n + 1 }
 fn main {} {
     let mut l: Line
     let v: i32 = 5
-    _ = @fmt(&l, "{:>8}", v)  //~ error at 27: @fmt has no writer of fmt::Int to Line, which writes `{:>8}`
+    _ = @fmt(&l, "{:>8}", v)  //~ error at 27: @fmt has no writer of std::fmt::Int to Line, which writes `{:>8}`
 }

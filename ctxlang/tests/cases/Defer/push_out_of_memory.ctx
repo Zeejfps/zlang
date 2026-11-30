@@ -1,5 +1,7 @@
 // push fails with alloc::out_of_memory, leaving the list as it was, and try passes it up.
 
+use std::{Io, alloc, arena, io, list}
+
 fn fill(S) { mut xs: list::List(i64, S), n: i64 } -> ! {
     let mut i: i64 = 0
     while i < n {

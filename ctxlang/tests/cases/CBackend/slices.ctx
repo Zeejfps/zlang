@@ -1,4 +1,6 @@
 
+use std::{Args, Io, io}
+
 fn sum { xs: []i32 } -> i32 {
     let mut t = 0
     let mut i: usize = 0

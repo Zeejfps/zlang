@@ -1,4 +1,6 @@
 
+use std::{Threads, task}
+
 fn fill { mut buf: [8]u8, n: u8 } -> ! { buf[0] = n }
 
 fn look { s: []u8 } -> !u64 { return @as(u64, s.len) }
@@ -10,5 +12,5 @@ fn main { mut threads: Threads } {
     let mut t: task::Task(!u64)
     task::start{ &threads, task = &t, run = look{ s = data[..], _ } }
     let y = data[0]
-    data[0] = 1  //~ error at 9: `data` is read by what was lent into `t` at 11:16: it can't be written until `t` is ended
+    data[0] = 1  //~ error at 9: `data` is read by what was lent into `t` at 13:16: it can't be written until `t` is ended
 }

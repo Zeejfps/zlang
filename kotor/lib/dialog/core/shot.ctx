@@ -6,6 +6,9 @@
 // Conventions as the original's: a camera looks down its local -Z at pitch 0 and level at pitch
 // 90, yaw is the heading of the horizontal view direction `atan2(-x, y)`, and shots are
 // rebuilt every frame from where the participants are.
+
+use std::math as libm
+
 namespace dlgcam {
     const FOV: f32 = 55.0
 
@@ -27,8 +30,8 @@ namespace dlgcam {
     // `v` turned about +Z by `degrees` (counter-clockwise seen from above).
     fn rotate_z { v: math::Vec3, degrees: f32 } -> math::Vec3 {
         let a = math::radians{ degrees }
-        let c = math::cosf{ x = a }
-        let s = math::sinf{ x = a }
+        let c = libm::cosf{ x = a }
+        let s = libm::sinf{ x = a }
         return math::Vec3{ x = v.x * c - v.y * s, y = v.x * s + v.y * c, z = v.z }
     }
 
@@ -46,12 +49,12 @@ namespace dlgcam {
     // `target` (Rz(yaw) Rx(pitch), no roll).
     fn aim { eye: math::Vec3, h: math::Vec3, target: math::Vec3, fov: f32 } -> Rig {
         let to = math::vec3::sub{ a = target, b = eye }
-        let run = math::sqrtf{ x = to.x * to.x + to.y * to.y }
+        let run = libm::sqrtf{ x = to.x * to.x + to.y * to.y }
         // Elevation of the target above the horizon; the pitch is that plus 90 degrees.
-        let elev = math::atan2f{ y = to.z, x = if run < 0.0001 { 0.0001 } else { run } }
-        let forward = math::Vec3{ x = h.x * math::cosf{ x = elev }, y = h.y * math::cosf{ x = elev }, z = math::sinf{ x = elev } }
+        let elev = libm::atan2f{ y = to.z, x = if run < 0.0001 { 0.0001 } else { run } }
+        let forward = math::Vec3{ x = h.x * libm::cosf{ x = elev }, y = h.y * libm::cosf{ x = elev }, z = libm::sinf{ x = elev } }
         // Up is perpendicular to the view direction in the vertical plane through it.
-        let up = math::Vec3{ x = -h.x * math::sinf{ x = elev }, y = -h.y * math::sinf{ x = elev }, z = math::cosf{ x = elev } }
+        let up = math::Vec3{ x = -h.x * libm::sinf{ x = elev }, y = -h.y * libm::sinf{ x = elev }, z = libm::cosf{ x = elev } }
         return Rig{ eye, forward, up, fov }
     }
 
@@ -123,15 +126,15 @@ namespace dlgcam {
         let r20 = 2.0 * (q.x * q.z - q.w * q.y)
         let r22 = 1.0 - 2.0 * (q.x * q.x + q.y * q.y)
         let sp = math::clamp{ x = r21, lo = -1.0, hi = 1.0 }
-        let pitch = math::asinf{ x = sp } + math::radians{ degrees = c.pitch }
-        let yaw = math::atan2f{ y = -r01, x = r11 }
-        let roll = math::atan2f{ y = -r20, x = r22 }
-        let ca = math::cosf{ x = yaw }
-        let sa = math::sinf{ x = yaw }
-        let cb = math::cosf{ x = pitch }
-        let sb = math::sinf{ x = pitch }
-        let cc = math::cosf{ x = roll }
-        let sc = math::sinf{ x = roll }
+        let pitch = libm::asinf{ x = sp } + math::radians{ degrees = c.pitch }
+        let yaw = libm::atan2f{ y = -r01, x = r11 }
+        let roll = libm::atan2f{ y = -r20, x = r22 }
+        let ca = libm::cosf{ x = yaw }
+        let sa = libm::sinf{ x = yaw }
+        let cb = libm::cosf{ x = pitch }
+        let sb = libm::sinf{ x = pitch }
+        let cc = libm::cosf{ x = roll }
+        let sc = libm::sinf{ x = roll }
         // Columns 1 (up) and 2 (the camera looks down its negative) of Rz Rx Ry.
         let up = math::Vec3{ x = -sa * cb, y = ca * cb, z = sb }
         let back = math::Vec3{ x = ca * sc + sa * sb * cc, y = sa * sc - ca * sb * cc, z = cb * cc }

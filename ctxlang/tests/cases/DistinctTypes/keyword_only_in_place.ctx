@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct distinct { v: i32 }
 type Plain = distinct
 type Meters = distinct f64

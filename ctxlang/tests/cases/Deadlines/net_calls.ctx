@@ -21,6 +21,8 @@
 //| receive in a task: deadline passed in time
 //| receive in a task again: z
 
+use std::{Io, Mem, Net, Threads, io, mem, net, os, task}
+
 const ONE_SECOND: u64 = 1000000000
 const DEADLINE: u64 = 200000000
 const LOTS: usize = 1048576

@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 union Result(T) { ok{ value: T }, err{ code: i32 } }
 fn half { n: i32 } -> Result(i32) {
     if n % 2 != 0 { return Result::err{ code = n } }

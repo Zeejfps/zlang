@@ -1,3 +1,5 @@
+use std::{Build, Fs, Mem, build}
+
 // The view's trial: `kotor/tools/ctxc run engine/trials/view_demo [-- --size WxH] [--only NAME]`
 // loads the slice's content and terrain, puts the world into named states through game logic and
 // a stand-in sync (no physics), and writes a PNG of view::build_frame for each to out/.

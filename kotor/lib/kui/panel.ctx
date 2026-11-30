@@ -2,6 +2,9 @@
 // panel's controls are placed in, and the replay of a whole loaded panel from its control table (ui/PLAN.md section
 // 8.2), which reports what happened through a queue in the shapes of lib/gui's own gui::Event, so glue written
 // against lib/gui's events reads kui's the same way.
+
+use std::list
+
 namespace kui {
     // Opens panel `panel`: an id scope of the panel's name (a control's path is `optgameplay/BTN_BACK`) and, inside
     // it, the panel's element on the pixels lib/gui's scissor lets the panel draw on (clip_box), clipping its controls

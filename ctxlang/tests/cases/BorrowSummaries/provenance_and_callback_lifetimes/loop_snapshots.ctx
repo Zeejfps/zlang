@@ -1,6 +1,8 @@
 // Borrowing summaries and callback records (provenance and callback lifetimes):
 // loop snapshots: accepted, and it runs.
 
+use std::{Io, io}
+
 fn read { n: i32 } -> i32 { return n }
 fn main { mut io: Io } {
     let mut first = read{ n = -1, _ }

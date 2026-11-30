@@ -9,4 +9,4 @@
 
 //# program: outside.ctx lib/geo/api.ctx lib/geo/impl.ctx
 //# errors:
-//| outside.ctx:5:34: error: @fmt has no writer of geo::Point to utf8::Builder(arena::Arena)
+//| outside.ctx:7:34: error: @fmt has no writer of geo::Point to std::utf8::Builder(std::arena::Arena)

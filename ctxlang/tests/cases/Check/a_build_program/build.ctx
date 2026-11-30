@@ -1,3 +1,5 @@
+use std::{Build, build, slice}
+
 // Two executables that share lib/, one of them with a generated file, the other denied the
 // unchecked operations.
 fn build { mut b: Build } {

@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 error closed
 fn close { fail: bool } -> ! {
     if fail { return closed }

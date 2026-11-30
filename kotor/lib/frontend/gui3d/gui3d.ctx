@@ -18,6 +18,9 @@
 // scene is done. The model itself is in `models` (mdl_cache), the textures in `mats`
 // (material::Cache); both must outlive the scene, and each frees its own. `free` gives back only
 // what the scene made on the GPU: its meshes.
+
+use std::{Fs, alloc, arena}
+
 namespace gui3d {
     // The main menu's camera: a vertical field of view in degrees. The original sets 22.70
     // (0x41b5ced9) with gluPerspective(fovy, viewport w / h), and the model's backdrop plane (4.8

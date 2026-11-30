@@ -18,6 +18,9 @@
 // with v[n] + X[0] = 2 c(2n) and v[N-1-n] + X[0] = 2 c(2n+1), where c(t) is the cosine sum
 // over X at t; as v is real, the right channel's V goes into the imaginary part and comes out as
 // the imaginary part of the result.
+
+use std::{alloc, math as libm, slice}
+
 namespace bink_audio {
     // A track's flags (the track table's u16 after the rate).
     const FLAG_DCT: u32 = 0x1000
@@ -88,7 +91,7 @@ namespace bink_audio {
         let mut quant: [96]f64
         let mut q: usize = 0
         while q < 96 {
-            quant[q] = math::pow{ x = 10.0, y = 0.0664 * @as(f64, q) }
+            quant[q] = libm::pow{ x = 10.0, y = 0.0664 * @as(f64, q) }
             q = q + 1
         }
 
@@ -116,12 +119,12 @@ namespace bink_audio {
         at = at + n
         let tail = work[at..at + tail_len]
 
-        let scale = 1.0 / math::sqrt{ x = @as(f64, n) }
+        let scale = 1.0 / libm::sqrt{ x = @as(f64, n) }
         let mut k: usize = 0
         while k < n {
             let angle = PI * @as(f64, k) / @as(f64, 2 * n)
-            pre_cos[k] = math::cos{ x = angle } * scale
-            pre_sin[k] = math::sin{ x = angle } * scale
+            pre_cos[k] = libm::cos{ x = angle } * scale
+            pre_sin[k] = libm::sin{ x = angle } * scale
             k = k + 1
         }
         k = 0
@@ -142,8 +145,8 @@ namespace bink_audio {
             let mut j: usize = 0
             while j < h {
                 let angle = PI * @as(f64, j) / @as(f64, h)
-                tw_cos[h + j] = math::cos{ x = angle }
-                tw_sin[h + j] = math::sin{ x = angle }
+                tw_cos[h + j] = libm::cos{ x = angle }
+                tw_sin[h + j] = libm::sin{ x = angle }
                 j = j + 1
             }
             h = h * 2

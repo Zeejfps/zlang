@@ -1,4 +1,6 @@
 
+use std::{Io, io, utf8}
+
 error bad
 struct P { x: i32, y: i32 }
 struct R { r: !i32 }

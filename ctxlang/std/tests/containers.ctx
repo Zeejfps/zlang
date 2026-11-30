@@ -1,5 +1,7 @@
 // Tests of std's list and map over an arena (spec §17).
 
+use std::{Mem, Test, alloc, arena, list, map, mem}
+
 namespace container_tests {
     struct Key { file: u32, name: []u8 }
 

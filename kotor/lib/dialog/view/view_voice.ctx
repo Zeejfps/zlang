@@ -1,5 +1,8 @@
 // A line's voice-over (docs/re/dialogue.md 7): one stream in the voice group, replaced only when
 // the next voiced line starts, so it plays on over the reply list and over unvoiced lines.
+
+use std::{alloc, fs, heap, slice}
+
 namespace dlgview {
     // prioritygroups.2da rows of a conversation's streams (Non_Player_Chat, Looping_AreaWide_Ambients).
     const ROW_DIALOG_VOICE: u32 = 9

@@ -1,0 +1,8 @@
+// A `use`'s path must be visible from its file (spec §10, `use`, rule 6): `gff::check` is
+// hidden outside module `lib/gff`, an error to `use` as it is to name. And a `use` declares
+// nothing (rule 4): the api.ctx's `use std::utf8::String` gives its own file `String`, and
+// adds nothing to `gff`'s api.
+//# program: main.ctx lib/gff/api.ctx lib/gff/read.ctx
+//# errors:
+//| main.ctx:3:10: error: `gff::check` is inside module `lib/gff`, whose api.ctx doesn't declare it
+//| main.ctx:4:10: error: `use gff::String`: namespace `gff` has nothing named `String`

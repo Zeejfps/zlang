@@ -9,6 +9,9 @@
 //
 // Names are bytes, not identifiers: `-`, `+`, `!` and a space occur in the install. Nothing is
 // validated but the length.
+
+use std::ascii
+
 namespace resref {
     const MAX: usize = 16
 

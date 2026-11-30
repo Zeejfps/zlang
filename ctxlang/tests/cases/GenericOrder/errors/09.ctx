@@ -1,3 +1,5 @@
+use std::Io
+
 struct Point { x: i32, y: i32 }
 struct Pair(A) { a: A, b: A }
 enum Kind: u8 { a, b }

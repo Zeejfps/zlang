@@ -1,6 +1,8 @@
 // read_request panics while the last request's body is unread: whether to read a body nobody
 // wants is the program's choice, which discard_body makes.
 
+use std::{Net, http, net}
+
 fn main { mut net: Net } {
     let mut buf: [64]u8
     let mut fields: [4]http::Header
@@ -10,7 +12,7 @@ fn main { mut net: Net } {
     _ = http::read_request{ &net, &conn, &headers }
 }
 
-//# panic: std/http.ctx:610:41: panic: http::read_request: the last request's body is unread: read or discard it first
+//# panic: std/http.ctx:611:45: panic: http::read_request: the last request's body is unread: read or discard it first
 //# path:
-//|   at http::read_request (std/http.ctx:610:41)
-//|   at main (read_request_unread.ctx:10:27)
+//|   at std::http::read_request (std/http.ctx:611:45)
+//|   at main (read_request_unread.ctx:12:27)

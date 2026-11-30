@@ -1,5 +1,8 @@
 // Putting world points on the screen: the projection the HUD needs to float the target block over
 // an object, to pick the object under the pointer, and to turn the reticle.
+
+use std::math as libm
+
 namespace hud {
     struct Projector {
         vp: math::Mat4,         // projection * view
@@ -74,9 +77,9 @@ namespace hud {
 
     fn box_of_shape { p: Projector, o: *obj::Object, s: Shape } -> ?OnScreen {
         // Models face +Y; the object's facing vector turns them about Z by atan2(y, x) - pi/2.
-        let yaw = math::atan2f{ y = o.orientation.y, x = o.orientation.x } - 1.5707964
-        let cs = math::cosf{ x = yaw }
-        let sn = math::sinf{ x = yaw }
+        let yaw = libm::atan2f{ y = o.orientation.y, x = o.orientation.x } - 1.5707964
+        let cs = libm::cosf{ x = yaw }
+        let sn = libm::sinf{ x = yaw }
         let mut x0: f32 = 100000.0
         let mut y0: f32 = 100000.0
         let mut x1: f32 = -100000.0

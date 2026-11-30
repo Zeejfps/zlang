@@ -1,3 +1,5 @@
+use std::Io
+
 struct P { x: i32, y: i32 }
 const LAST: u8 = pick{ at = 5 }
 fn pick { at: usize } -> u8 {

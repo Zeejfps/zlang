@@ -8,6 +8,9 @@
 //
 // `want` picks the types to read; `visit` gets each wanted copy with its bytes, which are valid
 // only during the call.
+
+use std::{Fs, alloc, fs, heap, list, os, slice}
+
 namespace corpus {
     // Where a copy is: the file, and inside it a BIF's name (for chitin.key) or a nested
     // archive's member name (a module state in a save), else empty.

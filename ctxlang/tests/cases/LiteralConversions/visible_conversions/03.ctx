@@ -3,6 +3,8 @@
 // std's literals alone, and is ambiguous only in the program's code, where a literal would
 // use both. A namespace of the program names another's by path.
 
+use std::{Io, io}
+
 namespace pattern {
     // An atom matches one byte in lo..hi: itself, any (`.`) or a range (`[a-z]`), and with `+`
     // one or more.

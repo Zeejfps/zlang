@@ -1,5 +1,7 @@
 // A build program run directly: an empty directory in `except` is its panic.
 
+use std::{Build, build}
+
 fn build { mut b: Build } { build::deny_unchecked{ &b, exe = build::exe{ &b, name = "a", root = "." }, except = [""] } }
 
 //# interp: cannot run
@@ -7,7 +9,7 @@ fn build { mut b: Build } { build::deny_unchecked{ &b, exe = build::exe{ &b, nam
 //| exe\t0\ta\t.
 //# panic: program: panic: build: empty directory
 //# path:
-//|   at rt::fail_with (std/rt.ctx:47:13)
-//|   at build::field (std/build.ctx:291:26)
-//|   at build::deny_unchecked (std/build.ctx:187:18)
-//|   at build (01.ctx:3:50)
+//|   at std::rt::fail_with (std/rt.ctx:48:17)
+//|   at std::build::field (std/build.ctx:292:30)
+//|   at std::build::deny_unchecked (std/build.ctx:188:22)
+//|   at build (01.ctx:5:50)

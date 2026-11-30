@@ -23,6 +23,9 @@
 // An entry shows dimmed with its reason when the leader cannot use it now: not enough Force
 // points, armour or a weapon the power forbids, a medical item at full vitality, a recovery kit
 // with the party unhurt, the leader dead.
+
+use std::{list, slice, utf8}
+
 namespace selfslots {
     const SLOTS: usize = 4
     const MAX: usize = 12

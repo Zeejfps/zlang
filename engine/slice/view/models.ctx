@@ -7,6 +7,9 @@
 // entity's light state scales their emission); the `face` node and everything under it is a mesh
 // of its own about the node's pivot (it turns toward the viewer); the `socket` node's place is
 // where a holder takes the model. Every other node's transform is baked into the lit mesh.
+
+use std::{Clock, Fs, Io, alloc, clock, fs, heap, list, math as libm, utf8}
+
 namespace view {
     // Where the models and their textures are.
     struct Sources {
@@ -344,7 +347,7 @@ namespace view {
     // A linear 0..1 channel as an sRGB byte (vertex colours are sRGB bytes; glTF's are linear).
     fn encode_byte { x: f32 } -> u8 {
         let lin = math::clamp{ x, lo = 0.0, hi = 1.0 }
-        let s = if lin <= 0.0031308 { lin * 12.92 } else { 1.055 * math::powf{ x = lin, y = 1.0 / 2.4 } - 0.055 }
+        let s = if lin <= 0.0031308 { lin * 12.92 } else { 1.055 * libm::powf{ x = lin, y = 1.0 / 2.4 } - 0.055 }
         return @round_saturate(u8, s * 255.0)
     }
 

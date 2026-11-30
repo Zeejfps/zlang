@@ -9,6 +9,9 @@
 //
 // A stream doesn't own the file's bytes: the caller keeps them (from the resource manager, or a
 // file read whole) until it is done with the stream.
+
+use std::{alloc, slice}
+
 namespace snd {
     error bad_block             // an IMA ADPCM block too big for the stream's buffer
 

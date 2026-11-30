@@ -1,4 +1,6 @@
 
+use std::{Threads, task}
+
 fn fill { mut buf: [8]u8, n: u8 } -> ! { buf[0] = n }
 
 fn look { s: []u8 } -> !u64 { return @as(u64, s.len) }

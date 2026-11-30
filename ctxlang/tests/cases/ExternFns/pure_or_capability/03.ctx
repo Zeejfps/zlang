@@ -1,6 +1,8 @@
 // Every extern fn says what C does (spec §18, Extern functions, rule 8): a capability
 // field for what it touches, or `#pure`.
 
+use std::Io
+
 #pure  //~ error at 1: a `pure` extern fn takes no capability, and this one takes `io`: drop one
 extern fn putchar { mut io: Io, c: i32 } -> i32
 fn main {} {}

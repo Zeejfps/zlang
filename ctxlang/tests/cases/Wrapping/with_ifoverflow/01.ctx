@@ -1,5 +1,7 @@
 // A wrapping operator never overflows, but ifoverflow covers what its operands cover.
 
+use std::Io
+
 fn main { mut io: Io } {
     let a: u8 = 250
     let b: u8 = 10

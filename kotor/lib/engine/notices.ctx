@@ -8,6 +8,9 @@
 // the original adds an event (AddStatusSummaryEvent 0x0062eeb0): the script routines that give or take items,
 // credits, experience and alignment, plot XP, journal updates, stealth XP and pazaak. Loot, purchases and used-up
 // items have the feedback line but no event, so they light no HUD icon.
+
+use std::{heap, list, slice, utf8}
+
 namespace notices {
     // The status summary's event kinds (AddStatusSummaryEvent's nKind; the HUD's icons share 0..8).
     const SUMMARY_JOURNAL: i32 = 0

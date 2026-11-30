@@ -8,6 +8,8 @@
 //
 // Nothing here owns memory: a Program lives in the arena it was read into.
 
+use std::arena
+
 namespace ir {
     type Bytes = []u8
     type Heap = arena::Arena

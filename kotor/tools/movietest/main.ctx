@@ -16,6 +16,8 @@
 //
 // NAME is a file in GAME/movies (`legal`, `01a`). Exit status 1 if it can't be opened.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, c, fs, heap, io, mem, slice, utf8}
+
 const WIDTH: i32 = 800
 const HEIGHT: i32 = 600
 const MAX_TIMES: usize = 16

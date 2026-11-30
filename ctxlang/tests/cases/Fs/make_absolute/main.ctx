@@ -1,6 +1,8 @@
 // The first argument is the working directory as the case knows it; the others are made
 // absolute and printed, as they come.
 
+use std::{Args, Fs, Io, arena, fs, io, utf8}
+
 fn fold { c: u8 } -> u8 {
     if c == '\\' { return '/' }
     if c >= 'A' and c <= 'Z' { return c + 32 }

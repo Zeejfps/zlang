@@ -1,5 +1,8 @@
 // Routines that queue actions on OBJECT_SELF (docs/re/actions.md 2) and the ones that act at
 // once on an object's queue, facing or animation.
+
+use std::list
+
 namespace rt_act {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
         if routine == nwscript::ClearAllActions { actions::clear_all{ &w, id = nwvm::self_object{ vm } } }

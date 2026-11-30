@@ -1,3 +1,5 @@
+use std::{Args, Fs, Io, Mem, alloc, heap, math as libm, slice, utf8}
+
 // The render core's trial: heightfield terrain and flat ground over several cells, primitives and
 // props in two cells (one of them at a negative cell x), a low sun with ray-traced shadows, fog,
 // sky, an emissive orb, point lights and a HUD (scene.ctx). Windowed it is a fly camera (WASD,
@@ -649,7 +651,7 @@ error atmosphere_check_failed
 // every 4 s), with an id so its motion vectors follow it.
 fn move_sphere { mut inst: render::Instance, time: f32 } {
     let a = time * math::TAU / 4.0
-    inst.pos = world::make_pos{ cx = 0, cy = 0, x = -3.0 + 1.5 * math::cosf{ x = a }, y = 3.5 + 1.5 * math::sinf{ x = a }, z = 0.6 }
+    inst.pos = world::make_pos{ cx = 0, cy = 0, x = -3.0 + 1.5 * libm::cosf{ x = a }, y = 3.5 + 1.5 * libm::sinf{ x = a }, z = 0.6 }
     inst.id = 7
 }
 

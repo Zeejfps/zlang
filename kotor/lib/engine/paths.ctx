@@ -5,6 +5,9 @@
 // points while the straight walk past them is clear; ours, in place of the original's three straightening passes and
 // corner rounding). Without PTH points or a route, the farthest clear point along the straight line (the original's
 // fallback, 4.3 step 6).
+
+use std::{alloc, arena, heap, list, math as libm}
+
 namespace paths {
     // Whether a creature can walk straight from `a` to `b` on the walkmesh.
     fn clear { w: *world::World, a: math::Vec3, b: math::Vec3 } -> bool {
@@ -236,7 +239,7 @@ namespace paths {
         if node == st.goal { return true }
         let p = st.g.points[@as(usize, node)]
         let q = st.g.points[@as(usize, st.goal)]
-        let h = math::sqrtf{ x = (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y) }
+        let h = libm::sqrtf{ x = (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y) }
         let k = @as(usize, node)
         if h > left or (st.best_g[k] < FAR and (st.best_g[k] < cost or left <= st.best_left[k])) {
             if h > left { st.cut = true }
@@ -262,7 +265,7 @@ namespace paths {
                 if meets_placeable{ w = &w, g = st.g, zs = st.zs, a = k, b = @as(usize, b), near_z = st.near_z } { continue }
             }
             let c = link_cost{ w = &w, mover = st.mover, a = p, b = pb, z = st.near_z }
-            let hb = math::sqrtf{ x = (pb.x - q.x) * (pb.x - q.x) + (pb.y - q.y) * (pb.y - q.y) }
+            let hb = libm::sqrtf{ x = (pb.x - q.x) * (pb.x - q.x) + (pb.y - q.y) * (pb.y - q.y) }
             // Insertion by the distance to the goal.
             let mut at = count
             while at > 0 and near[at - 1] > hb {
@@ -292,7 +295,7 @@ namespace paths {
     fn link_cost { w: *world::World, mover: u32, a: pth::Point, b: pth::Point, z: f32 } -> f32 {
         let dx = b.x - a.x
         let dy = b.y - a.y
-        let len = math::sqrtf{ x = dx * dx + dy * dy }
+        let len = libm::sqrtf{ x = dx * dx + dy * dy }
         let o = world::object{ w, id = mover } ifnull { return len }
         let c = obj::creature{ o } ifnull { return len }
         let hit = crowd::first_blocker{ w, o, c, from = math::Vec3{ x = a.x, y = a.y, z }, to = math::Vec3{ x = b.x, y = b.y, z }, skip = obj::INVALID, skip2 = obj::INVALID, pushable = false } ifnull { return len }
@@ -302,6 +305,6 @@ namespace paths {
         let off = oc.perspace + c.perspace
         let vx = other.position.x - dy / len * off
         let vy = other.position.y + dx / len * off
-        return math::sqrtf{ x = (vx - a.x) * (vx - a.x) + (vy - a.y) * (vy - a.y) } + math::sqrtf{ x = (b.x - vx) * (b.x - vx) + (b.y - vy) * (b.y - vy) }
+        return libm::sqrtf{ x = (vx - a.x) * (vx - a.x) + (vy - a.y) * (vy - a.y) } + libm::sqrtf{ x = (b.x - vx) * (b.x - vx) + (b.y - vy) * (b.y - vy) }
     }
 }

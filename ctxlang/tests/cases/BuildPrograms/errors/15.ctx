@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 fn build { mut b: Build } { build::gen_file{ &b, exe = build::exe{ &b, name = "a", root = "." }, name = "API", text = "" } }
 
 // A generated file is in no folder of its own, so it can't make one a module: an api.ctx is
@@ -7,5 +9,5 @@ fn build { mut b: Build } { build::gen_file{ &b, exe = build::exe{ &b, name = "a
 //| exe\t0\ta\t.
 //# panic: program: panic: build: a file name cannot be api
 //# path:
-//|   at build::gen_file (std/build.ctx:120:55)
-//|   at build (15.ctx:1:44)
+//|   at std::build::gen_file (std/build.ctx:121:59)
+//|   at build (15.ctx:3:44)

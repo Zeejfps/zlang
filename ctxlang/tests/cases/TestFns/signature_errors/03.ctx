@@ -1,3 +1,5 @@
+use std::Io
+
 #test  //~ error at 1: `test` applies only to a fn with a body, not an extern fn
 extern fn f { mut io: Io }
 fn main {} {}

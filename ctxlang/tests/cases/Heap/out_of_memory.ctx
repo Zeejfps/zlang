@@ -1,6 +1,8 @@
 // std's heap returns null for a size no platform gives, more than the largest object C allows,
 // so typed allocation fails with alloc::out_of_memory, and the heap goes on as before.
 
+use std::{Io, Mem, alloc, heap, io}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
     let mut h = heap::new{ &mem }
     let sizes: [3]usize = [9223372036854775808, 18446744073709551615, 9223372036854779903]

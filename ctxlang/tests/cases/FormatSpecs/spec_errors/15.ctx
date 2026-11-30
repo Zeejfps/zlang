@@ -1,3 +1,5 @@
+use std::{Io, utf8}
+
 struct P { x: i32 }
 fn w { mut io: Io } -> ! { return }
 fn main { mut io: Io } {
@@ -5,5 +7,5 @@ fn main { mut io: Io } {
     let x = 1.5
     let s: utf8::String = "s"
     let p = P{ x = 1 }
-    _ = @fmt(&io, "{:b}", s)  //~ error at 27: `{:b}` writes an integer in base 2, and this argument is a utf8::String: drop the `b`
+    _ = @fmt(&io, "{:b}", s)  //~ error at 27: `{:b}` writes an integer in base 2, and this argument is a std::utf8::String: drop the `b`
 }

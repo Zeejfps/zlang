@@ -2,6 +2,9 @@
 // driven by the events lib/gui makes (docs/design/gui.md, "The front end"). Each screen is a
 // .gui file; a stack of them mirrors the GUI's panel stack, and `step` turns events into
 // changes of the options or an Outcome for the engine.
+
+use std::{Fs, heap, math as libm, slice}
+
 namespace frontend {
     const SCR_MAIN: u32 = 1
     const SCR_OPTIONS: u32 = 2
@@ -400,7 +403,7 @@ namespace frontend {
         let shown = if want <= 0.0 { gui::auto_scale{ w = fe.render_w, h = fe.render_h } } else { want }
         let mut n = copy_into{ dst = into, src = "UI Scale: " }
         if want <= 0.0 { n = n + copy_into{ dst = into[n..], src = "Auto " } }
-        n = put_int{ into, at = n, n = @as(i32, math::floorf{ x = shown * 100.0 + 0.5 }) }
+        n = put_int{ into, at = n, n = @as(i32, libm::floorf{ x = shown * 100.0 + 0.5 }) }
         n = n + copy_into{ dst = into[n..], src = "%" }
         return into[..n]
     }

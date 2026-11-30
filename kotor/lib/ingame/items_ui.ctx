@@ -1,5 +1,8 @@
 // Pieces of the equipment and inventory screens that both use: item rows in a list box, the
 // portrait, the description pane and the refusal message box.
+
+use std::{heap, list, utf8}
+
 namespace items {
     // Appends an item entry for item `id` to the list `tag`: "Name", with " (Equipped)" when it is
     // worn; the icon and the stack size go in the box at the row's left (dress_row). `user` is the

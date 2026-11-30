@@ -3,6 +3,8 @@
 // `authority` keeps both as written, as a Host field would carry them. A v4 address in brackets,
 // IPvFuture, a bare `%` and a broken address are bad_url, at offsets in the whole text.
 
+use std::{Io, net, url}
+
 fn show { mut io: Io, text: []u8 } {
     let u = url::parse{ text } iferr err{ error } {
         _ = @fmt(&io, "{} -> {}\n", text, error)
@@ -50,17 +52,17 @@ fn main { mut io: Io } {
 //| http://[fe80::1%253]:80/ -> host "fe80::1" zone "3" port 80 authority "[fe80::1%253]:80"
 //| http://[fe80::1%25en%2D0]/ -> host "fe80::1" zone "en%2D0" port 0 authority "[fe80::1%25en%2D0]"
 //| http://u@[::1]:2/ -> host "::1" zone "" port 2 authority "[::1]:2"
-//| http://[1.2.3.4]/ -> url::bad_url{ at = 8 }
-//| http://[v1.x]/ -> url::bad_url{ at = 8 }
-//| http://[]/ -> url::bad_url{ at = 8 }
-//| http://[::1/ -> url::bad_url{ at = 11 }
-//| http://[::1 -> url::bad_url{ at = 11 }
-//| http://[::1]x/ -> url::bad_url{ at = 12 }
-//| http://[::g]/ -> url::bad_url{ at = 10 }
-//| http://[1:2:3:4:5:6:7:8:9]/ -> url::bad_url{ at = 24 }
-//| http://[fe80::1%eth0]/ -> url::bad_url{ at = 15 }
-//| http://[fe80::1%2]/ -> url::bad_url{ at = 15 }
-//| http://[fe80::1%25]/ -> url::bad_url{ at = 18 }
-//| http://[fe80::1%25e:0]/ -> url::bad_url{ at = 19 }
-//| http://[fe80::1%25e%]/ -> url::bad_url{ at = 19 }
-//| http://[::1]:99999/ -> url::bad_url{ at = 13 }
+//| http://[1.2.3.4]/ -> std::url::bad_url{ at = 8 }
+//| http://[v1.x]/ -> std::url::bad_url{ at = 8 }
+//| http://[]/ -> std::url::bad_url{ at = 8 }
+//| http://[::1/ -> std::url::bad_url{ at = 11 }
+//| http://[::1 -> std::url::bad_url{ at = 11 }
+//| http://[::1]x/ -> std::url::bad_url{ at = 12 }
+//| http://[::g]/ -> std::url::bad_url{ at = 10 }
+//| http://[1:2:3:4:5:6:7:8:9]/ -> std::url::bad_url{ at = 24 }
+//| http://[fe80::1%eth0]/ -> std::url::bad_url{ at = 15 }
+//| http://[fe80::1%2]/ -> std::url::bad_url{ at = 15 }
+//| http://[fe80::1%25]/ -> std::url::bad_url{ at = 18 }
+//| http://[fe80::1%25e:0]/ -> std::url::bad_url{ at = 19 }
+//| http://[fe80::1%25e%]/ -> std::url::bad_url{ at = 19 }
+//| http://[::1]:99999/ -> std::url::bad_url{ at = 13 }

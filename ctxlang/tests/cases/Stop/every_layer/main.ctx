@@ -1,5 +1,7 @@
 // Every one of stop's calls, so that each layer's are checked and lowered.
 
+use std::{Io, Stop, stop, task}
+
 fn main { mut io: Io, mut stop: Stop } -> i32 {
     stop::ask{ &stop, reason = stop::Reason::terminate } iferr err{ error } {
         match error {

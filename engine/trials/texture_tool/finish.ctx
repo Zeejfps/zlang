@@ -1,5 +1,8 @@
 // What every material gets after it is painted: occlusion from its height (cavities darken),
 // some of that occlusion baked into the base colour, and the normal map from the height.
+
+use std::{alloc, math as libm}
+
 namespace gen {
     // A box blur of channel `channel` of `src` (4 floats a pixel, size x size) with radius
     // `radius`, wrapping round the edges; three passes approach a Gaussian. Into `out`, one
@@ -84,7 +87,7 @@ namespace gen {
                 let gy = (h02 + 2.0 * h12 + h22) - (h00 + 2.0 * h10 + h20)
                 let nx = -gx * k
                 let ny = gy * k
-                let len = math::sqrtf{ x = nx * nx + ny * ny + 1.0 }
+                let len = libm::sqrtf{ x = nx * nx + ny * ny + 1.0 }
                 let at = pixel_at{ c, x, y }
                 normals.data[at] = nx / len
                 normals.data[at + 1] = ny / len

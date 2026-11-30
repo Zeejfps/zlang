@@ -1,6 +1,8 @@
 // Borrowing summaries and callback records (provenance and callback lifetimes):
 // big records past first segment: accepted, and it runs.
 
+use std::{Io, io}
+
 struct Big { a: [64]i64 }
 fn sum { b: Big, k: i64 } -> i64 { return b.a[0] + b.a[63] + k }
 fn main { mut io: Io } {

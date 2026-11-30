@@ -5,6 +5,9 @@
 //
 //   events::post{ &w, delay_ms = 0, caller = self, target = area, payload = events::Payload::script{
 //       e = events::script_event{ kind = events::OBJECT_ENTER, object = creature } } }
+
+use std::{heap, list}
+
 namespace events {
     // Script event types (CSWSSCRIPTEVENT_EVENTTYPE_ON_*, objects.md).
     const HEARTBEAT: i32 = 0

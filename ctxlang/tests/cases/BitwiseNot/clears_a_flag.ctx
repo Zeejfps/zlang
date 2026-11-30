@@ -1,4 +1,6 @@
 
+use std::Io
+
 const SELECTED: u32 = 4
 fn main { mut io: Io } {
     let mut f: u32 = 7

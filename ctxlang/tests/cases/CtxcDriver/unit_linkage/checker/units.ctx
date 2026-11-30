@@ -8,6 +8,8 @@
 // `[static ]TYPE f_a__FN(...) {` defines it, and a line `TYPE f_a__FN(...);` declares it extern,
 // which is said of a unit that doesn't define it: it uses another's.
 
+use std::{Args, Fs, Io, Mem, arena, ascii, fs, io, mem, slice, utf8}
+
 type Heap = arena::Arena
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {

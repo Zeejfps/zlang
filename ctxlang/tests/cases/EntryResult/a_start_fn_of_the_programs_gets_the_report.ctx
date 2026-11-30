@@ -1,4 +1,6 @@
 
+use std::{Args, Io, io, slice}
+
 error boom{ n: i32 }
 #start
 fn begin { mut io: Io, main: &fn{ args: Args } -> i32 } -> i32 {

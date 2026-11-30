@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The build program for rendertest: `kotor/tools/ctxc run kotor/tools/rendertest`.
 //
 // The backend is chosen here, by the directory added: lib/render_gl. Nothing else names it.

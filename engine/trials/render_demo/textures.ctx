@@ -2,6 +2,9 @@
 // block encoders so every upload format is exercised: RGBA8 (sRGB and linear), R8, BC4, BC5,
 // BC7 (sRGB and linear). The encoders are simple (bounding-box endpoints, nearest palette
 // entry), enough for test pictures; real assets come from engine/trials/texture_tool.
+
+use std::{alloc, heap, math as libm}
+
 namespace textures {
     // A texture's levels, owned (free_levels frees them).
     struct Levels { data: []mut []mut u8, count: usize, size: u32 }
@@ -33,7 +36,7 @@ namespace textures {
 
     fn encode_srgb { x: f32 } -> u8 {
         let c = @clamp(x, 0.0, 1.0)
-        let s = if c <= 0.0031308 { c * 12.92 } else { 1.055 * math::powf{ x = c, y = 1.0 / 2.4 } - 0.055 }
+        let s = if c <= 0.0031308 { c * 12.92 } else { 1.055 * libm::powf{ x = c, y = 1.0 / 2.4 } - 0.055 }
         return @round_saturate(u8, s * 255.0)
     }
 
@@ -81,7 +84,7 @@ namespace textures {
                             let at = (@min(y * 2 + j, ss - 1) * ss + @min(x * 2 + i, ss - 1)) * 4
                             let nx = @as(f32, src[at]) / 127.5 - 1.0
                             let ny = @as(f32, src[at + 1]) / 127.5 - 1.0
-                            n = math::vec3::add{ a = n, b = math::Vec3{ x = nx, y = ny, z = math::sqrtf{ x = @max(1.0 - nx * nx - ny * ny, 0.0) } } }
+                            n = math::vec3::add{ a = n, b = math::Vec3{ x = nx, y = ny, z = libm::sqrtf{ x = @max(1.0 - nx * nx - ny * ny, 0.0) } } }
                         }
                     }
                     n = math::vec3::normalize{ v = n }
@@ -164,7 +167,7 @@ namespace textures {
                 let dx = lx - c
                 let dy = ly - d
                 let r2 = (dx * dx + dy * dy) / 25.0
-                if r2 < 1.0 { h = h + 0.8 * math::sqrtf{ x = 1.0 - r2 } }
+                if r2 < 1.0 { h = h + 0.8 * libm::sqrtf{ x = 1.0 - r2 } }
             }
         }
         return h
@@ -269,7 +272,7 @@ namespace textures {
             for x in 0..size {
                 let fx = (@as(f32, x) + 0.5) / @as(f32, size)
                 let fy = (@as(f32, y) + 0.5) / @as(f32, size)
-                let v = if radial { 1.0 - @min(math::sqrtf{ x = (fx - 0.5) * (fx - 0.5) + (fy - 0.5) * (fy - 0.5) } * 2.0, 1.0) } else { fx }
+                let v = if radial { 1.0 - @min(libm::sqrtf{ x = (fx - 0.5) * (fx - 0.5) + (fy - 0.5) * (fy - 0.5) } * 2.0, 1.0) } else { fx }
                 let b = @round_saturate(u8, v * 255.0)
                 put_rgba{ data, at = (y * size + x) * 4, r = b, g = b, b = b, a = 255 }
             }

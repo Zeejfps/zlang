@@ -1,1 +1,3 @@
-fn main { mut io: Io } { io::println{ &io, s = "ok\xc3" } }  //~ error at 48: string literal: utf8::invalid{ at = 2 }
+use std::{Io, io}
+
+fn main { mut io: Io } { io::println{ &io, s = "ok\xc3" } }  //~ error at 48: string literal: std::utf8::invalid{ at = 2 }

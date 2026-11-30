@@ -7,13 +7,13 @@
 //# $ ctxc test .
 //# exit: 1
 //# stdout:
-//| ./t.ctx:18: fail: two_of_three_hold: XS[1] == 1: 2 == 1
-//| ./t.ctx:24: fail: ends_at_its_second: required: XS[1] == 1: 2 == 1
-//| ./t.ctx:28: skip: skips_after_two: its two checks are counted
-//| ./t.ctx:1:49: fail: panics_after_two: panic: index 3 out of bounds for length 3
-//|   at at (./t.ctx:1:49)
+//| ./t.ctx:20: fail: two_of_three_hold: XS[1] == 1: 2 == 1
+//| ./t.ctx:26: fail: ends_at_its_second: required: XS[1] == 1: 2 == 1
+//| ./t.ctx:30: skip: skips_after_two: its two checks are counted
+//| ./t.ctx:3:49: fail: panics_after_two: panic: index 3 out of bounds for length 3
+//|   at at (./t.ctx:3:49)
 //|   at panics_after_two (./t.ctx:{n}:{n})
-//| ./t.ctx:45: fail: leaves_after_one: its process ended with exit code 0
+//| ./t.ctx:47: fail: leaves_after_one: its process ended with exit code 0
 //| tests: 7 run, 2 passed, 4 failed, 1 skipped, 0 not selected, 12 checks
 
 // The checks of the tests that were selected.

@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The gallery on OpenGL: an SDL window, outline fonts through FreeType and HarfBuzz, and the
 // scripted driver's script reader for --script. How to run it: the top of main.ctx.
 fn build { mut b: Build } {

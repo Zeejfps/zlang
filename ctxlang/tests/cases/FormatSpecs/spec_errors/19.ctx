@@ -1,3 +1,5 @@
+use std::{Io, utf8}
+
 struct P { x: i32 }
 fn w { mut io: Io } -> ! { return }
 fn main { mut io: Io } {

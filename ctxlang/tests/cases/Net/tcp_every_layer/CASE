@@ -57,6 +57,8 @@
 
 // A program that takes no Net links no library for it: not Winsock on Windows.
 //# write plain.ctx:
+//| use std::{Io, io}
+//|
 //| fn main { mut io: Io } {
 //|     io::println{ &io, s = "plain" }
 //| }

@@ -12,6 +12,9 @@
 // a 3-letter code for each table family (featstable SOL -> feat.2da columns sol_list, sol_granted;
 // skillstable -> skills.2da sol_class, ...), and a table (CLS_ATK_1, CLS_ST_SOLDIER) for the
 // attack bonus and saves.
+
+use std::{Fs, alloc, heap, slice}
+
 namespace rules {
     // A 2DA the install lacks, or one that doesn't parse.
     error table_missing{ name: resref::ResRef }

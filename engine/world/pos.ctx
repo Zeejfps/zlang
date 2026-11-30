@@ -1,6 +1,9 @@
 // Cell-local positions (PLAN.md, Positions): a position is a cell of the worldspace's grid plus
 // an offset inside it. Data never holds a world coordinate in f32: physics and render convert at
 // their own seams, each relative to a cell near the player.
+
+use std::math as libm
+
 namespace world {
     // A cell's side in meters.
     const CELL_SIZE: f32 = 128.0
@@ -15,8 +18,8 @@ namespace world {
 
     // Carries an offset that left its cell into the cell coordinates.
     fn normalize_pos { p: Pos } -> Pos {
-        let kx = math::floorf{ x = p.x / CELL_SIZE }
-        let ky = math::floorf{ x = p.y / CELL_SIZE }
+        let kx = libm::floorf{ x = p.x / CELL_SIZE }
+        let ky = libm::floorf{ x = p.y / CELL_SIZE }
         let mut out = Pos{ cx = p.cx + @as(i32, kx), cy = p.cy + @as(i32, ky), x = p.x - kx * CELL_SIZE, y = p.y - ky * CELL_SIZE, z = p.z }
         // x - k * size can round up to size itself for a tiny negative x.
         if out.x >= CELL_SIZE { out.x = 0.0; out.cx = out.cx + 1 }

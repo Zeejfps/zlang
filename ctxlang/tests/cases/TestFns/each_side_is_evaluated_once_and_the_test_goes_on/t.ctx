@@ -1,4 +1,6 @@
 
+use std::Test
+
 fn next { mut n: i32 } -> i32 {
     n = n + 1
     return n

@@ -1,6 +1,9 @@
 // File paths as bytes. The game names files inside its install by relative paths with mixed
 // case (`modules/M12ab.rim`, `TexturePacks/swpc_tex_tpa.erf`); `/` works as the separator on
 // every platform, Windows included.
+
+use std::{alloc, slice}
+
 namespace path {
     // `dir`, a `/` unless `dir` is empty or already ends in one, and `name`, into memory from
     // `realloc`.

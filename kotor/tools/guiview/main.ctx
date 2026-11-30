@@ -11,6 +11,8 @@
 // --all renders every GUI resource the engine finds and prints which control types and fields
 // the loader does not handle and which textures and fonts the install lacks.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, c, fs, heap, io, list, mem, slice, utf8}
+
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 struct Options {

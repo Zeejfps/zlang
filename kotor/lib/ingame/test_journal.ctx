@@ -13,6 +13,9 @@
 //   FRAME ui logred TEXT...           a feedback line of the red kind (combat results)
 //
 // A quest added or moved while its list is open shows at once; one added is "new" until looked at.
+
+use std::list
+
 namespace test_journal {
     fn run { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, cmd: []u8, args: []u8 } -> bool {
         if ci::eq{ a = cmd, b = "log" } {

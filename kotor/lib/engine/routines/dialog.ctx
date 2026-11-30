@@ -2,6 +2,9 @@
 // The work is lib/dialog's (`dlg`); these pop the arguments and push the results.
 // ActionStartConversation is rt_act's: it queues the DIALOGOBJECT action, which sends the
 // target the ON_DIALOGUE event whose script calls BeginConversation below.
+
+use std::{ascii, list}
+
 namespace rt_dlg {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
         if routine == nwscript::BeginConversation { try begin_conversation{ &w, &vm, argc } }

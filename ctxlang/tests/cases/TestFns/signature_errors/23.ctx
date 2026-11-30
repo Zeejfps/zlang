@@ -1,3 +1,5 @@
+use std::Test
+
 #test
 fn a { mut t: Test } { @expect(&t) }  //~ error at 34: wrong number of arguments: @expect(&t, condition)
 fn main {} {}

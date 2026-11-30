@@ -1,2 +1,4 @@
-fn f { xs: list::List(i32, arena::Arena) } { for x in xs { } }  //~ error at 55: a `for` goes over a range `lo..hi`, a slice or an array, not list::List(i32, arena::Arena)
+use std::{arena, list}
+
+fn f { xs: list::List(i32, arena::Arena) } { for x in xs { } }  //~ error at 55: a `for` goes over a range `lo..hi`, a slice or an array, not std::list::List(i32, std::arena::Arena)
 fn main {} {}

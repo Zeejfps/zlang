@@ -2,6 +2,9 @@
 // one quest (tag, title, priority, the planet it is filed under) and its entries are the quest's
 // states, each with the text shown while the quest is in it and whether it ends the quest.
 // Titles and texts stay dialog.tlk strrefs; the panel resolves them when it shows them.
+
+use std::slice
+
 namespace journal {
     const MAX_CATEGORIES: usize = 128       // global.jrl has 101
     const MAX_ENTRIES: usize = 1024         // and 643 entries in all

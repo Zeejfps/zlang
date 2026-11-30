@@ -1,4 +1,6 @@
 
+use std::{Io, io, utf8}
+
 fn main { mut io: Io } {
     let o = utf8::parse_i64{ s = utf8::empty{} }
     let x = if o != null { o } else { 42 }

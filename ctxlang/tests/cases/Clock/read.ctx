@@ -9,6 +9,8 @@
 //| wall: after 2024, before 2200
 //| wall: advanced by about as much
 
+use std::{Clock, Io, Threads, clock, io, thread}
+
 fn main { mut io: Io, mut clock: Clock, mut threads: Threads } -> i32 {
     let mut last = clock::read_monotonic{ &clock }
     for _ in 0..100000 {

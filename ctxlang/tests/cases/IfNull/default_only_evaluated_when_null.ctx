@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn loud { mut io: Io } -> i32 {
     io::println{ &io, s = "loud" }
     return 0

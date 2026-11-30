@@ -1,15 +1,18 @@
 // Trial item: ragdoll joints (PLAN.md, Physics: "spherical / swing-twist joints with limits?").
 // A five-body mini ragdoll (pelvis, torso, head, thigh, shin) on b3 directly, in Box3D's own
 // frame (Y up), tumbling onto the ground for 5 s.
+
+use std::{Io, math as libm}
+
 namespace trial {
     fn v3 { x: f32, y: f32, z: f32 } -> b3::Vec3 { return b3::Vec3{ x, y, z } }
     fn q_axis { x: f32, y: f32, z: f32, angle: f32 } -> b3::Quat {
-        let s = math::sinf{ x = 0.5 * angle }
-        return b3::Quat{ v = b3::Vec3{ x = x * s, y = y * s, z = z * s }, s = math::cosf{ x = 0.5 * angle } }
+        let s = libm::sinf{ x = 0.5 * angle }
+        return b3::Quat{ v = b3::Vec3{ x = x * s, y = y * s, z = z * s }, s = libm::cosf{ x = 0.5 * angle } }
     }
     fn q_identity {} -> b3::Quat { return b3::Quat{ v = b3::Vec3{ x = 0.0, y = 0.0, z = 0.0 }, s = 1.0 } }
     fn b3_sub { a: b3::Vec3, b: b3::Vec3 } -> b3::Vec3 { return b3::Vec3{ x = a.x - b.x, y = a.y - b.y, z = a.z - b.z } }
-    fn b3_len { v: b3::Vec3 } -> f32 { return math::sqrtf{ x = v.x * v.x + v.y * v.y + v.z * v.z } }
+    fn b3_len { v: b3::Vec3 } -> f32 { return libm::sqrtf{ x = v.x * v.x + v.y * v.y + v.z * v.z } }
 
     fn add_dynamic { mut box3d: b3::Box3d, world: b3::WorldId, at: b3::Vec3 } -> b3::BodyId {
         let mut bd = b3::b3DefaultBodyDef{}

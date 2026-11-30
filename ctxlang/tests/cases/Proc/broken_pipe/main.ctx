@@ -1,4 +1,6 @@
 
+use std::{Args, Io, Proc, build, io, proc}
+
 extern fn signal { mut proc: Proc, number: i32, handler: u64 } -> u64
 
 fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {

@@ -1,5 +1,7 @@
 // What is gone over is read once: a list that grows is gone over by index.
 
+use std::{Io, Mem, arena, list, mem}
+
 fn main { mut io: Io, mut mem: Mem } {
     let pages = mem::pages{ &mem, size = 65536 } ifnull { return }
     let mut heap = arena::new{ buf = pages }

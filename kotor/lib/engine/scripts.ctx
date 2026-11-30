@@ -4,6 +4,9 @@
 //
 //   _ = scripts::run_slot{ &w, &vm, id, slot = obj::Slot::heartbeat }     // -> ?i32
 //   _ = scripts::run{ &w, &vm, name = "k_pend_area01", self = area }
+
+use std::{alloc, arena, heap, list, map, slice}
+
 namespace scripts {
     struct Cache {
         loaded: map::Map(resref::ResRef, usize, heap::Heap),   // resref -> index in programs

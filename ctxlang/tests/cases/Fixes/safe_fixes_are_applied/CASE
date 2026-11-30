@@ -117,7 +117,7 @@
 // The file, byte for byte, and the program it now is.
 //# file prog.ctx:
 //| // A program whose every error says what to write.
-//|
+//| use std::Io
 //| struct Movie { n: i32 }
 //| struct Opts { depth: i32 = 3, wide: bool = false, name: []u8 }
 //| enum Kind: u8 { small, big }

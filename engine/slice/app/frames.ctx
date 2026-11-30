@@ -15,6 +15,9 @@
 //
 // A frame's step is what the eye sees move between two presented frames: constant-velocity
 // motion at a steady display rate must give the same step every frame.
+
+use std::{Fs, Io, fs, heap, list, math as libm, utf8}
+
 namespace app {
     // A segment's frames this far off the mean step or turn count as uneven.
     const OFF_FRACTION: f64 = 0.15
@@ -35,7 +38,7 @@ namespace app {
         let dx = a.x - b.x
         let dy = a.y - b.y
         let dz = a.z - b.z
-        return math::sqrt{ x = dx * dx + dy * dy + dz * dz }
+        return libm::sqrt{ x = dx * dx + dy * dy + dz * dz }
     }
 
     // A tracked entity as a frame shows it: interpolated as the view draws it, in the camera's
@@ -67,7 +70,7 @@ namespace app {
         let v = math::quat::rotate{ q = math::quat::conjugate{ q = eye.rot }, v = d }
         let mut s = Seen{ at = measure_meters{ p = pos, from = origin }, eye = v, sx = 0.0, sy = 0.0, on_screen = false }
         if v.y > 0.01 {
-            let half = math::tanf{ x = 0.5 * view::FOV_Y }
+            let half = libm::tanf{ x = 0.5 * view::FOV_Y }
             let w = @as(f32, size.width)
             let h = @as(f32, size.height)
             s.sx = 0.5 * w * (1.0 + v.x / (v.y * half * w / h))
@@ -81,7 +84,7 @@ namespace app {
     fn measure_turn { a: Shown, b: Shown } -> f64 {
         let dyaw = @as(f64, game::wrap_angle{ a = b.yaw - a.yaw })
         let dpitch = @as(f64, b.pitch - a.pitch)
-        return math::sqrt{ x = dyaw * dyaw + dpitch * dpitch }
+        return libm::sqrt{ x = dyaw * dyaw + dpitch * dpitch }
     }
 
     // ---- the trace file
@@ -272,7 +275,7 @@ namespace app {
             sq = sq + (x - s.mean) * (x - s.mean)
             if x < s.mean * (1.0 - OFF_FRACTION) or x > s.mean * (1.0 + OFF_FRACTION) { s.off = s.off + 1 }
         }
-        s.sd = math::sqrt{ x = sq / @as(f64, xs.len) }
+        s.sd = libm::sqrt{ x = sq / @as(f64, xs.len) }
         return s
     }
 

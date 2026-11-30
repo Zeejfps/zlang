@@ -4,6 +4,9 @@
 // creature that the rules will set, and the weapon choice (through equip.ctx), lock queries, AI
 // styles and party order are carried out for real. Talents are talents.ctx's. Each routine pops
 // its arguments in declaration order; a missing object answers with nwscript.nss's default.
+
+use std::math as libm
+
 namespace rt_combat {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
         match routine {
@@ -497,7 +500,7 @@ namespace rt_combat {
         let o = world::object{ w = &w, id = me } ifnull { return }
         let dx = o.position.x - t.position.x
         let dy = o.position.y - t.position.y
-        let len = math::sqrtf{ x = dx * dx + dy * dy }
+        let len = libm::sqrtf{ x = dx * dx + dy * dy }
         // Standing on the threat: away is where the caller faces.
         let ux = if len < 0.001 { o.orientation.x } else { dx / len }
         let uy = if len < 0.001 { o.orientation.y } else { dy / len }

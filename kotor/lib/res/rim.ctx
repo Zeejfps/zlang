@@ -4,6 +4,9 @@
 //
 //   let h = try rim::parse_header{ data = first_120_bytes }
 //   let members = try rim::parse_members{ h, keys, base, size, realloc, &heap }
+
+use std::{alloc, slice}
+
 namespace rim {
     // Not `RIM V1.0`.
     error bad_header

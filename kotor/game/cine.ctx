@@ -16,6 +16,9 @@
 //   cine::end_due once the world has run for the EndGame's wait
 // A hidden window (--headless, --no-render) shows nothing unless --cinema asks, so the replays of the story are not held up by the
 // films; their log says what was asked.
+
+use std::{alloc, arena, heap, list, slice}
+
 namespace cine {
     const MAX_ITEMS: usize = 12
     const NAME_BYTES: usize = 24

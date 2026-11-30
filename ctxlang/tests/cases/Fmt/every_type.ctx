@@ -1,6 +1,8 @@
 // std's utf8 has one writer for each: every integer type, f32, f64, bool, String and
 // strlit. A u32 is a number; write_char and write_hex write a character and hex.
 
+use std::{Io, arena, io, utf8}
+
 fn main { mut io: Io } {
     let mut mem: [4096]u8
     let mut heap = arena::new{ buf = mem[..] }

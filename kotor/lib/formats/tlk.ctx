@@ -10,6 +10,9 @@
 // decoded up front (dialog.tlk has 49,265 of them, most never shown in a session). An entry's
 // text is a view into the table's bytes, valid while they are. Text comes back raw: the code page
 // (LanguageID 0-4 cp1252, 5 cp1250) and `<token>` replacement are the text layer's business.
+
+use std::{Fs, alloc, fs, slice}
+
 namespace tlk {
     // Not `TLK `.
     error bad_magic

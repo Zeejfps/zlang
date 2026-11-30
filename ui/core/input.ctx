@@ -19,6 +19,9 @@
 // empty by then and `ui.emit.hits` still holds the last frame's hit regions), and `end_frame` calls
 // `finish_frame` last, after the frame is emitted and every other subsystem has finished, which is
 // where the requests are filled.
+
+use std::{alloc, slice}
+
 namespace ui {
     // A place on the surface, in device pixels.
     struct Point { x: i32 = 0, y: i32 = 0 }

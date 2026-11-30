@@ -2,6 +2,8 @@
 //
 //   kotor/tools/ctxc run kotor/tools/mathcheck
 
+use std::{Io, io}
+
 struct Count { passed: u32, failed: u32 }
 
 fn main { mut io: Io } -> i32 {

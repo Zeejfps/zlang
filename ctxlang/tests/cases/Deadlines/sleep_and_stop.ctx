@@ -11,6 +11,8 @@
 //| wait_for: deadline passed
 //| wait_for 0: not asked
 
+use std::{Io, Stop, Threads, io, os, stop, task, thread}
+
 const MS: u64 = 1000000
 const ONE_SECOND: u64 = 1000000000
 

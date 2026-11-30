@@ -2,6 +2,9 @@
 // the leader's inventory and the text of the selected one. It opens on top of the journal as a modal
 // panel; its events are not the framework's (they come from a panel other than the menu's), so the
 // journal's `update` reads them from the GUI (journal_panel.update).
+
+use std::{list, slice}
+
 namespace journal_panel {
     const MAX_QUEST_ITEMS: usize = 64
 

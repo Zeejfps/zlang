@@ -4,6 +4,9 @@
 // Controls are plain data with no field lacking a zero value (no pointers or functions), so
 // `let mut c: Control` starts as all zeros, its kind `other`, and the loader fills it. Texture
 // handles are resolved when a panel is loaded, so drawing needs no file system and no device.
+
+use std::{alloc, heap, list}
+
 namespace gui {
     // A control's kind: its CONTROLTYPE number in the files (docs/re/render-gui.md "Loading a
     // .gui"). `other` is any number the files don't use, and the zero value.

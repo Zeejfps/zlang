@@ -8,6 +8,9 @@
 // Bindings 1 and 2 (the instance and cell tables) are only the visibility set's; 4 and 5 held the
 // removed forward renderer's shadow atlas. The live bindings keep their numbers (PIPELINE.md,
 // Scene on the GPU). No push constants.
+
+use std::{Fs, alloc, fs, heap, slice}
+
 namespace rvk {
     error shader_unreadable{ path: []u8 }
     error shader_not_spirv{ name: []u8 }

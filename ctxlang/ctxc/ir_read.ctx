@@ -8,6 +8,8 @@
 // without consuming input, so callers don't check after each step. Strings without escapes are
 // views of `text`, so it must outlive the program. Everything else comes from `heap`.
 
+use std::{alloc, arena, list, slice, utf8}
+
 namespace ir_read {
     union Problem {
         expected{ c: u8 },          // this character

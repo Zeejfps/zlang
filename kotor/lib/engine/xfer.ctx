@@ -5,6 +5,9 @@
 //
 //   let one = xfer::take_one{ &w, item }          // a single item out of a stack (the item itself if it is one)
 //   _ = rt_misc::move_item{ &w, item = one, to = w.player }
+
+use std::{heap, list}
+
 namespace xfer {
     // A new item that is `item` with a stack of `stack`, held by nobody. The blueprint it came
     // from supplies the properties; what play can have changed (upgrades, charges, the stolen

@@ -1,6 +1,8 @@
 // A capability with fields holds C function pointers, which only its namespace's `load`
 // can set; holding one is the permission to call them, through it.
 
+use std::{Io, io}
+
 namespace clib {
     capability Loader
 

@@ -1,6 +1,8 @@
 // Every path of std's heap: a block allocated, grown, shrunk and freed, at the platform heap's
 // alignment and above it.
 
+use std::{Io, Mem, heap, io, slice}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
     let mut h = heap::new{ &mem }
     let aligns: [2]usize = [8, 64]

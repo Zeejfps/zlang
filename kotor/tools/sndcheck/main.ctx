@@ -21,6 +21,8 @@
 // never part of the game), over the same frames (the Info frame left out), and reports the
 // largest and the RMS difference between the two decodes in 16-bit steps.
 
+use std::{Args, Fs, Io, Mem, Proc, alloc, arena, ascii, fs, heap, io, mem, proc, slice, utf8}
+
 struct Options {
     dirs: [8][]u8,
     ndirs: usize,

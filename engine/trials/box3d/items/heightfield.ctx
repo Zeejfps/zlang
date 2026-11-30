@@ -1,4 +1,7 @@
 // Trial item: height fields (PLAN.md, Physics: "size and speed at 257² per cell?").
+
+use std::{Clock, Io, Mem, alloc, clock, heap}
+
 namespace trial {
     // `count` bodies on a grid over cell (cx, cy), 3 to 7 m above `t`: boxes, spheres and capsules
     // in turn, IDs first_id.. .

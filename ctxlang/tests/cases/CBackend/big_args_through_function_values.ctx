@@ -1,6 +1,8 @@
 // Binds capture a copy and forward a reference; an adapter and a bound function value
 // pass them on; a call of a `&fn` local, which may hold the argument, gets a copy.
 
+use std::{Io, io}
+
 struct Big { a: [20]i64, n: i64 }
 
 fn sum { b: Big } -> i64 {

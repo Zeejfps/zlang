@@ -2,6 +2,8 @@
 // and false); on a variant's payload, an error's and an extern union's fields, and on
 // a fn's and an extern fn's context fields, `mut` ones too.
 
+use std::{Io, io}
+
 namespace ecs {
     struct key {}
     struct cascade { depth: i32, deep: bool }

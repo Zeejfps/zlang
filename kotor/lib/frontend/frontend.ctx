@@ -8,6 +8,9 @@
 //   render::begin_frame{ &frame, time }
 //   frontend::draw{ &fe, &g, &fs, &dev, &frame }                    // the movie or the 3D background, then the GUI
 //   gpu::submit{ &dev, &frame }
+
+use std::{Fs, alloc, heap, list}
+
 namespace frontend {
     const STAGE_MOVIES: u32 = 0
     const STAGE_MENU: u32 = 1

@@ -1,5 +1,7 @@
 // @fmt pushes with std's utf8, even where a namespace of the program's is called utf8.
 
+use std::{Io, arena, io}
+
 namespace app {
     namespace utf8 {
         fn push { x: i32 } -> bool { return false }
@@ -12,10 +14,10 @@ namespace app {
         io::println{ &io, s = view{ b } }
     }
 }
-fn std_utf8 { mut heap: arena::Arena } -> utf8::Builder(arena::Arena) {
-    return utf8::builder{ realloc = arena::alloc, &heap }
+fn std_utf8 { mut heap: arena::Arena } -> std::utf8::Builder(arena::Arena) {
+    return std::utf8::builder{ realloc = arena::alloc, &heap }
 }
-fn view { b: utf8::Builder(arena::Arena) } -> utf8::String { return utf8::view{ b } }
+fn view { b: std::utf8::Builder(arena::Arena) } -> std::utf8::String { return std::utf8::view{ b } }
 fn main { mut io: Io } { app::show{ &io } }
 
 //# stdout:

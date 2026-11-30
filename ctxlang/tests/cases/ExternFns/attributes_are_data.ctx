@@ -1,6 +1,8 @@
 // Any struct can be an attribute, on any declaration; the compiler checks it and ignores
 // it.
 
+use std::{Io, io}
+
 struct Tag {}
 struct Rename { to: []u8, n: i32 }
 const N: i32 = 3

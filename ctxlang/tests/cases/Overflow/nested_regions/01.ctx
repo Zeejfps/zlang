@@ -1,5 +1,7 @@
 // A callee's ifoverflow is its own; the fallback isn't covered.
 
+use std::Io
+
 fn inner { a: i32 } -> i32 { return a * a ifoverflow 5 }
 fn main { mut io: Io } {
     let a: i32 = 100000

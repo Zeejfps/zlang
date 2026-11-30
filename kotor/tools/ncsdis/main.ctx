@@ -17,6 +17,8 @@
 // if it doesn't decode. tools/py/ncsdis_corpus.py writes the same through ncsdis.py, so the two
 // files compare with cmp.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, mem, slice, utf8}
+
 type Text = utf8::Builder(arena::Arena)
 type Instrs = list::List(ncs::Raw, arena::Arena)
 

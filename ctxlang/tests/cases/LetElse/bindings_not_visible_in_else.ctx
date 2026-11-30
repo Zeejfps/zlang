@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let x: ?i32 = 1
     let some{ value } = x else { io::println_i64{ &io, n = value }; return }  //~ error at 60: unknown name `value`

@@ -9,6 +9,9 @@
 //                     these), alpha height (0..1, for height blending; 0.5 is no offset).
 // and the noise texture `noise_blue.ktx2` (R8 unorm, 256 x 256, one level).
 // Every material file has the full mip chain down to 1x1, filtered with wrap-around edges.
+
+use std::{Clock, Fs, Mem, alloc, clock, fs, heap, math as libm, utf8}
+
 namespace tool {
     struct Options { out_dir: []u8, png: bool, zstd: bool }
 
@@ -173,7 +176,7 @@ namespace tool {
         for i in 0..n {
             let x = @as(f32, dn[i * 4]) / 127.5 - 1.0
             let y = @as(f32, dn[i * 4 + 1]) / 127.5 - 1.0
-            let z = math::sqrtf{ x = @max(1.0 - x * x - y * y, 0.0) }
+            let z = libm::sqrtf{ x = @max(1.0 - x * x - y * y, 0.0) }
             tmp[i * 4] = dn[i * 4]
             tmp[i * 4 + 1] = dn[i * 4 + 1]
             tmp[i * 4 + 2] = @round_saturate(u8, (z * 0.5 + 0.5) * 255.0)
@@ -204,7 +207,7 @@ namespace tool {
                 let s = (@as(usize, y % half) * @as(usize, half) + @as(usize, x % half)) * 4
                 let nx = @as(f32, n1[s]) / 127.5 - 1.0
                 let ny = @as(f32, n1[s + 1]) / 127.5 - 1.0
-                let nz = math::sqrtf{ x = @max(1.0 - nx * nx - ny * ny, 0.0) }
+                let nz = libm::sqrtf{ x = @max(1.0 - nx * nx - ny * ny, 0.0) }
                 let ndl = @max(nx * lx + ny * ly + nz * lz, 0.0)
                 let ao = @as(f32, o1[s]) / 255.0
                 let light = 0.35 * ao + 0.85 * ndl

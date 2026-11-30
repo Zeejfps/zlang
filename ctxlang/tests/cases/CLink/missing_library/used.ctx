@@ -1,3 +1,5 @@
+use std::{Io, io}
+
 namespace nolib {
     #c_link{ lib = "ctx_no_such_library" }
     capability Missing

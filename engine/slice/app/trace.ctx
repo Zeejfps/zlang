@@ -7,6 +7,9 @@
 //
 // The trace compares the World after each tick with what it saw last: quest stages, dormant
 // entities, the player's inventory, location, talk, toast, origin shifts.
+
+use std::{Io, arena, heap, list}
+
 namespace app {
     struct Stage { id: data::Id, stage: i32 }
     struct Held { id: data::Id, count: i32 }

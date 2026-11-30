@@ -10,6 +10,9 @@
 //
 // Party Selection opens as a modal panel of its own on top of the menu; this panel polls its
 // events in `update` (partysel_panel::update), so it needs nothing from the framework.
+
+use std::{list, slice}
+
 namespace map_panel {
     const MAX_NOTES: usize = 32
     const NO_NOTE: i32 = -1

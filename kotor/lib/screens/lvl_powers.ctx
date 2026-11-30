@@ -3,6 +3,9 @@
 // green at half strength, picks framed green, selectable ones faint until picked, the rest faint on
 // a faint backing; the focused cell names and describes its power. As many picks as
 // classpowergain.2da gives.
+
+use std::slice
+
 namespace lvl {
     fn pending_powers { s: *State } -> rules::LevelRecord {
         let mut rec: rules::LevelRecord

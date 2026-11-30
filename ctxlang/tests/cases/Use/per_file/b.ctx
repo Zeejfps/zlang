@@ -1,0 +1,4 @@
+namespace app {
+    fn doubled { x: f32 } -> f32 { return sqrtf{ x } * 2.0 }
+    fn corner {} -> Point { return Point{ x = 0, y = 0 } }
+}

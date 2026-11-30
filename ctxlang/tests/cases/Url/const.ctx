@@ -1,6 +1,8 @@
 // url is pure, so a const's value can be a parsed URL, computed while compiling: its parts are
 // slices of the literal's bytes. decode_percent runs there too, into a const's array.
 
+use std::{Io, arena, io, url, utf8}
+
 const HOME: url::Url = try! url::parse{ text = "https://example.com:8443/a?b#c" }
 const PORT: ?u16 = url::default_port{ scheme = HOME.scheme }
 const SPACE: u8 = decode_first{ text = "%20" }

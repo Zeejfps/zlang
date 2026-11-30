@@ -10,12 +10,12 @@
 //# stdout:
 //| file src/a.ctx
 //| file src/b.ctx
-//| struct game::Pos(T) @ src/a.ctx:4:5
+//| struct game::Pos(T) @ src/a.ctx:7:5
 //|   #ecs::component
 //|   x: T
 //|   y: list::List(T, T)
 //|   n: u8 = 2 + 1
-//| fn game::world::step(T, E) -> E!i32 @ src/a.ctx:10:9
+//| fn game::world::step(T, E) -> E!i32 @ src/a.ctx:13:9
 //|   #ecs::system every=2 (i 2) name="mo\"ve" (s mo"ve) on=true (b true) key='k' (i 107) neg=-3 (i -3) off=OFF + 1 (?)
 //|   #inline
 //|   mut pos: Pos(T)

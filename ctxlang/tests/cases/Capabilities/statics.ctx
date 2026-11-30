@@ -4,6 +4,8 @@
 // that includes it, or a pointer to either; mutable when the capability is. Its address
 // outlives any local holding the capability.
 
+use std::{Io, io, utf8}
+
 namespace counter {
     struct Totals { n: i64, seen: [4]u8, last: ?u32, name: []u8 }
     capability Count { static totals: Totals, static hits: u64 }

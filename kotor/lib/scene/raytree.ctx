@@ -6,6 +6,9 @@
 // mesh, so it costs about 10 bytes a triangle. A leaf holds at most LEAF_TRIANGLES. It is built the
 // first frame after the area loads (update_visibility), in the scene's arena, and is used only while
 // the mesh's world matrix is still the one it was built with.
+
+use std::{alloc, arena, heap, list, slice}
+
 namespace scene {
     const LEAF_TRIANGLES: usize = 6
     const RAY_STACK: usize = 64

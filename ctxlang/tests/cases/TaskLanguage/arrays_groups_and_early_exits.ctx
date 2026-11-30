@@ -1,5 +1,7 @@
 // An array of handles, a group's first error, and a scope left with tasks in it.
 
+use std::{Io, Threads, io, task}
+
 fn fill { mut buf: [8]u8, n: u8 } -> ! { buf[0] = n }
 
 fn look { s: []u8 } -> !u64 { return @as(u64, s.len) }

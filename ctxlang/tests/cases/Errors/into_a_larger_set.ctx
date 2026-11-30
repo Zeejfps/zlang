@@ -1,5 +1,7 @@
 // An error keeps its payload when it joins a set that numbers it differently.
 
+use std::{Io, arena, io, slice, utf8}
+
 error x
 error y{ k: u8, m: i64 }
 error z

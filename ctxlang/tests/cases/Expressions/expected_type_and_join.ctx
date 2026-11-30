@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let small: u8 = 3
     let w = if true { small } else { 100 }      // the literal becomes u8

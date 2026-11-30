@@ -1,5 +1,8 @@
 // gltf: parsing a GLB into a Model. The container and the JSON's top level here; meshes and
 // accessors in mesh.ctx.
+
+use std::{alloc, list, slice}
+
 namespace gltf {
     // The GLB container is broken: header, chunk lengths, chunk order.
     error not_glb{ why: []u8 }

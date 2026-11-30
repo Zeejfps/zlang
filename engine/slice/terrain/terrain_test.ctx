@@ -1,6 +1,9 @@
 // The generated valley (engine/slice/content/terrain) against GAME.md's World layout, through the
 // loader: seams, pads, the floor, the rim (flood fills: what a walker can reach), the start, and
 // scatter. Regenerate the content with the terrain tool before running these after a change.
+
+use std::{Fs, Mem, Test, alloc, arena, heap, list, slice, test, utf8}
+
 namespace slice_terrain_tests {
     // Everything a test needs, loaded: records in `recs`, the rest on the heap.
     struct Valley { set: data::RecordSet, loaded: terrain::Loaded }

@@ -2,4 +2,4 @@
 //# $ ctxc run .
 //# exit: 1
 //# stderr:
-//| src/main.ctx:3:38: error: pointer arithmetic is unchecked, and `build::deny_unchecked` in build.ctx denies it here: index an array or a slice (`s[i]`, which is bounds-checked), or write it in a directory its `except` lists
+//| src/main.ctx:5:38: error: pointer arithmetic is unchecked, and `build::deny_unchecked` in build.ctx denies it here: index an array or a slice (`s[i]`, which is bounds-checked), or write it in a directory its `except` lists

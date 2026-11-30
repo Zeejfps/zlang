@@ -18,6 +18,9 @@
 // state, `begin_frame` calls `reset_state` after the input is sealed (`ui.emit.hits` holds the last
 // finished frame's hit regions, topmost last, with `area` already empty behind a modal tree), and
 // `end_frame` calls `finish_frame` after the frame is emitted.
+
+use std::alloc
+
 namespace ui {
     // How `press` treats a widget. `button` is the pointer button it listens for (0 left, 1
     // right, 2 middle). A focusable widget takes focus when it is pressed, and is a tab stop unless

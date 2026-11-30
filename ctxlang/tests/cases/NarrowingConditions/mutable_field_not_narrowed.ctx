@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct S { a: ?i32 }
 fn main { mut io: Io } {
     let mut s = S{ a = 1 }

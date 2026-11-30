@@ -1,5 +1,7 @@
 // A capability may be any of a start fn's fields, `main` among them.
 
+use std::{Io, io}
+
 #start
 fn boot { mut main: Io, other: Io } -> i32 {
     io::println_u64{ io = &main, n = 5 }

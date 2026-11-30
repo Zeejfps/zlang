@@ -2,6 +2,8 @@
 // their contents; a NaN inside is unequal to itself. Equal values hash alike, and a
 // const's `==` and `@hash` are the run time's.
 
+use std::{Io, math, utf8}
+
 struct P { x: i32, y: i32 }
 struct Name { text: []u8, tag: u8, at: ?P }
 union Shape { dot, line{ a: P, b: P }, poly{ pts: []P, name: Name } }

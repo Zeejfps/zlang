@@ -1,3 +1,5 @@
+use std::{Io, arena, io, utf8}
+
 namespace geo {
     #write
     fn write_size(S) { mut b: utf8::Builder(S), s: Size } -> ! { return @fmt(&b, "{}px", s.w) }

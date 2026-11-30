@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 fn build { mut b: Build } {
     build::link{ &b, lib = "m" }
 }

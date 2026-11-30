@@ -8,6 +8,9 @@
 // redraws the picture there through the scene's rippling `distortiontex` (0x004331d0). The look
 // material carries both (render::Material.distort): the backend draws the distortion while the
 // option is on and the shimmer while it is off, so the swap needs no scene work.
+
+use std::math as libm
+
 namespace scene {
     const LOOK_TEXTURE: []u8 = "fx_tex_stealth"
 
@@ -31,7 +34,7 @@ namespace scene {
         m.distort = true
         if e.frames_x * e.frames_y > 1 {
             let fps = if e.props.fps > 0.0 { e.props.fps } else { 8.0 }
-            let frame = @as(u32, math::floorf{ x = sc.time * fps })
+            let frame = @as(u32, libm::floorf{ x = sc.time * fps })
             render::set_flipbook_frame{ &m, cols = e.frames_x, rows = e.frames_y, frame }
         }
         return m

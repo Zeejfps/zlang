@@ -9,6 +9,9 @@
 // A run that goes wrong stops where it is, as in the game, and fails with `faulted`; vm.fault
 // says what happened, where (script and file offset) and in which routine, and describe() puts
 // it in words.
+
+use std::{alloc, ascii, fmt, slice, utf8}
+
 namespace nwvm {
     // ---- values
 

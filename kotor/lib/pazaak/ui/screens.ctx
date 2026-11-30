@@ -9,6 +9,9 @@
 //   when s.done: s.result says who won, what is at stake and the side deck the player chose
 //
 // The session never touches the party's gold, items or the end script: that is the host's.
+
+use std::{Fs, alloc, heap, list, slice}
+
 namespace pazaak {
     const IMG_BACK: usize = 0
     const IMG_PLUS: usize = 1

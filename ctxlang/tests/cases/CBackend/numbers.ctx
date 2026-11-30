@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let x: f32 = 0.1
     io::println_f32{ &io, n = x }

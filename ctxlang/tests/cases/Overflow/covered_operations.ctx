@@ -1,4 +1,6 @@
 
+use std::Io
+
 fn main { mut io: Io } {
     let a: u8 = 200
     let b: u8 = 100

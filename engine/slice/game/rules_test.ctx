@@ -1,3 +1,5 @@
+use std::{Fs, Mem, Test, heap, list, slice}
+
 namespace game_tests {
     #test
     fn coins_stack_in_the_inventory { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {

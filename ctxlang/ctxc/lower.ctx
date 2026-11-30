@@ -9,6 +9,8 @@
 // first meets them, and ctxi sometimes lowers a later child first (an `if` lowers its `else`
 // block before its condition).
 
+use std::{alloc, arena, list, map, slice, utf8}
+
 namespace lower {
     type Heap = arena::Arena
     type Id = types::Id

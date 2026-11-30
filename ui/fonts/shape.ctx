@@ -15,6 +15,9 @@
 // old one and the old one is dropped. ZGF keeps 256 runs a generation for each font; here one cache
 // serves the library and a generation holds `Capacity.runs`. It is emptied when a fallback is added
 // or a face released.
+
+use std::{alloc, slice}
+
 namespace ui_fonts {
     // Texts longer than this are refused (counted): HarfBuzz takes lengths as C ints, and the core
     // shapes a few hundred bytes at a time.

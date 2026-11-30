@@ -8,6 +8,9 @@
 // stands still on a slope without sliding or jitter. Ground steeper than slope_limit doesn't
 // hold it: it slides off. While it stands, steeper surfaces are walls (their planes are turned
 // upright), so it can't walk up them.
+
+use std::{map, math as libm}
+
 namespace phys {
     struct Character {
         radius: f32 = 0.35,
@@ -82,7 +85,7 @@ namespace phys {
     fn move_character { mut w: World, mut c: Character, wish_velocity: math::Vec3, jump: bool, dt: f32 } {
         // Box3D's frame (to_b3): up is +y, the ground plane is x/z.
         let was_grounded = c.grounded
-        let cos_limit = math::cosf{ x = c.slope_limit }
+        let cos_limit = libm::cosf{ x = c.slope_limit }
         let wish = to_b3{ v = math::Vec3{ x = wish_velocity.x, y = wish_velocity.y, z = 0.0 } }
 
         // Velocity: accelerate toward the wish, gravity in the air.
@@ -90,7 +93,7 @@ namespace phys {
         let accel = if c.grounded { c.ground_accel } else { c.air_accel }
         let dx = wish.x - v.x
         let dz = wish.z - v.z
-        let gap = math::sqrtf{ x = dx * dx + dz * dz }
+        let gap = libm::sqrtf{ x = dx * dx + dz * dz }
         let reach = accel * dt
         if gap <= reach {
             v.x = wish.x
@@ -135,7 +138,7 @@ namespace phys {
             for k in 0..g.count {
                 let n = g.planes[k].plane.normal
                 if n.y < cos_limit and n.y > 0.0 {
-                    let flat = math::sqrtf{ x = n.x * n.x + n.z * n.z }
+                    let flat = libm::sqrtf{ x = n.x * n.x + n.z * n.z }
                     if flat > 0.01 {
                         let into = (v.x * n.x + v.z * n.z) / flat
                         if into < 0.0 {
@@ -155,7 +158,7 @@ namespace phys {
                 for k in 0..g.count {
                     let n = g.planes[k].plane.normal
                     if n.y < cos_limit and n.y > 0.0 {
-                        let flat = math::sqrtf{ x = n.x * n.x + n.z * n.z }
+                        let flat = libm::sqrtf{ x = n.x * n.x + n.z * n.z }
                         if flat > 0.01 {
                             g.planes[k].plane.normal = b3::Vec3{ x = n.x / flat, y = 0.0, z = n.z / flat }
                             g.planes[k].plane.offset = g.planes[k].plane.offset / flat

@@ -2,6 +2,9 @@
 // has (docs/re/chargen-creature.md, 4.1), which are the fields of a saved game's Mod_PlayerList
 // entry that a new character has, so the engine's template reader and lib/rules' read_creature
 // both read it as they read any creature.
+
+use std::{alloc, heap, slice}
+
 namespace chargen {
     // Sound sets by gender (soundset.2da: p_playermw, p_playerfw).
     const SOUNDSET_MALE: u16 = 85

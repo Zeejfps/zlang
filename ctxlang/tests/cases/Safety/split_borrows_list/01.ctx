@@ -1,6 +1,8 @@
 // A struct and its list (FRICTION's case): allowed while the callee uses the list
 // through `xs` alone, and an error once it reads it through `e` too, in std's own fns.
 
+use std::{Io, arena, io, list}
+
 type Heap = arena::Arena
 struct E { n: i32, list: list::List(i32, Heap) }
 fn add { mut e: E, mut xs: list::List(i32, Heap), item: i32 } -> ! {

@@ -2,6 +2,8 @@
 // grows and one that shrinks, holds zeros past what a resize keeps, and is freed, as
 // alloc::Fn(Heap) promises.
 
+use std::{Io, Mem, alloc, heap}
+
 struct Point { x: i32, y: i32 }
 
 fn main { mut io: Io, mut mem: Mem } -> i32 {

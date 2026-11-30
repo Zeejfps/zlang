@@ -1,4 +1,6 @@
 
+use std::Io
+
 struct W { open: bool, n: i32 }
 union K { a, b }
 fn ok { n: i32 } -> bool { return n > 0 }

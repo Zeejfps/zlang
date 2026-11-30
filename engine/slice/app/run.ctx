@@ -1,6 +1,9 @@
 // The program: load (records, terrain, the World, a --state delta, physics), then headless (the
 // script, --frames ticks, --shot, --dump) or windowed (the fixed-tick loop, input or the script,
 // render). One state machine (script.ctx, next_action) feeds both loops their ticks.
+
+use std::{Clock, Fs, Io, Mem, arena, fs, heap, list, slice, utf8}
+
 namespace app {
     // The renderer and the uploaded meshes, when there are any (windowed, or headless with shots).
     // `no_hud`: shots without the HUD (--no-hud).

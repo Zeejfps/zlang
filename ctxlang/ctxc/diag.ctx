@@ -2,6 +2,8 @@
 // each phase appends to one Diags, passed down as a `mut diags` context field. Message text is
 // the interface tests match on, so it follows ctxi's wording.
 
+use std::{alloc, arena, list, slice, utf8}
+
 namespace diag {
     union Severity { error, warning }
 

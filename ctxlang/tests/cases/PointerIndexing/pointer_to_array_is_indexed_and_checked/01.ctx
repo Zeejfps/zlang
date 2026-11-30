@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn third { q: *[3]i32 } -> i32 { return q[2] }
 fn main { mut io: Io } {
     let mut a = [1, 2, 3]

@@ -1,4 +1,7 @@
 /* #build::sources{ dir = "missing" } */
+
+use std::{Build, build}
+
 #build::sources { dir = "tools", }      // the generator
 // #build::sources{ dir = "missing" }
 fn build { mut b: Build } {

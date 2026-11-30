@@ -3,6 +3,9 @@
 // ID), the check that every model a mesh record names exists, and writers that turn mesh,
 // material and terrain_layer definitions back into records (a dump; tests round-trip them).
 // Read by the view; game logic never looks at them.
+
+use std::{Fs, alloc, arena, fs, list, utf8}
+
 namespace game {
     // A mesh record names a model whose file isn't there. `path` is where it was looked for.
     error missing_model{ id: data::Id, name: []u8, model: []u8, path: []u8 }

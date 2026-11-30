@@ -1,6 +1,8 @@
 // 8 tasks each add 1,000,000 times to one atomic counter and to one counter under a
 // mutex: both totals are exact.
 
+use std::{Io, Threads, io, mutex, task}
+
 struct Shared { atomic: u64, lock: mutex::Mutex, locked: u64 }
 
 fn add { data: *mut Shared } -> ! {

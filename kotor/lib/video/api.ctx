@@ -1,6 +1,9 @@
 // What the game and its tools see of the Bink decoder (lib/video): open a movie, read its header,
 // decode it frame by frame; the decoders' and the tables' insides are the module's own. Each
 // fn's errors are written out, so a caller matches them without reading the decoder.
+
+use std::{Fs, alloc, fs}
+
 namespace bink {
     error not_bink                                       // no "BIK" signature
     error unsupported{ revision: u8, video_flags: u32 }  // a revision other than 'i', or alpha/grey/scaled video

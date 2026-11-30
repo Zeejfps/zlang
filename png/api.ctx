@@ -1,6 +1,9 @@
 // What a program sees of png (the comments in png.ctx have the details): read a PNG into memory,
 // and write 8-bit RGB/RGBA and 8- or 16-bit gray ones. The chunk writer, inflate and the row
 // filters are the module's own. CRC-32 is std's `crc32`.
+
+use std::{Fs, alloc, fs}
+
 namespace png {
     // ---- writing
 

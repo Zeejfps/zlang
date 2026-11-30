@@ -1,5 +1,8 @@
 // Feedback text on the HUD, and the tooltips of its buttons. The log (log.ctx) keeps the lines;
 // the last few that are young are drawn under the minimap's notification icons, fading out.
+
+use std::{heap, list, utf8}
+
 namespace hud {
     // Feedback lines on the screen at once, and how long one stays at full strength / in all.
     const FEEDBACK_LINES: usize = 5

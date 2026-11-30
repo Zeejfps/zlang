@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // gffdump: print a GFF as an indented tree.
 //   kotor/tools/ctxc run kotor/tools/gffdump -- [--game DIR] [--module NAME] NAME.EXT|FILE...
 fn build { mut b: Build } {

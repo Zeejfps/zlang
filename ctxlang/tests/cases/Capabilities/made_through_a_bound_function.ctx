@@ -1,6 +1,8 @@
 // A bound function may hold a capability (spec §1.3), so a load that takes only a lookup
 // can make one and names no library: here the lookup is lib's, bound to its capability.
 
+use std::{Io, io}
+
 namespace lib {
     capability Lib
     #c_symbol{ name = "llabs" }

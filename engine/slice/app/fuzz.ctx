@@ -8,6 +8,9 @@
 // above z = -50.
 //
 // idle: N ticks standing still, timed (std clock), with the heap's live bytes before and after.
+
+use std::{Clock, Fs, Io, Mem, arena, clock, heap, math as libm, utf8}
+
 namespace app {
     // The highest the player may be: the rim's crest (62.6 m) + 5 m.
     const FUZZ_MAX_Z: f32 = 68.0
@@ -170,7 +173,7 @@ namespace app {
         f.hold_left = f.hold_left - 1
         let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return fail_line{ &io, run, line = run.line, what = "fuzz: the player has no Player row" } }
         let d = world::delta_pos{ a = f.goal, b = find_player_pos{ world } }
-        let toward = game::wrap_angle{ a = math::atan2f{ y = d.y, x = d.x } - p.yaw }
+        let toward = game::wrap_angle{ a = libm::atan2f{ y = d.y, x = d.x } - p.yaw }
         let mut yaw_delta = math::clamp{ x = toward, lo = -0.06, hi = 0.06 } + (random_unit{ state = &f.rng } - 0.5) * 0.06
         let mut pitch_delta = f.pitch_rate
         let mut presses = Presses{ .. }
@@ -214,9 +217,9 @@ namespace app {
             let d = world::delta_pos{ a = focus, b = eye.pos }
             let dist = math::vec3::length{ v = d }
             if dist >= best_dist { continue }
-            let flat = math::sqrtf{ x = d.x * d.x + d.y * d.y }
+            let flat = libm::sqrtf{ x = d.x * d.x + d.y * d.y }
             best_dist = dist
-            best = Aim{ yaw = game::wrap_angle{ a = math::atan2f{ y = d.y, x = d.x } - eye.yaw }, pitch = math::atan2f{ y = d.z, x = flat } - eye.pitch }
+            best = Aim{ yaw = game::wrap_angle{ a = libm::atan2f{ y = d.y, x = d.x } - eye.yaw }, pitch = libm::atan2f{ y = d.z, x = flat } - eye.pitch }
         }
         return best
     }

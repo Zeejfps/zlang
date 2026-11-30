@@ -1,6 +1,8 @@
 // Borrowing summaries and callback records (provenance and callback lifetimes):
 // escaping fn widening record lives after return: accepted, and it runs.
 
+use std::{Io, io}
+
 error failed
 fn number {} -> !i32 { return 42 }
 fn read { n: i32 } -> i32 { return n }

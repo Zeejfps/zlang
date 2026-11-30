@@ -1,6 +1,8 @@
 // A bind of a declared function, a generic instance's bind, an array and an optional of
 // function values convert to a function type's declared set, each renumbered.
 
+use std::{Io, io}
+
 error a
 error b
 error c{ n: u64 }

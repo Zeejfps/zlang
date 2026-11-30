@@ -7,5 +7,5 @@
 //# stdout:
 //| one gave 0
 //# stderr:
-//| ./t.ctx:5: fail: two: 2 == 3: 2 == 3
-//| ./t.ctx:6: fail: two: required: 2 == 4: 2 == 4
+//| ./t.ctx:7: fail: two: 2 == 3: 2 == 3
+//| ./t.ctx:8: fail: two: required: 2 == 4: 2 == 4

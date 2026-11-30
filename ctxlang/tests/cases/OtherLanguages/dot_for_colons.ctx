@@ -1,5 +1,7 @@
 // `K.a` for a variant and `io.println` for a namespace's member: `::`.
 
+use std::Io
+
 enum K: u8 { a, b }
 union Shape { dot, square{ side: i32 } }
 fn main { mut io: Io } -> i32 {

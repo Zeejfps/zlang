@@ -1,3 +1,5 @@
+use std::{Io, io}
+
 namespace nolib {
     #c_link{ lib = "ctx_no_such_archive", archive = true, dirs = ["nowhere", "/also/nowhere"] }
     capability Missing

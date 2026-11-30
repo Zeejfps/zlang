@@ -9,6 +9,8 @@
 // the checker accepts it wherever a type is expected and reports nothing more about it, so one
 // mistake gives one message.
 
+use std::{alloc, arena, list, map, slice}
+
 namespace types {
     type Id = u32
     type Heap = arena::Arena

@@ -4,6 +4,8 @@
 //   ir_print::program{ &o, p = prog }
 //   ... list::items{ list = o.bytes } ...
 
+use std::{arena, list, slice, utf8}
+
 namespace ir_print {
     struct Out {
         bytes: list::List(u8, ir::Heap),

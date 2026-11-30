@@ -1,5 +1,7 @@
 // `.*` then `%` stays two operators: `p.*%2` is `p.* % 2`.
 
+use std::Io
+
 fn main { mut io: Io } {
     let x: u32 = 5
     let p = &x

@@ -15,6 +15,9 @@
 // A corrupt packet is an error, never a panic or a read outside the planes: the bit reader gives
 // zeros past the end of the packet, bundles that run dry give zeros and are reported at the end
 // of the row, and motion vectors are checked against the previous picture before copying.
+
+use std::{alloc, slice}
+
 namespace bink_video {
     const MAX_SIDE: u32 = 4096
 

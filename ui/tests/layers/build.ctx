@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The layers tests: overlays, windows, modals, popups, tooltips and scroll regions (stage 8). How
 // to run them: ui/AGENTS.md.
 fn build { mut b: Build } {

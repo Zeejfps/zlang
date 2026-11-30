@@ -1,6 +1,8 @@
 // A branch's value leaves the branch, so a view in it is a local of the block around the
 // `if` or `match`: the outermost one's, when they nest.
 
+use std::Io
+
 fn show { mut io: Io, pages: []u32 } {
     let mut sum: u32 = 0
     let mut i: usize = 0

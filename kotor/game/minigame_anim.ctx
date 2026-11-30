@@ -3,6 +3,9 @@
 // number of overlays on top: the HUD's digits, lights and gauges are one-frame animations that each
 // set their own nodes, so they must all hold at once. A pose is the bind pose with the main
 // animation applied, then the overlays in the order they were started.
+
+use std::{ascii, math as libm}
+
 namespace mg_game {
     const MAX_OVERLAYS: usize = 24
 
@@ -93,7 +96,7 @@ namespace mg_game {
     fn step_layer { mut l: Layer, dt: f32 } {
         l.time = l.time + dt
         if l.looping and l.length > 0.0 {
-            l.time = math::fmodf{ x = l.time, y = l.length }
+            l.time = libm::fmodf{ x = l.time, y = l.length }
         } else if l.time > l.length {
             l.time = l.length
         }

@@ -1,4 +1,7 @@
 // The attributes step (abchrgen): 30 points over six scores of 8 to 18 (docs/re/chargen.md F).
+
+use std::{Fs, slice}
+
 namespace chargen {
     const ABILITY_POINTS: i32 = 30
     const ABILITY_MIN: i32 = 8

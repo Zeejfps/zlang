@@ -11,6 +11,9 @@
 //   }
 //
 // The text is bytes: Windows-1252 in the game, ASCII in practice.
+
+use std::ascii
+
 namespace text {
     // ---- lines
 

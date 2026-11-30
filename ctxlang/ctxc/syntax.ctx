@@ -54,7 +54,16 @@ namespace syntax {
         // `expose "path"` in an api.ctx: a nested module's api, re-exported (spec §10,
         // Re-exports). path is the string's bytes; at is the string's span.
         expose{ path: []u8, at: Span },
+        // `use PATH`, `use PATH as NAME`, or a group, `use PATH::{A, B::C, D as E}`, at the top
+        // of a file (spec §10, `use`). base is a group's PATH, empty for a `use` that isn't a
+        // group; each entry is a path below base, the whole PATH for one that isn't. group is
+        // the span of a group's braces.
+        using{ base: []Name, entries: []UseEntry, group: ?Span },
     }
+
+    // An entry of a `use`: its path below the `use`'s base, and the name `as` gives it. span
+    // is the entry's, from its path's first name to its last name, or to the name after `as`.
+    struct UseEntry { span: Span, path: []Name, alias: ?Name }
 
     // `..Name` among a capability's fields (§15): the fields before it in the braces are
     // fields[..at].

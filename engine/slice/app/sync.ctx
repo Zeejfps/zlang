@@ -13,6 +13,9 @@
 // entities and scatter are statics built once per physics world: boxes as anonymous static boxes,
 // capsules and spheres as fixed bodies with IDs from STATIC_ID_BASE (phys has no anonymous round
 // statics). A load (F9, `load`) builds the physics world anew from the data.
+
+use std::{alloc, heap, list, math as libm, slice}
+
 namespace app {
     error no_collision{ id: data::Id, collision: data::Id }
     // A dynamic or kinematic collision record with more than one shape: phys bodies take one
@@ -264,7 +267,7 @@ namespace app {
         sync.character = phys::Character{
             radius = pdef.radius, height = pdef.height, step_height = STEP_HEIGHT, slope_limit = SLOPE_LIMIT,
             // v² = 2 g h: the speed that rises jump_height.
-            jump_speed = math::sqrtf{ x = 2.0 * phys::GRAVITY * pdef.jump_height },
+            jump_speed = libm::sqrtf{ x = 2.0 * phys::GRAVITY * pdef.jump_height },
             ground_accel = GROUND_ACCEL, air_accel = GROUND_ACCEL * pdef.air_control,
             mass = if col.mass > 0.0 { col.mass } else { 80.0 },
             pos = t.pos, velocity = m.velocity, grounded = m.grounded, ground_id = @as(u64, m.ground), ..

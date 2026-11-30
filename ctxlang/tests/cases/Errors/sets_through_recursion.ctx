@@ -1,6 +1,8 @@
 // even fails with a, odd with b, and each passes the other's up: both sets are {a, b},
 // so listing a and b is exhaustive.
 
+use std::{Io, io}
+
 error a
 error b{ n: i32 }
 fn even { n: i32 } -> !bool {

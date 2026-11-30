@@ -9,6 +9,9 @@
 // Each frame draws into an offscreen target, `screen`, the size of the window's drawable;
 // `present` blits it to the window, and `read_screen` reads it back for screenshots. A hidden
 // window works the same, which is how every check renders headless.
+
+use std::{alloc, math as libm, slice}
+
 namespace gpu {
     error full{ what: cstr }                   // a resource table is full
     error bad_handle{ what: cstr }             // freed, never made, or another device's
@@ -462,7 +465,7 @@ namespace gpu {
         let mut lut: [256]u8
         let mut i: usize = 0
         while i < 256 {
-            let v = math::powf{ x = @as(f32, i) / 255.0, y = dev.gamma } * 255.0 + 0.5
+            let v = libm::powf{ x = @as(f32, i) / 255.0, y = dev.gamma } * 255.0 + 0.5
             lut[i] = @trunc(u8, @as(i32, math::min{ a = v, b = 255.0 }))
             i = i + 1
         }
@@ -1206,11 +1209,11 @@ namespace gpu {
         // Within half a percent is the same shape: fill the window rather than leave a sliver.
         if da > sa * 0.995 and da < sa * 1.005 { return render::Rect{ x = 0.0, y = 0.0, w = dw, h = dh } }
         if da > sa {
-            let w = math::floorf{ x = dh * sa + 0.5 }
-            return render::Rect{ x = math::floorf{ x = (dw - w) * 0.5 }, y = 0.0, w, h = dh }
+            let w = libm::floorf{ x = dh * sa + 0.5 }
+            return render::Rect{ x = libm::floorf{ x = (dw - w) * 0.5 }, y = 0.0, w, h = dh }
         }
-        let h = math::floorf{ x = dw / sa + 0.5 }
-        return render::Rect{ x = 0.0, y = math::floorf{ x = (dh - h) * 0.5 }, w = dw, h }
+        let h = libm::floorf{ x = dw / sa + 0.5 }
+        return render::Rect{ x = 0.0, y = libm::floorf{ x = (dh - h) * 0.5 }, w = dw, h }
     }
 
     // Shows the screen in the window: scaled to fit, with the brightness curve applied.
@@ -1411,10 +1414,10 @@ namespace gpu {
     struct GlRect { x: i32, y: i32, w: i32, h: i32 }
 
     fn gl_rect { r: render::Rect, height: i32, sx: f32, sy: f32 } -> GlRect {
-        let x = @as(i32, math::floorf{ x = r.x * sx + 0.5 })
-        let y0 = @as(i32, math::floorf{ x = r.y * sy + 0.5 })
-        let w = @as(i32, math::floorf{ x = r.w * sx + 0.5 })
-        let h = @as(i32, math::floorf{ x = r.h * sy + 0.5 })
+        let x = @as(i32, libm::floorf{ x = r.x * sx + 0.5 })
+        let y0 = @as(i32, libm::floorf{ x = r.y * sy + 0.5 })
+        let w = @as(i32, libm::floorf{ x = r.w * sx + 0.5 })
+        let h = @as(i32, libm::floorf{ x = r.h * sy + 0.5 })
         return GlRect{ x, y = height - (y0 + h), w = if w > 0 { w } else { 0 }, h = if h > 0 { h } else { 0 } }
     }
 
@@ -1577,7 +1580,7 @@ namespace gpu {
         dev.gl.uniform3f{ location = dev.video.green, v0 = e.green.x, v1 = e.green.y, v2 = e.green.z }
         dev.gl.uniform3f{ location = dev.video.blue, v0 = e.blue.x, v1 = e.blue.y, v2 = e.blue.z }
         dev.gl.uniform1f{ location = dev.video.noise, v0 = e.noise }
-        dev.gl.uniform1f{ location = dev.video.seed, v0 = math::floorf{ x = time * 30.0 } * 0.618 }
+        dev.gl.uniform1f{ location = dev.video.seed, v0 = libm::floorf{ x = time * 30.0 } * 0.618 }
         dev.gl.uniform2f{ location = dev.video.cells, v0 = 240.0, v1 = 240.0 }
         bind_unit{ &dev, unit = 0, target = gl::TEXTURE_2D, name = dev.fx.color }
         dev.gl.bind_vertex_array{ array = dev.ui_vao }
@@ -1629,7 +1632,7 @@ namespace gpu {
         let group = @as(u64, clamped + 32768)
         // A non-negative f32's bits order as its value does.
         let dist = math::vec3::length_sq{ v = math::vec3::sub{ a = at, b = eye } }
-        let bits = @as(u64, math::f32_to_bits{ x = dist })
+        let bits = @as(u64, libm::f32_to_bits{ x = dist })
         return (group << 48) | ((0xFFFFFFFF - bits) << 16)
     }
 

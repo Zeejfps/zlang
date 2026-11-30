@@ -1,0 +1,7 @@
+use std::utf8::String
+
+namespace gff {
+    type Gff
+    fn read { bytes: []u8 } -> Gff
+    fn name { g: Gff } -> String
+}

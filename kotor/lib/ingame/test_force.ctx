@@ -6,6 +6,9 @@
 //   FRAME ui fp N                           the leader's Force points (also the maximum when it is lower)
 //   FRAME ui fspawn TEMPLATE TAG DIST [DEG]  a creature from the blueprint, tagged TAG, DIST metres from the leader, DEG degrees left of its facing
 //   FRAME ui feat ROW[,ROW...]              the leader gains these feats
+
+use std::math as libm
+
 namespace test_force {
     fn run { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, cmd: []u8, args: []u8 } -> bool {
         if ci::eq{ a = cmd, b = "powers" } {
@@ -192,8 +195,8 @@ namespace test_force {
         // `degrees` turns the direction to the left of the leader's facing.
         let a = math::radians{ degrees }
         let dir = math::Vec3{
-            x = lo.orientation.x * math::cosf{ x = a } - lo.orientation.y * math::sinf{ x = a },
-            y = lo.orientation.x * math::sinf{ x = a } + lo.orientation.y * math::cosf{ x = a }, z = 0.0,
+            x = lo.orientation.x * libm::cosf{ x = a } - lo.orientation.y * libm::sinf{ x = a },
+            y = lo.orientation.x * libm::sinf{ x = a } + lo.orientation.y * libm::cosf{ x = a }, z = 0.0,
         }
         let at = math::vec3::add_scaled{ a = lo.position, b = dir, s = dist }
         let face = math::vec3::negate{ v = lo.orientation }

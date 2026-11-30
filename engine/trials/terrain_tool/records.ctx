@@ -1,6 +1,9 @@
 // terrain.rec: one `terrain` record per cell, then the scatter rules (GAME.md, Definition record
 // shapes). IDs #7001-#7004 are the cells, #7100 up the rules; the definitions they name (#7010 up)
 // are in scatter_defs.rec.
+
+use std::{heap, utf8}
+
 namespace records {
     // One scatter definition and how its rules place it, the same in every cell.
     struct Kind {

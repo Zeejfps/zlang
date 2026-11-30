@@ -2,6 +2,8 @@
 // running, cancels and waits for it; a zero handle, and an array partly used, need
 // nothing.
 
+use std::{Io, Threads, io, task, thread}
+
 fn nap { mut threads: Threads, ns: u64 } -> !u64 {
     thread::sleep{ &threads, nanoseconds = ns }
     try task::check_cancelled{ &threads }

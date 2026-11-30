@@ -1,5 +1,8 @@
 // The GLB loader on hand-made files: a minimal triangle, each accessor type, the scene's
 // transforms and extras, materials and textures, and each named error.
+
+use std::{Mem, Test, heap, utf8}
+
 namespace glb_tests {
     const HEAD_TRIANGLE: []u8 =
         \\{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],

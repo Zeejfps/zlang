@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn view {} -> []u8 { return "q\"?\\\x00\xff" }
 fn main { mut io: Io } -> i32 {
     io::println{ &io, s = "caf\xc3\xa9" }

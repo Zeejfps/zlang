@@ -17,6 +17,9 @@
 //   open_modal{ s, g, w, dev, who }   put it on the screen for creature `who`
 //   update{ s, g, w, dev }            every frame: takes the panel's events from the GUI
 //   close{ s, g, w }                  take it away (also when the sheet goes away under it)
+
+use std::slice
+
 namespace scriptselect_panel {
     const MAX_ROWS: usize = 8
     const LIST: []u8 = "LST_AIState"

@@ -1,4 +1,6 @@
 
+use std::Io
+
 enum Class: u8 { soldier, scout }
 const BASE: f32 = 0.5
 struct Vec { x: f32, y: f32 }

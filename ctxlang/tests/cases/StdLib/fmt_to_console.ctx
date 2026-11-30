@@ -1,6 +1,8 @@
 // std's writers onto an Io (standard output) and an io::Stderr; a []mut u8 takes the
 // []u8 one, and bytes go as they are.
 
+use std::{Io, io, utf8}
+
 fn main { mut io: Io } {
     let n: u8 = 7
     let s: utf8::String = "caf\xc3\xa9"

@@ -7,6 +7,8 @@
 // or `//~ panic at COL: MESSAGE`, and an error's marker may be followed by its notes',
 // `//~ note at COL: MESSAGE`.
 
+use std::{Fs, arena, build, list, slice, utf8}
+
 namespace case {
     // How a text is compared with what a step wrote.
     enum Mode: u8 { exact, has, lacks, any }

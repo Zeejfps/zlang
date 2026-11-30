@@ -14,6 +14,9 @@
 //   a tree: a trunk and leaf cards, foliage (the leaves masked, double-sided, translucent),
 //     swaying in the wind (`tree` looks at it; --time sets the clock)
 //   200 point lights of random colours over the area (the light grid)
+
+use std::{alloc, heap, list, math as libm, slice}
+
 namespace materials {
     const ORIGIN_X: f32 = 64.0
     const ORIGIN_Y: f32 = 40.0
@@ -291,13 +294,13 @@ namespace materials {
         for k in 0..sides {
             let a0 = @as(f32, k) / @as(f32, sides) * math::TAU
             let a1 = @as(f32, k + 1) / @as(f32, sides) * math::TAU
-            let p0 = math::Vec3{ x = 0.18 * math::cosf{ x = a0 }, y = 0.18 * math::sinf{ x = a0 }, z = 0.0 }
-            let p1 = math::Vec3{ x = 0.18 * math::cosf{ x = a1 }, y = 0.18 * math::sinf{ x = a1 }, z = 0.0 }
-            let q1 = math::Vec3{ x = 0.08 * math::cosf{ x = a1 }, y = 0.08 * math::sinf{ x = a1 }, z = height }
-            let q0 = math::Vec3{ x = 0.08 * math::cosf{ x = a0 }, y = 0.08 * math::sinf{ x = a0 }, z = height }
+            let p0 = math::Vec3{ x = 0.18 * libm::cosf{ x = a0 }, y = 0.18 * libm::sinf{ x = a0 }, z = 0.0 }
+            let p1 = math::Vec3{ x = 0.18 * libm::cosf{ x = a1 }, y = 0.18 * libm::sinf{ x = a1 }, z = 0.0 }
+            let q1 = math::Vec3{ x = 0.08 * libm::cosf{ x = a1 }, y = 0.08 * libm::sinf{ x = a1 }, z = height }
+            let q0 = math::Vec3{ x = 0.08 * libm::cosf{ x = a0 }, y = 0.08 * libm::sinf{ x = a0 }, z = height }
             let first = @as(u32, b.vertices.len)
             let mid = (a0 + a1) * 0.5
-            let n = math::Vec3{ x = math::cosf{ x = mid }, y = math::sinf{ x = mid }, z = 0.03 }
+            let n = math::Vec3{ x = libm::cosf{ x = mid }, y = libm::sinf{ x = mid }, z = 0.03 }
             for p in [p0, p1, q1, q0] {
                 try list::push{ list = &b.vertices, item = render::Vertex{ pos = p, normal = n, color = brown } }
                 try list::push{ list = &b.uvs, item = math::Vec2{ x = 0.0, y = 0.0 } }
@@ -312,7 +315,7 @@ namespace materials {
             let tilt = (@as(f32, (seed >> 10) % 1000) / 1000.0 - 0.5) * 1.2
             let ring = 0.3 + 0.9 * @as(f32, (seed >> 20) % 1000) / 1000.0
             let z = 2.4 + 1.6 * @as(f32, textures::hash{ x = seed } % 1000) / 1000.0
-            let centre = math::Vec3{ x = ring * math::cosf{ x = yaw }, y = ring * math::sinf{ x = yaw }, z }
+            let centre = math::Vec3{ x = ring * libm::cosf{ x = yaw }, y = ring * libm::sinf{ x = yaw }, z }
             let rot = render::look_rotation{ yaw, pitch = tilt }
             let u = math::quat::rotate{ q = rot, v = math::Vec3{ x = 0.9, y = 0.0, z = 0.0 } }
             let v = math::quat::rotate{ q = rot, v = math::Vec3{ x = 0.0, y = 0.0, z = 0.9 } }
@@ -346,7 +349,7 @@ namespace materials {
 
     // A saturated colour of hue h (0..6).
     fn find_hue { h: f32 } -> render::Color {
-        let x = 1.0 - math::abs{ x = math::fmodf{ x = h, y = 2.0 } - 1.0 }
+        let x = 1.0 - math::abs{ x = libm::fmodf{ x = h, y = 2.0 } - 1.0 }
         let k = @as(u32, h)
         return match k {
             0 => color{ r = 1.0, g = x, b = 0.0 },
@@ -376,11 +379,11 @@ namespace materials {
     // The level the shader's find_texture_lod gives for uv gradients dx, dy on a `texels` texture
     // of `levels` levels (anisotropy 8).
     fn find_lod { dx: math::Vec2, dy: math::Vec2, texels: f32, levels: u32 } -> f32 {
-        let rx = math::sqrtf{ x = dx.x * dx.x + dx.y * dx.y } * texels
-        let ry = math::sqrtf{ x = dy.x * dy.x + dy.y * dy.y } * texels
+        let rx = libm::sqrtf{ x = dx.x * dx.x + dx.y * dx.y } * texels
+        let ry = libm::sqrtf{ x = dy.x * dy.x + dy.y * dy.y } * texels
         let rmax = @max(rx, ry)
         let rmin = @max(@min(rx, ry), 1e-12)
-        let lod = math::logf{ x = @max(rmax / @min(rmax / rmin, 8.0), 1e-12) } / math::logf{ x = 2.0 }
+        let lod = libm::logf{ x = @max(rmax / @min(rmax / rmin, 8.0), 1e-12) } / libm::logf{ x = 2.0 }
         return @clamp(lod, 0.0, @as(f32, levels - 1))
     }
 
@@ -391,7 +394,7 @@ namespace materials {
         let fwd = render::camera_forward{ rot }
         let right = render::camera_right{ rot }
         let upv = render::camera_up{ rot }
-        let ty = math::tanf{ x = 1.1 * 0.5 }
+        let ty = libm::tanf{ x = 1.1 * 0.5 }
         let tx = ty * @as(f32, width) / @as(f32, height)
         let nx = px / @as(f32, width) * 2.0 - 1.0
         let ny = py / @as(f32, height) * 2.0 - 1.0

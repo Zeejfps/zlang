@@ -13,6 +13,9 @@
 //   FRAME ui grantfeat ID          gives the leader a feat (test setup: Power Attack 28, Flurry 11 ...)
 //   FRAME ui hold TAG SECONDS      an order to wait for a creature, so nobody may push it aside (tools/crowd)
 //   FRAME ui gaps                  the closest pair of creatures near the leader, and every pair that overlaps
+
+use std::{list, math as libm}
+
 namespace test_combat {
     fn run { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, cmd: []u8, args: []u8 } -> bool {
         if ci::eq{ a = cmd, b = "clickon" } {
@@ -292,7 +295,7 @@ namespace test_combat {
         if let t = world::object{ w = &w, id = w.target } {
             let dx = t.position.x - o.position.x
             let dy = t.position.y - o.position.y
-            dist = math::sqrtf{ x = dx * dx + dy * dy }
+            dist = libm::sqrtf{ x = dx * dx + dy * dy }
         }
         _ = @fmt(&w.io, "fight leader {} hp {}/{} in_combat {} combat_mode {} bar {} target {} dist {} attack_target {} attempted {} clicked {} queue", leader, o.hp, o.hp_max, c.in_combat, c.combat_mode, ui.hud.combat, w.target, dist, c.attack_target, c.attempted_target, c.clicked_target)
         let q = list::items{ list = o.actions }

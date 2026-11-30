@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 namespace k {
     capability C { static n: u64 }
     fn bump { mut c: C } { c.n = c.n + 1 }

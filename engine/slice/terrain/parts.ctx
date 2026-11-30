@@ -7,6 +7,9 @@
 //   let mesh = try terrain::build_def_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, set, def }
 //   let id = try render::upload_mesh{ &r, mesh = render::view_mesh{ mesh } }
 //   render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh }
+
+use std::{alloc, list, math as libm}
+
 namespace terrain {
     // The mesh record a definition names: the definition's own `mesh` field, or the definition
     // itself if it is a mesh record.
@@ -85,14 +88,14 @@ namespace terrain {
         // Side normal: slope of radius 0.5 over height 1.
         for col in 0..segs + 1 {
             let lon = math::TAU * @as(f32, col) / @as(f32, segs)
-            let cx = math::cosf{ x = lon }
-            let sy = math::sinf{ x = lon }
+            let cx = libm::cosf{ x = lon }
+            let sy = libm::sinf{ x = lon }
             let n = math::vec3::normalize{ v = math::Vec3{ x = cx, y = sy, z = 0.5 } }
             _ = render::add_vertex{ &b, pos = math::Vec3{ x = cx * 0.5, y = sy * 0.5, z = -0.5 }, normal = n, color }
         }
         for col in 0..segs {
             let lon = math::TAU * (@as(f32, col) + 0.5) / @as(f32, segs)
-            let n = math::vec3::normalize{ v = math::Vec3{ x = math::cosf{ x = lon }, y = math::sinf{ x = lon }, z = 0.5 } }
+            let n = math::vec3::normalize{ v = math::Vec3{ x = libm::cosf{ x = lon }, y = libm::sinf{ x = lon }, z = 0.5 } }
             let apex = render::add_vertex{ &b, pos = math::Vec3{ x = 0.0, y = 0.0, z = 0.5 }, normal = n, color }
             render::add_triangle{ &b, a = col, c1 = col + 1, c2 = apex }
         }
@@ -101,7 +104,7 @@ namespace terrain {
         let first = @as(u32, b.nv)
         for col in 0..segs {
             let lon = math::TAU * @as(f32, col) / @as(f32, segs)
-            _ = render::add_vertex{ &b, pos = math::Vec3{ x = math::cosf{ x = lon } * 0.5, y = math::sinf{ x = lon } * 0.5, z = -0.5 }, normal = down, color }
+            _ = render::add_vertex{ &b, pos = math::Vec3{ x = libm::cosf{ x = lon } * 0.5, y = libm::sinf{ x = lon } * 0.5, z = -0.5 }, normal = down, color }
         }
         for col in 0..segs {
             render::add_triangle{ &b, a = centre, c1 = first + (col + 1) % segs, c2 = first + col }

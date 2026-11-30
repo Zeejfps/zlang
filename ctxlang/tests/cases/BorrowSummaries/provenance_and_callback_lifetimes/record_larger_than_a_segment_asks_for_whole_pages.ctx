@@ -1,6 +1,8 @@
 // Borrowing summaries and callback records (provenance and callback lifetimes):
 // record larger than a segment asks for whole pages: accepted, and it runs.
 
+use std::{Io, Mem, io, mem, os, rt}
+
 struct Big { a: [40000]i64 }
 fn read { b: Big } -> i64 { return b.a[0] }
 #c_callback

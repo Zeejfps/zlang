@@ -5,6 +5,9 @@
 //
 // PLACEHOLDER: the list is the player character's own bag (items::carried); the original shows
 // the party's one inventory.
+
+use std::{list, slice, utf8}
+
 namespace inventory_panel {
     const FILTERS: usize = 6
     // The filters' names: all, new, quest, equippable, utility, useable items.

@@ -21,6 +21,8 @@
 // column at (10, 10) 216 wide its text starts at x 18 and its line at y 17, and character i starts
 // at 18 + 7 i. The caret is 1 wide and 14 high; `Requests.text_rect` is where it is.
 
+use std::{Fs, Io, Mem, Test, arena, slice}
+
 #test
 fn draws_a_field_in_its_five_looks_in_the_dark_theme { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }

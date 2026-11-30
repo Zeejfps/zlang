@@ -4,6 +4,9 @@
 //
 //   let s = frontend::load_settings{ &fs, &h, path = "kotor-settings.ini" }     // defaults when absent
 //   frontend::save_settings{ &fs, &h, path, s }
+
+use std::{Fs, alloc, fs, heap, list, slice, utf8}
+
 namespace frontend {
     struct Settings {
         // [Graphics Options]

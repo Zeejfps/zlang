@@ -10,6 +10,9 @@
 //   loading::step{ ld, &w, &dev, &sdl, &frame, opts, percent = 30 }      // after each stage
 //   each loop iteration while loading::is_up{ ld }: loading::tick{ ld }, loading::draw_frame{ ... } for the scene's frame,
 //   and loading::hide{ ld } once loading::settled{ ... }.
+
+use std::{alloc, heap, list}
+
 namespace loading {
     // The area is "ready" once the PC is placed (w.arrival) and this many ticks of the new area have run, so
     // its OnEnter scripts have started what they start; at most MAX_TICKS (a conversation ordered by a script

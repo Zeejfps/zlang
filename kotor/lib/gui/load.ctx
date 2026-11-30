@@ -2,6 +2,9 @@
 // GFF is read once, every texture and font a control names is resolved to a handle, and the
 // controls are put in draw order (ascending ID) with each list box's prototype row and scroll
 // bar after them as internal controls.
+
+use std::{Fs, alloc, heap, list, slice}
+
 namespace gui {
     const NO_STRREF: u32 = 4294967295
 

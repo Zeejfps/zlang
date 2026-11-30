@@ -2,6 +2,8 @@
 // address, where a number starts whose value or leading zero is wrong, or at the end when the
 // text ends too soon. v4 is inet_pton's: four decimal parts, none with a leading zero.
 
+use std::{Io, net}
+
 fn show { mut io: Io, text: []u8 } {
     match net::parse_ip{ text } {
         ok => { _ = @fmt(&io, "{}: read\n", text) }

@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // Stage 0's tests: the draw list, the recorder and number formatting. How to run them: ui/AGENTS.md.
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "ui_test_draw", root = "." }

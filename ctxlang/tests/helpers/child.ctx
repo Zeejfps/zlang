@@ -33,6 +33,8 @@
 //   flood LINES               writes LINES lines of 100 `e` to standard error and of 100 `o` to
 //                             standard output, in turn
 
+use std::{Args, Fs, Io, Proc, Threads, arena, ascii, fs, io, proc, slice, thread, utf8}
+
 extern fn close { mut proc: Proc, fd: i32 } -> i32
 
 #c_symbol{ name = "fstat" }

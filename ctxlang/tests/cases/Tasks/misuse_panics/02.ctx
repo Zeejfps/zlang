@@ -1,4 +1,6 @@
 
+use std::{Io, Threads, task, thread}
+
 fn nap { mut threads: Threads, ns: u64 } -> !u64 {
     thread::sleep{ &threads, nanoseconds = ns }
     try task::check_cancelled{ &threads }
@@ -35,6 +37,6 @@ fn main { mut threads: Threads } {
 
 //# panic: program: panic: task::wait on a handle that holds no task
 //# path:
-//|   at task::wait(!u64) (std/task.ctx:166:41)
-//|   at wait_on (02.ctx:30:78)
-//|   at main (02.ctx:33:12)
+//|   at std::task::wait(!u64) (std/task.ctx:167:45)
+//|   at wait_on (02.ctx:32:78)
+//|   at main (02.ctx:35:12)

@@ -2,6 +2,8 @@
 // of it then allocates across both halves, and must find the lower half's pages
 // uncommitted though its last byte's are (on Windows, std/os/windows `commit`).
 
+use std::{Io, Mem, arena, io, mem, slice}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
 
     let some{ value = buf } = mem::reserve{ &mem, size = 4194304 } else { return 1 }

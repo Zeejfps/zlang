@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 #pure
 extern fn abs { n: i32 } -> i32
 fn main { mut io: Io } {

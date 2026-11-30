@@ -1,3 +1,5 @@
+use std::{Args, Fs, Io, Mem, arena, fs, heap, io, list, math as libm, utf8}
+
 // The game-logic trial: "The Lost Lantern" played at data level, through game::Input and a
 // stand-in sync (play.ctx), with no window, GPU or physics. Two routes:
 //
@@ -127,7 +129,7 @@ fn play_route_a { mut io: Io, mut fs: Fs, mut world: game::World, mut scratch: a
     try trial::run_idle{ &world, &watch, ticks = 60 }
     let orb = data::get_row{ table = world.now.transforms, id = watch.sentinel } ifnull { return trial::check_failed{ what = "A: the sentinel has a transform" } }
     let orb_gap = world::delta_pos{ a = orb.pos, b = try trial::find_player_pos{ world } }
-    let orb_flat = math::sqrtf{ x = orb_gap.x * orb_gap.x + orb_gap.y * orb_gap.y }
+    let orb_flat = libm::sqrtf{ x = orb_gap.x * orb_gap.x + orb_gap.y * orb_gap.y }
     try trial::expect{ ok = orb_flat > 2.5 and orb_flat < 3.5 and orb_gap.z > 1.9, what = "A: the sentinel hovers about 3 m from the player, over head height" }
     _ = @fmt(&io, "  sentinel followed: {} m away, {} m up\n", orb_flat, orb_gap.z)
 

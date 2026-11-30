@@ -6,6 +6,8 @@
 // Numbers that are whole and small enough to be exact print without a fraction ("3", not "3.0").
 // NaN and infinities, which JSON can't express, print as null, as JavaScript does.
 
+use std::{alloc, utf8}
+
 namespace printer {
     // Every put records an allocation failure in `failed` instead of returning it, so the
     // writing code needn't check each one.

@@ -10,6 +10,9 @@
 //
 // The original keeps the mode in CSWSCreature +0x4d1 (SetStealthMode 0x0050ee50) with the activity
 // bit +0x9fc bit 0, and the four rolls at +0x91c..+0x91f.
+
+use std::{list, math as libm}
+
 namespace stealth {
     const REROLL_MS: u64 = 20000
     const XP_COUNTDOWN_MS: i64 = 6000
@@ -245,7 +248,7 @@ namespace stealth {
         if not party::is_member{ w = &w, id = viewer } and (target == w.pc or target == w.player) {
             let dx = t.position.x - v.position.x
             let dy = t.position.y - v.position.y
-            let len = math::sqrtf{ x = dx * dx + dy * dy }
+            let len = libm::sqrtf{ x = dx * dx + dy * dy }
             let cos = if len > 0.001 { (dx * v.orientation.x + dy * v.orientation.y) / len } else { 1.0 }
             if cos < -0.707 { terms.rear = -5 }
         }
@@ -253,7 +256,7 @@ namespace stealth {
         if not is_moving{ animation = t.animation } { terms.target_still = 5 }
         if not is_moving{ animation = v.animation } { terms.viewer_still = 5 }
         let third = math::vec3::distance{ a = v.position, b = t.position } / 3.0
-        if third > 2.0 { terms.distance = 0 - @as(i32, math::floorf{ x = third }) }
+        if third > 2.0 { terms.distance = 0 - @as(i32, libm::floorf{ x = third }) }
         return terms
     }
 
@@ -283,7 +286,7 @@ namespace stealth {
         if vc.in_combat { score = score - 10 }
         if not is_moving{ animation = t.animation } { score = score - 5 }
         if not is_moving{ animation = v.animation } { score = score + 5 }
-        score = score - @as(i32, math::floorf{ x = math::vec3::distance{ a = v.position, b = t.position } / 3.0 })
+        score = score - @as(i32, libm::floorf{ x = math::vec3::distance{ a = v.position, b = t.position } / 3.0 })
         let size = rules::creature_size{ tables = w.rules, c = &tf.c }
         if size == 1 { score = score - 8 } else if size == 2 { score = score - 4 } else if size == 4 { score = score + 4 } else if size == 5 { score = score + 8 }
         return score >= 1
@@ -302,7 +305,7 @@ namespace stealth {
         let thick = len - near_a - near_b
         if thick <= 0.0 { return 0 }
         if indoors { return -2 }
-        return -5 * @as(i32, math::floorf{ x = thick })
+        return -5 * @as(i32, libm::floorf{ x = thick })
     }
 
     // How far along from `from` toward `to` the line first meets a face that blocks sight.
@@ -366,7 +369,7 @@ namespace stealth {
             c.stealth_rolls.xp_ms = 0
             return
         }
-        let step = @as(i64, math::floorf{ x = w.clock.dt * 1000.0 })
+        let step = @as(i64, libm::floorf{ x = w.clock.dt * 1000.0 })
         if c.stealth_rolls.xp_ms != XP_AT_ONCE and c.stealth_rolls.xp_ms > step {
             c.stealth_rolls.xp_ms = c.stealth_rolls.xp_ms - step
             return

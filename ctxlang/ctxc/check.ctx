@@ -17,6 +17,8 @@
 // and expression's type, the local each `let` and binder declares, and the conversions ctxi
 // writes into its tree as nodes.
 
+use std::{alloc, arena, ascii, list, map, math, slice, utf8}
+
 namespace check {
     type Heap = arena::Arena
     type Id = types::Id
@@ -27,11 +29,11 @@ namespace check {
     // shown at 1:1.
     const NO_FILE: u32 = 4294967295
 
-    // The namespaces every program has. Universe holds the primitives and capabilities, std the
-    // standard library's top level, and root the program's own, which sees std's names.
+    // The namespaces every program has. Universe holds the primitives and the compiler's
+    // attributes, and root is the program's top level, std's namespace `std` among its names
+    // (Checker.std_ns).
     const UNIVERSE: u32 = 0
-    const STD: u32 = 1
-    const ROOT: u32 = 2
+    const ROOT: u32 = 1
 
     // Checker.calling when no callee is being checked: no expression has this key.
     const NO_CALLEE: u64 = 18446744073709551615
@@ -151,6 +153,7 @@ namespace check {
         parent: u32,                         // NONE for the universe
         paths:  map::Map([]u8, Entry, Heap),  // namespaces and types
         values: map::Map([]u8, Entry, Heap),  // functions and consts
+        at:     source::Span,                // the name of its first `namespace` declaration
     }
 
     // A use of a name, for the side table: what it resolved to.
@@ -170,7 +173,28 @@ namespace check {
     // with the types they stand for. owner declares them.
     // from is the module the code is inside, which decides what its names see (spec §10,
     // Modules).
-    struct Scope { ns: u32, owner: u32, names: []syntax::Name, args: []Id, from: u32 }
+    // file is the file the code is in, whose `use`s give it names (spec §10, `use`), or NO_FILE.
+    struct Scope { ns: u32, owner: u32, names: []syntax::Name, args: []Id, from: u32, file: u32 }
+
+    // An entry of a file's `use`s, resolved (spec §10, `use`): the name it gives its file, and
+    // what its path names there, a path (paths) and a value (values), or null; both null if
+    // the path names nothing it can give, which was reported. at is the entry's span, path its
+    // whole path as written, `std::math`, and alias whether `as` gives the name. used:
+    // something in the file was named through it (trace_use). decl is the `use` declaration it
+    // is an entry of, and index its place among the entries.
+    struct UseName {
+        file: u32, name: []u8, at: source::Span, path: []u8, alias: bool,
+        paths: ?Entry, values: ?Entry, used: bool, decl: syntax::Decl, index: usize,
+    }
+
+    // A name written alone at offset `at` of its file, found through entry k of use_names:
+    // what `ctxc api` reads to write the `use`s an api.ctx needs (modules.ctx, first_api).
+    struct Trace { file: u32, at: u32, k: u32, name: []u8 }
+
+    // A name of std's top level (a namespace, a capability, `Args`) that a file outside std
+    // wrote alone, at offset `at`, without a `use` of it: an unknown name, whose error gets the
+    // `use` as its fix (offer_std_uses).
+    struct Miss { file: u32, at: u32, name: []u8 }
 
     struct Layout { size: u64, align: u64 }
 
@@ -184,6 +208,18 @@ namespace check {
         restates:  list::List(u32, Heap),        // those that restate a nested module's
         clashes:   map::Map(u64, bool, Heap),    // pairs of declarations reported as clashing (reclash)
         std_files: usize,               // files[..std_files] are std's
+        // files[own_from..] are the program's own, and those its build program generates:
+        // after std's, and in a build program after ctxc's lexer and parser (spec §19, rule
+        // 16), which are its files but not its own. std_files unless the driver says otherwise.
+        own_from:  usize = 0,
+        std_ns:    u32 = NONE,          // std's namespace, `std`, which only std's files declare
+        // Each file's `use`s (spec §10, `use`): uses[use_at[file]] maps a name to its entry in
+        // use_names, and use_at[file] is NONE for a file without one.
+        use_names: list::List(UseName, Heap),
+        use_maps:  list::List(map::Map([]u8, u32, Heap), Heap),
+        use_at:    []mut u32,
+        traces:    list::List(Trace, Heap),         // names reached through a `use`
+        misses:    list::List(Miss, Heap),          // std's names written alone without one
         ty:        types::Store,
         spaces:    list::List(Space, Heap),
         decls:     list::List(Decl, Heap),
@@ -642,7 +678,12 @@ namespace check {
             busy = map::new(Id, bool){ realloc = arena::alloc, &heap, hash = map::hash_u32, eq = map::eq_u32 },
             converts = ids{ &heap },
             writers = ids{ &heap },
-            sc = Scope{ ns = ROOT, owner = NONE, names = no_names{}, args = slice::empty(Id){}, from = NONE },
+            sc = Scope{ ns = ROOT, owner = NONE, names = no_names{}, args = slice::empty(Id){}, from = NONE, file = NO_FILE },
+            use_names = list::new(UseName){ realloc = arena::alloc, &heap },
+            use_maps = list::new(map::Map([]u8, u32, Heap)){ realloc = arena::alloc, &heap },
+            use_at = slice::empty(u32){},
+            traces = list::new(Trace){ realloc = arena::alloc, &heap },
+            misses = list::new(Miss){ realloc = arena::alloc, &heap },
             lits = list::new(syntax::Expr){ realloc = arena::alloc, &heap },
             ovfs = list::new(syntax::Expr){ realloc = arena::alloc, &heap },
             gvars = list::new(GVar){ realloc = arena::alloc, &heap },
@@ -756,7 +797,6 @@ namespace check {
         }
         _ = space{ &c, name = "", parent = NONE }
         _ = space{ &c, name = "", parent = UNIVERSE }
-        _ = space{ &c, name = "", parent = STD }
         let mut i: usize = 0
         while i < types::PRIM_NAMES.len {
             let p = @as(types::Prim, i)
@@ -784,6 +824,7 @@ namespace check {
         put_name{ &c, ns = UNIVERSE, values = false, name = "c_export", e = Entry::attr{ a = Attribute::c_export } }
         put_name{ &c, ns = UNIVERSE, values = false, name = "c_link", e = Entry::attr{ a = Attribute::c_link } }
         c.parsed = diags.items.len
+        c.own_from = std_files
         return c
     }
 
@@ -821,6 +862,8 @@ namespace check {
         check_main{ &c }
         unmarked_externs{ &c }
         count_lacks{ &c }
+        unused_uses{ &c }
+        offer_std_uses{ &c }
     }
 
     // The checks that wait for a program without errors, as bits of Checker.waiting: the order
@@ -860,10 +903,11 @@ namespace check {
     fn declarations { mut c: Checker } {
         let mut f: usize = 0
         while f < c.files.len {
-            collect{ &c, file = @as(u32, f), decls = c.files[f].tree.decls, ns = if f < c.std_files { STD } else { ROOT } }
+            collect{ &c, file = @as(u32, f), decls = c.files[f].tree.decls, ns = ROOT }
             f = f + 1
         }
         settle_modules{ &c }
+        resolve_uses{ &c }
         generic_params{ &c, xs = c.structs }
         generic_params{ &c, xs = c.unions }
         generic_params{ &c, xs = c.fns }
@@ -918,19 +962,31 @@ namespace check {
                 error => {}
                 // At the top of an api.ctx the driver resolves it (Module.exposes).
                 expose => {
-                    if ns != ROOT and ns != STD {
+                    if ns != ROOT {
                         error{ &c, at = x.span, msg = "`expose` goes at the top of an api.ctx, outside every namespace: it re-exports a module's api, whatever namespaces it declares" }
                     }
                 }
+                // A file's `use`s are resolved once every declaration is named (resolve_uses).
+                using => {}
                 space{ name, decls = inner } => {
+                    // std's namespace is std's files' alone, so `std::` always names std (spec
+                    // §10, `use`): another `namespace std`, here or nested, is an error, and
+                    // what it holds is declared nowhere.
+                    if slice::eq_bytes{ a = name.text, b = "std" } and @as(usize, file) >= c.std_files {
+                        error{ &c, at = name.span, msg = "only std's files declare a namespace `std`, so that `std::` always names std: name this one otherwise" }
+                        i = i + 1
+                        continue
+                    }
                     // A namespace already declared in this scope, in this file or another, is
                     // the same one (§10): its declarations join it.
                     let mut child = NONE
                     if name.text.len > 0 and map::get{ m = get_space{ c, ns }.paths, key = name.text } is space{ ns = known } { child = known }
                     if child == NONE {
                         child = space{ &c, name = name.text, parent = ns }
+                        list::at{ list = c.spaces, i = child }.at = name.span
                         add_name{ &c, ns, values = false, name, e = Entry::space{ ns = child }, at = x.span }
                     }
+                    if ns == ROOT and slice::eq_bytes{ a = name.text, b = "std" } { c.std_ns = child }
                     try! map::put{ m = &c.space_of, key = key{ file, id = x.id }, value = child }
                     collect{ &c, file, decls = inner, ns = child }
                 }
@@ -1155,6 +1211,7 @@ namespace check {
             name, qual, parent,
             paths = map::new([]u8, Entry){ realloc = arena::alloc, heap = c.heap, hash = map::hash_bytes, eq = slice::eq_bytes },
             values = map::new([]u8, Entry){ realloc = arena::alloc, heap = c.heap, hash = map::hash_bytes, eq = slice::eq_bytes },
+            at = nowhere{},
         }
         try! list::push{ list = &c.spaces, item }
         return ns
@@ -1245,7 +1302,7 @@ namespace check {
             push{ xs = &args, n = types::intern{ s = &c.ty, t = types::Type::param{ decl = d, index = @as(u32, i) } } }
             i = i + 1
         }
-        return Scope{ ns = x.ns, owner = d, names = x.tparams, args = list::items{ list = args }, from = x.module }
+        return Scope{ ns = x.ns, owner = d, names = x.tparams, args = list::items{ list = args }, from = x.module, file = x.syn.span.file }
     }
 
     fn resolve_struct { mut c: Checker, d: u32 } {
@@ -1712,7 +1769,7 @@ namespace check {
     // The base type, and each variant's value: the one given, or one more than the last.
     fn resolve_enum { mut c: Checker, d: u32 } {
         let x = get_decl{ c, d }
-        let empty = Scope{ ns = x.ns, owner = NONE, names = no_names{}, args = slice::empty(Id){}, from = x.module }
+        let empty = Scope{ ns = x.ns, owner = NONE, names = no_names{}, args = slice::empty(Id){}, from = x.module, file = x.syn.span.file }
         let mut values = list::new(i64){ realloc = arena::alloc, heap = c.heap }
         if x.syn.k is enumeration{ base, variants } {
             let mut t = rtype{ &c, te = base, sc = empty, allow_bound = false }
@@ -1779,7 +1836,7 @@ namespace check {
     fn resolve_const { mut c: Checker, d: u32 } {
         let x = get_decl{ c, d }
         if x.syn.k is constant{ ty, value } {
-            let empty = Scope{ ns = x.ns, owner = NONE, names = no_names{}, args = slice::empty(Id){}, from = x.module }
+            let empty = Scope{ ns = x.ns, owner = NONE, names = no_names{}, args = slice::empty(Id){}, from = x.module, file = x.syn.span.file }
             let mut t = sized_type{ &c, te = ty, init = value, sc = empty, allow_bound = false }
             if holds_fail{ &c, t, depth = 0 } {
                 error{ &c, at = ty.span, msg = "a const can't hold a `!T` or an error" }
@@ -2072,9 +2129,10 @@ namespace check {
         return NONE
     }
 
-    // The declaration std's top level has as `name`, such as the capability `Build`, or NONE.
+    // The declaration std's top level has as `name`, such as the capability `std::Build`, or NONE.
     fn std_decl_top { c: Checker, name: []u8 } -> u32 {
-        let decl{ i } = map::get{ m = get_space{ c, ns = STD }.paths, key = name } else { return NONE }
+        if c.std_ns == NONE { return NONE }
+        let decl{ i } = map::get{ m = get_space{ c, ns = c.std_ns }.paths, key = name } else { return NONE }
         return i
     }
 
@@ -2087,7 +2145,7 @@ namespace check {
     fn compiler_attributes { mut c: Checker } {
         let mut f: usize = 0
         while f < c.files.len {
-            compiler_attr_list{ &c, file = @as(u32, f), decls = c.files[f].tree.decls, ns = if f < c.std_files { STD } else { ROOT } }
+            compiler_attr_list{ &c, file = @as(u32, f), decls = c.files[f].tree.decls, ns = ROOT }
             f = f + 1
         }
     }
@@ -2196,9 +2254,9 @@ namespace check {
         let path{ segs } = callee.k else { return null }
         if segs.len != 1 or segs[0].targs != null { return null }
         let from = module_at{ c, at = a.span }
-        let mut found = lookup_path{ c, ns, name = segs[0].name.text, from }
+        let mut found = lookup_path{ c, ns, name = segs[0].name.text, from, file = a.span.file }
         // A namespace is never an attribute: `#test` beside std's namespace `test`.
-        if found is space { found = lookup_path{ c, ns = UNIVERSE, name = segs[0].name.text, from } }
+        if found is space { found = lookup_path{ c, ns = UNIVERSE, name = segs[0].name.text, from, file = NO_FILE } }
         let attr{ a = which } = found else { return null }
         return which
     }
@@ -2208,7 +2266,7 @@ namespace check {
     fn use_attr { mut c: Checker, a: syntax::Attr, which: Attribute } {
         let braced{ callee, items } = a.value.k else { return }
         let path{ segs } = callee.k else { return }
-        use{ &c, n = segs[0].name, r = Ref::attr{ a = which } }
+        record_ref{ &c, n = segs[0].name, r = Ref::attr{ a = which } }
         // `#test{ panics = "text" }` and the C attributes take fields (test_attr, c_fields).
         if items.len > 0 and not takes_fields{ a = which } {
             errorf{ &c, at = items[0].span, msg = @fmt("`{}` takes no fields", str{ s = segs[0].name.text }) }
@@ -3303,9 +3361,12 @@ namespace check {
     }
 
     // Whether code in namespace `from` can name what namespace ns holds (§10, Name lookup): ns
-    // is `from` or around it, or a named namespace in one that is, as `a::b::` names it. The
-    // program's top level has no name, so std's code names none of the program's declarations.
+    // is `from` or around it, or a named namespace in one that is, as `a::b::` names it. What
+    // it decides is which conversions and writers code sees (§13, Formatting; §18, Literal
+    // conversions), and std's code sees std's alone: the program around std doesn't change
+    // what std's own code does.
     fn reaches { c: Checker, from: u32, ns: u32 } -> bool {
+        if c.std_ns != NONE and encloses{ c, outer = c.std_ns, inner = from } and not encloses{ c, outer = c.std_ns, inner = ns } { return false }
         let mut n = ns
         while n != NONE {
             if encloses{ c, outer = n, inner = from } { return true }
@@ -3374,7 +3435,7 @@ namespace check {
     fn attributes { mut c: Checker } {
         let mut f: usize = 0
         while f < c.files.len {
-            attribute_list{ &c, file = @as(u32, f), decls = c.files[f].tree.decls, ns = if f < c.std_files { STD } else { ROOT } }
+            attribute_list{ &c, file = @as(u32, f), decls = c.files[f].tree.decls, ns = ROOT }
             f = f + 1
         }
     }
@@ -3637,7 +3698,7 @@ namespace check {
 
     // An attribute's value: a const literal of a struct (§14), or null after reporting why not.
     fn attribute { mut c: Checker, a: syntax::Attr, ns: u32 } -> ?Val {
-        begin_body{ &c, sc = Scope{ ns, owner = NONE, names = no_names{}, args = slice::empty(Id){}, from = module_at{ c, at = a.span } }, ret = types::VOID }
+        begin_body{ &c, sc = Scope{ ns, owner = NONE, names = no_names{}, args = slice::empty(Id){}, from = module_at{ c, at = a.span }, file = a.span.file }, ret = types::VOID }
         let before = c.diags.errors
         c.in_attr = true
         let t = expr{ &c, e = a.value, exp = types::NO_TYPE }
@@ -3895,16 +3956,18 @@ namespace check {
         }
     }
 
-    // The declaration std's namespace `space` has as `name`, or NONE.
+    // The declaration std's namespace `space` has as `name`, `std::io::Stderr`, or NONE.
     fn std_decl { c: Checker, space: []u8, name: []u8 } -> u32 {
-        let space{ ns } = map::get{ m = get_space{ c, ns = STD }.paths, key = space } else { return NONE }
+        if c.std_ns == NONE { return NONE }
+        let space{ ns } = map::get{ m = get_space{ c, ns = c.std_ns }.paths, key = space } else { return NONE }
         let decl{ i } = map::get{ m = get_space{ c, ns }.paths, key = name } else { return NONE }
         return i
     }
 
-    // The fn std's namespace `space` has as `name`, or NONE.
+    // The fn std's namespace `space` has as `name`, `std::test::check`, or NONE.
     fn std_fn { c: Checker, space: []u8, name: []u8 } -> u32 {
-        let space{ ns } = map::get{ m = get_space{ c, ns = STD }.paths, key = space } else { return NONE }
+        if c.std_ns == NONE { return NONE }
+        let space{ ns } = map::get{ m = get_space{ c, ns = c.std_ns }.paths, key = space } else { return NONE }
         let decl{ i } = map::get{ m = get_space{ c, ns }.values, key = name } else { return NONE }
         return i
     }
@@ -4056,7 +4119,7 @@ namespace check {
                 k = k + 1
             }
         }
-        let mut e = lookup_path{ c, ns = sc.ns, name = segs[0].name.text, from = sc.from } ifnull { return false }
+        let mut e = lookup_path{ c, ns = sc.ns, name = segs[0].name.text, from = sc.from, file = segs[0].name.span.file } ifnull { return false }
         let mut i: usize = 1
         while i < segs.len {
             let space{ ns } = e else { return false }
@@ -4070,10 +4133,12 @@ namespace check {
     fn error_named { mut c: Checker, segs: []syntax::Seg, sc: Scope } -> u32 {
         let last = segs[segs.len - 1]
         let mut found: ?Entry = null
+        let mut head: ?Entry = null
         if segs.len == 1 {
-            found = lookup_value{ c, ns = sc.ns, name = last.name.text, from = sc.from }
+            found = lookup_value{ c, ns = sc.ns, name = last.name.text, from = sc.from, file = last.name.span.file }
         } else {
-            let mut e = lookup_path{ c, ns = sc.ns, name = segs[0].name.text, from = sc.from } ifnull { return NONE }
+            let mut e = lookup_path{ c, ns = sc.ns, name = segs[0].name.text, from = sc.from, file = segs[0].name.span.file } ifnull { return NONE }
+            head = e
             let mut i: usize = 1
             while i < segs.len {
                 let space{ ns } = e else { return NONE }
@@ -4087,6 +4152,7 @@ namespace check {
         }
         let f = found
         if f is decl{ i } and get_decl{ c, d = i }.kind == Kind::fault {
+            if let h = head { refer{ &c, n = segs[0].name, e = h } }
             refer{ &c, n = last.name, e = f }
             return i
         }
@@ -4124,7 +4190,7 @@ namespace check {
             let mut k: usize = 0
             while k < sc.names.len {
                 if slice::eq_bytes{ a = sc.names[k].text, b = s0.name.text } {
-                    use{ &c, n = s0.name, r = Ref::param{ decl = sc.owner, index = @as(u32, k) } }
+                    record_ref{ &c, n = s0.name, r = Ref::param{ decl = sc.owner, index = @as(u32, k) } }
                     if s0.targs != null {
                         errorf{ &c, at = s0.name.span, msg = @fmt("generic parameter `{}` takes no type arguments", str{ s = s0.name.text }) }
                         return types::ERROR
@@ -4134,7 +4200,7 @@ namespace check {
                 k = k + 1
             }
         }
-        let first = lookup_path{ c, ns = sc.ns, name = s0.name.text, from = sc.from }
+        let first = lookup_path{ c, ns = sc.ns, name = s0.name.text, from = sc.from, file = s0.name.span.file }
         if first == null {
             if segs.len == 1 and is_infer{ segs } {
                 error{ &c, at = s0.name.span, msg = "`_` is a type only as the type argument of @as, @trunc or @cast, where it is the type expected" }
@@ -4198,6 +4264,7 @@ namespace check {
     // into it (count_lacks). A name alone may be a different mistake at each place, and each
     // is reported.
     fn unknown { mut c: Checker, n: syntax::Name, qualified: bool } {
+        note_std_miss{ &c, n }
         if not qualified {
             if foreign_type{ &c, n } { return }
             errorf{ &c, at = n.span, msg = @fmt("unknown type or namespace `{}`", str{ s = n.text }) }
@@ -4319,7 +4386,7 @@ namespace check {
                         push{ xs = &c.alias_stack, n = i }
                         let mut t = types::ERROR
                         if x.syn.k is alias{ ty, distinct } {
-                            t = rtype{ &c, te = ty, sc = Scope{ ns = x.ns, owner = i, names = x.tparams, args = xs, from = x.module }, allow_bound }
+                            t = rtype{ &c, te = ty, sc = Scope{ ns = x.ns, owner = i, names = x.tparams, args = xs, from = x.module, file = x.syn.span.file }, allow_bound }
                             // A distinct type (§12) is a type of its own, of t's representation.
                             if distinct and t != types::ERROR { t = types::distinct{ s = &c.ty, decl = i, args = xs, base = t } }
                         }
@@ -4482,9 +4549,9 @@ namespace check {
         let mut found: ?Entry = null
         let from = module_at{ c, at = last.name.span }
         if segs.len == 1 {
-            found = lookup_value{ c, ns, name = last.name.text, from }
+            found = lookup_value{ c, ns, name = last.name.text, from, file = last.name.span.file }
         } else {
-            let first = lookup_path{ c, ns, name = segs[0].name.text, from }
+            let first = lookup_path{ c, ns, name = segs[0].name.text, from, file = segs[0].name.span.file }
             if first == null {
                 unknown{ &c, n = segs[0].name, qualified = true }
                 return null
@@ -4498,7 +4565,10 @@ namespace check {
             if p is space{ ns = n } { found = member{ c, ns = n, values = true, name = last.name.text, from } }
         }
         if found is decl{ i } and get_decl{ c, d = i }.kind == Kind::constant {
-            use{ &c, n = last.name, r = Ref::decl{ i } }
+            if segs.len > 1 {
+                if let first = lookup_path{ c, ns, name = segs[0].name.text, from, file = segs[0].name.span.file } { refer{ &c, n = segs[0].name, e = first } }
+            }
+            record_ref{ &c, n = last.name, r = Ref::decl{ i } }
             return i
         }
         return NONE
@@ -4507,21 +4577,41 @@ namespace check {
     // ---- lookup
 
     // A namespace or type, from namespace ns outward, as code inside module `from` sees it
-    // (spec §10, Modules): the first declaration of the name it sees, or if it sees none, the
-    // first it doesn't, whose use is an error that names the boundary (use).
-    fn lookup_path { c: Checker, ns: u32, name: []u8, from: u32 } -> ?Entry {
-        return lookup{ c, ns, values = false, name, from }
+    // (spec §10, Modules), in file `file`, whose `use`s give it names (spec §10, `use`): the
+    // first declaration of the name it sees, or if it sees none, the first it doesn't, whose
+    // use is an error that names the boundary (record_ref).
+    fn lookup_path { c: Checker, ns: u32, name: []u8, from: u32, file: u32 } -> ?Entry {
+        return lookup{ c, ns, values = false, name, from, file }
     }
 
     // A function or const, from namespace ns outward, as lookup_path finds a path.
-    fn lookup_value { c: Checker, ns: u32, name: []u8, from: u32 } -> ?Entry {
-        return lookup{ c, ns, values = true, name, from }
+    fn lookup_value { c: Checker, ns: u32, name: []u8, from: u32, file: u32 } -> ?Entry {
+        return lookup{ c, ns, values = true, name, from, file }
     }
 
-    fn lookup { c: Checker, ns: u32, values: bool, name: []u8, from: u32 } -> ?Entry {
+    // The file's `use`s are a scope between its namespaces and the top level (spec §10, Name
+    // lookup, rule 3).
+    fn lookup { c: Checker, ns: u32, values: bool, name: []u8, from: u32, file: u32 } -> ?Entry {
         let mut hidden: ?Entry = null
         let mut n = ns
         while n != NONE {
+            if n == ROOT {
+                let k = use_index{ c, file, name }
+                if k != NONE {
+                    let u = list::items{ list = c.use_names }[k]
+                    let e = if values { u.values } else { u.paths }
+                    if e != null { return e }
+                }
+                // std's code finds the compiler's names (the universe) before the program's
+                // top level, so that a program's `cstr` or `u8` doesn't change what std's
+                // own code means; past std, it finds the top level's, as std/build finds
+                // ctxc's `syntax` in a build program.
+                if ns != ROOT and c.std_ns != NONE and encloses{ c, outer = c.std_ns, inner = ns } {
+                    let u = get_space{ c, ns = UNIVERSE }
+                    let e = map::get{ m = if values { u.values } else { u.paths }, key = name }
+                    if e != null { return e }
+                }
+            }
             let sp = get_space{ c, ns = n }
             let e = map::get{ m = if values { sp.values } else { sp.paths }, key = name }
             if e != null {
@@ -4534,6 +4624,14 @@ namespace check {
         return hidden
     }
 
+    // The entry of file's `use`s, in use_names, that gives it `name`; NONE if none does.
+    fn use_index { c: Checker, file: u32, name: []u8 } -> u32 {
+        if file == NO_FILE or @as(usize, file) >= c.use_at.len { return NONE }
+        let m = c.use_at[file]
+        if m == NONE { return NONE }
+        return map::get{ m = list::items{ list = c.use_maps }[m], key = name } ifnull { return NONE }
+    }
+
     // Name in namespace ns's own table, its paths or its values, as code inside module `from`
     // sees it: as lookup_path finds one, but in ns alone, as `a::name` names it.
     fn member { c: Checker, ns: u32, values: bool, name: []u8, from: u32 } -> ?Entry {
@@ -4544,6 +4642,485 @@ namespace check {
         return e
     }
 
+    // ---- `use` (spec §10, `use`)
+
+    // Each file's `use`s, once every declaration is named and the modules' scopes are settled
+    // (settle_modules): what each entry's path names from the top level, and the name it gives
+    // its file, which no other `use` of the file gives, and no declaration of its kind has at
+    // the top level or in a namespace the file declares into (spec §10, `use`, rule 9).
+    fn resolve_uses { mut c: Checker } {
+        let at = try! alloc::make(u32, Heap){ realloc = arena::alloc, heap = c.heap, count = c.files.len }
+        for &x in at { x = NONE }
+        c.use_at = at
+        for f at i in c.files {
+            let file = @as(u32, i)
+            let first = c.use_names.len
+            for x in f.tree.decls {
+                let using{ base, entries } = x.k else { continue }
+                for e at k in entries { add_use{ &c, file, x, base, e, index = k } }
+            }
+            if c.use_names.len == first { continue }
+            let into = declared_into{ c, file }
+            let mut k = first
+            while k < c.use_names.len {
+                use_collision{ &c, k = @as(u32, k), first, into }
+                k = k + 1
+            }
+        }
+    }
+
+    // Entry e of `use` x, in file, under the `use`'s base: resolved, and named in the file's
+    // table, unless a name of its path is missing, which the parser reported.
+    fn add_use { mut c: Checker, file: u32, x: syntax::Decl, base: []syntax::Name, e: syntax::UseEntry, index: usize } {
+        let mut all = list::new(syntax::Name){ realloc = arena::alloc, heap = c.heap }
+        for n in base { try! list::push{ list = &all, item = n } }
+        for n in e.path { try! list::push{ list = &all, item = n } }
+        let names = list::items{ list = all }
+        for n in names { if n.text.len == 0 { return } }
+        let mut given = names[names.len - 1]
+        if let a = e.alias {
+            if a.text.len == 0 { return }
+            given = a
+        }
+        let mut b = message{ c }
+        for n at i in names {
+            if i > 0 { try! utf8::push{ &b, s = "::" } }
+            try! utf8::push_bytes{ &b, s = n.text }
+        }
+        let path = utf8::view{ b }.bytes
+        // From the top level, through namespaces: a full path, wherever the `use` is (rule 1).
+        let from = c.files[file].module
+        let mut ns = ROOT
+        let mut paths: ?Entry = null
+        let mut values: ?Entry = null
+        let mut ok = true
+        for n at i in names {
+            let last = i + 1 == names.len
+            let p = member{ c, ns, values = false, name = n.text, from }
+            if last {
+                paths = p
+                values = member{ c, ns, values = true, name = n.text, from }
+                if paths == null and values == null {
+                    if ns == ROOT {
+                        errorf{ &c, at = n.span, msg = @fmt("`use {}`: nothing at the top level is named `{}`; a `use`'s path starts at the top level, as `std::io` does", str{ s = path }, str{ s = n.text }) }
+                    } else {
+                        errorf{ &c, at = n.span, msg = @fmt("`use {}`: namespace `{}` has nothing named `{}`", str{ s = path }, str{ s = get_space{ c, ns }.qual }, str{ s = n.text }) }
+                    }
+                    ok = false
+                }
+                // What the path gives: its path, else its value, for the side table.
+                if let pe = paths {
+                    refer_in_use{ &c, n, e = pe }
+                    if let ve = values { if ve is decl{ i = d } { hidden_use{ &c, n, d } } }
+                } else if let ve = values {
+                    refer_in_use{ &c, n, e = ve }
+                }
+                break
+            }
+            let got = p ifnull {
+                if ns == ROOT {
+                    errorf{ &c, at = n.span, msg = @fmt("`use {}`: nothing at the top level is named `{}`; a `use`'s path starts at the top level, as `std::io` does", str{ s = path }, str{ s = n.text }) }
+                } else {
+                    errorf{ &c, at = n.span, msg = @fmt("`use {}`: namespace `{}` has nothing named `{}`", str{ s = path }, str{ s = get_space{ c, ns }.qual }, str{ s = n.text }) }
+                }
+                ok = false
+                break
+            }
+            refer_in_use{ &c, n, e = got }
+            let space{ ns = inner } = got else {
+                // A variant isn't a `use`'s target (rule 5): its type is.
+                let mut variants = false
+                if got is decl{ i = d } {
+                    let k = get_decl{ c, d }.kind
+                    variants = (k == Kind::sum or k == Kind::enumeration) and i + 2 == names.len
+                }
+                let mut head = message{ c }
+                for m at j in names[..i + 1] {
+                    if j > 0 { try! utf8::push{ b = &head, s = "::" } }
+                    try! utf8::push_bytes{ b = &head, s = m.text }
+                }
+                let typ = str{ s = utf8::view{ b = head }.bytes }
+                if variants {
+                    errorf{ &c, at = names[i + 1].span, msg = @fmt("a variant isn't a `use`'s target: `use {}`, and write `{}::{}`", typ, str{ s = n.text }, str{ s = names[i + 1].text }) }
+                } else {
+                    errorf{ &c, at = n.span, msg = @fmt("`use {}`: `{}` is not a namespace", str{ s = path }, typ) }
+                }
+                ok = false
+                break
+            }
+            ns = inner
+        }
+        let u = UseName{ file, name = given.text, at = e.span, path, alias = e.alias != null, paths = if ok { paths } else { null }, values = if ok { values } else { null }, used = false, decl = x, index }
+        let k = @as(u32, c.use_names.len)
+        try! list::push{ list = &c.use_names, item = u }
+        if c.use_at[file] == NONE {
+            c.use_at[file] = @as(u32, c.use_maps.len)
+            try! list::push{ list = &c.use_maps, item = map::new([]u8, u32){ realloc = arena::alloc, heap = c.heap, hash = map::hash_bytes, eq = slice::eq_bytes } }
+        }
+        let m = list::at{ list = c.use_maps, i = c.use_at[file] }
+        if not map::has{ m = m.*, key = given.text } { try! map::put{ m, key = given.text, value = k } }
+    }
+
+    // The namespaces file declares into: those its `namespace` declarations open, at any depth.
+    fn declared_into { c: Checker, file: u32 } -> []u32 {
+        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        spaces_in{ c, file, decls = c.files[file].tree.decls, &out }
+        return list::items{ list = out }
+    }
+
+    fn spaces_in { c: Checker, file: u32, decls: []syntax::Decl, mut out: list::List(u32, Heap) } {
+        for x in decls {
+            let space{ decls = inner } = x.k else { continue }
+            let ns = map::get{ m = c.space_of, key = key{ file, id = x.id } } ifnull { continue }
+            try! list::push{ list = &out, item = ns }
+            spaces_in{ c, file, decls = inner, &out }
+        }
+    }
+
+    // Whether entry k of use_names, the file's from `first` on, gives a name another of the
+    // file's `use`s gives, or a declaration of its kind has at the top level or in a
+    // namespace in `into`: an error that names both and says how to rename it (Names that
+    // collide, rule 1).
+    fn use_collision { mut c: Checker, k: u32, first: usize, into: []u32 } {
+        let u = list::items{ list = c.use_names }[k]
+        if u.paths == null and u.values == null { return }
+        let mut j = first
+        while j < @as(usize, k) {
+            let v = list::items{ list = c.use_names }[j]
+            j = j + 1
+            if (v.paths != null or v.values != null) and slice::eq_bytes{ a = v.name, b = u.name } {
+                let mut what = message{ c }
+                try! @fmt(&what, "use {} ({})", str{ s = v.path }, str{ s = place_text{ c, at = v.at } })
+                use_clash{ &c, u, what = utf8::view{ b = what } }
+                return
+            }
+        }
+        let from = c.files[u.file].module
+        let mut k2: usize = 0
+        while k2 <= into.len {
+            let ns = if k2 == into.len { ROOT } else { into[k2] }
+            k2 = k2 + 1
+            let sp = get_space{ c, ns }
+            let mut found: ?Entry = null
+            if u.paths != null { found = seen_entry{ c, e = map::get{ m = sp.paths, key = u.name }, from } }
+            if found == null and u.values != null { found = seen_entry{ c, e = map::get{ m = sp.values, key = u.name }, from } }
+            let e = found ifnull { continue }
+            let mut what = message{ c }
+            match e {
+                space{ ns = s } => { try! @fmt(&what, "namespace {} ({})", str{ s = get_space{ c, ns = s }.qual }, str{ s = place_text{ c, at = get_space{ c, ns = s }.at } }) }
+                decl{ i } => {
+                    let x = get_decl{ c, d = i }
+                    try! @fmt(&what, "{} {} ({})", str{ s = decl_word{ c, d = i } }, str{ s = x.qual }, str{ s = place_text{ c, at = x.name.span } })
+                }
+                else => { continue }
+            }
+            use_clash{ &c, u, what = utf8::view{ b = what } }
+            return
+        }
+    }
+
+    // The error of `use` entry u, whose name `what` has too, with `as` and another name as its
+    // fix, for a person to choose.
+    fn use_clash { mut c: Checker, u: UseName, what: utf8::String } {
+        let mut other = message{ c }
+        let mut cut = u.path.len
+        while cut > 0 and u.path[cut - 1] != ':' { cut = cut - 1 }
+        let before = if cut >= 2 { u.path[..cut - 2] } else { u.path[..0] }
+        let mut parent = before.len
+        while parent > 0 and before[parent - 1] != ':' { parent = parent - 1 }
+        if before.len > 0 {
+            try! @fmt(&other, "{}_{}", str{ s = before[parent..] }, str{ s = u.path[cut..] })
+        } else {
+            try! @fmt(&other, "{}_", str{ s = u.path[cut..] })
+        }
+        let alt = utf8::view{ b = other }
+        let mut text = message{ c }
+        try! @fmt(&text, "{} as {}", str{ s = entry_text{ c, u } }, alt)
+        suggest_at{ &c, at = u.at, text = utf8::view{ b = text }.bytes, msg = "give it another name" }
+        errorf{ &c, at = u.at, msg = @fmt("use {} gives the name {}, which {} has; rename it: use {} as {}", str{ s = u.path }, str{ s = u.name }, what, str{ s = u.path }, alt) }
+    }
+
+    // Entry u's path as its `use` writes it, without `as`: the entry's own names in a group.
+    fn entry_text { c: Checker, u: UseName } -> []u8 {
+        let using{ entries } = u.decl.k else { return u.path }
+        let e = entries[u.index]
+        return c.files[u.file].text[e.path[0].span.start..e.path[e.path.len - 1].span.end]
+    }
+
+    // What declaration d is, in a message: `fn`, `struct`, `capability` and the rest.
+    fn decl_word { c: Checker, d: u32 } -> []u8 {
+        let x = get_decl{ c, d }
+        match x.kind {
+            func => { return "fn" }
+            external => { return "extern fn" }
+            record => { return if x.syn.k is record{ untagged } and untagged { "extern union" } else { "struct" } }
+            sum => { return "union" }
+            enumeration => { return "enum" }
+            alias => { return "type" }
+            constant => { return "const" }
+            cap => { return "capability" }
+            fault => { return "error" }
+        }
+    }
+
+    // `FILE:LINE:COL` of at, as messages name a place.
+    fn place_text { c: Checker, at: source::Span } -> []u8 {
+        if at.file == NO_FILE or @as(usize, at.file) >= c.files.len { return "" }
+        let f = c.files[at.file]
+        let p = source::position{ text = f.text, lines = f.lines, offset = at.start }
+        let mut b = message{ c }
+        try! @fmt(&b, "{}:{}:{}", str{ s = f.name }, p.line, p.col)
+        return utf8::view{ b }.bytes
+    }
+
+    // A `use` that nothing in its file named through (spec §10, `use`, rule 11): an error,
+    // with its removal as the fix. Not in a file with another error, where what wasn't parsed
+    // or checked may be what named it: an unused `use` is reported once its file has none.
+    fn unused_uses { mut c: Checker } {
+        if c.use_names.len == 0 { return }
+        let erred = try! alloc::make(bool, Heap){ realloc = arena::alloc, heap = c.heap, count = c.files.len }
+        for d in diag::items{ diags = c.diags.* } {
+            if d.severity is error and d.span.file != NO_FILE and @as(usize, d.span.file) < erred.len { erred[d.span.file] = true }
+        }
+        for u in list::items{ list = c.use_names } {
+            if u.used or (u.paths == null and u.values == null) or erred[u.file] { continue }
+            let edit = use_removal{ c, u }
+            let whole = edit.start <= u.decl.span.start and edit.end >= u.decl.span.end
+            fix_at{ &c, at = edit, text = "", msg = if whole { "remove the `use`" } else { "remove the entry" } }
+            errorf{ &c, at = u.at, msg = @fmt("nothing in this file names `{}`, which `use {}` gives it: remove it", str{ s = u.name }, str{ s = u.path }) }
+        }
+    }
+
+    // What removing entry u of its `use` deletes: the whole line of a `use` that isn't a group,
+    // or whose entries are all unused; else the entry, and the `, ` that joins it to the next
+    // one, or to the one before for the last.
+    fn use_removal { c: Checker, u: UseName } -> source::Span {
+        let text = c.files[u.file].text
+        let using{ entries } = u.decl.k else { return u.at }
+        let mut all = true
+        for v in list::items{ list = c.use_names } {
+            if v.file == u.file and v.decl.id == u.decl.id and v.used { all = false }
+        }
+        if entries.len == 1 or all {
+            let mut start: usize = u.decl.span.start
+            while start > 0 and text[start - 1] != '\n' { start = start - 1 }
+            let mut end: usize = u.decl.span.end
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            if end < text.len { end = end + 1 }
+            // The file's last `use`, when none of its `use`s is used: the blank line after it
+            // goes too, which separated the `use`s from the rest.
+            let mut last = true
+            let mut none = true
+            for v in list::items{ list = c.use_names } {
+                if v.file != u.file { continue }
+                if v.used { none = false }
+                if v.decl.span.start > u.decl.span.start { last = false }
+            }
+            if last and none {
+                let mut k = end
+                while k < text.len and (text[k] == ' ' or text[k] == '\t' or text[k] == '\r') { k = k + 1 }
+                if k < text.len and text[k] == '\n' { end = k + 1 }
+            }
+            return source::Span{ file = u.file, start = @as(u32, start), end = @as(u32, end) }
+        }
+        if u.index + 1 < entries.len { return source::Span{ file = u.file, start = u.at.start, end = entries[u.index + 1].span.start } }
+        return source::Span{ file = u.file, start = entries[u.index - 1].span.end, end = u.at.end }
+    }
+
+    // A name n written alone that nothing the file sees declares (spec §10, Name lookup): if
+    // it is one of std's top-level names and the file is outside std, it is noted, so that
+    // its error gets the `use` that names it (offer_std_uses).
+    fn note_std_miss { mut c: Checker, n: syntax::Name } {
+        let file = n.span.file
+        if c.std_ns == NONE or file == NO_FILE or @as(usize, file) < c.std_files or @as(usize, file) >= c.files.len { return }
+        let sp = get_space{ c, ns = c.std_ns }
+        if not map::has{ m = sp.paths, key = n.text } and not map::has{ m = sp.values, key = n.text } { return }
+        try! list::push{ list = &c.misses, item = Miss{ file, at = n.span.start, name = n.text } }
+    }
+
+    // The errors of std's names that files wrote alone without a `use` (note_std_miss): each
+    // says what std's is, and has as its fix the `use` of all such names its file wrote
+    // (std_use_edit), one edit for the file, which `ctxc check --fix` applies once. A name that
+    // the top level or a namespace the file declares into has too would collide with its `use`
+    // (spec §10, `use`, rule 9): its error says to write the whole path, and has no fix.
+    fn offer_std_uses { mut c: Checker } {
+        let ms = list::items{ list = c.misses }
+        if ms.len == 0 { return }
+        let done = try! alloc::make(bool, Heap){ realloc = arena::alloc, heap = c.heap, count = ms.len }
+        for m at i in ms {
+            if done[i] { continue }
+            let into = declared_into{ c, file = m.file }
+            // The file's errors at its misses, and the names among them a `use` can give.
+            let mut at = list::new(usize){ realloc = arena::alloc, heap = c.heap }
+            let mut names = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+            for x at k in ms {
+                if k < i or done[k] or x.file != m.file { continue }
+                done[k] = true
+                let d = error_at{ c, file = x.file, start = x.at } ifnull { continue }
+                let mut had = false
+                for y in list::items{ list = at } { if y == d { had = true } }
+                if had { continue }
+                try! list::push{ list = &at, item = d }
+                if not declares_path{ c, into, name = x.name } { try! list::push{ list = &names, item = x.name } }
+            }
+            if at.len == 0 { continue }
+            let mut fixes = slice::empty(diag::Fix){}
+            if names.len > 0 {
+                let edits = try! alloc::make(diag::Edit, Heap){ realloc = arena::alloc, heap = c.heap, count = 1 }
+                edits[0] = std_use_edit{ c, file = m.file, names = list::items{ list = names } }
+                let mut what = message{ c }
+                try! utf8::push{ b = &what, s = "give the file a `use` of what it names of std's: " }
+                for n at k in sorted_names{ c, xs = list::items{ list = names } } {
+                    if k > 0 { try! utf8::push{ b = &what, s = ", " } }
+                    try! utf8::push_bytes{ b = &what, s = n }
+                }
+                let one = try! alloc::make(diag::Fix, Heap){ realloc = arena::alloc, heap = c.heap, count = 1 }
+                one[0] = diag::Fix{ safe = true, msg = utf8::view{ b = what }, edits }
+                fixes = one
+            }
+            for k in list::items{ list = at } {
+                let d = list::at{ list = c.diags.items, i = k }
+                let name = c.files[d.span.file].text[d.span.start..d.span.end]
+                let mut b = message{ c }
+                if declares_path{ c, into, name } {
+                    try! @fmt(&b, "{}: std's is `std::{}`, which this file names in full: a namespace it declares into has a `{}` of its own", d.msg, str{ s = name }, str{ s = name })
+                } else {
+                    try! @fmt(&b, "{}: std's is `std::{}`, which `use std::{}` names `{}` in this file", d.msg, str{ s = name }, str{ s = name }, str{ s = name })
+                    let mut all = list::new(diag::Fix){ realloc = arena::alloc, heap = c.heap }
+                    for f in d.fixes { try! list::push{ list = &all, item = f } }
+                    for f in fixes { try! list::push{ list = &all, item = f } }
+                    d.fixes = list::items{ list = all }
+                }
+                d.msg = utf8::view{ b }
+                // Not a namespace the program lacks, which the driver would look for in its files.
+                d.lacks = ""
+            }
+        }
+    }
+
+    // The index in c.diags of the error at file's offset start, if there is one.
+    fn error_at { c: Checker, file: u32, start: u32 } -> ?usize {
+        for d at k in diag::items{ diags = c.diags.* } {
+            if d.severity is error and d.span.file == file and d.span.start == start { return k }
+        }
+        return null
+    }
+
+    // Whether the top level, or a namespace in `into`, declares a path `name`.
+    fn declares_path { c: Checker, into: []u32, name: []u8 } -> bool {
+        if map::has{ m = get_space{ c, ns = ROOT }.paths, key = name } { return true }
+        for ns in into {
+            if map::has{ m = get_space{ c, ns }.paths, key = name } { return true }
+        }
+        return false
+    }
+
+    // names, sorted by their bytes, each once.
+    fn sorted_names { c: Checker, xs: [][]u8 } -> [][]u8 {
+        let mut out = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+        for x in xs {
+            let mut had = false
+            for y in list::items{ list = out } { if slice::eq_bytes{ a = x, b = y } { had = true } }
+            if had { continue }
+            let mut at = out.len
+            try! list::push{ list = &out, item = x }
+            let ys = list::items{ list = out }
+            while at > 0 and bytes_before{ a = x, b = ys[at - 1] } {
+                ys[at] = ys[at - 1]
+                at = at - 1
+            }
+            ys[at] = x
+        }
+        return list::items{ list = out }
+    }
+
+    // The edit that gives file a `use` of names, std's top-level names: an entry of each added
+    // to its `use std::{...}` group, or to its first `use std::NAME`, which becomes a group; or
+    // else a line `use std::{A, b}` (`use std::A` for one), before its first `use`, or before
+    // its first declaration and the comment lines just above it.
+    fn std_use_edit { c: Checker, file: u32, names: [][]u8 } -> diag::Edit {
+        let text = c.files[file].text
+        let ns = sorted_names{ c, xs = names }
+        let mut list_text = message{ c }
+        for n at k in ns {
+            if k > 0 { try! utf8::push{ b = &list_text, s = ", " } }
+            try! utf8::push_bytes{ b = &list_text, s = n }
+        }
+        let joined_names = utf8::view{ b = list_text }.bytes
+        let decls = c.files[file].tree.decls
+        // A group under `std`: its entries gain the names.
+        for x in decls {
+            let using{ base, entries, group } = x.k else { continue }
+            if group == null or base.len != 1 or not slice::eq_bytes{ a = base[0].text, b = "std" } or entries.len == 0 { continue }
+            let at = entries[entries.len - 1].span.end
+            let mut b = message{ c }
+            try! @fmt(&b, ", {}", str{ s = joined_names })
+            return diag::Edit{ span = source::Span{ file, start = at, end = at }, text = utf8::view{ b }.bytes }
+        }
+        // `use std::NAME`, which becomes `use std::{NAME, ...}`.
+        for x in decls {
+            let using{ entries, group } = x.k else { continue }
+            if group != null or entries.len != 1 { continue }
+            let e = entries[0]
+            if e.path.len != 2 or not slice::eq_bytes{ a = e.path[0].text, b = "std" } { continue }
+            let mut b = message{ c }
+            try! @fmt(&b, "std::{{{}, {}}}", str{ s = text[e.path[1].span.start..e.span.end] }, str{ s = joined_names })
+            return diag::Edit{ span = e.span, text = utf8::view{ b }.bytes }
+        }
+        let mut line = message{ c }
+        if ns.len == 1 { try! @fmt(&line, "use std::{}\n", str{ s = joined_names }) } else { try! @fmt(&line, "use std::{{{}}}\n", str{ s = joined_names }) }
+        // Before the first `use`.
+        for x in decls {
+            if x.k is using {
+                let at = line_start{ text, at = x.span.start }
+                return diag::Edit{ span = source::Span{ file, start = at, end = at }, text = utf8::view{ b = line }.bytes }
+            }
+        }
+        // Before the first declaration, and the comment lines just above it, its attributes'
+        // too, which say what it is; then a blank line. Those above a namespace say what the
+        // file is, and stay above the `use`, with a blank line between.
+        let mut first: u32 = @as(u32, text.len)
+        let mut space = false
+        if decls.len > 0 {
+            first = decls[0].span.start
+            for a in decls[0].attrs { if a.span.start < first { first = a.span.start } }
+            space = decls[0].k is space
+        }
+        let mut at = line_start{ text, at = first }
+        while at > 0 and not space {
+            let above = line_start{ text, at = at - 1 }
+            let mut k: usize = above
+            while k < text.len and (text[k] == ' ' or text[k] == '\t') { k = k + 1 }
+            if k + 1 < text.len and text[k] == '/' and text[k + 1] == '/' { at = above } else { break }
+        }
+        try! utf8::push{ b = &line, s = "\n" }
+        let mut put = utf8::view{ b = line }.bytes
+        if at > 0 {
+            let above = line_start{ text, at = at - 1 }
+            let mut k: usize = above
+            while k < @as(usize, at) and (text[k] == ' ' or text[k] == '\t' or text[k] == '\r' or text[k] == '\n') { k = k + 1 }
+            if k < @as(usize, at) { put = joined{ c, a = "\n", b = put } }
+        }
+        return diag::Edit{ span = source::Span{ file, start = at, end = at }, text = put }
+    }
+
+    // Whether bytes a sort before bytes b.
+    fn bytes_before { a: []u8, b: []u8 } -> bool {
+        let mut i: usize = 0
+        while i < a.len and i < b.len {
+            if a[i] != b[i] { return a[i] < b[i] }
+            i = i + 1
+        }
+        return a.len < b.len
+    }
+
+    // Where the line holding offset `at` of text starts.
+    fn line_start { text: []u8, at: u32 } -> u32 {
+        let mut k: usize = at
+        if k > text.len { k = text.len }
+        while k > 0 and text[k - 1] != '\n' { k = k - 1 }
+        return @as(u32, k)
+    }
     // ---- modules (spec §10, Modules)
 
     // Once the bodies' error sets are inferred, each api.ctx declaration: a half against what it
@@ -4648,7 +5225,7 @@ namespace check {
             return
         }
         if x.syn.k is opaque { return }
-        let sc = Scope{ ns = x.ns, owner = d, names = x.tparams, args = own_scope{ &c, d }.args, from = x.module }
+        let sc = Scope{ ns = x.ns, owner = d, names = x.tparams, args = own_scope{ &c, d }.args, from = x.module, file = x.syn.span.file }
         match x.syn.k {
             func{ params, ret, tsets } => {
                 let mut sets = tsets.len == y.tsets.len
@@ -5326,22 +5903,84 @@ namespace check {
     }
 
     // Records what name n refers to.
-    fn use { mut c: Checker, n: syntax::Name, r: Ref } {
+    fn record_ref { mut c: Checker, n: syntax::Name, r: Ref } {
         if n.id == NONE { return }
-        if r is decl{ i } { hidden_use{ &c, n, d = i } }
+        // A name through a `use` whose path is hidden has its error at the `use` (add_use).
+        if r is decl{ i } and not through_use{ c, n, r } { hidden_use{ &c, n, d = i } }
+        try! map::put{ m = &c.uses, key = key{ file = n.span.file, id = n.id }, value = r }
+        trace_use{ &c, n, r }
+    }
+
+    // Records what a name of a `use`'s path refers to: as record_ref does, but the `use`
+    // itself doesn't name anything through a `use` (trace_use).
+    fn refer_in_use { mut c: Checker, n: syntax::Name, e: Entry } {
+        if n.id == NONE { return }
+        let mut r = Ref::anyerr
+        match e {
+            space{ ns } => { r = Ref::space{ ns } }
+            decl{ i } => {
+                hidden_use{ &c, n, d = i }
+                r = Ref::decl{ i }
+            }
+            else => { return }
+        }
         try! map::put{ m = &c.uses, key = key{ file = n.span.file, id = n.id }, value = r }
     }
 
     fn refer { mut c: Checker, n: syntax::Name, e: Entry } {
         match e {
-            space{ ns } => { use{ &c, n, r = Ref::space{ ns } } }
-            decl{ i } => { use{ &c, n, r = Ref::decl{ i } } }
-            prim{ p } => { use{ &c, n, r = Ref::prim{ p } } }
-            anyerr => { use{ &c, n, r = Ref::anyerr } }
-            strlit => { use{ &c, n, r = Ref::strlit } }
-            cstr => { use{ &c, n, r = Ref::cstr } }
-            attr{ a } => { use{ &c, n, r = Ref::attr{ a } } }
+            space{ ns } => { record_ref{ &c, n, r = Ref::space{ ns } } }
+            decl{ i } => { record_ref{ &c, n, r = Ref::decl{ i } } }
+            prim{ p } => { record_ref{ &c, n, r = Ref::prim{ p } } }
+            anyerr => { record_ref{ &c, n, r = Ref::anyerr } }
+            strlit => { record_ref{ &c, n, r = Ref::strlit } }
+            cstr => { record_ref{ &c, n, r = Ref::cstr } }
+            attr{ a } => { record_ref{ &c, n, r = Ref::attr{ a } } }
         }
+    }
+
+    // What name n, written alone, reached through: an entry of its file's `use`s, which is
+    // then used (spec §10, `use`, rule 11).
+    fn trace_use { mut c: Checker, n: syntax::Name, r: Ref } {
+        let file = n.span.file
+        if file == NO_FILE or @as(usize, file) >= c.files.len or after_colons{ c, n } { return }
+        let k = use_index{ c, file, name = n.text }
+        if k != NONE {
+            let u = list::at{ list = c.use_names, i = k }
+            if names_ref{ e = u.paths, r } or names_ref{ e = u.values, r } {
+                u.used = true
+                try! list::push{ list = &c.traces, item = Trace{ file, at = n.span.start, k, name = n.text } }
+            }
+        }
+    }
+
+    // Whether name n, written alone, reached r through its file's `use`s.
+    fn through_use { c: Checker, n: syntax::Name, r: Ref } -> bool {
+        let file = n.span.file
+        if file == NO_FILE or @as(usize, file) >= c.files.len or after_colons{ c, n } { return false }
+        let k = use_index{ c, file, name = n.text }
+        if k == NONE { return false }
+        let u = list::items{ list = c.use_names }[k]
+        return names_ref{ e = u.paths, r } or names_ref{ e = u.values, r }
+    }
+
+    // Whether e, a `use`'s path or value, is what r refers to.
+    fn names_ref { e: ?Entry, r: Ref } -> bool {
+        let x = e ifnull { return false }
+        match x {
+            space{ ns } => { return r is space{ ns = m } and m == ns }
+            decl{ i } => { return r is decl{ i = d } and d == i }
+            else => { return false }
+        }
+    }
+
+    // Whether name n comes after `::` in its file: a later name of a path, not one written alone.
+    fn after_colons { c: Checker, n: syntax::Name } -> bool {
+        let text = c.files[n.span.file].text
+        let mut i: usize = n.span.start
+        if i > text.len { return false }
+        while i > 0 and (text[i - 1] == ' ' or text[i - 1] == '\t' or text[i - 1] == '\r' or text[i - 1] == '\n') { i = i - 1 }
+        return i >= 2 and text[i - 1] == ':' and text[i - 2] == ':'
     }
 
     fn key { file: u32, id: u32 } -> u64 {
@@ -5519,7 +6158,7 @@ namespace check {
     fn check_const { mut c: Checker, d: u32 } {
         let x = get_decl{ c, d }
         if x.syn.k is constant{ value } {
-            begin_body{ &c, sc = Scope{ ns = x.ns, owner = NONE, names = no_names{}, args = slice::empty(Id){}, from = x.module }, ret = types::VOID }
+            begin_body{ &c, sc = Scope{ ns = x.ns, owner = NONE, names = no_names{}, args = slice::empty(Id){}, from = x.module, file = x.syn.span.file }, ret = types::VOID }
             let before = c.diags.errors
             expect{ &c, e = value, t = x.ty }
             finish{ &c, end = value.span.end }
@@ -6613,7 +7252,7 @@ namespace check {
         if v == NONE or not call or is_fn{ c, t = get_var{ c, v }.ty } { return v }
         let alt = lookup_local{ c, name, callable = true }
         if alt != NONE { return alt }
-        if lookup_value{ c, ns = c.sc.ns, name, from = c.sc.from } != null or lookup_path{ c, ns = c.sc.ns, name, from = c.sc.from } != null { return NONE }
+        if lookup_value{ c, ns = c.sc.ns, name, from = c.sc.from, file = c.sc.file } != null or lookup_path{ c, ns = c.sc.ns, name, from = c.sc.from, file = c.sc.file } != null { return NONE }
         return v
     }
 
@@ -6914,7 +7553,7 @@ namespace check {
             let s0 = segs[0]
             if segs.len == 1 and s0.targs == null and s0.name.text.len > 0 {
                 v = lookup_local{ c, name = s0.name.text, callable = false }
-                if v != NONE { use{ &c, n = s0.name, r = Ref::local{ var = v } } }
+                if v != NONE { record_ref{ &c, n = s0.name, r = Ref::local{ var = v } } }
             }
         }
         if v != NONE {
@@ -14319,7 +14958,7 @@ namespace check {
         if x == types::STRLIT { return true }
         match types::get{ s = c.ty, id = x } {
             slice{ elem } => { return types::prune{ s = c.ty, t = elem } == types::U8 }
-            record{ decl } => { return slice::eq_bytes{ a = get_decl{ c, d = decl }.qual, b = "utf8::String" } }
+            record{ decl } => { return slice::eq_bytes{ a = get_decl{ c, d = decl }.qual, b = "std::utf8::String" } }
             else => { return false }
         }
     }
@@ -14377,7 +15016,7 @@ namespace check {
         let mut d = NONE
         if callee.k is path{ segs } {
             let name = segs[segs.len - 1].name.text
-            if segs.len == 1 and local_named{ c, name, call = true } == NONE and lookup_value{ c, ns = c.sc.ns, name, from = c.sc.from } == null and print_hint{ &c, at = callee.span, name, args } { return }
+            if segs.len == 1 and local_named{ c, name, call = true } == NONE and lookup_value{ c, ns = c.sc.ns, name, from = c.sc.from, file = c.sc.file } == null and print_hint{ &c, at = callee.span, name, args } { return }
             d = callee_decl{ c, segs }
             if d == NONE and not callee_found{ c, segs } {
                 _ = resolve_path{ &c, e = callee, segs, call = true }     // reports the unknown name
@@ -14477,13 +15116,13 @@ namespace check {
         let last = segs[segs.len - 1].name.text
         if segs.len == 1 {
             if local_named{ c, name = last, call = true } != NONE { return null }
-            let v = lookup_value{ c, ns = c.sc.ns, name = last, from = c.sc.from }
+            let v = lookup_value{ c, ns = c.sc.ns, name = last, from = c.sc.from, file = c.sc.file }
             if v != null { return v }
-            return lookup_path{ c, ns = c.sc.ns, name = last, from = c.sc.from }
+            return lookup_path{ c, ns = c.sc.ns, name = last, from = c.sc.from, file = c.sc.file }
         }
         let mut ns = NONE
         for s at i in segs[0..segs.len - 1] {
-            let p = if i == 0 { lookup_path{ c, ns = c.sc.ns, name = s.name.text, from = c.sc.from } } else { member{ c, ns, values = false, name = s.name.text, from = c.sc.from } }
+            let p = if i == 0 { lookup_path{ c, ns = c.sc.ns, name = s.name.text, from = c.sc.from, file = s.name.span.file } } else { member{ c, ns, values = false, name = s.name.text, from = c.sc.from } }
             let x = p ifnull { return null }
             if x is space{ ns = n } { ns = n } else { return null }
         }
@@ -14492,14 +15131,19 @@ namespace check {
         return member{ c, ns, values = false, name = last, from = c.sc.from }
     }
 
-    // `io` alone where a value goes, with `Io` a capability: the function lacks the field.
+    // `io` alone where a value goes, with `Io` a capability beside the namespace `io`, as
+    // std's are: the function lacks the field.
     fn namespace_as_value { mut c: Checker, at: source::Span, name: []u8 } {
         let cn = try! alloc::make(u8, Heap){ realloc = arena::alloc, heap = c.heap, count = name.len }
         slice::copy(u8){ dst = cn, src = name }
         if cn.len > 0 and cn[0] >= 'a' and cn[0] <= 'z' { cn[0] = cn[0] - 32 }
         let mut is_cap = false
-        if let x = lookup_path{ c, ns = c.sc.ns, name = cn, from = c.sc.from } {
-            if x is decl{ i } { is_cap = get_decl{ c, d = i }.kind == Kind::cap }
+        if let x = lookup_path{ c, ns = c.sc.ns, name, from = c.sc.from, file = c.sc.file } {
+            if x is space{ ns } {
+                if let y = member{ c, ns = get_space{ c, ns }.parent, values = false, name = cn, from = c.sc.from } {
+                    if y is decl{ i } { is_cap = get_decl{ c, d = i }.kind == Kind::cap }
+                }
+            }
         }
         let n = str{ s = name }
         if not is_cap {
@@ -14673,23 +15317,24 @@ namespace check {
                     errorf{ &c, at = s0.name.span, msg = @fmt("`{}` is not generic", str{ s = s0.name.text }) }
                     return null
                 }
-                use{ &c, n = s0.name, r = Ref::local{ var = v } }
+                record_ref{ &c, n = s0.name, r = Ref::local{ var = v } }
                 return PathRef::local{ var = v }
             }
-            let g = lookup_value{ c, ns, name = s0.name.text, from = c.sc.from }
+            let g = lookup_value{ c, ns, name = s0.name.text, from = c.sc.from, file = s0.name.span.file }
             if g != null {
                 refer{ &c, n = s0.name, e = g }
                 return value_ref{ &c, g, seg = s0 }
             }
-            let p = lookup_path{ c, ns, name = s0.name.text, from = c.sc.from }
+            let p = lookup_path{ c, ns, name = s0.name.text, from = c.sc.from, file = s0.name.span.file }
             if p != null {
                 refer{ &c, n = s0.name, e = p }
                 return PathRef::path{ e = p, seg = s0 }
             }
+            note_std_miss{ &c, n = s0.name }
             errorf{ &c, at = s0.name.span, msg = @fmt("unknown name `{}`", str{ s = s0.name.text }) }
             return null
         }
-        let first = lookup_path{ c, ns, name = s0.name.text, from = c.sc.from }
+        let first = lookup_path{ c, ns, name = s0.name.text, from = c.sc.from, file = s0.name.span.file }
         if first == null {
             unknown{ &c, n = s0.name, qualified = true }
             return null
@@ -16219,8 +16864,15 @@ namespace check {
             return types::ERROR
         }
         if e.k is field{ base } and base.k is path{ segs } and segs.len == 1 {
-            // `io.println` where `io` is a field and `io::println` a function: `::`.
-            let ns = lookup_path{ c, ns = c.sc.ns, name = segs[0].name.text, from = c.sc.from }
+            // `io.println` where `io` is a field and `io::println` a function: `::`. The
+            // namespace is the one the file names `io`, or else the one beside the field's
+            // capability, as std's `io` is beside `Io`.
+            let mut ns = lookup_path{ c, ns = c.sc.ns, name = segs[0].name.text, from = c.sc.from, file = segs[0].name.span.file }
+            if ns == null {
+                if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is cap{ decl } {
+                    ns = member{ c, ns = get_decl{ c, d = decl }.ns, values = false, name = segs[0].name.text, from = c.sc.from }
+                }
+            }
             if ns is space{ ns = inner } and map::has{ m = get_space{ c, ns = inner }.values, key = name.text } {
                 let dot = source::Span{ file = e.span.file, start = e.at, end = e.at + 1 }
                 diag::fix_one{ diags = c.diags, safe = true, msg = "write `::`", span = dot, text = "::" }
@@ -17141,7 +17793,7 @@ namespace check {
         return found
     }
 
-    // writers_of, among std's writers (those outside the program's top level) or the program's.
+    // writers_of, among std's writers (those inside namespace `std`) or the program's.
     fn writers_in { mut c: Checker, b: Id, t: Id, ns: u32, in_std: bool } -> Writers {
         let ws = list::items{ list = c.writers }
         let mut one = no_writer{}
@@ -17149,7 +17801,7 @@ namespace check {
         while i < ws.len {
             let d = ws[i]
             let x = get_decl{ c, d }
-            if encloses{ c, outer = ROOT, inner = x.ns } != in_std and reaches{ c, from = ns, ns = x.ns } and sees{ c, from = c.sc.from, scope = x.scope } {
+            if (c.std_ns != NONE and encloses{ c, outer = c.std_ns, inner = x.ns }) == in_std and reaches{ c, from = ns, ns = x.ns } and sees{ c, from = c.sc.from, scope = x.scope } {
                 let args = no_args{ &c, n = x.tparams.len }
                 if types::instance{ s = c.ty, p = sink_field{ c, d }.ty, t = b, decl = d, args } and types::instance{ s = c.ty, p = value_field{ c, d }.ty, t, decl = d, args } {
                     if one.decl != NONE { return Writers{ one, two = d } }
@@ -17652,11 +18304,11 @@ namespace check {
         if n.text.len == 0 { return NONE }
         let mut found: ?Entry = null
         if p.quals.len == 0 {
-            found = lookup_value{ c, ns = c.sc.ns, name = n.text, from = c.sc.from }
+            found = lookup_value{ c, ns = c.sc.ns, name = n.text, from = c.sc.from, file = n.span.file }
         } else {
             let q0 = p.quals[0]
             if q0.text.len == 0 { return NONE }
-            let first = lookup_path{ c, ns = c.sc.ns, name = q0.text, from = c.sc.from } ifnull {
+            let first = lookup_path{ c, ns = c.sc.ns, name = q0.text, from = c.sc.from, file = q0.span.file } ifnull {
                 unknown{ &c, n = q0, qualified = true }
                 return NONE
             }
@@ -18433,7 +19085,7 @@ namespace check {
         let ds = diag::items{ diags = c.diags.* }
         let mut i: usize = 0
         while i < c.parsed and i < ds.len {
-            if ds[i].span.file != NO_FILE and @as(usize, ds[i].span.file) >= c.std_files { return true }
+            if ds[i].span.file != NO_FILE and @as(usize, ds[i].span.file) >= c.own_from { return true }
             i = i + 1
         }
         return false

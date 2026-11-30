@@ -18,80 +18,10 @@
 //
 // Math operations keep their mathematical names (`dot`, `cross`, `length`, `lerp`) rather than
 // verb phrases; constructors are `make`, `from_*` and `identity`.
+
+use std::math as libm
+
 namespace math {
-    // ---- libm (every program links it). Pure: they take no capability. They are std's `math`
-    // functions, declared again because this namespace hides std's, and like std's they run
-    // while compiling too: a const table may call them, and has the bits the same call gives
-    // when the program runs it.
-    #pure
-    extern fn sqrtf { x: f32 } -> f32
-    #pure
-    extern fn sinf { x: f32 } -> f32
-    #pure
-    extern fn cosf { x: f32 } -> f32
-    #pure
-    extern fn tanf { x: f32 } -> f32
-    #pure
-    extern fn atan2f { y: f32, x: f32 } -> f32
-    #pure
-    extern fn acosf { x: f32 } -> f32
-    #pure
-    extern fn asinf { x: f32 } -> f32
-    #pure
-    extern fn floorf { x: f32 } -> f32
-    #pure
-    extern fn ceilf { x: f32 } -> f32
-    #pure
-    extern fn powf { x: f32, y: f32 } -> f32
-    #pure
-    extern fn fabsf { x: f32 } -> f32
-    #pure
-    extern fn fmodf { x: f32, y: f32 } -> f32
-    #pure
-    extern fn expf { x: f32 } -> f32
-    #pure
-    extern fn logf { x: f32 } -> f32
-
-    // ---- libm's f64 functions, for the script routines, which compute in double precision.
-    #pure
-    extern fn sqrt { x: f64 } -> f64
-    #pure
-    extern fn cbrt { x: f64 } -> f64
-    #pure
-    extern fn sin { x: f64 } -> f64
-    #pure
-    extern fn cos { x: f64 } -> f64
-    #pure
-    extern fn tan { x: f64 } -> f64
-    #pure
-    extern fn acos { x: f64 } -> f64
-    #pure
-    extern fn asin { x: f64 } -> f64
-    #pure
-    extern fn atan { x: f64 } -> f64
-    #pure
-    extern fn log { x: f64 } -> f64
-    #pure
-    extern fn pow { x: f64, y: f64 } -> f64
-
-    // ---- std's float bits, which this namespace hides. A signed integer's bits are `@trunc`.
-    fn f32_from_bits { bits: u32 } -> f32 {
-        let b = bits
-        return @cast(*f32, &b).*
-    }
-    fn f32_to_bits { x: f32 } -> u32 {
-        let v = x
-        return @cast(*u32, &v).*
-    }
-    fn f64_from_bits { bits: u64 } -> f64 {
-        let b = bits
-        return @cast(*f64, &b).*
-    }
-    fn f64_to_bits { x: f64 } -> u64 {
-        let v = x
-        return @cast(*u64, &v).*
-    }
-
     const PI: f32 = 3.14159265358979
     const TAU: f32 = 6.28318530717959
     // Below this a length, determinant or denominator counts as zero.
@@ -130,7 +60,7 @@ namespace math {
         fn sub { a: Vec2, b: Vec2 } -> Vec2 { return Vec2{ x = a.x - b.x, y = a.y - b.y } }
         fn scale { v: Vec2, s: f32 } -> Vec2 { return Vec2{ x = v.x * s, y = v.y * s } }
         fn dot { a: Vec2, b: Vec2 } -> f32 { return a.x * b.x + a.y * b.y }
-        fn length { v: Vec2 } -> f32 { return sqrtf{ x = v.x * v.x + v.y * v.y } }
+        fn length { v: Vec2 } -> f32 { return libm::sqrtf{ x = v.x * v.x + v.y * v.y } }
         fn lerp { a: Vec2, b: Vec2, t: f32 } -> Vec2 {
             return Vec2{ x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t }
         }
@@ -161,7 +91,7 @@ namespace math {
             return Vec3{ x = a.y * b.z - a.z * b.y, y = a.z * b.x - a.x * b.z, z = a.x * b.y - a.y * b.x }
         }
         fn length_sq { v: Vec3 } -> f32 { return v.x * v.x + v.y * v.y + v.z * v.z }
-        fn length { v: Vec3 } -> f32 { return sqrtf{ x = length_sq{ v } } }
+        fn length { v: Vec3 } -> f32 { return libm::sqrtf{ x = length_sq{ v } } }
         fn distance { a: Vec3, b: Vec3 } -> f32 { return length{ v = sub{ a, b } } }
         // v scaled to length 1; the zero vector stays zero.
         fn normalize { v: Vec3 } -> Vec3 {
@@ -200,8 +130,8 @@ namespace math {
         // looking down the axis toward the origin.
         fn from_axis_angle { axis: Vec3, angle: f32 } -> Quat {
             let a = vec3::normalize{ v = axis }
-            let s = sinf{ x = angle * 0.5 }
-            return Quat{ w = cosf{ x = angle * 0.5 }, x = a.x * s, y = a.y * s, z = a.z * s }
+            let s = libm::sinf{ x = angle * 0.5 }
+            return Quat{ w = libm::cosf{ x = angle * 0.5 }, x = a.x * s, y = a.y * s, z = a.z * s }
         }
 
         // The rotation a 3x3 rotation matrix (orthonormal columns) holds.
@@ -210,18 +140,18 @@ namespace math {
             let trace = m[0] + m[4] + m[8]
             // Pick the largest diagonal term to divide by, for precision.
             if trace > 0.0 {
-                let s = sqrtf{ x = trace + 1.0 } * 2.0
+                let s = libm::sqrtf{ x = trace + 1.0 } * 2.0
                 return normalize{ q = Quat{ w = 0.25 * s, x = (m[5] - m[7]) / s, y = (m[6] - m[2]) / s, z = (m[1] - m[3]) / s } }
             }
             if m[0] > m[4] and m[0] > m[8] {
-                let s = sqrtf{ x = 1.0 + m[0] - m[4] - m[8] } * 2.0
+                let s = libm::sqrtf{ x = 1.0 + m[0] - m[4] - m[8] } * 2.0
                 return normalize{ q = Quat{ w = (m[5] - m[7]) / s, x = 0.25 * s, y = (m[3] + m[1]) / s, z = (m[6] + m[2]) / s } }
             }
             if m[4] > m[8] {
-                let s = sqrtf{ x = 1.0 + m[4] - m[0] - m[8] } * 2.0
+                let s = libm::sqrtf{ x = 1.0 + m[4] - m[0] - m[8] } * 2.0
                 return normalize{ q = Quat{ w = (m[6] - m[2]) / s, x = (m[3] + m[1]) / s, y = 0.25 * s, z = (m[7] + m[5]) / s } }
             }
-            let s = sqrtf{ x = 1.0 + m[8] - m[0] - m[4] } * 2.0
+            let s = libm::sqrtf{ x = 1.0 + m[8] - m[0] - m[4] } * 2.0
             return normalize{ q = Quat{ w = (m[1] - m[3]) / s, x = (m[6] + m[2]) / s, y = (m[7] + m[5]) / s, z = 0.25 * s } }
         }
 
@@ -247,7 +177,7 @@ namespace math {
 
         // q scaled to length 1; a zero quaternion becomes the identity.
         fn normalize { q: Quat } -> Quat {
-            let n = sqrtf{ x = dot{ a = q, b = q } }
+            let n = libm::sqrtf{ x = dot{ a = q, b = q } }
             if n < EPSILON { return identity{} }
             return Quat{ w = q.w / n, x = q.x / n, y = q.y / n, z = q.z / n }
         }
@@ -305,10 +235,10 @@ namespace math {
                 c = Quat{ w = -b.w, x = -b.x, y = -b.y, z = -b.z }
             }
             if d > 0.9995 { return nlerp{ a, b = c, t } }
-            let theta = acosf{ x = d }
-            let s = sinf{ x = theta }
-            let wa = sinf{ x = (1.0 - t) * theta } / s
-            let wb = sinf{ x = t * theta } / s
+            let theta = libm::acosf{ x = d }
+            let s = libm::sinf{ x = theta }
+            let wa = libm::sinf{ x = (1.0 - t) * theta } / s
+            let wb = libm::sinf{ x = t * theta } / s
             return Quat{ w = a.w * wa + c.w * wb, x = a.x * wa + c.x * wb, y = a.y * wa + c.y * wb, z = a.z * wa + c.z * wb }
         }
     }
@@ -621,7 +551,7 @@ namespace math {
         // A right-handed perspective projection onto GL's clip space: the camera looks down its
         // -Z, `fovy` is the vertical field of view in radians, depth -1 at near to 1 at far.
         fn perspective { fovy: f32, aspect: f32, near: f32, far: f32 } -> Mat4 {
-            let f = 1.0 / tanf{ x = fovy * 0.5 }
+            let f = 1.0 / libm::tanf{ x = fovy * 0.5 }
             let mut m: Mat4
             m.m[0] = f / aspect
             m.m[5] = f

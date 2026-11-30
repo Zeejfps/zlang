@@ -1,6 +1,9 @@
 // Routines: numbers, strings, dice, printing (docs/design/engine.md, "Routines"). Pure
 // functions of their arguments, except Random and the dice, which draw from the world's rng
 // (MSVC rand(), seeded: headless runs repeat).
+
+use std::{ascii, math as libm, slice}
+
 namespace rt_core {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
         if routine == nwscript::Random { try random{ &w, &vm, argc } }
@@ -322,7 +325,7 @@ namespace rt_core {
     fn format_fixed { into: []mut u8, f: f32, width: i32, decimals: i32 } -> []u8 {
         let wd = if width < 0 { 0 } else if width > 18 { 18 } else { width }
         let dec = if decimals < 0 { 0 } else if decimals > 9 { 9 } else { decimals }
-        let bits = math::f32_to_bits{ x = f }
+        let bits = libm::f32_to_bits{ x = f }
         let negative = (bits >> 31) != 0
         let exp_bits = @as(i32, (bits >> 23) & 0xFF)
         let frac = bits & 0x7FFFFF
@@ -479,9 +482,9 @@ namespace rt_core {
 
     // A double as a float without a trap on overflow or NaN.
     fn to_f32 { x: f64 } -> f32 {
-        if x != x { return math::f32_from_bits{ bits = 0x7FC00000 } }
-        if x > 3.4028234663852886e38 { return math::f32_from_bits{ bits = 0x7F800000 } }
-        if x < -3.4028234663852886e38 { return math::f32_from_bits{ bits = 0xFF800000 } }
+        if x != x { return libm::f32_from_bits{ bits = 0x7FC00000 } }
+        if x > 3.4028234663852886e38 { return libm::f32_from_bits{ bits = 0x7F800000 } }
+        if x < -3.4028234663852886e38 { return libm::f32_from_bits{ bits = 0xFF800000 } }
         return @as(f32, x)
     }
 
@@ -498,14 +501,14 @@ namespace rt_core {
         let x = @as(f64, f)
         let mut y: f64 = 0.0
         if routine == nwscript::fabs { y = if x < 0.0 { -x } else { x } }
-        else if routine == nwscript::cos { y = math::cos{ x = x * RADIANS_PER_DEGREE } }
-        else if routine == nwscript::sin { y = math::sin{ x = x * RADIANS_PER_DEGREE } }
-        else if routine == nwscript::tan { y = math::tan{ x = x * RADIANS_PER_DEGREE } }
-        else if routine == nwscript::acos { if x >= -1.0 and x <= 1.0 { y = math::acos{ x } * DEGREES_PER_RADIAN } }
-        else if routine == nwscript::asin { if x >= -1.0 and x <= 1.0 { y = math::asin{ x } * DEGREES_PER_RADIAN } }
-        else if routine == nwscript::atan { y = math::atan{ x } * DEGREES_PER_RADIAN }
-        else if routine == nwscript::log { if x > 0.0 { y = math::log{ x } } }
-        else if routine == nwscript::sqrt { if x > 0.0 { y = math::sqrt{ x } } }
+        else if routine == nwscript::cos { y = libm::cos{ x = x * RADIANS_PER_DEGREE } }
+        else if routine == nwscript::sin { y = libm::sin{ x = x * RADIANS_PER_DEGREE } }
+        else if routine == nwscript::tan { y = libm::tan{ x = x * RADIANS_PER_DEGREE } }
+        else if routine == nwscript::acos { if x >= -1.0 and x <= 1.0 { y = libm::acos{ x } * DEGREES_PER_RADIAN } }
+        else if routine == nwscript::asin { if x >= -1.0 and x <= 1.0 { y = libm::asin{ x } * DEGREES_PER_RADIAN } }
+        else if routine == nwscript::atan { y = libm::atan{ x } * DEGREES_PER_RADIAN }
+        else if routine == nwscript::log { if x > 0.0 { y = libm::log{ x } } }
+        else if routine == nwscript::sqrt { if x > 0.0 { y = libm::sqrt{ x } } }
         try nwvm::push_float{ &vm, v = to_f32{ x = y } }
     }
 
@@ -521,7 +524,7 @@ namespace rt_core {
         let base = try nwarg::float{ &vm, routine = r, argc, i = 0 }
         let exponent = try nwarg::float{ &vm, routine = r, argc, i = 1 }
         let mut y: f64 = 0.0
-        if base != 0.0 or exponent >= 0.0 { y = math::pow{ x = @as(f64, base), y = @as(f64, exponent) } }
+        if base != 0.0 or exponent >= 0.0 { y = libm::pow{ x = @as(f64, base), y = @as(f64, exponent) } }
         try nwvm::push_float{ &vm, v = to_f32{ x = y } }
     }
 
@@ -550,7 +553,7 @@ namespace rt_core {
     // float VectorMagnitude(vector vVector)
     fn vector_magnitude { mut vm: nwvm::Vm, argc: u8 } -> ! {
         let v = try nwarg::vector{ &vm, routine = nwscript::VectorMagnitude, argc, i = 0 }
-        try nwvm::push_float{ &vm, v = math::sqrtf{ x = v.x * v.x + v.y * v.y + v.z * v.z } }
+        try nwvm::push_float{ &vm, v = libm::sqrtf{ x = v.x * v.x + v.y * v.y + v.z * v.z } }
     }
 
     // vector VectorNormalize(vector vVector): the zero vector stays; a vector shorter than 1e-9
@@ -560,7 +563,7 @@ namespace rt_core {
         if v.x == 0.0 and v.y == 0.0 and v.z == 0.0 {
             return try nwvm::push_vector{ &vm, v }
         }
-        let length = math::sqrtf{ x = v.x * v.x + v.y * v.y + v.z * v.z }
+        let length = libm::sqrtf{ x = v.x * v.x + v.y * v.y + v.z * v.z }
         if length < 0.000000001 {
             return try nwvm::push_vector{ &vm, v = nwvm::Vector{ x = 1.0, y = 0.0, z = 0.0 } }
         }
@@ -581,8 +584,8 @@ namespace rt_core {
     fn angle_to_vector { mut vm: nwvm::Vm, argc: u8 } -> ! {
         let a = try nwarg::float{ &vm, routine = nwscript::AngleToVector, argc, i = 0 }
         let rad = @as(f64, a) * RADIANS_PER_DEGREE
-        let x = to_f32{ x = math::cos{ x = rad } }
-        let y = to_f32{ x = math::sin{ x = rad } }
+        let x = to_f32{ x = libm::cos{ x = rad } }
+        let y = to_f32{ x = libm::sin{ x = rad } }
         try nwvm::push_vector{ &vm, v = nwvm::Vector{ x, y, z = 0.0 } }
     }
 
@@ -591,10 +594,10 @@ namespace rt_core {
     // in degrees for y >= 0, and no shipped script calls it).
     fn vector_to_angle { mut vm: nwvm::Vm, argc: u8 } -> ! {
         let v = try nwarg::vector{ &vm, routine = nwscript::VectorToAngle, argc, i = 0 }
-        let length = math::sqrtf{ x = v.x * v.x + v.y * v.y + v.z * v.z }
+        let length = libm::sqrtf{ x = v.x * v.x + v.y * v.y + v.z * v.z }
         let mut angle: f32 = 0.0
         if length >= 0.000000001 {
-            angle = math::degrees{ radians = math::atan2f{ y = v.y, x = v.x } }
+            angle = math::degrees{ radians = libm::atan2f{ y = v.y, x = v.x } }
             if angle < 0.0 { angle = angle + 360.0 }
         }
         try nwvm::push_float{ &vm, v = angle }

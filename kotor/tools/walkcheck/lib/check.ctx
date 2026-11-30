@@ -22,6 +22,9 @@
 //
 // The walkable set is surfacemat.2da's `walk` column as bwm.md section 8 gives it; the library
 // leaves the table to the engine.
+
+use std::{Fs, Io, alloc, arena, ascii, fmt, fs, io, slice, utf8}
+
 namespace walkcheck {
     error bad_manifest{ line: u32 }
 

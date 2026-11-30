@@ -11,6 +11,9 @@
 //     in front, else the first hostile in sight by bearing, else the nearest object in front;
 //   - the first enemy to come into sight (none has been in sight for 10 s) becomes the target and, out of
 //     combat mode, asks for the "enemy sighted" auto-pause.
+
+use std::{list, math as libm}
+
 namespace hud {
     // cos 30 degrees, and how far behind the leader the cone's point is.
     const FRONT_COS: f32 = 0.866
@@ -31,8 +34,8 @@ namespace hud {
     // The counter-clockwise angle from the leader's facing to the direction of `p`, in [0, 2 pi): the
     // order Q and E walk the selectable objects in.
     fn measure_bearing { lo: *obj::Object, p: math::Vec3 } -> f32 {
-        let facing = math::atan2f{ y = lo.orientation.y, x = lo.orientation.x }
-        let mut a = math::atan2f{ y = p.y - lo.position.y, x = p.x - lo.position.x } - facing
+        let facing = libm::atan2f{ y = lo.orientation.y, x = lo.orientation.x }
+        let mut a = libm::atan2f{ y = p.y - lo.position.y, x = p.x - lo.position.x } - facing
         while a < 0.0 { a = a + TWO_PI }
         while a >= TWO_PI { a = a - TWO_PI }
         return a
@@ -60,7 +63,7 @@ namespace hud {
                 at = no.tag
                 let dx = no.position.x - lo.position.x
                 let dy = no.position.y - lo.position.y
-                dist = math::sqrtf{ x = dx * dx + dy * dy }
+                dist = libm::sqrtf{ x = dx * dx + dy * dy }
                 bearing = measure_bearing{ lo, p = no.position } * 57.29578
             }
             world::prefix{ &w }
@@ -98,7 +101,7 @@ namespace hud {
         let mut fx = lo.orientation.x
         let mut fy = lo.orientation.y
         let mut fz = lo.orientation.z
-        let flen = math::sqrtf{ x = fx * fx + fy * fy + fz * fz }
+        let flen = libm::sqrtf{ x = fx * fx + fy * fy + fz * fz }
         if flen < 0.0001 {
             fx = 1.0
             fy = 0.0
@@ -145,7 +148,7 @@ namespace hud {
                 let bx = o.position.x - px
                 let by = o.position.y - py
                 let bz = o.position.z - pz
-                let bl = math::sqrtf{ x = bx * bx + by * by + bz * bz }
+                let bl = libm::sqrtf{ x = bx * bx + by * by + bz * bz }
                 in_front = bl > 0.0001 and (bx * fx + by * fy + bz * fz) / bl > FRONT_COS
             }
             front[n] = in_front

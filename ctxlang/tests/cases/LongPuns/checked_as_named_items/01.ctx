@@ -1,5 +1,7 @@
 // Argument order (§3, rule 10) and split borrows (§3.1, rule 8) see a pun's place.
 
+use std::Io
+
 struct List { len: i32 }
 struct E { n: i32, list: List }
 struct W { e: E }

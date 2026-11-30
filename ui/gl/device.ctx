@@ -18,6 +18,9 @@
 // Nothing here panics on what it is given: a draw naming an image this device does not have is
 // skipped and counted (`stats.dropped`). GL errors are reported with glGetError's code and where
 // (`gl_failed`), a shader that does not compile or link with the driver's log.
+
+use std::alloc
+
 namespace ui_gl {
     error compile_failed{ shader: cstr, log_len: usize }   // the driver's log is log[..log_len] of open's `log`
     error link_failed{ program: cstr, log_len: usize }

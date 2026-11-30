@@ -3,6 +3,9 @@
 // itempropdef.2da (the property's name, and the 2DA its subtype indexes), a row of iprp_costtable.2da
 // (naming the 2DA its cost value indexes) and a row of iprp_paramtable.2da (the parameter's name
 // and the 2DA its value indexes): docs/formats/2da-catalog.md, "itempropdef".
+
+use std::{heap, list, utf8}
+
 namespace items {
     // The UTI CostTable rows with a reading of their own: the melee table's rows are plain numbers
     // ("1") for the attack, damage, defense and enhancement bonuses, which read as "+1"; the charge

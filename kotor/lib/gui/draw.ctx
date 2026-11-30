@@ -1,5 +1,8 @@
 // Drawing borders, text and every control type into a render::Frame's UI pass
 // (docs/re/gui.md sections 3 to 6). Coordinates are GUI pixels (the UI pass's own size), y down.
+
+use std::{list, math as libm, slice}
+
 namespace gui {
     const PI: f32 = 3.14159265
     const HALF_PI: f32 = 1.57079633
@@ -54,7 +57,7 @@ namespace gui {
     // (where the rasteriser's tie rule decides): one side of a button thick and bright, the
     // opposite thin and dim. On a whole boundary the pieces tile exactly and every side looks alike.
     fn snap { v: f32, s: f32 } -> f32 {
-        return math::floorf{ x = v * s + 0.5 } / s
+        return libm::floorf{ x = v * s + 0.5 } / s
     }
 
     // A picture over the GUI rectangle (x0, y0) to (x1, y1) with its boundaries on device pixels,

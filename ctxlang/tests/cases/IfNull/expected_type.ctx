@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn small {} -> ?i8 { return null }
 fn main { mut io: Io } {
     let n: i64 = small{} ifnull 1000

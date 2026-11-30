@@ -6,6 +6,9 @@
 // textures by alignment, no weapons. The light model plays the alignment's animation (red clouds
 // and sparks on the dark side, blue on the light, mist between) and the creature its pose;
 // T3-M4, HK-47 and Zaalbar have their own camera hooks (chargen-3d.md, FUN_006100f0).
+
+use std::{alloc, arena, ascii, heap, slice}
+
 namespace lvl {
     const VIEW_MEMORY: usize = 33554432
     const PREVIEW_MEMORY: usize = 4194304

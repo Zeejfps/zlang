@@ -1,6 +1,8 @@
 // With the limit at 0, `start` runs a task at once, on the caller's thread; with the
 // default, on a worker.
 
+use std::{Io, Threads, io, task, thread}
+
 fn nap { mut threads: Threads, ns: u64 } -> !u64 {
     thread::sleep{ &threads, nanoseconds = ns }
     try task::check_cancelled{ &threads }

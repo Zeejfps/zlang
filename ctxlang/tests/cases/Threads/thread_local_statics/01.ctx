@@ -1,5 +1,7 @@
 // Each worker counts in its own static; a program that isn't threaded has one.
 
+use std::{Io, Threads, io, task}
+
 namespace counts {
     capability Counts {
         #thread_local

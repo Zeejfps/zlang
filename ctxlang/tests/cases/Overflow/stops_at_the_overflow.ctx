@@ -1,5 +1,7 @@
 // The first tick has run when the * overflows; the second doesn't.
 
+use std::Io
+
 fn tick { mut n: i32 } -> i32 {
     n = n + 1
     return 7

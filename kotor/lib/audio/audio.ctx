@@ -23,6 +23,9 @@
 // 90 s (2.7 s of silence) where frames took 60-100 ms. Before work known to stall the loop,
 // `fill` can queue more, so music keeps playing over it. `update`, `brace` and `fill` do
 // nothing while the task runs.
+
+use std::{Threads, task, thread}
+
 namespace audio {
     struct Device {
         out: sdl::AudioOut,

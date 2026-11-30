@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // savetest: round-trips the install's save files through lib/save:
 // `kotor/tools/ctxc run kotor/tools/savetest -- --out kotor/out/savetest`.
 fn build { mut b: Build } {

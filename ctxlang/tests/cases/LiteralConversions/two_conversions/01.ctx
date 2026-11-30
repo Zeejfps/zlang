@@ -1,6 +1,8 @@
 // Two conversions to one T (spec §18) are an error where a literal would use them,
 // naming both, and not before: a program that calls one directly is fine.
 
+use std::{Io, io}
+
 struct Celsius { deg: i32 }
 fn degrees { s: strlit } -> i32 {
     let mut n = 0

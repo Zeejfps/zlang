@@ -2,6 +2,8 @@
 // whose escape is broken, at the start of a port too large, or at the text's end when it ends
 // too soon. A URL is ASCII, so a space or a byte past 127 is one that can't be there.
 
+use std::{Io, url}
+
 fn show { mut io: Io, text: []u8 } {
     match url::parse{ text } {
         ok => { _ = @fmt(&io, "{}: read\n", text) }

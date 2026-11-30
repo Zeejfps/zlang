@@ -1,3 +1,5 @@
+use std::{Io, Threads, io, thread}
+
 // std's thread::spawn and join (std/thread.ctx): a thread of its own runs a bind, which lends what it
 // borrows into the handle until join, or the end of the handle's scope, which joins it.
 fn count { mut n: u64 } -> u64 {

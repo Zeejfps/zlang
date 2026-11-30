@@ -4,6 +4,9 @@
 // <area>.git (every object of the area but the player and the party, whole) and <area>.are (the
 // area's ARE as it was loaded). Written into the game in progress when the module is left or a
 // game is saved; read back by modload when the module is entered from it.
+
+use std::{arena, list, slice}
+
 namespace save {
     // The module being played, into the game in progress (`<module>.sav`).
     fn save_module_state { mut w: world::World } -> ! {

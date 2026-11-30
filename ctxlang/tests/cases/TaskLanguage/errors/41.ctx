@@ -1,3 +1,5 @@
+use std::{Threads, task}
+
 // What a task returns, kept where it outlives what the task read (§14, Escape check, rule 9),
 // with its direct-call twin, which has the same verdict.
 error bad_path{ path: []u8 }

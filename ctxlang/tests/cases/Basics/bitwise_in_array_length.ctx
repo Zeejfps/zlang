@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 const K: usize = 1 << 3
 fn main { mut io: Io } {
     let mut a: [K | 1]u8

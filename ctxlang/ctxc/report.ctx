@@ -14,6 +14,8 @@
 // such as a missing `main`, is at the start of its first file. If the cap dropped some
 // (diag::CAP), a last line says so, or the summary does.
 
+use std::{Io, arena, io, list, slice, utf8}
+
 namespace report {
     type Heap = arena::Arena
 
@@ -26,8 +28,9 @@ namespace report {
 
     // An edit of a fix (diag::Edit): the bytes start up to end of the file at.path, which
     // are `old` in a file of `size` bytes as the compiler read it, become text. own: the file
-    // is one of the program's own, not std's and not one its build program generates: the
-    // only kind `ctxc check --fix` writes to. around: the whole of the lines the bytes are
+    // is one of the program's own, not std's, not ctxc's lexer and parser in a build program,
+    // and not one its build program generates: the only kind `ctxc check --fix` writes to,
+    // unless the program is std's own (main.ctx, analyze). around: the whole of the lines the bytes are
     // in, without the last one's line break, for showing the edit, and within: where the
     // bytes start in it.
     struct Edit { at: Place, start: u32, end: u32, old: []u8, size: usize, text: []u8, own: bool, around: []u8, within: u32 }
@@ -49,8 +52,9 @@ namespace report {
     }
 
     // The diagnostics of checker c as entries, in order. The program's own files are
-    // c.files[c.std_files..own_end]: those after them are generated.
-    fn resolve { mut heap: Heap, c: check::Checker, ds: []diag::Diag, own_end: usize } -> []Entry {
+    // c.files[c.own_from..own_end]: those after them are generated. With all_own, std's files
+    // and the rest are the program's own too: the program is std's own, std/tests.
+    fn resolve { mut heap: Heap, c: check::Checker, ds: []diag::Diag, own_end: usize, all_own: bool } -> []Entry {
         let mut out = list::new(Entry){ realloc = arena::alloc, &heap }
         for d in ds {
             let mut notes = list::new(Note){ realloc = arena::alloc, &heap }
@@ -66,7 +70,7 @@ namespace report {
                         break
                     }
                     let file = c.files[e.span.file]
-                    let own = @as(usize, e.span.file) >= c.std_files and @as(usize, e.span.file) < own_end
+                    let own = all_own or (@as(usize, e.span.file) >= c.own_from and @as(usize, e.span.file) < own_end)
                     let mut from: usize = e.span.start
                     while from > 0 and file.text[from - 1] != '\n' { from = from - 1 }
                     let mut to: usize = e.span.end
@@ -85,7 +89,7 @@ namespace report {
 
     fn place { c: check::Checker, span: source::Span } -> Place {
         if span.file == check::NO_FILE {
-            return Place{ path = c.files[c.std_files].name, line = 1, col = 1, end_line = 1, end_col = 1 }
+            return Place{ path = c.files[c.own_from].name, line = 1, col = 1, end_line = 1, end_col = 1 }
         }
         let f = c.files[span.file]
         let a = source::position{ text = f.text, lines = f.lines, offset = span.start }

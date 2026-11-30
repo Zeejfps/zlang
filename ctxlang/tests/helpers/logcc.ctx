@@ -28,6 +28,8 @@
 //                                           not 0, and the second's are as many, or `A of N`;
 //                                           the second states the first's conditions again
 
+use std::{Args, Fs, Io, Mem, Proc, arena, fs, io, list, mem, proc, slice, utf8}
+
 type Heap = arena::Arena
 
 fn main { mut io: Io, mut fs: Fs, mut proc: Proc, mut mem: Mem, args: Args } -> i32 {

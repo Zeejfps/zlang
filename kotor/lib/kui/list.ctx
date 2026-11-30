@@ -10,6 +10,9 @@
 // Not drawn here: item entries (Control.entry_rows) and cell rows (Control.cell_art.on), which code builds and no
 // .gui file has; a list of either draws its border, colour and scroll bar and no rows, and counts in
 // `kit.rows_skipped`.
+
+use std::list
+
 namespace kui {
     // lib/gui's text_scroll: where a text-mode list's text stands when it is taller than its box.
     fn get_text_scroll { mut kit: Kit, panel: *gui::Panel, c: *gui::Control, l: gui::ListLayout } -> gui::TextScroll {

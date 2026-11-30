@@ -1,10 +1,12 @@
 // A build program run directly: an executable that isn't there is its panic.
 
+use std::{Build, build}
+
 fn build { mut b: Build } { build::deny_unchecked{ &b, exe = build::Exe{ id = 3 }, except = [] } }
 
 //# panic: program: panic: build: no executable 3
 //# path:
-//|   at rt::fail_with (std/rt.ctx:47:13)
-//|   at build::check (std/build.ctx:311:26)
-//|   at build::deny_unchecked (std/build.ctx:184:14)
-//|   at build (02.ctx:3:50)
+//|   at std::rt::fail_with (std/rt.ctx:48:17)
+//|   at std::build::check (std/build.ctx:312:30)
+//|   at std::build::deny_unchecked (std/build.ctx:185:18)
+//|   at build (02.ctx:5:50)

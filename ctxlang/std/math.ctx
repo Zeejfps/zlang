@@ -11,164 +11,164 @@
 // They run while compiling too, in a const and under `ctxc interp`, the only extern fns that do
 // (§14, rule 1): ctxc calls the same C function there, so a const's call and the program's give
 // the same bits. A program's own declaration of one of them runs there as well.
-//
-// A program's own `math` namespace shadows this one (§10).
 
-namespace math {
-    const PI: f64 = 3.141592653589793
-    const TAU: f64 = 6.283185307179586
-    const E: f64 = 2.718281828459045
-    const PI_F32: f32 = 3.1415927
-    const TAU_F32: f32 = 6.2831855
+namespace std {
+    namespace math {
+        const PI: f64 = 3.141592653589793
+        const TAU: f64 = 6.283185307179586
+        const E: f64 = 2.718281828459045
+        const PI_F32: f32 = 3.1415927
+        const TAU_F32: f32 = 6.2831855
 
-    // Infinity and a NaN, which no float literal is (§11, Literals, rule 2). `-math::INF` is the
-    // negative infinity. A NaN equals nothing, itself included: test for one with `is_nan`.
-    // These are the quiet NaNs with a clear sign bit and no payload, 0x7FF8000000000000 and
-    // 0x7FC00000; an operation's NaN may have other bits.
-    const INF: f64 = 1.0 / 0.0
-    const NAN: f64 = f64_from_bits{ bits = 0x7FF8000000000000 }
-    const INF_F32: f32 = 1.0 / 0.0
-    const NAN_F32: f32 = f32_from_bits{ bits = 0x7FC00000 }
+        // Infinity and a NaN, which no float literal is (§11, Literals, rule 2). `-math::INF` is the
+        // negative infinity. A NaN equals nothing, itself included: test for one with `is_nan`.
+        // These are the quiet NaNs with a clear sign bit and no payload, 0x7FF8000000000000 and
+        // 0x7FC00000; an operation's NaN may have other bits.
+        const INF: f64 = 1.0 / 0.0
+        const NAN: f64 = f64_from_bits{ bits = 0x7FF8000000000000 }
+        const INF_F32: f32 = 1.0 / 0.0
+        const NAN_F32: f32 = f32_from_bits{ bits = 0x7FC00000 }
 
-    // Whether x is NaN, an infinity, or neither.
-    fn is_nan { x: f64 } -> bool { return x != x }
-    fn is_inf { x: f64 } -> bool { return x == x and x - x != x - x }
-    fn is_finite { x: f64 } -> bool { return x - x == x - x }
+        // Whether x is NaN, an infinity, or neither.
+        fn is_nan { x: f64 } -> bool { return x != x }
+        fn is_inf { x: f64 } -> bool { return x == x and x - x != x - x }
+        fn is_finite { x: f64 } -> bool { return x - x == x - x }
 
-    // The float with the IEEE-754 bits `bits`, and a float's bits. A signed integer's bits are
-    // `@trunc` to the unsigned type of its size: `math::f32_from_bits{ bits = @trunc(u32, i) }`.
-    fn f32_from_bits { bits: u32 } -> f32 {
-        let b = bits
-        return @cast(*f32, &b).*
+        // The float with the IEEE-754 bits `bits`, and a float's bits. A signed integer's bits are
+        // `@trunc` to the unsigned type of its size: `math::f32_from_bits{ bits = @trunc(u32, i) }`.
+        fn f32_from_bits { bits: u32 } -> f32 {
+            let b = bits
+            return @cast(*f32, &b).*
+        }
+        fn f32_to_bits { x: f32 } -> u32 {
+            let v = x
+            return @cast(*u32, &v).*
+        }
+        fn f64_from_bits { bits: u64 } -> f64 {
+            let b = bits
+            return @cast(*f64, &b).*
+        }
+        fn f64_to_bits { x: f64 } -> u64 {
+            let v = x
+            return @cast(*u64, &v).*
+        }
+
+        // ---- f64
+
+        #pure
+        extern fn sqrt { x: f64 } -> f64
+        #pure
+        extern fn cbrt { x: f64 } -> f64
+        #pure
+        extern fn hypot { x: f64, y: f64 } -> f64
+        #pure
+        extern fn pow { x: f64, y: f64 } -> f64
+        #pure
+        extern fn exp { x: f64 } -> f64
+        #pure
+        extern fn exp2 { x: f64 } -> f64
+        #pure
+        extern fn log { x: f64 } -> f64
+        #pure
+        extern fn log2 { x: f64 } -> f64
+        #pure
+        extern fn log10 { x: f64 } -> f64
+        #pure
+        extern fn sin { x: f64 } -> f64
+        #pure
+        extern fn cos { x: f64 } -> f64
+        #pure
+        extern fn tan { x: f64 } -> f64
+        #pure
+        extern fn asin { x: f64 } -> f64
+        #pure
+        extern fn acos { x: f64 } -> f64
+        #pure
+        extern fn atan { x: f64 } -> f64
+        #pure
+        extern fn atan2 { y: f64, x: f64 } -> f64
+        #pure
+        extern fn sinh { x: f64 } -> f64
+        #pure
+        extern fn cosh { x: f64 } -> f64
+        #pure
+        extern fn tanh { x: f64 } -> f64
+        #pure
+        extern fn floor { x: f64 } -> f64
+        #pure
+        extern fn ceil { x: f64 } -> f64
+        #pure
+        extern fn round { x: f64 } -> f64              // halfway cases away from zero
+        #pure
+        extern fn trunc { x: f64 } -> f64
+        #pure
+        extern fn fabs { x: f64 } -> f64
+        #pure
+        extern fn fmod { x: f64, y: f64 } -> f64       // the remainder of x / y, with x's sign
+        #pure
+        extern fn fmin { x: f64, y: f64 } -> f64       // the other one if one is NaN
+        #pure
+        extern fn fmax { x: f64, y: f64 } -> f64
+        #pure
+        extern fn copysign { x: f64, y: f64 } -> f64
+
+        // ---- f32
+
+        #pure
+        extern fn sqrtf { x: f32 } -> f32
+        #pure
+        extern fn cbrtf { x: f32 } -> f32
+        #pure
+        extern fn hypotf { x: f32, y: f32 } -> f32
+        #pure
+        extern fn powf { x: f32, y: f32 } -> f32
+        #pure
+        extern fn expf { x: f32 } -> f32
+        #pure
+        extern fn exp2f { x: f32 } -> f32
+        #pure
+        extern fn logf { x: f32 } -> f32
+        #pure
+        extern fn log2f { x: f32 } -> f32
+        #pure
+        extern fn log10f { x: f32 } -> f32
+        #pure
+        extern fn sinf { x: f32 } -> f32
+        #pure
+        extern fn cosf { x: f32 } -> f32
+        #pure
+        extern fn tanf { x: f32 } -> f32
+        #pure
+        extern fn asinf { x: f32 } -> f32
+        #pure
+        extern fn acosf { x: f32 } -> f32
+        #pure
+        extern fn atanf { x: f32 } -> f32
+        #pure
+        extern fn atan2f { y: f32, x: f32 } -> f32
+        #pure
+        extern fn sinhf { x: f32 } -> f32
+        #pure
+        extern fn coshf { x: f32 } -> f32
+        #pure
+        extern fn tanhf { x: f32 } -> f32
+        #pure
+        extern fn floorf { x: f32 } -> f32
+        #pure
+        extern fn ceilf { x: f32 } -> f32
+        #pure
+        extern fn roundf { x: f32 } -> f32
+        #pure
+        extern fn truncf { x: f32 } -> f32
+        #pure
+        extern fn fabsf { x: f32 } -> f32
+        #pure
+        extern fn fmodf { x: f32, y: f32 } -> f32
+        #pure
+        extern fn fminf { x: f32, y: f32 } -> f32
+        #pure
+        extern fn fmaxf { x: f32, y: f32 } -> f32
+        #pure
+        extern fn copysignf { x: f32, y: f32 } -> f32
     }
-    fn f32_to_bits { x: f32 } -> u32 {
-        let v = x
-        return @cast(*u32, &v).*
-    }
-    fn f64_from_bits { bits: u64 } -> f64 {
-        let b = bits
-        return @cast(*f64, &b).*
-    }
-    fn f64_to_bits { x: f64 } -> u64 {
-        let v = x
-        return @cast(*u64, &v).*
-    }
-
-    // ---- f64
-
-    #pure
-    extern fn sqrt { x: f64 } -> f64
-    #pure
-    extern fn cbrt { x: f64 } -> f64
-    #pure
-    extern fn hypot { x: f64, y: f64 } -> f64
-    #pure
-    extern fn pow { x: f64, y: f64 } -> f64
-    #pure
-    extern fn exp { x: f64 } -> f64
-    #pure
-    extern fn exp2 { x: f64 } -> f64
-    #pure
-    extern fn log { x: f64 } -> f64
-    #pure
-    extern fn log2 { x: f64 } -> f64
-    #pure
-    extern fn log10 { x: f64 } -> f64
-    #pure
-    extern fn sin { x: f64 } -> f64
-    #pure
-    extern fn cos { x: f64 } -> f64
-    #pure
-    extern fn tan { x: f64 } -> f64
-    #pure
-    extern fn asin { x: f64 } -> f64
-    #pure
-    extern fn acos { x: f64 } -> f64
-    #pure
-    extern fn atan { x: f64 } -> f64
-    #pure
-    extern fn atan2 { y: f64, x: f64 } -> f64
-    #pure
-    extern fn sinh { x: f64 } -> f64
-    #pure
-    extern fn cosh { x: f64 } -> f64
-    #pure
-    extern fn tanh { x: f64 } -> f64
-    #pure
-    extern fn floor { x: f64 } -> f64
-    #pure
-    extern fn ceil { x: f64 } -> f64
-    #pure
-    extern fn round { x: f64 } -> f64              // halfway cases away from zero
-    #pure
-    extern fn trunc { x: f64 } -> f64
-    #pure
-    extern fn fabs { x: f64 } -> f64
-    #pure
-    extern fn fmod { x: f64, y: f64 } -> f64       // the remainder of x / y, with x's sign
-    #pure
-    extern fn fmin { x: f64, y: f64 } -> f64       // the other one if one is NaN
-    #pure
-    extern fn fmax { x: f64, y: f64 } -> f64
-    #pure
-    extern fn copysign { x: f64, y: f64 } -> f64
-
-    // ---- f32
-
-    #pure
-    extern fn sqrtf { x: f32 } -> f32
-    #pure
-    extern fn cbrtf { x: f32 } -> f32
-    #pure
-    extern fn hypotf { x: f32, y: f32 } -> f32
-    #pure
-    extern fn powf { x: f32, y: f32 } -> f32
-    #pure
-    extern fn expf { x: f32 } -> f32
-    #pure
-    extern fn exp2f { x: f32 } -> f32
-    #pure
-    extern fn logf { x: f32 } -> f32
-    #pure
-    extern fn log2f { x: f32 } -> f32
-    #pure
-    extern fn log10f { x: f32 } -> f32
-    #pure
-    extern fn sinf { x: f32 } -> f32
-    #pure
-    extern fn cosf { x: f32 } -> f32
-    #pure
-    extern fn tanf { x: f32 } -> f32
-    #pure
-    extern fn asinf { x: f32 } -> f32
-    #pure
-    extern fn acosf { x: f32 } -> f32
-    #pure
-    extern fn atanf { x: f32 } -> f32
-    #pure
-    extern fn atan2f { y: f32, x: f32 } -> f32
-    #pure
-    extern fn sinhf { x: f32 } -> f32
-    #pure
-    extern fn coshf { x: f32 } -> f32
-    #pure
-    extern fn tanhf { x: f32 } -> f32
-    #pure
-    extern fn floorf { x: f32 } -> f32
-    #pure
-    extern fn ceilf { x: f32 } -> f32
-    #pure
-    extern fn roundf { x: f32 } -> f32
-    #pure
-    extern fn truncf { x: f32 } -> f32
-    #pure
-    extern fn fabsf { x: f32 } -> f32
-    #pure
-    extern fn fmodf { x: f32, y: f32 } -> f32
-    #pure
-    extern fn fminf { x: f32, y: f32 } -> f32
-    #pure
-    extern fn fmaxf { x: f32, y: f32 } -> f32
-    #pure
-    extern fn copysignf { x: f32, y: f32 } -> f32
 }

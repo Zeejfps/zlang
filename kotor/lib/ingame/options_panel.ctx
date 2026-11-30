@@ -17,6 +17,9 @@
 // `options_panel::take_display_change` (resolution, v-sync, gamma ... changed: apply
 // `options_panel::settings`), `ingame::take_save_request` and `ingame::take_load_request` (a game
 // to save under a name, or a save's folder to load).
+
+use std::{alloc, heap, slice}
+
 namespace options_panel {
     // What the open message box is for.
     const BOX_NONE: u32 = 0

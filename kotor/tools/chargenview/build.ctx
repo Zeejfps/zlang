@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The build program for chargenview: `kotor/tools/ctxc run kotor/tools/chargenview`.
 //
 // The libraries the previews need (the GUI 3D scene, models, materials, the GL backend), and

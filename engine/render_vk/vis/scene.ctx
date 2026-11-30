@@ -25,6 +25,9 @@
 //                       clamp, linear clamp; the materials table (material.ctx)
 // Each table has a fixed capacity, generous for the slice (VIS_MAX_*); a mesh that doesn't fit
 // fails upload_mesh with vis_scene_full naming the table.
+
+use std::{alloc, heap, list, math as libm, slice}
+
 namespace rvk {
     const VIS_MAX_VERTICES: u64 = 2 << 20
     const VIS_MAX_MESHLETS: u64 = 256 << 10
@@ -260,7 +263,7 @@ namespace rvk {
             try list::push{ list = &batch.meshlets, item = VisMeshlet{
                 sphere = v4{ x = k.center[0], y = k.center[1], z = k.center[2], w = k.radius },
                 cone = v4{ x = k.cone_axis[0], y = k.cone_axis[1], z = k.cone_axis[2], w = k.cone_cutoff },
-                apex = v4{ x = k.cone_apex[0], y = k.cone_apex[1], z = k.cone_apex[2], w = math::f32_from_bits{ bits = material } },
+                apex = v4{ x = k.cone_apex[0], y = k.cone_apex[1], z = k.cone_apex[2], w = libm::f32_from_bits{ bits = material } },
                 vertex_offset = mv_at + m.vertex_offset, triangle_offset = tri_at + m.triangle_offset,
                 vertex_count = m.vertex_count, triangle_count = m.triangle_count,
             } }

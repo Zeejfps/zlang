@@ -1,4 +1,7 @@
 // `convert`: any PNG to a KTX2, and `pattern`: the cross-encoder test's source image.
+
+use std::{Args, Clock, Fs, Io, Mem, alloc, clock, fs, heap, math as libm}
+
 namespace tool {
     // The PNG as a float image: gray to (g, g, g, 1), RGB with alpha 1. `normal`: red and
     // green are x and y (0..255 = -1..1), z rebuilt.
@@ -21,7 +24,7 @@ namespace tool {
                 let y = v[1] * 2.0 - 1.0
                 v[0] = x
                 v[1] = y
-                v[2] = math::sqrtf{ x = @max(1.0 - x * x - y * y, 0.0) }
+                v[2] = libm::sqrtf{ x = @max(1.0 - x * x - y * y, 0.0) }
             }
             for c in 0..4 { out.data[p * 4 + c] = v[c] }
         }

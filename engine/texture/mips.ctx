@@ -15,6 +15,9 @@
 // one before with a Kaiser-windowed sinc (alpha 4, three source pixels each side for a halving),
 // clamped to the kind's range afterwards. Tileable textures use `Edge::wrap`, so their mips tile
 // too; other images `Edge::clamp`.
+
+use std::{alloc, math as libm, slice}
+
 namespace texture {
     enum Kind: u8 { color, linear, normal }
     enum Edge: u8 { wrap, clamp }
@@ -48,13 +51,13 @@ namespace texture {
     // sRGB transfer, IEC 61966-2-1.
     fn decode_srgb { v: f32 } -> f32 {
         if v <= 0.04045 { return v / 12.92 }
-        return math::powf{ x = (v + 0.055) / 1.055, y = 2.4 }
+        return libm::powf{ x = (v + 0.055) / 1.055, y = 2.4 }
     }
 
     fn encode_srgb { v: f32 } -> f32 {
         let x = @clamp(v, 0.0, 1.0)
         if x <= 0.0031308 { return x * 12.92 }
-        return 1.055 * math::powf{ x, y = 1.0 / 2.4 } - 0.055
+        return 1.055 * libm::powf{ x, y = 1.0 / 2.4 } - 0.055
     }
 
     // The zeroth-order modified Bessel function of the first kind, by its series.
@@ -78,14 +81,14 @@ namespace texture {
     fn sinc { x: f32 } -> f32 {
         if x < 1e-5 and x > -1e-5 { return 1.0 }
         let px = math::PI * x
-        return math::sinf{ x = px } / px
+        return libm::sinf{ x = px } / px
     }
 
     // The filter at `d` destination pixels from the centre.
     fn weigh_kaiser { d: f32 } -> f32 {
         let t = d / KAISER_RADIUS
         if t >= 1.0 or t <= -1.0 { return 0.0 }
-        let w = bessel_i0{ x = KAISER_ALPHA * math::sqrtf{ x = 1.0 - t * t } } / bessel_i0{ x = KAISER_ALPHA }
+        let w = bessel_i0{ x = KAISER_ALPHA * libm::sqrtf{ x = 1.0 - t * t } } / bessel_i0{ x = KAISER_ALPHA }
         return sinc{ x = d } * w
     }
 
@@ -103,12 +106,12 @@ namespace texture {
     fn make_taps(S) { realloc: alloc::Fn(S), mut heap: S, src: u32, dst: u32 } -> !Taps {
         let scale = @as(f32, src) / @as(f32, dst)
         let reach = KAISER_RADIUS * @max(scale, 1.0)
-        let count = @as(u32, math::ceilf{ x = reach * 2.0 }) + 1
+        let count = @as(u32, libm::ceilf{ x = reach * 2.0 }) + 1
         let first = try alloc::make(i64, S){ realloc, &heap, count = @as(usize, dst) }
         let weights = try alloc::make(f32, S){ realloc, &heap, count = @as(usize, dst) * @as(usize, count) }
         for x in 0..dst {
             let centre = (@as(f32, x) + 0.5) * scale
-            let lo = @as(i64, math::floorf{ x = centre - reach })
+            let lo = @as(i64, libm::floorf{ x = centre - reach })
             first[x] = lo
             let mut sum: f32 = 0.0
             for k in 0..count {
@@ -196,7 +199,7 @@ namespace texture {
                     let x = image.data[p * 4]
                     let y = image.data[p * 4 + 1]
                     let z = image.data[p * 4 + 2]
-                    let len = math::sqrtf{ x = x * x + y * y + z * z }
+                    let len = libm::sqrtf{ x = x * x + y * y + z * z }
                     if len < 1e-6 {
                         image.data[p * 4] = 0.0
                         image.data[p * 4 + 1] = 0.0
@@ -268,14 +271,14 @@ namespace texture {
                     }
                     let o = (@as(usize, y) * @as(usize, w) + @as(usize, x)) * 4
                     for c in 0..3 { next.data[o + c] = acc[c] }
-                    let r = math::sqrtf{ x = acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2] }
+                    let r = libm::sqrtf{ x = acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2] }
                     if r < 0.99999 {
                         let rr = @max(r, 0.001)
                         let kappa = (3.0 * rr - rr * rr * rr) / (1.0 - rr * rr)
                         let rough = orm[l].data[o + channel]
                         let alpha = rough * rough
                         let a2 = @min(alpha * alpha + 2.0 / kappa, 1.0)
-                        orm[l].data[o + channel] = math::sqrtf{ x = math::sqrtf{ x = a2 } }
+                        orm[l].data[o + channel] = libm::sqrtf{ x = libm::sqrtf{ x = a2 } }
                     }
                 }
             }
@@ -308,7 +311,7 @@ namespace texture {
                 let x = image.data[p * 4] * 2.0 - 1.0
                 let y = image.data[p * 4 + 1] * 2.0 - 1.0
                 let mut z = image.data[p * 4 + 2] * 2.0 - 1.0
-                if rebuild_z { z = math::sqrtf{ x = @max(1.0 - x * x - y * y, 0.0) } }
+                if rebuild_z { z = libm::sqrtf{ x = @max(1.0 - x * x - y * y, 0.0) } }
                 image.data[p * 4] = x
                 image.data[p * 4 + 1] = y
                 image.data[p * 4 + 2] = z

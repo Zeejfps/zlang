@@ -3,6 +3,9 @@
 // DelayCommand, AssignCommand and ActionDoCommand, with its stack, written as the original writes
 // it and read back (the install's save holds two: k_pend_area02 with an effect, k_pend_weld01).
 // The saved code is what runs after a load, not the resource's (script.md).
+
+use std::{alloc, arena, heap, list, slice}
+
 namespace save {
     // The cell types a save uses (the VM's).
     const CELL_INT: i32 = 3

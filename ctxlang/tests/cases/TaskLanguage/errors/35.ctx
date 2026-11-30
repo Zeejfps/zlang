@@ -1,4 +1,7 @@
 // `#setting` marks a loan holder's field that its literal may give (spec §15, Tasks, rule 4).
+
+use std::{Threads, task}
+
 namespace jobs {
     enum Mode: u8 { once, twice }
 

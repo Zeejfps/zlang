@@ -1,6 +1,8 @@
 // In any @fmt, to any sink: the parts' writers' errors join the @fmt's set, so this
 // match lists all of them.
 
+use std::{Io, Mem, alloc, arena, io, mem, utf8}
+
 struct Point { x: i32, y: i32 }
 struct Empty {}
 struct Line { a: Point, b: Point, tag: Tag }

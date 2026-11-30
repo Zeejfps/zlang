@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let a: u32 = 0xF0
     let n: usize = 24

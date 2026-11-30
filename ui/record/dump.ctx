@@ -20,6 +20,9 @@
 // Radii run top-left, top-right, bottom-right, bottom-left; border widths and colours run top,
 // right, bottom, left; colours are RRGGBBAA. Entry 0 of the clip table is the whole surface and
 // is not listed.
+
+use std::{fmt, utf8}
+
 namespace ui_rec {
     // How many digits a number keeps after the point (trailing zeros are not written).
     const NUMBER_DIGITS: u32 = 4

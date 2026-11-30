@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 union Result(T, E) { ok{ value: T }, err{ error: E } }
 fn main { mut io: Io } {
     let x: ?i32 = null

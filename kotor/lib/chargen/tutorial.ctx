@@ -4,6 +4,9 @@
 // 0x006f2f30; the feats' only when the "granted" popup is queued). There is no world yet: the offers,
 // the shown set and the box are kept here, and the shown set goes on to the new game (frontend
 // Front.tutorial_shown). The original opens the box on the next MainLoop pass; ours at the offer.
+
+use std::{Fs, alloc, heap, slice}
+
 namespace chargen {
     const TUT_ABILITIES: i32 = 16           // Enter_Attribute_Screen
     const TUT_SKILLS: i32 = 17              // Enter_Skill_Screen_Char_Gen

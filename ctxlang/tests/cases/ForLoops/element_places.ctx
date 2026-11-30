@@ -1,4 +1,6 @@
 
+use std::Io
+
 struct P { hp: i32 }
 fn double { xs: []mut i32 } { for &x in xs { x = x * 2 } }
 fn heal { mut p: P } { p.hp = p.hp + 100 }

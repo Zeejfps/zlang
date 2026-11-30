@@ -1,4 +1,6 @@
 
+use std::{Io, c, io, utf8}
+
 struct Named { name: ?cstr, n: i32 }
 type Pick = extern fn{ i: i32 } -> ?cstr
 #pure

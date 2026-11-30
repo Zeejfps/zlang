@@ -1,3 +1,5 @@
+use std::{Args, Fs, Io, Mem, arena, fs, heap, io, map, mem, slice}
+
 // dlgcheck: every DLG of the install through dlg::load, with the checks the conversation flow
 // relies on. It mounts each module in turn (modules/*.rim and *.mod) and reads the dialogues the
 // search finds that it has not seen yet, so a dialogue that several modules carry counts once.

@@ -1,4 +1,7 @@
 // The player creature the choices make, in lib/rules' terms (docs/design/chargen.md).
+
+use std::slice
+
 namespace chargen {
     // Humans only: the original offers no other race (portraits.2da race 6).
     const PLAYER_RACE: i32 = 6

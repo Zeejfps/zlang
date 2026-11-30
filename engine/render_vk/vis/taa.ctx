@@ -13,6 +13,9 @@
 //             a settle (render::settle), a debug view, a camera cut (TAA_CUT_*), Config.aa `off`
 // The noise frame (VisFrame.taa.w) counts frames since the last reset, so a settled shot's
 // jitter and area-light noise start the same in every run (the shot rule).
+
+use std::Fs
+
 namespace rvk {
     const TAA_RESOLVE: u32 = 0
     const TAA_SHARPEN: u32 = 1

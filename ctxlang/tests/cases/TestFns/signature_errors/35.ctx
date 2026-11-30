@@ -1,3 +1,5 @@
+use std::Test
+
 struct Row { name: []u8 }
 fn find { n: i32 } -> ?Row { return null }
 #test

@@ -5,6 +5,9 @@
 // where the viewmodel is lit. place moves both with the camera every frame, so a camera that
 // moves and turns leaves the viewmodel still on screen: the motion vectors' check (main.ctx's
 // --reproject-shots) covers it.
+
+use std::heap
+
 namespace carried {
     const RADIUS: f32 = 0.06
     // The viewmodel from the camera: right, forward, down (its own axes, pitch included).

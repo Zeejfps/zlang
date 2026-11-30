@@ -6,6 +6,9 @@
 //
 // All of them are infallible: text that does not fit `into` is cut at the end of the buffer, and
 // the result says how many bytes were written.
+
+use std::fmt
+
 namespace ui {
     const MAX_FIXED_DIGITS: u32 = 9
 

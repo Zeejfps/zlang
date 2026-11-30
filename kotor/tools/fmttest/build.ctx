@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // Unit checks for lib/formats and lib/res on hand-made inputs and a few known resources:
 // `kotor/tools/ctxc run kotor/tools/fmttest -- [--game DIR]`. Exits 1 on any failure.
 // `kotor/tools/ctxc test kotor/tools/fmttest [FILTER...]` runs the `#test` fns of the

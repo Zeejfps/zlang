@@ -1,6 +1,8 @@
 // Text is a strlit, so is a string literal hole, and each hole is written by the writer
 // of its exact type; the sink may come before or after the value in the fn's fields.
 
+use std::{Io, arena, io, utf8}
+
 namespace out {
     error full
     struct Line { b: utf8::Builder(arena::Arena), pieces: u32, cap: u32 }

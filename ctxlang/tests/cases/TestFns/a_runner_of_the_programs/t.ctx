@@ -1,4 +1,6 @@
 
+use std::{Args, Io, Test, test}
+
 #test
 fn one { mut t: Test } {
     @expect(&t, 1 == 1)

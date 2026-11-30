@@ -1,5 +1,8 @@
 // The strings dialogue text is made of (docs/formats/tlk.md, Tokens): the player's name and the
 // scripts' <CUSTOMn>, handed to the GUI, which expands them when a line is set.
+
+use std::list
+
 namespace dlgview {
     fn set_token { mut g: gui::Gui, name: []u8, value: []u8 } {
         gui::set_token{ g = &g, name, value } iferr {}

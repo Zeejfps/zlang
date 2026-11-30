@@ -1,6 +1,8 @@
 // An @fmt fails with its writers' errors: its own set, inferred as a function's is. A
 // writer that returns nothing adds none.
 
+use std::{Io, arena, io, utf8}
+
 namespace out {
     error full
     struct Line { b: utf8::Builder(arena::Arena), pieces: u32, cap: u32 }

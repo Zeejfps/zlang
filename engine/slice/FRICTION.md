@@ -234,8 +234,8 @@ Entries naming two areas sit under the first. Entries 1–3 are the manager's an
 
 ## 26. No f64 floor or round in engine math
 - **Area:** std, plan.
-- **What happened:** snapping the shadow cascades to texels is done in f64 world meters; `engine/base/math.ctx` hides std's `math` and declares only f32 `floorf`/`ceilf` and a few f64 functions, not `floor`.
-- **Fix or workaround:** `@round(i64, x / step)` (a fixed grid, which is all snapping needs; `engine/render_vk/shadow.ctx`).
+- **What happened:** snapping the shadow cascades to texels is done in f64 world meters; `engine/base/math.ctx` hid std's `math` and declared only f32 `floorf`/`ceilf` and a few f64 functions, not `floor`.
+- **Fix or workaround:** `@round(i64, x / step)` (a fixed grid, which is all snapping needs; `engine/render_vk/shadow.ctx`). **Fixed** in ctxlang (`use`, and std as a namespace): engine/base/math.ctx declares no libm, and a file reaches all of std's, `libm::floor` among them, through `use std::math as libm`.
 - **Suggested real fix:** add `floor`, `ceil` and `round` (f64) to `engine/base/math.ctx` beside the others.
 - Source: render.md 13.
 

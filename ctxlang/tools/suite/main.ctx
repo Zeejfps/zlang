@@ -22,6 +22,8 @@
 //   OUT/0001/case.json          {"files": [[NAME, NAME], ...]}
 //   OUT/0001/NAME               each of the program's files
 
+use std::{Args, Fs, Io, Mem, Proc, alloc, arena, fs, io, list, mem, proc, slice, utf8}
+
 const USAGE: []u8 = "usage: ctxc run ctxlang/tools/suite [-- [--list] [-v] [--fresh] [--jobs N] [--cases DIR] [--corpus OUT] [FILTER...]]: runs the cases whose names contain a FILTER, or all of them\n"
 
 // How long the runner waits for a case before it looks at the others again, in nanoseconds.

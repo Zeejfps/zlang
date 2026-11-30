@@ -6,6 +6,9 @@
 //
 // The picture is 128 by 96 bytes of coverage (16 cells a row, 6 rows) with `image.id` 0, which is
 // how a glyph table that the program supplies pixels for is marked (plan section 2.7).
+
+use std::alloc
+
 namespace ui_test {
     const CELL_WIDTH: usize = 8
     const CELL_HEIGHT: usize = 16

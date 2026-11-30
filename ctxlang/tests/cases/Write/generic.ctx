@@ -1,5 +1,7 @@
 // A generic writer and sink, used from a generic function: B is Log(S) there.
 
+use std::{Io, arena, io, utf8}
+
 namespace log {
     struct Log(S) { b: utf8::Builder(S) }
     #write

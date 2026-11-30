@@ -1,5 +1,8 @@
 // The main menu's animated background: the model `mainmenu` in a gui3d::Scene, drawn into the
 // rectangle of the panel's LBL_3DVIEW control before the GUI over it (docs/re/gui3d.md).
+
+use std::{Fs, alloc, arena, heap}
+
 namespace frontend {
     const SCENE_MEMORY: usize = 67108864        // the scene's arena: the model, its pose, particles
 

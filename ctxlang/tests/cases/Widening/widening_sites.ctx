@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct S { big: i64 }
 fn take { n: u64 } -> u64 { return n }
 fn ret { n: i8 } -> i32 { return n }

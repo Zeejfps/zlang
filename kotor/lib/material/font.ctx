@@ -7,6 +7,9 @@
 //
 // Only the font keywords are read; data-core's TXI parser can take this over once it has the
 // coordinate blocks.
+
+use std::{Fs, alloc, heap, slice, utf8}
+
 namespace font {
     error not_a_font                         // no numchars, or a coordinate block shorter than it
     error too_many_glyphs{ n: u32 }          // more glyphs than the caller's array holds

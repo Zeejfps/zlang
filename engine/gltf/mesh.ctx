@@ -1,4 +1,7 @@
 // gltf: accessors and mesh primitives.
+
+use std::{alloc, math as libm}
+
 namespace gltf {
     // glTF component types.
     const BYTE: u32 = 5120
@@ -121,7 +124,7 @@ namespace gltf {
                 if a.normalized { v / 65535.0 } else { v }
             }
             5125 => @as(f32, read_u32{ b, at }),
-            else => math::f32_from_bits{ bits = read_u32{ b, at } },
+            else => libm::f32_from_bits{ bits = read_u32{ b, at } },
         }
     }
 

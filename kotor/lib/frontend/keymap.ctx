@@ -7,6 +7,9 @@
 //   let raw = settings.keymap                                  // from the file; -1 where it says nothing
 //   let km = frontend::complete_keymap{ raw, defaults = frontend::default_keymap{ &fs, rm, heap } }
 //   if frontend::key_is{ km, slot = frontend::ACT_FORWARD, keycode } { ... }
+
+use std::{Fs, alloc, heap, slice, utf8}
+
 namespace frontend {
     // A slot per action: rows Action200..Action265 are slots 0..65 (row - 200), the two-key rows
     // Action280A/B..Action286A/B slots 66..79 (A then B).

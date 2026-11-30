@@ -1,5 +1,8 @@
 // The HUD pass: render::HudItems as quads of the font atlas (backend.ctx, create_font) over the
 // LDR output, alpha-blended in the order given. Rects sample the atlas's solid cell.
+
+use std::{math as libm, slice}
+
 namespace rvk {
     // One HUD vertex: pixels, atlas texels, colour (sRGB-encoded bytes, straight alpha). 20 bytes.
     struct HudVertex { x: f32, y: f32, u: f32, v: f32, color: render::Rgba8 }
@@ -15,7 +18,7 @@ namespace rvk {
 
     fn encode_channel { c: f32 } -> u8 {
         let x = math::clamp{ x = c, lo = 0.0, hi = 1.0 }
-        let s = if x <= 0.0031308 { x * 12.92 } else { 1.055 * math::powf{ x = x, y = 1.0 / 2.4 } - 0.055 }
+        let s = if x <= 0.0031308 { x * 12.92 } else { 1.055 * libm::powf{ x = x, y = 1.0 / 2.4 } - 0.055 }
         return @round_saturate(u8, s * 255.0)
     }
 
@@ -45,7 +48,7 @@ namespace rvk {
         w.n = w.n + 6
     }
 
-    fn round_px { x: f32 } -> f32 { return math::floorf{ x = x + 0.5 } }
+    fn round_px { x: f32 } -> f32 { return libm::floorf{ x = x + 0.5 } }
 
     // `text` from (x, y), each glyph a quad at a whole multiple of the font's pixel size.
     fn push_text { mut w: HudWriter, x: f32, y: f32, size: f32, color: render::Rgba8, text: []u8 } {

@@ -4,6 +4,8 @@
 // views; `parser::parse` allocates them from the heap it is given, or views the input text
 // directly. Nothing in a tree owns memory, so parse into an arena and drop the arena when done.
 
+use std::utf8
+
 namespace json {
     union Value {
         nil,                                    // JSON's null: `null` is a keyword

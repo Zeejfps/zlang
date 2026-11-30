@@ -1,3 +1,5 @@
+use std::Test
+
 namespace helpers {
     fn same { mut t: Test, a: i32, b: i32 } {
         @expect(&t, a == b)

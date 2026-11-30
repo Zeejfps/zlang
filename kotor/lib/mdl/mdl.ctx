@@ -18,6 +18,9 @@
 // triangle indices, 3 per face: what a renderer uploads as it is.
 //
 // Animations stay keyed: lib/mdl's `mdl_anim` samples them into a pose.
+
+use std::{alloc, list, map, math as libm, slice}
+
 namespace mdl {
     // A structure in the file is out of range or inconsistent: `what` names it, `at` is its
     // offset in the model data (file offset - 12), or in the MDX for MDX data.
@@ -908,9 +911,9 @@ namespace mdl {
         let z = @as(f32, v >> 22) / 511.0 - 1.0
         let m = x * x + y * y + z * z
         if m < 1.0 {
-            return math::quat::make{ w = math::sqrtf{ x = 1.0 - m }, x, y, z }
+            return math::quat::make{ w = libm::sqrtf{ x = 1.0 - m }, x, y, z }
         }
-        let n = math::sqrtf{ x = m }
+        let n = libm::sqrtf{ x = m }
         return math::quat::make{ w = 0.0, x = x / n, y = y / n, z = z / n }
     }
 
@@ -1519,7 +1522,7 @@ namespace mdl {
     }
 
     fn f32_at { d: []u8, at: usize } -> f32 {
-        return math::f32_from_bits{ bits = u32_at{ d, at } }
+        return libm::f32_from_bits{ bits = u32_at{ d, at } }
     }
 
     fn vec3_at { d: []u8, at: usize } -> math::Vec3 {

@@ -26,6 +26,9 @@
 // over several updates, not in one long frame), feeds each one's sound to the mixer, and uploads
 // only the last picture. A movie that fails in the middle (a bad frame, a lost texture) is
 // reported `finished`, never a panic: the player is closed in the same way as after the last frame.
+
+use std::{Fs, alloc, slice}
+
 namespace movie {
     const MAX_PER_UPDATE: u32 = 6       // frames decoded by one update, about 1 ms each
 

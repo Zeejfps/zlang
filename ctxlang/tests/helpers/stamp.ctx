@@ -13,6 +13,8 @@
 // sets another time are the time's, and STAMP holds which they are. The time of last access is
 // not among them: a read doesn't count.
 
+use std::{Args, Fs, Io, arena, c, fs, io, slice}
+
 #c_symbol{ name = "stat" }
 extern fn file_status { mut fs: Fs, path: cstr, into: *mut [512]u8 } -> i32
 

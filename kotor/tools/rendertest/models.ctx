@@ -1,6 +1,9 @@
 // Real models through the seam, the way the game draws them: lib/mdl_cache loads a model and its
 // supermodels, lib/mdl_render uploads its meshes and turns a pose into draws, lib/material gives
 // each mesh its material. What is left here is for framing and lighting test pictures.
+
+use std::{Fs, alloc, arena}
+
 namespace kmodels {
     error no_model{ name: []u8 }
 

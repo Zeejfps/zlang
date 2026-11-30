@@ -1,6 +1,8 @@
 // Tests of std's cmp (spec §17) and of the builtins that order numbers, `@min`, `@max` and
 // `@clamp` (§13). Run with the rest of std's tests: `ctxc test std/tests`.
 
+use std::{Test, cmp, math}
+
 namespace cmp_tests {
     #test
     fn min_and_max_of_integers { mut t: Test } {

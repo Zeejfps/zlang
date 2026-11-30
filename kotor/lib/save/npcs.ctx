@@ -6,6 +6,9 @@
 //
 //   try save::keep_party{ &w }                  // before the module's objects go
 //   try save::restore_party{ &w, at_saved = false }
+
+use std::{alloc, arena, list, slice}
+
 namespace save {
     const KIND_UTC: u16 = 2027
 

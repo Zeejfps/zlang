@@ -23,6 +23,9 @@
 // Units: the rows are `row_height` units, `ui::to_pixels` once a frame; the list's width is the
 // combo's own in pixels (last frame's `get_rect`), its height a whole number of rows; scrolling a
 // row into view is integer arithmetic on those pixels.
+
+use std::slice
+
 namespace ui {
     // The most rows a combo's list shows before it scrolls.
     const COMBO_ROWS: i32 = 8

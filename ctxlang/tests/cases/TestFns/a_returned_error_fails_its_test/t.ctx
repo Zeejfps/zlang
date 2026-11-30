@@ -1,4 +1,6 @@
 
+use std::{Fs, Test, fs}
+
 struct Point { x: i32, y: i32 }
 enum Kind: u8 { byte, char }
 union Shape { none, circle{ r: f64 } }

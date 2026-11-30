@@ -5,12 +5,12 @@
 //# stdout:
 //| before
 //# stderr:
-//| {dir}/boom.ctx:6:28: panic: index 3 out of bounds for length 3
-//|   at main ({dir}/boom.ctx:6:28)
+//| {dir}/boom.ctx:8:28: panic: index 3 out of bounds for length 3
+//|   at main ({dir}/boom.ctx:8:28)
 //# $ ctxc run {dir}/boom.ctx --
 //# exit: 134
 //# stdout:
 //| before
 //# stderr:
-//| {dir}/boom.ctx:6:28: panic: index 3 out of bounds for length 3
-//|   at main ({dir}/boom.ctx:6:28)
+//| {dir}/boom.ctx:8:28: panic: index 3 out of bounds for length 3
+//|   at main ({dir}/boom.ctx:8:28)

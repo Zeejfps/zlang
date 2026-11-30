@@ -23,6 +23,9 @@
 // A face comes from a file (`add_face_file`, which maps it: the program never holds its bytes, and
 // only the pages read are resident) or from bytes the program holds (`add_face`, which copies
 // them). A font that is a file is added from its file.
+
+use std::{alloc, math as libm, slice}
+
 namespace ui_fonts {
     // Permission to call FreeType and HarfBuzz: `fn main { ..., mut fonts: ui_fonts::Fonts }`. Every
     // extern fn takes it. Its statics count the blobs and buffers HarfBuzz reported freed, and are
@@ -538,7 +541,7 @@ namespace ui_fonts {
             descent = ui::pick_max_f32{ a = 0.0, b = -@as(f32, design.descender) * k }
             spacing = @as(f32, design.height) * k
         }
-        let baseline = ui::floor_f32{ x = ascent + 0.5 }
+        let baseline = libm::floorf{ x = ascent + 0.5 }
         return Line{ ascent, descent, height = ui::pick_max_f32{ a = spacing, b = baseline + descent } }
     }
 

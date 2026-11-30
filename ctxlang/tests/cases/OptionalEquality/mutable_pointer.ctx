@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let mut a: i32 = 1
     let m: ?*mut i32 = &a

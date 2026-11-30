@@ -1,6 +1,9 @@
 // gallery: the text page (stage 10): text fields (with a hint, a filter, a maximum length, a
 // password, a long text that scrolls, one not enabled) and number entries, in two columns of
 // panels. Enter in the name field shows what it held below the fields and empties it.
+
+use std::slice
+
 namespace gallery {
     const TEXT_PAGE_TITLE: []u8 = "Text"
     const TEXT_PAGE_LISTED: bool = true

@@ -1,6 +1,9 @@
 // The name step's Random Name button: a first name from humanm.ltr or humanf.ltr and a last name
 // from humanl.ltr, drawn the way the engine draws them (docs/formats/ltr.md, docs/re/chargen.md),
 // refused when namefilter.2da lists the name.
+
+use std::{Fs, alloc, heap, slice}
+
 namespace chargen {
     // Longest name part the generator is asked for (the engine passes none: 0).
     const NAME_PART_MAX: usize = 15

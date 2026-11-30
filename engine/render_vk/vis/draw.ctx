@@ -4,6 +4,9 @@
 // shader, unless the material is double-sided. Every draw is indirect (vkCmdDrawMeshTasksIndirectEXT): one per region of the
 // visible list, its task workgroup count written by the cull pass. Phase 1 clears both targets
 // and draws region 0 (the occluders) then region 1; phase 2 loads them and draws region 2.
+
+use std::Fs
+
 namespace rvk {
     const ID_FORMAT: i32 = vk::FORMAT_R32_UINT
     const NO_ID: u32 = 0xFFFFFFFF

@@ -22,6 +22,8 @@
 // Exit status 1 if a movie fails to decode, or with --ref if a frame isn't exact or a sample is
 // off by more than 1.
 
+use std::{Args, Fs, Io, Mem, Proc, alloc, arena, ascii, fs, io, mem, proc, slice, utf8}
+
 struct Options { game: []u8, reference: bool, keep: bool, frames: u32, fuzz: bool, seed: u64, first_movie: usize }
 
 // What checking one movie found.

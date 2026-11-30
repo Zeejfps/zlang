@@ -22,256 +22,258 @@
 // `wait` waits for it, `wait_for` waits until a deadline, and `kill` ends it. None of them
 // starts a thread, so a program needn't be threaded to use them (spec §15, Entry point, rule 8).
 
-// Permission to start programs and to read this program's environment. It includes what its
-// platform's layer needs for that, os::Proc (std/os), such as C's environ, the console, which
-// the programs it starts share (`spawn` writes standard output's buffer out first), and proc's
-// state.
-capability Proc { ..os::Proc, ..Io, ..proc::State }
+namespace std {
+    // Permission to start programs and to read this program's environment. It includes what its
+    // platform's layer needs for that, os::Proc (std/os), such as C's environ, the console, which
+    // the programs it starts share (`spawn` writes standard output's buffer out first), and proc's
+    // state.
+    capability Proc { ..os::Proc, ..Io, ..proc::State }
 
-namespace proc {
-    // proc's state (spec §15, rule 13): the executable's path, once asked for; each thread asks
-    // once, rather than two writing one slice.
-    capability State {
-        #thread_local
-        static exe_path: []u8
-    }
-
-    error not_found             // no such program, on PATH or at the path given
-    error permission_denied
-    error broken_pipe           // `write` to a child's standard input after the child closed it
-    error other{ code: i64 }    // the OS's error number
-
-    // What the platform's layer (std/os) may fail with, on every platform, starting a program,
-    // waiting for it, ending it, or using its pipes: each of those declares this set (spec §8,
-    // Errors, rule 14). It is open, as fs::Error is.
-    type Error = error(not_found, permission_denied, broken_pipe, other, task::cancelled, task::deadline_passed, ..)
-
-    // Where one of a child's standard streams goes.
-    union Stdio {
-        inherit,                    // this program's own stream
-        ignore,                     // the null device: reading it ends at once, and what is written to it vanishes
-        pipe,                       // a pipe whose other end this program holds: the Child's stdin, stdout or stderr
-        file{ file: fs::File },     // an open file (fs::open): the child gets its own copy of the handle, and this program still closes its own
-    }
-
-    // What becomes of what is left of a child's group once the child has ended, and is waited
-    // for (Options' `leftovers`, which only a `group` has).
-    union Leftovers {
-        kill,                       // `wait` ends it, as `kill` would, before it releases the child
-        keep,                       // it goes on running
-    }
-
-    // How `spawn` starts a program. A literal names what differs and takes the rest from the
-    // defaults (spec §7, rule 4): `proc::Options{ stdout = proc::Stdio::pipe, .. }`.
-    struct Options {
-        env: [][]u8 = [],               // "KEY=VALUE" entries the program gets besides this one's environment, each replacing an entry of the same key
-        dir: []u8 = "",                 // the program's working directory; "" is this program's
-        stdin: Stdio = Stdio::inherit,
-        stdout: Stdio = Stdio::inherit,
-        stderr: Stdio = Stdio::inherit,
-        group: bool = false,            // a group of its own, which `kill` ends with all it started: a process group (POSIX), a Job Object (Windows)
-        leftovers: Leftovers = Leftovers::kill,     // with `group`: whether `wait` ends what is left of the group
-        die_with_parent: bool = false,  // the child ends when this program does (spawn says how); not on macOS
-    }
-
-    // This program's end of a pipe to or from a child: a file descriptor, or a Windows HANDLE.
-    struct Pipe { id: u64 }
-
-    // A program that `spawn` started, to `wait` for once: its process id, or its process handle
-    // on Windows. `group` is its group's, with Options' `group`: the process group's id, which is
-    // the child's, or the Job Object's handle on Windows; 0 without. `cleanup` is for the
-    // platform's layer, what `wait` does once the child has ended: on POSIX the process group
-    // it kills, with `leftovers = kill`; on Windows the Job Object whose leftovers outlive the
-    // child, which it lets go of; 0 for nothing. Its pipes are its streams that Options made
-    // `pipe`s, and null for the others.
-    struct Child { id: u64, group: u64, cleanup: u64, stdin: ?Pipe, stdout: ?Pipe, stderr: ?Pipe }
-
-    // How many processors this program may run on: at least 1.
-    fn processors { mut proc: Proc } -> u32 {
-        return os::processors{ &proc }
-    }
-
-    // The absolute path of this program's executable; empty if the OS won't say. It lives until
-    // the program ends.
-    fn exe_path { mut proc: Proc } -> []u8 {
-        if proc.exe_path.len == 0 { proc.exe_path = os::exe_path{ &proc } }
-        return proc.exe_path
-    }
-
-    // The operating system this program runs on.
-    fn os { mut proc: Proc } -> build::Os {
-        return os::OS
-    }
-
-    // Runs program argv[0] with the arguments argv[1..] and waits for it to end, as `spawn`
-    // starts it with Options' defaults but `env`: it shares this program's standard input,
-    // output and error. Returns the program's exit code; one that a signal N killed has 128 + N,
-    // as a shell says.
-    fn run { mut proc: Proc, argv: [][]u8, env: [][]u8 } -> !i32 {
-        let mut child = try spawn{ &proc, argv, options = Options{ env, .. } }
-        let code = os::wait{ &proc, cancel = &proc, child, interruptible = true }
-        if stopped(i32){ r = code } {
-            // A cancel or a deadline: the child it owns ends, at once, and is waited for.
-            kill{ &proc, child } iferr {}
-            _ = os::wait{ &proc, cancel = &proc, child, interruptible = false }
+    namespace proc {
+        // proc's state (spec §15, rule 13): the executable's path, once asked for; each thread asks
+        // once, rather than two writing one slice.
+        capability State {
+            #thread_local
+            static exe_path: []u8
         }
-        release{ &proc, &child }
-        return try code
-    }
 
-    // Whether r is a stop's: a task's wait that was asked to stop, or a wait whose deadline
-    // passed (task::run_within), which leaves its child as it was (std/task.ctx).
-    fn stopped(T) { r: Error!T } -> bool {
-        match r {
-            ok => { return false }
-            err{ error } => { return match error { task::cancelled | task::deadline_passed => { true } else => { false } } }
+        error not_found             // no such program, on PATH or at the path given
+        error permission_denied
+        error broken_pipe           // `write` to a child's standard input after the child closed it
+        error other{ code: i64 }    // the OS's error number
+
+        // What the platform's layer (std/os) may fail with, on every platform, starting a program,
+        // waiting for it, ending it, or using its pipes: each of those declares this set (spec §8,
+        // Errors, rule 14). It is open, as fs::Error is.
+        type Error = error(not_found, permission_denied, broken_pipe, other, task::cancelled, task::deadline_passed, ..)
+
+        // Where one of a child's standard streams goes.
+        union Stdio {
+            inherit,                    // this program's own stream
+            ignore,                     // the null device: reading it ends at once, and what is written to it vanishes
+            pipe,                       // a pipe whose other end this program holds: the Child's stdin, stdout or stderr
+            file{ file: fs::File },     // an open file (fs::open): the child gets its own copy of the handle, and this program still closes its own
         }
-    }
 
-    // Starts program argv[0] with the arguments argv[1..], without waiting for it: several may
-    // run at once. argv[0] is looked for on PATH unless it holds a path separator. The program
-    // gets this one's environment plus options.env's "KEY=VALUE" entries, each replacing an
-    // entry of the same key, and its streams go where options says. Every child must be waited
-    // for, once, with `wait`, or with `wait_for` until it returns a code.
-    //
-    // A child outlives this program unless Options' `die_with_parent` says otherwise. With it,
-    // on Linux, the child ends when the thread that started it does, as if `kill` had ended it
-    // (prctl's PR_SET_PDEATHSIG): when this program ends, or when another thread of it that
-    // started the child ends first. On Windows the child is in a Job Object that ends what is
-    // in it when its handle is closed, as it is when this program ends: the child and what it
-    // started since. macOS has no such thing, and ignores it: there a child that hangs is only
-    // ended by this program, with `kill`, as after a `wait_for` that gave up.
-    //
-    // It is the child that dies with this program, until it has ended. What it started is let
-    // go of then, unless `wait` ends it (a `group` with `leftovers = kill`): on Linux,
-    // PR_SET_PDEATHSIG was only ever the child's; on Windows, `wait` clears the Job Object's
-    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE before it closes it (`die_with_parent` without `group`,
-    // or with `leftovers = keep`).
-    fn spawn { mut proc: Proc, argv: [][]u8, options: Options } -> !Child {
-        if argv.len == 0 { rt::fail{ msg = "proc: run needs a program to run" } }
-        let env = options.env
-        let mut i: usize = 0
-        while i < env.len {
-            let e = env[i]
-            if e.len == 0 or e[0] == '=' or key_len{ entry = e } == e.len { rt::fail{ msg = "proc: an environment entry is KEY=VALUE" } }
-            i = i + 1
+        // What becomes of what is left of a child's group once the child has ended, and is waited
+        // for (Options' `leftovers`, which only a `group` has).
+        union Leftovers {
+            kill,                       // `wait` ends it, as `kill` would, before it releases the child
+            keep,                       // it goes on running
         }
-        io::flush{ io = &proc }
-        return try os::spawn{ &proc, argv, options }
-    }
 
-    // Waits for a child to end, and returns its exit code as `run` does. A `group`'s with
-    // `leftovers = kill` then ends whatever of its group is still running. Then it releases the
-    // child: its handle, its Job Object on Windows, and its pipes that are still open, which it
-    // closes and sets to null. Read what a child writes to a pipe before waiting for it: a child
-    // that fills a pipe waits for it to be read.
-    //
-    // In a task asked to stop it fails with task::cancelled, and once a deadline has passed
-    // with task::deadline_passed (task::run_within); either leaves the child as it was: not
-    // released, its pipes open, to be waited for or killed.
-    fn wait { mut proc: Proc, mut child: Child } -> !i32 {
-        let code = os::wait{ &proc, cancel = &proc, child, interruptible = true }
-        if stopped(i32){ r = code } { return try code }
-        release{ &proc, &child }
-        return try code
-    }
-
-    // As `wait`, giving up after `nanoseconds`: null if the child is still running, and then it
-    // isn't released, nor its group's leftovers ended. 0 checks without waiting. It waits for
-    // the child itself, not by waking now and then to look.
-    fn wait_for { mut proc: Proc, mut child: Child, nanoseconds: u64 } -> !?i32 {
-        let code = try os::wait_for{ &proc, cancel = &proc, child, nanoseconds }
-        if code != null { release{ &proc, &child } }
-        return code
-    }
-
-    // Ends a child at once, without a chance to clean up, and with it its whole group if it has
-    // one: SIGKILL, or TerminateJobObject or TerminateProcess on Windows. Its exit code then says
-    // so: 128 + 9, as for SIGKILL, on every platform. It must still be waited for. A child that
-    // has ended already, but hasn't been waited for, needs nothing.
-    fn kill { mut proc: Proc, child: Child } -> ! {
-        try os::kill{ &proc, child }
-    }
-
-    // Reads at most into.len bytes of what a child writes to a pipe. Returns how many; 0 at the
-    // end of its output, when the child has closed its end, as it does when it ends. It waits
-    // until there is something to read.
-    fn read { mut proc: Proc, pipe: Pipe, into: []mut u8 } -> !usize {
-        if into.len == 0 { return 0 }
-        return try os::pipe_read{ &proc, cancel = &proc, pipe = pipe.id, into }
-    }
-
-    // Writes all of `bytes` to a child's standard input, waiting while its pipe is full. Fails
-    // with broken_pipe once the child has closed it, or has ended. On Linux and macOS that is
-    // also SIGPIPE, which ends this program unless it ignores the signal.
-    fn write { mut proc: Proc, pipe: Pipe, bytes: []u8 } -> !usize {
-        let mut done: usize = 0
-        while done < bytes.len {
-            done = done + try os::pipe_write{ &proc, cancel = &proc, pipe = pipe.id, bytes = bytes[done..] }
+        // How `spawn` starts a program. A literal names what differs and takes the rest from the
+        // defaults (spec §7, rule 4): `proc::Options{ stdout = proc::Stdio::pipe, .. }`.
+        struct Options {
+            env: [][]u8 = [],               // "KEY=VALUE" entries the program gets besides this one's environment, each replacing an entry of the same key
+            dir: []u8 = "",                 // the program's working directory; "" is this program's
+            stdin: Stdio = Stdio::inherit,
+            stdout: Stdio = Stdio::inherit,
+            stderr: Stdio = Stdio::inherit,
+            group: bool = false,            // a group of its own, which `kill` ends with all it started: a process group (POSIX), a Job Object (Windows)
+            leftovers: Leftovers = Leftovers::kill,     // with `group`: whether `wait` ends what is left of the group
+            die_with_parent: bool = false,  // the child ends when this program does (spawn says how); not on macOS
         }
-        return done
-    }
 
-    // Closes a pipe if it is set, and sets it to null: `close{ &proc, pipe = &child.stdin }`
-    // ends a child's input, as the end of a file would.
-    fn close { mut proc: Proc, mut pipe: ?Pipe } {
-        if let p = pipe { os::pipe_close{ &proc, pipe = p.id } }
-        pipe = null
-    }
+        // This program's end of a pipe to or from a child: a file descriptor, or a Windows HANDLE.
+        struct Pipe { id: u64 }
 
-    // The value of environment variable `name`, or null if it isn't set. It lives until the
-    // program ends.
-    fn env { mut proc: Proc, name: []u8 } -> ?[]u8 {
-        return os::env{ &proc, name }
-    }
+        // A program that `spawn` started, to `wait` for once: its process id, or its process handle
+        // on Windows. `group` is its group's, with Options' `group`: the process group's id, which is
+        // the child's, or the Job Object's handle on Windows; 0 without. `cleanup` is for the
+        // platform's layer, what `wait` does once the child has ended: on POSIX the process group
+        // it kills, with `leftovers = kill`; on Windows the Job Object whose leftovers outlive the
+        // child, which it lets go of; 0 for nothing. Its pipes are its streams that Options made
+        // `pipe`s, and null for the others.
+        struct Child { id: u64, group: u64, cleanup: u64, stdin: ?Pipe, stdout: ?Pipe, stderr: ?Pipe }
 
-    // This program's environment: its "KEY=VALUE" entries, which live until the program ends.
-    fn environment { mut proc: Proc } -> [][]u8 {
-        return os::environment{ &proc }
-    }
-
-    // Closes a child's pipes that are still open (wait and wait_for).
-    fn release { mut proc: Proc, mut child: Child } {
-        close{ &proc, pipe = &child.stdin }
-        close{ &proc, pipe = &child.stdout }
-        close{ &proc, pipe = &child.stderr }
-    }
-
-    // ---- for the platform's layer (std/os)
-
-    // Whether environment entry `entry` ("KEY=VALUE") has the key of one of env's entries, in
-    // the case the platform's keys are in (os::ENV_CASE): an entry of env replaces it.
-    fn overridden { entry: []u8, env: [][]u8 } -> bool {
-        let key = key_len{ entry }
-        let mut i: usize = 0
-        while i < env.len {
-            let e = env[i]
-            if e.len > key and e[key] == '=' and same_key{ a = e[..key], b = entry[..key] } { return true }
-            i = i + 1
+        // How many processors this program may run on: at least 1.
+        fn processors { mut proc: Proc } -> u32 {
+            return os::processors{ &proc }
         }
-        return false
-    }
 
-    // Where entry's key ends: at its first '=' but one at the start, as Windows' "=C:=C:\..."
-    // entries have; entry.len without one.
-    fn key_len { entry: []u8 } -> usize {
-        let mut i: usize = if entry.len > 0 and entry[0] == '=' { 1 } else { 0 }
-        while i < entry.len and entry[i] != '=' { i = i + 1 }
-        return i
-    }
-
-    fn same_key { a: []u8, b: []u8 } -> bool {
-        if os::ENV_CASE { return slice::eq_bytes{ a, b } }
-        let mut i: usize = 0
-        while i < a.len {
-            if ascii::to_lower{ c = a[i] } != ascii::to_lower{ c = b[i] } { return false }
-            i = i + 1
+        // The absolute path of this program's executable; empty if the OS won't say. It lives until
+        // the program ends.
+        fn exe_path { mut proc: Proc } -> []u8 {
+            if proc.exe_path.len == 0 { proc.exe_path = os::exe_path{ &proc } }
+            return proc.exe_path
         }
-        return true
-    }
 
-    // The exit code `kill` gives a child: 128 + 9, what a shell says of one SIGKILL ended. On
-    // Windows, where nothing else says a program was ended, TerminateProcess gives it as its
-    // exit code, so that it is the same on every platform.
-    const KILLED: i32 = 137
+        // The operating system this program runs on.
+        fn os { mut proc: Proc } -> build::Os {
+            return os::OS
+        }
+
+        // Runs program argv[0] with the arguments argv[1..] and waits for it to end, as `spawn`
+        // starts it with Options' defaults but `env`: it shares this program's standard input,
+        // output and error. Returns the program's exit code; one that a signal N killed has 128 + N,
+        // as a shell says.
+        fn run { mut proc: Proc, argv: [][]u8, env: [][]u8 } -> !i32 {
+            let mut child = try spawn{ &proc, argv, options = Options{ env, .. } }
+            let code = os::wait{ &proc, cancel = &proc, child, interruptible = true }
+            if stopped(i32){ r = code } {
+                // A cancel or a deadline: the child it owns ends, at once, and is waited for.
+                kill{ &proc, child } iferr {}
+                _ = os::wait{ &proc, cancel = &proc, child, interruptible = false }
+            }
+            release{ &proc, &child }
+            return try code
+        }
+
+        // Whether r is a stop's: a task's wait that was asked to stop, or a wait whose deadline
+        // passed (task::run_within), which leaves its child as it was (std/task.ctx).
+        fn stopped(T) { r: Error!T } -> bool {
+            match r {
+                ok => { return false }
+                err{ error } => { return match error { task::cancelled | task::deadline_passed => { true } else => { false } } }
+            }
+        }
+
+        // Starts program argv[0] with the arguments argv[1..], without waiting for it: several may
+        // run at once. argv[0] is looked for on PATH unless it holds a path separator. The program
+        // gets this one's environment plus options.env's "KEY=VALUE" entries, each replacing an
+        // entry of the same key, and its streams go where options says. Every child must be waited
+        // for, once, with `wait`, or with `wait_for` until it returns a code.
+        //
+        // A child outlives this program unless Options' `die_with_parent` says otherwise. With it,
+        // on Linux, the child ends when the thread that started it does, as if `kill` had ended it
+        // (prctl's PR_SET_PDEATHSIG): when this program ends, or when another thread of it that
+        // started the child ends first. On Windows the child is in a Job Object that ends what is
+        // in it when its handle is closed, as it is when this program ends: the child and what it
+        // started since. macOS has no such thing, and ignores it: there a child that hangs is only
+        // ended by this program, with `kill`, as after a `wait_for` that gave up.
+        //
+        // It is the child that dies with this program, until it has ended. What it started is let
+        // go of then, unless `wait` ends it (a `group` with `leftovers = kill`): on Linux,
+        // PR_SET_PDEATHSIG was only ever the child's; on Windows, `wait` clears the Job Object's
+        // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE before it closes it (`die_with_parent` without `group`,
+        // or with `leftovers = keep`).
+        fn spawn { mut proc: Proc, argv: [][]u8, options: Options } -> !Child {
+            if argv.len == 0 { rt::fail{ msg = "proc: run needs a program to run" } }
+            let env = options.env
+            let mut i: usize = 0
+            while i < env.len {
+                let e = env[i]
+                if e.len == 0 or e[0] == '=' or key_len{ entry = e } == e.len { rt::fail{ msg = "proc: an environment entry is KEY=VALUE" } }
+                i = i + 1
+            }
+            io::flush{ io = &proc }
+            return try os::spawn{ &proc, argv, options }
+        }
+
+        // Waits for a child to end, and returns its exit code as `run` does. A `group`'s with
+        // `leftovers = kill` then ends whatever of its group is still running. Then it releases the
+        // child: its handle, its Job Object on Windows, and its pipes that are still open, which it
+        // closes and sets to null. Read what a child writes to a pipe before waiting for it: a child
+        // that fills a pipe waits for it to be read.
+        //
+        // In a task asked to stop it fails with task::cancelled, and once a deadline has passed
+        // with task::deadline_passed (task::run_within); either leaves the child as it was: not
+        // released, its pipes open, to be waited for or killed.
+        fn wait { mut proc: Proc, mut child: Child } -> !i32 {
+            let code = os::wait{ &proc, cancel = &proc, child, interruptible = true }
+            if stopped(i32){ r = code } { return try code }
+            release{ &proc, &child }
+            return try code
+        }
+
+        // As `wait`, giving up after `nanoseconds`: null if the child is still running, and then it
+        // isn't released, nor its group's leftovers ended. 0 checks without waiting. It waits for
+        // the child itself, not by waking now and then to look.
+        fn wait_for { mut proc: Proc, mut child: Child, nanoseconds: u64 } -> !?i32 {
+            let code = try os::wait_for{ &proc, cancel = &proc, child, nanoseconds }
+            if code != null { release{ &proc, &child } }
+            return code
+        }
+
+        // Ends a child at once, without a chance to clean up, and with it its whole group if it has
+        // one: SIGKILL, or TerminateJobObject or TerminateProcess on Windows. Its exit code then says
+        // so: 128 + 9, as for SIGKILL, on every platform. It must still be waited for. A child that
+        // has ended already, but hasn't been waited for, needs nothing.
+        fn kill { mut proc: Proc, child: Child } -> ! {
+            try os::kill{ &proc, child }
+        }
+
+        // Reads at most into.len bytes of what a child writes to a pipe. Returns how many; 0 at the
+        // end of its output, when the child has closed its end, as it does when it ends. It waits
+        // until there is something to read.
+        fn read { mut proc: Proc, pipe: Pipe, into: []mut u8 } -> !usize {
+            if into.len == 0 { return 0 }
+            return try os::pipe_read{ &proc, cancel = &proc, pipe = pipe.id, into }
+        }
+
+        // Writes all of `bytes` to a child's standard input, waiting while its pipe is full. Fails
+        // with broken_pipe once the child has closed it, or has ended. On Linux and macOS that is
+        // also SIGPIPE, which ends this program unless it ignores the signal.
+        fn write { mut proc: Proc, pipe: Pipe, bytes: []u8 } -> !usize {
+            let mut done: usize = 0
+            while done < bytes.len {
+                done = done + try os::pipe_write{ &proc, cancel = &proc, pipe = pipe.id, bytes = bytes[done..] }
+            }
+            return done
+        }
+
+        // Closes a pipe if it is set, and sets it to null: `close{ &proc, pipe = &child.stdin }`
+        // ends a child's input, as the end of a file would.
+        fn close { mut proc: Proc, mut pipe: ?Pipe } {
+            if let p = pipe { os::pipe_close{ &proc, pipe = p.id } }
+            pipe = null
+        }
+
+        // The value of environment variable `name`, or null if it isn't set. It lives until the
+        // program ends.
+        fn env { mut proc: Proc, name: []u8 } -> ?[]u8 {
+            return os::env{ &proc, name }
+        }
+
+        // This program's environment: its "KEY=VALUE" entries, which live until the program ends.
+        fn environment { mut proc: Proc } -> [][]u8 {
+            return os::environment{ &proc }
+        }
+
+        // Closes a child's pipes that are still open (wait and wait_for).
+        fn release { mut proc: Proc, mut child: Child } {
+            close{ &proc, pipe = &child.stdin }
+            close{ &proc, pipe = &child.stdout }
+            close{ &proc, pipe = &child.stderr }
+        }
+
+        // ---- for the platform's layer (std/os)
+
+        // Whether environment entry `entry` ("KEY=VALUE") has the key of one of env's entries, in
+        // the case the platform's keys are in (os::ENV_CASE): an entry of env replaces it.
+        fn overridden { entry: []u8, env: [][]u8 } -> bool {
+            let key = key_len{ entry }
+            let mut i: usize = 0
+            while i < env.len {
+                let e = env[i]
+                if e.len > key and e[key] == '=' and same_key{ a = e[..key], b = entry[..key] } { return true }
+                i = i + 1
+            }
+            return false
+        }
+
+        // Where entry's key ends: at its first '=' but one at the start, as Windows' "=C:=C:\..."
+        // entries have; entry.len without one.
+        fn key_len { entry: []u8 } -> usize {
+            let mut i: usize = if entry.len > 0 and entry[0] == '=' { 1 } else { 0 }
+            while i < entry.len and entry[i] != '=' { i = i + 1 }
+            return i
+        }
+
+        fn same_key { a: []u8, b: []u8 } -> bool {
+            if os::ENV_CASE { return slice::eq_bytes{ a, b } }
+            let mut i: usize = 0
+            while i < a.len {
+                if ascii::to_lower{ c = a[i] } != ascii::to_lower{ c = b[i] } { return false }
+                i = i + 1
+            }
+            return true
+        }
+
+        // The exit code `kill` gives a child: 128 + 9, what a shell says of one SIGKILL ended. On
+        // Windows, where nothing else says a program was ended, TerminateProcess gives it as its
+        // exit code, so that it is the same on every platform.
+        const KILLED: i32 = 137
+    }
 }

@@ -1,3 +1,5 @@
+use std::{Args, Fs, Io, alloc, heap}
+
 // Thumbnails: `image_diff --shrink N IN.png OUT.png` writes IN shrunk by N (a box filter: each
 // output pixel the mean of an N x N block of input pixels, per channel, on the sRGB bytes,
 // rounded; RGB out, alpha dropped), and `image_diff A.png B.png --shrink-first N [limits...]`

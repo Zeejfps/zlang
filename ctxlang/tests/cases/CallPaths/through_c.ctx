@@ -1,6 +1,8 @@
 // C code between two functions of the program has a line of its own, without a position:
 // here a callback called through its C function pointer, as a C library calls it.
 
+use std::Io
+
 #c_callback
 fn check { n: i32 } -> i32 {
     if n > 2 { @panic("too many") }
@@ -24,9 +26,9 @@ fn main { mut io: Io } {
 
 //# stdout:
 //| 3
-//# panic: through_c.ctx:6:16: panic: too many
+//# panic: through_c.ctx:8:16: panic: too many
 //# path:
-//|   at check (through_c.ctx:6:16)
+//|   at check (through_c.ctx:8:16)
 //|   at C code (no position)
-//|   at each (through_c.ctx:14:22)
-//|   at main (through_c.ctx:22:31)
+//|   at each (through_c.ctx:16:22)
+//|   at main (through_c.ctx:24:31)

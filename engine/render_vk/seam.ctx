@@ -1,5 +1,8 @@
 // The render seam's functions, as this backend provides them (engine/render/render.ctx says
 // what they are; contract.ctx checks their signatures). A Metal backend declares the same names.
+
+use std::{Fs, Mem, heap}
+
 namespace render {
     // Permission to draw: Vulkan, and SDL for the window. `main` receives it.
     capability Gpu { ..vk::Vk, ..sdl::Sdl }

@@ -1,5 +1,7 @@
 // §11, If and match expressions, rule 9.
 
+use std::{Io, io}
+
 struct P { x: i32 }
 fn main { mut io: Io } {
     let a = P{ x = 1 }

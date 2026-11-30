@@ -1,6 +1,9 @@
 // Notes from the world to the presentation (docs/design/engine.md, "The outbox"): what the
 // original sends the client as messages. Routines and world code append; the game loop drains
 // them each frame to the scene, audio, GUI or dialogue. lib/engine never calls those itself.
+
+use std::{heap, list, slice}
+
 namespace outbox {
     enum Music: u8 { day, night, battle }
 

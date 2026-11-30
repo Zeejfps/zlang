@@ -1,3 +1,5 @@
+use std::Io
+
 #c_export{ name = "fill", any_thread = true }
 fn f { mut io: Io, n: i32 } {}  //~ error at 1: callback `f` can't take `io`: C may call it from any thread, and a thread the program didn't start holds no capability
 #c_export{ name = "g" }

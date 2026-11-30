@@ -4,6 +4,9 @@
 // (chosen by the ARE's four probabilities) that turns about the vertical to face the eye. The tufts are
 // placed once, by a hash of the face, so a place has the same grass whenever it is seen; each frame the
 // ones near the eye go to the frame as one emitter.
+
+use std::{Fs, alloc, arena, list, math as libm, slice}
+
 namespace grass {
     // How far from the eye grass is drawn (it shrinks over the last FADE metres, so none pops in), and
     // the most tufts one frame takes.
@@ -44,9 +47,9 @@ namespace grass {
         let cx = e1.y * e2.z - e1.z * e2.y
         let cy = e1.z * e2.x - e1.x * e2.z
         let cz = e1.x * e2.y - e1.y * e2.x
-        let area = 0.5 * math::sqrtf{ x = cx * cx + cy * cy + cz * cz }
+        let area = 0.5 * libm::sqrtf{ x = cx * cx + cy * cy + cz * cz }
         let want = area * density
-        let whole = math::floorf{ x = want }
+        let whole = libm::floorf{ x = want }
         let extra: usize = if unit{ s = &chance } < want - whole { 1 } else { 0 }
         return @as(usize, whole) + extra
     }
@@ -144,7 +147,7 @@ namespace grass {
         let mut n: usize = 0
         let mut i: usize = 0
         let sway = 0.035 * @as(f32, f.wind)
-        let fl = math::sqrtf{ x = forward.x * forward.x + forward.y * forward.y }
+        let fl = libm::sqrtf{ x = forward.x * forward.x + forward.y * forward.y }
         while i < f.tufts.len and n < MAX_DRAWN {
             let t = f.tufts[i]
             i = i + 1
@@ -152,7 +155,7 @@ namespace grass {
             let dy = t.y - eye.y
             let d2 = dx * dx + dy * dy
             if d2 > reach2 { continue }
-            let d = math::sqrtf{ x = d2 }
+            let d = libm::sqrtf{ x = d2 }
             // Behind the eye (a wide cone, so the edges of the picture are kept): not drawn. Looking straight down
             // there is no behind.
             if fl > 0.3 and d > 3.0 and (dx * forward.x + dy * forward.y) / (d * fl) < -0.25 { continue }
@@ -163,7 +166,7 @@ namespace grass {
             f.scratch[n] = render::Particle{
                 position = math::Vec3{ x = t.x, y = t.y, z = t.z + size * 0.5 - 0.02 },
                 size = math::Vec2{ x = size, y = size },
-                angle = sway * math::sinf{ x = time * 1.7 + t.phase },
+                angle = sway * libm::sinf{ x = time * 1.7 + t.phase },
                 color = render::Color{ r = light.x * t.shade, g = light.y * t.shade, b = light.z * t.shade, a = 1.0 },
                 frame = t.cell, dir = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 },
             }

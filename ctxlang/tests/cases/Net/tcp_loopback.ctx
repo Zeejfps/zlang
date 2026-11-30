@@ -13,9 +13,11 @@
 //| echoed 1048576 bytes both ways at once
 //| the server saw the client's address: true
 //| the client saw the listener's address: true
-//| closed port: net::refused
-//| listening twice: net::address_in_use
+//| closed port: std::net::refused
+//| listening twice: std::net::address_in_use
 //| v6: {any}
+
+use std::{Io, Mem, Net, Threads, arena, io, mem, net, slice, task, utf8}
 
 const SIZE: usize = 1048576
 

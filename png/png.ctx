@@ -14,6 +14,9 @@
 // A file: the signature, then chunks of [length, type, data, CRC-32 of type and data]: IHDR (the
 // size and pixel format), one IDAT (a zlib stream of the rows, each led by its filter byte, 0
 // here), IEND. Numbers are big-endian.
+
+use std::{Fs, alloc, crc32, fs, slice}
+
 namespace png {
     // Most bytes in a stored deflate block.
     const BLOCK: usize = 65535

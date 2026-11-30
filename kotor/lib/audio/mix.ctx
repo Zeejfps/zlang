@@ -29,6 +29,9 @@
 // memory rule: a sound's bytes may be freed once its voice is over, meaning `stop` with no fade
 // or `release` has returned, or `is_playing` said false; a voice fading out still reads them.
 // Inside this file only the public fns lock; what they call doesn't (the lock isn't recursive).
+
+use std::{alloc, mutex}
+
 namespace mix {
     error no_voice              // every voice of the kind is busy with a priority as high or higher
     error out_of_range          // a 3D sound beyond its max_distance: nothing to hear

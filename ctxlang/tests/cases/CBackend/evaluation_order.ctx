@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn bump { mut n: i32 } -> i32 { n = n + 1; return n }
 fn pair { a: i32, b: i32 } -> i32 { return a * 10 + b }
 fn main { mut io: Io } {

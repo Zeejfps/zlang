@@ -1,5 +1,8 @@
 // One frame: turn a render::Frame into the GPU's tables (camera-relative, from f64 cell offsets),
 // then record and submit the frame graph (backend.ctx lists the passes).
+
+use std::math as libm
+
 namespace rvk {
     // Presents not yet on screen when a frame starts: 1 is the lowest latency, and the slice's
     // frames (well under a millisecond of CPU and GPU) fit easily in the interval that leaves.
@@ -92,7 +95,7 @@ namespace rvk {
         let up = render::camera_up{ rot = cam.rot }
         let fwd = render::camera_forward{ rot = cam.rot }
         let aspect = @as(f32, width) / @as(f32, @max(height, 1))
-        let sy = 1.0 / math::tanf{ x = cam.fov_y * 0.5 }
+        let sy = 1.0 / libm::tanf{ x = cam.fov_y * 0.5 }
         let sx = sy / aspect
         let sun_dir = math::vec3::normalize{ v = frame.sun.direction }
         return Globals{

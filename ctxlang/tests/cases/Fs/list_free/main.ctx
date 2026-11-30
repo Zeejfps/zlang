@@ -1,4 +1,6 @@
 
+use std::{Args, Fs, Io, alloc, arena, fs}
+
 struct Counted { a: arena::Arena, live: usize }
 fn counted { mut heap: Counted, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
     let out = arena::alloc{ heap = &heap.a, mem, new, align } ifnull { return null }

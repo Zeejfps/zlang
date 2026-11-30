@@ -1,3 +1,5 @@
+use std::{Args, Fs, Io, Mem, heap, io, slice}
+
 // rulescheck: the rules library over the real install.
 //
 //   rulescheck [--game DIR] [--only examples|census|items|combat|progress]

@@ -1,6 +1,9 @@
 // The block codecs: table sanity, exact solid blocks, encode-then-decode quality on synthetic
 // images, and the BC4 search against an exhaustive one. The check against another encoder's
 // blocks is engine/trials/texture_tool/cross_test.ctx (it needs files).
+
+use std::{Io, Mem, Test, alloc, heap}
+
 namespace bcn_test {
     fn make_rng { seed: u32 } -> u32 { return seed *% 747796405 +% 2891336453 }
 

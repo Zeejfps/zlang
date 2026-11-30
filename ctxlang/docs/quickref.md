@@ -13,6 +13,8 @@ needed; it is `ctxc` below.
 ## Shape of code
 
 ```ctx
+use std::{Io, Mem, alloc, arena, mem, slice}          // the std names this file uses (§10, `use`)
+
 namespace wav {                                       // a namespace may span files (§10)
     error truncated{ at: usize }                      // errors are values (§8, Errors)
     error not_wave
@@ -53,6 +55,16 @@ fn main { mut io: Io, mut mem: Mem } -> !i32 {        // capabilities come in th
     return 0
 }
 ```
+
+- **std is the namespace `std`** (§10, std's namespace): `std::io::println`, `std::Io`. A file
+  gives itself short names with `use` at its top, before any declaration: `use std::{Io, io}`,
+  then `io::println{ &io, s }`. `use std::math as libm` renames, `use std::math::sqrtf` takes a
+  fn, `use std::{Io, alloc::Fn}` groups; there is no glob, and a variant isn't a target (its type
+  is). A `use` applies to its own file only and declares nothing, in an `api.ctx` too. Its name
+  may not be another `use`'s of the file, or a declaration's at the top level or in a namespace
+  the file declares into: the error names both and says `as`. A `use` nothing names is an
+  error, which `ctxc check --fix` removes. A std name written alone without its `use` is
+  unknown, and `ctxc check --fix` adds the `use`, the error's fix.
 
 ## Calls (§3)
 
@@ -162,6 +174,7 @@ types). Through a pointer, `p.x` is the field and `p.*` the value: no `->`, no `
 ## Control flow (§11)
 
 <!-- context:
+use std::{arena, list, map}
 union Value { int{ v: i64 }, text{ s: []u8 }, none }
 enum Kind: u8 { byte, char, word }
 struct P { x: i32 }
@@ -170,7 +183,7 @@ fn parse { s: []u8 } -> !P {
     if s.len == 0 { return bad }
     return P{ x = 1 }
 }
-fn use { v: i64 } {}
+fn keep { v: i64 } {}
 fn load { s: []u8 } -> i64 { return 1 }
 fn f {} {}
 fn sample { a: bool, c: bool, n: usize, xs: []mut i32, value: Value, kind: Kind, r: Value, m: map::Map(u32, i32, arena::Arena), key: u32, s: []u8, mut words: list::List(u32, arena::Arena) } -> !?i32 {
@@ -190,13 +203,13 @@ while i < n { i = i + 1 }                         // any other loop (`while true
 match value { int{ v } => {} text{ s } => {} none => {} }      // exhaustive
 match kind { byte | char => {} else => {} }                     // enums too
 let name = match kind { byte => "byte", char => "char", else => return null }   // arms without braces
-if r is int{ v } { use{ v } }                     // test one variant and bind (§8, Is)
+if r is int{ v } { keep{ v } }                    // test one variant and bind (§8, Is)
 let k = map::get{ m, key } ifnull { return null } // ?T: default or leave
 let p = parse{ s } iferr err{ error } { return 1 }     // !T: handle the error
 let ok{ value = d } = parse{ s } else err{ error } { return error }
 defer list::free{ list = &words }                 // runs at block exit
 defer if c { f{} }                                // any statement but let/return/break/continue
-{ let tmp = load{ s }; use{ v = tmp } }           // a block of its own: a scope, with its defers
+{ let tmp = load{ s }; keep{ v = tmp } }          // a block of its own: a scope, with its defers
 let x = try parse{ s }.x                          // (try parse{ s }).x
 ```
 
@@ -265,6 +278,7 @@ without a writer (a struct, a union, an enum, an optional, an array) prints from
 ## Memory (§14; std alloc, arena, list, map)
 
 <!-- context:
+use std::{Mem, alloc, arena, list, map, mem}
 struct Point { x: i32, y: i32 }
 fn memory { mut mem: Mem } -> ! {
     ...
@@ -319,8 +333,8 @@ without capabilities is pure. C functions are `extern fn name { ... } -> R` with
 (it touches only its arguments and what they point to), or it is an error. std's `math` has
 libm's functions, `#pure`; they are the only extern fns a const may call
 (`const T: [8]f32 = make_table{}` with `math::cos` in `make_table`), and the const has the bits
-the same call gives at run time. A program's own namespace of the same name (a `math` of its own) hides std's
-whole (§10, rule 4).
+the same call gives at run time. A file names it through `use std::math`, or `use std::math as
+libm` where the program has a `math` of its own, or as `std::math::cos` (§10, `use`).
 C calls a fn through a pointer if it is `#c_callback`, and by name too if it is
 `#c_export{ name = "symbol" }`, one or the other (§18, Callbacks).
 `#c_link{ lib = "ws2_32" }` on a capability links that library into a program that calls one
@@ -376,6 +390,7 @@ unchanged units are cached. A build program names its sources:
 
 <!-- context:
 // file: gffdump/build.ctx
+use std::{Build, build}
 ...
 // file: gffdump/main.ctx
 fn main {} { _ = lib::answer{} }
@@ -469,6 +484,7 @@ A test is a fn beside the code it tests, in a file of its own (`wav_test.ctx` ne
 `wav.ctx`):
 
 <!-- context:
+use std::{Mem, Test, alloc, arena, mem}
 const HEADER: []u8 = "RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00\x44\xAC\x00\x00"
 namespace wav {
     error truncated{ at: usize }

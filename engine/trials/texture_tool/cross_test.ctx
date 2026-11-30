@@ -12,6 +12,9 @@
 //   alpha (green comes out 255), not red and green. BC5 is two BC4 blocks, so BC4's check
 //   covers its layout.
 // Then our encoders on the same pattern, against Basis's quality on it.
+
+use std::{Fs, Io, Mem, Test, alloc, fs, heap, math as libm, test, utf8}
+
 namespace cross_test {
     fn read_file(S) { mut fs: Fs, realloc: alloc::Fn(S), mut heap: S, dir: []u8, name: []u8 } -> ![]mut u8 {
         let mut b = utf8::builder(S){ realloc, heap = &heap }
@@ -42,7 +45,7 @@ namespace cross_test {
             }
             if same { d.exact = d.exact + 1 }
         }
-        d.psnr = if sum == 0.0 { 99.0 } else { 10.0 * math::log{ x = 255.0 * 255.0 * count / sum } / math::log{ x = 10.0 } }
+        d.psnr = if sum == 0.0 { 99.0 } else { 10.0 * libm::log{ x = 255.0 * 255.0 * count / sum } / libm::log{ x = 10.0 } }
         return d
     }
 

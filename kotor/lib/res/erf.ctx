@@ -9,6 +9,9 @@
 //
 // Offsets inside an ERF are relative to its own start; `base` makes them absolute in the file that
 // holds it (0 for an ERF file, the member's offset for one nested in a save).
+
+use std::{alloc, list, slice}
+
 namespace erf {
     // Not one of the four signatures with `V1.0`.
     error bad_header

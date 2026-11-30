@@ -71,6 +71,9 @@
 //                                                                screen probes, the two atlases sampled and as
 //                                                                storage, the gather's diffuse and specular
 // Push constants: 16 bytes (VisPush), every stage.
+
+use std::{Fs, math as libm}
+
 namespace rvk {
     const VIS_STAGES: u32 = vk::SHADER_STAGE_COMPUTE | vk::SHADER_STAGE_TASK | vk::SHADER_STAGE_MESH | vk::SHADER_STAGE_FRAGMENT
     const VIS_PUSH_SIZE: u32 = 16
@@ -428,11 +431,11 @@ namespace rvk {
     fn write_vis_frame { mut b: Backend, frame: render::Frame, slot: u32, count: u32 } {
         let cam = frame.camera
         let aspect = @as(f32, b.width) / @as(f32, @max(b.height, 1))
-        let sy = 1.0 / math::tanf{ x = cam.fov_y * 0.5 }
+        let sy = 1.0 / libm::tanf{ x = cam.fov_y * 0.5 }
         // The viewmodel's fov scale: a screen position x f / d through the camera's projection is
         // x / d through the viewmodel's (render::Viewmodel).
         let vm = frame.viewmodel
-        let vm_scale = math::tanf{ x = cam.fov_y * 0.5 } / math::tanf{ x = @clamp(vm.fov_y, 0.05, 3.0) * 0.5 }
+        let vm_scale = libm::tanf{ x = cam.fov_y * 0.5 } / libm::tanf{ x = @clamp(vm.fov_y, 0.05, 3.0) * 0.5 }
         let eye = VisEye{
             pos = cam.pos, right = render::camera_right{ rot = cam.rot }, up = render::camera_up{ rot = cam.rot },
             fwd = render::camera_forward{ rot = cam.rot }, sx = sy / aspect, sy, near = cam.near, far = cam.far,

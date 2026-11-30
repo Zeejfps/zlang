@@ -1,6 +1,8 @@
 // The paths are `\\?\` ones, which Windows takes past MAX_PATH from any program, with `\` for
 // each `/` of the directory given.
 
+use std::{Args, Fs, Io, arena, fs, slice}
+
 // Writes `s` into `into` from `at` on. Returns where it ends.
 fn put { into: []mut u8, at: usize, s: []u8 } -> usize {
     slice::copy(u8){ dst = into[at..at + s.len], src = s }

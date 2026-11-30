@@ -6,6 +6,9 @@
 //   // each frame
 //   gui::update{ &g, dt }
 //   gui::draw{ &g, &frame }          // begins the UI pass itself
+
+use std::{Fs, alloc, heap, list, math as libm, slice}
+
 namespace gui {
     // Starts a Gui drawing into a window of `width` x `height` pixels. The shared texture
     // `cache` and the heap outlive it. Fonts, backdrops, cursors and sounds load on `open` and
@@ -169,7 +172,7 @@ namespace gui {
         let fit_w = @as(f32, w) / 800.0
         let fit_h = @as(f32, h) / 600.0
         let fit = if fit_w < fit_h { fit_w } else { fit_h }
-        let steps = math::floorf{ x = fit * 4.0 }
+        let steps = libm::floorf{ x = fit * 4.0 }
         let s = steps / 4.0
         return if s < 1.0 { 1.0 } else { s }
     }
@@ -303,7 +306,7 @@ namespace gui {
     // A triangle wave between lo and 1 with half period 0.75 s.
     fn wave { t: f32, lo: f32 } -> f32 {
         let period: f32 = 1.5
-        let ph = t - period * math::floorf{ x = t / period }
+        let ph = t - period * libm::floorf{ x = t / period }
         let up = if ph < 0.75 { ph / 0.75 } else { 2.0 - ph / 0.75 }
         return lo + (1.0 - lo) * up
     }

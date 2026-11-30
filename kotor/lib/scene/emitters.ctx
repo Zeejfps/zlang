@@ -10,6 +10,9 @@
 // emitters, and those of the objects already there, run 10 s ahead before the area's first picture
 // (0x004511f0). Ours does the same in scene::draw: a room's emitters (and such an object's) run ahead
 // on their first sight.
+
+use std::{alloc, arena}
+
 namespace scene {
     // What a draw's emitters are seen by: the view's volume, and the Emitters option.
     struct Sight { frustum: math::Frustum, on: bool }

@@ -1,0 +1,12 @@
+use std::{Io, io}
+use std::math::sqrtf
+use shapes::Point
+
+namespace app {
+    fn length { p: Point } -> f32 { return sqrtf{ x = @as(f32, p.x * p.x + p.y * p.y) } }
+}
+
+fn main { mut io: Io } {
+    io::println_f32{ &io, n = app::length{ p = Point{ x = 3, y = 4 } } }
+    io::println_f32{ &io, n = app::doubled{ x = 2.0 } }
+}

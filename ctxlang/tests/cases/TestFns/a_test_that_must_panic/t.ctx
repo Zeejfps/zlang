@@ -1,4 +1,6 @@
 
+use std::Test
+
 fn at { xs: []i32, i: usize } -> i32 { return xs[i] }
 const XS: [2]i32 = [1, 2]
 #test{ panics = "out of bounds for length 2" }

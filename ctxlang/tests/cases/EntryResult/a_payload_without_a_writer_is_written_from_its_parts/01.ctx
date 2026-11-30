@@ -1,4 +1,6 @@
 
+use std::{Args, slice}
+
 struct Point { x: i32, y: i32 }
 struct Empty {}
 struct Line { a: Point, b: Point, tag: Tag }

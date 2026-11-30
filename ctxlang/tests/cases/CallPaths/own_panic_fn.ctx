@@ -1,6 +1,8 @@
 // A program's own `#panic` fn reads the path as std's does: `rt::write_path` writes its
 // lines, and `rt::count_frames` and `rt::get_frame` give its entries.
 
+use std::{Io, Proc, io, os, rt}
+
 #panic
 fn caught { mut io: Io, mut proc: Proc, mut stack: rt::Stack, msg: []u8 } {
     _ = @fmt(&io, "caught `{}` after {} calls, in {}\n", msg, rt::count_frames{ &stack }, rt::get_frame{ &stack, index = 0 }.name)
@@ -20,5 +22,5 @@ fn main {} {
 //# stdout:
 //| caught `index 2 out of bounds for length 2` after 2 calls, in third
 //# stderr:
-//|   at third (own_panic_fn.ctx:12:42)
-//|   at main (own_panic_fn.ctx:16:14)
+//|   at third (own_panic_fn.ctx:14:42)
+//|   at main (own_panic_fn.ctx:18:14)

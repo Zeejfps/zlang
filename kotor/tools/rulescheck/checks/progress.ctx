@@ -8,6 +8,9 @@
 //      the feat prerequisites (counts only);
 //  (c) a fresh character of each of the nine classes auto-levelled to 20 without a panic, with
 //      the totals of feats, powers and skill points compared with what the tables promise.
+
+use std::{Fs, Io, alloc, arena, heap}
+
 namespace check {
     // spells.2da rows used below.
     const PG_SPEED_BURST: i32 = 8

@@ -9,6 +9,9 @@
 // save ...) run as they are read.
 //
 // A line that fails prints `script FILE:LINE: ...`; the driver then ends the run with exit code 1.
+
+use std::{Clock, Fs, Io, Mem, arena, fs, heap, list, math as libm, slice, utf8}
+
 namespace app {
     error script_failed{ line: usize }
 
@@ -209,7 +212,7 @@ namespace app {
 
     fn measure_flat { a: world::Pos, b: world::Pos } -> f32 {
         let d = world::delta_pos{ a, b }
-        return math::sqrtf{ x = d.x * d.x + d.y * d.y }
+        return libm::sqrtf{ x = d.x * d.x + d.y * d.y }
     }
 
     fn print_pos { mut io: Io, p: world::Pos } {
@@ -470,9 +473,9 @@ namespace app {
             }
             let eye = game::describe_eye{ world } ifnull { return fail_line{ &io, run, line, what = "the player has no eye" } }
             let d = world::delta_pos{ a = focus, b = eye.pos }
-            let flat = math::sqrtf{ x = d.x * d.x + d.y * d.y }
-            run.look_yaw = game::wrap_angle{ a = math::atan2f{ y = d.y, x = d.x } - eye.yaw }
-            run.look_pitch = math::atan2f{ y = d.z, x = flat } - eye.pitch
+            let flat = libm::sqrtf{ x = d.x * d.x + d.y * d.y }
+            run.look_yaw = game::wrap_angle{ a = libm::atan2f{ y = d.y, x = d.x } - eye.yaw }
+            run.look_pitch = libm::atan2f{ y = d.z, x = flat } - eye.pitch
             return Outcome::next
         }
         if cmd == "goto" {
@@ -562,7 +565,7 @@ namespace app {
                 _ = @fmt(&io, " yaw {:.1} pitch {:.1}", math::degrees{ radians = p.yaw }, math::degrees{ radians = p.pitch })
             }
             let normal = world::sample_normal{ terrain = land.terrain, pos = feet }
-            _ = @fmt(&io, " ground {:.3} slope {:.1}\n", world::sample_height{ terrain = land.terrain, pos = feet }, math::degrees{ radians = math::acosf{ x = math::clamp{ x = normal.z, lo = -1.0, hi = 1.0 } } })
+            _ = @fmt(&io, " ground {:.3} slope {:.1}\n", world::sample_height{ terrain = land.terrain, pos = feet }, math::degrees{ radians = libm::acosf{ x = math::clamp{ x = normal.z, lo = -1.0, hi = 1.0 } } })
             return Outcome::next
         }
         if cmd == "measure" or cmd == "trace" {

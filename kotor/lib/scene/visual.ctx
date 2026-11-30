@@ -4,6 +4,9 @@
 // lhand; a door is its genericdoors model, a placeable its placeables model. The object's
 // internal animation id (animname) picks the body's animation; a door's state picks
 // opening1/opened1/closing1/closed.
+
+use std::{ascii, list, map, slice}
+
 namespace visual {
     error no_model{ name: []u8 }
 

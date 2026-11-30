@@ -1,5 +1,7 @@
 // Errors listed on a `!T` or an error value, with their payloads; the value is evaluated once.
 
+use std::{Io, arena, io, utf8}
+
 namespace parse {
     error empty
     error bad_digit{ at: usize }

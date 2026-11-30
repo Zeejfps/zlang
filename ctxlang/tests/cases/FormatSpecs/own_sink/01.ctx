@@ -1,6 +1,8 @@
 // A sink of the program's own writes a spec's hole with its writers of std's fmt::Int,
 // Uint and Text, while compiling too.
 
+use std::{Io, fmt}
+
 // A sink of the program's own: specs go to its writers of std's fmt types.
 struct Line { buf: [48]u8, len: usize }
 

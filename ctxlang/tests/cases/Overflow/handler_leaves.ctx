@@ -1,4 +1,6 @@
 
+use std::Io
+
 fn size_of { count: u32 } -> ?u32 {
     return count * 16 ifoverflow { return null }
 }

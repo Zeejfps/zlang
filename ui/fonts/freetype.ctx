@@ -14,6 +14,9 @@
 // Windows the callee reads its low 32 bits from the same 8-byte register or stack slot, and every
 // value passed fits them; on Linux and macOS it is exact. No function whose result C declares
 // `long` is called.
+
+use std::{build, target}
+
 namespace ui_fonts {
     struct FtLibrary {}         // FT_LibraryRec, only behind a pointer
     struct FtFace {}            // FT_FaceRec: read through `Layout`

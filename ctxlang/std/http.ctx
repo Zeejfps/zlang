@@ -95,1349 +95,1351 @@
 // with task::deadline_passed past a deadline. Its misuse panics, as a task handle's does: a
 // second response, a body written that the response said it hadn't, a read with a body unread.
 
-namespace http {
-    // A header field: a name and a value, slices of the buffer the head was read into or of the
-    // caller's own bytes. Values are bytes, not utf8::String: HTTP's field values are octets
-    // (RFC 9110 §5.5), which needn't be UTF-8.
-    struct Header { name: []u8, value: []u8 }
+namespace std {
+    namespace http {
+        // A header field: a name and a value, slices of the buffer the head was read into or of the
+        // caller's own bytes. Values are bytes, not utf8::String: HTTP's field values are octets
+        // (RFC 9110 §5.5), which needn't be UTF-8.
+        struct Header { name: []u8, value: []u8 }
 
-    // How a message's body ends (RFC 9112 §6.3).
-    union Framing {
-        none,                       // no body: HEAD's response, 1xx, 204, 304, a request without either field
-        length{ n: u64 },           // Content-Length
-        chunked,                    // Transfer-Encoding: chunked
-        until_close,                // a response that ends when the server closes
-    }
-
-    // How a body this end sends is framed: what send_request and send_response take. The
-    // connection turns it into the Framing a head is written with.
-    union Body {
-        none,
-        bytes{ bytes: []u8 },       // all of it, with its Content-Length, in the same write as the head when it fits the buffer
-        length{ n: u64 },           // n bytes, which write_body then sends
-        chunked,                    // write_body sends chunks, finish_body the last
-    }
-
-    // A request's head: slices of the buffer it was parsed from, and `headers`, a slice of the
-    // caller's array. `size` is how many bytes of the buffer the head took, its empty line
-    // included: the body, or the next message, begins there. `content_length` and `chunked`
-    // are what its framing fields said, checked; frame_request makes them a Framing.
-    struct RequestHead {
-        method: []u8,
-        target: []u8,
-        version: u8,                // 10 or 11
-        headers: []Header,
-        size: usize,
-        content_length: ?u64,
-        chunked: bool,
-    }
-
-    // A response's head, as a RequestHead is a request's.
-    struct ResponseHead {
-        version: u8,
-        status: u16,
-        reason: []u8,
-        headers: []Header,
-        size: usize,
-        content_length: ?u64,
-        chunked: bool,
-    }
-
-    error malformed{ at: usize }        // not HTTP/1.1: the offset in the head, or in a chunked body
-    error head_too_large                // a head longer than its buffer
-    error too_many_headers              // more fields than the caller's array holds
-    error unsupported_version           // not HTTP/1.x
-    error unsupported_coding            // a transfer coding other than chunked
-
-    // ---- fields
-
-    // The first field named `name`, compared without ASCII case; null if there is none.
-    fn find_header { headers: []Header, name: []u8 } -> ?[]u8 {
-        for h in headers {
-            if is_same_name{ a = h.name, b = name } { return h.value }
+        // How a message's body ends (RFC 9112 §6.3).
+        union Framing {
+            none,                       // no body: HEAD's response, 1xx, 204, 304, a request without either field
+            length{ n: u64 },           // Content-Length
+            chunked,                    // Transfer-Encoding: chunked
+            until_close,                // a response that ends when the server closes
         }
-        return null
-    }
 
-    // The index of the next field named `name` at or after `from`, without ASCII case: for
-    // fields that repeat. Null if there is none.
-    fn find_header_from { headers: []Header, name: []u8, from: usize } -> ?usize {
-        let mut i = from
-        while i < headers.len {
-            if is_same_name{ a = headers[i].name, b = name } { return i }
-            i = i + 1
+        // How a body this end sends is framed: what send_request and send_response take. The
+        // connection turns it into the Framing a head is written with.
+        union Body {
+            none,
+            bytes{ bytes: []u8 },       // all of it, with its Content-Length, in the same write as the head when it fits the buffer
+            length{ n: u64 },           // n bytes, which write_body then sends
+            chunked,                    // write_body sends chunks, finish_body the last
         }
-        return null
-    }
 
-    // Whether a comma-separated field value holds `token`, without ASCII case: has_token{ value =
-    // "keep-alive, Upgrade", token = "upgrade" } is true. Each element is compared whole, without
-    // the spaces and tabs around it, so "upgraded" and "x-upgrade" don't hold "upgrade".
-    fn has_token { value: []u8, token: []u8 } -> bool {
-        let mut i: usize = 0
-        while i <= value.len {
-            let mut end = i
-            while end < value.len and value[end] != ',' { end = end + 1 }
-            let element = trim_space{ text = value[i..end] }
-            if element.len > 0 and is_same_name{ a = element, b = token } { return true }
-            i = end + 1
+        // A request's head: slices of the buffer it was parsed from, and `headers`, a slice of the
+        // caller's array. `size` is how many bytes of the buffer the head took, its empty line
+        // included: the body, or the next message, begins there. `content_length` and `chunked`
+        // are what its framing fields said, checked; frame_request makes them a Framing.
+        struct RequestHead {
+            method: []u8,
+            target: []u8,
+            version: u8,                // 10 or 11
+            headers: []Header,
+            size: usize,
+            content_length: ?u64,
+            chunked: bool,
         }
-        return false
-    }
 
-    // ---- heads
+        // A response's head, as a RequestHead is a request's.
+        struct ResponseHead {
+            version: u8,
+            status: u16,
+            reason: []u8,
+            headers: []Header,
+            size: usize,
+            content_length: ?u64,
+            chunked: bool,
+        }
 
-    // A request's head at the start of `buffer`, its fields into `headers`: null while it is
-    // incomplete. The header says what is read and refused.
-    fn parse_request_head { buffer: []u8, mut headers: []mut Header } -> !?RequestHead {
-        let mut i: usize = 0
-        // Empty lines before the request line are skipped (RFC 9112 §2.2).
-        while i < buffer.len {
-            if buffer[i] == '\n' {
+        error malformed{ at: usize }        // not HTTP/1.1: the offset in the head, or in a chunked body
+        error head_too_large                // a head longer than its buffer
+        error too_many_headers              // more fields than the caller's array holds
+        error unsupported_version           // not HTTP/1.x
+        error unsupported_coding            // a transfer coding other than chunked
+
+        // ---- fields
+
+        // The first field named `name`, compared without ASCII case; null if there is none.
+        fn find_header { headers: []Header, name: []u8 } -> ?[]u8 {
+            for h in headers {
+                if is_same_name{ a = h.name, b = name } { return h.value }
+            }
+            return null
+        }
+
+        // The index of the next field named `name` at or after `from`, without ASCII case: for
+        // fields that repeat. Null if there is none.
+        fn find_header_from { headers: []Header, name: []u8, from: usize } -> ?usize {
+            let mut i = from
+            while i < headers.len {
+                if is_same_name{ a = headers[i].name, b = name } { return i }
                 i = i + 1
-            } else if buffer[i] == '\r' {
-                if i + 1 == buffer.len { return null }
-                if buffer[i + 1] != '\n' { return malformed{ at = i } }
-                i = i + 2
-            } else {
-                break
             }
+            return null
         }
-        let lf = try find_line_end{ buffer, from = i } ifnull { return null }
-        let stop = trim_cr{ buffer, from = i, lf }
-        let mut j = i
-        while j < stop and is_tchar{ c = buffer[j] } { j = j + 1 }
-        if j == i { return malformed{ at = i } }
-        if j == stop or buffer[j] != ' ' { return malformed{ at = j } }
-        let method = buffer[i..j]
-        let mut k = j + 1
-        while k < stop and buffer[k] != ' ' {
-            if not is_target_byte{ c = buffer[k] } { return malformed{ at = k } }
-            k = k + 1
-        }
-        if k == j + 1 or k == stop { return malformed{ at = k } }
-        let target = buffer[j + 1..k]
-        let version = try read_version{ buffer, from = k + 1, to = stop }
-        if stop > k + 9 { return malformed{ at = k + 9 } }
-        let mut fields = Fields{ count = 0, has_length = false, length = 0, coded = false, chunked = false, hosts = 0 }
-        let size = try read_fields{ buffer, from = lf + 1, &headers, version, request = true, &fields } ifnull { return null }
-        if version == 11 and fields.hosts == 0 {
-            // The empty line that ends the head is where a Host field was due.
-            return malformed{ at = size - (if size >= 2 and buffer[size - 2] == '\r' { 2 } else { 1 }) }
-        }
-        return RequestHead{ method, target, version, headers = headers[..fields.count], size,
-                            content_length = if fields.has_length { fields.length } else { null }, chunked = fields.chunked }
-    }
 
-    // A response's head at the start of `buffer`, its fields into `headers`: null while it is
-    // incomplete.
-    fn parse_response_head { buffer: []u8, mut headers: []mut Header } -> !?ResponseHead {
-        let lf = try find_line_end{ buffer, from = 0 } ifnull { return null }
-        let stop = trim_cr{ buffer, from = 0, lf }
-        let version = try read_version{ buffer, from = 0, to = stop }
-        if stop == 8 or buffer[8] != ' ' { return malformed{ at = 8 } }
-        let mut status: u16 = 0
-        for k in 9..12 {
-            if k >= stop or not ascii::is_digit{ c = buffer[k] } { return malformed{ at = k } }
-            status = status * 10 + @as(u16, buffer[k] - '0')
-        }
-        if status < 100 or status > 599 { return malformed{ at = 9 } }
-        let mut reason = buffer[12..12]
-        if stop > 12 {
-            if buffer[12] != ' ' { return malformed{ at = 12 } }
-            for k in 13..stop {
-                if not is_field_byte{ c = buffer[k] } { return malformed{ at = k } }
+        // Whether a comma-separated field value holds `token`, without ASCII case: has_token{ value =
+        // "keep-alive, Upgrade", token = "upgrade" } is true. Each element is compared whole, without
+        // the spaces and tabs around it, so "upgraded" and "x-upgrade" don't hold "upgrade".
+        fn has_token { value: []u8, token: []u8 } -> bool {
+            let mut i: usize = 0
+            while i <= value.len {
+                let mut end = i
+                while end < value.len and value[end] != ',' { end = end + 1 }
+                let element = trim_space{ text = value[i..end] }
+                if element.len > 0 and is_same_name{ a = element, b = token } { return true }
+                i = end + 1
             }
-            reason = buffer[13..stop]
+            return false
         }
-        let mut fields = Fields{ count = 0, has_length = false, length = 0, coded = false, chunked = false, hosts = 0 }
-        let size = try read_fields{ buffer, from = lf + 1, &headers, version, request = false, &fields } ifnull { return null }
-        return ResponseHead{ version, status, reason, headers = headers[..fields.count], size,
-                             content_length = if fields.has_length { fields.length } else { null }, chunked = fields.chunked }
-    }
 
-    // ---- framing
+        // ---- heads
 
-    // How a request's body ends (RFC 9112 §6.3): chunked, its Content-Length, or none without
-    // either field.
-    fn frame_request { head: RequestHead } -> Framing {
-        if head.chunked { return Framing::chunked }
-        if let n = head.content_length { return Framing::length{ n } }
-        return Framing::none
-    }
-
-    // How a response's body ends (RFC 9112 §6.3), given the method of the request it answers:
-    // none for a response to HEAD, for 1xx, 204 and 304, and for a 2xx to CONNECT, after which
-    // the connection is a tunnel; otherwise chunked, its Content-Length, or until the server
-    // closes. Methods are compared with case, as they are named (RFC 9110 §9.1).
-    fn frame_response { head: ResponseHead, method: []u8 } -> Framing {
-        let s = head.status
-        if slice::eq_bytes{ a = method, b = "HEAD" } or s < 200 or s == 204 or s == 304 { return Framing::none }
-        if slice::eq_bytes{ a = method, b = "CONNECT" } and s < 300 { return Framing::none }
-        if head.chunked { return Framing::chunked }
-        if let n = head.content_length { return Framing::length{ n } }
-        return Framing::until_close
-    }
-
-    // ---- chunked bodies
-
-    // Where a chunked body's decoder is: in a chunk-size line, a chunk's data, or the trailer
-    // section. Each framing byte moves it on.
-    union ChunkState {
-        size,                       // the size's hexadecimal digits
-        size_space,                 // spaces after the size, before an extension or the line's end
-        extension,                  // an extension, ignored
-        size_cr,                    // a CR that ends the size line
-        data,                       // `left` bytes of data
-        data_end,                   // the CRLF after a chunk's data
-        data_end_cr,
-        trailer_start,              // the start of a trailer line, or of the final empty line
-        trailer_name,
-        trailer_value,
-        trailer_cr,
-        final_cr,                   // the CR of the empty line that ends the body
-        done,
-    }
-
-    // A chunked body's decoder (RFC 9112 §7.1), fed its bytes as they arrive: Chunked{ .. } or a
-    // zero value starts one. Chunk sizes are at most 16 hexadecimal digits, extensions are
-    // ignored, and trailer fields are checked and dropped (RFC 9110 §6.5.1 lets a recipient
-    // discard them). A size line longer than CHUNK_LINE_MOST bytes, or a trailer section longer
-    // than TRAILERS_MOST, is malformed: they are dropped as they are read, so nothing else bounds
-    // what a peer could send there.
-    struct Chunked {
-        state: ChunkState = ChunkState::size,
-        left: u64 = 0,              // while in `data`, the chunk's bytes not yet given; in `size`, the size so far
-        digits: u32 = 0,            // the size's digits so far
-        line: usize = 0,            // the size line's bytes so far
-        trailers: usize = 0,        // the trailer section's bytes so far
-        offset: usize = 0,          // the body's bytes decoded so far: where a malformed byte is
-    }
-
-    // What decode did: `used` bytes of its input went, and `body` is the body's bytes among
-    // them, a slice of the input. `done` is the body's end, after its trailers: what follows
-    // `used` is the next message.
-    struct Decoded { used: usize, body: []u8, done: bool }
-
-    const CHUNK_LINE_MOST: usize = 4096
-    const TRAILERS_MOST: usize = 16384
-
-    // Reads `input` as the next bytes of a chunked body, up to and including one run of the
-    // body's bytes: framing bytes before it are consumed, and the run is given as a slice of
-    // `input`, which ends at the chunk's end or the input's. A caller loops until `used` is
-    // input.len or the body is done. Once done, it uses nothing more.
-    fn decode { mut chunked: Chunked, input: []u8 } -> !Decoded {
-        return decode_most{ &chunked, input, most = input.len }
-    }
-
-    // As decode, giving at most `most` body bytes, which isn't 0: what a connection reads into a
-    // program's buffer of that length, so no body byte it consumed is left over.
-    fn decode_most { mut chunked: Chunked, input: []u8, most: usize } -> !Decoded {
-        let mut i: usize = 0
-        while i < input.len {
-            if chunked.state is done { break }
-            if chunked.state is data {
-                let have: u64 = @min(input.len - i, most)
-                let take = @as(usize, @min(chunked.left, have))
-                chunked.left = chunked.left - take
-                chunked.offset = chunked.offset + take
-                if chunked.left == 0 { chunked.state = ChunkState::data_end }
-                return Decoded{ used = i + take, body = input[i..i + take], done = false }
-            }
-            try step_chunked{ &chunked, c = input[i] }
-            chunked.offset = chunked.offset + 1
-            i = i + 1
-        }
-        return Decoded{ used = i, body = input[i..i], done = chunked.state is done }
-    }
-
-    // A chunk-size line's most bytes: 16 hexadecimal digits and CRLF.
-    const CHUNK_HEAD_MOST: usize = 18
-    // What follows a chunk's data.
-    const CHUNK_END: []u8 = "\r\n"
-    // The last chunk and the empty trailer section: the end of a chunked body.
-    const LAST_CHUNK: []u8 = "0\r\n\r\n"
-
-    // A chunk's size line, `size` in lower-case hexadecimal and CRLF, into `into`: how many
-    // bytes. The chunk's data follows it, then CHUNK_END; LAST_CHUNK ends the body. `size` 0
-    // panics, since that chunk would end the body; `into` shorter than CHUNK_HEAD_MOST panics
-    // if the line doesn't fit.
-    fn write_chunk_head { into: []mut u8, size: u64 } -> usize {
-        if size == 0 { @panic("http::write_chunk_head: a chunk of 0 bytes ends the body: write LAST_CHUNK") }
-        let mut digits: usize = 0
-        let mut v = size
-        while v > 0 {
-            digits = digits + 1
-            v = v >> 4
-        }
-        if into.len < digits + 2 { @panic("http::write_chunk_head: into is too small") }
-        v = size
-        let mut k = digits
-        while k > 0 {
-            k = k - 1
-            into[k] = HEX[@as(usize, v & 15)]
-            v = v >> 4
-        }
-        into[digits] = '\r'
-        into[digits + 1] = '\n'
-        return digits + 2
-    }
-
-    // ---- writing heads
-
-    // A request's head into `into`: how many bytes. The request line (HTTP/1.1), Host with
-    // `host`'s value, `headers` as they are, the framing field (Content-Length for `length`,
-    // Transfer-Encoding for `chunked`, none for `none`), `Connection: close` if `close`, and the
-    // empty line. `headers` may not name Host, Content-Length or Transfer-Encoding, which are
-    // written from the other arguments. Bytes that can't be in a head (a method that isn't a
-    // token, a space in the target, a CR in a value) are malformed, at the offset in the head
-    // where they would have been written; head_too_large if it doesn't fit. A request's body
-    // can't end at a close, so `until_close` panics.
-    fn write_request_head { into: []mut u8, method: []u8, target: []u8, host: []u8, headers: []Header, framing: Framing, close: bool } -> !usize {
-        if framing is until_close { @panic("http::write_request_head: a request's body can't end at a close") }
-        if method.len == 0 { return malformed{ at = 0 } }
-        for c at k in method {
-            if not is_tchar{ c } { return malformed{ at = k } }
-        }
-        let mut n = try put{ into, n = 0, s = method }
-        n = try put{ into, n, s = " " }
-        if target.len == 0 { return malformed{ at = n } }
-        for c at k in target {
-            if not is_target_byte{ c } { return malformed{ at = n + k } }
-        }
-        n = try put{ into, n, s = target }
-        n = try put{ into, n, s = " HTTP/1.1\r\n" }
-        n = try put_field{ into, n, name = "Host", value = host }
-        n = try put_fields{ into, n, headers, request = true }
-        n = try put_framing{ into, n, framing, close }
-        return put{ into, n, s = "\r\n" }
-    }
-
-    // A response's head into `into`: how many bytes. The status line (HTTP/1.1, `status` and its
-    // reason phrase from RFC 9110 §15, none for a status it doesn't name), `headers` as they
-    // are, the framing field, `Connection: close` if `close` or the framing is `until_close`,
-    // and the empty line. `headers` may not name Content-Length or Transfer-Encoding; malformed
-    // and head_too_large are as for write_request_head. A status outside 100 to 599 panics.
-    fn write_response_head { into: []mut u8, status: u16, headers: []Header, framing: Framing, close: bool } -> !usize {
-        if status < 100 or status > 599 { @panic("http::write_response_head: a status is 100 to 599") }
-        let mut n = try put{ into, n = 0, s = "HTTP/1.1 " }
-        n = try put_decimal{ into, n, v = status }
-        n = try put{ into, n, s = " " }
-        n = try put{ into, n, s = find_reason{ status } }
-        n = try put{ into, n, s = "\r\n" }
-        n = try put_fields{ into, n, headers, request = false }
-        n = try put_framing{ into, n, framing, close = close or framing is until_close }
-        return put{ into, n, s = "\r\n" }
-    }
-
-    // ---- connections
-
-    // What a connection reads and writes. The connection owns none of it: the program closes
-    // it. TLS joins as a second variant, `secure{ tls: *mut tls::Stream }`, with std's TLS
-    // (docs/todo/net.md, Order of work, 9 to 11), which each match over a Stream then reads
-    // and writes in an arm of its own; until it exists a connection is over a socket.
-    union Stream {
-        plain{ socket: net::Socket },
-    }
-
-    // One HTTP/1.1 connection, a client's or a server's, made by `open`. `buffer` is the
-    // caller's: it holds a message head, so its length is the longest head this connection
-    // takes, and what was received past the head, which a body reads from first and which may
-    // be the next head, as a pipelined request is. A request's head stays at its start while
-    // the request is answered, since the Incoming's slices point into it, and a server writes
-    // its response's head into the part that neither it nor received bytes hold: so the buffer
-    // is the longest request head a server takes plus the response head it sends with it.
-    // 16 KiB is a good size.
-    struct Connection {
-        stream: Stream,
-        buffer: []mut u8,
-        start: usize,                   // received bytes not yet consumed: buffer[start..end]
-        end: usize,
-        kept: usize,                    // the head being answered, buffer[..kept], which its message's slices point into
-        reading: Framing,               // what is left of the body being read: none once it is read
-        chunked: Chunked,               // its decoder's state, when it is chunked
-        writing: Framing,               // what is left of the body being written: none once it is finished
-        method_head: bool,              // the last request was HEAD: its response has no body
-        keep: bool,                     // whether the connection may carry another message after this one
-        version: u8,                    // the peer's last message's HTTP version, 10 or 11
-        responded: bool,                // a server's: the last request's response has begun
-        continue_due: bool,             // a server's: the last request expects 100 Continue, not yet sent
-    }
-
-    error ended_early                   // the connection ended inside a message, or a `length` body wasn't all written
-    error body_too_large                // past a `length` body's length
-    error timed_out                     // serve_connection: a head that began didn't arrive whole within its Limits
-
-    // A connection over `stream`, with `buffer` for heads and what arrives past them. An empty
-    // buffer panics.
-    fn open { stream: Stream, buffer: []mut u8 } -> Connection {
-        if buffer.len == 0 { @panic("http::open: the buffer is empty") }
-        return Connection{ stream, buffer, start = 0, end = 0, kept = 0, reading = Framing::none, chunked = Chunked{ .. },
-                           writing = Framing::none, method_head = false, keep = true, version = 11,
-                           responded = false, continue_due = false }
-    }
-
-    // Reads at most into.len bytes of the body being read: how many, 0 at its end (and for an
-    // empty `into`). A chunked body comes de-chunked. A server's request that expects 100
-    // Continue gets it first. A connection that ends inside the body is ended_early.
-    fn read_body { mut net: Net, mut conn: Connection, into: []mut u8 } -> !usize {
-        if into.len == 0 { return 0 }
-        try send_continue{ &net, &conn }
-        while true {
-            match conn.reading {
-                none => { return 0 }
-                length{ n } => {
-                    let want = @as(usize, @min(n, into.len))
-                    let got = try take_bytes{ &net, &conn, into = into[..want] }
-                    if got == 0 {
-                        conn.keep = false
-                        return ended_early
-                    }
-                    conn.reading = if got == n { Framing::none } else { Framing::length{ n = n - got } }
-                    return got
+        // A request's head at the start of `buffer`, its fields into `headers`: null while it is
+        // incomplete. The header says what is read and refused.
+        fn parse_request_head { buffer: []u8, mut headers: []mut Header } -> !?RequestHead {
+            let mut i: usize = 0
+            // Empty lines before the request line are skipped (RFC 9112 §2.2).
+            while i < buffer.len {
+                if buffer[i] == '\n' {
+                    i = i + 1
+                } else if buffer[i] == '\r' {
+                    if i + 1 == buffer.len { return null }
+                    if buffer[i + 1] != '\n' { return malformed{ at = i } }
+                    i = i + 2
+                } else {
+                    break
                 }
-                chunked => {
-                    if conn.start < conn.end {
-                        let d = try decode_most{ chunked = &conn.chunked, input = conn.buffer[conn.start..conn.end], most = into.len }
-                        conn.start = conn.start + d.used
-                        if d.body.len > 0 {
-                            slice::copy(u8){ dst = into[..d.body.len], src = d.body }
-                            return d.body.len
-                        }
-                        if d.done {
-                            conn.reading = Framing::none
-                            return 0
-                        }
-                    } else if conn.chunked.state is data {
-                        // A chunk's data goes straight into `into`, which the decoder then counts.
-                        let want = @as(usize, @min(conn.chunked.left, into.len))
-                        let got = try receive_from{ &net, stream = conn.stream, into = into[..want] }
+            }
+            let lf = try find_line_end{ buffer, from = i } ifnull { return null }
+            let stop = trim_cr{ buffer, from = i, lf }
+            let mut j = i
+            while j < stop and is_tchar{ c = buffer[j] } { j = j + 1 }
+            if j == i { return malformed{ at = i } }
+            if j == stop or buffer[j] != ' ' { return malformed{ at = j } }
+            let method = buffer[i..j]
+            let mut k = j + 1
+            while k < stop and buffer[k] != ' ' {
+                if not is_target_byte{ c = buffer[k] } { return malformed{ at = k } }
+                k = k + 1
+            }
+            if k == j + 1 or k == stop { return malformed{ at = k } }
+            let target = buffer[j + 1..k]
+            let version = try read_version{ buffer, from = k + 1, to = stop }
+            if stop > k + 9 { return malformed{ at = k + 9 } }
+            let mut fields = Fields{ count = 0, has_length = false, length = 0, coded = false, chunked = false, hosts = 0 }
+            let size = try read_fields{ buffer, from = lf + 1, &headers, version, request = true, &fields } ifnull { return null }
+            if version == 11 and fields.hosts == 0 {
+                // The empty line that ends the head is where a Host field was due.
+                return malformed{ at = size - (if size >= 2 and buffer[size - 2] == '\r' { 2 } else { 1 }) }
+            }
+            return RequestHead{ method, target, version, headers = headers[..fields.count], size,
+                                content_length = if fields.has_length { fields.length } else { null }, chunked = fields.chunked }
+        }
+
+        // A response's head at the start of `buffer`, its fields into `headers`: null while it is
+        // incomplete.
+        fn parse_response_head { buffer: []u8, mut headers: []mut Header } -> !?ResponseHead {
+            let lf = try find_line_end{ buffer, from = 0 } ifnull { return null }
+            let stop = trim_cr{ buffer, from = 0, lf }
+            let version = try read_version{ buffer, from = 0, to = stop }
+            if stop == 8 or buffer[8] != ' ' { return malformed{ at = 8 } }
+            let mut status: u16 = 0
+            for k in 9..12 {
+                if k >= stop or not ascii::is_digit{ c = buffer[k] } { return malformed{ at = k } }
+                status = status * 10 + @as(u16, buffer[k] - '0')
+            }
+            if status < 100 or status > 599 { return malformed{ at = 9 } }
+            let mut reason = buffer[12..12]
+            if stop > 12 {
+                if buffer[12] != ' ' { return malformed{ at = 12 } }
+                for k in 13..stop {
+                    if not is_field_byte{ c = buffer[k] } { return malformed{ at = k } }
+                }
+                reason = buffer[13..stop]
+            }
+            let mut fields = Fields{ count = 0, has_length = false, length = 0, coded = false, chunked = false, hosts = 0 }
+            let size = try read_fields{ buffer, from = lf + 1, &headers, version, request = false, &fields } ifnull { return null }
+            return ResponseHead{ version, status, reason, headers = headers[..fields.count], size,
+                                 content_length = if fields.has_length { fields.length } else { null }, chunked = fields.chunked }
+        }
+
+        // ---- framing
+
+        // How a request's body ends (RFC 9112 §6.3): chunked, its Content-Length, or none without
+        // either field.
+        fn frame_request { head: RequestHead } -> Framing {
+            if head.chunked { return Framing::chunked }
+            if let n = head.content_length { return Framing::length{ n } }
+            return Framing::none
+        }
+
+        // How a response's body ends (RFC 9112 §6.3), given the method of the request it answers:
+        // none for a response to HEAD, for 1xx, 204 and 304, and for a 2xx to CONNECT, after which
+        // the connection is a tunnel; otherwise chunked, its Content-Length, or until the server
+        // closes. Methods are compared with case, as they are named (RFC 9110 §9.1).
+        fn frame_response { head: ResponseHead, method: []u8 } -> Framing {
+            let s = head.status
+            if slice::eq_bytes{ a = method, b = "HEAD" } or s < 200 or s == 204 or s == 304 { return Framing::none }
+            if slice::eq_bytes{ a = method, b = "CONNECT" } and s < 300 { return Framing::none }
+            if head.chunked { return Framing::chunked }
+            if let n = head.content_length { return Framing::length{ n } }
+            return Framing::until_close
+        }
+
+        // ---- chunked bodies
+
+        // Where a chunked body's decoder is: in a chunk-size line, a chunk's data, or the trailer
+        // section. Each framing byte moves it on.
+        union ChunkState {
+            size,                       // the size's hexadecimal digits
+            size_space,                 // spaces after the size, before an extension or the line's end
+            extension,                  // an extension, ignored
+            size_cr,                    // a CR that ends the size line
+            data,                       // `left` bytes of data
+            data_end,                   // the CRLF after a chunk's data
+            data_end_cr,
+            trailer_start,              // the start of a trailer line, or of the final empty line
+            trailer_name,
+            trailer_value,
+            trailer_cr,
+            final_cr,                   // the CR of the empty line that ends the body
+            done,
+        }
+
+        // A chunked body's decoder (RFC 9112 §7.1), fed its bytes as they arrive: Chunked{ .. } or a
+        // zero value starts one. Chunk sizes are at most 16 hexadecimal digits, extensions are
+        // ignored, and trailer fields are checked and dropped (RFC 9110 §6.5.1 lets a recipient
+        // discard them). A size line longer than CHUNK_LINE_MOST bytes, or a trailer section longer
+        // than TRAILERS_MOST, is malformed: they are dropped as they are read, so nothing else bounds
+        // what a peer could send there.
+        struct Chunked {
+            state: ChunkState = ChunkState::size,
+            left: u64 = 0,              // while in `data`, the chunk's bytes not yet given; in `size`, the size so far
+            digits: u32 = 0,            // the size's digits so far
+            line: usize = 0,            // the size line's bytes so far
+            trailers: usize = 0,        // the trailer section's bytes so far
+            offset: usize = 0,          // the body's bytes decoded so far: where a malformed byte is
+        }
+
+        // What decode did: `used` bytes of its input went, and `body` is the body's bytes among
+        // them, a slice of the input. `done` is the body's end, after its trailers: what follows
+        // `used` is the next message.
+        struct Decoded { used: usize, body: []u8, done: bool }
+
+        const CHUNK_LINE_MOST: usize = 4096
+        const TRAILERS_MOST: usize = 16384
+
+        // Reads `input` as the next bytes of a chunked body, up to and including one run of the
+        // body's bytes: framing bytes before it are consumed, and the run is given as a slice of
+        // `input`, which ends at the chunk's end or the input's. A caller loops until `used` is
+        // input.len or the body is done. Once done, it uses nothing more.
+        fn decode { mut chunked: Chunked, input: []u8 } -> !Decoded {
+            return decode_most{ &chunked, input, most = input.len }
+        }
+
+        // As decode, giving at most `most` body bytes, which isn't 0: what a connection reads into a
+        // program's buffer of that length, so no body byte it consumed is left over.
+        fn decode_most { mut chunked: Chunked, input: []u8, most: usize } -> !Decoded {
+            let mut i: usize = 0
+            while i < input.len {
+                if chunked.state is done { break }
+                if chunked.state is data {
+                    let have: u64 = @min(input.len - i, most)
+                    let take = @as(usize, @min(chunked.left, have))
+                    chunked.left = chunked.left - take
+                    chunked.offset = chunked.offset + take
+                    if chunked.left == 0 { chunked.state = ChunkState::data_end }
+                    return Decoded{ used = i + take, body = input[i..i + take], done = false }
+                }
+                try step_chunked{ &chunked, c = input[i] }
+                chunked.offset = chunked.offset + 1
+                i = i + 1
+            }
+            return Decoded{ used = i, body = input[i..i], done = chunked.state is done }
+        }
+
+        // A chunk-size line's most bytes: 16 hexadecimal digits and CRLF.
+        const CHUNK_HEAD_MOST: usize = 18
+        // What follows a chunk's data.
+        const CHUNK_END: []u8 = "\r\n"
+        // The last chunk and the empty trailer section: the end of a chunked body.
+        const LAST_CHUNK: []u8 = "0\r\n\r\n"
+
+        // A chunk's size line, `size` in lower-case hexadecimal and CRLF, into `into`: how many
+        // bytes. The chunk's data follows it, then CHUNK_END; LAST_CHUNK ends the body. `size` 0
+        // panics, since that chunk would end the body; `into` shorter than CHUNK_HEAD_MOST panics
+        // if the line doesn't fit.
+        fn write_chunk_head { into: []mut u8, size: u64 } -> usize {
+            if size == 0 { @panic("http::write_chunk_head: a chunk of 0 bytes ends the body: write LAST_CHUNK") }
+            let mut digits: usize = 0
+            let mut v = size
+            while v > 0 {
+                digits = digits + 1
+                v = v >> 4
+            }
+            if into.len < digits + 2 { @panic("http::write_chunk_head: into is too small") }
+            v = size
+            let mut k = digits
+            while k > 0 {
+                k = k - 1
+                into[k] = HEX[@as(usize, v & 15)]
+                v = v >> 4
+            }
+            into[digits] = '\r'
+            into[digits + 1] = '\n'
+            return digits + 2
+        }
+
+        // ---- writing heads
+
+        // A request's head into `into`: how many bytes. The request line (HTTP/1.1), Host with
+        // `host`'s value, `headers` as they are, the framing field (Content-Length for `length`,
+        // Transfer-Encoding for `chunked`, none for `none`), `Connection: close` if `close`, and the
+        // empty line. `headers` may not name Host, Content-Length or Transfer-Encoding, which are
+        // written from the other arguments. Bytes that can't be in a head (a method that isn't a
+        // token, a space in the target, a CR in a value) are malformed, at the offset in the head
+        // where they would have been written; head_too_large if it doesn't fit. A request's body
+        // can't end at a close, so `until_close` panics.
+        fn write_request_head { into: []mut u8, method: []u8, target: []u8, host: []u8, headers: []Header, framing: Framing, close: bool } -> !usize {
+            if framing is until_close { @panic("http::write_request_head: a request's body can't end at a close") }
+            if method.len == 0 { return malformed{ at = 0 } }
+            for c at k in method {
+                if not is_tchar{ c } { return malformed{ at = k } }
+            }
+            let mut n = try put{ into, n = 0, s = method }
+            n = try put{ into, n, s = " " }
+            if target.len == 0 { return malformed{ at = n } }
+            for c at k in target {
+                if not is_target_byte{ c } { return malformed{ at = n + k } }
+            }
+            n = try put{ into, n, s = target }
+            n = try put{ into, n, s = " HTTP/1.1\r\n" }
+            n = try put_field{ into, n, name = "Host", value = host }
+            n = try put_fields{ into, n, headers, request = true }
+            n = try put_framing{ into, n, framing, close }
+            return put{ into, n, s = "\r\n" }
+        }
+
+        // A response's head into `into`: how many bytes. The status line (HTTP/1.1, `status` and its
+        // reason phrase from RFC 9110 §15, none for a status it doesn't name), `headers` as they
+        // are, the framing field, `Connection: close` if `close` or the framing is `until_close`,
+        // and the empty line. `headers` may not name Content-Length or Transfer-Encoding; malformed
+        // and head_too_large are as for write_request_head. A status outside 100 to 599 panics.
+        fn write_response_head { into: []mut u8, status: u16, headers: []Header, framing: Framing, close: bool } -> !usize {
+            if status < 100 or status > 599 { @panic("http::write_response_head: a status is 100 to 599") }
+            let mut n = try put{ into, n = 0, s = "HTTP/1.1 " }
+            n = try put_decimal{ into, n, v = status }
+            n = try put{ into, n, s = " " }
+            n = try put{ into, n, s = find_reason{ status } }
+            n = try put{ into, n, s = "\r\n" }
+            n = try put_fields{ into, n, headers, request = false }
+            n = try put_framing{ into, n, framing, close = close or framing is until_close }
+            return put{ into, n, s = "\r\n" }
+        }
+
+        // ---- connections
+
+        // What a connection reads and writes. The connection owns none of it: the program closes
+        // it. TLS joins as a second variant, `secure{ tls: *mut tls::Stream }`, with std's TLS
+        // (docs/todo/net.md, Order of work, 9 to 11), which each match over a Stream then reads
+        // and writes in an arm of its own; until it exists a connection is over a socket.
+        union Stream {
+            plain{ socket: net::Socket },
+        }
+
+        // One HTTP/1.1 connection, a client's or a server's, made by `open`. `buffer` is the
+        // caller's: it holds a message head, so its length is the longest head this connection
+        // takes, and what was received past the head, which a body reads from first and which may
+        // be the next head, as a pipelined request is. A request's head stays at its start while
+        // the request is answered, since the Incoming's slices point into it, and a server writes
+        // its response's head into the part that neither it nor received bytes hold: so the buffer
+        // is the longest request head a server takes plus the response head it sends with it.
+        // 16 KiB is a good size.
+        struct Connection {
+            stream: Stream,
+            buffer: []mut u8,
+            start: usize,                   // received bytes not yet consumed: buffer[start..end]
+            end: usize,
+            kept: usize,                    // the head being answered, buffer[..kept], which its message's slices point into
+            reading: Framing,               // what is left of the body being read: none once it is read
+            chunked: Chunked,               // its decoder's state, when it is chunked
+            writing: Framing,               // what is left of the body being written: none once it is finished
+            method_head: bool,              // the last request was HEAD: its response has no body
+            keep: bool,                     // whether the connection may carry another message after this one
+            version: u8,                    // the peer's last message's HTTP version, 10 or 11
+            responded: bool,                // a server's: the last request's response has begun
+            continue_due: bool,             // a server's: the last request expects 100 Continue, not yet sent
+        }
+
+        error ended_early                   // the connection ended inside a message, or a `length` body wasn't all written
+        error body_too_large                // past a `length` body's length
+        error timed_out                     // serve_connection: a head that began didn't arrive whole within its Limits
+
+        // A connection over `stream`, with `buffer` for heads and what arrives past them. An empty
+        // buffer panics.
+        fn open { stream: Stream, buffer: []mut u8 } -> Connection {
+            if buffer.len == 0 { @panic("http::open: the buffer is empty") }
+            return Connection{ stream, buffer, start = 0, end = 0, kept = 0, reading = Framing::none, chunked = Chunked{ .. },
+                               writing = Framing::none, method_head = false, keep = true, version = 11,
+                               responded = false, continue_due = false }
+        }
+
+        // Reads at most into.len bytes of the body being read: how many, 0 at its end (and for an
+        // empty `into`). A chunked body comes de-chunked. A server's request that expects 100
+        // Continue gets it first. A connection that ends inside the body is ended_early.
+        fn read_body { mut net: Net, mut conn: Connection, into: []mut u8 } -> !usize {
+            if into.len == 0 { return 0 }
+            try send_continue{ &net, &conn }
+            while true {
+                match conn.reading {
+                    none => { return 0 }
+                    length{ n } => {
+                        let want = @as(usize, @min(n, into.len))
+                        let got = try take_bytes{ &net, &conn, into = into[..want] }
                         if got == 0 {
                             conn.keep = false
                             return ended_early
                         }
-                        _ = try decode_most{ chunked = &conn.chunked, input = into[..got], most = got }
+                        conn.reading = if got == n { Framing::none } else { Framing::length{ n = n - got } }
                         return got
-                    } else if try receive_more{ &net, &conn } == 0 {
+                    }
+                    chunked => {
+                        if conn.start < conn.end {
+                            let d = try decode_most{ chunked = &conn.chunked, input = conn.buffer[conn.start..conn.end], most = into.len }
+                            conn.start = conn.start + d.used
+                            if d.body.len > 0 {
+                                slice::copy(u8){ dst = into[..d.body.len], src = d.body }
+                                return d.body.len
+                            }
+                            if d.done {
+                                conn.reading = Framing::none
+                                return 0
+                            }
+                        } else if conn.chunked.state is data {
+                            // A chunk's data goes straight into `into`, which the decoder then counts.
+                            let want = @as(usize, @min(conn.chunked.left, into.len))
+                            let got = try receive_from{ &net, stream = conn.stream, into = into[..want] }
+                            if got == 0 {
+                                conn.keep = false
+                                return ended_early
+                            }
+                            _ = try decode_most{ chunked = &conn.chunked, input = into[..got], most = got }
+                            return got
+                        } else if try receive_more{ &net, &conn } == 0 {
+                            conn.keep = false
+                            return ended_early
+                        }
+                    }
+                    until_close => {
+                        let got = try take_bytes{ &net, &conn, into }
+                        if got == 0 {
+                            conn.reading = Framing::none
+                            conn.keep = false
+                        }
+                        return got
+                    }
+                }
+            }
+            return 0
+        }
+
+        // Reads the rest of the body and drops it, so that the connection can carry the next
+        // message.
+        fn discard_body { mut net: Net, mut conn: Connection } -> ! {
+            _ = try drop_body{ &net, &conn, most = 18446744073709551615 }
+        }
+
+        // Writes some of the body being written: all of `bytes`, as a chunk if it is chunked (none
+        // for no bytes, since a chunk of 0 ends the body). A `length` body fails with
+        // body_too_large past its length, having sent nothing. A response to HEAD sends none of it,
+        // counting it all the same. With no body being written it panics: send_response's `body`
+        // says whether one follows.
+        fn write_body { mut net: Net, mut conn: Connection, bytes: []u8 } -> ! {
+            match conn.writing {
+                none => { @panic("http::write_body: no body is being written: send it with Body::length or Body::chunked") }
+                length{ n } => {
+                    if bytes.len > n { return body_too_large }
+                    conn.writing = Framing::length{ n = n - bytes.len }
+                    if not conn.method_head { try send_to{ &net, stream = conn.stream, bytes } }
+                }
+                chunked => {
+                    if bytes.len == 0 or conn.method_head { return }
+                    try send_chunk{ &net, &conn, bytes }
+                }
+                until_close => { try send_to{ &net, stream = conn.stream, bytes } }
+            }
+        }
+
+        // Ends the body being written: the last chunk of a chunked one, or a check that a `length`
+        // one was all written (a response to HEAD's always is), ended_early if it wasn't, after
+        // which the connection can't carry another message. A body that ends at a close ends when the program closes the
+        // connection, which may carry nothing after it. With no body being written it does
+        // nothing, so it may follow any response.
+        fn finish_body { mut net: Net, mut conn: Connection } -> ! {
+            let writing = conn.writing
+            conn.writing = Framing::none
+            match writing {
+                none => {}
+                length{ n } => {
+                    if n > 0 and not conn.method_head {
                         conn.keep = false
                         return ended_early
                     }
                 }
-                until_close => {
-                    let got = try take_bytes{ &net, &conn, into }
-                    if got == 0 {
-                        conn.reading = Framing::none
-                        conn.keep = false
-                    }
-                    return got
+                chunked => {
+                    if not conn.method_head { try send_to{ &net, stream = conn.stream, bytes = LAST_CHUNK } }
+                }
+                until_close => { conn.keep = false }
+            }
+        }
+
+        // ---- a server's
+
+        // A request's head, read by read_request: slices of the connection's buffer, and `headers`,
+        // a slice of the caller's array.
+        struct Incoming {
+            method: []u8,
+            target: []u8,
+            version: u8,                    // 10 or 11
+            headers: []Header,
+            framing: Framing,               // how its body ends: none, length{ n } or chunked
+            keep_alive: bool,               // whether it lets the connection carry another request after this one
+            expects_continue: bool,         // Expect: 100-continue, with a body: read_body sends 100 Continue first
+        }
+
+        // Reads a request's head into the connection's buffer and `headers`, receiving until it is
+        // whole. Null when the peer finished sending before a new request began, which is how a
+        // kept-alive connection ends; ended_early when it finished inside a head, and
+        // head_too_large when the head doesn't fit the buffer. The parser's errors are as
+        // parse_request_head's. The last request's body must have been read or discarded: if it
+        // wasn't, it panics, since whether to read a body nobody wants is the program's choice.
+        fn read_request { mut net: Net, mut conn: Connection, mut headers: []mut Header } -> !?Incoming {
+            if not (conn.reading is none) { @panic("http::read_request: the last request's body is unread: read or discard it first") }
+            release_head{ &conn }
+            while true {
+                let have = conn.buffer[conn.start..conn.end]
+                if let head = try parse_request_head{ buffer = have, &headers } {
+                    return try begin_request{ &conn, head }
+                }
+                if conn.end == conn.buffer.len { return head_too_large }
+                if try receive_more{ &net, &conn } == 0 {
+                    if not is_between_requests{ conn } { return ended_early }
+                    conn.keep = false
+                    return null
                 }
             }
+            return null
         }
-        return 0
-    }
 
-    // Reads the rest of the body and drops it, so that the connection can carry the next
-    // message.
-    fn discard_body { mut net: Net, mut conn: Connection } -> ! {
-        _ = try drop_body{ &net, &conn, most = 18446744073709551615 }
-    }
-
-    // Writes some of the body being written: all of `bytes`, as a chunk if it is chunked (none
-    // for no bytes, since a chunk of 0 ends the body). A `length` body fails with
-    // body_too_large past its length, having sent nothing. A response to HEAD sends none of it,
-    // counting it all the same. With no body being written it panics: send_response's `body`
-    // says whether one follows.
-    fn write_body { mut net: Net, mut conn: Connection, bytes: []u8 } -> ! {
-        match conn.writing {
-            none => { @panic("http::write_body: no body is being written: send it with Body::length or Body::chunked") }
-            length{ n } => {
-                if bytes.len > n { return body_too_large }
-                conn.writing = Framing::length{ n = n - bytes.len }
-                if not conn.method_head { try send_to{ &net, stream = conn.stream, bytes } }
-            }
-            chunked => {
-                if bytes.len == 0 or conn.method_head { return }
-                try send_chunk{ &net, &conn, bytes }
-            }
-            until_close => { try send_to{ &net, stream = conn.stream, bytes } }
+        // Writes "100 Continue", for a request that expects it, before its body is read; read_body
+        // writes it itself. It does nothing for a request that doesn't expect it, or once it is
+        // sent or a response has begun, which the client then reads instead.
+        fn send_continue { mut net: Net, mut conn: Connection } -> ! {
+            if not conn.continue_due or conn.responded { return }
+            conn.continue_due = false
+            try send_to{ &net, stream = conn.stream, bytes = "HTTP/1.1 100 Continue\r\n\r\n" }
         }
-    }
 
-    // Ends the body being written: the last chunk of a chunked one, or a check that a `length`
-    // one was all written (a response to HEAD's always is), ended_early if it wasn't, after
-    // which the connection can't carry another message. A body that ends at a close ends when the program closes the
-    // connection, which may carry nothing after it. With no body being written it does
-    // nothing, so it may follow any response.
-    fn finish_body { mut net: Net, mut conn: Connection } -> ! {
-        let writing = conn.writing
-        conn.writing = Framing::none
-        match writing {
-            none => {}
-            length{ n } => {
-                if n > 0 and not conn.method_head {
+        // Writes a response's head, and its body if it is `bytes`. A body that is `length` or
+        // `chunked` follows with write_body and finish_body. `close` ends the connection after it;
+        // so does a request that asked to (Incoming.keep_alive), a `Connection: close` among
+        // `headers`, and a chunked body for an HTTP/1.0 client, which is sent as it is and ends at
+        // the close, since HTTP/1.0 has no chunks. A kept-alive HTTP/1.0 client is told
+        // `Connection: keep-alive`, as it must be. The head is written into the part of the
+        // connection's buffer that the request's head and received bytes don't hold:
+        // head_too_large if it doesn't fit there.
+        //
+        // A 1xx status other than 101 is informational: it is written with no body, it isn't the
+        // response, and an HTTP/1.0 client, which can't read one, isn't sent it (RFC 9110 §15.2).
+        // 101 switches the connection to another protocol (an Upgrade), so it carries no more
+        // HTTP. 204, 304 and 1xx have no body: another `body` than none panics, as a second
+        // response to one request does.
+        fn send_response { mut net: Net, mut conn: Connection, status: u16, headers: []Header, body: Body, close: bool } -> ! {
+            if status < 100 or status > 599 { @panic("http::send_response: a status is 100 to 599") }
+            if conn.responded { @panic("http::send_response: the request has its response already") }
+            let bodiless = status < 200 or status == 204 or status == 304
+            if bodiless and not (body is none) { @panic("http::send_response: a 1xx, 204 or 304 response has no body") }
+            if status < 200 and status != 101 {
+                if conn.version == 10 { return }
+                if status == 100 { conn.continue_due = false }
+                move_to_front{ &conn }
+                let n = try write_response_head{ into = conn.buffer[conn.end..], status, headers, framing = Framing::none, close = false }
+                return send_to{ &net, stream = conn.stream, bytes = conn.buffer[conn.end..conn.end + n] }
+            }
+            let mut framing = Framing::none
+            let mut sends: []u8 = ""
+            match body {
+                none => { if not bodiless { framing = Framing::length{ n = 0 } } }
+                bytes{ bytes } => {
+                    framing = Framing::length{ n = bytes.len }
+                    sends = bytes
+                }
+                length{ n } => { framing = Framing::length{ n } }
+                chunked => { framing = if conn.version == 10 { Framing::until_close } else { Framing::chunked } }
+            }
+            let said_close = is_closing{ headers }
+            conn.keep = conn.keep and not close and not said_close and not (framing is until_close) and status != 101
+            conn.responded = true
+            move_to_front{ &conn }
+            let free = conn.buffer[conn.end..]
+            // write_response_head writes Connection: close for until_close itself.
+            let mut n = try write_response_head{ into = free, status, headers, framing, close = not conn.keep and not said_close and status != 101 }
+            if conn.version == 10 and conn.keep {
+                // In place of the empty line that ends the head.
+                n = try put{ into = free, n = n - 2, s = "Connection: keep-alive\r\n\r\n" }
+            }
+            conn.writing = if body is length | chunked { framing } else { Framing::none }
+            if conn.method_head { sends = "" }
+            if sends.len > 0 and sends.len <= free.len - n {
+                // The body goes in the same send as the head.
+                slice::copy(u8){ dst = free[n..n + sends.len], src = sends }
+                return send_to{ &net, stream = conn.stream, bytes = free[..n + sends.len] }
+            }
+            try send_to{ &net, stream = conn.stream, bytes = free[..n] }
+            if sends.len > 0 { try send_to{ &net, stream = conn.stream, bytes = sends } }
+        }
+
+        // ---- serving
+
+        // What serve_connection allows a connection.
+        struct Limits {
+            head_ns: u64 = 30000000000,     // for the next request's head to arrive whole, from when the connection is ready for it: 30 s
+            requests: u32 = 0,              // requests per connection, the last answered with Connection: close; 0 for no limit
+        }
+
+        // What a handler gets: the request, and the connection to read its body from and send the
+        // response on (read_body, send_response, write_body and finish_body take `conn =
+        // exchange.conn`). It sends one response; serve_connection sends 500 if it didn't.
+        struct Exchange { conn: *mut Connection, request: Incoming }
+
+        // A request's body that serve_connection reads and drops after a handler that left it, so
+        // that the connection can carry the next request; past it, the connection ends instead.
+        const DISCARD_MOST: u64 = 65536
+
+        // How a connection that serve_connection served ended, when nothing failed: each is an
+        // ordinary end, after which the program closes the connection's stream. With it, a server's
+        // access log has a line for every response: a handler's, which the handler writes, and a
+        // refusal's, which no handler saw, from `refused`.
+        union Ending {
+            peer_finished,                          // the peer finished sending between requests
+            idle,                                   // no byte of a next request arrived within Limits.head_ns
+            closed,                                 // a response ended it: Connection: close from either end, an until_close body, 101, Limits.requests' last
+            refused{ status: u16, why: error },     // a request it couldn't read, answered with `status`; `why` is what was wrong with it
+        }
+
+        // Answers one connection's requests, each with `handle`, until the connection ends, and
+        // says how it ended: the peer finished sending between requests (peer_finished), no byte
+        // of a next request arrived within `limits.head_ns` (idle: how a browser's kept-alive
+        // connection ends), a response ended it (closed: `close`, the request's, an until_close
+        // body, 101, `Limits.requests`), or a request was refused (refused). The program closes the
+        // connection's stream then.
+        //
+        // A request it can't read is answered, which ends the connection, refused{ status, why }
+        // with the error it read as `why`: 400 for malformed, 431 for head_too_large and
+        // too_many_headers (RFC 6585), 501 for unsupported_coding, 505 for unsupported_version. A
+        // refusal isn't an error: the client sent something wrong, and the server answered it as
+        // HTTP says, as a handler's 404 is a response and not an error.
+        //
+        // Its errors are failures, the connection's or the program's: the stream's (a reset), a
+        // head that stalled (timed_out: some of it arrived, but not all within `limits.head_ns`), a
+        // peer that finished sending inside a head (ended_early), a handler's, a response's body
+        // cut short, a deadline the caller put around it (task::deadline_passed) and a cancel
+        // (task::cancelled). A handler that fails is answered 500 if it sent nothing, and its error
+        // returned. One that returns having sent nothing is answered 500, and the connection goes
+        // on; one that left its response's body unfinished ends it, ended_early. A request's body
+        // the handler didn't read is discarded, up to DISCARD_MOST bytes, before the next request;
+        // past that, or when it expected 100 Continue that wasn't sent (so its client may never
+        // send it), the connection ends instead, closed. A connection that ends after a response
+        // does so in stages (linger), so that the client reads the response whatever it was still
+        // sending.
+        //
+        // A head's deadline (Limits.head_ns) is put on its read with task::run_within, here on the
+        // caller's thread: no task of its own. Everything runs on the caller's thread, `handle` too,
+        // as a plain function value, so a connection takes one thread, the caller's.
+        fn serve_connection { mut net: Net, mut conn: Connection, mut headers: []mut Header, limits: Limits, handle: &fn{ mut net: Net, exchange: Exchange } -> ! } -> !Ending {
+            let mut served: u32 = 0
+            while true {
+                let got = read_request_within{ &net, &conn, &headers, nanoseconds = limits.head_ns } iferr err{ error } {
+                    // A deadline before any of a next request arrived is a client keeping its
+                    // connection without using it; one inside a head is a client that stalled.
+                    if error is timed_out and is_between_requests{ conn } { return Ending::idle }
+                    let status = find_refusal{ error } ifnull { return error }
+                    try refuse{ &net, &conn, status }
+                    linger{ &net, &conn }
+                    return Ending::refused{ status, why = error }
+                }
+                let request = got ifnull { return Ending::peer_finished }
+                served = served + 1
+                if limits.requests != 0 and served >= limits.requests { conn.keep = false }
+                handle{ &net, exchange = Exchange{ conn = &conn, request } } iferr err{ error } {
+                    if not conn.responded {
+                        conn.keep = false
+                        send_response{ &net, &conn, status = 500, headers = [], body = Body::none, close = true } iferr { return error }
+                        linger{ &net, &conn }
+                    }
+                    return error
+                }
+                if not conn.responded { try send_response{ &net, &conn, status = 500, headers = [], body = Body::none, close = false } }
+                // A response to HEAD has no body to finish, whatever its head said.
+                if not conn.method_head and not (conn.writing is none or conn.writing == Framing::length{ n = 0 }) {
                     conn.keep = false
                     return ended_early
                 }
-            }
-            chunked => {
-                if not conn.method_head { try send_to{ &net, stream = conn.stream, bytes = LAST_CHUNK } }
-            }
-            until_close => { conn.keep = false }
-        }
-    }
-
-    // ---- a server's
-
-    // A request's head, read by read_request: slices of the connection's buffer, and `headers`,
-    // a slice of the caller's array.
-    struct Incoming {
-        method: []u8,
-        target: []u8,
-        version: u8,                    // 10 or 11
-        headers: []Header,
-        framing: Framing,               // how its body ends: none, length{ n } or chunked
-        keep_alive: bool,               // whether it lets the connection carry another request after this one
-        expects_continue: bool,         // Expect: 100-continue, with a body: read_body sends 100 Continue first
-    }
-
-    // Reads a request's head into the connection's buffer and `headers`, receiving until it is
-    // whole. Null when the peer finished sending before a new request began, which is how a
-    // kept-alive connection ends; ended_early when it finished inside a head, and
-    // head_too_large when the head doesn't fit the buffer. The parser's errors are as
-    // parse_request_head's. The last request's body must have been read or discarded: if it
-    // wasn't, it panics, since whether to read a body nobody wants is the program's choice.
-    fn read_request { mut net: Net, mut conn: Connection, mut headers: []mut Header } -> !?Incoming {
-        if not (conn.reading is none) { @panic("http::read_request: the last request's body is unread: read or discard it first") }
-        release_head{ &conn }
-        while true {
-            let have = conn.buffer[conn.start..conn.end]
-            if let head = try parse_request_head{ buffer = have, &headers } {
-                return try begin_request{ &conn, head }
-            }
-            if conn.end == conn.buffer.len { return head_too_large }
-            if try receive_more{ &net, &conn } == 0 {
-                if not is_between_requests{ conn } { return ended_early }
-                conn.keep = false
-                return null
-            }
-        }
-        return null
-    }
-
-    // Writes "100 Continue", for a request that expects it, before its body is read; read_body
-    // writes it itself. It does nothing for a request that doesn't expect it, or once it is
-    // sent or a response has begun, which the client then reads instead.
-    fn send_continue { mut net: Net, mut conn: Connection } -> ! {
-        if not conn.continue_due or conn.responded { return }
-        conn.continue_due = false
-        try send_to{ &net, stream = conn.stream, bytes = "HTTP/1.1 100 Continue\r\n\r\n" }
-    }
-
-    // Writes a response's head, and its body if it is `bytes`. A body that is `length` or
-    // `chunked` follows with write_body and finish_body. `close` ends the connection after it;
-    // so does a request that asked to (Incoming.keep_alive), a `Connection: close` among
-    // `headers`, and a chunked body for an HTTP/1.0 client, which is sent as it is and ends at
-    // the close, since HTTP/1.0 has no chunks. A kept-alive HTTP/1.0 client is told
-    // `Connection: keep-alive`, as it must be. The head is written into the part of the
-    // connection's buffer that the request's head and received bytes don't hold:
-    // head_too_large if it doesn't fit there.
-    //
-    // A 1xx status other than 101 is informational: it is written with no body, it isn't the
-    // response, and an HTTP/1.0 client, which can't read one, isn't sent it (RFC 9110 §15.2).
-    // 101 switches the connection to another protocol (an Upgrade), so it carries no more
-    // HTTP. 204, 304 and 1xx have no body: another `body` than none panics, as a second
-    // response to one request does.
-    fn send_response { mut net: Net, mut conn: Connection, status: u16, headers: []Header, body: Body, close: bool } -> ! {
-        if status < 100 or status > 599 { @panic("http::send_response: a status is 100 to 599") }
-        if conn.responded { @panic("http::send_response: the request has its response already") }
-        let bodiless = status < 200 or status == 204 or status == 304
-        if bodiless and not (body is none) { @panic("http::send_response: a 1xx, 204 or 304 response has no body") }
-        if status < 200 and status != 101 {
-            if conn.version == 10 { return }
-            if status == 100 { conn.continue_due = false }
-            move_to_front{ &conn }
-            let n = try write_response_head{ into = conn.buffer[conn.end..], status, headers, framing = Framing::none, close = false }
-            return send_to{ &net, stream = conn.stream, bytes = conn.buffer[conn.end..conn.end + n] }
-        }
-        let mut framing = Framing::none
-        let mut sends: []u8 = ""
-        match body {
-            none => { if not bodiless { framing = Framing::length{ n = 0 } } }
-            bytes{ bytes } => {
-                framing = Framing::length{ n = bytes.len }
-                sends = bytes
-            }
-            length{ n } => { framing = Framing::length{ n } }
-            chunked => { framing = if conn.version == 10 { Framing::until_close } else { Framing::chunked } }
-        }
-        let said_close = is_closing{ headers }
-        conn.keep = conn.keep and not close and not said_close and not (framing is until_close) and status != 101
-        conn.responded = true
-        move_to_front{ &conn }
-        let free = conn.buffer[conn.end..]
-        // write_response_head writes Connection: close for until_close itself.
-        let mut n = try write_response_head{ into = free, status, headers, framing, close = not conn.keep and not said_close and status != 101 }
-        if conn.version == 10 and conn.keep {
-            // In place of the empty line that ends the head.
-            n = try put{ into = free, n = n - 2, s = "Connection: keep-alive\r\n\r\n" }
-        }
-        conn.writing = if body is length | chunked { framing } else { Framing::none }
-        if conn.method_head { sends = "" }
-        if sends.len > 0 and sends.len <= free.len - n {
-            // The body goes in the same send as the head.
-            slice::copy(u8){ dst = free[n..n + sends.len], src = sends }
-            return send_to{ &net, stream = conn.stream, bytes = free[..n + sends.len] }
-        }
-        try send_to{ &net, stream = conn.stream, bytes = free[..n] }
-        if sends.len > 0 { try send_to{ &net, stream = conn.stream, bytes = sends } }
-    }
-
-    // ---- serving
-
-    // What serve_connection allows a connection.
-    struct Limits {
-        head_ns: u64 = 30000000000,     // for the next request's head to arrive whole, from when the connection is ready for it: 30 s
-        requests: u32 = 0,              // requests per connection, the last answered with Connection: close; 0 for no limit
-    }
-
-    // What a handler gets: the request, and the connection to read its body from and send the
-    // response on (read_body, send_response, write_body and finish_body take `conn =
-    // exchange.conn`). It sends one response; serve_connection sends 500 if it didn't.
-    struct Exchange { conn: *mut Connection, request: Incoming }
-
-    // A request's body that serve_connection reads and drops after a handler that left it, so
-    // that the connection can carry the next request; past it, the connection ends instead.
-    const DISCARD_MOST: u64 = 65536
-
-    // How a connection that serve_connection served ended, when nothing failed: each is an
-    // ordinary end, after which the program closes the connection's stream. With it, a server's
-    // access log has a line for every response: a handler's, which the handler writes, and a
-    // refusal's, which no handler saw, from `refused`.
-    union Ending {
-        peer_finished,                          // the peer finished sending between requests
-        idle,                                   // no byte of a next request arrived within Limits.head_ns
-        closed,                                 // a response ended it: Connection: close from either end, an until_close body, 101, Limits.requests' last
-        refused{ status: u16, why: error },     // a request it couldn't read, answered with `status`; `why` is what was wrong with it
-    }
-
-    // Answers one connection's requests, each with `handle`, until the connection ends, and
-    // says how it ended: the peer finished sending between requests (peer_finished), no byte
-    // of a next request arrived within `limits.head_ns` (idle: how a browser's kept-alive
-    // connection ends), a response ended it (closed: `close`, the request's, an until_close
-    // body, 101, `Limits.requests`), or a request was refused (refused). The program closes the
-    // connection's stream then.
-    //
-    // A request it can't read is answered, which ends the connection, refused{ status, why }
-    // with the error it read as `why`: 400 for malformed, 431 for head_too_large and
-    // too_many_headers (RFC 6585), 501 for unsupported_coding, 505 for unsupported_version. A
-    // refusal isn't an error: the client sent something wrong, and the server answered it as
-    // HTTP says, as a handler's 404 is a response and not an error.
-    //
-    // Its errors are failures, the connection's or the program's: the stream's (a reset), a
-    // head that stalled (timed_out: some of it arrived, but not all within `limits.head_ns`), a
-    // peer that finished sending inside a head (ended_early), a handler's, a response's body
-    // cut short, a deadline the caller put around it (task::deadline_passed) and a cancel
-    // (task::cancelled). A handler that fails is answered 500 if it sent nothing, and its error
-    // returned. One that returns having sent nothing is answered 500, and the connection goes
-    // on; one that left its response's body unfinished ends it, ended_early. A request's body
-    // the handler didn't read is discarded, up to DISCARD_MOST bytes, before the next request;
-    // past that, or when it expected 100 Continue that wasn't sent (so its client may never
-    // send it), the connection ends instead, closed. A connection that ends after a response
-    // does so in stages (linger), so that the client reads the response whatever it was still
-    // sending.
-    //
-    // A head's deadline (Limits.head_ns) is put on its read with task::run_within, here on the
-    // caller's thread: no task of its own. Everything runs on the caller's thread, `handle` too,
-    // as a plain function value, so a connection takes one thread, the caller's.
-    fn serve_connection { mut net: Net, mut conn: Connection, mut headers: []mut Header, limits: Limits, handle: &fn{ mut net: Net, exchange: Exchange } -> ! } -> !Ending {
-        let mut served: u32 = 0
-        while true {
-            let got = read_request_within{ &net, &conn, &headers, nanoseconds = limits.head_ns } iferr err{ error } {
-                // A deadline before any of a next request arrived is a client keeping its
-                // connection without using it; one inside a head is a client that stalled.
-                if error is timed_out and is_between_requests{ conn } { return Ending::idle }
-                let status = find_refusal{ error } ifnull { return error }
-                try refuse{ &net, &conn, status }
-                linger{ &net, &conn }
-                return Ending::refused{ status, why = error }
-            }
-            let request = got ifnull { return Ending::peer_finished }
-            served = served + 1
-            if limits.requests != 0 and served >= limits.requests { conn.keep = false }
-            handle{ &net, exchange = Exchange{ conn = &conn, request } } iferr err{ error } {
-                if not conn.responded {
-                    conn.keep = false
-                    send_response{ &net, &conn, status = 500, headers = [], body = Body::none, close = true } iferr { return error }
-                    linger{ &net, &conn }
+                if conn.keep and not (conn.reading is none) {
+                    // A body nobody read: dropped, unless its client may be waiting for 100 Continue
+                    // before it sends it, or it is too long to be worth reading.
+                    if conn.continue_due or not try drop_body{ &net, &conn, most = DISCARD_MOST } { conn.keep = false }
                 }
-                return error
+                if not conn.keep {
+                    linger{ &net, &conn }
+                    return Ending::closed
+                }
             }
-            if not conn.responded { try send_response{ &net, &conn, status = 500, headers = [], body = Body::none, close = false } }
-            // A response to HEAD has no body to finish, whatever its head said.
-            if not conn.method_head and not (conn.writing is none or conn.writing == Framing::length{ n = 0 }) {
-                conn.keep = false
-                return ended_early
-            }
-            if conn.keep and not (conn.reading is none) {
-                // A body nobody read: dropped, unless its client may be waiting for 100 Continue
-                // before it sends it, or it is too long to be worth reading.
-                if conn.continue_due or not try drop_body{ &net, &conn, most = DISCARD_MOST } { conn.keep = false }
-            }
-            if not conn.keep {
-                linger{ &net, &conn }
-                return Ending::closed
-            }
+            return Ending::closed
         }
-        return Ending::closed
-    }
 
-    // A whole response, for a handler: `status`, `headers`, and `body`, with its Content-Length.
-    fn respond { mut net: Net, exchange: Exchange, status: u16, headers: []Header, body: []u8 } -> ! {
-        return send_response{ &net, conn = exchange.conn, status, headers, body = Body::bytes{ bytes = body }, close = false }
-    }
-
-    // ---- connections' parts
-
-    // Receives some bytes from the stream into `into`: how many, 0 once the peer finished sending.
-    fn receive_from { mut net: Net, stream: Stream, into: []mut u8 } -> !usize {
-        match stream {
-            plain{ socket } => { return net::receive{ &net, socket, into } }
+        // A whole response, for a handler: `status`, `headers`, and `body`, with its Content-Length.
+        fn respond { mut net: Net, exchange: Exchange, status: u16, headers: []Header, body: []u8 } -> ! {
+            return send_response{ &net, conn = exchange.conn, status, headers, body = Body::bytes{ bytes = body }, close = false }
         }
-    }
 
-    // Sends all of `bytes` on the stream.
-    fn send_to { mut net: Net, stream: Stream, bytes: []u8 } -> ! {
-        match stream {
-            plain{ socket } => { _ = try net::send{ &net, socket, bytes } }
-        }
-    }
+        // ---- connections' parts
 
-    // Tells the peer this end has finished sending: a socket's sending side shut.
-    fn finish_sending { mut net: Net, stream: Stream } -> ! {
-        match stream {
-            plain{ socket } => { try net::shutdown{ &net, socket, how = net::Shutdown::send } }
-        }
-    }
-
-    // Moves the bytes not yet consumed to just after the head being answered (to the buffer's
-    // start between messages), so that what follows them is all the room there is. The head
-    // stays where it is: the message's slices point into it.
-    fn move_to_front { mut conn: Connection } {
-        if conn.start == conn.kept { return }
-        let k = conn.end - conn.start
-        // Forward, which is right for a move towards the start.
-        for i in 0..k { conn.buffer[conn.kept + i] = conn.buffer[conn.start + i] }
-        conn.start = conn.kept
-        conn.end = conn.kept + k
-    }
-
-    // Lets go of the last message's head, before the next is read: what follows it moves to
-    // the buffer's start.
-    fn release_head { mut conn: Connection } {
-        conn.kept = 0
-        move_to_front{ &conn }
-    }
-
-    // Receives into the buffer after the bytes it holds: how many, 0 once the peer finished
-    // sending. The buffer must have room after moving them next to the head.
-    fn receive_more { mut net: Net, mut conn: Connection } -> !usize {
-        move_to_front{ &conn }
-        let n = try receive_from{ &net, stream = conn.stream, into = conn.buffer[conn.end..] }
-        conn.end = conn.end + n
-        return n
-    }
-
-    // Body bytes into `into`: those the buffer holds, or else received straight into it.
-    fn take_bytes { mut net: Net, mut conn: Connection, into: []mut u8 } -> !usize {
-        if conn.start < conn.end {
-            let k = @min(conn.end - conn.start, into.len)
-            slice::copy(u8){ dst = into[..k], src = conn.buffer[conn.start..conn.start + k] }
-            conn.start = conn.start + k
-            return k
-        }
-        return receive_from{ &net, stream = conn.stream, into }
-    }
-
-    // Reads and drops the body, at most `most` bytes of it: whether it ended.
-    fn drop_body { mut net: Net, mut conn: Connection, most: u64 } -> !bool {
-        let mut scratch: [4096]u8
-        let mut dropped: u64 = 0
-        while true {
-            let n = try read_body{ &net, &conn, into = scratch[..] }
-            if n == 0 { return true }
-            dropped = dropped + n
-            if dropped > most { return false }
-        }
-        return true
-    }
-
-    // A chunk of `bytes`, which aren't empty: its size line, its data and its end, in one send
-    // when they fit the buffer's free part.
-    fn send_chunk { mut net: Net, mut conn: Connection, bytes: []u8 } -> ! {
-        move_to_front{ &conn }
-        let free = conn.buffer[conn.end..]
-        if free.len >= CHUNK_HEAD_MOST + bytes.len + CHUNK_END.len {
-            let mut n = write_chunk_head{ into = free, size = bytes.len }
-            slice::copy(u8){ dst = free[n..n + bytes.len], src = bytes }
-            n = n + bytes.len
-            slice::copy(u8){ dst = free[n..n + CHUNK_END.len], src = CHUNK_END }
-            return send_to{ &net, stream = conn.stream, bytes = free[..n + CHUNK_END.len] }
-        }
-        let mut line: [CHUNK_HEAD_MOST]u8
-        let n = write_chunk_head{ into = line[..], size = bytes.len }
-        try send_to{ &net, stream = conn.stream, bytes = line[..n] }
-        try send_to{ &net, stream = conn.stream, bytes }
-        try send_to{ &net, stream = conn.stream, bytes = CHUNK_END }
-    }
-
-    // Whether a message's Connection fields keep the connection open after it: HTTP/1.1's
-    // default unless one says `close`, and HTTP/1.0's only with `keep-alive` (RFC 9112 §9.3).
-    fn is_kept_alive { version: u8, headers: []Header } -> bool {
-        if is_closing{ headers } { return false }
-        if version != 10 { return true }
-        let mut i: usize = 0
-        while true {
-            let k = find_header_from{ headers, name = "connection", from = i } ifnull { return false }
-            if has_token{ value = headers[k].value, token = "keep-alive" } { return true }
-            i = k + 1
-        }
-        return false
-    }
-
-    // Whether a Connection field among `headers` says `close`.
-    fn is_closing { headers: []Header } -> bool {
-        let mut i: usize = 0
-        while true {
-            let k = find_header_from{ headers, name = "connection", from = i } ifnull { return false }
-            if has_token{ value = headers[k].value, token = "close" } { return true }
-            i = k + 1
-        }
-        return false
-    }
-
-    // The connection's state for a request whose head was just parsed at buffer[start..], and
-    // the request.
-    fn begin_request { mut conn: Connection, head: RequestHead } -> !Incoming {
-        // The head is at the buffer's start (release_head), and stays there while it is answered;
-        // the body and the response's head need room beside it.
-        if head.size == conn.buffer.len { return head_too_large }
-        conn.start = head.size
-        conn.kept = head.size
-        let framing = frame_request{ head }
-        let empty = framing is none or framing == Framing::length{ n = 0 }
-        conn.reading = if empty { Framing::none } else { framing }
-        conn.chunked = Chunked{ .. }
-        conn.writing = Framing::none
-        conn.method_head = slice::eq_bytes{ a = head.method, b = "HEAD" }
-        conn.version = head.version
-        conn.keep = is_kept_alive{ version = head.version, headers = head.headers }
-        conn.responded = false
-        // An HTTP/1.0 client can't read a 1xx response (RFC 9110 §10.1.1).
-        let expects = head.version == 11 and has_token{ value = find_header{ headers = head.headers, name = "expect" } ifnull { "" }, token = "100-continue" }
-        conn.continue_due = expects and not empty
-        return Incoming{ method = head.method, target = head.target, version = head.version, headers = head.headers, framing,
-                         keep_alive = conn.keep, expects_continue = conn.continue_due }
-    }
-
-    // read_request, under the head's deadline, `nanoseconds` from now (task::run_within): a
-    // head that hasn't arrived whole by then is timed_out, which serve_connection tells from a
-    // connection left idle by what the buffer holds (is_between_requests). A head the buffer already holds
-    // whole is read without waiting, and a receive that got bytes as the deadline came gives
-    // them. A deadline the caller put on the connection that passed first is its own error, as
-    // a cancel is, not this one's.
-    fn read_request_within { mut net: Net, mut conn: Connection, mut headers: []mut Header, nanoseconds: u64 } -> !?Incoming {
-        let got = task::run_within{ cancel = &net, nanoseconds, run = read_request{ &net, &conn, &headers, _ } }
-        if got is err{ error } {
-            if error is task::deadline_passed {
-                try task::check{ cancel = &net }
-                conn.keep = false
-                return timed_out
+        // Receives some bytes from the stream into `into`: how many, 0 once the peer finished sending.
+        fn receive_from { mut net: Net, stream: Stream, into: []mut u8 } -> !usize {
+            match stream {
+                plain{ socket } => { return net::receive{ &net, socket, into } }
             }
         }
-        return got
-    }
 
-    // Whether the buffer holds nothing of a next request: no bytes, or only the empty lines a
-    // request may follow, which are no request (RFC 9112 §2.2).
-    fn is_between_requests { conn: Connection } -> bool {
-        for c in conn.buffer[conn.start..conn.end] {
-            if c != '\r' and c != '\n' { return false }
-        }
-        return true
-    }
-
-    // The status serve_connection refuses a request with, by what was wrong with it; null for
-    // an error that gets no response: the stream's, a stalled head (timed_out), and
-    // ended_early, a peer that finished sending inside a head.
-    fn find_refusal { error: error } -> ?u16 {
-        return match error {
-            malformed => { 400 }
-            head_too_large | too_many_headers => { 431 }
-            unsupported_coding => { 501 }
-            unsupported_version => { 505 }
-            else => { null }
-        }
-    }
-
-    // Sends the response to a request that couldn't be read, with `status`, which ends the
-    // connection.
-    fn refuse { mut net: Net, mut conn: Connection, status: u16 } -> ! {
-        conn.keep = false
-        // What was received is dropped with the request, and the response is written in its place:
-        // a head too large for the buffer leaves no room beside it.
-        conn.start = 0
-        conn.end = 0
-        conn.kept = 0
-        conn.responded = false
-        conn.method_head = false
-        conn.version = 11
-        return send_response{ &net, &conn, status, headers = [], body = Body::none, close = true }
-    }
-
-    // How long serve_connection reads and drops what a client still sends once a response has
-    // ended the connection.
-    const LINGER_NS: u64 = 2000000000
-
-    // Ends a connection whose client may still be sending, as RFC 9112 §9.6 asks: closing a
-    // socket with bytes unread resets the connection, and a reset can destroy the response
-    // before the client has read it. So this end's sending side is shut, which the client
-    // reads as the response's end, and what arrives is read and dropped, under a deadline
-    // (task::run_within), until the client finishes sending, LINGER_NS pass or DISCARD_MOST
-    // bytes have come. The program then closes the stream.
-    fn linger { mut net: Net, mut conn: Connection } {
-        finish_sending{ &net, stream = conn.stream } iferr { return }
-        task::run_within{ cancel = &net, nanoseconds = LINGER_NS, run = drain{ &net, stream = conn.stream, _ } } iferr {}
-    }
-
-    // Reads and drops what arrives until the peer finishes sending, or DISCARD_MOST bytes came.
-    fn drain { mut net: Net, stream: Stream } -> ! {
-        let mut scratch: [4096]u8
-        let mut total: u64 = 0
-        while total <= DISCARD_MOST {
-            let n = try receive_from{ &net, stream, into = scratch[..] }
-            if n == 0 { return }
-            total = total + n
-        }
-    }
-
-    // ---- reading
-
-    const HEX: [16]u8 = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
-
-    // What a head's field lines said about framing and Host, as they are read.
-    struct Fields {
-        count: usize,               // fields read
-        has_length: bool,
-        length: u64,
-        coded: bool,                // a Transfer-Encoding field was read
-        chunked: bool,              // and its codings ended in chunked
-        hosts: u32,
-    }
-
-    // Whether `a` and `b` are the same, without ASCII case.
-    fn is_same_name { a: []u8, b: []u8 } -> bool {
-        if a.len != b.len { return false }
-        for c at i in a {
-            if ascii::to_lower{ c } != ascii::to_lower{ c = b[i] } { return false }
-        }
-        return true
-    }
-
-    // A token's bytes (RFC 9110 §5.6.2): letters, digits, and !#$%&'*+-.^_`|~.
-    fn is_tchar { c: u8 } -> bool {
-        if ascii::is_alnum{ c } { return true }
-        return c == '!' or c == '#' or c == '$' or c == '%' or c == '&' or c == '\'' or c == '*' or c == '+' or c == '-' or c == '.' or c == '^' or c == '_' or c == '`' or c == '|' or c == '~'
-    }
-
-    // A field value's bytes (RFC 9110 §5.5): visible ASCII, obs-text (past 127), space and tab.
-    fn is_field_byte { c: u8 } -> bool {
-        return (c >= 0x21 and c != 0x7f) or c == ' ' or c == '\t'
-    }
-
-    // A request target's bytes: visible ASCII and obs-text, so no space and no control byte.
-    fn is_target_byte { c: u8 } -> bool {
-        return c >= 0x21 and c != 0x7f
-    }
-
-    // Whether `c` is optional whitespace (RFC 9110 §5.6.3).
-    fn is_space { c: u8 } -> bool { return c == ' ' or c == '\t' }
-
-    // `text` without the spaces and tabs at its ends.
-    fn trim_space { text: []u8 } -> []u8 {
-        let mut a: usize = 0
-        let mut b = text.len
-        while a < b and is_space{ c = text[a] } { a = a + 1 }
-        while b > a and is_space{ c = text[b - 1] } { b = b - 1 }
-        return text[a..b]
-    }
-
-    // The offset of the LF that ends the line starting at `from`, or null if it hasn't arrived.
-    // A CR not followed by LF is malformed there.
-    fn find_line_end { buffer: []u8, from: usize } -> !?usize {
-        let mut k = from
-        while k < buffer.len {
-            let c = buffer[k]
-            if c == '\n' { return k }
-            if c == '\r' {
-                if k + 1 == buffer.len { return null }
-                if buffer[k + 1] != '\n' { return malformed{ at = k } }
-                return k + 1
+        // Sends all of `bytes` on the stream.
+        fn send_to { mut net: Net, stream: Stream, bytes: []u8 } -> ! {
+            match stream {
+                plain{ socket } => { _ = try net::send{ &net, socket, bytes } }
             }
-            k = k + 1
         }
-        return null
-    }
 
-    // Where the line from `from` to its LF at `lf` ends, without its CR.
-    fn trim_cr { buffer: []u8, from: usize, lf: usize } -> usize {
-        if lf > from and buffer[lf - 1] == '\r' { return lf - 1 }
-        return lf
-    }
-
-    // An HTTP version at buffer[from..to]'s start, "HTTP/1.1": 10 or 11.
-    fn read_version { buffer: []u8, from: usize, to: usize } -> !u8 {
-        let name = "HTTP/"
-        for c at k in name {
-            if from + k >= to or buffer[from + k] != c { return malformed{ at = from + k } }
+        // Tells the peer this end has finished sending: a socket's sending side shut.
+        fn finish_sending { mut net: Net, stream: Stream } -> ! {
+            match stream {
+                plain{ socket } => { try net::shutdown{ &net, socket, how = net::Shutdown::send } }
+            }
         }
-        let p = from + 5
-        if p >= to or not ascii::is_digit{ c = buffer[p] } { return malformed{ at = p } }
-        if p + 1 >= to or buffer[p + 1] != '.' { return malformed{ at = p + 1 } }
-        if p + 2 >= to or not ascii::is_digit{ c = buffer[p + 2] } { return malformed{ at = p + 2 } }
-        if buffer[p] != '1' { return unsupported_version }
-        if buffer[p + 2] == '0' { return 10 }
-        return 11
-    }
 
-    // The field lines from `from` to the empty line that ends the head, into `headers`: the
-    // head's size, or null while it is incomplete.
-    fn read_fields { buffer: []u8, from: usize, mut headers: []mut Header, version: u8, request: bool, mut fields: Fields } -> !?usize {
-        let mut i = from
-        while true {
-            if i == buffer.len { return null }
-            if buffer[i] == '\n' { return i + 1 }
-            if buffer[i] == '\r' {
-                if i + 1 == buffer.len { return null }
-                if buffer[i + 1] == '\n' { return i + 2 }
-                return malformed{ at = i }
-            }
-            let lf = try find_line_end{ buffer, from = i } ifnull { return null }
-            let stop = trim_cr{ buffer, from = i, lf }
-            // A line that starts with whitespace is obsolete folding (RFC 9112 §5.2).
-            if is_space{ c = buffer[i] } { return malformed{ at = i } }
-            let mut j = i
-            while j < stop and is_tchar{ c = buffer[j] } { j = j + 1 }
-            if j == i { return malformed{ at = i } }
-            if j == stop or buffer[j] != ':' { return malformed{ at = j } }
-            let mut v = j + 1
-            let mut e = stop
-            while v < e and is_space{ c = buffer[v] } { v = v + 1 }
-            while e > v and is_space{ c = buffer[e - 1] } { e = e - 1 }
-            for k in v..e {
-                if not is_field_byte{ c = buffer[k] } { return malformed{ at = k } }
-            }
-            if fields.count == headers.len { return too_many_headers }
-            let name = buffer[i..j]
-            headers[fields.count] = Header{ name, value = buffer[v..e] }
-            fields.count = fields.count + 1
-            if is_same_name{ a = name, b = "content-length" } {
-                if fields.coded { return malformed{ at = i } }
-                try read_length{ buffer, from = v, to = e, &fields }
-            } else if is_same_name{ a = name, b = "transfer-encoding" } {
-                if fields.has_length or version == 10 { return malformed{ at = i } }
-                try read_codings{ buffer, from = v, to = e, &fields }
-            } else if request and is_same_name{ a = name, b = "host" } {
-                if fields.hosts > 0 { return malformed{ at = i } }
-                fields.hosts = 1
-            }
-            i = lf + 1
+        // Moves the bytes not yet consumed to just after the head being answered (to the buffer's
+        // start between messages), so that what follows them is all the room there is. The head
+        // stays where it is: the message's slices point into it.
+        fn move_to_front { mut conn: Connection } {
+            if conn.start == conn.kept { return }
+            let k = conn.end - conn.start
+            // Forward, which is right for a move towards the start.
+            for i in 0..k { conn.buffer[conn.kept + i] = conn.buffer[conn.start + i] }
+            conn.start = conn.kept
+            conn.end = conn.kept + k
         }
-        return null
-    }
 
-    // A Content-Length value, buffer[from..to]: digits, or a list of equal ones, equal to an
-    // earlier field's.
-    fn read_length { buffer: []u8, from: usize, to: usize, mut fields: Fields } -> ! {
-        let mut k = from
-        while true {
-            while k < to and is_space{ c = buffer[k] } { k = k + 1 }
-            let start = k
-            let mut n: u64 = 0
-            while k < to and ascii::is_digit{ c = buffer[k] } {
-                n = n * 10 + @as(u64, buffer[k] - '0') ifoverflow { return malformed{ at = start } }
+        // Lets go of the last message's head, before the next is read: what follows it moves to
+        // the buffer's start.
+        fn release_head { mut conn: Connection } {
+            conn.kept = 0
+            move_to_front{ &conn }
+        }
+
+        // Receives into the buffer after the bytes it holds: how many, 0 once the peer finished
+        // sending. The buffer must have room after moving them next to the head.
+        fn receive_more { mut net: Net, mut conn: Connection } -> !usize {
+            move_to_front{ &conn }
+            let n = try receive_from{ &net, stream = conn.stream, into = conn.buffer[conn.end..] }
+            conn.end = conn.end + n
+            return n
+        }
+
+        // Body bytes into `into`: those the buffer holds, or else received straight into it.
+        fn take_bytes { mut net: Net, mut conn: Connection, into: []mut u8 } -> !usize {
+            if conn.start < conn.end {
+                let k = @min(conn.end - conn.start, into.len)
+                slice::copy(u8){ dst = into[..k], src = conn.buffer[conn.start..conn.start + k] }
+                conn.start = conn.start + k
+                return k
+            }
+            return receive_from{ &net, stream = conn.stream, into }
+        }
+
+        // Reads and drops the body, at most `most` bytes of it: whether it ended.
+        fn drop_body { mut net: Net, mut conn: Connection, most: u64 } -> !bool {
+            let mut scratch: [4096]u8
+            let mut dropped: u64 = 0
+            while true {
+                let n = try read_body{ &net, &conn, into = scratch[..] }
+                if n == 0 { return true }
+                dropped = dropped + n
+                if dropped > most { return false }
+            }
+            return true
+        }
+
+        // A chunk of `bytes`, which aren't empty: its size line, its data and its end, in one send
+        // when they fit the buffer's free part.
+        fn send_chunk { mut net: Net, mut conn: Connection, bytes: []u8 } -> ! {
+            move_to_front{ &conn }
+            let free = conn.buffer[conn.end..]
+            if free.len >= CHUNK_HEAD_MOST + bytes.len + CHUNK_END.len {
+                let mut n = write_chunk_head{ into = free, size = bytes.len }
+                slice::copy(u8){ dst = free[n..n + bytes.len], src = bytes }
+                n = n + bytes.len
+                slice::copy(u8){ dst = free[n..n + CHUNK_END.len], src = CHUNK_END }
+                return send_to{ &net, stream = conn.stream, bytes = free[..n + CHUNK_END.len] }
+            }
+            let mut line: [CHUNK_HEAD_MOST]u8
+            let n = write_chunk_head{ into = line[..], size = bytes.len }
+            try send_to{ &net, stream = conn.stream, bytes = line[..n] }
+            try send_to{ &net, stream = conn.stream, bytes }
+            try send_to{ &net, stream = conn.stream, bytes = CHUNK_END }
+        }
+
+        // Whether a message's Connection fields keep the connection open after it: HTTP/1.1's
+        // default unless one says `close`, and HTTP/1.0's only with `keep-alive` (RFC 9112 §9.3).
+        fn is_kept_alive { version: u8, headers: []Header } -> bool {
+            if is_closing{ headers } { return false }
+            if version != 10 { return true }
+            let mut i: usize = 0
+            while true {
+                let k = find_header_from{ headers, name = "connection", from = i } ifnull { return false }
+                if has_token{ value = headers[k].value, token = "keep-alive" } { return true }
+                i = k + 1
+            }
+            return false
+        }
+
+        // Whether a Connection field among `headers` says `close`.
+        fn is_closing { headers: []Header } -> bool {
+            let mut i: usize = 0
+            while true {
+                let k = find_header_from{ headers, name = "connection", from = i } ifnull { return false }
+                if has_token{ value = headers[k].value, token = "close" } { return true }
+                i = k + 1
+            }
+            return false
+        }
+
+        // The connection's state for a request whose head was just parsed at buffer[start..], and
+        // the request.
+        fn begin_request { mut conn: Connection, head: RequestHead } -> !Incoming {
+            // The head is at the buffer's start (release_head), and stays there while it is answered;
+            // the body and the response's head need room beside it.
+            if head.size == conn.buffer.len { return head_too_large }
+            conn.start = head.size
+            conn.kept = head.size
+            let framing = frame_request{ head }
+            let empty = framing is none or framing == Framing::length{ n = 0 }
+            conn.reading = if empty { Framing::none } else { framing }
+            conn.chunked = Chunked{ .. }
+            conn.writing = Framing::none
+            conn.method_head = slice::eq_bytes{ a = head.method, b = "HEAD" }
+            conn.version = head.version
+            conn.keep = is_kept_alive{ version = head.version, headers = head.headers }
+            conn.responded = false
+            // An HTTP/1.0 client can't read a 1xx response (RFC 9110 §10.1.1).
+            let expects = head.version == 11 and has_token{ value = find_header{ headers = head.headers, name = "expect" } ifnull { "" }, token = "100-continue" }
+            conn.continue_due = expects and not empty
+            return Incoming{ method = head.method, target = head.target, version = head.version, headers = head.headers, framing,
+                             keep_alive = conn.keep, expects_continue = conn.continue_due }
+        }
+
+        // read_request, under the head's deadline, `nanoseconds` from now (task::run_within): a
+        // head that hasn't arrived whole by then is timed_out, which serve_connection tells from a
+        // connection left idle by what the buffer holds (is_between_requests). A head the buffer already holds
+        // whole is read without waiting, and a receive that got bytes as the deadline came gives
+        // them. A deadline the caller put on the connection that passed first is its own error, as
+        // a cancel is, not this one's.
+        fn read_request_within { mut net: Net, mut conn: Connection, mut headers: []mut Header, nanoseconds: u64 } -> !?Incoming {
+            let got = task::run_within{ cancel = &net, nanoseconds, run = read_request{ &net, &conn, &headers, _ } }
+            if got is err{ error } {
+                if error is task::deadline_passed {
+                    try task::check{ cancel = &net }
+                    conn.keep = false
+                    return timed_out
+                }
+            }
+            return got
+        }
+
+        // Whether the buffer holds nothing of a next request: no bytes, or only the empty lines a
+        // request may follow, which are no request (RFC 9112 §2.2).
+        fn is_between_requests { conn: Connection } -> bool {
+            for c in conn.buffer[conn.start..conn.end] {
+                if c != '\r' and c != '\n' { return false }
+            }
+            return true
+        }
+
+        // The status serve_connection refuses a request with, by what was wrong with it; null for
+        // an error that gets no response: the stream's, a stalled head (timed_out), and
+        // ended_early, a peer that finished sending inside a head.
+        fn find_refusal { error: error } -> ?u16 {
+            return match error {
+                malformed => { 400 }
+                head_too_large | too_many_headers => { 431 }
+                unsupported_coding => { 501 }
+                unsupported_version => { 505 }
+                else => { null }
+            }
+        }
+
+        // Sends the response to a request that couldn't be read, with `status`, which ends the
+        // connection.
+        fn refuse { mut net: Net, mut conn: Connection, status: u16 } -> ! {
+            conn.keep = false
+            // What was received is dropped with the request, and the response is written in its place:
+            // a head too large for the buffer leaves no room beside it.
+            conn.start = 0
+            conn.end = 0
+            conn.kept = 0
+            conn.responded = false
+            conn.method_head = false
+            conn.version = 11
+            return send_response{ &net, &conn, status, headers = [], body = Body::none, close = true }
+        }
+
+        // How long serve_connection reads and drops what a client still sends once a response has
+        // ended the connection.
+        const LINGER_NS: u64 = 2000000000
+
+        // Ends a connection whose client may still be sending, as RFC 9112 §9.6 asks: closing a
+        // socket with bytes unread resets the connection, and a reset can destroy the response
+        // before the client has read it. So this end's sending side is shut, which the client
+        // reads as the response's end, and what arrives is read and dropped, under a deadline
+        // (task::run_within), until the client finishes sending, LINGER_NS pass or DISCARD_MOST
+        // bytes have come. The program then closes the stream.
+        fn linger { mut net: Net, mut conn: Connection } {
+            finish_sending{ &net, stream = conn.stream } iferr { return }
+            task::run_within{ cancel = &net, nanoseconds = LINGER_NS, run = drain{ &net, stream = conn.stream, _ } } iferr {}
+        }
+
+        // Reads and drops what arrives until the peer finishes sending, or DISCARD_MOST bytes came.
+        fn drain { mut net: Net, stream: Stream } -> ! {
+            let mut scratch: [4096]u8
+            let mut total: u64 = 0
+            while total <= DISCARD_MOST {
+                let n = try receive_from{ &net, stream, into = scratch[..] }
+                if n == 0 { return }
+                total = total + n
+            }
+        }
+
+        // ---- reading
+
+        const HEX: [16]u8 = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+
+        // What a head's field lines said about framing and Host, as they are read.
+        struct Fields {
+            count: usize,               // fields read
+            has_length: bool,
+            length: u64,
+            coded: bool,                // a Transfer-Encoding field was read
+            chunked: bool,              // and its codings ended in chunked
+            hosts: u32,
+        }
+
+        // Whether `a` and `b` are the same, without ASCII case.
+        fn is_same_name { a: []u8, b: []u8 } -> bool {
+            if a.len != b.len { return false }
+            for c at i in a {
+                if ascii::to_lower{ c } != ascii::to_lower{ c = b[i] } { return false }
+            }
+            return true
+        }
+
+        // A token's bytes (RFC 9110 §5.6.2): letters, digits, and !#$%&'*+-.^_`|~.
+        fn is_tchar { c: u8 } -> bool {
+            if ascii::is_alnum{ c } { return true }
+            return c == '!' or c == '#' or c == '$' or c == '%' or c == '&' or c == '\'' or c == '*' or c == '+' or c == '-' or c == '.' or c == '^' or c == '_' or c == '`' or c == '|' or c == '~'
+        }
+
+        // A field value's bytes (RFC 9110 §5.5): visible ASCII, obs-text (past 127), space and tab.
+        fn is_field_byte { c: u8 } -> bool {
+            return (c >= 0x21 and c != 0x7f) or c == ' ' or c == '\t'
+        }
+
+        // A request target's bytes: visible ASCII and obs-text, so no space and no control byte.
+        fn is_target_byte { c: u8 } -> bool {
+            return c >= 0x21 and c != 0x7f
+        }
+
+        // Whether `c` is optional whitespace (RFC 9110 §5.6.3).
+        fn is_space { c: u8 } -> bool { return c == ' ' or c == '\t' }
+
+        // `text` without the spaces and tabs at its ends.
+        fn trim_space { text: []u8 } -> []u8 {
+            let mut a: usize = 0
+            let mut b = text.len
+            while a < b and is_space{ c = text[a] } { a = a + 1 }
+            while b > a and is_space{ c = text[b - 1] } { b = b - 1 }
+            return text[a..b]
+        }
+
+        // The offset of the LF that ends the line starting at `from`, or null if it hasn't arrived.
+        // A CR not followed by LF is malformed there.
+        fn find_line_end { buffer: []u8, from: usize } -> !?usize {
+            let mut k = from
+            while k < buffer.len {
+                let c = buffer[k]
+                if c == '\n' { return k }
+                if c == '\r' {
+                    if k + 1 == buffer.len { return null }
+                    if buffer[k + 1] != '\n' { return malformed{ at = k } }
+                    return k + 1
+                }
                 k = k + 1
             }
-            if k == start { return malformed{ at = k } }
-            if fields.has_length and fields.length != n { return malformed{ at = start } }
-            fields.has_length = true
-            fields.length = n
-            while k < to and is_space{ c = buffer[k] } { k = k + 1 }
-            if k == to { return }
-            if buffer[k] != ',' { return malformed{ at = k } }
-            k = k + 1
+            return null
         }
-    }
 
-    // A Transfer-Encoding value, buffer[from..to]: codings, of which only a last `chunked` is
-    // read.
-    fn read_codings { buffer: []u8, from: usize, to: usize, mut fields: Fields } -> ! {
-        let mut any = false
-        let mut k = from
-        while k <= to {
-            let mut end = k
-            while end < to and buffer[end] != ',' { end = end + 1 }
-            let mut s = k
-            while s < end and is_space{ c = buffer[s] } { s = s + 1 }
-            let mut e = end
-            while e > s and is_space{ c = buffer[e - 1] } { e = e - 1 }
-            if s < e {
-                any = true
-                // A coding after chunked would be applied after it (RFC 9112 §6.1).
-                if fields.chunked { return malformed{ at = s } }
-                let mut t = s
-                while t < e and is_tchar{ c = buffer[t] } { t = t + 1 }
-                if t == s { return malformed{ at = s } }
-                if not is_same_name{ a = buffer[s..t], b = "chunked" } { return unsupported_coding }
-                // chunked has no parameters.
-                if t < e { return malformed{ at = t } }
-                fields.chunked = true
-            }
-            k = end + 1
+        // Where the line from `from` to its LF at `lf` ends, without its CR.
+        fn trim_cr { buffer: []u8, from: usize, lf: usize } -> usize {
+            if lf > from and buffer[lf - 1] == '\r' { return lf - 1 }
+            return lf
         }
-        if not any { return malformed{ at = from } }
-        fields.coded = true
-    }
 
-    // A framing byte of a chunked body, `c`, at chunked.offset.
-    fn step_chunked { mut chunked: Chunked, c: u8 } -> ! {
-        let at = chunked.offset
-        let s = chunked.state
-        if s is size | size_space | extension | size_cr {
-            chunked.line = chunked.line + 1
-            if chunked.line > CHUNK_LINE_MOST { return malformed{ at } }
-        } else if s is trailer_start | trailer_name | trailer_value | trailer_cr | final_cr {
-            chunked.trailers = chunked.trailers + 1
-            if chunked.trailers > TRAILERS_MOST { return malformed{ at } }
+        // An HTTP version at buffer[from..to]'s start, "HTTP/1.1": 10 or 11.
+        fn read_version { buffer: []u8, from: usize, to: usize } -> !u8 {
+            let name = "HTTP/"
+            for c at k in name {
+                if from + k >= to or buffer[from + k] != c { return malformed{ at = from + k } }
+            }
+            let p = from + 5
+            if p >= to or not ascii::is_digit{ c = buffer[p] } { return malformed{ at = p } }
+            if p + 1 >= to or buffer[p + 1] != '.' { return malformed{ at = p + 1 } }
+            if p + 2 >= to or not ascii::is_digit{ c = buffer[p + 2] } { return malformed{ at = p + 2 } }
+            if buffer[p] != '1' { return unsupported_version }
+            if buffer[p + 2] == '0' { return 10 }
+            return 11
         }
-        match s {
-            size => {
-                let d = net::read_hex_digit{ c }
-                if d < 16 {
-                    if chunked.digits == 16 { return malformed{ at } }
-                    chunked.left = chunked.left * 16 + d
-                    chunked.digits = chunked.digits + 1
-                } else if chunked.digits == 0 {
-                    return malformed{ at }
-                } else if c == ';' {
-                    chunked.state = ChunkState::extension
-                } else if is_space{ c } {
-                    chunked.state = ChunkState::size_space
-                } else if c == '\r' {
-                    chunked.state = ChunkState::size_cr
-                } else if c == '\n' {
-                    end_size_line{ &chunked }
-                } else {
-                    return malformed{ at }
+
+        // The field lines from `from` to the empty line that ends the head, into `headers`: the
+        // head's size, or null while it is incomplete.
+        fn read_fields { buffer: []u8, from: usize, mut headers: []mut Header, version: u8, request: bool, mut fields: Fields } -> !?usize {
+            let mut i = from
+            while true {
+                if i == buffer.len { return null }
+                if buffer[i] == '\n' { return i + 1 }
+                if buffer[i] == '\r' {
+                    if i + 1 == buffer.len { return null }
+                    if buffer[i + 1] == '\n' { return i + 2 }
+                    return malformed{ at = i }
                 }
-            }
-            size_space => {
-                if c == ';' {
-                    chunked.state = ChunkState::extension
-                } else if c == '\r' {
-                    chunked.state = ChunkState::size_cr
-                } else if c == '\n' {
-                    end_size_line{ &chunked }
-                } else if not is_space{ c } {
-                    return malformed{ at }
+                let lf = try find_line_end{ buffer, from = i } ifnull { return null }
+                let stop = trim_cr{ buffer, from = i, lf }
+                // A line that starts with whitespace is obsolete folding (RFC 9112 §5.2).
+                if is_space{ c = buffer[i] } { return malformed{ at = i } }
+                let mut j = i
+                while j < stop and is_tchar{ c = buffer[j] } { j = j + 1 }
+                if j == i { return malformed{ at = i } }
+                if j == stop or buffer[j] != ':' { return malformed{ at = j } }
+                let mut v = j + 1
+                let mut e = stop
+                while v < e and is_space{ c = buffer[v] } { v = v + 1 }
+                while e > v and is_space{ c = buffer[e - 1] } { e = e - 1 }
+                for k in v..e {
+                    if not is_field_byte{ c = buffer[k] } { return malformed{ at = k } }
                 }
-            }
-            extension => {
-                if c == '\r' {
-                    chunked.state = ChunkState::size_cr
-                } else if c == '\n' {
-                    end_size_line{ &chunked }
-                } else if not is_field_byte{ c } {
-                    return malformed{ at }
+                if fields.count == headers.len { return too_many_headers }
+                let name = buffer[i..j]
+                headers[fields.count] = Header{ name, value = buffer[v..e] }
+                fields.count = fields.count + 1
+                if is_same_name{ a = name, b = "content-length" } {
+                    if fields.coded { return malformed{ at = i } }
+                    try read_length{ buffer, from = v, to = e, &fields }
+                } else if is_same_name{ a = name, b = "transfer-encoding" } {
+                    if fields.has_length or version == 10 { return malformed{ at = i } }
+                    try read_codings{ buffer, from = v, to = e, &fields }
+                } else if request and is_same_name{ a = name, b = "host" } {
+                    if fields.hosts > 0 { return malformed{ at = i } }
+                    fields.hosts = 1
                 }
+                i = lf + 1
             }
-            size_cr => {
-                if c != '\n' { return malformed{ at = at - 1 } }
-                end_size_line{ &chunked }
+            return null
+        }
+
+        // A Content-Length value, buffer[from..to]: digits, or a list of equal ones, equal to an
+        // earlier field's.
+        fn read_length { buffer: []u8, from: usize, to: usize, mut fields: Fields } -> ! {
+            let mut k = from
+            while true {
+                while k < to and is_space{ c = buffer[k] } { k = k + 1 }
+                let start = k
+                let mut n: u64 = 0
+                while k < to and ascii::is_digit{ c = buffer[k] } {
+                    n = n * 10 + @as(u64, buffer[k] - '0') ifoverflow { return malformed{ at = start } }
+                    k = k + 1
+                }
+                if k == start { return malformed{ at = k } }
+                if fields.has_length and fields.length != n { return malformed{ at = start } }
+                fields.has_length = true
+                fields.length = n
+                while k < to and is_space{ c = buffer[k] } { k = k + 1 }
+                if k == to { return }
+                if buffer[k] != ',' { return malformed{ at = k } }
+                k = k + 1
             }
-            data => { @panic("http::decode: a data byte taken as framing") }
-            data_end => {
-                if c == '\r' {
-                    chunked.state = ChunkState::data_end_cr
-                } else if c == '\n' {
+        }
+
+        // A Transfer-Encoding value, buffer[from..to]: codings, of which only a last `chunked` is
+        // read.
+        fn read_codings { buffer: []u8, from: usize, to: usize, mut fields: Fields } -> ! {
+            let mut any = false
+            let mut k = from
+            while k <= to {
+                let mut end = k
+                while end < to and buffer[end] != ',' { end = end + 1 }
+                let mut s = k
+                while s < end and is_space{ c = buffer[s] } { s = s + 1 }
+                let mut e = end
+                while e > s and is_space{ c = buffer[e - 1] } { e = e - 1 }
+                if s < e {
+                    any = true
+                    // A coding after chunked would be applied after it (RFC 9112 §6.1).
+                    if fields.chunked { return malformed{ at = s } }
+                    let mut t = s
+                    while t < e and is_tchar{ c = buffer[t] } { t = t + 1 }
+                    if t == s { return malformed{ at = s } }
+                    if not is_same_name{ a = buffer[s..t], b = "chunked" } { return unsupported_coding }
+                    // chunked has no parameters.
+                    if t < e { return malformed{ at = t } }
+                    fields.chunked = true
+                }
+                k = end + 1
+            }
+            if not any { return malformed{ at = from } }
+            fields.coded = true
+        }
+
+        // A framing byte of a chunked body, `c`, at chunked.offset.
+        fn step_chunked { mut chunked: Chunked, c: u8 } -> ! {
+            let at = chunked.offset
+            let s = chunked.state
+            if s is size | size_space | extension | size_cr {
+                chunked.line = chunked.line + 1
+                if chunked.line > CHUNK_LINE_MOST { return malformed{ at } }
+            } else if s is trailer_start | trailer_name | trailer_value | trailer_cr | final_cr {
+                chunked.trailers = chunked.trailers + 1
+                if chunked.trailers > TRAILERS_MOST { return malformed{ at } }
+            }
+            match s {
+                size => {
+                    let d = net::read_hex_digit{ c }
+                    if d < 16 {
+                        if chunked.digits == 16 { return malformed{ at } }
+                        chunked.left = chunked.left * 16 + d
+                        chunked.digits = chunked.digits + 1
+                    } else if chunked.digits == 0 {
+                        return malformed{ at }
+                    } else if c == ';' {
+                        chunked.state = ChunkState::extension
+                    } else if is_space{ c } {
+                        chunked.state = ChunkState::size_space
+                    } else if c == '\r' {
+                        chunked.state = ChunkState::size_cr
+                    } else if c == '\n' {
+                        end_size_line{ &chunked }
+                    } else {
+                        return malformed{ at }
+                    }
+                }
+                size_space => {
+                    if c == ';' {
+                        chunked.state = ChunkState::extension
+                    } else if c == '\r' {
+                        chunked.state = ChunkState::size_cr
+                    } else if c == '\n' {
+                        end_size_line{ &chunked }
+                    } else if not is_space{ c } {
+                        return malformed{ at }
+                    }
+                }
+                extension => {
+                    if c == '\r' {
+                        chunked.state = ChunkState::size_cr
+                    } else if c == '\n' {
+                        end_size_line{ &chunked }
+                    } else if not is_field_byte{ c } {
+                        return malformed{ at }
+                    }
+                }
+                size_cr => {
+                    if c != '\n' { return malformed{ at = at - 1 } }
+                    end_size_line{ &chunked }
+                }
+                data => { @panic("http::decode: a data byte taken as framing") }
+                data_end => {
+                    if c == '\r' {
+                        chunked.state = ChunkState::data_end_cr
+                    } else if c == '\n' {
+                        chunked.state = ChunkState::size
+                    } else {
+                        return malformed{ at }
+                    }
+                }
+                data_end_cr => {
+                    if c != '\n' { return malformed{ at = at - 1 } }
                     chunked.state = ChunkState::size
-                } else {
-                    return malformed{ at }
                 }
-            }
-            data_end_cr => {
-                if c != '\n' { return malformed{ at = at - 1 } }
-                chunked.state = ChunkState::size
-            }
-            trailer_start => {
-                if c == '\r' {
-                    chunked.state = ChunkState::final_cr
-                } else if c == '\n' {
-                    chunked.state = ChunkState::done
-                } else if is_tchar{ c } {
-                    chunked.state = ChunkState::trailer_name
-                } else {
-                    return malformed{ at }       // obsolete folding among them
+                trailer_start => {
+                    if c == '\r' {
+                        chunked.state = ChunkState::final_cr
+                    } else if c == '\n' {
+                        chunked.state = ChunkState::done
+                    } else if is_tchar{ c } {
+                        chunked.state = ChunkState::trailer_name
+                    } else {
+                        return malformed{ at }       // obsolete folding among them
+                    }
                 }
-            }
-            trailer_name => {
-                if c == ':' {
-                    chunked.state = ChunkState::trailer_value
-                } else if not is_tchar{ c } {
-                    return malformed{ at }
+                trailer_name => {
+                    if c == ':' {
+                        chunked.state = ChunkState::trailer_value
+                    } else if not is_tchar{ c } {
+                        return malformed{ at }
+                    }
                 }
-            }
-            trailer_value => {
-                if c == '\r' {
-                    chunked.state = ChunkState::trailer_cr
-                } else if c == '\n' {
+                trailer_value => {
+                    if c == '\r' {
+                        chunked.state = ChunkState::trailer_cr
+                    } else if c == '\n' {
+                        chunked.state = ChunkState::trailer_start
+                    } else if not is_field_byte{ c } {
+                        return malformed{ at }
+                    }
+                }
+                trailer_cr => {
+                    if c != '\n' { return malformed{ at = at - 1 } }
                     chunked.state = ChunkState::trailer_start
-                } else if not is_field_byte{ c } {
-                    return malformed{ at }
                 }
+                final_cr => {
+                    if c != '\n' { return malformed{ at = at - 1 } }
+                    chunked.state = ChunkState::done
+                }
+                done => { @panic("http::decode: a byte after the body's end") }
             }
-            trailer_cr => {
-                if c != '\n' { return malformed{ at = at - 1 } }
-                chunked.state = ChunkState::trailer_start
+        }
+
+        // The end of a chunk-size line: the chunk's data next, or the trailers after the last chunk.
+        fn end_size_line { mut chunked: Chunked } {
+            chunked.state = if chunked.left == 0 { ChunkState::trailer_start } else { ChunkState::data }
+            chunked.digits = 0
+            chunked.line = 0
+        }
+
+        // ---- writing
+
+        // s after into[..n]: the new length, or head_too_large if it doesn't fit.
+        fn put { into: []mut u8, n: usize, s: []u8 } -> !usize {
+            if s.len > into.len - n { return head_too_large }
+            slice::copy(u8){ dst = into[n..n + s.len], src = s }
+            return n + s.len
+        }
+
+        // `v` in decimal after into[..n].
+        fn put_decimal { into: []mut u8, n: usize, v: u64 } -> !usize {
+            let mut digits: [20]u8
+            let mut k: usize = 20
+            let mut x = v
+            while true {
+                k = k - 1
+                digits[k] = '0' + @trunc(u8, x % 10)
+                x = x / 10
+                if x == 0 { break }
             }
-            final_cr => {
-                if c != '\n' { return malformed{ at = at - 1 } }
-                chunked.state = ChunkState::done
+            return put{ into, n, s = digits[k..] }
+        }
+
+        // A field line, "name: value\r\n", after into[..n], its bytes checked.
+        fn put_field { into: []mut u8, n: usize, name: []u8, value: []u8 } -> !usize {
+            if name.len == 0 { return malformed{ at = n } }
+            for c at k in name {
+                if not is_tchar{ c } { return malformed{ at = n + k } }
             }
-            done => { @panic("http::decode: a byte after the body's end") }
-        }
-    }
-
-    // The end of a chunk-size line: the chunk's data next, or the trailers after the last chunk.
-    fn end_size_line { mut chunked: Chunked } {
-        chunked.state = if chunked.left == 0 { ChunkState::trailer_start } else { ChunkState::data }
-        chunked.digits = 0
-        chunked.line = 0
-    }
-
-    // ---- writing
-
-    // s after into[..n]: the new length, or head_too_large if it doesn't fit.
-    fn put { into: []mut u8, n: usize, s: []u8 } -> !usize {
-        if s.len > into.len - n { return head_too_large }
-        slice::copy(u8){ dst = into[n..n + s.len], src = s }
-        return n + s.len
-    }
-
-    // `v` in decimal after into[..n].
-    fn put_decimal { into: []mut u8, n: usize, v: u64 } -> !usize {
-        let mut digits: [20]u8
-        let mut k: usize = 20
-        let mut x = v
-        while true {
-            k = k - 1
-            digits[k] = '0' + @trunc(u8, x % 10)
-            x = x / 10
-            if x == 0 { break }
-        }
-        return put{ into, n, s = digits[k..] }
-    }
-
-    // A field line, "name: value\r\n", after into[..n], its bytes checked.
-    fn put_field { into: []mut u8, n: usize, name: []u8, value: []u8 } -> !usize {
-        if name.len == 0 { return malformed{ at = n } }
-        for c at k in name {
-            if not is_tchar{ c } { return malformed{ at = n + k } }
-        }
-        let mut m = try put{ into, n, s = name }
-        m = try put{ into, n = m, s = if value.len > 0 { ": " } else { ":" } }
-        for c at k in value {
-            if not is_field_byte{ c } { return malformed{ at = m + k } }
-        }
-        m = try put{ into, n = m, s = value }
-        return put{ into, n = m, s = "\r\n" }
-    }
-
-    // The caller's fields after into[..n]; those the writer writes itself are malformed.
-    fn put_fields { into: []mut u8, n: usize, headers: []Header, request: bool } -> !usize {
-        let mut m = n
-        for h in headers {
-            if is_same_name{ a = h.name, b = "content-length" } or is_same_name{ a = h.name, b = "transfer-encoding" } or (request and is_same_name{ a = h.name, b = "host" }) {
-                return malformed{ at = m }
+            let mut m = try put{ into, n, s = name }
+            m = try put{ into, n = m, s = if value.len > 0 { ": " } else { ":" } }
+            for c at k in value {
+                if not is_field_byte{ c } { return malformed{ at = m + k } }
             }
-            m = try put_field{ into, n = m, name = h.name, value = h.value }
+            m = try put{ into, n = m, s = value }
+            return put{ into, n = m, s = "\r\n" }
         }
-        return m
-    }
 
-    // The framing field and Connection: close after into[..n].
-    fn put_framing { into: []mut u8, n: usize, framing: Framing, close: bool } -> !usize {
-        let mut m = n
-        match framing {
-            length{ n = size } => {
-                m = try put{ into, n = m, s = "Content-Length: " }
-                m = try put_decimal{ into, n = m, v = size }
-                m = try put{ into, n = m, s = "\r\n" }
+        // The caller's fields after into[..n]; those the writer writes itself are malformed.
+        fn put_fields { into: []mut u8, n: usize, headers: []Header, request: bool } -> !usize {
+            let mut m = n
+            for h in headers {
+                if is_same_name{ a = h.name, b = "content-length" } or is_same_name{ a = h.name, b = "transfer-encoding" } or (request and is_same_name{ a = h.name, b = "host" }) {
+                    return malformed{ at = m }
+                }
+                m = try put_field{ into, n = m, name = h.name, value = h.value }
             }
-            chunked => { m = try put{ into, n = m, s = "Transfer-Encoding: chunked\r\n" } }
-            none | until_close => {}
+            return m
         }
-        if close { m = try put{ into, n = m, s = "Connection: close\r\n" } }
-        return m
-    }
 
-    // A status's reason phrase (RFC 9110 §15), or "" for one it doesn't name.
-    fn find_reason { status: u16 } -> []u8 {
-        return match status {
-            100 => "Continue"
-            101 => "Switching Protocols"
-            200 => "OK"
-            201 => "Created"
-            202 => "Accepted"
-            203 => "Non-Authoritative Information"
-            204 => "No Content"
-            205 => "Reset Content"
-            206 => "Partial Content"
-            300 => "Multiple Choices"
-            301 => "Moved Permanently"
-            302 => "Found"
-            303 => "See Other"
-            304 => "Not Modified"
-            307 => "Temporary Redirect"
-            308 => "Permanent Redirect"
-            400 => "Bad Request"
-            401 => "Unauthorized"
-            403 => "Forbidden"
-            404 => "Not Found"
-            405 => "Method Not Allowed"
-            406 => "Not Acceptable"
-            408 => "Request Timeout"
-            409 => "Conflict"
-            410 => "Gone"
-            411 => "Length Required"
-            412 => "Precondition Failed"
-            413 => "Content Too Large"
-            414 => "URI Too Long"
-            415 => "Unsupported Media Type"
-            416 => "Range Not Satisfiable"
-            417 => "Expectation Failed"
-            421 => "Misdirected Request"
-            422 => "Unprocessable Content"
-            426 => "Upgrade Required"
-            428 => "Precondition Required"
-            429 => "Too Many Requests"
-            431 => "Request Header Fields Too Large"
-            500 => "Internal Server Error"
-            501 => "Not Implemented"
-            502 => "Bad Gateway"
-            503 => "Service Unavailable"
-            504 => "Gateway Timeout"
-            505 => "HTTP Version Not Supported"
-            else => ""
+        // The framing field and Connection: close after into[..n].
+        fn put_framing { into: []mut u8, n: usize, framing: Framing, close: bool } -> !usize {
+            let mut m = n
+            match framing {
+                length{ n = size } => {
+                    m = try put{ into, n = m, s = "Content-Length: " }
+                    m = try put_decimal{ into, n = m, v = size }
+                    m = try put{ into, n = m, s = "\r\n" }
+                }
+                chunked => { m = try put{ into, n = m, s = "Transfer-Encoding: chunked\r\n" } }
+                none | until_close => {}
+            }
+            if close { m = try put{ into, n = m, s = "Connection: close\r\n" } }
+            return m
+        }
+
+        // A status's reason phrase (RFC 9110 §15), or "" for one it doesn't name.
+        fn find_reason { status: u16 } -> []u8 {
+            return match status {
+                100 => "Continue"
+                101 => "Switching Protocols"
+                200 => "OK"
+                201 => "Created"
+                202 => "Accepted"
+                203 => "Non-Authoritative Information"
+                204 => "No Content"
+                205 => "Reset Content"
+                206 => "Partial Content"
+                300 => "Multiple Choices"
+                301 => "Moved Permanently"
+                302 => "Found"
+                303 => "See Other"
+                304 => "Not Modified"
+                307 => "Temporary Redirect"
+                308 => "Permanent Redirect"
+                400 => "Bad Request"
+                401 => "Unauthorized"
+                403 => "Forbidden"
+                404 => "Not Found"
+                405 => "Method Not Allowed"
+                406 => "Not Acceptable"
+                408 => "Request Timeout"
+                409 => "Conflict"
+                410 => "Gone"
+                411 => "Length Required"
+                412 => "Precondition Failed"
+                413 => "Content Too Large"
+                414 => "URI Too Long"
+                415 => "Unsupported Media Type"
+                416 => "Range Not Satisfiable"
+                417 => "Expectation Failed"
+                421 => "Misdirected Request"
+                422 => "Unprocessable Content"
+                426 => "Upgrade Required"
+                428 => "Precondition Required"
+                429 => "Too Many Requests"
+                431 => "Request Header Fields Too Large"
+                500 => "Internal Server Error"
+                501 => "Not Implemented"
+                502 => "Bad Gateway"
+                503 => "Service Unavailable"
+                504 => "Gateway Timeout"
+                505 => "HTTP Version Not Supported"
+                else => ""
+            }
         }
     }
 }

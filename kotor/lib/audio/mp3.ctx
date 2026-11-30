@@ -16,6 +16,9 @@
 // reordering, alias reduction, the IMDCT with overlap-add, frequency inversion, and the 32-band
 // polyphase synthesis filterbank. Tables that are formulas are consts computed while compiling
 // (below); the Huffman codes and the synthesis window are data (mp3_tab.ctx).
+
+use std::{math as libm, slice}
+
 namespace mp3 {
     error bad_header            // not an MPEG audio frame header
     error truncated             // the frame is shorter than its header says
@@ -861,14 +864,14 @@ namespace mp3 {
         let mut i: usize = 0
         while i < 8207 {
             let x = @as(f64, @as(u32, @trunc(u32, i)))
-            t[i] = @as(f32, x * math::cbrt{ x })
+            t[i] = @as(f32, x * libm::cbrt{ x })
             i = i + 1
         }
         return t
     }
 
     fn make_pow2q {} -> [576]f32 {
-        let quarter: [4]f64 = [1.0, math::sqrt{ x = math::sqrt{ x = 2.0 } }, math::sqrt{ x = 2.0 }, math::sqrt{ x = math::sqrt{ x = 8.0 } }]
+        let quarter: [4]f64 = [1.0, libm::sqrt{ x = libm::sqrt{ x = 2.0 } }, libm::sqrt{ x = 2.0 }, libm::sqrt{ x = libm::sqrt{ x = 8.0 } }]
         let mut t: [576]f32
         let mut i: usize = 0
         while i < 576 {
@@ -887,7 +890,7 @@ namespace mp3 {
         let mut i: usize = 0
         while i < 8 {
             let c = ALIAS_C[i]
-            let n = math::sqrt{ x = 1.0 + c * c }
+            let n = libm::sqrt{ x = 1.0 + c * c }
             t[i] = @as(f32, if sine { c / n } else { 1.0 / n })
             i = i + 1
         }
@@ -1001,7 +1004,7 @@ namespace mp3 {
         let mut m = n % (2 * d)
         if m < 0 { m = m + 2 * d }
         if m > d { m = m - 2 * d }
-        return math::cos{ x = PI * @as(f64, m) / @as(f64, d) }
+        return libm::cos{ x = PI * @as(f64, m) / @as(f64, d) }
     }
 
     // sin(pi n / d) = cos(pi (n / d - 1/2)).

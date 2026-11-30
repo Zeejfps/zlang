@@ -1,4 +1,7 @@
 // The trial's checks as tests: `kotor/tools/ctxc test engine/trials/meshlets`.
+
+use std::{Mem, Test, alloc, heap, math as libm}
+
 namespace meshlets_tests {
     const WHITE: render::Rgba8 = render::Rgba8{ r = 255, g = 255, b = 255, a = 255 }
 
@@ -44,7 +47,7 @@ namespace meshlets_tests {
         let heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
         defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = heights, count = 0 }
         for j in 0..n {
-            for i in 0..n { heights[j * n + i] = math::sinf{ x = @as(f32, i) * 0.3 } * math::cosf{ x = @as(f32, j) * 0.2 } }
+            for i in 0..n { heights[j * n + i] = libm::sinf{ x = @as(f32, i) * 0.3 } * libm::cosf{ x = @as(f32, j) * 0.2 } }
         }
         let mesh = try render::make_heightfield(heap::Heap){
             realloc = heap::alloc, heap = &h, heights, columns = 65, rows = 65, spacing = 0.5, color_low = WHITE, color_high = WHITE,

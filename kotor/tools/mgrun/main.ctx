@@ -1,3 +1,5 @@
+use std::{Args, Fs, Io, Mem, alloc, arena, heap, io, mem, slice}
+
 // mgrun: a minigame's physics without scripts, scene or window (lib/minigame): the player rides its
 // rail at a given speed and steers, and the run reports where it is and what it hits.
 //

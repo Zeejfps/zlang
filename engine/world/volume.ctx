@@ -16,6 +16,9 @@
 // Overlap: each property kind resolves on its own, and the innermost volume wins, which is the
 // smallest by volume among those that contain the point and have that property. Equal volumes:
 // the first in the slice given.
+
+use std::math as libm
+
 namespace world {
     // The property kinds of PLAN.md's table. A volume holds a set of them (`properties`, one bit
     // each: `make_property_bit`).
@@ -100,7 +103,7 @@ namespace world {
         let dx = @max(math::abs{ x = local.x - portal.center.x } - portal.half.x, 0.0)
         let dy = @max(math::abs{ x = local.y - portal.center.y } - portal.half.y, 0.0)
         let dz = @max(math::abs{ x = local.z - portal.center.z } - portal.half.z, 0.0)
-        return math::sqrtf{ x = dx * dx + dy * dy + dz * dz }
+        return libm::sqrtf{ x = dx * dx + dy * dy + dz * dz }
     }
 
     // The face of the volume's box the portal lies on (0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z), or

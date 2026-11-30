@@ -50,6 +50,8 @@
 //
 // Exit status 1 if any check failed.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, c, heap, io, list, math as libm, mem, slice, utf8}
+
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 struct Options {
@@ -282,7 +284,7 @@ fn copy_pose { from: mdl_anim::Pose, to: mdl_anim::Pose } {
 
 fn angle_deg { a: math::Quat, b: math::Quat } -> f32 {
     let d = math::min{ a = math::abs{ x = math::quat::dot{ a, b } }, b = 1.0 }
-    return 2.0 * math::acosf{ x = d } * 57.29578
+    return 2.0 * libm::acosf{ x = d } * 57.29578
 }
 
 // A number with `places` decimals ("-0.123"), "nan" if it isn't finite.

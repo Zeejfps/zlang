@@ -1,3 +1,5 @@
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let t: []u8 =
         \\a

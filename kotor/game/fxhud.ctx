@@ -1,5 +1,8 @@
 // The GPU Timing option of the Enhanced Graphics panel (docs/design/enhanced-render.md): the time the GPU spent on
 // each pass of the picture, drawn over everything at the top right, and written to the log with each screenshot.
+
+use std::{alloc, heap, slice}
+
 namespace fxhud {
     struct Hud { font: ?render::Font = null, glyphs: []mut render::Glyph = slice::empty(render::Glyph){}, tried: bool = false }
 

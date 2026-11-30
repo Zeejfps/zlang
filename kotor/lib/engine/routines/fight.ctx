@@ -1,5 +1,8 @@
 // Routines: what the fighting leaves behind for scripts (killer, damager, damage dealt), spell
 // events, and surrendering (lib/engine/fight.ctx keeps the state).
+
+use std::list
+
 namespace rt_fight {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
         match routine {

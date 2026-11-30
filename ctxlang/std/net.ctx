@@ -54,405 +54,407 @@
 // longest run of two or more zero groups (the first of equal runs) written `::`. An IPv4-mapped
 // address (::ffff:0:0/96) ends in its dotted IPv4 address, as RFC 5952 §5 writes it.
 
-// Permission to reach the network. It includes what its platform's layer needs for sockets,
-// os::Net (std/os): Winsock's state on Windows, nothing on Linux and macOS, whose sockets are
-// the C library's. task::Cancel lets its blocking calls see a task asked to stop. The layer's
-// capability for TLS, os::Tls, joins it with std's TLS (docs/todo/net.md, Order of work, 9).
-capability Net { ..task::Cancel, ..os::Net }
+namespace std {
+    // Permission to reach the network. It includes what its platform's layer needs for sockets,
+    // os::Net (std/os): Winsock's state on Windows, nothing on Linux and macOS, whose sockets are
+    // the C library's. task::Cancel lets its blocking calls see a task asked to stop. The layer's
+    // capability for TLS, os::Tls, joins it with std's TLS (docs/todo/net.md, Order of work, 9).
+    capability Net { ..task::Cancel, ..os::Net }
 
-namespace net {
-    // An IP address. A v6 address's `scope` is the interface a link-local address is on (its
-    // index; `%N` in text), 0 otherwise.
-    union Ip {
-        v4{ octets: [4]u8 },
-        v6{ octets: [16]u8, scope: u32 },
-    }
-
-    // An IP address and a port.
-    struct Address { ip: Ip, port: u16 }
-
-    const LOOPBACK_V4: Ip = Ip::v4{ octets = [127, 0, 0, 1] }
-    const LOOPBACK_V6: Ip = Ip::v6{ octets = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], scope = 0 }
-    const ANY_V4: Ip = Ip::v4{ octets = [0, 0, 0, 0] }
-    const ANY_V6: Ip = Ip::v6{ octets = [0; 16], scope = 0 }
-
-    error bad_address{ at: usize }      // text that isn't an address: the offset of what's wrong
-
-    // "127.0.0.1", "::1", "fe80::1%3": an address's text, as RFC 4291 and inet_pton read it.
-    // Text with a colon is a v6 address, and any other a v4 one.
-    fn parse_ip { text: []u8 } -> !Ip {
-        if find_byte{ text, b = ':' } == text.len {
-            return Ip::v4{ octets = try read_v4{ text, base = 0 } }
+    namespace net {
+        // An IP address. A v6 address's `scope` is the interface a link-local address is on (its
+        // index; `%N` in text), 0 otherwise.
+        union Ip {
+            v4{ octets: [4]u8 },
+            v6{ octets: [16]u8, scope: u32 },
         }
-        return read_v6{ text, base = 0 }
-    }
 
-    // "127.0.0.1:80", "[::1]:443": an address and a port. The port is required, and a v6
-    // address is in brackets, with its scope inside them ("[fe80::1%3]:80").
-    fn parse_address { text: []u8 } -> !Address {
-        let mut ip: Ip
-        let mut colon: usize = 0
-        if text.len > 0 and text[0] == '[' {
-            let close = find_byte{ text, b = ']' }
-            if close == text.len { return bad_address{ at = text.len } }
-            ip = try read_v6{ text = text[1..close], base = 1 }
-            colon = close + 1
-        } else {
-            colon = find_byte{ text, b = ':' }
-            ip = Ip::v4{ octets = try read_v4{ text = text[..colon], base = 0 } }
+        // An IP address and a port.
+        struct Address { ip: Ip, port: u16 }
+
+        const LOOPBACK_V4: Ip = Ip::v4{ octets = [127, 0, 0, 1] }
+        const LOOPBACK_V6: Ip = Ip::v6{ octets = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], scope = 0 }
+        const ANY_V4: Ip = Ip::v4{ octets = [0, 0, 0, 0] }
+        const ANY_V6: Ip = Ip::v6{ octets = [0; 16], scope = 0 }
+
+        error bad_address{ at: usize }      // text that isn't an address: the offset of what's wrong
+
+        // "127.0.0.1", "::1", "fe80::1%3": an address's text, as RFC 4291 and inet_pton read it.
+        // Text with a colon is a v6 address, and any other a v4 one.
+        fn parse_ip { text: []u8 } -> !Ip {
+            if find_byte{ text, b = ':' } == text.len {
+                return Ip::v4{ octets = try read_v4{ text, base = 0 } }
+            }
+            return read_v6{ text, base = 0 }
         }
-        if colon == text.len or text[colon] != ':' { return bad_address{ at = colon } }
-        let port = try read_decimal{ text = text[colon + 1..], base = colon + 1, most = 65535 }
-        return Address{ ip, port = @trunc(u16, port) }
-    }
 
-    // A literal where an Address is expected: parse_address, while compiling (spec §18).
-    #convert
-    fn from_literal { s: strlit } -> !Address {
-        return parse_address{ text = s.bytes }
-    }
+        // "127.0.0.1:80", "[::1]:443": an address and a port. The port is required, and a v6
+        // address is in brackets, with its scope inside them ("[fe80::1%3]:80").
+        fn parse_address { text: []u8 } -> !Address {
+            let mut ip: Ip
+            let mut colon: usize = 0
+            if text.len > 0 and text[0] == '[' {
+                let close = find_byte{ text, b = ']' }
+                if close == text.len { return bad_address{ at = text.len } }
+                ip = try read_v6{ text = text[1..close], base = 1 }
+                colon = close + 1
+            } else {
+                colon = find_byte{ text, b = ':' }
+                ip = Ip::v4{ octets = try read_v4{ text = text[..colon], base = 0 } }
+            }
+            if colon == text.len or text[colon] != ':' { return bad_address{ at = colon } }
+            let port = try read_decimal{ text = text[colon + 1..], base = colon + 1, most = 65535 }
+            return Address{ ip, port = @trunc(u16, port) }
+        }
 
-    // @fmt writers (spec §13): "127.0.0.1", "::1" in RFC 5952's shortest form, "[::1]:443".
-    #write
-    fn push_ip(S) { mut b: utf8::Builder(S), ip: Ip } -> ! {
-        match ip {
-            v4{ octets } => { return push_v4{ &b, octets } }
-            v6{ octets, scope } => {
-                try push_v6{ &b, octets }
-                if scope != 0 { try @fmt(&b, "%{}", scope) }
+        // A literal where an Address is expected: parse_address, while compiling (spec §18).
+        #convert
+        fn from_literal { s: strlit } -> !Address {
+            return parse_address{ text = s.bytes }
+        }
+
+        // @fmt writers (spec §13): "127.0.0.1", "::1" in RFC 5952's shortest form, "[::1]:443".
+        #write
+        fn push_ip(S) { mut b: utf8::Builder(S), ip: Ip } -> ! {
+            match ip {
+                v4{ octets } => { return push_v4{ &b, octets } }
+                v6{ octets, scope } => {
+                    try push_v6{ &b, octets }
+                    if scope != 0 { try @fmt(&b, "%{}", scope) }
+                }
             }
         }
-    }
 
-    #write
-    fn push_address(S) { mut b: utf8::Builder(S), address: Address } -> ! {
-        if address.ip is v6 { return @fmt(&b, "[{}]:{}", address.ip, address.port) }
-        return @fmt(&b, "{}:{}", address.ip, address.port)
-    }
+        #write
+        fn push_address(S) { mut b: utf8::Builder(S), address: Address } -> ! {
+            if address.ip is v6 { return @fmt(&b, "[{}]:{}", address.ip, address.port) }
+            return @fmt(&b, "{}:{}", address.ip, address.port)
+        }
 
-    // 127.0.0.0/8, or ::1 with any scope. An IPv4-mapped address is a v6 one, so ::ffff:127.0.0.1
-    // isn't a loopback address.
-    fn is_loopback { ip: Ip } -> bool {
-        match ip {
-            v4{ octets } => { return octets[0] == 127 }
-            v6{ octets } => {
-                let mut i: usize = 0
-                while i < 15 {
-                    if octets[i] != 0 { return false }
+        // 127.0.0.0/8, or ::1 with any scope. An IPv4-mapped address is a v6 one, so ::ffff:127.0.0.1
+        // isn't a loopback address.
+        fn is_loopback { ip: Ip } -> bool {
+            match ip {
+                v4{ octets } => { return octets[0] == 127 }
+                v6{ octets } => {
+                    let mut i: usize = 0
+                    while i < 15 {
+                        if octets[i] != 0 { return false }
+                        i = i + 1
+                    }
+                    return octets[15] == 1
+                }
+            }
+        }
+
+        // The same address: the same version and bytes, and for v6 the same scope. A v4 address and
+        // its IPv4-mapped v6 one differ.
+        fn eq_ip { a: Ip, b: Ip } -> bool {
+            return a == b
+        }
+
+        // ---- errors
+
+        // What happened to the connection, not which call failed. Each layer maps its system's
+        // numbers to these in one function.
+        error refused               // nothing listens there (ECONNREFUSED)
+        error reset                 // the peer reset the connection (ECONNRESET)
+        error aborted               // the connection ended before accept took it (ECONNABORTED)
+        error closed                // a send after the peer, or this end's shutdown, closed sending (EPIPE, ENOTCONN)
+        error unreachable           // no route to the network or the host (ENETUNREACH, EHOSTUNREACH, ENETDOWN, EHOSTDOWN)
+        error timed_out             // the system gave up: a connect unanswered, keep-alive unanswered (ETIMEDOUT)
+        error address_in_use        // listen on a port taken (EADDRINUSE)
+        error address_unavailable   // an address that isn't this host's (EADDRNOTAVAIL)
+        error unsupported_address   // IPv6 on a host without it, or the reverse (EAFNOSUPPORT)
+        error permission_denied     // a port below 1024 without privilege, a firewall's refusal (EACCES, EPERM)
+        error too_many_open         // no descriptor or handle left, in the process or the system (EMFILE, ENFILE, ENOBUFS)
+        error message_too_large     // a datagram past what the path allows (EMSGSIZE)
+        error not_found             // a name lookup: the name has no address (EAI_NONAME, WSAHOST_NOT_FOUND)
+        error lookup_failed         // a name lookup: the resolver couldn't say, for now (EAI_AGAIN, WSATRY_AGAIN, EAI_FAIL)
+        error other{ code: i64 }    // the OS's number: errno, an EAI_ code minus 10000, or a WSA code
+
+        // What the platform's layer (std/os) may fail with, on every platform: each of its socket
+        // functions declares this set (spec §8, Errors, rule 14), whichever of it its OS gives, and
+        // every blocking call checks first whether its task is asked to stop or its deadline has
+        // passed (task::check). It is
+        // open, as proc::Error is. A server's accept loop goes on after `aborted`, a client that gave
+        // up while it waited, and pauses after `too_many_open`, rather than return.
+        type Error = error(refused, reset, aborted, closed, unreachable, timed_out, address_in_use,
+                           address_unavailable, unsupported_address, permission_denied, too_many_open,
+                           message_too_large, not_found, lookup_failed, other, bad_address, task::cancelled, task::deadline_passed, ..)
+
+        // ---- TCP
+
+        // A connected TCP socket: a file descriptor, or a Windows SOCKET.
+        struct Socket { id: u64 }
+
+        // A listening TCP socket. `family` is 4 or 6: what Windows' AcceptEx makes its socket of.
+        struct Listener { id: u64, family: u8 }
+
+        // Which direction `shutdown` ends.
+        enum Shutdown: u8 { send, receive, both }
+
+        // Connects to `address`, and waits until it has. TCP_NODELAY is set on the socket (set_no_delay).
+        fn connect { mut net: Net, address: Address } -> !Socket {
+            let socket = Socket{ id = try os::tcp_connect{ &net, cancel = &net, address } }
+            try disable_delay{ &net, socket }
+            return socket
+        }
+
+        // A socket listening on `address`; port 0 takes one the system picks (listener_address says
+        // which). `backlog` is the queue of connections not yet accepted; 0 for the system's most.
+        //
+        // A server restarts while its old connections wait out TIME_WAIT: SO_REUSEADDR on Linux and
+        // macOS, and SO_EXCLUSIVEADDRUSE on Windows, whose SO_REUSEADDR would let another program
+        // take the port. A v6 listener takes IPv6 connections only (IPV6_V6ONLY), on every system,
+        // so a peer's address is never a v4-mapped one; a server for both listens twice.
+        fn listen { mut net: Net, address: Address, backlog: u32 } -> !Listener {
+            let id = try os::tcp_listen{ &net, address, backlog }
+            return Listener{ id, family = if address.ip is v6 { 6 } else { 4 } }
+        }
+
+        // Waits for a connection and returns it, with TCP_NODELAY set.
+        fn accept { mut net: Net, listener: Listener } -> !Socket {
+            let socket = Socket{ id = try os::tcp_accept{ &net, cancel = &net, listener = listener.id, family = listener.family } }
+            try disable_delay{ &net, socket }
+            return socket
+        }
+
+        // Receives at most into.len bytes. Returns how many; 0 once the peer has finished sending
+        // (it shut down its sending side, or closed). It waits until there is something. A receive
+        // of 0 bytes returns 0 at once.
+        //
+        // Cancelled, it received nothing; the socket is still usable, though a protocol over it is
+        // mid-message, so a program normally closes it.
+        fn receive { mut net: Net, socket: Socket, into: []mut u8 } -> !usize {
+            if into.len == 0 { return 0 }
+            return try os::tcp_receive{ &net, cancel = &net, socket = socket.id, into }
+        }
+
+        // Sends all of `bytes`, waiting while the system's buffer is full. Returns bytes.len.
+        // A send to a peer that has gone fails with `closed` or `reset`, and never raises SIGPIPE.
+        //
+        // Cancelled, some of the bytes may have gone, how many unknown: the stream's state is
+        // unknown, and the program closes it.
+        fn send { mut net: Net, socket: Socket, bytes: []u8 } -> !usize {
+            let mut done: usize = 0
+            while done < bytes.len {
+                done = done + try os::tcp_send{ &net, cancel = &net, socket = socket.id, bytes = bytes[done..] }
+            }
+            return done
+        }
+
+        // Ends one direction or both: `send` tells the peer this end has finished (its receive
+        // returns 0), and the socket may still receive. It doesn't block.
+        fn shutdown { mut net: Net, socket: Socket, how: Shutdown } -> ! {
+            try os::tcp_shutdown{ &net, socket = socket.id, how }
+        }
+
+        // Closes the socket. Data already sent still goes. No task may be using it: on Linux and
+        // macOS its number may name another descriptor at once.
+        fn close { mut net: Net, socket: Socket } {
+            os::tcp_close{ &net, socket = socket.id }
+        }
+
+        fn close_listener { mut net: Net, listener: Listener } {
+            os::tcp_close{ &net, socket = listener.id }
+        }
+
+        // This end's address: the system's pick of port, and of address for a socket that connected.
+        fn local_address { mut net: Net, socket: Socket } -> !Address {
+            return try os::tcp_get_address{ &net, socket = socket.id, peer = false }
+        }
+
+        fn listener_address { mut net: Net, listener: Listener } -> !Address {
+            return try os::tcp_get_address{ &net, socket = listener.id, peer = false }
+        }
+
+        // The other end's address.
+        fn peer_address { mut net: Net, socket: Socket } -> !Address {
+            return try os::tcp_get_address{ &net, socket = socket.id, peer = true }
+        }
+
+        // Nagle's algorithm off (true, which connect and accept set) or on. With it on, a message
+        // written as a head and then a body waits for the peer's delayed acknowledgement, 40 to
+        // 200 ms; a program that writes many small pieces buffers them instead.
+        fn set_no_delay { mut net: Net, socket: Socket, on: bool } -> ! {
+            try os::tcp_set_no_delay{ &net, socket = socket.id, on }
+        }
+
+        // TCP keep-alive: probes after `idle_seconds` without traffic, at the system's interval and
+        // count; 0 turns it off. A peer that never answers then fails receive with timed_out. A
+        // time past the system's most fails with `other` (Linux's is 32767 seconds).
+        fn set_keep_alive { mut net: Net, socket: Socket, idle_seconds: u32 } -> ! {
+            try os::tcp_set_keep_alive{ &net, socket = socket.id, idle_seconds }
+        }
+
+        // TCP_NODELAY on a socket connect or accept made, which is closed if it can't be set.
+        fn disable_delay { mut net: Net, socket: Socket } -> ! {
+            os::tcp_set_no_delay{ &net, socket = socket.id, on = true } iferr err{ error } {
+                os::tcp_close{ &net, socket = socket.id }
+                return error
+            }
+        }
+
+        // ---- reading
+
+        // Where `b` first is in `text`, or text.len.
+        fn find_byte { text: []u8, b: u8 } -> usize {
+            let mut i: usize = 0
+            while i < text.len and text[i] != b { i = i + 1 }
+            return i
+        }
+
+        // All of `text` as a decimal number from 0 to `most`, without a leading zero. `base` is
+        // text's offset in what is parsed, which bad_address's offsets count from.
+        fn read_decimal { text: []u8, base: usize, most: u64 } -> !u64 {
+            if text.len == 0 { return bad_address{ at = base } }
+            let mut n: u64 = 0
+            let mut i: usize = 0
+            while i < text.len {
+                let c = text[i]
+                if c < '0' or c > '9' { return bad_address{ at = base + i } }
+                if i == 1 and text[0] == '0' { return bad_address{ at = base } }
+                n = n * 10 + @as(u64, c - '0')
+                if n > most { return bad_address{ at = base } }
+                i = i + 1
+            }
+            return n
+        }
+
+        // All of `text` as a dotted IPv4 address.
+        fn read_v4 { text: []u8, base: usize } -> ![4]u8 {
+            let mut octets: [4]u8
+            let mut i: usize = 0
+            let mut part: usize = 0
+            while part < 4 {
+                // The last part runs to the end, so a fifth one is a byte its number can't hold.
+                let end = if part == 3 { text.len } else { i + find_byte{ text = text[i..], b = '.' } }
+                octets[part] = @trunc(u8, try read_decimal{ text = text[i..end], base = base + i, most = 255 })
+                if part < 3 and end == text.len { return bad_address{ at = base + end } }
+                i = end + 1
+                part = part + 1
+            }
+            return octets
+        }
+
+        // A hexadecimal digit's value, or 16 for any other byte.
+        fn read_hex_digit { c: u8 } -> u32 {
+            if c >= '0' and c <= '9' { return @as(u32, c - '0') }
+            if c >= 'a' and c <= 'f' { return @as(u32, c - 'a') + 10 }
+            if c >= 'A' and c <= 'F' { return @as(u32, c - 'A') + 10 }
+            return 16
+        }
+
+        // All of `text` as an IPv6 address, with its scope if it has one.
+        fn read_v6 { text: []u8, base: usize } -> !Ip {
+            let pct = find_byte{ text, b = '%' }
+            let s = text[..pct]
+            let mut groups: [8]u16
+            let mut count: usize = 0            // the groups read
+            let mut gap: usize = 8              // how many came before `::`; 8 without one
+            let mut i: usize = 0
+            if s.len >= 2 and s[0] == ':' and s[1] == ':' {
+                gap = 0
+                i = 2
+            } else if s.len >= 1 and s[0] == ':' {
+                return bad_address{ at = base + 1 }
+            }
+            while i < s.len {
+                // A `::` stands for at least one group, so with one there is room for seven.
+                if count == 8 or (gap < 8 and count == 7) { return bad_address{ at = base + i } }
+                let start = i
+                let mut v: u32 = 0
+                while i < s.len and read_hex_digit{ c = s[i] } < 16 {
+                    if i - start == 4 { return bad_address{ at = base + i } }
+                    v = v * 16 + read_hex_digit{ c = s[i] }
                     i = i + 1
                 }
-                return octets[15] == 1
-            }
-        }
-    }
-
-    // The same address: the same version and bytes, and for v6 the same scope. A v4 address and
-    // its IPv4-mapped v6 one differ.
-    fn eq_ip { a: Ip, b: Ip } -> bool {
-        return a == b
-    }
-
-    // ---- errors
-
-    // What happened to the connection, not which call failed. Each layer maps its system's
-    // numbers to these in one function.
-    error refused               // nothing listens there (ECONNREFUSED)
-    error reset                 // the peer reset the connection (ECONNRESET)
-    error aborted               // the connection ended before accept took it (ECONNABORTED)
-    error closed                // a send after the peer, or this end's shutdown, closed sending (EPIPE, ENOTCONN)
-    error unreachable           // no route to the network or the host (ENETUNREACH, EHOSTUNREACH, ENETDOWN, EHOSTDOWN)
-    error timed_out             // the system gave up: a connect unanswered, keep-alive unanswered (ETIMEDOUT)
-    error address_in_use        // listen on a port taken (EADDRINUSE)
-    error address_unavailable   // an address that isn't this host's (EADDRNOTAVAIL)
-    error unsupported_address   // IPv6 on a host without it, or the reverse (EAFNOSUPPORT)
-    error permission_denied     // a port below 1024 without privilege, a firewall's refusal (EACCES, EPERM)
-    error too_many_open         // no descriptor or handle left, in the process or the system (EMFILE, ENFILE, ENOBUFS)
-    error message_too_large     // a datagram past what the path allows (EMSGSIZE)
-    error not_found             // a name lookup: the name has no address (EAI_NONAME, WSAHOST_NOT_FOUND)
-    error lookup_failed         // a name lookup: the resolver couldn't say, for now (EAI_AGAIN, WSATRY_AGAIN, EAI_FAIL)
-    error other{ code: i64 }    // the OS's number: errno, an EAI_ code minus 10000, or a WSA code
-
-    // What the platform's layer (std/os) may fail with, on every platform: each of its socket
-    // functions declares this set (spec §8, Errors, rule 14), whichever of it its OS gives, and
-    // every blocking call checks first whether its task is asked to stop or its deadline has
-    // passed (task::check). It is
-    // open, as proc::Error is. A server's accept loop goes on after `aborted`, a client that gave
-    // up while it waited, and pauses after `too_many_open`, rather than return.
-    type Error = error(refused, reset, aborted, closed, unreachable, timed_out, address_in_use,
-                       address_unavailable, unsupported_address, permission_denied, too_many_open,
-                       message_too_large, not_found, lookup_failed, other, bad_address, task::cancelled, task::deadline_passed, ..)
-
-    // ---- TCP
-
-    // A connected TCP socket: a file descriptor, or a Windows SOCKET.
-    struct Socket { id: u64 }
-
-    // A listening TCP socket. `family` is 4 or 6: what Windows' AcceptEx makes its socket of.
-    struct Listener { id: u64, family: u8 }
-
-    // Which direction `shutdown` ends.
-    enum Shutdown: u8 { send, receive, both }
-
-    // Connects to `address`, and waits until it has. TCP_NODELAY is set on the socket (set_no_delay).
-    fn connect { mut net: Net, address: Address } -> !Socket {
-        let socket = Socket{ id = try os::tcp_connect{ &net, cancel = &net, address } }
-        try disable_delay{ &net, socket }
-        return socket
-    }
-
-    // A socket listening on `address`; port 0 takes one the system picks (listener_address says
-    // which). `backlog` is the queue of connections not yet accepted; 0 for the system's most.
-    //
-    // A server restarts while its old connections wait out TIME_WAIT: SO_REUSEADDR on Linux and
-    // macOS, and SO_EXCLUSIVEADDRUSE on Windows, whose SO_REUSEADDR would let another program
-    // take the port. A v6 listener takes IPv6 connections only (IPV6_V6ONLY), on every system,
-    // so a peer's address is never a v4-mapped one; a server for both listens twice.
-    fn listen { mut net: Net, address: Address, backlog: u32 } -> !Listener {
-        let id = try os::tcp_listen{ &net, address, backlog }
-        return Listener{ id, family = if address.ip is v6 { 6 } else { 4 } }
-    }
-
-    // Waits for a connection and returns it, with TCP_NODELAY set.
-    fn accept { mut net: Net, listener: Listener } -> !Socket {
-        let socket = Socket{ id = try os::tcp_accept{ &net, cancel = &net, listener = listener.id, family = listener.family } }
-        try disable_delay{ &net, socket }
-        return socket
-    }
-
-    // Receives at most into.len bytes. Returns how many; 0 once the peer has finished sending
-    // (it shut down its sending side, or closed). It waits until there is something. A receive
-    // of 0 bytes returns 0 at once.
-    //
-    // Cancelled, it received nothing; the socket is still usable, though a protocol over it is
-    // mid-message, so a program normally closes it.
-    fn receive { mut net: Net, socket: Socket, into: []mut u8 } -> !usize {
-        if into.len == 0 { return 0 }
-        return try os::tcp_receive{ &net, cancel = &net, socket = socket.id, into }
-    }
-
-    // Sends all of `bytes`, waiting while the system's buffer is full. Returns bytes.len.
-    // A send to a peer that has gone fails with `closed` or `reset`, and never raises SIGPIPE.
-    //
-    // Cancelled, some of the bytes may have gone, how many unknown: the stream's state is
-    // unknown, and the program closes it.
-    fn send { mut net: Net, socket: Socket, bytes: []u8 } -> !usize {
-        let mut done: usize = 0
-        while done < bytes.len {
-            done = done + try os::tcp_send{ &net, cancel = &net, socket = socket.id, bytes = bytes[done..] }
-        }
-        return done
-    }
-
-    // Ends one direction or both: `send` tells the peer this end has finished (its receive
-    // returns 0), and the socket may still receive. It doesn't block.
-    fn shutdown { mut net: Net, socket: Socket, how: Shutdown } -> ! {
-        try os::tcp_shutdown{ &net, socket = socket.id, how }
-    }
-
-    // Closes the socket. Data already sent still goes. No task may be using it: on Linux and
-    // macOS its number may name another descriptor at once.
-    fn close { mut net: Net, socket: Socket } {
-        os::tcp_close{ &net, socket = socket.id }
-    }
-
-    fn close_listener { mut net: Net, listener: Listener } {
-        os::tcp_close{ &net, socket = listener.id }
-    }
-
-    // This end's address: the system's pick of port, and of address for a socket that connected.
-    fn local_address { mut net: Net, socket: Socket } -> !Address {
-        return try os::tcp_get_address{ &net, socket = socket.id, peer = false }
-    }
-
-    fn listener_address { mut net: Net, listener: Listener } -> !Address {
-        return try os::tcp_get_address{ &net, socket = listener.id, peer = false }
-    }
-
-    // The other end's address.
-    fn peer_address { mut net: Net, socket: Socket } -> !Address {
-        return try os::tcp_get_address{ &net, socket = socket.id, peer = true }
-    }
-
-    // Nagle's algorithm off (true, which connect and accept set) or on. With it on, a message
-    // written as a head and then a body waits for the peer's delayed acknowledgement, 40 to
-    // 200 ms; a program that writes many small pieces buffers them instead.
-    fn set_no_delay { mut net: Net, socket: Socket, on: bool } -> ! {
-        try os::tcp_set_no_delay{ &net, socket = socket.id, on }
-    }
-
-    // TCP keep-alive: probes after `idle_seconds` without traffic, at the system's interval and
-    // count; 0 turns it off. A peer that never answers then fails receive with timed_out. A
-    // time past the system's most fails with `other` (Linux's is 32767 seconds).
-    fn set_keep_alive { mut net: Net, socket: Socket, idle_seconds: u32 } -> ! {
-        try os::tcp_set_keep_alive{ &net, socket = socket.id, idle_seconds }
-    }
-
-    // TCP_NODELAY on a socket connect or accept made, which is closed if it can't be set.
-    fn disable_delay { mut net: Net, socket: Socket } -> ! {
-        os::tcp_set_no_delay{ &net, socket = socket.id, on = true } iferr err{ error } {
-            os::tcp_close{ &net, socket = socket.id }
-            return error
-        }
-    }
-
-    // ---- reading
-
-    // Where `b` first is in `text`, or text.len.
-    fn find_byte { text: []u8, b: u8 } -> usize {
-        let mut i: usize = 0
-        while i < text.len and text[i] != b { i = i + 1 }
-        return i
-    }
-
-    // All of `text` as a decimal number from 0 to `most`, without a leading zero. `base` is
-    // text's offset in what is parsed, which bad_address's offsets count from.
-    fn read_decimal { text: []u8, base: usize, most: u64 } -> !u64 {
-        if text.len == 0 { return bad_address{ at = base } }
-        let mut n: u64 = 0
-        let mut i: usize = 0
-        while i < text.len {
-            let c = text[i]
-            if c < '0' or c > '9' { return bad_address{ at = base + i } }
-            if i == 1 and text[0] == '0' { return bad_address{ at = base } }
-            n = n * 10 + @as(u64, c - '0')
-            if n > most { return bad_address{ at = base } }
-            i = i + 1
-        }
-        return n
-    }
-
-    // All of `text` as a dotted IPv4 address.
-    fn read_v4 { text: []u8, base: usize } -> ![4]u8 {
-        let mut octets: [4]u8
-        let mut i: usize = 0
-        let mut part: usize = 0
-        while part < 4 {
-            // The last part runs to the end, so a fifth one is a byte its number can't hold.
-            let end = if part == 3 { text.len } else { i + find_byte{ text = text[i..], b = '.' } }
-            octets[part] = @trunc(u8, try read_decimal{ text = text[i..end], base = base + i, most = 255 })
-            if part < 3 and end == text.len { return bad_address{ at = base + end } }
-            i = end + 1
-            part = part + 1
-        }
-        return octets
-    }
-
-    // A hexadecimal digit's value, or 16 for any other byte.
-    fn read_hex_digit { c: u8 } -> u32 {
-        if c >= '0' and c <= '9' { return @as(u32, c - '0') }
-        if c >= 'a' and c <= 'f' { return @as(u32, c - 'a') + 10 }
-        if c >= 'A' and c <= 'F' { return @as(u32, c - 'A') + 10 }
-        return 16
-    }
-
-    // All of `text` as an IPv6 address, with its scope if it has one.
-    fn read_v6 { text: []u8, base: usize } -> !Ip {
-        let pct = find_byte{ text, b = '%' }
-        let s = text[..pct]
-        let mut groups: [8]u16
-        let mut count: usize = 0            // the groups read
-        let mut gap: usize = 8              // how many came before `::`; 8 without one
-        let mut i: usize = 0
-        if s.len >= 2 and s[0] == ':' and s[1] == ':' {
-            gap = 0
-            i = 2
-        } else if s.len >= 1 and s[0] == ':' {
-            return bad_address{ at = base + 1 }
-        }
-        while i < s.len {
-            // A `::` stands for at least one group, so with one there is room for seven.
-            if count == 8 or (gap < 8 and count == 7) { return bad_address{ at = base + i } }
-            let start = i
-            let mut v: u32 = 0
-            while i < s.len and read_hex_digit{ c = s[i] } < 16 {
-                if i - start == 4 { return bad_address{ at = base + i } }
-                v = v * 16 + read_hex_digit{ c = s[i] }
+                if i < s.len and s[i] == '.' {
+                    // The last two groups as a dotted IPv4 address, which ends the address.
+                    let room = if gap < 8 { 7 - count } else { 8 - count }
+                    if room < 2 or (gap == 8 and room != 2) { return bad_address{ at = base + start } }
+                    let q = try read_v4{ text = s[start..], base = base + start }
+                    groups[count] = (@as(u16, q[0]) << 8) | @as(u16, q[1])
+                    groups[count + 1] = (@as(u16, q[2]) << 8) | @as(u16, q[3])
+                    count = count + 2
+                    break
+                }
+                if i == start { return bad_address{ at = base + i } }
+                groups[count] = @trunc(u16, v)
+                count = count + 1
+                if i == s.len { break }
+                if s[i] != ':' { return bad_address{ at = base + i } }
                 i = i + 1
+                if i < s.len and s[i] == ':' {
+                    if gap < 8 or count == 8 { return bad_address{ at = base + i } }
+                    gap = count
+                    i = i + 1
+                } else if i == s.len {
+                    return bad_address{ at = base + i }
+                }
             }
-            if i < s.len and s[i] == '.' {
-                // The last two groups as a dotted IPv4 address, which ends the address.
-                let room = if gap < 8 { 7 - count } else { 8 - count }
-                if room < 2 or (gap == 8 and room != 2) { return bad_address{ at = base + start } }
-                let q = try read_v4{ text = s[start..], base = base + start }
-                groups[count] = (@as(u16, q[0]) << 8) | @as(u16, q[1])
-                groups[count + 1] = (@as(u16, q[2]) << 8) | @as(u16, q[3])
-                count = count + 2
-                break
+            if gap == 8 and count < 8 { return bad_address{ at = base + s.len } }
+            let mut scope: u64 = 0
+            if pct < text.len {
+                scope = try read_decimal{ text = text[pct + 1..], base = base + pct + 1, most = 4294967295 }
             }
-            if i == start { return bad_address{ at = base + i } }
-            groups[count] = @trunc(u16, v)
-            count = count + 1
-            if i == s.len { break }
-            if s[i] != ':' { return bad_address{ at = base + i } }
-            i = i + 1
-            if i < s.len and s[i] == ':' {
-                if gap < 8 or count == 8 { return bad_address{ at = base + i } }
-                gap = count
-                i = i + 1
-            } else if i == s.len {
-                return bad_address{ at = base + i }
+            // The groups after `::` go at the end, and those it stands for are zero.
+            let mut octets: [16]u8
+            let mut g: usize = 0
+            while g < count {
+                let at = if gap < 8 and g >= gap { g + 8 - count } else { g }
+                octets[2 * at] = @trunc(u8, groups[g] >> 8)
+                octets[2 * at + 1] = @trunc(u8, groups[g])
+                g = g + 1
             }
+            return Ip::v6{ octets, scope = @trunc(u32, scope) }
         }
-        if gap == 8 and count < 8 { return bad_address{ at = base + s.len } }
-        let mut scope: u64 = 0
-        if pct < text.len {
-            scope = try read_decimal{ text = text[pct + 1..], base = base + pct + 1, most = 4294967295 }
-        }
-        // The groups after `::` go at the end, and those it stands for are zero.
-        let mut octets: [16]u8
-        let mut g: usize = 0
-        while g < count {
-            let at = if gap < 8 and g >= gap { g + 8 - count } else { g }
-            octets[2 * at] = @trunc(u8, groups[g] >> 8)
-            octets[2 * at + 1] = @trunc(u8, groups[g])
-            g = g + 1
-        }
-        return Ip::v6{ octets, scope = @trunc(u32, scope) }
-    }
 
-    // ---- writing
+        // ---- writing
 
-    fn push_v4(S) { mut b: utf8::Builder(S), octets: [4]u8 } -> ! {
-        return @fmt(&b, "{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3])
-    }
+        fn push_v4(S) { mut b: utf8::Builder(S), octets: [4]u8 } -> ! {
+            return @fmt(&b, "{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3])
+        }
 
-    // An IPv6 address without its scope, as RFC 5952 writes it.
-    fn push_v6(S) { mut b: utf8::Builder(S), octets: [16]u8 } -> ! {
-        let mut groups: [8]u16
-        let mut g: usize = 0
-        while g < 8 {
-            groups[g] = (@as(u16, octets[2 * g]) << 8) | @as(u16, octets[2 * g + 1])
-            g = g + 1
-        }
-        // IPv4-mapped: ::ffff: and the dotted address (RFC 5952 §5).
-        if groups[0] == 0 and groups[1] == 0 and groups[2] == 0 and groups[3] == 0 and groups[4] == 0 and groups[5] == 65535 {
-            try @fmt(&b, "::ffff:")
-            return push_v4{ &b, octets = [octets[12], octets[13], octets[14], octets[15]] }
-        }
-        // The longest run of zero groups, the first of equal ones; one group alone isn't
-        // shortened (RFC 5952 §4.2).
-        let mut run_at: usize = 8
-        let mut run_len: usize = 1
-        g = 0
-        while g < 8 {
-            let mut k: usize = 0
-            while g + k < 8 and groups[g + k] == 0 { k = k + 1 }
-            if k > run_len {
-                run_at = g
-                run_len = k
+        // An IPv6 address without its scope, as RFC 5952 writes it.
+        fn push_v6(S) { mut b: utf8::Builder(S), octets: [16]u8 } -> ! {
+            let mut groups: [8]u16
+            let mut g: usize = 0
+            while g < 8 {
+                groups[g] = (@as(u16, octets[2 * g]) << 8) | @as(u16, octets[2 * g + 1])
+                g = g + 1
             }
-            g = if k > 0 { g + k } else { g + 1 }
-        }
-        g = 0
-        while g < 8 {
-            if g == run_at {
-                try @fmt(&b, "::")
-                g = g + run_len
-                continue
+            // IPv4-mapped: ::ffff: and the dotted address (RFC 5952 §5).
+            if groups[0] == 0 and groups[1] == 0 and groups[2] == 0 and groups[3] == 0 and groups[4] == 0 and groups[5] == 65535 {
+                try @fmt(&b, "::ffff:")
+                return push_v4{ &b, octets = [octets[12], octets[13], octets[14], octets[15]] }
             }
-            if g > 0 and g != run_at + run_len { try @fmt(&b, ":") }
-            try @fmt(&b, "{:x}", groups[g])
-            g = g + 1
+            // The longest run of zero groups, the first of equal ones; one group alone isn't
+            // shortened (RFC 5952 §4.2).
+            let mut run_at: usize = 8
+            let mut run_len: usize = 1
+            g = 0
+            while g < 8 {
+                let mut k: usize = 0
+                while g + k < 8 and groups[g + k] == 0 { k = k + 1 }
+                if k > run_len {
+                    run_at = g
+                    run_len = k
+                }
+                g = if k > 0 { g + k } else { g + 1 }
+            }
+            g = 0
+            while g < 8 {
+                if g == run_at {
+                    try @fmt(&b, "::")
+                    g = g + run_len
+                    continue
+                }
+                if g > 0 and g != run_at + run_len { try @fmt(&b, ":") }
+                try @fmt(&b, "{:x}", groups[g])
+                g = g + 1
+            }
         }
     }
 }

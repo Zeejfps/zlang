@@ -1,5 +1,8 @@
 // world's terrain sampling and scatter on made-up fields: a tilted plane over four cells (bilinear
 // sampling is exact on a plane), and a field half flat, half steep, for the scatter's tests.
+
+use std::{Mem, Test, alloc, heap, math as libm, slice}
+
 namespace world_terrain_tests {
     // Four cells, (-1, -1) to (0, 0), heights z = a * gx + b * gy + c, with gx, gy meters from the
     // origin; materials: grass, path on the column gx = 10 m.
@@ -82,7 +85,7 @@ namespace world_terrain_tests {
         @expect(&t, is_near{ a = world::sample_height{ terrain, pos = world::Pos{ cx = 0, cy = -9, x = 64.0, y = 3.0, z = 0.0 } }, b = 0.05 * 64.0 + 0.03 * 128.0 + 20.0, tolerance = 0.01 })
         // Far away and garbage positions don't panic: the nearest edge, or some edge for NaN.
         @expect(&t, is_near{ a = world::sample_height{ terrain, pos = world::Pos{ cx = 2000000000, cy = -2000000000, x = 1e30, y = -1e30, z = 0.0 } }, b = 0.05 * 128.0 + 0.03 * 128.0 + 20.0, tolerance = 0.01 })
-        let nan = math::f32_from_bits{ bits = 0x7FC00000 }
+        let nan = libm::f32_from_bits{ bits = 0x7FC00000 }
         let z = world::sample_height{ terrain, pos = world::Pos{ cx = 0, cy = 0, x = nan, y = 3.0, z = 0.0 } }
         _ = z
         // No cells: 0.
@@ -111,7 +114,7 @@ namespace world_terrain_tests {
         let mut worst: f32 = 0.0
         for k in 0..181 {
             let d = @as(f32, k)
-            worst = @max(worst, math::abs{ x = world::cos_degrees{ degrees = d } - math::cosf{ x = d * math::PI / 180.0 } })
+            worst = @max(worst, math::abs{ x = world::cos_degrees{ degrees = d } - libm::cosf{ x = d * math::PI / 180.0 } })
         }
         @expect(&t, worst < 0.00002)
     }

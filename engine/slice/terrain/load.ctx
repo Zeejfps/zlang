@@ -6,6 +6,9 @@
 //   let z = world::sample_height{ terrain = loaded.terrain, pos }
 //
 // Image paths are relative to the directory of the record's own file (Record.file).
+
+use std::{Fs, alloc, fs, slice}
+
 namespace terrain {
     // A record the loader can't use: `what` says why.
     error bad_record{ id: data::Id, name: []u8, what: []u8 }

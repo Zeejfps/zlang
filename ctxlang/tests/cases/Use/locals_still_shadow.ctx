@@ -1,0 +1,16 @@
+// Locals and context fields still shadow what a `use` gives (spec §10, `use`, rule 10): they
+// are values in an inner scope. A local that holds no function gives way in a call, as it does
+// to any outer fn (Name lookup, rule 6), and `io` the field and `io` the namespace are of two
+// kinds.
+use std::{Io, io}
+use std::math::sqrtf
+
+fn main { mut io: Io } {
+    let sqrtf: f32 = 3.0
+    io::println_f32{ &io, n = sqrtf + 1.0 }
+    io::println_f32{ &io, n = sqrtf{ x = 16.0 } }
+}
+
+//# stdout:
+//| 4.0
+//| 4.0

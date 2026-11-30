@@ -1,3 +1,5 @@
+use std::{Io, io}
+
 fn main { mut io: Io } {
     io::println{ &io, s = "a" }
     io::println{ &io, s = "b" }

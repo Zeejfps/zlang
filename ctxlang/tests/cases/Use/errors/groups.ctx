@@ -1,0 +1,8 @@
+// A group isn't empty and holds no group, and no path ends in a glob (spec §10, `use`, rules 7
+// and 8).
+use std::{}  //~ error at 11: a `use` group names what it gives, one name at least: `use std::{a, b}`, or no `use` at all
+use std::{io, math::{sqrtf, floorf}}  //~ error at 21: a `use` group holds no group: write each entry's path, `use std::{a::b, a::c}`
+use std::math::*  //~ error at 16: a `use` names each declaration it gives: `use std::math::*` would take in every name added to `std::math` later; write `use std::math::{a, b}`
+use std::{Io, fs::*}  //~ error at 19: a `use` names each declaration it gives: `use std::fs::*` would take in every name added to `std::fs` later; write `use std::fs::{a, b}`
+
+fn main {} {}

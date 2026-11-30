@@ -5,6 +5,9 @@
 //   kotor/tools/ctxc test kotor/tools/fmttest twoda      these
 //
 // They were fmttest's `check_text_2da`; what needs the game's own tables stays in fmttest.
+
+use std::{Mem, Test, alloc, arena, mem}
+
 namespace twoda_tests {
     // The column line names the columns after the row labels' own.
     const TEXT: []u8 = "2DA V2.0\r\n\r\nDEFAULT: 7\r\n   Name  \"Value\"\tHex\r\n0 first \"two words\" 0x10\r\n1 ****  ****  010\r\nRow2 short\r\n\r\n"

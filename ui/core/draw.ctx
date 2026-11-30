@@ -6,6 +6,9 @@
 // Nothing here fails: a shape that does not fit, a clip table that is full, or a clip index that
 // names no entry drops the shape and adds one to `list.dropped`. A shape is never drawn unclipped
 // in place of one that could not be clipped.
+
+use std::{alloc, slice}
+
 namespace ui {
     namespace draw {
         // Allocates every buffer once. `clips` counts entry 0, the whole surface, so it is at least 1.

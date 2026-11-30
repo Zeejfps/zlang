@@ -1,5 +1,7 @@
 // `S` names both a struct and a local; in a type position it can only be the struct.
 
+use std::{Io, io}
+
 struct S { a: u8, b: u32 }
 fn main { mut io: Io } {
     let S: u8 = 1

@@ -6,6 +6,9 @@
 // Mode 5: colour 7-bit endpoints, alpha 8-bit, 2-bit indices for each.
 // Mode 4: colour 5-bit, alpha 6-bit; one 2-bit and one 3-bit index set, the index-selection
 // bit saying which of colour and alpha takes the 3-bit set.
+
+use std::math as libm
+
 namespace bcn {
     // A channel set's fit: endpoints (8-bit values after expansion, and their stored codes),
     // indices, squared error.
@@ -86,7 +89,7 @@ namespace bcn {
                 for a in 0..3 {
                     for b in 0..3 { m[a] = m[a] + cov[a * 3 + b] * axis[b] }
                 }
-                let len = math::sqrtf{ x = m[0] * m[0] + m[1] * m[1] + m[2] * m[2] }
+                let len = libm::sqrtf{ x = m[0] * m[0] + m[1] * m[1] + m[2] * m[2] }
                 if len < 1e-9 { break }
                 for c in 0..3 { axis[c] = m[c] / len }
             }

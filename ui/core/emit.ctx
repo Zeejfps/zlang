@@ -27,6 +27,9 @@
 //
 // The regions of the last finished frame stay in `ui.emit.hits` until the next end_frame: that is
 // what interaction and `get_rect` read while the next frame is recorded.
+
+use std::{alloc, math as libm}
+
 namespace ui {
     // An identified element as it was emitted, in device pixels. `order` is its tree's place among
     // the layers.
@@ -119,7 +122,7 @@ namespace ui {
         // ---- colours
 
         fn fade_color { c: Color, opacity: f32 } -> Color {
-            let a = floor_f32{ x = @as(f32, c.a) * opacity + 0.5 }
+            let a = libm::floorf{ x = @as(f32, c.a) * opacity + 0.5 }
             let alpha: u8 = if not (a > 0.0) { 0 } else if a >= 255.0 { 255 } else { @as(u8, a) }
             return Color{ r = c.r, g = c.g, b = c.b, a = alpha }
         }
@@ -254,7 +257,7 @@ namespace ui {
                     if angle != 0.0 {
                         let w = @as(f32, r.w)
                         let h = @as(f32, r.h)
-                        let half = sqrt_f32{ x = w * w + h * h } * 0.5
+                        let half = libm::sqrtf{ x = w * w + h * h } * 0.5
                         let cx = @as(f32, r.x) + w * 0.5
                         let cy = @as(f32, r.y) + h * 0.5
                         shown = is_box_shown{ clip = level.rect, lo_x = cx - half, lo_y = cy - half, hi_x = cx + half, hi_y = cy + half }

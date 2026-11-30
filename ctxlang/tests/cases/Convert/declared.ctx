@@ -1,6 +1,8 @@
 // Any namespace may declare one, and a program's own `convert` shadows the compiler's.
 // A conversion is an ordinary fn too, which a call runs when the program does.
 
+use std::{Io, io}
+
 namespace words {
     struct Count { n: usize }
     error empty

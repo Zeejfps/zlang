@@ -1,3 +1,5 @@
+use std::Io
+
 namespace m {
     capability M { f: extern fn{}, g: extern fn{} }
     extern fn h {}
@@ -6,5 +8,5 @@ namespace m {
 fn main {} {}
 
 //# errors:
-//| 10.ctx:4:43: error: capability `M` is missing `g`
-//| 10.ctx:3:15: error: extern fn `h` takes no capability: add a capability field for what it touches, or `#pure` if it touches only its arguments and the memory they point to
+//| 10.ctx:6:43: error: capability `M` is missing `g`
+//| 10.ctx:5:15: error: extern fn `h` takes no capability: add a capability field for what it touches, or `#pure` if it touches only its arguments and the memory they point to

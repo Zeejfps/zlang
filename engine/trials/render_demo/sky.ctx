@@ -9,6 +9,8 @@
 // runs the probe (render_vk/vis/atmosphere.ctx's probe_atmosphere) after each, prints each check
 // against its expected value and fails (exit 1) past its limits.
 
+use std::{Io, math as libm}
+
 // The game's afternoon sun (engine/slice/terrain/look.ctx): normalize(-0.55, -0.62, 0.65).
 const GAME_SUN_ELEVATION: f32 = 38.09
 const GAME_SUN_AZIMUTH: f32 = 221.57
@@ -26,8 +28,8 @@ fn parse_signed_f32 { s: []u8 } -> ?f32 {
 fn find_sun_direction { elevation: f32, azimuth: f32 } -> math::Vec3 {
     let e = elevation * math::PI / 180.0
     let a = azimuth * math::PI / 180.0
-    let c = math::cosf{ x = e }
-    return math::Vec3{ x = c * math::sinf{ x = a }, y = c * math::cosf{ x = a }, z = math::sinf{ x = e } }
+    let c = libm::cosf{ x = e }
+    return math::Vec3{ x = c * libm::sinf{ x = a }, y = c * libm::cosf{ x = a }, z = libm::sinf{ x = e } }
 }
 
 // The sky view's camera: facing the sun's azimuth, 0.25 rad up.
@@ -62,13 +64,13 @@ fn apply_sky_options { frame: render::Frame, opts: Options } -> render::Frame {
 // area (the half width: two triangles of that base and height 1).
 fn find_zenith_transmittance { a: render::Atmosphere } -> math::Vec3 {
     let top = a.top_radius - a.bottom_radius
-    let r = a.rayleigh_scale_height * (1.0 - math::expf{ x = -top / a.rayleigh_scale_height })
-    let m = (a.mie_scattering + a.mie_absorption) * a.mie_scale_height * (1.0 - math::expf{ x = -top / a.mie_scale_height })
+    let r = a.rayleigh_scale_height * (1.0 - libm::expf{ x = -top / a.rayleigh_scale_height })
+    let m = (a.mie_scattering + a.mie_absorption) * a.mie_scale_height * (1.0 - libm::expf{ x = -top / a.mie_scale_height })
     let o = a.ozone_half_width
     return math::Vec3{
-        x = math::expf{ x = -(a.rayleigh_scattering.r * r + m + a.ozone_absorption.r * o) },
-        y = math::expf{ x = -(a.rayleigh_scattering.g * r + m + a.ozone_absorption.g * o) },
-        z = math::expf{ x = -(a.rayleigh_scattering.b * r + m + a.ozone_absorption.b * o) },
+        x = libm::expf{ x = -(a.rayleigh_scattering.r * r + m + a.ozone_absorption.r * o) },
+        y = libm::expf{ x = -(a.rayleigh_scattering.g * r + m + a.ozone_absorption.g * o) },
+        z = libm::expf{ x = -(a.rayleigh_scattering.b * r + m + a.ozone_absorption.b * o) },
     }
 }
 

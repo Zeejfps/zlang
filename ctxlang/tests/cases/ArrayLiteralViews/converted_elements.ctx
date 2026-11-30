@@ -1,6 +1,8 @@
 // Each element is checked against the slice's element type, so string literals become
 // utf8::Strings.
 
+use std::{Io, io, utf8}
+
 fn names {} -> []utf8::String { return ["a", "bb", "ccc"] }
 fn last { xs: []utf8::String } -> utf8::String { return xs[xs.len - 1] }
 fn main { mut io: Io } {

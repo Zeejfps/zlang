@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The build program for gui3dview: `kotor/tools/ctxc run kotor/tools/gui3dview`.
 //
 // Only the libraries the GUI 3D scene needs: not lib/frontend as a whole.

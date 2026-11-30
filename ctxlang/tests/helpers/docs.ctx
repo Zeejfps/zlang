@@ -30,6 +30,8 @@
 // and ends with exit code 1 if anything failed, 64 for arguments it doesn't know, 65 for a doc
 // it can't read.
 
+use std::{Args, Fs, Io, Mem, Proc, alloc, arena, fs, list, mem, proc, utf8}
+
 type Heap = arena::Arena
 
 struct Expected { line: usize, message: []u8 }

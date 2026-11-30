@@ -1,4 +1,6 @@
 
+use std::{Proc, Test}
+
 #test
 fn hangs { mut t: Test } {
     let mut n: u64 = 0

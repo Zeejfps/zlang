@@ -29,6 +29,9 @@
 //   allocator.
 // - **Nothing here trusts a file**: a malformed one is an error, never a panic. The image and level
 //   numbers a caller passes are the caller's to get right: `level` panics out of range.
+
+use std::{alloc, ascii, math as libm, slice}
+
 namespace tex {
     // grey8, rgb8, rgba8: 1, 3, 4 bytes per texel, R G B A. dxt1, dxt5: S3TC BC1 / BC3 blocks.
     enum Format: u8 { grey8, rgb8, rgba8, dxt1, dxt5 }
@@ -115,7 +118,7 @@ namespace tex {
         if bytes.len < TPC_HEADER { return truncated{ need = TPC_HEADER, have = bytes.len } }
         let data_size = get_u32{ bytes, at = 0 }
         let mean_bits = get_u32{ bytes, at = 4 }
-        let alpha_mean = math::f32_from_bits{ bits = mean_bits }
+        let alpha_mean = libm::f32_from_bits{ bits = mean_bits }
         let width = get_u16{ bytes, at = 8 }
         let height = get_u16{ bytes, at = 10 }
         let encoding = bytes[12]

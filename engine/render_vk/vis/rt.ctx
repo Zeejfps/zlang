@@ -41,6 +41,9 @@
 // in RT space). So no RT-space coordinate is farther from its origin than the view distance plus
 // a cell and a half, whatever the world's size: at the slice's 256 m world under 400 m (f32 steps
 // of 31 um), at a 2 km view distance 2.2 km (0.24 mm); never a world-space f32 (PLAN, Positions).
+
+use std::{alloc, heap, slice}
+
 namespace rvk {
     const RT_MAX_TRIANGLES: u64 = 8 << 20             // the rt index table: 96 MB of u32 triples
     const RT_MAX_GEOMETRIES: u64 = 64 << 10

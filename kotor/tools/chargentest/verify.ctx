@@ -4,6 +4,8 @@
 // point price and pool, the feats the class grants, the portrait's body), so a slip in either
 // side shows. Every check prints one line; the command fails the run if one does not hold.
 
+use std::{Fs, Io, fs, heap, slice}
+
 struct Report { ok: i32, bad: i32 }
 
 error verify_failed{ bad: i32 }

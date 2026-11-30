@@ -1,6 +1,8 @@
 // Where a ?[]u8 or ?strlit is expected, a literal is the language's own view or strlit,
 // which no conversion can take over.
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let x: ?[]u8 = "abc"
     let s: ?strlit = "de"

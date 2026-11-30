@@ -1,6 +1,8 @@
 // encode_percent panics when `into` is too small: 3 * text.len bytes always suffice. An escape
 // is written whole or not at all.
 
+use std::{Io, url}
+
 fn main { mut io: Io } {
     let mut buf: [8]u8
     let n = url::encode_percent{ text = "a b", into = buf[..5] }
@@ -10,7 +12,7 @@ fn main { mut io: Io } {
 
 //# stdout:
 //| a%20b
-//# panic: std/url.ctx:235:39: panic: url::encode_percent: into is too small
+//# panic: std/url.ctx:236:43: panic: url::encode_percent: into is too small
 //# path:
-//|   at url::encode_percent (std/url.ctx:235:39)
-//|   at main (encode.ctx:8:28)
+//|   at std::url::encode_percent (std/url.ctx:236:43)
+//|   at main (encode.ctx:10:28)

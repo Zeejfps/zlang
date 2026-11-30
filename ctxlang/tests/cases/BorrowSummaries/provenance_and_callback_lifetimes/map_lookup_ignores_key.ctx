@@ -1,6 +1,8 @@
 // Borrowing summaries and callback records (provenance and callback lifetimes):
 // map lookup ignores key: accepted. It only compiles.
 
+use std::{arena, map, slice}
+
 fn get { m: map::Map([]u8, []u8, arena::Arena) } -> ?[]u8 { let k: [3]u8 = [1,2,3]; return map::get{ m, key = k[..] } }
 fn at { m: map::Map([]u8, i64, arena::Arena) } -> ?*mut i64 { let k: [3]u8 = [1,2,3]; return map::at{ m, key = k[..] } }
 fn main {} {

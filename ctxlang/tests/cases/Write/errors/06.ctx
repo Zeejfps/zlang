@@ -1,4 +1,6 @@
 
+use std::{Io, arena, io, utf8}
+
 namespace out {
     error full
     struct Line { b: utf8::Builder(arena::Arena), pieces: u32, cap: u32 }

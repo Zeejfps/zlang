@@ -1,5 +1,7 @@
 // Every one of net's TCP calls, so that each layer's are checked and lowered.
 
+use std::{Io, Net, Threads, net, task}
+
 fn echo { mut net: Net, socket: net::Socket } -> ! {
     defer net::close{ &net, socket }
     let mut buf: [4096]u8

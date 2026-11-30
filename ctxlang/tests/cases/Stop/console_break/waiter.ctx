@@ -7,6 +7,8 @@
 //   tasks     a task's wait cancelled, then another task's wait, which isn't stale: it is still
 //             waiting until the Ctrl-Break, which it then returns
 
+use std::{Args, Io, Stop, Threads, io, slice, stop, task, thread}
+
 fn name_of { r: stop::Reason } -> []u8 {
     return match r { interrupt => { "interrupt" } terminate => { "terminate" } }
 }

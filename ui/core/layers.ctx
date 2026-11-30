@@ -52,6 +52,9 @@
 // popups and tooltips their places, and a popup that closed in the frame is hidden), and asks for
 // positions again when a root moved. `finish_frame`, after the frame is emitted, closes the popups
 // the frame did not record and gives back the focus of the modals that went.
+
+use std::alloc
+
 namespace ui {
     // Where a popup goes from its anchor: below it (a menu, a combo's list), or beside it (a submenu).
     enum PopupSide: u8 { below, beside }

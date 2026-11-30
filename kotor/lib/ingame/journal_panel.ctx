@@ -13,6 +13,9 @@
 //    one. Quests the player has not looked at yet ("new") are drawn in the new-item colour until the
 //    list is left (swapped or closed).
 //  - BTN_QUESTITEMS opens the plot items the leader carries (journal_items.ctx).
+
+use std::{alloc, arena, heap, list, slice, utf8}
+
 namespace journal_panel {
     const COMPLETED_STRREF: u32 = 32177     // "Completed Quests"
     const ACTIVE_STRREF: u32 = 32178        // "Active Quests"

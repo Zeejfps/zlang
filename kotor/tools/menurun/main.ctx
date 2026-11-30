@@ -9,6 +9,8 @@
 // Options: --game DIR, --size WxH, --scale S (0 auto), --no-movies, --no-audio, --seconds N.
 // New Game, Load Game and Quit print what the engine would do and, for Quit, leave.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, c, heap, io, mem, slice, utf8}
+
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 struct Options { game: []u8, width: i32, height: i32, scale: f32, movies: bool, audio: bool, seconds: f64 }

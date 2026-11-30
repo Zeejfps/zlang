@@ -1,5 +1,8 @@
 // A cutscene's own models (docs/re/dialogue.md 2.7, 9.4): the camera model the game camera rides
 // on, and the stunt models that stand in for participants while the conversation runs.
+
+use std::{list, map, slice}
+
 namespace dlgview {
     // Loads the camera model as a scene part of its own (not an object's visual) and finds its
     // `camerahook`.

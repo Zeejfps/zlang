@@ -1,4 +1,6 @@
 
+use std::Io
+
 struct Rng { s: u32 }
 struct Player { hp: i32 }
 struct Game { rng: Rng, player: Player, d: i32, xs: [3]i32 }

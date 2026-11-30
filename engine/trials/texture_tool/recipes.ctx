@@ -3,6 +3,9 @@
 // A recipe's key is a 64-bit FNV-1a hash of its description: the name, seed, size, every
 // finishing number, the generator's version and the tool's. Change a generator's code: bump
 // its `version` here. Change the encoders, mips or file layout: bump TOOL_VERSION.
+
+use std::{alloc, utf8}
+
 namespace tool {
     const TOOL_VERSION: u32 = 1
     const SIZE: u32 = 1024

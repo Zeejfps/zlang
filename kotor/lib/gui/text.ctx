@@ -1,5 +1,8 @@
 // Text in the GUI: token expansion, word wrap and alignment as the engine does them
 // (docs/re/gui.md section 5), and drawing a block of lines with a game font.
+
+use std::{alloc, heap, list, slice}
+
 namespace gui {
     // ---- strings the Gui owns
 

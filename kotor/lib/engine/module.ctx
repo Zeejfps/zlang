@@ -5,6 +5,9 @@
 // OnClientEnter and the area's OnEnter for it. OnSpawn fires on each creature's first update.
 //
 //   try modload::enter{ &w, name = "end_m01aa" }
+
+use std::{alloc, arena, heap, list, map, slice}
+
 namespace modload {
     error no_ifo{ module: []u8 }
     error no_area{ area: []u8 }

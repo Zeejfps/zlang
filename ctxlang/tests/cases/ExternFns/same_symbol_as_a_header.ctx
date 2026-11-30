@@ -1,6 +1,8 @@
 // The prototype has its own C name, so a signature that differs from string.h's doesn't
 // clash with it.
 
+use std::{Io, io}
+
 #pure
 extern fn memset { dst: *mut u8, value: i32, n: usize } -> *mut u8
 fn main { mut io: Io } {

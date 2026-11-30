@@ -17,6 +17,9 @@
 //
 // GLSL 410 has no `layout(binding = N)`: a sampler's unit is a uniform (`uniform1i`) and a block's
 // binding is `uniform_block_binding`, after linking.
+
+use std::{c, slice}
+
 namespace gl {
     error too_old{ major: i32, minor: i32 }     // the context's version, older than 4.1
     error missing{ name: cstr }            // a 4.1 function the context didn't give

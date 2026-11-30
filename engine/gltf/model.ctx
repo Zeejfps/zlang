@@ -7,6 +7,9 @@
 //
 // A Model owns every slice in it, from the allocator it was loaded with; `free_model` frees them
 // all. It knows nothing of the renderer: mapping it onto the render seam is a separate step.
+
+use std::{Fs, alloc, fs, slice}
+
 namespace gltf {
     // The scene flattened: one part per node of the default scene, parents before children.
     struct Part {

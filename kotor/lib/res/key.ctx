@@ -7,6 +7,9 @@
 // The resource manager (res.ctx) reads chitin.key whole, then each BIF's header and variable
 // table, and joins them into res::Members (name, type, BIF, offset, size). The data stays in the
 // BIFs until someone reads it.
+
+use std::{alloc, slice}
+
 namespace key {
     // Not `KEY V1  `, or a table outside the file.
     error bad_key

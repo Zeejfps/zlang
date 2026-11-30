@@ -1,5 +1,7 @@
 // Folded while compiling (§14).
 
+use std::Io
+
 const SEED: u32 = 4000000000 *% 3 +% 7
 const NEG: i8 = 127 +% 1
 const LOW: u8 = 0 -% 1

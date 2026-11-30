@@ -22,4 +22,4 @@
 //# $ ctxc run plain.ctx
 //# exit: 1
 //# stderr:
-//| plain.ctx:1:29: error: no type or namespace `Decl` in `build`
+//| plain.ctx:3:29: error: no type or namespace `Decl` in `build`

@@ -6,6 +6,9 @@
 //   container::open{ &w, placeable, user }            USEOBJECT's last step
 //   container::take{ &w, placeable, item }           one item to the party (Get Items takes them one by one)
 //   container::close{ &w, placeable, take_all }      the panel's Close or Get Items
+
+use std::list
+
 namespace container {
     const ANIM_OPEN: u32 = 10075
     const ANIM_CLOSE: u32 = 10076

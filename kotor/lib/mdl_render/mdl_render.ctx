@@ -13,6 +13,9 @@
 // copy). A lightsaber blade draws from geometry built out of its Saber arrays, two-sided.
 //
 // A program that adds this directory adds lib/render and a backend (lib/render_gl).
+
+use std::{alloc, math as libm, slice}
+
 namespace mdl_render {
     // A model's meshes on the GPU, by Model.meshes index: null for meshes that don't draw.
     struct Gpu { meshes: []?render::Mesh }
@@ -253,5 +256,5 @@ namespace mdl_render {
         return added
     }
 
-    fn fract { x: f32 } -> f32 { return x - math::floorf{ x } }
+    fn fract { x: f32 } -> f32 { return x - libm::floorf{ x } }
 }

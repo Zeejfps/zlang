@@ -7,6 +7,9 @@
 // A handler is one function per Kind, called from `step`; it returns running (stays at the
 // head, the frame's run stops), retry (to the tail), done or failed (removed). A new action is a
 // Kind value, a handler and a line in `step`.
+
+use std::list
+
 namespace actions {
     // The original's internal action ids (actions.md 1.9).
     enum Kind: u8 {

@@ -1,1 +1,3 @@
+use std::{Io, io}
+
 fn main { mut io: Io } { io::println_i64{ &io, n = 1 } }

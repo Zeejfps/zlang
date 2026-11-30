@@ -2,6 +2,8 @@
 // variable, `stack_limit` on a static: Capabilities), and any other as data, beside a
 // struct's.
 
+use std::{Io, io}
+
 namespace ecs {
     struct key {}
     struct cascade { depth: i32, deep: bool }

@@ -2,6 +2,9 @@
 // spiral of particles behind the planet buttons, and the planet model of the selected planet, which
 // zooms in (`zoomin`) and then turns (`rotate`). Each is a gui3d::Scene drawn into the rectangle of
 // a control of the panel, between the backdrop and the panel.
+
+use std::{alloc, arena, heap, slice}
+
 namespace galview {
     const MEMORY_GALAXY: usize = 33554432
     const MEMORY_PLANET: usize = 16777216

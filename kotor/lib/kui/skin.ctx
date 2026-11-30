@@ -27,6 +27,9 @@
 // The table is the retained state both routes share, as it is lib/gui's: a control's hilight, a check box's mark, a
 // slider's value, a list's rows, scroll position and selection are written there by kui as lib/gui's input writes
 // them, so glue that reads them (gui::is_checked, gui::list_selected) reads the same.
+
+use std::{alloc, list}
+
 namespace kui {
     const MAX_FONTS: usize = 24
     const MAX_EVENTS: usize = 128

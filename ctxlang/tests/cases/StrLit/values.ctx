@@ -1,4 +1,6 @@
 
+use std::{Io, io, utf8}
+
 struct Named { name: strlit, n: i32 }
 fn size { s: strlit } -> usize { return s.bytes.len }
 fn view { s: strlit } -> []u8 { return s.bytes }

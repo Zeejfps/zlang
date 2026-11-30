@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn f { mut io: Io, n: i32 } -> i32 {
     defer io::println_i64{ &io, n = 100 }
     let mut i = 0

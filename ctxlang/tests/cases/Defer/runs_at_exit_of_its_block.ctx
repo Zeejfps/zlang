@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn say { mut io: Io, n: i64 } { io::println_i64{ &io, n } }
 fn main { mut io: Io } {
     if true {

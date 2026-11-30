@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 fn build { mut b: Build } { build::optimize{ &b, exe = build::exe{ &b, name = "a", root = "." }, level = 4 } }
 
 //# interp: cannot run
@@ -5,6 +7,6 @@ fn build { mut b: Build } { build::optimize{ &b, exe = build::exe{ &b, name = "a
 //| exe\t0\ta\t.
 //# panic: program: panic: build: optimization level 4 is not 0, 1, 2 or 3
 //# path:
-//|   at rt::fail_with (std/rt.ctx:47:13)
-//|   at build::optimize (std/build.ctx:148:26)
-//|   at build (05.ctx:1:44)
+//|   at std::rt::fail_with (std/rt.ctx:48:17)
+//|   at std::build::optimize (std/build.ctx:149:30)
+//|   at build (05.ctx:3:44)

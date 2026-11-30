@@ -21,6 +21,9 @@
 //
 // Poses and bindings hold memory from the caller's allocator, as models do; nothing is freed
 // piece by piece.
+
+use std::{alloc, math as libm, slice}
+
 namespace mdl_anim {
     // The hooks attachments go to (models-usage.md): a B-type body's head at its headhook,
     // weapons at the hands, masks and goggles at the head's gogglehook.
@@ -464,7 +467,7 @@ namespace mdl_anim {
             to = to - a.length
             loops = loops + 1
         }
-        if to >= a.length { to = math::fmodf{ x = to, y = a.length } }
+        if to >= a.length { to = libm::fmodf{ x = to, y = a.length } }
         fire_events{ animation = a, from = 0.0, to, from_inclusive = true, on_event }
         track.time = to
     }

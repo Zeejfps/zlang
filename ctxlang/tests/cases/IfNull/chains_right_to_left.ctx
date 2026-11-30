@@ -1,5 +1,7 @@
 // `a ifnull b ifnull c` is `a ifnull (b ifnull c)`. An optional default gives an optional.
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let a: ?i32 = null
     let b: ?i32 = 8

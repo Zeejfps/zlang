@@ -2,440 +2,442 @@
 // is here, with the same names in std/os/linux: the C library's numbers and layouts, and the
 // functions it names differently.
 
-namespace sys {
-    // Where this thread's errno is: a macro in C, over this function.
-    #c_symbol{ name = "__error" }
-    extern fn errno { mut fs: Fs } -> *mut i32
-    #c_symbol{ name = "__error" }
-    extern fn proc_errno { mut proc: os::Proc } -> *mut i32
+namespace std {
+    namespace sys {
+        // Where this thread's errno is: a macro in C, over this function.
+        #c_symbol{ name = "__error" }
+        extern fn errno { mut fs: Fs } -> *mut i32
+        #c_symbol{ name = "__error" }
+        extern fn proc_errno { mut proc: os::Proc } -> *mut i32
 
-    // pthread_mutex_t's and pthread_cond_t's static initializers' first word, their signatures.
-    const MUTEX_SIG: i64 = 0x32AAABA7
-    const COND_SIG: i64 = 0x3CB0B1BB
+        // pthread_mutex_t's and pthread_cond_t's static initializers' first word, their signatures.
+        const MUTEX_SIG: i64 = 0x32AAABA7
+        const COND_SIG: i64 = 0x3CB0B1BB
 
-    // The bytes of a thread's name pthread_setname_np takes, before its NUL.
-    const THREAD_NAME_MAX: usize = 63
+        // The bytes of a thread's name pthread_setname_np takes, before its NUL.
+        const THREAD_NAME_MAX: usize = 63
 
-    extern fn pthread_setname_np { mut threads: os::Threads, name: *u8 } -> i32
+        extern fn pthread_setname_np { mut threads: os::Threads, name: *u8 } -> i32
 
-    // The calling thread's name, NUL-terminated: macOS names only the calling thread.
-    fn set_thread_name { mut threads: os::Threads, name: *u8 } {
-        _ = pthread_setname_np{ &threads, name }
-    }
-
-    // sysconf's name for how many processors are online.
-    const SC_NPROCESSORS_ONLN: i32 = 58
-
-    // open's flags, besides O_RDONLY (0) and O_WRONLY (1), which every system shares.
-    const O_CREAT: i32 = 0x200
-    const O_EXCL: i32 = 0x800
-    const O_TRUNC: i32 = 0x400
-    const O_APPEND: i32 = 0x8
-
-    // The errno for a path that is too long.
-    const ENAMETOOLONG: i32 = 63
-    const ENOTEMPTY: i32 = 66
-
-    // mmap's flags for memory of no file's (std/os/posix's pages and reserve), and for memory
-    // the system doesn't set aside room for until it is touched, which macOS never does
-    // anyway: it takes the flag and ignores it.
-    const MAP_ANONYMOUS: i32 = 0x1000
-    const MAP_NORESERVE: i32 = 0x40
-
-    // The offset of d_name, the entry's name, in the struct dirent readdir returns: arm64's,
-    // with 64-bit inode numbers. x86_64's readdir returns the older struct, with d_name at 8,
-    // unless it is called as readdir$INODE64; that is left until an x86_64 Mac needs it.
-    const DIRENT_NAME: usize = 21
-
-    // C's open, which is variadic: mode, used when it creates the file, is its variadic
-    // argument. ctxlang can't declare a variadic fn, and arm64 macOS passes variadic arguments
-    // on the stack, not in registers as other arguments: so this declares six more after
-    // flags, which fill the remaining registers, and passes mode both first among them, where
-    // x86_64 reads it, and after them, on the stack, where arm64 does.
-    #c_symbol{ name = "open" }
-    extern fn c_open { mut fs: Fs, path: *u8, flags: i32, mode: u32, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: u32 } -> i32
-
-    fn open { mut fs: Fs, path: *u8, flags: i32, mode: u32 } -> i32 {
-        return c_open{ &fs, path, flags, mode, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = mode }
-    }
-
-    #c_symbol{ name = "_NSGetExecutablePath" }
-    extern fn executable_path { mut proc: os::Proc, buf: *mut u8, mut size: u32 } -> i32
-    extern fn realpath { mut proc: os::Proc, path: *u8, resolved: ?*mut u8 } -> ?*u8
-
-    // The absolute path of this program's executable, without links; empty if macOS won't say.
-    // In memory from malloc (realpath's), for good.
-    fn exe_path { mut proc: os::Proc } -> []u8 {
-        let buf = os::c_malloc{ &proc, size = 4096 } ifnull { return "" }
-        defer os::c_free{ &proc, p = buf }
-        let mut size: u32 = 4096
-        if executable_path{ &proc, buf, size = &size } != 0 { return "" }
-        let real = realpath{ &proc, path = buf, resolved = null } ifnull { return "" }
-        return c::bytes{ s = @cast(cstr, real) }
-    }
-
-    // Nothing: the executable reserves its stack (ctxc/drive.ctx, link_flags).
-    fn start { mut proc: os::Proc, argv: *?*u8 } {}
-
-    // ---- for os's proc: programs, started with posix_spawnp, and waited for with a kqueue.
-    // macOS has no way for a child to end with its parent, as Linux's PR_SET_PDEATHSIG ends
-    // one, so Options' die_with_parent does nothing here: a child outlives the program that
-    // started it, unless that program kills it.
-
-    // posix_spawn_file_actions_t and posix_spawnattr_t: on macOS each is a pointer to what its
-    // init allocates, and its destroy frees.
-    struct SpawnActions { opaque: u64 }
-    struct SpawnAttr { opaque: u64 }
-
-    extern fn posix_spawn_file_actions_init { mut proc: os::Proc, mut actions: SpawnActions } -> i32
-    extern fn posix_spawn_file_actions_destroy { mut proc: os::Proc, mut actions: SpawnActions } -> i32
-    extern fn posix_spawn_file_actions_adddup2 { mut proc: os::Proc, mut actions: SpawnActions, fd: i32, to: i32 } -> i32
-    extern fn posix_spawn_file_actions_addinherit_np { mut proc: os::Proc, mut actions: SpawnActions, fd: i32 } -> i32
-    extern fn posix_spawn_file_actions_addchdir_np { mut proc: os::Proc, mut actions: SpawnActions, path: *u8 } -> i32
-    extern fn posix_spawnattr_init { mut proc: os::Proc, mut attr: SpawnAttr } -> i32
-    extern fn posix_spawnattr_destroy { mut proc: os::Proc, mut attr: SpawnAttr } -> i32
-    extern fn posix_spawnattr_setflags { mut proc: os::Proc, mut attr: SpawnAttr, flags: i16 } -> i32
-    extern fn posix_spawnattr_setpgroup { mut proc: os::Proc, mut attr: SpawnAttr, group: i32 } -> i32
-    extern fn posix_spawnp { mut proc: os::Proc, mut pid: i32, file: *u8, actions: *SpawnActions, attr: *SpawnAttr, argv: *?*u8, envp: *?*u8 } -> i32
-    extern fn pipe { mut proc: os::Proc, fds: *mut i32 } -> i32
-    extern fn kqueue { mut proc: os::Proc } -> i32
-    extern fn kevent { mut proc: os::Proc, kq: i32, changes: ?*Kevent, count: i32, events: ?*mut Kevent, capacity: i32, timeout: *os::Timespec } -> i32
-
-    // fcntl and open are variadic in C, and their variadic argument goes where arm64 and
-    // x86_64 each read it, as c_open's mode does.
-    #c_symbol{ name = "fcntl" }
-    extern fn c_fcntl { mut proc: os::Proc, fd: i32, cmd: i32, arg: i64, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: i64 } -> i32
-    #c_symbol{ name = "open" }
-    extern fn proc_open { mut proc: os::Proc, path: cstr, flags: i32, mode: u32, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: u32 } -> i32
-
-    // posix_spawnattr_setflags' flags: the child in the process group setpgroup gives, and
-    // only the descriptors the file actions name open in it, so that it gets no other, a pipe
-    // another thread is starting a program with among them.
-    const POSIX_SPAWN_SETPGROUP: i16 = 0x2
-    const POSIX_SPAWN_CLOEXEC_DEFAULT: i16 = 0x4000
-
-    // open's flag, and fcntl's command, for a descriptor that exec closes; the clock that only
-    // goes forward, and the system's time, for clock_gettime.
-    const O_CLOEXEC: i32 = 0x1000000
-    const F_DUPFD_CLOEXEC: i32 = 67
-    const CLOCK_MONOTONIC: i32 = 6
-    const CLOCK_REALTIME: i32 = 0
-
-    // struct kevent, and what await_exit asks a kqueue for: a process's end, once.
-    struct Kevent { ident: u64, filter: i16, flags: u16, fflags: u32, data: i64, udata: u64 }
-    const EVFILT_PROC: i16 = -5
-    const EV_ADD: u16 = 0x1
-    const EV_ONESHOT: u16 = 0x10
-    const NOTE_EXIT: u32 = 0x80000000
-
-    // The longest await_exit waits in one kevent: a day, in nanoseconds.
-    const DAY: u64 = 86400000000000
-
-    // fcntl{ fd, cmd, arg }, for os.
-    fn fcntl { mut proc: os::Proc, fd: i32, cmd: i32, arg: i64 } -> i32 {
-        return c_fcntl{ &proc, fd, cmd, arg, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = arg }
-    }
-
-    // A pipe whose descriptors exec closes, in fds[0] (its end to read) and fds[1]: 0, or -1 and
-    // errno. macOS has no pipe2, so exec closes them only once fcntl says so: a program that
-    // another thread forks meanwhile, other than with spawn, may get them.
-    fn make_pipe { mut proc: os::Proc, fds: *mut i32 } -> i32 {
-        if pipe{ &proc, fds } != 0 { return -1 }
-        if fcntl{ &proc, fd = fds.*, cmd = os::F_SETFD, arg = os::FD_CLOEXEC } < 0 or fcntl{ &proc, fd = (fds + 1).*, cmd = os::F_SETFD, arg = os::FD_CLOEXEC } < 0 {
-            let e = proc_errno{ &proc }.*
-            _ = os::close_fd{ &proc, fd = fds.* }
-            _ = os::close_fd{ &proc, fd = (fds + 1).* }
-            proc_errno{ &proc }.* = e
-            return -1
+        // The calling thread's name, NUL-terminated: macOS names only the calling thread.
+        fn set_thread_name { mut threads: os::Threads, name: *u8 } {
+            _ = pthread_setname_np{ &threads, name }
         }
-        return 0
-    }
 
-    // The null device, open to read and write, for a stream that Stdio::ignore; -1 and errno if
-    // it can't be opened.
-    fn open_null { mut proc: os::Proc } -> i32 {
-        let flags = os::O_RDWR | O_CLOEXEC
-        return proc_open{ &proc, path = "/dev/null", flags, mode = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = 0 }
-    }
+        // sysconf's name for how many processors are online.
+        const SC_NPROCESSORS_ONLN: i32 = 58
 
-    // Starts the program with posix_spawnp, which looks for `file` on PATH as execvp does, so
-    // `path` and `scratch` aren't needed here: fds[0], [1] and [2] become its standard input,
-    // output and error (os::INHERITED leaves one as this program's own, and os::CLOSED
-    // closed), in a process group of its own if `group`, in
-    // `dir` if it isn't null (addchdir_np, macOS 10.15 on). Returns its process id.
-    // `die_with_parent` can't be done on macOS, and is ignored.
-    fn spawn { mut proc: os::Proc, file: *u8, argv: *?*u8, envp: *?*u8, path: ?*u8, scratch: *mut u8, fds: *i32, dir: ?*u8, group: bool, die_with_parent: bool } -> proc::Error!i32 {
-        let mut actions = SpawnActions{ opaque = 0 }
-        let made = posix_spawn_file_actions_init{ &proc, &actions }
-        if made != 0 { return os::proc_failed{ code = made } }
-        defer _ = posix_spawn_file_actions_destroy{ &proc, &actions }
-        let mut attr = SpawnAttr{ opaque = 0 }
-        let set = posix_spawnattr_init{ &proc, &attr }
-        if set != 0 { return os::proc_failed{ code = set } }
-        defer _ = posix_spawnattr_destroy{ &proc, &attr }
-        let flags = if group { POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP } else { POSIX_SPAWN_CLOEXEC_DEFAULT }
-        let mut e = posix_spawnattr_setflags{ &proc, &attr, flags }
-        if e == 0 and group { e = posix_spawnattr_setpgroup{ &proc, &attr, group = 0 } }
-        // With POSIX_SPAWN_CLOEXEC_DEFAULT the child's streams too are only those named here:
-        // its own, inherited, or another put in place. One that this program hasn't open isn't
-        // named, so the child hasn't it either: addinherit_np would fail on it.
-        let mut k: usize = 0
-        while e == 0 and k < 3 {
-            let fd = (fds + k).*
-            let to = @as(i32, k)
-            if fd == os::INHERITED or fd == to {
-                e = posix_spawn_file_actions_addinherit_np{ &proc, &actions, fd = to }
-            } else if fd >= 0 {
-                e = posix_spawn_file_actions_adddup2{ &proc, &actions, fd, to }
-            }
-            k = k + 1
-        }
-        if e == 0 {
-            if let d = dir { e = posix_spawn_file_actions_addchdir_np{ &proc, &actions, path = d } }
-        }
-        if e != 0 { return os::proc_failed{ code = e } }
-        let mut pid: i32 = 0
-        let r = posix_spawnp{ &proc, &pid, file, actions = &actions, attr = &attr, argv, envp }
-        if r != 0 { return os::proc_failed{ code = r } }
-        return pid
-    }
+        // open's flags, besides O_RDONLY (0) and O_WRONLY (1), which every system shares.
+        const O_CREAT: i32 = 0x200
+        const O_EXCL: i32 = 0x800
+        const O_TRUNC: i32 = 0x400
+        const O_APPEND: i32 = 0x8
 
-    // Waits for process pid to end, for at most `nanoseconds` (0 looks without waiting):
-    // whether it did, without reaping it. A kqueue waits for its NOTE_EXIT, rather than the
-    // program looking again and again, a day at most at a time, since kevent refuses a timeout
-    // too far off. macOS says ESRCH for a process that ended already, which then needs no
-    // waiting.
-    //
-    // With a task's cancel object (os::TIMED_OUT, EXITED, STOPPED) the kqueue watches its pipe's
-    // read end too.
-    fn await_exit { mut proc: os::Proc, pid: i32, nanoseconds: u64, cancel: u64 } -> proc::Error!u8 {
-        let kq = kqueue{ &proc }
-        if kq < 0 { return os::proc_failed{ code = proc_errno{ &proc }.* } }
-        defer _ = os::close_fd{ &proc, fd = kq }
-        let change = Kevent{ ident = @as(u64, pid), filter = EVFILT_PROC, flags = EV_ADD | EV_ONESHOT, fflags = NOTE_EXIT, data = 0, udata = 0 }
-        let now = os::Timespec{ sec = 0, nsec = 0 }
-        if kevent{ &proc, kq, changes = &change, count = 1, events = null, capacity = 0, timeout = &now } < 0 {
-            let e = proc_errno{ &proc }.*
-            if e == os::ESRCH { return os::EXITED }
-            return os::proc_failed{ code = e }
+        // The errno for a path that is too long.
+        const ENAMETOOLONG: i32 = 63
+        const ENOTEMPTY: i32 = 66
+
+        // mmap's flags for memory of no file's (std/os/posix's pages and reserve), and for memory
+        // the system doesn't set aside room for until it is touched, which macOS never does
+        // anyway: it takes the flag and ignores it.
+        const MAP_ANONYMOUS: i32 = 0x1000
+        const MAP_NORESERVE: i32 = 0x40
+
+        // The offset of d_name, the entry's name, in the struct dirent readdir returns: arm64's,
+        // with 64-bit inode numbers. x86_64's readdir returns the older struct, with d_name at 8,
+        // unless it is called as readdir$INODE64; that is left until an x86_64 Mac needs it.
+        const DIRENT_NAME: usize = 21
+
+        // C's open, which is variadic: mode, used when it creates the file, is its variadic
+        // argument. ctxlang can't declare a variadic fn, and arm64 macOS passes variadic arguments
+        // on the stack, not in registers as other arguments: so this declares six more after
+        // flags, which fill the remaining registers, and passes mode both first among them, where
+        // x86_64 reads it, and after them, on the stack, where arm64 does.
+        #c_symbol{ name = "open" }
+        extern fn c_open { mut fs: Fs, path: *u8, flags: i32, mode: u32, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: u32 } -> i32
+
+        fn open { mut fs: Fs, path: *u8, flags: i32, mode: u32 } -> i32 {
+            return c_open{ &fs, path, flags, mode, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = mode }
         }
-        if cancel != 0 {
-            let watch = Kevent{ ident = cancel, filter = EVFILT_READ, flags = EV_ADD, fflags = 0, data = 0, udata = 0 }
-            if kevent{ &proc, kq, changes = &watch, count = 1, events = null, capacity = 0, timeout = &now } < 0 { return os::proc_failed{ code = proc_errno{ &proc }.* } }
+
+        #c_symbol{ name = "_NSGetExecutablePath" }
+        extern fn executable_path { mut proc: os::Proc, buf: *mut u8, mut size: u32 } -> i32
+        extern fn realpath { mut proc: os::Proc, path: *u8, resolved: ?*mut u8 } -> ?*u8
+
+        // The absolute path of this program's executable, without links; empty if macOS won't say.
+        // In memory from malloc (realpath's), for good.
+        fn exe_path { mut proc: os::Proc } -> []u8 {
+            let buf = os::c_malloc{ &proc, size = 4096 } ifnull { return "" }
+            defer os::c_free{ &proc, p = buf }
+            let mut size: u32 = 4096
+            if executable_path{ &proc, buf, size = &size } != 0 { return "" }
+            let real = realpath{ &proc, path = buf, resolved = null } ifnull { return "" }
+            return c::bytes{ s = @cast(cstr, real) }
         }
-        let deadline = os::deadline{ &proc, nanoseconds }
-        let mut event = Kevent{ ident = 0, filter = 0, flags = 0, fflags = 0, data = 0, udata = 0 }
-        while true {
-            let left = os::remaining{ &proc, deadline }
-            let wait = if left > DAY { DAY } else { left }
-            let t = os::Timespec{ sec = @as(i64, wait / 1000000000), nsec = @as(i64, wait % 1000000000) }
-            let r = kevent{ &proc, kq, changes = null, count = 0, events = &event, capacity = 1, timeout = &t }
-            if r > 0 { return if event.filter == EVFILT_READ { os::STOPPED } else { os::EXITED } }
-            if r < 0 {
+
+        // Nothing: the executable reserves its stack (ctxc/drive.ctx, link_flags).
+        fn start { mut proc: os::Proc, argv: *?*u8 } {}
+
+        // ---- for os's proc: programs, started with posix_spawnp, and waited for with a kqueue.
+        // macOS has no way for a child to end with its parent, as Linux's PR_SET_PDEATHSIG ends
+        // one, so Options' die_with_parent does nothing here: a child outlives the program that
+        // started it, unless that program kills it.
+
+        // posix_spawn_file_actions_t and posix_spawnattr_t: on macOS each is a pointer to what its
+        // init allocates, and its destroy frees.
+        struct SpawnActions { opaque: u64 }
+        struct SpawnAttr { opaque: u64 }
+
+        extern fn posix_spawn_file_actions_init { mut proc: os::Proc, mut actions: SpawnActions } -> i32
+        extern fn posix_spawn_file_actions_destroy { mut proc: os::Proc, mut actions: SpawnActions } -> i32
+        extern fn posix_spawn_file_actions_adddup2 { mut proc: os::Proc, mut actions: SpawnActions, fd: i32, to: i32 } -> i32
+        extern fn posix_spawn_file_actions_addinherit_np { mut proc: os::Proc, mut actions: SpawnActions, fd: i32 } -> i32
+        extern fn posix_spawn_file_actions_addchdir_np { mut proc: os::Proc, mut actions: SpawnActions, path: *u8 } -> i32
+        extern fn posix_spawnattr_init { mut proc: os::Proc, mut attr: SpawnAttr } -> i32
+        extern fn posix_spawnattr_destroy { mut proc: os::Proc, mut attr: SpawnAttr } -> i32
+        extern fn posix_spawnattr_setflags { mut proc: os::Proc, mut attr: SpawnAttr, flags: i16 } -> i32
+        extern fn posix_spawnattr_setpgroup { mut proc: os::Proc, mut attr: SpawnAttr, group: i32 } -> i32
+        extern fn posix_spawnp { mut proc: os::Proc, mut pid: i32, file: *u8, actions: *SpawnActions, attr: *SpawnAttr, argv: *?*u8, envp: *?*u8 } -> i32
+        extern fn pipe { mut proc: os::Proc, fds: *mut i32 } -> i32
+        extern fn kqueue { mut proc: os::Proc } -> i32
+        extern fn kevent { mut proc: os::Proc, kq: i32, changes: ?*Kevent, count: i32, events: ?*mut Kevent, capacity: i32, timeout: *os::Timespec } -> i32
+
+        // fcntl and open are variadic in C, and their variadic argument goes where arm64 and
+        // x86_64 each read it, as c_open's mode does.
+        #c_symbol{ name = "fcntl" }
+        extern fn c_fcntl { mut proc: os::Proc, fd: i32, cmd: i32, arg: i64, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: i64 } -> i32
+        #c_symbol{ name = "open" }
+        extern fn proc_open { mut proc: os::Proc, path: cstr, flags: i32, mode: u32, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: u32 } -> i32
+
+        // posix_spawnattr_setflags' flags: the child in the process group setpgroup gives, and
+        // only the descriptors the file actions name open in it, so that it gets no other, a pipe
+        // another thread is starting a program with among them.
+        const POSIX_SPAWN_SETPGROUP: i16 = 0x2
+        const POSIX_SPAWN_CLOEXEC_DEFAULT: i16 = 0x4000
+
+        // open's flag, and fcntl's command, for a descriptor that exec closes; the clock that only
+        // goes forward, and the system's time, for clock_gettime.
+        const O_CLOEXEC: i32 = 0x1000000
+        const F_DUPFD_CLOEXEC: i32 = 67
+        const CLOCK_MONOTONIC: i32 = 6
+        const CLOCK_REALTIME: i32 = 0
+
+        // struct kevent, and what await_exit asks a kqueue for: a process's end, once.
+        struct Kevent { ident: u64, filter: i16, flags: u16, fflags: u32, data: i64, udata: u64 }
+        const EVFILT_PROC: i16 = -5
+        const EV_ADD: u16 = 0x1
+        const EV_ONESHOT: u16 = 0x10
+        const NOTE_EXIT: u32 = 0x80000000
+
+        // The longest await_exit waits in one kevent: a day, in nanoseconds.
+        const DAY: u64 = 86400000000000
+
+        // fcntl{ fd, cmd, arg }, for os.
+        fn fcntl { mut proc: os::Proc, fd: i32, cmd: i32, arg: i64 } -> i32 {
+            return c_fcntl{ &proc, fd, cmd, arg, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = arg }
+        }
+
+        // A pipe whose descriptors exec closes, in fds[0] (its end to read) and fds[1]: 0, or -1 and
+        // errno. macOS has no pipe2, so exec closes them only once fcntl says so: a program that
+        // another thread forks meanwhile, other than with spawn, may get them.
+        fn make_pipe { mut proc: os::Proc, fds: *mut i32 } -> i32 {
+            if pipe{ &proc, fds } != 0 { return -1 }
+            if fcntl{ &proc, fd = fds.*, cmd = os::F_SETFD, arg = os::FD_CLOEXEC } < 0 or fcntl{ &proc, fd = (fds + 1).*, cmd = os::F_SETFD, arg = os::FD_CLOEXEC } < 0 {
                 let e = proc_errno{ &proc }.*
-                if e != os::EINTR { return os::proc_failed{ code = e } }
-            } else if left == 0 {
-                return os::TIMED_OUT
+                _ = os::close_fd{ &proc, fd = fds.* }
+                _ = os::close_fd{ &proc, fd = (fds + 1).* }
+                proc_errno{ &proc }.* = e
+                return -1
             }
-        }
-    }
-
-    // ---- tasks' cancel objects (os::event_make): a pipe, both ends non-blocking, read end + 1
-    // in the low half and write end + 1 in the high half, so that 0 is none
-
-    #c_symbol{ name = "pipe" }
-    extern fn event_pipe { mut threads: os::Threads, fds: *mut i32 } -> i32
-    #c_symbol{ name = "fcntl" }
-    extern fn event_fcntl { mut threads: os::Threads, fd: i32, cmd: i32, arg: i64, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: i64 } -> i32
-    #c_symbol{ name = "read" }
-    extern fn event_read { mut threads: os::Threads, fd: i32, buf: *mut u8, count: usize } -> i64
-    #c_symbol{ name = "write" }
-    extern fn event_write { mut threads: os::Threads, fd: i32, buf: *u8, count: usize } -> i64
-
-    // fcntl's command that sets a descriptor's status flags, and its flag for one that doesn't
-    // block; the error for one with nothing yet; a kqueue's filter for a readable descriptor.
-    const F_SETFL: i32 = 4
-    const O_NONBLOCK: i64 = 4
-    const EAGAIN: i32 = 35
-    const EVFILT_READ: i16 = -1
-
-    fn event_flags { mut threads: os::Threads, fd: i32 } -> bool {
-        if event_fcntl{ &threads, fd, cmd = os::F_SETFD, arg = os::FD_CLOEXEC, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = os::FD_CLOEXEC } < 0 { return false }
-        return event_fcntl{ &threads, fd, cmd = F_SETFL, arg = O_NONBLOCK, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = O_NONBLOCK } >= 0
-    }
-
-    fn event_make { mut threads: os::Threads } -> u64 {
-        let mut fds: [2]i32 = [0, 0]
-        if event_pipe{ &threads, fds = &fds[0] } != 0 { return 0 }
-        if not event_flags{ &threads, fd = fds[0] } or not event_flags{ &threads, fd = fds[1] } { return 0 }
-        return (@as(u64, fds[0]) + 1) | ((@as(u64, fds[1]) + 1) << 32)
-    }
-
-    fn event_signal { mut threads: os::Threads, event: u64 } {
-        let one: u8 = 1
-        _ = event_write{ &threads, fd = @as(i32, (event >> 32) - 1), buf = &one, count = 1 }
-    }
-
-    fn event_reset { mut threads: os::Threads, event: u64 } {
-        let mut buf: [64]u8
-        while event_read{ &threads, fd = @as(i32, (event & 0xFFFFFFFF) - 1), buf = &buf[0], count = 64 } > 0 {}
-    }
-
-    // ---- for os's stop (std's stop): the object a signal handler signals, a pipe numbered as
-    // a task's cancel object is (above); and sigaction, with macOS's struct sigaction, the same
-    // on arm64 and x86_64
-
-    #c_symbol{ name = "__error" }
-    extern fn stop_errno { mut stop: os::Stop } -> *mut i32
-    #c_symbol{ name = "pipe" }
-    extern fn stop_pipe { mut stop: os::Stop, fds: *mut i32 } -> i32
-    #c_symbol{ name = "fcntl" }
-    extern fn stop_fcntl { mut stop: os::Stop, fd: i32, cmd: i32, arg: i64, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: i64 } -> i32
-    #c_symbol{ name = "close" }
-    extern fn stop_close { mut stop: os::Stop, fd: i32 } -> i32
-    #c_symbol{ name = "write" }
-    extern fn stop_write { mut stop: os::Stop, fd: i32, buf: *u8, count: usize } -> i64
-    #c_symbol{ name = "sigaction" }
-    extern fn set_action { mut stop: os::Stop, signal: i32, action: *SigAction, old: ?*mut OldAction } -> i32
-    #c_symbol{ name = "sigaction" }
-    extern fn c_read_action { mut stop: os::Stop, signal: i32, action: ?*SigAction, old: *mut OldAction } -> i32
-
-    // struct sigaction: the handler, the signals blocked while it runs (sigset_t, 32 bits,
-    // signal N's at bit N - 1) and the flags. OldAction is the same, with the handler as bits,
-    // to tell SIG_IGN (1) apart.
-    struct SigAction { handler: ?extern fn{ signal: i32 }, mask: u32, flags: i32 }
-    struct OldAction { handler: u64, mask: u32, flags: i32 }
-
-    // sigaction's flag that restarts a call the handler interrupted.
-    const SA_RESTART: i32 = 0x0002
-
-    // The handler `handler`, or the default action for null, with SIGINT and SIGTERM blocked
-    // while it runs.
-    fn make_action { handler: ?extern fn{ signal: i32 } } -> SigAction {
-        let mask = (@as(u32, 1) << @as(u32, os::SIGINT - 1)) | (@as(u32, 1) << @as(u32, os::SIGTERM - 1))
-        return SigAction{ handler, mask, flags = SA_RESTART }
-    }
-
-    // What `signal` does now, into old: 0, or -1 and errno.
-    fn read_action { mut stop: os::Stop, signal: i32, mut old: OldAction } -> i32 {
-        return c_read_action{ &stop, signal, action = null, old = &old }
-    }
-
-    // Both ends close on exec, and the end the handler writes doesn't block.
-    fn stop_flags { mut stop: os::Stop, fd: i32 } -> bool {
-        if stop_fcntl{ &stop, fd, cmd = os::F_SETFD, arg = os::FD_CLOEXEC, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = os::FD_CLOEXEC } < 0 { return false }
-        return stop_fcntl{ &stop, fd, cmd = F_SETFL, arg = O_NONBLOCK, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = O_NONBLOCK } >= 0
-    }
-
-    // The pipe, or 0 with errno.
-    fn stop_make { mut stop: os::Stop } -> u64 {
-        let mut fds: [2]i32 = [0, 0]
-        if stop_pipe{ &stop, fds = &fds[0] } != 0 { return 0 }
-        if not stop_flags{ &stop, fd = fds[0] } or not stop_flags{ &stop, fd = fds[1] } {
-            let e = stop_errno{ &stop }.*
-            _ = stop_close{ &stop, fd = fds[0] }
-            _ = stop_close{ &stop, fd = fds[1] }
-            stop_errno{ &stop }.* = e
             return 0
         }
-        return (@as(u64, fds[0]) + 1) | ((@as(u64, fds[1]) + 1) << 32)
-    }
 
-    // Signals the object: write, which is async-signal-safe.
-    fn stop_signal { mut stop: os::Stop, object: u64 } {
-        let one: u8 = 1
-        _ = stop_write{ &stop, fd = @as(i32, (object >> 32) - 1), buf = &one, count = 1 }
-    }
-
-    // ---- for os's sockets (std's net). macOS's socket and accept take no flags, so a socket
-    // is made to not block, to close on exec, and to raise no SIGPIPE by fcntl and setsockopt
-    // after it is made (prepare). A program that another thread forks in between, other than
-    // with proc's spawn, may get it: posix_spawn's POSIX_SPAWN_CLOEXEC_DEFAULT, which spawn
-    // sets, gives a child no descriptor it isn't given.
-
-    #c_symbol{ name = "__error" }
-    extern fn net_errno { mut net: os::Net } -> *mut i32
-    #c_symbol{ name = "accept" }
-    extern fn c_accept { mut net: os::Net, fd: i32, addr: ?*mut os::SockAddr, size: ?*mut u32 } -> i32
-    #c_symbol{ name = "fcntl" }
-    extern fn net_fcntl { mut net: os::Net, fd: i32, cmd: i32, arg: i64, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: i64 } -> i32
-
-    // IPv6's address family.
-    const AF_INET6: i32 = 30
-
-    // setsockopt's and getsockopt's: the socket's level and its options, SO_NOSIGPIPE among
-    // them; IPv6's IPV6_V6ONLY; TCP's idle time before keep-alive probes, which macOS names
-    // TCP_KEEPALIVE.
-    const SOL_SOCKET: i32 = 0xFFFF
-    const SO_REUSEADDR: i32 = 0x4
-    const SO_KEEPALIVE: i32 = 0x8
-    const SO_ERROR: i32 = 0x1007
-    const SO_NOSIGPIPE: i32 = 0x1022
-    const IPV6_V6ONLY: i32 = 27
-    const KEEPALIVE_IDLE: i32 = 0x10
-
-    // send's flags: none, since SO_NOSIGPIPE is set on each socket.
-    const MSG_NOSIGNAL: i32 = 0
-
-    // errno's for sockets.
-    const EINPROGRESS: i32 = 36
-    const ECONNREFUSED: i32 = 61
-    const ECONNRESET: i32 = 54
-    const ECONNABORTED: i32 = 53
-    const ENOTCONN: i32 = 57
-    const ENETDOWN: i32 = 50
-    const ENETUNREACH: i32 = 51
-    const EHOSTDOWN: i32 = 64
-    const EHOSTUNREACH: i32 = 65
-    const EADDRINUSE: i32 = 48
-    const EADDRNOTAVAIL: i32 = 49
-    const EAFNOSUPPORT: i32 = 47
-    const ENOBUFS: i32 = 55
-    const EMSGSIZE: i32 = 40
-    const ETIMEDOUT: i32 = 60
-
-    // A TCP socket of `family` that doesn't block, that exec closes, and that raises no
-    // SIGPIPE; -1 and errno if the system won't make one.
-    fn make_socket { mut net: os::Net, family: i32 } -> i32 {
-        let fd = os::c_socket{ &net, domain = family, kind = os::SOCK_STREAM, protocol = 0 }
-        if fd < 0 { return -1 }
-        return prepare{ &net, fd }
-    }
-
-    // A connection that listener fd has, as make_socket makes a socket; -1 and errno without one.
-    fn accept_socket { mut net: os::Net, fd: i32 } -> i32 {
-        let s = c_accept{ &net, fd, addr = null, size = null }
-        if s < 0 { return -1 }
-        return prepare{ &net, fd = s }
-    }
-
-    // fd made to not block, to close on exec and to raise no SIGPIPE; or closed, and -1 and
-    // errno, if it can't be.
-    fn prepare { mut net: os::Net, fd: i32 } -> i32 {
-        let one: i32 = 1
-        if net_fcntl{ &net, fd, cmd = os::F_SETFD, arg = os::FD_CLOEXEC, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = os::FD_CLOEXEC } < 0
-            or net_fcntl{ &net, fd, cmd = os::F_SETFL, arg = O_NONBLOCK, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = O_NONBLOCK } < 0
-            or os::setsockopt{ &net, fd, level = SOL_SOCKET, name = SO_NOSIGPIPE, value = &one, size = 4 } != 0 {
-            let e = net_errno{ &net }.*
-            _ = os::net_close_fd{ &net, fd }
-            net_errno{ &net }.* = e
-            return -1
+        // The null device, open to read and write, for a stream that Stdio::ignore; -1 and errno if
+        // it can't be opened.
+        fn open_null { mut proc: os::Proc } -> i32 {
+            let flags = os::O_RDWR | O_CLOEXEC
+            return proc_open{ &proc, path = "/dev/null", flags, mode = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = 0 }
         }
-        return fd
-    }
 
-    // macOS's accept passes on no error of the connection it took.
-    fn accept_again { code: i32 } -> bool {
-        return false
-    }
+        // Starts the program with posix_spawnp, which looks for `file` on PATH as execvp does, so
+        // `path` and `scratch` aren't needed here: fds[0], [1] and [2] become its standard input,
+        // output and error (os::INHERITED leaves one as this program's own, and os::CLOSED
+        // closed), in a process group of its own if `group`, in
+        // `dir` if it isn't null (addchdir_np, macOS 10.15 on). Returns its process id.
+        // `die_with_parent` can't be done on macOS, and is ignored.
+        fn spawn { mut proc: os::Proc, file: *u8, argv: *?*u8, envp: *?*u8, path: ?*u8, scratch: *mut u8, fds: *i32, dir: ?*u8, group: bool, die_with_parent: bool } -> proc::Error!i32 {
+            let mut actions = SpawnActions{ opaque = 0 }
+            let made = posix_spawn_file_actions_init{ &proc, &actions }
+            if made != 0 { return os::proc_failed{ code = made } }
+            defer _ = posix_spawn_file_actions_destroy{ &proc, &actions }
+            let mut attr = SpawnAttr{ opaque = 0 }
+            let set = posix_spawnattr_init{ &proc, &attr }
+            if set != 0 { return os::proc_failed{ code = set } }
+            defer _ = posix_spawnattr_destroy{ &proc, &attr }
+            let flags = if group { POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP } else { POSIX_SPAWN_CLOEXEC_DEFAULT }
+            let mut e = posix_spawnattr_setflags{ &proc, &attr, flags }
+            if e == 0 and group { e = posix_spawnattr_setpgroup{ &proc, &attr, group = 0 } }
+            // With POSIX_SPAWN_CLOEXEC_DEFAULT the child's streams too are only those named here:
+            // its own, inherited, or another put in place. One that this program hasn't open isn't
+            // named, so the child hasn't it either: addinherit_np would fail on it.
+            let mut k: usize = 0
+            while e == 0 and k < 3 {
+                let fd = (fds + k).*
+                let to = @as(i32, k)
+                if fd == os::INHERITED or fd == to {
+                    e = posix_spawn_file_actions_addinherit_np{ &proc, &actions, fd = to }
+                } else if fd >= 0 {
+                    e = posix_spawn_file_actions_adddup2{ &proc, &actions, fd, to }
+                }
+                k = k + 1
+            }
+            if e == 0 {
+                if let d = dir { e = posix_spawn_file_actions_addchdir_np{ &proc, &actions, path = d } }
+            }
+            if e != 0 { return os::proc_failed{ code = e } }
+            let mut pid: i32 = 0
+            let r = posix_spawnp{ &proc, &pid, file, actions = &actions, attr = &attr, argv, envp }
+            if r != 0 { return os::proc_failed{ code = r } }
+            return pid
+        }
 
-    // A sockaddr's length, sin_len, and its family, sa_family_t, a byte each at its start.
-    fn put_family { b: []mut u8, family: i32, size: u8 } {
-        b[0] = size
-        b[1] = @trunc(u8, family)
-    }
+        // Waits for process pid to end, for at most `nanoseconds` (0 looks without waiting):
+        // whether it did, without reaping it. A kqueue waits for its NOTE_EXIT, rather than the
+        // program looking again and again, a day at most at a time, since kevent refuses a timeout
+        // too far off. macOS says ESRCH for a process that ended already, which then needs no
+        // waiting.
+        //
+        // With a task's cancel object (os::TIMED_OUT, EXITED, STOPPED) the kqueue watches its pipe's
+        // read end too.
+        fn await_exit { mut proc: os::Proc, pid: i32, nanoseconds: u64, cancel: u64 } -> proc::Error!u8 {
+            let kq = kqueue{ &proc }
+            if kq < 0 { return os::proc_failed{ code = proc_errno{ &proc }.* } }
+            defer _ = os::close_fd{ &proc, fd = kq }
+            let change = Kevent{ ident = @as(u64, pid), filter = EVFILT_PROC, flags = EV_ADD | EV_ONESHOT, fflags = NOTE_EXIT, data = 0, udata = 0 }
+            let now = os::Timespec{ sec = 0, nsec = 0 }
+            if kevent{ &proc, kq, changes = &change, count = 1, events = null, capacity = 0, timeout = &now } < 0 {
+                let e = proc_errno{ &proc }.*
+                if e == os::ESRCH { return os::EXITED }
+                return os::proc_failed{ code = e }
+            }
+            if cancel != 0 {
+                let watch = Kevent{ ident = cancel, filter = EVFILT_READ, flags = EV_ADD, fflags = 0, data = 0, udata = 0 }
+                if kevent{ &proc, kq, changes = &watch, count = 1, events = null, capacity = 0, timeout = &now } < 0 { return os::proc_failed{ code = proc_errno{ &proc }.* } }
+            }
+            let deadline = os::deadline{ &proc, nanoseconds }
+            let mut event = Kevent{ ident = 0, filter = 0, flags = 0, fflags = 0, data = 0, udata = 0 }
+            while true {
+                let left = os::remaining{ &proc, deadline }
+                let wait = if left > DAY { DAY } else { left }
+                let t = os::Timespec{ sec = @as(i64, wait / 1000000000), nsec = @as(i64, wait % 1000000000) }
+                let r = kevent{ &proc, kq, changes = null, count = 0, events = &event, capacity = 1, timeout = &t }
+                if r > 0 { return if event.filter == EVFILT_READ { os::STOPPED } else { os::EXITED } }
+                if r < 0 {
+                    let e = proc_errno{ &proc }.*
+                    if e != os::EINTR { return os::proc_failed{ code = e } }
+                } else if left == 0 {
+                    return os::TIMED_OUT
+                }
+            }
+        }
 
-    fn family_of { b: []u8 } -> i32 {
-        return @as(i32, b[1])
+        // ---- tasks' cancel objects (os::event_make): a pipe, both ends non-blocking, read end + 1
+        // in the low half and write end + 1 in the high half, so that 0 is none
+
+        #c_symbol{ name = "pipe" }
+        extern fn event_pipe { mut threads: os::Threads, fds: *mut i32 } -> i32
+        #c_symbol{ name = "fcntl" }
+        extern fn event_fcntl { mut threads: os::Threads, fd: i32, cmd: i32, arg: i64, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: i64 } -> i32
+        #c_symbol{ name = "read" }
+        extern fn event_read { mut threads: os::Threads, fd: i32, buf: *mut u8, count: usize } -> i64
+        #c_symbol{ name = "write" }
+        extern fn event_write { mut threads: os::Threads, fd: i32, buf: *u8, count: usize } -> i64
+
+        // fcntl's command that sets a descriptor's status flags, and its flag for one that doesn't
+        // block; the error for one with nothing yet; a kqueue's filter for a readable descriptor.
+        const F_SETFL: i32 = 4
+        const O_NONBLOCK: i64 = 4
+        const EAGAIN: i32 = 35
+        const EVFILT_READ: i16 = -1
+
+        fn event_flags { mut threads: os::Threads, fd: i32 } -> bool {
+            if event_fcntl{ &threads, fd, cmd = os::F_SETFD, arg = os::FD_CLOEXEC, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = os::FD_CLOEXEC } < 0 { return false }
+            return event_fcntl{ &threads, fd, cmd = F_SETFL, arg = O_NONBLOCK, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = O_NONBLOCK } >= 0
+        }
+
+        fn event_make { mut threads: os::Threads } -> u64 {
+            let mut fds: [2]i32 = [0, 0]
+            if event_pipe{ &threads, fds = &fds[0] } != 0 { return 0 }
+            if not event_flags{ &threads, fd = fds[0] } or not event_flags{ &threads, fd = fds[1] } { return 0 }
+            return (@as(u64, fds[0]) + 1) | ((@as(u64, fds[1]) + 1) << 32)
+        }
+
+        fn event_signal { mut threads: os::Threads, event: u64 } {
+            let one: u8 = 1
+            _ = event_write{ &threads, fd = @as(i32, (event >> 32) - 1), buf = &one, count = 1 }
+        }
+
+        fn event_reset { mut threads: os::Threads, event: u64 } {
+            let mut buf: [64]u8
+            while event_read{ &threads, fd = @as(i32, (event & 0xFFFFFFFF) - 1), buf = &buf[0], count = 64 } > 0 {}
+        }
+
+        // ---- for os's stop (std's stop): the object a signal handler signals, a pipe numbered as
+        // a task's cancel object is (above); and sigaction, with macOS's struct sigaction, the same
+        // on arm64 and x86_64
+
+        #c_symbol{ name = "__error" }
+        extern fn stop_errno { mut stop: os::Stop } -> *mut i32
+        #c_symbol{ name = "pipe" }
+        extern fn stop_pipe { mut stop: os::Stop, fds: *mut i32 } -> i32
+        #c_symbol{ name = "fcntl" }
+        extern fn stop_fcntl { mut stop: os::Stop, fd: i32, cmd: i32, arg: i64, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: i64 } -> i32
+        #c_symbol{ name = "close" }
+        extern fn stop_close { mut stop: os::Stop, fd: i32 } -> i32
+        #c_symbol{ name = "write" }
+        extern fn stop_write { mut stop: os::Stop, fd: i32, buf: *u8, count: usize } -> i64
+        #c_symbol{ name = "sigaction" }
+        extern fn set_action { mut stop: os::Stop, signal: i32, action: *SigAction, old: ?*mut OldAction } -> i32
+        #c_symbol{ name = "sigaction" }
+        extern fn c_read_action { mut stop: os::Stop, signal: i32, action: ?*SigAction, old: *mut OldAction } -> i32
+
+        // struct sigaction: the handler, the signals blocked while it runs (sigset_t, 32 bits,
+        // signal N's at bit N - 1) and the flags. OldAction is the same, with the handler as bits,
+        // to tell SIG_IGN (1) apart.
+        struct SigAction { handler: ?extern fn{ signal: i32 }, mask: u32, flags: i32 }
+        struct OldAction { handler: u64, mask: u32, flags: i32 }
+
+        // sigaction's flag that restarts a call the handler interrupted.
+        const SA_RESTART: i32 = 0x0002
+
+        // The handler `handler`, or the default action for null, with SIGINT and SIGTERM blocked
+        // while it runs.
+        fn make_action { handler: ?extern fn{ signal: i32 } } -> SigAction {
+            let mask = (@as(u32, 1) << @as(u32, os::SIGINT - 1)) | (@as(u32, 1) << @as(u32, os::SIGTERM - 1))
+            return SigAction{ handler, mask, flags = SA_RESTART }
+        }
+
+        // What `signal` does now, into old: 0, or -1 and errno.
+        fn read_action { mut stop: os::Stop, signal: i32, mut old: OldAction } -> i32 {
+            return c_read_action{ &stop, signal, action = null, old = &old }
+        }
+
+        // Both ends close on exec, and the end the handler writes doesn't block.
+        fn stop_flags { mut stop: os::Stop, fd: i32 } -> bool {
+            if stop_fcntl{ &stop, fd, cmd = os::F_SETFD, arg = os::FD_CLOEXEC, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = os::FD_CLOEXEC } < 0 { return false }
+            return stop_fcntl{ &stop, fd, cmd = F_SETFL, arg = O_NONBLOCK, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = O_NONBLOCK } >= 0
+        }
+
+        // The pipe, or 0 with errno.
+        fn stop_make { mut stop: os::Stop } -> u64 {
+            let mut fds: [2]i32 = [0, 0]
+            if stop_pipe{ &stop, fds = &fds[0] } != 0 { return 0 }
+            if not stop_flags{ &stop, fd = fds[0] } or not stop_flags{ &stop, fd = fds[1] } {
+                let e = stop_errno{ &stop }.*
+                _ = stop_close{ &stop, fd = fds[0] }
+                _ = stop_close{ &stop, fd = fds[1] }
+                stop_errno{ &stop }.* = e
+                return 0
+            }
+            return (@as(u64, fds[0]) + 1) | ((@as(u64, fds[1]) + 1) << 32)
+        }
+
+        // Signals the object: write, which is async-signal-safe.
+        fn stop_signal { mut stop: os::Stop, object: u64 } {
+            let one: u8 = 1
+            _ = stop_write{ &stop, fd = @as(i32, (object >> 32) - 1), buf = &one, count = 1 }
+        }
+
+        // ---- for os's sockets (std's net). macOS's socket and accept take no flags, so a socket
+        // is made to not block, to close on exec, and to raise no SIGPIPE by fcntl and setsockopt
+        // after it is made (prepare). A program that another thread forks in between, other than
+        // with proc's spawn, may get it: posix_spawn's POSIX_SPAWN_CLOEXEC_DEFAULT, which spawn
+        // sets, gives a child no descriptor it isn't given.
+
+        #c_symbol{ name = "__error" }
+        extern fn net_errno { mut net: os::Net } -> *mut i32
+        #c_symbol{ name = "accept" }
+        extern fn c_accept { mut net: os::Net, fd: i32, addr: ?*mut os::SockAddr, size: ?*mut u32 } -> i32
+        #c_symbol{ name = "fcntl" }
+        extern fn net_fcntl { mut net: os::Net, fd: i32, cmd: i32, arg: i64, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: i64 } -> i32
+
+        // IPv6's address family.
+        const AF_INET6: i32 = 30
+
+        // setsockopt's and getsockopt's: the socket's level and its options, SO_NOSIGPIPE among
+        // them; IPv6's IPV6_V6ONLY; TCP's idle time before keep-alive probes, which macOS names
+        // TCP_KEEPALIVE.
+        const SOL_SOCKET: i32 = 0xFFFF
+        const SO_REUSEADDR: i32 = 0x4
+        const SO_KEEPALIVE: i32 = 0x8
+        const SO_ERROR: i32 = 0x1007
+        const SO_NOSIGPIPE: i32 = 0x1022
+        const IPV6_V6ONLY: i32 = 27
+        const KEEPALIVE_IDLE: i32 = 0x10
+
+        // send's flags: none, since SO_NOSIGPIPE is set on each socket.
+        const MSG_NOSIGNAL: i32 = 0
+
+        // errno's for sockets.
+        const EINPROGRESS: i32 = 36
+        const ECONNREFUSED: i32 = 61
+        const ECONNRESET: i32 = 54
+        const ECONNABORTED: i32 = 53
+        const ENOTCONN: i32 = 57
+        const ENETDOWN: i32 = 50
+        const ENETUNREACH: i32 = 51
+        const EHOSTDOWN: i32 = 64
+        const EHOSTUNREACH: i32 = 65
+        const EADDRINUSE: i32 = 48
+        const EADDRNOTAVAIL: i32 = 49
+        const EAFNOSUPPORT: i32 = 47
+        const ENOBUFS: i32 = 55
+        const EMSGSIZE: i32 = 40
+        const ETIMEDOUT: i32 = 60
+
+        // A TCP socket of `family` that doesn't block, that exec closes, and that raises no
+        // SIGPIPE; -1 and errno if the system won't make one.
+        fn make_socket { mut net: os::Net, family: i32 } -> i32 {
+            let fd = os::c_socket{ &net, domain = family, kind = os::SOCK_STREAM, protocol = 0 }
+            if fd < 0 { return -1 }
+            return prepare{ &net, fd }
+        }
+
+        // A connection that listener fd has, as make_socket makes a socket; -1 and errno without one.
+        fn accept_socket { mut net: os::Net, fd: i32 } -> i32 {
+            let s = c_accept{ &net, fd, addr = null, size = null }
+            if s < 0 { return -1 }
+            return prepare{ &net, fd = s }
+        }
+
+        // fd made to not block, to close on exec and to raise no SIGPIPE; or closed, and -1 and
+        // errno, if it can't be.
+        fn prepare { mut net: os::Net, fd: i32 } -> i32 {
+            let one: i32 = 1
+            if net_fcntl{ &net, fd, cmd = os::F_SETFD, arg = os::FD_CLOEXEC, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = os::FD_CLOEXEC } < 0
+                or net_fcntl{ &net, fd, cmd = os::F_SETFL, arg = O_NONBLOCK, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = O_NONBLOCK } < 0
+                or os::setsockopt{ &net, fd, level = SOL_SOCKET, name = SO_NOSIGPIPE, value = &one, size = 4 } != 0 {
+                let e = net_errno{ &net }.*
+                _ = os::net_close_fd{ &net, fd }
+                net_errno{ &net }.* = e
+                return -1
+            }
+            return fd
+        }
+
+        // macOS's accept passes on no error of the connection it took.
+        fn accept_again { code: i32 } -> bool {
+            return false
+        }
+
+        // A sockaddr's length, sin_len, and its family, sa_family_t, a byte each at its start.
+        fn put_family { b: []mut u8, family: i32, size: u8 } {
+            b[0] = size
+            b[1] = @trunc(u8, family)
+        }
+
+        fn family_of { b: []u8 } -> i32 {
+            return @as(i32, b[1])
+        }
     }
 }

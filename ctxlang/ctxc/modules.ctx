@@ -7,6 +7,8 @@
 //   let mods = modules::find{ &io, &fs, &heap, &diags, files, own, places, os } ifnull { return 1 }
 //   let mut c = check::new{ files, modules = mods, std_files = own, &heap, &diags }
 
+use std::{Fs, Io, arena, build, list, map, slice, utf8}
+
 namespace modules {
     type Heap = arena::Arena
 
@@ -148,7 +150,9 @@ namespace modules {
 
     // Writes a line for each declaration of `name` in c's program: `a::b::f`, or any name in
     // any namespace without `::`. Each says where it is, what it is, its module, where it is
-    // visible, and the api.ctx that declares or restates it. Returns how many.
+    // visible, the api.ctx that declares or restates it, and each file that names it through a
+    // `use` (spec §10, `use`). Then a line for each `use` that gives a file `name`, or whose
+    // path is `name`: what it gives, to that file alone. Returns how many lines.
     fn where { mut out: utf8::Builder(Heap), c: check::Checker, name: []u8 } -> usize {
         let qualified = contains{ s = name, part = "::" }
         let mut n: usize = 0
@@ -172,9 +176,45 @@ namespace modules {
                 let r = check::get_decl{ c, d = a }
                 if r.api == this { try! @fmt(&out, "; restated in {}", s{ b = place_of{ c, at = r.name.span } }) }
             }
+            for u in list::items{ list = c.use_names } {
+                if gives{ e = u.paths, d = this } or gives{ e = u.values, d = this } {
+                    try! @fmt(&out, "; named `{}` in {} through `use {}`", s{ b = u.name }, s{ b = place_of{ c, at = u.at } }, s{ b = u.path })
+                }
+            }
+            try! utf8::push{ b = &out, s = "\n" }
+        }
+        for u in list::items{ list = c.use_names } {
+            if u.paths == null and u.values == null { continue }
+            let same = if qualified { slice::eq_bytes{ a = u.path, b = name } } else { slice::eq_bytes{ a = u.name, b = name } }
+            if not same { continue }
+            n = n + 1
+            try! @fmt(&out, "{}: use {}", s{ b = place_of{ c, at = u.at } }, s{ b = u.path })
+            if u.alias { try! @fmt(&out, " as {}", s{ b = u.name }) }
+            try! @fmt(&out, "; gives `{}` to this file alone, for ", s{ b = u.name })
+            let mut both = false
+            for e in [u.paths, u.values] {
+                let x = e ifnull { continue }
+                if both { try! utf8::push{ b = &out, s = " and " } }
+                both = true
+                match x {
+                    space{ ns } => { try! @fmt(&out, "namespace {}", s{ b = check::get_space{ c, ns }.qual }) }
+                    decl{ i } => {
+                        let y = check::get_decl{ c, d = i }
+                        try! @fmt(&out, "{} {} ({})", s{ b = kind_word{ c, x = y } }, s{ b = y.qual }, s{ b = place_of{ c, at = y.name.span } })
+                    }
+                    else => {}
+                }
+            }
             try! utf8::push{ b = &out, s = "\n" }
         }
         return n
+    }
+
+    // Whether a `use`'s path or value e is declaration d.
+    fn gives { e: ?check::Entry, d: u32 } -> bool {
+        let x = e ifnull { return false }
+        if x is decl{ i } { return i == d }
+        return false
     }
 
     fn s { b: []u8 } -> utf8::String { return utf8::String{ bytes = b } }
@@ -246,6 +286,7 @@ namespace modules {
         }
         let ds = list::items{ list = order }
         count = ds.len
+        uses_for{ &out, c, ds }
         let mut done = map::new(u32, bool){ realloc = arena::alloc, heap = c.heap, hash = map::hash_u32, eq = map::eq_u32 }
         for first in ds {
             let ns = check::get_decl{ c, d = first }.ns
@@ -266,6 +307,60 @@ namespace modules {
                 try! utf8::push{ b = &out, s = "}\n" }
             }
         }
+    }
+
+    // The `use`s the api.ctx needs (spec §10, `use`): of each name the text it takes of
+    // declarations ds names alone, the `use` its own file named it through; then a blank line.
+    // Nothing if it needs none.
+    fn uses_for { mut out: utf8::Builder(Heap), c: check::Checker, ds: []u32 } {
+        let mut ks = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let traces = list::items{ list = c.traces }
+        for d in ds {
+            for w in written{ c, d } {
+                for t in traces {
+                    if t.file != w.file or t.at < w.start or t.at >= w.end { continue }
+                    let mut had = false
+                    for k in list::items{ list = ks } { if k == t.k { had = true } }
+                    if not had { try! list::push{ list = &ks, item = t.k } }
+                }
+            }
+        }
+        if ks.len == 0 { return }
+        for k in list::items{ list = ks } {
+            let u = list::items{ list = c.use_names }[k]
+            try! @fmt(&out, "use {}", s{ b = u.path })
+            if u.alias { try! @fmt(&out, " as {}", s{ b = u.name }) }
+            try! utf8::push{ b = &out, s = "\n" }
+        }
+        try! utf8::push{ b = &out, s = "\n" }
+    }
+
+    // The text of declaration d that its api.ctx takes (declaration): a fn's signature and
+    // `#write` or `#convert`, a capability with statics or C variables its fields, or else
+    // the whole of it.
+    fn written { c: check::Checker, d: u32 } -> []source::Span {
+        let x = check::get_decl{ c, d }
+        let mut out = list::new(source::Span){ realloc = arena::alloc, heap = c.heap }
+        let mut stays = false
+        match x.syn.k {
+            func{ external } => { stays = not external }
+            cap{ fields } => { if let fs = fields { for g in fs { if g.stat or g.external { stays = true } } } }
+            else => {}
+        }
+        if not stays {
+            try! list::push{ list = &out, item = extent{ c, d } }
+            return list::items{ list = out }
+        }
+        for a in x.syn.attrs { if is_hook{ c, a, ns = x.ns } { try! list::push{ list = &out, item = a.span } } }
+        match x.syn.k {
+            func{ body } => { try! list::push{ list = &out, item = source::Span{ file = x.syn.span.file, start = x.syn.span.start, end = body.span.start } } }
+            cap{ fields, includes } => {
+                for inc in includes { try! list::push{ list = &out, item = inc.span } }
+                if let fs = fields { for g in fs { if not g.stat and not g.external { try! list::push{ list = &out, item = g.span } } } }
+            }
+            else => {}
+        }
+        return list::items{ list = out }
     }
 
     // Adds declaration d to want, if it is a declaration of the folder's files (not of an

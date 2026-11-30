@@ -1,6 +1,9 @@
 // Creatures moving on the walkmesh (docs/re/movement.md 3, 5): server-side moves along a path
 // (MOVETOPOINT and the approaches), placing objects on the floor, and the trigger bookkeeping
 // every move does (which volumes a creature left or entered).
+
+use std::{heap, list, math as libm}
+
 namespace movement {
     // A move gives up after this many blocked steps in a row (movement.md 3.4).
     const GIVE_UP: u32 = 6
@@ -196,7 +199,7 @@ namespace movement {
             let brake = 0.5 * rate
             let mut f: f32 = 1.0
             if left < brake {
-                f = if left / brake < 0.01 { 0.1 } else { math::sqrtf{ x = math::max{ a = left, b = 0.0 } / brake } }
+                f = if left / brake < 0.01 { 0.1 } else { libm::sqrtf{ x = math::max{ a = left, b = 0.0 } / brake } }
                 f = f - dt_ms / 1000.0
             }
             if c.speed_factor < 1.0 { f = math::min{ a = f, b = c.speed_factor + dt_ms / 1000.0 } }
@@ -473,7 +476,7 @@ namespace movement {
     fn distance_2d { a: math::Vec3, b: math::Vec3 } -> f32 {
         let dx = a.x - b.x
         let dy = a.y - b.y
-        return math::sqrtf{ x = dx * dx + dy * dy }
+        return libm::sqrtf{ x = dx * dx + dy * dy }
     }
 
     // What is left of a path from `from`: to its next point, then point to point.

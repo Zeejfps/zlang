@@ -1,4 +1,6 @@
 
+use std::{Io, io, utf8}
+
 union Kind { a, b, c }
 fn name { k: Kind, other: utf8::String } -> utf8::String {
     let s = match k {

@@ -1,6 +1,9 @@
 // The feats list as the original draws it (ftchrgen's LB_FEATS, docs/re/chargen.md H): one row per
 // progression chain, each a row of up to three icon cells (gui cells.ctx). Shared by character
 // generation's feats step, level-up's and the in-game abilities screen's Feats tab.
+
+use std::Fs
+
 namespace chargen {
     const MAX_FEAT_CHAINS: usize = 96
     const MAX_SORTED: usize = 512

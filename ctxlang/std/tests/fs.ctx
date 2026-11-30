@@ -1,6 +1,8 @@
 // Tests of std's fs on a file kept beside this one, words.txt, which `test::dir` finds
 // wherever the tests are run from (spec §20, rule 12).
 
+use std::{Fs, Mem, Test, alloc, arena, fs, mem, test, utf8}
+
 namespace fs_tests {
     #test
     fn reads_a_file_beside_the_test { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {

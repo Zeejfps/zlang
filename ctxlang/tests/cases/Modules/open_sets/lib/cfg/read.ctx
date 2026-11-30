@@ -1,3 +1,5 @@
+use std::{Fs, arena, fs}
+
 namespace cfg {
     fn read { mut fs: Fs, mut heap: arena::Arena, path: []u8 } -> !u32 {
         let text = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path }

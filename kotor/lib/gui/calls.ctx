@@ -1,5 +1,8 @@
 // What panel owners call: find a control by tag, set its text, state and value, fill list boxes,
 // the GUI's sounds and cursors, tooltips (docs/design/gui.md).
+
+use std::{Fs, alloc, heap, list, slice}
+
 namespace gui {
     // ---- cursors: the pictures the install has (gui_mp_<stem>u / d / dp); `d` is the look while
     // the left button is down. Ids are indices into CURSOR_STEMS.

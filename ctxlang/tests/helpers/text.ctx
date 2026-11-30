@@ -27,6 +27,8 @@
 //
 // Exit code 64 for arguments it doesn't know, 65 for a file it can't read.
 
+use std::{Args, Fs, Io, Mem, Proc, arena, fs, mem, proc, slice}
+
 type Heap = arena::Arena
 
 fn main { mut io: Io, mut fs: Fs, mut proc: Proc, mut mem: Mem, args: Args } -> i32 {

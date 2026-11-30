@@ -19,6 +19,9 @@
 // A frame may also hold passes of the ui library's staged instances (add_staged; ui/PLAN.md section 8.1), which a
 // backend draws with that library's shaders. So a program that adds this directory adds ui/core and ui/stage too, and
 // one with lib/render_gl adds ui/gl/glsl, where those shaders' text is.
+
+use std::{alloc, math as libm, slice}
+
 namespace render {
     // ---- handles to GPU resources, made by the gpu namespace. An id is never 0.
     struct Texture { id: u32 }
@@ -251,7 +254,7 @@ namespace render {
         let dst = into[start..start + src.len * 4]
         let mut i: usize = 0
         while i < src.len {
-            let bits = math::f32_to_bits{ x = src[i] }
+            let bits = libm::f32_to_bits{ x = src[i] }
             dst[i * 4] = @trunc(u8, bits)
             dst[i * 4 + 1] = @trunc(u8, bits >> 8)
             dst[i * 4 + 2] = @trunc(u8, bits >> 16)

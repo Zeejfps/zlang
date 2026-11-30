@@ -15,6 +15,8 @@
 // base instance gives the same pixels. Where SDL opens no window with an OpenGL context, the
 // test is skipped, with the reason.
 
+use std::{Fs, Io, Mem, Proc, Test, alloc, arena, c, fs, io, math as libm, proc, slice, test, utf8}
+
 const WIDTH: f32 = 480.0
 const HEIGHT: f32 = 408.0
 
@@ -266,8 +268,8 @@ fn build_conformance { mut list: ui::DrawList, images: Images, s: f32 } {
         let mut k: usize = 0
         while k < 8 {
             let a = degrees[k] * 0.017453292
-            let cs = ui::cos_f32{ x = a }
-            let sn = ui::sin_f32{ x = a }
+            let cs = libm::cosf{ x = a }
+            let sn = libm::sinf{ x = a }
             add_stroke{ &list, s, x0 = cx + cs * 9.0, y0 = cy - sn * 9.0, x1 = cx + cs * 24.0, y1 = cy - sn * 24.0,
                 width = 5.0, color, cap = kind, clip = 0 }
             k = k + 1
@@ -387,8 +389,8 @@ fn shoot {
 
 // The pixel at logical (x, y) of a shot at `scale`, against `want`, each channel within `slack`.
 fn check_pixel { mut io: Io, mut t: Test, shot: Shot, scale: f32, x: f32, y: f32, want: ui::Color, slack: u8, what: strlit } {
-    let px = @as(usize, ui::floor_f32{ x = x * scale })
-    let py = @as(usize, ui::floor_f32{ x = y * scale })
+    let px = @as(usize, libm::floorf{ x = x * scale })
+    let py = @as(usize, libm::floorf{ x = y * scale })
     let at = (py * @as(usize, shot.width) + px) * 4
     let r = shot.pixels[at]
     let g = shot.pixels[at + 1]

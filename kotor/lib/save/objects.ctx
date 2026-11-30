@@ -4,6 +4,9 @@
 // lib/engine/templates.ctx reads them back (and reads the original's saves).
 //
 //   let s = try save::write_object{ &b, w = &w, owner = list, o, id = struct_id }
+
+use std::{alloc, arena, list, math as libm, slice}
+
 namespace save {
     type Builder = gffw::Builder(arena::Arena)
 
@@ -68,7 +71,7 @@ namespace save {
             try put_float{ &b, owner, label = "Y", v = o.position.y }
             try put_float{ &b, owner, label = "Z", v = o.position.z }
             // Bearing turns +Y onto the facing (gff-module.md).
-            return try put_float{ &b, owner, label = "Bearing", v = math::atan2f{ y = -o.orientation.x, x = o.orientation.y } }
+            return try put_float{ &b, owner, label = "Bearing", v = libm::atan2f{ y = -o.orientation.x, x = o.orientation.y } }
         }
         try put_float{ &b, owner, label = "XPosition", v = o.position.x }
         try put_float{ &b, owner, label = "YPosition", v = o.position.y }

@@ -1,4 +1,6 @@
 
+use std::{Args, Fs, Io, alloc, arena, fs, io, utf8}
+
 fn show { mut io: Io, e: error } {
     let code = match e {
         fs::not_found => { 1 } fs::permission_denied => { 2 } fs::is_directory => { 3 } fs::exists => { 4 }

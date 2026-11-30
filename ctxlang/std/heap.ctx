@@ -30,123 +30,125 @@
 // the same way, since the counting is here: its heap_free gives no memory back, but a freed
 // block still leaves the counts.
 
-namespace heap {
-    struct Heap { mem: Mem }
+namespace std {
+    namespace heap {
+        struct Heap { mem: Mem }
 
-    // The heap's counters (spec §15, rule 13), which std's Mem includes: one set for the program,
-    // updated by every Heap on every thread. Relaxed atomics are enough: each counter is one
-    // atomic variable whose read-modify-writes are never lost whatever their order, and nothing
-    // else is published through them, so no ordering with other memory is needed. A reader that
-    // wants other threads' work counted waits for it by other means (a join, a mutex), which
-    // orders it.
-    capability State {
-        static heap_bytes: usize,               // bytes live: the sizes asked for and not freed
-        static heap_blocks: usize,              // blocks live
-        static heap_peak: usize,                // the most heap_bytes has been
-    }
-
-    // What count_live reads: bytes and blocks live now, and the most bytes there have been.
-    struct Live { bytes: usize, blocks: usize, peak: usize }
-
-    // The process-wide counts of every Heap's blocks (above). Each is read alone, so while
-    // other threads allocate the three may be from slightly different moments.
-    fn count_live { mem: Mem } -> Live {
-        return Live{
-            bytes = @atomic_load_relaxed(&mem.heap_bytes),
-            blocks = @atomic_load_relaxed(&mem.heap_blocks),
-            peak = @atomic_load_relaxed(&mem.heap_peak),
+        // The heap's counters (spec §15, rule 13), which std's Mem includes: one set for the program,
+        // updated by every Heap on every thread. Relaxed atomics are enough: each counter is one
+        // atomic variable whose read-modify-writes are never lost whatever their order, and nothing
+        // else is published through them, so no ordering with other memory is needed. A reader that
+        // wants other threads' work counted waits for it by other means (a join, a mutex), which
+        // orders it.
+        capability State {
+            static heap_bytes: usize,               // bytes live: the sizes asked for and not freed
+            static heap_blocks: usize,              // blocks live
+            static heap_peak: usize,                // the most heap_bytes has been
         }
-    }
 
-    // The alignment every block of the platform's heap has: malloc's and HeapAlloc's on 64-bit
-    // platforms (MEMORY_ALLOCATION_ALIGNMENT on Windows).
-    const ALIGN: usize = 16
+        // What count_live reads: bytes and blocks live now, and the most bytes there have been.
+        struct Live { bytes: usize, blocks: usize, peak: usize }
 
-    // The most bytes one block may have: the largest object C allows, PTRDIFF_MAX. A request
-    // for more, as a count of elements that wrapped around would be, returns null at once.
-    const MAX_SIZE: usize = 9223372036854775807
+        // The process-wide counts of every Heap's blocks (above). Each is read alone, so while
+        // other threads allocate the three may be from slightly different moments.
+        fn count_live { mem: Mem } -> Live {
+            return Live{
+                bytes = @atomic_load_relaxed(&mem.heap_bytes),
+                blocks = @atomic_load_relaxed(&mem.heap_blocks),
+                peak = @atomic_load_relaxed(&mem.heap_peak),
+            }
+        }
 
-    fn new { mut mem: Mem } -> Heap {
-        return Heap{ mem }
-    }
+        // The alignment every block of the platform's heap has: malloc's and HeapAlloc's on 64-bit
+        // platforms (MEMORY_ALLOCATION_ALIGNMENT on Windows).
+        const ALIGN: usize = 16
 
-    // Has type alloc::Fn(Heap). `mem` must be empty or a block a Heap gave out, at the length it
-    // was given out with, and `align` the one it was given out with. Null, with `mem` as it was,
-    // if the platform's heap has no room, if `new` is more than MAX_SIZE, or if `align` isn't a
-    // power of two or the room an alignment above 16 needs doesn't fit in a usize.
-    fn alloc { mut heap: Heap, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
-        if align == 0 or align & (align - 1) != 0 { return null }
-        if new == 0 {
+        // The most bytes one block may have: the largest object C allows, PTRDIFF_MAX. A request
+        // for more, as a count of elements that wrapped around would be, returns null at once.
+        const MAX_SIZE: usize = 9223372036854775807
+
+        fn new { mut mem: Mem } -> Heap {
+            return Heap{ mem }
+        }
+
+        // Has type alloc::Fn(Heap). `mem` must be empty or a block a Heap gave out, at the length it
+        // was given out with, and `align` the one it was given out with. Null, with `mem` as it was,
+        // if the platform's heap has no room, if `new` is more than MAX_SIZE, or if `align` isn't a
+        // power of two or the room an alignment above 16 needs doesn't fit in a usize.
+        fn alloc { mut heap: Heap, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
+            if align == 0 or align & (align - 1) != 0 { return null }
+            if new == 0 {
+                if mem.len > 0 {
+                    free_block{ &heap, mem, align }
+                    count{ &heap, old = mem.len, new = 0 }
+                }
+                return slice::empty(u8){}
+            }
+            if new > MAX_SIZE { return null }
+            if align <= ALIGN {
+                if mem.len == 0 {
+                    let p = os::heap_allocate{ mem = &heap.mem, size = new } ifnull { return null }
+                    count{ &heap, old = 0, new }
+                    return @slice(p, new)
+                }
+                let q = os::heap_resize{ mem = &heap.mem, p = mem.ptr, old = mem.len, size = new } ifnull { return null }
+                count{ &heap, old = mem.len, new }
+                return @slice(q, new)
+            }
+            // Over-aligned: a new block, what is kept copied into it, and the old one freed.
+            let out = allocate_aligned{ &heap, size = new, align } ifnull { return null }
             if mem.len > 0 {
+                let kept = @min(mem.len, new)
+                slice::copy(u8){ dst = out[..kept], src = mem[..kept] }
                 free_block{ &heap, mem, align }
-                count{ &heap, old = mem.len, new = 0 }
             }
-            return slice::empty(u8){}
-        }
-        if new > MAX_SIZE { return null }
-        if align <= ALIGN {
-            if mem.len == 0 {
-                let p = os::heap_allocate{ mem = &heap.mem, size = new } ifnull { return null }
-                count{ &heap, old = 0, new }
-                return @slice(p, new)
-            }
-            let q = os::heap_resize{ mem = &heap.mem, p = mem.ptr, old = mem.len, size = new } ifnull { return null }
             count{ &heap, old = mem.len, new }
-            return @slice(q, new)
+            return out
         }
-        // Over-aligned: a new block, what is kept copied into it, and the old one freed.
-        let out = allocate_aligned{ &heap, size = new, align } ifnull { return null }
-        if mem.len > 0 {
-            let kept = @min(mem.len, new)
-            slice::copy(u8){ dst = out[..kept], src = mem[..kept] }
-            free_block{ &heap, mem, align }
-        }
-        count{ &heap, old = mem.len, new }
-        return out
-    }
 
-    // Counts a block of `old` bytes becoming `new` bytes: 0 for `old` is one made, 0 for `new`
-    // one freed. The peak is raised to what this add made heap_bytes, a value it really had.
-    fn count { mut heap: Heap, old: usize, new: usize } {
-        if old == 0 { _ = @atomic_add_relaxed(&heap.mem.heap_blocks, 1) }
-        if new == 0 { _ = @atomic_subtract_relaxed(&heap.mem.heap_blocks, 1) }
-        if new <= old {
-            _ = @atomic_subtract_relaxed(&heap.mem.heap_bytes, old - new)
-            return
+        // Counts a block of `old` bytes becoming `new` bytes: 0 for `old` is one made, 0 for `new`
+        // one freed. The peak is raised to what this add made heap_bytes, a value it really had.
+        fn count { mut heap: Heap, old: usize, new: usize } {
+            if old == 0 { _ = @atomic_add_relaxed(&heap.mem.heap_blocks, 1) }
+            if new == 0 { _ = @atomic_subtract_relaxed(&heap.mem.heap_blocks, 1) }
+            if new <= old {
+                _ = @atomic_subtract_relaxed(&heap.mem.heap_bytes, old - new)
+                return
+            }
+            let now = @atomic_add_relaxed(&heap.mem.heap_bytes, new - old) + (new - old)
+            let mut peak = @atomic_load_relaxed(&heap.mem.heap_peak)
+            while now > peak {
+                peak = @atomic_compare_exchange_relaxed(&heap.mem.heap_peak, peak, now) ifnull { return }
+            }
         }
-        let now = @atomic_add_relaxed(&heap.mem.heap_bytes, new - old) + (new - old)
-        let mut peak = @atomic_load_relaxed(&heap.mem.heap_peak)
-        while now > peak {
-            peak = @atomic_compare_exchange_relaxed(&heap.mem.heap_peak, peak, now) ifnull { return }
+
+        // `size` bytes aligned to `align`, more than ALIGN: in a block of the platform's of
+        // size + align bytes, at the first multiple of `align` past its start. The block's start is
+        // a multiple of 16 and `align` of 32 at least, so that is 16 to `align` bytes in, and the
+        // block's address goes in the 8 bytes just before it.
+        fn allocate_aligned { mut heap: Heap, size: usize, align: usize } -> ?alloc::Bytes {
+            if size > MAX_SIZE - align { return null }
+            let block = os::heap_allocate{ mem = &heap.mem, size = size + align } ifnull { return null }
+            let start = @addr(block)
+            let skip = ((start | (align - 1)) + 1) - start
+            @cast(*mut *mut u8, block + (skip - 8)).* = block
+            return @slice(block + skip, size)
         }
-    }
 
-    // `size` bytes aligned to `align`, more than ALIGN: in a block of the platform's of
-    // size + align bytes, at the first multiple of `align` past its start. The block's start is
-    // a multiple of 16 and `align` of 32 at least, so that is 16 to `align` bytes in, and the
-    // block's address goes in the 8 bytes just before it.
-    fn allocate_aligned { mut heap: Heap, size: usize, align: usize } -> ?alloc::Bytes {
-        if size > MAX_SIZE - align { return null }
-        let block = os::heap_allocate{ mem = &heap.mem, size = size + align } ifnull { return null }
-        let start = @addr(block)
-        let skip = ((start | (align - 1)) + 1) - start
-        @cast(*mut *mut u8, block + (skip - 8)).* = block
-        return @slice(block + skip, size)
-    }
-
-    // Gives back block `mem`, which isn't empty, given out with `align`.
-    fn free_block { mut heap: Heap, mem: alloc::Bytes, align: usize } {
-        if align <= ALIGN {
-            os::heap_free{ mem = &heap.mem, p = mem.ptr }
-            return
+        // Gives back block `mem`, which isn't empty, given out with `align`.
+        fn free_block { mut heap: Heap, mem: alloc::Bytes, align: usize } {
+            if align <= ALIGN {
+                os::heap_free{ mem = &heap.mem, p = mem.ptr }
+                return
+            }
+            os::heap_free{ mem = &heap.mem, p = @cast(**mut u8, pointer_at{ address = @addr(mem.ptr) - 8 }).* }
         }
-        os::heap_free{ mem = &heap.mem, p = @cast(**mut u8, pointer_at{ address = @addr(mem.ptr) - 8 }).* }
-    }
 
-    // A pointer to `address`, for the 8 bytes before an over-aligned block, which `q + n` can't
-    // reach from the block: an address read back as the pointer it is.
-    fn pointer_at { address: usize } -> *mut u8 {
-        let a = address
-        return @cast(**mut u8, &a).*
+        // A pointer to `address`, for the 8 bytes before an over-aligned block, which `q + n` can't
+        // reach from the block: an address read back as the pointer it is.
+        fn pointer_at { address: usize } -> *mut u8 {
+            let a = address
+            return @cast(**mut u8, &a).*
+        }
     }
 }

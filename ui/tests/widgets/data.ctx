@@ -20,6 +20,8 @@
 // high with its arrow box 16 square 4 in, and a child is indented 20; a tab header is 28 high and
 // its label's width plus 12 at each end wide; a table cell is padded 4 at each end.
 
+use std::{Fs, Io, Mem, Test, arena, slice}
+
 #test
 fn draws_a_list_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }

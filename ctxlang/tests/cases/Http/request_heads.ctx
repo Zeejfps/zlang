@@ -3,6 +3,8 @@
 // line are skipped; values lose the spaces and tabs around them. A later HTTP/1.x is 1.1. A
 // head is null until its empty line has arrived.
 
+use std::{Io, http}
+
 fn show { mut io: Io, text: []u8 } {
     let mut fields: [8]http::Header
     let mut headers = fields[..]

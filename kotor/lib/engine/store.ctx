@@ -5,6 +5,9 @@
 //   store::open{ &w, store, markup = 0, markdown = 0 }       // OpenStore's bonuses
 //   let price = store::buy_price{ w = &w, store, item }
 //   match store::buy{ &w, store, item } { ... }
+
+use std::list
+
 namespace store {
     // The credits item's base item row is never stocked or priced, but a store may hold one.
     enum Sale: u8 { done, no_credits, gone }

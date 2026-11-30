@@ -4,6 +4,9 @@
 // (AddStatusSummaryEvent 0x0062eeb0). A quarter second after the game is back in the player's hands (no
 // conversation, menu, screen, fade or load), FlushStatusSummary (0x0062ef90) shows it as a pausing panel when
 // the "Status Summary" feedback option is on, or else only lights the HUD's notification icons.
+
+use std::{list, slice, utf8}
+
 namespace ingame {
     // The data's flags (the panel's +0x64).
     const SUM_PANEL: u32 = 0x1              // something for the panel

@@ -1,3 +1,5 @@
+use std::{Args, Clock, Fs, Io, Mem, alloc, clock, fs, heap, io, slice, utf8}
+
 // The glTF trial: loads the Blender sample, prints a summary, and checks the loader against the
 // values Blender wrote beside it (make_sample.py: SAMPLE.expected.json, Blender's own world
 // matrices and vertices; Blender is Z up like the engine, so they must match unconverted). Then

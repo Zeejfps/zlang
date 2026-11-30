@@ -1,3 +1,5 @@
+use std::utf8
+
 namespace w {
     struct C { p: *u8 }
     error bad{ n: i32, f: f32, t: utf8::String, b: bool, p: *u8 }

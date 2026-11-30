@@ -10,6 +10,9 @@
 // Everything a node points at (text, tags, quest tag) is a view into `bytes`, the file as read;
 // links and animation lists are two flat arrays the nodes slice, so a dialogue is a handful of
 // allocations in the session heap, all given back by `free`.
+
+use std::{alloc, heap, slice}
+
 namespace dlg {
     error no_such_dialog
     // A link past the end of the list it targets (LoadDialog fails the whole file on it).

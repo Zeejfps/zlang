@@ -8,6 +8,9 @@
 //
 // The world keeps the Physics capability it was made with, so the game calls phys with only the
 // world: `phys::step{ &w }`.
+
+use std::{alloc, heap, list, map, slice}
+
 namespace phys {
     // Permission to run physics. main receives it and hands it to new_world.
     capability Physics { ..b3::Box3d }

@@ -1,3 +1,5 @@
+use std::{Threads, task}
+
 // `from` names a `mut` field only of a fn, and only one of a loan holder type, whose tasks'
 // results the fn returns; such a fn is only called (§14, Escape check, rule 5).
 type Waits = fn{ mut threads: Threads, mut task: task::Task(!) } -> ! from task  //~ error at 76: `from task`: `task` is a `mut` field, whose argument is a place of the caller's; `from` names the read-only fields whose arguments the result may point into, or a fn's `mut` loan holder field whose tasks' results it returns

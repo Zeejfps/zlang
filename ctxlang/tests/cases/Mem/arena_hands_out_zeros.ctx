@@ -1,6 +1,8 @@
 // §11 Initialization: memory a program hasn't written is zero, even where the arena
 // handed it out before a reset or a restore, and past what a resize keeps.
 
+use std::{Io, Mem, alloc, arena, slice}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
 
     let mut buf: [256]u8

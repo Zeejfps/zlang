@@ -6,13 +6,13 @@
 //# stderr:
 //| {dir}/prog/b.ctx:3:1: error: expected an expression, found '}'
 //| {dir}/prog/b.ctx:5:15: error: unknown type or namespace `Queue`
-//| {dir}/prog/a.ctx:8:17: error: expected u8, got []u8
-//| {dir}/prog/a.ctx:9:14: error: P has no field `zz`
-//| {dir}/prog/a.ctx:11:5: error: a match on an integer needs an `else` arm
-//| {dir}/prog/a.ctx:12:5: error: unknown name `missing`
+//| {dir}/prog/a.ctx:10:17: error: expected u8, got []u8
+//| {dir}/prog/a.ctx:11:14: error: P has no field `zz`
+//| {dir}/prog/a.ctx:13:5: error: a match on an integer needs an `else` arm
+//| {dir}/prog/a.ctx:14:5: error: unknown name `missing`
 //| {dir}/prog/b.ctx:4:28: error: literal 999 does not fit in u8
-//| {dir}/prog/a.ctx:4:5: error: returned value holds the address of local `v`
-//|   {dir}/prog/a.ctx:3:5: note: `v` is declared here
+//| {dir}/prog/a.ctx:6:5: error: returned value holds the address of local `v`
+//|   {dir}/prog/a.ctx:5:5: note: `v` is declared here
 //| check: 8 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code
 //# missing {work:prog}
 
@@ -20,10 +20,10 @@
 //# $ ctxc check {dir}/prog/a.ctx
 //# exit: 1
 //# stderr:
-//| {dir}/prog/a.ctx:8:17: error: expected u8, got []u8
-//| {dir}/prog/a.ctx:9:14: error: P has no field `zz`
-//| {dir}/prog/a.ctx:11:5: error: a match on an integer needs an `else` arm
-//| {dir}/prog/a.ctx:12:5: error: unknown name `missing`
-//| {dir}/prog/a.ctx:4:5: error: returned value holds the address of local `v`
-//|   {dir}/prog/a.ctx:3:5: note: `v` is declared here
+//| {dir}/prog/a.ctx:10:17: error: expected u8, got []u8
+//| {dir}/prog/a.ctx:11:14: error: P has no field `zz`
+//| {dir}/prog/a.ctx:13:5: error: a match on an integer needs an `else` arm
+//| {dir}/prog/a.ctx:14:5: error: unknown name `missing`
+//| {dir}/prog/a.ctx:6:5: error: returned value holds the address of local `v`
+//|   {dir}/prog/a.ctx:5:5: note: `v` is declared here
 //| check: 5 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code

@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct Box { v: ?i32 }
 fn take { mut io: Io, v: ?i32 } -> Box {
     io::print_i64{ &io, n = v ifnull -1 }

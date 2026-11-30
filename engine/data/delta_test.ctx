@@ -1,3 +1,5 @@
+use std::{Mem, Test, arena, heap, list, utf8}
+
 namespace data_tests {
     const UNITS: []u8 =
         \\unit #2001 hero { hp = 10 max = 10 }

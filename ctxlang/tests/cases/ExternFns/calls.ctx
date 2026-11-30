@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct DivT { quot: i32, rem: i32 }
 
 #c_symbol{ name = "labs" }

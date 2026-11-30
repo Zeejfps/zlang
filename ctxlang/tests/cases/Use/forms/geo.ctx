@@ -1,0 +1,4 @@
+namespace geo {
+    type Width = i32
+    fn Width {} -> Width { return 4 }
+}

@@ -2,6 +2,9 @@
 // working directory (`test::dir`, spec section 20, rule 12). A package is a directory
 // `ui/tests/<name>/` whose test files are in it, so the repository's `ui/out` (which git ignores)
 // is `../../out` from there and the package's goldens are `golden/` in it.
+
+use std::{Test, slice, test}
+
 namespace ui_check {
     // The directory the pictures and scratch files of the tests go to, beside the test's file.
     const OUT_RELATIVE: []u8 = "../../out"

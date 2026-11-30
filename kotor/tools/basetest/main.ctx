@@ -1,6 +1,8 @@
 // basetest: checks of lib/base's data helpers (le, text, resref, ci, path, heap) on hand-made
 // inputs. Prints each failure and a count; exits 1 if any failed.
 
+use std::{Io, Mem, arena, heap, io, list, map, slice}
+
 struct Tally { run: u32, failed: u32 }
 
 fn main { mut io: Io, mut mem: Mem } -> i32 {

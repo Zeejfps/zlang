@@ -22,6 +22,8 @@
 // mapped while its face is alive, and is unmapped when it is released or the library closes. The
 // files these write go under ui/out.
 
+use std::{Fs, Io, Mem, Proc, Test, arena, fs, math as libm, target, test}
+
 const EPS: f32 = 0.001
 
 // A test that needs a font file this machine lacks is skipped with the reason, by
@@ -629,7 +631,7 @@ fn steps_carets_and_wraps_in_whole_pixels { mut t: Test, mut io: Io, mut fs: Fs,
         let box = ui::text::get_line_metrics{ cache = &m.cache, list = m.list, provider, font, size }
         let raw = provider.metrics{ state = provider.state, handle = face.id, pixels = ui::text::get_pixel_size{ size } }
         // a line's height is the face's rounded up, its ascent the face's to the nearest pixel
-        @expect(&t, @as(f32, box.height) >= raw.height - 0.001 and @as(f32, box.height) < raw.height + 1.0 and ui::abs_f32{ x = @as(f32, box.ascent) - raw.ascent } <= 0.5)
+        @expect(&t, @as(f32, box.height) >= raw.height - 0.001 and @as(f32, box.height) < raw.height + 1.0 and libm::fabsf{ x = @as(f32, box.ascent) - raw.ascent } <= 0.5)
     }
 }
 
@@ -898,7 +900,7 @@ fn retires_runs_from_a_full_run_cache { mut t: Test, mut io: Io, mut fs: Fs, mut
     let full_face = try add_latin{ &t, &fs, &proc, lib = &full }
     let full_provider = ui_fonts::get_provider{ lib = &full }
     let reference = sum_advances{ glyphs = shape{ provider = full_provider, face = full_face, pixels = 16, text = long, out = bigger[..] } }
-    if ui::abs_f32{ x = whole - reference } > 0.01 { m_ok = false }
+    if libm::fabsf{ x = whole - reference } > 0.01 { m_ok = false }
     if ui::text::measure_text{ &cache, list, provider, font = ui::Font{ index = 0 }, size = 16, text = long } != ui::text::ceil_width{ v = reference } { m_ok = false }
     _ = @fmt(&io, "a long text measured in pieces: {}, shaped whole: {}\n", write_number{ v = whole, _ }, write_number{ v = reference, _ })
     // the core shapes a text longer than its buffer in pieces, to the same width

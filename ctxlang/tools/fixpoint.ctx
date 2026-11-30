@@ -20,6 +20,8 @@
 // The files' names are relative to ctxlang/, as the bootstraps' positions name them, so this
 // runs from there.
 
+use std::{Args, Fs, Io, Mem, Proc, alloc, arena, build, fs, io, list, mem, proc, slice}
+
 type Heap = arena::Arena
 type Strs = list::List([]u8, Heap)
 

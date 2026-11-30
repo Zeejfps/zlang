@@ -1,6 +1,9 @@
 // What moves and what is drawn outside the panels: the letterbox bars, the dialogue fade layer and
 // the bark bubble, and the per-frame update of all of dlgpanel (docs/re/gui.md "Letterbox bars and
 // conversation fade" and "CSWGuiBarkBubble", docs/re/dialogue.md 9.6 and 10.1).
+
+use std::{Fs, list}
+
 namespace dlgpanel {
     const BAR_STEP_MAX: f32 = 0.5       // CSWGuiLetterbox::Render: a frame counts for at most this long
     const FADE_START: f32 = 0.1         // the fade's clock starts here (0x3dcccccd in StartFade)

@@ -1,6 +1,9 @@
 // ASCII case-insensitive comparison of bytes. The game compares resrefs, 2DA column names and
 // row labels, TXI and LYT keywords and file names this way (C's _stricmp): only A-Z and a-z fold,
 // every other byte compares as itself.
+
+use std::ascii
+
 namespace ci {
     fn eq { a: []u8, b: []u8 } -> bool {
         if a.len != b.len { return false }

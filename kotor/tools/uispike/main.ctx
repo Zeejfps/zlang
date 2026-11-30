@@ -25,6 +25,8 @@
 // render::Frame.dropped, a draw of an image the device does not have), GL failed, or the picture differs from
 // --against; 2 on bad options.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, mem, slice}
+
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 const STEP_DT: f32 = 0.0166667                  // a headless frame's time, demo_gl's
 

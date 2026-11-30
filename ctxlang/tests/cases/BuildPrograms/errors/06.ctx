@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 fn build { mut b: Build } { build::add_sources{ &b, exe = build::exe{ &b, name = "a", root = "." }, dir = "" } }
 
 //# interp: cannot run
@@ -5,7 +7,7 @@ fn build { mut b: Build } { build::add_sources{ &b, exe = build::exe{ &b, name =
 //| exe\t0\ta\t.
 //# panic: program: panic: build: empty directory
 //# path:
-//|   at rt::fail_with (std/rt.ctx:47:13)
-//|   at build::field (std/build.ctx:291:26)
-//|   at build::add_sources (std/build.ctx:96:14)
-//|   at build (06.ctx:1:47)
+//|   at std::rt::fail_with (std/rt.ctx:48:17)
+//|   at std::build::field (std/build.ctx:292:30)
+//|   at std::build::add_sources (std/build.ctx:97:18)
+//|   at build (06.ctx:3:47)

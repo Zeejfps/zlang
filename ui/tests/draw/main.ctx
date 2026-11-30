@@ -4,6 +4,8 @@
 //   kotor/tools/ctxc test ui/tests/draw -- --update-goldens   (after an intended change: rewrites the goldens)
 
 
+use std::{Fs, Io, Mem, Test, alloc, arena, math as libm, slice}
+
 fn make_rect { x: i32, y: i32, w: i32, h: i32 } -> ui::Rect {
     return ui::Rect{ x, y, w, h }
 }
@@ -354,14 +356,14 @@ fn converts_units_to_pixels_and_holds_them { mut t: Test } {
 #test
 fn calls_the_libm_functions { mut t: Test } {
     // floor_f32, ceil_f32 and round_f32
-    @expect(&t, ui::floor_f32{ x = -1.5 } == -2.0 and ui::ceil_f32{ x = 1.2 } == 2.0 and ui::round_f32{ x = 2.5 } == 3.0)
+    @expect(&t, libm::floorf{ x = -1.5 } == -2.0 and libm::ceilf{ x = 1.2 } == 2.0 and libm::roundf{ x = 2.5 } == 3.0)
     // sqrt_f32 and abs_f32
-    @expect(&t, ui::sqrt_f32{ x = 9.0 } == 3.0 and ui::abs_f32{ x = -2.0 } == 2.0)
+    @expect(&t, libm::sqrtf{ x = 9.0 } == 3.0 and libm::fabsf{ x = -2.0 } == 2.0)
     // sin_f32 and cos_f32
-    @expect(&t, ui::abs_f32{ x = ui::sin_f32{ x = 0.0 } } == 0.0 and ui::cos_f32{ x = 0.0 } == 1.0)
+    @expect(&t, libm::fabsf{ x = libm::sinf{ x = 0.0 } } == 0.0 and libm::cosf{ x = 0.0 } == 1.0)
     // pow_f32, mod_f32 and trunc_f32
-    @expect(&t, ui::pow_f32{ x = 2.0, y = 3.0 } == 8.0 and ui::mod_f32{ x = 7.0, y = 4.0 } == 3.0 and ui::trunc_f32{ x = -2.7 } == -2.0)
-    let angle = ui::atan2_f32{ y = 1.0, x = 1.0 }
+    @expect(&t, libm::powf{ x = 2.0, y = 3.0 } == 8.0 and libm::fmodf{ x = 7.0, y = 4.0 } == 3.0 and libm::truncf{ x = -2.7 } == -2.0)
+    let angle = libm::atan2f{ y = 1.0, x = 1.0 }
     // atan2_f32
     @expect(&t, angle > 0.785 and angle < 0.786)
 }

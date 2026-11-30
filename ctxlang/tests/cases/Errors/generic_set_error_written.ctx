@@ -1,5 +1,7 @@
 // An error of a generic set is written as any error is: by its own writer, per instance.
 
+use std::Io
+
 error a
 error b{ n: u64 }
 fn db {} -> error(b)!u64 { return b{ n = 7 } }

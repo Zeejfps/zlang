@@ -30,6 +30,9 @@
 // conversion is `ui::to_pixels`, which widgets and programs call for lengths of their own.
 // Drawing is pixels: the `paint_*` calls, `ui::draw`, and everything the core answers with
 // (`get_rect`, `measure_text`, the pointer, `Interaction.drag_x`, a node's rectangle).
+
+use std::{alloc, fmt, slice, utf8}
+
 namespace ui {
     // What the host says about a frame: the size of the surface in device pixels, how many device
     // pixels one logical unit is (a monitor's scale times the program's zoom; 1.5 on a 150 %

@@ -6,6 +6,9 @@
 //    when it is taller than the box, as the original's tall row does;
 //  - `add_wrapped`: a log line goes into as many rows as it needs, each holding the lines that fit,
 //    broken where the row would break them.
+
+use std::list
+
 namespace journal {
     // How a list box wraps: the font its rows use and the widths and heights of its text.
     struct Wrap {

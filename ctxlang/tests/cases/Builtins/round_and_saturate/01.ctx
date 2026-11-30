@@ -2,6 +2,8 @@
 // is), `@saturate` (toward zero, clamped to the type's range, NaN 0; an integer clamped)
 // and `@round_saturate` (both), with the same results while compiling and at run time.
 
+use std::{Io, math}
+
 // The same conversions run while compiling and at run time.
 const XS: [_]f64 = [0.0, -0.0, 0.4, 0.5, 0.6, 1.5, 2.5, -0.5, -1.5, -2.5, 126.5, 127.5, -128.5, -129.5, 254.5, 255.5, 32767.5, -32768.5, 1e10, -1e10, 4503599627370497.0, 9223372036854775807.0, -9223372036854775808.0, 1e30, -1e30, math::INF, -math::INF, math::NAN]
 const N: usize = 28

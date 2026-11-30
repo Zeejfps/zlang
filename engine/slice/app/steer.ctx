@@ -1,6 +1,9 @@
 // `goto` / `goto_pos`: walk the player with W (Shift if held) and the yaw, one tick at a time,
 // through real physics. Rays ahead find walls and the walk steers around them; where it makes no
 // progress it strafes out for a while; after the timeout the script fails, saying where it stuck.
+
+use std::{Io, math as libm}
+
 namespace app {
     // `goto`'s defaults.
     const GOTO_DISTANCE: f32 = 2.0
@@ -33,7 +36,7 @@ namespace app {
     // Whether the character can walk `reach` meters along `yaw` from `feet`: rays at knee height
     // (centre and both shoulders) and chest height meet nothing steeper than walkable.
     fn is_clear { mut sync: Sync, feet: world::Pos, yaw: f32, reach: f32 } -> bool {
-        let dir = math::Vec3{ x = math::cosf{ x = yaw }, y = math::sinf{ x = yaw }, z = 0.0 }
+        let dir = math::Vec3{ x = libm::cosf{ x = yaw }, y = libm::sinf{ x = yaw }, z = 0.0 }
         let side = math::Vec3{ x = -dir.y, y = dir.x, z = 0.0 }
         let offsets: [4]math::Vec3 = [
             math::Vec3{ x = 0.0, y = 0.0, z = 0.5 },
@@ -92,7 +95,7 @@ namespace app {
         }
         let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return fail_line{ &io, run, line = run.line, what = "goto: the player has no Player row" } }
         let d = world::delta_pos{ a = w.target, b = feet }
-        let desired = math::atan2f{ y = d.y, x = d.x }
+        let desired = libm::atan2f{ y = d.y, x = d.x }
         let heading = choose_heading{ &sync, feet, desired, dist, side = &w.side }
         let mut input = take_input{ &run, keys = run.keys, presses = Presses{ .. } }
         input.yaw_delta = game::wrap_angle{ a = heading - p.yaw }

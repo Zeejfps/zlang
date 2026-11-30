@@ -1,5 +1,7 @@
 // Every alternative binds the same names: on a union, and through a ?U.
 
+use std::{Io, io}
+
 union Conv { none, some{ to: i32 }, slice{ to: i32, n: u8 }, addr{ to: i32 } }
 fn target { c: Conv } -> i32 {
     if c is some{ to } | slice{ to } | addr{ to } { return to }

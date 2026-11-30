@@ -6,6 +6,8 @@
 // first; wait_all_failures whose waiter is cancelled stops the group, as wait_all does,
 // and gives what its tasks failed with; and std's heap has every byte back after each.
 
+use std::{Io, Threads, alloc, heap, io, os, task, thread}
+
 error bad{ n: u64 }
 
 const SECOND: u64 = 1000000000

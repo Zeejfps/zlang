@@ -1,5 +1,8 @@
 // Mip chains: colour filtered in linear light, normals renormalized, wrap-around filtering
 // tiles, and roughness widened by the normals' spread (Toksvig) only where they spread.
+
+use std::{Mem, Test, alloc, heap, math as libm}
+
 namespace mips_test {
     fn make(S) { realloc: alloc::Fn(S), mut heap: S, size: u32 } -> !texture::Image {
         return texture::make_image(S){ realloc, &heap, width = size, height = size }
@@ -74,7 +77,7 @@ namespace mips_test {
                 let x = level.data[p * 4]
                 let y = level.data[p * 4 + 1]
                 let z = level.data[p * 4 + 2]
-                worst = @max(worst, math::fabsf{ x = math::sqrtf{ x = x * x + y * y + z * z } - 1.0 })
+                worst = @max(worst, libm::fabsf{ x = libm::sqrtf{ x = x * x + y * y + z * z } - 1.0 })
             }
         }
         @expect(&t, worst < 0.001)

@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The build program for mgdump: `kotor/tools/ctxc run kotor/tools/mgdump`.
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "mgdump", root = "." }

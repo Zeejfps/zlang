@@ -6,6 +6,9 @@
 //
 // Keys are 5 bytes, packed: key i's float sits at the unaligned offset 16 + 5i, so a Lip is a
 // view of the file's bytes, which must outlive it, and keys are read one at a time.
+
+use std::slice
+
 namespace lip {
     // Shorter than the 16-byte header.
     error truncated{ size: usize }

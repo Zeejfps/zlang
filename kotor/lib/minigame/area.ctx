@@ -5,6 +5,9 @@
 //
 //   let a = try mg::read_are{ doc, realloc = heap::alloc, heap = &h }     // ?mg::Area, null for any other area
 //   mg::free_area{ a, realloc = heap::alloc, heap = &h }
+
+use std::{alloc, slice}
+
 namespace mg {
     const SWOOP: u32 = 1
     const TURRET: u32 = 2

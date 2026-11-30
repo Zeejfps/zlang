@@ -7,6 +7,9 @@
 //
 //   let b = try gui::open_tutorial_box{ &g, &fs, &dev, t = table, id }       // b.panel 0: the row has no page
 //   on the box's activate or cancel event: if not gui::turn_tutorial_page{ &g, &b, t = table } { close it }
+
+use std::Fs
+
 namespace gui {
     const TUT_CONTINUE: u32 = 38623         // the OK button while another page follows (0x96df)
     const TUT_OK: u32 = 1580                // and on the last (0x62c)

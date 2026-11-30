@@ -9,6 +9,9 @@
 //                                     of the Nth object, from 1, whose tag is ID), as a mouse move
 //   FRAME ui clickobj ID [N]          the same, then press and release the left button there: the
 //                                     world's own pick decides what the click hits
+
+use std::list
+
 namespace test_traps {
     fn run { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, cmd: []u8, args: []u8 } -> bool {
         if ci::eq{ a = cmd, b = "mines" } {

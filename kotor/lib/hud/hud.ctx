@@ -6,6 +6,9 @@
 //   var h = try hud::open{ &g, &fs, &dev }              // once the module runs
 //   hud::update{ &h, &g, &w, &dev, dt }                 // each frame, after the world
 //   for ev in gui::take_events{ &g }: hud::on_event{ &h, &g, &w, ev }
+
+use std::{heap, list, slice, utf8}
+
 namespace hud {
     const WIDGETS: usize = 3
 

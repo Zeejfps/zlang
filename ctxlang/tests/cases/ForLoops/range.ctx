@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn bound { mut calls: i32, v: i32 } -> i32 { calls = calls + 1; return v }
 fn main { mut io: Io } {
     let mut total = 0

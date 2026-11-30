@@ -16,6 +16,9 @@
 // themselves. ExecuteScript runs a script of stub.scripts, if it has one by that name, nested.
 // With a log buffer, each call is written there as one line: the routine and the arguments as the
 // script passed them.
+
+use std::{arena, list, slice, utf8}
+
 namespace nwstub {
     // The object scripts run as.
     const SELF: u32 = 0x10

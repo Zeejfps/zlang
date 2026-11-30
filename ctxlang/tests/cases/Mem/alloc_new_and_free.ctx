@@ -1,3 +1,5 @@
+use std::{Io, Mem, alloc, arena, io, mem}
+
 struct Node { v: i64, next: ?*mut Node }
 
 fn main { mut io: Io, mut mem: Mem } -> i32 {

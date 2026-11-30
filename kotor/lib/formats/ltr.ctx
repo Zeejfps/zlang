@@ -10,6 +10,9 @@
 // probabilities of the next letter: at the start, in the middle and at the end of a name. The
 // floats are packed from byte 9, so unaligned: a Table is a view of the file's bytes, which must
 // outlive it, and values are read when asked for.
+
+use std::{ascii, slice}
+
 namespace ltr {
     error bad_magic
     // The size isn't 9 + 12 N (1 + N + N^2) for the file's N.

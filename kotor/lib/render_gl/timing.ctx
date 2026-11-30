@@ -1,5 +1,8 @@
 // GPU time per pass (Enhance.timing): a timestamp query after each pass of a frame, read back a few frames later
 // so the CPU never waits for the GPU. gpu::get_timings gives the last frame whose answers were in.
+
+use std::slice
+
 namespace gpu {
     const TIMER_SLOTS: usize = 32
     const TIMER_RING: usize = 4

@@ -1,5 +1,8 @@
 // Trial items: origin shift (PLAN.md, Physics: "can its local frame's origin shift cheaply?")
 // and determinism (PLAN.md: "deterministic across thread counts and platforms").
+
+use std::{Clock, Io, Mem, alloc, clock, heap}
+
 namespace trial {
     // Two cells of hills at (cx, cy) and (cx + 1, cy), and `count` bodies over both, spread out.
     fn build_scene { mut w: phys::World, mut h: heap::Heap, cx: i32, cy: i32, count: u64, spacing: f32 } -> ! {

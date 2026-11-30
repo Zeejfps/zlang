@@ -16,6 +16,8 @@
 // by a frame by design, so a scripted check names the frame a result appears on.
 
 
+use std::{alloc, arena}
+
 // What a golden test writes its frames into, and the buffer its golden is read into.
 struct Dump { out: []mut u8, scratch: []mut u8 }
 

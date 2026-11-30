@@ -3,6 +3,8 @@
 // `ctx_no_such_fn`, so the library, which doesn't exist, isn't linked, and the program builds
 // and runs.
 
+use std::{Io, io}
+
 namespace nolib {
     #c_link{ lib = "ctx_no_such_library" }
     capability Missing

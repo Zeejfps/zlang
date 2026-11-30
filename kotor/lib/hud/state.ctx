@@ -3,6 +3,9 @@
 // where a system is still a stand-in (the party purse and the journal wait for their owners)
 // change in one file. Force points, the level and the level-up test come from the creature's
 // rules state (fight::Fighter.c) when it has one.
+
+use std::{slice, utf8}
+
 namespace hud {
     // The creature behind an id, or null for anything else (an item, a door, a stale id).
     fn creature_of { w: *world::World, id: u32 } -> ?*mut obj::Creature {

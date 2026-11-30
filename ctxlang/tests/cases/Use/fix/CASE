@@ -1,0 +1,136 @@
+// A name of std's top level written alone without a `use` is unknown (spec §10, `use`): its
+// error says what std's is, and has as its fix the file's `use` of every such name it names,
+// which `ctxc check --fix` makes: one line, after the file's opening comment and before its
+// first declaration and the comment above it; into its `use std::{...}` group; or making its
+// `use std::NAME` a group. A name inside a call that an unknown name stops is found by the next
+// check, and fixed then. `--fix` also removes a `use` nothing names, an entry of a group, or a
+// group whose entries are all unused, with the blank line after the file's last. A second
+// `--fix` has nothing to do, and calls are left as they are.
+//# write a.ctx:
+//| // A program that names std alone.
+//|
+//| // Its entry.
+//| fn main { mut io: Io } {
+//|     io::println_f32{ &io, n = math::sqrtf{ x = 4.0 } }
+//| }
+//# $ ctxc check {dir}/a.ctx
+//# exit: 1
+//# stderr:
+//| {dir}/a.ctx:4:19: error: unknown type or namespace `Io`: std's is `std::Io`, which `use std::Io` names `Io` in this file
+//| {dir}/a.ctx:5:5: error: unknown type or namespace `io`: std's is `std::io`, which `use std::io` names `io` in this file
+//| check: 2 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code; 2 of them have a fix that `ctxc check --fix` applies
+// Each error has the same fix, one edit.
+//# $ ctxc check --json {dir}/a.ctx
+//# exit: 1
+//# stderr:
+//| {"type":"diagnostic","severity":"error","file":"{dir}/a.ctx","line":4,"column":19,"end_line":4,"end_column":21,"message":"unknown type or namespace `Io`: std's is `std::Io`, which `use std::Io` names `Io` in this file","notes":[],"fixes":[{"safe":true,"message":"give the file a `use` of what it names of std's: Io, io","edits":[{"file":"{dir}/a.ctx","line":3,"column":1,"end_line":3,"end_column":1,"text":"use std::{Io, io}\n\n"}]}]}
+//| {"type":"diagnostic","severity":"error","file":"{dir}/a.ctx","line":5,"column":5,"end_line":5,"end_column":7,"message":"unknown type or namespace `io`: std's is `std::io`, which `use std::io` names `io` in this file","notes":[],"fixes":[{"safe":true,"message":"give the file a `use` of what it names of std's: Io, io","edits":[{"file":"{dir}/a.ctx","line":3,"column":1,"end_line":3,"end_column":1,"text":"use std::{Io, io}\n\n"}]}]}
+//| {"type":"summary","errors":2,"more":false,"waiting":["order","tasks","consts"]}
+//# $ ctxc check --fix {dir}/a.ctx
+//# stderr escaped:
+//| {dir}/a.ctx:3:1: fixed: give the file a `use` of what it names of std's: Io, io
+//| - // Its entry.
+//| + use std::{Io, io}
+//| +\x20
+//| + // Its entry.
+//| {dir}/a.ctx:3:17: fixed: give the file a `use` of what it names of std's: math
+//| - use std::{Io, io}
+//| + use std::{Io, io, math}
+//| check: no errors
+//# file a.ctx:
+//| // A program that names std alone.
+//|
+//| use std::{Io, io, math}
+//|
+//| // Its entry.
+//| fn main { mut io: Io } {
+//|     io::println_f32{ &io, n = math::sqrtf{ x = 4.0 } }
+//| }
+//# $ ctxc check --fix {dir}/a.ctx
+//# stderr:
+//| check: no errors
+//# $ ctxc run {dir}/a.ctx
+//# stdout:
+//| 2.0
+//# write b.ctx:
+//| use std::{Io}
+//|
+//| fn main { mut io: Io } { io::println{ &io, s = "b" } }
+//# $ ctxc check --fix {dir}/b.ctx
+//# stderr:
+//| {dir}/b.ctx:1:13: fixed: give the file a `use` of what it names of std's: io
+//| - use std::{Io}
+//| + use std::{Io, io}
+//| check: no errors
+//# write c.ctx:
+//| use std::Io
+//|
+//| fn main { mut io: Io } { io::println{ &io, s = "c" } }
+//# $ ctxc check --fix {dir}/c.ctx
+//# stderr:
+//| {dir}/c.ctx:1:5: fixed: give the file a `use` of what it names of std's: io
+//| - use std::Io
+//| + use std::{Io, io}
+//| check: no errors
+//# write d.ctx:
+//| use std::{Io, io, math}
+//| use std::alloc
+//| use std::{fs, mem}
+//|
+//| fn main { mut io: Io } { io::println{ &io, s = "d" } }
+//# $ ctxc check {dir}/d.ctx
+//# exit: 1
+//# stderr:
+//| {dir}/d.ctx:1:19: error: nothing in this file names `math`, which `use std::math` gives it: remove it
+//| {dir}/d.ctx:2:5: error: nothing in this file names `alloc`, which `use std::alloc` gives it: remove it
+//| {dir}/d.ctx:3:11: error: nothing in this file names `fs`, which `use std::fs` gives it: remove it
+//| {dir}/d.ctx:3:15: error: nothing in this file names `mem`, which `use std::mem` gives it: remove it
+//| check: 4 errors; 4 of them have a fix that `ctxc check --fix` applies
+//# $ ctxc check --fix {dir}/d.ctx
+//# stderr escaped:
+//| {dir}/d.ctx:1:17: fixed: remove the entry
+//| - use std::{Io, io, math}
+//| + use std::{Io, io}
+//| {dir}/d.ctx:2:1: fixed: remove the `use`
+//| - use std::alloc
+//| - use std::{fs, mem}
+//| + use std::{fs, mem}
+//| {dir}/d.ctx:3:1: fixed: remove the `use`
+//| - use std::{fs, mem}
+//| -\x20
+//| +\x20
+//| check: no errors
+//# file d.ctx:
+//| use std::{Io, io}
+//|
+//| fn main { mut io: Io } { io::println{ &io, s = "d" } }
+//# write e.ctx:
+//| // Nothing of std.
+//| use std::math
+//|
+//| fn main {} {}
+//# $ ctxc check --fix {dir}/e.ctx
+//# stderr escaped:
+//| {dir}/e.ctx:2:1: fixed: remove the `use`
+//| - use std::math
+//| -\x20
+//| - fn main {} {}
+//| + fn main {} {}
+//| check: no errors
+//# file e.ctx:
+//| // Nothing of std.
+//| fn main {} {}
+
+// Where a namespace the file declares into has the name too, a `use` would collide with it
+// (spec §10, `use`, rule 9): the error says to write the whole path, and has no fix.
+//# write f.ctx:
+//| namespace app {
+//|     namespace utf8 { fn push {} {} }
+//| }
+//| fn view { s: utf8::String } -> []u8 { return s.bytes }
+//| fn main {} {}
+//# $ ctxc check --fix {dir}/f.ctx
+//# exit: 1
+//# stderr:
+//| {dir}/f.ctx:4:14: error: unknown type or namespace `utf8`: std's is `std::utf8`, which this file names in full: a namespace it declares into has a `utf8` of its own
+//| check: 1 error; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code

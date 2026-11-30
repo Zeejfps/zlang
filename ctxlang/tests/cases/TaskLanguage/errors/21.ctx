@@ -1,4 +1,6 @@
 
+use std::{Threads, task}
+
 fn fill { mut buf: [8]u8, n: u8 } -> ! { buf[0] = n }
 
 fn look { s: []u8 } -> !u64 { return @as(u64, s.len) }
@@ -12,5 +14,5 @@ fn main { mut threads: Threads } {
     let mut buf: [8]u8
     let mut h: task::Task(!)
     into{ &threads, &buf, &h }
-    buf[0] = 3  //~ error at 8: `buf[_]` is lent into `h` at 14:9, and held until `h` is ended
+    buf[0] = 3  //~ error at 8: `buf[_]` is lent into `h` at 16:9, and held until `h` is ended
 }

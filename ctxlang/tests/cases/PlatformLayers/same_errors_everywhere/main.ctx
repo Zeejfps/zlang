@@ -1,4 +1,6 @@
 
+use std::{Fs, Io, Proc, fs, proc}
+
 fn main { mut io: Io, mut fs: Fs, mut proc: Proc } -> i32 {
     match fs::open{ &fs, path = "x", mode = fs::Mode::read } {
         ok => { return 0 }

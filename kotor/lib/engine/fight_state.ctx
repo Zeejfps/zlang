@@ -3,6 +3,9 @@
 // visuals (a stun's stars), the knock-back of a Force push or a knockdown and the get-up, and the
 // creature's AI picking up again when it is over. The rules library only says what happened
 // (events); this is what the engine makes of it.
+
+use std::list
+
 namespace fight {
     // The visuals the original's SETSTATE_INTERNAL children carry (rules.md 1.10): VFX_DUR_STUN for
     // a stunned creature, a spark (VFX_IMP_DROID_DISABLE) when a droid is stunned.

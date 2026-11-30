@@ -21,6 +21,8 @@
 //| wait: the task cancelled at the deadline
 //| at once: deadline passed in time
 
+use std::{Io, Threads, io, os, task, thread}
+
 const MS: u64 = 1000000
 const ONE_SECOND: u64 = 1000000000
 

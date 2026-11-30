@@ -1,6 +1,8 @@
 // `+%`, `~` and `ifoverflow` take a distinct integer as its base, and a field default
 // of one is a literal of it.
 
+use std::Io
+
 type Meters = distinct u32
 type Flags = distinct u8
 struct Track { len: Meters = 7, f: Flags = 0 }

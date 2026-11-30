@@ -1,6 +1,9 @@
 // The combat controls (docs/re/gui.md, "Combat mode, queue, clear buttons"): while the leader is in
 // combat the bar at the bottom centre shows the queue of its attack actions and the Disengage
 // button, and the message bar at the top announces combat mode for a few seconds.
+
+use std::{list, slice}
+
 namespace hud {
     const COMBAT_TAGS: [_][]u8 = [
         "LBL_COMBATBG1", "LBL_COMBATBG2", "LBL_COMBATBG3", "BTN_CLEARALL", "BTN_CLEARONE", "BTN_CLEARONE2",

@@ -1,3 +1,5 @@
+use std::{Io, Threads, io, task}
+
 // An error that only an error with a pointer in its payload could make real isn't reported
 // where no error can hold one (§14, Escape check, rule 3), for what a task returns as for a
 // direct call (rule 9). pass's result is generic, so its success and error parts are one, and

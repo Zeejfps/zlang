@@ -9,6 +9,8 @@
 // yuv420p` gives, for comparing byte for byte. The codec tables come from GAME/binkw32.dll
 // (default F:/Steam/steamapps/common/swkotor).
 
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, io, mem, slice, utf8}
+
 struct Options { movie: []u8, from: u32, to: u32, out: []u8, game: []u8, yuv: []u8 }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {

@@ -1,3 +1,5 @@
+use std::{Args, Io, Test, test}
+
 #test
 fn one { mut t: Test, mut io: Io } {
     for a in test::args{ &t } { _ = @fmt(&io, "one has `{}`\n", a) }

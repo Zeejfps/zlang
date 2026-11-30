@@ -9,6 +9,9 @@
 //   terrain     render::set_terrain_layers' layers are rows of the materials table too (one per
 //               terrain material ID, from VisMaterials.terrain_first), read by
 //               shaders/vis/terrain.slang through a terrain material's row (PIPELINE.md, Terrain)
+
+use std::{alloc, heap, math as libm, slice}
+
 namespace rvk {
     const VIS_MAX_MATERIALS: u32 = 4096
     const NO_TEXTURE: u32 = 0xFFFFFFFF
@@ -237,8 +240,8 @@ namespace rvk {
     // A terrain layer's row: tint and sharpness, the mean colour x tint and the roughness factor,
     // whole tiles per cell and the slope rule's 1 - cos(steep) (0: none), the textures.
     fn make_gpu_layer { l: render::TerrainLayer } -> GpuMaterial {
-        let tiles = @max(math::floorf{ x = world::CELL_SIZE / @max(l.tile, 0.01) + 0.5 }, 1.0)
-        let steep = if l.steep > 0.0 { 1.0 - math::cosf{ x = l.steep * math::PI / 180.0 } } else { 0.0 }
+        let tiles = @max(libm::floorf{ x = world::CELL_SIZE / @max(l.tile, 0.01) + 0.5 }, 1.0)
+        let steep = if l.steep > 0.0 { 1.0 - libm::cosf{ x = l.steep * math::PI / 180.0 } } else { 0.0 }
         let flags = if l.triplanar { MATERIAL_TRIPLANAR } else { 0 }
         let t = l.tint
         return GpuMaterial{

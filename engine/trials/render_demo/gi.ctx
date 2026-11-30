@@ -18,6 +18,9 @@
 // --check-gi measures the shot (check_scene): the door's north wall falls off away from the door;
 // the bleed's ground near the wall is redder than far from it; the furnace's `gi` view (the light
 // arriving, as written) against the analytic value.
+
+use std::{Fs, Io, alloc, fs, heap, math as libm, slice}
+
 namespace gi_scene {
     const CX: i32 = 2
     const CY: i32 = 2
@@ -251,7 +254,7 @@ namespace gi_scene {
     fn decode_channel { c: u8 } -> f32 {
         let x = @as(f32, c) / 255.0
         if x <= 0.04045 { return x / 12.92 }
-        return math::powf{ x = (x + 0.055) / 1.055, y = 2.4 }
+        return libm::powf{ x = (x + 0.055) / 1.055, y = 2.4 }
     }
 
     // The mean linear RGB of the (2r + 1)^2 pixels around (x, y).
@@ -280,7 +283,7 @@ namespace gi_scene {
         let rot = render::look_rotation{ yaw = s.yaw, pitch = s.pitch }
         let rel = world::delta_pos{ a = at{ x, y, z }, b = s.eye }
         let d = math::vec3::dot{ a = rel, b = render::camera_forward{ rot } }
-        let sy = 1.0 / math::tanf{ x = 0.55 }
+        let sy = 1.0 / libm::tanf{ x = 0.55 }
         let sx = sy * @as(f32, height) / @as(f32, width)
         let nx = math::vec3::dot{ a = rel, b = render::camera_right{ rot } } * sx / d
         let ny = -math::vec3::dot{ a = rel, b = render::camera_up{ rot } } * sy / d

@@ -7,6 +7,9 @@
 // `build` makes every texture of recipes.ctx on threads of its own, skipping those whose
 // files exist and whose key matches DIR/manifest.txt. `pattern` writes the 64 x 64 test image
 // make_testdata.sh hands to Khronos' encoder.
+
+use std::{Args, Clock, Fs, Io, Mem, Threads, alloc, clock, fs, heap, io, slice, task, utf8}
+
 namespace tool {
     const DEFAULT_OUT: []u8 = "engine/slice/out/derived/textures"
     const MANIFEST: []u8 = "manifest.txt"

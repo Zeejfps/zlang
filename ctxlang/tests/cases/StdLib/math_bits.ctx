@@ -1,5 +1,7 @@
 // A float's bits and back, at run time and while compiling; a signed integer's are @trunc's.
 
+use std::{Io, math}
+
 const ONE: f32 = math::f32_from_bits{ bits = 0x3F800000 }
 
 fn main { mut io: Io } {

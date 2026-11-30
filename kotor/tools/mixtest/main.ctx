@@ -8,6 +8,8 @@
 // Sounds are constant (DC) 16-bit PCM, which the interpolation passes unchanged, so every
 // expected sample is the value times the gains.
 
+use std::{Io, Mem, Threads, alloc, arena, io, mem, task, thread}
+
 struct Tally { passed: u32, failed: u32 }
 
 const RATE: u32 = 44100

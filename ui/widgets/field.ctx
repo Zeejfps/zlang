@@ -57,6 +57,9 @@
 // text selected; so does a character typed while it has the focus. While typed in, the value follows the text as it parses (held to the range and put
 // on its step), Enter ends the typing, Escape ends it and puts back the value it had, and focus
 // leaving ends it. Up and Down step the value while it has the focus.
+
+use std::{math as libm, slice}
+
 namespace ui {
     // A text field's text: the application's bytes, of which the first `len` are the text. The field
     // edits them in place and never past `bytes.len`.
@@ -1134,7 +1137,7 @@ namespace ui {
             let since = now - f.blink
             if not (since > 0.0) { return true }
             let period = BLINK * 2.0
-            let phase = since - floor_f32{ x = since / period } * period
+            let phase = since - libm::floorf{ x = since / period } * period
             return phase < BLINK
         }
 
@@ -1143,7 +1146,7 @@ namespace ui {
             let since = now - f.blink
             if not (since > 0.0) { return BLINK }
             let period = BLINK * 2.0
-            let phase = since - floor_f32{ x = since / period } * period
+            let phase = since - libm::floorf{ x = since / period } * period
             return if phase < BLINK { BLINK - phase } else { period - phase }
         }
 
@@ -1271,7 +1274,7 @@ namespace ui {
                 if m == NumberMode::dragging {
                     let per = pick_max_i32{ a = 1, b = to_pixels{ ui, length = NUMBER_DRAG_STEP } }
                     let steps = @as(f32, it.drag_x) / @as(f32, per)
-                    let whole = if steps < 0.0 { -floor_f32{ x = -steps + 0.5 } } else { floor_f32{ x = steps + 0.5 } }
+                    let whole = if steps < 0.0 { -libm::floorf{ x = -steps + 0.5 } } else { libm::floorf{ x = steps + 0.5 } }
                     value = put_on_step{ v = values.f[5] + whole * get_number_step{ range }, range }
                     set_cursor{ &ui, cursor = Cursor::resize_h }
                 }

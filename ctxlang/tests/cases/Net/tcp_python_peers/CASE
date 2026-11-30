@@ -13,4 +13,4 @@
 //| python's server ended: 0
 //| python received: ctxlang got: from python
 //| python's client ended: 0
-//| after python's reset: net::reset
+//| after python's reset: std::net::reset

@@ -15,6 +15,9 @@
 // one packet per audio track followed by the video packet (docs/formats/bink.md, "Container").
 // Frames are read from the file one at a time, in order: KOTOR's movies have a single keyframe,
 // frame 0, so a movie plays from its start and never seeks.
+
+use std::{Fs, alloc, fs, slice}
+
 namespace bink {
     const HEADER_SIZE: usize = 44
     const MAX_TRACKS: u32 = 8

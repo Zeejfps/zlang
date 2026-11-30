@@ -17,6 +17,9 @@
 //   FRAME ui clickctl TAG [ROW]                 the same, then press and release the left button there: the click a
 //                                              player makes, with the panels' own hit test deciding what it hits
 //   FRAME ui ctl TAG                            prints where the control is (GUI pixels) and whether it is shown
+
+use std::list
+
 namespace test_items {
     const STOCK: [_][]u8 = [
         "g_w_blstrpstl001", "g_w_blstrpstl002", "g_w_hvyblstr01", "g_w_blstrrfl001", "g_w_stunbaton01", "g_w_qtrstaff01",

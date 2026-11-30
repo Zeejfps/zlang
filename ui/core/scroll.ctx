@@ -48,6 +48,9 @@
 // when the bars changed (one more solve, then one more settle, up to `get_solve_limit` solves) or
 // else `reposition`; `finish_frame`, after the frame is emitted, notes each region's hit area and where
 // its content starts, and the frame's regions become the last frame's.
+
+use std::alloc
+
 namespace ui {
     // The axes a region scrolls along.
     enum ScrollAxes: u8 { vertical, horizontal, both }

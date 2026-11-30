@@ -16,6 +16,8 @@
 //
 // PATTERN matches resrefs with `*` and `?`, ignoring case.
 
+use std::{Args, Fs, Io, Mem, alloc, ascii, crc32, fs, heap, io, list, slice}
+
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 struct Options {

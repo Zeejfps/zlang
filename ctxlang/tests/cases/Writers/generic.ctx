@@ -1,5 +1,7 @@
 // Each instance of a generic fn has its own hidden fn for the writer in it.
 
+use std::{Io, alloc, arena, io, utf8}
+
 struct Pool { a: arena::Arena }
 fn pool_alloc { mut heap: Pool, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
     return arena::alloc{ heap = &heap.a, mem, new, align }

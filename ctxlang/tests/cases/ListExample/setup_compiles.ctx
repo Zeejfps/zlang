@@ -1,6 +1,8 @@
 // Using std's growable list (std/list.ctx), generic over the element type T and the
 // allocator state S, with an arena allocator (std/arena.ctx) over a stack buffer.
 
+use std::{Io, arena, io, list}
+
 union Event {
     push{ value: i32 },
     pop,

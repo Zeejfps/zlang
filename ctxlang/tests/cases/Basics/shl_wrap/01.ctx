@@ -1,6 +1,8 @@
 // §11, Expressions, rule 4: `a <<% n` is `a << n` with the bits shifted out dropped. It
 // has `<<`'s operands, result type and precedence, and its count is checked the same.
 
+use std::{Io, io}
+
 type Bits = distinct u16
 const TOP: i32 = 1 <<% 31
 const LOW: u8 = 0x81 <<% 1

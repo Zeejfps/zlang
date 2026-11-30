@@ -6,6 +6,8 @@
 // Writes PNGs to kotor/out/dialogpanels/ (--out DIR): cin_*, replies_*, computer_*, bark, fade, bars_mid,
 // and prints the picks. Options: --game DIR.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, mem, slice}
+
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 const LINE: []u8 = "You came a long way to find me, <FullName>. The Jedi will not tell you what they fear, but I will: the war is not being won, and the ones who sent you here know it. Listen carefully, because I will say this only once, and then you must decide whether to trust me or to walk away."

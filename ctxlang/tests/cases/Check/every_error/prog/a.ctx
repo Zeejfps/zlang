@@ -1,3 +1,5 @@
+use std::Io
+
 struct P { x: i32, y: i32 }
 fn far {} -> *i32 {
     let v: i32 = 1

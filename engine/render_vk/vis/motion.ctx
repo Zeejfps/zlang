@@ -6,6 +6,9 @@
 // transform: it moves with the camera only. The statics never move: the resolve uses their own
 // row. The rows go to the frame slot's host buffer, and the tables pass copies them into the
 // device-local table (binding 27) at the frame rows' places.
+
+use std::{alloc, heap, slice}
+
 namespace rvk {
     const PREV_INSTANCE_BYTES: u64 = 48
 

@@ -1,6 +1,8 @@
 // `E: error` is a generic parameter that is an error set (spec §9): a function forwards
 // its callback's own set, which its callers match without `else`, inferred or given.
 
+use std::{Io, io}
+
 error busy
 error gone{ id: u64 }
 error broke

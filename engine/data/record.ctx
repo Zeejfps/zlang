@@ -11,6 +11,9 @@
 // `wrong_type`, which name the record's ID, its name and the field. Each has an `_or` form that
 // gives a default for a missing field (a field of the wrong type is still an error). Builders
 // (`put_i32{ &b, field = "count", v = row.count }`, ...) make the fields of a record to write.
+
+use std::{alloc, arena, list, math as libm, slice, utf8}
+
 namespace data {
     union Value {
         int{ v: i64 },
@@ -67,7 +70,7 @@ namespace data {
     fn equal_values { a: Value, b: Value } -> bool {
         return match a {
             int{ v } => b is int{ v = w } and v == w,
-            float{ v } => b is float{ v = w } and math::f64_to_bits{ x = v } == math::f64_to_bits{ x = w },
+            float{ v } => b is float{ v = w } and libm::f64_to_bits{ x = v } == libm::f64_to_bits{ x = w },
             boolean{ v } => b is boolean{ v = w } and v == w,
             text{ s } => b is text{ s = t } and s == t,
             id{ v } => b is id{ v = w } and v == w,

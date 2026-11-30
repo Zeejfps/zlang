@@ -1,4 +1,6 @@
 
+use std::Io
+
 error bad
 fn f { n: i32 } -> !?i32 {
     if n == 0 { return null }
@@ -20,4 +22,4 @@ fn main { mut io: Io } {
 }
 
 //# errors:
-//| 10.ctx:18:20: error: `ifnull` beside `or` needs parentheses: write `(t{ n } ifnull false) or n > 0` or `t{ n } ifnull (false or n > 0)`
+//| 10.ctx:20:20: error: `ifnull` beside `or` needs parentheses: write `(t{ n } ifnull false) or n > 0` or `t{ n } ifnull (false or n > 0)`

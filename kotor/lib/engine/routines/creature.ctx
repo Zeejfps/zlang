@@ -3,6 +3,9 @@
 // and repute.2da), what it is listening for, its alignment and experience, and the nearest-creature
 // search. The numbers are the rules creature's (fight::Fighter.c, lib/rules) once it has been read;
 // a creature without one answers from the placeholder fields on obj::Creature.
+
+use std::{arena, list}
+
 namespace rt_crea {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
         match routine {

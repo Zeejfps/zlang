@@ -2,6 +2,8 @@
 // if its errors are in it, renumbered by a thunk, and a call through it fails with that
 // set, which a match lists without `else`.
 
+use std::{Io, io}
+
 error a
 error b
 error c{ n: u64 }

@@ -1,6 +1,8 @@
 // Borrowing summaries and callback records (provenance and callback lifetimes):
 // record from branches: accepted, and it runs.
 
+use std::{Io, io}
+
 fn read { n: i64 } -> i64 { return n }
 fn pick { c: bool } -> i64 {
     let f = if c { read{ n = 1, _ } } else { read{ n = 2, _ } }

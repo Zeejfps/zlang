@@ -1,3 +1,5 @@
+use std::{Args, Fs, Io, Mem, heap, io, slice}
+
 // mgdump: prints the minigame setup of the four minigame areas (lib/minigame) with their LYT track
 // and obstacle counts, to check the reader against the survey (docs/re/minigames-swoop-turret.md 1.4).
 //

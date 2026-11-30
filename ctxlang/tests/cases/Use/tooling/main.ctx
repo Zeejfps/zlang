@@ -1,0 +1,8 @@
+use std::{Io, Mem, arena, io}
+use std::math::sqrtf
+
+fn main { mut io: Io, mut mem: Mem } {
+    let l = txt::make{ &mem, s = "hi" }
+    io::println_u64{ &io, n = txt::width{ l, a = arena::alloc } }
+    io::println_f32{ &io, n = sqrtf{ x = 9.0 } }
+}

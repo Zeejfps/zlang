@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The build program for mdlcheck: `kotor/tools/ctxc run kotor/tools/mdlcheck -- [ARGS]`.
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "mdlcheck", root = "." }

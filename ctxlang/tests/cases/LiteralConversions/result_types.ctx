@@ -1,6 +1,8 @@
 // Any T: a generic struct's instance, a union, and a ?T, whose conversion comes before
 // one to T where a ?T is expected.
 
+use std::{Io, io}
+
 struct Box(T) { v: T }
 union Shape { dot, line{ n: usize } }
 struct P { n: usize }

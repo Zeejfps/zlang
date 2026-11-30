@@ -1,3 +1,5 @@
+use std::Test
+
 struct Row { name: []u8, next: ?i32 }
 union Shape { none, circle{ r: i32 } }
 fn find { n: i32 } -> ?Row {

@@ -1,3 +1,5 @@
+use std::{Args, Clock, Fs, Io, Mem, arena, fs, heap, io, list, utf8}
+
 // The view's trial: proves engine/slice/view without physics. Loads the slice's content and the
 // valley's terrain, the world with the real ground, a headless renderer and view::load_assets;
 // then plays "The Lost Lantern" through game::Input and a stand-in sync (play.ctx) and, at each

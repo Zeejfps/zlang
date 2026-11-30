@@ -15,6 +15,8 @@
 // geometry, and lit by ambient light and one light from the camera's side. Textures, lightmaps
 // and TXI materials come through lib/material, as the game's will; --plain draws untextured.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, c, fs, heap, io, list, mem, slice, utf8}
+
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 struct Options {

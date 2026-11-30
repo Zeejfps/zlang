@@ -1,4 +1,6 @@
 
+use std::{Threads, task}
+
 fn fill { mut buf: [8]u8, n: u8 } -> ! { buf[0] = n }
 
 fn look { s: []u8 } -> !u64 { return @as(u64, s.len) }
@@ -14,5 +16,5 @@ fn main { mut threads: Threads, c: bool } {
 }
 
 //# errors:
-//| 16.ctx:13:8: error: `buf[_]` is lent into `t` at 11:16, and held until `t` is ended
-//| 16.ctx:8:1: error: `main` context field `c` must have a capability type or be `args: [][]u8`, got bool
+//| 16.ctx:15:8: error: `buf[_]` is lent into `t` at 13:16, and held until `t` is ended
+//| 16.ctx:10:1: error: `main` context field `c` must have a capability type or be `args: [][]u8`, got bool

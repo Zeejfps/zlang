@@ -1,4 +1,6 @@
 
+use std::{Io, Test, io}
+
 capability Counter { ..counter::State }
 namespace counter {
     capability State { static n: u32 }

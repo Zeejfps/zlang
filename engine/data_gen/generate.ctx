@@ -51,6 +51,8 @@
 // changes: moving a component's declaration reorders them. Nothing the file declares may be the
 // program's too.
 
+use std::{Build, Fs, Mem, arena, build, io, list, mem}
+
 namespace data_gen {
     // Writes exe's components.ctx from its declarations as they are, or reports to standard
     // error, as FILE:LINE:COL: error: MESSAGE, what's wrong with them for the generator, and

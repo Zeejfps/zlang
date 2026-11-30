@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn pick { n: i32 } -> ?i32 { if n > 0 { return n } else { return null } }
 fn main { mut io: Io } {
     match pick{ n = 5 } {

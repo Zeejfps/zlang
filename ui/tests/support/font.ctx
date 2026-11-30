@@ -8,6 +8,9 @@
 //     ui/tests/fonts/main.ctx:412: skip: falls_back_to_a_cjk_face: no CJK font at C:/Windows/Fonts/msyh.ttc (set UI_CJK_FONT)
 //
 // The runner counts it as skipped in its summary, never as passed.
+
+use std::{Fs, Proc, Test, arena, fs, proc, target, test, utf8}
+
 namespace ui_check {
     // A font file: the path environment variable `variable` names, else the first of `defaults`
     // that opens. `path` is the one found, or what was tried when none was (`found` false). The

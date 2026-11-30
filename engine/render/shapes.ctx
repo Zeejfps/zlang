@@ -3,6 +3,9 @@
 // vertex colour (grids: two, as a checkerboard). Triangles wind counter-clockwise seen from
 // outside. Each result's memory comes from the allocator: free it with `free_mesh_buffers`;
 // `view_mesh` is the MeshData upload_mesh takes.
+
+use std::{alloc, math as libm}
+
 namespace render {
     // A mesh's arrays, owned: what the generators return.
     struct MeshBuffers { vertices: []mut Vertex, indices: []mut u32 }
@@ -112,11 +115,11 @@ namespace render {
             let k = if lower { row } else { row - 1 }
             let lat = -math::PI * 0.5 + math::PI * @as(f32, k) / @as(f32, half_rings * 2)
             let z_off = if lower { -half } else { half }
-            let cl = math::cosf{ x = lat }
-            let sl = math::sinf{ x = lat }
+            let cl = libm::cosf{ x = lat }
+            let sl = libm::sinf{ x = lat }
             for col in 0..cols {
                 let lon = math::TAU * @as(f32, col) / @as(f32, segs)
-                let n = vec{ x = cl * math::cosf{ x = lon }, y = cl * math::sinf{ x = lon }, z = sl }
+                let n = vec{ x = cl * libm::cosf{ x = lon }, y = cl * libm::sinf{ x = lon }, z = sl }
                 let p = vec{ x = n.x * radius, y = n.y * radius, z = n.z * radius + z_off }
                 _ = add_vertex{ &b, pos = p, normal = n, color }
             }
@@ -146,7 +149,7 @@ namespace render {
             let z = if row == 0 { -h } else { h }
             for col in 0..cols {
                 let lon = math::TAU * @as(f32, col) / @as(f32, segs)
-                let n = vec{ x = math::cosf{ x = lon }, y = math::sinf{ x = lon }, z = 0.0 }
+                let n = vec{ x = libm::cosf{ x = lon }, y = libm::sinf{ x = lon }, z = 0.0 }
                 _ = add_vertex{ &b, pos = vec{ x = n.x * radius, y = n.y * radius, z }, normal = n, color }
             }
         }
@@ -162,7 +165,7 @@ namespace render {
             let first = @as(u32, b.nv)
             for col in 0..cols {
                 let lon = math::TAU * @as(f32, col) / @as(f32, segs)
-                _ = add_vertex{ &b, pos = vec{ x = math::cosf{ x = lon } * radius, y = math::sinf{ x = lon } * radius, z }, normal = n, color }
+                _ = add_vertex{ &b, pos = vec{ x = libm::cosf{ x = lon } * radius, y = libm::sinf{ x = lon } * radius, z }, normal = n, color }
             }
             for col in 0..segs {
                 if top { add_triangle{ &b, a = centre, c1 = first + col, c2 = first + col + 1 } }

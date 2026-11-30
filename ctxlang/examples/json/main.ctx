@@ -6,6 +6,8 @@
 // A directory is one program: this file holds main, value.ctx the data model (namespace json),
 // parser.ctx the parser, and printer.ctx the writer.
 
+use std::{Args, Fs, Io, arena, fs, io, utf8}
+
 fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
     if args.len < 1 or args.len > 2 {
         io::eprintln{ &io, s = "usage: json FILE [PATH]" }

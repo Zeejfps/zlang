@@ -9,6 +9,8 @@
 // `ui` (quads, clipping, rotation, colour, a render target, a YUV video frame, text in a game
 // font when kotor/extract/tex has it).
 
+use std::{Args, Fs, Io, Mem, alloc, arena, c, fs, heap, io, math as libm, mem, slice, utf8}
+
 struct Options { show: f64, out_dir: []u8, game: []u8 }
 
 const WIDTH: i32 = 960
@@ -302,7 +304,7 @@ fn draw_materials { mut dev: gpu::Device, mut frame: render::Frame, a: Assets, t
 
     // A tube bent at 0.7 m by bone 1 turning about X.
     let pivot = v3{ x = 0.0, y = 0.0, z = 0.9 }
-    let bend = math::quat::from_axis_angle{ axis = v3{ x = 1.0, y = 0.0, z = 0.0 }, angle = 0.6 + 0.3 * math::sinf{ x = t * 2.0 } }
+    let bend = math::quat::from_axis_angle{ axis = v3{ x = 1.0, y = 0.0, z = 0.0 }, angle = 0.6 + 0.3 * libm::sinf{ x = t * 2.0 } }
     let mut palette: [2]math::Mat4
     palette[0] = math::mat4::identity{}
     palette[1] = math::mat4::mul{ a = math::mat4::translation{ t = pivot }, b = math::mat4::mul{ a = math::quat::to_mat4{ q = bend }, b = math::mat4::translation{ t = math::vec3::negate{ v = pivot } } } }
@@ -323,7 +325,7 @@ fn draw_materials { mut dev: gpu::Device, mut frame: render::Frame, a: Assets, t
     cloth.diffuse = a.checker
     cloth.two_sided = true
     let mut hanging = render::make_draw{ view = vi, mesh = a.cloth, transform = at{ x = 5.2, y = -1.0, z = 2.0 }, material = cloth }
-    hanging.dangle = v3{ x = 0.35 * math::sinf{ x = t * 3.0 }, y = 0.5, z = 0.1 }
+    hanging.dangle = v3{ x = 0.35 * libm::sinf{ x = t * 3.0 }, y = 0.5, z = 0.1 }
     _ = render::add_draw{ &frame, draw = hanging }
 
     // Particles: a ring of camera-facing dots cycling through the sprite grid, and a column of
@@ -333,7 +335,7 @@ fn draw_materials { mut dev: gpu::Device, mut frame: render::Frame, a: Assets, t
     while i < 48 {
         let ang = @as(f32, i) / 48.0 * math::TAU + t * 0.5
         parts[i] = render::Particle{
-            position = v3{ x = 2.2 * math::cosf{ x = ang }, y = 2.2 * math::sinf{ x = ang }, z = 0.35 + 0.15 * math::sinf{ x = ang * 3.0 } },
+            position = v3{ x = 2.2 * libm::cosf{ x = ang }, y = 2.2 * libm::sinf{ x = ang }, z = 0.35 + 0.15 * libm::sinf{ x = ang * 3.0 } },
             size = math::Vec2{ x = 0.35, y = 0.35 }, angle = 0.0,
             color = render::rgba{ r = 1.0, g = 1.0, b = 1.0, a = 0.9 }, frame = i % 4, dir = up,
         }
@@ -674,8 +676,8 @@ fn view_rotation { which: u32 } -> math::Mat3 {
         // iso: turned -35 degrees about Z, then tipped 30 degrees
         let a = math::radians{ degrees = -35.0 }
         let b = math::radians{ degrees = 30.0 }
-        let rz = mat3_rows{ a = v3{ x = math::cosf{ x = a }, y = -math::sinf{ x = a }, z = 0.0 }, b = v3{ x = math::sinf{ x = a }, y = math::cosf{ x = a }, z = 0.0 }, c = v3{ x = 0.0, y = 0.0, z = 1.0 } }
-        let rx = mat3_rows{ a = v3{ x = 1.0, y = 0.0, z = 0.0 }, b = v3{ x = 0.0, y = math::cosf{ x = b }, z = -math::sinf{ x = b } }, c = v3{ x = 0.0, y = math::sinf{ x = b }, z = math::cosf{ x = b } } }
+        let rz = mat3_rows{ a = v3{ x = libm::cosf{ x = a }, y = -libm::sinf{ x = a }, z = 0.0 }, b = v3{ x = libm::sinf{ x = a }, y = libm::cosf{ x = a }, z = 0.0 }, c = v3{ x = 0.0, y = 0.0, z = 1.0 } }
+        let rx = mat3_rows{ a = v3{ x = 1.0, y = 0.0, z = 0.0 }, b = v3{ x = 0.0, y = libm::cosf{ x = b }, z = -libm::sinf{ x = b } }, c = v3{ x = 0.0, y = libm::sinf{ x = b }, z = libm::cosf{ x = b } } }
         let base = mat3_rows{ a = v3{ x = 1.0, y = 0.0, z = 0.0 }, b = v3{ x = 0.0, y = 0.0, z = 1.0 }, c = v3{ x = 0.0, y = -1.0, z = 0.0 } }
         r = math::mat3::mul{ a = rx, b = math::mat3::mul{ a = base, b = rz } }
     }
@@ -950,7 +952,7 @@ fn draw_ingame {
     // angle a about Z takes +Y to (-sin a, cos a).
     let feet = v3{ x, y, z }
     let eye = v3{ x = x - 2.2, y = y - 3.4, z = z + 1.7 }
-    let facing = math::quat::from_axis_angle{ axis = v3{ x = 0.0, y = 0.0, z = 1.0 }, angle = math::atan2f{ y = -(eye.x - x), x = eye.y - y } }
+    let facing = math::quat::from_axis_angle{ axis = v3{ x = 0.0, y = 0.0, z = 1.0 }, angle = libm::atan2f{ y = -(eye.x - x), x = eye.y - y } }
     let instance = math::mat4::from_rotation_translation{ r = facing, t = feet }
 
     render::begin_frame{ &frame, time = 0.0 }
@@ -1027,7 +1029,7 @@ fn draw_inside {
     let c = math::aabb::center{ b = walk }
     let floor = floor_height{ model = room, pose, x = c.x, y = c.y } ifnull { walk.min.z }
     let eye = v3{ x = c.x, y = c.y, z = floor + 1.7 }
-    let look = v3{ x = eye.x - math::sinf{ x = yaw } * 6.0, y = eye.y + math::cosf{ x = yaw } * 6.0, z = eye.z + 1.5 }
+    let look = v3{ x = eye.x - libm::sinf{ x = yaw } * 6.0, y = eye.y + libm::cosf{ x = yaw } * 6.0, z = eye.z + 1.5 }
     render::begin_frame{ &frame, time = 0.0 }
     let mut view = render::make_view{ camera = render::Camera{
         view = math::mat4::look_at{ eye, at = look, up = v3{ x = 0.0, y = 0.0, z = 1.0 } },

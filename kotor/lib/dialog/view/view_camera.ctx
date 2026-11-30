@@ -1,6 +1,9 @@
 // The conversation camera (docs/re/dialogue.md 9.1 to 9.5): which shot a line asks for, the
 // framed shots rebuilt every frame from where the participants stand, the side of the line the
 // camera keeps to, the GIT's static cameras and the cutscene's camera model.
+
+use std::{list, map, math as libm}
+
 namespace dlgview {
     // Whether the segment between two points meets a wall of the area.
     fn blocked_between { w: *world::World, stops: []bool, from: math::Vec3, to: math::Vec3 } -> bool {
@@ -288,7 +291,7 @@ namespace dlgview {
         let len = math::vec3::length{ v = d }
         if len < 0.05 { return false }
         let c = math::vec3::dot{ a = d, b = math::vec3::normalize{ v = forward } } / len
-        return c > math::cosf{ x = math::radians{ degrees = fov * 0.5 } }
+        return c > libm::cosf{ x = math::radians{ degrees = fov * 0.5 } }
     }
 
     // The room the picture is seen from: the player's, unless a shot is up, then the room under

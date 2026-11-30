@@ -1,3 +1,5 @@
+use std::{Args, Io, io}
+
 // The C library calls these by name while ctxtest_hooks runs, on this thread.
 #c_export{ name = "game_add" }
 fn add { a: i32, b: i32 } -> i32 { return a + b }

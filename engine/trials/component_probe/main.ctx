@@ -1,3 +1,5 @@
+use std::{Io, io}
+
 // The probe trial is its tests: `kotor/tools/ctxc test engine/trials/component_probe probe`.
 fn main { mut io: Io } -> i32 {
     io::println{ &io, s = "component_probe: run its tests, `kotor/tools/ctxc test engine/trials/component_probe probe`" }

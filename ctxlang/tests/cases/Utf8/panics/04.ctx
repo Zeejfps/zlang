@@ -1,10 +1,12 @@
 
+use std::{Io, utf8}
+
 fn main { mut io: Io } {
     let bad = "\xff"
     let s = utf8::of{ chars = bad }
 }
 
-//# panic: std/utf8.ctx:50:46: panic: utf8::of: the bytes aren't valid UTF-8
+//# panic: std/utf8.ctx:51:50: panic: utf8::of: the bytes aren't valid UTF-8
 //# path:
-//|   at utf8::of (std/utf8.ctx:50:46)
-//|   at main (04.ctx:4:21)
+//|   at std::utf8::of (std/utf8.ctx:51:50)
+//|   at main (04.ctx:6:21)

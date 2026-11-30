@@ -11,70 +11,72 @@
 // the slice they returned, with mem::release. Neither the arena nor anything it handed out may
 // be used after that, nor anything that holds them, as a list does.
 
-namespace arena {
-    struct Arena {
-        buf: alloc::Bytes,
-        used: usize,
-        handed: usize,      // the end of the bytes ever handed out: past it, buf is as it was given
-    }
-
-    fn new { buf: alloc::Bytes } -> Arena {
-        return Arena{ buf, used = 0, handed = 0 }
-    }
-
-    // Has type alloc::Fn(Arena). What it hands out past `mem`'s bytes is zero, though the arena
-    // may have handed it out before a `reset` or `restore`.
-    fn alloc { mut heap: Arena, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
-        if new == 0 { return slice::empty(u8){} }                              // individual frees are no-ops
-        if new <= mem.len { return mem[..new] }                                // shrink in place
-        if heap.buf.len == 0 { return null }                                   // empty buffer
-
-        // Round the absolute address up to a multiple of align.
-        let addr = @addr(heap.buf.ptr) + heap.used
-        let start = heap.used + (align - addr % align) % align
-        if start + new > heap.buf.len { return null }
-
-        // Memory from mem::reserve is made usable as it is reached (os::commit): by the first
-        // allocation, and by one that ends in another MiB than the bytes used before it.
-        let end = start + new
-        let base = @addr(heap.buf.ptr)
-        if heap.used == 0 or (base + end - 1) >> 20 != (base + heap.used - 1) >> 20 {
-            if not os::commit{ first = &heap.buf[start], last = &heap.buf[end - 1] } { return null }
+namespace std {
+    namespace arena {
+        struct Arena {
+            buf: alloc::Bytes,
+            used: usize,
+            handed: usize,      // the end of the bytes ever handed out: past it, buf is as it was given
         }
-        let out = heap.buf[start..end]
-        heap.used = end
-        slice::copy{ dst = out, src = mem }
-        // Only bytes handed out before can hold anything but zeros.
-        if heap.handed > start + mem.len {
-            let dirty = if heap.handed < end { heap.handed - start } else { new }
-            slice::fill(u8){ s = out[mem.len..dirty], v = 0 }
+
+        fn new { buf: alloc::Bytes } -> Arena {
+            return Arena{ buf, used = 0, handed = 0 }
         }
-        if end > heap.handed { heap.handed = end }
-        return out
-    }
 
-    // Frees everything allocated so far.
-    fn reset { mut heap: Arena } {
-        heap.used = 0
-    }
+        // Has type alloc::Fn(Arena). What it hands out past `mem`'s bytes is zero, though the arena
+        // may have handed it out before a `reset` or `restore`.
+        fn alloc { mut heap: Arena, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
+            if new == 0 { return slice::empty(u8){} }                              // individual frees are no-ops
+            if new <= mem.len { return mem[..new] }                                // shrink in place
+            if heap.buf.len == 0 { return null }                                   // empty buffer
 
-    // A point to go back to with `restore`, which frees everything allocated after it: scratch
-    // memory for one item of many.
-    //
-    //   let m = arena::mark{ heap }
-    //   defer arena::restore{ &heap, to = m }
-    fn mark { heap: Arena } -> usize {
-        return heap.used
-    }
+            // Round the absolute address up to a multiple of align.
+            let addr = @addr(heap.buf.ptr) + heap.used
+            let start = heap.used + (align - addr % align) % align
+            if start + new > heap.buf.len { return null }
 
-    // Frees everything allocated since `mark` gave `to`. Panics if more than that was freed since.
-    fn restore { mut heap: Arena, to: usize } {
-        if to > heap.used { @panic("arena::restore: the arena was reset or restored past this mark") }
-        heap.used = to
-    }
+            // Memory from mem::reserve is made usable as it is reached (os::commit): by the first
+            // allocation, and by one that ends in another MiB than the bytes used before it.
+            let end = start + new
+            let base = @addr(heap.buf.ptr)
+            if heap.used == 0 or (base + end - 1) >> 20 != (base + heap.used - 1) >> 20 {
+                if not os::commit{ first = &heap.buf[start], last = &heap.buf[end - 1] } { return null }
+            }
+            let out = heap.buf[start..end]
+            heap.used = end
+            slice::copy{ dst = out, src = mem }
+            // Only bytes handed out before can hold anything but zeros.
+            if heap.handed > start + mem.len {
+                let dirty = if heap.handed < end { heap.handed - start } else { new }
+                slice::fill(u8){ s = out[mem.len..dirty], v = 0 }
+            }
+            if end > heap.handed { heap.handed = end }
+            return out
+        }
 
-    // Bytes still available, ignoring alignment padding.
-    fn remaining { heap: Arena } -> usize {
-        return heap.buf.len - heap.used
+        // Frees everything allocated so far.
+        fn reset { mut heap: Arena } {
+            heap.used = 0
+        }
+
+        // A point to go back to with `restore`, which frees everything allocated after it: scratch
+        // memory for one item of many.
+        //
+        //   let m = arena::mark{ heap }
+        //   defer arena::restore{ &heap, to = m }
+        fn mark { heap: Arena } -> usize {
+            return heap.used
+        }
+
+        // Frees everything allocated since `mark` gave `to`. Panics if more than that was freed since.
+        fn restore { mut heap: Arena, to: usize } {
+            if to > heap.used { @panic("arena::restore: the arena was reset or restored past this mark") }
+            heap.used = to
+        }
+
+        // Bytes still available, ignoring alignment padding.
+        fn remaining { heap: Arena } -> usize {
+            return heap.buf.len - heap.used
+        }
     }
 }

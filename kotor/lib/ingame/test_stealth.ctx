@@ -7,6 +7,9 @@
 //   FRAME ui stealth TAG        the same about the creature with TAG
 //   FRAME ui rest [TAG]         the leader (or TAG) rests as the player's rest command would (party::rest;
 //                               no key or button of the original sends one); prints `rest: ID true|false`
+
+use std::list
+
 namespace test_stealth {
     fn run { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, cmd: []u8, args: []u8 } -> bool {
         _ = ui

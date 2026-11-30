@@ -2,6 +2,8 @@
 // fn lends one `into` a loan holder of its own and passes it on to std's start, and it widens
 // to a `&fn`.
 
+use std::{Io, Threads, io, task}
+
 #loan_holder
 struct Job { t: task::Task(u64) }
 

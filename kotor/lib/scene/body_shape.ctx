@@ -1,6 +1,9 @@
 // The posed triangles of the kept bodies that left a bag (world::Corpse.shape), for the pointer:
 // the original's pointer ray (ProcessInput 0x006227e0) hits a body's meshes and hands it to its bag
 // (docs/re/actions.md 3.15), so hud::pick_at casts its ray at the same triangles as the scene draws.
+
+use std::{alloc, heap, list}
+
 namespace scene {
     // Fills corpse `k`'s shape from its visual `v` as it is posed now: every drawn mesh of every
     // part (body, head, weapons) that shows, skinned ones through their bones.

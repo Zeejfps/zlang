@@ -1,5 +1,7 @@
 // A generic set is inferred from the result expected, as a type is (spec §9, rule 3).
 
+use std::Io
+
 error a
 fn mk(E: error) { n: u64 } -> E!u64 { return n }
 fn mkt(T) { n: u64 } -> ?T { return null }

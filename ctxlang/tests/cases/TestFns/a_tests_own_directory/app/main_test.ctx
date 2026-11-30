@@ -1,3 +1,5 @@
+use std::{Fs, Mem, Test, test}
+
 #test
 fn beside_the_root { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
     let text = try beside::read{ &t, &fs, &mem, name = "greeting.txt" }

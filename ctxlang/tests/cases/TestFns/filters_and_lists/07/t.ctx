@@ -1,4 +1,6 @@
 
+use std::Test
+
 namespace a {
     #test
     fn one { mut t: Test } { @expect(&t, 1 == 1) }

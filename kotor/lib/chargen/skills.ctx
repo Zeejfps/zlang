@@ -1,4 +1,7 @@
 // The skills step (skchrgen): level-1 skill points over the eight skills (docs/re/chargen.md G).
+
+use std::{Fs, slice}
+
 namespace chargen {
     // The rows in skills.2da order: the control name of each skill's value button, the three
     // letters the plus and minus buttons are named with, and the description strrefs.

@@ -10,6 +10,9 @@
 // The rays need the rooms' triangles in world space with their lightmap UVs, and the lightmaps' texels on the CPU
 // (at most 64x64: ambient light is smooth); a grid of 2 m cubes finds the triangles a ray passes. All of it is
 // built the first time an area's objects are lit, in the scene's arena.
+
+use std::{alloc, arena, list, map, math as libm, slice}
+
 namespace scene {
     const PROBE_CELL: f32 = 1.5
     const PROBE_LAYER: f32 = 2.0
@@ -138,11 +141,11 @@ namespace scene {
     fn light_at { mut f: Field, at: math::Vec3, mut cube: render::AmbientCube } -> bool {
         let gx = at.x / PROBE_CELL - 0.5
         let gy = at.y / PROBE_CELL - 0.5
-        let x0 = math::floorf{ x = gx }
-        let y0 = math::floorf{ x = gy }
+        let x0 = libm::floorf{ x = gx }
+        let y0 = libm::floorf{ x = gy }
         let fx = gx - x0
         let fy = gy - y0
-        let iz = @as(i32, math::floorf{ x = at.z / PROBE_LAYER })
+        let iz = @as(i32, libm::floorf{ x = at.z / PROBE_LAYER })
         let mut sum = render::flat_ambient{ color = math::vec3::zero{} }
         let mut total: f32 = 0.0
         let mut k: u32 = 0
@@ -218,11 +221,11 @@ namespace scene {
             let mut n: u32 = 0
             let mut r: u32 = 0
             while r < PROBE_RAYS {
-                let radius = math::sqrtf{ x = (@as(f32, r) + 0.5) / @as(f32, PROBE_RAYS) }
+                let radius = libm::sqrtf{ x = (@as(f32, r) + 0.5) / @as(f32, PROBE_RAYS) }
                 let angle = @as(f32, r) * 2.3999632 + @as(f32, k) * 0.7
-                let lx = radius * math::cosf{ x = angle }
-                let ly = radius * math::sinf{ x = angle }
-                let lz = math::sqrtf{ x = math::max{ a = 0.0, b = 1.0 - radius * radius } }
+                let lx = radius * libm::cosf{ x = angle }
+                let ly = radius * libm::sinf{ x = angle }
+                let lz = libm::sqrtf{ x = math::max{ a = 0.0, b = 1.0 - radius * radius } }
                 let d = math::Vec3{ x = t.x * lx + b.x * ly + a.x * lz, y = t.y * lx + b.y * ly + a.y * lz, z = t.z * lx + b.z * ly + a.z * lz }
                 let hit = trace{ &f, o = at, d, max_t = PROBE_REACH }
                 cast = cast + 1
@@ -261,10 +264,10 @@ namespace scene {
 
     // A texel of a CPU lightmap (rows bottom first, as v counts), bilinear and wrapping.
     fn sample { p: Pixels, uv: math::Vec2 } -> math::Vec3 {
-        let fx = (uv.x - math::floorf{ x = uv.x }) * @as(f32, p.width) - 0.5
-        let fy = (uv.y - math::floorf{ x = uv.y }) * @as(f32, p.height) - 0.5
-        let x0 = math::floorf{ x = fx }
-        let y0 = math::floorf{ x = fy }
+        let fx = (uv.x - libm::floorf{ x = uv.x }) * @as(f32, p.width) - 0.5
+        let fy = (uv.y - libm::floorf{ x = uv.y }) * @as(f32, p.height) - 0.5
+        let x0 = libm::floorf{ x = fx }
+        let y0 = libm::floorf{ x = fy }
         let tx = fx - x0
         let ty = fy - y0
         let w = @as(i32, p.width)
@@ -361,7 +364,7 @@ namespace scene {
     fn first_crossing { c: f32, d: f32, cell: f32 } -> f32 {
         let a = math::abs{ x = d }
         if a <= 0.000001 { return 1000000000.0 }
-        let into = if d > 0.0 { math::floorf{ x = c } + 1.0 - c } else { c - math::floorf{ x = c } }
+        let into = if d > 0.0 { libm::floorf{ x = c } + 1.0 - c } else { c - libm::floorf{ x = c } }
         return into * cell / a
     }
 
@@ -498,7 +501,7 @@ namespace scene {
         }
         // 2 m cubes, larger where the area is so big that there would be more than PROBE_GRID_CELLS of them.
         let volume = math::max{ a = (hi.x - lo.x) * (hi.y - lo.y) * math::max{ a = hi.z - lo.z, b = 1.0 }, b = 1.0 }
-        f.cell = math::max{ a = 2.0, b = math::powf{ x = volume / PROBE_GRID_CELLS, y = 0.33333334 } }
+        f.cell = math::max{ a = 2.0, b = libm::powf{ x = volume / PROBE_GRID_CELLS, y = 0.33333334 } }
         f.min_x = lo.x - 0.01
         f.min_y = lo.y - 0.01
         f.min_z = lo.z - 0.01
@@ -578,7 +581,7 @@ namespace scene {
     }
 
     fn cell_of { v: f32, cell: f32, n: u32 } -> u32 {
-        let c = @as(i32, math::floorf{ x = v / cell })
+        let c = @as(i32, libm::floorf{ x = v / cell })
         if c < 0 { return 0 }
         if c >= @as(i32, n) { return n - 1 }
         return @as(u32, c)

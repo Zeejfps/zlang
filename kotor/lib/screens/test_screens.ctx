@@ -10,6 +10,9 @@
 //   FRAME ui bag                     prints the party's inventory and credits
 //   FRAME ui xp N                    gives the party N experience points
 //   FRAME ui describe RESREF...      prints the description of each item blueprint, property lines included
+
+use std::{list, utf8}
+
 namespace test_screens {
     fn run { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, cmd: []u8, args: []u8 } -> bool {
         let mut words = text::words{ s = args }

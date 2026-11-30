@@ -1,6 +1,8 @@
 // With an element known only at run time the array is a local, set each time the
 // literal runs.
 
+use std::Io
+
 fn show { mut io: Io, pages: []u32 } {
     let mut sum: u32 = 0
     let mut i: usize = 0

@@ -8,6 +8,9 @@
 //
 // `State.player` holds the finished player creature as the bytes of a UTC-shaped GFF once the
 // outcome is `finished`.
+
+use std::{Fs, alloc, heap, slice}
+
 namespace chargen {
     struct State {
         heap: *mut heap::Heap,

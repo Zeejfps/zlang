@@ -2,6 +2,8 @@
 // callers see that set, whatever its body returns, and match against it. `huge` is
 // never returned, but bounded's callers must allow it.
 
+use std::{Io, io}
+
 namespace p {
     error empty
     error bad{ at: usize }

@@ -16,6 +16,9 @@
 // A Txi holds every keyword txi.md lists as read by the engine, with the defaults of a texture that
 // has no TXI. The glyph arrays are in memory from `realloc` (`free` gives them back); nothing
 // refers to the text.
+
+use std::{alloc, list, slice}
+
 namespace txi {
     enum Blending: u8 { default, additive, punchthrough }
 

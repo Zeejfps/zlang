@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The build program for guiview: `kotor/tools/ctxc run kotor/tools/guiview`.
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "guiview", root = "." }

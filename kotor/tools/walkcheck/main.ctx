@@ -8,6 +8,8 @@
 // The checks are in lib/check.ctx, which other corpus tools build in and call
 // (walkcheck::run_install, walkcheck::run_extract).
 
+use std::{Args, Fs, Io, Mem, arena, heap, io, mem, slice}
+
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {

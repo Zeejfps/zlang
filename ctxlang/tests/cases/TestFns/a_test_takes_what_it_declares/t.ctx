@@ -1,4 +1,6 @@
 
+use std::{Fs, Mem, Test, Threads, alloc, arena, fs, mem, task}
+
 #test
 fn writes_and_reads { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
     let pages = mem::pages{ &mem, size = 4096 } ifnull { return alloc::out_of_memory }

@@ -2,7 +2,7 @@
 //# project
 //# panic: build: panic: build: empty name
 //# path:
-//|   at rt::fail_with ({home}/std/rt.ctx:{n}:{n})
-//|   at build::field ({home}/std/build.ctx:{n}:{n})
-//|   at build::exe ({home}/std/build.ctx:{n}:{n})
-//|   at build (build.ctx:2:19)
+//|   at std::rt::fail_with ({home}/std/rt.ctx:{n}:{n})
+//|   at std::build::field ({home}/std/build.ctx:{n}:{n})
+//|   at std::build::exe ({home}/std/build.ctx:{n}:{n})
+//|   at build (build.ctx:4:19)

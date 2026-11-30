@@ -1,6 +1,8 @@
 // Borrowing summaries and callback records (provenance and callback lifetimes):
 // adapters of fn and bound values: accepted, and it runs.
 
+use std::{Io, io}
+
 fn one { x: i64 } -> i64 { return x }
 fn two { x: i64 } -> i64 { return x * 2 }
 struct H { f: fn{ x: i64 } -> i64 }

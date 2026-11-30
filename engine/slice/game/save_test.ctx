@@ -1,3 +1,5 @@
+use std::{Fs, Mem, Test, arena, heap, list, slice, utf8}
+
 namespace game_tests {
     #test
     fn an_untouched_world_has_an_empty_delta { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {

@@ -3,6 +3,9 @@
 // runs the script k_sup_galaxymap, which reads GetSelectedPlanet and does the travel. Whether a
 // planet shows and whether it can be chosen are the party table's flags, set by scripts
 // (SetPlanetAvailable, SetPlanetSelectable).
+
+use std::slice
+
 namespace galaxy {
     const SCRIPT: []u8 = "k_sup_galaxymap"
 

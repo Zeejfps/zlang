@@ -1,3 +1,5 @@
+use std::{Threads, task}
+
 // What a task returns may point into what it read (§14, Escape check, rule 9): `try` of a
 // wait is judged as `try` of the direct call would be. Each fn has a direct-call twin with the
 // same verdict.

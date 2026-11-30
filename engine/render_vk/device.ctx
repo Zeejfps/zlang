@@ -5,6 +5,9 @@
 // One device (PIPELINE.md, Device): Vulkan 1.3, the NVIDIA discrete GPU when there is one, every
 // feature and extension of FEATURES and DEVICE_EXTENSIONS enabled here once, so no pass ever
 // edits this file.
+
+use std::{alloc, c, heap, slice}
+
 namespace rvk {
     error no_vulkan_device
     error no_graphics_queue

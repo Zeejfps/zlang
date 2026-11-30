@@ -2,6 +2,9 @@
 // party's inventory to sell from, the price of the selected item, the party's credits. The
 // arithmetic and the moving are lib/engine/store.ctx's; this is the lists, the confirmations the
 // original asks and the sounds.
+
+use std::{list, slice, utf8}
+
 namespace store_panel {
 
     // What a confirmation box is for.

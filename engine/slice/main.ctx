@@ -1,3 +1,5 @@
+use std::{Args, Clock, Fs, Io, Mem, heap, io}
+
 // The Lost Lantern (engine/slice/GAME.md): the slice's game shell. Loads the records, the terrain
 // and the World, builds the physics world from the data, and runs the fixed-tick loop: windowed
 // (keys and mouse, a frame each loop) or headless (a script of commands, screenshots, dumps).

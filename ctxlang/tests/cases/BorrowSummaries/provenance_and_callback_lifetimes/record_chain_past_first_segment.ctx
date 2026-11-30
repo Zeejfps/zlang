@@ -1,6 +1,8 @@
 // Borrowing summaries and callback records (provenance and callback lifetimes):
 // record chain past first segment: accepted, and it runs.
 
+use std::{Io, io}
+
 fn zero {} -> i64 { return 0 }
 fn next { previous: &fn{} -> i64, k: i64 } -> i64 { return previous{} + k }
 fn main { mut io: Io } {

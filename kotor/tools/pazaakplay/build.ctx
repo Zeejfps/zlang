@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The build program for pazaakplay: `kotor/tools/ctxc run kotor/tools/pazaakplay -- ...`.
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "pazaakplay", root = "." }

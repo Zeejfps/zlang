@@ -17,6 +17,9 @@
 //
 // Symbolic links under the directory are followed, as the system follows them: what the
 // directory holds is its owner's to decide, as for any static server.
+
+use std::{ascii, url}
+
 namespace paths {
     error bad_target
     error outside

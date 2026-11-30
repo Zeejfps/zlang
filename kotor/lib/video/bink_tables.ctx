@@ -11,6 +11,9 @@
 // and then accepted only if its CRC-32 is the one recorded in docs/formats/bink.md, so the search
 // works on any build of the DLL that holds them, wherever its linker put them, and a DLL with
 // different tables is refused rather than decoded into garbage. The game then skips its movies.
+
+use std::{Fs, alloc, crc32, fs, slice}
+
 namespace bink_tables {
     // Longest code of any of the 16 prefix codes, in bits.
     const MAX_CODE_BITS: u32 = 7

@@ -18,6 +18,8 @@
 //| connect: {any}
 //| connect again: connected
 
+use std::{Io, Mem, Net, Threads, io, mem, net, os, task, thread}
+
 const ONE_SECOND: u64 = 1000000000
 const PAUSE: u64 = 200000000
 const LOTS: usize = 1048576

@@ -1,4 +1,6 @@
 
+use std::{Io, io, slice}
+
 fn main { mut io: Io } {
     let mut a: [5]i32
     let s = a[..]

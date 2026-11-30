@@ -2,4 +2,4 @@
 //# $ ctxc test .
 //# exit: 1
 //# stderr:
-//| lib/shapes_test.ctx:2:41: error: unknown name `nothing`
+//| lib/shapes_test.ctx:4:41: error: unknown name `nothing`

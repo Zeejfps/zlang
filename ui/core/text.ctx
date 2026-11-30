@@ -28,6 +28,9 @@
 // Nothing here fails. Text in a font that is not registered measures 0 wide and is counted in
 // `cache.unknown_font`; an outline font with no provider the same in `cache.no_provider` (its
 // characters still step one at a time, with no width).
+
+use std::alloc
+
 namespace ui {
     // Where a glyph of a glyph table is laid out: its quad in whole device pixels and the part of
     // the picture it shows.

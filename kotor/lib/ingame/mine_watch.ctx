@@ -3,6 +3,9 @@
 // 30 m, past the leader's visibility ray; on the screen or not), nothing is paused and the watch is
 // not latched, the mine becomes the target and, out of combat mode, the Mine Sighted auto-pause is asked for (autopause::request; the option decides).
 // The latch holds until no such mine has been in sight for 10 s.
+
+use std::list
+
 namespace ingame {
     const MINE_LATCH_SECONDS: f32 = 10.0
 

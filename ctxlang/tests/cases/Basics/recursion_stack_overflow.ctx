@@ -1,4 +1,6 @@
 
+use std::Io
+
 fn r { n: u64 } -> u64 { let mut big: [1024]u64; return r{ n = n + 1 } }
 fn main { mut io: Io } { let x = r{ n = 0 } }
 
@@ -6,28 +8,28 @@ fn main { mut io: Io } { let x = r{ n = 0 } }
 //# interp: cannot run
 //# panic: program: panic: stack overflow
 //# path:
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
 //|   ... {n} more frames
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at r (recursion_stack_overflow.ctx:2:58)
-//|   at main (recursion_stack_overflow.ctx:3:35)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at r (recursion_stack_overflow.ctx:4:58)
+//|   at main (recursion_stack_overflow.ctx:5:35)

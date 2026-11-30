@@ -1,5 +1,7 @@
 // At the start of a line, `is` is the operator only before a pattern.
 
+use std::{Io, io}
+
 fn is { mut io: Io, n: i32 } { io::println_i64{ &io, n } }
 struct P { x: i32 }
 fn main { mut io: Io } {

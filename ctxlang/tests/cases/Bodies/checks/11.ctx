@@ -1,3 +1,5 @@
+use std::utf8
+
 union P { anon, named{ n: utf8::String } }
 fn name { p: P } -> utf8::String {
     let s = match p {

@@ -9,6 +9,9 @@
 // The engine reads slots by a 1-based k from 1 to 28 and nothing else: the 12 padding entries of
 // a 40-entry file, and the NWN-layout files' 49, are never read. A SoundSet copies the 28 it can
 // read, so it doesn't refer to the file's bytes.
+
+use std::slice
+
 namespace ssf {
     // Not `SSF `.
     error bad_magic

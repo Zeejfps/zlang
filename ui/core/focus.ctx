@@ -27,6 +27,9 @@
 // `begin_frame` calls `reset_state`, and `end_frame` calls `finish_frame` after the frame is
 // emitted, which is where focus moves. By then `ui.emit.floor` is the order of the frontmost modal
 // tree (0 when none is up): what was recorded in a tree of a smaller order takes no keys.
+
+use std::alloc
+
 namespace ui {
     // The ids focus moves to from a widget with each arrow key; null: that key does nothing there.
     struct Links { up: ?Id = null, down: ?Id = null, left: ?Id = null, right: ?Id = null }

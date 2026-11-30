@@ -2,6 +2,8 @@
 // struct over 32 bytes, which another argument points into, is a copy, as in a direct
 // call. Through a name, a function value, and a bind of one.
 
+use std::Io
+
 struct Big { a: i64, b: i64, c: i64, d: i64, e: i64 }
 
 fn inspect { b: Big, p: *mut i64 } -> i64 {

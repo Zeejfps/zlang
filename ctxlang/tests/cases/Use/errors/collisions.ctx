@@ -1,0 +1,20 @@
+// A `use`'s name may not be another `use`'s of the file, nor a declaration's of its kind at the
+// top level or in a namespace the file declares into (spec §10, `use`, rule 9). Each error
+// names both, and gives `as` another name to choose. A value and a path of one name don't
+// collide: they are of two kinds.
+use std::{Io, io}
+use std::math
+use std::fs as math  //~ error at 5: use std::fs gives the name math, which use std::math (collisions.ctx:6:5) has; rename it: use std::fs as std_fs
+use std::alloc  //~ error at 5: use std::alloc gives the name alloc, which namespace alloc (collisions.ctx:15:11) has; rename it: use std::alloc as std_alloc
+use std::Fs  //~ error at 5: use std::Fs gives the name Fs, which struct app::Fs (collisions.ctx:17:12) has; rename it: use std::Fs as std_Fs
+use std::{Mem, mem}
+use std::slice
+
+fn copy { s: []u8 } { _ = math::sqrtf{ x = @as(f32, s.len) } }
+fn mem { mut m: Mem } { _ = mem::reserve{ mem = &m, size = 0 } }  // a value: `use std::mem` gives a path
+namespace alloc { fn grow {} {} }
+namespace app {
+    struct Fs { n: i32 }
+    fn slice {} -> i32 { return 1 }                  // a value: `use std::slice` gives a path
+}
+fn main { mut io: Io } { io::println_u64{ &io, n = slice::empty(u8){}.len } }

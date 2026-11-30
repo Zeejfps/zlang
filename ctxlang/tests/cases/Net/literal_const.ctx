@@ -1,6 +1,8 @@
 // A converted literal is a const's value too, and from_literal is an ordinary fn that a call
 // runs when the program does.
 
+use std::{Io, arena, io, net, utf8}
+
 const SERVER: net::Address = "[2001:db8::7]:443"
 
 fn main { mut io: Io } {

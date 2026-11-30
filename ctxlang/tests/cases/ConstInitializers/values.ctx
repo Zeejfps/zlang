@@ -1,5 +1,7 @@
 // Folded values reach the program: a const's uses read what the checker computed.
 
+use std::{Io, io}
+
 struct P { a: u64, b: ?u8 }
 const N: u8 = 200
 const M: u64 = 1000000

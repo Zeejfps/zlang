@@ -8,6 +8,8 @@
 // (mount and unmount every module, checking the heap returns to where it was). Without --only,
 // all of them. -v prints a line for every failure and more detail. Exits 1 if anything failed.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, crc32, heap, io, mem, slice}
+
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 struct Options { game: []u8, census: bool, twoda: bool, gff: bool, small: bool, res: bool, erf: bool, verbose: bool, bad: bool }

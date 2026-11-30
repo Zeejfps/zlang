@@ -1,6 +1,9 @@
 // The render_vk helpers the visibility passes build on, on the real GPU:
 // `kotor/tools/ctxc test engine/trials/render_demo` (engine/shaders/build.sh first; validation
 // with ENGINE_VALIDATE=1 and VK_ADD_LAYER_PATH, as engine/slice/tests/run_all.sh runs it).
+
+use std::{Fs, Mem, Test, test}
+
 namespace render_vk_tests {
     const VALUES: u32 = 256
 

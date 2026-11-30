@@ -5,6 +5,9 @@
 //
 //   let bytes = try save::write_info{ realloc = heap::alloc, &h, info }
 //   let info = save::read_info{ doc = &doc }          // text views into the doc's bytes
+
+use std::alloc
+
 namespace save {
     struct Info {
         area_name: []u8,            // the name the load list shows

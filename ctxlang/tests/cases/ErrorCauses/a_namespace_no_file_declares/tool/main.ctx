@@ -1,3 +1,5 @@
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let a: mini::Game = mini::start{}
     let b: mini::Game = mini::start{}

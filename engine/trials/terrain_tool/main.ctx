@@ -11,6 +11,8 @@
 // scatter definitions (meshes, collision, props) are hand-written in OUT_DIR/scatter_defs.rec,
 // which this tool leaves alone. Deterministic: fixed seeds, no clock, integer hashing for noise.
 
+use std::{Args, Fs, Io, Mem, alloc, fs, heap, math as libm, utf8}
+
 // The layout, in meters from the worldspace origin (cell (0, 0)'s south-west corner).
 const OUTPOST: valley::V2 = valley::V2{ x = 40.0, y = 30.0 }        // cell (0, 0) local (40, 30)
 const OUTPOST_RADIUS: f32 = 18.0
@@ -67,7 +69,7 @@ fn build_valley { mut f: valley::Field, mut line: [256]valley::V2, mut profile: 
     for k in 1..n {
         let dx = line[k].x - line[k - 1].x
         let dy = line[k].y - line[k - 1].y
-        length = length + math::sqrtf{ x = dx * dx + dy * dy }
+        length = length + libm::sqrtf{ x = dx * dx + dy * dy }
     }
     return Layout{ outpost_z, mine_z, path_length = length }
 }

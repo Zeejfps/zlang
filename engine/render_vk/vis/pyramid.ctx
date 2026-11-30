@@ -7,6 +7,9 @@
 // The image is a power of two a side (Vulkan halves levels rounding down; the pyramid's sizes
 // round up), so each image level holds its pyramid level; texels past it are never written or
 // read (pyramid.slang and cull.slang stay inside the pyramid's sizes).
+
+use std::Fs
+
 namespace rvk {
     const PYRAMID_MAX_LEVELS: u32 = 16
 

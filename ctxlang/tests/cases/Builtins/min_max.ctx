@@ -1,6 +1,8 @@
 // §13: `@min` and `@max` of two numbers of one type after widening, each evaluated once;
 // for floats a NaN operand gives NaN, and equal operands the first. In consts too.
 
+use std::{Io, math}
+
 type Meters = distinct f32
 const LOW: i32 = @min(3, -4)
 const HIGH: u64 = @max(SEVEN, 9)

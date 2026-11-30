@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn both { a: ?i32, b: ?i32 } -> i32 {
     if a != null and b != null { return a + b }
     return 0

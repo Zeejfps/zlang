@@ -1,9 +1,11 @@
+use std::{Io, arena, io, utf8}
+
 fn w { mut b: utf8::Builder(arena::Arena) } -> bool { return true }
 
 fn main { mut io: Io } {
     let mut mem: [4096]u8
     let mut heap = arena::new{ buf = mem[..] }
     let mut b = utf8::builder{ realloc = arena::alloc, &heap }
-_ = @fmt(&b, "{}", w{ _ })  //~ error at 21: @fmt has no writer of &fn{ mut b: utf8::Builder(arena::Arena) } -> bool to utf8::Builder(arena::Arena)
+_ = @fmt(&b, "{}", w{ _ })  //~ error at 21: @fmt has no writer of &fn{ mut b: std::utf8::Builder(std::arena::Arena) } -> bool to std::utf8::Builder(std::arena::Arena)
     io::println{ &io, s = utf8::view{ b } }
 }

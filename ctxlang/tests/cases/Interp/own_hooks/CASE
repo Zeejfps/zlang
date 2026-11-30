@@ -8,19 +8,19 @@
 //# [windows] stdout escaped:
 //| 2\r
 //| main\r
-//| index 2 out of bounds for length 219\r
+//| index 2 out of bounds for length 221\r
 //# [posix] stdout:
 //| 2
 //| main
-//| index 2 out of bounds for length 219
+//| index 2 out of bounds for length 221
 //# $ ctxc run {dir}/hooks.ctx -- a
 //# [windows] exit: -1073741795
 //# [posix] exit: 132
 //# [windows] stdout escaped:
 //| 2\r
 //| main\r
-//| index 2 out of bounds for length 219\r
+//| index 2 out of bounds for length 221\r
 //# [posix] stdout:
 //| 2
 //| main
-//| index 2 out of bounds for length 219
+//| index 2 out of bounds for length 221

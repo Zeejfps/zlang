@@ -1,5 +1,8 @@
 // Trial items: events (contact begin/end, sensor overlaps, moved bodies) and the phys seam's
 // whole API on a cell with negative coordinates.
+
+use std::{Io, Mem, heap}
+
 namespace trial {
     fn count_events { events: []phys::Event, sensor: u64, visitor: u64 } -> [2]u32 {
         let mut n = [0, 0]

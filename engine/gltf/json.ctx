@@ -14,6 +14,9 @@
 // Strict: one value, then only whitespace; no comments, trailing commas, leading zeros, BOM,
 // lone surrogates, control characters in strings, or keys repeated in an object. The text must
 // be UTF-8.
+
+use std::{alloc, list, slice, utf8}
+
 namespace json {
     error syntax{ at: usize, why: []u8 }
 

@@ -59,6 +59,8 @@
 
 // A program that takes no Stop installs nothing, and isn't threaded.
 //# write plain.ctx:
+//| use std::{Io, io}
+//|
 //| fn main { mut io: Io } {
 //|     io::println{ &io, s = "plain" }
 //| }

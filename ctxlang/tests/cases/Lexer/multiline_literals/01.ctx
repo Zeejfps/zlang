@@ -1,6 +1,8 @@
 // `\\` lines (spec §11, Literals): raw text, joined with \n; a \r that ends a line isn't
 // part of it.
 
+use std::{Io, c, io, utf8}
+
 const VS: cstr =
     \\#version 410 core
     \\void main() {

@@ -5,6 +5,9 @@
 //
 //   try tokens::set{ t = &w.tokens, number = 1000, text = "Zaalbar" }
 //   let text = tokens::get{ t = &w.tokens, number = 1000 } ifnull ""
+
+use std::{heap, list}
+
 namespace tokens {
     struct Token { number: i32, text: []mut u8 }       // text: heap
 

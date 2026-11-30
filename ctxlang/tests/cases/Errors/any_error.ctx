@@ -1,5 +1,7 @@
 // `error`, and `!T` outside a function's own result, hold any error.
 
+use std::{Io, arena, io, utf8}
+
 namespace parse {
     error empty
     error bad_digit{ at: usize }

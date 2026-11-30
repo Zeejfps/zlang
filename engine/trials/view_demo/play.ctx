@@ -1,6 +1,9 @@
 // The trial's stand-in for the shell (engine/trials/game_logic/play.ctx's, on the real terrain):
 // a physics sync without physics, and a scripted player that walks, looks, interacts and picks
 // dialogue choices through game::Input alone.
+
+use std::math as libm
+
 namespace stage {
     error check_failed{ what: []u8 }
 
@@ -77,10 +80,10 @@ namespace stage {
         for _ in 0..3600 {
             let at = try find_player_pos{ world = play.world }
             let d = world::delta_pos{ a = target, b = at }
-            let dist = math::sqrtf{ x = d.x * d.x + d.y * d.y }
+            let dist = libm::sqrtf{ x = d.x * d.x + d.y * d.y }
             if dist < 0.02 { return }
             let p = data::get_row{ table = play.world.now.players, id = play.world.player } ifnull { return check_failed{ what = "the player has a Player row" } }
-            let yaw_delta = game::wrap_angle{ a = math::atan2f{ y = d.y, x = d.x } - p.yaw }
+            let yaw_delta = game::wrap_angle{ a = libm::atan2f{ y = d.y, x = d.x } - p.yaw }
             let forward = math::min{ a = 1.0, b = dist / (speed * game::TICK) }
             try run_tick{ &play, input = game::Input{ move_forward = forward, yaw_delta, run, .. } }
         }
@@ -91,9 +94,9 @@ namespace stage {
     fn face_pos { mut play: Play, at: world::Pos } -> ! {
         let eye = game::describe_eye{ world = play.world } ifnull { return check_failed{ what = "the player has an eye" } }
         let d = world::delta_pos{ a = at, b = eye.pos }
-        let flat = math::sqrtf{ x = d.x * d.x + d.y * d.y }
-        let yaw_delta = game::wrap_angle{ a = math::atan2f{ y = d.y, x = d.x } - eye.yaw }
-        let pitch_delta = math::atan2f{ y = d.z, x = flat } - eye.pitch
+        let flat = libm::sqrtf{ x = d.x * d.x + d.y * d.y }
+        let yaw_delta = game::wrap_angle{ a = libm::atan2f{ y = d.y, x = d.x } - eye.yaw }
+        let pitch_delta = libm::atan2f{ y = d.z, x = flat } - eye.pitch
         try run_tick{ &play, input = game::Input{ yaw_delta, pitch_delta, .. } }
     }
 

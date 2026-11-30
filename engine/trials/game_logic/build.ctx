@@ -1,3 +1,5 @@
+use std::{Build, Fs, Mem, build}
+
 // The game-logic trial: `kotor/tools/ctxc run engine/trials/game_logic` plays "The Lost Lantern" at
 // data level (no window, no GPU, no physics) through a stand-in sync, both quest routes, with a
 // save and a reload in the middle; `kotor/tools/ctxc test engine/trials/game_logic` runs the

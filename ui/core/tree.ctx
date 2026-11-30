@@ -43,6 +43,9 @@
 //  - A placement may be given in pixels too: `ui::place_pixels` puts an element on exactly the
 //    rectangle given, for a widget set that works out its own pixels (KOTOR's, which applies the
 //    original game's snap to its design coordinates), and `ui::fix_pixels` is a size in pixels.
+
+use std::alloc
+
 namespace ui {
     // A length for each side in logical units: a padding, a border's widths, a hit outset. (The
     // same in pixels is `Sides`.)

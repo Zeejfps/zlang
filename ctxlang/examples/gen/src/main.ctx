@@ -1,3 +1,5 @@
+use std::{Args, Io}
+
 // Names colors, from an enum the build program generated (build.ctx): without arguments, every
 // color, and what a Paint holds, from a fn the build program generated from Paint's declaration;
 // with them, each argument's color, or exits with 1 at the first that isn't one.

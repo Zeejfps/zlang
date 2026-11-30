@@ -7,6 +7,9 @@
 // The creature questions (defence, attack bonus, damage bonus, what it may equip or use) are the
 // rules creature's (fight::Fighter.c, through lib/rules); a creature without one gets the plain
 // d20 fallbacks. What is still a stand-in is marked `PLACEHOLDER:`.
+
+use std::{heap, list, slice, utf8}
+
 namespace items {
     // ---- the slots of the equip screen, in the order of the original's table (g_aEquipSlots)
 

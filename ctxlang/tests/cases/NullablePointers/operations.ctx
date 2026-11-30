@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct Node { v: i32, next: ?*Node }
 struct Holder { p: ?*i32 }
 const EMPTY: Holder = Holder{ p = null }

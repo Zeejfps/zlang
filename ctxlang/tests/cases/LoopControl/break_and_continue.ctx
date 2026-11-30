@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn first_even { a: [5]i32 } -> ?usize {
     let mut i: usize = 0
     let mut found: ?usize = null

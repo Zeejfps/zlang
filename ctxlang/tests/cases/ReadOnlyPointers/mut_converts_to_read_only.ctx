@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn get { p: *i32 } -> i32 { return p.* }
 fn first { p: ?*i32 } -> i32 {
     let some{ value } = p else { return 0 }

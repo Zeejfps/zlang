@@ -1,6 +1,8 @@
 // Borrowing summaries and callback records (provenance and callback lifetimes):
 // widened fn values in a loop: accepted, and it runs.
 
+use std::{Io, io}
+
 error bad
 fn ok { x: i64 } -> !i64 { if x < 0 { return bad }; return x }
 struct H { f: fn{ x: i64 } -> !i64 }

@@ -5,6 +5,9 @@
 // than 256 is stretched by nearest).
 //
 //   let tga = try save::write_screenshot{ realloc = heap::alloc, &h, rgba, width, height }
+
+use std::{alloc, slice}
+
 namespace save {
     // A screen with no pixels, or fewer bytes than width * height * 4.
     error bad_screenshot{ width: u32, height: u32 }

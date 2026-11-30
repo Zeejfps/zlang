@@ -12,6 +12,9 @@
 // Ours: the same second pass, as draws of the part's meshes with a material of the seam
 // (`render::Material.inflate` is the 2 cm; the texture a flipbook atlas, its cell advanced by the
 // clock). `update` finds the parts and their world matrices (it has the world, `draw` has not).
+
+use std::{list, map}
+
 namespace vfx {
     const MAX_AURAS: usize = 16
 

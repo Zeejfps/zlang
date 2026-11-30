@@ -3,6 +3,8 @@
 // null, or the same error at the same offset, at every length, so a head is refused as soon as
 // the line that is wrong is whole, however its bytes came. Bytes after the head are left.
 
+use std::{Io, http}
+
 fn try_request { text: []u8 } -> !?usize {
     let mut array: [8]http::Header
     let mut headers = array[..]
@@ -76,6 +78,6 @@ fn main { mut io: Io } {
 //| 47 bytes, from 47 bytes of 50
 //| malformed at 28, from 38 bytes of 49
 //| malformed at 60, from 63 bytes of 65
-//| http::unsupported_version, from 16 bytes of 27
-//| http::unsupported_coding, from 40 bytes of 42
+//| std::http::unsupported_version, from 16 bytes of 27
+//| std::http::unsupported_coding, from 40 bytes of 42
 //| malformed at 25, only whole, 27 bytes

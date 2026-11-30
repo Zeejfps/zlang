@@ -1,6 +1,8 @@
 // The path is std's to read at any time, not only in a panic: `rt::count_frames` and
 // `rt::get_frame` give the calls in progress, the function that asks first.
 
+use std::{Io, rt}
+
 fn show { mut io: Io, mut stack: rt::Stack } {
     let n = rt::count_frames{ &stack }
     for i in 0..n {
@@ -16,6 +18,6 @@ fn main { mut io: Io, mut stack: rt::Stack } {
 }
 
 //# stdout:
-//| show read_as_frames.ctx:7:30
-//| inner read_as_frames.ctx:12:53
-//| main read_as_frames.ctx:15:10
+//| show read_as_frames.ctx:9:30
+//| inner read_as_frames.ctx:14:53
+//| main read_as_frames.ctx:17:10

@@ -1,6 +1,8 @@
 // With no type expected a literal is a []u8, so literals of different lengths join, fill
 // one array, go to a []u8 field and into an @fmt hole; a [N]u8 is one only where expected.
 
+use std::{Io, io, slice}
+
 fn pick { c: bool } -> u64 {
     let s = if c { "yes" } else { "no" }
     return s.len

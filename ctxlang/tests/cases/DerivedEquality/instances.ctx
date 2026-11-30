@@ -1,6 +1,8 @@
 // Instances of generic structs and unions, a distinct struct, nested arrays and a
 // const; each operand is evaluated once, and `x == v` narrows an optional struct.
 
+use std::Io
+
 struct P { x: i32, y: i32 }
 type Pos = distinct P
 struct Pair(A, B) { a: A, b: B }

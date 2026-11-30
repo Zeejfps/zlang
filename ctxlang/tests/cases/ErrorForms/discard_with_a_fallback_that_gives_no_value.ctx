@@ -1,5 +1,7 @@
 // The call runs once; on an error the block runs, and the value is dropped either way.
 
+use std::{Io, arena, io, utf8}
+
 namespace parse {
     error empty
     error bad_digit{ at: usize }

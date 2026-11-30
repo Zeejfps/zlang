@@ -1,4 +1,6 @@
 
+use std::{Io, Threads, io, task}
+
 struct Job { input: u64, output: u64 }
 
 fn square { data: *mut Job } -> ! {

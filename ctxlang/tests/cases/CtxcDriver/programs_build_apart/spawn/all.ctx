@@ -1,3 +1,5 @@
+use std::{Args, Io, Proc, arena, ascii, list, proc}
+
 // Starts `ctxc run .` (ctxc is args[0]) in each directory after it, all at once, then waits
 // for each in turn and prints `DIR: exit CODE, wrote TEXT`, TEXT being its standard output
 // without the spaces and line breaks at its end.

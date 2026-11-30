@@ -31,6 +31,8 @@
 // Exits 1 when a frame was not well formed, a check of the scripted run failed, or (one panel) anything but text
 // still differs with the tints rounded; 2 on bad options. The sweep reports and exits 0.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, mem, slice}
+
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 struct Options {

@@ -1,4 +1,6 @@
 
+use std::{Io, Mem, io, mem}
+
 enum State: u8 { idle, busy, done }
 
 fn main { mut io: Io, mut mem: Mem } {

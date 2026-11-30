@@ -1,4 +1,6 @@
 
+use std::Test
+
 fn small { n: i32 } -> bool { return n < 3 }
 #test
 fn conditions { mut t: Test } {

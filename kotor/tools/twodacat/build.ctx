@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // twodacat: prints a 2DA from the install as a table.
 //   kotor/tools/ctxc run kotor/tools/twodacat -- planetary [--from 0] [--to 5]
 fn build { mut b: Build } {

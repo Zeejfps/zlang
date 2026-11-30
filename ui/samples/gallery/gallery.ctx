@@ -11,6 +11,9 @@
 //
 // Units: everything here is declared in logical units and drawn by the widgets; the host chooses
 // the surface's pixels and the scale.
+
+use std::slice
+
 namespace gallery {
     // The state of the whole gallery. `stats` is what the host found after its last frame (the
     // Ui's `stats` are this frame's while it is recorded, so the host copies them in).

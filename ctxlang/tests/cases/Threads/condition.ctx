@@ -1,6 +1,8 @@
 // A consumer waits on a condition for what a producer task adds. The interpreter can't
 // run a task that waits for another.
 
+use std::{Io, Threads, condition, io, mutex, task, thread}
+
 struct Queue { lock: mutex::Mutex, ready: condition::Condition, items: [16]u32, count: u32, done: bool }
 
 fn produce { mut threads: Threads, data: *mut Queue } -> ! {

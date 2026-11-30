@@ -1,4 +1,7 @@
 // Opening and closing the panels, and the controls each one starts with.
+
+use std::Fs
+
 namespace chargen {
     fn screen_gui { screen: u32 } -> []u8 {
         if screen == SCR_CLASS { return "classsel" }

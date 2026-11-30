@@ -8,6 +8,8 @@
 //| wait: terminate
 //| after: terminate
 
+use std::{Io, Stop, stop}
+
 fn show { mut io: Io, what: []u8, r: stop::Error!?stop::Reason } {
     match r {
         ok{ value } => {

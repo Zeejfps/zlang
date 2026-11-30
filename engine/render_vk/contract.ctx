@@ -2,6 +2,9 @@
 // so the compiler checks this backend against the seam. Nothing calls `check`; compiling it is
 // the test (the same device as kotor/lib/render/contract.ctx). A backend that changes a
 // signature breaks the build here, not in game code.
+
+use std::{Fs, Mem}
+
 namespace render_contract {
     fn check {} {
         let create: fn{ gpu: render::Gpu, mut fs: Fs, mut mem: Mem, config: render::Config } -> !render::Renderer = render::create

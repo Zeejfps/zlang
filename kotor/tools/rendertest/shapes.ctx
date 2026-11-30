@@ -1,5 +1,8 @@
 // Procedural meshes and textures for rendertest, in one vertex format that has every attribute
 // the seam knows, laid out as an MDX row could be.
+
+use std::math as libm
+
 namespace shapes {
     // position 3, normal 3, uv0 2, uv1 2, tangent space 9 (dP/dv, -dP/du, normal), weights 4,
     // bones 4, constraint 1: 28 floats.
@@ -137,8 +140,8 @@ namespace shapes {
             while i <= segments {
                 let s = @as(f32, i) / @as(f32, segments)
                 let lon = s * math::TAU
-                let n = math::Vec3{ x = math::cosf{ x = lat } * math::cosf{ x = lon }, y = math::cosf{ x = lat } * math::sinf{ x = lon }, z = math::sinf{ x = lat } }
-                let du = math::Vec3{ x = -math::sinf{ x = lon }, y = math::cosf{ x = lon }, z = 0.0 }
+                let n = math::Vec3{ x = libm::cosf{ x = lat } * libm::cosf{ x = lon }, y = libm::cosf{ x = lat } * libm::sinf{ x = lon }, z = libm::sinf{ x = lat } }
+                let du = math::Vec3{ x = -libm::sinf{ x = lon }, y = libm::cosf{ x = lon }, z = 0.0 }
                 let dv = math::vec3::cross{ a = n, b = du }
                 _ = put{ &b, v = vertex{ p = math::vec3::scale{ v = n, s = r }, n, uv = math::Vec2{ x = s * 2.0, y = t }, du, dv } }
                 i = i + 1
@@ -170,7 +173,7 @@ namespace shapes {
             while i <= segments {
                 let s = @as(f32, i) / @as(f32, segments)
                 let lon = s * math::TAU
-                let n = math::Vec3{ x = math::cosf{ x = lon }, y = math::sinf{ x = lon }, z = 0.0 }
+                let n = math::Vec3{ x = libm::cosf{ x = lon }, y = libm::sinf{ x = lon }, z = 0.0 }
                 let p = math::Vec3{ x = n.x * r, y = n.y * r, z = t * height }
                 let du = math::Vec3{ x = -n.y, y = n.x, z = 0.0 }
                 let mut v = vertex{ p, n, uv = math::Vec2{ x = s, y = t * 2.0 }, du, dv = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 } }
@@ -261,8 +264,8 @@ namespace shapes {
                 let v = (@as(f32, y) + 0.5) / @as(f32, size)
                 let d1 = (u - 0.3) * (u - 0.3) + (v - 0.7) * (v - 0.7)
                 let d2 = (u - 0.75) * (u - 0.75) + (v - 0.3) * (v - 0.3)
-                let a = math::expf{ x = -d1 * 18.0 }
-                let b = math::expf{ x = -d2 * 30.0 }
+                let a = libm::expf{ x = -d1 * 18.0 }
+                let b = libm::expf{ x = -d2 * 30.0 }
                 put_px{ px, w = size, x, y, r = 0.12 + 1.1 * a + 0.2 * b, g = 0.12 + 0.8 * a + 0.5 * b, b = 0.18 + 0.4 * a + 1.0 * b, a = 1.0 }
                 x = x + 1
             }
@@ -282,7 +285,7 @@ namespace shapes {
                 let r2 = cx * cx + cy * cy
                 let mut n = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }
                 if r2 < 0.64 {
-                    n = math::vec3::normalize{ v = math::Vec3{ x = cx, y = cy, z = math::sqrtf{ x = 0.64 - r2 } + 0.15 } }
+                    n = math::vec3::normalize{ v = math::Vec3{ x = cx, y = cy, z = libm::sqrtf{ x = 0.64 - r2 } + 0.15 } }
                 }
                 put_px{ px, w = size, x, y, r = n.x * 0.5 + 0.5, g = n.y * 0.5 + 0.5, b = n.z * 0.5 + 0.5, a = 1.0 }
                 x = x + 1
@@ -314,7 +317,7 @@ namespace shapes {
                 let d = math::vec3::normalize{ v = cube_direction{ face, s = (@as(f32, x) + 0.5) / @as(f32, size), t = (@as(f32, y) + 0.5) / @as(f32, size) } }
                 let sky = math::clamp{ x = d.z * 2.0, lo = 0.0, hi = 1.0 }
                 let ground = math::clamp{ x = -d.z * 2.0, lo = 0.0, hi = 1.0 }
-                let band = math::expf{ x = -d.z * d.z * 60.0 }
+                let band = libm::expf{ x = -d.z * d.z * 60.0 }
                 let red = if d.x > 0.9 and math::abs{ x = d.z } < 0.3 { 0.8 } else { 0.0 }
                 let green = if d.y > 0.9 and math::abs{ x = d.z } < 0.3 { 0.8 } else { 0.0 }
                 put_px{ px, w = size, x, y,
@@ -337,7 +340,7 @@ namespace shapes {
                 let i = (y / cell) * 2 + x / cell
                 let cx = (@as(f32, x % cell) + 0.5) / @as(f32, cell) * 2.0 - 1.0
                 let cy = (@as(f32, y % cell) + 0.5) / @as(f32, cell) * 2.0 - 1.0
-                let a = math::clamp{ x = 1.0 - math::sqrtf{ x = cx * cx + cy * cy }, lo = 0.0, hi = 1.0 }
+                let a = math::clamp{ x = 1.0 - libm::sqrtf{ x = cx * cx + cy * cy }, lo = 0.0, hi = 1.0 }
                 let r: f32 = if i == 0 or i == 3 { 1.0 } else { 0.3 }
                 let g: f32 = if i == 1 or i == 3 { 1.0 } else { 0.4 }
                 let b: f32 = if i == 2 { 1.0 } else { 0.2 }

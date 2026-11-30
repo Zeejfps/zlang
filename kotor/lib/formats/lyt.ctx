@@ -12,6 +12,9 @@
 // Model names are resrefs, so they come back lower-cased (`M01aa_08c` is `m01aa_08c`).
 //
 // The arrays are in memory from `realloc`; the layout keeps nothing of `data`.
+
+use std::{alloc, list, slice}
+
 namespace lyt {
     // A line that fits no rule: an unknown keyword, or anything but `filedependancy` before
     // `beginlayout`. Lines count from 1.

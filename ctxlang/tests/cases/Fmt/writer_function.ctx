@@ -1,4 +1,6 @@
 
+use std::{Io, arena, io, utf8}
+
 struct Date { y: u32, m: u32, d: u32 }
 fn write_iso { mut b: utf8::Builder(arena::Arena), d: Date } -> ! {
     return @fmt(&b, "{}-{}-{}", utf8::push_uint{ n = d.y, width = 4, zero = true, _ }, two{ n = d.m, _ }, two{ n = d.d, _ })

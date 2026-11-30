@@ -3,6 +3,9 @@
 // (milestone 2), combat and effects (HOOK(rules)), then the action queue. Doors, placeables,
 // triggers: OnHeartbeat every 6 s, then actions. The module and the area: OnHeartbeat every
 // 6 s, on alternate frames.
+
+use std::map
+
 namespace ai {
     const OBJECT_HEARTBEAT_MS: u64 = 6000
 

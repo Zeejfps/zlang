@@ -4,6 +4,9 @@
 // button's text name the view. The view is remembered for the session; the original starts on the
 // dialogue log. Both lists are filled from the framework's `hud::MessageLog` and refilled whenever its
 // `total` has moved, and show the newest line (the last row) first.
+
+use std::{heap, list, slice, utf8}
+
 namespace messages_panel {
     // A feedback line the original draws in the combat colour (its saved message colour byte is 1):
     // the log's kind is LOG_FEEDBACK (0) or LOG_DIALOG (1); this is a feedback line with the red.

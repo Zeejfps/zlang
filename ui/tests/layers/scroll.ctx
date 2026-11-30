@@ -3,6 +3,8 @@
 // properties (an offset moves every edge by exactly its pixels and changes no size; a bar is the
 // same thickness at every offset).
 
+use std::{Fs, Io, Mem, Test, alloc, arena}
+
 const ROW_NAMES: [_][]u8 = ["row0", "row1", "row2", "row3", "row4", "row5", "row6", "row7", "row8", "row9", "row10", "row11", "row12", "row13", "row14", "row15"]
 
 // A region "pane" placed at (x, y), w by h units, holding `rows` rows `row_h` high, as wide as the

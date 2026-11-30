@@ -1,6 +1,8 @@
 // One case, in a process of its own: its steps run in order, and what each expects is checked.
 // The result goes to a file the runner reads.
 
+use std::{Fs, Io, Proc, arena, ascii, build, fs, list, proc, utf8}
+
 namespace work {
     // An executable a step built, by the name later steps run it by.
     struct Exe { name: []u8, path: []u8 }

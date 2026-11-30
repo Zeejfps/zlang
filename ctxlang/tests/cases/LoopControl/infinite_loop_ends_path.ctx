@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn spin {} -> i32 {
     let mut n = 0
     while true {

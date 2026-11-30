@@ -2,6 +2,8 @@
 // walks the fields that repeat. has_token reads a comma-separated value, each element whole
 // and without the spaces and tabs around it, without case.
 
+use std::{Io, http}
+
 fn main { mut io: Io } {
     let mut array: [8]http::Header
     let mut headers = array[..]

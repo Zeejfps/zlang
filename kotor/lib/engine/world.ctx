@@ -7,6 +7,9 @@
 //
 // Pass the world as `mut w: world::World` (from a `*mut World`: `w = ptr`); never read-only, which
 // would copy it.
+
+use std::{Fs, Io, alloc, arena, heap, list, map, math as libm, slice}
+
 namespace world {
     error no_table{ name: []u8 }
 
@@ -568,7 +571,7 @@ namespace world {
     }
 
     fn set_orientation { o: *mut obj::Object, v: math::Vec3 } {
-        let len = math::sqrtf{ x = v.x * v.x + v.y * v.y }
+        let len = libm::sqrtf{ x = v.x * v.x + v.y * v.y }
         if len < 0.000001 { return }
         o.orientation = math::Vec3{ x = v.x / len, y = v.y / len, z = 0.0 }
         o.dirty = o.dirty | obj::DIRTY_ORIENTATION

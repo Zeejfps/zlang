@@ -5,6 +5,9 @@
 // Record kinds read here: mesh, collision, item, prop, npc, fixture, player, quest, dialogue,
 // wake, bark, message, volume (its properties' parameters), worldspace; material and
 // terrain_layer (looks.ctx). README.md lists their fields.
+
+use std::{alloc, arena, list, map, slice}
+
 namespace game {
     // A value a record has that the game can't use: `what` says what is expected.
     error bad_field{ id: data::Id, name: []u8, field: []u8, what: []u8 }

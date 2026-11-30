@@ -1,6 +1,8 @@
 // §13: `@as` to a float type rounds, an f64 past f32's range to an infinity, at run time
 // and in a const alike, and no `ifoverflow` covers it.
 
+use std::{Io, math}
+
 const HUGE: f32 = @as(f32, 1e300)
 const NEG: f32 = @as(f32, -1e300)
 fn big {} -> f64 { return 1e300 }

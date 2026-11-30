@@ -1,6 +1,8 @@
 // data_gen: names and attributes as text. build::declarations resolves nothing, so types are
 // matched as written, and the generator looks its enums up by name in the components' namespace.
 
+use std::{arena, ascii, build, list, utf8}
+
 namespace data_gen {
     // The attribute `name` among attrs, as written: `data::component`.
     fn find_attr { attrs: []build::Attr, name: []u8 } -> ?build::Attr {

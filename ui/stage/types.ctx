@@ -10,6 +10,9 @@
 //
 // Nothing here fails after `make`: an array, the clip table, the draw or pass list, the glyph cache
 // or the atlas that is full drops what did not fit and counts it in `Staged.dropped`.
+
+use std::alloc
+
 namespace ui_stage {
     // canvas_rect: i_rect, i_borderRadius (tl, tr, br, bl), i_borderSize (top, right, bottom, left), five colours, i_clipIndex.
     struct RectInstance {

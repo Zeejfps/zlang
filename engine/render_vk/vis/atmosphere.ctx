@@ -13,6 +13,9 @@
 // Bindings of the visibility set: 50 the frame's AtmosphereFrame (uniform, per frame slot),
 // 51-54 the LUTs sampled, 55 the 2D LUTs' storage views [3], 56 the aerial volume's, 57 the sky
 // buffer.
+
+use std::Fs
+
 namespace rvk {
     const TRANSMITTANCE_LUT_WIDTH: u32 = 256
     const TRANSMITTANCE_LUT_HEIGHT: u32 = 64

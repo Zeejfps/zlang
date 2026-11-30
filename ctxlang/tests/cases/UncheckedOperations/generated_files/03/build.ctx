@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "t", root = "." }
     build::deny_unchecked{ &b, exe, except = [] }

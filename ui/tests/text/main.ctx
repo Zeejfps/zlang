@@ -6,6 +6,8 @@
 //   kotor/tools/ctxc test ui/tests/text -- --update-goldens   (after an intended change: rewrites the goldens)
 
 
+use std::{Fs, Io, Mem, Test, alloc, arena, math as libm, slice}
+
 // The fake provider's own state: how often it was asked.
 struct Fake { shapes: u32, metrics: u32 }
 
@@ -54,7 +56,7 @@ fn make_fonts { mut heap: arena::Arena } -> !Fonts {
 }
 
 fn is_near { a: f32, b: f32 } -> bool {
-    return ui::abs_f32{ x = a - b } < 0.001
+    return libm::fabsf{ x = a - b } < 0.001
 }
 
 // A list for tests: a surface of 800 by 600 pixels, room for four fonts. Text is measured in

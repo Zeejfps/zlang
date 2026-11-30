@@ -1,3 +1,5 @@
+use std::{Io, Mem, arena, mem}
+
 struct Str { ptr: *u8 }
 struct Node { v: i32, next: ?*Node }
 struct F { f: fn{} -> i32 }

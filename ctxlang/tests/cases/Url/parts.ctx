@@ -3,6 +3,8 @@
 // is no port. `target` is the path and query, "/" when both are empty. A relative reference has
 // no scheme. Each line is the text, then the parts; push_url writes it back as it was.
 
+use std::{Io, arena, slice, url, utf8}
+
 fn write_opt { mut io: Io, name: []u8, part: ?[]u8 } {
     if let p = part {
         _ = @fmt(&io, " {}=\"{}\"", name, p)
@@ -91,7 +93,7 @@ fn main { mut io: Io } {
 //| http://@h/
 //|   scheme="http" user="" host="h" zone="" port=null authority="h"
 //|   path="/" query=null fragment=null target="/"
-//| http://a@b@c/ -> url::bad_url{ at = 10 }
+//| http://a@b@c/ -> std::url::bad_url{ at = 10 }
 //| http://h?x
 //|   scheme="http" user=null host="h" zone="" port=null authority="h"
 //|   path="" query="x" fragment=null target="?x"

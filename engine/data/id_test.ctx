@@ -1,3 +1,5 @@
+use std::{Mem, Test, arena, list, utf8}
+
 namespace data_tests {
     #test
     fn runtime_ids_count_up_with_the_top_bit { mut t: Test } {

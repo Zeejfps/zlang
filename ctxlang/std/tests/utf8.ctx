@@ -1,5 +1,7 @@
 // Tests of std's utf8, and of `@fmt` with specs into a Builder (spec §13, Formatting; §17).
 
+use std::{Mem, Test, alloc, arena, mem, utf8}
+
 namespace utf8_tests {
     #test
     fn from_checks_the_bytes { mut t: Test } {

@@ -9,6 +9,9 @@
 //
 //   let bytes = try save::write_party_table{ realloc = heap::alloc, &h, w, played_seconds }
 //   try save::read_party_table{ w, doc = &doc }
+
+use std::{alloc, slice}
+
 namespace save {
     // npc.2da's rows 0..8: the slots a save lists.
     const PT_SLOTS: usize = 9

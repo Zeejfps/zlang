@@ -16,6 +16,9 @@
 // Lines and columns count from 1; a column counts bytes. Records point into `text` (names,
 // strings without escapes) and into the arena (everything else): keep both as long as the
 // records.
+
+use std::{arena, list, utf8}
+
 namespace data {
     // The deepest nesting of blocks, lists and tuples a value may have.
     const DEPTH_MOST: u32 = 64

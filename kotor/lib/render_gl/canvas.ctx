@@ -15,6 +15,9 @@
 //
 // Uploads happen once per revision of a Staged: the passes of one staged frame upload it at the first and draw the
 // rest from what is up. Two Staged in one frame upload in turn (the atlas whole when it changes hands).
+
+use std::slice
+
 namespace gpu {
     const CANVAS_CLIP_BINDING: u32 = 2
     const CANVAS_BINDING: u32 = 3

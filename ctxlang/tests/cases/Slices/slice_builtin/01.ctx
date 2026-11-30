@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let mut a = [1, 2, 3]
     let s = @slice(&a[1], 2)

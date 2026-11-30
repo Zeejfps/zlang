@@ -1,4 +1,6 @@
 
+use std::Io
+
 fn main { mut io: Io } {
     a: while true {
         b: while true {

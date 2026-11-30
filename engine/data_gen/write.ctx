@@ -4,6 +4,8 @@
 // the components' namespace, so the types and defaults copied as written name what they name
 // there.
 
+use std::{alloc, arena, list, utf8}
+
 namespace data_gen {
     // The text so far, and how many namespaces deep it is.
     struct Out { b: utf8::Builder(Heap), base: usize }
@@ -38,6 +40,10 @@ namespace data_gen {
         line{ &out, at = 0, s = "// #data::migration fn, or else the stub here, which refuses the save (data::layout_changed). A" }
         line{ &out, at = 0, s = "// hand-written codec has no layout, since the generator can't see what it reads: a change to" }
         line{ &out, at = 0, s = "// one raises SCHEMA, with a hand-written migrate_N_to_M." }
+        // What it names of std's, as State's tables and diff_state and dump_state do.
+        line{ &out, at = 0, s = "" }
+        line{ &out, at = 0, s = "use std::{arena, heap}" }
+        line{ &out, at = 0, s = "" }
         open{ &out, path = m.space }
         line{ &out, at = 0, s = "// ---- codecs" }
         for c in comps {

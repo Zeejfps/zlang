@@ -21,6 +21,9 @@
 // platform's per request, which threads then queue for (serve/PLAN.md, Findings: it cut the
 // server's requests per second to a sixth). When the buffer is full, a task waits for room:
 // the server goes at the pace its log is written.
+
+use std::{Io, Threads, arena, clock, condition, io, list, mutex, net, rt, slice, task, utf8}
+
 namespace access {
     // The shared buffer of lines, and the writer's state.
     struct Journal {

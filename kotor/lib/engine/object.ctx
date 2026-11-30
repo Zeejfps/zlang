@@ -6,6 +6,9 @@
 //
 // Objects live one by one in the session heap, so a *mut Object stays valid until the object is
 // destroyed (world::sweep). Code that keeps one across a script run looks the id up again.
+
+use std::{alloc, ascii, heap, list, map, math as libm, slice}
+
 namespace obj {
     // The id no object has (OBJECT_INVALID).
     const INVALID: u32 = 0x7F000000
@@ -511,7 +514,7 @@ namespace obj {
 
     // GetFacing: degrees counter-clockwise from +x, 0..360.
     fn facing_degrees { o: *Object } -> f32 {
-        let mut d = math::degrees{ radians = math::atan2f{ y = o.orientation.y, x = o.orientation.x } }
+        let mut d = math::degrees{ radians = libm::atan2f{ y = o.orientation.y, x = o.orientation.x } }
         if d < 0.0 { d = d + 360.0 }
         return d
     }
@@ -519,17 +522,17 @@ namespace obj {
     // The facing vector for a heading in degrees (SetFacing, GetFacing's inverse).
     fn direction_of { degrees: f32 } -> math::Vec3 {
         let r = math::radians{ degrees }
-        return math::Vec3{ x = math::cosf{ x = r }, y = math::sinf{ x = r }, z = 0.0 }
+        return math::Vec3{ x = libm::cosf{ x = r }, y = libm::sinf{ x = r }, z = 0.0 }
     }
 
     // A door's or placeable's Bearing (radians counter-clockwise from +Y) as a facing vector.
     fn direction_of_bearing { bearing: f32 } -> math::Vec3 {
-        return math::Vec3{ x = -math::sinf{ x = bearing }, y = math::cosf{ x = bearing }, z = 0.0 }
+        return math::Vec3{ x = -libm::sinf{ x = bearing }, y = libm::cosf{ x = bearing }, z = 0.0 }
     }
 
     // The rotation about Z that turns a model (facing +Y) to face along `orientation`.
     fn model_yaw { orientation: math::Vec3 } -> f32 {
-        return math::atan2f{ y = orientation.y, x = orientation.x } - math::PI * 0.5
+        return libm::atan2f{ y = orientation.y, x = orientation.x } - math::PI * 0.5
     }
 
     // Local booleans and numbers (GetLocalBoolean/Number). Index out of range: false / 0.

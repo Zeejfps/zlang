@@ -6,6 +6,8 @@
 // order; cancel_all and a group's scope drop what is unread; and std's heap has every byte
 // back after each.
 
+use std::{Io, Threads, alloc, arena, heap, io, task}
+
 error bad{ n: u64 }
 
 fn fail { n: u64 } -> ! { return bad{ n } }

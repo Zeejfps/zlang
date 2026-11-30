@@ -12,6 +12,9 @@
 // table (its picture, the glyph's texel rectangle), so a glyph is rasterised or copied once. When
 // the atlas is full at its limit, or the cache is, the glyphs that did not fit are counted as
 // dropped and both are emptied before the next frame, which refills them.
+
+use std::slice
+
 namespace ui_stage {
     const PADDING: u32 = 1
     const QUARANTINE_FRAMES: u64 = 4

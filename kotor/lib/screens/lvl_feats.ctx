@@ -4,6 +4,9 @@
 // the rest faint until picked; the focused cell names and describes its feat. A level with bonus
 // feats asks for them in a second panel after the regular picks are accepted (the bonus pass,
 // sub title 1316 "Bonus Feats"; 0x006f44c0), as featgain.2da gives each.
+
+use std::slice
+
 namespace lvl {
     const STR_BONUS_FEATS: u32 = 1316
     const STR_FEATS_RECOMMENDED: u32 = 42256      // "The following feat(s) have been recommended."

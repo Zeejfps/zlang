@@ -7,6 +7,9 @@
 //
 //   try save::put{ st = &w.gip, name = "end_m01aa", kind = restype::Type::sav, bytes }
 //   try save::write_store{ fs = &w.fs, st = &w.gip }
+
+use std::{Fs, alloc, fs, heap, list}
+
 namespace save {
     struct Member { name: resref::ResRef, kind: u16, bytes: []mut u8 }     // bytes: heap
 

@@ -1,3 +1,5 @@
+use std::{Fs, Mem, Test, arena, list, test, utf8}
+
 namespace data_tests {
     const DEFS: []u8 =
         \\item #1001 lantern { mesh = @mesh_lantern }

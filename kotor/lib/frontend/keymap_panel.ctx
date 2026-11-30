@@ -5,6 +5,9 @@
 // ignored, any other becomes the row's and is taken from every other row sharing an input class with it.
 // Default puts every row back to the defaults, Accept keeps the changed rows in the options file, Cancel
 // and Escape forget them.
+
+use std::{Fs, alloc, heap}
+
 namespace frontend {
     const SCR_KEYMAP: u32 = 17
 

@@ -1,5 +1,7 @@
 // A program's own start sets its own limit, which every frame is checked against.
 
+use std::{Args, Io, io, slice}
+
 namespace g {
     capability O {
         #stack_limit
@@ -38,57 +40,57 @@ fn main { mut io: Io } {
 //| 10\r
 //# [windows] stderr escaped:
 //| program: panic: stack overflow\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
 //|   ... {n} more frames\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at g::deep (program_stack_limit.ctx:21:43)\r
-//|   at main (program_stack_limit.ctx:27:38)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at g::deep (program_stack_limit.ctx:23:43)\r
+//|   at main (program_stack_limit.ctx:29:38)\r
 //# [posix] stdout:
 //| 10
 //# [posix] panic: program: panic: stack overflow
 //# [posix] path:
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
 //|   ... {n} more frames
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at g::deep (program_stack_limit.ctx:21:43)
-//|   at main (program_stack_limit.ctx:27:38)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at g::deep (program_stack_limit.ctx:23:43)
+//|   at main (program_stack_limit.ctx:29:38)

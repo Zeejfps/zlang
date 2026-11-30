@@ -4,6 +4,9 @@
 // and `present` turns the picture into an SDL colour cursor (made once per picture and size, then kept) and shows
 // it, or hides the OS pointer when the frame has none (a loading screen, free look, a movie). Off, nothing here
 // touches the OS pointer: the game's owner keeps it hidden and the GUI draws its own.
+
+use std::slice
+
 namespace gpu {
     const POINTER_CURSORS: usize = 48
     const POINTER_SIDE: i32 = 128                   // the largest picture read back, and the largest cursor made

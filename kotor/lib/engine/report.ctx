@@ -1,5 +1,8 @@
 // The end-of-run report: script runs, faults, events, objects, and (with --report routines) the
 // routines scripts called that no category implements, most-called first.
+
+use std::list
+
 namespace report {
     fn summary { mut w: world::World, routines: bool } {
         _ = @fmt(&w.io, "run: {} frames, {} s of world time; {} script runs, {} faults, {} events, {} objects made, {} live\n",

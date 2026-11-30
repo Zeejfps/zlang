@@ -4,6 +4,8 @@
 // what isn't in §5.4: a base with an empty path, a reference with an empty query, and a path
 // that would begin with "//" without an authority, which begins "/.//" instead.
 
+use std::{Io, arena, url, utf8}
+
 fn show { mut io: Io, base: url::Url, reference: []u8 } {
     let mut buf: [128]u8
     let mut mem: [512]u8
@@ -76,7 +78,7 @@ fn main { mut io: Io } {
 //| "#" = "http://a/b/c/d;p?q#" (path "/b/c/d;p")
 //| "HTTPS://A/./x/../y" = "HTTPS://A/y" (path "/y")
 //| "//user@h:81/a/../b" = "http://user@h:81/b" (path "/b")
-//| "g h" -> url::bad_url{ at = 1 }
+//| "g h" -> std::url::bad_url{ at = 1 }
 //| "g" = "http://h/g" (path "/g")
 //| "?x" = "http://h?x" (path "")
 //| "..//c" = "a:/.//c" (path "/.//c")

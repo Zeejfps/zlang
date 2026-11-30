@@ -1,3 +1,5 @@
+use std::Io
+
 namespace game { fn helper {} -> u32 { return 40 } }
 
 fn main { mut io: Io } -> i32 {

@@ -1,3 +1,5 @@
+use std::{Threads, task}
+
 fn give { mut threads: Threads, mut t: task::Task(u64), run: &thread fn{} -> u64 into t } { task::start{ &threads, task = &t, run } }
 
 fn main {} {

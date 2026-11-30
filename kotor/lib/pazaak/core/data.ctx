@@ -1,4 +1,7 @@
 // What pazaak reads from the install: the opponents' decks (pazaakdecks.2da).
+
+use std::{Fs, alloc, heap}
+
 namespace pazaak {
     // The side deck of row `row` of pazaakdecks.2da; a negative row picks one at random, as the
     // original does (`rand() % rows`), from `seed`. Rows or cards the table lacks give -1 cards.

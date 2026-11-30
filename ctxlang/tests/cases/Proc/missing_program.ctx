@@ -1,4 +1,6 @@
 
+use std::{Args, Io, Proc, arena, list, proc, slice}
+
 fn main { mut io: Io, mut proc: Proc, args: Args } -> i32 {
     let mut mem: [65536]u8
     let mut heap = arena::new{ buf = mem[..] }

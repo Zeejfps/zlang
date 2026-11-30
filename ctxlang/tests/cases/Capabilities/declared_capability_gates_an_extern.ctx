@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 namespace clib {
     // Permission to call the C library's math.
     capability Lib

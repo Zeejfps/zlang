@@ -7,6 +7,9 @@
 //
 // Kept models live in `keep`, an arena that must outlive the cache and everything bound to the
 // models' animations. A model's file bytes are read into the same arena (they go with it).
+
+use std::{Fs, alloc, arena, ascii, map, slice}
+
 namespace mdl_cache {
     error not_found
 

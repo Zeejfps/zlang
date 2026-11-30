@@ -50,7 +50,7 @@ Why: the PLAN's core rule. Each layer builds and tests without the others.
 - **Fixed tick:** 60 Hz. All simulation (game logic, physics) advances only in ticks. Deterministic: no wall-clock reads inside a tick.
 - **Names:** functions are verbs (`load_cell`, `write_record`), never nouns.
 - **Memory:** std `heap` for long-lived data, arenas for per-frame scratch.
-- **`math`** is `engine/base/math.ctx` (f32 vectors, matrices, quaternions). It hides std's `math`.
+- **`math`** is `engine/base/math.ctx` (f32 vectors, matrices, quaternions). libm and the float-bits fns are std's, through `use std::math as libm` (`libm::sqrtf`).
 
 ## Frame loop (in slice/)
 ```

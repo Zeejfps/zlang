@@ -8,6 +8,9 @@
 //   trail::record{ &w }                         once a frame, before the creatures move
 //   trail::formation_point{ w = &w, id }        where member `id` stands, ?Vec3 (null: not a follower)
 //   trail::route{ &w, id, from, out = &path }   a follower's path to it, along the trail
+
+use std::{heap, list, math as libm}
+
 namespace trail {
     const RECORDS: usize = 100
     // A new record once the leader has gone this far from the last (the original merges closer ones,
@@ -74,7 +77,7 @@ namespace trail {
 
     fn facing_of { o: *obj::Object } -> math::Vec3 {
         let f = math::Vec3{ x = o.orientation.x, y = o.orientation.y, z = 0.0 }
-        let n = math::sqrtf{ x = f.x * f.x + f.y * f.y }
+        let n = libm::sqrtf{ x = f.x * f.x + f.y * f.y }
         if n < 0.0001 { return math::Vec3{ x = 0.0, y = 1.0, z = 0.0 } }
         return math::Vec3{ x = f.x / n, y = f.y / n, z = 0.0 }
     }

@@ -1,5 +1,7 @@
 // An extern fn may take one: like any capability, it isn't passed to C.
 
+use std::{Io, io}
+
 namespace m {
     capability L
     capability M { f: extern fn{ n: i64 } -> i64 }

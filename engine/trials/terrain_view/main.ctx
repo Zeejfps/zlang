@@ -1,3 +1,5 @@
+use std::{Args, Fs, Io, Mem, arena, heap, io, list, map, math as libm, slice}
+
 // The terrain viewer: loads the valley through engine/slice/terrain (the terrain and scatter
 // records and their PNGs), builds a mesh per cell and per scatter definition, and draws them with
 // the valley's look (terrain::make_look). Windowed it is a fly camera (WASD, mouse look, Space/C
@@ -100,8 +102,8 @@ fn locate { x: f32, y: f32, z: f32 } -> world::Pos { return world::make_pos{ cx 
 // A camera at `eye` looking at `target`.
 fn aim { eye: world::Pos, target: world::Pos } -> Fly {
     let d = world::delta_pos{ a = target, b = eye }
-    let flat = math::sqrtf{ x = d.x * d.x + d.y * d.y }
-    return Fly{ pos = eye, yaw = math::atan2f{ y = -d.x, x = d.y }, pitch = math::atan2f{ y = d.z, x = flat } }
+    let flat = libm::sqrtf{ x = d.x * d.x + d.y * d.y }
+    return Fly{ pos = eye, yaw = libm::atan2f{ y = -d.x, x = d.y }, pitch = libm::atan2f{ y = d.z, x = flat } }
 }
 
 fn stand { terrain: world::Terrain, x: f32, y: f32, above: f32 } -> world::Pos {
@@ -226,7 +228,7 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::G
         let mesh = found ifnull { return view_failed{ why = "a mesh went missing" } }
         try map::put{ m = &counts, key = p.def, value = (map::get{ m = counts, key = p.def } ifnull 0) + 1 }
         // A little colour variation per instance, from its yaw's bits.
-        let shade = 0.88 + 0.24 * @as(f32, math::f32_to_bits{ x = p.instance.yaw } & 0xFF) / 255.0
+        let shade = 0.88 + 0.24 * @as(f32, libm::f32_to_bits{ x = p.instance.yaw } & 0xFF) / 255.0
         try list::push{ list = &instances, item = render::Instance{
             mesh, pos = p.instance.pos,
             rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = p.instance.yaw },

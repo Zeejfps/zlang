@@ -1,4 +1,6 @@
 
+use std::{Io, arena, io, list}
+
 fn total { mut heap: arena::Arena, n: i32 } -> i64 {
     let mut xs = list::new(i32){ realloc = arena::alloc, &heap }
     defer list::free{ list = &xs}

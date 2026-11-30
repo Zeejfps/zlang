@@ -1,9 +1,11 @@
+use std::{Build, Fs, Io, Mem, arena, build, io, mem}
+
 #build::sources{ dir = "tools" }
 fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
     let pages = mem::reserve{ &mem, size = 1073741824 } ifnull { return }
     let mut heap = arena::new{ buf = pages }
 
-    io::println_i64{ &io, n = parser::parse{} + syntax::Decl{ n = 1 }.n }
+    io::println_i64{ &io, n = parser::seven{} + syntax::Mine{ n = 1 }.n }
     let exe = build::exe{ &b, name = "t", root = "src" }
     let found = try! build::declarations{ &b, &fs, &mem, &heap, realloc = arena::alloc, exe }
     show{ &io, found }

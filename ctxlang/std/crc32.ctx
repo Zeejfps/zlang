@@ -7,36 +7,38 @@
 //
 // "123456789" gives 0xCBF43926.
 
-namespace crc32 {
-    // The remainder of each byte, a byte at a time.
-    const TABLE: [256]u32 = make_table{}
+namespace std {
+    namespace crc32 {
+        // The remainder of each byte, a byte at a time.
+        const TABLE: [256]u32 = make_table{}
 
-    fn make_table {} -> [256]u32 {
-        let mut t: [256]u32
-        let mut n: u32 = 0
-        while n < 256 {
-            let mut c = n
-            let mut k = 0
-            while k < 8 {
-                c = if (c & 1) != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 }
-                k = k + 1
+        fn make_table {} -> [256]u32 {
+            let mut t: [256]u32
+            let mut n: u32 = 0
+            while n < 256 {
+                let mut c = n
+                let mut k = 0
+                while k < 8 {
+                    c = if (c & 1) != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 }
+                    k = k + 1
+                }
+                t[n] = c
+                n = n + 1
             }
-            t[n] = c
-            n = n + 1
+            return t
         }
-        return t
-    }
 
-    // The CRC of what `crc` was the CRC of, followed by `bytes`. The CRC of nothing is 0, so a
-    // whole CRC starts from `crc = 0`.
-    fn update { crc: u32, bytes: []u8 } -> u32 {
-        let table = TABLE
-        let mut c = ~crc
-        let mut i: usize = 0
-        while i < bytes.len {
-            c = table[(c ^ bytes[i]) & 0xFF] ^ (c >> 8)
-            i = i + 1
+        // The CRC of what `crc` was the CRC of, followed by `bytes`. The CRC of nothing is 0, so a
+        // whole CRC starts from `crc = 0`.
+        fn update { crc: u32, bytes: []u8 } -> u32 {
+            let table = TABLE
+            let mut c = ~crc
+            let mut i: usize = 0
+            while i < bytes.len {
+                c = table[(c ^ bytes[i]) & 0xFF] ^ (c >> 8)
+                i = i + 1
+            }
+            return ~c
         }
-        return ~c
     }
 }

@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn count(T) { xs: []T } -> usize { return xs.len }
 fn main { mut io: Io } {
     let a = [1.5, 2.5]

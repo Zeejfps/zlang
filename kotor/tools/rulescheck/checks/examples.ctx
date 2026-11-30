@@ -1,6 +1,9 @@
 // Worked examples of the effect system, derived stats and saves, each computed by hand from the
 // formulas in docs/re/rules.md and combat.md and from the 2DA values they name. A test builds a
 // creature in code, so no game resource but the tables is involved.
+
+use std::Io
+
 namespace check {
     // A creature of one class and level with the given ability scores (STR DEX CON INT WIS CHA).
     fn build_creature { tables: *rules::Tables, class: i32, level: i32, str: i32, dex: i32, con: i32, wis: i32, cha: i32 } -> rules::Creature {

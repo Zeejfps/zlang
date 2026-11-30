@@ -1,6 +1,9 @@
 // The attributes step of a level-up (abchrgen with the level-up flag set, docs/re/chargen.md F):
 // every fourth level one point, costing 1, on any score; no ceiling, and the floor is the score the
 // panel opened with.
+
+use std::slice
+
 namespace lvl {
     fn open_abilities { mut s: State, mut g: gui::Gui, mut w: world::World } -> ! {
         let f = creature_of{ w = &w, id = s.who } ifnull { return }

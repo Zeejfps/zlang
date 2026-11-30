@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct S { limit: ?i32 }
 fn count { s: S } -> i32 {
     let mut n = 0

@@ -2,6 +2,8 @@
 // program is built and a process run. It does what tools/toolchain.py did for the Python tests:
 // the same compiler, flags, cache keys by hash, and stack.
 
+use std::{Fs, Io, Proc, alloc, arena, build, fs, io, list, proc, slice, utf8}
+
 namespace tool {
     // No sibling calls: clang makes them at -O1, and a call must take a frame for unbounded
     // recursion to overflow the stack rather than loop forever. No strict aliasing: @cast reads

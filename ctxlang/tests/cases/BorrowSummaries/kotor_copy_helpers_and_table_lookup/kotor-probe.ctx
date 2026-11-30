@@ -1,4 +1,6 @@
 
+use std::heap
+
 fn bytes { mut h: heap::Heap } -> ![]mut u8 {
     let buf: [3]u8 = [1, 2, 3]
     return try object::copy_bytes{ heap = &h, s = buf[..] }

@@ -1,3 +1,5 @@
+use std::{Fs, Mem, Test, test}
+
 namespace deep {
     #test
     fn in_an_added_directory { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {

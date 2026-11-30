@@ -10,5 +10,5 @@
 //| two gave 77, skips true `not on this machine`
 //| written before
 //# stderr:
-//| ./t.ctx:4: skip: two: not on this machine
-//| ./t.ctx:6: skip: three: no game install
+//| ./t.ctx:6: skip: two: not on this machine
+//| ./t.ctx:8: skip: three: no game install

@@ -1,5 +1,8 @@
 // meshopt's own tests: `kotor/tools/ctxc test engine/trials/meshlets meshopt_tests`.
 // The layouts are meshoptimizer.h's as gcc 15 lays them out on x86-64 (checked with offsetof).
+
+use std::{Mem, Test, heap}
+
 namespace meshopt_tests {
     // A position-only vertex.
     struct P { x: f32, y: f32, z: f32 }

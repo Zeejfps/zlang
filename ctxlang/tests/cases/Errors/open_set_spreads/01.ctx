@@ -2,6 +2,8 @@
 // there: a chain of `try`, recursion, an error rebound and returned, a function value (any
 // error, which is open too), and a writer that declares one.
 
+use std::Io
+
 error a
 error b
 type O = error(a, b, ..)

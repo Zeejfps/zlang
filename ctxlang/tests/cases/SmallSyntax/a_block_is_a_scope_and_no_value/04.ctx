@@ -1,4 +1,6 @@
 
+use std::{Io, io, utf8}
+
 error bad
 struct P { x: i32, y: i32 }
 struct R { r: !i32 }
@@ -14,6 +16,6 @@ fn run { mut io: Io, n: i32, k: K } -> !i32 {
 fn main { mut io: Io } { _ = @fmt(&io, "{}\n", run{ &io, n = 1, k = K::a } iferr -1) }
 
 //# errors:
-//| 04.ctx:11:12: error: expected a newline or ';' after statement, found ','
-//| 04.ctx:10:13: error: `P` is a type, not a value
-//| 04.ctx:11:7: error: unknown name `x`
+//| 04.ctx:13:12: error: expected a newline or ';' after statement, found ','
+//| 04.ctx:12:13: error: `P` is a type, not a value
+//| 04.ctx:13:7: error: unknown name `x`

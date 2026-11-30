@@ -39,6 +39,8 @@
 // two.ctx goes; three.ctx comes; one.ctx stays as it was.
 //# write build.ctx:
 //|
+//| use std::{Build, build}
+//|
 //| fn build { mut b: Build } {
 //|     let exe = build::exe{ &b, name = "t", root = "src" }
 //|     build::gen_file{ &b, exe, name = "one", text = "namespace one { fn n {} -> i64 { return 1 } }\n" }
@@ -82,6 +84,8 @@
 
 // An executable that generates nothing has no directory, once it is empty.
 //# write build.ctx:
+//| use std::{Build, build}
+//|
 //| fn build { mut b: Build } { _ = build::exe{ &b, name = "t", root = "plain" } }
 //# $ ctxc run {dir}
 //# env: CTX_CC={logcc}

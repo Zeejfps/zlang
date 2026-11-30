@@ -3,6 +3,8 @@
 // and a resize that fails leaves the block as it was. The interpreter gives no block of more
 // than 64 MiB, so it refuses the program.
 
+use std::{Io, Mem, alloc, heap, io, slice}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
     let mut h = heap::new{ &mem }
     match alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 4611686018427387904 } {

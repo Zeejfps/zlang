@@ -1,4 +1,7 @@
 // game's components
+
+use std::list
+
 namespace game {
     #ecs::component
     struct Pos(T) { x: T, /* across */ y: list::List( T,

@@ -18,6 +18,9 @@
 // subsystem's own text, half the size of the arena for each of the two lists. A list or a text
 // that is full is reported as `ProblemKind::nodes_full`. With `config.nodes` false nothing is
 // described and the list is empty.
+
+use std::{alloc, slice}
+
 namespace ui {
     // What a node is, for scripts and snapshots.
     enum Role: u8 {

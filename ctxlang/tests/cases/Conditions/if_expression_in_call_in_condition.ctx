@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn even { n: i32 } -> bool { return n % 2 == 0 }
 fn main { mut io: Io } {
     let a = 3

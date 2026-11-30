@@ -592,7 +592,7 @@ and why they are as they are.
   where its fields or variants are seen. Every lookup goes through `lookup` or `member`, given
   the module the code is in (`Scope.from`, or the name's file): it returns the first
   declaration that code sees, or failing that the first it doesn't, so a hidden name resolves
-  and its one error comes from `use` (`hidden_use`), not from every place that resolves names.
+  and its one error comes from `record_ref` (`hidden_use`), not from every place that resolves names.
   Two declarations of a name clash when their scopes nest (`overlaps`): for a program without
   modules every scope is the same, and `add_name` reports exactly what it did before.
 - **api.ctx files.** `collect` declares an api.ctx's declarations without naming them
@@ -678,6 +678,49 @@ and why they are as they are.
     with one type, at every level it reaches, so `let f = gff::read` has one type wherever it
     is written. The directive is `expose`, not `export`, which brings TypeScript's forms with it
     and, this close to C, means the linker's symbols.
+
+## `use`, and std as a namespace
+
+The language's side is spec §10, std's namespace and `use`. This is how ctxc does it.
+
+- **One top level.** Every file, std's included, is collected into `ROOT` (check.ctx,
+  `declarations`); std's files declare `namespace std`, whose space is `Checker.std_ns`, and only
+  files before `std_files` may (`collect`). `std_decl_top`, `std_decl` and `std_fn` look under it.
+  Messages name std's declarations by their `qual`, `std::alloc::out_of_memory`, as call paths
+  and an error's text at run time do.
+- **A file's `use`s** are resolved once every declaration is named and the modules' scopes are
+  settled (`resolve_uses`, after `settle_modules`): each entry of each top-level `using`
+  declaration (syntax.ctx) becomes a `UseName`, its path walked from `ROOT` with `member`, and a
+  map per file from the name it gives to it (`use_maps`, `use_at`). The collisions are checked
+  there (`use_collision`), against the file's other `use`s and the tables of `ROOT` and of each
+  namespace the file declares into (`declared_into`). `lookup` takes the file and looks in its
+  `use`s when the walk outward reaches `ROOT`, before `ROOT`'s own table.
+- **What a name reached through.** `record_ref`, where every name's referent is recorded, asks
+  `trace_use` whether a name written alone (not after `::`, `after_colons`) is its file's `use`
+  of what it names: that `use` is then used, and the place is added to `traces`, which `ctxc api`
+  reads to write an api.ctx's `use`s (modules.ctx, `uses_for`). `unused_uses`, after every other
+  check, reports a `use` nothing named, in a file with no other error, with its removal as the
+  fix (`use_removal`).
+- **std's own code** finds the universe before the program's top level (`lookup`), and
+  `reaches`, which decides the conversions and writers code sees, keeps std's code to std's: a
+  program's `cstr` namespace or its conversion to `utf8::String` doesn't change what std's code
+  means (spec §10, std's namespace, rule 4).
+- **Build programs.** ctxc's lexer and parser (drive.ctx, `FRONT`) are files of the build program
+  at its top level, numbered after std's and std/build's files and before the program's own:
+  `std_files` ends before them and `Checker.own_from`, where the program's own files start,
+  after them (main.ctx, `analyze`), so they are neither std's nor the program's to fix.
+- **std's names without a `use`.** A name of std's top level (a namespace, a capability,
+  `Args`) that a file outside std writes alone, with no `use` of it, is unknown, as any name
+  nothing declares. Where the error is reported (`unknown`, and `resolve_segs` for a value),
+  `note_std_miss` notes it; `offer_std_uses`, after every other check, adds to each such error
+  what std's is and a safe fix, one edit for the file with all its missed names
+  (`std_use_edit`): added to the file's `use std::{...}`, or its `use std::NAME` made a group,
+  or a line before its first `use`, or before its first declaration and the comment above it
+  (after the comment above a namespace). Every error of the file has the same edit, which
+  `ctxc check --fix` makes once. A name a namespace the file declares into has too would
+  collide with the `use`: its error says to write the whole path, and has no fix. `ctxc check`
+  checks a project's build program first (drive.ctx, `check_once`), so its files are fixed too,
+  and a program in std's directory may have std's files fixed (`in_std`).
 
 ## Decisions made
 

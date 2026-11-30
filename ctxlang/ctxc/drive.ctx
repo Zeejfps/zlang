@@ -18,9 +18,10 @@
 // is checked with them as errors in its files, but for those under a directory it excepts
 // (`denied`). It is build.ctx and the .ctx files under each directory a `#build::sources` on its
 // `fn build` names, which the driver reads from build.ctx's syntax tree before compiling it. A
-// build program, this one or any program whose entry is `fn build`, has std/build/'s files and
-// ctxc's lexer and parser with std's (`build_extras`), for build::declarations. The program `run`
-// runs has ctxc's environment, with CTX_CTXC naming ctxc's executable.
+// build program, this one or any program whose entry is `fn build`, has std/build/'s files with
+// std's, and ctxc's lexer and parser as files of its own (`build_extras`), for
+// build::declarations. The program `run` runs has ctxc's environment, with CTX_CTXC naming
+// ctxc's executable.
 //
 // ctxc finds std/ and ctxc/rt/ in its home: CTX_HOME if set, else the first directory holding
 // both above its executable, else above the working directory. The C compiler is `cc`, or CTX_CC:
@@ -63,6 +64,8 @@
 // under names no other ctxc writes to (`claim`) and renamed into place, so two ctxcs building the
 // same program at once at worst do the work twice.
 
+use std::{Args, Fs, Io, Mem, Proc, Threads, alloc, arena, ascii, build, fs, io, list, mem, proc, slice, utf8}
+
 namespace drive {
     type Heap = arena::Arena
     type Strs = list::List([]u8, Heap)
@@ -87,13 +90,13 @@ namespace drive {
     // copied into it (emit::units), unless CTX_COPY_SIZE says otherwise.
     const COPY_SIZE: usize = 32
 
-    // ctxc's lexer and parser, which a build program has with std's files (`build_extras`): what
-    // parser.ctx needs, and nothing but std.
+    // ctxc's lexer and parser, which a build program has as files of its own, at its top level
+    // (`build_extras`): what parser.ctx needs, and nothing but std.
     const FRONT: [_][]u8 = ["ctxc/source.ctx", "ctxc/diag.ctx", "ctxc/lexer.ctx", "ctxc/syntax.ctx", "ctxc/parser.ctx"]
 
     // Where things are, and what the C compiler is and the environment entries it runs with: runs
     // is HOME/build/run, work the program's directory in it, program its name, and rt a hash of
-    // the runtime's sources; extras are what a build program has with std's files. unit is
+    // the runtime's sources; extras are what a build program has besides std's files. unit is
     // about how many bytes of C a unit has, copy how small a function another unit calls must be
     // to be copied into it, and jobs how many C compilers run at once. json: the diagnostics are
     // written as JSON (`--json`, report.ctx).
@@ -181,18 +184,20 @@ namespace drive {
     // `ctxc check PATH` (spec §21): checks the program at PATH with the front end alone, and
     // reports every error in it, each once: the cap on how many are shown doesn't apply
     // (diag::keep_all). PATH is found as `run` finds it. With a build.ctx, the build program
-    // is compiled and run as `run` does it, since only running it says which executables
-    // there are, with which files; then each executable is checked, not only the first, with
+    // is checked first, as a program of its own, and if it has errors they are what is
+    // reported; else it is compiled and run as `run` does it, since only running it says which
+    // executables there are, with which files; then each executable is checked, not only the first, with
     // the files it generates and the unchecked operations it denies. Without one nothing is
     // written and no C compiler runs. A program is checked as `run` and as `test` build it at
     // once (check::Checker.checking). The last line counts the errors, and names the checks
     // that wait for a program without errors, if they didn't run. Exits with 1 if there is
     // an error.
     //
-    // `--fix` applies the fixes that are safe (diag::Fix) to the program's own files, says
-    // each edit, and checks again, until a check has none to apply or ROUNDS of them are
-    // done; what is reported is what the last check found. `--dry-run` with it says the
-    // edits of the first check and writes nothing (`mend`).
+    // `--fix` applies the fixes that are safe (diag::Fix) to the program's own files, std's
+    // too when the program is in std's directory (std/tests, `in_std`), says each edit, and
+    // checks again, until a check has none to apply or ROUNDS of them are done; what is
+    // reported is what the last check found. `--dry-run` with it says the edits of the first
+    // check and writes nothing (`mend`).
     fn check { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
         let pages = mem::reserve{ &mem, size = 268435456 } ifnull {
             io::eprintln{ &io, s = "out of memory" }
@@ -310,7 +315,7 @@ namespace drive {
         let mut units: [][]u8 = slice::empty([]u8){}
         let mut links: []ir::Link = slice::empty(ir::Link){}
         let mut found = report::found{ &heap }
-        let r = analyze{ &io, &fs, &mem, &proc, &threads, paths = all.paths, std_files = d.std.len, extras = d.extras, mode = if api { Mode::api } else { Mode::where }, out = what, argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = 0, copy = 0, made = &units, &links, texts = all.texts, denied = all.denied, places = all.places, testing = false, &found }
+        let r = analyze{ &io, &fs, &mem, &proc, &threads, paths = all.paths, std_files = d.std.len, extras = d.extras, mode = if api { Mode::api } else { Mode::where }, out = what, argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = 0, copy = 0, made = &units, &links, texts = all.texts, denied = all.denied, places = all.places, testing = false, &found, std_own = false }
         report::write{ &io, &heap, es = list::items{ list = found.entries }, dropped = found.dropped, as_json = false }
         return r
     }
@@ -325,6 +330,24 @@ namespace drive {
     // (`describe`); failed is set if an executable couldn't be checked for another reason
     // than its errors, which was said.
     fn check_once { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut heap: Heap, d: Driver, path: []u8, mut found: report::Found, mut failed: bool } -> i32 {
+        // The build program first, as a program of its own: what `--fix` fixes in its files,
+        // and, if it has errors, what is reported in place of its executables, which it
+        // can't describe.
+        let build_file = normalize{ &heap, path = join{ &heap, a = path, b = "build.ctx" } }
+        if kind_of{ &fs, path } == 2 and kind_of{ &fs, path = build_file } == 1 {
+            let files = gather_build_files{ &io, &fs, &heap, os = d.os, dir = path, build_file, as_json = d.json } ifnull { return 1 }
+            let all = program_paths{ &heap, d, files, gens = slice::empty(Gen){}, denied = slice::empty(bool){}, deny = false, root = "" }
+            let mut units: [][]u8 = slice::empty([]u8){}
+            let mut links: []ir::Link = slice::empty(ir::Link){}
+            let mut own = report::found{ &heap }
+            let r = analyze{ &io, &fs, &mem, &proc, &threads, paths = all.paths, std_files = d.std.len, extras = d.extras, mode = Mode::check, out = "", argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = 0, copy = 0, made = &units, &links, texts = all.texts, denied = all.denied, places = all.places, testing = false, found = &own, std_own = false }
+            report::keep{ &found, es = list::items{ list = own.entries } }
+            if r != 0 {
+                if own.entries.len == 0 { failed = true }
+                found.waiting = found.waiting | own.waiting
+                return 0
+            }
+        }
         let mut targets = list::new(Target){ realloc = arena::alloc, &heap }
         let mut why = Why::failed
         let code = describe{ &io, &fs, &mem, &proc, &threads, &heap, d, path, &targets, &why }
@@ -345,7 +368,7 @@ namespace drive {
             let mut links: []ir::Link = slice::empty(ir::Link){}
             let all = program_paths{ &heap, d, files, gens = list::items{ list = t.gens }, denied = no, deny = t.deny, root = place{ &heap, dir = path, rel = t.root } }
             let mut own = report::found{ &heap }
-            let r = analyze{ &io, &fs, &mem, &proc, &threads, paths = all.paths, std_files = d.std.len, extras = d.extras, mode = Mode::check, out = "", argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = 0, copy = 0, made = &units, &links, texts = all.texts, denied = all.denied, places = all.places, testing = false, found = &own }
+            let r = analyze{ &io, &fs, &mem, &proc, &threads, paths = all.paths, std_files = d.std.len, extras = d.extras, mode = Mode::check, out = "", argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = 0, copy = 0, made = &units, &links, texts = all.texts, denied = all.denied, places = all.places, testing = false, found = &own, std_own = in_std{ &io, &fs, &heap, d, path } }
             // 1 with errors, which are in own, or after saying what else stopped it.
             if r != 0 and own.entries.len == 0 { failed = true }
             explain{ &io, &fs, &heap, d, found = &own, origin = origin_of{ &fs, &heap, path, t }, files }
@@ -353,6 +376,14 @@ namespace drive {
             found.waiting = found.waiting | own.waiting
         }
         return 0
+    }
+
+    // Whether the program at path is std's own, in std's directory (std/tests): its fixes may
+    // edit std's files.
+    fn in_std { mut io: Io, mut fs: Fs, mut heap: Heap, d: Driver, path: []u8 } -> bool {
+        let at = key_of{ &io, &fs, &heap, path, os = d.os } ifnull { return false }
+        let std_dir = key_of{ &io, &fs, &heap, path = join{ &heap, a = d.home, b = "std" }, os = d.os } ifnull { return false }
+        return slice::eq_bytes{ a = at, b = std_dir } or (at.len > std_dir.len and at[std_dir.len] == '/' and slice::eq_bytes{ a = at[..std_dir.len], b = std_dir })
     }
 
     // How many of es have a fix that is safe, in a file of the program's own.
@@ -942,7 +973,7 @@ namespace drive {
             k = k + 2
         }
         let mut found = report::found{ &heap }
-        let code = analyze{ &io, &fs, &mem, &proc, &threads, paths = list::items{ list = paths }, std_files = std.len, extras, mode = Mode::interp, out = if end > at + 1 { "program" } else { stem{ path = base{ path } } }, argv, env = list::items{ list = env }, stack, size = 0, copy = 0, made = &units, &links, texts = slice::empty([]u8){}, denied = slice::empty(bool){}, places = slice::empty([]u8){}, testing = false, &found }
+        let code = analyze{ &io, &fs, &mem, &proc, &threads, paths = list::items{ list = paths }, std_files = std.len, extras, mode = Mode::interp, out = if end > at + 1 { "program" } else { stem{ path = base{ path } } }, argv, env = list::items{ list = env }, stack, size = 0, copy = 0, made = &units, &links, texts = slice::empty([]u8){}, denied = slice::empty(bool){}, places = slice::empty([]u8){}, testing = false, &found, std_own = false }
         report::write{ &io, &heap, es = list::items{ list = found.entries }, dropped = found.dropped, as_json = false }
         return code
     }
@@ -1016,12 +1047,13 @@ namespace drive {
         return 0
     }
 
-    // What a build program has with std's files (spec §19, rule 16): std/build's, which only
+    // What a build program has besides std's files (spec §19, rule 16): std/build's, which only
     // build programs have, and the files of ctxc's front end that build::declarations parses
-    // with (FRONT). `analyze` adds them to a program whose entry is `fn build`, however ctxc was
-    // asked to build it, as std's (main.ctx, `builds`), so std/build's `namespace build` joins
-    // std's, and a namespace of the program's named like one of ctxc's shadows it rather than
-    // clashing (spec §10, rule 4). Null after saying why there are none.
+    // with (FRONT), last. `analyze` adds them to a program whose entry is `fn build`, however
+    // ctxc was asked to build it (main.ctx, `builds`): std/build's as std's, whose
+    // `namespace std` joins std's, and FRONT's as the build program's own top-level files,
+    // whose namespaces a namespace of the program's of the same name joins (spec §10, rule 4).
+    // Null after saying why there are none.
     fn build_extras { mut io: Io, mut fs: Fs, mut heap: Heap, home: []u8 } -> ?[][]u8 {
         let own = ctx_files{ &io, &fs, &heap, dir = join{ &heap, a = home, b = "std/build" } } ifnull { return null }
         let mut all = list::new([]u8){ realloc = arena::alloc, &heap }
@@ -1823,7 +1855,7 @@ namespace drive {
         let mut units: [][]u8 = slice::empty([]u8){}
         let mut links: []ir::Link = slice::empty(ir::Link){}
         let mut found = report::found{ &heap }
-        let code = analyze{ &io, &fs, &mem, &proc, &threads, paths = all.paths, std_files = d.std.len, extras = d.extras, mode = Mode::units, out = "", argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = d.unit, copy = if level == 0 { 0 } else { d.copy }, made = &units, &links,texts = all.texts, denied = all.denied, places = all.places, testing, &found }
+        let code = analyze{ &io, &fs, &mem, &proc, &threads, paths = all.paths, std_files = d.std.len, extras = d.extras, mode = Mode::units, out = "", argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = d.unit, copy = if level == 0 { 0 } else { d.copy }, made = &units, &links,texts = all.texts, denied = all.denied, places = all.places, testing, &found, std_own = false }
         if code != 0 {
             explain{ &io, &fs, &heap, d, &found, origin, files }
             report::write{ &io, &heap, es = list::items{ list = found.entries }, dropped = found.dropped, as_json = d.json }

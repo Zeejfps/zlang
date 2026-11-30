@@ -3,6 +3,9 @@
 // triangle comes from its corners' smooth normals, the normal every vertex at the same place shares, made here when a
 // skinned mesh is created (MDX duplicates a vertex where UVs or normals split, and PN triangles curved by the split
 // normals would open cracks along those seams).
+
+use std::math as libm
+
 namespace gpu {
     fn make_tess_program { mut dev: Device } -> ! {
         let vs: [1]cstr = [glsl::TESS_VS]
@@ -105,7 +108,7 @@ namespace gpu {
     }
 
     fn quantize { v: f32 } -> u64 {
-        let q = math::floorf{ x = v * 1000.0 + 0.5 }
+        let q = libm::floorf{ x = v * 1000.0 + 0.5 }
         if q < 0.0 { return 0 }
         if q > 2097151.0 { return 2097151 }
         return @as(u64, @as(u32, q))

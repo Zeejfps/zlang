@@ -8,6 +8,9 @@
 // (b) hand-computed equip / unequip examples;
 // (c) the CanEquipItem cases of the doc's data notes (4.3).
 // A clean run prints the per-property table and one summary line; a failure prints a line.
+
+use std::{Fs, Io, alloc, arena, heap, slice}
+
 namespace check {
     const IT_TYPES: usize = 64
     const IT_ID: u32 = 0x7f000123              // the object id the corpus gives every item

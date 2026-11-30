@@ -1,6 +1,8 @@
 // A declared writer's errors reach an @fmt also when it writes an error's payload, and
 // one declaring `error!` makes the @fmt's set any error.
 
+use std::{Io, io}
+
 error a
 struct P { n: u32 }
 error holds{ p: P }

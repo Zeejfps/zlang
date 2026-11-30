@@ -1,5 +1,8 @@
 // Portraits: the thirty player portraits of portraits.2da (ForPC = 1), fifteen to a gender, and the
 // body each makes for the chosen class (docs/re/chargen.md A and D).
+
+use std::Fs
+
 namespace chargen {
     // The appearance row a portrait gives for a class: Soldier the large build, Scout the medium,
     // Scoundrel the small.

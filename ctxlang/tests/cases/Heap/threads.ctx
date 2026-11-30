@@ -2,6 +2,8 @@
 // each takes, checks, fills, resizes and frees thousands of blocks, and keeps some, which
 // another thread then checks and frees through its own Heap.
 
+use std::{Io, Mem, Threads, alloc, heap, slice, thread}
+
 const KEPT: usize = 100
 
 struct Slot { blocks: [KEPT]alloc::Bytes, fill: u8 }

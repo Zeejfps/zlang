@@ -3,6 +3,9 @@
 // counts printed are the ones docs/formats/*.md report under "Checked" from the Python probes, so
 // the two can be compared line by line. TXI is read both as standalone resources and from the end
 // of every TPC. dialog.tlk is a file, not a resource: check_tlk fetches every StrRef in it.
+
+use std::{Fs, Io, arena, heap, slice}
+
 namespace fmt_small {
     struct Count { copies: u64, failed: u64 }
 

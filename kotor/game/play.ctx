@@ -1,5 +1,8 @@
 // The loop with a window (docs/design/engine.md, "The frame"): input, the world, the scene, the
 // camera, the frame drawn; live, or headless with a fixed step, scripted input and screenshots.
+
+use std::{Mem, Threads, alloc, arena, fs, heap, list, math as libm, mem, slice, task, utf8}
+
 namespace play {
     // One scripted input line, `FRAME WORD ARGS...`: the word and the rest of the line as text. Each
     // owner parses its own words' arguments (handle_scripted below, and one per owner file); nothing
@@ -762,7 +765,7 @@ namespace play {
         let mut mi: usize = 0
         while mi < missing.len {
             let mut name = missing[mi].name
-            _ = @fmt(&w.io, "texture missing: {} ({})\n", resref::bytes{ r = &name }, missing[mi].use)
+            _ = @fmt(&w.io, "texture missing: {} ({})\n", resref::bytes{ r = &name }, missing[mi].purpose)
             mi = mi + 1
         }
         _ = @fmt(&w.io, "sound: {} sounds started\n", amb.started)
@@ -1101,8 +1104,8 @@ namespace play {
     fn turn_leader { mut w: world::World, degrees: f32 } {
         let o = world::object{ w = &w, id = w.pc } ifnull { return }
         let a = math::radians{ degrees }
-        let c = math::cosf{ x = a }
-        let s = math::sinf{ x = a }
+        let c = libm::cosf{ x = a }
+        let s = libm::sinf{ x = a }
         world::set_orientation{ o, v = math::Vec3{ x = o.orientation.x * c - o.orientation.y * s, y = o.orientation.x * s + o.orientation.y * c, z = 0.0 } }
     }
 
@@ -1249,7 +1252,7 @@ namespace play {
             let pc = world::object{ w = &w, id = w.pc } ifnull { return }
             let dx = t.position.x - pc.position.x
             let dy = t.position.y - pc.position.y
-            if dx * dx + dy * dy > 0.01 { camera.yaw = math::atan2f{ y = -dx, x = dy } }
+            if dx * dx + dy * dy > 0.01 { camera.yaw = libm::atan2f{ y = -dx, x = dy } }
             return
         } else if ci::eq{ a = kind, b = "yaw" } {
             // The follow camera at a heading in degrees (0 looks along +y, positive turns left), held.

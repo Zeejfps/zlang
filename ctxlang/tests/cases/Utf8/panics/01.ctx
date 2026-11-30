@@ -1,4 +1,6 @@
 
+use std::{Io, utf8}
+
 fn main { mut io: Io } {
     let lit = "caf\xc3\xa9 \xe2\x82\xac=\xf0\x9f\x98\x80!"
     let s = utf8::of{ chars = lit }
@@ -6,7 +8,7 @@ fn main { mut io: Io } {
     let t = utf8::sub{ s, lo = 0, hi = 4 }
 }
 
-//# panic: std/utf8.ctx:86:75: panic: utf8::sub: offset is inside a character
+//# panic: std/utf8.ctx:87:79: panic: utf8::sub: offset is inside a character
 //# path:
-//|   at utf8::sub (std/utf8.ctx:86:75)
-//|   at main (01.ctx:6:22)
+//|   at std::utf8::sub (std/utf8.ctx:87:79)
+//|   at main (01.ctx:8:22)

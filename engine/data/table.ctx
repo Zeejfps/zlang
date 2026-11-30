@@ -14,6 +14,9 @@
 // A component without fields (a tag) has size 0, which std's lists can't hold: its table keeps
 // IDs only, and every row is the value last put. `view_rows` of a tag table is empty and
 // `find_row` panics: use `has_row` and `view_ids`.
+
+use std::{alloc, list, map, slice}
+
 namespace data {
     struct Table(T, S) {
         ids: list::List(Id, S),

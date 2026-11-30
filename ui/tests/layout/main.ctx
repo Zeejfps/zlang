@@ -8,6 +8,8 @@
 
 // ---- helpers
 
+use std::{Fs, Io, Mem, Test, alloc, arena, math as libm, slice}
+
 // Room for a few hundred elements: what every check but the one on the default capacities uses.
 fn get_small { } -> ui::Capacity {
     return ui::Capacity{
@@ -37,7 +39,7 @@ fn is_same_rect { r: ui::Rect, x: i32, y: i32, w: i32, h: i32 } -> bool {
 }
 
 fn is_near { a: f32, b: f32 } -> bool {
-    return ui::abs_f32{ x = a - b } < 0.001
+    return libm::fabsf{ x = a - b } < 0.001
 }
 
 // The rectangle the last finished frame gave `id`, or one of -1s when it had none.
@@ -690,7 +692,7 @@ fn reports_frames_begun_twice_or_never { mut t: Test, mut io: Io, mut mem: Mem }
     ui::end_frame{ ui = &gui }
     // a surface of no size emits nothing and is no problem
     @expect(&t, gui.draw.count == 0 and gui.scale == 1.0 and is_clean{ ui = gui })
-    let nan: f32 = ui::sqrt_f32{ x = -1.0 }
+    let nan: f32 = libm::sqrtf{ x = -1.0 }
     ui::begin_frame{ ui = &gui, frame = ui::FrameInfo{ width = -5, height = -2147483648, scale = nan, dt = nan } }
     add_box{ ui = &gui, id = ui::NO_ID, x = 0.0, y = 0.0, w = 10.0, h = 10.0 }
     ui::end_frame{ ui = &gui }
@@ -1064,7 +1066,7 @@ fn measures_through_the_ui_and_its_fonts { mut t: Test, mut io: Io, mut mem: Mem
 fn converts_values_that_are_not_sizes { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }
     let mut gui = try make_ui{ &heap, cap = get_small{} }
-    let nan: f32 = ui::sqrt_f32{ x = -1.0 }
+    let nan: f32 = libm::sqrtf{ x = -1.0 }
     let huge: f32 = 3.0e38
     start_frame{ ui = &gui, scale = 1.5 }
     let odd = ui::Box{

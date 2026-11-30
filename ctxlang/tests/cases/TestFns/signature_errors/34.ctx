@@ -1,3 +1,5 @@
+use std::{Test, io}
+
 struct Point { x: i32, y: i32 }
 
 #write

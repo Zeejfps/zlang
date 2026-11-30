@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 union Cmd { add{ n: i32 }, stop }
 fn main { mut io: Io } {
     let cmds = [Cmd::add{ n = 2 }, Cmd::add{ n = 5 }, Cmd::stop, Cmd::add{ n = 100 }]

@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 union P { pt{ x: i32, y: i32 } }
 fn main { mut io: Io } {
     let mut p = P::pt{ x = 1, y = 2 }

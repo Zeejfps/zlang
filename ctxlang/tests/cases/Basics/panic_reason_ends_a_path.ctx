@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn pick { n: i32 } -> i32 {
     let r = if n == 1 { 10 } else { @panic("unexpected n") }
     if n > 0 { return r }

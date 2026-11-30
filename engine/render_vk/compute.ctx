@@ -1,5 +1,8 @@
 // Compute pipelines: one per .comp.spv (engine/shaders/build.sh compiles a shader's `cs_main` to
 // spv/NAME.comp.spv, or spv/vis/NAME.comp.spv), in a layout the pass makes.
+
+use std::{Fs, heap}
+
 namespace rvk {
     // The pipeline of `dir`/`name`'s `cs_main` in `layout`. The module is only needed while the
     // pipeline is made.

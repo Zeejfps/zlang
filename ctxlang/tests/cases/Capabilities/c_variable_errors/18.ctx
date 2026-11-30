@@ -1,3 +1,5 @@
+use std::c
+
 capability O {
     #c::symbl{ name = "x" }  //~ error at 9: `symbl` not found in namespace `c`
     extern a: i32

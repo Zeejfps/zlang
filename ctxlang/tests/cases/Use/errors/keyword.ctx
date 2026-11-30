@@ -1,0 +1,5 @@
+// `use` is a keyword (spec §1, rule 4), and `as` one only after a `use`'s path: a name
+// everywhere else.
+fn use {} {}  //~ error at 4: expected a name, found 'use': `use` is a keyword and can't be a name; use another, such as `use_`
+fn as { as: i32 } -> i32 { return as }
+fn main {} { _ = as{ as = 1 } }

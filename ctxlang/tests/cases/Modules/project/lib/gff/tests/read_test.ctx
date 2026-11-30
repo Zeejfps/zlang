@@ -1,4 +1,6 @@
 // Inside lib/gff: a white-box test of its hidden check.
+use std::Test
+
 #test
 fn checks_magic { mut t: Test } {
     @expect(&t, gff::check{ bytes = "XY" } is gff::bad_magic)

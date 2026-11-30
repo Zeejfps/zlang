@@ -1,5 +1,7 @@
 // Tests of std's crc32 (spec §17).
 
+use std::{Test, crc32}
+
 namespace crc32_tests {
     #test
     fn gives_the_check_value { mut t: Test } {

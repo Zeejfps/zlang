@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The meshlet trial (engine/meshopt): `kotor/tools/ctxc run engine/trials/meshlets` prints a line
 // per test mesh and ALL PASS; `kotor/tools/ctxc test engine/trials/meshlets` runs the #test fns.
 // Needs the archive first: `bash engine/meshopt/build_meshopt.sh` (engine/meshopt/README.md).

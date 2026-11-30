@@ -7,6 +7,8 @@
 // As maps, the checker's tables of expressions, types and declarations took about a quarter
 // of checking KOTOR (docs/todo/compile-speed.md, item 3).
 
+use std::{alloc, arena, map}
+
 namespace nodes {
     type Heap = arena::Arena
 

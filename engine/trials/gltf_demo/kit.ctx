@@ -1,5 +1,8 @@
 // Hand-made GLBs for the tests: a BIN chunk written value by value, one bufferView per run of
 // values, and the JSON's head (everything but bufferViews and buffers) written by the test.
+
+use std::{alloc, heap, math as libm, slice, utf8}
+
 namespace kit {
     struct View { offset: usize, length: usize, stride: usize }
 
@@ -39,7 +42,7 @@ namespace kit {
         put_u16{ &b, v = @trunc(u16, v >> 16) }
     }
 
-    fn put_f32 { mut b: Bin, v: f32 } { put_u32{ &b, v = math::f32_to_bits{ x = v } } }
+    fn put_f32 { mut b: Bin, v: f32 } { put_u32{ &b, v = libm::f32_to_bits{ x = v } } }
 
     fn put_f32s { mut b: Bin, vs: []f32 } { for v in vs { put_f32{ &b, v } } }
 

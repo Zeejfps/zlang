@@ -1,6 +1,8 @@
 // A declared writer's errors join an @fmt's; branches of declared and inferred sets join
 // the widest; a declared function is a value, and generic, with its payloads renumbered.
 
+use std::{Io, io}
+
 error a
 error b
 error c{ n: u64 }

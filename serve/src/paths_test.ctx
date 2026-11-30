@@ -1,4 +1,7 @@
 // paths::resolve: what a target may name under the root, and what it may not.
+
+use std::Test
+
 namespace paths_tests {
     fn check_resolves { mut t: Test, target: []u8, path: []u8, slash: bool } {
         let mut into: [256]u8

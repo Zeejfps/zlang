@@ -3,6 +3,9 @@
 // GIT struct and a saved object: fields the struct lacks keep what the object has.
 //
 //   let id = try tmpl::spawn{ &w, kind = obj::Kind::creature, template = "end_trask", position, orientation }
+
+use std::{alloc, heap, list, slice}
+
 namespace tmpl {
     error no_template{ name: []u8 }
 

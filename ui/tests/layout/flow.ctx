@@ -6,6 +6,8 @@
 // and 16 high. Below the scenes are checks of single rules, of trees the solver must survive, and
 // of rules that hold for any tree, tried on trees made from a seed.
 
+use std::{Fs, Io, Mem, Test, alloc, arena, math as libm, slice}
+
 const CLEAR: ui::Color = ui::Color{ a = 0, .. }
 
 // ---- helpers
@@ -1457,8 +1459,8 @@ fn holds_sizes_on_seeded_trees_of_odd_numbers { mut t: Test, mut io: Io, mut mem
     let mut heap = ui_check::make_heap{ &mem }
     let mut ui = try make_ui{ &heap, cap = get_roomy{} }
     let shots = try alloc::make(Shot, arena::Arena){ realloc = arena::alloc, &heap, count = 4098 }
-    let zero = ui::abs_f32{ x = 0.0 }
-    let odd = Odd{ nan = ui::sqrt_f32{ x = -1.0 }, inf = 1.0 / zero }
+    let zero = libm::fabsf{ x = 0.0 }
+    let odd = Odd{ nan = libm::sqrtf{ x = -1.0 }, inf = 1.0 / zero }
     // the odd numbers are what they are meant to be
     @expect(&t, odd.nan != odd.nan and odd.inf > 3.0e38)
     let mut bad: u32 = 0

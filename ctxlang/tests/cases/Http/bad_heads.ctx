@@ -4,6 +4,8 @@
 // Host. Another HTTP version is unsupported_version, and a field past the caller's array
 // too_many_headers.
 
+use std::{Io, http}
+
 fn request { mut io: Io, text: []u8 } {
     let mut fields: [8]http::Header
     let mut headers = fields[..]
@@ -105,8 +107,8 @@ fn main { mut io: Io } {
 //| request: malformed at 14
 //| request: malformed at 14
 //| request: malformed at 0
-//| request: http::unsupported_version
-//| request: http::unsupported_version
+//| request: std::http::unsupported_version
+//| request: std::http::unsupported_version
 //| request: malformed at 16
 //| request: malformed at 25
 //| request: malformed at 20
@@ -123,7 +125,7 @@ fn main { mut io: Io } {
 //| request: malformed at 25
 //| request: malformed at 25
 //| request: 8 fields
-//| request: http::too_many_headers
+//| request: std::http::too_many_headers
 //| request: incomplete
 //| request: malformed at 20
 //| request: incomplete
@@ -140,6 +142,6 @@ fn main { mut io: Io } {
 //| response: malformed at 9
 //| response: malformed at 14
 //| response: malformed at 6
-//| response: http::unsupported_version
+//| response: std::http::unsupported_version
 //| response: malformed at 18
 //| response: malformed at 17

@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct span { a: i32 }
 union U { one{ name: i32 } }
 fn name { x: i32 } -> i32 { return x + 1 }

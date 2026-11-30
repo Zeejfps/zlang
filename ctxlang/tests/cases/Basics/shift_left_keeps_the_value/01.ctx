@@ -1,5 +1,7 @@
 // a << n is a * 2^n: it panics where that doesn't fit, as the multiply would
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let a: u8 = 0x7F
     io::println_u64{ &io, n = a << 1 }

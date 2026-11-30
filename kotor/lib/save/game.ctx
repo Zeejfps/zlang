@@ -6,6 +6,9 @@
 //
 //   try save::save_game{ &w, slot = 0, folder_name = "QUICKSAVE", save_name = "Quick Save", screen = pixels, width, height }
 //   try save::load_game{ &w, &vm, folder = path }        // then the presentation starts over
+
+use std::{alloc, arena, ascii, fs, heap, list, slice}
+
 namespace save {
     error no_save{ folder: []u8 }
 

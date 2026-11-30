@@ -1,3 +1,5 @@
+use std::{Io, Threads, io, task}
+
 fn work { n: i32 } -> i32 { return n + 1 }
 
 fn main { mut io: Io, mut threads: Threads } {

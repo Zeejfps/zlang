@@ -1,5 +1,7 @@
 // A call's argument, an index and a nested ifoverflow are evaluated as usual.
 
+use std::Io
+
 fn twice(T) { x: T } -> T { return x }
 fn main { mut io: Io } {
     let a: u8 = 200

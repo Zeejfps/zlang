@@ -15,6 +15,8 @@
 // the engine will pass. --dump prints each node's model-space position in one animation at one
 // time, to compare with kotor/tools/py/mdlrender.py. Exits 1 on a failure.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, ascii, heap, io, list, map, math as libm, mem, slice, utf8}
+
 type Heap = arena::Arena
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
@@ -198,7 +200,7 @@ fn check_swings { mut io: Io, mut c: Counts, name: []u8, model: *mdl::Model, pos
     while f < 90 {
         let t = @as(f32, f) / 30.0
         let place = math::mat4::compose{
-            t = math::Vec3{ x = 2.0 * math::sinf{ x = 3.0 * t }, y = 0.5 * t, z = 0.3 * math::sinf{ x = 5.0 * t } },
+            t = math::Vec3{ x = 2.0 * libm::sinf{ x = 3.0 * t }, y = 0.5 * t, z = 0.3 * libm::sinf{ x = 5.0 * t } },
             r = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = t },
             s = math::vec3::splat{ s = 1.0 },
         }
@@ -231,7 +233,7 @@ fn check_pose { mut io: Io, mut c: Counts, name: []u8, anim: []u8, model: *mdl::
     while i < model.nodes.len {
         let s = pose.nodes[i]
         let q = s.orientation
-        let ql = math::sqrtf{ x = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z }
+        let ql = libm::sqrtf{ x = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z }
         if not (math::abs{ x = ql - 1.0 } < 0.001) {
             report{ &io, &c, what = "orientation not unit", name, detail = @fmt("{} node {}: |q| {}", anim, model.nodes[i].name, ql) }
             return

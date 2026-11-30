@@ -1,6 +1,8 @@
+use std::{Build, build}
+
 // The ui libraries built beside kotor's: `kotor/tools/ctxc run kotor/tools/uicompat`. It checks
-// that ui's namespaces do not collide with kotor's and that ui/core does not depend on kotor's
-// `math`, which shadows std's. The kotor directories are the ones lib/gui needs to compile, as
+// that ui's namespaces and `use`s do not collide with kotor's, as `use std::math` would with
+// kotor's `math`, and that ui/core does not depend on kotor's `math`. The kotor directories are the ones lib/gui needs to compile, as
 // in kotor/tools/guiview.
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "uicompat", root = "." }

@@ -1,3 +1,5 @@
+use std::Test
+
 namespace world_tests {
     fn make_box { cx: i32, cy: i32, x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32, properties: u32 } -> world::Volume {
         return world::Volume{

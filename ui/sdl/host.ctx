@@ -10,6 +10,9 @@
 // whole pixels. `Sizes.scale` is the other number, device pixels a logical unit (the monitor's
 // scale times the program's zoom), which goes into `ui::FrameInfo` and is what the core converts
 // the program's lengths by.
+
+use std::{alloc, math as libm, slice}
+
 namespace ui_sdl {
     // An SDL call that failed; `get_last_error` says why.
     error failed{ call: cstr }
@@ -426,7 +429,7 @@ namespace ui_sdl {
     fn to_int { v: f32 } -> i32 {
         if not (v > -1000000.0) { return -1000000 }
         if v > 1000000.0 { return 1000000 }
-        return @as(i32, ui::round_f32{ x = v })
+        return @as(i32, libm::roundf{ x = v })
     }
 
     fn set_cursor { mut sdl: Sdl, mut host: Host, cursor: ui::Cursor } {

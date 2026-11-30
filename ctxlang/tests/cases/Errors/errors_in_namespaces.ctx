@@ -1,5 +1,7 @@
 // Inside its namespace an error needs no path.
 
+use std::{Io, io}
+
 namespace fsx {
     error not_found
     fn open { name: []u8 } -> !i32 {

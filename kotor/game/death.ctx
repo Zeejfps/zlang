@@ -10,6 +10,9 @@
 //   death::place_camera after the chase camera's update, with the same step
 //   death::after_ui     after the interface's update: the box's answer, the fade's end, the HUD kept away
 //   death::abort        a load replaces the world while the sequence runs
+
+use std::math as libm
+
 namespace death {
     const STRREF: u32 = 42351            // "Your entire party has been killed.\nReturn to Main Menu."
 
@@ -78,7 +81,7 @@ namespace death {
     // The game speed for `elapsed` real seconds into the slow motion.
     fn speed_at { elapsed: f32, first_step: f32 } -> f32 {
         if elapsed >= SLOW_SPAN or first_step <= 0.0 or first_step >= SLOW_SPAN { return SLOW_FLOOR }
-        let s = SLOW_FLOOR + (1.0 - SLOW_FLOOR) * math::logf{ x = elapsed / SLOW_SPAN } / math::logf{ x = first_step / SLOW_SPAN }
+        let s = SLOW_FLOOR + (1.0 - SLOW_FLOOR) * libm::logf{ x = elapsed / SLOW_SPAN } / libm::logf{ x = first_step / SLOW_SPAN }
         return math::clamp{ x = s, lo = SLOW_FLOOR, hi = 1.0 }
     }
 
@@ -96,7 +99,7 @@ namespace death {
 
     // The fraction of the way an easing of `rate` per original frame goes in `dt` seconds.
     fn eased { rate: f32, dt: f32 } -> f32 {
-        return 1.0 - math::powf{ x = 1.0 - rate, y = dt * REFERENCE_FPS }
+        return 1.0 - libm::powf{ x = 1.0 - rate, y = dt * REFERENCE_FPS }
     }
 
     // After the chase camera's update: the orbit around the leader replaces its view. It starts from the
@@ -107,7 +110,7 @@ namespace death {
         if not d.placed {
             d.placed = true
             d.yaw = c.yaw
-            d.pitch = math::asinf{ x = math::clamp{ x = -c.dir.z, lo = -1.0, hi = 1.0 } }
+            d.pitch = libm::asinf{ x = math::clamp{ x = -c.dir.z, lo = -1.0, hi = 1.0 } }
             d.distance = math::vec3::length{ v = math::vec3::sub{ a = c.eye, b = o.position } }
             d.rise = START_RISE
         }
@@ -118,8 +121,8 @@ namespace death {
         d.rise = d.rise - d.rise * settle
         let look = math::Vec3{ x = o.position.x, y = o.position.y, z = o.position.z + d.rise }
         let f = cam::forward{ yaw = d.yaw }
-        let cp = math::cosf{ x = d.pitch }
-        let dir = math::Vec3{ x = f.x * cp, y = f.y * cp, z = -math::sinf{ x = d.pitch } }
+        let cp = libm::cosf{ x = d.pitch }
+        let dir = math::Vec3{ x = f.x * cp, y = f.y * cp, z = -libm::sinf{ x = d.pitch } }
         let back = math::vec3::add_scaled{ a = look, b = dir, s = -d.distance }
         // Held off the walls, as the chase camera is.
         let eye = cam::collide{ c = &c, w, sc, target = w.pc, look, nominal = back, reach = 1000.0, creatures = true }.eye
@@ -127,7 +130,7 @@ namespace death {
         c.look = look
         c.dir = dir
         // The view's own up: straight down it is the orbit's heading, where +Z would be degenerate.
-        c.up = math::Vec3{ x = f.x * math::sinf{ x = d.pitch }, y = f.y * math::sinf{ x = d.pitch }, z = cp }
+        c.up = math::Vec3{ x = f.x * libm::sinf{ x = d.pitch }, y = f.y * libm::sinf{ x = d.pitch }, z = cp }
     }
 
     // After the interface's update: the HUD stays away (its update brings it back), the box's answer or

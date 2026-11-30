@@ -1,5 +1,7 @@
 // Folded while compiling (§14), at the type's width.
 
+use std::Io
+
 const MASK: u32 = ~1
 const LOW: i8 = ~127
 const ALL: u16 = ~0

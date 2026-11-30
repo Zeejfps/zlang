@@ -9,6 +9,9 @@
 // say otherwise (`inherit` keeps them rigid with it, `inherit_local` adds its owner's move, `inherit_part`
 // its own). What the world does to them, gravity and the surfaces they bounce off, is the world's too.
 // One Emitting is one emitter node of one model; the Scene owns them.
+
+use std::{Fs, alloc, arena, math as libm}
+
 namespace gui3d {
     // One live particle. `aim` is the unit direction it was sent in (the +Z of the particle's own
     // orientation in the original), which does not follow its velocity; `tail` is where a
@@ -215,7 +218,7 @@ namespace gui3d {
         em.timer = em.timer + dt
         if em.timer < 1.0 / props.birthrate { return }
         let mut b = props.birthrate
-        let spread: u32 = if props.random_birthrate > 0.0 { @as(u32, math::floorf{ x = props.random_birthrate + 0.5 }) } else { 0 }
+        let spread: u32 = if props.random_birthrate > 0.0 { @as(u32, libm::floorf{ x = props.random_birthrate + 0.5 }) } else { 0 }
         if spread > 0 {
             let k = @as(f32, rng_next{ s = &em.rng } % spread)
             b = if (rng_next{ s = &em.rng } & 1) == 0 { b + k } else { b - k }
@@ -421,7 +424,7 @@ namespace gui3d {
             b = math::vec3::add_scaled{ a = b, b = h1, s = 3.0 * u * u * t }
             b = math::vec3::add_scaled{ a = b, b = h2, s = 3.0 * u * t * t }
             b = math::vec3::add_scaled{ a = b, b = g.at, s = t * t * t }
-            let k = math::powf{ x = t * t * t, y = props.combine_time }
+            let k = libm::powf{ x = t * t * t, y = props.combine_time }
             to = math::vec3::add{ a = math::vec3::scale{ v = to, s = 1.0 - k }, b = math::vec3::scale{ v = b, s = k } }
         } else {
             let d = math::vec3::sub{ a = g.at, b = at }
@@ -429,7 +432,7 @@ namespace gui3d {
                 p.age = p.life
                 return
             }
-            v = math::vec3::scale{ v, s = math::powf{ x = math::max{ a = props.drag, b = 0.0 }, y = dt } }
+            v = math::vec3::scale{ v, s = libm::powf{ x = math::max{ a = props.drag, b = 0.0 }, y = dt } }
             let a = math::vec3::scale{ v = math::vec3::normalize{ v = d }, s = props.grav * dt }
             to = math::vec3::add_scaled{ a = to, b = a, s = dt }
             v = math::vec3::add{ a = v, b = a }
@@ -520,9 +523,9 @@ namespace gui3d {
         let theta = rng_unit{ s = &em.rng } * props.spread * 0.5
         let phi = rng_unit{ s = &em.rng } * math::TAU
         let dir = math::Vec3{
-            x = math::sinf{ x = theta } * math::cosf{ x = phi },
-            y = math::sinf{ x = theta } * math::sinf{ x = phi },
-            z = math::cosf{ x = theta },
+            x = libm::sinf{ x = theta } * libm::cosf{ x = phi },
+            y = libm::sinf{ x = theta } * libm::sinf{ x = phi },
+            z = libm::cosf{ x = theta },
         }
         let speed = props.velocity + props.rand_vel * (2.0 * rng_unit{ s = &em.rng } - 1.0)
         // Emitters with `random` pick one cell of their sprite sheet at birth; the others play the
@@ -530,7 +533,7 @@ namespace gui3d {
         let mut frame = props.frame_start
         if (e.flags & EMIT_RANDOM) != 0 {
             let span = math::max{ a = props.frame_end - props.frame_start + 1.0, b = 1.0 }
-            frame = props.frame_start + math::floorf{ x = rng_unit{ s = &em.rng } * span }
+            frame = props.frame_start + libm::floorf{ x = rng_unit{ s = &em.rng } * span }
         }
         let at = math::Vec3{ x, y, z = 0.0 }
         // lifeExp -1: the particle stays as long as the effect does, at its starting size and colour.
@@ -558,13 +561,13 @@ namespace gui3d {
     // `frameEnd` and stays there, or round again when the emitter picks its cells at random (the original
     // counts the cells from the first it was given; frameStart is 0 where that matters).
     fn cell_of { e: *mdl::Emitter, props: mdl::EmitterProps, p: Puff } -> f32 {
-        let count = math::floorf{ x = props.frame_end - props.frame_start + 0.5 } + 1.0
+        let count = libm::floorf{ x = props.frame_end - props.frame_start + 0.5 } + 1.0
         if props.fps <= 0.0 or count < 2.0 { return p.frame }
-        let steps = math::floorf{ x = p.age * props.fps }
+        let steps = libm::floorf{ x = p.age * props.fps }
         if (e.flags & EMIT_RANDOM) != 0 {
             let from = p.frame - props.frame_start
             let total = from + steps
-            return props.frame_start + (total - count * math::floorf{ x = total / count })
+            return props.frame_start + (total - count * libm::floorf{ x = total / count })
         }
         return math::min{ a = p.frame + steps, b = props.frame_end }
     }

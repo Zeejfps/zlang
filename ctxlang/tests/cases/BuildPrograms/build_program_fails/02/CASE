@@ -3,6 +3,6 @@
 //# project
 //# stdout:
 //| said
-//# panic: build.ctx:3:5: panic: broken
+//# panic: build.ctx:5:5: panic: broken
 //# path:
-//|   at build (build.ctx:3:5)
+//|   at build (build.ctx:5:5)

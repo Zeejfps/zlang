@@ -3,6 +3,9 @@
 // same; and some writer setting must give back the original bytes. Settings are tried in the
 // probe's order (orders dfs, elements, keep; field indices second, by_struct, move; list indices
 // by_field, move), then "keep with the last k fields appended later".
+
+use std::{Io, alloc, arena, list, slice}
+
 namespace gff_check {
     // A setting: order * 6 + fi * 2 + li, or 18 + the same for "appended later", or UNEXPLAINED.
     const SETTINGS: usize = 37

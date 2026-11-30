@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let xs: [3]?i32 = [1, null, 3]
     let mut i: usize = 0

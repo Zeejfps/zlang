@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 namespace cmath {
     #c_symbol{ name = "sqrt" }
     #pure

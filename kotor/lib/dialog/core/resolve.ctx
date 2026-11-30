@@ -1,6 +1,9 @@
 // Who is who in a conversation (docs/re/dialogue.md section 5): finding speakers, listeners and
 // animation participants by tag, joining them to the conversation, and turning them to face each
 // other.
+
+use std::{list, slice}
+
 namespace dlg {
     const RANGE: f32 = 1000.0
 

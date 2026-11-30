@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 type Op = extern fn{ a: i32, b: i32 } -> i32
 #pure
 extern fn ctxtest_op { which: i32 } -> ?*u8

@@ -1,5 +1,7 @@
 // A []mut T hole with no writer of its own is written by the []T one.
 
+use std::{Io, io}
+
 struct Out { n: usize }
 #write
 fn text { mut o: Out, s: strlit } { o.n = o.n + s.bytes.len }

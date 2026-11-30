@@ -3,6 +3,9 @@
 // blend PNG's second ID and its share, one texel per heightfield sample, with an apron of the
 // neighbouring cells' samples; and the cell mesh's UVs (cell-local meters), which the terrain
 // shading model reads its texels and its world-anchored projections from.
+
+use std::alloc
+
 namespace terrain {
     // Texels beyond each edge of the cell, the neighbours' samples (the world's edge repeated):
     // the shader's warped (up to 0.4 m) bilinear lookups near a border then read the same values

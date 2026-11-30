@@ -1,6 +1,9 @@
 // Input: the pointer's hover, clicks, capture, the wheel, the keyboard, focus and the events
 // they make for the panel's owner (docs/re/gui.md sections 7 and 8). Hover and keyboard focus
 // are one thing, as in the engine: the control under the pointer becomes its panel's focus.
+
+use std::{list, slice}
+
 namespace gui {
     const KEY_KP_ENTER: i32 = 0x40000058
     const DIR_UP: usize = 0

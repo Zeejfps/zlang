@@ -1,6 +1,9 @@
 // Input of the conversation panels: the keys and presses lib/gui does not give a panel that is
 // not modal, the clicks it does (a click on a reply row is `row_selected`), and what `poll` makes of
 // them (docs/re/gui.md "Conversation panels", `CSWGuiDialog::HandleInputEvent` 0x006a7230).
+
+use std::{list, slice}
+
 namespace dlgpanel {
     const KEY_1: i32 = 49
     const KEY_9: i32 = 57

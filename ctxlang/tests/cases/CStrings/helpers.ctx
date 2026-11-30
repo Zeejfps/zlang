@@ -1,4 +1,6 @@
 
+use std::{Io, alloc, arena, c, io, utf8}
+
 fn main { mut io: Io } {
     let s: cstr = "abc"
     io::println_u64{ &io, n = c::len{ s } }

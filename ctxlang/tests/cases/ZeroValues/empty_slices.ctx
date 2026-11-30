@@ -1,4 +1,6 @@
 
+use std::{Io, slice}
+
 struct Pt { x: i32 }
 const NONE: []Pt = slice::empty(Pt){}
 struct Bag { items: []i32 = slice::empty(i32){}, points: []Pt = NONE, name: []u8 = "", n: i32 }

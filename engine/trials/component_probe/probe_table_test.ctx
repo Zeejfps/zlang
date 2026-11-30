@@ -1,5 +1,8 @@
 // The throwaway component's table, which no hand-written line names: the generated State
 // functions take it in, and its migration runs on a save of its old layout.
+
+use std::{Fs, Mem, Test, arena, heap, list, utf8}
+
 namespace probe_tests {
     #test
     fn the_probe_table_is_in_every_state_function { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {

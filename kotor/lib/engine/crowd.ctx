@@ -4,6 +4,9 @@
 //   crowd::first_blocker{ w = &w, o, c, from, to, skip, skip2, pushable }  the first creature whose circle a step meets
 //   crowd::push_aside{ &w, mover, other, from, to }                           an idle neutral moved off the step
 //   crowd::resolve{ &w, id, blocker, target, here }                           a detour spliced into the mover's path
+
+use std::{arena, list, math as libm}
+
 namespace crowd {
     // The detour keeps this much more than the two circles from the blocker (g_fAvoidanceMargin 0x007a2274).
     const AVOID_MARGIN: f32 = 0.2
@@ -59,7 +62,7 @@ namespace crowd {
             if len2 > 0.0000001 {
                 let b = px * dx + py * dy
                 let disc = b * b - len2 * (px * px + py * py - r * r)
-                enter = math::clamp{ x = (b - math::sqrtf{ x = math::max{ a = disc, b = 0.0 } }) / len2, lo = 0.0, hi = 1.0 }
+                enter = math::clamp{ x = (b - libm::sqrtf{ x = math::max{ a = disc, b = 0.0 } }) / len2, lo = 0.0, hi = 1.0 }
             }
             if enter >= best_t { continue }
             best_t = enter
@@ -67,7 +70,7 @@ namespace crowd {
             let hy = from.y + dy * enter
             let mut nx = hx - other.position.x
             let mut ny = hy - other.position.y
-            let nl = math::sqrtf{ x = nx * nx + ny * ny }
+            let nl = libm::sqrtf{ x = nx * nx + ny * ny }
             if nl > 0.000001 {
                 nx = nx / nl
                 ny = ny / nl
@@ -113,13 +116,13 @@ namespace crowd {
         let near = math::Vec3{ x = from.x + dx * s, y = from.y + dy * s, z = from.z }
         let mut ax = t.position.x - near.x
         let mut ay = t.position.y - near.y
-        let al = math::sqrtf{ x = ax * ax + ay * ay }
+        let al = libm::sqrtf{ x = ax * ax + ay * ay }
         if al > 0.000001 {
             ax = ax / al
             ay = ay / al
         } else {
             // Right on the step: to its left.
-            let l = math::sqrtf{ x = len2 }
+            let l = libm::sqrtf{ x = len2 }
             ax = if l > 0.000001 { -dy / l } else { 1.0 }
             ay = if l > 0.000001 { dx / l } else { 0.0 }
         }
@@ -176,8 +179,8 @@ namespace crowd {
         let mut k: usize = 0
         while k < 6 {
             let a = -math::PI / 3.0 * @as(f32, k)
-            let ca = math::cosf{ x = a }
-            let sa = math::sinf{ x = a }
+            let ca = libm::cosf{ x = a }
+            let sa = libm::sinf{ x = a }
             let vx = -face.x * ca + face.y * sa
             let vy = -face.x * sa - face.y * ca
             let mut p = math::Vec3{ x = b2.position.x + vx * radius, y = b2.position.y + vy * radius, z = here.z }
@@ -206,11 +209,11 @@ namespace crowd {
         let theirs = if c2.avoid_side { ahead } else { back }
         let rate_mine = rate{ w = &w, o = o2, c = c2, blocker, target, here, s = mine, exit = cross.exit }
         let rate_theirs = rate{ w = &w, o = o2, c = c2, blocker, target, here, s = theirs, exit = cross.exit }
-        let mut use = mine
+        let mut taken = mine
         let mut met = rate_mine.met
         if rate_theirs.score > rate_mine.score {
             c2.avoid_side = not c2.avoid_side
-            use = theirs
+            taken = theirs
             met = rate_theirs.met
         } else if rate_mine.score == 0 {
             path_failed{ &w, id, enemy = obj::INVALID }
@@ -219,8 +222,8 @@ namespace crowd {
         // The new path: the corners, the way out, and the rest of the old path.
         let mut out = list::new(math::Vec3, arena::Arena){ realloc = arena::alloc, heap = w.scratch }
         k = 0
-        while k < use.count {
-            list::push{ list = &out, item = use.corners[k] } iferr { return NONE }
+        while k < taken.count {
+            list::push{ list = &out, item = taken.corners[k] } iferr { return NONE }
             k = k + 1
         }
         list::push{ list = &out, item = cross.exit } iferr { return NONE }
@@ -241,7 +244,7 @@ namespace crowd {
         c3.path_next = 0
         if w.log.actions {
             world::prefix{ &w }
-            _ = @fmt(&w.io, "crowd: {} walks round {} on side {} ({} corners)\n", id, blocker, if c3.avoid_side { 1 } else { 0 }, use.count)
+            _ = @fmt(&w.io, "crowd: {} walks round {} on side {} ({} corners)\n", id, blocker, if c3.avoid_side { 1 } else { 0 }, taken.count)
         }
         if met != obj::INVALID {
             let m = world::object{ w = &w, id = met }

@@ -1,3 +1,5 @@
+use std::{Build, Fs, Mem, build}
+
 // The Lost Lantern: the slice's game (DESIGN.md). `bash engine/slice/run.sh [ARGS]` builds it to
 // engine/slice/out/slice.exe and runs it from the repository's root; README.md has the command
 // line, the controls and the tests. engine/data_gen writes the game's components.ctx from its

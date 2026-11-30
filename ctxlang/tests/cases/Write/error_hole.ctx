@@ -3,6 +3,8 @@
 // 10): this sink has no writer of a `[]u8` or a `u8`, so a string is an element without
 // one.
 
+use std::{Io, arena, io, utf8}
+
 namespace out {
     error full
     struct Line { b: utf8::Builder(arena::Arena), pieces: u32, cap: u32 }

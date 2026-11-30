@@ -8,6 +8,9 @@
 // grass varied by two octaves of value noise (dry and lush patches), everything by a little
 // brightness noise, and hollows darkened slightly (a cheap ambient occlusion from the height
 // against the mean of a ring around it).
+
+use std::alloc
+
 namespace terrain {
     // sRGB colours of the materials (index = world::MATERIAL_*), 0..255 as f32.
     struct Rgb { r: f32, g: f32, b: f32 }

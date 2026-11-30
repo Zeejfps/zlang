@@ -21,6 +21,9 @@
 // of its kind. Draws never span passes: a host slot starts the walk afresh.
 //
 // The instances are then laid out per kind in draw order, so each draw is a run of one array.
+
+use std::math as libm
+
 namespace ui_stage {
     const FAR: f32 = 3.0e38
 
@@ -30,8 +33,8 @@ namespace ui_stage {
     // quarter turns is exact: the sine or cosine float noise leaves is taken as 0.
     fn turn_box { x: f32, y: f32, w: f32, h: f32, angle: f32 } -> Box {
         if angle == 0.0 { return Box{ min_x = x, min_y = y, max_x = x + w, max_y = y + h } }
-        let mut cs = ui::abs_f32{ x = ui::cos_f32{ x = angle } }
-        let mut sn = ui::abs_f32{ x = ui::sin_f32{ x = angle } }
+        let mut cs = libm::fabsf{ x = libm::cosf{ x = angle } }
+        let mut sn = libm::fabsf{ x = libm::sinf{ x = angle } }
         if sn < 0.000001 { sn = 0.0 }
         if cs < 0.000001 { cs = 0.0 }
         let cx = x + w * 0.5

@@ -1,3 +1,5 @@
+use std::{Io, io}
+
 namespace three {
     #c_link{ lib = "ctxthree", archive = true, dirs = ["../nowhere", "../vendor"] }
     capability Lib

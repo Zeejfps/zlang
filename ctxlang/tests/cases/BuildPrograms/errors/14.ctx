@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 fn build { mut b: Build } { build::gen_file{ &b, exe = build::exe{ &b, name = "a", root = "." }, name = "", text = "" } }
 
 //# interp: cannot run
@@ -5,7 +7,7 @@ fn build { mut b: Build } { build::gen_file{ &b, exe = build::exe{ &b, name = "a
 //| exe\t0\ta\t.
 //# panic: program: panic: build: empty file name
 //# path:
-//|   at rt::fail_with (std/rt.ctx:47:13)
-//|   at build::field (std/build.ctx:291:26)
-//|   at build::gen_file (std/build.ctx:110:14)
-//|   at build (14.ctx:1:44)
+//|   at std::rt::fail_with (std/rt.ctx:48:17)
+//|   at std::build::field (std/build.ctx:292:30)
+//|   at std::build::gen_file (std/build.ctx:111:18)
+//|   at build (14.ctx:3:44)

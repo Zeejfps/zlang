@@ -7,6 +7,9 @@
 // rotating (the turret, the cockpit's HUD, the camera) is turned by them about the track's
 // `modelhook`. The Hawk's own model stays put. A shot leaves the muzzle (node `bullethook` of the
 // gun model, which hangs on the vehicle's node `gunbank<id>`) along the muzzle's +Y.
+
+use std::{alloc, math as libm}
+
 namespace mg {
     const MAX_BULLETS: usize = 96
     const MAX_SOUNDS: usize = 32
@@ -278,9 +281,9 @@ namespace mg {
         let from = math::mat4::get_translation{ m = mount }
         if math::vec3::distance{ a = from, b = goal } > bank.sensing_radius { return null }
         let local = math::mat4::transform_point{ m = math::mat4::inverse_affine{ m = mount }, p = goal }
-        let across = math::sqrtf{ x = local.x * local.x + local.y * local.y }
-        let horizontal = math::degrees{ radians = math::atan2f{ y = local.x, x = local.y } }
-        let vertical = math::degrees{ radians = math::atan2f{ y = local.z, x = across } }
+        let across = libm::sqrtf{ x = local.x * local.x + local.y * local.y }
+        let horizontal = math::degrees{ radians = libm::atan2f{ y = local.x, x = local.y } }
+        let vertical = math::degrees{ radians = libm::atan2f{ y = local.z, x = across } }
         if math::abs{ x = horizontal } > bank.horiz_spread or math::abs{ x = vertical } > bank.vert_spread { return null }
         return goal
     }
@@ -421,7 +424,7 @@ namespace mg {
 
     // The aim, in degrees, wrapped to 0..360.
     fn wrap_degrees { x: f32 } -> f32 {
-        let r = math::fmodf{ x, y = 360.0 }
+        let r = libm::fmodf{ x, y = 360.0 }
         return if r < 0.0 { r + 360.0 } else { r }
     }
 
@@ -517,14 +520,14 @@ namespace mg {
         if best == 0 { return none }
         // aim the gun bank 0 at it: yaw about Z, pitch from the gun's own tilt
         let goal = math::vec3::sub{ a = run.objs[best].position, b = run.objs[PLAYER].position }
-        let want_yaw = math::degrees{ radians = math::atan2f{ y = -goal.x, x = goal.y } }
-        let across = math::sqrtf{ x = goal.x * goal.x + goal.y * goal.y }
+        let want_yaw = math::degrees{ radians = libm::atan2f{ y = -goal.x, x = goal.y } }
+        let across = libm::sqrtf{ x = goal.x * goal.x + goal.y * goal.y }
         let mut tilt: f32 = 0.0
         if run.gears[PLAYER].banks[0].ready {
             let d = math::mat4::transform_dir{ m = run.gears[PLAYER].banks[0].mount, v = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 } }
-            tilt = math::degrees{ radians = math::atan2f{ y = d.z, x = math::sqrtf{ x = d.x * d.x + d.y * d.y } } }
+            tilt = math::degrees{ radians = libm::atan2f{ y = d.z, x = libm::sqrtf{ x = d.x * d.x + d.y * d.y } } }
         }
-        let want_pitch = math::degrees{ radians = math::atan2f{ y = goal.z, x = across } } - tilt
+        let want_pitch = math::degrees{ radians = libm::atan2f{ y = goal.z, x = across } } - tilt
         let mut dyaw = want_yaw - run.offset.z
         while dyaw > 180.0 { dyaw = dyaw - 360.0 }
         while dyaw < -180.0 { dyaw = dyaw + 360.0 }

@@ -1,3 +1,5 @@
+use std::{Io, Threads, io, task}
+
 // A loan holder of the program's own (spec §15, Tasks, rules 4, 6 and 7): it lends a task into a
 // struct that holds a Task, ends it with its own fns, and its scope end is one of them.
 #loan_holder

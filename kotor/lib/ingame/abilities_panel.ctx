@@ -8,6 +8,9 @@
 // power_cells.ctx and feat_cells.ctx), every cell plain until it has the focus; the focused cell is
 // the entry described. The Powers tab is hidden for a character with no Force class, and the tab
 // shown is kept between openings (as the original keeps it).
+
+use std::{slice, utf8}
+
 namespace abilities_panel {
     const TAB_SKILLS: i32 = 0
     const TAB_POWERS: i32 = 1

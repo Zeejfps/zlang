@@ -1,5 +1,7 @@
 // An @fmt without a sink keeps each hole's spec, and an inner one its own.
 
+use std::{Io, Mem, arena, io, mem, utf8}
+
 type Heap = arena::Arena
 
 fn report { mut b: utf8::Builder(Heap), msg: utf8::Fmt(Heap) } {

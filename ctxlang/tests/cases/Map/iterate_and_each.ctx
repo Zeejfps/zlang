@@ -1,4 +1,6 @@
 
+use std::{Io, arena, io, map}
+
 fn add { mut total: i64, key: i32, value: i64 } { total = total + value }
 
 fn main { mut io: Io } {

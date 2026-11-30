@@ -1,5 +1,5 @@
 // Errors with more than one way to go on: each has suggestions, and `--fix` applies none.
-
+use std::Io
 struct Pair { a: i32, b: i32 }
 fn swap { mut a: i32, mut b: i32 } {
     let t = a

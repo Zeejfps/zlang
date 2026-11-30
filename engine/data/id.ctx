@@ -6,6 +6,9 @@
 //
 // `NONE` (0) is "no ID". The text form is `#` and lowercase hex without leading zeros:
 // `#1001`, `#8000000000000002`. `parse_id` also takes uppercase digits and leading zeros.
+
+use std::{Io, io, utf8}
+
 namespace data {
     type Id = distinct u64
 

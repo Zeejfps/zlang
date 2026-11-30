@@ -4,6 +4,9 @@
 // assets_src/README.md lists has a record and every record is listed there, every texture set named is
 // one texture_tool makes. Counts are derived from the records and files, never written down: the
 // content grows, and a count that mirrors it goes stale.
+
+use std::{Fs, Mem, Test, arena, fs, heap, list, test, utf8}
+
 namespace game_tests {
     // ---- text helpers
 

@@ -1,6 +1,9 @@
 // Targets and their actions (docs/re/movement.md section 7, docs/re/gui.md "Action menus"):
 // which objects the pointer can pick, which one is the target, what the leader can do to it, and
 // the block that floats over it with its name, health and three action slots.
+
+use std::{list, slice}
+
 namespace hud {
     // Objects farther than this from the leader (squared metres) are not selectable.
     const RANGE2: f32 = 900.0

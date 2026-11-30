@@ -3,6 +3,9 @@
 // GUI (+0xf8 and +0xfc, 64 lines each) and saves them with the party table (PT_FB_MSG_LIST,
 // PT_DLG_MSG_LIST: save/partytable.ctx), so the world holds ours (`w.messages`) where the save
 // reaches it; hud/log.ctx is the HUD's view of it.
+
+use std::slice
+
 namespace msglog {
     const LINES: usize = 64
     const LEN: usize = 1024             // a conversation line can run past 192 bytes (saves hold 197)

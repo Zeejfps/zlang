@@ -2,6 +2,8 @@
 // columns are computed only when they are shown, from a table of line starts, with columns
 // counted in characters as ctxi counts them.
 
+use std::{arena, list, utf8}
+
 namespace source {
     // Bytes start up to end of a file: an index into the program's list of files.
     struct Span { file: u32, start: u32, end: u32 }

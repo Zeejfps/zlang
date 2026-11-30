@@ -12,6 +12,9 @@
 //
 //   let h = values::add{ s = &w.values, v = values::Value::location{ l } }     // push_engine(h)
 //   let l = values::location{ s = &w.values, handle = h }                   // default if unknown
+
+use std::{heap, list}
+
 namespace values {
     const KEPT: u32 = 0x80000000
 

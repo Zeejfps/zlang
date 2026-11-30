@@ -99,6 +99,9 @@
 // `ui.layout.lines` (byte ranges of the element's own text, and each line's width), and
 // `content_h`, the height of those lines. A text's `content_w` stays the width of its one line.
 // Emit reads `x`, `y`, `w`, `h` and a text's lines, and nothing else.
+
+use std::alloc
+
 namespace ui {
     namespace layout {
         // The lines of every text element of the frame, in element order. `reported` is how many

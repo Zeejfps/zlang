@@ -1,6 +1,8 @@
 // A generic fn may compare and hash its parameter's values, and `map::make` keys a
 // map by a struct, a string, a union, bytes or a pointer's address.
 
+use std::{Io, Mem, arena, map, mem, utf8}
+
 type Heap = arena::Arena
 struct Cell { x: i32, y: i32 }
 struct Tag { name: []u8, kind: u8 }

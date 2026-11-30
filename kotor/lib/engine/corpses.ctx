@@ -19,6 +19,9 @@
 //   corpses::alpha{ w, id }                how much of it shows (1 whole, 0 gone)
 //   corpses::hides_bag{ w, bag }           whether a bag is hidden behind its corpse
 //   corpses::clear{ &w }                   the area goes: so do its bodies
+
+use std::{alloc, heap, list, slice}
+
 namespace corpses {
     const NEVER: u64 = 0xFFFFFFFFFFFFFFFF
     const RING: usize = 4

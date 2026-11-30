@@ -6,6 +6,9 @@
 //   game::save_state{ world = w, &fs, path, scratch = &scratch }
 //   game::load_state{ &w, &fs, path, scratch = &scratch }
 //   game::dump_world{ world = w, &fs, path, scratch = &scratch }
+
+use std::{Fs, arena, fs, heap, list, utf8}
+
 namespace game {
     error missing_def{ id: data::Id, def: data::Id }
     error no_player

@@ -1,5 +1,7 @@
 // A match on an error of a generic set has `else`.
 
+use std::{Io, io}
+
 error a
 error b{ n: u64 }
 fn db {} -> error(b)!u64 { return b{ n = 7 } }

@@ -4,6 +4,8 @@
 // The 2DA parser's checks on tables made by hand are `#test` fns beside it now
 // (lib/formats/twoda_test.ctx), run by `kotor/tools/ctxc test kotor/tools/fmttest`.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, heap, io, mem, slice}
+
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 struct Tally { run: u32, failed: u32 }

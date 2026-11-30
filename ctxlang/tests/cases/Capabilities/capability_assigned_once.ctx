@@ -1,6 +1,8 @@
 // A `let x: T` of a capability is assigned once, and a value holding one may still have
 // its other fields assigned (spec §15, rule 8).
 
+use std::{Io, io}
+
 namespace m {
     capability L
     #c_symbol{ name = "llabs" }

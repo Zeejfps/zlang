@@ -1,3 +1,5 @@
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, map, math as libm, mem, slice}
+
 // savetest: reads the install's save (savenfo.res, PARTYTABLE.res, GLOBALVARS.res, Screen.tga)
 // through lib/save into a fresh world, writes each back, re-parses what it wrote and checks the
 // round trip. The install's saves are the player's own and change as they play, so nothing here
@@ -372,7 +374,7 @@ fn locations_and_strings_differing { g: *globals::Globals, doc: *gff::Doc } -> u
         let mut same = near{ a = v.position.x, b = x } and near{ a = v.position.y, b = y } and near{ a = v.position.z, b = z }
         if ox != 0.0 or oy != 0.0 {
             let rad = math::radians{ degrees = v.facing }
-            same = same and near{ a = math::cosf{ x = rad }, b = ox } and near{ a = math::sinf{ x = rad }, b = oy }
+            same = same and near{ a = libm::cosf{ x = rad }, b = ox } and near{ a = libm::sinf{ x = rad }, b = oy }
         }
         if not same { bad = bad + 1 }
         k = k + 1

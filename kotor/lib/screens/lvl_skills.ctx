@@ -1,6 +1,9 @@
 // The skills step of a level-up (skchrgen with the level-up flag set, docs/re/chargen.md G): the
 // level's skill points over the eight skills at one point a rank for class skills and two for the
 // others, up to the level's cap; a skill the creature may not use is greyed.
+
+use std::slice
+
 namespace lvl {
     // The rank the panel shows: what the creature has plus what this level bought.
     fn skill_total { s: *State, w: *world::World, row: usize } -> i32 {

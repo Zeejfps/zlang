@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn show { mut io: Io, x: ?i32 } {
     io::println_bool{ &io, n = x == 3 }
     io::println_bool{ &io, n = x != 3 }

@@ -3,10 +3,12 @@
 // std's literals alone, and is ambiguous only in the program's code, where a literal would
 // use both. A namespace of the program names another's by path.
 
+use std::{Io, io, utf8}
+
 namespace mine {
     #convert
     fn from_literal { s: strlit } -> !utf8::String { return utf8::from{ bytes = s.bytes } }
 }
 fn main { mut io: Io } {
-    io::println{ &io, s = "hi" }  //~ error at 27: string literal has two conversions to utf8::String: `utf8::from_literal` and `mine::from_literal`
+    io::println{ &io, s = "hi" }  //~ error at 27: string literal has two conversions to std::utf8::String: `std::utf8::from_literal` and `mine::from_literal`
 }

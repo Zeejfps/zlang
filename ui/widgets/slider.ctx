@@ -17,6 +17,9 @@
 // the core makes of those lengths, so the knob's centre is at `floor(track * fraction)` pixels
 // along the track, by the anchor rule, and a drag maps pixels to the value over that same length,
 // read from the slider's rectangle in the last frame (`get_rect`).
+
+use std::math as libm
+
 namespace ui {
     // How thick the track is, in logical units.
     const SLIDER_TRACK: f32 = 4.0
@@ -125,7 +128,7 @@ namespace ui {
         let hi = if range.max > range.min { range.max } else { range.min }
         let mut x = clamp_f32{ v = if v == v { v } else { range.min }, lo = range.min, hi }
         if range.step > 0.0 {
-            x = range.min + floor_f32{ x = (x - range.min) / range.step + 0.5 } * range.step
+            x = range.min + libm::floorf{ x = (x - range.min) / range.step + 0.5 } * range.step
             x = clamp_f32{ v = x, lo = range.min, hi }
         }
         return x

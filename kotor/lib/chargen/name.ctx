@@ -1,4 +1,7 @@
 // The name step (name): one edit box holding the whole name (docs/re/chargen.md E).
+
+use std::Fs
+
 namespace chargen {
     const NAME_LIMIT: i32 = 18          // the edit box's character limit
 

@@ -1,5 +1,7 @@
 // std's utf8::push writes a String into a Builder; the program's own writer of one wins.
 
+use std::{Io, arena, io, utf8}
+
 namespace quoted {
     #write
     fn push_quoted(S) { mut b: utf8::Builder(S), s: utf8::String } -> ! {

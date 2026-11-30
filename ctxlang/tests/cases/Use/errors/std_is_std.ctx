@@ -1,0 +1,8 @@
+// Only std's files declare a namespace `std`, so that `std::` always names std (spec §10, std's
+// namespace, rule 3): another, at the top level or nested, is an error, and declares nothing.
+namespace std { fn mine {} {} }  //~ error at 11: only std's files declare a namespace `std`, so that `std::` always names std: name this one otherwise
+namespace app {
+    namespace std { fn mine {} {} }  //~ error at 15: only std's files declare a namespace `std`, so that `std::` always names std: name this one otherwise
+}
+
+fn main { mut io: std::Io } { std::io::println{ &io, s = "std's" } }

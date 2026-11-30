@@ -2,6 +2,9 @@
 // each with its type. A name globalcat doesn't declare has no global (reads give the default,
 // writes are ignored), as in the game. Numbers are kept as the game saves them, a byte
 // (gff-save.md, globalvars.res: -128..127 read back signed).
+
+use std::{heap, list, map, math as libm, slice}
+
 namespace globals {
     enum Type: u8 { boolean, number, string, location }
 
@@ -82,6 +85,6 @@ namespace globals {
         let v = find{ g, name, kind = Type::location } ifnull { return }
         v.location = value
         let rad = math::radians{ degrees = value.facing }
-        v.orientation = math::Vec3{ x = math::cosf{ x = rad }, y = math::sinf{ x = rad }, z = 0.0 }
+        v.orientation = math::Vec3{ x = libm::cosf{ x = rad }, y = libm::sinf{ x = rad }, z = 0.0 }
     }
 }

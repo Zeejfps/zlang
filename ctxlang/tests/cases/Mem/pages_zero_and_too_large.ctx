@@ -1,6 +1,8 @@
 // 2^62 bytes is more than any 64-bit OS maps; the largest usize can't be rounded up to
 // a page at all.
 
+use std::{Io, Mem, io, mem}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
 
     let some{ value = z } = mem::pages{ &mem, size = 0 } else { return 1 }

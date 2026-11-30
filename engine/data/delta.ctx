@@ -19,6 +19,9 @@
 //
 // A component has a **codec**: its kind (the name in `set #id kind`) and two fns, one reading a
 // record's fields into a row, one writing a row's fields with the builders (record.ctx).
+
+use std::{Fs, arena, fs, list, slice, utf8}
+
 namespace data {
     struct Codec(T) {
         kind: []u8,

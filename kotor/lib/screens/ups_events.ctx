@@ -1,4 +1,7 @@
 // The bench's events: clicking slots, choosing crystals, Assemble and Cancel.
+
+use std::{list, slice}
+
 namespace ups {
     // One GUI event of this frame; true when it belonged to the bench.
     fn on_event { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device, ev: gui::Event } -> bool {

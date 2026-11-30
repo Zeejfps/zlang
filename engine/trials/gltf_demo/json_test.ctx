@@ -1,4 +1,7 @@
 // The JSON reader: escapes, numbers, nesting, and each syntax error.
+
+use std::{Mem, Test, heap}
+
 namespace json_tests {
     fn parses { mut h: heap::Heap, text: []u8 } -> bool {
         let doc = json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text } iferr { return false }

@@ -1,0 +1,9 @@
+// What a `use`'s path names (spec §10, `use`, rules 1 and 5): a full path from the top level,
+// to a declaration or a namespace, never a variant.
+use std::{Io, io}
+use std::io::Stream::err  //~ error at 22: a variant isn't a `use`'s target: `use std::io::Stream`, and write `Stream::err`
+use std::nothing  //~ error at 10: `use std::nothing`: namespace `std` has nothing named `nothing`
+use math::sqrtf  //~ error at 5: `use math::sqrtf`: nothing at the top level is named `math`; a `use`'s path starts at the top level, as `std::io` does
+use std::Io::x  //~ error at 10: `use std::Io::x`: `std::Io` is not a namespace
+
+fn main { mut io: Io } { io::println{ &io, s = "hi" } }

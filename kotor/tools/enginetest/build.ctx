@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // enginetest: lib/engine alone, headless and without rendering, for routine and script work
 // that shouldn't wait for the scene to build: `kotor/tools/ctxc run kotor/tools/enginetest --
 // --module end_m01aa --frames 300 --log routines --report routines`.

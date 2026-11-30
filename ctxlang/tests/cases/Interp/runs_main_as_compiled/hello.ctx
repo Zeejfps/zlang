@@ -1,4 +1,6 @@
 
+use std::{Args, Io, io, utf8}
+
 fn twice { f: &fn{ n: i64 } -> i64, n: i64 } -> i64 { return f{ n = f{ n } } }
 fn add { k: i64, n: i64 } -> i64 { return k + n }
 fn main { mut io: Io, args: Args } -> i32 {

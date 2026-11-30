@@ -1,4 +1,6 @@
 
+use std::Io
+
 const PRIMES: [4]u32 = [2, 3, 5, 7]
 struct P { hp: i32 }
 fn sum { xs: []i32 } -> i32 {

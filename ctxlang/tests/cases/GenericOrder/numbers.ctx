@@ -1,6 +1,8 @@
 // Integers, floats and a distinct type of one, through generic fns between, with all
 // four operators; in a const and at run time.
 
+use std::{Io, math}
+
 type Meters = distinct f64
 struct Pair(A) { a: A, b: A }
 

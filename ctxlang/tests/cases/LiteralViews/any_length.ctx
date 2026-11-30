@@ -1,5 +1,7 @@
 // `[_]T` in a let's or a const's type takes its length from the literal it holds.
 
+use std::{Io, utf8}
+
 const NAMES: [_][]u8 = ["fn", "let", "match"]
 const TEXTS: [_]utf8::String = ["a", "bb"]
 const GRID: [_][2]u8 = [[1, 2], [3, 4], [5, 6]]

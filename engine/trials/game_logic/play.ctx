@@ -1,5 +1,8 @@
 // The trial's stand-in for the shell: a physics sync without physics, and a scripted player that
 // walks, looks, interacts and picks dialogue choices through game::Input alone.
+
+use std::{list, math as libm}
+
 namespace trial {
     error check_failed{ what: []u8 }
 
@@ -109,10 +112,10 @@ namespace trial {
         for _ in 0..3600 {
             let at = try find_player_pos{ world }
             let d = world::delta_pos{ a = target, b = at }
-            let dist = math::sqrtf{ x = d.x * d.x + d.y * d.y }
+            let dist = libm::sqrtf{ x = d.x * d.x + d.y * d.y }
             if dist < 0.02 { return }
             let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return check_failed{ what = "the player has a Player row" } }
-            let yaw_delta = game::wrap_angle{ a = math::atan2f{ y = d.y, x = d.x } - p.yaw }
+            let yaw_delta = game::wrap_angle{ a = libm::atan2f{ y = d.y, x = d.x } - p.yaw }
             let forward = math::min{ a = 1.0, b = dist / (speed * game::TICK) }
             try run_tick{ &world, input = game::Input{ move_forward = forward, yaw_delta, run, .. }, &watch }
         }
@@ -128,9 +131,9 @@ namespace trial {
         let focus = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = def.focus } }
         let eye = game::describe_eye{ world } ifnull { return check_failed{ what = "the player has an eye" } }
         let d = world::delta_pos{ a = focus, b = eye.pos }
-        let flat = math::sqrtf{ x = d.x * d.x + d.y * d.y }
-        let yaw_delta = game::wrap_angle{ a = math::atan2f{ y = d.y, x = d.x } - eye.yaw }
-        let pitch_delta = math::atan2f{ y = d.z, x = flat } - eye.pitch
+        let flat = libm::sqrtf{ x = d.x * d.x + d.y * d.y }
+        let yaw_delta = game::wrap_angle{ a = libm::atan2f{ y = d.y, x = d.x } - eye.yaw }
+        let pitch_delta = libm::atan2f{ y = d.z, x = flat } - eye.pitch
         try run_tick{ &world, input = game::Input{ yaw_delta, pitch_delta, .. }, &watch }
         let aimed = game::find_target{ world } ifnull { return check_failed{ what = "interact_with: the crosshair is on something" } }
         try expect{ ok = aimed == id, what = "interact_with: the crosshair is on the target" }

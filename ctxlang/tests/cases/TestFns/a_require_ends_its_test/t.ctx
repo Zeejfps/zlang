@@ -1,3 +1,5 @@
+use std::{Io, Test, io}
+
 struct Row { name: []u8 }
 const ROWS: [2]Row = [Row{ name = "bastila" }, Row{ name = "carth" }]
 fn rows { n: usize } -> []Row { return ROWS[..n] }

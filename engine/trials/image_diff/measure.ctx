@@ -17,6 +17,8 @@
 // --sharpness prints the mean luminance gradient (|dx| + |dy|) of each within the mask and A's
 // against B's, --min-sharpness RATIO limits it.
 
+use std::{Args, Fs, Io, alloc, heap}
+
 // A pixel's luminance (0..255) in an 8-bit RGB(A) image.
 fn find_luma8 { data: []u8, stride: usize, p: usize } -> f64 {
     return 0.2126 * @as(f64, data[p * stride]) + 0.7152 * @as(f64, data[p * stride + 1]) + 0.0722 * @as(f64, data[p * stride + 2])
@@ -175,8 +177,8 @@ fn run_crop { mut io: Io, mut fs: Fs, mut heap: heap::Heap, args: Args } -> !i32
     return 0
 }
 
-// The mean luminance gradient (|dx| + |dy|) of `img` over the pixels `use` marks.
-fn find_sharpness { img: png::Decoded, use: []bool } -> f64 {
+// The mean luminance gradient (|dx| + |dy|) of `img` over the pixels `marked` marks.
+fn find_sharpness { img: png::Decoded, marked: []bool } -> f64 {
     let w = @as(usize, img.width)
     let h = @as(usize, img.height)
     let s = png::bytes_per_pixel{ format = img.format }
@@ -185,7 +187,7 @@ fn find_sharpness { img: png::Decoded, use: []bool } -> f64 {
     for y in 0..h - 1 {
         for x in 0..w - 1 {
             let p = y * w + x
-            if not use[p] { continue }
+            if not marked[p] { continue }
             let v = find_luma8{ data = img.data, stride = s, p }
             let dx = find_luma8{ data = img.data, stride = s, p = p + 1 } - v
             let dy = find_luma8{ data = img.data, stride = s, p = p + w } - v

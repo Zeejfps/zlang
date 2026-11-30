@@ -11,6 +11,9 @@
 //
 // Missing or unreadable textures are remembered as missing (and counted), never errors: a mesh
 // whose texture is gone draws untextured, as the engine does.
+
+use std::{Fs, alloc, arena, heap, list, map, slice, utf8}
+
 namespace material {
     // What a texture's TXI says about drawing it (txi-render.md). Data-core's TXI parser will be
     // the full reading; this takes the keywords materials need.
@@ -42,7 +45,7 @@ namespace material {
     }
 
     // A texture that was asked for and isn't in the install, and what it was asked for.
-    struct Missing { name: resref::ResRef, use: []u8 }
+    struct Missing { name: resref::ResRef, purpose: []u8 }
 
     struct Cache {
         heap: *mut heap::Heap,
@@ -52,7 +55,7 @@ namespace material {
         loaded: u32,
         missing: u32,
         missing_names: list::List(Missing, heap::Heap),    // the names `missing` counts, in the order asked
-        use: []u8,                  // what the next `get` is for ("lightmap", ...), for the log of missing textures
+        purpose: []u8,                // what the next `get` is for ("lightmap", ...), for the log of missing textures
         bytes: usize,               // uploaded
     }
 
@@ -63,7 +66,7 @@ namespace material {
             index = map::new(resref::ResRef, u32, heap::Heap){ realloc = heap::alloc, heap, hash = resref::hash, eq = resref::eq },
             scratch = arena::new{ buf = scratch },
             loaded = 0, missing = 0, bytes = 0,
-            missing_names = list::new(Missing, heap::Heap){ realloc = heap::alloc, heap }, use = "",
+            missing_names = list::new(Missing, heap::Heap){ realloc = heap::alloc, heap }, purpose = "",
         }
     }
 
@@ -133,7 +136,7 @@ namespace material {
         let entry = load{ &cache, &fs, &dev, rm, key, name } iferr { missing_entry{ key } }
         if entry.texture == null {
             cache.missing = cache.missing + 1
-            list::push{ list = &cache.missing_names, item = Missing{ name = key, use = cache.use } } iferr {}
+            list::push{ list = &cache.missing_names, item = Missing{ name = key, purpose = cache.purpose } } iferr {}
         } else {
             cache.loaded = cache.loaded + 1
         }
@@ -273,7 +276,7 @@ namespace material {
         let mut has_diffuse = false
         let mut alpha_mean: f32 = 1.0
         if not is_none{ name = desc.diffuse } {
-            cache.use = "diffuse"
+            cache.purpose = "diffuse"
             let d = get{ &cache, &fs, &dev, rm, name = desc.diffuse }
             if d.texture != null {
                 m.diffuse = d.texture
@@ -286,7 +289,7 @@ namespace material {
             }
         }
         if desc.lightmapped and not is_none{ name = desc.lightmap } {
-            cache.use = "lightmap"
+            cache.purpose = "lightmap"
             let l = get{ &cache, &fs, &dev, rm, name = desc.lightmap }
             if l.texture != null { m.lightmap = l.texture }
         }
@@ -295,16 +298,16 @@ namespace material {
         let mut env_name = resref::bytes{ r = &props.envmap }
         if desc.envmap.len > 0 and not ci::eq{ a = desc.envmap, b = "DEFAULT" } { env_name = desc.envmap }
         if not is_none{ name = env_name } {
-            cache.use = "environment map"
+            cache.purpose = "environment map"
             let e = get{ &cache, &fs, &dev, rm, name = env_name }
             if e.texture != null { m.envmap = e.texture }
         }
         if not resref::is_empty{ r = props.bumpmap } {
-            cache.use = "bump map"
+            cache.purpose = "bump map"
             let b = get{ &cache, &fs, &dev, rm, name = resref::bytes{ r = &props.bumpmap } }
             if b.texture != null and b.normal_map { m.bumpmap = b.texture }
         }
-        cache.use = ""
+        cache.purpose = ""
         // Water: blended at its opacity.
         if props.water_alpha >= 0.0 {
             m.blend = render::Blend::alpha

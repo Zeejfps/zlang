@@ -5,6 +5,8 @@
 // none either, and converts to it, so another namespace can hold a platform's.
 // `#c_symbol` names a variable's symbol, as an extern fn's, through inclusions too.
 
+use std::{Io, io}
+
 namespace getopt {
     capability Opts {
         #c_symbol{ name = "opterr" }

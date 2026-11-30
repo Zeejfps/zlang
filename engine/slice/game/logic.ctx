@@ -6,6 +6,9 @@
 //
 // Both are plain functions of the World (and the Input): no clock but the Clock row, no hash-order
 // iteration, so the same world and inputs give the same result.
+
+use std::{list, math as libm}
+
 namespace game {
     // One fixed tick in seconds (60 Hz).
     const TICK: f32 = 0.016666668
@@ -87,7 +90,7 @@ namespace game {
 
     fn wrap_angle { a: f32 } -> f32 {
         let turn = 2.0 * math::PI
-        let mut x = math::fmodf{ x = a + math::PI, y = turn }
+        let mut x = libm::fmodf{ x = a + math::PI, y = turn }
         if x < 0.0 { x = x + turn }
         return x - math::PI
     }
@@ -97,18 +100,18 @@ namespace game {
     fn make_wish { input: Input, yaw: f32, pdef: PlayerDef } -> math::Vec3 {
         let f = math::clamp{ x = input.move_forward, lo = -1.0, hi = 1.0 }
         let r = math::clamp{ x = input.move_right, lo = -1.0, hi = 1.0 }
-        let mut len = math::sqrtf{ x = f * f + r * r }
+        let mut len = libm::sqrtf{ x = f * f + r * r }
         if len < 1.0 { len = 1.0 }
         let speed = if input.run { pdef.run_speed } else { pdef.walk_speed }
-        let cy = math::cosf{ x = yaw }
-        let sy = math::sinf{ x = yaw }
+        let cy = libm::cosf{ x = yaw }
+        let sy = libm::sinf{ x = yaw }
         return math::Vec3{ x = (f * cy + r * sy) / len * speed, y = (f * sy - r * cy) / len * speed, z = 0.0 }
     }
 
     // The unit view direction of a yaw and pitch.
     fn make_look_dir { yaw: f32, pitch: f32 } -> math::Vec3 {
-        let cp = math::cosf{ x = pitch }
-        return math::Vec3{ x = cp * math::cosf{ x = yaw }, y = cp * math::sinf{ x = yaw }, z = math::sinf{ x = pitch } }
+        let cp = libm::cosf{ x = pitch }
+        return math::Vec3{ x = cp * libm::cosf{ x = yaw }, y = cp * libm::sinf{ x = yaw }, z = libm::sinf{ x = pitch } }
     }
 
     // ---- interaction
@@ -140,7 +143,7 @@ namespace game {
             let dist = math::vec3::length{ v = d }
             if dist > pdef.interact_range or dist < 0.0001 { continue }
             let cosine = math::vec3::dot{ a = d, b = eye.forward } / dist
-            let angle = math::acosf{ x = math::clamp{ x = cosine, lo = -1.0, hi = 1.0 } }
+            let angle = libm::acosf{ x = math::clamp{ x = cosine, lo = -1.0, hi = 1.0 } }
             if angle > pdef.interact_cone { continue }
             let better = if best is some{ value = b } { angle < best_angle or (angle == best_angle and id < b) } else { true }
             if better {
@@ -260,10 +263,10 @@ namespace game {
             let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
             let follow = def.follow
             let away = world::delta_pos{ a = me.pos, b = target.pos }
-            let flat = math::sqrtf{ x = away.x * away.x + away.y * away.y }
+            let flat = libm::sqrtf{ x = away.x * away.x + away.y * away.y }
             let dir = if flat > 0.001 { math::Vec3{ x = away.x / flat, y = away.y / flat, z = 0.0 } } else { math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } }
             let phase = @as(f32, @as(u32, tick % 120)) * (2.0 * math::PI / 120.0)
-            let bob = 0.15 * math::sinf{ x = phase }
+            let bob = 0.15 * libm::sinf{ x = phase }
             let goal = world::offset_pos{ p = target.pos, d = math::Vec3{ x = dir.x * follow.distance, y = dir.y * follow.distance, z = follow.hover + bob } }
             let mut step = world::delta_pos{ a = goal, b = me.pos }
             let len = math::vec3::length{ v = step }

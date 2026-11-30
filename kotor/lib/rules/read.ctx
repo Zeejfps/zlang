@@ -9,6 +9,9 @@
 // The equipped and carried items of a creature are the engine's to instantiate: read the UTC's
 // Equip_ItemList and ItemList yourself, make each a rules::Item with read_item and give it to
 // rules::equip.
+
+use std::slice
+
 namespace rules {
     // An integer field of any width, signed as stored; `dflt` when the struct lacks it.
     fn read_number { doc: *gff::Doc, s: u32, label: []u8, dflt: i32 } -> i32 {

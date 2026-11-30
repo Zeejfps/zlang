@@ -1,3 +1,5 @@
+use std::{Args, Io, Net, Proc, arena, net, proc, utf8}
+
 // Starts `python PEER MODE ARG` with its standard output a pipe, which the caller reads.
 fn start_peer { mut proc: Proc, peer: []u8, mode: []u8, arg: []u8 } -> !proc::Child {
     let options = proc::Options{ stdout = proc::Stdio::pipe, .. }

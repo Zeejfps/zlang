@@ -1,6 +1,9 @@
 // What a fight tells the presentation (docs/design/vfx.md): a ranged attack's bolt leaves and
 // arrives, a hit's impact effect, the sounds of shots, swings and hits. Nothing here changes the
 // fight: the notes go to the outbox and lib/vfx and the mixer make something of them.
+
+use std::{list, math as libm}
+
 namespace fight {
     // A bolt's flight takes about 23.8 ms per metre of distance (combat.md 3.3, ReaxnDelay; med).
     const BOLT_MS_PER_M: f32 = 23.8
@@ -17,7 +20,7 @@ namespace fight {
     fn bolt_ms { o: *obj::Object, t: *obj::Object } -> i32 {
         let dx = t.position.x - o.position.x
         let dy = t.position.y - o.position.y
-        let ms = @as(i32, math::sqrtf{ x = dx * dx + dy * dy } * BOLT_MS_PER_M)
+        let ms = @as(i32, libm::sqrtf{ x = dx * dx + dy * dy } * BOLT_MS_PER_M)
         return if ms < MIN_FLIGHT_MS { MIN_FLIGHT_MS } else if ms > MAX_FLIGHT_MS { MAX_FLIGHT_MS } else { ms }
     }
 

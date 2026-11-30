@@ -1,3 +1,5 @@
+use std::{Args, Fs, Io, fs, io}
+
 // Writes the file args[0]: 1 MiB, the byte at i being i * 7 % 251. Prints its size.
 fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {
     let file = fs::open{ &fs, path = args[0], mode = fs::Mode::write } iferr { return 1 }

@@ -6,6 +6,8 @@
 //# stdout:
 //| cancelled
 
+use std::{Io, Stop, Threads, io, stop, task}
+
 fn waiter { mut stop: Stop } -> stop::Error!stop::Reason {
     return stop::wait{ &stop }
 }

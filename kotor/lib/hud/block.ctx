@@ -1,6 +1,9 @@
 // The target block (docs/re/gui.md, "Action menus"): the name, health bar and three action slots
 // that hang over the selected object, and the reticle around it. The block's controls are in the
 // HUD file at (0, 0); each frame they are moved as a whole to the object's head.
+
+use std::{list, math as libm, slice}
+
 namespace hud {
     const BLOCK_W: i32 = 200
     const BLOCK_H: i32 = 94             // the slots' bottom edge in the file (top 35 + height 59)
@@ -331,7 +334,7 @@ namespace hud {
         let dx = leader.position.x - o.position.x
         let dy = leader.position.y - o.position.y
         let dz = leader.position.z - o.position.z
-        let mut side = reticle_side{ distance = math::sqrtf{ x = dx * dx + dy * dy + dz * dz }, creature = o.kind == obj::Kind::creature }
+        let mut side = reticle_side{ distance = libm::sqrtf{ x = dx * dx + dy * dy + dz * dz }, creature = o.kind == obj::Kind::creature }
         let hostile = is_foe{ w = &w, id = w.target }
         let mut mark = if hostile { MARK_HOSTILE } else { MARK_FRIENDLY }
         if hostile and leader_in_combat_mode{ w = &w } {
@@ -408,7 +411,7 @@ namespace hud {
         let dx = leader.position.x - o.position.x
         let dy = leader.position.y - o.position.y
         let dz = leader.position.z - o.position.z
-        let side = reticle_side{ distance = math::sqrtf{ x = dx * dx + dy * dy + dz * dz }, creature = o.kind == obj::Kind::creature }
+        let side = reticle_side{ distance = libm::sqrtf{ x = dx * dx + dy * dy + dz * dz }, creature = o.kind == obj::Kind::creature }
         render::begin_ui{ &frame, width = h.projector.w, height = h.projector.h, target = null }
         draw_picture{ &frame, rect = render::Rect{ x = at.x - side / 2.0, y = at.y - side / 2.0, w = side, h = side }, img, color = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 0.5 } }
     }

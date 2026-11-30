@@ -1,5 +1,8 @@
 // What the panels' events do (docs/re/chargen.md): class selection, the quick or custom lists, the
 // five steps and the confirmation boxes.
+
+use std::{Fs, slice}
+
 namespace chargen {
     // Class selection's six slots, left to right: class (classes.2da row), gender, the description's
     // strref (0x007a2684).

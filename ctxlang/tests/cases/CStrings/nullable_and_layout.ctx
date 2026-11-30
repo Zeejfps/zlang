@@ -1,4 +1,6 @@
 
+use std::{Io, c, io}
+
 const NONE: ?cstr = null
 const SOME: ?cstr = "set"
 fn main { mut io: Io } {

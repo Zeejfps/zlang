@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let a: u32 = 0xF0
     io::println_u64{ &io, n = a & 0x3C }

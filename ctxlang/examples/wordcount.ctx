@@ -8,6 +8,8 @@
 // A word is a run of letters. std recognizes only ASCII letters (it has no Unicode tables), so
 // every non-ASCII character counts as a letter here: "café" is one word.
 
+use std::{Args, Fs, Io, alloc, arena, ascii, fs, io, map, utf8}
+
 struct Top { word: utf8::String, count: i64 }
 
 fn main { mut io: Io, mut fs: Fs, args: Args } -> i32 {

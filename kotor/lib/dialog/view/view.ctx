@@ -11,6 +11,9 @@
 //     scene::sync{ ... }; cam::update{ ... }
 //     dlgview::post_sync{ &view, &w, &sc, dt }                // lips, after the poses are made
 //     dlgview::apply_camera{ &view, &w, &camera }             // the shot over the chase camera
+
+use std::{heap, list, slice}
+
 namespace dlgview {
     // How long the picture of a cutscene that ended stays up. A cutscene's end script starts the next
     // conversation a moment later (k_pend_cut09 delays it by 0.1 s), and between the two the world's own

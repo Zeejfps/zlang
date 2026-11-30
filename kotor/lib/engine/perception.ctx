@@ -8,6 +8,9 @@
 // UTC's PerceptionRange row, 11 meaning appearance.2da PERCEPTIONDIST (itself a ranges row).
 // A creature in stealth mode is seen and heard only when the viewer wins stealth.ctx's contests
 // (party members never hide from each other).
+
+use std::{heap, list}
+
 namespace perception {
     const FULL_PASS_MS: u64 = 4000
     const COMBAT_PASS_MS: u64 = 200

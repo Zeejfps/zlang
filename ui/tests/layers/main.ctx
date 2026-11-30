@@ -10,6 +10,8 @@
 
 // ---- helpers
 
+use std::{Fs, Io, Mem, Test, alloc, arena}
+
 const RED: ui::Color = ui::Color{ r = 255, g = 0, b = 0, .. }
 const GREEN: ui::Color = ui::Color{ r = 0, g = 160, b = 0, .. }
 const BLUE: ui::Color = ui::Color{ r = 0, g = 0, b = 255, .. }

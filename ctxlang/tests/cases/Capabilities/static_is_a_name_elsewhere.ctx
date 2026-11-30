@@ -1,5 +1,7 @@
 // `static` is a keyword only before a name in a capability's braces.
 
+use std::{Io, io}
+
 struct S { static: i32 }
 capability C { static static: i32 }
 fn get { mut c: C } -> i32 {

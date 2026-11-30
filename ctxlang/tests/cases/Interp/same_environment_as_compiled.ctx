@@ -4,6 +4,8 @@
 // CTX_HOME is always set under this runner: the checkout's ctxc, which runs the runner, sets it, and
 // the program inherits it. CTX_STACK is the 16 MiB the runner runs every program with.
 
+use std::{Io, Proc, io, proc, utf8}
+
 fn main { mut io: Io, mut proc: Proc } {
     io::println{ &io, s = utf8::String{ bytes = proc::env{ &proc, name = "CTX_STACK" } ifnull { "unset" } } }
     io::println_bool{ &io, n = proc::env{ &proc, name = "CTX_HOME" } == null }

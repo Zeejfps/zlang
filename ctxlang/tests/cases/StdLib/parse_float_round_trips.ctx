@@ -1,4 +1,6 @@
 
+use std::{Io, io, utf8}
+
 fn main { mut io: Io } {
     let xs = [0.1, -2.5e-300, 1.7976931348623157e308, 5e-324, 123456.789]
     let mut buf: [32]u8

@@ -42,6 +42,8 @@
 // Without it too, std's panics without a position (ctx_panic_msg) and Windows' arena commit
 // (VirtualQuery) run here. Any other extern fn, and any C variable, stops the program.
 
+use std::{alloc, arena, ascii, build, io, list, map, math, os, slice, utf8}
+
 namespace eval {
     type Heap = arena::Arena
     type Addr = u64

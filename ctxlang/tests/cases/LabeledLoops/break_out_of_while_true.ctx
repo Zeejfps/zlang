@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn find { xs: [3][3]i32, want: i32 } -> i32 {
     let mut found: i32
     let mut r: usize = 0

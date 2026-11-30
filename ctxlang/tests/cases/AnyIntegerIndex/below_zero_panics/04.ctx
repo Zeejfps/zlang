@@ -1,3 +1,5 @@
+use std::Io
+
 fn main { mut io: Io } {
     let mut a = [1, 2, 3]
     let s = a[..]

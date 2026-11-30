@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct P { x: i32, y: i32 }
 fn sum { q: *i32, n: usize } -> i32 {
     let mut t = 0

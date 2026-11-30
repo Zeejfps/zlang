@@ -4,6 +4,8 @@
 // local, a generic function, a `?`, a function value and a bind of one, with a widened
 // error and with a dropped field.
 
+use std::Io
+
 struct Big { a: i64, b: i64, c: i64, d: i64, e: i64 }
 struct H { f: fn{ mut a: i64 } -> i64 }
 error neg{ n: i64 }

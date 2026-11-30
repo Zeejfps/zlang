@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct Color { r: f32, g: f32, b: f32, a: f32 }
 struct DepthStencil { depth: f32, stencil: u32 }
 extern union ClearValue { color: Color, depth_stencil: DepthStencil }

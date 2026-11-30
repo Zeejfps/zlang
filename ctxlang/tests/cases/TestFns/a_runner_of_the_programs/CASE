@@ -5,8 +5,8 @@
 //# $ ctxc test . x y
 //# exit: 21
 //# stdout:
-//| one at ./t.ctx:3 in {dir} gave 0 after 2 checks, panics false ``
-//| two at ./t.ctx:8 in {dir} gave 1 after 1 checks, panics false ``
-//| three at ./t.ctx:10 in {dir} gave 0 after 0 checks, panics true `never`
+//| one at ./t.ctx:5 in {dir} gave 0 after 2 checks, panics false ``
+//| two at ./t.ctx:10 in {dir} gave 1 after 1 checks, panics false ``
+//| three at ./t.ctx:12 in {dir} gave 0 after 0 checks, panics true `never`
 //# stderr:
-//| ./t.ctx:8: fail: two: 2 == 3: 2 == 3
+//| ./t.ctx:10: fail: two: 2 == 3: 2 == 3

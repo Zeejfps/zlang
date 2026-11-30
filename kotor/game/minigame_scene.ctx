@@ -6,6 +6,9 @@
 // bike and HUD, a turret's cockpit, a fighter); the turret's gun models hang on the vehicle's
 // `gunbank<id>` nodes; bullets take an item each when they are first fired (a few models, many
 // shots), and every item with emitters keeps its particles.
+
+use std::{alloc, arena, list, slice}
+
 namespace mg_game {
     const MAX_ITEMS: usize = 256
     // The speed blur's strength per unit of the run's ratio. Ours: the original's blur is a

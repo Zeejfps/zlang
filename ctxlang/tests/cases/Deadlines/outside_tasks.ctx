@@ -10,6 +10,8 @@
 //| nested 1 s inside 0: deadline passed
 //| after: ok
 
+use std::{Io, Threads, task}
+
 const ONE_SECOND: u64 = 1000000000
 
 fn look { mut threads: Threads } -> ! {

@@ -1,6 +1,9 @@
 // The 3D creatures of the panels (lib/chargen/preview.ctx): the six class previews of classsel, the
 // character on the summary (maincg) and the head of the portrait step. They are drawn over the GUI,
 // each inside its label's rectangle; the labels have no fill of their own.
+
+use std::{Fs, alloc, arena, heap, slice}
+
 namespace chargen {
     const VIEW_MEMORY: usize = 33554432         // the models cache's arena: bodies and heads
     const PREVIEW_MEMORY: usize = 4194304       // one preview's own memory

@@ -6,6 +6,8 @@
 // A shortcut is matched against what the frame of its key left, so it works in the frame after
 // the key: every check names that frame.
 
+use std::{Io, Mem, Test, arena, slice}
+
 #test
 fn lines_up_the_shortcut_column_at_scale_1 { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }

@@ -13,6 +13,8 @@
 // its error result is a compile error at the literal too. The result holds no pointer but a []u8
 // or *u8 into a literal's bytes, which outlive compiling as the program's static data.
 
+use std::{alloc, arena, list, map, slice, utf8}
+
 namespace comptime {
     type Heap = arena::Arena
     type Id = types::Id

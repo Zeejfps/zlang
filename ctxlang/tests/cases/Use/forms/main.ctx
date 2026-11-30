@@ -1,0 +1,26 @@
+// Each form of `use` (spec §10, `use`): a path, a namespace, a value, an error, a renamed
+// namespace, a group with `as` in it, and a path that names a type and a fn both, in another
+// namespace of the program's, which a `use` gives both of.
+use std::Io
+use std::io
+use std::math::sqrtf
+use std::alloc::out_of_memory
+use std::math as libm
+use std::{Mem, mem as pages}
+use geo::Width
+
+fn fails { n: i32 } -> !i32 {
+    if n < 0 { return out_of_memory }
+    return n
+}
+
+fn main { mut io: Io, mut mem: Mem } {
+    let w: Width = Width{}                          // the type, and the fn of its name
+    io::println_f32{ &io, n = sqrtf{ x = @as(f32, w * w + 9) } }
+    io::println_f32{ &io, n = libm::floorf{ x = 2.5 } }
+    io::println_bool{ &io, n = pages::PAGE >= 4096 }
+    match fails{ n = -1 } {
+        ok => {}
+        out_of_memory => { io::println{ &io, s = "out of memory" } }
+    }
+}

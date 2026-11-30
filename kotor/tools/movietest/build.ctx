@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The build program for movietest: `kotor/tools/ctxc run kotor/tools/movietest -- NAME [--at S ...]`.
 //
 // Only the libraries a movie needs: the decoder, the mixer and its device, the render seam with the

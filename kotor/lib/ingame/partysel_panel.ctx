@@ -16,6 +16,9 @@
 // A slot is a row of the party table: `w.party.available`, `selectable`, the creature in `npcs`
 // once it exists in the area. Pressing Done adds the picked creatures to `w.party.members` and
 // removes the ones that were put back.
+
+use std::{list, slice}
+
 namespace partysel_panel {
     const SLOTS: usize = 9
     const MAX_COMPANIONS: i32 = 2

@@ -3,6 +3,8 @@
 // a name read through a pointer to a local holds what the local holds, not its address; and so
 // does an element of a local array a `for` goes over.
 
+use std::{Io, arena, io, list, utf8}
+
 struct Model { n: u32 }
 struct Doc { name: []u8 }
 struct World { last: []u8 }

@@ -1,3 +1,5 @@
+use std::{Io, c, io, utf8}
+
 // Opens a window for two seconds through the SDL binding in sdl.ctx, and prints the events SDL
 // reports, reading each through the extern union sdl::Event.
 fn main { mut io: Io, mut sdl: sdl::Sdl } -> i32 {

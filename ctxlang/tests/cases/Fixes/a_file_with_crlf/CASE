@@ -3,6 +3,7 @@
 // writes nothing.
 //# write a.ctx escaped:
 //| // A file with CRLF line ends, a tab and a line without an end.\r
+//| use std::{Io, io}\r
 //| struct Opts { depth: i32 = 3,\r
 //|               name: []u8 }\r
 //| fn count {} -> i32 { return 3 }\r
@@ -16,17 +17,18 @@
 //# $ ctxc check --fix --dry-run {dir}/a.ctx
 //# exit: 1
 //# stderr:
-//| {dir}/a.ctx:6:2: would fix: discard the result
+//| {dir}/a.ctx:7:2: would fix: discard the result
 //| - 	count{}
 //| + 	_ = count{}
-//| {dir}/a.ctx:8:20: would fix: take the missing fields from their defaults, with `..`
+//| {dir}/a.ctx:9:20: would fix: take the missing fields from their defaults, with `..`
 //| -         name = "x",
 //| +         name = "x", ..
-//| {dir}/a.ctx:6:7: error: the result of `count` (i32) is unused: use it, or discard it with `_ = ...`
-//| {dir}/a.ctx:7:17: error: struct `Opts` is missing `depth`: `..` at the end takes it from its default
+//| {dir}/a.ctx:7:7: error: the result of `count` (i32) is unused: use it, or discard it with `_ = ...`
+//| {dir}/a.ctx:8:17: error: struct `Opts` is missing `depth`: `..` at the end takes it from its default
 //| check: 2 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code
 //# file a.ctx escaped:
 //| // A file with CRLF line ends, a tab and a line without an end.\r
+//| use std::{Io, io}\r
 //| struct Opts { depth: i32 = 3,\r
 //|               name: []u8 }\r
 //| fn count {} -> i32 { return 3 }\r
@@ -39,15 +41,16 @@
 //| }\
 //# $ ctxc check --fix {dir}/a.ctx
 //# stderr:
-//| {dir}/a.ctx:6:2: fixed: discard the result
+//| {dir}/a.ctx:7:2: fixed: discard the result
 //| - 	count{}
 //| + 	_ = count{}
-//| {dir}/a.ctx:8:20: fixed: take the missing fields from their defaults, with `..`
+//| {dir}/a.ctx:9:20: fixed: take the missing fields from their defaults, with `..`
 //| -         name = "x",
 //| +         name = "x", ..
 //| check: no errors
 //# file a.ctx escaped:
 //| // A file with CRLF line ends, a tab and a line without an end.\r
+//| use std::{Io, io}\r
 //| struct Opts { depth: i32 = 3,\r
 //|               name: []u8 }\r
 //| fn count {} -> i32 { return 3 }\r

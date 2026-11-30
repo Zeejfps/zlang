@@ -1,5 +1,8 @@
 // The HUD's view model: what the HUD shows, as text, built from the World alone. The shell lays
 // it out (crosshair, prompt, quest tracker, toast, dialogue box, inventory).
+
+use std::{alloc, arena, list, slice, utf8}
+
 namespace game {
     struct Hud {
         location: []u8,             // innermost Territory's title, else Interior's, else the worldspace's

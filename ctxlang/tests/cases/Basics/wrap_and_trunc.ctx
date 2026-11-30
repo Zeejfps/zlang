@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let x: u8 = 250
     io::println_u64{ &io, n = x +% 10 }

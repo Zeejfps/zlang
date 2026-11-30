@@ -2,6 +2,9 @@
 // a signature breaks the build here and not in a program. Nothing calls `check`; compiling it is the
 // test. A function converts to its type if it takes no field the type lacks, each with the same type
 // and mutability, and returns the same result type (spec §5). Stage 14's ui_vk has the same shapes.
+
+use std::{alloc, arena}
+
 namespace ui_gl_contract {
     fn check {} {
         let open: fn{

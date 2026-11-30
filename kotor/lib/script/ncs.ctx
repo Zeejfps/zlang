@@ -11,6 +11,9 @@
 //
 // Offsets are byte offsets from the start of the file, so the first instruction is at 13. Every
 // multi-byte operand is big-endian.
+
+use std::{math as libm, slice}
+
 namespace ncs {
     const HEADER_SIZE: u32 = 13
 
@@ -187,7 +190,7 @@ namespace ncs {
             } else {
                 if left < 4 { return truncated{ op } }
                 raw.a = be_i32{ b = code, at = q }
-                if ty == T_FLOAT { raw.f = math::f32_from_bits{ bits = be_u32{ b = code, at = q } } }
+                if ty == T_FLOAT { raw.f = libm::f32_from_bits{ bits = be_u32{ b = code, at = q } } }
                 raw.size = 6
             }
         } else if op == ACTION {

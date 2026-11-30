@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn show { mut io: Io, xs: []i32 } {
     let mut i: usize = 0
     while i < xs.len { io::print_i64{ &io, n = xs[i] }; i = i + 1 }

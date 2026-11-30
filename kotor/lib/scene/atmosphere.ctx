@@ -1,6 +1,9 @@
 // What the area gives the enhanced renderer's atmosphere (docs/design/enhanced-render.md, Height fog and Colour
 // grades): the colour grade of its planet, a lookup table made in code, and the height fog of outdoor areas.
 // Both are found the first time they are asked for in an area (like the sun, sun.ctx) and given to every view.
+
+use std::{alloc, arena, ascii, list, math as libm}
+
 namespace scene {
     // ---- colour grades
 
@@ -117,7 +120,7 @@ namespace scene {
             let x = ch[i]
             let s = x * x * (3.0 - 2.0 * x)
             let mut y = x + g.contrast * (s - x)
-            y = math::powf{ x = y, y = 1.0 / g.gamma }
+            y = libm::powf{ x = y, y = 1.0 / g.gamma }
             ch[i] = y * gain[i] + lift[i] * (1.0 - y)
             i = i + 1
         }

@@ -8,6 +8,9 @@
 // area is disturbed. A module change destroys the creatures; the slots stay available. When saves
 // exist, SaveNPCState and the transitions write the creature's state where the blueprint is now.
 // The purse is shared (party::add_gold): a joining NPC's own gold is merged into it.
+
+use std::{list, math as libm, slice}
+
 namespace rt_party {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
         match routine {
@@ -473,7 +476,7 @@ namespace rt_party {
             z = lead.position.z,
         }
         let f = walkmap::floor{ m = &w.walk, x = at.x, y = at.y, z = at.z + 0.5 }
-        let degrees = math::degrees{ radians = math::atan2f{ y = face.y, x = face.x } }
+        let degrees = math::degrees{ radians = libm::atan2f{ y = face.y, x = face.x } }
         return values::Location{ position = if f != null { at } else { lead.position }, facing = degrees, area = lead.area }
     }
 

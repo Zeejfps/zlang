@@ -2,6 +2,8 @@
 // caller's bytes. `try number{ s = buf[..] }` passes up only parse's errors, whose
 // payloads hold no pointer, so it may take a local's address although `bad`'s holds one.
 
+use std::{Io, arena, c, io, utf8}
+
 namespace parse {
     error empty
     error bad_digit{ at: usize }

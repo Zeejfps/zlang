@@ -11,6 +11,9 @@
 //
 // Global sample indices: sample (i, j) of cell (cx, cy) is (gi, gj) = (cx * 256 + i, cy * 256 + j).
 // A shared edge sample has two (cell, i) names and one global index.
+
+use std::{math as libm, slice}
+
 namespace world {
     const TERRAIN_SAMPLES: u32 = 257
     // Sample intervals per cell side: 128 m / 0.5 m.
@@ -99,8 +102,8 @@ namespace world {
     fn locate_grid_point { pos: Pos } -> GridPoint {
         let u = pos.x / TERRAIN_SPACING
         let v = pos.y / TERRAIN_SPACING
-        let fu = math::floorf{ x = u }
-        let fv = math::floorf{ x = v }
+        let fu = libm::floorf{ x = u }
+        let fv = libm::floorf{ x = v }
         return GridPoint{
             gi = @as(i64, pos.cx) * TERRAIN_STEPS + @saturate(i64, @clamp(fu, -1e12, 1e12)),
             gj = @as(i64, pos.cy) * TERRAIN_STEPS + @saturate(i64, @clamp(fv, -1e12, 1e12)),

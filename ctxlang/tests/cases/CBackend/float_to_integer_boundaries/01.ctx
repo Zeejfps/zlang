@@ -1,6 +1,8 @@
 // Every integer width, from both float types. In particular, a negative fraction is
 // valid for unsigned destinations, and the float just below 2^64 still fits in u64.
 
+use std::{Io, io}
+
 fn to_i8 { x: f32 } -> i8 { return @as(i8, x) }
 fn to_i16 { x: f32 } -> i16 { return @as(i16, x) }
 fn to_i32 { x: f32 } -> i32 { return @as(i32, x) }

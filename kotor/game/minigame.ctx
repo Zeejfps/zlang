@@ -1,6 +1,9 @@
 // The game's side of the swoop races and the turret (docs/design/minigames.md): an area with a
 // MiniGame struct gets a run (lib/minigame) in `w.minigame`, stepped each frame after the world,
 // whose script events are run here; the scene and the camera for it are below (scene part).
+
+use std::arena
+
 namespace mg_game {
     // Makes the run for the current area if it is a minigame area and starts it. False if the
     // area is an ordinary one. `models` caches the track and obstacle models for their rails.

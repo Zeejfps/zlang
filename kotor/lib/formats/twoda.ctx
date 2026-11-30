@@ -14,6 +14,9 @@
 //
 // A binary table's names and cells are views into `data`, which must outlive the table. A text
 // table copies them into memory from `realloc`.
+
+use std::{alloc, ascii, list, slice}
+
 namespace twoda {
     // Neither `2DA V2.b` nor `2DA V2.0`.
     error bad_magic

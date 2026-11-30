@@ -1,6 +1,9 @@
 // The message boxes the screens put over themselves: a refusal with OK, or a question with OK
 // and Cancel (confirm.gui, docs/re/gui.md "CSWGuiMessageBox"). A screen keeps one `Box` per kind
 // of question, opens it, and asks `answer` of each event it gets.
+
+use std::{heap, list, slice, utf8}
+
 namespace msgbox {
     // `what` and `item` are the owner's: which question it was and about what.
     struct Box { panel: u32 = 0, what: i32 = 0, item: u32 = 0 }

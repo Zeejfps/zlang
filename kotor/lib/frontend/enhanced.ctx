@@ -3,6 +3,9 @@
 // its choice buttons, arrows and description pane, laid out again as one column of rows. Each row cycles
 // one option of Settings' [Enhanced Graphics]; every change applies at once (the engine's display::apply hands
 // the options to the device), Cancel puts back what the panel opened with, and closing it writes the file.
+
+use std::slice
+
 namespace frontend {
     const SCR_GRAPHICS_FX: u32 = 16
 

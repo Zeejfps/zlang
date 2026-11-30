@@ -1,4 +1,6 @@
 
+use std::{Args, Io, io, slice}
+
 union Shape { circle{ r: f64 }, square{ side: f64 }, none }
 fn area { s: *mut Shape } -> f64 {
     return match s {

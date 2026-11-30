@@ -1,6 +1,8 @@
 // One error is a set of its own, and `error!T` fails with any error, as `!T` written
 // outside a function's result does.
 
+use std::{Io, io}
+
 error a
 error b
 fn one {} -> a!u64 { return a }

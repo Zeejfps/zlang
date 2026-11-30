@@ -1,6 +1,8 @@
 // A view of constants may be returned, nested or stored in a const, and is the same
 // static array each time.
 
+use std::{Io, io}
+
 fn show { mut io: Io, pages: []u32 } {
     let mut sum: u32 = 0
     let mut i: usize = 0

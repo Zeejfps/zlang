@@ -1,6 +1,8 @@
 // try! gives the value, needs no `!` result, works in a defer, and adds nothing to the set:
 // f fails with parse's errors alone, so this match is exhaustive without alloc's.
 
+use std::{Io, arena, io, list, utf8}
+
 namespace parse {
     error empty
     error bad_digit{ at: usize }

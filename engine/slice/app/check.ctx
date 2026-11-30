@@ -1,5 +1,8 @@
 // The script's `expect` lines and the state comparison behind `expect matches_mark`. A failed
 // expect prints `script FILE:LINE: expect failed: ... (actual ...)`.
+
+use std::{Io, Mem, arena, heap, list}
+
 namespace app {
     // The largest differences between two states: positions (Transform, Kinematic targets) and
     // velocities (Motion, Mover) over every entity, and the player's alone; whether the rows and

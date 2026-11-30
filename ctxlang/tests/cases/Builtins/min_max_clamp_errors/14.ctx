@@ -1,3 +1,5 @@
+use std::cmp
+
 fn main {} {
     let m = cmp::clamp{ x = 1, lo = 0, hi = 2 }  //~ error at 18: `clamp` not found in namespace `cmp`
 }

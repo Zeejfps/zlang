@@ -22,6 +22,9 @@
 // (`free` gives them back).
 //
 // Writing is lib/formats/gffw.ctx.
+
+use std::{alloc, math as libm, slice}
+
 namespace gff {
     // Shorter than the 56-byte header, or not `V3.2`.
     error bad_header
@@ -346,7 +349,7 @@ namespace gff {
             int => { Value::int{ v = @trunc(i32, d) } }
             dword64 => { Value::dword64{ v = le::get_u64{ data = fd, at = d } iferr 0 } }
             int64 => { Value::int64{ v = le::get_i64{ data = fd, at = d } iferr 0 } }
-            float => { Value::float{ v = math::f32_from_bits{ bits = d } } }
+            float => { Value::float{ v = libm::f32_from_bits{ bits = d } } }
             double => { Value::double{ v = le::get_f64{ data = fd, at = d } iferr 0.0 } }
             exostring => { Value::exostring{ v = sized{ fd, at = d } } }
             void => { Value::void{ v = sized{ fd, at = d } } }

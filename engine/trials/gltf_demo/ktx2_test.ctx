@@ -1,5 +1,8 @@
 // KTX2: write -> parse -> equal for every engine format, Zstd both ways, the errors, and files
 // made by Khronos' `ktx create` (testdata/, made by make_ktx_testdata.sh) parsing.
+
+use std::{Fs, Mem, Test, alloc, fs, heap, test, utf8}
+
 namespace ktx2_tests {
     fn fill { out: []mut u8, seed: u32 } {
         let mut x = seed

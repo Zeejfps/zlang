@@ -2,6 +2,9 @@
 // its own) into a Canvas. Stylised and painterly: few octaves, broad strokes and shapes, colour
 // that changes in patches rather than per pixel. Sizes are in pixels of a 1024 tile and scale
 // with the canvas.
+
+use std::math as libm
+
 namespace gen {
     fn coord { c: Canvas, i: i32 } -> f32 { return (@as(f32, i) + 0.5) / @as(f32, c.size) }
 
@@ -27,8 +30,8 @@ namespace gen {
     struct Blade { x: f32, y: f32, angle: f32, len: f32, bend: f32, w0: f32, w1: f32, c0: Rgb, c1: Rgb, h0: f32, h1: f32, rough: f32, side_light: f32 }
 
     fn draw_blade { c: Canvas, b: Blade } {
-        let dx = math::cosf{ x = b.angle }
-        let dy = math::sinf{ x = b.angle }
+        let dx = libm::cosf{ x = b.angle }
+        let dy = libm::sinf{ x = b.angle }
         let mx = b.x + dx * b.len * 0.5 - dy * b.bend * b.len
         let my = b.y + dy * b.len * 0.5 + dx * b.bend * b.len
         let ex = b.x + dx * b.len
@@ -133,7 +136,7 @@ namespace gen {
                 let n = sample_fbm{ u = wu, v = wv, period = 3, octaves = 3, gain = 0.45, seed }
                 // Painterly: the tone in soft steps.
                 let t = n * 0.5 + 0.5
-                let stepped = (math::floorf{ x = t * 4.0 } + smoothstep{ e0 = 0.35, e1 = 0.65, x = fract{ x = t * 4.0 } }) / 4.0
+                let stepped = (libm::floorf{ x = t * 4.0 } + smoothstep{ e0 = 0.35, e1 = 0.65, x = fract{ x = t * 4.0 } }) / 4.0
                 let color = if stepped < 0.5 { mix{ a = dark, b = mid, t = stepped * 2.0 } } else { mix{ a = mid, b = dusty, t = (stepped - 0.5) * 2.0 } }
                 // A few faint cracks of dried earth, broken up by noise.
                 let cell = sample_worley{ u = wu, v = wv, px = 7, py = 7, jitter = 0.9, seed = seed +% 9, stretch = 1.0 }
@@ -340,7 +343,7 @@ namespace gen {
             let len = px{ c, n = next_range{ &rng, lo = 14.0, hi = 28.0 } }
             let h = 0.35 + 0.3 * @as(f32, i) / @as(f32, count)
             draw_stroke{ c, s = Stroke{
-                x0 = x, y0 = y, x1 = x + math::cosf{ x = angle } * len, y1 = y + math::sinf{ x = angle } * len,
+                x0 = x, y0 = y, x1 = x + libm::cosf{ x = angle } * len, y1 = y + libm::sinf{ x = angle } * len,
                 w0 = px{ c, n = 2.2 }, w1 = px{ c, n = 1.4 }, c0 = scale_rgb{ c = col, s = 0.9 }, c1 = col,
                 h0 = h, h1 = h, rough = 0.8, side_light = 0.15, bulge = 0.03,
             } }
@@ -399,7 +402,7 @@ namespace gen {
                 let local = fy - @as(f32, k)
                 // Distance in pixels to the plank's long edges and to its joint.
                 let edge = @min(local, 1.0 - local) * plank_h
-                let du = math::fabsf{ x = fract{ x = u - joint[k] + 0.5 } - 0.5 } * size
+                let du = libm::fabsf{ x = fract{ x = u - joint[k] + 0.5 } - 0.5 } * size
                 let groove = smoothstep{ e0 = px{ c, n = 1.5 }, e1 = px{ c, n = 6.0 }, x = @min(edge, du) }
                 // Grain: wavy lines along u, a seed per plank.
                 let ps = seed +% @as(u32, k) *% 977
@@ -407,9 +410,9 @@ namespace gen {
                 let kdx = (fract{ x = u - knot_u[k] + 0.5 } - 0.5) * size / px{ c, n = 26.0 }
                 let kdy = (local - knot_v[k]) * plank_h / px{ c, n = 11.0 }
                 let kr2 = kdx * kdx + kdy * kdy
-                let knot = math::expf{ x = -kr2 * 0.6 }
+                let knot = libm::expf{ x = -kr2 * 0.6 }
                 let spacing = 7.0 + 2.5 * sample_perlin2{ u, v = local, px = 2, py = 1, seed = ps +% 3 }
-                let g = math::sinf{ x = (local * spacing + warp + 1.6 * knot * (if kdy < 0.0 { -1.0 } else { 1.0 })) * math::TAU }
+                let g = libm::sinf{ x = (local * spacing + warp + 1.6 * knot * (if kdy < 0.0 { -1.0 } else { 1.0 })) * math::TAU }
                 let lines = @max(smoothstep{ e0 = 0.6, e1 = 0.95, x = g } * 0.8, 1.0 - smoothstep{ e0 = 0.5, e1 = 1.0, x = kr2 })
                 let fibre = 0.5 + 0.5 * sample_perlin2{ u, v, px = 6, py = 160, seed = ps +% 2 }
                 let mut col = mix{ a = light, b = dark, t = 0.55 * lines + 0.25 * fibre }
@@ -423,12 +426,12 @@ namespace gen {
                         let oy = if row == 0 { 0.28 } else { 0.72 }
                         let ddx = nx - ox
                         let ddy = (local - oy) * plank_h
-                        let d = math::sqrtf{ x = ddx * ddx + ddy * ddy }
+                        let d = libm::sqrtf{ x = ddx * ddx + ddy * ddy }
                         nail = @max(nail, 1.0 - smoothstep{ e0 = px{ c, n = 2.5 }, e1 = px{ c, n = 4.0 }, x = d })
                     }
                 }
                 col = scale_rgb{ c = col, s = 1.0 - 0.6 * nail }
-                let bow = 0.06 * math::sinf{ x = local * math::PI }
+                let bow = 0.06 * libm::sinf{ x = local * math::PI }
                 let h = (0.55 + bow + 0.03 * fibre - 0.04 * lines) * groove + 0.1 * (1.0 - groove) - 0.15 * nail
                 let at = pixel_at{ c, x, y }
                 put_color{ c, at, color = col, t = 1.0 }
@@ -518,7 +521,7 @@ namespace gen {
                 let rad = px{ c, n = 10.0 }
                 let qx = @max(rad - dx, 0.0)
                 let qy = @max(rad - dy, 0.0)
-                let inside = @min(dx, dy) - (if qx > 0.0 and qy > 0.0 { math::sqrtf{ x = qx * qx + qy * qy } - @min(qx, qy) } else { 0.0 })
+                let inside = @min(dx, dy) - (if qx > 0.0 and qy > 0.0 { libm::sqrtf{ x = qx * qx + qy * qy } - @min(qx, qy) } else { 0.0 })
                 let bevel = smoothstep{ e0 = px{ c, n = 3.0 }, e1 = px{ c, n = 12.0 }, x = inside }
                 let id = @as(u32, r * 4 + best)
                 let hs = hash_u32{ x = id ^ seed }
@@ -551,8 +554,8 @@ namespace gen {
     fn find_stone { u: f32, v: f32, gx: i32, gy: i32, size: f32, seed: u32 } -> Stone {
         let x = u * @as(f32, gx)
         let y = v * @as(f32, gy)
-        let ix = @as(i32, math::floorf{ x })
-        let iy = @as(i32, math::floorf{ x = y })
+        let ix = @as(i32, libm::floorf{ x })
+        let iy = @as(i32, libm::floorf{ x = y })
         let kx = size / @as(f32, gx)
         let ky = size / @as(f32, gy)
         let mut st = Stone{ d1 = 1e9, d2 = 1e9, id = 0, lx = 0.0, ly = 0.0, w = 0.0 }
@@ -569,7 +572,7 @@ namespace gen {
                 let fy = (@as(f32, cy) + oy - y) * ky
                 let r = unit{ h = hash_u32{ x = h ^ 0x51ED } }
                 let w = r * r * 0.42 * ky
-                let len = math::sqrtf{ x = fx * fx * 0.64 + fy * fy }
+                let len = libm::sqrtf{ x = fx * fx * 0.64 + fy * fy }
                 let d = len - w
                 if d < st.d1 {
                     st.d2 = st.d1
@@ -626,15 +629,15 @@ namespace gen {
                 let mottle = sample_fbm{ u, v, period = 16, octaves = 3, gain = 0.55, seed = seed +% (hs & 255) }
                 // Rounded edge into a flat-ish top...
                 let e = smoothstep{ e0 = 0.0, e1 = shoulder, x = inside }
-                let rim = math::sqrtf{ x = e }
+                let rim = libm::sqrtf{ x = e }
                 // ...domed toward the centre: smooth in the distance to the site.
                 let reach = @max(st.w + size / @as(f32, gy) * 0.55, 1.0)
-                let q = math::sqrtf{ x = st.lx * st.lx * 0.64 + st.ly * st.ly } / reach
+                let q = libm::sqrtf{ x = st.lx * st.lx * 0.64 + st.ly * st.ly } / reach
                 let dome = @max(1.0 - q * q, 0.0)
                 let h = rim * (0.55 + 0.3 * dome)
                 // Upper-left light: the site lies at (lx, ly) pixels from here, so a point
                 // up-left of it (lx, ly > 0) faces the light; strongest on the rounded edge.
-                let flen = @max(math::sqrtf{ x = st.lx * st.lx + st.ly * st.ly }, 1.0)
+                let flen = @max(libm::sqrtf{ x = st.lx * st.lx + st.ly * st.ly }, 1.0)
                 let facing = (st.lx + st.ly) / (flen * 1.414)
                 let slope = (1.0 - e) * 0.8 + 0.2 * (1.0 - dome)
                 let mut col = scale_rgb{ c = palette[pick], s = tone * (1.0 + 0.09 * mottle) * (1.0 + 0.22 * facing * slope) }

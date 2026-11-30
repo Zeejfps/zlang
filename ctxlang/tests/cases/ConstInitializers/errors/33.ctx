@@ -1,2 +1,4 @@
-const A: utf8::String = "\xff"  //~ error at 25: string literal: utf8::invalid{ at = 0 }
+use std::utf8
+
+const A: utf8::String = "\xff"  //~ error at 25: string literal: std::utf8::invalid{ at = 0 }
 fn main {} {}

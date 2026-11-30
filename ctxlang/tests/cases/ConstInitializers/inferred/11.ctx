@@ -1,3 +1,5 @@
+use std::utf8
+
 const A: utf8::String = "ok"
 fn main {} {}
 

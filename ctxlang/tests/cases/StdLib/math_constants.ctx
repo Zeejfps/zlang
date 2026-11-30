@@ -1,6 +1,8 @@
 // Infinity and NaN by name, for f64 and f32: the NaNs are the quiet ones with no sign or
 // payload. They are consts, so a const may use them.
 
+use std::{Io, math}
+
 const EDGES: [4]f64 = [math::INF, -math::INF, math::NAN, math::PI]
 const SMALL: f32 = -math::INF_F32
 

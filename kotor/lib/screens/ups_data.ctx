@@ -1,5 +1,8 @@
 // The bench's facts: which items can be upgraded, in which category, what each row of upgrade.2da
 // and upcrystals.2da is, and how many of an upgrade item the party has.
+
+use std::list
+
 namespace ups {
     fn template_of_row { s: *State, row: usize } -> []u8 {
         return twoda::get_string{ t = s.upgrade_t, row, column = "template" } ifnull ""

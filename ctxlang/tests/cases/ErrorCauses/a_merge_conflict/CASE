@@ -2,6 +2,8 @@
 // and nothing in it is reported as broken syntax. The first side is checked as the file's
 // text, so the rest of the file's errors are still found, and the second side isn't read.
 //# write a.ctx:
+//| use std::{Io, io}
+//|
 //| fn main { mut io: Io } {
 //| <<<<<<< HEAD
 //|     let n: u8 = 3
@@ -20,14 +22,16 @@
 //# $ ctxc check {dir}/a.ctx
 //# exit: 1
 //# stderr:
-//| {dir}/a.ctx:2:1: error: unresolved merge conflict, to the `>>>>>>>` at line 6: keep one side and delete the marker lines (the first side was checked, and the rest skipped)
-//| {dir}/a.ctx:9:1: error: unresolved merge conflict, to the `>>>>>>>` at line 15: keep one side and delete the marker lines (the first side was checked, and the rest skipped)
-//| {dir}/a.ctx:10:28: error: literal 300 does not fit in u8
+//| {dir}/a.ctx:4:1: error: unresolved merge conflict, to the `>>>>>>>` at line 8: keep one side and delete the marker lines (the first side was checked, and the rest skipped)
+//| {dir}/a.ctx:11:1: error: unresolved merge conflict, to the `>>>>>>>` at line 17: keep one side and delete the marker lines (the first side was checked, and the rest skipped)
+//| {dir}/a.ctx:12:28: error: literal 300 does not fit in u8
 //| check: 3 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code
 
 // A marker without the others is a line left behind by a conflict half resolved: one error
 // for it, and the line is skipped.
 //# write b.ctx:
+//| use std::{Io, io}
+//|
 //| fn main { mut io: Io } {
 //|     let n: u8 = 3
 //| =======
@@ -38,18 +42,20 @@
 //# $ ctxc check {dir}/b.ctx
 //# exit: 1
 //# stderr:
-//| {dir}/b.ctx:3:1: error: a merge conflict's marker was left here: delete the line
 //| {dir}/b.ctx:5:1: error: a merge conflict's marker was left here: delete the line
 //| {dir}/b.ctx:7:1: error: a merge conflict's marker was left here: delete the line
+//| {dir}/b.ctx:9:1: error: a merge conflict's marker was left here: delete the line
 //| check: 3 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code
 
 // Seven of an operator's character are a marker only where a line starts with them.
 //# write c.ctx:
+//| use std::Io
+//|
 //| fn main { mut io: Io } {
 //|     let n: u8 = 3 <<<<<<< 1
 //| }
 //# $ ctxc check {dir}/c.ctx
 //# exit: 1
 //# stderr:
-//| {dir}/c.ctx:2:21: error: expected an expression, found '<<'
+//| {dir}/c.ctx:4:21: error: expected an expression, found '<<'
 //| check: 1 error; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code

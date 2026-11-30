@@ -5,6 +5,9 @@
 //   let id = try frontend::show_loading{ &fe, &g, &fs, &dev, name = "end_m01aa", story = false, saving = false }
 //   frontend::set_loading_progress{ &g, panel = id, percent = 40 }      // then draw a frame (gui::draw)
 //   gui::close{ &g, id }
+
+use std::{Fs, alloc, heap, slice}
+
 namespace frontend {
     // Opens the loading screen. `name` picks the picture from loadscreens.2da (a row labelled with
     // the module or area name, else `default`); the hint is the next gameplay or story hint of

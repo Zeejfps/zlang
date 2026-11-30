@@ -4,6 +4,8 @@
 // digits in either case, extensions are ignored, trailers are checked and dropped, and a bare
 // LF ends a line. The encoder's pieces make a body the decoder reads back.
 
+use std::{Io, http, slice}
+
 // Feeds `input` to the decoder, appending the body to out[..n]: how much it used.
 fn feed { mut chunked: http::Chunked, input: []u8, mut out: [512]u8, mut n: usize } -> !usize {
     let mut i: usize = 0

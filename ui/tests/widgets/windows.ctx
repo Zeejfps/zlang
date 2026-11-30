@@ -29,6 +29,8 @@
 // padded 8 across; a menu is padded 4, its items 24 high with a 16-unit mark column, at least
 // 140 wide; a combo's list rows are 24 high.
 
+use std::{Fs, Io, Mem, Test, arena, slice}
+
 #test
 fn draws_a_window_in_the_dark_theme_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }

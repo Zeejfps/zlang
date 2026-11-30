@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 namespace ctxtest {
     capability Lib
     extern fn ctxtest_add { mut lib: Lib, a: i32, b: i32 } -> i32

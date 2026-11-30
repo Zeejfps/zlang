@@ -6,6 +6,9 @@
 //   screens::take{ &s, &w, note }                       per outbox note (records a request)
 //   screens::update{ &s, &g, &w, &dev, events, dt }     every frame: the events, then a request
 //   screens::is_open{ &s }                              a screen is up (the world stands still)
+
+use std::heap
+
 namespace screens {
     // What was asked for and not yet opened (opening needs the device, which notes do not carry).
     enum Kind: u8 { none, store, container, level_up, upgrade, galaxy }

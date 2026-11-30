@@ -1,5 +1,7 @@
 // std's lists and maps over std's heap: they grow by resizing their blocks, and free them.
 
+use std::{Io, Mem, heap, list, map}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
     let mut h = heap::new{ &mem }
     let mut xs = list::new(u64){ realloc = heap::alloc, heap = &h }

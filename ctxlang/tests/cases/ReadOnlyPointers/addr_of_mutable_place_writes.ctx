@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct P { x: i32 }
 fn set { p: *mut P, v: i32 } { p.x = v }
 fn main { mut io: Io } {

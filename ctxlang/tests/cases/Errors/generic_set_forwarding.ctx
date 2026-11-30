@@ -1,6 +1,8 @@
 // A generic calling a generic, inferred and given, recursion, an inferred caller, and an
 // instance widening into any error or a larger declared set, each renumbered.
 
+use std::Io
+
 error a
 error b{ n: u64 }
 error c{ x: u32, y: u32 }

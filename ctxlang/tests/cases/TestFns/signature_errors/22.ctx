@@ -1,2 +1,4 @@
+use std::Test
+
 fn help { t: Test } { @expect(&t, 1 == 1) }  //~ error at 32: `t` is not a mutable place
 fn main {} {}

@@ -7,6 +7,9 @@
 // The library draws in device pixels: its UI pass is the screen target, and the pointer reaches it in render pixels
 // (display::map_event), one a pixel. While the window is shown it takes the pointer events over it, before the
 // conversation panels and the interface see them (handle_event).
+
+use std::{alloc, heap}
+
 namespace devui {
     const HISTORY: usize = 120          // frames the plot shows
 

@@ -1,3 +1,5 @@
+use std::{Args, Fs, Io, Mem, arena, fs, heap, io, list, utf8}
+
 // The data package's trial: load the sample records into tables, change the world (move an item,
 // advance a quest, spawn a runtime entity, destroy an authored one, wake a dormant one), save a
 // delta, load authored data again and apply the delta, check the two worlds are equal and that

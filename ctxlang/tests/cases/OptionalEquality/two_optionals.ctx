@@ -1,5 +1,7 @@
 // Two nulls are equal; a null and a value aren't.
 
+use std::{Io, io}
+
 fn eq { a: ?u8, b: ?u32 } -> bool { return a == b }
 fn main { mut io: Io } {
     io::println_bool{ &io, n = eq{ a = null, b = null } }

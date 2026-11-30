@@ -1,6 +1,8 @@
 // Borrowing summaries and callback records (provenance and callback lifetimes):
 // read all ignores path: accepted. It only compiles.
 
+use std::{Fs, arena, fs}
+
 fn load { mut fs: Fs, mut heap: arena::Arena } -> ![]u8 {
     let p: [5]u8 = [110,111,110,101,0]
     return try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = p[..4] }

@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 extern union Bits { f: f32, u: u32, b: u8 }
 struct Holder { tag: u8, bits: Bits }
 fn main { mut io: Io } {

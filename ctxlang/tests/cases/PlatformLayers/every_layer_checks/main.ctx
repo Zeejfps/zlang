@@ -1,4 +1,6 @@
 
+use std::{Fs, Io, Mem, Proc, arena, fs, io, mem, proc}
+
 fn main { mut io: Io, mut mem: Mem, mut fs: Fs, mut proc: Proc } -> i32 {
     let options = proc::Options{ dir = "d", stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, group = true, leftovers = proc::Leftovers::keep, die_with_parent = true, .. }
     let mut child = proc::spawn{ &proc, argv = ["p"], options } iferr { return 1 }

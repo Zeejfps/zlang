@@ -79,30 +79,26 @@ What follows from it, and what a reviewer checks:
    adds a directory under `kotor/`. A program composes the packages it needs. The kotor side
    (`kotor/lib/ui_kotor`, `kotor/lib/kui`, `kotor/tools/uicompat`) depends on `ui/`, never the other
    way.
-2. **`ui/core` uses std only and never `math::`.** Kotor declares its own `math`, which shadows std's
-   whole namespace of that name, so library code calling `math::floorf` breaks inside kotor. The
-   libm functions the library needs are declared in `ui` itself (`ui/core/num.ctx`: `floor_f32`,
-   `sqrt_f32`, ...). Add one there when you need one.
-3. **Function names are verbs** (`add_rect`, `write_list`, `format_fixed`, `from_literal`). Types,
+2. **Function names are verbs** (`add_rect`, `write_list`, `format_fixed`, `from_literal`). Types,
    consts and namespaces follow the plan.
-4. **Widget calls cannot fail**, so there is no `try` on one. Overflow drops the item and counts it
+3. **Widget calls cannot fail**, so there is no `try` on one. Overflow drops the item and counts it
    (`DrawList.dropped`, `ui.stats.dropped`); misuse is recorded in `ui.problems`, never a panic. A
    test asserts after every frame that nothing was dropped and no problem was recorded.
-5. **No parsing of ctxlang outside the compiler.** Tools and tests never lex or parse ctxlang and
+4. **No parsing of ctxlang outside the compiler.** Tools and tests never lex or parse ctxlang and
    never mirror the compiler driver; if a tool needs to know something about a program it asks the
    native `ctxc`. The tests are `#test` fns, which the compiler finds; `ui/tools/check` is a plain
    bash script that runs `ctxc test` on each package and the programs. No Python in any test path:
    the driver, the script reader and the golden compare are ctxlang.
-6. **No "for now", "later" or "v1" in code or docs.** Implement what the stage specifies or say why
+5. **No "for now", "later" or "v1" in code or docs.** Implement what the stage specifies or say why
    you could not.
-7. **Do not touch `ctxlang/`** (compiler, std). A compiler or std problem: write a minimal
+6. **Do not touch `ctxlang/`** (compiler, std). A compiler or std problem: write a minimal
    reproduction outside the repository, work around it inside `ui/` if that is cheap, and report it.
-8. **Do not commit unless the owner asks.** Leave work in the working tree. Build outputs never land in
+7. **Do not commit unless the owner asks.** Leave work in the working tree. Build outputs never land in
    tracked paths: `git status` after a run lists only source files and goldens.
-9. **Stage discipline.** A stage touches only the files its entry in PLAN.md section 7 lists. A file the
+8. **Stage discipline.** A stage touches only the files its entry in PLAN.md section 7 lists. A file the
    stage does not list, or a change outside `ui/` and `kotor/tools/uicompat/`, is a reason to stop and
    report, not to do it.
-10. **Language habits that matter here.**
+9. **Language habits that matter here.**
     - One widget call per statement. An argument may not change a place another argument of the same
       call reads or changes, so compute a nested widget call in a `let` first.
     - A call's `..` forwards same-named fields; punning (`&ui`) works by name only, so the context
@@ -244,7 +240,7 @@ ui/
   core/       namespace ui         values, draw list, numbers, fonts and text, the Ui, ids, tree, layout, emit
     types.ctx   Rect (i32 pixels), Color, Uv, Sides (i32), RectStyle, Cmd, Clip, Region, FontDef, DrawList
     draw.ctx    ui::draw: make, reset, add, add_clip, add_rect, add_image, add_line, add_text, add_host
-    num.ctx     libm externs (floor_f32 ...), pick_min/max, clamp_f32, clamp_i32; the pixel helpers: MAX_PIXELS,
+    num.ctx     pick_min/max, clamp_f32, clamp_i32; the pixel helpers: MAX_PIXELS,
                 hold_pixels, add_pixels, sub_pixels, floor_pixels, ceil_pixels, round_pixels, hold_scale,
                 scale_length, scale_font_size, scale_position, take_fraction
     format.ctx  format_fixed (a runtime digit count, trimmed or not, over std's fmt), format_hex, format_color

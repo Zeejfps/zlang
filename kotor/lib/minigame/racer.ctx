@@ -6,6 +6,9 @@
 // time plus the offset, and an obstacle is hit when its box holds that place (`collide`). A table of
 // RACER_STEPS moments by RACER_COLS offsets marks where the player would be hit, and a shortest path through
 // it (the offset may change by RACER_SLEW a moment) gives the offset to be at in a few moments.
+
+use std::math as libm
+
 namespace mg {
     const RACER_STEPS: usize = 48       // moments looked at, RACER_DT seconds apart
     const RACER_DT: f32 = 0.05
@@ -41,8 +44,8 @@ namespace mg {
 
         // the table of hits
         let ahead = run.speed * 0.01 * 1.1
-        let lo = @as(i32, math::floorf{ x = math::max{ a = run.origin.x + run.tunnel_neg.x, b = -20.0 } })
-        let hi = @as(i32, math::floorf{ x = math::min{ a = run.origin.x + run.tunnel_pos.x, b = 20.0 } })
+        let lo = @as(i32, libm::floorf{ x = math::max{ a = run.origin.x + run.tunnel_neg.x, b = -20.0 } })
+        let hi = @as(i32, libm::floorf{ x = math::min{ a = run.origin.x + run.tunnel_pos.x, b = 20.0 } })
         if hi < lo { return steer }
         let mut cost: [48][41]f32
         let mut k: usize = 0
@@ -113,7 +116,7 @@ namespace mg {
             best = next
         }
         // the first moment's offset is where the path from here goes first; aim a few moments on for a smooth line
-        let mut now = @as(i32, math::floorf{ x = run.offset.x + 0.5 }) + 20
+        let mut now = @as(i32, libm::floorf{ x = run.offset.x + 0.5 }) + 20
         if now < 0 { now = 0 }
         if now >= @as(i32, RACER_COLS) { now = @as(i32, RACER_COLS) - 1 }
         let target = @as(f32, first[@as(usize, now)] - 20)

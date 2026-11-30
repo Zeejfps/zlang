@@ -1,3 +1,5 @@
+use std::Io
+
 fn main { mut io: Io, mut cache: gff::Cache } -> i32 {
     let g = gff::read{ bytes = "GFF V3.2" } iferr { return 1 }
     let mut zero: gff::Gff                           // an opaque type's zero value

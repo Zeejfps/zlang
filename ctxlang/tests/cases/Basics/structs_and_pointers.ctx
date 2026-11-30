@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct P { x: i32, y: i32 }
 fn bump { mut p: P } { p.x = p.x + 1; p.y = p.y * 2 }
 fn sum { p: P } -> i32 { return p.x + p.y }

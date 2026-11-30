@@ -1,6 +1,8 @@
 // §17, `cmp`: `min_by` and `max_by` take the order as a function, plain or bound, for a
 // type without one; the first argument where neither comes before the other.
 
+use std::{Io, cmp}
+
 struct P { name: []u8, age: u8 }
 struct Near { to: i32 }
 fn younger { a: P, b: P } -> bool { return a.age < b.age }

@@ -1,6 +1,8 @@
 // A static's value doesn't come from the capability it is read through, so reading it
 // through a pointer to a local capability returns nothing of that local.
 
+use std::{Io, io, utf8}
+
 namespace g {
     capability C { static s: []u8 }
     fn set { mut c: C } { c.s = "hi" }

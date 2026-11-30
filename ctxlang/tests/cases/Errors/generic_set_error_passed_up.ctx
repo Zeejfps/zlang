@@ -1,5 +1,7 @@
 // An error of a generic set, bound by a match, goes back up into E.
 
+use std::{Io, io}
+
 error a
 error b{ n: u64 }
 fn da {} -> error(a)!u64 { return a }

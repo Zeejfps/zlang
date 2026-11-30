@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     io::println_u64{ &io, n = 0x_ff + 0b1_0 + 1_000 }
     io::println_u64{ &io, n = '\'' + '\x41' }

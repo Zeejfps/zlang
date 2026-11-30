@@ -6,6 +6,8 @@
 // ignored; coding names have no case. Each line is the fields after "POST / HTTP/1.1\r\nHost:
 // h\r\n", which are 26 bytes.
 
+use std::{Io, http, slice}
+
 fn show { mut io: Io, fields: []u8 } {
     let mut text: [512]u8
     let start = "POST / HTTP/1.1\r\nHost: h\r\n"
@@ -108,13 +110,13 @@ fn main { mut io: Io } {
 //| malformed at 42
 //| malformed at 43
 //| malformed at 42
-//| http::unsupported_coding
-//| http::unsupported_coding
-//| http::unsupported_coding
+//| std::http::unsupported_coding
+//| std::http::unsupported_coding
+//| std::http::unsupported_coding
 //| malformed at 54
 //| malformed at 54
 //| malformed at 73
-//| http::unsupported_coding
+//| std::http::unsupported_coding
 //| malformed at 52
 //| malformed at 52
 //| malformed at 44

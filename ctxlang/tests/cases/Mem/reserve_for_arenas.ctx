@@ -2,6 +2,8 @@
 // MiB at a time): allocations that end in other MiBs, a big one, and two arenas over
 // the halves of one reservation, the upper one first. A 1-byte block reads 2 twice.
 
+use std::{Io, Mem, arena, io, mem, slice}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
 
     let some{ value = buf } = mem::reserve{ &mem, size = 1073741824 } else { return 1 }

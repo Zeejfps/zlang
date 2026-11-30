@@ -1,11 +1,13 @@
 
+use std::{Io, slice}
+
 fn main { mut io: Io } {
     let mut a: [2]u8
     let b: [4]u8 = [1, 2, 3, 4]
     slice::copy{ dst = a[..], src = b[..] }
 }
 
-//# panic: std/slice.ctx:20:32: panic: slice::copy: destination is shorter than source
+//# panic: std/slice.ctx:21:36: panic: slice::copy: destination is shorter than source
 //# path:
-//|   at slice::copy(u8) (std/slice.ctx:20:32)
-//|   at main (panic_in_std_reports_std_file.ctx:5:16)
+//|   at std::slice::copy(u8) (std/slice.ctx:21:36)
+//|   at main (panic_in_std_reports_std_file.ctx:7:16)

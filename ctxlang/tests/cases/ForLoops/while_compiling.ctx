@@ -1,5 +1,7 @@
 // A const runs a `for`, and so does the interpreter (run_source compares both).
 
+use std::Io
+
 fn tri { n: i32 } -> i32 {
     let mut t = 0
     for i in 0..n + 1 { t = t + i }

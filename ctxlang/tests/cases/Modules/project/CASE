@@ -29,6 +29,8 @@
 //# stdout:
 //| tests: 1 run, 1 passed, 0 failed, 0 skipped, 0 not selected, 2 checks
 //# write lib/outside_test.ctx:
+//| use std::Test
+//|
 //| #test
 //| fn reads { mut t: Test } {
 //|     @expect(&t, gff::read{ bytes = "GFF" } is ok)
@@ -37,4 +39,4 @@
 //# $ ctxc test {dir}
 //# exit: 1
 //# stderr:
-//| {dir}/lib/outside_test.ctx:4:22: error: `gff::check` is inside module `{dir}/lib/gff`, whose api.ctx doesn't declare it
+//| {dir}/lib/outside_test.ctx:6:22: error: `gff::check` is inside module `{dir}/lib/gff`, whose api.ctx doesn't declare it

@@ -9,6 +9,9 @@
 // quest is active or completed. The `new` flag is set whenever a quest is added or advances and is
 // cleared by the journal panel once the player has looked at it (the tab bar pulses while any
 // quest carries it).
+
+use std::slice
+
 namespace journal {
     const MAX_QUESTS: usize = 128           // global.jrl has 101 categories
     const TAG_LEN: usize = 32               // the longest tag in global.jrl is 24 bytes

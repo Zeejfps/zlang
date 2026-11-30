@@ -1,3 +1,5 @@
+use std::{Build, Fs, Mem, build}
+
 // The control of engine/trials/component_probe: its round_trip/ test, with Probe declared but not
 // marked #data::component (probe.ctx). It compiles, since the test names no table, and must fail
 // when it runs, at `report.unused == 0`: without the mark the game has no table for the

@@ -1,5 +1,7 @@
 // mem::pages and mem::reserve, and mem::release of what each returned.
 
+use std::{Io, Mem, io, mem}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
     let some{ value = p } = mem::pages{ &mem, size = 4096 } else { return 1 }
     let some{ value = r } = mem::reserve{ &mem, size = 65536 } else { return 2 }

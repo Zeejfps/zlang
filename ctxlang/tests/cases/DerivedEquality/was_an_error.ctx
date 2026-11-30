@@ -1,6 +1,8 @@
 // What had no equality and now compares: a distinct slice, a strlit, a ?T of a struct
 // with a T, and a ?[]u8 with a []u8.
 
+use std::Io
+
 type Name = distinct []u8
 struct S { a: i32 }
 fn lit { s: strlit, t: strlit } -> bool { return s == t }

@@ -6,6 +6,9 @@
 // placeholder before the model exists), built from the World's typed mesh definitions
 // (game::MeshDef): terrain::build_def_mesh's one merged mesh isn't used, an emissive part needs
 // its own instance (Instance.emissive is per instance).
+
+use std::{Clock, Fs, Io, alloc, clock, heap, list, math as libm}
+
 namespace view {
     // A mesh record's uploaded meshes: the lit mesh (parts with emissive 0, or a model's nodes
     // but its glow and face nodes), one mesh per glow (`glows[glow_at .. glow_at + glow_count]`:
@@ -125,7 +128,7 @@ namespace view {
             let dm = find_def_mesh{ assets = a, mesh_def = def.mesh } ifnull { return missing_mesh{ def = p.def, mesh = def.mesh } }
             let mesh = dm.lit ifnull { continue }
             // A little colour variation per instance, from its yaw's bits (terrain_view's rule).
-            let shade = 0.88 + 0.24 * @as(f32, math::f32_to_bits{ x = p.instance.yaw } & 0xFF) / 255.0
+            let shade = 0.88 + 0.24 * @as(f32, libm::f32_to_bits{ x = p.instance.yaw } & 0xFF) / 255.0
             try list::push{ list = &a.statics, item = render::Instance{
                 mesh, pos = p.instance.pos,
                 rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = p.instance.yaw },
@@ -192,7 +195,7 @@ namespace view {
 
     fn darken_byte { c: u8, k: f32 } -> u8 {
         let lin = decode_channel{ x = @as(f32, c) / 255.0 } * k
-        let s = if lin <= 0.0031308 { lin * 12.92 } else { 1.055 * math::powf{ x = lin, y = 1.0 / 2.4 } - 0.055 }
+        let s = if lin <= 0.0031308 { lin * 12.92 } else { 1.055 * libm::powf{ x = lin, y = 1.0 / 2.4 } - 0.055 }
         return @round_saturate(u8, s * 255.0)
     }
 
@@ -329,7 +332,7 @@ namespace view {
     }
 
     fn make_axis_cells { extent: f32, step: f32 } -> usize {
-        return @as(usize, @clamp(math::ceilf{ x = extent / step }, 1.0, 64.0))
+        return @as(usize, @clamp(libm::ceilf{ x = extent / step }, 1.0, 64.0))
     }
 
     fn add_grid_face { mut b: render::MeshBuilder, n: math::Vec3, u: math::Vec3, v: math::Vec3, hn: f32, hu: f32, hv: f32, nu: usize, nv: usize, color: render::Rgba8 } {

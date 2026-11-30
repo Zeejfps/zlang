@@ -1,6 +1,8 @@
 // §14: `&x` of a `for &x` points into what is gone over, and an element's copy holds
 // what the array's elements hold.
 
+use std::Io
+
 fn first { xs: []*i32 } -> *i32 {
     for p in xs { return p }
     @panic()

@@ -1,5 +1,7 @@
 // The C library's rand, whose state wraps.
 
+use std::Io
+
 fn rng { mut state: u32 } -> u32 {
     state = state *% 214013 +% 2531011
     return (state >> 16) & 32767

@@ -1,3 +1,5 @@
+use std::utf8
+
 fn name { c: bool, s: utf8::String } -> utf8::String {
     return if c { s } else { "none" }
 }

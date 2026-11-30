@@ -1,4 +1,6 @@
 
+use std::Io
+
 namespace b {
     fn twice { f: fn{ x: i64 } -> i64, x: i64 } -> i64 { return f{ x = f{ x } } }
 

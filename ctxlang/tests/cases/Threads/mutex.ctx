@@ -1,4 +1,6 @@
 
+use std::{Io, io, mutex}
+
 fn main { mut io: Io } {
     let mut m = mutex::make{}
     mutex::lock{ mutex = &m }

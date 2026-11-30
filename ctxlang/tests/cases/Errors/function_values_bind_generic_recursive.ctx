@@ -1,6 +1,8 @@
 // Binds, `mut` fields, a generic function, a bare `!`, and functions that convert
 // themselves or each other while their sets are inferred.
 
+use std::{Io, utf8}
+
 error empty
 error too_big{ n: i32 }
 error deep{ depth: u32 }

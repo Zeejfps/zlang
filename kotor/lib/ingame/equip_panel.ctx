@@ -19,6 +19,9 @@
 //
 // BTN_BACK is this file's exit button but the framework only knows BTN_EXIT, so the control is
 // renamed: BTN_EXIT ("Close") in the slot view, BTN_BACK ("Cancel") in selection mode.
+
+use std::{list, slice, utf8}
+
 namespace equip_panel {
     const NO_PICK: i64 = -1
 

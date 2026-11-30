@@ -7,7 +7,7 @@ Examples: [examples/list.ctx](../examples/list.ctx) (lists, allocators, bound fu
 1. A program is a sequence of declarations: `fn`, `extern fn` (§18), `struct`, `union`, `enum`, `type`, `const`, `capability` (§15), `error` (§8, Errors), `namespace`. Any declaration may have attributes (§18).
 2. There is no mutable state at top level. Top-level names may be referenced from anywhere.
 3. All effects (IO, memory, OS) reach a function only through its context.
-4. Source files are UTF-8. Names are ASCII: a letter or `_`, then letters, digits and `_`, and not a keyword: `fn` `struct` `union` `enum` `type` `const` `namespace` `let` `mut` `if` `else` `while` `for` `break` `continue` `match` `return` `defer` `and` `or` `not` `true` `false` `null` `extern` `capability` `ifnull` `iferr` `ifoverflow` `try`. A keyword where a name belongs is an error that says so: ``expected a name, found 'for': `for` is a keyword and can't be a name; use another, such as `for_` ``. Some words are keywords in one place only, and names everywhere else: `is` after an expression (§8, Is, rule 9), `distinct` after `type Name =` (§12, Distinct types), `in` and `at` in a `for`'s head (§11, For), `error` before a name where a declaration begins (§8, Errors), `static` before a capability's field (§15), and `expose` before a string where a declaration begins at the top of an `api.ctx` (§10, Re-exports). Other characters may appear only in comments, which are `// to the end of the line` and `/* ... */` (not nested). String and character literals are ASCII too (§11 Literals).
+4. Source files are UTF-8. Names are ASCII: a letter or `_`, then letters, digits and `_`, and not a keyword: `fn` `struct` `union` `enum` `type` `const` `namespace` `let` `mut` `if` `else` `while` `for` `break` `continue` `match` `return` `defer` `and` `or` `not` `true` `false` `null` `extern` `capability` `ifnull` `iferr` `ifoverflow` `try` `use`. A keyword where a name belongs is an error that says so: ``expected a name, found 'for': `for` is a keyword and can't be a name; use another, such as `for_` ``. Some words are keywords in one place only, and names everywhere else: `is` after an expression (§8, Is, rule 9), `distinct` after `type Name =` (§12, Distinct types), `in` and `at` in a `for`'s head (§11, For), `error` before a name where a declaration begins (§8, Errors), `static` before a capability's field (§15), `expose` before a string where a declaration begins at the top of an `api.ctx` (§10, Re-exports), and `as` after a `use`'s path (§10, `use`). Other characters may appear only in comments, which are `// to the end of the line` and `/* ... */` (not nested). String and character literals are ASCII too (§11 Literals).
 
 ## 2. Functions and contexts
 
@@ -198,6 +198,7 @@ fn run { s: []u8 } -> u64 {
 A function that only reads a field is accepted where the field is `mut`:
 
 <!-- context:
+use std::Io
 fn main {} {}
 -->
 ```ctx
@@ -320,6 +321,7 @@ if c is '0'..='9' {}
 7. `e ifnull x`, for `e` of type `?T`, is `e`'s value if it has one, and otherwise `x`, which is evaluated only then. `x` is an expression, or a block that gives a value or leaves, as a branch of an `if` expression does (§11, If and match expressions): `f{} ifnull { return 1 }`. It is the expression `match e { some{ value } => { value } null => { x } }`, and its type is that match's: `T` when `x` converts to `T`, and `?T` when `x` is a `?T` (or `null`). An `x` that is an expression takes every handler after it, so `a ifnull b ifnull 0` tries `a`, then `b` (§11, Expressions, rule 7). It is an error if `e` isn't an optional; a narrowed `x` (rule 3) isn't one.
 
 <!-- context:
+use std::{arena, map, utf8}
 struct Obj { name: ?utf8::String }
 fn hex_digit { c: u8 } -> ?u32 {
     if c >= '0' and c <= '9' { return @as(u32, c - '0') }
@@ -348,10 +350,11 @@ let e = map::get{ m, key } ifnull { return null }   // leaves when the key is mi
 ### Is
 
 <!-- context:
+use std::{Fs, arena, fs, map}
 union Ref { local{ var: u32 }, constant, variant, enumval }
 union Cut { some{ to: usize }, slice{ to: usize }, none }
 enum Kind: u8 { field, method }
-fn use { var: u32 } {}
+fn keep { var: u32 } {}
 fn take { r: Ref } {}
 fn test { mut fs: Fs, path: []u8, mode: fs::Mode, r: ?Ref, c: Cut, m: map::Map(u32, Kind, arena::Arena), key: u32 } {
     ...
@@ -359,7 +362,7 @@ fn test { mut fs: Fs, path: []u8, mode: fs::Mode, r: ?Ref, c: Cut, m: map::Map(u
 fn main {} {}
 -->
 ```ctx
-if r is local{ var } { use{ var } }             // r: ?Ref, for a union Ref
+if r is local{ var } { keep{ var } }            // r: ?Ref, for a union Ref
 if fs::remove{ &fs, path } is ok {}             // a !T: ok, err or errors
 if fs::open{ &fs, path, mode } is fs::not_found | fs::is_directory {}
 if r is constant | variant | enumval {}
@@ -367,7 +370,7 @@ if c is some{ to } | slice{ to } { _ = to }     // both bind `to`, of one type
 if r is local { take{ r } }                     // r: Ref here
 let found = map::get{ m, key } is field         // ?Kind for an enum Kind: null doesn't match
 if not (r is local{ var }) { return }           // var is bound from here to the end of the block
-use{ var }
+keep{ var }
 ```
 
 1. `e is P` is a `bool`: true when `e` holds `P`'s variant. `P` is a pattern as in a match arm (§8, Match), its variant named alone, or several separated by `|`: then it is true for any of them, and each must bind the same names, each with the same type, as an arm's patterns do (§8, Match, rule 3). A binding is read-only: `&f` is an error.
@@ -459,7 +462,7 @@ name::item
 1. A namespace holds only top-level declaration kinds (§1). Namespaces may nest.
 2. Inside a namespace, its own items are referenced unqualified.
 3. `::` resolves namespace members and union and enum variants. `.` resolves struct fields.
-4. Two `namespace` declarations of one name in one scope, in one file or in several, declare one namespace: each adds its declarations to it, and inside either, the other's items are referenced unqualified. A name still can't be declared twice in it, from one file or two. A namespace nested in one of them joins the one of its name nested in the other, as `gff::inner` does below. std's namespaces and the program's are in different scopes (§17), so a program's `list` never joins std's: it shadows it.
+4. Two `namespace` declarations of one name in one scope, in one file or in several, declare one namespace: each adds its declarations to it, and inside either, the other's items are referenced unqualified. A name still can't be declared twice in it, from one file or two. A namespace nested in one of them joins the one of its name nested in the other, as `gff::inner` does below.
 
 <!-- context:
 namespace gff {
@@ -496,11 +499,53 @@ namespace gff {
    - the name before `::` is a path
    - a name in a type is a path
    - a name in an expression is a value
-3. Lookup goes from the innermost scope outward: block locals, then context fields, then enclosing namespaces, then top level. The first match of the required kind wins.
+3. Lookup goes from the innermost scope outward: block locals, then context fields, then enclosing namespaces, then the file's `use`s (`use`, below), then top level. The first match of the required kind wins.
 4. A path and a value may share a name in the same scope. Two paths or two values may not, except two namespaces, which are one (§10, rule 4).
 5. A value in an inner scope shadows a value of the same name in an outer scope.
 6. In a call or literal `f{ ... }`, a local or context field `f` that doesn't hold a function doesn't hide an outer name: lookup goes on outward for a function value, then for a path. `let binders = binders{}` calls the function `binders`. If nothing else matches, the local is the callee, and the call is an error.
 7. A declaration a module hides from the code doing the lookup isn't a match (Modules, rule 2): lookup goes on to one it sees. If it sees none, naming the hidden one is an error (Modules, rule 11).
+
+### std's namespace
+
+1. Every file of std (§17) declares its declarations inside `namespace std { ... }`. Its namespaces are `std::math`, `std::io`, `std::alloc` and the rest, and its top-level declarations are `std::Io`, `std::Fs`, `std::Mem`, `std::Args` and the other capabilities. A program names them as it names any namespace's, by path or through a `use` (below): `std::math::sqrtf` is named exactly as `png::decode` is.
+2. Inside std, its namespaces reach each other unqualified, as any namespace's items do (rule 2): `capability Io { ..io::State }`.
+3. Only std's files declare a namespace `std`. Any other `namespace std`, at the top level or nested, is an error, so `std::` always names std: a nested one would otherwise be found first by lookup inside its parent.
+4. std has no scope of its own: its declarations are in the program's top level, under `std`. For std's own code, lookup finds the compiler's names (`u8`, `cstr`, `error`, the attributes) before the program's top-level ones, and an `@fmt` or a literal there sees std's writers and conversions alone (§13, Formatting, rule 4; §18, Literal conversions, rule 4): the program std is built into never changes what std's own code means.
+5. Outside std, a file names std's declarations by their paths or through its `use`s: `Io` alone in a file without `use std::Io` is unknown, as a name nothing declares is, and the error says what std's is and has the `use` as its fix (§21).
+
+### `use`
+
+```text
+use PATH
+use PATH as NAME
+use PATH::{ENTRY, ...}
+```
+
+<!-- context:
+...
+fn main { mut io: Io } {
+    let l = libm::floorf{ x = sqrtf{ x = 2.0 } }
+    io::println_f32{ &io, n = l }
+}
+-->
+```ctx
+use std::{Io, io}                 // a path and a namespace: `Io`, `io::println`
+use std::math::sqrtf              // a value: `sqrtf{ x }`
+use std::math as libm             // renamed: `libm::floorf`
+```
+
+1. `use PATH` gives its file the last name of PATH for what PATH names; `use PATH as NAME` gives it NAME. PATH is a full path from the top level, `std::math` or `png::Image`, so it doesn't depend on where the `use` is.
+2. A `use` applies to its own file only. Namespaces join across files (rule 4), so a `use` that applied to a namespace would reach files that never wrote it; per file, the top of a file says where every short name in it comes from. In lookup, a file's `use`s are a scope between its enclosing namespaces and the top level (Name lookup, rule 3).
+3. `use`s come first in a file, before any declaration, at the top level: never inside a namespace or a fn.
+4. A `use` declares nothing. Another file doesn't see it, and a `use` in an `api.ctx` doesn't add to the module's api (Modules).
+5. PATH may name a namespace, a struct, union, enum, type alias, capability or error (paths), or a fn or const (values). Where PATH names both a path and a value (Name lookup, rule 4), the `use` gives both. A variant isn't a `use`'s target: its type is, `use std::io::Stream`, and the variant is `Stream::err`.
+6. PATH must be visible from the file: a name a module hides is an error to `use` from outside it, as it is to name (Modules, rule 11).
+7. No glob: `use std::math::*` is an error. A glob would take in every name the namespace gains later, which is the hiding `use` removes.
+8. A group, `use PATH::{A, B::C, D as E}`, is one `use` of each of its entries under PATH, on one line: `use std::{Io, io}` is `use std::Io` and `use std::io`. An entry is a path below PATH, with or without `as`; a group holds no group, and isn't empty. Each entry is checked as its own `use` (rules 9 and 11), and `ctxc check --fix` removes an unused entry from its group. Capabilities and their namespaces share a name but for case (`Io` and `io`, `Fs` and `fs`, `Test` and `test`), and a file often wants both: a group keeps that to one line.
+9. A `use`'s name may not be the name of another `use` of its file, or of a declaration of the same kind (path or value) at the top level or in any namespace the file declares into. The error names both and gives `as` another name to choose: ``use std::math gives the name math, which namespace math (math.ctx:3:11) has; rename it: use std::math as std_math``.
+10. Nothing hides anything: a short name means one thing in a file, and it is the one its `use` says. Locals and context fields still shadow as they do (Name lookup, rule 5): they are values in an inner scope, not names a file brings in.
+11. A `use` that nothing in its file names is an error, as an unused import is in Go: a file's `use`s are then exactly what it depends on. It is reported once its file has no other error, and `ctxc check --fix` removes it.
+12. `use`, not `import`: what a program contains is its `build.ctx`'s to say (§19, `add_sources`), and a `use` brings no code in. It only gives a name the program has a short spelling in one file.
 
 ### Modules
 
@@ -508,6 +553,7 @@ A folder that holds a file named `api.ctx` is a **module**: code outside it name
 
 <!-- context:
 // file: gff/read.ctx
+use std::slice
 namespace gff {
     struct Gff { header: Header, fields: []Field }
     struct Header { count: u32 }
@@ -565,6 +611,7 @@ namespace gff {
 
 <!-- context:
 // file: build.ctx
+use std::{Build, build}
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "tool", root = "." }
     build::add_sources{ &b, exe, dir = "gff" }
@@ -620,6 +667,7 @@ There is no list of names (`export gff::{ read, Gff }`), which would show names 
 
 <!-- context:
 // file: formats/build.ctx
+use std::{Build, build}
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "viewer", root = "." }
     build::add_sources{ &b, exe, dir = "gff" }
@@ -688,6 +736,7 @@ f{ ... }
 3. Statements are separated by newlines or `;`. An expression goes on to the next line where that line starts with a token that continues an expression and begins none: a binary operator other than `-` and `&`, `and`, `or`, `is`, a handler (`ifnull`, `iferr`, `ifoverflow`), or the `.` of a field or a `.*`. That is so in a condition, a `let`'s or an assignment's value, an argument and a `return`'s value alike, and after a call's `}` as after anything else:
 
    <!-- context:
+   use std::slice
    struct World { open: bool }
    namespace door { fn open { w: World, d: u32 } -> bool { return w.open and d > 0 } }
    namespace inventory { fn has { w: World, key: u32 } -> bool { return key > 1 } }
@@ -803,6 +852,7 @@ let decl{ i } = found else { return NONE }        // found: ?Ref; null takes the
 ### If let
 
 <!-- context:
+use std::{arena, map}
 struct Tlk { n: i32 }
 struct W { tlk: ?Tlk }
 fn show { n: i32 } {}
@@ -829,6 +879,7 @@ if let &t = &w.tlk { bump{ &t } }               // t is the place inside w.tlk
 ### Defer
 
 <!-- context:
+use std::{arena, list}
 fn fill { mut heap: arena::Arena } -> ! {
     ...
     try list::push{ list = &xs, item = 1 }
@@ -1239,6 +1290,7 @@ A slice is a view of `len` consecutive `T`s that it doesn't own. Slices are buil
 ### Hashing
 
 <!-- context:
+use std::{arena, map}
 fn main {} {}
 -->
 ```ctx
@@ -1313,6 +1365,7 @@ out[i] = @round_saturate(i16, sample * 32768.0)   // rounded and clipped, never 
 ### Formatting
 
 <!-- context:
+use std::{Io, arena, utf8}
 type Heap = arena::Arena
 struct Span { at: u32 }
 struct Checker { heap: *mut Heap, errors: u32 }
@@ -1343,6 +1396,7 @@ _ = @fmt(&b, "due {} at {}", date::write_iso{ d, _ }, utf8::write_char{ c = mark
 A function that takes a writer calls it with its sink, and a `#write` fn writes a type of the program's own:
 
 <!-- context:
+use std::{arena, utf8}
 type Heap = arena::Arena
 struct Span { at: u32 }
 struct Checker { heap: *mut Heap, errors: u32 }
@@ -1375,7 +1429,7 @@ namespace geo {
 1. `@fmt(b, "format", args...)` writes text into the **sink** `b`: any expression of type `*mut B`, for a type `B`, evaluated once. `@fmt("format", args...)`, without a sink, is a **writer**: a bound function (§6) that writes the same text into the sink it is called with. Its type is the type expected where it appears (§11, Literals), which must be a function type with exactly one `mut` field, of type `B`, and a bare `!` result, as std's `utf8::Fmt(S)` is: `&fn{ mut b: Builder(S) } -> !`. Without one, as in `let w = @fmt(...)`, it is an error. A format is always a string literal and a sink never is, so the first argument says which form a call is. `@fmt(b, ...)` writes what `@fmt(...)` would, called on `b` at once, without making a bound function.
 2. The format must be a string literal of valid UTF-8. Its text is written as it is, except for holes, which take the remaining arguments in order; their numbers must match. A hole is `{}`, or `{:spec}` with a spec that says how its value is laid out (rule 8). `{{` and `}}` stand for `{` and `}`.
 3. The arguments are evaluated once, at the `@fmt`, in order. A writer copies them as a bind does (§4), and holds what they hold: the places their bound functions hold (§3.1), and what they are derived from (§14), so it can't outlive any of them. With a sink first, the sink and the places the arguments' bound functions hold are one call's mut references (§3.1): `@fmt(&b, "{}", w{ &b, _ })` is an error.
-4. A fn with the attribute `#write` is a **writer** of its value to its sink. Its context is two fields: the sink, `mut`, and the value, read-only. Its result is a bare `!`, or nothing, for a writer that records failure itself. It may be generic, but neither field's type is a bare type parameter, the value isn't a function, and every type parameter appears in a field's type. The compiler declares `write`, as it declares `convert` (§18, Attributes). An `@fmt` sees the writers its code could name, as a literal sees conversions (§18, Literal conversions, rule 4). For each piece it looks at the program's writers first, and at std's only if it sees none of the program's, so a program's writer replaces std's for the same types, as its names shadow std's (§10).
+4. A fn with the attribute `#write` is a **writer** of its value to its sink. Its context is two fields: the sink, `mut`, and the value, read-only. Its result is a bare `!`, or nothing, for a writer that records failure itself. It may be generic, but neither field's type is a bare type parameter, the value isn't a function, and every type parameter appears in a field's type. The compiler declares `write`, as it declares `convert` (§18, Attributes). An `@fmt` sees the writers its code could name, as a literal sees conversions (§18, Literal conversions, rule 4). For each piece it looks at the program's writers first, and at std's only if it sees none of the program's, so a program's writer replaces std's for the same types in the program's code; std's own code sees std's writers alone (§10, std's namespace, rule 4).
 5. Each piece of the format is written to the sink, a `B`, by the writer the `@fmt` sees for `B` and the piece's type:
    - text is a `strlit` (§12), and so is a string literal argument;
    - an argument of type `T` is written by the writer for exactly `T`. There's no widening, since a `u32` widens to both an `i64` and a `u64`, except two: a `[]mut T` with no writer of its own is written by that of `[]T`, and a distinct type with none by that of its base (§12, Distinct types). The types are those the body settles, after integer literals take their defaults (§11, Literals);
@@ -1429,6 +1483,7 @@ namespace geo {
 ### Checks
 
 <!-- context:
+use std::{Test, slice}
 struct Row { name: []u8 }
 namespace cfg_tests {
     #test
@@ -1470,6 +1525,7 @@ namespace cfg_tests {
 ### Atomics
 
 <!-- context:
+use std::{Threads, thread}
 struct Shared { count: u32 }
 struct Job { done: u32 }
 struct Slot { state: u32 }
@@ -1571,6 +1627,7 @@ The compiler checks that the address of a local does not outlive it. A call goes
    - A fn whose body returns what the tasks in its `mut` handle field return, by a call or by reading the handle's fields, says so in its summary; no function type can, so a value of such a fn must bind the handle (a bind holds what calling it returns of them, rule 2), or it is an error.
 
 <!-- context:
+use std::{Threads, task}
 fn main {} {}
 -->
 ```ctx
@@ -1619,12 +1676,13 @@ fn main {} {
 ## 15. Capabilities and the entry point
 
 <!-- context:
+use std::{Args, Fs, Io}
 namespace gl {
     const COLOR_BUFFER_BIT: u32 = 16384
     fn load_2_0 { get_proc: &fn{ name: cstr } -> ?*u8 } -> ?Gl2_0 {
         let clear = get_proc{ name = "glClear" } ifnull { return null }
-        let use = get_proc{ name = "glUseProgram" } ifnull { return null }
-        return Gl2_0{ clear = @cast(_, clear), use_program = @cast(_, use) }
+        let use_it = get_proc{ name = "glUseProgram" } ifnull { return null }
+        return Gl2_0{ clear = @cast(_, clear), use_program = @cast(_, use_it) }
     }
 }
 namespace glfw {
@@ -1672,6 +1730,7 @@ fn main { mut io: Io, mut fs: Fs, mut glfw: Glfw, args: Args } -> i32 {
 A **task** is a call, made by a bind written in a start's call that supplies every field, that may run concurrently with the code that started it. std's `task` (§17) starts and waits for tasks from two things the language has, which this section is: function values that may run on another thread (rule 1), and loans (rules 3 to 11), what a value holds until a call ends it. How the backend behaves, and the design's reasons, are in internals.md, Tasks. Cancellation and deadlines, which stop blocking calls, are std's, not the language's (§17, `task`; internals.md, Tasks, Cancellation): a cancel is a task's, and a deadline (`task::run_within`) the calling thread's, so code that starts no task has one too.
 
 <!-- context:
+use std::{Fs, Threads, fs, task}
 struct Buffer { n: usize }
 fn main {} {}
 -->
@@ -1713,6 +1772,7 @@ fn load_two { mut fs: Fs, mut threads: Threads, a: *mut Buffer, b: *mut Buffer }
 4. `main` may return `i32`: the program's exit code. Without a return type it exits with 0. It may also return `!` or `!i32` (§8, Errors), so that a small program passes a failure up with `try`: `ok` exits with its value, or with 0 for a bare `!`; an error is written to standard error, after what standard output holds, as `error: ` and the error with its payload and a line break, and the program exits with 1:
 
    ```ctx
+use std::{Args, Fs, fs}
    error empty{ path: []u8 }
 
    fn main { mut fs: Fs, args: Args } -> ! {
@@ -1766,8 +1826,8 @@ Settled questions are removed, and the rest keep their numbers.
 
 ## 17. Standard library
 
-1. The standard library is ctxlang source (`std/*.ctx`) and one platform layer: `std/os/windows`, or for Linux and macOS `std/os/posix`, which they share, with `std/os/linux` or `std/os/macos` beside it. It is part of every program, with the layer of the platform it is built for, and a build program's has std/build/ too, with ctxc's lexer and parser (§19, rule 16). `ctxc interp` builds a program with the interpreter's layer, `std/os/interp`, instead, and the `target.ctx` of the platform it runs on; there, a `#start` fn's `argv` (§15, Entry point) is UTF-8 on every platform, where Windows' C gives the ANSI code page's bytes. Its extern fns (§18) are the operating system's and the C library's, except for a few that the runtime provides in C: panics without a position, memory for function values' records, and a thread's name, stack limit and end (`rt`), and floats as text and back (`ascii`), which a program links only if it uses them. Of std's capabilities only Windows' `os::Net` names a library (§18, Extern functions, rule 11), `ws2_32`, so a program links Winsock only if it reaches a socket; what std's other extern fns call is in the libraries every program links. Its state for the whole program is statics (§15, rule 13).
-2. Its namespaces are visible from user code as if declared at top level. A user declaration with the same name shadows a std one (§10).
+1. The standard library is ctxlang source (`std/*.ctx`) and one platform layer: `std/os/windows`, or for Linux and macOS `std/os/posix`, which they share, with `std/os/linux` or `std/os/macos` beside it. Every file of it declares its declarations in `namespace std` (§10, std's namespace). It is part of every program, with the layer of the platform it is built for, and a build program's has std/build/ too, besides ctxc's lexer and parser, which are the build program's own files (§19, rule 16). `ctxc interp` builds a program with the interpreter's layer, `std/os/interp`, instead, and the `target.ctx` of the platform it runs on; there, a `#start` fn's `argv` (§15, Entry point) is UTF-8 on every platform, where Windows' C gives the ANSI code page's bytes. Its extern fns (§18) are the operating system's and the C library's, except for a few that the runtime provides in C: panics without a position, memory for function values' records, and a thread's name, stack limit and end (`rt`), and floats as text and back (`ascii`), which a program links only if it uses them. Of std's capabilities only Windows' `os::Net` names a library (§18, Extern functions, rule 11), `ws2_32`, so a program links Winsock only if it reaches a socket; what std's other extern fns call is in the libraries every program links. Its state for the whole program is statics (§15, rule 13).
+2. Nothing of it is visible as if declared at the top level: a program names it by its path, `std::math::sqrtf`, or through a `use` (§10, `use`), so a namespace of the program's named like one of std's, a `math` of its own, hides nothing and is hidden by nothing.
 3. It allocates only through an allocator the caller passes in (§14), and does IO only through an `Io` or `Fs` the caller passes in (§15). Only `mem` and `heap` take memory from the system, through a `Mem` the caller passes in.
 4. A platform layer declares namespace `os`: what the rest of std needs from the operating system, over extern fns to the OS's own C functions and, through its capability `os::Proc`, C variables (§15, rule 12). Every layer declares the same functions and an `os::Proc`, so std's other files are the same on every platform, and each function that can fail declares the same set (§8, Errors, rule 14), `fs::Error`, `proc::Error`, `net::Error` or `stop::Error`, whichever of it its OS gives, so a program checks the same on every platform. Linux's and macOS's share `os` and differ in namespace `sys`: the C library's numbers and layouts, and the functions it names differently. What the platform is, apart from how it is reached, is namespace `target`, in each platform's `target.ctx`: `OS`, `ENV_CASE` and `is_absolute`. The interpreter's layer, `std/os/interp`, is over extern fns that only `ctxc interp` provides (`ctx_interp_*`); what it can't do (standard input, files, other programs, the network, waiting for a request to stop that only the console could make) stops the run.
 
@@ -1807,6 +1867,7 @@ Settled questions are removed, and the rest keep their numbers.
 | `io` | `Stream` (an enum: `out`, `err`); `print`, `println`, `eprint`, `eprintln` for `utf8::String`, `newline`, `put_char` (one character), `print_i64`, `print_u64`, `print_f64`, `print_f32`, `print_bool` and their `println_` forms (smaller number types widen to these), `read_line` (bytes that aren't valid UTF-8 become `?`), `write` and `read` (bytes), `flush`, `put` (bytes past the buffer, through `os::write`). `@fmt` writers onto an `Io`, to standard output (`_ = @fmt(&io, "{} files\n", n)`), and onto a `Stderr`, which `to_stderr` makes from one: `write_` and the type, and `ewrite_` and the type, for a `strlit` (`text`), `utf8::String` (`string`), `[]u8` (`bytes`, as they are), `cstr` (`cstring`), `bool`, `f32`, `f64` and each integer type, and for a hole with a spec `fmt_int`, `fmt_uint`, `fmt_f64`, `fmt_f32` and `fmt_text`. They don't fail. Standard output is buffered: it is written out before anything goes to standard error or is read from standard input, and when the program ends or panics. The buffer is io's static (§15, rule 13), since a panic flushes it too: `State`, a capability that `Io` includes, whose `out` is an `Out`, `#thread_local`: each thread has its own, written out when the thread ends, so what threads print interleaves by line, not by byte. |
 
 ```ctx
+use std::{Io, io}
 fn main { mut io: Io } {
     io::println{ &io, s = "hello" }                    // a utf8::String viewing static bytes (utf8::from_literal)
     io::println_i64{ &io, n = 42 }
@@ -1902,6 +1963,7 @@ namespace ssl {
 ### Literal conversions
 
 ```ctx
+use std::{Io, io}
 // std's utf8 has `#convert fn from_literal { s: strlit } -> !String`
 namespace regex {                                // a program's own type
     struct Regex { source: []u8 }
@@ -1925,7 +1987,7 @@ fn main { mut io: Io } {
 1. `#convert` on a fn makes it a **literal conversion**: a string literal where the type `T` of its result is expected is the fn's result for the literal (§11, Literals). Any namespace may declare one, for any `T`, so a library can give literals to a type it doesn't own.
 2. The fn has a body and no generic parameters. Its context is one read-only field of a literal type, `s: strlit`, so it takes no capability and can run while compiling. Its result is a `T` or a `!T`, where `T` isn't a `strlit`, a `[]u8` or a `[N]u8`, or a `?` of one, which a literal is without one.
 3. "Expected" is where widening applies (§11, Widening, rule 1), a const's initializer, an `if` or `match` branch next to one of type `T` (§11, Literals), and a call's `strlit` field, so `utf8::from_literal{ s = "hi" }` calls one directly, as any fn. Where a `?T` is expected, a conversion to `?T` comes before one to `T`. Only literals convert: no other value does, and conversions don't chain.
-4. A literal sees only the conversions its code could name (§10, Name lookup): those in its namespace or one around it, or in a named namespace inside one of those, as `a::b::` names it. The program's top level has no name, so std's code sees only std's conversions, and the program's sees std's and its own. Two conversions to one `T` that a literal sees are an error at it, naming both, and not before: two libraries may each declare one, and a program may call either.
+4. A literal sees only the conversions its code could name (§10, Name lookup): those in its namespace or one around it, or in a named namespace inside one of those, as `a::b::` names it. std's code sees only std's conversions (§10, std's namespace, rule 4), and the program's sees std's and its own. Two conversions to one `T` that a literal sees are an error at it, naming both, and not before: two libraries may each declare one, and a program may call either.
 5. The conversion runs once the bodies are checked, as a const's initializer does (§14), and the program holds its result. The same limits apply, and the result may hold no pointer but one into the literal's bytes. An error result is a compile error at the literal, printed as `@fmt` writes an error (§13), with each field a number or a `bool`, or `_` for any other type: `string literal: utf8::invalid{ at = 3 }`. A const whose initializer holds a converted literal is run, not folded, and an attribute can't hold one.
 
 ### Callbacks
@@ -1960,10 +2022,12 @@ fn listen { mut glfw: Glfw, window: *mut Window } {
 
 <!-- context:
 // file: tools/viewer/build.ctx
+use std::{Build, arena, build}
 ...
 // file: tools/viewer/main.ctx
 fn main {} { _ = format::Format::png }
 // file: lib/derive/derive.ctx
+use std::{arena, utf8}
 namespace derive {
     fn enum_source { mut heap: arena::Arena, name: []u8, variants: [][]u8 } -> []u8 {
         let mut b = utf8::builder{ realloc = arena::alloc, &heap }
@@ -2016,13 +2080,15 @@ fn build { mut b: Build } {
 13. `build::gen_file{ &b, exe, name, text }` gives the executable a file of ctxlang source, `NAME.ctx`, that holds `text`, as if it were in one of its directories: for modules (§10, Modules, rule 1), in its executable's root. ctxc writes it in the program's build directory (rule 11), as `gen/EXE/NAME.ctx`, never in the source tree, and errors in it name that path; the executable is compiled from ctxc's own copy of the text, so another ctxc building the same program at once can't change what it compiles. It is written only when its text changed; the other `.ctx` files in its executable's directory are removed, and the directory of an executable that generates none, once it is empty. One executable can't have two files of one name, nor on Windows names that differ only in case. The build program never sees the files it generates: they are only its executables'. A `Build` writes no file itself: the text goes to ctxc with the build's description (std/build.ctx), and ctxc writes it.
 14. `build::declarations{ &b, &fs, &mem, &heap, realloc, exe }` gives the declarations of exe's files as they are at the call: its root's, and those of the directories `add_sources` gave it before, found as rule 5 finds them, with paths as rule 8 says; never its generated files, so a generator never sees its own output. It parses them and checks nothing: a `build::Decl` is a struct, union, extern union, enum, fn, extern fn, const, type, capability or error (its `kind`), with its name, the namespaces around it (`path`, as `game::world`), its generic parameters' names, its attributes, its fields (a fn's context fields, with `mut`), each with its attributes and a struct's with its default, its variants, its types and values as text, and its file and position. A type is spelled one way (`*mut T`, `list::List(T, S)`, `&fn{ a: T } -> R`), and anything else written, an attribute's field too, is its tokens as written, with one space between two that anything came between, so a string literal, multi-line or not, keeps its text; a string, integer, character or bool literal's value is there as well. Nothing is resolved, so a name may be one the build program has yet to generate.
 15. A syntax error doesn't stop it: the declarations around it are there, and the errors are in `diags`, by file, line and column. It fails with `fs`'s errors for a directory or file it can't read, and with `alloc::out_of_memory`. Its result is in memory from `realloc`; parsing takes memory of its own, from `mem::reserve`, which it keeps for its next call.
-16. A build program has what `declarations` needs with std: std/build/'s files and ctxc's lexer and parser (ctxc/source.ctx, diag.ctx, lexer.ctx, syntax.ctx and parser.ctx) are among std's files (§17) in it, and in no other program. Any program whose entry is `fn build` (rule 2) is one, however ctxc builds it: `ctxc run build.ctx` runs one as a program of its own, whose graph goes to standard output and whose paths are from the working directory. So `declarations` is in std's `build`, and a namespace of the program's named like one of ctxc's (`parser`, `syntax`, `lexer`, `tok`, `source`, `diag`) shadows it (§10, rule 4).
+16. A build program has what `declarations` needs: std/build/'s files are among std's files (§17) in it, and ctxc's lexer and parser (ctxc/source.ctx, diag.ctx, lexer.ctx, syntax.ctx and parser.ctx) are files of it, at its top level, as they are in the compiler; no other program has them. Any program whose entry is `fn build` (rule 2) is one, however ctxc builds it: `ctxc run build.ctx` runs one as a program of its own, whose graph goes to standard output and whose paths are from the working directory. So `declarations` is `std::build::declarations`, whose code finds `syntax::` by lookup going outward to the top level (§10, Name lookup, rule 3). A namespace of the program's named like one of ctxc's (`parser`, `syntax`, `lexer`, `tok`, `source`, `diag`) joins it (§10, rule 4), and a name it declares that ctxc's has is an error that names ctxc's file.
 17. `build::deny_unchecked{ &b, exe, except }` makes the unchecked operations (§13) errors in the executable's files, those of directories added after the call too, but for the files under each directory of `except`, a `[][]u8`, at any depth. `except = []` denies them in every file. Each directory is named as `add_sources` names one (rule 8) and must hold at least one of the executable's files: one that holds none, misspelt or since removed, stops the build, which names it, so the list never excepts more than a reader of it sees. A file the build program generates (rule 13) is under no directory of the program's, so it is always denied: unchecked code is written in a directory, where review finds it, and generated code calls it. std's files are never denied. With several calls for one executable, a file is excepted if any of them excepts it. An executable without a call may use the operations anywhere, as every program did before there was one; the build program's own files (rule 12) are no executable's, and are never denied.
 
 <!-- context:
 // file: build.ctx
+use std::{Build, Fs, Mem, arena, build, mem}
 ...
 // file: tools/describe.ctx
+use std::{arena, build, utf8}
 namespace describe {
     fn generate { mut heap: arena::Arena, decls: []build::Decl } -> []u8 {
         let mut b = utf8::builder{ realloc = arena::alloc, &heap }
@@ -2060,6 +2126,7 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } {
 ## 20. Tests
 
 <!-- context:
+use std::Test
 namespace cfg {
     struct Entry { key: []u8, value: u32 }
     error no_equals{ at: usize }
@@ -2154,6 +2221,7 @@ tests: 3 run, 1 passed, 2 failed, 0 skipped, 0 not selected, 2 checks
 12. **A test's own directory.** `test::dir{ &t }` (§17, `test`) is the directory of the source file that the running test's `#test` fn is in, a `[]u8`: where a test finds a file kept beside it, wherever `ctxc test` was run from.
 
     <!-- context:
+    use std::{Fs, Mem, Test, alloc, arena, fs, mem, test, utf8}
     #test
     fn reads_rows { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
@@ -2178,6 +2246,7 @@ tests: 3 run, 1 passed, 2 failed, 0 skipped, 0 not selected, 2 checks
 13. **Arguments for the tests.** `ctxc test PATH [OPTION...] [FILTER...] -- ARGS...` gives ARGS to every test, which reads them with `test::args{ &t }` (§17, `test`): a `[][]u8`, as `main`'s `args` (§15, Entry point). They are for what a run names and the source can't know, as where a game is installed:
 
     ```ctx
+use std::{Fs, Mem, Test, alloc, arena, fs, mem, test, utf8}
     #test
     fn the_install_has_its_key_file { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let args = test::args{ &t }
@@ -2239,7 +2308,7 @@ check: 2 errors; not checked until the program has no other error: the order of 
 
 1. `ctxc check PATH` checks the program at PATH and reports its errors, and builds nothing: the front end runs, and neither the C backend nor a C compiler. PATH is what `ctxc run` takes (§19, rule 10): a `.ctx` file, or a directory with or without a `build.ctx`. The exit code is 0 for a program without errors, 1 for one with an error or one that can't be read, and 2 for a command that isn't `ctxc check PATH`.
 2. **A diagnostic** is a line on standard error, `PATH:LINE:COL: error: MESSAGE`, the same from every command: PATH as the file was named to the compiler, which for a directory is from the working directory; LINE and COL from 1, COL counted in characters. An error about the whole program, as a missing `main`, is at `1:1` of its first file. Some have notes under them (rule 8), and `--json` writes the same as JSON (rule 9).
-3. **With a build program,** it is compiled and run first, as `ctxc run` does it, since only running it says which executables there are and of which files (§19): this is the one thing `check` builds, and it is built again only when build.ctx or a file it is made of changes. Then **every** executable it describes is checked, where `run` and `exe` stop at the first that has an error: each with the files generated for it, which are written to the build directory as for `run` so that an error in one names a file to open (§19, rule 13), and with the unchecked operations denied where its build program denies them (§13). An error in a file that several executables share is reported once. An error in the build program itself is all that is reported: nothing says what the executables are. Without a `build.ctx`, `check` writes no file and makes no directory.
+3. **With a build program,** it is checked first, as a program of its own, so that `--fix` fixes its files too; then it is compiled and run, as `ctxc run` does it, since only running it says which executables there are and of which files (§19): this is the one thing `check` builds, and it is built again only when build.ctx or a file it is made of changes. Then **every** executable it describes is checked, where `run` and `exe` stop at the first that has an error: each with the files generated for it, which are written to the build directory as for `run` so that an error in one names a file to open (§19, rule 13), and with the unchecked operations denied where its build program denies them (§13). An error in a file that several executables share is reported once. An error in the build program itself is all that is reported: nothing says what the executables are, and it isn't run. Without a `build.ctx`, `check` writes no file and makes no directory.
 4. **As `run` and as `test` build it.** `check` reports what `ctxc run` and `ctxc test` (§20) would each report, in one pass: a `#test` fn is checked in every build, and for `check` so is what only a test build has, the `#test_main` fn as the entry point and the writing of the error a test returns. A program with `#test` fns and no `main` is a program to test, and has no error for that; one with neither has `no `fn main` entry point`.
 5. **Every error.** The compiler doesn't stop at an error, in any command. A file that doesn't parse is parsed on from its next statement or declaration, and the other files are checked with what it declares; every declaration is checked, and every function's body, to its end. `run`, `exe` and `test` show the first 100 and then say so, `ctxc: more than 100 errors: these are the first 100, and `ctxc check` reports every one`; `check` shows every one. The errors come in the order the compiler finds them: syntax errors first, file by file, then declarations, then bodies, then what is checked over whole functions. What is held back, so that one mistake isn't reported several times over or as something it is not:
     - **What follows from another error** isn't reported: an expression whose type couldn't be found is used without further errors, the same error at the same place is reported once, and rule 7's causes have one error each.
@@ -2310,7 +2379,7 @@ check: 2 errors; not checked until the program has no other error: the order of 
     ```
 
     - **An edit** has `file`, `line`, `column`, `end_line` and `end_column`, as a diagnostic's, and `text`: what is from the start up to the end becomes `text`. Start and end equal is an insertion there, and an empty `text` a deletion. The edits of one fix go together, none without the others, and their places are in the file as it was checked.
-    - **A fix is safe** (`"safe":true`) if it is what the message says to write and writing it decides nothing that the message leaves open. These are: a pun that names no field, where one field can be meant (`m = &movie`); `_ = ` before a call's result or an `iferr`'s value that is unused; `@as(T, X)` for a const computed by running code where another integer type is wanted; `..` at the end of a call that lacks fields which locals of those names and types supply (§3, rule 7), and of a literal that lacks only fields with defaults (§7); the element of a pointer, `(q + i).*` (§12, Pointers); `@clamp`'s two literal bounds the other way round; no braces after an enum value, a variant without a payload or an error without one; the variant alone after `is`; `&` before the optional of an `if let &x`; `.*` after the pointer a `match` goes through; no `&` before a pointer that is what a `mut` field takes (rule 7); a `,` between fields written without one (rule 7); `{} ` for a function without its context; no braces after a capability without fields; for a `for`, `0..n` for a number or for `range(n)`, `lo..hi` for `range(lo, hi)`, `lo..hi + 1` for `lo..=hi`, and no `&` before a range's name; and each form of another language of rule 7 but a call or a literal with parentheses and an enum without its type: `not`, `and`, `or`, `x = x + n` (with parentheses around an operand that has an operator), `x = x + 1`, `@as(T, x)`, the `if`, `.`, `.*`, braces for a function's fields, `let mut`, `while true`, `s.len`, `x = 1` for `x: 1`, `::` for `.`, and `u8`, `f64`, `bool` and `usize` for `byte`, `double`, `boolean` and `size_t`.
+    - **A fix is safe** (`"safe":true`) if it is what the message says to write and writing it decides nothing that the message leaves open. These are: a pun that names no field, where one field can be meant (`m = &movie`); `_ = ` before a call's result or an `iferr`'s value that is unused; `@as(T, X)` for a const computed by running code where another integer type is wanted; `..` at the end of a call that lacks fields which locals of those names and types supply (§3, rule 7), and of a literal that lacks only fields with defaults (§7); the element of a pointer, `(q + i).*` (§12, Pointers); `@clamp`'s two literal bounds the other way round; no braces after an enum value, a variant without a payload or an error without one; the variant alone after `is`; `&` before the optional of an `if let &x`; `.*` after the pointer a `match` goes through; no `&` before a pointer that is what a `mut` field takes (rule 7); a `,` between fields written without one (rule 7); `{} ` for a function without its context; no braces after a capability without fields; for a `for`, `0..n` for a number or for `range(n)`, `lo..hi` for `range(lo, hi)`, `lo..hi + 1` for `lo..=hi`, and no `&` before a range's name; the `use` of std's names a file writes alone without one (§10, std's namespace, rule 5), all of the file's in one edit, unless a namespace the file declares into has the name too; and each form of another language of rule 7 but a call or a literal with parentheses and an enum without its type: `not`, `and`, `or`, `x = x + n` (with parentheses around an operand that has an operator), `x = x + 1`, `@as(T, x)`, the `if`, `.`, `.*`, braces for a function's fields, `let mut`, `while true`, `s.len`, `x = 1` for `x: 1`, `::` for `.`, and `u8`, `f64`, `bool` and `usize` for `byte`, `double`, `boolean` and `size_t`.
     - **A suggestion** (`"safe":false`) is one of several ways to go on, each a fix of its own in `fixes`, or a guess: the two places for the parentheses of a handler beside a comparison (§11, Expressions, rule 7); each field a pun could name, where there are several; either operand converted to the other's type, for operands of two types; `for x at i` for `for i, x`, which takes the first name for the index; another name for a keyword used as one, which every use needs too; the braces of a call or a literal written with parentheses, which take the arguments for the fields in their order; for an enum without its type, `: u8` or a union; and for `string`, `str`, `String`, `int`, `uint`, `long`, `short`, `char` and `float`, the ctxlang type of the size most like it. A person or a model picks; `--fix` applies none.
     - Most errors have neither: what would mend them isn't known from the error. `"fixes":[]`.
 13. **`ctxc check --fix PATH`** applies the safe fixes to the files and checks again, until a check finds none to apply, or ten checks are done; then it reports what the last check found, as `check` does, and exits with 0 only if that is nothing.

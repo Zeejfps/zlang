@@ -1,6 +1,8 @@
 // A `#write` fn of the program's to an io::Stderr writes its type, alone and inside
 // another value, and replaces std's for a type std writes too.
 
+use std::io
+
 struct Point { x: i32, y: i32 }
 struct Empty {}
 struct Line { a: Point, b: Point, tag: Tag }

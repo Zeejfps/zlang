@@ -1,4 +1,7 @@
 // Shared pieces of the Box3D trial: terrain heights, timing, reporting.
+
+use std::{Clock, Io, alloc, clock, heap, math as libm}
+
 namespace trial {
     // The worldspace's height range: 16-bit heights over 500 m, 7.6 mm a step.
     const MIN_Z: f32 = -100.0
@@ -15,7 +18,7 @@ namespace trial {
 
     // Rolling hills, continuous across cells: a function of the world position in meters.
     fn hills_z { x: f32, y: f32 } -> f32 {
-        return 20.0 + 4.0 * math::sinf{ x = x * 0.045 } * math::cosf{ x = y * 0.038 } + 1.5 * math::sinf{ x = (x + y) * 0.11 }
+        return 20.0 + 4.0 * libm::sinf{ x = x * 0.045 } * libm::cosf{ x = y * 0.038 } + 1.5 * libm::sinf{ x = (x + y) * 0.11 }
     }
 
     union Terrain { flat{ z: f32 }, hills }
@@ -74,7 +77,7 @@ namespace trial {
         }
         return x
     }
-    fn hash_f32 { h: u64, v: f32 } -> u64 { return hash_word{ h, w = math::f32_to_bits{ x = v } } }
+    fn hash_f32 { h: u64, v: f32 } -> u64 { return hash_word{ h, w = libm::f32_to_bits{ x = v } } }
     fn hash_state { h: u64, s: phys::BodyState } -> u64 {
         let mut x = hash_word{ h, w = @trunc(u32, s.pos.cx) }
         x = hash_word{ h = x, w = @trunc(u32, s.pos.cy) }

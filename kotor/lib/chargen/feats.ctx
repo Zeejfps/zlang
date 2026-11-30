@@ -1,6 +1,9 @@
 // The feats step (ftchrgen): the level-1 feat pick (docs/re/chargen.md H). The list is the
 // original's rows of icon cells, one row per prereqfeat chain (feat_cells.ctx): the granted feats
 // framed green at half strength, the picks framed green, the others' icons faint.
+
+use std::Fs
+
 namespace chargen {
     // Row states.
     const FS_SELECTABLE: u8 = 0

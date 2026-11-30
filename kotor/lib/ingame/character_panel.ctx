@@ -10,6 +10,9 @@
 // way) mouse button, as the original's repeat button does. The effect icons next to the
 // alignment bar are the creature's ICON effects. The Scripts button opens the AI style panel
 // (scriptselect_panel.ctx) for the character shown.
+
+use std::{slice, utf8}
+
 namespace character_panel {
     // BTN_3DCHAR repeats every 0.1 s, the first time 0.1 s after the press, and each step turns
     // the model 10 degrees (CSWGuiCharacter ctor 0x006b0e40, RotateModelLeft / Right).

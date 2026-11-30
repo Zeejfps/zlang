@@ -1,4 +1,7 @@
 // The log's line and the Date field's text, and the content types.
+
+use std::{Test, arena, net, slice, utf8}
+
 namespace access_tests {
     fn check_line { mut t: Test, line: access::Line, want: []u8 } {
         let mut buf: [16384]u8
@@ -34,7 +37,7 @@ namespace access_tests {
             unix_ns = 0, peer = "127.0.0.1:1", method = "HEAD", target = "/", version = 10,
             status = 200, bytes = 0, took_ns = 999, failure,
         }
-        check_line{ &t, line, want = "1970-01-01T00:00:00.000Z 127.0.0.1:1 \"HEAD / HTTP/1.0\" 200 0 0.000ms failed: net::reset" }
+        check_line{ &t, line, want = "1970-01-01T00:00:00.000Z 127.0.0.1:1 \"HEAD / HTTP/1.0\" 200 0 0.000ms failed: std::net::reset" }
     }
 
     #test

@@ -31,6 +31,9 @@
 // for the light scene, one for the creature that set_appearance resets. The models are in `models`
 // and the textures in `mats`, the caller's caches, which must outlive the preview; so must the two
 // tables. `free` gives back the GPU meshes; the arenas are `buf`, the caller's.
+
+use std::{Fs, alloc, arena}
+
 namespace preview3d {
     error no_appearance
     error no_body

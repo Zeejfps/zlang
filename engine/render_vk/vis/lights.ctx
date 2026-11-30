@@ -9,6 +9,9 @@
 // (light_grid_ms). A compute build becomes worth it when lights number in the thousands.
 // The frame slot's host buffer holds the lights, the cells' ranges and the indices; the
 // `lights` pass copies them into the device-local tables (bindings 28, 29, 30).
+
+use std::{alloc, heap, math as libm, slice}
+
 namespace rvk {
     const VIS_MAX_LIGHTS: u32 = 1024
     const GRID_X: u32 = 32
@@ -93,8 +96,8 @@ namespace rvk {
         let p: [3]f32 = [c.x - level.origin.x, c.y - level.origin.y, c.z - level.origin.z]
         let mut out = CellBox{ lo = [0, 0, 0], hi = [0, 0, 0] }
         for k in 0..3 {
-            let lo = math::floorf{ x = (p[k] - r) / level.size }
-            let hi = math::floorf{ x = (p[k] + r) / level.size }
+            let lo = libm::floorf{ x = (p[k] - r) / level.size }
+            let hi = libm::floorf{ x = (p[k] + r) / level.size }
             if hi < 0.0 or lo >= @as(f32, dims[k]) { return null }
             out.lo[k] = @as(u32, @max(lo, 0.0))
             out.hi[k] = @as(u32, @min(hi, @as(f32, dims[k] - 1)))

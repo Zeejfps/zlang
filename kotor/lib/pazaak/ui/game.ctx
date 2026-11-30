@@ -1,4 +1,7 @@
 // The game screen of a pazaak session, and the per-frame update (screens.ctx has the rest).
+
+use std::{Fs, list}
+
 namespace pazaak {
     // Closes the setup and opens the table with the deck the player chose.
     fn start_game { mut s: Session, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device } -> ! {

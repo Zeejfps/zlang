@@ -1,4 +1,6 @@
 
+use std::{Io, c, io, utf8}
+
 #pure
 extern fn strlen { s: cstr } -> usize
 #pure

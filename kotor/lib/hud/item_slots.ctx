@@ -1,6 +1,9 @@
 // The items the HUD offers: the picture of an item, and the target block's item slot, which lists the
 // party's grenades against a hostile creature (docs/re/gui.md "Action menus": the builder at
 // 0x006198e0 walks the party inventory and keeps the items whose base item has ItemType 6).
+
+use std::{ascii, list, slice}
+
 namespace hud {
     const TYPE_GRENADE: i32 = 6
 

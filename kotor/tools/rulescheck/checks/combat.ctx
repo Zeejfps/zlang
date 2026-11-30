@@ -16,6 +16,9 @@
 // (c) every UTC of the install as an attacker against a medium-armour dummy: attack counts, attack
 //     modifier, defense and an unarmed attack in plausible ranges.
 // A clean run prints a few summary lines and nothing per success.
+
+use std::{Fs, Io, alloc, arena, heap}
+
 namespace check {
     const CB_ATTACKER: u32 = 0x7f000a01
     const CB_WEARER: u32 = 0x7f000a02          // the creature a test shield is applied to

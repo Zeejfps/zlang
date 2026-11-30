@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct Inner { tag: ?i64 }
 struct Node { kids: ?[]i32, inner: Inner }
 fn tag { o: ?Node } -> i64 {

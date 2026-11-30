@@ -25,6 +25,8 @@
 // It prints a line for each copy that fails, then `done N` with the number of copies. With -v it
 // names each copy on stderr before parsing it, so the last one named is the one that crashed.
 
+use std::{Io, alloc, arena, io, list, slice, utf8}
+
 namespace recover {
     struct Symbol { kind: u8, path: []u8, span: source::Span, braced: bool }
 
@@ -208,6 +210,7 @@ namespace recover {
                 fault{ name, fields } => { kind = 'r'; n = name; braced = fields != null }
                 opaque{ name } => { kind = 'o'; n = name; braced = false }
                 expose => {}
+                using => {}
             }
             if kind != 0 {
                 let mut b = utf8::builder{ realloc = arena::alloc, &heap }
@@ -285,6 +288,15 @@ namespace recover {
                 names{ &c, xs = tparams, lo = a, hi = b }
             }
             expose{ at } => { within{ &c, span = at, lo = a, hi = b } }
+            using{ base, entries, group } => {
+                names{ &c, xs = base, lo = a, hi = b }
+                if let g = group { within{ &c, span = g, lo = a, hi = b } }
+                for e in entries {
+                    within{ &c, span = e.span, lo = a, hi = b }
+                    names{ &c, xs = e.path, lo = e.span.start, hi = e.span.end }
+                    if let n = e.alias { name{ &c, n, lo = e.span.start, hi = e.span.end } }
+                }
+            }
             record{ name = n, tparams, fields } => {
                 name{ &c, n, lo = a, hi = b }
                 names{ &c, xs = tparams, lo = a, hi = b }

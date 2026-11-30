@@ -1,3 +1,5 @@
+use std::{Io, io}
+
 // café ☃
 fn main { mut io: Io } { /* é
  */ io::println_i64{ &io, n = 1 } }

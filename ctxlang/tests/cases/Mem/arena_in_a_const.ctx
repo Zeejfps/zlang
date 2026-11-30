@@ -1,5 +1,7 @@
 // arena::alloc's call into the runtime runs while compiling too.
 
+use std::{Io, arena, io, list}
+
 fn squares {} -> [3]i32 {
     let mut mem: [64]u8
     let mut heap = arena::new{ buf = mem[..] }

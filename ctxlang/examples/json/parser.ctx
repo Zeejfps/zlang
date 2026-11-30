@@ -8,6 +8,8 @@
 // Everything else, and every string with an escape, is allocated from heap and never freed:
 // parse into an arena.
 
+use std::{alloc, ascii, list, slice, utf8}
+
 namespace parser {
     union Problem {
         not_utf8,

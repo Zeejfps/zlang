@@ -1,6 +1,8 @@
 // A result may point into the literal's bytes, which are static data: a []u8 or a *u8,
 // followed by the hidden zero.
 
+use std::{Io, io}
+
 namespace cstr {
     struct C { p: *u8, n: usize }
     #pure

@@ -17,6 +17,9 @@
 //
 // Units: everything here is logical units; the host picks the surface's pixels and the scale (the
 // monitor's times this program's zoom, `get_zoom`). Every control is a stock widget.
+
+use std::slice
+
 namespace tasks {
     const MAX_TASKS: usize = 200
     const TITLE_ROOM: usize = 120

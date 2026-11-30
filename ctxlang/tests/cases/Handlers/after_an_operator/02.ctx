@@ -1,5 +1,7 @@
 // One error each: the handler's left side isn't checked as it stands.
 
+use std::Io
+
 error bad
 fn f { n: i32 } -> !?i32 {
     if n == 0 { return null }

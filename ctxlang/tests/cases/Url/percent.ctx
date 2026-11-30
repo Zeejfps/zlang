@@ -3,6 +3,8 @@
 // but RFC 3986's unreserved ones, with upper-case digits, and what it writes decodes back to
 // what it was given. default_port and is_scheme match a scheme without case.
 
+use std::{Io, slice, url}
+
 fn decode { mut io: Io, text: []u8 } {
     let mut buf: [64]u8
     let n = url::decode_percent{ text, into = buf[..text.len] } iferr err{ error } {
@@ -68,11 +70,11 @@ fn main { mut io: Io } {
 //| decode "%E2%82%AC" = "\xe2\x82\xac" (3 bytes)
 //| decode "%25%2525" = "%%25" (4 bytes)
 //| decode "" = "" (0 bytes)
-//| decode "100%" -> url::bad_url{ at = 3 }
-//| decode "%4" -> url::bad_url{ at = 0 }
-//| decode "%g1" -> url::bad_url{ at = 0 }
-//| decode "%1g" -> url::bad_url{ at = 0 }
-//| decode "ok%41%" -> url::bad_url{ at = 5 }
+//| decode "100%" -> std::url::bad_url{ at = 3 }
+//| decode "%4" -> std::url::bad_url{ at = 0 }
+//| decode "%g1" -> std::url::bad_url{ at = 0 }
+//| decode "%1g" -> std::url::bad_url{ at = 0 }
+//| decode "ok%41%" -> std::url::bad_url{ at = 5 }
 //| encode "AZaz09-._~" = "AZaz09-._~"
 //| encode "a b&c=d/e?f#g" = "a%20b%26c%3Dd%2Fe%3Ff%23g"
 //| encode "%" = "%25"

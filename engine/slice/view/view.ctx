@@ -5,6 +5,9 @@
 //   let mut assets = try view::load_assets{ &r, world = w, land, heap = &h }
 //   per frame: let frame = try view::build_frame{ world = w, assets, land, alpha, look, size, scratch = &frame_arena }
 //              try render::draw_frame{ &r, frame }; arena::reset{ &frame_arena }
+
+use std::{arena, list, math as libm}
+
 namespace view {
     // Mouse motion not yet consumed by a tick, so looking around is smooth at any frame rate.
     // Radians, added to the player's yaw (from +X towards +Y) and pitch (up).
@@ -122,7 +125,7 @@ namespace view {
     fn decode_channel { x: f32 } -> f32 {
         let c = math::clamp{ x, lo = 0.0, hi = 1.0 }
         if c <= 0.04045 { return c / 12.92 }
-        return math::powf{ x = (c + 0.055) / 1.055, y = 2.4 }
+        return libm::powf{ x = (c + 0.055) / 1.055, y = 2.4 }
     }
 
     // ---- entities
@@ -156,7 +159,7 @@ namespace view {
         let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { return 0.0 }
         if def.kind != game::DefKind::npc or def.dialogue == data::NONE { return 0.0 }
         let d = world::delta_pos{ a = viewer, b = pos }
-        let dist = math::sqrtf{ x = d.x * d.x + d.y * d.y }
+        let dist = libm::sqrtf{ x = d.x * d.x + d.y * d.y }
         if dist >= FACE_FAR or dist < 0.01 { return 0.0 }
         let k = math::clamp{ x = (FACE_FAR - dist) / (FACE_FAR - FACE_NEAR), lo = 0.0, hi = 1.0 }
         return k * k * (3.0 - 2.0 * k)
@@ -175,14 +178,14 @@ namespace view {
         let up = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }
         if dm.face == null {
             let d = world::delta_pos{ a = viewer, b = pos }
-            let toward = math::quat::from_axis_angle{ axis = up, angle = math::atan2f{ y = d.y, x = d.x } }
+            let toward = math::quat::from_axis_angle{ axis = up, angle = libm::atan2f{ y = d.y, x = d.x } }
             let body = math::quat::normalize{ q = math::quat::slerp{ a = rot, b = toward, t } }
             return Pose{ body, head = body }
         }
         // The viewer's bearing from the head's pivot, in the body's frame.
         let pivot = world::offset_pos{ p = pos, d = math::quat::rotate{ q = rot, v = dm.pivot } }
         let local = math::quat::rotate{ q = math::quat::conjugate{ q = rot }, v = world::delta_pos{ a = viewer, b = pivot } }
-        let bearing = math::atan2f{ y = local.y, x = local.x }
+        let bearing = libm::atan2f{ y = local.y, x = local.x }
         let turn = bearing * t * t
         let head = math::clamp{ x = bearing * @min(2.0 * t, 1.0) - turn, lo = -dm.face_limit, hi = dm.face_limit }
         let body = math::quat::normalize{ q = math::quat::mul{ a = rot, b = math::quat::from_axis_angle{ axis = up, angle = turn } } }
@@ -244,9 +247,9 @@ namespace view {
         if not def.has_light or def.light.color.x < 1.5 * def.light.color.z { return 1.0 }
         let phase = @as(f32, @trunc(u32, (@as(u64, id) *% 0x9E3779B97F4A7C15) >> 40) & 0xFFFF) / 65536.0 * math::TAU
         let s = (@as(f32, tick % 36000) + alpha) / 36000.0 * math::TAU
-        let a = math::sinf{ x = s * 780.0 + phase }
-        let b = math::sinf{ x = s * 1740.0 + phase * 2.0 + 1.3 }
-        let c = math::sinf{ x = s * 3180.0 + phase * 3.0 + 4.1 }
+        let a = libm::sinf{ x = s * 780.0 + phase }
+        let b = libm::sinf{ x = s * 1740.0 + phase * 2.0 + 1.3 }
+        let c = libm::sinf{ x = s * 3180.0 + phase * 3.0 + 4.1 }
         return 1.0 + 0.07 * a + 0.05 * b + 0.03 * c
     }
 
@@ -282,7 +285,7 @@ namespace view {
         // The walk: 0 standing, 1 at walking speed (more running).
         let mut walk: f32 = 0.0
         if data::get_row{ table = world.now.movers, id = world.player } is some{ value = m } {
-            let v = math::sqrtf{ x = m.velocity.x * m.velocity.x + m.velocity.y * m.velocity.y }
+            let v = libm::sqrtf{ x = m.velocity.x * m.velocity.x + m.velocity.y * m.velocity.y }
             walk = math::clamp{ x = v / world.defs.player.walk_speed, lo = 0.0, hi = 1.6 }
         }
         // The mesh hangs from its socket (a model's socket node; parts: CARRY_HEIGHT up its axis).
@@ -323,18 +326,18 @@ namespace view {
     // yaw), at `scale`, hanging from its `socket`. Walking (0..1.6) moves the handle sideways and
     // up (amplitudes in proportion to its reach) and swings the mesh about the view's axis.
     fn find_carry_pose { eye: View, tick: u64, alpha: f32, walk: f32, socket: math::Vec3, hand: math::Vec3, scale: f32 } -> CarryPose {
-        let forward = math::Vec3{ x = math::cosf{ x = eye.yaw }, y = math::sinf{ x = eye.yaw }, z = 0.0 }
+        let forward = math::Vec3{ x = libm::cosf{ x = eye.yaw }, y = libm::sinf{ x = eye.yaw }, z = 0.0 }
         let right = math::Vec3{ x = forward.y, y = -forward.x, z = 0.0 }
         // 1.9 steps a second: whole cycles in 36000 ticks.
         let phase = (@as(f32, tick % 36000) + alpha) / 36000.0 * math::TAU * 1140.0
         let reach = hand.y
-        let side = hand.x + 0.018 * reach * walk * math::sinf{ x = phase }
-        let lift = -hand.z + 0.011 * reach * walk * math::sinf{ x = 2.0 * phase }
+        let side = hand.x + 0.018 * reach * walk * libm::sinf{ x = phase }
+        let lift = -hand.z + 0.011 * reach * walk * libm::sinf{ x = 2.0 * phase }
         let d = math::vec3::add{ a = math::vec3::scale{ v = right, s = side }, b = math::vec3::scale{ v = forward, s = reach } }
         // The handle, where the hand holds it; the mesh swings below it about the view's axis.
         let handle = world::offset_pos{ p = eye.pos, d = math::Vec3{ x = d.x, y = d.y, z = lift } }
         let yaw = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = eye.yaw }
-        let swing = math::quat::from_axis_angle{ axis = forward, angle = 0.16 * walk * math::sinf{ x = phase + 0.6 } }
+        let swing = math::quat::from_axis_angle{ axis = forward, angle = 0.16 * walk * libm::sinf{ x = phase + 0.6 } }
         let rot = math::quat::mul{ a = swing, b = yaw }
         return CarryPose{ pos = world::offset_pos{ p = handle, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = socket, s = -scale } } }, rot }
     }

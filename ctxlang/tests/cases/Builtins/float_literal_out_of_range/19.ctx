@@ -1,6 +1,8 @@
 // §11, Literals, rule 2: a float literal that would round to an infinity in its type is
 // an error, however it takes the type; `@as` gives the infinity.
 
+use std::{Io, math}
+
 fn main { mut io: Io } {
     let a: f32 = math::INF_F32
     let b: f32 = -math::INF_F32

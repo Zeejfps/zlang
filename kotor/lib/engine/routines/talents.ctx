@@ -12,6 +12,9 @@
 // (0x005a5d70). Using a talent queues an action for the fight code: a combat feat is an
 // attack_object (params: 0 target, 1 passive, 2 the feat), a power or item ability a cast_spell
 // (params: 0 spell, 1 target, 2 location, 3 cheat, 4 instant, 5 feat talent, 6 item).
+
+use std::{arena, list}
+
 namespace rt_talent {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
         match routine {

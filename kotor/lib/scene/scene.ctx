@@ -5,6 +5,9 @@
 //   let mut sc = try scene::make{ arena = &scene_arena, heap = &h, scratch }
 //   try scene::load_area{ &sc, w, &dev }
 //   each frame: scene::sync{ &sc, w, &dev, dt }; scene::draw{ &sc, w, &frame, view }
+
+use std::{alloc, arena, ascii, heap, list, map, slice}
+
 namespace scene {
     // A model that didn't upload (its meshes or textures failed on the device); the payload-free
     // error keeps callers that name models from local buffers free of the escape check.

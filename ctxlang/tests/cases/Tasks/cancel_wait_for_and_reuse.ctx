@@ -2,6 +2,8 @@
 // slot, sleeps its time without a stale cancel; a group's first error cancels the rest; a
 // task added to a cancelling group starts cancelled.
 
+use std::{Io, Threads, io, task, thread}
+
 fn nap { mut threads: Threads, ns: u64 } -> !u64 {
     thread::sleep{ &threads, nanoseconds = ns }
     try task::check_cancelled{ &threads }

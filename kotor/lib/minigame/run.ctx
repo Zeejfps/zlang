@@ -5,6 +5,9 @@
 //
 //   let run = try mg::make_run(heap::Heap){ realloc = heap::alloc, heap = &h, area, layout, lookup }
 //   each frame: run.input = ...; mg::step_run{ run, dt }; then take_event / take_request
+
+use std::{alloc, math as libm, slice}
+
 namespace mg {
     // Minigame objects are named to scripts by ids no world object can have (the world's count up
     // from 1 and its characters down from 0x7FFFFFFF).
@@ -393,7 +396,7 @@ namespace mg {
         if not inertia or lateral <= 0.0 { return [x + movement * u * dt, movement * u] }
         let k = lateral / movement
         let target = movement * u
-        let e = math::expf{ x = -k * dt }
+        let e = libm::expf{ x = -k * dt }
         let nv = target + (v - target) * e
         let nx = x + target * dt + (v - target) / k * (1.0 - e)
         return [nx, nv]

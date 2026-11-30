@@ -5,6 +5,9 @@
 // conversation (talked to), and visits them nearest first. Module doors and transition triggers are
 // left alone, so the tour stays in its module; containers are, because their loot panel waits for a
 // person. A stop that takes too long is dropped, like a route stop the bot cannot reach.
+
+use std::list
+
 namespace bot {
     const TOUR_MAX: usize = 96
     const TOUR_PATIENCE: u32 = 150                  // decisions on one stop before it is dropped (50 s of world time)

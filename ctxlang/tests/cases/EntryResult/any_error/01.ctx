@@ -1,5 +1,7 @@
 // A main whose set is every error of the program: one that calls through a function type.
 
+use std::Args
+
 error first{ n: i32 }
 error second{ s: []u8 }
 fn a {} -> ! { return first{ n = 1 } }

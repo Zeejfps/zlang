@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 #pure
 extern fn qsort { base: *mut u8, n: usize, size: usize, cmp: extern fn{ a: *u8, b: *u8 } -> i32 }
 

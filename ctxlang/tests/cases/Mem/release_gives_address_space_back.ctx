@@ -3,6 +3,8 @@
 // on Windows and on x86-64 Linux, so that without the release the reservations would fail
 // halfway (on Windows the 127th did). An arena over each touches a MiB of it, which reads zero.
 
+use std::{Io, Mem, arena, io, mem, slice}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
     let mut sum: u64 = 0
     for i in 0..256 {

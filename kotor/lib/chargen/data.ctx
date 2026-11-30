@@ -1,5 +1,8 @@
 // The 2DAs character generation reads beyond what lib/rules keeps: the classes' recommended
 // ability scores, the portraits and the appearance and head tables behind them.
+
+use std::{Fs, alloc, heap}
+
 namespace chargen {
     error table_missing{ name: resref::ResRef }
 

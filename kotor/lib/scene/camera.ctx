@@ -3,6 +3,9 @@
 // distance easing back to the style's after collisions, looking at the leader with a fixed pitch.
 // In combat mode the same struct is the combat camera (2.4): row 8, rigid, looking along its yaw.
 // Free look (2.5) and the shake (2.6) are here too.
+
+use std::{list, math as libm}
+
 namespace cam {
     struct Style { distance: f32, pitch: f32, height: f32, fov: f32 }
 
@@ -96,7 +99,7 @@ namespace cam {
         let dx = goal.position.x - o.position.x
         let dy = goal.position.y - o.position.y
         if dx * dx + dy * dy < 0.000001 { return }
-        c.yaw = math::atan2f{ y = -dx, x = dy }
+        c.yaw = libm::atan2f{ y = -dx, x = dy }
         c.rate = 0.0
         c.turn_to = obj::INVALID
     }
@@ -145,7 +148,7 @@ namespace cam {
             return
         }
         let r = c.shake_left
-        let a = math::sinf{ x = 2.0 * math::PI * r / 30.0 } * (1.0 + math::cosf{ x = 2.0 * math::PI * r / c.shake_total }) * 20.0 * math::PI / 180.0
+        let a = libm::sinf{ x = 2.0 * math::PI * r / 30.0 } * (1.0 + libm::cosf{ x = 2.0 * math::PI * r / c.shake_total }) * 20.0 * math::PI / 180.0
         c.seed = c.seed *% 1664525 +% 1013904223
         if (c.seed >> 16) & 1 != 0 { c.shake_yaw = -a }
         c.seed = c.seed *% 1664525 +% 1013904223
@@ -154,7 +157,7 @@ namespace cam {
     }
 
     fn forward { yaw: f32 } -> math::Vec3 {
-        return math::Vec3{ x = -math::sinf{ x = yaw }, y = math::cosf{ x = yaw }, z = 0.0 }
+        return math::Vec3{ x = -libm::sinf{ x = yaw }, y = libm::cosf{ x = yaw }, z = 0.0 }
     }
 
     // One step of the rotate keys' rate integrator (CRateIntegratorDecel): with input the rate moves toward
@@ -181,7 +184,7 @@ namespace cam {
         let look = math::Vec3{ x = o.position.x, y = o.position.y, z = o.position.z + look_height }
         if not c.started {
             // SnapBehindTarget: the yaw from the target's facing.
-            c.yaw = math::atan2f{ y = -o.orientation.x, x = o.orientation.y }
+            c.yaw = libm::atan2f{ y = -o.orientation.x, x = o.orientation.y }
             c.h = c.style.distance
             c.started = true
         }
@@ -193,7 +196,7 @@ namespace cam {
         // move resets it), within the area's FL_LOOKDOWN and FL_LOOKUP. The chase camera starts again from
         // close in and swings out.
         if c.freelook {
-            c.yaw = math::atan2f{ y = -o.orientation.x, x = o.orientation.y }
+            c.yaw = libm::atan2f{ y = -o.orientation.x, x = o.orientation.y }
             if input.pitch_degrees != 0.0 {
                 c.fl_pitch = c.fl_pitch + input.pitch_degrees
                 c.fl_rate = 0.0
@@ -204,9 +207,9 @@ namespace cam {
             c.fl_pitch = math::clamp{ x = c.fl_pitch, lo = -c.fl_down, hi = c.fl_up }
             let f = forward{ yaw = c.yaw }
             let up = math::radians{ degrees = c.fl_pitch }
-            let cp = math::cosf{ x = up }
+            let cp = libm::cosf{ x = up }
             c.eye = math::Vec3{ x = o.position.x + f.x * 0.15, y = o.position.y + f.y * 0.15, z = o.position.z + look_height }
-            c.dir = math::Vec3{ x = f.x * cp, y = f.y * cp, z = math::sinf{ x = up } }
+            c.dir = math::Vec3{ x = f.x * cp, y = f.y * cp, z = libm::sinf{ x = up } }
             c.look = math::vec3::add{ a = c.eye, b = c.dir }
             c.up = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }
             c.h = 0.2
@@ -227,7 +230,7 @@ namespace cam {
             if input.turn != 0.0 or input.mouse_degrees != 0.0 {
                 c.turn_to = obj::INVALID
             } else if let goal = world::object{ w, id = c.turn_to } {
-                let heading = math::atan2f{ y = -(goal.position.x - o.position.x), x = goal.position.y - o.position.y }
+                let heading = libm::atan2f{ y = -(goal.position.x - o.position.x), x = goal.position.y - o.position.y }
                 let mut side = c.yaw - heading
                 while side > math::PI { side = side - 2.0 * math::PI }
                 while side < -math::PI { side = side + 2.0 * math::PI }
@@ -235,7 +238,7 @@ namespace cam {
                 let mut delta = want - c.yaw
                 while delta > math::PI { delta = delta - 2.0 * math::PI }
                 while delta < -math::PI { delta = delta + 2.0 * math::PI }
-                let chord = 2.0 * c.h * math::sinf{ x = math::abs{ x = delta } * 0.5 }
+                let chord = 2.0 * c.h * libm::sinf{ x = math::abs{ x = delta } * 0.5 }
                 c.turn_rate = math::clamp{ x = c.turn_rate + (if chord > 1.0 { 3.0 } else { -5.0 }) * step, lo = 2.5, hi = 7.5 }
                 c.yaw = c.yaw + delta * math::min{ a = c.turn_rate * step, b = 1.0 }
                 if math::abs{ x = delta } < 0.017 { c.turn_to = obj::INVALID }
@@ -258,23 +261,23 @@ namespace cam {
         // seconds after a wall or a creature moved the camera in: past a railing or a row of pillars the walls
         // clear and close again every few steps, and a camera that eased out into each gap would flicker.
         c.hold = math::max{ a = 0.0, b = c.hold - step }
-        let eased = c.style.distance + math::expf{ x = -step / EASE_TIME } * (c.h - c.style.distance)
+        let eased = c.style.distance + libm::expf{ x = -step / EASE_TIME } * (c.h - c.style.distance)
         let reach = if c.hold > 0.0 { c.h } else { eased }
         let f = forward{ yaw = c.yaw }
         let nominal = math::Vec3{ x = look.x - f.x * c.style.distance, y = look.y - f.y * c.style.distance, z = look.z + c.style.height }
         let placed = collide{ c = &c, w, sc, target, look, nominal, reach, creatures = true }
         let eye = placed.eye
         if placed.limited { c.hold = HOLD }
-        c.h = math::sqrtf{ x = (eye.x - look.x) * (eye.x - look.x) + (eye.y - look.y) * (eye.y - look.y) }
+        c.h = libm::sqrtf{ x = (eye.x - look.x) * (eye.x - look.x) + (eye.y - look.y) * (eye.y - look.y) }
         // Look toward the leader, pitched down by 90 - PITCH degrees.
         let dx = look.x - eye.x
         let dy = look.y - eye.y
-        let len = math::sqrtf{ x = dx * dx + dy * dy }
+        let len = libm::sqrtf{ x = dx * dx + dy * dy }
         let hx = if len > 0.001 { dx / len } else { f.x }
         let hy = if len > 0.001 { dy / len } else { f.y }
         let down = math::radians{ degrees = 90.0 - c.style.pitch }
-        let cd = math::cosf{ x = down }
-        c.dir = math::Vec3{ x = hx * cd, y = hy * cd, z = -math::sinf{ x = down } }
+        let cd = libm::cosf{ x = down }
+        c.dir = math::Vec3{ x = hx * cd, y = hy * cd, z = -libm::sinf{ x = down } }
         c.up = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }
         c.eye = eye
         c.look = look
@@ -298,10 +301,10 @@ namespace cam {
         let f = forward{ yaw = c.yaw }
         let nominal = math::Vec3{ x = look.x - f.x * c.style.distance, y = look.y - f.y * c.style.distance, z = look.z + c.style.height }
         let eye = collide{ c = &c, w, sc, target, look, nominal, reach = c.style.distance, creatures = false }.eye
-        c.h = math::sqrtf{ x = (eye.x - look.x) * (eye.x - look.x) + (eye.y - look.y) * (eye.y - look.y) }
+        c.h = libm::sqrtf{ x = (eye.x - look.x) * (eye.x - look.x) + (eye.y - look.y) * (eye.y - look.y) }
         let down = math::radians{ degrees = 90.0 - c.style.pitch }
-        let cd = math::cosf{ x = down }
-        c.dir = math::Vec3{ x = f.x * cd, y = f.y * cd, z = -math::sinf{ x = down } }
+        let cd = libm::cosf{ x = down }
+        c.dir = math::Vec3{ x = f.x * cd, y = f.y * cd, z = -libm::sinf{ x = down } }
         c.up = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }
         c.eye = eye
         c.look = look
@@ -374,7 +377,7 @@ namespace cam {
         }
         let mut keep = math::max{ a = len0 - moved, b = MIN_DISTANCE }
         // The easing: no farther out than `reach` (a horizontal distance) allows along this line.
-        let flat = math::sqrtf{ x = d0.x * d0.x + d0.y * d0.y }
+        let flat = libm::sqrtf{ x = d0.x * d0.x + d0.y * d0.y }
         let mut limited = keep < len0 - 0.005
         if flat > 0.01 {
             let eased = math::max{ a = reach, b = MIN_DISTANCE } * len0 / flat
@@ -470,10 +473,10 @@ namespace cam {
                 let b = 2.0 * (lx * dx + ly * dy)
                 let disc = b * b - 4.0 * a * (lx * lx + ly * ly - r * r)
                 if disc <= 0.0 { continue }
-                let t_near = (-b - math::sqrtf{ x = disc }) / (2.0 * a)
+                let t_near = (-b - libm::sqrtf{ x = disc }) / (2.0 * a)
                 if t_near < 0.0 or t_near > 1.0 { continue }
                 // Where the line enters the circle, less a millimetre along the line; z follows the line.
-                let dlen = math::sqrtf{ x = a }
+                let dlen = libm::sqrtf{ x = a }
                 let back = 0.001 / dlen
                 let t = math::max{ a = t_near - back, b = 0.0 }
                 out = math::Vec3{ x = look.x + dx * t, y = look.y + dy * t, z = look.z + (out.z - look.z) * t - 0.01 }
@@ -491,7 +494,7 @@ namespace cam {
         let len = math::vec3::length{ v = d }
         if len < 0.0001 { return 0.0 }
         let beyond = math::vec3::add_scaled{ a = eye, b = d, s = margin / len }
-        let flat = math::sqrtf{ x = d.x * d.x + d.y * d.y }
+        let flat = libm::sqrtf{ x = d.x * d.x + d.y * d.y }
         let side = if flat > 0.0001 { math::Vec3{ x = -d.y / flat * CLEARANCE, y = d.x / flat * CLEARANCE, z = 0.0 } } else { math::Vec3{ x = CLEARANCE, y = 0.0, z = 0.0 } }
         let up = math::Vec3{ x = 0.0, y = 0.0, z = CLEARANCE }
         let ends = [
@@ -566,11 +569,11 @@ namespace cam {
     fn render_camera { c: *Camera, aspect: f32 } -> render::Camera {
         let mut dir = c.dir
         if c.shake_yaw != 0.0 or c.shake_pitch != 0.0 {
-            let flat = math::sqrtf{ x = dir.x * dir.x + dir.y * dir.y }
-            let heading = math::atan2f{ y = dir.y, x = dir.x } + math::radians{ degrees = c.shake_yaw }
-            let rise = math::atan2f{ y = dir.z, x = flat } + math::radians{ degrees = c.shake_pitch }
-            let cr = math::cosf{ x = rise }
-            dir = math::Vec3{ x = math::cosf{ x = heading } * cr, y = math::sinf{ x = heading } * cr, z = math::sinf{ x = rise } }
+            let flat = libm::sqrtf{ x = dir.x * dir.x + dir.y * dir.y }
+            let heading = libm::atan2f{ y = dir.y, x = dir.x } + math::radians{ degrees = c.shake_yaw }
+            let rise = libm::atan2f{ y = dir.z, x = flat } + math::radians{ degrees = c.shake_pitch }
+            let cr = libm::cosf{ x = rise }
+            dir = math::Vec3{ x = libm::cosf{ x = heading } * cr, y = libm::sinf{ x = heading } * cr, z = libm::sinf{ x = rise } }
         }
         let at = math::vec3::add{ a = c.eye, b = dir }
         return render::Camera{

@@ -1,0 +1,7 @@
+// Every form of `use` a file can write, each named by its short name (main.ctx).
+//# program: main.ctx geo.ctx
+//# stdout:
+//| 5.0
+//| 2.0
+//| true
+//| out of memory

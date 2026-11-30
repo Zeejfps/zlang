@@ -16,6 +16,8 @@
 //   expression or a type belongs becomes an error node, and anywhere else the parser fails there
 //   without a message.
 
+use std::{alloc, arena, list, slice, utf8}
+
 namespace parser {
     // Deeper nesting of expressions, types or blocks is an error rather than a risk to the stack.
     const MAX_DEPTH: u32 = 256
@@ -80,6 +82,9 @@ namespace parser {
     // Declarations up to the end of the file, or up to the `}` of a namespace.
     fn decl_list { mut p: Parser, top: bool } -> []syntax::Decl {
         let mut xs = list::new(syntax::Decl){ realloc = arena::alloc, heap = p.heap }
+        // Whether a declaration other than a `use` came before: a `use` comes first (spec §10,
+        // `use`, rule 3).
+        let mut declared = false
         skip_semis{ &p }
         while true {
             if top {
@@ -91,7 +96,17 @@ namespace parser {
                 break
             }
             let start = p.i
-            try! list::push{ list = &xs, item = decl{ &p } }
+            let used = next_is{ p, k = tok::Kind::kw_use }
+            if used {
+                if not top {
+                    slip{ &p, span = p.toks[p.i].span, msg = "a `use` goes at the top of its file, outside every namespace: it gives the whole file its names" }
+                } else if declared {
+                    slip{ &p, span = p.toks[p.i].span, msg = "a `use` comes first in its file, before any declaration" }
+                }
+            }
+            let x = decl{ &p }
+            if not used { declared = true }
+            try! list::push{ list = &xs, item = x }
             if p.bad {
                 sync{ &p, start, in_block = false, top }
                 if p.i == start { p.i = p.i + 1 }
@@ -249,6 +264,8 @@ namespace parser {
             skip{ &p }
             skip{ &p }
             d = syntax::DeclKind::expose{ path = lexer::str_value{ heap = p.heap, text = text_of{ p, t } }, at = t.span }
+        } else if k == tok::Kind::kw_use {
+            d = use_decl{ &p }
         } else if k == tok::Kind::kw_namespace {
             skip{ &p }
             let name = ident{ &p }
@@ -266,6 +283,96 @@ namespace parser {
             expected{ &p, what = "a declaration" }
         }
         return syntax::Decl{ id, span = span_from{ p, start }, attrs, k = d }
+    }
+
+    // `use PATH`, `use PATH as NAME`, or a group, `use PATH::{A, B::C, D as E}` (spec §10,
+    // `use`), at `use`. A group holds no group and isn't empty, and no path ends in a glob.
+    fn use_decl { mut p: Parser } -> syntax::DeclKind {
+        skip{ &p }
+        let mut names = list::new(syntax::Name){ realloc = arena::alloc, heap = p.heap }
+        try! list::push{ list = &names, item = ident{ &p } }
+        let mut entries = list::new(syntax::UseEntry){ realloc = arena::alloc, heap = p.heap }
+        let mut group: ?source::Span = null
+        while not p.bad and next_is{ p, k = tok::Kind::colons } {
+            skip{ &p }
+            if next_is{ p, k = tok::Kind::lbrace } {
+                let open = p.i
+                skip{ &p }
+                if next_is{ p, k = tok::Kind::rbrace } {
+                    failf{ &p, msg = @fmt("a `use` group names what it gives, one name at least: `use {}::{{a, b}}`, or no `use` at all", utf8::String{ bytes = path_text{ p, names = list::items{ list = names } } }) }
+                }
+                while more{ p, close = tok::Kind::rbrace } {
+                    try! list::push{ list = &entries, item = use_entry{ &p, base = list::items{ list = names } } }
+                    if not accept{ &p, k = tok::Kind::comma } { break }
+                }
+                expect{ &p, k = tok::Kind::rbrace }
+                group = tokens_span{ p, a = open, b = if p.i > open + 1 { p.i - 1 } else { open } }
+                break
+            }
+            if next_is{ p, k = tok::Kind::star } {
+                glob{ &p, names = list::items{ list = names } }
+                break
+            }
+            try! list::push{ list = &names, item = ident{ &p } }
+        }
+        // A `use` with a syntax error gives nothing: the error says what to write.
+        if p.bad { return syntax::DeclKind::error }
+        if group != null {
+            return syntax::DeclKind::using{ base = list::items{ list = names }, entries = list::items{ list = entries }, group }
+        }
+        let path = list::items{ list = names }
+        let alias = use_alias{ &p }
+        let end = if alias != null { alias.span.end } else { path[path.len - 1].span.end }
+        try! list::push{ list = &entries, item = syntax::UseEntry{ span = source::Span{ file = p.file, start = path[0].span.start, end }, path, alias } }
+        return syntax::DeclKind::using{ base = slice::empty(syntax::Name){}, entries = list::items{ list = entries }, group = null }
+    }
+
+    // An entry of a `use` group, after its base: a path, and `as NAME`.
+    fn use_entry { mut p: Parser, base: []syntax::Name } -> syntax::UseEntry {
+        let mut names = list::new(syntax::Name){ realloc = arena::alloc, heap = p.heap }
+        try! list::push{ list = &names, item = ident{ &p } }
+        while not p.bad and next_is{ p, k = tok::Kind::colons } {
+            skip{ &p }
+            if next_is{ p, k = tok::Kind::lbrace } {
+                fail{ &p, msg = "a `use` group holds no group: write each entry's path, `use std::{a::b, a::c}`" }
+                break
+            }
+            if next_is{ p, k = tok::Kind::star } {
+                let mut whole = list::new(syntax::Name){ realloc = arena::alloc, heap = p.heap }
+                for n in base { try! list::push{ list = &whole, item = n } }
+                for n in list::items{ list = names } { try! list::push{ list = &whole, item = n } }
+                glob{ &p, names = list::items{ list = whole } }
+                break
+            }
+            try! list::push{ list = &names, item = ident{ &p } }
+        }
+        let path = list::items{ list = names }
+        let alias = use_alias{ &p }
+        let end = if alias != null { alias.span.end } else { path[path.len - 1].span.end }
+        return syntax::UseEntry{ span = source::Span{ file = p.file, start = path[0].span.start, end }, path, alias }
+    }
+
+    // `as NAME` after a `use`'s path, on its line: `as` is a keyword only there.
+    fn use_alias { mut p: Parser } -> ?syntax::Name {
+        if p.bad or nl{ p } or not is_word{ p, word = "as" } { return null }
+        skip{ &p }
+        return ident{ &p }
+    }
+
+    // `use PATH::*`, at the `*`: there is no glob (spec §10, `use`, rule 7).
+    fn glob { mut p: Parser, names: []syntax::Name } {
+        let path = utf8::String{ bytes = path_text{ p, names } }
+        failf{ &p, msg = @fmt("a `use` names each declaration it gives: `use {}::*` would take in every name added to `{}` later; write `use {}::{{a, b}}`", path, path, path) }
+    }
+
+    // A path's names, as `a::b`.
+    fn path_text { p: Parser, names: []syntax::Name } -> []u8 {
+        let mut b = message{ p }
+        for n at i in names {
+            if i > 0 { try! utf8::push{ &b, s = "::" } }
+            try! utf8::push_bytes{ &b, s = n.text }
+        }
+        return utf8::view{ b }.bytes
     }
 
     // The attributes before a declaration, or before a field of one (a struct's, an extern
@@ -802,6 +909,10 @@ namespace parser {
         let mut s = syntax::StmtKind::error
         if k == tok::Kind::kw_let {
             return let_stmt{ &p, id, var = false }
+        } else if k == tok::Kind::kw_use {
+            // Parsed and dropped: the error says where it goes (spec §10, `use`, rule 3).
+            slip{ &p, span = t.span, msg = "a `use` goes at the top of its file, not inside a fn: it gives the whole file its names" }
+            _ = use_decl{ &p }
         } else if k == tok::Kind::ident and is_word{ p, word = "var" } and kind{ p, ahead = 1 } == tok::Kind::ident and not p.toks[p.i + 1].nl
                   and (kind{ p, ahead = 2 } == tok::Kind::assign or kind{ p, ahead = 2 } == tok::Kind::colon) {
             // `var x = e`: `let mut x = e`.
@@ -2582,7 +2693,7 @@ namespace parser {
 
     // A token that can begin a declaration, at the start of a line, for recovery.
     fn is_decl_keyword { k: tok::Kind } -> bool {
-        return is_decl_start{ k } or k == tok::Kind::hash
+        return is_decl_start{ k } or k == tok::Kind::hash or k == tok::Kind::kw_use
     }
 
     fn is_decl_start { k: tok::Kind } -> bool {

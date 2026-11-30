@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 #pure
 extern fn strchr { s: *u8, c: i32 } -> ?*u8
 #pure

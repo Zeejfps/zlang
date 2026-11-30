@@ -1,5 +1,7 @@
 // The items in an allocation of their size, which frees as one: nothing is left live.
 
+use std::{Io, Mem, alloc, arena, list}
+
 struct Counted { a: arena::Arena, live: usize }
 fn counted { mut heap: Counted, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes {
     let out = arena::alloc{ heap = &heap.a, mem, new, align } ifnull { return null }

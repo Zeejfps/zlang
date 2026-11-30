@@ -1,6 +1,8 @@
 // Width, alignment, zeros, bases and precision, onto standard output, into a Builder
 // and onto standard error, the same compiled and interpreted.
 
+use std::{Io, Mem, arena, io, math, mem, utf8}
+
 type Heap = arena::Arena
 type Id = distinct u32
 

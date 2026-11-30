@@ -1,3 +1,5 @@
+use std::Test
+
 #test
 fn a { mut t: Test } { @require(&t, 3) }  //~ error at 37: @require checks a condition, a bool, got {integer}
 fn main {} {}

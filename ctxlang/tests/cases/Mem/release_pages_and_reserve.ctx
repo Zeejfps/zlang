@@ -3,6 +3,8 @@
 // `pages` and `reserve` return for 0 bytes and release takes by doing nothing. A reservation
 // after a release is new memory, zeroed, as an arena over it finds.
 
+use std::{Io, Mem, arena, io, list, mem, slice}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
     let some{ value = p } = mem::pages{ &mem, size = 10000 } else { return 1 }
     p[0] = 1

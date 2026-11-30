@@ -4,6 +4,8 @@
 // request with neither has no body. HTTP/1.0 frames as 1.1 does, without chunked, which it
 // can't have.
 
+use std::{Io, http}
+
 fn write_framing { mut io: Io, framing: http::Framing } {
     match framing {
         none => { _ = @fmt(&io, "none\n") }

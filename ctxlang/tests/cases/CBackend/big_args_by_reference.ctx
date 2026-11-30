@@ -2,6 +2,8 @@
 // a `mut` reference of the same call overlaps it, a later argument may write it, or a
 // bind passed with it holds it: the callee sees the value it had when evaluated.
 
+use std::{Io, io}
+
 struct Big { a: [20]i64, n: i64 }
 
 fn sum { b: Big } -> i64 {

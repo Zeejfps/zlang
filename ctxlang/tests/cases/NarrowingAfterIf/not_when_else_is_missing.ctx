@@ -1,4 +1,6 @@
 
+use std::Io
+
 fn main { mut io: Io } {
     let x: ?i32 = 1
     if x != null { return }

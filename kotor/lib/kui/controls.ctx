@@ -14,6 +14,9 @@
 //    move_focus skips the others).
 //  - What a control keeps (its hilight and text colour, a check box's mark, a slider's value) is written to the
 //    table the way lib/gui's input writes it, and drawn from there.
+
+use std::{list, slice}
+
 namespace kui {
     // What a control did this frame.
     struct Outcome {

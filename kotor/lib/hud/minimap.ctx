@@ -9,6 +9,9 @@
 // past 0x1b8 x 0x100, 0x00578e00), and NorthAxis, which of the world's axes runs along the
 // picture's. Each picture axis is linear in one world coordinate, so two points are enough to
 // solve it.
+
+use std::{math as libm, slice}
+
 namespace hud {
     // The map's logical size in texels, from the picture's top-left corner.
     const MAP_W: f32 = 440.0
@@ -98,7 +101,7 @@ namespace hud {
     fn arrow_angle { info: MapInfo, fx: f32, fy: f32 } -> f32 {
         let dx = info.ax * map_u{ axis = info.axis, x = fx, y = fy }
         let dy = info.ay * map_v{ axis = info.axis, x = fx, y = fy }
-        return math::atan2f{ y = -dx, x = -dy }
+        return libm::atan2f{ y = -dx, x = -dy }
     }
 
     // Makes the viewport's render target the size of the HUD's map view and the picture the

@@ -27,6 +27,9 @@
 //
 // A frame whose instances, clip table and passes are the same bytes as the last frame's keeps the
 // last frame's draws and its revision: the batching is skipped, and so is a backend's upload.
+
+use std::{math as libm, slice}
+
 namespace ui_stage {
     const QUARTER_TURN: f32 = 1.5707963267948966
 
@@ -330,7 +333,7 @@ namespace ui_stage {
 
     // A texel coordinate of a picture `limit` texels across, from a UV.
     fn to_texel { v: f32, limit: u32 } -> u32 {
-        let t = ui::round_f32{ x = v * @as(f32, limit) }
+        let t = libm::roundf{ x = v * @as(f32, limit) }
         if not (t > 0.0) { return 0 }
         if t >= @as(f32, limit) { return limit }
         return @as(u32, t)
@@ -444,8 +447,8 @@ namespace ui_stage {
     fn stage_outline_glyph { mut out: Staged, provider: ui::TextProvider, g: ui::Shaped, pen: f32, baseline: f32, color: u32, clip: u16 } {
         let cached = get_outline_glyph{ &out, provider, face = g.face, glyph = g.glyph } ifnull { return }
         if cached.w == 0 or cached.h == 0 { return }
-        let left = ui::round_f32{ x = pen + g.x_offset } + @as(f32, cached.left)
-        let top = ui::round_f32{ x = baseline - g.y_offset } - @as(f32, cached.top)
+        let left = libm::roundf{ x = pen + g.x_offset } + @as(f32, cached.left)
+        let top = libm::roundf{ x = baseline - g.y_offset } - @as(f32, cached.top)
         add_glyph{ &out, x = left, y = top, w = @as(f32, cached.w), h = @as(f32, cached.h), u = cached.x, v = cached.y, uw = cached.w, vh = cached.h, color, clip }
     }
 

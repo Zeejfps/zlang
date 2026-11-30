@@ -1,5 +1,8 @@
 // Putting numbers into labels: each helper formats into a builder the caller keeps for the
 // duration of one fill and sets the control's text from it (the Gui copies the bytes).
+
+use std::{heap, list, utf8}
+
 namespace sheet {
     // The scratch text of one fill. Make one with `new_text`, `defer utf8::free{ &b }` it.
     fn new_text { w: *world::World } -> utf8::Builder(heap::Heap) {

@@ -1,3 +1,5 @@
+use std::{Io, io}
+
 struct L { len: i32, cap: i32 }
 struct In { a: i32, l: L }
 struct E { n: i32, list: L, arr: [3]i32, sub: In }

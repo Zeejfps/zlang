@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 struct S { tag: ?i32 }
 fn eq { x: ?i32 } -> i32 {
     if x == 3 { return x + 1 }

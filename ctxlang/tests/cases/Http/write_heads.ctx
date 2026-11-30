@@ -4,6 +4,8 @@
 // `into` is head_too_large, at every size short of it; bytes that can't be in a head are
 // malformed at the offset where they would have gone.
 
+use std::{Io, http, slice}
+
 fn write_framing { mut io: Io, framing: http::Framing } {
     match framing {
         none => { _ = @fmt(&io, "none") }

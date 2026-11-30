@@ -1,4 +1,6 @@
 
+use std::{Io, io, utf8}
+
 fn main { mut io: Io } {
     let mut buf: [8]u8
     let mut total: i64 = 0

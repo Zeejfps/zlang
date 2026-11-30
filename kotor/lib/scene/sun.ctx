@@ -6,6 +6,9 @@
 // steps of SUN_STEP: a direction that followed the subject continuously turned the shadow map's texel grid with every
 // step the leader took, and the sun's shadow edges crawled; a step moves an edge about one texel, once. Areas the ARE
 // calls interior or underground have none (the Star Map's ruins hold a large dim light that is no sun).
+
+use std::list
+
 namespace scene {
     const SUN_REACH: f32 = 100.0        // a shadow-casting light that reaches this far is a sun
     const SUN_STEP: f32 = 0.99985       // cos 1 degree: how far the subject's direction strays before the sun's follows

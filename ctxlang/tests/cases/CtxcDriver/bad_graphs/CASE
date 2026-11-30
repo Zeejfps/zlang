@@ -12,6 +12,8 @@
 
 // cut short
 //# write build.ctx:
+//| use std::{Fs, Proc, fs, proc}
+//|
 //| fn build { mut fs: Fs, mut proc: Proc } {
 //|     let path = proc::env{ &proc, name = "CTX_BUILD_OUT" } ifnull { return }
 //|     _ = fs::write_all{ &fs, path, bytes = "exe\t0\tt\tsrc" }
@@ -27,6 +29,8 @@
 
 // cut short in a gen record
 //# write build.ctx:
+//| use std::{Fs, Proc, fs, proc}
+//|
 //| fn build { mut fs: Fs, mut proc: Proc } {
 //|     let path = proc::env{ &proc, name = "CTX_BUILD_OUT" } ifnull { return }
 //|     _ = fs::write_all{ &fs, path, bytes = "exe\t0\tt\tsrc\ngen\t0\tx" }
@@ -42,6 +46,8 @@
 
 // its size past the end
 //# write build.ctx:
+//| use std::{Fs, Proc, fs, proc}
+//|
 //| fn build { mut fs: Fs, mut proc: Proc } {
 //|     let path = proc::env{ &proc, name = "CTX_BUILD_OUT" } ifnull { return }
 //|     _ = fs::write_all{ &fs, path, bytes = "exe\t0\tt\tsrc\ngen\t0\tx\t99\nab\n" }
@@ -57,6 +63,8 @@
 
 // no line break after its text
 //# write build.ctx:
+//| use std::{Fs, Proc, fs, proc}
+//|
 //| fn build { mut fs: Fs, mut proc: Proc } {
 //|     let path = proc::env{ &proc, name = "CTX_BUILD_OUT" } ifnull { return }
 //|     _ = fs::write_all{ &fs, path, bytes = "exe\t0\tt\tsrc\ngen\t0\tx\t2\nabX\n" }
@@ -72,6 +80,8 @@
 
 // a negative size
 //# write build.ctx:
+//| use std::{Fs, Proc, fs, proc}
+//|
 //| fn build { mut fs: Fs, mut proc: Proc } {
 //|     let path = proc::env{ &proc, name = "CTX_BUILD_OUT" } ifnull { return }
 //|     _ = fs::write_all{ &fs, path, bytes = "exe\t0\tt\tsrc\ngen\t0\tx\t-1\n\n" }
@@ -87,6 +97,8 @@
 
 // a path for a name
 //# write build.ctx:
+//| use std::{Fs, Proc, fs, proc}
+//|
 //| fn build { mut fs: Fs, mut proc: Proc } {
 //|     let path = proc::env{ &proc, name = "CTX_BUILD_OUT" } ifnull { return }
 //|     _ = fs::write_all{ &fs, path, bytes = "exe\t0\tt\tsrc\ngen\t0\t../x\t0\n\n" }
@@ -102,6 +114,8 @@
 
 // build.ctx
 //# write build.ctx:
+//| use std::{Fs, Proc, fs, proc}
+//|
 //| fn build { mut fs: Fs, mut proc: Proc } {
 //|     let path = proc::env{ &proc, name = "CTX_BUILD_OUT" } ifnull { return }
 //|     _ = fs::write_all{ &fs, path, bytes = "exe\t0\tt\tsrc\ngen\t0\tBuild\t0\n\n" }
@@ -117,6 +131,8 @@
 
 // an executable's path
 //# write build.ctx:
+//| use std::{Fs, Proc, fs, proc}
+//|
 //| fn build { mut fs: Fs, mut proc: Proc } {
 //|     let path = proc::env{ &proc, name = "CTX_BUILD_OUT" } ifnull { return }
 //|     _ = fs::write_all{ &fs, path, bytes = "exe\t0\t../../victim\tsrc\ngen\t0\tx\t0\n\n" }
@@ -132,6 +148,8 @@
 
 // which Windows calls t
 //# write build.ctx:
+//| use std::{Fs, Proc, fs, proc}
+//|
 //| fn build { mut fs: Fs, mut proc: Proc } {
 //|     let path = proc::env{ &proc, name = "CTX_BUILD_OUT" } ifnull { return }
 //|     _ = fs::write_all{ &fs, path, bytes = "exe\t0\tt.\tsrc\n" }
@@ -147,6 +165,8 @@
 
 // not ASCII
 //# write build.ctx:
+//| use std::{Fs, Proc, fs, proc}
+//|
 //| fn build { mut fs: Fs, mut proc: Proc } {
 //|     let path = proc::env{ &proc, name = "CTX_BUILD_OUT" } ifnull { return }
 //|     _ = fs::write_all{ &fs, path, bytes = "exe\t0\tt\xc3\xa9\tsrc\n" }
@@ -163,6 +183,8 @@
 // Two files of one name, and on Windows, whose names ignore case, two executables whose
 // names differ only in case.
 //# write build.ctx:
+//| use std::{Build, build}
+//|
 //| fn build { mut b: Build } {
 //|     let exe = build::exe{ &b, name = "t", root = "src" }
 //|     build::gen_file{ &b, exe, name = "x", text = "" }
@@ -178,6 +200,8 @@
 //| build.ctx: gives executable t two files named x.ctx
 
 //# write build.ctx:
+//| use std::{Build, build}
+//|
 //| fn build { mut b: Build } {
 //|     _ = build::exe{ &b, name = "t", root = "src" }
 //|     _ = build::exe{ &b, name = "T", root = "plain" }
@@ -195,7 +219,7 @@
 //# [posix] $ ctxc run .
 //# [posix] exit: 1
 //# [posix] stderr:
-//| src/main.ctx:1:52: error: unknown type or namespace `keep`
+//| src/main.ctx:3:52: error: unknown type or namespace `keep`
 //# [posix] project
 //# [posix] errors:
-//| {dir}/src/main.ctx:1:52: error: unknown type or namespace `keep`
+//| {dir}/src/main.ctx:3:52: error: unknown type or namespace `keep`

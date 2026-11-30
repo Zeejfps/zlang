@@ -4,6 +4,9 @@
 //
 //   let f = walkmap::floor{ m = &w.walk, x, y, z } ifnull { ... }       // Floor{ room, face, z }
 //   let z = walkmap::step_to{ m = &w.walk, from, to } ifnull { blocked }
+
+use std::{alloc, heap, list, math as libm, slice}
+
 namespace walkmap {
     // How far up a floor may be from where a creature stands and still be stepped onto, and how
     // far down it may drop (ours: the original follows face adjacency instead, movement.md 3.5).
@@ -241,8 +244,8 @@ namespace walkmap {
         if near_count == 0 { return false }
         let dx = to.x - from.x
         let dy = to.y - from.y
-        let len = math::sqrtf{ x = dx * dx + dy * dy }
-        let n = if len <= SAMPLE { 1 } else { @as(u32, math::ceilf{ x = len / SAMPLE }) }
+        let len = libm::sqrtf{ x = dx * dx + dy * dy }
+        let n = if len <= SAMPLE { 1 } else { @as(u32, libm::ceilf{ x = len / SAMPLE }) }
         let mut i: u32 = 0
         while i <= n {
             let t = @as(f32, i) / @as(f32, n)
@@ -293,8 +296,8 @@ namespace walkmap {
     fn wall_hit { m: *Map, from: math::Vec3, to: math::Vec3 } -> ?Edge {
         let dx = to.x - from.x
         let dy = to.y - from.y
-        let len = math::sqrtf{ x = dx * dx + dy * dy }
-        let n = if len <= SAMPLE { 1 } else { @as(u32, math::ceilf{ x = len / SAMPLE }) }
+        let len = libm::sqrtf{ x = dx * dx + dy * dy }
+        let n = if len <= SAMPLE { 1 } else { @as(u32, libm::ceilf{ x = len / SAMPLE }) }
         let mut good = from
         let mut i: u32 = 1
         while i <= n {
@@ -358,7 +361,7 @@ namespace walkmap {
             let s = ((p.x - a.x) * ey - (p.y - a.y) * ex) / den
             let u = ((p.x - a.x) * sy - (p.y - a.y) * sx) / den
             if s < 0.0 or s > 1.0 or u < 0.0 or u > 1.0 { continue }
-            let el = math::sqrtf{ x = ex * ex + ey * ey }
+            let el = libm::sqrtf{ x = ex * ex + ey * ey }
             if el < 0.000001 { continue }
             let mut nx = -ey / el
             let mut ny = ex / el
@@ -376,8 +379,8 @@ namespace walkmap {
     fn walk_segment { m: *Map, from: math::Vec3, to: math::Vec3, spacing: f32, bridge: bool, leave: bool } -> ?f32 {
         let dx = to.x - from.x
         let dy = to.y - from.y
-        let len = math::sqrtf{ x = dx * dx + dy * dy }
-        let n = if len <= spacing { 1 } else { @as(u32, math::ceilf{ x = len / spacing }) }
+        let len = libm::sqrtf{ x = dx * dx + dy * dy }
+        let n = if len <= spacing { 1 } else { @as(u32, libm::ceilf{ x = len / spacing }) }
         // The placed walkmeshes whose bounds the whole step can touch: the only ones its samples are
         // tested against (a long step in the open meets none).
         let placed = list::items{ list = m.placed }

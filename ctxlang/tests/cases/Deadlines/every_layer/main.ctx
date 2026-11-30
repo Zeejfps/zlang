@@ -2,6 +2,8 @@
 // with a deadline, and its deadlines' clock, are checked and lowered: a receive, a pipe read, a
 // child's wait and wait_for, a sleep, stop's wait, and standard input.
 
+use std::{Args, Io, Net, Proc, Stop, Threads, io, net, proc, stop, task, thread}
+
 const MS: u64 = 1000000
 
 fn receive_some { mut net: Net, socket: net::Socket } -> !usize {

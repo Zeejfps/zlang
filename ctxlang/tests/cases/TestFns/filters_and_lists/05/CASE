@@ -2,6 +2,6 @@
 //# $ ctxc test . --list
 //# exit: 0
 //# stdout:
-//| ./t.ctx:4: a::one
-//| ./t.ctx:6: a::two
-//| ./t.ctx:10: b::one
+//| ./t.ctx:6: a::one
+//| ./t.ctx:8: a::two
+//| ./t.ctx:12: b::one

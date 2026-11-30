@@ -1,5 +1,8 @@
 // Atmosphere passes of the enhanced renderer (docs/design/enhanced-render.md): height fog over the opaque surfaces
 // and light shafts toward the view's sun. Called from draw_view_fx (fx.ctx). Their GLSL is fx_atmos_shaders.ctx.
+
+use std::math as libm
+
 namespace gpu {
     // How much light the shafts add (times the sun colour's tint and the sky's brightness near the sun); the longest
     // march, in view heights; the decay per step; the sun's glow radius, in view heights.
@@ -145,7 +148,7 @@ namespace gpu {
         // Fades out as the sun leaves the view: gone a screen height beyond the edge.
         let ex = math::max{ a = math::max{ a = -sx, b = sx - 1.0 }, b = 0.0 } * aspect
         let ey = math::max{ a = math::max{ a = -sy, b = sy - 1.0 }, b = 0.0 }
-        let off = math::sqrtf{ x = ex * ex + ey * ey }
+        let off = libm::sqrtf{ x = ex * ex + ey * ey }
         let u = math::min{ a = math::max{ a = (off - 0.25) / 0.85, b = 0.0 }, b = 1.0 }
         let fade = 1.0 - u * u * (3.0 - 2.0 * u)
         if fade < 0.01 { return }

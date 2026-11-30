@@ -7,6 +7,8 @@
 //   3:5-4:7 comment
 //   5:1 error unterminated literal
 
+use std::{arena, list, map, slice, utf8}
+
 namespace dump {
     type Out = utf8::Builder(arena::Arena)
 
@@ -358,6 +360,31 @@ namespace tree {
                 put{ &d, s = "expose " }
                 raw{ &d, s = path }
                 end{ &d }
+            }
+            using{ base, entries, group } => {
+                start{ &d, at }
+                put{ &d, s = "use " }
+                for n at i in base {
+                    if i > 0 { put{ &d, s = "::" } }
+                    name{ &d, n }
+                }
+                if group != null { put{ &d, s = if base.len > 0 { "::{}" } else { "{}" } } }
+                end{ &d }
+                d.depth = d.depth + 1
+                for e in entries {
+                    start{ &d, at = e.span.start }
+                    put{ &d, s = "entry " }
+                    for n at i in e.path {
+                        if i > 0 { put{ &d, s = "::" } }
+                        name{ &d, n }
+                    }
+                    if let a = e.alias {
+                        put{ &d, s = " as " }
+                        name{ &d, n = a }
+                    }
+                    end{ &d }
+                }
+                d.depth = d.depth - 1
             }
         }
     }
@@ -936,7 +963,7 @@ namespace decls {
         let mut i: usize = 0
         while i < xs.len {
             let v = check::get_var{ c, v = xs[i].var }
-            if @as(usize, v.at.file) >= c.std_files {
+            if @as(usize, v.at.file) >= c.own_from {
                 let f = c.files[v.at.file]
                 let a = source::position{ text = f.text, lines = f.lines, offset = xs[i].from }
                 let b = source::position{ text = f.text, lines = f.lines, offset = xs[i].to }

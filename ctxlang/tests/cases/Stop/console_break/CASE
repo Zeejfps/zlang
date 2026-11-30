@@ -29,7 +29,7 @@
 //|   ready
 //| twice: ended by Ctrl-Break (0xC000013A)
 //| tasks:
-//|   first wait: task::cancelled
+//|   first wait: std::task::cancelled
 //|   a timed wait: not asked
 //|   second wait: still waiting
 //|   ready

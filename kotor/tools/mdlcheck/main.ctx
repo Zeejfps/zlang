@@ -20,6 +20,8 @@
 // claims, structures that overlap, notes the parser makes (data that disagrees with itself) and
 // the probe's own checks. Exits 1 if a model fails to parse.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, ascii, fs, heap, io, list, map, math as libm, mem, slice, utf8}
+
 type Heap = arena::Arena
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
@@ -411,7 +413,7 @@ fn count_controllers { mut r: Report, mut t: Totals, label: []u8, cs: []mdl::Con
             let mut k: usize = 0
             while k < c.times.len {
                 let q = c.values[4 * k..4 * k + 4]
-                let len = math::sqrtf{ x = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3] }
+                let len = libm::sqrtf{ x = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3] }
                 if math::abs{ x = len - 1.0 } > 0.01 {
                     fail{ &r, kind = "quat-not-unit", model = label, detail = @fmt("|q| = {}", len) }
                     break

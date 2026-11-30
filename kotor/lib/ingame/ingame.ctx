@@ -9,6 +9,9 @@
 //   ingame::take{ ui, &w, note }                                               // per outbox note (feedback text)
 //   ingame::update{ ui, &w, &dev, sc, camera, dt }                             // after the scene is synced
 //   ingame::draw{ ui, &w, &dev, &frame }                                       // after the scene, before submit
+
+use std::{alloc, heap, list, slice, utf8}
+
 namespace ingame {
     struct Ingame {
         heap: *mut heap::Heap,

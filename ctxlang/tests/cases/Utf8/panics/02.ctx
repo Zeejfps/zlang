@@ -1,11 +1,13 @@
+use std::{Io, utf8}
+
 fn main { mut io: Io } {
     let lit = "caf\xc3\xa9 \xe2\x82\xac=\xf0\x9f\x98\x80!"
     let s = utf8::of{ chars = lit }
     let c = utf8::at{ s, i = 4 }
 }
 
-//# panic: std/utf8.ctx:765:58: panic: utf8: offset is not the start of a character
+//# panic: std/utf8.ctx:766:62: panic: utf8: offset is not the start of a character
 //# path:
-//|   at utf8::decode (std/utf8.ctx:765:58)
-//|   at utf8::at (std/utf8.ctx:81:22)
-//|   at main (02.ctx:4:21)
+//|   at std::utf8::decode (std/utf8.ctx:766:62)
+//|   at std::utf8::at (std/utf8.ctx:82:26)
+//|   at main (02.ctx:6:21)

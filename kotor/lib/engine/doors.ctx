@@ -1,5 +1,8 @@
 // Doors and placeables being used (docs/re/actions.md 1.4, 3.5, 3.6): the approach pattern
 // (walk to the use point, then act), opening and closing doors, using placeables.
+
+use std::{heap, list, math as libm, slice, utf8}
+
 namespace doors {
     // How close the actor stands to act (ours, from GetUseRange: radius + 0.75).
     const USE_EXTRA: f32 = 0.75
@@ -58,7 +61,7 @@ namespace doors {
     fn distance_2d { a: math::Vec3, b: math::Vec3 } -> f32 {
         let dx = a.x - b.x
         let dy = a.y - b.y
-        return math::sqrtf{ x = dx * dx + dy * dy }
+        return libm::sqrtf{ x = dx * dx + dy * dy }
     }
 
     // For a creature out of range of `target`: queues, in front, a move to the use point, a

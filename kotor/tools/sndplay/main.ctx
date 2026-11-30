@@ -26,6 +26,8 @@
 //   --voices N       (with --mixed) N - 1 more looping copies, half of them 3D, and the time the
 //                    mixing took
 
+use std::{Args, Fs, Io, Mem, alloc, arena, c, fs, heap, io, math as libm, mem, slice, utf8}
+
 error bad_args
 error no_such_sound
 
@@ -127,7 +129,7 @@ fn params_of { opts: Options } -> mix::Params {
 // Where --orbit's sound is at time t: a circle round the listener (at the origin, facing +Y).
 fn orbit_at { r: f32, t: f64 } -> math::Vec3 {
     let a = @as(f32, t) * 6.2831853 / 4.0
-    return math::vec3::make{ x = r * math::sinf{ x = a }, y = r * math::cosf{ x = a }, z = 0.0 }
+    return math::vec3::make{ x = r * libm::sinf{ x = a }, y = r * libm::cosf{ x = a }, z = 0.0 }
 }
 
 // The mixer's output, rendered offline into a WAV.

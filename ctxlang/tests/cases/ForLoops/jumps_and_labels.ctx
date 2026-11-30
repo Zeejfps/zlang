@@ -1,4 +1,6 @@
 
+use std::Io
+
 fn show { mut io: Io, n: i32 } { _ = @fmt(&io, "{} ", n) }
 fn main { mut io: Io } {
     for i in 0..10 {

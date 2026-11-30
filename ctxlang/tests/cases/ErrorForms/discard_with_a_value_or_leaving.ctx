@@ -1,5 +1,7 @@
 // A fallback that gives a value, or leaves, works as before.
 
+use std::{Io, arena, io, utf8}
+
 namespace parse {
     error empty
     error bad_digit{ at: usize }

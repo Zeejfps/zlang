@@ -1,4 +1,6 @@
 
+use std::{Io, io, utf8}
+
 fn main { mut io: Io } {
     let kv = "key=val=ue"
     let s = utf8::of{ chars = kv }

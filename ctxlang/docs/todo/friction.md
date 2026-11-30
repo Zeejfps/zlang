@@ -46,13 +46,6 @@ as the write-ups gave them.
     `put_*` don't clash, and whose state is in a capability whose statics only it reaches.
     Choosing single files remains. *Hit by 5:* engine (2), dialog (2), models, rules, script.
 
-6. **A program's namespace hides std's of the same name whole.** KOTOR's `math`, its vectors,
-    hides std's `math`, so it declares libm and the float-bits fns again (lib/base/math.ctx, 24
-    extern fns) rather than reach std's. (The rest of this entry is fixed: std's `math` has
-    libm's functions, they run while compiling, the MP3 tables' own cosine series and Newton
-    roots are gone, and `@min`, `@max` and `@clamp` are builtins, which no namespace hides.)
-    *Hit by 5:* ctxc, audio, video, rules, render (about 6).
-
 7. **Signed and unsigned integers don't mix.** Game data is signed (-1 for none, modifiers) and
     lengths and counts are `usize`, and neither widens to the other: a `usize` going into an
     `i64` payload is `@as(i64, f)`. `@as(i64, b)` refuses a `bool`, so counting is `if b { 1 }

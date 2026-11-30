@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn add { a: i32, b: i32 } -> i32 { return a + b }
 fn apply { f: &fn{ b: i32 } -> i32, x: i32 } -> i32 { return f{ b = x } }
 fn twice { f: fn{ a: i32, b: i32 } -> i32 } -> i32 { return f{ a = 2, b = 3 } * 2 }

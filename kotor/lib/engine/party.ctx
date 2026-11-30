@@ -3,6 +3,9 @@
 // purse. The party lead fills in selection and following (HOOK(party)); the HUD reads it.
 //
 //   let ids = party::members{ w = &w }         // leader first
+
+use std::{heap, list}
+
 namespace party {
     // Party table NPC slots (KOTOR's nine companions, with room).
     const SLOTS: usize = 12

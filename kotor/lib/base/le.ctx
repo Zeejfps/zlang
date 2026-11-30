@@ -12,6 +12,9 @@
 //
 // Writing appends to a list of bytes from any allocator (`put_*`), or patches bytes already there
 // (`set_*`), for writers that fill in offsets once they know them.
+
+use std::{list, math as libm, slice}
+
 namespace le {
     // A read of `want` bytes at offset `at` that runs past the end of the data.
     error truncated{ at: usize, want: usize }
@@ -51,11 +54,11 @@ namespace le {
     }
 
     fn get_f32 { data: []u8, at: usize } -> !f32 {
-        return math::f32_from_bits{ bits = try get_u32{ data, at } }
+        return libm::f32_from_bits{ bits = try get_u32{ data, at } }
     }
 
     fn get_f64 { data: []u8, at: usize } -> !f64 {
-        return math::f64_from_bits{ bits = try get_u64{ data, at } }
+        return libm::f64_from_bits{ bits = try get_u64{ data, at } }
     }
 
     // A view of `len` bytes at `at`.
@@ -115,7 +118,7 @@ namespace le {
     }
 
     fn read_f32 { mut r: Reader } -> !f32 {
-        return math::f32_from_bits{ bits = try read_u32{ &r } }
+        return libm::f32_from_bits{ bits = try read_u32{ &r } }
     }
 
     fn read_bytes { mut r: Reader, len: usize } -> ![]u8 {
@@ -165,7 +168,7 @@ namespace le {
     }
 
     fn put_f32(S) { mut out: list::List(u8, S), v: f32 } -> ! {
-        try put_u32{ &out, v = math::f32_to_bits{ x = v } }
+        try put_u32{ &out, v = libm::f32_to_bits{ x = v } }
     }
 
     fn put_bytes(S) { mut out: list::List(u8, S), bytes: []u8 } -> ! {

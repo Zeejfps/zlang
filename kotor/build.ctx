@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The game executable: `kotor/tools/ctxc run kotor -- --module end_m01aa` (docs/design/engine.md).
 // The render backend is chosen here, by the directory added: lib/render_gl.
 fn build { mut b: Build } {

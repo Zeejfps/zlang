@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "game", root = "game" }
     build::add_sources{ &b, exe, dir = "lib" }

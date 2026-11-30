@@ -1,5 +1,8 @@
 // A helper in another directory than the tests that call it: test::dir is the test's
 // directory, not this file's.
+
+use std::{Fs, Mem, Test, alloc, arena, fs, mem, test, utf8}
+
 namespace beside {
     fn read { mut t: Test, mut fs: Fs, mut mem: Mem, name: []u8 } -> ![]u8 {
         let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }

@@ -12,6 +12,9 @@
 // context's version has it and the driver hands out the entry point, as ZGF decides
 // [OpenGlRenderedCanvas.DetectBaseInstanceSupport], and also where a 4.1 context has it through
 // GL_ARB_base_instance, as NVIDIA's 4.1 core contexts do.
+
+use std::{c, slice}
+
 namespace ui_gl {
     error too_old{ major: i32, minor: i32 }     // the context's version, older than 4.1
     error missing{ name: cstr }            // a 4.1 function the context did not give

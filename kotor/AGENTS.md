@@ -142,11 +142,12 @@ What the quick reference leaves to the program, as the game does it.
 - **Memory:** the game's general heap is std's `heap`, over the platform's allocator:
   `let mut h = heap::new{ &mem }`, then `realloc = heap::alloc, heap = &h` wherever std takes an
   allocator (`list::new(u32){ realloc = heap::alloc, heap = &h }`). Arenas as std has them.
-- **`math` is the game's** (`lib/base/math.ctx`: vectors, matrices, quaternions), and hides std's
-  `math` whole. It declares libm's functions again, `#pure`, and the float-bits fns.
+- **`math` is the game's** (`lib/base/math.ctx`: vectors, matrices, quaternions). libm and the
+  float-bits fns are std's: a file that calls them has `use std::{..., math as libm}` and writes
+  `libm::sqrtf`, `libm::f32_from_bits` (a `use std::math` would collide with the game's `math`).
   `math::min`, `max` and `clamp` there are f32 fns that give the second operand for a NaN: use
-  them for f32 game math as before, and `@min`, `@max` and `@clamp` elsewhere. Std's
-  `math::INF` is out of reach: write `@as(f32, 1e300)` for `inf`.
+  them for f32 game math as before, and `@min`, `@max` and `@clamp` elsewhere. Std's infinity
+  is `libm::INF_F32`.
 - **Unchecked operations** (`@cast`, `@slice`, pointer arithmetic, C's declarations: spec §13)
   are compile errors outside the directories `kotor/build.ctx` lists in
   `build::deny_unchecked`'s `except`, each with its reason: lib/platform, lib/render_gl,

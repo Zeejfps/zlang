@@ -3,6 +3,9 @@
 // indices, and strokes drawn over an edge come back in on the other side. So the textures tile.
 //
 // Deterministic: integer hashing, no clock and no global state.
+
+use std::math as libm
+
 namespace gen {
     fn hash_u32 { x: u32 } -> u32 {
         // lowbias32 (Chris Wellons).
@@ -42,7 +45,7 @@ namespace gen {
     fn lerp { a: f32, b: f32, t: f32 } -> f32 { return a + (b - a) * t }
 
     // In 0..1, never 1 (x - floor(x) rounds up to 1 for a tiny negative x).
-    fn fract { x: f32 } -> f32 { return @min(x - math::floorf{ x }, 0.99999994) }
+    fn fract { x: f32 } -> f32 { return @min(x - libm::floorf{ x }, 0.99999994) }
 
     fn wrap_cell { i: i32, period: i32 } -> u32 { return @as(u32, ((i % period) + period) % period) }
 
@@ -50,8 +53,8 @@ namespace gen {
     fn sample_perlin { u: f32, v: f32, period: i32, seed: u32 } -> f32 {
         let x = u * @as(f32, period)
         let y = v * @as(f32, period)
-        let fx = math::floorf{ x }
-        let fy = math::floorf{ x = y }
+        let fx = libm::floorf{ x }
+        let fy = libm::floorf{ x = y }
         let ix = @as(i32, fx)
         let iy = @as(i32, fy)
         let tx = x - fx
@@ -62,8 +65,8 @@ namespace gen {
             let dy = @as(i32, k >> 1)
             let h = hash3{ a = wrap_cell{ i = ix + dx, period }, b = wrap_cell{ i = iy + dy, period }, seed }
             let angle = unit{ h } * math::TAU
-            let gx = math::cosf{ x = angle }
-            let gy = math::sinf{ x = angle }
+            let gx = libm::cosf{ x = angle }
+            let gy = libm::sinf{ x = angle }
             corners[k] = gx * (tx - @as(f32, dx)) + gy * (ty - @as(f32, dy))
         }
         let sx = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0)
@@ -93,8 +96,8 @@ namespace gen {
     fn sample_perlin2 { u: f32, v: f32, px: i32, py: i32, seed: u32 } -> f32 {
         let x = u * @as(f32, px)
         let y = v * @as(f32, py)
-        let fx = math::floorf{ x }
-        let fy = math::floorf{ x = y }
+        let fx = libm::floorf{ x }
+        let fy = libm::floorf{ x = y }
         let ix = @as(i32, fx)
         let iy = @as(i32, fy)
         let tx = x - fx
@@ -105,7 +108,7 @@ namespace gen {
             let dy = @as(i32, k >> 1)
             let h = hash3{ a = wrap_cell{ i = ix + dx, period = px }, b = wrap_cell{ i = iy + dy, period = py }, seed }
             let angle = unit{ h } * math::TAU
-            corners[k] = math::cosf{ x = angle } * (tx - @as(f32, dx)) + math::sinf{ x = angle } * (ty - @as(f32, dy))
+            corners[k] = libm::cosf{ x = angle } * (tx - @as(f32, dx)) + libm::sinf{ x = angle } * (ty - @as(f32, dy))
         }
         let sx = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0)
         let sy = ty * ty * ty * (ty * (ty * 6.0 - 15.0) + 10.0)
@@ -124,8 +127,8 @@ namespace gen {
     fn sample_worley { u: f32, v: f32, px: i32, py: i32, jitter: f32, seed: u32, stretch: f32 } -> Cell {
         let x = u * @as(f32, px)
         let y = v * @as(f32, py)
-        let ix = @as(i32, math::floorf{ x })
-        let iy = @as(i32, math::floorf{ x = y })
+        let ix = @as(i32, libm::floorf{ x })
+        let iy = @as(i32, libm::floorf{ x = y })
         let mut c = Cell{ f1 = 1e9, f2 = 1e9, id = 0, dx = 0.0, dy = 0.0, dx2 = 0.0, dy2 = 0.0 }
         for j in 0..5 {
             for i in 0..5 {
@@ -139,7 +142,7 @@ namespace gen {
                 let fx = @as(f32, cx) + ox - x
                 let fy = @as(f32, cy) + oy - y
                 let sy = fy * stretch
-                let d = math::sqrtf{ x = fx * fx + sy * sy }
+                let d = libm::sqrtf{ x = fx * fx + sy * sy }
                 if d < c.f1 {
                     c.f2 = c.f1
                     c.dx2 = c.dx
@@ -216,14 +219,14 @@ namespace gen {
 
     fn draw_stroke { c: Canvas, s: Stroke } {
         let reach = @max(s.w0, s.w1) * 0.5 + 1.5
-        let xa = @as(i32, math::floorf{ x = @min(s.x0, s.x1) - reach })
-        let xb = @as(i32, math::ceilf{ x = @max(s.x0, s.x1) + reach })
-        let ya = @as(i32, math::floorf{ x = @min(s.y0, s.y1) - reach })
-        let yb = @as(i32, math::ceilf{ x = @max(s.y0, s.y1) + reach })
+        let xa = @as(i32, libm::floorf{ x = @min(s.x0, s.x1) - reach })
+        let xb = @as(i32, libm::ceilf{ x = @max(s.x0, s.x1) + reach })
+        let ya = @as(i32, libm::floorf{ x = @min(s.y0, s.y1) - reach })
+        let yb = @as(i32, libm::ceilf{ x = @max(s.y0, s.y1) + reach })
         let dx = s.x1 - s.x0
         let dy = s.y1 - s.y0
         let len2 = @max(dx * dx + dy * dy, 1e-6)
-        let len = math::sqrtf{ x = len2 }
+        let len = libm::sqrtf{ x = len2 }
         let nx = -dy / len
         let ny = dx / len
         for y in ya..yb + 1 {
@@ -234,7 +237,7 @@ namespace gen {
                 let ex = px - dx * t
                 let ey = py - dy * t
                 let side = ex * nx + ey * ny
-                let d = math::sqrtf{ x = ex * ex + ey * ey }
+                let d = libm::sqrtf{ x = ex * ex + ey * ey }
                 let half = lerp{ a = s.w0, b = s.w1, t } * 0.5
                 let cover = @clamp(half - d + 0.5, 0.0, 1.0)
                 if cover <= 0.0 { continue }
@@ -242,7 +245,7 @@ namespace gen {
                 let across = if half > 0.01 { @clamp(side / half, -1.0, 1.0) } else { 0.0 }
                 let shade = 1.0 + s.side_light * across
                 put_color{ c, at, color = scale_rgb{ c = mix{ a = s.c0, b = s.c1, t }, s = shade }, t = cover }
-                let profile = math::sqrtf{ x = @max(1.0 - across * across, 0.0) }
+                let profile = libm::sqrtf{ x = @max(1.0 - across * across, 0.0) }
                 let h = lerp{ a = s.h0, b = s.h1, t } + s.bulge * (profile - 1.0)
                 c.orm.data[at + HEIGHT] = lerp{ a = c.orm.data[at + HEIGHT], b = h, t = cover }
                 c.orm.data[at + ROUGH] = lerp{ a = c.orm.data[at + ROUGH], b = s.rough, t = cover }
@@ -256,20 +259,20 @@ namespace gen {
 
     fn draw_blob { c: Canvas, b: Blob } {
         let reach = @max(b.rx, b.ry) + 2.0
-        let ca = math::cosf{ x = b.angle }
-        let sa = math::sinf{ x = b.angle }
-        for y in @as(i32, math::floorf{ x = b.y - reach })..@as(i32, math::ceilf{ x = b.y + reach }) + 1 {
-            for x in @as(i32, math::floorf{ x = b.x - reach })..@as(i32, math::ceilf{ x = b.x + reach }) + 1 {
+        let ca = libm::cosf{ x = b.angle }
+        let sa = libm::sinf{ x = b.angle }
+        for y in @as(i32, libm::floorf{ x = b.y - reach })..@as(i32, libm::ceilf{ x = b.y + reach }) + 1 {
+            for x in @as(i32, libm::floorf{ x = b.x - reach })..@as(i32, libm::ceilf{ x = b.x + reach }) + 1 {
                 let px = @as(f32, x) + 0.5 - b.x
                 let py = @as(f32, y) + 0.5 - b.y
                 let lx = (px * ca + py * sa) / b.rx
                 let ly = (-px * sa + py * ca) / b.ry
-                let r = math::sqrtf{ x = lx * lx + ly * ly }
+                let r = libm::sqrtf{ x = lx * lx + ly * ly }
                 let edge = (1.0 - r) * @min(b.rx, b.ry)
                 let cover = @clamp(edge + 0.5, 0.0, 1.0)
                 if cover <= 0.0 { continue }
                 let at = pixel_at{ c, x, y }
-                let z = math::sqrtf{ x = @max(1.0 - r * r, 0.0) }
+                let z = libm::sqrtf{ x = @max(1.0 - r * r, 0.0) }
                 // Upper-left light on the dome's slope: brighter where it faces (-1, -1).
                 let facing = (-px - py) / (@max(b.rx, b.ry) * 1.414)
                 let shade = 1.0 + b.light * facing * z + b.light * 0.5 * (z - 0.5)
@@ -310,8 +313,8 @@ namespace gen {
         let along = mx * nx + my * ny
         let qx = nx / kx
         let qy = ny / ky
-        let len = math::sqrtf{ x = qx * qx + qy * qy }
+        let len = libm::sqrtf{ x = qx * qx + qy * qy }
         if len < 1e-9 { return 1e9 }
-        return math::fabsf{ x = along } / len
+        return libm::fabsf{ x = along } / len
     }
 }

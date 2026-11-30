@@ -9,6 +9,9 @@
 //
 // What a wrapper allocates comes from the caller's allocator and is freed with the matching
 // `free_*`. meshoptimizer's own scratch memory is malloc'd and freed inside each call.
+
+use std::alloc
+
 namespace meshopt {
     // ---- errors
     error bad_vertex{ size: usize }                                   // @size_of(V) outside 12..=256 or not a multiple of 4

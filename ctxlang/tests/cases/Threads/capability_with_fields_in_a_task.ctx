@@ -1,5 +1,7 @@
 // A capability with fields goes to the task in its bind's record.
 
+use std::{Io, Threads, io, task}
+
 namespace lib {
     capability Lib { abs: extern fn{ n: i64 } -> i64 }
 

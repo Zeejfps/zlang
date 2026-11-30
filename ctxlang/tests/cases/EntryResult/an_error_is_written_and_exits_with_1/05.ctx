@@ -1,3 +1,5 @@
+use std::{Fs, fs}
+
 fn main { mut fs: Fs } -> ! {
     _ = try fs::size{ &fs, path = "no/such/file" }
 }
@@ -5,4 +7,4 @@ fn main { mut fs: Fs } -> ! {
 //# interp: cannot run
 //# exit: 1
 //# stderr:
-//| error: fs::not_found
+//| error: std::fs::not_found

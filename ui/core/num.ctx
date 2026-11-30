@@ -1,42 +1,10 @@
-// ui: libm, small number helpers, and the conversions between logical units and device pixels.
-// The core never uses the `math::` namespace: kotor declares its own `math`, which shadows std's
-// whole namespace of that name in a kotor build. So the few libm functions the library needs are
-// declared here, in `ui`, the same on every platform.
-namespace ui {
-    #c_symbol{ name = "floorf" }
-    #pure
-    extern fn floor_f32 { x: f32 } -> f32
-    #c_symbol{ name = "ceilf" }
-    #pure
-    extern fn ceil_f32 { x: f32 } -> f32
-    #c_symbol{ name = "roundf" }
-    #pure
-    extern fn round_f32 { x: f32 } -> f32
-    #c_symbol{ name = "truncf" }
-    #pure
-    extern fn trunc_f32 { x: f32 } -> f32
-    #c_symbol{ name = "fabsf" }
-    #pure
-    extern fn abs_f32 { x: f32 } -> f32
-    #c_symbol{ name = "sqrtf" }
-    #pure
-    extern fn sqrt_f32 { x: f32 } -> f32
-    #c_symbol{ name = "sinf" }
-    #pure
-    extern fn sin_f32 { x: f32 } -> f32
-    #c_symbol{ name = "cosf" }
-    #pure
-    extern fn cos_f32 { x: f32 } -> f32
-    #c_symbol{ name = "atan2f" }
-    #pure
-    extern fn atan2_f32 { y: f32, x: f32 } -> f32
-    #c_symbol{ name = "powf" }
-    #pure
-    extern fn pow_f32 { x: f32, y: f32 } -> f32
-    #c_symbol{ name = "fmodf" }
-    #pure
-    extern fn mod_f32 { x: f32, y: f32 } -> f32
+// ui: small number helpers, and the conversions between logical units and device pixels. libm is
+// std's, named `libm` (`use std::math as libm`), as in every ui file that calls it: a program may
+// have a `math` of its own, as KOTOR does, which a `use std::math` would collide with.
 
+use std::math as libm
+
+namespace ui {
     fn pick_min_f32 { a: f32, b: f32 } -> f32 { return if b < a { b } else { a } }
     fn pick_max_f32 { a: f32, b: f32 } -> f32 { return if b > a { b } else { a } }
     fn pick_min_u32 { a: u32, b: u32 } -> u32 { return if b < a { b } else { a } }
@@ -90,9 +58,9 @@ namespace ui {
 
     // `v` rounded down, up, and to the nearest whole pixel (a half rounds up, as kotor's `snap`
     // and ZGF's do: floor(v + 0.5)).
-    fn floor_pixels { v: f32 } -> i32 { return hold_whole{ v = floor_f32{ x = v } } }
-    fn ceil_pixels { v: f32 } -> i32 { return hold_whole{ v = ceil_f32{ x = v } } }
-    fn round_pixels { v: f32 } -> i32 { return hold_whole{ v = floor_f32{ x = v + 0.5 } } }
+    fn floor_pixels { v: f32 } -> i32 { return hold_whole{ v = libm::floorf{ x = v } } }
+    fn ceil_pixels { v: f32 } -> i32 { return hold_whole{ v = libm::ceilf{ x = v } } }
+    fn round_pixels { v: f32 } -> i32 { return hold_whole{ v = libm::floorf{ x = v + 0.5 } } }
 
     // A scale the library can use: device pixels per logical unit, from 1/64 to 64. Anything that
     // is not a positive number (0, a negative, NaN) is 1.
@@ -109,7 +77,7 @@ namespace ui {
     // widths, hit outsets and the limits `min` and `max` become pixels.
     fn scale_length { length: f32, scale: f32 } -> i32 {
         if not (length == length) or length == 0.0 { return 0 }
-        let v = round_f32{ x = length * hold_scale{ scale } }
+        let v = libm::roundf{ x = length * hold_scale{ scale } }
         if length > 0.0 { return if v < 1.0 { 1 } else { hold_whole{ v } } }
         return if v > -1.0 { -1 } else { hold_whole{ v } }
     }

@@ -25,6 +25,8 @@
 //   key:CHARS    e (enter) x (escape)
 // After the commands, a visit that has ended prints its result.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, c, fs, heap, io, mem, slice}
+
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 struct Options {

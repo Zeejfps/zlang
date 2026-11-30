@@ -1,6 +1,8 @@
 // A worker's stack limit is its own: a recursion in a task on a small stack
 // (task::set_stack) panics there, as the main thread's would.
 
+use std::{Io, Threads, task}
+
 fn down { n: u64 } -> u64 {
     let pad: [64]u64 = [n; 64]
     return down{ n = n + 1 } + pad[3]
@@ -21,28 +23,28 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
 //# interp: cannot run
 //# panic: program: panic in task deep: stack overflow
 //# path:
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
 //|   ... {n} more frames
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at down (stack_overflow_in_a_task.ctx:6:16)
-//|   at deep (stack_overflow_in_a_task.ctx:10:16)
-//|   started at main (stack_overflow_in_a_task.ctx:16:27)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at down (stack_overflow_in_a_task.ctx:8:16)
+//|   at deep (stack_overflow_in_a_task.ctx:12:16)
+//|   started at main (stack_overflow_in_a_task.ctx:18:27)

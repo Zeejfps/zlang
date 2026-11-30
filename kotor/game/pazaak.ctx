@@ -2,6 +2,9 @@
 // to the table takes over the frame until the match is done. The screens and rules are lib/pazaak;
 // this file fills them from the world (cards owned, gold, names) and writes the outcome back
 // (gold, the side deck, GetLastPazaakResult) before the script that asked for the game continues.
+
+use std::{alloc, heap}
+
 namespace pz_game {
     // The cards a script gave: PlayPazaak's arguments, as the routine posted them.
     struct Request { deck: i32, end_script: resref::ResRef, max_wager: i32, tutorial: bool, opponent: u32 }

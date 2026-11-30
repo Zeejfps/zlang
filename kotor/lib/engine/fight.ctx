@@ -6,6 +6,9 @@
 //   fight::update{ &w, id }                         // every frame for a creature (ai::update_creature)
 //   ATTACKOBJECT (actions::Kind::attack_object) -> fight::attack_object
 //   fight::apply{ &w, target, e = effect }          // an effect (scripts, attacks), events drained
+
+use std::{alloc, heap, list, math as libm}
+
 namespace fight {
     const ROUND_MS: i32 = 3000                  // a combat round (3.1)
     const ITEM_COOLDOWN_MS: i32 = 3000          // an inventory use in combat (0x004efe30, +0xab0)
@@ -1268,7 +1271,7 @@ namespace fight {
         sit.dist2 = dx * dx + dy * dy
         let seen = perception::entry_of{ w = &w, viewer = target, target = id }
         sit.defender_sees = seen != null
-        let len = math::sqrtf{ x = sit.dist2 }
+        let len = libm::sqrtf{ x = sit.dist2 }
         sit.facing_cos = if len > 0.001 { -(t.orientation.x * dx + t.orientation.y * dy) / len } else { 1.0 }
         sit.facing_dot = t.orientation.x * o.orientation.x + t.orientation.y * o.orientation.y
         sit.defender_hp = t.hp
@@ -2081,7 +2084,7 @@ namespace fight {
             let steps = if ring == 0 { 1 } else { 8 }
             while d < steps and not found {
                 let a = @as(f32, d) * 0.7853982
-                let p = math::Vec3{ x = near.x + r * math::cosf{ x = a }, y = near.y + r * math::sinf{ x = a }, z = near.z }
+                let p = math::Vec3{ x = near.x + r * libm::cosf{ x = a }, y = near.y + r * libm::sinf{ x = a }, z = near.z }
                 if walkmap::floor{ m = &w.walk, x = p.x, y = p.y, z = p.z + 0.5 } != null and spot_clear{ w = &w, id, at = p, radius = mine } {
                     best = p
                     found = true
@@ -2437,7 +2440,7 @@ namespace fight {
         let path = projectile_path{ w, spell }
         if path == 3 { return 2000 }
         let d = math::vec3::distance{ a = from, b = to }
-        let mut v = 3.0 * math::logf{ x = d } + 2.0
+        let mut v = 3.0 * libm::logf{ x = d } + 2.0
         if path == 1 { v = v * 2.0 } else if path == 5 { v = v * 1.5 } else if path == 7 { v = d * 0.5 } else if path == 8 { v = v * 0.4 }
         if not (v > 0.0) { return 1 }
         let ms = @as(u64, @as(u32, d / v * 1000.0))

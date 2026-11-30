@@ -1,6 +1,9 @@
 // cut FROM TO NAME...: cuts the fns NAME out of the file FROM, each from its `    fn NAME ` to
-// the next line that is `    }`, and writes them to the file TO inside `namespace object { }`.
+// the next line that is `    }`, and writes them to the file TO inside `namespace object { }`, after
+// the `use` of the std names they name (kotor/lib/engine/object.ctx's, less those they don't).
 // Prints what it wrote, or what it didn't find (exit code 1).
+
+use std::{Args, Fs, Io, Mem, arena, fs, mem, slice, utf8}
 
 type Heap = arena::Arena
 
@@ -12,7 +15,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         return 1
     }
     let mut out = utf8::builder{ realloc = arena::alloc, &heap }
-    try! @fmt(&out, "namespace object {{\n")
+    try! @fmt(&out, "use std::{{alloc, ascii, heap, slice}}\n\nnamespace object {{\n")
     for i in 2..args.len {
         let mut head = utf8::builder{ realloc = arena::alloc, &heap }
         try! @fmt(&head, "    fn {} ", args[i])

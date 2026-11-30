@@ -1,6 +1,8 @@
 // A writer of a type that declares a set holds only its errors, and a function value
 // written by an @fmt adds its type's declared set, not any error.
 
+use std::{Io, io}
+
 error a
 error b
 struct Q { n: u32 }

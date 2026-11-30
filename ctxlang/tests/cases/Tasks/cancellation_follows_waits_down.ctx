@@ -1,6 +1,8 @@
 // A task that waits for another and is cancelled cancels it; a task run at once is
 // cancelled with its starter; cancel_all reaches a task that waits.
 
+use std::{Io, Threads, io, task, thread}
+
 fn nap { mut threads: Threads, ns: u64 } -> !u64 {
     thread::sleep{ &threads, nanoseconds = ns }
     try task::check_cancelled{ &threads }

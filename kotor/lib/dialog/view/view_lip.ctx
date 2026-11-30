@@ -1,5 +1,8 @@
 // The mouth that follows the voice (docs/re/dialogue.md 7): the LIP of the line being spoken
 // plays on the speaker's head, from how much of the voice the mixer has played.
+
+use std::{alloc, heap, list, map, slice}
+
 namespace dlgview {
     // Loads the LIP named like the voice-over; no LIP leaves the mouth still.
     fn load_lip { mut v: View, mut w: world::World, name: resref::ResRef } {

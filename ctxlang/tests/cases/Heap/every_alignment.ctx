@@ -2,6 +2,8 @@
 // it after it is allocated and after each resize, which keeps its bytes and zeroes the rest. An
 // alignment that isn't a power of two, and one whose room doesn't fit in a usize, is null.
 
+use std::{Io, Mem, heap, slice}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
     let mut h = heap::new{ &mem }
     let mut align: usize = 1

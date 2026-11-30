@@ -1,3 +1,5 @@
+use std::{Args, rt}
+
 error empty
 
 fn stop { n: u32 } { if n == 1 { @panic("stopped") } }

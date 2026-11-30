@@ -1,3 +1,5 @@
+use std::{Io, io}
+
 struct S { n: i32, m: i32 }
 fn bump { mut s: S } -> i32 {
     s.n = s.n + 1

@@ -1,4 +1,7 @@
 // phys's own tests: `kotor/tools/ctxc test engine/trials/box3d phys_tests`.
+
+use std::{Io, Mem, Test, alloc, heap, slice}
+
 namespace phys_tests {
     #test
     fn b3_structs_match_c { mut t: Test, mut io: Io } {

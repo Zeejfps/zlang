@@ -1,5 +1,7 @@
 // A defer's body is written at each exit, with labels of its own each time.
 
+use std::Io
+
 fn run { mut io: Io, a: i32 } {
     defer _ = @fmt(&io, "{}\n", a * a ifoverflow -1)
     if a > 0 { return }

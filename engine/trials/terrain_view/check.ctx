@@ -22,6 +22,9 @@
 //   --report-mip FILE      the mip debug view (grey = the colour texture's level / 16, written as
 //                          the albedo: sRGB-encoded) of the ground at the feet: the median level
 //                          along the bottom row under 1, the highest in the lower half under 3.
+
+use std::{Fs, Io, alloc, fs, heap, math as libm, slice}
+
 namespace check {
     struct Gray { width: usize, height: usize, l: []mut f32 }
 
@@ -69,7 +72,7 @@ namespace check {
             for r in r0..r1 {
                 let v = g.l[r * w + c]
                 m = m + v
-                if c + 1 < w { s = s + math::fabsf{ x = g.l[r * w + c + 1] - v } }
+                if c + 1 < w { s = s + libm::fabsf{ x = g.l[r * w + c + 1] - v } }
             }
             means[c] = m / rows
             if c + 1 < w { steps[c] = s / rows }
@@ -94,7 +97,7 @@ namespace check {
                 left = left + means[c - k]
                 right = right + means[c + 1 + k]
             }
-            let d = math::fabsf{ x = left - right } / 8.0
+            let d = libm::fabsf{ x = left - right } / 8.0
             if c + 10 < border or c > border + 10 {
                 strips[n] = d
                 n = n + 1
@@ -184,21 +187,21 @@ namespace check {
                 for x in 1..w - 1 {
                     let dx = @as(f32, x) - ring.cx
                     let dy = @as(f32, y) - ring.cy
-                    let d = math::sqrtf{ x = dx * dx + dy * dy }
+                    let d = libm::sqrtf{ x = dx * dx + dy * dy }
                     // The ring's lower part only: the path's mouth and the cabin are above it.
                     if d < ring.r0 or d > ring.r1 or dy < 0.25 * d { continue }
                     let l = g.l
                     let gx = (l[(y - 1) * w + x + 1] + 2.0 * l[y * w + x + 1] + l[(y + 1) * w + x + 1]) - (l[(y - 1) * w + x - 1] + 2.0 * l[y * w + x - 1] + l[(y + 1) * w + x - 1])
                     let gy = (l[(y + 1) * w + x - 1] + 2.0 * l[(y + 1) * w + x] + l[(y + 1) * w + x + 1]) - (l[(y - 1) * w + x - 1] + 2.0 * l[(y - 1) * w + x] + l[(y - 1) * w + x + 1])
-                    let m = math::sqrtf{ x = gx * gx + gy * gy }
+                    let m = libm::sqrtf{ x = gx * gx + gy * gy }
                     if round == 0 {
                         most = @max(most, m)
                         continue
                     }
                     if m < most * 0.25 { continue }
                     // The angle folded into a quarter turn: 0 and 90 degrees are the axes.
-                    let a = math::fabsf{ x = math::atan2f{ y = gy, x = gx } } * 180.0 / math::PI
-                    let q = a - 90.0 * math::floorf{ x = a / 90.0 }
+                    let a = libm::fabsf{ x = libm::atan2f{ y = gy, x = gx } } * 180.0 / math::PI
+                    let q = a - 90.0 * libm::floorf{ x = a / 90.0 }
                     if q < 7.5 or q > 82.5 { on_axis = on_axis + m }
                     all = all + m
                 }
@@ -216,8 +219,8 @@ namespace check {
                 let mut px = @as(f32, x) + 0.5 - ring.cx
                 let mut py = @as(f32, y) + 0.5 - ring.cy
                 if texel > 0.0 {
-                    px = (math::floorf{ x = px / texel } + 0.5) * texel
-                    py = (math::floorf{ x = py / texel } + 0.5) * texel
+                    px = (libm::floorf{ x = px / texel } + 0.5) * texel
+                    py = (libm::floorf{ x = py / texel } + 0.5) * texel
                 }
                 g.l[y * g.width + x] = if px * px + py * py < radius * radius { 200.0 } else { 0.0 }
             }
@@ -247,7 +250,7 @@ namespace check {
 
     fn decode_level { byte: u8 } -> f32 {
         let x = @as(f32, byte) / 255.0
-        let lin = if x <= 0.04045 { x / 12.92 } else { math::powf{ x = (x + 0.055) / 1.055, y = 2.4 } }
+        let lin = if x <= 0.04045 { x / 12.92 } else { libm::powf{ x = (x + 0.055) / 1.055, y = 2.4 } }
         return lin * 16.0
     }
 

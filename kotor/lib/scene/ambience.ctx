@@ -6,6 +6,9 @@
 //   let mut amb = ambience::make{ heap = &h, m = mixer }
 //   ambience::start_area{ &amb, &w }
 //   each frame: ambience::take{ &amb, &w, note } for each outbox note; ambience::update{ &amb, &w, eye, forward, dt }
+
+use std::{alloc, fs, heap, list, map, slice}
+
 namespace ambience {
     // A placed sound object's player.
     struct Placed {

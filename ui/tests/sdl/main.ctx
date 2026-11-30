@@ -18,6 +18,8 @@
 //
 //   kotor/tools/ctxc test ui/tests/sdl
 
+use std::{Io, Mem, Test, arena, slice}
+
 #test
 fn matches_the_sizes_of_sdl_events { mut t: Test } {
     // the binding's structs have SDL_Event's sizes

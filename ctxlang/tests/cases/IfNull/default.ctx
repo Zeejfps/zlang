@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn find { xs: []i32, want: i32 } -> ?usize {
     let mut i: usize = 0
     while i < xs.len {

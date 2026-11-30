@@ -18,6 +18,9 @@
 //             a 100-pixel motion; resolution independent
 // 24 bytes a pixel, with depth (D32) and the ID target (R32) 32. The ID target and depth are
 // the visibility pass's (draw.ctx); depth stays as drawn.
+
+use std::Fs
+
 namespace rvk {
     const GB_ALBEDO_FORMAT: i32 = vk::FORMAT_R8G8B8A8_UNORM
     const GB_NORMAL_FORMAT: i32 = vk::FORMAT_R16G16B16A16_UNORM

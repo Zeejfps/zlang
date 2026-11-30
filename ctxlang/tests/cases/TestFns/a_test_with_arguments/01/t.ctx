@@ -1,3 +1,5 @@
+use std::{Fs, Io, Mem, Proc, Test, alloc, arena, fs, mem, proc, test, utf8}
+
 // A test of what only some machines have, a game's install: the run names its directory
 // after `--`, and without one the test is skipped.
 #test

@@ -1,4 +1,6 @@
 
+use std::{Io, arena, io, list, slice}
+
 fn main { mut io: Io } {
     let e = slice::empty (u8) {}
     let s: ?list::List (i32, arena::Arena) = null

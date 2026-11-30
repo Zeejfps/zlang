@@ -33,65 +33,67 @@
 // calls these is threaded (spec §15, Entry point, rule 8). A program that takes no Stop installs
 // nothing, and isn't threaded for it.
 
-// Permission to take over the console's and the system's requests to stop, and to learn of them.
-// It includes what its platform's layer needs, os::Stop (std/os): the state that the handler
-// and the waits share, as statics. task::Cancel lets a wait see a task asked to stop.
-capability Stop { ..os::Stop, ..task::Cancel }
+namespace std {
+    // Permission to take over the console's and the system's requests to stop, and to learn of them.
+    // It includes what its platform's layer needs, os::Stop (std/os): the state that the handler
+    // and the waits share, as statics. task::Cancel lets a wait see a task asked to stop.
+    capability Stop { ..os::Stop, ..task::Cancel }
 
-namespace stop {
-    // Who asked: the person at the console (Ctrl-C, Ctrl-Break, SIGINT), or the system
-    // (the console's window closing, the system shutting down, SIGTERM), which may not wait long:
-    // on Windows it ends the program about 5 seconds later.
-    union Reason {
-        interrupt,
-        terminate,
-    }
-
-    error other{ code: i64 }    // the OS's error number: the handler couldn't be installed, or a wait failed
-
-    // What `wait`, `wait_for` and `ask` may fail with, on every platform (spec §8, Errors,
-    // rule 14).
-    type Error = error(other, task::cancelled, task::deadline_passed)
-
-    // Waits until the program is asked to stop, and returns who asked. In a task asked to stop
-    // it fails with task::cancelled, and under a deadline that passes first with
-    // task::deadline_passed (task::run_within).
-    fn wait { mut stop: Stop } -> Error!Reason {
-        while true {
-            let code = try os::stop_wait{ &stop, cancel = &stop, nanoseconds = FOREVER }
-            if code != 0 { return decode_reason{ code } }
+    namespace stop {
+        // Who asked: the person at the console (Ctrl-C, Ctrl-Break, SIGINT), or the system
+        // (the console's window closing, the system shutting down, SIGTERM), which may not wait long:
+        // on Windows it ends the program about 5 seconds later.
+        union Reason {
+            interrupt,
+            terminate,
         }
+
+        error other{ code: i64 }    // the OS's error number: the handler couldn't be installed, or a wait failed
+
+        // What `wait`, `wait_for` and `ask` may fail with, on every platform (spec §8, Errors,
+        // rule 14).
+        type Error = error(other, task::cancelled, task::deadline_passed)
+
+        // Waits until the program is asked to stop, and returns who asked. In a task asked to stop
+        // it fails with task::cancelled, and under a deadline that passes first with
+        // task::deadline_passed (task::run_within).
+        fn wait { mut stop: Stop } -> Error!Reason {
+            while true {
+                let code = try os::stop_wait{ &stop, cancel = &stop, nanoseconds = FOREVER }
+                if code != 0 { return decode_reason{ code } }
+            }
+        }
+
+        // As `wait`, giving up after `nanoseconds`: null if the program hasn't been asked by then.
+        // 0 looks without waiting.
+        fn wait_for { mut stop: Stop, nanoseconds: u64 } -> Error!?Reason {
+            let code = try os::stop_wait{ &stop, cancel = &stop, nanoseconds }
+            if code == 0 { return null }
+            return decode_reason{ code }
+        }
+
+        // Asks the program to stop, as the console or the system would, for `reason`. If it has
+        // been asked already, nothing changes: the first request is kept.
+        fn ask { mut stop: Stop, reason: Reason } -> Error! {
+            try os::stop_ask{ &stop, code = encode_reason{ reason } }
+        }
+
+        fn decode_reason { code: u32 } -> Reason {
+            if code == TERMINATE { return Reason::terminate }
+            return Reason::interrupt
+        }
+
+        fn encode_reason { reason: Reason } -> u32 {
+            return match reason { interrupt => { INTERRUPT } terminate => { TERMINATE } }
+        }
+
+        // ---- for the platform's layer (std/os)
+
+        // How a layer keeps a Reason, in an atomic u32 that is 0 until the program is asked.
+        const INTERRUPT: u32 = 1
+        const TERMINATE: u32 = 2
+
+        // os::stop_wait's `nanoseconds` for waiting as long as it takes.
+        const FOREVER: u64 = 18446744073709551615
     }
-
-    // As `wait`, giving up after `nanoseconds`: null if the program hasn't been asked by then.
-    // 0 looks without waiting.
-    fn wait_for { mut stop: Stop, nanoseconds: u64 } -> Error!?Reason {
-        let code = try os::stop_wait{ &stop, cancel = &stop, nanoseconds }
-        if code == 0 { return null }
-        return decode_reason{ code }
-    }
-
-    // Asks the program to stop, as the console or the system would, for `reason`. If it has
-    // been asked already, nothing changes: the first request is kept.
-    fn ask { mut stop: Stop, reason: Reason } -> Error! {
-        try os::stop_ask{ &stop, code = encode_reason{ reason } }
-    }
-
-    fn decode_reason { code: u32 } -> Reason {
-        if code == TERMINATE { return Reason::terminate }
-        return Reason::interrupt
-    }
-
-    fn encode_reason { reason: Reason } -> u32 {
-        return match reason { interrupt => { INTERRUPT } terminate => { TERMINATE } }
-    }
-
-    // ---- for the platform's layer (std/os)
-
-    // How a layer keeps a Reason, in an atomic u32 that is 0 until the program is asked.
-    const INTERRUPT: u32 = 1
-    const TERMINATE: u32 = 2
-
-    // os::stop_wait's `nanoseconds` for waiting as long as it takes.
-    const FOREVER: u64 = 18446744073709551615
 }

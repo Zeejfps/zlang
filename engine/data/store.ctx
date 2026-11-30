@@ -10,6 +10,9 @@
 // names are unique across the set (`duplicate_id`, `duplicate_name`, naming both places); a name
 // is optional. Everything (file bytes, paths, records, the indexes) is in the arena given: the set
 // lives as long as it, and is freed with it.
+
+use std::{Fs, Mem, alloc, arena, fs, list, map, mem, slice, utf8}
+
 namespace data {
     struct RecordSet {
         records: list::List(Record, arena::Arena),

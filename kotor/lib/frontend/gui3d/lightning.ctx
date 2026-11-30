@@ -4,6 +4,9 @@
 // anew, most in the middle and not at all at the ends, which is the flicker; and a few branches fork off
 // the chain, each a chain of its own, thinner. Everything is in the emitter's space (the original's is the
 // world's); the target node, in the world, is the owner's to say (Emitting.aim).
+
+use std::math as libm
+
 namespace gui3d {
     // The most points one Lightning emitter keeps, its branches' included.
     const LIGHTNING_POINTS: usize = 384
@@ -84,7 +87,7 @@ namespace gui3d {
         let s = math::vec3::length{ v = axis }
         if s < 0.000001 { return v }
         let c = math::vec3::dot{ a, b }
-        return turn_about{ v, k = math::vec3::scale{ v = axis, s = 1.0 / s }, degrees = math::atan2f{ y = s, x = c } * (360.0 / math::TAU) }
+        return turn_about{ v, k = math::vec3::scale{ v = axis, s = 1.0 / s }, degrees = libm::atan2f{ y = s, x = c } * (360.0 / math::TAU) }
     }
 
     // A whole number of hundredths below `x` hundredths, either sign: the original's
@@ -106,8 +109,8 @@ namespace gui3d {
     // `v` turned by `degrees` about the unit axis `k`.
     fn turn_about { v: math::Vec3, k: math::Vec3, degrees: f32 } -> math::Vec3 {
         let a = degrees * (math::TAU / 360.0)
-        let c = math::cosf{ x = a }
-        let s = math::sinf{ x = a }
+        let c = libm::cosf{ x = a }
+        let s = libm::sinf{ x = a }
         let kv = math::vec3::cross{ a = k, b = v }
         let along = math::vec3::scale{ v = k, s = math::vec3::dot{ a = k, b = v } * (1.0 - c) }
         return math::vec3::add{ a = math::vec3::add{ a = math::vec3::scale{ v, s = c }, b = math::vec3::scale{ v = kv, s } }, b = along }
@@ -128,7 +131,7 @@ namespace gui3d {
     // cubic leaving the first along its tangent and arriving at the next along that one's.
     fn curve_point { ctrl: *[MAX_CTRL]math::Vec3, tang: *[MAX_CTRL]math::Vec3, n: u32, f: f32 } -> math::Vec3 {
         let spans = @as(f32, n - 1)
-        let mut k = @as(u32, math::clamp{ x = math::floorf{ x = f * spans }, lo = 0.0, hi = spans - 1.0 })
+        let mut k = @as(u32, math::clamp{ x = libm::floorf{ x = f * spans }, lo = 0.0, hi = spans - 1.0 })
         let t = math::clamp{ x = f * spans - @as(f32, k), lo = 0.0, hi = 1.0 }
         let a = ctrl[k]
         let b = ctrl[k + 1]
@@ -273,7 +276,7 @@ namespace gui3d {
     // How many control points a chain `length` metres long has: int(numcontrolpts * length + 0.5) + 2
     // (numcontrolpts is a count a metre).
     fn control_points_for { props: mdl::EmitterProps, length: f32 } -> u32 {
-        return @as(u32, math::clamp{ x = math::floorf{ x = props.num_control_pts * length + 0.5 } + 2.0, lo = 2.0, hi = @as(f32, MAX_CTRL) })
+        return @as(u32, math::clamp{ x = libm::floorf{ x = props.num_control_pts * length + 0.5 } + 2.0, lo = 2.0, hi = @as(f32, MAX_CTRL) })
     }
 
     // A base curve of n points (0x00494da0 at the first step, 0x00497c60 when the count changes): a cubic from

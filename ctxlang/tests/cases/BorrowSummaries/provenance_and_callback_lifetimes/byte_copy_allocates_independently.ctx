@@ -1,6 +1,8 @@
 // Borrowing summaries and callback records (provenance and callback lifetimes):
 // byte copy allocates independently: accepted. It only compiles.
 
+use std::{alloc, arena, slice}
+
 fn copy { mut heap: arena::Arena, s: []u8 } -> ![]mut u8 {
     let out = try alloc::resize(u8, arena::Arena){ realloc = arena::alloc, &heap, mem = slice::empty(u8){}, count = s.len }
     slice::copy(u8){ dst = out, src = s }

@@ -1,6 +1,8 @@
 // `xs.push(7)`, a method call: there are no methods. The value it is called on is checked for
 // errors of its own.
 
+use std::{Mem, arena, list, mem}
+
 fn main { mut mem: Mem } {
     let pages = mem::pages{ &mem, size = 65536 } ifnull { return }
     let mut heap = arena::new{ buf = pages }

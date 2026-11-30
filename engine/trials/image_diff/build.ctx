@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The image comparison of the slice's render tests (engine/slice/tests/run_all.sh):
 // `kotor/tools/ctxc run engine/trials/image_diff -- A.png B.png [limits]` (main.ctx says which).
 fn build { mut b: Build } {

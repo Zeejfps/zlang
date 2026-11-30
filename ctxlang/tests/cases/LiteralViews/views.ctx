@@ -1,4 +1,6 @@
 
+use std::{Io, io, utf8}
+
 struct Named { name: utf8::String }
 fn greet {} -> utf8::String {
     return "from a function"

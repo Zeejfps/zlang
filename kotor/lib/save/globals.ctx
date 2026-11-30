@@ -13,6 +13,9 @@
 //
 //   let bytes = try save::write_globals{ realloc = heap::alloc, &h, g = &w.globals }
 //   try save::read_globals{ g = &w.globals, doc = &doc }
+
+use std::{alloc, ascii, list, math as libm, slice}
+
 namespace save {
     const LOCATION_SLOTS: usize = 100
     const LOCATION_BYTES: usize = 2400
@@ -263,7 +266,7 @@ namespace save {
         let oy = try le::get_f32{ data, at = at + 16 }
         let mut facing: f32 = 0.0
         if math::abs{ x = ox } + math::abs{ x = oy } >= math::EPSILON {
-            facing = math::degrees{ radians = math::atan2f{ y = oy, x = ox } }
+            facing = math::degrees{ radians = libm::atan2f{ y = oy, x = ox } }
             if facing < 0.0 { facing = facing + 360.0 }
         }
         // The saved location has no area (CScriptLocation: position and orientation only).

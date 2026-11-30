@@ -1,6 +1,8 @@
 // Any error, here a function type's `!T`, is open: a match on it needs `else`, which is
 // never unreachable, however many errors it lists.
 
+use std::{Io, io}
+
 error a
 error b
 fn f {} -> error(a, b)!u64 { return a }

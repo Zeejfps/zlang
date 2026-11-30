@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // Stages 3 and 4's screenshot tests: the conformance list and text in an outline font, drawn by the
 // OpenGL backend in a hidden SDL window. How to run them: ui/AGENTS.md. The package's
 // tests are skipped, each with the reason, where SDL opens no OpenGL window or there is no font.

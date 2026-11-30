@@ -1,3 +1,5 @@
+use std::{Mem, Test, heap}
+
 namespace data_tests {
     struct Health { hp: i32, max: i32 }
     struct Speed { v: f32 }

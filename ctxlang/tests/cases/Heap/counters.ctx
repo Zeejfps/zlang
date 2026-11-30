@@ -4,6 +4,8 @@
 // requested size, not its padding; a block freed through another Heap leaves them; and 8
 // threads allocating, resizing and freeing at once leave them where they started.
 
+use std::{Io, Mem, Threads, heap, slice, thread}
+
 // Takes and frees blocks of sizes and alignments from `seed`, through a Heap of its own, and
 // leaves nothing behind.
 fn churn { mut mem: Mem, seed: u64 } -> u64 {

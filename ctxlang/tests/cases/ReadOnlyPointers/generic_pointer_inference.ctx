@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn get(T) { p: *T } -> T { return p.* }
 fn main { mut io: Io } {
     let mut a: i32 = 4

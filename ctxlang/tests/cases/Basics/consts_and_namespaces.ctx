@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 namespace geo {
     const N: usize = 4
     struct V { x: i32, y: i32 }

@@ -56,6 +56,8 @@
 // bootstrap/ctxc.PLATFORM.c is this program as C with std's layer for PLATFORM (std/os), for
 // building ctxc with only a C compiler.
 
+use std::{Args, Fs, Io, Mem, Proc, Threads, alloc, arena, build, fs, io, list, mem, proc, slice, task, utf8}
+
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
     let mut to_c = false
     if args.len >= 1 and slice::eq_bytes{ a = args[0], b = "run" } {
@@ -262,7 +264,7 @@ fn declarations { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut thre
     }
     let mut scratch = arena::new{ buf = pages }
     let mut found = report::found{ heap = &scratch }
-    let code = analyze{ &io, &fs, &mem, &proc, &threads, paths = list::items{ list = paths }, std_files = split - first, extras = slice::empty([]u8){}, mode, out, argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = 0, copy = 0, made = &units, &links, texts = slice::empty([]u8){}, denied = list::items{ list = denied }, places = list::items{ list = places }, testing = false, &found }
+    let code = analyze{ &io, &fs, &mem, &proc, &threads, paths = list::items{ list = paths }, std_files = split - first, extras = slice::empty([]u8){}, mode, out, argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = 0, copy = 0, made = &units, &links, texts = slice::empty([]u8){}, denied = list::items{ list = denied }, places = list::items{ list = places }, testing = false, &found, std_own = false }
     report::write{ &io, heap = &scratch, es = list::items{ list = found.entries }, dropped = found.dropped, as_json = false }
     return code
 }
@@ -278,8 +280,11 @@ fn declarations { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut thre
 // running code (comptime.ctx) may take half of ctxc's stack, and CTX_CONST_FUEL steps if that is
 // set. The last texts.len files aren't read: their text is texts', as the driver has it for the
 // files a build program generates, so what is compiled is the driver's, whatever another ctxc
-// does to the file meanwhile. If the program is a build program (`builds`), extras are std's
-// files too, after paths' (drive.ctx, `build_extras`). denied says which of paths are denied
+// does to the file meanwhile. If the program is a build program (`builds`), extras are what it
+// has besides (drive.ctx, `build_extras`): std/build's files, which are std's, then ctxc's lexer
+// and parser, which are files of its own top level but not its own files, before those (spec
+// §19, rule 16). With std_own, the program is std's own (std/tests): its fixes may edit std's
+// files (`ctxc check --fix`). denied says which of paths are denied
 // the unchecked operations (spec §13), one for each, or is empty for none. places says, for
 // each of paths, the folder it counts as being in for modules where that isn't its own (spec
 // §10, Modules; a generated file's, §19, rule 13), or is empty for none. testing makes it a
@@ -287,7 +292,7 @@ fn declarations { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut thre
 // nothing is made of the program: every diagnostic is kept, whatever their number, the program
 // is checked as a test build as well (check::Checker.checking). A program's errors are added
 // to found, which the caller shows (report::write), but those `ir` prints in its own form.
-fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, paths: [][]u8, std_files: usize, extras: [][]u8, mode: Mode, out: []u8, argv: [][]u8, env: [][]u8, stack: u64, size: usize, copy: usize, mut made: [][]u8, mut links: []ir::Link, texts: [][]u8, denied: []bool, places: [][]u8, testing: bool, mut found: report::Found } -> i32 {
+fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, paths: [][]u8, std_files: usize, extras: [][]u8, mode: Mode, out: []u8, argv: [][]u8, env: [][]u8, stack: u64, size: usize, copy: usize, mut made: [][]u8, mut links: []ir::Link, texts: [][]u8, denied: []bool, places: [][]u8, testing: bool, mut found: report::Found, std_own: bool } -> i32 {
     let given = paths.len - texts.len               // paths[given..] are texts'
     let mut total: u64 = 0
     let mut i: usize = 0
@@ -349,6 +354,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         i = i + 1
     }
     let mut std_count = std_files
+    let mut own_start = std_files
     if extras.len > 0 and builds{ files = list::items{ list = files }[std_files..] } {
         // The extras, then the program's own files again, numbered after them.
         files.len = std_files
@@ -384,7 +390,8 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
             add_parsed{ &files, &diags, name = ns[i], text = ts[i], p = again[i], denied = no }
             i = i + 1
         }
-        std_count = std_files + extras.len
+        own_start = std_files + extras.len
+        std_count = own_start - (if extras.len < drive::FRONT.len { 0 } else { drive::FRONT.len })
     } else {
         diag::append{ &diags, items = diag::items{ diags = own }, errors = own.errors, dropped = own.dropped }
     }
@@ -394,7 +401,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     if testing {
         let here = drive::absolute{ &io, &fs, &heap, path = "." } ifnull { return 1 }
         let own_files = list::items{ list = files }
-        i = std_count
+        i = own_start
         while i < own_files.len {
             own_files[i].dir = drive::place{ &heap, dir = here, rel = drive::parent{ path = own_files[i].name } }
             i = i + 1
@@ -402,8 +409,9 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     }
     // Modules (spec §10): which folder each of the program's own files is inside.
     let own_places = if places.len > std_files { places[std_files..] } else { slice::empty([]u8){} }
-    let mods = modules::find{ &io, &fs, &heap, &diags, files = list::items{ list = files }, own = std_count, places = own_places, os = proc::os{ &proc } } ifnull { return 1 }
+    let mods = modules::find{ &io, &fs, &heap, &diags, files = list::items{ list = files }, own = own_start, places = own_places, os = proc::os{ &proc } } ifnull { return 1 }
     let mut c = check::new{ files = list::items{ list = files }, modules = mods, std_files = std_count, &heap, &diags }
+    c.own_from = own_start
     c.stack = drive::host_stack{ &proc } / 2
     c.testing = testing
     c.checking = mode == Mode::check
@@ -429,13 +437,13 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     }
     if diags.errors > 0 and mode != Mode::ir and mode != Mode::decls {
         // The program's own files are those given by path, after std's: the rest are generated.
-        report::keep{ &found, es = report::resolve{ &heap, c, ds = diag::items{ diags }, own_end = std_count + (given - std_files) } }
+        report::keep{ &found, es = report::resolve{ &heap, c, ds = diag::items{ diags }, own_end = own_start + (given - std_files), all_own = std_own } }
         found.waiting = found.waiting | c.waiting
         if diags.dropped > 0 { found.dropped = true }
-        return 1
+        if diags.errors > 0 { return 1 }
     }
     if mode == Mode::check { return 0 }
-    if mode == Mode::api { return first_api{ &io, &fs, &heap, c, folder = out, own = std_count, os = proc::os{ &proc } } }
+    if mode == Mode::api { return first_api{ &io, &fs, &heap, c, folder = out, own = own_start, os = proc::os{ &proc } } }
     if mode == Mode::build or mode == Mode::interp or mode == Mode::units {
         if diags.errors == 0 and mode == Mode::interp {
             return interpret{ &io, &heap, p = lower::program{ &c }, name = out, argv, env, stack }
@@ -826,6 +834,7 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
     // A build program's files come after std's extras, as `analyze` places them; whether it is
     // one is decided by FILE's program as it is, not by each copy.
     let mut std_count = std.len
+    let mut own_start = std.len
     if all.len > std.len {
         let mark = arena::mark{ heap }
         let mut own = list::new(check::File){ realloc = arena::alloc, &heap }
@@ -847,7 +856,8 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
                 add_file{ &files, &heap, &diags, name = extras[i], text, denied = false }
                 i = i + 1
             }
-            std_count = std.len + extras.len
+            own_start = std.len + extras.len
+            std_count = own_start - (if extras.len < drive::FRONT.len { 0 } else { drive::FRONT.len })
         }
         i = std.len
         while i < all.len {
@@ -855,8 +865,8 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
             i = i + 1
         }
     }
-    let at = if src < std.len { src } else { src + std_count - std.len }
-    let mods = modules::find{ &io, &fs, heap = &names, diags = &diags, files = list::items{ list = files }, own = std_count, places = slice::empty([]u8){}, os } ifnull { return 1 }
+    let at = if src < std.len { src } else { src + own_start - std.len }
+    let mods = modules::find{ &io, &fs, heap = &names, diags = &diags, files = list::items{ list = files }, own = own_start, places = slice::empty([]u8){}, os } ifnull { return 1 }
     let program = recover::Program{ files = list::items{ list = files }, modules = mods, std_files = std_count, at, stack = drive::host_stack{ &proc } / 2, every = @as(u32, every) }
     let failures = recover::run{ &io, &heap, path, text = read[src], from = @as(usize, from), to = @as(usize, to), verbose, program }
     return if failures > 0 { 1 } else { 0 }

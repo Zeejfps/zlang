@@ -9,6 +9,9 @@
 // its records.
 //
 // The components' order here is the order of a save's and a dump's changes.
+
+use std::{arena, list, slice}
+
 namespace game {
     // Which definition an entity is an instance of.
     #data::component{ kind = "instance" }

@@ -14,4 +14,4 @@
 //| one has `a`
 //| one has `--b`
 //# stderr:
-//| ./t.ctx:4: fail: one: test::args{ &t }.len == 2: 0 == 2
+//| ./t.ctx:6: fail: one: test::args{ &t }.len == 2: 0 == 2

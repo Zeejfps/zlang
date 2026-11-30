@@ -32,6 +32,8 @@
 // saying why. A script that copies and pastes uses the system clipboard, as the program does; the
 // text the clipboard held before it is put back when the script ends.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, io, mem, slice, target}
+
 const WIDTH_DEFAULT: f32 = 520.0
 const HEIGHT_DEFAULT: f32 = 620.0
 const WIDTH_LEAST: f32 = 360.0

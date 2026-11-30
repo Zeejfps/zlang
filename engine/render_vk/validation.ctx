@@ -7,6 +7,9 @@
 //
 // The layer is looked up by name: VK_ADD_LAYER_PATH must name the folder of its manifest
 // (engine/slice/run.sh sets it). Without the layer, create fails: validation never passes silently.
+
+use std::{alloc, c, heap}
+
 namespace rvk {
     error no_validation_layer{ hint: []u8 }
     error no_debug_messenger

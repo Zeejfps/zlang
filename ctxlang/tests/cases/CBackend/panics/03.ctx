@@ -1,3 +1,5 @@
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let z = 0
     io::println_i64{ &io, n = 1 / z }  //~ panic at 33: division by zero

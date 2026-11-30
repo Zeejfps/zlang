@@ -7,6 +7,9 @@
 // names the template (ingame::take files the lines by it). The server sends a message to a player
 // whose creature is in the faction of the creature the message is about, in its area, within 30 m
 // of it; here: that creature is on the player's side and the leader is near it.
+
+use std::{heap, list, slice, utf8}
+
 namespace fight_log {
     // The Messages log's kind for combat lines that are not the red summary (msglog.ctx). The HUD's
     // young-feedback lines draw msglog::FEEDBACK only, and the original shows no such lines, so

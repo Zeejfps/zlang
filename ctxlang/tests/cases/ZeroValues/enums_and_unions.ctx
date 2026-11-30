@@ -1,4 +1,6 @@
 
+use std::Io
+
 enum Kind: u8 { none, panel, button }
 enum Late: i32 { a = -1, zero = 0, b = 1 }
 union Shape { dot, circle{ r: f32 } }

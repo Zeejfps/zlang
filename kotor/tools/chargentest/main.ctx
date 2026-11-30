@@ -16,6 +16,8 @@
 // After each command that makes the front end say something other than "running", the outcome
 // is printed (new game, load game, quit).
 
+use std::{Args, Fs, Io, Mem, alloc, arena, c, fs, heap, io, mem, slice}
+
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 struct Options { game: []u8, out: []u8, movies: bool, audio: bool, cursor: bool, tutorials: bool, first: usize }

@@ -19,6 +19,9 @@
 // mesh shader. Owns the list (binding 60: TRANSPARENT_CANDIDATES candidates, then the drawn
 // TRANSPARENT_MAX), the draw commands (each (1, 1, 1), written once) and the reactive mask
 // (binding 61). A list that overflows fails the frame with vis_list_full, as the cull's do.
+
+use std::{Fs, alloc, heap, slice}
+
 namespace rvk {
     const TRANSPARENT_CANDIDATES: u32 = 8192
     const TRANSPARENT_MAX: u32 = 2048

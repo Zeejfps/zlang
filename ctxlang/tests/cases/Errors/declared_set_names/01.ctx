@@ -1,5 +1,7 @@
 // A type of a set's name comes before an error of the same name (§10).
 
+use std::{Io, io}
+
 error E
 error b
 type E = error(b)

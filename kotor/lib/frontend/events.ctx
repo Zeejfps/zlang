@@ -1,5 +1,8 @@
 // Turning GUI events into the front end's actions: the options, the save list, the movie list
 // and the main menu's buttons (docs/re/gui.md section 10.1).
+
+use std::{Fs, alloc, heap, slice}
+
 namespace frontend {
     // The text of a movies.2da row's name is dialog.tlk string `strrefname`; the row label is the
     // file in movies/. The list shows a movie when `alwaysshow` is 1 or the player has seen it.

@@ -23,11 +23,11 @@
 //| 42210111
 //| 3
 //| 3
-//# panic: {dir}/src/main.ctx:24:16: panic: too many
+//# panic: {dir}/src/main.ctx:26:16: panic: too many
 //# path:
-//|   at check ({dir}/src/main.ctx:24:16)
+//|   at check ({dir}/src/main.ctx:26:16)
 //|   at C code (no position)
-//|   at main ({dir}/src/main.ctx:37:63)
+//|   at main ({dir}/src/main.ctx:39:63)
 
 // With each function in a unit of its own, an export is defined in its function's unit, and
 // still the one function C compares.

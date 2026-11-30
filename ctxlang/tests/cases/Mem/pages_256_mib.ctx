@@ -1,4 +1,6 @@
 
+use std::{Io, Mem, io, mem}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
 
     let some{ value = buf } = mem::pages{ &mem, size = 268435456 } else { return 1 }

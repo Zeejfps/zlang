@@ -1,5 +1,8 @@
 // Routines: finding objects and asking where they are (tags, validity, position, facing,
 // distance, area, type, name), locations, making and destroying objects.
+
+use std::{list, math as libm}
+
 namespace rt_obj {
     fn run { mut w: world::World, mut vm: nwvm::Vm, routine: u16, argc: u8 } -> !bool {
         if routine == nwscript::GetObjectByTag { try get_object_by_tag{ &w, &vm, argc } }
@@ -118,7 +121,7 @@ namespace rt_obj {
         let dx = a.x - b.x
         let dy = a.y - b.y
         let dz = if flat { 0.0 } else { a.z - b.z }
-        return math::sqrtf{ x = dx * dx + dy * dy + dz * dz }
+        return libm::sqrtf{ x = dx * dx + dy * dy + dz * dz }
     }
 
     // float GetDistanceBetween(object oA, object oB): 0.0 if either is invalid or they are in
@@ -341,7 +344,7 @@ namespace rt_obj {
             let ax = centre.x - origin.x
             let ay = centre.y - origin.y
             let az = centre.z - origin.z
-            let alen = math::sqrtf{ x = ax * ax + ay * ay + az * az }
+            let alen = libm::sqrtf{ x = ax * ax + ay * ay + az * az }
             let dx = p.x - origin.x
             let dy = p.y - origin.y
             let dz = p.z - origin.z
@@ -354,14 +357,14 @@ namespace rt_obj {
                 // How far the point is from the axis.
                 return dlen2 - along * along <= 2.25
             }
-            let dlen = math::sqrtf{ x = dlen2 }
+            let dlen = libm::sqrtf{ x = dlen2 }
             if dlen < 0.001 { return false }
             return along / dlen >= 0.866 and along * along < size * size
         }
         if shape == 1 {
             let ax = centre.x - origin.x
             let ay = centre.y - origin.y
-            let length = math::sqrtf{ x = ax * ax + ay * ay }
+            let length = libm::sqrtf{ x = ax * ax + ay * ay }
             if length > 0.001 {
                 let dx = p.x - origin.x
                 let dy = p.y - origin.y

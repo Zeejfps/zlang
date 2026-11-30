@@ -300,8 +300,8 @@ KOTOR part lives in kotor:
 - Number formatting is the language's: `@fmt(&ui, "{:.1} %", v)` writes into the frame arena through the
   Ui's `#write` functions, which take every format spec (`fmt::Int`, `F32`, `Text`, ...) [compiled: prints
   `Volume 37.5 %`].
-- kotor's `math` shadows std's: the core declares the few libm functions it needs itself, `#pure`, in
-  its own namespace [compiled, a1; a5 builds beside kotor's `math`].
+- libm is std's `std::math`, which the core names `libm` (`use std::math as libm`): a `use std::math`
+  would collide with kotor's own `math` in a kotor build.
 - `add_sources` is recursive: core, each backend, samples and tests are sibling directories.
 - Per-widget state without a GC: plain values in a fixed table keyed by id (section 2.3).
 - A block `{ ... }` is a statement of its own (spec section 11, rule 4): a scope whose locals and
@@ -376,7 +376,7 @@ Rules that keep this true:
 - Nothing under `ui/` adds a directory under `kotor/`. `ui/sdl` carries its own SDL binding and
   pictures are written with the repository's root `png` package, which belongs to no project.
   The duplicated SDL binding is what lets `ui/` be used without kotor.
-- `ui/core` uses std only and never `math::` (kotor shadows it).
+- `ui/core` uses std only, and names std's math `libm`, as kotor has a `math` of its own.
 - `ui/widgets` calls only the public primitives of section 3.3, never the core's internals. The core's
   internals sit in nested namespaces (`ui::tree`, `ui::layout`, `ui::emit`), so the check is a grep with
   no matches: `grep -rn "ui::\(tree\|layout\|emit\)::" ui/widgets`.
@@ -2422,7 +2422,7 @@ fixed in the language on its own branch, as kotor's rules require.
 | Gap | In the plan | Better fixed in ctxlang or std? |
 |---|---|---|
 | Float formatting (`10.0` prints `1e+01`), no precision | Fixed in the language: `@fmt` has format specs and prints a short f32 plainly; the Ui and the recorder have the spec writers. `ui::write_fixed` stays for a digit count known at run time. | Done in std (`fmt`). |
-| A program's `math` shadows std's (kotor) | The core declares its own few libm externs [compiled, a1, a5]. | The fix belongs in kotor (stop shadowing, or carry the missing functions), not in the GUI and not in the language. |
+| A program's `math` shadowed std's (kotor) | Fixed in the language: std is `namespace std`, and the core calls std's libm through `use std::math as libm`. | Done in ctxlang (`use`, and std as a namespace). |
 | The escape check misses a stack slice stored through a call | All text is copied at the call. | **Yes: a compiler fix would turn this class of bug into an error.** It affects every library that keeps slices. |
 | No C `long` type and no way to mirror a C struct from its header | `ui/fonts` computes FreeType's offsets from `target::OS` and checks them at start-up. | A `c::Long` in std would remove the per-platform arithmetic. Small, and other bindings would use it. |
 | No `ctxc check` (front end only) | Done in the language: `ctxc check PATH` gives every error of a program, a test package included, with nothing built (about 3 s for `ui/tests/widgets`). | Done. |

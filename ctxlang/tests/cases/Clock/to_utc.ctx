@@ -13,6 +13,8 @@
 //| 2262-04-11T23:47:16.854775807Z Friday
 //| 1677-09-21T00:12:43.145224192Z Tuesday
 
+use std::{Io, clock}
+
 fn name_of { weekday: u8 } -> []u8 {
     return match weekday {
         0 => "Sunday", 1 => "Monday", 2 => "Tuesday", 3 => "Wednesday",

@@ -1,6 +1,9 @@
 // Finding the sound a line plays: a resource (sounds.bif and the like), a voice-over under
 // streamwaves/ (the module's, by the resref's own layout), or a sound under streamsounds/. A name
 // that exists nowhere is silence, never an error (docs/design/audio.md).
+
+use std::{alloc, fs, heap, slice}
+
 namespace dlg {
     // The sound as a file path in the heap, or empty when there is none; the caller frees it.
     fn sound_path { mut w: world::World, name: resref::ResRef } -> !alloc::Bytes {

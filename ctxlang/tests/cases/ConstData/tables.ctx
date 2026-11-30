@@ -1,4 +1,6 @@
 
+use std::{Io, io, utf8}
+
 struct Point { x: i32, y: i32 }
 const ORIGIN: Point = Point{ x = 1, y = 2 }
 const POINTS: [3]Point = [ORIGIN, Point{ x = 3, y = 4 }, ORIGIN]

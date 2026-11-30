@@ -16,6 +16,9 @@
 // `Capacity.states` entries. `make` builds it, `begin_frame` calls `reset_state`, and `end_frame`
 // calls `finish_frame` after the frame is emitted, which is where the sweep runs. A table that is
 // full is reported as `ProblemKind::states_full`, and what did not fit is not kept.
+
+use std::alloc
+
 namespace ui {
     // A widget's state: zero when new.
     struct Values { f: [6]f32, i: [2]i64 }

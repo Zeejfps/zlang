@@ -1,4 +1,6 @@
 
+use std::Io
+
 fn main { mut io: Io } {
     let a: i32 = 50000
     let b: i64 = a * a ifoverflow @as(i64, 1) << 40

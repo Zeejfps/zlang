@@ -2,6 +2,8 @@
 // with any error (§5): in a local, a struct field, an array, a `?`, an argument and a
 // list, whose errors come back with their payloads.
 
+use std::{Io, arena, io, list, utf8}
+
 namespace parse {
     error empty
     error bad_digit{ at: usize }

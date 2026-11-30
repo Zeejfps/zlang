@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 #panic
 fn caught { mut io: Io, msg: []u8, line: u32 } {
     io::print{ &io, s = "caught: " }
@@ -19,4 +21,4 @@ fn main { mut io: Io } {
 //# [windows] exit: -1073741795
 //# [posix] exit: 132
 //# stdout:
-//| caught: index 2 out of bounds for length 2 at 13
+//| caught: index 2 out of bounds for length 2 at 15

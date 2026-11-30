@@ -5,6 +5,9 @@
 //
 //   try save::put_rules_creature{ &b, owner = s, o, c = &fighter.c }
 //   save::read_effect_list{ doc, s, c = &fighter.c }
+
+use std::slice
+
 namespace save {
     fn put_rules_creature { mut b: Builder, owner: u32, o: *obj::Object, c: *rules::Creature } -> ! {
         let s = owner

@@ -9,6 +9,9 @@
 //   - the drawable, in pixels (what the device presents into),
 //   - the render size, the pixels the game draws at (the screen target). It is the drawable unless
 //     a borderless window renders below the desktop's size; `present` then scales it up.
+
+use std::{Fs, Io, heap, slice}
+
 namespace display {
     // What `apply` changed, for the owner to act on: bits of its result.
     const CHANGED_SIZE: u32 = 1             // the render size, the window or the display mode: lay the interface out again

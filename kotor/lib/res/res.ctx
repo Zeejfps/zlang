@@ -26,6 +26,9 @@
 //
 // Memory: the manager's index lives in the heap::Heap it is opened with, which must outlive it.
 // What `read` and `load` return comes from the caller's allocator and is the caller's.
+
+use std::{Fs, alloc, fs, heap, list, map, os, slice}
+
 namespace res {
     // chitin.key is missing from the game directory.
     error no_chitin

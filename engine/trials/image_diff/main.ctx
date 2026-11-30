@@ -1,3 +1,5 @@
+use std::{Args, Fs, Io, Mem, alloc, fs, heap}
+
 // Compares two PNGs of the same size (8-bit RGB or RGBA): the mean absolute difference per
 // channel, the largest difference of any channel, and the share of pixels whose largest channel
 // difference is over a threshold. Exits 1 when a limit is passed or the sizes differ, 2 for bad
@@ -244,8 +246,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
         _ = @fmt(&io, "image_diff: trail: {:.3}% of {}'s light beyond {}'s over {} (limit {:.3}%)\n", share, opts.a, opts.b, opts.threshold, limit)
     }
     if opts.sharpness {
-        let ga = find_sharpness{ img = a, use = inside }
-        let gb = find_sharpness{ img = b, use = inside }
+        let ga = find_sharpness{ img = a, marked = inside }
+        let gb = find_sharpness{ img = b, marked = inside }
         let ratio = ga / @max(gb, 1e-6)
         let limit = opts.min_sharpness ifnull 0.0
         if ratio < limit { ok = false }

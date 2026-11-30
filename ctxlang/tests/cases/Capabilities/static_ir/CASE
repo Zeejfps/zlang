@@ -9,7 +9,7 @@
 //# stdout has escaped:
 //| (saddr\x20
 //# stdout has:
-//| (static {n} "rt::Stack::limit" {n} 0)
+//| (static {n} "std::rt::Stack::limit" {n} 0)
 //# stdout has:
 //| (stack_limit {n})
 

@@ -1,3 +1,5 @@
+use std::{Io, io, utf8}
+
 fn main { mut io: Io } {
     let mut buf: [4]u8
     let e0 = utf8::encode{ c = 0, into = buf[..] }

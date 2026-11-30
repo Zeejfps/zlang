@@ -1,3 +1,5 @@
+use std::{Io, io}
+
 struct P { p: *i32 }
 extern union V { a: i32, p: P }
 fn main { mut io: Io } { let mut v: V

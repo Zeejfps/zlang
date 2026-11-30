@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 union Shape { circle{ r: i64 }, square{ side: i64 }, point }
 fn area { s: Shape } -> i64 {
     return match s {

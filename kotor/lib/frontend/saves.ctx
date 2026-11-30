@@ -8,6 +8,9 @@
 // first). The original's PopulateList 0x006cc160 lists the folders by name, ascending, so its
 // manual saves run oldest first (party-items-saves.md 1.5); newest first is ours, as asked. The
 // Save Game list is ours only, manual saves only, with a "New Slot" row first.
+
+use std::{Fs, alloc, arena, ascii, fs, heap, slice, utf8}
+
 namespace frontend {
     struct SaveEntry {
         number: i32,

@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // dlgcheck: reads every DLG of the install with lib/dialog's loader (the global ones, then each
 // module's) and checks what the flow relies on: links in range, scripts and sounds present, texts
 // in dialog.tlk, and the counts re/dialogue.md section 12 gives. `kotor/tools/ctxc run

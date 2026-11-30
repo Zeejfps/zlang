@@ -17,6 +17,8 @@
 // 28 high (6 above); a slider's track is 4 high centred in 28, its knob 16 square centred on it.
 // The scenes stand at (10, 10) in a column 216 wide, so a slider's track is 200 long.
 
+use std::{Fs, Io, Mem, Test, alloc, arena, slice}
+
 #test
 fn draws_a_button_in_its_six_looks_in_the_dark_theme { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
     let mut heap = ui_check::make_heap{ &mem }

@@ -1,3 +1,5 @@
+use std::{Mem, Test, alloc, arena, list, math as libm, slice, utf8}
+
 namespace data_tests {
     const SAMPLE: []u8 =
         \\// a comment line
@@ -170,7 +172,7 @@ namespace data_tests {
         let mut b = data::new_builder{ heap = &a }
         try data::put_f32{ &b, field = "weight", v = 0.8 }
         try data::put_f32{ &b, field = "third", v = 1.0 / 3.0 }
-        try data::put_f64{ &b, field = "nan", v = math::f64_from_bits{ bits = 0x7ff8000000000000 } }
+        try data::put_f64{ &b, field = "nan", v = libm::f64_from_bits{ bits = 0x7ff8000000000000 } }
         try data::put_string{ &b, field = "s", v = "tab\there \"q\" \\ \x01 end" }
         try data::put_pos{ &b, field = "pos", v = world::Pos{ cx = -3, cy = 7, x = 0.1, y = 127.99, z = -2.5 } }
         try data::put_quat{ &b, field = "rot", v = math::Quat{ w = 0.7071068, x = 0.0, y = 0.0, z = 0.7071068 } }

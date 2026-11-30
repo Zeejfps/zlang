@@ -1,5 +1,8 @@
 // Small helpers the screens share: numbers and strings into labels, message boxes, the panel of a
 // screen.
+
+use std::Fs
+
 namespace chargen {
     // The panel id of the screen `screen` in the stack, 0 if it is not up.
     fn panel_of_screen { st: *State, screen: u32 } -> u32 {

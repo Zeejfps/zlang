@@ -1,4 +1,6 @@
 
+use std::{Io, Mem, io, mem, slice}
+
 fn main { mut io: Io, mut mem: Mem } -> i32 {
 
     let some{ value = a } = mem::pages{ &mem, size = 10 } else { return 1 }

@@ -2,6 +2,8 @@
 // fields after it are still the struct's, where they were lost and every use of one was an
 // error too.
 
+use std::{Io, io}
+
 struct Point {
     x: i32
     y: i32,  //~ error at 5: expected ',' before the next field, `y`: fields are separated by commas, on one line or on several

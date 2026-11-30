@@ -1,6 +1,8 @@
 // Borrowing summaries and callback records (provenance and callback lifetimes):
 // record in defers: accepted, and it runs.
 
+use std::{Io, io}
+
 error stop
 fn read { n: i64 } -> i64 { return n }
 fn show { mut io: Io, f: &fn{} -> i64 } { io::println_i64{ &io, n = f{} } }

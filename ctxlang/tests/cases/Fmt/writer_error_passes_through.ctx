@@ -1,5 +1,7 @@
 // A writer's own error is the @fmt's, and the pieces after it aren't pushed.
 
+use std::{Io, arena, io, utf8}
+
 error bad{ code: i64 }
 fn fails { mut b: utf8::Builder(arena::Arena), code: i64 } -> ! {
     try utf8::push{ &b, s = "[" }

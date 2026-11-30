@@ -1,6 +1,9 @@
 // Helpers for the game's tests: the authored content (engine/slice/content) on flat ground, a
 // test sync (teleports, movers by their wish, kinematic bodies to their targets: no physics), and
 // ways to put the player somewhere and aim.
+
+use std::{Fs, Test, arena, heap, list, math as libm, test, utf8}
+
 namespace game_tests {
     const GROUND_Z: f32 = 12.0
 
@@ -69,8 +72,8 @@ namespace game_tests {
         let eye = game::describe_eye{ world } ifnull { return }
         let d = world::delta_pos{ a = focus, b = eye.pos }
         let p = data::find_row{ table = world.now.players, id = world.player } ifnull { return }
-        p.yaw = math::atan2f{ y = d.y, x = d.x } + turn
-        p.pitch = math::atan2f{ y = d.z, x = math::sqrtf{ x = d.x * d.x + d.y * d.y } }
+        p.yaw = libm::atan2f{ y = d.y, x = d.x } + turn
+        p.pitch = libm::atan2f{ y = d.z, x = libm::sqrtf{ x = d.x * d.x + d.y * d.y } }
     }
 
     // Stands the player `gap` meters west of an entity, aims at it and presses E.

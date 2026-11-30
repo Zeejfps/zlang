@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn say { mut io: Io, n: i64 } { io::println_i64{ &io, n } }
 fn branch { mut io: Io, o: ?i64 } -> i64 {
     let v = match o {

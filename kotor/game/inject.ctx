@@ -13,6 +13,9 @@
 //
 // NAME is a letter or digit, up down left right space tab escape return backspace, f1..f12, ctrl,
 // shift, alt, caps (modifier keys set the modifier bits of the keys after them).
+
+use std::{ascii, slice}
+
 namespace inject {
     // Where the scripted pointer is and what is held, as a person's mouse and keyboard remember.
     struct Inputs { x: i32 = 0, y: i32 = 0, buttons: u32 = 0, mods: u16 = 0 }

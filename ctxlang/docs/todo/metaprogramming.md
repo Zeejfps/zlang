@@ -71,7 +71,8 @@ program, not a library.
 ## Smaller gaps in build programs
 
 - The driver reads `#build::sources` as written: a `dir` from a const isn't one, and a namespace
-  `build` of the program's own, which would shadow std's for the checker, doesn't hide it.
+  `build` of the program's own, which the checker then takes `build::sources` to be in,
+  doesn't change what the driver reads.
 - Windows device names (`CON`, `NUL` and the like) aren't refused as executables' names.
 - `build_project`'s generated files under build/cbackend/gen are never removed, as the rest of
   that cache isn't.

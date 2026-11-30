@@ -4,6 +4,9 @@
 //
 //   let rail = try mg::sample_rail(arena::Arena){ realloc = arena::alloc, heap, model, lookup }   // ?Rail
 //   let at = mg::rail_at{ rail, t = seconds, loops = -1 }                                    // Mat4 of modelhook
+
+use std::{alloc, math as libm}
+
 namespace mg {
     const RAIL_STEP: f32 = 0.05         // seconds between samples
 
@@ -50,7 +53,7 @@ namespace mg {
         let mut tt = t
         if tt < 0.0 { tt = 0.0 }
         if loops == -1 {
-            tt = math::fmodf{ x = tt, y = rail.length }
+            tt = libm::fmodf{ x = tt, y = rail.length }
         } else if tt > rail.length {
             tt = rail.length
         }

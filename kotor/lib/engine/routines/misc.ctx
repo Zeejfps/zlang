@@ -7,6 +7,9 @@
 //
 // Custom tokens (SetCustomToken) are kept in `w.tokens` (tokens.ctx) for the whole session, as
 // number and text; dialogue and GUI strings that say <CUSTOMnnn> read them with `tokens::get`.
+
+use std::{arena, list}
+
 namespace rt_misc {
     // The calling object's event context (no object: the defaults).
     fn self_ctx_of { w: *world::World, vm: *nwvm::Vm } -> obj::Context {

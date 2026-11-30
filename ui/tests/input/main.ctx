@@ -10,6 +10,8 @@
 
 // ---- the program under test: buttons built from the primitives
 
+use std::{Io, Mem, Test, alloc, arena, math as libm, slice}
+
 // A button: `press`, a node, and a placed element with the same id.
 struct Spot {
     name: []u8, x: f32, y: f32, w: f32, h: f32,
@@ -108,7 +110,7 @@ fn is_clean { ui: ui::Ui } -> bool {
 }
 
 fn is_near { a: f32, b: f32 } -> bool {
-    return ui::abs_f32{ x = a - b } < 0.001
+    return libm::fabsf{ x = a - b } < 0.001
 }
 
 fn find_id { ui: ui::Ui, name: []u8 } -> ui::Id {

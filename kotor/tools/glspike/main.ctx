@@ -16,6 +16,8 @@
 // queue, and without --headless shows the scene turning in the window, printing the input events
 // it gets, until Escape, the close button, or the time is up. It exits 1 if any step fails.
 
+use std::{Args, Fs, Io, Mem, alloc, arena, c, fs, io, mem, slice, utf8}
+
 error bad_layout                   // sdl.ctx's structs aren't SDL's size on this target
 error bad_event{ step: u32 }       // check_events got something other than it should have
 

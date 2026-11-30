@@ -1,5 +1,7 @@
 // `if let &t = &p` changes the value inside the optional.
 
+use std::Io
+
 struct Tlk { n: i32 }
 struct World { tlk: ?Tlk, count: i32 }
 fn bump { mut t: Tlk } { t.n = t.n + 1 }

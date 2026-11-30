@@ -5,6 +5,9 @@
 //   ... at the end: check::summarize{ &io, r } -> exit code
 //
 // A check prints one line per failure (never per success), so a clean run is short.
+
+use std::{Io, io}
+
 namespace check {
     struct Report { passed: i32 = 0, failed: i32 = 0 }
 

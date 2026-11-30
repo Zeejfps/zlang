@@ -9,6 +9,9 @@
 // Rooms receive only the moving casters' shadows (their own are baked in their lightmaps): the first sun map and the
 // point lights' maps, which hold no rooms. Creatures and objects take the second sun map, so a building or a tree
 // shades them, and the point lights' maps.
+
+use std::math as libm
+
 namespace gpu {
     // Point lights with a map at once: the chosen ones (1 low, 3 soft) and those still fading out (6 tiles each of
     // the atlas's bottom half's 32).
@@ -449,8 +452,8 @@ namespace gpu {
         let rot = math::mat4::look_at{ eye = math::vec3::zero{}, at = dir, up }
         let c = math::mat4::transform_point{ m = rot, p = focus }
         let texel = 2.0 * reach / @as(f32, tile)
-        let cx = math::floorf{ x = c.x / texel } * texel
-        let cy = math::floorf{ x = c.y / texel } * texel
+        let cx = libm::floorf{ x = c.x / texel } * texel
+        let cy = libm::floorf{ x = c.y / texel } * texel
         let depth_range: f32 = 400.0
         // The eye looks down -z: the square spans cz + 200 (toward the sun) .. cz - 200.
         let proj = math::mat4::ortho{ left = cx - reach, right = cx + reach, bottom = cy - reach, top = cy + reach, near = -c.z - 200.0, far = -c.z + 200.0 }

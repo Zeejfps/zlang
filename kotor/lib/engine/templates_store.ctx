@@ -2,6 +2,9 @@
 // screens show (docs/design/screens.md; docs/re/party-items-saves.md 5.7 and 5.8). Both read the
 // same list shape as a creature's: an element names a blueprint (InventoryRes) or is a saved item
 // whole.
+
+use std::{heap, list}
+
 namespace tmpl {
     // A store: its percentages, what it offers and its stock. The stock is loaded in ascending
     // order of value, the order CSWSStore::LoadStore leaves it in (collected from the dearest and

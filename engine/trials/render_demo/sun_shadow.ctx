@@ -29,6 +29,9 @@
 // expectation. Measured: 0 degrees 0.0002 % differ (two crease pixels: friction/
 // forward_removal_render_demo.md 3), 0.25 degrees 1.09 %, 0.5 2.62 %, 1 5.68 %; --shadows off
 // 12.39 %.
+
+use std::{Fs, Io, alloc, heap, math as libm, slice, utf8}
+
 namespace shadow_scene {
     const CX: i32 = 3
     const CY: i32 = 3
@@ -192,7 +195,7 @@ namespace shadow_scene {
     fn decode_channel { c: u8 } -> f32 {
         let x = @as(f32, c) / 255.0
         if x <= 0.04045 { return x / 12.92 }
-        return math::powf{ x = (x + 0.055) / 1.055, y = 2.4 }
+        return libm::powf{ x = (x + 0.055) / 1.055, y = 2.4 }
     }
 
     // A shot pixel's class by its colour (linear): the view writes 0.75 grey lit (and sky),
@@ -250,7 +253,7 @@ namespace shadow_scene {
         let fwd = render::camera_forward{ rot = camera.rot }
         let right = render::camera_right{ rot = camera.rot }
         let up = render::camera_up{ rot = camera.rot }
-        let sy = 1.0 / math::tanf{ x = camera.fov_y * 0.5 }
+        let sy = 1.0 / libm::tanf{ x = camera.fov_y * 0.5 }
         let sx = sy / (@as(f32, w) / @as(f32, @max(ht, 1)))
 
         let expected = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = n }
@@ -329,8 +332,8 @@ namespace shadow_scene {
         let out = find_percent{ n = left_out, of = n }
         let bad = find_percent{ n = differ, of = compared }
         let ok = bad <= LIMIT_DIFFER and shadowed >= LIMIT_SHADOWED and lit >= LIMIT_LIT and away >= LIMIT_AWAY and out <= LIMIT_LEFT_OUT
-        let elevation = math::asinf{ x = lit_sun.z } * 180.0 / math::PI
-        let mut azimuth = math::atan2f{ y = lit_sun.x, x = lit_sun.y } * 180.0 / math::PI
+        let elevation = libm::asinf{ x = lit_sun.z } * 180.0 / math::PI
+        let mut azimuth = libm::atan2f{ y = lit_sun.x, x = lit_sun.y } * 180.0 / math::PI
         if azimuth < 0.0 { azimuth = azimuth + 360.0 }
         _ = @fmt(&io, "sun shadow check: sun {:.2} degrees up, azimuth {:.2} (expected picture's turned {:.2}); expected lit {:.2} %, shadowed {:.2} %, facing away {:.2} %, sky {:.2} %; {:.2} % left out (within {} pixels of an edge); {} pixels compared, {} differ ({:.4} %",
             elevation, azimuth, skew, lit, shadowed, away, find_percent{ n = shares[SKY], of = n }, out, EDGE, compared, differ, bad)

@@ -1,0 +1,53 @@
+// The tools and `use` (spec §10, `use`). `ctxc where` says which files name a declaration
+// through a `use`, and what a `use` gives a file. `ctxc check --fix` checks the build program
+// too, and gives build.ctx and text.ctx the `use`s of the std names they name alone, which
+// are unknown without them, merging into text.ctx's `use std::utf8 as u8s`. `ctxc api` writes
+// the `use`s its api.ctx needs: those text.ctx named the moved and copied declarations' names
+// through.
+//# $ ctxc check --fix .
+//# stderr escaped:
+//| build.ctx:1:1: fixed: give the file a `use` of what it names of std's: Build, build
+//| - fn build { mut b: Build } {
+//| + use std::{Build, build}
+//| +\x20
+//| + fn build { mut b: Build } {
+//| lib/txt/text.ctx:1:5: fixed: give the file a `use` of what it names of std's: alloc
+//| - use std::utf8 as u8s
+//| + use std::{utf8 as u8s, alloc}
+//| lib/txt/text.ctx:1:29: fixed: give the file a `use` of what it names of std's: arena
+//| - use std::{utf8 as u8s, alloc}
+//| + use std::{utf8 as u8s, alloc, arena}
+//| check: no errors
+//# file build.ctx:
+//| use std::{Build, build}
+//|
+//| fn build { mut b: Build } {
+//|     let exe = build::exe{ &b, name = "tool", root = "." }
+//|     build::add_sources{ &b, exe, dir = "lib" }
+//| }
+//# $ ctxc where . sqrtf
+//# stdout:
+//| {home}/std/math.ctx:{n}:{n}: extern fn std::math::sqrtf; in no module, visible everywhere; named `sqrtf` in ./main.ctx:2:5 through `use std::math::sqrtf`
+//| ./main.ctx:2:5: use std::math::sqrtf; gives `sqrtf` to this file alone, for extern fn std::math::sqrtf ({home}/std/math.ctx:{n}:{n})
+//# $ ctxc where . u8s
+//# stdout:
+//| lib/txt/text.ctx:1:11: use std::utf8 as u8s; gives `u8s` to this file alone, for namespace std::utf8
+//# $ ctxc api . lib/txt
+//# stdout:
+//| wrote lib/txt/api.ctx: 3 declarations
+//# file lib/txt/api.ctx:
+//| use std::utf8 as u8s
+//| use std::Mem
+//| use std::alloc
+//| use std::arena
+//|
+//| namespace txt {
+//|     // A line of text.
+//|     struct Line { s: u8s::String, n: u32 }
+//|     fn make { mut mem: Mem, s: []u8 } -> Line from s
+//|     fn width { l: Line, a: alloc::Fn(arena::Arena) } -> usize
+//| }
+//# $ ctxc run .
+//# stdout:
+//| 2
+//| 3.0

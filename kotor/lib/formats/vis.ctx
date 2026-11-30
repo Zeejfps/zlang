@@ -12,6 +12,9 @@
 // Names are resrefs, so they compare ignoring case, as the files spell rooms both ways.
 //
 // The arrays are in memory from `realloc`; the result keeps nothing of `data`.
+
+use std::{alloc, list}
+
 namespace vis {
     // An indented line before the first entry. Lines count from 1.
     error orphan_name{ line: u32 }

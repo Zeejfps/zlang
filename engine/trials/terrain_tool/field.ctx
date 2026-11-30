@@ -5,6 +5,9 @@
 // Coordinates here are meters from the worldspace origin, the south-west corner of cell (0, 0):
 // x, y in -128..128. Sample (i, j) is at (-128 + i * 0.5, -128 + j * 0.5). Only this tool uses
 // these f32 world coordinates; the data it writes is per cell.
+
+use std::{alloc, math as libm, slice}
+
 namespace valley {
     const SIDE: usize = 513
     const ORIGIN: f32 = -128.0
@@ -69,7 +72,7 @@ namespace valley {
         let j1 = @min(j + 1, SIDE - 1)
         let dx = (f.heights[j * SIDE + i1] - f.heights[j * SIDE + i0]) / (@as(f32, i1 - i0) * STEP)
         let dy = (f.heights[j1 * SIDE + i] - f.heights[j0 * SIDE + i]) / (@as(f32, j1 - j0) * STEP)
-        return math::sqrtf{ x = dx * dx + dy * dy }
+        return libm::sqrtf{ x = dx * dx + dy * dy }
     }
 
     // ---- commands
@@ -96,7 +99,7 @@ namespace valley {
         let qy = math::abs{ x = y } - (HALF_WORLD - corner)
         let ox = @max(qx, 0.0)
         let oy = @max(qy, 0.0)
-        let outside = math::sqrtf{ x = ox * ox + oy * oy }
+        let outside = libm::sqrtf{ x = ox * ox + oy * oy }
         let inside = @min(@max(qx, qy), 0.0)
         return -(outside + inside - corner)
     }
@@ -220,7 +223,7 @@ namespace valley {
     fn measure_rect_distance { x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32 } -> f32 {
         let dx = @max(@max(x0 - x, x - x1), 0.0)
         let dy = @max(@max(y0 - y, y - y1), 0.0)
-        return math::sqrtf{ x = dx * dx + dy * dy }
+        return libm::sqrtf{ x = dx * dx + dy * dy }
     }
 
     // A level disc at height z, blended into the ground around it over `blend` meters.
@@ -229,7 +232,7 @@ namespace valley {
             for i in 0..SIDE {
                 let dx = locate_x{ i } - center.x
                 let dy = locate_x{ i = j } - center.y
-                let d = math::sqrtf{ x = dx * dx + dy * dy } - radius
+                let d = libm::sqrtf{ x = dx * dx + dy * dy } - radius
                 let k = j * SIDE + i
                 f.heights[k] = lerp{ a = z, b = f.heights[k], t = smoothstep{ e0 = 0.0, e1 = blend, x = d } }
             }
@@ -259,7 +262,7 @@ namespace valley {
             let p3 = points[@min(k + 2, points.len - 1)]
             let dx = p2.x - p1.x
             let dy = p2.y - p1.y
-            let steps = @as(usize, math::sqrtf{ x = dx * dx + dy * dy }) + 1
+            let steps = @as(usize, libm::sqrtf{ x = dx * dx + dy * dy }) + 1
             for s in 0..steps {
                 let t = @as(f32, s) / @as(f32, steps)
                 if n < out.len { out[n] = catmull_rom{ p0, p1, p2, p3, t }; n = n + 1 }
@@ -303,7 +306,7 @@ namespace valley {
             if k > 0 {
                 let dx = line[k].x - line[k - 1].x
                 let dy = line[k].y - line[k - 1].y
-                along = along + math::sqrtf{ x = dx * dx + dy * dy }
+                along = along + libm::sqrtf{ x = dx * dx + dy * dy }
             }
             f.scratch[k] = along
         }
@@ -334,7 +337,7 @@ namespace valley {
                     let t = @clamp((px * ex + py * ey) / len2, 0.0, 1.0)
                     let qx = px - ex * t
                     let qy = py - ey * t
-                    let d = math::sqrtf{ x = qx * qx + qy * qy }
+                    let d = libm::sqrtf{ x = qx * qx + qy * qy }
                     let at = j * SIDE + i
                     if d < f.path_distance[at] {
                         f.path_distance[at] = d
@@ -382,7 +385,7 @@ namespace valley {
                 let oy = y - disc_center.y
                 let near = f.path_distance[k] < clear
                     or measure_rect_distance{ x, y, x0, y0, x1, y1 } < clear
-                    or math::sqrtf{ x = ox * ox + oy * oy } < disc_radius + clear
+                    or libm::sqrtf{ x = ox * ox + oy * oy } < disc_radius + clear
                     or sx * sx + sy * sy < clear * clear
                 if grove > 0.0 and not near { m = world::MATERIAL_FOREST }
                 let gradient = measure_gradient{ f, i, j }
@@ -396,12 +399,12 @@ namespace valley {
 
                 // The soft fields, painted in the same order.
                 let near_distance = @min(@min(f.path_distance[k], measure_rect_distance{ x, y, x0, y0, x1, y1 }),
-                    @min(math::sqrtf{ x = ox * ox + oy * oy } - disc_radius, math::sqrtf{ x = sx * sx + sy * sy }))
+                    @min(libm::sqrtf{ x = ox * ox + oy * oy } - disc_radius, libm::sqrtf{ x = sx * sx + sy * sy }))
                 let mut w: [5]f32 = [1.0, 0.0, 0.0, 0.0, 0.0]
                 paint_over{ &w, m = world::MATERIAL_FOREST, a = smoothstep{ e0 = -0.15, e1 = 0.15, x = grove } * smoothstep{ e0 = clear - 1.5, e1 = clear + 1.5, x = near_distance } }
                 paint_over{ &w, m = world::MATERIAL_ROCK, a = smoothstep{ e0 = rock_slope * 0.8, e1 = rock_slope * 1.25, x = gradient } }
                 paint_over{ &w, m = world::MATERIAL_PATH, a = smoothstep{ e0 = path_half_width + 1.0, e1 = path_half_width - 1.0, x = f.path_distance[k] } }
-                let disc = smoothstep{ e0 = disc_radius + 1.5, e1 = disc_radius - 1.5, x = math::sqrtf{ x = dx * dx + dy * dy } }
+                let disc = smoothstep{ e0 = disc_radius + 1.5, e1 = disc_radius - 1.5, x = libm::sqrtf{ x = dx * dx + dy * dy } }
                 let rect = smoothstep{ e0 = 1.5, e1 = -1.5, x = measure_rect_signed{ x, y, x0, y0, x1, y1 } }
                 paint_over{ &w, m = world::MATERIAL_GRAVEL, a = @max(disc, rect) }
                 let mut second = m
@@ -442,8 +445,8 @@ namespace valley {
     fn sample_noise { seed: u64, x: f32, y: f32, wavelength: f32 } -> f32 {
         let u = x / wavelength + 1000.0
         let v = y / wavelength + 1000.0
-        let fu = math::floorf{ x = u }
-        let fv = math::floorf{ x = v }
+        let fu = libm::floorf{ x = u }
+        let fv = libm::floorf{ x = v }
         let ix = @as(i64, fu)
         let iy = @as(i64, fv)
         let tx = ease{ t = u - fu }

@@ -11,6 +11,9 @@
 //   close { s, g, w, panel }                         it is going away
 // The framework handles the buttons every menu shares: BTN_EXIT and Escape close, BTN_CHANGE1 and
 // 2 change the leader (the panel is then opened again to refill), the tab bar switches menus.
+
+use std::slice
+
 namespace ingame {
     const MENU_EQUIP: i32 = 0
     const MENU_INVENTORY: i32 = 1

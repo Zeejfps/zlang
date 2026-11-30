@@ -1,3 +1,5 @@
+use std::{Io, arena, io, utf8}
+
 struct W { out: utf8::Builder(arena::Arena) }
 
 fn main { mut io: Io } {

@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The Box3D trial (PLAN.md, Physics): a headless program that answers the PLAN's questions with
 // measurements and prints PASS or FAIL per item. Exit code 0 when every item passes.
 fn build { mut b: Build } {

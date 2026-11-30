@@ -3,6 +3,9 @@
 // and dumps. Shared by engine/trials/component_probe, where Probe is marked and it passes, and
 // engine/trials/component_probe_control, where Probe isn't and it must fail at
 // `report.unused == 0`: the change has no table to go to.
+
+use std::{Fs, Mem, Test, arena, heap, list, test, utf8}
+
 namespace probe_tests {
     const PROBE_DELTA: []u8 =
         \\header { schema = 2 runtime_ids = 1 }

@@ -1,4 +1,6 @@
 
+use std::Io
+
 namespace game {
     const START: i32 = 100
     struct Run { score: i32 = START + 1 }

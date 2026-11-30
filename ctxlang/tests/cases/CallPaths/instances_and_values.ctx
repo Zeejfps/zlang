@@ -2,6 +2,8 @@
 // fn it calls: the code between them is the compiler's, and no frame. Here a fn value, bound
 // and called through `apply`'s `f`, reaches `pick`.
 
+use std::Io
+
 fn third(T) { xs: []T } -> T { return xs[2] }
 
 fn apply(T) { f: &fn{ n: usize } -> T, n: usize } -> T { return f{ n } }
@@ -19,9 +21,9 @@ fn main { mut io: Io } {
 //# stdout:
 //| 3
 //| 3
-//# panic: instances_and_values.ctx:5:41: panic: index 2 out of bounds for length 2
+//# panic: instances_and_values.ctx:7:41: panic: index 2 out of bounds for length 2
 //# path:
-//|   at third(i64) (instances_and_values.ctx:5:41)
-//|   at pick (instances_and_values.ctx:9:59)
-//|   at apply(i64) (instances_and_values.ctx:7:66)
-//|   at main (instances_and_values.ctx:16:37)
+//|   at third(i64) (instances_and_values.ctx:7:41)
+//|   at pick (instances_and_values.ctx:11:59)
+//|   at apply(i64) (instances_and_values.ctx:9:66)
+//|   at main (instances_and_values.ctx:18:37)

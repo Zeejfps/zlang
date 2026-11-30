@@ -1,6 +1,8 @@
 // Wherever a T is expected: a typed let, a call's field, a struct field, a const, inside
 // ?T, a return, and an `if` branch next to a T. A call runs the fn as any other.
 
+use std::{Io, io, utf8}
+
 namespace pattern {
     // An atom matches one byte in lo..hi: itself, any (`.`) or a range (`[a-z]`), and with `+`
     // one or more.

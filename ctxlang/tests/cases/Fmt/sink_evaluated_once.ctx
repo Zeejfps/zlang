@@ -1,5 +1,7 @@
 // The sink may be any `*mut` expression: it is evaluated once, before the pieces.
 
+use std::{Io, arena, io, utf8}
+
 fn next { mut n: usize } -> usize {
     n = n + 1
     return n

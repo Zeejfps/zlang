@@ -1,3 +1,5 @@
+use std::{Build, build}
+
 // The build program for ncsrun: `kotor/tools/ctxc run kotor/tools/ncsrun -- [PATH...]`.
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "ncsrun", root = "." }

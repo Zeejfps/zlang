@@ -1,4 +1,6 @@
 
+use std::{Io, io}
+
 fn main { mut io: Io } {
     let mut x: ?i32 = null
     io::println_bool{ &io, n = x == 1 }

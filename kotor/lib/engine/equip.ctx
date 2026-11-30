@@ -17,6 +17,9 @@
 // A change of equipment by the player in combat after being attacked costs 1.5 s of the creature's
 // round (spend_round). Not done: the module's OnEquipItem event, splitting one item off an equipped
 // stack.
+
+use std::list
+
 namespace equip {
     // The mask the rules use for an engine slot (1 << slot).
     fn mask_of { slot: usize } -> u32 { return @as(u32, 1) << @trunc(u32, slot) }

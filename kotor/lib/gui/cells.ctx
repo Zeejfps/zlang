@@ -3,6 +3,9 @@
 // those list boxes with rows of its own (0x006cccc0) in place of the file's prototype: three square
 // cells, each a feat or power icon on a backing in a frame, with an arrow before the second and
 // third. One cell, not one row, has the focus; its frame pulses.
+
+use std::{Fs, alloc, heap, list}
+
 namespace gui {
     const CELLS_PER_ROW: usize = 3
     const CELL_ROW_H: i32 = 40          // the row control's own height (242x40); the list stretches it like any row

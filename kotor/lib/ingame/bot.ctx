@@ -13,6 +13,9 @@
 //   FRAME ui bot party on|off    a party selection screen is accepted (OK, and OK on the question) 0.7 s after it opens
 //   FRAME ui bot tour            a route made of the area's own waypoints, doors, placeables, triggers and talkers (bot_tour.ctx)
 //   FRAME ui bot status          where the route stands
+
+use std::{list, slice}
+
 namespace bot {
     const MAX_ROUTE: usize = 64
     const TAG_BYTES: usize = 40

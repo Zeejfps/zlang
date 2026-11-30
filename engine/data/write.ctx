@@ -11,6 +11,9 @@
 // `tombstone #2003 {}`; a list of plain values is one line, one holding blocks or lists has an item
 // per line. A record's `note` is a comment after its first line (`// lantern_in_mine`), which the
 // reader skips.
+
+use std::{list, utf8}
+
 namespace data {
     // The longest line a record is written on, where its fields allow one line.
     const LINE_MOST: usize = 100

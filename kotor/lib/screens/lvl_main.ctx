@@ -1,4 +1,7 @@
 // Level up: opening the panels, the steps list, the numbers on maincg, and applying the level.
+
+use std::slice
+
 namespace lvl {
     const STEP_TAGS: [_][]u8 = ["BTN_STEPNAME1", "BTN_STEPNAME2", "BTN_STEPNAME3", "BTN_STEPNAME4", "BTN_STEPNAME5"]
     const NUM_TAGS: [_][]u8 = ["LBL_NUM1", "LBL_NUM2", "LBL_NUM3", "LBL_NUM4", "LBL_NUM5"]

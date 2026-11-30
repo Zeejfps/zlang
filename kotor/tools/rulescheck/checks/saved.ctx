@@ -3,6 +3,9 @@
 // Force points). The creatures in the install's saves (the player in a module's IFO, the creatures
 // in a module state's GIT) are read through rules::read_creature, their equipped items are put on
 // with rules::equip, and our totals are compared with the saved ones.
+
+use std::{Fs, Io, alloc, arena, heap, slice}
+
 namespace check {
     struct SavedStats {
         creatures: i32 = 0,

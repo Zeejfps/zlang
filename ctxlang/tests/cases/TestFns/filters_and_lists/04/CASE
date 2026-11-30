@@ -2,5 +2,5 @@
 //# $ ctxc test . --jobs 1
 //# exit: 1
 //# stdout:
-//| ./t.ctx:6: fail: a::two: 1 == 2: 1 == 2
+//| ./t.ctx:8: fail: a::two: 1 == 2: 1 == 2
 //| tests: 3 run, 2 passed, 1 failed, 0 skipped, 0 not selected, 3 checks

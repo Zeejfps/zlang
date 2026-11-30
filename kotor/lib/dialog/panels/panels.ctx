@@ -46,6 +46,9 @@
 //    paused: the fade and the bars use it, as the original's clocks stop with the pause).
 //  - Replies are wrapped when `set_replies` runs; after a window change (`resize`) send them again.
 //    A mixer set on the Gui gives the click when a reply is picked (guisounds row 0).
+
+use std::{Fs, list, slice}
+
 namespace dlgpanel {
     const MAX_REPLIES: usize = 20
     const MARGIN: i32 = 48              // FUN_00409ee0: the side margin of the conversation panels

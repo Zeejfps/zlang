@@ -8,6 +8,9 @@
 // A window run takes its size, mode and graphics options from the settings file (docs/mechanics/graphics.md); --size
 // overrides the size. A headless run leaves them at the defaults (so logs and pictures repeat) unless --gfx says to
 // read the file.
+
+use std::{Args, Io, io, slice}
+
 namespace options {
     struct Shot { frame: u64, path: []u8 }
 

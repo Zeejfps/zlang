@@ -14,6 +14,9 @@
 // After a frame the driver keeps its requests in `requests`: a `copy` goes on the fake clipboard,
 // and a `paste` is answered with `Event::paste` of the clipboard before the next frame, as a real
 // host does. A frame that dropped something or recorded a problem is counted in `unclean`.
+
+use std::{alloc, slice}
+
 namespace ui_test {
     struct Driver {
         info: ui::FrameInfo,            // what every frame is stepped with

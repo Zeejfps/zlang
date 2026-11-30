@@ -3,6 +3,8 @@
 // IPv4-mapped address with its dotted tail (§5); and v4 as dotted decimal. Each line is what
 // parse_ip reads, then what push_ip writes.
 
+use std::{Io, arena, net, utf8}
+
 fn show { mut io: Io, text: []u8 } {
     let mut mem: [512]u8
     let mut heap = arena::new{ buf = mem[..] }

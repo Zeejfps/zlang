@@ -2,6 +2,8 @@
 // times with the same camera, each tile a different mouth pose, laid out into one contact sheet
 // PNG. The camera is fitted once per head to its bind pose, so tiles can be compared by eye.
 
+use std::{Fs, Io, alloc, arena, fs, slice}
+
 struct Cam { view: math::Mat4, proj: math::Mat4, eye: math::Vec3 }
 
 // A head's meshes on the GPU and their materials.
