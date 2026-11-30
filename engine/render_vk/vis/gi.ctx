@@ -27,7 +27,9 @@ use std::{Fs, math as libm}
 namespace rvk {
     // 1 M slots (was 256 K): with the world drawn to the horizon the cache overflowed and which
     // requests were turned away followed the GPU threads' order: the same shot twice differed on
-    // 0.59 % of pixels (friction/world_view_stream.md 5); at 1 M, 0.001 %. About 100 MB.
+    // 0.59 % of pixels (friction/world_view_stream.md 5). About 100 MB. The shaders read it from
+    // GiFrame.interior_count.w: one constant (gi.slang had its own 256 K while this said 1 M:
+    // friction/world_gi_det.md 2).
     const GI_CACHE_SLOTS: u32 = 1048576
     const GI_CACHE_ACCUM_WORDS: u32 = 8
     const GI_MAX_CLIP_PROBES: u32 = 65536
@@ -447,7 +449,7 @@ namespace rvk {
             f.interior_info[i] = [first_portal | ((portals - first_portal) << 8), hash_volume{ v, n }, cuts, 0]
             first = first + n[0] * n[1] * n[2]
         }
-        f.interior_count = [@as(u32, volumes.len), portals, closed, 0]
+        f.interior_count = [@as(u32, volumes.len), portals, closed, GI_CACHE_SLOTS]
         gi.probes = clip_probes + first
         f.counts = [clip_probes, gi.probes, @clamp(c.probe_rays, 8, 64), if gi.settling > 0 { 1 } else { @max(c.probe_period, 1) }]
         // The screen probes: this frame's rows first, then the history rows, alternating.
@@ -603,6 +605,14 @@ namespace rvk {
         // cell the camera came from (32 m of hysteresis), so a shot would depend on the path that
         // led to it (rays' and GI's positions and cache keys are anchor-relative): a windowed
         // run's shots differed from a headless run's of the same frame.
+        // The same frame slot starts every settle: the lighting history pair and the exposure
+        // read-backs are per slot, and a shot taken on the other parity differed in a few pixels
+        // (friction/world_gi_det.md 3).
+        if b.frame_index != 0 { try draw_frame{ &b, frame } }
+        // Every skinned actor's BLAS built afresh from this pose: a refit keeps the tree of the
+        // pose it was last built from (and actors refit by turns may lag), so the rays' ties
+        // between a mesh's triangles followed the path to the shot (friction/world_gi_det.md 4).
+        for &a in b.vis.skin.actors[..b.vis.skin.actor_count] { a.work = SkinWork::build }
         b.vis.rt.anchored = false
         reset_taa{ &b }
         if gi_frames > 0 {

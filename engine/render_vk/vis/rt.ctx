@@ -549,6 +549,8 @@ namespace rvk {
         for gr in b.groups[..b.group_count] {
             if gr.state == SlotState::pending or gr.has_next { return false }
         }
+        if b.vis.stream.inline_count != 0 { return false }
+        for k in 0..FRAMES_IN_FLIGHT { if b.vis.rt.slots[k].build_count != 0 { return false } }
         return true
     }
 

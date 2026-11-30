@@ -143,7 +143,10 @@ void cs_main(uint3 group : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             float y_old = find_gi_luminance(old.rgb);
             float y_new = find_gi_luminance(fresh);
             float k = abs(y_new - y_old) > PROBE_CHANGE * max(max(y_old, y_new), 1e-3) ? max(alpha, PROBE_FAST_BLEND) : alpha;
-            now = lerp(old.rgb, fresh, st.info.y == 0 ? 1.0 : k);
+            // A probe's first light replaces the old texel exactly: lerp(old, new, 1) is old +
+            // (new - old), which keeps the last bit of a stale value (the atlases aren't cleared),
+            // so a settled shot depended on what the atlas held before it (friction/world_gi_det.md 3).
+            now = st.info.y == 0 ? fresh : lerp(old.rgb, fresh, k);
         } else if (st.info.y == 0) {
             now = 0.0;
         }
@@ -166,7 +169,7 @@ void cs_main(uint3 group : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         float2 old = gi_depth_out[at];
         float2 now = old;
         if (wsum > 1e-6) {
-            now = lerp(old, sum / wsum, st.info.y == 0 ? 1.0 : alpha);
+            now = st.info.y == 0 ? sum / wsum : lerp(old, sum / wsum, alpha);
         } else if (st.info.y == 0) {
             now = float2(max_depth, max_depth * max_depth);
         }

@@ -26,7 +26,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     uint slot = id.x;
     uint live = 0;
     uint rays = 0;
-    if (slot < GI_CACHE_SLOTS && gi_cache_keys[slot] != 0) {
+    if (slot < find_cache_slots() && gi_cache_keys[slot] != 0) {
         live = 1;
         uint frame = uint(gf.anchor.z);
         uint at = slot * GI_CACHE_ACCUM;

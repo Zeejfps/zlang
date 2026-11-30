@@ -37,9 +37,13 @@ namespace rvk {
     // Bytes per element of each space (a static row: its 64-byte instance row and 16-byte info row).
     const SPACE_ELEMENT_BYTES: [7]u64 = [32, 64, 4, 4, 4, 16, 80]
 
-    // The default Config.upload_budget: a 257 x 257 terrain cell (about 4.5 MB of tables) in one
-    // frame; measured cost in PIPELINE.md, Streaming.
-    const UPLOAD_BUDGET_BYTES: u32 = 8 << 20
+    // The default Config.upload_budget: 2 MiB a frame. Why not a whole terrain cell (8 MiB): the
+    // copy into the staging buffer is the frame thread's, from memory the builder thread wrote
+    // (cache-cold), about 0.45 ms a MiB: a near cell (mesh 4.5 MB, index map 4.2 MB) at 8 MiB made
+    // a 10.7 ms frame of a 7.0 ms median (1.5x; the view's road run), at 2 MiB it costs about 1 ms
+    // a frame over 5 frames (render_demo's churn: none over 1.32x). A cell's BLAS waits those
+    // frames; shots wait for the scene anyway.
+    const UPLOAD_BUDGET_BYTES: u32 = 2 << 20
     const UPDATE_CHUNK_BYTES: usize = 65536            // vkCmdUpdateBuffer's most
     const NO_OWNER: u32 = 0xFFFFFFFF
 
@@ -437,9 +441,10 @@ namespace rvk {
         b.vis.stream.frame_inline = @as(u64, st.inline_bytes)
         if st.planned_count == 0 and st.inline_count == 0 { return false }
         let mut g = b.gpu
-        // Earlier frames' reads of what these writes replace (retired spans reused, rows hidden).
+        // Earlier frames' reads and writes of what these writes replace (retired spans reused, rows
+        // hidden): a write after a write needs the earlier one in the barrier's access scope.
         record_memory_barrier{
-            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, src_access = vk::ACCESS_2_NONE,
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, src_access = vk::ACCESS_2_TRANSFER_WRITE,
             dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE,
         }
         let src = st.staging[slot].buffer
@@ -473,7 +478,21 @@ namespace rvk {
                 }
             }
         }
-        for w in st.inline[..st.inline_count] {
+        // Writes to one range in one pass (a group's rows written, then hidden or rewritten before
+        // the frame) are ordered by a barrier: transfer writes without one land in any order, and
+        // the info table's rows ended up hidden or not from run to run (friction/world_gi_det.md 1).
+        let mut since: u32 = 0
+        for w at i in st.inline[..st.inline_count] {
+            for e in st.inline[since..i] {
+                if e.dst == w.dst and e.offset < w.offset + @as(u64, w.size) and w.offset < e.offset + @as(u64, e.size) {
+                    record_memory_barrier{
+                        vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+                        dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE,
+                    }
+                    since = @as(u32, i)
+                    break
+                }
+            }
             vk::vkCmdUpdateBuffer{ vk = &g, cmd, dst = w.dst, offset = w.offset, size = @as(u64, w.size), data = @cast(*u8, &st.inline_data[w.at]) }
         }
         b.vis.stream.inline_count = 0

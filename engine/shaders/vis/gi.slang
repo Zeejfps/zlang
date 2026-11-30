@@ -40,7 +40,7 @@ struct GiFrame {
     float4 interior_axes[24];   // per volume, its x, y, z axes: xyz unit, w the half extent along it
     uint4 interior_grid[8];     // xyz probes a side, w its first probe
     uint4 interior_info[8];     // x its portals (first | count << 8), y identity (a hash of the box, grid and cuts), z its cuts
-    uint4 interior_count;       // x volumes, y portals, z closed portals
+    uint4 interior_count;       // x volumes, y portals, z closed portals, w the radiance cache's slots
     float4 interior_cut[32];    // 4 per volume: xyz a unit normal in its frame, w d (inside where n . p <= d)
     float4 portal_center[16];   // xyz the rectangle's centre in its volume's frame, w its blend distance (m; 0 closed)
     float4 portal_half[16];     // xyz its half extents (one 0), w its volume, + 16 when closed
@@ -50,8 +50,8 @@ static const uint GI_ON = 1;                   // GiFrame.anchor.w: GI is on
 static const uint GI_SETTLE = 2;               // settling (render::settle): every probe updated every frame
 static const uint GI_DEBUG_PROBES = 4;         // (unused bit kept for the views)
 
-// The radiance cache: GI_CACHE_SLOTS slots in buckets of GI_CACHE_BUCKET (gi.ctx's sizes).
-static const uint GI_CACHE_SLOTS = 262144;
+// The radiance cache: find_cache_slots() slots (gi.ctx's GI_CACHE_SLOTS, through GiFrame: one
+// constant) in buckets of GI_CACHE_BUCKET.
 static const uint GI_CACHE_BUCKET = 16;
 static const uint GI_CACHE_ACCUM = 8;          // words a slot: requests, position sums xyz, normal sums xyz
 static const float GI_CACHE_LEVEL_SCALE = 0.02;// a cell is at least this times its distance from the camera
@@ -303,6 +303,12 @@ uint find_normal_bin(float3 n) {
     return n.z >= 0.0 ? 4 : 5;
 }
 
+// The radiance cache's slots (gi.ctx's GI_CACHE_SLOTS; at least a bucket, so an exe older than
+// the field divides by no zero).
+uint find_cache_slots() {
+    return max(gf.interior_count.w, GI_CACHE_BUCKET);
+}
+
 // The size of the cache's cells at `dist` m from the camera: gf.tuning.x near it, doubling with
 // the distance (at least GI_CACHE_LEVEL_SCALE x the distance).
 uint find_cache_level(float dist) {
@@ -335,7 +341,7 @@ CacheKey make_cache_key(float3 p, float3 n) {
     k.words.x = (uint(cell.x) & 0xFFFF) | (uint(cell.y) << 16);
     k.words.y = (uint(q.x) & 0x7FF) | ((uint(q.y) & 0x7FF) << 11) | (level << 22) | (find_normal_bin(n) << 25) | (uint(interior) << 28);
     k.words.z = uint(q.z);
-    k.bucket = hash_words(uint4(k.words, 0), 0x1234567u) % (GI_CACHE_SLOTS / GI_CACHE_BUCKET);
+    k.bucket = hash_words(uint4(k.words, 0), 0x1234567u) % (find_cache_slots() / GI_CACHE_BUCKET);
     k.check = hash_words(uint4(k.words, 0x9E3779B9u), 0x7654321u) | 1u;
     k.size = size;
     k.corner = (float3(q) - GI_CACHE_GRID_OFFSET) * size;
