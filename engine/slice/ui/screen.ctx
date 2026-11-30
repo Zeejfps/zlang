@@ -156,7 +156,7 @@ namespace gui {
         ui::begin_frame{ ui = &screen.ui, frame = ui::FrameInfo{
             width = @as(i32, view.width), height = @as(i32, height), scale = @as(f32, height) / LINES, dt,
         } }
-        let actions = show_hud{ ui = &screen.ui, faces = screen.faces, view }
+        let actions = show_hud{ ui = &screen.ui, faces = screen.faces, art = screen.art, view }
         ui::end_frame{ ui = &screen.ui }
         _ = ui::take_requests{ ui = &screen.ui }
         let s = screen.ui.stats
