@@ -9,7 +9,7 @@ use std::{Args, Clock, Fs, Io, Mem, Threads, heap, io}
 //
 // Run from the repository's root (shaders and content are found from there): engine/slice/run.sh
 // builds and runs it. README.md has the controls and the script commands.
-fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut gpu: render::Gpu, mut physics: phys::Physics, mut threads: Threads, args: Args } -> !i32 {
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut gpu: render::Gpu, mut physics: phys::Physics, mut threads: Threads, mut fonts: ui_fonts::Fonts, args: Args } -> !i32 {
     let opts = app::parse_options{ args } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("slice: {}\nusage: {}\n", error, app::USAGE) }
         return 2
@@ -22,7 +22,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::
     let mut frames = try data::reserve_arena{ &mem, size = 64 << 20 }
     defer data::release_arena{ &mem, a = &frames }
     // Errors name records by bytes in the arenas: report one before they are released.
-    let code = app::run_game{ &io, &fs, &mem, &clock, &sdl, gpu, physics, &threads, &h, &recs, &scratch, &frames, opts } iferr err{ error } {
+    let code = app::run_game{ &io, &fs, &mem, &clock, &sdl, gpu, physics, &threads, &fonts, &h, &recs, &scratch, &frames, opts } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("slice: error: {}\n", error) }
         return 1
     }
