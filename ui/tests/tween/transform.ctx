@@ -1,0 +1,422 @@
+// Transforms at emit (ui/core/transform.ctx): an element and everything in it drawn moved, scaled
+// about a pivot, faded and tinted, without the caller touching a rectangle.
+//
+// The scene, in a column padded 10, in the tests' font at the dark theme's 14 units (a character
+// 7 by 14 at scale 1): an element "moved" (a column with a gap of 4 and a fill, the transform and
+// opacity under test) holding
+//
+//   - a framed panel (picture 6, corners of 4) with the label "Hi": 22 by 22 at (10, 10);
+//   - "box", 30 by 12 at (10, 36): a fill, a border of 1, radii of 3, and a line painted from
+//     (2, 2) to (20, 8) of its own pixels, 1.5 wide (each times the scale);
+//   - the stock button "Go", 38 by 28 at (10, 52) (its label 14 wide padded by 12 each side).
+//
+// So "moved" is 38 by 70 at (10, 10), and its centre, the default pivot, is (29, 45). At scale 1.5
+// every logical length is 1.5 times as many pixels (the panel's corners 6, its label 21 by 21).
+
+use std::{Fs, Io, Mem, Test, alloc, arena, io, math}
+
+struct Scene {
+    transform: ?ui::Transform, opacity: f32,
+    inner: ?ui::Transform,              // on "box"
+    clicks: u32,
+    moved: ui::Id, box: ui::Id, button: ui::Id,     // the ids, as the frame made them
+}
+
+fn make_scene { transform: ?ui::Transform } -> Scene {
+    return Scene{ transform, opacity = 1.0, inner = null, clicks = 0, moved = ui::NO_ID, box = ui::NO_ID, button = ui::NO_ID }
+}
+
+fn make_even {} -> ui::Nine {
+    return ui::Nine{
+        region = ui::Region{ image = ui::Image{ id = 6, width = 16, height = 16 }, width = 16, height = 16, .. },
+        left = 4, top = 4, right = 4, bottom = 4, texel = 1.0, edges = ui::NineFill::stretch, center = ui::NineFill::stretch, tint = WHITE,
+    }
+}
+
+fn show_scene { mut ui: ui::Ui, mut s: Scene } {
+    let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ padding = ui::inset{ by = 10.0 }, .. } }
+    s.moved = ui::make_id{ ui, name = "moved" }
+    let moved = ui::begin_element{ &ui, id = s.moved, axis = ui::Axis::column, box = ui::Box{
+        gap = 4.0, fill = ui::Color{ r = 40, g = 44, b = 52, a = 255 }, transform = s.transform, opacity = s.opacity, ..
+    } }
+    let panel = ui::begin_nine_panel{ &ui, nine = make_even{}, opts = ui::Opts{ id = "panel", .. } }
+    ui::add_label{ &ui, text = "Hi", opts = ui::Opts{ .. } }
+    ui::end{ &ui, scope = panel }
+    s.box = ui::make_id{ ui, name = "box" }
+    let el = ui::begin_element{ &ui, id = s.box, axis = ui::Axis::row, box = ui::Box{
+        width = ui::fix{ size = 30.0 }, height = ui::fix{ size = 12.0 },
+        fill = ui::Color{ r = 74, g = 144, b = 226, a = 255 }, border = ui::color_sides{ color = ui::Color{ r = 200, g = 200, b = 200, a = 255 } },
+        border_width = ui::inset{ by = 1.0 }, radius = ui::round{ radius = 3.0 }, transform = s.inner, ..
+    } }
+    let x0 = ui::to_pixels_f32{ ui, length = 2.0 }
+    let y0 = ui::to_pixels_f32{ ui, length = 2.0 }
+    let x1 = ui::to_pixels_f32{ ui, length = 20.0 }
+    let y1 = ui::to_pixels_f32{ ui, length = 8.0 }
+    let width = ui::to_pixels_f32{ ui, length = 1.5 }
+    ui::paint_line{ &ui, x0, y0, x1, y1, width, color = ui::Color{ r = 250, g = 250, b = 250, a = 255 }, cap = ui::Cap::round }
+    ui::end{ &ui, scope = el }
+    s.button = ui::make_id{ ui, name = "Go" }
+    if ui::add_button{ &ui, label = "Go", opts = ui::Opts{ .. } } { s.clicks = s.clicks + 1 }
+    ui::end{ &ui, scope = moved }
+    ui::end{ &ui, scope = col }
+}
+
+fn make_tween_driver { mut heap: arena::Arena, scale: f32 } -> !ui_test::Driver {
+    return ui_test::make_driver{ realloc = arena::alloc, &heap, width = ui::round_pixels{ v = 200.0 * scale }, height = ui::round_pixels{ v = 160.0 * scale }, scale, dt = 0.125, clipboard = 16 }
+}
+
+// The scene's draw list after two frames (the second sees the first's hits), as the dump.
+fn dump_scene { mut heap: arena::Arena, scale: f32, s: Scene, out: []mut u8 } -> ![]u8 {
+    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut d = try make_tween_driver{ &heap, scale }
+    let mut scene = s
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ s = &scene, _ } }
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ s = &scene, _ } }
+    let mut sink = ui_rec::make_sink{ bytes = out }
+    try ui_rec::write_list{ &sink, list = &gui.draw }
+    if sink.lost != 0 or d.unclean != 0 { return "lost or unclean" }
+    return ui_rec::get_text{ sink }
+}
+
+fn record_scene { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, scale: f32, s: Scene, name: []u8 } -> ! {
+    let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
+    let scratch = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
+    let text = try dump_scene{ &heap, scale, s, out }
+    // the dump fit, and every frame was clean
+    @expect(&t, text != "lost or unclean")
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = text, scratch })
+}
+
+// ---- goldens, each checked line by line against the scene above
+
+// Moved by (12, -5): every shape of "moved" 12 right and 5 up, sizes as laid out. It catches an
+// offset that misses a kind of shape (the line, the text, the nine) or moves the content twice.
+#test
+fn moves_a_subtree_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try record_scene{ &io, &fs, &t, &heap, scale = 1.0, s = make_scene{ transform = ui::Transform{ x = 12.0, y = -5.0, .. } }, name = "tween-offset-1" }
+}
+
+// Grown 1.5 times about its centre (29, 45): an edge at v goes to floor(1.5 v - 14.5 + 0.5)
+// across and floor(1.5 v - 22.5 + 0.5) down; the nine covers its mapped rectangle with corners of
+// 6, the texts are 21 pixels, the radii 4.5, the line 2.25 wide. It catches pieces scaled by
+// their own size instead of by their edges (a gap between a panel's pieces), text sizes that are
+// not whole, and radii or line widths left unscaled.
+#test
+fn grows_a_subtree_as_the_golden_at_scale_1 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try record_scene{ &io, &fs, &t, &heap, scale = 1.0, s = make_scene{ transform = ui::Transform{ scale = 1.5, .. } }, name = "tween-scale-1" }
+}
+
+// The same at UI scale 1.5, where logical units and pixels differ (the units rule's case).
+#test
+fn grows_a_subtree_as_the_golden_at_scale_1_5 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try record_scene{ &io, &fs, &t, &heap, scale = 1.5, s = make_scene{ transform = ui::Transform{ scale = 1.5, .. } }, name = "tween-scale-1.5" }
+}
+
+// Shrunk to 0.75 about its top left (10, 10): the texts are 11 pixels (10.5 rounds up), the
+// borders stay 1 (the length rule never makes 0 of 1), the nine's corners 3.
+#test
+fn shrinks_a_subtree_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try record_scene{ &io, &fs, &t, &heap, scale = 1.0, s = make_scene{ transform = ui::Transform{ scale = 0.75, pivot_x = 0.0, pivot_y = 0.0, .. } }, name = "tween-shrink-1" }
+}
+
+// Opacity 0.5 and a tint of (255, 128, 0): every colour's green halved, its blue gone, its alpha
+// halved by the opacity (the tint's alpha is 255). Shapes are where they were laid out.
+#test
+fn fades_and_tints_a_subtree_as_the_golden { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut s = make_scene{ transform = ui::Transform{ tint = ui::Color{ r = 255, g = 128, b = 0, a = 255 }, .. } }
+    s.opacity = 0.5
+    try record_scene{ &io, &fs, &t, &heap, scale = 1.0, s, name = "tween-fade-1" }
+}
+
+// ---- identity
+
+// A transform of nothing (offset 0, scale 1, white), alone or inside another, draws the same bytes
+// as none, and makes the same hit regions, at scales 1 and 1.5. It catches a mapping applied when
+// it is nothing with any step that is not exact there (a tint of (c * t) / 256 makes 254 of 255).
+#test
+fn emits_the_same_bytes_under_an_identity_transform { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let a = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
+    let b = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
+    let c = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
+    let scales: [2]f32 = [1.0, 1.5]
+    for scale in scales {
+        let none = try dump_scene{ &heap, scale, s = make_scene{ transform = null }, out = a }
+        let same = try dump_scene{ &heap, scale, s = make_scene{ transform = ui::Transform{ .. } }, out = b }
+        let mut nested = make_scene{ transform = ui::Transform{ .. } }
+        nested.inner = ui::Transform{ .. }
+        let twice = try dump_scene{ &heap, scale, s = nested, out = c }
+        // the dumps are byte for byte the same
+        @expect(&t, none != "lost or unclean" and same == none and twice == none)
+    }
+}
+
+// ---- the pixel properties
+
+// A row of five cells (7, 9, 11, 13 and 10 wide, no gap) and a framed panel under it, scaled
+// about the centre by every 20th from 0.05 to 3 and moved by 70 to 73 pixels: the cells still touch
+// each other and both ends of their row, and the nine's pieces still cover the panel's rectangle
+// exactly. It catches a rectangle mapped by its corner and its own scaled size (a gap or an
+// overlap of a pixel between neighbours at most scales).
+struct Cells { scale: f32, dx: f32 }
+
+fn show_cells { mut ui: ui::Ui, c: Cells } {
+    let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+        padding = ui::inset{ by = 7.0 }, transform = ui::Transform{ x = 70.0 + c.dx, y = 70.0 + c.dx, scale = c.scale, .. }, ..
+    } }
+    let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ fill = ui::Color{ r = 0, g = 0, b = 99, a = 255 }, .. } }
+    let widths: [5]f32 = [7.0, 9.0, 11.0, 13.0, 10.0]
+    for w at i in widths {
+        let cell = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = w }, height = ui::fix{ size = 10.0 }, fill = ui::Color{ r = @as(u8, i + 1), g = 0, b = 0, a = 255 }, ..
+        } }
+        ui::end{ &ui, scope = cell }
+    }
+    ui::end{ &ui, scope = row }
+    let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+        width = ui::fix{ size = 37.0 }, height = ui::fix{ size = 23.0 }, fill = ui::Color{ r = 0, g = 99, b = 0, a = 255 }, nine = make_even{}, ..
+    } }
+    ui::end{ &ui, scope = panel }
+    ui::end{ &ui, scope = col }
+}
+
+fn find_fill { list: ui::DrawList, fill: ui::Color } -> ?ui::Rect {
+    for cmd in list.cmds[..@as(usize, list.count)] {
+        if cmd is rect{ rect, style } {
+            if style.fill == fill { return rect }
+        }
+    }
+    return null
+}
+
+#test
+fn keeps_touching_shapes_touching_at_every_scale { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut gui = try make_ui{ &heap, states = 16 }
+    // room for the scene grown 3 times about its centre and moved 70 each way: nothing is cut
+    let mut d = try ui_test::make_driver{ realloc = arena::alloc, &heap, width = 300, height = 240, scale = 1.0, dt = 0.125, clipboard = 16 }
+    let mut bad: u32 = 0
+    let mut frames: u32 = 0
+    for step in 1..61 {
+        for dx in 0..4 {
+            let c = Cells{ scale = @as(f32, step) * 0.05, dx = @as(f32, dx) }
+            ui_test::step_frame{ &d, ui = &gui, show = show_cells{ c, _ } }
+            frames = frames + 1
+            let list = gui.draw
+            // a row scaled to no height is not drawn, and then neither is any cell
+            let found = find_fill{ list, fill = ui::Color{ r = 0, g = 0, b = 99, a = 255 } }
+            let row = found ifnull ui::Rect{ .. }
+            let mut at = row.x
+            let mut ok = true
+            for i in 0..5 {
+                // a cell scaled to no width is not drawn: the next starts where it would have
+                let cell = find_fill{ list, fill = ui::Color{ r = @as(u8, i + 1), g = 0, b = 0, a = 255 } } ifnull { continue }
+                // each cell starts where the one before it ends, and is as high as the row
+                if found == null or cell.x != at or cell.y != row.y or cell.h != row.h { ok = false }
+                at = cell.x + cell.w
+            }
+            // the last cell ends where the row does
+            if at != row.x + row.w { ok = false }
+            // the panel's pieces lie inside its fill and add up to it, so they cover it exactly
+            let panel = find_fill{ list, fill = ui::Color{ r = 0, g = 99, b = 0, a = 255 } } ifnull ui::Rect{ .. }
+            let mut area: i64 = 0
+            for cmd in list.cmds[..@as(usize, list.count)] {
+                if cmd is image{ rect } {
+                    if rect.x < panel.x or rect.y < panel.y or rect.x + rect.w > panel.x + panel.w or rect.y + rect.h > panel.y + panel.h { ok = false }
+                    area = area + @as(i64, rect.w) * @as(i64, rect.h)
+                }
+            }
+            if area != @as(i64, panel.w) * @as(i64, panel.h) { ok = false }
+            if not ok {
+                if bad == 0 { io::print_fmt{ &io, text = @fmt("first gap at scale {} moved {}: row {:?}, panel {:?}, pieces' area {}\n", c.scale, c.dx, row, panel, area) } }
+                bad = bad + 1
+            }
+        }
+    }
+    // 240 frames, every one clean
+    @expect(&t, frames == 240 and d.unclean == 0)
+    // at every scale and offset the cells touch and the pieces cover the panel
+    @expect(&t, bad == 0)
+}
+
+// An offset is a position: logical units to the nearest pixel, a half up. At scale 1.5, 0.2 is
+// 0.3 pixels (0, where the length rule would make 1) and -1 is -1.5 (-1, where the length rule's
+// half away from zero would make -2). It catches an offset converted as a length.
+#test
+fn moves_by_the_position_rule { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut d = try make_tween_driver{ &heap, scale = 1.5 }
+    let mut s = make_scene{ transform = ui::Transform{ x = 0.2, y = -1.0, .. } }
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    let fill = find_fill{ list = gui.draw, fill = ui::Color{ r = 40, g = 44, b = 52, a = 255 } } ifnull ui::Rect{ .. }
+    // "moved" is laid out at (15, 15): drawn 0 across and 1 up from there
+    @expect(&t, fill.x == 15 and fill.y == 14)
+}
+
+// A transform inside another applies inside it: "moved" doubled about its top left and moved 10
+// right, and "box" inside it moved 3 right by its own transform, lands at the outer map of its
+// own: x = 2 * (10 + 3 - 10) + 10 + 10 = 26 (laid out at x 10), y = 2 * (36 - 10) + 10 = 62, 60
+// by 24. It catches the two composed the wrong way round (the inner offset not doubled: 23).
+#test
+fn composes_a_transform_inside_another { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut d = try make_tween_driver{ &heap, scale = 1.0 }
+    let mut s = make_scene{ transform = ui::Transform{ x = 10.0, scale = 2.0, pivot_x = 0.0, pivot_y = 0.0, .. } }
+    s.inner = ui::Transform{ x = 3.0, .. }
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    let r = find_fill{ list = gui.draw, fill = ui::Color{ r = 74, g = 144, b = 226, a = 255 } } ifnull ui::Rect{ .. }
+    @expect(&t, r == ui::Rect{ x = 26, y = 62, w = 60, h = 24 })
+}
+
+// ---- hits, tint, text
+
+// Hit regions follow what is drawn: `get_rect` of "moved" is its drawn rectangle, and a press and a
+// release at the button's drawn centre, which is outside where it was laid out, click it. It
+// catches hit regions left where the layout put them.
+#test
+fn hits_what_is_drawn { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut d = try make_tween_driver{ &heap, scale = 1.0 }
+    let mut s = make_scene{ transform = ui::Transform{ x = 60.0, y = 20.0, scale = 1.5, .. } }
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    let drawn = find_fill{ list = gui.draw, fill = ui::Color{ r = 40, g = 44, b = 52, a = 255 } } ifnull ui::Rect{ .. }
+    let hit = ui::get_rect{ ui = gui, id = s.moved } ifnull ui::Rect{ .. }
+    // the region is the drawn rectangle, which is not the laid-out one (10, 10, 38, 70)
+    @expect(&t, hit == drawn and hit != ui::Rect{ x = 10, y = 10, w = 38, h = 70 })
+    let button = ui::get_rect{ ui = gui, id = s.button } ifnull ui::Rect{ .. }
+    let x = button.x + button.w / 2
+    let y = button.y + button.h / 2
+    // the drawn centre is outside the laid-out button (10, 52, 38, 28)
+    @expect(&t, x >= 48 or y >= 80)
+    _ = ui_test::move_pointer{ ui = &gui, x, y }
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    // pressed where it is seen, it clicked
+    @expect(&t, s.clicks == 1 and d.unclean == 0)
+}
+
+fn get_colors { cmd: ui::Cmd } -> [5]ui::Color {
+    let none = ui::Color{ a = 0, .. }
+    match cmd {
+        rect{ style } => { return [style.fill, style.border_color.top, style.border_color.right, style.border_color.bottom, style.border_color.left] }
+        image{ tint } => { return [tint, none, none, none, none] }
+        text{ color } => { return [color, none, none, none, none] }
+        line{ color } => { return [color, none, none, none, none] }
+        host => { return [none, none, none, none, none] }
+    }
+}
+
+fn get_kind { cmd: ui::Cmd } -> u8 {
+    match cmd {
+        rect => { return 0 }
+        image => { return 1 }
+        text => { return 2 }
+        line => { return 3 }
+        host => { return 4 }
+    }
+}
+
+// A tint multiplies every colour drawn under it, of every kind: each shape of the tinted scene is
+// the plain scene's with each colour multiplied, (c * t + 127) / 255 a channel. It catches a kind of
+// shape left untinted (the line, the text, the nine's pieces, a border's sides).
+#test
+fn tints_every_colour_under_it { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut plain = try make_ui{ &heap, states = 16 }
+    let mut tinted = try make_ui{ &heap, states = 16 }
+    let mut d = try make_tween_driver{ &heap, scale = 1.0 }
+    let tint = ui::Color{ r = 255, g = 128, b = 0, a = 200 }
+    let mut a = make_scene{ transform = null }
+    let mut b = make_scene{ transform = ui::Transform{ tint, .. } }
+    ui_test::step_frame{ &d, ui = &plain, show = show_scene{ s = &a, _ } }
+    ui_test::step_frame{ &d, ui = &tinted, show = show_scene{ s = &b, _ } }
+    // the same shapes
+    @require(&t, plain.draw.count == tinted.draw.count)
+    let mut kinds: [5]u32
+    let mut bad: u32 = 0
+    for i in 0..@as(usize, plain.draw.count) {
+        let p = get_colors{ cmd = plain.draw.cmds[i] }
+        let q = get_colors{ cmd = tinted.draw.cmds[i] }
+        let k = get_kind{ cmd = plain.draw.cmds[i] }
+        kinds[@as(usize, k)] = kinds[@as(usize, k)] + 1
+        for c at j in p {
+            if c.a == 0 { continue }
+            let want = ui::tint_color{ c, tint }
+            if q[j] != want {
+                if bad == 0 { io::print_fmt{ &io, text = @fmt("shape {} colour {}: {:?}, want {:?}\n", i, j, q[j], want) } }
+                bad = bad + 1
+            }
+        }
+    }
+    // the scene has rectangles, images, texts and a line, and every colour of each is tinted
+    @expect(&t, kinds[0] > 0 and kinds[1] > 0 and kinds[2] > 0 and kinds[3] > 0)
+    @expect(&t, bad == 0)
+}
+
+// ---- the extremes
+
+fn count_shapes { mut heap: arena::Arena, transform: ui::Transform, inner: ?ui::Transform } -> !Shapes {
+    let mut gui = try make_ui{ &heap, states = 16 }
+    let mut d = try make_tween_driver{ &heap, scale = 1.0 }
+    let mut s = make_scene{ transform }
+    s.inner = inner
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    let mut area = ui::Rect{ .. }
+    let mut inside = ui::Rect{ .. }
+    for h in gui.emit.hits[..@as(usize, gui.emit.hit_count)] {
+        if h.id == s.moved { area = h.area }
+        if h.id == s.box { inside = h.rect }
+    }
+    let fill = find_fill{ list = gui.draw, fill = ui::Color{ r = 40, g = 44, b = 52, a = 255 } } ifnull ui::Rect{ .. }
+    return Shapes{ count = gui.draw.count, clean = d.unclean == 0, area, fill, inside }
+}
+
+// `inside` is the hit rectangle of "box", which is where it is drawn whether or not it shows.
+struct Shapes { count: u32, clean: bool, area: ui::Rect, fill: ui::Rect, inside: ui::Rect }
+
+// A scale of 0, a negative one or NaN draws nothing of the subtree and leaves no hit area; an
+// infinite or huge one is held at 16 (an element 38 wide is 608), and so is a transform inside a
+// transform at 16 (the box's 30 is 480, not 7680); offsets of 10^30 and NaN and pivots out of
+// 0..1 draw what they can and nothing panics, drops or is reported. It catches a scale that is not
+// held (a NaN map, or a text shaped 10^30 pixels high) and a nested scale that multiplies past the
+// limit.
+#test
+fn survives_the_extremes { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let nan = math::NAN_F32
+    let inf = math::INF_F32
+    let empty: [4]f32 = [0.0, -1.0, nan, 0.0 - inf]
+    for scale in empty {
+        let n = try count_shapes{ &heap, transform = ui::Transform{ scale, .. }, inner = null }
+        // nothing drawn, no hit area, a clean frame
+        @expect(&t, n.count == 0 and n.area.w == 0 and n.area.h == 0 and n.clean)
+    }
+    let huge: [2]f32 = [inf, 1000000000000000000000000000000.0]
+    for scale in huge {
+        let n = try count_shapes{ &heap, transform = ui::Transform{ scale, pivot_x = 0.0, pivot_y = 0.0, .. }, inner = null }
+        // held at 16 about the top left: 38 by 70 is 608 by 1120, from (10, 10)
+        @expect(&t, n.fill == ui::Rect{ x = 10, y = 10, w = 608, h = 1120 } and n.clean)
+    }
+    let nested = try count_shapes{ &heap, transform = ui::Transform{ scale = 16.0, pivot_x = 0.0, pivot_y = 0.0, .. }, inner = ui::Transform{ scale = 16.0, .. } }
+    // the box inside is held at 16 too: 30 by 12 is 480 by 192
+    @expect(&t, nested.inside.w == 480 and nested.inside.h == 192 and nested.clean)
+    let big: f32 = 1000000000000000000000000000000.0
+    let far: [3]f32 = [big, 0.0 - big, nan]
+    for x in far {
+        let n = try count_shapes{ &heap, transform = ui::Transform{ x, y = x, pivot_x = nan, pivot_y = 5.0, .. }, inner = ui::Transform{ x = 0.0 - x, scale = 3.0, .. } }
+        // a clean frame
+        @expect(&t, n.clean)
+    }
+}

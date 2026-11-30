@@ -83,7 +83,9 @@ namespace ui {
     // `pixels` is a placement in device pixels: the element is out of the flow on exactly that
     // rectangle of the parent's own coordinates, whatever `width`, `height` and `place` say.
     // `nine` is a 9-slice picture drawn over the whole rectangle, over the fill and the border
-    // (ui/core/nine.ctx): what a framed panel or button is.
+    // (ui/core/nine.ctx): what a framed panel or button is. `transform` moves, scales and tints
+    // the element and everything in it where it is drawn, not where it is laid out
+    // (ui/core/transform.ctx): what a slide, a growing banner or a flash is.
     struct Box {
         width: ?Size = null, height: ?Size = null,
         padding: ?Insets = null, gap: ?f32 = null,
@@ -94,6 +96,7 @@ namespace ui {
         pixels: ?Rect = null,
         hit_outset: ?Insets = null,
         nine: ?Nine = null,
+        transform: ?Transform = null,
     }
 
     // The options a widget takes (plan section 3.3), in logical units: the name its id is made from
@@ -264,6 +267,7 @@ namespace ui {
             hit_outset: Sides = Sides{ .. },
             style: RectStyle = RectStyle{ .. },         // its own decoration
             nine: ?NinePixels = null,                   // and its 9-slice, over the style
+            transform: ?TransformPixels = null,         // how it and its content are drawn moved
             // kind text
             font: Font = Font{ .. }, text_size: i32 = 0, color: Color = Color{ .. },
             text: Span = Span{ .. },
@@ -404,6 +408,7 @@ namespace ui {
             }
             e.hit_outset = to_pixel_sides{ ui, insets = box.hit_outset ifnull Insets{ .. } }
             if let n = box.nine { e.nine = to_nine_pixels{ ui, nine = n } }
+            if let t = box.transform { e.transform = to_transform_pixels{ ui, transform = t } }
             return e
         }
 
