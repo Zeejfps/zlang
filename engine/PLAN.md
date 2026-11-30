@@ -520,6 +520,9 @@ Content can break the plan silently: the slice's cabin was built without the Int
 Why: rules that live only in PLAN.md are broken by content without anyone noticing.
 
 ## Testing
+- **Iteration speed first.** The default suite is fast (minutes): build checks, unit tests, short scripts that start at the spot that matters. Test what you changed.
+- **Long tests are opt-in** (world walks, tours, windowed pacing, soak, fuzz): run them only when a change is likely to break what they cover. Never as a routine final step.
+- **Visual checks are the user's:** hand over a build and screenshots rather than proving looks with long automated runs.
 - **Validation layers on** in every test that renders; any error fails it.
 - **Every metric proves it can fail:** each test also runs on a known-bad input and must fail there (precedent: the terrain seam test scores a drawn-in seam 1.94 against a limit of 1.25). The slice had tests that passed while measuring nothing.
 - **Temporal passes are tested in motion:** shots mid-turn and mid-walk compared with settled shots at the same pose, not only settled frames.
