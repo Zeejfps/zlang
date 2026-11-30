@@ -393,7 +393,7 @@ fn rasterises_a_glyph_to_ink_on_the_baseline { mut t: Test, mut io: Io, mut fs: 
     @expect(&t, a.len == 1 and a[0].glyph != 0)
     if a.len != 1 { return }
     let mut pixels: [65536]u8
-    let mut bitmap = ui::GlyphBitmap{ pixels = pixels[..], width = 0, height = 0, left = 0, top = 0 }
+    let mut bitmap = ui::GlyphBitmap{ pixels = pixels[..], width = 0, height = 0, left = 0, top = 0, .. }
     let ok = provider.rasterize{ state = provider.state, face = a[0].face, glyph = a[0].glyph, out = &bitmap }
     let mut covered: u32 = 0
     for p in pixels[..@as(usize, bitmap.width * bitmap.height)] { if p > 127 { covered = covered + 1 } }
@@ -405,14 +405,14 @@ fn rasterises_a_glyph_to_ink_on_the_baseline { mut t: Test, mut io: Io, mut fs: 
 
     let mut spaces: [8]ui::Shaped
     let space = shape{ provider, face, pixels = 32, text = " ", out = spaces[..] }
-    let mut blank = ui::GlyphBitmap{ pixels = pixels[..], width = 9, height = 9, left = 0, top = 0 }
+    let mut blank = ui::GlyphBitmap{ pixels = pixels[..], width = 9, height = 9, left = 0, top = 0, .. }
     let space_ok = space.len == 1 and provider.rasterize{ state = provider.state, face = space[0].face, glyph = space[0].glyph, out = &blank }
     // a space rasterises to no ink, and true
     @expect(&t, space_ok and blank.width == 0 and blank.height == 0)
 
     let too_big = lib.stats.too_big
     let mut small: [16]u8
-    let mut tiny = ui::GlyphBitmap{ pixels = small[..], width = 0, height = 0, left = 0, top = 0 }
+    let mut tiny = ui::GlyphBitmap{ pixels = small[..], width = 0, height = 0, left = 0, top = 0, .. }
     let fits = provider.rasterize{ state = provider.state, face = a[0].face, glyph = a[0].glyph, out = &tiny }
     // a bitmap larger than the buffer is refused and counted
     @expect(&t, not fits and lib.stats.too_big == too_big + 1)
@@ -728,7 +728,7 @@ fn holds_every_glyph_inside_the_line_box { mut t: Test, mut io: Io, mut fs: Fs, 
             let mut h_top: i32 = 0
             let mut h_rows: i32 = 0
             for g in glyphs {
-                let mut bitmap = ui::GlyphBitmap{ pixels = pixels_buf[..], width = 0, height = 0, left = 0, top = 0 }
+                let mut bitmap = ui::GlyphBitmap{ pixels = pixels_buf[..], width = 0, height = 0, left = 0, top = 0, .. }
                 if not provider.rasterize{ state = provider.state, face = g.face, glyph = g.glyph, out = &bitmap } or bitmap.height == 0 { continue }
                 let rows = @as(i32, bitmap.height)
                 if bitmap.top > box.ascent or rows - bitmap.top > box.height - box.ascent { inside = false }
@@ -804,7 +804,7 @@ fn falls_back_to_a_cjk_face { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem,
     @expect(&t, lib.sizes[size].face == other.id and lib.sizes[size].pixels == 24)
     // The fallback's glyphs rasterise; release it and the face shapes alone again.
     let mut pixels: [65536]u8
-    let mut bitmap = ui::GlyphBitmap{ pixels = pixels[..], width = 0, height = 0, left = 0, top = 0 }
+    let mut bitmap = ui::GlyphBitmap{ pixels = pixels[..], width = 0, height = 0, left = 0, top = 0, .. }
     let mut drew = false
     for s in g { if s.face == second and not drew { drew = provider.rasterize{ state = provider.state, face = s.face, glyph = s.glyph, out = &bitmap } and bitmap.width > 0 } }
     // a fallback glyph rasterises

@@ -129,9 +129,12 @@ namespace ui {
     // that must never be cut are `clip`; marking both `ellipsis` cuts both. A stock label
     // (`add_label`) is `ellipsis`.
     enum Overflow: u8 { clip, ellipsis }
+    // `effect` is an outline and a glow in logical units (`TextEffect`), drawn by a distance-field
+    // face's glyphs only; the default is the plain fill.
     struct TextStyle {
         font: ?Font = null, size: ?f32 = null, color: ?Color = null,
         wrap: bool = false, align: Align = Align::start, overflow: Overflow = Overflow::clip,
+        effect: TextEffect = TextEffect{ .. },
     }
 
     // ---- recording
@@ -168,6 +171,7 @@ namespace ui {
         e.wrap = style.wrap
         e.overflow = style.overflow
         e.text_align = style.align
+        e.effect = to_pixel_effect{ ui, effect = style.effect }
         e.content_w = text::measure_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text }
         let metrics = text::get_line_metrics{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size }
         e.line_height = metrics.height
@@ -217,7 +221,19 @@ namespace ui {
             return
         }
         let span = keep_text{ &ui, text } ifnull { return }
-        tree::add_paint{ &ui, cmd = Cmd::text{ font, size, x, y, text = span, color, clip = 0 } }
+        tree::add_paint{ &ui, cmd = Cmd::text{ font, size, x, y, text = span, color, clip = 0, effect = TextEffect{ .. } } }
+    }
+
+    // paint_text with an outline and a glow (`TextEffect`, in pixels), drawn by a distance-field
+    // face's glyphs. An effect may change every frame.
+    fn paint_text_effect { mut ui: Ui, font: Font, size: i32, x: i32, y: i32, text: []u8, color: Color, effect: TextEffect } {
+        if not tree::can_record{ &ui } { return }
+        if not draw::has_font{ list = ui.draw, font } {
+            report_problem{ &ui, kind = ProblemKind::unknown_font, id = NO_ID }
+            return
+        }
+        let span = keep_text{ &ui, text } ifnull { return }
+        tree::add_paint{ &ui, cmd = Cmd::text{ font, size, x, y, text = span, color, clip = 0, effect } }
     }
 
     // A straight segment. Its end points and width are pixels and may be fractional: a line is
@@ -264,6 +280,7 @@ namespace ui {
             font: Font = Font{ .. }, text_size: i32 = 0, color: Color = Color{ .. },
             text: Span = Span{ .. },
             wrap: bool = false, overflow: Overflow = Overflow::clip, text_align: Align = Align::start,
+            effect: TextEffect = TextEffect{ .. },     // pixels
             line_height: i32 = 0,
             first_line: u32 = 0, line_count: u32 = 0,   // its lines in `ui.layout.lines`, set by the layout
             dots: bool = false,                         // its last line is followed by "..."
