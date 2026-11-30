@@ -71,11 +71,6 @@ as the write-ups gave them.
     hud.
 
 
-18. **No methods** (§16 Q4). `list::push{ list = &xs, item }` everywhere: ctxc makes about 580
-    `list::` and `map::` calls and 150 `slice::` ones. `xs.push{ item }` would shrink code a lot.
-    *Partly:* slices are built in (spec §12), so `slice::get{ s = xs, i }` is `xs[i]`. *Hit by 1:*
-    ctxc (about 730).
-
 19. **A GL function is written three times:** a capability field with its C type, then `name =
     @cast(_, try proc{ get_proc, name = "glName" })` in the loader, the C name the field's in
     another case. An attribute on the field (`#c_symbol{ name = "glClear" }`; fields carry

@@ -1871,7 +1871,6 @@ Settled questions are removed, and the rest keep their numbers.
 
 - **1. Dangling pointers across calls:** what a call keeps is checked, by its callee's summary or its function type's contract (§14, Escape check); a pointer returned from a `&p` passed to a `mut` field remains outside the check (rule 4).
 - **3. Allocator instance mismatch:** `alloc::resize`, `new` and `free` take the allocator's state on each call, and passing a different `S` instance of the same type than the memory came from isn't caught. Brands would close this. Lists, maps and builders keep a pointer to their state, so they can't mix instances. std's heap can't be mismatched this way: every `heap::Heap` hands out blocks of the one platform heap, so any of them frees a block any other gave out.
-- **4. Method sugar:** should `x.f{...}` mean `f{ first = &x, ... }`?
 - **5. File = namespace:** should each file implicitly be a namespace?
 - **6. Imports:** some form of `use list::List` to shorten long paths?
 - **7. Variant shorthand:** should `.variant{...}` be allowed when the expected type is known?
