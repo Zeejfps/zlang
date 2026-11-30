@@ -6,10 +6,14 @@ staged 300x180 revision 1
 atlas 128x64 version 0 dirty 1,1 51x30
 clip 0 0,0,300,180 round=0,0,0,0 radius=0
 pass 0 draws 0+1
-draw 0 glyph first=0 count=6
+draw 0 glyph first=0 count=10
   glyph -1.875,138 27x32.625 uv=0.007812,0.015625,0.1875,0.453125 color=FFF0ECDC clip=0 angle=0 field=9
   glyph 16.125,138 28.125x33.75 uv=0.210938,0.015625,0.195312,0.46875 color=FFF0ECDC clip=0 angle=0 field=9
-  glyph -1.875,90 27x32.625 uv=0.007812,0.015625,0.1875,0.453125 color=FFF0ECDC clip=0 angle=0 field=9 outline=3 FF141828
-  glyph 16.125,90 28.125x33.75 uv=0.210938,0.015625,0.195312,0.46875 color=FFF0ECDC clip=0 angle=0 field=9 outline=3 FF141828
-  glyph -1.875,42 27x32.625 uv=0.007812,0.015625,0.1875,0.453125 color=FFF0ECDC clip=0 angle=0 field=9 glow=3 A0FFBE3C at=1.5,-1.5
-  glyph 16.125,42 28.125x33.75 uv=0.210938,0.015625,0.195312,0.46875 color=FFF0ECDC clip=0 angle=0 field=9 glow=3 A0FFBE3C at=1.5,-1.5
+  glyph -1.875,90 27x32.625 uv=0.007812,0.015625,0.1875,0.453125 color=00000000 clip=0 angle=0 field=9 outline=3 FF141828
+  glyph 16.125,90 28.125x33.75 uv=0.210938,0.015625,0.195312,0.46875 color=00000000 clip=0 angle=0 field=9 outline=3 FF141828
+  glyph -1.875,90 27x32.625 uv=0.007812,0.015625,0.1875,0.453125 color=FFF0ECDC clip=0 angle=0 field=9
+  glyph 16.125,90 28.125x33.75 uv=0.210938,0.015625,0.195312,0.46875 color=FFF0ECDC clip=0 angle=0 field=9
+  glyph -1.875,42 27x32.625 uv=0.007812,0.015625,0.1875,0.453125 color=00000000 clip=0 angle=0 field=9 glow=3 A0FFBE3C at=1.5,-1.5
+  glyph 16.125,42 28.125x33.75 uv=0.210938,0.015625,0.195312,0.46875 color=00000000 clip=0 angle=0 field=9 glow=3 A0FFBE3C at=1.5,-1.5
+  glyph -1.875,42 27x32.625 uv=0.007812,0.015625,0.1875,0.453125 color=FFF0ECDC clip=0 angle=0 field=9
+  glyph 16.125,42 28.125x33.75 uv=0.210938,0.015625,0.195312,0.46875 color=FFF0ECDC clip=0 angle=0 field=9

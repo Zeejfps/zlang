@@ -115,8 +115,8 @@ fn stage_field_scene { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Are
     @expect(&t, gui.stats.dropped == 0 and gui.stats.problems == 0)
     let mut staged = try make_small{ &heap }
     ui_stage::stage{ out = &staged, list = &gui.draw, provider }
-    // nothing was dropped, and two fields were made for six glyphs
-    @expect(&t, staged.dropped == 0 and staged.glyph_count == 6 and fake.fields == 2)
+    // nothing was dropped; six fills and, under the two lines with an effect, four outline or glow glyphs, from two fields
+    @expect(&t, staged.dropped == 0 and staged.glyph_count == 10 and fake.fields == 2)
     let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
     let scratch = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
     let mut sink = ui_rec::make_sink{ bytes = out }
@@ -215,17 +215,22 @@ fn holds_an_effect_to_the_fields_reach { mut t: Test, mut io: Io, mut mem: Mem }
         effect = ui::TextEffect{ glow = libm::NAN_F32, glow_color = FIELD_GLOW, glow_x = 100.0, glow_y = libm::NAN_F32, .. } }
     let mut staged = try make_small{ &heap }
     ui_stage::stage{ out = &staged, list = &list, provider }
-    @require(&t, staged.glyph_count == 4)
+    // Each text with an effect is an outline-and-glow glyph with a clear fill, then its fill with
+    // no effect; the third text's effect has clear colours, so it is its fill alone.
+    @require(&t, staged.glyph_count == 7)
+    let fill = staged.glyphs[1]
+    // the under glyph has a clear fill, the fill glyph no effect
+    @expect(&t, staged.glyphs[0].color == 0 and fill.color != 0 and fill.outline == 0.0 and fill.glow_color == 0 and fill.field == 16.0)
     let a = staged.glyphs[0]
     // an outline wider than the reach is the reach, and leaves the glow no room
     @expect(&t, a.field == 16.0 and a.outline == 16.0 and a.glow == 0.0 and a.glow_color != 0)
-    let b = staged.glyphs[1]
+    let b = staged.glyphs[2]
     // the offset (6, 8), 10 long, fits the 12 the outline leaves; the radius gets the last 2; y is flipped
     @expect(&t, b.outline == 4.0 and is_near{ a = b.glow_x, b = 6.0 } and is_near{ a = b.glow_y, b = -8.0 } and is_near{ a = b.glow, b = 2.0 })
-    let c = staged.glyphs[2]
+    let c = staged.glyphs[4]
     // clear colours draw nothing and are written as nothing
-    @expect(&t, c.outline == 0.0 and c.outline_color == 0 and c.glow == 0.0 and c.glow_x == 0.0 and c.glow_y == 0.0 and c.glow_color == 0)
-    let d = staged.glyphs[3]
+    @expect(&t, c.color != 0 and c.outline == 0.0 and c.outline_color == 0 and c.glow == 0.0 and c.glow_x == 0.0 and c.glow_y == 0.0 and c.glow_color == 0)
+    let d = staged.glyphs[5]
     // NaN is none, and an offset past the reach is cut to it
     @expect(&t, d.glow == 0.0 and is_near{ a = d.glow_x, b = 16.0 } and d.glow_y == 0.0)
 }

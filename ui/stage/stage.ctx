@@ -27,7 +27,7 @@
 // the provider's fractional advances, and each glyph is put on the pixel grid from it
 // (`stage_outline_glyph`). A glyph table's glyphs come from `ui::lay_glyphs` already whole. The
 // one quad not on whole pixels is a distance-field glyph's: its field is resampled, not shown
-// texel for pixel, so it is scaled to the text's size and put at the pen exactly.
+// texel for pixel, so it is scaled to the text's size from the pixel its pen rounds to.
 //
 // A frame whose instances, clip table and passes are the same bytes as the last frame's keeps the
 // last frame's draws and its revision: the batching is skipped, and so is a backend's upload.
@@ -404,7 +404,21 @@ namespace ui_stage {
     // face's ascent below it, rounded to a pixel as the core rounds it (`ui::text::round_metrics`),
     // so every glyph's bitmap lands texel for pixel. The pen itself moves by the shaped advances,
     // which are fractional, and is never rounded as it goes: only where a glyph is put.
+    //
+    // A text with an effect is staged twice: first its distance-field glyphs with the effect and a
+    // clear fill (the outline and glow under the whole run), then every glyph's fill with no
+    // effect. So no glyph's outline, glow or shadow is drawn over the fill of the glyph before it,
+    // which one pass a glyph would do wherever glyphs sit closer than their effect reaches. The
+    // second shaping is the provider's run cache's, and the glyphs are cached already.
     fn stage_outline_text { mut out: Staged, list: *ui::DrawList, provider: ui::TextProvider, handle: u32, size: i32, x: i32, y: i32, text: []u8, color: u32, clip: u16, effect: ui::TextEffect } {
+        if ui::has_effect_ink{ effect } {
+            stage_outline_run{ &out, provider, handle, size, x, y, text, color = 0, clip, effect, under = true }
+        }
+        stage_outline_run{ &out, provider, handle, size, x, y, text, color, clip, effect = ui::TextEffect{ .. }, under = false }
+    }
+
+    // One pass of stage_outline_text. `under`: the distance-field glyphs alone, the coverage ones left out.
+    fn stage_outline_run { mut out: Staged, provider: ui::TextProvider, handle: u32, size: i32, x: i32, y: i32, text: []u8, color: u32, clip: u16, effect: ui::TextEffect, under: bool } {
         let pixels = ui::text::get_pixel_size{ size }
         let metrics = ui::text::round_metrics{ m = provider.metrics{ state = provider.state, handle, pixels } }
         let baseline = @as(f32, ui::add_pixels{ a = y, b = metrics.ascent })
@@ -440,7 +454,7 @@ namespace ui_stage {
             let mut k: usize = 0
             while k < count {
                 let g = out.shaped[k]
-                stage_outline_glyph{ &out, provider, g, pen, baseline, pixels, color, clip, effect }
+                stage_outline_glyph{ &out, provider, g, pen, baseline, pixels, color, clip, effect, under }
                 pen = pen + g.x_advance
                 k = k + 1
             }
@@ -448,9 +462,10 @@ namespace ui_stage {
         }
     }
 
-    fn stage_outline_glyph { mut out: Staged, provider: ui::TextProvider, g: ui::Shaped, pen: f32, baseline: f32, pixels: u32, color: u32, clip: u16, effect: ui::TextEffect } {
+    fn stage_outline_glyph { mut out: Staged, provider: ui::TextProvider, g: ui::Shaped, pen: f32, baseline: f32, pixels: u32, color: u32, clip: u16, effect: ui::TextEffect, under: bool } {
         let cached = get_outline_glyph{ &out, provider, face = g.face, glyph = g.glyph } ifnull { return }
         if cached.w == 0 or cached.h == 0 { return }
+        if under and cached.field == 0 { return }
         if cached.field > 0 {
             stage_field_glyph{ &out, cached, g, pen, baseline, pixels, color, clip, effect }
             return
@@ -503,16 +518,18 @@ namespace ui_stage {
 
     // A distance-field glyph (plan section 2.7, "Distance fields"): its field, made at `cached.field`
     // pixels, scaled by k = pixels / cached.field to the text's size. Its quad is the field's
-    // bitmap times k with its bearings times k, from the pen and the baseline exactly, unrounded:
-    // the field is resampled, so there is no texel to put on a pixel, and the glyph lies where its
-    // outline does. Its reach is spread times k pixels: the effect is held to it, the outline first,
+    // bitmap times k with its bearings times k, from the pixel the pen rounds to on the baseline,
+    // as a coverage glyph's bitmap is put: so a field glyph's origin is the one the same glyph has
+    // in a coverage face, and its ink lies where its outline does, the bearings' fractions kept
+    // (the quad is the one not on whole pixels: the field is resampled, not shown texel for
+    // pixel). Its reach is spread times k pixels: the effect is held to it, the outline first,
     // then the glow's offset, then its radius, so a glow ends inside the quad and never at its edge.
     // A colour with alpha 0 draws nothing and is written as 0, its lengths with it.
     fn stage_field_glyph { mut out: Staged, cached: Cached, g: ui::Shaped, pen: f32, baseline: f32, pixels: u32, color: u32, clip: u16, effect: ui::TextEffect } {
         let k = @as(f32, pixels) / @as(f32, cached.field)
         let reach = cached.spread * k
-        let x = pen + g.x_offset + @as(f32, cached.left) * k
-        let top = baseline - g.y_offset - @as(f32, cached.top) * k
+        let x = libm::roundf{ x = pen + g.x_offset } + @as(f32, cached.left) * k
+        let top = libm::roundf{ x = baseline - g.y_offset } - @as(f32, cached.top) * k
         let w = @as(f32, cached.w) * k
         let h = @as(f32, cached.h) * k
         let n = out.front.glyph_count

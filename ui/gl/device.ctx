@@ -60,12 +60,17 @@ namespace ui_gl {
         Attr{ location = 8, size = 1, integer = true, offset = @offset_of(ui_stage::RectInstance, color_left) },
         Attr{ location = 9, size = 1, integer = true, offset = @offset_of(ui_stage::RectInstance, clip) },
     ]
-    const GLYPH_ATTRS: [5]Attr = [
+    const GLYPH_ATTRS: [9]Attr = [
         Attr{ location = 1, size = 4, integer = false, offset = @offset_of(ui_stage::GlyphInstance, x) },
         Attr{ location = 2, size = 4, integer = false, offset = @offset_of(ui_stage::GlyphInstance, u) },
         Attr{ location = 3, size = 1, integer = true, offset = @offset_of(ui_stage::GlyphInstance, color) },
         Attr{ location = 4, size = 1, integer = true, offset = @offset_of(ui_stage::GlyphInstance, clip) },
         Attr{ location = 5, size = 1, integer = false, offset = @offset_of(ui_stage::GlyphInstance, angle) },
+        // A distance-field glyph's (all 0 for coverage): i_field, i_glowOffset, i_outlineColor, i_glowColor.
+        Attr{ location = 6, size = 3, integer = false, offset = @offset_of(ui_stage::GlyphInstance, field) },
+        Attr{ location = 7, size = 2, integer = false, offset = @offset_of(ui_stage::GlyphInstance, glow_x) },
+        Attr{ location = 8, size = 1, integer = true, offset = @offset_of(ui_stage::GlyphInstance, outline_color) },
+        Attr{ location = 9, size = 1, integer = true, offset = @offset_of(ui_stage::GlyphInstance, glow_color) },
     ]
     const IMAGE_ATTRS: [6]Attr = [
         Attr{ location = 1, size = 4, integer = false, offset = @offset_of(ui_stage::ImageInstance, x) },
