@@ -50,9 +50,9 @@ namespace rvk {
 
     // Row `row` of this frame's tables (after the statics, whose rows are retained): its GPU
     // row, and its info row, previous transform and RT row (vis.ctx's write_vis_info).
-    fn store_instance { mut b: Backend, rows: []mut GpuInstance, inst: render::Instance, cell: u32, row: u32, cam: world::Pos, slot: u32 } {
+    fn store_instance { mut b: Backend, rows: []mut GpuInstance, inst: render::Instance, cell: u32, row: u32, cam: world::Pos, slot: u32, palettes: []math::Mat4 } {
         rows[row] = make_gpu_instance{ inst, cell }
-        write_vis_info{ &b, slot, row, inst, cam }
+        write_vis_info{ &b, slot, row, inst, cam, palettes }
     }
 
     fn rgb { c: render::Color, w: f32 } -> math::Vec4 { return math::Vec4{ x = c.r, y = c.g, z = c.b, w } }
@@ -204,7 +204,8 @@ namespace rvk {
                 continue
             }
             let cell = find_cell{ t = &cells, cx = inst.pos.cx, cy = inst.pos.cy } ifnull { continue }
-            store_instance{ &b, rows = gpu_instances, inst, cell, row = drawn, cam, slot = b.frame_index }
+            store_instance{ &b, rows = gpu_instances, inst, cell, row = drawn, cam, slot = b.frame_index, palettes = frame.palettes }
+
             drawn = drawn + 1
         }
         b.vis.stream.stale_instances = stale
@@ -215,7 +216,9 @@ namespace rvk {
         }
         let hud_vertices = build_hud{ items = frame.hud, out = hud_vertex_slice{ slot } }
         end_poses{ &b }
+        try plan_skin_frame{ &b }
         try build_light_grid{ &b, frame, slot = b.frame_index }
+
         try fit_tlas{ &b }
         write_vis_frame{ &b, frame, slot = b.frame_index, count = drawn }
 

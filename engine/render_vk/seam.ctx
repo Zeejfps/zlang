@@ -20,7 +20,10 @@ namespace render {
 
     // Uploads a mesh, waiting for the copies; the result names it in Instances until free_mesh.
     // Its sections' materials must be uploaded already.
-    fn upload_mesh { mut r: Renderer, mesh: MeshData } -> !MeshId { return rvk::upload_mesh{ b = &r, mesh } }
+    fn upload_mesh { mut r: Renderer, mesh: MeshData } -> !MeshId { return rvk::upload_mesh{ b = &r, mesh, skin = SkinData{ .. } } }
+
+    // upload_mesh for a skinned mesh (render_vk/PIPELINE.md, Skinning): its skin goes up with it.
+    fn upload_skinned_mesh { mut r: Renderer, mesh: MeshData, skin: SkinData } -> !MeshId { return rvk::upload_mesh{ b = &r, mesh, skin } }
 
     // Uploads a texture into the bindless array, waiting for the copies; the result names it in
     // Materials until free_texture.
@@ -36,7 +39,10 @@ namespace render {
     type BuiltMesh = rvk::BuiltMesh
 
     // Builds a mesh on `heap` (CPU work only).
-    fn build_mesh { mut heap: heap::Heap, mesh: MeshData } -> !BuiltMesh { return rvk::build_vis_mesh{ &heap, mesh } }
+    fn build_mesh { mut heap: heap::Heap, mesh: MeshData } -> !BuiltMesh { return rvk::build_vis_mesh{ &heap, mesh, skin = SkinData{ .. } } }
+
+    // build_mesh for a skinned mesh: the BuiltMesh carries its skin (queue_built_mesh takes it).
+    fn build_skinned_mesh { mut heap: heap::Heap, mesh: MeshData, skin: SkinData } -> !BuiltMesh { return rvk::build_vis_mesh{ &heap, mesh, skin } }
 
     // A built mesh's copy on `heap` (queue_built_mesh takes the arrays it is given).
     fn copy_built_mesh { mut heap: heap::Heap, mesh: BuiltMesh } -> !BuiltMesh { return rvk::copy_vis_built_mesh{ &heap, mesh } }
@@ -51,7 +57,11 @@ namespace render {
     fn queue_built_mesh { mut r: Renderer, mesh: BuiltMesh } -> !MeshId { return rvk::place_vis_mesh{ b = &r, built = mesh, sync = false } }
 
     // build_mesh on the renderer's heap, then queue_built_mesh.
-    fn queue_mesh { mut r: Renderer, mesh: MeshData } -> !MeshId { return rvk::queue_mesh{ b = &r, mesh } }
+    fn queue_mesh { mut r: Renderer, mesh: MeshData } -> !MeshId { return rvk::queue_mesh{ b = &r, mesh, skin = SkinData{ .. } } }
+
+    // queue_mesh for a skinned mesh.
+    fn queue_skinned_mesh { mut r: Renderer, mesh: MeshData, skin: SkinData } -> !MeshId { return rvk::queue_mesh{ b = &r, mesh, skin } }
+
 
     // Whether instances of `id` are drawn (its bytes are on the GPU); false for a freed id.
     fn is_mesh_ready { r: Renderer, id: MeshId } -> bool { return rvk::is_mesh_drawable{ b = r, id } }

@@ -18,6 +18,7 @@ static const uint NO_TEXTURE = 0xFFFFFFFF;
 
 // Instance flags (instance_info[i].y).
 static const uint INSTANCE_OCCLUDER = 1;
+static const uint INSTANCE_SKINNED = 8;       // drawn from the skin pass's vertices (skin.slang)
 
 // VisMesh.flags: a section's material deforms (foliage).
 static const uint MESH_DEFORMS = 1;
@@ -239,6 +240,56 @@ struct PointLight {
 [[vk::binding(35, 0)]] [vk::image_format("rgba16f")] RWTexture2D<float4> gb_motion;
 [[vk::binding(36, 0)]] Texture2D<float4> history_in;             // last frame's lit picture (DEBUG_REPROJECT), rgb, a its view distance
 [[vk::binding(37, 0)]] [vk::image_format("rgba16f")] RWTexture2D<float4> history_out;
+
+// Skinning (render_vk/vis/skin.ctx, skin.slang): a skinned instance's vertices, written once a
+// frame by the skin pass; its skin row (per frame row, from vf.counts.y): x this frame's skinned
+// vertex of its mesh's vertex 0 (wrapping: add a global vertex index), y last frame's, z SKIN_*
+// flags; `sphere` (mesh space) bounds it this frame. Palettes: 3 rows (a 3 x 4 matrix) a joint.
+struct SkinRow {
+    uint4 refs;
+    float4 sphere;
+};
+static const uint SKIN_BOUNDS = 1;            // culled by the row's sphere (not the rest pose's bounds)
+#ifdef SKIN_WRITES
+[[vk::binding(90, 0)]] RWStructuredBuffer<VisVertex> skinned_vertices;
+#else
+[[vk::binding(90, 0)]] StructuredBuffer<VisVertex> skinned_vertices;
+#endif
+[[vk::binding(91, 0)]] StructuredBuffer<SkinRow> skin_rows;
+[[vk::binding(92, 0)]] StructuredBuffer<float4> palettes;
+
+bool is_skinned(uint instance) {
+    return (instance_info[instance].y & INSTANCE_SKINNED) != 0;
+}
+
+// Vertex `index` (global) as instance `instance` draws it: skinned this frame, or the table's.
+VisVertex fetch_vertex(uint instance, uint index) {
+    if (is_skinned(instance)) {
+        return skinned_vertices[index + skin_rows[instance - vf.counts.y].refs.x];
+    }
+    return vertices[index];
+}
+
+// The same vertex as last frame's skin pass wrote it (motion vectors).
+VisVertex fetch_previous_vertex(uint instance, uint index) {
+    if (is_skinned(instance)) {
+        return skinned_vertices[index + skin_rows[instance - vf.counts.y].refs.y];
+    }
+    return vertices[index];
+}
+
+// The sphere culling tests for `local` (a mesh's or meshlet's, mesh space): a skinned instance's
+// own this frame, every meshlet of it the same.
+float4 find_cull_bounds(uint instance, float4 local) {
+    if (is_skinned(instance)) {
+        SkinRow r = skin_rows[instance - vf.counts.y];
+        if ((r.refs.z & SKIN_BOUNDS) != 0) {
+            return r.sphere;
+        }
+    }
+    return local;
+}
+
 
 // TAA's jitter (PIPELINE.md, TAA): every pass that projects shears the projection by
 // VisFrame.jitter.xy (NDC), so the pixel centres sample sub-pixel offsets that change every frame.

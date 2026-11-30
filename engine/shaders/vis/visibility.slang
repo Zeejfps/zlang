@@ -23,6 +23,7 @@ struct VisTriangle {
     Instance inst;          // the instance it is lit as (a viewmodel's world body: viewmodel.slang)
     Instance drawn;         // the instance drawn (the visible list's)
     VisVertex v[3];
+    uint index[3];          // the vertices' global indices (a skinned instance reads its own: scene.slang)
     float3 p[3];            // render space, deformed, where it is lit
     float4 clip[3];         // as drawn (a viewmodel's warped): the barycentrics' triangle
     bool viewmodel;
@@ -45,7 +46,8 @@ VisTriangle fetch_triangle(uint id) {
     uint3 local = load_triangle(m, t.triangle);
     float3 drawn[3];
     for (uint k = 0; k < 3; k++) {
-        t.v[k] = vertices[meshlet_vertices[m.vertex_offset + local[k]]];
+        t.index[k] = meshlet_vertices[m.vertex_offset + local[k]];
+        t.v[k] = fetch_vertex(t.instance, t.index[k]);
         float3 at = vertex_position(t.v[k]);
         drawn[k] = instance_position(t.drawn, deform_vertex(at, t.v[k], t.drawn, mat, vf.times.x));
         t.p[k] = drawn[k];
@@ -69,7 +71,9 @@ void fetch_previous_positions(VisTriangle t, out float3 prev[3]) {
     bool moving = t.instance >= vf.counts.y;
     PrevInstance pi = prev_instances[moving ? t.instance : 0];
     for (uint k = 0; k < 3; k++) {
-        float3 p = deform_vertex(vertex_position(t.v[k]), t.v[k], t.drawn, mat, vf.times.y);
+        VisVertex was = fetch_previous_vertex(t.instance, t.index[k]);
+        float3 p = deform_vertex(vertex_position(was), was, t.drawn, mat, vf.times.y);
+
         float3 at = moving ? rotate_by(pi.rot, p * pi.scale.xyz) + pi.pos.xyz : instance_position(t.drawn, p);
         prev[k] = at + vf.prev_move.xyz;
         if (t.viewmodel) {

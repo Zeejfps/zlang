@@ -114,6 +114,10 @@ struct Options {
     measure_cracks: ?[]u8 = null,                  // --measure-cracks FILE (far.ctx)
     shadow_view: bool = false,                     // --view shadow (sun_shadow.ctx)
     churn: bool = false,                           // --view churn (churn.ctx)
+    skin_test: ?skin_scene::Test = null,           // --view skin --skin-test NAME (skin.ctx)
+    skin_control: bool = false,                    // --skin-control shift
+    skin_count: u32 = 1,                           // --skin-count N
+    skin_refits: ?u32 = null,                      // --skin-refits N (render::Config.skin_refits)
     churn_reference: bool = false,
     churn_fault: churn::Fault = churn::Fault::none,
     upload_budget: ?u32 = null,
@@ -233,6 +237,20 @@ fn parse_options { args: Args } -> !Options {
                 let deg = parse_f32{ s = v } ifnull { return bad_args{ why = "--fov DEG" } }
                 o.fov = deg * 0.017453292
             }
+        } else if a == "--skin-test" or a == "--skin-control" or a == "--skin-count" or a == "--skin-refits" {
+            if i + 1 >= args.len { return bad_args{ why = "--skin-test rest|pose|rt|reproject|ghost|edge|crowd|row|churn, --skin-control shift, --skin-count N, --skin-refits N" } }
+            let v = args[i + 1]
+            if a == "--skin-test" {
+                o.skin_test = skin_scene::parse_test{ name = v } ifnull { return bad_args{ why = "--skin-test rest|pose|rt|reproject|ghost|edge|crowd|row|churn" } }
+            } else if a == "--skin-control" {
+                if v != "shift" { return bad_args{ why = "--skin-control shift" } }
+                o.skin_control = true
+            } else if a == "--skin-count" {
+                o.skin_count = parse_u32{ s = v } ifnull { return bad_args{ why = "--skin-count N" } }
+            } else {
+                o.skin_refits = parse_u32{ s = v } ifnull { return bad_args{ why = "--skin-refits N" } }
+            }
+            i = i + 1
         } else if a == "--churn-reference" {
             o.churn_reference = true
         } else if a == "--churn-fault" or a == "--fault" or a == "--upload-budget" {
@@ -242,7 +260,12 @@ fn parse_options { args: Args } -> !Options {
             if a == "--churn-fault" {
                 o.churn_fault = churn::parse_fault{ name = v } ifnull { return bad_args{ why = "--churn-fault skip_free|stale_group|stale_mesh" } }
             } else if a == "--fault" {
-                if v == "stale_tlas" { o.fault = render::Fault::stale_tlas } else { return bad_args{ why = "--fault stale_tlas" } }
+                if v == "stale_tlas" { o.fault = render::Fault::stale_tlas }
+                else if v == "skin_rest_bounds" { o.fault = render::Fault::skin_rest_bounds }
+                else if v == "skin_wide_bounds" { o.fault = render::Fault::skin_wide_bounds }
+                else if v == "skin_no_refit" { o.fault = render::Fault::skin_no_refit }
+                else if v == "skin_no_history" { o.fault = render::Fault::skin_no_history }
+                else { return bad_args{ why = "--fault stale_tlas|skin_rest_bounds|skin_wide_bounds|skin_no_refit|skin_no_history" } }
             } else {
                 o.upload_budget = parse_u32{ s = v } ifnull { return bad_args{ why = "--upload-budget N" } }
             }
@@ -330,6 +353,8 @@ fn parse_options { args: Args } -> !Options {
                     o.shadow_view = true
                 } else if v == "churn" {
                     o.churn = true
+                } else if v == "skin" {
+                    if o.skin_test == null { o.skin_test = skin_scene::Test::rest }
                 } else if v == "far" {
                     o.far = true
                 } else {
@@ -468,7 +493,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
         width = opts.width, height = opts.height, headless = opts.headless, title = "render_demo", fullscreen = opts.fullscreen,
         debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa,
-        upload_budget = opts.upload_budget, fault = opts.fault,
+        upload_budget = opts.upload_budget, fault = opts.fault, skin_refits = opts.skin_refits,
         on_top = opts.churn and not opts.headless,         // a timed window (README.md, Pacing)
         ..
     } }
@@ -490,7 +515,11 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
             fov = opts.fov ifnull 1.1, shot = opts.shot, check = opts.check_far, frames = opts.frames, control_stride = opts.far_control_stride,
         }
     }
+    if opts.skin_test is some{ value = test } {
+        return try skin_scene::run{ &io, &fs, &r, &h, test, shot = opts.shot ifnull "engine/slice/out/skin/skin.png", control = opts.skin_control, count = opts.skin_count }
+    }
     if opts.churn {
+
         return try churn::run{
             &io, &fs, &sdl, &r, &h, frames = opts.frames, shot = opts.shot, headless = opts.headless, reference = opts.churn_reference,
             fault = opts.churn_fault, budget = opts.upload_budget ifnull 8388608,

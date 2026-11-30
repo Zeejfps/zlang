@@ -519,12 +519,15 @@ namespace rvk {
         for s in b.vis.rt.slots { frame_bytes = frame_bytes + s.instances.size }
         let mut staging: u64 = b.staging.size
         for s in st.staging { staging = staging + s.size }
-        return render::MemoryStats{
+        let mut m = render::MemoryStats{
             mesh_bytes, meshes, mesh_capacity = capacity, texture_bytes, textures, materials,
+
             blas_bytes = b.vis.rt.blas_bytes, blas_pool_bytes = b.vis.rt.pool_bytes, tlas_bytes = b.vis.rt.tlas_bytes,
             static_rows = @as(u32, rows), static_groups = groups, static_bytes = rows * SPACE_ELEMENT_BYTES[SPACE_STATIC_ROWS],
-            frame_bytes, staging_bytes = staging, retiring = st.retired_count, pending_upload_bytes = st.pending_bytes,
+            frame_bytes, staging_bytes = staging, retiring = st.retired_count, pending_upload_bytes = st.pending_bytes, ..
         }
+        add_skin_memory{ b, &m }
+        return m
     }
 
     // The streaming statistics into render::read_stats'.

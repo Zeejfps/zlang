@@ -79,7 +79,7 @@ use std::{Fs, math as libm}
 namespace rvk {
     const VIS_STAGES: u32 = vk::SHADER_STAGE_COMPUTE | vk::SHADER_STAGE_TASK | vk::SHADER_STAGE_MESH | vk::SHADER_STAGE_FRAGMENT
     const VIS_PUSH_SIZE: u32 = 16
-    const VIS_BINDING_COUNT: u32 = 62
+    const VIS_BINDING_COUNT: u32 = 65
     // Control words past the culling statistics (scene.slang's CTL_RT): rays toward the sun,
     // toward point lights, from the camera; the rt_depth_error view's pixels compared, matched,
     // left out.
@@ -149,6 +149,7 @@ namespace rvk {
         lights: VisLights = VisLights{ .. },
         lighting: VisLighting = VisLighting{ .. },
         rt: VisRt = VisRt{ .. },
+        skin: VisSkin = VisSkin{ .. },
         stream: VisStream = VisStream{ .. },
         transparent: VisTransparent = VisTransparent{ .. },
         // This frame's viewmodel and hidden instances (link_viewmodels).
@@ -182,7 +183,8 @@ namespace rvk {
         let si = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE
         let st = vk::DESCRIPTOR_TYPE_STORAGE_IMAGE
         let sm = vk::DESCRIPTOR_TYPE_SAMPLER
-        let bindings: [62]vk::DescriptorSetLayoutBinding = [
+        let bindings: [65]vk::DescriptorSetLayoutBinding = [
+
             make_vis_binding{ binding = 0, kind = ub, count = 1 }, make_vis_binding{ binding = 1, kind = sb, count = 1 },
             make_vis_binding{ binding = 2, kind = sb, count = 1 }, make_vis_binding{ binding = 7, kind = ub, count = 1 },
             make_vis_binding{ binding = 8, kind = sb, count = 1 }, make_vis_binding{ binding = 9, kind = sb, count = 1 },
@@ -215,9 +217,11 @@ namespace rvk {
             make_vis_binding{ binding = 78, kind = si, count = 1 }, make_vis_binding{ binding = 79, kind = st, count = 1 },
             make_vis_binding{ binding = 80, kind = st, count = 1 }, make_vis_binding{ binding = 81, kind = st, count = 1 },
             make_vis_binding{ binding = 82, kind = st, count = 1 },
+            make_vis_binding{ binding = 90, kind = sb, count = 1 }, make_vis_binding{ binding = 91, kind = sb, count = 1 },
+            make_vis_binding{ binding = 92, kind = sb, count = 1 },
         ]
         // By place in `bindings`: 18 is binding 22 (the pyramid's levels), 21 binding 25 (the textures).
-        let mut flags: [62]u32 = [0; 62]
+        let mut flags: [65]u32 = [0; 65]
         flags[18] = vk::DESCRIPTOR_BINDING_PARTIALLY_BOUND
         flags[21] = vk::DESCRIPTOR_BINDING_PARTIALLY_BOUND | vk::DESCRIPTOR_BINDING_UPDATE_AFTER_BIND
         let flag_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo{ binding_count = VIS_BINDING_COUNT, binding_flags = &flags[0], .. }
@@ -233,7 +237,7 @@ namespace rvk {
         let n = FRAMES_IN_FLIGHT
         let sizes: [6]vk::DescriptorPoolSize = [
             vk::DescriptorPoolSize{ kind = ub, descriptor_count = 4 * n },
-            vk::DescriptorPoolSize{ kind = sb, descriptor_count = 29 * n },
+            vk::DescriptorPoolSize{ kind = sb, descriptor_count = 32 * n },
             vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, descriptor_count = n },
             vk::DescriptorPoolSize{ kind = si, descriptor_count = (10 + VIS_TEXTURES) * n },
             vk::DescriptorPoolSize{ kind = st, descriptor_count = (PYRAMID_MAX_LEVELS + 17) * n },
@@ -277,6 +281,7 @@ namespace rvk {
         try create_vis_transparent{ &b, &fs, dir }
         try create_vis_atmosphere{ &b, &fs, dir }
         try create_vis_taa{ &b, &fs, dir }
+        try create_vis_skin{ &b, &fs, dir }
         let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
         let sb = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER
         let ub = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER
@@ -322,6 +327,7 @@ namespace rvk {
             write_rt_bindings{ &b, set }
             write_transparent_bindings{ &b, set }
             write_atmosphere_bindings{ &b, set, slot = i }
+            write_skin_bindings{ &b, set, slot = i }
         }
         try create_vis_gi{ &b, &fs, dir }
         b.vis.materials.images[0] = b.vis.scene.white
@@ -373,6 +379,7 @@ namespace rvk {
         }
         destroy_vis_stream{ &b }
         destroy_vis_groups{ &b }
+        destroy_vis_skin{ &b }
         destroy_vis_rt{ &b }
         destroy_vis_taa{ &b }
         destroy_vis_gi{ &b }
@@ -429,6 +436,7 @@ namespace rvk {
         add_rt_stats{ b, &s }
         add_gi_stats{ &b, &s }
         add_stream_stats{ b, &s }
+        add_skin_stats{ b, &s }
         return s
     }
 
@@ -510,12 +518,15 @@ namespace rvk {
 
     // Slot `slot`'s info row and previous transform for the frame's instance in table row `row`
     // (row >= the statics).
-    fn write_vis_info { mut b: Backend, slot: u32, row: u32, inst: render::Instance, cam: world::Pos } {
+    fn write_vis_info { mut b: Backend, slot: u32, row: u32, inst: render::Instance, cam: world::Pos, palettes: []math::Mat4 } {
         let p = b.vis.slots[slot].info.mapped ifnull { return }
         let rows = @slice(@cast(*mut [4]u32, p), @as(usize, MAX_INSTANCES))
         rows[row - b.static_count] = make_instance_info{ inst }
+        // A skinned instance (skin.ctx): its vertices from the skin pass, its own BLAS.
+        let skin = place_skin_instance{ &b, slot, row, inst, cam, palettes } iferr { SkinPlace{ skinned = false, address = 0 } }
+        if skin.skinned { rows[row - b.static_count][1] = rows[row - b.static_count][1] | INSTANCE_SKINNED }
         write_prev_row{ &b, slot, row, inst, cam }
-        add_rt_frame_row{ &b, slot, inst, row }
+        add_rt_frame_row{ &b, slot, inst, row, skin_address = if skin.skinned { skin.address } else { 0 }, skinned = skin.skinned }
         if (inst.viewmodel or inst.hidden) and b.vis.vm_part_count < MAX_VM_PARTS {
             b.vis.vm_parts[b.vis.vm_part_count] = VmPart{ row, mesh = inst.mesh.index, hidden = inst.hidden }
             b.vis.vm_part_count = b.vis.vm_part_count + 1
@@ -544,6 +555,7 @@ namespace rvk {
     // the RT scene's BLAS work and anchor (vis/rt.ctx).
     fn begin_vis_frame { mut b: Backend, cam: world::Pos, slot: u32 } -> ! {
         begin_poses{ &b }
+        begin_skin_frame{ &b }
         b.vis.vm_part_count = 0
         try prepare_rt_frame{ &b, cam, slot }
     }
@@ -611,6 +623,17 @@ namespace rvk {
         let t_lights = begin_pass_time{ &b, cmd, name = "lights" }
         record_lights{ &b, cmd, slot }
         end_pass_time{ &b, cmd, scope = t_lights }
+        if b.vis.skin.job_count > 0 {
+            let t_skin = begin_pass_time{ &b, cmd, name = "skin" }
+            record_skin{ &b, cmd, set }
+            end_pass_time{ &b, cmd, scope = t_skin }
+        }
+        if has_skin_blas_work{ b } {
+            let t_skin_blas = begin_pass_time{ &b, cmd, name = "skin_blas" }
+            try record_skin_blas{ &b, cmd }
+            end_pass_time{ &b, cmd, scope = t_skin_blas }
+        }
+
         if b.vis.rt.plan.build_count > 0 or b.vis.rt.plan.compact_count > 0 {
             let t_blas = begin_pass_time{ &b, cmd, name = "blas" }
             _ = try record_blas{ &b, cmd, slot }

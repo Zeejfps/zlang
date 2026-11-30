@@ -85,7 +85,8 @@ HitPoint fetch_hit(uint instance, uint geometry, uint primitive, float2 bary) {
     h.uv = float2(0.0, 0.0);
     h.vertex_color = float4(0.0, 0.0, 0.0, 0.0);
     for (uint k = 0; k < 3; k++) {
-        VisVertex v = vertices[rt_indices[first + k]];
+        VisVertex v = fetch_vertex(instance, rt_indices[first + k]);
+
         p[k] = instance_position(inst, vertex_position(v));
         h.normal += rotate_by(inst.rot, vertex_normal(v) / scale) * w[k];
         h.uv += vertex_uv(v) * w[k];

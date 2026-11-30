@@ -42,6 +42,9 @@ namespace rvk {
     // occlusion-tested. Instance.hidden: in the RT scene only, never culled or drawn.
     const INSTANCE_VIEWMODEL: u32 = 2
     const INSTANCE_HIDDEN: u32 = 4
+    // Instance.palette on a skinned mesh: drawn from the skin pass's vertices (skin.ctx).
+    const INSTANCE_SKINNED: u32 = 8
+
     // VisMesh.flags: a section's material deforms (foliage): culling pads its bounds by the
     // largest wind sway (VisFrame.times.z).
     const MESH_DEFORMS: u32 = 1
@@ -56,8 +59,9 @@ namespace rvk {
     }
     struct VisMesh { sphere: math::Vec4, first_meshlet: u32, meshlet_count: u32, triangle_count: u32, flags: u32 }
 
-    // A vertex with its UV, as the vertex optimizations reorder them (position first).
-    struct UvVertex { v: render::Vertex, uv: math::Vec2 }
+    // A vertex with its UV and skin (joints and weights; zero for a rigid mesh), as the vertex
+    // optimizations reorder them (position first).
+    struct UvVertex { v: render::Vertex, uv: math::Vec2, joints: [4]u16, weights: math::Vec4 }
 
     struct VisScene {
         vertices: Buffer = Buffer{ .. },
@@ -189,6 +193,10 @@ namespace rvk {
     //   sections          the mesh's sections: their materials may be set after building (derived
     //                     data names its materials when it is loaded); checked when it is placed
     // `center` and `radius`: its bounding sphere.
+    // A skinned mesh (`skinned`, skin.ctx) holds twice its vertices: the n vertices, then n skin
+    // records in the same 32 bytes (make_skin_record), and twice its indices: the list from its
+    // first vertex, then the same list from 0 (its actors' BLASes read their own vertices);
+    // `joint_spheres` per joint: the sphere around the vertices it moves (bind pose, mesh space).
     struct BuiltMesh {
         vertices: []mut VisVertex,
         meshlets: []mut VisMeshlet,
@@ -198,12 +206,20 @@ namespace rvk {
         sections: []mut render::MeshSection,
         center: math::Vec3,
         radius: f32,
+        skinned: bool = false,
+        joint_spheres: []mut math::Vec4 = slice::empty(math::Vec4){},
     }
 
     // A MeshData that doesn't hold together (render::build_mesh checks it with no renderer).
-    fn check_mesh_shape { mesh: render::MeshData } -> ! {
+    fn check_mesh_shape { mesh: render::MeshData, skin: render::SkinData } -> ! {
         if mesh.uvs.len != 0 and mesh.uvs.len != mesh.vertices.len { return bad_mesh{ why = "uvs: not one per vertex" } }
         if mesh.indices.len % 3 != 0 { return bad_mesh{ why = "indices: not a whole number of triangles" } }
+        if skin.joints.len != 0 or skin.weights.len != 0 {
+            if skin.joints.len != mesh.vertices.len or skin.weights.len != mesh.vertices.len { return bad_mesh{ why = "joints and weights: not one each per vertex" } }
+            for j in skin.joints {
+                for k in 0..4 { if @as(u32, j[k]) >= MAX_SKIN_JOINTS { return bad_mesh{ why = "joints: an index past MAX_SKIN_JOINTS (64)" } } }
+            }
+        }
         for x in mesh.indices { if @as(usize, x) >= mesh.vertices.len { return bad_mesh{ why = "indices: past the vertices" } } }
         if mesh.sections.len == 0 { return }
         let mut at: usize = 0
@@ -219,14 +235,18 @@ namespace rvk {
     // order (meshoptimizer), then each section's meshlets of at most 64 vertices and 124
     // triangles, each knowing its section's material; the bounding sphere (the box's centre and
     // the farthest vertex from it). Pure CPU work on `heap`: any thread may run it.
-    fn build_vis_mesh { mut heap: heap::Heap, mesh: render::MeshData } -> !BuiltMesh {
-        try check_mesh_shape{ mesh }
+    fn build_vis_mesh { mut heap: heap::Heap, mesh: render::MeshData, skin: render::SkinData } -> !BuiltMesh {
+        try check_mesh_shape{ mesh, skin }
         let vcount = mesh.vertices.len
         let verts = try alloc::make(UvVertex, heap::Heap){ realloc = heap::alloc, &heap, count = vcount }
         defer _ = alloc::resize(UvVertex, heap::Heap){ realloc = heap::alloc, &heap, mem = verts, count = 0 }
+        let skinned = skin.joints.len > 0
         for v at i in mesh.vertices {
             let uv = if mesh.uvs.len == vcount { mesh.uvs[i] } else { math::Vec2{ x = 0.0, y = 0.0 } }
-            verts[i] = UvVertex{ v, uv }
+            let joints: [4]u16 = if skinned { skin.joints[i] } else { [0, 0, 0, 0] }
+            let weights = if skinned { skin.weights[i] } else { math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 } }
+
+            verts[i] = UvVertex{ v, uv, joints, weights }
         }
         let indices = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, &heap, count = mesh.indices.len }
         slice::copy(u32){ dst = indices, src = mesh.indices }
@@ -254,7 +274,7 @@ namespace rvk {
         }
         while batch.triangles.len % 4 != 0 { try list::push{ list = &batch.triangles, item = 0 } }
 
-        let gv = try alloc::make(VisVertex, heap::Heap){ realloc = heap::alloc, &heap, count = used }
+        let gv = try alloc::make(VisVertex, heap::Heap){ realloc = heap::alloc, &heap, count = if skinned { used * 2 } else { used } }
         let mut lo = math::vec3::splat{ s = 1e30 }
         let mut hi = math::vec3::splat{ s = -1e30 }
         for v at i in verts[..used] {
@@ -264,13 +284,23 @@ namespace rvk {
         }
         let center = if used > 0 { math::vec3::scale{ v = math::vec3::add{ a = lo, b = hi }, s = 0.5 } } else { math::vec3::zero{} }
         let mut radius: f32 = 0.0
-        for v in gv { radius = @max(radius, math::vec3::distance{ a = v.pos, b = center }) }
+        for v in gv[..used] { radius = @max(radius, math::vec3::distance{ a = v.pos, b = center }) }
+        let mut all_indices = indices
+        let mut spheres = slice::empty(math::Vec4){}
+        if skinned {
+            for v at i in verts[..used] { gv[used + i] = make_skin_record{ joints = v.joints, weights = v.weights } }
+            all_indices = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, &heap, count = indices.len * 2 }
+            slice::copy(u32){ dst = all_indices[..indices.len], src = indices }
+            slice::copy(u32){ dst = all_indices[indices.len..], src = indices }
+            _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, &heap, mem = indices, count = 0 }
+            spheres = try find_joint_spheres{ &heap, vertices = verts[..used] }
+        }
         return BuiltMesh{
             vertices = gv,
             meshlets = try list::take{ list = &batch.meshlets },
             meshlet_vertices = try list::take{ list = &batch.vertices },
             triangles = try list::take{ list = &batch.triangles },
-            indices, sections, center, radius,
+            indices = all_indices, sections, center, radius, skinned, joint_spheres = spheres,
         }
     }
 
@@ -282,6 +312,7 @@ namespace rvk {
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = mesh.triangles, count = 0 }
         _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, &heap, mem = mesh.indices, count = 0 }
         _ = alloc::resize(render::MeshSection, heap::Heap){ realloc = heap::alloc, &heap, mem = mesh.sections, count = 0 }
+        _ = alloc::resize(math::Vec4, heap::Heap){ realloc = heap::alloc, &heap, mem = mesh.joint_spheres, count = 0 }
     }
 
     // render::copy_built_mesh: a BuiltMesh's arrays copied on `heap` (a cache of derived meshes
@@ -299,7 +330,9 @@ namespace rvk {
         slice::copy(u32){ dst = ix, src = mesh.indices }
         let sec = try alloc::make(render::MeshSection, heap::Heap){ realloc = heap::alloc, &heap, count = mesh.sections.len }
         slice::copy(render::MeshSection){ dst = sec, src = mesh.sections }
-        return BuiltMesh{ vertices = v, meshlets = ml, meshlet_vertices = mv, triangles = t, indices = ix, sections = sec, center = mesh.center, radius = mesh.radius }
+        let js = try alloc::make(math::Vec4, heap::Heap){ realloc = heap::alloc, &heap, count = mesh.joint_spheres.len }
+        slice::copy(math::Vec4){ dst = js, src = mesh.joint_spheres }
+        return BuiltMesh{ vertices = v, meshlets = ml, meshlet_vertices = mv, triangles = t, indices = ix, sections = sec, center = mesh.center, radius = mesh.radius, skinned = mesh.skinned, joint_spheres = js }
     }
 
     // One section's meshlets (meshoptimizer), appended to `batch` with offsets relative to the
@@ -337,6 +370,12 @@ namespace rvk {
         jobs: u32 = 0,
         static_refs: u32 = 0,
         record: VisMesh = VisMesh{ sphere = math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 }, first_meshlet = 0, meshlet_count = 0, triangle_count = 0, flags = 0 },
+        // A skinned mesh (skin.ctx): its vertex count (0: rigid), its first vertex, where its
+        // local index list starts in the rt index table, and its joints' bind-pose spheres.
+        skin_vertices: u32 = 0,
+        skin_first_vertex: u32 = 0,
+        skin_local_indices: u32 = 0,
+        joint_spheres: []mut math::Vec4 = slice::empty(math::Vec4){},
     }
 
     error mesh_in_use{ index: u32, static_instances: u32 }
@@ -413,7 +452,10 @@ namespace rvk {
             let material = if @as(usize, k) < m.sections.len { m.sections[k].material.index } else { 0 }
             x.apex.w = libm::f32_from_bits{ bits = material }
         }
-        for &x in m.indices { x = x + vertex_base }
+        // A skinned mesh's second index list stays local (its actors' BLASes, skin.ctx).
+        let global = if m.skinned { m.indices.len / 2 } else { m.indices.len }
+        for &x in m.indices[..global] { x = x + vertex_base }
+        let real_vertices = if m.skinned { m.vertices.len / 2 } else { m.vertices.len }
         let mut deforms = false
         for s in m.sections { if is_deforming{ b, material = s.material.index } { deforms = true } }
         let slot = &b.mesh_slots[id]
@@ -422,12 +464,20 @@ namespace rvk {
         slot.spans = spans
         slot.jobs = 0
         slot.static_refs = 0
+        slot.skin_vertices = if m.skinned { @as(u32, real_vertices) } else { 0 }
+        slot.skin_first_vertex = vertex_base
+        slot.skin_local_indices = @as(u32, spans[SPACE_RT_INDICES].first) + @as(u32, global)
+        if m.skinned {
+            let js = try alloc::make(math::Vec4, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = m.joint_spheres.len }
+            slice::copy(math::Vec4){ dst = js, src = m.joint_spheres }
+            b.mesh_slots[id].joint_spheres = js
+        }
         slot.record = VisMesh{
             sphere = v4{ x = m.center.x, y = m.center.y, z = m.center.z, w = m.radius },
             first_meshlet = @as(u32, spans[SPACE_MESHLETS].first), meshlet_count = @as(u32, m.meshlets.len),
             triangle_count = @as(u32, m.indices.len / 3), flags = if deforms { MESH_DEFORMS } else { 0 },
         }
-        try measure_rt_mesh{ &b, id, sections = m.sections, rt_first = @as(u32, spans[SPACE_RT_INDICES].first), geometry_first = @as(u32, spans[SPACE_RT_GEOMETRIES].first), vertex_base, vertex_count = @as(u32, m.vertices.len) }
+        try measure_rt_mesh{ &b, id, sections = m.sections, rt_first = @as(u32, spans[SPACE_RT_INDICES].first), geometry_first = @as(u32, spans[SPACE_RT_GEOMETRIES].first), vertex_base, vertex_count = @as(u32, real_vertices) }
         let s = b.vis.scene
         let r = b.vis.rt
         let gen = b.mesh_slots[id].generation
@@ -459,6 +509,7 @@ namespace rvk {
                 }
             }
             _ = alloc::resize(render::MeshSection, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = m.sections, count = 0 }
+            _ = alloc::resize(math::Vec4, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = m.joint_spheres, count = 0 }
             if jobs == 0 { try complete_mesh{ &b, id, sync = false } }
         }
         return render::MeshId{ index = id, generation = gen }
@@ -503,7 +554,10 @@ namespace rvk {
         }
         try free_rt_mesh{ &b, id = id.index }
         try retire{ &b, item = Retired::mesh{ index = id.index } }
+        _ = alloc::resize(math::Vec4, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.mesh_slots[id.index].joint_spheres, count = 0 }
         let m = &b.mesh_slots[id.index]
+        m.joint_spheres = slice::empty(math::Vec4){}
+        m.skin_vertices = 0
         m.state = SlotState::free
         m.retiring = true
         m.generation = m.generation + 1

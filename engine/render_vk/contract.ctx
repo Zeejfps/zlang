@@ -10,6 +10,10 @@ namespace render_contract {
         let create: fn{ gpu: render::Gpu, mut fs: Fs, mut mem: Mem, config: render::Config } -> !render::Renderer = render::create
         let destroy: fn{ mut r: render::Renderer } = render::destroy
         let upload_mesh: fn{ mut r: render::Renderer, mesh: render::MeshData } -> !render::MeshId = render::upload_mesh
+        let upload_skinned_mesh: fn{ mut r: render::Renderer, mesh: render::MeshData, skin: render::SkinData } -> !render::MeshId = render::upload_skinned_mesh
+        let queue_skinned_mesh: fn{ mut r: render::Renderer, mesh: render::MeshData, skin: render::SkinData } -> !render::MeshId = render::queue_skinned_mesh
+        let build_skinned_mesh: fn{ mut heap: heap::Heap, mesh: render::MeshData, skin: render::SkinData } -> !render::BuiltMesh = render::build_skinned_mesh
+
         let upload_texture: fn{ mut r: render::Renderer, texture: render::TextureData } -> !render::TextureId = render::upload_texture
         let upload_material: fn{ mut r: render::Renderer, material: render::Material } -> !render::MaterialId = render::upload_material
         let update_material: fn{ mut r: render::Renderer, id: render::MaterialId, material: render::Material } -> ! = render::update_material

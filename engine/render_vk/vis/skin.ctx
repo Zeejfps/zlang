@@ -1,0 +1,564 @@
+// Skinning (PIPELINE.md, Skinning; shaders/vis/skin.slang). A skinned mesh is placed like any
+// mesh (scene.ctx): its vertex span holds its n bind-pose vertices, then n skin records (joints
+// and weights in a vertex's 32 bytes); its rt index span holds its index list twice, from its
+// first vertex and from 0. A frame instance with a palette (render::Instance.palette) on such a
+// mesh is skinned: once per frame the `skin` pass writes its vertices (position, normal; colour
+// and uv copied) into this frame's half of the skinned vertex buffer, in mesh space; every pass
+// that reads a vertex goes through scene.slang's fetch_vertex, which reads them for a skinned
+// instance (its skin row: where its vertices are this frame and last frame). So the raster, the
+// resolve, the motion vectors (last frame's half), the RT hits and the BLASes read one result.
+//   skinned vertices  VisVertex[2 x SKIN_HALF_VERTICES]: frame k writes half k % 2; last frame's
+//                     half holds the vertices the motion vectors start from
+//   skin rows         per frame row (from the statics): x this frame's vertex of the mesh's
+//                     vertex 0 (base - first, wrapping), y last frame's, z SKIN_* flags; then
+//                     the sphere (mesh space) culling uses for the instance and each meshlet
+//   palettes          3 float4 rows (a 3 x 4 matrix) per joint, the frame's instances in turn
+// Skinned instances are kept across frames by Instance.id (actors): their last frame's place,
+// and their own BLAS, built at their first frame and refit (the nearest each frame, the rest by
+// turns) from the skinned vertices in the `skin_blas` pass.
+
+use std::{Fs, alloc, heap, math as libm}
+
+namespace rvk {
+    const MAX_SKIN_JOINTS: u32 = render::MAX_SKIN_JOINTS
+    const SKIN_HALF_VERTICES: u32 = 1 << 20           // skinned vertices a frame
+    const MAX_SKIN_ACTORS: u32 = 256                  // skinned instances a frame
+    const MAX_SKIN_ROWS: u32 = MAX_SKIN_ACTORS * MAX_SKIN_JOINTS * 3
+    const SKIN_ROW_BYTES: u64 = 32
+    const SKIN_REFITS: u32 = 16                       // render::Config.skin_refits' default
+    const SKIN_REBUILD_REFITS: u32 = 240              // a BLAS refit this often is built again
+    const SKIN_BLAS_FLAGS: u32 = vk::BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE | vk::BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE
+    const SKIN_BOUNDS: u32 = 1                        // skin row flag: culled by the row's sphere
+
+    struct SkinJob { first: u32, count: u32, palette: u32, out: u32 }
+
+    union SkinWork { none, build, refit }
+
+    // A skinned instance kept by its id.
+    struct SkinActor {
+        id: u64 = 0,
+        mesh: u32 = 0,
+        generation: u32 = 0,
+        base: u32 = 0,                             // its vertices, absolute, the frame it was last seen
+        seen: u64 = 0,                             // that frame
+        structure: u64 = 0,                        // its BLAS (pool range chunk, offset, size)
+        address: u64 = 0,
+        chunk: u32 = 0,
+        offset: u64 = 0,
+        size: u64 = 0,
+        scratch: u64 = 0,                          // build scratch bytes
+        update_scratch: u64 = 0,
+        built: bool = false,
+        refits: u32 = 0,                           // since its last build
+        last_fit: u64 = 0,                         // the frame of its last build or refit
+        distance: f32 = 0.0,                       // to the camera this frame
+        work: SkinWork = SkinWork::none,
+    }
+
+    struct SkinSlot {
+        rows: Buffer = Buffer{ .. },               // skin rows, host-visible, bound directly (binding 91)
+        palettes: Buffer = Buffer{ .. },           // palette rows (binding 92)
+    }
+
+    struct VisSkin {
+        pipeline: u64 = 0,
+        vertices: Buffer = Buffer{ .. },           // binding 90; the BLASes' positions too
+        address: u64 = 0,
+        slots: [2]SkinSlot = [SkinSlot{ .. }, SkinSlot{ .. }],
+        jobs: [256]SkinJob = [SkinJob{ first = 0, count = 0, palette = 0, out = 0 }; 256],
+        job_count: u32 = 0,
+        palette_rows: u32 = 0,
+        next_vertex: u32 = 0,
+        half: u32 = 0,
+        frame: u64 = 0,                            // frames begun
+        actors: [256]SkinActor = [SkinActor{ .. }; 256],
+        actor_count: u32 = 0,
+        scratch: Buffer = Buffer{ .. },
+        scratch_address: u64 = 0,
+        refit_budget: u32 = SKIN_REFITS,
+        // This frame's statistics.
+        instances: u32 = 0,
+        vertex_count: u32 = 0,
+        refits: u32 = 0,
+        builds: u32 = 0,
+        overflow: u32 = 0,
+    }
+
+    // What the frame row of a skinned instance carries into the RT scene: its own BLAS's address
+    // (0: none yet; the row then is left out).
+    struct SkinPlace { skinned: bool, address: u64 }
+
+    fn create_vis_skin { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
+        let mut g = b.gpu
+        let d = &b.dev
+        let s = &b.vis.skin
+        s.pipeline = try create_compute_pipeline{ vkc = &g, &fs, heap = &b.heap, d, dir, name = "vis/skin.comp.spv", layout = b.vis.layout }
+        let usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY | vk::BUFFER_USAGE_SHADER_DEVICE_ADDRESS
+        s.vertices = try create_buffer{ vkc = &g, d, size = @as(u64, SKIN_HALF_VERTICES) * 2 * 32, usage, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
+        s.address = find_buffer_address{ vkc = &g, d, b = s.vertices }
+        let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
+        for i in 0..FRAMES_IN_FLIGHT {
+            let k = &b.vis.skin.slots[i]
+            k.rows = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * SKIN_ROW_BYTES, usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
+            k.palettes = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_SKIN_ROWS) * 16, usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
+        }
+        
+    }
+
+    fn write_skin_bindings { mut b: Backend, set: u64, slot: u32 } {
+        let sb = vk::DESCRIPTOR_TYPE_STORAGE_BUFFER
+        write_vis_buffer{ &b, set, binding = 90, kind = sb, buffer = b.vis.skin.vertices.buffer }
+        write_vis_buffer{ &b, set, binding = 91, kind = sb, buffer = b.vis.skin.slots[slot].rows.buffer }
+        write_vis_buffer{ &b, set, binding = 92, kind = sb, buffer = b.vis.skin.slots[slot].palettes.buffer }
+    }
+
+    fn destroy_vis_skin { mut b: Backend } {
+        let mut g = b.gpu
+        let d = &b.dev
+        let s = b.vis.skin
+        for a in s.actors[..s.actor_count] {
+            if a.structure != 0 { drop_blas{ &b, structure = a.structure, chunk = a.chunk, offset = a.offset, size = a.size } }
+        }
+        b.vis.skin.actor_count = 0
+        destroy_buffer{ vkc = &g, d, b = s.vertices }
+        destroy_buffer{ vkc = &g, d, b = s.scratch }
+        for k in s.slots {
+            destroy_buffer{ vkc = &g, d, b = k.rows }
+            destroy_buffer{ vkc = &g, d, b = k.palettes }
+        }
+        if s.pipeline != 0 { vk::vkDestroyPipeline{ vk = &g, device = d.device, pipeline = s.pipeline, allocator = null } }
+    }
+
+    // ---- meshes (scene.ctx's build_vis_mesh)
+
+    // A vertex's skin in a VisVertex's 32 bytes: the weights as the position and u (f32), the
+    // joints as two u16 pairs in the normal and colour words (u32 fields: no float holds them).
+    fn make_skin_record { joints: [4]u16, weights: math::Vec4 } -> VisVertex {
+        return VisVertex{
+            pos = math::Vec3{ x = weights.x, y = weights.y, z = weights.z },
+            normal = @as(u32, joints[0]) | (@as(u32, joints[1]) << 16),
+            color = render::Rgba8{ r = @trunc(u8, joints[2]), g = @trunc(u8, joints[2] >> 8), b = @trunc(u8, joints[3]), a = @trunc(u8, joints[3] >> 8) },
+            uv = math::Vec2{ x = weights.w, y = 0.0 }, spare = 0,
+        }
+    }
+
+    // Per joint (as many as the highest index used, + 1): the bounding sphere of the vertices
+    // it moves (weight above 0), bind pose; radius -1 for a joint that moves none. A skinned
+    // vertex is a weighted mean of its joints' matrices applied to it, so it lies in the hull of
+    // those joints' moved spheres: the spheres moved by the palette bound the skinned mesh.
+    fn find_joint_spheres { mut heap: heap::Heap, vertices: []UvVertex } -> ![]mut math::Vec4 {
+        let mut count: usize = 0
+        for v in vertices {
+            for k in 0..4 { if weight_of{ w = v.weights, k } > 0.0 { count = @max(count, @as(usize, v.joints[k]) + 1) } }
+        }
+        let out = try alloc::make(math::Vec4, heap::Heap){ realloc = heap::alloc, &heap, count }
+        for &o at j in out {
+            let mut lo = math::vec3::splat{ s = 1e30 }
+            let mut hi = math::vec3::splat{ s = -1e30 }
+            let mut any = false
+            for v in vertices {
+                if moves_vertex{ v, joint = @as(u16, j) } {
+                    lo = math::vec3::min{ a = lo, b = v.v.pos }
+                    hi = math::vec3::max{ a = hi, b = v.v.pos }
+                    any = true
+                }
+            }
+            if not any {
+                o = math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = -1.0 }
+                continue
+            }
+            let c = math::vec3::scale{ v = math::vec3::add{ a = lo, b = hi }, s = 0.5 }
+            let mut r: f32 = 0.0
+            for v in vertices {
+                if moves_vertex{ v, joint = @as(u16, j) } { r = @max(r, math::vec3::distance{ a = v.v.pos, b = c }) }
+            }
+            o = math::Vec4{ x = c.x, y = c.y, z = c.z, w = r }
+        }
+        return out
+    }
+
+    fn weight_of { w: math::Vec4, k: usize } -> f32 {
+        return if k == 0 { w.x } else if k == 1 { w.y } else if k == 2 { w.z } else { w.w }
+    }
+
+    fn moves_vertex { v: UvVertex, joint: u16 } -> bool {
+        for k in 0..4 { if v.joints[k] == joint and weight_of{ w = v.weights, k } > 0.0 { return true } }
+        return false
+    }
+
+    // ---- per frame
+
+    // After the slot's fence: this frame's half, no jobs yet.
+    fn begin_skin_frame { mut b: Backend } {
+        let s = &b.vis.skin
+        s.frame = s.frame + 1
+        s.half = @trunc(u32, s.frame % 2)
+        s.job_count = 0
+        s.palette_rows = 0
+        s.next_vertex = 0
+        s.instances = 0
+        s.vertex_count = 0
+        s.refits = 0
+        s.builds = 0
+        s.overflow = 0
+    }
+
+    // The frame instance in table row `row`: skinned when it has a palette, its mesh is skinned
+    // and there is room; its skin row, palette and job written, its actor kept (by id).
+    fn place_skin_instance { mut b: Backend, slot: u32, row: u32, inst: render::Instance, cam: world::Pos, palettes: []math::Mat4 } -> !SkinPlace {
+        let none = SkinPlace{ skinned = false, address = 0 }
+        if inst.palette_count == 0 or inst.viewmodel { return none }
+        let m = b.mesh_slots[inst.mesh.index]
+        let n = m.skin_vertices
+        let first = @as(usize, inst.palette_first)
+        let joints = inst.palette_count
+        if n == 0 or @as(usize, joints) < m.joint_spheres.len or first + @as(usize, joints) > palettes.len { return none }
+        let palette = palettes[first..first + @as(usize, joints)]
+        let s = b.vis.skin
+        if joints > MAX_SKIN_JOINTS or s.job_count >= MAX_SKIN_ACTORS or s.next_vertex + n > SKIN_HALF_VERTICES or s.palette_rows + joints * 3 > MAX_SKIN_ROWS {
+            b.vis.skin.overflow = b.vis.skin.overflow + 1
+            return none
+        }
+        let base = s.half * SKIN_HALF_VERTICES + s.next_vertex
+        // The palette.
+        let pp = b.vis.skin.slots[slot].palettes.mapped ifnull { return none }
+        let prows = @slice(@cast(*mut math::Vec4, pp), @as(usize, MAX_SKIN_ROWS))
+        for p at j in palette {
+            let at = @as(usize, s.palette_rows) + j * 3
+            for r in 0..3 { prows[at + r] = math::Vec4{ x = p.m[r], y = p.m[4 + r], z = p.m[8 + r], w = p.m[12 + r] } }
+        }
+        // The bounds: the joints' spheres moved by the palette (find_joint_spheres says why).
+        let mut flags: u32 = 0
+        let mut sphere = math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 }
+        if b.fault != render::Fault::skin_rest_bounds {
+            flags = flags | SKIN_BOUNDS
+            sphere = find_skinned_sphere{ spheres = m.joint_spheres, palette, rest = m.record.sphere }
+            if b.fault == render::Fault::skin_wide_bounds { sphere.w = sphere.w * 10.0 }
+
+        }
+        // The actor: last frame's vertices, its BLAS.
+        let mut prev = base
+        let mut address: u64 = 0
+        // MAX_SKIN_ACTORS: no actor (too many, or the BLAS pool full): drawn skinned, not traced.
+        let k = if inst.id != 0 { find_skin_actor{ &b, inst } iferr { MAX_SKIN_ACTORS } } else { MAX_SKIN_ACTORS }
+        if k < MAX_SKIN_ACTORS {
+            let a = b.vis.skin.actors[k]
+            if a.seen + 1 == s.frame and b.fault != render::Fault::skin_no_history { prev = a.base }
+            let rel = relative_pos{ cam, p = inst.pos }
+            let x = &b.vis.skin.actors[k]
+            x.base = base
+            x.seen = s.frame
+            x.distance = libm::sqrtf{ x = rel.x * rel.x + rel.y * rel.y + rel.z * rel.z }
+            address = x.address
+        }
+        let rp = b.vis.skin.slots[slot].rows.mapped ifnull { return none }
+        let rows = @slice(@cast(*mut [8]u32, rp), @as(usize, MAX_INSTANCES))
+        rows[row - b.static_count] = [
+            base -% m.skin_first_vertex, prev -% m.skin_first_vertex, flags, 0,
+            libm::f32_to_bits{ x = sphere.x }, libm::f32_to_bits{ x = sphere.y }, libm::f32_to_bits{ x = sphere.z }, libm::f32_to_bits{ x = sphere.w },
+        ]
+        let sk = &b.vis.skin
+        sk.jobs[sk.job_count] = SkinJob{ first = m.skin_first_vertex, count = n, palette = sk.palette_rows, out = base }
+        sk.job_count = sk.job_count + 1
+        sk.palette_rows = sk.palette_rows + joints * 3
+        sk.next_vertex = sk.next_vertex + n
+        sk.instances = sk.instances + 1
+        sk.vertex_count = sk.vertex_count + n
+        return SkinPlace{ skinned = true, address }
+    }
+
+    // The sphere (mesh space) around the joints' bind-pose spheres moved by the palette: the
+    // centre of their boxes' box, the radius to the farthest; the mesh's own sphere when no
+    // joint moves a vertex.
+    fn find_skinned_sphere { spheres: []math::Vec4, palette: []math::Mat4, rest: math::Vec4 } -> math::Vec4 {
+        let mut lo = math::vec3::splat{ s = 1e30 }
+        let mut hi = math::vec3::splat{ s = -1e30 }
+        let mut cs: [64]math::Vec4
+        let mut any = false
+        for sp at j in spheres {
+            if sp.w < 0.0 { continue }
+            let p = palette[j]
+            let c = math::mat4::transform_point{ m = p, p = math::Vec3{ x = sp.x, y = sp.y, z = sp.z } }
+            let mut sc: f32 = 0.0
+            for col in 0..3 {
+                let x = p.m[col * 4]
+                let y = p.m[col * 4 + 1]
+                let z = p.m[col * 4 + 2]
+                sc = @max(sc, libm::sqrtf{ x = x * x + y * y + z * z })
+            }
+            let r = sp.w * sc
+            cs[j] = math::Vec4{ x = c.x, y = c.y, z = c.z, w = r }
+            lo = math::vec3::min{ a = lo, b = math::Vec3{ x = c.x - r, y = c.y - r, z = c.z - r } }
+            hi = math::vec3::max{ a = hi, b = math::Vec3{ x = c.x + r, y = c.y + r, z = c.z + r } }
+            any = true
+        }
+        if not any { return rest }
+        let center = math::vec3::scale{ v = math::vec3::add{ a = lo, b = hi }, s = 0.5 }
+        let mut radius: f32 = 0.0
+        for sp at j in spheres {
+            if sp.w < 0.0 { continue }
+            let c = cs[j]
+            radius = @max(radius, math::vec3::distance{ a = math::Vec3{ x = c.x, y = c.y, z = c.z }, b = center } + c.w)
+        }
+        return math::Vec4{ x = center.x, y = center.y, z = center.z, w = radius }
+    }
+
+    // The actor of `inst` (by id): found, or new (no BLAS yet: one is placed now and built this
+    // frame); a mesh changed under an id starts over.
+    fn find_skin_actor { mut b: Backend, inst: render::Instance } -> !u32 {
+        let s = b.vis.skin
+        for a at i in s.actors[..s.actor_count] {
+            if a.id != inst.id { continue }
+            if a.mesh == inst.mesh.index and a.generation == inst.mesh.generation { return @as(u32, i) }
+            try forget_skin_actor{ &b, k = @as(u32, i) }
+            break
+        }
+        if b.vis.skin.actor_count >= MAX_SKIN_ACTORS { return too_many_skin_actors }
+        let k = b.vis.skin.actor_count
+        b.vis.skin.actor_count = k + 1
+        b.vis.skin.actors[k] = SkinActor{ id = inst.id, mesh = inst.mesh.index, generation = inst.mesh.generation, work = SkinWork::build, .. }
+        // A full pool: the actor isn't kept (the instance is drawn skinned, not traced).
+        place_skin_blas{ &b, k } iferr err{ error } {
+            b.vis.skin.actor_count = k
+            return error
+        }
+        return k
+    }
+
+    error too_many_skin_actors
+
+    // Actor `k`'s BLAS: its sizes (its mesh's sections, its own vertices) and a place in the pool.
+    fn place_skin_blas { mut b: Backend, k: u32 } -> ! {
+        let a = b.vis.skin.actors[k]
+        let fns = b.dev.rt ifnull { return rt_unavailable }
+        let m = b.vis.rt.mesh_list[a.mesh]
+        let geoms = try alloc::make(vk::GeometryTriangles, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, m.geometry_count) }
+        defer _ = alloc::resize(vk::GeometryTriangles, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = geoms, count = 0 }
+        let counts = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, m.geometry_count) }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = counts, count = 0 }
+        for gi in 0..m.geometry_count {
+            let geo = b.vis.rt.geometry_list[m.first_geometry + gi]
+            geoms[gi] = describe_skin_geometry{ b, mesh = a.mesh, geometry = geo, base = 0 }
+            counts[gi] = geo.triangle_count
+        }
+        let info = vk::AccelerationStructureBuildGeometryInfo{
+            kind = vk::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, flags = SKIN_BLAS_FLAGS,
+            geometry_count = m.geometry_count, geometries = @cast(*u8, geoms.ptr), ..
+        }
+        let mut sizes = vk::AccelerationStructureBuildSizesInfo{ .. }
+        let mut g = b.gpu
+        fns.build_sizes{ vk = &g, device = b.dev.device, build_type = vk::ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE, build_info = &info, max_primitive_counts = counts.ptr, sizes = &sizes }
+        let placed = try place_blas{ &b, size = sizes.acceleration_structure_size }
+        let x = &b.vis.skin.actors[k]
+        x.structure = placed.structure
+        x.address = placed.address
+        x.chunk = placed.chunk
+        x.offset = placed.offset
+        x.size = sizes.acceleration_structure_size
+        x.scratch = sizes.build_scratch_size
+        x.update_scratch = sizes.update_scratch_size
+    }
+
+    // A skinned actor's section as a BLAS geometry: its own vertices from `base` in the skinned
+    // buffer, the section's indices from the mesh's local list.
+    fn describe_skin_geometry { b: Backend, mesh: u32, geometry: RtGeometry, base: u32 } -> vk::GeometryTriangles {
+        let slot = b.mesh_slots[mesh]
+        let opaque = (geometry.flags & (RT_MASKED | RT_BLEND | RT_DEFORMS)) == 0
+        let local = geometry.first_index - @as(u32, slot.spans[SPACE_RT_INDICES].first) + slot.skin_local_indices
+        return vk::GeometryTriangles{
+            triangles = vk::AccelerationStructureGeometryTrianglesData{
+                vertex_format = vk::FORMAT_R32G32B32_SFLOAT, vertex_data = b.vis.skin.address + @as(u64, base) * 32, vertex_stride = 32,
+                max_vertex = @max(slot.skin_vertices, 1) - 1,
+                index_type = vk::INDEX_TYPE_UINT32, index_data = b.vis.rt.index_address + @as(u64, local) * 4, ..
+            },
+            flags = if opaque { vk::GEOMETRY_OPAQUE } else { vk::GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION }, ..
+        }
+    }
+
+    // Actor `k` gone: its BLAS retired (freed once no frame in flight reads it), its entry
+    // taken by the last one.
+    fn forget_skin_actor { mut b: Backend, k: u32 } -> ! {
+        let a = b.vis.skin.actors[k]
+        if a.structure != 0 { try retire{ &b, item = Retired::blas{ structure = a.structure, chunk = a.chunk, offset = a.offset, size = a.size } } }
+        let last = b.vis.skin.actor_count - 1
+        b.vis.skin.actors[k] = b.vis.skin.actors[last]
+        b.vis.skin.actor_count = last
+    }
+
+    // After the frame's instances: actors not seen this frame forgotten; the BLAS work chosen:
+    // a new actor's build; refits for the nearest (the budget less a quarter) and, by turns,
+    // the longest unfit of the rest (a quarter); a BLAS refit SKIN_REBUILD_REFITS times is built
+    // again. Any of it rebuilds the TLAS (FRICTION.md 177: a refit over BLASes that changed).
+    fn plan_skin_frame { mut b: Backend } -> ! {
+        let now = b.vis.skin.frame
+        let mut k: u32 = 0
+        while k < b.vis.skin.actor_count {
+            if b.vis.skin.actors[k].seen != now { try forget_skin_actor{ &b, k } } else { k = k + 1 }
+        }
+        let n = b.vis.skin.actor_count
+        let refit = b.fault != render::Fault::skin_no_refit
+        let budget = b.vis.skin.refit_budget
+        let turns = budget / 4
+        let near = budget - turns
+        for &a in b.vis.skin.actors[..n] {
+            if a.work != SkinWork::build { a.work = SkinWork::none }
+        }
+        if refit {
+            for _ in 0..near { pick_skin_refit{ &b, nearest = true } }
+            for _ in 0..turns { pick_skin_refit{ &b, nearest = false } }
+        }
+        let mut scratch: u64 = 0
+        let mut any = false
+        for &a in b.vis.skin.actors[..n] {
+            if a.work == SkinWork::refit and a.refits + 1 >= SKIN_REBUILD_REFITS { a.work = SkinWork::build }
+            if a.work == SkinWork::build { scratch = scratch + align_up{ x = a.scratch, a = SCRATCH_ALIGN } }
+            if a.work == SkinWork::refit { scratch = scratch + align_up{ x = a.update_scratch, a = SCRATCH_ALIGN } }
+            if a.work != SkinWork::none { any = true }
+        }
+        if scratch > b.vis.skin.scratch.size {
+            let mut g = b.gpu
+            try wait_idle{ &b }
+            destroy_buffer{ vkc = &g, d = &b.dev, b = b.vis.skin.scratch }
+            b.vis.skin.scratch = try create_buffer{ vkc = &g, d = &b.dev, size = align_up{ x = scratch, a = 1 << 20 }, usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_SHADER_DEVICE_ADDRESS, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
+            b.vis.skin.scratch_address = find_buffer_address{ vkc = &g, d = &b.dev, b = b.vis.skin.scratch }
+        }
+        if any { b.vis.rt.tlas_rebuild = true }
+    }
+
+    // One more refit: the nearest actor without work, or the one unfit longest.
+    fn pick_skin_refit { mut b: Backend, nearest: bool } {
+        let now = b.vis.skin.frame
+        let mut best: ?u32 = null
+        let mut best_key: f32 = 0.0
+        for a at i in b.vis.skin.actors[..b.vis.skin.actor_count] {
+            if a.work != SkinWork::none { continue }
+            let key = if nearest { -a.distance } else { @as(f32, now - a.last_fit) }
+            if best == null or key > best_key {
+                best = @as(u32, i)
+                best_key = key
+            }
+        }
+        if best is some{ value } { b.vis.skin.actors[value].work = SkinWork::refit }
+    }
+
+    // ---- recording
+
+    // The `skin` pass: each skinned instance's vertices into this frame's half (a dispatch
+    // each), visible to every later pass and to the BLAS builds.
+    fn record_skin { mut b: Backend, cmd: u64, set: u64 } {
+        let mut g = b.gpu
+        let s = b.vis.skin
+        // Two frames ago this half was written, last frame's passes read it.
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, src_access = vk::ACCESS_2_NONE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, dst_access = vk::ACCESS_2_SHADER_WRITE,
+        }
+        bind_vis_compute{ &b, cmd, pipeline = s.pipeline, set }
+        for j in s.jobs[..s.job_count] {
+            push_vis{ &b, cmd, args = [j.first, j.count, j.palette, j.out] }
+            vk::vkCmdDispatch{ vk = &g, cmd, group_count_x = (j.count + 63) / 64, group_count_y = 1, group_count_z = 1 }
+        }
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER, src_access = vk::ACCESS_2_SHADER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_COMPUTE_SHADER | vk::PIPELINE_STAGE_2_TASK_SHADER | vk::PIPELINE_STAGE_2_MESH_SHADER | vk::PIPELINE_STAGE_2_FRAGMENT_SHADER | vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD,
+            dst_access = vk::ACCESS_2_SHADER_READ,
+        }
+    }
+
+    // Whether this frame builds or refits any actor's BLAS.
+    fn has_skin_blas_work { b: Backend } -> bool {
+        for a in b.vis.skin.actors[..b.vis.skin.actor_count] { if a.work != SkinWork::none { return true } }
+        return false
+    }
+
+    // The `skin_blas` pass: the planned builds and refits (in place) from this frame's skinned
+    // vertices, in batches of 64.
+    fn record_skin_blas { mut b: Backend, cmd: u64 } -> ! {
+        let mut g = b.gpu
+        let fns = b.dev.rt ifnull { return rt_unavailable }
+        let now = b.vis.skin.frame
+        // Last frame's ray queries read the BLASes refit now.
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD | vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
+            src_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD,
+            dst_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_READ | vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
+        }
+        let mut total: usize = 0
+        for a in b.vis.skin.actors[..b.vis.skin.actor_count] {
+            if a.work != SkinWork::none { total = total + @as(usize, b.vis.rt.mesh_list[a.mesh].geometry_count) }
+        }
+        let geoms = try alloc::make(vk::GeometryTriangles, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = total }
+        defer _ = alloc::resize(vk::GeometryTriangles, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = geoms, count = 0 }
+        let ranges = try alloc::make(vk::AccelerationStructureBuildRangeInfo, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = total }
+        defer _ = alloc::resize(vk::AccelerationStructureBuildRangeInfo, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = ranges, count = 0 }
+        let mut infos: [64]vk::AccelerationStructureBuildGeometryInfo = [vk::AccelerationStructureBuildGeometryInfo{ .. }; 64]
+        let mut range_at: [64]?*vk::AccelerationStructureBuildRangeInfo = [null; 64]
+        let mut count: u32 = 0
+        let mut at: usize = 0
+        let mut scratch: u64 = 0
+        for k in 0..b.vis.skin.actor_count {
+            let a = b.vis.skin.actors[k]
+            if a.work == SkinWork::none { continue }
+            let m = b.vis.rt.mesh_list[a.mesh]
+            let first = at
+            for gi in 0..m.geometry_count {
+                let geo = b.vis.rt.geometry_list[m.first_geometry + gi]
+                geoms[at] = describe_skin_geometry{ b, mesh = a.mesh, geometry = geo, base = a.base }
+                ranges[at] = vk::AccelerationStructureBuildRangeInfo{ primitive_count = geo.triangle_count, .. }
+                at = at + 1
+            }
+            let update = a.work == SkinWork::refit
+            infos[count] = vk::AccelerationStructureBuildGeometryInfo{
+                kind = vk::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, flags = SKIN_BLAS_FLAGS,
+                mode = if update { vk::BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE } else { vk::BUILD_ACCELERATION_STRUCTURE_MODE_BUILD },
+                src = if update { a.structure } else { 0 }, dst = a.structure,
+                geometry_count = m.geometry_count, geometries = @cast(*u8, &geoms[first]), scratch = b.vis.skin.scratch_address + scratch, ..
+            }
+            range_at[count] = &ranges[first]
+            count = count + 1
+            scratch = scratch + align_up{ x = if update { a.update_scratch } else { a.scratch }, a = SCRATCH_ALIGN }
+            let x = &b.vis.skin.actors[k]
+            if update {
+                x.refits = x.refits + 1
+                b.vis.skin.refits = b.vis.skin.refits + 1
+            } else {
+                x.refits = 0
+                x.built = true
+                b.vis.skin.builds = b.vis.skin.builds + 1
+            }
+            x.last_fit = now
+            x.work = SkinWork::none
+            if count == 64 {
+                fns.cmd_build{ vk = &g, cmd, count, infos = &infos[0], ranges = &range_at[0] }
+                count = 0
+            }
+        }
+        if count > 0 { fns.cmd_build{ vk = &g, cmd, count, infos = &infos[0], ranges = &range_at[0] } }
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD, src_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD | vk::PIPELINE_STAGE_2_COMPUTE_SHADER,
+            dst_access = vk::ACCESS_2_ACCELERATION_STRUCTURE_READ,
+        }
+    }
+
+    // ---- statistics
+
+    fn add_skin_stats { b: Backend, mut s: render::Stats } {
+        let k = b.vis.skin
+        s.skin_instances = k.instances
+        s.skin_vertices = k.vertex_count
+        s.skin_refits = k.refits
+        s.skin_builds = k.builds
+        s.skin_overflow = k.overflow
+    }
+
+    fn add_skin_memory { b: Backend, mut m: render::MemoryStats } {
+        let k = b.vis.skin
+        m.skin_reserved_bytes = k.vertices.size + k.scratch.size + (k.slots[0].rows.size + k.slots[0].palettes.size) * @as(u64, FRAMES_IN_FLIGHT)
+        m.skin_actors = k.actor_count
+        let mut bytes: u64 = 0
+        for a in k.actors[..k.actor_count] { bytes = bytes + a.size }
+        m.skin_blas_bytes = bytes
+    }
+}

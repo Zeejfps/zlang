@@ -148,6 +148,8 @@ namespace rvk {
             vis = Vis{
                 debug_view = config.debug_view, occlusion = config.occlusion, shadows = config.shadows,
                 rt = VisRt{ budget = @max(config.blas_budget ifnull BLAS_BUDGET_TRIANGLES, 1), .. }, gi = VisGi{ config = config.gi, .. },
+                skin = VisSkin{ refit_budget = config.skin_refits ifnull SKIN_REFITS, .. },
+
                 taa = VisTaa{ on = config.aa != render::Aa::off, reference = config.aa == render::Aa::reference, reactive = config.reactive, .. },
                 stream = VisStream{ budget = @as(u64, @max(config.upload_budget ifnull UPLOAD_BUDGET_BYTES, 65536)), .. }, ..
             },
@@ -357,17 +359,18 @@ namespace rvk {
 
     // render::upload_mesh: built (its meshlets and bounds), then placed in the tables and
     // written now, waiting for each copy (vis/scene.ctx): drawn from the next frame on.
-    fn upload_mesh { mut b: Backend, mesh: render::MeshData } -> !render::MeshId {
+    fn upload_mesh { mut b: Backend, mesh: render::MeshData, skin: render::SkinData } -> !render::MeshId {
         for s in mesh.sections { if not is_material_live{ b, id = s.material } { return unknown_material{ index = s.material.index } } }
-        let built = try build_vis_mesh{ heap = &b.heap, mesh }
+        let built = try build_vis_mesh{ heap = &b.heap, mesh, skin }
         return try place_vis_mesh{ &b, built, sync = true }
     }
 
     // render::queue_mesh: built now (CPU), its bytes streamed under the upload budget: drawn from
     // the frame that records its last bytes (is_mesh_ready).
-    fn queue_mesh { mut b: Backend, mesh: render::MeshData } -> !render::MeshId {
+    fn queue_mesh { mut b: Backend, mesh: render::MeshData, skin: render::SkinData } -> !render::MeshId {
         for s in mesh.sections { if not is_material_live{ b, id = s.material } { return unknown_material{ index = s.material.index } } }
-        let built = try build_vis_mesh{ heap = &b.heap, mesh }
+        let built = try build_vis_mesh{ heap = &b.heap, mesh, skin }
+
         return try place_vis_mesh{ &b, built, sync = false }
     }
 

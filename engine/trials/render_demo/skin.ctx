@@ -1,0 +1,625 @@
+// The skinning scenes (--view skin; render_vk/PIPELINE.md, Skinning). The figures are the rig files
+// of engine/slice/content/rigs: the humanoid skeleton (humanoid.glb), its walk clip
+// (humanoid_locomotion.glb), the reference figure (rig_reference.glb) and the four NPCs, loaded
+// through engine/gltf and posed by engine/anim (sample_clip, compute_model, compute_skinning).
+//   --skin-test rest       the reference figure at its rest pose, skinned (SHOT) and the same mesh
+//                          uploaded rigid (SHOT_ref.png): equal within the stated tolerance
+//   --skin-test pose       the walk at 0.4 s, skinned (SHOT) and skinned on the CPU (anim's
+//                          compute_skinning, skin_point), uploaded rigid (SHOT_ref.png)
+//   --skin-control shift   the skinned figure's palette shifted by one joint (the control)
+//   --skin-test rt         a figure walking across the view, no ground: the rt_depth_error view's
+//                          counts at 4 phases (a line each); then with ground, the sun_shadow
+//                          view at two phases (SHOT_sun0.png, SHOT_sun1.png)
+//   --skin-test reproject  the reproject view on the walking figure (SHOT_previous, _reprojected,
+//                          _current.png: as main.ctx's take_reproject_shots, the figure moving
+//                          1/15 s between them, the camera still)
+//   --skin-test ghost      a bright figure walking across a dark ground for 40 frames, the 40th
+//                          shot unsettled (SHOT): run with --aa taa and --aa off and compare
+//   --skin-test edge       a figure walking along the screen's left edge and behind a wall's edge:
+//                          shots at frames 12, 24, 36, 48 (SHOT_e1.png ...)
+//   --skin-test crowd      --skin-count N NPCs (npc_villager, 9 436 triangles) walking in a grid in view: 150 frames,
+//                          the GPU ms of the skin, skin_blas and tlas passes over the last 100 and
+//                          the memory
+//   --skin-test row        the four NPCs mid-stride in a row, settled (SHOT, SHOT_sun.png)
+//   --skin-test churn      skinned figures queued (queue_skinned_mesh), drawn and freed over 240
+//                          frames, then all freed: the memory back to its baseline
+// Exits 1 when a check it makes itself fails (rt's depth counts, churn's memory).
+
+use std::{Fs, Io, alloc, heap, math as libm, slice, utf8}
+
+namespace skin_scene {
+    const RIGS: []u8 = "engine/slice/content/rigs/"
+    const MAX_FIGURE_SECTIONS: usize = 16
+    const MAX_PALETTES: usize = 128 * 64
+    const PI: f32 = 3.14159265
+
+    error skin_check_failed
+    error no_walk_clip
+
+    union Test { rest, pose, rt, reproject, ghost, edge, crowd, row, churn }
+
+    fn parse_test { name: []u8 } -> ?Test {
+        if name == "rest" { return Test::rest }
+        if name == "pose" { return Test::pose }
+        if name == "rt" { return Test::rt }
+        if name == "reproject" { return Test::reproject }
+        if name == "ghost" { return Test::ghost }
+        if name == "edge" { return Test::edge }
+        if name == "crowd" { return Test::crowd }
+        if name == "row" { return Test::row }
+        if name == "churn" { return Test::churn }
+        return null
+    }
+
+    struct Rig { skeleton: anim::Skeleton, walk: anim::Clip, speed: f32 }
+
+    // A figure on the GPU: its mesh, its binding to the skeleton, its joints and triangles.
+    struct Figure { mesh: render::MeshId, binding: anim::Binding, joints: u32, triangles: u32 }
+
+    union Upload { skinned, rigid, cpu, queued }
+
+    // ---- loading (the glue of engine/trials/anim_demo/rig.ctx, trimmed)
+
+    fn join { mut h: heap::Heap, name: []u8 } -> !utf8::Builder(heap::Heap) {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try @fmt(&b, "{}{}", RIGS, name)
+        return b
+    }
+
+    fn load { mut fs: Fs, mut h: heap::Heap, name: []u8 } -> !gltf::Model {
+        let mut p = try join{ &h, name }
+        defer utf8::free{ b = &p }
+        return gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = utf8::view{ b = p }.bytes }
+    }
+
+    fn joint_of_part { skin: gltf::Skin, part: u32 } -> ?u32 {
+        for p at i in skin.joints { if p == part { return @as(u32, i) } }
+        return null
+    }
+
+    fn read_extras { mut h: heap::Heap, extras: []u8, key: []u8 } -> ![]mut u8 {
+        if extras.len == 0 { return slice::empty(u8){} }
+        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text = extras }
+        defer json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc }
+        let v = json::member{ doc, object = json::ROOT, key } ifnull { return slice::empty(u8){} }
+        if doc.nodes[v].kind != json::Kind::string { return slice::empty(u8){} }
+        return json::read_string(heap::Heap){ realloc = heap::alloc, heap = &h, doc, at = v }
+    }
+
+    fn read_speed { mut h: heap::Heap, extras: []u8 } -> !f32 {
+        if extras.len == 0 { return 1.2 }
+        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = &h, text = extras }
+        defer json::free(heap::Heap){ realloc = heap::alloc, heap = &h, doc }
+        let v = json::member{ doc, object = json::ROOT, key = "speed" } ifnull { return 1.2 }
+        if doc.nodes[v].kind != json::Kind::number { return 1.2 }
+        return @as(f32, doc.nodes[v].number)
+    }
+
+    fn load_rig { mut fs: Fs, mut h: heap::Heap } -> !Rig {
+        let model = try load{ &fs, &h, name = "humanoid.glb" }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+        let skin = model.skins[0]
+        let n = skin.joints.len
+        let mut names: [64][]u8
+        let mut parents: [64]?u32
+        let mut rest: [64]anim::Xform
+        let mut armature: ?u32 = null
+        for p at i in skin.joints {
+            let part = model.parts[p]
+            names[i] = part.name
+            parents[i] = null
+            if part.parent is some{ value } {
+                parents[i] = joint_of_part{ skin, part = value }
+                if parents[i] == null { armature = value }
+            }
+            rest[i] = anim::Xform{ t = part.local.t, r = part.local.r, s = part.local.s }
+        }
+        let mut gameplay: []mut u8 = slice::empty(u8){}
+        if armature is some{ value } { gameplay = try read_extras{ &h, extras = model.parts[value].extras, key = "gameplay_bones" } }
+        defer gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = gameplay }
+        let skeleton = try anim::make_skeleton(heap::Heap){
+            realloc = heap::alloc, heap = &h, names = names[..n], parents = parents[..n], rest = rest[..n], inverse_bind = skin.inverse_bind, gameplay,
+        }
+        let clips = try load{ &fs, &h, name = "humanoid_locomotion.glb" }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model = clips }
+        for a in clips.animations {
+            let walk_name: []u8 = a.name
+            if walk_name != "walk" { continue }
+            let tracks = try alloc::make(anim::Track, heap::Heap){ realloc = heap::alloc, heap = &h, count = a.channels.len }
+            defer gltf::release(anim::Track, heap::Heap){ realloc = heap::alloc, heap = &h, s = tracks }
+            for c at i in a.channels {
+                tracks[i] = anim::Track{
+                    bone = clips.parts[c.part].name,
+                    path = match c.path { translation => anim::Path::translation, rotation => anim::Path::rotation, scale => anim::Path::scale },
+                    step = c.interpolation == gltf::Interpolation::step, times = c.times, values = c.values,
+                }
+            }
+            let speed = try read_speed{ &h, extras = a.extras }
+            let walk = try anim::make_clip(heap::Heap){
+                realloc = heap::alloc, heap = &h, skeleton, name = a.name, duration = a.duration,
+                info = anim::ClipInfo{ looping = true, speed, .. }, tracks, events = slice::empty(anim::Event){},
+            }
+            return Rig{ skeleton, walk, speed }
+        }
+        return no_walk_clip
+    }
+
+    // The model matrices of the walk at `time` (s), or of the rest pose.
+    fn pose_walk { rig: Rig, time: f32, out: []mut math::Mat4 } {
+        let mut locals: [64]anim::Xform
+        let n = rig.skeleton.all.len
+        anim::sample_clip{ clip = rig.walk, time, bones = rig.skeleton.all, out = locals[..n] }
+        anim::compute_model{ skeleton = rig.skeleton, locals = locals[..n], bones = rig.skeleton.all, out }
+    }
+
+    fn pose_rest { rig: Rig, out: []mut math::Mat4 } {
+        anim::compute_model{ skeleton = rig.skeleton, locals = rig.skeleton.rest, bones = rig.skeleton.all, out }
+    }
+
+    fn encode { c: f32 } -> u8 {
+        let x = @clamp(c, 0.0, 1.0)
+        let s = if x <= 0.0031308 { x * 12.92 } else { 1.055 * libm::powf{ x, y = 1.0 / 2.4 } - 0.055 }
+        return @round_saturate(u8, s * 255.0)
+    }
+
+    // A figure file's skinned parts as one mesh (a section per primitive, a material each), its
+    // skin bound to the rig's skeleton; `upload` says how: skinned, rigid at the bind pose, rigid
+    // skinned on the CPU by `palette` (anim::skin_point; normals through the same matrices), or
+    // queued skinned (streamed).
+    fn load_figure { mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, name: []u8, upload: Upload, palette: []math::Mat4 } -> !Figure {
+        let model = try load{ &fs, &h, name }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+        let skin = model.skins[0]
+        let mut jn: [64][]u8
+        for p at i in skin.joints { jn[i] = model.parts[p].name }
+        let binding = try anim::bind_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = rig.skeleton, joint_names = jn[..skin.joints.len], inverse_bind = skin.inverse_bind, asset = name }
+        let mut nv: usize = 0
+        let mut ni: usize = 0
+        for p in model.parts {
+            if p.skin == null { continue }
+            let m = p.mesh ifnull { continue }
+            for q in model.meshes[m].primitives {
+                nv = nv + q.positions.len
+                ni = ni + q.indices.len
+            }
+        }
+        let verts = try alloc::make(render::Vertex, heap::Heap){ realloc = heap::alloc, heap = &h, count = nv }
+        defer _ = alloc::resize(render::Vertex, heap::Heap){ realloc = heap::alloc, heap = &h, mem = verts, count = 0 }
+        let uvs = try alloc::make(math::Vec2, heap::Heap){ realloc = heap::alloc, heap = &h, count = nv }
+        defer _ = alloc::resize(math::Vec2, heap::Heap){ realloc = heap::alloc, heap = &h, mem = uvs, count = 0 }
+        let joints = try alloc::make([4]u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = nv }
+        defer _ = alloc::resize([4]u16, heap::Heap){ realloc = heap::alloc, heap = &h, mem = joints, count = 0 }
+        let weights = try alloc::make(math::Vec4, heap::Heap){ realloc = heap::alloc, heap = &h, count = nv }
+        defer _ = alloc::resize(math::Vec4, heap::Heap){ realloc = heap::alloc, heap = &h, mem = weights, count = 0 }
+        let indices = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count = ni }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = indices, count = 0 }
+        let mut sections: [16]render::MeshSection
+        let mut sc: usize = 0
+        let mut v0: usize = 0
+        let mut i0: usize = 0
+        for p in model.parts {
+            if p.skin == null { continue }
+            let m = p.mesh ifnull { continue }
+            for q in model.meshes[m].primitives {
+                for pos at k in q.positions {
+                    let c = if q.colors.len > 0 { q.colors[k] } else { math::Vec4{ x = 1.0, y = 1.0, z = 1.0, w = 1.0 } }
+                    let mut at = pos
+                    let mut nrm = q.normals[k]
+                    if upload == Upload::cpu {
+                        at = anim::skin_point{ palette, joints = q.joints[k], weights = q.weights[k], p = pos }
+                        nrm = skin_normal{ palette, joints = q.joints[k], weights = q.weights[k], n = nrm }
+                    }
+                    verts[v0 + k] = render::Vertex{ pos = at, normal = nrm, color = render::Rgba8{ r = encode{ c = c.x }, g = encode{ c = c.y }, b = encode{ c = c.z }, a = encode{ c = c.w } } }
+                    uvs[v0 + k] = if q.uvs.len > 0 { q.uvs[k] } else { math::Vec2{ x = 0.0, y = 0.0 } }
+                    joints[v0 + k] = q.joints[k]
+                    weights[v0 + k] = q.weights[k]
+                }
+                for x at k in q.indices { indices[i0 + k] = @as(u32, v0) + x }
+                let mut mat = render::Material{ .. }
+                if q.material is some{ value } {
+                    let g = model.materials[value]
+                    mat = render::Material{
+                        base_color = render::Color{ r = g.base_color.x, g = g.base_color.y, b = g.base_color.z, a = 1.0 },
+                        roughness = g.roughness, metallic = g.metallic, ..
+                    }
+                }
+                if sc < MAX_FIGURE_SECTIONS {
+                    let id = try render::upload_material{ &r, material = mat }
+                    sections[sc] = render::MeshSection{ first_index = @as(u32, i0), index_count = @as(u32, q.indices.len), material = id }
+                    sc = sc + 1
+                } else {
+                    sections[sc - 1].index_count = sections[sc - 1].index_count + @as(u32, q.indices.len)
+                }
+                v0 = v0 + q.positions.len
+                i0 = i0 + q.indices.len
+            }
+        }
+        let data = render::MeshData{ vertices = verts, indices, uvs, sections = sections[..sc] }
+        let sd = render::SkinData{ joints, weights }
+        let mesh = match upload {
+            skinned => try render::upload_skinned_mesh{ &r, mesh = data, skin = sd },
+            rigid => try render::upload_mesh{ &r, mesh = data },
+            cpu => try render::upload_mesh{ &r, mesh = data },
+            queued => try render::queue_skinned_mesh{ &r, mesh = data, skin = sd },
+        }
+        return Figure{ mesh, binding, joints = @as(u32, skin.joints.len), triangles = @as(u32, ni / 3) }
+    }
+
+    fn skin_normal { palette: []math::Mat4, joints: [4]u16, weights: math::Vec4, n: math::Vec3 } -> math::Vec3 {
+        let w: [4]f32 = [weights.x, weights.y, weights.z, weights.w]
+        let mut out = math::vec3::zero{}
+        for k in 0..4 {
+            if w[k] <= 0.0 { continue }
+            let m = palette[joints[k]]
+            let t = math::Vec3{
+                x = m.m[0] * n.x + m.m[4] * n.y + m.m[8] * n.z,
+                y = m.m[1] * n.x + m.m[5] * n.y + m.m[9] * n.z,
+                z = m.m[2] * n.x + m.m[6] * n.y + m.m[10] * n.z,
+            }
+            out = math::vec3::add_scaled{ a = out, b = t, s = w[k] }
+        }
+        return math::vec3::normalize{ v = out }
+    }
+
+    // ---- the scene
+
+    struct Eye { pos: world::Pos, yaw: f32, pitch: f32 }
+
+    fn at { x: f32, y: f32, z: f32 } -> world::Pos { return world::make_pos{ cx = 0, cy = 0, x, y, z } }
+
+    fn turn { yaw: f32 } -> math::Quat { return math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = yaw } }
+
+    fn make_frame { eye: Eye, time: f32, instances: []render::Instance, palettes: []math::Mat4 } -> render::Frame {
+        return render::Frame{
+            camera = render::Camera{ pos = eye.pos, rot = render::look_rotation{ yaw = eye.yaw, pitch = eye.pitch }, fov_y = 0.9, near = 0.1, far = 500.0 },
+            sun = render::Sun{
+                direction = math::vec3::normalize{ v = math::Vec3{ x = 0.45, y = -0.6, z = 0.5 } },
+                color = render::Color{ r = 1.0, g = 0.82, b = 0.62, a = 1.0 }, intensity = 4.0, ..
+            },
+            fog = render::Fog{ color = render::color_from_srgb{ r = 190, g = 188, b = 185 }, density = 0.0, height_falloff = 0.04, base_height = 0.0 },
+            exposure = 1.0, time, instances, lights = slice::empty(render::PointLight){}, hud = slice::empty(render::HudItem){}, palettes, ..
+        }
+    }
+
+    // A box mesh (ground, wall).
+    fn upload_box { mut r: render::Renderer, mut h: heap::Heap, size: math::Vec3, color: render::Rgba8 } -> !render::MeshId {
+        let b = try render::make_box(heap::Heap){ realloc = heap::alloc, heap = &h, size, color }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = b }
+        return render::upload_mesh{ &r, mesh = render::view_mesh{ mesh = b } }
+    }
+
+    fn place { mesh: render::MeshId, pos: world::Pos, yaw: f32, id: u64 } -> render::Instance {
+        return render::Instance{
+            mesh, pos, rot = turn{ yaw }, scale = math::Vec3{ x = 1.0, y = 1.0, z = 1.0 },
+            tint = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }, id, ..
+        }
+    }
+
+    // A figure's palette at the walk's `time` (or the rest pose) into `out` from `first`; the
+    // instance names it.
+    fn pose_figure { rig: Rig, f: Figure, time: ?f32, shift: bool, out: []mut math::Mat4, first: usize } -> !usize {
+        let mut model: [64]math::Mat4
+        let n = rig.skeleton.all.len
+        if time is some{ value } { pose_walk{ rig, time = value, out = model[..n] } } else { pose_rest{ rig, out = model[..n] } }
+        let j = @as(usize, f.joints)
+        if first + j > out.len { return skin_check_failed }
+        anim::compute_skinning{ model = model[..n], binding = f.binding, out = out[first..first + j] }
+        if shift {
+            // The control: every joint takes the next one's matrix.
+            let keep = out[first]
+            for k in 0..j - 1 { out[first + k] = out[first + k + 1] }
+            out[first + j - 1] = keep
+        }
+        return j
+    }
+
+    fn skinned { inst: render::Instance, first: usize, count: usize } -> render::Instance {
+        let mut x = inst
+        x.palette_first = @as(u32, first)
+        x.palette_count = @as(u32, count)
+        return x
+    }
+
+    fn make_path { mut h: heap::Heap, shot: []u8, suffix: []u8 } -> !utf8::Builder(heap::Heap) {
+        let base = if shot.len > 4 and shot[shot.len - 4..] == ".png" { shot[..shot.len - 4] } else { shot }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try @fmt(&b, "{}{}", base, suffix)
+        return b
+    }
+
+    // A settled shot of `frame` (the shot rule: the RT scene whole, GI settled).
+    fn take_settled { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, frame: render::Frame, shot: []u8, suffix: []u8 } -> ! {
+        try render::draw_frame{ &r, frame }
+        while not render::is_scene_ready{ r } { try render::draw_frame{ &r, frame } }
+        try render::draw_frame{ &r, frame }
+        try render::settle{ &r, frame }
+        try save{ &io, &fs, &r, &h, shot, suffix }
+    }
+
+    fn save { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, shot: []u8, suffix: []u8 } -> ! {
+        let mut p = try make_path{ &h, shot, suffix }
+        defer utf8::free{ b = &p }
+        try render::save_screenshot{ &r, &fs, path = utf8::view{ b = p }.bytes }
+        _ = @fmt(&io, "render_demo: wrote {}\n", utf8::view{ b = p }.bytes)
+    }
+
+    // The walk's root after `t` seconds walking along +Y from y0 (facing +Y).
+    fn walker { rig: Rig, f: Figure, x: f32, y0: f32, t: f32, id: u64 } -> render::Instance {
+        return place{ mesh = f.mesh, pos = at{ x, y = y0 + rig.speed * t, z = 0.0 }, yaw = PI * 0.5, id }
+    }
+
+    fn run { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, test: Test, shot: []u8, control: bool, count: u32 } -> ! {
+        let rig = try load_rig{ &fs, &h }
+        defer anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = rig.skeleton }
+        defer anim::free_clip(heap::Heap){ realloc = heap::alloc, heap = &h, clip = rig.walk }
+        let pal = try alloc::make(math::Mat4, heap::Heap){ realloc = heap::alloc, heap = &h, count = MAX_PALETTES }
+        defer _ = alloc::resize(math::Mat4, heap::Heap){ realloc = heap::alloc, heap = &h, mem = pal, count = 0 }
+        let ground = try upload_box{ &r, &h, size = math::Vec3{ x = 80.0, y = 80.0, z = 1.0 }, color = render::Rgba8{ r = 120, g = 128, b = 110, a = 255 } }
+        let mut g = place{ mesh = ground, pos = at{ x = 30.0, y = 30.0, z = -0.5 }, yaw = 0.0, id = 1 }
+        g.occluder = true
+        match test {
+            rest => try run_compare{ &io, &fs, &r, &h, rig, pal, ground = g, shot, control, time = null },
+            pose => try run_compare{ &io, &fs, &r, &h, rig, pal, ground = g, shot, control, time = 0.4 },
+            rt => try run_rt{ &io, &fs, &r, &h, rig, pal, ground = g, shot },
+            reproject => try run_reproject{ &io, &fs, &r, &h, rig, pal, ground = g, shot },
+            ghost => try run_ghost{ &io, &fs, &r, &h, rig, pal, ground = g, shot },
+            edge => try run_edge{ &io, &fs, &r, &h, rig, pal, ground = g, shot },
+            crowd => try run_crowd{ &io, &fs, &r, &h, rig, pal, ground = g, count },
+            row => try run_row{ &io, &fs, &r, &h, rig, pal, ground = g, shot },
+            churn => try run_churn{ &io, &fs, &r, &h, rig, pal, ground = g },
+        }
+    }
+
+    // rest / pose: the skinned figure (SHOT), then its reference (SHOT_ref.png): the same mesh
+    // rigid at its bind pose, or skinned on the CPU at the same pose.
+    fn run_compare { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8, control: bool, time: ?f32 } -> ! {
+        let f = try load_figure{ &fs, &r, &h, rig, name = "rig_reference.glb", upload = Upload::skinned, palette = pal[..0] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = f.binding }
+        let n = try pose_figure{ rig, f, time, shift = false, out = pal, first = 0 }
+        let ref_upload = if time == null { Upload::rigid } else { Upload::cpu }
+        let rf = try load_figure{ &fs, &r, &h, rig, name = "rig_reference.glb", upload = ref_upload, palette = pal[..n] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = rf.binding }
+        if control { _ = try pose_figure{ rig, f, time, shift = true, out = pal, first = 0 } }
+        let eye = Eye{ pos = at{ x = 32.6, y = 30.0, z = 1.05 }, yaw = PI * 0.5, pitch = -0.08 }
+        let figure = place{ mesh = f.mesh, pos = at{ x = 30.0, y = 30.0, z = 0.0 }, yaw = 0.0, id = 7 }
+        let a: [2]render::Instance = [ground, skinned{ inst = figure, first = 0, count = n }]
+        try take_settled{ &io, &fs, &r, &h, frame = make_frame{ eye, time = 0.0, instances = a[..], palettes = pal[..n] }, shot, suffix = ".png" }
+        let b: [2]render::Instance = [ground, place{ mesh = rf.mesh, pos = at{ x = 30.0, y = 30.0, z = 0.0 }, yaw = 0.0, id = 7 }]
+        try take_settled{ &io, &fs, &r, &h, frame = make_frame{ eye, time = 0.0, instances = b[..], palettes = pal[..0] }, shot, suffix = "_ref.png" }
+        let s = render::read_stats{ &r }
+        _ = @fmt(&io, "render_demo: skin {}: {} joints, {} triangles; skinned instances in the last frame {}\n", if time == null { "rest" } else { "pose" }, f.joints, f.triangles, s.skin_instances)
+    }
+
+    // rt: the rt_depth_error counts at 4 phases of a walk across the view (no ground), then the
+    // sun_shadow view at two phases (with ground).
+    fn run_rt { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
+        let f = try load_figure{ &fs, &r, &h, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = f.binding }
+        let eye = Eye{ pos = at{ x = 32.4, y = 30.0, z = 0.95 }, yaw = PI * 0.5, pitch = -0.05 }
+        render::set_debug_view{ &r, view = render::DebugView::rt_depth_error }
+        let mut worst: f64 = 100.0
+        let mut phase: u32 = 0
+        for k in 0..61 {
+            let t = @as(f32, k) / 60.0
+            let n = try pose_figure{ rig, f, time = t, shift = false, out = pal, first = 0 }
+            let a: [1]render::Instance = [skinned{ inst = walker{ rig, f, x = 30.0, y0 = 29.4, t, id = 7 }, first = 0, count = n }]
+            let frame = make_frame{ eye, time = t, instances = a[..], palettes = pal[..n] }
+            try render::draw_frame{ &r, frame }
+            if k % 20 == 0 {
+                // The phase's frame twice more: the counts read are of a finished frame of it.
+                try render::draw_frame{ &r, frame }
+                try render::draw_frame{ &r, frame }
+                try render::draw_frame{ &r, frame }
+                let s = render::read_stats{ &r }
+                let pct = if s.depth_compared > 0 { 100.0 * @as(f64, s.depth_matched) / @as(f64, s.depth_compared) } else { 0.0 }
+                worst = @min(worst, pct)
+                _ = @fmt(&io, "render_demo: skin rt phase {} (t {:.2} s): rt depth {} of {} figure pixels match ({:.3} %), {} left out; refits {}, builds {}\n",
+                    phase, t, s.depth_matched, s.depth_compared, pct, s.depth_excluded, s.skin_refits, s.skin_builds)
+                phase = phase + 1
+            }
+        }
+        _ = @fmt(&io, "render_demo: skin rt depth: worst phase {:.3} % (limit 99.9): {}\n", worst, if worst >= 99.9 { "PASS" } else { "FAIL" })
+        render::set_debug_view{ &r, view = render::DebugView::sun_shadow }
+        for k in 0..2 {
+            let t = 0.2 + 0.45 * @as(f32, k)
+            let n = try pose_figure{ rig, f, time = t, shift = false, out = pal, first = 0 }
+            let a: [2]render::Instance = [ground, skinned{ inst = walker{ rig, f, x = 30.0, y0 = 29.4, t = 0.4, id = 7 }, first = 0, count = n }]
+            let frame = make_frame{ eye = Eye{ pos = at{ x = 33.4, y = 28.0, z = 1.6 }, yaw = PI * 0.5 - 0.5, pitch = -0.3 }, time = t, instances = a[..], palettes = pal[..n] }
+            for _ in 0..3 { try render::draw_frame{ &r, frame } }
+            try save{ &io, &fs, &r, &h, shot, suffix = if k == 0 { "_sun0.png" } else { "_sun1.png" } }
+        }
+        render::set_debug_view{ &r, view = render::DebugView::none }
+        if worst < 99.9 { return skin_check_failed }
+    }
+
+    // reproject: as main.ctx's take_reproject_shots, the camera still and the figure walking
+    // 1/15 s between the previous and the current frames.
+    fn run_reproject { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
+        let f = try load_figure{ &fs, &r, &h, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = f.binding }
+        let eye = Eye{ pos = at{ x = 32.2, y = 30.0, z = 0.95 }, yaw = PI * 0.5, pitch = -0.05 }
+        // Warm the scene (BLAS, GI) at the first pose, then the four frames.
+        let names: [3][]u8 = ["_previous.png", "_reprojected.png", "_current.png"]
+        let mut inst: [2][2]render::Instance
+        for k in 0..2 {
+            let t = 0.3 + @as(f32, k) / 15.0
+            _ = try pose_figure{ rig, f, time = t, shift = false, out = pal, first = @as(usize, k) * 64 }
+            inst[k] = [ground, skinned{ inst = walker{ rig, f, x = 30.0, y0 = 29.6, t, id = 7 }, first = @as(usize, k) * 64, count = @as(usize, f.joints) }]
+        }
+        let f0 = make_frame{ eye, time = 0.3, instances = inst[0][..], palettes = pal[..128] }
+        let f1 = make_frame{ eye, time = 0.3 + 1.0 / 15.0, instances = inst[1][..], palettes = pal[..128] }
+        try render::draw_frame{ &r, frame = f0 }
+        while not render::is_scene_ready{ r } { try render::draw_frame{ &r, frame = f0 } }
+        render::set_debug_view{ &r, view = render::DebugView::reproject }
+        for k in 0..4 {
+            try render::draw_frame{ &r, frame = if k < 2 { f0 } else { f1 } }
+            if k > 0 { try save{ &io, &fs, &r, &h, shot, suffix = names[k - 1] } }
+        }
+        render::set_debug_view{ &r, view = render::DebugView::none }
+    }
+
+    // ghost: a bright figure walking across a dark ground, its walk played 3 times as fast (a limb
+    // moves farther between frames: wrong vectors show), 40 frames, the last unsettled.
+    fn run_ghost { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
+        let f = try load_figure{ &fs, &r, &h, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = f.binding }
+        let eye = Eye{ pos = at{ x = 33.0, y = 30.0, z = 1.0 }, yaw = PI * 0.5, pitch = -0.06 }
+        let mut dark = ground
+        dark.tint = render::Color{ r = 0.08, g = 0.08, b = 0.08, a = 1.0 }
+        for k in 0..41 {
+            let t = @as(f32, k) / 60.0
+            let n = try pose_figure{ rig, f, time = t * 3.0, shift = false, out = pal, first = 0 }
+            let mut w = walker{ rig, f, x = 30.0, y0 = 29.0, t = t * 2.0, id = 7 }
+            w.emissive = 3.0
+            let a: [2]render::Instance = [dark, skinned{ inst = w, first = 0, count = n }]
+            try render::draw_frame{ &r, frame = make_frame{ eye, time = t, instances = a[..], palettes = pal[..n] } }
+        }
+        try save{ &io, &fs, &r, &h, shot, suffix = ".png" }
+    }
+
+    // edge: the figure walking toward the camera's left edge, its arm swinging past a wall's edge.
+    fn run_edge { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
+        let f = try load_figure{ &fs, &r, &h, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = f.binding }
+        let wall_mesh = try upload_box{ &r, &h, size = math::Vec3{ x = 0.3, y = 1.2, z = 2.6 }, color = render::Rgba8{ r = 150, g = 140, b = 130, a = 255 } }
+        let wall = place{ mesh = wall_mesh, pos = at{ x = 31.2, y = 31.0, z = 1.3 }, yaw = 0.0, id = 2 }
+        let eye = Eye{ pos = at{ x = 34.0, y = 30.0, z = 1.0 }, yaw = PI * 0.5, pitch = -0.04 }
+        let mut k_shot: u32 = 0
+        for k in 0..49 {
+            let t = @as(f32, k) / 60.0
+            let n = try pose_figure{ rig, f, time = t + 0.2, shift = false, out = pal, first = 0 }
+            _ = try pose_figure{ rig, f, time = t + 0.55, shift = false, out = pal, first = 64 }
+            // Both walk along -Y at x 30.4: one out from behind the wall (its edge seen at y 30.5
+            // there), one out of the screen's left edge (y 26.9 there).
+            let wa = place{ mesh = f.mesh, pos = at{ x = 30.4, y = 31.0 - rig.speed * t, z = 0.0 }, yaw = -PI * 0.5, id = 7 }
+            let wb = place{ mesh = f.mesh, pos = at{ x = 30.4, y = 27.6 - rig.speed * t, z = 0.0 }, yaw = -PI * 0.5, id = 8 }
+            let a: [4]render::Instance = [ground, wall, skinned{ inst = wa, first = 0, count = n }, skinned{ inst = wb, first = 64, count = n }]
+            try render::draw_frame{ &r, frame = make_frame{ eye, time = t, instances = a[..], palettes = pal[..128] } }
+            if k > 0 and k % 12 == 0 {
+                k_shot = k_shot + 1
+                let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+                defer utf8::free{ b = &b }
+                try @fmt(&b, "_e{}.png", k_shot)
+                try save{ &io, &fs, &r, &h, shot, suffix = utf8::view{ b }.bytes }
+            }
+        }
+    }
+
+    // crowd: `count` NPCs walking in place in a grid in view; the passes' GPU ms over the last
+    // 100 of 150 frames, the memory.
+    fn run_crowd { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, count: u32 } -> ! {
+        let f = try load_figure{ &fs, &r, &h, rig, name = "npc_villager.glb", upload = Upload::skinned, palette = pal[..0] }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = f.binding }
+        let n = @as(usize, @min(count, 128))
+        let side = @as(usize, libm::ceilf{ x = libm::sqrtf{ x = @as(f32, n) } })
+        let insts = try alloc::make(render::Instance, heap::Heap){ realloc = heap::alloc, heap = &h, count = n + 1 }
+        defer _ = alloc::resize(render::Instance, heap::Heap){ realloc = heap::alloc, heap = &h, mem = insts, count = 0 }
+        let spacing: f32 = 1.3
+        let span = @as(f32, side) * spacing
+        let eye = Eye{ pos = at{ x = 30.0 + span * 0.5 + span * 0.9 + 3.0, y = 30.0 + span * 0.5, z = 1.0 + span * 0.45 }, yaw = PI * 0.5, pitch = -0.4 }
+        let mut totals = render::PassTotals{ .. }
+        let mut actors: u32 = 0
+        for frame_at in 0..150 {
+            let t = @as(f32, frame_at) / 60.0
+            insts[0] = ground
+            let mut used: usize = 0
+            for i in 0..n {
+                let j = try pose_figure{ rig, f, time = t + 0.137 * @as(f32, i), shift = false, out = pal, first = used }
+                let x = 30.0 + @as(f32, i / side) * spacing
+                let y = 30.0 + @as(f32, i % side) * spacing
+                insts[i + 1] = skinned{ inst = place{ mesh = f.mesh, pos = at{ x, y, z = 0.0 }, yaw = 0.0, id = 100 + @as(u64, i) }, first = used, count = j }
+                used = used + j
+            }
+            try render::draw_frame{ &r, frame = make_frame{ eye, time = t, instances = insts, palettes = pal[..used] } }
+            if frame_at >= 50 { render::add_pass_times{ totals = &totals, times = render::read_pass_times{ &r } } }
+        }
+        let s = render::read_stats{ &r }
+        let m = render::read_memory{ r }
+        actors = m.skin_actors
+        _ = @fmt(&io, "render_demo: skin crowd {} figures of {} triangles ({} in view): skinned vertices {}, refits a frame {}, builds {}; instances drawn {}; GPU ms over {} frames:",
+            n, f.triangles, s.skin_instances, s.skin_vertices, s.skin_refits, s.skin_builds, s.instances.phase1 + s.instances.phase2, totals.frames)
+        for i in 0..totals.count {
+            let name = totals.names[i]
+            if name == "skin" or name == "skin_blas" or name == "tlas" or name == "draw1" or name == "frame" { _ = @fmt(&io, " {} {:.3}", name, render::find_pass_average{ totals, i }) }
+        }
+        _ = @fmt(&io, "; memory: skinned buffers reserved {:.1} MB, skin BLAS {:.2} MB for {} actors ({:.3} MB each), all BLAS {:.2} MB\n",
+            @as(f64, m.skin_reserved_bytes) / 1048576.0, @as(f64, m.skin_blas_bytes) / 1048576.0, actors,
+            if actors > 0 { @as(f64, m.skin_blas_bytes) / 1048576.0 / @as(f64, actors) } else { 0.0 }, @as(f64, m.blas_bytes) / 1048576.0)
+    }
+
+    // row: the four NPCs mid-stride, settled; its sun_shadow view.
+    fn run_row { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance, shot: []u8 } -> ! {
+        let names: [4][]u8 = ["npc_villager.glb", "npc_trader.glb", "npc_guard.glb", "npc_mara.glb"]
+        let mut insts: [5]render::Instance
+        insts[0] = ground
+        let mut used: usize = 0
+        let mut figs: [4]Figure
+        for name at i in names {
+            figs[i] = try load_figure{ &fs, &r, &h, rig, name, upload = Upload::skinned, palette = pal[..0] }
+            let j = try pose_figure{ rig, f = figs[i], time = 0.15 + 0.2 * @as(f32, i), shift = false, out = pal, first = used }
+            insts[i + 1] = skinned{ inst = place{ mesh = figs[i].mesh, pos = at{ x = 30.0, y = 28.5 + 1.0 * @as(f32, i), z = 0.0 }, yaw = 0.0, id = 10 + @as(u64, i) }, first = used, count = j }
+            used = used + j
+            _ = @fmt(&io, "render_demo: skin row: {} {} triangles, {} joints\n", name, figs[i].triangles, figs[i].joints)
+        }
+        defer for x in figs { anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = x.binding } }
+        let eye = Eye{ pos = at{ x = 34.6, y = 30.0, z = 1.35 }, yaw = PI * 0.5, pitch = -0.12 }
+        let frame = make_frame{ eye, time = 0.0, instances = insts[..], palettes = pal[..used] }
+        try take_settled{ &io, &fs, &r, &h, frame, shot, suffix = ".png" }
+        render::set_debug_view{ &r, view = render::DebugView::sun_shadow }
+        for _ in 0..3 { try render::draw_frame{ &r, frame } }
+        try save{ &io, &fs, &r, &h, shot, suffix = "_sun.png" }
+        render::set_debug_view{ &r, view = render::DebugView::none }
+    }
+
+    // churn: figures queued, drawn and freed (a new one every 20 frames, at most 4 live), then
+    // all freed; the memory back to the baseline taken before the first.
+    fn run_churn { mut io: Io, mut fs: Fs, mut r: render::Renderer, mut h: heap::Heap, rig: Rig, pal: []mut math::Mat4, ground: render::Instance } -> ! {
+        let names: [4][]u8 = ["npc_villager.glb", "npc_trader.glb", "npc_guard.glb", "npc_mara.glb"]
+        let eye = Eye{ pos = at{ x = 36.0, y = 30.0, z = 1.6 }, yaw = PI * 0.5, pitch = -0.1 }
+        let none: [1]render::Instance = [ground]
+        // The ground's BLAS built and compacted before the baseline.
+        for _ in 0..8 { try render::draw_frame{ &r, frame = make_frame{ eye, time = 0.0, instances = none[..], palettes = pal[..0] } } }
+        let baseline = render::read_memory{ r }
+        let mut live: [4]?Figure = [null, null, null, null]
+        let mut next: usize = 0
+        let mut drawn_max: u32 = 0
+        let mut insts: [5]render::Instance
+        for k in 0..240 {
+            let t = @as(f32, k) / 60.0
+            if k % 20 == 0 {
+                let slot = next % 4
+                if live[slot] is some{ value = old } {
+                    try render::free_mesh{ &r, id = old.mesh }
+                    anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = old.binding }
+                }
+                live[slot] = try load_figure{ &fs, &r, &h, rig, name = names[next % 4], upload = Upload::queued, palette = pal[..0] }
+                next = next + 1
+            }
+            insts[0] = ground
+            let mut c: usize = 1
+            let mut used: usize = 0
+            for x at i in live {
+                let fig = x ifnull { continue }
+                if not render::is_mesh_ready{ r, id = fig.mesh } { continue }
+                let j = try pose_figure{ rig, f = fig, time = t + 0.3 * @as(f32, i), shift = false, out = pal, first = used }
+                insts[c] = skinned{ inst = place{ mesh = fig.mesh, pos = at{ x = 30.0, y = 28.5 + @as(f32, i), z = 0.0 }, yaw = 0.0, id = 20 + @as(u64, next) * 4 + @as(u64, i) }, first = used, count = j }
+                used = used + j
+                c = c + 1
+            }
+            drawn_max = @max(drawn_max, @as(u32, c - 1))
+            try render::draw_frame{ &r, frame = make_frame{ eye, time = t, instances = insts[..c], palettes = pal[..used] } }
+        }
+        for x in live {
+            let fig = x ifnull { continue }
+            try render::free_mesh{ &r, id = fig.mesh }
+            anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = fig.binding }
+        }
+        for _ in 0..4 { try render::draw_frame{ &r, frame = make_frame{ eye, time = 4.0, instances = none[..], palettes = pal[..0] } } }
+        let after = render::read_memory{ r }
+        let leak = after.mesh_bytes != baseline.mesh_bytes or after.meshes != baseline.meshes or after.blas_bytes != baseline.blas_bytes
+            or after.skin_actors != 0 or after.skin_blas_bytes != 0 or after.retiring != 0 or after.pending_upload_bytes != 0
+        _ = @fmt(&io, "render_demo: skin churn: {} figures queued, at most {} drawn at once; mesh bytes {} -> {}, BLAS bytes {} -> {}, actors {}, retiring {}: {}\n",
+            next, drawn_max, baseline.mesh_bytes, after.mesh_bytes, baseline.blas_bytes, after.blas_bytes, after.skin_actors, after.retiring, if leak { "FAIL (leak)" } else { "PASS" })
+        if leak { return skin_check_failed }
+    }
+}

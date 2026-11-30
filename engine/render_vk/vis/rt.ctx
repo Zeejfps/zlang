@@ -749,6 +749,12 @@ namespace rvk {
         if mesh >= b.mesh_count or inst.viewmodel { return false }
         let x = b.vis.rt.blas[mesh]
         if x.state != BlasState::built and x.state != BlasState::compacted { return false }
+        return write_rt_row_with{ &b, slot, at, inst, row, reference = x.address }
+    }
+
+    // The row of an instance whose BLAS is at `reference` (its mesh's, or a skinned actor's own).
+    fn write_rt_row_with { mut b: Backend, slot: u32, at: u32, inst: render::Instance, row: u32, reference: u64 } -> bool {
+        let mesh = inst.mesh.index
         let p = b.vis.rt.slots[slot].instances.mapped ifnull { return false }
         let rows = @slice(@cast(*mut vk::AccelerationStructureInstance, p), @as(usize, MAX_INSTANCES))
         let q = inst.rot
@@ -768,7 +774,7 @@ namespace rvk {
         let mut instance_flags: u32 = 0
         if (flags & (RT_MASKED | RT_BLEND | RT_DEFORMS)) == 0 { instance_flags = instance_flags | vk::GEOMETRY_INSTANCE_FORCE_OPAQUE }
         if (flags & RT_DOUBLE_SIDED) != 0 { instance_flags = instance_flags | vk::GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE }
-        let key = RowKey{ reference = x.address, index_mask = (row & 0xFFFFFF) | (find_rt_mask{ inst } << 24), offset_flags = instance_flags << 24 }
+        let key = RowKey{ reference, index_mask = (row & 0xFFFFFF) | (find_rt_mask{ inst } << 24), offset_flags = instance_flags << 24 }
         if b.vis.rt.row_keys[at] != key {
             b.vis.rt.row_keys[at] = key
             b.vis.rt.tlas_rebuild = true
@@ -781,7 +787,7 @@ namespace rvk {
             ],
             index_mask = (row & 0xFFFFFF) | (find_rt_mask{ inst } << 24),
             offset_flags = instance_flags << 24,
-            reference = x.address,
+            reference,
         }
         return true
     }
@@ -794,11 +800,19 @@ namespace rvk {
     }
 
     // A frame instance's TLAS row (store_instance, through write_vis_info), after the statics'.
-    fn add_rt_frame_row { mut b: Backend, slot: u32, inst: render::Instance, row: u32 } {
+    // A skinned one (`skinned`) names its actor's BLAS (`skin_address`; 0: none, no row: an
+    // instance without an id has no actor).
+    fn add_rt_frame_row { mut b: Backend, slot: u32, inst: render::Instance, row: u32, skin_address: u64, skinned: bool } {
         let at = b.vis.rt.static_rows + b.vis.rt.frame_rows
         if at >= MAX_INSTANCES { return }
-        if write_rt_row{ &b, slot, at, inst, row } { b.vis.rt.frame_rows = b.vis.rt.frame_rows + 1 }
+        let wrote = if skinned {
+            skin_address != 0 and write_rt_row_with{ &b, slot, at, inst, row, reference = skin_address }
+        } else {
+            write_rt_row{ &b, slot, at, inst, row }
+        }
+        if wrote { b.vis.rt.frame_rows = b.vis.rt.frame_rows + 1 }
     }
+
 
     // ---- recording
 

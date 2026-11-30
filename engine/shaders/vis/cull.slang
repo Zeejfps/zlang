@@ -88,7 +88,7 @@ void test_instance(uint i, uint phase) {
         add_stat(STAT_INSTANCES + 1, mesh.meshlet_count);
         add_stat(STAT_INSTANCES + 2, mesh.triangle_count);
     }
-    Sphere s = place_sphere(i, inst, mesh.sphere);
+    Sphere s = place_sphere(i, inst, find_cull_bounds(i, mesh.sphere));
     if ((mesh.flags & MESH_DEFORMS) != 0) {
         s.r += vf.times.z;
     }
@@ -170,13 +170,15 @@ void test_meshlet(uint instance, uint meshlet, uint phase, bool late) {
     Instance inst = instances[instance];
     VisMeshlet m = meshlets[meshlet];
     GpuMaterial mat = materials[m.material];
-    Sphere s = place_sphere(instance, inst, m.sphere);
+    Sphere s = place_sphere(instance, inst, find_cull_bounds(instance, m.sphere));
     bool deforms = material_model(mat) == MODEL_FOLIAGE;
     if (deforms) {
         s.r += abs(mat.params.x);
     }
     if (!late) {
-        if (!in_frustum(s) || (!deforms && !is_double_sided(mat) && is_backfacing(inst, m))) {
+        // A skinned meshlet's normals move with its joints: no normal cone test.
+        if (!in_frustum(s) || (!deforms && !is_skinned(instance) && !is_double_sided(mat) && is_backfacing(inst, m))) {
+
             return;
         }
         if (material_alpha(mat) == ALPHA_BLEND) {

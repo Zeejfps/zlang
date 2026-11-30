@@ -33,6 +33,17 @@ namespace render {
         sections: []MeshSection = slice::empty(MeshSection){},
     }
 
+    // A skinned mesh's skin (render_vk/PIPELINE.md, Skinning; upload_skinned_mesh,
+    // queue_skinned_mesh, build_skinned_mesh): per vertex up to 4 joints (indices into the
+    // palette an Instance gives, below MAX_SKIN_JOINTS) and their weights (summing to 1). Empty:
+    // a rigid mesh.
+    struct SkinData {
+        joints: [][4]u16 = slice::empty([4]u16){},
+        weights: []math::Vec4 = slice::empty(math::Vec4){},
+    }
+    const MAX_SKIN_JOINTS: u32 = 64
+
+
     // A run of a mesh's index list drawn with one material.
     struct MeshSection { first_index: u32, index_count: u32, material: MaterialId }
 
@@ -229,6 +240,14 @@ namespace render {
         // of the frame instance with the same id (0: none; it then moves with the camera only).
         // The retained statics never move and need none.
         id: u64 = 0,
+        // A skinned mesh's joint matrices this frame: Frame.palettes[palette_first..][..palette_count]
+        // (anim::compute_skinning's palette: model space, the mesh's joint order). The renderer
+        // skins its vertices once in a compute pass and every pass draws, traces and reprojects
+        // the result (render_vk/PIPELINE.md, Skinning). Count 0: drawn rigid (a skinned mesh at its
+        // bind pose). Give a skinned instance an `id`: its last frame's vertices (motion vectors)
+        // and its own BLAS are kept by it; without one it is drawn but not in the RT scene.
+        palette_first: u32 = 0,
+        palette_count: u32 = 0,
     }
 
     // A point light: `color` times `intensity`, reaching zero at `radius` meters. `casts_shadows`:
@@ -326,7 +345,10 @@ namespace render {
         // The frame's Interior volumes (at most MAX_INTERIORS; GI gives each its own probe
         // volume: render_vk/PIPELINE.md, GI).
         interiors: []InteriorVolume = slice::empty(InteriorVolume){},
+        // The skinned instances' palettes, each instance's a run (Instance.palette_first, _count).
+        palettes: []math::Mat4 = slice::empty(math::Mat4){},
     }
+
 
     const MAX_INTERIORS: u32 = 8
 
@@ -450,11 +472,18 @@ namespace render {
         upload_budget: ?u32 = null,
         // A deliberate fault, for the streaming tests' controls (a check must fail with it).
         fault: Fault = Fault::none,
+        // Skinned instances whose BLAS is refit each frame (the nearest; the rest by turns, a
+        // quarter of this a frame); null: the backend's default (render_vk/PIPELINE.md, Skinning).
+        skin_refits: ?u32 = null,
     }
 
     // A deliberate fault (Config.fault): `stale_tlas`, static groups that become ready don't
     // reach the RT scene's instances (their shadows and bounce light are missing).
-    enum Fault: u8 { none, stale_tlas }
+    // The skinning tests' controls (render_vk/PIPELINE.md, Skinning): `skin_rest_bounds`, a
+    // skinned instance culled by its rest pose's meshlet bounds; `skin_no_refit`, its BLAS built
+    // once and never refit; `skin_no_history`, its motion vectors from this frame's vertices.
+    // `skin_wide_bounds` is the culling check's reference, not a fault: bounds 10 times as wide.
+    enum Fault: u8 { none, stale_tlas, skin_rest_bounds, skin_wide_bounds, skin_no_refit, skin_no_history }
 
     // GPU memory the renderer holds, in bytes, by category (read_memory): exact sums of what it
     // allocated or placed, for a budget curve and a leak check. `*_bytes` are live contents,
@@ -483,6 +512,11 @@ namespace render {
         // Freed items waiting for the frames in flight to finish, and streamed bytes not copied yet.
         retiring: u32 = 0,
         pending_upload_bytes: u64 = 0,
+        // Skinning: the skinned vertex buffers (reserved), the live skinned actors and their
+        // BLASes (in blas_bytes too).
+        skin_reserved_bytes: u64 = 0,
+        skin_actors: u32 = 0,
+        skin_blas_bytes: u64 = 0,
     }
 
     // Global illumination (render_vk/PIPELINE.md, GI) and its quality
@@ -628,6 +662,13 @@ namespace render {
         // MeshId), or a mesh whose data hasn't arrived yet.
         stale_instances: u32 = 0,
         unready_instances: u32 = 0,
+        // Skinning, the newest frame recorded: skinned instances, the vertices the skin pass
+        // wrote, their BLASes refit (and built or rebuilt), instances left rigid for want of room.
+        skin_instances: u32 = 0,
+        skin_vertices: u32 = 0,
+        skin_refits: u32 = 0,
+        skin_builds: u32 = 0,
+        skin_overflow: u32 = 0,
     }
 
     // ---- frame pacing

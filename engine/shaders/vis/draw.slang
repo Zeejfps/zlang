@@ -65,7 +65,8 @@ void ms_main(
     Instance lit = warped ? instances[find_lit_instance(entry.x)] : inst;
     SetMeshOutputCounts(m.vertex_count, m.triangle_count);
     if (thread < m.vertex_count) {
-        VisVertex v = vertices[meshlet_vertices[m.vertex_offset + thread]];
+        VisVertex v = fetch_vertex(entry.x, meshlet_vertices[m.vertex_offset + thread]);
+
         float3 rel = instance_position(inst, deform_vertex(vertex_position(v), v, inst, mat, vf.times.x));
         float3 drawn = warped ? warp_viewmodel(rel) : rel;
         float4 c = vertex_color(v);
