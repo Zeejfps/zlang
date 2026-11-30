@@ -341,7 +341,7 @@ namespace game {
                 enter => false,
                 discover => data::has_row{ table = world.now.discovered, id = wake.location },
                 quest => (data::get_row{ table = world.now.quests, id = wake.quest } ifnull Quest{ stage = 0 }).stage >= wake.stage,
-                time => tick >= wake.tick,
+                time => find_game_tick{ world } >= wake.tick,
                 event => has_event{ world, id = wake.entity, event = wake.event },
             }
             if holds { try wake_entity{ &world, id = wake.target } }

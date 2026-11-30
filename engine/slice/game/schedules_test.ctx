@@ -1,0 +1,51 @@
+use std::{Fs, Mem, Test, heap}
+
+namespace game_tests {
+    // "HH:MM" reads as ticks into the day; anything else is refused.
+    #test
+    fn a_time_of_day_reads_as_ticks { mut t: Test } {
+        @expect(&t, game::parse_time_of_day{ text = "06:30" } == 6 * game::GAME_HOUR + 30 * game::GAME_MINUTE)
+        @expect(&t, game::parse_time_of_day{ text = "23:59" } == 23 * game::GAME_HOUR + 59 * game::GAME_MINUTE)
+        @expect(&t, game::parse_time_of_day{ text = "24:00" } == null)
+        @expect(&t, game::parse_time_of_day{ text = "6:30" } == null)
+        let d = game::split_game_tick{ tick = game::GAME_DAY + 7 * game::GAME_HOUR + 5 * game::GAME_MINUTE + 9 }
+        @expect(&t, d.day == 1 and d.hour == 7 and d.minute == 5 and d.second == 9)
+    }
+
+    // The entry in force: the last that began, the previous cycle's last before the first.
+    #test
+    fn the_entry_in_force_is_the_last_that_began { mut t: Test } {
+        let entries: [3]game::ScheduleEntry = [
+            game::ScheduleEntry{ start = 6 * game::GAME_HOUR, activity = game::Activity::work, place = data::NONE, due = game::NO_DUE },
+            game::ScheduleEntry{ start = 12 * game::GAME_HOUR, activity = game::Activity::eat, place = data::NONE, due = game::NO_DUE },
+            game::ScheduleEntry{ start = 21 * game::GAME_HOUR, activity = game::Activity::sleep, place = data::NONE, due = game::NO_DUE },
+        ]
+        let def = game::ScheduleDef{ id = data::NONE, cycle = game::GAME_DAY, entries = entries[..] }
+        let noon = game::find_entry_at{ def, game = game::GAME_DAY + 12 * game::GAME_HOUR }
+        @expect(&t, noon.index == 1 and noon.start == game::GAME_DAY + 12 * game::GAME_HOUR)
+        let dawn = game::find_entry_at{ def, game = game::GAME_DAY + 5 * game::GAME_HOUR }
+        @expect(&t, dawn.index == 2 and dawn.start == 21 * game::GAME_HOUR)
+        let six = game::find_entry_at{ def, game = 6 * game::GAME_HOUR }
+        @expect(&t, six.index == 0 and six.start == 6 * game::GAME_HOUR)
+    }
+
+    // A route's place after N ticks is the same whether computed at once or from a state already
+    // advanced part of the way (find_route_state: what makes every update rate agree), and a
+    // route without a loop stops, done, at its end.
+    #test
+    fn a_route_state_is_the_same_by_any_steps { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let def = game::find_route_def{ defs = world.defs, id = find_id{ world, name = "route_courier" } } ifnull { @expect(&t, false); return }
+        let start = game::Route{ path = def.id, speed = 1.4, .. }
+        let once = game::find_route_state{ def, r = start, ticks = 3000 }
+        let mut part = game::find_route_state{ def, r = start, ticks = 1234 }
+        part = game::find_route_state{ def, r = part, ticks = 3000 - 1234 }
+        @expect(&t, once.leg == part.leg)
+        @expect(&t, world::measure_distance{ a = game::find_route_point{ def, leg = once.leg, along = once.along }, b = game::find_route_point{ def, leg = part.leg, along = part.along } } < 0.001)
+        let end = game::find_route_state{ def, r = start, ticks = 600000 }
+        @expect(&t, end.done and end.leg == @as(i32, def.lengths.len) - 1)
+    }
+}

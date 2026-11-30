@@ -1,0 +1,65 @@
+// The player meets the caravan on the road (tests/world/living.sh): a coin picked up at the
+// outpost, then at 10:15 the player goes to the road between the crossroads and the watchtower
+// (cell (3, 2) local (126, 122)), 2 m off it, and waits facing the caravan as it comes: Data low,
+// then Data high at 200 m (drawn from data, hit by the sight ray through its proxy at 150 m, no
+// body), Coarse at 80 m, Full at 30 m. At the meeting the trader greets the player and sells an
+// apple for the coin (the dialogue's effects); the player runs off for a game hour and the
+// caravan, dropping in level, still arrives on time. `// shot NAME` lines become shots in the
+// drawn run.
+goto coin_1 1.0
+face coin_1
+step 1
+press e
+step 2
+expect has item_coin 1
+wait 10:15
+teleport 3 2 127.6 120.8 ground
+watch caravan_trader
+wait 11:00
+actor caravan_trader
+wait 11:22
+face caravan_trader
+step 1
+actor caravan_trader
+actor caravan_wagon
+sight
+expect sight caravan_trader
+// shot caravan_150m
+wait 13:15
+levels mark
+face caravan_trader
+step 1
+// shot caravan_near
+wait 13:27
+schedule caravan_trader
+face caravan_trader
+step 1
+schedule caravan_mule
+schedule caravan_wagon
+press e
+step 2
+expect talking
+// shot caravan_meeting
+press 1
+step 2
+expect has item_apple 1
+expect lacks item_coin
+press 1
+step 2
+wait 13:31
+schedule caravan_trader
+schedule caravan_mule
+schedule caravan_wagon
+levels
+navigation
+face caravan_trader
+turn 180 0
+hold shift
+hold w
+step 3600
+release w
+release shift
+actor caravan_trader
+wait 19:00
+schedule caravan_trader
+expect at_place caravan_trader 0.05

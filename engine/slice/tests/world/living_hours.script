@@ -1,0 +1,55 @@
+// Redbrook's people at their scheduled places at three hours of the day (tests/world/living.sh):
+// the player waits at the outpost (Redbrook's people at Data low, 1 km away), then goes to
+// Redbrook's square; after two seconds the four are at Full, each at its entry's scenario point.
+wait 09:00
+teleport 5 5 108.0 112.0 ground
+step 120
+expect location Redbrook
+schedule rb_farmer
+expect at_place rb_farmer 0.3
+schedule rb_baker
+expect at_place rb_baker 0.3
+schedule rb_drawer
+expect at_place rb_drawer 0.3
+schedule rb_elder
+expect at_place rb_elder 0.3
+look 15 -6
+step 1
+// shot redbrook_0900
+teleport 0 0 40.6 33.0 ground
+step 60
+wait 12:45
+teleport 5 5 108.0 112.0 ground
+step 120
+expect location Redbrook
+schedule rb_farmer
+expect at_place rb_farmer 0.3
+schedule rb_baker
+expect at_place rb_baker 0.3
+schedule rb_drawer
+expect at_place rb_drawer 0.3
+schedule rb_elder
+expect at_place rb_elder 0.3
+look 15 -6
+step 1
+// shot redbrook_1245
+teleport 0 0 40.6 33.0 ground
+step 60
+wait 23:00
+teleport 5 5 108.0 112.0 ground
+step 120
+expect location Redbrook
+schedule rb_farmer
+expect at_place rb_farmer 0.3
+schedule rb_baker
+expect at_place rb_baker 0.3
+schedule rb_drawer
+expect at_place rb_drawer 0.3
+schedule rb_elder
+expect at_place rb_elder 0.3
+look 15 -6
+step 1
+// shot redbrook_2300
+teleport 0 0 40.6 33.0 ground
+step 60
+time

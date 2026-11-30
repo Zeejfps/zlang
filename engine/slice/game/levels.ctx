@@ -55,7 +55,9 @@ namespace game {
     // holding; `smooth` off draws Data-level movers at their Transforms (the per-frame step's
     // control: they jump at each update); `ring` off drops the ring rule (its control: the sync
     // then meets a full actor outside the ring and fails).
-    struct LevelSwitches { margin: f32 = 1.0, snap: bool = true, proxies: bool = true, forced: ?SimLevel = null, smooth: bool = true, ring: bool = true }
+    // `straight` (paths.ctx): planned paths keep their coarse legs, unrefined (the path test's
+    // control: a straight line through the village).
+    struct LevelSwitches { margin: f32 = 1.0, snap: bool = true, proxies: bool = true, forced: ?SimLevel = null, smooth: bool = true, ring: bool = true, straight: bool = false }
 
     // A level change this tick, for the log (transient: World.level_changes).
     struct LevelChange { id: data::Id, from: SimLevel, to: SimLevel }
@@ -399,22 +401,26 @@ namespace game {
     // no sweep). A prop keeps the pose physics last gave it; a follower its hover.
     fn promote_actor { mut world: World, id: data::Id, ground: &fn{ pos: world::Pos } -> world::GroundSample } -> ! {
         if not is_walker{ world, id } { return }
-        let t = data::find_row{ table = world.now.transforms, id } ifnull { return }
         let tick = find_tick{ world }
-        let mut pos = t.pos
+        let before = data::get_row{ table = world.now.transforms, id } ifnull { return }
+        let mut pos = before.pos
+        let mut rot = before.rot
         if not data::has_row{ table = world.now.dormant, id } {
-            if data::find_row{ table = world.now.routes, id } is some{ value = r } {
-                if find_route_def{ defs = world.defs, id = r.path } is some{ value = def } {
-                    advance_route{ def, r, ticks = @as(i64, tick) - @as(i64, r.tick) }
-                    r.tick = tick
-                    let at = find_route_point{ def, leg = r.leg, along = r.along }
-                    pos = world::Pos{ cx = at.cx, cy = at.cy, x = at.x, y = at.y, z = pos.z }
-                    t.rot = find_route_facing{ def, leg = r.leg }
-                }
+            if find_actor_pose{ world, id, tick } is some{ value = pose } {
+                pos = world::Pos{ cx = pose.pos.cx, cy = pose.pos.cy, x = pose.pos.x, y = pose.pos.y, z = pos.z }
+                rot = pose.rot
             }
         }
-        if world.switches.snap { pos.z = ground{ pos }.z }
+        if world.switches.snap {
+            pos.z = ground{ pos }.z
+            // Snap on promotion (PLAN.md, Navigation): the nearest point of the ring's navmesh.
+            if snap_to_navmesh{ &world, pos } is some{ value = q } {
+                pos = world::Pos{ cx = q.cx, cy = q.cy, x = q.x, y = q.y, z = ground{ pos = q }.z }
+            }
+        }
+        let t = data::find_row{ table = world.now.transforms, id } ifnull { return }
         t.pos = pos
+        t.rot = rot
         if data::find_row{ table = world.prev, id } is some{ value = p } { p.* = t.* }
         if data::find_row{ table = world.now.kinematics, id } is some{ value = k } { k.target = pos }
     }

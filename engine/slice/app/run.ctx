@@ -8,7 +8,7 @@ namespace app {
     // The renderer and the uploaded meshes, when there are any (windowed, or headless with shots).
     // `no_hud`: shots without the HUD (--no-hud).
     // `headless`: no window, so no frame is drawn but for shots (`shot_now` draws one).
-    struct Gfx { r: *mut render::Renderer, assets: *mut view::Assets, no_hud: bool = false, headless: bool = false }
+    struct Gfx { r: *mut render::Renderer, assets: *mut view::Assets, no_hud: bool = false, headless: bool = false, cracks: bool = false }
 
     // F5 / F9 (GAME.md, Controls) and F12.
     const QUICK_SAVE: []u8 = "engine/slice/saves/quick.delta"
@@ -101,6 +101,7 @@ namespace app {
         let ring = new_ring{ heap = &h, builder, prefetch = opts.prefetch, wait = opts.stream_wait, budget = opts.stream_budget }
         let mut sync = try new_sync{ &io, physics, heap = &h, clock, fs, &world, land, ring, config = SyncConfig{ log_waits = true, trace_path = opts.stream_trace } }
         defer close_reporting{ &io, &sync }
+        try open_navigation{ &io, &fs, &sync, &world, terrain_dir = opts.terrain, recs = &recs }
         let t_physics = clock::read_monotonic{ &clock }
         let mut trace = new_trace{ heap = &h }
         defer free_trace{ &trace }
@@ -169,19 +170,20 @@ namespace app {
         defer if view_started { view::stop_view_builder{ &threads, builder = view_builder, task = &view_task } }
         defer if view_started2 { view::stop_view_builder{ &threads, builder = view_builder, task = &view_task2 } }
         let vs = try view::open_view_stream{
-            heap = &h, reader = sync.land.reader, builder = view_builder, set, manifests, land = sync.land, statics = list::items{ list = assets.statics },
+            heap = &h, reader = sync.land.reader, builder = view_builder, set, manifests, land = sync.land, statics = list::items{ list = assets.statics }, entities = list::items{ list = assets.static_entities },
             config = view::ViewConfig{
                 budget = opts.view_budget, evict = opts.view_evict, inline_jobs = opts.view_inline, trace = opts.view_trace != null,
-                near = opts.view_near, skirts = opts.view_skirts, node_stride = opts.view_node_stride, max_error_px = opts.view_error, ..
+                near = opts.view_near, skirts = opts.view_skirts, scatter = opts.view_scatter, node_stride = opts.view_node_stride, max_error_px = opts.view_error, ..
             },
         }
         defer view::free_view_stream{ vs }
         assets.stream = vs
         let t_view = clock::read_monotonic{ &clock }
         let primed = try view::settle_view_stream{ &r, &clock, assets, world, land = sync.land, scratch = &frames, most = 4000 }
+        view::reset_view_stats{ vs }
         _ = @fmt(&io, "view: stream: {} frames until the start was whole, {:.1} ms; {} jobs; skirts {:.1} m\n",
             primed, @as(f64, clock::read_monotonic{ &clock } - t_view) / 1000000.0, vs.stats.jobs, vs.skirt)
-        let gfx = Gfx{ r = &r, assets = &assets, no_hud = opts.no_hud, headless = opts.headless }
+        let gfx = Gfx{ r = &r, assets = &assets, no_hud = opts.no_hud, headless = opts.headless, cracks = opts.no_hud and opts.debug_view == render::DebugView::albedo }
         let result = run_drawn_loop{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, gfx, opts, &scratch, &frames }
         view::print_view_stats{ &io, vs = vs.* }
         if opts.view_trace is some{ value = path } {
@@ -333,7 +335,8 @@ namespace app {
         arena::reset{ heap = &frames }
         // Everything the view streams here in (view/stream.ctx): a shot doesn't depend on what
         // had arrived before it.
-        _ = try view::settle_view_stream{ r = gfx.r, &clock, assets = gfx.assets.*, world, land, scratch = &frames, most = 4000 }
+        let settled = try view::settle_view_stream{ r = gfx.r, &clock, assets = gfx.assets.*, world, land, scratch = &frames, most = 4000 }
+        if settled >= 4000 { if gfx.assets.stream is some{ value = vs } { view::print_unsettled{ &io, vs = vs.*, r = gfx.r.* } } }
         arena::reset{ heap = &frames }
         let mut frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
         if gfx.no_hud { frame.hud = slice::empty(render::HudItem){} }
@@ -344,6 +347,8 @@ namespace app {
         // was drawn before it (render_vk/PIPELINE.md, GI: the shot rule).
         try render::settle{ r = gfx.r, frame }
         try render::save_screenshot{ r = gfx.r, &fs, path }
+        // The albedo view without the HUD: its crack count (view_stream.sh's shots line).
+        if gfx.cracks { _ = @fmt(&io, "tick {}: shot {}: {} crack pixels\n", game::find_tick{ world }, path, view::count_cracks{ px = try render::read_pixels{ r = gfx.r } }) }
         print_rt_stats{ &io, stats = render::read_stats{ r = gfx.r } }
         arena::reset{ heap = &frames }
         _ = @fmt(&io, "tick {}: shot {}\n", game::find_tick{ world }, path)

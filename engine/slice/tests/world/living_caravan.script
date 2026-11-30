@@ -1,0 +1,32 @@
+// The caravan on its timetable (tests/world/living.sh): from 06:00 the player stands at the
+// outpost while the trader, its mule and its wagon go to Redbrook by road (Data low nearly all
+// the way), rest the night, and come back the next day. The log has the set-off lines, each site
+// passed, the arrivals and the minutes off the timetable.
+time
+expect time 06:00
+step 1
+path caravan_trader
+wait 12:00
+schedule caravan_trader
+levels mark
+wait 13:27
+schedule caravan_trader
+schedule caravan_mule
+schedule caravan_wagon
+wait 13:28
+schedule caravan_trader
+wait 19:30
+levels
+schedule caravan_trader
+expect at_place caravan_trader 0.05
+schedule caravan_mule
+schedule caravan_wagon
+wait 12:00
+schedule caravan_trader
+wait 19:30
+schedule caravan_trader
+expect at_place caravan_trader 0.05
+schedule caravan_mule
+schedule caravan_wagon
+navigation
+time

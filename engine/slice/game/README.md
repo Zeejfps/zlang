@@ -5,15 +5,18 @@ The game's logic at data level: components and codecs, world loading, the tick's
 Proof:
 - `kotor/tools/ctxc test engine/trials/game_logic`: the tests here (`*_test.ctx`), engine/world's and engine/data's.
 - `kotor/tools/ctxc run engine/trials/game_logic`: both quest routes played through `game::Input` and a stand-in sync, with a save and reload midway; writes `out/playthrough.delta` and `out/dump.txt`.
+- `bash engine/slice/tests/world/levels.sh` (levels, activation) and `living.sh` (game time, navigation in the game, schedules, the caravan).
 
 ## Tick order
 ```
 game::step_logic{ &w, input }      clear contacts; PrevTransform = Transform; clock + 1; expire toast;
                                    look; inventory toggle; dialogue choice (talking) or movement wish
                                    + interaction (not talking); followers' Kinematic targets
-shell: apply Teleport rows, the origin shift, the collision ring (app/sync.ctx, prepare_physics)
+shell: apply Teleport rows, the origin shift, the collision ring, the ring's navmesh tiles (app/sync.ctx,
+       prepare_physics; app/navigation.ctx)
 game::pick_levels{ &w, ground }    every actor's level by relevance and pins (levels.ctx); promotions snapped
-game::step_actors{ &w, ground }    routes advanced at each level's rate; Data-level Transforms (actors.ctx)
+game::step_actors{ &w, ground }    the schedules (every tick: entries, arrivals; schedules.ctx), then routes
+                                   and escorts placed at each level's rate; Data-level Transforms (actors.ctx)
 shell: bodies follow levels; Mover wish/jump, Kinematic targets -> physics step
 shell: write back Transform, Motion, Mover.velocity/grounded/ground, the session's Origin; push contacts to w.contacts
 game::react_to_physics{ &w }       volumes at the player (Occupant), Trigger-entry wakes, barks, quest
@@ -69,6 +72,25 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - **Transient** (never saved, never in the baseline): `prev: data::Table(Transform)` (PrevTransform), `contacts: list::List(ContactEvent)`, `level_changes` (this tick's, for the log), `grid` (actors by cell, levels.ctx), `volume_index` (rebuilt at build and every load), `levels_full_pass`, `switches` (a script's test switches: `levels ...`).
 - `State`: one `data::Table` per component, `tombstones`, `runtime_ids`. Generated, with new/free/copy/equal/diff/apply/dump/destroy over every table (Components are declared once, below). `state.ctx` keeps `SCHEMA`, `wrong_schema` and `copy_state`.
 
+## Game time (time.ctx)
+- Game time = the session record's `start = { day hour minute }` + `Clock.tick`, in ticks since day 0 at 00:00 (60 ticks a game minute; WORLD_DESIGN.md). `find_game_tick`, `split_game_tick` (day, hour, minute, second), `find_clock_tick`, `parse_time_of_day{ "HH:MM" }`, `describe_clock` ("Day 1, 06:00", the HUD's `clock`).
+- The valley's session starts at 06:00. A start state at another hour sets the Clock past it (`tests/world/living_night.delta`: 20:00).
+- `wake { at = { day hour minute } }` is game time (the night watch's: 06:02).
+
+## Navigation in the game (paths.ctx; app/navigation.ctx)
+- The shell attaches the resident graphs (cell graph, world graph), the **plan tiles** (the navmesh tiles of every schedule place's cell and its 8 neighbours: pinned, with their terrain fields) and streams the **ring tiles** (the collision ring's 3 x 3 cells, read whole in the tick when a cell enters: the wait rule). `World.nav: Navigation` (transient).
+- **One mover.** A Route walks a route record's way points, or (`path` NONE) the path planned from its `from` to its `to`: `nav::find_route` over the graphs and the plan tiles only, every leg with both ends in plan cells refined to its navmesh path, each leg's meters times its road's `pace` (effort meters). The planned path is a function of the two ends and the derived data: rebuilt after a load (`rebuild_paths`), never saved.
+- **The place is a function of the Route row and the clock** (`find_route_state`: the row is the state at its tick, advanced in one f64 step): every level and update rate gives the same spot for a tick (levels.sh's rate test: 0.00000 m).
+- **Promotion snaps** to the ring's navmesh (`snap_to_navmesh`, within 8 m; counted).
+- `check_places_on_navmesh`: every schedule place stands on the navmesh, else `off_navmesh{ id, name, place }` (the schedule record) at start.
+
+## Schedules (schedules.ctx)
+- `schedule { days entries = [ { day at do place due } ] }`: from `at` ("HH:MM") on day `day` of a `days`-day cycle, `do` (work, eat, sleep, travel, rest) at `place` (a scenario point, settlement or landmark); `due` ("HH:MM", optional): the timetable's arrival there (the log compares).
+- A placement with `schedule = @name speed = M/S` gets a Schedule row and a planned Route; `escort = @leader gap = M` an Escort row (kinematic props: the caravan's mule and wagon).
+- Every tick, for every awake scheduled person: the entry in force at game time; a new entry plans a Route from where the person is at the entry's start (its route's place then) to the place, starting at that tick; the arrival at its exact tick (state stay, the Route frozen at its end, facing the scenario point's way). An entry that began before the session did starts on the route from the previous entry's place, that far along.
+- An escort is `gap` effort meters behind its leader on the leader's route (from where it parked over the route's first `gap` meters), pitched to the ground under its ends (`tilt_escort`).
+- Events for the log: `World.schedule_events` (set off, arrived), printed by the shell with the timetable's minutes off.
+
 ## Components are declared once
 A component is a struct in `schema.ctx` with `#data::component{ kind = "quest" }`. Nothing else names it: `engine/data_gen`, which the build programs run (`engine/slice/build.ctx`, `engine/trials/game_logic`, `view_demo`, `component_probe`), writes the rest into a generated `components.ctx`. Rules, attributes and errors: `engine/data/README.md`, Define a component.
 
@@ -108,7 +130,9 @@ Hand-written, and why:
 - `Origin { cx, cy: i32 }` `origin`, on the session: the **shell's sync** (the physics frame's origin cell, written at each build and origin shift; a load builds physics there).
 - `Level { level: SimLevel }` `level` (`full`, `coarse`, `data_high`, `data_low`): load (an NPC, prop or item with collision; the World's first pick sets it); **pick_levels**. The sync makes a dynamic or kinematic body exactly while it is full or coarse.
 - `Pin { min: SimLevel }` `pin`: load (`pin = "LEVEL"` on a placement, or a `level_pin` record); a script's `unpin`.
-- `Route { path, leg, along, speed, tick, done }` `route`: load (`route = @route`); **step_actors** (every level), pick_levels (caught up on promotion), a wake (its tick set to now).
+- `Route { path, leg, along, speed, tick, done, from, to }` `route`: load (`route = @route`; a scheduled person's, `path` NONE); **run_schedules** (a new entry: planned from `from` to `to`; the arrival), step_actors (a route record's end: `done`), a wake (its tick set to now). `leg`, `along` (effort meters) are the state at `tick`.
+- `Schedule { schedule, entry, since, state }` `schedule`: load (`schedule = @name`); **run_schedules**. `since`: the entry's start in game ticks; `state`: travel or stay.
+- `Escort { leader, gap, parked }` `escort`: load (`escort = @leader`); run_schedules (`parked` when the leader sets off).
 - `Sight { fov, zoom }` `sight`, on the player: load (95 degrees, 1); a script's `zoom`.
 - `Discovered { tick }` `discovered` (table `discovered`), on a settlement or landmark record: react_to_physics, once, when the player is within its radius.
 - `world::Volume { center, half, rot, properties: u32, cuts, cut_count }` `volume`: load. Properties as empty blocks in saves (`trigger = {}`); `cuts` only when it has some (the box's frame).
@@ -154,6 +178,7 @@ Hand-written, and why:
 - `wake { target ... }` with exactly one trigger: `enter = @volume who = @player` (a Trigger volume entered), `discover = @location` (a settlement or landmark discovered), `quest = @quest stage = N` (the stage reached or passed), `at = { day hour minute }` (the clock reaches it: 1 game minute = 60 ticks), `after = @entity event = "woken" | "picked_up" | "arrived"`. `bark { volume min_impulse message cooldown }`; `message { text }`.
 - `placement` adds `pin = "LEVEL"`, `route = @route`, `speed` (m/s, default 1.4), `start` (meters along the route, default 0: the Transform starts there, on the ground).
 - `route { points = [(cx, cy, x, y, z), ...] loop }`: at least 2 way points, z unused (the ground decides); `loop` closes the last to the first. `level_pin { target min }`: a Pin row on `target`.
+- `session { start = { day hour minute } }` (time.ctx). `scenario { pos facing actions }` (content/world/scenario*.rec). `schedule` (above). `road` (content/world/roads.rec) adds `pace` (default 1: its travel time is its length / speed times this). `placement` adds `schedule`, `speed`, `escort`, `gap`.
 - `settlement` and `landmark` (content/world/roads.rec): `center` and `radius` make them locations to discover.
 
 ## Simulation levels (levels.ctx, actors.ctx, sight.ctx)
@@ -166,7 +191,7 @@ Hand-written, and why:
 - **Relevance**, from data only: distance eye to actor, up at 30 / 80 / 200 m (full, coarse, data_high), down at 40 / 100 / 240 m; on screen within the sight range (120 m times the zoom; the cone the Sight's half field of view over the zoom; kept to 1.2 times the range and 5 degrees wider) at least data_high; the player's Interior volume (Occupant) shared: at least coarse. Pins and a running talk (full) set floors.
 - **The ring rule:** full and coarse only in the 3 x 3 cells around the Origin row (PHYSICS_RING, the sync's ring). Coarse's down threshold (100 m) is inside the 112 m the player always has to the ring's edge, so only pins and Interiors meet the rule: they clip to data_high.
 - **Promotion** (data to coarse or full): a walker's route caught up to now, its Transform put there on the collision surface (the shell's `ground`), PrevTransform and Kinematic target with it. A body made from data with zero Motion starts asleep.
-- **Rates:** coarse every 4 ticks, data_high every 6, data_low every 60, each staggered by ID (`is_due`); a Route update advances by the ticks since its own tick, so every rate reaches the same place (levels.sh: 0.4 mm apart after a minute).
+- **Rates:** coarse every 4 ticks, data_high every 6, data_low every 60, each staggered by ID (`is_due`); a Route update computes the place from the row and the clock in one step, so every rate reaches the same place (levels.sh: 0.00000 m apart after a minute).
 - **Visible means hittable:** cast_proxies tests a ray against each Data-level actor's capsule (its first collision shape's footprint and height), the cells along the ray and their neighbours; the shell's cast_sight joins it with the physics ray.
 - **The grid:** actors by cell, rebuilt every 30 ticks or when the Level table's size changes; a far cell (past every rule's reach + 30 m) whose actors are all data_low is skipped whole.
 
@@ -199,13 +224,21 @@ Hand-written, and why:
 - **Coarse walkers are put on their routes every 4 ticks, at rest between, and drawn along their routes.** Why: a kinematic body moving at a velocity costs Box3D as much at 4 ticks as at 1 (its proxy moves every step); one at rest between teleports costs a quarter of its broadphase work and none of the walker's per-tick logic (200 walkers: physics 0.130 to 0.095 ms a tick, levels.sh, tick cost). Its 23 cm steps don't show: render prep draws it along the route.
 - **Coarse props sleep at 0.3 m/s, and "asleep" is zero Motion.** Why: a body asleep is free to Box3D; making rest data lets a load and a promotion make the same sleeping body (friction/world_levels.md 2).
 - **Data-level walkers are drawn along their routes, not from their Transforms.** Why: the Transform moves every 6 or 60 ticks; the route is deterministic, so drawing it at the frame's time is exact and smooth (levels.sh, frames).
-- **Routes are records; the Route row is a place on one.** Why: components hold no lists; a place (leg, meters, tick) advances to the same spot at any rate.
+- **Routes are records or planned paths; the Route row is a place on one.** Why: components hold no lists; a place (leg, meters, tick) and the clock give the same spot at any rate, and a planned path is rebuilt from its two ends.
+- **One planned path for every level**, not the world graph at Data low and the cell graph at Data high. Why: nav::find_route's route is both (road legs, cell-graph crossings); a level-dependent path would put a promoted traveller somewhere its schedule doesn't say (the intercept test: 0 m, the same arrival tick).
+- **Planning sees the plan tiles only, never the ring's.** Why: the path must be a function of its ends and the data files, so a load, another run or another level plans the same one.
+- **Schedules run every tick at every level; movers at their level's rate.** Why: an entry begins at its exact tick whatever the level, so a Full and a Data-low day give the same arrivals (living.sh); a dozen time compares a tick cost nothing.
+- **Escorts follow the leader's route `gap` meters back** (a formation along the route, not a Follower). Why: on the road at every level with no steering, promoted and snapped like the leader, arriving with it; a Follower moves to its target through walls.
+- **A person's "sleep" place is at its door.** Why: Redbrook's approved houses are closed (no walk-in interior: assets_src/REVIEWS.md).
 - **Mara's pin is a `level_pin` record beside the valley's content.** Why: the valley's quest content stays untouched; `pin = ` on a placement does the same for new content.
 - **Materials are definitions, not state.** Why: never change at run time; dumps and saves hold state tables only, so they are unchanged.
 
 ## Out of scope
 - Dropping items: GAME.md's controls have no drop key. Reason: nothing calls it; adding the Body back on drop is the inverse of `pick_up`.
 - Compound volume shapes. Reason: no volume needs two pieces (GAME.md, Volumes; world_levels.rec).
+- Lazy refinement at Full outside the plan cells: a cross leg in open country stays the cell graph's line. Reason: a path refined by the ring would differ from the one a load rebuilds (the ring depends on where the player went), and the only walkers there are the caravan on its road legs (on the road).
+- Dynamic props in the way: the navmesh doesn't carve them (engine/nav/README.md); Redbrook's sacks and crates stand off the people's ways.
+- Sleeping and waiting in the game: no bed or wait key (GAME.md); a script's `wait HH:MM` steps the real ticks.
 - Routes planned at run time: nothing plans at run time in this stage (the navigation stage's graphs make route records or way-point rows; friction/world_levels.md 4).
 - Terrain beyond the physics ring doesn't block the sight ray: only the ring's height fields are in physics; a proxy far beyond a hill is hit. Reason: no data-side height-field ray yet; the view draws such an actor anyway.
 - Portals opening or closing at run time (state rows, saved): no door in the slice opens or closes (GAME.md); `open` is authored.

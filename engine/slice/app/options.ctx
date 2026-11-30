@@ -76,11 +76,12 @@ namespace app {
         upload_budget: ?u32 = null,
         view_near: bool = true,
         view_skirts: bool = true,
+        view_scatter: bool = true,
         view_node_stride: u32 = 4,
         view_error: f32 = 1.0,
     }
 
-    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only|taa_history_weight|taa_disocclusion|jitter] [--aa off|taa|reference] [--no-reactive] [--no-occlusion] [--shadows ray|off] [--blas-budget N] [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N] [--gi-screen-rays N] [--gi-settle N] [--terrain DIR] [--manifests FILE] [--stream-io sync|async|scramble:SEED] [--stream-delay N] [--stream-budget-mb N] [--stream-trace FILE] [--no-prefetch] [--stream-nowait] [--view-budget-mb N] [--view-evict on|off] [--view-inline] [--view-trace FILE] [--upload-budget N] [--view-near on|off] [--view-skirts on|off] [--view-node-stride N] [--view-error PX]"
+    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only|taa_history_weight|taa_disocclusion|jitter] [--aa off|taa|reference] [--no-reactive] [--no-occlusion] [--shadows ray|off] [--blas-budget N] [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N] [--gi-screen-rays N] [--gi-settle N] [--terrain DIR] [--manifests FILE] [--stream-io sync|async|scramble:SEED] [--stream-delay N] [--stream-budget-mb N] [--stream-trace FILE] [--no-prefetch] [--stream-nowait] [--view-budget-mb N] [--view-evict on|off] [--view-inline] [--view-trace FILE] [--upload-budget N] [--view-near on|off] [--view-skirts on|off] [--view-scatter on|off] [--view-node-stride N] [--view-error PX]"
 
     fn parse_u32 { s: []u8 } -> ?u32 {
         if s.len == 0 or s.len > 9 { return null }
@@ -120,14 +121,14 @@ namespace app {
                 o.prefetch = false
             } else if a == "--view-inline" {
                 o.view_inline = true
-            } else if a == "--view-near" or a == "--view-skirts" or a == "--view-node-stride" or a == "--view-error" {
+            } else if a == "--view-near" or a == "--view-skirts" or a == "--view-scatter" or a == "--view-node-stride" or a == "--view-error" {
                 if i + 1 >= args.len { return bad_args{ why = a } }
                 let v = args[i + 1]
                 i = i + 1
-                if a == "--view-near" or a == "--view-skirts" {
+                if a == "--view-near" or a == "--view-skirts" or a == "--view-scatter" {
                     let mut on = true
-                    if v == "off" { on = false } else if v != "on" { return bad_args{ why = "--view-near|--view-skirts on|off" } }
-                    if a == "--view-near" { o.view_near = on } else { o.view_skirts = on }
+                    if v == "off" { on = false } else if v != "on" { return bad_args{ why = "--view-near|--view-skirts|--view-scatter on|off" } }
+                    if a == "--view-near" { o.view_near = on } else if a == "--view-skirts" { o.view_skirts = on } else { o.view_scatter = on }
                 } else if a == "--view-node-stride" {
                     let n = parse_u32{ s = v } ifnull { return bad_args{ why = "--view-node-stride N" } }
                     if n == 0 or 256 % n != 0 { return bad_args{ why = "--view-node-stride N: a power of two up to 256" } }

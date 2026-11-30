@@ -126,12 +126,33 @@ namespace game {
     #data::component{ kind = "pin" }
     struct Pin { min: SimLevel }
 
-    // Data-level movement (and Full and Coarse): along the `route` record `path`'s way points,
-    // `along` meters into leg `leg` (way point leg -> leg + 1), at `speed` m/s, as of tick `tick`.
-    // An update advances it by the ticks since `tick`, at any rate (actors.ctx). `done`: a route
-    // without `loop` reached its last way point (the `arrived` event).
+    // Movement at every level: along the `route` record `path`'s way points, or, with `path` NONE,
+    // along the path planned from `from` to `to` (engine/nav's route, paths.ctx: a function of
+    // the two, rebuilt after a load). `leg` and `along` (effort meters into the leg: meters times
+    // its road's pace) say where it was at tick `tick`, at `speed` m/s: the place now is a
+    // function of them and the clock (actors.ctx), the same at any level and update rate. `done`:
+    // the end reached (a route without `loop`; the `arrived` event).
     #data::component{ kind = "route" }
-    struct Route { path: data::Id, leg: i32 = 0, along: f32 = 0.0, speed: f32 = 1.4, tick: u64 = 0, done: bool = false }
+    struct Route {
+        path: data::Id, leg: i32 = 0, along: f32 = 0.0, speed: f32 = 1.4, tick: u64 = 0, done: bool = false,
+        from: world::Pos = world::Pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0 },
+        to: world::Pos = world::Pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0 },
+    }
+
+    // Travelling to an entry's place, or there.
+    enum ScheduleState: u8 { travel, stay }
+
+    // A person's day (PLAN.md: decisions are data): `schedule` the schedule record; `entry` the
+    // entry in force (-1: none yet, the first tick picks it), since game tick `since` (game time:
+    // the session's start plus the Clock, time.ctx); `state` on the way or there.
+    #data::component{ kind = "schedule" }
+    struct Schedule { schedule: data::Id, entry: i32 = -1, since: u64 = 0, state: ScheduleState = ScheduleState::stay }
+
+    // Goes with a leader as one group (the caravan's wagon and mule): `gap` effort meters behind
+    // it along the leader's route; `parked` where it stood when the leader set off (it closes the
+    // gap from there over the route's first `gap` meters).
+    #data::component{ kind = "escort" }
+    struct Escort { leader: data::Id, gap: f32 = 4.0, parked: world::Pos = world::Pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0 } }
 
     // On the player: what relevance reads of the view (PLAN.md, Simulation levels: on screen,
     // within scope range). `fov` the horizontal field of view in degrees (the view's 63 degrees

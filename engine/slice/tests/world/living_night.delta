@@ -1,0 +1,3 @@
+// The clock at 20:00 (14 game hours after the session's 06:00 start): tests/world/living.sh.
+header { schema = 2 runtime_ids = 0 }
+set #2 clock { tick = 50400 }  // session

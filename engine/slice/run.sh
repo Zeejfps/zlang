@@ -5,7 +5,7 @@
 #   ENGINE_VALIDATE=1 bash engine/slice/run.sh ...             with the Vulkan validation layer
 #   SLICE_EXE=engine/slice/out/NAME/slice.exe bash engine/slice/run.sh ...   builds and runs that exe
 # Builds Box3D if needed, compiles the shaders, builds the derived textures (texture_tool's cache),
-# the derived world and its manifests (terrain_tool, manifest_tool),
+# the derived world and its manifests (terrain_tool, manifest_tool), the navigation cache (nav_tool),
 # builds the game to $SLICE_EXE (default engine/slice/out/slice.exe: one per person or agent, so
 # nobody replaces an exe another is running: FRICTION.md 272) and puts SDL2.dll beside it. Build
 # output goes to stderr; the game's own output to stdout.
@@ -38,6 +38,9 @@ kotor/tools/ctxc run engine/trials/texture_tool -- build >&2
 # to date, most of it hashing the models): the game streams from both.
 kotor/tools/ctxc run engine/trials/terrain_tool -- --world >&2
 kotor/tools/ctxc run engine/trials/manifest_tool >&2
+# The navigation cache (engine/trials/nav_tool: navmesh tiles, the cell graph, the world graph;
+# about 1 s when up to date, a tile rebuilt where collision changed): the game streams its tiles.
+kotor/tools/ctxc run engine/trials/nav_tool -- build >&2
 kotor/tools/ctxc exe engine/slice -o "$exe" >&2
 [ -f "$out/SDL2.dll" ] || cp /g/Dev/msys64/mingw64/bin/SDL2.dll "$out/"
 exec "$exe" "$@"

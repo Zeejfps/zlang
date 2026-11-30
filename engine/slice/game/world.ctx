@@ -37,6 +37,10 @@ namespace game {
         volume_index: world::VolumeIndex,
         levels_full_pass: bool,
         switches: LevelSwitches,
+        // Transient: navigation (paths.ctx: the graphs, tiles and planned paths) and this tick's
+        // schedule events (the log's).
+        nav: Navigation,
+        schedule_events: list::List(ScheduleEvent, heap::Heap),
     }
 
     // What a load did besides applying: stale changes dropped (their authored entities are gone;
@@ -82,6 +86,8 @@ namespace game {
             volume_index = world::new_volume_index{ heap },
             levels_full_pass = true,
             switches = LevelSwitches{ .. },
+            nav = new_navigation{ heap },
+            schedule_events = list::new(ScheduleEvent){ realloc = heap::alloc, heap },
         }
         finish_world{ &w, ground } iferr err{ error } {
             free_world{ world = &w }
@@ -112,6 +118,8 @@ namespace game {
         list::free{ list = &world.level_changes }
         free_actor_grid{ grid = &world.grid }
         world::free_volume_index{ index = &world.volume_index }
+        free_navigation{ &world }
+        list::free{ list = &world.schedule_events }
     }
 
     fn find_player { state: State } -> ?data::Id {
@@ -245,6 +253,24 @@ namespace game {
             let name = try data::get_string{ rec, field = "pin" }
             let min = find_sim_level{ name } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "pin", what = "full, coarse, data_high or data_low" } }
             try data::put_row{ table = &state.pins, id = rec.id, row = Pin{ min } }
+        }
+        if data::has_field{ rec, field = "schedule" } {
+            // A person with a schedule (schedules.ctx): its Route is planned at its first entry.
+            let schedule = try data::get_id{ rec, field = "schedule" }
+            if find_schedule_def{ defs, id = schedule } == null { return bad_field{ id = rec.id, name = rec.name, field = "schedule", what = "a schedule record" } }
+            let speed = try data::get_f32_or{ rec, field = "speed", default = 1.4 }
+            if not (speed > 0.0 and speed < 50.0) { return bad_field{ id = rec.id, name = rec.name, field = "speed", what = "meters a second, above 0 and below 50" } }
+            let here = flatten_pos{ p = t.pos }
+            try data::put_row{ table = &state.schedules, id = rec.id, row = Schedule{ schedule, .. } }
+            try data::put_row{ table = &state.routes, id = rec.id, row = Route{ path = data::NONE, speed, done = true, from = here, to = here, .. } }
+            return
+        }
+        if data::has_field{ rec, field = "escort" } {
+            let leader = try data::get_id{ rec, field = "escort" }
+            let gap = try data::get_f32_or{ rec, field = "gap", default = 4.0 }
+            if not (gap > 0.0 and gap < 100.0) { return bad_field{ id = rec.id, name = rec.name, field = "gap", what = "meters behind the leader, above 0 and below 100" } }
+            try data::put_row{ table = &state.escorts, id = rec.id, row = Escort{ leader, gap, parked = flatten_pos{ p = t.pos } } }
+            return
         }
         if not data::has_field{ rec, field = "route" } { return }
         let path = try data::get_id{ rec, field = "route" }
@@ -385,6 +411,7 @@ namespace game {
         list::clear{ list = &world.level_changes }
         try world::build_volume_index{ index = &world.volume_index, volumes = data::view_rows{ table = world.now.volumes } }
         world.levels_full_pass = true
+        try rebuild_paths{ &world }
         let mut report = LoadReport{ dropped = d.dropped.len, dropped_ids = [data::NONE; 8], unused = data::count_unused{ delta = d } }
         for id at i in list::items{ list = d.dropped } {
             if i < 8 { report.dropped_ids[i] = id }

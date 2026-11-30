@@ -1,0 +1,9 @@
+// A day in Redbrook with the player at the outpost, 1 km away (its people at Data low all day):
+// tests/world/living.sh compares their arrivals with living_day_full.script's.
+watch rb_farmer
+wait 23:30
+schedule rb_farmer
+schedule rb_baker
+schedule rb_drawer
+schedule rb_elder
+expect lowest data_low

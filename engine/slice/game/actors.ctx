@@ -79,46 +79,121 @@ namespace game {
         }
     }
 
+    // Where a route is `ticks` ticks after its own (`r` is the state at r.tick): computed from
+    // that state in one step (f64), so every update rate and level gets the same place for the
+    // same tick; a loop wraps, a route without one stops at its ends (`done` at the last way point).
+    fn find_route_state { def: RouteDef, r: Route, ticks: i64 } -> Route {
+        let mut s = r
+        if ticks == 0 or r.done { return s }
+        let legs = def.lengths.len
+        if s.leg < 0 or @as(usize, s.leg) >= legs { s.leg = 0 }
+        let mut total: f64 = 0.0
+        let mut before: f64 = 0.0
+        for k in 0..legs {
+            if k == @as(usize, s.leg) { before = total }
+            total = total + @as(f64, def.lengths[k])
+        }
+        let mut p = before + @as(f64, s.along) + @as(f64, s.speed) * @as(f64, ticks) / 60.0
+        if def.closed {
+            p = p - libm::floor{ x = p / total } * total
+        } else if p >= total {
+            s.leg = @as(i32, legs - 1)
+            s.along = def.lengths[legs - 1]
+            s.done = true
+            return s
+        } else if p < 0.0 {
+            p = 0.0
+        }
+        let mut k: usize = 0
+        while k + 1 < legs and p > @as(f64, def.lengths[k]) {
+            p = p - @as(f64, def.lengths[k])
+            k = k + 1
+        }
+        s.leg = @as(i32, k)
+        s.along = @as(f32, @min(p, @as(f64, def.lengths[k])))
+        return s
+    }
+
     // Where the actor's route puts it `ticks` ticks after its Route's tick, and facing which way.
     struct RoutePose { pos: world::Pos, rot: math::Quat }
 
-    fn find_route_pose { world: World, r: Route, ticks: i64 } -> ?RoutePose {
-        let def = find_route_def{ defs = world.defs, id = r.path } ifnull { return null }
-        let mut s = r
-        advance_route{ def, r = &s, ticks }
+    fn find_route_pose { world: World, id: data::Id, r: Route, ticks: i64 } -> ?RoutePose {
+        let def = find_actor_route_def{ world, id, r } ifnull { return null }
+        let s = find_route_state{ def, r, ticks }
         return RoutePose{ pos = find_route_point{ def, leg = s.leg, along = s.along }, rot = find_route_facing{ def, leg = s.leg } }
     }
 
-    // The way a walker on a route faces now (the sync turns its body so), or null.
+    // Where a moving actor is at tick `tick` (z 0: the ground decides): a Route walker on its
+    // route (at a scenario point it has reached, facing the point's way), an escort behind its
+    // leader; null for anything else.
+    fn find_actor_pose { world: World, id: data::Id, tick: u64 } -> ?RoutePose {
+        if data::get_row{ table = world.now.routes, id } is some{ value = r } {
+            let mut pose = find_route_pose{ world, id, r, ticks = @as(i64, tick) - @as(i64, r.tick) } ifnull { return null }
+            if r.done {
+                if find_stay_facing{ world, id } is some{ value = q } { pose.rot = q }
+            }
+            return pose
+        }
+        let e = data::get_row{ table = world.now.escorts, id } ifnull { return null }
+        return find_escort_pose{ world, e, tick }
+    }
+
+    // A scheduled person at its entry's scenario point faces the point's way.
+    fn find_stay_facing { world: World, id: data::Id } -> ?math::Quat {
+        let sc = data::get_row{ table = world.now.schedules, id } ifnull { return null }
+        if sc.state != ScheduleState::stay or sc.entry < 0 { return null }
+        let def = find_schedule_def{ defs = world.defs, id = sc.schedule } ifnull { return null }
+        let sp = find_scenario_def{ defs = world.defs, id = def.entries[@as(usize, sc.entry)].place } ifnull { return null }
+        return math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = sp.facing }
+    }
+
+    // Where actor `id` is at tick `tick` by its route (a mover), else its Transform now.
+    fn find_actor_place { world: World, id: data::Id, tick: u64 } -> ?world::Pos {
+        if find_actor_pose{ world, id, tick } is some{ value = p } { return p.pos }
+        let t = data::get_row{ table = world.now.transforms, id } ifnull { return null }
+        return t.pos
+    }
+
+    // The way a mover faces now (the sync turns its body so), or null.
     fn find_actor_facing { world: World, id: data::Id } -> ?math::Quat {
-        let r = data::get_row{ table = world.now.routes, id } ifnull { return null }
-        let def = find_route_def{ defs = world.defs, id = r.path } ifnull { return null }
-        return find_route_facing{ def, leg = r.leg }
+        let p = find_actor_pose{ world, id, tick = find_tick{ world } } ifnull { return null }
+        return p.rot
     }
 
     // ---- the tick
 
-    // Every awake actor due this tick (the file's header).
+    // The schedules, then every awake mover due this tick (the file's header).
     fn step_actors { mut world: World, ground: &fn{ pos: world::Pos } -> world::GroundSample } -> ! {
+        try run_schedules{ &world }
         let tick = find_tick{ world }
         // In the Level table's order: whether an actor is due needs only its ID and level, so the
         // many not due this tick cost no lookup.
         for id at i in data::view_ids{ table = world.now.levels } {
             let level = data::view_rows{ table = world.now.levels }[i].level
             if not is_due{ id, tick, period = find_period{ level } } { continue }
-            let r = data::find_row{ table = world.now.routes, id } ifnull { continue }
             if data::has_row{ table = world.now.dormant, id } { continue }
-            let def = find_route_def{ defs = world.defs, id = r.path } ifnull { continue }
-            advance_route{ def, r, ticks = @as(i64, tick) - @as(i64, r.tick) }
-            r.tick = tick
-            let mut at = find_route_point{ def, leg = r.leg, along = r.along }
+            let pose = find_actor_pose{ world, id, tick } ifnull { continue }
+            // A route record's end: frozen there, `done` (the arrived event).
+            if data::find_row{ table = world.now.routes, id } is some{ value = r } {
+                if not r.done and r.path != data::NONE {
+                    if find_route_def{ defs = world.defs, id = r.path } is some{ value = def } {
+                        let s = find_route_state{ def, r = r.*, ticks = @as(i64, tick) - @as(i64, r.tick) }
+                        if s.done {
+                            r.* = s
+                            r.tick = tick
+                        }
+                    }
+                }
+            }
+            let mut at = pose.pos
             at.z = ground{ pos = at }.z
             if has_body_level{ level } {
                 if data::find_row{ table = world.now.kinematics, id } is some{ value = k } { k.target = at }
             } else {
+                let rot = tilt_escort{ world, id, pos = at, rot = pose.rot, ground }
                 if data::find_row{ table = world.now.transforms, id } is some{ value = t } {
                     t.pos = at
-                    t.rot = find_route_facing{ def, leg = r.leg }
+                    t.rot = rot
                 }
             }
         }
@@ -135,9 +210,9 @@ namespace game {
     // ---- drawing (read only)
 
     // How render prep draws an actor this tick: its pose now and a tick ago (render blends them by
-    // alpha). An awake coarse or Data-level actor on a route is drawn where its route puts it at
-    // those ticks (it moves smoothly between its slower updates: PLAN.md, Visibility); z from
-    // `ground`. Any other is its Transform and PrevTransform. Null: no Transform.
+    // alpha). An awake coarse or Data-level mover is drawn where its route puts it at those ticks
+    // (it moves smoothly between its slower updates: PLAN.md, Visibility); z from `ground`. Any
+    // other is its Transform and PrevTransform. Null: no Transform.
     struct DrawnPose { pos: world::Pos, rot: math::Quat, prev_pos: world::Pos, prev_rot: math::Quat }
 
     fn find_drawn_pose { world: World, id: data::Id, ground: &fn{ pos: world::Pos } -> world::GroundSample } -> ?DrawnPose {
@@ -145,16 +220,16 @@ namespace game {
         let prev = data::get_row{ table = world.prev, id } ifnull { t }
         let plain = DrawnPose{ pos = t.pos, rot = t.rot, prev_pos = prev.pos, prev_rot = prev.rot }
         if not world.switches.smooth { return plain }
-        let r = data::get_row{ table = world.now.routes, id } ifnull { return plain }
+        if not data::has_row{ table = world.now.routes, id } and not data::has_row{ table = world.now.escorts, id } { return plain }
         let level = (data::get_row{ table = world.now.levels, id } ifnull Level{ level = SimLevel::data_low }).level
         if level == SimLevel::full or data::has_row{ table = world.now.dormant, id } { return plain }
-        let since = @as(i64, find_tick{ world }) - @as(i64, r.tick)
-        let now = find_route_pose{ world, r, ticks = since } ifnull { return plain }
-        let before = find_route_pose{ world, r, ticks = since - 1 } ifnull { return plain }
+        let tick = find_tick{ world }
+        let now = find_actor_pose{ world, id, tick } ifnull { return plain }
+        let before = find_actor_pose{ world, id, tick = if tick > 0 { tick - 1 } else { 0 } } ifnull { return plain }
         let mut a = now.pos
         let mut b = before.pos
         a.z = ground{ pos = a }.z
         b.z = ground{ pos = b }.z
-        return DrawnPose{ pos = a, rot = now.rot, prev_pos = b, prev_rot = before.rot }
+        return DrawnPose{ pos = a, rot = tilt_escort{ world, id, pos = a, rot = now.rot, ground }, prev_pos = b, prev_rot = tilt_escort{ world, id, pos = b, rot = before.rot, ground } }
     }
 }

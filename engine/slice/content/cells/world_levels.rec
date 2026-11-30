@@ -113,7 +113,7 @@ volume #3020 waystone_trigger {
 wake #3030 wake_keeper { target = @waystone_keeper enter = @waystone_trigger who = @player }
 wake #3031 wake_trader { target = @crossroads_trader discover = @landmark_crossroads }
 wake #3032 wake_courier { target = @courier quest = @lost_lantern stage = 10 }
-wake #3033 wake_night_watch { target = @night_watch at = { day = 0 hour = 0 minute = 2 } }
+wake #3033 wake_night_watch { target = @night_watch at = { day = 0 hour = 6 minute = 2 } }
 wake #3034 wake_guard { target = @redbrook_guard after = @courier event = "arrived" }
 wake #3035 wake_echo { target = @mine_echo after = @sentinel event = "woken" }
 wake #3036 wake_helper { target = @outpost_helper after = @lantern event = "picked_up" }
@@ -136,8 +136,6 @@ placement #3051 ranger { def = @npc_local pos = (3, 2, 70.0, 30.0, 0.0) route = 
 // Stands by the watchtower, beside the road (the levels walk's NPC).
 placement #3052 hermit { def = @npc_local pos = (4, 3, 86.0, 100.0, 0.0) on_ground = true rot = (0.7071, 0.0, 0.0, -0.7071) }
 
-// Paces Redbrook's square.
-placement #3053 redbrook_baker { def = @npc_local pos = (5, 5, 100.0, 100.0, 0.0) route = @route_redbrook_square speed = 1.1 }
 
 // Dormant until their triggers.
 placement #3054 waystone_keeper { def = @npc_local pos = (1, 0, 106.0, 70.0, 0.0) route = @route_waystone_pace speed = 1.0 dormant = true }

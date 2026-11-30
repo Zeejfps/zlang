@@ -1,0 +1,43 @@
+// A day in Redbrook with the player on the square (its people at Full all day): tests/world/living.sh
+// compares their arrivals with living_day_data.script's (the player at the outpost: Data low).
+teleport 5 5 108.0 112.0 ground
+watch rb_farmer
+step 2
+path rb_farmer
+path rb_baker
+path rb_drawer
+path rb_elder
+wait 12:00
+step 2
+path rb_farmer
+path rb_baker
+path rb_drawer
+path rb_elder
+wait 13:00
+step 2
+path rb_farmer
+path rb_baker
+path rb_drawer
+path rb_elder
+wait 18:00
+path caravan_trader
+wait 19:00
+step 2
+path rb_farmer
+path rb_baker
+path rb_drawer
+path rb_elder
+schedule caravan_trader
+expect at_place caravan_trader 0.3
+wait 21:00
+step 2
+path rb_farmer
+path rb_baker
+path rb_drawer
+path rb_elder
+wait 23:30
+schedule rb_farmer
+schedule rb_baker
+schedule rb_drawer
+schedule rb_elder
+expect lowest full

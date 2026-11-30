@@ -6,6 +6,7 @@ use std::{alloc, arena, list, slice, utf8}
 namespace game {
     struct Hud {
         location: []u8,             // innermost Territory's title, else Interior's, else the worldspace's
+        clock: []u8,                // "Day 1, 06:00": game time (time.ctx)
         prompt: []u8,               // "[E] Talk to Warden Mara"; "" when nothing is aimed at
         highlight: data::Id,        // the entity the crosshair is on, or NONE
         quest_title: []u8,          // the tracked quest; "" when none is active
@@ -22,7 +23,7 @@ namespace game {
     // The HUD now. Strings and slices live in `heap` (a per-frame arena) or in the records.
     fn describe_hud { world: World, heap: *mut arena::Arena } -> !Hud {
         let mut hud = Hud{
-            location = world.defs.world_title, prompt = "", highlight = data::NONE,
+            location = world.defs.world_title, clock = try describe_clock{ world, heap }, prompt = "", highlight = data::NONE,
             quest_title = "", objective = "", toast = "",
             talking = false, speaker = "", line = "", choices = slice::empty([]u8){},
             inventory_open = false, inventory = slice::empty([]u8){},

@@ -10,8 +10,10 @@ worldspace #1 valley {
 }
 
 // The session also names the shell's notices: F5 (save) and F9 (load), and the window's line while
-// the mouse isn't captured.
+// the mouse isn't captured. `start`: the game time at the first tick (engine/slice/game/time.ctx:
+// 1 game minute = 1 second); a start state at another hour sets the Clock past it.
 session #2 session {
+    start = { day = 0 hour = 6 minute = 0 }
     saved = @msg_saved
     loaded = @msg_loaded
     no_save = @msg_no_save

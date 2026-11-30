@@ -1,0 +1,220 @@
+// The living world (engine/slice/game/schedules.ctx, paths.ctx; tests/world/living.sh): Redbrook's
+// buildings, square and residents, the landmarks' dressing, two more people at the outpost, and the
+// caravan between the outpost and Redbrook. People follow `schedule` records (work, eat, sleep at
+// scenario points); the caravan's trader travels on a two-day timetable with its mule and wagon
+// as escorts along its route.
+//
+// Stand-ins: people use Mara's model (mesh_mara) until the animation runtime draws the art team's
+// skinned humanoids (npc_villager, npc_trader: REVIEWS.md). Buildings are closed (no walk-in
+// interior): a person's "sleep" place is at its house's door.
+//
+// IDs: #3100-#31ff (definitions #310x, schedules #311x, volumes #312x, dialogue #3128, placements
+// #3130 on). The scenario points the schedules name: content/world/scenario_living.rec.
+
+// ---- definitions
+
+npc #3100 npc_villager {
+    title = "Villager"
+    mesh = @mesh_mara
+    collision = @col_walker
+    focus = (0.0, 0.0, 1.4)
+}
+
+npc #3101 npc_trader {
+    title = "Trader Oswin"
+    mesh = @mesh_mara
+    collision = @col_walker
+    focus = (0.0, 0.0, 1.4)
+    dialogue = @dlg_trader
+}
+
+// The caravan's wagon and mule move with the trader: kinematic, one box each (the sync's bodies
+// take one shape: the wagon's bed and canvas, the mule's body; app/README.md, The sync).
+collision #3102 col_caravan_wagon {
+    mesh = @mesh_wagon
+    body = "kinematic"
+    shapes = [ { shape = "box", size = (3.37, 1.874, 2.6), at = (0.085, 0.0, 1.3) } ]
+}
+
+collision #3103 col_caravan_mule {
+    mesh = @mesh_mule
+    body = "kinematic"
+    shapes = [ { shape = "box", size = (1.6, 0.9, 1.3), at = (-0.02, 0.0, 0.65) } ]
+}
+
+prop #3104 prop_caravan_wagon {
+    title = "Covered wagon"
+    mesh = @mesh_wagon
+    collision = @col_caravan_wagon
+}
+
+prop #3105 prop_caravan_mule {
+    title = "Pack mule"
+    mesh = @mesh_mule
+    collision = @col_caravan_mule
+}
+
+// Redbrook's fire: the outpost's campfire, its own collision record (so a change to one fire
+// rebuilds one cell's navmesh tile: nav.sh's cache control).
+collision #3107 col_rb_fire {
+    mesh = @mesh_campfire
+    body = "static"
+    shapes = [ { shape = "box", size = (1.3, 1.3, 0.6), at = (0.0, 0.0, 0.3) } ]
+}
+
+fixture #3106 fixture_rb_fire {
+    title = "Campfire"
+    mesh = @mesh_campfire
+    collision = @col_rb_fire
+    light = { color = (1.0, 0.62, 0.3), radius = 12.0, at = (0.0, 0.0, 0.8), intensity = 2.5 }
+}
+
+// ---- the trader's words: a greeting and an apple for a coin (the dialogue's effects).
+
+dialogue #3128 dlg_trader {
+    quest = @lost_lantern
+    nodes = [
+        {
+            name = "hello"
+            greeting = true
+            line = "Well met on the road. Oswin, out of Redbrook and back again, every other day. Apples, cloth, lamp oil."
+            choices = [
+                { text = "An apple, for a coin.", when = { has = @item_coin }, effects = [ { take = @item_coin }, { give = @item_apple } ], next = "sold" },
+                { text = "Safe travels." },
+            ]
+        },
+        {
+            name = "sold"
+            line = "Picked last week in Redbrook. Mind the pass after dark."
+            choices = [ { text = "Thanks." } ]
+        },
+    ]
+}
+
+// ---- schedules (time of day: 1 game minute = 1 second; the session starts at 06:00)
+
+// Redbrook's day: work from 06:00, eat at noon, work again, supper at 19:00 by the fire, sleep
+// (at the door) from 21:00.
+schedule #3110 schedule_rb_farmer {
+    entries = [
+        { at = "06:00" do = "work" place = @scenario_rb_barn },
+        { at = "12:00" do = "eat" place = @scenario_rb_fire_west },
+        { at = "13:00" do = "work" place = @scenario_rb_barn },
+        { at = "19:00" do = "eat" place = @scenario_rb_fire_west },
+        { at = "21:00" do = "sleep" place = @scenario_rb_house_a_door },
+    ]
+}
+
+schedule #3111 schedule_rb_baker {
+    entries = [
+        { at = "06:00" do = "work" place = @scenario_rb_stall },
+        { at = "12:00" do = "eat" place = @scenario_rb_fire_east },
+        { at = "13:00" do = "work" place = @scenario_rb_stall },
+        { at = "19:00" do = "eat" place = @scenario_rb_fire_east },
+        { at = "21:00" do = "sleep" place = @scenario_rb_house_b_door },
+    ]
+}
+
+schedule #3112 schedule_rb_drawer {
+    entries = [
+        { at = "06:30" do = "work" place = @scenario_rb_well },
+        { at = "12:30" do = "eat" place = @scenario_rb_fire_north },
+        { at = "13:30" do = "work" place = @scenario_rb_well },
+        { at = "19:00" do = "eat" place = @scenario_rb_fire_north },
+        { at = "22:00" do = "sleep" place = @scenario_rb_house_c_door },
+    ]
+}
+
+schedule #3113 schedule_rb_elder {
+    entries = [
+        { at = "07:00" do = "work" place = @scenario_rb_house_d_door },
+        { at = "11:30" do = "eat" place = @scenario_rb_fire_south },
+        { at = "14:00" do = "work" place = @scenario_rb_well },
+        { at = "18:30" do = "eat" place = @scenario_rb_fire_south },
+        { at = "20:30" do = "sleep" place = @scenario_rb_house_d_door },
+    ]
+}
+
+// The outpost's day (the fire and the cabin: content/world/scenario.rec's points).
+schedule #3114 schedule_outpost_cook {
+    entries = [
+        { at = "06:00" do = "work" place = @scenario_fire_sit },
+        { at = "12:00" do = "eat" place = @scenario_fire_warm_west },
+        { at = "13:00" do = "work" place = @scenario_fire_sit },
+        { at = "21:00" do = "sleep" place = @scenario_cabin_hearth },
+    ]
+}
+
+schedule #3115 schedule_outpost_scout {
+    entries = [
+        { at = "06:00" do = "work" place = @scenario_lamp_lean },
+        { at = "12:00" do = "eat" place = @scenario_fire_warm_south },
+        { at = "13:00" do = "work" place = @scenario_lamp_lean },
+        { at = "20:00" do = "sleep" place = @scenario_cabin_lean },
+    ]
+}
+
+// The caravan: two days, out and back, with a rest at the crossroads each way. The timetable's
+// arrivals (`due`) are the road's real length at the trader's walking pace (1.4 m/s; each leg's
+// length is in the log's set-off line).
+schedule #3116 schedule_caravan {
+    days = 2
+    entries = [
+        { day = 0 at = "06:00" do = "travel" place = @scenario_crossroads_rest due = "11:31" },
+        { day = 0 at = "11:45" do = "travel" place = @scenario_rb_caravan due = "18:42" },
+        { day = 1 at = "06:00" do = "travel" place = @scenario_crossroads_rest due = "12:57" },
+        { day = 1 at = "13:40" do = "travel" place = @scenario_outpost_caravan due = "19:11" },
+    ]
+}
+
+// ---- volumes
+
+volume #3120 territory_redbrook {
+    pos = (5, 5, 112.0, 112.0, 0.0)
+    half = (40.0, 40.0, 30.0)
+    on_ground = true
+    territory = { title = "Redbrook" }
+}
+
+// ---- Redbrook, cell (5, 5): four houses, the barn, the well, the stall, the fire, lamps, goods
+
+placement #3130 rb_house_a { def = @fixture_redbrook_house pos = (5, 5, 90.0, 126.0, 0.0) on_ground = true }
+placement #3131 rb_house_b { def = @fixture_redbrook_house pos = (5, 5, 126.0, 98.0, 0.0) on_ground = true rot = (0.0, 0.0, 0.0, 1.0) }
+placement #3132 rb_house_c { def = @fixture_redbrook_house pos = (5, 5, 124.0, 126.0, 0.0) on_ground = true rot = (0.0, 0.0, 0.0, 1.0) }
+placement #3133 rb_house_d { def = @fixture_redbrook_house pos = (5, 5, 92.0, 100.0, 0.0) on_ground = true }
+placement #3134 rb_barn { def = @fixture_redbrook_barn pos = (5, 5, 122.0, 84.0, 0.0) on_ground = true rot = (0.7071, 0.0, 0.0, 0.7071) }
+placement #3135 rb_well { def = @fixture_well pos = (5, 5, 118.0, 116.0, 0.0) on_ground = true }
+placement #3136 rb_stall { def = @fixture_market_stall pos = (5, 5, 100.0, 118.0, 0.0) on_ground = true }
+placement #3137 rb_fire { def = @fixture_rb_fire pos = (5, 5, 122.0, 108.0, 0.0) on_ground = true }
+placement #3138 rb_lamp_1 { def = @fixture_lamp_post pos = (5, 5, 105.0, 110.0, 0.0) on_ground = true }
+placement #3139 rb_lamp_2 { def = @fixture_lamp_post pos = (5, 5, 110.0, 122.0, 0.0) on_ground = true }
+placement #313a rb_lamp_3 { def = @fixture_lamp_post pos = (5, 5, 114.0, 98.0, 0.0) on_ground = true }
+placement #313b rb_notice { def = @fixture_notice_board pos = (5, 5, 108.0, 92.0, 0.0) on_ground = true rot = (0.0, 0.0, 0.0, 1.0) }
+placement #313c rb_sacks { def = @fixture_sack_pile pos = (5, 5, 114.5, 86.0, 0.0) on_ground = true }
+placement #313d rb_cargo { def = @fixture_crate_bundle pos = (5, 5, 101.5, 121.5, 0.0) on_ground = true }
+placement #313e rb_sack { def = @prop_sack_a pos = (5, 5, 97.0, 121.5, 0.0) on_ground = true }
+
+// ---- the landmarks' dressing (off the roads, which run through each site's centre)
+
+placement #3140 waystone_stone { def = @fixture_waystone pos = (1, 0, 100.0, 83.0, 0.0) on_ground = true rot = (0.7071, 0.0, 0.0, -0.7071) }
+placement #3141 crossroads_signpost { def = @fixture_signpost pos = (3, 2, 33.5, 5.5, 0.0) on_ground = true }
+placement #3142 watchtower_ruin { def = @fixture_watchtower_ruin pos = (4, 3, 70.0, 119.0, 0.0) on_ground = true }
+placement #3143 cairn_pass { def = @fixture_cairn pos = (1, 0, 3.0, 84.0, 0.0) on_ground = true }
+placement #3144 cairn_road { def = @fixture_cairn pos = (1, 0, 50.0, 84.5, 0.0) on_ground = true }
+
+// ---- people
+
+// Redbrook's four, each placed where its previous entry (sleep) put it at 06:00.
+placement #3150 rb_farmer { def = @npc_villager pos = (5, 5, 95.5, 126.0, 0.0) on_ground = true schedule = @schedule_rb_farmer speed = 1.3 }
+placement #3151 rb_baker { def = @npc_villager pos = (5, 5, 120.5, 98.0, 0.0) on_ground = true schedule = @schedule_rb_baker speed = 1.2 }
+placement #3152 rb_drawer { def = @npc_villager pos = (5, 5, 118.5, 126.0, 0.0) on_ground = true schedule = @schedule_rb_drawer speed = 1.4 }
+placement #3153 rb_elder { def = @npc_villager pos = (5, 5, 97.5, 100.0, 0.0) on_ground = true schedule = @schedule_rb_elder speed = 0.9 }
+
+// The outpost's two.
+placement #3154 outpost_cook { def = @npc_villager pos = (0, 0, 50.27, 39.93, 0.0) on_ground = true schedule = @schedule_outpost_cook speed = 1.2 }
+placement #3155 outpost_scout { def = @npc_villager pos = (0, 0, 49.95, 37.136, 0.0) on_ground = true schedule = @schedule_outpost_scout speed = 1.4 }
+
+// The caravan: the trader leads; the mule 2 m behind it, the wagon (its tongue to the mule) 6.3 m.
+placement #3160 caravan_trader { def = @npc_trader pos = (0, 0, 60.0, 28.0, 0.0) on_ground = true schedule = @schedule_caravan speed = 1.4 }
+placement #3161 caravan_mule { def = @prop_caravan_mule pos = (0, 0, 62.0, 28.0, 0.0) on_ground = true escort = @caravan_trader gap = 2.0 }
+placement #3162 caravan_wagon { def = @prop_caravan_wagon pos = (0, 0, 66.3, 28.0, 0.0) on_ground = true escort = @caravan_trader gap = 6.3 }

@@ -1,0 +1,234 @@
+// Navigation in the game (PLAN.md, Navigation; engine/nav/README.md, What the game calls).
+//
+// The shell attaches the resident graphs (the cell graph and the world graph), the plan tiles
+// (pinned: the navmesh tiles of the cells where any schedule's place is) and streams the ring's
+// tiles (the collision ring's cells: simulation data, the wait rule; app/stream.ctx):
+//
+//   game::attach_navigation{ &w, graphs, plan_terrain }   then nav::add_tile{ &w.nav.plan, tile } per plan cell, game::rebuild_paths
+//   nav::add_tile{ &w.nav.ring, tile } / nav::remove_tile   as cells enter and leave the ring
+//
+// A planned Route (schedules.ctx) is a path from `from` to `to`: nav::find_route over the
+// graphs with the plan tiles only (so it is a function of the two ends and the data files, never
+// of the ring: a load or another run plans the same path), every leg whose ends both lie in plan
+// cells refined to its navmesh path there (the settlements: lanes around the buildings), each
+// leg's meters times its road's pace (a road record's `pace`; 1 across country). One mover
+// walks it at every level (actors.ctx): the Data levels and Full read the same path.
+// Why one path for every level, not the world graph at Data low and the cell graph at Data
+// high: the route nav::find_route gives is both (road legs from the world graph, crossings
+// through the cell graph), and a level-dependent path would put a promoted traveller somewhere
+// its schedule doesn't say.
+// Without navigation attached (the game-logic trial: no derived data) a path is the straight
+// line between its ends.
+
+use std::{alloc, heap, list, map, slice, math as libm}
+
+namespace game {
+    struct Navigation {
+        graphs: ?nav::Graphs,
+        plan: nav::TileSet,                     // pinned tiles: the cells of every schedule's place
+        plan_terrain: world::Terrain,           // their terrain fields (the shell's, pinned)
+        ring: nav::TileSet,                     // the collision ring's tiles (the shell's)
+        ring_terrain: world::Terrain,           // the ring's held fields (the shell's, each tick)
+        paths: map::Map(data::Id, PlannedPath, heap::Heap),   // each planned Route's path, by actor
+        planned: u64,                           // paths planned (stats)
+        snaps: u64,                             // promotions snapped, and the farthest move (m)
+        snap_worst: f32,
+    }
+
+    struct PlanCell { cx: i32, cy: i32 }
+
+    struct PlannedPath { points: []mut world::Pos, lengths: []mut f32 }
+
+    fn new_navigation { heap: *mut heap::Heap } -> Navigation {
+        return Navigation{
+            graphs = null, plan = nav::new_set{ heap }, plan_terrain = world::Terrain{ fields = slice::empty(world::Heightfield){} },
+            ring = nav::new_set{ heap }, ring_terrain = world::Terrain{ fields = slice::empty(world::Heightfield){} },
+            paths = map::make(data::Id, PlannedPath){ realloc = heap::alloc, heap }, planned = 0, snaps = 0, snap_worst = 0.0,
+        }
+    }
+
+    fn free_planned { p: PlannedPath, heap: *mut heap::Heap } {
+        if p.points.len > 0 { _ = alloc::resize(world::Pos, heap::Heap){ realloc = heap::alloc, heap, mem = p.points, count = 0 } }
+        if p.lengths.len > 0 { _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap, mem = p.lengths, count = 0 } }
+    }
+
+    fn clear_paths { mut world: World } {
+        let mut cursor: usize = 0
+        while true {
+            let e = map::next{ m = world.nav.paths, &cursor } ifnull { break }
+            free_planned{ p = e.value, heap = world.heap }
+        }
+        map::clear{ m = &world.nav.paths }
+    }
+
+    fn free_navigation { mut world: World } {
+        clear_paths{ &world }
+        map::free{ m = &world.nav.paths }
+        nav::free_set{ set = &world.nav.plan }
+        nav::free_set{ set = &world.nav.ring }
+    }
+
+    // The graphs (the World keeps them; free_navigation doesn't free them: the shell's) and the
+    // plan tiles' terrain. Then the shell adds the plan tiles and calls rebuild_paths.
+    fn attach_navigation { mut world: World, graphs: nav::Graphs, plan_terrain: world::Terrain } {
+        world.nav.graphs = graphs
+        world.nav.plan_terrain = plan_terrain
+    }
+
+    // The cells whose tiles planning needs: every schedule place's cell and its eight
+    // neighbours (a place near a cell's edge is reached through the next cell's entrances; a leg
+    // ending there is refined too). Within `world_cells` (min cx, min cy, max cx, max cy).
+    fn list_plan_cells { world: World, world_cells: [4]i32, mut into: list::List(PlanCell, heap::Heap) } -> ! {
+        for s in list::items{ list = world.defs.schedules } {
+            for e in s.entries {
+                let p = find_place_pos{ defs = world.defs, id = e.place } ifnull { continue }
+                for dy in -1..2 {
+                    for dx in -1..2 {
+                        let cx = p.cx + dx
+                        let cy = p.cy + dy
+                        if cx < world_cells[0] or cy < world_cells[1] or cx > world_cells[2] or cy > world_cells[3] { continue }
+                        let mut seen = false
+                        for c in list::items{ list = into } { if c.cx == cx and c.cy == cy { seen = true } }
+                        if not seen { try list::push{ list = &into, item = PlanCell{ cx, cy } } }
+                    }
+                }
+            }
+        }
+    }
+
+    error off_navmesh{ id: data::Id, name: []u8, place: data::Id }
+
+    // Every schedule place stands on the navmesh (PLAN.md, Content checks): a scenario point
+    // within nav's tolerance, a settlement's or landmark's centre within 2 m. The error names the
+    // schedule record and the place.
+    fn check_places_on_navmesh { world: World } -> ! {
+        for s in list::items{ list = world.defs.schedules } {
+            for e in s.entries {
+                let p = find_place_pos{ defs = world.defs, id = e.place } ifnull { continue }
+                let ok = if find_scenario_def{ defs = world.defs, id = e.place } is some{ value = sd } {
+                    nav::check_scenario{ set = world.nav.plan, terrain = world.nav.plan_terrain, point = nav::ScenarioPoint{ id = @as(u64, sd.id), pos = sd.pos, facing = sd.facing, actions = sd.actions } } != null
+                } else {
+                    let g = world::sample_height{ terrain = world.nav.plan_terrain, pos = p }
+                    nav::find_nearest{ set = world.nav.plan, terrain = world.nav.plan_terrain, pos = world::Pos{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, z = g }, radius = 2.0 } != null
+                }
+                if not ok { return off_navmesh{ id = s.id, name = find_record_name{ world, id = s.id }, place = e.place } }
+            }
+        }
+    }
+
+    fn find_record_name { world: World, id: data::Id } -> []u8 {
+        let rec = data::find_record{ set = world.records, id } ifnull { return "" }
+        return rec.name
+    }
+
+    // ---- planning
+
+    // The path from `from` to `to` (the file's header), stored nowhere yet (store_path).
+    fn plan_path { mut world: World, from: world::Pos, to: world::Pos } -> !PlannedPath {
+        let heap = world.heap
+        let mut pts = list::new(world::Pos){ realloc = heap::alloc, heap }
+        defer list::free{ list = &pts }
+        let mut lens = list::new(f32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &lens }
+        try list::push{ list = &pts, item = from }
+        world.nav.planned = world.nav.planned + 1
+        if world.nav.graphs is some{ value = graphs } {
+            let mut route = nav::new_route{ heap }
+            defer nav::free_route{ route = &route }
+            // The ends on the ground (the navmesh's queries are 3D: a floor near the point counts).
+            let a = lift_to_ground{ world, p = from }
+            let b = lift_to_ground{ world, p = to }
+            let st = try nav::find_route{ graphs, set = &world.nav.plan, terrain = world.nav.plan_terrain, from = a, to = b, route = &route }
+            if st.found {
+                let legs = list::items{ list = route.legs }.len
+                for k in 0..legs {
+                    let line0 = nav::get_leg_line{ route, leg = @as(u32, k) }
+                    let a = world::normalize_pos{ p = line0[0] }
+                    let b = world::normalize_pos{ p = line0[line0.len - 1] }
+                    if not world.switches.straight and nav::find_tile{ set = world.nav.plan, cx = a.cx, cy = a.cy } != null and nav::find_tile{ set = world.nav.plan, cx = b.cx, cy = b.cy } != null {
+                        _ = try nav::refine_leg{ route = &route, leg = @as(u32, k), set = &world.nav.plan, terrain = world.nav.plan_terrain }
+                    }
+                    let leg = list::items{ list = route.legs }[k]
+                    let pace = if leg.kind == nav::LegKind::road { find_road_pace{ defs = world.defs, id = @as(data::Id, graphs.world.roads[leg.road].id) } } else { 1.0 }
+                    for p in nav::get_leg_line{ route, leg = @as(u32, k) } { try push_point{ &pts, &lens, p, pace } }
+                }
+            }
+        }
+        try push_point{ &pts, &lens, p = to, pace = 1.0 }
+        if list::items{ list = lens }.len == 0 {
+            // From and to the same place: one leg of a millimetre.
+            try list::push{ list = &pts, item = to }
+            try list::push{ list = &lens, item = 0.001 }
+        }
+        let points = try alloc::make(world::Pos, heap::Heap){ realloc = heap::alloc, heap, count = list::items{ list = pts }.len }
+        for p at i in list::items{ list = pts } { points[i] = p }
+        let lengths = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = list::items{ list = lens }.len }
+        for l at i in list::items{ list = lens } { lengths[i] = l }
+        return PlannedPath{ points, lengths }
+    }
+
+    // `p` at the ground's height where a plan tile's terrain is held (else as it is).
+    fn lift_to_ground { world: World, p: world::Pos } -> world::Pos {
+        let q = world::normalize_pos{ p }
+        if world::find_field{ terrain = world.nav.plan_terrain, cx = q.cx, cy = q.cy } == null { return q }
+        return world::Pos{ cx = q.cx, cy = q.cy, x = q.x, y = q.y, z = world::sample_height{ terrain = world.nav.plan_terrain, pos = q } }
+    }
+
+    // A way point (flattened) after the last, unless within a centimetre of it; the leg to it
+    // `pace` times its length.
+    fn push_point { mut pts: list::List(world::Pos, heap::Heap), mut lens: list::List(f32, heap::Heap), p: world::Pos, pace: f32 } -> ! {
+        let q = flatten_pos{ p }
+        let items = list::items{ list = pts }
+        let last = items[items.len - 1]
+        let d = world::delta_pos{ a = q, b = last }
+        let len = libm::sqrtf{ x = d.x * d.x + d.y * d.y }
+        if len < 0.01 { return }
+        try list::push{ list = &pts, item = q }
+        try list::push{ list = &lens, item = len * pace }
+    }
+
+    fn view_planned { p: PlannedPath } -> RouteDef {
+        return RouteDef{ id = data::NONE, points = p.points, lengths = p.lengths, closed = false }
+    }
+
+    fn store_path { mut world: World, id: data::Id, path: PlannedPath } -> ! {
+        if map::remove{ m = &world.nav.paths, key = id } is some{ value = old } { free_planned{ p = old, heap = world.heap } }
+        try map::put{ m = &world.nav.paths, key = id, value = path }
+    }
+
+    // Every planned Route's path anew (after a load, or once navigation is attached).
+    fn rebuild_paths { mut world: World } -> ! {
+        clear_paths{ &world }
+        let n = data::view_ids{ table = world.now.routes }.len
+        for i in 0..n {
+            let id = data::view_ids{ table = world.now.routes }[i]
+            let r = data::view_rows{ table = world.now.routes }[i]
+            if r.path != data::NONE { continue }
+            let p = try plan_path{ &world, from = r.from, to = r.to }
+            try store_path{ &world, id, path = p }
+        }
+    }
+
+    // ---- the mover's path
+
+    // The path actor `id`'s Route walks: its route record's, or its planned path.
+    fn find_actor_route_def { world: World, id: data::Id, r: Route } -> ?RouteDef {
+        if r.path != data::NONE { return find_route_def{ defs = world.defs, id = r.path } }
+        let p = map::get{ m = world.nav.paths, key = id } ifnull { return null }
+        return view_planned{ p }
+    }
+}
+
+namespace game {
+    // The nearest point of the ring's navmesh within SNAP_RADIUS of `pos`, or null (no tile there:
+    // the game-logic trial); counts the snaps and the farthest (stats).
+    const SNAP_RADIUS: f32 = 8.0
+
+    fn snap_to_navmesh { mut world: World, pos: world::Pos } -> ?world::Pos {
+        let np = nav::find_nearest{ set = world.nav.ring, terrain = world.nav.ring_terrain, pos, radius = SNAP_RADIUS } ifnull { return null }
+        let d = world::delta_pos{ a = np.pos, b = pos }
+        world.nav.snaps = world.nav.snaps + 1
+        world.nav.snap_worst = @max(world.nav.snap_worst, libm::sqrtf{ x = d.x * d.x + d.y * d.y })
+        return np.pos
+    }
+}

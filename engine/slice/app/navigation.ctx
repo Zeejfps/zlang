@@ -1,0 +1,159 @@
+// Navigation's data for the game (engine/nav/README.md, What the game calls; game/paths.ctx):
+//
+//   at start   the graphs (cell graph, world graph: resident) from the derived cache beside the
+//              terrain's (`<terrain>/../nav`, engine/trials/nav_tool's); the plan tiles (the cells
+//              of every schedule's place) read and kept, with their terrain fields held; every
+//              schedule place checked on the navmesh (a content error names the schedule record);
+//              the planned paths built
+//   per tick   after the collision ring (prepare_physics): the ring's tiles follow its attached
+//              cells: a cell attached without its tile reads it now (the tick waits: the wait rule
+//              for simulation data, counted), a cell gone drops it
+//
+// Decision: tiles are read whole in the tick, not through engine/stream's residency manager.
+// Why: the stream reader keeps every declared file open for the run, and Windows refuses to
+// replace an open file: nav_tool writes fixed file names, so no tile could be rebuilt while any
+// game ran from the checkout (friction world_living 2: every agent's run.sh would fail after a
+// collision change). A tile is 94 KB on average, read and decoded in about a millisecond when the
+// file is in the system's cache; a cell enters the ring once a 128 m walk.
+// Decoded tiles live in the World's TileSets (the game's heap).
+
+use std::{Fs, Io, alloc, arena, clock, fs, heap, list, map, utf8}
+
+namespace app {
+    error no_nav_file{ path: []u8 }
+
+    struct NavData {
+        dir: []u8,
+        plan_cells: list::List(game::PlanCell, heap::Heap),
+        plan_fields: list::List(world::Heightfield, heap::Heap),
+        graphs: ?nav::Graphs,
+        reads: u64,                       // ring tiles read in a tick (each a wait)
+        read_ns: u64,
+    }
+
+    fn new_nav_data { heap: *mut heap::Heap } -> NavData {
+        return NavData{
+            dir = "",
+            plan_cells = list::new(game::PlanCell){ realloc = heap::alloc, heap },
+            plan_fields = list::new(world::Heightfield){ realloc = heap::alloc, heap },
+            graphs = null, reads = 0, read_ns = 0,
+        }
+    }
+
+    // Lets the plan tiles' terrain go and frees the graphs (before the store closes).
+    fn close_nav_data { mut sync: Sync } {
+        for c in list::items{ list = sync.navs.plan_cells } { terrain::drop_tiles{ &sync.land, cx = c.cx, cy = c.cy } }
+        list::clear{ list = &sync.navs.plan_cells }
+        list::free{ list = &sync.navs.plan_fields }
+        list::free{ list = &sync.navs.plan_cells }
+        if sync.navs.graphs is some{ value = g } {
+            let mut c = g.cells
+            let mut w = g.world
+            nav::free_cell_graph{ g = &c, heap = sync.heap }
+            nav::free_world_graph{ w = &w, heap = sync.heap }
+        }
+        sync.navs.graphs = null
+    }
+
+    fn join_nav_path { heap: *mut arena::Arena, dir: []u8, name: []u8 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        try utf8::push_bytes{ &b, s = dir }
+        try utf8::push_bytes{ &b, s = "/" }
+        try utf8::push_bytes{ &b, s = name }
+        return try list::take{ list = &b.bytes }
+    }
+
+    // `<terrain dir>/../nav`: the derived cache's navigation directory.
+    fn find_nav_dir { heap: *mut arena::Arena, terrain_dir: []u8 } -> ![]u8 {
+        let mut end = terrain_dir.len
+        while end > 0 and (terrain_dir[end - 1] == '/' or terrain_dir[end - 1] == '\\') { end = end - 1 }
+        let mut k = end
+        while k > 0 and terrain_dir[k - 1] != '/' and terrain_dir[k - 1] != '\\' { k = k - 1 }
+        if k == 0 { return "nav" }
+        return try join_nav_path{ heap, dir = terrain_dir[..k - 1], name = "nav" }
+    }
+
+    fn read_nav_file { mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ![]mut u8 {
+        return fs::read_all{ &fs, realloc = heap::alloc, heap, path } iferr { return no_nav_file{ path } }
+    }
+
+    fn free_nav_bytes { heap: *mut heap::Heap, bytes: []mut u8 } {
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = bytes, count = 0 }
+    }
+
+    // The file's header, "at start". `recs` holds the paths.
+    fn open_navigation { mut io: Io, mut fs: Fs, mut sync: Sync, mut world: game::World, terrain_dir: []u8, recs: *mut arena::Arena } -> ! {
+        let dir = try find_nav_dir{ heap = recs, terrain_dir }
+        sync.navs.dir = dir
+        // The graphs: nav_tool's file names. (Its index, nav.rec, names records `nav_tile_-8_-8`,
+        // which engine/data's reader refuses: friction world_living 1.)
+        let cg_bytes = try read_nav_file{ &fs, heap = sync.heap, path = try join_nav_path{ heap = recs, dir, name = "cellgraph.navg" } }
+        let cells = nav::decode_cell_graph{ bytes = cg_bytes, heap = sync.heap } iferr err{ error } {
+            free_nav_bytes{ heap = sync.heap, bytes = cg_bytes }
+            return error
+        }
+        free_nav_bytes{ heap = sync.heap, bytes = cg_bytes }
+        let wg_bytes = try read_nav_file{ &fs, heap = sync.heap, path = try join_nav_path{ heap = recs, dir, name = "worldgraph.navw" } }
+        let roads = nav::decode_world_graph{ bytes = wg_bytes, heap = sync.heap } iferr err{ error } {
+            free_nav_bytes{ heap = sync.heap, bytes = wg_bytes }
+            let mut c = cells
+            nav::free_cell_graph{ g = &c, heap = sync.heap }
+            return error
+        }
+        free_nav_bytes{ heap = sync.heap, bytes = wg_bytes }
+        let graphs = nav::Graphs{ cells, world = roads }
+        sync.navs.graphs = graphs
+        // The plan tiles and their terrain, kept.
+        let ix = sync.land.index
+        try game::list_plan_cells{ world, world_cells = [ix.min_cx, ix.min_cy, ix.max_cx, ix.max_cy], into = &sync.navs.plan_cells }
+        for pc in list::items{ list = sync.navs.plan_cells } {
+            let tile = try read_nav_tile{ &fs, &sync, cx = pc.cx, cy = pc.cy }
+            try nav::add_tile{ set = &world.nav.plan, tile }
+            let field = try terrain::acquire_tiles{ &sync.land, cx = pc.cx, cy = pc.cy }
+            try list::push{ list = &sync.navs.plan_fields, item = field }
+        }
+        sync.navs.reads = 0
+        sync.navs.read_ns = 0
+        game::attach_navigation{ &world, graphs, plan_terrain = world::Terrain{ fields = list::items{ list = sync.navs.plan_fields } } }
+        try game::check_places_on_navmesh{ world }
+        try game::rebuild_paths{ &world }
+        _ = @fmt(&io, "slice: navigation: {} plan tiles, {} paths planned\n", list::items{ list = sync.navs.plan_cells }.len, map::len{ m = world.nav.paths })
+    }
+
+    // Cell (cx, cy)'s tile, read whole and decoded into the game's heap.
+    fn read_nav_tile { mut fs: Fs, mut sync: Sync, cx: i32, cy: i32 } -> !nav::Tile {
+        let t0 = clock::read_monotonic{ &sync.clock }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = sync.heap }
+        defer list::free{ list = &b.bytes }
+        try @fmt(&b, "{}/tile_{}_{}.navt", sync.navs.dir, cx, cy)
+        let bytes = try read_nav_file{ &fs, heap = sync.heap, path = list::items{ list = b.bytes } }
+        let tile = nav::decode_tile{ bytes, heap = sync.heap } iferr err{ error } {
+            free_nav_bytes{ heap = sync.heap, bytes }
+            return error
+        }
+        free_nav_bytes{ heap = sync.heap, bytes }
+        sync.navs.reads = sync.navs.reads + 1
+        sync.navs.read_ns = sync.navs.read_ns + (clock::read_monotonic{ &sync.clock } - t0)
+        return tile
+    }
+
+    // The ring's tiles follow its attached cells (the file's header, "per tick").
+    fn update_nav_ring { mut sync: Sync, mut world: game::World } -> ! {
+        world.nav.ring_terrain = sync.land.terrain
+        if sync.navs.graphs == null { return }
+        // Gone: tiles of cells no longer attached (a removed tile's slot stays, not live: nav
+        // reuses it).
+        let mut k: usize = 0
+        while k < list::items{ list = world.nav.ring.tiles }.len {
+            let l = nav::get_tile{ set = world.nav.ring, k = @as(u32, k) }
+            k = k + 1
+            if not l.live or is_attached{ ring = sync.ring, cx = l.tile.cx, cy = l.tile.cy } { continue }
+            try nav::remove_tile{ set = &world.nav.ring, cx = l.tile.cx, cy = l.tile.cy }
+        }
+        for a in list::items{ list = sync.ring.attached } {
+            if nav::find_tile{ set = world.nav.ring, cx = a.cx, cy = a.cy } != null { continue }
+            let tile = try read_nav_tile{ &sync.fs, &sync, cx = a.cx, cy = a.cy }
+            try nav::add_tile{ set = &world.nav.ring, tile }
+        }
+    }
+}

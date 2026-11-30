@@ -671,6 +671,10 @@ namespace app {
             _ = @fmt(&io, "tick {}: zoom x{}\n", tick, k)
             return Outcome::next
         }
+        if is_living_command{ cmd } {
+            try run_living_line{ &io, world, sync, &run, line, words = words[..n] }
+            return Outcome::next
+        }
         if cmd == "levels" or cmd == "unpin" or cmd == "watch" or cmd == "actor" or cmd == "sight" {
             try run_levels_line{ &io, &world, &sync, &run, line, words = words[..n] }
             return Outcome::next
@@ -723,10 +727,11 @@ namespace app {
                 _ = @fmt(&io, "tick {}: levels margin x{}\n", tick, k)
                 return
             }
-            if n == 3 and (words[1] == "snap" or words[1] == "proxies" or words[1] == "smooth" or words[1] == "ring") and (words[2] == "on" or words[2] == "off") {
+            if n == 3 and (words[1] == "snap" or words[1] == "proxies" or words[1] == "smooth" or words[1] == "ring" or words[1] == "straight") and (words[2] == "on" or words[2] == "off") {
                 if words[1] == "snap" { world.switches.snap = words[2] == "on" }
                 else if words[1] == "proxies" { world.switches.proxies = words[2] == "on" }
                 else if words[1] == "ring" { world.switches.ring = words[2] == "on" }
+                else if words[1] == "straight" { world.switches.straight = words[2] == "on" }
                 else { world.switches.smooth = words[2] == "on" }
                 _ = @fmt(&io, "tick {}: levels {} {}\n", tick, words[1], words[2])
                 return
@@ -782,7 +787,7 @@ namespace app {
         }
         if data::get_row{ table = world.now.routes, id } is some{ value = r } {
             _ = @fmt(&io, "; route leg {} along {:.4} as of tick {}", r.leg, r.along, r.tick)
-            if game::find_route_pose{ world, r, ticks = @as(i64, tick) - @as(i64, r.tick) } is some{ value = p } {
+            if game::find_route_pose{ world, id, r, ticks = @as(i64, tick) - @as(i64, r.tick) } is some{ value = p } {
                 _ = @fmt(&io, ", now at ({}, {}, {:.4}, {:.4})", p.pos.cx, p.pos.cy, p.pos.x, p.pos.y)
             }
             if r.done { _ = @fmt(&io, ", arrived") }

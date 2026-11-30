@@ -1,0 +1,315 @@
+// Schedules as data (PLAN.md, Navigation: "Decisions are data, behavior is Full. Schedules and
+// goals run at every level"): a `schedule` record's entries say what a person does from which
+// time of day, and where; the Schedule row says which entry is in force and whether the person is
+// on the way or there. Every tick, at every level and for every awake person with a schedule
+// (step_actors, before the movers):
+//
+//   entry       the entry in force at game time now (time.ctx); a new one plans a Route from where
+//               the person is at the entry's start (its route's place then: the same at any
+//               level) to the entry's place (paths.ctx), starting at that tick
+//   arrival     the route's end reached (its exact tick from the route, whatever the update
+//               rate): state stay, the Route done; at a scenario point the person faces its way
+//
+// A person whose entry began before the session did (a start state at 20:00, the first tick)
+// starts on the route from the previous entry's place as of the entry's start: where it would be
+// had the session run then.
+//
+// Escorts (the caravan's wagon and mule) go `gap` effort meters behind their leader along its
+// route: one route, so the group keeps to it at every level and arrives when its leader does.
+//
+//   schedule #id name { days = 1 entries = [ { day = 0 at = "06:00" do = "work" place = @scenario_x } ] }
+//   placement ... { schedule = @name speed = 1.4 }          (npc; a Route row is made for it)
+//   placement ... { escort = @leader gap = 4.0 }            (a kinematic prop or npc)
+
+use std::{arena, list, alloc, math as libm}
+
+namespace game {
+    enum Activity: u8 { work, eat, sleep, travel, rest }
+
+    // One entry: from `start` ticks into the schedule's cycle, `activity` at `place` (a scenario
+    // point, a settlement or a landmark).
+    // `due`: the timetable's arrival there, ticks into the cycle (NO_DUE: none), what the log
+    // compares a traveller's arrival with.
+    struct ScheduleEntry { start: u64, activity: Activity, place: data::Id, due: u64 }
+
+    const NO_DUE: u64 = 0xFFFFFFFFFFFFFFFF
+
+    // `cycle`: the schedule repeats every `days` days (ticks); entries sorted by start.
+    struct ScheduleDef { id: data::Id, cycle: u64, entries: []ScheduleEntry }
+
+    // A scenario point (content/world/scenario.rec; engine/nav/README.md, Scenario points).
+    struct ScenarioDef { id: data::Id, pos: world::Pos, facing: f32, actions: u32 }
+
+    // A road record's pace: its travel time is its length / speed times this (1: a good road).
+    struct RoadDef { id: data::Id, pace: f32 }
+
+    // A schedule event this tick, for the log (transient: World.schedule_events).
+    enum ScheduleEventKind: u8 { set_off, arrived }
+    struct ScheduleEvent { id: data::Id, kind: ScheduleEventKind, entry: i32, place: data::Id, meters: f32, due: u64 }
+
+    fn find_activity { name: []u8 } -> ?Activity {
+        if name == "work" { return Activity::work }
+        if name == "eat" { return Activity::eat }
+        if name == "sleep" { return Activity::sleep }
+        if name == "travel" { return Activity::travel }
+        if name == "rest" { return Activity::rest }
+        return null
+    }
+
+    fn name_activity { activity: Activity } -> []u8 {
+        return match activity { work => "work", eat => "eat", sleep => "sleep", travel => "travel", rest => "rest" }
+    }
+
+    fn find_scenario_def { defs: Defs, id: data::Id } -> ?ScenarioDef {
+        let at = find_ref{ defs, id, table = DefTable::scenario } ifnull { return null }
+        return defs.scenarios.items[at]
+    }
+
+    fn find_schedule_def { defs: Defs, id: data::Id } -> ?ScheduleDef {
+        let at = find_ref{ defs, id, table = DefTable::schedule } ifnull { return null }
+        return defs.schedules.items[at]
+    }
+
+    fn find_road_pace { defs: Defs, id: data::Id } -> f32 {
+        let at = find_ref{ defs, id, table = DefTable::road } ifnull { return 1.0 }
+        return defs.roads.items[at].pace
+    }
+
+    fn find_location_def { defs: Defs, id: data::Id } -> ?LocationDef {
+        let at = find_ref{ defs, id, table = DefTable::location } ifnull { return null }
+        return defs.locations.items[at]
+    }
+
+    // A place's position (z 0: the ground decides), or null: a scenario point's `pos`, a
+    // settlement's or landmark's `center`.
+    fn find_place_pos { defs: Defs, id: data::Id } -> ?world::Pos {
+        if find_scenario_def{ defs, id } is some{ value = s } { return flatten_pos{ p = s.pos } }
+        if find_location_def{ defs, id } is some{ value = l } { return flatten_pos{ p = l.center } }
+        return null
+    }
+
+    fn flatten_pos { p: world::Pos } -> world::Pos {
+        let q = world::normalize_pos{ p }
+        return world::Pos{ cx = q.cx, cy = q.cy, x = q.x, y = q.y, z = 0.0 }
+    }
+
+    // ---- reading
+
+    fn read_scenario_def { rec: data::Record } -> !ScenarioDef {
+        let pos = world::normalize_pos{ p = try data::get_pos{ rec, field = "pos" } }
+        let facing = try data::get_f32_or{ rec, field = "facing", default = 0.0 }
+        let mut actions: u32 = 0
+        if data::has_field{ rec, field = "actions" } {
+            for v in try data::get_list{ rec, field = "actions" } {
+                let name = data::unpack_string{ v } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "actions", what = "a list of action names" } }
+                let bit = nav::find_action{ name } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "actions", what = "lean, sit, warm_hands or sell" } }
+                actions = actions | bit
+            }
+        }
+        return ScenarioDef{ id = rec.id, pos, facing, actions }
+    }
+
+    fn read_schedule_def { rec: data::Record, heap: *mut arena::Arena } -> !ScheduleDef {
+        let days = try data::get_int_or{ rec, field = "days", default = 1 }
+        if days < 1 or days > 28 { return bad_field{ id = rec.id, name = rec.name, field = "days", what = "the cycle in days, 1 to 28" } }
+        let cycle = @as(u64, days) * GAME_DAY
+        let items = try data::get_list{ rec, field = "entries" }
+        let what = "a list of at least one { day at do place } block: day within the cycle, at \"HH:MM\", do work, eat, sleep, travel or rest, place a scenario point, settlement or landmark; no two at one time"
+        if items.len == 0 { return bad_field{ id = rec.id, name = rec.name, field = "entries", what } }
+        let entries = try alloc::make(ScheduleEntry, arena::Arena){ realloc = arena::alloc, heap, count = items.len }
+        for v at i in items {
+            let b = data::unpack_block{ owner = rec, field = "entries", v } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "entries", what } }
+            let day = try data::get_int_or{ rec = b, field = "day", default = 0 }
+            let at = parse_time_of_day{ text = try data::get_string{ rec = b, field = "at" } } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "entries", what } }
+            let activity = find_activity{ name = try data::get_string{ rec = b, field = "do" } } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "entries", what } }
+            if day < 0 or day >= days { return bad_field{ id = rec.id, name = rec.name, field = "entries", what } }
+            let mut due = NO_DUE
+            if data::has_field{ rec = b, field = "due" } {
+                let d = parse_time_of_day{ text = try data::get_string{ rec = b, field = "due" } } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "entries", what = "due \"HH:MM\": the timetable's arrival" } }
+                // The same day as the entry, or the next when the time is earlier.
+                due = @as(u64, day) * GAME_DAY + d
+                if d < at { due = due + GAME_DAY }
+            }
+            entries[i] = ScheduleEntry{ start = @as(u64, day) * GAME_DAY + at, activity, place = try data::get_id{ rec = b, field = "place" }, due }
+        }
+        // Sorted by start (insertion: a handful), no two at one time.
+        for i in 1..entries.len {
+            let mut k = i
+            while k > 0 and entries[k - 1].start > entries[k].start {
+                let e = entries[k]
+                entries[k] = entries[k - 1]
+                entries[k - 1] = e
+                k = k - 1
+            }
+        }
+        for i in 1..entries.len { if entries[i].start == entries[i - 1].start { return bad_field{ id = rec.id, name = rec.name, field = "entries", what } } }
+        return ScheduleDef{ id = rec.id, cycle, entries }
+    }
+
+    // Every schedule's places resolve (after every record is read).
+    fn check_schedule_places { defs: Defs } -> ! {
+        for s in list::items{ list = defs.schedules } {
+            for e in s.entries {
+                if find_place_pos{ defs, id = e.place } == null {
+                    return bad_field{ id = s.id, name = "schedule", field = "entries", what = "every place a scenario, settlement or landmark record" }
+                }
+            }
+        }
+    }
+
+    // ---- the entry in force
+
+    struct EntryAt { index: i32, start: u64 }      // start: the game tick it began
+
+    fn find_entry_at { def: ScheduleDef, game: u64 } -> EntryAt {
+        let into = game % def.cycle
+        let base = game - into
+        let n = def.entries.len
+        let mut k: usize = n
+        while k > 0 and def.entries[k - 1].start > into { k = k - 1 }
+        if k == 0 {
+            // Before the first entry of this cycle: the last of the previous cycle.
+            let last = def.entries[n - 1].start
+            let start = if base >= def.cycle - last { base - (def.cycle - last) } else { 0 }
+            return EntryAt{ index = @as(i32, n - 1), start }
+        }
+        return EntryAt{ index = @as(i32, k - 1), start = base + def.entries[k - 1].start }
+    }
+
+    // ---- the tick
+
+    // The schedules (the file's header). Runs every tick, before the movers.
+    fn run_schedules { mut world: World } -> ! {
+        list::clear{ list = &world.schedule_events }
+        let game = find_game_tick{ world }
+        let tick = find_tick{ world }
+        let n = data::view_ids{ table = world.now.schedules }.len
+        for i in 0..n {
+            let id = data::view_ids{ table = world.now.schedules }[i]
+            if data::has_row{ table = world.now.dormant, id } { continue }
+            let sc = data::view_rows{ table = world.now.schedules }[i]
+            let def = find_schedule_def{ defs = world.defs, id = sc.schedule } ifnull { continue }
+            let at = find_entry_at{ def, game }
+            if at.index != sc.entry or at.start != sc.since {
+                try start_entry{ &world, id, def, at }
+                continue
+            }
+            if sc.state != ScheduleState::travel { continue }
+            let r = data::get_row{ table = world.now.routes, id } ifnull { continue }
+            let path = find_actor_route_def{ world, id, r } ifnull { continue }
+            let due = find_arrival_tick{ def = path, r }
+            if tick < due { continue }
+            // There: the route frozen at its end, the state stay.
+            if data::find_row{ table = world.now.routes, id } is some{ value = rr } {
+                let end = find_route_state{ def = path, r = rr.*, ticks = @as(i64, due) - @as(i64, rr.tick) }
+                rr.* = end
+                rr.done = true
+                rr.tick = due
+            }
+            if data::find_row{ table = world.now.schedules, id } is some{ value = s } { s.state = ScheduleState::stay }
+            let e = def.entries[@as(usize, at.index)]
+            try list::push{ list = &world.schedule_events, item = ScheduleEvent{ id, kind = ScheduleEventKind::arrived, entry = at.index, place = e.place, meters = 0.0, due } }
+        }
+    }
+
+    // Entry `at` begins for `id`: escorts parked where they stand, a Route planned from where the
+    // person is at the entry's start to its place.
+    fn start_entry { mut world: World, id: data::Id, def: ScheduleDef, at: EntryAt } -> ! {
+        let e = def.entries[@as(usize, at.index)]
+        let to = find_place_pos{ defs = world.defs, id = e.place } ifnull { return }
+        let speed = (data::get_row{ table = world.now.routes, id } ifnull Route{ path = data::NONE, .. }).speed
+        // Where the person is at the entry's start, and the Route's tick then.
+        let mut from = to
+        let mut tick: u64 = 0
+        let mut late: u64 = 0
+        if find_clock_tick{ world, game = at.start } is some{ value = t } {
+            tick = t
+            from = find_actor_place{ world, id, tick = t } ifnull { to }
+        } else {
+            // Before the session began: from the previous entry's place, `late` ticks along.
+            let n = def.entries.len
+            let prev = def.entries[(@as(usize, at.index) + n - 1) % n]
+            from = find_place_pos{ defs = world.defs, id = prev.place } ifnull { to }
+            late = world.defs.start_tick - at.start
+        }
+        // The escorts park where they are on the old route.
+        for eid at k in data::view_ids{ table = world.now.escorts } {
+            let es = data::view_rows{ table = world.now.escorts }[k]
+            if es.leader != id { continue }
+            let p = find_actor_place{ world, id = eid, tick } ifnull { continue }
+            if data::find_row{ table = world.now.escorts, id = eid } is some{ value = row } { row.parked = p }
+        }
+        let planned = try plan_path{ &world, from = flatten_pos{ p = from }, to }
+        let path = view_planned{ p = planned }
+        let mut r = Route{ path = data::NONE, speed, tick, from = flatten_pos{ p = from }, to, .. }
+        if late > 0 { r = find_route_state{ def = path, r, ticks = @as(i64, late) } }
+        r.tick = tick
+        let due = find_arrival_tick{ def = path, r }
+        try store_path{ &world, id, path = planned }
+        try data::put_row{ table = &world.now.routes, id, row = r }
+        try data::put_row{ table = &world.now.schedules, id, row = Schedule{ schedule = def.id, entry = at.index, since = at.start, state = ScheduleState::travel } }
+        try list::push{ list = &world.schedule_events, item = ScheduleEvent{ id, kind = ScheduleEventKind::set_off, entry = at.index, place = e.place, meters = measure_path{ def = path }, due } }
+    }
+
+    // The tick at which a route reaches its end (a loop: never).
+    fn find_arrival_tick { def: RouteDef, r: Route } -> u64 {
+        if def.closed { return 0xFFFFFFFFFFFFFFFF }
+        if r.done { return r.tick }
+        let mut left: f64 = 0.0
+        for k in @as(usize, @max(r.leg, 0))..def.lengths.len { left = left + @as(f64, def.lengths[k]) }
+        left = left - @as(f64, r.along)
+        if left <= 0.0 { return r.tick }
+        return r.tick + @as(u64, libm::ceil{ x = left * 60.0 / @as(f64, r.speed) })
+    }
+
+    // A path's length in meters (its effort lengths: each leg's meters times its pace).
+    fn measure_path { def: RouteDef } -> f32 {
+        let mut s: f32 = 0.0
+        for l in def.lengths { s = s + l }
+        return s
+    }
+
+    // ---- escorts
+
+    // Where escort `e` is at tick `tick`: its leader's route `gap` effort meters back, or on the
+    // straight line from where it parked to the route's start while the leader is within `gap` of it.
+    fn find_escort_pose { world: World, e: Escort, tick: u64 } -> ?RoutePose {
+        let r = data::get_row{ table = world.now.routes, id = e.leader } ifnull { return null }
+        let def = find_actor_route_def{ world, id = e.leader, r } ifnull { return null }
+        let s = find_route_state{ def, r, ticks = @as(i64, tick) - @as(i64, r.tick) }
+        let mut done: f64 = @as(f64, s.along)
+        for k in 0..@as(usize, @max(s.leg, 0)) { done = done + @as(f64, def.lengths[k]) }
+        let gap = @as(f64, @max(e.gap, 0.01))
+        if done >= gap {
+            let mut start = Route{ path = r.path, speed = 1.0, .. }
+            start = find_route_state{ def, r = start, ticks = @as(i64, (done - gap) * 60.0) }
+            let back = find_route_state{ def, r = start, ticks = 0 }
+            return RoutePose{ pos = find_route_point{ def, leg = back.leg, along = back.along }, rot = find_route_facing{ def, leg = back.leg } }
+        }
+        let first = find_route_point{ def, leg = 0, along = 0.0 }
+        let u = @as(f32, done / gap)
+        let d = world::delta_pos{ a = first, b = e.parked }
+        let p = world::offset_pos{ p = flatten_pos{ p = e.parked }, d = math::Vec3{ x = d.x * u, y = d.y * u, z = 0.0 } }
+        let rot = if d.x * d.x + d.y * d.y > 0.0001 {
+            math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = libm::atan2f{ y = d.y, x = d.x } }
+        } else { find_route_facing{ def, leg = 0 } }
+        return RoutePose{ pos = flatten_pos{ p }, rot }
+    }
+}
+
+namespace game {
+    // An escort (a wagon, a mule) pitched to the ground under its ends: its first collision
+    // shape's length along +X, the ground sampled under front and back (on the road at every
+    // level; the centre is on the ground already). Anything else keeps `rot`.
+    fn tilt_escort { world: World, id: data::Id, pos: world::Pos, rot: math::Quat, ground: &fn{ pos: world::Pos } -> world::GroundSample } -> math::Quat {
+        if not data::has_row{ table = world.now.escorts, id } { return rot }
+        let col = find_actor_collision{ world, id } ifnull { return rot }
+        if col.shapes.len == 0 { return rot }
+        let half = 0.5 * col.shapes[0].size.x
+        let f = math::quat::rotate{ q = rot, v = math::Vec3{ x = half, y = 0.0, z = 0.0 } }
+        let zf = ground{ pos = world::offset_pos{ p = pos, d = math::Vec3{ x = f.x, y = f.y, z = 0.0 } } }.z
+        let zb = ground{ pos = world::offset_pos{ p = pos, d = math::Vec3{ x = -f.x, y = -f.y, z = 0.0 } } }.z
+        let pitch = libm::atan2f{ y = zb - zf, x = 2.0 * half }
+        return math::quat::mul{ a = rot, b = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 }, angle = pitch } }
+    }
+}

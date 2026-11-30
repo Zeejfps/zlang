@@ -125,6 +125,8 @@ namespace app {
         trace: utf8::Builder(heap::Heap),
         trace_file: ?fs::File,
         levels: LevelStats,
+        // Navigation's tiles and graphs (navigation.ctx).
+        navs: NavData,
     }
 
     // What new_sync takes besides the world.
@@ -156,6 +158,7 @@ namespace app {
             trace = utf8::builder(heap::Heap){ realloc = heap::alloc, heap },
             trace_file = null,
             levels = LevelStats{ .. },
+            navs = new_nav_data{ heap },
         }
         if config.trace_path is some{ value = path } {
             make_parent_dirs{ &s.fs, path }
@@ -186,6 +189,7 @@ namespace app {
         flush_trace{ &sync, all = true } iferr {}
         if sync.trace_file is some{ value = f } { _ = fs::close{ &sync.fs, file = f } }
         sync.trace_file = null
+        close_nav_data{ &sync }
         let closed = terrain::close_store{ &sync.land }
         free_lists{ &sync }
         return closed
@@ -406,6 +410,7 @@ namespace app {
         try apply_teleports{ &sync, &world }
         try follow_player{ &sync, &world, tick }
         try update_ring{ &io, &sync, world, tick }
+        try update_nav_ring{ &sync, &world }
     }
 
     // The rest: bodies to the levels, moves, one step, write-back (the file's header).
@@ -423,7 +428,8 @@ namespace app {
             let target = data::view_rows{ table = world.now.kinematics }[i].target
             let shape = find_first_shape{ world, id } ifnull { continue }
             let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
-            let rot = game::find_actor_facing{ world, id } ifnull t.rot
+            let facing = game::find_actor_facing{ world, id } ifnull t.rot
+            let rot = game::tilt_escort{ world, id, pos = target, rot = facing, ground = sample_collision_ground{ sync.land, _ } }
             let pose = find_body_pose{ t = game::Transform{ pos = target, rot }, shape }
             let level = (data::get_row{ table = world.now.levels, id } ifnull game::Level{ level = game::SimLevel::full }).level
             if level == game::SimLevel::coarse {

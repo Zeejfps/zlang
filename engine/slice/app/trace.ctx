@@ -26,6 +26,8 @@ namespace app {
         shifts: usize,
         // Print the events (false: watch silently).
         on: bool,
+        // Scheduled travellers' last sites (living.ctx).
+        passes: list::List(SitePass, heap::Heap),
     }
 
     fn new_trace { heap: *mut heap::Heap } -> Trace {
@@ -34,6 +36,7 @@ namespace app {
             dormant = list::new(data::Id){ realloc = heap::alloc, heap },
             discovered = list::new(data::Id){ realloc = heap::alloc, heap },
             arrived = list::new(data::Id){ realloc = heap::alloc, heap },
+            passes = list::new(SitePass){ realloc = heap::alloc, heap },
             held = list::new(Held){ realloc = heap::alloc, heap },
             occupant = game::Occupant{ interior = data::NONE, trigger = data::NONE, territory = data::NONE },
             talk = null,
@@ -49,6 +52,7 @@ namespace app {
         list::free{ list = &trace.discovered }
         list::free{ list = &trace.arrived }
         list::free{ list = &trace.held }
+        list::free{ list = &trace.passes }
     }
 
     // One fixed tick: logic; the physics requests, origin and ring; the levels (game/levels.ctx)
@@ -154,6 +158,12 @@ namespace app {
             for c in list::items{ list = world.level_changes } {
                 _ = @fmt(&io, "tick {}: level {} {} {} -> {}\n", tick, c.id, find_name{ world, id = c.id }, game::name_sim_level{ sim_level = c.from }, game::name_sim_level{ sim_level = c.to })
             }
+        }
+        // Schedules (living.ctx).
+        if on {
+            print_schedule_events{ &io, world, tick }
+            try print_site_passes{ &io, world, passes = &trace.passes, tick }
+            print_living_contacts{ &io, world, tick }
         }
         // Discoveries.
         for id at i in data::view_ids{ table = world.now.discovered } {

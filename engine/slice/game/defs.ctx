@@ -174,7 +174,7 @@ namespace game {
 
     struct MessageDef { id: data::Id, text: []u8 }
 
-    enum DefTable: u8 { entity, mesh, collision, dialogue, quest, wake, bark, volume, message, material, terrain_layer, route, location }
+    enum DefTable: u8 { entity, mesh, collision, dialogue, quest, wake, bark, volume, message, material, terrain_layer, route, location, scenario, schedule, road }
 
     struct DefRef { table: DefTable, at: u32 }
 
@@ -192,6 +192,10 @@ namespace game {
         terrain_layers: list::List(TerrainLayerDef, arena::Arena),
         routes: list::List(RouteDef, arena::Arena),
         locations: list::List(LocationDef, arena::Arena),
+        scenarios: list::List(ScenarioDef, arena::Arena),      // schedules.ctx
+        schedules: list::List(ScheduleDef, arena::Arena),
+        roads: list::List(RoadDef, arena::Arena),
+        start_tick: u64,                                       // the session's `start` (time.ctx)
         by_id: map::Map(data::Id, DefRef, arena::Arena),
         player: PlayerDef,
         world_title: []u8,
@@ -264,6 +268,10 @@ namespace game {
             terrain_layers = list::new(TerrainLayerDef){ realloc = arena::alloc, heap },
             routes = list::new(RouteDef){ realloc = arena::alloc, heap },
             locations = list::new(LocationDef){ realloc = arena::alloc, heap },
+            scenarios = list::new(ScenarioDef){ realloc = arena::alloc, heap },
+            schedules = list::new(ScheduleDef){ realloc = arena::alloc, heap },
+            roads = list::new(RoadDef){ realloc = arena::alloc, heap },
+            start_tick = 0,
             by_id = map::make(data::Id, DefRef){ realloc = arena::alloc, heap },
             player = make_default_player_def{},
             world_title = "",
@@ -330,6 +338,21 @@ namespace game {
                 try list::push{ list = &defs.terrain_layers, item = def }
             } else if rec.kind == "worldspace" {
                 defs.world_title = try data::get_string_or{ rec, field = "title", default = rec.name }
+            } else if rec.kind == "session" {
+                defs.start_tick = try read_start_tick{ rec }
+            } else if rec.kind == "scenario" {
+                let def = try read_scenario_def{ rec }
+                try add_ref{ &defs, id = rec.id, table = DefTable::scenario, at = defs.scenarios.len }
+                try list::push{ list = &defs.scenarios, item = def }
+            } else if rec.kind == "schedule" {
+                let def = try read_schedule_def{ rec, heap }
+                try add_ref{ &defs, id = rec.id, table = DefTable::schedule, at = defs.schedules.len }
+                try list::push{ list = &defs.schedules, item = def }
+            } else if rec.kind == "road" {
+                let pace = try data::get_f32_or{ rec, field = "pace", default = 1.0 }
+                if not (pace >= 0.1 and pace <= 10.0) { return bad_field{ id = rec.id, name = rec.name, field = "pace", what = "a factor on the road's travel time, 0.1 to 10" } }
+                try add_ref{ &defs, id = rec.id, table = DefTable::road, at = defs.roads.len }
+                try list::push{ list = &defs.roads, item = RoadDef{ id = rec.id, pace } }
             } else if rec.kind == "route" {
                 let def = try read_route_def{ rec, heap }
                 try add_ref{ &defs, id = rec.id, table = DefTable::route, at = defs.routes.len }
@@ -345,6 +368,7 @@ namespace game {
                 try list::push{ list = &defs.locations, item = def }
             }
         }
+        try check_schedule_places{ defs }
         return defs
     }
 
