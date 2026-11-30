@@ -20,9 +20,9 @@
 // Every piece is a node with a stable path and its text (README.md, Paths). Three kinds of piece
 // are buttons the pointer presses (`ui::press`, answered from the last frame's regions): the
 // dialogue's choices, the hint's "Tab items" and the inventory's "Tab"; what they did comes back
-// as `Actions`. Body text over the world (the clock, the hint's labels) is drawn twice, a dark copy
-// a unit down and right under it: it is a coverage face, and a distance field's soft shadow is
-// drawn by a field face only (README.md, Look).
+// as `Actions`. Body text over the world (the clock, the hint's labels) is coverage, sharpest
+// small; its soft shadow is drawn under it by the same face as a distance field (`add_world_text`),
+// since an effect is a field face's only (README.md, Look).
 
 use std::{slice, math as libm}
 
@@ -50,7 +50,7 @@ namespace gui {
     const BANNER_ROOM: f32 = 8.0            // the banner's room past its title, each side, beyond the pad
     const BANNER_LABEL_TOP: f32 = 18.0      // the label's line box, down from the banner's top
     const BANNER_TITLE_TOP: f32 = 25.0      // the title's
-    const SHADOW: f32 = 1.0                 // a shadow's offset (down; the twice-drawn one also right)
+    const SHADOW: f32 = 1.0                 // a soft shadow's offset, down
     const SHADOW_BLUR: f32 = 0.9            // the soft shadow's blur
     const QUEST_WIDTH: f32 = 300.0
     const DIALOGUE_WIDTH: f32 = 860.0       // at most; less on a narrow screen
@@ -93,7 +93,6 @@ namespace gui {
     const KEY_INK: ui::Color = ui::Color{ r = 43, g = 29, b = 18, a = 255 }        // #2B1D12, a key cap's letters
     const CHOICE_TEXT: ui::Color = ui::Color{ r = 226, g = 218, b = 203, a = 255 } // a choice not under the pointer
     const SHADOW_INK: ui::Color = ui::Color{ r = 11, g = 8, b = 6, a = 255 }       // #0B0806
-    const SHADE: ui::Color = ui::Color{ r = 11, g = 8, b = 6, a = 217 }            // #0B0806 at 85 %: the twice-drawn shadow
     const WHITE: ui::Color = ui::Color{ r = 255, g = 255, b = 255, a = 255 }
 
     // `c` with its alpha times `k` (0 to 1).
@@ -190,12 +189,17 @@ namespace gui {
         ui::end{ &ui, scope = el }
     }
 
-    // Text drawn straight over the world: a dark copy SHADOW units down and right, then the text.
-    fn add_world_text { mut ui: ui::Ui, text: []u8, style: ui::TextStyle } {
+    // Text drawn straight over the world (STYLE.md, Effects): first its soft shadow, the same text
+    // in `shadow` (the text's face, with its features, as a distance field: shaped and measured as
+    // the coverage face is, so the two register) with a clear fill and the shadow as its glow, at
+    // the text's place; then the text, crisp, in its own coverage face.
+    fn add_world_text { mut ui: ui::Ui, text: []u8, style: ui::TextStyle, shadow: ui::Font } {
         let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ .. } }
         let mut dark = style
-        dark.color = fade{ c = SHADE, k = @as(f32, (style.color ifnull TEXT).a) / 255.0 }
-        let under = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ x = SHADOW, y = SHADOW, .. }, .. } }
+        dark.font = shadow
+        dark.color = ui::Color{ a = 0, .. }
+        dark.effect = make_shadow{ strength = @as(f32, (style.color ifnull TEXT).a) / 255.0 }
+        let under = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ .. }, .. } }
         ui::add_text{ &ui, text, style = dark, box = ui::Box{ .. } }
         ui::end{ &ui, scope = under }
         ui::add_text{ &ui, text, style, box = ui::Box{ .. } }
@@ -230,7 +234,7 @@ namespace gui {
         if clock.len > 0 {
             let id = ui::make_id{ ui, name = "clock" }
             let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ .. } }
-            add_world_text{ &ui, text = clock, style = ui::TextStyle{ font = faces.figures, size = SMALL, color = SUBLINE, .. } }
+            add_world_text{ &ui, text = clock, style = ui::TextStyle{ font = faces.figures, size = SMALL, color = SUBLINE, .. }, shadow = faces.shadow_figures }
             ui::end{ &ui, scope = el }
             ui::describe_text{ &ui, id, role = ui::Role::label, label = "clock", value = 0.0, flags = 0, text = clock }
         }
@@ -492,7 +496,7 @@ namespace gui {
             add_key_cap{ &ui, faces, art, key = HINT_CAPS[i], id = ui::NO_ID }
             // Nudged down as the cap's letters are, so the label sits on their line.
             let label = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ top = KEY_NUDGE, .. }, .. } }
-            add_world_text{ &ui, text = HINT_LABELS[i], style = ui::TextStyle{ font = faces.body, size = HINT_SIZE, color = TEXT, .. } }
+            add_world_text{ &ui, text = HINT_LABELS[i], style = ui::TextStyle{ font = faces.body, size = HINT_SIZE, color = TEXT, .. }, shadow = faces.shadow }
             ui::end{ &ui, scope = label }
             ui::end{ &ui, scope = pair }
             if button { ui::describe_text{ &ui, id = pair_id, role = ui::Role::button, label = "inventory", value = 0.0, flags, text = "Tab items" } }

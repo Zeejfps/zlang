@@ -39,8 +39,10 @@ namespace gui {
     // (`field`: the title face as a distance field), key caps (`keys`: the bold face with lining
     // figures, OpenType `lnum`: STYLE.md, Type; Alegreya's default figures are old-style), and the
     // clock (`figures`: the body face with lining figures of one width, `lnum` and `tnum`, so
-    // "06:00" reads as a clock and its line keeps its width as the minutes turn).
-    struct Faces { body: ui::Font, bold: ui::Font, title: ui::Font, field: ui::Font, keys: ui::Font, figures: ui::Font }
+    // "06:00" reads as a clock and its line keeps its width as the minutes turn). Under body text on
+    // the world its soft shadow is drawn by the body face as a distance field: `shadow`, and
+    // `shadow_figures` with the clock's features, so each registers with the text it is under.
+    struct Faces { body: ui::Font, bold: ui::Font, title: ui::Font, field: ui::Font, keys: ui::Font, figures: ui::Font, shadow: ui::Font, shadow_figures: ui::Font }
 
     // One frame's CPU cost: building (widgets, layout, emit: begin_frame to end_frame) and staging,
     // in nanoseconds, and what it came to.
@@ -99,7 +101,7 @@ namespace gui {
     fn make { mut fonts: ui_fonts::Fonts, mut fs: Fs, content: []u8, mut mem: Mem } -> !*mut Screen {
         let pages = mem::reserve{ &mem, size = ROOM } ifnull { return no_room }
         let mut heap = arena::new{ buf = pages }
-        let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ faces = 4, sizes = 64, .. } }
+        let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ faces = 5, sizes = 64, .. } }
         let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{
             elements = 1024, text = 65536, cmds = 4096, clips = 32, hits = 256, states = 256, nodes = 256, fonts = 8, scopes = 64, layers = 8, lines = 512, ..
         } }
@@ -114,6 +116,9 @@ namespace gui {
         let title = try add_face{ &lib, &gui, path = TITLE_FONT }
         let field_face = try ui_fonts::add_sdf_face_file{ &lib, path = TITLE_FONT, index = 0, sdf = ui_fonts::SdfOpts{ .. } }
         let field = ui_fonts::make_font{ &lib, ui = &gui, face = field_face } ifnull { return ui_fonts::closed }
+        let shadow_face = try ui_fonts::add_sdf_face_file{ &lib, path = BODY_FONT, index = 0, sdf = ui_fonts::SdfOpts{ .. } }
+        let shadow = ui_fonts::make_font{ &lib, ui = &gui, face = shadow_face } ifnull { return ui_fonts::closed }
+        let shadow_figures = ui_fonts::make_font_with{ &lib, ui = &gui, face = shadow_face, features = tabular[..] } ifnull { return ui_fonts::closed }
         gui.theme.font = body
         let art = try read_art{ &fs, content, heap = &heap }
         let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{
@@ -121,7 +126,7 @@ namespace gui {
             atlas_width = 1024, atlas_height = 512, atlas_max_height = 2048, glyph_cache = 2048, ..
         } }
         let screen = try alloc::new(Screen, arena::Arena){ realloc = arena::alloc, &heap, value = Screen{
-            ui = gui, lib, staged, faces = Faces{ body, bold, title, field, keys, figures }, art, pages, time = 0.0, last = Sample{ .. }, unclean = 0,
+            ui = gui, lib, staged, faces = Faces{ body, bold, title, field, keys, figures, shadow, shadow_figures }, art, pages, time = 0.0, last = Sample{ .. }, unclean = 0,
             place = [0; 64], place_len = 0, place_since = -1000.0,
         } }
         // The provider points at the library where it now lives.

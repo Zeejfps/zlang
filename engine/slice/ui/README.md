@@ -118,10 +118,10 @@ A picture's outer texels are its soft shadow: the visible band is inside the ele
 | toast (centred 202 down) | `toast` | body 17, wrapped at 60 % of the width, centred |
 | quest complete (centred 150 down) | `banner`, at its picture's own height (80) | "QUEST COMPLETE" (label) under the top rule, the quest's title (field, 30, outline 1 unit #0B0806 at 92 %, amber glow #F0B65C 0.15 x size at 20 %) |
 | prompt (centred 54 under the centre) | `toast` | the key on a `keycap`, the action (body 17) |
-| controls hint (bottom, 20 up) | none: on the world | each key on a `keycap` ("W A S D", "Shift", "Space", ...), its label (body 13) beside it, 18 between items |
+| controls hint (bottom, 20 up) | none: on the world | each key on a `keycap` ("W A S D", "Shift", "Space", ...), its label (body 13, soft shadow) beside it, 18 between items |
 | key caps | `keycap` | bold 13 with lining figures (`Faces.keys`), #2B1D12, centred on the face (not the lip) by the ink of capitals and figures, within a pixel at 1080 and 1440 lines; never taller than the picture, wider for a longer name |
 | crosshair | `crosshair_dot`, and on a target the four `reticle_*` 11 units out | each at its own size, tinted white idle, accent on a target |
-| location, clock (top left) | none: on the world | the location (field, 19, title colour, soft shadow), the clock (body 14 with lining figures of one width, `Faces.figures`, #DED4C2) |
+| location, clock (top left) | none: on the world | the location (field, 19, title colour, soft shadow), the clock (body 14 with lining figures of one width, `Faces.figures`, #DED4C2, soft shadow) |
 | notice ("Click to play") | `toast` | field, 24 |
 
 Colours are STYLE.md's palette (sRGB bytes, straight alpha): text #F2EADB, dim #B9AE9A, accent
@@ -140,8 +140,14 @@ caps "QUEST" and "QUEST COMPLETE", sharpest that small) and as a distance field
 (sharpest at small sizes). Effects (`TextStyle.effect`), only on field text: the soft shadow
 (#0B0806, a glow of radius 0.9 units moved 1 unit down; strength 1 on the world, 0.6 for titles in a
 panel) and the banner's outline and glow. The clock and the hint's labels, body text on the world,
-keep the twice-drawn shadow (a copy in #0B0806 at 85 % a unit down and right): an effect needs a
-field face. The location title was looked at both ways at 1080 lines (twice-drawn coverage, and the
+stay coverage (sharpest at 13 to 14 units) and get the soft shadow from a distance-field copy of
+the body face drawn under them (`Faces.shadow`, and `Faces.shadow_figures` with the clock's
+features: `AlegreyaSans-Medium.ttf` added again by `add_sdf_face_file`), its fill clear, the shadow
+its glow; shaped and measured as the coverage face is, it registers with the text: measured at
+1080 lines, 0 px across and 0.3 to 0.5 px lower (the coverage glyphs are hinted onto the grid),
+under a blur of 1.35 px. The field reaches 16 x size / 64 px (5 px at 13 units, 1080 lines), the
+shadow's offset and blur need 2.9. Drawn all in the field face instead, the letters are softer;
+the pair is kept. The location title was looked at both ways at 1080 lines (twice-drawn coverage, and the
 field with the soft shadow): both read over sky and cliff; the field's is kept, as STYLE.md asks.
 
 ### Motion
