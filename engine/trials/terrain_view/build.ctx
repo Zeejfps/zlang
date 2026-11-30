@@ -18,6 +18,8 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "../../platform" }
     build::add_sources{ &b, exe, dir = "../../vk" }
     build::add_sources{ &b, exe, dir = "../../render" }
+    build::add_sources{ &b, exe, dir = "../../../ui/core" }    // render::Frame.ui is ui/'s staged draw list: ui/core and ui/stage (std alone)
+    build::add_sources{ &b, exe, dir = "../../../ui/stage" }
     build::add_sources{ &b, exe, dir = "../../render_vk" }
     build::add_sources{ &b, exe, dir = "../../meshopt" }
     build::lib_path{ &b, exe, path = "../../third_party/meshoptimizer-0.24/build" }

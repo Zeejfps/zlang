@@ -175,6 +175,8 @@ namespace rvk {
         try plan_uploads{ &b, slot = b.frame_index }
         try activate_ready_groups{ &b }
         apply_texture_views{ &b, slot = b.frame_index }
+        // The UI's buffers and atlas texels (ui.ctx), here where the frame will be submitted.
+        try prepare_ui{ &b, slot = b.frame_index, staged = frame.ui }
         b.static_count = @as(u32, b.vis.stream.spaces[SPACE_STATIC_ROWS].top)
 
         // The tables.
@@ -238,6 +240,13 @@ namespace rvk {
             let t = begin_pass_time{ &b, cmd, name = "hud" }
             record_hud{ &b, cmd, slot, vertex_count = hud_vertices }
             end_pass_time{ &b, cmd, scope = t }
+        }
+        if frame.ui is some{ value = staged } {
+            if b.slots[b.frame_index].ui.drawn {
+                let t = begin_pass_time{ &b, cmd, name = "ui" }
+                record_ui{ &b, cmd, slot = b.frame_index, staged }
+                end_pass_time{ &b, cmd, scope = t }
+            }
         }
         let t_output = begin_pass_time{ &b, cmd, name = "output" }
         transition{

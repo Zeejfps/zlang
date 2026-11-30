@@ -1,0 +1,29 @@
+use std::{Build, build}
+
+// The UI backend's trial: ui/samples/gallery and the test scene (scene/) drawn by the engine's
+// renderer through render::Frame.ui (main.ctx says how to run it). The same scene on ui/'s
+// OpenGL backend, for its comparison, is ui_demo/gl. Needs FreeType and HarfBuzz (MSYS2's), as
+// ui/samples/demo_gl does.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "ui_demo", root = "." }
+    build::add_sources{ &b, exe, dir = "../../base" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
+    build::add_sources{ &b, exe, dir = "../../world" }
+    build::add_sources{ &b, exe, dir = "../../platform" }
+    build::add_sources{ &b, exe, dir = "../../vk" }
+    build::add_sources{ &b, exe, dir = "../../render" }
+    build::add_sources{ &b, exe, dir = "../../render_vk" }
+    build::add_sources{ &b, exe, dir = "../../meshopt" }
+    build::add_sources{ &b, exe, dir = "../../../ui/core" }
+    build::add_sources{ &b, exe, dir = "../../../ui/stage" }
+    build::add_sources{ &b, exe, dir = "../../../ui/widgets" }
+    build::add_sources{ &b, exe, dir = "../../../ui/fonts" }
+    build::add_sources{ &b, exe, dir = "../../../ui/samples/gallery" }
+    build::add_sources{ &b, exe, dir = "scene" }
+    build::lib_path{ &b, exe, path = "../../third_party/meshoptimizer-0.24/build" }
+    build::link{ &b, exe, lib = "meshopt" }
+    build::link{ &b, exe, lib = "freetype" }
+    build::link{ &b, exe, lib = "harfbuzz" }
+    build::optimize{ &b, exe, level = 2 }
+    build::trace_calls{ &b, exe, on = true }
+}

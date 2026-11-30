@@ -55,5 +55,8 @@ namespace render_contract {
         let find_mesh_bytes: fn{ r: render::Renderer, id: render::MeshId } -> u64 = render::find_mesh_bytes
         let find_texture_bytes: fn{ r: render::Renderer, id: render::TextureId } -> u64 = render::find_texture_bytes
         let read_memory: fn{ r: render::Renderer } -> render::MemoryStats = render::read_memory
+        let create_ui_image: fn{ mut r: render::Renderer, width: u32, height: u32, rgba: []u8, filter: render::UiFilter } -> !ui::Image = render::create_ui_image
+        let free_ui_image: fn{ mut r: render::Renderer, image: ui::Image } = render::free_ui_image
+        let read_ui_stats: fn{ r: render::Renderer } -> render::UiStats = render::read_ui_stats
     }
 }

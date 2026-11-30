@@ -1,0 +1,344 @@
+// The UI backend's trial (engine/render_vk/PIPELINE.md, UI pass): ui/samples/gallery's pages through
+// ui::Ui, ui_fonts and ui_stage, or the backend's test scene (scene/scene.ctx), drawn by the
+// engine's renderer as render::Frame.ui over an empty 3D frame. No game data, no physics.
+//
+//   kotor/tools/ctxc run engine/trials/ui_demo -- [--headless] [--page TITLE|scene] [--theme dark|light]
+//       [--scale S] [--size WxH] [--frames N] [--shot FILE] [--font PATH] [--variant N] [--times]
+//       [--no-ui] [--fault ui_no_barrier]
+//
+//   --page TITLE   a gallery page (Basic, Text, Windows, Data; default Basic), or `scene`
+//   --theme        the gallery's theme (default dark)
+//   --scale S      device pixels a logical unit (default 1)
+//   --size WxH     the surface in logical units (default 1040x720, ui/samples/demo_gl's): the
+//                  renderer's output is WxH times S pixels
+//   --frames N     frames to draw (headless default 2; in a window, until it is closed or Esc)
+//   --shot FILE    the last frame as a PNG (render::save_screenshot)
+//   --font PATH    the gallery's font (default C:/Windows/Fonts/segoeui.ttf, demo_gl's)
+//   --variant N    the scene's variant: 1, one line moved 6 pixels (a known-bad picture); 2, that
+//                  line moved on odd frames only (every frame's draw list differs from the last)
+//   --times        prints the `ui` pass's mean GPU milliseconds over the frames after the first 8
+//   --no-ui        stages the UI but draws the frames without it (Frame.ui null: a control)
+//   --fault NAME   render::Config.fault: ui_no_barrier (the validation layer must report it)
+//
+// Its pictures are compared with ui/samples/demo_gl's of the same page, theme and scale, and the
+// scene's with ui_demo/gl's (the same draw list on ui/'s OpenGL backend):
+// engine/slice/tests/ui/backend.sh. In a window the pointer moves and clicks reach the gallery.
+// It exits 0 when every frame was well formed (no shape dropped by the Ui, the draw list, staging
+// or the renderer's UI pass), 1 otherwise or on a failure, 2 for bad arguments, 3 when the
+// validation layer (ENGINE_VALIDATE=1) reported an error.
+
+use std::{Args, Fs, Io, Mem, alloc, arena, io, mem, slice}
+
+const USAGE: []u8 = "ui_demo [--headless] [--page TITLE|scene] [--theme dark|light] [--scale S] [--size WxH] [--frames N] [--shot FILE] [--font PATH] [--variant N] [--times] [--no-ui] [--fault ui_no_barrier]"
+const STEP_DT: f32 = 0.0166667                  // a frame's time: a 60th of a second, as demo_gl's headless frames
+const DEFAULT_FONT: []u8 = "C:/Windows/Fonts/segoeui.ttf"
+const TIMED_AFTER: u32 = 8                      // --times leaves out the first frames (pipelines and uploads warming)
+
+struct Options {
+    headless: bool = false,
+    page: []u8 = "Basic",
+    dark: bool = true,
+    scale: f32 = 1.0,
+    width: f32 = 1040.0,
+    height: f32 = 720.0,
+    frames: i32 = -1,
+    shot: ?[]u8 = null,
+    font: []u8 = DEFAULT_FONT,
+    variant: u32 = 0,
+    times: bool = false,
+    no_ui: bool = false,
+    fault: render::Fault = render::Fault::none,
+}
+
+// A whole number of up to 9 digits; null for anything else.
+fn parse_int { s: []u8 } -> ?i32 {
+    if s.len == 0 or s.len > 9 { return null }
+    let mut n: i32 = 0
+    for c in s {
+        if c < '0' or c > '9' { return null }
+        n = n * 10 + @as(i32, c - '0')
+    }
+    return n
+}
+
+// A decimal like `1.5`; null for anything else.
+fn parse_decimal { s: []u8 } -> ?f32 {
+    let mut whole: f32 = 0.0
+    let mut scale: f32 = 0.0
+    let mut digits: u32 = 0
+    for c in s {
+        if c == '.' and scale == 0.0 {
+            scale = 1.0
+        } else if c >= '0' and c <= '9' and digits < 9 {
+            whole = whole * 10.0 + @as(f32, c - '0')
+            if scale > 0.0 { scale = scale * 10.0 }
+            digits = digits + 1
+        } else {
+            return null
+        }
+    }
+    if digits == 0 { return null }
+    return if scale > 0.0 { whole / scale } else { whole }
+}
+
+fn parse_options { mut io: Io, args: Args } -> ?Options {
+    let mut o = Options{ .. }
+    let mut i: usize = 0
+    while i < args.len {
+        let a = args[i]
+        if slice::eq_bytes{ a, b = "--headless" } {
+            o.headless = true
+            i = i + 1
+            continue
+        }
+        if slice::eq_bytes{ a, b = "--times" } {
+            o.times = true
+            i = i + 1
+            continue
+        }
+        if slice::eq_bytes{ a, b = "--no-ui" } {
+            o.no_ui = true
+            i = i + 1
+            continue
+        }
+        if i + 1 >= args.len {
+            io::eprintln_fmt{ &io, text = @fmt("ui_demo: {} needs a value or is not an option", a) }
+            return null
+        }
+        let v = args[i + 1]
+        i = i + 2
+        if slice::eq_bytes{ a, b = "--page" } {
+            o.page = v
+        } else if slice::eq_bytes{ a, b = "--theme" } {
+            if slice::eq_bytes{ a = v, b = "light" } { o.dark = false } else if slice::eq_bytes{ a = v, b = "dark" } { o.dark = true } else { return null }
+        } else if slice::eq_bytes{ a, b = "--scale" } {
+            let s = parse_decimal{ s = v } ifnull { return null }
+            if not (s > 0.0) or s > 8.0 { return null }
+            o.scale = s
+        } else if slice::eq_bytes{ a, b = "--size" } {
+            let mut x: usize = 0
+            while x < v.len and v[x] != 'x' { x = x + 1 }
+            if x >= v.len { return null }
+            let w = parse_int{ s = v[..x] } ifnull { return null }
+            let h = parse_int{ s = v[x + 1..] } ifnull { return null }
+            if w < 64 or h < 64 or w > 8192 or h > 8192 { return null }
+            o.width = @as(f32, w)
+            o.height = @as(f32, h)
+        } else if slice::eq_bytes{ a, b = "--frames" } {
+            let n = parse_int{ s = v } ifnull { return null }
+            if n < 1 { return null }
+            o.frames = n
+        } else if slice::eq_bytes{ a, b = "--shot" } {
+            o.shot = v
+        } else if slice::eq_bytes{ a, b = "--font" } {
+            o.font = v
+        } else if slice::eq_bytes{ a, b = "--variant" } {
+            let n = parse_int{ s = v } ifnull { return null }
+            o.variant = @as(u32, n)
+        } else if slice::eq_bytes{ a, b = "--fault" } {
+            if not slice::eq_bytes{ a = v, b = "ui_no_barrier" } { return null }
+            o.fault = render::Fault::ui_no_barrier
+        } else {
+            io::eprintln_fmt{ &io, text = @fmt("ui_demo: unknown option {}", a) }
+            return null
+        }
+    }
+    if o.headless and o.frames < 0 { o.frames = 2 }
+    return o
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: render::Gpu, mut fonts: ui_fonts::Fonts, args: Args } -> !i32 {
+    let opts = parse_options{ &io, args } ifnull {
+        io::eprintln_fmt{ &io, text = @fmt("usage: {}", USAGE) }
+        return 2
+    }
+    let buf = mem::pages{ &mem, size = 268435456 } ifnull { return alloc::out_of_memory }
+    let mut heap = arena::new{ buf }
+    let width = ui::round_pixels{ v = opts.width * opts.scale }
+    let height = ui::round_pixels{ v = opts.height * opts.scale }
+    // The 3D frame under the UI is empty: GI and TAA off (nothing to light or resolve).
+    let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
+        width = @as(u32, width), height = @as(u32, height), headless = opts.headless, title = "ui_demo",
+        gi = render::GiConfig{ on = false, .. }, aa = render::Aa::off, fault = opts.fault, ..
+    } }
+    io::print_fmt{ &io, text = @fmt("ui_demo: {} {}x{}{}\n", render::device_name{ r = &r }, r.width, r.height, if opts.headless { " headless" } else { "" }) }
+    let result = run{ &io, &fs, &sdl, &fonts, &r, &heap, opts }
+    render::destroy{ &r }
+    let v = render::count_validation_errors{ r }
+    if v.on { io::print_fmt{ &io, text = @fmt("validation: {} errors, {} warnings\n", v.errors, v.warnings) } }
+    let code = result iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("ui_demo: failed: {}\n", error) }
+        return 1
+    }
+    if v.errors > 0 { return 3 }
+    return code
+}
+
+// What the frames came to: frames drawn, frames not well formed (the Ui's or the list's drops and
+// problems), shapes staging dropped, draws the renderer's UI pass dropped; the `ui` pass's times.
+struct Tally { frames: u32 = 0, unclean: u32 = 0, staged_dropped: u32 = 0, pass_dropped: u32 = 0, totals: render::PassTotals = render::PassTotals{ .. } }
+
+// The images, the Staged, then the gallery's or the scene's frames, the shot and the summary.
+fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut fonts: ui_fonts::Fonts, mut r: render::Renderer, mut heap: arena::Arena, opts: Options } -> !i32 {
+    let picture_texels = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, ui_scene::PICTURE_WIDTH * ui_scene::PICTURE_HEIGHT * 4) }
+    ui_scene::fill_picture{ out = picture_texels }
+    let picture = try render::create_ui_image{ &r, width = ui_scene::PICTURE_WIDTH, height = ui_scene::PICTURE_HEIGHT, rgba = picture_texels, filter = render::UiFilter::linear }
+    let checker_texels = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, ui_scene::CHECKER_SIZE * ui_scene::CHECKER_SIZE * 4) }
+    ui_scene::fill_checker{ out = checker_texels }
+    let checker = try render::create_ui_image{ &r, width = ui_scene::CHECKER_SIZE, height = ui_scene::CHECKER_SIZE, rgba = checker_texels, filter = render::UiFilter::nearest }
+    let smooth = ui::Region{ image = picture, width = picture.width, height = picture.height, .. }
+    let sharp = ui::Region{ image = checker, width = checker.width, height = checker.height, .. }
+    let mut staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
+    let mut tally = Tally{ .. }
+    if slice::eq_bytes{ a = opts.page, b = "scene" } {
+        let mut list = try ui::draw::make{ realloc = arena::alloc, &heap, cmds = 1024, text = 64, clips = 16, fonts = 1 }
+        try run_scene{ &io, &sdl, &r, &staged, &list, &tally, opts, smooth, sharp }
+    } else {
+        let code = try run_gallery{ &io, &sdl, &fonts, &r, &heap, &staged, &tally, opts, picture = smooth }
+        if code != 0 { return code }
+    }
+    if let path = opts.shot {
+        try render::save_screenshot{ &r, &fs, path }
+        io::print_fmt{ &io, text = @fmt("ui_demo: wrote {} ({}x{})\n", path, r.width, r.height) }
+    }
+    render::free_ui_image{ &r, image = picture }
+    render::free_ui_image{ &r, image = checker }
+    let stats = render::read_ui_stats{ r }
+    io::print_fmt{ &io, text = @fmt("ui_demo: {} frames, {} not well formed, {} shapes dropped in staging, {} draws dropped by the renderer; last frame: {} draws, {} instances, {} bytes written ({} of atlas)\n",
+        tally.frames, tally.unclean, tally.staged_dropped, tally.pass_dropped, stats.draws, stats.instances, stats.upload_bytes, stats.atlas_bytes) }
+    if opts.times { print_times{ &io, totals = tally.totals } }
+    let ok = tally.unclean == 0 and tally.staged_dropped == 0 and tally.pass_dropped == 0
+    return if ok { 0 } else { 1 }
+}
+
+// The `ui` pass's and the frame's mean GPU time.
+fn print_times { mut io: Io, totals: render::PassTotals } {
+    let mut ui_ms = 0.0
+    let mut ui_frames: u32 = 0
+    let mut frame_ms = 0.0
+    for i in 0..totals.count {
+        if totals.names[i] == "ui" {
+            ui_ms = render::find_pass_average{ totals, i }
+            ui_frames = totals.counts[i]
+        }
+        if totals.names[i] == "frame" { frame_ms = render::find_pass_average{ totals, i } }
+    }
+    io::print_fmt{ &io, text = @fmt("ui_demo: ui pass {:.4} ms (mean of {} frames), frame {:.4} ms\n", ui_ms, ui_frames, frame_ms) }
+}
+
+// The 3D frame under the UI: no instances, lights or HUD items; the camera and sun as any.
+fn make_frame { staged: *ui_stage::Staged } -> render::Frame {
+    return render::Frame{
+        camera = render::Camera{ pos = world::make_pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 2.0 }, rot = render::look_rotation{ yaw = 0.0, pitch = 0.0 }, .. },
+        sun = render::Sun{ direction = math::Vec3{ x = 0.3, y = 0.2, z = 0.9 }, color = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }, .. },
+        fog = render::Fog{ color = render::Color{ r = 0.5, g = 0.5, b = 0.5, a = 1.0 }, .. },
+        instances = slice::empty(render::Instance){}, lights = slice::empty(render::PointLight){}, hud = slice::empty(render::HudItem){},
+        ui = staged, ..
+    }
+}
+
+// Draws the staged UI as one frame; counts what the frame's UI pass dropped and its times.
+fn draw_staged { mut r: render::Renderer, staged: *ui_stage::Staged, mut tally: Tally, no_ui: bool } -> ! {
+    let mut frame = make_frame{ staged }
+    if no_ui { frame.ui = null }
+    try render::draw_frame{ &r, frame }
+    tally.frames = tally.frames + 1
+    tally.pass_dropped = tally.pass_dropped + render::read_ui_stats{ r }.dropped
+    let times = render::read_pass_times{ &r }
+    if times.frame > @as(u64, TIMED_AFTER) { render::add_pass_times{ totals = &tally.totals, times } }
+}
+
+// Whether the window was closed or Esc pressed; the pointer's moves and buttons into `ui`, in
+// window pixels (the drawable's on this platform's default DPI handling).
+struct Pointer { x: i32 = -1, y: i32 = -1, buttons: u32 = 0 }
+
+fn pump_input { mut sdl: sdl::Sdl, mut input: plat::Input, mut pointer: Pointer, ui: ?*mut ui::Ui } -> bool {
+    plat::pump_events{ &sdl, &input }
+    if input.quit or input.pressed[sdl::scan::ESCAPE] { return true }
+    let target = ui ifnull { return false }
+    let mut x: i32 = 0
+    let mut y: i32 = 0
+    let buttons = sdl::SDL_GetMouseState{ &sdl, x = &x, y = &y }
+    if x != pointer.x or y != pointer.y {
+        _ = ui::push_event{ ui = target, event = ui::Event::pointer_move{ x, y } }
+        pointer.x = x
+        pointer.y = y
+    }
+    // SDL's button masks: bit 0 left, 1 middle, 2 right; the Ui's buttons: 0 left, 1 right, 2 middle.
+    let ui_buttons: [3]u8 = [0, 2, 1]
+    for bit in 0..3 {
+        let mask = @as(u32, 1) << @as(u32, bit)
+        if (buttons & mask) != (pointer.buttons & mask) {
+            _ = ui::push_event{ ui = target, event = ui::Event::pointer_button{ button = ui_buttons[bit], down = (buttons & mask) != 0, clicks = 1 } }
+        }
+    }
+    pointer.buttons = buttons
+    return false
+}
+
+fn run_scene {
+    mut io: Io, mut sdl: sdl::Sdl, mut r: render::Renderer, mut staged: ui_stage::Staged, mut list: ui::DrawList, mut tally: Tally,
+    opts: Options, smooth: ui::Region, sharp: ui::Region,
+} -> ! {
+    let mut input: plat::Input
+    let mut pointer = Pointer{ .. }
+    while opts.frames < 0 or tally.frames < @as(u32, opts.frames) {
+        if not opts.headless and pump_input{ &sdl, &input, &pointer, ui = null } { break }
+        let size = render::output_size{ r }
+        let variant = if opts.variant == 2 { tally.frames % 2 } else { opts.variant }
+        ui_scene::build_scene{ &list, width = @as(i32, size.width), height = @as(i32, size.height), scale = opts.scale, smooth, sharp, variant }
+        if list.dropped != 0 { tally.unclean = tally.unclean + 1 }
+        ui_stage::stage{ out = &staged, list = &list, provider = null }
+        tally.staged_dropped = tally.staged_dropped + staged.dropped
+        try draw_staged{ &r, staged = &staged, &tally, no_ui = opts.no_ui }
+    }
+}
+
+fn run_gallery {
+    mut io: Io, mut sdl: sdl::Sdl, mut fonts: ui_fonts::Fonts, mut r: render::Renderer, mut heap: arena::Arena, mut staged: ui_stage::Staged, mut tally: Tally,
+    opts: Options, picture: ui::Region,
+} -> !i32 {
+    // The face is added from its file, which the font library maps (ui_fonts::add_face_file).
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    defer ui_fonts::close{ &lib }
+    let face = ui_fonts::add_face_file{ &lib, path = opts.font, index = 0 } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("ui_demo: no font at {}: {}\n", opts.font, error) }
+        return 1
+    }
+    let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
+    let text_font = ui_fonts::make_font{ &lib, ui = &gui, face } ifnull { return ui_fonts::closed }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    ui::set_provider{ ui = &gui, provider }
+    gui.theme.font = text_font
+    let mut g = gallery::make_gallery{ picture }
+    g.dark = opts.dark
+    g.page = gallery::find_page{ title = opts.page } ifnull {
+        io::print_fmt{ &io, text = @fmt("ui_demo: the gallery lists no page {}\n", opts.page) }
+        return 2
+    }
+    let mut input: plat::Input
+    let mut pointer = Pointer{ .. }
+    while opts.frames < 0 or tally.frames < @as(u32, opts.frames) {
+        if not opts.headless and pump_input{ &sdl, &input, &pointer, ui = &gui } { break }
+        let size = render::output_size{ r }
+        ui::begin_frame{ ui = &gui, frame = ui::FrameInfo{ width = @as(i32, size.width), height = @as(i32, size.height), scale = opts.scale, dt = STEP_DT } }
+        gallery::show_gallery{ ui = &gui, &g }
+        ui::end_frame{ ui = &gui }
+        g.stats = gui.stats
+        if gui.stats.dropped != 0 or gui.stats.problems != 0 or gui.draw.dropped != 0 {
+            tally.unclean = tally.unclean + 1
+            if tally.unclean == 1 { io::print_fmt{ &io, text = @fmt("ui_demo: frame {}: {} dropped, {} problems\n", gui.frame, gui.stats.dropped, gui.stats.problems) } }
+        }
+        _ = ui::take_requests{ ui = &gui }
+        ui_stage::stage{ out = &staged, list = &gui.draw, provider }
+        tally.staged_dropped = tally.staged_dropped + staged.dropped
+        try draw_staged{ &r, staged = &staged, &tally, no_ui = opts.no_ui }
+    }
+    let s = lib.stats
+    let refused = s.missing + s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated
+    if refused != 0 {
+        io::print_fmt{ &io, text = @fmt("ui_demo: the font library refused {} requests\n", refused) }
+        return 1
+    }
+    return 0
+}

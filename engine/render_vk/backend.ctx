@@ -7,6 +7,8 @@
 //             frame's linear picture in `hdr` (RGBA16F)
 //   post      tonemap: `hdr` -> `ldr` (RGBA8 UNORM, sRGB-encoded values)
 //   hud       HUD rects and text, alpha-blended over `ldr`; skipped without HUD items
+//   ui        ui/'s staged draw list (Frame.ui) over `ldr` (ui.ctx; PIPELINE.md, UI pass); skipped
+//             without one
 //   output    windowed: blit `ldr` into the swapchain image and present; headless: nothing,
 //             `ldr` stays for read_pixels
 // Every pass renders offscreen; only `output` touches the swapchain.
@@ -47,6 +49,7 @@ namespace rvk {
         hud: Buffer = Buffer{ .. },                // HudVertex[], 6 per quad
         set: u64 = 0,
         timer: PassClock = PassClock{ .. },        // this slot's frame's GPU timestamps (timing.ctx)
+        ui: UiSlot = UiSlot{ .. },                 // this slot's UI buffers and sets (ui.ctx)
     }
 
     struct Backend {
@@ -107,6 +110,7 @@ namespace rvk {
         material_count: u32,
         texture_count: u32,
         max_sway: f32,                             // the largest foliage sway of any material (m)
+        ui: UiPass,                                // the UI pass (ui.ctx)
     }
 
     // Opens the renderer: a window and swapchain unless headless, the device, the offscreen
@@ -159,6 +163,7 @@ namespace rvk {
             interval = 0.0, refresh = 0.0, frame_started = 0.0, frames_timed = 0, span_start = 0.0, span_frames = 0,
             timed_frames = 0, pass_times = [render::PassTime{ name = "", ms = 0.0 }; 32], pass_count = 0, pass_frame = 0,
             materials, material_slots, material_count = 1, texture_count = 1, max_sway = 0.0,
+            ui = UiPass{ images = slice::empty(UiImage){}, .. },
         }
         try setup{ &b, &fs, shader_dir = config.shader_dir }
         return b
@@ -213,6 +218,7 @@ namespace rvk {
         }
         try create_pass_clocks{ &b }
         try create_font{ &b }
+        try create_ui_pass{ &b, &fs, dir = shader_dir }
         try create_vis{ &b, &fs, dir = shader_dir }
         try create_targets{ &b }
     }
@@ -442,6 +448,7 @@ namespace rvk {
             vk::vkDestroySemaphore{ vk = &g, device = d.device, semaphore = s.acquired, allocator = null }
         }
         destroy_pass_clocks{ &b }
+        destroy_ui_pass{ &b }
         destroy_vis{ &b }
         vk::vkDestroyDescriptorPool{ vk = &g, device = d.device, pool = b.descriptor_pool, allocator = null }
         destroy_buffer{ vkc = &g, d, b = b.staging }
