@@ -29,9 +29,7 @@ namespace textures {
 
     // The texture data of `levels` in `format` (its levels' bytes as they are).
     fn view_texture { levels: Levels, format: render::TextureFormat } -> render::TextureData {
-        // A []mut u8 has a []u8's layout: the levels read as read-only slices.
-        let read = @slice(@cast(*[]u8, levels.data.ptr), levels.count)
-        return render::TextureData{ width = levels.size, height = levels.size, format, levels = read }
+        return render::TextureData{ width = levels.size, height = levels.size, format, levels = levels.data }
     }
 
     fn encode_srgb { x: f32 } -> u8 {

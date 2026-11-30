@@ -244,8 +244,7 @@ namespace game_tests {
             }
             start = end + 1
         }
-        let out = try list::take{ list = &b.bytes }
-        return out
+        return list::take{ list = &b.bytes }
     }
 
     #test

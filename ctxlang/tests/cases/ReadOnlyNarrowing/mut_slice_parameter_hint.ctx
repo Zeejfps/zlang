@@ -1,0 +1,12 @@
+// A `mut` field of `[]mut` type takes a `*mut` to the slice, so the callee may replace it.
+// Passed `&` of a place that isn't mutable, or the slice itself, the one error says so and
+// that a `[]mut` already lets the callee write the elements.
+
+fn fill { mut data: []mut u8 } { data[0] = 1 }
+
+fn main {} {
+    let mut a: [2]u8 = [0, 0]
+    let buf: []mut u8 = &a
+    fill{ data = &buf }  //~ error at 18: `data` is a `mut` parameter: the caller passes `&buf`, and `fill` may replace the slice. To write only its elements, drop `mut`: a `[]mut u8` already lets `fill` write them.
+    fill{ data = buf }  //~ error at 18: `data` is a `mut` parameter: the caller passes `&buf`, and `fill` may replace the slice. To write only its elements, drop `mut`: a `[]mut u8` already lets `fill` write them.
+}

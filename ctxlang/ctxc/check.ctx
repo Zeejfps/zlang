@@ -14283,7 +14283,8 @@ namespace check {
             res{ ok = u, errs = into } => {
                 match types::get{ s = c.ty, id = x } {
                     res{ ok = t, errs = from } => {
-                        if not types::unify{ s = &c.ty, a = t, b = u } { return Coercion::fail }
+                        // Its value may narrow (§11, Widening, rule 2) while its set widens.
+                        if not types::can_narrow{ s = &c.ty, from = t, to = u, outer_read_only = true } { return Coercion::fail }
                         // A generic set not yet inferred (§9) is the one expected.
                         if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = from } } is var{ n } and types::var_of{ s = c.ty, n }.kind == types::VarKind::any {
                             return if types::unify{ s = &c.ty, a = from, b = into } { Coercion::same } else { Coercion::fail }
@@ -14323,7 +14324,7 @@ namespace check {
                 match tx {
                     opt{ elem = ae } => {
                         if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = ae } } is ptr | slice and types::widens{ s = &c.ty, a = ae, b = ee } { return Coercion::same }
-                        return if types::unify{ s = &c.ty, a = x, b = y } { Coercion::same } else { Coercion::fail }
+                        return if types::can_narrow{ s = &c.ty, from = x, to = y, outer_read_only = true } { Coercion::same } else { Coercion::fail }
                     }
                     var{ n } => {
                         if types::var_of{ s = c.ty, n }.kind == types::VarKind::any {
@@ -14413,6 +14414,18 @@ namespace check {
     fn mismatch { mut c: Checker, a: Id, e: Id, mut b: utf8::Builder(Heap) } -> ! {
         let x = types::prune{ s = c.ty, t = a }
         let y = types::prune{ s = c.ty, t = e }
+        // Read-only narrowing's unsafe case (§11, Widening, rule 2).
+        if let h = find_hole{ &c, from = x, to = y } {
+            let kind: utf8::String = if h.pointer { utf8::from_literal{ "pointer" } } else { utf8::from_literal{ "slice" } }
+            try utf8::push_fmt{ &b, text = @fmt("`{}` can't become `{}`: the outer {} is still writable, so a read-only `{}` could be stored where writable code reads it. ", tstr{ c, t = x }.bytes, tstr{ c, t = y }.bytes, kind.bytes, tstr{ c, t = h.stored }.bytes) }
+            if h.levels == 1 {
+                return utf8::push_fmt{ &b, text = @fmt("Make the outer {} read-only too (`{}`).", kind.bytes, tstr{ c, t = h.fix }.bytes) }
+            }
+            if h.mixed {
+                return utf8::push_fmt{ &b, text = @fmt("Make the writable levels outside it read-only too (`{}`).", tstr{ c, t = h.fix }.bytes) }
+            }
+            return utf8::push_fmt{ &b, text = @fmt("Make the outer {}s read-only too (`{}`).", kind.bytes, tstr{ c, t = h.fix }.bytes) }
+        }
         if types::get{ s = c.ty, id = x } is func{ fields = af, bound = ab, external = ae, thread = at } {
             if types::get{ s = c.ty, id = y } is func{ fields = ef, bound = eb, external = ee, thread = et } {
                 if et and ab and not at {
@@ -14483,7 +14496,7 @@ namespace check {
             and (types::get{ s = c.ty, id = x } is func) == (types::get{ s = c.ty, id = y } is func)
         oks = oks and unbound
         if types::get{ s = c.ty, id = xr } is res{ ok = xo } {
-            if types::get{ s = c.ty, id = yr } is res{ ok = yo } { oks = oks and types::prune{ s = c.ty, t = xo } == types::prune{ s = c.ty, t = yo } }
+            if types::get{ s = c.ty, id = yr } is res{ ok = yo } { oks = oks and oks_narrow{ &c, f = x, xo, yo } }
         }
         // An error a generic set doesn't hold: it holds only its argument's.
         if oks and types::get{ s = c.ty, id = into } is param and types::get{ s = c.ty, id = from } is errs | eset {
@@ -14503,7 +14516,7 @@ namespace check {
         }
         if types::get{ s = c.ty, id = xr } is res{ ok = xo, errs = xe } {
             if types::get{ s = c.ty, id = yr } is res{ ok = yo, errs = ye } {
-                if types::prune{ s = c.ty, t = xo } == types::prune{ s = c.ty, t = yo } and xe != ye and not any_error{ c, t = ye } and unbound {
+                if oks_narrow{ &c, f = x, xo, yo } and xe != ye and not any_error{ c, t = ye } and unbound {
                     try utf8::push_fmt{ &b, text = @fmt("expected ") }
                     try write_type{ c, t = y, &b }
                     try utf8::push_fmt{ &b, text = @fmt(" failing with ") }
@@ -14524,6 +14537,69 @@ namespace check {
             try write_type{ c, t = y, &b }
             return utf8::push{ &b, s = utf8::from_literal{ ", x)" } }
         }
+    }
+
+    // Where read-only narrowing (§11, Widening, rule 2) fails only because a pointer or slice
+    // level of `to` stays writable outside a dropped `mut`: the innermost such level, `pointer`
+    // or a slice, `stored` the read-only type its elements are to be, which could be stored
+    // through it. `fix` is `to` with that level and every writable one outside it read-only
+    // (`levels` of them, `mixed` if pointers and slices both), which `from` narrows to.
+    struct Hole { pointer: bool, stored: Id, fix: Id, levels: u32, mixed: bool }
+
+    fn find_hole { mut c: Checker, from: Id, to: Id } -> ?Hole {
+        let x = types::prune{ s = c.ty, t = from }
+        let y = types::prune{ s = c.ty, t = to }
+        if x == y { return null }
+        let ty = types::get{ s = c.ty, id = y }
+        match types::get{ s = c.ty, id = x } {
+            ptr{ elem = ea, mutable = ma, c_string } => {
+                let ptr{ elem = eb, mutable = mb, c_string = cs } = ty else { return null }
+                if c_string or cs or (mb and not ma) { return null }
+                return hole_level{ &c, ea, eb, writable = mb, pointer = true }
+            }
+            slice{ elem = ea, mutable = ma } => {
+                let slice{ elem = eb, mutable = mb } = ty else { return null }
+                if mb and not ma { return null }
+                return hole_level{ &c, ea, eb, writable = mb, pointer = false }
+            }
+            opt{ elem = ea } => {
+                let opt{ elem = eb } = ty else { return null }
+                let h = find_hole{ &c, from = ea, to = eb } ifnull { return null }
+                return Hole{ pointer = h.pointer, stored = h.stored, fix = types::opt{ s = &c.ty, elem = h.fix }, levels = h.levels, mixed = h.mixed }
+            }
+            array{ n, elem = ea } => {
+                let array{ n = k, elem = eb } = ty else { return null }
+                if n != k { return null }
+                let h = find_hole{ &c, from = ea, to = eb } ifnull { return null }
+                return Hole{ pointer = h.pointer, stored = h.stored, fix = types::array{ s = &c.ty, n, elem = h.fix }, levels = h.levels, mixed = h.mixed }
+            }
+            res{ ok = ea } => {
+                let res{ ok = eb, errs } = ty else { return null }
+                let h = find_hole{ &c, from = ea, to = eb } ifnull { return null }
+                return Hole{ pointer = h.pointer, stored = h.stored, fix = types::res{ s = &c.ty, ok = h.fix, errs }, levels = h.levels, mixed = h.mixed }
+            }
+            else => { return null }
+        }
+    }
+
+    // find_hole at a pointer or slice level of `to`, writable or not, whose elements are ea in
+    // `from` and eb in `to`.
+    fn hole_level { mut c: Checker, ea: Id, eb: Id, writable: bool, pointer: bool } -> ?Hole {
+        let level = if pointer { types::ptr{ s = &c.ty, elem = eb, mutable = false } } else { types::slice{ s = &c.ty, elem = eb, mutable = false } }
+        if writable and types::prune{ s = c.ty, t = ea } != types::prune{ s = c.ty, t = eb } and types::can_narrow{ s = &c.ty, from = ea, to = eb, outer_read_only = true } {
+            return Hole{ pointer, stored = eb, fix = level, levels = 1, mixed = false }
+        }
+        let h = find_hole{ &c, from = ea, to = eb } ifnull { return null }
+        let fix = if pointer { types::ptr{ s = &c.ty, elem = h.fix, mutable = false } } else { types::slice{ s = &c.ty, elem = h.fix, mutable = false } }
+        if not writable { return Hole{ pointer = h.pointer, stored = h.stored, fix, levels = h.levels, mixed = h.mixed } }
+        return Hole{ pointer = h.pointer, stored = h.stored, fix, levels = h.levels + 1, mixed = h.mixed or h.pointer != pointer }
+    }
+
+    // Whether results of values xo and yo convert by their values: the same, or, for values
+    // and not function types f's results (§5), xo narrows to yo (§11, Widening, rule 2).
+    fn oks_narrow { mut c: Checker, f: Id, xo: Id, yo: Id } -> bool {
+        if types::prune{ s = c.ty, t = xo } == types::prune{ s = c.ty, t = yo } { return true }
+        return not (types::get{ s = c.ty, id = types::prune{ s = c.ty, t = f } } is func) and types::can_narrow{ s = &c.ty, from = xo, to = yo, outer_read_only = true }
     }
 
     // t's result if t is a function type, else t.
@@ -16080,13 +16156,16 @@ namespace check {
                                     fix_at{ &c, at = source::Span{ file = x.span.file, start = it.value.span.start, end = x.span.start }, text = "", msg = utf8::from_literal{ "pass the pointer as it is" } }
                                 }
                                 errorf{ &c, at = expr_at{ e = it.value }, msg = @fmt("`{}` is {} already, which is what `mut {}` takes: pass it as it is, without the `&`", p, a_type{ c, t = want }.bytes, f.name) }
-                            } else {
+                            } else if not mut_slice_hint{ &c, f, arg = at, place = x.*, given = it.value, callee = name.bytes, addr = true } {
                                 check_mutable{ &c, e = x.* }
                                 mut_arg{ &c, e = it.value, at, t = want }
                             }
                             handle_flow{ &c, x = x.* }
                         }
-                        else => { mut_arg{ &c, e = it.value, at = expr{ &c, e = it.value, exp = want }, t = want } }
+                        else => {
+                            let at = expr{ &c, e = it.value, exp = want }
+                            if not mut_slice_hint{ &c, f, arg = at, place = it.value, given = it.value, callee = name.bytes, addr = false } { mut_arg{ &c, e = it.value, at, t = want } }
+                        }
                     }
                 } else if call_decl != NONE and lent_fn{ c, d = call_decl, name = f.name } {
                     mark_tasky{ &c }
@@ -16314,6 +16393,24 @@ namespace check {
             try! list::push{ list = &out, item = k }
         }
         return list::items{ list = out }
+    }
+
+    // A `mut` field of `[]mut` type given what a caller that writes only the slice's elements
+    // passes: `&s` of a place that isn't mutable (addr), or the slice s itself. One error, which
+    // says what the `mut` is for; false, with nothing reported, for any other argument.
+    fn mut_slice_hint { mut c: Checker, f: types::Field, arg: Id, place: syntax::Expr, given: syntax::Expr, callee: []u8, addr: bool } -> bool {
+        let ft = types::prune{ s = c.ty, t = f.ty }
+        let slice{ mutable } = types::get{ s = c.ty, id = ft } else { return false }
+        if not mutable { return false }
+        let mut t = types::prune{ s = c.ty, t = arg }
+        if addr {
+            let ptr{ elem, mutable = pm } = types::get{ s = c.ty, id = t } else { return false }
+            if pm or place_mutable{ c, e = place } { return false }
+            t = elem
+        }
+        if not types::unify{ s = &c.ty, a = t, b = ft } { return false }
+        errorf{ &c, at = expr_at{ e = given }, msg = @fmt("`{}` is a `mut` parameter: the caller passes `&{}`, and `{}` may replace the slice. To write only its elements, drop `mut`: a `{}` already lets `{}` write them.", f.name, source_text{ c, span = place.span }, callee, tstr{ c, t = ft }.bytes, callee) }
+        return true
     }
 
     // A `mut` field's argument, of type at where t is wanted: the types match, or at points to a

@@ -89,8 +89,7 @@ namespace game {
     fn make_model_path { content_dir: []u8, model: []u8, heap: *mut arena::Arena } -> ![]u8 {
         let mut b = utf8::builder{ realloc = arena::alloc, heap }
         try utf8::push_fmt{ &b, text = @fmt("{}/models/{}", content_dir, model) }
-        let path: []u8 = try list::take{ list = &b.bytes }
-        return path
+        return list::take{ list = &b.bytes }
     }
 
     // Every mesh record's model is a file under `content_dir`/models (load_world calls this). The

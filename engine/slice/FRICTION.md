@@ -1182,14 +1182,14 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 ## 157. `[]mut []mut u8` doesn't convert to `[][]u8`
 - **Area:** ctxlang.
 - **What happened:** generated texture levels are owned as `[]mut []mut u8`; `render::TextureData.levels` is `[][]u8`, and the nested slice's mutability doesn't convert ("expected [][]u8").
-- **Fix or workaround:** `@slice(@cast(*[]u8, levels.data.ptr), levels.count)` in render_demo's textures.ctx (an unchecked cast for a read-only view).
+- **Fix or workaround:** `@slice(@cast(*[]u8, levels.data.ptr), levels.count)` in render_demo's textures.ctx (an unchecked cast for a read-only view). **Fixed** in ctxlang (read-only narrowing, spec §11, Widening, rule 2): a `mut` drops at any level while every level outside it is read-only, so `[]mut []mut u8` is a `[][]u8`; textures.ctx passes `levels.data` as it is.
 - **Suggested real fix:** let `[]mut []mut T` convert to `[][]T` (read-only all the way down is always safe).
 - Source: pipeline_materials.md 13.
 
 ## 158. `mut` on a `[]mut` parameter: 19 errors for one habit
 - **Area:** ctxlang.
 - **What happened:** helpers writing into a slice's elements were declared `mut data: []mut u8`; every call passing `&data` failed twice ("`data` is not a mutable place", "expected *mut []mut u8, got *[]mut u8").
-- **Fix or workaround:** drop the `mut`: a `[]mut u8` already lets the callee write the elements.
+- **Fix or workaround:** drop the `mut`: a `[]mut u8` already lets the callee write the elements. **Fixed** in ctxlang (the message): passing `&data` of a place that isn't mutable, or the slice itself, to a `mut` field of `[]mut` type is one error, "`data` is a `mut` parameter: the caller passes `&buf`, and `fill` may replace the slice. To write only its elements, drop `mut`: a `[]mut u8` already lets `fill` write them."
 - **Suggested real fix:** the error could say "a []mut slice's elements are writable without `mut`; `mut` is for replacing the slice".
 - Source: pipeline_materials.md 14.
 
@@ -1210,7 +1210,7 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 ## 161. `![]mut u8` doesn't narrow to `![]u8`
 - **Area:** ctxlang.
 - **What happened:** `fn make_model_path { ... } -> ![]u8 { ...; return list::take{ list = &b.bytes } }` is "expected ![]u8, got ![]mut u8": a plain `[]mut u8` converts to `[]u8`, wrapped in `!` it doesn't. Three places.
-- **Fix or workaround:** `let path: []u8 = try list::take{ ... }` then `return path`.
+- **Fix or workaround:** `let path: []u8 = try list::take{ ... }` then `return path`. **Fixed** in ctxlang (read-only narrowing, spec §11, Widening, rule 2): a `![]mut u8` is a `![]u8`, its set widening at once; looks.ctx and looks_test.ctx return `list::take{ ... }` directly.
 - **Suggested real fix:** apply the read-only narrowing of `T` to `!T` and `?T` results.
 - Source: pipeline_records.md 1.
 
@@ -2178,7 +2178,7 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 ## 299. `![]mut T` doesn't widen to `![]T`
 - **Area:** ctxlang.
 - **What happened:** `return list::take{ list = &b.bytes }` in a fn returning `![]u8` is "expected ![]u8, got ![]mut u8"; `let out = try list::take{ ... }` then `return out` compiles.
-- **Fix or workaround:** the `let` and `try` (save_test.ctx), as world.ctx already did.
+- **Fix or workaround:** the `let` and `try` (save_test.ctx), as world.ctx already did. **Fixed** in ctxlang (read-only narrowing, as 161): save_test.ctx and world.ctx return `list::take{ ... }` directly.
 - **Suggested real fix:** the same widening inside `!` and `?`.
 - Source: components.md 9.
 

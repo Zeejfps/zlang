@@ -1,0 +1,11 @@
+// Read-only narrowing (§11, Widening, rule 2): a generic instance is invariant, since the
+// checker can't see what a struct does with its type arguments.
+
+struct Table(T) { rows: []T }
+
+fn main {} {
+    let mut a: [2]u8 = [1, 2]
+    let mut rows: [1][]mut u8 = [&a]
+    let t = Table([]mut u8){ rows = &rows }
+    let u: Table([]u8) = t  //~ error at 26: expected Table([]u8), got Table([]mut u8)
+}

@@ -1,0 +1,10 @@
+// Read-only narrowing (§11, Widening, rule 2): a `?` is a value level, but one inside a
+// writable slice is written through it, so its inner `mut` stays.
+
+fn main {} {
+    let mut a: [2]u8 = [1, 2]
+    let s: []mut u8 = &a
+    let mut rows: [1]?[]mut u8 = [s]
+    let outer: []mut ?[]mut u8 = &rows
+    let view: []mut ?[]u8 = outer  //~ error at 29: `[]mut ?[]mut u8` can't become `[]mut ?[]u8`: the outer slice is still writable, so a read-only `?[]u8` could be stored where writable code reads it. Make the outer slice read-only too (`[]?[]u8`).
+}

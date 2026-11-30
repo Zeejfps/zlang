@@ -1,0 +1,9 @@
+// Read-only narrowing (§11, Widening, rule 2): the same rule for pointers. A `*mut *T` would
+// let a pointer to read-only memory be stored where a `*mut *mut T` reads it.
+
+fn main {} {
+    let mut x: u8 = 1
+    let mut p: *mut u8 = &x
+    let pp: *mut *mut u8 = &p
+    let q: *mut *u8 = pp  //~ error at 23: `*mut *mut u8` can't become `*mut *u8`: the outer pointer is still writable, so a read-only `*u8` could be stored where writable code reads it. Make the outer pointer read-only too (`**u8`).
+}

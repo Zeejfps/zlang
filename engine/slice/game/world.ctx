@@ -203,8 +203,7 @@ namespace game {
         data::name_changes{ delta = &d, authored = world.records }
         let mut b = utf8::builder{ realloc = arena::alloc, heap }
         try data::write_delta{ &b, delta = &d }
-        let text = try list::take{ list = &b.bytes }
-        return text
+        return list::take{ list = &b.bytes }
     }
 
     // Every table as text in `heap`: what dump_world writes.
@@ -213,8 +212,7 @@ namespace game {
         data::name_changes{ delta = &d, authored = world.records }
         let mut b = utf8::builder{ realloc = arena::alloc, heap }
         try data::write_delta{ &b, delta = &d }
-        let text = try list::take{ list = &b.bytes }
-        return text
+        return list::take{ list = &b.bytes }
     }
 
     fn count_lines { text: []u8 } -> usize {

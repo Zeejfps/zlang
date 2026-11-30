@@ -434,7 +434,7 @@ fn sum { a: []u8, b: []u8 } -> usize {
 3. An error value has an **error type**: a set of errors. `error` is the type of any error, and every error type converts to it. A set is written `error(A, B, ...)`, of errors and other sets (rule 14), and may be open (rule 15); `error()` is the empty set, of a result that never fails, as the put of a sink that records failure itself (§13, Formatting, rule 1); the others come from a function's result (rule 5) or from one error alone.
 4. `!T` is a T or an error. `!` alone is `!T` without a value: a function returning it returns nothing or fails. In such a function, `return` without a value and reaching the end of the body return its `ok`.
 5. A function's result `!T` fails with its **error set**, inferred: the errors its body returns, plus the sets of the calls whose errors it returns or passes up with `try`, repeated through recursion until no set grows. ctxc compiles the whole program, so every direct call has a body to infer from. `!T` written anywhere else, as a function type's result, a field or a local's type, may hold any error. A function, or a function type, may declare its set instead (rule 14).
-6. A T converts implicitly to `!T`, as its value (§11, Widening). An error, or a `!T`, converts to an error type, or a `!U` of the same `T`, that holds its errors: the result of the function being checked, whose set gains them, or any error. A set never takes another function's errors: `r = g{}` for a local `r` of `f{}`'s type is an error.
+6. A T converts implicitly to `!T`, as its value (§11, Widening). An error, or a `!T`, converts to an error type, or a `!U` of a `T` it narrows to (§11, Widening, rule 2), that holds its errors: the result of the function being checked, whose set gains them, or any error. A set never takes another function's errors: `r = g{}` for a local `r` of `f{}`'s type is an error.
 7. `try e`, for `e` of type `!T` in a function that returns `!U`: `e`'s value, or, if `e` is an error, `return e` (deferred bodies run first). The function's set gains `e`'s errors. It is a prefix operator, at the level of `not`, and its operand ends at the `}` of its first call: `try f{}.x` is `(try f{}).x`, the field of `f{}`'s value, and `try a.b{ ... }` tries the call of `a.b`. An operand without a call is the whole postfix expression, as `try r.x` is for a field `x` that is a `!T`; for a `!T` that a call's result holds, write `try (f{}.x)`, which the error says where `f{}` isn't a `!T`. `try` is an error in a `defer`, and as a statement its operand must be a call. `try! e` is `e`'s value, or, if `e` is an error, a panic, as `@panic` (§13), at the `try!` whose reason names the error without its payload: for an error the function can't handle, such as running out of memory where that is fatal. It needs no `!U` result, adds nothing to the function's set, and is allowed in a `defer`; as a statement its operand must be a call, as with `try`.
 8. `e iferr x`, for `e` of type `!T`, is `e`'s value if it isn't an error, and otherwise `x`, as `ifnull` is for `?T` (§8, Optional, rule 7): `x` is an expression, or a block that gives a value or leaves. `e iferr err{ error } { ... }` binds the error in the block, as `let ... else` does. For a bare `!` it has no value, and is a statement: `close{ &fs, file } iferr { return 1 }`. A discard's `x` may give no value, whatever `T` is (§11, rule 6): `_ = f{} iferr { log{} }`. A handler after a block's `}` takes the whole expression before it, so a `!?T` is taken apart in one expression, its error first: `let v = f{} iferr { return } ifnull { return }` (§11, Expressions, rule 7).
 9. A `match` on a `!T` has the arms `ok{ value }` (`ok` for a bare `!`) and `err{ error }`, where `error` has the `!T`'s error type. `let ok{ value } = e else err{ error } { ... }` takes one apart (§11, Let-else). The arms may instead list errors next to `ok`: then `ok` must be listed, and a last `err{ error }`, or `else`, takes the errors not listed. A `match` on an error lists errors, with `else` for the rest. An arm doesn't mix `ok` or `err` with errors.
@@ -1013,10 +1013,45 @@ A value of numeric type `A` converts implicitly to numeric type `B` when every v
 | `f32` | `f64` |
 
 1. Widening applies wherever an expression of type `B` is expected: a read-only call argument, a struct or union field, an assignment, a `let` with a type, a `return`, and the `T` of an implicit `T` to `?T` conversion. It also applies between the operands of a binary operator (rules 1 and 3 above), but not to a shift count.
-2. A `*mut T` converts implicitly to `*T`, a `[]mut T` to `[]T`, and a `?*mut T` or `?[]mut T` to `?*T` or `?[]T`, wherever rule 1 applies and between the operands of `==` and `!=`.
+2. **Read-only narrowing.** A `mut` may be dropped at any level of a type, provided every level outside it is read-only after the conversion: `*mut T` converts implicitly to `*T`, `[]mut T` to `[]T`, `![]mut T` to `![]T`, and `[]mut []mut T` to `[][]T` or `[][]mut T`. It applies wherever rule 1 applies, and between the operands of `==` and `!=`.
+   - The levels are pointers (`*`), slices (`[]`), optionals (`?`), results (`!`, the value side) and arrays by value (`[N]`). `?`, `!` and `[N]` are **value levels**: they hold values and can't be written through, so they count as read-only. A value level inside a writable level is written through that level.
+   - A level that stays writable outside a dropped `mut` is an error: a read-only value could be stored through it where writable code reads it, as C++'s `char**` to `const char**` would allow. So `[]mut ?[]mut T` doesn't become `[]mut ?[]T`, nor `[]mut [4][]mut T` `[]mut [4][]T`; `[4][]mut T` becomes `[4][]T`, as a copy.
+   <!-- context:
+   fn main {} {
+   ...
+   }
+   -->
+   ```ctx
+   let mut text: [5]u8 = "jello"
+   let mut rows: [1][]mut u8 = [&text]
+   let outer: []mut []mut u8 = &rows
+   let view: []mut []u8 = outer    // error: `[]mut []mut u8` can't become `[]mut []u8`: the outer slice is still writable, ...
+   view[0] = "hello"               // a read-only slice stored into a writable list
+   outer[0][0] = 'J'               // would write into the string literal
+   ```
+   - A result's errors convert by their own rule (§8, Errors, rule 6), and both may happen at once: a `!U` converts to a `!T` when `U` narrows to `T` and its errors fit.
+   - Generic instances, function types, structs, unions and distinct types don't narrow. `Table([]mut u8)` is no `Table([]u8)`: the checker can't see what a struct does with its type arguments. A function type's conversions are §5's alone: a fn returning `![]mut u8` is no fn type returning `![]u8`.
+   - It is free at runtime: both types have the same representation.
+
+   | From | To | | Why |
+   |---|---|---|---|
+   | `[]mut T` | `[]T` | yes | |
+   | `![]mut T` | `![]T` | yes | inside the result |
+   | `?[]mut []mut T` | `?[][]T` | yes | read-only at every level |
+   | `[]mut []mut T` | `[][]T` | yes | outer read-only: nothing can be stored |
+   | `[]mut []mut T` | `[][]mut T` | yes | outer read-only; inner stays writable |
+   | `*mut *mut T` | `**T` | yes | the same for pointers |
+   | `*mut []mut T` | `*[]T` | yes | outer read-only |
+   | `[4][]mut T` | `[4][]T` | yes | a copy: the array is a value level |
+   | `[]mut []mut T` | `[]mut []T` | no | outer writable |
+   | `[]mut ?[]mut T` | `[]mut ?[]T` | no | `?` inside a writable level |
+   | `[]mut [4][]mut T` | `[]mut [4][]T` | no | array inside a writable level |
+   | `*mut *mut T` | `*mut *T` | no | the same |
+   | `Table([]mut u8)` | `Table([]u8)` | no | generic instances are invariant |
+   | `fn -> ![]mut u8` | `fn -> ![]u8` | no | function types: §5's conversions only |
 3. Wherever rule 1 applies, a `*[N]T` converts implicitly to a `[]T`, and a `*mut [N]T` to a `[]mut T` or `[]T`: the slice of the whole array. An array value doesn't, but an array literal there is a view of its array (Literals, rule 4).
 4. Wherever rule 1 applies, a capability converts implicitly to one it includes (§15, rule 10).
-5. Nothing else converts implicitly, but a const's name (rule 7). In particular a distinct type (§12) converts to and from no other type, not even its base, and doesn't widen; integers don't widen to floats, `usize` doesn't widen to a signed type, `*T` doesn't convert to `*mut T` nor `[]T` to `[]mut T`, and `?A`, `*A` and `[N]A` don't convert to `?B`, `*B` and `[N]B`. A `mut` field's argument is a `*mut` pointer, so its type must match exactly, except that it may point to a capability that includes the field's (§15, rule 10).
+5. Nothing else converts implicitly, but a const's name (rule 7). In particular a distinct type (§12) converts to and from no other type, not even its base, and doesn't widen; integers don't widen to floats, `usize` doesn't widen to a signed type, `*T` doesn't convert to `*mut T` nor `[]T` to `[]mut T`, and `?A`, `*A` and `[N]A` don't convert to `?B`, `*B` and `[N]B`, except by read-only narrowing (rule 2). A `mut` field's argument is a `*mut` pointer, so its type must match exactly, except that it may point to a capability that includes the field's (§15, rule 10).
 6. `usize` is at least 32 and at most 64 bits wide on every target, which is what makes the `usize` rows lossless.
 7. **A const's name converts where its value fits.** The name of a const, with its path (`gl::LINEAR`), whose type is an integer type and whose value is folded (§14, rule 1), converts implicitly to another integer type where its value is a value of that type, as an integer literal of that value would: wherever rule 1 applies, as a `match` pattern (§8, Match on integers), and as one operand of a binary operator whose other operand has that type. So `tex_parameteri{ param = gl::LINEAR }` takes the `u32` const for an `i32` field, and `x == gl::LINEAR` compares it with an `i32`. Where the value doesn't fit, it is an error that gives the value: a `u32` const of 300 is no `u8`. The conversion is tried only where the types neither agree nor widen, so it changes no program that compiled without it. Only the name converts: not an expression of consts (`gl::A | gl::B` keeps their type; name it in a const), not a const whose value is computed by running code (§14), which isn't known while the bodies are checked, and not a local, a field or a call's result, whose values aren't known at all. Nor does a const of a distinct type or an enum convert, or any const convert to one (rule 5), or an integer const to a float type. Everywhere else the const has its own type: `let n = gl::LINEAR` is a `u32`.
 

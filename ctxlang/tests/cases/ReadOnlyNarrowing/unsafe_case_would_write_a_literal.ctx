@@ -1,0 +1,12 @@
+// Read-only narrowing (§11, Widening, rule 2), the negative control: if a `[]mut []mut u8`
+// became a `[]mut []u8`, a read-only slice stored through it would be read back writable, and
+// the last line would write into the string literal. It doesn't compile.
+
+fn main {} {
+    let mut a: [5]u8 = "jello"
+    let mut rows: [1][]mut u8 = [&a]
+    let outer: []mut []mut u8 = &rows
+    let view: []mut []u8 = outer  //~ error at 28: `[]mut []mut u8` can't become `[]mut []u8`: the outer slice is still writable, so a read-only `[]u8` could be stored where writable code reads it. Make the outer slice read-only too (`[][]u8`).
+    view[0] = "hello"
+    outer[0][0] = 'J'
+}

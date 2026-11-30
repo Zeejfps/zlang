@@ -1,7 +1,8 @@
 # Read-only narrowing at every level
 
 Status: **design**, not built. From the engine slice's friction log (`engine/slice/FRICTION.md`,
-entries 157, 158, 161, 299). Lands on `main`.
+entries 157, 158, 161, 299). Lands on `game_engine`, where the current compiler is (the `@fmt` and
+`use` work is there, not on `main`), with the engine cleanup in the same change.
 
 ## Why
 
@@ -60,11 +61,19 @@ writable code finds it. C++'s `char**` → `const char**` is the same hole.
 conversion.**
 
 - Levels are pointers (`*`), slices (`[]`), optionals (`?`) and results (`!`, the value side).
-- `?` and `!` hold one value and can't be written through, so they count as read-only levels.
+- `?`, `!` and arrays by value (`[N]`) are **value levels**: they hold values and can't be written
+  through, so they count as read-only. A value level inside a writable level is written through that
+  level, so `[]mut ?[]mut u8` → `[]mut ?[]u8` and `[]mut [4][]mut u8` → `[]mut [4][]u8` are the
+  unsafe case; `[4][]mut u8` → `[4][]u8` is a copy, and fine.
 - Error sets keep their own conversion (§8, Errors, rule 6); this rule touches only the value type.
+  Both may happen at once: a `!U` converts to a `!T` when `U` narrows to `T` and its errors fit, so
+  rule 6's "a `!U` of the same `T`" becomes "of a `T` it narrows to".
 - Generic instances stay invariant: `Table([]mut u8)` does not become `Table([]u8)`. The checker
   can't see what a struct does with its type arguments.
-- Arrays by value (`[N]T`) are values, not views: no change.
+- Function types are invariant here too: a fn returning `![]mut u8` is no fn type returning `![]u8`.
+  Their conversions are §5's alone (an error set that widens, a field taken read-only), each
+  written by a thunk; narrowing would be a second, separate set of rules for fn types.
+- Structs, unions and distinct types are nominal: no change.
 
 | From | To | | Why |
 |---|---|---|---|
@@ -75,15 +84,20 @@ conversion.**
 | `[]mut []mut T` | `[][]mut T` | **new** | outer read-only; inner stays writable |
 | `*mut *mut T` | `**T` | **new** | same rule for pointers |
 | `*mut []mut T` | `*[]T` | **new** | outer read-only |
+| `[4][]mut T` | `[4][]T` | **new** | a copy: the array is a value level |
 | `[]mut []mut T` | `[]mut []T` | **no** | outer writable: the unsafe case |
+| `[]mut ?[]mut T` | `[]mut ?[]T` | **no** | `?` inside a writable level |
+| `[]mut [4][]mut T` | `[]mut [4][]T` | **no** | array inside a writable level |
 | `*mut *mut T` | `*mut *T` | **no** | same |
 | `Table([]mut u8)` | `Table([]u8)` | **no** | generic instances are invariant |
+| `fn -> ![]mut u8` | `fn -> ![]u8` | **no** | function types: §5's conversions only |
 
 It applies wherever rule 2 applies today: read-only call arguments, struct and union fields,
 assignments, a `let` with a type, `return`, the `T` of an implicit `T` to `?T`, and between the
 operands of `==` and `!=`.
 
-Free at runtime: the same bytes and layout, only the type changes.
+Free at runtime: the same bytes and layout, only the type changes. (Lowering already erases `mut`
+from slice and pointer types, `lower::norm`, so both sides are one IR type.)
 
 ## Messages
 
@@ -98,10 +112,14 @@ Free at runtime: the same bytes and layout, only the type changes.
 
 1. **Spec:** rewrite §11 Widening, rule 2, as the rule above, with the unsafe example and the table.
    Rule 5's list ("`?A`, `*A` and `[N]A` don't convert to `?B`, `*B` and `[N]B`") gains "except by
-   read-only narrowing (rule 2)".
+   read-only narrowing (rule 2)". §8, Errors, rule 6: "of the same `T`" becomes "of a `T` it narrows
+   to". Literals, rule 4's "read-only view" text needs no change.
 2. **Checker:** one recursive function, `can_narrow{ from, to, outer_read_only }`. Rule 2's four
    special cases become calls to it. The unsafe case gets its own error.
-3. **The parameter hint:** at a call that passes a non-pointer to a `mut` field of slice type.
+3. **The parameter hint:** at a call whose argument for a `mut` field of `[]mut` type isn't a
+   `*mut` to one: a plain slice, or `&x` of a place that isn't mutable (the friction case: the caller
+   wrote `&data`, got "not a mutable place" and "expected *mut []mut u8, got *[]mut u8"). One error
+   with the hint, not two.
 4. **Interpreter and C backend:** no change expected (same representation); confirm with the tests.
 5. **Tests** (`tests/cases/`):
    - every "yes" row compiles and runs, in a call argument, a field, a `return` and a `let`;
@@ -109,6 +127,6 @@ Free at runtime: the same bytes and layout, only the type changes.
    - the parameter case gives the hint;
    - a negative control: the unsafe case, if it compiled, would write into a literal; the test
      pins that it doesn't compile.
-6. **Clean up the engine** (on `game_engine`, after `main` lands): remove the unchecked cast in
+6. **Clean up the engine** (same branch, same change): remove the unchecked cast in
    `engine/trials/render_demo/textures.ctx` and the `let`-then-`return` workarounds listed in case 1.
    Mark FRICTION 157, 161 and 299 fixed, and 158's message.

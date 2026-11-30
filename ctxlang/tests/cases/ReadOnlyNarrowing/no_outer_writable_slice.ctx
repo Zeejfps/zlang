@@ -1,0 +1,17 @@
+// Read-only narrowing (§11, Widening, rule 2): dropping an inner `mut` while the outer slice
+// stays writable is an error of its own, as an argument, in a `let`, and inside a result.
+
+fn keep { xss: []mut []u8 } { }
+
+fn give { xss: []mut []mut u8 } -> ![]mut []mut u8 { return xss }
+fn pass { xss: []mut []mut u8 } -> ![]mut []u8 {
+    return give{ xss }  //~ error at 16: `![]mut []mut u8` can't become `![]mut []u8`: the outer slice is still writable, so a read-only `[]u8` could be stored where writable code reads it. Make the outer slice read-only too (`![][]u8`).
+}
+
+fn main {} {
+    let mut a: [2]u8 = [1, 2]
+    let mut rows: [1][]mut u8 = [&a]
+    let outer: []mut []mut u8 = &rows
+    keep{ xss = outer }  //~ error at 17: `[]mut []mut u8` can't become `[]mut []u8`: the outer slice is still writable, so a read-only `[]u8` could be stored where writable code reads it. Make the outer slice read-only too (`[][]u8`).
+    let view: []mut []u8 = outer  //~ error at 28: `[]mut []mut u8` can't become `[]mut []u8`: the outer slice is still writable, so a read-only `[]u8` could be stored where writable code reads it. Make the outer slice read-only too (`[][]u8`).
+}

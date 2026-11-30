@@ -1,0 +1,149 @@
+// Read-only narrowing (§11, Widening, rule 2): a `mut` may be dropped at any level while every
+// level outside it is read-only after the conversion. Each "yes" row of the rule's table, as a
+// call argument, a struct field, a `return` and a `let`; the program runs the same in the
+// interpreter and compiled, since both sides of each conversion have one representation.
+
+use std::{Io, io}
+
+error empty
+
+fn sum { xs: []u8 } -> u32 {
+    let mut n: u32 = 0
+    for x in xs { n = n + x }
+    return n
+}
+
+fn sum_all { xss: [][]u8 } -> u32 {
+    let mut n: u32 = 0
+    for xs in xss { n = n + sum{ xs } }
+    return n
+}
+
+fn checked { s: []mut u8 } -> ![]mut u8 {
+    if s.len == 0 { return empty }
+    return s
+}
+
+// Row 1: `[]mut T` to `[]T`.
+struct R1 { xs: []u8 }
+fn arg1 { xs: []u8 } -> u32 { return sum{ xs } }
+fn ret1 { xs: []mut u8 } -> []u8 { return xs }
+
+// Row 2: `![]mut T` to `![]T`, its set kept or widened at once.
+struct R2 { r: ![]u8 }
+fn arg2 { r: ![]u8 } -> u32 {
+    let xs = r iferr { return 99 }
+    return sum{ xs }
+}
+fn ret2 { xs: []mut u8 } -> ![]u8 { return checked{ s = xs } }
+
+// Row 3: `?[]mut []mut T` to `?[][]T`.
+struct R3 { o: ?[][]u8 }
+fn arg3 { o: ?[][]u8 } -> u32 {
+    let xss = o ifnull { return 0 }
+    return sum_all{ xss }
+}
+fn ret3 { o: ?[]mut []mut u8 } -> ?[][]u8 { return o }
+
+// Row 4: `[]mut []mut T` to `[][]T`.
+struct R4 { xss: [][]u8 }
+fn arg4 { xss: [][]u8 } -> u32 { return sum_all{ xss } }
+fn ret4 { xss: []mut []mut u8 } -> [][]u8 { return xss }
+
+// Row 5: `[]mut []mut T` to `[][]mut T`: the inner slices stay writable.
+struct R5 { xss: [][]mut u8 }
+fn arg5 { xss: [][]mut u8 } { xss[0][0] = xss[0][0] + 1 }
+fn ret5 { xss: []mut []mut u8 } -> [][]mut u8 { return xss }
+
+// Row 6: `*mut *mut T` to `**T`.
+struct R6 { pp: **u8 }
+fn arg6 { pp: **u8 } -> u8 { return pp.*.* }
+fn ret6 { pp: *mut *mut u8 } -> **u8 { return pp }
+
+// Row 7: `*mut []mut T` to `*[]T`.
+struct R7 { p: *[]u8 }
+fn arg7 { p: *[]u8 } -> u32 { return sum{ xs = p.* } }
+fn ret7 { p: *mut []mut u8 } -> *[]u8 { return p }
+
+// Row 8: `[4][]mut T` to `[4][]T`: a copy of the array.
+struct R8 { a: [4][]u8 }
+fn arg8 { a: [4][]u8 } -> u32 { return sum{ xs = a[0] } + sum{ xs = a[3] } }
+fn ret8 { a: [4][]mut u8 } -> [4][]u8 { return a }
+
+fn main { mut io: Io } {
+    let mut buf: [3]u8 = [1, 2, 3]
+    let mut more: [2]u8 = [10, 20]
+    let b: []mut u8 = &buf
+    let m: []mut u8 = &more
+
+    // Row 1
+    let l1: []u8 = b
+    let r1 = R1{ xs = b }
+    io::println_u64{ &io, n = arg1{ xs = b } + sum{ xs = ret1{ xs = b } } + sum{ xs = l1 } + sum{ xs = r1.xs } }
+
+    // Row 2
+    let l2: ![]u8 = checked{ s = b }
+    let r2 = R2{ r = checked{ s = m } }
+    let none: []mut u8 = b[0..0]
+    io::println_u64{ &io, n = arg2{ r = checked{ s = b } } + arg2{ r = checked{ s = none } } }
+    io::println_u64{ &io, n = arg2{ r = ret2{ xs = m } } + arg2{ r = l2 } + arg2{ r = r2.r } }
+
+    // Row 3
+    let mut rows: [2][]mut u8 = [b, m]
+    let all: []mut []mut u8 = &rows
+    let o: ?[]mut []mut u8 = all
+    let l3: ?[][]u8 = o
+    let r3 = R3{ o }
+    io::println_u64{ &io, n = arg3{ o } + arg3{ o = ret3{ o } } + arg3{ o = l3 } + arg3{ o = r3.o } }
+
+    // Row 4, as a `?[][]T`'s value and in an assignment too
+    let l4: [][]u8 = all
+    let r4 = R4{ xss = all }
+    let v4: ?[][]u8 = all
+    let mut a4: [][]u8 = l4[0..0]
+    a4 = all
+    io::println_u64{ &io, n = arg4{ xss = all } + sum_all{ xss = ret4{ xss = all } } + sum_all{ xss = l4 } + sum_all{ xss = r4.xss } + arg3{ o = v4 } + sum_all{ xss = a4 } }
+
+    // Row 5: each write goes through to buf
+    let l5: [][]mut u8 = all
+    let r5 = R5{ xss = all }
+    arg5{ xss = all }
+    arg5{ xss = ret5{ xss = all } }
+    arg5{ xss = l5 }
+    arg5{ xss = r5.xss }
+    io::println_u64{ &io, n = buf[0] }
+
+    // Row 6, and the two pointers compared
+    let mut x: u8 = 7
+    let mut p: *mut u8 = &x
+    let pp: *mut *mut u8 = &p
+    let l6: **u8 = pp
+    let r6 = R6{ pp }
+    io::println_u64{ &io, n = arg6{ pp } + ret6{ pp }.*.* + l6.*.* + r6.pp.*.* }
+    io::println_bool{ &io, n = pp == l6 }
+
+    // Row 7
+    let mut s: []mut u8 = m
+    let ps: *mut []mut u8 = &s
+    let l7: *[]u8 = ps
+    let r7 = R7{ p = ps }
+    io::println_u64{ &io, n = arg7{ p = ps } + arg7{ p = ret7{ p = ps } } + arg7{ p = l7 } + arg7{ p = r7.p } }
+
+    // Row 8
+    let four: [4][]mut u8 = [b, m, b, m]
+    let l8: [4][]u8 = four
+    let r8 = R8{ a = four }
+    io::println_u64{ &io, n = arg8{ a = four } + arg8{ a = ret8{ a = four } } + arg8{ a = l8 } + arg8{ a = r8.a } }
+}
+
+//# stdout:
+//| 24
+//| 105
+//| 66
+//| 144
+//| 216
+//| 5
+//| 28
+//| true
+//| 120
+//| 160

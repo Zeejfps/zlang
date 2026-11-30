@@ -1,0 +1,10 @@
+// Read-only narrowing (§11, Widening, rule 2): function types don't narrow; their
+// conversions are §5's alone.
+
+error none
+
+fn give {} -> ![]mut u8 { return none }
+
+fn main {} {
+    let f: fn{} -> ![]u8 = give  //~ error at 28: expected fn{} -> ![]u8, got fn{} -> ![]mut u8
+}

@@ -1,0 +1,9 @@
+// Read-only narrowing (§11, Widening, rule 2): an array by value is a value level, but one
+// inside a writable slice is written through it, so its inner `mut` stays.
+
+fn main {} {
+    let mut a: [2]u8 = [1, 2]
+    let mut rows: [1][1][]mut u8 = [[&a]]
+    let outer: []mut [1][]mut u8 = &rows
+    let view: []mut [1][]u8 = outer  //~ error at 31: `[]mut [1][]mut u8` can't become `[]mut [1][]u8`: the outer slice is still writable, so a read-only `[1][]u8` could be stored where writable code reads it. Make the outer slice read-only too (`[][1][]u8`).
+}

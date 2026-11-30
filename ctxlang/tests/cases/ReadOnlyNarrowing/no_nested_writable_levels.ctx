@@ -1,0 +1,13 @@
+// Read-only narrowing (§11, Widening, rule 2): with several writable levels outside the dropped
+// `mut`, each must become read-only, and the error says so.
+
+fn main {} {
+    let mut a: [2]u8 = [1, 2]
+    let mut rows: [1][]mut u8 = [&a]
+    let mut table: [1][]mut []mut u8 = [&rows]
+    let all: []mut []mut []mut u8 = &table
+    let view: []mut []mut []u8 = all  //~ error at 34: `[]mut []mut []mut u8` can't become `[]mut []mut []u8`: the outer slice is still writable, so a read-only `[]u8` could be stored where writable code reads it. Make the outer slices read-only too (`[][][]u8`).
+    let mut p: []mut []mut u8 = &rows
+    let pp: *mut []mut []mut u8 = &p
+    let q: *mut []mut []u8 = pp  //~ error at 30: `*mut []mut []mut u8` can't become `*mut []mut []u8`: the outer slice is still writable, so a read-only `[]u8` could be stored where writable code reads it. Make the writable levels outside it read-only too (`*[][]u8`).
+}

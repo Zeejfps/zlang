@@ -629,19 +629,20 @@ namespace types {
     }
 
     // Does a convert implicitly to b (spec §11, Widening)? Only when every value of a is a
-    // value of b. `*mut T` converts to `*T`, `cstr` to `*u8` and `[]mut T` to `[]T`.
+    // value of b. `cstr` converts to `*u8`, and a `mut` drops by read-only narrowing
+    // (can_narrow).
     fn widens { mut s: Store, a: Id, b: Id } -> bool {
         let x = prune{ s, t = a }
         let y = prune{ s, t = b }
         match get{ s, id = x } {
-            ptr{ elem, mutable, c_string } => {
-                let ptr{ elem = e, mutable = m, c_string = cs } = get{ s, id = y } else { return false }
-                if cs { return false }
-                return (mutable and not m or c_string and not m) and unify{ &s, a = elem, b = e }
+            ptr{ elem, c_string } => {
+                if c_string {
+                    let ptr{ elem = e, mutable = m, c_string = cs } = get{ s, id = y } else { return false }
+                    return not cs and not m and unify{ &s, a = elem, b = e }
+                }
+                return x != y and can_narrow{ &s, from = x, to = y, outer_read_only = true }
             }
-            slice{ elem, mutable } => {
-                return get{ s, id = y } is slice{ elem = e, mutable = m } and mutable and not m and unify{ &s, a = elem, b = e }
-            }
+            slice | opt | array => { return x != y and can_narrow{ &s, from = x, to = y, outer_read_only = true } }
             else => {}
         }
         let pa = prim_of{ s, t = x }
@@ -656,6 +657,47 @@ namespace types {
         if pb == Prim::usize { return not signed{ p = pa } and bits{ p = pa } <= 32 }
         if signed{ p = pa } { return signed{ p = pb } and bits{ p = pb } > bits{ p = pa } }
         return bits{ p = pb } > bits{ p = pa }
+    }
+
+    // Whether a `from` is a `to` with `mut` dropped at some levels (spec §11, Widening, rule 2):
+    // each level dropped where every level outside it is read-only after the conversion,
+    // outer_read_only for the levels outside `from` itself (true for a value, which is a copy).
+    // Levels are pointers, slices, optionals, arrays by value and results' values; the last three
+    // are values, which can't be written through, so they pass outer_read_only on as it is.
+    // Below a level that stays writable nothing changes: a read-only value could be stored
+    // there where writable code reads it. A result's errors are the same; check::coerce
+    // converts a top-level result's set. Anything else is unify's: generic instances,
+    // functions, structs, unions and distinct types don't narrow.
+    fn can_narrow { mut s: Store, from: Id, to: Id, outer_read_only: bool } -> bool {
+        let x = prune{ s, t = from }
+        let y = prune{ s, t = to }
+        if x == y or x == ERROR or y == ERROR { return true }
+        let ty = get{ s, id = y }
+        match get{ s, id = x } {
+            ptr{ elem, mutable, c_string } => {
+                let ptr{ elem = e, mutable = m, c_string = cs } = ty else { return unify{ &s, a = x, b = y } }
+                if c_string or cs or (m and not mutable) or (not outer_read_only and m != mutable) { return false }
+                return can_narrow{ &s, from = elem, to = e, outer_read_only = outer_read_only and not m }
+            }
+            slice{ elem, mutable } => {
+                let slice{ elem = e, mutable = m } = ty else { return unify{ &s, a = x, b = y } }
+                if (m and not mutable) or (not outer_read_only and m != mutable) { return false }
+                return can_narrow{ &s, from = elem, to = e, outer_read_only = outer_read_only and not m }
+            }
+            opt{ elem } => {
+                let opt{ elem = e } = ty else { return unify{ &s, a = x, b = y } }
+                return can_narrow{ &s, from = elem, to = e, outer_read_only }
+            }
+            array{ n, elem } => {
+                let array{ n = k, elem = e } = ty else { return unify{ &s, a = x, b = y } }
+                return n == k and can_narrow{ &s, from = elem, to = e, outer_read_only }
+            }
+            res{ ok, errs } => {
+                let res{ ok = o, errs = es } = ty else { return unify{ &s, a = x, b = y } }
+                return (errs == es or unify{ &s, a = errs, b = es }) and can_narrow{ &s, from = ok, to = o, outer_read_only }
+            }
+            else => { return unify{ &s, a = x, b = y } }
+        }
     }
 
     // t without the distinct types around it: a distinct type's base, or its base's, down to a

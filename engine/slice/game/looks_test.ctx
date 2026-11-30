@@ -21,8 +21,7 @@ namespace game_tests {
     fn make_child_path { a: []u8, b: []u8, heap: *mut arena::Arena } -> ![]u8 {
         let mut s = utf8::builder{ realloc = arena::alloc, heap }
         try utf8::push_fmt{ b = &s, text = @fmt("{}/{}", a, b) }
-        let path: []u8 = try list::take{ list = &s.bytes }
-        return path
+        return list::take{ list = &s.bytes }
     }
 
     fn read_text { mut fs: Fs, path: []u8, heap: *mut arena::Arena } -> ![]u8 {
