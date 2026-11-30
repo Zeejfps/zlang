@@ -33,6 +33,7 @@ static const uint MATERIAL_DOUBLE_SIDED = 1 << 10;
 static const uint MATERIAL_TRIPLANAR = 1 << 11;
 static const uint MATERIAL_ALBEDO_EMITS = 1 << 12;
 static const uint MATERIAL_TERRAIN_CELL = 1 << 13;   // a terrain cell's row (terrain.slang)
+static const uint MATERIAL_TERRAIN_FAR = 1 << 14;    // a far terrain tile's row (terrain.slang's evaluate_terrain_far)
 
 static const float MAX_ANISOTROPY = 8.0;      // samplers[0]'s (render_vk/vis/scene.ctx)
 
@@ -42,6 +43,7 @@ bool is_double_sided(GpuMaterial m) { return (m.textures.w & MATERIAL_DOUBLE_SID
 // A terrain cell's row: its layers blended by its index map. A terrain-model material without one
 // is a plain material lit as terrain.
 bool is_terrain_cell(GpuMaterial m) { return (m.textures.w & MATERIAL_TERRAIN_CELL) != 0; }
+bool is_terrain_far(GpuMaterial m) { return (m.textures.w & MATERIAL_TERRAIN_FAR) != 0; }
 
 // One surface point, as the caller found it.
 struct MaterialInputs {
@@ -199,6 +201,9 @@ Surface evaluate_material_with(MaterialInputs i, Lookup look) {
     if (is_terrain_cell(m)) {
         return evaluate_terrain(m, i, look);
     }
+    if (is_terrain_far(m)) {
+        return evaluate_terrain_far(m, i, look);
+    }
     bool triplanar = (m.textures.w & MATERIAL_TRIPLANAR) != 0;
     float2 scale = m.misc.zw;
     float4 base = find_base_color(m, i, look);
@@ -292,6 +297,10 @@ float find_color_lod(MaterialInputs i) {
     GpuMaterial m = materials[i.material];
     if (is_terrain_cell(m)) {
         return find_terrain_color_lod(m, i);
+    }
+    if (is_terrain_far(m)) {
+        float2 k = 1.0 / m.params.x;
+        return find_texture_lod(m.textures.x, i.uv_ddx * k, i.uv_ddy * k);
     }
     if (m.textures.x == NO_TEXTURE) {
         return -1.0;

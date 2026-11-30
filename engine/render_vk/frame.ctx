@@ -133,6 +133,8 @@ namespace rvk {
         take_vis_results{ &b, slot = b.frame_index }
         try check_overflow{ bits = b.vis.overflow }
         adapt_exposure{ &b, frame, slot = b.frame_index }
+        // What no frame in flight reads any more is given back (vis/stream.ctx).
+        try release_retired{ &b }
 
         let mut image_index: u32 = 0
         if not b.headless {
@@ -167,6 +169,14 @@ namespace rvk {
         }
         try vk::check{ call = "vkResetFences", result = vk::vkResetFences{ vk = &g, device = b.dev.device, fence_count = 1, fences = &slot.fence } }
 
+        // Streaming (vis/stream.ctx, vis/groups.ctx): this frame's share of the queued uploads
+        // (meshes and textures they complete), the static groups whose meshes are now all drawable,
+        // the bindless array's changed views into this slot's set; then the static rows' extent.
+        try plan_uploads{ &b, slot = b.frame_index }
+        try activate_ready_groups{ &b }
+        apply_texture_views{ &b, slot = b.frame_index }
+        b.static_count = @as(u32, b.vis.stream.spaces[SPACE_STATIC_ROWS].top)
+
         // The tables.
         let render = find_render_size{ b }
         let globals = build_globals{
@@ -185,12 +195,20 @@ namespace rvk {
         let mut drawn: u32 = b.static_count
         let cam = frame.camera.pos
         try begin_vis_frame{ &b, cam, slot = b.frame_index }
+        let mut stale: u32 = 0
+        let mut unready: u32 = 0
         for inst in frame.instances {
-            if drawn >= MAX_INSTANCES or inst.mesh.index >= b.mesh_count { continue }
+            if drawn >= MAX_INSTANCES { continue }
+            if not is_mesh_drawable{ b, id = inst.mesh } {
+                if is_mesh_live{ b, id = inst.mesh } { unready = unready + 1 } else { stale = stale + 1 }
+                continue
+            }
             let cell = find_cell{ t = &cells, cx = inst.pos.cx, cy = inst.pos.cy } ifnull { continue }
             store_instance{ &b, rows = gpu_instances, inst, cell, row = drawn, cam, slot = b.frame_index }
             drawn = drawn + 1
         }
+        b.vis.stream.stale_instances = stale
+        b.vis.stream.unready_instances = unready
         for i in 0..cells.count {
             let o = cell_offset{ cam = frame.camera.pos, cx = cells.cx[i], cy = cells.cy[i] }
             gpu_cells[i] = v4{ x = o.x, y = o.y, z = o.z, w = 0.0 }

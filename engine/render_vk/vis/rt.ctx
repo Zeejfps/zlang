@@ -12,7 +12,8 @@
 //                  section and material. Opaque sections are OPAQUE; masked, blend and swaying
 //                  (foliage) ones aren't, so ray queries see them as candidates. The vertices are
 //                  the rest pose (no wind: PLAN, Lighting, "foliage uses opaque proxies").
-//                  Queued by upload_mesh; the `blas` pass builds at most the frame's budget of
+//                  Queued once the mesh's bytes are on the GPU (scene.ctx's complete_mesh), retired
+//                  when it is freed (free_rt_mesh); the `blas` pass builds at most the frame's budget of
 //                  triangles (BLAS_BUDGET_TRIANGLES, or Config.blas_budget), at least one mesh,
 //                  PREFER_FAST_TRACE with ALLOW_COMPACTION, and asks each one's compacted size;
 //                  the same slot's next frame (its fence waited, so the size is read) copies it
@@ -114,6 +115,7 @@ namespace rvk {
     // and its host copy of the TLAS instance rows.
     struct RtSlot {
         builds: [64]u32 = [0; 64],
+        generations: [64]u32 = [0; 64],                // each build's mesh generation: a freed and reused slot's isn't its
         build_count: u32 = 0,
         queries: u64 = 0,
         instances: Buffer = Buffer{ .. },
@@ -132,8 +134,6 @@ namespace rvk {
         indices: Buffer = Buffer{ .. },
         geometries: Buffer = Buffer{ .. },
         meshes: Buffer = Buffer{ .. },
-        index_count: u64 = 0,                          // u32s in the rt index table
-        geometry_count: u64 = 0,
         geometry_list: []mut RtGeometry = slice::empty(RtGeometry){},   // the CPU's copy
         mesh_list: []mut RtMesh = slice::empty(RtMesh){},
         blas: []mut Blas = slice::empty(Blas){},
@@ -433,35 +433,24 @@ namespace rvk {
         return f
     }
 
-    // Mesh `id`'s RT tables (its sections' triangles, `indices` local to its vertices, which
-    // start at `vertex_base` in the vertex table; `vertex_count` of them), its BLAS's sizes, and
-    // its place in the build queue (upload_vis_mesh calls it).
-    fn add_rt_mesh { mut b: Backend, id: u32, indices: []u32, sections: []render::MeshSection, vertex_base: u32, vertex_count: u32 } -> ! {
-        let rt = b.vis.rt
-        try check_room{ what = "rt indices", used = rt.index_count, adding = @as(u64, indices.len), capacity = RT_MAX_TRIANGLES * 3 }
-        try check_room{ what = "rt geometries", used = rt.geometry_count, adding = @as(u64, sections.len), capacity = RT_MAX_GEOMETRIES }
-        let global = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = indices.len }
-        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = global, count = 0 }
-        for x at i in indices { global[i] = x + vertex_base }
-        let first_geometry = @as(u32, rt.geometry_count)
+    // Mesh `id`'s RT records (place_vis_mesh): its geometries (a section each, from `rt_first` in
+    // the rt index table, at `geometry_first` of the rt geometries) into the CPU's copy, its
+    // record, and its BLAS's sizes. Its rt indices go to the GPU with its other bytes; its BLAS is
+    // queued when they have (queue_blas).
+    fn measure_rt_mesh { mut b: Backend, id: u32, sections: []render::MeshSection, rt_first: u32, geometry_first: u32, vertex_base: u32, vertex_count: u32 } -> ! {
         let mut mesh_flags: u32 = 0
+        let mut triangles: u32 = 0
         for s at k in sections {
             let flags = find_geometry_flags{ b, material = s.material.index }
             mesh_flags = mesh_flags | flags
-            b.vis.rt.geometry_list[first_geometry + @as(u32, k)] = RtGeometry{
-                first_index = @as(u32, rt.index_count) + s.first_index, triangle_count = s.index_count / 3, material = s.material.index, flags,
+            b.vis.rt.geometry_list[geometry_first + @as(u32, k)] = RtGeometry{
+                first_index = rt_first + s.first_index, triangle_count = s.index_count / 3, material = s.material.index, flags,
             }
+            triangles = triangles + s.index_count / 3
         }
-        let geos = b.vis.rt.geometry_list[first_geometry..first_geometry + @as(u32, sections.len)]
-        let record = RtMesh{ first_geometry, geometry_count = @as(u32, sections.len), flags = mesh_flags, triangle_count = @as(u32, indices.len / 3) }
-        try upload_bytes{ &b, dst = rt.indices.buffer, dst_offset = rt.index_count * 4, bytes = @slice(@cast(*u8, global.ptr), global.len * 4) }
-        try upload_bytes{ &b, dst = rt.geometries.buffer, dst_offset = @as(u64, first_geometry) * 16, bytes = @slice(@cast(*u8, geos.ptr), geos.len * 16) }
-        try upload_bytes{ &b, dst = rt.meshes.buffer, dst_offset = @as(u64, id) * 16, bytes = @slice(@cast(*u8, &record), 16) }
-        b.vis.rt.mesh_list[id] = record
-        b.vis.rt.index_count = rt.index_count + @as(u64, indices.len)
-        b.vis.rt.geometry_count = rt.geometry_count + @as(u64, sections.len)
+        let geos = b.vis.rt.geometry_list[geometry_first..geometry_first + @as(u32, sections.len)]
+        b.vis.rt.mesh_list[id] = RtMesh{ first_geometry = geometry_first, geometry_count = @as(u32, sections.len), flags = mesh_flags, triangle_count = triangles }
 
-        // The BLAS's sizes, then the queue.
         let max_vertex = vertex_base + @max(vertex_count, 1) - 1
         let geoms = try alloc::make(vk::GeometryTriangles, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = geos.len }
         defer _ = alloc::resize(vk::GeometryTriangles, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = geoms, count = 0 }
@@ -480,12 +469,60 @@ namespace rvk {
         let mut g = b.gpu
         fns.build_sizes{ vk = &g, device = b.dev.device, build_type = vk::ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE, build_info = &info, max_primitive_counts = counts.ptr, sizes = &sizes }
         b.vis.rt.blas[id] = Blas{
-            state = BlasState::queued, structure = 0, address = 0, chunk = 0, offset = 0, size = 0,
+            state = BlasState::none, structure = 0, address = 0, chunk = 0, offset = 0, size = 0,
             old_structure = 0, old_chunk = 0, old_offset = 0, old_size = 0, retire_at = 0,
             build_size = sizes.acceleration_structure_size, scratch_size = sizes.build_scratch_size, max_vertex,
         }
+    }
+
+    // Mesh `id`'s BLAS into the build queue: its bytes are on the GPU, or recorded before this
+    // frame's `blas` pass (the uploads pass's barrier covers the build's reads).
+    fn queue_blas { mut b: Backend, id: u32 } -> ! {
+        b.vis.rt.blas[id].state = BlasState::queued
         b.vis.rt.queue[b.vis.rt.queue_tail % MAX_MESHES] = id
         b.vis.rt.queue_tail = b.vis.rt.queue_tail + 1
+    }
+
+    // A freed mesh's BLAS: out of the queue if waiting, else retired (with a compacted copy's
+    // original, if that is retiring too); the TLAS built from scratch next frame, never refit
+    // (FRICTION.md 177; and a new BLAS can take a freed one's place in the pool, so its address).
+    fn free_rt_mesh { mut b: Backend, id: u32 } -> ! {
+        let x = b.vis.rt.blas[id]
+        if x.state == BlasState::queued {
+            let rt = &b.vis.rt
+            let mut kept = rt.queue_head
+            let mut k = rt.queue_head
+            while k != rt.queue_tail {
+                let q = rt.queue[k % MAX_MESHES]
+                if q != id {
+                    rt.queue[kept % MAX_MESHES] = q
+                    kept = kept + 1
+                }
+                k = k + 1
+            }
+            rt.queue_tail = kept
+        }
+        if x.structure != 0 {
+            try retire{ &b, item = Retired::blas{ structure = x.structure, chunk = x.chunk, offset = x.offset, size = x.size } }
+        }
+        if x.old_structure != 0 {
+            try retire{ &b, item = Retired::blas{ structure = x.old_structure, chunk = x.old_chunk, offset = x.old_offset, size = x.old_size } }
+            b.vis.rt.retiring = b.vis.rt.retiring - 1
+        }
+        b.vis.rt.blas[id] = Blas{
+            state = BlasState::none, structure = 0, address = 0, chunk = 0, offset = 0, size = 0,
+            old_structure = 0, old_chunk = 0, old_offset = 0, old_size = 0, retire_at = 0,
+            build_size = 0, scratch_size = 0, max_vertex = 0,
+        }
+        b.vis.rt.mesh_list[id] = RtMesh{ first_geometry = 0, geometry_count = 0, flags = 0, triangle_count = 0 }
+        b.vis.rt.statics_version = b.vis.rt.statics_version + 1
+        b.vis.rt.tlas_rebuild = true
+    }
+
+    // Whether mesh `id`'s BLAS is built (render::is_mesh_traced).
+    fn is_blas_built { b: Backend, id: u32 } -> bool {
+        let st = b.vis.rt.blas[id].state
+        return st == BlasState::built or st == BlasState::compacted
     }
 
     const BLAS_BUILD_FLAGS: u32 = vk::BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE | vk::BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION
@@ -504,10 +541,15 @@ namespace rvk {
         }
     }
 
-    // render::is_scene_ready: every uploaded mesh's BLAS is built (compaction doesn't change
-    // what rays hit).
+    // render::is_scene_ready: everything queued has arrived (no streamed bytes wait, no static
+    // group waits for its meshes) and every mesh's BLAS is built (compaction doesn't change what
+    // rays hit).
     fn is_rt_ready { b: Backend } -> bool {
-        return b.vis.rt.queue_head == b.vis.rt.queue_tail
+        if b.vis.rt.queue_head != b.vis.rt.queue_tail or b.vis.stream.job_count != 0 { return false }
+        for gr in b.groups[..b.group_count] {
+            if gr.state == SlotState::pending or gr.has_next { return false }
+        }
+        return true
     }
 
     // ---- per frame, before the tables are filled
@@ -566,7 +608,7 @@ namespace rvk {
         for k in 0..s.build_count {
             let id = s.builds[k]
             let x = b.vis.rt.blas[id]
-            if x.state != BlasState::built { continue }
+            if x.state != BlasState::built or b.mesh_slots[id].generation != s.generations[k] { continue }
             let size = compact[k]
             if size == 0 or align_up{ x = size, a = BLAS_ALIGN } >= align_up{ x = x.size, a = BLAS_ALIGN } {
                 b.vis.rt.blas[id].state = BlasState::compacted
@@ -623,16 +665,15 @@ namespace rvk {
         if plan.build_count > 0 { b.vis.rt.build_frames = b.vis.rt.build_frames + 1 }
         b.vis.rt.plan = plan
         b.vis.rt.slots[slot].build_count = plan.build_count
-        for k in 0..plan.build_count { b.vis.rt.slots[slot].builds[k] = plan.builds[k] }
+        for k in 0..plan.build_count {
+            b.vis.rt.slots[slot].builds[k] = plan.builds[k]
+            b.vis.rt.slots[slot].generations[k] = b.mesh_slots[plan.builds[k]].generation
+        }
 
         // The statics' rows, when they changed.
         b.vis.rt.upload_statics = b.vis.rt.uploaded_version != b.vis.rt.statics_version
         if b.vis.rt.upload_statics {
-            let mut n: u32 = 0
-            for st at i in b.statics[..b.static_count] {
-                if write_rt_row{ &b, slot, at = n, inst = st.inst, row = @as(u32, i) } { n = n + 1 }
-            }
-            b.vis.rt.static_rows = n
+            b.vis.rt.static_rows = write_static_rt_rows{ &b, slot }
             b.vis.rt.uploaded_version = b.vis.rt.statics_version
         }
         b.vis.rt.frame_rows = 0

@@ -1,0 +1,273 @@
+// Static instance groups (PIPELINE.md, Streaming): the retained statics as groups that come and
+// go (a cell's terrain and scatter, a settlement), each written to the GPU once, when it becomes
+// ready, and never per frame (PLAN, Positions: "static instances are never rewritten").
+//   rows      a group's instances are a span of the static rows (stream.ctx's SPACE_STATIC_ROWS):
+//             table rows 0..static_count of every frame, the frame's own instances after them.
+//             Rows of no group in between are hidden (INSTANCE_HIDDEN in their info row: culling
+//             skips them), so a hole costs a culling thread and nothing else.
+//   ready     add_static_group takes meshes still streaming; the group waits (drawn nowhere)
+//             until all of them are drawable, then its rows are taken and written inline in that
+//             frame's uploads pass. replace_static_group keeps the old instances drawn until the
+//             new ones are ready, then swaps them in one frame.
+//   removed   its rows hidden inline in the next frame's uploads pass and retired (reused once no
+//             frame in flight draws them); its meshes may then be freed.
+//   cells     a static instance names a slot of the statics' cell table (the first slots of every
+//             frame's cell table), counted by the instances using it; a slot nobody uses is taken
+//             by the next new cell. A frame instance finds or adds its cell after them, so 256
+//             cells of which a few dozen are resident cost a few dozen slots.
+//   RT        the TLAS's static rows are rewritten (statics_version) when a group becomes ready,
+//             is replaced or removed, or a BLAS is built, compacted or freed; the TLAS is then built,
+//             not refit (rt.ctx; FRICTION.md 177).
+// Group 0 is set_static_instances' (written at once, waiting for the GPU, as before groups).
+
+use std::{alloc, heap, slice}
+
+namespace rvk {
+    const MAX_STATIC_GROUPS: u32 = 4096
+
+    error too_many_static_groups{ max: u32 }
+    error unknown_static_group{ index: u32, generation: u32 }
+    // A static instance whose mesh isn't uploaded (or was freed).
+    error mesh_not_ready{ index: u32 }
+
+    // A static instance and its slot in the statics' cell table.
+    struct StaticInstance { inst: render::Instance, cell: u32 }
+
+    struct StaticGroup {
+        state: SlotState = SlotState::free,        // pending: waiting for its first instances' meshes
+        generation: u32 = 0,
+        retiring: bool = false,
+        rows: Span = Span{ .. },                   // its instances' rows (when it has drawn instances)
+        instances: []mut StaticInstance = slice::empty(StaticInstance){},  // drawn (ready) or waiting (pending)
+        next: []mut StaticInstance = slice::empty(StaticInstance){},       // replace_static_group's, waiting for their meshes
+        has_next: bool = false,
+        traced: bool = true,                       // in the TLAS (Fault::stale_tlas: false for groups ready under it)
+    }
+
+    fn create_vis_groups { mut b: Backend } -> ! {
+        b.groups = try alloc::make(StaticGroup, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, MAX_STATIC_GROUPS) }
+        b.groups[0] = StaticGroup{ state = SlotState::ready, .. }
+        b.group_count = 1
+    }
+
+    fn destroy_vis_groups { mut b: Backend } {
+        for gr in b.groups[..b.group_count] {
+            _ = alloc::resize(StaticInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = gr.instances, count = 0 }
+            _ = alloc::resize(StaticInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = gr.next, count = 0 }
+        }
+        _ = alloc::resize(StaticGroup, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.groups, count = 0 }
+    }
+
+    fn check_group { b: Backend, id: render::StaticGroupId } -> ! {
+        if id.index >= b.group_count { return unknown_static_group{ index = id.index, generation = id.generation } }
+        let gr = b.groups[id.index]
+        if gr.state == SlotState::free or gr.generation != id.generation { return unknown_static_group{ index = id.index, generation = id.generation } }
+    }
+
+    // ---- cells
+
+    // The statics' cell slot of (cx, cy): the one in use, else a slot nobody uses, else a new one.
+    fn take_static_cell { mut b: Backend, cx: i32, cy: i32 } -> !u32 {
+        let t = &b.static_cells
+        let mut unused: ?u32 = null
+        for i in 0..t.count {
+            if b.cell_refs[i] > 0 and t.cx[i] == cx and t.cy[i] == cy {
+                b.cell_refs[i] = b.cell_refs[i] + 1
+                return i
+            }
+            if b.cell_refs[i] == 0 and unused == null { unused = i }
+        }
+        let mut k = t.count
+        if unused is some{ value = u } {
+            k = u
+        } else {
+            if t.count >= MAX_CELLS { return too_many_cells{ max = MAX_CELLS } }
+            t.count = t.count + 1
+        }
+        t.cx[k] = cx
+        t.cy[k] = cy
+        b.cell_refs[k] = 1
+        return k
+    }
+
+    fn give_static_cell { mut b: Backend, cell: u32 } {
+        b.cell_refs[cell] = b.cell_refs[cell] - 1
+        // The table's count falls past slots nobody uses at its end.
+        while b.static_cells.count > 0 and b.cell_refs[b.static_cells.count - 1] == 0 { b.static_cells.count = b.static_cells.count - 1 }
+    }
+
+    // ---- instances
+
+    // `instances` as a group's: each mesh live (`ready`: drawable too), its cell slot taken and
+    // its mesh's static count raised. Undone on failure.
+    fn make_static_instances { mut b: Backend, instances: []render::Instance, ready: bool } -> ![]mut StaticInstance {
+        for inst in instances {
+            let ok = if ready { is_mesh_drawable{ b, id = inst.mesh } } else { is_mesh_live{ b, id = inst.mesh } }
+            if not ok { return if ready { mesh_not_ready{ index = inst.mesh.index } } else { unknown_mesh_id{ index = inst.mesh.index, generation = inst.mesh.generation } } }
+        }
+        if instances.len > @as(usize, MAX_INSTANCES) { return too_many_instances{ count = instances.len, max = MAX_INSTANCES } }
+        let out = try alloc::make(StaticInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = instances.len }
+        for inst at i in instances {
+            let cell = take_static_cell{ &b, cx = inst.pos.cx, cy = inst.pos.cy } iferr err{ error } {
+                for k in 0..i { give_static_cell{ &b, cell = out[k].cell } }
+                _ = alloc::resize(StaticInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = out, count = 0 }
+                return error
+            }
+            out[i] = StaticInstance{ inst, cell }
+        }
+        for s in out { b.mesh_slots[s.inst.mesh.index].static_refs = b.mesh_slots[s.inst.mesh.index].static_refs + 1 }
+        return out
+    }
+
+    // Gives back what make_static_instances took, and the array.
+    fn drop_static_instances { mut b: Backend, instances: []mut StaticInstance } {
+        for s in instances {
+            give_static_cell{ &b, cell = s.cell }
+            b.mesh_slots[s.inst.mesh.index].static_refs = b.mesh_slots[s.inst.mesh.index].static_refs - 1
+        }
+        _ = alloc::resize(StaticInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = instances, count = 0 }
+    }
+
+    fn are_meshes_drawable { b: Backend, instances: []StaticInstance } -> bool {
+        for s in instances { if not is_mesh_drawable{ b, id = s.inst.mesh } { return false } }
+        return true
+    }
+
+    // The group's drawn rows: hidden (inline, or now with `sync`) and retired.
+    fn drop_group_rows { mut b: Backend, index: u32, sync: bool } -> ! {
+        let r = b.groups[index].rows
+        if r.count == 0 { return }
+        try hide_static_rows{ &b, first = @as(u32, r.first), count = @as(u32, r.count), sync }
+        if sync {
+            try give_space{ &b, space = SPACE_STATIC_ROWS, first = r.first, count = r.count }
+        } else {
+            try retire{ &b, item = Retired::span{ space = SPACE_STATIC_ROWS, first = r.first, count = r.count } }
+        }
+        b.groups[index].rows = Span{ .. }
+        b.vis.rt.statics_version = b.vis.rt.statics_version + 1
+    }
+
+    // The group's instances get rows and are written (inline, or now with `sync`): drawn from the
+    // frame that records them.
+    fn write_group_rows { mut b: Backend, index: u32, sync: bool } -> ! {
+        let instances = b.groups[index].instances
+        let n = @as(u64, instances.len)
+        if n == 0 { return }
+        let first = try take_space{ &b, space = SPACE_STATIC_ROWS, count = n }
+        b.groups[index].rows = Span{ first, count = n }
+        let rows = try alloc::make(GpuInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = instances.len }
+        defer _ = alloc::resize(GpuInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = rows, count = 0 }
+        let info = try alloc::make([4]u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = instances.len }
+        defer _ = alloc::resize([4]u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = info, count = 0 }
+        for s at i in instances {
+            rows[i] = make_gpu_instance{ inst = s.inst, cell = s.cell }
+            info[i] = make_instance_info{ inst = s.inst }
+        }
+        try write_static_rows{ &b, first = @as(u32, first), rows, info, sync }
+        b.groups[index].traced = b.fault != render::Fault::stale_tlas or index == 0
+        b.vis.rt.statics_version = b.vis.rt.statics_version + 1
+    }
+
+    // ---- the seam
+
+    // render::add_static_group: drawn once every mesh it names is (queue_mesh's may still stream).
+    fn add_vis_group { mut b: Backend, instances: []render::Instance } -> !render::StaticGroupId {
+        let mut index: ?u32 = null
+        for gr at i in b.groups[..b.group_count] {
+            if index == null and i > 0 and gr.state == SlotState::free and not gr.retiring { index = @as(u32, i) }
+        }
+        let mut k = b.group_count
+        if index is some{ value = free } {
+            k = free
+        } else {
+            if b.group_count >= MAX_STATIC_GROUPS { return too_many_static_groups{ max = MAX_STATIC_GROUPS } }
+            b.group_count = b.group_count + 1
+        }
+        let made = try make_static_instances{ &b, instances, ready = false }
+        let gen = b.groups[k].generation
+        b.groups[k] = StaticGroup{ state = SlotState::pending, generation = gen, instances = made, .. }
+        return render::StaticGroupId{ index = k, generation = gen }
+    }
+
+    // render::replace_static_group: the new instances drawn (and the old ones gone) in the frame
+    // all their meshes are drawable; until then the old ones stay.
+    fn replace_vis_group { mut b: Backend, id: render::StaticGroupId, instances: []render::Instance } -> ! {
+        try check_group{ b, id }
+        if id.index == 0 { return unknown_static_group{ index = 0, generation = id.generation } }   // set_static_instances'
+        let made = try make_static_instances{ &b, instances, ready = false }
+        if b.groups[id.index].state == SlotState::pending {
+            // Nothing drawn yet: the waiting instances are replaced.
+            drop_static_instances{ &b, instances = b.groups[id.index].instances }
+            b.groups[id.index].instances = made
+            return
+        }
+        if b.groups[id.index].has_next { drop_static_instances{ &b, instances = b.groups[id.index].next } }
+        b.groups[id.index].next = made
+        b.groups[id.index].has_next = true
+    }
+
+    // render::remove_static_group: its rows hidden from the next frame on, then reused; its
+    // meshes may be freed now.
+    fn remove_vis_group { mut b: Backend, id: render::StaticGroupId } -> ! {
+        try check_group{ b, id }
+        if id.index == 0 { return unknown_static_group{ index = 0, generation = id.generation } }
+        try drop_group_rows{ &b, index = id.index, sync = false }
+        drop_static_instances{ &b, instances = b.groups[id.index].instances }
+        if b.groups[id.index].has_next { drop_static_instances{ &b, instances = b.groups[id.index].next } }
+        let gen = b.groups[id.index].generation + 1
+        b.groups[id.index] = StaticGroup{ generation = gen, retiring = true, .. }
+        try retire{ &b, item = Retired::group{ index = id.index } }
+    }
+
+    // Whether the group's instances (the newest given) are drawn.
+    fn is_vis_group_ready { b: Backend, id: render::StaticGroupId } -> bool {
+        if check_group{ b, id } is err { return false }
+        let gr = b.groups[id.index]
+        return gr.state == SlotState::ready and not gr.has_next
+    }
+
+    // render::set_static_instances: group 0's instances, written at once (after waiting for the
+    // GPU); their meshes must be drawable.
+    fn set_vis_statics { mut b: Backend, instances: []render::Instance } -> ! {
+        let made = try make_static_instances{ &b, instances, ready = true }
+        try wait_idle{ &b }
+        try drop_group_rows{ &b, index = 0, sync = true }
+        drop_static_instances{ &b, instances = b.groups[0].instances }
+        b.groups[0].instances = made
+        try write_group_rows{ &b, index = 0, sync = true }
+        b.vis.rt.statics_version = b.vis.rt.statics_version + 1
+    }
+
+    // Each frame, after its uploads are planned (meshes completed): the groups whose meshes are
+    // all drawable now get their rows, written inline in this frame's uploads pass.
+    fn activate_ready_groups { mut b: Backend } -> ! {
+        for i in 1..b.group_count {
+            let gr = b.groups[i]
+            if gr.state == SlotState::pending and are_meshes_drawable{ b, instances = gr.instances } {
+                b.groups[i].state = SlotState::ready
+                try write_group_rows{ &b, index = i, sync = false }
+            } else if gr.state == SlotState::ready and gr.has_next and are_meshes_drawable{ b, instances = gr.next } {
+                try drop_group_rows{ &b, index = i, sync = false }
+                drop_static_instances{ &b, instances = gr.instances }
+                b.groups[i].instances = gr.next
+                b.groups[i].next = slice::empty(StaticInstance){}
+                b.groups[i].has_next = false
+                try write_group_rows{ &b, index = i, sync = false }
+            }
+        }
+    }
+
+    // The statics' TLAS rows into slot `slot`'s host rows (rt.ctx's prepare_rt_frame): every drawn
+    // group's instances whose BLAS is built; how many.
+    fn write_static_rt_rows { mut b: Backend, slot: u32 } -> u32 {
+        let mut n: u32 = 0
+        for i in 0..b.group_count {
+            let gr = b.groups[i]
+            if gr.state != SlotState::ready or gr.rows.count == 0 or not gr.traced { continue }
+            for s at k in gr.instances {
+                if write_rt_row{ &b, slot, at = n, inst = s.inst, row = @as(u32, gr.rows.first) + @as(u32, k) } { n = n + 1 }
+            }
+        }
+        return n
+    }
+}

@@ -1,0 +1,520 @@
+// The streaming churn scene (--view churn; render_vk/PIPELINE.md, Streaming): a strip of 12 x 3
+// cells, each a ground tile (129 x 129 samples, a textured material) and three props, every mesh,
+// texture, material and static group its own. A camera flies east along the middle row looking
+// back west (in motion every frame); the cells within one of its cell (3 x 3) are resident: a cell
+// entering is queued (queue_texture, upload_material, queue_mesh, add_static_group: drawn once its
+// meshes arrive), one leaving is removed and freed. At the end the scene waits until everything
+// arrived and the RT scene is whole, settles and takes its shot (--shot FILE), the rt_depth_error
+// view's count and the sun_shadow view's shot (FILE_sun.png); then streams everything out and
+// compares the GPU memory by category with the baseline taken before anything streamed.
+//   --churn-reference   the same final camera, the same final cells loaded at once: the picture
+//                       the churn's must equal
+//   --churn-fault skip_free|stale_group|stale_mesh   the controls: one mesh never freed (the leak
+//                       check fails), one cell's group never removed (the picture differs), a
+//                       freed mesh drawn as a frame instance (Stats.stale_instances is not 0)
+//   --upload-budget N   render::Config.upload_budget (bytes a frame)
+// Exits 1 when a check fails: the leak check, the uploads over the budget, the peak memory over
+// its cap, a stale instance drawn.
+
+use std::{Fs, Io, alloc, heap, math as libm, slice, utf8}
+
+namespace churn {
+    const CELLS_X: i32 = 12
+    const ROW_LO: i32 = -1
+    const ROWS: i32 = 3
+    const CELL_COUNT: usize = 36
+    const GROUND_SAMPLES: u32 = 129
+    const GROUND_SPACING: f32 = 1.0
+    const TEXTURE_SIDE: u32 = 64
+    const PATH_FROM: f32 = 192.0                   // the camera's x along the path (m from cell 0's west edge)
+    const PATH_TO: f32 = 1228.8
+    const PATH_Y: f32 = 64.0
+    const EYE_HEIGHT: f32 = 22.0
+    const STALE_CELL_X: i32 = 7                    // --churn-fault stale_group: the cell never removed (in the final view)
+    const LEAK_CELL_X: i32 = 3                     // --churn-fault skip_free: the cell whose ground mesh is never freed
+
+    error churn_check_failed
+    // A spike: a frame over 1.75 x the median frame time. Windowed with vsync a missed vblank is
+    // twice the interval (13.9 ms at 144 Hz), while the present wait alone moves a frame's start
+    // up to ~1 ms either way (README.md, Pacing: 1.46 x measured with none missed).
+    const SPIKE: f64 = 1.75
+    const WARMUP: u32 = 10                         // the first frames (the first cells' load) left out of the timing
+
+    union Fault { none, skip_free, stale_group, stale_mesh }
+
+    fn parse_fault { name: []u8 } -> ?Fault {
+        if name == "skip_free" { return Fault::skip_free }
+        if name == "stale_group" { return Fault::stale_group }
+        if name == "stale_mesh" { return Fault::stale_mesh }
+        return null
+    }
+
+    // A resident cell's assets.
+    struct Cell {
+        live: bool = false,
+        ground: render::MeshId = render::MeshId{ index = 0, .. },
+        props: [3]render::MeshId = [render::MeshId{ index = 0, .. }; 3],
+        texture: render::TextureId = render::TextureId{ index = 0, .. },
+        material: render::MaterialId = render::MaterialId{ index = 0, .. },
+        group: render::StaticGroupId = render::StaticGroupId{ index = 0, .. },
+    }
+
+    struct World { cells: [36]Cell, pre: []mut Prebuilt, clock: plat::Clock, fault: Fault, entered: u32 = 0, left: u32 = 0, stale_mesh: ?render::MeshId = null }
+
+    fn find_cell_index { cx: i32, cy: i32 } -> ?usize {
+        if cx < 0 or cx >= CELLS_X or cy < ROW_LO or cy >= ROW_LO + ROWS { return null }
+        return @as(usize, cx + (cy - ROW_LO) * CELLS_X)
+    }
+
+    fn hash { a: i32, b: i32, k: u32 } -> u32 {
+        let mut h: u32 = @trunc(u32, a) *% 0x9E3779B1 ^ @trunc(u32, b) *% 0x85EBCA77 ^ k *% 0xC2B2AE3D
+        h = h ^ (h >> 15)
+        h = h *% 0x2C1B3C6D
+        h = h ^ (h >> 12)
+        h = h *% 0x297A2D39
+        return h ^ (h >> 15)
+    }
+
+    // A number in [lo, hi) from a hash.
+    fn spread { h: u32, lo: f32, hi: f32 } -> f32 { return lo + (hi - lo) * @as(f32, h & 0xFFFF) / 65536.0 }
+
+    // The ground's height at world meters (x, y) from cell (0, 0)'s south-west corner: one smooth
+    // function over every cell, so tiles meet.
+    fn height_at { x: f32, y: f32 } -> f32 {
+        return 6.0 * libm::sinf{ x = x * 0.013 } * libm::cosf{ x = y * 0.017 } + 3.0 * libm::sinf{ x = x * 0.041 + y * 0.023 } + 1.2 * libm::cosf{ x = x * 0.09 - y * 0.07 }
+    }
+
+    fn world_x { cx: i32, x: f32 } -> f32 { return @as(f32, cx) * world::CELL_SIZE + x }
+    fn world_y { cy: i32, y: f32 } -> f32 { return @as(f32, cy) * world::CELL_SIZE + y }
+
+    fn srgb8 { r: u32, g: u32, b: u32 } -> render::Rgba8 { return render::Rgba8{ r = @trunc(u8, r), g = @trunc(u8, g), b = @trunc(u8, b), a = 255 } }
+
+    // The cell's ground tile, built (render::build_mesh: its meshlets, CPU only): `n` x `n`
+    // samples `spacing` apart (the scene's are 129 at 1 m), normals from the height function, UVs
+    // every 8 m a texture repeat, vertex colours tinted per cell; its one section's material is
+    // set when it is queued.
+    fn build_ground { mut h: heap::Heap, mut sdl: sdl::Sdl, clock: plat::Clock, cx: i32, cy: i32, n: u32, spacing: f32, mut build_ms: f64 } -> !render::BuiltMesh {
+        let nv = @as(usize, n * n)
+        let vertices = try alloc::make(render::Vertex, heap::Heap){ realloc = heap::alloc, heap = &h, count = nv }
+        defer _ = alloc::resize(render::Vertex, heap::Heap){ realloc = heap::alloc, heap = &h, mem = vertices, count = 0 }
+        let uvs = try alloc::make(math::Vec2, heap::Heap){ realloc = heap::alloc, heap = &h, count = nv }
+        defer _ = alloc::resize(math::Vec2, heap::Heap){ realloc = heap::alloc, heap = &h, mem = uvs, count = 0 }
+        let indices = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, (n - 1) * (n - 1) * 6) }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = indices, count = 0 }
+        let tint = hash{ a = cx, b = cy, k = 7 }
+        let tr = 150 + (tint & 63)
+        let tg = 150 + ((tint >> 8) & 63)
+        let tb = 130 + ((tint >> 16) & 63)
+        for j in 0..n {
+            for i in 0..n {
+                let x = @as(f32, i) * spacing
+                let y = @as(f32, j) * spacing
+                let wx = world_x{ cx, x }
+                let wy = world_y{ cy, y }
+                let z = height_at{ x = wx, y = wy }
+                let dx = height_at{ x = wx + 0.5, y = wy } - height_at{ x = wx - 0.5, y = wy }
+                let dy = height_at{ x = wx, y = wy + 0.5 } - height_at{ x = wx, y = wy - 0.5 }
+                let k = @as(usize, j * n + i)
+                vertices[k] = render::Vertex{
+                    pos = math::Vec3{ x, y, z }, normal = math::vec3::normalize{ v = math::Vec3{ x = -dx, y = -dy, z = 1.0 } }, color = srgb8{ r = tr, g = tg, b = tb },
+                }
+                uvs[k] = math::Vec2{ x = x / 8.0, y = y / 8.0 }
+            }
+        }
+        let mut at: usize = 0
+        for j in 0..n - 1 {
+            for i in 0..n - 1 {
+                let a = j * n + i
+                let quad: [6]u32 = [a, a + 1, a + n + 1, a, a + n + 1, a + n]
+                for v in quad { indices[at] = v; at = at + 1 }
+            }
+        }
+        let sections: [1]render::MeshSection = [render::MeshSection{ first_index = 0, index_count = @as(u32, indices.len), material = render::DEFAULT_MATERIAL }]
+        let t0 = plat::read_seconds{ &sdl, clock }
+        let built = try render::build_mesh{ heap = &h, mesh = render::MeshData{ vertices, indices, uvs, sections = sections[..] } }
+        build_ms = build_ms + (plat::read_seconds{ &sdl, clock } - t0) * 1000.0
+        return built
+    }
+
+    // Prop k of the cell: a pillar, a post or a ball, of a size its own (so its own mesh).
+    fn build_prop { mut h: heap::Heap, cx: i32, cy: i32, k: u32 } -> !render::BuiltMesh {
+        let s = hash{ a = cx, b = cy, k = 100 + k }
+        let white = render::Rgba8{ r = 255, g = 255, b = 255, a = 255 }
+        let data = if k == 0 {
+            try render::make_box(heap::Heap){ realloc = heap::alloc, heap = &h, size = math::Vec3{ x = spread{ h = s, lo = 3.0, hi = 6.0 }, y = spread{ h = s >> 4, lo = 3.0, hi = 6.0 }, z = spread{ h = s >> 8, lo = 10.0, hi = 22.0 } }, color = white }
+        } else if k == 1 {
+            try render::make_cylinder(heap::Heap){ realloc = heap::alloc, heap = &h, radius = spread{ h = s, lo = 1.0, hi = 3.0 }, height = spread{ h = s >> 8, lo = 6.0, hi = 16.0 }, segments = 20, color = white }
+        } else {
+            try render::make_sphere(heap::Heap){ realloc = heap::alloc, heap = &h, radius = spread{ h = s, lo = 2.0, hi = 5.0 }, segments = 24, rings = 12, color = white }
+        }
+        defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = data }
+        return try render::build_mesh{ heap = &h, mesh = render::view_mesh{ mesh = data } }
+    }
+
+    // A cell's meshes built ahead (as derived data would hold them): streaming in then only
+    // queues them, so a frame never builds meshlets.
+    struct Prebuilt { ground: render::BuiltMesh, props: [3]render::BuiltMesh, ready: bool }
+
+    fn prebuild { mut h: heap::Heap, mut sdl: sdl::Sdl, clock: plat::Clock, pre: []mut Prebuilt, cx: i32, cy: i32, mut build_ms: f64 } -> ! {
+        let at = find_cell_index{ cx, cy } ifnull { return }
+        if pre[at].ready { return }
+        pre[at].ground = try build_ground{ &h, &sdl, clock, cx, cy, n = GROUND_SAMPLES, spacing = GROUND_SPACING, &build_ms }
+        for k in 0..3 { pre[at].props[k] = try build_prop{ &h, cx, cy, k = @as(u32, k) } }
+        pre[at].ready = true
+    }
+
+    fn free_prebuilt { mut h: heap::Heap, pre: []mut Prebuilt } {
+        for &p in pre {
+            if p.ready {
+                render::free_built_mesh{ heap = &h, mesh = p.ground }
+                for m in p.props { render::free_built_mesh{ heap = &h, mesh = m } }
+                p.ready = false
+            }
+        }
+    }
+
+    // The cell's texture: a 64 x 64 checker of two colours its own, the whole mip chain.
+    fn upload_texture { mut r: render::Renderer, mut h: heap::Heap, cx: i32, cy: i32 } -> !render::TextureId {
+        let c = hash{ a = cx, b = cy, k = 11 }
+        let a = [@trunc(u8, 120 + (c & 127)), @trunc(u8, 110 + ((c >> 7) & 127)), @trunc(u8, 90 + ((c >> 14) & 127))]
+        let b = [@trunc(u8, 60 + ((c >> 3) & 63)), @trunc(u8, 70 + ((c >> 10) & 63)), @trunc(u8, 50 + ((c >> 17) & 63))]
+        let mut levels: [7][]u8
+        let mut owned: [7][]mut u8
+        let mut side = TEXTURE_SIDE
+        for l in 0..7 {
+            owned[l] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, side * side * 4) }
+            side = side / 2
+        }
+        defer for l in 0..7 { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = owned[l], count = 0 } }
+        for y in 0..TEXTURE_SIDE {
+            for x in 0..TEXTURE_SIDE {
+                let on = ((x / 8) + (y / 8)) % 2 == 0
+                let px = if on { a } else { b }
+                let k = @as(usize, (y * TEXTURE_SIDE + x) * 4)
+                owned[0][k] = px[0]
+                owned[0][k + 1] = px[1]
+                owned[0][k + 2] = px[2]
+                owned[0][k + 3] = 255
+            }
+        }
+        // Each level the box filter of the one before.
+        side = TEXTURE_SIDE
+        for l in 1..7 {
+            let half = side / 2
+            for y in 0..half {
+                for x in 0..half {
+                    for ch in 0..4 {
+                        let s0 = @as(u32, owned[l - 1][@as(usize, ((2 * y) * side + 2 * x) * 4 + ch)])
+                        let s1 = @as(u32, owned[l - 1][@as(usize, ((2 * y) * side + 2 * x + 1) * 4 + ch)])
+                        let s2 = @as(u32, owned[l - 1][@as(usize, ((2 * y + 1) * side + 2 * x) * 4 + ch)])
+                        let s3 = @as(u32, owned[l - 1][@as(usize, ((2 * y + 1) * side + 2 * x + 1) * 4 + ch)])
+                        owned[l][@as(usize, (y * half + x) * 4 + ch)] = @trunc(u8, (s0 + s1 + s2 + s3 + 2) / 4)
+                    }
+                }
+            }
+            side = half
+        }
+        for l in 0..7 { levels[l] = owned[l] }
+        return try render::queue_texture{ &r, texture = render::TextureData{ width = TEXTURE_SIDE, height = TEXTURE_SIDE, format = render::TextureFormat::rgba8_srgb, levels = levels[..] } }
+    }
+
+    // Prop k's place in its cell.
+    fn place_prop { cx: i32, cy: i32, k: u32, mesh: render::MeshId } -> render::Instance {
+        let s = hash{ a = cx, b = cy, k = 200 + k }
+        let x = spread{ h = s, lo = 16.0, hi = 112.0 }
+        let y = spread{ h = s >> 16, lo = 16.0, hi = 112.0 }
+        let c = hash{ a = cx, b = cy, k = 300 + k }
+        let tint = render::color_from_srgb{ r = @trunc(u8, 80 + (c & 175)), g = @trunc(u8, 80 + ((c >> 8) & 175)), b = @trunc(u8, 80 + ((c >> 16) & 175)) }
+        let lift = if k == 0 { spread{ h = hash{ a = cx, b = cy, k = 100 } >> 8, lo = 10.0, hi = 22.0 } * 0.5 } else if k == 1 { spread{ h = hash{ a = cx, b = cy, k = 101 } >> 8, lo = 6.0, hi = 16.0 } * 0.5 } else { spread{ h = hash{ a = cx, b = cy, k = 102 }, lo = 2.0, hi = 5.0 } }
+        let z = height_at{ x = world_x{ cx, x }, y = world_y{ cy, y } } + lift - 0.3
+        return render::Instance{
+            mesh, pos = world::make_pos{ cx, cy, x, y, z },
+            rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = spread{ h = s >> 5, lo = 0.0, hi = 3.0 } },
+            scale = math::vec3::splat{ s = 1.0 }, tint, ..
+        }
+    }
+
+    // Cell (cx, cy) in: its texture and meshes queued, its material uploaded, its group added.
+    fn stream_in { mut r: render::Renderer, mut h: heap::Heap, mut sdl: sdl::Sdl, mut w: World, cx: i32, cy: i32 } -> ! {
+        let at = find_cell_index{ cx, cy } ifnull { return }
+        let texture = try upload_texture{ &r, &h, cx, cy }
+        let material = try render::upload_material{ &r, material = render::Material{ color_texture = texture, roughness = 0.9, .. } }
+        let mut ms: f64 = 0.0
+        try prebuild{ &h, &sdl, clock = w.clock, pre = w.pre, cx, cy, build_ms = &ms }
+        let built = w.pre[at]
+        w.pre[at].ready = false
+        built.ground.sections[0].material = material
+        let ground = try render::queue_built_mesh{ &r, mesh = built.ground }
+        let mut props: [3]render::MeshId
+        for k in 0..3 { props[k] = try render::queue_built_mesh{ &r, mesh = built.props[k] } }
+        let mut instances: [4]render::Instance
+        instances[0] = render::Instance{
+            mesh = ground, pos = world::make_pos{ cx, cy, x = 0.0, y = 0.0, z = 0.0 }, rot = math::quat::identity{},
+            scale = math::vec3::splat{ s = 1.0 }, tint = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }, occluder = true, ..
+        }
+        for k in 0..3 { instances[k + 1] = place_prop{ cx, cy, k = @as(u32, k), mesh = props[k] } }
+        let group = try render::add_static_group{ &r, instances = instances[..] }
+        w.cells[at] = Cell{ live = true, ground, props, texture, material, group }
+        w.entered = w.entered + 1
+    }
+
+    // Cell (cx, cy) out: its group removed, its meshes, material and texture freed (the faults
+    // skip some of it).
+    fn stream_out { mut r: render::Renderer, mut w: World, cx: i32, cy: i32 } -> ! {
+        let at = find_cell_index{ cx, cy } ifnull { return }
+        let c = w.cells[at]
+        if not c.live { return }
+        w.cells[at].live = false
+        w.left = w.left + 1
+        if w.fault == Fault::stale_group and cx == STALE_CELL_X and cy == 0 { return }
+        try render::remove_static_group{ &r, group = c.group }
+        if not (w.fault == Fault::skip_free and cx == LEAK_CELL_X and cy == 0) { try render::free_mesh{ &r, id = c.ground } }
+        for m in c.props { try render::free_mesh{ &r, id = m } }
+        if w.stale_mesh == null { w.stale_mesh = c.props[2] }
+        try render::free_material{ &r, id = c.material }
+        try render::free_texture{ &r, id = c.texture }
+    }
+
+    // The cells within one cell of (ccx, ccy) resident, the others not.
+    fn update_ring { mut r: render::Renderer, mut h: heap::Heap, mut sdl: sdl::Sdl, mut w: World, ccx: i32, ccy: i32 } -> ! {
+        for cy in ROW_LO..ROW_LO + ROWS {
+            for cx in 0..CELLS_X {
+                let at = find_cell_index{ cx, cy } ifnull { continue }
+                let want = cx >= ccx - 1 and cx <= ccx + 1 and cy >= ccy - 1 and cy <= ccy + 1
+                if want and not w.cells[at].live { try stream_in{ &r, &h, &sdl, &w, cx, cy } }
+                if not want and w.cells[at].live { try stream_out{ &r, &w, cx, cy } }
+            }
+        }
+    }
+
+    // The camera at path step `f` of `n`: east along the middle row, looking back west, a little
+    // turn each way.
+    fn find_pose { f: u32, n: u32 } -> Pose {
+        let t = @as(f32, f) / @as(f32, @max(n, 2) - 1)
+        let x = PATH_FROM + (PATH_TO - PATH_FROM) * t
+        let p = world::normalize_pos{ p = world::make_pos{ cx = 0, cy = 0, x, y = PATH_Y, z = height_at{ x, y = PATH_Y } + EYE_HEIGHT } }
+        return Pose{ pos = p, yaw = 1.5708 + 0.3 * libm::sinf{ x = @as(f32, f) * 0.03 }, pitch = -0.16 }
+    }
+
+    struct Pose { pos: world::Pos, yaw: f32, pitch: f32 }
+
+    // Every live group ready and every BLAS built.
+    fn is_world_ready { r: render::Renderer, w: World } -> bool {
+        if not render::is_scene_ready{ r } { return false }
+        for c in w.cells { if c.live and not render::is_static_group_ready{ r, group = c.group } { return false } }
+        return true
+    }
+
+    // What the leak check compares (MemoryStats' live contents).
+    fn count_live { m: render::MemoryStats } -> u64 { return m.mesh_bytes + m.texture_bytes + m.blas_bytes + m.static_bytes }
+
+    fn print_memory { mut io: Io, label: []u8, m: render::MemoryStats } {
+        _ = @fmt(&io, "render_demo: churn memory {}: meshes {} ({} B), textures {} ({} B), materials {}, BLAS {} B (pool {} B), TLAS {} B, static rows {} in {} groups ({} B), retiring {}, queued {} B; per frame {} B, staging {} B\n",
+            label, m.meshes, m.mesh_bytes, m.textures, m.texture_bytes, m.materials, m.blas_bytes, m.blas_pool_bytes, m.tlas_bytes,
+            m.static_rows, m.static_groups, m.static_bytes, m.retiring, m.pending_upload_bytes, m.frame_bytes, m.staging_bytes)
+    }
+
+    // The median of `xs` (sorted in place).
+    fn find_median { xs: []mut f64 } -> f64 {
+        if xs.len == 0 { return 0.0 }
+        for i in 1..xs.len {
+            let v = xs[i]
+            let mut j = i
+            while j > 0 and xs[j - 1] > v {
+                xs[j] = xs[j - 1]
+                j = j - 1
+            }
+            xs[j] = v
+        }
+        return xs[xs.len / 2]
+    }
+
+    fn make_frame { pose: Pose, time: f32, instances: []render::Instance } -> render::Frame {
+        return render::Frame{
+            camera = render::Camera{ pos = pose.pos, rot = render::look_rotation{ yaw = pose.yaw, pitch = pose.pitch }, fov_y = 1.1, near = 0.1, far = 2000.0 },
+            sun = render::Sun{
+                direction = math::vec3::normalize{ v = math::Vec3{ x = -0.55, y = 0.35, z = 0.45 } },
+                color = render::Color{ r = 1.0, g = 0.82, b = 0.62, a = 1.0 }, intensity = 4.0, ..
+            },
+            fog = render::Fog{ color = render::color_from_srgb{ r = 190, g = 188, b = 185 }, density = 0.0015, height_falloff = 0.04, base_height = 0.0 },
+            exposure = 1.0, time, instances, lights = slice::empty(render::PointLight){}, hud = slice::empty(render::HudItem){}, ..
+        }
+    }
+
+    // A path beside `shot`: its name without ".png", then `suffix`.
+    fn make_path { mut h: heap::Heap, shot: []u8, suffix: []u8 } -> !utf8::Builder(heap::Heap) {
+        let base = if shot.len > 4 and shot[shot.len - 4..] == ".png" { shot[..shot.len - 4] } else { shot }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try @fmt(&b, "{}{}", base, suffix)
+        return b
+    }
+
+    // The scene (see the header). `frames`: the path's steps (default 480).
+    fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer, mut h: heap::Heap, frames: ?u32, shot: ?[]u8, headless: bool, reference: bool, fault: Fault, budget: u32 } -> ! {
+        let n = frames ifnull 480
+        // Every cell's meshes built first (what derived data would hold), timed; and one 257 x
+        // 257 cell at 0.5 m (a world terrain cell's size) for the measurement alone.
+        let pre = try alloc::make(Prebuilt, heap::Heap){ realloc = heap::alloc, heap = &h, count = CELL_COUNT }
+        defer _ = alloc::resize(Prebuilt, heap::Heap){ realloc = heap::alloc, heap = &h, mem = pre, count = 0 }
+        defer free_prebuilt{ &h, pre }
+        let build_clock = plat::start_clock{ &sdl }
+        let mut tiles_ms: f64 = 0.0
+        for cy in ROW_LO..ROW_LO + ROWS { for cx in 0..CELLS_X { try prebuild{ &h, &sdl, clock = build_clock, pre, cx, cy, build_ms = &tiles_ms } } }
+        let mut full_ms: f64 = 0.0
+        for k in 0..3 {
+            let full = try build_ground{ &h, &sdl, clock = build_clock, cx = k, cy = 0, n = 257, spacing = 0.5, build_ms = &full_ms }
+            render::free_built_mesh{ heap = &h, mesh = full }
+        }
+        _ = @fmt(&io, "render_demo: meshlet builds (render::build_mesh alone, CPU): a 257 x 257 cell {:.2} ms (mean of 3), a 129 x 129 tile {:.2} ms (mean of {})\n",
+            full_ms / 3.0, tiles_ms / @as(f64, CELL_COUNT), CELL_COUNT)
+        let mut w = World{ cells = [Cell{ .. }; 36], pre, clock = build_clock, fault, .. }
+        let baseline = render::read_memory{ r }
+        print_memory{ &io, label = "baseline", m = baseline }
+        let clock = plat::start_clock{ &sdl }
+        let cpu = try alloc::make(f64, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, n) }
+        defer _ = alloc::resize(f64, heap::Heap){ realloc = heap::alloc, heap = &h, mem = cpu, count = 0 }
+        let starts = try alloc::make(f64, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, n) }
+        defer _ = alloc::resize(f64, heap::Heap){ realloc = heap::alloc, heap = &h, mem = starts, count = 0 }
+        let gpu = try alloc::make(f64, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, n) }
+        defer _ = alloc::resize(f64, heap::Heap){ realloc = heap::alloc, heap = &h, mem = gpu, count = 0 }
+        let mut gpu_count: usize = 0
+        let mut last_gpu_frame: u64 = 0
+        let mut peak: u64 = 0
+        let mut peak_mem = baseline
+        let mut upload_max: u64 = 0
+        let mut stale_seen: u32 = 0
+        let mut spikes: u32 = 0
+        let mut frame_ratio: f64 = 0.0
+        let mut input: plat::Input
+        let final_pose = find_pose{ f = n - 1, n }
+        let mut extra: [1]render::Instance
+        let none: []render::Instance = extra[..0]
+        if not reference {
+            for f in 0..n {
+                if not headless {
+                    plat::pump_events{ &sdl, &input }
+                    if input.quit or input.pressed[sdl::scan::ESCAPE] { break }
+                }
+                let start = plat::read_seconds{ &sdl, clock }
+                let pose = find_pose{ f, n }
+                try update_ring{ &r, &h, &sdl, &w, ccx = pose.pos.cx, ccy = pose.pos.cy }
+                let mut shown = none
+                if w.fault == Fault::stale_mesh {
+                    if w.stale_mesh is some{ value = m } {
+                        extra[0] = place_prop{ cx = pose.pos.cx, cy = 0, k = 2, mesh = m }
+                        shown = extra[..1]
+                    }
+                }
+                try render::draw_frame{ &r, frame = make_frame{ pose, time = @as(f32, f) / 60.0, instances = shown } }
+                cpu[f] = (plat::read_seconds{ &sdl, clock } - start) * 1000.0
+                starts[f] = start
+                let times = render::read_pass_times{ &r }
+                if times.frame > last_gpu_frame and times.count > 0 and f >= WARMUP {
+                    last_gpu_frame = times.frame
+                    gpu[gpu_count] = times.passes[times.count - 1].ms
+                    gpu_count = gpu_count + 1
+                }
+                let stats = render::read_stats{ &r }
+                upload_max = @max(upload_max, stats.upload_bytes)
+                stale_seen = stale_seen + stats.stale_instances
+                let m = render::read_memory{ r }
+                let live = count_live{ m }
+                if live > peak {
+                    peak = live
+                    peak_mem = m
+                }
+            }
+        } else {
+            try update_ring{ &r, &h, &sdl, &w, ccx = final_pose.pos.cx, ccy = final_pose.pos.cy }
+        }
+        // Everything arrives, the RT scene is whole; then the shot rule (settle).
+        let last = make_frame{ pose = final_pose, time = @as(f32, n - 1) / 60.0, instances = none }
+        let mut waited: u32 = 0
+        while not is_world_ready{ r, w } and waited < 2000 {
+            try render::draw_frame{ &r, frame = last }
+            waited = waited + 1
+        }
+        try render::draw_frame{ &r, frame = last }
+        let steady = render::read_memory{ r }
+        print_memory{ &io, label = "resident at the end", m = steady }
+        if not reference {
+            print_memory{ &io, label = "peak", m = peak_mem }
+            // The frame time: from one frame's start to the next's (windowed, paced by vsync: a spike
+            // is a missed vblank), after the warm-up; and the work each frame did (streaming calls
+            // and draw_frame, which waits for the display windowed).
+            let w0 = @min(@as(usize, WARMUP), starts.len)
+            let intervals = try alloc::make(f64, heap::Heap){ realloc = heap::alloc, heap = &h, count = starts.len - w0 }
+            defer _ = alloc::resize(f64, heap::Heap){ realloc = heap::alloc, heap = &h, mem = intervals, count = 0 }
+            let mut m: usize = 0
+            for i in w0 + 1..starts.len {
+                intervals[m] = (starts[i] - starts[i - 1]) * 1000.0
+                m = m + 1
+            }
+            let frame_times = intervals[..m]
+            let mut worst_frame: f64 = 0.0
+            for x in frame_times { worst_frame = @max(worst_frame, x) }
+            let median_frame = find_median{ xs = frame_times }
+            for x in frame_times { if x > median_frame * SPIKE { spikes = spikes + 1 } }
+            frame_ratio = worst_frame / @max(median_frame, 0.001)
+            let timed = cpu[w0..]
+            let median_cpu = find_median{ xs = timed }
+            let mut worst_cpu: f64 = 0.0
+            for x in timed { worst_cpu = @max(worst_cpu, x) }
+            _ = @fmt(&io, "render_demo: churn frame times after {} frames: median {:.3} ms, worst {:.3} ms ({:.2} x the median), {} over 1.75 x the median{}\n",
+                WARMUP, median_frame, worst_frame, frame_ratio, spikes, if headless { " (headless: not paced)" } else { " (windowed, vsync)" })
+            let median_gpu = find_median{ xs = gpu[..gpu_count] }
+            let mut worst_gpu: f64 = 0.0
+            for x in gpu[..gpu_count] { worst_gpu = @max(worst_gpu, x) }
+            _ = @fmt(&io, "render_demo: churn: {} frames, {} cells in, {} out; uploads at most {} B a frame (budget {} B); after {} frames: work CPU median {:.3} ms, worst {:.3} ms; GPU median {:.3} ms, worst {:.3} ms; {} frames until ready\n",
+                n, w.entered, w.left, upload_max, budget, WARMUP, median_cpu, worst_cpu, median_gpu, worst_gpu, waited)
+        } else {
+            _ = @fmt(&io, "render_demo: churn reference: {} cells loaded at once; {} frames until ready\n", w.entered, waited)
+        }
+        if shot is some{ value = path } {
+            try render::settle{ &r, frame = last }
+            try render::save_screenshot{ &r, &fs, path }
+            _ = @fmt(&io, "render_demo: wrote {}\n", path)
+            // The RT scene against the raster: the rt_depth_error view's count.
+            render::set_debug_view{ &r, view = render::DebugView::rt_depth_error }
+            for _ in 0..3 { try render::draw_frame{ &r, frame = last } }
+            let ds = render::read_stats{ &r }
+            _ = @fmt(&io, "render_demo: churn rt depth: {} of {} pixels compared match the raster depth ({:.3} %), {} left out\n",
+                ds.depth_matched, ds.depth_compared, 100.0 * @as(f64, ds.depth_matched) / @as(f64, @max(ds.depth_compared, 1)), ds.depth_excluded)
+            render::set_debug_view{ &r, view = render::DebugView::sun_shadow }
+            for _ in 0..3 { try render::draw_frame{ &r, frame = last } }
+            let mut sun = try make_path{ &h, shot = path, suffix = "_sun.png" }
+            defer utf8::free{ b = &sun }
+            try render::save_screenshot{ &r, &fs, path = utf8::view{ b = sun }.bytes }
+            render::set_debug_view{ &r, view = render::DebugView::none }
+        }
+        // Everything out; the memory back where it started.
+        for cy in ROW_LO..ROW_LO + ROWS {
+            for cx in 0..CELLS_X {
+                if find_cell_index{ cx, cy } is some{ value = at } {
+                    if w.cells[at].live { try stream_out{ &r, &w, cx, cy } }
+                }
+            }
+        }
+        for _ in 0..4 { try render::draw_frame{ &r, frame = last } }
+        let after = render::read_memory{ r }
+        print_memory{ &io, label = "after streaming out", m = after }
+        let leak = after.mesh_bytes != baseline.mesh_bytes or after.meshes != baseline.meshes or after.texture_bytes != baseline.texture_bytes
+            or after.textures != baseline.textures or after.materials != baseline.materials or after.blas_bytes != baseline.blas_bytes
+            or after.static_rows != baseline.static_rows or after.static_groups != baseline.static_groups or after.retiring != 0 or after.pending_upload_bytes != 0
+        // A built BLAS is up to about 3 times its compacted size until the next frame compacts it,
+        // and a column of cells retires while the next streams in: twice the resident set.
+        let cap = count_live{ m = steady } * 2
+        let over_budget = upload_max > @as(u64, budget)
+        let over_cap = not reference and peak > cap
+        // Windowed (vsync), no frame may miss its vblank while cells stream: none over SPIKE x the
+        // median. Headless frames aren't paced; their times are reported only.
+        let spiky = not reference and not headless and spikes > 0
+        _ = @fmt(&io, "render_demo: churn checks: leak {} (live {} B after, {} B at the start); uploads {} (most {} B, budget {} B); peak {} (live {} B, cap 2 x the resident end {} B); stale instances drawn {}; frame spikes {} ({} frames over 1.75 x the median{}): {}\n",
+            if leak { "FOUND" } else { "none" }, count_live{ m = after }, count_live{ m = baseline },
+            if over_budget { "OVER" } else { "within" }, upload_max, budget,
+            if over_cap { "OVER" } else { "within" }, peak, cap, stale_seen,
+            if spiky { "FOUND" } else { "none" }, spikes, if headless { ", headless: not checked" } else { "" },
+            if leak or over_budget or over_cap or stale_seen > 0 or spiky { "FAIL" } else { "PASS" })
+        if leak or over_budget or over_cap or stale_seen > 0 or spiky { return churn_check_failed }
+    }
+}

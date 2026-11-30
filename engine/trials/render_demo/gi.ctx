@@ -145,7 +145,7 @@ namespace gi_scene {
     // No scene (the other views).
     fn make_empty {} -> Scene {
         return Scene{
-            instances = [render::Instance{ mesh = render::MeshId{ index = 0 }, pos = at{ x = 0.0, y = 0.0, z = 0.0 }, rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = grey{ v = 1.0 }, .. }; 24],
+            instances = [render::Instance{ mesh = render::MeshId{ index = 0, .. }, pos = at{ x = 0.0, y = 0.0, z = 0.0 }, rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = grey{ v = 1.0 }, .. }; 24],
             count = 0, interiors = [render::InteriorVolume{ center = at{ x = 0.0, y = 0.0, z = 0.0 }, rot = math::quat::identity{}, half = math::vec3::splat{ s = 1.0 }, .. }],
             interior_count = 0, lights = [render::PointLight{ pos = at{ x = 0.0, y = 0.0, z = 0.0 }, color = grey{ v = 1.0 }, .. }], light_count = 0,
             sun = math::vec3::normalize{ v = math::Vec3{ x = 0.4, y = -0.3, z = 0.87 } }, sun_intensity = 4.0,

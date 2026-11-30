@@ -49,8 +49,9 @@ namespace render {
     // level's rows top first (v = 0), tightly packed: texel rows, or block rows for BC formats.
     struct TextureData { width: u32, height: u32, format: TextureFormat, levels: [][]u8 }
 
-    // An uploaded texture. Textures live as long as the renderer.
-    struct TextureId { index: u32 }
+    // An uploaded texture: until free_texture (or the renderer's end). `generation` tells a
+    // reused slot's texture from the freed one's (render_vk/PIPELINE.md, Streaming).
+    struct TextureId { index: u32, generation: u32 = 0 }
 
     // How a material is lit (the deferred lighting, PIPELINE.md, Frame):
     //   default   Lambert diffuse and GGX specular (metallic-roughness)
@@ -97,6 +98,7 @@ namespace render {
         triplanar: bool = false,
         params: [4]f32 = [0.0, 0.0, 0.0, 0.0],
         terrain: TerrainCell = TerrainCell{ .. },  // ShadingModel::terrain's inputs; other models ignore it
+        terrain_far: TerrainFar = TerrainFar{ .. }, // ShadingModel::terrain without an index map: a far tile's colour
     }
 
     // A terrain material's cell (ShadingModel::terrain; render_vk/PIPELINE.md, Terrain). The
@@ -108,6 +110,14 @@ namespace render {
     // The layers are set_terrain_layers'; base_color multiplies the blended albedo. Without an
     // index map a terrain material is a plain one (its base colour and textures) lit as terrain.
     struct TerrainCell { index_map: ?TextureId = null, cell_x: i32 = 0, cell_y: i32 = 0, spacing: f32 = 0.5, apron: u32 = 0 }
+
+    // A far terrain tile's material (ShadingModel::terrain, no index map; render_vk/PIPELINE.md,
+    // Far terrain): `color`, the tile's derived colour, an rgba8 sRGB texture over the tile's
+    // `extent` meters square, texel (k, l) the colour at tile-local (k, l) x extent / (side - 1)
+    // (corner samples, like a heightfield's), read clamped, mipmapped and anisotropic; the mesh's
+    // UVs tile-local meters (terrain_lod.ctx's meshes). Lit as terrain (roughness), no layers;
+    // base_color multiplies it.
+    struct TerrainFar { color: ?TextureId = null, extent: f32 = 0.0 }
 
     // One terrain layer: how a terrain material ID (an index map's value) looks. A texture set
     // (colour BC7 sRGB, normal BC5 +Y up, ORM BC7 with height in alpha) at `tile` meters a tile
@@ -130,15 +140,21 @@ namespace render {
         steep: f32 = 0.0,
     }
 
-    // An uploaded material. Materials live as long as the renderer.
-    struct MaterialId { index: u32 }
+    // An uploaded material: until free_material (or the renderer's end); `generation` as TextureId's.
+    struct MaterialId { index: u32, generation: u32 = 0 }
 
     // Every renderer's material 0: vertex colour x tint, roughness 0.8, not metal, and
     // Instance.emissive adds albedo x emissive.
-    const DEFAULT_MATERIAL: MaterialId = MaterialId{ index = 0 }
+    const DEFAULT_MATERIAL: MaterialId = MaterialId{ index = 0, .. }
 
-    // An uploaded mesh. Meshes live as long as the renderer.
-    struct MeshId { index: u32 }
+    // An uploaded mesh: until free_mesh (or the renderer's end). `generation` tells a reused
+    // slot's mesh from the freed one's: an instance naming a freed mesh is never drawn (counted
+    // in Stats.stale_instances).
+    struct MeshId { index: u32, generation: u32 = 0 }
+
+    // A group of retained static instances (add_static_group): one cell's statics, a settlement.
+    // Group 0 is set_static_instances'.
+    struct StaticGroupId { index: u32, generation: u32 = 0 }
 
     // The camera. With `rot` the identity it looks along +Y (north), +X to its right, +Z up.
     struct Camera {
@@ -429,6 +445,44 @@ namespace render {
         // TAA reads the transparents' reactive mask (glass lowers the history's weight); false:
         // it doesn't (a test reference: glass with only the neighbourhood clip).
         reactive: bool = true,
+        // Bytes of streamed data (queue_mesh, queue_built_mesh, queue_texture) copied to the GPU
+        // per frame, at most; null: the backend's default (render_vk/PIPELINE.md, Streaming).
+        upload_budget: ?u32 = null,
+        // A deliberate fault, for the streaming tests' controls (a check must fail with it).
+        fault: Fault = Fault::none,
+    }
+
+    // A deliberate fault (Config.fault): `stale_tlas`, static groups that become ready don't
+    // reach the RT scene's instances (their shadows and bounce light are missing).
+    enum Fault: u8 { none, stale_tlas }
+
+    // GPU memory the renderer holds, in bytes, by category (read_memory): exact sums of what it
+    // allocated or placed, for a budget curve and a leak check. `*_bytes` are live contents,
+    // `*_capacity` what is reserved for them.
+    struct MemoryStats {
+        // The mesh tables' live ranges (vertices, meshlets, meshlet vertices, meshlet triangles,
+        // rt indices, rt geometries) and the meshes holding them; the tables' fixed capacity.
+        mesh_bytes: u64 = 0,
+        meshes: u32 = 0,
+        mesh_capacity: u64 = 0,
+        // Textures' images (their memory requirements) and how many (white texture 0 left out).
+        texture_bytes: u64 = 0,
+        textures: u32 = 0,
+        materials: u32 = 0,                        // live materials, DEFAULT_MATERIAL and the terrain layers' rows included
+        // The RT scene: live BLASes, the pool's chunks, the TLAS.
+        blas_bytes: u64 = 0,
+        blas_pool_bytes: u64 = 0,
+        tlas_bytes: u64 = 0,
+        // Static instance rows in use (64 + 16 bytes each) and the live groups.
+        static_rows: u32 = 0,
+        static_groups: u32 = 0,
+        static_bytes: u64 = 0,
+        // Per frame in flight (host-visible tables), and the streaming staging buffers.
+        frame_bytes: u64 = 0,
+        staging_bytes: u64 = 0,
+        // Freed items waiting for the frames in flight to finish, and streamed bytes not copied yet.
+        retiring: u32 = 0,
+        pending_upload_bytes: u64 = 0,
     }
 
     // Global illumination (render_vk/PIPELINE.md, GI) and its quality
@@ -563,6 +617,17 @@ namespace render {
         gi_probes_updated: u32 = 0,
         gi_cache_entries: u32 = 0,
         gi_cache_full: u32 = 0,
+        // Streaming (render_vk/PIPELINE.md, Streaming), as of the newest frame recorded: the
+        // streamed bytes it copied (under Config.upload_budget), the most any frame copied, the
+        // small table writes it made inline (rows, records), and the streamed bytes still queued.
+        upload_bytes: u64 = 0,
+        upload_bytes_max: u64 = 0,
+        update_bytes: u64 = 0,
+        upload_pending: u64 = 0,
+        // Frame instances left out of the newest frame recorded: naming a freed mesh (a stale
+        // MeshId), or a mesh whose data hasn't arrived yet.
+        stale_instances: u32 = 0,
+        unready_instances: u32 = 0,
     }
 
     // ---- frame pacing

@@ -1,5 +1,6 @@
-// The scene on the GPU (PIPELINE.md, Scene on the GPU): device-local tables
-// written by upload_mesh and set_static_instances, never per frame. shaders/vis/scene.slang
+// The scene on the GPU (PIPELINE.md, Scene on the GPU): device-local tables written when a mesh
+// is placed (upload_mesh now; queue_mesh streamed under the budget, stream.ctx) or a static group
+// changes (groups.ctx), never per frame; freed space is reused (stream.ctx). shaders/vis/scene.slang
 // declares the same layouts.
 //   vertices            VisVertex[]: 32 bytes (position f32x3, normal octahedral snorm16x2,
 //                       colour RGBA8 sRGB, uv f32x2, 4 spare bytes)
@@ -65,12 +66,8 @@ namespace rvk {
         instances: Buffer = Buffer{ .. },
         info: Buffer = Buffer{ .. },
         prev: Buffer = Buffer{ .. },
-        vertex_count: u64 = 0,
-        meshlet_count: u64 = 0,
-        meshlet_vertex_count: u64 = 0,
-        triangle_bytes: u64 = 0,
         white: Image = Image{ .. },
-        samplers: [3]u64 = [0, 0, 0],
+        samplers: [4]u64 = [0, 0, 0, 0],
     }
 
     fn create_vis_scene { mut b: Backend } -> ! {
@@ -102,9 +99,17 @@ namespace rvk {
         }
         let nearest = vk::SamplerCreateInfo{ .. }
         let clamped = vk::SamplerCreateInfo{ mag_filter = vk::FILTER_LINEAR, min_filter = vk::FILTER_LINEAR, .. }
+        // A far terrain tile's colour (terrain.slang): mipmapped like the materials', clamped at the
+        // tile's edges so no edge bleeds the opposite one in.
+        let far = vk::SamplerCreateInfo{
+            mag_filter = vk::FILTER_LINEAR, min_filter = vk::FILTER_LINEAR, mipmap_mode = vk::SAMPLER_MIPMAP_MODE_LINEAR,
+            address_mode_u = vk::SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, address_mode_v = vk::SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+            address_mode_w = vk::SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, anisotropy_enable = 1, max_anisotropy = 8.0, max_lod = 1000.0, ..
+        }
         try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ vk = &g, device = d.device, create_info = &linear, allocator = null, sampler = &s.samplers[0] } }
         try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ vk = &g, device = d.device, create_info = &nearest, allocator = null, sampler = &s.samplers[1] } }
         try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ vk = &g, device = d.device, create_info = &clamped, allocator = null, sampler = &s.samplers[2] } }
+        try vk::check{ call = "vkCreateSampler", result = vk::vkCreateSampler{ vk = &g, device = d.device, create_info = &far, allocator = null, sampler = &s.samplers[3] } }
 
         // The white texture, textures[0].
         s.white = try create_image{ vkc = &g, d, width = 1, height = 1, format = vk::FORMAT_R8G8B8A8_UNORM,
@@ -165,28 +170,71 @@ namespace rvk {
         meshlets: list::List(VisMeshlet, heap::Heap),
         vertices: list::List(u32, heap::Heap),
         triangles: list::List(u8, heap::Heap),
-        deforms: bool,
     }
 
-    // Mesh `id` into the tables: per section, vertex cache order, then the whole mesh's
-    // vertex fetch order (meshoptimizer), then each section's meshlets of at most 64 vertices
-    // and 124 triangles, each knowing its section's material; appended to the tables. `center`
-    // and `radius` are its bounding sphere (backend.ctx's upload_mesh). The sections are
-    // valid (backend.ctx's check_mesh_data).
-    fn upload_vis_mesh { mut b: Backend, mesh: render::MeshData, id: u32, center: math::Vec3, radius: f32 } -> ! {
+    // A mesh built for the tables, before it has a place in them (render::build_mesh): what
+    // upload_mesh and queue_mesh make first, and what derived data can hold instead (PIPELINE.md,
+    // Streaming: the derived format). Every array is the GPU's layout:
+    //   vertices          VisVertex[]: the mesh's vertices in vertex fetch order
+    //   meshlets          VisMeshlet[]: vertex_offset into meshlet_vertices and triangle_offset
+    //                     into triangles, both from the mesh's own start; apex.w's bits its
+    //                     section's number (the section's material replaces it when placed)
+    //   meshlet_vertices  u32[]: vertex indices from the mesh's first vertex
+    //   triangles         u8[]: three meshlet-local vertex numbers per triangle, each meshlet's
+    //                     run on a 4-byte boundary, the whole a multiple of 4
+    //   indices           u32[]: the index list in vertex cache order, per section, from the mesh's
+    //                     first vertex (the RT scene's triangles)
+    //   sections          the mesh's sections: their materials may be set after building (derived
+    //                     data names its materials when it is loaded); checked when it is placed
+    // `center` and `radius`: its bounding sphere.
+    struct BuiltMesh {
+        vertices: []mut VisVertex,
+        meshlets: []mut VisMeshlet,
+        meshlet_vertices: []mut u32,
+        triangles: []mut u8,
+        indices: []mut u32,
+        sections: []mut render::MeshSection,
+        center: math::Vec3,
+        radius: f32,
+    }
+
+    // A MeshData that doesn't hold together (render::build_mesh checks it with no renderer).
+    fn check_mesh_shape { mesh: render::MeshData } -> ! {
+        if mesh.uvs.len != 0 and mesh.uvs.len != mesh.vertices.len { return bad_mesh{ why = "uvs: not one per vertex" } }
+        if mesh.indices.len % 3 != 0 { return bad_mesh{ why = "indices: not a whole number of triangles" } }
+        for x in mesh.indices { if @as(usize, x) >= mesh.vertices.len { return bad_mesh{ why = "indices: past the vertices" } } }
+        if mesh.sections.len == 0 { return }
+        let mut at: usize = 0
+        for s in mesh.sections {
+            if @as(usize, s.first_index) != at { return bad_mesh{ why = "sections: not in order, back to back" } }
+            if s.index_count % 3 != 0 or s.index_count == 0 { return bad_mesh{ why = "sections: not a whole number of triangles" } }
+            at = at + @as(usize, s.index_count)
+        }
+        if at != mesh.indices.len { return bad_mesh{ why = "sections: don't cover the indices" } }
+    }
+
+    // render::build_mesh: per section, vertex cache order, then the whole mesh's vertex fetch
+    // order (meshoptimizer), then each section's meshlets of at most 64 vertices and 124
+    // triangles, each knowing its section's material; the bounding sphere (the box's centre and
+    // the farthest vertex from it). Pure CPU work on `heap`: any thread may run it.
+    fn build_vis_mesh { mut heap: heap::Heap, mesh: render::MeshData } -> !BuiltMesh {
+        try check_mesh_shape{ mesh }
         let vcount = mesh.vertices.len
-        let verts = try alloc::make(UvVertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = vcount }
-        defer _ = alloc::resize(UvVertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = verts, count = 0 }
+        let verts = try alloc::make(UvVertex, heap::Heap){ realloc = heap::alloc, &heap, count = vcount }
+        defer _ = alloc::resize(UvVertex, heap::Heap){ realloc = heap::alloc, &heap, mem = verts, count = 0 }
         for v at i in mesh.vertices {
             let uv = if mesh.uvs.len == vcount { mesh.uvs[i] } else { math::Vec2{ x = 0.0, y = 0.0 } }
             verts[i] = UvVertex{ v, uv }
         }
-        let indices = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = mesh.indices.len }
-        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = indices, count = 0 }
+        let indices = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, &heap, count = mesh.indices.len }
         slice::copy(u32){ dst = indices, src = mesh.indices }
         // The sections: the mesh's own, or one of the whole mesh with the default material.
-        let whole: [1]render::MeshSection = [render::MeshSection{ first_index = 0, index_count = @as(u32, mesh.indices.len), material = render::DEFAULT_MATERIAL }]
-        let sections: []render::MeshSection = if mesh.sections.len > 0 { mesh.sections } else { whole[..] }
+        let sections = try alloc::make(render::MeshSection, heap::Heap){ realloc = heap::alloc, &heap, count = @max(mesh.sections.len, 1) }
+        if mesh.sections.len > 0 {
+            slice::copy(render::MeshSection){ dst = sections, src = mesh.sections }
+        } else {
+            sections[0] = render::MeshSection{ first_index = 0, index_count = @as(u32, mesh.indices.len), material = render::DEFAULT_MATERIAL }
+        }
         for sec in sections {
             let run = indices[@as(usize, sec.first_index)..@as(usize, sec.first_index + sec.index_count)]
             try meshopt::optimize_vertex_cache{ indices = run, vertex_count = vcount }
@@ -194,68 +242,72 @@ namespace rvk {
         let used = try meshopt::optimize_vertex_fetch(UvVertex){ vertices = verts, indices }
 
         let mut batch = MeshletBatch{
-            meshlets = list::new(VisMeshlet){ realloc = heap::alloc, heap = &b.heap },
-            vertices = list::new(u32){ realloc = heap::alloc, heap = &b.heap },
-            triangles = list::new(u8){ realloc = heap::alloc, heap = &b.heap },
-            deforms = false,
+            meshlets = list::new(VisMeshlet){ realloc = heap::alloc, &heap },
+            vertices = list::new(u32){ realloc = heap::alloc, &heap },
+            triangles = list::new(u8){ realloc = heap::alloc, &heap },
         }
-        defer {
-            list::free{ list = &batch.meshlets }
-            list::free{ list = &batch.vertices }
-            list::free{ list = &batch.triangles }
-        }
-        let s = b.vis.scene
-        let vertex_base = @as(u32, s.vertex_count)
-        for sec in sections {
+        for sec at k in sections {
             let run = indices[@as(usize, sec.first_index)..@as(usize, sec.first_index + sec.index_count)]
-            try add_section_meshlets{ &b, &batch, vertices = verts[..used], indices = run, material = sec.material.index, vertex_base }
+            try add_section_meshlets{ &heap, &batch, vertices = verts[..used], indices = run, section = @as(u32, k) }
         }
+        while batch.triangles.len % 4 != 0 { try list::push{ list = &batch.triangles, item = 0 } }
 
-        try check_room{ what = "vertices", used = s.vertex_count, adding = @as(u64, used), capacity = VIS_MAX_VERTICES }
-        try check_room{ what = "meshlets", used = s.meshlet_count, adding = @as(u64, batch.meshlets.len), capacity = VIS_MAX_MESHLETS }
-        try check_room{ what = "meshlet vertices", used = s.meshlet_vertex_count, adding = @as(u64, batch.vertices.len), capacity = VIS_MAX_MESHLET_VERTICES }
-        try check_room{ what = "meshlet triangle bytes", used = s.triangle_bytes, adding = @as(u64, batch.triangles.len), capacity = VIS_MAX_TRIANGLE_BYTES }
-        let mv_base = @as(u32, s.meshlet_vertex_count)
-        let tri_base = @as(u32, s.triangle_bytes)
-        for &m in list::items{ list = batch.meshlets } {
-            m.vertex_offset = m.vertex_offset + mv_base
-            m.triangle_offset = m.triangle_offset + tri_base
-        }
-
-        let gv = try alloc::make(VisVertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = used }
-        defer _ = alloc::resize(VisVertex, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = gv, count = 0 }
+        let gv = try alloc::make(VisVertex, heap::Heap){ realloc = heap::alloc, &heap, count = used }
+        let mut lo = math::vec3::splat{ s = 1e30 }
+        let mut hi = math::vec3::splat{ s = -1e30 }
         for v at i in verts[..used] {
             gv[i] = VisVertex{ pos = v.v.pos, normal = encode_octahedral{ n = v.v.normal }, color = v.v.color, uv = v.uv, spare = 0 }
+            lo = math::vec3::min{ a = lo, b = v.v.pos }
+            hi = math::vec3::max{ a = hi, b = v.v.pos }
         }
-        let record = VisMesh{
-            sphere = v4{ x = center.x, y = center.y, z = center.z, w = radius },
-            first_meshlet = @as(u32, s.meshlet_count), meshlet_count = @as(u32, batch.meshlets.len),
-            triangle_count = @as(u32, mesh.indices.len / 3), flags = if batch.deforms { MESH_DEFORMS } else { 0 },
+        let center = if used > 0 { math::vec3::scale{ v = math::vec3::add{ a = lo, b = hi }, s = 0.5 } } else { math::vec3::zero{} }
+        let mut radius: f32 = 0.0
+        for v in gv { radius = @max(radius, math::vec3::distance{ a = v.pos, b = center }) }
+        return BuiltMesh{
+            vertices = gv,
+            meshlets = try list::take{ list = &batch.meshlets },
+            meshlet_vertices = try list::take{ list = &batch.vertices },
+            triangles = try list::take{ list = &batch.triangles },
+            indices, sections, center, radius,
         }
-        let ms = list::items{ list = batch.meshlets }
-        let mvs = list::items{ list = batch.vertices }
-        let tris = list::items{ list = batch.triangles }
-        try upload_bytes{ &b, dst = s.vertices.buffer, dst_offset = s.vertex_count * 32, bytes = @slice(@cast(*u8, gv.ptr), gv.len * 32) }
-        try upload_bytes{ &b, dst = s.meshlets.buffer, dst_offset = s.meshlet_count * 64, bytes = @slice(@cast(*u8, ms.ptr), ms.len * 64) }
-        try upload_bytes{ &b, dst = s.meshlet_vertices.buffer, dst_offset = s.meshlet_vertex_count * 4, bytes = @slice(@cast(*u8, mvs.ptr), mvs.len * 4) }
-        try upload_bytes{ &b, dst = s.meshlet_triangles.buffer, dst_offset = s.triangle_bytes, bytes = tris }
-        try upload_bytes{ &b, dst = s.meshes.buffer, dst_offset = @as(u64, id) * 32, bytes = @slice(@cast(*u8, &record), 32) }
-        try add_rt_mesh{ &b, id, indices, sections, vertex_base, vertex_count = @as(u32, used) }
-        let t = &b.vis.scene
-        t.vertex_count = t.vertex_count + @as(u64, used)
-        t.meshlet_count = t.meshlet_count + @as(u64, ms.len)
-        t.meshlet_vertex_count = t.meshlet_vertex_count + @as(u64, mvs.len)
-        t.triangle_bytes = t.triangle_bytes + @as(u64, tris.len)
+    }
+
+    // render::free_built_mesh: a BuiltMesh nobody placed.
+    fn free_vis_built_mesh { mut heap: heap::Heap, mesh: BuiltMesh } {
+        _ = alloc::resize(VisVertex, heap::Heap){ realloc = heap::alloc, &heap, mem = mesh.vertices, count = 0 }
+        _ = alloc::resize(VisMeshlet, heap::Heap){ realloc = heap::alloc, &heap, mem = mesh.meshlets, count = 0 }
+        _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, &heap, mem = mesh.meshlet_vertices, count = 0 }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = mesh.triangles, count = 0 }
+        _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, &heap, mem = mesh.indices, count = 0 }
+        _ = alloc::resize(render::MeshSection, heap::Heap){ realloc = heap::alloc, &heap, mem = mesh.sections, count = 0 }
+    }
+
+    // render::copy_built_mesh: a BuiltMesh's arrays copied on `heap` (a cache of derived meshes
+    // queues copies: queueing takes the arrays).
+    fn copy_vis_built_mesh { mut heap: heap::Heap, mesh: BuiltMesh } -> !BuiltMesh {
+        let v = try alloc::make(VisVertex, heap::Heap){ realloc = heap::alloc, &heap, count = mesh.vertices.len }
+        slice::copy(VisVertex){ dst = v, src = mesh.vertices }
+        let ml = try alloc::make(VisMeshlet, heap::Heap){ realloc = heap::alloc, &heap, count = mesh.meshlets.len }
+        slice::copy(VisMeshlet){ dst = ml, src = mesh.meshlets }
+        let mv = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, &heap, count = mesh.meshlet_vertices.len }
+        slice::copy(u32){ dst = mv, src = mesh.meshlet_vertices }
+        let t = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = mesh.triangles.len }
+        slice::copy(u8){ dst = t, src = mesh.triangles }
+        let ix = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, &heap, count = mesh.indices.len }
+        slice::copy(u32){ dst = ix, src = mesh.indices }
+        let sec = try alloc::make(render::MeshSection, heap::Heap){ realloc = heap::alloc, &heap, count = mesh.sections.len }
+        slice::copy(render::MeshSection){ dst = sec, src = mesh.sections }
+        return BuiltMesh{ vertices = v, meshlets = ml, meshlet_vertices = mv, triangles = t, indices = ix, sections = sec, center = mesh.center, radius = mesh.radius }
     }
 
     // One section's meshlets (meshoptimizer), appended to `batch` with offsets relative to the
-    // batch's start; their vertex indices made global (+ vertex_base) and their material set.
-    fn add_section_meshlets { mut b: Backend, mut batch: MeshletBatch, vertices: []UvVertex, indices: []u32, material: u32, vertex_base: u32 } -> ! {
+    // batch's start; apex.w holds the section's number until the mesh is placed (its material
+    // then: place_vis_mesh).
+    fn add_section_meshlets { mut heap: heap::Heap, mut batch: MeshletBatch, vertices: []UvVertex, indices: []u32, section: u32 } -> ! {
         let ml = try meshopt::build_meshlets(UvVertex, heap::Heap){
-            realloc = heap::alloc, heap = &b.heap, vertices, indices, options = meshopt::MeshletOptions{ .. },
+            realloc = heap::alloc, &heap, vertices, indices, options = meshopt::MeshletOptions{ .. },
         }
-        defer meshopt::free_meshlets(heap::Heap){ realloc = heap::alloc, heap = &b.heap, meshlets = ml }
-        if is_deforming{ b, material } { batch.deforms = true }
+        defer meshopt::free_meshlets(heap::Heap){ realloc = heap::alloc, &heap, meshlets = ml }
         let mv_at = @as(u32, batch.vertices.len)
         let tri_at = @as(u32, batch.triangles.len)
         for m at i in ml.meshlets {
@@ -263,32 +315,219 @@ namespace rvk {
             try list::push{ list = &batch.meshlets, item = VisMeshlet{
                 sphere = v4{ x = k.center[0], y = k.center[1], z = k.center[2], w = k.radius },
                 cone = v4{ x = k.cone_axis[0], y = k.cone_axis[1], z = k.cone_axis[2], w = k.cone_cutoff },
-                apex = v4{ x = k.cone_apex[0], y = k.cone_apex[1], z = k.cone_apex[2], w = libm::f32_from_bits{ bits = material } },
+                apex = v4{ x = k.cone_apex[0], y = k.cone_apex[1], z = k.cone_apex[2], w = libm::f32_from_bits{ bits = section } },
                 vertex_offset = mv_at + m.vertex_offset, triangle_offset = tri_at + m.triangle_offset,
                 vertex_count = m.vertex_count, triangle_count = m.triangle_count,
             } }
         }
-        for x in ml.vertices { try list::push{ list = &batch.vertices, item = x + vertex_base } }
+        for x in ml.vertices { try list::push{ list = &batch.vertices, item = x } }
         for x in ml.triangles { try list::push{ list = &batch.triangles, item = x } }
     }
 
-    // The static rows of the instance tables (b.statics), written once.
-    fn upload_vis_statics { mut b: Backend } -> ! {
-        b.vis.rt.statics_version = b.vis.rt.statics_version + 1     // the TLAS's rows of them (vis/rt.ctx)
-        let n = @as(usize, b.static_count)
-        if n == 0 { return }
-        let rows = try alloc::make(GpuInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = n }
-        defer _ = alloc::resize(GpuInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = rows, count = 0 }
-        let info = try alloc::make([4]u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = n }
-        defer _ = alloc::resize([4]u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = info, count = 0 }
-        for s at i in b.statics[..n] {
-            rows[i] = make_gpu_instance{ inst = s.inst, cell = s.cell }
-            info[i] = make_instance_info{ inst = s.inst }
+    // A mesh slot (render::MeshId's index): its state, generation and the spans it holds (the
+    // six mesh spaces, stream.ctx), the bulk jobs still filling it, the static instances naming
+    // it, its record for the meshes table (written when it is complete).
+    struct MeshSlot {
+        state: SlotState = SlotState::free,
+        generation: u32 = 0,
+        retiring: bool = false,
+        spans: [6]Span = [Span{ .. }; 6],
+        jobs: u32 = 0,
+        static_refs: u32 = 0,
+        record: VisMesh = VisMesh{ sphere = math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 }, first_meshlet = 0, meshlet_count = 0, triangle_count = 0, flags = 0 },
+    }
+
+    error mesh_in_use{ index: u32, static_instances: u32 }
+    error unknown_mesh_id{ index: u32, generation: u32 }
+
+    // Whether `id` names a live mesh (pending or ready), not a freed one.
+    fn is_mesh_live { b: Backend, id: render::MeshId } -> bool {
+        if id.index >= b.mesh_count { return false }
+        let m = b.mesh_slots[id.index]
+        return m.state != SlotState::free and m.generation == id.generation
+    }
+
+    // Whether instances of `id` are drawn: live, and its data on the GPU.
+    fn is_mesh_drawable { b: Backend, id: render::MeshId } -> bool {
+        if id.index >= b.mesh_count { return false }
+        let m = b.mesh_slots[id.index]
+        return m.state == SlotState::ready and m.generation == id.generation
+    }
+
+    // A free mesh slot (not retiring), or a new one.
+    fn take_mesh_slot { mut b: Backend } -> !u32 {
+        for m at i in b.mesh_slots[..b.mesh_count] {
+            if m.state == SlotState::free and not m.retiring { return @as(u32, i) }
         }
-        try wait_idle{ &b }
+        if b.mesh_count >= MAX_MESHES { return too_many_meshes }
+        b.mesh_count = b.mesh_count + 1
+        return b.mesh_count - 1
+    }
+
+    // Places a built mesh in the tables: a slot, its spans, its offsets made global, its records
+    // and its BLAS's sizes. `sync` (upload_mesh): its bytes written now, waiting for each copy,
+    // drawable at once; else (queue_mesh) streamed under the budget, drawable once its last
+    // bytes are recorded. Takes the built mesh's arrays (frees them, or hands them to its jobs).
+    fn place_vis_mesh { mut b: Backend, built: BuiltMesh, sync: bool } -> !render::MeshId {
+        let mut m = built
+        let mut owned = true
+        defer if owned { free_vis_built_mesh{ heap = &b.heap, mesh = m } }
+        for s in m.sections {
+            if not is_material_live{ b, id = s.material } { return unknown_material{ index = s.material.index } }
+        }
+        let id = try take_mesh_slot{ &b }
+        let counts: [6]u64 = [
+            @as(u64, m.vertices.len), @as(u64, m.meshlets.len), @as(u64, m.meshlet_vertices.len),
+            @as(u64, m.triangles.len / 4), @as(u64, m.indices.len), @as(u64, m.sections.len),
+        ]
+        let mut spans: [6]Span = [Span{ .. }; 6]
+        for k in 0..MESH_SPACES {
+            let first = take_space{ &b, space = k, count = counts[k] } iferr err{ error } {
+                for j in 0..k { try give_space{ &b, space = j, first = spans[j].first, count = spans[j].count } }
+                return error
+            }
+            spans[k] = Span{ first, count = counts[k] }
+        }
+        let vertex_base = @as(u32, spans[SPACE_VERTICES].first)
+        let mv_base = @as(u32, spans[SPACE_MESHLET_VERTICES].first)
+        let tri_base = @as(u32, spans[SPACE_TRIANGLE_WORDS].first * 4)
+        for &x in m.meshlet_vertices { x = x + vertex_base }
+        for &x in m.meshlets {
+            x.vertex_offset = x.vertex_offset + mv_base
+            x.triangle_offset = x.triangle_offset + tri_base
+            // The section's number becomes its material (a BuiltMesh's sections are resolved here).
+            let k = libm::f32_to_bits{ x = x.apex.w }
+            let material = if @as(usize, k) < m.sections.len { m.sections[k].material.index } else { 0 }
+            x.apex.w = libm::f32_from_bits{ bits = material }
+        }
+        for &x in m.indices { x = x + vertex_base }
+        let mut deforms = false
+        for s in m.sections { if is_deforming{ b, material = s.material.index } { deforms = true } }
+        let slot = &b.mesh_slots[id]
+        slot.state = SlotState::pending
+        slot.retiring = false
+        slot.spans = spans
+        slot.jobs = 0
+        slot.static_refs = 0
+        slot.record = VisMesh{
+            sphere = v4{ x = m.center.x, y = m.center.y, z = m.center.z, w = m.radius },
+            first_meshlet = @as(u32, spans[SPACE_MESHLETS].first), meshlet_count = @as(u32, m.meshlets.len),
+            triangle_count = @as(u32, m.indices.len / 3), flags = if deforms { MESH_DEFORMS } else { 0 },
+        }
+        try measure_rt_mesh{ &b, id, sections = m.sections, rt_first = @as(u32, spans[SPACE_RT_INDICES].first), geometry_first = @as(u32, spans[SPACE_RT_GEOMETRIES].first), vertex_base, vertex_count = @as(u32, m.vertices.len) }
+        let s = b.vis.scene
+        let r = b.vis.rt
+        let gen = b.mesh_slots[id].generation
+        if sync {
+            try upload_bytes{ &b, dst = s.vertices.buffer, dst_offset = spans[SPACE_VERTICES].first * 32, bytes = @slice(@cast(*u8, m.vertices.ptr), m.vertices.len * 32) }
+            try upload_bytes{ &b, dst = s.meshlets.buffer, dst_offset = spans[SPACE_MESHLETS].first * 64, bytes = @slice(@cast(*u8, m.meshlets.ptr), m.meshlets.len * 64) }
+            try upload_bytes{ &b, dst = s.meshlet_vertices.buffer, dst_offset = spans[SPACE_MESHLET_VERTICES].first * 4, bytes = @slice(@cast(*u8, m.meshlet_vertices.ptr), m.meshlet_vertices.len * 4) }
+            try upload_bytes{ &b, dst = s.meshlet_triangles.buffer, dst_offset = spans[SPACE_TRIANGLE_WORDS].first * 4, bytes = m.triangles }
+            try upload_bytes{ &b, dst = r.indices.buffer, dst_offset = spans[SPACE_RT_INDICES].first * 4, bytes = @slice(@cast(*u8, m.indices.ptr), m.indices.len * 4) }
+            try complete_mesh{ &b, id, sync = true }
+        } else {
+            // Each array becomes a job's bytes (freed once recorded); empty ones need none.
+            owned = false
+            let pieces: [5][]mut u8 = [
+                @slice(@cast(*mut u8, m.vertices.ptr), m.vertices.len * 32),
+                @slice(@cast(*mut u8, m.meshlets.ptr), m.meshlets.len * 64),
+                @slice(@cast(*mut u8, m.meshlet_vertices.ptr), m.meshlet_vertices.len * 4),
+                m.triangles,
+                @slice(@cast(*mut u8, m.indices.ptr), m.indices.len * 4),
+            ]
+            let targets: [5]u64 = [s.vertices.buffer, s.meshlets.buffer, s.meshlet_vertices.buffer, s.meshlet_triangles.buffer, r.indices.buffer]
+            let offsets: [5]u64 = [spans[0].first * 32, spans[1].first * 64, spans[2].first * 4, spans[3].first * 4, spans[4].first * 4]
+            let mut jobs: u32 = 0
+            for k in 0..5 { if pieces[k].len > 0 { jobs = jobs + 1 } }
+            b.mesh_slots[id].jobs = jobs
+            for k in 0..5 {
+                if pieces[k].len > 0 {
+                    try queue_job{ &b, job = UploadJob{ target = JobTarget::buffer{ dst = targets[k], offset = offsets[k] }, bytes = pieces[k], mesh = id, generation = gen, .. } }
+                }
+            }
+            _ = alloc::resize(render::MeshSection, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = m.sections, count = 0 }
+            if jobs == 0 { try complete_mesh{ &b, id, sync = false } }
+        }
+        return render::MeshId{ index = id, generation = gen }
+    }
+
+    // A mesh whose bytes are all written (upload_mesh) or recorded in this frame's uploads pass
+    // (queue_mesh): drawable from now on. Its records (meshes table, rt meshes and geometries)
+    // written now for upload_mesh, inline in this frame's uploads pass for queue_mesh; its BLAS
+    // queued (built after the uploads).
+    fn complete_mesh { mut b: Backend, id: u32, sync: bool } -> ! {
+        let slot = b.mesh_slots[id]
+        b.mesh_slots[id].state = SlotState::ready
+        let rec = slot.record
+        let rt_rec = b.vis.rt.mesh_list[id]
+        let g = slot.spans[SPACE_RT_GEOMETRIES]
+        let geos = b.vis.rt.geometry_list[g.first..g.first + g.count]
+        let s = b.vis.scene
+        let r = b.vis.rt
+        let rec_bytes = @slice(@cast(*u8, &rec), 32)
+        let rt_bytes = @slice(@cast(*u8, &rt_rec), 16)
+        let geo_bytes = @slice(@cast(*u8, geos.ptr), geos.len * 16)
+        if sync {
+            try upload_bytes{ &b, dst = s.meshes.buffer, dst_offset = @as(u64, id) * 32, bytes = rec_bytes }
+            try upload_bytes{ &b, dst = r.meshes.buffer, dst_offset = @as(u64, id) * 16, bytes = rt_bytes }
+            try upload_bytes{ &b, dst = r.geometries.buffer, dst_offset = g.first * 16, bytes = geo_bytes }
+        } else {
+            try write_inline{ &b, dst = s.meshes.buffer, offset = @as(u64, id) * 32, bytes = rec_bytes }
+            try write_inline{ &b, dst = r.meshes.buffer, offset = @as(u64, id) * 16, bytes = rt_bytes }
+            try write_inline{ &b, dst = r.geometries.buffer, offset = g.first * 16, bytes = geo_bytes }
+        }
+        try queue_blas{ &b, id }
+    }
+
+    // render::free_mesh: its spans, slot and BLAS retired (reused once no frame in flight reads
+    // them), its id stale from now on. A mesh static instances still name can't be freed.
+    fn free_vis_mesh { mut b: Backend, id: render::MeshId } -> ! {
+        if not is_mesh_live{ b, id } { return unknown_mesh_id{ index = id.index, generation = id.generation } }
+        let slot = b.mesh_slots[id.index]
+        if slot.static_refs > 0 { return mesh_in_use{ index = id.index, static_instances = slot.static_refs } }
+        for k in 0..MESH_SPACES {
+            if slot.spans[k].count > 0 { try retire{ &b, item = Retired::span{ space = k, first = slot.spans[k].first, count = slot.spans[k].count } } }
+        }
+        try free_rt_mesh{ &b, id = id.index }
+        try retire{ &b, item = Retired::mesh{ index = id.index } }
+        let m = &b.mesh_slots[id.index]
+        m.state = SlotState::free
+        m.retiring = true
+        m.generation = m.generation + 1
+        m.spans = [Span{ .. }; 6]
+        m.jobs = 0
+    }
+
+    // The static rows `first..first + rows.len` of the instance tables, with their info rows:
+    // written now (`sync`, after waiting for the GPU: set_static_instances) or inline in the next
+    // frame's uploads pass.
+    fn write_static_rows { mut b: Backend, first: u32, rows: []GpuInstance, info: [][4]u32, sync: bool } -> ! {
+        if rows.len == 0 { return }
         let scene = b.vis.scene
-        try upload_bytes{ &b, dst = scene.instances.buffer, dst_offset = 0, bytes = @slice(@cast(*u8, rows.ptr), n * 64) }
-        try upload_bytes{ &b, dst = scene.info.buffer, dst_offset = 0, bytes = @slice(@cast(*u8, info.ptr), n * 16) }
+        let row_bytes = @slice(@cast(*u8, rows.ptr), rows.len * 64)
+        let info_bytes = @slice(@cast(*u8, info.ptr), info.len * 16)
+        if sync {
+            try upload_bytes{ &b, dst = scene.instances.buffer, dst_offset = @as(u64, first) * 64, bytes = row_bytes }
+            try upload_bytes{ &b, dst = scene.info.buffer, dst_offset = @as(u64, first) * 16, bytes = info_bytes }
+        } else {
+            try write_inline{ &b, dst = scene.instances.buffer, offset = @as(u64, first) * 64, bytes = row_bytes }
+            try write_inline{ &b, dst = scene.info.buffer, offset = @as(u64, first) * 16, bytes = info_bytes }
+        }
+    }
+
+    // Static rows `first..first + count` hidden (culling skips them: a removed group's, whose
+    // meshes may be freed), inline in the next frame's uploads pass, or now (`sync`).
+    fn hide_static_rows { mut b: Backend, first: u32, count: u32, sync: bool } -> ! {
+        if count == 0 { return }
+        let info = try alloc::make([4]u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, count) }
+        defer _ = alloc::resize([4]u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = info, count = 0 }
+        for &x in info { x = [0, INSTANCE_HIDDEN, 0, 0] }
+        let bytes = @slice(@cast(*u8, info.ptr), info.len * 16)
+        if sync {
+            try upload_bytes{ &b, dst = b.vis.scene.info.buffer, dst_offset = @as(u64, first) * 16, bytes }
+        } else {
+            try write_inline{ &b, dst = b.vis.scene.info.buffer, offset = @as(u64, first) * 16, bytes }
+        }
     }
 
     // An instance's row of the info table: its mesh and flags.

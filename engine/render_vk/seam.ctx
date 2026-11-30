@@ -18,16 +18,84 @@ namespace render {
     // Waits for the GPU, then frees everything and closes the window.
     fn destroy { mut r: Renderer } { rvk::destroy{ b = &r } }
 
-    // Uploads a mesh; the result names it in Instances until the renderer is destroyed. Its
-    // sections' materials must be uploaded already.
+    // Uploads a mesh, waiting for the copies; the result names it in Instances until free_mesh.
+    // Its sections' materials must be uploaded already.
     fn upload_mesh { mut r: Renderer, mesh: MeshData } -> !MeshId { return rvk::upload_mesh{ b = &r, mesh } }
 
-    // Uploads a texture into the bindless array; the result names it in Materials until the
-    // renderer is destroyed.
+    // Uploads a texture into the bindless array, waiting for the copies; the result names it in
+    // Materials until free_texture.
     fn upload_texture { mut r: Renderer, texture: TextureData } -> !TextureId { return rvk::upload_texture{ b = &r, texture } }
 
-    // Uploads a material; the result names it in MeshData.sections until the renderer is destroyed.
+    // Uploads a material; the result names it in MeshData.sections until free_material.
     fn upload_material { mut r: Renderer, material: Material } -> !MaterialId { return rvk::upload_material{ b = &r, material } }
+
+    // ---- streaming (render_vk/PIPELINE.md, Streaming): nothing here waits for the GPU
+
+    // A mesh built for the tables (meshlets, bounds), not yet placed: no renderer needed, so any
+    // thread may build it, or derived data hold it (PIPELINE.md, Streaming: the derived format).
+    type BuiltMesh = rvk::BuiltMesh
+
+    // Builds a mesh on `heap` (CPU work only).
+    fn build_mesh { mut heap: heap::Heap, mesh: MeshData } -> !BuiltMesh { return rvk::build_vis_mesh{ &heap, mesh } }
+
+    // A built mesh's copy on `heap` (queue_built_mesh takes the arrays it is given).
+    fn copy_built_mesh { mut heap: heap::Heap, mesh: BuiltMesh } -> !BuiltMesh { return rvk::copy_vis_built_mesh{ &heap, mesh } }
+
+    // Frees a built mesh nobody queued.
+    fn free_built_mesh { mut heap: heap::Heap, mesh: BuiltMesh } { rvk::free_vis_built_mesh{ &heap, mesh } }
+
+    // Queues a built mesh: its bytes go to the GPU under Config.upload_budget per frame, from the
+    // frames' own command buffers; the renderer takes (and frees) its arrays. Instances of it are
+    // drawn from the frame its last bytes are copied in (is_mesh_ready); its BLAS follows under
+    // the BLAS budget (is_mesh_traced).
+    fn queue_built_mesh { mut r: Renderer, mesh: BuiltMesh } -> !MeshId { return rvk::place_vis_mesh{ b = &r, built = mesh, sync = false } }
+
+    // build_mesh on the renderer's heap, then queue_built_mesh.
+    fn queue_mesh { mut r: Renderer, mesh: MeshData } -> !MeshId { return rvk::queue_mesh{ b = &r, mesh } }
+
+    // Whether instances of `id` are drawn (its bytes are on the GPU); false for a freed id.
+    fn is_mesh_ready { r: Renderer, id: MeshId } -> bool { return rvk::is_mesh_drawable{ b = r, id } }
+
+    // Whether `id` is in the RT scene (its BLAS is built): it casts shadows and bounce light.
+    fn is_mesh_traced { r: Renderer, id: MeshId } -> bool { return rvk::is_mesh_drawable{ b = r, id } and rvk::is_blas_built{ b = r, id = id.index } }
+
+    // Frees a mesh: its table space, slot and BLAS are reused once no frame in flight reads them,
+    // and `id` is stale from now on (an instance naming it isn't drawn). Static groups must not
+    // name it (rvk::mesh_in_use).
+    fn free_mesh { mut r: Renderer, id: MeshId } -> ! { return rvk::free_vis_mesh{ b = &r, id } }
+
+    // Queues a texture: its image is made now, its levels copied under the upload budget; the
+    // white texture shows in its place until they are (is_texture_ready).
+    fn queue_texture { mut r: Renderer, texture: TextureData } -> !TextureId { return rvk::queue_vis_texture{ b = &r, texture } }
+
+    fn is_texture_ready { r: Renderer, id: TextureId } -> bool { return rvk::is_vis_texture_ready{ b = r, id } }
+
+    // Frees a texture: materials still naming it see white; its image is destroyed once no frame
+    // in flight samples it.
+    fn free_texture { mut r: Renderer, id: TextureId } -> ! { return rvk::free_vis_texture{ b = &r, id } }
+
+    // Frees a material (not DEFAULT_MATERIAL): its row is reused once no frame in flight reads it.
+    // Free the meshes naming it first.
+    fn free_material { mut r: Renderer, id: MaterialId } -> ! { return rvk::free_vis_material{ b = &r, id } }
+
+    // Adds a group of static instances (a cell's, a settlement's): written to the GPU once, in the
+    // first frame where every mesh it names is ready (queued meshes may still stream), and drawn
+    // from then on beside the other groups, never rewritten.
+    fn add_static_group { mut r: Renderer, instances: []Instance } -> !StaticGroupId { return rvk::add_vis_group{ b = &r, instances } }
+
+    // Replaces a group's instances: the old ones stay drawn until the new ones' meshes are all
+    // ready, then they swap in one frame.
+    fn replace_static_group { mut r: Renderer, group: StaticGroupId, instances: []Instance } -> ! { return rvk::replace_vis_group{ b = &r, id = group, instances } }
+
+    // Removes a group: not drawn (nor in the RT scene) from the next frame on; its meshes may be
+    // freed at once.
+    fn remove_static_group { mut r: Renderer, group: StaticGroupId } -> ! { return rvk::remove_vis_group{ b = &r, id = group } }
+
+    // Whether a group's newest instances are drawn.
+    fn is_static_group_ready { r: Renderer, group: StaticGroupId } -> bool { return rvk::is_vis_group_ready{ b = r, id = group } }
+
+    // GPU memory by category (MemoryStats), now.
+    fn read_memory { r: Renderer } -> MemoryStats { return rvk::read_vis_memory{ b = r } }
 
     // Changes a material from the next frame on; its shading model and alpha mode stay (an error
     // otherwise: meshes were culled and drawn by them). Waits for the frames in flight.
@@ -38,9 +106,10 @@ namespace render {
     // waits for the frames in flight).
     fn set_terrain_layers { mut r: Renderer, layers: []TerrainLayer } -> ! { return rvk::set_terrain_layers{ b = &r, layers } }
 
-    // Replaces the retained static instances (terrain cells, scatter, fixed kit): every frame draws
-    // them before its own `instances`, which then hold only what moves. The backend writes them to
-    // the GPU here, once. Their meshes must be uploaded already.
+    // Replaces the retained static instances of group 0 (terrain cells, scatter, fixed kit;
+    // add_static_group's groups are apart): every frame draws them before its own `instances`,
+    // which then hold only what moves. The backend writes them to the GPU here, once, waiting for
+    // the GPU. Their meshes must be ready.
     fn set_static_instances { mut r: Renderer, instances: []Instance } -> ! { return rvk::set_static_instances{ b = &r, instances } }
 
     // Draws one frame, and presents it in a window.

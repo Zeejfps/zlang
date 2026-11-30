@@ -570,3 +570,34 @@ float find_terrain_color_lod(GpuMaterial m, MaterialInputs i) {
     float k = tiles / c.cell_size;
     return find_texture_lod(l.color, i.uv_ddx * k, i.uv_ddy * k);
 }
+
+// A far terrain tile (render::TerrainCell.far_color; PIPELINE.md, Far terrain): its derived
+// colour over the tile (corner samples: texel k of n at k / (n - 1) of the extent), read clamped,
+// mipmapped and anisotropic (samplers[3]) with the resolve's gradients, or at the hit's level for
+// a ray; lit as terrain with the vertex normal (the mesh's own shape: no normal map that far).
+Surface evaluate_terrain_far(GpuMaterial m, MaterialInputs i, Lookup look) {
+    uint w;
+    uint h;
+    uint levels;
+    textures[NonUniformResourceIndex(m.textures.x)].GetDimensions(0, w, h, levels);
+    float2 n = float2(w, h);
+    float2 k = (n - 1.0) / (n * m.params.x);
+    float2 uv = i.uv * k + 0.5 / n;
+    float4 c;
+    if (look.coarse) {
+        c = textures[NonUniformResourceIndex(m.textures.x)].SampleLevel(samplers[3], uv, look.lod);
+    } else {
+        c = textures[NonUniformResourceIndex(m.textures.x)].SampleGrad(samplers[3], uv, i.uv_ddx * k, i.uv_ddy * k);
+    }
+    Surface s;
+    s.albedo = c.rgb * m.base_color.rgb;
+    s.normal = i.normal;
+    s.roughness = m.emissive.w;
+    s.metallic = 0.0;
+    s.emissive = float3(0.0, 0.0, 0.0);
+    s.occlusion = 1.0;
+    s.opacity = 1.0;
+    s.model = MODEL_TERRAIN;
+    s.param = 0.0;
+    return s;
+}

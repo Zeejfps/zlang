@@ -21,6 +21,7 @@ namespace rvk {
     const MATERIAL_TRIPLANAR: u32 = 1 << 11
     const MATERIAL_ALBEDO_EMITS: u32 = 1 << 12           // the default material: albedo x Instance.emissive
     const MATERIAL_TERRAIN_CELL: u32 = 1 << 13           // a terrain cell's row (terrain.slang), not a plain material's
+    const MATERIAL_TERRAIN_FAR: u32 = 1 << 14            // a far terrain tile's row (terrain.slang's evaluate_terrain_far)
 
     error too_many_textures{ max: u32 }
     error too_many_materials{ max: u32 }
@@ -49,9 +50,24 @@ namespace rvk {
         textures: [4]u32,                          // colour, normal, ORM (NO_TEXTURE: none), flags
     }
 
+    // A texture slot (render::TextureId's index): its state (pending: its levels still
+    // streaming), generation, and its image's memory.
+    struct TextureSlot { state: SlotState = SlotState::free, generation: u32 = 0, retiring: bool = false, bytes: u64 = 0 }
+
+    // A material slot (render::MaterialId's index; the terrain layers' rows too, never freed).
+    struct MaterialSlot { state: SlotState = SlotState::free, generation: u32 = 0, retiring: bool = false }
+
     struct VisMaterials {
         table: Buffer = Buffer{ .. },
         images: []mut Image = slice::empty(Image){},   // by TextureId; 0 is the scene's white texture
+        slots: []mut TextureSlot = slice::empty(TextureSlot){},
+        // The bindless array's descriptors: each element's view (0: the white texture's), and per
+        // frame slot the elements changed since its set was last written (apply_texture_views,
+        // after the slot's fence: a set a frame in flight reads is never written).
+        views: []mut u64 = slice::empty(u64){},
+        dirty: [2][]mut u32 = [slice::empty(u32){}, slice::empty(u32){}],
+        dirty_count: [2]u32 = [0, 0],
+        dirty_flags: [2][]mut bool = [slice::empty(bool){}, slice::empty(bool){}],
         // The terrain layers' rows (set_terrain_layers): the first, how many, and the layer the
         // slope rule puts on steep ground (-1 none).
         terrain_first: u32 = 0,
@@ -65,17 +81,33 @@ namespace rvk {
         b.vis.materials.table = try create_buffer{ vkc = &g, d = &b.dev, size = @as(u64, VIS_MAX_MATERIALS) * 80,
             usage = vk::BUFFER_USAGE_STORAGE_BUFFER | vk::BUFFER_USAGE_TRANSFER_DST, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
         b.vis.materials.images = try alloc::make(Image, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, VIS_TEXTURES) }
+        b.vis.materials.slots = try alloc::make(TextureSlot, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, VIS_TEXTURES) }
+        b.vis.materials.views = try alloc::make(u64, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, VIS_TEXTURES) }
+        for k in 0..FRAMES_IN_FLIGHT {
+            b.vis.materials.dirty[k] = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, VIS_TEXTURES) }
+            b.vis.materials.dirty_flags[k] = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @as(usize, VIS_TEXTURES) }
+        }
+        b.vis.materials.slots[0] = TextureSlot{ state = SlotState::ready, .. }
+        b.material_slots[0] = MaterialSlot{ state = SlotState::ready, .. }
         try write_gpu_material{ &b, index = 0, m = b.materials[0] }
     }
 
     fn destroy_vis_materials { mut b: Backend } {
         let mut g = b.gpu
         destroy_buffer{ vkc = &g, d = &b.dev, b = b.vis.materials.table }
-        // Image 0 is the scene's white texture, destroyed with the scene.
+        // Image 0 is the scene's white texture, destroyed with the scene; retiring ones by the
+        // stream (stream.ctx).
         for im at i in b.vis.materials.images {
-            if i > 0 and i < @as(usize, b.texture_count) { destroy_image{ vkc = &g, d = &b.dev, im } }
+            if i > 0 and i < @as(usize, b.texture_count) and b.vis.materials.slots[i].state != SlotState::free { destroy_image{ vkc = &g, d = &b.dev, im } }
         }
-        _ = alloc::resize(Image, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.vis.materials.images, count = 0 }
+        let m = b.vis.materials
+        _ = alloc::resize(Image, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = m.images, count = 0 }
+        _ = alloc::resize(TextureSlot, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = m.slots, count = 0 }
+        _ = alloc::resize(u64, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = m.views, count = 0 }
+        for k in 0..FRAMES_IN_FLIGHT {
+            _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = m.dirty[k], count = 0 }
+            _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = m.dirty_flags[k], count = 0 }
+        }
     }
 
     // ---- textures
@@ -122,23 +154,119 @@ namespace rvk {
         }
     }
 
-    // render::upload_texture.
+    // A free texture slot (not retiring), or a new one.
+    fn take_texture_slot { mut b: Backend } -> !u32 {
+        for t at i in b.vis.materials.slots[..b.texture_count] {
+            if i > 0 and t.state == SlotState::free and not t.retiring { return @as(u32, i) }
+        }
+        if b.texture_count >= VIS_TEXTURES { return too_many_textures{ max = VIS_TEXTURES } }
+        b.texture_count = b.texture_count + 1
+        return b.texture_count - 1
+    }
+
+    // Element `id` of the bindless array shows `view` (0: the white texture) from each frame
+    // slot's next frame on.
+    fn set_texture_view { mut b: Backend, id: u32, view: u64 } {
+        b.vis.materials.views[id] = view
+        for k in 0..FRAMES_IN_FLIGHT {
+            if not b.vis.materials.dirty_flags[k][id] {
+                b.vis.materials.dirty_flags[k][id] = true
+                b.vis.materials.dirty[k][b.vis.materials.dirty_count[k]] = id
+                b.vis.materials.dirty_count[k] = b.vis.materials.dirty_count[k] + 1
+            }
+        }
+    }
+
+    // Frame slot `slot`'s set gets the views changed since it was last written (draw_frame, after
+    // the slot's fence: no frame in flight reads this set).
+    fn apply_texture_views { mut b: Backend, slot: u32 } {
+        let set = b.vis.slots[slot].set
+        let white = b.vis.scene.white.view
+        for k in 0..b.vis.materials.dirty_count[slot] {
+            let id = b.vis.materials.dirty[slot][k]
+            let v = b.vis.materials.views[id]
+            write_vis_image{ &b, set, binding = 25, element = id, kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, view = if v == 0 { white } else { v }, layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, sampler = 0 }
+            b.vis.materials.dirty_flags[slot][id] = false
+        }
+        b.vis.materials.dirty_count[slot] = 0
+    }
+
+    // render::upload_texture: copied now, waiting for each piece; sampled from the next frame on.
     fn upload_texture { mut b: Backend, texture: render::TextureData } -> !render::TextureId {
         try check_texture{ t = texture }
-        if b.texture_count >= VIS_TEXTURES { return too_many_textures{ max = VIS_TEXTURES } }
-        let id = b.texture_count
-        let im = try create_texture_image{ &b, t = texture }
+        let id = try take_texture_slot{ &b }
+        let mut bytes: u64 = 0
+        let im = try create_texture_image{ &b, t = texture, &bytes }
         b.vis.materials.images[id] = im
-        b.texture_count = b.texture_count + 1
+        let slot = &b.vis.materials.slots[id]
+        slot.state = SlotState::ready
+        slot.retiring = false
+        slot.bytes = bytes
         try fill_texture{ &b, im, t = texture }
-        for s in b.vis.slots {
-            write_vis_image{ &b, set = s.set, binding = 25, element = id, kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, view = im.view, layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, sampler = 0 }
+        set_texture_view{ &b, id, view = im.view }
+        return render::TextureId{ index = id, generation = b.vis.materials.slots[id].generation }
+    }
+
+    // render::queue_texture: its image made now, its levels streamed under the upload budget
+    // (whole texel or block rows a piece); the white texture shows in its place until the last
+    // row is recorded.
+    fn queue_vis_texture { mut b: Backend, texture: render::TextureData } -> !render::TextureId {
+        try check_texture{ t = texture }
+        let id = try take_texture_slot{ &b }
+        let mut bytes: u64 = 0
+        let im = try create_texture_image{ &b, t = texture, &bytes }
+        b.vis.materials.images[id] = im
+        let slot = &b.vis.materials.slots[id]
+        slot.state = SlotState::pending
+        slot.retiring = false
+        slot.bytes = bytes
+        let gen = slot.generation
+        set_texture_view{ &b, id, view = 0 }
+        let u = find_texel_unit{ f = texture.format }
+        let last = texture.levels.len - 1
+        for data at k in texture.levels {
+            let w = find_level_size{ size = texture.width, level = k }
+            let h = find_level_size{ size = texture.height, level = k }
+            let row_bytes = @as(u64, (w + u.side - 1) / u.side) * @as(u64, u.bytes)
+            let owned = try copy_job_bytes{ &b, bytes = data }
+            try queue_job{ &b, job = UploadJob{
+                target = JobTarget::image{ texture = id, level = @as(u32, k), width = w, height = h, side = u.side, row_bytes, last = k == last },
+                bytes = owned, texture = id, generation = gen, ..
+            } }
         }
-        return render::TextureId{ index = id }
+        return render::TextureId{ index = id, generation = gen }
+    }
+
+    // A streamed texture's last rows are recorded this frame (stream.ctx): sampled from now on.
+    fn complete_texture { mut b: Backend, id: u32 } {
+        b.vis.materials.slots[id].state = SlotState::ready
+        set_texture_view{ &b, id, view = b.vis.materials.images[id].view }
+    }
+
+    // render::free_texture: its element shows the white texture from each slot's next frame, its
+    // image is destroyed once no frame in flight samples it, its id stale from now on.
+    fn free_vis_texture { mut b: Backend, id: render::TextureId } -> ! {
+        if id.index == 0 { return unknown_texture{ index = 0 } }
+        try check_texture_ref{ b, t = id }
+        set_texture_view{ &b, id = id.index, view = 0 }
+        let slot = b.vis.materials.slots[id.index]
+        try retire{ &b, item = Retired::texture{ index = id.index, image = b.vis.materials.images[id.index], bytes = slot.bytes } }
+        b.vis.materials.images[id.index] = Image{ .. }
+        let t = &b.vis.materials.slots[id.index]
+        t.state = SlotState::free
+        t.retiring = true
+        t.generation = t.generation + 1
+    }
+
+    // Whether a texture's texels are all on the GPU (render::is_texture_ready).
+    fn is_vis_texture_ready { b: Backend, id: render::TextureId } -> bool {
+        if id.index >= b.texture_count { return false }
+        let t = b.vis.materials.slots[id.index]
+        return t.state == SlotState::ready and t.generation == id.generation
     }
 
     // The texture's image and a view of all its levels; one-channel formats read as grey.
-    fn create_texture_image { mut b: Backend, t: render::TextureData } -> !Image {
+    fn create_texture_image { mut b: Backend, t: render::TextureData, mut bytes: u64 } -> !Image {
         let mut g = b.gpu
         let d = &b.dev
         let format = find_texture_format{ f = t.format }
@@ -152,6 +280,7 @@ namespace rvk {
         let kind = try find_memory_type{ d, bits = req.memory_type_bits, want = vk::MEMORY_PROPERTY_DEVICE_LOCAL, prefer = 0 }
         let alloc_info = vk::MemoryAllocateInfo{ allocation_size = req.size, memory_type_index = kind, .. }
         try vk::check{ call = "vkAllocateMemory", result = vk::vkAllocateMemory{ vk = &g, device = d.device, allocate_info = &alloc_info, allocator = null, memory = &im.memory } }
+        bytes = req.size
         try vk::check{ call = "vkBindImageMemory", result = vk::vkBindImageMemory{ vk = &g, device = d.device, image = im.image, memory = im.memory, offset = 0 } }
         let grey = t.format == render::TextureFormat::r8 or t.format == render::TextureFormat::bc4
         let components = if grey {
@@ -214,7 +343,11 @@ namespace rvk {
     // ---- materials
 
     fn check_texture_ref { b: Backend, t: ?render::TextureId } -> ! {
-        if t is some{ value = x } { if x.index >= b.texture_count { return unknown_texture{ index = x.index } } }
+        if t is some{ value = x } {
+            if x.index >= b.texture_count { return unknown_texture{ index = x.index } }
+            let slot = b.vis.materials.slots[x.index]
+            if slot.state == SlotState::free or slot.generation != x.generation { return unknown_texture{ index = x.index } }
+        }
     }
 
     fn find_texture_index { t: ?render::TextureId } -> u32 {
@@ -269,6 +402,7 @@ namespace rvk {
             b.vis.materials.terrain_first = b.material_count
             for _ in 0..count {
                 b.materials[b.material_count] = render::Material{ .. }
+                b.material_slots[b.material_count] = MaterialSlot{ state = SlotState::ready, .. }
                 b.material_count = b.material_count + 1
             }
             b.vis.materials.terrain_count = count
@@ -321,9 +455,35 @@ namespace rvk {
         }
     }
 
+    // Whether a material is a far terrain tile's: the terrain model with a far colour, no index map.
+    fn is_terrain_far { m: render::Material } -> bool {
+        return m.model == render::ShadingModel::terrain and m.terrain.index_map == null and m.terrain_far.color != null
+    }
+
+    // A far terrain tile's row (terrain.slang's evaluate_terrain_far): base colour, roughness,
+    // the tile's extent, its colour texture.
+    fn make_gpu_terrain_far { m: render::Material } -> GpuMaterial {
+        let c = m.base_color
+        return GpuMaterial{
+            base_color = v4{ x = c.r, y = c.g, z = c.b, w = 1.0 },
+            emissive = v4{ x = 0.0, y = 0.0, z = 0.0, w = @clamp(m.roughness, 0.0, 1.0) },
+            params = v4{ x = @max(m.terrain_far.extent, 0.001), y = 0.0, z = 0.0, w = 0.0 },
+            misc = v4{ x = 0.0, y = 0.0, z = 1.0, w = 1.0 },
+            textures = [find_texture_index{ t = m.terrain_far.color }, NO_TEXTURE, NO_TEXTURE, @as(u32, @as(u8, render::ShadingModel::terrain)) | MATERIAL_TERRAIN_FAR],
+        }
+    }
+
     fn write_gpu_material { mut b: Backend, index: u32, m: render::Material } -> ! {
-        let row = if is_terrain_cell{ m } { make_gpu_terrain{ m, layers = b.vis.materials } } else { make_gpu_material{ m, albedo_emits = index == 0 } }
-        try upload_bytes{ &b, dst = b.vis.materials.table.buffer, dst_offset = @as(u64, index) * 80, bytes = @slice(@cast(*u8, &row), 80) }
+        let row = if is_terrain_cell{ m } {
+            make_gpu_terrain{ m, layers = b.vis.materials }
+        } else if is_terrain_far{ m } {
+            make_gpu_terrain_far{ m }
+        } else {
+            make_gpu_material{ m, albedo_emits = index == 0 }
+        }
+        // Inline in the next frame's uploads pass (vis/stream.ctx): nothing waits for the GPU, and
+        // every frame that can name the material reads it written.
+        try write_inline{ &b, dst = b.vis.materials.table.buffer, offset = @as(u64, index) * 80, bytes = @slice(@cast(*u8, &row), 80) }
     }
 
     // Whether a material's vertices move (deform.slang): foliage. update_material keeps the
@@ -342,28 +502,61 @@ namespace rvk {
 
     // render::upload_material.
     fn upload_material { mut b: Backend, material: render::Material } -> !render::MaterialId {
-        if b.material_count >= VIS_MAX_MATERIALS { return too_many_materials{ max = VIS_MAX_MATERIALS } }
         try check_texture_ref{ b, t = material.color_texture }
         try check_texture_ref{ b, t = material.normal_texture }
         try check_texture_ref{ b, t = material.orm_texture }
+        try check_texture_ref{ b, t = material.terrain_far.color }
         try check_terrain_material{ b, m = material }
-        let index = b.material_count
+        let mut found: ?u32 = null
+        for m at i in b.material_slots[..b.material_count] {
+            if found == null and i > 0 and m.state == SlotState::free and not m.retiring { found = @as(u32, i) }
+        }
+        let mut index = b.material_count
+        if found is some{ value = k } {
+            index = k
+        } else {
+            if b.material_count >= VIS_MAX_MATERIALS { return too_many_materials{ max = VIS_MAX_MATERIALS } }
+            b.material_count = b.material_count + 1
+        }
         b.materials[index] = material
-        b.material_count = b.material_count + 1
+        b.material_slots[index].state = SlotState::ready
         b.max_sway = @max(b.max_sway, find_material_sway{ b, material = index })
         try write_gpu_material{ &b, index, m = material }
-        return render::MaterialId{ index }
+        return render::MaterialId{ index, generation = b.material_slots[index].generation }
+    }
+
+    // Whether `id` names a live material (DEFAULT_MATERIAL always).
+    fn is_material_live { b: Backend, id: render::MaterialId } -> bool {
+        if id.index >= b.material_count { return false }
+        let m = b.material_slots[id.index]
+        return m.state != SlotState::free and m.generation == id.generation
+    }
+
+    // render::free_material: its row reused once no frame in flight reads it. DEFAULT_MATERIAL
+    // and the terrain layers' rows aren't freed. Meshes naming it must be freed first (their
+    // meshlets would read the next material put in its row).
+    fn free_vis_material { mut b: Backend, id: render::MaterialId } -> ! {
+        let layers = b.vis.materials
+        let is_layer = id.index >= layers.terrain_first and id.index < layers.terrain_first + layers.terrain_count
+        if id.index == 0 or is_layer or not is_material_live{ b, id } { return unknown_material{ index = id.index } }
+        b.materials[id.index] = render::Material{ .. }
+        let m = &b.material_slots[id.index]
+        m.state = SlotState::free
+        m.retiring = true
+        m.generation = m.generation + 1
+        try retire{ &b, item = Retired::material{ index = id.index } }
     }
 
     // render::update_material: the same model and alpha mode, anything else new. Frames already
     // recorded are finished first (the table is rewritten in place).
     fn update_material { mut b: Backend, id: render::MaterialId, material: render::Material } -> ! {
-        if id.index >= b.material_count { return unknown_material{ index = id.index } }
+        if not is_material_live{ b, id } { return unknown_material{ index = id.index } }
         let old = b.materials[id.index]
         if old.model != material.model or old.alpha != material.alpha { return material_kind_changed{ index = id.index } }
         try check_texture_ref{ b, t = material.color_texture }
         try check_texture_ref{ b, t = material.normal_texture }
         try check_texture_ref{ b, t = material.orm_texture }
+        try check_texture_ref{ b, t = material.terrain_far.color }
         try check_terrain_material{ b, m = material }
         b.materials[id.index] = material
         // The largest sway only grows: a mesh's bounds stay padded by it.

@@ -1,0 +1,540 @@
+// Streaming (PIPELINE.md, Streaming): what lets meshes, textures, materials and static groups come
+// and go while frames are drawn, without a frame waiting for the GPU.
+//   spaces    each mesh table (vertices, meshlets, meshlet vertices, meshlet triangle words, rt
+//             indices, rt geometries) and the static instance rows is a Space: first fit over
+//             free spans kept sorted and merged, below a high-water mark (`top`) that falls when
+//             the top span is given back. Why a free list, not compaction: meshlets hold global
+//             vertex indices, rt indices too, and a BLAS's hits read its triangles through them;
+//             moving a mesh means rewriting every one of them (and rebuilding its BLAS), while
+//             streamed assets come in a few sizes (a terrain cell, a far tile, a model) that refill
+//             the holes they leave.
+//   retiring  a freed mesh's spans and slot, a texture's image and slot, a material's slot, a
+//             BLAS, a static group's rows: kept until no frame in flight can read them (a frame
+//             recorded before the free), then given back (release_retired, after each frame's
+//             fence). Sync uploads (upload_bytes) write without a barrier against earlier frames,
+//             so nothing is reused before its readers are done.
+//   uploads   queue_mesh, queue_built_mesh and queue_texture copy their bytes to the GPU from the
+//             frame's own command buffer (the `uploads` pass, first), at most `budget` bytes a frame
+//             through the frame slot's staging buffer (free again once the slot's fence is waited);
+//             a big piece is split (buffer bytes, or whole texel/block rows). Small table writes
+//             (a mesh's record, a group's rows, hidden rows) are inline (vkCmdUpdateBuffer) in the
+//             same pass, never deferred: what the frame's culling reads is always written.
+//             Nothing waits for the GPU.
+
+use std::{alloc, heap, slice}
+
+namespace rvk {
+    // The spaces: the mesh tables', then the static instance rows'.
+    const SPACE_VERTICES: u32 = 0
+    const SPACE_MESHLETS: u32 = 1
+    const SPACE_MESHLET_VERTICES: u32 = 2
+    const SPACE_TRIANGLE_WORDS: u32 = 3                // meshlet triangle bytes, 4 a word (runs start on words)
+    const SPACE_RT_INDICES: u32 = 4
+    const SPACE_RT_GEOMETRIES: u32 = 5
+    const SPACE_STATIC_ROWS: u32 = 6
+    const SPACE_COUNT: u32 = 7
+    const MESH_SPACES: u32 = 6
+    // Bytes per element of each space (a static row: its 64-byte instance row and 16-byte info row).
+    const SPACE_ELEMENT_BYTES: [7]u64 = [32, 64, 4, 4, 4, 16, 80]
+
+    // The default Config.upload_budget: a 257 x 257 terrain cell (about 4.5 MB of tables) in one
+    // frame; measured cost in PIPELINE.md, Streaming.
+    const UPLOAD_BUDGET_BYTES: u32 = 8 << 20
+    const UPDATE_CHUNK_BYTES: usize = 65536            // vkCmdUpdateBuffer's most
+    const NO_OWNER: u32 = 0xFFFFFFFF
+
+    error space_full{ what: []u8, needed: u64, capacity: u64 }
+
+    // [first, first + count) of a space's elements.
+    struct Span { first: u64 = 0, count: u64 = 0 }
+
+    // A slot's state (meshes, textures, materials, static groups): free, filled but not usable
+    // yet (its data still streaming, a group waiting for its meshes), usable. `retiring`: freed,
+    // the slot not to be taken again until no frame in flight can name it (release_retired).
+    // `generation` counts its frees, so an id from before a free is stale.
+    enum SlotState: u8 { free, pending, ready }
+
+    struct Space {
+        free: []mut Span = slice::empty(Span){},   // sorted by first, merged; below top
+        free_count: u32 = 0,
+        top: u64 = 0,                              // nothing at or above is in use
+        capacity: u64 = 0,
+        used: u64 = 0,                             // elements in live spans
+    }
+
+    // A freed thing waiting for the frames that may read it (`after`: frames_drawn when freed;
+    // released once a later frame's fence shows every frame up to it finished).
+    union Retired {
+        span{ space: u32, first: u64, count: u64 },
+        mesh{ index: u32 },
+        texture{ index: u32, image: Image, bytes: u64 },
+        material{ index: u32 },
+        blas{ structure: u64, chunk: u32, offset: u64, size: u64 },
+        group{ index: u32 },
+    }
+    struct RetireEntry { item: Retired, after: u64 }
+
+    // What a bulk job writes: bytes into a device-local buffer, or a texture level's rows.
+    union JobTarget {
+        buffer{ dst: u64, offset: u64 },
+        image{ texture: u32, level: u32, width: u32, height: u32, side: u32, row_bytes: u64, last: bool },
+    }
+
+    // A streamed copy: `bytes` (owned: freed once recorded) from `done` on still to go. `mesh` or
+    // `texture`: the slot it fills and its generation then (a freed owner's jobs are dropped).
+    struct UploadJob { target: JobTarget, bytes: []mut u8, done: u64 = 0, mesh: u32 = NO_OWNER, texture: u32 = NO_OWNER, generation: u32 = 0 }
+
+    // A copy recorded this frame: from the slot's staging buffer at `src`.
+    union PlannedCopy {
+        buffer{ dst: u64, src: u64, offset: u64, size: u64 },
+        image{ image: u64, levels: u32, src: u64, level: u32, y: u32, width: u32, rows: u32, first: bool, last: bool },
+    }
+
+    // An inline table write (vkCmdUpdateBuffer): `size` bytes of `data` from `at`.
+    struct InlineWrite { dst: u64, offset: u64, at: usize, size: usize }
+
+    struct VisStream {
+        spaces: [7]Space = [Space{ .. }; 7],
+        retired: []mut RetireEntry = slice::empty(RetireEntry){},
+        retired_count: u32 = 0,
+        jobs: []mut UploadJob = slice::empty(UploadJob){},     // FIFO: [job_head, job_head + job_count) of a ring
+        job_head: u32 = 0,
+        job_count: u32 = 0,
+        pending_bytes: u64 = 0,
+        planned: []mut PlannedCopy = slice::empty(PlannedCopy){},
+        planned_count: u32 = 0,
+        inline: []mut InlineWrite = slice::empty(InlineWrite){},
+        inline_count: u32 = 0,
+        inline_data: []mut u8 = slice::empty(u8){},
+        inline_bytes: usize = 0,
+        staging: [2]Buffer = [Buffer{ .. }; 2],              // per frame slot, `budget` bytes, made at the first streamed upload
+        budget: u64 = UPLOAD_BUDGET_BYTES,
+        // Statistics: the newest frame recorded's streamed and inline bytes, the most streamed.
+        frame_bytes: u64 = 0,
+        frame_inline: u64 = 0,
+        max_bytes: u64 = 0,
+        stale_instances: u32 = 0,
+        unready_instances: u32 = 0,
+    }
+
+    fn create_vis_stream { mut b: Backend } -> ! {
+        let st = &b.vis.stream
+        let caps: [7]u64 = [VIS_MAX_VERTICES, VIS_MAX_MESHLETS, VIS_MAX_MESHLET_VERTICES, VIS_MAX_TRIANGLE_BYTES / 4, RT_MAX_TRIANGLES * 3, RT_MAX_GEOMETRIES, @as(u64, MAX_INSTANCES)]
+        for k in 0..SPACE_COUNT { st.spaces[k].capacity = caps[k] }
+    }
+
+    fn destroy_vis_stream { mut b: Backend } {
+        let mut g = b.gpu
+        // Whatever is still retiring: images destroyed here (BLASes go with the pool, rt.ctx).
+        for e in b.vis.stream.retired[..b.vis.stream.retired_count] {
+            if e.item is texture{ image } { destroy_image{ vkc = &g, d = &b.dev, im = image } }
+            if e.item is blas{ structure } {
+                if b.dev.rt is some{ value = fns } { fns.destroy{ vk = &g, device = b.dev.device, structure, allocator = null } }
+            }
+        }
+        let jobs = b.vis.stream.jobs
+        for k in 0..b.vis.stream.job_count {
+            let j = jobs[(b.vis.stream.job_head + k) % @as(u32, jobs.len)]
+            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = j.bytes, count = 0 }
+        }
+        for s in b.vis.stream.staging { destroy_buffer{ vkc = &g, d = &b.dev, b = s } }
+        let st = b.vis.stream
+        for k in 0..SPACE_COUNT { _ = alloc::resize(Span, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.spaces[k].free, count = 0 } }
+        _ = alloc::resize(RetireEntry, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.retired, count = 0 }
+        _ = alloc::resize(UploadJob, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.jobs, count = 0 }
+        _ = alloc::resize(PlannedCopy, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.planned, count = 0 }
+        _ = alloc::resize(InlineWrite, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.inline, count = 0 }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.inline_data, count = 0 }
+    }
+
+    // ---- spaces
+
+    fn find_space_name { space: u32 } -> []u8 {
+        return match space {
+            0 => "vertices", 1 => "meshlets", 2 => "meshlet vertices", 3 => "meshlet triangle bytes",
+            4 => "rt indices", 5 => "rt geometries", else => "static instance rows",
+        }
+    }
+
+    // `count` elements of space `space`: the first free span that holds them, else from the top.
+    fn take_space { mut b: Backend, space: u32, count: u64 } -> !u64 {
+        let s = &b.vis.stream.spaces[space]
+        if count == 0 { return 0 }
+        for i in 0..s.free_count {
+            let r = s.free[i]
+            if r.count >= count {
+                if r.count == count {
+                    for k in i..s.free_count - 1 { s.free[k] = s.free[k + 1] }
+                    s.free_count = s.free_count - 1
+                } else {
+                    s.free[i] = Span{ first = r.first + count, count = r.count - count }
+                }
+                s.used = s.used + count
+                return r.first
+            }
+        }
+        if s.top + count > s.capacity { return space_full{ what = find_space_name{ space }, needed = s.used + count, capacity = s.capacity } }
+        let first = s.top
+        s.top = s.top + count
+        s.used = s.used + count
+        return first
+    }
+
+    // Gives back [first, first + count) of space `space`: merged with its free neighbours; the
+    // top falls when the span (merged) reaches it.
+    fn give_space { mut b: Backend, space: u32, first: u64, count: u64 } -> ! {
+        if count == 0 { return }
+        let s = &b.vis.stream.spaces[space]
+        s.used = s.used - count
+        let mut at = s.free_count
+        for i in 0..s.free_count {
+            if at == s.free_count and s.free[i].first > first { at = i }
+        }
+        let before = at > 0 and s.free[at - 1].first + s.free[at - 1].count == first
+        let after = at < s.free_count and first + count == s.free[at].first
+        let mut start = first
+        let mut len = count
+        if before and after {
+            start = s.free[at - 1].first
+            len = s.free[at - 1].count + count + s.free[at].count
+            s.free[at - 1].count = len
+            for k in at..s.free_count - 1 { s.free[k] = s.free[k + 1] }
+            s.free_count = s.free_count - 1
+            at = at - 1
+        } else if before {
+            start = s.free[at - 1].first
+            len = s.free[at - 1].count + count
+            s.free[at - 1].count = len
+            at = at - 1
+        } else if after {
+            len = count + s.free[at].count
+            s.free[at] = Span{ first, count = len }
+        } else {
+            if @as(usize, s.free_count) >= s.free.len {
+                s.free = try alloc::resize(Span, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = s.free, count = @max(s.free.len * 2, 64) }
+            }
+            let mut k = s.free_count
+            while k > at {
+                s.free[k] = s.free[k - 1]
+                k = k - 1
+            }
+            s.free[at] = Span{ first, count }
+            s.free_count = s.free_count + 1
+        }
+        // The span at `at` now ends at start + len; at the top, the top falls to its start.
+        if start + len == s.top {
+            s.top = start
+            for k in at..s.free_count - 1 { s.free[k] = s.free[k + 1] }
+            s.free_count = s.free_count - 1
+        }
+    }
+
+    // ---- retiring
+
+    fn retire { mut b: Backend, item: Retired } -> ! {
+        let st = &b.vis.stream
+        if @as(usize, st.retired_count) >= st.retired.len {
+            st.retired = try alloc::resize(RetireEntry, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.retired, count = @max(st.retired.len * 2, 256) }
+        }
+        st.retired[st.retired_count] = RetireEntry{ item, after = b.frames_drawn }
+        st.retired_count = st.retired_count + 1
+    }
+
+    // Gives back what no frame in flight reads any more: called after this frame's fence, when
+    // every frame before the newest submitted one has finished (its slot's previous frame
+    // finished, and each frame waits for the ones before it: vis.ctx's tables barrier).
+    fn release_retired { mut b: Backend } -> ! {
+        let mut kept: u32 = 0
+        let n = b.vis.stream.retired_count
+        for i in 0..n {
+            let e = b.vis.stream.retired[i]
+            if e.after < b.frames_drawn {
+                try release_item{ &b, item = e.item }
+            } else {
+                b.vis.stream.retired[kept] = e
+                kept = kept + 1
+            }
+        }
+        b.vis.stream.retired_count = kept
+    }
+
+    fn release_item { mut b: Backend, item: Retired } -> ! {
+        let mut g = b.gpu
+        match item {
+            span{ space, first, count } => try give_space{ &b, space, first, count },
+            mesh{ index } => b.mesh_slots[index].retiring = false,
+            texture{ index, image, bytes } => {
+                destroy_image{ vkc = &g, d = &b.dev, im = image }
+                b.vis.materials.slots[index].retiring = false
+                b.vis.materials.slots[index].bytes = 0
+                _ = bytes
+            }
+            material{ index } => b.material_slots[index].retiring = false,
+            blas{ structure, chunk, offset, size } => drop_blas{ &b, structure, chunk, offset, size },
+            group{ index } => b.groups[index].retiring = false,
+        }
+    }
+
+    // ---- bulk jobs
+
+    // Queues `bytes` (owned: the job frees them) for the target.
+    fn queue_job { mut b: Backend, job: UploadJob } -> ! {
+        let st = &b.vis.stream
+        if @as(usize, st.job_count) >= st.jobs.len {
+            // Grow the ring: unrolled into the new array from its head.
+            let old = st.jobs
+            let grown = try alloc::make(UploadJob, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @max(old.len * 2, 256) }
+            for k in 0..st.job_count { grown[k] = old[(st.job_head + k) % @as(u32, old.len)] }
+            _ = alloc::resize(UploadJob, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = old, count = 0 }
+            st.jobs = grown
+            st.job_head = 0
+        }
+        st.jobs[(st.job_head + st.job_count) % @as(u32, st.jobs.len)] = job
+        st.job_count = st.job_count + 1
+        st.pending_bytes = st.pending_bytes + @as(u64, job.bytes.len)
+    }
+
+    // A slice's bytes, copied into heap memory a job owns.
+    fn copy_job_bytes { mut b: Backend, bytes: []u8 } -> ![]mut u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = bytes.len }
+        slice::copy(u8){ dst = out, src = bytes }
+        return out
+    }
+
+    // Whether a job's owner is gone (freed since it was queued).
+    fn is_job_orphan { b: Backend, job: UploadJob } -> bool {
+        if job.mesh != NO_OWNER {
+            let m = b.mesh_slots[job.mesh]
+            return m.state != SlotState::pending or m.generation != job.generation
+        }
+        if job.texture != NO_OWNER {
+            let t = b.vis.materials.slots[job.texture]
+            return t.state != SlotState::pending or t.generation != job.generation
+        }
+        return false
+    }
+
+    fn add_planned { mut b: Backend, copy: PlannedCopy } -> ! {
+        let st = &b.vis.stream
+        if @as(usize, st.planned_count) >= st.planned.len {
+            st.planned = try alloc::resize(PlannedCopy, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.planned, count = @max(st.planned.len * 2, 64) }
+        }
+        st.planned[st.planned_count] = copy
+        st.planned_count = st.planned_count + 1
+    }
+
+    // The frame's streamed copies, after its slot's fence: the queue's front, up to the budget,
+    // copied into the slot's staging buffer; what each completes (a mesh's last bytes make it
+    // drawable, a texture's its descriptor real). Recorded by record_uploads.
+    fn plan_uploads { mut b: Backend, slot: u32 } -> ! {
+        b.vis.stream.planned_count = 0
+        b.vis.stream.frame_bytes = 0
+        if b.vis.stream.job_count == 0 { return }
+        if b.vis.stream.staging[slot].buffer == 0 {
+            let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
+            let mut g = b.gpu
+            b.vis.stream.staging[slot] = try create_buffer{ vkc = &g, d = &b.dev, size = b.vis.stream.budget, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
+        }
+        let staging = mapped_bytes{ b = b.vis.stream.staging[slot] }
+        let budget = b.vis.stream.budget
+        let mut used: u64 = 0
+        while b.vis.stream.job_count > 0 and used < budget {
+            let at = b.vis.stream.job_head
+            let job = b.vis.stream.jobs[at]
+            let total = @as(u64, job.bytes.len)
+            let orphan = is_job_orphan{ b, job }
+            let mut n: u64 = 0
+            if not orphan {
+                n = @min(total - job.done, budget - used)
+                match job.target {
+                    buffer{ dst, offset } => {
+                        try add_planned{ &b, copy = PlannedCopy::buffer{ dst, src = used, offset = offset + job.done, size = n } }
+                    }
+                    image{ texture, level, width, height, side, row_bytes, last } => {
+                        // Whole rows: at least one (a row over the budget alone goes in a frame of its own).
+                        let mut rows = n / row_bytes
+                        if rows == 0 {
+                            if used > 0 { break }
+                            rows = 1
+                        }
+                        let left = (total - job.done) / row_bytes
+                        rows = @min(rows, left)
+                        n = rows * row_bytes
+                        if n > budget - used and used > 0 { break }
+                        let first_row = job.done / row_bytes
+                        let im = b.vis.materials.images[texture]
+                        let texel_rows = @min(@as(u32, rows) * side, height - @as(u32, first_row) * side)
+                        try add_planned{ &b, copy = PlannedCopy::image{
+                            image = im.image, levels = im.levels, src = used, level, y = @as(u32, first_row) * side, width, rows = texel_rows,
+                            first = level == 0 and job.done == 0, last = last and job.done + n == total,
+                        } }
+                    }
+                }
+                if used + n > staging.len { return space_full{ what = "staging", needed = used + n, capacity = staging.len } }
+                slice::copy(u8){ dst = staging[used..used + n], src = job.bytes[job.done..job.done + n] }
+                used = used + n
+            }
+            let done = job.done + n
+            b.vis.stream.jobs[at].done = done
+            if orphan or done >= total {
+                b.vis.stream.pending_bytes = b.vis.stream.pending_bytes - (total - job.done)
+                _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = job.bytes, count = 0 }
+                b.vis.stream.job_head = (at + 1) % @as(u32, b.vis.stream.jobs.len)
+                b.vis.stream.job_count = b.vis.stream.job_count - 1
+                if not orphan { try finish_job{ &b, job } }
+            } else {
+                b.vis.stream.pending_bytes = b.vis.stream.pending_bytes - n
+            }
+        }
+        b.vis.stream.frame_bytes = used
+        b.vis.stream.max_bytes = @max(b.vis.stream.max_bytes, used)
+    }
+
+    // A job's last bytes are planned: its mesh or texture may be complete.
+    fn finish_job { mut b: Backend, job: UploadJob } -> ! {
+        if job.mesh != NO_OWNER {
+            let m = &b.mesh_slots[job.mesh]
+            m.jobs = m.jobs - 1
+            if m.jobs == 0 { try complete_mesh{ &b, id = job.mesh, sync = false } }
+        }
+        if job.texture != NO_OWNER {
+            if job.target is image{ last } {
+                if last { complete_texture{ &b, id = job.texture } }
+            }
+        }
+    }
+
+    // ---- inline writes
+
+    // `bytes` written at `offset` of `dst` by this frame's uploads pass (vkCmdUpdateBuffer):
+    // small table writes, never budgeted or deferred. Offsets and sizes are multiples of 4.
+    fn write_inline { mut b: Backend, dst: u64, offset: u64, bytes: []u8 } -> ! {
+        let st = &b.vis.stream
+        let mut done: usize = 0
+        while done < bytes.len {
+            let n = @min(bytes.len - done, UPDATE_CHUNK_BYTES)
+            if st.inline_bytes + n > st.inline_data.len {
+                st.inline_data = try alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.inline_data, count = @max(st.inline_data.len * 2, st.inline_bytes + n + 65536) }
+            }
+            if @as(usize, st.inline_count) >= st.inline.len {
+                st.inline = try alloc::resize(InlineWrite, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.inline, count = @max(st.inline.len * 2, 64) }
+            }
+            slice::copy(u8){ dst = st.inline_data[st.inline_bytes..st.inline_bytes + n], src = bytes[done..done + n] }
+            st.inline[st.inline_count] = InlineWrite{ dst, offset = offset + @as(u64, done), at = st.inline_bytes, size = n }
+            st.inline_count = st.inline_count + 1
+            st.inline_bytes = st.inline_bytes + n
+            done = done + n
+        }
+    }
+
+    // ---- recording
+
+    // The `uploads` pass: this frame's streamed copies and inline writes, then a barrier making
+    // them visible to every later pass (the tables' readers, BLAS builds, samplers). False when
+    // there was nothing to record.
+    fn record_uploads { mut b: Backend, cmd: u64, slot: u32 } -> bool {
+        let st = b.vis.stream
+        b.vis.stream.frame_inline = @as(u64, st.inline_bytes)
+        if st.planned_count == 0 and st.inline_count == 0 { return false }
+        let mut g = b.gpu
+        // Earlier frames' reads of what these writes replace (retired spans reused, rows hidden).
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, src_access = vk::ACCESS_2_NONE,
+            dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE,
+        }
+        let src = st.staging[slot].buffer
+        for c in st.planned[..st.planned_count] {
+            match c {
+                buffer{ dst, src = from, offset, size } => {
+                    let region = vk::BufferCopy{ src_offset = from, dst_offset = offset, size }
+                    vk::vkCmdCopyBuffer{ vk = &g, cmd, src, dst, region_count = 1, regions = &region }
+                }
+                image{ image, levels, src = from, level, y, width, rows, first, last } => {
+                    if first {
+                        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+                            image, new_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels,
+                            src_stage = vk::PIPELINE_STAGE_2_NONE, dst_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, dst_access = vk::ACCESS_2_TRANSFER_WRITE, ..
+                        } }
+                    }
+                    let region = vk::BufferImageCopy{
+                        buffer_offset = from,
+                        image_subresource = vk::ImageSubresourceLayers{ mip_level = level, .. },
+                        image_offset = vk::Offset3D{ x = 0, y = @as(i32, y), z = 0 },
+                        image_extent = vk::Extent3D{ width, height = rows, depth = 1 }, ..
+                    }
+                    vk::vkCmdCopyBufferToImage{ vk = &g, cmd, buffer = src, image, image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count = 1, regions = &region }
+                    if last {
+                        record_image_barrier{ vkc = &g, cmd, barrier = ImageBarrier{
+                            image, old_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, levels,
+                            src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+                            dst_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS, dst_access = vk::ACCESS_2_SHADER_READ, ..
+                        } }
+                    }
+                }
+            }
+        }
+        for w in st.inline[..st.inline_count] {
+            vk::vkCmdUpdateBuffer{ vk = &g, cmd, dst = w.dst, offset = w.offset, size = @as(u64, w.size), data = @cast(*u8, &st.inline_data[w.at]) }
+        }
+        b.vis.stream.inline_count = 0
+        b.vis.stream.inline_bytes = 0
+        // The writes, for the tables' readers (shaders, indirect draws), BLAS builds and copies.
+        record_memory_barrier{
+            vkc = &g, cmd, src_stage = vk::PIPELINE_STAGE_2_ALL_TRANSFER, src_access = vk::ACCESS_2_TRANSFER_WRITE,
+            dst_stage = vk::PIPELINE_STAGE_2_ALL_COMMANDS,
+            dst_access = vk::ACCESS_2_SHADER_READ | vk::ACCESS_2_ACCELERATION_STRUCTURE_READ | vk::ACCESS_2_TRANSFER_READ | vk::ACCESS_2_TRANSFER_WRITE,
+        }
+        return true
+    }
+
+    // ---- memory
+
+    // render::read_memory.
+    fn read_vis_memory { b: Backend } -> render::MemoryStats {
+        let st = b.vis.stream
+        let mut mesh_bytes: u64 = 0
+        let mut capacity: u64 = 0
+        for k in 0..MESH_SPACES {
+            mesh_bytes = mesh_bytes + st.spaces[k].used * SPACE_ELEMENT_BYTES[k]
+            capacity = capacity + st.spaces[k].capacity * SPACE_ELEMENT_BYTES[k]
+        }
+        let mut meshes: u32 = 0
+        for m in b.mesh_slots[..b.mesh_count] { if m.state != SlotState::free { meshes = meshes + 1 } }
+        let mut texture_bytes: u64 = 0
+        let mut textures: u32 = 0
+        for t in b.vis.materials.slots[1..b.texture_count] {
+            if t.state != SlotState::free {
+                texture_bytes = texture_bytes + t.bytes
+                textures = textures + 1
+            }
+        }
+        let mut materials: u32 = 0
+        for m in b.material_slots[..b.material_count] { if m.state != SlotState::free { materials = materials + 1 } }
+        let mut groups: u32 = 0
+        for gr in b.groups[..b.group_count] { if gr.state != SlotState::free { groups = groups + 1 } }
+        let rows = st.spaces[SPACE_STATIC_ROWS].used
+        let mut frame_bytes: u64 = 0
+        for s in b.slots { frame_bytes = frame_bytes + s.globals.size + s.instances.size + s.cells.size + s.hud.size }
+        for s in b.vis.slots { frame_bytes = frame_bytes + s.frame.size + s.info.size + s.prev.size + s.lights.size + s.readback.size }
+        for s in b.vis.rt.slots { frame_bytes = frame_bytes + s.instances.size }
+        let mut staging: u64 = b.staging.size
+        for s in st.staging { staging = staging + s.size }
+        return render::MemoryStats{
+            mesh_bytes, meshes, mesh_capacity = capacity, texture_bytes, textures, materials,
+            blas_bytes = b.vis.rt.blas_bytes, blas_pool_bytes = b.vis.rt.pool_bytes, tlas_bytes = b.vis.rt.tlas_bytes,
+            static_rows = @as(u32, rows), static_groups = groups, static_bytes = rows * SPACE_ELEMENT_BYTES[SPACE_STATIC_ROWS],
+            frame_bytes, staging_bytes = staging, retiring = st.retired_count, pending_upload_bytes = st.pending_bytes,
+        }
+    }
+
+    // The streaming statistics into render::read_stats'.
+    fn add_stream_stats { b: Backend, mut s: render::Stats } {
+        let st = b.vis.stream
+        s.upload_bytes = st.frame_bytes
+        s.upload_bytes_max = st.max_bytes
+        s.update_bytes = st.frame_inline
+        s.upload_pending = st.pending_bytes
+        s.stale_instances = st.stale_instances
+        s.unready_instances = st.unready_instances
+    }
+}

@@ -1,0 +1,324 @@
+// Far terrain (render_vk/PIPELINE.md, Far terrain; PLAN, Terrain: LOD): what a view needs to draw
+// a worldspace's quadtree of terrain node tiles to the horizon, backend-neutral and pure (no
+// renderer): node tile meshes at reduced resolution with skirts, their geometric error, and the
+// per-frame selection of nodes by screen-space error with the field of view in it.
+//
+// The quadtree: level 0 nodes are cells (128 m), each level up doubles the side; the top level is
+// one node over the whole worldspace. A node tile is TERRAIN_TILE_SAMPLES (257) heights a side over
+// the node (spacing 0.5 m x 2^level, edges shared with the neighbours), plus `apron` samples on
+// every side from the neighbours (for normals across the tile's edge).
+//
+// Decisions:
+// - Skirts, not CDLOD morphing (PLAN says CDLOD). Why: a skirt is plain geometry, so the visibility
+//   buffer, the material resolve, motion vectors and the RT scene's BLAS all see the very triangles
+//   drawn with nothing to replay (PLAN, Render pipeline: "replayable vertices"); a morph is a
+//   function of the camera's position each frame, which the resolve, last frame's motion vectors
+//   and a BLAS built once would each have to reproduce, and it still needs a restricted quadtree
+//   (neighbours one level apart). A skirt closes the gap to a neighbour of any level, and to the
+//   near cells. Cost: a pop when a node splits or merges, bounded by the error threshold (measured
+//   in motion: render_demo's far view).
+// - Selection on the CPU each frame, not PLAN's GPU quadtree. Why: the RT scene must hold the same
+//   nodes the raster draws (shadows, GI, the rt_depth_error check), and the TLAS's rows are written
+//   on the CPU; the walk visits a few hundred nodes (measured: render_demo's far view prints it).
+//   Frustum culling is the GPU's, per instance and meshlet: the selection keeps nodes behind the
+//   camera, whose hills cast shadows into the view.
+// - Error: a node mesh's largest height difference from its own tile's samples (measure_tile_error),
+//   in meters; screen-space error = error x (viewport height / (2 tan(fov_y / 2))) / distance to the
+//   node's box. A narrower field of view (a scope) raises it, so detail rises (PLAN, Terrain).
+
+use std::{alloc, math as libm}
+
+namespace render {
+    const TERRAIN_TILE_SAMPLES: u32 = 257
+
+    // A node of the quadtree: its level and its place among the level's nodes (x east, y north,
+    // from the tree's south-west corner).
+    struct TerrainNode { level: u32 = 0, x: u32 = 0, y: u32 = 0 }
+
+    // A worldspace's quadtree: its south-west cell and its levels (a 16 x 16-cell worldspace has
+    // 5: cells, 2 x 2, 4 x 4, 8 x 8, and the whole).
+    struct TerrainTree { cx: i32 = 0, cy: i32 = 0, levels: u32 = 1 }
+
+    // A node's side in meters.
+    fn find_node_side { level: u32 } -> f32 { return world::CELL_SIZE * @as(f32, @as(u32, 1) << level) }
+
+    // A level's nodes along a side.
+    fn count_level_nodes { tree: TerrainTree, level: u32 } -> u32 { return @as(u32, 1) << (tree.levels - 1 - level) }
+
+    // Every node of the tree, numbered level by level from level 0 (cells), row by row.
+    fn count_tree_nodes { tree: TerrainTree } -> u32 {
+        let mut n: u32 = 0
+        for l in 0..tree.levels { n = n + count_level_nodes{ tree, level = l } * count_level_nodes{ tree, level = l } }
+        return n
+    }
+
+    fn find_node_index { tree: TerrainTree, node: TerrainNode } -> u32 {
+        let mut first: u32 = 0
+        for l in 0..node.level { first = first + count_level_nodes{ tree, level = l } * count_level_nodes{ tree, level = l } }
+        return first + node.y * count_level_nodes{ tree, level = node.level } + node.x
+    }
+
+    // The node's south-west corner as a position.
+    fn find_node_corner { tree: TerrainTree, node: TerrainNode } -> world::Pos {
+        let step = @as(i32, 1) << @as(i32, node.level)
+        return world::make_pos{ cx = tree.cx + @as(i32, node.x) * step, cy = tree.cy + @as(i32, node.y) * step, x = 0.0, y = 0.0, z = 0.0 }
+    }
+
+    // A node tile's mesh: positions node-local (x east, y north from its south-west corner, z the
+    // height), UVs node-local meters (the far colour's, TerrainFar; and a level-0 node's are
+    // cell-local meters, a terrain cell's index map's), normals from the tile's samples (central
+    // differences one sample apart, through the apron at the edges), white vertex colours.
+    struct TerrainTileMesh { vertices: []mut Vertex, uvs: []mut math::Vec2, indices: []mut u32 }
+
+    // `heights`: the tile's (TERRAIN_TILE_SAMPLES + 2 apron)^2 samples, rows south to north; `side`
+    // the node's meters; every `stride`-th sample a vertex (1: full resolution; 4: 65 x 65); `skirt`
+    // meters of wall hung below each edge (0: none), facing out of the tile, so a neighbour drawn at
+    // another level (or a near cell) never shows a gap: where it is lower, this tile's wall fills
+    // the step, and where it is higher, its own does.
+    fn make_terrain_tile_mesh(S) {
+        realloc: alloc::Fn(S), mut heap: S, heights: []f32, apron: u32, side: f32, stride: u32, skirt: f32,
+    } -> !TerrainTileMesh {
+        let n = TERRAIN_TILE_SAMPLES
+        let row = n + 2 * apron
+        if heights.len < @as(usize, row * row) or stride == 0 or (n - 1) % stride != 0 { return alloc::out_of_memory }
+        let m = (n - 1) / stride + 1                   // vertices a side
+        let edge = 4 * (m - 1)                         // the ring of edge vertices
+        let skirts = skirt > 0.0
+        let nv = @as(usize, m * m) + (if skirts { @as(usize, edge) } else { 0 })
+        let ni = @as(usize, (m - 1) * (m - 1) * 6) + (if skirts { @as(usize, edge * 6) } else { 0 })
+        let vertices = try alloc::make(Vertex, S){ realloc, &heap, count = nv }
+        let uvs = alloc::make(math::Vec2, S){ realloc, &heap, count = nv } iferr err{ error } {
+            _ = alloc::resize(Vertex, S){ realloc, &heap, mem = vertices, count = 0 }
+            return error
+        }
+        let indices = alloc::make(u32, S){ realloc, &heap, count = ni } iferr err{ error } {
+            _ = alloc::resize(Vertex, S){ realloc, &heap, mem = vertices, count = 0 }
+            _ = alloc::resize(math::Vec2, S){ realloc, &heap, mem = uvs, count = 0 }
+            return error
+        }
+        let spacing = side / @as(f32, n - 1)
+        let white = Rgba8{ r = 255, g = 255, b = 255, a = 255 }
+        for j in 0..m {
+            for i in 0..m {
+                let si = i * stride
+                let sj = j * stride
+                let h = read_tile_height{ heights, apron, i = @as(i32, si), j = @as(i32, sj) }
+                let nrm = find_tile_normal{ heights, apron, i = @as(i32, si), j = @as(i32, sj), spacing }
+                let x = @as(f32, si) * spacing
+                let y = @as(f32, sj) * spacing
+                let k = @as(usize, j * m + i)
+                vertices[k] = Vertex{ pos = math::Vec3{ x, y, z = h }, normal = nrm, color = white }
+                uvs[k] = math::Vec2{ x, y }
+            }
+        }
+        let mut at: usize = 0
+        for j in 0..m - 1 {
+            for i in 0..m - 1 {
+                let a = j * m + i
+                let quad: [6]u32 = [a, a + 1, a + m + 1, a, a + m + 1, a + m]
+                for v in quad {
+                    indices[at] = v
+                    at = at + 1
+                }
+            }
+        }
+        if skirts {
+            // The edge ring counter-clockwise seen from above (south edge east, east edge north,
+            // north edge west, west edge south); each edge vertex's twin `skirt` below it.
+            let first = m * m
+            for e in 0..edge {
+                let top = find_ring_vertex{ m, e }
+                let v = vertices[top]
+                vertices[@as(usize, first + e)] = Vertex{ pos = math::Vec3{ x = v.pos.x, y = v.pos.y, z = v.pos.z - skirt }, normal = v.normal, color = white }
+                uvs[@as(usize, first + e)] = uvs[top]
+            }
+            for e in 0..edge {
+                let f = (e + 1) % edge
+                let a = @as(u32, find_ring_vertex{ m, e })
+                let b = @as(u32, find_ring_vertex{ m, e = f })
+                let c = first + f
+                let d = first + e
+                // Outward: walking the ring counter-clockwise, the outside is on the right; a wall
+                // a, b (top) over d, c (bottom) wound a, d, c, then a, c, b faces it.
+                let quad: [6]u32 = [a, d, c, a, c, b]
+                for v in quad {
+                    indices[at] = v
+                    at = at + 1
+                }
+            }
+        }
+        return TerrainTileMesh{ vertices, uvs, indices }
+    }
+
+    // Edge vertex `e` of the ring (make_terrain_tile_mesh), counter-clockwise from the south-west corner.
+    fn find_ring_vertex { m: u32, e: u32 } -> usize {
+        let s = m - 1
+        if e < s { return @as(usize, e) }                                   // south: west to east
+        if e < 2 * s { return @as(usize, (e - s) * m + s) }                 // east: south to north
+        if e < 3 * s { return @as(usize, s * m + (s - (e - 2 * s))) }       // north: east to west
+        return @as(usize, (s - (e - 3 * s)) * m)                            // west: north to south
+    }
+
+    // Sample (i, j) of the tile (0..256; the apron's at -apron.. and 256 + apron), clamped to what
+    // the tile holds.
+    fn read_tile_height { heights: []f32, apron: u32, i: i32, j: i32 } -> f32 {
+        let row = @as(i32, TERRAIN_TILE_SAMPLES + 2 * apron)
+        let a = @as(i32, apron)
+        let x = @clamp(i + a, 0, row - 1)
+        let y = @clamp(j + a, 0, row - 1)
+        return heights[y * row + x]
+    }
+
+    // The normal at sample (i, j): central differences one sample apart (one-sided where the tile
+    // has no apron past its edge).
+    fn find_tile_normal { heights: []f32, apron: u32, i: i32, j: i32, spacing: f32 } -> math::Vec3 {
+        let last = @as(i32, TERRAIN_TILE_SAMPLES - 1) + @as(i32, apron)
+        let lo = -@as(i32, apron)
+        let x0 = @max(i - 1, lo)
+        let x1 = @min(i + 1, last)
+        let y0 = @max(j - 1, lo)
+        let y1 = @min(j + 1, last)
+        let dx = (read_tile_height{ heights, apron, i = x1, j } - read_tile_height{ heights, apron, i = x0, j }) / (spacing * @as(f32, x1 - x0))
+        let dy = (read_tile_height{ heights, apron, i, j = y1 } - read_tile_height{ heights, apron, i, j = y0 }) / (spacing * @as(f32, y1 - y0))
+        return math::vec3::normalize{ v = math::Vec3{ x = -dx, y = -dy, z = 1.0 } }
+    }
+
+    fn free_terrain_tile_mesh(S) { realloc: alloc::Fn(S), mut heap: S, mesh: TerrainTileMesh } {
+        _ = alloc::resize(Vertex, S){ realloc, &heap, mem = mesh.vertices, count = 0 }
+        _ = alloc::resize(math::Vec2, S){ realloc, &heap, mem = mesh.uvs, count = 0 }
+        _ = alloc::resize(u32, S){ realloc, &heap, mem = mesh.indices, count = 0 }
+    }
+
+    // The tile mesh as MeshData; `sections` one section of it with its material.
+    fn view_terrain_tile_mesh { mesh: TerrainTileMesh, sections: []MeshSection } -> MeshData from mesh and sections {
+        return MeshData{ vertices = mesh.vertices, indices = mesh.indices, uvs = mesh.uvs, sections }
+    }
+
+    // The error of a tile's mesh at `stride` (meters): the largest difference between a tile sample
+    // and the mesh's surface over it (its triangles, as make_terrain_tile_mesh splits the quads),
+    // over every `step`-th sample (1: all; 2 halves the work and still sees every edge's middle).
+    fn measure_tile_error { heights: []f32, apron: u32, stride: u32, step: u32 } -> f32 {
+        let n = TERRAIN_TILE_SAMPLES
+        let mut worst: f32 = 0.0
+        let mut j: u32 = 0
+        while j < n {
+            let mut i: u32 = 0
+            while i < n {
+                let qi = @min(i / stride, (n - 1) / stride - 1)
+                let qj = @min(j / stride, (n - 1) / stride - 1)
+                let fx = @as(f32, i - qi * stride) / @as(f32, stride)
+                let fy = @as(f32, j - qj * stride) / @as(f32, stride)
+                let x0 = @as(i32, qi * stride)
+                let y0 = @as(i32, qj * stride)
+                let s = @as(i32, stride)
+                let h00 = read_tile_height{ heights, apron, i = x0, j = y0 }
+                let h10 = read_tile_height{ heights, apron, i = x0 + s, j = y0 }
+                let h01 = read_tile_height{ heights, apron, i = x0, j = y0 + s }
+                let h11 = read_tile_height{ heights, apron, i = x0 + s, j = y0 + s }
+                // The quad's two triangles split along (0, 0)-(1, 1).
+                let mesh_h = if fx >= fy { h00 + fx * (h10 - h00) + fy * (h11 - h10) } else { h00 + fy * (h01 - h00) + fx * (h11 - h01) }
+                worst = @max(worst, math::abs{ x = read_tile_height{ heights, apron, i = @as(i32, i), j = @as(i32, j) } - mesh_h })
+                i = i + step
+            }
+            j = j + step
+        }
+        return worst
+    }
+
+    // ---- selection
+
+    // What the selection knows of each node (by find_node_index): its error (meters), its heights'
+    // range, whether it can be drawn (its mesh is ready and traced, its material's textures loaded).
+    // `near`: per level-0 node (cell), drawn by the near terrain (full-resolution cells): no node
+    // covers it; a node over one always splits.
+    struct TerrainLodTable { errors: []f32, low: []f32, high: []f32, ready: []bool, near: []bool }
+
+    // The camera as the selection sees it, and its threshold (pixels of screen-space error).
+    struct TerrainLodView { eye: world::Pos, fov_y: f32, height_px: u32, max_error_px: f32 = 1.0 }
+
+    // A selection: the nodes to draw (`drawn`), those it wanted to split but whose children weren't
+    // all ready (`waiting`: their children are worth loading; drawn meanwhile), how many nodes it
+    // visited, and nodes drawn over near cells for want of ready children (0 once loaded).
+    struct TerrainSelection { drawn: u32 = 0, waiting: u32 = 0, visited: u32 = 0, overlaps: u32 = 0 }
+
+    // The screen-space error of node `node` seen from `view`, in pixels.
+    fn find_node_error_px { tree: TerrainTree, table: TerrainLodTable, view: TerrainLodView, node: TerrainNode } -> f32 {
+        let index = find_node_index{ tree, node }
+        let side = find_node_side{ level = node.level }
+        let corner = find_node_corner{ tree, node }
+        let d = world::delta_pos{ a = view.eye, b = corner }
+        // The eye against the node's box (x, y over the node, z over its heights).
+        let ox = @max(@max(-d.x, d.x - side), 0.0)
+        let oy = @max(@max(-d.y, d.y - side), 0.0)
+        let oz = @max(@max(table.low[index] - view.eye.z, view.eye.z - table.high[index]), 0.0)
+        let dist = @max(libm::sqrtf{ x = ox * ox + oy * oy + oz * oz }, 1.0)
+        let k = @as(f32, view.height_px) / (2.0 * libm::tanf{ x = view.fov_y * 0.5 })
+        return table.errors[index] * k / dist
+    }
+
+    // Whether the node covers a near cell.
+    fn has_near_cell { tree: TerrainTree, table: TerrainLodTable, node: TerrainNode } -> bool {
+        let step = @as(u32, 1) << node.level
+        let cells = count_level_nodes{ tree, level = 0 }
+        for y in node.y * step..(node.y + 1) * step {
+            for x in node.x * step..(node.x + 1) * step {
+                if table.near[y * cells + x] { return true }
+            }
+        }
+        return false
+    }
+
+    // The nodes to draw from `view` (PIPELINE.md, Far terrain): from the root down, a node splits
+    // when its screen-space error is over the threshold, or it covers a near cell, and its four
+    // children are ready; a node that wants to split but can't is drawn and listed in `waiting`. A
+    // level-0 node a near cell covers isn't drawn. `drawn` and `waiting` hold what fits; the
+    // result counts them all.
+    fn select_terrain_nodes { tree: TerrainTree, table: TerrainLodTable, view: TerrainLodView, drawn: []mut TerrainNode, waiting: []mut TerrainNode } -> TerrainSelection {
+        let mut sel = TerrainSelection{ .. }
+        // A depth-first walk with an explicit stack (at most 3 x levels + 1 entries).
+        let mut stack: [64]TerrainNode
+        let mut top: u32 = 1
+        stack[0] = TerrainNode{ level = tree.levels - 1, x = 0, y = 0 }
+        while top > 0 {
+            top = top - 1
+            let node = stack[top]
+            sel.visited = sel.visited + 1
+            if node.level == 0 {
+                let index = find_node_index{ tree, node }
+                if not table.near[index] { add_node{ list = drawn, count = &sel.drawn, node } }
+                continue
+            }
+            let near = has_near_cell{ tree, table, node }
+            let want = near or find_node_error_px{ tree, table, view, node } > view.max_error_px
+            if not want {
+                add_node{ list = drawn, count = &sel.drawn, node }
+                continue
+            }
+            let mut ready = true
+            for k in 0..4 {
+                let child = TerrainNode{ level = node.level - 1, x = node.x * 2 + (k % 2), y = node.y * 2 + (k / 2) }
+                let index = find_node_index{ tree, node = child }
+                // A child that is a near cell needn't be loaded: the near terrain draws it.
+                if not table.ready[index] and not (child.level == 0 and table.near[index]) { ready = false }
+            }
+            if not ready {
+                add_node{ list = waiting, count = &sel.waiting, node }
+                add_node{ list = drawn, count = &sel.drawn, node }
+                if near { sel.overlaps = sel.overlaps + 1 }
+                continue
+            }
+            for k in 0..4 {
+                if top < 64 {
+                    stack[top] = TerrainNode{ level = node.level - 1, x = node.x * 2 + (k % 2), y = node.y * 2 + (k / 2) }
+                    top = top + 1
+                }
+            }
+        }
+        return sel
+    }
+
+    fn add_node { list: []mut TerrainNode, mut count: u32, node: TerrainNode } {
+        if @as(usize, count) < list.len { list[count] = node }
+        count = count + 1
+    }
+}

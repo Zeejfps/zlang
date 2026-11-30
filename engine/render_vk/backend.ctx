@@ -36,9 +36,6 @@ namespace rvk {
     // A MeshData that doesn't hold together: `why`.
     error bad_mesh{ why: []u8 }
 
-    // A static instance (set_static_instances) and its slot in the frame's cell table.
-    struct StaticInstance { inst: render::Instance, cell: u32 }
-
     // Per frame in flight: what the CPU writes for one frame while the GPU may still draw the other.
     struct FrameSlot {
         cmd: u64 = 0,
@@ -68,12 +65,19 @@ namespace rvk {
         ldr: Image,
         readback: Buffer,
         staging: Buffer,
+        // Mesh slots (vis/scene.ctx): mesh_count of them in use or freed, by MeshId.
+        mesh_slots: []mut MeshSlot,
         mesh_count: u32,
-        // The retained static instances (set_static_instances): table rows 0..static_count of
-        // every frame, their cells the first of every frame's cell table.
-        statics: []mut StaticInstance,
+        // The retained static instances, in groups (vis/groups.ctx; group 0 set_static_instances'):
+        // table rows 0..static_count of every frame (the static rows' space's top, taken when the
+        // frame starts), their cells the first static_cells.count of every frame's cell table,
+        // each counted by the instances using it (cell_refs).
+        groups: []mut StaticGroup,
+        group_count: u32,
         static_count: u32,
         static_cells: CellTable,
+        cell_refs: [4096]u32,
+        fault: render::Fault,
         vis: Vis,                                  // the visibility pipeline (vis/vis.ctx)
         font: Image,
         descriptor_pool: u64,
@@ -99,6 +103,7 @@ namespace rvk {
         // Materials and textures (vis/material.ctx): the materials are kept on the CPU too (their
         // models decide culling); 0 is render::DEFAULT_MATERIAL. Texture 0 is the white one.
         materials: []mut render::Material,
+        material_slots: []mut MaterialSlot,
         material_count: u32,
         texture_count: u32,
         max_sway: f32,                             // the largest foliage sway of any material (m)
@@ -130,24 +135,28 @@ namespace rvk {
         let dev = try create_device{ vkc = &g, heap = &h, extensions = ext_names[..ext_count], swapchain = not config.headless, validation }
         let materials = try alloc::make(render::Material, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, VIS_MAX_MATERIALS) }
         materials[0] = render::Material{ .. }
+        let material_slots = try alloc::make(MaterialSlot, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, VIS_MAX_MATERIALS) }
+        let mesh_slots = try alloc::make(MeshSlot, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, MAX_MESHES) }
         let mut b = Backend{
             gpu, heap = h, headless = config.headless, vsync = config.vsync, window, dev,
             swap = Swapchain{ images = [0; 8], render_done = [0; 8], .. }, pipes = Pipelines{ .. },
             width = config.width, height = config.height,
             hdr = Image{ .. }, depth = Image{ .. }, ldr = Image{ .. },
-            readback = Buffer{ .. }, staging = Buffer{ .. }, mesh_count = 0,
-            statics = slice::empty(StaticInstance){}, static_count = 0, static_cells = CellTable{ cx = [0; 4096], cy = [0; 4096], count = 0 },
+            readback = Buffer{ .. }, staging = Buffer{ .. }, mesh_slots, mesh_count = 0,
+            groups = slice::empty(StaticGroup){}, group_count = 0, static_count = 0, static_cells = CellTable{ cx = [0; 4096], cy = [0; 4096], count = 0 },
+            cell_refs = [0; 4096], fault = config.fault,
             vis = Vis{
                 debug_view = config.debug_view, occlusion = config.occlusion, shadows = config.shadows,
                 rt = VisRt{ budget = @max(config.blas_budget ifnull BLAS_BUDGET_TRIANGLES, 1), .. }, gi = VisGi{ config = config.gi, .. },
-                taa = VisTaa{ on = config.aa != render::Aa::off, reference = config.aa == render::Aa::reference, reactive = config.reactive, .. }, ..
+                taa = VisTaa{ on = config.aa != render::Aa::off, reference = config.aa == render::Aa::reference, reactive = config.reactive, .. },
+                stream = VisStream{ budget = @as(u64, @max(config.upload_budget ifnull UPLOAD_BUDGET_BYTES, 65536)), .. }, ..
             },
             font = Image{ .. }, descriptor_pool = 0,
             slots = [FrameSlot{ .. }, FrameSlot{ .. }], frame_index = 0, frames_drawn = 0, swap_stale = false,
             clock = plat::start_clock{ sdl = &g }, present_id = 0,
             interval = 0.0, refresh = 0.0, frame_started = 0.0, frames_timed = 0, span_start = 0.0, span_frames = 0,
             timed_frames = 0, pass_times = [render::PassTime{ name = "", ms = 0.0 }; 32], pass_count = 0, pass_frame = 0,
-            materials, material_count = 1, texture_count = 1, max_sway = 0.0,
+            materials, material_slots, material_count = 1, texture_count = 1, max_sway = 0.0,
         }
         try setup{ &b, &fs, shader_dir = config.shader_dir }
         return b
@@ -346,56 +355,27 @@ namespace rvk {
         }
     }
 
-    // A mesh's UVs and sections against its vertices, indices and the materials uploaded.
-    fn check_mesh_data { b: Backend, mesh: render::MeshData } -> ! {
-        if mesh.uvs.len != 0 and mesh.uvs.len != mesh.vertices.len { return bad_mesh{ why = "uvs: not one per vertex" } }
-        if mesh.sections.len == 0 { return }
-        let mut at: usize = 0
-        for s in mesh.sections {
-            if @as(usize, s.first_index) != at { return bad_mesh{ why = "sections: not in order, back to back" } }
-            if s.index_count % 3 != 0 or s.index_count == 0 { return bad_mesh{ why = "sections: not a whole number of triangles" } }
-            if s.material.index >= b.material_count { return unknown_material{ index = s.material.index } }
-            at = at + @as(usize, s.index_count)
-        }
-        if at != mesh.indices.len { return bad_mesh{ why = "sections: don't cover the indices" } }
-    }
-
-    // Uploads a mesh into the visibility pipeline's tables (vis/scene.ctx), with its bounding
-    // sphere for culling.
+    // render::upload_mesh: built (its meshlets and bounds), then placed in the tables and
+    // written now, waiting for each copy (vis/scene.ctx): drawn from the next frame on.
     fn upload_mesh { mut b: Backend, mesh: render::MeshData } -> !render::MeshId {
-        if b.mesh_count >= MAX_MESHES { return too_many_meshes }
-        try check_mesh_data{ b, mesh }
-        // The bounding sphere: the box's centre, and the farthest vertex from it.
-        let mut lo = math::vec3::splat{ s = 1e30 }
-        let mut hi = math::vec3::splat{ s = -1e30 }
-        for v in mesh.vertices {
-            lo = math::vec3::min{ a = lo, b = v.pos }
-            hi = math::vec3::max{ a = hi, b = v.pos }
-        }
-        let center = if mesh.vertices.len > 0 { math::vec3::scale{ v = math::vec3::add{ a = lo, b = hi }, s = 0.5 } } else { math::vec3::zero{} }
-        let mut radius: f32 = 0.0
-        for v in mesh.vertices { radius = @max(radius, math::vec3::distance{ a = v.pos, b = center }) }
-        try upload_vis_mesh{ &b, mesh, id = b.mesh_count, center, radius }
-        b.mesh_count = b.mesh_count + 1
-        return render::MeshId{ index = b.mesh_count - 1 }
+        for s in mesh.sections { if not is_material_live{ b, id = s.material } { return unknown_material{ index = s.material.index } } }
+        let built = try build_vis_mesh{ heap = &b.heap, mesh }
+        return try place_vis_mesh{ &b, built, sync = true }
     }
 
-    // Replaces the retained static instances (render::set_static_instances): rows 0..n of every
-    // frame's instance tables, their cells first in every frame's cell table. The static rows go
-    // to the GPU once, here (vis/scene.ctx).
+    // render::queue_mesh: built now (CPU), its bytes streamed under the upload budget: drawn from
+    // the frame that records its last bytes (is_mesh_ready).
+    fn queue_mesh { mut b: Backend, mesh: render::MeshData } -> !render::MeshId {
+        for s in mesh.sections { if not is_material_live{ b, id = s.material } { return unknown_material{ index = s.material.index } } }
+        let built = try build_vis_mesh{ heap = &b.heap, mesh }
+        return try place_vis_mesh{ &b, built, sync = false }
+    }
+
+    // render::set_static_instances: group 0's instances (vis/groups.ctx), written now.
     fn set_static_instances { mut b: Backend, instances: []render::Instance } -> ! {
         if instances.len > @as(usize, MAX_INSTANCES) { return too_many_instances{ count = instances.len, max = MAX_INSTANCES } }
-        let mut cells: CellTable
-        b.static_count = 0
-        b.statics = try alloc::resize(StaticInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.statics, count = instances.len }
-        for inst at i in instances {
-            if inst.mesh.index >= b.mesh_count { return unknown_mesh{ index = inst.mesh.index } }
-            let cell = find_cell{ t = &cells, cx = inst.pos.cx, cy = inst.pos.cy } ifnull { return too_many_cells{ max = MAX_CELLS } }
-            b.statics[i] = StaticInstance{ inst, cell }
-        }
-        b.static_count = @as(u32, instances.len)
-        b.static_cells = cells
-        try upload_vis_statics{ &b }
+        for inst in instances { if inst.mesh.index >= b.mesh_count { return unknown_mesh{ index = inst.mesh.index } } }
+        try set_vis_statics{ &b, instances }
     }
 
     // Copies `bytes` into the device-local buffer `dst` at `dst_offset`, through the staging
@@ -466,8 +446,9 @@ namespace rvk {
         destroy_pipelines{ vkc = &g, d, p = b.pipes }
         destroy_swapchain{ vkc = &g, d, sc = b.swap }
         destroy_device{ vkc = &g, heap = &b.heap, d = &b.dev }
-        _ = alloc::resize(StaticInstance, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.statics, count = 0 }
         _ = alloc::resize(render::Material, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.materials, count = 0 }
+        _ = alloc::resize(MaterialSlot, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.material_slots, count = 0 }
+        _ = alloc::resize(MeshSlot, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = b.mesh_slots, count = 0 }
         if b.window is some{ value = w } { plat::close_window{ sdl = &g, window = w } }
     }
 }

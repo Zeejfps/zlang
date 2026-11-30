@@ -1,0 +1,797 @@
+// Far terrain (--view far; render_vk/PIPELINE.md, Far terrain; engine/render/terrain_lod.ctx): a
+// synthetic 16 x 16-cell worldspace (2048 m: smooth hills and a 320 m peak) drawn to the horizon
+// from its quadtree of node tiles, near cells at full resolution around the camera.
+//   node tiles     every node's 257 x 257 heights (and an apron of one) made from the height
+//                  function; its mesh at stride 4 (65 x 65, skirts) built once (render::build_mesh:
+//                  what derived data would hold), its far colour (129 x 129, mipmapped) from height
+//                  and slope, its error (measure_tile_error); a node is streamed in (a copy of its
+//                  built mesh queued, its colour queued, its material) when the selection wants it,
+//                  levels 2 to 4 at the start and always kept; the others evicted, least recently
+//                  drawn first, past RESIDENT_CAP (the BLAS pool follows what is resident, never
+//                  the world).
+//   near cells     the 3 x 3 cells around the camera's at full resolution (257 x 257 at 0.5 m,
+//                  skirts), static groups; the selection leaves them out once drawn.
+//   each frame     render::select_terrain_nodes (CPU, timed), the children of nodes waiting to split
+//                  streamed in, the drawn nodes as frame instances (occluders, in the RT scene).
+// --far-eye peak|valley  the shot's camera: on the peak looking out over the valley, or on the
+//                  valley floor looking up at the peak, both to the horizon. The frames until the
+//                  selection is whole (nothing waits), then: its counts and GPU ms; the crack count
+//                  (the albedo view: background pixels with terrain both above and below them,
+//                  within 3 pixels); rt_depth_error; the shot; the selection at the
+//                  field of view and at half of it.
+// --far-fly        a flight over the valley toward the peak, in the normals view (the shading's
+//                  input: what a lit pop changes): every frame whose selection changed is drawn
+//                  with last frame's selection and then this one's at the same pose; the pixels
+//                  that changed are the pop. --far-control-stride N its control: node meshes at
+//                  stride N while their errors are measured at 4 (the metric says they're finer
+//                  than they are), so nodes merge too near and pop past the limit.
+// --far-skirts off the meshes without skirts (a control: cracks counted); --far-error PX the
+//                  selection's threshold (default 1); --fov DEG the camera's field of view (y);
+//                  --check-far exits 1 past the limits.
+
+use std::{Fs, Io, alloc, heap, math as libm, slice, utf8}
+
+namespace far_scene {
+    const TREE: render::TerrainTree = render::TerrainTree{ cx = -8, cy = -8, levels = 5 }
+    const NODE_COUNT: usize = 341
+    const CELLS: u32 = 16
+    const APRON: u32 = 1
+    const ROW: u32 = 259                            // a tile's samples a side, the apron's included
+    const MESH_STRIDE: u32 = 4                      // node meshes 65 x 65
+    const COLOR_SIDE: u32 = 129
+    const COLOR_LEVELS: usize = 8                   // 129, 64, ..., 1
+    const RESIDENT_CAP: u32 = 96                    // node meshes kept resident, levels 2 to 4's 21 included (the flight evicts past it)
+    const EVICT_AGE: u32 = 30                       // frames a node goes unused before it may be evicted (past the cap)
+    const KEEP_LEVEL: u32 = 2                       // levels from this up stay resident
+    const MAX_DRAWN: usize = 1024
+    const CRACK_REACH: i32 = 3
+    const POP_THRESHOLD: u32 = 24                   // a pixel that changed by more (any channel) pops
+    // The pop limit (--check-far, --far-fly): the most pixels any selection change may move.
+    const POP_LIMIT: f64 = 0.1
+
+    error far_check_failed
+
+    // The world's heights at 0.5 m (GRID_SIDE^2 from the tree's south-west corner): computed once
+    // (what the terrain tool's derived data would hold); every node tile samples it at its spacing.
+    const GRID_SIDE: u32 = 4097
+    const GRID_SPACING: f32 = 0.5
+
+    struct Grid { heights: []mut f32 }
+
+    // Every term of height_at is a product of a function of x and one of y, or a sine of a sum
+    // (split by the angle-sum rule): the grid is made from tables over its columns and rows.
+    fn make_grid { mut h: heap::Heap } -> !Grid {
+        let n = @as(usize, GRID_SIDE)
+        let heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * n }
+        let tx = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * TERMS }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = tx, count = 0 }
+        let ty = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = n * TERMS }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = ty, count = 0 }
+        let x0 = @as(f32, TREE.cx) * world::CELL_SIZE
+        let y0 = @as(f32, TREE.cy) * world::CELL_SIZE
+        for i in 0..n {
+            let x = x0 + @as(f32, i) * GRID_SPACING
+            let y = y0 + @as(f32, i) * GRID_SPACING
+            fill_terms{ x, y, ox = tx[i * TERMS..(i + 1) * TERMS], oy = ty[i * TERMS..(i + 1) * TERMS] }
+        }
+        for j in 0..n {
+            let b = ty[j * TERMS..(j + 1) * TERMS]
+            for i in 0..n {
+                let a = tx[i * TERMS..(i + 1) * TERMS]
+                heights[j * n + i] = 38.0 * a[0] * b[0]
+                    + 17.0 * (a[1] * b[1] + a[2] * b[2])
+                    + 8.0 * (a[3] * b[3] + a[4] * b[4]) * b[5]
+                    + 3.5 * a[5] * b[6]
+                    + 1.2 * (a[6] * b[7] + a[7] * b[8])
+                    + PEAK_HEIGHT * a[8] * b[9]
+            }
+        }
+        return Grid{ heights }
+    }
+
+    const TERMS: usize = 10
+    const PEAK_X: f32 = 560.0
+    const PEAK_Y: f32 = 520.0
+    const PEAK_HEIGHT: f32 = 300.0
+    const PEAK_SIGMA: f32 = 110.0
+
+    // The x and y factors of height_at's terms (make_grid multiplies them back).
+    fn fill_terms { x: f32, y: f32, ox: []mut f32, oy: []mut f32 } {
+        ox[0] = libm::sinf{ x = 0.0031 * x + 0.4 }
+        oy[0] = libm::cosf{ x = 0.0027 * y - 0.3 }
+        ox[1] = libm::sinf{ x = 0.0071 * x + 1.1 }
+        oy[1] = libm::cosf{ x = -0.0049 * y }
+        ox[2] = libm::cosf{ x = 0.0071 * x + 1.1 }
+        oy[2] = libm::sinf{ x = -0.0049 * y }
+        ox[3] = libm::sinf{ x = 0.013 * x }
+        oy[3] = libm::cosf{ x = 0.011 * y }
+        ox[4] = libm::cosf{ x = 0.013 * x }
+        oy[4] = libm::sinf{ x = 0.011 * y }
+        oy[5] = libm::cosf{ x = 0.017 * y - 0.5 }
+        ox[5] = libm::sinf{ x = 0.031 * x + 0.7 }
+        oy[6] = libm::sinf{ x = 0.029 * y }
+        ox[6] = libm::sinf{ x = 0.071 * x }
+        oy[7] = libm::cosf{ x = 0.053 * y }
+        ox[7] = libm::cosf{ x = 0.071 * x }
+        oy[8] = libm::sinf{ x = 0.053 * y }
+        let dx = x - PEAK_X
+        let dy = y - PEAK_Y
+        ox[8] = libm::expf{ x = -dx * dx / (2.0 * PEAK_SIGMA * PEAK_SIGMA) }
+        oy[9] = libm::expf{ x = -dy * dy / (2.0 * PEAK_SIGMA * PEAK_SIGMA) }
+        ox[9] = 0.0
+    }
+
+    // The grid's height at sample (i, j), clamped to the world (the apron past its edge repeats it).
+    fn read_grid { g: Grid, i: i32, j: i32 } -> f32 {
+        let last = @as(i32, GRID_SIDE) - 1
+        return g.heights[@as(usize, @clamp(j, 0, last)) * @as(usize, GRID_SIDE) + @as(usize, @clamp(i, 0, last))]
+    }
+
+    // World meters from cell (0, 0)'s south-west corner (the tree spans -1024..1024).
+    fn height_at { x: f32, y: f32 } -> f32 {
+        let hills = 38.0 * libm::sinf{ x = 0.0031 * x + 0.4 } * libm::cosf{ x = 0.0027 * y - 0.3 }
+            + 17.0 * libm::sinf{ x = 0.0071 * x - 0.0049 * y + 1.1 }
+            + 8.0 * libm::sinf{ x = 0.013 * x + 0.011 * y } * libm::cosf{ x = 0.017 * y - 0.5 }
+            + 3.5 * libm::sinf{ x = 0.031 * x + 0.7 } * libm::sinf{ x = 0.029 * y }
+            + 1.2 * libm::sinf{ x = 0.071 * x + 0.053 * y }
+        let dx = x - PEAK_X
+        let dy = y - PEAK_Y
+        return hills + PEAK_HEIGHT * libm::expf{ x = -(dx * dx + dy * dy) / (2.0 * PEAK_SIGMA * PEAK_SIGMA) }
+    }
+
+    // The far colour at world (x, y) of height `h` and slope (rise over run) `slope`: grass, darker
+    // and lighter; dirt low; rock on steep ground; snow high.
+    fn find_color { x: f32, y: f32, h: f32, slope: f32 } -> [3]f32 {
+        // sRGB-encoded values (0..1): the texture is rgba8_srgb.
+        let n = 0.5 + 0.5 * libm::sinf{ x = 0.021 * x + 0.9 } * libm::cosf{ x = 0.017 * y - 0.2 }
+        let mut c: [3]f32 = [0.36 + 0.14 * n, 0.47 + 0.12 * n, 0.24 + 0.08 * n]
+        let dirt = @clamp((-h - 10.0) / 30.0, 0.0, 1.0)
+        c = mix{ a = c, b = [0.55, 0.47, 0.36], t = dirt }
+        let rock = @clamp((slope - 0.45) / 0.3, 0.0, 1.0)
+        c = mix{ a = c, b = [0.58, 0.55, 0.51], t = rock }
+        let snow = @clamp((h - 190.0) / 40.0, 0.0, 1.0) * (1.0 - @clamp((slope - 1.2) / 0.5, 0.0, 1.0))
+        return mix{ a = c, b = [0.93, 0.94, 0.96], t = snow }
+    }
+
+    fn mix { a: [3]f32, b: [3]f32, t: f32 } -> [3]f32 {
+        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+    }
+
+    fn encode_srgb { c: f32 } -> u8 { return @round_saturate(u8, c * 255.0) }
+
+    // A node's south-west corner in world meters.
+    fn find_node_origin { node: render::TerrainNode } -> [2]f32 {
+        let side = render::find_node_side{ level = node.level }
+        return [@as(f32, TREE.cx) * world::CELL_SIZE + @as(f32, node.x) * side, @as(f32, TREE.cy) * world::CELL_SIZE + @as(f32, node.y) * side]
+    }
+
+    // A node's tile (ROW x ROW: 257 samples and an apron of one) into `out`, from the grid: its
+    // sample k is the grid's sample (node corner + k x 2^level).
+    fn make_tile { g: Grid, node: render::TerrainNode, out: []mut f32 } {
+        let step = @as(i32, 1) << @as(i32, node.level)
+        let i0 = @as(i32, node.x) * 256 * step
+        let j0 = @as(i32, node.y) * 256 * step
+        for j in 0..ROW {
+            for i in 0..ROW {
+                out[j * ROW + i] = read_grid{ g, i = i0 + (@as(i32, i) - 1) * step, j = j0 + (@as(i32, j) - 1) * step }
+            }
+        }
+    }
+
+    // A node's far colour: COLOR_SIDE^2 corner samples over the node (every other tile sample),
+    // its height and slope from the tile, then its mip chain.
+    fn make_colors { mut h: heap::Heap, node: render::TerrainNode, tile: []f32 } -> ![8][]mut u8 {
+        let o = find_node_origin{ node }
+        let side = render::find_node_side{ level = node.level }
+        let ds = side / @as(f32, COLOR_SIDE - 1)
+        let sp = side / 256.0
+        let mut levels: [8][]mut u8
+        let mut w = COLOR_SIDE
+        for l in 0..COLOR_LEVELS {
+            levels[l] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, w * w * 4) }
+            w = @max(w / 2, 1)
+        }
+        for j in 0..COLOR_SIDE {
+            for i in 0..COLOR_SIDE {
+                let ti = @as(i32, i * 2)
+                let tj = @as(i32, j * 2)
+                let ht = render::read_tile_height{ heights = tile, apron = APRON, i = ti, j = tj }
+                let gx = (render::read_tile_height{ heights = tile, apron = APRON, i = ti + 1, j = tj } - render::read_tile_height{ heights = tile, apron = APRON, i = ti - 1, j = tj }) / (2.0 * sp)
+                let gy = (render::read_tile_height{ heights = tile, apron = APRON, i = ti, j = tj + 1 } - render::read_tile_height{ heights = tile, apron = APRON, i = ti, j = tj - 1 }) / (2.0 * sp)
+                let c = find_color{ x = o[0] + @as(f32, i) * ds, y = o[1] + @as(f32, j) * ds, h = ht, slope = libm::sqrtf{ x = gx * gx + gy * gy } }
+                let k = @as(usize, (j * COLOR_SIDE + i) * 4)
+                levels[0][k] = encode_srgb{ c = c[0] }
+                levels[0][k + 1] = encode_srgb{ c = c[1] }
+                levels[0][k + 2] = encode_srgb{ c = c[2] }
+                levels[0][k + 3] = 255
+            }
+        }
+        let mut src = COLOR_SIDE
+        for l in 1..COLOR_LEVELS {
+            let dst = @max(src / 2, 1)
+            for y in 0..dst {
+                for x in 0..dst {
+                    for ch in 0..4 {
+                        let x1 = @min(2 * x + 1, src - 1)
+                        let y1 = @min(2 * y + 1, src - 1)
+                        let s0 = @as(u32, levels[l - 1][@as(usize, ((2 * y) * src + 2 * x) * 4 + ch)])
+                        let s1 = @as(u32, levels[l - 1][@as(usize, ((2 * y) * src + x1) * 4 + ch)])
+                        let s2 = @as(u32, levels[l - 1][@as(usize, (y1 * src + 2 * x) * 4 + ch)])
+                        let s3 = @as(u32, levels[l - 1][@as(usize, (y1 * src + x1) * 4 + ch)])
+                        levels[l][@as(usize, (y * dst + x) * 4 + ch)] = @trunc(u8, (s0 + s1 + s2 + s3 + 2) / 4)
+                    }
+                }
+            }
+            src = dst
+        }
+        return levels
+    }
+
+    // A node made ready to stream: its built mesh (at `stride`, skirts `skirt` deep), its colours.
+    struct Prepared { built: render::BuiltMesh, colors: [8][]mut u8, triangles: u32 }
+
+    fn prepare_node { mut h: heap::Heap, g: Grid, node: render::TerrainNode, tile: []mut f32, stride: u32, skirt: f32 } -> !Prepared {
+        make_tile{ g, node, out = tile }
+        let mesh = try render::make_terrain_tile_mesh(heap::Heap){
+            realloc = heap::alloc, heap = &h, heights = tile, apron = APRON, side = render::find_node_side{ level = node.level }, stride, skirt,
+        }
+        defer render::free_terrain_tile_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, mesh }
+        let sections: [1]render::MeshSection = [render::MeshSection{ first_index = 0, index_count = @as(u32, mesh.indices.len), material = render::DEFAULT_MATERIAL }]
+        let built = try render::build_mesh{ heap = &h, mesh = render::view_terrain_tile_mesh{ mesh, sections = sections[..] } }
+        return Prepared{ built, colors = try make_colors{ &h, node, tile }, triangles = @as(u32, mesh.indices.len / 3) }
+    }
+
+    fn free_prepared { mut h: heap::Heap, p: Prepared } {
+        render::free_built_mesh{ heap = &h, mesh = p.built }
+        for c in p.colors { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = c, count = 0 } }
+    }
+
+    fn view_levels { colors: [8][]mut u8 into out, out: []mut []u8 } -> [][]u8 from colors and out {
+        for c at k in colors { out[k] = c }
+        return out[..COLOR_LEVELS]
+    }
+
+    // ---- residency
+
+    enum State: u8 { none, loading, ready }
+
+    // A resident node's (or near cell's) GPU assets.
+    struct Resident { state: State = State::none, mesh: render::MeshId = render::MeshId{ index = 0, .. }, texture: render::TextureId = render::TextureId{ index = 0, .. },
+        material: render::MaterialId = render::MaterialId{ index = 0, .. }, used: u32 = 0, group: render::StaticGroupId = render::StaticGroupId{ index = 0, .. } }
+
+    struct Lod {
+        tree: render::TerrainTree,
+        prepared: []mut Prepared,
+        errors: []mut f32,
+        low: []mut f32,
+        high: []mut f32,
+        ready: []mut bool,
+        near: []mut bool,
+        nodes: []mut Resident,
+        cells: []mut Resident,                     // the near cells, by level-0 index
+        drawn: []mut render::TerrainNode,
+        waiting: []mut render::TerrainNode,
+        resident: u32 = 0,
+        frame: u32 = 0,
+        skirt: f32 = 0.0,
+        skirts: bool = true,
+        tile: []mut f32,
+        grid: Grid,
+        loads: u32 = 0,
+        evictions: u32 = 0,
+    }
+
+    // A node's (or a near cell's) assets in: its colour queued, its material, a copy of its built mesh queued.
+    fn load_asset { mut r: render::Renderer, mut h: heap::Heap, p: Prepared, extent: f32 } -> !Resident {
+        let mut views: [8][]u8
+        let texture = try render::queue_texture{ &r, texture = render::TextureData{
+            width = COLOR_SIDE, height = COLOR_SIDE, format = render::TextureFormat::rgba8_srgb, levels = view_levels{ colors = p.colors, out = views[..] },
+        } }
+        let material = try render::upload_material{ &r, material = render::Material{
+            model = render::ShadingModel::terrain, roughness = 0.9, terrain_far = render::TerrainFar{ color = texture, extent }, ..
+        } }
+        let copy = try render::copy_built_mesh{ heap = &h, mesh = p.built }
+        copy.sections[0].material = material
+        let mesh = try render::queue_built_mesh{ &r, mesh = copy }
+        return Resident{ state = State::loading, mesh, texture, material, .. }
+    }
+
+    fn free_asset { mut r: render::Renderer, a: Resident } -> ! {
+        try render::free_mesh{ &r, id = a.mesh }
+        try render::free_material{ &r, id = a.material }
+        try render::free_texture{ &r, id = a.texture }
+    }
+
+    fn is_asset_ready { r: render::Renderer, a: Resident } -> bool {
+        return render::is_mesh_traced{ r, id = a.mesh } and render::is_texture_ready{ r, id = a.texture }
+    }
+
+    fn find_level0 { cx: i32, cy: i32 } -> ?u32 {
+        let x = cx - TREE.cx
+        let y = cy - TREE.cy
+        if x < 0 or y < 0 or x >= @as(i32, CELLS) or y >= @as(i32, CELLS) { return null }
+        return @as(u32, y) * CELLS + @as(u32, x)
+    }
+
+    // Prepares every node (timed), measures their errors, then the skirts' depth: a gap between two
+    // nodes is at most the sum of their errors, so a skirt as deep as twice the largest error (plus
+    // a meter) closes any (render/terrain_lod.ctx).
+    fn make_lod { mut io: Io, mut sdl: sdl::Sdl, mut h: heap::Heap, skirts: bool, stride: u32 } -> !Lod {
+        let clock = plat::start_clock{ &sdl }
+        let t0 = plat::read_seconds{ &sdl, clock }
+        let grid = try make_grid{ &h }
+        let tg = plat::read_seconds{ &sdl, clock }
+        let tile = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, ROW * ROW) }
+        let errors = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
+        let low = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
+        let high = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
+        let mut worst: f32 = 0.0
+        for l in 0..TREE.levels {
+            let n = render::count_level_nodes{ tree = TREE, level = l }
+            for y in 0..n {
+                for x in 0..n {
+                    let node = render::TerrainNode{ level = l, x, y }
+                    let k = render::find_node_index{ tree = TREE, node }
+                    make_tile{ g = grid, node, out = tile }
+                    errors[k] = render::measure_tile_error{ heights = tile, apron = APRON, stride = MESH_STRIDE, step = 2 }
+                    let mut lo: f32 = 1e30
+                    let mut hi: f32 = -1e30
+                    for v in tile { lo = @min(lo, v); hi = @max(hi, v) }
+                    low[k] = lo
+                    high[k] = hi
+                    worst = @max(worst, errors[k])
+                }
+            }
+        }
+        let t1 = plat::read_seconds{ &sdl, clock }
+        let skirt = if skirts { 2.0 * worst + 1.0 } else { 0.0 }
+        let prepared = try alloc::make(Prepared, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
+        for l in 0..TREE.levels {
+            let n = render::count_level_nodes{ tree = TREE, level = l }
+            for y in 0..n {
+                for x in 0..n {
+                    let node = render::TerrainNode{ level = l, x, y }
+                    prepared[render::find_node_index{ tree = TREE, node }] = try prepare_node{ &h, g = grid, node, tile, stride, skirt }
+                }
+            }
+        }
+        let t2 = plat::read_seconds{ &sdl, clock }
+        let mut by_level: [5]f32 = [0.0; 5]
+        for l in 0..TREE.levels {
+            let n = render::count_level_nodes{ tree = TREE, level = l }
+            for y in 0..n { for x in 0..n { by_level[l] = @max(by_level[l], errors[render::find_node_index{ tree = TREE, node = render::TerrainNode{ level = l, x, y } }]) } }
+        }
+        _ = @fmt(&io, "render_demo: far terrain: {} nodes; the world's heights {:.0} ms, tiles and errors {:.0} ms, meshes (stride {}, skirts {:.1} m) and colours {:.0} ms; largest error by level (m): {:.2} {:.2} {:.2} {:.2} {:.2}\n",
+            NODE_COUNT, (tg - t0) * 1000.0, (t1 - tg) * 1000.0, MESH_STRIDE, skirt, (t2 - t1) * 1000.0, by_level[0], by_level[1], by_level[2], by_level[3], by_level[4])
+        let ready = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
+        let near = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, CELLS * CELLS) }
+        let nodes = try alloc::make(Resident, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
+        let cells = try alloc::make(Resident, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, CELLS * CELLS) }
+        let drawn = try alloc::make(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap = &h, count = MAX_DRAWN }
+        let waiting = try alloc::make(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap = &h, count = MAX_DRAWN }
+        return Lod{ tree = TREE, prepared, errors, low, high, ready, near, nodes, cells, drawn, waiting, skirt, skirts, tile, grid, .. }
+    }
+
+    fn free_lod { mut h: heap::Heap, lod: Lod } {
+        for p in lod.prepared { free_prepared{ &h, p } }
+        _ = alloc::resize(Prepared, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.prepared, count = 0 }
+        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.errors, count = 0 }
+        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.low, count = 0 }
+        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.high, count = 0 }
+        _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.ready, count = 0 }
+        _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.near, count = 0 }
+        _ = alloc::resize(Resident, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.nodes, count = 0 }
+        _ = alloc::resize(Resident, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.cells, count = 0 }
+        _ = alloc::resize(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.drawn, count = 0 }
+        _ = alloc::resize(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.waiting, count = 0 }
+        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.tile, count = 0 }
+        _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = lod.grid.heights, count = 0 }
+    }
+
+    // The near cells: within one cell of the camera's, at full resolution (a 257 x 257 mesh with
+    // skirts, built when it comes near: the scene's one CPU hitch, 50 ms or so a cell), as static
+    // groups; the others freed.
+    fn update_near { mut r: render::Renderer, mut h: heap::Heap, mut lod: Lod, eye: world::Pos } -> ! {
+        for cy in 0..@as(i32, CELLS) {
+            for cx in 0..@as(i32, CELLS) {
+                let k = @as(usize, cy) * @as(usize, CELLS) + @as(usize, cx)
+                let wx = cx + TREE.cx
+                let wy = cy + TREE.cy
+                let want = wx >= eye.cx - 1 and wx <= eye.cx + 1 and wy >= eye.cy - 1 and wy <= eye.cy + 1
+                let c = lod.cells[k]
+                if want and c.state == State::none {
+                    let node = render::TerrainNode{ level = 0, x = @as(u32, cx), y = @as(u32, cy) }
+                    let p = try prepare_node{ &h, g = lod.grid, node, tile = lod.tile, stride = 1, skirt = lod.skirt }
+                    defer free_prepared{ &h, p }
+                    let mut a = try load_asset{ &r, &h, p, extent = world::CELL_SIZE }
+                    let inst: [1]render::Instance = [render::Instance{
+                        mesh = a.mesh, pos = render::find_node_corner{ tree = lod.tree, node }, rot = math::quat::identity{},
+                        scale = math::vec3::splat{ s = 1.0 }, tint = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }, occluder = true, ..
+                    }]
+                    a.group = try render::add_static_group{ &r, instances = inst[..] }
+                    lod.cells[k] = a
+                } else if not want and c.state != State::none {
+                    try render::remove_static_group{ &r, group = c.group }
+                    try free_asset{ &r, a = c }
+                    lod.cells[k] = Resident{ .. }
+                }
+                if lod.cells[k].state == State::loading and render::is_static_group_ready{ r, group = lod.cells[k].group } and is_asset_ready{ r, a = lod.cells[k] } {
+                    lod.cells[k].state = State::ready
+                }
+                lod.near[k] = lod.cells[k].state == State::ready
+            }
+        }
+    }
+
+    // Node `k` in, if it isn't.
+    fn request_node { mut r: render::Renderer, mut h: heap::Heap, mut lod: Lod, node: render::TerrainNode } -> ! {
+        let k = render::find_node_index{ tree = lod.tree, node }
+        if lod.nodes[k].state != State::none { return }
+        lod.nodes[k] = try load_asset{ &r, &h, p = lod.prepared[k], extent = render::find_node_side{ level = node.level } }
+        lod.nodes[k].used = lod.frame                  // asked for now: not the least recently used
+        lod.resident = lod.resident + 1
+        lod.loads = lod.loads + 1
+    }
+
+    // The frame's selection (timed, `ms`), its waiting nodes' children requested, the nodes'
+    // readiness updated; evictions past the cap (least recently drawn first, never levels from
+    // KEEP_LEVEL up). The drawn nodes are lod.drawn[..selection.drawn].
+    fn update_lod { mut r: render::Renderer, mut h: heap::Heap, mut sdl: sdl::Sdl, clock: plat::Clock, mut lod: Lod, view: render::TerrainLodView, mut ms: f64 } -> !render::TerrainSelection {
+        lod.frame = lod.frame + 1
+        for &n at k in lod.nodes {
+            if n.state == State::loading and is_asset_ready{ r, a = n } { n.state = State::ready }
+            lod.ready[k] = n.state == State::ready
+        }
+        let table = render::TerrainLodTable{ errors = lod.errors, low = lod.low, high = lod.high, ready = lod.ready, near = lod.near }
+        let t0 = plat::read_seconds{ &sdl, clock }
+        let sel = render::select_terrain_nodes{ tree = lod.tree, table, view, drawn = lod.drawn, waiting = lod.waiting }
+        ms = (plat::read_seconds{ &sdl, clock } - t0) * 1000.0
+        for node in lod.drawn[..@min(@as(usize, sel.drawn), MAX_DRAWN)] {
+            lod.nodes[render::find_node_index{ tree = lod.tree, node }].used = lod.frame
+        }
+        for node in lod.waiting[..@min(@as(usize, sel.waiting), MAX_DRAWN)] {
+            for c in 0..4 {
+                let child = render::TerrainNode{ level = node.level - 1, x = node.x * 2 + (c % 2), y = node.y * 2 + (c / 2) }
+                let index = render::find_node_index{ tree = lod.tree, node = child }
+                lod.nodes[index].used = lod.frame
+                if not (child.level == 0 and lod.near[index]) { try request_node{ &r, &h, &lod, node = child } }
+            }
+        }
+        // Past the cap: the least recently used node below KEEP_LEVEL, unused for EVICT_AGE frames,
+        // goes (a soft cap: what the selection used lately stays, so nothing thrashes).
+        while lod.resident > RESIDENT_CAP {
+            let mut oldest: ?usize = null
+            let mut age: u32 = 0xFFFFFFFF
+            let level0 = render::count_level_nodes{ tree = lod.tree, level = 0 }
+            let level1 = render::count_level_nodes{ tree = lod.tree, level = 1 }
+            let below = @as(usize, level0 * level0 + level1 * level1)
+            for n at k in lod.nodes[..below] {
+                if n.state != State::none and n.used + EVICT_AGE < lod.frame and n.used < age {
+                    age = n.used
+                    oldest = k
+                }
+            }
+            let k = oldest ifnull { break }
+            try free_asset{ &r, a = lod.nodes[k] }
+            lod.nodes[k] = Resident{ .. }
+            lod.ready[k] = false
+            lod.resident = lod.resident - 1
+            lod.evictions = lod.evictions + 1
+        }
+        return sel
+    }
+
+    // Levels KEEP_LEVEL and up, in.
+    fn load_kept { mut r: render::Renderer, mut h: heap::Heap, mut lod: Lod } -> ! {
+        for l in KEEP_LEVEL..lod.tree.levels {
+            let n = render::count_level_nodes{ tree = lod.tree, level = l }
+            for y in 0..n { for x in 0..n { try request_node{ &r, &h, &lod, node = render::TerrainNode{ level = l, x, y } } } }
+        }
+    }
+
+    // The drawn nodes as frame instances.
+    fn place_nodes { lod: Lod, sel: render::TerrainSelection, out: []mut render::Instance } -> usize {
+        let mut n: usize = 0
+        for node in lod.drawn[..@min(@as(usize, sel.drawn), MAX_DRAWN)] {
+            let k = render::find_node_index{ tree = lod.tree, node }
+            if n < out.len and lod.nodes[k].state == State::ready {
+                out[n] = render::Instance{
+                    mesh = lod.nodes[k].mesh, pos = render::find_node_corner{ tree = lod.tree, node }, rot = math::quat::identity{},
+                    scale = math::vec3::splat{ s = 1.0 }, tint = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }, occluder = true, ..
+                }
+                n = n + 1
+            }
+        }
+        return n
+    }
+
+    // The triangles of the drawn nodes' meshes and the near cells'.
+    fn count_triangles { lod: Lod, sel: render::TerrainSelection } -> u64 {
+        let mut t: u64 = 0
+        for node in lod.drawn[..@min(@as(usize, sel.drawn), MAX_DRAWN)] { t = t + @as(u64, lod.prepared[render::find_node_index{ tree = lod.tree, node }].triangles) }
+        return t
+    }
+
+    struct Pose { pos: world::Pos, yaw: f32, pitch: f32 }
+
+    // A camera at world (x, y), `lift` over the ground, turned `yaw`, `pitch`.
+    fn make_pose { x: f32, y: f32, lift: f32, yaw: f32, pitch: f32 } -> Pose {
+        return Pose{ pos = world::normalize_pos{ p = world::make_pos{ cx = 0, cy = 0, x, y, z = height_at{ x, y } + lift } }, yaw, pitch }
+    }
+
+    // The shots' cameras: on the peak looking north-west over the valley to the horizon; on the
+    // valley floor (south-west) looking north-east up at the peak and past it.
+    fn find_eye { name: []u8 } -> Pose {
+        if name == "valley" { return make_pose{ x = -560.0, y = -520.0, lift = 1.8, yaw = -0.79, pitch = 0.06 } }
+        return make_pose{ x = PEAK_X - 85.0, y = PEAK_Y - 85.0, lift = 2.5, yaw = 2.36, pitch = -0.24 }
+    }
+
+    fn make_frame { pose: Pose, fov: f32, time: f32, instances: []render::Instance } -> render::Frame {
+        return render::Frame{
+            camera = render::Camera{ pos = pose.pos, rot = render::look_rotation{ yaw = pose.yaw, pitch = pose.pitch }, fov_y = fov, near = 0.1, far = 4000.0 },
+            sun = render::Sun{ direction = math::vec3::normalize{ v = math::Vec3{ x = 0.55, y = -0.62, z = 0.32 } }, color = render::Color{ r = 1.0, g = 0.9, b = 0.8, a = 1.0 }, intensity = 4.0, .. },
+            fog = render::Fog{ color = render::color_from_srgb{ r = 190, g = 196, b = 205 }, density = 0.0002, height_falloff = 0.004, base_height = 0.0 },
+            atmosphere = render::Atmosphere{ aerial_scale = 2.0, .. },
+            exposure = 1.0, time, instances, lights = slice::empty(render::PointLight){}, hud = slice::empty(render::HudItem){}, ..
+        }
+    }
+
+    // Background pixels inside the terrain (the albedo view): those whose colour is the
+    // background's (`bg`, the sky's) with terrain within CRACK_REACH pixels both above and below.
+    // A heightfield seen by a camera without roll fills each column from the bottom up to its
+    // silhouette, so background with terrain above it is a hole; left and right alone isn't (a
+    // dip in the horizon's silhouette has terrain on both sides: 1 pixel at 2560 x 1440).
+    fn count_cracks { px: render::Pixels, bg: [3]u8 } -> u32 {
+        let w = @as(i32, px.width)
+        let ht = @as(i32, px.height)
+        let mut n: u32 = 0
+        for y in 0..ht {
+            for x in 0..w {
+                if not is_background{ px, x, y, bg } { continue }
+                let mut up = false
+                let mut down = false
+                for d in 1..CRACK_REACH + 1 {
+                    if y - d >= 0 and not is_background{ px, x, y = y - d, bg } { up = true }
+                    if y + d < ht and not is_background{ px, x, y = y + d, bg } { down = true }
+                }
+                if up and down { n = n + 1 }
+            }
+        }
+        return n
+    }
+
+    // Within 4 levels of the background in every channel (the tonemap dithers).
+    fn is_background { px: render::Pixels, x: i32, y: i32, bg: [3]u8 } -> bool {
+        let k = @as(usize, (y * @as(i32, px.width) + x) * 4)
+        for c in 0..3 {
+            let a = @as(i32, px.rgba[k + c])
+            let b = @as(i32, bg[c])
+            if a - b > 4 or b - a > 4 { return false }
+        }
+        return true
+    }
+
+    // Pixels of `a` and `b` that differ by more than POP_THRESHOLD in a channel, and the mean
+    // difference per channel.
+    struct PopCount { changed: u32, mean: f64 }
+
+    fn count_pop { a: []u8, b: []u8 } -> PopCount {
+        let mut changed: u32 = 0
+        let mut sum: u64 = 0
+        let mut k: usize = 0
+        while k + 3 < a.len {
+            let mut most: u32 = 0
+            for c in 0..3 {
+                let d = if a[k + c] > b[k + c] { a[k + c] - b[k + c] } else { b[k + c] - a[k + c] }
+                most = @max(most, @as(u32, d))
+                sum = sum + @as(u64, d)
+            }
+            if most > POP_THRESHOLD { changed = changed + 1 }
+            k = k + 4
+        }
+        return PopCount{ changed, mean = @as(f64, sum) / @as(f64, @max(a.len / 4 * 3, 1)) }
+    }
+
+    // The scene (see the header).
+    fn run {
+        mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer, mut h: heap::Heap,
+        eye_name: []u8, fly: bool, skirts: bool, max_error: f32, fov: f32, shot: ?[]u8, check: bool, frames: ?u32, control_stride: ?u32,
+    } -> ! {
+        // --far-control-stride N: meshes coarser than the errors (measured at MESH_STRIDE) say: a
+        // known-bad LOD whose pops the flight must count past its limit.
+        let mut lod = try make_lod{ &io, &sdl, &h, skirts, stride = control_stride ifnull MESH_STRIDE }
+        defer free_lod{ &h, lod }
+        let clock = plat::start_clock{ &sdl }
+        let instances = try alloc::make(render::Instance, heap::Heap){ realloc = heap::alloc, heap = &h, count = MAX_DRAWN }
+        defer _ = alloc::resize(render::Instance, heap::Heap){ realloc = heap::alloc, heap = &h, mem = instances, count = 0 }
+        try load_kept{ &r, &h, &lod }
+        let size = render::output_size{ r }
+        let mut failed = false
+        if fly {
+            failed = try fly_over{ &io, &sdl, clock, &r, &h, &lod, instances, max_error, fov, frames = frames ifnull 600, size }
+        } else {
+            failed = try take_shot{ &io, &fs, &sdl, clock, &r, &h, &lod, instances, max_error, fov, eye_name, shot, size }
+        }
+        // Everything out: the nodes, the near cells.
+        for &n in lod.nodes { if n.state != State::none { try free_asset{ &r, a = n }; n.state = State::none } }
+        for &c in lod.cells {
+            if c.state != State::none {
+                try render::remove_static_group{ &r, group = c.group }
+                try free_asset{ &r, a = c }
+                c.state = State::none
+            }
+        }
+        if check and failed { return far_check_failed }
+    }
+
+    // The selection until it is whole (nothing waits, everything drawn ready, the RT scene
+    // whole); how many frames that took.
+    fn settle_selection {
+        mut sdl: sdl::Sdl, clock: plat::Clock, mut r: render::Renderer, mut h: heap::Heap, mut lod: Lod, instances: []mut render::Instance,
+        pose: Pose, view: render::TerrainLodView, fov: f32, mut sel: render::TerrainSelection, mut drawn: usize,
+    } -> !u32 {
+        let mut frames: u32 = 0
+        while frames < 4000 {
+            try update_near{ &r, &h, &lod, eye = pose.pos }
+            let mut ms: f64 = 0.0
+            sel = try update_lod{ &r, &h, &sdl, clock, &lod, view, &ms }
+            drawn = place_nodes{ lod, sel, out = instances }
+            try render::draw_frame{ &r, frame = make_frame{ pose, fov, time = 0.0, instances = instances[..drawn] } }
+            frames = frames + 1
+            let mut near_ready = true
+            for c in lod.cells { if c.state == State::loading { near_ready = false } }
+            if sel.waiting == 0 and @as(u32, drawn) == sel.drawn and near_ready and render::is_scene_ready{ r } { break }
+        }
+        return frames
+    }
+
+    // --far-eye: the shot and its measurements; true when a check failed.
+    fn take_shot {
+        mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, clock: plat::Clock, mut r: render::Renderer, mut h: heap::Heap, mut lod: Lod,
+        instances: []mut render::Instance, max_error: f32, fov: f32, eye_name: []u8, shot: ?[]u8, size: render::Size,
+    } -> !bool {
+        let pose = find_eye{ name = eye_name }
+        let view = render::TerrainLodView{ eye = pose.pos, fov_y = fov, height_px = size.height, max_error_px = max_error }
+        let mut sel = render::TerrainSelection{ .. }
+        let mut drawn: usize = 0
+        let waited = try settle_selection{ &sdl, clock, &r, &h, &lod, instances, pose, view, fov, &sel, &drawn }
+        let frame = make_frame{ pose, fov, time = 0.0, instances = instances[..drawn] }
+        // Its cost: GPU ms over 60 frames, the selection's CPU time, the triangles drawn.
+        let mut totals = render::PassTotals{ .. }
+        let mut select_ms: f64 = 0.0
+        for _ in 0..60 {
+            let mut ms: f64 = 0.0
+            _ = try update_lod{ &r, &h, &sdl, clock, &lod, view, &ms }
+            select_ms = select_ms + ms
+            try render::draw_frame{ &r, frame }
+            render::add_pass_times{ &totals, times = render::read_pass_times{ &r } }
+        }
+        let stats = render::read_stats{ &r }
+        let mut gpu: f64 = 0.0
+        for i in 0..totals.count { if totals.names[i] == "frame" { gpu = render::find_pass_average{ totals, i } } }
+        let mut near_cells: u32 = 0
+        for c in lod.cells { if c.state == State::ready { near_cells = near_cells + 1 } }
+        _ = @fmt(&io, "render_demo: far {} {}x{}: {} frames until whole; {} nodes drawn ({} visited, {} near cells), {} node triangles; triangles drawn {} (phase 1 {}, phase 2 {}); selection {:.3} ms CPU; GPU frame {:.3} ms (60 frames)\n",
+            eye_name, size.width, size.height, waited, sel.drawn, sel.visited, near_cells, count_triangles{ lod, sel },
+            stats.triangles.phase1 + stats.triangles.phase2, stats.triangles.phase1, stats.triangles.phase2, select_ms / 60.0, gpu)
+        // Cracks: the albedo view (no TAA, no lighting); the background is the top row's middle.
+        render::set_debug_view{ &r, view = render::DebugView::albedo }
+        for _ in 0..2 { try render::draw_frame{ &r, frame } }
+        let px = try render::read_pixels{ &r }
+        let k = @as(usize, px.width / 2) * 4
+        let bg: [3]u8 = [px.rgba[k], px.rgba[k + 1], px.rgba[k + 2]]
+        let cracks = count_cracks{ px, bg }
+        if shot is some{ value = path } {
+            let mut b = try churn::make_path{ &h, shot = path, suffix = "_albedo.png" }
+            defer utf8::free{ b = &b }
+            try render::save_screenshot{ &r, &fs, path = utf8::view{ b }.bytes }
+        }
+        // The RT scene against the raster.
+        render::set_debug_view{ &r, view = render::DebugView::rt_depth_error }
+        for _ in 0..3 { try render::draw_frame{ &r, frame } }
+        let ds = render::read_stats{ &r }
+        let depth = 100.0 * @as(f64, ds.depth_matched) / @as(f64, @max(ds.depth_compared, 1))
+        render::set_debug_view{ &r, view = render::DebugView::none }
+        // The field of view: the selection at it and at half of it, every node taken as ready (what
+        // the selection asks for, not what is loaded).
+        let all_ready = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = NODE_COUNT }
+        defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = &h, mem = all_ready, count = 0 }
+        for &x in all_ready { x = true }
+        let table = render::TerrainLodTable{ errors = lod.errors, low = lod.low, high = lod.high, ready = all_ready, near = lod.near }
+        let wide = render::select_terrain_nodes{ tree = lod.tree, table, view, drawn = lod.drawn, waiting = lod.waiting }
+        let wide_tris = count_triangles{ lod, sel = wide }
+        let narrow = render::select_terrain_nodes{ tree = lod.tree, table, view = render::TerrainLodView{ eye = pose.pos, fov_y = fov * 0.5, height_px = size.height, max_error_px = max_error }, drawn = lod.drawn, waiting = lod.waiting }
+        let narrow_tris = count_triangles{ lod, sel = narrow }
+        let ok = cracks == 0 and depth >= 99.9 and narrow.drawn > wide.drawn and narrow_tris > wide_tris
+        _ = @fmt(&io, "render_demo: far {} checks: cracks {} (skirts {}); rt depth {} of {} ({:.3} %); field of view {:.3}: {} nodes {} triangles, half: {} nodes {} triangles; BLAS {} B in a {} B pool, {} nodes resident, {} loaded, {} evicted: {}\n",
+            eye_name, cracks, if lod.skirts { "on" } else { "off" }, ds.depth_matched, ds.depth_compared, depth, fov, wide.drawn, wide_tris, narrow.drawn, narrow_tris,
+            stats.blas_bytes, stats.blas_pool_bytes, lod.resident, lod.loads, lod.evictions, if ok { "PASS" } else { "FAIL" })
+        if shot is some{ value = path } {
+            try render::settle{ &r, frame }
+            try render::save_screenshot{ &r, &fs, path }
+            _ = @fmt(&io, "render_demo: wrote {}\n", path)
+        }
+        return not ok
+    }
+
+    // --far-fly: the pop of each selection change in motion; true when a check failed.
+    fn fly_over {
+        mut io: Io, mut sdl: sdl::Sdl, clock: plat::Clock, mut r: render::Renderer, mut h: heap::Heap, mut lod: Lod,
+        instances: []mut render::Instance, max_error: f32, fov: f32, frames: u32, size: render::Size,
+    } -> !bool {
+        // From the valley floor toward the peak, 60 m up; looking ahead and down.
+        let from = [-700.0, -650.0]
+        let to = [380.0, 340.0]
+        let pose_at = find_fly_pose{ from, to, t = 0.0 }
+        let view0 = render::TerrainLodView{ eye = pose_at.pos, fov_y = fov, height_px = size.height, max_error_px = max_error }
+        let mut sel = render::TerrainSelection{ .. }
+        let mut drawn: usize = 0
+        _ = try settle_selection{ &sdl, clock, &r, &h, &lod, instances, pose = pose_at, view = view0, fov, &sel, &drawn }
+        render::set_debug_view{ &r, view = render::DebugView::normals }
+        let previous = try alloc::make(render::Instance, heap::Heap){ realloc = heap::alloc, heap = &h, count = MAX_DRAWN }
+        defer _ = alloc::resize(render::Instance, heap::Heap){ realloc = heap::alloc, heap = &h, mem = previous, count = 0 }
+        let before = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, size.width * size.height * 4) }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = before, count = 0 }
+        let mut prev_count = drawn
+        for k in 0..drawn { previous[k] = instances[k] }
+        let mut changes: u32 = 0
+        let mut worst: f64 = 0.0
+        let mut worst_mean: f64 = 0.0
+        let mut sum: f64 = 0.0
+        let mut select_ms: f64 = 0.0
+        let mut select_max: f64 = 0.0
+        let mut most_nodes: u32 = 0
+        let mut most_resident: u32 = 0
+        for f in 1..frames {
+            let pose = find_fly_pose{ from, to, t = @as(f32, f) / @as(f32, frames) }
+            try update_near{ &r, &h, &lod, eye = pose.pos }
+            let mut ms: f64 = 0.0
+            let view = render::TerrainLodView{ eye = pose.pos, fov_y = fov, height_px = size.height, max_error_px = max_error }
+            sel = try update_lod{ &r, &h, &sdl, clock, &lod, view, &ms }
+            select_ms = select_ms + ms
+            select_max = @max(select_max, ms)
+            most_nodes = @max(most_nodes, sel.drawn)
+            most_resident = @max(most_resident, lod.resident)
+            drawn = place_nodes{ lod, sel, out = instances }
+            let same = drawn == prev_count and is_same_set{ a = instances[..drawn], b = previous[..prev_count] }
+            if not same {
+                // Last frame's nodes at this pose, then this frame's: the difference is the pop.
+                try render::draw_frame{ &r, frame = make_frame{ pose, fov, time = 0.0, instances = previous[..prev_count] } }
+                let a = try render::read_pixels{ &r }
+                slice::copy(u8){ dst = before, src = a.rgba }
+                try render::draw_frame{ &r, frame = make_frame{ pose, fov, time = 0.0, instances = instances[..drawn] } }
+                let b = try render::read_pixels{ &r }
+                let p = count_pop{ a = before, b = b.rgba }
+                let pct = 100.0 * @as(f64, p.changed) / @as(f64, size.width * size.height)
+                worst = @max(worst, pct)
+                worst_mean = @max(worst_mean, p.mean)
+                sum = sum + pct
+                changes = changes + 1
+            } else {
+                try render::draw_frame{ &r, frame = make_frame{ pose, fov, time = 0.0, instances = instances[..drawn] } }
+            }
+            for k in 0..drawn { previous[k] = instances[k] }
+            prev_count = drawn
+        }
+        render::set_debug_view{ &r, view = render::DebugView::none }
+        let stats = render::read_stats{ &r }
+        let ok = worst <= POP_LIMIT
+        _ = @fmt(&io, "render_demo: far fly: {} frames, {} selection changes; pop (pixels over {} levels) worst {:.3} %, mean {:.3} %, worst mean difference {:.3}; selection {:.3} ms CPU mean, {:.3} max; at most {} nodes drawn, {} resident (cap {}); BLAS {} B in a {} B pool; {} loads, {} evictions; limit {:.2} %: {}\n",
+            frames, changes, POP_THRESHOLD, worst, sum / @as(f64, @max(changes, 1)), worst_mean, select_ms / @as(f64, frames), select_max,
+            most_nodes, most_resident, RESIDENT_CAP, stats.blas_bytes, stats.blas_pool_bytes, lod.loads, lod.evictions, POP_LIMIT, if ok { "PASS" } else { "FAIL" })
+        return not ok
+    }
+
+    fn find_fly_pose { from: [2]f32, to: [2]f32, t: f32 } -> Pose {
+        let x = from[0] + (to[0] - from[0]) * t
+        let y = from[1] + (to[1] - from[1]) * t
+        return Pose{ pos = world::normalize_pos{ p = world::make_pos{ cx = 0, cy = 0, x, y, z = @max(height_at{ x, y }, 0.0) + 60.0 } }, yaw = -0.8, pitch = -0.22 }
+    }
+
+    // Whether two instance lists name the same meshes (the order is the selection's, deterministic).
+    fn is_same_set { a: []render::Instance, b: []render::Instance } -> bool {
+        if a.len != b.len { return false }
+        for x at k in a { if x.mesh != b[k].mesh { return false } }
+        return true
+    }
+}

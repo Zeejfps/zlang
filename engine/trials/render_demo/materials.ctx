@@ -149,7 +149,7 @@ namespace materials {
     // Uploads the textures, materials and meshes, and lays out the instances and lights.
     fn build_scene { mut r: render::Renderer, heap: *mut heap::Heap } -> !Scene {
         let t = try make_textures{ &r, h = heap }
-        let mut s = Scene{ instances = [render::Instance{ mesh = render::MeshId{ index = 0 }, pos = at{ x = 0.0, y = 0.0, z = 0.0 }, rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = color{ r = 1.0, g = 1.0, b = 1.0 }, .. }; 32], count = 0, lights = slice::empty(render::PointLight){} }
+        let mut s = Scene{ instances = [render::Instance{ mesh = render::MeshId{ index = 0, .. }, pos = at{ x = 0.0, y = 0.0, z = 0.0 }, rot = math::quat::identity{}, scale = math::vec3::splat{ s = 1.0 }, tint = color{ r = 1.0, g = 1.0, b = 1.0 }, .. }; 32], count = 0, lights = slice::empty(render::PointLight){} }
         let one = math::vec3::splat{ s = 1.0 }
         let up = math::quat::identity{}
         let plain = color{ r = 1.0, g = 1.0, b = 1.0 }

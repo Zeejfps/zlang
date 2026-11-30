@@ -16,6 +16,8 @@
 //   gi.ctx        global illumination: world probes (clipmaps, Interior volumes), the radiance
 //                 cache, screen probes, the final gather; eye adaptation
 // and owns the frame's pass order (record_vis), each pass in a GPU timing scope:
+//   uploads   streamed copies under the budget and inline table writes (stream.ctx); only in
+//             frames that have some
 //   tables    reset the control buffer; copy the frame's instance rows (and their previous
 //             transforms) in after the static ones
 //   lights    copy the frame's lights and light grid into their tables
@@ -49,7 +51,7 @@
 //   2  storage   cell offsets (the frame slot's)           21  sampled  the pyramid, every level
 //                                                         22  storage image  the pyramid's levels [16], partially bound
 //                                                         23  storage image  hdr
-//   7  uniform   VisFrame (the frame slot's)               24  samplers [3]
+//   7  uniform   VisFrame (the frame slot's)               24  samplers [4]
 //   8  storage   instance info                             25  sampled images [VIS_TEXTURES]: partially bound, update after bind
 //   9  storage   meshes                                    26  storage  materials
 //  10  storage   meshlets                                  27  storage  previous transforms
@@ -147,6 +149,7 @@ namespace rvk {
         lights: VisLights = VisLights{ .. },
         lighting: VisLighting = VisLighting{ .. },
         rt: VisRt = VisRt{ .. },
+        stream: VisStream = VisStream{ .. },
         transparent: VisTransparent = VisTransparent{ .. },
         // This frame's viewmodel and hidden instances (link_viewmodels).
         vm_parts: [64]VmPart = [VmPart{ row = 0, mesh = 0, hidden = false }; 64],
@@ -190,7 +193,7 @@ namespace rvk {
             make_vis_binding{ binding = 18, kind = sb, count = 1 }, make_vis_binding{ binding = 19, kind = si, count = 1 },
             make_vis_binding{ binding = 20, kind = si, count = 1 }, make_vis_binding{ binding = 21, kind = si, count = 1 },
             make_vis_binding{ binding = 22, kind = st, count = PYRAMID_MAX_LEVELS }, make_vis_binding{ binding = 23, kind = st, count = 1 },
-            make_vis_binding{ binding = 24, kind = sm, count = 3 }, make_vis_binding{ binding = 25, kind = si, count = VIS_TEXTURES },
+            make_vis_binding{ binding = 24, kind = sm, count = 4 }, make_vis_binding{ binding = 25, kind = si, count = VIS_TEXTURES },
             make_vis_binding{ binding = 26, kind = sb, count = 1 }, make_vis_binding{ binding = 27, kind = sb, count = 1 },
             make_vis_binding{ binding = 28, kind = sb, count = 1 }, make_vis_binding{ binding = 29, kind = sb, count = 1 },
             make_vis_binding{ binding = 30, kind = sb, count = 1 }, make_vis_binding{ binding = 31, kind = st, count = 1 },
@@ -234,7 +237,7 @@ namespace rvk {
             vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, descriptor_count = n },
             vk::DescriptorPoolSize{ kind = si, descriptor_count = (10 + VIS_TEXTURES) * n },
             vk::DescriptorPoolSize{ kind = st, descriptor_count = (PYRAMID_MAX_LEVELS + 17) * n },
-            vk::DescriptorPoolSize{ kind = sm, descriptor_count = 3 * n },
+            vk::DescriptorPoolSize{ kind = sm, descriptor_count = 4 * n },
         ]
         let pinfo = vk::DescriptorPoolCreateInfo{ flags = vk::DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND, max_sets = n, pool_size_count = 6, pool_sizes = &sizes[0], .. }
         try vk::check{ call = "vkCreateDescriptorPool", result = vk::vkCreateDescriptorPool{ vk = &g, device = d.device, create_info = &pinfo, allocator = null, pool = &b.vis.pool } }
@@ -259,6 +262,8 @@ namespace rvk {
     fn create_vis { mut b: Backend, mut fs: Fs, dir: []u8 } -> ! {
         let mut g = b.gpu
         try create_vis_layout{ &b }
+        try create_vis_stream{ &b }
+        try create_vis_groups{ &b }
         try create_vis_scene{ &b }
         try create_vis_materials{ &b }
         try create_vis_motion{ &b }
@@ -304,7 +309,7 @@ namespace rvk {
             write_vis_buffer{ &b, set, binding = 16, kind = sb, buffer = c.jobs.buffer }
             write_vis_buffer{ &b, set, binding = 17, kind = sb, buffer = c.late_instances.buffer }
             write_vis_buffer{ &b, set, binding = 18, kind = sb, buffer = c.late_meshlets.buffer }
-            for k in 0..3 {
+            for k in 0..4 {
                 write_vis_image{ &b, set, binding = 24, element = k, kind = vk::DESCRIPTOR_TYPE_SAMPLER, view = 0, layout = vk::IMAGE_LAYOUT_UNDEFINED, sampler = sc.samplers[k] }
             }
             write_vis_image{ &b, set, binding = 25, element = 0, kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, view = sc.white.view, layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, sampler = 0 }
@@ -366,6 +371,8 @@ namespace rvk {
             destroy_buffer{ vkc = &g, d, b = s.lights }
             destroy_buffer{ vkc = &g, d, b = s.readback }
         }
+        destroy_vis_stream{ &b }
+        destroy_vis_groups{ &b }
         destroy_vis_rt{ &b }
         destroy_vis_taa{ &b }
         destroy_vis_gi{ &b }
@@ -421,6 +428,7 @@ namespace rvk {
         s.light_grid_ms = b.vis.lights.build_ms
         add_rt_stats{ b, &s }
         add_gi_stats{ &b, &s }
+        add_stream_stats{ b, &s }
         return s
     }
 
@@ -592,6 +600,11 @@ namespace rvk {
     // Ends with `hdr` in GENERAL, written by the compute stage.
     fn record_vis { mut b: Backend, cmd: u64, slot: u32, count: u32 } -> ! {
         let set = b.vis.slots[slot].set
+        if b.vis.stream.planned_count > 0 or b.vis.stream.inline_count > 0 {
+            let t_uploads = begin_pass_time{ &b, cmd, name = "uploads" }
+            _ = record_uploads{ &b, cmd, slot }
+            end_pass_time{ &b, cmd, scope = t_uploads }
+        }
         let t_tables = begin_pass_time{ &b, cmd, name = "tables" }
         record_vis_tables{ &b, cmd, slot, count }
         end_pass_time{ &b, cmd, scope = t_tables }

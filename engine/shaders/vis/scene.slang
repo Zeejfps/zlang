@@ -222,7 +222,7 @@ struct PointLight {
 [[vk::binding(21, 0)]] Texture2D<float> pyramid;                 // every mip, layout GENERAL
 [[vk::binding(22, 0)]] [vk::image_format("r32f")] RWTexture2D<float> pyramid_mips[PYRAMID_MAX_LEVELS];
 [[vk::binding(23, 0)]] [vk::image_format("rgba16f")] RWTexture2D<float4> hdr_out;
-[[vk::binding(24, 0)]] SamplerState samplers[3];                 // 0 linear repeat 8x anisotropic, 1 nearest clamp, 2 linear clamp
+[[vk::binding(24, 0)]] SamplerState samplers[4];                 // 0 linear repeat 8x anisotropic, 1 nearest clamp, 2 linear clamp, 3 linear clamp mipmapped 8x anisotropic (far terrain colour)
 [[vk::binding(25, 0)]] Texture2D<float4> textures[];             // 0: 1x1 white; render::upload_texture's
 [[vk::binding(26, 0)]] StructuredBuffer<GpuMaterial> materials;
 [[vk::binding(27, 0)]] StructuredBuffer<PrevInstance> prev_instances; // the frame's rows (from counts.y)

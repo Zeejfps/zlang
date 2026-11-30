@@ -3,7 +3,7 @@
 // the test (the same device as kotor/lib/render/contract.ctx). A backend that changes a
 // signature breaks the build here, not in game code.
 
-use std::{Fs, Mem}
+use std::{Fs, Mem, heap}
 
 namespace render_contract {
     fn check {} {
@@ -32,5 +32,22 @@ namespace render_contract {
         let set_occlusion: fn{ mut r: render::Renderer, on: bool } = render::set_occlusion
         let is_scene_ready: fn{ r: render::Renderer } -> bool = render::is_scene_ready
         let settle: fn{ mut r: render::Renderer, frame: render::Frame } -> ! = render::settle
+        let build_mesh: fn{ mut heap: heap::Heap, mesh: render::MeshData } -> !render::BuiltMesh = render::build_mesh
+        let copy_built_mesh: fn{ mut heap: heap::Heap, mesh: render::BuiltMesh } -> !render::BuiltMesh = render::copy_built_mesh
+        let free_built_mesh: fn{ mut heap: heap::Heap, mesh: render::BuiltMesh } = render::free_built_mesh
+        let queue_built_mesh: fn{ mut r: render::Renderer, mesh: render::BuiltMesh into r } -> !render::MeshId from mesh = render::queue_built_mesh
+        let queue_mesh: fn{ mut r: render::Renderer, mesh: render::MeshData } -> !render::MeshId = render::queue_mesh
+        let is_mesh_ready: fn{ r: render::Renderer, id: render::MeshId } -> bool = render::is_mesh_ready
+        let is_mesh_traced: fn{ r: render::Renderer, id: render::MeshId } -> bool = render::is_mesh_traced
+        let free_mesh: fn{ mut r: render::Renderer, id: render::MeshId } -> ! = render::free_mesh
+        let queue_texture: fn{ mut r: render::Renderer, texture: render::TextureData } -> !render::TextureId = render::queue_texture
+        let is_texture_ready: fn{ r: render::Renderer, id: render::TextureId } -> bool = render::is_texture_ready
+        let free_texture: fn{ mut r: render::Renderer, id: render::TextureId } -> ! = render::free_texture
+        let free_material: fn{ mut r: render::Renderer, id: render::MaterialId } -> ! = render::free_material
+        let add_static_group: fn{ mut r: render::Renderer, instances: []render::Instance } -> !render::StaticGroupId = render::add_static_group
+        let replace_static_group: fn{ mut r: render::Renderer, group: render::StaticGroupId, instances: []render::Instance } -> ! = render::replace_static_group
+        let remove_static_group: fn{ mut r: render::Renderer, group: render::StaticGroupId } -> ! = render::remove_static_group
+        let is_static_group_ready: fn{ r: render::Renderer, group: render::StaticGroupId } -> bool = render::is_static_group_ready
+        let read_memory: fn{ r: render::Renderer } -> render::MemoryStats = render::read_memory
     }
 }
