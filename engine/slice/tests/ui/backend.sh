@@ -29,17 +29,17 @@
 #     first, so the same triangles are interpolated mirrored; with the UI pass drawn upside down
 #     (positive viewport, unflipped gl_FragCoord) and the picture flipped back, the first 16 were
 #     identical. Limit: max 1 level, at most 0.001 % of pixels (7 at scale 1, 16 at 1.5).
-#   scene against GL: the mirror's pixels, and 4 (scale 1) or 5 (1.5) pixels up to 54 levels where
-#     the round-capped line crosses the rounded clip's corner: ZGF's shape shader takes fwidth(d)
-#     after its clip discards, which GLSL leaves undefined; a Slang `discard` is SPIR-V 1.6's
-#     demote, so Vulkan's derivative there is the defined one (the same 4 and 5 pixels differ with
-#     the raster flipped). The mirror's: 10 pixels by 1 level at scale 1 (3 of them the turned field
-#     glyph's), 98 by 1 to 4 at 1.5 (71 of them along two rows of the glowing field text's glow, 15
-#     of those by 3 or 4 levels: all its pixels over 2); drawn upside down and flipped back, no
-#     field text pixel differs. In all 14 pixels at scale 1 (4 over 2 levels), 103 at 1.5 (18 over 2). Limits: max
-#     64; at most 0.002 % of pixels over 2 levels (14 at scale 1, 33 at 1.5) and 0.008 % over 0 (59,
-#     134). The controls: a 12.5-pixel line 6 pixels longer moves 0.011 % by up to 204; the outline
-#     a logical unit wider 0.118 % over 2 levels by up to 92.
+#   scene against GL: 10 pixels at scale 1, each by 1 level (3 of them the turned field glyph's);
+#     100 at 1.5, by 1 to 4 levels (71 along two rows of the glowing field text's glow, 15 of those
+#     by 3 or 4: every pixel over 2 levels). All are the mirror's but 2 at 1.5, by 1 level, that
+#     differ with the raster flipped too; drawn upside down and flipped back, no field text pixel
+#     differs. The round-capped line where it crosses the rounded clip's
+#     corner agrees since ui/shaders/canvas_shape.frag.glsl takes fwidth(d) before its clip
+#     discards (before, GL's derivative there was undefined: 4 and 5 pixels differed by up to 54
+#     levels, and the limits were max 64 and 0.005 % over 0). Limits: max 4; at most 0.001 % of
+#     pixels over 2 levels (7 at scale 1, 16 at 1.5) and 0.007 % over 0 (52, 117). The controls: a
+#     12.5-pixel line 6 pixels longer moves 0.011 % by up to 204; the outline a logical unit wider
+#     0.118 % over 2 levels by up to 92.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 cd "$root"
@@ -124,8 +124,8 @@ fi
 
 # ---- the scene against ui/gl's picture of the same list, at scale 1 and 1.5. Controls: GL's with
 # one line moved; ui_demo's with the outlined field text's outline a logical unit wider.
-scene_limits="--threshold 2 --max-mean 0.01 --max-diff 64 --max-over 0.002"
-scene_noise="--threshold 0 --max-mean 0.01 --max-diff 64 --max-over 0.008"
+scene_limits="--threshold 2 --max-mean 0.01 --max-diff 4 --max-over 0.001"
+scene_noise="--threshold 0 --max-mean 0.01 --max-diff 4 --max-over 0.007"
 c_ok=1; c_values=""
 for scale in 1 1.5; do
     [ "$scale" = 1 ] && vk="$logs/scene_a.png" || { vk="$logs/scene_$scale.png"; run_ui_demo "$logs/scene_$scale.log" --page scene --scale "$scale" --shot "$vk" || c_ok=0; }
@@ -140,7 +140,7 @@ c_ctl_noise=$("$diff_exe" "$logs/scene_a.png" "$logs/scene_gl_moved.png" $scene_
 run_ui_demo "$logs/scene_outline.log" --page scene --variant 3 --shot "$logs/scene_outline.png" || c_ok=0
 c_field=$("$diff_exe" "$logs/scene_outline.png" "$logs/scene_gl_1.png" $scene_limits 2>&1) && c_ok=0
 if [ $c_ok = 1 ]; then
-    pass "ui scene against GL" "max 64, at most 0.002 % of pixels over 2 levels and 0.008 % over 0:$c_values control: GL's with one line moved $(numbers "$c_ctl") over 2, $(numbers "$c_ctl_noise" | grep -o '[0-9.]*%$') over 0: FAIL; the outline a unit wider $(numbers "$c_field") over 2: FAIL"
+    pass "ui scene against GL" "max 4, at most 0.001 % of pixels over 2 levels and 0.007 % over 0:$c_values control: GL's with one line moved $(numbers "$c_ctl") over 2, $(numbers "$c_ctl_noise" | grep -o '[0-9.]*%$') over 0: FAIL; the outline a unit wider $(numbers "$c_field") over 2: FAIL"
 else
     fail "ui scene against GL" "$logs/scene_*.png against scene_gl_*.png: limits $scene_limits; controls: $(numbers "$c_ctl"), outline $(numbers "$c_field")"
 fi

@@ -136,15 +136,12 @@ float clipCoverage(vec2 p, uint index) {
 
 void main() {
     float clipCover = clipCoverage(v_pixelPos, v_clipIndex);
-    vec4 clip = u_clipRects[v_clipIndex];
-    if (v_pixelPos.x < clip.x || v_pixelPos.x >= clip.z ||
-        v_pixelPos.y < clip.y || v_pixelPos.y >= clip.w) {
-        discard;
-    }
-    if (clipCover <= 0.0) discard;
 
+    // Nothing is discarded until fwidth(d) is taken: it reads the 2x2 quad's neighbours, which must
+    // all still run the same code for it to be defined. A dash's gap is discarded with the clip.
     float d;
     float bezierT = 0.0;
+    bool gap = false;
     if (v_shapeType == 3u) {
         // quadratic bezier stroke (round caps/joins)
         vec2 bz = sdBezier(v_pixelPos, v_shapeData.xy, v_shapeData.zw, v_shapeData2.xy);
@@ -155,7 +152,7 @@ void main() {
             float period = v_shapeData2.z + v_shapeData2.w;
             if (period > 0.0) {
                 float s = bezierArcLength(v_shapeData.xy, v_shapeData.zw, v_shapeData2.xy, bezierT);
-                if ((s - period * floor(s / period)) > v_shapeData2.z) discard;
+                if ((s - period * floor(s / period)) > v_shapeData2.z) gap = true;
             }
         }
     } else if (v_shapeType == 2u) {
@@ -167,7 +164,7 @@ void main() {
             float len = max(length(ba), 1e-6);
             float s = dot(v_pixelPos - v_shapeData.xy, ba / len);
             float period = v_shapeData2.z + v_shapeData2.w;
-            if (period > 0.0 && (s - period * floor(s / period)) > v_shapeData2.z) discard;
+            if (period > 0.0 && (s - period * floor(s / period)) > v_shapeData2.z) gap = true;
         }
     } else if (v_shapeType == 1u) {
         // ring: distance to the circle outline, then stroke half-width
@@ -179,6 +176,14 @@ void main() {
 
     // Analytic coverage: 1px transition centered on the zero isoline.
     float aa = max(fwidth(d), 1e-6);
+    vec4 clip = u_clipRects[v_clipIndex];
+    if (v_pixelPos.x < clip.x || v_pixelPos.x >= clip.z ||
+        v_pixelPos.y < clip.y || v_pixelPos.y >= clip.w) {
+        discard;
+    }
+    if (clipCover <= 0.0) discard;
+    if (gap) discard;
+
     float coverage = clamp(0.5 - d / aa, 0.0, 1.0);
     if (coverage <= 0.0) discard;
 
