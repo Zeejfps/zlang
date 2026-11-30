@@ -2,14 +2,16 @@
 // offscreen target of a hidden window, as ui/samples/demo_gl draws headless: the reference the
 // engine renderer's UI pass is compared with (engine/slice/tests/ui/backend.sh).
 //
-//   kotor/tools/ctxc run engine/trials/ui_demo/gl -- --shot FILE [--scale S] [--size WxH] [--variant N] [--frames N]
+//   kotor/tools/ctxc run engine/trials/ui_demo/gl -- --shot FILE [--scale S] [--size WxH] [--variant N] [--frames N] [--font PATH]
 //
-// The options are ui_demo's for the scene (the same surface, the same list). Exits 0 when the
-// picture was written and nothing was dropped, 1 otherwise, 2 for bad arguments.
+// The options are ui_demo's for the scene (the same surface, the same list; the font, added as a
+// distance-field face for the scene's text, default C:/Windows/Fonts/segoeui.ttf). Exits 0 when
+// the picture was written, nothing was dropped and the font library refused nothing, 1 otherwise,
+// 2 for bad arguments.
 
 use std::{Args, Fs, Io, Mem, alloc, arena, io, mem, slice}
 
-struct Options { shot: []u8 = "", scale: f32 = 1.0, width: f32 = 1040.0, height: f32 = 720.0, variant: u32 = 0, frames: u32 = 2 }
+struct Options { shot: []u8 = "", scale: f32 = 1.0, width: f32 = 1040.0, height: f32 = 720.0, variant: u32 = 0, frames: u32 = 2, font: []u8 = "C:/Windows/Fonts/segoeui.ttf" }
 
 fn parse_int { s: []u8 } -> ?i32 {
     if s.len == 0 or s.len > 9 { return null }
@@ -69,6 +71,8 @@ fn parse_options { args: Args } -> ?Options {
             let n = parse_int{ s = v } ifnull { return null }
             if n < 1 { return null }
             o.frames = @as(u32, n)
+        } else if slice::eq_bytes{ a, b = "--font" } {
+            o.font = v
         } else {
             return null
         }
@@ -77,22 +81,22 @@ fn parse_options { args: Args } -> ?Options {
     return o
 }
 
-fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, args: Args } -> i32 {
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args } -> i32 {
     let opts = parse_options{ args } ifnull {
-        io::eprintln_fmt{ &io, text = @fmt("usage: ui_demo_gl --shot FILE [--scale S] [--size WxH] [--variant N] [--frames N]") }
+        io::eprintln_fmt{ &io, text = @fmt("usage: ui_demo_gl --shot FILE [--scale S] [--size WxH] [--variant N] [--frames N] [--font PATH]") }
         return 2
     }
     let buf = mem::pages{ &mem, size = 268435456 } ifnull { return 1 }
     let mut heap = arena::new{ buf }
     let mut log: [16384]u8
-    let code = run{ &io, &fs, &sdl, &heap, opts, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &fs, &sdl, &fonts, &heap, opts, log = log[..] } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("ui_demo_gl: failed: {}\n", error) }
         return 1
     }
     return code
 }
 
-fn run { mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut heap: arena::Arena, opts: Options, log: []mut u8 } -> !i32 {
+fn run { mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, mut heap: arena::Arena, opts: Options, log: []mut u8 } -> !i32 {
     try ui_sdl::init{ &sdl }
     defer ui_sdl::quit{ &sdl }
     let width = ui::round_pixels{ v = opts.width * opts.scale }
@@ -112,12 +116,24 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut heap: arena::Arena, o
     let smooth = ui::Region{ image = picture, width = picture.width, height = picture.height, .. }
     let sharp = ui::Region{ image = checker, width = checker.width, height = checker.height, .. }
 
-    let mut list = try ui::draw::make{ realloc = arena::alloc, &heap, cmds = 1024, text = 64, clips = 16, fonts = 1 }
+    // The scene's text face: the font file as a distance-field face, as ui_demo adds it.
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    defer ui_fonts::close{ &lib }
+    let face = ui_fonts::add_sdf_face_file{ &lib, path = opts.font, index = 0, sdf = ui_fonts::SdfOpts{ .. } } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("ui_demo_gl: {} as a distance-field face: {}\n", opts.font, error) }
+        return 1
+    }
+    let def = ui_fonts::describe_face{ lib, face } ifnull { return ui_fonts::closed }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+
+    let mut list = try ui::draw::make{ realloc = arena::alloc, &heap, cmds = 1024, text = 256, clips = 16, fonts = 1 }
+    let field = ui::draw::add_font{ &list, font = def }
     let mut staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
     let mut dropped: u32 = 0
     for _ in 0..opts.frames {
-        ui_scene::build_scene{ &list, width, height, scale = opts.scale, smooth, sharp, variant = opts.variant }
-        ui_stage::stage{ out = &staged, list = &list, provider = null }
+        ui_scene::build_scene{ &list, width, height, scale = opts.scale, smooth, sharp, field, variant = opts.variant }
+        ui_stage::stage{ out = &staged, list = &list, provider }
+        ui_scene::turn_glyphs{ &staged }
         dropped = dropped + list.dropped + staged.dropped
         ui_gl::clear{ &dev, color = ui::Color{ r = 0, g = 0, b = 0, a = 255 } }
         try ui_gl::render{ &dev, staged = &staged }
@@ -130,5 +146,8 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut heap: arena::Arena, o
     io::print_fmt{ &io, text = @fmt("ui_demo_gl: wrote {} ({}x{}), {} dropped\n", opts.shot, width, height, dropped) }
     ui_gl::free_image{ &dev, image = picture }
     ui_gl::free_image{ &dev, image = checker }
-    return if dropped == 0 { 0 } else { 1 }
+    let s = lib.stats
+    let refused = s.missing + s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated
+    if refused != 0 { io::print_fmt{ &io, text = @fmt("ui_demo_gl: the font library refused {} requests\n", refused) } }
+    return if dropped == 0 and refused == 0 { 0 } else { 1 }
 }

@@ -5,8 +5,8 @@
 //   - uploads skipped while a frame slot already holds the Staged's `revision` (each slot has its
 //     own instance buffers, clip and canvas blocks: the other slot's frame may still be drawing);
 //   - the four instance arrays as per-instance vertex buffers, their strides and attribute offsets
-//     from @size_of and @offset_of of ui_stage's structs (a struct that grows trailing fields, as
-//     GlyphInstance may, keeps working: the shaders read by location);
+//     from @size_of and @offset_of of ui_stage's structs (a distance-field glyph's fields among
+//     GlyphInstance's: ui_glyph's field branch reads them);
 //   - the clip table into the ClipRects block, the canvas block as ZGF's projection;
 //   - the glyph atlas (R8) by its dirty rectangle, or whole when its `version` (or size) changed or
 //     a revision was missed (the dirty rectangle covers the last stage call only);
@@ -58,12 +58,18 @@ namespace rvk {
         UiAttr{ location = 8, format = vk::FORMAT_R32_UINT, offset = @offset_of(ui_stage::RectInstance, color_left) },
         UiAttr{ location = 9, format = vk::FORMAT_R32_UINT, offset = @offset_of(ui_stage::RectInstance, clip) },
     ]
-    const UI_GLYPH_ATTRS: [5]UiAttr = [
+    const UI_GLYPH_ATTRS: [9]UiAttr = [
         UiAttr{ location = 1, format = vk::FORMAT_R32G32B32A32_SFLOAT, offset = @offset_of(ui_stage::GlyphInstance, x) },
         UiAttr{ location = 2, format = vk::FORMAT_R32G32B32A32_SFLOAT, offset = @offset_of(ui_stage::GlyphInstance, u) },
         UiAttr{ location = 3, format = vk::FORMAT_R32_UINT, offset = @offset_of(ui_stage::GlyphInstance, color) },
         UiAttr{ location = 4, format = vk::FORMAT_R32_UINT, offset = @offset_of(ui_stage::GlyphInstance, clip) },
         UiAttr{ location = 5, format = vk::FORMAT_R32_SFLOAT, offset = @offset_of(ui_stage::GlyphInstance, angle) },
+        // A distance-field glyph's (all 0 for coverage): i_field (field, outline, glow), i_glowOffset
+        // (glow_x, glow_y), i_outlineColor, i_glowColor.
+        UiAttr{ location = 6, format = vk::FORMAT_R32G32B32_SFLOAT, offset = @offset_of(ui_stage::GlyphInstance, field) },
+        UiAttr{ location = 7, format = vk::FORMAT_R32G32_SFLOAT, offset = @offset_of(ui_stage::GlyphInstance, glow_x) },
+        UiAttr{ location = 8, format = vk::FORMAT_R32_UINT, offset = @offset_of(ui_stage::GlyphInstance, outline_color) },
+        UiAttr{ location = 9, format = vk::FORMAT_R32_UINT, offset = @offset_of(ui_stage::GlyphInstance, glow_color) },
     ]
     const UI_IMAGE_ATTRS: [6]UiAttr = [
         UiAttr{ location = 1, format = vk::FORMAT_R32G32B32A32_SFLOAT, offset = @offset_of(ui_stage::ImageInstance, x) },

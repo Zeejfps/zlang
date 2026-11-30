@@ -137,15 +137,12 @@ float bezierArcLength(float2 A, float2 B, float2 C, float t) {
 [shader("fragment")]
 float4 fs_main(VsOut i) : SV_Target0 {
     float clipCover = clipCoverage(i.v_pixelPos, i.v_clipIndex);
-    float4 clip = u_clipRects[i.v_clipIndex];
-    if (i.v_pixelPos.x < clip.x || i.v_pixelPos.x >= clip.z ||
-        i.v_pixelPos.y < clip.y || i.v_pixelPos.y >= clip.w) {
-        discard;
-    }
-    if (clipCover <= 0.0) discard;
 
+    // Nothing is discarded until fwidth(d) is taken: it reads the 2x2 quad's neighbours, which must
+    // all still run the same code for it to be defined. A dash's gap is discarded with the clip.
     float d;
     float bezierT = 0.0;
+    bool gap = false;
     if (i.v_shapeType == 3u) {
         // quadratic bezier stroke (round caps/joins)
         float2 bz = sdBezier(i.v_pixelPos, i.v_shapeData.xy, i.v_shapeData.zw, i.v_shapeData2.xy);
@@ -156,7 +153,7 @@ float4 fs_main(VsOut i) : SV_Target0 {
             float period = i.v_shapeData2.z + i.v_shapeData2.w;
             if (period > 0.0) {
                 float s = bezierArcLength(i.v_shapeData.xy, i.v_shapeData.zw, i.v_shapeData2.xy, bezierT);
-                if ((s - period * floor(s / period)) > i.v_shapeData2.z) discard;
+                if ((s - period * floor(s / period)) > i.v_shapeData2.z) gap = true;
             }
         }
     } else if (i.v_shapeType == 2u) {
@@ -168,7 +165,7 @@ float4 fs_main(VsOut i) : SV_Target0 {
             float len = max(length(ba), 1e-6);
             float s = dot(i.v_pixelPos - i.v_shapeData.xy, ba / len);
             float period = i.v_shapeData2.z + i.v_shapeData2.w;
-            if (period > 0.0 && (s - period * floor(s / period)) > i.v_shapeData2.z) discard;
+            if (period > 0.0 && (s - period * floor(s / period)) > i.v_shapeData2.z) gap = true;
         }
     } else if (i.v_shapeType == 1u) {
         // ring: distance to the circle outline, then stroke half-width
@@ -180,6 +177,14 @@ float4 fs_main(VsOut i) : SV_Target0 {
 
     // Analytic coverage: 1px transition centered on the zero isoline.
     float aa = max(fwidth(d), 1e-6);
+    float4 clip = u_clipRects[i.v_clipIndex];
+    if (i.v_pixelPos.x < clip.x || i.v_pixelPos.x >= clip.z ||
+        i.v_pixelPos.y < clip.y || i.v_pixelPos.y >= clip.w) {
+        discard;
+    }
+    if (clipCover <= 0.0) discard;
+    if (gap) discard;
+
     float coverage = clamp(0.5 - d / aa, 0.0, 1.0);
     if (coverage <= 0.0) discard;
 
