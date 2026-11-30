@@ -1,5 +1,6 @@
 // Shader modules from the compiled SPIR-V, and the graphics pipelines of the post and HUD passes
-// with their descriptor set (the visibility pipeline's passes have their own: vis/vis.ctx).
+// with their descriptor set (the visibility pipeline's passes have their own: vis/vis.ctx; the UI
+// pass makes its pipelines here too, with its own layout and vertex input: ui.ctx).
 //
 // The post and HUD passes' descriptor set 0 (engine/shaders/common.slang's bindings):
 //   0  uniform buffer   rvk::Globals           (per frame in flight)
@@ -77,7 +78,10 @@ namespace rvk {
         fs: u64,
         color_format: i32,
         vertices: VertexKind = VertexKind::none,
+        // A vertex input of the caller's (the UI pass's instanced kinds, ui.ctx) instead of `vertices`'s.
+        input: ?*vk::PipelineVertexInputStateCreateInfo = null,
         blend: bool = false,                       // premultiplied by alpha: src alpha, 1 - src alpha
+        additive: bool = false,                    // with `blend`: the colour's destination factor 1 (the UI's additive images)
     }
 
     fn create_pipeline { mut vkc: vk::Vk, d: *Device, layout: u64, desc: PipelineDesc } -> !u64 {
@@ -91,13 +95,14 @@ namespace rvk {
             vk::VertexInputAttributeDescription{ location = 1, format = vk::FORMAT_R32G32_SFLOAT, offset = @as(u32, @offset_of(HudVertex, u)), .. },
             vk::VertexInputAttributeDescription{ location = 2, format = vk::FORMAT_R8G8B8A8_UNORM, offset = @as(u32, @offset_of(HudVertex, color)), .. },
         ]
-        let vertex_input = match desc.vertices {
+        let mut vertex_input = match desc.vertices {
             hud => vk::PipelineVertexInputStateCreateInfo{
                 vertex_binding_description_count = 1, vertex_binding_descriptions = &hud_binding,
                 vertex_attribute_description_count = 3, vertex_attribute_descriptions = &hud_attributes[0], ..
             },
             none => vk::PipelineVertexInputStateCreateInfo{ .. },
         }
+        if let given = desc.input { vertex_input = given.* }
         let assembly = vk::PipelineInputAssemblyStateCreateInfo{ .. }
         let viewport = vk::PipelineViewportStateCreateInfo{ .. }
         let raster = vk::PipelineRasterizationStateCreateInfo{ cull_mode = vk::CULL_MODE_NONE, front_face = vk::FRONT_FACE_COUNTER_CLOCKWISE, .. }
@@ -106,7 +111,8 @@ namespace rvk {
         let blend_attachment = if desc.blend {
             vk::PipelineColorBlendAttachmentState{
                 blend_enable = 1,
-                src_color_blend_factor = vk::BLEND_FACTOR_SRC_ALPHA, dst_color_blend_factor = vk::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                src_color_blend_factor = vk::BLEND_FACTOR_SRC_ALPHA,
+                dst_color_blend_factor = if desc.additive { vk::BLEND_FACTOR_ONE } else { vk::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA },
                 src_alpha_blend_factor = vk::BLEND_FACTOR_ONE, dst_alpha_blend_factor = vk::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, ..
             }
         } else {

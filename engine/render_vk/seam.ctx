@@ -226,4 +226,23 @@ namespace render {
 
     // The GPU's name, for logs.
     fn device_name { r: *Renderer } -> []u8 { return rvk::device_name{ d = &r.dev } }
+
+    // ---- the UI (Frame.ui; render_vk/PIPELINE.md, UI pass; ui/PLAN.md section 2.6)
+
+    // An image a UI draw list names (ui::Region.image): `width` by `height` RGBA8 texels from
+    // `rgba` (sRGB-encoded, straight alpha, top row first, at least width * height * 4 bytes),
+    // sampled by `filter` and clamped at its edges; uploaded now, waiting for the copies. Fails
+    // with rvk::ui_image_size for a size of 0, over 16384 or more than `rgba` holds, and
+    // rvk::ui_images_full past 1024 live images.
+    fn create_ui_image { mut r: Renderer, width: u32, height: u32, rgba: []u8, filter: UiFilter } -> !ui::Image {
+        return rvk::create_ui_image{ b = &r, width, height, rgba, filter }
+    }
+
+    // Frees a UI image: its id names nothing from now on (a draw naming it is skipped and counted
+    // in UiStats.dropped); its memory goes once no frame in flight reads it. An id this renderer
+    // doesn't have is ignored.
+    fn free_ui_image { mut r: Renderer, image: ui::Image } { rvk::free_ui_image{ b = &r, image } }
+
+    // The UI pass of the newest frame recorded.
+    fn read_ui_stats { r: Renderer } -> UiStats { return r.ui.stats }
 }

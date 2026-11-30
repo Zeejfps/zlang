@@ -1,0 +1,161 @@
+// ui_scene: the UI backend's test scene (engine/trials/ui_demo), what ui/samples/gallery doesn't
+// draw: an image with rounded corners, a rotated image and a quarter-turned one, additive images, a
+// rounded clip cutting a rect, an image and lines, lines with each cap at angles and fractional
+// widths, a magnified image filtered by nearest texel beside one filtered linearly, a tinted
+// translucent image, a rect with a radius and border of its own on each corner and side. A
+// ui::DrawList built directly (no Ui, no text), the same on any backend: ui_demo draws it with the
+// Vulkan renderer, ui_demo/gl with ui/'s OpenGL backend, and the two pictures are compared.
+//
+// Its first shape is a full-surface opaque rect, so nothing the backend drew before shows.
+// Everything is placed in logical units and converted at `scale` as the core converts (whole
+// pixels, a half away from zero; radii, lines and angles unrounded), so a shot at 1.5 tests the
+// fractional quantities too.
+
+use std::math as libm
+
+namespace ui_scene {
+    const PICTURE_WIDTH: u32 = 64
+    const PICTURE_HEIGHT: u32 = 48
+    const CHECKER_SIZE: u32 = 8
+
+    // The gallery's picture, as ui/samples/demo_gl makes it: 64 by 48 texels, a diagonal blend
+    // from blue to orange under a light frame, with a darker disc in the middle; RGBA, top row first.
+    fn fill_picture { out: []mut u8 } {
+        let w: usize = 64
+        let h: usize = 48
+        for y in 0..h {
+            for x in 0..w {
+                let t = @as(f32, x + y) / @as(f32, w + h - 2)
+                let mut r = 40.0 + 200.0 * t
+                let mut g = 110.0 + 40.0 * t
+                let mut b = 220.0 - 170.0 * t
+                let dx = @as(f32, x) - 31.5
+                let dy = @as(f32, y) - 23.5
+                if dx * dx + dy * dy < 144.0 {
+                    r = r * 0.55
+                    g = g * 0.55
+                    b = b * 0.55
+                }
+                if x < 2 or y < 2 or x >= w - 2 or y >= h - 2 {
+                    r = 235.0
+                    g = 238.0
+                    b = 245.0
+                }
+                let at = (y * w + x) * 4
+                out[at] = @as(u8, r)
+                out[at + 1] = @as(u8, g)
+                out[at + 2] = @as(u8, b)
+                out[at + 3] = 255
+            }
+        }
+    }
+
+    // An 8 by 8 checker of two colours, the top-left texel half transparent: magnified by nearest
+    // texel it shows hard squares, linearly a blur.
+    fn fill_checker { out: []mut u8 } {
+        for y in 0..8 {
+            for x in 0..8 {
+                let at = (y * 8 + x) * 4
+                let light = (x + y) % 2 == 0
+                out[at] = if light { 250 } else { 30 }
+                out[at + 1] = if light { 210 } else { 60 }
+                out[at + 2] = if light { 90 } else { 120 }
+                out[at + 3] = if x == 0 and y == 0 { 128 } else { 255 }
+            }
+        }
+    }
+
+    fn rgba { r: u8, g: u8, b: u8, a: u8 } -> ui::Color { return ui::Color{ r, g, b, a } }
+
+    // A length in logical units as whole pixels at `scale` (ui::scale_length's rule).
+    fn px { v: f32, scale: f32 } -> i32 { return ui::scale_length{ length = v, scale } }
+
+    fn box { x: f32, y: f32, w: f32, h: f32, scale: f32 } -> ui::Rect {
+        return ui::Rect{ x = px{ v = x, scale }, y = px{ v = y, scale }, w = px{ v = w, scale }, h = px{ v = h, scale } }
+    }
+
+    // The scene on a surface `width` by `height` pixels at `scale`. `smooth` is the picture
+    // filtered linearly, `sharp` the checker filtered by nearest texel. `variant` 0 is the scene;
+    // 1 moves one line's end 6 pixels (a known-bad picture for the checks' controls).
+    fn build_scene { mut list: ui::DrawList, width: i32, height: i32, scale: f32, smooth: ui::Region, sharp: ui::Region, variant: u32 } {
+        ui::draw::reset{ &list, width, height }
+        let s = scale
+        let none = ui::Corners{ .. }
+        let white = rgba{ r = 255, g = 255, b = 255, a = 255 }
+        // The background: opaque, the whole surface.
+        ui::draw::add_rect{ &list, rect = ui::Rect{ x = 0, y = 0, w = width, h = height }, style = ui::RectStyle{ fill = rgba{ r = 28, g = 30, b = 36, a = 255 }, .. }, clip = 0 }
+
+        // A rounded clip over a panel: the panel's rect, an image larger than the clip and a line
+        // across it, all cut to the clip's rounded corners.
+        let panel = box{ x = 40.0, y = 40.0, w = 300.0, h = 220.0, scale = s }
+        let rounded = ui::draw::add_clip{ &list, clip = ui::Clip{ rect = panel, round = panel, radius = 28.0 * s } } ifnull 0
+        ui::draw::add_rect{ &list, rect = panel, style = ui::RectStyle{ fill = rgba{ r = 70, g = 90, b = 140, a = 255 }, .. }, clip = rounded }
+        ui::draw::add_image{ &list, rect = box{ x = 20.0, y = 70.0, w = 340.0, h = 255.0, scale = s }, region = smooth, tint = white, quarter = 0, angle = 0.0,
+            radius = none, blend = ui::Blend::alpha, clip = rounded }
+        ui::draw::add_line{ &list, x0 = 30.0 * s, y0 = 250.0 * s, x1 = 360.0 * s, y1 = 30.0 * s, width = 7.5 * s, color = rgba{ r = 250, g = 250, b = 120, a = 230 }, cap = ui::Cap::round, clip = rounded }
+        // A plain clip inside the rounded one's rectangle: shapes are cut to its edge exactly.
+        let plain = ui::draw::add_clip{ &list, clip = ui::Clip{ rect = box{ x = 60.0, y = 150.0, w = 120.0, h = 90.0, scale = s }, .. } } ifnull 0
+        ui::draw::add_rect{ &list, rect = box{ x = 40.0, y = 130.0, w = 170.0, h = 60.0, scale = s }, style = ui::RectStyle{
+            fill = rgba{ r = 20, g = 160, b = 90, a = 200 }, radius = ui::round{ radius = 10.0 * s }, border = ui::stroke{ width = px{ v = 3.0, scale = s } },
+            border_color = ui::color_sides{ color = rgba{ r = 240, g = 240, b = 240, a = 255 } },
+        }, clip = plain }
+
+        // An image with a different radius at each corner, and a tinted, translucent one.
+        ui::draw::add_image{ &list, rect = box{ x = 380.0, y = 40.0, w = 192.0, h = 144.0, scale = s }, region = smooth, tint = white, quarter = 0, angle = 0.0,
+            radius = ui::Corners{ top_left = 24.0 * s, top_right = 4.0 * s, bottom_right = 40.0 * s, bottom_left = 0.0 }, blend = ui::Blend::alpha, clip = 0 }
+        ui::draw::add_image{ &list, rect = box{ x = 400.0, y = 150.0, w = 96.0, h = 72.0, scale = s }, region = smooth, tint = rgba{ r = 255, g = 160, b = 160, a = 150 },
+            quarter = 0, angle = 0.0, radius = ui::round{ radius = 36.0 * s }, blend = ui::Blend::alpha, clip = 0 }
+
+        // A rotated image, and one turned a quarter counterclockwise.
+        ui::draw::add_image{ &list, rect = box{ x = 620.0, y = 60.0, w = 128.0, h = 96.0, scale = s }, region = smooth, tint = white, quarter = 0, angle = 0.6,
+            radius = none, blend = ui::Blend::alpha, clip = 0 }
+        ui::draw::add_image{ &list, rect = box{ x = 820.0, y = 40.0, w = 96.0, h = 128.0, scale = s }, region = smooth, tint = white, quarter = 1, angle = 0.0,
+            radius = ui::round{ radius = 12.0 * s }, blend = ui::Blend::alpha, clip = 0 }
+
+        // Additive images over a dark rect, overlapping each other and the rect's edge.
+        ui::draw::add_rect{ &list, rect = box{ x = 40.0, y = 300.0, w = 300.0, h = 160.0, scale = s }, style = ui::RectStyle{ fill = rgba{ r = 20, g = 18, b = 50, a = 255 }, .. }, clip = 0 }
+        ui::draw::add_image{ &list, rect = box{ x = 60.0, y = 320.0, w = 160.0, h = 120.0, scale = s }, region = smooth, tint = rgba{ r = 255, g = 120, b = 40, a = 200 },
+            quarter = 0, angle = 0.0, radius = ui::round{ radius = 20.0 * s }, blend = ui::Blend::additive, clip = 0 }
+        ui::draw::add_image{ &list, rect = box{ x = 160.0, y = 360.0, w = 200.0, h = 120.0, scale = s }, region = smooth, tint = rgba{ r = 40, g = 160, b = 255, a = 255 },
+            quarter = 0, angle = -0.25, radius = none, blend = ui::Blend::additive, clip = 0 }
+
+        // The checker magnified by nearest texel, beside a part of the picture magnified linearly.
+        ui::draw::add_image{ &list, rect = box{ x = 380.0, y = 260.0, w = 128.0, h = 128.0, scale = s }, region = sharp, tint = white, quarter = 0, angle = 0.0,
+            radius = none, blend = ui::Blend::alpha, clip = 0 }
+        let part = ui::Region{ image = smooth.image, uv = ui::Uv{ u0 = 0.25, v0 = 0.25, u1 = 0.5, v1 = 0.5 }, width = 16, height = 12 }
+        ui::draw::add_image{ &list, rect = box{ x = 530.0, y = 260.0, w = 160.0, h = 120.0, scale = s }, region = part, tint = white, quarter = 0, angle = 0.0,
+            radius = none, blend = ui::Blend::alpha, clip = 0 }
+
+        // A rect with its own radius at each corner and its own border on each side.
+        ui::draw::add_rect{ &list, rect = box{ x = 720.0, y = 260.0, w = 220.0, h = 130.0, scale = s }, style = ui::RectStyle{
+            fill = rgba{ r = 200, g = 70, b = 90, a = 255 },
+            radius = ui::Corners{ top_left = 0.0, top_right = 14.0 * s, bottom_right = 34.0 * s, bottom_left = 6.5 * s },
+            border = ui::Sides{ top = px{ v = 1.0, scale = s }, right = px{ v = 4.0, scale = s }, bottom = px{ v = 2.0, scale = s }, left = px{ v = 7.0, scale = s } },
+            border_color = ui::SideColors{
+                top = rgba{ r = 255, g = 255, b = 255, a = 255 }, right = rgba{ r = 40, g = 220, b = 120, a = 255 },
+                bottom = rgba{ r = 250, g = 200, b = 40, a = 180 }, left = rgba{ r = 60, g = 120, b = 255, a = 255 },
+            },
+        }, clip = 0 }
+
+        // Lines with each cap, level, steep and at fractional widths and ends.
+        let caps: [3]ui::Cap = [ui::Cap::round, ui::Cap::butt, ui::Cap::square]
+        for cap at i in caps {
+            let y = (520.0 + 50.0 * @as(f32, i)) * s
+            let end_x = if variant == 1 and i == 1 { 330.0 * s + 6.0 } else { 330.0 * s }
+            ui::draw::add_line{ &list, x0 = 60.0 * s, y0 = y, x1 = end_x, y1 = y, width = 12.5 * s, color = rgba{ r = 230, g = 230, b = 240, a = 255 }, cap, clip = 0 }
+            let x = (400.0 + 140.0 * @as(f32, i)) * s
+            ui::draw::add_line{ &list, x0 = x, y0 = 520.0 * s, x1 = x + 90.0 * s, y1 = 640.0 * s, width = 9.25 * s, color = rgba{ r = 120, g = 220, b = 250, a = 200 }, cap, clip = 0 }
+            ui::draw::add_line{ &list, x0 = x + 0.5, y0 = 660.0 * s, x1 = x + 100.25 * s, y1 = 690.0 * s, width = 1.25 * s, color = rgba{ r = 250, g = 150, b = 60, a = 255 }, cap, clip = 0 }
+        }
+        // A circle of short lines, every angle.
+        for k in 0..24 {
+            let a = @as(f32, k) * 0.2617994
+            let cx = 900.0 * s
+            let cy = 590.0 * s
+            let c = libm::cosf{ x = a }
+            let sn = libm::sinf{ x = a }
+            ui::draw::add_line{ &list, x0 = cx + c * 30.0 * s, y0 = cy + sn * 30.0 * s, x1 = cx + c * 90.0 * s, y1 = cy + sn * 90.0 * s, width = 3.0 * s,
+                color = rgba{ r = 255, g = @as(u8, 80 + k * 7), b = 120, a = 255 }, cap = caps[k % 3], clip = 0 }
+        }
+    }
+}

@@ -283,7 +283,7 @@ namespace render {
     // so they stay in front of whatever the camera touches.
     struct Viewmodel { fov_y: f32 = 0.8727, depth_scale: f32 = 0.22 }
 
-    // HUD items, drawn over the finished frame in order, in output pixels from its top-left
+    // HUD items, drawn over the finished frame in order (before Frame.ui), in output pixels from its top-left
     // corner (output_size gives the size). Colours blend by their alpha. Text is the built-in
     // 8x8 font (font8x8.ctx) at `size` pixels high, rounded to a whole multiple of 8 (16, 24, 32
     // look crispest); `x, y` is the top-left of its first line, and '\n' starts a new line.
@@ -347,7 +347,24 @@ namespace render {
         interiors: []InteriorVolume = slice::empty(InteriorVolume){},
         // The skinned instances' palettes, each instance's a run (Instance.palette_first, _count).
         palettes: []math::Mat4 = slice::empty(math::Mat4){},
+        // The UI (render_vk/PIPELINE.md, UI pass): ui/'s staged draw list (ui/PLAN.md section 2.6,
+        // `ui_stage::stage` of the frame's ui::DrawList), drawn over the finished frame after the
+        // HUD items, never jittered or tonemapped. Its canvas is output pixels from the top-left
+        // corner (output_size), as the HUD's. Its images are this renderer's (create_ui_image).
+        // The renderer reads it during draw_frame only; uploads are skipped while its `revision`
+        // is the one a frame slot already holds. Null: no UI.
+        ui: ?*ui_stage::Staged = null,
     }
+
+    // How a UI image is filtered where it is drawn larger or smaller than its texels, fixed when
+    // create_ui_image makes it (ui/PLAN.md section 2.6: filtering is a property of an image).
+    enum UiFilter: u8 { nearest, linear }
+
+    // The UI pass of the newest frame recorded (read_ui_stats): draw calls and the instances they
+    // drew; draws skipped for naming an image this renderer doesn't have (freed, or another
+    // renderer's); bytes written for the frame (instances, clip table, canvas block; 0 when the
+    // revision was already up) and of them the glyph atlas's texels.
+    struct UiStats { draws: u32 = 0, instances: u32 = 0, dropped: u32 = 0, upload_bytes: u64 = 0, atlas_bytes: u64 = 0 }
 
 
     const MAX_INTERIORS: u32 = 8
