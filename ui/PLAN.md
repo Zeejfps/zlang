@@ -1730,6 +1730,17 @@ same three things for its platform and uses none of this.
 
 ### 4.4 Vulkan (`ui/vulkan`, `ui_vk`): specified, not staged
 
+**Built since, outside `ui/`:** the game engine draws a `Staged` in its own Vulkan renderer
+(`engine/render_vk/ui.ctx`; the four shader pairs ported to Slang in `engine/shaders/ui_*.slang`;
+`engine/render_vk/PIPELINE.md`, UI pass), as section 8.1's kotor adapter does in OpenGL: a renderer that
+owns its frame takes the staged level, not a backend package. What that port measured, for whoever
+builds `ui/vulkan`: the same list gives the same colours as `ui/gl` to **1 level on a few antialiased
+edge pixels a picture** and no closer, because a Vulkan framebuffer is top row first and the same
+triangles are interpolated mirrored (drawn upside down and flipped back, 16 of 16 pictures were
+identical); and it found one real difference, `canvas_shape.frag` taking `fwidth` after its clip
+discards, which is fixed in the GLSL. `ui/vulkan` itself stays unbuilt: no program without a renderer
+of its own needs it.
+
 The owner decided to build OpenGL only ("can we just skip vulkan for now and only build opengl?"), so
 stage 14 is excluded from this plan: the Khronos validation layer is not installed on this machine (the
 table below), and nothing consumes a second backend yet. What follows is the backend's specification for

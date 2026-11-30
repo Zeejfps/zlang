@@ -402,8 +402,11 @@ ui/
   out/                             (ignored) screenshots
 ```
 
-`vulkan` and `samples/demo_vulkan` are specified, not built: the owner decided to build OpenGL only
-(PLAN.md sections 1.2 and 4.4). Backends and hosts are siblings of `core`, never children, because
+`vulkan` and `samples/demo_vulkan` are specified, not built here: the owner decided to build OpenGL only
+(PLAN.md sections 1.2 and 4.4). A Vulkan backend does exist outside `ui/`: the game engine's renderer
+draws a `Staged` in its own frame (`engine/render_vk/ui.ctx`, its shaders ported to Slang from
+`ui/shaders`), checked against `ui/gl` picture for picture by `engine/slice/tests/ui/backend.sh`;
+a change to `ui/shaders` or to the staged instances has to be made there too. Backends and hosts are siblings of `core`, never children, because
 `add_sources` adds a
 directory and everything below it; a program lists exactly the directories it needs. A sample
 (anything with a `fn main`) or a test (a `#test` fn, which every build of its files checks) must not
