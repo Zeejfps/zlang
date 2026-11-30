@@ -37,8 +37,10 @@ namespace gui {
     const HINT_SIZE: f32 = 13.0             // the controls hint's labels
     const KEY_SIZE: f32 = 13.0              // a key cap's letters
     // A key cap centres its letters' line box on its face, and the line box reaches further above the
-    // capitals than below them: its top pad grows by this so the capitals sit in the face's middle.
-    const KEY_NUDGE: f32 = 3.0
+    // capitals than below them: its top pad grows by this so the capitals and the lining figures
+    // sit in the face's middle by their ink (STYLE.md, Type; measured: within a pixel at 1080 and
+    // 1440 lines, the face's lip below not counted).
+    const KEY_NUDGE: f32 = 1.5
     const TITLE: f32 = 24.0                 // the speaker, "Inventory", the notice
     const QUEST_TITLE: f32 = 21.0
     const PLACE: f32 = 19.0                 // the location
@@ -200,7 +202,7 @@ namespace gui {
         ui::end{ &ui, scope = el }
     }
 
-    // A key cap (`keycap`): the key's name in dark bold letters centred on its face, never taller
+    // A key cap (`keycap`): the key's name in dark bold letters (lining figures) centred on its face, never taller
     // than its picture and at least as wide; wider for a longer name. `id` makes it a hit region
     // (a button's), NO_ID none.
     fn add_key_cap { mut ui: ui::Ui, faces: Faces, art: Art, key: []u8, id: ui::Id } {
@@ -210,7 +212,7 @@ namespace gui {
             height = ui::fix{ size = @as(f32, p.nine.region.height) * p.nine.texel },
             padding = ui::Insets{ left = p.pad.left, top = p.pad.top + KEY_NUDGE, right = p.pad.right, bottom = p.pad.bottom }, align_x = ui::Align::center, align_y = ui::Align::center, nine = p.nine, ..
         } }
-        ui::add_text{ &ui, text = key, style = ui::TextStyle{ font = faces.bold, size = KEY_SIZE, color = KEY_INK, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = key, style = ui::TextStyle{ font = faces.keys, size = KEY_SIZE, color = KEY_INK, .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = el }
     }
 
@@ -228,7 +230,7 @@ namespace gui {
         if clock.len > 0 {
             let id = ui::make_id{ ui, name = "clock" }
             let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ .. } }
-            add_world_text{ &ui, text = clock, style = ui::TextStyle{ font = faces.body, size = SMALL, color = SUBLINE, .. } }
+            add_world_text{ &ui, text = clock, style = ui::TextStyle{ font = faces.figures, size = SMALL, color = SUBLINE, .. } }
             ui::end{ &ui, scope = el }
             ui::describe_text{ &ui, id, role = ui::Role::label, label = "clock", value = 0.0, flags = 0, text = clock }
         }

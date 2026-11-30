@@ -1,0 +1,245 @@
+// Fonts made with OpenType features (plan section 2.7, "Features"): `make_font_with` and
+// `describe_face_with` name a style of a face, whose text HarfBuzz shapes with the features.
+//
+// Checks: with `lnum`, a face whose default figures are old-style (UI_OLDSTYLE_FONT, else the
+// platform's: Constantia on Windows) shapes its digits to other glyphs, whose ink stands on the
+// baseline at the height of a capital; with `tnum` its digits have one advance; a feature the face
+// lacks shapes a line exactly as no feature does (UI_FONT's face); a face's text with features and
+// without never share a cached run; tags are HarfBuzz's; the same face and features are one style,
+// too many features, a tag of 0 and a full style table are refused and counted, and releasing the
+// face releases its styles.
+
+use std::{Fs, Io, Mem, Proc, Test, arena, io}
+
+const DIGITS: []u8 = "0123456789"
+
+// The face with old-style default figures, added from its file.
+fn add_oldstyle { mut t: Test, mut fs: Fs, mut proc: Proc, mut lib: ui_fonts::Library } -> !ui_fonts::Face {
+    let path = ui_check::get_oldstyle_font{ &t, &fs, &proc }
+    return try ui_fonts::add_face_file{ &lib, path, index = 0 }
+}
+
+// The handle a font of `face` with `features` names to the provider; 0 when it is refused.
+fn find_handle { mut lib: ui_fonts::Library, face: ui_fonts::Face, features: []ui_fonts::Feature } -> u32 {
+    let def = ui_fonts::describe_face_with{ &lib, face, features } ifnull { return 0 }
+    return match def.kind {
+        outline{ handle } => { handle }
+        else => { 0 }
+    }
+}
+
+fn shape_handle { provider: ui::TextProvider, handle: u32, pixels: u32, text: []u8, out: []mut ui::Shaped } -> []mut ui::Shaped {
+    let n = provider.shape{ state = provider.state, handle, pixels, text, out }
+    return out[..n]
+}
+
+// A glyph's ink: its top above the baseline and its bottom (negative below it), in pixels.
+struct Ink { top: i32, bottom: i32 }
+
+fn measure_ink { provider: ui::TextProvider, glyph: ui::Shaped } -> Ink {
+    let mut pixels: [16384]u8
+    let mut bitmap = ui::GlyphBitmap{ pixels = pixels[..], width = 0, height = 0, left = 0, top = 0, .. }
+    if not provider.rasterize{ state = provider.state, face = glyph.face, glyph = glyph.glyph, out = &bitmap } { return Ink{ top = 0, bottom = 0 } }
+    return Ink{ top = bitmap.top, bottom = bitmap.top - @as(i32, bitmap.height) }
+}
+
+// The tags of features' names are HarfBuzz's (hb_tag_from_string): four bytes big-endian, a
+// shorter name padded with spaces, and 0 for no name or one too long. Catches a tag built
+// little-endian, which HarfBuzz would take for another feature and ignore.
+#test
+fn makes_tags_as_harfbuzz_does { mut t: Test } {
+    // "lnum" is 'l' 'n' 'u' 'm' big-endian
+    @expect(&t, ui_fonts::make_tag{ name = "lnum" } == 0x6C6E756D)
+    // a three-byte name is padded with a space
+    @expect(&t, ui_fonts::make_tag{ name = "cv1" } == 0x63763120)
+    // no name, and one past four bytes, is 0
+    @expect(&t, ui_fonts::make_tag{ name = "" } == 0 and ui_fonts::make_tag{ name = "lnums" } == 0)
+}
+
+// `lnum` on a face whose default figures are old-style: every digit is another glyph, and the
+// digits stand on the baseline at one height, a capital's, where the default '0', '1' and '2' are
+// an 'x' high and '3', '5' and '9' hang below the line. Catches features dropped on the way to
+// hb_shape (the digits come back as the default's) and a style whose glyphs the cache confuses.
+#test
+fn shapes_lining_figures_with_lnum { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    let face = try add_oldstyle{ &t, &fs, &proc, &lib }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    let lnum: [1]ui_fonts::Feature = [ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "lnum" }, .. }]
+    let lining = find_handle{ &lib, face, features = lnum[..] }
+    // the font with lnum is a style, a handle of its own
+    @require(&t, lining != 0 and lining != face.id)
+    let mut one: [16]ui::Shaped
+    let mut two: [16]ui::Shaped
+    let old = shape_handle{ provider, handle = face.id, pixels = 32, text = DIGITS, out = one[..] }
+    let new = shape_handle{ provider, handle = lining, pixels = 32, text = DIGITS, out = two[..] }
+    @require(&t, old.len == 10 and new.len == 10)
+    let mut differ: u32 = 0
+    let mut low_top: i32 = 1000
+    let mut lining_top: i32 = 1000
+    let mut lining_highest: i32 = -1000
+    let mut lining_bottom: i32 = 1000
+    let mut old_bottom: i32 = 1000
+    for g at i in new {
+        if g.glyph != old[i].glyph { differ = differ + 1 }
+        let a = measure_ink{ provider, glyph = old[i] }
+        let b = measure_ink{ provider, glyph = g }
+        io::print_fmt{ &io, text = @fmt("'{}': default glyph {} ink {} to {}; lnum glyph {} ink {} to {}\n", DIGITS[i..i + 1], old[i].glyph, a.bottom, a.top, g.glyph, b.bottom, b.top) }
+        if i <= 2 { low_top = @min(low_top, a.top) }
+        lining_top = @min(lining_top, b.top)
+        lining_highest = @max(lining_highest, b.top)
+        lining_bottom = @min(lining_bottom, b.bottom)
+        old_bottom = @min(old_bottom, a.bottom)
+    }
+    // with lnum every digit is another glyph of the face
+    @expect(&t, differ == 10)
+    // the lining digits' ink is taller: the lowest of them is above the default '0', '1' and '2' by more than 4 pixels at 32
+    @expect(&t, lining_top > low_top + 4)
+    // the lining digits are one height, within a pixel (a round '0' overshoots)
+    @expect(&t, lining_highest - lining_top <= 1)
+    // no lining digit hangs below the baseline, where a default one hangs by more than 4 pixels
+    @expect(&t, lining_bottom >= -1 and old_bottom < -4)
+    ui_fonts::close{ &lib }
+}
+
+// `tnum` sets every digit on one advance, where the face's default figures are proportional.
+// Catches features dropped on the way to hb_shape.
+#test
+fn sets_digits_on_one_width_with_tnum { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    let face = try add_oldstyle{ &t, &fs, &proc, &lib }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    let both: [2]ui_fonts::Feature = [ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "lnum" }, .. }, ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "tnum" }, .. }]
+    let tabular = find_handle{ &lib, face, features = both[..] }
+    @require(&t, tabular != 0)
+    let mut one: [16]ui::Shaped
+    let mut two: [16]ui::Shaped
+    let old = shape_handle{ provider, handle = face.id, pixels = 32, text = DIGITS, out = one[..] }
+    let new = shape_handle{ provider, handle = tabular, pixels = 32, text = DIGITS, out = two[..] }
+    @require(&t, old.len == 10 and new.len == 10)
+    let mut old_equal = true
+    let mut new_equal = true
+    for g at i in new {
+        if old[i].x_advance != old[0].x_advance { old_equal = false }
+        if g.x_advance != new[0].x_advance { new_equal = false }
+    }
+    io::print_fmt{ &io, text = @fmt("'1' and '0': {} and {} pixels by default, {} and {} with lnum and tnum\n", old[1].x_advance, old[0].x_advance, new[1].x_advance, new[0].x_advance) }
+    // the default figures are proportional: the property below is one the face does not have by itself
+    @expect(&t, not old_equal)
+    // with tnum every digit has one advance
+    @expect(&t, new_equal and new[0].x_advance > 0.0)
+    ui_fonts::close{ &lib }
+}
+
+// A feature the face lacks (Segoe UI and DejaVu have no `zero`, the slashed zero) shapes a line
+// exactly as no feature does: the same glyphs, advances, offsets, clusters, and the same sized
+// face. Catches a style that shapes with sized variants of its own (each glyph cached twice) or
+// that loses HarfBuzz's default features (kerning, ligatures) when it passes its own.
+#test
+fn shapes_as_before_where_the_face_lacks_the_feature { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    let path = ui_check::get_latin_font{ &t, &fs, &proc }
+    let face = try ui_fonts::add_face_file{ &lib, path, index = 0 }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    let zero: [1]ui_fonts::Feature = [ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "zero" }, .. }]
+    let styled = find_handle{ &lib, face, features = zero[..] }
+    @require(&t, styled != 0 and styled != face.id)
+    let text = "Typography: AV Wa To office ffl, 0123 été"
+    let mut one: [64]ui::Shaped
+    let mut two: [64]ui::Shaped
+    let plain = shape_handle{ provider, handle = face.id, pixels = 20, text, out = one[..] }
+    let shaped = lib.stats.shaped
+    let with = shape_handle{ provider, handle = styled, pixels = 20, text, out = two[..] }
+    io::print_fmt{ &io, text = @fmt("{} glyphs without the feature, {} with it\n", plain.len, with.len) }
+    // the style shaped the line itself (its own run), and to the same glyphs, of the same sized face
+    @expect(&t, lib.stats.shaped == shaped + 1 and plain.len > 30 and is_same_glyphs{ a = plain, b = with })
+    // and it made no sized variant of its own
+    @expect(&t, lib.live.ft_sizes == 1)
+    ui_fonts::close{ &lib }
+}
+
+// A face's text with features and without is two runs in the cache, each a hit the second time
+// and each its own glyphs. Catches a cache keyed by the sized face and the text alone, which hands
+// the lining font the old-style run (or the reverse).
+#test
+fn keeps_runs_of_a_face_with_and_without_features_apart { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    let face = try add_oldstyle{ &t, &fs, &proc, &lib }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    let lnum: [1]ui_fonts::Feature = [ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "lnum" }, .. }]
+    let lining = find_handle{ &lib, face, features = lnum[..] }
+    @require(&t, lining != 0)
+    let mut a: [16]ui::Shaped
+    let mut b: [16]ui::Shaped
+    let mut c: [16]ui::Shaped
+    let mut d: [16]ui::Shaped
+    let first = shape_handle{ provider, handle = face.id, pixels = 24, text = "1990 to 2026", out = a[..] }
+    let misses = lib.stats.misses
+    let hits = lib.stats.hits
+    let second = shape_handle{ provider, handle = lining, pixels = 24, text = "1990 to 2026", out = b[..] }
+    // the same text in the style after the face is a miss, shaped anew, to other glyphs
+    @expect(&t, lib.stats.misses == misses + 1 and lib.stats.hits == hits and not is_same_glyphs{ a = first, b = second })
+    let again = shape_handle{ provider, handle = face.id, pixels = 24, text = "1990 to 2026", out = c[..] }
+    let lining_again = shape_handle{ provider, handle = lining, pixels = 24, text = "1990 to 2026", out = d[..] }
+    // each is a hit the second time, and its own glyphs
+    @expect(&t, lib.stats.hits == hits + 2 and lib.stats.misses == misses + 1)
+    @expect(&t, is_same_glyphs{ a = first, b = again } and is_same_glyphs{ a = second, b = lining_again })
+    ui_fonts::close{ &lib }
+}
+
+// One face and the same features make one style; other features, or another order, another.
+// More than MAX_FEATURES features, a tag of 0 and a full style table are refused and counted.
+// Releasing the face releases its styles: their handles shape nothing after, counted as unknown,
+// and their slots are free again.
+#test
+fn makes_one_style_a_face_and_features_and_releases_it_with_the_face { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    let path = ui_check::get_latin_font{ &t, &fs, &proc }
+    let face = try ui_fonts::add_face_file{ &lib, path, index = 0 }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    let lnum = ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "lnum" }, .. }
+    let tnum = ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "tnum" }, .. }
+    let one: [1]ui_fonts::Feature = [lnum]
+    let pair: [2]ui_fonts::Feature = [lnum, tnum]
+    let swapped: [2]ui_fonts::Feature = [tnum, lnum]
+    let a = find_handle{ &lib, face, features = one[..] }
+    let b = find_handle{ &lib, face, features = one[..] }
+    let c = find_handle{ &lib, face, features = pair[..] }
+    let d = find_handle{ &lib, face, features = swapped[..] }
+    let none = find_handle{ &lib, face, features = one[..0] }
+    // the same face and features are one style; other features, or another order, another
+    @expect(&t, a != 0 and a == b and c != a and d != c and d != a)
+    // no features is the face's own handle
+    @expect(&t, none == face.id)
+    let refused = lib.stats.styles_refused
+    let five: [5]ui_fonts::Feature = [lnum, tnum, lnum, tnum, lnum]
+    let bad: [1]ui_fonts::Feature = [ui_fonts::Feature{ tag = 0, .. }]
+    // more than MAX_FEATURES features, and a tag of 0, are refused and counted
+    @expect(&t, find_handle{ &lib, face, features = five[..] } == 0 and find_handle{ &lib, face, features = bad[..] } == 0)
+    @expect(&t, lib.stats.styles_refused == refused + 2)
+    // Fill the table: three styles are alive, MAX_STYLES - 3 more fit, and the next is refused.
+    let mut made: u32 = 0
+    for i in 0..ui_fonts::MAX_STYLES {
+        let alternate: [1]ui_fonts::Feature = [ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "salt" }, value = @as(u32, i + 1) }]
+        if find_handle{ &lib, face, features = alternate[..] } != 0 { made = made + 1 }
+    }
+    // the table holds MAX_STYLES styles and refuses the one past it, counted
+    @expect(&t, made == @as(u32, ui_fonts::MAX_STYLES - 3) and lib.stats.styles_refused == refused + 5)
+    let mut out: [16]ui::Shaped
+    // a style shapes while its face is alive
+    @expect(&t, shape_handle{ provider, handle = a, pixels = 16, text = "2026", out = out[..] }.len == 4)
+    ui_fonts::release_face{ &lib, face }
+    let unknown = lib.stats.unknown
+    // after the face is released its style's handle shapes nothing, counted
+    @expect(&t, shape_handle{ provider, handle = a, pixels = 16, text = "2026", out = out[..] }.len == 0 and lib.stats.unknown == unknown + 1)
+    let again = try ui_fonts::add_face_file{ &lib, path, index = 0 }
+    let fresh = find_handle{ &lib, face = again, features = one[..] }
+    // the released styles' slots are free again, and a new style is a new handle
+    @expect(&t, fresh != 0 and fresh != a)
+    ui_fonts::close{ &lib }
+}

@@ -10,7 +10,8 @@ back as `Actions`, which the shell puts into the next tick's `game::Input` where
 ```
 struct Screen { ui: ui::Ui, lib: ui_fonts::Library, staged: ui_stage::Staged, faces: Faces, art: Art, pages, time: f64, last: Sample, unclean: u32,
                 place: [64]u8, place_len: usize, place_since: f64 }   // the location last shown and when it changed
-struct Faces { body: ui::Font, bold: ui::Font, title: ui::Font, field: ui::Font }   // field: the title face as a distance field
+struct Faces { body: ui::Font, bold: ui::Font, title: ui::Font, field: ui::Font,   // field: the title face as a distance field
+               keys: ui::Font, figures: ui::Font }                                  // bold with lnum (key caps), body with lnum + tnum (the clock)
 struct Art { pictures: [13]Picture, uploaded: u32 }                                  // art.ctx: frames.txt's pictures, by `Frame`
 struct Picture { nine: ui::Nine, pad: ui::Insets, rgba: []u8, listed: bool }
 struct View { hud: game::Hud, toast: ?game::Toast = null, tick: u64, alpha: f32, carrying: bool = false, notice: []u8 = "", width: u32, height: u32,
@@ -118,9 +119,9 @@ A picture's outer texels are its soft shadow: the visible band is inside the ele
 | quest complete (centred 150 down) | `banner`, at its picture's own height (80) | "QUEST COMPLETE" (label) under the top rule, the quest's title (field, 30, outline 1 unit #0B0806 at 92 %, amber glow 0.22 x size at 35 %) |
 | prompt (centred 54 under the centre) | `toast` | the key on a `keycap`, the action (body 17) |
 | controls hint (bottom, 20 up) | none: on the world | each key on a `keycap` ("W A S D", "Shift", "Space", ...), its label (body 13) beside it, 18 between items |
-| key caps | `keycap` | bold 13, #2B1D12, centred on the face (not the lip); never taller than the picture, wider for a longer name |
+| key caps | `keycap` | bold 13 with lining figures (`Faces.keys`), #2B1D12, centred on the face (not the lip) by the ink of capitals and figures, within a pixel at 1080 and 1440 lines; never taller than the picture, wider for a longer name |
 | crosshair | `crosshair_dot`, and on a target the four `reticle_*` 11 units out | each at its own size, tinted white idle, accent on a target |
-| location, clock (top left) | none: on the world | the location (field, 19, title colour, soft shadow), the clock (body 14, #DED4C2) |
+| location, clock (top left) | none: on the world | the location (field, 19, title colour, soft shadow), the clock (body 14 with lining figures of one width, `Faces.figures`, #DED4C2) |
 | notice ("Click to play") | `toast` | field, 24 |
 
 Colours are STYLE.md's palette (sRGB bytes, straight alpha): text #F2EADB, dim #B9AE9A, accent
@@ -130,8 +131,10 @@ their pictures.
 ### Fonts and effects
 In `engine/third_party/alegreya-5026800/` (SIL OFL 1.1; UI_STATUS.md, Decisions), added from their
 files (`ui_fonts::add_face_file`, mapped, never read whole), paths from the repository's root:
-`AlegreyaSans-Medium.ttf` (body: `Faces.body`, the theme's font), `AlegreyaSans-Bold.ttf` (key caps,
-counts: `Faces.bold`), `AlegreyaSC-Bold.ttf` twice: as coverage (`Faces.title`: the 12-unit label
+`AlegreyaSans-Medium.ttf` (body: `Faces.body`, the theme's font; `Faces.figures`, the same face
+with OpenType `lnum` and `tnum`, for the clock), `AlegreyaSans-Bold.ttf` (counts: `Faces.bold`; key
+caps: `Faces.keys`, with `lnum`, since Alegreya's default figures are old-style and sit low on a cap:
+`ui_fonts::make_font_with`), `AlegreyaSC-Bold.ttf` twice: as coverage (`Faces.title`: the 12-unit label
 caps "QUEST" and "QUEST COMPLETE", sharpest that small) and as a distance field
 (`Faces.field`, `ui_fonts::add_sdf_face_file`, 64-pixel fields: every title). Body text is coverage
 (sharpest at small sizes). Effects (`TextStyle.effect`), only on field text: the soft shadow

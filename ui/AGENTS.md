@@ -138,7 +138,7 @@ program takes about 0.1 s.
 kotor/tools/ctxc test ui/tests/draw                    # stage 0: draw list, recorder, formatting, the unit conversions
 kotor/tools/ctxc test ui/tests/text                    # stage 1: fonts, measuring, wrapping, caret
 kotor/tools/ctxc test ui/tests/stage                   # stage 2: instances, atlas, batching; writes ui/out/stage-atlas.png
-kotor/tools/ctxc test ui/tests/fonts                   # stage 4: FreeType and HarfBuzz; UI_FONT, UI_CJK_FONT name the faces
+kotor/tools/ctxc test ui/tests/fonts                   # stage 4: FreeType and HarfBuzz; UI_FONT, UI_CJK_FONT, UI_OLDSTYLE_FONT name the faces
 kotor/tools/ctxc test ui/tests/layout                  # stages 5 and 6: the Ui, ids, the tree, layout, emit, the pixel properties
 kotor/tools/ctxc test ui/tests/input                   # stage 7: input, interaction, focus, state, nodes, the driver
 kotor/tools/ctxc test ui/tests/layers                  # stage 8: overlays, windows, modals, popups, tooltips, scroll regions
@@ -152,7 +152,7 @@ kotor/tools/ctxc test ui/tests/widgets --list          # the tests, FILE:LINE: N
 kotor/tools/ctxc test ui/tests/draw -- --update-goldens   # rewrite the goldens after an intended change (any package; everything after `--` is the tests')
 kotor/tools/ctxc test ui/tests/widgets slider -- --update-goldens   # the goldens of the tests that match, only
 kotor/tools/ctxc test ui/tests/fonts --no-skips        # exit 1 if a test was skipped (a machine that must lack nothing)
-UI_FONT=C:/no/such.ttf kotor/tools/ctxc test ui/tests/fonts   # every test skipped, each with its reason: `17 run, 0 passed, 0 failed, 17 skipped`
+UI_FONT=C:/no/such.ttf UI_OLDSTYLE_FONT=C:/no/such.ttf kotor/tools/ctxc test ui/tests/fonts   # every test but the tags' skipped, each with its reason: `27 run, 1 passed, 0 failed, 26 skipped`
 kotor/tools/ctxc check ui/tests/widgets                # the front end alone: every error of the package, nothing built (about 3 s)
 kotor/tools/ctxc run ui/samples/demo_gl                # the gallery in a window
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Windows --theme light --scale 1.5 --shot ui/out/windows.png
@@ -200,6 +200,12 @@ outline and a glow: `TextStyle.effect` (logical units), `ui::paint_text_effect` 
 `ui::draw::add_text_effect` (pixels) take a `ui::TextEffect`, which may change every frame. The design
 and its limits are PLAN.md section 2.7, "Distance fields"; the gallery's Titles page shows it.
 
+A font may carry OpenType features: `ui_fonts::make_font_with{ &lib, &ui, face, features }` (or
+`describe_face_with` for a draw list) with `ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "lnum" }, .. }`
+(`value` 1 on, 0 off; at most `MAX_FEATURES`), for lining (`lnum`) or tabular (`tnum`) figures and
+the like. It is a style of the face, a handle of its own: its runs are cached apart from the face's,
+its sized variants and glyphs are the face's. A feature the face lacks changes nothing.
+
 **Tests.** A test is a `#test` fn (ctxlang spec section 20) in a package under `ui/tests/<name>/`,
 run by `ctxc test`, each in a process of its own. The runner prints one line a failure, at the
 check, with both sides of a comparison (`ui/tests/draw/main.ctx:105: fail: counts_what_does_not_fit:
@@ -237,7 +243,8 @@ Writing one:
   lines need is `@require(&t, c)`, which ends the test.
 - A test that needs what a machine may lack (a font, an OpenGL window) skips itself with
   `test::skip{ &t, why }` once it finds it missing, from whatever fn finds out: `ui_check::get_latin_font`
-  and `get_cjk_font` (the fonts' paths, found by `UI_FONT`, `UI_CJK_FONT`, else the platform's) and
+  and `get_cjk_font`, `get_oldstyle_font` (the fonts' paths, found by `UI_FONT`, `UI_CJK_FONT`,
+  `UI_OLDSTYLE_FONT`, else the platform's) and
   `skip_without_gl_window` in `ui/tests/shots` do. The runner prints `FILE:LINE: skip: NAME: WHY` and
   counts it as skipped, and the test ends there, so a `return` follows `skip` where a path must end.
   A test that must not run at all is `#test{ skip = "why" }`. The font paths stay environment
@@ -353,7 +360,9 @@ ui/
   fonts/      namespace ui_fonts   outline fonts: FreeType rasterises, HarfBuzz shapes; the TextProvider.
                                    A face comes from a file (add_face_file: HarfBuzz maps it, the program never
                                    holds its bytes) or from bytes a program holds (add_face: copied); a
-                                   distance-field face from add_sdf_face_file or add_sdf_face (SdfOpts)
+                                   distance-field face from add_sdf_face_file or add_sdf_face (SdfOpts);
+                                   a font with OpenType features from make_font_with, describe_face_with
+                                   (Feature, make_tag: a style of the face, its runs cached apart)
   shaders/    (GLSL)               ZGF's four shader pairs; canvas_glyph has a distance-field branch, each part
                                    of it marked `distance field (ui)`
   gl/         namespace ui_gl      the OpenGL 4.1 backend
@@ -383,7 +392,8 @@ ui/
                                    (Box.transform: goldens golden/tween-*, identity bytes, touching edges,
                                    hits, tint, the extremes)
   tests/fonts/, tests/shots/       their tests skip themselves (`test::skip`) when the machine lacks a font or an OpenGL window;
-                                   each has an sdf.ctx for distance-field faces (shots writes ui/out/sdf-gl.png)
+                                   each has an sdf.ctx for distance-field faces (shots writes ui/out/sdf-gl.png);
+                                   fonts/features.ctx: OpenType features (lnum, tnum, the cache kept apart)
   tests/stage/sdf.ctx              distance-field staging through a fake provider: goldens field-1x, field-1.5x
   tests/widgets/                   main.ctx (make_ui, make_driver, make_dump, write_frame, write_nodes, count_text)
                                    and a file of tests a stage: basic.ctx (9), field.ctx (10), windows.ctx (11), data.ctx
