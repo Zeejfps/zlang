@@ -1,0 +1,20 @@
+// A settled shot doesn't depend on how the camera got there (view_stream.sh, "settled after a
+// teleport"): Redbrook's ground straight after a teleport from the outpost, the same pose after
+// walking in from 52 m west, and (the control) the picture shown one frame after a teleport.
+step 30
+teleport 5 5 112 112 ground
+look 225 -30
+step 2
+shot engine/slice/out/view1/redbrook/teleported.png
+teleport 0 0 40 30 ground
+step 2
+teleport 5 5 112 112 ground
+look 225 -30
+step 1
+shot_now engine/slice/out/view1/redbrook/unwaited.png
+teleport 5 5 60 112 ground
+goto_pos 5 5 112 112 0.5 3000
+teleport 5 5 112 112 ground
+look 225 -30
+step 2
+shot engine/slice/out/view1/redbrook/walked.png

@@ -4,6 +4,7 @@
 // the GPU memory curve; the frame times are the run's own line (run.ctx).
 step 30
 memory mark
+stream mark
 hold shift
 goto_pos 0 0 57.5 32 2 3000
 goto_pos 0 0 74 44 2 3000
@@ -49,3 +50,4 @@ release shift
 speed 1
 goto_pos 0 0 40.6 33.0 0.5 2000
 step 120
+stream

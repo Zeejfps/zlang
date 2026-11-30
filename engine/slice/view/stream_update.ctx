@@ -136,12 +136,15 @@ namespace view {
         }
         for n at i in vs.nodes { if n.node.level >= KEPT_LEVEL { want_node[i] = true } }
         let sel = vs.selection
-        // The drawn nodes and their ancestors (what draws there while a node comes back).
+        // The drawn nodes and their ancestors (what draws there while a node comes back); near
+        // the budget (KEPT_HEADROOM), the drawn nodes alone: ancestors below the kept levels
+        // become cache, evicted first.
+        let tight = stream::count_held_bytes{ m = vs.manager } + KEPT_HEADROOM > vs.config.budget
         for node in vs.drawn[..@min(@as(usize, sel.drawn), vs.drawn.len)] {
             let mut up = node
             while true {
                 want_node[render::find_node_index{ tree = vs.tree, node = up }] = true
-                if up.level + 1 >= vs.tree.levels { break }
+                if tight or up.level + 1 >= vs.tree.levels { break }
                 up = render::TerrainNode{ level = up.level + 1, x = up.x / 2, y = up.y / 2 }
             }
         }
@@ -220,6 +223,7 @@ namespace view {
             let c = vs.cells[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))]
             if c.near_mesh is some{ value = m } { bytes = bytes + render::find_mesh_bytes{ r, id = m } }
             if c.near_texture is some{ value = t } { bytes = bytes + render::find_texture_bytes{ r, id = t } }
+            if c.near_mesh != null { vs.stats.near_bytes_most = @max(vs.stats.near_bytes_most, bytes) }
         }
         stream::confirm_resident{ m = &vs.manager, id = n.heights, resident_bytes = bytes, keep_bytes = keep }
         if not keep { vs.nodes[ni].heights_bytes = slice::empty(u8){} }
@@ -421,6 +425,8 @@ namespace view {
             vs.cells[ci].near_job = false
             let built = job.built ifnull { return }
             if not is_near_kept{ vs, ci } { return }
+            // Room first: a new near cell over the budget frees the cells kept past the ring.
+            if stream::count_held_bytes{ m = vs.manager } + vs.stats.near_bytes_most > vs.config.budget { try free_kept_near_cells{ &vs, &r } }
             job.built = null
             let side = terrain::find_index_map_side{}
             let levels: [1][]u8 = [job.index_map]
@@ -473,9 +479,23 @@ namespace view {
         return @max(ox, oy) <= side * @as(f32, NEAR_RING) + NEAR_MARGIN
     }
 
+    // Over the budget, cells kept past the near ring (not drawn) go first: the 3 x 3 near cells
+    // and the far nodes held fit the budget, a kept cell or two more don't (a near cell is about
+    // 17 MB of mesh, map and tiles).
     fn free_far_near_cells { mut vs: ViewStream, mut r: render::Renderer } -> ! {
         for i in 0..vs.cells.len {
             if vs.cells[i].near_mesh != null and not is_near_kept{ vs, ci = @as(u32, i) } { try free_near_cell{ &vs, &r, ci = @as(u32, i) } }
+        }
+        if stream::count_held_bytes{ m = vs.manager } + KEPT_HEADROOM > vs.config.budget { try free_kept_near_cells{ &vs, &r } }
+    }
+
+    // Room left for a frame's uploads growing past their file bytes (node meshes, far colours)
+    // when everything resident is held: kept cells go before it runs out.
+    const KEPT_HEADROOM: u64 = 16777216
+
+    fn free_kept_near_cells { mut vs: ViewStream, mut r: render::Renderer } -> ! {
+        for i in 0..vs.cells.len {
+            if vs.cells[i].near_mesh != null and find_ring{ vs, ci = @as(u32, i) } > NEAR_RING { try free_near_cell{ &vs, &r, ci = @as(u32, i) } }
         }
     }
 
@@ -522,6 +542,7 @@ namespace view {
             if c.group != null and c.group_lod == lod and c.statics_key == key { continue }
             list::clear{ list = &vs.group_items }
             for p in c.scatter {
+                if not vs.config.scatter { break }
                 if lod >= 4 and ((libm::f32_to_bits{ x = p.instance.yaw } >> 9) & 1) != 0 { continue }
                 let def = game::find_entity_def{ defs = world.defs, id = p.def } ifnull { continue }
                 let dm = find_def_mesh{ assets, mesh_def = def.mesh } ifnull { continue }
@@ -780,5 +801,43 @@ namespace view {
         list::free{ list = &vs.group_items }
         utf8::free{ b = &vs.trace }
         alloc::free(ViewStream, heap::Heap){ realloc = heap::alloc, heap, p = vs }
+    }
+
+    // Cracks in a shot of the albedo view without the HUD (view_stream.sh's shots line): background
+    // pixels (the top row's middle colour, the sky) with terrain within CRACK_REACH pixels both
+    // above and below. A heightfield seen without roll fills each column from the bottom up to its
+    // silhouette, so sky with ground above it is a crack between nodes or a hole (render_demo's far
+    // check, the same rule).
+    const CRACK_REACH: i32 = 3
+    fn count_cracks { px: render::Pixels } -> u32 {
+        let w = @as(i32, px.width)
+        let ht = @as(i32, px.height)
+        let k = @as(usize, px.width / 2) * 4
+        let bg: [3]u8 = [px.rgba[k], px.rgba[k + 1], px.rgba[k + 2]]
+        let mut n: u32 = 0
+        for y in 0..ht {
+            for x in 0..w {
+                if not is_sky{ px, x, y, bg } { continue }
+                let mut up = false
+                let mut down = false
+                for d in 1..CRACK_REACH + 1 {
+                    if y - d >= 0 and not is_sky{ px, x, y = y - d, bg } { up = true }
+                    if y + d < ht and not is_sky{ px, x, y = y + d, bg } { down = true }
+                }
+                if up and down { n = n + 1 }
+            }
+        }
+        return n
+    }
+
+    // Within 4 levels of the background in every channel (the tonemap dithers).
+    fn is_sky { px: render::Pixels, x: i32, y: i32, bg: [3]u8 } -> bool {
+        let k = @as(usize, (y * @as(i32, px.width) + x) * 4)
+        for c in 0..3 {
+            let a = @as(i32, px.rgba[k + c])
+            let b = @as(i32, bg[c])
+            if a - b > 4 or b - a > 4 { return false }
+        }
+        return true
     }
 }

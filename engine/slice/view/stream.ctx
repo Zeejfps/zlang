@@ -46,6 +46,7 @@ namespace view {
         trace: bool = false,
         near: bool = true,                         // --view-near off: far nodes everywhere (the near/far colour check)
         skirts: bool = true,                       // --view-skirts off: the crack check's control
+        scatter: bool = true,                      // --view-scatter off: no scatter (the crack check: trees against the sky aren't cracks)
         node_stride: u32 = 4,                      // --view-node-stride N: the pop check's control (errors stay measured at 4)
     }
 
@@ -119,6 +120,7 @@ namespace view {
         coarse_frames: u64 = 0,                    // frames where a near cell or a wanted node wasn't ready (a coarser level drew)
         hole_frames: u64 = 0,                      // frames where no node at all covered a place (never: the coarse levels)
         over_budget: u64 = 0,
+        near_bytes_most: u64 = 0,                  // the largest near cell's bytes (mesh, map, tiles): room made before one is added
         failed: u64 = 0,
         evictions: u64 = 0,
         loads: u64 = 0,

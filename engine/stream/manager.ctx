@@ -230,6 +230,15 @@ namespace stream {
         if a.state != State::loaded and a.state != State::resident { return }
         let mut now = resident_bytes
         if keep_bytes { now = now + @as(u64, a.bytes.len) } else { free_bytes{ &m, a } }
+        // Growth past what was accounted (a GPU mesh larger than its file) makes room first, as a
+        // read does: resident bytes stay within the budget unless everything held needs more.
+        // The asset itself is no victim (pinned while room is made).
+        if now > a.accounted {
+            let pinned = a.pinned
+            a.pinned = true
+            _ = make_room{ &m, need = now - a.accounted, limit = 0xFFFFFFFFFFFFFFFF }
+            a.pinned = pinned
+        }
         m.resident = m.resident - a.accounted + now
         a.accounted = now
         a.state = State::resident
@@ -412,6 +421,7 @@ namespace stream {
         let flying = @as(u32, list::items{ list = m.reading }.len)
         let room = if flying >= m.config.in_flight_most { 0 } else { m.config.in_flight_most - flying }
         let most = @min(@min(m.config.issue_count, room), if c.len > 0 { count_free{ &reader } } else { 0 })
+        let mut held: i64 = -1                 // bytes accounted to held assets, counted when first needed
         let mut i = c.len
         while i > 0 {
             i = i - 1
@@ -426,12 +436,27 @@ namespace stream {
                 bar.distance = a.distance + m.config.prefetch_margin
                 if not make_room{ &m, need = n, limit = value_to_keep{ a = bar, update = m.update } } { continue }
             }
+            // Render data held with no room: when what is held fits the budget with it, the room
+            // comes (released assets still in flight or awaiting their evict event); it waits for
+            // it, and the owner draws the coarser level meanwhile. Only a held set over the budget
+            // reads anyway (start_read reports it). Simulation data never waits here.
+            if hard and a.class == Class::render and m.config.evict and m.resident + n > m.config.budget and not make_room{ &m, need = n, limit = 0xFFFFFFFFFFFFFFFF } {
+                if held < 0 { held = @as(i64, count_held_bytes{ m }) }
+                if @as(u64, held) + n <= m.config.budget { continue }
+            }
             if not try start_read{ &m, &reader, index = c[i].index, hard, urgent = false } { break }
             bytes = bytes + n
             count = count + 1
         }
         m.stats.issued_last = bytes
         m.stats.issued_most = @max(m.stats.issued_most, bytes)
+    }
+
+    // Bytes accounted to assets the owner holds (referenced or pinned).
+    fn count_held_bytes { m: Manager } -> u64 {
+        let mut n: u64 = 0
+        for &a in list::items{ list = m.assets } { if a.refs > 0 or a.pinned { n = n + a.accounted } }
+        return n
     }
 
     // Allocates the asset's buffer and starts its read, making room first. A held asset with no
@@ -493,12 +518,17 @@ namespace stream {
             sort_candidates{ items = list::items{ list = m.victims } }
         }
         let v = list::items{ list = m.victims }
-        // All or nothing: evicting part of what is needed would free room some other read takes,
-        // and the next update would evict again (a wish evicting a wish, every other update).
+        // All or nothing for a wish: evicting part of what is needed would free room some other
+        // read takes, and the next update would evict again (a wish evicting a wish, every other
+        // update). Held data (no limit) takes all there is: with too little, the cache still
+        // empties, or resident bytes would grow past the budget without bound.
         let mut free: u64 = 0
         let mut k = m.victims_head
         while m.resident - free + need > m.config.budget {
-            if k >= v.len or v[k].value >= limit { return false }
+            if k >= v.len or v[k].value >= limit {
+                if limit != 0xFFFFFFFFFFFFFFFF { return false }
+                break
+            }
             let a = list::at{ list = m.assets, i = @as(usize, v[k].index) }
             if evictable{ a = a.* } { free = free + a.accounted }
             k = k + 1

@@ -280,7 +280,7 @@ namespace view {
         let uvs = try terrain::build_cell_uvs(heap::Heap){ realloc = heap::alloc, heap = &h }
         defer _ = alloc::resize(math::Vec2, heap::Heap){ realloc = heap::alloc, heap = &h, mem = uvs, count = 0 }
         let sections: [1]render::MeshSection = [render::MeshSection{ first_index = 0, index_count = @as(u32, mesh.indices.len), material = render::DEFAULT_MATERIAL }]
-        job.built = try render::build_mesh{ heap = &h, mesh = render::MeshData{ vertices = mesh.vertices, indices = mesh.indices, uvs, sections = sections[..] } }
+        job.built = try render::build_mesh{ heap = &h, mesh = render::MeshData{ vertices = mesh.vertices, indices = mesh.indices, uvs, sections = sections[..], .. } }
         job.index_map = try build_view_index_map{ &h, terrain, blends = job.blends[..job.field_count], cx = job.cx, cy = job.cy }
     }
 

@@ -6,16 +6,16 @@ step 30
 teleport -1 -1 80 58 ground
 look 128 2
 step 2
-shot engine/slice/out/view_stream/tomb/seen.png
+shot engine/slice/out/view1/tomb/seen.png
 load engine/slice/tests/world/view_stream_tombstone.delta
 teleport -1 -1 80 58 ground
 look 128 2
 step 2
-shot engine/slice/out/view_stream/tomb/destroyed.png
+shot engine/slice/out/view1/tomb/destroyed.png
 teleport 6 6 64 64 ground
 step 2
-shot engine/slice/out/view_stream/tomb/far.png
+shot engine/slice/out/view1/tomb/far.png
 teleport -1 -1 80 58 ground
 look 128 2
 step 2
-shot engine/slice/out/view_stream/tomb/back.png
+shot engine/slice/out/view1/tomb/back.png

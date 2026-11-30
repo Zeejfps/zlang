@@ -8,39 +8,39 @@ step 30
 teleport 0 0 40 30 ground
 look 29 3
 step 2
-shot engine/slice/out/view_stream/shots/01_outpost_pass.png
+shot engine/slice/out/view1/shots/01_outpost_pass.png
 
 // ---- from the pass: out over the country to the mountain ring, and back to the peak
 teleport 1 0 2 78 ground
 look 15 1
 step 2
-shot engine/slice/out/view_stream/shots/02_pass_country.png
+shot engine/slice/out/view1/shots/02_pass_country.png
 look 144 4
 step 2
-shot engine/slice/out/view_stream/shots/03_pass_peak.png
+shot engine/slice/out/view1/shots/03_pass_peak.png
 
 // ---- on the road: the waystone, the crossroads, the watchtower hill
 teleport 1 0 102 78 ground
 look 43 0
 step 2
-shot engine/slice/out/view_stream/shots/04_waystone.png
+shot engine/slice/out/view1/shots/04_waystone.png
 teleport 3 2 36 2 ground
 look 54 0
 step 2
-shot engine/slice/out/view_stream/shots/05_crossroads.png
+shot engine/slice/out/view1/shots/05_crossroads.png
 teleport 4 3 76 108 ground
 look 58 -3
 step 2
-shot engine/slice/out/view_stream/shots/06_watchtower.png
+shot engine/slice/out/view1/shots/06_watchtower.png
 
 // ---- Redbrook's pad, looking back down the road
 teleport 5 5 112 112 ground
 look 225 -2
 step 2
-shot engine/slice/out/view_stream/shots/07_redbrook.png
+shot engine/slice/out/view1/shots/07_redbrook.png
 
 // ---- from high ground (the watchtower's hill) back toward the valley
 teleport 4 3 76 108 ground
 look 220 -4
 step 2
-shot engine/slice/out/view_stream/shots/08_high_back.png
+shot engine/slice/out/view1/shots/08_high_back.png
