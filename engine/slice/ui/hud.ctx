@@ -40,7 +40,8 @@ namespace gui {
     const QUEST_TITLE: f32 = 21.0
     const PLACE: f32 = 19.0                 // the location
     const LABEL: f32 = 12.0                 // "QUEST"
-    const SHADOW: f32 = 1.0                 // the twice-drawn shadow's offset
+    const SHADOW: f32 = 1.0                 // a shadow's offset (down; the twice-drawn one also right)
+    const SHADOW_BLUR: f32 = 0.9            // the soft shadow's blur
     const QUEST_WIDTH: f32 = 300.0
     const DIALOGUE_WIDTH: f32 = 860.0       // at most; less on a narrow screen
     const INVENTORY_WIDTH: f32 = 300.0
@@ -68,6 +69,7 @@ namespace gui {
     const TITLE_INK: ui::Color = ui::Color{ r = 246, g = 200, b = 120, a = 255 }   // #F6C878
     const KEY_INK: ui::Color = ui::Color{ r = 43, g = 29, b = 18, a = 255 }        // #2B1D12, a key cap's letters
     const CHOICE_TEXT: ui::Color = ui::Color{ r = 226, g = 218, b = 203, a = 255 } // a choice not under the pointer
+    const SHADOW_INK: ui::Color = ui::Color{ r = 11, g = 8, b = 6, a = 255 }       // #0B0806
     const SHADE: ui::Color = ui::Color{ r = 11, g = 8, b = 6, a = 217 }            // #0B0806 at 85 %: the twice-drawn shadow
     const WHITE: ui::Color = ui::Color{ r = 255, g = 255, b = 255, a = 255 }
 
@@ -132,10 +134,16 @@ namespace gui {
         } }
     }
 
-    // A title's style: the title face at `size` in `color`, with a soft shadow `shadow` strong (0:
-    // none; STYLE.md, Effects).
+    // A title's style: the title face as a distance field at `size` in `color`, with a soft shadow
+    // `shadow` strong (0: none; STYLE.md, Effects: #0B0806, a unit down, blurred 0.9 units).
     fn make_title_style { faces: Faces, size: f32, color: ui::Color, shadow: f32 } -> ui::TextStyle {
-        return ui::TextStyle{ font = faces.title, size, color, .. }
+        if shadow <= 0.0 { return ui::TextStyle{ font = faces.field, size, color, .. } }
+        return ui::TextStyle{ font = faces.field, size, color, effect = make_shadow{ strength = shadow }, .. }
+    }
+
+    // STYLE.md's soft shadow, `strength` its opacity: a glow of the shadow's colour moved down.
+    fn make_shadow { strength: f32 } -> ui::TextEffect {
+        return ui::TextEffect{ glow = SHADOW_BLUR, glow_color = fade{ c = SHADOW_INK, k = strength }, glow_y = SHADOW, .. }
     }
 
     // A divider (`divider`, a 3-slice at its own height) across a column, DIVIDER_OUT past the text
@@ -191,7 +199,7 @@ namespace gui {
         if location.len > 0 {
             let id = ui::make_id{ ui, name = "location" }
             let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ .. } }
-            add_world_text{ &ui, text = location, style = make_title_style{ faces, size = PLACE, color = TITLE_INK, shadow = 1.0 } }
+            ui::add_text{ &ui, text = location, style = make_title_style{ faces, size = PLACE, color = TITLE_INK, shadow = 1.0 }, box = ui::Box{ .. } }
             ui::end{ &ui, scope = row }
             ui::describe_text{ &ui, id, role = ui::Role::label, label = "location", value = 0.0, flags = 0, text = location }
         }
