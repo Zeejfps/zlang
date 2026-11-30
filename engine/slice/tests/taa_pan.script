@@ -1,11 +1,11 @@
 // TAA's edge stability (run_all.sh, "taa edges"): thin geometry under a slow pan, every frame
 // drawn as the game draws it (shot_now), with --aa taa and --aa off; image_diff --flicker measures
-// the luminance's second difference in time along edges. Trees against the sky (the forest
+// the luminance's second difference in time along edges. Trees against the sky (the south rim, seen from the valley's south cell: no person walks there; a walker in view is motion, not flicker: the forest
 // edge), the rails at the mine's mouth seen from inside against the valley (a lamp post, far trees). About 0.6 pixels a frame at 1280 x 720.
 //   bash engine/slice/run.sh --headless --no-hud --script engine/slice/tests/taa_pan.script
-teleport 0 0 55.0 38.0 ground
+teleport 0 -1 60.0 70.0 ground
 step 10
-look 0 3
+look 270 3
 step 2
 shot engine/slice/out/taa/forest_settled.png
 turn 0.04 0

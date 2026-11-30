@@ -8,50 +8,62 @@ Entry form: **Area** · what happened · fix or workaround (where it lives) · s
 
 Most important first, over the whole log.
 
-1. **255, 243**: the cabin was built without the Interior volume PLAN requires and nothing checked (no content rule, no leak check); GI leaked outdoor light and fog in, and fast turns flashed tinted probe tiles, found by a person play-testing, not by a test.
-2. **31**: seams between Box3D height fields: three tries failed; fixed only by patching Box3D.
-3. **30**: Box3D height fields are Y up; the rotated field made rays miss 127 in 200 and the character flicker between grounded and airborne.
-4. **195**: `smoothness` failed in the suite on every run since e7061e2e: Windows paces a fully covered window at its 15.6 ms timer tick, and later windows opened behind another app's maximized window. Scripted windowed runs now stay on top.
-5. **228, 243, 261, 260**: temporal passes were tested only on settled shots (move, stop, compare); none looked at a frame mid-turn. `shot_now` and the cabin-turn line test frames in motion; anything that accumulates needs a settle rule and a motion test.
-6. **272 (192, 218, 239, 247, 249, 250), 283, 290**: parallel renderer agents share one exe, one `run_all.sh`, one SPIR-V directory and seam files: locked exes, broken builds for an hour, the other's shaders and GPU load in measurements. `SLICE_EXE` and `SLICE_LOGS` now give each its own exe and logs; the checkout, the index, the content and the shot folders are still shared: another session's commit changed the cabin under a pixel-identity check, and another agent's staged renames sat in the index at commit time. Wants worktrees.
-7. **139, 265**: atomic-append order made results differ between runs: coplanar depth ties (0.2 % of pixels; a 10-bit meshlet key fixed it) and radiance-cache insertions racing (bimodal shots once TAA jittered; worked around, not found). PIPELINE.md named no tie-break for either.
-8. **185, 222, 271**: the rock set's occlusion was all zero and every test passed (0 is in range); it darkened the colour the slice was tuned with. The data tests pinned counts and weren't even run. Tests must check properties, not ranges or sizes.
-9. **8**: no reflection: every component is listed in six places; a missed line silently drops it from saves. Fixed: a component is one struct and one attribute, the rest is generated (291–304).
-10. **38, 39, 82**: Vulkan typed by hand with no validation layers: wrong enum values, `s_type`s and hazards are silent.
-11. **199, 256, 223–226**: PLAN's one-sentence rules left the most open: the viewmodel (warp, lighting, shadows, motion vectors), portals (where they live, shape, open vs closed, state or definition), GI (clipmap sizes, cache contents, screen probes' prior, what a point at an opening uses).
-12. **40, 89**: frame pacing slipped for whole runs (fence-braked CPU), and after a stall wall deltas read near zero; present-wait and `render::pace_delta` fix the first, render reporting vblanks per present would fix the second.
-13. **88**: mouse look sampled on wall time while positions move on the game clock: 223 of 719 frames judder. DESIGN.md's Frame loop doesn't name the look's clock.
-14. **177**: a TLAS refit over rows that changed BLAS gave other shadows (up to 97 % of pixels) with no validation message.
-15. **248**: slangc's `int2 % int` gave unsigned remainders for negative components, silently; found only by a seam statistic.
-16. **237, 192**: a panic with the validation layer on left `slice_gi.exe` unkillable, holding the exe; the linker can't replace a running exe.
-17. **264**: jittered point-light shadow rays: no light size on the seam, and cm-scale occluders' penumbrae smeared under TAA; excluded after two attempts.
-18. **29, 113, 141, 150, 172, 193, 201, 238, 262, 275**: heredoc and sed edits broke on apostrophes, `\n` and mixed CRLF/LF in nearly every agent's step.
-19. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
-20. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
-21. **27, 96**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
-22. **21**: std lists panic on a size-0 type, the natural form of a tag component.
+1. **424, 428, 413, 378, 456 (139, 265 again)**: once the world streamed, settled shots stopped being pixel-identical from run to run. One cause was a write-after-write race in the renderer's upload pass that only synchronization validation could see (plain validation was clean); a residual of up to 19 levels on 0.27 % of pixels is still not found. Tables a shader reads must be ordered by content, never by arrival, and tests need sync validation.
+2. **452, 390, 394**: "wire streaming into the view" was one brief; three agents ran out of context on it (one resumed with a full context died without a report). Narrow briefs with one proof file and a written hand-over fixed it, two hours late.
+3. **453 (272 again), 355, 359, 377, 435, 447, 454, 458**: every agent built in one checkout: half-edited files broke others' builds, content changed between the two halves of a comparison, a shader rebuild killed running games (two hung unkillable), an agent killed others' runs by image name, and windowed timings were measured under three other programs' GPU load. Wants a worktree and a derived cache per agent, and a lock for timed runs.
+4. **448, 392, 450**: the last streaming hitches were not streaming: one `vkAllocateMemory` per texture stalled a frame for 20 to 34 ms, and a big mesh was placed on the frame thread. The view's trace had to name each frame's slowest renderer call before anyone found them.
+5. **315, 340, 314, 364, 336**: tasks in ctxlang: a task handle can't live in the struct it serves, a capability reached through a struct lends the whole struct, a task per array element lends the whole array, and a builder thread's queue scanned inline never saw new jobs (suspected codegen). Every package with a worker hit one of them.
+6. **320**: PLAN's "async reads: IoRing" measured wrong for buffered files: IoRing's submit blocks 9 to 11 ms when the file is cached. A worker thread behind the seam took its place.
+7. **388, 323, 436**: the residency manager's first walks thrashed (14 035 loads for 1.5 km), then overshot its budget (a built asset grew after it was admitted; nothing was evictable under a small budget). Found only by measured walks with controls, not by unit tests.
+8. **461, 445, 446**: open at the end: two 22.8 ms frames on the windowed tour that no measured part of the frame accounts for, and one agent's report of silent start-up crashes that did not reproduce in 30 headless starts.
+9. **391, 343, 309**: the far terrain's colour was baked from a look-dev table, not from the textures the near ground uses, so near and far disagreed (11 levels mean) until an agent compared them side by side.
+10. **459, 393**: tests written for a still world met a living one: walkers crossed a TAA flicker test's view and a pop test's shot. Still-scene tests need a way to hold the actors.
+11. **308, 324, 327, 335, 366, 370, 397, 398, 404, 407, 411, 417, 430 (18 again)**: heredoc and sed edits broke on apostrophes, backslashes and `\n` in nearly every agent's work, thirteen more times; one emptied FRICTION.md mid-write.
+12. **371, 372, 403**: Box3D's sleep state is hidden state (loads and promotions disagreed with the run that went on until rest became data), its height-field triangles are not the terrain's bilinear surface, and a resting body's velocity is a signed zero.
+13. **255, 243**: the cabin was built without the Interior volume PLAN requires and nothing checked (no content rule, no leak check); GI leaked outdoor light and fog in, and fast turns flashed tinted probe tiles, found by a person play-testing, not by a test.
+14. **31**: seams between Box3D height fields: three tries failed; fixed only by patching Box3D.
+15. **30**: Box3D height fields are Y up; the rotated field made rays miss 127 in 200 and the character flicker between grounded and airborne.
+16. **195**: `smoothness` failed in the suite on every run since e7061e2e: Windows paces a fully covered window at its 15.6 ms timer tick, and later windows opened behind another app's maximized window. Scripted windowed runs now stay on top.
+17. **228, 243, 261, 260**: temporal passes were tested only on settled shots (move, stop, compare); none looked at a frame mid-turn. `shot_now` and the cabin-turn line test frames in motion; anything that accumulates needs a settle rule and a motion test.
+18. **272 (192, 218, 239, 247, 249, 250), 283, 290**: parallel renderer agents share one exe, one `run_all.sh`, one SPIR-V directory and seam files: locked exes, broken builds for an hour, the other's shaders and GPU load in measurements. `SLICE_EXE` and `SLICE_LOGS` now give each its own exe and logs; the checkout, the index, the content and the shot folders are still shared: another session's commit changed the cabin under a pixel-identity check, and another agent's staged renames sat in the index at commit time. Wants worktrees.
+19. **139, 265**: atomic-append order made results differ between runs: coplanar depth ties (0.2 % of pixels; a 10-bit meshlet key fixed it) and radiance-cache insertions racing (bimodal shots once TAA jittered; worked around, not found). PIPELINE.md named no tie-break for either.
+20. **185, 222, 271**: the rock set's occlusion was all zero and every test passed (0 is in range); it darkened the colour the slice was tuned with. The data tests pinned counts and weren't even run. Tests must check properties, not ranges or sizes.
+21. **8**: no reflection: every component is listed in six places; a missed line silently drops it from saves. Fixed: a component is one struct and one attribute, the rest is generated (291–304).
+22. **38, 39, 82**: Vulkan typed by hand with no validation layers: wrong enum values, `s_type`s and hazards are silent.
+23. **199, 256, 223–226**: PLAN's one-sentence rules left the most open: the viewmodel (warp, lighting, shadows, motion vectors), portals (where they live, shape, open vs closed, state or definition), GI (clipmap sizes, cache contents, screen probes' prior, what a point at an opening uses).
+24. **40, 89**: frame pacing slipped for whole runs (fence-braked CPU), and after a stall wall deltas read near zero; present-wait and `render::pace_delta` fix the first, render reporting vblanks per present would fix the second.
+25. **88**: mouse look sampled on wall time while positions move on the game clock: 223 of 719 frames judder. DESIGN.md's Frame loop doesn't name the look's clock.
+26. **177**: a TLAS refit over rows that changed BLAS gave other shadows (up to 97 % of pixels) with no validation message.
+27. **248**: slangc's `int2 % int` gave unsigned remainders for negative components, silently; found only by a seam statistic.
+28. **237, 192**: a panic with the validation layer on left `slice_gi.exe` unkillable, holding the exe; the linker can't replace a running exe.
+29. **264**: jittered point-light shadow rays: no light size on the seam, and cm-scale occluders' penumbrae smeared under TAA; excluded after two attempts.
+30. **29, 113, 141, 150, 172, 193, 201, 238, 262, 275**: heredoc and sed edits broke on apostrophes, `\n` and mixed CRLF/LF in nearly every agent's step.
+31. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
+32. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
+33. **27, 96**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
+34. **21**: std lists panic on a size-0 type, the natural form of a tag component.
 
 ## By area
 
 | Area | Count | Entries |
 |---|---|---|
-| ctxlang | 38 | 4–20, 83, 84, 94, 97–100, 108, 109, 114, 116, 118, 131, 132, 157, 158, 161, 236, 246, 298, 299 |
-| std | 13 | 21–26, 85, 107, 162, 163, 292, 293, 300 |
-| toolchain | 38 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135, 140, 141, 150, 164, 172, 184, 192, 193, 195, 201, 202, 218, 221, 237, 238, 262, 275, 276, 285, 289, 291, 294, 297, 301, 305 |
-| Box3D | 10 | 30–37, 86, 90 |
-| Vulkan | 17 | 38–40, 81, 82, 89, 120, 121, 138, 173, 178, 179, 197, 198, 209, 219, 286 |
+| ctxlang | 58 | 4–20, 83, 84, 94, 97–100, 108, 109, 114, 116, 118, 131, 132, 157, 158, 161, 236, 246, 298, 299, 307, 314–318, 333, 336–338, 340, 345, 356, 363–365, 406, 409, 419, 449 |
+| std | 15 | 21–26, 85, 107, 162, 163, 292, 293, 300, 321, 322 |
+| toolchain | 71 | 1, 2, 3, 27–29, 92, 95, 96, 113, 115, 134, 135, 140, 141, 150, 164, 172, 184, 192, 193, 195, 201, 202, 218, 221, 237, 238, 262, 275, 276, 285, 289, 291, 294, 297, 301, 305, 308, 319, 324, 327, 335, 353, 355, 359, 362, 366, 370, 377, 394–398, 404, 407, 411, 416, 417, 421, 429, 430, 435, 440, 447, 453–455, 457, 458 |
+| Box3D | 12 | 30–37, 86, 90, 371, 372 |
+| Vulkan | 20 | 38–40, 81, 82, 89, 120, 121, 138, 173, 178, 179, 197, 198, 209, 219, 286, 328, 424, 448 |
 | Slang | 12 | 41, 119, 137, 145–148, 196, 208, 248, 254, 282 |
 | RT | 3 | 175, 241, 279 |
 | meshoptimizer | 4 | 93, 101, 102, 152 |
-| glTF | 2 | 104, 129 |
-| KTX2 | 2 | 110, 133 |
-| Blender | 7 | 103, 111, 124–126, 130, 189 |
-| Codex | 1 | 127 |
+| glTF | 3 | 104, 129, 347 |
+| KTX2 | 3 | 110, 133, 306 |
+| Blender | 10 | 103, 111, 124–126, 130, 189, 346, 351, 352 |
+| Codex | 3 | 127, 357, 361 |
 | FSR | 1 | 268 |
-| assets | 10 | 128, 170, 185, 188, 190, 191, 222, 252, 259, 284 |
-| plan | 147 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220, 223–235, 239, 240, 242–245, 247, 249–251, 253, 255–258, 260, 261, 263–267, 269–272, 273, 274, 277, 278, 280, 281, 283, 287, 288, 290, 295, 296, 302–304 |
+| assets | 20 | 128, 170, 185, 188, 190, 191, 222, 252, 259, 284, 343, 348, 354, 360, 386, 391, 405, 418, 444, 451 |
+| plan | 226 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220, 223–235, 239, 240, 242–245, 247, 249–251, 253, 255–258, 260, 261, 263–267, 269–272, 273, 274, 277, 278, 280, 281, 283, 287, 288, 290, 295, 296, 302–304, 309–313, 320, 323, 325, 326, 329–332, 334, 339, 341, 342, 344, 349, 350, 358, 367–369, 373–376, 378–385, 387–390, 392, 393, 399–403, 408, 410, 412–415, 420, 422, 423, 425–428, 431–434, 436–439, 441–443, 445, 446, 450, 452, 456, 459–461 |
 
-Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–272 (render pipeline) sit together in their own section, in topic-file order. Entries 273–290 (the forward renderer's removal) follow it. Entries 291–305 (components declared once) follow those.
+Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–272 (render pipeline) sit together in their own section, in topic-file order. Entries 273–290 (the forward renderer's removal) follow it. Entries 291–305 (components declared once) follow those. Entries 306–461 (the living world: streaming, levels, navigation, the art team, animation) follow in topic-file order.
 
 # ctxlang
 
@@ -2224,9 +2236,1061 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Suggested real fix:** as 275.
 - Source: manager.
 
+# The living world
+
+## 306. engine/base/ktx2.ctx can't write R16 or an orientation
+- **Area:** KTX2.
+- **What happened:** the world's heights are 16-bit; `ktx2::Format` has no `r16_unorm`, and `ktx2::write` writes only the `KTXwriter` key, so the tiles can't say their rows run from the south (`KTXorientation = "ru"`). `ktx2::parse` reads such files (as `Format::other`, skipping the size check).
+- **Fix or workaround:** a second, small KTX2 writer in `engine/trials/terrain_tool/tiles.ctx` (one uncompressed level: R16, R8, RG8, RGBA8 sRGB; orientation and writer keys). `ktx validate` passes on all four kinds (tests/world/terrain.sh).
+- **Suggested real fix:** `ktx2::Format::r16_unorm` (vk 70, typeSize 2), and a `keys: []KeyValue` field on `write`; then the tool's writer goes.
+- Source: world_terrain.md 1.
+
+## 307. `[]mut []mut T` doesn't pass as `[][]T`
+- **Area:** ctxlang.
+- **What happened:** the roads' centrelines are a `[]mut []mut valley::V2` (allocated, then filled); a read-only parameter `lines: [][]valley::V2` refuses it ("expected [][]valley::V2, got [][]mut valley::V2"). The outer level converts, the inner doesn't.
+- **Fix or workaround:** the parameters say `[][]mut valley::V2` though they only read.
+- **Suggested real fix:** let a `[]mut T` convert to `[]T` at any depth of slices for a read-only parameter (the callee can't write through either level).
+- Source: world_terrain.md 2.
+
+## 308. Python heredoc edits turned `\n` in ctxlang strings into newlines
+- **Area:** toolchain.
+- **What happened:** three times a scripted edit (Python in a quoted bash heredoc) wrote a real line break where a ctxlang string had `\n`: "unterminated literal". Same as FRICTION.md 18.
+- **Fix or workaround:** the Edit tool for any line holding an escape.
+- **Suggested real fix:** none in the tools; the habit: never script edits of lines with escapes.
+- Source: world_terrain.md 3.
+
+## 309. Value noise on an unturned lattice shows at map scale
+- **Area:** plan (look).
+- **What happened:** the valley's value noise (quintic, lattice on the map's axes) made square forest groves and straight creases in the first world overview: invisible at 128 m, obvious at 2 km.
+- **Fix or workaround:** the world's own noise (`land::noise`): gradient noise, each octave's lattice turned by one of eight fixed angles; integer hashing, the same bits everywhere. The valley keeps its value noise (its committed tiles must not change).
+- **Suggested real fix:** none needed; worth a line in terrain/README's decisions for whoever writes the next generator.
+- Source: world_terrain.md 4.
+
+## 310. Plan change proposed: terrain storage
+- **Area:** plan.
+- **What happened:** PLAN.md, Terrain: "Storage: the cell's terrain record is text and references 16-bit PNGs". The world's terrain is derived data (WORLD_DESIGN.md): its source is the tool's commands and roads.rec, and its tiles are KTX2 node tiles (R16 heights, R8 materials, RG8 blend, RGBA8 far colour) read by byte range.
+- **Plan change proposed:** "Storage: the edit layer (records + generator commands) is the source; the derived cache holds quadtree node tiles as uncompressed KTX2 (rows from the south), indexed by a record file. Hand-authored cells may still reference 16-bit PNGs." Why: no decode on stream-in; 256 cells of PNG would be source files nobody edits.
+- Source: world_terrain.md 5.
+
+## 311. Scatter `spacing` and streaming
+- **Area:** plan.
+- **What happened:** `world::expand_scatter` keeps `spacing` clear of every earlier rule's instances, and engine/slice/terrain/load.ctx passes all of them, across cells, in record order. With cells streamed in any order, a cell's instances would depend on which cells were loaded before it.
+- **Fix or workaround:** the world's rules are per cell (one file each); the checks expand each cell with only its own earlier rules' instances (`placed`), which is order-free.
+- **Suggested real fix:** the streaming loader passes only the same cell's earlier instances (spacing across a cell border is then not kept: at most one pine's spacing at the border). WORLD_DESIGN.md, Streaming, could say so.
+- Source: world_terrain.md 6.
+
+## 312. GAME.md's "the player cannot leave" is no longer true
+- **Area:** plan.
+- **What happened:** GAME.md, World layout: the valley's rim is "too steep to climb (> 50°). The player cannot leave." The pass opens it; the ring of mountains at the world's edge is now what keeps the player in (tested: from Redbrook a walker on up to 52 degrees reaches 75.5 % of the world, the outpost included, and none of the outer 8 m).
+- **Fix or workaround:** reported for the manager (GAME.md is not mine).
+- **Suggested real fix:** GAME.md's World layout as in the report.
+- Source: world_terrain.md 7.
+
+## 313. The valley's preserved region needs a corridor around the new road
+- **Area:** plan.
+- **What happened:** the brief's "within 1 cm inside the rim's foot except near the new pass": the road from the outpost climbs the rim's foot toward the pass, and its cut banks reach 13 to 16 m from the centreline there (a 12 m corridor left 37 samples over, up to 0.81 m).
+- **Fix or workaround:** the check leaves out samples within 16 m of a road's centreline (6,505 of 121,790); the rest match within 3.4 mm.
+- **Suggested real fix:** none: the corridor is the road; the brief's "near the pass" read as "near the road through the pass".
+- Source: world_terrain.md 8.
+
+## 314. A capability reached through a struct lends the whole struct to a task
+- **Area:** ctxlang (tasks).
+- **What happened:** `stream::start_worker{ &threads, &reader, task = &worker }` bound `run_worker{ fs = &reader.fs, &threads, shared = s, _ }`. Every later use of `reader` in the caller was "`reader` is lent into `worker` at 7:25, and held until `worker` is ended": the owner couldn't submit or poll while its own worker ran. Spec §15, Tasks, rule 7 sets capabilities aside, but only `&fs`, not a capability that is a struct's field. A pointer read out of the same struct (`shared = reader.shared`) lends nothing.
+- **Fix or workaround:** start_worker takes `mut fs: Fs` itself and binds `&fs` (engine/stream/reader.ctx).
+- **Suggested real fix:** treat `&x.f` where `f` is a capability without fields as rule 7's capability: it has no state to lend.
+- Minimal repro: `struct R { fs: Fs, n: u64 }`, `fn w { mut fs: Fs } -> ! {}`, `fn s { mut threads: Threads, mut r: R, mut task: task::Task(!) } { task::start{ &threads, &task, run = w{ fs = &r.fs, _ } } }`, then in the caller `s{ &threads, &r, task = &t }` and `r.n = 1`.
+- Source: world_stream.md 1.
+
+## 315. A long-lived worker's handle can't belong to what it serves
+- **Area:** ctxlang (tasks).
+- **What happened:** a task handle is a local, a local array's element or a `mut` field, never a struct's field (§15, Tasks, rule 4). The reader's I/O worker lives as long as the reader, but the reader can't hold its handle: the owner declares `let mut worker: task::Task(!)` in the scope around the game loop and calls `start_worker` / `stop_worker` with it. Two more lines for the integrator, and a Threads to pass down.
+- **Fix or workaround:** the API takes the handle (`start_worker{ &fs, &threads, &reader, task = &worker }`); the worker also ends when its task is cancelled, so the handle's scope end never hangs if stop_worker is forgotten (it waits on its condition with a 20 ms timeout and checks `task::check_cancelled`).
+- **Suggested real fix:** a handle that borrows nothing (its bind takes only capabilities and plain values) may be a struct's field; or std's planned safe `thread::spawn` for a service thread whose shared state is a checked type.
+- Source: world_stream.md 2.
+
+## 316. Two fns with the same `!T` don't make one `if`
+- **Area:** ctxlang (errors).
+- **What happened:** `let t = if urgent { submit_urgent_read{ .. } } else { submit_read{ .. } }`, both declared `-> !Ticket`, is "branches have different types: !stream::Ticket and !stream::Ticket". Their inferred error sets differ; the message prints them the same.
+- **Fix or workaround:** one internal fn with an `urgent` field (`submit_any`).
+- **Suggested real fix:** an `if`/`match` of two inferred `!T` joins their error sets; at least the message names the sets.
+- Source: world_stream.md 3.
+
+## 317. A struct with a `!T` field has no zero value
+- **Area:** ctxlang.
+- **What happened:** `let mut done: [32]stream::Completion` (Completion has `result: ReadError!usize`) is "`done` may be read before it is assigned": no zero value, so no fixed array of completions on the stack.
+- **Fix or workaround:** `alloc::make(stream::Completion, heap::Heap)`, which zeroes the memory anyway.
+- **Suggested real fix:** `!T` whose `T` has a zero value has one: ok of T's zero.
+- Source: world_stream.md 4.
+
+## 318. An `is` pattern can't compare a payload field
+- **Area:** ctxlang.
+- **What happened:** `@expect(&t, r is stream::leaked_references{ count = 1 })` is "expected a name, found '1'": patterns bind, never compare.
+- **Fix or workaround:** `if r is stream::leaked_references{ count } { leaked = count }`, then compare.
+- **Suggested real fix:** literal sub-patterns in `is` and `match` arms.
+- Source: world_stream.md 5.
+
+## 319. IoRing from mingw links statically to KERNEL32.dll
+- **Area:** toolchain (Win32).
+- **What happened:** msys2's libkernel32.a has `CreateIoRing`, `SubmitIoRing` and the rest as KERNEL32.dll imports (forwarders to api-ms-win-core-ioring-l1-1-*), so a program calling them directly doesn't start on a Windows without IoRing.
+- **Fix or workaround:** the bench looks them up with `GetProcAddress` from kernelbase.dll into a capability with fields (spec §15, rule 5), null when absent (engine/trials/stream_demo/bench.ctx). Struct arguments by value (`IORING_HANDLE_REF`, `IORING_BUFFER_REF`, 16 bytes) and HRESULT results work as declared.
+- **Suggested real fix:** none needed in the language; noted for whoever adds an IoRing backend.
+- Source: world_stream.md 6.
+
+## 320. IoRing's buffered reads run on the submitting thread when cached
+- **Area:** plan.
+- **What happened:** PLAN: "Async reads behind one seam: IoRing (Windows)". Measured (bench, 64 x 1 MiB on a buffered overlapped handle): warm, `SubmitIoRing` took 8.7–10.9 ms, the whole copy, as long as a synchronous read; only cache misses (and unbuffered handles) go asynchronous. A worker task's submit took 4–8 µs warm and cold. Unbuffered IoRing needs 4 KiB-aligned offsets, lengths and buffers, and gives up the system cache.
+- **Fix or workaround:** the seam's Windows backend is a worker task (engine/stream/README.md, Why).
+- **Plan change proposed:** "Async reads behind one seam: worker tasks doing blocking reads, on every platform. IoRing / io_uring / dispatch_io only with unbuffered reads of an archive laid out on 4 KiB boundaries." Reason: the measurement above.
+- Source: world_stream.md 7.
+
+## 321. No cold-cache open in std
+- **Area:** std.
+- **What happened:** `fs::open` opens with FILE_ATTRIBUTE_NORMAL only: no unbuffered or write-through open, so a cold read can't be measured with std alone.
+- **Fix or workaround:** the bench rewrites its file with its own `CreateFileW(FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH)` and `WriteFile` externs, which leaves no page of it in the cache (bench.ctx, `make_cold`).
+- **Suggested real fix:** `fs::open` options (`unbuffered`, `write_through`), the same on POSIX (`O_DIRECT`, `posix_fadvise(DONTNEED)`).
+- Source: world_stream.md 8.
+
+## 322. No sort in std
+- **Area:** std.
+- **What happened:** the manager orders its queue and victims, the manifest its entries, the policy its cells: std has no sort.
+- **Fix or workaround:** a heap sort, `stream::sort_by(T)` (engine/stream/sort.ctx). engine/data has its own sort.ctx too.
+- **Suggested real fix:** `slice::sort_by(T){ items, before }` in std.
+- Source: world_stream.md 9.
+
+## 323. Eviction ping-pong found by the walk
+- **Area:** plan.
+- **What happened:** the first walk at 48 MiB read 2.7 GiB for a 1.5 km walk: 14 035 loads, 13 965 evictions (434 loads at 64 MiB: a cliff). Two causes: a wish evicted another wish that was only slightly farther, and movement flipped the order every few ticks; and `make_room` evicted part of what a wish needed before finding the next victim too valuable, so the freed room went to another wish and the next update evicted again (two 100 KiB tiles swapping every other update). PLAN's "evicts unused, prioritizes by distance and visibility" says nothing about wishes against wishes.
+- **Fix or workaround:** eviction for a read is all or nothing, and a wish evicts another wish only `prefetch_margin` (32 m) farther away (engine/stream/manager.ctx). The same walk: 830 loads, 343 MiB read; the collision manager at 4 MiB went from 3 721 loads to 72.
+- **Suggested real fix:** PLAN's Assets names the rule: "a prefetch never evicts another prefetch nearer than a margin; eviction for a read frees all it needs or nothing".
+- Source: world_stream.md 10.
+
+## 324. Backslashes in heredoc edits
+- **Area:** toolchain.
+- **What happened:** Python heredocs run through the shell tool turned `\n` inside ctxlang string literals into real line breaks ("unterminated literal"), three times. The slice's top friction 18, again.
+- **Fix or workaround:** the Edit tool for any text with a backslash; a script file that builds `chr(92)`.
+- **Suggested real fix:** none in the language.
+- Source: world_stream.md 11.
+
+## 325. SLICE_EXE means nothing to a trial's topic
+- **Area:** plan.
+- **What happened:** WORLD_DESIGN.md's Tests: each topic honours SLICE_EXE and SLICE_LOGS. stream.sh never runs the game; its program is stream_demo.
+- **Fix or workaround:** as terrain.sh: the demo builds to `$SLICE_LOGS/stream/stream_demo.exe`, logs beside it; SLICE_EXE is named as not run.
+- **Suggested real fix:** WORLD_DESIGN.md says a topic that runs no game builds its tool under `$SLICE_LOGS/<topic>`.
+- Source: world_stream.md 12.
+
+## 326. A seam field broke the game: one of its literals had no `..`
+- **Area:** plan (seam rules).
+- **What happened:** render/README.md says seam literals end with `..` so fields can be added, and I added `far_color` and `extent` to `render::TerrainCell`. `engine/slice/view/assets.ctx:157` writes `render::TerrainCell{ index_map = map, cell_x, cell_y, spacing, apron }` with no `..`, so `ctxc check engine/slice` failed for the minutes until I noticed (other agents build the same checkout). Minutes later an unused `use std::slice` in the new `render/terrain_lod.ctx` did the same: an unused `use` is an error, and every program builds `engine/render`.
+- **Fix or workaround:** the far colour is a new `Material.terrain_far: TerrainFar` (Material's literals all end with `..`); I now run `ctxc check engine/slice` after every edit of a shared file, not only when leaving it.
+- **Suggested real fix:** a lint in `ctxc check` that flags a literal of a struct declared in another package without `..` (a seam struct can't grow under it); and assets.ctx's TerrainCell literal given its `..` (the view's owner).
+- Source: world_render.md 1.
+
+## 327. Edit scripts in heredocs broke on `'''` and on long bodies
+- **Area:** toolchain (the agent's shell).
+- **What happened:** `python - <<'EOF' ... EOF` with a Python triple-quoted `'''` string, or a 100-line `cat > file <<'EOF'`, failed with "unexpected EOF while looking for matching `''" though the heredoc delimiter was quoted (FRICTION.md 18's family).
+- **Fix or workaround:** edit scripts written to the scratchpad with the file-writing tool, then `python script.py`.
+- **Suggested real fix:** the agent shell passes heredoc bodies through unchanged; or a documented "write a script file" rule for agents.
+- Source: world_render.md 2.
+
+## 328. Descriptor writes into a set a submitted frame still reads
+- **Area:** Vulkan.
+- **What happened:** `upload_texture` wrote the new element into both frame slots' sets at once. Binding 25 is UPDATE_AFTER_BIND and PARTIALLY_BOUND, but writing a set a pending command buffer uses also needs UPDATE_UNUSED_WHILE_PENDING; the validation layer said nothing. At load time no frame is pending; with streaming every texture is written mid-flight.
+- **Fix or workaround:** a desired view per element and a dirty list per frame slot; each slot's set is written after its fence (`apply_texture_views`, vis/material.ctx). A freed texture's element shows the white texture from then on, and its image is destroyed only once both sets have dropped it and no frame in flight reads it.
+- **Suggested real fix:** none needed beyond this; worth a line in PIPELINE.md's rules (done: Streaming).
+- Source: world_render.md 3.
+
+## 329. upload_material waited for the GPU
+- **Area:** plan (render seam).
+- **What happened:** every table write at load used `upload_bytes`: a one-time command buffer, submitted and waited on. A streamed cell's material (80 bytes) cost a GPU round trip in the frame; the churn's worst frame was 4.07 ms against a 0.79 ms median, 2.46 ms after the fix.
+- **Fix or workaround:** material rows, mesh records and static rows are written inline in the next frame's `uploads` pass (vkCmdUpdateBuffer); `upload_bytes` stays for the sync uploads (upload_mesh, upload_texture, set_static_instances).
+- **Suggested real fix:** none; the sync uploads are load-time by contract.
+- Source: world_render.md 4.
+
+## 330. Meshlets held their material, so meshes couldn't be built without the renderer
+- **Area:** plan (PIPELINE.md, Scene on the GPU).
+- **What happened:** a meshlet's apex.w held its section's material index from the build, so a mesh could only be built once its materials were uploaded: no building ahead (on a worker, or as derived data, whose materials are named at load).
+- **Fix or workaround:** apex.w holds the section's number until the mesh is placed; place_vis_mesh writes the section's material there (vis/scene.ctx). render::build_mesh needs no renderer; a BuiltMesh's sections' materials can be set after.
+- **Suggested real fix:** none; the derived format is this (PIPELINE.md, Streaming).
+- Source: world_render.md 5.
+
+## 331. The depth key holds the instance's row: a streamed load isn't pixel-identical to a fresh one
+- **Area:** plan (PIPELINE.md, Frame: "ties never depend on draw order").
+- **What happened:** the ID pass writes depth's low 10 bits from (meshlet + 61 x instance row). Rows are allocated as groups come and go, so the churn's final picture and the same cells loaded at once differ in depth's last bits; fog, TAA's reprojection and GI's screen traces read depth, and the shots differ by at most 4 levels on 0.6 % of pixels (GI and TAA off: 1 level on 0.05 %). The sun_shadow view is pixel-identical.
+- **Fix or workaround:** the churn line's tolerance (8 levels, 1 % of pixels) and the sun_shadow view's exact equality; explained in render_stream.sh.
+- **Suggested real fix:** a key from something stable across load orders (a hash of the mesh id and the instance's position), if pixel identity across streaming orders is wanted; it keeps ties deterministic either way.
+- Source: world_render.md 6.
+
+## 332. Plan change proposed: far terrain with skirts and a CPU selection, not CDLOD and a GPU quadtree
+- **Area:** plan (PLAN.md, Terrain: "LOD: GPU quadtree over the worldspace, CDLOD morphing").
+- **What happened:** CDLOD's morph moves vertices by the camera's distance each frame; PLAN's "replayable vertices" rule then asks the resolve, last frame's motion vectors and the RT scene's BLAS (built once) to reproduce it, and CDLOD needs neighbours one level apart. Skirts are plain geometry: the visibility buffer, resolve, motion vectors and the BLAS see the very triangles drawn, and a skirt closes the gap to a neighbour of any level and to the near cells. The pop skirts leave is bounded by the error threshold: measured in motion, 0.004 % of pixels at worst (render_stream.sh, far pops). The RT scene must hold what the raster draws (shadows, GI, rt_depth_error), and its rows are written on the CPU, so the selection runs there: 3 µs a frame, at most 53 nodes visited.
+- **Plan change proposed:** "LOD: a quadtree over the worldspace, selected on the CPU each frame by screen-space error (field of view in it); node meshes with skirts. The selected nodes are the RT scene's far terrain." Why: above.
+- Source: world_render.md 7.
+
+## 333. The literal-order check, again
+- **Area:** ctxlang (FRICTION.md 20).
+- **What happened:** a `Lod{ ready = try alloc::make(..){ heap = &h }, near = try alloc::make(..){ heap = &h }, .. }` literal: "`ready` and `near` both change `h` in one literal".
+- **Fix or workaround:** each allocation in its own `let` first.
+- **Suggested real fix:** FRICTION.md 20's.
+- Source: world_render.md 8.
+
+## 334. A crack metric that counted the horizon
+- **Area:** plan (Testing: a metric proves it can fail, and that it measures what it says).
+- **What happened:** the first crack count (background pixels with terrain within 3 pixels both above and below, or both left and right) found 1 "crack" at 2560 x 1440 with skirts on: a dip in the horizon's silhouette, 5 pixels wide, has terrain left and right. With exact colour matches it first counted 187 000, the tonemap's dither making sky pixels differ by a level.
+- **Fix or workaround:** background within 4 levels; only terrain above and below counts (a heightfield seen without roll fills each column from the bottom up). The control (no skirts) still finds 30 and 8 (far.ctx's count_cracks).
+- **Suggested real fix:** none; a reminder that a metric's false positives show up only at the second resolution.
+- Source: world_render.md 9.
+
+## 335. Python heredocs and apostrophes broke scripted edits
+- **Area:** toolchain.
+- **What happened:** bash heredocs carrying Python edit scripts failed with "unexpected EOF while looking for matching `''" whenever the text had an apostrophe, and `\n` in ctxlang strings became real newlines (FRICTION.md 18, again).
+- **Fix or workaround:** edits as replacement pairs in a file written by the Write tool, applied by a small script that never sees the shell (`rep.py`: search, replace, refuse a missing or ambiguous search).
+- **Suggested real fix:** none in the language; agents need a multi-edit tool that takes literal text.
+- Source: world_streaming.md 1.
+
+## 336. A builder thread's job queue scanned inline never saw new jobs
+- **Area:** ctxlang (codegen), suspected.
+- **What happened:** the builder task's loop scanned `for q in s.queue` (s: `*mut Builder`, the queue written by the main thread under the same mutex) between `condition::wait_for` calls, and never found a queued job (ran 0 in 15 000 ticks; the loop itself ran). Moving the same scan into a function of its own (`take_queued_locked{ s }`, the reader's pattern) made it work. Not reduced to a minimal repro: the first suspect is that the C emitted for `*mut` fields lets the compiler keep `s.queue` across the condition wait (as if `restrict`).
+- **Fix or workaround:** the scan in its own fn (engine/slice/app/stream.ctx, take_queued_locked).
+- **Suggested real fix:** check what ctxc emits for a loop reading through a `*mut` parameter around an opaque call; anything shared through a mutex must be reloaded after the lock is taken.
+- Source: world_streaming.md 2.
+
+## 337. `@cast` can't make a read-only slice writable, so world::Heightfield's arrays became read-only
+- **Area:** ctxlang / plan.
+- **What happened:** the store views the manager's tile bytes in place (`stream::require` gives `[]u8`); `world::Heightfield.heights` was `[]mut u16` "for edit commands". `@cast(*mut u16, bytes.ptr)` is refused ("cannot make *u8 writable"), rightly.
+- **Fix or workaround:** `Heightfield.heights` and `.materials` are read-only slices now (no code wrote through them); an edit command edits its own copy.
+- **Suggested real fix:** none in the language. **Plan change proposed:** PLAN.md, Terrain, "Brushes are commands": "a brush edits a copy of the tile (the streamed tile is read-only) and publishes it as derived data". Reason: streamed data is shared and cached.
+- Source: world_streaming.md 3.
+
+## 338. engine/stream's `use std::math` clashes with engine/base's `math` namespace
+- **Area:** ctxlang (names) / engine/stream.
+- **What happened:** stream_demo builds stream without engine/base; the game builds both, and `use std::math` in manifest.ctx is then an error (the namespace `math` exists).
+- **Fix or workaround:** `use std::{math as libm}` in engine/stream/manifest.ctx (a bug fix in the stream package, listed in the report).
+- **Suggested real fix:** none: a package meant to join others should rename std's math (DESIGN.md says so for the slice).
+- Source: world_streaming.md 4.
+
+## 339. Headless ticks outrun every thread: "waits" needed two meanings
+- **Area:** plan.
+- **What happened:** headless runs do a tick in about 0.01 ms; prefetched reads and builds take 1–11 ms of wall time, so work asked for 2 s of game time ahead was still running when the tick needed it (the first walk: every ring move blocked 10–20 ms). WORLD_DESIGN.md's "stream wait" and the brief's "0 waits at a run with prefetch" can't hold for headless wall time.
+- **Fix or workaround:** two counts. A **stream wait** is a tick that needed what nobody asked for (no read in flight, no job): the prefetch policy's miss, logged. A **catch-up** is a tick that blocked on work already in flight: headless speed, counted apart. The longest tick is reported both as the tick's own work (blocking excluded: at most 0.7 ms) and whole (up to 51 ms headless).
+- **Suggested real fix / Plan change proposed:** WORLD_DESIGN.md, Streaming: "A stream wait is a tick that needs simulation data nobody requested; a tick that blocks on requested work counts as a catch-up (headless runs outpace the I/O)". Reason: otherwise every headless test measures the machine, not the policy. A headless `--realtime` pacing (sleep to 60 Hz) would measure real blocking; it would make the walk 5 minutes long.
+- Source: world_streaming.md 5.
+
+## 340. A task handle can't live in the struct it serves (again)
+- **Area:** ctxlang (tasks).
+- **What happened:** world_stream.md 2: the builder thread's handle and the reader's worker's live in run_game's scope; the shared state is a heap struct reached by pointer from the Sync.
+- **Fix or workaround:** as engine/stream: `start_builder{ &physics, &threads, &clock, builder, task = &build_task }` in run_game, `defer stop_builder`.
+- **Suggested real fix:** world_stream.md 2's.
+- Source: world_streaming.md 6.
+
+## 341. The soak's memory bound meant nothing once the world streams
+- **Area:** plan.
+- **What happened:** `expect memory_growth 5` after five fuzz seeds failed at 31 %: the fuzz now teleports across the world, the tile cache fills toward the budget, and Box3D's pools keep the high water of the densest ring walked into (forest cells: 9 x 125 statics). Neither is a leak.
+- **Fix or workaround:** `memory` and `memory_growth` count the heap and Box3D less the stream's caches (tiles, prepared cells' scatter and Box3D data, jobs' buffers), and the soak (tests/soak.script) compares two moments at the outpost, each right after a load (Box3D built anew); `expect under_budget` bounds the caches. Measured: heap less caches +0.7 %, Box3D less fields −0.25 %.
+- **Suggested real fix:** none; PLAN.md, Testing could say "a leak bound compares the same place and the same physics world, with the streaming caches bounded by the budget".
+- Source: world_streaming.md 7.
+
+## 342. Scatter near cell borders doesn't depend on neighbours in this content
+- **Area:** plan (tests).
+- **What happened:** the scatter-order test's first control ("the cell's rules over its own tile alone") and second ("the old loader's spacing across cells, in the order cells came") gave the same hashes as the real expansion: in the test's region no instance near a border depends on a neighbour's tile or instance at 4.5 m spacing. A control that can't fail proves nothing.
+- **Fix or workaround:** the control expands with spacing kept across cells at 40 m (`stream cell CX CY chained`): then the order shows (3 of 3 cells differ between the two approaches).
+- **Suggested real fix:** none; noted so nobody reads the order test as stronger than it is: it shows order-freedom of the real code, and that the comparison sees an order-dependent loader.
+- Source: world_streaming.md 8.
+
+## 343. The valley's outer 8 m: the world's paint meets the valley's in one sample
+- **Area:** assets (terrain_tool's output).
+- **What happened:** terrain_view's index-map test found 32 grass-to-forest-floor jumps of more than 192/255 between neighbouring samples at the valley square's east edge (x 120..128 m, y −14..56), where the world's paint takes over from the valley's: a hard seam in the blend, outside the new road's corridor.
+- **Fix or workaround:** the test skips the valley's outer 8 m and the road's 16 m corridor (engine/slice/terrain/terrain_test.ctx).
+- **Suggested real fix:** terrain_tool blends the world's soft paint fields into the valley's over the rim (as it blends heights over 120 m); for its agent.
+- Source: world_streaming.md 9.
+
+## 344. The renderer's goldens show the valley before the pass
+- **Area:** plan (tests).
+- **What happened:** the playthrough's shots against tests/golden/playthrough: 5 of 7 over the limits (mean up to 3.86, 11.3 % of pixels over 24 in the start shot): the pass through the rim and the world beyond it are in view, and the ring's cells beyond the old valley are drawn. Looked at: the shots are right (engine/slice/out/streaming/pt_shots/).
+- **Fix or workaround:** none here (the goldens are refreshed only by a person or the manager who looked: README.md, Refreshing the goldens).
+- **Suggested real fix:** `bash engine/slice/tests/refresh_goldens.sh` after looking.
+- Source: world_streaming.md 10.
+
+## 345. on_ground heights at load: a bound fn can't fail
+- **Area:** ctxlang / plan.
+- **What happened:** `game::build_world` takes `ground: &fn{ pos } -> f32`: no error, no capability, so the ground function can't read a tile it needs.
+- **Fix or workaround:** the cells of every `on_ground` record are held before the World is built (`terrain::hold_ground_cells`), `ground` samples them, they are released after.
+- **Suggested real fix:** none needed; worth a line in game/README.md: "ground must answer from memory".
+- Source: world_streaming.md 11.
+
+## 346. Blender's exporter writes some index buffers in a run-dependent order
+- **Area:** Blender.
+- **What happened:** a 6016-triangle UV sphere (`tests/world/assets_bad/models/bad_budget.glb`) exported twice gives the same JSON and vertex data but a different index buffer: every triangle present, in another order. Flat or smooth shading alike; `PYTHONHASHSEED=0` doesn't change it. mara.glb has the same (README.md, "geometry-identical only").
+- **Fix or workaround:** PIPELINE.md, Determinism accepts geometry-identical (the triangles as a set); asset_check's results don't depend on the order. README.md lists 17 byte-identical models; crate, lamp_post and barrel re-verified with this build's lib.py and build.py, and the reference rig's three GLBs over two runs.
+- **Suggested real fix:** sort each primitive's triangles in `lib.export` after the exporter runs (a canonical order). It changes the committed GLBs' bytes once, so it waits for a rebuild of all models the manager commits.
+- Source: world_assets.md 1.
+
+## 347. engine/gltf has no reader for skins and animations
+- **Area:** glTF.
+- **What happened:** the rig checks need joints, inverse bind matrices, JOINTS_0/WEIGHTS_0 and animation samplers; `gltf::load_model` refuses them (`no_animation_runtime`), and engine/gltf isn't mine to change.
+- **Fix or workaround:** `engine/trials/asset_check/rig.ctx` reads the JSON with `json::parse` and the accessors with `gltf::open_accessor` / `gltf::component`, building a `gltf::Reader` itself (engine/gltf has no api.ctx, so its internals are visible). `gltf::index_array` returns object nodes only, so a skin's `joints` (an array of numbers) needs its own loop.
+- **Suggested real fix:** the animation runtime adds skins and animations to engine/gltf's subset (a `Skin` and `Animation` in `Model`), and asset_check's rig.ctx switches to it.
+- Source: world_assets.md 2.
+
+## 348. A mesh record's parts are no declared size
+- **Area:** assets.
+- **What happened:** the scale rule first compared each model's box with its mesh record's `parts` (the shapes it was fitted to): 9 of 19 failed for no defect. Rotated parts' boxes overstate (rock_a: 3.4 × 3.0 × 2.9 m of parts around a 2.6 × 1.9 × 1.2 m rock), fallbacks are coarse (Mara's parts 11 cm wider), and the mine kit's parts reach 5 m above it.
+- **Fix or workaround:** the asset record states `size` (metres, the size it was briefed at); scale is each axis within 5 cm or 10 % of it. A 10× export fails at 900 %.
+- **Suggested real fix:** **Plan change proposed:** the mesh record carries `class` and `size` (GAME.md, Definition record shapes), and asset_check's `assets.rec` keeps only waivers. Reason: they describe the asset, as `model` does; one record to write per asset, not two.
+- Source: world_assets.md 3.
+
+## 349. PLAN's stale check stores what a check can measure
+- **Area:** plan.
+- **What happened:** PLAN, Collision: "the record stores the model's bounds or content hash. Tool and loader warn on mismatch." A stored hash goes stale on every rebuild of a byte-identical-but-for-order model (1), and stored bounds duplicate the model.
+- **Fix or workaround:** asset_check's `collision_fit` measures the collision's box against the model's on every run (no invisible walls; moving bodies' models inside their collision), each side within 5 cm or 10 %.
+- **Suggested real fix:** **Plan change proposed:** "Stale check: a content check fits each collision record to its model's bounds every run (asset_check); the record stores nothing." Reason: a measured fit can't go stale.
+- Source: world_assets.md 4.
+
+## 350. glTF has no external skeleton
+- **Area:** plan.
+- **What happened:** PLAN, Animation: "Skeletons and clips are their own assets." A glTF skin's joints are nodes of the same file; a clip set or a skinned mesh can't point at `humanoid.glb`.
+- **Fix or workaround:** every rig file repeats the skeleton's 27 joints (6.5 KB) under an armature node whose extras name it; asset_check requires names, parents and rest pose equal to `humanoid.glb`'s (RIG.md, Files). The runtime binds by joint name.
+- **Suggested real fix:** none needed; PLAN could say "each rig file repeats its skeleton, checked equal to the skeleton asset".
+- Source: world_assets.md 5.
+
+## 351. The exporter writes an action's property as a JSON string
+- **Area:** Blender.
+- **What happened:** the clip extras were set as one JSON-string custom property on each action (`action["clip"]`); the exporter writes action properties as the animation's `extras`, so they went out as `{"clip": "<json text>"}`. Untried: a dict-valued ID property.
+- **Fix or workaround:** `rig_reference.py`'s `fix_clip_extras` rewrites the GLB's JSON chunk with the parsed object (padded to 4 bytes); deterministic.
+- **Suggested real fix:** keep the rewrite in lib (`lib.export_rig`) when the modellers build the real humanoid's clips.
+- Source: world_assets.md 6.
+
+## 352. NLA tracks play under preview renders
+- **Area:** Blender.
+- **What happened:** the clips are NLA tracks (so `export_animation_mode="ACTIONS"` exports each); the "rest pose beside the capsule" preview then rendered the walk.
+- **Fix or workaround:** previews mute the tracks and set each shot's action.
+- **Suggested real fix:** none; noted for whoever renders clips.
+- Source: world_assets.md 7.
+
+## 353. A native exe can't read a path across drives
+- **Area:** toolchain.
+- **What happened:** `build_assets.sh --check` on an asset folder outside the repository (scratch on C:, the checkout on G:) passed `--add` a path from `realpath --relative-to`, which can't cross drives; asset_check failed with `std::fs::not_found`.
+- **Fix or workaround:** the folder's records path goes through `cygpath -m` (a `G:/...` path the native exe reads); GLB paths stay relative to the repository.
+- **Suggested real fix:** none; Git Bash paths given to native programs need `cygpath -m` when absolute.
+- Source: world_assets.md 8.
+
+## 354. Real defects in the existing models
+- **Area:** assets.
+- **What happened:** the first asset_check run found: the Arcform cabin with 256 zero-area wood triangles (walls), 104 non-manifold edges, 496 open wood_dark borders in the roof on no other surface, 3 parts 1 cm off everything, and its root node named `cabin` in cabin_arcform.glb; Mara with 16 zero-area leather triangles at the waist and 54 open borders up to 3.6 cm from any surface; the mine cart with 42 parts in 6 groups 1.1 to 5 cm off its body; the lantern's handle (4 parts) 1.3 cm off the cap.
+- **Fix or workaround:** each is a KNOWN line in `engine/trials/asset_check/assets.rec`, counted: more failures than recorded fail.
+- **Suggested real fix:** fix the models (the lantern and Mara in their scripts; the cabin and the cart in Arcform) and remove the lines.
+- Source: world_assets.md 9.
+
+## 355. Another agent's half-done edits broke the game build during acceptance
+- **Area:** toolchain.
+- **What happened:** `bash engine/slice/run.sh --headless --frames 10` failed twice with errors in `engine/slice/app/*.ctx` (`app::Sync has no field ring`, `free_terrain` not found): another agent's work in progress in the shared checkout.
+- **Fix or workaround:** waited and retried, as COMMON.md says.
+- **Suggested real fix:** worktrees per agent (FRICTION.md, top 6).
+- Source: world_assets.md 10.
+
+## 356. `mut` on a slice field
+- **Area:** ctxlang.
+- **What happened:** union-find helpers written `fn find_root { mut up: []mut u32, ... }` wanted `&up` of a `let mut` slice; the slice's elements were already mutable through `[]mut`.
+- **Fix or workaround:** `up: []mut u32`, passed as is. The compiler's error said both what and where.
+- **Suggested real fix:** none; the quickref could say a `[]mut T` field needs no `mut` to write its elements.
+- Source: world_assets.md 11.
+
+## 357. Two Codex runs started together deadlock in the Windows sandbox's setup
+- **Area:** Codex.
+- **What happened:** two `codex exec --sandbox workspace-write` runs started within a second of each other both read their first file, then every later shell call hung; each left three `codex-windows-sandbox-setup.exe` processes waiting, and both modellers gave up after 6 minutes ("workspace tool failures"), having written nothing. One run alone works (smoke test: two commands, 6 262 tokens).
+- **Fix or workaround:** stopped the stuck processes; start the second modeller only after the first one's first build has begun (a minute or more apart).
+- **Suggested real fix:** Codex's Windows sandbox setup should serialise itself (a named mutex) instead of racing; until then a launcher that waits for the previous run's sandbox setup to exit.
+- Source: world_assets.md A1.
+
+## 358. A delta's tombstones don't remove streamed static placements
+- **Area:** plan.
+- **What happened:** art.sh first measured "the asset is visible" against the same cameras run with `--state` holding a `tombstone` for every review placement. With the streamed world (cell manifests), the off shots were byte-identical to the on shots: the static fixtures were still drawn (`slice: state ... (dropped 0, unused 0)`). Static instances come from the cell manifests, built from the authored records, and the delta's tombstones never reach them.
+- **Fix or workaround:** the off run uses a copy of the content without `art_review.rec` and its own manifests (`manifest_tool --content --out`, the exe's `--content --manifests`).
+- **Suggested real fix:** the streaming agent: a static placement tombstoned in the state must not be drawn or collided (a destroyed static, e.g. a broken fence, a burnt house, would otherwise reappear); filter manifest statics through the tombstones at load, with a test.
+- Source: world_assets.md A2.
+
+## 359. Another agent's half-written file breaks a test between its two runs
+- **Area:** toolchain.
+- **What happened:** art.sh ran the game twice through run.sh; the second run's rebuild met another agent's half-written `game/levels.ctx` and failed; asset_check (which imports the slice's game package) failed to build the same way.
+- **Fix or workaround:** art.sh builds once (run.sh with `--frames 1`), then runs the exe directly for both runs; when a build fails and an exe from an earlier build exists, it says so and uses it.
+- **Suggested real fix:** run.sh `--no-build` (run the existing exe with run.sh's environment), so every test can build once and run many times.
+- Source: world_assets.md A3.
+
+## 360. My own brief contradicted itself; Codex said so
+- **Area:** assets.
+- **What happened:** the mule's brief asked for ears at about 1.75 m and, in its acceptance list, ears "above the capsule's head" (1.80 m). Codex kept 1.75 m and reported the contradiction instead of guessing.
+- **Fix or workaround:** the brief was wrong; 1.75 m stands.
+- **Suggested real fix:** a brief's acceptance list is derived from its dimensions, never written separately.
+- Source: world_assets.md A4.
+
+## 361. Codex's sandbox can't run asset_check
+- **Area:** Codex.
+- **What happened:** the NPC modeller's brief named `kotor/tools/ctxc run engine/trials/asset_check -- <glbs>` as its self-check; ctxc writes its build cache under `ctxlang/build/`, which the modeller was told never to touch and which its sandbox refused; it stopped and asked. (Asset folders check through `build_assets.sh --check`, which also runs asset_check: the other modellers' checks worked, so the cache was already built for them.)
+- **Fix or workaround:** I ran asset_check on its GLBs and told it so in the review.
+- **Suggested real fix:** a prebuilt `asset_check.exe` the modeller-side command calls (as assets.sh builds one into its logs), so a modeller's check needs no compiler cache.
+- Source: world_assets.md A5.
+
+## 362. A library file named `build.ctx` is silently left out
+- **Area:** toolchain.
+- **What happened:** `engine/nav/build.ctx` (the generator) was skipped by `build::add_sources`: every name it declared was "unknown" in the other files of the namespace, with no word that the file wasn't compiled.
+- **Fix or workaround:** renamed to `generate.ctx`.
+- **Suggested real fix:** `add_sources` warns when it skips a `build.ctx` below the program's root (or only skips the root's own).
+- Source: world_nav.md 1.
+
+## 363. A struct copy shares its slices: two copies of a TileSet broke A*'s generation marks
+- **Area:** ctxlang.
+- **What happened:** the proofs took `let mut set = ck.set` to pass `&set` to a query. The copy shares the A* scratch arrays (slices) but has its own `gen` counter, so a later search on the original could see a copy's marks as its own (stale "seen" nodes). Nothing warned; it was found by reading.
+- **Fix or workaround:** never copy a `TileSet`: callers pass `set = &ck.set` (engine/trials/nav_tool/proofs.ctx).
+- **Suggested real fix:** a way to mark a struct as not copyable (as task handles are: "never assigned, copied, returned"), for owners of heap arrays.
+- Source: world_nav.md 2.
+
+## 364. A task per array element lends the whole array
+- **Area:** ctxlang.
+- **What happened:** eight workers in a loop, `task::start{ task = &ts[o], run = build_share{ heap = &heaps[o], .. } }`, is "`heaps[_]` is lent into `ts[_]`": the checker can't tell element o from o + 1.
+- **Fix or workaround:** eight named heaps, clocks and handles, started in eight written-out lines (engine/trials/nav_tool/cache.ctx, build_tiles).
+- **Suggested real fix:** per-index loans when the index is the loop's own variable and the task array is indexed by it too; or `task::start_each` over parallel arrays.
+- Source: world_nav.md 3.
+
+## 365. `try` in a fn with a local heap, again
+- **Area:** ctxlang.
+- **What happened:** `let b = try load_world{ heap = &h, .. }` in `run_build`: "`try` would return an error that may hold the address of local `h`" (FRICTION 19).
+- **Fix or workaround:** `iferr err{ error } { print it; return 1 }` in each command's entry.
+- **Suggested real fix:** as FRICTION 19.
+- Source: world_nav.md 4.
+
+## 366. Shell edits of ctxlang through the Bash tool
+- **Area:** toolchain.
+- **What happened:** a heredoc holding an apostrophe ("the outpost's") ended the Bash tool's command ("unexpected EOF while looking for matching `'`"); a `\n` inside a Python string written through a heredoc arrived as a real newline and split a ctxlang string literal (FRICTION 18).
+- **Fix or workaround:** edit scripts written with the Write tool to the scratchpad, then run them.
+- **Suggested real fix:** as FRICTION 18.
+- Source: world_nav.md 5.
+
+## 367. World::Heightfield turned read-only under me
+- **Area:** plan.
+- **What happened:** another agent changed `world::Heightfield.heights` and `materials` from `[]mut` to `[]` while this tool owned its arrays through them; freeing them stopped compiling.
+- **Fix or workaround:** the tool keeps its own `[]mut` handles to free (inputs.ctx, `owned_h`, `owned_m`).
+- **Suggested real fix:** none needed; noted because a field's mutability is part of a shared type's contract and changed without a note.
+- Source: world_nav.md 6.
+
+## 368. Plan change proposed: PLAN's open question "Navmesh generation" is decided
+- **Area:** plan.
+- **Plan change proposed:** remove the open question; PLAN, Navigation: "Navmesh: our own span generator over the heightfield and the static collision shapes (exact shape spans, exact clearance per column square, rectangles of whole 0.125 m columns); no Recast. Moving bodies aren't carved." Why: engine/nav/README.md, Decision (exact clearance and heights, a tenth of Recast's size, the world is a heightfield plus box kits).
+- Source: world_nav.md 7.
+
+## 369. Plan change proposed: what a navmesh carves
+- **Area:** plan.
+- **What happened:** PLAN's Navigation says "built from collision" without saying which: the outpost's crates and barrels are dynamic bodies standing in the cabin's yard.
+- **Plan change proposed:** "Navmesh tiles carve static collision only; dynamic bodies are avoided at Full by steering." Why: a knocked crate would leave a hole in a baked navmesh, and every crate push would rebuild a tile.
+- Source: world_nav.md 8.
+
+## 370. A shell heredoc turned `\\n` into a newline inside a ctxlang string
+- **Area:** toolchain.
+- **What happened:** an edit made by a Python script fed through a quoted bash heredoc wrote a real newline where the ctxlang source needed `\n` (`"... from the eye\n"`): `\\n` in the heredoc reached Python as `\n`. ctxc then reported "unterminated literal" in app/script.ctx; another heredoc with an apostrophe failed with "unexpected EOF" (world_streaming.md 1, again).
+- **Fix or workaround:** edit specs written by the Write tool and applied by a small replace script (`rp.py`: search, replace, refuse a missing or ambiguous search); `chr(92)` where a backslash must survive.
+- **Suggested real fix:** none in the language; a multi-edit tool taking literal text.
+- Source: world_levels.md 1.
+
+## 371. Box3D's sleep state is hidden state: loads and promotions disagreed with the run that went on
+- **Area:** Box3D / plan.
+- **What happened:** coarse props are put to sleep as soon as they are slow (levels.ctx), and props made from Data start asleep (a stack made body by body must not fall apart). A save doesn't hold "asleep": after a load the slept apple was made awake and slid 3.4 mm (`saveload.script`, limit 1 mm). Making every still prop asleep at every build broke `bark_after_load.script` instead (0.43 m/s off): the first build's authored props had always started awake and settled.
+- **Fix or workaround:** "asleep" became data: a coarse sleep zeroes the prop's Motion as well; a body made from data (a promotion, or a load's rebuild, not the first build) with zero Motion starts asleep (app/sync.ctx, sleep_if_still). Both scripts pass again.
+- **Suggested real fix / Plan change proposed:** PLAN.md, Physics and data, could say "a body at rest is asleep, and rest is data: zero velocity in the Motion row; a body made from data with zero velocity starts asleep". Reason: otherwise every load wakes the world and every promotion of a stack collapses it.
+- Source: world_levels.md 2.
+
+## 372. Box3D's height field triangles aren't the terrain's bilinear surface
+- **Area:** Box3D / plan.
+- **What happened:** promoted walkers snapped to `terrain::sample_ground` (bilinear) stood up to 9 mm off the collision surface on the crossroads' slope (the ray check, limit 2 cm). Box3D splits each sample square into two triangles; which diagonal, in our axes after phys's Y-up swap, isn't documented.
+- **Fix or workaround:** app/sync.ctx `sample_collision_ground` interpolates the held field's two triangles along the (i, j)-(i + 1, j + 1) diagonal, found by measuring (the other diagonal gave 33 mm, this one 0.0 mm). Walkers at Full and Coarse follow it too.
+- **Suggested real fix:** engine/world could own "the collision surface's height" beside the bilinear sampler, with phys's height field build as its other user, so the two can't drift.
+- Source: world_levels.md 3.
+
+## 373. Components hold no lists: routes are records
+- **Area:** plan.
+- **What happened:** a Route's way points are a list; components hold numbers, IDs and enums only (engine/data/README.md).
+- **Fix or workaround:** a `route` record holds the points; the Route component names it and holds the leg, the distance along it, the speed and its tick. Routes planned at run time (the navigation stage's) are excluded here: nothing plans at run time in this stage. They need a table of way-point rows (`Waypoint { route, index, pos }`) or derived route records.
+- **Suggested real fix:** none needed now; the living-world stage decides between the two.
+- Source: world_levels.md 4.
+
+## 374. phys had no way to put a body to sleep
+- **Area:** plan (seams).
+- **What happened:** the coarse prop (asleep unless touched) needs `b3Body_SetAwake(false)`; only the sync may talk to phys, and phys had `wake_body` only.
+- **Fix or workaround:** `phys::sleep_body` added to engine/phys/phys.ctx (5 lines), outside this brief's files: reported.
+- **Suggested real fix:** none.
+- Source: world_levels.md 5.
+
+## 375. A pin can't hold a body outside the physics ring
+- **Area:** plan.
+- **What happened:** PLAN.md, Pins: "a running scripted sequence stays Full until it ends". A body exists only where collision is resident (the 3 x 3-cell ring around the physics origin); a talk whose player is teleported 300 m away would ask for a Full body with no ground under it.
+- **Fix or workaround:** the ring rule clips any level above data_high outside the ring to data_high (game/levels.ctx, pick_actor_level); the pins test carries the talking player 120 m, inside the ring.
+- **Plan change proposed:** PLAN.md, Simulation levels, Pins: "a pin holds within the physics ring; outside it the floor is Data high". Reason: PLAN's own Physics and data rule (a body only where collision is resident) wins.
+- Source: world_levels.md 6.
+
+## 376. "Waits" and "longest tick" don't time the levels: a segment's sums were needed
+- **Area:** plan (tests).
+- **What happened:** the stream's per-tick numbers say nothing about where a tick's time goes among levels, actors, physics and reactions.
+- **Fix or workaround:** run_tick times each part; `levels mark` .. `levels` prints the means since the mark (app/script.ctx, LevelStats in sync.ctx).
+- **Suggested real fix:** none.
+- Source: world_levels.md 7.
+
+## 377. Other agents' files broke the build mid-work
+- **Area:** toolchain (shared checkout).
+- **What happened:** engine/slice/view/builder.ctx (the view-streaming agent's, in progress) failed `ctxc check` while this work needed a build; run.sh then ran the previous exe.
+- **Fix or workaround:** waited and rebuilt (COMMON.md).
+- **Suggested real fix:** per-agent worktrees for the shared game as well as per-agent exes.
+- Source: world_levels.md 8.
+
+## 378. The depth key from the instance row made shots depend on the streaming order
+- **Area:** plan (PIPELINE.md, Frame: ties never depend on draw order).
+- **What happened:** render_stream's "game shots" line (views.script twice; the playthrough windowed and headless) failed: up to 2.4 % of pixels differ by up to 12 levels. The ID pass writes depth's low 10 bits from (meshlet + 61 x row); rows come from the order static groups and frame instances arrived, which the builder threads' timing decides.
+- **Fix or workaround:** the key is a hash of the instance's cell and position (`instance_info.w`, `render_vk/vis/scene.ctx` hash_instance_place) plus 61 x its mesh's triangle count (two meshes at one place: a model's lit mesh and its glow). The place alone tied coincident meshes of one entity and the visible list's atomic order picked the winner (views' `hill.png` 11.7 %).
+- **Suggested real fix:** none beyond this; friction/world_render.md 6's proposal, done.
+- Source: world_view_stream.md 1.
+
+## 379. Near cells kept past the near ring were drawn: a picture depended on where the camera had been
+- **Area:** plan (the shot rule).
+- **What happened:** a near cell is kept (not freed) within 32 m past the near ring, so walking along a border doesn't rebuild it; it was also drawn there, so the same pose drew full detail or the far node depending on history (views' `cabin.png` after the mine).
+- **Fix or workaround:** drawn only within the near ring (a pure function of the eye); kept cells wait unseen.
+- **Suggested real fix:** none.
+- Source: world_view_stream.md 2.
+
+## 380. Tombstoned statics (from the art director, via the manager)
+- **Area:** plan (PLAN, Saves: destroyed authored placements are tombstones).
+- **What happened:** the streamed view listed static entities once, from the tables at load; a load that destroys or restores one never reached the cells' groups.
+- **Fix or workaround:** the list is the baseline's static placements (`assets.ctx`, add_static_entities from `world.base`); each frame a cell's key (XOR of its live statics' IDs, `world.now`) rebuilds its group when it changes (`stream_update.ctx`, find_statics_keys).
+- **Suggested real fix:** none.
+
+#### Work list (successor), in order
+1. Shots depend on load order (render_stream's "game shots" line: views twice differ 1.8 % on cabin.png; the playthrough windowed vs headless 2.4 %): the depth key used the instance row. Fix: the key is a hash of the instance's place (`render_vk/vis/scene.ctx` hash_instance_place, `shaders/vis/draw.slang`). Likely also the manager's `--blas-budget 2048` 01_start.png difference.
+2. Tombstoned static placements (manager, from the art director): a delta-destroyed static must not come back when its cell streams in; a view_stream.sh line with a control.
+3. view_stream.sh proof lines; windowed measurement; budget overrun (285.6 of 268.4 MB).
+4. Models and textures through the view's manager (or a named exclusion with numbers).
+- Source: world_view_stream.md 3.
+
+## 381. A residue of the streaming order in shots
+- **Area:** plan (the shot rule).
+- **What happened:** after 1 and 2, views.script twice still differs by at most 2 levels on 0.002 % of pixels (validated runs, so slower and with other timing). Not traced to its cause; the candidates left are orders the builder threads decide: static groups' rows, hence the RT scene's instance order (ray ties between coincident surfaces).
+- **Fix or workaround:** render_stream's "game shots" line compares with at most 4 levels on 0.01 % of pixels.
+- **Suggested real fix:** add static groups in a fixed order (by cell index, at the frame a whole ring's scatter is done), or sort the TLAS by a stable key.
+- Source: world_view_stream.md 4.
+
+## 382. The radiance cache overflowed with the world to the horizon: shots not repeatable
+- **Area:** plan (the shot rule).
+- **What happened:** the playthrough's first shot, the same exe and script twice without validation: 0.59 % of pixels differ (max 6), speckles over all GI-lit ground; with GI off 0.001 %. 512 K slots: 0.1 %; 1 M: 0.001 %.
+- **Fix or workaround:** `GI_CACHE_SLOTS` 1 M (`render_vk/vis/gi.ctx`), about 100 MB. One sample each: confirm in run_all.
+- **Suggested real fix:** cache cells sized by distance so far ground needs few entries, or far points straight to sky irradiance; a deterministic turn-away rule.
+- Source: world_view_stream.md 5.
+
+## 383. Open (not fixed): a small BLAS budget changes the start shot
+- **What happened:** playthrough's `01_start.png`, default vs `--blas-budget 2048`, no validation: 5.6 % of pixels, a solid patch at the pass (the selection or a near cell differs there), speckles elsewhere; validated runs 0.044 %. Not traced (context ran out). Next step: write the view trace (`--view-trace`) of both runs and compare the last frame's nodes_drawn / near_drawn; check whether `is_mesh_traced` readiness lets the selection settle on a different cut.
+
+#### State at hand-over 2 (this agent stopped here, context nearly full)
+- Done: 1-5 above; `view_stream_road.script`, `view_stream_tombstone.script/.delta`, `view_stream.sh` written (shots + cracks, near/far colour, determinism, tombstones, windowed road + controls, in motion + camera cut) but NEVER RUN: thresholds unmeasured. Run `bash engine/slice/tests/world/view_stream.sh --quick` first.
+- render_stream.sh's game-shots line now has stated limits (4 levels, 0.01 %); not re-run after 5.
+- Not started: models/textures through the view's manager (item 2), impostors (item 3), bench numbers, old tests (item 8), budget overshoot (peak 270-282 MB of 268 MB: confirm_resident raises `resident` after the fact; make room in confirm_resident, engine/stream/manager.ctx).
+
+#### Agent view1 (2026-11-30): proving the view (view_stream.sh run for the first time)
+- Source: world_view_stream.md 6.
+
+## 384. render_demo had no `--measure-cracks`: the shots line could not run
+- **Area:** plan (test written before its tool).
+- **What happened:** view_stream.sh called `render_demo --measure-cracks PNG`, which never existed (the crack count is render_demo's own far check).
+- **Fix or workaround:** the game counts each albedo shot's crack pixels itself (`view::count_cracks`, render_demo's rule; `take_shot` prints `shot P: N crack pixels` when `--no-hud --debug-view albedo`).
+- **Suggested real fix:** none.
+- Source: world_view_stream.md 7.
+
+## 385. Trees against the sky counted as cracks
+- **Area:** plan (the crack rule assumes a bare heightfield).
+- **What happened:** with skirts on, 872 "crack" pixels over 8 shots, skirts off 882: sky between needles of trees on the skyline has ground above and below.
+- **Fix or workaround:** the crack shots draw without scatter (`--view-scatter off`, new option).
+- **Suggested real fix:** none.
+- Source: world_view_stream.md 8.
+
+## 386. The far colour is grey where the near ground is brown (NOT fixed: brief)
+- **Area:** assets (far colour).
+- **What happened:** near/far line: the same ground, albedo, 40 px blocks: near vs far mean 12.4 / 13.8 levels (max 46 / 176); the control (two different places) 12.3 to 15.5: the metric can't tell them apart because the far colour is off. Waystone ground: near orange-brown dirt, far a flat grey-brown (desaturated, darker): looks like the far colour bake averages linear values or uses another palette (builder.ctx's JOB_NODE_COLOR). Also with `--view-near off` a white patch on a distant hill at the waystone (top right of `out/view1/far/waystone_ground.png`): a node drawn with a white far colour (texture freed or never set while its material still names it?).
+- **Fix or workaround:** none: the near/far line fails honestly until the bake is fixed.
+- **Suggested real fix:** bake far colour from the same material albedo in sRGB-correct averaging; check node materials after a far-texture eviction (stream_update.ctx evict `2 =>` frees the texture but leaves the material naming it).
+- Source: world_view_stream.md 9.
+
+## 387. Tombstone shots differ 3 to 3.7 % between history paths
+- **Area:** plan (shot rule).
+- **What happened:** destroyed vs streamed-out-and-back 2.99 % of pixels (max 48); vs `--state` from the start 3.70 % (max 55); the control (house seen) 14.7 %.
+- **Fix or workaround:** limit 7 % (between good and control).
+- **Suggested real fix:** find the residue (friction 4/5: static group order, radiance cache).
+- Source: world_view_stream.md 10.
+
+## 388. The view's GPU budget overshoot (270 to 287 MB of 256 MiB): three causes
+- **Area:** plan (engine/stream residency rules).
+- **What happened:** (a) `confirm_resident` raised `resident` by a built asset's GPU growth without making room; (b) `make_room` was all-or-nothing for held reads too: under a small budget nothing was ever evicted (64 MiB: peak 380 MB, 0 evictions; the determinism line's "evicting all along" was false); (c) the held set itself was over: 9 near cells + 2 kept past the near ring (about 17 MB each: mesh, map, tiles) + far nodes = 274 MB, mostly at a teleport while the new ring's reads were already started over budget.
+- **Fix or workaround:** engine/stream/manager.ctx (bugs, small): confirm_resident makes room for growth (the asset itself pinned meanwhile); make_room with no limit evicts all there is; a held render-class read with no room waits while the held set fits the budget with it (the room comes when released assets finish reading or their evict events drain), only an over-budget held set reads anyway. View (stream_update.ctx): cells kept past the near ring are freed when over the budget, and before a new near cell is added when it would not fit (`near_bytes_most`). Shots run: peak 268434958 of 268435456 B, 0 over-budget reports.
+- **Suggested real fix:** none beyond this; the held set's worst case (3 x 3 near cells, 150 MB) dominates: a near cell's mesh at 0.5 m is most of it.
+- Source: world_view_stream.md 11.
+
+## 389. Test limits measured (view1)
+- **Area:** plan.
+- **What happened / limits:** cracks (no scatter, albedo): 2 in all with skirts (Redbrook's 2 are a building's, same with skirts off), 14 without: limit 4, control over 8. Pop at three places in motion: any-pixel-over-0 was 44 % both good and control (TAA/GI noise); over 32 levels: 0.006 to 0.038 % good, 1.08 % at x=90 for stride 16: limit 0.3 %. Road windowed 1280x720 (26 864 frames): median 6.98 ms, worst 17.35 ms (2.48x; draw_frame 17.1 ms the longest part), 6 frames over 1.5x; inline jobs control worst 309.7 ms (44x). GPU total flat 293 to 308 MB along the road (no leak): the end compared with the settled outpost's (first 600 frames' most), not frame 1's 55.7 MB (the stream not yet in).
+- **Remaining overshoot then:** road peak 268567020 of 268435456 (131 KB, frame 230, 0 over-budget reports): a node mesh or far colour growing at confirm while everything resident is held; fixed with KEPT_HEADROOM (16 MiB): kept near cells are freed before the resident bytes reach it.
+- **Manager's request (Redbrook flat green ground in living's redbrook_0900.png):** with view1's exe, the shots script's 07_redbrook (teleport (5,5,112,112)) shows full-detail ground; a line "settled after a teleport" (view_stream_redbrook.script) compares teleported vs walked-in at pitch -30, control shot_now one frame after the teleport. Likely cause in the living exe: the held set over budget (friction 11), not the settle check.
+- Source: world_view_stream.md 12.
+
+## 390. Hand-over state (view1 stopped here, context nearly full)
+- view_stream.sh, run 4 (view1's exe): PASS shots (cracks 2/14), determinism (57059 evictions at 64 MiB), tombstones, settled after a teleport, road controls; FAIL near and far (entry 9: the far colour, not fixed per brief), road, in motion.
+- **Budget:** fixed. Road peak 268434979 of 268435456 B (windowed, run and fast traversal); shots run 268434958; control eviction off 380 MB. The headroom tests use held bytes (`stream::count_held_bytes`), not resident: resident always sits at the budget because the cache fills it (with resident, kept cells and ancestors were always dropped and the pop line regressed).
+- **Road FAIL = render-side hitches, not the view:** median 6.99 ms; worst 53.1 ms at frame 8086, `draw_frame` 52.9 ms with nothing streaming (view update 0.05 ms, 0 uploads); 28.2 ms at frame 25665 is update_view_stream applying a near cell: `render::queue_built_mesh` (render_vk place_vis_mesh, sync = false) and queue_texture on the frame thread for a ~14 MB near mesh. Other runs: worst 15.1 / 17.4 / 22.1 ms (2.2x to 3.2x). Proposed render fix: place_vis_mesh's CPU part (table growth, copies) off the frame or spread under the upload budget; find the draw_frame stall (BLAS build or a wait_idle?) with --frame-trace's gpu columns at that frame.
+- **Ticks blocked (simulation, windowed):** 0 stream waits, 0 catch-ups over 11047 ticks since `stream mark` (the start's one 82 ms wait is the priming); headless control 18 blocked ticks.
+- **In motion FAIL:** pop at x=90 varies run to run: 0.027 / 1.35 / 0.86 % of pixels over 32 levels (limit 0.3 %), x=128 and 160 always about 0.01 to 0.05 %. At 30 m/s the near cell (100 ms build) arrives after the eye: the moving frame draws the far node there. Not traced further. The stride-16 control only fails at x=90 too: the control is weak.
+- The stream trace's GPU columns: left in `--view-trace` (per frame: view resident and peak, gpu mesh/texture/blas/static/total, nodes drawn, near drawn, not-ready count `waiting`, upload bytes). Why: the stream trace is per tick and simulation-only (WORLD_DESIGN: render data is never read by simulation). The road curve is copied to out/view1/road_trace.csv.
+
+#### Agent hitch (2026-11-30): the three failing lines
+- Source: world_view_stream.md 13.
+
+## 391. The far colour came from a look-dev table, not the layers the near ground is shaded with
+- **Area:** assets (derived data).
+- **What happened:** the terrain tool painted far colour from hand-picked sRGB colours per material (terrain/README.md's look-dev table: path (94, 80, 64)); the near ground is each layer's texture times its tint (layers.rec: dirt x (0.90, 0.86, 1.00) on the pads is orange). Waystone pad near orange, far grey: near/far 10.97 / 13.79 levels mean, 39 / 46 max (40 px blocks, albedo).
+- **Fix or workaround:** `terrain_tool/palette.ctx` reads layers.rec and each layer's `_color.ktx2` smallest level (the BC7 1x1 texel, the same the game reads as the layer's mean), times the tint, linear; `paint_albedo` blends them by the index map's weights (material, second, share) and the shader's slope rule (rock past 1 - cos 40 deg +-0.05); alpha = the planar layers' share. The stamp hashes layers.rec and the mean texels (WORLD_VERSION 3). The far shader multiplies by the near model's world-anchored variation (`find_far_variation`, octaves faded by pixel footprint). Now 1.83 / 1.99 mean, 14 / 16 max.
+- **White patch (`--view-near off`):** not reproduced in 6 runs (0 pixels with every channel over 190 in near and far shots). The one path that draws white is a far material whose texture is index 0 (none yet) or freed/pending (render_vk shows the white texture for both); `is_node_ready` gates every drawn node on its texture being ready, and the selection runs after the frame's evictions. The patch view1 named at the top right is rock on a hill (grey in both near and far renders).
+- **Suggested real fix:** none beyond this.
+- Source: world_view_stream.md 14.
+
+## 392. Road hitches: what is the view's and what is not
+- **Area:** plan (measuring), Vulkan.
+- **What happened:** the frame trace has no per-frame CPU split of draw_frame and only the first 16 GPU passes. The view trace (`--view-trace`) now has per frame: `interval_ms` (wall time between updates: the frame time), `apply_ms` and `slow_part` (the slowest renderer call applying a finished job, named), `gpu_frame_ms` and the longest GPU pass (two frames behind), BLAS built and triangles, TLAS instances, pending upload bytes.
+- Found, four windowed road runs (1280x720, validated, 2026-11-30 03:00-04:00, other agents drawing at times):
+  - Near cell's upload frame 10.7 ms (1.5x): the 8 MiB a frame copied on the frame thread into staging from cache-cold builder memory (about 0.45 ms a MiB). **Fixed:** the default upload budget 2 MiB (render_vk/vis/stream.ctx), render_demo's measured setting.
+  - Once a run, `render::queue_texture` stalls the frame thread: a near cell's index map (4.2 MB) 33.7 ms (view_stream.sh run A, frame 12810), a far colour (129 x 129, 88 KB) 20.4 / 28.5 ms (tick 3327 in two runs, not in a third; other calls 0.26 ms): `copy_job_bytes` measured at most 0.2 ms, so the time is in material.ctx's `queue_vis_texture`: vkCreateImage + vkAllocateMemory (one dedicated allocation per texture) + view. **Not mine:** sub-allocate texture memory from large blocks (as the BLAS pool does), material.ctx create_texture_image.
+  - GPU frames with `gi_screen_trace` 10 to 13.5 ms or `gi_cache` 7.6 ms (normally 0.3 to 1.4): GI (topic gi_det) or another process's GPU work.
+  - 13 to 17 ms frames (once 37, once 53 ms) with no view work (update 0.05 ms), GPU 1.3 to 1.7 ms, ticks 0.1 ms, the next frames 3 to 5 ms: draw_frame waiting outside the frame's work (present wait / the compositor, frame.ctx), 1 to 4 a run.
+  - Not causes: BLAS builds (blas 0.2 to 0.7 ms GPU in the stream-in frames), TLAS (tlas column flat), the stream manager's confirm_resident (no slow part named), descriptor updates.
+- **Suggested real fix:** pooled texture memory; per-frame CPU timers inside draw_frame (frame.ctx) in the frame trace, and all GPU passes in it, not the first 16.
+- Source: world_view_stream.md 15.
+
+## 393. The in-motion pop line measured TAA on the near grass, not streaming or the selection
+- **Area:** plan (test design).
+- **What happened:** x = 90's 0.85 / 1.35 / 1.09 % of pixels over 32 (three runs): the view trace at the shot's tick has 9 of 9 near cells, 0 waiting, 0 jobs, 145 nodes for 12 ticks before. The differing pixels are grass texture within 10 m (TAA history and the frame's interpolated camera, up to a tick behind the tick's pose). The stride-16 control gave the same numbers (0.99 % at 90, 0.03 elsewhere): the shown and settled frames at one pose select the same nodes, so a coarser mesh can't show in this comparison; even uploads starved (`--upload-budget 65536`, 6 of 9 near cells at x = 128) didn't, because the far colour now matches the near ground.
+- **Fix or workaround:** compared in 8 x 8 blocks (max 13 to 16 levels at x = 90, 6 to 8 elsewhere, over runs); the control is the not-ready case itself (the frame after a camera cut against the settled one); the view trace's near/waiting at each moving shot printed.
+- **Suggested real fix:** a selection pop needs the same pose drawn with the selection before and after a split (render_demo's far check does it); the slice has no hook for it.
+- Source: world_view_stream.md 16.
+
+## 394. Hand-over state (hitch, 2026-11-30 ~04:00)
+- view_stream.sh run A (my exe, 03:20-03:40): 7 of 8 PASS; road FAIL only on one frame: 36.6 ms, `near_queue_texture` 33.7 ms (entry 15, material.ctx); else median 6.99 ms, 1 frame over 2x, 3 over 1.5x of 26 876; peak 268435004 of 268435456 B. Run 1 (before the per-frame accounting near the budget): road worst 10.37 ms (1.48x), 0 over 1.5x, failed only on a start-up peak 680 KB over: fixed (account_view_nodes every frame near the budget).
+- Runs B and C are not measurements: mid-run, other agents' uncommitted changes went into the build (model streaming took 32 MiB of the view budget: 224 MiB; art_review.rec deleted: the tombstone house is gone; skinned people), with GPU frames 15 to 37 ms from other processes. The tombstone line needs a new subject once the art review's content settles.
+- **Area:** toolchain. **What happened:** stopping my own run with `taskkill /IM slice.exe` killed every slice.exe, other agents' too (2 processes). **Suggested real fix:** kill by PID; per-topic exe names (slice_<topic>.exe) would make the image-name kill safe.
+- Source: world_view_stream.md 17.
+
+## 395. nav_tool's index `out/derived/nav/nav.rec` names its records `nav_tile_-8_-8`; engine/data's reader refuses a...
+- **Area:** toolchain (nav). **What happened:** nav_tool's index `out/derived/nav/nav.rec` names its records `nav_tile_-8_-8`; engine/data's reader refuses a `-` in a name (`data::syntax ... found = -`), so the game can't read the index it was meant to use. · The game finds the tiles by their file names (`tile_<cx>_<cy>.navt`, `cellgraph.navg`, `worldgraph.navw`: app/navigation.ctx). · nav_tool names them `nav_tile_m8_m8` (or the data reader allows `-` after the first character).
+- Source: world_living.md 1.
+
+## 396. A running game keeps every streamed file open (engine/stream's reader opens each declared file once), and Wind...
+- **Area:** toolchain (stream). **What happened:** A running game keeps every streamed file open (engine/stream's reader opens each declared file once), and Windows refuses to replace an open file: with another agent's `slice.exe` running from the shared checkout, `nav_tool build` fails with `std::fs::permission_denied` for as long as it runs (the terrain tool has the same exposure). My first wiring declared the tiles in the residency manager, so every game built from the checkout held all 256 tile files open; the view agent's runs then blocked my own rebuild, and the run.sh step I added would have failed every agent's build after a collision change. · The game reads a tile whole when its cell enters the ring (a blocking read: the wait rule), outside the manager (app/navigation.ctx, Decision); waited for the runs already holding them. **Plan change proposed**: none; the brief's "nav tiles through the same manager" needs the fix below first. · Open files with FILE_SHARE_DELETE and publish by rename (the old handle keeps the old bytes), or per-agent derived caches.
+- Source: world_living.md 2.
+
+## 397. A bash heredoc feeding Python a block with apostrophes died with "unexpected EOF while looking for matching `'...
+- **Area:** toolchain. **What happened:** A bash heredoc feeding Python a block with apostrophes died with "unexpected EOF while looking for matching `''" (FRICTION 18 again). · Edits go through a small Python file that takes the old and new text from a file (CRLF-aware: half the game's files are CRLF, half LF).
+- Source: world_living.md 3.
+
+## 398. Python edit scripts fed through bash: `\n` inside a Python string became a real newline in a ctxlang format st...
+- **Area:** toolchain. **What happened:** Python edit scripts fed through bash: `\n` inside a Python string became a real newline in a ctxlang format string (an "unterminated literal"), and `\(`/`\1` in sed text were mangled; one rewrite left a single CRLF line in an LF file. · Patches written to a file with the Write tool, newlines checked with `od -c`. · An edit tool that takes old/new text verbatim from files (no shell quoting, no escapes).
+- Source: world_living.md 4.
+
+## 399. `nav::find_route` with its ends at z = 0 (a Route's `from`/`to` are flattened so a load plans the same path) s...
+- **Area:** plan (nav). **What happened:** `nav::find_route` with its ends at z = 0 (a Route's `from`/`to` are flattened so a load plans the same path) silently failed every `refine_leg`: the navmesh queries are 3D and snap only within 4 m of the floor, so every path stayed a straight line through Redbrook's buildings, and the path check passed nothing (0 pieces checked). · The planner lifts the ends to the plan tiles' terrain before asking (game/paths.ctx, lift_to_ground); the path test counts pieces checked, not only pieces off. · nav's queries could take a 2D point (`find_nearest_column`) for callers that have no height.
+- Source: world_living.md 5.
+
+## 400. `find_route` between two points of one cell attached the door of a house near the cell's edge through the next...
+- **Area:** plan (nav). **What happened:** `find_route` between two points of one cell attached the door of a house near the cell's edge through the next cell's entrance (the direct navmesh measure found no connection from a point 1 m from the door's steps); the coarse leg ending in the next cell wasn't refined (its tile wasn't loaded), so the path crossed the village in a straight line. · Plan tiles are each place's cell and its 8 neighbours; the door points stand 2.5 m from the walls. · A content check that a scenario point's `measure_direct` to its cell's other points succeeds.
+- Source: world_living.md 6.
+
+## 401. Dynamic props aren't carved into the navmesh (engine/nav, Excluded), so a person's path ran through a sack by...
+- **Area:** plan. **What happened:** Dynamic props aren't carved into the navmesh (engine/nav, Excluded), so a person's path ran through a sack by the stall and the kinematic body kicked it (one contact, found by the path test). · The sack moved off the way. · Steering around dynamic bodies at Full (PLAN's "Combat, cover, reactions only at Full" leaves it unnamed).
+- Source: world_living.md 7.
+
+## 402. The view's sun doesn't follow game time: the 23:00 shot of Redbrook is daylight
+- **Area:** plan. **What happened:** The view's sun doesn't follow game time: the 23:00 shot of Redbrook is daylight. · Excluded here (the view and the renderer are another agent's). **Plan change proposed**: none; WORLD_DESIGN.md's "Game time" could name the sky as its reader.
+- Source: world_living.md 8.
+
+## 403. A save loaded at once and the run without it differ only in a zero's sign: physics writes a resting body's Mot...
+- **Area:** plan (data). **What happened:** A save loaded at once and the run without it differ only in a zero's sign: physics writes a resting body's Motion back as `-0.0`, the load reads `0.0` (the caravan's three bodies, the crates). Harmless, but every dump comparison across a load needs the sign normalized (living.sh's save and load line). · Normalized in the test. · The sync writes back `+0.0` for a zero component (or the dump writes `0.0` for both).
+- Source: world_living.md 9.
+
+## 404. A Bash heredoc holding a whole Python edit script failed to parse
+- **Area:** toolchain
+- **What happened:** a `python - <<'EOF'` heredoc followed by a second `cat <<'EOF'` heredoc in one Bash call failed with "unexpected EOF while looking for matching `'`"; nothing ran, and the edit had to be redone (FRICTION.md's item 18, again).
+- **Fix or workaround:** edit scripts written with the Write tool into the scratchpad and run as files; ctxlang sources written whole with Write.
+- **Suggested real fix:** none in the engine; agents should not pass multi-line programs through Bash heredocs.
+- Source: world_anim.md 1.
+
+## 405. RIG.md's joint axes don't hold in engine axes
+- **Area:** assets, plan
+- **What happened:** RIG.md says that after the C·M·C⁻¹ conversion "each joint's local +Y points along its bone, local +Z to the front". Measured on humanoid.glb: in engine axes local +Z runs along the bone on 20 of 21 joints with a child, +Y on none (glTF's local +Y turns into engine +Z under the conversion; RIG.md's statement holds in Blender's bone frame). A look-at aimed with local +Z turned the head along the neck.
+- **Fix or workaround:** engine/anim derives the knee bend axis and the head's forward from the rest pose (the figure faces +X) and names no local axis (`anim::find_body`). `anim_demo` prints the measured convention every run (`INFO loader_axes`).
+- **Suggested real fix:** RIG.md's Joint axes line should say "in Blender's bone frame (glTF's joint frame); in engine axes after C·M·C⁻¹ the bone runs along local +Z", or the runtime contract should be "axes come from the rest pose".
+- Source: world_anim.md 2.
+
+## 406. A `try` in a test can't return an error whose payload may point at a local
+- **Area:** ctxlang
+- **What happened:** `try anim::make_clip(...)` in a #test fn whose tracks are local arrays: "`try` would return an error that may hold the address of local `times`" (the error set includes `unknown_bone{ name }`, which points into the tracks). Same for `bind_graph` with local descriptions.
+- **Fix or workaround:** `try!` in the tests.
+- **Suggested real fix:** none needed in the language (the check is right); quickref's Errors section could say that a payload that borrows from an argument makes `try` impossible from a frame owning that argument.
+- Source: world_anim.md 3.
+
+## 407. Literal `\n` in edits through `python -c` and `sed` became newlines
+- **Area:** toolchain
+- **What happened:** three edits that inserted `"...\n"` ctxlang strings through `python -c "..."` or `sed 's/.../...\n.../'` wrote a real newline into the string: "unterminated literal" each time.
+- **Fix or workaround:** string edits through the Edit tool or a Python script file.
+- **Suggested real fix:** none in the engine (FRICTION.md item 18 again).
+- Source: world_anim.md 4.
+
+## 408. Plan change proposed: the visual pose needs the inertialization offsets of every bone in the gameplay state
+- **Area:** plan
+- **What happened:** PLAN's gameplay pose is "~15–20 bones", and the visual pose is "never writes data". Inertialized transitions need the offset at the switch for every bone the visual pose draws, and the visual pose can't keep it (it writes nothing), so the gameplay state stores offsets for all bones (32 slots: PoseState is 804 bytes).
+- **Fix or workaround:** `step_gameplay_pose` samples every bone at a switch (only then) and stores the offsets; evaluating the gameplay pose still samples 22 bones a tick.
+- **Suggested real fix:** **Plan change proposed:** PLAN's Animation should say "the animation state (graph state, phase, inertialization offsets for the full skeleton) is the component; the gameplay pose's bone count limits evaluation, not the state". Why: the alternative (re-evaluating the old state at each frame) is the cross-fade inertialization exists to avoid.
+- Source: world_anim.md 5.
+
+## 409. adding a slice field (`palette: []math::Mat4`) to `render::Instance` made `render_vk/contract.ctx` fail: every...
+- **Area:** ctxlang. **What happened:** adding a slice field (`palette: []math::Mat4`) to `render::Instance` made `render_vk/contract.ctx` fail: every fn taking `[]render::Instance` now "keeps `instances` in `r`" (the lifetime checker sees a reference inside the element type). **Fix or workaround:** the palettes live in `Frame.palettes`; an instance names its run by `palette_first`, `palette_count` (plain u32s). **Suggested real fix:** none needed in the language (the check is right); the seam rule "a seam struct stays plain data" belongs in render/README.md.
+- Source: world_skin.md 1.
+
+## 410. adding `joints`, `weights` to `render::MeshData` broke `engine/slice/view/models.ctx` (two literals without `....
+- **Area:** plan. **What happened:** adding `joints`, `weights` to `render::MeshData` broke `engine/slice/view/models.ctx` (two literals without `..`, a file this agent may not edit). **Fix or workaround:** a separate `render::SkinData` and `upload_skinned_mesh`, `queue_skinned_mesh`, `build_skinned_mesh`. **Suggested real fix:** the view's MeshData literals end with `..` (render/README.md asks it of every seam literal).
+- Source: world_skin.md 2.
+
+## 411. bash heredocs with an apostrophe in a quoted `'EOF'` body still failed in the agent's shell wrapper ("unexpect...
+- **Area:** toolchain. **What happened:** bash heredocs with an apostrophe in a quoted `'EOF'` body still failed in the agent's shell wrapper ("unexpected EOF while looking for matching `''"). **Fix or workaround:** patches written to files with the Write tool, applied by a small Python replace script. **Suggested real fix:** FRICTION.md 18 again.
+- Source: world_skin.md 3.
+
+## 412. TAA's ghost-trail metric (image_diff --trail over 16) can't see wrong limb vectors: a walking figure without l...
+- **Area:** plan. **What happened:** TAA's ghost-trail metric (image_diff --trail over 16) can't see wrong limb vectors: a walking figure without last frame's skinned vertices trails 0.10 % against 0.07 % with them (limit 0.5 %); the neighbourhood clip hides the limbs' few pixels of error. **Fix or workaround:** the reproject check (mean 0.10 vs 0.37, 0.18 % vs 1.32 % over 8) is the skinned motion vectors' control; the trail is reported beside it. **Suggested real fix:** PLAN's Testing could name a motion-vector metric per mover (the reproject check) rather than the trail alone.
+- Source: world_skin.md 4.
+
+## 413. item 6 of the brief ("--blas-budget 2048 changes 01_start.png") is not about the budget: two playthrough runs...
+- **Area:** plan. **What happened:** item 6 of the brief ("--blas-budget 2048 changes 01_start.png") is not about the budget: two playthrough runs at the default budget, same exe and script, differ too (0.2 to 1.8 % of pixels, at most 19 levels; once 01 at the pass's far hill, once 04 at 4.1 %). Narrowed: the albedo debug view of two runs is identical (0.009 %, 1 level), and with `--gi off` six of seven shots are identical (05, the chamber, 0.36 % at 5 levels); render_demo's fixed scenes and its churn (streamed against loaded at once) are pixel-identical run to run. So the variation is in GI's result for the same scene. Tried: the TLAS built (never refit) through the settle (no change, reverted); the shader's GI_CACHE_SLOTS (262 144) raised to gi.ctx's 1 048 576 (worse: 04 differs on 62 %, reverted). **Fix or workaround:** none: not fixed. **Suggested real fix:** look for GI state the settle doesn't reset, or a cache race that scales with the slot count (the bigger table made it worse): gi.ctx's clear sizes against the shader's GI_CACHE_SLOTS, the eviction pass's reads of slots a request is claiming the same frame; gi.slang and gi.ctx disagree on GI_CACHE_SLOTS today (1 M allocated and dispatched, 256 K used).
+- Source: world_skin.md 5.
+
+## 414. A Coarse pose stepped "every N ticks with dt = N" lost ticks at a level change
+- **Area:** plan
+- **What happened:** stepping Coarse with dt = COARSE_PERIOD at its due ticks lost the ticks between its last step and a promotion to Full (2 ticks: the walker's phase sat 0.039 cycles behind its ground for good), and would count ticks twice on a demotion.
+- **Fix or workaround:** the Anim row carries `tick` (the tick its pose is at), as Route does; a step covers `now - tick`; more than 8 behind restarts from data (no catch-up).
+- **Suggested real fix:** PLAN's level table should say a reduced-rate state carries its own tick ("state + phase, one clip, low rate" reads as a rate, not as a state as of a tick).
+- Source: world_anim_game.md 1.
+
+## 415. The shell builds the World with `build_world`, which has no file system
+- **Area:** plan
+- **What happened:** rigs are files; `load_world` (tests, trials) could load them, but the game's shell (app/run.ctx) calls `build_world` over records it read itself, so the rigs never loaded in the game.
+- **Fix or workaround:** `game::start_animation{ &fs, &w, content_dir, recs }` after build_world in app/run.ctx (one call; run.ctx isn't in this brief's list) and inside load_world.
+- **Suggested real fix:** one way to build a World from content, taking `fs`.
+- Source: world_anim_game.md 2.
+
+## 416. `ctxc test` ran out of memory naming a missing library
+- **Area:** toolchain
+- **What happened:** engine/gltf needs engine/png; game_logic's build lacked it, and `ctxc test` (not `check`) died in the lexer (`try! failed: out_of_memory`) while searching the whole tree, `engine/slice/out` included, for the namespace to suggest.
+- **Fix or workaround:** `ctxc check` on the trial gave the real message (add `../../../png`).
+- **Suggested real fix:** the "add its directory" search should skip build output and stop at a byte budget.
+- Source: world_anim_game.md 3.
+
+## 417. Heredoc edits broke again (FRICTION 18)
+- **Area:** toolchain
+- **What happened:** a Python edit in a quoted heredoc failed in Git Bash ("unexpected EOF while looking for matching `''") and another turned `\n` in a ctxlang string into a newline.
+- **Fix or workaround:** edit scripts written to files with the Write tool; the Edit tool for ctxlang strings.
+- **Suggested real fix:** none new: FRICTION 18.
+- Source: world_anim_game.md 4.
+
+## 418. Stand-in meshes for people fail the asset checks
+- **Area:** assets
+- **What happened:** the rig is a mesh record's field, so villagers, the trader and the guard need their own mesh records; drawn with mara.glb until the view draws rigs, each failed asset_check (no asset record, prop budget, Mara's known defects, no collision record naming it).
+- **Fix or workaround:** asset records `asset_villager_stand_in` etc. in engine/trials/asset_check/assets.rec: class character, Mara's known defects, a `collision` exception (col_walker names mesh_mara, the same model).
+- **Suggested real fix:** when the view draws the rigs, the stand-ins' `model` goes and the records point at the skinned meshes' own asset records.
+- Source: world_anim_game.md 5.
+
+## 419. ctxlang has no `@abs` and no error value type to pass around
+- **Area:** ctxlang
+- **What happened:** `@abs` is not a builtin; a helper mapping engine/anim's errors to the game's `bad_rig` couldn't take "an error" as a parameter (no `anyerror`), so each call site repeats the `is` tests.
+- **Fix or workaround:** `x <= t and x >= -t`; the mapping inline at its three sites.
+- **Suggested real fix:** `@abs`; an error-set parameter type for adapters.
+- Source: world_anim_game.md 6.
+
+## 420. No way for a test to switch the view's behaviour or read its measures
+- **Area:** plan
+- **What happened:** the brief's controls (IK off, look-at off, rig off) and measures (ankle gaps, head angle, foot positions) live in the view, but the view has no Io, no Proc (no environment variables) and no option or script command reaches it; `script.ctx` and `options.ctx` aren't this topic's files.
+- **Fix or workaround:** the probe: `view::ask_skin_probe` before a shot's `build_frame` and `view::print_skin_probe` after it (two calls in each of `app/run.ctx`'s `take_shot` and `take_shot_now`) print an `anim_view:` line per skinned actor. The IK-off and look-off controls are the same pose evaluated again without them in the same frame; rig off is a content copy whose trader mesh record lacks `rig` (anim_game.sh's content-copy pattern).
+- **Suggested real fix:** a `view` script command family (like `anim`) dispatched to a view-side function that holds switches in `Assets`; shells pass it the Gfx.
+- Source: world_anim_view.md 1.
+
+## 421. A silhouette metric needs the background removed, and image_diff has no binary mask
+- **Area:** toolchain
+- **What happened:** "pixels differing a quarter stride later inside its screen box" counts the moving background inside a box that follows the walker; the `instances` debug view colours instances by their index in the frame, which changes between frames (the stream's instances), so it isn't a stable mask either.
+- **Fix or workaround:** the frame less a plate (the same camera after the caravan has gone, `image_diff --diff`), cropped at the probe's projected feet, compared with `--threshold 128`. A settled `shot` first, so the frames and the plate see the same resident texture detail (unsettled frames right after a teleport stream in mips: the whole ground differed from a later plate). Rigid control 3.7 to 4.3 % (the diff image's colours inside the figure vary with what is behind it), skinned 17.7 to 20.7 %.
+- **Suggested real fix:** `image_diff --mask-from A.png PLATE.png T` writing a 0/255 mask, and a stable per-entity id debug view (Instance.id hashed, not the row index).
+- Source: world_anim_view.md 2.
+
+## 422. A far walker can't be checked in pixels
+- **Area:** plan
+- **What happened:** the brief asks for the silhouette metric "at a zoomed camera"; the game's FOV is fixed (63 degrees) and has no zoom. At 148 m a person is 10 px tall at 1080, 20 px at 2160; three vantage points were occluded by the near hills, trees or the road's crest hid the legs.
+- **Fix or workaround:** the probe's measure instead: the far walker's ankle spacing over a quarter stride (0.40 m) against idle Data-level people's (0.000 m). The shots `far/far_*.png` show him.
+- **Suggested real fix:** a `zoom DEGREES` script command (Frame.camera.fov_y) for tests and a photo mode.
+- Source: world_anim_view.md 3.
+
+## 423. Every rigged actor of the world is skinned when within the cap
+- **Area:** plan
+- **What happened:** the cap is a count (the 64 nearest); the slice has 20 rigged actors, so people a kilometre away are posed and skinned each frame and hold a BLAS each (0.58 MB). Measured cost is small (130 us of CPU, skin 0.02 to 0.03 ms, skin_blas 0.15 to 0.25 ms on the GPU at Redbrook).
+- **Fix or workaround:** none needed at this population.
+- **Plan change proposed:** a distance limit beside the count (no skeleton beyond the far clip of a person, about 300 m: 4 px tall), when populations grow. Why: CPU and BLAS memory then scale with what can be seen, not with the world.
+- Source: world_anim_view.md 4.
+
+## 424. the `uploads` pass (render_vk/vis/stream.ctx, record_uploads) recorded its inline `vkCmdUpdateBuffer` writes b...
+- **Area:** Vulkan. **What happened:** the `uploads` pass (render_vk/vis/stream.ctx, record_uploads) recorded its inline `vkCmdUpdateBuffer` writes back to back with no barrier, and opened with an execution-only barrier (src access NONE). A static group's info rows written and then hidden (or rewritten) before one frame landed in either order: an instance's info row (mesh, hidden flag) came out different from run to run. Raster culling and GI's ray hits read it (`instance_info[h.instance].x` names the mesh whose triangles a hit shades), so GI turned a few wrong rows into 0.2 to 4 % of every shot's pixels (up to 197 levels in one radiance_cache shot). Plain validation: 0 errors; only the synchronization validation layer (`VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT`) reports it (SYNC-HAZARD-WRITE-AFTER-WRITE, info buffer, 80 bytes). Found by: one shot twice in one run identical, across runs not, so the state differed, not GI's arithmetic; `--gi-settle 1` identical in 6 of 6 runs, `--gi-settle 2` not (frame 2 reads frame 1's cache); sync validation named the buffer. **Fix or workaround:** a transfer barrier before an inline write that overlaps an earlier one in the same pass; the opening barrier names TRANSFER_WRITE in its source scope. Sync validation: 0 errors over the playthrough. **Suggested real fix:** run one suite line under sync validation (it found FRICTION 265's depth hazard too); PIPELINE.md, Streaming: "writes to one range in one pass are ordered".
+- Source: world_gi_det.md 1.
+
+## 425. `gi.ctx` raised GI_CACHE_SLOTS to 1 M (world_view_stream.md 5) but `gi.slang` kept its own 262 144: buffers an...
+- **Area:** plan. **What happened:** `gi.ctx` raised GI_CACHE_SLOTS to 1 M (world_view_stream.md 5) but `gi.slang` kept its own 262 144: buffers and the `gi_cache` dispatch were 1 M, buckets and the update's bound 256 K. Nothing checked that two copies of a constant agree. **Fix or workaround:** the shaders read the slot count from `GiFrame.interior_count.w` (`find_cache_slots`): one constant, gi.ctx's. The skinning agent's "1 M made it worse" (world_skin.md 5) was item 1's race in one sample. **Suggested real fix:** shader constants that size buffers come from the host (uniform or specialization constant), never a second literal.
+- Source: world_gi_det.md 2.
+
+## 426. two shots of one place in one run differed in turn (a, b, a): the settle started on either frame slot, and sta...
+- **Area:** plan (GI). **What happened:** two shots of one place in one run differed in turn (a, b, a): the settle started on either frame slot, and state indexed by the slot (the lighting history pair, the exposure read-back) took the other parity. Also `lerp(old, fresh, 1.0)` on a probe's first update is `old + (fresh - old)`, which keeps the last bit of the stale atlas texel (PIPELINE.md says the atlases need no clear: true only up to that bit). **Fix or workaround:** `settle_gi` draws one frame first when the next frame isn't slot 0; the probe update assigns the first light (`st.info.y == 0 ? fresh : lerp(...)`). **Suggested real fix:** none beyond these.
+- Source: world_gi_det.md 3.
+
+## 427. skinned actors' BLASes are refit by turns under a budget and rebuilt every SKIN_REBUILD_REFITS: at a shot each...
+- **Area:** plan (RT, skinning). **What happened:** skinned actors' BLASes are refit by turns under a budget and rebuilt every SKIN_REBUILD_REFITS: at a shot each actor's tree is a refit of whatever pose it was last built from, and far actors may still hold an older pose. Rays' ties between a mesh's triangles then follow the path to the shot (one place, settled twice in a run: 1 to 3 levels on 0.01 to 0.02 % of pixels with `--aa off`). **Fix or workaround:** `settle_gi` marks every skinned actor for a build before its first frame. **Suggested real fix:** PIPELINE.md, Skinning: the shot rule names it.
+- Source: world_gi_det.md 4.
+
+## 428. after 1 to 4, a residual remains: the same place settled twice in one run, or in two runs, differs by 1 to 10...
+- **Area:** plan (GI, determinism). **What happened (open):** after 1 to 4, a residual remains: the same place settled twice in one run, or in two runs, differs by 1 to 10 levels on at most 0.15 % of pixels, and only now and then (most runs pixel-identical; worse while other agents' games load the GPU, so it follows GPU timing: a race inside a frame, not state). `--aa off` shrinks it to 1 to 2 levels on 0.01 %; `--gi off` removes it but for a few pixels under TAA's jitter (10 levels on 0.01 %, stable within a run: rows ordered differently between runs, ties). Not found in the time box: candidates are ray-hit ties between instances whose depth key (hash_instance_place) collides (two meshes at one place) and order of TLAS rows (groups in free-list order: sorting them by place cut one test from 3.4 % to 1.5 % before item 1 was found). **Fix or workaround:** none: run_all.sh's pixel-identity lines on settled game shots will fail now and then. **Suggested real fix:** depth key from place and mesh identity; TLAS rows in a stable order (by place); a run under the GPU-assisted validation; look at the cache's insert-vs-lookup in one pass again.
+- Source: world_gi_det.md 5.
+
+## 429. The view's bake had to be shared with a tool: a subdirectory is the only way
+- **Area:** toolchain.
+- **What happened:** lod_tool must bake models exactly as the view does (roles, glows, face, LODs). `build::add_sources` takes directories only (recursively), so the bake moved to `engine/slice/view/bake/` (namespace `view`), which the slice compiles through `view/` and the tool through `../../slice/view/bake`. The tool then needs render, render_vk, vk and platform only for `render::build_mesh` (meshlets) and the BuiltMesh types.
+- **Fix or workaround:** as described; the bake depends on gltf, math, render, meshopt only.
+- **Suggested real fix:** `build::add_file`, or `build_mesh` in a package without the Vulkan backend (meshlets are CPU work: render_vk/vis/scene.ctx build_vis_mesh needs no device).
+- Source: world_view2.md 1.
+
+## 430. Backslashes in heredocs through the Bash tool
+- **Area:** toolchain.
+- **What happened:** Python edit scripts written with `<<'EOF'` lost a backslash (`\n` arrived as `\n`), so replacements of ctxlang `@fmt` strings failed or would have written newlines (FRICTION 18 again).
+- **Fix or workaround:** edit scripts written as files (Write tool), then run.
+- **Suggested real fix:** none for the engine.
+- Source: world_view2.md 2.
+
+## 431. A static group names a mesh: an evicted level can't be freed at once
+- **Area:** plan (render seam: `free_mesh` fails `mesh_in_use` while a group's rows name it; a replaced group keeps its old rows until the new meshes are ready).
+- **What happened:** the model manager evicts a level whose mesh a waiting group swap still names.
+- **Fix or workaround:** two rules: the level a wanted-but-not-ready level falls back to is held (referenced) while it is drawn; an evicted mesh that is still named is freed when the group lets go (`deferred`, retried each frame; most 2 on the road).
+- **Suggested real fix:** none; a seam call `free_mesh_when_unused` would move the retry into the renderer.
+- Source: world_view2.md 3.
+
+## 432. Movers' hysteresis made a settled shot depend on the path
+- **Area:** plan (the shot rule vs LOD hysteresis).
+- **What happened:** a mover's level keeps its previous level within a 1.25x band (no flicker while walking), so a settled shot of a mover in the band drew L1 or L2 by where the camera came from.
+- **Fix or workaround:** the settle asks for one update without hysteresis (`is_models_settled` sets `memoryless`; settled only after such an update). Statics and scatter take their cell's ring (a pure function of the camera's cell: no memory to forget).
+- **Suggested real fix:** PLAN's shot rule could name it: anything with memory (hysteresis, caches) is reset or bypassed by the settle.
+- Source: world_view2.md 4.
+
+## 433. Texture streaming excluded (item 3)
+- **Area:** plan (render seam).
+- **What happened:** a material names its textures at `upload_material`; streaming a set (low mips first, then the whole chain) means a new texture, a new material and every mesh section naming the old material re-placed. 24 KTX2 files (8 sets, about 32 MB); 4 sets are the terrain layers' (always needed), the others are shared by every LOD of every model using the material.
+- **Fix or workaround:** whole sets loaded at start, as before.
+- **Suggested real fix (seam change):** `render::set_material_textures{ &r, material, color, normal, orm }` (rewrites the material row; meshes untouched), and `queue_texture` of a partial chain (levels k..n) whose image is later replaced by the full one under the same TextureId (`replace_texture`): then mips stream low first through one more manager kind.
+- Source: world_view2.md 5.
+
+## 434. Forests at distance excluded (item 5)
+- **Area:** plan.
+- **What happened:** past SCATTER_RING (5 cells) there is no scatter. A far ring needs each far cell's expanded scatter; the expansion (terrain::expand_cell) reads the cell's 3 x 3 level-0 heights, which the far ring doesn't hold, and the groups and rings live in stream.ctx / stream_update.ctx (agent hitch's files tonight). Expanding on coarse heights would place trees elsewhere than the near expansion does: a pop at the ring.
+- **Fix or workaround:** none tonight.
+- **Suggested real fix:** terrain_tool writes each cell's expanded scatter (def, position, yaw, scale: 16 144 instances, about 400 KB) as derived data; the view draws rings 6 to 10 from it as one static group per cell at an LOD4 of a few dozen triangles (lod_tool: a fifth level at 2 % for scatter), thinned with the ring; the pop line of view_stream.sh measures it walking at a forest edge. Octahedral impostors excluded: an LOD mesh of 30 to 60 triangles is cheaper to build (no bake, no atlas) and needs no new shading model.
+- Source: world_view2.md 6.
+
+## 435. A run killed by another agent's shader rebuild hung, unkillable, holding the exe
+- **Area:** toolchain (FRICTION 16, 290 again).
+- **What happened:** the windowed `--model-fallback off` road run started while another agent's `engine/shaders/build.sh` was rewriting the shared SPIR-V directory: `rvk::shader_unreadable{ vis/gi_probe_select.comp.spv }`, then the process hung (not responding, `Stop-Process -Force` had no effect) holding `out/view2/slice.exe`; the test script waited on it.
+- **Fix or workaround:** stopped the script, renamed the hung exe (Windows allows renaming a running image) so the next build could link; reran.
+- **Suggested real fix:** per-agent SPIR-V output (`SLICE_SPV`), and a watchdog in the test helpers (`timeout` around windowed runs).
+- Source: world_view2.md 7.
+
+## 436. One budget, two managers: the terrain's slice can't shrink
+- **Area:** plan.
+- **What happened:** with the models' 32 MiB taken out of the 256 MiB view budget, the terrain manager (224 MiB) passed its own budget on the road (251.9 MB): its held set (nine near cells, about 150 MB, plus far nodes and the kept cells) was tuned to 256 MiB.
+- **Fix or workaround:** `--view-budget-mb` defaults to 288 MiB: the terrain keeps 256, the models get `--model-budget-mb` (32, at most a quarter of the total). Both curves and their sum in `--model-trace`.
+- **Suggested real fix (Plan change proposed):** one manager with per-kind floors (terrain held set, models held set) and one cache above them; the terrain's held set is the real cost (a near cell's 0.5 m mesh).
+- Source: world_view2.md 8.
+
+## 437. No time-of-day condition for dialogue
+- **Area:** plan
+- **What happened:** the brief asks for greetings that vary by the hour "through the existing condition functions if one exists"; `game::Cond` (defs.ctx) tests quest stage and held items only.
+- **Fix or workaround:** one greeting per person; the outpost's two and the guard vary by the lantern quest's stage instead (content/dialogue/people.rec).
+- **Suggested real fix:** `hour_min`/`hour_below` on `Cond`, read from `Clock.tick` (deterministic: game time is data).
+- Source: world_polish.md 1.
+
+## 438. Dialogue lives on the definition, not the placement
+- **Area:** plan
+- **What happened:** every Redbrook resident and the outpost's two shared `npc_villager`, so one dialogue for all; a placement can't name its own.
+- **Fix or workaround:** one `npc` definition per named person (living.rec #3108..#310d), each with its title ("Baker Nell") and dialogue; `npc_villager` keeps a generic one.
+- **Suggested real fix:** none needed for the slice; a placement-level `dialogue` override would save a definition per person in a bigger world.
+- Source: world_polish.md 2.
+
+## 439. `frames` segments had no median or over-1.5x count
+- **Area:** plan
+- **What happened:** the run's frame-time line (median, worst, frames over 1.5x) existed only for the whole run (run.ctx); a script's `frames` segment printed mean and max only, so per-segment limits could not be stated.
+- **Fix or workaround:** app/frames.ctx: each segment keeps its raw frame times and prints `frames NAME: frame time median .. worst .. over 1.5x ..; trace frames A..B` (the frame trace's numbering, so a spike maps to its trace row).
+- **Suggested real fix:** done (app/frames.ctx, run.ctx's `report_segment` call takes the heap).
+- Source: world_polish.md 3.
+
+## 440. `goto` a fast walker ends metres away
+- **Area:** toolchain (script)
+- **What happened:** `goto courier 1.0` (the courier runs at 4 m/s) finished with the courier 3 to 5 m off, out of interact range; walking, the player can't catch it, running it decelerates after the goto ends.
+- **Fix or workaround:** polish.sh slows route walkers with `pace NAME 0.3` before talking to them, runs (`hold shift`) the goto and presses E on the next tick.
+- **Suggested real fix:** a `goto` that stops within DIST of a moving target and holds it (match its velocity) until the next command.
+- Source: world_polish.md 4.
+
+## 441. A Data-level actor isn't interactable until promoted
+- **Area:** plan
+- **What happened:** `near ranger 1.6` then E at once: no talk; the ranger is promoted a few ticks later and keeps walking.
+- **Fix or workaround:** `near NAME 3`, `step 30`, then the goto.
+- **Suggested real fix:** none: it is the levels' rule (interaction reads Transforms).
+- Source: world_polish.md 5.
+
+## 442. Talking doesn't stop a walker
+- **Area:** plan
+- **What happened:** on the tour Oswin keeps walking while he sells the apple (he passes the waystone mid-talk); a player sees the trader walk off.
+- **Fix or workaround:** left: living.sh's interception line requires the caravan to arrive on the same tick as undisturbed after the talk.
+- **Suggested real fix:** **Plan change proposed:** a talk pauses the speaker's route and the timetable absorbs the pause (the arrival check then allows the talk's length). Why: people who walk away mid-sentence read as a bug.
+- Source: world_polish.md 6.
+
+## 443. Headless `shot_now` draws streamed models not yet resident
+- **Area:** plan
+- **What happened:** the tour's headless `shot_now` at Redbrook shows its people and no buildings, stall or well: a headless run draws only at its shots, so the view's model streaming starts at the shot (one frame, unsettled).
+- **Fix or workaround:** the windowed run's shots are the ones to look at; `shot` (settled) waits.
+- **Suggested real fix:** for the view's owners: headless `shot_now` could wait for model residency (not GI or TAA) so it shows what a player would.
+- Source: world_polish.md 7.
+
+## 444. Mara's first line says "tonight" at 06:00
+- **Area:** assets (text)
+- **What happened:** the tour starts at 06:00 and Mara says "Road's quiet tonight"; the brief keeps her dialogue as it is.
+- **Fix or workaround:** left.
+- **Suggested real fix:** "Road's quiet this morning", or a time-of-day condition (1).
+- Source: world_polish.md 8.
+
+## 445. Windowed tour spikes outside every measured part of the frame
+- **Area:** plan
+- **What happened:** the tour at 1280x720 (median 6.5 to 6.7 ms, 144 Hz): road_out worst 13.47 ms (2.04x), road_back 22.72 ms, mine 23.00 ms; at those frames ticks 0.08 to 0.15 ms, build 0.26 to 0.36 ms, draw_frame 0.6 to 3.9 ms, GPU about 1 ms: 15 to 18 ms are outside ticks, build and draw (the loop's top: events, pacing). Other agents' GPU runs (view2, gi_det2) ran at the same time.
+- **Fix or workaround:** the frame trace now has `build_ms draw_ms` columns (app/frames.ctx) so a spike names its part; polish.sh prints it.
+- **Suggested real fix:** for `hitch`: time the loop's top (SDL events, pace_delta) in the trace too; rerun on a quiet machine.
+- Source: world_polish.md 9.
+
+## 446. The game segfaults silently about one run in four
+- **Area:** plan
+- **What happened:** headless runs (the art scene with validation, anim_view's bench, the crossroads bench) died with SIGSEGV and an empty log (stdout buffered); the same command passed on rerun. Seen with an exe built before this topic's bench change too, so not it.
+- **Fix or workaround:** reran; the bench loop retries.
+- **Suggested real fix:** flush stdout per line (or a crash handler printing the last event); find it under gdb (msys2 has no gdb installed here).
+- Source: world_polish.md 10.
+
+## 447. A dead exe kept its file locked
+- **Area:** toolchain
+- **What happened:** after art.sh's "off" run died on a shader that another agent's shader build had removed (`shader_unreadable vis/gi_probe_select.comp.spv`), its process stayed with HasExited true and the linker couldn't replace engine/slice/out/polish/slice.exe (FRICTION 237).
+- **Fix or workaround:** renamed it to slice_stale_1.exe and rebuilt.
+- **Suggested real fix:** per-agent SPIR-V directories, as per-agent exes.
+- Source: world_polish.md 11.
+
+## 448. One vkAllocateMemory per texture on the frame thread
+- **Area:** Vulkan.
+- **What happened:** `render::queue_texture` stalled the frame 20 to 34 ms once a road run (world_view_stream.md 15): material.ctx's `create_texture_image` made a dedicated allocation per texture.
+- **Fix or workaround:** a texture pool in material.ctx (64 MiB DEVICE_LOCAL blocks, two at start-up, first-fit free list by size and alignment, ranges given back in stream.ctx `release_item` after the frames in flight). `MemoryStats` gains `texture_pool_bytes`, `texture_pool_grown` and the slowest image creation / placement / view in ms (render.ctx, a seam addition outside the brief's file list: the brief asks the pool's bytes be reported apart from the resident textures').
+- **Suggested real fix:** one device allocator for buffers, images and BLASes (the BLAS pool in rt.ctx and this pool are two copies of the same free list).
+- Source: world_texpool.md 1.
+
+## 449. ctxlang: no `catch e` spelling
+- **Area:** ctxlang.
+- **What happened:** wrote `f{} catch e { cleanup; return e }`; the language spells it `f{} iferr err{ error } { ... return error }`.
+- **Fix or workaround:** `iferr err{ error }`.
+- **Suggested real fix:** none; the quickref names `iferr` but not its binding form (`err{ error }`): one example line there.
+- Source: world_texpool.md 2.
+
+## 450. The view's 42.9 ms "terrain update" was the same texture allocation
+- **Area:** plan (measuring).
+- **What happened:** `update_ms` holds the renderer calls applying finished jobs, so a `queue_texture` stall read as the view's own update. Per-step CPU timers (`slow_step`, the view trace's last column; "slowest update step" in the end line) on three windowed road runs with the pool: update at most 1.89 / 2.10 / 2.05 ms, 7 to 15 of about 26 700 frames over 1 ms (6 of them in the first 100 frames). Past start-up the >1 ms frames are all `harvest`, and in them `near_confirm` 1.0 to 1.8 ms: `stream::confirm_resident` growing a near cell past what was accounted calls `make_room`, which collects and sorts every evictable asset (manager.ctx, once per update) near the budget. `account_view_nodes` (re-measured every frame near the budget), the kept-near-cell drop and `update_cell_groups` stay under 0.7 ms.
+- **Fix or workaround:** none in the view: the cost is in engine/stream, not this agent's file.
+- **Suggested real fix:** manager.ctx `make_room`: keep the victim order across updates (re-sorted only when values changed), or select the few victims needed with a partial selection instead of sorting all.
+- Source: world_texpool.md 3.
+
+## 451. The tombstone line's subject left the game's content
+- **Area:** assets.
+- **What happened:** its house (#9407) moved with the art review scene to tests/world/art_review.rec.
+- **Fix or workaround:** Redbrook's house D (#3133, living.rec), seen from (5, 5, 108, 84) at the old relative pose; the far corner is now cell (-1, -1). Residues 3.9 % (streamed in again) and 4.9 % (`--state`) are villagers walking; the control (house seen) 15.2 %.
+- **Suggested real fix:** none.
+- Source: world_texpool.md 4.
+
+## 452. Three view agents ran out of context on one brief
+- **Area:** plan (delegation).
+- **What happened:** "wire streaming into the game's view" was one brief with eight items and a ten-line proof list. The agent that built the renderer's primitives was resumed with its context intact and died of "prompt is too long" without a report; a fresh agent on the same brief stopped at a hand-over note with nothing proven; a third finished only after the brief was cut to "make what exists correct and proven". About two hours of the night went to it.
+- **Fix or workaround:** briefs cut to one concern each (prove the terrain view; models through the manager; the three failing lines; the texture pool), each with a "protect your context" paragraph and an order of value; state kept in the topic's friction file so a successor can continue.
+- **Suggested real fix:** a brief covers one subsystem and one proof file. Never resume an agent that has already spent a long task's context: start a fresh one with a written hand-over. Agents write a hand-over note before their last third of context, not when it is gone.
+- Source: world_manager.md 1.
+
+## 453. One checkout for every agent: builds, content and shots change under a running test
+- **Area:** toolchain (FRICTION 272 again, at larger scale).
+- **What happened:** all agents built and ran in one worktree. Seen: the art director's placements changing the content between the two halves of a pixel-identity line; an agent's half-edited files breaking every other agent's build for minutes at a time (logged by seven agents); a shader rebuild killing running games, two of which hung unkillable holding their exes; view agents' uncommitted changes entering another agent's measurement runs; windowed timing lines disturbed by three other programs on the GPU (a road run measured a 169 ms frame that was not the game's).
+- **Fix or workaround:** `SLICE_EXE` and `SLICE_LOGS` per agent, shots under `out/<topic>/`, the manager alone runs the whole suite, and every number that matters was measured again with the GPU free at the end.
+- **Suggested real fix:** one git worktree per agent with its own derived cache and SPIR-V directory, merged by the manager; a lock (or a queue) for windowed timing runs so only one program draws at a time.
+- Source: world_manager.md 2.
+
+## 454. An agent killed other agents' games by image name
+- **Area:** toolchain.
+- **What happened:** to stop its own hung run an agent ran `taskkill /IM slice.exe`, which ended two other agents' test runs.
+- **Fix or workaround:** later briefs say: never kill by image name; stop only a process you started, by its PID.
+- **Suggested real fix:** each agent's exe has its own name (`slice_<topic>.exe`), so an image name is its own.
+- Source: world_manager.md 3.
+
+## 455. `run_all.sh` cannot run one line
+- **Area:** toolchain.
+- **What happened:** to recheck a single failing line ("budgeted BLAS builds") the manager copied its commands by hand; the suite is one 1150-line script that takes half an hour.
+- **Fix or workaround:** the world's tests are one file per topic (`tests/world/*.sh`, `run_world.sh TOPIC`).
+- **Suggested real fix:** split `run_all.sh` the same way, by layer, with a name filter.
+- Source: world_manager.md 4.
+
+## 456. Pixel identity as a test oracle met streaming
+- **Area:** plan (Testing).
+- **What happened:** the slice's render tests rested on settled shots being pixel-identical from run to run. Once meshes, rows and BLASes arrive in the order async reads complete, anything a ray or a tie-break can observe depends on that order. One cause was a real bug only synchronization validation could see (a write-after-write in the uploads pass, plain validation clean); a residual of a few levels on 0.1 % of pixels remained.
+- **Fix or workaround:** the upload race fixed; the settle and readiness rules tightened; the residual measured and the pixel-identity lines given the measured bound (WORLD_STATUS.md).
+- **Suggested real fix:** PLAN's Testing gains a rule: with streaming on, every table a shader reads is in an order that is a function of content (sorted by a stable key), never of arrival; tests run synchronization validation as well as core validation.
+- Source: world_manager.md 5.
+
+## 457. Waiting for agents costs the manager turns
+- **Area:** toolchain (harness).
+- **What happened:** foreground `sleep` is blocked and a foreground command is moved to the background after three minutes, so waiting for a 50-minute agent was a chain of three-minute `until` loops.
+- **Fix or workaround:** the loops; briefs written into files during the waits.
+- **Suggested real fix:** a blocking "wait for any agent" call.
+- Source: world_manager.md 6.
+
+## 458. A zombie exe after a validation-layer death (FRICTION 237, again)
+- **Area:** toolchain (Vulkan).
+- **What happened:** two games whose shaders were rebuilt under them at 04:02 stayed in the process list for hours, could not be terminated ("no running instance"), and held their exe files; agents renamed the exes to relink.
+- **Fix or workaround:** build to a new exe name.
+- **Suggested real fix:** load every SPIR-V file at start-up, before the window, so a later rebuild cannot touch a running game; find why the process survives its own death under the validation layer.
+- Source: world_manager.md 7.
+
+## 459. Tests written for a still world met a living one
+- **Area:** plan (Testing).
+- **What happened:** "taa edges" measures flicker on tree edges under a slow pan and "view_stream in motion" compares a shown frame with the settled one at the same pose; both assumed nothing in view moves. With residents walking through the outpost and a keeper at the waystone, a villager crossed the pan's view (ratio 0.62 against a limit of 0.6) and a walker's interpolated pose showed as a 51-level block difference.
+- **Fix or workaround:** the pan's forest view moved to the south rim where nobody walks (limit 0.65: it measures 0.60 there, the old view 0.54 to 0.56; whether tree LODs changed TAA's share is not traced); the in-motion line's block limit raised from 24 to 64 with the reason beside it.
+- **Suggested real fix:** render tests that need a still scene start from a state delta that holds the actors (a `freeze` script command, or a content flag), instead of hoping nobody walks by.
+- Source: world_manager.md 8.
+
+## 460. The manifest check passes a manifest that lost a model's finest level
+- **Area:** plan (Content checks).
+- **What happened:** after models gained LOD entries, the control that removes "the crate's model" from a cell's manifest removed one line (LOD0) and the check still passed: it asks for any level of the model.
+- **Fix or workaround:** the control now removes every level, and fails as it must.
+- **Suggested real fix:** the check requires every level the LOD tool built for the model.
+- Source: world_manager.md 9.
+
+## 461. Two slow frames on the tour, cause not traced
+- **Area:** plan (Testing).
+- **What happened:** the windowed tour (48 071 frames, median 6.5 ms) has two frames of 22.8 ms, one late on the road back and one on the way into the mine, in both measured runs; ticks, view build and draw_frame account for 4.5 ms of each. A separate windowed run of the same walk back into the valley and into the mine, without the rest of the tour, has none (worst 9.1 ms).
+- **Fix or workaround:** none; `polish.sh`'s tour line fails on it and says which frames.
+- **Suggested real fix:** the frame trace gains a column for everything outside ticks, build and draw (events, the script runner, the log's writes, pacing), so the next run names the part.
+- Source: world_manager.md 10.
+
 # Merged up to
 
-Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 306.
+Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 462.
 
 - `box3d.md`: 10
 - `components.md`: 14
@@ -2256,3 +3320,21 @@ Topic-file entries up to these numbers are merged; append later ones as new numb
 - `shell.md`: 21
 - `terrain.md`: 12
 - `view.md`: 13
+- `world_terrain.md`: 8
+- `world_stream.md`: 12
+- `world_render.md`: 9
+- `world_streaming.md`: 11
+- `world_assets.md`: 16
+- `world_nav.md`: 8
+- `world_levels.md`: 8
+- `world_view_stream.md`: 17
+- `world_living.md`: 9
+- `world_anim.md`: 5
+- `world_skin.md`: 5
+- `world_anim_game.md`: 6
+- `world_anim_view.md`: 4
+- `world_gi_det.md`: 5
+- `world_view2.md`: 8
+- `world_polish.md`: 11
+- `world_texpool.md`: 4
+- `world_manager.md`: 10

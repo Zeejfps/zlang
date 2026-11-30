@@ -1,67 +1,116 @@
 # Living world: status
 
-The overnight build on branch `living-world` (from `game_engine` at 97156a65). Contract: [WORLD_DESIGN.md](WORLD_DESIGN.md). Plan: [../PLAN.md](../PLAN.md). The slice it extends: [STATUS.md](STATUS.md).
+The overnight build on branch `living-world` (from `game_engine` at 97156a65). Contract: [WORLD_DESIGN.md](WORLD_DESIGN.md). Plan: [../PLAN.md](../PLAN.md). The slice it extends: [STATUS.md](STATUS.md). How to run and play: [README.md](README.md). The audit against the plan: [CONFORMANCE.md](CONFORMANCE.md), "The living world". Friction: [FRICTION.md](FRICTION.md) 306 to 461.
+
+## State
+- **The game is a streamed 2 km world** (16×16 cells) with two settlements, a road between them, people who keep hours and walk on skeletons, and a caravan that is where its timetable says. Mara's quest completes, from 06:00 and from 20:00.
+- **Not done by anyone:** playing it by hand. A scripted tour plays it in a window start to finish (`tests/world/polish_tour.script`).
+- **The suite:** the first full run with the GPU free: 286 PASS and 20 failing lines over ten causes, each fixed or recorded below; the second run is recorded here when it ends.
 
 ## Stages
 | # | Stage | State | Verified by |
 |---|-------|-------|-------------|
-| 0 | Baseline in the worktree | **done** | `bash engine/slice/tests/run_all.sh`: 61 PASS, 1 FAIL ("data tests": the unreferenced `content/models/cabin.glb`, from before this branch); fixed by removing the file: data tests 81 of 81 |
-| 1 | A bigger world and streaming | **simulation side done** (terrain 312e4c6a, engine/stream a9ff9101, renderer primitives 3961927d, the game streamed 357b788f); **the view** draws terrain to the horizon through a GPU residency manager inside its budget (087564fc, d4510987, ee329972); in progress: three failing view lines (far colour, two renderer stalls, a pop), and models and textures through the manager | `tests/world/terrain.sh` 13 PASS, `stream.sh` 8, `streaming.sh` 7, `render_stream.sh` 6 of 7, `view_stream.sh` 5 of 8 |
-| 2 | Simulation levels and activation | **done** (dc70633a) | `tests/world/levels.sh` 17 PASS: an NPC through data_low, data_high, coarse, full and back at its margins; pins; bodies follow levels; rate independence; visible means hittable; 7 wake kinds; determinism |
-| 3 | Navigation | **package done** (d01beca9): navmesh tiles, cell graph, world graph, HPA* routes, snapping, scenario points; wired into the game by stage 4 | `tests/world/nav.sh` 18 PASS |
-| 4 | The living world | **done** (8986e6d8): game time, navigation in the game, Redbrook, schedules, the caravan; people drawn with Mara's rigid model until skinning lands | `tests/world/living.sh` 11 PASS: the caravan on time over two game days; the player intercepts it on the road; residents at their places at three hours; Full equals Data low; the quest from 06:00 and 20:00; determinism |
-| 5 | Animation runtime | **done** but vertex animation (excluded: below): engine/anim and skins in engine/gltf (07d790ef), compute skinning with RT and motion vectors (8758457e), the gameplay pose in the tick by level (165c3a75), people drawn skinned with foot IK and look-at (31d12d3a) | `tests/world/anim.sh`, `skin.sh` (7 of 8: its last line is the shot residual below), `anim_game.sh` 10, `anim_view.sh` 8 |
-| 6 | Polish and playability | in progress: shot determinism (9023c635: the main race fixed, a residual open) | |
+| 0 | Baseline in the worktree | **done** (e7581d47) | `run_all.sh` at the start: 61 PASS, 1 FAIL (the unreferenced `cabin.glb`, from before this branch; removed) |
+| 1 | A bigger world and streaming | **done** but texture mips and far forests (Exclusions): terrain as derived data (312e4c6a), `engine/stream` (a9ff9101), renderer primitives (3961927d), the game streamed (357b788f), the view (087564fc, d4510987, ee329972, edbe186e, bb15bc03), models at a detail level (add76654) | `terrain.sh` 13 lines, `stream.sh` 8, `render_stream.sh` 7, `streaming.sh` 7, `view_stream.sh` 8, `view2.sh` 8 |
+| 2 | Simulation levels and activation | **done** (dc70633a) | `levels.sh` 16 lines |
+| 3 | Navigation | **done** (d01beca9; in the game with stage 4) | `nav.sh` 18 lines |
+| 4 | The living world | **done** (8986e6d8) | `living.sh` 11 lines |
+| 5 | Animation runtime | **done** but vertex animation (Exclusions): `engine/anim` and skins in `engine/gltf` (07d790ef), compute skinning (8758457e), the gameplay pose in the tick (165c3a75), people drawn skinned (31d12d3a) | `anim.sh`, `skin.sh` 8 lines, `anim_game.sh` 10, `anim_view.sh` 8 |
+| 6 | Polish and playability | **done** with two open defects (Open): places named, everyone answers, a measured tour (502918a3); shot determinism (9023c635) | `polish.sh` 7 lines, `gi_det.sh` 6 |
+| — | The art team | **done** (98e6009d the pipeline and checks, 4cedcfa1 the models) | `assets.sh` 20 lines, `art.sh` 61 |
 
-## Stage 0: baseline
-- Built from scratch in the worktree: ctxc from the bootstrap, Box3D, meshoptimizer (`bash engine/meshopt/build_meshopt.sh`, which run.sh does not call), shaders, derived textures, the game.
-- `run_all.sh`: 61 PASS, 1 FAIL. The failure is `game_tests::every_model_is_named_and_every_named_node_exists`: `cabin.glb` is in `content/models/` and no mesh record names it (the game draws `cabin_arcform.glb` since 42966794).
-- **Fix:** `content/models/cabin.glb` removed; `assets_src/build_assets.sh` no longer builds it (`cabin.py` stays: the shape the Arcform cabin was fitted to). Data tests: 81 run, 81 passed.
-- `tests/run_all.sh` now ends by calling `tests/run_world.sh`, which runs every `tests/world/<topic>.sh` (WORLD_DESIGN.md, Tests).
-
-## Decisions
-- **World terrain is derived data**, not committed PNGs. Why: 256 cells are 85 MB of PNG that nothing hand-edits; the terrain tool's command list and the road records are the source.
-- **Entities are never streamed**; terrain, scatter, collision, nav tiles, models and textures are. Why: Data-level simulation needs every actor's row everywhere.
-- **Async reads: a worker thread, not IoRing** (engine/stream/README.md). Why: with the file in the Windows cache IoRing's submit call blocks 9 to 11 ms, like a synchronous read; a worker's submit costs 4 to 8 us; std's tasks check the memory lending. IoRing would pay only for unbuffered reads of 4 KiB-aligned archives.
-- **Far terrain: skirts and CPU quadtree selection**, not CDLOD morphing on a GPU quadtree. Why: plain geometry is replayable by the resolve, motion vectors and BLAS builds; selection costs 3 us.
-- **Renderer table space is reused through free lists**, not compaction. Why: meshlets and RT indices hold global vertex indices; compaction would rewrite them and rebuild BLASes.
-- **Navmesh generator: our own span-based one**, not a Recast port (engine/nav/README.md). Why: exact shape spans and clearance, heights from the ground itself, a tenth of Recast's size, multi-floor columns for the mine's roof and the cabin's door.
-- **The collision ring is 3x3 cells around the physics origin cell.** Why: the origin is saved data, so the ring depends on simulation state alone and a load rebuilds the same ring; the origin shift's 16 m margin is its hysteresis.
-- **LODs are derived by the simplifier, never modelled** (assets_src/PIPELINE.md). Why: one source to edit.
-- **World tests are one file per topic** (`tests/world/*.sh`). Why: parallel agents each own a file; `run_all.sh` was one 1151-line file every agent edited (FRICTION 272).
+## Proofs the brief asked for
+- **A scripted walk across the whole world with no crash:** `streaming.sh` "walk": outpost, pass, Redbrook, the far corners, back to Mara, the quest completed after; 15 473 ticks, every tick on resident full-detail collision.
+- **Memory under budget, as a measured curve:** simulation data peak 24.6 MB of a 24 MiB budget (`--stream-trace`); the view's terrain 268 434 855 of 268 435 456 bytes and models 33 547 816 of 33 554 432 (`--view-trace`, the curve in `out/road_trace.csv`). Controls: a small budget and eviction off both fail.
+- **Frame-time spikes while crossing cells, with a limit:** windowed 1280x720, the road run and the fast traversal, 26 585 frames: median 6.995 ms, worst 9.39 ms, 0 over 1.5x the median (limits: worst 2x, 0.5 % over 1.5x). Simulation ticks: a tick's own work at most 0.76 ms at a run; 0 stream waits at a walk, a run and 30 m/s.
+- **Two runs give identical dumps:** under sync, async and scrambled read orders, with and without a renderer, for the world walk, the levels walk, the caravan, the interception, the animation runs and the tour.
+- **An NPC through all the levels and back; level changes logged:** `levels.sh` "walk".
+- **Path tests between far points, a snap test, a negative control:** `nav.sh` "road", "cross", "snap", "sealed", "island", "checker".
+- **The caravan arrives on time over game hours; the player intercepts it; determinism:** `living.sh` "caravan on time", "intercept", "determinism".
+- **NPCs walk and idle visibly:** `anim_view.sh`.
+- **GPU and CPU per frame:** below.
 
 ## Metrics
-### Stage 1 parts (each measured by its own test file)
-- **Terrain:** 256 cells, 341 quadtree node tiles, 1279 KTX2 files, 191.8 MB; full build 13 s, 37 ms up to date; heights 12.6 to 332.4 m stored over 0..384 m; the valley within 3.4 mm of the committed tiles away from the new road; roads 1504 m, steepest 11.5 degrees; Redbrook 1014 m from the outpost; 16 144 scatter instances.
-- **engine/stream (synthetic 16x16 world):** resident peak 47 of 48 MiB walking and at 25 m/s; at most 6.25 MB handed over per update (bound 6.29 MB); manager update with 5 000 assets 6 us; warm reads: worker 6.7 GiB/s with a 4 us submit, IoRing's submit blocks 10 ms; cold reads on this disk (G: is a hard disk) 58 to 147 MiB/s.
-- **Renderer primitives (render_demo):** uploads at most 2 MiB a frame; windowed churn median 6.86 ms, worst 9.87 ms (1.44x), none over 1.75x; GPU memory back to the baseline after frees; RT depth equals raster on 100 % of pixels after churn; a 257x257 cell's meshlets build in 52 ms of CPU (off the frame); far terrain: 28 to 31 nodes drawn of 341, selection 3 us, 0 cracks with skirts (30 and 8 without), pop worst 0.004 % of pixels.
-- **The game streamed, headless (`streaming.sh`):** start-up 135 ms (records 32, terrain store 19, physics ring 83); ring 3x3 cells in physics, tiles held for 5x5; per cell 198 KB of tiles and a 337 KB Box3D field; resident peak 24.6 MB under a 24 MiB budget over a 15 473-tick walk (outpost, Redbrook, the corners, back; the quest completes after); a tick's own work at most 0.37 ms walking, 0.76 ms running, 0.68 ms at 30 m/s (limit 8); stream waits 0 at every speed, 4 for teleports to the corners; whole headless ticks block up to 51 ms on the builder thread (headless ticks outrun it: the windowed figure is measured with the view); dumps identical under sync, async and 3 scrambled read orders; heap after a load at the same place +1.1 %.
-- **Navigation (`nav.sh`):** 223 ms a tile, 11.5 s for 256 tiles on 8 workers, 0.85 s up to date; 1712 rectangles and 94 KB a tile, 24 MB in all; the outpost to Redbrook 1063 m (road records 1045 m), coarse route 243 us; a path across the world in one A* 4 ms, near 0.09 ms; 2000 snapped points all on walkable ground, clearance at least 0.355 m; a ring of 25 tiles 3.1 MB.
-- **Simulation levels (`levels.sh`):** thresholds up at 200, 80, 30 m and down at 40, 100, 240 m; changes within 0.23 m of them; pacing across a threshold 1 change (margin 0: 10); relevance over 5 041 actors 104 us a tick (1 280 us without the far-cell skip); 200 walkers a tick: full 0.215 ms, coarse 0.161, data_high 0.089, data_low 0.083; Data high and low 0.36 mm from Full after a minute; promoted actors 0.0000 m off the ground (0.07 m without the snap); the proxy of a Data-high actor hit at 139 m; 500 dormant actors 9 us a tick, rows unchanged over 10 000 ticks; volume query 0.65 us indexed, 84 us scanned (2 000 volumes); a Data-high mover drawn windowed steps 9.72 mm a frame, 0 of 719 frames uneven (718 when drawn at its raw Transforms).
-- **The living world (`living.sh`):** the caravan's road legs 462.8 m and 583.5 m at 1.4 m/s; arrivals 0.2 to 0.5 game minutes off the timetable (tolerance 1); Data low for 86 % of the way; at the interception 0.000 m off its route, feet 0.0000 m off the ground, hit by the sight ray at 154 m before it has a body, and it arrives on the same tick as undisturbed; 22 arrivals in a day identical at Full and at Data low; a tick with the whole population at Data low 0.023 ms; 28 paths planned, a nav tile read in 0.16 ms. Timetable: outpost 06:00, crossroads 11:31 to 11:45, Redbrook 18:42; back next day 06:00, crossroads 12:57 to 13:40, outpost 19:11.
-- **The view, windowed (`view_stream.sh`):** 1280x720 over 26 500 frames on the road run and the fast traversal: median frame 6.99 ms; worst frames 15 to 22 ms, one of 28 ms (a 14 MB near terrain mesh placed on the frame thread) and one of 53 ms (a draw_frame stall): being fixed; simulation ticks blocked on the builder thread: 0 of 11 047 (headless the same code blocks up to 51 ms because ticks outrun the worker); terrain GPU residency peak 268 434 979 of 268 435 456 bytes; a node not ready draws its coarser parent: 0 holes after start-up.
-- **Skinning (`skin.sh`, render_demo):** 100 figures of 9 436 triangles: skin pass 0.056 ms of GPU, BLAS refits 0.14 ms (12 nearest every frame, 4 of the rest by turns), 58 MB of BLAS, a 64 MB skinned vertex buffer; skinned against a CPU-skinned copy 0.003 % of pixels; RT depth 99.997 %.
-- **People in the game (`anim_game.sh`, `anim_view.sh`):** 20 skinned people; the view's animation work 130 us a frame; skin 0.018 to 0.034 ms and skin_blas 0.15 to 0.25 ms of GPU at Redbrook; phase x stride equals the distance walked within 0.03 %; ankles 0.0000 m off the sloped road; the planted foot slides 0.035 m/s; the gameplay pose of 200 walkers 124 us a tick at Full, 38 at Coarse, 10 at Data low; rig data 131 KB.
-- **Shot determinism (`gi_det.sh`):** after the upload-race fix most runs are pixel-identical; residual up to 10 levels on at most 0.15 % of pixels (7 levels on 0.065 % with the GPU free); before the fix every pair of runs differed on 0.2 to 4 %.
-- **Animation package (`anim.sh`):** gameplay pose (18 bones) 0.93 us an actor a tick, visual pose (27 bones, foot IK, look-at) 3.05 us a frame; clips 99 KB uncompressed, pose state 804 bytes an actor; inertialized transition jumps at most 5.65 cm a tick (a plain switch 35 cm); feet within 1 cm of sloped and stepped ground (3 to 12 cm without IK); planted-foot slide at most 0.021 m/s at 1.0 to 2.0 m/s (0.2 to 0.8 without rate matching); 10 000 ticks byte-identical with and without the visual pose.
-- **Art (`art.sh`):** 16 models approved, 111 684 triangles, in 1 or 2 review rounds each; 4 skinned NPCs on the shared 27-bone skeleton; 36 validated in-game review shots.
-- **Assets (`assets.sh`):** 19 models, 77 694 triangles, 3 rig files: 0 errors, 9 known defects listed, 4 named exceptions; 19 known-bad controls each fail with their own rule.
-### Stage sites (for GAME.md)
-- Outpost (0,0) (40,30) z 13.73; pass (1,0) (0,78); waystone (1,0) (102,78) z 42.98; crossroads (3,2) (36,2) z 37.95; watchtower (4,3) (76,108) z 67.70; Redbrook (5,5) (112,112) z 39.26, pad radius 34 m; quarry (4,-2) (91,98) z 78.68 by the branch road.
+### Frame cost (headless `--bench 300`, RTX 4090, measured while other programs used the GPU; `out/polish/bench.txt` has every pass)
+| Place | GPU frame 1280x720 | GPU frame 2560x1440 | A tick (CPU) | View prep (CPU) | View streaming (CPU) |
+|---|---|---|---|---|---|
+| The outpost | 1.84 ms | 5.38 ms | 0.030 ms | 0.17 ms | 0.06 ms |
+| The crossroads, caravan in view | 3.04 ms | 5.45 ms | 0.023 ms | 0.20 ms | 0.08 ms |
+| Redbrook's square at 09:00 | 3.50 ms | 5.70 ms | 0.024 ms | 0.22 ms | 0.09 ms |
+| The watchtower hill | 2.85 ms | 5.21 ms | 0.020 ms | 0.19 ms | 0.07 ms |
+- Windowed at 1280x720 the game holds the display's 144 Hz: median frame 6.5 to 7.0 ms on every measured run.
+- The tour, windowed, 48 071 frames in six segments: medians 6.52 to 6.55 ms; worst 9.1 to 9.2 ms in four segments; **one frame of 22.8 ms in each of two segments** (Open).
 
-## What's next
-- Stage 1: the 16×16-cell terrain (derived), `engine/stream` (async reads, residency), renderer streaming primitives; then the game switched to the streamed world.
+### Stage by stage
+- **Terrain:** 256 cells, 341 quadtree node tiles, 1279 KTX2 files, 191.8 MB; full build 13 s, 37 ms up to date; heights 12.6 to 332.4 m; the valley within 3.4 mm of the old tiles away from the new road; roads 1504 m, steepest 11.5 degrees; Redbrook 1014 m from the outpost; 16 144 scatter instances. Near against far ground colour: mean 1.8 to 2.0 levels (it was 11 to 14 before the far colour was baked from the layers' textures).
+- **engine/stream (synthetic world):** resident peak 47 of 48 MiB at a walk and at 25 m/s; a manager update with 5 000 assets 6 us; warm reads: worker 6.7 GiB/s with a 4 us submit, IoRing's submit blocks 10 ms; cold reads on this disk 58 to 147 MiB/s.
+- **Renderer primitives:** uploads at most 2 MiB a frame; GPU memory back to the baseline after frees; a 257x257 cell's meshlets 52 ms of CPU, off the frame; far terrain 28 to 31 nodes drawn of 341, selection 3 us, 0 cracks with skirts; textures placed in pooled memory in 0.15 to 0.70 ms (one allocation each cost 20 to 34 ms).
+- **The game streamed (headless):** start-up 135 ms (records 32, terrain store 19, physics ring 83); 3x3 cells in physics, tiles held for 5x5; 198 KB of tiles and a 337 KB Box3D field a cell; heap after a load at the same place +1.1 %.
+- **Models at a detail level:** LOD0 to LOD3 of 38 models in the derived cache (2.3 s cold, 0.5 s up to date); model load at start 107 ms (1449 ms before); statics switch at 128, 256 and 384 m; on the road 166 loads and 50 evictions, no referenced model evicted; LOD pictures at their switch distances differ on at most 0.006 % of pixels.
+- **Simulation levels:** up at 200, 80, 30 m and down at 40, 100, 240 m; relevance over 5 041 actors 104 us a tick; 200 walkers a tick: full 0.215 ms, coarse 0.161, data_high 0.089, data_low 0.083; Data high and low 0.36 mm from Full after a minute; promoted actors 0.0000 m off the ground; a Data-high actor's proxy hit at 139 m; 500 dormant actors 9 us a tick; volume query 0.65 us indexed against 84 us scanned (2 000 volumes).
+- **Navigation:** 223 ms a tile, 11.5 s for 256 tiles on 8 workers, 0.85 s up to date; 94 KB a tile; the outpost to Redbrook 1063 m (road records 1045 m), coarse route 243 us; a path across the world 4 ms; 2 000 snapped points all on walkable ground.
+- **The living world:** the caravan's legs 462.8 m and 583.5 m at 1.4 m/s; arrivals 0.2 to 0.5 game minutes off the timetable; Data low for 86 % of the way; at the interception 0.000 m off its route, hit by the sight ray at 154 m before it has a body, and it arrives on the same tick as undisturbed; 22 arrivals in a day identical at Full and at Data low. Timetable: outpost 06:00, crossroads 11:31 to 11:45, Redbrook 18:42; back next day 06:00, crossroads 12:57 to 13:40, outpost 19:11.
+- **Animation:** gameplay pose 0.93 us an actor a tick, visual pose 3.05 us a frame; inertialized transitions jump 5.65 cm a tick (a plain switch 35 cm); skinning 100 figures of 9 436 triangles 0.056 ms of GPU, refits 0.14 ms, 58 MB of BLAS; in the game 20 skinned people, the view's animation work 130 us a frame; phase x stride equals the distance walked within 0.03 %; ankles 0.0000 m off the sloped road; the planted foot slides 0.035 m/s.
+- **Art:** 16 models approved (111 684 triangles) in one or two review rounds each, 4 skinned NPCs on the shared 27-bone skeleton; `asset_check` on 35 models and 7 rig files: 0 errors, 9 known defects in older models listed.
+- **Shot determinism:** before the upload-race fix every pair of runs differed on 0.2 to 4 % of pixels; after it, with the GPU free, most shots are identical and the rest differ by at most 19 levels on at most 0.27 % of pixels.
+
+### Sites (GAME.md has the full layout)
+- Outpost (0,0) (40,30) z 13.73; pass (1,0) (0,78); waystone (1,0) (102,78); crossroads (3,2) (36,2); watchtower (4,3) (76,108); Redbrook (5,5) (112,112) z 39.26, pad radius 34 m; quarry (4,-2) (91,98) by the branch road.
+
+## Decisions
+- **World terrain is derived data**, not committed PNGs. Why: 256 cells are 85 MB of PNG that nothing hand-edits; the terrain tool's commands and the road records are the source.
+- **Entities are never streamed**; terrain, scatter, collision, nav tiles, models are. Why: Data-level simulation needs every actor's row everywhere.
+- **Async reads: a worker thread, not IoRing.** Why: with the file in the Windows cache IoRing's submit blocks 9 to 11 ms, like a synchronous read; a worker's submit costs 4 to 8 us; std's tasks check the memory lending.
+- **Far terrain: skirts and CPU quadtree selection**, not CDLOD morphing on a GPU quadtree. Why: plain geometry is replayable by the resolve, motion vectors and BLAS builds; selection costs 3 us.
+- **Renderer table space is reused through free lists**, not compaction. Why: meshlets and RT indices hold global vertex indices.
+- **The collision ring is 3x3 cells around the physics origin cell.** Why: the origin is saved data, so the ring depends on simulation state alone and a load rebuilds it.
+- **Navmesh generator: our own span-based one**, not a Recast port. Why: exact shape spans and clearance, heights from the ground itself, a tenth of Recast's size, multi-floor columns for the mine's roof and the cabin's door.
+- **One path for every level.** A person's place is a function of its Route row and the clock. Why: a promoted traveller must be where its schedule says.
+- **LODs are derived by the simplifier, never modelled.** Why: one source to edit.
+- **Skinned bounds per instance from the palette; every skinned actor has its own BLAS, refit by turns.** Why: a fixed radius either covers the figure anyway or cuts a limb; a pose a few frames old is closer than a capsule.
+- **Settled game shots are held to a measured bound, not to pixel identity** (`run_all.sh`, `settled_lim`: at most 0.02 % of pixels over 32 levels). Why: a run-to-run residual remains (Open); a culled object or a missing shadow moves far more.
+- **World tests are one file per topic** (`tests/world/*.sh`). Why: parallel agents each own a file.
 
 ## Exclusions (each with its reason)
-- **Vertex animation and impostors for distant actors** (PLAN, Animation): not built. Reason: measured, the visual pose costs 3 to 8 us an actor and skinning 100 figures 0.056 ms of GPU, so far actors are skinned like near ones up to a cap of 64; the slice has 20 people.
-- **IoRing, io_uring, dispatch_io:** not used. Reason: measured, IoRing's submit blocks on cached files; a worker thread behind the same seam serves every platform; this build runs on Windows.
-- **CDLOD morphing on a GPU quadtree:** replaced by skirts and CPU selection (Decisions).
-- **The sky following the game clock:** not built. Reason: every render test's reference assumes the fixed afternoon sun; a day and night look needs its own look-dev and tests.
+- **Texture mip streaming:** textures load whole. Reason: the renderer has no partial-chain texture replace; the seam change is named in `friction/world_view2.md` 5.
+- **A far representation for forests (impostor cards):** trees draw LOD3 to the edge of the resident cells and stop. Reason: a cell's scatter would have to be expanded as derived data to draw it without the cell; named in `friction/world_view2.md` 6.
+- **Vertex animation and impostors for distant actors:** not built. Reason: measured, the visual pose costs 3 to 8 us an actor and skinning 100 figures 0.056 ms of GPU, so far actors are skinned like near ones up to a cap of 64; the slice has 20 people.
+- **IoRing, io_uring, dispatch_io:** not used (Decisions). This build runs on Windows; the seam holds the others.
+- **The sky following the game clock:** not built. Reason: every render test's reference assumes the fixed afternoon sun; a day and night look needs its own look-dev and tests. The HUD's clock and the schedules run; the light does not change.
 - **Nav tiles through the stream manager:** they are read whole when a cell enters the ring. Reason: the stream reader keeps files open, which blocked the nav tool's rebuilds while a game ran.
-- **Walkers avoiding dynamic props; pins reaching past the physics ring; in-game sleep or wait:** not built. Reason: none is needed by the slice's proofs; each is named in its topic's friction file.
+- **Walkers avoiding dynamic props; a talk stopping a walker; pins reaching past the physics ring; in-game sleep or wait; walk-in interiors at Redbrook:** not built. Reason: none is needed by the proofs; each is named in its topic's friction file.
+
+## Open (defects, stated plainly)
+- **Shot determinism has a residual.** Settled shots with GI differ between runs by up to 19 levels on up to 0.27 % of pixels (most shots by nothing). The cause is not found: `friction/world_gi_det.md` 5 lists the candidates; a patch that orders TLAS rows by content changed nothing measurable and is not in the tree. Dumps are exact.
+- **Two slow frames on the tour.** `polish.sh`'s windowed tour line fails: of 48 071 frames, one of 22.8 ms late on the road back and one on the way into the mine, in both measured runs; ticks, view build and draw account for 4.5 ms of each. The same walk run alone has none.
+- **A report of silent start-up crashes** (one agent: "about one run in four, with an empty log", while other agents were rebuilding shaders under running games). 30 headless starts and every run of the final suite: none. Not reproduced, not explained.
+- **TAA's edge flicker share** on tree edges measures 0.60 at the test's new view (0.61 to 0.69 at three others); the old view measured 0.54 to 0.56. Whether tree LODs changed it is not traced; the line's limit is 0.65.
+- **The mountain ring behind Redbrook reads as a grey wall**; the valley still looks square from above. Look, not function.
+- **A zero's sign:** a save loaded at once and the run without it differ in the sign of a resting body's zero velocity (`living.sh` "save and load").
+- **The manifest check accepts a manifest that lost one level of a model** (it asks for any level).
+- Cross-platform determinism is unverified, as before.
+
+## Plan changes proposed (PLAN.md is not edited)
+- **Assets, async reads:** "worker tasks doing blocking reads behind the seam, on every platform; IoRing, io_uring, dispatch_io only for unbuffered reads of 4 KiB-aligned archives". Reason: measured (Decisions).
+- **Terrain, LOD:** "a quadtree selected on the CPU each frame by screen-space error (field of view in it); node meshes with skirts; the selected nodes are the RT scene's far terrain". Reason: replayable geometry; 3 us.
+- **Terrain, storage:** "the edit layer (records and generator commands) is the source; the derived cache holds node tiles as uncompressed KTX2; hand-authored cells may still reference 16-bit PNGs". Reason: no decode at stream-in.
+- **Terrain, brushes:** "a brush edits a copy of the tile and publishes it as derived data". Reason: streamed tiles are shared and read-only.
+- **Navigation:** close the open question: "our own span generator over the heightfield and static collision shapes; no Recast. Navmesh tiles carve static collision only; dynamic bodies are avoided at Full by steering."
+- **Physics and data:** "a body at rest is asleep, and rest is data: zero velocity in the Motion row". Reason: otherwise every load wakes the world.
+- **Simulation levels, pins:** "a pin holds within the physics ring; outside it the floor is Data high". Reason: a body only where collision is resident.
+- **Animation:** "the animation state (graph state, phase, inertialization offsets for the full skeleton) is the component". Reason: the visual pose needs every bone's offset.
+- **Animation, far actors:** a distance limit beside the count before vertex animation is needed.
+- **Collision, stale check:** "a content check fits each collision record to its model's bounds every run; the record stores nothing". Reason: a measured fit can't go stale.
+- **Content checks:** mesh records carry `class` and `size`; the manifest check requires every level of a model.
+- **Testing:** "with streaming, every table a shader reads is ordered by content, never by arrival; tests run synchronization validation as well as core validation; a still-scene render test holds the actors". Reason: the night's longest hunts (FRICTION top 1, 10).
+- **Living world:** a talk pauses the speaker's route and the timetable absorbs it; dialogue conditions gain time of day.
+
+## What's next
+- Find the determinism residual (order TLAS rows and every shader-read table by content; run sync validation in the suite).
+- Trace the tour's two slow frames (a frame-trace column for what is outside ticks, build and draw).
+- Texture mip streaming and far forests (the two seam changes named above).
+- The sky on the game clock, with its own look and tests.
+- Play it by hand.
 
 ## Blockers
-- None.
-
-## Plan changes proposed
-- None yet.
+- None. No compiler or std change was made; language gaps are in FRICTION.md (top items 5 and 11).

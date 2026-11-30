@@ -40,7 +40,7 @@ sed '0,/node_0_3_2.heights.ktx2/s//node_0_3_2.heights.MISSING.ktx2/' "$mf" > "$l
 "$mtool" --check "$logs/bad_missing.rec" > "$logs/manifest_bad_missing.log" 2>&1
 missing_rc=$?
 # Cell (0, 0)'s crate model (mesh_crate #1101) taken out of its manifest.
-awk 'BEGIN{c=0} /cell_manifest_0_0 /{c=1} c==1 && /id = #1101,/ {c=2; next} {print}' "$mf" > "$logs/bad_model.rec"
+awk 'BEGIN{c=0} /cell_manifest_/{c=0} /cell_manifest_0_0 /{c=1} c==1 && /kind = "model".*id = #1101,/ {next} {print}' "$mf" > "$logs/bad_model.rec"
 "$mtool" --check "$logs/bad_model.rec" > "$logs/manifest_bad_model.log" 2>&1
 model_rc=$?
 "$exe" --headless --frames 0 --manifests "$logs/bad_missing.rec" > "$logs/game_bad_manifest.log" 2>&1
