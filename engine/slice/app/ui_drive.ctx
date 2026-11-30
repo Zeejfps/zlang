@@ -92,7 +92,7 @@ namespace app {
             io::print_fmt{ &io, text = @fmt("tick {}: ui list {}: {} nodes at {}x{}\n", tick, prefix, listed, host.width, host.height) }
             return
         }
-        if n != 3 { return fail_line{ &io, run, line, what = "usage: ui press|hover|text PATH" } }
+        if n != 3 { return fail_line{ &io, run, line, what = "usage: ui press|hover|hold|text PATH" } }
         let path = words[2]
         if verb == "text" {
             _ = try build_ui{ host, world, scratch }
@@ -106,6 +106,19 @@ namespace app {
             _ = ui_test::move_pointer{ ui = &host.screen.ui, x = at.x, y = at.y }
             _ = try build_ui{ host, world, scratch }
             io::print_fmt{ &io, text = @fmt("tick {}: ui hover {} at ({}, {})\n", game::find_tick{ world }, path, at.x, at.y) }
+            return
+        }
+        if verb == "hold" {
+            // The pointer to the widget's centre and the left button down, a frame after each, and
+            // left down: the widget shows pressed (for a `shot`). It does nothing until released,
+            // which no command does: a script's last look at the UI.
+            _ = try build_ui{ host, world, scratch }
+            let at = try find_ui_center{ &io, run, line, host, path }
+            _ = ui_test::move_pointer{ ui = &host.screen.ui, x = at.x, y = at.y }
+            _ = try build_ui{ host, world, scratch }
+            _ = ui_test::push_button{ ui = &host.screen.ui, button = 0, down = true, clicks = 1 }
+            _ = try build_ui{ host, world, scratch }
+            io::print_fmt{ &io, text = @fmt("tick {}: ui hold {} at ({}, {})\n", game::find_tick{ world }, path, at.x, at.y) }
             return
         }
         if verb == "press" {
