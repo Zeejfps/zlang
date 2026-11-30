@@ -26,16 +26,26 @@ The game and the engine stop using their own 8×8-font HUD and use the repositor
 - **Isolation:** every agent that builds has a worktree and branch of its own under `.claude/worktrees/` (FRICTION.md top 4: one checkout broke builds and runs); the manager merges into `ui-transition`.
 - **render_demo's glyph texture:** `engine/render/font8x8.ctx` leaves the engine; the trial keeps the table as its own test pattern (its motion-vector limits were measured on it).
 
+## Testing rules (the user's, from the fifth hour on; they bind every step and every brief)
+1. **Test what changed.** A UI step uses `ui/`'s own tests and `ui/tools/check`, the gallery pages, and short headless scripts that start at the spot that matters (`--state` with a hand-written delta, `near`, `teleport`) and step a few hundred ticks, with shots at 1080 and 1440 lines. No `goto` walks, no tours, no streaming or world test lines.
+2. **The full suite runs once,** at the very end, before the final report. No world, streaming, living or polish line during the steps.
+3. **Windowed:** at most one short check a step at 1920×1080; 2560×1440 at the end. No full playthroughs.
+4. **Determinism:** two runs of one short UI script, compared.
+5. A step that genuinely needs a long run says why here first.
+
+Long runs made before these rules: the first baseline (a 38 s windowed pacing script with a walk, at both sizes) and the Vulkan pass's `backend.sh` (its "game unchanged" line plays the playthrough once; run twice by the manager, at the two merges).
+
 ## Baseline (before, `main` at `81f42cfd`, RTX 4090, 144 Hz)
-- Shots: `engine/slice/out/compare/ui/before_1080/` and `before_1440/` (8 shots each: `tests/ui/shots.script`, `tests/ui/shots_end.script`), validated: 0 errors, 0 warnings.
-- Frame pacing, windowed, `tests/ui/pacing.script` (stand, walk to Mara, dialogue open, inventory open; 5445 frames):
+- Shots: `engine/slice/out/compare/ui/before_1080/` and `before_1440/` (8 shots each: `tests/ui/shots.script`, which stands at the start and then beside Mara by `near`, about 150 ticks, and `tests/ui/shots_end.script` from `tests/state_start.delta`), validated: 0 errors, 0 warnings.
+- Frame pacing, windowed, `tests/ui/pacing.script` (17 s: beside Mara with the prompt, the dialogue open, the inventory open; 300 ticks each):
 
 | Size | Average | Max | Over 1.5× | Longest tick | Longest frame build | `hud` pass (GPU) | `frame` (GPU) |
 |------|---------|-----|-----------|--------------|---------------------|------------------|---------------|
-| 1920×1080 | 6.945 ms | 9.021 ms | 0 | 3.094 ms | 0.666 ms | 0.007 ms | 2.324 ms |
-| 2560×1440 | 6.944 ms | 8.972 ms | 0 | 3.074 ms | 1.041 ms | 0.007 ms | 2.456 ms |
+| 1920×1080 | 6.945 ms | 10.264 ms (one frame, in the segment after the `near` teleport; the dialogue and inventory segments peak at 8.95 and 8.75) | 0 | 0.309 ms | 0.844 ms | 0.007 ms | 2.269 ms |
+| 2560×1440 | measured at the end, beside the after run (rule 3) | | | | | | |
 
-- The known regression (10.2 ms average at 1080p, 22 ms ticks at schedule changes) did not show in this script's 38 s at the outpost: its ticks peak at 3.1 ms. It is measured again at the end on the same script.
+- The first baseline, a 38 s script with a walk to Mara (5445 frames): 6.945 ms average, 9.02 max at 1080; 6.944 and 8.97 at 1440; `hud` 0.007 ms at both.
+- The known regression (10.2 ms average at 1080p, 22 ms ticks at schedule changes) did not show in either script at the outpost: their ticks peak at 3.1 ms. It is not measured further here: a session long enough to cross schedule changes is a world run (rule 1).
 
 ## Metrics
 - **The UI pass against `ui/`'s OpenGL backend** (`tests/ui/backend.sh`, manager's run on the merged tree): 16 gallery pictures (4 pages, dark and light, scale 1 and 1.5): 6 identical, 10 differ by 1 level on 1 to 8 antialiased line pixels (the same triangles rasterised mirrored: Vulkan's framebuffer is top row first; drawn upside down and flipped back, all 16 were identical). The extra scene (rounded and rotated images, additive blend, a rounded clip, lines with each cap): 11 pixels differ at scale 1, 4 of them by up to 54 levels where a round-capped line crosses a rounded clip's corner (`ui/shaders/canvas_shape.frag.glsl` takes `fwidth` after its clip discards, undefined in GLSL; the Slang port is the defined one). Validation: 25 runs, 0 errors, 0 warnings.

@@ -1,11 +1,12 @@
-// The UI's states, one shot each, from the game's start: location and clock, the start toast, the
-// controls hint, the prompt, a dialogue with its choices, the quest tracker, the inventory.
+// The UI's states, one shot each, without walking anywhere: the start (location and clock, the
+// start toast, the controls hint), then beside Mara (`near`): the prompt, a dialogue with its
+// choices, the quest tracker, the inventory. About 150 ticks.
 //   bash engine/slice/run.sh --headless --size 1920x1080 --script engine/slice/tests/ui/shots.script
-// Shots go to engine/slice/out/ui/shots/; tests/ui/compare.sh copies them to out/compare/ui/.
+// Shots go to engine/slice/out/ui/shots/.
 step 30
 shot engine/slice/out/ui/shots/01_start_toast.png
-goto_pos 0 0 40.6 33.0 0.3
-step 20
+near mara 2
+step 10
 face mara
 step 1
 shot engine/slice/out/ui/shots/02_prompt.png

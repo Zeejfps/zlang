@@ -1,24 +1,23 @@
-// Frame pacing with the UI in every state (windowed): standing with the start toast, walking to
-// Mara, a dialogue open, the inventory open. Each `frames` segment prints its frame times.
+// Frame pacing with the UI in its states (windowed, about 17 s): beside Mara with the prompt, a
+// dialogue open, the inventory open. Each `frames` segment prints its frame times.
 //   bash engine/slice/run.sh --size 1920x1080 --script engine/slice/tests/ui/pacing.script
 step 60
-frames stand
-step 600
-frames end - -
-frames walk
-goto_pos 0 0 40.6 33.0 0.3
-frames end - -
-step 20
+near mara 2
+step 10
 face mara
 step 1
+frames prompt
+step 300
+frames end - -
 press e
 expect talking
 frames dialogue
-step 600
+step 300
 frames end - -
 press 1
 step 30
 press tab
+expect inventory
 frames inventory
-step 600
+step 300
 frames end - -
