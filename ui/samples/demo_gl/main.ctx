@@ -214,7 +214,9 @@ fn run {
 
     let picture = try make_picture{ &dev, &heap }
     let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
+    let frame = try make_frame{ &dev, &heap }
     let mut g = gallery::make_gallery{ picture }
+    g.frames.frame = frame
     g.dark = opts.dark
     if let title = opts.page {
         g.page = gallery::find_page{ title } ifnull {
@@ -252,6 +254,7 @@ fn run {
     io::print_fmt{ &io, text = @fmt("demo_gl: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} glyphs rasterised, {} refused\n",
         demo.frames, demo.unclean, demo.dropped, s.rasterized, refused) }
     ui_gl::free_image{ dev = &demo.dev, image = picture.image }
+    ui_gl::free_image{ dev = &demo.dev, image = frame.image }
     let ok = not demo.failed and demo.unclean == 0 and demo.dropped == 0 and script_failed == 0 and refused == 0
     return if ok { 0 } else { 1 }
 }
@@ -289,6 +292,15 @@ fn make_picture { mut dev: ui_gl::Device, mut heap: arena::Arena } -> !ui::Regio
     }
     let image = try ui_gl::create_image{ &dev, width = 64, height = 48, rgba, smooth = true }
     return ui::Region{ image, width = 64, height = 48, .. }
+}
+
+// The frames page's picture: ui/test/frame.ctx's 12 by 12 frame, sampled nearest so its texels
+// stay sharp when the page draws it at 2 units a texel.
+fn make_frame { mut dev: ui_gl::Device, mut heap: arena::Arena } -> !ui::Region {
+    let rgba = try ui_test::make_frame_texels{ realloc = arena::alloc, &heap }
+    let side = ui_test::FRAME_TEXELS
+    let image = try ui_gl::create_image{ &dev, width = @as(u32, side), height = @as(u32, side), rgba, smooth = false }
+    return ui::Region{ image, width = side, height = side, .. }
 }
 
 // ---- frames

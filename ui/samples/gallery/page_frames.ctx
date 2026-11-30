@@ -1,0 +1,92 @@
+// gallery: the frames page (plan section 11.1): 9-slice pictures, the frames a game's HUD is drawn
+// with. One frame picture at three panel sizes (its corners keep their size), the same panel with
+// its edges and centre stretched and tiled, and framed buttons whose frame follows their state.
+//
+// The picture is the program's: a backend makes images, the gallery does not, so the program
+// puts a 12 by 12 picture with borders of 4 texels in `frames.frame` (demo_gl makes
+// ui/test/frame.ctx's). It is drawn at 2 logical units a texel, so a corner is 8 units. A program
+// that gives none sees a note in its place.
+namespace gallery {
+    const FRAMES_PAGE_TITLE: []u8 = "Frames"
+    const FRAMES_PAGE_LISTED: bool = true
+
+    struct FramesPage { frame: ui::Region, clicks: u32 }
+
+    fn make_frames_page {} -> FramesPage {
+        return FramesPage{ frame = ui::Region{ .. }, clicks = 0 }
+    }
+
+    // The page's picture as a nine, its edges and centre filled by `fill`.
+    fn make_page_nine { page: FramesPage, fill: ui::NineFill } -> ui::Nine {
+        return ui::Nine{ region = page.frame, left = 4, top = 4, right = 4, bottom = 4, texel = 2.0, edges = fill, center = fill, .. }
+    }
+
+    fn show_frames_page { mut ui: ui::Ui, mut page: FramesPage } {
+        let t = ui.theme
+        let opts = ui::Opts{ .. }
+        if page.frame.image.id == 0 {
+            ui::add_label{ &ui, text = "This program gave the gallery no frame picture.", opts }
+            return
+        }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "frames", box = ui::Box{ width = ui::GROW, gap = t.gap * 2.0, .. }, .. } }
+        {
+            let panel = begin_section{ &ui, id = "sizes", title = "One frame at three sizes: the corners keep theirs" }
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ align_y = ui::Align::start, gap = t.gap * 2.0, .. }, .. } }
+            let stretched = make_page_nine{ page, fill = ui::NineFill::stretch }
+            show_framed_box{ &ui, nine = stretched, w = 40.0, h = 40.0, text = "" }
+            show_framed_box{ &ui, nine = stretched, w = 120.0, h = 64.0, text = "Small" }
+            show_framed_box{ &ui, nine = stretched, w = 240.0, h = 120.0, text = "Larger" }
+            ui::end{ &ui, scope = row }
+            ui::end{ &ui, scope = panel }
+        }
+        {
+            let panel = begin_section{ &ui, id = "fills", title = "Edges and centre stretched, and tiled" }
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap * 2.0, .. }, .. } }
+            show_framed_box{ &ui, nine = make_page_nine{ page, fill = ui::NineFill::stretch }, w = 220.0, h = 96.0, text = "Stretched" }
+            show_framed_box{ &ui, nine = make_page_nine{ page, fill = ui::NineFill::tile }, w = 220.0, h = 96.0, text = "Tiled" }
+            let mut hollow = make_page_nine{ page, fill = ui::NineFill::stretch }
+            hollow.center = ui::NineFill::none
+            show_framed_box{ &ui, nine = hollow, w = 120.0, h = 96.0, text = "No centre" }
+            ui::end{ &ui, scope = row }
+            ui::end{ &ui, scope = panel }
+        }
+        {
+            let panel = begin_section{ &ui, id = "framed buttons", title = "Framed buttons: a frame a state" }
+            let row = ui::begin_row{ &ui, opts }
+            // A frame with no centre over the theme's control colour (a nine draws over its box's
+            // fill, so the label reads on a plain face), at a unit a texel, and a padding of the
+            // buttons' own in place of the one the frame's borders give.
+            let mut normal = make_page_nine{ page, fill = ui::NineFill::stretch }
+            normal.center = ui::NineFill::none
+            normal.texel = 1.0
+            let face = ui::Opts{ box = ui::Box{ fill = t.control, padding = ui::Insets{ left = 14.0, right = 14.0, top = 6.0, bottom = 6.0 }, .. }, .. }
+            let mut hovered = normal
+            hovered.tint = ui::Color{ r = 255, g = 236, b = 190, .. }
+            let mut pressed = normal
+            pressed.tint = ui::Color{ r = 170, g = 170, b = 180, .. }
+            let looks = ui::NineLooks{ normal, hovered, pressed, disabled = null }
+            if ui::add_nine_button{ &ui, label = "Framed", looks, opts = ui::Opts{ tip = "Counts a click", box = face.box, .. } } { page.clicks = page.clicks + 1 }
+            if ui::add_nine_button{ &ui, label = "Reset", looks, opts = face } { page.clicks = 0 }
+            _ = ui::add_nine_button{ &ui, label = "Disabled", looks, opts = ui::Opts{ enabled = false, box = face.box, .. } }
+            ui::end{ &ui, scope = row }
+            ui::write_fmt{ &ui, text = @fmt("Clicked {} times", page.clicks) }
+            let text = ui::take_text{ &ui }
+            ui::add_label{ &ui, text, opts }
+            ui::end{ &ui, scope = panel }
+        }
+        ui::end{ &ui, scope = col }
+    }
+
+    // A framed panel `w` by `h` units, its text centred on a patch of the theme's surface (the
+    // frame's centre is a checker, which no one colour of text reads on).
+    fn show_framed_box { mut ui: ui::Ui, nine: ui::Nine, w: f32, h: f32, text: []u8 } {
+        let t = ui.theme
+        let box = ui::Box{ width = ui::fix{ size = w }, height = ui::fix{ size = h }, align_x = ui::Align::center, align_y = ui::Align::center, .. }
+        let panel = ui::begin_nine_panel{ &ui, nine, opts = ui::Opts{ box, .. } }
+        if text.len > 0 {
+            let patch = ui::Box{ fill = t.surface, padding = ui::Insets{ left = t.padding, right = t.padding, top = t.padding * 0.5, bottom = t.padding * 0.5 }, .. }
+            ui::add_text{ &ui, text, style = ui::TextStyle{ .. }, box = patch }
+        }
+        ui::end{ &ui, scope = panel }
+    }
+}
