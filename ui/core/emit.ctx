@@ -4,8 +4,9 @@
 // Trees are emitted in the order of their roots' `order` (ties as recorded), each in pre-order: an
 // element's decoration, then its paints and children as they were recorded.
 //
-//  - Nothing is rounded or converted here. The tree is whole device pixels already (the layout is
-//    integer arithmetic), so an element's rectangle goes into the list as it was solved, and a
+//  - Nothing is rounded or converted here but under a transform (below). The tree is whole device
+//    pixels already (the layout is integer arithmetic), so an element's rectangle goes into the
+//    list as it was solved, and a
 //    paint's rectangle and a text's position are moved by their element's whole corner. An image's
 //    rectangle is the one it covers after its quarter turns. A line's end points are moved the
 //    same way and stay fractional. Sums are held to MAX_PIXELS, so nothing here can overflow.

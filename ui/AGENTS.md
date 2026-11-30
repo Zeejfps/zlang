@@ -40,7 +40,8 @@ the pixels an element declared with that length gets:
 
 What follows from it, and what a reviewer checks:
 
-- No snapping anywhere: nothing rounds at emit or at staging, and nothing converts pixels back to
+- No snapping anywhere: nothing rounds at emit or at staging (but the edges of an element under a
+  transform, which emit maps to whole pixels by one rule, below), and nothing converts pixels back to
   logical units. If you find yourself writing `/ scale`, stop: the one place a widget divides by the
   scale is to turn a pixel drag into a change of a logical value it stores.
 - Ints and floats never mix implicitly, so most unit mistakes do not compile. The ones that do are
@@ -70,6 +71,15 @@ What follows from it, and what a reviewer checks:
   never a texel size rounded first; its pieces cover the rectangle exactly at any size and position;
   a last tile is cut by its rectangle and its uv, never by a clip entry; and a frame comes in through
   a call or a `Box`, never through the theme (a theme holds no images).
+- Animations read the frame's time only: a kept tween (`animate_f32`, `animate_color`) runs by the
+  sum of the frames' `dt` (`get_frame_time`), a sampled one (`ui::Tween`) by the time its caller
+  gives, and nothing in `ui/` reads a clock. Motion off (`set_motion`) puts every tween asked
+  through the Ui at its end, so a settled picture never depends on the frames before it.
+- A transform (`Box.transform`, PLAN.md section 11.2) is applied at emit only, never in the layout:
+  a rectangle's edges are mapped one by one to the nearest pixel (so what touched still touches),
+  a text's size stays a whole pixel size, borders and a nine's corners go by the length rule, radii
+  and lines scale exactly, and hit regions follow what is drawn. A transform of nothing emits the
+  same bytes as none: a change to emit keeps every golden.
 - A widget whose pixel sizes come from its own last width (a table's columns from last frame's
   `get_rect`) declares the part that holds them `take{ 1.0 }` of itself, not a fixed size: a part
   counts for nothing when its parent is fitted, so the widget follows its parent and is never held
@@ -131,6 +141,7 @@ kotor/tools/ctxc test ui/tests/input                   # stage 7: input, interac
 kotor/tools/ctxc test ui/tests/layers                  # stage 8: overlays, windows, modals, popups, tooltips, scroll regions
 kotor/tools/ctxc test ui/tests/widgets                 # stages 9 to 12: the stock widgets (basic.ctx, windows.ctx, data.ctx, keys.ctx)
 kotor/tools/ctxc test ui/tests/nine                    # 9-slice pictures (PLAN.md section 11.1): add_nine, Box.nine, the framed widgets
+kotor/tools/ctxc test ui/tests/tween                   # tweens (PLAN.md section 11.2): curves, sampled and kept tweens, motion off, Box.transform
 kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui (no window)
 kotor/tools/ctxc test ui/tests/shots                   # stages 3 and 4: pictures from the OpenGL backend in ui/out (UI_SHOTS_DIR); look at them
 kotor/tools/ctxc test ui/tests/widgets slider          # only the tests whose names contain `slider` (any number of filters)
@@ -153,7 +164,7 @@ ui/tools/check                                         # everything: the shader 
 ```
 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
-Windows), `--theme dark|light`, `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames),
+Windows), `--theme dark|light`, `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Motion),
 `--scale S` (device pixels a logical unit; in a window, the monitor's scale times S), `--size WxH`
 (the surface in logical units, default 1040x720), `--script PATH` (drive the gallery with a
 script, then stop), `--frames N` (headless without a script: 2), `--headless` (an offscreen target
@@ -258,16 +269,23 @@ ui/
                 to_pixel_position, to_pixels_f32, to_font_size, to_pixel_sides, to_pixel_corners, get_scale);
                 the Ui as an @fmt sink (every spec), write_fixed (a runtime digit count), take_text
     id.ctx      Id, Scope, make_id, push_id, push_key, end; ui::id: the scope stack, write_path
-    tree.ctx    Box, Size, Place, Insets, TextStyle, Opts (logical units); fix, fix_pixels, take, place, place_pixels, inset;
+    tree.ctx    Box (its `nine` and `transform` too), Size, Place, Insets, TextStyle, Opts (logical units); fix, fix_pixels, take, place, place_pixels, inset;
                 begin_element, add_text, add_host_slot, paint_* (pixels); ui::tree: Element (pixels), Extent, open_element
     nine.ctx    9-slice pictures (PLAN.md section 11.1): Nine (logical), NineFill, NinePixels, scale_nine, to_nine_pixels,
                 get_nine_insets, paint_nine; ui::draw::add_nine (image pieces: exact cover, cut last tiles, culled to
                 the clip); ui::emit::put_nine (what Box.nine draws, faded by the opacity around it)
     layout.ctx  ui::layout: solve, position: the flow solver in integer pixels (fit, grow, fix, take, min and max,
                 alignment, wrapped text and dots); its rounding rules are the comment at its top
-    emit.ctx    Hit, get_rect; ui::emit: emit_frame (clips, opacity, hit regions; nothing is rounded here)
+    emit.ctx    Hit, get_rect; ui::emit: emit_frame (clips, opacity, transforms, hit regions; nothing is rounded here
+                but a transformed element's mapped edges)
+    ease.ctx    Ease, ease: the easing curves, total (exactly 0 and 1 at and past the ends, NaN the end)
+    tween.ctx   Offset, Tween, ColorTween, OffsetTween; ui::tween::sample_* (pure); sample_* through the Ui,
+                animate_f32, animate_color (kept under an id, dropped a frame after nobody asks), get_frame_time,
+                set_motion, has_motion; the kept tweens' subsystem (`ui.tween`)
+    transform.ctx Transform (logical), TransformPixels, tint_color, MAX_TRANSFORM_SCALE; ui::emit::Mapping and the
+                map_* calls emit draws through (the rules, PLAN.md section 11.2)
     host.ctx    Event (the pointer in device pixels), Key (a desktop's keys; `alt`: Alt alone), Shortcut, Cursor, Requests
-    input.ctx interact.ctx focus.ctx state.ctx nodes.ctx layers.ctx scroll.ctx
+    input.ctx interact.ctx focus.ctx state.ctx nodes.ctx layers.ctx scroll.ctx tween.ctx
                 one subsystem each: its state (a field of Ui) and make_state, reset_state, finish_frame
     input.ctx   push_event, get_pointer, get_time, is_released, take_key, get_keys, take_key_at, take_typed,
                 take_typed_before (typed text and strokes in the order they came), take_paste, set_cursor,
@@ -307,9 +325,10 @@ ui/
   samples/gallery/  namespace gallery  every widget, no main: gallery.ctx (the page switcher, the theme
                                    switch) and one page a file, page_basic.ctx, page_text.ctx,
                                    page_windows.ctx, page_data.ctx, page_frames.ctx (9-slices; the
-                                   program puts its frame picture in `frames.frame`), each with its
-                                   LISTED flag; tour.txt
-                                   (a script through the basic page)
+                                   program puts its frame picture in `frames.frame`), page_motion.ctx
+                                   (tweens and transforms), each with its LISTED flag; tour.txt
+                                   (the motion page's banner mid-flight and at rest, then a script
+                                   through the basic page)
   samples/demo_gl/                 program: the gallery on OpenGL and SDL (options under Commands)
   samples/tasks/   namespace tasks program: a to-do list as ordinary desktop software (stage 13): app.ctx
                                    (the application, core and widgets only), main.ctx (the host: window,
@@ -342,6 +361,10 @@ ui/
                                    the extremes) and ui.ctx (Box.nine, paint_nine, the framed widgets, opacity),
                                    goldens golden/nine-draw-*, nine-ui-*; tests/shots/nine.ctx draws them on OpenGL
                                    (nine-gl-1x.png, nine-gl-1.5x.png)
+  tests/tween/                     tweens: main.ctx (make_ui, the curves), ease.ctx (curves, sampled tweens),
+                                   kept.ctx (kept tweens and motion off on the driver's clock), transform.ctx
+                                   (Box.transform: goldens golden/tween-*, identity bytes, touching edges,
+                                   hits, tint, the extremes)
   tests/fonts/, tests/shots/       their tests skip themselves (`test::skip`) when the machine lacks a font or an OpenGL window
   tests/widgets/                   main.ctx (make_ui, make_driver, make_dump, write_frame, write_nodes, count_text)
                                    and a file of tests a stage: basic.ctx (9), field.ctx (10), windows.ctx (11), data.ctx
@@ -378,10 +401,10 @@ a core stage does not edit it: each subsystem has one field of `Ui` and its own 
 `make_state` (called by `make`), `reset_state` (by `begin_frame`) and `finish_frame` (by `end_frame`).
 
 - `begin_frame` resets ids, tree, layout, emit, then input, interact, focus, state, nodes, layers,
-  scroll. `end_frame` closes open scopes, calls `layout::solve`, `scroll::settle_regions` (which may ask
+  scroll, tween. `end_frame` closes open scopes, calls `layout::solve`, `scroll::settle_regions` (which may ask
   for one more solve, or for `layout::position`), `layers::place_layers` (which may ask for
   `layout::position`), `emit::emit_frame`, and then `finish_frame` of nodes, interact, focus, state,
-  layers, scroll, input.
+  tween, layers, scroll, input.
 - What does not fit is `ui::report_drop{ &ui, kind }` (counted in `ui.stats.dropped`, its kind listed
   once a frame); misuse is `ui::report_problem{ &ui, kind, id }`. A test checks after every
   well-formed frame that `ui.stats.dropped` and `ui.stats.problems` are 0.
