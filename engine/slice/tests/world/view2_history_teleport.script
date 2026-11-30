@@ -1,0 +1,15 @@
+// History independence, teleported (tests/world/view2.sh, history; headless): from the start straight
+// to the crossroads; the settled shot, then (the control) a teleport back and forth and one frame
+// drawn at once, not settled.
+step 30
+teleport 3 2 36 2 ground
+look 54 0
+step 2
+shot SHOTS/teleported.png
+teleport 0 0 40 30 ground
+step 2
+shot SHOTS/outpost_again.png
+teleport 3 2 36 2 ground
+look 54 0
+step 2
+shot_now SHOTS/teleported_now.png

@@ -1,0 +1,12 @@
+// One model at each LOD, side by side by run (tests/world/view2.sh, LODs; looked at with the Read
+// tool): a pine and a rock at the outpost, Redbrook's house, the caravan's wagon at the outpost.
+// view2.sh runs it once per forced level (--model-force-lod N); shots go to SHOTS/.
+step 30
+teleport 0 0 58 30 ground
+look 345 -10
+step 2
+shot SHOTS/wagon.png
+teleport 5 5 124 112 ground
+look 90 8
+step 2
+shot SHOTS/house.png

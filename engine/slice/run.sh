@@ -37,6 +37,7 @@ kotor/tools/ctxc run engine/trials/texture_tool -- build >&2
 # to date in about 40 ms) and its cell manifests (engine/trials/manifest_tool: about 1 s when up
 # to date, most of it hashing the models): the game streams from both.
 kotor/tools/ctxc run engine/trials/terrain_tool -- --world >&2
+kotor/tools/ctxc run engine/trials/lod_tool >&2
 kotor/tools/ctxc run engine/trials/manifest_tool >&2
 # The navigation cache (engine/trials/nav_tool: navmesh tiles, the cell graph, the world graph;
 # about 1 s when up to date, a tile rebuilt where collision changed): the game streams its tiles.

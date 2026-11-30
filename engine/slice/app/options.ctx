@@ -69,7 +69,8 @@ namespace app {
         // The view's streaming (view/stream.ctx): its residency manager's budget, eviction (off:
         // the budget's control), jobs on the frame thread (the hitches' control), its trace, the
         // renderer's upload budget a frame (render::Config.upload_budget).
-        view_budget: u64 = 268435456,
+        // 288 MiB: the terrain's 256 (what its held set was tuned to) and the models' 32.
+        view_budget: u64 = 301989888,
         view_evict: bool = true,
         view_inline: bool = false,
         view_trace: ?[]u8 = null,
@@ -79,6 +80,15 @@ namespace app {
         view_scatter: bool = true,
         view_node_stride: u32 = 4,
         view_error: f32 = 1.0,
+        // The models' streaming (view/model_stream.ctx): their slice of view_budget, its trace,
+        // the levels printed at each shot, the controls (no fallback held; one level forced).
+        model_budget: u64 = 33554432,
+        model_trace: ?[]u8 = null,
+        model_levels: bool = false,
+        model_fallback: bool = true,
+        model_prefetch: bool = true,
+        model_force_lod: i32 = -1,
+        model_force_model: []u8 = "",
     }
 
     const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only|taa_history_weight|taa_disocclusion|jitter] [--aa off|taa|reference] [--no-reactive] [--no-occlusion] [--shadows ray|off] [--blas-budget N] [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N] [--gi-screen-rays N] [--gi-settle N] [--terrain DIR] [--manifests FILE] [--stream-io sync|async|scramble:SEED] [--stream-delay N] [--stream-budget-mb N] [--stream-trace FILE] [--no-prefetch] [--stream-nowait] [--view-budget-mb N] [--view-evict on|off] [--view-inline] [--view-trace FILE] [--upload-budget N] [--view-near on|off] [--view-skirts on|off] [--view-scatter on|off] [--view-node-stride N] [--view-error PX]"
@@ -150,6 +160,26 @@ namespace app {
                     o.view_trace = v
                 } else {
                     o.upload_budget = parse_u32{ s = v } ifnull { return bad_args{ why = "--upload-budget N" } }
+                }
+            } else if a == "--model-levels" {
+                o.model_levels = true
+            } else if a == "--model-budget-mb" or a == "--model-trace" or a == "--model-fallback" or a == "--model-prefetch" or a == "--model-force-lod" or a == "--model-force-model" {
+                if i + 1 >= args.len { return bad_args{ why = a } }
+                let v = args[i + 1]
+                i = i + 1
+                if a == "--model-budget-mb" {
+                    let mb = parse_u32{ s = v } ifnull { return bad_args{ why = "--model-budget-mb N" } }
+                    o.model_budget = @as(u64, mb) * 1048576
+                } else if a == "--model-trace" {
+                    o.model_trace = v
+                } else if a == "--model-fallback" {
+                    if v == "on" { o.model_fallback = true } else if v == "off" { o.model_fallback = false } else { return bad_args{ why = "--model-fallback on|off" } }
+                } else if a == "--model-prefetch" {
+                    if v == "on" { o.model_prefetch = true } else if v == "off" { o.model_prefetch = false } else { return bad_args{ why = "--model-prefetch on|off" } }
+                } else if a == "--model-force-model" {
+                    o.model_force_model = v
+                } else {
+                    o.model_force_lod = @as(i32, parse_u32{ s = v } ifnull { return bad_args{ why = "--model-force-lod 0..3" } })
                 }
             } else if a == "--stream-nowait" {
                 o.stream_wait = false

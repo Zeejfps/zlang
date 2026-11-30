@@ -8,13 +8,15 @@
 use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, map, slice, utf8}
 
 // Bump with every change to the output for the same inputs (the cache's rule: code isn't hashed).
-const VERSION: u32 = 1
+const VERSION: u32 = 2
 
 struct Options {
     content: []u8 = "engine/slice/content",
     terrain: []u8 = "engine/slice/out/derived/terrain",
     textures: []u8 = "engine/slice/out/derived/textures",
     out: []u8 = "engine/slice/out/derived/manifests",
+    // engine/trials/lod_tool's index: each model's detail levels (run before this tool).
+    models: []u8 = "engine/slice/out/derived/models/models.rec",
     check: ?[]u8 = null,
     force: bool = false,
 }
@@ -137,6 +139,10 @@ fn read_inputs { mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, o: Optio
         key = stream::add_bytes{ key, bytes = text }
         try data::add_text{ &set, file = path, text }
     }
+    // The models' detail levels (lod_tool): their ranges become the cells' model entries.
+    let lods = fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path = o.models } iferr { return bad_input{ what = "no model LODs index: run engine/trials/lod_tool" } }
+    key = stream::add_bytes{ key, bytes = lods }
+    try data::add_text{ &set, file = o.models, text = lods }
     try data::resolve_names{ &set }
     // Models: every mesh record's GLB.
     at = 0
@@ -175,6 +181,17 @@ fn read_cell { rec: data::Record } -> !CellKey {
     let cx = data::unpack_int{ v = items[0] } ifnull { return bad_input{ what = "a cell isn't (cx, cy)" } }
     let cy = data::unpack_int{ v = items[1] } ifnull { return bad_input{ what = "a cell isn't (cx, cy)" } }
     return CellKey{ cx = @as(i32, cx), cy = @as(i32, cy) }
+}
+
+// lod_tool's record for mesh record `mesh`, if there is one.
+fn find_model_lods { set: data::RecordSet, mesh: data::Id } -> ?data::Record {
+    let mut at: usize = 0
+    while true {
+        let rec = data::next_of_kind{ set, kind = "model_lods", &at } ifnull { break }
+        let m = data::get_id{ rec, field = "mesh" } iferr { continue }
+        if m == mesh { return rec }
+    }
+    return null
 }
 
 // The mesh record a definition draws with, if it has one with a model.
@@ -291,9 +308,20 @@ fn write_manifests { mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, mut 
                 let m = data::find_record{ set, id = mid } ifnull { continue }
                 let model = try data::get_string{ rec = m, field = "model" }
                 let path = try make_model_path{ &recs, o, model }
-                let size = fs::size{ &fs, path } iferr 0
-                try @fmt(&b, "        {{ kind = \"model\", class = \"render\", detail = 0, id = #{:x}, file = \"{}\", offset = 0, bytes = {} }},\n", mid, path, size)
-                c.assets = c.assets + 1
+                // Each detail level of its .vmod (lod_tool); a model with no index record, its GLB.
+                if find_model_lods{ set, mesh = mid } is some{ value = lr } {
+                    let file = try data::get_string{ rec = lr, field = "file" }
+                    for lv at k in try data::get_list{ rec = lr, field = "levels" } {
+                        let l = data::unpack_block{ owner = lr, field = "levels", v = lv } ifnull { return bad_input{ what = "model_lods levels" } }
+                        try @fmt(&b, "        {{ kind = \"model\", class = \"render\", detail = {}, id = #{:x}, file = \"{}\", offset = {}, bytes = {} }},\n",
+                            k, mid, file, try data::get_u64{ rec = l, field = "offset" }, try data::get_u64{ rec = l, field = "bytes" })
+                        c.assets = c.assets + 1
+                    }
+                } else {
+                    let size = fs::size{ &fs, path } iferr 0
+                    try @fmt(&b, "        {{ kind = \"model\", class = \"render\", detail = 0, id = #{:x}, file = \"{}\", offset = 0, bytes = {} }},\n", mid, path, size)
+                    c.assets = c.assets + 1
+                }
                 c.models = c.models + 1
                 for t in map::get{ m = model_textures, key = mid } ifnull slice::empty(data::Id){} {
                     let mut seen = false
@@ -318,6 +346,10 @@ fn write_manifests { mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, mut 
             try @fmt(&b, "    ]\n}}\n")
         }
     }
+    // lod_tool's records as they are: every model's file, always part and levels (the view
+    // declares a model's levels from them, a model no cell places too).
+    let lods = try fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path = o.models }
+    try @fmt(&b, "{}", lods)
     return c
 }
 

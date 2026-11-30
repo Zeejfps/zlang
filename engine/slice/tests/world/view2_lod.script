@@ -1,0 +1,21 @@
+// Model LODs at their switch distances (tests/world/view2.sh, LODs): Redbrook's house c (5 5 124 126)
+// seen from the south, 25 m up, at the distances where the cell rings switch a static's detail
+// (LOD1 at 2 cells: at least 128 m; LOD2 at 3: 256 m; LOD3 at 4: 384 m) and at 5 m (the control).
+// view2.sh runs it once per forced level (--model-force-lod N); shots go to SHOTS/.
+step 30
+teleport 5 4 124 124 64.3
+look 90 -10.9
+step 2
+shot SHOTS/d130.png
+teleport 5 3 124 122 64.3
+look 90 -5.5
+step 2
+shot SHOTS/d260.png
+teleport 5 2 124 120 64.3
+look 90 -3.7
+step 2
+shot SHOTS/d390.png
+teleport 5 5 124 116 42.3
+look 90 -12
+step 2
+shot SHOTS/d010.png

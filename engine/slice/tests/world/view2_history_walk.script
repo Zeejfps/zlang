@@ -1,0 +1,18 @@
+// History independence, walked (tests/world/view2.sh, history; windowed): from the outpost at 30 m/s
+// along the road to the crossroads, everything along it streamed in and out; then the shot.
+step 30
+speed 4
+goto_pos 0 0 57.5 32 2 3000
+goto_pos 0 0 110 70 2 3000
+goto_pos 1 0 0 78 2 3000
+goto_pos 1 0 77 78 2 3000
+goto_pos 2 0 6 108 2 3000
+goto_pos 2 1 46 22 2 3000
+goto_pos 2 1 89 67 2 3000
+goto_pos 3 1 1 104 2 3000
+goto_pos 3 2 36 2 2 3000
+speed 1
+teleport 3 2 36 2 ground
+look 54 0
+step 2
+shot SHOTS/walked.png

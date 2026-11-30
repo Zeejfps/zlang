@@ -8,7 +8,7 @@
 // of its own about the node's pivot (it turns toward the viewer); the `socket` node's place is
 // where a holder takes the model. Every other node's transform is baked into the lit mesh.
 
-use std::{Clock, Fs, Io, alloc, clock, fs, heap, list, map, math as libm, utf8}
+use std::{Clock, Fs, Io, alloc, clock, fs, heap, list, utf8}
 
 namespace view {
     // Where the models and their textures are.
@@ -284,168 +284,35 @@ namespace view {
 
     // ---- meshes
 
-    // What a node is drawn as.
-    enum Role: u8 { lit, glow, face, none }
-
-    // Builds and uploads one mesh from the model's parts whose role is `role` (and, for a glow,
-    // whose index is `only`), every vertex through its part's transform less `origin`, one
-    // section per GLB material in the material's order. Null when no triangle has the role.
+    // Uploads one baked mesh of the model (bake.ctx, bake_model_mesh), its sections' GLB materials
+    // mapped to `materials`; for the lit mesh (`lods` given) its LODs too. Null when no triangle
+    // has the role.
     fn upload_model_mesh {
         mut r: render::Renderer, model: gltf::Model, roles: []Role, role: Role, only: ?u32, origin: math::Vec3,
         materials: []render::MaterialId, mut report: LoadReport, heap: *mut heap::Heap, mut lods: [3]?render::MeshId,
     } -> !?render::MeshId {
-        let mut vertices = list::new(render::Vertex){ realloc = heap::alloc, heap }
-        defer list::free{ list = &vertices }
-        let mut uvs = list::new(math::Vec2){ realloc = heap::alloc, heap }
-        defer list::free{ list = &uvs }
-        let mut indices = list::new(u32){ realloc = heap::alloc, heap }
-        defer list::free{ list = &indices }
-        let mut sections = list::new(render::MeshSection){ realloc = heap::alloc, heap }
-        defer list::free{ list = &sections }
-        // Material index materials.len stands for a primitive without one (DEFAULT_MATERIAL).
-        for mi in 0..materials.len + 1 {
-            let first = @as(u32, indices.len)
-            for part at pi in model.parts {
-                if roles[pi] != role { continue }
-                if only is some{ value = o } { if o != @as(u32, pi) { continue } }
-                let mesh_index = part.mesh ifnull { continue }
-                let normal_m = math::mat3::normal_matrix{ m = part.transform }
-                for p in model.meshes[mesh_index].primitives {
-                    let pm = if p.material is some{ value = x } { @as(usize, x) } else { materials.len }
-                    if pm != mi { continue }
-                    let base = @as(u32, vertices.len)
-                    for pos at vi in p.positions {
-                        let at = math::vec3::sub{ a = math::mat4::transform_point{ m = part.transform, p = pos }, b = origin }
-                        let n = if p.normals.len > vi { math::vec3::normalize{ v = math::mat3::transform{ m = normal_m, v = p.normals[vi] } } } else { math::Vec3{ x = 0.0, y = 0.0, z = 1.0 } }
-                        let c = if p.colors.len > vi { p.colors[vi] } else { math::Vec4{ x = 1.0, y = 1.0, z = 1.0, w = 1.0 } }
-                        try list::push{ list = &vertices, item = render::Vertex{ pos = at, normal = n, color = render::Rgba8{
-                            r = encode_byte{ x = c.x }, g = encode_byte{ x = c.y }, b = encode_byte{ x = c.z }, a = @round_saturate(u8, c.w * 255.0),
-                        } } }
-                        try list::push{ list = &uvs, item = if p.uvs.len > vi { p.uvs[vi] } else { math::Vec2{ x = 0.0, y = 0.0 } } }
-                    }
-                    // A mirroring transform turns triangles clockwise: wind them back.
-                    let mut t: usize = 0
-                    while t + 2 < p.indices.len {
-                        let a = base + p.indices[t]
-                        let b = base + p.indices[t + 1]
-                        let c = base + p.indices[t + 2]
-                        try list::push{ list = &indices, item = a }
-                        try list::push{ list = &indices, item = if part.mirrored { c } else { b } }
-                        try list::push{ list = &indices, item = if part.mirrored { b } else { c } }
-                        t = t + 3
-                    }
-                }
-            }
-            let count = @as(u32, indices.len) - first
-            if count == 0 { continue }
-            let material = if mi < materials.len { materials[mi] } else { render::DEFAULT_MATERIAL }
-            try list::push{ list = &sections, item = render::MeshSection{ first_index = first, index_count = count, material } }
+        let mut baked = try bake_model_mesh{ model, roles, role, only, origin, heap } ifnull { return null }
+        defer free_baked_mesh{ m = &baked }
+        for i in 0..baked.sections.len {
+            let s = list::at{ list = baked.sections, i }
+            let k = s.material.index
+            s.material = if k == BAKED_DEFAULT or @as(usize, k) >= materials.len { render::DEFAULT_MATERIAL } else { materials[k] }
         }
-        if indices.len == 0 { return null }
-        report.triangles = report.triangles + @as(u32, indices.len / 3)
-        let data = render::MeshData{
-            vertices = list::items{ list = vertices }, indices = list::items{ list = indices },
-            uvs = list::items{ list = uvs }, sections = list::items{ list = sections },
-        }
+        let data = view_baked_mesh{ m = baked }
+        report.triangles = report.triangles + @as(u32, data.indices.len / 3)
         let id = try render::upload_mesh{ &r, mesh = data }
-        if role == Role::lit and indices.len / 3 >= LOD_MIN_TRIANGLES {
-            report.lod_levels[0] = report.lod_levels[0] + @as(u32, indices.len / 3)
+        if role == Role::lit and data.indices.len / 3 >= LOD_MIN_TRIANGLES {
+            report.lod_levels[0] = report.lod_levels[0] + @as(u32, data.indices.len / 3)
             for k in 0..3 {
-                let before = report.lod_triangles
-                lods[k] = try upload_model_lod{ &r, data, fraction = LOD_FRACTIONS[k], error = LOD_ERRORS[k], &report, heap }
-                report.lod_levels[k + 1] = report.lod_levels[k + 1] + report.lod_triangles - before
+                let mut simple = try simplify_baked_mesh{ data, fraction = LOD_FRACTIONS[k], error = LOD_ERRORS[k], heap } ifnull { continue }
+                defer free_baked_mesh{ m = &simple }
+                let n = @as(u32, simple.indices.len / 3)
+                report.lod_triangles = report.lod_triangles + n
+                report.lod_levels[k + 1] = report.lod_levels[k + 1] + n
+                lods[k] = try render::upload_mesh{ &r, mesh = view_baked_mesh{ m = simple } }
             }
         }
         return id
-    }
-
-    // LODs (assets_src/PIPELINE.md, LODs): meshoptimizer's simplifier from LOD0, each section
-    // apart (its material kept): LOD1 half the triangles at 1 % of the model's extent, LOD2 a
-    // quarter at 3 %, LOD3 a tenth at 8 %; none under 256 triangles. Built at load (the models
-    // stay resident: view/README.md, Streaming says why not as derived data).
-    const LOD_MIN_TRIANGLES: usize = 256
-    const LOD_FRACTIONS: [3]f32 = [0.5, 0.25, 0.1]
-    const LOD_ERRORS: [3]f32 = [0.01, 0.03, 0.08]
-
-    fn upload_model_lod {
-        mut r: render::Renderer, data: render::MeshData, fraction: f32, error: f32, mut report: LoadReport, heap: *mut heap::Heap,
-    } -> !?render::MeshId {
-        let mut indices = list::new(u32){ realloc = heap::alloc, heap }
-        defer list::free{ list = &indices }
-        let mut sections = list::new(render::MeshSection){ realloc = heap::alloc, heap }
-        defer list::free{ list = &sections }
-        // Welded by position, within 0.1 mm (asset_check's weld): the simplifier sees each place
-        // once (a vertex split by a normal or UV seam, given apart, is a seam it won't collapse
-        // across, and a coincident vertex no triangle uses locks its twin), so it reaches the
-        // targets; each simplified corner takes the first vertex at its place (its normal and UV:
-        // a far LOD's hard edges soften a little).
-        let mut first_at = map::make([3]i64, u32){ realloc = heap::alloc, heap }
-        defer map::free{ m = &first_at }
-        let mut points = list::new(math::Vec3){ realloc = heap::alloc, heap }
-        defer list::free{ list = &points }
-        let mut back = list::new(u32){ realloc = heap::alloc, heap }
-        defer list::free{ list = &back }
-        let remap = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = data.vertices.len }
-        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = remap, count = 0 }
-        for v at i in data.vertices {
-            let key: [3]i64 = [@round(i64, @as(f64, v.pos.x) * 10000.0), @round(i64, @as(f64, v.pos.y) * 10000.0), @round(i64, @as(f64, v.pos.z) * 10000.0)]
-            if map::get{ m = first_at, key } is some{ value = k } {
-                remap[i] = k
-            } else {
-                let k = @as(u32, points.len)
-                try map::put{ m = &first_at, key, value = k }
-                try list::push{ list = &points, item = v.pos }
-                try list::push{ list = &back, item = @as(u32, i) }
-                remap[i] = k
-            }
-        }
-        let welded = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = data.indices.len }
-        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = welded, count = 0 }
-        for x at i in data.indices { welded[i] = remap[x] }
-        let firsts = list::items{ list = back }
-        for s in data.sections {
-            let run = welded[@as(usize, s.first_index)..@as(usize, s.first_index + s.index_count)]
-            let target = @max(@as(usize, @as(f32, run.len / 3) * fraction) * 3, 3)
-            let simple = try meshopt::simplify(math::Vec3, heap::Heap){ realloc = heap::alloc, heap, vertices = list::items{ list = points }, indices = run, options = meshopt::SimplifyOptions{ target_index_count = target, target_error = error, .. } }
-            defer meshopt::free_simplified(heap::Heap){ realloc = heap::alloc, heap, simplified = simple }
-            if simple.indices.len == 0 { continue }
-            let first = @as(u32, indices.len)
-            for x in simple.indices { try list::push{ list = &indices, item = firsts[x] } }
-            try list::push{ list = &sections, item = render::MeshSection{ first_index = first, index_count = @as(u32, simple.indices.len), material = s.material } }
-        }
-        if indices.len == 0 { return null }
-        report.lod_triangles = report.lod_triangles + @as(u32, indices.len / 3)
-        return try render::upload_mesh{ &r, mesh = render::MeshData{ vertices = data.vertices, indices = list::items{ list = indices }, uvs = data.uvs, sections = list::items{ list = sections } } }
-    }
-
-    // A linear 0..1 channel as an sRGB byte (vertex colours are sRGB bytes; glTF's are linear).
-    fn encode_byte { x: f32 } -> u8 {
-        let lin = math::clamp{ x, lo = 0.0, hi = 1.0 }
-        let s = if lin <= 0.0031308 { lin * 12.92 } else { 1.055 * libm::powf{ x = lin, y = 1.0 / 2.4 } - 0.055 }
-        return @round_saturate(u8, s * 255.0)
-    }
-
-    // The index of the part named `name`, or null.
-    fn find_part { model: gltf::Model, name: []u8 } -> ?u32 {
-        for p at i in model.parts {
-            let n: []u8 = p.name
-            if n == name { return @as(u32, i) }
-        }
-        return null
-    }
-
-    // Whether part `i` is `root` or under it.
-    fn is_under { model: gltf::Model, i: u32, root: u32 } -> bool {
-        let mut at: ?u32 = i
-        while at is some{ value = k } {
-            if k == root { return true }
-            at = model.parts[k].parent
-        }
-        return false
-    }
-
-    fn find_translation { m: math::Mat4 } -> math::Vec3 {
-        return math::Vec3{ x = m.m[12], y = m.m[13], z = m.m[14] }
     }
 
     // A mesh record's model: loaded, its nodes sorted into the lit mesh, a mesh per glow node and
@@ -520,21 +387,157 @@ namespace view {
         report.build_ms = report.build_ms + elapsed_ms{ &clock, since = t1 } - (report.texture_ms - textures_before)
     }
 
-    // The largest extent of the lit parts' bounds in model space (each primitive's box through
-    // its part's transform).
-    fn measure_extent { model: gltf::Model, roles: []Role } -> f32 {
-        let mut lo = math::vec3::splat{ s = 1.0e9 }
-        let mut hi = math::vec3::splat{ s = -1.0e9 }
-        for part at pi in model.parts {
-            if roles[pi] != Role::lit { continue }
-            let mesh_index = part.mesh ifnull { continue }
-            for p in model.meshes[mesh_index].primitives {
-                let b = math::aabb::transform{ b = p.bounds, m = part.transform }
-                lo = math::vec3::min{ a = lo, b = b.min }
-                hi = math::vec3::max{ a = hi, b = b.max }
+    // ---- streamed models (model_stream.ctx): the derived .vmod files (engine/trials/lod_tool)
+
+    // The command that builds the models' detail levels.
+    const LOD_BUILD: []u8 = "kotor/tools/ctxc run engine/trials/lod_tool (engine/slice/run.sh runs it)"
+
+    error missing_model_lods{ id: data::Id, name: []u8, build: []u8 }
+
+    // One detail level's range in its .vmod.
+    struct ModelLevelSource { offset: u32 = 0, bytes: u32 = 0, triangles: u32 = 0 }
+
+    // A streamed model: its mesh record, its DefMesh (Assets.meshes[def_at]), its materials
+    // (Assets.model_materials[materials_at ..][.. materials_count]), its file and levels.
+    struct ModelInfo {
+        mesh_def: data::Id,
+        name: []u8,
+        def_at: u32,
+        materials_at: u32,
+        materials_count: u32,
+        path: []u8,
+        levels: [4]ModelLevelSource,
+        level_count: u32,
+        carried: bool,                          // an item with a light: the viewmodel (pinned)
+        extent: f32,                            // the lit parts' largest extent (m): LOD errors are fractions of it
+    }
+
+    // The cell manifests' model_lods record (lod_tool's, copied by manifest_tool) for `mesh`.
+    fn find_model_lods { set: data::RecordSet, mesh: data::Id } -> ?data::Record {
+        let mut at: usize = 0
+        while true {
+            let rec = data::next_of_kind{ set, kind = "model_lods", &at } ifnull { break }
+            let m = data::get_id{ rec, field = "mesh" } iferr { continue }
+            if m == mesh { return rec }
+        }
+        return null
+    }
+
+    // A GLB material without a record, from the .vmod: its own factors (already linear).
+    fn make_vmod_material { g: VmodMaterial } -> render::Material {
+        let k = g.emissive_strength
+        return render::Material{
+            base_color = render::Color{ r = g.base_color.x, g = g.base_color.y, b = g.base_color.z, a = g.base_color.w },
+            roughness = g.roughness,
+            metallic = g.metallic,
+            emissive = render::Color{ r = g.emissive.x * k, g = g.emissive.y * k, b = g.emissive.z * k, a = 1.0 },
+            alpha = match g.alpha_mode { opaque => render::AlphaMode::opaque, mask => render::AlphaMode::mask, blend => render::AlphaMode::blend },
+            alpha_cutoff = g.alpha_cutoff,
+            double_sided = g.double_sided,
+            ..
+        }
+    }
+
+    // find_model_material for a .vmod's material.
+    fn find_vmod_material {
+        mut r: render::Renderer, mut fs: Fs, mut io: Io, mut lib: Library, defs: game::Defs, model: []u8, g: VmodMaterial,
+        sources: Sources, mut report: LoadReport, heap: *mut heap::Heap,
+    } -> !render::MaterialId {
+        let def = game::find_material{ defs, name = g.name } ifnull {
+            _ = @fmt(&io, "view: warning: {}: material \"{}\" has no material record (content/defs/materials.rec): drawn with the GLB's own factors\n", model, g.name)
+            report.missing_materials = report.missing_materials + 1
+            report.materials = report.materials + 1
+            return try render::upload_material{ &r, material = make_vmod_material{ g } }
+        }
+        for u in list::items{ list = lib.materials } {
+            if u.record == def.id { return u.material }
+        }
+        let mut detail: ?Detail = null
+        if def.detail.len > 0 {
+            detail = try find_detail{ &r, &fs, &lib, name = def.detail, dir = sources.texture_dir, &report, heap }
+        }
+        let id = try render::upload_material{ &r, material = make_material{ def, detail } }
+        try list::push{ list = &lib.materials, item = Uploaded{ record = def.id, material = id } }
+        report.materials = report.materials + 1
+        return id
+    }
+
+    // A mesh record's model, streamed: its .vmod's always part read now (the header, the glow
+    // and face meshes: queued and kept), its materials uploaded; its lit levels are the model
+    // stream's (model_stream.ctx), so the DefMesh starts with none (`lit` null, `streamed`).
+    fn upload_vmod_model {
+        mut r: render::Renderer, mut fs: Fs, mut io: Io, mut clock: Clock, mut a: Assets, mut lib: Library,
+        world: game::World, def: game::MeshDef, manifests: data::RecordSet, sources: Sources, mut report: LoadReport, heap: *mut heap::Heap,
+    } -> ! {
+        let t0 = clock::read_monotonic{ &clock }
+        let lr = find_model_lods{ set = manifests, mesh = def.id } ifnull { return missing_model_lods{ id = def.id, name = def.name, build = LOD_BUILD } }
+        let path = try data::get_string{ rec = lr, field = "file" }
+        let always = @as(usize, try data::get_u64{ rec = lr, field = "always" })
+        let bytes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = always }
+        defer free_bytes{ heap, s = bytes }
+        let file = try fs::open{ &fs, path, mode = fs::Mode::read }
+        let got = fs::read_at{ &fs, file, offset = 0, into = bytes } iferr err{ error } {
+            fs::close{ &fs, file } iferr {}
+            return error
+        }
+        try fs::close{ &fs, file }
+        if got != always { return bad_vmod{ why = "the always part is shorter than the index says: run engine/trials/lod_tool" } }
+        let v = try read_vmod{ bytes, heap }
+        defer free_vmod{ v, heap }
+        report.models = report.models + 1
+        report.glb_ms = report.glb_ms + elapsed_ms{ &clock, since = t0 }
+        let t1 = clock::read_monotonic{ &clock }
+        let materials_at = @as(u32, a.model_materials.len)
+        for g in v.materials {
+            let tt = clock::read_monotonic{ &clock }
+            let before = report.textures
+            try list::push{ list = &a.model_materials, item = try find_vmod_material{ &r, &fs, &io, &lib, defs = world.defs, model = def.model, g, sources, &report, heap } }
+            if report.textures != before { report.texture_ms = report.texture_ms + elapsed_ms{ &clock, since = tt } }
+        }
+        let materials = list::items{ list = a.model_materials }[@as(usize, materials_at)..]
+        let mut dm = DefMesh{ mesh_def = def.id, lit = null, glow_at = @as(u32, a.glows.len), glow_count = 0, lit_emissive = 1.0, streamed = true, .. }
+        for g in v.glows {
+            let part = bytes[@as(usize, g.offset)..@as(usize, g.offset + g.bytes)]
+            let mesh = try render::queue_built_mesh{ &r, mesh = try read_built_mesh{ bytes = part, materials, heap } }
+            try list::push{ list = &a.glows, item = Glow{ mesh, level = def.glow[g.glow].level } }
+            dm.glow_count = dm.glow_count + 1
+        }
+        if v.face.bytes > 0 {
+            let part = bytes[@as(usize, v.face.offset)..@as(usize, v.face.offset + v.face.bytes)]
+            dm.face = try render::queue_built_mesh{ &r, mesh = try read_built_mesh{ bytes = part, materials, heap } }
+            dm.pivot = v.pivot
+            dm.face_limit = def.face_limit * math::PI / 180.0
+        }
+        if v.has_socket { dm.socket = v.socket }
+        dm.big = v.extent >= OCCLUDER_SIZE
+        let mut info = ModelInfo{
+            mesh_def = def.id, name = def.name, def_at = @as(u32, a.meshes.len), materials_at, materials_count = @as(u32, v.materials.len),
+            path, levels = [ModelLevelSource{ .. }, ModelLevelSource{ .. }, ModelLevelSource{ .. }, ModelLevelSource{ .. }], level_count = 0, carried = false, extent = v.extent,
+        }
+        for lv in try data::get_list{ rec = lr, field = "levels" } {
+            if info.level_count >= 4 { break }
+            let l = data::unpack_block{ owner = lr, field = "levels", v = lv } ifnull { return bad_vmod{ why = "model_lods levels aren't blocks" } }
+            info.levels[info.level_count] = ModelLevelSource{
+                offset = @as(u32, try data::get_u64{ rec = l, field = "offset" }), bytes = @as(u32, try data::get_u64{ rec = l, field = "bytes" }),
+                triangles = @as(u32, try data::get_u64{ rec = l, field = "triangles" }),
+            }
+            info.level_count = info.level_count + 1
+        }
+        if info.level_count == 0 { return bad_vmod{ why = "a model_lods record with no levels" } }
+        report.triangles = report.triangles + info.levels[0].triangles
+        if info.level_count > 1 {
+            report.lod_levels[0] = report.lod_levels[0] + info.levels[0].triangles
+            for k in 1..@as(usize, info.level_count) {
+                report.lod_levels[k] = report.lod_levels[k] + info.levels[k].triangles
+                report.lod_triangles = report.lod_triangles + info.levels[k].triangles
             }
         }
-        if lo.x > hi.x { return 0.0 }
-        return @max(hi.x - lo.x, @max(hi.y - lo.y, hi.z - lo.z))
+        // The viewmodel: an item with a light (view.ctx, find_carried) is pinned at LOD0.
+        for e in list::items{ list = world.defs.entities } {
+            if e.mesh == def.id and e.kind == game::DefKind::item and e.has_light { info.carried = true }
+        }
+        try list::push{ list = &a.meshes, item = dm }
+        try list::push{ list = &a.model_infos, item = info }
+        report.build_ms = report.build_ms + elapsed_ms{ &clock, since = t1 }
     }
 }

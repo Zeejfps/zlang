@@ -159,7 +159,7 @@ namespace view {
             }
             let glow = d.emissive * find_flicker{ world, id = d.id, tick, alpha }
             let lit = not is_static_entity{ assets, entity = d.id }
-            try add_mesh{ assets, dm, entity = d.id, pos, pose, glow, lit, &instances }
+            try add_mesh{ assets, dm = pick_mover_mesh{ assets, dm, entity = d.id }, entity = d.id, pos, pose, glow, lit, &instances }
         }
     }
 

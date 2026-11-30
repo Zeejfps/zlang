@@ -1,0 +1,551 @@
+// The model bake (README.md, Streaming: models): a GLB's nodes sorted into the lit mesh, a mesh
+// per glow node and the face mesh, every vertex in model space; the lit mesh's LODs by
+// meshoptimizer's simplifier (assets_src/PIPELINE.md, LODs); and the derived file that holds
+// them built (render::build_mesh's arrays, meshlets made): a `.vmod` per mesh record, written by
+// engine/trials/lod_tool into the derived cache, read by the view (models.ctx, model_stream.ctx).
+// Shared by both (this directory is all the tool takes of the view): one bake, so LOD0 in the
+// cache is the mesh the view drew when it baked at load.
+//
+// A `.vmod` (all little-endian u32 / f32, every part on a 4-byte boundary):
+//   header   magic VMOD, version, material count, each material (MATERIAL_WORDS words: factors,
+//            alpha mode, cutoff, double-sided, its name's length; then the name, padded), the
+//            face pivot (xyz) and whether there is a face, the socket (xyz) and whether there is
+//            one, the lit extent, the glow count and each glow (its index in the record's glow
+//            list, offset, bytes), the face (offset, bytes; 0 without), the level count and each
+//            level (offset, bytes, triangles), the always part's end (= level 0's offset).
+//   always   the glow meshes and the face mesh: small, loaded at start and kept.
+//   levels   the lit mesh at LOD0, LOD1, ... (coarser), each one streamed asset.
+// A built mesh: magic BLT1, six counts (vertices, meshlets, meshlet vertices, triangle bytes,
+// indices, sections), centre (xyz) and radius, then the arrays as the GPU lays them out; a
+// section is (first index, index count, GLB material index or BAKED_DEFAULT).
+
+use std::{alloc, heap, list, map, slice, math as libm}
+
+namespace view {
+    // What a node is drawn as.
+    enum Role: u8 { lit, glow, face, none }
+
+    // A section's material in a baked mesh: the GLB's material index, or this for a primitive
+    // without one (render::DEFAULT_MATERIAL).
+    const BAKED_DEFAULT: u32 = 0xFFFFFFFF
+
+    const VMOD_MAGIC: u32 = 0x444F4D56          // "VMOD"
+    const VMOD_VERSION: u32 = 1
+    const BUILT_MAGIC: u32 = 0x31544C42         // "BLT1"
+    const MATERIAL_WORDS: usize = 15
+    // The most LOD levels a model has (LOD0 to LOD3).
+    const MOST_LEVELS: usize = 4
+
+    // LODs (assets_src/PIPELINE.md, LODs): from LOD0, each section apart (its material kept):
+    // LOD1 half the triangles at 1 % of the model's extent, LOD2 a quarter at 3 %, LOD3 a tenth
+    // at 8 %; none under 256 triangles.
+    const LOD_MIN_TRIANGLES: usize = 256
+    const LOD_FRACTIONS: [3]f32 = [0.5, 0.25, 0.1]
+    const LOD_ERRORS: [3]f32 = [0.01, 0.03, 0.08]
+
+    error bad_vmod{ why: []u8 }
+
+    // A mesh being baked: its arrays, owned.
+    struct BakedMesh {
+        vertices: list::List(render::Vertex, heap::Heap),
+        uvs: list::List(math::Vec2, heap::Heap),
+        indices: list::List(u32, heap::Heap),
+        sections: list::List(render::MeshSection, heap::Heap),
+    }
+
+    fn new_baked_mesh { heap: *mut heap::Heap } -> BakedMesh {
+        return BakedMesh{
+            vertices = list::new(render::Vertex){ realloc = heap::alloc, heap },
+            uvs = list::new(math::Vec2){ realloc = heap::alloc, heap },
+            indices = list::new(u32){ realloc = heap::alloc, heap },
+            sections = list::new(render::MeshSection){ realloc = heap::alloc, heap },
+        }
+    }
+
+    fn free_baked_mesh { mut m: BakedMesh } {
+        list::free{ list = &m.vertices }
+        list::free{ list = &m.uvs }
+        list::free{ list = &m.indices }
+        list::free{ list = &m.sections }
+    }
+
+    fn view_baked_mesh { m: BakedMesh } -> render::MeshData {
+        return render::MeshData{
+            vertices = list::items{ list = m.vertices }, indices = list::items{ list = m.indices },
+            uvs = list::items{ list = m.uvs }, sections = list::items{ list = m.sections },
+        }
+    }
+
+    // One mesh from the model's parts whose role is `role` (and, for a glow, whose index is
+    // `only`), every vertex through its part's transform less `origin`, one section per GLB
+    // material in the material's order (sections name the GLB material: BAKED_DEFAULT for none).
+    // Null when no triangle has the role.
+    fn bake_model_mesh {
+        model: gltf::Model, roles: []Role, role: Role, only: ?u32, origin: math::Vec3, heap: *mut heap::Heap,
+    } -> !?BakedMesh {
+        let mut m = new_baked_mesh{ heap }
+        let count = model.materials.len
+        // Material index `count` stands for a primitive without one.
+        for mi in 0..count + 1 {
+            let first = @as(u32, m.indices.len)
+            for part at pi in model.parts {
+                if roles[pi] != role { continue }
+                if only is some{ value = o } { if o != @as(u32, pi) { continue } }
+                let mesh_index = part.mesh ifnull { continue }
+                let normal_m = math::mat3::normal_matrix{ m = part.transform }
+                for p in model.meshes[mesh_index].primitives {
+                    let pm = if p.material is some{ value = x } { @as(usize, x) } else { count }
+                    if pm != mi { continue }
+                    let base = @as(u32, m.vertices.len)
+                    for pos at vi in p.positions {
+                        let at = math::vec3::sub{ a = math::mat4::transform_point{ m = part.transform, p = pos }, b = origin }
+                        let n = if p.normals.len > vi { math::vec3::normalize{ v = math::mat3::transform{ m = normal_m, v = p.normals[vi] } } } else { math::Vec3{ x = 0.0, y = 0.0, z = 1.0 } }
+                        let c = if p.colors.len > vi { p.colors[vi] } else { math::Vec4{ x = 1.0, y = 1.0, z = 1.0, w = 1.0 } }
+                        try list::push{ list = &m.vertices, item = render::Vertex{ pos = at, normal = n, color = render::Rgba8{
+                            r = encode_byte{ x = c.x }, g = encode_byte{ x = c.y }, b = encode_byte{ x = c.z }, a = @round_saturate(u8, c.w * 255.0),
+                        } } }
+                        try list::push{ list = &m.uvs, item = if p.uvs.len > vi { p.uvs[vi] } else { math::Vec2{ x = 0.0, y = 0.0 } } }
+                    }
+                    // A mirroring transform turns triangles clockwise: wind them back.
+                    let mut t: usize = 0
+                    while t + 2 < p.indices.len {
+                        let a = base + p.indices[t]
+                        let b = base + p.indices[t + 1]
+                        let c = base + p.indices[t + 2]
+                        try list::push{ list = &m.indices, item = a }
+                        try list::push{ list = &m.indices, item = if part.mirrored { c } else { b } }
+                        try list::push{ list = &m.indices, item = if part.mirrored { b } else { c } }
+                        t = t + 3
+                    }
+                }
+            }
+            let n = @as(u32, m.indices.len) - first
+            if n == 0 { continue }
+            let material = render::MaterialId{ index = if mi < count { @as(u32, mi) } else { BAKED_DEFAULT }, .. }
+            try list::push{ list = &m.sections, item = render::MeshSection{ first_index = first, index_count = n, material } }
+        }
+        if m.indices.len == 0 {
+            free_baked_mesh{ &m }
+            return null
+        }
+        return m
+    }
+
+    // A simplified copy of `data` (LOD1 to LOD3: `fraction` of the triangles at `error` of the
+    // extent), its vertices `data`'s (a corner takes the first vertex at its place). Null when
+    // nothing is left.
+    fn simplify_baked_mesh { data: render::MeshData, fraction: f32, error: f32, heap: *mut heap::Heap } -> !?BakedMesh {
+        // Welded by position, within 0.1 mm (asset_check's weld): the simplifier sees each place
+        // once (a vertex split by a normal or UV seam, given apart, is a seam it won't collapse
+        // across, and a coincident vertex no triangle uses locks its twin), so it reaches the
+        // targets; each simplified corner takes the first vertex at its place (its normal and UV:
+        // a far LOD's hard edges soften a little).
+        let mut first_at = map::make([3]i64, u32){ realloc = heap::alloc, heap }
+        defer map::free{ m = &first_at }
+        let mut points = list::new(math::Vec3){ realloc = heap::alloc, heap }
+        defer list::free{ list = &points }
+        let mut back = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &back }
+        let remap = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = data.vertices.len }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = remap, count = 0 }
+        for v at i in data.vertices {
+            let key: [3]i64 = [@round(i64, @as(f64, v.pos.x) * 10000.0), @round(i64, @as(f64, v.pos.y) * 10000.0), @round(i64, @as(f64, v.pos.z) * 10000.0)]
+            if map::get{ m = first_at, key } is some{ value = k } {
+                remap[i] = k
+            } else {
+                let k = @as(u32, points.len)
+                try map::put{ m = &first_at, key, value = k }
+                try list::push{ list = &points, item = v.pos }
+                try list::push{ list = &back, item = @as(u32, i) }
+                remap[i] = k
+            }
+        }
+        let welded = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = data.indices.len }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = welded, count = 0 }
+        for x at i in data.indices { welded[i] = remap[x] }
+        let firsts = list::items{ list = back }
+        let mut m = new_baked_mesh{ heap }
+        for s in data.sections {
+            let run = welded[@as(usize, s.first_index)..@as(usize, s.first_index + s.index_count)]
+            let target = @max(@as(usize, @as(f32, run.len / 3) * fraction) * 3, 3)
+            let simple = try meshopt::simplify(math::Vec3, heap::Heap){ realloc = heap::alloc, heap, vertices = list::items{ list = points }, indices = run, options = meshopt::SimplifyOptions{ target_index_count = target, target_error = error, .. } }
+            defer meshopt::free_simplified(heap::Heap){ realloc = heap::alloc, heap, simplified = simple }
+            if simple.indices.len == 0 { continue }
+            let first = @as(u32, m.indices.len)
+            for x in simple.indices { try list::push{ list = &m.indices, item = firsts[x] } }
+            try list::push{ list = &m.sections, item = render::MeshSection{ first_index = first, index_count = @as(u32, simple.indices.len), material = s.material } }
+        }
+        if m.indices.len == 0 {
+            free_baked_mesh{ &m }
+            return null
+        }
+        for v in data.vertices { try list::push{ list = &m.vertices, item = v } }
+        for u in data.uvs { try list::push{ list = &m.uvs, item = u } }
+        return m
+    }
+
+    // A linear 0..1 channel as an sRGB byte (vertex colours are sRGB bytes; glTF's are linear).
+    fn encode_byte { x: f32 } -> u8 {
+        let lin = math::clamp{ x, lo = 0.0, hi = 1.0 }
+        let s = if lin <= 0.0031308 { lin * 12.92 } else { 1.055 * libm::powf{ x = lin, y = 1.0 / 2.4 } - 0.055 }
+        return @round_saturate(u8, s * 255.0)
+    }
+
+    // The index of the part named `name`, or null.
+    fn find_part { model: gltf::Model, name: []u8 } -> ?u32 {
+        for p at i in model.parts {
+            let n: []u8 = p.name
+            if n == name { return @as(u32, i) }
+        }
+        return null
+    }
+
+    // Whether part `i` is `root` or under it.
+    fn is_under { model: gltf::Model, i: u32, root: u32 } -> bool {
+        let mut at: ?u32 = i
+        while at is some{ value = k } {
+            if k == root { return true }
+            at = model.parts[k].parent
+        }
+        return false
+    }
+
+    fn find_translation { m: math::Mat4 } -> math::Vec3 {
+        return math::Vec3{ x = m.m[12], y = m.m[13], z = m.m[14] }
+    }
+
+    // The largest extent of the lit parts' bounds in model space (each primitive's box through
+    // its part's transform).
+    fn measure_extent { model: gltf::Model, roles: []Role } -> f32 {
+        let mut lo = math::vec3::splat{ s = 1.0e9 }
+        let mut hi = math::vec3::splat{ s = -1.0e9 }
+        for part at pi in model.parts {
+            if roles[pi] != Role::lit { continue }
+            let mesh_index = part.mesh ifnull { continue }
+            for p in model.meshes[mesh_index].primitives {
+                let b = math::aabb::transform{ b = p.bounds, m = part.transform }
+                lo = math::vec3::min{ a = lo, b = b.min }
+                hi = math::vec3::max{ a = hi, b = b.max }
+            }
+        }
+        if lo.x > hi.x { return 0.0 }
+        return @max(hi.x - lo.x, @max(hi.y - lo.y, hi.z - lo.z))
+    }
+
+    // ---- built meshes as bytes
+
+    fn pad4 { n: usize } -> usize { return (n + 3) / 4 * 4 }
+
+    // A built mesh's size in the derived form.
+    fn measure_built_bytes { built: render::BuiltMesh } -> usize {
+        return 4 * 11
+            + built.vertices.len * @size_of(rvk::VisVertex)
+            + built.meshlets.len * @size_of(rvk::VisMeshlet)
+            + built.meshlet_vertices.len * 4
+            + pad4{ n = built.triangles.len }
+            + built.indices.len * 4
+            + built.sections.len * 12
+    }
+
+    fn put_u32 { out: []mut u8, at: usize, v: u32 } {
+        out[at] = @trunc(u8, v)
+        out[at + 1] = @trunc(u8, v >> 8)
+        out[at + 2] = @trunc(u8, v >> 16)
+        out[at + 3] = @trunc(u8, v >> 24)
+    }
+
+    fn put_f32 { out: []mut u8, at: usize, v: f32 } { put_u32{ out, at, v = libm::f32_to_bits{ x = v } } }
+
+    fn get_u32 { bytes: []u8, at: usize } -> u32 {
+        return @as(u32, bytes[at]) | (@as(u32, bytes[at + 1]) << 8) | (@as(u32, bytes[at + 2]) << 16) | (@as(u32, bytes[at + 3]) << 24)
+    }
+
+    fn get_f32 { bytes: []u8, at: usize } -> f32 { return libm::f32_from_bits{ bits = get_u32{ bytes, at } } }
+
+    // Copies `src`'s bytes to `out` at `at`; the next offset.
+    fn put_bytes { out: []mut u8, at: usize, src: []mut u8 } -> usize {
+        slice::copy(u8){ dst = out[at..at + src.len], src }
+        return at + src.len
+    }
+
+    // Writes `built` at the start of `out` (measure_built_bytes long); the bytes written.
+    fn write_built_mesh { built: render::BuiltMesh, out: []mut u8 } -> usize {
+        put_u32{ out, at = 0, v = BUILT_MAGIC }
+        put_u32{ out, at = 4, v = @as(u32, built.vertices.len) }
+        put_u32{ out, at = 8, v = @as(u32, built.meshlets.len) }
+        put_u32{ out, at = 12, v = @as(u32, built.meshlet_vertices.len) }
+        put_u32{ out, at = 16, v = @as(u32, built.triangles.len) }
+        put_u32{ out, at = 20, v = @as(u32, built.indices.len) }
+        put_u32{ out, at = 24, v = @as(u32, built.sections.len) }
+        put_f32{ out, at = 28, v = built.center.x }
+        put_f32{ out, at = 32, v = built.center.y }
+        put_f32{ out, at = 36, v = built.center.z }
+        put_f32{ out, at = 40, v = built.radius }
+        let mut at: usize = 44
+        at = put_bytes{ out, at, src = slice::cast(rvk::VisVertex, u8){ s = built.vertices } }
+        at = put_bytes{ out, at, src = slice::cast(rvk::VisMeshlet, u8){ s = built.meshlets } }
+        at = put_bytes{ out, at, src = slice::cast(u32, u8){ s = built.meshlet_vertices } }
+        at = put_bytes{ out, at, src = built.triangles }
+        while at % 4 != 0 {
+            out[at] = 0
+            at = at + 1
+        }
+        at = put_bytes{ out, at, src = slice::cast(u32, u8){ s = built.indices } }
+        for s in built.sections {
+            put_u32{ out, at, v = s.first_index }
+            put_u32{ out, at = at + 4, v = s.index_count }
+            put_u32{ out, at = at + 8, v = s.material.index }
+            at = at + 12
+        }
+        return at
+    }
+
+    // Copies `n` elements of T from `bytes` at `at` into new heap memory.
+    fn read_array(T) { bytes: []u8, at: usize, n: usize, heap: *mut heap::Heap } -> ![]mut T {
+        if n == 0 { return slice::empty(T){} }
+        let size = n * @size_of(T)
+        if at + size > bytes.len { return bad_vmod{ why = "a built mesh's array runs past its bytes" } }
+        let out = try alloc::make(T, heap::Heap){ realloc = heap::alloc, heap, count = n }
+        let dst = slice::cast(T, u8){ s = out }
+        for i in 0..size { dst[i] = bytes[at + i] }
+        return out
+    }
+
+    // A built mesh from its derived bytes, its arrays on `heap` (render::queue_built_mesh takes
+    // them); its sections name the GLB's materials: `materials[index]`, or
+    // render::DEFAULT_MATERIAL for BAKED_DEFAULT.
+    fn read_built_mesh { bytes: []u8, materials: []render::MaterialId, heap: *mut heap::Heap } -> !render::BuiltMesh {
+        if bytes.len < 44 or get_u32{ bytes, at = 0 } != BUILT_MAGIC { return bad_vmod{ why = "not a built mesh (magic)" } }
+        let nv = @as(usize, get_u32{ bytes, at = 4 })
+        let nm = @as(usize, get_u32{ bytes, at = 8 })
+        let nmv = @as(usize, get_u32{ bytes, at = 12 })
+        let nt = @as(usize, get_u32{ bytes, at = 16 })
+        let ni = @as(usize, get_u32{ bytes, at = 20 })
+        let ns = @as(usize, get_u32{ bytes, at = 24 })
+        let mut at: usize = 44
+        let vertices = try read_array(rvk::VisVertex){ bytes, at, n = nv, heap }
+        at = at + nv * @size_of(rvk::VisVertex)
+        let meshlets = try read_array(rvk::VisMeshlet){ bytes, at, n = nm, heap }
+        at = at + nm * @size_of(rvk::VisMeshlet)
+        let meshlet_vertices = try read_array(u32){ bytes, at, n = nmv, heap }
+        at = at + nmv * 4
+        let triangles = try read_array(u8){ bytes, at, n = nt, heap }
+        at = at + pad4{ n = nt }
+        let indices = try read_array(u32){ bytes, at, n = ni, heap }
+        at = at + ni * 4
+        if at + ns * 12 > bytes.len { return bad_vmod{ why = "a built mesh's sections run past its bytes" } }
+        let sections = try alloc::make(render::MeshSection, heap::Heap){ realloc = heap::alloc, heap, count = ns }
+        for i in 0..ns {
+            let k = get_u32{ bytes, at = at + 8 }
+            let material = if k == BAKED_DEFAULT or @as(usize, k) >= materials.len { render::DEFAULT_MATERIAL } else { materials[k] }
+            sections[i] = render::MeshSection{ first_index = get_u32{ bytes, at }, index_count = get_u32{ bytes, at = at + 4 }, material }
+            at = at + 12
+        }
+        return rvk::BuiltMesh{
+            vertices, meshlets, meshlet_vertices, triangles, indices, sections,
+            center = math::Vec3{ x = get_f32{ bytes, at = 28 }, y = get_f32{ bytes, at = 32 }, z = get_f32{ bytes, at = 36 } },
+            radius = get_f32{ bytes, at = 40 }, ..
+        }
+    }
+
+    // A built mesh's triangle count (its derived bytes).
+    fn count_built_triangles { bytes: []u8 } -> u32 {
+        if bytes.len < 44 { return 0 }
+        return get_u32{ bytes, at = 20 } / 3
+    }
+
+    // ---- the .vmod file
+
+    // A GLB material as the file keeps it: its name (a material record's) and the GLB's own
+    // factors (drawn with them when no record names it).
+    struct VmodMaterial {
+        name: []u8,
+        base_color: math::Vec4,
+        metallic: f32,
+        roughness: f32,
+        emissive: math::Vec3,
+        emissive_strength: f32,
+        alpha_mode: gltf::AlphaMode,
+        alpha_cutoff: f32,
+        double_sided: bool,
+    }
+
+    // A part of the file: a built mesh's range, its triangles, and (a glow) its index in the
+    // record's glow list.
+    struct VmodPart { offset: u32 = 0, bytes: u32 = 0, triangles: u32 = 0, glow: u32 = 0 }
+
+    // A .vmod's header.
+    struct Vmod {
+        materials: []mut VmodMaterial,
+        pivot: math::Vec3,
+        has_face: bool,
+        socket: math::Vec3,
+        has_socket: bool,
+        extent: f32,
+        glows: []mut VmodPart,
+        face: VmodPart,
+        levels: [4]VmodPart,
+        level_count: u32,
+        always_end: u32,
+    }
+
+    // A baked mesh built (render::build_mesh) and written: what write_vmod lays out.
+    struct VmodBlob { bytes: []mut u8, triangles: u32, glow: u32 = 0 }
+
+    fn measure_vmod_header { materials: []VmodMaterial, glows: usize } -> usize {
+        let mut n: usize = 12
+        for m in materials { n = n + MATERIAL_WORDS * 4 + pad4{ n = m.name.len } }
+        n = n + 40 + glows * 12 + 8 + 4 + MOST_LEVELS * 12 + 4
+        return n
+    }
+
+    // The whole file: the header, the always part (glows, face), the levels.
+    fn write_vmod {
+        materials: []VmodMaterial, pivot: math::Vec3, has_face: bool, socket: math::Vec3, has_socket: bool, extent: f32,
+        glows: []VmodBlob, face: ?VmodBlob, levels: []VmodBlob, heap: *mut heap::Heap,
+    } -> ![]mut u8 {
+        if levels.len == 0 or levels.len > MOST_LEVELS { return bad_vmod{ why = "a model needs 1 to 4 levels" } }
+        let head = measure_vmod_header{ materials, glows = glows.len }
+        let mut total = head
+        for g in glows { total = total + g.bytes.len }
+        if face is some{ value = f } { total = total + f.bytes.len }
+        for l in levels { total = total + l.bytes.len }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = total }
+        put_u32{ out, at = 0, v = VMOD_MAGIC }
+        put_u32{ out, at = 4, v = VMOD_VERSION }
+        put_u32{ out, at = 8, v = @as(u32, materials.len) }
+        let mut at: usize = 12
+        for m in materials {
+            put_f32{ out, at, v = m.base_color.x }
+            put_f32{ out, at = at + 4, v = m.base_color.y }
+            put_f32{ out, at = at + 8, v = m.base_color.z }
+            put_f32{ out, at = at + 12, v = m.base_color.w }
+            put_f32{ out, at = at + 16, v = m.metallic }
+            put_f32{ out, at = at + 20, v = m.roughness }
+            put_f32{ out, at = at + 24, v = m.emissive.x }
+            put_f32{ out, at = at + 28, v = m.emissive.y }
+            put_f32{ out, at = at + 32, v = m.emissive.z }
+            put_f32{ out, at = at + 36, v = m.emissive_strength }
+            put_u32{ out, at = at + 40, v = match m.alpha_mode { opaque => 0, mask => 1, blend => 2 } }
+            put_f32{ out, at = at + 44, v = m.alpha_cutoff }
+            put_u32{ out, at = at + 48, v = if m.double_sided { 1 } else { 0 } }
+            put_u32{ out, at = at + 52, v = @as(u32, m.name.len) }
+            put_u32{ out, at = at + 56, v = 0 }
+            at = at + MATERIAL_WORDS * 4
+            for i in 0..pad4{ n = m.name.len } { out[at + i] = if i < m.name.len { m.name[i] } else { 0 } }
+            at = at + pad4{ n = m.name.len }
+        }
+        put_f32{ out, at, v = pivot.x }
+        put_f32{ out, at = at + 4, v = pivot.y }
+        put_f32{ out, at = at + 8, v = pivot.z }
+        put_u32{ out, at = at + 12, v = if has_face { 1 } else { 0 } }
+        put_f32{ out, at = at + 16, v = socket.x }
+        put_f32{ out, at = at + 20, v = socket.y }
+        put_f32{ out, at = at + 24, v = socket.z }
+        put_u32{ out, at = at + 28, v = if has_socket { 1 } else { 0 } }
+        put_f32{ out, at = at + 32, v = extent }
+        put_u32{ out, at = at + 36, v = @as(u32, glows.len) }
+        at = at + 40
+        let mut body = head
+        for g in glows {
+            put_u32{ out, at, v = g.glow }
+            put_u32{ out, at = at + 4, v = @as(u32, body) }
+            put_u32{ out, at = at + 8, v = @as(u32, g.bytes.len) }
+            body = put_bytes{ out, at = body, src = g.bytes }
+            at = at + 12
+        }
+        if face is some{ value = f } {
+            put_u32{ out, at, v = @as(u32, body) }
+            put_u32{ out, at = at + 4, v = @as(u32, f.bytes.len) }
+            body = put_bytes{ out, at = body, src = f.bytes }
+        } else {
+            put_u32{ out, at, v = 0 }
+            put_u32{ out, at = at + 4, v = 0 }
+        }
+        at = at + 8
+        put_u32{ out, at, v = @as(u32, levels.len) }
+        at = at + 4
+        let always_end = body
+        for k in 0..MOST_LEVELS {
+            if k < levels.len {
+                put_u32{ out, at, v = @as(u32, body) }
+                put_u32{ out, at = at + 4, v = @as(u32, levels[k].bytes.len) }
+                put_u32{ out, at = at + 8, v = levels[k].triangles }
+                body = put_bytes{ out, at = body, src = levels[k].bytes }
+            } else {
+                put_u32{ out, at, v = 0 }
+                put_u32{ out, at = at + 4, v = 0 }
+                put_u32{ out, at = at + 8, v = 0 }
+            }
+            at = at + 12
+        }
+        put_u32{ out, at, v = @as(u32, always_end) }
+        return out
+    }
+
+    // A .vmod's header from its first bytes (at least its always part); its arrays on `heap`
+    // (free_vmod), the material names pointing into `bytes`.
+    fn read_vmod { bytes: []u8, heap: *mut heap::Heap } -> !Vmod {
+        if bytes.len < 12 or get_u32{ bytes, at = 0 } != VMOD_MAGIC { return bad_vmod{ why = "not a .vmod (magic)" } }
+        if get_u32{ bytes, at = 4 } != VMOD_VERSION { return bad_vmod{ why = "an older .vmod version: run engine/trials/lod_tool" } }
+        let count = @as(usize, get_u32{ bytes, at = 8 })
+        let materials = try alloc::make(VmodMaterial, heap::Heap){ realloc = heap::alloc, heap, count }
+        let mut at: usize = 12
+        for i in 0..count {
+            if at + MATERIAL_WORDS * 4 > bytes.len { return bad_vmod{ why = "truncated header" } }
+            let len = @as(usize, get_u32{ bytes, at = at + 52 })
+            let name_at = at + MATERIAL_WORDS * 4
+            if name_at + len > bytes.len { return bad_vmod{ why = "truncated header" } }
+            let mode = get_u32{ bytes, at = at + 40 }
+            materials[i] = VmodMaterial{
+                name = bytes[name_at..name_at + len],
+                base_color = math::Vec4{ x = get_f32{ bytes, at }, y = get_f32{ bytes, at = at + 4 }, z = get_f32{ bytes, at = at + 8 }, w = get_f32{ bytes, at = at + 12 } },
+                metallic = get_f32{ bytes, at = at + 16 },
+                roughness = get_f32{ bytes, at = at + 20 },
+                emissive = math::Vec3{ x = get_f32{ bytes, at = at + 24 }, y = get_f32{ bytes, at = at + 28 }, z = get_f32{ bytes, at = at + 32 } },
+                emissive_strength = get_f32{ bytes, at = at + 36 },
+                alpha_mode = if mode == 1 { gltf::AlphaMode::mask } else if mode == 2 { gltf::AlphaMode::blend } else { gltf::AlphaMode::opaque },
+                alpha_cutoff = get_f32{ bytes, at = at + 44 },
+                double_sided = get_u32{ bytes, at = at + 48 } != 0,
+            }
+            at = name_at + pad4{ n = len }
+        }
+        if at + 40 > bytes.len { return bad_vmod{ why = "truncated header" } }
+        let glow_count = @as(usize, get_u32{ bytes, at = at + 36 })
+        let mut v = Vmod{
+            materials,
+            pivot = math::Vec3{ x = get_f32{ bytes, at }, y = get_f32{ bytes, at = at + 4 }, z = get_f32{ bytes, at = at + 8 } },
+            has_face = get_u32{ bytes, at = at + 12 } != 0,
+            socket = math::Vec3{ x = get_f32{ bytes, at = at + 16 }, y = get_f32{ bytes, at = at + 20 }, z = get_f32{ bytes, at = at + 24 } },
+            has_socket = get_u32{ bytes, at = at + 28 } != 0,
+            extent = get_f32{ bytes, at = at + 32 },
+            glows = try alloc::make(VmodPart, heap::Heap){ realloc = heap::alloc, heap, count = glow_count },
+            face = VmodPart{ .. },
+            levels = [VmodPart{ .. }, VmodPart{ .. }, VmodPart{ .. }, VmodPart{ .. }],
+            level_count = 0,
+            always_end = 0,
+        }
+        at = at + 40
+        if at + glow_count * 12 + 12 + MOST_LEVELS * 12 + 4 > bytes.len { return bad_vmod{ why = "truncated header" } }
+        for i in 0..glow_count {
+            v.glows[i] = VmodPart{ glow = get_u32{ bytes, at }, offset = get_u32{ bytes, at = at + 4 }, bytes = get_u32{ bytes, at = at + 8 }, .. }
+            at = at + 12
+        }
+        v.face = VmodPart{ offset = get_u32{ bytes, at }, bytes = get_u32{ bytes, at = at + 4 }, .. }
+        at = at + 8
+        v.level_count = get_u32{ bytes, at }
+        at = at + 4
+        if v.level_count == 0 or @as(usize, v.level_count) > MOST_LEVELS { return bad_vmod{ why = "a level count past 1 to 4" } }
+        for k in 0..MOST_LEVELS {
+            v.levels[k] = VmodPart{ offset = get_u32{ bytes, at }, bytes = get_u32{ bytes, at = at + 4 }, triangles = get_u32{ bytes, at = at + 8 }, .. }
+            at = at + 12
+        }
+        v.always_end = get_u32{ bytes, at }
+        return v
+    }
+
+    fn free_vmod { v: Vmod, heap: *mut heap::Heap } {
+        if v.materials.len > 0 { _ = alloc::resize(VmodMaterial, heap::Heap){ realloc = heap::alloc, heap, mem = v.materials, count = 0 } }
+        if v.glows.len > 0 { _ = alloc::resize(VmodPart, heap::Heap){ realloc = heap::alloc, heap, mem = v.glows, count = 0 } }
+    }
+}

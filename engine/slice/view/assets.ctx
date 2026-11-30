@@ -30,6 +30,9 @@ namespace view {
         big: bool = false,                      // a static instance of it is an occluder
         // Its lit mesh simplified (models.ctx: LOD1 to LOD3; null where the model has none).
         lods: [3]?render::MeshId = [null, null, null],
+        // Its lit levels stream (model_stream.ctx): `lit` and `lods` are the best ready level for
+        // each detail, set every frame (null while none is ready).
+        streamed: bool = false,
     }
 
     // An emissive part group or glow node: drawn with Instance.emissive = level x Drawable.emissive.
@@ -49,6 +52,12 @@ namespace view {
         stream: ?*mut ViewStream = null,
         // The rigs' skinned meshes (skin.ctx), loaded with the models and kept for the run.
         skins: ?*mut Skins = null,
+        // Streamed models (model_stream.ctx): each one's file and levels, their materials, the
+        // static entities' mesh records (by static_entities' order), and the stream.
+        model_infos: list::List(ModelInfo, heap::Heap),
+        model_materials: list::List(render::MaterialId, heap::Heap),
+        static_defs: list::List(data::Id, heap::Heap),
+        models: ?*mut ModelStream = null,
     }
 
     error missing_mesh{ def: data::Id, mesh: data::Id }
@@ -58,7 +67,7 @@ namespace view {
     // Prints one line: the models, triangles, materials, textures and the load's times.
     fn load_assets {
         mut r: render::Renderer, mut fs: Fs, mut io: Io, mut clock: Clock, world: game::World, land: terrain::Loaded,
-        sources: Sources, heap: *mut heap::Heap,
+        sources: Sources, manifests: data::RecordSet, heap: *mut heap::Heap,
     } -> !Assets {
         let t0 = clock::read_monotonic{ &clock }
         let mut a = Assets{
@@ -66,11 +75,15 @@ namespace view {
             glows = list::new(Glow){ realloc = heap::alloc, heap },
             statics = list::new(render::Instance){ realloc = heap::alloc, heap },
             static_entities = list::new(data::Id){ realloc = heap::alloc, heap },
+            model_infos = list::new(ModelInfo){ realloc = heap::alloc, heap },
+            model_materials = list::new(render::MaterialId){ realloc = heap::alloc, heap },
+            static_defs = list::new(data::Id){ realloc = heap::alloc, heap },
             report = LoadReport{ .. },
             stream = null,
             skins = null,
+            models = null,
         }
-        fill_assets{ &r, &fs, &io, &clock, &a, world, land, sources, heap } iferr err{ error } {
+        fill_assets{ &r, &fs, &io, &clock, &a, world, land, sources, manifests, heap } iferr err{ error } {
             free_assets{ assets = &a }
             return error
         }
@@ -86,12 +99,15 @@ namespace view {
         list::free{ list = &assets.glows }
         list::free{ list = &assets.statics }
         list::free{ list = &assets.static_entities }
+        list::free{ list = &assets.model_infos }
+        list::free{ list = &assets.model_materials }
+        list::free{ list = &assets.static_defs }
         if assets.skins is some{ value } { free_skins{ skins = value } }
     }
 
     fn fill_assets {
         mut r: render::Renderer, mut fs: Fs, mut io: Io, mut clock: Clock, mut a: Assets, world: game::World, land: terrain::Loaded,
-        sources: Sources, heap: *mut heap::Heap,
+        sources: Sources, manifests: data::RecordSet, heap: *mut heap::Heap,
     } -> ! {
         let mut lib = Library{
             details = list::new(Detail){ realloc = heap::alloc, heap },
@@ -104,7 +120,11 @@ namespace view {
         for m in list::items{ list = world.defs.meshes } {
             if m.model.len > 0 {
                 a.report.model_records = a.report.model_records + 1
-                try upload_model{ &r, &fs, &io, &clock, &a, &lib, defs = world.defs, def = m, sources, report = &a.report, heap }
+                if sources.streamed {
+                    try upload_vmod_model{ &r, &fs, &io, &clock, &a, &lib, world, def = m, manifests, sources, report = &a.report, heap }
+                } else {
+                    try upload_model{ &r, &fs, &io, &clock, &a, &lib, defs = world.defs, def = m, sources, report = &a.report, heap }
+                }
             } else {
                 try upload_def_mesh{ &r, &a, def = m, heap }
             }
@@ -195,7 +215,9 @@ namespace view {
             if def.kind == game::DefKind::npc and def.dialogue != data::NONE { continue }
             let dm = find_def_mesh{ assets = a, mesh_def = def.mesh } ifnull { continue }
             if dm.face != null { continue }
-            let mesh = dm.lit ifnull { continue }
+            // A streamed model's mesh is picked when its cell's group is built (find_static_instance).
+            let mesh = dm.lit ifnull { if dm.streamed { render::MeshId{ index = 0, .. } } else { continue } }
+            try list::push{ list = &a.static_defs, item = def.mesh }
             try list::push{ list = &a.statics, item = render::Instance{
                 mesh, pos = t.pos, rot = t.rot, scale = math::vec3::splat{ s = 1.0 }, tint = WHITE, emissive = dm.lit_emissive, occluder = dm.big, ..
             } }

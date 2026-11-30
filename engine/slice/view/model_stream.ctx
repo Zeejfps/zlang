@@ -1,0 +1,514 @@
+// Models stream at a detail level (README.md, Streaming: models; PLAN.md, Assets: "the unit is an
+// asset at a detail level ... residency manager: counts users per asset, keeps memory in budget,
+// evicts unused, prioritizes by distance"). Each model's lit mesh at LOD0 to LOD3 is one asset
+// of the view's model manager (engine/stream, render class), read from its .vmod (built: meshlets
+// made by engine/trials/lod_tool) and queued to the GPU (render::queue_built_mesh).
+//   users      every frame: each cell within SCATTER_RING uses its models (the cell manifests'
+//              `model` entries) at the cell's scatter detail (find_scatter_lod: LOD0 within 1
+//              cell, LOD1 at 2, LOD2 at 3, LOD3 at 4 and 5); each mover (an entity with a model
+//              that isn't a static) at the detail its screen error allows (MODEL_ERROR_PX, the
+//              field of view and the output's height, with MODEL_HYSTERESIS); the cells one ring
+//              out are prefetched at their coarsest. An asset's reference count is its users'.
+//   fallback   while a wanted level loads, the level drawn instead (the best ready one) is held
+//              too: it is never evicted from under a drawn group.
+//   pinned     the viewmodel (an item with a light, find_carried) and models with one level (under
+//              256 triangles: common props) at LOD0 (PLAN: always-needed assets stay loaded).
+//   drawn      DefMesh.lit and .lods are set each frame to the best ready level for each detail
+//              (that detail, else the nearest finer, else the nearest coarser): static groups
+//              (stream_update.ctx, update_cell_groups) and frame instances draw what is there;
+//              a cell's group is rebuilt when its models' drawn meshes change (find_cell_models_key).
+//   budget     the model manager's slice of `--view-budget-mb` (`--model-budget-mb`, 32 of 288 MiB,
+//              at most a quarter); a level's
+//              resident bytes are its GPU size (render::find_mesh_bytes: tables and BLAS).
+//   evicted    a level's mesh is freed at once, or (a static group still names it while its
+//              replacement waits) when the group lets go of it (`deferred`).
+
+use std::{Clock, Fs, Io, alloc, clock, fs, heap, list, map, utf8, math as libm}
+
+namespace view {
+    const MODEL_KIND: u16 = 1
+    // Movers: the coarsest level whose error (its simplifier target, of the extent) is at most this
+    // many pixels; a finer level is kept until the coarser one's error is under it by the factor.
+    const MODEL_ERROR_PX: f32 = 2.0
+    const MODEL_HYSTERESIS: f32 = 1.25
+
+    struct ModelConfig {
+        budget: u64 = 33554432,                 // --model-budget-mb (of --view-budget-mb)
+        evict: bool = true,                     // --view-evict off: the budget's control
+        fallback: bool = true,                  // --model-fallback off: no fallback held
+        prefetch: bool = true,                  // --model-prefetch off: no wishes one ring out (the hole count's control)
+        trace: bool = false,
+        force_level: i32 = -1,                  // --model-force-lod N: every user wants level N (the LOD picture check's control)
+        force_model: []u8 = "",                 // --model-force-model NAME: only that mesh record is forced (empty: every model)
+        print_levels: bool = false,             // --model-levels: each shot prints every model's ready and held levels
+    }
+
+    struct ModelUnit {
+        info: ModelInfo,
+        assets: [4]stream::AssetId,
+        meshes: [4]?render::MeshId,
+        users: [4]u32,                          // this frame's users per level
+        held: [4]u32,                           // references held now per level
+        slots: [4]i32,                          // the level drawn for each detail (-1: none ready)
+        pinned: bool,
+        extent: f32,
+    }
+
+    struct CellModels { cx: i32, cy: i32, first: u32, count: u32 }
+
+    struct ModelStats {
+        frames: u64 = 0,
+        loads: u64 = 0,
+        evictions: u64 = 0,
+        level_loads: [4]u64 = [0, 0, 0, 0],
+        hole_frames: u64 = 0,                   // frames where a wanted model had no ready level at all
+        holes_now: u32 = 0,
+        holes_most: u32 = 0,
+        hole_run: u32 = 0,                      // consecutive frames with a hole, now
+        hole_run_most: u32 = 0,
+        wanted: u32 = 0,                        // this frame's wanted (model, level) pairs
+        missing: u32 = 0,                       // of them, not ready
+        deferred: u32 = 0,                      // freed meshes a group still names
+        deferred_most: u32 = 0,
+        referenced_evicted: u64 = 0,            // evict events for an asset with users (never)
+        over_budget: u64 = 0,
+        failed: u64 = 0,
+        update_ms_most: f64 = 0.0,
+    }
+
+    struct ModelStream {
+        heap: *mut heap::Heap,
+        reader: *mut stream::Reader,
+        manager: stream::Manager,
+        config: ModelConfig,
+        units: []mut ModelUnit,
+        cells: list::List(CellModels, heap::Heap),
+        cell_units: list::List(u32, heap::Heap),
+        by_def: map::Map(data::Id, u32, heap::Heap),
+        refs: map::Map(u32, u32, heap::Heap),     // asset index -> unit * 4 + level
+        to_free: list::List(render::MeshId, heap::Heap),
+        mover_levels: map::Map(data::Id, u8, heap::Heap),
+        frame: u32,
+        // A settle asks for movers' levels without hysteresis (the shot rule: a pure function of
+        // the pose); `memoryless_last`: the last update chose them so.
+        memoryless: bool = false,
+        memoryless_last: bool = false,
+        stats: ModelStats,
+        trace: utf8::Builder(heap::Heap),
+    }
+
+    error model_stream_failed{ what: []u8 }
+
+    // ---- opening
+
+    // The model stream over load_assets' streamed models: every level declared (the .vmod files
+    // opened once each), the pinned ones pinned, each cell's models from the manifests.
+    fn open_model_stream {
+        heap: *mut heap::Heap, reader: *mut stream::Reader, assets: Assets, manifests: data::RecordSet, config: ModelConfig,
+    } -> !*mut ModelStream {
+        let infos = list::items{ list = assets.model_infos }
+        let ms = try alloc::new(ModelStream, heap::Heap){ realloc = heap::alloc, heap, value = ModelStream{
+            heap, reader,
+            manager = stream::new_manager{ heap, config = stream::ManagerConfig{ budget = config.budget, evict = config.evict, trace = false, name = "models", .. } },
+            config,
+            units = try alloc::make(ModelUnit, heap::Heap){ realloc = heap::alloc, heap, count = infos.len },
+            cells = list::new(CellModels){ realloc = heap::alloc, heap },
+            cell_units = list::new(u32){ realloc = heap::alloc, heap },
+            by_def = map::make(data::Id, u32){ realloc = heap::alloc, heap },
+            refs = map::make(u32, u32){ realloc = heap::alloc, heap },
+            to_free = list::new(render::MeshId){ realloc = heap::alloc, heap },
+            mover_levels = map::make(data::Id, u8){ realloc = heap::alloc, heap },
+            frame = 0, memoryless = false, memoryless_last = false, stats = ModelStats{ .. },
+            trace = utf8::builder{ realloc = heap::alloc, heap },
+        } }
+        let mut files = map::make([]u8, stream::FileId){ realloc = heap::alloc, heap }
+        defer map::free{ m = &files }
+        let none = stream::AssetId{ index = NO_ASSET }
+        for info at i in infos {
+            let file = if map::get{ m = files, key = info.path } is some{ value = f } { f } else {
+                let f = stream::open_file{ reader, path = info.path } iferr { return model_stream_failed{ what = info.path } }
+                try map::put{ m = &files, key = info.path, value = f }
+                f
+            }
+            let mut u = ModelUnit{
+                info, assets = [none, none, none, none], meshes = [null, null, null, null], users = [0, 0, 0, 0], held = [0, 0, 0, 0],
+                slots = [-1, -1, -1, -1], pinned = info.carried or info.level_count == 1, extent = @max(info.extent, 0.1),
+            }
+            for k in 0..@as(usize, info.level_count) {
+                let l = info.levels[k]
+                let id = try stream::declare{ m = &ms.manager, key = stream::AssetKey{ kind = MODEL_KIND, detail = @as(u8, k), id = @as(u64, info.mesh_def) },
+                    source = stream::Source{ file, offset = @as(u64, l.offset), length = l.bytes }, class = stream::Class::render }
+                u.assets[k] = id
+                try map::put{ m = &ms.refs, key = id.index, value = @as(u32, i) * 4 + @as(u32, k) }
+            }
+            if u.pinned { stream::pin{ m = &ms.manager, id = u.assets[0] } }
+            ms.units[i] = u
+            try map::put{ m = &ms.by_def, key = info.mesh_def, value = @as(u32, i) }
+        }
+        // Each cell's models: its manifest's `model` entries (once per model).
+        let mut at: usize = 0
+        while true {
+            let rec = data::next_of_kind{ set = manifests, kind = "cell_manifest", &at } ifnull { break }
+            let cell = try read_pair{ v = try data::get_value{ rec, field = "cell" } }
+            let first = @as(u32, ms.cell_units.len)
+            for v in try data::get_list{ rec, field = "assets" } {
+                let b = data::unpack_block{ owner = rec, field = "assets", v } ifnull { return model_stream_failed{ what = "a manifest's assets aren't blocks" } }
+                if try data::get_string{ rec = b, field = "kind" } != "model" { continue }
+                if try data::get_i32{ rec = b, field = "detail" } != 0 { continue }
+                let unit = map::get{ m = ms.by_def, key = try data::get_id{ rec = b, field = "id" } } ifnull { continue }
+                try list::push{ list = &ms.cell_units, item = unit }
+            }
+            let count = @as(u32, ms.cell_units.len) - first
+            if count > 0 { try list::push{ list = &ms.cells, item = CellModels{ cx = cell[0], cy = cell[1], first, count } } }
+        }
+        if config.trace {
+            try @fmt(&ms.trace, "frame,tick,camera_cx,camera_cy,model_resident,model_peak,model_budget,terrain_resident,terrain_budget,total_resident,total_budget,loads,evictions,wanted,missing,holes,deferred,ready_l0,ready_l1,ready_l2,ready_l3,update_ms,model_held\n")
+        }
+        return ms
+    }
+
+    // ---- each frame
+
+    // The level a mover at `distance` metres draws (its screen error under MODEL_ERROR_PX), held
+    // at its previous level until the change passes MODEL_HYSTERESIS.
+    fn find_mover_level { u: ModelUnit, distance: f32, fov_y: f32, height_px: u32, previous: ?u8 } -> u8 {
+        let px_per_m = @as(f32, height_px) / (2.0 * libm::tanf{ x = fov_y * 0.5 })
+        let mut level: u8 = 0
+        for k in 1..@as(usize, u.info.level_count) {
+            let err = LOD_ERRORS[k - 1] * u.extent
+            let limit = MODEL_ERROR_PX * (if previous is some{ value = p } { if @as(usize, p) >= k { 1.0 / MODEL_HYSTERESIS } else { MODEL_HYSTERESIS } } else { 1.0 })
+            if err * px_per_m / @max(distance, 0.1) <= limit { level = @as(u8, k) }
+        }
+        return level
+    }
+
+    // The model stream's frame, before update_view_stream (its groups read the drawn meshes).
+    fn update_model_stream {
+        mut r: render::Renderer, mut clock: Clock, assets: Assets, world: game::World, eye: world::Pos, fov_y: f32, height_px: u32,
+    } -> ! {
+        let ms = assets.models ifnull { return }
+        let t0 = clock::read_monotonic{ &clock }
+        ms.frame = ms.frame + 1
+        for i in 0..ms.units.len { ms.units[i].users = [0, 0, 0, 0] }
+        // Cells: their scatter detail within SCATTER_RING; one ring out, a wish at the coarsest, while
+        // the held set leaves a quarter of the budget (wishes past it only churn: read, evicted, wished).
+        let all_units = list::items{ list = ms.cell_units }
+        let wish = ms.config.prefetch and stream::count_held_bytes{ m = ms.manager } < ms.config.budget / 4 * 3
+        for c in list::items{ list = ms.cells } {
+            let d = @max(abs_i32{ x = c.cx - eye.cx }, abs_i32{ x = c.cy - eye.cy })
+            if d > SCATTER_RING + 1 { continue }
+            let lod = find_scatter_lod{ d }
+            for k in all_units[@as(usize, c.first)..@as(usize, c.first + c.count)] {
+                let u = &ms.units[k]
+                let level = @min(@as(usize, if is_forced{ ms = ms.*, u = u.* } { @as(u8, ms.config.force_level) } else { lod }), @as(usize, u.info.level_count) - 1)
+                if d > SCATTER_RING {
+                    if not wish { continue }
+                    stream::prefetch{ m = &ms.manager, id = u.assets[level], distance = @as(f32, d) * 128.0, visible = false }
+                } else {
+                    u.users[level] = u.users[level] + 1
+                }
+            }
+        }
+        // Movers: by distance and screen error.
+        let memoryless = ms.memoryless
+        ms.memoryless_last = memoryless
+        ms.memoryless = false
+        for id at i in data::view_ids{ table = world.now.transforms } {
+            let inst = data::get_row{ table = world.now.instances, id } ifnull { continue }
+            let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
+            if def.mesh == data::NONE { continue }
+            let k = map::get{ m = ms.by_def, key = def.mesh } ifnull { continue }
+            if is_static_entity{ assets, entity = id } { continue }
+            let pos = data::view_rows{ table = world.now.transforms }[i].pos
+            let distance = math::vec3::length{ v = world::delta_pos{ a = pos, b = eye } }
+            let mut level = find_mover_level{ u = ms.units[k], distance, fov_y, height_px, previous = if memoryless { null } else { map::get{ m = ms.mover_levels, key = id } } }
+            if is_forced{ ms = ms.*, u = ms.units[k] } { level = @as(u8, @min(@as(usize, ms.config.force_level), @as(usize, ms.units[k].info.level_count) - 1)) }
+            try map::put{ m = &ms.mover_levels, key = id, value = level }
+            ms.units[k].users[level] = ms.units[k].users[level] + 1
+        }
+        // References: the users, and the drawn fallback of a wanted level not ready.
+        for i in 0..ms.units.len {
+            let u = &ms.units[i]
+            let mut want: [4]u32 = u.users
+            for k in 0..4 {
+                if u.users[k] == 0 or is_level_ready{ u = u.*, r, level = k } { continue }
+                if ms.config.fallback and u.slots[k] >= 0 { want[u.slots[k]] = want[u.slots[k]] + 1 }
+            }
+            for k in 0..@as(usize, u.info.level_count) {
+                while u.held[k] < want[k] {
+                    stream::acquire{ m = &ms.manager, id = u.assets[k] }
+                    u.held[k] = u.held[k] + 1
+                }
+                while u.held[k] > want[k] {
+                    stream::release{ m = &ms.manager, id = u.assets[k] }
+                    u.held[k] = u.held[k] - 1
+                }
+            }
+        }
+        try stream::update{ m = &ms.manager, reader = ms.reader }
+        try drain_model_events{ ms, &r, assets }
+        // Freed meshes a group named: retried until it lets go.
+        let mut kept: usize = 0
+        let pending = list::items{ list = ms.to_free }
+        for i in 0..pending.len {
+            render::free_mesh{ &r, id = pending[i] } iferr err{ error } {
+                if error is rvk::mesh_in_use {
+                    pending[kept] = pending[i]
+                    kept = kept + 1
+                    continue
+                }
+                return error
+            }
+        }
+        while ms.to_free.len > kept { _ = list::pop{ list = &ms.to_free } }
+        ms.stats.deferred = @as(u32, kept)
+        ms.stats.deferred_most = @max(ms.stats.deferred_most, ms.stats.deferred)
+        // The drawn meshes, and the holes.
+        ms.stats.wanted = 0
+        ms.stats.missing = 0
+        ms.stats.holes_now = 0
+        for i in 0..ms.units.len {
+            let u = &ms.units[i]
+            let mut any_user = false
+            for k in 0..4 {
+                if u.users[k] == 0 { continue }
+                any_user = true
+                ms.stats.wanted = ms.stats.wanted + 1
+                if not is_level_ready{ u = u.*, r, level = k } { ms.stats.missing = ms.stats.missing + 1 }
+            }
+            fill_slots{ u, r }
+            if any_user and u.slots[0] < 0 { ms.stats.holes_now = ms.stats.holes_now + 1 }
+            let dm = list::at{ list = assets.meshes, i = @as(usize, u.info.def_at) }
+            dm.lit = if u.slots[0] >= 0 { u.meshes[u.slots[0]] } else { null }
+            for k in 1..4 { dm.lods[k - 1] = if k < @as(usize, u.info.level_count) and u.slots[k] >= 0 { u.meshes[u.slots[k]] } else { null } }
+        }
+        ms.stats.frames = ms.stats.frames + 1
+        if ms.stats.holes_now > 0 {
+            ms.stats.hole_frames = ms.stats.hole_frames + 1
+            ms.stats.hole_run = ms.stats.hole_run + 1
+            ms.stats.hole_run_most = @max(ms.stats.hole_run_most, ms.stats.hole_run)
+        } else {
+            ms.stats.hole_run = 0
+        }
+        ms.stats.holes_most = @max(ms.stats.holes_most, ms.stats.holes_now)
+        let ms_t = @as(f64, clock::read_monotonic{ &clock } - t0) / 1000000.0
+        ms.stats.update_ms_most = @max(ms.stats.update_ms_most, ms_t)
+        if ms.config.trace { try write_model_trace_line{ ms, assets, r, tick = game::find_tick{ world }, eye, update_ms = ms_t } }
+    }
+
+    // Whether --model-force-lod applies to unit `u`.
+    fn is_forced { ms: ModelStream, u: ModelUnit } -> bool {
+        if ms.config.force_level < 0 { return false }
+        return ms.config.force_model.len == 0 or ms.config.force_model == u.info.name
+    }
+
+    fn is_level_ready { u: ModelUnit, r: render::Renderer, level: usize } -> bool {
+        let m = u.meshes[level] ifnull { return false }
+        return render::is_mesh_ready{ r, id = m }
+    }
+
+    // Each detail's drawn level: that level if ready, else the nearest finer ready, else the
+    // nearest coarser ready (-1: none).
+    fn fill_slots { mut u: ModelUnit, r: render::Renderer } {
+        let n = @as(i32, u.info.level_count)
+        for k in 0..4 {
+            let want = @min(@as(i32, k), n - 1)
+            let mut got: i32 = -1
+            let mut j = want
+            while j >= 0 and got < 0 {
+                if is_level_ready{ u, r, level = @as(usize, j) } { got = j }
+                j = j - 1
+            }
+            j = want + 1
+            while j < n and got < 0 {
+                if is_level_ready{ u, r, level = @as(usize, j) } { got = j }
+                j = j + 1
+            }
+            u.slots[k] = got
+        }
+    }
+
+    // The model manager's events: a level's bytes become its GPU mesh; an evicted level's mesh
+    // is freed (or deferred while a group names it).
+    fn drain_model_events { ms: *mut ModelStream, mut r: render::Renderer, assets: Assets } -> ! {
+        while true {
+            let e = stream::next_event{ m = &ms.manager } ifnull { break }
+            match e {
+                loaded{ id, bytes } => {
+                    ms.stats.loads = ms.stats.loads + 1
+                    let ref = map::get{ m = ms.refs, key = id.index } ifnull { continue }
+                    let u = &ms.units[ref / 4]
+                    let level = @as(usize, ref % 4)
+                    ms.stats.level_loads[level] = ms.stats.level_loads[level] + 1
+                    let materials = list::items{ list = assets.model_materials }[@as(usize, u.info.materials_at)..@as(usize, u.info.materials_at + u.info.materials_count)]
+                    let built = try read_built_mesh{ bytes, materials, heap = ms.heap }
+                    let mesh = try render::queue_built_mesh{ &r, mesh = built }
+                    u.meshes[level] = mesh
+                    stream::confirm_resident{ m = &ms.manager, id, resident_bytes = render::find_mesh_bytes{ r, id = mesh }, keep_bytes = false }
+                }
+                evict{ id } => {
+                    ms.stats.evictions = ms.stats.evictions + 1
+                    let ref = map::get{ m = ms.refs, key = id.index } ifnull { continue }
+                    let u = &ms.units[ref / 4]
+                    let level = @as(usize, ref % 4)
+                    if u.users[level] > 0 { ms.stats.referenced_evicted = ms.stats.referenced_evicted + 1 }
+                    if u.meshes[level] is some{ value = m } {
+                        render::free_mesh{ &r, id = m } iferr err{ error } {
+                            if not (error is rvk::mesh_in_use) { return error }
+                            try list::push{ list = &ms.to_free, item = m }
+                        }
+                    }
+                    u.meshes[level] = null
+                    for k in 0..4 { if u.slots[k] == @as(i32, level) { u.slots[k] = -1 } }
+                }
+                over_budget => { ms.stats.over_budget = ms.stats.over_budget + 1 }
+                failed => { ms.stats.failed = ms.stats.failed + 1 }
+            }
+        }
+    }
+
+    // Whether every (model, level) a user wants is ready: the shot rule's part for models. It also
+    // asks the next update for movers' levels without hysteresis, and isn't settled until one did.
+    fn is_models_settled { assets: Assets, r: render::Renderer } -> bool {
+        let ms = assets.models ifnull { return true }
+        ms.memoryless = true
+        if not ms.memoryless_last { return false }
+        for u in ms.units {
+            for k in 0..4 { if u.users[k] > 0 and not is_level_ready{ u, r, level = k } { return false } }
+        }
+        return true
+    }
+
+    // A cell's models as drawn at detail `lod`, as one key: its group is rebuilt when a drawn
+    // mesh changes (stream_update.ctx, update_cell_groups).
+    fn find_cell_models_key { assets: Assets, cx: i32, cy: i32, lod: u8 } -> u64 {
+        let ms = assets.models ifnull { return 0 }
+        let all = list::items{ list = ms.cell_units }
+        let mut key: u64 = 0
+        for c in list::items{ list = ms.cells } {
+            if c.cx != cx or c.cy != cy { continue }
+            for k in all[@as(usize, c.first)..@as(usize, c.first + c.count)] {
+                let u = ms.units[k]
+                let dm = list::items{ list = assets.meshes }[@as(usize, u.info.def_at)]
+                let m = pick_lod_mesh{ dm, lod } ifnull { continue }
+                key = key ^ ((@as(u64, m.index) << 32 | @as(u64, m.generation)) *% 0x9E3779B97F4A7C15 +% @as(u64, k))
+            }
+        }
+        return key
+    }
+
+    // A mover's DefMesh as drawn this frame: its lit mesh at the level update_model_stream chose for
+    // it (its best ready mesh for that detail), so a far mover draws its far level whatever finer
+    // one is cached (the shot rule). Any other DefMesh as it is.
+    fn pick_mover_mesh { assets: Assets, dm: DefMesh, entity: data::Id } -> DefMesh {
+        let ms = assets.models ifnull { return dm }
+        if not dm.streamed { return dm }
+        let level = map::get{ m = ms.mover_levels, key = entity } ifnull { return dm }
+        let mut out = dm
+        out.lit = pick_lod_mesh{ dm, lod = level }
+        return out
+    }
+
+    // A cell's static entity as its group draws it at detail `lod`: a streamed model's best ready
+    // mesh (null while none is), any other its instance as listed.
+    fn find_static_instance { assets: Assets, s: CellStatic, lod: u8 } -> ?render::Instance {
+        let mut def = data::NONE
+        for e at i in list::items{ list = assets.static_entities } {
+            if e == s.entity { def = list::items{ list = assets.static_defs }[i] }
+        }
+        let dm = find_def_mesh{ assets, mesh_def = def } ifnull { return s.inst }
+        if not dm.streamed { return s.inst }
+        let mut inst = s.inst
+        inst.mesh = pick_lod_mesh{ dm, lod } ifnull { return null }
+        return inst
+    }
+
+    // ---- reports
+
+    // The levels of mesh record `name` in memory, for a check ("models: mesh_x levels ready 0 2,
+    // referenced 0").
+    fn print_model_levels { mut io: Io, assets: Assets, r: render::Renderer, tick: u64 } {
+        let ms = assets.models ifnull { return }
+        if not ms.config.print_levels { return }
+        for u in ms.units {
+            if u.info.level_count < 2 { continue }
+            _ = @fmt(&io, "tick {}: models: {} ready", tick, u.info.name)
+            for k in 0..@as(usize, u.info.level_count) { if is_level_ready{ u, r, level = k } { _ = @fmt(&io, " L{}", k) } }
+            _ = @fmt(&io, "; held")
+            for k in 0..@as(usize, u.info.level_count) { if u.held[k] > 0 { _ = @fmt(&io, " L{}x{}", k, u.held[k]) } }
+            _ = @fmt(&io, "\n")
+        }
+    }
+
+    // One line at the end of a drawn run.
+    fn print_model_stats { mut io: Io, assets: Assets } {
+        let ms = assets.models ifnull { return }
+        let s = ms.stats
+        let st = stream::get_stats{ m = ms.manager }
+        _ = @fmt(&io, "models: stream: {} frames; peak {} of {} B budget; {} loads (L0 {} L1 {} L2 {} L3 {}), {} evictions; referenced evicted {}; over budget {}; failed {}; frames with a hole {} (most {} models, {} frames in a row); deferred frees most {}; update longest {:.2} ms\n",
+            s.frames, st.peak, ms.config.budget, s.loads, s.level_loads[0], s.level_loads[1], s.level_loads[2], s.level_loads[3], s.evictions,
+            s.referenced_evicted, s.over_budget, s.failed, s.hole_frames, s.holes_most, s.hole_run_most, s.deferred_most, s.update_ms_most)
+    }
+
+    // The start is primed: the per-run counts start here.
+    fn reset_model_stats { assets: Assets } {
+        let ms = assets.models ifnull { return }
+        ms.stats.hole_frames = 0
+        ms.stats.holes_most = 0
+        ms.stats.hole_run = 0
+        ms.stats.hole_run_most = 0
+    }
+
+    fn write_model_trace_line { ms: *mut ModelStream, assets: Assets, r: render::Renderer, tick: u64, eye: world::Pos, update_ms: f64 } -> ! {
+        let mut ready: [4]u32 = [0, 0, 0, 0]
+        for u in ms.units { for k in 0..4 { if is_level_ready{ u, r, level = k } { ready[k] = ready[k] + 1 } } }
+        let model_resident = stream::get_resident{ m = ms.manager }
+        let mut terrain_resident: u64 = 0
+        let mut terrain_budget: u64 = 0
+        if assets.stream is some{ value = vs } {
+            terrain_resident = stream::get_resident{ m = vs.manager }
+            terrain_budget = vs.config.budget
+        }
+        try @fmt(&ms.trace, "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{}\n",
+            ms.frame, tick, eye.cx, eye.cy, model_resident, stream::get_stats{ m = ms.manager }.peak, ms.config.budget,
+            terrain_resident, terrain_budget, model_resident + terrain_resident, ms.config.budget + terrain_budget,
+            ms.stats.loads, ms.stats.evictions, ms.stats.wanted, ms.stats.missing, ms.stats.holes_now, ms.stats.deferred,
+            ready[0], ready[1], ready[2], ready[3], update_ms, stream::count_held_bytes{ m = ms.manager })
+    }
+
+    fn write_model_trace { mut fs: Fs, assets: Assets, path: []u8 } -> ! {
+        let ms = assets.models ifnull { return }
+        _ = try fs::write_all{ &fs, path, bytes = utf8::view{ b = ms.trace }.bytes }
+    }
+
+    // ---- closing
+
+    // Lets go of every level and closes the manager (a leak fails it). The GPU objects go with
+    // the renderer.
+    fn close_model_stream { ms: *mut ModelStream } -> ! {
+        for i in 0..ms.units.len {
+            let u = &ms.units[i]
+            for k in 0..@as(usize, u.info.level_count) {
+                while u.held[k] > 0 {
+                    stream::release{ m = &ms.manager, id = u.assets[k] }
+                    u.held[k] = u.held[k] - 1
+                }
+            }
+            if u.pinned { stream::unpin{ m = &ms.manager, id = u.assets[0] } }
+        }
+        try stream::close_manager{ m = &ms.manager, reader = ms.reader }
+    }
+
+    fn free_model_stream { ms: *mut ModelStream } {
+        let heap = ms.heap
+        _ = alloc::resize(ModelUnit, heap::Heap){ realloc = heap::alloc, heap, mem = ms.units, count = 0 }
+        list::free{ list = &ms.cells }
+        list::free{ list = &ms.cell_units }
+        map::free{ m = &ms.by_def }
+        map::free{ m = &ms.refs }
+        list::free{ list = &ms.to_free }
+        map::free{ m = &ms.mover_levels }
+        utf8::free{ b = &ms.trace }
+        alloc::free(ModelStream, heap::Heap){ realloc = heap::alloc, heap, p = ms }
+    }
+}

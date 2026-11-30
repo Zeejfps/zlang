@@ -1,0 +1,11 @@
+// Far things load only low detail (tests/world/view2.sh): at the outpost after the start, then at
+// Redbrook (a teleport: everything there wanted at its ring's detail), each shot printing every
+// model's ready and held levels (--model-levels).
+step 30
+look 29 3
+step 2
+shot SHOTS/outpost.png
+teleport 5 5 112 112 ground
+look 200 -5
+step 2
+shot SHOTS/redbrook.png

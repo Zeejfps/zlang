@@ -124,7 +124,7 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gp
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{ width = opts.width, height = opts.height, headless = true, title = "view_demo", .. } }
     defer render::destroy{ &r }
     let sources = view::Sources{ .. }
-    let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world = play.world, land, sources, heap = &h }
+    let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world = play.world, land, sources, manifests, heap = &h }
     defer view::free_assets{ &assets }
     io::print_fmt{ &io, text = @fmt("view_demo: {} mesh records, {} glow meshes, {} static instances; {}x{}\n",
         assets.meshes.len, assets.glows.len, assets.statics.len, opts.width, opts.height) }

@@ -1,0 +1,25 @@
+use std::{Build, build}
+
+// lod_tool: every model's detail levels as derived data (README.md).
+//
+//   kotor/tools/ctxc run engine/trials/lod_tool -- [--force] [--content DIR] [--out DIR]
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "lod_tool", root = "." }
+    build::add_sources{ &b, exe, dir = "../../base" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
+    build::add_sources{ &b, exe, dir = "../../world" }
+    build::add_sources{ &b, exe, dir = "../../data" }
+    build::add_sources{ &b, exe, dir = "../../stream" }
+    build::add_sources{ &b, exe, dir = "../../platform" }
+    build::add_sources{ &b, exe, dir = "../../vk" }
+    build::add_sources{ &b, exe, dir = "../../render" }
+    build::add_sources{ &b, exe, dir = "../../render_vk" }
+    build::add_sources{ &b, exe, dir = "../../anim" }
+    build::add_sources{ &b, exe, dir = "../../gltf" }
+    build::add_sources{ &b, exe, dir = "../../meshopt" }
+    // The view's bake (the lit mesh, glows, face, LODs, the .vmod format): the one the game uses.
+    build::add_sources{ &b, exe, dir = "../../slice/view/bake" }
+    build::lib_path{ &b, exe, path = "../../third_party/meshoptimizer-0.24/build" }
+    build::link{ &b, exe, lib = "meshopt" }
+    build::optimize{ &b, exe, level = 2 }
+}
