@@ -1,0 +1,9 @@
+use std::{Build, build}
+
+// tests/ui/motion.sh's measure of a framed panel in a shot (main.ctx says what it prints):
+// `kotor/tools/ctxc exe engine/slice/tests/ui/measure -o OUT.exe`.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "ui_measure", root = "." }
+    build::add_sources{ &b, exe, dir = "../../../../../png" }
+    build::optimize{ &b, exe, level = 2 }
+}

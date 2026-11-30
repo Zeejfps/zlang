@@ -1,0 +1,166 @@
+use std::{Args, Fs, Io, Mem, fs, heap, io, math, utf8}
+
+// How a framed panel in one shot is moved, scaled and faded against the same panel in another,
+// for tests/ui/motion.sh (a mid-flight `shot_now` against the settled `shot`). Within a window of
+// both pictures, each picture's mean luminance by row and by column is a profile; a panel's dark
+// fill and bright frame over the world make its shape. With each profile normalised (its mean
+// taken away, divided by its spread, so a dimmer panel or a differently lit world still matches):
+//
+//   shift_y  the rows B's profile is moved down from A's (the best match, within a quarter window)
+//   shift_x  the columns it is moved right
+//   scale_x  how many times wider B's column profile is than A's about the window's centre (0.5 to
+//            1.5 by 0.002: the best match)
+//   contrast B's row profile's spread over A's: under 1 where B's panel is fainter
+//
+//   ui_measure A.png B.png X0 Y0 X1 Y1
+//   -> "shift_y S shift_x S scale_x K contrast C"
+//
+// Exits 2 for bad arguments, pictures that aren't 8-bit RGB or RGBA or differ in size, or a window
+// outside them.
+error not_rgb{ path: []u8 }
+
+const USAGE: []u8 = "ui_measure A.png B.png X0 Y0 X1 Y1"
+const MOST: usize = 4096
+
+fn read_number { s: []u8 } -> ?u32 {
+    let v = utf8::parse_u64{ s = utf8::String{ bytes = s } } ifnull { return null }
+    if v > 16384 { return null }
+    return @as(u32, v)
+}
+
+fn load { mut fs: Fs, mut heap: heap::Heap, path: []u8 } -> !png::Decoded {
+    let bytes = try fs::read_all(heap::Heap){ &fs, &heap, realloc = heap::alloc, path }
+    defer _ = heap::alloc{ &heap, mem = bytes, new = 0, align = 1 }
+    let image = try png::decode(heap::Heap){ realloc = heap::alloc, &heap, bytes }
+    if image.format != png::Format::rgb8 and image.format != png::Format::rgba8 {
+        png::free_decoded(heap::Heap){ realloc = heap::alloc, &heap, image }
+        return not_rgb{ path }
+    }
+    return image
+}
+
+// The luminance of the pixel at x, y (Rec. 709 weights on the sRGB bytes).
+fn read_luma { image: png::Decoded, x: u32, y: u32 } -> f64 {
+    let n: usize = if image.format == png::Format::rgba8 { 4 } else { 3 }
+    let at = (@as(usize, y) * @as(usize, image.width) + @as(usize, x)) * n
+    return 0.2126 * @as(f64, image.data[at]) + 0.7152 * @as(f64, image.data[at + 1]) + 0.0722 * @as(f64, image.data[at + 2])
+}
+
+struct Window { x0: u32, y0: u32, x1: u32, y1: u32 }
+
+// The window's mean luminance by row (`rows`) or by column, into `out`; how many.
+fn take_profile { image: png::Decoded, w: Window, rows: bool, out: []mut f64 } -> usize {
+    let n = if rows { w.y1 - w.y0 } else { w.x1 - w.x0 }
+    let across = if rows { w.x1 - w.x0 } else { w.y1 - w.y0 }
+    for i in 0..n {
+        let mut sum: f64 = 0.0
+        for j in 0..across {
+            sum = sum + (if rows { read_luma{ image, x = w.x0 + j, y = w.y0 + i } } else { read_luma{ image, x = w.x0 + i, y = w.y0 + j } })
+        }
+        out[i] = sum / @as(f64, across)
+    }
+    return @as(usize, n)
+}
+
+// The profile's spread (standard deviation); it is made zero-mean and unit-spread in place.
+fn normalise { p: []mut f64 } -> f64 {
+    let mut mean: f64 = 0.0
+    for v in p { mean = mean + v }
+    mean = mean / @as(f64, p.len)
+    let mut var: f64 = 0.0
+    for v in p { var = var + (v - mean) * (v - mean) }
+    let spread = math::sqrt{ x = var / @as(f64, p.len) }
+    let k = if spread > 0.000001 { 1.0 / spread } else { 0.0 }
+    for &v in p { v = (v - mean) * k }
+    return spread
+}
+
+// The shift d (b[i + d] matches a[i]) with the least mean difference, |d| up to a quarter.
+fn find_shift { a: []f64, b: []f64 } -> i64 {
+    let n = @as(i64, a.len)
+    let reach = n / 4
+    let mut best: f64 = 1000000000.0
+    let mut at: i64 = 0
+    for k in 0..reach * 2 + 1 {
+        let d = k - reach
+        let mut sum: f64 = 0.0
+        let mut count: f64 = 0.0
+        for i in 0..n {
+            let j = i + d
+            if j < 0 or j >= n { continue }
+            sum = sum + math::fabs{ x = a[i] - b[j] }
+            count = count + 1.0
+        }
+        if count > 0.0 and sum / count < best { best = sum / count; at = d }
+    }
+    return at
+}
+
+// The scale k about the middle (b at the middle + (i - middle) * k matches a[i]) with the least
+// mean difference, 0.5 to 1.5 by 0.002; b read between its samples linearly.
+fn find_scale { a: []f64, b: []f64 } -> f64 {
+    let n = a.len
+    let middle = @as(f64, n - 1) * 0.5
+    let mut best: f64 = 1000000000.0
+    let mut at: f64 = 1.0
+    for step in 0..501 {
+        let k = 0.5 + @as(f64, step) * 0.002
+        let mut sum: f64 = 0.0
+        let mut count: f64 = 0.0
+        for i in 0..n {
+            let t = middle + (@as(f64, i) - middle) * k
+            if t < 0.0 or t > @as(f64, n - 1) { continue }
+            let lo = @as(usize, math::floor{ x = t })
+            let hi = @min(lo + 1, n - 1)
+            let f = t - @as(f64, lo)
+            let v = b[lo] * (1.0 - f) + b[hi] * f
+            sum = sum + math::fabs{ x = a[i] - v }
+            count = count + 1.0
+        }
+        if count > @as(f64, n) * 0.4 and sum / count < best { best = sum / count; at = k }
+    }
+    return at
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
+    if args.len != 6 {
+        io::print_fmt{ &io, text = @fmt("{}\n", USAGE) }
+        return 2
+    }
+    let mut h = heap::new{ &mem }
+    let mut box: [4]u32 = [0; 4]
+    for k in 0..4 {
+        box[k] = read_number{ s = args[2 + k] } ifnull {
+            io::print_fmt{ &io, text = @fmt("{}\n", USAGE) }
+            return 2
+        }
+    }
+    let a = try load{ &fs, heap = &h, path = args[0] }
+    defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = a }
+    let b = try load{ &fs, heap = &h, path = args[1] }
+    defer png::free_decoded(heap::Heap){ realloc = heap::alloc, heap = &h, image = b }
+    let w = Window{ x0 = box[0], y0 = box[1], x1 = box[2], y1 = box[3] }
+    if a.width != b.width or a.height != b.height or w.x1 <= w.x0 + 8 or w.y1 <= w.y0 + 8 or w.x1 > a.width or w.y1 > a.height
+        or @as(usize, w.x1 - w.x0) > MOST or @as(usize, w.y1 - w.y0) > MOST {
+        io::print_fmt{ &io, text = @fmt("ui_measure: the window {} {} {} {} is not inside both pictures ({}x{}, {}x{})\n", w.x0, w.y0, w.x1, w.y1, a.width, a.height, b.width, b.height) }
+        return 2
+    }
+    let mut ra: [4096]f64 = [0.0; 4096]
+    let mut rb: [4096]f64 = [0.0; 4096]
+    let mut ca: [4096]f64 = [0.0; 4096]
+    let mut cb: [4096]f64 = [0.0; 4096]
+    let nr = take_profile{ image = a, w, rows = true, out = ra[..] }
+    _ = take_profile{ image = b, w, rows = true, out = rb[..] }
+    let nc = take_profile{ image = a, w, rows = false, out = ca[..] }
+    _ = take_profile{ image = b, w, rows = false, out = cb[..] }
+    let spread_a = normalise{ p = ra[..nr] }
+    let spread_b = normalise{ p = rb[..nr] }
+    _ = normalise{ p = ca[..nc] }
+    _ = normalise{ p = cb[..nc] }
+    let dy = find_shift{ a = ra[..nr], b = rb[..nr] }
+    let dx = find_shift{ a = ca[..nc], b = cb[..nc] }
+    let k = find_scale{ a = ca[..nc], b = cb[..nc] }
+    let contrast = if spread_a > 0.0 { spread_b / spread_a } else { 0.0 }
+    io::print_fmt{ &io, text = @fmt("shift_y {} shift_x {} scale_x {:.3} contrast {:.3}\n", dy, dx, k, contrast) }
+    return 0
+}

@@ -13,14 +13,19 @@
 // `FrameInfo.scale = height / 720`, so the layout is the same at every size and the text sizes in
 // hud.ctx (even numbers of units) are whole pixels at 720, 1080 and 1440 lines.
 
-use std::{Clock, Mem, alloc, arena, clock, mem, slice}
+use std::{Clock, Fs, Mem, alloc, arena, clock, mem, slice}
 
 namespace gui {
     // The faces (engine/third_party/alegreya-5026800, VERSIONS.md), from the repository's root, as
-    // the content is. Coverage faces: the Vulkan glyph shader has no distance-field branch.
+    // the content is. The title face is added twice: as coverage (small caps labels, sharpest at
+    // small sizes) and as a distance field (titles: one field a glyph at every size, with the
+    // outline, glow and soft shadow of STYLE.md, Type).
     const BODY_FONT: []u8 = "engine/third_party/alegreya-5026800/AlegreyaSans-Medium.ttf"
     const BOLD_FONT: []u8 = "engine/third_party/alegreya-5026800/AlegreyaSans-Bold.ttf"
     const TITLE_FONT: []u8 = "engine/third_party/alegreya-5026800/AlegreyaSC-Bold.ttf"
+
+    // How much of a location's name the Screen remembers to see it change.
+    const PLACE_ROOM: usize = 64
 
     // The output height one logical unit is a 720th of.
     const LINES: f32 = 720.0
@@ -30,8 +35,9 @@ namespace gui {
 
     error no_room
 
-    // The fonts the HUD draws with: body text, key caps and emphasis, titles.
-    struct Faces { body: ui::Font, bold: ui::Font, title: ui::Font }
+    // The fonts the HUD draws with: body text, key caps and emphasis, small-caps labels (coverage),
+    // and titles (`field`: the title face as a distance field).
+    struct Faces { body: ui::Font, bold: ui::Font, title: ui::Font, field: ui::Font }
 
     // One frame's CPU cost: building (widgets, layout, emit: begin_frame to end_frame) and staging,
     // in nanoseconds, and what it came to.
@@ -45,10 +51,14 @@ namespace gui {
         lib: ui_fonts::Library,
         staged: ui_stage::Staged,
         faces: Faces,
+        art: Art,               // the 9-slice pictures (art.ctx), uploaded once there is a renderer
         pages: []mut u8,        // what the Screen lives in, released by `free`
         time: f64,              // the game time the Ui was last given (s)
         last: Sample,           // the last frame's cost
         unclean: u32,           // frames the Ui, its draw list or staging dropped something from, or reported a problem in
+        place: [64]u8,          // the location the last frame showed (its first PLACE_ROOM bytes), and its length
+        place_len: usize,
+        place_since: f64,       // the game time the location last changed: its announcement's start (view state)
     }
 
     // What the widgets did this frame, for the next tick's game::Input: a dialogue choice pressed
@@ -80,25 +90,30 @@ namespace gui {
         motion: bool = true,
     }
 
-    // A Screen with the game's faces, in memory of its own. Fails when a face's file is missing or
-    // FreeType refuses it.
-    fn make { mut fonts: ui_fonts::Fonts, mut mem: Mem } -> !*mut Screen {
+    // A Screen with the game's faces and the art of `content` (content/ui/frames.txt and its
+    // pictures, art.ctx), in memory of its own. Fails when a face's file is missing or FreeType
+    // refuses it, or the art can't be read.
+    fn make { mut fonts: ui_fonts::Fonts, mut fs: Fs, content: []u8, mut mem: Mem } -> !*mut Screen {
         let pages = mem::reserve{ &mem, size = ROOM } ifnull { return no_room }
         let mut heap = arena::new{ buf = pages }
-        let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ faces = 4, sizes = 32, .. } }
+        let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ faces = 4, sizes = 64, .. } }
         let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{
             elements = 1024, text = 65536, cmds = 4096, clips = 32, hits = 256, states = 256, nodes = 256, fonts = 8, scopes = 64, layers = 8, lines = 512, ..
         } }
         let body = try add_face{ &lib, &gui, path = BODY_FONT }
         let bold = try add_face{ &lib, &gui, path = BOLD_FONT }
         let title = try add_face{ &lib, &gui, path = TITLE_FONT }
+        let field_face = try ui_fonts::add_sdf_face_file{ &lib, path = TITLE_FONT, index = 0, sdf = ui_fonts::SdfOpts{ .. } }
+        let field = ui_fonts::make_font{ &lib, ui = &gui, face = field_face } ifnull { return ui_fonts::closed }
         gui.theme.font = body
+        let art = try read_art{ &fs, content, heap = &heap }
         let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{
-            rects = 1024, glyphs = 4096, images = 64, shapes = 64, draws = 128, passes = 4,
+            rects = 1024, glyphs = 4096, images = 1024, shapes = 64, draws = 512, passes = 4,
             atlas_width = 1024, atlas_height = 512, atlas_max_height = 2048, glyph_cache = 2048, ..
         } }
         let screen = try alloc::new(Screen, arena::Arena){ realloc = arena::alloc, &heap, value = Screen{
-            ui = gui, lib, staged, faces = Faces{ body, bold, title }, pages, time = 0.0, last = Sample{ .. }, unclean = 0,
+            ui = gui, lib, staged, faces = Faces{ body, bold, title, field }, art, pages, time = 0.0, last = Sample{ .. }, unclean = 0,
+            place = [0; 64], place_len = 0, place_since = -1000.0,
         } }
         // The provider points at the library where it now lives.
         ui::set_provider{ ui = &screen.ui, provider = ui_fonts::get_provider{ lib = &screen.lib } }
@@ -142,18 +157,31 @@ namespace gui {
         // The Ui adds each frame's dt to its time: a load goes back in time, which is no step.
         let dt = if now > screen.time { @as(f32, now - screen.time) } else { 0.0 }
         screen.time = now
+        note_place{ &screen, location = view.hud.location, now }
         for event in view.events { _ = ui::push_event{ ui = &screen.ui, event } }
         let height = @max(view.height, 1)
         ui::set_motion{ ui = &screen.ui, on = view.motion }
         ui::begin_frame{ ui = &screen.ui, frame = ui::FrameInfo{
             width = @as(i32, view.width), height = @as(i32, height), scale = @as(f32, height) / LINES, dt,
         } }
-        let actions = show_hud{ ui = &screen.ui, faces = screen.faces, view }
+        let actions = show_hud{ ui = &screen.ui, faces = screen.faces, art = screen.art, view, place_since = screen.place_since, now }
         ui::end_frame{ ui = &screen.ui }
         _ = ui::take_requests{ ui = &screen.ui }
         let s = screen.ui.stats
         if s.dropped != 0 or s.problems != 0 or screen.ui.draw.dropped != 0 { screen.unclean = screen.unclean + 1 }
         return actions
+    }
+
+    // Remembers the location the frame shows; a new one (or the first) starts its announcement now
+    // (hud.ctx, show_announcement). A time before the start (a load went back) starts it again.
+    fn note_place { mut screen: Screen, location: []u8, now: f64 } {
+        let n = @min(location.len, PLACE_ROOM)
+        let seen: []u8 = screen.place[..screen.place_len]
+        if seen != location[..n] or now < screen.place_since {
+            slice::copy(u8){ dst = screen.place[..n], src = location[..n] }
+            screen.place_len = n
+            screen.place_since = now
+        }
     }
 
     fn add_sample { mut cost: Cost, sample: Sample } {

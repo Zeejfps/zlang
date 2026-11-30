@@ -1,0 +1,21 @@
+// The UI's motion at the start (tests/ui/motion.sh; OUT is replaced by it): the start toast
+// sliding in (sampled from its row's ticks), then beside Mara (`near`, no walk) the dialogue
+// opening (a kept tween: its first frame starts it, the next is mid-flight). Each mid-flight
+// `shot_now` has a settled `shot` at the same tick beside it, and `final.png` is the settled
+// shot motion.sh compares with a run of this script without every other shot.
+step 3
+shot_now OUT/toast_mid.png
+shot OUT/toast_rest.png
+near mara 2
+step 10
+face mara
+step 1
+press e
+expect talking
+step 1
+shot_now OUT/dialogue_first.png
+step 5
+shot_now OUT/dialogue_mid.png
+shot OUT/dialogue_rest.png
+step 10
+shot OUT/final.png
