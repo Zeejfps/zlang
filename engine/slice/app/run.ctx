@@ -150,10 +150,19 @@ namespace app {
         // Every glyph the HUD can show, rasterised now at the output's size (gui::warm_glyphs), so no
         // frame in play pays for one; a resize warms the new size at its first frame.
         let out_size = render::output_size{ r }
+        // The distance fields come from their cache (gui's fields.ctx: derived data) where it has
+        // them; what was rasterised is written back for the next run.
+        gui::load_fields{ screen, &fs }
         gui::warm_glyphs{ screen, &clock, width = out_size.width, height = out_size.height }
         let warmth = screen.warmth
-        io::print_fmt{ &io, text = @fmt("slice: UI glyphs warmed at {}x{}: {} coverage in {:.1} ms, {} distance fields in {:.1} ms; atlas {}x{}, {} rows used\n",
-            out_size.width, out_size.height, warmth.coverage, @as(f64, warmth.coverage_ns) / 1000000.0, warmth.fields, @as(f64, warmth.fields_ns) / 1000000.0,
+        let wrote = gui::save_fields{ screen, &fs } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("slice: UI field cache not written: {}\n", error) }
+            false
+        }
+        io::print_fmt{ &io, text = @fmt("slice: UI glyphs warmed at {}x{} in {:.1} ms: {} coverage in {:.1} ms; distance fields: {} from the cache, {} rasterised ({:.1} ms); field cache {} ({} fields){}; atlas {}x{}, {} rows used\n",
+            out_size.width, out_size.height, @as(f64, warmth.coverage_ns + warmth.fields_ns) / 1000000.0, warmth.coverage, @as(f64, warmth.coverage_ns) / 1000000.0,
+            warmth.cached, warmth.fields, @as(f64, warmth.fields_ns) / 1000000.0, gui::name_status{ status = screen.fields.status }, screen.fields.count,
+            if wrote { ", written" } else { "" },
             screen.staged.atlas.width, screen.staged.atlas.height, gui::find_atlas_rows{ screen = screen.* }) }
         let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &threads, screen, &world, &sync, &trace, &run, &r, &h, opts, set, manifests, &scratch, &frames, t_start }
         render::destroy{ &r }

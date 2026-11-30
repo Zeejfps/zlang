@@ -129,3 +129,38 @@ Entry form: **Area** · what happened · workaround · suggested real fix.
   whoever adds one.
 - **Suggested real fix:** none needed at this scale; if a program wants features per run of text,
   `TextStyle.features` keyed into the run cache as the style is now.
+
+## 13. A distance-field glyph costs about 10 ms to rasterise
+- **Area:** ui library (fonts) and the game.
+- **What happened:** FreeType's `sdf` renderer (from the outline) took about 10 ms a glyph at 64
+  pixels and spread 16, and 5 ms at 32 and 8; the first UI frame took 107 ms and the prompt, the
+  dialogue and the inventory 16 to 30 ms when each first appeared. Warming every glyph at start-up
+  cost 1.86 s. The `bsdf` renderer (from a coverage bitmap) is 4 times faster but its far field is
+  weaker: the banner's glow came out visibly fainter.
+- **Workaround:** warm every glyph at start-up (`gui::warm_glyphs`) and keep the fields as derived
+  data (`engine/slice/out/derived/ui/fields.bin`, `gui`'s fields.ctx, through a wrapped
+  `rasterize`): 1.88 s on the first run, 39 ms after.
+- **Suggested real fix:** a field cache in `ui_fonts` (or `ui_stage`) any program can point at a
+  directory, keyed as fields.ctx keys it; or a faster exact field (an outline SDF on worker threads,
+  or on the GPU).
+
+## 14. A glyph is not a character: warming by characters misses contextual alternates
+- **Area:** ui library (fonts).
+- **What happened:** warming printable ASCII one character at a time still left a glyph to
+  rasterise in play: Alegreya's `liga` makes `f.t` (in "Shift"), `f.f`, `f.l`, fi, fj and fl by
+  context.
+- **Workaround:** the warm text is every ordered pair of printable ASCII characters.
+- **Suggested real fix:** a `ui_fonts` call that lists the glyphs a face's default features can
+  reach from a set of characters (HarfBuzz's `hb_ot_layout_lookups_substitute_closure`), so a warm
+  needs no guessed text.
+
+## 15. A settled shot depended on the frames before it, by the atlas's layout
+- **Area:** ui library (staging) and the shot rule.
+- **What happened:** after the soft shadow put body text in a field face, motion.sh's "settled
+  shots" failed: the same frame differed by up to 3 levels in a few pixels when earlier `shot_now`
+  frames had filled the atlas in another order. A field glyph is resampled, and where its texels lie
+  in the atlas changes the filtering's rounding; coverage glyphs are copied texel for pixel and
+  never showed it.
+- **Workaround:** the warm fills the atlas in one order at start-up, whatever is drawn after.
+- **Suggested real fix:** none needed while every glyph is warmed; a program that rasterises in play
+  and wants byte-identical shots needs the field glyphs placed on a fixed grid of the atlas.
