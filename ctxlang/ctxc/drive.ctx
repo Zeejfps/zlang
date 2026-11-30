@@ -199,7 +199,7 @@ namespace drive {
     // reported is what the last check found. `--dry-run` with it says the edits of the first
     // check and writes nothing (`mend`).
     fn check { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
-        let pages = mem::reserve{ &mem, size = 268435456 } ifnull {
+        let pages = mem::reserve{ &mem, size = ARENA_MOST } ifnull {
             io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
             return 1
         }
@@ -217,21 +217,36 @@ namespace drive {
         let has_build = kind_of{ &fs, path } == 2 and kind_of{ &fs, path = join{ &heap, a = path, b = "build.ctx" } } == 1
         let d = setup{ &io, &fs, &proc, &heap, path, builds = has_build, json } ifnull { return 1 }
 
-        let mut found = report::found{ &heap }
-        let mut failed = false
-        let mut fixed: usize = 0
         let mut round: usize = 0
         while true {
-            found = report::found{ &heap }
-            failed = false
-            let code = check_once{ &io, &fs, &mem, &proc, &threads, &heap, d, path, &found, &failed, fix }
+            // Each round in memory of its own, with the analyses' memory its entries point into
+            // (report::Found.regions), given back before the next: however many rounds `--fix`
+            // makes, it holds one round's. The last round's is kept, since what it found is
+            // reported.
+            let pages = mem::reserve{ &mem, size = ARENA_MOST } ifnull {
+                io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
+                return 1
+            }
+            let mut work = arena::new{ buf = pages }
+            let mut found = report::found{ heap = &work }
+            let mut failed = false
+            let code = check_once{ &io, &fs, &mem, &proc, &threads, heap = &work, d, path, &found, &failed, fix }
             if code != 0 { return code }
             round = round + 1
-            if not fix or round > ROUNDS { break }
-            let n = mend{ &io, &fs, &heap, d, es = list::items{ list = found.entries }, dry }
-            fixed = fixed + n
-            if n == 0 or dry { break }
+            let mut last = not fix or round > ROUNDS
+            if not last {
+                let n = mend{ &io, &fs, heap = &work, d, es = list::items{ list = found.entries }, dry }
+                last = n == 0 or dry
+            }
+            if last { return report_check{ &io, &heap, d, found, failed, fix } }
+            for r in list::items{ list = found.regions } { mem::release{ &mem, pages = r } }
+            mem::release{ &mem, pages }
         }
+    }
+
+    // What `check` says at its end, of the last check's found: the fixes not made because of
+    // whose file they are in, the errors, and the line that counts them. Returns its exit code.
+    fn report_check { mut io: Io, mut heap: Heap, d: Driver, found: report::Found, failed: bool, fix: bool } -> i32 {
         let es = list::items{ list = found.entries }
         // The fixes that aren't made because of whose file they are in, said once, of the
         // last check's errors.
@@ -280,7 +295,7 @@ namespace drive {
             io::eprintln{ &io, s = if api { utf8::from_literal{ "usage: ctxc api PATH FOLDER" } } else { utf8::from_literal{ "usage: ctxc where PATH NAME" } } }
             return 2
         }
-        let pages = mem::reserve{ &mem, size = 268435456 } ifnull {
+        let pages = mem::reserve{ &mem, size = ARENA_MOST } ifnull {
             io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
             return 1
         }
@@ -325,6 +340,12 @@ namespace drive {
     // costs nothing.
     const ROUNDS: usize = 10
 
+    // The memory `check`, its rounds, `where` and `api` reserve for an arena: 4 GiB, as address
+    // space. mem::reserve commits only what the arena reaches (Windows), or maps without
+    // reserving swap (MAP_NORESERVE elsewhere), so a size this generous costs nothing it
+    // doesn't use, and no program a check holds in memory comes near it.
+    const ARENA_MOST: usize = 4294967296
+
     // One check of the program at path: every executable's errors, each once, added to
     // found. Returns 0, or the exit code after saying why the program couldn't be described
     // (`describe`); failed is set if an executable couldn't be checked for another reason
@@ -341,7 +362,7 @@ namespace drive {
             let mut links: []ir::Link = slice::empty(ir::Link){}
             let mut own = report::found{ &heap }
             let r = analyze{ &io, &fs, &mem, &proc, &threads, paths = all.paths, std_files = d.std.len, extras = d.extras, mode = if fix { Mode::fix } else { Mode::check }, out = "", argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = 0, copy = 0, made = &units, &links, texts = all.texts, denied = all.denied, places = all.places, testing = false, found = &own, std_own = false }
-            report::keep{ &found, es = list::items{ list = own.entries } }
+            report::take{ &found, from = own }
             if r != 0 {
                 if own.entries.len == 0 { failed = true }
                 found.waiting = found.waiting | own.waiting
@@ -372,7 +393,7 @@ namespace drive {
             // 1 with errors, which are in own, or after saying what else stopped it.
             if r != 0 and own.entries.len == 0 { failed = true }
             explain{ &io, &fs, &heap, d, found = &own, origin = origin_of{ &fs, &heap, path, t }, files }
-            report::keep{ &found, es = list::items{ list = own.entries } }
+            report::take{ &found, from = own }
             found.waiting = found.waiting | own.waiting
         }
         return 0
@@ -517,17 +538,25 @@ namespace drive {
                 break
             }
         }
-        let mut text = old
-        for m in edits {
-            let mut put = list::new(u8){ realloc = arena::alloc, &heap }
-            add_bytes{ xs = &put, s = text[..m.x.start] }
+        // The new text in one pass, in the file's order (edits has the last first): what the
+        // file has between the edits, and each edit's text. One copy of the file however many
+        // edits it takes; a copy for each edit made `--fix` of a 1 MB file with hundreds of
+        // fixes take gigabytes.
+        let mut put = list::new(u8){ realloc = arena::alloc, &heap }
+        let mut from: usize = 0
+        let mut left = edits.len
+        while left > 0 {
+            left = left - 1
+            let m = edits[left]
+            add_bytes{ xs = &put, s = old[from..@as(usize, m.x.start)] }
             for c in m.x.text {
                 if c == '\n' and crlf { try! list::push{ list = &put, item = '\r' } }
                 try! list::push{ list = &put, item = c }
             }
-            add_bytes{ xs = &put, s = text[m.x.end..] }
-            text = list::items{ list = put }
+            from = @as(usize, m.x.end)
         }
+        add_bytes{ xs = &put, s = old[from..] }
+        let text = list::items{ list = put }
         if not dry and not write_changed{ &io, &fs, &heap, path, text } { return 0 }
         // Said in the file's order, a fix at a time: its edits together.
         let told = try! alloc::make(bool, Heap){ realloc = arena::alloc, &heap, count = edits.len }

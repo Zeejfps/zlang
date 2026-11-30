@@ -14,7 +14,7 @@
 // such as a missing `main`, is at the start of its first file. If the cap dropped some
 // (diag::CAP), a last line says so, or the summary does.
 
-use std::{Io, arena, io, list, slice, utf8}
+use std::{Io, alloc, arena, io, list, slice, utf8}
 
 namespace report {
     type Heap = arena::Arena
@@ -44,11 +44,19 @@ namespace report {
 
     // What a command that checks several programs has gathered (`ctxc check`): each entry
     // once, however many of the programs have it; whether the cap dropped others; and which
-    // checks waited for a program without errors (check::WAIT_ORDER and the others).
-    struct Found { entries: list::List(Entry, Heap), dropped: bool, waiting: u8 }
+    // checks waited for a program without errors (check::WAIT_ORDER and the others). regions:
+    // the memory the entries point into, each analysis's own (main.ctx, analyze), for a
+    // command that checks more than once to give back with them (drive.ctx, `check`).
+    struct Found { entries: list::List(Entry, Heap), dropped: bool, waiting: u8, regions: list::List(alloc::Bytes, Heap) }
 
     fn found { heap: *mut Heap } -> Found {
-        return Found{ entries = list::new(Entry){ realloc = arena::alloc, heap }, dropped = false, waiting = 0 }
+        return Found{ entries = list::new(Entry){ realloc = arena::alloc, heap }, dropped = false, waiting = 0, regions = list::new(alloc::Bytes){ realloc = arena::alloc, heap } }
+    }
+
+    // Adds to found the entries of from that it doesn't have, and the regions they point into.
+    fn take { mut found: Found, from: Found } {
+        keep{ &found, es = list::items{ list = from.entries } }
+        for r in list::items{ list = from.regions } { try! list::push{ list = &found.regions, item = r } }
     }
 
     // The diagnostics of checker c as entries, in order. The program's own files are

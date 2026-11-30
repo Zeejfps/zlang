@@ -291,7 +291,9 @@ fn declarations { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut thre
 // test build (spec §20): its entry point is the `#test_main` fn, in place of `main`. For check,
 // nothing is made of the program: every diagnostic is kept, whatever their number, the program
 // is checked as a test build as well (check::Checker.checking). A program's errors are added
-// to found, which the caller shows (report::write), but those `ir` prints in its own form.
+// to found, which the caller shows (report::write), but those `ir` prints in its own form;
+// they point into this analysis's memory, which is added to found's regions, so a caller that
+// checks again can give it back with them (drive.ctx, `check`).
 fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, paths: [][]u8, std_files: usize, extras: [][]u8, mode: Mode, out: []u8, argv: [][]u8, env: [][]u8, stack: u64, size: usize, copy: usize, mut made: [][]u8, mut links: []ir::Link, texts: [][]u8, denied: []bool, places: [][]u8, testing: bool, mut found: report::Found, std_own: bool } -> i32 {
     let given = paths.len - texts.len               // paths[given..] are texts'
     let mut total: u64 = 0
@@ -314,6 +316,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
     }
+    try! list::push{ list = &found.regions, item = pages }
     let mut heap = arena::new{ buf = pages }
     let mut diags = diag::new{ &heap }
     let checks = mode == Mode::check or mode == Mode::fix
