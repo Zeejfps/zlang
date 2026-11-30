@@ -78,7 +78,7 @@ namespace gui {
     const BANNER_FROM: f32 = 0.6            // from this share of its size
     const BANNER_FADE: f32 = 0.2            // fading in this long
     const BREATH: f32 = 1.8                 // its glow breathes once in this long
-    const BREATH_LOW: f32 = 0.55            // to this share of its strength at the least
+    const BREATH_SWING: f32 = 0.04          // its alpha swings this far either side of GLOW_ALPHA (16 % to 24 %)
     const OPEN_TIME: f32 = 0.22             // a panel opens (slides and fades in) this long
     const OPEN_SLIDE: f32 = 16.0            // from this far down (the dialogue) or left (the inventory)
     const HOVER_TIME: f32 = 0.12            // a choice's hovered frame and text colour come and go this long
@@ -346,17 +346,17 @@ namespace gui {
     // Effects). Drawn at its picture's own height, never stretched down; its width follows the
     // title. Its node is `hud/toast` with the toast's whole text. It grows from BANNER_FROM past
     // its size and settles (back_out) as it fades in, and its glow breathes while it shows: all
-    // sampled from the toast's times, the breath only while motion is on (off: full strength).
+    // sampled from the toast's times, the breath only while motion is on (off: GLOW_ALPHA, still).
 
     fn show_banner { mut ui: ui::Ui, faces: Faces, art: Art, text: []u8, title: []u8, times: ToastTimes } {
         let shown = ui::sample_f32{ &ui, tween = ui::Tween{ from = 0.0, to = 1.0, start = times.since, duration = BANNER_FADE, ease = ui::Ease::quad_out, .. }, at = times.now }
         let scale = ui::sample_f32{ &ui, tween = ui::Tween{ from = BANNER_FROM, to = 1.0, start = times.since, duration = BANNER_IN, ease = ui::Ease::back_out, .. }, at = times.now }
         let k = shown * find_toast_left{ times }
         if k <= 0.0 { return }
-        let mut breath: f32 = 1.0
+        let mut breath: f32 = 0.0
         if ui::has_motion{ ui } {
             let phase = @as(f32, times.now - times.since) / BREATH
-            breath = BREATH_LOW + (1.0 - BREATH_LOW) * (0.5 + 0.5 * libm::cosf{ x = phase * 6.2831855 })
+            breath = libm::cosf{ x = phase * 6.2831855 }
             ui::set_animating{ &ui }
         }
         let p = get_picture{ art, frame = Frame::banner }
@@ -378,18 +378,23 @@ namespace gui {
         } }
         ui::add_text{ &ui, text = "QUEST COMPLETE", style = ui::TextStyle{ font = faces.title, size = LABEL, color = ACCENT, .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = label }
-        ui::add_text{ &ui, text = title, style = ui::TextStyle{ font = faces.field, size = BANNER_TITLE, color = TITLE_INK, effect = make_banner_effect{ glow = breath }, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ font = faces.field, size = BANNER_TITLE, color = TITLE_INK, effect = make_banner_effect{ breath }, .. }, box = ui::Box{ .. } }
         ui::end{ &ui, scope = panel }
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "toast", value = k, flags = 0, text }
         ui::end{ &ui, scope = band }
     }
 
     // The banner title's look (STYLE.md, Effects): a 1-unit outline of the shadow's ink at 92 % and
-    // an amber glow 0.22 of the size across at 35 %, its strength times `glow`.
-    fn make_banner_effect { glow: f32 } -> ui::TextEffect {
+    // an amber glow (#F0B65C) GLOW_RADIUS of the size across at GLOW_ALPHA, its alpha moved by
+    // `breath` (-1 to 1) times BREATH_SWING: never above 25 %. A wider or stronger glow mixes with
+    // the dark plaque into a brown haze (STYLE.md: seen at 0.22 x size, 35 %).
+    const GLOW_RADIUS: f32 = 0.15
+    const GLOW_ALPHA: f32 = 0.2
+
+    fn make_banner_effect { breath: f32 } -> ui::TextEffect {
         return ui::TextEffect{
             outline = 1.0, outline_color = fade{ c = SHADOW_INK, k = 0.92 },
-            glow = BANNER_TITLE * 0.22, glow_color = fade{ c = ACCENT, k = 0.35 * glow }, ..
+            glow = BANNER_TITLE * GLOW_RADIUS, glow_color = fade{ c = ACCENT, k = GLOW_ALPHA + BREATH_SWING * @clamp(breath, -1.0, 1.0) }, ..
         }
     }
 

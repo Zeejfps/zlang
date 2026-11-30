@@ -116,7 +116,7 @@ A picture's outer texels are its soft shadow: the visible band is inside the ele
 | a choice | `choice_normal`, `choice_hovered`, `choice_pressed` | 6 units past the text column each side, at least 30 tall, 3 apart; its number on a `keycap` at the row's pad, the text (body 17) beside it |
 | inventory (left, centred, 300 wide) | `panel` | "Inventory" (field, 24, shadow 0.6), "Tab" on a `keycap` (`inventory/close`), a `divider`, a row a stack: an amber diamond, the name (body 16), the count (bold 16, accent) right |
 | toast (centred 202 down) | `toast` | body 17, wrapped at 60 % of the width, centred |
-| quest complete (centred 150 down) | `banner`, at its picture's own height (80) | "QUEST COMPLETE" (label) under the top rule, the quest's title (field, 30, outline 1 unit #0B0806 at 92 %, amber glow 0.22 x size at 35 %) |
+| quest complete (centred 150 down) | `banner`, at its picture's own height (80) | "QUEST COMPLETE" (label) under the top rule, the quest's title (field, 30, outline 1 unit #0B0806 at 92 %, amber glow #F0B65C 0.15 x size at 20 %) |
 | prompt (centred 54 under the centre) | `toast` | the key on a `keycap`, the action (body 17) |
 | controls hint (bottom, 20 up) | none: on the world | each key on a `keycap` ("W A S D", "Shift", "Space", ...), its label (body 13) beside it, 18 between items |
 | key caps | `keycap` | bold 13 with lining figures (`Faces.keys`), #2B1D12, centred on the face (not the lip) by the ink of capitals and figures, within a pixel at 1080 and 1440 lines; never taller than the picture, wider for a longer name |
@@ -154,7 +154,7 @@ at its end, so a settled picture never depends on the frames before it (`tests/u
 |---|---|---|
 | the toast | sampled from the Toast row's `since` | slides down 12 units and fades in over 0.25 s (cubic out, quad out) |
 | the toast and the banner leaving | sampled from `until` | fade out over the last 0.75 s (quad in). Not motion: the toast's own lifetime, so it is sampled without the Ui (`ui::tween::sample_f32`) and a settled frame near the end shows it fading as the World says; `hud/toast`'s `value` is the opacity |
-| the banner | sampled from `since` | grows from 0.6 of its size past it and settles over 0.5 s (back out), fades in over 0.2 s; its glow breathes (55 % to 100 % of its strength, 1.8 s a breath) while motion is on, full strength off |
+| the banner | sampled from `since` | grows from 0.6 of its size past it and settles over 0.5 s (back out), fades in over 0.2 s; its glow's alpha breathes between 16 % and 24 % (1.8 s a breath) while motion is on, 20 % off |
 | the dialogue | kept, under `dialogue`'s `open` | slides up 16 units and fades in over 0.22 s (cubic out) each time it opens |
 | the inventory | kept, under `inventory`'s `open` | the same from 16 units left |
 | a choice | kept, under the choice's id | `choice_hovered` and the brighter text fade in over 0.12 s under the pointer and out after it |
