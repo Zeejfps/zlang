@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # The UI pass (engine/render_vk/PIPELINE.md, UI pass): ui/'s staged draw list drawn by the engine's
 # renderer (render::Frame.ui), proven by engine/trials/ui_demo against ui/'s OpenGL backend.
-#   - gallery: each gallery page at scale 1 and 1.5, dark and light, drawn by ui_demo against
-#     ui/samples/demo_gl's shot of the same page; control: another theme and another page fail;
+#   - gallery: each gallery page (Basic, Text, Windows, Data, Frames, Titles, Motion) at scale 1
+#     and 1.5, dark and light, drawn by ui_demo against ui/samples/demo_gl's shot of the same page
+#     (Titles: text in a distance-field face, the glyph shader's field branch); control: another
+#     theme and another page fail;
 #   - scene twice: ui_demo's scene shot twice is pixel-identical; control: one line moved differs;
-#   - scene against GL: the scene against ui_demo/gl's picture of the same draw list (ui/gl), at
-#     scale 1 and 1.5; control: GL's picture with one line moved fails;
+#   - scene against GL: the scene (its distance-field text outlined, glowing, shadowed and turned
+#     among it) against ui_demo/gl's picture of the same draw list (ui/gl), at scale 1 and 1.5;
+#     controls: GL's picture with one line moved fails, and ui_demo's with the outlined text's
+#     outline a logical unit wider (--variant 3) fails;
 #   - revision skip: an unchanged draw list's fourth frame writes nothing; control: a list that
 #     changes every frame writes every frame;
 #   - validation: every ui_demo run above draws under the validation layer, 0 errors and 0
@@ -19,18 +23,23 @@
 # Shots and logs: $SLICE_LOGS/ui_backend/; the programs are built beside $SLICE_EXE (ui_backend/).
 #
 # Limits, measured (RTX 4090, NVIDIA 616.92):
-#   gallery: 6 of the 16 pictures identical, the others differ in 1 to 8 antialiased line pixels by
-#     1 level. Every one of them is the rasterizer: Vulkan's framebuffer is top row first and GL's
-#     bottom row first, so the same triangles are interpolated mirrored; with the UI pass drawn
-#     upside down (positive viewport, unflipped gl_FragCoord) and the picture flipped back, all 16
-#     were identical. Limit: max 1 level, at most 0.001 % of pixels (7 at scale 1, 16 at 1.5).
-#   scene against GL: the mirror's 1-level pixels (7 at scale 1), and 4 (scale 1) or 5 (1.5) pixels
-#     up to 54 levels where the round-capped line crosses the rounded clip's corner: ZGF's shape
-#     shader takes fwidth(d) after its clip discards, which GLSL leaves undefined; a Slang `discard`
-#     is SPIR-V 1.6's demote, so Vulkan's derivative there is the defined one (the same 4 and 5
-#     pixels differ with the raster flipped): 11 pixels at scale 1 (4 over 2 levels), 32 at 1.5 (5
-#     over 2). Limits: max 64; at most 0.001 % of pixels over 2 levels (7 at scale 1, 16 at 1.5) and
-#     0.005 % over 0 (37, 84). The control (a 12.5-pixel line 6 pixels longer) moves 0.011 % by up to 204.
+#   gallery: 14 of the 28 pictures identical (Frames and Motion all 8), the others differ in 1 to 8
+#     antialiased pixels by 1 level (Titles: 1 at scale 1, 4 at 1.5, its field text's edges). Every
+#     one of them is the rasterizer: Vulkan's framebuffer is top row first and GL's bottom row
+#     first, so the same triangles are interpolated mirrored; with the UI pass drawn upside down
+#     (positive viewport, unflipped gl_FragCoord) and the picture flipped back, the first 16 were
+#     identical. Limit: max 1 level, at most 0.001 % of pixels (7 at scale 1, 16 at 1.5).
+#   scene against GL: the mirror's pixels, and 4 (scale 1) or 5 (1.5) pixels up to 54 levels where
+#     the round-capped line crosses the rounded clip's corner: ZGF's shape shader takes fwidth(d)
+#     after its clip discards, which GLSL leaves undefined; a Slang `discard` is SPIR-V 1.6's
+#     demote, so Vulkan's derivative there is the defined one (the same 4 and 5 pixels differ with
+#     the raster flipped). The mirror's: 10 pixels by 1 level at scale 1 (3 of them the turned field
+#     glyph's), 98 by 1 to 4 at 1.5 (71 of them along two rows of the glowing field text's glow, 15
+#     of those by 3 or 4 levels: all its pixels over 2); drawn upside down and flipped back, no
+#     field text pixel differs. In all 14 pixels at scale 1 (4 over 2 levels), 103 at 1.5 (18 over 2). Limits: max
+#     64; at most 0.002 % of pixels over 2 levels (14 at scale 1, 33 at 1.5) and 0.008 % over 0 (59,
+#     134). The controls: a 12.5-pixel line 6 pixels longer moves 0.011 % by up to 204; the outline
+#     a logical unit wider 0.118 % over 2 levels by up to 92.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 cd "$root"
@@ -76,10 +85,10 @@ run_ui_demo() {
     return $st
 }
 
-# ---- the gallery against demo_gl: 4 pages, 2 themes, 2 scales.
+# ---- the gallery against demo_gl: 7 pages, 2 themes, 2 scales.
 gallery_limits="--threshold 0 --max-mean 0.001 --max-diff 1 --max-over 0.001"
 g_ok=1; g_n=0; g_same=0; g_worst=""
-for page in Basic Text Windows Data; do
+for page in Basic Text Windows Data Frames Titles Motion; do
     for theme in dark light; do
         for scale in 1 1.5; do
             n="${page}_${theme}_$scale"
@@ -94,7 +103,7 @@ for page in Basic Text Windows Data; do
 done
 ctl_theme=$("$diff_exe" "$logs/vk_Basic_dark_1.png" "$logs/gl_Basic_light_1.png" $gallery_limits 2>&1) && g_ok=0
 ctl_page=$("$diff_exe" "$logs/vk_Basic_dark_1.png" "$logs/gl_Text_dark_1.png" $gallery_limits 2>&1) && g_ok=0
-if [ $g_ok = 1 ] && [ $g_n = 16 ]; then
+if [ $g_ok = 1 ] && [ $g_n = 28 ]; then
     pass "ui gallery against demo_gl" "$g_n pictures, $g_same identical; the others within max 1, 0.001 %:$g_worst control: another theme $(numbers "$ctl_theme"): FAIL, another page $(numbers "$ctl_page"): FAIL"
 else
     fail "ui gallery against demo_gl" "$logs/vk_*.png against gl_*.png: limits $gallery_limits; control theme: $(numbers "$ctl_theme"), page: $(numbers "$ctl_page")"
@@ -113,10 +122,10 @@ else
     fail "ui scene twice" "$logs/scene_a.log, scene_b.log: $twice; control: $moved"
 fi
 
-# ---- the scene against ui/gl's picture of the same list, at scale 1 and 1.5. Control: GL's with one
-# line moved.
-scene_limits="--threshold 2 --max-mean 0.01 --max-diff 64 --max-over 0.001"
-scene_noise="--threshold 0 --max-mean 0.01 --max-diff 64 --max-over 0.005"
+# ---- the scene against ui/gl's picture of the same list, at scale 1 and 1.5. Controls: GL's with
+# one line moved; ui_demo's with the outlined field text's outline a logical unit wider.
+scene_limits="--threshold 2 --max-mean 0.01 --max-diff 64 --max-over 0.002"
+scene_noise="--threshold 0 --max-mean 0.01 --max-diff 64 --max-over 0.008"
 c_ok=1; c_values=""
 for scale in 1 1.5; do
     [ "$scale" = 1 ] && vk="$logs/scene_a.png" || { vk="$logs/scene_$scale.png"; run_ui_demo "$logs/scene_$scale.log" --page scene --scale "$scale" --shot "$vk" || c_ok=0; }
@@ -128,10 +137,12 @@ done
 "$bin/ui_demo_gl.exe" --variant 1 --shot "$logs/scene_gl_moved.png" > "$logs/scene_gl_moved.log" 2>&1 || c_ok=0
 c_ctl=$("$diff_exe" "$logs/scene_a.png" "$logs/scene_gl_moved.png" $scene_limits 2>&1) && c_ok=0
 c_ctl_noise=$("$diff_exe" "$logs/scene_a.png" "$logs/scene_gl_moved.png" $scene_noise 2>&1) && c_ok=0
+run_ui_demo "$logs/scene_outline.log" --page scene --variant 3 --shot "$logs/scene_outline.png" || c_ok=0
+c_field=$("$diff_exe" "$logs/scene_outline.png" "$logs/scene_gl_1.png" $scene_limits 2>&1) && c_ok=0
 if [ $c_ok = 1 ]; then
-    pass "ui scene against GL" "max 64, at most 0.001 % of pixels over 2 levels and 0.005 % over 0:$c_values control: GL's with one line moved $(numbers "$c_ctl") over 2, $(numbers "$c_ctl_noise" | grep -o '[0-9.]*%$') over 0: FAIL"
+    pass "ui scene against GL" "max 64, at most 0.002 % of pixels over 2 levels and 0.008 % over 0:$c_values control: GL's with one line moved $(numbers "$c_ctl") over 2, $(numbers "$c_ctl_noise" | grep -o '[0-9.]*%$') over 0: FAIL; the outline a unit wider $(numbers "$c_field") over 2: FAIL"
 else
-    fail "ui scene against GL" "$logs/scene_*.png against scene_gl_*.png: limits $scene_limits; control: $(numbers "$c_ctl")"
+    fail "ui scene against GL" "$logs/scene_*.png against scene_gl_*.png: limits $scene_limits; controls: $(numbers "$c_ctl"), outline $(numbers "$c_field")"
 fi
 
 # ---- uploads skipped while a slot holds the revision: the scene's 4th frame writes 0 bytes (each

@@ -2,9 +2,12 @@
 // draw: an image with rounded corners, a rotated image and a quarter-turned one, additive images, a
 // rounded clip cutting a rect, an image and lines, lines with each cap at angles and fractional
 // widths, a magnified image filtered by nearest texel beside one filtered linearly, a tinted
-// translucent image, a rect with a radius and border of its own on each corner and side. A
-// ui::DrawList built directly (no Ui, no text), the same on any backend: ui_demo draws it with the
-// Vulkan renderer, ui_demo/gl with ui/'s OpenGL backend, and the two pictures are compared.
+// translucent image, a rect with a radius and border of its own on each corner and side, and text
+// in a distance-field face: outlined, glowing, with a soft shadow, plain, and one glyph turned
+// (turn_glyphs). A ui::DrawList built directly (no Ui), the same on any backend: ui_demo draws it
+// with the Vulkan renderer, ui_demo/gl with ui/'s OpenGL backend, and the two pictures are compared.
+// The field face is the host's (the same font file on both, added with ui_fonts::add_sdf_face_file
+// and registered on the list); with none the scene has no text.
 //
 // Its first shape is a full-surface opaque rect, so nothing the backend drew before shows.
 // Everything is placed in logical units and converted at `scale` as the core converts (whole
@@ -17,6 +20,17 @@ namespace ui_scene {
     const PICTURE_WIDTH: u32 = 64
     const PICTURE_HEIGHT: u32 = 48
     const CHECKER_SIZE: u32 = 8
+
+    // The field text's colours. TURN_INK and TURN_LINE are the turned glyph's alone: turn_glyphs
+    // finds its instances by them.
+    const FIELD_INK: ui::Color = ui::Color{ r = 250, g = 244, b = 226, a = 255 }
+    const FIELD_LINE: ui::Color = ui::Color{ r = 120, g = 36, b = 18, a = 255 }
+    const FIELD_GLOW: ui::Color = ui::Color{ r = 255, g = 176, b = 48, a = 230 }
+    const FIELD_SHADOW: ui::Color = ui::Color{ r = 0, g = 0, b = 0, a = 190 }
+    const TURN_INK: ui::Color = ui::Color{ r = 200, g = 240, b = 255, a = 255 }
+    const TURN_LINE: ui::Color = ui::Color{ r = 20, g = 60, b = 160, a = 255 }
+    // The turned glyph's angle, counterclockwise (radians).
+    const TURN_ANGLE: f32 = 0.5
 
     // The gallery's picture, as ui/samples/demo_gl makes it: 64 by 48 texels, a diagonal blend
     // from blue to orange under a light frame, with a darker disc in the middle; RGBA, top row first.
@@ -75,9 +89,11 @@ namespace ui_scene {
     }
 
     // The scene on a surface `width` by `height` pixels at `scale`. `smooth` is the picture
-    // filtered linearly, `sharp` the checker filtered by nearest texel. `variant` 0 is the scene;
-    // 1 moves one line's end 6 pixels (a known-bad picture for the checks' controls).
-    fn build_scene { mut list: ui::DrawList, width: i32, height: i32, scale: f32, smooth: ui::Region, sharp: ui::Region, variant: u32 } {
+    // filtered linearly, `sharp` the checker filtered by nearest texel, `field` a distance-field
+    // face registered on `list` (null: no text). `variant` 0 is the scene; 1 moves one line's end 6
+    // pixels and 3 widens the outlined text's outline by a logical unit (known-bad pictures for the
+    // checks' controls).
+    fn build_scene { mut list: ui::DrawList, width: i32, height: i32, scale: f32, smooth: ui::Region, sharp: ui::Region, field: ?ui::Font, variant: u32 } {
         ui::draw::reset{ &list, width, height }
         let s = scale
         let none = ui::Corners{ .. }
@@ -156,6 +172,36 @@ namespace ui_scene {
             let sn = libm::sinf{ x = a }
             ui::draw::add_line{ &list, x0 = cx + c * 30.0 * s, y0 = cy + sn * 30.0 * s, x1 = cx + c * 90.0 * s, y1 = cy + sn * 90.0 * s, width = 3.0 * s,
                 color = rgba{ r = 255, g = @as(u8, 80 + k * 7), b = 120, a = 255 }, cap = caps[k % 3], clip = 0 }
+        }
+
+        // Text in the distance-field face: outlined, glowing, a soft shadow; plain under them; and
+        // one glyph, outlined and shadowed, that the host turns once it is staged (turn_glyphs).
+        // The effects are pixels: logical units times the scale, as emit converts a TextStyle's.
+        let font = field ifnull { return }
+        let size = px{ v = 28.0, scale = s }
+        let outline = if variant == 3 { 3.0 } else { 2.0 }
+        ui::draw::add_text_effect{ &list, font, size, x = px{ v = 380.0, scale = s }, y = px{ v = 402.0, scale = s }, text = "Outlined", color = FIELD_INK, clip = 0,
+            effect = ui::TextEffect{ outline = outline * s, outline_color = FIELD_LINE, .. } }
+        ui::draw::add_text_effect{ &list, font, size, x = px{ v = 540.0, scale = s }, y = px{ v = 402.0, scale = s }, text = "Glowing", color = FIELD_INK, clip = 0,
+            effect = ui::TextEffect{ outline = 1.0 * s, outline_color = FIELD_LINE, glow = 6.0 * s, glow_color = FIELD_GLOW, .. } }
+        ui::draw::add_text_effect{ &list, font, size, x = px{ v = 690.0, scale = s }, y = px{ v = 402.0, scale = s }, text = "Shadowed", color = FIELD_INK, clip = 0,
+            effect = ui::TextEffect{ glow = 3.0 * s, glow_color = FIELD_SHADOW, glow_x = 3.0 * s, glow_y = 3.0 * s, .. } }
+        ui::draw::add_text{ &list, font, size = px{ v = 20.0, scale = s }, x = px{ v = 380.0, scale = s }, y = px{ v = 450.0, scale = s },
+            text = "A plain field line at 20, resampled from one field a glyph", color = FIELD_INK, clip = 0 }
+        ui::draw::add_text_effect{ &list, font, size = px{ v = 48.0, scale = s }, x = px{ v = 880.0, scale = s }, y = px{ v = 400.0, scale = s }, text = "R", color = TURN_INK, clip = 0,
+            effect = ui::TextEffect{ outline = 1.5 * s, outline_color = TURN_LINE, glow = 3.0 * s, glow_color = FIELD_SHADOW, glow_x = 4.0 * s, glow_y = 2.0 * s, .. } }
+    }
+
+    // Turns the scene's turned glyph by TURN_ANGLE about its centre: every glyph instance of
+    // `staged` in its colours (its effect's and its fill's, which share a quad). The list has no
+    // turned text, so the host turns it once staged, as ui/tests/shots/sdf.ctx turns its line.
+    // The same on every frame: a frame whose staging was skipped keeps the turned instances.
+    fn turn_glyphs { mut staged: ui_stage::Staged } {
+        let ink = ui_stage::pack_color{ color = TURN_INK }
+        let line = ui_stage::pack_color{ color = TURN_LINE }
+        for i in 0..@as(usize, staged.glyph_count) {
+            let g = staged.glyphs[i]
+            if g.color == ink or (g.field > 0.0 and g.outline_color == line) { staged.glyphs[i].angle = TURN_ANGLE }
         }
     }
 }

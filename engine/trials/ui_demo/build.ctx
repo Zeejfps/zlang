@@ -18,6 +18,7 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "../../../ui/stage" }
     build::add_sources{ &b, exe, dir = "../../../ui/widgets" }
     build::add_sources{ &b, exe, dir = "../../../ui/fonts" }
+    build::add_sources{ &b, exe, dir = "../../../ui/test" }
     build::add_sources{ &b, exe, dir = "../../../ui/samples/gallery" }
     build::add_sources{ &b, exe, dir = "scene" }
     build::lib_path{ &b, exe, path = "../../third_party/meshoptimizer-0.24/build" }

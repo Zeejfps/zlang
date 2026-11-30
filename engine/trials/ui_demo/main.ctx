@@ -6,16 +6,20 @@
 //       [--scale S] [--size WxH] [--frames N] [--shot FILE] [--font PATH] [--variant N] [--times]
 //       [--no-ui] [--fault ui_no_barrier]
 //
-//   --page TITLE   a gallery page (Basic, Text, Windows, Data; default Basic), or `scene`
+//   --page TITLE   a gallery page (Basic, Text, Windows, Data, Frames, Titles, Motion; default
+//                  Basic), or `scene`
 //   --theme        the gallery's theme (default dark)
 //   --scale S      device pixels a logical unit (default 1)
 //   --size WxH     the surface in logical units (default 1040x720, ui/samples/demo_gl's): the
 //                  renderer's output is WxH times S pixels
 //   --frames N     frames to draw (headless default 2; in a window, until it is closed or Esc)
 //   --shot FILE    the last frame as a PNG (render::save_screenshot)
-//   --font PATH    the gallery's font (default C:/Windows/Fonts/segoeui.ttf, demo_gl's)
+//   --font PATH    the gallery's font (default C:/Windows/Fonts/segoeui.ttf, demo_gl's), added
+//                  twice as demo_gl adds it: a coverage face, and a distance-field face for the
+//                  Titles page and the scene's text
 //   --variant N    the scene's variant: 1, one line moved 6 pixels (a known-bad picture); 2, that
-//                  line moved on odd frames only (every frame's draw list differs from the last)
+//                  line moved on odd frames only (every frame's draw list differs from the last);
+//                  3, the outlined text's outline a logical unit wider (a known-bad picture)
 //   --times        prints the `ui` pass's mean GPU milliseconds over the frames after the first 8
 //   --no-ui        stages the UI but draws the frames without it (Frame.ui null: a control)
 //   --fault NAME   render::Config.fault: ui_no_barrier (the validation layer must report it)
@@ -191,8 +195,8 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut fonts: ui_fonts::Fonts, 
     let mut staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
     let mut tally = Tally{ .. }
     if slice::eq_bytes{ a = opts.page, b = "scene" } {
-        let mut list = try ui::draw::make{ realloc = arena::alloc, &heap, cmds = 1024, text = 64, clips = 16, fonts = 1 }
-        try run_scene{ &io, &sdl, &r, &staged, &list, &tally, opts, smooth, sharp }
+        let code = try run_scene{ &io, &sdl, &fonts, &r, &heap, &staged, &tally, opts, smooth, sharp }
+        if code != 0 { return code }
     } else {
         let code = try run_gallery{ &io, &sdl, &fonts, &r, &heap, &staged, &tally, opts, picture = smooth }
         if code != 0 { return code }
@@ -276,22 +280,47 @@ fn pump_input { mut sdl: sdl::Sdl, mut input: plat::Input, mut pointer: Pointer,
     return false
 }
 
+// The scene's frames. Its text's face is the font file added as a distance-field face, as
+// ui_demo/gl adds it.
 fn run_scene {
-    mut io: Io, mut sdl: sdl::Sdl, mut r: render::Renderer, mut staged: ui_stage::Staged, mut list: ui::DrawList, mut tally: Tally,
+    mut io: Io, mut sdl: sdl::Sdl, mut fonts: ui_fonts::Fonts, mut r: render::Renderer, mut heap: arena::Arena, mut staged: ui_stage::Staged, mut tally: Tally,
     opts: Options, smooth: ui::Region, sharp: ui::Region,
-} -> ! {
+} -> !i32 {
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    defer ui_fonts::close{ &lib }
+    let face = ui_fonts::add_sdf_face_file{ &lib, path = opts.font, index = 0, sdf = ui_fonts::SdfOpts{ .. } } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("ui_demo: {} as a distance-field face: {}\n", opts.font, error) }
+        return 1
+    }
+    let def = ui_fonts::describe_face{ lib, face } ifnull { return ui_fonts::closed }
+    let provider = ui_fonts::get_provider{ lib = &lib }
+    let mut list = try ui::draw::make{ realloc = arena::alloc, &heap, cmds = 1024, text = 256, clips = 16, fonts = 1 }
+    let field = ui::draw::add_font{ &list, font = def }
     let mut input: plat::Input
     let mut pointer = Pointer{ .. }
     while opts.frames < 0 or tally.frames < @as(u32, opts.frames) {
         if not opts.headless and pump_input{ &sdl, &input, &pointer, ui = null } { break }
         let size = render::output_size{ r }
         let variant = if opts.variant == 2 { tally.frames % 2 } else { opts.variant }
-        ui_scene::build_scene{ &list, width = @as(i32, size.width), height = @as(i32, size.height), scale = opts.scale, smooth, sharp, variant }
+        ui_scene::build_scene{ &list, width = @as(i32, size.width), height = @as(i32, size.height), scale = opts.scale, smooth, sharp, field, variant }
         if list.dropped != 0 { tally.unclean = tally.unclean + 1 }
-        ui_stage::stage{ out = &staged, list = &list, provider = null }
+        ui_stage::stage{ out = &staged, list = &list, provider }
+        ui_scene::turn_glyphs{ &staged }
         tally.staged_dropped = tally.staged_dropped + staged.dropped
         try draw_staged{ &r, staged = &staged, &tally, no_ui = opts.no_ui }
     }
+    return check_font_library{ &io, lib }
+}
+
+// 0 when the font library refused nothing; 1, saying so, otherwise.
+fn check_font_library { mut io: Io, lib: ui_fonts::Library } -> i32 {
+    let s = lib.stats
+    let refused = s.missing + s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated
+    if refused != 0 {
+        io::print_fmt{ &io, text = @fmt("ui_demo: the font library refused {} requests\n", refused) }
+        return 1
+    }
+    return 0
 }
 
 fn run_gallery {
@@ -305,12 +334,24 @@ fn run_gallery {
         io::print_fmt{ &io, text = @fmt("ui_demo: no font at {}: {}\n", opts.font, error) }
         return 1
     }
+    // The same file again as a distance-field face, for the Titles page (demo_gl's).
+    let titles = ui_fonts::add_sdf_face_file{ &lib, path = opts.font, index = 0, sdf = ui_fonts::SdfOpts{ .. } } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("ui_demo: {} as a distance-field face: {}\n", opts.font, error) }
+        return 1
+    }
     let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
     let text_font = ui_fonts::make_font{ &lib, ui = &gui, face } ifnull { return ui_fonts::closed }
     let provider = ui_fonts::get_provider{ lib = &lib }
     ui::set_provider{ ui = &gui, provider }
     gui.theme.font = text_font
+    // The Frames page's picture: ui/test/frame.ctx's 12 by 12 frame, sampled nearest (demo_gl's).
+    let frame_texels = try ui_test::make_frame_texels{ realloc = arena::alloc, &heap }
+    let side = ui_test::FRAME_TEXELS
+    let frame_image = try render::create_ui_image{ &r, width = @as(u32, side), height = @as(u32, side), rgba = frame_texels, filter = render::UiFilter::nearest }
+    defer render::free_ui_image{ &r, image = frame_image }
     let mut g = gallery::make_gallery{ picture }
+    g.frames.frame = ui::Region{ image = frame_image, width = side, height = side, .. }
+    g.title_font = ui_fonts::make_font{ &lib, ui = &gui, face = titles }
     g.dark = opts.dark
     g.page = gallery::find_page{ title = opts.page } ifnull {
         io::print_fmt{ &io, text = @fmt("ui_demo: the gallery lists no page {}\n", opts.page) }
@@ -334,11 +375,5 @@ fn run_gallery {
         tally.staged_dropped = tally.staged_dropped + staged.dropped
         try draw_staged{ &r, staged = &staged, &tally, no_ui = opts.no_ui }
     }
-    let s = lib.stats
-    let refused = s.missing + s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated
-    if refused != 0 {
-        io::print_fmt{ &io, text = @fmt("ui_demo: the font library refused {} requests\n", refused) }
-        return 1
-    }
-    return 0
+    return check_font_library{ &io, lib }
 }
