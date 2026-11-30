@@ -23,9 +23,16 @@
   For the same reason an attribute can't hold a `#comptime` call.
 - No extern fn runs while compiling but the C library's math functions (eval.ctx, `libm`). Float
   formatting and parsing are ctxc's own runtime's, so ctxc could call its copies too.
-- `arraylit` (an array literal's elements, for a list) follows `strlit`, `intlit` and `floatlit`
-  when something needs it, a field type of a `#comptime` fn with nothing else new; it isn't
-  designed.
+- A `#comptime` result can't keep a view of an array literal it was given: `keep{ [7, 8] }`
+  returning its `xs` is "can't hold a pointer into const storage". Reading a pointer into the
+  argument's array back as a `Val::view` (as `literal_rest` does for a string's bytes) would
+  allow it; nothing needs it yet.
+- **Not planned: `arraylit`, and results that keep memory they allocated.** A `[]T` field already
+  takes an array literal (§11, Literals, rule 4), so a `#comptime` fn can check or compute from
+  one; a type of its own would add nothing. A table computed from one (sorted, hashed, indexed)
+  is a generator's (§19, `build::gen_file`): it writes the table as a const, which is folded into
+  static data, and it can read data files and every declaration, which `#comptime` can't. Two
+  ways to the same table is one too many.
 - Each `#comptime` call runs in a fresh interpreter, but for the calls of literals that repeat
   one already made (comptime.ctx, `on_literals`): ctxc's own source makes about a thousand calls
   of `utf8::from_literal`. A machine kept per fn, between runs, would save most of what is left.
