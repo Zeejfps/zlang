@@ -269,6 +269,7 @@ namespace rvk {
             mesh{ index } => b.mesh_slots[index].retiring = false,
             texture{ index, image, bytes } => {
                 destroy_image{ vkc = &g, d = &b.dev, im = image }
+                give_texture_slot_range{ &b, index }
                 b.vis.materials.slots[index].retiring = false
                 b.vis.materials.slots[index].bytes = 0
                 _ = bytes
@@ -540,6 +541,11 @@ namespace rvk {
         for s in st.staging { staging = staging + s.size }
         let mut m = render::MemoryStats{
             mesh_bytes, meshes, mesh_capacity = capacity, texture_bytes, textures, materials,
+            texture_pool_bytes = b.vis.materials.pool_bytes, texture_pool_grown = b.vis.materials.chunks_grown,
+            texture_create_ms_max = b.vis.materials.create_ms_max, texture_place_ms_max = b.vis.materials.place_ms_max,
+            texture_view_ms_max = b.vis.materials.view_ms_max,
+            texture_pool_free_bytes = count_texture_pool_free{ m = b.vis.materials },
+            texture_pool_placed_bytes = count_texture_pool_placed{ m = b.vis.materials, count = b.texture_count },
 
             blas_bytes = b.vis.rt.blas_bytes, blas_pool_bytes = b.vis.rt.pool_bytes, tlas_bytes = b.vis.rt.tlas_bytes,
             static_rows = @as(u32, rows), static_groups = groups, static_bytes = rows * SPACE_ELEMENT_BYTES[SPACE_STATIC_ROWS],

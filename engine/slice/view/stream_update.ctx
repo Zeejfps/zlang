@@ -74,19 +74,37 @@ namespace view {
         vs.camera_cy = eye.cy
         vs.eye = eye
         vs.stats.inline_ms = 0.0
+        vs.stats.step_ms = 0.0
+        vs.stats.slow_step = "-"
+        let mut t = t0
         try hold_wanted{ &vs }
+        t = note_step{ &vs, &clock, name = "hold_wanted", since = t }
         try stream::update{ m = &vs.manager, reader = vs.reader }
+        t = note_step{ &vs, &clock, name = "stream_update", since = t }
         try drain_view_events{ &vs, &r }
+        t = note_step{ &vs, &clock, name = "drain_events", since = t }
         try harvest_view_jobs{ &vs, &r, &clock }
+        t = note_step{ &vs, &clock, name = "harvest", since = t }
         try start_view_jobs{ &vs, &r, &clock, land }
+        t = note_step{ &vs, &clock, name = "start_jobs", since = t }
         try harvest_view_jobs{ &vs, &r, &clock }
+        t = note_step{ &vs, &clock, name = "harvest", since = t }
         try free_far_near_cells{ &vs, &r }
+        t = note_step{ &vs, &clock, name = "free_far_near", since = t }
         // Every frame near the budget: a BLAS compacted since gives its bytes back before the next
         // confirm grows past the budget with nothing left to evict (the start's priming, every
         // node held: 269.1 of 268.4 MB at frame 228 when it waited for the eighth frame).
         if vs.frame % 8 == 0 or stream::count_held_bytes{ m = vs.manager } + KEPT_HEADROOM > vs.config.budget { account_view_nodes{ &vs, r } }
+        t = note_step{ &vs, &clock, name = "account_nodes", since = t }
         try update_cell_groups{ &vs, &r, assets, world }
+        t = note_step{ &vs, &clock, name = "cell_groups", since = t }
         try select_view_nodes{ &vs, r, eye, fov_y, height_px }
+        t = note_step{ &vs, &clock, name = "select", since = t }
+        if vs.stats.step_ms > vs.stats.step_ms_most {
+            vs.stats.step_ms_most = vs.stats.step_ms
+            vs.stats.slow_step_most = vs.stats.slow_step
+            vs.stats.step_frame_most = vs.frame
+        }
         if vs.stats.cut_frames > 0 {
             if vs.stats.unready_drawn > 0 and vs.stats.unready_drawn == vs.selection.drawn { vs.stats.cut_holes = vs.stats.cut_holes + 1 }
             if is_view_settled{ vs, r } {
@@ -403,6 +421,17 @@ namespace view {
         let id = try render::upload_material{ &r, material = m }
         vs.nodes[ni].material = id
         return id
+    }
+
+    // The frame's slowest step of update_view_stream (the trace's slow_step column).
+    fn note_step { mut vs: ViewStream, mut clock: Clock, name: []u8, since: u64 } -> u64 {
+        let now = clock::read_monotonic{ &clock }
+        let ms = @as(f64, now - since) / 1000000.0
+        if ms > vs.stats.step_ms {
+            vs.stats.step_ms = ms
+            vs.stats.slow_step = name
+        }
+        return now
     }
 
     // The frame's slowest part of applying jobs (the trace's slow_part column).
@@ -775,6 +804,10 @@ namespace view {
         _ = @fmt(&io, "view: stream: {} frames; peak {} of {} B budget ({} over-budget reports); {} loads, {} evictions; {} jobs (longest {:.1} ms: near cell {:.1}, node {:.1}, scatter {:.1}); update longest {:.2} ms; frames drawing a coarser level for want of one not ready {}, frames with a hole {}\n",
             s.frames, ms.peak, vs.config.budget, s.over_budget, ms.loads, ms.evictions, s.jobs, s.job_ms_most, s.near_ms_most, s.node_ms_most, s.scatter_ms_most,
             s.update_ms_most, s.coarse_frames, s.hole_frames)
+        _ = @fmt(&io, "view: slowest update step {} {:.3} ms (frame {})\n", s.slow_step_most, s.step_ms_most, s.step_frame_most)
+        let tm = s.texture_memory
+        _ = @fmt(&io, "view: textures: pool {} B ({} blocks added after start-up; {} B free + {} B placed), resident {} B; slowest image creation {:.3} ms, memory placement {:.3} ms, view {:.3} ms\n",
+            tm.texture_pool_bytes, tm.texture_pool_grown, tm.texture_pool_free_bytes, tm.texture_pool_placed_bytes, tm.texture_bytes, tm.texture_create_ms_max, tm.texture_place_ms_max, tm.texture_view_ms_max)
         _ = @fmt(&io, "view: cuts {}: settled again within {} frames, {:.1} ms at most; frames with a hole after a cut {}\n", s.cuts, s.cut_frames_most, s.cut_ms_most, s.cut_holes)
     }
 
@@ -791,6 +824,7 @@ namespace view {
 
     fn write_view_trace_line { mut vs: ViewStream, mut r: render::Renderer, tick: u64 } -> ! {
         let m = render::read_memory{ r }
+        vs.stats.texture_memory = m
         let st = render::read_stats{ &r }
         let total = m.mesh_bytes + m.texture_bytes + m.blas_bytes + m.static_bytes
         // The newest finished frame's GPU time and its longest pass (two frames behind).
@@ -800,11 +834,11 @@ namespace view {
         for p in pt.passes[..pt.count] {
             if p.name == "frame" { gpu_frame = p.ms } else if p.ms > top.ms { top = p }
         }
-        try @fmt(&vs.trace, "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{:.3},{:.3},{}={:.3},{:.3},{}={:.2},{},{},{},{}\n",
+        try @fmt(&vs.trace, "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{:.3},{:.3},{}={:.3},{:.3},{}={:.2},{},{},{},{},{}={:.3}\n",
             vs.frame, tick, vs.camera_cx, vs.camera_cy, stream::get_resident{ m = vs.manager }, stream::get_stats{ m = vs.manager }.peak, vs.config.budget,
             m.mesh_bytes, m.texture_bytes, m.blas_bytes, m.static_bytes, total, vs.stats.nodes_drawn, vs.stats.near_drawn, vs.stats.waiting,
             count_jobs{ vs }, vs.stats.groups, st.upload_bytes, vs.stats.update_ms, vs.stats.over_budget, vs.stats.evictions,
-            vs.stats.interval_ms, vs.stats.apply_ms, vs.stats.slow_part, vs.stats.slow_ms, gpu_frame, top.name, top.ms, st.blas_built, st.blas_triangles, st.tlas_instances, st.upload_pending)
+            vs.stats.interval_ms, vs.stats.apply_ms, vs.stats.slow_part, vs.stats.slow_ms, gpu_frame, top.name, top.ms, st.blas_built, st.blas_triangles, st.tlas_instances, st.upload_pending, vs.stats.slow_step, vs.stats.step_ms)
     }
 
     fn write_view_trace { mut fs: Fs, vs: ViewStream, path: []u8 } -> ! {

@@ -118,6 +118,11 @@ namespace view {
         last_ns: u64 = 0,
         slow_part: []u8 = "-",                    // this frame's slowest part of applying jobs, and its ms
         slow_ms: f64 = 0.0,
+        slow_step: []u8 = "-",                    // this frame's slowest step of update_view_stream, and its ms
+        step_ms: f64 = 0.0,
+        slow_step_most: []u8 = "-",               // the run's slowest step, its ms and frame
+        step_ms_most: f64 = 0.0,
+        step_frame_most: u64 = 0,
         nodes_drawn: u32 = 0,
         near_drawn: u32 = 0,
         waiting: u32 = 0,
@@ -140,6 +145,7 @@ namespace view {
         cut_frames_most: u32 = 0,
         cut_ms_most: f64 = 0.0,
         cut_holes: u64 = 0,
+        texture_memory: render::MemoryStats = render::MemoryStats{ .. },   // the newest traced frame's (its texture pool)
     }
 
     struct ViewStream {
@@ -227,7 +233,7 @@ namespace view {
             try list::push{ list = &vs.statics, item = CellStatic{ cell = k, entity = entities[i], inst = s } }
         }
         if config.trace {
-            try @fmt(&vs.trace, "frame,tick,camera_cx,camera_cy,view_resident,view_peak,view_budget,gpu_mesh,gpu_texture,gpu_blas,gpu_static,gpu_total,nodes_drawn,near_drawn,waiting,jobs,groups,upload_bytes,update_ms,over_budget,evictions,interval_ms,apply_ms,slow_part,gpu_frame_ms,gpu_top,blas_built,blas_triangles,tlas_instances,pending_upload\n")
+            try @fmt(&vs.trace, "frame,tick,camera_cx,camera_cy,view_resident,view_peak,view_budget,gpu_mesh,gpu_texture,gpu_blas,gpu_static,gpu_total,nodes_drawn,near_drawn,waiting,jobs,groups,upload_bytes,update_ms,over_budget,evictions,interval_ms,apply_ms,slow_part,gpu_frame_ms,gpu_top,blas_built,blas_triangles,tlas_instances,pending_upload,slow_step\n")
         }
         return vs
     }

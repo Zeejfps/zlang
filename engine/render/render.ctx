@@ -497,6 +497,15 @@ namespace render {
         // Textures' images (their memory requirements) and how many (white texture 0 left out).
         texture_bytes: u64 = 0,
         textures: u32 = 0,
+        // The texture pool's blocks (live images and free space), blocks added after start-up,
+        // and the slowest texture's image creation, memory placement and view creation (ms).
+        texture_pool_bytes: u64 = 0,
+        texture_pool_grown: u32 = 0,
+        texture_pool_free_bytes: u64 = 0,          // its free list's sum: texture_pool_bytes less the placed ranges (live and retiring) when consistent
+        texture_pool_placed_bytes: u64 = 0,
+        texture_create_ms_max: f64 = 0.0,
+        texture_place_ms_max: f64 = 0.0,
+        texture_view_ms_max: f64 = 0.0,
         materials: u32 = 0,                        // live materials, DEFAULT_MATERIAL and the terrain layers' rows included
         // The RT scene: live BLASes, the pool's chunks, the TLAS.
         blas_bytes: u64 = 0,

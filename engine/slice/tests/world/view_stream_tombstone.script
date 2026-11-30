@@ -1,21 +1,21 @@
 // A destroyed static placement stays out of the picture (tests/world/view_stream.sh, tombstones):
-// the house of the art review scene (#9407, cell (-1, -1)) seen, then destroyed by a load, seen at
-// the same pose, then its cell streamed out (the far corner) and in again. The run with
-// `--state view_stream_tombstone.delta` takes `tomb_start` the same way.
+// Redbrook's house D (content/cells/living.rec, #3133, cell (5, 5)) seen, then destroyed by a
+// load, seen at the same pose, then its cell streamed out (the far corner) and in again. The run
+// with `--state view_stream_tombstone.delta` takes `tomb_start` the same way.
 step 30
-teleport -1 -1 80 58 ground
+teleport 5 5 108 84 ground
 look 128 2
 step 2
 shot engine/slice/out/view1/tomb/seen.png
 load engine/slice/tests/world/view_stream_tombstone.delta
-teleport -1 -1 80 58 ground
+teleport 5 5 108 84 ground
 look 128 2
 step 2
 shot engine/slice/out/view1/tomb/destroyed.png
-teleport 6 6 64 64 ground
+teleport -1 -1 64 64 ground
 step 2
 shot engine/slice/out/view1/tomb/far.png
-teleport -1 -1 80 58 ground
+teleport 5 5 108 84 ground
 look 128 2
 step 2
 shot engine/slice/out/view1/tomb/back.png

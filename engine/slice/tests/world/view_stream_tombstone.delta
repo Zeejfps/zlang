@@ -1,4 +1,4 @@
 header { schema = 2 runtime_ids = 0 }
-// Redbrook's house of the art review scene (content/cells/art_review.rec, #9407) destroyed: the
-// view's static groups must leave it out (tests/world/view_stream.sh, tombstones).
-tombstone #9407 {}
+// Redbrook's house D (content/cells/living.rec, #3133) destroyed: the view's static groups must
+// leave it out (tests/world/view_stream.sh, tombstones).
+tombstone #3133 {}

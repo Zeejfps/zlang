@@ -119,7 +119,7 @@ else
     fail "view_stream determinism" "$logs/dump_*.log, dump_*.txt"
 fi
 
-# ---- tombstones: a destroyed static placement (the art review's house, #9407) stays out of the
+# ---- tombstones: a destroyed static placement (Redbrook's house D, #3133) stays out of the
 # picture: destroyed by a load (same pose), after its cell streamed out and in again, and from the
 # start with --state. Control: the house seen before the load (the shots must differ).
 mkdir -p "$out/tomb" "$out/tomb_state"
