@@ -1,0 +1,105 @@
+// The far colour's palette: each terrain material's albedo as the near shading averages it
+// (README.md, far). The near ground is each layer's colour texture times its tint
+// (engine/slice/content/terrain/layers.rec), blended by the index map's material, second material
+// and share, with the steep layer over ground past its slope (terrain.slang's apply_slope_rule).
+// The texture's mean is its smallest level's texel: the texture tool's mip chain ends at 1 x 1,
+// and the game reads the same texel for the layer's mean (view/models.ctx, upload_ktx2), so the
+// far colour and the near shading's average come from one number.
+
+use std::{Fs, arena, fs, math as libm}
+
+namespace palette {
+    error bad_palette{ file: []u8, what: []u8 }
+
+    const MATERIALS: usize = 8
+
+    struct Palette {
+        // Linear albedo by material ID: the colour texture's mean times the layer's tint.
+        color: [8]tiles::Rgb,
+        // A planar layer (not triplanar): the near shading's dry / lush hue applies to it.
+        planar: [8]bool,
+        count: usize,
+        // The slope rule: the first layer with `steep`, its 1 - cos(steep); -1 none.
+        steep_layer: i32,
+        steep: f32,
+        // FNV-1a over layers.rec and every mean texel read: the cache stamp's input.
+        hash: u64,
+    }
+
+    fn decode_channel { v: f32 } -> f32 {
+        let c = @clamp(v, 0.0, 1.0)
+        return if c <= 0.04045 { c / 12.92 } else { libm::powf{ x = (c + 0.055) / 1.055, y = 2.4 } }
+    }
+
+    fn mix_hash { h: u64, bytes: []u8 } -> u64 {
+        let mut x = h
+        for b in bytes { x = (x ^ @as(u64, b)) *% 0x100000001B3 }
+        return x
+    }
+
+    // The layers of `layers` (records `terrain_layer`: material, texture, color, triplanar,
+    // steep) with their colour textures' means read from `textures` (NAME_color.ktx2, BC7).
+    fn read_palette { mut fs: Fs, heap: *mut arena::Arena, layers: []u8, textures: []u8 } -> !Palette {
+        let text = try fs::read_all{ &fs, realloc = arena::alloc, heap, path = layers }
+        let mut set = data::new_record_set{ heap }
+        try data::add_text{ &set, file = layers, text }
+        try data::resolve_names{ &set }
+        let mut p = Palette{
+            color = [tiles::Rgb{ r = 0.0, g = 0.0, b = 0.0 }; 8], planar = [true; 8], count = 0,
+            steep_layer = -1, steep = 0.0, hash = mix_hash{ h = 0xCBF29CE484222325, bytes = text },
+        }
+        let mut seen: [8]bool = [false; 8]
+        for rec in data::all_records{ set } {
+            if rec.kind != "terrain_layer" { continue }
+            let m = try data::get_int{ rec, field = "material" }
+            if m < 0 or m >= @as(i64, MATERIALS) { return bad_palette{ file = layers, what = "a material ID outside 0..7" } }
+            let k = @as(usize, m)
+            let name = try data::get_string{ rec, field = "texture" }
+            let tint = try data::get_vec3{ rec, field = "color" }
+            let mut path: [256]u8
+            let path_len = textures.len + 1 + name.len + 11
+            if path_len > 256 { return bad_palette{ file = layers, what = "a texture path over 256 bytes" } }
+            for b at i in textures { path[i] = b }
+            path[textures.len] = '/'
+            for b at i in name { path[textures.len + 1 + i] = b }
+            for b at i in "_color.ktx2" { path[textures.len + 1 + name.len + i] = b }
+            let file = path[..path_len]
+            let bytes = fs::read_all{ &fs, realloc = arena::alloc, heap, path = file } iferr err{ error } {
+                return bad_palette{ file = layers, what = "a layer's colour texture is missing: build the textures first (texture_tool build)" }
+            }
+            let t = ktx2::parse{ bytes } iferr err{ error } { return bad_palette{ file = layers, what = "a layer's colour texture isn't KTX2" } }
+            if t.format != ktx2::Format::bc7_srgb or t.supercompression != ktx2::Supercompression::none or t.level_count == 0 {
+                return bad_palette{ file = layers, what = "a layer's colour texture isn't uncompressed-chain BC7 sRGB" }
+            }
+            let last = t.levels[t.level_count - 1]
+            if last.length < 16 { return bad_palette{ file = layers, what = "a colour texture's last level is short" } }
+            let mut block: [16]u8
+            for i in 0..16 { block[i] = bytes[last.offset + i] }
+            p.hash = mix_hash{ h = p.hash, bytes = block[..] }
+            let px = bcn::decode_bc7_block{ block }
+            p.color[k] = tiles::Rgb{
+                r = decode_channel{ v = @as(f32, px[0]) / 255.0 } * decode_channel{ v = tint.x },
+                g = decode_channel{ v = @as(f32, px[1]) / 255.0 } * decode_channel{ v = tint.y },
+                b = decode_channel{ v = @as(f32, px[2]) / 255.0 } * decode_channel{ v = tint.z },
+            }
+            p.planar[k] = not try data::get_bool_or{ rec, field = "triplanar", default = false }
+            seen[k] = true
+            p.count = @max(p.count, k + 1)
+        }
+        if p.count == 0 { return bad_palette{ file = layers, what = "no terrain_layer records" } }
+        for k in 0..p.count {
+            if not seen[k] { return bad_palette{ file = layers, what = "a material ID below the highest has no layer" } }
+        }
+        // The steep layer: the first by material ID with a `steep` (render_vk's terrain_steep).
+        for rec in data::all_records{ set } {
+            if rec.kind != "terrain_layer" { continue }
+            let deg = try data::get_f32_or{ rec, field = "steep", default = 0.0 }
+            let m = @as(i32, try data::get_int{ rec, field = "material" })
+            if deg > 0.0 and (p.steep_layer < 0 or m < p.steep_layer) {
+                p.steep_layer = m
+                p.steep = 1.0 - libm::cosf{ x = deg * 3.14159265 / 180.0 }
+            }
+        }
+        return p
+    }
+}

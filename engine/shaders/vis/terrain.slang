@@ -571,10 +571,40 @@ float find_terrain_color_lod(GpuMaterial m, MaterialInputs i) {
     return find_texture_lod(l.color, i.uv_ddx * k, i.uv_ddy * k);
 }
 
+// find_terrain_variation at a far point: the same world-anchored noise, each octave faded to
+// its mean (0.5) where a pixel spans more than a quarter of its wavelength (gone by a half), so
+// the far ground doesn't alias; where the near ring hands over (a pixel 0.1 to 0.3 m) every
+// octave is whole and near and far agree. `p`: world meters from cell (0, 0)'s corner; `foot`:
+// the pixel's footprint in meters (0 for a ray hit: the noise whole, as the near model's hits).
+float3 find_far_variation(float2 p, float planar, float foot) {
+    TerrainCell c;
+    c.cell_size = 128.0;
+    c.cell = int2(floor(p / c.cell_size));
+    float2 local = p - float2(c.cell) * c.cell_size;
+    float3 fade = saturate(2.0 - foot * 4.0 / float3(32.0, 10.667, 5.333));
+    float v1 = lerp(0.5, find_world_noise(c, local, 4, 0x11), fade.x);
+    float v2 = lerp(0.5, find_world_noise(c, local, 12, 0x12), fade.y);
+    float v3 = lerp(0.5, find_world_noise(c, local, 24, 0x13), fade.z);
+    float bright = 1.0 + 0.22 * (v1 - 0.5) + 0.14 * (v2 - 0.5) + 0.12 * (v3 - 0.5);
+    float dry = smoothstep(0.25, 0.75, v1 * 0.6 + v2 * 0.4);
+    float3 hue = lerp(float3(0.92, 1.0, 0.92), float3(1.1, 1.03, 0.82), dry);
+    return bright * lerp(float3(1.0, 1.0, 1.0), hue, planar);
+}
+
+// The camera's world xy from vf.world (modulo 4096 m; the world lies within +-1024 m of the origin).
+float2 find_camera_world_xy() {
+    float2 w = vf.world.xy;
+    return w - float2(w.x >= 2048.0 ? 4096.0 : 0.0, w.y >= 2048.0 ? 4096.0 : 0.0);
+}
+
 // A far terrain tile (render::TerrainCell.far_color; PIPELINE.md, Far terrain): its derived
 // colour over the tile (corner samples: texel k of n at k / (n - 1) of the extent), read clamped,
 // mipmapped and anisotropic (samplers[3]) with the resolve's gradients, or at the hit's level for
 // a ray; lit as terrain with the vertex normal (the mesh's own shape: no normal map that far).
+// The colour is the near shading's average (the terrain tool's bake: each layer's mean texel
+// times its tint, by the index map's weights and the slope rule; alpha the planar layers' share)
+// times the near model's large-scale variation at the same world point, so the two agree where
+// the near ring ends.
 Surface evaluate_terrain_far(GpuMaterial m, MaterialInputs i, Lookup look) {
     uint w;
     uint h;
@@ -589,8 +619,9 @@ Surface evaluate_terrain_far(GpuMaterial m, MaterialInputs i, Lookup look) {
     } else {
         c = textures[NonUniformResourceIndex(m.textures.x)].SampleGrad(samplers[3], uv, i.uv_ddx * k, i.uv_ddy * k);
     }
+    float foot = look.coarse ? 0.0 : max(length(i.position_ddx), length(i.position_ddy));
     Surface s;
-    s.albedo = c.rgb * m.base_color.rgb;
+    s.albedo = c.rgb * m.base_color.rgb * find_far_variation(i.position.xy + find_camera_world_xy(), c.a, foot);
     s.normal = i.normal;
     s.roughness = m.emissive.w;
     s.metallic = 0.0;

@@ -5,19 +5,24 @@
 # that draws is under the validation layer (0 errors, 0 warnings, or the line fails); every check
 # runs its known-bad control, which must fail (PLAN.md, Testing).
 #   bash engine/slice/tests/world/view_stream.sh [--quick]     (--quick: no windowed runs)
-# SLICE_EXE (default engine/slice/out/view1/slice.exe, built by run.sh), SLICE_LOGS (default
-# engine/slice/out/tests): logs in $SLICE_LOGS/view_stream; shots in engine/slice/out/view1/.
+# SLICE_EXE (default engine/slice/out/view_stream/slice.exe, built by run.sh), SLICE_LOGS (default
+# engine/slice/out/tests): logs in $SLICE_LOGS/view_stream; shots beside SLICE_EXE.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 cd "$root"
 export PATH="/g/Dev/msys64/mingw64/bin:$PATH"
 export VK_ADD_LAYER_PATH="$(cygpath -w /g/Dev/msys64/mingw64/bin)"
-out=engine/slice/out/view1
+game="${SLICE_EXE:-engine/slice/out/view_stream/slice.exe}"
+# Shots and tools beside the exe (the agent's own directory, engine/slice/out/<topic>/).
+out="$(dirname "$game")"
 logs="${SLICE_LOGS:-engine/slice/out/tests}/view_stream"
-game="${SLICE_EXE:-$out/slice.exe}"
-tests=engine/slice/tests/world
+src=engine/slice/tests/world
+tests="$logs/scripts"
 quick=0; [ "${1:-}" = "--quick" ] && quick=1
-mkdir -p "$out" "$logs"
+mkdir -p "$out" "$logs" "$tests"
+# The scripts as committed write under engine/slice/out/view1/: copied with their shots moved to $out.
+for f in "$src"/view_stream_*.script; do sed -e "s#engine/slice/out/view1/#$out/#g" "$f" > "$tests/$(basename "$f")"; done
+cp "$src/view_stream_tombstone.delta" "$tests/"
 diff_exe="$out/image_diff.exe"
 rd="$out/render_demo.exe"
 failed=0
@@ -83,16 +88,17 @@ sed -e "s#SHOT#$out/near#" "$logs/nearfar.script" > "$logs/near.script"
 sed -e "s#SHOT#$out/far#" "$logs/nearfar.script" > "$logs/far.script"
 run_game near --headless --no-hud --debug-view albedo --script "$logs/near.script"; ne=$?
 run_game far --headless --no-hud --debug-view albedo --view-near off --script "$logs/far.script"; fe=$?
-nf_ok=1; nf_list=""
+nf_ok=1; nf_list=""; nf_max=20; nf_mean=4
 for f in "$out/near"/*.png "$out/far"/*.png; do "$diff_exe" --shrink 40 "$f" "${f%.png}.s40.png" > /dev/null 2>&1; done
 for f in "$out/near"/*_ground.png; do
     n=$(basename "$f" .png)
-    line=$("$diff_exe" "$out/near/$n.s40.png" "$out/far/$n.s40.png" --max-diff 24 --max-mean 8 2>&1) || nf_ok=0
-    nf_list="$nf_list $(basename "$f" .png): $(echo "$line" | grep -o 'mean [0-9.]*, max [0-9]*')"
+    line=$("$diff_exe" "$out/near/$n.s40.png" "$out/far/$n.s40.png" --max-diff $nf_max --max-mean $nf_mean --max-over 100 2>&1) || nf_ok=0
+    nf_list="$nf_list $(basename "$f" .png): $(echo "$line" | grep -o 'mean [0-9.]*, max [0-9]*' | head -1)"
 done
-swap=$("$diff_exe" "$out/near/waystone_ground.s40.png" "$out/far/crossroads_ground.s40.png" --max-diff 24 --max-mean 8 2>&1); swap_ok=$?
+"$diff_exe" --crop 0 0 1280 720 1 "$out/near_far_waystone.png" "$out/near/waystone_ground.png" "$out/far/waystone_ground.png" > /dev/null 2>&1
+swap=$("$diff_exe" "$out/near/waystone_ground.s40.png" "$out/far/crossroads_ground.s40.png" --max-diff $nf_max --max-mean $nf_mean --max-over 100 2>&1); swap_ok=$?
 if [ $ne = 0 ] && [ $fe = 0 ] && [ $nf_ok = 1 ] && [ $swap_ok != 0 ] && validation_ok "$logs/near.log" && validation_ok "$logs/far.log"; then
-    pass "view_stream near and far" "albedo in 40 px blocks, near vs far colour (limit max 24, mean 8 levels):$nf_list; control: two places' ground $(echo "$swap" | grep -o 'mean [0-9.]*, max [0-9]*'): FAIL; $(validated "$logs/far.log")"
+    pass "view_stream near and far" "albedo in 40 px blocks, near vs far colour (limits max $nf_max, mean $nf_mean levels):$nf_list; side by side (near | far) $out/near_far_waystone.png; control: two places' ground $(echo "$swap" | grep -o 'mean [0-9.]*, max [0-9]*' | head -1): FAIL; $(validated "$logs/far.log")"
 else
     fail "view_stream near and far" "$logs/near.log, far.log;$nf_list"
 fi
@@ -156,8 +162,8 @@ read_frames() { grep -o "frame time median [0-9.]* ms, worst [0-9.]* ms ([0-9.]*
 frames_line=$(read_frames road)
 median=$(echo "$frames_line" | awk '{print $4}'); worst=$(echo "$frames_line" | awk '{print $7}'); over=$(echo "$frames_line" | awk '{print $12}')
 count=$(($(wc -l < "$logs/road_frames.csv") - 1))
-# The limit: no frame over 3x the median (a missed frame at 60 Hz is 2x), at most 0.5 % of frames over 1.5x.
-hitch_ok() { awk -v m="$1" -v w="$2" -v o="$3" -v n="$4" 'BEGIN { exit !(m > 0 && w <= 3 * m && o <= 0.005 * n) }'; }
+# The limit: no frame over 2x the median after the warm-up frames (a missed vblank at the display rate), at most 0.5 % of frames over 1.5x.
+hitch_ok() { awk -v m="$1" -v w="$2" -v o="$3" -v n="$4" 'BEGIN { exit !(m > 0 && w <= 2 * m && o <= 0.005 * n) }'; }
 budget=$(awk -F, 'NR == 2 { print $7 }' "$logs/road_trace.csv")
 peak=$(awk -F, 'NR > 1 && $6 > p { p = $6 } END { print p + 0 }' "$logs/road_trace.csv")
 cp "$logs/road_trace.csv" "$out/road_trace.csv" 2> /dev/null
@@ -171,7 +177,7 @@ blocked=$(read_blocked road)
 leak_ok() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(b <= a * 1.02) }'; }
 if [ $r_exit = 0 ] && validation_ok "$logs/road.log" && [ -n "$median" ] && hitch_ok "$median" "$worst" "$over" "$count" \
     && [ "${peak:-0}" -le "${budget:-0}" ] && leak_ok "$start_total" "$end_total" && [ "${blocked:-99}" -le 2 ]; then
-    pass "view_stream road" "$count frames at 1280x720: median $median ms, worst $worst ms, $over over 1.5x the median (limits: worst 3x, 0.5 % over 1.5x); $(grep -o 'longest parts: .*' "$logs/road.log" | tail -1); view resident peak $peak of $budget B (curve $out/road_trace.csv); GPU total at the outpost $start_total B, back there $end_total B; $(grep -o 'frames drawing a coarser level for want of one not ready [0-9]*, frames with a hole [0-9]*' "$logs/road.log" | tail -1); simulation ticks blocked since the start (waits + catch-ups) $blocked (limit 2; $(grep -o 'stream waits [0-9]* ticks, catch-ups [0-9]* ticks ([^)]*)' "$logs/road.log" | tail -1) with the start's priming); $(validated "$logs/road.log")"
+    pass "view_stream road" "$count frames at 1280x720: median $median ms, worst $worst ms, $over over 1.5x the median (limits: worst 2x, 0.5 % over 1.5x); $(grep -o 'longest parts: .*' "$logs/road.log" | tail -1); view resident peak $peak of $budget B (curve $out/road_trace.csv); GPU total at the outpost $start_total B, back there $end_total B; $(grep -o 'frames drawing a coarser level for want of one not ready [0-9]*, frames with a hole [0-9]*' "$logs/road.log" | tail -1); simulation ticks blocked since the start (waits + catch-ups) $blocked (limit 2; $(grep -o 'stream waits [0-9]* ticks, catch-ups [0-9]* ticks ([^)]*)' "$logs/road.log" | tail -1) with the start's priming); $(validated "$logs/road.log")"
 else
     fail "view_stream road" "$logs/road.log, road_trace.csv; $frames_line; peak $peak of $budget; GPU $start_total -> $end_total"
 fi
@@ -192,9 +198,17 @@ fi
 
 # ---- in motion, windowed: a flight east along the road at 30 m/s (a 1 m teleport every 2 ticks)
 # across the cell border (1, 0) -> (2, 0); at three places the picture as shown (shot_now) against
-# the settled one at the same pose (shot): the pop. Then a camera cut to the far corner: the first
-# frames draw the coarse levels (no hole), and the view settles within the stated frames.
-# Control: node meshes 4x coarser than their errors say (--view-node-stride 16) pop past the limit.
+# the settled one at the same pose (shot), compared in 8 x 8 pixel blocks: what the view draws in
+# motion against what it draws given time (a node or near cell not ready, a coarser level drawn).
+# Why blocks: per pixel the shown frame differs on the near grass by TAA history and the frame's
+# interpolated camera (up to a tick, 0.5 m, behind the tick's pose: the settled shot's), 0.8 to 1.35 %
+# of pixels over 32 levels at x = 90 from run to run with nothing waiting (friction 16).
+# The selection is a pure function of the eye and readiness, so shown and settled frames at one pose
+# draw the same nodes: a selection pop is render_demo's far check (pop worst 0.004 %), not this line.
+# Then a camera cut to the far corner: the first frames draw the coarse levels (no hole), and the
+# view settles within the stated frames. The not-ready case, its own bound: the frame one tick after
+# the cut against the settled one must exceed the limit (the coarse levels drawn for want of ready
+# nodes), and the view trace says what was waiting at the moving shots.
 motion_script() {
     local dir=$1
     echo "step 30"
@@ -214,27 +228,31 @@ motion_script() {
     echo "step 300"
     echo "shot $dir/cut_settled.png"
 }
-mkdir -p "$out/motion" "$out/motion_coarse"
+mkdir -p "$out/motion"
 motion_script "$out/motion" > "$logs/motion.script"
-motion_script "$out/motion_coarse" > "$logs/motion_coarse.script"
-run_game motion --size 1280x720 --no-hud --script "$logs/motion.script"; m1=$?
-run_game motion_coarse --size 1280x720 --no-hud --view-node-stride 16 --script "$logs/motion_coarse.script"; m2=$?
-pop_limit=0.3
-pop_ok=1; pop_list=""; coarse_bad=0; coarse_list=""
+run_game motion --size 1280x720 --no-hud --script "$logs/motion.script" --view-trace "$logs/motion_trace.csv"; m1=$?
+# Limits: no 8 x 8 block over 24 levels; at most 0.5 % of blocks over 12.
+pop_max=24; pop_over=0.5
+block_diff() { "$diff_exe" --shrink 8 "$1" "$logs/a8.png" > /dev/null 2>&1; "$diff_exe" --shrink 8 "$2" "$logs/b8.png" > /dev/null 2>&1
+    "$diff_exe" "$logs/a8.png" "$logs/b8.png" --threshold 12 --max-diff $pop_max --max-mean 255 --max-over $pop_over 2>&1; }
+pop_ok=1; pop_list=""
 for x in 90 128 160; do
-    line=$("$diff_exe" "$out/motion/moving_$x.png" "$out/motion/settled_$x.png" --threshold 32 --max-diff 255 --max-mean 255 --max-over $pop_limit 2>&1) || pop_ok=0
-    pop_list="$pop_list $x: $(echo "$line" | grep -o '[0-9.]*% of pixels over 32')"
-    cl=$("$diff_exe" "$out/motion_coarse/moving_$x.png" "$out/motion_coarse/settled_$x.png" --threshold 32 --max-diff 255 --max-mean 255 --max-over $pop_limit 2>&1) || coarse_bad=$((coarse_bad + 1))
-    coarse_list="$coarse_list $x: $(echo "$cl" | grep -o '[0-9.]*% of pixels over 32')"
+    line=$(block_diff "$out/motion/moving_$x.png" "$out/motion/settled_$x.png") || pop_ok=0
+    pop_list="$pop_list $x: $(echo "$line" | grep -o 'max [0-9]*, [0-9.]*% of pixels over 12')"
+done
+cut=$(block_diff "$out/motion/cut_first.png" "$out/motion/cut_settled.png"); cut_ok=$?
+# What the view waited for at the moving shots (the first trace line of each shot's tick).
+waits=""
+for t in $(grep -o "tick [0-9]*: shot [^ ]*moving_[0-9]*.png (unsettled)" "$logs/motion.log" | grep -o "^tick [0-9]*" | grep -o "[0-9]*"); do
+    waits="$waits $(awk -F, -v t=$t 'NR > 1 && $2 == t { print "near " $14 "/9 waiting " $15; exit }' "$logs/motion_trace.csv"),"
 done
 cut_frames=$(field motion 'settled again within [0-9]* frames' | grep -o "[0-9]*" | head -1)
 cut_holes=$(field motion 'frames with a hole after a cut [0-9]*' | grep -o "[0-9]*$")
 cut_limit=600
-if [ $m1 = 0 ] && [ $m2 = 0 ] && [ $pop_ok = 1 ] && [ $coarse_bad -ge 1 ] && [ "${cut_holes:-1}" = 0 ] && [ "${cut_frames:-99999}" -le $cut_limit ] \
-    && validation_ok "$logs/motion.log" && validation_ok "$logs/motion_coarse.log"; then
-    pass "view_stream in motion" "pop, shown vs settled at the same pose (limit $pop_limit % of pixels over 32 levels):$pop_list; camera cut: $(field motion 'settled again within [0-9]* frames, [0-9.]* ms'), frames with a hole 0 (limit $cut_limit frames); control: stride 16$coarse_list: FAIL; $(validated "$logs/motion.log")"
+if [ $m1 = 0 ] && [ $pop_ok = 1 ] && [ $cut_ok != 0 ] && [ "${cut_holes:-1}" = 0 ] && [ "${cut_frames:-99999}" -le $cut_limit ] && validation_ok "$logs/motion.log"; then
+    pass "view_stream in motion" "shown vs settled at the same pose, 8 px blocks (limits max $pop_max levels, $pop_over % over 12):$pop_list; at the shots$waits; camera cut: $(field motion 'settled again within [0-9]* frames, [0-9.]* ms'), frames with a hole 0 (limit $cut_limit frames); control (not ready): the frame after the cut vs settled $(echo "$cut" | grep -o 'max [0-9]*, [0-9.]*% of pixels over 12'): FAIL; $(validated "$logs/motion.log")"
 else
-    fail "view_stream in motion" "$logs/motion.log, motion_coarse.log; pop$pop_list; coarse$coarse_list; cut ${cut_frames:-?} frames, holes ${cut_holes:-?}"
+    fail "view_stream in motion" "$logs/motion.log; pop$pop_list; cut control $(echo "$cut" | grep -o 'max [0-9]*, [0-9.]*% of pixels over 12'); cut ${cut_frames:-?} frames, holes ${cut_holes:-?}"
 fi
 
 exit $failed

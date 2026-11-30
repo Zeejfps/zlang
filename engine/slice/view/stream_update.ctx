@@ -64,6 +64,11 @@ namespace view {
             vs.stats.cut_frames = 1
             vs.stats.cut_start_ns = t0
         }
+        vs.stats.interval_ms = if vs.stats.last_ns > 0 { @as(f64, t0 - vs.stats.last_ns) / 1000000.0 } else { 0.0 }
+        vs.stats.last_ns = t0
+        vs.stats.apply_ms = 0.0
+        vs.stats.slow_ms = 0.0
+        vs.stats.slow_part = "-"
         vs.frame = vs.frame + 1
         vs.camera_cx = eye.cx
         vs.camera_cy = eye.cy
@@ -76,7 +81,10 @@ namespace view {
         try start_view_jobs{ &vs, &r, &clock, land }
         try harvest_view_jobs{ &vs, &r, &clock }
         try free_far_near_cells{ &vs, &r }
-        if vs.frame % 8 == 0 { account_view_nodes{ &vs, r } }
+        // Every frame near the budget: a BLAS compacted since gives its bytes back before the next
+        // confirm grows past the budget with nothing left to evict (the start's priming, every
+        // node held: 269.1 of 268.4 MB at frame 228 when it waited for the eighth frame).
+        if vs.frame % 8 == 0 or stream::count_held_bytes{ m = vs.manager } + KEPT_HEADROOM > vs.config.budget { account_view_nodes{ &vs, r } }
         try update_cell_groups{ &vs, &r, assets, world }
         try select_view_nodes{ &vs, r, eye, fov_y, height_px }
         if vs.stats.cut_frames > 0 {
@@ -364,7 +372,9 @@ namespace view {
             _ = take_view_job_done{ builder = vs.builder, job }
             let ms = @as(f64, job.ns) / 1000000.0
             vs.stats.job_ms_most = @max(vs.stats.job_ms_most, ms)
-            try apply_view_job{ &vs, &r, job }
+            let ta = clock::read_monotonic{ &clock }
+            try apply_view_job{ &vs, &r, &clock, job }
+            vs.stats.apply_ms = vs.stats.apply_ms + @as(f64, clock::read_monotonic{ &clock } - ta) / 1000000.0
             for a in held.assets[..held.count] { stream::release{ m = &vs.manager, id = a } }
             free_view_job{ heap = vs.heap, job }
             let all = list::items{ list = vs.held_jobs }
@@ -395,7 +405,19 @@ namespace view {
         return id
     }
 
-    fn apply_view_job { mut vs: ViewStream, mut r: render::Renderer, job: *mut ViewJob } -> ! {
+    // The frame's slowest part of applying jobs (the trace's slow_part column).
+    fn note_part { mut vs: ViewStream, mut clock: Clock, name: []u8, since: u64 } -> u64 {
+        let now = clock::read_monotonic{ &clock }
+        let ms = @as(f64, now - since) / 1000000.0
+        if ms > vs.stats.slow_ms {
+            vs.stats.slow_ms = ms
+            vs.stats.slow_part = name
+        }
+        return now
+    }
+
+    fn apply_view_job { mut vs: ViewStream, mut r: render::Renderer, mut clock: Clock, job: *mut ViewJob } -> ! {
+        let mut t = clock::read_monotonic{ &clock }
         let ms = @as(f64, job.ns) / 1000000.0
         if job.kind == JOB_NODE_MESH {
             vs.stats.node_ms_most = @max(vs.stats.node_ms_most, ms)
@@ -403,21 +425,27 @@ namespace view {
             let built = job.built ifnull { return }
             job.built = null
             let material = try find_node_material{ &vs, &r, ni = job.unit }
+            t = note_part{ &vs, &clock, name = "node_material", since = t }
             built.sections[0].material = material
             vs.nodes[job.unit].mesh = try render::queue_built_mesh{ &r, mesh = built }
+            t = note_part{ &vs, &clock, name = "node_queue_mesh", since = t }
             vs.errors[job.unit] = job.error
             vs.nodes[job.unit].error = job.error
             account_node_heights{ &vs, r, ni = job.unit }
+            _ = note_part{ &vs, &clock, name = "node_confirm", since = t }
         } else if job.kind == JOB_NODE_COLOR {
             vs.nodes[job.unit].color_job = false
             if job.failed { return }
             let mut views: [8][]u8
             for k in 0..COLOR_LEVELS { views[k] = job.levels[k] }
             let texture = try render::queue_texture{ &r, texture = render::TextureData{ width = COLOR_SIDE, height = COLOR_SIDE, format = render::TextureFormat::rgba8_srgb, levels = views[..] } }
+            t = note_part{ &vs, &clock, name = "color_queue_texture", since = t }
             vs.nodes[job.unit].texture = texture
             _ = try find_node_material{ &vs, &r, ni = job.unit }
+            t = note_part{ &vs, &clock, name = "color_material", since = t }
             let far = vs.nodes[job.unit].far
             stream::confirm_resident{ m = &vs.manager, id = far, resident_bytes = render::find_texture_bytes{ r, id = texture }, keep_bytes = false }
+            _ = note_part{ &vs, &clock, name = "color_confirm", since = t }
             vs.nodes[job.unit].far_bytes = slice::empty(u8){}
         } else if job.kind == JOB_NEAR {
             vs.stats.near_ms_most = @max(vs.stats.near_ms_most, ms)
@@ -427,10 +455,12 @@ namespace view {
             if not is_near_kept{ vs, ci } { return }
             // Room first: a new near cell over the budget frees the cells kept past the ring.
             if stream::count_held_bytes{ m = vs.manager } + vs.stats.near_bytes_most > vs.config.budget { try free_kept_near_cells{ &vs, &r } }
+            t = note_part{ &vs, &clock, name = "near_free_kept", since = t }
             job.built = null
             let side = terrain::find_index_map_side{}
             let levels: [1][]u8 = [job.index_map]
             let map_tex = try render::queue_texture{ &r, texture = render::TextureData{ width = side, height = side, format = render::TextureFormat::rgba8_linear, levels = levels[..] } }
+            t = note_part{ &vs, &clock, name = "near_queue_texture", since = t }
             let c = vs.cells[ci]
             let m = render::Material{
                 model = render::ShadingModel::terrain,
@@ -440,8 +470,11 @@ namespace view {
             vs.cells[ci].near_material = material
             vs.cells[ci].near_texture = map_tex
             built.sections[0].material = material
+            t = note_part{ &vs, &clock, name = "near_material", since = t }
             vs.cells[ci].near_mesh = try render::queue_built_mesh{ &r, mesh = built }
+            t = note_part{ &vs, &clock, name = "near_queue_mesh", since = t }
             account_node_heights{ &vs, r, ni = find_level0_node{ vs, ci } }
+            _ = note_part{ &vs, &clock, name = "near_confirm", since = t }
         } else {
             vs.stats.scatter_ms_most = @max(vs.stats.scatter_ms_most, ms)
             let ci = job.unit
@@ -538,7 +571,7 @@ namespace view {
             if not c.scatter_done { continue }
             let lod = find_scatter_lod{ d } + (if d == SCATTER_RING { 4 } else { 0 })   // 4 and up: thinned
             groups = groups + 1
-            let key = vs.static_keys[i]
+            let key = vs.static_keys[i] ^ find_cell_models_key{ assets, cx = c.cx, cy = c.cy, lod = lod % 4 }
             if c.group != null and c.group_lod == lod and c.statics_key == key { continue }
             list::clear{ list = &vs.group_items }
             for p in c.scatter {
@@ -555,7 +588,7 @@ namespace view {
                     tint = render::Color{ r = shade, g = shade, b = shade, a = 1.0 }, emissive = dm.lit_emissive, ..
                 } }
             }
-            for s in list::items{ list = vs.statics } { if s.cell == ci and is_static_live{ world, entity = s.entity } { try list::push{ list = &vs.group_items, item = s.inst } } }
+            for s in list::items{ list = vs.statics } { if s.cell == ci and is_static_live{ world, entity = s.entity } { if find_static_instance{ assets, s, lod = lod % 4 } is some{ value = x } { try list::push{ list = &vs.group_items, item = x } } } }
             let items = list::items{ list = vs.group_items }
             if c.group is some{ value = g } {
                 try render::replace_static_group{ &r, group = g, instances = items }
@@ -712,6 +745,7 @@ namespace view {
     fn step_view_stream { mut r: render::Renderer, mut clock: Clock, assets: Assets, world: game::World, land: terrain::Loaded, alpha: f32, look: Look } -> ! {
         let vs = assets.stream ifnull { return }
         let eye = try find_view{ world, alpha = math::clamp{ x = alpha, lo = 0.0, hi = 1.0 }, look }
+        try update_model_stream{ &r, &clock, assets, world, eye = eye.pos, fov_y = FOV_Y, height_px = render::output_size{ r }.height }
         try update_view_stream{ vs, &r, &clock, assets, world, land, eye = eye.pos, fov_y = FOV_Y, height_px = render::output_size{ r }.height }
     }
 
@@ -725,7 +759,7 @@ namespace view {
         let mut n: u32 = 0
         while n < most {
             try step_view_stream{ &r, &clock, assets, world, land, alpha = 1.0, look = Look{ .. } }
-            if is_view_settled{ vs = vs.*, r } and render::is_scene_ready{ r } { return n }
+            if is_view_settled{ vs = vs.*, r } and is_models_settled{ assets, r } and render::is_scene_ready{ r } { return n }
             let frame = try build_frame{ world, assets, land, alpha = 1.0, look = Look{ .. }, size = render::output_size{ r }, scratch }
             try render::draw_frame{ &r, frame }
             arena::reset{ heap = scratch }
@@ -759,10 +793,18 @@ namespace view {
         let m = render::read_memory{ r }
         let st = render::read_stats{ &r }
         let total = m.mesh_bytes + m.texture_bytes + m.blas_bytes + m.static_bytes
-        try @fmt(&vs.trace, "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{}\n",
+        // The newest finished frame's GPU time and its longest pass (two frames behind).
+        let pt = render::read_pass_times{ &r }
+        let mut gpu_frame: f64 = 0.0
+        let mut top = render::PassTime{ name = "-", ms = 0.0 }
+        for p in pt.passes[..pt.count] {
+            if p.name == "frame" { gpu_frame = p.ms } else if p.ms > top.ms { top = p }
+        }
+        try @fmt(&vs.trace, "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{:.3},{:.3},{}={:.3},{:.3},{}={:.2},{},{},{},{}\n",
             vs.frame, tick, vs.camera_cx, vs.camera_cy, stream::get_resident{ m = vs.manager }, stream::get_stats{ m = vs.manager }.peak, vs.config.budget,
             m.mesh_bytes, m.texture_bytes, m.blas_bytes, m.static_bytes, total, vs.stats.nodes_drawn, vs.stats.near_drawn, vs.stats.waiting,
-            count_jobs{ vs }, vs.stats.groups, st.upload_bytes, vs.stats.update_ms, vs.stats.over_budget, vs.stats.evictions)
+            count_jobs{ vs }, vs.stats.groups, st.upload_bytes, vs.stats.update_ms, vs.stats.over_budget, vs.stats.evictions,
+            vs.stats.interval_ms, vs.stats.apply_ms, vs.stats.slow_part, vs.stats.slow_ms, gpu_frame, top.name, top.ms, st.blas_built, st.blas_triangles, st.tlas_instances, st.upload_pending)
     }
 
     fn write_view_trace { mut fs: Fs, vs: ViewStream, path: []u8 } -> ! {

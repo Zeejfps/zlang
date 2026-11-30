@@ -3,14 +3,15 @@
 // content/world/roads.rec carved in, cut into quadtree node tiles (tiles.ctx), scatter rules per
 // cell, the index record file, an overview picture and three close crops.
 //
-// The cache: `stamp.txt` holds the tool's version and a hash of the road records; a run whose
+// The cache: `stamp.txt` holds the tool's version, a hash of the road records and one of the
+// terrain layers with their colour textures' means (the far colour's palette); a run whose
 // stamp matches (and whose index is there) writes nothing. `--force` rebuilds. Bump
 // WORLD_VERSION with every change to the tool's output.
 
 use std::{Clock, Fs, Io, Mem, alloc, arena, clock, fs, heap, utf8}
 
 namespace worldgen {
-    const WORLD_VERSION: u32 = 2
+    const WORLD_VERSION: u32 = 3
     // The heights' stored range in every tile: 5.9 mm steps.
     const MIN_Z: f32 = 0.0
     const MAX_Z: f32 = 384.0
@@ -19,7 +20,7 @@ namespace worldgen {
     const PASS_RADIUS: f32 = 85.0
     const PASS_DEPTH: f32 = 22.0
 
-    struct Options { out: []u8, roads: []u8, force: bool }
+    struct Options { out: []u8, roads: []u8, layers: []u8, textures: []u8, force: bool }
 
     // Creates `path` and each directory above it that is missing.
     fn make_dirs { mut fs: Fs, path: []u8 } -> ! {
@@ -43,11 +44,12 @@ namespace worldgen {
         defer data::release_arena{ &mem, a = &recs }
         let text = try fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path = o.roads }
         let roads_hash = roads::hash_bytes{ bytes = text }
+        let pal = try palette::read_palette{ &fs, heap = &recs, layers = o.layers, textures = o.textures }
         try make_dirs{ &fs, path = o.out }
 
         let mut stamp = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &stamp }
-        try @fmt(&stamp, "terrain_tool world {}\nroads {:016x}\n", WORLD_VERSION, roads_hash)
+        try @fmt(&stamp, "terrain_tool world {}\nroads {:016x}\nlayers {:016x}\n", WORLD_VERSION, roads_hash, pal.hash)
         let mut path = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ b = &path }
         if not o.force {
@@ -131,7 +133,7 @@ namespace worldgen {
         if lo < MIN_Z or hi > MAX_Z { _ = @fmt(&io, "terrain_tool: warning: heights {} .. {} leave the range {} .. {}\n", lo, hi, MIN_Z, MAX_Z) }
         let albedo = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count }
         defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = albedo, count = 0 }
-        tiles::paint_albedo{ f, out = albedo }
+        tiles::paint_albedo{ f, pal, out = albedo }
         let mut srgb_to_linear: [256]f32
         for c in 0..256 { srgb_to_linear[c] = tiles::decode_srgb{ v = @as(f32, c) } }
 

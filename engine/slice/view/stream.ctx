@@ -113,6 +113,11 @@ namespace view {
         inline_ms: f64 = 0.0,                      // this frame's jobs run on the frame thread
         update_ms: f64 = 0.0,                      // this frame's update_view_stream
         update_ms_most: f64 = 0.0,
+        apply_ms: f64 = 0.0,                       // this frame's applying of finished jobs (the renderer's queue calls)
+        interval_ms: f64 = 0.0,                    // wall time since the last frame's update began: the frame time
+        last_ns: u64 = 0,
+        slow_part: []u8 = "-",                    // this frame's slowest part of applying jobs, and its ms
+        slow_ms: f64 = 0.0,
         nodes_drawn: u32 = 0,
         near_drawn: u32 = 0,
         waiting: u32 = 0,
@@ -222,7 +227,7 @@ namespace view {
             try list::push{ list = &vs.statics, item = CellStatic{ cell = k, entity = entities[i], inst = s } }
         }
         if config.trace {
-            try @fmt(&vs.trace, "frame,tick,camera_cx,camera_cy,view_resident,view_peak,view_budget,gpu_mesh,gpu_texture,gpu_blas,gpu_static,gpu_total,nodes_drawn,near_drawn,waiting,jobs,groups,upload_bytes,update_ms,over_budget,evictions\n")
+            try @fmt(&vs.trace, "frame,tick,camera_cx,camera_cy,view_resident,view_peak,view_budget,gpu_mesh,gpu_texture,gpu_blas,gpu_static,gpu_total,nodes_drawn,near_drawn,waiting,jobs,groups,upload_bytes,update_ms,over_budget,evictions,interval_ms,apply_ms,slow_part,gpu_frame_ms,gpu_top,blas_built,blas_triangles,tlas_instances,pending_upload\n")
         }
         return vs
     }

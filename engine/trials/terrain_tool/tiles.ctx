@@ -138,48 +138,40 @@ namespace tiles {
         return @round_saturate(u8, s * 255.0)
     }
 
-    // The material's colour at world (x, y), height h, as the near look paints it (sRGB 0..255):
-    // grass in dry and lush patches 16 m and 5 m across, rock in strata 1.5 m thick.
-    fn color_material { m: u8, x: f32, y: f32, h: f32 } -> Rgb {
-        if m == world::MATERIAL_GRASS {
-            let patch = valley::sample_noise{ seed = 11, x, y, wavelength = 16.0 } * 0.7 + valley::sample_noise{ seed = 12, x, y, wavelength = 5.0 } * 0.3
-            let other = if patch > 0.0 { Rgb{ r = 96.0, g = 100.0, b = 58.0 } } else { Rgb{ r = 48.0, g = 78.0, b = 40.0 } }
-            return mix_rgb{ a = Rgb{ r = 64.0, g = 92.0, b = 46.0 }, b = other, t = math::abs{ x = patch } * 0.8 }
-        }
-        if m == world::MATERIAL_ROCK {
-            let strata = valley::sample_noise{ seed = 15, x = h * 0.67, y = 0.0, wavelength = 1.0 }
-            return mix_rgb{ a = Rgb{ r = 92.0, g = 83.0, b = 72.0 }, b = Rgb{ r = 76.0, g = 76.0, b = 74.0 }, t = strata * 0.5 + 0.5 }
-        }
-        return match m {
-            world::MATERIAL_PATH => Rgb{ r = 94.0, g = 80.0, b = 64.0 },
-            world::MATERIAL_GRAVEL => Rgb{ r = 104.0, g = 98.0, b = 88.0 },
-            world::MATERIAL_FOREST => Rgb{ r = 50.0, g = 64.0, b = 36.0 },
-            else => Rgb{ r = 64.0, g = 92.0, b = 46.0 },
-        }
-    }
-
-    // Each finest sample's albedo, packed sRGB (r | g << 8 | b << 16 | 255 << 24): the first
-    // material and the second by its share; rock over ground past 38 degrees (full by 50), as the
-    // shader covers it, except on path and gravel.
-    fn paint_albedo { f: land::Field, out: []mut u32 } {
+    // Each finest sample's albedo as the near shading averages it (palette.ctx), packed
+    // r | g << 8 | b << 16 (sRGB) | a << 24 (linear: the planar layers' share, which the far
+    // shading's dry / lush hue scales): the first material and the second by its share, as the
+    // index map gives them; then the steep layer over ground past its slope, as terrain.slang's
+    // apply_slope_rule (smoothstep over +-0.05 of its 1 - cos, the slope from the 0.5 m samples
+    // as the near mesh's vertex normal; the shader's 4 m jitter averages out).
+    fn paint_albedo { f: land::Field, pal: palette::Palette, out: []mut u32 } {
         let n = land::SIDE
         for j in 0..n {
             for i in 0..n {
                 let k = j * n + i
-                let x = land::locate{ i }
-                let y = land::locate{ i = j }
-                let h = f.heights[k]
-                let m = f.materials[k]
-                let mut c = color_material{ m, x, y, h }
                 let s = @as(f32, f.share[k]) / 255.0
-                if s > 0.0 { c = mix_rgb{ a = c, b = color_material{ m = f.second[k], x, y, h }, t = s } }
-                if m != world::MATERIAL_PATH and m != world::MATERIAL_GRAVEL {
+                let mut w: [8]f32 = [0.0; 8]
+                w[@min(@as(usize, f.materials[k]), pal.count - 1)] = 1.0 - s
+                let second = @min(@as(usize, f.second[k]), pal.count - 1)
+                w[second] = w[second] + s
+                if pal.steep_layer >= 0 {
                     let g = land::measure_gradient{ heights = f.heights, i, j }
                     let up = 1.0 / libm::sqrtf{ x = 1.0 + g * g }
-                    let steep = valley::smoothstep{ e0 = 0.21, e1 = 0.36, x = 1.0 - up }
-                    if steep > 0.0 { c = mix_rgb{ a = c, b = color_material{ m = world::MATERIAL_ROCK, x, y, h }, t = steep } }
+                    let r = valley::smoothstep{ e0 = pal.steep - 0.05, e1 = pal.steep + 0.05, x = 1.0 - up }
+                    if r > 0.0 {
+                        for m in 0..8 { w[m] = w[m] * (1.0 - r) }
+                        w[@as(usize, pal.steep_layer)] = w[@as(usize, pal.steep_layer)] + r
+                    }
                 }
-                out[k] = @as(u32, @round_saturate(u8, c.r)) | (@as(u32, @round_saturate(u8, c.g)) << 8) | (@as(u32, @round_saturate(u8, c.b)) << 16) | (255 << 24)
+                let mut c = Rgb{ r = 0.0, g = 0.0, b = 0.0 }
+                let mut planar: f32 = 0.0
+                for m in 0..pal.count {
+                    if w[m] <= 0.0 { continue }
+                    c = Rgb{ r = c.r + pal.color[m].r * w[m], g = c.g + pal.color[m].g * w[m], b = c.b + pal.color[m].b * w[m] }
+                    if pal.planar[m] { planar = planar + w[m] }
+                }
+                out[k] = @as(u32, encode_srgb{ v = c.r }) | (@as(u32, encode_srgb{ v = c.g }) << 8) | (@as(u32, encode_srgb{ v = c.b }) << 16)
+                    | (@as(u32, @round_saturate(u8, planar * 255.0)) << 24)
             }
         }
     }
@@ -245,10 +237,12 @@ namespace tiles {
                             blend[(j * n + i) * 2] = f.second[k]
                             blend[(j * n + i) * 2 + 1] = f.share[k]
                             // Far colour: the albedo box-filtered over the sample's footprint
-                            // (stride + 1 samples a side, centred), averaged in linear light.
+                            // (stride + 1 samples a side, centred), averaged in linear light; alpha, the
+                            // planar share, linear too.
                             let mut r: f32 = 0.0
                             let mut g: f32 = 0.0
                             let mut b: f32 = 0.0
+                            let mut a: f32 = 0.0
                             let mut count: f32 = 0.0
                             let fi0 = if gi >= half { gi - half } else { 0 }
                             let fj0 = if gj >= half { gj - half } else { 0 }
@@ -260,13 +254,14 @@ namespace tiles {
                                     r = r + srgb_to_linear[c & 255]
                                     g = g + srgb_to_linear[(c >> 8) & 255]
                                     b = b + srgb_to_linear[(c >> 16) & 255]
+                                    a = a + @as(f32, c >> 24)
                                     count = count + 1.0
                                 }
                             }
                             far[(j * n + i) * 4] = encode_srgb{ v = r / count }
                             far[(j * n + i) * 4 + 1] = encode_srgb{ v = g / count }
                             far[(j * n + i) * 4 + 2] = encode_srgb{ v = b / count }
-                            far[(j * n + i) * 4 + 3] = 255
+                            far[(j * n + i) * 4 + 3] = @round_saturate(u8, a / count)
                         }
                     }
                     // Record names spell a minus `m` (names are identifiers); file names keep it, as

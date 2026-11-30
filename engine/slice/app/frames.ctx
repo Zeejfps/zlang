@@ -16,7 +16,7 @@
 // A frame's step is what the eye sees move between two presented frames: constant-velocity
 // motion at a steady display rate must give the same step every frame.
 
-use std::{Fs, Io, fs, heap, list, math as libm, utf8, io}
+use std::{Fs, Io, fs, heap, list, math as libm, utf8}
 
 namespace app {
     // A segment's frames this far off the mean step or turn count as uneven.
@@ -123,21 +123,21 @@ namespace app {
     fn write_frame_trace { mut fs: Fs, mut ft: FrameTrace, heap: *mut heap::Heap } -> ! {
         let mut out = utf8::builder{ realloc = heap::alloc, heap }
         defer utf8::free{ b = &out }
-        try utf8::push_fmt{ b = &out, text = @fmt("# frame raw_ms paced_ms ticks alpha cam_x cam_y cam_z yaw_deg pitch_deg step_mm turn_deg cpu_ms fixed_sx fixed_sy fixed_ex fixed_ey fixed_ez moving_sx moving_sy moving_x moving_y moving_z") }
-        for i in 0..ft.pass_count { try utf8::push_fmt{ b = &out, text = @fmt(" gpu_{}_ms", ft.pass_names[i]) } }
-        try utf8::push_fmt{ b = &out, text = @fmt("\n") }
+        try @fmt(&out, "# frame raw_ms paced_ms ticks alpha cam_x cam_y cam_z yaw_deg pitch_deg step_mm turn_deg cpu_ms fixed_sx fixed_sy fixed_ex fixed_ey fixed_ez moving_sx moving_sy moving_x moving_y moving_z")
+        for i in 0..ft.pass_count { try @fmt(&out, " gpu_{}_ms", ft.pass_names[i]) }
+        try @fmt(&out, "\n")
         let body = utf8::view{ b = ft.text }.bytes
         let rows = list::items{ list = ft.gpu }
         let mut start: usize = 0
         let mut line: usize = 0
         for ch at i in body {
             if ch == '\n' {
-                try utf8::push_fmt{ b = &out, text = @fmt("{}", body[start..i]) }
+                try @fmt(&out, "{}", body[start..i])
                 for k in 0..ft.pass_count {
                     let ms = if line < rows.len { rows[line].ms[k] } else { -1.0 }
-                    if ms < 0.0 { try utf8::push_fmt{ b = &out, text = @fmt(" -") } } else { try utf8::push_fmt{ b = &out, text = @fmt(" {:.4}", ms) } }
+                    if ms < 0.0 { try @fmt(&out, " -") } else { try @fmt(&out, " {:.4}", ms) }
                 }
-                try utf8::push_fmt{ b = &out, text = @fmt("\n") }
+                try @fmt(&out, "\n")
                 start = i + 1
                 line = line + 1
             }
@@ -172,19 +172,19 @@ namespace app {
             step = measure_gap{ a = shown.cam, b = l.cam }
             turn = measure_turn{ a = l, b = shown }
         }
-        try utf8::push_fmt{ b = &ft.text, text = @fmt("{} {:.4} {:.4} {} {:.4} {:.5} {:.5} {:.5} {:.4} {:.4} {:.4} {:.5} {:.3}",
+        try @fmt(&ft.text, "{} {:.4} {:.4} {} {:.4} {:.5} {:.5} {:.5} {:.4} {:.4} {:.4} {:.5} {:.3}",
             times.frame, times.raw * 1000.0, times.paced * 1000.0, times.ticks, times.alpha,
             shown.cam.x, shown.cam.y, shown.cam.z, math::degrees{ radians = shown.yaw }, math::degrees{ radians = shown.pitch },
-            step * 1000.0, turn * 180.0 / @as(f64, math::PI), times.work * 1000.0) }
+            step * 1000.0, turn * 180.0 / @as(f64, math::PI), times.work * 1000.0)
         if shown.fixed is some{ value = s } {
-            try utf8::push_fmt{ b = &ft.text, text = @fmt(" {:.3} {:.3} {:.4} {:.4} {:.4}", s.sx, s.sy, s.eye.x, s.eye.y, s.eye.z) }
+            try @fmt(&ft.text, " {:.3} {:.3} {:.4} {:.4} {:.4}", s.sx, s.sy, s.eye.x, s.eye.y, s.eye.z)
         } else {
-            try utf8::push_fmt{ b = &ft.text, text = @fmt(" - - - - -") }
+            try @fmt(&ft.text, " - - - - -")
         }
         if shown.moving is some{ value = s } {
-            try utf8::push_fmt{ b = &ft.text, text = @fmt(" {:.3} {:.3} {:.5} {:.5} {:.5}\n", s.sx, s.sy, s.at.x, s.at.y, s.at.z) }
+            try @fmt(&ft.text, " {:.3} {:.3} {:.5} {:.5} {:.5}\n", s.sx, s.sy, s.at.x, s.at.y, s.at.z)
         } else {
-            try utf8::push_fmt{ b = &ft.text, text = @fmt(" - - - - -\n") }
+            try @fmt(&ft.text, " - - - - -\n")
         }
         ft.last = shown
     }
@@ -200,6 +200,8 @@ namespace app {
         steps: list::List(f64, heap::Heap),       // camera displacement per frame (m)
         turns: list::List(f64, heap::Heap),       // view direction change per frame (rad)
         follows: list::List(f64, heap::Heap),     // the tracked moving entity's displacement per frame (m)
+        raws: list::List(f64, heap::Heap),        // each frame's raw wall time (s): the median and the frames over it
+        first_at: u32,                            // the segment's first frame (the frame trace's numbering)
         raw_sum: f64,
         raw_max: f64,
         raw_max_at: u32,
@@ -216,6 +218,7 @@ namespace app {
             steps = list::new(f64){ realloc = heap::alloc, heap },
             turns = list::new(f64){ realloc = heap::alloc, heap },
             follows = list::new(f64){ realloc = heap::alloc, heap },
+            raws = list::new(f64){ realloc = heap::alloc, heap }, first_at = 0,
             raw_sum = 0.0, raw_max = 0.0, raw_max_at = 0, paced_min = 1.0e9, paced_max = 0.0, ticks = [0, 0, 0, 0], last = null, origin,
         }
     }
@@ -225,6 +228,7 @@ namespace app {
         list::clear{ list = &seg.steps }
         list::clear{ list = &seg.turns }
         list::clear{ list = &seg.follows }
+        list::clear{ list = &seg.raws }
         seg.name = name
         seg.origin = origin
         seg.frames = 0
@@ -241,10 +245,13 @@ namespace app {
         list::free{ list = &s.steps }
         list::free{ list = &s.turns }
         list::free{ list = &s.follows }
+        list::free{ list = &s.raws }
     }
 
     fn add_segment_frame { mut s: Segment, times: FrameTimes, shown: Shown } -> ! {
+        if s.frames == 0 { s.first_at = times.frame }
         s.frames = s.frames + 1
+        try list::push{ list = &s.raws, item = times.raw }
         s.raw_sum = s.raw_sum + times.raw
         if times.raw > s.raw_max { s.raw_max = times.raw; s.raw_max_at = times.frame }
         s.paced_min = @min(s.paced_min, times.paced)
@@ -280,21 +287,28 @@ namespace app {
     }
 
     // Prints the segment; false when a MAX is exceeded.
-    fn report_segment { mut io: Io, s: Segment, max_step: ?u32, max_turn: ?u32 } -> bool {
+    fn report_segment { mut io: Io, s: Segment, max_step: ?u32, max_turn: ?u32, heap: *mut heap::Heap } -> bool {
         let step = measure_spread{ xs = list::items{ list = s.steps } }
         let turn = measure_spread{ xs = list::items{ list = s.turns } }
         let follow = measure_spread{ xs = list::items{ list = s.follows } }
         let deg = 180.0 / @as(f64, math::PI)
         let raw_mean = if s.frames > 0 { s.raw_sum / @as(f64, s.frames) } else { 0.0 }
-        io::print_fmt{ &io, text = @fmt("frames {}: {} frames; raw {:.3} ms mean, {:.3} max (frame {}); paced {:.3}..{:.3} ms; ticks per frame 0:{} 1:{} 2:{} 3+:{}\n",
-            s.name, s.frames, raw_mean * 1000.0, s.raw_max * 1000.0, s.raw_max_at, s.paced_min * 1000.0, s.paced_max * 1000.0, s.ticks[0], s.ticks[1], s.ticks[2], s.ticks[3]) }
-        io::print_fmt{ &io, text = @fmt("frames {}: step mm mean {:.4} sd {:.4} min {:.4} max {:.4}, {} of {} off > 15 %\n",
-            s.name, step.mean * 1000.0, step.sd * 1000.0, step.min * 1000.0, step.max * 1000.0, step.off, step.n) }
-        io::print_fmt{ &io, text = @fmt("frames {}: turn deg mean {:.5} sd {:.5} min {:.5} max {:.5}, {} of {} off > 15 %\n",
-            s.name, turn.mean * deg, turn.sd * deg, turn.min * deg, turn.max * deg, turn.off, turn.n) }
+        _ = @fmt(&io, "frames {}: {} frames; raw {:.3} ms mean, {:.3} max (frame {}); paced {:.3}..{:.3} ms; ticks per frame 0:{} 1:{} 2:{} 3+:{}\n",
+            s.name, s.frames, raw_mean * 1000.0, s.raw_max * 1000.0, s.raw_max_at, s.paced_min * 1000.0, s.paced_max * 1000.0, s.ticks[0], s.ticks[1], s.ticks[2], s.ticks[3])
+        _ = @fmt(&io, "frames {}: step mm mean {:.4} sd {:.4} min {:.4} max {:.4}, {} of {} off > 15 %\n",
+            s.name, step.mean * 1000.0, step.sd * 1000.0, step.min * 1000.0, step.max * 1000.0, step.off, step.n)
+        _ = @fmt(&io, "frames {}: turn deg mean {:.5} sd {:.5} min {:.5} max {:.5}, {} of {} off > 15 %\n",
+            s.name, turn.mean * deg, turn.sd * deg, turn.min * deg, turn.max * deg, turn.off, turn.n)
+        // The run's frame-time line (run.ctx), for this segment: median, worst, frames over 1.5x the median.
+        let raws = list::items{ list = s.raws }
+        let median = find_median_time{ times = raws, heap }
+        let mut over: u32 = 0
+        for t in raws { if t > 1.5 * median { over = over + 1 } }
+        _ = @fmt(&io, "frames {}: frame time median {:.3} ms, worst {:.3} ms ({:.2}x the median), {} frames over 1.5x the median; trace frames {}..{}\n",
+            s.name, median * 1000.0, s.raw_max * 1000.0, s.raw_max / @max(median, 0.000001), over, s.first_at, s.first_at + s.frames - 1)
         if follow.n > 0 {
-            io::print_fmt{ &io, text = @fmt("frames {}: tracked mover step mm mean {:.4} sd {:.4} min {:.4} max {:.4}, {} of {} off > 15 %\n",
-                s.name, follow.mean * 1000.0, follow.sd * 1000.0, follow.min * 1000.0, follow.max * 1000.0, follow.off, follow.n) }
+            _ = @fmt(&io, "frames {}: tracked mover step mm mean {:.4} sd {:.4} min {:.4} max {:.4}, {} of {} off > 15 %\n",
+                s.name, follow.mean * 1000.0, follow.sd * 1000.0, follow.min * 1000.0, follow.max * 1000.0, follow.off, follow.n)
         }
         let mut ok = true
         if max_step is some{ value = m } { if step.off > m { ok = false } }
