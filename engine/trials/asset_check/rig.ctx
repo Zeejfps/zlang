@@ -1,0 +1,418 @@
+// asset_check: rig GLBs against engine/slice/assets_src/RIG.md. engine/gltf refuses skins and
+// animations (`no_animation_runtime`), so this reads the GLB's JSON with gltf's strict JSON reader
+// and its accessors with gltf's accessor reader, and engine/gltf stays as it is.
+//
+// Every rig file holds the shared skeleton's joints (names, parents, rest pose equal to the
+// skeleton file's, `humanoid.glb`) in one skin, under an armature node whose extras name the
+// skeleton. A file with meshes is a skinned mesh: at most 4 influences a vertex (one JOINTS_0 /
+// WEIGHTS_0 set), weights summing to 1, none on `root` or a socket. A file with animations is a clip set:
+// standard clip names, keys at 30 per second from 0, loops closed, the clip extras present; a
+// `_locomotion` set has `idle` and `walk`.
+
+use std::{Fs, Io, alloc, arena, fs, math as libm, slice, utf8}
+
+namespace asset_check {
+    struct Joint { name: []u8, parent: []u8 }
+
+    // RIG.md, Skeleton: names and parents, parents first. The tables must change together.
+    const SKELETON_NAME: []u8 = "humanoid"
+    const JOINTS: [27]Joint = [
+        Joint{ name = "root", parent = "" },
+        Joint{ name = "pelvis", parent = "root" },
+        Joint{ name = "spine_01", parent = "pelvis" },
+        Joint{ name = "spine_02", parent = "spine_01" },
+        Joint{ name = "chest", parent = "spine_02" },
+        Joint{ name = "neck", parent = "chest" },
+        Joint{ name = "head", parent = "neck" },
+        Joint{ name = "clavicle_l", parent = "chest" },
+        Joint{ name = "upper_arm_l", parent = "clavicle_l" },
+        Joint{ name = "lower_arm_l", parent = "upper_arm_l" },
+        Joint{ name = "hand_l", parent = "lower_arm_l" },
+        Joint{ name = "clavicle_r", parent = "chest" },
+        Joint{ name = "upper_arm_r", parent = "clavicle_r" },
+        Joint{ name = "lower_arm_r", parent = "upper_arm_r" },
+        Joint{ name = "hand_r", parent = "lower_arm_r" },
+        Joint{ name = "thigh_l", parent = "pelvis" },
+        Joint{ name = "calf_l", parent = "thigh_l" },
+        Joint{ name = "foot_l", parent = "calf_l" },
+        Joint{ name = "toe_l", parent = "foot_l" },
+        Joint{ name = "thigh_r", parent = "pelvis" },
+        Joint{ name = "calf_r", parent = "thigh_r" },
+        Joint{ name = "foot_r", parent = "calf_r" },
+        Joint{ name = "toe_r", parent = "foot_r" },
+        Joint{ name = "socket_hand_r", parent = "hand_r" },
+        Joint{ name = "socket_hand_l", parent = "hand_l" },
+        Joint{ name = "socket_head", parent = "head" },
+        Joint{ name = "socket_back", parent = "chest" },
+    ]
+
+    // RIG.md, Clips: the names a clip may have.
+    const CLIP_NAMES: [18][]u8 = [
+        "idle", "walk", "run", "turn_left", "turn_right", "jump", "fall", "land", "interact", "talk",
+        "wave", "sit_down", "sit", "stand_up", "attack", "hit", "die", "get_up",
+    ]
+    const FPS: f32 = 30.0
+    const MOST_INFLUENCES: u32 = 4
+    const REST_TOLERANCE: f32 = 0.0001
+
+    struct Rest { t: [3]f32, r: [4]f32, s: [3]f32 }
+
+    struct RigFile {
+        path: []u8,
+        doc: json::Doc,
+        reader: gltf::Reader,
+        names: []mut []u8,                         // node names
+        parents: []mut i32,                        // node parent, -1 none
+        joints: []mut u32,                         // the skin's joints, node indices
+        rests: []mut Rest,                         // per node
+    }
+
+    fn make_array { doc: json::Doc, key: []u8, heap: *mut arena::Arena } -> ![]mut u32 {
+        return gltf::index_array(arena::Arena){ realloc = arena::alloc, heap, doc, object = json::ROOT, key, list = "" }
+    }
+
+    fn read_numbers { doc: json::Doc, object: u32, key: []u8, out: []mut f32 } -> bool {
+        let v = json::member{ doc, object, key } ifnull { return false }
+        if doc.nodes[v].kind != json::Kind::array or doc.nodes[v].count != @as(u32, out.len) { return false }
+        let mut e = json::first{ at = v }
+        for i in 0..out.len {
+            out[i] = @as(f32, doc.nodes[e].number)
+            e = json::after{ doc, at = e, in_object = false }
+        }
+        return true
+    }
+
+    fn open_rig { mut fs: Fs, path: []u8, heap: *mut arena::Arena } -> !RigFile {
+        let bytes = try fs::read_all{ &fs, realloc = arena::alloc, heap, path }
+        let chunks = try gltf::split_glb{ bytes }
+        let doc = try json::parse(arena::Arena){ realloc = arena::alloc, heap, text = chunks.json }
+        let accessors = try make_array{ doc, key = "accessors", heap }
+        let buffer_views = try make_array{ doc, key = "bufferViews", heap }
+        let nodes = try make_array{ doc, key = "nodes", heap }
+        let none = slice::empty(u32){}
+        let reader = gltf::Reader{
+            doc, bin = chunks.bin, quantized = false, accessors, buffer_views, meshes = none, materials = none,
+            textures = none, images = none, samplers = none, nodes, lights = none,
+        }
+        let names = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap, count = nodes.len }
+        let parents = try alloc::make(i32, arena::Arena){ realloc = arena::alloc, heap, count = nodes.len }
+        let rests = try alloc::make(Rest, arena::Arena){ realloc = arena::alloc, heap, count = nodes.len }
+        for n at i in nodes {
+            parents[i] = -1
+            names[i] = ""
+            if json::member{ doc, object = n, key = "name" } is some{ value = at } {
+                names[i] = try json::read_string(arena::Arena){ realloc = arena::alloc, heap, doc, at }
+            }
+            let mut rest = Rest{ t = [0.0, 0.0, 0.0], r = [0.0, 0.0, 0.0, 1.0], s = [1.0, 1.0, 1.0] }
+            _ = read_numbers{ doc, object = n, key = "translation", out = rest.t[..] }
+            _ = read_numbers{ doc, object = n, key = "rotation", out = rest.r[..] }
+            _ = read_numbers{ doc, object = n, key = "scale", out = rest.s[..] }
+            rests[i] = rest
+        }
+        for n at i in nodes {
+            let kids = json::member{ doc, object = n, key = "children" } ifnull { continue }
+            let mut e = json::first{ at = kids }
+            for _ in 0..doc.nodes[kids].count {
+                let k = @as(usize, doc.nodes[e].number)
+                if k < parents.len { parents[k] = @as(i32, i) }
+                e = json::after{ doc, at = e, in_object = false }
+            }
+        }
+        let mut joints = slice::empty(u32){}
+        let skins = try make_array{ doc, key = "skins", heap }
+        if skins.len > 0 {
+            let jv = json::member{ doc, object = skins[0], key = "joints" } ifnull { return gltf::malformed{ list = "skins", index = 0, key = "joints", why = "missing" } }
+            joints = try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap, count = @as(usize, doc.nodes[jv].count) }
+            let mut e = json::first{ at = jv }
+            for i in 0..joints.len {
+                let k = doc.nodes[e].number
+                if doc.nodes[e].kind != json::Kind::number or k < 0.0 or k >= @as(f64, nodes.len) {
+                    return gltf::malformed{ list = "skins", index = 0, key = "joints", why = "not a node index" }
+                }
+                joints[i] = @as(u32, k)
+                e = json::after{ doc, at = e, in_object = false }
+            }
+        }
+        return RigFile{ path, doc, reader, names, parents, joints, rests }
+    }
+
+    fn find_node { f: RigFile, name: []u8 } -> ?usize {
+        for j in f.joints {
+            if f.names[j] == name { return @as(usize, j) }
+        }
+        return null
+    }
+
+    fn name_parent { f: RigFile, node: usize } -> []u8 {
+        let p = f.parents[node]
+        if p < 0 { return "" }
+        // A joint's parent outside the skin (the armature node) counts as none.
+        for j in f.joints {
+            if @as(i32, j) == p { return f.names[j] }
+        }
+        return ""
+    }
+
+    fn fail_rig { mut io: Io, mut r: Report, path: []u8, rule: []u8, what: []u8 } {
+        _ = @fmt(&io, "FAIL rig {} {}: {}\n", path, rule, what)
+        r.errors = r.errors + 1
+    }
+
+    fn is_near { a: f32, b: f32 } -> bool { return libm::fabsf{ x = a - b } <= REST_TOLERANCE }
+
+    fn equal_rest { a: Rest, b: Rest } -> bool {
+        for k in 0..3 { if not is_near{ a = a.t[k], b = b.t[k] } or not is_near{ a = a.s[k], b = b.s[k] } { return false } }
+        let mut same = true
+        let mut flipped = true
+        for k in 0..4 {
+            if not is_near{ a = a.r[k], b = b.r[k] } { same = false }
+            if not is_near{ a = a.r[k], b = -b.r[k] } { flipped = false }
+        }
+        return same or flipped
+    }
+
+    // Names, parents and (against the skeleton file) the rest pose; the armature's extras.
+    fn check_joints { mut io: Io, mut r: Report, f: RigFile, skeleton: ?RigFile, heap: *mut arena::Arena } -> !u32 {
+        let before = r.errors
+        if f.joints.len == 0 {
+            fail_rig{ &io, &r, path = f.path, rule = "skeleton", what = "no skin: a rig file holds the skeleton's joints in one skin (RIG.md, Files)" }
+            return 0
+        }
+        for want in JOINTS {
+            let node = find_node{ f, name = want.name } ifnull {
+                let mut t = utf8::builder{ realloc = arena::alloc, heap }
+                try @fmt(&t, "joint `{}` is missing (RIG.md, Skeleton)", want.name)
+                fail_rig{ &io, &r, path = f.path, rule = "skeleton", what = utf8::view{ b = t }.bytes }
+                continue
+            }
+            let got = name_parent{ f, node }
+            if got != want.parent {
+                let mut t = utf8::builder{ realloc = arena::alloc, heap }
+                try @fmt(&t, "joint `{}` has the parent `{}`, RIG.md says `{}`", want.name, got, want.parent)
+                fail_rig{ &io, &r, path = f.path, rule = "skeleton", what = utf8::view{ b = t }.bytes }
+            }
+            if skeleton is some{ value = sk } {
+                if find_node{ f = sk, name = want.name } is some{ value = sn } {
+                    if not equal_rest{ a = f.rests[node], b = sk.rests[sn] } {
+                        let mut t = utf8::builder{ realloc = arena::alloc, heap }
+                        try @fmt(&t, "joint `{}`'s rest pose differs from the skeleton file's (tolerance 0.0001)", want.name)
+                        fail_rig{ &io, &r, path = f.path, rule = "rest_pose", what = utf8::view{ b = t }.bytes }
+                    }
+                }
+            }
+        }
+        for j in f.joints {
+            let mut known = false
+            for want in JOINTS { if want.name == f.names[j] { known = true } }
+            if not known {
+                let mut t = utf8::builder{ realloc = arena::alloc, heap }
+                try @fmt(&t, "joint `{}` is not in RIG.md's skeleton", f.names[j])
+                fail_rig{ &io, &r, path = f.path, rule = "skeleton", what = utf8::view{ b = t }.bytes }
+            }
+        }
+        // The armature: the root joint's parent, with extras { "skeleton": "humanoid" }.
+        let root = find_node{ f, name = "root" }
+        let mut named = false
+        if root is some{ value = rn } {
+            let p = f.parents[rn]
+            if p >= 0 {
+                let node = f.reader.nodes[@as(usize, p)]
+                if json::member{ doc = f.doc, object = node, key = "extras" } is some{ value = ex } {
+                    if json::member{ doc = f.doc, object = ex, key = "skeleton" } is some{ value = sv } {
+                        named = json::string_equals{ doc = f.doc, at = sv, text = SKELETON_NAME }
+                    }
+                }
+            }
+        }
+        if not named {
+            fail_rig{ &io, &r, path = f.path, rule = "skeleton", what = "the root joint's parent (the armature node) lacks extras {\"skeleton\": \"humanoid\"}" }
+        }
+        return r.errors - before
+    }
+
+    struct Skinned { vertices: usize, most: u32, tris: usize }
+
+    fn check_skinning { mut io: Io, mut r: Report, f: RigFile, heap: *mut arena::Arena } -> !Skinned {
+        let doc = f.doc
+        let mut out = Skinned{ vertices = 0, most = 0, tris = 0 }
+        let meshes = try make_array{ doc, key = "meshes", heap }
+        for mesh at mi in meshes {
+            let prims = json::member{ doc, object = mesh, key = "primitives" } ifnull { continue }
+            let mut pe = json::first{ at = prims }
+            for _ in 0..doc.nodes[prims].count {
+                let attrs = json::member{ doc, object = pe, key = "attributes" } ifnull { continue }
+                if json::member{ doc, object = pe, key = "indices" } is some{ value = iv } {
+                    let ia = try gltf::open_accessor{ r = f.reader, index = @as(u32, doc.nodes[iv].number) }
+                    out.tris = out.tris + ia.count / 3
+                }
+                if json::member{ doc, object = attrs, key = "JOINTS_1" } != null or json::member{ doc, object = attrs, key = "WEIGHTS_1" } != null {
+                    fail_rig{ &io, &r, path = f.path, rule = "influences", what = "a second JOINTS/WEIGHTS set: at most 4 influences a vertex (RIG.md, Skinning)" }
+                }
+                let jv = json::member{ doc, object = attrs, key = "JOINTS_0" }
+                let wv = json::member{ doc, object = attrs, key = "WEIGHTS_0" }
+                if jv == null or wv == null {
+                    let mut t = utf8::builder{ realloc = arena::alloc, heap }
+                    try @fmt(&t, "mesh {} has a primitive without JOINTS_0 and WEIGHTS_0: every vertex of a rig's mesh is skinned", mi)
+                    fail_rig{ &io, &r, path = f.path, rule = "influences", what = utf8::view{ b = t }.bytes }
+                    pe = json::after{ doc, at = pe, in_object = false }
+                    continue
+                }
+                let ja = try gltf::open_accessor{ r = f.reader, index = @as(u32, doc.nodes[jv].number) }
+                let wa = try gltf::open_accessor{ r = f.reader, index = @as(u32, doc.nodes[wv].number) }
+                let mut bad_sum: usize = 0
+                let mut on_socket: usize = 0
+                for v in 0..wa.count {
+                    let mut sum: f32 = 0.0
+                    let mut n: u32 = 0
+                    for k in 0..4 {
+                        let w = gltf::component{ a = wa, i = v, k }
+                        if w <= 0.0 { continue }
+                        sum = sum + w
+                        n = n + 1
+                        let j = @as(usize, gltf::component{ a = ja, i = v, k })
+                        if j < f.joints.len {
+                            let name = f.names[f.joints[j]]
+                            if name == "root" or (name.len >= 7 and name[..7] == "socket_") { on_socket = on_socket + 1 }
+                        }
+                    }
+                    out.most = @max(out.most, n)
+                    if libm::fabsf{ x = sum - 1.0 } > 0.001 { bad_sum = bad_sum + 1 }
+                }
+                out.vertices = out.vertices + wa.count
+                if bad_sum > 0 {
+                    let mut t = utf8::builder{ realloc = arena::alloc, heap }
+                    try @fmt(&t, "{} of {} vertices of mesh {} have weights not summing to 1 (tolerance 0.001; RIG.md, Skinning)", bad_sum, wa.count, mi)
+                    fail_rig{ &io, &r, path = f.path, rule = "weights", what = utf8::view{ b = t }.bytes }
+                }
+                if on_socket > 0 {
+                    let mut t = utf8::builder{ realloc = arena::alloc, heap }
+                    try @fmt(&t, "{} weights of mesh {} are on `root` or a socket (they carry no weight; RIG.md, Skinning)", on_socket, mi)
+                    fail_rig{ &io, &r, path = f.path, rule = "weights", what = utf8::view{ b = t }.bytes }
+                }
+                pe = json::after{ doc, at = pe, in_object = false }
+            }
+        }
+        if out.tris > @as(usize, find_budget{ class = Class::character }) {
+            let mut t = utf8::builder{ realloc = arena::alloc, heap }
+            try @fmt(&t, "{} triangles, over the character budget of {}", out.tris, find_budget{ class = Class::character })
+            fail_rig{ &io, &r, path = f.path, rule = "budget", what = utf8::view{ b = t }.bytes }
+        }
+        return out
+    }
+
+    fn is_clip_name { name: []u8 } -> bool {
+        for c in CLIP_NAMES { if c == name { return true } }
+        return false
+    }
+
+    fn check_clips { mut io: Io, mut r: Report, f: RigFile, heap: *mut arena::Arena } -> !u32 {
+        let doc = f.doc
+        let anims = try make_array{ doc, key = "animations", heap }
+        let mut has_idle = false
+        let mut has_walk = false
+        for anim at ai in anims {
+            let mut name: []u8 = ""
+            if json::member{ doc, object = anim, key = "name" } is some{ value = at } {
+                name = try json::read_string(arena::Arena){ realloc = arena::alloc, heap, doc, at }
+            }
+            if name == "idle" { has_idle = true }
+            if name == "walk" { has_walk = true }
+            if not is_clip_name{ name } {
+                let mut t = utf8::builder{ realloc = arena::alloc, heap }
+                try @fmt(&t, "animation {} is named `{}`: not a clip name of RIG.md (Clips)", ai, name)
+                fail_rig{ &io, &r, path = f.path, rule = "clips", what = utf8::view{ b = t }.bytes }
+            }
+            // Extras: loop, speed, stride, events.
+            let ex = json::member{ doc, object = anim, key = "extras" }
+            let mut looped = false
+            let mut extras_ok = ex != null
+            if ex is some{ value = e } {
+                let lv = json::member{ doc, object = e, key = "loop" }
+                let sv = json::member{ doc, object = e, key = "speed" }
+                let tv = json::member{ doc, object = e, key = "stride" }
+                let ev = json::member{ doc, object = e, key = "events" }
+                if lv == null or sv == null or tv == null or ev == null { extras_ok = false }
+                if lv is some{ value = l } { looped = doc.nodes[l].kind == json::Kind::boolean and doc.nodes[l].truth }
+            }
+            if not extras_ok {
+                let mut t = utf8::builder{ realloc = arena::alloc, heap }
+                try @fmt(&t, "clip `{}` lacks extras loop, speed, stride and events (RIG.md, Clip extras)", name)
+                fail_rig{ &io, &r, path = f.path, rule = "clips", what = utf8::view{ b = t }.bytes }
+            }
+            // Samplers: keys from 0 at 1/30 s; a loop's last key equals its first.
+            let samplers = json::member{ doc, object = anim, key = "samplers" } ifnull { continue }
+            let mut se = json::first{ at = samplers }
+            let mut bad_time: usize = 0
+            let mut open_loop: usize = 0
+            for _ in 0..doc.nodes[samplers].count {
+                let iv = json::member{ doc, object = se, key = "input" } ifnull { continue }
+                let ov = json::member{ doc, object = se, key = "output" } ifnull { continue }
+                let ia = try gltf::open_accessor{ r = f.reader, index = @as(u32, doc.nodes[iv].number) }
+                let oa = try gltf::open_accessor{ r = f.reader, index = @as(u32, doc.nodes[ov].number) }
+                for k in 0..ia.count {
+                    let want = @as(f32, k) / FPS
+                    if libm::fabsf{ x = gltf::component{ a = ia, i = k, k = 0 } - want } > 0.0005 { bad_time = bad_time + 1 }
+                }
+                if looped and oa.count >= 2 {
+                    for c in 0..oa.components {
+                        let first = gltf::component{ a = oa, i = 0, k = c }
+                        let last = gltf::component{ a = oa, i = oa.count - 1, k = c }
+                        if libm::fabsf{ x = first - last } > REST_TOLERANCE {
+                            open_loop = open_loop + 1
+                            break
+                        }
+                    }
+                }
+                se = json::after{ doc, at = se, in_object = false }
+            }
+            if bad_time > 0 {
+                let mut t = utf8::builder{ realloc = arena::alloc, heap }
+                try @fmt(&t, "clip `{}`: {} keys off the 30-per-second grid from 0 (RIG.md, Clips)", name, bad_time)
+                fail_rig{ &io, &r, path = f.path, rule = "clips", what = utf8::view{ b = t }.bytes }
+            }
+            if open_loop > 0 {
+                let mut t = utf8::builder{ realloc = arena::alloc, heap }
+                try @fmt(&t, "clip `{}` loops but {} channels end away from where they start (the last key repeats the first)", name, open_loop)
+                fail_rig{ &io, &r, path = f.path, rule = "clips", what = utf8::view{ b = t }.bytes }
+            }
+        }
+        let base = find_base_name{ path = f.path }
+        if ends_with{ s = base, suffix = "_locomotion.glb" } and not (has_idle and has_walk) {
+            fail_rig{ &io, &r, path = f.path, rule = "clips", what = "a locomotion clip set without both `idle` and `walk` (RIG.md, Clips)" }
+        }
+        return @as(u32, anims.len)
+    }
+
+    fn check_rigs { mut io: Io, mut fs: Fs, scratch: *mut arena::Arena, defs: game::Defs, paths: [][]u8, mut r: Report, verbose: bool, skeleton_path: []u8 } -> ! {
+        let mut skeleton: ?RigFile = null
+        if exists{ &fs, path = skeleton_path } {
+            skeleton = open_rig{ &fs, path = skeleton_path, heap = scratch } iferr err{ error } {
+                let mut t = utf8::builder{ realloc = arena::alloc, heap = scratch }
+                try @fmt(&t, "the skeleton file doesn't read: {}", error)
+                fail_rig{ &io, &r, path = skeleton_path, rule = "skeleton", what = utf8::view{ b = t }.bytes }
+                null
+            }
+        } else {
+            fail_rig{ &io, &r, path = skeleton_path, rule = "skeleton", what = "the skeleton file is missing (RIG.md, Files)" }
+        }
+        for path in paths {
+            r.rigs = r.rigs + 1
+            let before = r.errors
+            let f = open_rig{ &fs, path, heap = scratch } iferr err{ error } {
+                let mut t = utf8::builder{ realloc = arena::alloc, heap = scratch }
+                try @fmt(&t, "doesn't read: {}", error)
+                fail_rig{ &io, &r, path, rule = "load", what = utf8::view{ b = t }.bytes }
+                continue
+            }
+            if f.joints.len == 0 and json::member{ doc = f.doc, object = json::ROOT, key = "animations" } == null {
+                fail_rig{ &io, &r, path, rule = "record", what = "no mesh record names this GLB's file name, and it has no skin: give it its records (the asset folder's records.rec, --add)" }
+                continue
+            }
+            _ = try check_joints{ &io, &r, f, skeleton, heap = scratch }
+            let skin = try check_skinning{ &io, &r, f, heap = scratch }
+            let clips = try check_clips{ &io, &r, f, heap = scratch }
+            _ = @fmt(&io, "{} rig {}: {} joints, {} skinned vertices (at most {} influences), {} triangles, {} clips\n",
+                if r.errors == before { "PASS" } else { "FAIL" }, path, f.joints.len, skin.vertices, skin.most, skin.tris, clips)
+        }
+    }
+}

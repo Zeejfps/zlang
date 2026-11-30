@@ -877,10 +877,14 @@ def three_quarter(lo, hi, lens=50.0, direction=(1.0, -0.85, 0.55)):
     d = Vector(direction).normalized()
     return c + d * dist, c
 
-def render(path, cam_loc, target, lens=50.0, res=(900, 900), clip_end=500.0, lights=None):
+def render(path, cam_loc, target, lens=50.0, res=(900, 900), clip_end=500.0, lights=None, ortho=None):
+    """`ortho`: an orthographic camera this many metres across (front, side and top views)."""
     sc = bpy.context.scene
     cd = bpy.data.cameras.new("cam")
     cd.lens = lens
+    if ortho is not None:
+        cd.type = "ORTHO"
+        cd.ortho_scale = ortho
     cd.clip_start = 0.01
     cd.clip_end = clip_end
     cam = bpy.data.objects.new("cam", cd)
@@ -907,6 +911,51 @@ def render(path, cam_loc, target, lens=50.0, res=(900, 900), clip_end=500.0, lig
     for lo in temp:
         bpy.data.objects.remove(lo)
     bpy.data.objects.remove(cam)
+
+# ---- the modeller's views (PIPELINE.md, Asset folders): front, side and top, orthographic, and a
+# 3/4 view beside the player's capsule (1.8 m tall, r 0.35: entities.rec's player), to judge scale.
+
+CAPSULE_HEIGHT = 1.8
+CAPSULE_RADIUS = 0.35
+
+def add_capsule(at):
+    """A grey preview capsule standing on `at` (not part of any model)."""
+    r, h = CAPSULE_RADIUS, CAPSULE_HEIGHT
+    prof = [(0.0, 0.0)] + [(r * math.sin(a * math.pi / 16), r - r * math.cos(a * math.pi / 16)) for a in range(1, 9)]
+    prof += [(r * math.cos(a * math.pi / 16), h - r + r * math.sin(a * math.pi / 16)) for a in range(0, 8)] + [(0.0, h)]
+    bm = lathe(prof, segs=24)
+    xform(bm, at=at)
+    me = bpy.data.meshes.new("preview_capsule")
+    bm.to_mesh(me)
+    bm.free()
+    m = bpy.data.materials.new("preview_capsule")
+    try:
+        m.use_nodes = True
+    except Exception:
+        pass
+    b = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    b.inputs["Base Color"].default_value = (0.55, 0.57, 0.62, 1.0)
+    me.materials.append(m)
+    o = bpy.data.objects.new("preview_capsule", me)
+    bpy.context.scene.collection.objects.link(o)
+    return o
+
+def render_views(prefix, lo, hi):
+    """prefix_front.png (from +X, the model's front), prefix_side.png (from -Y), prefix_top.png,
+    prefix_capsule.png (3/4, the capsule 0.6 m off the model's -Y side)."""
+    c = (lo + hi) / 2
+    e = hi - lo
+    d = max(e.length * 2.0, 10.0)
+    clip = d * 3.0
+    render(prefix + "_front.png", Vector((c.x + d, c.y, c.z)), c, ortho=max(e.y, e.z) * 1.15, clip_end=clip)
+    render(prefix + "_side.png", Vector((c.x, c.y - d, c.z)), c, ortho=max(e.x, e.z) * 1.15, clip_end=clip)
+    render(prefix + "_top.png", Vector((c.x, c.y, c.z + d)), c, ortho=max(e.x, e.y) * 1.15, clip_end=clip)
+    cap = add_capsule((c.x, lo.y - 0.6 - CAPSULE_RADIUS, 0.0))
+    blo = Vector((min(lo.x, c.x - CAPSULE_RADIUS), lo.y - 0.6 - 2 * CAPSULE_RADIUS, min(lo.z, 0.0)))
+    bhi = Vector((max(hi.x, c.x + CAPSULE_RADIUS), hi.y, max(hi.z, CAPSULE_HEIGHT)))
+    cam, tgt = three_quarter(blo, bhi)
+    render(prefix + "_capsule.png", cam, tgt, clip_end=max(100.0, (bhi - blo).length * 6))
+    bpy.data.objects.remove(cap)
 
 def reset_scene():
     for o in list(bpy.data.objects):

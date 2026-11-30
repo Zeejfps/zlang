@@ -1,0 +1,122 @@
+// asset_check: asset classes, budgets and the asset records (PIPELINE.md, Classes and budgets;
+// Asset records).
+//
+// An `asset` record names a mesh record and gives its class, and the rule exceptions and known
+// defects that apply to it:
+//
+//   asset #a001 asset_crate {
+//       mesh = @mesh_crate
+//       class = "prop"
+//       size = (0.82, 0.82, 0.80)                                 // metres: the box it was briefed at
+//       exceptions = [ { rule = "origin", why = "..." } ]           // the rule isn't checked
+//       known = [ { rule = "floating", count = 4, why = "..." } ]   // up to `count` failures pass
+//   }
+
+use std::{alloc, arena, list}
+
+namespace asset_check {
+    error bad_asset{ id: data::Id, name: []u8, file: []u8, line: u32, what: []u8 }
+
+    enum Class: u8 { prop, kit, vehicle, building, character, scatter }
+
+    // The rules, by the names records use.
+    enum Rule: u8 {
+        budget, scale, ground, origin, degenerate, non_manifold, open, floating, sliver, lod,
+        material, texture, collision, collision_fit, record, root,
+    }
+
+    const RULE_NAMES: [16][]u8 = [
+        "budget", "scale", "ground", "origin", "degenerate", "non_manifold", "open", "floating", "sliver", "lod",
+        "material", "texture", "collision", "collision_fit", "record", "root",
+    ]
+
+    const CLASS_NAMES: [6][]u8 = ["prop", "kit", "vehicle", "building", "character", "scatter"]
+
+    // Triangles at LOD0 (PIPELINE.md, Budgets).
+    const BUDGETS: [6]u32 = [4000, 3000, 8000, 30000, 12000, 2500]
+
+    // How far below z = 0 a class's base may reach: a prop's bases sink up to 5 cm into uneven
+    // ground; scatter (rocks, trees) sinks up to 0.5 m so a slope shows no gap under it.
+    const SINK: [6]f32 = [0.05, 0.05, 0.05, 0.05, 0.05, 0.5]
+
+    struct Waiver { rule: Rule, count: u32, why: []u8 }
+
+    struct Asset {
+        id: data::Id,
+        name: []u8,
+        file: []u8,
+        line: u32,
+        mesh: data::Id,
+        class: Class,
+        size: math::Vec3,                      // metres, the size it was briefed at
+        exceptions: []Waiver,                  // count 0
+        known: []Waiver,
+    }
+
+    fn name_rule { rule: Rule } -> []u8 { return RULE_NAMES[@as(usize, rule)] }
+    fn name_class { class: Class } -> []u8 { return CLASS_NAMES[@as(usize, class)] }
+    fn find_budget { class: Class } -> u32 { return BUDGETS[@as(usize, class)] }
+    fn find_sink { class: Class } -> f32 { return SINK[@as(usize, class)] }
+
+    fn find_rule { name: []u8 } -> ?Rule {
+        for n at i in RULE_NAMES {
+            if n == name { return @as(Rule, @as(u8, i)) }
+        }
+        return null
+    }
+
+    fn find_class { name: []u8 } -> ?Class {
+        for n at i in CLASS_NAMES {
+            if n == name { return @as(Class, @as(u8, i)) }
+        }
+        return null
+    }
+
+    fn read_waivers { rec: data::Record, field: []u8, counted: bool, heap: *mut arena::Arena } -> ![]Waiver {
+        let blocks = try game::read_blocks{ rec, field, heap }
+        let out = try alloc::make(Waiver, arena::Arena){ realloc = arena::alloc, heap, count = blocks.len }
+        for b at i in blocks {
+            let rule_name = try data::get_string{ rec = b, field = "rule" }
+            let rule = find_rule{ name = rule_name } ifnull {
+                return bad_asset{ id = rec.id, name = rec.name, file = rec.file, line = b.line, what = "a rule asset_check knows (PIPELINE.md, Checks)" }
+            }
+            let why = try data::get_string{ rec = b, field = "why" }
+            if why.len == 0 { return bad_asset{ id = rec.id, name = rec.name, file = rec.file, line = b.line, what = "`why`: the reason, never empty" } }
+            let mut count: u32 = 0
+            if counted {
+                let c = try data::get_int{ rec = b, field = "count" }
+                if c < 1 { return bad_asset{ id = rec.id, name = rec.name, file = rec.file, line = b.line, what = "`count`: the failures measured, 1 or more" } }
+                count = @as(u32, c)
+            }
+            out[i] = Waiver{ rule, count, why }
+        }
+        return out
+    }
+
+    fn read_assets { set: data::RecordSet, heap: *mut arena::Arena } -> ![]Asset {
+        let mut out = list::new(Asset){ realloc = arena::alloc, heap }
+        for rec in data::all_records{ set } {
+            if rec.kind != "asset" { continue }
+            let class_name = try data::get_string{ rec, field = "class" }
+            let class = find_class{ name = class_name } ifnull {
+                return bad_asset{ id = rec.id, name = rec.name, file = rec.file, line = rec.line, what = "`class`: prop, kit, vehicle, building, character or scatter" }
+            }
+            try list::push{ list = &out, item = Asset{
+                id = rec.id, name = rec.name, file = rec.file, line = rec.line,
+                mesh = try data::get_id{ rec, field = "mesh" },
+                class,
+                size = try data::get_vec3{ rec, field = "size" },
+                exceptions = try read_waivers{ rec, field = "exceptions", counted = false, heap },
+                known = try read_waivers{ rec, field = "known", counted = true, heap },
+            } }
+        }
+        return list::items{ list = out }
+    }
+
+    fn find_asset { assets: []Asset, mesh: data::Id } -> ?Asset {
+        for a in assets {
+            if a.mesh == mesh { return a }
+        }
+        return null
+    }
+}

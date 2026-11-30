@@ -1,0 +1,693 @@
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, math as libm, utf8}
+
+// asset_check: every model the mesh records name, against the asset pipeline's standard
+// (engine/slice/assets_src/PIPELINE.md, Checks), and every rig GLB against RIG.md.
+//
+//   kotor/tools/ctxc run engine/trials/asset_check -- [OPTIONS] [GLB ...]
+//
+//   --content DIR    the content (records under it, models in DIR/models); engine/slice/content
+//   --assets FILE    the asset records; engine/trials/asset_check/assets.rec
+//   --add FILE       more records (a new asset's mesh, collision, material and asset records)
+//   --models DIR     a directory searched for GLBs before DIR/models (repeatable)
+//   --textures DIR   the derived texture cache; engine/slice/out/derived/textures
+//   --rigs DIR       the rig GLBs; DIR/rigs of the content; `--rigs none` skips them
+//   --only NAME      only this mesh record (repeatable); rigs are skipped unless named as GLBs
+//   --verbose        each model's measures, passed or not
+//   GLB              check this file: as the model of the mesh record that names its file name,
+//                    or as a rig file if it has skins or animations
+//
+// Prints a FAIL line per broken rule (record ID and name, its file and line, the GLB, what is
+// wrong), KNOWN and EXCEPT lines for the waivers the asset records give, a PASS or FAIL line per
+// model and rig file, and a summary. Exits 1 on any FAIL.
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
+    let mut h = heap::new{ &mem }
+    let mut recs = try data::reserve_arena{ &mem, size = 512 << 20 }
+    let mut scratch = try data::reserve_arena{ &mem, size = 2048 << 20 }
+    let mut opts = asset_check::Options{
+        content = "engine/slice/content",
+        assets = "engine/trials/asset_check/assets.rec",
+        add = list::new([]u8){ realloc = arena::alloc, heap = &recs },
+        models = list::new([]u8){ realloc = arena::alloc, heap = &recs },
+        textures = "engine/slice/out/derived/textures",
+        rigs = "",
+        only = list::new([]u8){ realloc = arena::alloc, heap = &recs },
+        glbs = list::new([]u8){ realloc = arena::alloc, heap = &recs },
+        verbose = false,
+    }
+    let mut i: usize = 0
+    while i < args.len {
+        let a: []u8 = args[i]
+        let has_value = i + 1 < args.len
+        if a == "--verbose" {
+            opts.verbose = true
+        } else if a == "--content" and has_value {
+            opts.content = args[i + 1]
+            i = i + 1
+        } else if a == "--assets" and has_value {
+            opts.assets = args[i + 1]
+            i = i + 1
+        } else if a == "--add" and has_value {
+            try list::push{ list = &opts.add, item = args[i + 1] }
+            i = i + 1
+        } else if a == "--models" and has_value {
+            try list::push{ list = &opts.models, item = args[i + 1] }
+            i = i + 1
+        } else if a == "--textures" and has_value {
+            opts.textures = args[i + 1]
+            i = i + 1
+        } else if a == "--rigs" and has_value {
+            opts.rigs = args[i + 1]
+            i = i + 1
+        } else if a == "--only" and has_value {
+            try list::push{ list = &opts.only, item = args[i + 1] }
+            i = i + 1
+        } else if asset_check::ends_with{ s = a, suffix = ".glb" } {
+            try list::push{ list = &opts.glbs, item = a }
+        } else {
+            let mut e = io::to_stderr{ &io }
+            _ = @fmt(&e, "asset_check: unknown argument `{}` (see engine/trials/asset_check/main.ctx)\n", a)
+            return 2
+        }
+        i = i + 1
+    }
+    let mut r = asset_check::Report{ .. }
+    asset_check::run{ &io, &fs, &h, &recs, &scratch, opts, &r } iferr err{ error } {
+        let mut e = io::to_stderr{ &io }
+        _ = @fmt(&e, "asset_check: error: {}\n", error)
+        return 1
+    }
+    _ = @fmt(&io, "asset_check: {} models ({} triangles), {} rig files; {} errors, {} known defects, {} exceptions\n",
+        r.models, r.triangles, r.rigs, r.errors, r.known, r.excepted)
+    return if r.errors > 0 { 1 } else { 0 }
+}
+
+namespace asset_check {
+    error no_record_for{ path: []u8 }
+
+    struct Options {
+        content: []u8,
+        assets: []u8,
+        add: list::List([]u8, arena::Arena),
+        models: list::List([]u8, arena::Arena),
+        textures: []u8,
+        rigs: []u8,
+        only: list::List([]u8, arena::Arena),
+        glbs: list::List([]u8, arena::Arena),
+        verbose: bool,
+    }
+
+    struct Report {
+        models: u32 = 0,
+        rigs: u32 = 0,
+        triangles: u64 = 0,
+        errors: u32 = 0,
+        known: u32 = 0,
+        excepted: u32 = 0,
+    }
+
+    // What a FAIL line names: the record, where it is, the file checked.
+    struct Subject { id: data::Id, name: []u8, file: []u8, line: u32, glb: []u8 }
+
+    fn ends_with { s: []u8, suffix: []u8 } -> bool {
+        return s.len >= suffix.len and s[s.len - suffix.len..] == suffix
+    }
+
+    fn find_base_name { path: []u8 } -> []u8 {
+        let mut at: usize = 0
+        for c at i in path {
+            if c == '/' or c == '\\' { at = i + 1 }
+        }
+        return path[at..]
+    }
+
+    fn make_path { a: []u8, b: []u8, heap: *mut arena::Arena } -> ![]u8 {
+        let mut s = utf8::builder{ realloc = arena::alloc, heap }
+        try @fmt(&s, "{}/{}", a, b)
+        let out: []u8 = try list::take{ list = &s.bytes }
+        return out
+    }
+
+    // A file or a directory.
+    fn exists { mut fs: Fs, path: []u8 } -> bool {
+        if fs::size{ &fs, path } is ok { return true }
+        let mut b: [16384]u8
+        let mut a = arena::new{ buf = b[..] }
+        _ = fs::list{ &fs, realloc = arena::alloc, heap = &a, path } iferr { return false }
+        return true
+    }
+
+    fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, recs: *mut arena::Arena, scratch: *mut arena::Arena, opts: Options, mut r: Report } -> ! {
+        let mut set = data::new_record_set{ heap = recs }
+        try data::add_dir{ &fs, &set, dir = opts.content }
+        let assets_text = try fs::read_all{ &fs, realloc = arena::alloc, heap = recs, path = opts.assets }
+        try data::add_text{ &set, file = opts.assets, text = assets_text }
+        for f in list::items{ list = opts.add } {
+            let text = try fs::read_all{ &fs, realloc = arena::alloc, heap = recs, path = f }
+            try data::add_text{ &set, file = f, text }
+        }
+        try data::resolve_names{ &set }
+        let defs = try game::read_defs{ set, heap = recs }
+        let assets = try read_assets{ set, heap = recs }
+
+        let content_models = try make_path{ a = opts.content, b = "models", heap = recs }
+        let mut dirs = list::new([]u8){ realloc = arena::alloc, heap = recs }
+        for d in list::items{ list = opts.models } { try list::push{ list = &dirs, item = d } }
+        try list::push{ list = &dirs, item = content_models }
+
+        // Asset records must name a mesh record with a model.
+        for a in assets {
+            let m = game::find_mesh_def{ defs, id = a.mesh }
+            if m == null or m.model.len == 0 {
+                fail_plain{ &io, &r, s = Subject{ id = a.id, name = a.name, file = a.file, line = a.line, glb = "" },
+                    rule = Rule::record, what = "names no mesh record with a model" }
+            }
+        }
+
+        let glbs = list::items{ list = opts.glbs }
+        let only = list::items{ list = opts.only }
+        let mut named = try alloc::make(bool, arena::Arena){ realloc = arena::alloc, heap = recs, count = glbs.len }
+        for m in list::items{ list = defs.meshes } {
+            if m.model.len == 0 { continue }
+            let mut path: []u8 = ""
+            if glbs.len > 0 {
+                for g at gi in glbs {
+                    if find_base_name{ path = g } == m.model {
+                        path = g
+                        named[gi] = true
+                    }
+                }
+                if path.len == 0 { continue }
+            } else {
+                if only.len > 0 {
+                    let mut wanted = false
+                    for o in only { if o == m.name { wanted = true } }
+                    if not wanted { continue }
+                }
+                for d in list::items{ list = dirs } {
+                    let p = try make_path{ a = d, b = m.model, heap = recs }
+                    if exists{ &fs, path = p } {
+                        path = p
+                        break
+                    }
+                }
+            }
+            let rec = data::find_record{ set, id = m.id } ifnull { continue }
+            let s = Subject{ id = m.id, name = m.name, file = rec.file, line = rec.line, glb = if path.len > 0 { path } else { m.model } }
+            let mark = arena::mark{ heap = scratch.* }
+            try check_model{ &io, &fs, &h, scratch, opts, defs, assets, m, s, &r }
+            arena::restore{ heap = scratch, to = mark }
+        }
+
+        // Rig files: the GLBs given that no record named, or every GLB in the rigs directory.
+        let mut rig_paths = list::new([]u8){ realloc = arena::alloc, heap = recs }
+        if glbs.len > 0 {
+            for g at gi in glbs { if not named[gi] { try list::push{ list = &rig_paths, item = g } } }
+        } else if only.len == 0 and opts.rigs != "none" {
+            let dir = if opts.rigs.len > 0 { opts.rigs } else { try make_path{ a = opts.content, b = "rigs", heap = recs } }
+            if exists{ &fs, path = dir } {
+                let names = try fs::list{ &fs, realloc = arena::alloc, heap = recs, path = dir }
+                for n in names {
+                    if ends_with{ s = n, suffix = ".glb" } { try list::push{ list = &rig_paths, item = try make_path{ a = dir, b = n, heap = recs } } }
+                }
+            }
+        }
+        let rig_list = list::items{ list = rig_paths }
+        if rig_list.len > 0 {
+            let rig_dir = if opts.rigs.len > 0 and opts.rigs != "none" { opts.rigs } else { try make_path{ a = opts.content, b = "rigs", heap = recs } }
+            let skeleton_path = try make_path{ a = rig_dir, b = "humanoid.glb", heap = recs }
+            let mark = arena::mark{ heap = scratch.* }
+            try check_rigs{ &io, &fs, scratch, defs, paths = rig_list, &r, verbose = opts.verbose, skeleton_path }
+            arena::restore{ heap = scratch, to = mark }
+        }
+    }
+
+    // ---- reporting
+
+    fn find_waiver { waivers: []Waiver, rule: Rule } -> ?Waiver {
+        for w in waivers {
+            if w.rule == rule { return w }
+        }
+        return null
+    }
+
+    fn print_subject { mut io: Io, tag: []u8, s: Subject, rule: Rule } {
+        _ = @fmt(&io, "{} #{:x} {} ({}:{}, {}) {}: ", tag, @as(u64, s.id), s.name, s.file, s.line, s.glb, name_rule{ rule })
+    }
+
+    fn fail_plain { mut io: Io, mut r: Report, s: Subject, rule: Rule, what: []u8 } {
+        print_subject{ &io, tag = "FAIL", s, rule }
+        _ = @fmt(&io, "{}\n", what)
+        r.errors = r.errors + 1
+    }
+
+    // A rule that failed `count` times on this model, `what` saying how: a FAIL, or KNOWN within
+    // the asset record's count (FAIL past it).
+    fn report_rule { mut io: Io, mut r: Report, s: Subject, asset: ?Asset, rule: Rule, count: u32, what: []u8 } -> bool {
+        if asset is some{ value = a } {
+            if find_waiver{ waivers = a.known, rule } is some{ value = w } {
+                if count <= w.count {
+                    print_subject{ &io, tag = "KNOWN", s, rule }
+                    _ = @fmt(&io, "{} (known: {} of {} allowed; {})\n", what, count, w.count, w.why)
+                    r.known = r.known + 1
+                    return true
+                }
+                print_subject{ &io, tag = "FAIL", s, rule }
+                _ = @fmt(&io, "{} (more than the {} known: {})\n", what, w.count, w.why)
+                r.errors = r.errors + 1
+                return false
+            }
+        }
+        print_subject{ &io, tag = "FAIL", s, rule }
+        _ = @fmt(&io, "{}\n", what)
+        r.errors = r.errors + 1
+        return false
+    }
+
+    // Whether the asset record excepts the rule (printing the EXCEPT line once).
+    fn is_excepted { mut io: Io, mut r: Report, s: Subject, asset: ?Asset, rule: Rule } -> bool {
+        let a = asset ifnull { return false }
+        let w = find_waiver{ waivers = a.exceptions, rule } ifnull { return false }
+        print_subject{ &io, tag = "EXCEPT", s, rule }
+        _ = @fmt(&io, "{}\n", w.why)
+        r.excepted = r.excepted + 1
+        return true
+    }
+
+    fn make_text { heap: *mut arena::Arena } -> utf8::Builder(arena::Arena) {
+        return utf8::builder{ realloc = arena::alloc, heap }
+    }
+
+    // ---- boxes from record shapes
+
+    // The box around a shape of full extents `size` (a sphere: its diameter in x), turned by
+    // `rot`, centred on `at`.
+    fn bound_shape { shape: game::Shape, size: math::Vec3, at: math::Vec3, rot: math::Quat } -> math::Aabb {
+        let full = if shape == game::Shape::sphere { math::vec3::splat{ s = size.x } } else { size }
+        let half = math::vec3::scale{ v = full, s = 0.5 }
+        let mut b = math::aabb::empty{}
+        for k in 0..8 {
+            let c = math::Vec3{
+                x = if k & 1 == 0 { -half.x } else { half.x },
+                y = if k & 2 == 0 { -half.y } else { half.y },
+                z = if k & 4 == 0 { -half.z } else { half.z },
+            }
+            b = math::aabb::extend{ b, p = math::vec3::add{ a = at, b = math::quat::rotate{ q = rot, v = c } } }
+        }
+        return b
+    }
+
+    fn bound_parts { parts: []game::MeshPart } -> math::Aabb {
+        let mut b = math::aabb::empty{}
+        for p in parts { b = math::aabb::merge{ a = b, b = bound_shape{ shape = p.shape, size = p.size, at = p.at, rot = p.rot } } }
+        return b
+    }
+
+    fn bound_collision { c: game::CollisionDef } -> math::Aabb {
+        let mut b = math::aabb::empty{}
+        for p in c.shapes { b = math::aabb::merge{ a = b, b = bound_shape{ shape = p.shape, size = p.size, at = p.at, rot = p.rot } } }
+        return b
+    }
+
+    fn get_axis { v: math::Vec3, k: usize } -> f32 { return if k == 0 { v.x } else if k == 1 { v.y } else { v.z } }
+
+    // The largest amount by which `inner` pokes out of `outer`, over the six sides, less each
+    // side's tolerance (`abs` metres or `rel` of outer's extent on that axis, the larger): above
+    // 0 is out. `side` gets the worst side (0..5: -x +x -y +y -z +z) and `by` its overhang.
+    struct Overhang { worst: f32, side: usize, by: f32 }
+
+    fn measure_overhang { inner: math::Aabb, outer: math::Aabb, abs: f32, rel: f32 } -> Overhang {
+        let mut o = Overhang{ worst = -3.0e38, side = 0, by = 0.0 }
+        for k in 0..3 {
+            let ext = get_axis{ v = outer.max, k } - get_axis{ v = outer.min, k }
+            let tol = @max(abs, rel * ext)
+            let lo_by = get_axis{ v = outer.min, k } - get_axis{ v = inner.min, k }
+            let hi_by = get_axis{ v = inner.max, k } - get_axis{ v = outer.max, k }
+            if lo_by - tol > o.worst { o = Overhang{ worst = lo_by - tol, side = k * 2, by = lo_by } }
+            if hi_by - tol > o.worst { o = Overhang{ worst = hi_by - tol, side = k * 2 + 1, by = hi_by } }
+        }
+        return o
+    }
+
+    const SIDES: [6][]u8 = ["-x", "+x", "-y", "+y", "-z (below)", "+z (above)"]
+
+    // ---- one model
+
+    // Scale: each axis of the model's size within 5 cm or 10 % of the asset record's `size`.
+    // Collision fit: the collision's box within the model's
+    // (no invisible walls), and for bodies that move, the model's within the collision's; each
+    // side within 5 cm or 10 %.
+    const SCALE_ABS: f32 = 0.05
+    const SCALE_REL: f32 = 0.10
+    const AXES: [3][]u8 = ["x", "y", "z"]
+    const FIT_ABS: f32 = 0.05
+    const FIT_REL: f32 = 0.10
+    // Origin: the footprint's centre within 25 % of its extent of the origin, on x and y.
+    const ORIGIN_REL: f32 = 0.25
+    // Characters stand against the player's 1.8 m capsule.
+    const CHARACTER_LO: f32 = 1.5
+    const CHARACTER_HI: f32 = 2.1
+    // LODs (PIPELINE.md, LODs): LOD1 asks for half the triangles at 1 % of the extent; it must
+    // reach three quarters or fewer. Slivers: at most 5 % of the triangles.
+    // A model under 256 triangles has no LODs: it draws at LOD0 at every distance.
+    const LOD_FROM: u32 = 256
+    const LOD1_TARGET: f32 = 0.5
+    const LOD1_ERROR: f32 = 0.01
+    const LOD1_MOST: f32 = 0.75
+    const LOD2_TARGET: f32 = 0.25
+    const LOD2_ERROR: f32 = 0.03
+    const SLIVER_MOST: f32 = 0.05
+
+    fn check_model {
+        mut io: Io, mut fs: Fs, mut h: heap::Heap, scratch: *mut arena::Arena, opts: Options,
+        defs: game::Defs, assets: []Asset, m: game::MeshDef, s: Subject, mut r: Report,
+    } -> ! {
+        let errors_before = r.errors
+        r.models = r.models + 1
+        let asset = find_asset{ assets, mesh = m.id }
+        if asset == null {
+            fail_plain{ &io, &r, s, rule = Rule::record, what = "no asset record names this mesh (engine/trials/asset_check/assets.rec: its class)" }
+        }
+        let class = if asset is some{ value = a } { a.class } else { Class::prop }
+        let model = gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = s.glb } iferr err{ error } {
+            print_subject{ &io, tag = "FAIL", s, rule = Rule::record }
+            _ = @fmt(&io, "the GLB doesn't load: {}\n", error)
+            r.errors = r.errors + 1
+            return
+        }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+        let soup = try make_soup{ model, heap = scratch }
+        let tris = @as(u32, soup.tris.len)
+        r.triangles = r.triangles + @as(u64, tris)
+        let b = soup.bounds
+        let size = math::vec3::sub{ a = b.max, b = b.min }
+
+        // Root: one root node, named as the file, at the origin (README.md, Node names).
+        let stem = m.model[..m.model.len - 4]
+        let mut roots: u32 = 0
+        let mut root_ok = false
+        let mut root_name: []u8 = ""
+        for part in model.parts {
+            if part.parent != null { continue }
+            roots = roots + 1
+            root_name = part.name
+            let o = math::mat4::get_translation{ m = part.transform }
+            root_ok = root_name == stem and math::vec3::length{ v = o } < 0.001
+        }
+        if (roots != 1 or not root_ok) and not is_excepted{ &io, &r, s, asset, rule = Rule::root } {
+            let mut t = make_text{ heap = scratch }
+            try @fmt(&t, "{} root nodes, the first `{}`: one root, named `{}` (the file's name), at the origin", roots, root_name, stem)
+            _ = report_rule{ &io, &r, s, asset, rule = Rule::root, count = 1, what = utf8::view{ b = t }.bytes }
+        }
+
+        // Budget
+        let budget = find_budget{ class }
+        if tris > budget and not is_excepted{ &io, &r, s, asset, rule = Rule::budget } {
+            let mut t = make_text{ heap = scratch }
+            try @fmt(&t, "{} triangles, over the {} budget of {} (PIPELINE.md, Budgets)", tris, name_class{ class }, budget)
+            _ = report_rule{ &io, &r, s, asset, rule = Rule::budget, count = 1, what = utf8::view{ b = t }.bytes }
+        }
+
+        // Scale: the model's size against the asset record's `size` (the size it was briefed at).
+        if asset is some{ value = a } {
+            let want = a.size
+            let mut worst_axis: usize = 3
+            let mut worst_by: f32 = 0.0
+            for k in 0..3 {
+                let got = get_axis{ v = size, k }
+                let w = get_axis{ v = want, k }
+                let tol = @max(SCALE_ABS, SCALE_REL * w)
+                let by = libm::fabsf{ x = got - w } - tol
+                if by > worst_by {
+                    worst_axis = k
+                    worst_by = by
+                }
+            }
+            if worst_axis < 3 and not is_excepted{ &io, &r, s, asset, rule = Rule::scale } {
+                let mut t = make_text{ heap = scratch }
+                try @fmt(&t, "the model is {:.3} x {:.3} x {:.3} m, its asset record #{:x} says {:.3} x {:.3} x {:.3} m: {} is off by {:.0} % (tolerance 5 cm or 10 %; a wrong export scale?)",
+                    size.x, size.y, size.z, @as(u64, a.id), want.x, want.y, want.z, AXES[worst_axis],
+                    100.0 * libm::fabsf{ x = get_axis{ v = size, k = worst_axis } - get_axis{ v = want, k = worst_axis } } / @max(get_axis{ v = want, k = worst_axis }, 0.001))
+                _ = report_rule{ &io, &r, s, asset, rule = Rule::scale, count = 1, what = utf8::view{ b = t }.bytes }
+            }
+        }
+        if class == Class::character and (size.z < CHARACTER_LO or size.z > CHARACTER_HI) and not is_excepted{ &io, &r, s, asset, rule = Rule::scale } {
+            let mut t = make_text{ heap = scratch }
+            try @fmt(&t, "a character {:.3} m tall: outside 1.5 to 2.1 m (the player's capsule is 1.8 m)", size.z)
+            _ = report_rule{ &io, &r, s, asset, rule = Rule::scale, count = 1, what = utf8::view{ b = t }.bytes }
+        }
+
+        // Ground: the lowest point at z = 0 (sinking at most the class's allowance).
+        let sink = find_sink{ class }
+        if (b.min.z > TOUCH or b.min.z < -sink) and not is_excepted{ &io, &r, s, asset, rule = Rule::ground } {
+            let mut t = make_text{ heap = scratch }
+            if b.min.z > TOUCH {
+                try @fmt(&t, "the lowest point is {:.3} m above z = 0: the model floats (origin at the base, PIPELINE.md, Pivots)", b.min.z)
+            } else {
+                try @fmt(&t, "the lowest point is {:.3} m below z = 0, past the {} class's {:.2} m", -b.min.z, name_class{ class }, sink)
+            }
+            _ = report_rule{ &io, &r, s, asset, rule = Rule::ground, count = 1, what = utf8::view{ b = t }.bytes }
+        }
+
+        // Origin: the footprint's centre near x = y = 0.
+        let cx = (b.min.x + b.max.x) * 0.5
+        let cy = (b.min.y + b.max.y) * 0.5
+        if (libm::fabsf{ x = cx } > ORIGIN_REL * size.x or libm::fabsf{ x = cy } > ORIGIN_REL * size.y) and not is_excepted{ &io, &r, s, asset, rule = Rule::origin } {
+            let mut t = make_text{ heap = scratch }
+            try @fmt(&t, "the footprint's centre is at ({:.3}, {:.3}) m, more than 25 % of its extent ({:.3} x {:.3} m) from the origin", cx, cy, size.x, size.y)
+            _ = report_rule{ &io, &r, s, asset, rule = Rule::origin, count = 1, what = utf8::view{ b = t }.bytes }
+        }
+
+        // Degenerate and sliver triangles.
+        let mut degenerate: u32 = 0
+        let mut first_degenerate = math::vec3::zero{}
+        let mut slivers: u32 = 0
+        for t in 0..soup.tris.len {
+            if is_degenerate{ s = soup, t } {
+                if degenerate == 0 { first_degenerate = corner{ s = soup, t, k = 0 } }
+                degenerate = degenerate + 1
+            } else if is_sliver{ s = soup, t } {
+                slivers = slivers + 1
+            }
+        }
+        if degenerate > 0 and not is_excepted{ &io, &r, s, asset, rule = Rule::degenerate } {
+            let mut t = make_text{ heap = scratch }
+            try @fmt(&t, "{} triangles with no area (two corners at one point, or in a line), the first at ({:.3}, {:.3}, {:.3})",
+                degenerate, first_degenerate.x, first_degenerate.y, first_degenerate.z)
+            _ = report_rule{ &io, &r, s, asset, rule = Rule::degenerate, count = degenerate, what = utf8::view{ b = t }.bytes }
+        }
+        if @as(f32, slivers) > SLIVER_MOST * @as(f32, tris) and not is_excepted{ &io, &r, s, asset, rule = Rule::sliver } {
+            let mut t = make_text{ heap = scratch }
+            try @fmt(&t, "{} of {} triangles are slivers (longest edge over 100 times the height to it), over 5 %: they stall the LOD simplifier", slivers, tris)
+            _ = report_rule{ &io, &r, s, asset, rule = Rule::sliver, count = slivers, what = utf8::view{ b = t }.bytes }
+        }
+
+        // Edges: non-manifold, and open borders that are neither on a double-sided material,
+        // nor buried (at or below z = 0), nor lying on another part's surface.
+        let edges = try find_edges{ s = soup, heap = scratch }
+        if edges.non_manifold > 0 and not is_excepted{ &io, &r, s, asset, rule = Rule::non_manifold } {
+            let mut t = make_text{ heap = scratch }
+            try @fmt(&t, "{} edges shared by more than two triangles", edges.non_manifold)
+            _ = report_rule{ &io, &r, s, asset, rule = Rule::non_manifold, count = @as(u32, edges.non_manifold), what = utf8::view{ b = t }.bytes }
+        }
+        let grid = try make_grid{ s = soup, heap = scratch }
+        let two_sided = try alloc::make(bool, arena::Arena){ realloc = arena::alloc, heap = scratch, count = model.materials.len }
+        let emissive = try alloc::make(bool, arena::Arena){ realloc = arena::alloc, heap = scratch, count = model.materials.len }
+        for gm at k in model.materials {
+            two_sided[k] = gm.double_sided
+            if game::find_material{ defs, name = gm.name } is some{ value = rec } {
+                two_sided[k] = rec.two_sided
+                emissive[k] = rec.emissive_strength > 0.0 and (rec.emissive.x > 0.0 or rec.emissive.y > 0.0 or rec.emissive.z > 0.0)
+            } else {
+                emissive[k] = gm.emissive.x > 0.0 or gm.emissive.y > 0.0 or gm.emissive.z > 0.0
+            }
+        }
+        let mut loose: u32 = 0
+        let mut first_loose = math::vec3::zero{}
+        for e in edges.open {
+            let mat = soup.material[e.tri]
+            if mat != NO_MATERIAL and two_sided[mat] { continue }
+            let pa = soup.points[e.a]
+            let pb = soup.points[e.b]
+            if pa.z <= TOUCH and pb.z <= TOUCH { continue }
+            let mid = math::vec3::lerp{ a = pa, b = pb, t = 0.5 }
+            if is_embedded{ s = soup, g = grid, p = mid, part = soup.part[e.tri] } { continue }
+            if loose == 0 { first_loose = mid }
+            loose = loose + 1
+        }
+        if loose > 0 and not is_excepted{ &io, &r, s, asset, rule = Rule::open } {
+            let mut t = make_text{ heap = scratch }
+            try @fmt(&t, "{} open edges (a hole's border) on single-sided materials, above the ground and on no other part's surface, the first at ({:.3}, {:.3}, {:.3})",
+                loose, first_loose.x, first_loose.y, first_loose.z)
+            _ = report_rule{ &io, &r, s, asset, rule = Rule::open, count = loose, what = utf8::view{ b = t }.bytes }
+        }
+
+        // Floating parts: every part reaches the ground through parts that touch.
+        if not is_excepted{ &io, &r, s, asset, rule = Rule::floating } {
+            let mut touch = try find_part_bounds{ s = soup, heap = scratch }
+            join_touching{ s = soup, g = grid, &touch }
+            let floating = try find_floating{ s = soup, &touch, emissive, heap = scratch }
+            if floating.groups > 0 {
+                let mut t = make_text{ heap = scratch }
+                try @fmt(&t, "{} parts ({} groups, {} triangles) touch nothing that reaches the ground; the first ({} triangles) at ({:.3}, {:.3}, {:.3}) is {:.3} m from the rest",
+                    floating.parts, floating.groups, floating.tris, floating.first_tris, floating.first_at.x, floating.first_at.y, floating.first_at.z, floating.first_gap)
+                _ = report_rule{ &io, &r, s, asset, rule = Rule::floating, count = floating.groups, what = utf8::view{ b = t }.bytes }
+            }
+        }
+
+        // LODs: the simplifier must reach LOD1.
+        let lod = try measure_lods{ s = soup, heap = scratch }
+        if tris >= LOD_FROM and lod.lod1 > LOD1_MOST and not is_excepted{ &io, &r, s, asset, rule = Rule::lod } {
+            let mut t = make_text{ heap = scratch }
+            try @fmt(&t, "LOD1 (half the triangles at 1 % error) stops at {:.0} % of the triangles, over 75 %: open borders, slivers or many separate parts lock the simplifier", lod.lod1 * 100.0)
+            _ = report_rule{ &io, &r, s, asset, rule = Rule::lod, count = 1, what = utf8::view{ b = t }.bytes }
+        }
+
+        // Materials: a record per GLB material, and its detail set in the texture cache.
+        for prim_mesh in model.meshes {
+            for prim in prim_mesh.primitives {
+                if prim.material == null and not is_excepted{ &io, &r, s, asset, rule = Rule::material } {
+                    _ = report_rule{ &io, &r, s, asset, rule = Rule::material, count = 1, what = "a primitive without a material" }
+                }
+            }
+        }
+        for gm in model.materials {
+            let name: []u8 = gm.name
+            let rec = game::find_material{ defs, name } ifnull {
+                if not is_excepted{ &io, &r, s, asset, rule = Rule::material } {
+                    let mut t = make_text{ heap = scratch }
+                    try @fmt(&t, "material \"{}\" has no material record (content/defs/materials.rec; PIPELINE.md, Materials)", name)
+                    _ = report_rule{ &io, &r, s, asset, rule = Rule::material, count = 1, what = utf8::view{ b = t }.bytes }
+                }
+                continue
+            }
+            if rec.detail.len == 0 { continue }
+            for suffix in ["_color.ktx2", "_normal.ktx2", "_orm.ktx2"] {
+                let mut p = make_text{ heap = scratch }
+                try @fmt(&p, "{}/{}{}", opts.textures, rec.detail, suffix)
+                let path: []u8 = utf8::view{ b = p }.bytes
+                if not exists{ &fs, path } and not is_excepted{ &io, &r, s, asset, rule = Rule::texture } {
+                    let mut t = make_text{ heap = scratch }
+                    try @fmt(&t, "material \"{}\" (#{:x}) names the detail set \"{}\": {} is not in the texture cache (kotor/tools/ctxc run engine/trials/texture_tool -- build)",
+                        name, @as(u64, rec.id), rec.detail, path)
+                    _ = report_rule{ &io, &r, s, asset, rule = Rule::texture, count = 1, what = utf8::view{ b = t }.bytes }
+                }
+            }
+        }
+
+        // Collision: a record for the mesh, fitted to the model.
+        let mut col: ?game::CollisionDef = null
+        for c in list::items{ list = defs.collisions } {
+            if c.mesh == m.id { col = c }
+        }
+        if col is some{ value = c } {
+            if not is_excepted{ &io, &r, s, asset, rule = Rule::collision_fit } {
+                let cb = bound_collision{ c }
+                let walls = measure_overhang{ inner = cb, outer = b, abs = FIT_ABS, rel = FIT_REL }
+                let moves = c.body == game::BodyKind::dynamic or c.body == game::BodyKind::kinematic
+                let loose_fit = measure_overhang{ inner = b, outer = cb, abs = FIT_ABS, rel = FIT_REL }
+                if opts.verbose {
+                    _ = @fmt(&io, "  collision: past the model {} by {:.3} m; model past it {} by {:.3} m\n", SIDES[walls.side], walls.by, SIDES[loose_fit.side], loose_fit.by)
+                }
+                if walls.worst > 0.0 {
+                    let mut t = make_text{ heap = scratch }
+                    try @fmt(&t, "collision #{:x} reaches {:.3} m past the model on {} (an invisible wall; tolerance 5 cm or 10 %)", @as(u64, c.id), walls.by, SIDES[walls.side])
+                    _ = report_rule{ &io, &r, s, asset, rule = Rule::collision_fit, count = 1, what = utf8::view{ b = t }.bytes }
+                } else if moves and loose_fit.worst > 0.0 {
+                    let mut t = make_text{ heap = scratch }
+                    try @fmt(&t, "the model reaches {:.3} m past its moving body's collision #{:x} on {} (it sinks into what it hits; tolerance 5 cm or 10 %)", loose_fit.by, @as(u64, c.id), SIDES[loose_fit.side])
+                    _ = report_rule{ &io, &r, s, asset, rule = Rule::collision_fit, count = 1, what = utf8::view{ b = t }.bytes }
+                }
+            }
+        } else if not is_excepted{ &io, &r, s, asset, rule = Rule::collision } {
+            _ = report_rule{ &io, &r, s, asset, rule = Rule::collision, count = 1,
+                what = "no collision record names this mesh: every solid definition needs one (PIPELINE.md, Collision)" }
+        }
+
+        let passed = r.errors == errors_before
+        _ = @fmt(&io, "{} #{:x} {} {}: {}, {} triangles (budget {}), {:.2} x {:.2} x {:.2} m, {} parts, LOD1 {:.0} % LOD2 {:.0} %, {} slivers\n",
+            if passed { "PASS" } else { "FAIL" }, @as(u64, m.id), m.name, find_base_name{ path = s.glb }, name_class{ class }, tris, budget,
+            size.x, size.y, size.z, soup.parts, lod.lod1 * 100.0, lod.lod2 * 100.0, slivers)
+    }
+
+    // ---- floating groups
+
+    struct Floating { parts: u32, groups: u32, tris: u32, first_tris: u32, first_at: math::Vec3, first_gap: f32 }
+
+    fn find_floating { s: Soup, mut touch: Touch, emissive: []bool, heap: *mut arena::Arena } -> !Floating {
+        let n = @as(usize, s.parts)
+        // A part is exempt when all its triangles glow: a flame or a lamp's core hangs in the air
+        // by design. It neither needs the ground nor holds anything up.
+        let exempt = try alloc::make(bool, arena::Arena){ realloc = arena::alloc, heap, count = n }
+        for i in 0..n { exempt[i] = true }
+        for mat at t in s.material {
+            if mat == NO_MATERIAL or not emissive[mat] { exempt[s.part[t]] = false }
+        }
+        let grounded = try alloc::make(bool, arena::Arena){ realloc = arena::alloc, heap, count = n }
+        // Parts inside a closed part touch it: try those still floating, once.
+        try mark_grounded{ s, &touch, exempt, grounded }
+        for i in 0..n {
+            if exempt[i] or grounded[find_root{ up = touch.up, x = @as(u32, i) }] { continue }
+            for k in 0..n {
+                if k == i or exempt[k] { continue }
+                if find_root{ up = touch.up, x = @as(u32, i) } == find_root{ up = touch.up, x = @as(u32, k) } { continue }
+                if is_inside{ s, inner = @as(u32, i), outer = @as(u32, k), touch } or is_inside{ s, inner = @as(u32, k), outer = @as(u32, i), touch } {
+                    join{ up = touch.up, a = @as(u32, i), b = @as(u32, k) }
+                }
+            }
+        }
+        try mark_grounded{ s, &touch, exempt, grounded }
+        let mut f = Floating{ parts = 0, groups = 0, tris = 0, first_tris = 0, first_at = math::vec3::zero{}, first_gap = 0.0 }
+        let counted = try alloc::make(bool, arena::Arena){ realloc = arena::alloc, heap, count = n }
+        for i in 0..n {
+            if exempt[i] { continue }
+            let root = find_root{ up = touch.up, x = @as(u32, i) }
+            if grounded[root] { continue }
+            f.parts = f.parts + 1
+            f.tris = f.tris + touch.part_tris[i]
+            if not counted[root] {
+                counted[root] = true
+                f.groups = f.groups + 1
+                if f.groups == 1 {
+                    f.first_at = touch.part_lo[i]
+                    for k in 0..n {
+                        if not exempt[k] and find_root{ up = touch.up, x = @as(u32, k) } == root { f.first_tris = f.first_tris + touch.part_tris[k] }
+                    }
+                    f.first_gap = measure_gap{ s, root, &touch }
+                }
+            }
+        }
+        return f
+    }
+
+    // grounded[root] for each group with a part whose lowest point is at most TOUCH high.
+    fn mark_grounded { s: Soup, mut touch: Touch, exempt: []bool, grounded: []mut bool } -> ! {
+        for i in 0..grounded.len { grounded[i] = false }
+        for i in 0..@as(usize, s.parts) {
+            if exempt[i] { continue }
+            if touch.part_lo[i].z <= TOUCH { grounded[find_root{ up = touch.up, x = @as(u32, i) }] = true }
+        }
+    }
+
+    // ---- LODs
+
+    struct Lods { lod1: f32, lod2: f32 }
+
+    fn measure_lods { s: Soup, heap: *mut arena::Arena } -> !Lods {
+        let mut idx = list::new(u32){ realloc = arena::alloc, heap }
+        for tri in s.tris {
+            try list::push{ list = &idx, item = tri[0] }
+            try list::push{ list = &idx, item = tri[1] }
+            try list::push{ list = &idx, item = tri[2] }
+        }
+        let indices = list::items{ list = idx }
+        if indices.len == 0 { return Lods{ lod1 = 0.0, lod2 = 0.0 } }
+        let n = indices.len
+        let t1 = (@as(usize, @as(f32, n / 3) * LOD1_TARGET)) * 3
+        let t2 = (@as(usize, @as(f32, n / 3) * LOD2_TARGET)) * 3
+        let a = try meshopt::simplify(math::Vec3, arena::Arena){ realloc = arena::alloc, heap, vertices = s.points, indices,
+            options = meshopt::SimplifyOptions{ target_index_count = t1, target_error = LOD1_ERROR, .. } }
+        let b = try meshopt::simplify(math::Vec3, arena::Arena){ realloc = arena::alloc, heap, vertices = s.points, indices,
+            options = meshopt::SimplifyOptions{ target_index_count = t2, target_error = LOD2_ERROR, .. } }
+        return Lods{ lod1 = @as(f32, a.indices.len) / @as(f32, n), lod2 = @as(f32, b.indices.len) / @as(f32, n) }
+    }
+}

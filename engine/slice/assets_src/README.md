@@ -1,6 +1,7 @@
 # The Lost Lantern: model sources
 
 Blender 5.2 scripts that generate every model as GLB into `content/models/`. Collision stays in the records (`content/defs/collision.rec`, `content/terrain/scatter_defs.rec`); these meshes only have to fit it.
+The standard every model meets, and its checks: [PIPELINE.md](PIPELINE.md); rigs: [RIG.md](RIG.md).
 
 ## Rebuild
 - `engine/slice/assets_src/build_assets.sh` (Git Bash): all models, previews, contact sheet. `--no-render`, `-j JOBS`, or model names to build some. `BLENDER=` overrides the path.
@@ -9,11 +10,13 @@ Blender 5.2 scripts that generate every model as GLB into `content/models/`. Col
 - A build fails on any failed fit check, or on a GLB outside the loader's subset (`lib.inspect_glb`: images, skins, animations, morph targets, attributes beyond POSITION/NORMAL/TANGENT/TEXCOORD_0/COLOR_0, a missing or all-white COLOR_0, a material outside the shared set, a non-white base colour, wrong alpha mode or double-sidedness).
 - Deterministic (fixed seeds; jitter is hashed from positions). Two runs give byte-identical GLBs for 17 models. `mara.glb` is geometry-identical only: the same triangles, with their order in some index buffers changing (friction file).
 - Exporter options: `engine/gltf/README.md`'s, word for word (`lib.EXPORT_OPTIONS`), plus a run-time patch for a Blender 5.2 exporter bug that whitens COLOR_0 on every material after a mesh's first (`lib._patch_exporter_vertex_colors`).
+- The modeller's check: `build_assets.sh --check engine/slice/assets_src/<asset>` (an asset folder) or `--check MODULE:MODEL`: builds into `out/assets/check/<asset>/`, the Blender-side checks, previews with front, side, top and capsule views (`build.py --views`, `lib.render_views`), then `engine/trials/asset_check` on the GLBs (PIPELINE.md, Asset folders). `build.py` also takes `all` for every model of a module, `--module-dir DIR` and `--previews DIR`.
+- The reference rig: `blender --background --factory-startup --python rig_reference/rig_reference.py` writes `content/rigs/humanoid.glb`, `humanoid_locomotion.glb`, `rig_reference.glb` (RIG.md).
 - All 18 load in `kotor/tools/ctxc run engine/trials/gltf_demo -- <glb>`: parts, meshes, materials and COLOR_0 on every primitive. The demo then stops with `no_expected_values`, since it compares only its own sample.
 
 ## Files
 - `lib.py`: palette, materials, painters, primitives (box, plank, lathe, tube, faceted rock, flame, prism, grid), `Model`/nodes, fit checks, export and inspection, previews.
-- `build.py`: one model per Blender run. `contact_sheet.py`: re-imports every GLB (a round trip) and lays them out.
+- `build.py`: one model (or `all` of a module) per Blender run. `contact_sheet.py`: re-imports every GLB (a round trip) and lays them out.
 - Models: `props.py` (crate, barrel, coin, apple, pedestal), `lantern.py`, `campfire.py`, `lamp_post.py` (reuses `lantern.cage`), `cabin.py`, `mara.py`, `sentinel.py`, `mine_kit.py`, `trees.py` (pine_a/b/c), `rocks.py` (rock_a/b/c).
 - `mara.py` was written by Codex (`codex exec`, one run); it beat my own version (friction file, "Codex trial").
 

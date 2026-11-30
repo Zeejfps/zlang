@@ -1,0 +1,174 @@
+// Records of the known-bad assets (make_bad.py): read by engine/slice/tests/world/assets.sh with
+// `asset_check --add` over the real content, never by the game. Each mesh breaks one rule; every
+// other record is correct, so each control fails with its own message alone.
+//
+// IDs: #a100-#a1ff (the pipeline's range, engine/trials/asset_check/assets.rec); the raw GLBs'
+// records (below) take #a140-#a14f meshes, #a150-#a15f collision, #a190-#a19f assets.
+
+mesh #a101 mesh_bad_budget {
+    model = "bad_budget.glb"
+    parts = [ { shape = "sphere", size = (0.8, 0.8, 0.8), at = (0.0, 0.0, 0.4) } ]
+}
+collision #a111 col_bad_budget {
+    mesh = @mesh_bad_budget
+    body = "static"
+    shapes = [ { shape = "sphere", size = (0.8, 0.8, 0.8), at = (0.0, 0.0, 0.4) } ]
+}
+asset #a121 asset_bad_budget { mesh = @mesh_bad_budget class = "prop" size = (0.8, 0.8, 0.8) }
+
+mesh #a102 mesh_bad_scale {
+    model = "bad_scale.glb"
+    parts = [ { shape = "box", size = (0.8, 0.8, 0.8), at = (0.0, 0.0, 0.4) } ]
+}
+collision #a112 col_bad_scale {
+    mesh = @mesh_bad_scale
+    body = "static"
+    shapes = [ { shape = "box", size = (0.8, 0.8, 0.8), at = (0.0, 0.0, 0.4) } ]
+}
+asset #a122 asset_bad_scale { mesh = @mesh_bad_scale class = "prop" size = (0.8, 0.8, 0.8) }
+
+mesh #a103 mesh_bad_floating {
+    model = "bad_floating.glb"
+    parts = [ { shape = "box", size = (1.0, 1.0, 1.65), at = (0.0, 0.0, 0.825) } ]
+}
+collision #a113 col_bad_floating {
+    mesh = @mesh_bad_floating
+    body = "static"
+    shapes = [ { shape = "box", size = (1.0, 1.0, 1.0), at = (0.0, 0.0, 0.5) } ]
+}
+asset #a123 asset_bad_floating { mesh = @mesh_bad_floating class = "prop" size = (1.0, 1.0, 1.65) }
+
+mesh #a104 mesh_bad_material {
+    model = "bad_material.glb"
+    parts = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25) } ]
+}
+collision #a114 col_bad_material {
+    mesh = @mesh_bad_material
+    body = "static"
+    shapes = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25) } ]
+}
+asset #a124 asset_bad_material { mesh = @mesh_bad_material class = "prop" size = (0.5, 0.5, 0.5) }
+
+mesh #a105 mesh_bad_texture {
+    model = "bad_texture.glb"
+    parts = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25) } ]
+}
+collision #a115 col_bad_texture {
+    mesh = @mesh_bad_texture
+    body = "static"
+    shapes = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25) } ]
+}
+asset #a125 asset_bad_texture { mesh = @mesh_bad_texture class = "prop" size = (0.5, 0.5, 0.5) }
+material #a135 mat_bad_plaster {
+    name = "plaster"
+    roughness = 0.9
+    detail = "plaster_missing"
+    detail_scale = 2.0
+}
+
+mesh #a106 mesh_bad_collision {
+    model = "bad_collision.glb"
+    parts = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25) } ]
+}
+asset #a126 asset_bad_collision { mesh = @mesh_bad_collision class = "prop" size = (0.5, 0.5, 0.5) }
+
+mesh #a107 mesh_bad_open {
+    model = "bad_open.glb"
+    parts = [ { shape = "box", size = (0.6, 0.6, 0.6), at = (0.0, 0.0, 0.3) } ]
+}
+collision #a117 col_bad_open {
+    mesh = @mesh_bad_open
+    body = "static"
+    shapes = [ { shape = "box", size = (0.6, 0.6, 0.6), at = (0.0, 0.0, 0.3) } ]
+}
+asset #a127 asset_bad_open { mesh = @mesh_bad_open class = "prop" size = (0.6, 0.6, 0.6) }
+
+// Raw GLBs (make_bad.py, RAW): the geometry rules.
+
+mesh #a140 mesh_bad_degenerate {
+    model = "bad_degenerate.glb"
+    parts = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25) } ]
+}
+collision #a150 col_bad_degenerate {
+    mesh = @mesh_bad_degenerate
+    body = "static"
+    shapes = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25) } ]
+}
+asset #a190 asset_bad_degenerate { mesh = @mesh_bad_degenerate class = "prop" size = (0.5, 0.5, 0.5) }
+
+mesh #a141 mesh_bad_non_manifold {
+    model = "bad_non_manifold.glb"
+    parts = [ { shape = "box", size = (0.5, 0.5, 0.8), at = (0.0, 0.0, 0.4) } ]
+}
+collision #a151 col_bad_non_manifold {
+    mesh = @mesh_bad_non_manifold
+    body = "static"
+    shapes = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25) } ]
+}
+asset #a191 asset_bad_non_manifold { mesh = @mesh_bad_non_manifold class = "prop" size = (0.5, 0.5, 0.8) }
+
+mesh #a142 mesh_bad_ground {
+    model = "bad_ground.glb"
+    parts = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, -0.05) } ]
+}
+collision #a152 col_bad_ground {
+    mesh = @mesh_bad_ground
+    body = "static"
+    shapes = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, -0.05) } ]
+}
+asset #a192 asset_bad_ground { mesh = @mesh_bad_ground class = "prop" size = (0.5, 0.5, 0.5) }
+
+mesh #a143 mesh_bad_origin {
+    model = "bad_origin.glb"
+    parts = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (1.0, 0.0, 0.25) } ]
+}
+collision #a153 col_bad_origin {
+    mesh = @mesh_bad_origin
+    body = "static"
+    shapes = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (1.0, 0.0, 0.25) } ]
+}
+asset #a193 asset_bad_origin { mesh = @mesh_bad_origin class = "prop" size = (0.5, 0.5, 0.5) }
+
+mesh #a144 mesh_bad_sliver {
+    model = "bad_sliver.glb"
+    parts = [ { shape = "box", size = (2.0, 0.01, 0.01), at = (0.0, 0.0, 0.005) } ]
+}
+collision #a154 col_bad_sliver {
+    mesh = @mesh_bad_sliver
+    body = "static"
+    shapes = [ { shape = "box", size = (2.0, 0.01, 0.01), at = (0.0, 0.0, 0.005) } ]
+}
+asset #a194 asset_bad_sliver { mesh = @mesh_bad_sliver class = "prop" size = (2.0, 0.01, 0.01) }
+
+mesh #a145 mesh_bad_lod {
+    model = "bad_lod.glb"
+    parts = [ { shape = "box", size = (0.54, 0.54, 0.04), at = (-0.03, -0.03, 0.02) } ]
+}
+collision #a155 col_bad_lod {
+    mesh = @mesh_bad_lod
+    body = "static"
+    shapes = [ { shape = "box", size = (0.54, 0.54, 0.04), at = (-0.03, -0.03, 0.02) } ]
+}
+asset #a195 asset_bad_lod { mesh = @mesh_bad_lod class = "prop" size = (0.54, 0.54, 0.04) }
+
+mesh #a146 mesh_bad_fit {
+    model = "bad_fit.glb"
+    parts = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25) } ]
+}
+collision #a156 col_bad_fit {
+    mesh = @mesh_bad_fit
+    body = "static"
+    shapes = [ { shape = "box", size = (2.0, 2.0, 2.0), at = (0.0, 0.0, 1.0) } ]
+}
+asset #a196 asset_bad_fit { mesh = @mesh_bad_fit class = "prop" size = (0.5, 0.5, 0.5) }
+
+mesh #a147 mesh_bad_root {
+    model = "bad_root.glb"
+    parts = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25) } ]
+}
+collision #a157 col_bad_root {
+    mesh = @mesh_bad_root
+    body = "static"
+    shapes = [ { shape = "box", size = (0.5, 0.5, 0.5), at = (0.0, 0.0, 0.25) } ]
+}
+asset #a197 asset_bad_root { mesh = @mesh_bad_root class = "prop" size = (0.5, 0.5, 0.5) }

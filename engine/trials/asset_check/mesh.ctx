@@ -1,0 +1,454 @@
+// asset_check: a model's triangles in model space, welded, and what the geometry rules measure
+// (PIPELINE.md, Checks): bounds, degenerate triangles, open and non-manifold edges, connected
+// parts, which parts touch, floating parts, unembedded open borders, sliver triangles.
+//
+// Welding: positions equal to 0.1 mm are one point (glTF splits vertices at UV, normal and
+// material seams; the rules are about the surface). A part is a connected set of triangles
+// through shared points.
+
+use std::{alloc, arena, list, map, math as libm, slice}
+
+namespace asset_check {
+    // Every distance rule's tolerance: two surfaces closer than this touch; a part whose lowest
+    // point is at most this high stands on the ground.
+    const TOUCH: f32 = 0.01
+    const WELD: f64 = 10000.0                      // points per metre
+    const NO_MATERIAL: u32 = 0xFFFFFFFF
+    // A triangle whose area is below this (m², a 0.01 mm square) is degenerate.
+    const MIN_AREA: f32 = 1.0e-10
+    // A sliver: longest edge² over twice the area (the longest edge over the height to it) above
+    // this; meshoptimizer's simplifier collapses these badly.
+    const SLIVER: f32 = 100.0
+    const GRID_MOST: f32 = 96.0                    // cells along the longest axis
+
+    struct Point3 { x: i64, y: i64, z: i64 }
+    struct Edge { a: u32, b: u32 }
+    struct EdgeUse { count: u32, tri: u32 }
+    struct OpenEdge { a: u32, b: u32, tri: u32 }
+
+    struct Soup {
+        points: []mut math::Vec3,
+        tris: []mut [3]u32,
+        material: []mut u32,                       // the GLB material index per triangle
+        part: []mut u32,                           // connected part per triangle
+        point_part: []mut u32,
+        parts: u32,
+        bounds: math::Aabb,
+    }
+
+    // ---- building
+
+    fn quantize { p: math::Vec3 } -> Point3 {
+        return Point3{
+            x = @round(i64, @as(f64, p.x) * WELD),
+            y = @round(i64, @as(f64, p.y) * WELD),
+            z = @round(i64, @as(f64, p.z) * WELD),
+        }
+    }
+
+    fn count_triangles { model: gltf::Model } -> usize {
+        let mut n: usize = 0
+        for part in model.parts {
+            let mi = part.mesh ifnull { continue }
+            for prim in model.meshes[mi].primitives { n = n + prim.indices.len / 3 }
+        }
+        return n
+    }
+
+    fn find_root { up: []mut u32, x: u32 } -> u32 {
+        let mut r = x
+        while up[r] != r { r = up[r] }
+        let mut i = x
+        while up[i] != r {
+            let next = up[i]
+            up[i] = r
+            i = next
+        }
+        return r
+    }
+
+    fn join { up: []mut u32, a: u32, b: u32 } {
+        let ra = find_root{ up, x = a }
+        let rb = find_root{ up, x = b }
+        if ra != rb { up[@max(ra, rb)] = @min(ra, rb) }
+    }
+
+    fn make_soup { model: gltf::Model, heap: *mut arena::Arena } -> !Soup {
+        let n = count_triangles{ model }
+        let tris = try alloc::make([3]u32, arena::Arena){ realloc = arena::alloc, heap, count = n }
+        let material = try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap, count = n }
+        let mut ids = map::make(Point3, u32){ realloc = arena::alloc, heap }
+        let mut points = list::new(math::Vec3){ realloc = arena::alloc, heap }
+        let mut bounds = math::aabb::empty{}
+        let mut t: usize = 0
+        for part in model.parts {
+            let mi = part.mesh ifnull { continue }
+            for prim in model.meshes[mi].primitives {
+                let remap = try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap, count = prim.positions.len }
+                for p at i in prim.positions {
+                    let w = math::mat4::transform_point{ m = part.transform, p }
+                    let key = quantize{ p = w }
+                    let at = map::get{ m = ids, key } ifnull {
+                        let fresh = @as(u32, points.len)
+                        try map::put{ m = &ids, key, value = fresh }
+                        try list::push{ list = &points, item = w }
+                        bounds = math::aabb::extend{ b = bounds, p = w }
+                        fresh
+                    }
+                    remap[i] = at
+                }
+                let mat: u32 = prim.material ifnull NO_MATERIAL
+                for k in 0..prim.indices.len / 3 {
+                    tris[t] = [remap[prim.indices[k * 3]], remap[prim.indices[k * 3 + 1]], remap[prim.indices[k * 3 + 2]]]
+                    material[t] = mat
+                    t = t + 1
+                }
+            }
+        }
+        let pts = list::items{ list = points }
+        // Parts: union-find over points through triangles.
+        let up = try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap, count = pts.len }
+        for i in 0..pts.len { up[i] = @as(u32, i) }
+        for tri in tris {
+            join{ up, a = tri[0], b = tri[1] }
+            join{ up, a = tri[0], b = tri[2] }
+        }
+        let number = try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap, count = pts.len }
+        let point_part = try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap, count = pts.len }
+        let mut parts: u32 = 0
+        for i in 0..pts.len {
+            let r = find_root{ up, x = @as(u32, i) }
+            if r == @as(u32, i) {
+                number[i] = parts
+                parts = parts + 1
+            }
+        }
+        for i in 0..pts.len { point_part[i] = number[find_root{ up, x = @as(u32, i) }] }
+        let part = try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap, count = n }
+        for tri at i in tris { part[i] = point_part[tri[0]] }
+        return Soup{ points = pts, tris, material, part, point_part, parts, bounds }
+    }
+
+    // ---- triangle measures
+
+    fn corner { s: Soup, t: usize, k: usize } -> math::Vec3 { return s.points[s.tris[t][k]] }
+
+    fn area_of { s: Soup, t: usize } -> f32 {
+        let a = corner{ s, t, k = 0 }
+        let e1 = math::vec3::sub{ a = corner{ s, t, k = 1 }, b = a }
+        let e2 = math::vec3::sub{ a = corner{ s, t, k = 2 }, b = a }
+        return 0.5 * math::vec3::length{ v = math::vec3::cross{ a = e1, b = e2 } }
+    }
+
+    fn is_degenerate { s: Soup, t: usize } -> bool {
+        let tri = s.tris[t]
+        if tri[0] == tri[1] or tri[1] == tri[2] or tri[0] == tri[2] { return true }
+        return area_of{ s, t } < MIN_AREA
+    }
+
+    fn is_sliver { s: Soup, t: usize } -> bool {
+        let area = area_of{ s, t }
+        if area < MIN_AREA { return false }
+        let mut longest: f32 = 0.0
+        for k in 0..3 {
+            let d = math::vec3::length_sq{ v = math::vec3::sub{ a = corner{ s, t, k }, b = corner{ s, t, k = (k + 1) % 3 } } }
+            longest = @max(longest, d)
+        }
+        return longest / (2.0 * area) > SLIVER
+    }
+
+    // ---- edges
+
+    struct Edges { open: []mut OpenEdge, non_manifold: usize }
+
+    fn find_edges { s: Soup, heap: *mut arena::Arena } -> !Edges {
+        let mut uses = map::make(Edge, EdgeUse){ realloc = arena::alloc, heap }
+        let mut order = list::new(Edge){ realloc = arena::alloc, heap }
+        for tri at t in s.tris {
+            if tri[0] == tri[1] or tri[1] == tri[2] or tri[0] == tri[2] { continue }
+            for k in 0..3 {
+                let a = tri[k]
+                let b = tri[(k + 1) % 3]
+                let e = Edge{ a = @min(a, b), b = @max(a, b) }
+                if map::at{ m = uses, key = e } is some{ value = u } {
+                    u.count = u.count + 1
+                } else {
+                    try map::put{ m = &uses, key = e, value = EdgeUse{ count = 1, tri = @as(u32, t) } }
+                    try list::push{ list = &order, item = e }
+                }
+            }
+        }
+        let mut open = list::new(OpenEdge){ realloc = arena::alloc, heap }
+        let mut non_manifold: usize = 0
+        for e in list::items{ list = order } {
+            let u = map::get{ m = uses, key = e } ifnull { continue }
+            if u.count == 1 { try list::push{ list = &open, item = OpenEdge{ a = e.a, b = e.b, tri = u.tri } } }
+            if u.count > 2 { non_manifold = non_manifold + 1 }
+        }
+        return Edges{ open = list::items{ list = open }, non_manifold }
+    }
+
+    // ---- a uniform grid over the triangles (each in every cell its box, grown by TOUCH, meets)
+
+    struct Grid { lo: math::Vec3, cell: f32, n: [3]i32, start: []mut u32, items: []mut u32 }
+
+    struct Range { lo: [3]i32, hi: [3]i32 }
+
+    fn find_cells { g: Grid, lo: math::Vec3, hi: math::Vec3 } -> Range {
+        let a: [3]f32 = [lo.x - g.lo.x, lo.y - g.lo.y, lo.z - g.lo.z]
+        let b: [3]f32 = [hi.x - g.lo.x, hi.y - g.lo.y, hi.z - g.lo.z]
+        let mut r = Range{ lo = [0, 0, 0], hi = [0, 0, 0] }
+        for k in 0..3 {
+            r.lo[k] = @clamp(@as(i32, libm::floorf{ x = a[k] / g.cell }), 0, g.n[k] - 1)
+            r.hi[k] = @clamp(@as(i32, libm::floorf{ x = b[k] / g.cell }), 0, g.n[k] - 1)
+        }
+        return r
+    }
+
+    fn index_cell { g: Grid, x: i32, y: i32, z: i32 } -> usize {
+        return @as(usize, (z * g.n[1] + y) * g.n[0] + x)
+    }
+
+    fn bounds_of_triangle { s: Soup, t: usize } -> math::Aabb {
+        let mut b = math::aabb::empty{}
+        for k in 0..3 { b = math::aabb::extend{ b, p = corner{ s, t, k } } }
+        return b
+    }
+
+    fn grow { b: math::Aabb, d: f32 } -> math::Aabb {
+        let v = math::vec3::splat{ s = d }
+        return math::Aabb{ min = math::vec3::sub{ a = b.min, b = v }, max = math::vec3::add{ a = b.max, b = v } }
+    }
+
+    fn make_grid { s: Soup, heap: *mut arena::Arena } -> !Grid {
+        let b = grow{ b = s.bounds, d = TOUCH * 2.0 }
+        let size = math::vec3::sub{ a = b.max, b = b.min }
+        let longest = @max(size.x, @max(size.y, size.z))
+        let cell = @max(longest / GRID_MOST, TOUCH * 4.0)
+        let n: [3]i32 = [
+            @as(i32, libm::ceilf{ x = size.x / cell }) + 1,
+            @as(i32, libm::ceilf{ x = size.y / cell }) + 1,
+            @as(i32, libm::ceilf{ x = size.z / cell }) + 1,
+        ]
+        let cells = @as(usize, n[0] * n[1] * n[2])
+        let mut g = Grid{
+            lo = b.min, cell, n,
+            start = try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap, count = cells + 1 },
+            items = slice::empty(u32){},
+        }
+        for t in 0..s.tris.len {
+            let r = find_cells{ g, lo = grow{ b = bounds_of_triangle{ s, t }, d = TOUCH }.min, hi = grow{ b = bounds_of_triangle{ s, t }, d = TOUCH }.max }
+            for z in r.lo[2]..r.hi[2] + 1 {
+                for y in r.lo[1]..r.hi[1] + 1 {
+                    for x in r.lo[0]..r.hi[0] + 1 {
+                        let c = index_cell{ g, x, y, z }
+                        g.start[c + 1] = g.start[c + 1] + 1
+                    }
+                }
+            }
+        }
+        for c in 0..cells { g.start[c + 1] = g.start[c + 1] + g.start[c] }
+        g.items = try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap, count = @as(usize, g.start[cells]) }
+        let fill = try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap, count = cells }
+        for c in 0..cells { fill[c] = g.start[c] }
+        for t in 0..s.tris.len {
+            let tb = grow{ b = bounds_of_triangle{ s, t }, d = TOUCH }
+            let r = find_cells{ g, lo = tb.min, hi = tb.max }
+            for z in r.lo[2]..r.hi[2] + 1 {
+                for y in r.lo[1]..r.hi[1] + 1 {
+                    for x in r.lo[0]..r.hi[0] + 1 {
+                        let c = index_cell{ g, x, y, z }
+                        g.items[fill[c]] = @as(u32, t)
+                        fill[c] = fill[c] + 1
+                    }
+                }
+            }
+        }
+        return g
+    }
+
+    // ---- distances and crossings
+
+    // The distance from p to the triangle (a, b, c) (Ericson, Real-Time Collision Detection 5.1.5).
+    fn measure_point_triangle { p: math::Vec3, a: math::Vec3, b: math::Vec3, c: math::Vec3 } -> f32 {
+        let ab = math::vec3::sub{ a = b, b = a }
+        let ac = math::vec3::sub{ a = c, b = a }
+        let ap = math::vec3::sub{ a = p, b = a }
+        let d1 = math::vec3::dot{ a = ab, b = ap }
+        let d2 = math::vec3::dot{ a = ac, b = ap }
+        if d1 <= 0.0 and d2 <= 0.0 { return math::vec3::length{ v = ap } }
+        let bp = math::vec3::sub{ a = p, b }
+        let d3 = math::vec3::dot{ a = ab, b = bp }
+        let d4 = math::vec3::dot{ a = ac, b = bp }
+        if d3 >= 0.0 and d4 <= d3 { return math::vec3::length{ v = bp } }
+        let vc = d1 * d4 - d3 * d2
+        if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0 {
+            let v = d1 / (d1 - d3)
+            return math::vec3::distance{ a = p, b = math::vec3::add_scaled{ a, b = ab, s = v } }
+        }
+        let cp = math::vec3::sub{ a = p, b = c }
+        let d5 = math::vec3::dot{ a = ab, b = cp }
+        let d6 = math::vec3::dot{ a = ac, b = cp }
+        if d6 >= 0.0 and d5 <= d6 { return math::vec3::length{ v = cp } }
+        let vb = d5 * d2 - d1 * d6
+        if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0 {
+            let w = d2 / (d2 - d6)
+            return math::vec3::distance{ a = p, b = math::vec3::add_scaled{ a, b = ac, s = w } }
+        }
+        let va = d3 * d6 - d5 * d4
+        if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0 {
+            let w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+            return math::vec3::distance{ a = p, b = math::vec3::lerp{ a = b, b = c, t = w } }
+        }
+        let denom = 1.0 / (va + vb + vc)
+        let v = vb * denom
+        let w = vc * denom
+        let q = math::vec3::add{ a = math::vec3::add_scaled{ a, b = ab, s = v }, b = math::vec3::scale{ v = ac, s = w } }
+        return math::vec3::distance{ a = p, b = q }
+    }
+
+    fn measure_point { s: Soup, p: math::Vec3, t: usize } -> f32 {
+        return measure_point_triangle{ p, a = corner{ s, t, k = 0 }, b = corner{ s, t, k = 1 }, c = corner{ s, t, k = 2 } }
+    }
+
+    // Whether the segment p..q passes through the triangle's inside (its ends on opposite sides
+    // of the plane).
+    fn crosses { s: Soup, p: math::Vec3, q: math::Vec3, t: usize } -> bool {
+        let a = corner{ s, t, k = 0 }
+        let b = corner{ s, t, k = 1 }
+        let c = corner{ s, t, k = 2 }
+        let n = math::vec3::cross{ a = math::vec3::sub{ a = b, b = a }, b = math::vec3::sub{ a = c, b = a } }
+        let dp = math::vec3::dot{ a = math::vec3::sub{ a = p, b = a }, b = n }
+        let dq = math::vec3::dot{ a = math::vec3::sub{ a = q, b = a }, b = n }
+        if (dp > 0.0 and dq > 0.0) or (dp < 0.0 and dq < 0.0) or dp == dq { return false }
+        let x = math::vec3::lerp{ a = p, b = q, t = dp / (dp - dq) }
+        let s1 = math::vec3::dot{ a = math::vec3::cross{ a = math::vec3::sub{ a = b, b = a }, b = math::vec3::sub{ a = x, b = a } }, b = n }
+        let s2 = math::vec3::dot{ a = math::vec3::cross{ a = math::vec3::sub{ a = c, b }, b = math::vec3::sub{ a = x, b } }, b = n }
+        let s3 = math::vec3::dot{ a = math::vec3::cross{ a = math::vec3::sub{ a, b = c }, b = math::vec3::sub{ a = x, b = c } }, b = n }
+        return (s1 >= 0.0 and s2 >= 0.0 and s3 >= 0.0) or (s1 <= 0.0 and s2 <= 0.0 and s3 <= 0.0)
+    }
+
+    // The nearest triangle of another part than `part` within TOUCH of p, or null.
+    fn find_touch { s: Soup, g: Grid, p: math::Vec3, part: u32, up: []mut u32 } -> ?u32 {
+        let r = find_cells{ g, lo = p, hi = p }
+        let c = index_cell{ g, x = r.lo[0], y = r.lo[1], z = r.lo[2] }
+        let own = find_root{ up, x = part }
+        for i in g.start[c]..g.start[c + 1] {
+            let t = g.items[i]
+            let other = s.part[t]
+            if other == part or find_root{ up, x = other } == own { continue }
+            if measure_point{ s, p, t = @as(usize, t) } <= TOUCH { return other }
+        }
+        return null
+    }
+
+    // Whether p is within TOUCH of a triangle of another part than `part` (any part).
+    fn is_embedded { s: Soup, g: Grid, p: math::Vec3, part: u32 } -> bool {
+        let r = find_cells{ g, lo = p, hi = p }
+        let c = index_cell{ g, x = r.lo[0], y = r.lo[1], z = r.lo[2] }
+        for i in g.start[c]..g.start[c + 1] {
+            let t = g.items[i]
+            if s.part[t] == part { continue }
+            if measure_point{ s, p, t = @as(usize, t) } <= TOUCH { return true }
+        }
+        return false
+    }
+
+    // ---- parts that touch: union-find over parts
+
+    struct Touch { up: []mut u32, part_lo: []mut math::Vec3, part_hi: []mut math::Vec3, part_tris: []mut u32 }
+
+    fn find_part_bounds { s: Soup, heap: *mut arena::Arena } -> !Touch {
+        let n = @as(usize, s.parts)
+        let mut t = Touch{
+            up = try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap, count = n },
+            part_lo = try alloc::make(math::Vec3, arena::Arena){ realloc = arena::alloc, heap, count = n },
+            part_hi = try alloc::make(math::Vec3, arena::Arena){ realloc = arena::alloc, heap, count = n },
+            part_tris = try alloc::make(u32, arena::Arena){ realloc = arena::alloc, heap, count = n },
+        }
+        let e = math::aabb::empty{}
+        for i in 0..n {
+            t.up[i] = @as(u32, i)
+            t.part_lo[i] = e.min
+            t.part_hi[i] = e.max
+        }
+        for p at i in s.points {
+            let k = s.point_part[i]
+            t.part_lo[k] = math::vec3::min{ a = t.part_lo[k], b = p }
+            t.part_hi[k] = math::vec3::max{ a = t.part_hi[k], b = p }
+        }
+        for k in s.part { t.part_tris[k] = t.part_tris[k] + 1 }
+        return t
+    }
+
+    // Joins every two parts that touch: a point of one within TOUCH of the other's surface, or an
+    // edge of one through the other's triangle.
+    fn join_touching { s: Soup, g: Grid, mut touch: Touch } {
+        for p at i in s.points {
+            let own = s.point_part[i]
+            if find_touch{ s, g, p, part = own, up = touch.up } is some{ value = other } {
+                join{ up = touch.up, a = own, b = other }
+            }
+        }
+        for tri at t in s.tris {
+            let own = s.part[t]
+            for k in 0..3 {
+                let p = s.points[tri[k]]
+                let q = s.points[tri[(k + 1) % 3]]
+                let r = find_cells{ g, lo = math::vec3::min{ a = p, b = q }, hi = math::vec3::max{ a = p, b = q } }
+                for z in r.lo[2]..r.hi[2] + 1 {
+                    for y in r.lo[1]..r.hi[1] + 1 {
+                        for x in r.lo[0]..r.hi[0] + 1 {
+                            let c = index_cell{ g, x, y, z }
+                            for i in g.start[c]..g.start[c + 1] {
+                                let u = g.items[i]
+                                let other = s.part[u]
+                                if find_root{ up = touch.up, x = other } == find_root{ up = touch.up, x = own } { continue }
+                                if crosses{ s, p, q, t = @as(usize, u) } { join{ up = touch.up, a = own, b = other } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Whether part `inner`'s first point lies inside part `outer` (odd crossings of a ray up).
+    fn is_inside { s: Soup, inner: u32, outer: u32, touch: Touch } -> bool {
+        let mut p = math::vec3::zero{}
+        let mut found = false
+        for q at i in s.points {
+            if s.point_part[i] == inner {
+                p = q
+                found = true
+                break
+            }
+        }
+        if not found { return false }
+        let lo = touch.part_lo[outer]
+        let hi = touch.part_hi[outer]
+        if p.x < lo.x or p.x > hi.x or p.y < lo.y or p.y > hi.y or p.z < lo.z or p.z > hi.z { return false }
+        // A ray a little off vertical, so it doesn't run along an edge of an axis-aligned box.
+        let q = math::Vec3{ x = p.x + 0.00137, y = p.y + 0.00071, z = hi.z + 1.0 }
+        let mut n: u32 = 0
+        for t in 0..s.tris.len {
+            if s.part[t] == outer and crosses{ s, p, q, t } { n = n + 1 }
+        }
+        return n % 2 == 1
+    }
+
+    // The distance between a group of parts (those whose root is `root`) and the rest: the
+    // nearest point of either to a triangle of the other. Brute force: only floating groups.
+    fn measure_gap { s: Soup, root: u32, mut touch: Touch } -> f32 {
+        let mut best: f32 = 3.0e38
+        for p at i in s.points {
+            let mine = find_root{ up = touch.up, x = s.point_part[i] } == root
+            for t in 0..s.tris.len {
+                let theirs = find_root{ up = touch.up, x = s.part[t] } == root
+                if mine == theirs or area_of{ s, t } < MIN_AREA { continue }
+                best = @min(best, measure_point{ s, p, t })
+            }
+        }
+        return best
+    }
+}

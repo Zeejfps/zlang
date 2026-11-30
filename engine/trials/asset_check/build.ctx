@@ -1,0 +1,29 @@
+use std::{Build, Fs, Mem, build}
+
+// asset_check: the asset pipeline's validation (engine/slice/assets_src/PIPELINE.md, Checks).
+//
+//   kotor/tools/ctxc run engine/trials/asset_check -- [--content DIR] [--add FILE.rec]... [--models DIR]...
+//       [--textures DIR] [--rigs DIR] [--only NAME]... [GLB ...]
+//
+// Reads the content's records with engine/data and the game's own definition reader
+// (engine/slice/game), every model with engine/gltf, and checks each against the standard; rig
+// GLBs (skins and animations, which engine/gltf refuses) through gltf's JSON reader. Prints one
+// line per check that failed, a PASS or FAIL line per model, and a summary; exits 1 on any error.
+// engine/data_gen writes the game's components.ctx (the game's definitions need its types).
+#build::sources{ dir = "../../data_gen" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "asset_check", root = "." }
+    build::add_sources{ &b, exe, dir = "../../data" }
+    build::add_sources{ &b, exe, dir = "../../base" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
+    build::add_sources{ &b, exe, dir = "../../world" }
+    build::add_sources{ &b, exe, dir = "../../gltf" }
+    build::add_sources{ &b, exe, dir = "../../meshopt" }
+    build::lib_path{ &b, exe, path = "../../third_party/meshoptimizer-0.24/build" }
+    build::link{ &b, exe, lib = "meshopt" }
+    build::add_sources{ &b, exe, dir = "../../slice/game" }
+    build::optimize{ &b, exe, level = 2 }
+    build::trace_calls{ &b, exe, on = true }
+    if not data_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+    return 0
+}
