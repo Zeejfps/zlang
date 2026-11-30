@@ -262,3 +262,51 @@ asset #a08d asset_waystone {
     class = "kit"
     size = (0.55, 0.90, 2.65)
 }
+
+// The people's stand-in (content/defs/rigs.rec): Mara's model drawn until the view draws the
+// rig's skinned mesh, so Mara's measured defects. Its people's collision is col_walker, which
+// names mesh_mara (the shapes were fitted to her model, the same file).
+asset #a0a0 asset_villager_stand_in {
+    mesh = @mesh_villager
+    class = "character"
+    size = (0.58, 0.71, 1.94)
+    known = [
+        { rule = "degenerate", count = 16, why = "mara.py (Codex): zero-area leather triangles at the waist (z 0.90 to 1.03 m)" },
+        { rule = "open", count = 54, why = "mara.py: open borders of leather, cloth and hair parts (z 0.33 to 1.81 m) up to 3.6 cm from any other surface" },
+    ]
+    exceptions = [
+        { rule = "collision", why = "a stand-in for mara.glb: col_walker, which its people use, names mesh_mara, the same model" },
+    ]
+}
+
+// The people's stand-in (content/defs/rigs.rec): Mara's model drawn until the view draws the
+// rig's skinned mesh, so Mara's measured defects. Its people's collision is col_walker, which
+// names mesh_mara (the shapes were fitted to her model, the same file).
+asset #a0a1 asset_trader_stand_in {
+    mesh = @mesh_trader
+    class = "character"
+    size = (0.58, 0.71, 1.94)
+    known = [
+        { rule = "degenerate", count = 16, why = "mara.py (Codex): zero-area leather triangles at the waist (z 0.90 to 1.03 m)" },
+        { rule = "open", count = 54, why = "mara.py: open borders of leather, cloth and hair parts (z 0.33 to 1.81 m) up to 3.6 cm from any other surface" },
+    ]
+    exceptions = [
+        { rule = "collision", why = "a stand-in for mara.glb: col_walker, which its people use, names mesh_mara, the same model" },
+    ]
+}
+
+// The people's stand-in (content/defs/rigs.rec): Mara's model drawn until the view draws the
+// rig's skinned mesh, so Mara's measured defects. Its people's collision is col_walker, which
+// names mesh_mara (the shapes were fitted to her model, the same file).
+asset #a0a2 asset_guard_stand_in {
+    mesh = @mesh_guard
+    class = "character"
+    size = (0.58, 0.71, 1.94)
+    known = [
+        { rule = "degenerate", count = 16, why = "mara.py (Codex): zero-area leather triangles at the waist (z 0.90 to 1.03 m)" },
+        { rule = "open", count = 54, why = "mara.py: open borders of leather, cloth and hair parts (z 0.33 to 1.81 m) up to 3.6 cm from any other surface" },
+    ]
+    exceptions = [
+        { rule = "collision", why = "a stand-in for mara.glb: col_walker, which its people use, names mesh_mara, the same model" },
+    ]
+}

@@ -1,0 +1,14 @@
+levels force full
+teleport 0 0 72 44 ground
+step 300
+anim carter
+anim outpost_scout
+anim outpost_cook
+anim caravan_trader
+step 300
+anim carter
+anim outpost_scout
+anim outpost_cook
+anim caravan_trader
+step 900
+anim carter

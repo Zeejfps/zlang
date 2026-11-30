@@ -333,7 +333,68 @@ namespace app {
             if got != want { return fail_expect_t{ &io, run, line, actual = if got == data::NONE { if hit != null { "ground or scenery" } else { "nothing" } } else { find_name{ world, id = got } } } }
             return
         }
+        if what == "anim_phase" or what == "anim_step" or what == "sight_bone" {
+            try check_anim_expect{ &io, world, sync, run, line, words }
+            return
+        }
         return fail_line{ &io, run, line, what = "unknown expect" }
+    }
+
+    // The animation's expects (game/anim.ctx):
+    //   expect anim_phase NAME TOL        NAME's phase within TOL cycles of the phase of data
+    //                                     (game::find_data_phase: in step with its route)
+    //   expect anim_step PCT              the watch's cycles x stride within PCT % of the ground
+    //                                     its Transform covered (anim watch NAME)
+    //   expect sight_bone NAME PART [MAX] the sight ray meets NAME's PART (a bone capsule, `proxy`
+    //                                     or `body`); `expect sight_bone none`: no entity
+    fn check_anim_expect { mut io: Io, world: game::World, sync: Sync, run: Runner, line: Line, words: [][]u8 } -> ! {
+        let what = words[1]
+        let n = words.len
+        let tick = game::find_tick{ world }
+        if what == "anim_step" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect anim_step PCT" } }
+            let most = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "PCT is a number" } }
+            let w = world.animation.watch
+            let row = data::get_row{ table = world.now.anims, id = w.id } ifnull { return fail_line{ &io, run, line, what = "no watch (anim watch NAME)" } }
+            let at = game::find_rig_at{ world, rig = row.rig } ifnull { return fail_expect_t{ &io, run, line, actual = "no rig loaded" } }
+            let stride = game::find_stride{ rig = list::items{ list = world.animation.rigs }[at].rig, pose = row.pose }
+            if w.distance <= 0.0 { return fail_expect_t{ &io, run, line, actual = "no ground covered" } }
+            let off = (w.cycles * @as(f64, stride) - w.distance) / w.distance * 100.0
+            if not (off <= @as(f64, most) and off >= -@as(f64, most)) { return fail_expect_f{ &io, run, line, actual = @as(f32, off) } }
+            return
+        }
+        if what == "anim_phase" {
+            if n != 4 { return fail_line{ &io, run, line, what = "usage: expect anim_phase NAME TOL" } }
+            let id = find_named{ world, name = words[2] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+            let tol = parse_f32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "TOL is a number" } }
+            let row = data::get_row{ table = world.now.anims, id } ifnull { return fail_expect_t{ &io, run, line, actual = "no Anim row" } }
+            let at = game::find_rig_at{ world, rig = row.rig } ifnull { return fail_expect_t{ &io, run, line, actual = "no rig loaded" } }
+            let rig = list::items{ list = world.animation.rigs }[at].rig
+            let speed = game::find_ground_speed{ world, id, tick, ticks = 1 }
+            let want = game::find_data_phase{ world, id, rig, pose = row.pose, speed, tick }
+            let mut d = row.pose.phase - want
+            d = d - @as(f32, @as(i32, d + if d >= 0.0 { 0.5 } else { -0.5 }))
+            if not (d <= tol and d >= -tol) { return fail_expect_f{ &io, run, line, actual = d } }
+            return
+        }
+        if n < 3 or n > 5 { return fail_line{ &io, run, line, what = "usage: expect sight_bone NAME PART [MAX] | expect sight_bone none [MAX]" } }
+        let none = words[2] == "none"
+        let max_at: usize = if none { 3 } else { 4 }
+        let max = if n > max_at { parse_f32{ s = words[max_at] } ifnull { return fail_line{ &io, run, line, what = "MAX is a number" } } } else { 600.0 }
+        let eye = game::describe_eye{ world } ifnull { return fail_line{ &io, run, line, what = "the player has no eye" } }
+        let mut s = sync
+        let bs = cast_sight_bones{ sync = &s, world, from = eye.pos, dir = eye.forward, max }
+        let got = if bs.hit is some{ value = h } { h.entity } else { data::NONE }
+        let proxy = if bs.hit is some{ value = h } { h.proxy } else { false }
+        let part: []u8 = if bs.bone.len > 0 { bs.bone } else if proxy { "proxy" } else { "body" }
+        if none {
+            if got != data::NONE { return fail_expect_t{ &io, run, line, actual = find_name{ world, id = got } } }
+            return
+        }
+        if n < 4 { return fail_line{ &io, run, line, what = "usage: expect sight_bone NAME PART [MAX]" } }
+        let want = find_named{ world, name = words[2] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+        if got != want { return fail_expect_t{ &io, run, line, actual = if got == data::NONE { "no entity" } else { find_name{ world, id = got } } } }
+        if part != words[3] { return fail_expect_t{ &io, run, line, actual = part } }
     }
 
     // How many of `id` the player holds: an item definition (over all its stacks) or an entity.

@@ -1,7 +1,6 @@
-// Animation graphs (engine/anim, graph.ctx: a GraphDesc each). The game's record codec fills an
-// anim::GraphDesc from one of these (engine/anim/README.md, The anim_graph record); nothing else
-// reads them yet (part 2 wires them to NPCs).
-//   skeleton: the rig's skeleton file; clips: its clip sets (content/ relative).
+// Animation graphs (engine/anim, graph.ctx: a GraphDesc each). The game's codec (game/anim.ctx,
+// read_graph_desc) fills an anim::GraphDesc from one of these; a rig record (content/defs/rigs.rec)
+// names the graph with its skeleton and clip set.
 //   params: the inputs the game sets each tick, in PoseState.params order; speed: the one that is
 //     the actor's ground speed (clips with a `speed` play at it over theirs: no foot slide).
 //   states: a clip, or a 1D blend space (`param`, `points` ascending in `at`).
@@ -11,8 +10,6 @@
 // IDs: anim graphs #9600-#960f.
 
 anim_graph #9600 graph_humanoid_locomotion {
-    skeleton = "rigs/humanoid.glb"
-    clips = [ "rigs/humanoid_locomotion.glb" ]
     params = [ "speed" ]
     speed = "speed"
     start = "idle"

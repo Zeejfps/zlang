@@ -1,0 +1,27 @@
+step 120
+near carter 4
+step 2
+anim carter
+anim bones carter
+aim carter head
+sight
+expect sight_bone carter head
+aim carter calf_l
+sight
+expect sight_bone carter calf_l
+aim carter thigh_r
+sight
+expect sight_bone carter thigh_r
+aim carter gap
+sight
+expect sight_bone none 8
+levels force coarse
+step 1
+sight
+expect sight_bone carter body 8
+levels force data_high
+step 12
+anim bones carter
+aim carter proxy
+sight
+expect sight_bone carter proxy

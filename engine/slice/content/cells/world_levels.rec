@@ -1,7 +1,7 @@
 // The living world's first actors (engine/slice/game/levels.ctx, actors.ctx; tests/world/levels.sh):
 // people along the road and at the sites, one walking a route between the outpost and the
 // waystone, props at the sites, and dormant people each woken by another kind of trigger. People
-// use Mara's model until the art team's humanoids arrive (assets_src/npcs). The valley's quest
+// draw with the villager's mesh and rig, the guard with the guard's (content/defs/rigs.rec). The valley's quest
 // content is untouched: Mara's pin is a `level_pin` record here.
 //
 // IDs: #3000-#30ff. Definitions #300x, routes #301x, volumes #302x, wakes #303x, pins #304x,
@@ -18,14 +18,22 @@ collision #3000 col_walker {
 
 npc #3001 npc_traveller {
     title = "Traveller"
-    mesh = @mesh_mara
+    mesh = @mesh_villager
     collision = @col_walker
     focus = (0.0, 0.0, 1.4)
 }
 
 npc #3002 npc_local {
     title = "Local"
-    mesh = @mesh_mara
+    mesh = @mesh_villager
+    collision = @col_walker
+    focus = (0.0, 0.0, 1.4)
+}
+
+// Redbrook's guard: the guard's rig (content/defs/rigs.rec).
+npc #3003 npc_guard {
+    title = "Guard"
+    mesh = @mesh_guard
     collision = @col_walker
     focus = (0.0, 0.0, 1.4)
 }
@@ -142,7 +150,7 @@ placement #3054 waystone_keeper { def = @npc_local pos = (1, 0, 106.0, 70.0, 0.0
 placement #3055 crossroads_trader { def = @npc_local pos = (3, 2, 30.0, 8.0, 0.0) on_ground = true dormant = true }
 placement #3056 courier { def = @npc_traveller pos = (0, 0, 48.0, 27.0, 0.0) route = @route_courier speed = 4.0 dormant = true }
 placement #3057 night_watch { def = @npc_local pos = (4, 3, 70.0, 104.0, 0.0) on_ground = true dormant = true }
-placement #3058 redbrook_guard { def = @npc_local pos = (5, 5, 96.0, 112.0, 0.0) on_ground = true dormant = true }
+placement #3058 redbrook_guard { def = @npc_guard pos = (5, 5, 96.0, 112.0, 0.0) on_ground = true dormant = true }
 placement #3059 mine_echo { def = @npc_local pos = (-1, 0, 100.0, 18.0, 0.0) on_ground = true dormant = true }
 placement #305a outpost_helper { def = @npc_local pos = (0, 0, 52.0, 18.0, 0.0) on_ground = true dormant = true }
 placement #305b never_wakes { def = @npc_local pos = (4, 3, 80.0, 100.0, 0.0) on_ground = true dormant = true }

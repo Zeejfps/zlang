@@ -14,6 +14,7 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::add_sources{ &b, exe, dir = "../phys" }
     build::add_sources{ &b, exe, dir = "../stream" }
     build::add_sources{ &b, exe, dir = "../nav" }
+    build::add_sources{ &b, exe, dir = "../anim" }
     build::add_sources{ &b, exe, dir = "../platform" }
     build::add_sources{ &b, exe, dir = "../vk" }
     build::add_sources{ &b, exe, dir = "../render" }

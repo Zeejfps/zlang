@@ -1,0 +1,53 @@
+// Animation in the game (anim.ctx): the rigs load from the content and every rig's skinned mesh
+// binds to its skeleton (PLAN.md, Content checks); rigged people get Anim rows; a row mid
+// transition goes through its text form unchanged.
+
+use std::{Fs, Mem, Test, arena, heap, list, test, utf8}
+
+namespace game_tests {
+    #test
+    fn rigs_load_and_their_meshes_bind { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        @expect(&t, world.animation.rigs.len == 4)
+        @expect(&t, world.animation.sets.len == 1)
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = &recs }
+        try @fmt(&b, "{}/../content", test::dir{ &t })
+        let dir = try list::take{ list = &b.bytes }
+        try game::check_rig_meshes{ &fs, world, content_dir = dir, recs = &recs }
+        // Every placement of a rigged mesh has a row on its rig; Mara hers.
+        let mara = find_id{ world, name = "mara" }
+        let row = data::get_row{ table = world.now.anims, id = mara } ifnull { @expect(&t, false); return }
+        @expect(&t, row.rig == find_id{ world, name = "rig_mara" })
+        let farmer = data::get_row{ table = world.now.anims, id = find_id{ world, name = "rb_farmer" } } ifnull { @expect(&t, false); return }
+        @expect(&t, farmer.rig == find_id{ world, name = "rig_villager" })
+        let trader = data::get_row{ table = world.now.anims, id = find_id{ world, name = "caravan_trader" } } ifnull { @expect(&t, false); return }
+        @expect(&t, trader.rig == find_id{ world, name = "rig_trader" })
+        @expect(&t, data::count_rows{ table = world.now.anims } == data::count_rows{ table = world.base.anims })
+    }
+
+    #test
+    fn an_anim_row_mid_transition_round_trips { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut scratch = try data::reserve_arena{ &mem, size = 16 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let rig = game::find_anim_rig{ world, rig = find_id{ world, name = "rig_villager" } } ifnull { @expect(&t, false); return }
+        let mut p = anim::start_pose{ rig }
+        p.params[0] = 1.37
+        for _ in 0..5 { _ = anim::step_gameplay_pose{ rig, state = &p, dt = 1.0 / 60.0 } }
+        @require(&t, p.blend > 0.0 and game::has_offsets{ pose = p })
+        let row = game::Anim{ rig = find_id{ world, name = "rig_villager" }, tick = 1234, pose = p }
+        let mut bld = data::new_builder{ heap = &scratch }
+        try game::write_anim{ row, b = &bld }
+        let rec = try data::finish_record{ b = &bld, kind = "anim", id = find_id{ world, name = "rb_farmer" }, name = "" }
+        let text = try write_text{ rec, heap = &scratch }
+        let back = try data::read_records{ heap = &scratch, file = "anim.rec", text }
+        @require(&t, back.len == 1)
+        let again = try game::read_anim{ rec = back[0] }
+        @expect(&t, again == row)
+    }
+}

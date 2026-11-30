@@ -159,6 +159,12 @@ namespace app {
                 _ = @fmt(&io, "tick {}: level {} {} {} -> {}\n", tick, c.id, find_name{ world, id = c.id }, game::name_sim_level{ sim_level = c.from }, game::name_sim_level{ sim_level = c.to })
             }
         }
+        // Footsteps within earshot (game/anim.ctx): the hook for sound.
+        if on {
+            for e in list::items{ list = world.animation.events } {
+                _ = @fmt(&io, "tick {}: footstep {} {} {} ({:.1} m)\n", tick, e.id, find_name{ world, id = e.id }, if e.foot == anim::Foot::left { "left" } else { "right" }, e.distance)
+            }
+        }
         // Schedules (living.ctx).
         if on {
             print_schedule_events{ &io, world, tick }

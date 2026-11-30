@@ -162,7 +162,8 @@ namespace game {
 
     // ---- the tick
 
-    // The schedules, then every awake mover due this tick (the file's header).
+    // The schedules, then every awake mover due this tick (the file's header), then the
+    // gameplay poses.
     fn step_actors { mut world: World, ground: &fn{ pos: world::Pos } -> world::GroundSample } -> ! {
         try run_schedules{ &world }
         let tick = find_tick{ world }
@@ -205,6 +206,8 @@ namespace game {
             let k = data::get_row{ table = world.now.kinematics, id } ifnull { continue }
             if data::find_row{ table = world.now.transforms, id } is some{ value = t } { t.pos = k.target }
         }
+        // The gameplay poses, from the places just set (anim.ctx).
+        try step_anims{ &world }
     }
 
     // ---- drawing (read only)

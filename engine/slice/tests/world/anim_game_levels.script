@@ -1,0 +1,74 @@
+step 120
+near carter 6
+step 2
+levels force full
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+levels force coarse
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+levels force data_high
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 1
+anim carter
+step 27
+levels force full
+step 1
+anim carter
+expect anim_phase carter 0.0001
+step 60
+anim carter
+expect anim_phase carter 0.0001

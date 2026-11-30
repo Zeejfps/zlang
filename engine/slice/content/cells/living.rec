@@ -4,8 +4,9 @@
 // scenario points); the caravan's trader travels on a two-day timetable with its mule and wagon
 // as escorts along its route.
 //
-// Stand-ins: people use Mara's model (mesh_mara) until the animation runtime draws the art team's
-// skinned humanoids (npc_villager, npc_trader: REVIEWS.md). Buildings are closed (no walk-in
+// People: villagers draw with mesh_villager, the trader with mesh_trader (content/defs/rigs.rec):
+// each names its rig (npc_villager, npc_trader: REVIEWS.md) and keeps Mara's model as what the
+// view draws until it draws the rig's skinned mesh. Buildings are closed (no walk-in
 // interior): a person's "sleep" place is at its house's door.
 //
 // IDs: #3100-#31ff (definitions #310x, schedules #311x, volumes #312x, dialogue #3128, placements
@@ -15,14 +16,14 @@
 
 npc #3100 npc_villager {
     title = "Villager"
-    mesh = @mesh_mara
+    mesh = @mesh_villager
     collision = @col_walker
     focus = (0.0, 0.0, 1.4)
 }
 
 npc #3101 npc_trader {
     title = "Trader Oswin"
-    mesh = @mesh_mara
+    mesh = @mesh_trader
     collision = @col_walker
     focus = (0.0, 0.0, 1.4)
     dialogue = @dlg_trader

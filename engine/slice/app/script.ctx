@@ -679,12 +679,152 @@ namespace app {
             try run_levels_line{ &io, &world, &sync, &run, line, words = words[..n] }
             return Outcome::next
         }
+        if cmd == "anim" or cmd == "aim" or cmd == "pace" {
+            try run_anim_line{ &io, &world, &run, line, words = words[..n] }
+            return Outcome::next
+        }
         if cmd == "expect" {
             if n < 2 { return fail_line{ &io, run, line, what = "usage: expect WHAT ..." } }
             try check_expect{ &io, mem, world, sync, run, line, words = words[..n], scratch }
             return Outcome::next
         }
         return fail_line{ &io, run, line, what = "unknown command" }
+    }
+
+    // ---- animation (game/anim.ctx)
+
+    // What a sight ray meets, refined by the gameplay pose: a Full actor with a rig is hit only
+    // where one of its bone capsules is (`bone` names it), else the ray goes on from where it
+    // leaves the actor's body. Other hits as cast_sight gives them (`bone` "").
+    struct BoneSight { hit: ?SightHit, bone: []u8 }
+
+    fn cast_sight_bones { mut sync: Sync, world: game::World, from: world::Pos, dir: math::Vec3, max: f32 } -> BoneSight {
+        let mut start: f32 = 0.0
+        for _ in 0..8 {
+            let at = world::normalize_pos{ p = world::offset_pos{ p = from, d = math::vec3::scale{ v = dir, s = start } } }
+            let h = cast_sight{ &sync, world, from = at, dir, max = max - start } ifnull { return BoneSight{ hit = null, bone = "" } }
+            let found = SightHit{ entity = h.entity, distance = h.distance + start, proxy = h.proxy }
+            if h.proxy or h.entity == data::NONE { return BoneSight{ hit = found, bone = "" } }
+            let caps = game::find_bone_capsules{ world, id = h.entity } ifnull { return BoneSight{ hit = found, bone = "" } }
+            if caps.level != game::SimLevel::full or caps.count < 2 { return BoneSight{ hit = found, bone = "" } }
+            if game::cast_bone_capsules{ caps, from, dir, max } is some{ value = b } {
+                return BoneSight{ hit = SightHit{ entity = h.entity, distance = b.distance, proxy = false }, bone = b.bone }
+            }
+            let exit = game::find_proxy_exit{ world, id = h.entity, from, dir, max } ifnull { return BoneSight{ hit = found, bone = "" } }
+            start = @max(exit, found.distance) + 0.01
+            if start >= max { return BoneSight{ hit = null, bone = "" } }
+        }
+        return BoneSight{ hit = null, bone = "" }
+    }
+
+    // The animation's commands:
+    //   anim NAME               its Anim row (level, state, phase, speed), the phase of data now
+    //                           (game::find_data_phase), the ground walked and the stride
+    //   anim on|off             stepping the poses at all (off: the cost measurement's baseline)
+    //   anim match on|off       rate matching in every rig (off: the in-step control)
+    //   anim promote data|zero  promotions start at the phase of data, or at 0 (the control)
+    //   anim watch NAME         counts NAME's pose cycles and the ground it covers from now
+    //   anim watched            what the watch counted: cycles x stride against the ground
+    //   anim bones NAME         its hit capsules now (game::find_bone_capsules)
+    //   aim NAME PART           the player looks at the middle of NAME's capsule PART (a bone
+    //                           capsule, `proxy`, or `gap`: between the calves), set at once
+    //   pace NAME M/S           a route walker's speed from now (its Route restarted here)
+    const ANIM_USAGE: []u8 = "usage: anim NAME | anim match on|off | anim promote data|zero | anim watch NAME | anim watched | anim bones NAME"
+
+    fn run_anim_line { mut io: Io, mut world: game::World, mut run: Runner, line: Line, words: [][]u8 } -> ! {
+        let n = words.len
+        let tick = game::find_tick{ world }
+        if words[0] == "pace" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: pace NAME M/S" } }
+            let id = find_named{ world, name = words[1] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+            let v = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "M/S is a number" } }
+            if not game::set_route_speed{ &world, id, speed = v } { return fail_line{ &io, run, line, what = "pace: it has no route" } }
+            _ = @fmt(&io, "tick {}: pace {} {} {} m/s\n", tick, id, words[1], v)
+            return
+        }
+        if words[0] == "aim" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: aim NAME PART" } }
+            let id = find_named{ world, name = words[1] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+            let caps = game::find_bone_capsules{ world, id } ifnull { return fail_line{ &io, run, line, what = "aim: it has no Transform or hit shape" } }
+            let mut target: ?math::Vec3 = null
+            let items = caps.items[..@as(usize, caps.count)]
+            if words[2] == "gap" {
+                if caps.count == 11 {
+                    let l = math::vec3::lerp{ a = items[9].a, b = items[9].b, t = 0.5 }
+                    let r = math::vec3::lerp{ a = items[10].a, b = items[10].b, t = 0.5 }
+                    target = math::vec3::lerp{ a = l, b = r, t = 0.5 }
+                }
+            } else {
+                for c in items {
+                    if c.bone == words[2] { target = math::vec3::lerp{ a = c.a, b = c.b, t = 0.5 } }
+                }
+            }
+            let at = target ifnull { return fail_line{ &io, run, line, what = "aim: no capsule of that name at its level" } }
+            let eye = game::describe_eye{ world } ifnull { return fail_line{ &io, run, line, what = "the player has no eye" } }
+            let d = math::vec3::add{ a = world::delta_pos{ a = caps.base, b = eye.pos }, b = at }
+            let p = data::find_row{ table = world.now.players, id = world.player } ifnull { return fail_line{ &io, run, line, what = "the player has no Player row" } }
+            p.yaw = libm::atan2f{ y = d.y, x = d.x }
+            p.pitch = libm::atan2f{ y = d.z, x = libm::sqrtf{ x = d.x * d.x + d.y * d.y } }
+            run.look_yaw = 0.0
+            run.look_pitch = 0.0
+            _ = @fmt(&io, "tick {}: aim {} {} at {:.2} m\n", tick, words[1], words[2], math::vec3::length{ v = d })
+            return
+        }
+        if n == 2 and (words[1] == "on" or words[1] == "off") {
+            world.animation.switches.on = words[1] == "on"
+            _ = @fmt(&io, "tick {}: anim {}\n", tick, words[1])
+            return
+        }
+        if n == 3 and words[1] == "match" {
+            game::set_rate_matching{ &world, on = words[2] == "on" }
+            _ = @fmt(&io, "tick {}: anim match {}\n", tick, words[2])
+            return
+        }
+        if n == 3 and words[1] == "promote" {
+            world.animation.switches.promote_zero = words[2] == "zero"
+            _ = @fmt(&io, "tick {}: anim promote {}\n", tick, words[2])
+            return
+        }
+        if n == 2 and words[1] == "watched" {
+            let w = world.animation.watch
+            let row = data::get_row{ table = world.now.anims, id = w.id } ifnull { return fail_line{ &io, run, line, what = "anim watched: no watch (anim watch NAME)" } }
+            let at = game::find_rig_at{ world, rig = row.rig } ifnull { return fail_line{ &io, run, line, what = "anim watched: no rig loaded" } }
+            let stride = game::find_stride{ rig = list::items{ list = world.animation.rigs }[at].rig, pose = row.pose }
+            let walked = w.cycles * @as(f64, stride)
+            let off = if w.distance > 0.0 { (walked - w.distance) / w.distance * 100.0 } else { 0.0 }
+            _ = @fmt(&io, "tick {}: anim watched {} {}: {} ticks, {:.4} cycles x stride {:.3} m = {:.3} m, ground {:.3} m, off {:.3} %\n", tick, w.id, find_name{ world, id = w.id }, w.ticks, w.cycles, stride, walked, w.distance, off)
+            return
+        }
+        if n != 2 and n != 3 { return fail_line{ &io, run, line, what = ANIM_USAGE } }
+        let name = words[n - 1]
+        let id = find_named{ world, name } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+        if n == 3 and words[1] == "watch" {
+            game::start_anim_watch{ &world, id }
+            _ = @fmt(&io, "tick {}: anim watch {} {}\n", tick, id, name)
+            return
+        }
+        if n == 3 and words[1] == "bones" {
+            let caps = game::find_bone_capsules{ world, id } ifnull { return fail_line{ &io, run, line, what = "anim bones: it has no Transform or hit shape" } }
+            _ = @fmt(&io, "tick {}: anim bones {} {} ({}): {} capsules\n", tick, id, name, game::name_sim_level{ sim_level = caps.level }, caps.count)
+            for c in caps.items[..@as(usize, caps.count)] {
+                _ = @fmt(&io, "    {} ({:.3}, {:.3}, {:.3}) - ({:.3}, {:.3}, {:.3}) r {:.3}\n", c.bone, c.a.x, c.a.y, c.a.z, c.b.x, c.b.y, c.b.z, c.radius)
+            }
+            return
+        }
+        if n == 3 { return fail_line{ &io, run, line, what = ANIM_USAGE } }
+        let row = data::get_row{ table = world.now.anims, id } ifnull { return fail_line{ &io, run, line, what = "it has no Anim row" } }
+        let at = game::find_rig_at{ world, rig = row.rig } ifnull { return fail_line{ &io, run, line, what = "its rig is not loaded" } }
+        let rig = list::items{ list = world.animation.rigs }[at].rig
+        let speed = game::find_ground_speed{ world, id, tick, ticks = 1 }
+        let level = game::find_anim_level{ world, id }
+        let data_phase = game::find_data_phase{ world, id, rig, pose = row.pose, speed, tick }
+        let walked = game::find_walked_distance{ world, id, tick } ifnull -1.0
+        let mut away: f32 = -1.0
+        if data::get_row{ table = world.now.transforms, id } is some{ value = t } {
+            if data::get_row{ table = world.now.transforms, id = world.player } is some{ value = p } { away = math::vec3::length{ v = world::delta_pos{ a = t.pos, b = p.pos } } }
+        }
+        _ = @fmt(&io, "tick {}: anim {} {} {} state {} phase {:.5} speed {:.3} switches {} blend {:.3}; data phase {:.5}; walked {:.3} m; stride {:.3}; player {:.1} m\n",
+            tick, id, name, game::name_sim_level{ sim_level = level }, row.pose.state, row.pose.phase, row.pose.params[0], row.pose.switches, row.pose.blend, data_phase, walked, game::find_stride{ rig, pose = row.pose }, away)
     }
 
     // ---- levels (game/levels.ctx)
@@ -748,13 +888,15 @@ namespace app {
         if cmd == "sight" {
             let max = if n == 2 { parse_f32{ s = words[1] } ifnull { return fail_line{ &io, run, line, what = "MAX is a number" } } } else { 600.0 }
             let eye = game::describe_eye{ world } ifnull { return fail_line{ &io, run, line, what = "the player has no eye" } }
-            if cast_sight{ &sync, world, from = eye.pos, dir = eye.forward, max } is some{ value = h } {
+            let bs = cast_sight_bones{ &sync, world, from = eye.pos, dir = eye.forward, max }
+            if bs.hit is some{ value = h } {
                 if h.entity == data::NONE {
                     _ = @fmt(&io, "tick {}: sight: ground or scenery at {:.2} m\n", tick, h.distance)
                 } else {
                     let l = data::get_row{ table = world.now.levels, id = h.entity }
                     let level: []u8 = if l is some{ value = x } { game::name_sim_level{ sim_level = x.level } } else { "no level" }
-                    _ = @fmt(&io, "tick {}: sight: {} {} ({}, {}) at {:.2} m\n", tick, h.entity, find_name{ world, id = h.entity }, level, if h.proxy { "its hit proxy" } else { "its body" }, h.distance)
+                    let part: []u8 = if bs.bone.len > 0 { bs.bone } else if h.proxy { "its hit proxy" } else { "its body" }
+                    _ = @fmt(&io, "tick {}: sight: {} {} ({}, {}) at {:.2} m\n", tick, h.entity, find_name{ world, id = h.entity }, level, part, h.distance)
                 }
             } else {
                 _ = @fmt(&io, "tick {}: sight: nothing within {} m\n", tick, max)

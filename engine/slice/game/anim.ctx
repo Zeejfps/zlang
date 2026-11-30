@@ -1,0 +1,795 @@
+// Animation in the game (PLAN.md, Animation; engine/anim): rig records, the rig data loaded at
+// start, and every rigged actor's gameplay pose as its Anim row (schema.ctx), stepped by level:
+//
+//   load_world:            read rig and anim_graph records (defs), load_rigs (skeletons and clip
+//                          sets through engine/gltf), start_anims (a row per rigged placement)
+//   per tick, at the end of step_actors:  step_anims
+//
+//   full       every tick: params[speed] = the ground speed, step_gameplay_pose; footsteps within
+//              EARSHOT of the player become World.animation.events (the log's)
+//   coarse     every COARSE_PERIOD ticks (staggered by ID, as the routes), dt the ticks summed,
+//              the speed over those ticks
+//   data       not stepped: at the level's update ticks the row is the state for its speed and
+//              the speed (phase, blend, offsets 0)
+//   promotion  data -> coarse or full: the pose starts in the state for its speed at the phase
+//              of data (find_data_phase): a walker's distance along its route over the stride,
+//              so its feet are in step with the ground it covered; one standing, the clock
+//
+// The ground speed is a function of data: a route walker's or escort's place at two ticks (the
+// same at every level), else its Mover or Motion. Rendering never reads more than the rows and
+// the rigs; nothing here reads a wall clock.
+
+use std::{Fs, alloc, arena, fs, heap, list, slice, utf8}
+use std::math as libm
+
+namespace game {
+    error bad_rig{ id: data::Id, name: []u8, what: []u8, detail: []u8 }
+
+    // The Anim component's row (the codec is schema.ctx's): the rig record, the tick the pose is
+    // at, and engine/anim's pose state. A step brings the pose from `tick` to now (dt the ticks
+    // between), so stepping is the same at any rate and across a level change.
+    struct Anim { rig: data::Id, tick: u64 = 0, pose: anim::PoseState }
+
+    // Footsteps are logged for actors at most this far from the player (meters).
+    const EARSHOT: f32 = 20.0
+
+    // Below this ground speed (m/s) an actor stands: its data phase is the clock's.
+    const MOVING: f32 = 0.05
+
+    // A stepped pose further behind than this many ticks restarts from data (a wake, a pin's
+    // end): no catch-up (PLAN.md, Activation). Coarse's period is 4.
+    const MOST_BEHIND: u64 = 8
+
+    // ---- definitions (read_defs calls these)
+
+    // A rig (content/defs/rigs.rec): a skeleton file, a clip set file, an anim_graph record and
+    // the skinned mesh file; files relative to the content directory.
+    struct RigDef { id: data::Id, name: []u8, skeleton: []u8, clips: []u8, graph: data::Id, mesh: []u8 }
+
+    // An anim_graph record (content/rigs/anim_graphs.rec) as engine/anim's description.
+    struct GraphDef { id: data::Id, name: []u8, desc: anim::GraphDesc }
+
+    fn read_rig_def { rec: data::Record } -> !RigDef {
+        let def = RigDef{
+            id = rec.id, name = rec.name,
+            skeleton = try data::get_string{ rec, field = "skeleton" },
+            clips = try data::get_string{ rec, field = "clips" },
+            graph = try data::get_id{ rec, field = "graph" },
+            mesh = try data::get_string{ rec, field = "mesh" },
+        }
+        let files = [def.skeleton, def.clips, def.mesh]
+        let fields = ["skeleton", "clips", "mesh"]
+        for f at i in files {
+            if not is_rig_file{ name = f } { return bad_field{ id = rec.id, name = rec.name, field = fields[i], what = "a GLB file under the content directory (\"rigs/humanoid.glb\")" } }
+        }
+        return def
+    }
+
+    // A relative path to a .glb: no drive, no leading slash, no "..".
+    fn is_rig_file { name: []u8 } -> bool {
+        if name.len <= 4 or name[name.len - 4..] != ".glb" { return false }
+        if name[0] == '/' or name[0] == '\\' or name[0] == '.' { return false }
+        for c at i in name {
+            if c == ':' or c == '\\' { return false }
+            if c == '.' and i + 1 < name.len and name[i + 1] == '.' { return false }
+        }
+        return true
+    }
+
+    fn find_rig_def { defs: Defs, id: data::Id } -> ?RigDef {
+        let at = find_ref{ defs, id, table = DefTable::rig } ifnull { return null }
+        return defs.rigs.items[at]
+    }
+
+    fn find_graph_def { defs: Defs, id: data::Id } -> ?GraphDef {
+        let at = find_ref{ defs, id, table = DefTable::graph } ifnull { return null }
+        return defs.graphs.items[at]
+    }
+
+    // Every mesh's rig is a rig record, every rig's graph an anim_graph record.
+    fn check_mesh_rigs { defs: Defs } -> ! {
+        for m in list::items{ list = defs.meshes } {
+            if m.rig == data::NONE { continue }
+            if find_rig_def{ defs, id = m.rig } == null { return bad_field{ id = m.id, name = m.name, field = "rig", what = "a rig record" } }
+        }
+        for r in list::items{ list = defs.rigs } {
+            if find_graph_def{ defs, id = r.graph } == null { return bad_field{ id = r.id, name = r.name, field = "graph", what = "an anim_graph record" } }
+        }
+    }
+
+    // The anim_graph record's fields as an anim::GraphDesc (engine/anim/README.md, The anim_graph
+    // record). Its slices point into the records and `heap`.
+    fn read_graph_desc { rec: data::Record, heap: *mut arena::Arena } -> !anim::GraphDesc {
+        let params_v = try data::get_list{ rec, field = "params" }
+        let params = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap, count = params_v.len }
+        for v at i in params_v { params[i] = data::unpack_string{ v } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "params", what = "a list of strings" } } }
+        let states_v = try data::get_list{ rec, field = "states" }
+        let states = try alloc::make(anim::StateDesc, arena::Arena){ realloc = arena::alloc, heap, count = states_v.len }
+        for v at i in states_v {
+            let s = data::unpack_block{ owner = rec, field = "states", v } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "states", what = "a list of blocks { name clip | param points }" } }
+            let mut points = slice::empty(anim::PointDesc){}
+            if data::has_field{ rec = s, field = "points" } {
+                let pv = try data::get_list{ rec = s, field = "points" }
+                points = try alloc::make(anim::PointDesc, arena::Arena){ realloc = arena::alloc, heap, count = pv.len }
+                for p at k in pv {
+                    let b = data::unpack_block{ owner = s, field = "points", v = p } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "points", what = "a list of blocks { at clip }" } }
+                    points[k] = anim::PointDesc{ at = try data::get_f32{ rec = b, field = "at" }, clip = try data::get_string{ rec = b, field = "clip" } }
+                }
+            }
+            states[i] = anim::StateDesc{
+                name = try data::get_string{ rec = s, field = "name" },
+                clip = try data::get_string_or{ rec = s, field = "clip", default = "" },
+                param = try data::get_string_or{ rec = s, field = "param", default = "" },
+                points,
+            }
+        }
+        let trans_v = try data::get_list{ rec, field = "transitions" }
+        let transitions = try alloc::make(anim::TransitionDesc, arena::Arena){ realloc = arena::alloc, heap, count = trans_v.len }
+        for v at i in trans_v {
+            let t = data::unpack_block{ owner = rec, field = "transitions", v } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "transitions", what = "a list of blocks { from to param above|below blend }" } }
+            let above = data::has_field{ rec = t, field = "above" }
+            transitions[i] = anim::TransitionDesc{
+                from = try data::get_string_or{ rec = t, field = "from", default = "" },
+                to = try data::get_string{ rec = t, field = "to" },
+                param = try data::get_string{ rec = t, field = "param" },
+                compare = if above { anim::Compare::above } else { anim::Compare::below },
+                value = try data::get_f32{ rec = t, field = if above { "above" } else { "below" } },
+                blend = try data::get_f32{ rec = t, field = "blend" },
+            }
+        }
+        return anim::GraphDesc{
+            params, speed = try data::get_string_or{ rec, field = "speed", default = "" },
+            start = try data::get_string{ rec, field = "start" }, states, transitions,
+        }
+    }
+
+    // ---- the loaded rigs (transient: World.animation)
+
+    // A skeleton file and a clip set as engine/anim's, shared by every rig naming the pair.
+    struct RigSet { skeleton_file: []u8, clips_file: []u8, skeleton: anim::Skeleton, clips: []mut anim::Clip }
+
+    struct LoadedRig { id: data::Id, set: usize, rig: anim::Rig }
+
+    // A footstep the pose fired at Full within earshot this tick: the log's (the hook for sound).
+    struct AnimEvent { id: data::Id, foot: anim::Foot, distance: f32 }
+
+    // Test switches (a script's `anim ...`): stepping on; promotions at phase 0 (the in-step
+    // control). Rate matching is the rigs' own (anim::Graph.match_speed).
+    struct AnimSwitches { on: bool = true, promote_zero: bool = false }
+
+    // A script's watch on one actor (`anim watch NAME`): the pose's cycles and the ground its
+    // Transform covered (horizontal meters) since, for the in-step check.
+    struct AnimWatch {
+        id: data::Id = data::NONE,
+        cycles: f64 = 0.0,
+        distance: f64 = 0.0,
+        ticks: u64 = 0,
+        phase: f32 = 0.0,
+        switches: u32 = 0,
+        pos: world::Pos = world::Pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0 },
+    }
+
+    struct Animation {
+        sets: list::List(RigSet, heap::Heap),
+        rigs: list::List(LoadedRig, heap::Heap),
+        // Last tick's rows (step_logic keeps them, as World.prev keeps transforms): the view
+        // interpolates the visual pose between them and the rows now.
+        prev: data::Table(Anim, heap::Heap),
+        events: list::List(AnimEvent, heap::Heap),
+        switches: AnimSwitches,
+        watch: AnimWatch,
+        // Bytes of rig files read at start, and the clips' memory (anim::measure_clip).
+        file_bytes: usize,
+        clip_bytes: usize,
+    }
+
+    fn new_animation { heap: *mut heap::Heap } -> Animation {
+        return Animation{
+            sets = list::new(RigSet){ realloc = heap::alloc, heap },
+            rigs = list::new(LoadedRig){ realloc = heap::alloc, heap },
+            prev = data::new_table(Anim){ realloc = heap::alloc, heap },
+            events = list::new(AnimEvent){ realloc = heap::alloc, heap },
+            switches = AnimSwitches{ .. },
+            watch = AnimWatch{ .. },
+            file_bytes = 0,
+            clip_bytes = 0,
+        }
+    }
+
+    fn free_animation { mut world: World } {
+        for s in list::items{ list = world.animation.sets } {
+            for c in s.clips { anim::free_clip(heap::Heap){ realloc = heap::alloc, heap = world.heap, clip = c } }
+            anim::release(anim::Clip, heap::Heap){ realloc = heap::alloc, heap = world.heap, s = s.clips }
+            anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap = world.heap, skeleton = s.skeleton }
+        }
+        list::free{ list = &world.animation.sets }
+        list::free{ list = &world.animation.rigs }
+        data::free_table{ table = &world.animation.prev }
+        list::free{ list = &world.animation.events }
+    }
+
+    // The loaded rig of a rig record, or null (not loaded: a world built from text).
+    fn find_rig_at { world: World, rig: data::Id } -> ?usize {
+        for r at i in list::items{ list = world.animation.rigs } {
+            if r.id == rig { return i }
+        }
+        return null
+    }
+
+    // What the view needs to draw a rig: engine/anim's Rig (skeleton, clips, graph).
+    fn find_anim_rig { world: World, rig: data::Id } -> ?anim::Rig {
+        let at = find_rig_at{ world, rig } ifnull { return null }
+        return list::items{ list = world.animation.rigs }[at].rig
+    }
+
+    // Every rig record's skeleton and clip set (each file pair once) and its graph bound to them.
+    // A rig whose graph names a clip or state its files lack, or whose clips name a bone the
+    // skeleton lacks, fails naming the rig record (PLAN.md, Content checks); payloads in `recs`.
+    fn load_rigs { mut fs: Fs, mut world: World, content_dir: []u8, recs: *mut arena::Arena } -> ! {
+        for def in list::items{ list = world.defs.rigs } {
+            let graph = find_graph_def{ defs = world.defs, id = def.graph } ifnull { return bad_rig{ id = def.id, name = def.name, what = "graph: not an anim_graph record", detail = "" } }
+            let set = try find_rig_set{ &fs, &world, def, content_dir, recs }
+            let s = list::items{ list = world.animation.sets }[set]
+            let rig = anim::make_rig{ skeleton = s.skeleton, clips = s.clips, desc = graph.desc } iferr err{ error } {
+                if error is anim::bad_graph{ why, name = what_name } {
+                    return bad_rig{ id = def.id, name = def.name, what = why, detail = try data::copy_bytes{ heap = recs, bytes = what_name } }
+                }
+                if error is anim::unknown_bone{ name = bone } {
+                    return bad_rig{ id = def.id, name = def.name, what = "a bone the skeleton lacks", detail = try data::copy_bytes{ heap = recs, bytes = bone } }
+                }
+                return error
+            }
+            try list::push{ list = &world.animation.rigs, item = LoadedRig{ id = def.id, set, rig } }
+        }
+    }
+
+    // The set of the rig's files, loaded on first use.
+    fn find_rig_set { mut fs: Fs, mut world: World, def: RigDef, content_dir: []u8, recs: *mut arena::Arena } -> !usize {
+        for s at i in list::items{ list = world.animation.sets } {
+            if s.skeleton_file == def.skeleton and s.clips_file == def.clips { return i }
+        }
+        let h = world.heap
+        let skeleton_model = try load_rig_model{ &fs, h, def, file = def.skeleton, content_dir, recs, bytes = &world.animation.file_bytes }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = h, model = skeleton_model }
+        let clips_model = try load_rig_model{ &fs, h, def, file = def.clips, content_dir, recs, bytes = &world.animation.file_bytes }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = h, model = clips_model }
+        let skeleton = make_rig_skeleton{ h, model = skeleton_model } iferr err{ error } {
+            if error is anim::unknown_bone{ name = bone } { return bad_rig{ id = def.id, name = def.name, what = "the gameplay list names a bone the skeleton lacks", detail = try data::copy_bytes{ heap = recs, bytes = bone } } }
+            if error is anim::bad_skeleton{ why } { return bad_rig{ id = def.id, name = def.name, what = why, detail = def.skeleton } }
+            return error
+        }
+        let clips = make_rig_clips{ h, model = clips_model, skeleton } iferr err{ error } {
+            anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap = h, skeleton }
+            if error is anim::unknown_bone{ name = bone } { return bad_rig{ id = def.id, name = def.name, what = "a clip names a bone the skeleton lacks", detail = try data::copy_bytes{ heap = recs, bytes = bone } } }
+            if error is anim::bad_clip{ why } { return bad_rig{ id = def.id, name = def.name, what = why, detail = def.clips } }
+            return error
+        }
+        for c in clips { world.animation.clip_bytes = world.animation.clip_bytes + anim::measure_clip{ clip = c } }
+        try list::push{ list = &world.animation.sets, item = RigSet{ skeleton_file = def.skeleton, clips_file = def.clips, skeleton, clips } }
+        return world.animation.sets.len - 1
+    }
+
+    fn load_rig_model { mut fs: Fs, h: *mut heap::Heap, def: RigDef, file: []u8, content_dir: []u8, recs: *mut arena::Arena, mut bytes: usize } -> !gltf::Model {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap = recs }
+        try @fmt(&b, "{}/{}", content_dir, file)
+        let path: []u8 = try list::take{ list = &b.bytes }
+        let size = fs::size{ &fs, path } iferr err{ error } {
+            if error is fs::not_found { return bad_rig{ id = def.id, name = def.name, what = "no such file", detail = path } }
+            return error
+        }
+        bytes = bytes + @as(usize, size)
+        let model = gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = h, path } iferr err{ error } {
+            return bad_rig{ id = def.id, name = def.name, what = "the file doesn't load as a GLB", detail = path }
+        }
+        return model
+    }
+
+    fn find_joint { skin: gltf::Skin, part: u32 } -> ?u32 {
+        for p at i in skin.joints {
+            if p == part { return @as(u32, i) }
+        }
+        return null
+    }
+
+    // A rig file's skeleton: skin 0's joints (part names, parents, rest TRS), its inverse binds,
+    // the gameplay list from the armature node's extras (RIG.md).
+    fn make_rig_skeleton { h: *mut heap::Heap, model: gltf::Model } -> !anim::Skeleton {
+        if model.skins.len == 0 { return anim::bad_skeleton{ why = "no skin in the skeleton file" } }
+        let skin = model.skins[0]
+        let n = skin.joints.len
+        let names = try alloc::make([]u8, heap::Heap){ realloc = heap::alloc, heap = h, count = n }
+        defer anim::release([]u8, heap::Heap){ realloc = heap::alloc, heap = h, s = names }
+        let parents = try alloc::make(?u32, heap::Heap){ realloc = heap::alloc, heap = h, count = n }
+        defer anim::release(?u32, heap::Heap){ realloc = heap::alloc, heap = h, s = parents }
+        let rest = try alloc::make(anim::Xform, heap::Heap){ realloc = heap::alloc, heap = h, count = n }
+        defer anim::release(anim::Xform, heap::Heap){ realloc = heap::alloc, heap = h, s = rest }
+        let mut armature: ?u32 = null
+        for p at i in skin.joints {
+            let part = model.parts[p]
+            names[i] = part.name
+            parents[i] = null
+            if part.parent is some{ value } {
+                parents[i] = find_joint{ skin, part = value }
+                if parents[i] == null { armature = value }
+            }
+            rest[i] = anim::Xform{ t = part.local.t, r = part.local.r, s = part.local.s }
+        }
+        let mut gameplay: []mut u8 = slice::empty(u8){}
+        if armature is some{ value } { gameplay = try read_extras_text{ h, extras = model.parts[value].extras, key = "gameplay_bones" } }
+        defer anim::release(u8, heap::Heap){ realloc = heap::alloc, heap = h, s = gameplay }
+        return anim::make_skeleton(heap::Heap){ realloc = heap::alloc, heap = h, names, parents, rest, inverse_bind = skin.inverse_bind, gameplay }
+    }
+
+    // A string member of a JSON object given as text ("" when absent), in new memory.
+    fn read_extras_text { h: *mut heap::Heap, extras: []u8, key: []u8 } -> ![]mut u8 {
+        if extras.len == 0 { return slice::empty(u8){} }
+        let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = h, text = extras }
+        defer json::free(heap::Heap){ realloc = heap::alloc, heap = h, doc }
+        let v = json::member{ doc, object = json::ROOT, key } ifnull { return slice::empty(u8){} }
+        if doc.nodes[v].kind != json::Kind::string { return anim::bad_skeleton{ why = "extras: gameplay_bones is not a string" } }
+        return json::read_string(heap::Heap){ realloc = heap::alloc, heap = h, doc, at = v }
+    }
+
+    // Every animation of a clip set bound to `skeleton` by bone name; the extras give the loop
+    // flag, speed, stride and events (RIG.md, Clip extras).
+    fn make_rig_clips { h: *mut heap::Heap, model: gltf::Model, skeleton: anim::Skeleton } -> ![]mut anim::Clip {
+        let clips = try alloc::make(anim::Clip, heap::Heap){ realloc = heap::alloc, heap = h, count = model.animations.len }
+        for a at i in model.animations {
+            clips[i] = make_rig_clip{ h, model, a, skeleton } iferr err{ error } {
+                for c in clips[..i] { anim::free_clip(heap::Heap){ realloc = heap::alloc, heap = h, clip = c } }
+                anim::release(anim::Clip, heap::Heap){ realloc = heap::alloc, heap = h, s = clips }
+                return error
+            }
+        }
+        return clips
+    }
+
+    fn make_rig_clip { h: *mut heap::Heap, model: gltf::Model, a: gltf::Animation, skeleton: anim::Skeleton } -> !anim::Clip {
+        let tracks = try alloc::make(anim::Track, heap::Heap){ realloc = heap::alloc, heap = h, count = a.channels.len }
+        defer anim::release(anim::Track, heap::Heap){ realloc = heap::alloc, heap = h, s = tracks }
+        for c at i in a.channels {
+            tracks[i] = anim::Track{
+                bone = model.parts[c.part].name,
+                path = match c.path { translation => anim::Path::translation, rotation => anim::Path::rotation, scale => anim::Path::scale },
+                step = c.interpolation == gltf::Interpolation::step,
+                times = c.times, values = c.values,
+            }
+        }
+        let mut info = anim::ClipInfo{ looping = false, .. }
+        let mut events: [16]anim::Event
+        let mut count: usize = 0
+        let mut names: [16][]mut u8
+        defer for k in 0..count { anim::release(u8, heap::Heap){ realloc = heap::alloc, heap = h, s = names[k] } }
+        if a.extras.len > 0 {
+            let doc = try json::parse(heap::Heap){ realloc = heap::alloc, heap = h, text = a.extras }
+            defer json::free(heap::Heap){ realloc = heap::alloc, heap = h, doc }
+            info.looping = read_json_bool{ doc, object = json::ROOT, key = "loop" }
+            info.root_motion = read_json_bool{ doc, object = json::ROOT, key = "root_motion" }
+            info.speed = read_json_number{ doc, object = json::ROOT, key = "speed" }
+            info.stride = read_json_number{ doc, object = json::ROOT, key = "stride" }
+            if json::member{ doc, object = json::ROOT, key = "events" } is some{ value } {
+                if doc.nodes[value].kind != json::Kind::array or doc.nodes[value].count > 16 { return anim::bad_clip{ clip = a.name, why = "events: an array of at most 16 blocks with names" } }
+                let mut e = json::first{ at = value }
+                for _ in 0..doc.nodes[value].count {
+                    let name_at = json::member{ doc, object = e, key = "name" } ifnull { return anim::bad_clip{ clip = a.name, why = "events: an array of at most 16 blocks with names" } }
+                    names[count] = try json::read_string(heap::Heap){ realloc = heap::alloc, heap = h, doc, at = name_at }
+                    let mut foot = anim::Foot::none
+                    if json::member{ doc, object = e, key = "foot" } is some{ value = f } {
+                        if json::string_equals{ doc, at = f, text = "l" } { foot = anim::Foot::left }
+                        if json::string_equals{ doc, at = f, text = "r" } { foot = anim::Foot::right }
+                    }
+                    events[count] = anim::Event{ time = read_json_number{ doc, object = e, key = "time" }, name = names[count], foot }
+                    count = count + 1
+                    e = json::after{ doc, at = e, in_object = false }
+                }
+            }
+        }
+        return anim::make_clip(heap::Heap){ realloc = heap::alloc, heap = h, skeleton, name = a.name, duration = a.duration, info, tracks, events = events[..count] }
+    }
+
+    fn read_json_bool { doc: json::Doc, object: u32, key: []u8 } -> bool {
+        let v = json::member{ doc, object, key } ifnull { return false }
+        return doc.nodes[v].kind == json::Kind::boolean and doc.nodes[v].truth
+    }
+
+    fn read_json_number { doc: json::Doc, object: u32, key: []u8 } -> f32 {
+        let v = json::member{ doc, object, key } ifnull { return 0.0 }
+        if doc.nodes[v].kind != json::Kind::number { return 0.0 }
+        return @as(f32, doc.nodes[v].number)
+    }
+
+    // Every rig's skinned mesh binds to its skeleton (each joint a bone): the content check's
+    // (game_logic tests). The meshes are render data: the game never loads them itself.
+    fn check_rig_meshes { mut fs: Fs, world: World, content_dir: []u8, recs: *mut arena::Arena } -> ! {
+        let h = world.heap
+        for r in list::items{ list = world.animation.rigs } {
+            let def = find_rig_def{ defs = world.defs, id = r.id } ifnull { continue }
+            let mut mesh_bytes: usize = 0
+            let model = try load_rig_model{ &fs, h, def, file = def.mesh, content_dir, recs, bytes = &mesh_bytes }
+            defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = h, model }
+            if model.skins.len == 0 { return bad_rig{ id = def.id, name = def.name, what = "mesh: no skin", detail = def.mesh } }
+            let skin = model.skins[0]
+            let names = try alloc::make([]u8, heap::Heap){ realloc = heap::alloc, heap = h, count = skin.joints.len }
+            defer anim::release([]u8, heap::Heap){ realloc = heap::alloc, heap = h, s = names }
+            for p at i in skin.joints { names[i] = model.parts[p].name }
+            let binding = anim::bind_mesh(heap::Heap){ realloc = heap::alloc, heap = h, skeleton = r.rig.skeleton, joint_names = names, inverse_bind = skin.inverse_bind, asset = def.mesh } iferr err{ error } {
+                if error is anim::unknown_bone{ name = bone } { return bad_rig{ id = def.id, name = def.name, what = "the mesh's skin names a joint the skeleton lacks", detail = try data::copy_bytes{ heap = recs, bytes = bone } } }
+                return error
+            }
+            anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = h, binding }
+        }
+    }
+
+    // ---- the rows
+
+    // An Anim row for every placement whose mesh names a loaded rig (load_world, after the first
+    // level pick): at full and coarse started from data, at a Data level reduced.
+    fn start_anims { mut world: World } -> ! {
+        let tick = find_tick{ world }
+        let n = data::count_rows{ table = world.now.instances }
+        for i in 0..n {
+            let id = data::view_ids{ table = world.now.instances }[i]
+            let inst = data::view_rows{ table = world.now.instances }[i]
+            if not data::has_row{ table = world.now.transforms, id } { continue }
+            let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
+            let mesh = find_mesh_def{ defs = world.defs, id = def.mesh } ifnull { continue }
+            if mesh.rig == data::NONE { continue }
+            let at = find_rig_at{ world, rig = mesh.rig } ifnull { continue }
+            let row = Anim{ rig = mesh.rig, tick, pose = anim::start_pose{ rig = list::items{ list = world.animation.rigs }[at].rig } }
+            let pose = find_level_pose{ world, id, at, row, tick }
+            try data::put_row{ table = &world.now.anims, id, row = Anim{ rig = mesh.rig, tick, pose } }
+        }
+        try data::copy_rows{ dst = &world.animation.prev, src = world.now.anims }
+    }
+
+    fn find_anim_level { world: World, id: data::Id } -> SimLevel {
+        return (data::get_row{ table = world.now.levels, id } ifnull Level{ level = SimLevel::full }).level
+    }
+
+    // The row a level starts with: stepped levels from data (awake), else reduced.
+    fn find_level_pose { world: World, id: data::Id, at: usize, row: Anim, tick: u64 } -> anim::PoseState {
+        let rig = list::items{ list = world.animation.rigs }[at].rig
+        let speed = find_ground_speed{ world, id, tick, ticks = 1 }
+        if has_body_level{ level = find_anim_level{ world, id } } and not data::has_row{ table = world.now.dormant, id } {
+            return start_pose_from_data{ world, id, rig, pose = row.pose, speed, tick }
+        }
+        return reduce_pose{ rig, pose = row.pose, speed }
+    }
+
+    // A Data level's row: the state for `speed` (the graph's transitions taken from its start
+    // while one holds), the speed parameter, phase, blend and offsets 0. `switches` counts one
+    // more when the motion was cut (the view tells a cut from a lerp by it).
+    fn reduce_pose { rig: anim::Rig, pose: anim::PoseState, speed: f32 } -> anim::PoseState {
+        let mut p: anim::PoseState
+        p.params = pose.params
+        if rig.graph.speed >= 0 { p.params[@as(usize, rig.graph.speed)] = speed }
+        p.state = settle_state{ rig, params = p.params }
+        p.switches = pose.switches
+        if pose.state != p.state or pose.phase != 0.0 or pose.blend != 0.0 { p.switches = p.switches +% 1 }
+        return p
+    }
+
+    // A promotion's pose: the state for the speed, at the phase of data, no transition.
+    fn start_pose_from_data { world: World, id: data::Id, rig: anim::Rig, pose: anim::PoseState, speed: f32, tick: u64 } -> anim::PoseState {
+        let mut p = reduce_pose{ rig, pose, speed }
+        p.switches = pose.switches +% 1
+        if not world.animation.switches.promote_zero { p.phase = find_data_phase{ world, id, rig, pose = p, speed, tick } }
+        return p
+    }
+
+    // The state the graph settles in for `params`: from its start, the first transition whose
+    // condition holds (step_gameplay_pose's order), until none does.
+    fn settle_state { rig: anim::Rig, params: [4]f32 } -> u16 {
+        let mut s = rig.graph.start
+        for _ in 0..anim::MAX_STATES {
+            let mut moved = false
+            for i in 0..@as(usize, rig.graph.transition_count) {
+                let tr = rig.graph.transitions[i]
+                if tr.to == s { continue }
+                if tr.from >= 0 and @as(u16, tr.from) != s { continue }
+                let v = params[tr.param]
+                let holds = match tr.compare { above => v > tr.value, below => v < tr.value }
+                if not holds { continue }
+                s = tr.to
+                moved = true
+                break
+            }
+            if not moved { return s }
+        }
+        return s
+    }
+
+    // The phase a pose starts at from data (a promotion; the in-step check's reference):
+    //   moving    the cycles its motion plays over the distance walked along its route so far:
+    //             frac(distance x rate / speed) (rate in cycles a second at that speed: a walk's
+    //             distance over its stride), so its feet are in step with the ground it covered
+    //   standing  (or no route) the clock: frac(game seconds x rate + a fraction from the ID), so
+    //             idle people don't breathe in unison
+    fn find_data_phase { world: World, id: data::Id, rig: anim::Rig, pose: anim::PoseState, speed: f32, tick: u64 } -> f32 {
+        let mut at_speed = pose
+        if rig.graph.speed >= 0 { at_speed.params[@as(usize, rig.graph.speed)] = speed }
+        let rate = @as(f64, anim::measure_phase_rate{ rig, state = at_speed })
+        if speed > MOVING {
+            if find_walked_distance{ world, id, tick } is some{ value = d } {
+                let c = d * rate / @as(f64, speed)
+                return @as(f32, c - libm::floor{ x = c })
+            }
+        }
+        let c = @as(f64, tick) / 60.0 * rate + @as(f64, stagger_tick{ id, period = 1000 }) / 1000.0
+        return @as(f32, c - libm::floor{ x = c })
+    }
+
+    // Horizontal meters along its route from the route's start to where the Route puts it at
+    // `tick` (a route record's or a planned path's legs), or null without a route.
+    fn find_walked_distance { world: World, id: data::Id, tick: u64 } -> ?f64 {
+        let r = data::get_row{ table = world.now.routes, id } ifnull { return null }
+        let def = find_actor_route_def{ world, id, r } ifnull { return null }
+        let s = find_route_state{ def, r, ticks = @as(i64, tick) - @as(i64, r.tick) }
+        let leg = @as(usize, @max(s.leg, 0))
+        let mut d: f64 = 0.0
+        for k in 0..@min(leg, def.lengths.len) { d = d + measure_leg{ def, leg = @as(i32, k) } }
+        if leg < def.lengths.len and def.lengths[leg] > 0.0 {
+            d = d + @as(f64, s.along) / @as(f64, def.lengths[leg]) * measure_leg{ def, leg = s.leg }
+        }
+        return d
+    }
+
+    fn measure_leg { def: RouteDef, leg: i32 } -> f64 {
+        let ends = find_leg_ends{ def, leg }
+        let v = world::delta_pos{ a = ends[1], b = ends[0] }
+        return libm::sqrt{ x = @as(f64, v.x) * @as(f64, v.x) + @as(f64, v.y) * @as(f64, v.y) }
+    }
+
+    // Ground speed (m/s, horizontal) over the `ticks` ticks up to `tick`: a route walker's or an
+    // escort's place then and now (data: the same at every level), else its Mover's or Motion's
+    // velocity; 0 while dormant.
+    fn find_ground_speed { world: World, id: data::Id, tick: u64, ticks: u64 } -> f32 {
+        if data::has_row{ table = world.now.dormant, id } { return 0.0 }
+        if data::has_row{ table = world.now.routes, id } or data::has_row{ table = world.now.escorts, id } {
+            let a = find_actor_pose{ world, id, tick } ifnull { return 0.0 }
+            let b = find_actor_pose{ world, id, tick = if tick > ticks { tick - ticks } else { 0 } } ifnull { return 0.0 }
+            let d = world::delta_pos{ a = a.pos, b = b.pos }
+            return libm::sqrtf{ x = d.x * d.x + d.y * d.y } * 60.0 / @as(f32, @max(ticks, 1))
+        }
+        if data::get_row{ table = world.now.movers, id } is some{ value = m } { return libm::sqrtf{ x = m.velocity.x * m.velocity.x + m.velocity.y * m.velocity.y } }
+        if data::get_row{ table = world.now.motions, id } is some{ value = m } { return libm::sqrtf{ x = m.linear.x * m.linear.x + m.linear.y * m.linear.y } }
+        return 0.0
+    }
+
+    // ---- the tick
+
+    // Every Anim row by its actor's level (the file's header), after the levels and the moves.
+    fn step_anims { mut world: World } -> ! {
+        list::clear{ list = &world.animation.events }
+        if not world.animation.switches.on { return }
+        let tick = find_tick{ world }
+        // A promotion from a Data level starts from data; a demotion to one reduces the row.
+        for c in list::items{ list = world.level_changes } {
+            let row = data::get_row{ table = world.now.anims, id = c.id } ifnull { continue }
+            if has_body_level{ level = c.to } == has_body_level{ level = c.from } { continue }
+            let at = find_rig_at{ world, rig = row.rig } ifnull { continue }
+            let pose = find_level_pose{ world, id = c.id, at, row, tick }
+            if data::find_row{ table = world.now.anims, id = c.id } is some{ value = r } {
+                r.pose = pose
+                r.tick = tick
+            }
+        }
+        let hear = data::get_row{ table = world.now.transforms, id = world.player }
+        let n = data::count_rows{ table = world.now.anims }
+        for i in 0..n {
+            let id = data::view_ids{ table = world.now.anims }[i]
+            let row = data::view_rows{ table = world.now.anims }[i]
+            if data::has_row{ table = world.now.dormant, id } { continue }
+            let level = find_anim_level{ world, id }
+            let period = find_period{ level }
+            if not is_due{ id, tick, period } { continue }
+            let at = find_rig_at{ world, rig = row.rig } ifnull { continue }
+            let rig = list::items{ list = world.animation.rigs }[at].rig
+            if not has_body_level{ level } {
+                let p = reduce_pose{ rig, pose = row.pose, speed = find_ground_speed{ world, id, tick, ticks = period } }
+                if p != row.pose {
+                    data::view_rows{ table = world.now.anims }[i].pose = p
+                    data::view_rows{ table = world.now.anims }[i].tick = tick
+                }
+                continue
+            }
+            // Stepped already this tick (a promotion started it here), or too far behind.
+            if row.tick >= tick { continue }
+            let ticks = tick - row.tick
+            if ticks > MOST_BEHIND {
+                let r = &data::view_rows{ table = world.now.anims }[i]
+                r.pose = start_pose_from_data{ world, id, rig, pose = row.pose, speed = find_ground_speed{ world, id, tick, ticks = 1 }, tick }
+                r.tick = tick
+                continue
+            }
+            let mut p = row.pose
+            if rig.graph.speed >= 0 { p.params[@as(usize, rig.graph.speed)] = find_ground_speed{ world, id, tick, ticks } }
+            let fired = anim::step_gameplay_pose{ rig, state = &p, dt = @as(f32, ticks) / 60.0 }
+            data::view_rows{ table = world.now.anims }[i].pose = p
+            data::view_rows{ table = world.now.anims }[i].tick = tick
+            if level != SimLevel::full or fired.count == 0 { continue }
+            let ear = hear ifnull { continue }
+            let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
+            let d = world::delta_pos{ a = t.pos, b = ear.pos }
+            let distance = math::vec3::length{ v = d }
+            if distance > EARSHOT { continue }
+            for k in 0..@as(usize, fired.count) {
+                let e = rig.clips[fired.clips[k]].events[fired.events[k]]
+                let name: []u8 = e.name
+                if name != "footstep" or e.foot == anim::Foot::none { continue }
+                try list::push{ list = &world.animation.events, item = AnimEvent{ id, foot = e.foot, distance } }
+            }
+        }
+        follow_anim_watch{ &world }
+    }
+
+    // The watched actor's cycles (a switch restarts the phase at 0) and its Transform's ground.
+    fn follow_anim_watch { mut world: World } {
+        let w = &world.animation.watch
+        if w.id == data::NONE { return }
+        let row = data::get_row{ table = world.now.anims, id = w.id } ifnull { return }
+        let t = data::get_row{ table = world.now.transforms, id = w.id } ifnull { return }
+        if row.pose.switches != w.switches {
+            w.cycles = w.cycles + @as(f64, row.pose.phase)
+        } else {
+            let mut dp = row.pose.phase - w.phase
+            if dp < 0.0 { dp = dp + 1.0 }
+            w.cycles = w.cycles + @as(f64, dp)
+        }
+        let d = world::delta_pos{ a = t.pos, b = w.pos }
+        w.distance = w.distance + libm::sqrt{ x = @as(f64, d.x) * @as(f64, d.x) + @as(f64, d.y) * @as(f64, d.y) }
+        w.phase = row.pose.phase
+        w.switches = row.pose.switches
+        w.pos = t.pos
+        w.ticks = w.ticks + 1
+    }
+
+    fn start_anim_watch { mut world: World, id: data::Id } {
+        let row = data::get_row{ table = world.now.anims, id }
+        let t = data::get_row{ table = world.now.transforms, id }
+        world.animation.watch = AnimWatch{ id, .. }
+        if row is some{ value = r } {
+            world.animation.watch.phase = r.pose.phase
+            world.animation.watch.switches = r.pose.switches
+        }
+        if t is some{ value = x } { world.animation.watch.pos = x.pos }
+    }
+
+    // The stride (meters a cycle) of the pose's heaviest clip: the walk's 1.2 m.
+    fn find_stride { rig: anim::Rig, pose: anim::PoseState } -> f32 {
+        let st = rig.graph.states[pose.state]
+        let w = anim::weigh_points{ st, params = pose.params }
+        let mut best: usize = 0
+        for k in 0..@as(usize, st.count) {
+            if w[k] > w[best] { best = k }
+        }
+        return rig.clips[st.points[best].clip].info.stride
+    }
+
+    // Rate matching on or off in every rig (a script's control: off, a walk plays at its own
+    // rate whatever the ground speed).
+    fn set_rate_matching { mut world: World, on: bool } {
+        for &r in list::items{ list = world.animation.rigs } { r.rig.graph.match_speed = on }
+    }
+
+    // A route walker's speed changed now (a test's): its Route row restarted at this tick from
+    // where it is, so the place stays a function of the row and the clock.
+    fn set_route_speed { mut world: World, id: data::Id, speed: f32 } -> bool {
+        let tick = find_tick{ world }
+        let r = data::get_row{ table = world.now.routes, id } ifnull { return false }
+        let def = find_actor_route_def{ world, id, r } ifnull { return false }
+        let mut s = find_route_state{ def, r, ticks = @as(i64, tick) - @as(i64, r.tick) }
+        s.tick = tick
+        s.speed = speed
+        if data::find_row{ table = world.now.routes, id } is some{ value = row } { row.* = s }
+        return true
+    }
+
+    // ---- gameplay bones for hits (PLAN.md, Animation: hit shapes by level)
+
+    // A capsule from `a` to `b` (meters from BoneCapsules.base), `radius` meters.
+    struct BoneCapsule { bone: []u8, a: math::Vec3, b: math::Vec3, radius: f32 }
+
+    // An actor's hit capsules now: at full one per body part from the gameplay pose (head, chest,
+    // pelvis, each arm's upper and lower part, each leg's thigh and calf: 11); at coarse 3 (head,
+    // torso, both legs as one); at a Data level, or without a rig, its single hit proxy (sight.ctx).
+    struct BoneCapsules { base: world::Pos, level: SimLevel, count: u32, items: [12]BoneCapsule }
+
+    struct BoneHit { bone: []u8, distance: f32 }
+
+    // The head's capsule runs this far along the head bone (to the head socket: RIG.md).
+    const HEAD_LENGTH: f32 = 0.22
+
+    fn find_bone_capsules { world: World, id: data::Id } -> ?BoneCapsules {
+        let t = data::get_row{ table = world.now.transforms, id } ifnull { return null }
+        let level = find_anim_level{ world, id }
+        let mut out = BoneCapsules{ base = t.pos, level, count = 0, items = [BoneCapsule{ bone = "", a = math::vec3::zero{}, b = math::vec3::zero{}, radius = 0.0 }; 12] }
+        let row = data::get_row{ table = world.now.anims, id }
+        let at: ?usize = if row is some{ value = r } { find_rig_at{ world, rig = r.rig } } else { null }
+        if not has_body_level{ level } or at == null {
+            let p = make_proxy{ world, id, from = t.pos } ifnull { return null }
+            out.items[0] = BoneCapsule{ bone = "proxy", a = p.a, b = p.b, radius = p.radius }
+            out.count = 1
+            return out
+        }
+        let rig = list::items{ list = world.animation.rigs }[at].rig
+        let pose = (row ifnull Anim{ rig = data::NONE, tick = 0, pose = anim::start_pose{ rig } }).pose
+        let mut model: [32]math::Mat4
+        anim::evaluate_gameplay_bones{ rig, state = pose, out = model[..] }
+        let head = find_gameplay_joint{ rig, model = model[..], rot = t.rot, name = "head" }
+        let head_top = math::vec3::add{ a = head, b = math::quat::rotate{ q = t.rot, v = math::vec3::scale{ v = find_bone_axis{ rig, model = model[..], name = "head" }, s = HEAD_LENGTH } } }
+        let j = find_gameplay_joint{ rig, model = model[..], rot = t.rot, _ }
+        if level == SimLevel::coarse {
+            out.items[0] = BoneCapsule{ bone = "head", a = head, b = head_top, radius = 0.12 }
+            out.items[1] = BoneCapsule{ bone = "torso", a = j{ name = "pelvis" }, b = head, radius = 0.2 }
+            let hips = math::vec3::lerp{ a = j{ name = "thigh_l" }, b = j{ name = "thigh_r" }, t = 0.5 }
+            let feet = math::vec3::lerp{ a = j{ name = "foot_l" }, b = j{ name = "foot_r" }, t = 0.5 }
+            out.items[2] = BoneCapsule{ bone = "legs", a = hips, b = feet, radius = 0.17 }
+            out.count = 3
+            return out
+        }
+        out.items[0] = BoneCapsule{ bone = "head", a = head, b = head_top, radius = 0.12 }
+        out.items[1] = BoneCapsule{ bone = "chest", a = j{ name = "chest" }, b = head, radius = 0.16 }
+        out.items[2] = BoneCapsule{ bone = "pelvis", a = j{ name = "pelvis" }, b = j{ name = "chest" }, radius = 0.15 }
+        out.items[3] = BoneCapsule{ bone = "upper_arm_l", a = j{ name = "upper_arm_l" }, b = j{ name = "lower_arm_l" }, radius = 0.055 }
+        out.items[4] = BoneCapsule{ bone = "upper_arm_r", a = j{ name = "upper_arm_r" }, b = j{ name = "lower_arm_r" }, radius = 0.055 }
+        out.items[5] = BoneCapsule{ bone = "lower_arm_l", a = j{ name = "lower_arm_l" }, b = j{ name = "hand_l" }, radius = 0.045 }
+        out.items[6] = BoneCapsule{ bone = "lower_arm_r", a = j{ name = "lower_arm_r" }, b = j{ name = "hand_r" }, radius = 0.045 }
+        out.items[7] = BoneCapsule{ bone = "thigh_l", a = j{ name = "thigh_l" }, b = j{ name = "calf_l" }, radius = 0.08 }
+        out.items[8] = BoneCapsule{ bone = "thigh_r", a = j{ name = "thigh_r" }, b = j{ name = "calf_r" }, radius = 0.08 }
+        out.items[9] = BoneCapsule{ bone = "calf_l", a = j{ name = "calf_l" }, b = j{ name = "foot_l" }, radius = 0.06 }
+        out.items[10] = BoneCapsule{ bone = "calf_r", a = j{ name = "calf_r" }, b = j{ name = "foot_r" }, radius = 0.06 }
+        out.count = 11
+        return out
+    }
+
+    // A gameplay bone's slot in evaluate_gameplay_bones' output, or null.
+    fn find_gameplay_slot { rig: anim::Rig, name: []u8 } -> ?usize {
+        let b = anim::find_bone{ skeleton = rig.skeleton, name } ifnull { return null }
+        for g at i in rig.skeleton.gameplay {
+            if g == b { return i }
+        }
+        return null
+    }
+
+    // A gameplay bone's joint, in meters from the actor's base in the world's axes (0 when the
+    // skeleton's gameplay list lacks it).
+    fn find_gameplay_joint { rig: anim::Rig, model: []math::Mat4, rot: math::Quat, name: []u8 } -> math::Vec3 {
+        let k = find_gameplay_slot{ rig, name } ifnull { return math::vec3::zero{} }
+        return math::quat::rotate{ q = rot, v = math::mat4::get_translation{ m = model[k] } }
+    }
+
+    // A gameplay bone's direction (its joint's local +Z in engine axes: README.md beside
+    // engine/anim, Joint axes), in the model's frame.
+    fn find_bone_axis { rig: anim::Rig, model: []math::Mat4, name: []u8 } -> math::Vec3 {
+        let k = find_gameplay_slot{ rig, name } ifnull { return math::Vec3{ x = 0.0, y = 0.0, z = 1.0 } }
+        let m = model[k]
+        return math::vec3::normalize{ v = math::Vec3{ x = m.m[8], y = m.m[9], z = m.m[10] } }
+    }
+
+    // The nearest capsule a ray from `from` along unit `dir` enters within `max`, or null.
+    fn cast_bone_capsules { caps: BoneCapsules, from: world::Pos, dir: math::Vec3, max: f32 } -> ?BoneHit {
+        let o = world::delta_pos{ a = caps.base, b = from }
+        let mut best: ?BoneHit = null
+        for c in caps.items[..@as(usize, caps.count)] {
+            let p = Proxy{ a = math::vec3::add{ a = o, b = c.a }, b = math::vec3::add{ a = o, b = c.b }, radius = c.radius }
+            let s = cast_capsule{ p, dir, max } ifnull { continue }
+            if best is some{ value = b } { if s >= b.distance { continue } }
+            best = BoneHit{ bone = c.bone, distance = s }
+        }
+        return best
+    }
+
+    // Where a ray from `from` along unit `dir` leaves actor `id`'s proxy capsule (its body's
+    // shape), or null when it doesn't meet it within `max`: a sight ray between the bones goes on
+    // from there.
+    fn find_proxy_exit { world: World, id: data::Id, from: world::Pos, dir: math::Vec3, max: f32 } -> ?f32 {
+        let p = make_proxy{ world, id, from } ifnull { return null }
+        let enter = cast_capsule{ p, dir, max } ifnull { return null }
+        let span: f32 = 8.0
+        let far = math::vec3::scale{ v = dir, s = enter + span }
+        let back = Proxy{ a = math::vec3::sub{ a = p.a, b = far }, b = math::vec3::sub{ a = p.b, b = far }, radius = p.radius }
+        let s = cast_capsule{ p = back, dir = math::vec3::negate{ v = dir }, max = span } ifnull { return enter }
+        return enter + span - s
+    }
+}

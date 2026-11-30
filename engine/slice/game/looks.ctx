@@ -236,6 +236,7 @@ namespace game {
         if def.face.len > 0 { try data::put_string{ &b, field = "face", v = def.face } }
         try data::put_f32{ &b, field = "face_limit", v = def.face_limit }
         if def.socket.len > 0 { try data::put_string{ &b, field = "socket", v = def.socket } }
+        if def.rig != data::NONE { try data::put_id{ &b, field = "rig", v = def.rig } }
         return data::finish_record{ &b, kind = "mesh", id = def.id, name = def.name }
     }
 

@@ -1,0 +1,15 @@
+step 120
+near carter 4
+step 2
+levels force full
+step 2
+anim watch carter
+step 3600
+anim watched
+expect anim_step 2
+pace carter 1.0
+step 1800
+anim watched
+expect anim_step 2
+anim carter
+expect anim_phase carter 0.001

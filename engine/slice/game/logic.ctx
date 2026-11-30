@@ -38,6 +38,7 @@ namespace game {
     fn step_logic { mut world: World, input: Input } -> ! {
         list::clear{ list = &world.contacts }
         try data::copy_rows{ dst = &world.prev, src = world.now.transforms }
+        try data::copy_rows{ dst = &world.animation.prev, src = world.now.anims }
         let c = data::find_row{ table = world.now.clocks, id = world.session } ifnull { return no_session }
         c.tick = c.tick + 1
         let tick = c.tick

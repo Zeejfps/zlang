@@ -154,3 +154,56 @@ namespace trial {
             actors, @as(f64, ns[0]) / 600000.0, @as(f64, most[0]) / 1000.0, @as(f64, ns[1]) / 600000.0, @as(f64, most[1]) / 1000.0, per[0], per[1], per[2], per[3])
     }
 }
+
+// The gameplay pose's cost a tick (tests/world/anim_game.sh, "anim cost"):
+//
+//   kotor/tools/ctxc run engine/trials/game_logic -- anim_bench [CONTENT]
+//
+// 1, 50 and 200 villagers walking Redbrook's square (its route, spread along it), the world's
+// own rows removed, each count at every level for 600 ticks: game::step_anims alone, mean us a
+// tick (full steps every actor every tick, coarse a quarter of them, data reduces the due ones).
+namespace trial {
+    fn run_anim_bench { mut io: Io, mut fs: Fs, mut clock: Clock, mut h: heap::Heap, mut recs: arena::Arena, content: []u8 } -> ! {
+        let mut w = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = content, ground = measure_flat_ground }
+        defer game::free_world{ world = &w }
+        let def = try find_named{ world = w, name = "npc_local" }
+        let path = try find_named{ world = w, name = "route_redbrook_square" }
+        let rig = try find_named{ world = w, name = "rig_villager" }
+        let rig_v = game::find_anim_rig{ world = w, rig } ifnull { return check_failed{ what = "rig_villager loaded" } }
+        _ = @fmt(&io, "anim bench: rig data {} bytes of files, clips {} bytes in memory, {} rigs over {} skeleton and clip sets\n",
+            w.animation.file_bytes, w.animation.clip_bytes, w.animation.rigs.len, w.animation.sets.len)
+        let levels = [game::SimLevel::full, game::SimLevel::coarse, game::SimLevel::data_high, game::SimLevel::data_low]
+        for count in [@as(usize, 1), 50, 200] {
+            data::clear_rows{ table = &w.now.anims }
+            let mut ids = list::new(data::Id){ realloc = heap::alloc, heap = &h }
+            defer list::free{ list = &ids }
+            let tick = game::find_tick{ world = w }
+            for i in 0..count {
+                let id = data::make_runtime_id{ counter = &w.now.runtime_ids }
+                try list::push{ list = &ids, item = id }
+                try data::put_row{ table = &w.now.instances, id, row = game::Instance{ def } }
+                try data::put_row{ table = &w.now.transforms, id, row = game::Transform{ pos = world::make_pos{ cx = 5, cy = 5, x = 100.0, y = 100.0, z = GROUND_Z }, .. } }
+                try data::put_row{ table = &w.now.routes, id, row = game::Route{ path, along = @as(f32, i) * 0.37, speed = 1.4, tick, .. } }
+                try data::put_row{ table = &w.now.anims, id, row = game::Anim{ rig, tick, pose = anim::start_pose{ rig = rig_v } } }
+            }
+            let mut line = list::new(u8){ realloc = heap::alloc, heap = &h }
+            defer list::free{ list = &line }
+            _ = @fmt(&io, "anim bench: {} walkers:", count)
+            for level in levels {
+                for id in list::items{ list = ids } { try data::put_row{ table = &w.now.levels, id, row = game::Level{ level } } }
+                list::clear{ list = &w.level_changes }
+                let mut ns: u64 = 0
+                for k in 0..660 {
+                    if data::find_row{ table = w.now.clocks, id = w.session } is some{ value = c } { c.tick = c.tick + 1 }
+                    let t0 = clock::read_monotonic{ &clock }
+                    try game::step_anims{ world = &w }
+                    let d = clock::read_monotonic{ &clock } - t0
+                    if k >= 60 { ns = ns + d }
+                }
+                _ = @fmt(&io, " {} {:.2} us", game::name_sim_level{ sim_level = level }, @as(f64, ns) / 600000.0)
+            }
+            _ = @fmt(&io, " a tick\n")
+            for id in list::items{ list = ids } { try game::destroy_entity{ state = &w.now, id } }
+        }
+    }
+}

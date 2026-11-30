@@ -10,7 +10,7 @@
 //
 // The components' order here is the order of a save's and a dump's changes.
 
-use std::{arena, list, slice}
+use std::{alloc, arena, list, slice}
 
 namespace game {
     // Which definition an entity is an instance of.
@@ -168,6 +168,82 @@ namespace game {
     struct Discovered { tick: u64 = 0 }
 
     // ---- written by hand: what isn't a field-by-field codec
+
+    // The gameplay pose (PLAN.md, Animation: two poses per actor) of an actor whose mesh names a
+    // rig: `rig` the rig record, `pose` engine/anim's whole graph state (plain data, equal by
+    // `==`). Stepped by level in anim.ctx: full every tick, coarse every COARSE_PERIOD ticks; at a
+    // Data level only `pose.state` and `pose.params` are kept (phase, blend and offsets 0) and a
+    // promotion starts the pose from data. The previous tick's rows are World.animation.prev
+    // (transient, for the view's interpolation).
+    //
+    // Hand-written codec: the pose's 32 inertialization offsets are an array, which no generated
+    // codec takes. Written as `rig tick state phase params = (4 numbers) switches`, and while a
+    // transition runs `blend elapsed offsets = [(bone, tx, ty, tz, rx, ry, rz), ...]` (the bones
+    // whose offset isn't zero): a row without a transition stays one short line. `state` is the
+    // state's index in its anim_graph record's `states` (the codec sees the row alone).
+    #data::component{ kind = "anim" }
+    fn read_anim { rec: data::Record } -> !Anim {
+        let mut p: anim::PoseState
+        let state = try data::get_int_or{ rec, field = "state", default = 0 }
+        if state < 0 or state >= @as(i64, anim::MAX_STATES) { return bad_field{ id = rec.id, name = rec.name, field = "state", what = "a state's index, 0 to 15" } }
+        p.state = @as(u16, state)
+        p.phase = try data::get_f32_or{ rec, field = "phase", default = 0.0 }
+        if data::has_field{ rec, field = "params" } {
+            let t = data::unpack_tuple{ v = try data::get_value{ rec, field = "params" }, count = 4 } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "params", what = "4 numbers" } }
+            for k in 0..4 { p.params[k] = @as(f32, data::unpack_f64{ v = t[k] } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "params", what = "4 numbers" } }) }
+        }
+        p.blend = try data::get_f32_or{ rec, field = "blend", default = 0.0 }
+        p.elapsed = try data::get_f32_or{ rec, field = "elapsed", default = 0.0 }
+        let switches = try data::get_int_or{ rec, field = "switches", default = 0 }
+        if switches < 0 or switches > 0xffffffff { return bad_field{ id = rec.id, name = rec.name, field = "switches", what = "a count" } }
+        p.switches = @as(u32, switches)
+        if data::has_field{ rec, field = "offsets" } {
+            let what = "a list of (bone, tx, ty, tz, rx, ry, rz), bone 0 to 31"
+            for item in try data::get_list{ rec, field = "offsets" } {
+                let t = data::unpack_tuple{ v = item, count = 7 } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "offsets", what } }
+                let mut c: [7]f64 = [0.0; 7]
+                for k in 0..7 { c[k] = data::unpack_f64{ v = t[k] } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "offsets", what } } }
+                if not (c[0] >= 0.0 and c[0] < 32.0) { return bad_field{ id = rec.id, name = rec.name, field = "offsets", what } }
+                p.offsets[@as(usize, c[0])] = anim::Offset{
+                    t = math::Vec3{ x = @as(f32, c[1]), y = @as(f32, c[2]), z = @as(f32, c[3]) },
+                    r = math::Vec3{ x = @as(f32, c[4]), y = @as(f32, c[5]), z = @as(f32, c[6]) },
+                }
+            }
+        }
+        return Anim{ rig = try data::get_id{ rec, field = "rig" }, tick = try data::get_u64_or{ rec, field = "tick", default = 0 }, pose = p }
+    }
+
+    fn write_anim { row: Anim, mut b: data::Builder } -> ! {
+        let p = row.pose
+        try data::put_id{ &b, field = "rig", v = row.rig }
+        try data::put_u64{ &b, field = "tick", v = row.tick }
+        try data::put_int{ &b, field = "state", v = @as(i64, p.state) }
+        try data::put_f32{ &b, field = "phase", v = p.phase }
+        let params = try alloc::make(data::Value, arena::Arena){ realloc = arena::alloc, heap = b.heap, count = 4 }
+        for k in 0..4 { params[k] = data::make_f32_value{ x = p.params[k] } }
+        try data::put_value{ &b, field = "params", value = data::Value::tuple{ items = params } }
+        try data::put_int{ &b, field = "switches", v = @as(i64, p.switches) }
+        if p.blend == 0.0 and p.elapsed == 0.0 and not has_offsets{ pose = p } { return }
+        try data::put_f32{ &b, field = "blend", v = p.blend }
+        try data::put_f32{ &b, field = "elapsed", v = p.elapsed }
+        let mut items = list::new(data::Value){ realloc = arena::alloc, heap = b.heap }
+        for o at i in p.offsets {
+            if o.t == math::vec3::zero{} and o.r == math::vec3::zero{} { continue }
+            let t = try alloc::make(data::Value, arena::Arena){ realloc = arena::alloc, heap = b.heap, count = 7 }
+            t[0] = data::Value::int{ v = @as(i64, i) }
+            let c = [o.t.x, o.t.y, o.t.z, o.r.x, o.r.y, o.r.z]
+            for k in 0..6 { t[k + 1] = data::make_f32_value{ x = c[k] } }
+            try list::push{ list = &items, item = data::Value::tuple{ items = t } }
+        }
+        try data::put_list{ &b, field = "offsets", items = try list::take{ list = &items } }
+    }
+
+    fn has_offsets { pose: anim::PoseState } -> bool {
+        for o in pose.offsets {
+            if o.t != math::vec3::zero{} or o.r != math::vec3::zero{} { return true }
+        }
+        return false
+    }
 
     // A dialogue node's key: FNV-1a 64 of its name, top bit cleared (it is written as an
     // integer). The same name gives the same key on every machine and in every build.

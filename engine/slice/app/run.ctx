@@ -89,6 +89,11 @@ namespace app {
             return error
         }
         defer game::free_world{ &world }
+        // The rigs and every rigged actor's gameplay pose (game/anim.ctx), before a state applies.
+        game::start_animation{ &fs, w = &world, content_dir = opts.content, recs = &recs } iferr err{ error } {
+            _ = terrain::close_store{ &land } iferr {}
+            return error
+        }
         if opts.state is some{ value = path } {
             let report = game::load_state{ &world, &fs, path, scratch = &scratch } iferr err{ error } {
                 _ = terrain::close_store{ &land } iferr {}
@@ -345,8 +350,11 @@ namespace app {
         while not render::is_scene_ready{ r = gfx.r.* } { try render::draw_frame{ r = gfx.r, frame } }
         // GI accumulates over frames: settled from a fixed start, a shot doesn't depend on what
         // was drawn before it (render_vk/PIPELINE.md, GI: the shot rule).
+        for _ in 0..8 { try render::draw_frame{ r = gfx.r, frame } }
         try render::settle{ r = gfx.r, frame }
         try render::save_screenshot{ r = gfx.r, &fs, path }
+        let dbg = render::read_stats{ r = gfx.r }
+        _ = @fmt(&io, "gi_det: view frames {}; tlas {} instances; cache {} entries, {} full\n", settled, dbg.tlas_instances, dbg.gi_cache_entries, dbg.gi_cache_full)
         // The albedo view without the HUD: its crack count (view_stream.sh's shots line).
         if gfx.cracks { _ = @fmt(&io, "tick {}: shot {}: {} crack pixels\n", game::find_tick{ world }, path, view::count_cracks{ px = try render::read_pixels{ r = gfx.r } }) }
         print_rt_stats{ &io, stats = render::read_stats{ r = gfx.r } }

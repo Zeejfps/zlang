@@ -13,6 +13,10 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::add_sources{ &b, exe, dir = "../../data" }
     build::add_sources{ &b, exe, dir = "../../base" }
     build::add_sources{ &b, exe, dir = "../../world" }
+    build::add_sources{ &b, exe, dir = "../../nav" }
+    build::add_sources{ &b, exe, dir = "../../anim" }
+    build::add_sources{ &b, exe, dir = "../../gltf" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
     build::add_sources{ &b, exe, dir = "../../slice/game" }
     build::add_sources{ &b, exe, dir = "../component_probe/round_trip" }
     if not data_gen::generate{ &b, &fs, &mem, exe } { return 1 }

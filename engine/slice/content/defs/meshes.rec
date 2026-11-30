@@ -141,6 +141,7 @@ mesh #1108 mesh_cabin {
 // Warden Mara: a cloak cone over a capsule body, scarf, head, small dark eyes and a nose (so she
 // faces +X), sleeves and hands, a belt with a buckle, a satchel on its strap, hat.
 mesh #1109 mesh_mara {
+    rig = @rig_mara
     model = "mara.glb"
     face = "head"
     face_limit = 70.0

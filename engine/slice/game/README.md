@@ -16,7 +16,8 @@ shell: apply Teleport rows, the origin shift, the collision ring, the ring's nav
        prepare_physics; app/navigation.ctx)
 game::pick_levels{ &w, ground }    every actor's level by relevance and pins (levels.ctx); promotions snapped
 game::step_actors{ &w, ground }    the schedules (every tick: entries, arrivals; schedules.ctx), then routes
-                                   and escorts placed at each level's rate; Data-level Transforms (actors.ctx)
+                                   and escorts placed at each level's rate; Data-level Transforms (actors.ctx);
+                                   then the gameplay poses by level, footsteps (anim.ctx, step_anims)
 shell: bodies follow levels; Mover wish/jump, Kinematic targets -> physics step
 shell: write back Transform, Motion, Mover.velocity/grounded/ground, the session's Origin; push contacts to w.contacts
 game::react_to_physics{ &w }       volumes at the player (Occupant), Trigger-entry wakes, barks, quest
@@ -45,6 +46,9 @@ fn find_target { world: World } -> ?data::Id                       // what the c
 fn find_tick { world: World } -> u64
 fn pick_levels { mut world: World, ground } -> !                   // levels.ctx
 fn step_actors { mut world: World, ground } -> !                   // actors.ctx
+fn start_animation { mut fs: Fs, mut w: World, content_dir, recs } -> !   // anim.ctx: rigs, Anim rows (after build_world)
+fn find_bone_capsules { world: World, id: data::Id } -> ?BoneCapsules    // anim.ctx: hit capsules by level
+fn find_anim_rig { world: World, rig: data::Id } -> ?anim::Rig          // anim.ctx: what the view poses
 fn find_drawn_pose { world: World, id: data::Id, ground } -> ?DrawnPose   // what render prep draws
 fn cast_proxies { world: World, from: world::Pos, dir: math::Vec3, max: f32 } -> ?ProxyHit   // sight.ctx
 fn find_actor_facing { world: World, id: data::Id } -> ?math::Quat // a route walker's heading (the sync turns its body)
@@ -91,6 +95,18 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 - An escort is `gap` effort meters behind its leader on the leader's route (from where it parked over the route's first `gap` meters), pitched to the ground under its ends (`tilt_escort`).
 - Events for the log: `World.schedule_events` (set off, arrived), printed by the shell with the timetable's minutes off.
 
+## Animation (anim.ctx; PLAN.md, Animation)
+- **Rigs are records** (content/defs/rigs.rec, `#9610`-`#961f`): `rig { skeleton clips graph mesh }`: the skeleton file, the clip set, an `anim_graph` record (content/rigs/anim_graphs.rec, `#9600`-`#960f`), the skinned mesh; files relative to the content directory. A mesh record names its rig (`rig = @rig_villager`); its `model` stays the fallback the view draws until it draws the rig. Villagers (Redbrook, the outpost's cook and scout, world_levels' people) `rig_villager`, the caravan's trader `rig_trader`, Redbrook's guard `rig_guard`, Mara `rig_mara`. The people's meshes (`mesh_villager`, `mesh_trader`, `mesh_guard`, `#9620`-`#962f`) are stand-ins drawing mara.glb.
+- **Loaded at start** (`start_animation`: load_world, and app/run.ctx after build_world): each skeleton and clip set once through engine/gltf (131 312 bytes of files for the four rigs: one shared pair; clips 99 414 bytes in memory), each rig's graph bound by engine/anim. A graph naming a clip or state the files lack, a clip or the gameplay list naming a bone the skeleton lacks, a missing file: `bad_rig{ id, name, what, detail }`, naming the rig record. The skinned meshes are render data: `check_rig_meshes` binds them in the content check (game_logic's tests). Why: the gameplay pose runs headless; the meshes are 0.7 to 1 MB each and only the view needs them.
+- **`Anim { rig, tick, pose: anim::PoseState }`** `anim`, on every placement whose mesh names a loaded rig: `start_anims`; **step_anims** (the end of step_actors). Hand-written codec (schema.ctx): `rig tick state phase params switches`, and while a transition runs `blend elapsed offsets = [(bone, tx, ty, tz, rx, ry, rz), ...]`. Why hand-written: the pose's 32 inertialization offsets are an array, which no generated codec takes, and a flattened form would be 192 fields written every save; a row without a transition stays one short line. Why the whole PoseState: no hidden state (PLAN.md, Saves): a save mid-transition loads to the same pose.
+- **Stepped by level:** full every tick (params[speed] = the ground speed, step_gameplay_pose over the ticks since `tick`); coarse every COARSE_PERIOD (4) ticks, staggered by ID as the routes, dt = the ticks since `tick` (4; fewer or more across a level change), the speed over them; data not stepped: at the level's update ticks the row is the state for its speed (`settle_state`: the graph's transitions from its start) and the speed, phase, blend and offsets 0. Why `tick` in the row: a fixed dt lost the ticks between a coarse step and a promotion (friction 1).
+- **Promotion** (data to coarse or full; and a stepped row more than 8 ticks behind, a wake): the state for the speed at the **phase of data** (`find_data_phase`): moving, frac(walked x rate / speed), walked = horizontal meters along its route from the route's start (`find_walked_distance`), rate the state's cycles a second at that speed: the walk's frac(walked / 1.2 m); standing, frac(game seconds x rate + a fraction from the ID). Why: a function of data alone (two runs agree, any level history gives it), and Full's stepping keeps phase = walked / stride, so a promoted walker's feet are where its distance walked puts them.
+- **Ground speed** (`find_ground_speed`): a route walker's or escort's place at two ticks (find_actor_pose: data, the same at every level), else the Mover's or Motion's horizontal velocity; 0 while dormant. Dormant rows are not stepped.
+- **Footsteps:** a `footstep` clip event (RIG.md) fired at Full within EARSHOT (20 m) of the player is a `World.animation.events` entry; the shell logs `tick N: footstep #id name left (12.3 m)`. The hook for sound (audio is out of scope).
+- **Hit capsules** (`find_bone_capsules{ world, id }`, a data-side query like the proxies): full 11 from the gameplay pose (head along the head bone 0.22 m, chest, pelvis, upper and lower arms, thighs, calves; radii 0.045 to 0.16 m), coarse 3 (head, torso, both legs), Data or no rig the single proxy (sight.ctx). The script's sight ray (app/script.ctx, `cast_sight_bones`) refines a physics hit on a Full rigged actor by its capsules, and goes on past the body between them. Kinematic physics bodies per bone are excluded. Reason: nothing in this game collides with limbs; only rays ask, and a ray against 11 capsules is a few hundred ns.
+- **For the view:** the rig record's fields (`find_rig_def`; `mesh` the skinned GLB), the mesh's `rig`, the `Anim` row now (`w.now.anims`) and last tick's (`w.animation.prev`, kept by step_logic and a load), `find_anim_rig{ world, rig }` (engine/anim's Rig: skeleton, clips, graph) for `anim::evaluate_visual_pose{ rig, a = prev.pose, b = now.pose, alpha, ... }`.
+- **Measured** (`tests/world/anim_game.sh`; game_logic's `anim_bench`, built without -O2): step_anims a tick for 1, 50, 200 walkers: full 0.60, 30.4, 124 us; coarse 0.22, 9.4, 38 us; data_high 0.18, 7.3, 30 us; data_low 0.08, 2.3, 9.8 us. In step: a minute at 1.4 m/s then 30 s at 1.0 m/s, cycles x stride 0.015 % off the ground covered (rate matching off: -14.3 %); footsteps every 25.71 ticks at 1.4 m/s; rig loading adds about 1.5 ms to start-up.
+
 ## Components are declared once
 A component is a struct in `schema.ctx` with `#data::component{ kind = "quest" }`. Nothing else names it: `engine/data_gen`, which the build programs run (`engine/slice/build.ctx`, `engine/trials/game_logic`, `view_demo`, `component_probe`), writes the rest into a generated `components.ctx`. Rules, attributes and errors: `engine/data/README.md`, Define a component.
 
@@ -135,6 +151,7 @@ Hand-written, and why:
 - `Escort { leader, gap, parked }` `escort`: load (`escort = @leader`); run_schedules (`parked` when the leader sets off).
 - `Sight { fov, zoom }` `sight`, on the player: load (95 degrees, 1); a script's `zoom`.
 - `Discovered { tick }` `discovered` (table `discovered`), on a settlement or landmark record: react_to_physics, once, when the player is within its radius.
+- `Anim { rig, tick, pose }` `anim` (hand-written codec): start_animation; **step_anims**. Animation, above.
 - `world::Volume { center, half, rot, properties: u32, cuts, cut_count }` `volume`: load. Properties as empty blocks in saves (`trigger = {}`); `cuts` only when it has some (the box's frame).
 
 ## Queries for render prep and the sync
@@ -155,12 +172,12 @@ Hand-written, and why:
 ## Conventions
 - Entity frame: origin at the entity's base, +X forward, Z up. `rot` (w, x, y, z).
 - Mesh parts and collision shapes are centred on `at`; `size` is the full extent: box x, y, z; sphere, cylinder, capsule and cone diameters in x and y, height in z (a capsule's z is its whole height; a cone's apex is up). Colours sRGB 0..1; `emissive` scales the colour as emitted light.
-- IDs: game content `#1`-`#6fff` (meshes `#11xx`, collision `#12xx`, definitions `#13xx`, messages `#14xx`, quests `#15xx`, dialogue `#16xx`, wakes `#17xx`, barks `#18xx`, volumes `#19xx`, materials `#1axx`, placements `#20xx` cell (0,0), `#22xx` cell (-1,0)). `#7000`-`#7fff` is `content/terrain`'s (terrain/README.md): game content stays out of it. One record set: IDs and names unique across it. The shell's physics sync numbers round static shapes for Box3D alone from `0x4000_0000_0000_0000` up: inside the authored space (top bit 0), far above any record, never in data (../README.md, The sync).
+- IDs: game content `#1`-`#6fff` (meshes `#11xx`, collision `#12xx`, definitions `#13xx`, messages `#14xx`, quests `#15xx`, dialogue `#16xx`, wakes `#17xx`, barks `#18xx`, volumes `#19xx`, materials `#1axx`, placements `#20xx` cell (0,0), `#22xx` cell (-1,0); anim graphs `#9600`-`#960f`, rigs `#9610`-`#961f`, the people's stand-in meshes `#9620`-`#962f`). `#7000`-`#7fff` is `content/terrain`'s (terrain/README.md): game content stays out of it. One record set: IDs and names unique across it. The shell's physics sync numbers round static shapes for Box3D alone from `0x4000_0000_0000_0000` up: inside the authored space (top bit 0), far above any record, never in data (../README.md, The sync).
 - Text is ASCII (the HUD font).
 
 ## Record kinds (engine/slice/content)
 - `worldspace { title cells }`; `session {}` (one; holds Clock and Toast).
-- `mesh { parts = [ { shape size at rot color emissive } ] model glow = [ { node level } ] face face_limit socket }`. `shape` is a string: "box", "sphere", "cylinder", "capsule", "cone".
+- `mesh { parts = [ { shape size at rot color emissive } ] model glow = [ { node level } ] face face_limit socket rig }`. `rig`: a rig record (Animation, above). `shape` is a string: "box", "sphere", "cylinder", "capsule", "cone".
   - `model`: an asset name, a GLB file name in `<content>/models/` ("crate.glb"; no directories, ends `.glb`). Optional: without it the parts draw. A missing file is a load error naming the record.
   - `glow`: nodes whose emission follows the light state (Drawable.emissive: off while dormant); `level` (default 1) multiplies the material's emission. The node's own primitives, not its children.
   - `face`: a node that turns toward the viewer about its pivot, at most `face_limit` degrees (default 70) from +X. `socket`: the node a holder attaches the model by.

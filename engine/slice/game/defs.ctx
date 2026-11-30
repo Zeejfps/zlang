@@ -4,7 +4,7 @@
 //
 // Record kinds read here: mesh, collision, item, prop, npc, fixture, player, quest, dialogue,
 // wake, bark, message, volume (its properties' parameters), worldspace; material and
-// terrain_layer (looks.ctx). README.md lists their fields.
+// terrain_layer (looks.ctx); rig and anim_graph (anim.ctx). README.md lists their fields.
 
 use std::{alloc, arena, list, map, slice}
 
@@ -46,6 +46,9 @@ namespace game {
         face: []u8,
         face_limit: f32,                // degrees, as written
         socket: []u8,
+        // The rig record (anim.ctx, RigDef) an actor drawn with this mesh is animated by; NONE
+        // for none. `model` stays what the view draws until it draws the rig's skinned mesh.
+        rig: data::Id = data::NONE,
     }
 
     // Same size convention as MeshPart. No cylinder or cone: GAME.md's collision shapes are box,
@@ -174,7 +177,7 @@ namespace game {
 
     struct MessageDef { id: data::Id, text: []u8 }
 
-    enum DefTable: u8 { entity, mesh, collision, dialogue, quest, wake, bark, volume, message, material, terrain_layer, route, location, scenario, schedule, road }
+    enum DefTable: u8 { entity, mesh, collision, dialogue, quest, wake, bark, volume, message, material, terrain_layer, route, location, scenario, schedule, road, rig, graph }
 
     struct DefRef { table: DefTable, at: u32 }
 
@@ -195,6 +198,8 @@ namespace game {
         scenarios: list::List(ScenarioDef, arena::Arena),      // schedules.ctx
         schedules: list::List(ScheduleDef, arena::Arena),
         roads: list::List(RoadDef, arena::Arena),
+        rigs: list::List(RigDef, arena::Arena),                // anim.ctx
+        graphs: list::List(GraphDef, arena::Arena),
         start_tick: u64,                                       // the session's `start` (time.ctx)
         by_id: map::Map(data::Id, DefRef, arena::Arena),
         player: PlayerDef,
@@ -271,6 +276,8 @@ namespace game {
             scenarios = list::new(ScenarioDef){ realloc = arena::alloc, heap },
             schedules = list::new(ScheduleDef){ realloc = arena::alloc, heap },
             roads = list::new(RoadDef){ realloc = arena::alloc, heap },
+            rigs = list::new(RigDef){ realloc = arena::alloc, heap },
+            graphs = list::new(GraphDef){ realloc = arena::alloc, heap },
             start_tick = 0,
             by_id = map::make(data::Id, DefRef){ realloc = arena::alloc, heap },
             player = make_default_player_def{},
@@ -357,6 +364,14 @@ namespace game {
                 let def = try read_route_def{ rec, heap }
                 try add_ref{ &defs, id = rec.id, table = DefTable::route, at = defs.routes.len }
                 try list::push{ list = &defs.routes, item = def }
+            } else if rec.kind == "rig" {
+                let def = try read_rig_def{ rec }
+                try add_ref{ &defs, id = rec.id, table = DefTable::rig, at = defs.rigs.len }
+                try list::push{ list = &defs.rigs, item = def }
+            } else if rec.kind == "anim_graph" {
+                let def = GraphDef{ id = rec.id, name = rec.name, desc = try read_graph_desc{ rec, heap } }
+                try add_ref{ &defs, id = rec.id, table = DefTable::graph, at = defs.graphs.len }
+                try list::push{ list = &defs.graphs, item = def }
             } else if rec.kind == "settlement" or rec.kind == "landmark" {
                 let def = LocationDef{
                     id = rec.id,
@@ -369,6 +384,7 @@ namespace game {
             }
         }
         try check_schedule_places{ defs }
+        try check_mesh_rigs{ defs }
         return defs
     }
 
@@ -568,6 +584,7 @@ namespace game {
             face = try data::get_string_or{ rec, field = "face", default = "" },
             face_limit = try data::get_f32_or{ rec, field = "face_limit", default = 70.0 },
             socket = try data::get_string_or{ rec, field = "socket", default = "" },
+            rig = try data::get_id_or{ rec, field = "rig", default = data::NONE },
         }
         if not (def.face_limit >= 0.0 and def.face_limit <= 180.0) {
             return bad_field{ id = rec.id, name = rec.name, field = "face_limit", what = "degrees, 0 to 180" }

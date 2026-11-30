@@ -41,6 +41,8 @@ namespace game {
         // schedule events (the log's).
         nav: Navigation,
         schedule_events: list::List(ScheduleEvent, heap::Heap),
+        // Transient: the loaded rigs, last tick's Anim rows, this tick's footsteps (anim.ctx).
+        animation: Animation,
     }
 
     // What a load did besides applying: stale changes dropped (their authored entities are gone;
@@ -54,6 +56,12 @@ namespace game {
         let records = try data::load_records{ &fs, heap = recs, dir = content_dir }
         let mut w = try build_world{ records, heap, recs, ground }
         check_models{ &fs, defs = w.defs, content_dir, heap = recs } iferr err{ error } {
+            free_world{ world = &w }
+            return error
+        }
+        // The rigs (simulation data: the gameplay pose needs them headless), then a pose for
+        // every rigged actor, in the baseline too.
+        start_animation{ &fs, &w, content_dir, recs } iferr err{ error } {
             free_world{ world = &w }
             return error
         }
@@ -88,6 +96,7 @@ namespace game {
             switches = LevelSwitches{ .. },
             nav = new_navigation{ heap },
             schedule_events = list::new(ScheduleEvent){ realloc = heap::alloc, heap },
+            animation = new_animation{ heap },
         }
         finish_world{ &w, ground } iferr err{ error } {
             free_world{ world = &w }
@@ -120,6 +129,14 @@ namespace game {
         world::free_volume_index{ index = &world.volume_index }
         free_navigation{ &world }
         list::free{ list = &world.schedule_events }
+        free_animation{ &world }
+    }
+
+    fn start_animation { mut fs: Fs, mut w: World, content_dir: []u8, recs: *mut arena::Arena } -> ! {
+        try load_rigs{ &fs, world = &w, content_dir, recs }
+        try start_anims{ world = &w }
+        free_state{ state = &w.base }
+        w.base = try copy_state{ state = w.now, heap = w.heap }
     }
 
     fn find_player { state: State } -> ?data::Id {
@@ -407,6 +424,8 @@ namespace game {
         free_state{ state = &world.now }
         world.now = fresh
         try data::copy_rows{ dst = &world.prev, src = world.now.transforms }
+        try data::copy_rows{ dst = &world.animation.prev, src = world.now.anims }
+        list::clear{ list = &world.animation.events }
         list::clear{ list = &world.contacts }
         list::clear{ list = &world.level_changes }
         try world::build_volume_index{ index = &world.volume_index, volumes = data::view_rows{ table = world.now.volumes } }
