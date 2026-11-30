@@ -14,8 +14,11 @@
 #     changes every frame writes every frame;
 #   - validation: every ui_demo run above draws under the validation layer, 0 errors and 0
 #     warnings; control: --fault ui_no_barrier (the atlas copy without its barrier) is reported;
-#   - game unchanged: tests/playthrough.script's shots (the slice draws its old HUD, no Frame.ui)
-#     against run_all.sh's goldens with its limits; control: --debug-view direct_only fails >= 5 of 7;
+#   - the game's UI pass: tests/ui/shots_end.script at 1920x1080 (from tests/state_start.delta,
+#     beside Mara; nothing walks or streams far) and a 30-frame bench where it ends, under the
+#     validation layer: 0 errors, 0 warnings; the bench's pass table has a `ui` column and no
+#     `hud` column (the old HUD pass is gone: render_vk/PIPELINE.md, UI pass); control: --no-hud
+#     times no `ui` pass;
 #   - timing: the `ui` pass's GPU ms for the gallery at 1920x1080 and 2560x1440 (printed, no
 #     limit); control: without Frame.ui no `ui` pass is timed.
 # One `PASS name (numbers)` or `FAIL name (log)` per line; exits 1 when one failed.
@@ -48,7 +51,6 @@ export VK_ADD_LAYER_PATH="$(cygpath -w /g/Dev/msys64/mingw64/bin)"
 exe="${SLICE_EXE:-engine/slice/out/slice.exe}"
 logs="${SLICE_LOGS:-engine/slice/out/tests}/ui_backend"
 bin="$(dirname "$exe")/ui_backend"
-golden=engine/slice/tests/golden/playthrough
 mkdir -p "$logs" "$bin"
 failed=0
 pass() { echo "PASS $1 ($2)"; }
@@ -184,37 +186,27 @@ else
     fail "ui validation" "not 0 / 0:${unvalidated:- none}; control $logs/fault.log: exit $f_st, $(validated "$logs/fault.log")"
 fi
 
-# ---- the game unchanged: the playthrough's shots (the old HUD; the slice sets no Frame.ui) against
-# run_all.sh's goldens and limits, validated. Control: --debug-view direct_only fails >= 5 of 7.
-gold_limits="--threshold 24 --max-mean 2.5 --max-diff 255 --max-over 2"
-check_goldens() {
-    local shots=$1 g n line
-    golden_n=0; golden_failed=0; golden_values=""
-    for g in "$golden"/*.png; do
-        n=$(basename "$g" .png)
-        line=$("$diff_exe" "$shots/$n.png" "$g" --shrink-first 8 $gold_limits 2>&1) || golden_failed=$((golden_failed + 1))
-        golden_values="$golden_values ${n%%_*} $(numbers "$line" | sed 's/mean \([0-9.]*\), max [0-9]*, \([0-9.]*\)%/\1, \2 %/');"
-        golden_n=$((golden_n + 1))
-    done
+# ---- the game's UI pass: shots_end.script's shots (into $logs/game_shots/) and a bench where it
+# ends, validated; the pass table names `ui` and no `hud`. Control: --no-hud has no `ui` pass.
+passes_of() { grep -o "^slice: GPU ms per pass at [0-9x]* over [0-9]* frames:.*" "$1" | tail -1; }
+has_pass() { echo " $1 " | grep -q " $2 [0-9.]* "; }
+game() {
+    local log=$1
+    shift
+    mkdir -p "$logs/game_shots"
+    sed -e "s#engine/slice/out/ui/shots/#$logs/game_shots/#" engine/slice/tests/ui/shots_end.script > "$log.script"
+    ENGINE_VALIDATE=1 "$exe" --headless --size 1920x1080 --state engine/slice/tests/state_start.delta --script "$log.script" --bench 30 "$@" > "$log" 2>&1
 }
-play() {
-    local dir=$1 log=$2
-    shift 2
-    rm -rf "$dir"; mkdir -p "$dir"
-    sed -e "s#engine/slice/out/playthrough/#$dir/#" engine/slice/tests/playthrough.script > "$log.script"
-    "$exe" --headless "$@" --script "$log.script" > "$log" 2>&1
-}
-ENGINE_VALIDATE=1 play "$logs/playthrough" "$logs/playthrough.log"; p_st=$?
-check_goldens "$logs/playthrough"
-p_ok=$([ $p_st = 0 ] && validation_ok "$logs/playthrough.log" && [ "$golden_n" = 7 ] && [ "$golden_failed" = 0 ] && echo 1 || echo 0)
-p_values=$golden_values
-play "$logs/playthrough_direct_only" "$logs/playthrough_direct_only.log" --debug-view direct_only || p_ok=0
-check_goldens "$logs/playthrough_direct_only"
-[ "$golden_failed" -ge 5 ] || p_ok=0
-if [ $p_ok = 1 ]; then
-    pass "ui game unchanged" "the playthrough's 7 shots against the goldens (mean, % over 24:$p_values limits 2.5, 2 %); $(validated "$logs/playthrough.log"); control: no GI fails $golden_failed of 7"
+game "$logs/game_ui.log"; u_st=$?
+game "$logs/game_no_hud.log" --no-hud; n_st=$?
+u_passes=$(passes_of "$logs/game_ui.log"); n_passes=$(passes_of "$logs/game_no_hud.log")
+u_shots=$(grep -c "^tick [0-9]*: shot " "$logs/game_ui.log")
+u_ms=$(echo " $u_passes " | grep -o " ui [0-9.]* " | sed 's/ ui \([0-9.]*\) /\1/')
+if [ $u_st = 0 ] && [ $n_st = 0 ] && validation_ok "$logs/game_ui.log" && validation_ok "$logs/game_no_hud.log" && [ "$u_shots" = 3 ] \
+    && has_pass "$u_passes" ui && ! has_pass "$u_passes" hud && [ -n "$n_passes" ] && ! has_pass "$n_passes" ui && ! has_pass "$n_passes" hud; then
+    pass "ui game pass" "shots_end.script's $u_shots shots and a 30-frame bench at 1920x1080: $(validated "$logs/game_ui.log" | sed 's/validation: //'); the pass table has \`ui\` ($u_ms ms) and no \`hud\`; control: --no-hud $(validated "$logs/game_no_hud.log" | sed 's/validation: //'), no \`ui\` pass: FAIL"
 else
-    fail "ui game unchanged" "$logs/playthrough.log: exit $p_st, $(validated "$logs/playthrough.log"):$p_values control failed $golden_failed of 7"
+    fail "ui game pass" "$logs/game_ui.log: exit $u_st, $(validated "$logs/game_ui.log"), $u_shots shots, passes: ${u_passes:-none}; control $logs/game_no_hud.log: exit $n_st, passes: ${n_passes:-none}"
 fi
 
 exit $failed
