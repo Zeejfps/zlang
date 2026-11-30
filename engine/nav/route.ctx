@@ -167,7 +167,7 @@ namespace nav {
                 }
             }
             try list::push{ list = &line, item = locate_along{ w, road, s = s1 } }
-            try add_leg{ &route, kind = LegKind::road, road, line = list::items{ list = line }, seconds = @as(f64, (hi - lo) / ROAD_SPEED) }
+            try add_leg{ &route, kind = LegKind::road, road, line = list::items{ list = line }, seconds = (hi - lo) / ROAD_SPEED }
         }
     }
 
@@ -298,9 +298,9 @@ namespace nav {
         route.found = true
         if road_seconds < cross_seconds {
             route.by_road = true
-            try add_crossing_legs{ &route, graphs, from, to = on.pos, entrances = list::items{ list = e2 }, seconds = @as(f64, c_on.cost / CROSS_SPEED) }
+            try add_crossing_legs{ &route, graphs, from, to = on.pos, entrances = list::items{ list = e2 }, seconds = c_on.cost / CROSS_SPEED }
             for st in list::items{ list = steps } { try add_road_legs{ &route, w = graphs.world, road = st.road, a = st.a, b = st.b } }
-            try add_crossing_legs{ &route, graphs, from = off.pos, to, entrances = list::items{ list = e3 }, seconds = @as(f64, c_off.cost / CROSS_SPEED) }
+            try add_crossing_legs{ &route, graphs, from = off.pos, to, entrances = list::items{ list = e3 }, seconds = c_off.cost / CROSS_SPEED }
         } else {
             try add_crossing_legs{ &route, graphs, from, to, entrances = list::items{ list = e1 }, seconds = cross_seconds }
         }

@@ -39,7 +39,7 @@ namespace game_tests {
     #test
     fn updates_are_staggered_by_id { mut t: Test } {
         let mut per: [60]u32 = [0; 60]
-        for i in 0..6000 { per[@as(usize, game::stagger_tick{ id = @as(data::Id, 0x4000 + i), period = 60 })] = per[@as(usize, game::stagger_tick{ id = @as(data::Id, 0x4000 + i), period = 60 })] + 1 }
+        for i in 0..6000 { per[game::stagger_tick{ id = @as(data::Id, 0x4000 + i), period = 60 }] = per[game::stagger_tick{ id = @as(data::Id, 0x4000 + i), period = 60 }] + 1 }
         let mut lo: u32 = 6000
         let mut hi: u32 = 0
         for n in per { lo = @min(lo, n); hi = @max(hi, n) }

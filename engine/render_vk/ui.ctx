@@ -208,8 +208,8 @@ namespace rvk {
         try create_ui_pipelines{ &vk, &fs, heap = &b.heap, d, p = &b.ui, dir }
 
         for &s in b.slots {
-            s.ui.canvas = try create_buffer{ &vk, d, size = @as(u64, UI_CANVAS_FLOATS * 4), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
-            s.ui.clips = try create_buffer{ &vk, d, size = @as(u64, UI_CLIP_ROW_FLOATS * 3 * 4), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+            s.ui.canvas = try create_buffer{ &vk, d, size = UI_CANVAS_FLOATS * 4, usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+            s.ui.clips = try create_buffer{ &vk, d, size = UI_CLIP_ROW_FLOATS * 3 * 4, usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
             s.ui.set = try allocate_ui_set{ &vk, d, pool = b.ui.pool, layout = b.ui.set_layout }
             s.ui.atlas_set = try allocate_ui_set{ &vk, d, pool = b.ui.pool, layout = b.ui.texture_layout }
             let canvas = vk::DescriptorBufferInfo{ buffer = s.ui.canvas.buffer, .. }
@@ -532,7 +532,7 @@ namespace rvk {
     fn plan_ui_atlas { mut b: Backend, slot: u32, staged: *ui_stage::Staged } -> ! {
         let atlas = staged.atlas
         if atlas.width == 0 or atlas.height == 0 { return }
-        if @as(u64, atlas.pixels.len) < @as(u64, atlas.width) * @as(u64, atlas.height) { return }
+        if atlas.pixels.len < @as(u64, atlas.width) * @as(u64, atlas.height) { return }
         let at = @addr(staged)
         let same = b.ui.atlas_known and b.ui.atlas_at == at
         if same and b.ui.atlas_revision == staged.revision { return }
@@ -662,7 +662,7 @@ namespace rvk {
                 let kind = find_ui_kind{ kind = dr.kind }
                 // Never past what the slot's buffer holds (a Staged is well formed; this keeps a
                 // malformed one from reading out of bounds).
-                if @as(u64, dr.first) + @as(u64, dr.count) > @as(u64, s.counts[kind]) {
+                if @as(u64, dr.first) + @as(u64, dr.count) > s.counts[kind] {
                     stats.dropped = stats.dropped + 1
                     continue
                 }

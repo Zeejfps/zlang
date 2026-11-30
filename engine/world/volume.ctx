@@ -238,7 +238,7 @@ namespace world {
                     let key = VolumeCell{ cx, cy }
                     let r = map::get{ m = index.cells, key } ifnull { continue }
                     let k = map::get{ m = filled, key } ifnull 0
-                    entries[@as(usize, r.first - 1 + k)] = @as(u32, i)
+                    entries[r.first - 1 + k] = @as(u32, i)
                     try map::put{ m = &filled, key, value = k + 1 }
                 }
             }
@@ -256,7 +256,7 @@ namespace world {
         let mut best: ?usize = null
         let mut best_size: f32 = 0.0
         for k in 0..r.count {
-            let i = @as(usize, entries[@as(usize, r.first - 1 + k)])
+            let i = @as(usize, entries[r.first - 1 + k])
             let v = volumes[i]
             if not has_property{ v, property } or not contains_point{ v, pos } { continue }
             let size = measure_volume{ v }

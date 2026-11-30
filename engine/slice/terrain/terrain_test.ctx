@@ -474,7 +474,7 @@ namespace slice_terrain_tests {
             let mesh = try terrain::build_def_mesh(heap::Heap){ realloc = heap::alloc, &heap, set = v.set, def = rec.id }
             @expect(&t, mesh.vertices.len > 0 and mesh.indices.len % 3 == 0)
             let mut bad_index: u32 = 0
-            for k in mesh.indices { if @as(usize, k) >= mesh.vertices.len { bad_index = bad_index + 1 } }
+            for k in mesh.indices { if k >= mesh.vertices.len { bad_index = bad_index + 1 } }
             @expect(&t, bad_index == 0)
             render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, &heap, mesh }
             built = built + 1

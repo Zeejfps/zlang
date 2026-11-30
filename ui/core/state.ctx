@@ -141,7 +141,7 @@ namespace ui {
             let mask = ui.state.index.len - 1
             let mut at = get_home{ ui, id }
             while ui.state.index[at] != 0 {
-                if ui.state.entries[@as(usize, ui.state.index[at] - 1)].id == id { return at }
+                if ui.state.entries[ui.state.index[at] - 1].id == id { return at }
                 at = (at + 1) & mask
             }
             return at
@@ -188,8 +188,8 @@ namespace ui {
             ui.state.entries[at].last = ui.frame
             let mut within: [2]u64
             let mut el = tree::get_open{ ui }
-            while el != tree::NONE and @as(usize, el) < @as(usize, ui.tree.count) {
-                let e = ui.tree.elements[@as(usize, el)]
+            while el != tree::NONE and el < ui.tree.count {
+                let e = ui.tree.elements[el]
                 if e.id != NO_ID { add_bits{ &within, id = e.id } }
                 el = e.parent
             }
@@ -200,8 +200,8 @@ namespace ui {
             let h = @as(u64, id)
             let a = h & 127
             let b = (h >> 7) & 127
-            within[@as(usize, a >> 6)] = within[@as(usize, a >> 6)] | (@as(u64, 1) << (a & 63))
-            within[@as(usize, b >> 6)] = within[@as(usize, b >> 6)] | (@as(u64, 1) << (b & 63))
+            within[a >> 6] = within[a >> 6] | (@as(u64, 1) << (a & 63))
+            within[b >> 6] = within[b >> 6] | (@as(u64, 1) << (b & 63))
         }
 
         fn has_bits { within: [2]u64, id: Id } -> bool {

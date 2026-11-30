@@ -181,7 +181,7 @@ fn show_list_scene { mut ui: ui::Ui, mut s: DataScene } {
     s.last = list.last
     s.recorded = 0
     for i in list.first..list.last {
-        let row = ui::begin_list_row{ &ui, list, index = i, selected = s.selected == @as(i64, i) }
+        let row = ui::begin_list_row{ &ui, list, index = i, selected = s.selected == i }
         if row.clicked { s.selected = @as(i64, i) }
         if row.activated {
             s.activated = @as(i64, i)
@@ -258,7 +258,7 @@ fn show_table_scene { mut ui: ui::Ui, mut s: DataScene } {
         box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 146.0 }, .. }, ..
     } }
     for i in table.first..table.last {
-        let mut row = ui::begin_table_row{ &ui, table, index = i, selected = s.table_selected == @as(i64, i) }
+        let mut row = ui::begin_table_row{ &ui, table, index = i, selected = s.table_selected == i }
         if row.clicked { s.table_selected = @as(i64, i) }
         if i == 2 {
             ui::add_cell_text{ &ui, &row, text = "A name far too long for its column" }
@@ -643,7 +643,7 @@ fn check_list_long { mut io: Io, mut t: Test, mut heap: arena::Arena, count: u32
     ui_test::step_frame{ &d, &ui, show = show_data_scene{ &s, _ } }
     let last = @as(i64, count) - 1
     let v = find_data_view{ ui, name = "items" }
-    let end = s.selected == last and s.last == count and s.recorded <= 6 and @as(i64, v.y) == @as(i64, count) * 24 - 120
+    let end = s.selected == last and s.last == count and s.recorded <= 6 and v.y == @as(i64, count) * 24 - 120
     press_data_key{ &d, &ui, &s, key = ui::Key::page_up }
     let page = s.selected == last - 5 and s.recorded <= 6
     let node = find_data_node{ ui, path = "items/#0" }

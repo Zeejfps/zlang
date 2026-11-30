@@ -349,7 +349,7 @@ fn tints_every_colour_under_it { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
         let p = get_colors{ cmd = plain.draw.cmds[i] }
         let q = get_colors{ cmd = tinted.draw.cmds[i] }
         let k = get_kind{ cmd = plain.draw.cmds[i] }
-        kinds[@as(usize, k)] = kinds[@as(usize, k)] + 1
+        kinds[k] = kinds[k] + 1
         for c at j in p {
             if c.a == 0 { continue }
             let want = ui::tint_color{ c, tint }

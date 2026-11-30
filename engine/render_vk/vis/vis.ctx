@@ -288,7 +288,7 @@ namespace rvk {
         for i in 0..FRAMES_IN_FLIGHT {
             let d = &b.d
             let s = &b.vis.slots[i]
-            s.frame = try create_buffer{ &vk, d, size = @as(u64, @size_of(VisFrame)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+            s.frame = try create_buffer{ &vk, d, size = @size_of(VisFrame), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
             s.info = try create_buffer{ &vk, d, size = @as(u64, MAX_INSTANCES) * 16, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
             s.prev = try create_buffer{ &vk, d, size = @as(u64, MAX_INSTANCES) * PREV_INSTANCE_BYTES, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
             s.lights = try create_buffer{ &vk, d, size = LIGHTS_BYTES + CELLS_BYTES + INDICES_BYTES, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }

@@ -462,7 +462,7 @@ namespace game {
     fn reduce_pose { rig: anim::Rig, pose: anim::PoseState, speed: f32 } -> anim::PoseState {
         let mut p: anim::PoseState
         p.params = pose.params
-        if rig.graph.speed >= 0 { p.params[@as(usize, rig.graph.speed)] = speed }
+        if rig.graph.speed >= 0 { p.params[rig.graph.speed] = speed }
         p.state = settle_state{ rig, params = p.params }
         p.switches = pose.switches
         if pose.state != p.state or pose.phase != 0.0 or pose.blend != 0.0 { p.switches = p.switches +% 1 }
@@ -486,7 +486,7 @@ namespace game {
             for i in 0..@as(usize, rig.graph.transition_count) {
                 let tr = rig.graph.transitions[i]
                 if tr.to == s { continue }
-                if tr.from >= 0 and @as(u16, tr.from) != s { continue }
+                if tr.from >= 0 and tr.from != s { continue }
                 let v = params[tr.param]
                 let holds = match tr.compare { above => v > tr.value, below => v < tr.value }
                 if not holds { continue }
@@ -507,7 +507,7 @@ namespace game {
     //             idle people don't breathe in unison
     fn find_data_phase { world: World, id: data::Id, rig: anim::Rig, pose: anim::PoseState, speed: f32, tick: u64 } -> f32 {
         let mut at_speed = pose
-        if rig.graph.speed >= 0 { at_speed.params[@as(usize, rig.graph.speed)] = speed }
+        if rig.graph.speed >= 0 { at_speed.params[rig.graph.speed] = speed }
         let rate = @as(f64, anim::measure_phase_rate{ rig, state = at_speed })
         if speed > MOVING {
             if find_walked_distance{ world, id, tick } is some{ value = d } {
@@ -603,7 +603,7 @@ namespace game {
                 continue
             }
             let mut p = row.pose
-            if rig.graph.speed >= 0 { p.params[@as(usize, rig.graph.speed)] = find_ground_speed{ world, id, tick, ticks } }
+            if rig.graph.speed >= 0 { p.params[rig.graph.speed] = find_ground_speed{ world, id, tick, ticks } }
             let fired = anim::step_gameplay_pose{ rig, state = &p, dt = @as(f32, ticks) / 60.0 }
             data::view_rows{ table = world.now.anims }[i].pose = p
             data::view_rows{ table = world.now.anims }[i].tick = tick

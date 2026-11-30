@@ -125,7 +125,7 @@ namespace ui_test {
         let x = ui::add_pixels{ a = node.rect.x, b = node.rect.w / 2 }
         let y = ui::add_pixels{ a = node.rect.y, b = node.rect.h / 2 }
         let top = ui::interact::find_topmost{ ui, x, y }
-        if top == ui::tree::NONE or ui.emit.hits[@as(usize, top)].id != node.id { return null }
+        if top == ui::tree::NONE or ui.emit.hits[top].id != node.id { return null }
         return ui::Point{ x, y }
     }
 

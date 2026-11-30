@@ -401,7 +401,7 @@ namespace navin {
     fn is_rule_of { rec: data::Record, cx: i32, cy: i32 } -> bool {
         let v = data::find_field{ rec, field = "cell" } ifnull { return false }
         let c = data::unpack_tuple{ v, count = 2 } ifnull { return false }
-        return (data::unpack_int{ v = c[0] } ifnull -9999) == @as(i64, cx) and (data::unpack_int{ v = c[1] } ifnull -9999) == @as(i64, cy)
+        return (data::unpack_int{ v = c[0] } ifnull -9999) == cx and (data::unpack_int{ v = c[1] } ifnull -9999) == cy
     }
 
     // The obstacles of cell (cx, cy) and its neighbours that reach it (nav::REACH), in cell order

@@ -463,7 +463,7 @@ fn write_together { mut io: Io, mut fs: Fs, mut heap: arena::Arena, one: Shot, h
 fn place_shot { into: []mut u8, width: u32, top: u32, shot: Shot } {
     let row = @as(usize, shot.width) * 4
     let mut y: usize = 0
-    while y < @as(usize, shot.height) {
+    while y < shot.height {
         let to = ((@as(usize, top) + y) * @as(usize, width)) * 4
         slice::copy(u8){ dst = into[to..to + row], src = shot.pixels[y * row..y * row + row] }
         y = y + 1

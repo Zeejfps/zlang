@@ -161,10 +161,10 @@ namespace recover {
         let mut i: usize = 0
         while i < symbols.len {
             let s = symbols[i]
-            if @as(usize, s.span.start) < cut and cut < @as(usize, s.span.end) and s.braced and errors == 0 and not fieldless{ have, s } {
+            if s.span.start < cut and cut < s.span.end and s.braced and errors == 0 and not fieldless{ have, s } {
                 return utf8::from_literal{ "no error for a cut inside a declaration" }
             }
-            if @as(usize, s.span.end) <= cut {
+            if s.span.end <= cut {
                 while k < have.len and not same{ a = have[k], b = s } { k = k + 1 }
                 if k == have.len { return utf8::from_literal{ "a declaration before the cut is missing" } }
             }

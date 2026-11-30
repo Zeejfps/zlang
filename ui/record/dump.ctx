@@ -115,7 +115,7 @@ namespace ui_rec {
                 try put{ bytes = "\\t" }
             } else if c < 32 or c > 126 {
                 let mut hex: [2]u8
-                _ = ui::format_hex{ n = @as(u64, c), digits = 2, into = hex[..] }
+                _ = ui::format_hex{ n = c, digits = 2, into = hex[..] }
                 try put{ bytes = "\\x" }
                 try put{ bytes = hex[..] }
             } else {
@@ -209,12 +209,12 @@ namespace ui_rec {
     fn write_list { mut sink: Sink, list: *ui::DrawList } -> ! {
         write_fmt{ &sink, text = @fmt("frame {}x{}\n", list.width, list.height) }
         let mut i: usize = 1
-        while i < @as(usize, list.clip_count) {
+        while i < list.clip_count {
             try write_clip{ &sink, index = i, clip = list.clips[i] }
             i = i + 1
         }
         i = 0
-        while i < @as(usize, list.count) {
+        while i < list.count {
             try write_cmd{ &sink, list, cmd = list.cmds[i] }
             i = i + 1
         }

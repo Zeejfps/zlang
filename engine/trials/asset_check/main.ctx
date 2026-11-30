@@ -76,7 +76,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
     }
     io::print_fmt{ &io, text = @fmt("asset_check: {} models ({} triangles), {} rig files; {} errors, {} known defects, {} exceptions\n",
         r.models, r.triangles, r.rigs, r.errors, r.known, r.excepted) }
-    return if r.errors > 0 { 1 } else { 0 }
+    return @as(i32, r.errors > 0)
 }
 
 namespace asset_check {

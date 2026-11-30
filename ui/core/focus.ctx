@@ -209,7 +209,7 @@ namespace ui {
                 }
             }
             let mut i: usize = 0
-            while i < @as(usize, ui.input.now.keys) {
+            while i < ui.input.now.keys {
                 let k = ui.input.keys[i]
                 i = i + 1
                 if k.key == Key::tab and (k.mods & (MOD_CTRL | MOD_ALT)) == 0 {
@@ -263,7 +263,7 @@ namespace ui {
             if from == NO_ID { return }
             let mut target: ?Id = null
             let mut i: usize = 0
-            while i < @as(usize, ui.focus.link_count) {
+            while i < ui.focus.link_count {
                 let l = ui.focus.links[i]
                 if l.id == from {
                     if key == Key::up {
@@ -280,7 +280,7 @@ namespace ui {
             }
             let to = target ifnull { return }
             i = 0
-            while i < @as(usize, ui.focus.stop_count) {
+            while i < ui.focus.stop_count {
                 let s = ui.focus.stops[i]
                 if s.id == to and is_reachable{ ui, s } {
                     ui.focus.focused = to

@@ -24,7 +24,7 @@ namespace tool {
 
     fn format_hex { key: u64, out: []mut u8 } -> []u8 {
         let digits: []u8 = "0123456789abcdef"
-        for i in 0..16 { out[i] = digits[@as(usize, (key >> @as(u64, 60 - 4 * i)) & 15)] }
+        for i in 0..16 { out[i] = digits[(key >> @as(u64, 60 - 4 * i)) & 15] }
         return out[0..16]
     }
 

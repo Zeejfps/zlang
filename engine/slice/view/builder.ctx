@@ -219,7 +219,7 @@ namespace view {
     // little, and the terrain tool filtered each sample in linear light already).
     fn build_node_color { mut heap: heap::Heap, job: *mut ViewJob } -> ! {
         let full = render::TERRAIN_TILE_SAMPLES
-        if job.color.len < @as(usize, full * full * 4) { return terrain::bad_world{ what = "a node's far colour is short" } }
+        if job.color.len < full * full * 4 { return terrain::bad_world{ what = "a node's far colour is short" } }
         let side = COLOR_SIDE
         let mut w = side
         for l in 0..COLOR_LEVELS {
@@ -237,13 +237,13 @@ namespace view {
                         for dx in 0..3 {
                             let x = @as(i32, k * 2) + @as(i32, dx) - 1
                             let y = @as(i32, l * 2) + @as(i32, dy) - 1
-                            if x < 0 or y < 0 or x >= @as(i32, full) or y >= @as(i32, full) { continue }
+                            if x < 0 or y < 0 or x >= full or y >= full { continue }
                             let wgt = tap[dx] * tap[dy]
-                            s = s + wgt * @as(u32, job.color[@as(usize, (y * @as(i32, full) + x) * 4 + @as(i32, ch))])
+                            s = s + wgt * @as(u32, job.color[(y * @as(i32, full) + x) * 4 + @as(i32, ch)])
                             wsum = wsum + wgt
                         }
                     }
-                    job.levels[0][@as(usize, (l * side + k) * 4 + ch)] = @trunc(u8, (s + wsum / 2) / wsum)
+                    job.levels[0][(l * side + k) * 4 + ch] = @trunc(u8, (s + wsum / 2) / wsum)
                 }
             }
         }
@@ -259,9 +259,9 @@ namespace view {
                     let y0 = @min(2 * y, src - 1)
                     let y1 = @min(2 * y + 1, src - 1)
                     for ch in 0..4 {
-                        let s = @as(u32, a[@as(usize, (y0 * src + x0) * 4 + ch)]) + @as(u32, a[@as(usize, (y0 * src + x1) * 4 + ch)])
-                            + @as(u32, a[@as(usize, (y1 * src + x0) * 4 + ch)]) + @as(u32, a[@as(usize, (y1 * src + x1) * 4 + ch)])
-                        b[@as(usize, (y * dst + x) * 4 + ch)] = @trunc(u8, (s + 2) / 4)
+                        let s = @as(u32, a[(y0 * src + x0) * 4 + ch]) + @as(u32, a[(y0 * src + x1) * 4 + ch])
+                            + @as(u32, a[(y1 * src + x0) * 4 + ch]) + @as(u32, a[(y1 * src + x1) * 4 + ch])
+                        b[(y * dst + x) * 4 + ch] = @trunc(u8, (s + 2) / 4)
                     }
                 }
             }

@@ -71,7 +71,7 @@ namespace ui_stage {
                 clip = s.clip
             }
         }
-        let c = paint.clips[@as(usize, clip)]
+        let c = paint.clips[clip]
         if c.left > b.min_x { b.min_x = c.left }
         if c.bottom > b.min_y { b.min_y = c.bottom }
         if c.right < b.max_x { b.max_x = c.right }
@@ -90,14 +90,14 @@ namespace ui_stage {
 
     // Puts item `at` into a draw of the pass whose draws start at `first`.
     fn assign_item { mut out: Staged, at: u32, first: u32 } {
-        let item = out.front.items[@as(usize, at)]
+        let item = out.front.items[at]
         let b = get_bounds{ paint = out.front, item }
         let empty = not (b.max_x > b.min_x and b.max_y > b.min_y)
         let mut target = NONE
         let mut k = out.draw_count
         while k > first {
             k = k - 1
-            let batch = out.batches[@as(usize, k)]
+            let batch = out.batches[k]
             if is_same_key{ batch, item } {
                 target = k
                 break
@@ -105,13 +105,13 @@ namespace ui_stage {
             if not empty and is_overlapping{ b, batch } { break }
         }
         if target == NONE {
-            if @as(usize, out.draw_count) >= out.batches.len or @as(usize, out.draw_count) >= out.draws.len {
+            if out.draw_count >= out.batches.len or out.draw_count >= out.draws.len {
                 out.batch_dropped = out.batch_dropped + 1
                 return
             }
             target = out.draw_count
             out.draw_count = out.draw_count + 1
-            out.batches[@as(usize, target)] = Batch{
+            out.batches[target] = Batch{
                 kind = item.kind, blend = if item.kind == Kind::image { item.blend } else { ui::Blend::alpha },
                 image = if item.kind == Kind::image { item.image } else { 0 },
                 min_x = FAR, min_y = FAR, max_x = 0.0 - FAR, max_y = 0.0 - FAR, head = NONE, tail = NONE, count = 0,
@@ -128,12 +128,12 @@ namespace ui_stage {
         if batch.head == NONE {
             batch.head = at
         } else {
-            out.next[@as(usize, batch.tail)] = at
+            out.next[batch.tail] = at
         }
         batch.tail = at
         batch.count = batch.count + 1
         out.batches[t] = batch
-        out.next[@as(usize, at)] = NONE
+        out.next[at] = NONE
     }
 
     // Batches this frame's items, pass by pass. A pass that finds the pass list full (only when the
@@ -146,8 +146,8 @@ namespace ui_stage {
         let mut host: u32 = 0
         while host <= out.front.host_count {
             let has_host = host < out.front.host_count
-            let end = if has_host { out.front.hosts[@as(usize, host)].item } else { out.front.item_count }
-            if @as(usize, out.pass_count) >= out.passes.len {
+            let end = if has_host { out.front.hosts[host].item } else { out.front.item_count }
+            if out.pass_count >= out.passes.len {
                 out.batch_dropped = out.batch_dropped + (end - start)
             } else {
                 let first = out.draw_count
@@ -158,12 +158,12 @@ namespace ui_stage {
                 }
                 let mut pass = Pass{ first, count = out.draw_count - first, host = false, slot = 0, rect = ui::Rect{ .. } }
                 if has_host {
-                    let h = out.front.hosts[@as(usize, host)]
+                    let h = out.front.hosts[host]
                     pass.host = true
                     pass.slot = h.slot
                     pass.rect = h.rect
                 }
-                out.passes[@as(usize, out.pass_count)] = pass
+                out.passes[out.pass_count] = pass
                 out.pass_count = out.pass_count + 1
             }
             start = end
@@ -181,16 +181,16 @@ namespace ui_stage {
         let aw = @as(f32, out.atlas.width)
         let ah = @as(f32, out.atlas.height)
         let mut d: usize = 0
-        while d < @as(usize, out.draw_count) {
+        while d < out.draw_count {
             let batch = out.batches[d]
             let first = if batch.kind == Kind::rect { rects } else if batch.kind == Kind::glyph { glyphs } else if batch.kind == Kind::image { images } else { shapes }
             let mut at = batch.head
             while at != NONE {
-                let item = out.front.items[@as(usize, at)]
+                let item = out.front.items[at]
                 let i = @as(usize, item.index)
                 match item.kind {
                     rect => {
-                        out.rects[@as(usize, rects)] = out.front.rects[i]
+                        out.rects[rects] = out.front.rects[i]
                         rects = rects + 1
                     }
                     glyph => {
@@ -199,19 +199,19 @@ namespace ui_stage {
                         g.v = g.v / ah
                         g.uw = g.uw / aw
                         g.vh = g.vh / ah
-                        out.glyphs[@as(usize, glyphs)] = g
+                        out.glyphs[glyphs] = g
                         glyphs = glyphs + 1
                     }
                     image => {
-                        out.images[@as(usize, images)] = out.front.images[i]
+                        out.images[images] = out.front.images[i]
                         images = images + 1
                     }
                     shape => {
-                        out.shapes[@as(usize, shapes)] = out.front.shapes[i]
+                        out.shapes[shapes] = out.front.shapes[i]
                         shapes = shapes + 1
                     }
                 }
-                at = out.next[@as(usize, at)]
+                at = out.next[at]
             }
             out.draws[d] = Draw{ kind = batch.kind, first, count = batch.count, image = batch.image, blend = batch.blend }
             d = d + 1
@@ -221,7 +221,7 @@ namespace ui_stage {
         out.image_count = images
         out.shape_count = shapes
         let mut c: usize = 0
-        while c < @as(usize, out.front.clip_count) {
+        while c < out.front.clip_count {
             out.clips[c] = out.front.clips[c]
             c = c + 1
         }

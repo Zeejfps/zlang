@@ -213,7 +213,7 @@ namespace rvk {
         let ici = vk::InstanceCreateInfo{
             next = if validation { @cast(*u8, &messenger_info) } else { null },
             application_info = &app,
-            enabled_layer_count = if validation { 1 } else { 0 },
+            enabled_layer_count = @as(_, validation),
             enabled_layer_names = if validation { &layers[0] } else { null },
             enabled_extension_count = @as(u32, ext_count),
             enabled_extension_names = if ext_count > 0 { &ext_names[0] } else { null },
@@ -503,8 +503,8 @@ namespace rvk {
         record_image_barrier{
             &vk, cmd, barrier = ImageBarrier{
                 image, aspect, old_layout, new_layout,
-                src_stage = @as(u64, src_stage), src_access = @as(u64, src_access),
-                dst_stage = @as(u64, dst_stage), dst_access = @as(u64, dst_access), ..
+                src_stage = src_stage, src_access = src_access,
+                dst_stage = dst_stage, dst_access = dst_access, ..
             },
         }
     }

@@ -391,7 +391,7 @@ namespace game {
             let def = find_dialogue_def{ defs, id = dialogue } ifnull {
                 return bad_field{ id = change.rec.id, name = change.rec.name, field = "dialogue", what = "a dialogue record" }
             }
-            let key = if index >= 0 and index < @as(i64, def.nodes.len) { def.nodes[index].key } else { find_unused_key{ def } }
+            let key = if index >= 0 and index < def.nodes.len { def.nodes[index].key } else { find_unused_key{ def } }
             for &f in change.rec.fields {
                 if f.name == "node" { f.value = data::Value::int{ v = @as(i64, key) } }
             }

@@ -388,7 +388,7 @@ namespace ui {
     fn get_text { ui: Ui, span: Span } -> []u8 {
         let start = @as(usize, span.start)
         let len = @as(usize, span.len)
-        if start > @as(usize, ui.draw.text_len) or len > @as(usize, ui.draw.text_len) - start { return "" }
+        if start > ui.draw.text_len or len > @as(usize, ui.draw.text_len) - start { return "" }
         return ui.draw.text[start..start + len]
     }
 

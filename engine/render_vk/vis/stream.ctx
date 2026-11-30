@@ -214,7 +214,7 @@ namespace rvk {
             len = count + s.free[at].count
             s.free[at] = Span{ first, count = len }
         } else {
-            if @as(usize, s.free_count) >= s.free.len {
+            if s.free_count >= s.free.len {
                 s.free = try alloc::resize(Span, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = s.free, count = @max(s.free.len * 2, 64) }
             }
             let mut k = s.free_count
@@ -237,7 +237,7 @@ namespace rvk {
 
     fn retire { mut b: Backend, item: Retired } -> ! {
         let st = &b.vis.stream
-        if @as(usize, st.retired_count) >= st.retired.len {
+        if st.retired_count >= st.retired.len {
             st.retired = try alloc::resize(RetireEntry, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.retired, count = @max(st.retired.len * 2, 256) }
         }
         st.retired[st.retired_count] = RetireEntry{ item, after = b.frames_drawn }
@@ -285,7 +285,7 @@ namespace rvk {
     // Queues `bytes` (owned: the job frees them) for the target.
     fn queue_job { mut b: Backend, job: UploadJob } -> ! {
         let st = &b.vis.stream
-        if @as(usize, st.job_count) >= st.jobs.len {
+        if st.job_count >= st.jobs.len {
             // Grow the ring: unrolled into the new array from its head.
             let old = st.jobs
             let grown = try alloc::make(UploadJob, heap::Heap){ realloc = heap::alloc, heap = &b.heap, count = @max(old.len * 2, 256) }
@@ -321,7 +321,7 @@ namespace rvk {
 
     fn add_planned { mut b: Backend, copy: PlannedCopy } -> ! {
         let st = &b.vis.stream
-        if @as(usize, st.planned_count) >= st.planned.len {
+        if st.planned_count >= st.planned.len {
             st.planned = try alloc::resize(PlannedCopy, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.planned, count = @max(st.planned.len * 2, 64) }
         }
         st.planned[st.planned_count] = copy
@@ -421,7 +421,7 @@ namespace rvk {
             if st.inline_bytes + n > st.inline_data.len {
                 st.inline_data = try alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.inline_data, count = @max(st.inline_data.len * 2, st.inline_bytes + n + 65536) }
             }
-            if @as(usize, st.inline_count) >= st.inline.len {
+            if st.inline_count >= st.inline.len {
                 st.inline = try alloc::resize(InlineWrite, heap::Heap){ realloc = heap::alloc, heap = &b.heap, mem = st.inline, count = @max(st.inline.len * 2, 64) }
             }
             slice::copy(u8){ dst = st.inline_data[st.inline_bytes..st.inline_bytes + n], src = bytes[done..done + n] }
@@ -494,7 +494,7 @@ namespace rvk {
                     break
                 }
             }
-            vk::vkCmdUpdateBuffer{ &vk, cmd, dst = w.dst, offset = w.offset, size = @as(u64, w.size), data = @cast(*u8, &st.inline_data[w.at]) }
+            vk::vkCmdUpdateBuffer{ &vk, cmd, dst = w.dst, offset = w.offset, size = w.size, data = @cast(*u8, &st.inline_data[w.at]) }
         }
         b.vis.stream.inline_count = 0
         b.vis.stream.inline_bytes = 0

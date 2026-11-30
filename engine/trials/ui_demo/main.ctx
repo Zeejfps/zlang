@@ -249,7 +249,7 @@ fn draw_staged { mut r: render::Renderer, staged: *ui_stage::Staged, mut tally: 
     tally.frames = tally.frames + 1
     tally.pass_dropped = tally.pass_dropped + render::read_ui_stats{ r }.dropped
     let times = render::read_pass_times{ &r }
-    if times.frame > @as(u64, TIMED_AFTER) { render::add_pass_times{ totals = &tally.totals, times } }
+    if times.frame > TIMED_AFTER { render::add_pass_times{ totals = &tally.totals, times } }
 }
 
 // Whether the window was closed or Esc pressed; the pointer's moves and buttons into `ui`, in
@@ -298,7 +298,7 @@ fn run_scene {
     let field = ui::draw::add_font{ &list, font = def }
     let mut input: plat::Input
     let mut pointer = Pointer{ .. }
-    while opts.frames < 0 or tally.frames < @as(u32, opts.frames) {
+    while opts.frames < 0 or tally.frames < opts.frames {
         if not opts.headless and pump_input{ &sdl, &input, &pointer, ui = null } { break }
         let size = render::output_size{ r }
         let variant = if opts.variant == 2 { tally.frames % 2 } else { opts.variant }
@@ -359,7 +359,7 @@ fn run_gallery {
     }
     let mut input: plat::Input
     let mut pointer = Pointer{ .. }
-    while opts.frames < 0 or tally.frames < @as(u32, opts.frames) {
+    while opts.frames < 0 or tally.frames < opts.frames {
         if not opts.headless and pump_input{ &sdl, &input, &pointer, &ui } { break }
         let size = render::output_size{ r }
         ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = @as(i32, size.width), height = @as(i32, size.height), scale = opts.scale, dt = STEP_DT } }

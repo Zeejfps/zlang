@@ -155,8 +155,8 @@ namespace ui {
         // `v` held between `lo` and `hi`, as a size. `lo` wins when it is larger than `hi`.
         fn clamp_size { v: i64, lo: i32, hi: i32 } -> i32 {
             let top = if hi < lo { lo } else { hi }
-            if v > @as(i64, top) { return hold_size{ v = @as(i64, top) } }
-            if v < @as(i64, lo) { return hold_size{ v = @as(i64, lo) } }
+            if v > top { return hold_size{ v = top } }
+            if v < lo { return hold_size{ v = lo } }
             return hold_size{ v }
         }
 
@@ -183,7 +183,7 @@ namespace ui {
         // its content with its padding.
         fn fit_size { size: tree::Extent, content: i64 } -> i32 {
             match size.kind {
-                fixed => { return hold_size{ v = @as(i64, size.value) } }
+                fixed => { return hold_size{ v = size.value } }
                 part => { return clamp_size{ v = 0, lo = size.min, hi = size.max } }
                 else => { return clamp_size{ v = content, lo = size.min, hi = size.max } }
             }
@@ -194,10 +194,10 @@ namespace ui {
         // was fitted to.
         fn take_room { size: tree::Extent, fitted: i32, basis: i32, filling: bool } -> i32 {
             match size.kind {
-                part => { return clamp_size{ v = @as(i64, take_fraction{ whole = basis, fraction = size.part }), lo = size.min, hi = size.max } }
+                part => { return clamp_size{ v = take_fraction{ whole = basis, fraction = size.part }, lo = size.min, hi = size.max } }
                 grow => {
                     if not filling { return fitted }
-                    return clamp_size{ v = @as(i64, basis), lo = size.min, hi = size.max }
+                    return clamp_size{ v = basis, lo = size.min, hi = size.max }
                 }
                 else => { return fitted }
             }
@@ -411,7 +411,7 @@ namespace ui {
                     let text = get_text{ ui, span = e.text }
                     let wrapped = text::wrap_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = e.font, size = e.text_size, text, width = inner, lines = ui.layout.lines[at..] }
                     count = wrapped.lines
-                    if @as(usize, wrapped.rest) < text.len { lost = add_count{ a = lost, b = 1 } }
+                    if wrapped.rest < text.len { lost = add_count{ a = lost, b = 1 } }
                 } else {
                     let mut line = text::Line{ start = 0, end = e.text.len, width = e.content_w }
                     if e.overflow == Overflow::ellipsis and e.content_w > inner {
@@ -442,7 +442,7 @@ namespace ui {
         // position is a sum of sizes, paddings, gaps, offsets and scroll, made in i64 and held.
         fn position { mut ui: Ui } {
             let mut i: usize = 0
-            while i < @as(usize, ui.tree.count) {
+            while i < ui.tree.count {
                 let mut e = ui.tree.elements[i]
                 i = i + 1
                 if e.kind == tree::Kind::paint { continue }

@@ -26,7 +26,7 @@ fn shape_field { mut state: ui::Opaque, handle: u32, pixels: u32, text: []u8, ou
     let face = if handle == FIELD_HANDLE { handle * 1000 + FIELD_PIXELS } else { handle * 1000 + pixels }
     let mut n: usize = 0
     while n < text.len and n < out.len {
-        out[n] = ui::Shaped{ glyph = @as(u32, text[n]), face, x_advance = @as(f32, pixels) * 0.5, cluster = @as(u32, n), .. }
+        out[n] = ui::Shaped{ glyph = text[n], face, x_advance = @as(f32, pixels) * 0.5, cluster = @as(u32, n), .. }
         n = n + 1
     }
     return n
@@ -63,13 +63,13 @@ fn rasterize_field { mut state: ui::Opaque, face: u32, glyph: u32, mut out: ui::
     let ink_h = 12 + glyph % 4
     let w = ink_w + FIELD_SPREAD * 2
     let h = ink_h + FIELD_SPREAD * 2
-    if @as(usize, w * h) > out.pixels.len { return false }
+    if w * h > out.pixels.len { return false }
     let s = @as(f32, FIELD_SPREAD)
     for y in 0..h {
         for x in 0..w {
             let d = measure_inside{ x = @as(f32, x) + 0.5 - s, y = @as(f32, y) + 0.5 - s, w = @as(f32, ink_w), h = @as(f32, ink_h) }
             let v = 128.0 * (d / s + 1.0)
-            out.pixels[@as(usize, y * w + x)] = @as(u8, ui::clamp_f32{ v = libm::floorf{ x = v + 0.5 }, lo = 0.0, hi = 255.0 })
+            out.pixels[y * w + x] = @as(u8, ui::clamp_f32{ v = libm::floorf{ x = v + 0.5 }, lo = 0.0, hi = 255.0 })
         }
     }
     out.width = w

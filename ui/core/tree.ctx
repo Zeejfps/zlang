@@ -156,8 +156,8 @@ namespace ui {
     // its parent (a separator) needs to know which way to lie. A column where nothing is open.
     fn get_axis { ui: Ui } -> Axis {
         let open = tree::get_open{ ui }
-        if open == tree::NONE or @as(usize, open) >= @as(usize, ui.tree.count) { return Axis::column }
-        return ui.tree.elements[@as(usize, open)].axis
+        if open == tree::NONE or open >= ui.tree.count { return Axis::column }
+        return ui.tree.elements[open].axis
     }
 
     // One piece of text as an element of its own, sized by the text (a null size in `box` fits it).
@@ -453,7 +453,7 @@ namespace ui {
                 let p = @as(usize, parent)
                 let last = ui.tree.elements[p].last_child
                 if last != NONE {
-                    ui.tree.elements[@as(usize, last)].next = index
+                    ui.tree.elements[last].next = index
                 } else {
                     ui.tree.elements[p].first_child = index
                 }
@@ -502,14 +502,14 @@ namespace ui {
             } else {
                 let mut e = make_element{ ui, id, kind = Kind::box, axis, box }
                 if let r = root {
-                    if @as(usize, ui.tree.root_count) >= ui.tree.roots.len {
+                    if ui.tree.root_count >= ui.tree.roots.len {
                         report_drop{ &ui, kind = ProblemKind::layers_full }
                         lost = ProblemKind::layers_full
                     } else {
                         e.root = true
                         index = add_element{ &ui, e }
                         if index != NONE {
-                            ui.tree.roots[@as(usize, ui.tree.root_count)] = Root{ element = index, order = r.order, modal = r.modal, hits = r.hits }
+                            ui.tree.roots[ui.tree.root_count] = Root{ element = index, order = r.order, modal = r.modal, hits = r.hits }
                             ui.tree.root_count = ui.tree.root_count + 1
                         }
                     }

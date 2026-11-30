@@ -65,7 +65,7 @@ namespace app {
 
     fn start_fuzz { mut io: Io, mut fs: Fs, mut clock: Clock, world: game::World, mut trace: Trace, seed: u32, ticks: u32, scratch: *mut arena::Arena } -> !Fuzz {
         let mut f = Fuzz{
-            seed = @as(u64, seed), rng = @as(u64, seed) *% 0x2545f4914f6cdd1d +% 1, ticks, k = 0,
+            seed = seed, rng = @as(u64, seed) *% 0x2545f4914f6cdd1d +% 1, ticks, k = 0,
             keys = Keys{ .. }, hold_left = 0, pitch_rate = 0.0,
             goal = find_player_pos{ world }, goal_left = 0, save_at = 700, load_at = 0xffffffff,
             saves = 0, loads = 0, teleports = 0, talks = 0, cells = [0, 0, 0, 0], lowest_gap = 1.0e9, lowest_at = find_player_pos{ world }, highest = -1.0e9,

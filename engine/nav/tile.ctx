@@ -297,15 +297,15 @@ namespace nav {
             t.solids[k] = make_solid{ o = t.obstacles[k], cx, cy }
         }
         // Indices in range: a bad file must not panic a query.
-        let mut ok = t.link_start[nr] == @as(u32, nl) and t.link_start[0] == 0
+        let mut ok = t.link_start[nr] == nl and t.link_start[0] == 0
         for k in 0..nr {
             let rr = t.rects[k]
-            if rr.x0 >= rr.x1 or rr.y0 >= rr.y1 or @as(i32, rr.x1) > COLUMNS or @as(i32, rr.y1) > COLUMNS or rr.surface > @as(u32, ns) { ok = false }
+            if rr.x0 >= rr.x1 or rr.y0 >= rr.y1 or rr.x1 > COLUMNS or rr.y1 > COLUMNS or rr.surface > ns { ok = false }
             if t.link_start[k] > t.link_start[k + 1] { ok = false }
         }
-        for l in t.links { if l.other >= @as(u32, nr) or l.side > 3 or l.lo >= l.hi { ok = false } }
-        for p in t.portals { if p.rect >= @as(u32, nr) or p.side > 3 or p.lo >= p.hi or @as(i32, p.hi) > COLUMNS { ok = false } }
-        for s in t.surfaces { if s.obstacle >= @as(u32, no) { ok = false } }
+        for l in t.links { if l.other >= nr or l.side > 3 or l.lo >= l.hi { ok = false } }
+        for p in t.portals { if p.rect >= nr or p.side > 3 or p.lo >= p.hi or p.hi > COLUMNS { ok = false } }
+        for s in t.surfaces { if s.obstacle >= no { ok = false } }
         if not ok { free_tile{ &t, heap }; return bad_tile{ what = "an index out of range" } }
         return t
     }

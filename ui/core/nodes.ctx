@@ -51,7 +51,7 @@ namespace ui {
         }
         let top = id::get_top{ ui }
         let mut need = label.len
-        let mut parts: usize = if label.len > 0 { 1 } else { 0 }
+        let mut parts: usize = @as(_, label.len > 0)
         let mut i: usize = 1
         while i <= top {
             let e = ui.ids.entries[i]
@@ -113,7 +113,7 @@ namespace ui {
         }
         slice::copy(u8){ dst = ui.nodes.next_text[start..start + text.len], src = text }
         ui.nodes.next_len = @as(u32, start + text.len)
-        ui.nodes.next[@as(usize, before)].text = Span{ start = @as(u32, start), len = @as(u32, text.len) }
+        ui.nodes.next[before].text = Span{ start = @as(u32, start), len = @as(u32, text.len) }
     }
 
     // The node of the last finished frame whose path is `path`; or else the one node whose path
@@ -144,7 +144,7 @@ namespace ui {
     // Node `index` of the last finished frame, in the order they were described; null past the end.
     fn get_node { ui: Ui, index: u32 } -> ?Node {
         if index >= ui.nodes.count { return null }
-        return nodes::make_node{ ui, item = ui.nodes.list[@as(usize, index)] }
+        return nodes::make_node{ ui, item = ui.nodes.list[index] }
     }
 
     namespace nodes {
@@ -205,7 +205,7 @@ namespace ui {
             let mask = ui.nodes.index.len - 1
             let mut at = @as(usize, @as(u64, id) & @as(u64, mask))
             while ui.nodes.index[at] != 0 {
-                if ui.emit.hits[@as(usize, ui.nodes.index[at] - 1)].id == id { return at }
+                if ui.emit.hits[ui.nodes.index[at] - 1].id == id { return at }
                 at = (at + 1) & mask
             }
             return at
@@ -219,7 +219,7 @@ namespace ui {
         fn make_node { ui: Ui, item: Item } -> Node {
             let path = get_path{ ui, item }
             let mut rect = Rect{ .. }
-            if item.hit != tree::NONE and item.hit < ui.emit.hit_count { rect = ui.emit.hits[@as(usize, item.hit)].rect }
+            if item.hit != tree::NONE and item.hit < ui.emit.hit_count { rect = ui.emit.hits[item.hit].rect }
             let at = @as(usize, item.text.start)
             let text = ui.nodes.text[at..at + @as(usize, item.text.len)]
             return Node{ id = item.id, role = item.role, rect, flags = item.flags, value = item.value, label = path[path.len - @as(usize, item.label)..], path, text }

@@ -335,7 +335,7 @@ fn take_action { mut demo: Demo, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, m
 // so the run ends.
 fn run_frames { mut demo: Demo, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui, limit: i32 } {
     while not demo.quit {
-        if limit >= 0 and demo.frames >= @as(u32, limit) { break }
+        if limit >= 0 and demo.frames >= limit { break }
         if not demo.headless {
             let idle = limit < 0 and demo.frames > 1
             let wait = if idle { ui_sdl::get_wait{ requests = demo.requests, since = ui_sdl::get_seconds{ &sdl } - demo.drawn_at, most = 500 } } else { 0 }

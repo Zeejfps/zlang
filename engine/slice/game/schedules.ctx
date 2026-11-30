@@ -207,7 +207,7 @@ namespace game {
                 rr.tick = due
             }
             if data::find_row{ table = world.now.schedules, id } is some{ value = s } { s.state = ScheduleState::stay }
-            let e = def.entries[@as(usize, at.index)]
+            let e = def.entries[at.index]
             try list::push{ list = &world.schedule_events, item = ScheduleEvent{ id, kind = ScheduleEventKind::arrived, entry = at.index, place = e.place, meters = 0.0, due } }
         }
     }
@@ -215,7 +215,7 @@ namespace game {
     // Entry `at` begins for `id`: escorts parked where they stand, a Route planned from where the
     // person is at the entry's start to its place.
     fn start_entry { mut world: World, id: data::Id, def: ScheduleDef, at: EntryAt } -> ! {
-        let e = def.entries[@as(usize, at.index)]
+        let e = def.entries[at.index]
         let to = find_place_pos{ defs = world.defs, id = e.place } ifnull { return }
         let speed = (data::get_row{ table = world.now.routes, id } ifnull Route{ path = data::NONE, .. }).speed
         // Where the person is at the entry's start, and the Route's tick then.

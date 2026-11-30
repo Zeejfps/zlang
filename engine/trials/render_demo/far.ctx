@@ -214,11 +214,11 @@ namespace far_scene {
                     for ch in 0..4 {
                         let x1 = @min(2 * x + 1, src - 1)
                         let y1 = @min(2 * y + 1, src - 1)
-                        let s0 = @as(u32, levels[l - 1][@as(usize, ((2 * y) * src + 2 * x) * 4 + ch)])
-                        let s1 = @as(u32, levels[l - 1][@as(usize, ((2 * y) * src + x1) * 4 + ch)])
-                        let s2 = @as(u32, levels[l - 1][@as(usize, (y1 * src + 2 * x) * 4 + ch)])
-                        let s3 = @as(u32, levels[l - 1][@as(usize, (y1 * src + x1) * 4 + ch)])
-                        levels[l][@as(usize, (y * dst + x) * 4 + ch)] = @trunc(u8, (s0 + s1 + s2 + s3 + 2) / 4)
+                        let s0 = @as(u32, levels[l - 1][((2 * y) * src + 2 * x) * 4 + ch])
+                        let s1 = @as(u32, levels[l - 1][((2 * y) * src + x1) * 4 + ch])
+                        let s2 = @as(u32, levels[l - 1][(y1 * src + 2 * x) * 4 + ch])
+                        let s3 = @as(u32, levels[l - 1][(y1 * src + x1) * 4 + ch])
+                        levels[l][(y * dst + x) * 4 + ch] = @trunc(u8, (s0 + s1 + s2 + s3 + 2) / 4)
                     }
                 }
             }
@@ -309,7 +309,7 @@ namespace far_scene {
     fn find_level0 { cx: i32, cy: i32 } -> ?u32 {
         let x = cx - TREE.cx
         let y = cy - TREE.cy
-        if x < 0 or y < 0 or x >= @as(i32, CELLS) or y >= @as(i32, CELLS) { return null }
+        if x < 0 or y < 0 or x >= CELLS or y >= CELLS { return null }
         return @as(u32, y) * CELLS + @as(u32, x)
     }
 
@@ -640,7 +640,7 @@ namespace far_scene {
             frames = frames + 1
             let mut near_ready = true
             for c in lod.cells { if c.state == State::loading { near_ready = false } }
-            if sel.waiting == 0 and @as(u32, drawn) == sel.drawn and near_ready and render::is_scene_ready{ r } { break }
+            if sel.waiting == 0 and drawn == sel.drawn and near_ready and render::is_scene_ready{ r } { break }
         }
         return frames
     }

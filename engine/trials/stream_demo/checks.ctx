@@ -27,7 +27,7 @@ namespace demo {
         let buf = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = count * size }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = buf, count = 0 }
         for i in 0..count {
-            fill_asset{ key = stream::AssetKey{ kind, detail = 0, id = @as(u64, i) }, into = buf[i * size..(i + 1) * size] }
+            fill_asset{ key = stream::AssetKey{ kind, detail = 0, id = i }, into = buf[i * size..(i + 1) * size] }
         }
         _ = try fs::write_all{ &fs, path, bytes = buf }
     }
@@ -70,7 +70,7 @@ namespace demo {
         let mut ids: [24]stream::AssetId
         for i in 0..24 {
             ids[i] = try stream::declare{ &m, key = stream::AssetKey{ kind = KIND_TEST, detail = 0, id = @as(u64, i) },
-                source = stream::Source{ file, offset = @as(u64, i * size), length = @as(u32, size) }, class = stream::Class::render }
+                source = stream::Source{ file, offset = i * size, length = @as(u32, size) }, class = stream::Class::render }
         }
         let mut r = RefsResult{ survived = true, pressure_evictions = 0, evicted_after_release = false, reloaded_equal = false, leaks = 0, leak_kind = 0, leak_id = 0, closed = false }
         let a = ids[0]

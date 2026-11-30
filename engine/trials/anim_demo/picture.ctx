@@ -21,7 +21,7 @@ namespace demo {
     }
 
     fn put { mut c: Canvas, x: i32, y: i32, color: [3]u8 } {
-        if x < 0 or y < 0 or x >= @as(i32, c.w) or y >= @as(i32, c.h) { return }
+        if x < 0 or y < 0 or x >= c.w or y >= c.h { return }
         let at = (@as(usize, y) * @as(usize, c.w) + @as(usize, x)) * 4
         c.rgba[at] = color[0]
         c.rgba[at + 1] = color[1]

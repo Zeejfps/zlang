@@ -128,7 +128,7 @@ namespace anim {
 
     fn make_rig { skeleton: Skeleton, clips: []Clip, desc: GraphDesc } -> !Rig {
         for c in clips {
-            if @as(usize, c.bones) != skeleton.names.len { return bad_graph{ why = "a clip made for another skeleton", name = c.name } }
+            if c.bones != skeleton.names.len { return bad_graph{ why = "a clip made for another skeleton", name = c.name } }
         }
         return Rig{ skeleton, clips, graph = try bind_graph{ desc, clips }, body = try find_body{ skeleton } }
     }
@@ -269,7 +269,7 @@ namespace anim {
         for i in 0..@as(usize, g.transition_count) {
             let tr = g.transitions[i]
             if tr.to == state.state { continue }
-            if tr.from >= 0 and @as(u16, tr.from) != state.state { continue }
+            if tr.from >= 0 and tr.from != state.state { continue }
             let v = state.params[tr.param]
             let holds = match tr.compare { above => v > tr.value, below => v < tr.value }
             if not holds { continue }

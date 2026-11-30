@@ -212,7 +212,7 @@ namespace nav {
         put_u32{ w = &wr, v = @as(u32, w.links.len) }
         while wr.at < 48 { put_u8{ w = &wr, v = 0 } }
         for s in w.sites {
-            put_u64{ w = &wr, v = s.id }; put_pos{ w = &wr, s.pos }; put_f32{ w = &wr, v = s.radius }; put_u32{ w = &wr, v = if s.settlement { 1 } else { 0 } }
+            put_u64{ w = &wr, v = s.id }; put_pos{ w = &wr, s.pos }; put_f32{ w = &wr, v = s.radius }; put_u32{ w = &wr, v = @as(_, s.settlement) }
         }
         for r in w.roads {
             put_u64{ w = &wr, v = r.id }; put_u32{ w = &wr, v = r.from }; put_u32{ w = &wr, v = r.to }; put_u32{ w = &wr, v = r.first }; put_u32{ w = &wr, v = r.count }
@@ -271,7 +271,7 @@ namespace nav {
             let length = get_f32{ &r }
             let time = get_f32{ &r }
             w.roads[k] = Road{ id, from, to, first, count, length, time, width = get_f32{ &r } }
-            if from >= @as(u32, ns) or to >= @as(u32, ns) or count < 2 or @as(u64, first) + @as(u64, count) > @as(u64, np) { ok = false }
+            if from >= ns or to >= ns or count < 2 or @as(u64, first) + @as(u64, count) > np { ok = false }
         }
         for k in 0..np { w.points[k] = get_pos{ &r }; w.along[k] = get_f32{ &r } }
         for k in 0..ns { w.anchors[k] = get_pos{ &r } }
@@ -279,7 +279,7 @@ namespace nav {
             let site = get_u32{ &r }
             let entrance = get_u32{ &r }
             w.links[k] = SiteLink{ site, entrance, cost = get_f32{ &r } }
-            if site >= @as(u32, ns) { ok = false }
+            if site >= ns { ok = false }
         }
         if not ok { free_world_graph{ &w, heap }; return bad_tile{ what = "a world graph index out of range" } }
         return w

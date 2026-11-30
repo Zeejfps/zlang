@@ -160,7 +160,7 @@ namespace rvk {
         gi.depth = try create_image{ &vk, &b.d, width = GI_ATLAS_PROBES_X * GI_DEPTH_TILE, height = GI_ATLAS_ROWS * GI_DEPTH_TILE,
             format = vk::FORMAT_R16G16_SFLOAT, usage, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
         for i in 0..FRAMES_IN_FLIGHT {
-            gi.frames[i] = try create_buffer{ &vk, &b.d, size = @as(u64, @size_of(GiFrame)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+            gi.frames[i] = try create_buffer{ &vk, &b.d, size = @size_of(GiFrame), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
             gi.readback[i] = try create_buffer{ &vk, &b.d, size = @as(u64, GI_STATS_WORDS) * 4, usage = vk::BUFFER_USAGE_TRANSFER_DST, want = host, prefer = vk::MEMORY_PROPERTY_HOST_CACHED }
         }
         let cmd = try begin_once{ &vk, &b.d }

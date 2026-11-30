@@ -381,9 +381,9 @@ namespace ui {
         struct Wrapped { lines: u32, rest: u32, width: i32 }
 
         fn emit_line { lines: []mut Line, mut out: Wrapped, start: usize, end: usize, width: f32 } -> bool {
-            if @as(usize, out.lines) >= lines.len { return false }
+            if out.lines >= lines.len { return false }
             let whole = ceil_width{ v = width }
-            lines[@as(usize, out.lines)] = Line{ start = @as(u32, start), end = @as(u32, end), width = whole }
+            lines[out.lines] = Line{ start = @as(u32, start), end = @as(u32, end), width = whole }
             out.lines = out.lines + 1
             if whole > out.width { out.width = whole }
             return true
@@ -532,7 +532,7 @@ namespace ui {
         // The kept start of `text` and then "..." (when the fit has them) into `into`, as much as fits.
         // The number of bytes written.
         fn copy_ellipsized { text: []u8, fit: Fit, into: []mut u8 } -> usize {
-            let keep = if @as(usize, fit.len) < text.len { @as(usize, fit.len) } else { text.len }
+            let keep = if fit.len < text.len { @as(usize, fit.len) } else { text.len }
             let mut n: usize = 0
             while n < keep and n < into.len {
                 into[n] = text[n]

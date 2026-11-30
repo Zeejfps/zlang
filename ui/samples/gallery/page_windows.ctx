@@ -234,7 +234,7 @@ namespace gallery {
         let id = ui::make_id{ ui, name }
         let drop = ui::accept_drop{ &ui, target = id, kind }
         if drop.dropped and drop.value >= 0 and drop.value < 4 {
-            page.placed[@as(usize, drop.value)] = where
+            page.placed[drop.value] = where
             page.last = if where == 1 { "Dropped into the basket" } else { "Dropped into the crate" }
         }
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{

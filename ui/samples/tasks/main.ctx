@@ -326,7 +326,7 @@ fn take_action {
         idle{ seconds, least, most } => {
             let drawn = run_idle{ &shell, &sdl, &io, &ui, seconds }
             io::print_fmt{ &io, text = @fmt("tasks: idle for {} s: {} frames drawn (the line wants {} to {})\n", seconds, drawn, least, most) }
-            return drawn >= @as(u32, least) and drawn <= @as(u32, most)
+            return drawn >= least and drawn <= most
         }
     }
 }
@@ -353,7 +353,7 @@ fn resize_surface { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: 
 // it draws every frame, so the run ends.
 fn run_frames { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui, limit: i32 } {
     while not shell.quit {
-        if limit >= 0 and shell.frames >= @as(u32, limit) { break }
+        if limit >= 0 and shell.frames >= limit { break }
         if not shell.headless and limit < 0 {
             if not step_loop{ &shell, &sdl, &io, &ui, timeout = 500 } { break }
             continue
@@ -386,7 +386,7 @@ fn run_idle { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut io: Io, mut ui: ui::Ui
         let ticks = ui::ceil_pixels{ v = seconds / STEP_DT }
         for _ in 0..ticks {
             _ = pump_events{ &shell, &sdl, &ui, wait = false, timeout = 0 }
-            if shell.owed > 0 or ui_sdl::is_frame_due{ requests = shell.requests, since = @as(f64, shell.idle_time + STEP_DT) } {
+            if shell.owed > 0 or ui_sdl::is_frame_due{ requests = shell.requests, since = shell.idle_time + STEP_DT } {
                 if not draw_frame{ &shell, &sdl, &io, &ui } { break }
             } else {
                 shell.idle_time = shell.idle_time + STEP_DT

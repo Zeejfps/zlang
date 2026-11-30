@@ -119,7 +119,7 @@ namespace nav {
         while n < 8 {
             out[n] = pts[cur]
             n = n + 1
-            let mut next: usize = if cur == 0 { 1 } else { 0 }
+            let mut next: usize = @as(_, cur == 0)
             for k in 0..8 {
                 if k == cur { continue }
                 let d = math::Vec2{ x = pts[k].x - pts[cur].x, y = pts[k].y - pts[cur].y }

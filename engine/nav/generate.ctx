@@ -74,7 +74,7 @@ namespace nav {
             for i in 0..LOCAL_SAMPLES {
                 let gi = @as(i64, input.cx) * world::TERRAIN_STEPS + @as(i64, i - LOCAL_ORIGIN)
                 let gj = @as(i64, input.cy) * world::TERRAIN_STEPS + @as(i64, j - LOCAL_ORIGIN)
-                out[@as(usize, j * LOCAL_SAMPLES + i)] = world::read_sample_height{ terrain = input.terrain, gi, gj }
+                out[j * LOCAL_SAMPLES + i] = world::read_sample_height{ terrain = input.terrain, gi, gj }
             }
         }
     }
@@ -219,7 +219,7 @@ namespace nav {
         defer free_slice(u32){ s = fill, heap = b.heap }
         for c at k in items {
             let col = @as(usize, c.col)
-            order[@as(usize, starts[col] + fill[col])] = @as(u32, k)
+            order[starts[col] + fill[col]] = @as(u32, k)
             fill[col] = fill[col] + 1
         }
         let mut column = list::new(Crossed){ realloc = heap::alloc, heap = b.heap }
@@ -236,7 +236,7 @@ namespace nav {
                 let zt = sample_local{ heights = b.heights, x, y }
                 // The column's crossings by lo (insertion sort: a few at most).
                 list::clear{ list = &column }
-                for k in starts[col]..starts[col + 1] { try list::push{ list = &column, item = items[@as(usize, order[@as(usize, k)])] } }
+                for k in starts[col]..starts[col + 1] { try list::push{ list = &column, item = items[order[k]] } }
                 let cs = list::items{ list = column }
                 for a in 1..cs.len {
                     let v = cs[a]
@@ -268,7 +268,7 @@ namespace nav {
                     } else if s.surf == SURFACE_ROUND {
                         walk = false
                     } else {
-                        let solid = b.solids[@as(usize, (s.surf - 1) / 6)]
+                        let solid = b.solids[(s.surf - 1) / 6]
                         let plane = find_face_plane{ s = solid, face = @as(u8, (s.surf - 1) % 6) }
                         walk = walk and plane.z >= b.cos_limit
                     }
@@ -359,7 +359,7 @@ namespace nav {
                         if c == NO_CONN { continue }
                         let ncol = index_column{ i = i + DIR_DX[d], j = j + DIR_DY[d] }
                         let back = floors[@as(usize, b.col_start[ncol]) + @as(usize, c)].conn[(d + 2) % 4]
-                        if back != @as(u8, f - f0) { floors[f].conn[d] = NO_CONN }
+                        if back != f - f0 { floors[f].conn[d] = NO_CONN }
                     }
                 }
             }
@@ -465,12 +465,12 @@ namespace nav {
                     row[0] = @as(u32, f)
                     let mut w: i32 = 1
                     while (i + w) % @as(i32, MAX_SIDE) != 0 {
-                        let nx = follow_floor{ b, floors, f = @as(usize, row[@as(usize, w - 1)]), i = i + w - 1, j, d = 0 }
+                        let nx = follow_floor{ b, floors, f = @as(usize, row[w - 1]), i = i + w - 1, j, d = 0 }
                         if nx == NONE or run_x1[nx] != 0 or floors[nx].surf != floors[f].surf { break }
-                        row[@as(usize, w)] = nx
+                        row[w] = nx
                         w = w + 1
                     }
-                    for x in 0..w { run_x0[row[@as(usize, x)]] = @as(u16, i); run_x1[row[@as(usize, x)]] = @as(u16, i + w) }
+                    for x in 0..w { run_x0[row[x]] = @as(u16, i); run_x1[row[x]] = @as(u16, i + w) }
                 }
             }
         }
@@ -480,31 +480,31 @@ namespace nav {
             for i in 0..COLUMNS {
                 let col = index_column{ i, j }
                 for f in @as(usize, b.col_start[col])..@as(usize, b.col_start[col + 1]) {
-                    if not floors[f].walk or rect_of[f] != NONE or @as(i32, run_x0[f]) != i { continue }
+                    if not floors[f].walk or rect_of[f] != NONE or run_x0[f] != i { continue }
                     let surf = floors[f].surf
                     let id = @as(u32, list::items{ list = rects }.len)
                     let w = @as(i32, run_x1[f]) - i
                     row[0] = @as(u32, f)
-                    for x in 1..w { row[@as(usize, x)] = follow_floor{ b, floors, f = @as(usize, row[@as(usize, x - 1)]), i = i + x - 1, j, d = 0 } }
-                    for x in 0..w { rect_of[row[@as(usize, x)]] = id }
+                    for x in 1..w { row[x] = follow_floor{ b, floors, f = row[x - 1], i = i + x - 1, j, d = 0 } }
+                    for x in 0..w { rect_of[row[x]] = id }
                     let mut h: i32 = 1
-                    while j + h < COLUMNS and h < @as(i32, MAX_SIDE) {
+                    while j + h < COLUMNS and h < MAX_SIDE {
                         let u0 = follow_floor{ b, floors, f = @as(usize, row[0]), i, j = j + h - 1, d = 1 }
                         if u0 == NONE or rect_of[u0] != NONE or run_x0[u0] != run_x0[f] or run_x1[u0] != run_x1[f] or floors[u0].surf != surf { break }
                         up[0] = u0
                         let mut ok = true
                         for x in 1..w {
-                            let e = follow_floor{ b, floors, f = @as(usize, up[@as(usize, x - 1)]), i = i + x - 1, j = j + h, d = 0 }
+                            let e = follow_floor{ b, floors, f = @as(usize, up[x - 1]), i = i + x - 1, j = j + h, d = 0 }
                             if e == NONE or rect_of[e] != NONE { ok = false; break }
-                            up[@as(usize, x)] = e
+                            up[x] = e
                         }
                         if ok {
                             for x in 0..w {
-                                if follow_floor{ b, floors, f = @as(usize, row[@as(usize, x)]), i = i + x, j = j + h - 1, d = 1 } != up[@as(usize, x)] { ok = false; break }
+                                if follow_floor{ b, floors, f = row[x], i = i + x, j = j + h - 1, d = 1 } != up[x] { ok = false; break }
                             }
                         }
                         if not ok { break }
-                        for x in 0..w { row[@as(usize, x)] = up[@as(usize, x)]; rect_of[up[@as(usize, x)]] = id }
+                        for x in 0..w { row[x] = up[x]; rect_of[up[x]] = id }
                         h = h + 1
                     }
                     try list::push{ list = &rects, item = Rect{ x0 = @as(u16, i), y0 = @as(u16, j), x1 = @as(u16, i + w), y1 = @as(u16, j + h), surface = surf } }

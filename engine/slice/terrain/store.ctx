@@ -190,7 +190,7 @@ namespace terrain {
             blend_offset = try data::get_u64{ rec, field = "blend_offset" },
         }
         if index.max_cx < index.min_cx or index.max_cy < index.min_cy or not (index.max_z > index.min_z) { return bad }
-        if try data::get_i32{ rec, field = "samples" } != @as(i32, world::TERRAIN_SAMPLES) { return bad_world{ what = "terrain_world.samples must be 257" } }
+        if try data::get_i32{ rec, field = "samples" } != world::TERRAIN_SAMPLES { return bad_world{ what = "terrain_world.samples must be 257" } }
         return index
     }
 
@@ -220,7 +220,7 @@ namespace terrain {
                 let k = if kind == "terrain_heights" { KIND_HEIGHTS } else if kind == "terrain_materials" { KIND_MATERIALS } else {
                     return bad_manifest{ id = rec.id, name = rec.name, what = "a simulation asset is terrain_heights or terrain_materials" }
                 }
-                if detail < 0 or detail > @as(i32, stream::MOST_DETAIL) or bytes == 0 or bytes > 0xFFFFFFFF { return bad_manifest{ id = rec.id, name = rec.name, what = "an asset's detail or bytes are out of range" } }
+                if detail < 0 or detail > stream::MOST_DETAIL or bytes == 0 or bytes > 0xFFFFFFFF { return bad_manifest{ id = rec.id, name = rec.name, what = "an asset's detail or bytes are out of range" } }
                 let fid = map::get{ m = files, key = file } ifnull {
                     let opened = stream::open_file{ reader = land.reader, path = file } iferr { return bad_manifest{ id = rec.id, name = rec.name, what = "it names a file that can't be opened (stale manifests: run engine/trials/manifest_tool)" } }
                     try map::put{ m = &files, key = file, value = opened }
@@ -232,7 +232,7 @@ namespace terrain {
                 let asset = stream::find_asset{ land.m, key } ifnull try stream::declare{ &land.m, key, source, class = stream::Class::simulation }
                 if detail == 0 {
                     if k == KIND_HEIGHTS { ca.heights = asset } else { ca.materials = asset }
-                } else if @as(u8, detail) >= COARSE_LEVEL and k == KIND_HEIGHTS {
+                } else if detail >= COARSE_LEVEL and k == KIND_HEIGHTS {
                     try add_coarse{ &land, set, node = id, asset }
                 }
             }
@@ -242,7 +242,7 @@ namespace terrain {
         }
         try stream::finish_manifest{ manifest = &land.manifest }
         let cells = (land.index.max_cx - land.index.min_cx + 1) * (land.index.max_cy - land.index.min_cy + 1)
-        if @as(i32, map::len{ m = land.cells }) != cells { return bad_world{ what = "the manifests don't cover every cell of the world (run engine/trials/manifest_tool)" } }
+        if map::len{ m = land.cells } != cells { return bad_world{ what = "the manifests don't cover every cell of the world (run engine/trials/manifest_tool)" } }
         if list::items{ list = land.coarse }.len == 0 { return bad_world{ what = "the manifests name no coarse heights" } }
         // The coarse levels: pinned, and read now.
         for id at i in list::items{ list = land.coarse_ids } {

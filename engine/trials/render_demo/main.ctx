@@ -484,7 +484,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
     let mut heap = heap::new{ &mem }
     if opts.measure_cracks is some{ value = path } {
         let n = try far_scene::measure_cracks{ &io, &fs, &heap, path }
-        return if n > 0 { 1 } else { 0 }
+        return @as(i32, n > 0)
     }
     if opts.measure is some{ value = path } {
         try gi_scene::measure_file{ &io, &fs, &heap, path }
@@ -638,7 +638,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
             stats.sum = stats.sum + raw
             stats.min = @min(stats.min, raw)
             stats.max = @max(stats.max, raw)
-            if stats.count <= @as(u32, MAX_TIMED) { times[stats.count - 1] = raw }
+            if stats.count <= MAX_TIMED { times[stats.count - 1] = raw }
             paced.count = paced.count + 1
             paced.min = @min(paced.min, dt)
             paced.max = @max(paced.max, dt)
@@ -677,7 +677,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
             fly = eye, instances = instances[..count], lights, ui, time = t, materials_scene,
         }, opts, gs = &gs } }
         if frames > WARMUP or opts.headless { render::add_pass_times{ totals = &gpu_times, times = render::read_pass_times{ &r } } }
-        if opts.trace_luminance and @as(usize, frames) < traced.len {
+        if opts.trace_luminance and frames < traced.len {
             traced[frames] = gi_scene::find_mean_luminance{ px = try render::read_pixels{ &r } }
             io::print_fmt{ &io, text = @fmt("gi trace: frame {} mean luminance {:.5}\n", frames, traced[frames]) }
         }

@@ -23,7 +23,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, args: Args } -
         io::eprint_fmt{ &io, text = @fmt("error: {}\n", error) }
         return 1
     }
-    return if r.failed > 0 { 1 } else { 0 }
+    return @as(i32, r.failed > 0)
 }
 
 namespace demo {

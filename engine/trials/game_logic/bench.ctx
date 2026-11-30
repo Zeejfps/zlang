@@ -67,7 +67,7 @@ namespace trial {
         defer list::free{ list = &points }
         for k in 0..n {
             if k % 2 == 0 { try list::push{ list = &points, item = bench_pos{ &s, z_most = 100.0 } } } else {
-                let v = vs[@as(usize, next_bench{ &s } % 2000)]
+                let v = vs[next_bench{ &s } % 2000]
                 let dx = (bench_unit{ &s } - 0.5) * v.half.x
                 let dy = (bench_unit{ &s } - 0.5) * v.half.y
                 try list::push{ list = &points, item = world::offset_pos{ pos = v.center, d = math::Vec3{ x = dx, y = dy, z = 0.0 } } }
@@ -149,7 +149,7 @@ namespace trial {
         let mut per: [4]u64 = [0; 4]
         w.switches.forced = null
         try game::pick_levels{ world = &w, ground = sample_flat_ground }
-        for l in data::view_rows{ table = w.now.levels } { per[@as(usize, game::rank_level{ level = l.level })] = per[@as(usize, game::rank_level{ level = l.level })] + 1 }
+        for l in data::view_rows{ table = w.now.levels } { per[game::rank_level{ level = l.level }] = per[game::rank_level{ level = l.level }] + 1 }
         io::print_fmt{ &io, text = @fmt("bench relevance: {} actors, the player walking 600 ticks: pick {:.1} us a tick (worst {:.1}); every pass a full one: {:.1} us (worst {:.1}); now full {} coarse {} data_high {} data_low {}\n",
             actors, @as(f64, ns[0]) / 600000.0, @as(f64, most[0]) / 1000.0, @as(f64, ns[1]) / 600000.0, @as(f64, most[1]) / 1000.0, per[0], per[1], per[2], per[3]) }
     }

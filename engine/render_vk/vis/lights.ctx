@@ -119,7 +119,7 @@ namespace rvk {
 
     // Builds the frame's light grid into slot `slot`'s buffer.
     fn build_light_grid { mut b: Backend, frame: render::Frame, slot: u32 } -> ! {
-        if frame.lights.len > @as(usize, VIS_MAX_LIGHTS) { return too_many_lights{ count = frame.lights.len, max = VIS_MAX_LIGHTS } }
+        if frame.lights.len > VIS_MAX_LIGHTS { return too_many_lights{ count = frame.lights.len, max = VIS_MAX_LIGHTS } }
         let mut g = b.gpu
         let started = plat::read_seconds{ sdl = &g, clock = b.clock }
         let p = b.vis.slots[slot].lights.mapped ifnull { return no_frame_drawn }

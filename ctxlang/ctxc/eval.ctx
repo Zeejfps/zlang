@@ -252,14 +252,14 @@ namespace eval {
             let q = f.params[i]
             let b = host_bytes{ &m, n = size{ ts = m.types, t = q.ty } }
             if slice::eq_bytes{ a = q.name, b = "argc" } {
-                put_bits{ b, v = @as(u64, argv.len + 1) }
+                put_bits{ b, v = argv.len + 1 }
             } else if slice::eq_bytes{ a = q.name, b = "argv" } {
                 let items = try heap_bytes{ &m, n = 8 * @as(u64, argv.len + 2) }
                 let mut k: usize = 0
                 while k <= argv.len {
                     let s = if k == 0 { m.name } else { argv[k - 1] }
                     let at_s = try heap_bytes{ &m, n = @as(u64, s.len) + 1 }
-                    slice::copy(u8){ dst = try at_w{ &m, a = at_s, n = @as(u64, s.len) }, src = s }
+                    slice::copy(u8){ dst = try at_w{ &m, a = at_s, n = s.len }, src = s }
                     try store{ &m, a = items + 8 * @as(u64, k), n = 8, v = at_s }
                     k = k + 1
                 }
@@ -291,13 +291,13 @@ namespace eval {
             if slice::eq_bytes{ a = q.name, b = "msg" } or slice::eq_bytes{ a = q.name, b = "file" } {
                 let s = if slice::eq_bytes{ a = q.name, b = "msg" } { msg } else { file }
                 let at_s = try heap_bytes{ &m, n = @as(u64, s.len) }
-                slice::copy(u8){ dst = try at_w{ &m, a = at_s, n = @as(u64, s.len) }, src = s }
+                slice::copy(u8){ dst = try at_w{ &m, a = at_s, n = s.len }, src = s }
                 put_bits{ b = b[..8], v = at_s }
-                put_bits{ b = b[8..16], v = @as(u64, s.len) }
+                put_bits{ b = b[8..16], v = s.len }
             } else if slice::eq_bytes{ a = q.name, b = "line" } {
-                put_bits{ b, v = @as(u64, line) }
+                put_bits{ b, v = line }
             } else if slice::eq_bytes{ a = q.name, b = "col" } {
-                put_bits{ b, v = @as(u64, col) }
+                put_bits{ b, v = col }
             }
             try! list::push{ list = &out, item = b }
             i = i + 1
@@ -741,7 +741,7 @@ namespace eval {
                 let s = try literal{ &m, bytes }
                 let a = try temp{ &m, t = x.ty }
                 try store{ &m, a, n = 8, v = s }
-                try store{ &m, a = a + 8, n = 8, v = @as(u64, bytes.len) }
+                try store{ &m, a = a + 8, n = 8, v = bytes.len }
                 return a
             }
             cstr{ bytes } => {
@@ -834,7 +834,7 @@ namespace eval {
                 // its task fn's name, a []u8 of static bytes, after the size
                 let rec = try load{ &m, a = r, n = 8 }
                 try store{ &m, a = rec + 16, n = 8, v = try literal{ &m, bytes = name } }
-                try store{ &m, a = rec + 24, n = 8, v = @as(u64, name.len) }
+                try store{ &m, a = rec + 24, n = 8, v = name.len }
                 return r
             }
             rsize{ e } => {
@@ -949,7 +949,7 @@ namespace eval {
                 if prim{ ts = m.types, t = x.ty } is f32 { return f32_bits{ x = @as(f32, d) } }
                 return f64_bits{ x = d }
             }
-            boolean{ value = b } => { return if b { 1 } else { 0 } }
+            boolean{ value = b } => { return @as(u64, b) }
             local | constref | deref | field | index | sindex | payload => {
                 let a = try place{ &m, x }
                 return try get{ &m, a, t = x.ty }
@@ -964,15 +964,15 @@ namespace eval {
             }
             lnot{ e } => {
                 let v = try scalar{ &m, x = e.* }
-                return if v == 0 { 1 } else { 0 }
+                return @as(u64, v == 0)
             }
             land{ a, b } => {
                 if not try truth{ &m, x = a.* } { return 0 }
-                return if try truth{ &m, x = b.* } { 1 } else { 0 }
+                return @as(u64, try truth{ &m, x = b.* })
             }
             lor{ a, b } => {
                 if try truth{ &m, x = a.* } { return 1 }
-                return if try truth{ &m, x = b.* } { 1 } else { 0 }
+                return @as(u64, try truth{ &m, x = b.* })
             }
             arith{ op, a, b, pos, trap } => {
                 let va = try scalar{ &m, x = a.* }
@@ -998,7 +998,7 @@ namespace eval {
             cmp{ op, a, b } => {
                 let va = try scalar{ &m, x = a.* }
                 let vb = try scalar{ &m, x = b.* }
-                return if compare{ ts = m.types, op, t = a.ty, a = va, b = vb } { 1 } else { 0 }
+                return @as(u64, compare{ ts = m.types, op, t = a.ty, a = va, b = vb })
             }
             ptradd{ p = q, n } => {
                 let vp = try scalar{ &m, x = q.* }
@@ -1009,7 +1009,7 @@ namespace eval {
                 }
                 return vp +% vn *% size{ ts = m.types, t = elem }
             }
-            isnull{ e } => { return if try is_null{ &m, x = e.* } { 1 } else { 0 } }
+            isnull{ e } => { return @as(u64, try is_null{ &m, x = e.* }) }
             notnull{ e } => { return if try is_null{ &m, x = e.* } { 0 } else { 1 } }
             widen{ e } | trunc{ e } | cast{ e } => {
                 // C's cast: between numbers, a conversion; between pointers, the same address
@@ -1213,7 +1213,7 @@ namespace eval {
                 fail{ &m, msg = "eval: a variant literal without a variant" }
                 return halt
             }
-            try store{ &m, a = r, n = 4, v = @as(u64, v) }
+            try store{ &m, a = r, n = 4, v = v }
             fields = variants[v].fields ifnull { slice::empty(ir::Field){} }
         }
         let mut i: usize = 0
@@ -1270,7 +1270,7 @@ namespace eval {
         let mut i: usize = 0
         while i < ls.len {
             let x = ls[i]
-            if a >= x.at and a - x.at <= @as(u64, x.bytes.len) { return x.bytes[@as(usize, a - x.at)..] }
+            if a >= x.at and a - x.at <= x.bytes.len { return x.bytes[@as(usize, a - x.at)..] }
             i = i + 1
         }
         return null
@@ -1457,13 +1457,13 @@ namespace eval {
 
     // The code at address a.
     fn code_at { mut m: M, a: Addr } -> !Code {
-        if a >> SHIFT != @as(u64, CODE) or (a & MASK) >= @as(u64, m.codes.len) {
+        if a >> SHIFT != CODE or (a & MASK) >= m.codes.len {
             let mut b = builder{ heap = m.heap }
             try! utf8::push_fmt{ &b, text = @fmt("a call through {}, which isn't a function", utf8::write_hex{ n = a, _ }) }
             fail{ &m, msg = utf8::view{ b }.bytes }
             return halt
         }
-        return list::items{ list = m.codes }[@as(usize, a & MASK)]
+        return list::items{ list = m.codes }[a & MASK]
     }
 
     // The address of code c, known by key.
@@ -1677,12 +1677,12 @@ namespace eval {
             let index = try arg_bits{ &m, f, base, name = "index" }
             let e = walk{ m, want = index }.found ifnull { Entry{ name = "", file = "", line = 0, col = 0, kind = 0 } }
             try store{ &m, a = res, n = 8, v = try literal{ &m, bytes = e.name } }
-            try store{ &m, a = res + 8, n = 8, v = @as(u64, e.name.len) }
+            try store{ &m, a = res + 8, n = 8, v = e.name.len }
             try store{ &m, a = res + 16, n = 8, v = try literal{ &m, bytes = e.file } }
-            try store{ &m, a = res + 24, n = 8, v = @as(u64, e.file.len) }
-            try store{ &m, a = res + 32, n = 4, v = @as(u64, e.line) }
-            try store{ &m, a = res + 36, n = 4, v = @as(u64, e.col) }
-            return try store{ &m, a = res + 40, n = 4, v = @as(u64, e.kind) }
+            try store{ &m, a = res + 24, n = 8, v = e.file.len }
+            try store{ &m, a = res + 32, n = 4, v = e.line }
+            try store{ &m, a = res + 36, n = 4, v = e.col }
+            return try store{ &m, a = res + 40, n = 4, v = e.kind }
         }
         if try libm{ &m, f, base, res } { return }
         if m.emulate and is_host{ s } {
@@ -1697,14 +1697,14 @@ namespace eval {
                 let k = if f64_text { ascii::f64_digits{ n = f64_of{ v = n }, into = buf[..] } } else { ascii::f32_digits{ n = f32_of{ v = n }, into = buf[..] } }
                 let ptr = try load{ &m, a = into, n = 8 }
                 let len = try load{ &m, a = into + 8, n = 8 }
-                if @as(u64, k) > len {
+                if k > len {
                     let mut b = builder{ heap = m.heap }
                     try! utf8::push_fmt{ &b, text = @fmt("{} characters do not fit in a buffer of {}", k, len) }
                     panic_nopos{ &m, msg = utf8::view{ b }.bytes }
                     return halt
                 }
-                slice::copy(u8){ dst = try at_w{ &m, a = ptr, n = @as(u64, k) }, src = buf[..k] }
-                return try store{ &m, a = res, n = 8, v = @as(u64, k) }
+                slice::copy(u8){ dst = try at_w{ &m, a = ptr, n = k }, src = buf[..k] }
+                return try store{ &m, a = res, n = 8, v = k }
             }
             if slice::eq_bytes{ a = s, b = "ctx_float_f64_fixed" } {
                 let n = try arg_bits{ &m, f, base, name = "n" }
@@ -1714,14 +1714,14 @@ namespace eval {
                 let k = ascii::f64_fixed{ n = f64_of{ v = n }, precision = @trunc(u32, precision), into = buf[..] }
                 let ptr = try load{ &m, a = into, n = 8 }
                 let len = try load{ &m, a = into + 8, n = 8 }
-                if @as(u64, k) > len {
+                if k > len {
                     let mut b = builder{ heap = m.heap }
                     try! utf8::push_fmt{ &b, text = @fmt("{} characters do not fit in a buffer of {}", k, len) }
                     panic_nopos{ &m, msg = utf8::view{ b }.bytes }
                     return halt
                 }
-                slice::copy(u8){ dst = try at_w{ &m, a = ptr, n = @as(u64, k) }, src = buf[..k] }
-                return try store{ &m, a = res, n = 8, v = @as(u64, k) }
+                slice::copy(u8){ dst = try at_w{ &m, a = ptr, n = k }, src = buf[..k] }
+                return try store{ &m, a = res, n = 8, v = k }
             }
             let f64_parse = slice::eq_bytes{ a = s, b = "ctx_float_f64_parse" }
             if f64_parse or slice::eq_bytes{ a = s, b = "ctx_float_f32_parse" } {
@@ -1918,7 +1918,7 @@ namespace eval {
                 }
                 try emit{ &m, to, bytes = bytes[from..] }
             }
-            return try store{ &m, a = res, n = 8, v = @as(u64, bytes.len) }
+            return try store{ &m, a = res, n = 8, v = bytes.len }
         }
         if slice::eq_bytes{ a = s, b = "ctx_interp_binary" } {
             m.binary = true
@@ -1949,15 +1949,15 @@ namespace eval {
                 while i < m.env.len {
                     let e = m.env[i]
                     let at_e = try heap_bytes{ &m, n = @as(u64, e.len) }
-                    slice::copy(u8){ dst = try at_w{ &m, a = at_e, n = @as(u64, e.len) }, src = e }
+                    slice::copy(u8){ dst = try at_w{ &m, a = at_e, n = e.len }, src = e }
                     try store{ &m, a = items + 16 * @as(u64, i), n = 8, v = at_e }
-                    try store{ &m, a = items + 16 * @as(u64, i) + 8, n = 8, v = @as(u64, e.len) }
+                    try store{ &m, a = items + 16 * @as(u64, i) + 8, n = 8, v = e.len }
                     i = i + 1
                 }
                 m.environ = items
             }
             try store{ &m, a = res, n = 8, v = m.environ }
-            return try store{ &m, a = res + 8, n = 8, v = @as(u64, m.env.len) }
+            return try store{ &m, a = res + 8, n = 8, v = m.env.len }
         }
         if slice::eq_bytes{ a = s, b = "ctx_interp_exit" } {
             let code = try arg_bits{ &m, f, base, name = "code" }
@@ -1990,9 +1990,9 @@ namespace eval {
         if slice::eq_bytes{ a = s, b = "ctx_here_name" } {
             let name: []u8 = if m.names.len > 0 { list::items{ list = m.names }[m.names.len - 1] } else { "" }
             let at_n = try heap_bytes{ &m, n = @as(u64, name.len) + 1 }
-            slice::copy(u8){ dst = try at_w{ &m, a = at_n, n = @as(u64, name.len) }, src = name }
+            slice::copy(u8){ dst = try at_w{ &m, a = at_n, n = name.len }, src = name }
             try store{ &m, a = res, n = 8, v = at_n }
-            return try store{ &m, a = res + 8, n = 8, v = @as(u64, name.len) }
+            return try store{ &m, a = res + 8, n = 8, v = name.len }
         }
         if slice::eq_bytes{ a = s, b = "ctx_interp_thread_enter" } {
             // A thread starts, and runs to its end before its creator goes on: its own
@@ -2219,7 +2219,7 @@ namespace eval {
         let mut b2 = builder{ heap = m.heap }
         if signed{ p = cp } {
             let n = @trunc(i64, b)
-            if n < 0 or n >= @as(i64, w) {
+            if n < 0 or n >= w {
                 try! utf8::push_fmt{ b = &b2, text = @fmt("shift count {} out of range for a {}-bit integer", n, w) }
                 panic_at{ &m, pos, msg = utf8::view{ b = b2 }.bytes }
                 return halt
@@ -2343,7 +2343,7 @@ namespace eval {
 
     fn to_f64 { v: u64, p: ir::Prim } -> f64 {
         if p is f64 { return f64_of{ v } }
-        if p is f32 { return @as(f64, f32_of{ v }) }
+        if p is f32 { return f32_of{ v } }
         if signed{ p } { return @as(f64, @trunc(i64, v)) }
         return @as(f64, v)
     }
@@ -2515,8 +2515,8 @@ namespace eval {
         if n == 0 { return slice::empty(u8){} }
         let r = a >> SHIFT
         let off = a & MASK
-        if r < @as(u64, m.regions.len) {
-            let g = list::items{ list = m.regions }[@as(usize, r)]
+        if r < m.regions.len {
+            let g = list::items{ list = m.regions }[r]
             let len = @as(u64, g.bytes.len)
             if off <= len and n <= len - off { return g.bytes[@as(usize, off)..@as(usize, off + n)] }
         }
@@ -2529,7 +2529,7 @@ namespace eval {
     // The same, for the program to write.
     fn at_w { mut m: M, a: Addr, n: u64 } -> ![]mut u8 {
         let bytes = try at{ &m, a, n }
-        if n > 0 and not list::items{ list = m.regions }[@as(usize, a >> SHIFT)].writable {
+        if n > 0 and not list::items{ list = m.regions }[a >> SHIFT].writable {
             let mut b = builder{ heap = m.heap }
             try! utf8::push_fmt{ &b, text = @fmt("a write to read-only memory at {}", utf8::write_hex{ n = a, _ }) }
             fail{ &m, msg = utf8::view{ b }.bytes }
@@ -2559,9 +2559,9 @@ namespace eval {
 
     fn bits_of { b: []u8 } -> u64 {
         if b.len == 8 { return @cast(*u64, b.ptr).* }
-        if b.len == 4 { return @as(u64, @cast(*u32, b.ptr).*) }
-        if b.len == 2 { return @as(u64, @cast(*u16, b.ptr).*) }
-        if b.len == 1 { return @as(u64, b[0]) }
+        if b.len == 4 { return @cast(*u32, b.ptr).* }
+        if b.len == 2 { return @cast(*u16, b.ptr).* }
+        if b.len == 1 { return b[0] }
         return 0
     }
 
@@ -2654,7 +2654,7 @@ namespace eval {
         if region == 0 { return null }
         let g = list::at{ list = m.regions, i = @as(usize, region) }
         let start = up{ n = g.used, to = align }
-        if start + n > @as(u64, g.bytes.len) { return null }
+        if start + n > g.bytes.len { return null }
         g.used = start + n
         return addr_of{ region, off = start }
     }

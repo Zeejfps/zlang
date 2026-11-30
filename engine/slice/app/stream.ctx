@@ -814,8 +814,8 @@ namespace app {
         for j in list::items{ list = sync.ring.jobs } {
             cache = cache + @as(u64, j.heights.len) * 4 + @as(u64, j.cell_ids.len + j.squares.len) + @as(u64, j.placements.len + j.scratch.len) * PLACEMENT_BYTES
         }
-        let heap_left = if @as(u64, live) > cache { @as(u64, live) - cache } else { 0 }
-        let box_left = if box3d > @as(i64, fields) { box3d - @as(i64, fields) } else { 0 }
+        let heap_left = if live > cache { @as(u64, live) - cache } else { 0 }
+        let box_left = if box3d > fields { box3d - @as(i64, fields) } else { 0 }
         return Memory{ heap = @as(usize, heap_left), box3d = box_left }
     }
 }
@@ -889,6 +889,6 @@ namespace app {
         k = stream::add_u64{ key = k, value = (@as(u64, @trunc(u32, i.pos.cx)) << 32) | @as(u64, @trunc(u32, i.pos.cy)) }
         k = stream::add_u64{ key = k, value = (@as(u64, libm::f32_to_bits{ x = i.pos.x }) << 32) | @as(u64, libm::f32_to_bits{ x = i.pos.y }) }
         k = stream::add_u64{ key = k, value = (@as(u64, libm::f32_to_bits{ x = i.pos.z }) << 32) | @as(u64, libm::f32_to_bits{ x = i.yaw }) }
-        return stream::add_u64{ key = k, value = @as(u64, libm::f32_to_bits{ x = i.scale }) }
+        return stream::add_u64{ key = k, value = libm::f32_to_bits{ x = i.scale } }
     }
 }

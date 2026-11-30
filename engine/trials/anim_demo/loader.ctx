@@ -96,7 +96,7 @@ namespace demo {
         let mut bind: f32 = 0.0
         for i in 0..sk.names.len { bind = @max(bind, matrix_distance{ a = math::mat4::mul{ a = model[i], b = sk.inverse_bind[i] }, b = math::mat4::identity{} }) }
         let mut sorted = true
-        for p at i in sk.parents { if @as(i64, p) >= @as(i64, i) { sorted = false } }
+        for p at i in sk.parents { if p >= i { sorted = false } }
         io::print_fmt{ &io, text = @fmt("{} loader_skeleton (bones {}, names and parents as RIG.md {}, parents first {}, gameplay bones {}, rest heads off RIG.md by {:.6} m, rest x inverse bind off identity by {:.6})\n",
             verdict{ &r, ok = names_ok and sorted and sk.gameplay.len == 18 and worst < 0.001 and bind < 0.0001 }, sk.names.len, names_ok, sorted, sk.gameplay.len, worst, bind) }
 
@@ -110,7 +110,7 @@ namespace demo {
         for i in 0..sk.names.len {
             let mut child: i64 = -1
             for p at k in sk.parents {
-                if child < 0 and @as(i64, p) == @as(i64, i) { child = @as(i64, k) }
+                if child < 0 and p == i { child = @as(i64, k) }
             }
             if child < 0 { continue }
             let d = math::vec3::sub{ a = math::mat4::get_translation{ m = model[child] }, b = math::mat4::get_translation{ m = model[i] } }

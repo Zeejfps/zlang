@@ -444,7 +444,7 @@ namespace skin_scene {
         for k in 0..2 {
             let t = 0.3 + @as(f32, k) / 15.0
             _ = try pose_figure{ rig, f, time = t, shift = false, out = pal, first = @as(usize, k) * 64 }
-            inst[k] = [ground, skinned{ inst = walker{ rig, f, x = 30.0, y0 = 29.6, t, id = 7 }, first = @as(usize, k) * 64, count = @as(usize, f.joints) }]
+            inst[k] = [ground, skinned{ inst = walker{ rig, f, x = 30.0, y0 = 29.6, t, id = 7 }, first = @as(usize, k) * 64, count = f.joints }]
         }
         let f0 = make_frame{ eye, time = 0.3, instances = inst[0][..], palettes = pal[..128] }
         let f1 = make_frame{ eye, time = 0.3 + 1.0 / 15.0, instances = inst[1][..], palettes = pal[..128] }

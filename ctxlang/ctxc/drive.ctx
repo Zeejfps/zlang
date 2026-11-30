@@ -261,7 +261,7 @@ namespace drive {
         if d.json {
             // No summary after a failure that isn't an error of the program's: its line says why.
             if es.len > 0 or not failed { report::summary{ &io, &heap, errors = es.len, dropped = false, waiting = found.waiting } }
-            return if es.len > 0 or failed { 1 } else { 0 }
+            return @as(_, es.len > 0 or failed)
         }
         let mut line = utf8::builder{ realloc = arena::alloc, &heap }
         if es.len == 0 {
@@ -283,7 +283,7 @@ namespace drive {
             try! utf8::push{ b = &line, s = utf8::from_literal{ "\n" } }
         }
         io::write{ &io, to = io::Stream::err, bytes = utf8::view{ b = line }.bytes }
-        return if es.len > 0 or failed { 1 } else { 0 }
+        return @as(_, es.len > 0 or failed)
     }
 
     // `ctxc where PATH NAME`: where the program at PATH declares NAME, `a::b::f` or a name in
@@ -525,7 +525,7 @@ namespace drive {
             return 0
         }
         for m in edits {
-            if old.len != m.x.size or @as(usize, m.x.end) > old.len or not slice::eq_bytes{ a = old[m.x.start..m.x.end], b = m.x.old } {
+            if old.len != m.x.size or m.x.end > old.len or not slice::eq_bytes{ a = old[m.x.start..m.x.end], b = m.x.old } {
                 cannot{ &io, path, what = utf8::from_literal{ "changed since it was checked: not fixed" } }
                 return 0
             }
@@ -1108,8 +1108,8 @@ namespace drive {
             let c = s[i]
             if c < ' ' or c > '~' or c == '%' {
                 try! list::push{ list = &out, item = '%' }
-                try! list::push{ list = &out, item = digits[@as(usize, c >> 4)] }
-                try! list::push{ list = &out, item = digits[@as(usize, c & 15)] }
+                try! list::push{ list = &out, item = digits[c >> 4] }
+                try! list::push{ list = &out, item = digits[c & 15] }
             } else {
                 try! list::push{ list = &out, item = c }
             }
@@ -1932,7 +1932,7 @@ namespace drive {
             try! list::push{ list = &objs, item = obj }
             i = i + 1
             if not good or kind_of{ &fs, path = obj } == 1 { continue }
-            if jobs.len - waited >= @as(usize, d.jobs) {
+            if jobs.len - waited >= d.jobs {
                 if not finish{ &io, &fs, &proc, d, job = list::items{ list = jobs }[waited] } { good = false }
                 waited = waited + 1
             }
@@ -2144,7 +2144,7 @@ namespace drive {
         let mut xs = list::new([]u8){ realloc = arena::alloc, &heap }
         let mut i: usize = 0
         while i < CFLAGS.len {
-            let flag = if slice::eq_bytes{ a = CFLAGS[i], b = "-O1" } { LEVELS[@as(usize, level)] } else { CFLAGS[i] }
+            let flag = if slice::eq_bytes{ a = CFLAGS[i], b = "-O1" } { LEVELS[level] } else { CFLAGS[i] }
             try! list::push{ list = &xs, item = flag }
             i = i + 1
         }

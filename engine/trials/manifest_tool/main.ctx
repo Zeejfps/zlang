@@ -415,5 +415,5 @@ fn check_manifests { mut io: Io, mut fs: Fs, mut recs: arena::Arena, set: data::
         }
     }
     io::print_fmt{ &io, text = @fmt("manifest_tool: check {}: {} cells, {} assets, {} placed models; {} content errors\n", path, map::len{ m = cells }, assets, placed, errors) }
-    return if errors > 0 { 1 } else { 0 }
+    return @as(i32, errors > 0)
 }

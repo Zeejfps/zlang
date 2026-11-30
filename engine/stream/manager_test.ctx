@@ -105,7 +105,7 @@ namespace stream_tests {
         _ = try declare_assets{ &m, file, count = 4, kind = 1, detail = 0, class = stream::Class::simulation }
         let id = stream::AssetId{ index = 3 }
         let b = try stream::require{ &m, &reader, id }
-        @require(&t, b.len == @as(usize, UNIT))
+        @require(&t, b.len == UNIT)
         @expect(&t, b[0] == @trunc(u8, (3 * 31) % 251))
         @expect(&t, b[1000] == @trunc(u8, (3 * 31 + 1000) % 251))
         @expect(&t, stream::get_stats{ m }.waits == 1)
@@ -195,7 +195,7 @@ namespace stream_tests {
         let file = try stream::open_file{ &reader, path }
         let mut tickets: [3]stream::Ticket
         for i in 0..3 {
-            tickets[i] = try stream::submit_read{ &reader, file, offset = @as(u64, i) * @as(u64, UNIT), into = bufs[i * @as(usize, UNIT)..(i + 1) * @as(usize, UNIT)], user = @as(u64, i) }
+            tickets[i] = try stream::submit_read{ &reader, file, offset = @as(u64, i) * @as(u64, UNIT), into = bufs[i * @as(usize, UNIT)..(i + 1) * @as(usize, UNIT)], user = i }
         }
         stream::cancel{ &reader, ticket = tickets[1] }
         let mut got: usize = 0
@@ -219,12 +219,12 @@ namespace stream_tests {
         let wf = try stream::open_file{ reader = &wr, path }
         let mut wt: [8]stream::Ticket
         for i in 0..8 {
-            wt[i] = try stream::submit_read{ reader = &wr, file = wf, offset = @as(u64, i) * @as(u64, UNIT), into = bufs[i * @as(usize, UNIT)..(i + 1) * @as(usize, UNIT)], user = @as(u64, i) }
+            wt[i] = try stream::submit_read{ reader = &wr, file = wf, offset = @as(u64, i) * @as(u64, UNIT), into = bufs[i * @as(usize, UNIT)..(i + 1) * @as(usize, UNIT)], user = i }
         }
         for i in 0..8 { if i % 2 == 1 { stream::cancel{ reader = &wr, ticket = wt[i] } } }
         for i in 0..8 {
             if i % 2 == 1 { continue }
-            @expect(&t, try stream::wait{ reader = &wr, ticket = wt[i] } == @as(usize, UNIT))
+            @expect(&t, try stream::wait{ reader = &wr, ticket = wt[i] } == UNIT)
             @expect(&t, bufs[i * @as(usize, UNIT) + 7] == @trunc(u8, (i * 31 + 7) % 251))
         }
         @expect(&t, stream::count_outstanding{ reader = &wr } == 0)

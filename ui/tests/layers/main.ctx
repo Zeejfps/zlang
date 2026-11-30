@@ -97,7 +97,7 @@ struct Shape { rect: ui::Rect, clip: u16 }
 fn find_shape { ui: ui::Ui, color: ui::Color } -> Shape {
     let at = find_fill{ ui, color }
     if at >= 0 {
-        match ui.draw.cmds[@as(usize, at)] {
+        match ui.draw.cmds[at] {
             rect{ rect, clip } => { return Shape{ rect, clip } }
             else => {}
         }

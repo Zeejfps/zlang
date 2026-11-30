@@ -168,7 +168,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
             return 1
         }
         let sm = png::bytes_per_pixel{ format = m.format }
-        for p in 0..pixels { inside[p] = @as(u32, m.data[p * sm]) > opts.mask_level }
+        for p in 0..pixels { inside[p] = m.data[p * sm] > opts.mask_level }
     }
     let mut sum: u64 = 0
     let mut largest: u32 = 0

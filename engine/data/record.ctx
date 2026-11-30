@@ -347,7 +347,7 @@ namespace data {
     }
 
     fn put_i32 { mut b: Builder, field: []u8, v: i32 } -> ! {
-        try put_value{ &b, field, value = Value::int{ v = @as(i64, v) } }
+        try put_value{ &b, field, value = Value::int{ v = v } }
     }
 
     // As an integer: a v above i64's largest panics, as get_u64 could never read it back.
@@ -378,8 +378,8 @@ namespace data {
 
     fn put_pos { mut b: Builder, field: []u8, v: world::Pos } -> ! {
         let items = try alloc::make(Value, arena::Arena){ realloc = arena::alloc, heap = b.heap, count = 5 }
-        items[0] = Value::int{ v = @as(i64, v.cx) }
-        items[1] = Value::int{ v = @as(i64, v.cy) }
+        items[0] = Value::int{ v = v.cx }
+        items[1] = Value::int{ v = v.cy }
         items[2] = make_f32_value{ x = v.x }
         items[3] = make_f32_value{ x = v.y }
         items[4] = make_f32_value{ x = v.z }
@@ -433,7 +433,7 @@ namespace data {
         let text = utf8::fmt_f32{ n = x, into = buf[..] }
         let v = utf8::parse_f64{ s = text } ifnull { return Value::float{ v = @as(f64, x) } }
         if @as(f32, v) == x { return Value::float{ v } }
-        return Value::float{ v = @as(f64, x) }
+        return Value::float{ v = x }
     }
 
     fn copy_bytes { heap: *mut arena::Arena, bytes: []u8 } -> ![]u8 {

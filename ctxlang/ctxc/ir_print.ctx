@@ -701,7 +701,7 @@ namespace ir_print {
                 head{ &o, e, a = "atomic" }
                 char{ &o, c = ' ' }
                 atomic_op{ &o, op }
-                spaced{ &o, n = @as(u32, order) }
+                spaced{ &o, n = order }
                 text{ &o, a = " [" }
                 let mut i = 0
                 while i < args.len {

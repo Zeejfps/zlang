@@ -94,7 +94,7 @@ namespace tasks {
 
     // The zoom the program asks of its host: a factor on the monitor's scale.
     fn get_zoom { app: App } -> f32 {
-        return ZOOMS[@as(usize, @clamp(app.zoom, 0, @as(i32, ZOOM_COUNT) - 1))]
+        return ZOOMS[@clamp(app.zoom, 0, @as(i32, ZOOM_COUNT) - 1)]
     }
 
     // ---- what the program does to its tasks
@@ -128,7 +128,7 @@ namespace tasks {
         for i in at..app.count - 1 { app.tasks[i] = app.tasks[i + 1] }
         app.count = app.count - 1
         let sel = app.selected
-        if sel > @as(i32, at) or (sel == @as(i32, at) and sel >= @as(i32, app.count)) { app.selected = sel - 1 }
+        if sel > at or (sel == at and sel >= app.count) { app.selected = sel - 1 }
         app.note = Note::deleted
     }
 
@@ -151,7 +151,7 @@ namespace tasks {
     // Moves task `at` one place up (`by` -1) or down (1), the selection with it.
     fn move_task { mut app: App, at: usize, by: i32 } {
         let to = @as(i64, at) + @as(i64, by)
-        if at >= app.count or to < 0 or to >= @as(i64, app.count) { return }
+        if at >= app.count or to < 0 or to >= app.count { return }
         let other = @as(usize, to)
         let kept = app.tasks[other]
         app.tasks[other] = app.tasks[at]
@@ -209,7 +209,7 @@ namespace tasks {
     }
 
     fn get_selected { app: App } -> ?usize {
-        if app.selected < 0 or app.selected >= @as(i32, app.count) { return null }
+        if app.selected < 0 or app.selected >= app.count { return null }
         return @as(usize, app.selected)
     }
 
@@ -440,8 +440,8 @@ namespace tasks {
         let list = ui::begin_list{ &ui, id = "tasks", count = @as(u32, app.shown_count), row_height = ROW_HEIGHT, opts = ui::Opts{ .. } }
         let mut menu_row = ui::NO_ID
         for i in list.first..list.last {
-            let at = @as(usize, app.shown[@as(usize, i)])
-            let row = ui::begin_list_row{ &ui, list, index = i, selected = app.selected == @as(i32, at) }
+            let at = @as(usize, app.shown[i])
+            let row = ui::begin_list_row{ &ui, list, index = i, selected = app.selected == at }
             if row.clicked { app.selected = @as(i32, at) }
             if row.activated { begin_rename{ &app, at } }
             if row.context {
@@ -505,7 +505,7 @@ namespace tasks {
         ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         ui::describe_text{ &ui, id = ui::NO_ID, role = ui::Role::label, label = "status", value = 0.0, flags = 0, text = note }
         if app.zoom != ZOOM_NORMAL {
-            ui::write_fmt{ &ui, text = @fmt("Zoom {}", ZOOM_NAMES[@as(usize, app.zoom)]) }
+            ui::write_fmt{ &ui, text = @fmt("Zoom {}", ZOOM_NAMES[app.zoom]) }
             let zoom = ui::take_text{ &ui }
             ui::add_text{ &ui, text = zoom, style, box = ui::Box{ .. } }
         }
@@ -546,7 +546,7 @@ namespace tasks {
     }
 
     fn show_rename_dialog { mut ui: ui::Ui, mut app: App } {
-        if app.rename and (app.editing < 0 or app.editing >= @as(i32, app.count)) { app.rename = false }
+        if app.rename and (app.editing < 0 or app.editing >= app.count) { app.rename = false }
         let d = ui::begin_dialog{ &ui, title = "Rename task", open = &app.rename, opts = ui::Opts{ box = get_dialog_box{ width = 440.0 }, .. } }
         if d.open {
             let mut edit = ui::TextBuf{ bytes = app.edit[..], len = app.edit_len }
@@ -557,7 +557,7 @@ namespace tasks {
             if ui::add_button{ &ui, label = "Cancel", opts = ui::Opts{ .. } } { app.rename = false }
             let save = ui::add_button{ &ui, label = "Save", opts = ui::Opts{ enabled = not empty, .. } }
             ui::end{ &ui, scope = buttons }
-            if (save or entered) and not empty and app.editing >= 0 and app.editing < @as(i32, app.count) {
+            if (save or entered) and not empty and app.editing >= 0 and app.editing < app.count {
                 let at = @as(usize, app.editing)
                 let text = trim_text{ text = app.edit[..app.edit_len] }
                 let n = fit_text{ text, room = TITLE_ROOM }

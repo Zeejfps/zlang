@@ -49,8 +49,8 @@ fn put_u16 { mut raw: ui_sdl::RawEvent, at: usize, v: u16 } {
 // SDL_KeyboardEvent: state at 12, repeat at 13, keysym at 16 (scancode 16, sym 20, mod 24).
 fn make_key_raw { down: bool, repeat: bool, sym: u32, mods: u16 } -> ui_sdl::RawEvent {
     let mut raw = make_raw{ kind = if down { ui_sdl::KEYDOWN } else { ui_sdl::KEYUP } }
-    raw.padding[12] = if down { 1 } else { 0 }
-    raw.padding[13] = if repeat { 1 } else { 0 }
+    raw.padding[12] = @as(_, down)
+    raw.padding[13] = @as(_, repeat)
     put_u32{ &raw, at = 20, v = sym }
     put_u16{ &raw, at = 24, v = mods }
     return raw

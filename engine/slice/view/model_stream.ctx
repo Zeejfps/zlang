@@ -137,7 +137,7 @@ namespace view {
             for k in 0..@as(usize, info.level_count) {
                 let l = info.levels[k]
                 let id = try stream::declare{ &ms.m, key = stream::AssetKey{ kind = MODEL_KIND, detail = @as(u8, k), id = @as(u64, info.mesh_def) },
-                    source = stream::Source{ file, offset = @as(u64, l.offset), length = l.bytes }, class = stream::Class::render }
+                    source = stream::Source{ file, offset = l.offset, length = l.bytes }, class = stream::Class::render }
                 u.assets[k] = id
                 try map::put{ m = &ms.refs, key = id.index, value = @as(u32, i) * 4 + @as(u32, k) }
             }
@@ -176,7 +176,7 @@ namespace view {
         let mut level: u8 = 0
         for k in 1..@as(usize, u.info.level_count) {
             let err = LOD_ERRORS[k - 1] * u.extent
-            let limit = MODEL_ERROR_PX * (if previous is some{ value = p } { if @as(usize, p) >= k { 1.0 / MODEL_HYSTERESIS } else { MODEL_HYSTERESIS } } else { 1.0 })
+            let limit = MODEL_ERROR_PX * (if previous is some{ value = p } { if p >= k { 1.0 / MODEL_HYSTERESIS } else { MODEL_HYSTERESIS } } else { 1.0 })
             if err * px_per_m / @max(distance, 0.1) <= limit { level = @as(u8, k) }
         }
         return level
@@ -280,7 +280,7 @@ namespace view {
             if any_user and u.slots[0] < 0 { ms.stats.holes_now = ms.stats.holes_now + 1 }
             let dm = list::at{ list = assets.meshes, i = @as(usize, u.info.def_at) }
             dm.lit = if u.slots[0] >= 0 { u.meshes[u.slots[0]] } else { null }
-            for k in 1..4 { dm.lods[k - 1] = if k < @as(usize, u.info.level_count) and u.slots[k] >= 0 { u.meshes[u.slots[k]] } else { null } }
+            for k in 1..4 { dm.lods[k - 1] = if k < u.info.level_count and u.slots[k] >= 0 { u.meshes[u.slots[k]] } else { null } }
         }
         ms.stats.frames = ms.stats.frames + 1
         if ms.stats.holes_now > 0 {
@@ -359,7 +359,7 @@ namespace view {
                         }
                     }
                     u.meshes[level] = null
-                    for k in 0..4 { if u.slots[k] == @as(i32, level) { u.slots[k] = -1 } }
+                    for k in 0..4 { if u.slots[k] == level { u.slots[k] = -1 } }
                 }
                 over_budget => { ms.stats.over_budget = ms.stats.over_budget + 1 }
                 failed => { ms.stats.failed = ms.stats.failed + 1 }
@@ -389,7 +389,7 @@ namespace view {
             if c.cx != cx or c.cy != cy { continue }
             for k in all[@as(usize, c.first)..@as(usize, c.first + c.count)] {
                 let u = ms.units[k]
-                let dm = list::items{ list = assets.meshes }[@as(usize, u.info.def_at)]
+                let dm = list::items{ list = assets.meshes }[u.info.def_at]
                 let m = pick_lod_mesh{ dm, lod } ifnull { continue }
                 key = key ^ ((@as(u64, m.index) << 32 | @as(u64, m.generation)) *% 0x9E3779B97F4A7C15 +% @as(u64, k))
             }

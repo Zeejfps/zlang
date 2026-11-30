@@ -357,9 +357,9 @@ namespace ui_sdl {
         if keycode == key::SPACE { return ui::Key::space }
         if keycode == key::APPLICATION { return ui::Key::menu }
         if keycode == key::INSERT { return ui::Key::insert }
-        if keycode >= key::LETTER_A and keycode < key::LETTER_A + 26 { return LETTER_KEYS[@as(usize, keycode - key::LETTER_A)] }
-        if keycode >= key::DIGIT_0 and keycode < key::DIGIT_0 + 10 { return DIGIT_KEYS[@as(usize, keycode - key::DIGIT_0)] }
-        if keycode >= key::F1 and keycode <= key::F12 { return F_KEYS[@as(usize, keycode - key::F1)] }
+        if keycode >= key::LETTER_A and keycode < key::LETTER_A + 26 { return LETTER_KEYS[keycode - key::LETTER_A] }
+        if keycode >= key::DIGIT_0 and keycode < key::DIGIT_0 + 10 { return DIGIT_KEYS[keycode - key::DIGIT_0] }
+        if keycode >= key::F1 and keycode <= key::F12 { return F_KEYS[keycode - key::F1] }
         if keycode == key::MINUS or keycode == key::KP_MINUS { return ui::Key::minus }
         if keycode == key::EQUALS { return ui::Key::equals }
         if keycode == key::PLUS or keycode == key::KP_PLUS { return ui::Key::plus }

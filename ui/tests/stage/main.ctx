@@ -30,7 +30,7 @@ fn fake_shape { mut state: ui::Opaque, handle: u32, pixels: u32, text: []u8, out
     fake.shapes = fake.shapes + 1
     let mut n: usize = 0
     while n < text.len and n < out.len {
-        out[n] = ui::Shaped{ glyph = @as(u32, text[n]), face = handle * 1000 + pixels, x_advance = @as(f32, pixels) * 0.5, cluster = @as(u32, n), .. }
+        out[n] = ui::Shaped{ glyph = text[n], face = handle * 1000 + pixels, x_advance = @as(f32, pixels) * 0.5, cluster = @as(u32, n), .. }
         n = n + 1
     }
     return n
@@ -50,13 +50,13 @@ fn fake_raster { mut state: ui::Opaque, face: u32, glyph: u32, mut out: ui::Glyp
     }
     let w = 3 + glyph % 5 + face * 0
     let h = 6 + glyph % 4
-    if @as(usize, w * h) > out.pixels.len { return false }
+    if w * h > out.pixels.len { return false }
     let mut y: u32 = 0
     while y < h {
         let mut x: u32 = 0
         while x < w {
             let edge = x == 0 or y == 0 or x == w - 1 or y == h - 1
-            out.pixels[@as(usize, y * w + x)] = if edge or x == y { 255 } else { 96 }
+            out.pixels[y * w + x] = if edge or x == y { 255 } else { 96 }
             x = x + 1
         }
         y = y + 1
@@ -584,7 +584,7 @@ fn sum_texels { staged: *ui_stage::Staged, x: u32, y: u32, w: u32, h: u32 } -> u
     while r < h {
         let mut c: u32 = 0
         while c < w {
-            sum = sum + staged.atlas.pixels[@as(usize, (y + r) * staged.atlas.width + x + c)]
+            sum = sum + staged.atlas.pixels[(y + r) * staged.atlas.width + x + c]
             c = c + 1
         }
         r = r + 1
@@ -826,10 +826,10 @@ fn build_random_list { mut list: ui::DrawList, mut rng: Rng, count: u32, expect:
         let y = @as(i32, next_random{ &rng, below = 280 })
         let w = @as(i32, 2 + next_random{ &rng, below = 50 })
         let h = @as(i32, 2 + next_random{ &rng, below = 50 })
-        let clip = clips[@as(usize, next_random{ &rng, below = 4 })]
+        let clip = clips[next_random{ &rng, below = 4 }]
         let color = make_id_color{ id }
         let pick = next_random{ &rng, below = 100 }
-        expect[@as(usize, id)] = 1
+        expect[id] = 1
         if pick < 35 {
             ui::draw::add_rect{ &list, rect = make_rect{ x, y, w, h }, style = ui::RectStyle{ fill = color, radius = ui::round{ radius = 2.0 }, .. }, clip }
         } else if pick < 65 {
@@ -840,7 +840,7 @@ fn build_random_list { mut list: ui::DrawList, mut rng: Rng, count: u32, expect:
             ui::draw::add_image{ &list, rect = make_rect{ x, y, w, h }, region = ui::Region{ image = ui::Image{ id = image, width = 64, height = 64 }, .. },
                 tint = color, quarter, angle, radius = ui::Corners{ .. }, blend, clip }
         } else if pick < 82 {
-            let text = texts[@as(usize, next_random{ &rng, below = 4 })]
+            let text = texts[next_random{ &rng, below = 4 }]
             let large = next_random{ &rng, below = 2 } == 1
             if next_random{ &rng, below = 3 } == 0 {
                 // Font 1: every glyph an image instance on texture 2.
@@ -848,7 +848,7 @@ fn build_random_list { mut list: ui::DrawList, mut rng: Rng, count: u32, expect:
             } else {
                 ui::draw::add_text{ &list, font = ui::Font{ index = 0 }, size = if large { 32 } else { 16 }, x, y, text, color, clip }
             }
-            expect[@as(usize, id)] = @as(u32, text.len)
+            expect[id] = @as(u32, text.len)
         } else if pick < 98 {
             let cap = if next_random{ &rng, below = 2 } == 0 { ui::Cap::round } else { ui::Cap::square }
             let lx = @as(f32, x) + 0.5 * @as(f32, next_random{ &rng, below = 2 })
@@ -856,7 +856,7 @@ fn build_random_list { mut list: ui::DrawList, mut rng: Rng, count: u32, expect:
             ui::draw::add_line{ &list, x0 = lx, y0 = ly, x1 = lx + @as(f32, w) - 10.0, y1 = ly + @as(f32, h) - 10.0, width = 1.0 + 0.5 * @as(f32, next_random{ &rng, below = 8 }), color, cap, clip }
         } else {
             ui::draw::add_host{ &list, slot = id, rect = make_rect{ x, y, w, h } }
-            expect[@as(usize, id)] = 0
+            expect[id] = 0
         }
         id = id + 1
     }
@@ -906,7 +906,7 @@ fn make_seen { staged: *ui_stage::Staged, kind: ui_stage::Kind, image: u32, blen
             s.max_y = s.max_y + 1.0
         }
     }
-    let k = staged.clips[@as(usize, clip)]
+    let k = staged.clips[clip]
     s.min_x = ui::pick_max_f32{ a = s.min_x, b = k.left }
     s.min_y = ui::pick_max_f32{ a = s.min_y, b = k.bottom }
     s.max_x = ui::pick_min_f32{ a = s.max_x, b = k.right }
@@ -921,12 +921,12 @@ fn list_drawn { staged: *ui_stage::Staged, seen: []mut Seen, mut count: usize } 
     let mut next_draw: u32 = 0
     let mut used: [4]u32
     let mut p: usize = 0
-    while p < @as(usize, staged.pass_count) {
+    while p < staged.pass_count {
         let pass = staged.passes[p]
         if pass.first != next_draw { return false }
         let mut d = pass.first
         while d < pass.first + pass.count {
-            let draw = staged.draws[@as(usize, d)]
+            let draw = staged.draws[d]
             let k = @as(usize, @as(u8, draw.kind))
             if draw.first != used[k] { return false }
             let mut i = draw.first
@@ -1015,7 +1015,7 @@ fn draws_overlapping_instances_in_paint_order { mut t: Test, mut io: Io, mut mem
         let mut i: usize = 0
         while i < count {
             let id = seen[i].id
-            if id < shapes { found[@as(usize, id)] = found[@as(usize, id)] + 1 } else { ok_count = false }
+            if id < shapes { found[id] = found[id] + 1 } else { ok_count = false }
             let mut j = i + 1
             while j < count {
                 if is_overlapping{ a = seen[i], b = seen[j] } {
@@ -1027,7 +1027,7 @@ fn draws_overlapping_instances_in_paint_order { mut t: Test, mut io: Io, mut mem
             i = i + 1
         }
         i = 0
-        while i < @as(usize, shapes) {
+        while i < shapes {
             if found[i] != expect[i] { ok_count = false }
             i = i + 1
         }

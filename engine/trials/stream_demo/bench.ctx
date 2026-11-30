@@ -83,7 +83,7 @@ namespace bench {
         let done = try alloc::make(stream::Completion, heap::Heap){ realloc = heap::alloc, heap, count = 64 }
         let t0 = now{ &clock }
         for i in 0..64 {
-            _ = try stream::submit_read{ &reader, file, offset = @as(u64, i * MIB), into = out[i * MIB..(i + 1) * MIB], user = @as(u64, i) }
+            _ = try stream::submit_read{ &reader, file, offset = i * MIB, into = out[i * MIB..(i + 1) * MIB], user = i }
         }
         let t1 = now{ &clock }
         let mut got: usize = 0
@@ -100,7 +100,7 @@ namespace bench {
         for i in 0..32 {
             let at = (i * 1993 * 1024) % (60 * MIB)
             let s0 = now{ &clock }
-            _ = try stream::submit_read{ &reader, file, offset = @as(u64, at), into = out[0..262144], user = 0 }
+            _ = try stream::submit_read{ &reader, file, offset = at, into = out[0..262144], user = 0 }
             while stream::poll{ &reader, into = done[0..1] } == 0 { thread::yield_now{ &threads } }
             let l = (now{ &clock } - s0) / 1000
             lat_total = lat_total + l
@@ -128,7 +128,7 @@ namespace bench {
         for &b in out { b = 0 }
         let t0 = now{ &clock }
         for i in 0..64 {
-            _ = api.build_read{ ring, file = HandleRef{ kind = 0, handle = f }, buffer = BufferRef{ kind = 0, address = out.ptr + i * MIB }, count = @as(u32, MIB), offset = @as(u64, i * MIB), user = @as(u64, i), flags = 0 }
+            _ = api.build_read{ ring, file = HandleRef{ kind = 0, handle = f }, buffer = BufferRef{ kind = 0, address = out.ptr + i * MIB }, count = @as(u32, MIB), offset = i * MIB, user = i, flags = 0 }
         }
         _ = api.submit{ ring, wait = 0, ms = 0, submitted = null }
         let t1 = now{ &clock }
@@ -150,7 +150,7 @@ namespace bench {
         for i in 0..32 {
             let at = (i * 1993 * 1024) % (60 * MIB)
             let s0 = now{ &clock }
-            _ = api.build_read{ ring, file = HandleRef{ kind = 0, handle = g }, buffer = BufferRef{ kind = 0, address = out.ptr }, count = 262144, offset = @as(u64, at), user = 0, flags = 0 }
+            _ = api.build_read{ ring, file = HandleRef{ kind = 0, handle = g }, buffer = BufferRef{ kind = 0, address = out.ptr }, count = 262144, offset = at, user = 0, flags = 0 }
             _ = api.submit{ ring, wait = 0, ms = 0, submitted = null }
             while true {
                 let mut cqe: Cqe
@@ -182,7 +182,7 @@ namespace bench {
         let count: u32 = 5000
         let mut m = stream::new_manager{ heap, config = stream::ManagerConfig{ budget = 64 << 20, .. } }
         for i in 0..count {
-            _ = try stream::declare{ &m, key = stream::AssetKey{ kind = 1, detail = 0, id = @as(u64, i) },
+            _ = try stream::declare{ &m, key = stream::AssetKey{ kind = 1, detail = 0, id = i },
                 source = stream::Source{ file, offset = @as(u64, i) * @as(u64, size), length = size }, class = stream::Class::render }
         }
         for i in 0..300 { stream::acquire{ &m, id = stream::AssetId{ index = i } } }
@@ -216,7 +216,7 @@ namespace bench {
         // Churn.
         let mut c = stream::new_manager{ heap, config = stream::ManagerConfig{ budget = 2 << 20, .. } }
         for i in 0..count {
-            _ = try stream::declare{ m = &c, key = stream::AssetKey{ kind = 1, detail = 0, id = @as(u64, i) },
+            _ = try stream::declare{ m = &c, key = stream::AssetKey{ kind = 1, detail = 0, id = i },
                 source = stream::Source{ file, offset = @as(u64, i) * @as(u64, size), length = size }, class = stream::Class::render }
         }
         for i in 0..100 { stream::acquire{ m = &c, id = stream::AssetId{ index = i } } }

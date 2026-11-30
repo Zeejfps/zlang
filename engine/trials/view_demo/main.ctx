@@ -102,7 +102,7 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gp
     for cy in -1..1 {
         for cx in -1..1 {
             try terrain::hold_tiles{ &land, cx, cy }
-            land.view_cells[@as(usize, (cy + 1) * 2 + cx + 1)] = terrain::CellKey{ cx, cy }
+            land.view_cells[(cy + 1) * 2 + cx + 1] = terrain::CellKey{ cx, cy }
             let got = try terrain::expand_cell_now{ &land, &heap, cx, cy }
             for p in got { try list::push{ list = &placed, item = p } }
             _ = alloc::resize(terrain::Placement, heap::Heap){ realloc = heap::alloc, &heap, mem = got, count = 0 }

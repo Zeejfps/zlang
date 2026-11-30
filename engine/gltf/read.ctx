@@ -82,7 +82,7 @@ namespace gltf {
     fn split_glb { bytes: []u8 } -> !Chunks {
         if bytes.len < 20 or read_u32{ b = bytes, at = 0 } != GLB_MAGIC { return not_glb{ why = "no 'glTF' magic" } }
         if read_u32{ b = bytes, at = 4 } != 2 { return not_glb{ why = "a container version other than 2" } }
-        if @as(usize, read_u32{ b = bytes, at = 8 }) != bytes.len { return not_glb{ why = "the header's length is not the file's" } }
+        if read_u32{ b = bytes, at = 8 } != bytes.len { return not_glb{ why = "the header's length is not the file's" } }
         let json_len = @as(usize, read_u32{ b = bytes, at = 12 })
         if read_u32{ b = bytes, at = 16 } != CHUNK_JSON { return not_glb{ why = "the first chunk is not JSON" } }
         if json_len > bytes.len - 20 { return not_glb{ why = "the JSON chunk is cut short" } }
@@ -138,7 +138,7 @@ namespace gltf {
     // A fixed-length array of numbers into `out`; false if absent.
     fn get_numbers { doc: json::Doc, object: u32, key: []u8, list: []u8, index: u32, out: []mut f32 } -> !bool {
         let v = json::member{ doc, object, key } ifnull { return false }
-        if doc.nodes[v].kind != json::Kind::array or doc.nodes[v].count != @as(u32, out.len) {
+        if doc.nodes[v].kind != json::Kind::array or doc.nodes[v].count != out.len {
             return malformed{ list, index, key, why = "not an array of the right length" }
         }
         let mut e = json::first{ at = v }
@@ -277,7 +277,7 @@ namespace gltf {
         for b at i in buffers {
             if i > 0 or json::member{ doc, object = b, key = "uri" } != null { return external_buffer{ buffer = @as(u32, i) } }
             let len = try require_index{ doc, object = b, key = "byteLength", list = "buffers", index = 0 }
-            if @as(usize, len) > chunks.bin.len { return malformed{ list = "buffers", index = 0, key = "byteLength", why = "longer than the BIN chunk" } }
+            if len > chunks.bin.len { return malformed{ list = "buffers", index = 0, key = "byteLength", why = "longer than the BIN chunk" } }
             bin = chunks.bin[..@as(usize, len)]
         }
 
@@ -330,7 +330,7 @@ namespace gltf {
             if basisu != null { source = try require_index{ doc, object = basisu, key = "source", list = "textures", index } }
         }
         let image = source ifnull { return malformed{ list = "textures", index, key = "source", why = "missing" } }
-        if image >= @as(u32, r.images.len) { return malformed{ list = "textures", index, key = "source", why = "no such image" } }
+        if image >= r.images.len { return malformed{ list = "textures", index, key = "source", why = "no such image" } }
         let img = r.images[image]
         try check_extensions{ doc, object = img, allowed = [], list = "images", index = image }
         if json::member{ doc, object = img, key = "bufferView" } != null { return embedded_image{ image } }
@@ -353,7 +353,7 @@ namespace gltf {
         out.sampler = Sampler{ mag = Filter::linear, min = Filter::linear, mip = MipFilter::linear, wrap_u = Wrap::repeat, wrap_v = Wrap::repeat }
         let sampler = try get_index{ doc, object, key = "sampler", list = "textures", index }
         if sampler != null {
-            if sampler >= @as(u32, r.samplers.len) { return malformed{ list = "textures", index, key = "sampler", why = "no such sampler" } }
+            if sampler >= r.samplers.len { return malformed{ list = "textures", index, key = "sampler", why = "no such sampler" } }
             out.sampler = try read_sampler{ doc, object = r.samplers[sampler], index = sampler }
         }
     }
@@ -439,7 +439,7 @@ namespace gltf {
             try check_extensions{ doc, object = info, allowed = [], list = "materials", index }
         }
         let texture = try require_index{ doc, object = info, key = "index", list = "materials", index }
-        if texture >= @as(u32, r.textures.len) { return malformed{ list = "materials", index, key, why = "no such texture" } }
+        if texture >= r.textures.len { return malformed{ list = "materials", index, key, why = "no such texture" } }
         let set = try get_index{ doc, object = info, key = "texCoord", list = "materials", index } ifnull { 0 }
         if set != 0 { return outside_subset{ list = "materials", index, what = "a texture on TEXCOORD_1 and up (the subset has TEXCOORD_0 alone)" } }
         let scale = if scale_key.len > 0 { try get_number{ doc, object = info, key = scale_key, list = "materials", index, default = 1.0 } } else { 1.0 }
@@ -626,7 +626,7 @@ namespace gltf {
             p.skin = skin
             let mesh = try get_index{ doc, object, key = "mesh", list = "nodes", index }
             if mesh != null {
-                if mesh >= @as(u32, r.meshes.len) { return malformed{ list = "nodes", index, key = "mesh", why = "no such mesh" } }
+                if mesh >= r.meshes.len { return malformed{ list = "nodes", index, key = "mesh", why = "no such mesh" } }
             }
             p.mesh = mesh
             let ext = try get_object{ doc, object, key = "extensions", list = "nodes", index }
@@ -634,7 +634,7 @@ namespace gltf {
                 let lp = try get_object{ doc, object = ext, key = LIGHTS, list = "nodes", index }
                 if lp != null {
                     let light = try require_index{ doc, object = lp, key = "light", list = "nodes", index }
-                    if light >= @as(u32, r.lights.len) { return malformed{ list = "nodes", index, key = "light", why = "no such light" } }
+                    if light >= r.lights.len { return malformed{ list = "nodes", index, key = "light", why = "no such light" } }
                     p.light = light
                 }
             }

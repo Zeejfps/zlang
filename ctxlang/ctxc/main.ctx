@@ -534,7 +534,7 @@ fn first_api { mut io: Io, mut fs: Fs, mut heap: arena::Arena, c: check::Checker
     let ms = list::items{ list = moves }
     for f at i in c.files {
         let mut cut = false
-        for m in ms { if m.file == @as(u32, i) { cut = true } }
+        for m in ms { if m.file == i { cut = true } }
         if not cut { continue }
         let mut kept = list::new(u8){ realloc = arena::alloc, &heap }
         let mut at: usize = 0
@@ -542,7 +542,7 @@ fn first_api { mut io: Io, mut fs: Fs, mut heap: arena::Arena, c: check::Checker
             let mut next = f.text.len
             let mut skip_to = at
             for m in ms {
-                if m.file == @as(u32, i) and @as(usize, m.start) >= at and @as(usize, m.start) < next {
+                if m.file == i and m.start >= at and m.start < next {
                     next = @as(usize, m.start)
                     skip_to = @as(usize, m.end)
                 }
@@ -876,7 +876,7 @@ fn recovery { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, args: Args }
     let mods = modules::find{ &io, &fs, heap = &names, diags = &diags, files = list::items{ list = files }, own = own_start, places = slice::empty([]u8){}, os } ifnull { return 1 }
     let program = recover::Program{ files = list::items{ list = files }, modules = mods, std_files = std_count, at, stack = drive::host_stack{ &proc } / 2, every = @as(u32, every) }
     let failures = recover::run{ &io, &heap, path, text = read[src], from = @as(usize, from), to = @as(usize, to), verbose, program }
-    return if failures > 0 { 1 } else { 0 }
+    return @as(_, failures > 0)
 }
 
 // No index: a file not found among a program's.

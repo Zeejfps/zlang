@@ -952,7 +952,7 @@ namespace app {
     // Actors per level, moving bodies, and the sums since `levels mark`.
     fn print_levels { mut io: Io, world: game::World, sync: Sync } {
         let mut per: [4]u64 = [0; 4]
-        for l in data::view_rows{ table = world.now.levels } { per[@as(usize, game::rank_level{ level = l.level })] = per[@as(usize, game::rank_level{ level = l.level })] + 1 }
+        for l in data::view_rows{ table = world.now.levels } { per[game::rank_level{ level = l.level }] = per[game::rank_level{ level = l.level }] + 1 }
         let s = sync.levels
         let k = @as(f64, @max(s.ticks, 1))
         io::print_fmt{ &io, text = @fmt("tick {}: levels: full {} coarse {} data_high {} data_low {}; moving bodies {} ({} want one); {} ticks: tick {:.4} ms, pick {:.2} us (most {:.2}), actors {:.2} us, physics {:.4} ms, react {:.2} us; {} promoted walkers, worst feet {:.4} m off the ground ({} {}); {} level changes\n",

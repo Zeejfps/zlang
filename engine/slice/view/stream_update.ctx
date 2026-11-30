@@ -218,7 +218,7 @@ namespace view {
             for node in vs.drawn[..@min(@as(usize, vs.selection.drawn), vs.drawn.len)] { want_node[render::find_node_index{ tree = vs.tree, node }] = true }
             for i in 0..vs.nodes.len {
                 let n = vs.nodes[i]
-                let level0_cell = if n.node.level == 0 { want_cell[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))] } else { false }
+                let level0_cell = if n.node.level == 0 { want_cell[@as(i32, n.node.y) * vs.side + @as(i32, n.node.x)] } else { false }
                 vs.node_wanted[i] = want_node[i]
                 hold_asset{ &vs, id = n.heights, want = want_node[i] or level0_cell }
                 hold_asset{ &vs, id = n.far, want = want_node[i] }
@@ -251,7 +251,7 @@ namespace view {
         }
         for i in 0..vs.nodes.len {
             let n = vs.nodes[i]
-            let level0_cell = if n.node.level == 0 { want_cell[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))] } else { false }
+            let level0_cell = if n.node.level == 0 { want_cell[@as(i32, n.node.y) * vs.side + @as(i32, n.node.x)] } else { false }
             vs.node_wanted[i] = want_node[i] or level0_cell
             hold_asset{ &vs, id = n.heights, want = want_node[i] or level0_cell }
             hold_asset{ &vs, id = n.far, want = want_node[i] }
@@ -316,7 +316,7 @@ namespace view {
         if n.mesh is some{ value = m } { bytes = bytes + render::find_mesh_bytes{ r, id = m } }
         let keep = n.node.level == 0
         if keep {
-            let c = vs.cells[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))]
+            let c = vs.cells[@as(i32, n.node.y) * vs.side + @as(i32, n.node.x)]
             if c.near_mesh is some{ value = m } { bytes = bytes + render::find_mesh_bytes{ r, id = m } }
             if c.near_texture is some{ value = t } { bytes = bytes + render::find_texture_bytes{ r, id = t } }
             if c.near_mesh != null { vs.stats.near_bytes_most = @max(vs.stats.near_bytes_most, bytes) }
@@ -339,7 +339,7 @@ namespace view {
             if node > NODE_BUILT_COST { vs.stats.cost_overruns = vs.stats.cost_overruns + 1 }
         }
         if n.node.level != 0 { return }
-        let c = vs.cells[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))]
+        let c = vs.cells[@as(i32, n.node.y) * vs.side + @as(i32, n.node.x)]
         let mut near: u64 = 0
         if c.near_mesh is some{ value = m } { near = near + render::find_mesh_bytes{ r, id = m } }
         if c.near_texture is some{ value = t } { near = near + render::find_texture_bytes{ r, id = t } }
@@ -663,7 +663,7 @@ namespace view {
     fn account_view_nodes { mut vs: ViewStream, r: render::Renderer } {
         for i in 0..vs.nodes.len {
             let n = vs.nodes[i]
-            if n.mesh != null or (n.node.level == 0 and vs.cells[@as(usize, @as(i32, n.node.y) * vs.side + @as(i32, n.node.x))].near_mesh != null) {
+            if n.mesh != null or (n.node.level == 0 and vs.cells[@as(i32, n.node.y) * vs.side + @as(i32, n.node.x)].near_mesh != null) {
                 account_node_heights{ &vs, r, ni = @as(u32, i) }
             }
         }

@@ -149,7 +149,7 @@ namespace game {
         // Fill: starts[k] counts up as cell k fills, then is set back from its neighbour.
         for e in items {
             let k = find_grid_cell{ grid = g.*, cx = e.pos.cx, cy = e.pos.cy }
-            out[@as(usize, starts[k])] = e
+            out[starts[k]] = e
             starts[k] = starts[k] + 1
         }
         let mut k = cells
@@ -167,7 +167,7 @@ namespace game {
     // The actor's Level row through its grid entry (the row the grid saw, if the ID still has it).
     fn find_entry_level { world: World, e: GridEntry } -> ?*mut Level {
         let ids = data::view_ids{ table = world.now.levels }
-        if @as(usize, e.row) < ids.len and ids[@as(usize, e.row)] == e.id { return &data::view_rows{ table = world.now.levels }[@as(usize, e.row)] }
+        if e.row < ids.len and ids[e.row] == e.id { return &data::view_rows{ table = world.now.levels }[e.row] }
         return data::find_row{ table = world.now.levels, id = e.id }
     }
 

@@ -227,7 +227,7 @@ namespace ui_fonts {
         if data.len == 0 or data.len > 2147483647 { return bad_font{ code = -1 } }
         let slot = try find_free_face{ lib }
         let blob = hb_blob_create{ &lib.fonts, data = data.ptr, length = @as(u32, data.len), mode = MEMORY_MODE_DUPLICATE, user_data = null, destroy = null }
-        if hb_blob_get_length{ &lib.fonts, blob } != @as(u32, data.len) {
+        if hb_blob_get_length{ &lib.fonts, blob } != data.len {
             hb_blob_destroy{ &lib.fonts, blob }
             return alloc::out_of_memory
         }
@@ -386,35 +386,35 @@ namespace ui_fonts {
         let set = FT_Set_Pixel_Sizes{ &lib.fonts, face = f, pixel_width = 0, pixel_height = CHECK_PIXELS }
         if set != 0 { return bad_font{ code = set } }
         let m = get_size_metrics{ size, layout }
-        if @as(u32, m.y_ppem) != CHECK_PIXELS { return bad_layout{ field = "FT_Size_Metrics.y_ppem", got = @as(i64, m.y_ppem), want = @as(i64, CHECK_PIXELS) } }
+        if m.y_ppem != CHECK_PIXELS { return bad_layout{ field = "FT_Size_Metrics.y_ppem", got = m.y_ppem, want = CHECK_PIXELS } }
         let px = @as(f32, CHECK_PIXELS)
-        if not (m.ascender > 0.0 and m.ascender < px * 4.0) { return bad_layout{ field = "FT_Size_Metrics.ascender", got = @as(i64, m.ascender), want = @as(i64, CHECK_PIXELS) } }
+        if not (m.ascender > 0.0 and m.ascender < px * 4.0) { return bad_layout{ field = "FT_Size_Metrics.ascender", got = @as(i64, m.ascender), want = CHECK_PIXELS } }
         if not (m.descender <= 0.0 and m.descender > -px * 4.0) { return bad_layout{ field = "FT_Size_Metrics.descender", got = @as(i64, m.descender), want = 0 } }
-        if not (m.height > 0.0 and m.height < px * 4.0) { return bad_layout{ field = "FT_Size_Metrics.height", got = @as(i64, m.height), want = @as(i64, CHECK_PIXELS) } }
+        if not (m.height > 0.0 and m.height < px * 4.0) { return bad_layout{ field = "FT_Size_Metrics.height", got = @as(i64, m.height), want = CHECK_PIXELS } }
         // The face's design metrics, scaled to the size, are what FreeType rounded to the size's
         // own: within a pixel of them.
         let design = get_design_metrics{ face = f, layout }
         let k = px / @as(f32, upem)
-        if not is_near{ a = @as(f32, design.ascender) * k, b = m.ascender } { return bad_layout{ field = "FT_FaceRec.ascender", got = @as(i64, design.ascender), want = @as(i64, m.ascender) } }
-        if not is_near{ a = @as(f32, design.descender) * k, b = m.descender } { return bad_layout{ field = "FT_FaceRec.descender", got = @as(i64, design.descender), want = @as(i64, m.descender) } }
-        if not is_near{ a = @as(f32, design.height) * k, b = m.height } { return bad_layout{ field = "FT_FaceRec.height", got = @as(i64, design.height), want = @as(i64, m.height) } }
+        if not is_near{ a = @as(f32, design.ascender) * k, b = m.ascender } { return bad_layout{ field = "FT_FaceRec.ascender", got = design.ascender, want = @as(i64, m.ascender) } }
+        if not is_near{ a = @as(f32, design.descender) * k, b = m.descender } { return bad_layout{ field = "FT_FaceRec.descender", got = design.descender, want = @as(i64, m.descender) } }
+        if not is_near{ a = @as(f32, design.height) * k, b = m.height } { return bad_layout{ field = "FT_FaceRec.height", got = design.height, want = @as(i64, m.height) } }
 
         let glyph = pick_check_glyph{ &lib, face = f, count = @as(u32, glyphs) }
         let loaded = FT_Load_Glyph{ &lib.fonts, face = f, glyph_index = glyph, load_flags = LOAD_FLAGS }
         if loaded != 0 { return bad_font{ code = loaded } }
         let slot = read_slot{ face = f, layout }
         let address = @as(i64, @addr(f))
-        if @as(i64, slot.face) != address { return bad_layout{ field = "FT_GlyphSlotRec.face", got = @as(i64, slot.face), want = address } }
-        if slot.glyph != glyph { return bad_layout{ field = "FT_GlyphSlotRec.glyph_index", got = @as(i64, slot.glyph), want = @as(i64, glyph) } }
+        if slot.face != address { return bad_layout{ field = "FT_GlyphSlotRec.face", got = @as(i64, slot.face), want = address } }
+        if slot.glyph != glyph { return bad_layout{ field = "FT_GlyphSlotRec.glyph_index", got = slot.glyph, want = glyph } }
         if slot.width > 0 and slot.rows > 0 {
             if slot.pixel_mode != PIXEL_MODE_GRAY or slot.num_grays != 256 {
-                return bad_layout{ field = "FT_Bitmap.pixel_mode", got = @as(i64, slot.pixel_mode), want = @as(i64, PIXEL_MODE_GRAY) }
+                return bad_layout{ field = "FT_Bitmap.pixel_mode", got = slot.pixel_mode, want = PIXEL_MODE_GRAY }
             }
-            if slot.width > CHECK_PIXELS * 4 or slot.rows > CHECK_PIXELS * 4 or slot.row < @as(usize, slot.width) or slot.pixels.len == 0 {
-                return bad_layout{ field = "FT_Bitmap.width", got = @as(i64, slot.width), want = @as(i64, CHECK_PIXELS) }
+            if slot.width > CHECK_PIXELS * 4 or slot.rows > CHECK_PIXELS * 4 or slot.row < slot.width or slot.pixels.len == 0 {
+                return bad_layout{ field = "FT_Bitmap.width", got = slot.width, want = CHECK_PIXELS }
             }
             if slot.left < -64 or slot.left > 64 or slot.top < -64 or slot.top > 128 {
-                return bad_layout{ field = "FT_GlyphSlotRec.bitmap_top", got = @as(i64, slot.top), want = @as(i64, m.ascender) }
+                return bad_layout{ field = "FT_GlyphSlotRec.bitmap_top", got = slot.top, want = @as(i64, m.ascender) }
             }
         }
     }
@@ -433,7 +433,7 @@ namespace ui_fonts {
             let g = FT_Get_Char_Index{ &lib.fonts, face, charcode = code }
             if g != 0 { return g }
         }
-        return if count > 1 { 1 } else { 0 }
+        return @as(_, count > 1)
     }
 
     // Releases a face slot, every sized variant and style of it, HarfBuzz's objects before the
@@ -486,11 +486,11 @@ namespace ui_fonts {
             return
         }
         for i in 0..@as(usize, lib.fallback_count) { if lib.fallbacks[i] == face.id { return } }
-        if @as(usize, lib.fallback_count) >= MAX_FALLBACKS {
+        if lib.fallback_count >= MAX_FALLBACKS {
             lib.stats.fallbacks_full = lib.stats.fallbacks_full + 1
             return
         }
-        lib.fallbacks[@as(usize, lib.fallback_count)] = face.id
+        lib.fallbacks[lib.fallback_count] = face.id
         lib.fallback_count = lib.fallback_count + 1
         forget_runs{ &lib }
     }
@@ -585,7 +585,7 @@ namespace ui_fonts {
             return null
         }
         let m = get_size_metrics{ size, layout = lib.layout }
-        if @as(u32, m.y_ppem) != pixels {
+        if m.y_ppem != pixels {
             drop_size{ &lib, index = slot }
             lib.stats.bad_layout = lib.stats.bad_layout + 1
             return null
@@ -847,7 +847,7 @@ namespace ui_fonts {
             lib.stats.bad_bitmap = lib.stats.bad_bitmap + 1
             return false
         }
-        if @as(u64, width) * @as(u64, rows) > @as(u64, out.pixels.len) {
+        if @as(u64, width) * @as(u64, rows) > out.pixels.len {
             lib.stats.too_big = lib.stats.too_big + 1
             return false
         }

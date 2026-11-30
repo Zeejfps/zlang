@@ -121,7 +121,7 @@ namespace rvk {
         }
         try end_once{ &vk, &b.d }
         for i in 0..FRAMES_IN_FLIGHT {
-            a.frames[i] = try create_buffer{ &vk, &b.d, size = @as(u64, @size_of(AtmosphereFrame)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+            a.frames[i] = try create_buffer{ &vk, &b.d, size = @size_of(AtmosphereFrame), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
         }
         a.built = null
         a.rebuild = true

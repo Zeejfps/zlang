@@ -132,12 +132,12 @@ namespace ui_rec {
         let dirty_h = if a.dirty_y1 > a.dirty_y0 { a.dirty_y1 - a.dirty_y0 } else { 0 }
         write_fmt{ &sink, text = @fmt("atlas {}x{} version {} dirty {},{} {}x{}\n", a.width, a.height, a.version, a.dirty_x0, a.dirty_y0, dirty_w, dirty_h) }
         let mut i: usize = 0
-        while i < @as(usize, staged.clip_count) {
+        while i < staged.clip_count {
             try write_staged_clip{ &sink, index = i, c = staged.clips[i] }
             i = i + 1
         }
         let mut p: usize = 0
-        while p < @as(usize, staged.pass_count) {
+        while p < staged.pass_count {
             let pass = staged.passes[p]
             write_fmt{ &sink, text = @fmt("pass {} draws {}+{}", p, pass.first, pass.count) }
             if pass.host {
@@ -145,7 +145,7 @@ namespace ui_rec {
             }
             write_bytes{ &sink, s = "\n" }
             let mut d = @as(usize, pass.first)
-            while d < @as(usize, pass.first + pass.count) {
+            while d < pass.first + pass.count {
                 try write_draw{ &sink, staged, index = d }
                 d = d + 1
             }

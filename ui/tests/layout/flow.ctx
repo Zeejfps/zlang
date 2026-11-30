@@ -649,7 +649,7 @@ fn solves_the_same_tree_identically { mut t: Test, mut io: Io, mut mem: Mem } ->
 
 // The solved rectangle of element `at`, as the layout left it: whole pixels, which is what emit draws.
 fn get_solved { ui: ui::Ui, at: usize } -> ui::Rect {
-    if at >= @as(usize, ui.tree.count) { return ui::Rect{ x = -1, y = -1, w = -1, h = -1 } }
+    if at >= ui.tree.count { return ui::Rect{ x = -1, y = -1, w = -1, h = -1 } }
     let e = ui.tree.elements[at]
     return ui::Rect{ x = e.x, y = e.y, w = e.w, h = e.h }
 }
@@ -1016,7 +1016,7 @@ fn solves_at_the_deepest_nesting_and_largest_sizes { mut t: Test, mut io: Io, mu
     // wrapped text with no width is a character a line, and still ends
     @expect(&t, ui.tree.elements[4].w == 0 and ui.tree.elements[4].line_count == 11 and ui.tree.elements[4].h == 176)
     // a line with dots and no width keeps nothing of its text
-    @expect(&t, ui.tree.elements[5].w == 0 and ui.tree.elements[5].line_count == 1 and ui.layout.lines[@as(usize, ui.tree.elements[5].first_line)].end == 0)
+    @expect(&t, ui.tree.elements[5].w == 0 and ui.tree.elements[5].line_count == 1 and ui.layout.lines[ui.tree.elements[5].first_line].end == 0)
 }
 
 // ---- trees made from a seed
@@ -1174,8 +1174,8 @@ fn note_fault { mut io: Io, mut count: u32, seed: u32, at: usize, what: []u8 } {
 fn hold_within { size: ui::tree::Extent, v: i64 } -> i32 {
     let top = if size.max < size.min { size.min } else { size.max }
     let mut held = v
-    if held > @as(i64, top) { held = @as(i64, top) }
-    if held < @as(i64, size.min) { held = @as(i64, size.min) }
+    if held > top { held = top }
+    if held < size.min { held = size.min }
     if held < 0 { held = 0 }
     return ui::hold_pixels{ v = held }
 }
@@ -1200,7 +1200,7 @@ fn check_children { mut io: Io, ui: ui::Ui, seed: u32, at: usize, wide: bool, mu
     let main = (p.axis == ui::Axis::row) == wide
     let outer = if wide { p.w } else { p.h }
     let padding: i64 = if wide { @as(i64, p.padding.left) + @as(i64, p.padding.right) } else { @as(i64, p.padding.top) + @as(i64, p.padding.bottom) }
-    let inner: i64 = if @as(i64, outer) > padding { @as(i64, outer) - padding } else { 0 }
+    let inner: i64 = if outer > padding { @as(i64, outer) - padding } else { 0 }
     let start: i64 = if wide { @as(i64, p.x) + @as(i64, p.padding.left) } else { @as(i64, p.y) + @as(i64, p.padding.top) }
     let origin: i64 = if wide { @as(i64, p.x) } else { @as(i64, p.y) }
     let align = if wide { p.align_x } else { p.align_y }
@@ -1212,7 +1212,7 @@ fn check_children { mut io: Io, ui: ui::Ui, seed: u32, at: usize, wide: bool, mu
     let mut any = false
     let mut c = p.first_child
     while c != ui::tree::NONE {
-        let child = ui.tree.elements[@as(usize, c)]
+        let child = ui.tree.elements[c]
         c = child.next
         if not ui::layout::is_flow{ e = child } { continue }
         let v = if wide { child.w } else { child.h }
@@ -1248,13 +1248,13 @@ fn check_children { mut io: Io, ui: ui::Ui, seed: u32, at: usize, wide: bool, mu
             let offset = if wide { child.offset_x } else { child.offset_y }
             let want = origin + @as(i64, ui::floor_pixels{ v = @as(f32, outer) * anchor }) + @as(i64, offset)
             let mut ok = pos == want
-            if size.kind == ui::SizeKind::part { ok = ok and v == hold_within{ size, v = @as(i64, ui::floor_pixels{ v = @as(f32, outer) * size.part }) } }
-            if size.kind == ui::SizeKind::grow { ok = ok and v == hold_within{ size, v = @as(i64, outer) } }
+            if size.kind == ui::SizeKind::part { ok = ok and v == hold_within{ size, v = ui::floor_pixels{ v = @as(f32, outer) * size.part } } }
+            if size.kind == ui::SizeKind::grow { ok = ok and v == hold_within{ size, v = outer } }
             if not ok { note_fault{ &io, count = &faults.placed, seed, at = index, what = "a placed child is not at its anchor with its part of the parent" } }
             continue
         }
 
-        if size.kind == ui::SizeKind::part and v != hold_within{ size, v = @as(i64, ui::floor_pixels{ v = @as(f32, room) * size.part }) } {
+        if size.kind == ui::SizeKind::part and v != hold_within{ size, v = ui::floor_pixels{ v = @as(f32, room) * size.part } } {
             note_fault{ &io, count = &faults.shared, seed, at = index, what = "a take child is not its part of the parent's room, rounded down" }
         }
         if main {
@@ -1271,7 +1271,7 @@ fn check_children { mut io: Io, ui: ui::Ui, seed: u32, at: usize, wide: bool, mu
             if size.kind == ui::SizeKind::grow and v != hold_within{ size, v = inner } {
                 note_fault{ &io, count = &faults.shared, seed, at = index, what = "a grow child does not fill the parent across its axis" }
             }
-            if @as(i64, v) <= inner {
+            if v <= inner {
                 // Inside the padding box, where the alignment puts it.
                 let inside = pos >= start and pos + @as(i64, v) <= start + inner
                 if not inside or pos != start + lead_of{ spare = inner - @as(i64, v), align } {
@@ -1293,7 +1293,7 @@ fn check_children { mut io: Io, ui: ui::Ui, seed: u32, at: usize, wide: bool, mu
 fn check_text { mut io: Io, ui: ui::Ui, seed: u32, at: usize, mut faults: Faults } {
     let e = ui.tree.elements[at]
     let padding = @as(i64, e.padding.left) + @as(i64, e.padding.right)
-    let inner: i32 = if @as(i64, e.w) > padding { ui::hold_pixels{ v = @as(i64, e.w) - padding } } else { 0 }
+    let inner: i32 = if e.w > padding { ui::hold_pixels{ v = @as(i64, e.w) - padding } } else { 0 }
     // The test font at this text's pixel size: it is magnified by size / 16, so a character
     // advances 8 times that (a fraction of a pixel, at some sizes) and a line is the size high.
     let mut advance: f32 = 8.0
@@ -1302,7 +1302,7 @@ fn check_text { mut io: Io, ui: ui::Ui, seed: u32, at: usize, mut faults: Faults
     let high = e.text_size
     let first = @as(usize, e.first_line)
     let count = @as(usize, e.line_count)
-    let mut ok = count >= 1 and first + count <= @as(usize, ui.layout.line_count) and e.line_height == high
+    let mut ok = count >= 1 and first + count <= ui.layout.line_count and e.line_height == high
     if ok {
         let lines = ui.layout.lines[first..first + count]
         ok = lines[0].start == 0
@@ -1311,7 +1311,7 @@ fn check_text { mut io: Io, ui: ui::Ui, seed: u32, at: usize, mut faults: Faults
             // text's room, but for a single character that is, and for the spaces a line ends
             // with, which hang past the edge.
             let text = ui::get_text{ ui, span = e.text }
-            ok = ok and lines[count - 1].end == e.text.len and text.len == @as(usize, e.text.len)
+            ok = ok and lines[count - 1].end == e.text.len and text.len == e.text.len
             for line at k in lines {
                 if line.start > line.end or line.end > e.text.len {
                     ok = false
@@ -1319,7 +1319,7 @@ fn check_text { mut io: Io, ui: ui::Ui, seed: u32, at: usize, mut faults: Faults
                 }
                 let mut spaces: u32 = 0
                 let mut end = @as(usize, line.end)
-                while end > @as(usize, line.start) and text[end - 1] == ' ' {
+                while end > line.start and text[end - 1] == ' ' {
                     spaces = spaces + 1
                     end = end - 1
                 }

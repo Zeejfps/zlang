@@ -225,7 +225,7 @@ namespace ui {
             let size_h = @as(i64, row.size)
             let left = @as(i64, x) + @as(i64, col.at)
             let top = @as(i64, y) + @as(i64, row.at)
-            let bound = list.clips[@as(usize, clip)].rect
+            let bound = list.clips[clip].rect
             if bound.w <= 0 or bound.h <= 0 { return }
             // The tiles that meet the clip: from the one under its left edge to the one under its
             // right, and the same down.
@@ -241,7 +241,7 @@ namespace ui {
                 let ph = pick_min_i64{ a = th, b = size_h - off_y }
                 let v1 = if ph == th { row.t1 } else { row.t0 + (row.t1 - row.t0) * (@as(f32, ph) / @as(f32, th)) }
                 for j in first_c..last_c + 1 {
-                    if @as(usize, list.count) >= list.cmds.len {
+                    if list.count >= list.cmds.len {
                         list.dropped = hold_drops{ count = list.dropped, more = total - done }
                         return
                     }

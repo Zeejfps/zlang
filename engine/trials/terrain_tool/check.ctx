@@ -92,7 +92,7 @@ namespace wcheck {
     fn read_tile_file { mut fs: Fs, mut heap: heap::Heap, path: []u8, vk: u32, texel: usize, expect_bytes: i64, into: []mut u8 } -> !bool {
         let bytes = fs::read_all{ &fs, realloc = heap::alloc, &heap, path } iferr { return false }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = bytes, count = 0 }
-        if @as(i64, bytes.len) != expect_bytes { return false }
+        if bytes.len != expect_bytes { return false }
         let t = ktx2::parse{ bytes } iferr { return false }
         if t.vk_format != vk or t.width != 257 or t.height != 257 or t.level_count != 1 { return false }
         let l = t.levels[0]

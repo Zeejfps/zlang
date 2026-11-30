@@ -204,11 +204,11 @@ namespace churn {
             for y in 0..half {
                 for x in 0..half {
                     for ch in 0..4 {
-                        let s0 = @as(u32, owned[l - 1][@as(usize, ((2 * y) * side + 2 * x) * 4 + ch)])
-                        let s1 = @as(u32, owned[l - 1][@as(usize, ((2 * y) * side + 2 * x + 1) * 4 + ch)])
-                        let s2 = @as(u32, owned[l - 1][@as(usize, ((2 * y + 1) * side + 2 * x) * 4 + ch)])
-                        let s3 = @as(u32, owned[l - 1][@as(usize, ((2 * y + 1) * side + 2 * x + 1) * 4 + ch)])
-                        owned[l][@as(usize, (y * half + x) * 4 + ch)] = @trunc(u8, (s0 + s1 + s2 + s3 + 2) / 4)
+                        let s0 = @as(u32, owned[l - 1][((2 * y) * side + 2 * x) * 4 + ch])
+                        let s1 = @as(u32, owned[l - 1][((2 * y) * side + 2 * x + 1) * 4 + ch])
+                        let s2 = @as(u32, owned[l - 1][((2 * y + 1) * side + 2 * x) * 4 + ch])
+                        let s3 = @as(u32, owned[l - 1][((2 * y + 1) * side + 2 * x + 1) * 4 + ch])
+                        owned[l][(y * half + x) * 4 + ch] = @trunc(u8, (s0 + s1 + s2 + s3 + 2) / 4)
                     }
                 }
             }
@@ -504,7 +504,7 @@ namespace churn {
         // A built BLAS is up to about 3 times its compacted size until the next frame compacts it,
         // and a column of cells retires while the next streams in: twice the resident set.
         let cap = count_live{ m = steady } * 2
-        let over_budget = upload_max > @as(u64, budget)
+        let over_budget = upload_max > budget
         let over_cap = not reference and peak > cap
         // Windowed (vsync), no frame may miss its vblank while cells stream: none over SPIKE x the
         // median. Headless frames aren't paced; their times are reported only.

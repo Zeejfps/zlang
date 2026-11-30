@@ -73,7 +73,7 @@ namespace asset_check {
 
     fn read_numbers { doc: json::Doc, object: u32, key: []u8, out: []mut f32 } -> bool {
         let v = json::member{ doc, object, key } ifnull { return false }
-        if doc.nodes[v].kind != json::Kind::array or doc.nodes[v].count != @as(u32, out.len) { return false }
+        if doc.nodes[v].kind != json::Kind::array or doc.nodes[v].count != out.len { return false }
         let mut e = json::first{ at = v }
         for i in 0..out.len {
             out[i] = @as(f32, doc.nodes[e].number)
@@ -138,7 +138,7 @@ namespace asset_check {
 
     fn find_node { f: RigFile, name: []u8 } -> ?usize {
         for j in f.joints {
-            if f.names[j] == name { return @as(usize, j) }
+            if f.names[j] == name { return j }
         }
         return null
     }
@@ -148,7 +148,7 @@ namespace asset_check {
         if p < 0 { return "" }
         // A joint's parent outside the skin (the armature node) counts as none.
         for j in f.joints {
-            if @as(i32, j) == p { return f.names[j] }
+            if j == p { return f.names[j] }
         }
         return ""
     }
@@ -216,7 +216,7 @@ namespace asset_check {
         if root is some{ value = rn } {
             let p = f.parents[rn]
             if p >= 0 {
-                let node = f.reader.nodes[@as(usize, p)]
+                let node = f.reader.nodes[p]
                 if json::member{ doc = f.doc, object = node, key = "extras" } is some{ value = ex } {
                     if json::member{ doc = f.doc, object = ex, key = "skeleton" } is some{ value = sv } {
                         named = json::string_equals{ doc = f.doc, at = sv, text = SKELETON_NAME }
@@ -292,7 +292,7 @@ namespace asset_check {
                 pe = json::after{ doc, at = pe, in_object = false }
             }
         }
-        if out.tris > @as(usize, find_budget{ class = Class::character }) {
+        if out.tris > find_budget{ class = Class::character } {
             let mut t = utf8::builder{ realloc = arena::alloc, heap }
             try utf8::push_fmt{ b = &t, text = @fmt("{} triangles, over the character budget of {}", out.tris, find_budget{ class = Class::character }) }
             fail_rig{ &io, &r, path = f.path, rule = "budget", what = utf8::view{ b = t }.bytes }

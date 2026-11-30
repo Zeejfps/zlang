@@ -265,7 +265,7 @@ namespace gi_scene {
             for dx in -r..r + 1 {
                 let xx = x + dx
                 let yy = y + dy
-                if xx < 0 or yy < 0 or xx >= @as(i32, px.width) or yy >= @as(i32, px.height) { continue }
+                if xx < 0 or yy < 0 or xx >= px.width or yy >= px.height { continue }
                 let at = (@as(usize, yy) * @as(usize, px.width) + @as(usize, xx)) * 4
                 sum = math::vec3::add{ a = sum, b = math::Vec3{ x = decode_channel{ c = px.rgba[at] }, y = decode_channel{ c = px.rgba[at + 1] }, z = decode_channel{ c = px.rgba[at + 2] } } }
                 n = n + 1.0

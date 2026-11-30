@@ -149,7 +149,7 @@ namespace rvk {
                 skin = VisSkin{ refit_budget = config.skin_refits ifnull SKIN_REFITS, .. },
 
                 taa = VisTaa{ on = config.aa != render::Aa::off, reference = config.aa == render::Aa::reference, reactive = config.reactive, .. },
-                stream = VisStream{ budget = @as(u64, @max(config.upload_budget ifnull UPLOAD_BUDGET_BYTES, 65536)), .. }, ..
+                stream = VisStream{ budget = @max(config.upload_budget ifnull UPLOAD_BUDGET_BYTES, 65536), .. }, ..
             },
             descriptor_pool = 0,
             slots = [FrameSlot{ .. }, FrameSlot{ .. }], frame_index = 0, frames_drawn = 0, swap_stale = false,
@@ -202,7 +202,7 @@ namespace rvk {
             s.cmd = try allocate_command_buffer{ &vk, d = d.* }
             try vk::check{ call = "vkCreateFence", result = vk::vkCreateFence{ &vk, device = d.device, create_info = &fci, allocator = null, fence = &s.fence } }
             try vk::check{ call = "vkCreateSemaphore", result = vk::vkCreateSemaphore{ &vk, device = d.device, create_info = &sci, allocator = null, semaphore = &s.acquired } }
-            s.globals = try create_buffer{ &vk, d, size = @as(u64, @size_of(Globals)), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
+            s.globals = try create_buffer{ &vk, d, size = @size_of(Globals), usage = vk::BUFFER_USAGE_UNIFORM_BUFFER, want = host, prefer = 0 }
             // The frame's instance rows: the tables pass copies them into the device's table.
             s.instances = try create_buffer{ &vk, d, size = @as(u64, MAX_INSTANCES) * @as(u64, @size_of(GpuInstance)), usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
             s.cells = try create_buffer{ &vk, d, size = @as(u64, MAX_CELLS) * 16, usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
@@ -332,7 +332,7 @@ namespace rvk {
 
     // render::set_static_instances: group 0's instances (vis/groups.ctx), written now.
     fn set_static_instances { mut b: Backend, instances: []render::Instance } -> ! {
-        if instances.len > @as(usize, MAX_INSTANCES) { return too_many_instances{ count = instances.len, max = MAX_INSTANCES } }
+        if instances.len > MAX_INSTANCES { return too_many_instances{ count = instances.len, max = MAX_INSTANCES } }
         for inst in instances { if inst.mesh.index >= b.mesh_count { return unknown_mesh{ index = inst.mesh.index } } }
         try set_vis_statics{ &b, instances }
     }

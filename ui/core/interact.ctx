@@ -161,7 +161,7 @@ namespace ui {
             let mut hot = NO_ID
             if ui.input.now.inside {
                 let at = find_topmost{ ui, x = ui.input.now.x, y = ui.input.now.y }
-                if at != tree::NONE { hot = ui.emit.hits[@as(usize, at)].id }
+                if at != tree::NONE { hot = ui.emit.hits[at].id }
             }
             ui.interact.hot = hot
             let active = ui.interact.active
@@ -183,7 +183,7 @@ namespace ui {
 
         // Whether the pixel (x, y) is in `r`: its left and top edges are, its right and bottom are not.
         fn contains { r: Rect, x: i32, y: i32 } -> bool {
-            return x >= r.x and @as(i64, x) < @as(i64, r.x) + @as(i64, r.w) and y >= r.y and @as(i64, y) < @as(i64, r.y) + @as(i64, r.h)
+            return x >= r.x and x < @as(i64, r.x) + @as(i64, r.w) and y >= r.y and y < @as(i64, r.y) + @as(i64, r.h)
         }
 
         // The index in `ui.emit.hits` of the topmost region whose area holds (x, y), or NONE.
@@ -205,10 +205,10 @@ namespace ui {
             let top = find_topmost{ ui, x, y }
             if top == tree::NONE { return false }
             let mut i: usize = 0
-            while i <= @as(usize, top) {
+            while i <= top {
                 let hit = ui.emit.hits[i]
                 if hit.id == id and contains{ r = hit.area, x, y } {
-                    return ui.emit.hits[@as(usize, top)].order == hit.order
+                    return ui.emit.hits[top].order == hit.order
                 }
                 i = i + 1
             }

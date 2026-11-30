@@ -128,7 +128,7 @@ namespace rvk {
         // Image 0 is the scene's white texture, destroyed with the scene; retiring ones by the
         // stream (stream.ctx).
         for im at i in b.vis.materials.images {
-            if i > 0 and i < @as(usize, b.texture_count) and b.vis.materials.slots[i].state != SlotState::free { destroy_image{ &vk, &b.d, im } }
+            if i > 0 and i < b.texture_count and b.vis.materials.slots[i].state != SlotState::free { destroy_image{ &vk, &b.d, im } }
         }
         for c in b.vis.materials.chunks[..b.vis.materials.chunk_count] { vk::vkFreeMemory{ &vk, device = b.d.device, memory = c.memory, allocator = null } }
         b.vis.materials.chunk_count = 0
@@ -498,7 +498,7 @@ namespace rvk {
     // A destroyed texture's range back to the pool (stream.ctx release_item, once no frame in
     // flight samples its image).
     fn give_texture_slot_range { mut b: Backend, index: u32 } {
-        if @as(usize, index) >= b.vis.materials.slots.len { return }    // after destroy_vis_materials: the blocks are gone
+        if index >= b.vis.materials.slots.len { return }    // after destroy_vis_materials: the blocks are gone
         let range = b.vis.materials.slots[index].range
         b.vis.materials.slots[index].range = TextureRange{ .. }
         give_texture_range{ &b, range }

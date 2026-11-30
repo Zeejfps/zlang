@@ -437,7 +437,7 @@ namespace navtool {
     fn compare_edges { a: []nav::Portal, a_side: u8, b: []nav::Portal, b_side: u8, drop: u32 } -> EdgeCompare {
         let mut ma: [1024]bool = [false; 1024]
         let mut mb: [1024]bool = [false; 1024]
-        for p at q in a { if p.side == a_side and @as(u32, q) != drop { for k in p.lo..p.hi { ma[k] = true } } }
+        for p at q in a { if p.side == a_side and q != drop { for k in p.lo..p.hi { ma[k] = true } } }
         for p in b { if p.side == b_side { for k in p.lo..p.hi { mb[k] = true } } }
         let mut out = EdgeCompare{ crossable = 0, differ = 0 }
         for k in 0..1024 {
@@ -755,7 +755,7 @@ namespace navtool {
         try utf8::push_fmt{ b = &line, text = @fmt("{} of {} scenario points on the navmesh (", on, ps.len) }
         try format_tally{ b = &line, t = tally }
         try utf8::push_fmt{ b = &line, text = @fmt("); free warm_hands within 4 m of the fire with one taken: {}; control: a point in the campfire is {}", n, if ctl == null { "off the navmesh" } else { "ON IT" }) }
-        return report{ &io, name = "scenarios", ok = ps.len >= 5 and on == @as(u32, ps.len) and is_clean{ t = tally } and n == 2 and ctl == null, numbers = utf8::view{ b = line }.bytes }
+        return report{ &io, name = "scenarios", ok = ps.len >= 5 and on == ps.len and is_clean{ t = tally } and n == 2 and ctl == null, numbers = utf8::view{ b = line }.bytes }
     }
 
     // Query times and a ring's memory.

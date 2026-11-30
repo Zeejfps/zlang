@@ -169,7 +169,7 @@ namespace ktx2 {
     // A u64 from the file as an offset or length inside it.
     fn read_size { b: []u8, at: usize } -> !usize {
         let v = read_u64{ b, at }
-        if v > @as(u64, b.len) { return malformed{ why = "an offset or length past the end of the file" } }
+        if v > b.len { return malformed{ why = "an offset or length past the end of the file" } }
         return @as(usize, v)
     }
 
@@ -360,9 +360,9 @@ namespace ktx2 {
         put_u32{ out, at = 60, v = @as(u32, kvd_len) }
         // Supercompression global data: none (Zstd has none).
         for k in 0..n {
-            put_u64{ out, at = 80 + 24 * k, v = @as(u64, offsets[k]) }
-            put_u64{ out, at = 88 + 24 * k, v = @as(u64, payloads[k].len) }
-            put_u64{ out, at = 96 + 24 * k, v = @as(u64, sizes[k]) }
+            put_u64{ out, at = 80 + 24 * k, v = offsets[k] }
+            put_u64{ out, at = 88 + 24 * k, v = payloads[k].len }
+            put_u64{ out, at = 96 + 24 * k, v = sizes[k] }
             slice::copy(u8){ dst = out[offsets[k]..offsets[k] + payloads[k].len], src = payloads[k] }
         }
         // The DFD: its total size, then one basic descriptor block.

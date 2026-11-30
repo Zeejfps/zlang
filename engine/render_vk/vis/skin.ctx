@@ -212,7 +212,7 @@ namespace rvk {
         let n = m.skin_vertices
         let first = @as(usize, inst.palette_first)
         let joints = inst.palette_count
-        if n == 0 or @as(usize, joints) < m.joint_spheres.len or first + @as(usize, joints) > palettes.len { return none }
+        if n == 0 or joints < m.joint_spheres.len or first + @as(usize, joints) > palettes.len { return none }
         let palette = palettes[first..first + @as(usize, joints)]
         let s = b.vis.skin
         if joints > MAX_SKIN_JOINTS or s.job_count >= MAX_SKIN_ACTORS or s.next_vertex + n > SKIN_HALF_VERTICES or s.palette_rows + joints * 3 > MAX_SKIN_ROWS {

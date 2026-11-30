@@ -137,7 +137,7 @@ namespace textures {
                 // Two glyphs, 16 x 16 texels each, at (16, 24) in the tile.
                 if ly >= 24 and ly < 40 and lx >= 16 and lx < 48 {
                     let which = (lx - 16) / 16
-                    let code = chars[@as(usize, hash{ x = @as(u32, tx * 31 + ty * 7 + which) } % 32)]
+                    let code = chars[hash{ x = @as(u32, tx * 31 + ty * 7 + which) } % 32]
                     let gx = ((lx - 16) % 16) / 2
                     let gy = (ly - 24) / 2
                     let bits = font8x8::BITS[@as(usize, code) * 8 + gy]

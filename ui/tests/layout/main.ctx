@@ -55,7 +55,7 @@ fn is_clean { ui: ui::Ui } -> bool {
 // Whether the frame recorded a problem of `kind` among those it kept.
 fn has_kept { ui: ui::Ui, kind: ui::ProblemKind } -> bool {
     let mut i: usize = 0
-    while i < @as(usize, ui.problem_count) {
+    while i < ui.problem_count {
         if ui.problems[i].kind == kind { return true }
         i = i + 1
     }
@@ -66,7 +66,7 @@ fn has_kept { ui: ui::Ui, kind: ui::ProblemKind } -> bool {
 fn count_kept { ui: ui::Ui, kind: ui::ProblemKind } -> u32 {
     let mut n: u32 = 0
     let mut i: usize = 0
-    while i < @as(usize, ui.problem_count) {
+    while i < ui.problem_count {
         if ui.problems[i].kind == kind { n = n + 1 }
         i = i + 1
     }
@@ -76,7 +76,7 @@ fn count_kept { ui: ui::Ui, kind: ui::ProblemKind } -> u32 {
 // The path of the first kept problem of `kind`; empty when there is none.
 fn get_path { ui: ui::Ui, kind: ui::ProblemKind } -> []u8 {
     let mut i: usize = 0
-    while i < @as(usize, ui.problem_count) {
+    while i < ui.problem_count {
         if ui.problems[i].kind == kind { return ui::get_text{ ui, span = ui.problems[i].path } }
         i = i + 1
     }
@@ -86,7 +86,7 @@ fn get_path { ui: ui::Ui, kind: ui::ProblemKind } -> []u8 {
 // The rectangle of shape `at` when it is a rect; one of -1s otherwise.
 fn get_shape_rect { ui: ui::Ui, at: usize } -> ui::Rect {
     let none = ui::Rect{ x = -1, y = -1, w = -1, h = -1 }
-    if at >= @as(usize, ui.draw.count) { return none }
+    if at >= ui.draw.count { return none }
     match ui.draw.cmds[at] {
         rect{ rect } => { return rect }
         else => { return none }
@@ -104,7 +104,7 @@ fn write_frame { mut sink: ui_rec::Sink, ui: ui::Ui, name: []u8 } -> ! {
     ui_rec::write_fmt{ &sink, text = @fmt("== {}\n", name) }
     try ui_rec::write_list{ &sink, list = &ui.draw }
     let mut i: usize = 0
-    while i < @as(usize, ui.emit.hit_count) {
+    while i < ui.emit.hit_count {
         let hit = ui.emit.hits[i]
         ui_rec::write_fmt{ &sink, text = @fmt("hit {} area {}\n", ui_rec::write_rect{ rect = hit.rect, _ }, ui_rec::write_rect{ rect = hit.area, _ }) }
         i = i + 1
@@ -418,7 +418,7 @@ fn lays_out_flow_and_alignment { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
         align_x = ui::Align::end, align_y = ui::Align::center, ..
     }
     let column = ui::begin_element{ &ui, id = top, axis = ui::Axis::column, box = tight }
-    ui.tree.elements[@as(usize, ui::tree::get_open{ ui })].scroll_y = 8
+    ui.tree.elements[ui::tree::get_open{ ui }].scroll_y = 8
     let c = ui::begin_element{ &ui, id = one, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 40.0 }, height = ui::fix{ size = 20.0 }, .. } }
     ui::end{ &ui, scope = c }
     let d = ui::begin_element{ &ui, id = two, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 60.0 }, height = ui::fix{ size = 30.0 }, .. } }
@@ -830,7 +830,7 @@ fn drops_clips_past_a_full_table { mut t: Test, mut io: Io, mut mem: Mem } -> ! 
     @expect(&t, ui.stats.problems == 1 and has_kept{ ui, kind = ui::ProblemKind::clips_full })
     let mut unclipped = false
     let mut k: usize = 0
-    while k < @as(usize, ui.draw.count) {
+    while k < ui.draw.count {
         match ui.draw.cmds[k] {
             rect{ rect, clip } => { if rect.w == 500 and clip == 0 { unclipped = true } }
             text{ x, clip } => { if clip == 0 and x >= 200 { unclipped = true } }
@@ -891,7 +891,7 @@ fn drops_scopes_past_a_full_stack { mut t: Test, mut io: Io, mut mem: Mem } -> !
     start_frame{ &ui, scale = 1.0 }
     i = 0
     while i < 10 {
-        _ = ui::push_key{ &ui, key = @as(u64, i) }
+        _ = ui::push_key{ &ui, key = i }
         i = i + 1
     }
     ui::end_frame{ &ui }
@@ -976,7 +976,7 @@ fn fake_metrics { mut state: ui::Opaque, handle: u32, pixels: u32 } -> ui::LineM
 fn fake_shape { mut state: ui::Opaque, handle: u32, pixels: u32, text: []u8, out: []mut ui::Shaped } -> usize {
     let mut n: usize = 0
     while n < text.len and n < out.len {
-        out[n] = ui::Shaped{ glyph = @as(u32, text[n]), face = handle + pixels * 0, x_advance = 7.0, cluster = @as(u32, n), .. }
+        out[n] = ui::Shaped{ glyph = text[n], face = handle + pixels * 0, x_advance = 7.0, cluster = @as(u32, n), .. }
         n = n + 1
     }
     return n
@@ -1219,7 +1219,7 @@ fn records_trees_beside_the_base_one { mut t: Test, mut io: Io, mut mem: Mem } -
 // Paints a bar along the bottom of the element that is closing, the way a scroll region does.
 fn paint_bar { mut ui: ui::Ui, element: u32 } {
     let inner = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = place_filled{ x = 0.0, y = 90.0, w = 100.0, h = 10.0, color = TRACK } }
-    ui::paint_rect{ &ui, rect = ui::Rect{ w = ui::hold_pixels{ v = @as(i64, element) }, h = 4, .. }, style = fill_with{ color = WHITE } }
+    ui::paint_rect{ &ui, rect = ui::Rect{ w = ui::hold_pixels{ v = element }, h = 4, .. }, style = fill_with{ color = WHITE } }
     // The element is left open on purpose: closing the scope that called this closes it too.
     if element == 4294967295 { ui::end{ &ui, scope = inner } }
 }

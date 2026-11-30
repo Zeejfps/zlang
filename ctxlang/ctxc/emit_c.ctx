@@ -357,7 +357,7 @@ namespace emit {
         i = 0
         while i < e.p.statics.len {
             // The stack limit is the runtime's: a thread's own in a threaded program (ctxrt.h).
-            if @as(u32, i) == e.p.stack_limit {
+            if i == e.p.stack_limit {
                 try! list::push{ list = &e.snames, item = "CTX_STACK_LIMIT" }
             } else {
                 let base = mangle{ heap, prefix = "s_", name = e.p.statics[i].name }
@@ -374,7 +374,7 @@ namespace emit {
         e.lg = locals{ heap, n = e.p.fns.len }
         e.la = locals{ heap, n = e.adapters.len }
         e.lk = locals{ heap, n = e.callbacks.len }
-        e.lb = locals{ heap, n = @as(usize, e.sites) }
+        e.lb = locals{ heap, n = e.sites }
         e.ld = locals{ heap, n = e.p.statics.len }
     }
 
@@ -574,7 +574,7 @@ namespace emit {
             }
             i = j + 1
             if (kind == 'f' or kind == 'g' or kind == 'h') and e.p.fns[id].symbol.len == 0 and seen[id] != unit + 1 {
-                if kind == 'f' and @as(usize, list::items{ list = e.bodies }[id].nodes) < copy {
+                if kind == 'f' and list::items{ list = e.bodies }[id].nodes < copy {
                     seen[id] = unit + 1
                     try! list::push{ list = &copies, item = id }
                 } else {
@@ -2636,7 +2636,7 @@ namespace emit {
         }
         // A bound of a signed type is checked as its bits are, which below 0 are past any
         // length; ctx_range_s is told which bounds to show signed (1: lo, 2: hi).
-        let mut sg: u64 = if signed_int{ e, t = lo.ty } { 1 } else { 0 }
+        let mut sg: u64 = @as(_, signed_int{ e, t = lo.ty })
         match hi {
             null          => {}
             some{ value } => { if signed_int{ e, t = value.*.ty } { sg = sg + 2 } }

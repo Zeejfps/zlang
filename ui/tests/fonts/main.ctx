@@ -96,7 +96,7 @@ fn closes_every_freetype_and_harfbuzz_object { mut t: Test, mut io: Io, mut fs: 
     // close releases every FreeType and HarfBuzz object the library made
     @expect(&t, none)
     // HarfBuzz reports each blob (so each face and font over it) and the buffer freed at close
-    @expect(&t, freed.blobs - freed_open.blobs == @as(u64, blobs) and freed.buffers - freed_open.buffers == 1)
+    @expect(&t, freed.blobs - freed_open.blobs == blobs and freed.buffers - freed_open.buffers == 1)
     let mut after: [8]ui::Shaped
     // a closed library answers nothing
     @expect(&t, ui_fonts::shape_text{ &lib, handle = face.id, pixels = 16, text = "after", out = after[..] } == 0)
@@ -515,7 +515,7 @@ fn is_same_glyphs { a: []ui::Shaped, b: []ui::Shaped } -> bool {
 fn has_good_clusters { glyphs: []ui::Shaped, len: usize } -> bool {
     let mut last: u32 = 0
     for g in glyphs {
-        if g.cluster < last or @as(usize, g.cluster) >= len { return false }
+        if g.cluster < last or g.cluster >= len { return false }
         last = g.cluster
     }
     return true
@@ -595,7 +595,7 @@ fn steps_carets_and_wraps_in_whole_pixels { mut t: Test, mut io: Io, mut fs: Fs,
         }
         io::print_fmt{ &io, text = @fmt("size {}: caret took {} steps over {} bytes, ends at {} of a measured {} (advances {})\n", size, steps, line.len, last, width, write_number{ v = sum, _ }) }
         // caret offsets in a shaped string are whole pixels that never go down, stepping by clusters
-        @expect(&t, monotonic and steps > 0 and steps < @as(u32, line.len))
+        @expect(&t, monotonic and steps > 0 and steps < line.len)
         // the measured width is the advances rounded up, the last caret offset the advances rounded to the nearest pixel
         @expect(&t, width == ui::text::ceil_width{ v = sum } and last == ui::round_pixels{ v = sum })
         // the last caret offset is the measured width or the pixel before it, never past it
@@ -623,7 +623,7 @@ fn steps_carets_and_wraps_in_whole_pixels { mut t: Test, mut io: Io, mut fs: Fs,
         }
         io::print_fmt{ &io, text = @fmt("size {}: the paragraph wraps to {} lines at {}, the widest {}\n", size, wrapped.lines, limit, widest) }
         // a paragraph wrapped in the real font has no line wider than the limit, in whole pixels
-        @expect(&t, wrapped.lines >= 5 and @as(usize, wrapped.rest) == paragraph.len and fits)
+        @expect(&t, wrapped.lines >= 5 and wrapped.rest == paragraph.len and fits)
         // each line's width is a whole number of pixels, and the widest is reported
         @expect(&t, whole and wrapped.width <= limit and wrapped.width == widest_of{ lines = lines[..@as(usize, wrapped.lines)] })
         // the core measured with the provider

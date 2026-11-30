@@ -465,7 +465,7 @@ namespace phys {
     // indices per triangle, counter-clockwise seen from the solid side's outside.
     fn add_static_mesh { mut w: World, pos: world::Pos, vertices: []math::Vec3, indices: []u32, surface: Surface } -> ! {
         if vertices.len < 3 or indices.len < 3 or indices.len % 3 != 0 { return bad_shape{ why = "a mesh needs 3 or more vertices and whole triangles" } }
-        for i in indices { if @as(usize, i) >= vertices.len { return bad_shape{ why = "a mesh index is past its vertices" } } }
+        for i in indices { if i >= vertices.len { return bad_shape{ why = "a mesh index is past its vertices" } } }
         // Box3D copies what it needs: the vertices in its frame are scratch.
         let frame = try alloc::make(b3::Vec3, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = vertices.len }
         defer _ = alloc::resize(b3::Vec3, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = frame, count = 0 }
@@ -547,7 +547,7 @@ namespace phys {
                 let mut id: u8 = 0
                 if field.materials.len != 0 { id = field.materials[k] }
                 if id == b3::HOLE { return bad_heightfield{ why = "material 255 is reserved for holes" } }
-                if field.surfaces.len != 0 and @as(usize, id) >= field.surfaces.len { return bad_heightfield{ why = "a material index is past the surfaces" } }
+                if field.surfaces.len != 0 and id >= field.surfaces.len { return bad_heightfield{ why = "a material index is past the surfaces" } }
                 if field.holes.len != 0 and field.holes[k] != 0 { id = b3::HOLE }
                 cell_ids[r * cells + i] = id
             }
