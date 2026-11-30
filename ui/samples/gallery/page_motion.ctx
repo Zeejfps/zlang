@@ -1,0 +1,101 @@
+// gallery: the motion page (plan section 11.2): tweens and transforms. A panel that slides down and
+// fades in when it is shown (a kept tween), a button that pulses while the pointer is over it (a
+// kept tween that turns back each time it arrives), a banner that scales in past its size and
+// settles (a sampled tween from the time the button was clicked, as a game's banner would carry
+// its own start), and a colour that follows its target (a kept colour tween). "Reduce motion"
+// turns the Ui's motion off, which puts every one of them at its end.
+//
+// Every value is a tween of the frame's time, so the page draws the same at the same frame times;
+// while one moves the frame asks for another and an event-driven host keeps drawing.
+namespace gallery {
+    const MOTION_PAGE_TITLE: []u8 = "Motion"
+    const MOTION_PAGE_LISTED: bool = true
+
+    // `banner_at` is the frame time the banner was asked for; null: not yet.
+    struct MotionPage { shown: bool, warm: bool, pulse_up: bool, banner_at: ?f64, still: bool }
+
+    fn make_motion_page {} -> MotionPage {
+        return MotionPage{ shown = true, warm = false, pulse_up = true, banner_at = null, still = false }
+    }
+
+    fn show_motion_page { mut ui: ui::Ui, mut page: MotionPage } {
+        let t = ui.theme
+        ui::set_motion{ &ui, on = not page.still }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "motion", box = ui::Box{ width = ui::GROW, gap = t.gap * 2.0, .. }, .. } }
+        _ = ui::add_checkbox{ &ui, label = "Reduce motion", value = &page.still, opts = ui::Opts{ tip = "Every tween at its end at once", .. } }
+        show_sliding_panel{ &ui, &page }
+        show_pulsing_button{ &ui, &page }
+        show_banner{ &ui, &page }
+        show_colour{ &ui, &page }
+        ui::end{ &ui, scope = col }
+    }
+
+    // A panel that comes down 16 units and from nothing to opaque over 0.45 s when it is shown,
+    // and goes back up and out when it is hidden; once out it is not recorded, so shown again it
+    // comes in again.
+    fn show_sliding_panel { mut ui: ui::Ui, mut page: MotionPage } {
+        let section = begin_section{ &ui, id = "slide", title = "A panel that slides and fades in when shown" }
+        _ = ui::add_checkbox{ &ui, label = "Show the panel", value = &page.shown, opts = ui::Opts{ .. } }
+        let id = ui::make_id{ ui, name = "sliding" }
+        let k = ui::animate_f32{ &ui, id, target = if page.shown { 1.0 } else { 0.0 }, from = 0.0, duration = 0.45, ease = ui::Ease::cubic_out }
+        if page.shown or k > 0.0 {
+            let box = ui::Box{ opacity = k, transform = ui::Transform{ y = (k - 1.0) * 16.0, .. }, .. }
+            let panel = ui::begin_panel{ &ui, opts = ui::Opts{ id = "sliding panel", box, .. } }
+            ui::add_label{ &ui, text = "A message that came down into place.", opts = ui::Opts{ .. } }
+            ui::end{ &ui, scope = panel }
+        }
+        ui::end{ &ui, scope = section }
+    }
+
+    // A button that grows by 8 % and back, over and over, while the pointer is over it: its scale
+    // is a kept tween whose target turns each time it arrives. With motion off it stays still.
+    fn show_pulsing_button { mut ui: ui::Ui, mut page: MotionPage } {
+        let section = begin_section{ &ui, id = "pulse", title = "A button that pulses while the pointer is over it" }
+        let id = ui::make_id{ ui, name = "Pulse" }
+        let over = ui::is_pointer_over{ ui, id } and ui::has_motion{ ui }
+        if not over { page.pulse_up = true }
+        let target: f32 = if over and page.pulse_up { 1.08 } else { 1.0 }
+        let s = ui::animate_f32{ &ui, id, target, from = null, duration = 0.3, ease = ui::Ease::quad_in_out }
+        if over and s == target { page.pulse_up = not page.pulse_up }
+        _ = ui::add_button{ &ui, label = "Pulse", opts = ui::Opts{ box = ui::Box{ transform = ui::Transform{ scale = s, .. }, .. }, .. } }
+        ui::end{ &ui, scope = section }
+    }
+
+    // A banner that grows from nothing past its size and settles (back_out) over 0.6 s from the
+    // frame its button was clicked: a sampled tween, which keeps nothing but the start.
+    fn show_banner { mut ui: ui::Ui, mut page: MotionPage } {
+        let t = ui.theme
+        let section = begin_section{ &ui, id = "banner", title = "A banner that scales in past its size and settles" }
+        let now = ui::get_frame_time{ ui }
+        if ui::add_button{ &ui, label = "Show banner", opts = ui::Opts{ .. } } { page.banner_at = now }
+        let started = page.banner_at
+        if let at = started {
+            let grow = ui::Tween{ from = 0.0, to = 1.0, start = at, duration = 0.6, ease = ui::Ease::back_out, .. }
+            let s = ui::sample_f32{ &ui, tween = grow, at = now }
+            let box = ui::Box{
+                fill = t.accent, radius = ui::round{ radius = t.radius * 2.0 },
+                padding = ui::Insets{ left = t.padding * 3.0, right = t.padding * 3.0, top = t.padding, bottom = t.padding },
+                transform = ui::Transform{ scale = s, .. }, ..
+            }
+            let banner_id = ui::make_id{ ui, name = "quest banner" }
+            let banner = ui::begin_element{ &ui, id = banner_id, axis = ui::Axis::row, box }
+            ui::add_text{ &ui, text = "Quest complete", style = ui::TextStyle{ color = t.on_accent, size = t.font_size * 1.5, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = banner }
+        }
+        ui::end{ &ui, scope = section }
+    }
+
+    // A swatch whose colour follows its target over 0.6 s: the accent, or the danger colour.
+    fn show_colour { mut ui: ui::Ui, mut page: MotionPage } {
+        let t = ui.theme
+        let section = begin_section{ &ui, id = "colour", title = "A colour that follows its target" }
+        _ = ui::add_checkbox{ &ui, label = "Warm", value = &page.warm, opts = ui::Opts{ .. } }
+        let id = ui::make_id{ ui, name = "swatch" }
+        let c = ui::animate_color{ &ui, id, target = if page.warm { t.danger } else { t.accent }, from = null, duration = 0.6, ease = ui::Ease::cubic_in_out }
+        let swatch = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = 160.0 }, height = ui::fix{ size = 28.0 }, fill = c, radius = ui::round{ radius = t.radius }, ..
+        } }
+        ui::end{ &ui, scope = swatch }
+        ui::end{ &ui, scope = section }
+    }
+}

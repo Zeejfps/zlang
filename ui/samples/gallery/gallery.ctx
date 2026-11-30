@@ -4,7 +4,8 @@
 //
 // The gallery is a page switcher over one page a file: page_basic.ctx (stage 9), page_text.ctx
 // (stage 10), page_windows.ctx (stage 11), page_data.ctx (stage 12), page_frames.ctx (9-slice
-// frames, plan section 11.1). Each page file declares its
+// frames, plan section 11.1), page_motion.ctx (tweens and transforms, plan section 11.2). Each page
+// file declares its
 // title, whether it is listed, its state and its `show_*` function; the switcher lists the pages
 // that are listed, so a page is added by its own file alone. Above the pages: the theme switch,
 // and in the corner what the last frame came to (shapes, drops, problems), which a well-formed
@@ -27,6 +28,7 @@ namespace gallery {
         windows: WindowsPage,
         data: DataPage,
         frames: FramesPage,
+        motion: MotionPage,
     }
 
     // A gallery in the dark theme on its first page. `picture` is the image the basic page shows,
@@ -36,19 +38,19 @@ namespace gallery {
         return Gallery{
             page = 0, dark = true, stats = ui::Stats{ .. },
             basic = make_basic_page{ picture }, text = make_text_page{}, windows = make_windows_page{}, data = make_data_page{},
-            frames = make_frames_page{},
+            frames = make_frames_page{}, motion = make_motion_page{},
         }
     }
 
     // The pages in the switcher's order: their titles, and which are listed.
-    const PAGE_COUNT: u32 = 5
+    const PAGE_COUNT: u32 = 6
 
     fn get_page_title { page: u32 } -> []u8 {
-        return match page { 0 => BASIC_PAGE_TITLE, 1 => TEXT_PAGE_TITLE, 2 => WINDOWS_PAGE_TITLE, 3 => DATA_PAGE_TITLE, else => FRAMES_PAGE_TITLE }
+        return match page { 0 => BASIC_PAGE_TITLE, 1 => TEXT_PAGE_TITLE, 2 => WINDOWS_PAGE_TITLE, 3 => DATA_PAGE_TITLE, 4 => FRAMES_PAGE_TITLE, else => MOTION_PAGE_TITLE }
     }
 
     fn is_page_listed { page: u32 } -> bool {
-        return match page { 0 => BASIC_PAGE_LISTED, 1 => TEXT_PAGE_LISTED, 2 => WINDOWS_PAGE_LISTED, 3 => DATA_PAGE_LISTED, else => FRAMES_PAGE_LISTED }
+        return match page { 0 => BASIC_PAGE_LISTED, 1 => TEXT_PAGE_LISTED, 2 => WINDOWS_PAGE_LISTED, 3 => DATA_PAGE_LISTED, 4 => FRAMES_PAGE_LISTED, else => MOTION_PAGE_LISTED }
     }
 
     // The listed page titled `title`; null when no listed page has that title.
@@ -82,7 +84,8 @@ namespace gallery {
             1 => show_text_page{ &ui, page = &g.text }
             2 => show_windows_page{ &ui, page = &g.windows }
             3 => show_data_page{ &ui, page = &g.data }
-            else => show_frames_page{ &ui, page = &g.frames }
+            4 => show_frames_page{ &ui, page = &g.frames }
+            else => show_motion_page{ &ui, page = &g.motion }
         }
         ui::end{ &ui, scope = scroll }
         ui::add_separator{ &ui, opts }
