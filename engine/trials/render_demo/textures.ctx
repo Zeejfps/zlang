@@ -113,8 +113,8 @@ namespace textures {
     // ---- the pictures (level 0; RGBA8)
 
     // The ground: a checker of 64-texel tiles with a dark grout line, each tile labelled with two
-    // glyphs of the HUD font at 2 texels a font pixel (text-like detail that blurs away in the
-    // mips).
+    // glyphs of the trial's font8x8 table (font8x8.ctx) at 2 texels a font pixel (text-like detail
+    // that blurs away in the mips).
     fn draw_ground { levels: Levels } {
         let size = @as(usize, levels.size)
         let data = levels.data[0]
@@ -140,7 +140,7 @@ namespace textures {
                     let code = chars[@as(usize, hash{ x = @as(u32, tx * 31 + ty * 7 + which) } % 32)]
                     let gx = ((lx - 16) % 16) / 2
                     let gy = (ly - 24) / 2
-                    let bits = render::FONT8X8[@as(usize, code) * 8 + gy]
+                    let bits = font8x8::BITS[@as(usize, code) * 8 + gy]
                     if ((bits >> @as(u8, gx)) & 1) != 0 {
                         r = if light { 30 } else { 236 }
                         g = if light { 34 } else { 230 }

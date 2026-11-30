@@ -1,0 +1,16 @@
+frame 200x160
+rect 10,10 29x53 fill=282C34FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+image 10,10 3x3 img=6 uv=0,0,0.25,0.25 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+image 13,10 11x3 img=6 uv=0.25,0,0.75,0.25 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+image 24,10 3x3 img=6 uv=0.75,0,1,0.25 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+image 10,13 3x11 img=6 uv=0,0.25,0.25,0.75 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+image 13,13 11x11 img=6 uv=0.25,0.25,0.75,0.75 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+image 24,13 3x11 img=6 uv=0.75,0.25,1,0.75 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+image 10,24 3x3 img=6 uv=0,0.75,0.25,1 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+image 13,24 11x3 img=6 uv=0.25,0.75,0.75,1 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+image 24,24 3x3 img=6 uv=0.75,0.75,1,1 tint=FFFFFFFF quarter=0 angle=0 radius=0,0,0,0 blend=alpha clip=0
+text 13,13 font=0 size=11 E4E7EDFF clip=0 "Hi"
+rect 10,30 23x9 fill=4A90E2FF radius=2.25,2.25,2.25,2.25 border=1,1,1,1 C8C8C8FF,C8C8C8FF,C8C8C8FF,C8C8C8FF clip=0
+line 11.5,31 25,35.5 width=1.125 cap=round FAFAFAFF clip=0
+rect 10,42 29x21 fill=303641FF radius=3,3,3,3 border=1,1,1,1 4B5362FF,4B5362FF,4B5362FF,4B5362FF clip=0
+text 19,47 font=0 size=11 E4E7EDFF clip=0 "Go"

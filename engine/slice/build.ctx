@@ -18,6 +18,12 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::add_sources{ &b, exe, dir = "../platform" }
     build::add_sources{ &b, exe, dir = "../vk" }
     build::add_sources{ &b, exe, dir = "../render" }
+    build::add_sources{ &b, exe, dir = "../../ui/core" }    // render::Frame.ui is ui/'s staged draw list: ui/core and ui/stage (std alone)
+    build::add_sources{ &b, exe, dir = "../../ui/stage" }
+    build::add_sources{ &b, exe, dir = "../../ui/fonts" }   // the game's UI (ui/, gui): FreeType rasterises, HarfBuzz shapes
+    build::add_sources{ &b, exe, dir = "../../ui/test" }    // the script's `ui press`: ui/'s test driver's pointer steps (std alone)
+    build::link{ &b, exe, lib = "freetype" }
+    build::link{ &b, exe, lib = "harfbuzz" }
     build::add_sources{ &b, exe, dir = "../render_vk" }
     build::add_sources{ &b, exe, dir = "../gltf" }
     build::add_sources{ &b, exe, dir = "../texture" }
@@ -27,6 +33,7 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::add_sources{ &b, exe, dir = "game" }
     build::add_sources{ &b, exe, dir = "terrain" }
     build::add_sources{ &b, exe, dir = "view" }
+    build::add_sources{ &b, exe, dir = "ui" }
     build::add_sources{ &b, exe, dir = "app" }
     build::optimize{ &b, exe, level = 2 }
     build::trace_calls{ &b, exe, on = true }

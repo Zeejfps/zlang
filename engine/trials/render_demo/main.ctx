@@ -2,9 +2,9 @@ use std::{Args, Fs, Io, Mem, alloc, heap, math as libm, slice, utf8, io}
 
 // The render core's trial: heightfield terrain and flat ground over several cells, primitives and
 // props in two cells (one of them at a negative cell x), a low sun with ray-traced shadows, fog,
-// sky, an emissive orb, point lights and a HUD (scene.ctx). Windowed it is a fly camera (WASD,
-// mouse look, Space/C up/down, Shift fast, F11 fullscreen, a click captures the mouse, Esc
-// quits); headless it draws frames and saves a PNG.
+// sky, an emissive orb, point lights and a caption panel drawn through ui/ (scene.ctx, Frame.ui).
+// Windowed it is a fly camera (WASD, mouse look, Space/C up/down, Shift fast, F11 fullscreen, a
+// click captures the mouse, Esc quits); headless it draws frames and saves a PNG.
 //
 //   render_demo [--headless] [--size WxH] [--frames N] [--shot FILE] [--resize-to WxH]
 //               [--empty] [--view N|materials|mip|tree] [--fullscreen] [--fullscreen-at N]...
@@ -24,9 +24,9 @@ use std::{Args, Fs, Io, Mem, alloc, heap, math as libm, slice, utf8, io}
 // One renderer draws every view: the visibility buffer (engine/render_vk/PIPELINE.md).
 // --resize-to resizes the window (headless: the renderer) halfway through --frames, to test
 // resizing: the shot then has the new size. --empty draws frames with no instances, lights or
-// HUD items. --view picks a starting camera: 0 the overview, 1 close to the crates (first-person
+// panel. --view picks a starting camera: 0 the overview, 1 close to the crates (first-person
 // shadow detail), 2 high above the terrain; `materials`, `mip` and `tree` the materials scene
-// (materials.ctx) from its three cameras, no HUD. --debug-view shows a render::DebugView. --time
+// (materials.ctx) from its three cameras, no panel. --debug-view shows a render::DebugView. --time
 // T starts the clock at T seconds (headless frames add 1/60 s each). --pan (headless) slides the
 // camera 0.15 m right and turns it 0.006 rad left each frame (for the motion view).
 // --no-occlusion turns the depth-pyramid tests off. --reproject-shots BASE (headless): after
@@ -460,7 +460,7 @@ fn move_fly { mut sdl: sdl::Sdl, mut fly: Fly, input: plat::Input, dt: f32 } {
 }
 
 fn make_frame {
-    fly: Fly, instances: []render::Instance, lights: []render::PointLight, hud: []render::HudItem, time: f32, materials_scene: bool,
+    fly: Fly, instances: []render::Instance, lights: []render::PointLight, ui: ?*ui_stage::Staged, time: f32, materials_scene: bool,
 } -> render::Frame {
     // The materials scene: a higher sun from the side, dimmer, so the lights and the normal map read.
     let sun_dir = if materials_scene { math::Vec3{ x = -0.6, y = 0.5, z = 0.45 } } else { math::Vec3{ x = -0.75, y = 0.45, z = 0.22 } }
@@ -472,7 +472,7 @@ fn make_frame {
         },
         fog = render::Fog{ color = render::color_from_srgb{ r = 190, g = 188, b = 185 }, density = 0.0045, height_falloff = 0.04, base_height = 0.0 },
         exposure = 1.0, time,
-        instances, lights, hud,
+        instances, lights, ui,
         ..
     }
 }
@@ -574,9 +574,16 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
     // --trace-luminance: every frame's mean luminance.
     let traced = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = if opts.trace_luminance { @as(usize, opts.frames ifnull 1) } else { 0 } }
     defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = traced, count = 0 }
-    let mut shot_hud: usize = 0
+    let mut shot_panel = false
     defer _ = alloc::resize(render::PointLight, heap::Heap){ realloc = heap::alloc, heap = &h, mem = mat_lights, count = 0 }
-    let mut hud: [16]render::HudItem
+    // The caption panel (scene::build_panel): a bare ui draw list in font8x8's table, staged into
+    // Frame.ui each frame it shows.
+    let mut panel = try ui::draw::make(heap::Heap){ realloc = heap::alloc, heap = &h, cmds = 32, text = 512, clips = 1, fonts = 3 }
+    let panel_fonts = try scene::add_panel_fonts(heap::Heap){ list = &panel, realloc = heap::alloc, heap = &h } ifnull { return panel_fonts_full }
+    let mut staged = try ui_stage::make(heap::Heap){ realloc = heap::alloc, heap = &h, cap = ui_stage::Capacity{
+        rects = 64, glyphs = 512, images = 16, shapes = 16, draws = 32, passes = 2,
+        atlas_width = 512, atlas_height = 512, atlas_max_height = 512, glyph_cache = 256, raster_bytes = 4096,
+    } }
 
     let clock = plat::start_clock{ &sdl }
     let mut resize_at: ?u32 = null
@@ -645,8 +652,14 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         }
         if render::is_minimized{ r } { skipped = skipped + 1 }
         let size = render::output_size{ r }
-        let hud_count = if opts.empty or materials_scene or opts.sky or opts.gi_view != null or opts.shadow_view { 0 } else { scene::build_hud{ width = size.width, height = size.height, frames, out = hud[..] } }
-        shot_hud = hud_count
+        let show_panel = not (opts.empty or materials_scene or opts.sky or opts.gi_view != null or opts.shadow_view)
+        if show_panel {
+            scene::build_panel{ list = &panel, fonts = panel_fonts, width = size.width, height = size.height }
+            ui_stage::stage{ out = &staged, list = &panel, provider = null }
+            if panel.dropped != 0 or staged.dropped != 0 { return panel_dropped }
+        }
+        shot_panel = show_panel
+        let ui: ?*ui_stage::Staged = if show_panel { &staged } else { null }
         gi_scene::place_light{ s = &gs, frame = frames, jump = opts.light_jump }
         // --detour-at: the camera 1.5 m aside and turned 0.5 rad for 20 frames.
         let mut eye = fly
@@ -661,7 +674,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         if opts.move and materials_scene and count > 1 { move_sphere{ inst = &instances[1], time = t } }
         if count > vm_at { carried::place{ pair = instances[vm_at..count], pos = eye.pos, yaw = eye.yaw, pitch = eye.pitch } }
         try render::draw_frame{ &r, frame = finish_frame{ frame = make_frame{
-            fly = eye, instances = instances[..count], lights, hud = hud[..hud_count], time = t, materials_scene,
+            fly = eye, instances = instances[..count], lights, ui, time = t, materials_scene,
         }, opts, gs = &gs } }
         if frames > WARMUP or opts.headless { render::add_pass_times{ totals = &gpu_times, times = render::read_pass_times{ &r } } }
         if opts.trace_luminance and @as(usize, frames) < traced.len {
@@ -686,7 +699,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
     }
     if opts.check_atmosphere {
         let frame = apply_sky_options{ frame = make_frame{
-            fly, instances = instances[..count], lights, hud = hud[..0], time = opts.time + @as(f32, frames) / 60.0, materials_scene,
+            fly, instances = instances[..count], lights, ui = null, time = opts.time + @as(f32, frames) / 60.0, materials_scene,
         }, opts }
         if not try check_atmosphere{ &io, &r, frame } { return atmosphere_check_failed }
     }
@@ -701,7 +714,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         if opts.headless {
             let t = opts.time + @as(f32, @max(frames, 1) - 1) / 60.0
             let last = finish_frame{ frame = make_frame{
-                fly, instances = instances[..count], lights, hud = hud[..shot_hud], time = t, materials_scene,
+                fly, instances = instances[..count], lights, ui = if shot_panel { &staged } else { null }, time = t, materials_scene,
             }, opts, gs = &gs }
             if not render::is_scene_ready{ r } {
                 // The RT scene isn't whole yet (a small --blas-budget): the last frame again until it is.
@@ -727,7 +740,7 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
         if opts.check_sun_shadow {
             if shadow is some{ value = s } {
                 // The shot's frame again: its camera and sun.
-                let shown = finish_frame{ frame = make_frame{ fly, instances = instances[..count], lights, hud = hud[..0], time = opts.time, materials_scene }, opts, gs = &gs }
+                let shown = finish_frame{ frame = make_frame{ fly, instances = instances[..count], lights, ui = null, time = opts.time, materials_scene }, opts, gs = &gs }
                 if not try shadow_scene::check_sun_shadow{
                     &io, &fs, &h, s = &s, camera = shown.camera, sun = shown.sun.direction, skew = opts.sun_skew, shot = path, px = try render::read_pixels{ &r },
                 } { return sun_shadow_check_failed }
@@ -745,6 +758,9 @@ fn run_demo { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut r: render::Renderer
 }
 
 error mip_check_failed
+error panel_fonts_full
+// The caption panel lost a shape (its draw list or its staging was too small).
+error panel_dropped
 error gi_check_failed
 error sun_shadow_check_failed
 
@@ -791,14 +807,13 @@ fn take_reproject_shots {
     let slide: f32 = if turn == null { 0.3 } else { 0.0 }
     moved.pos = world::offset_pos{ p = fly.pos, d = math::vec3::scale{ v = render::camera_right{ rot }, s = slide } }
     moved.yaw = fly.yaw + (turn ifnull 0.02)
-    let none: []render::HudItem = slice::empty(render::HudItem){}
     let t2 = time + 1.0 / 60.0
     render::set_debug_view{ &r, view = render::DebugView::reproject }
     let names: [3][]u8 = ["previous", "reprojected", "current"]
     for k in 0..4 {
         let eye = if k < 2 { fly } else { moved }
         if instances.len > vm_at { carried::place{ pair = instances[vm_at..], pos = eye.pos, yaw = eye.yaw, pitch = eye.pitch } }
-        try render::draw_frame{ &r, frame = make_frame{ fly = eye, instances, lights, hud = none, time = if k < 2 { time } else { t2 }, materials_scene } }
+        try render::draw_frame{ &r, frame = make_frame{ fly = eye, instances, lights, ui = null, time = if k < 2 { time } else { t2 }, materials_scene } }
         if k > 0 {
             let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
             defer utf8::free{ b = &b }

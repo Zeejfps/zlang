@@ -18,8 +18,8 @@ engine/
   base/          math (vectors, matrices, quaternions), png (read + write), ktx2 (read + write), small helpers
   platform/      SDL2 binding: window, input, time, Vulkan surface            (namespace sdl, plat)
   vk/            Vulkan externs and structs. Only render_vk uses it.           (namespace vk)
-  render/        backend-neutral render interface: meshes, materials, textures, Frame, HUD (namespace render)
-  render_vk/     the Vulkan backend: device, frame, post, HUD, output, read-back (namespace rvk)
+  render/        backend-neutral render interface: meshes, materials, textures, Frame, UI images (namespace render)
+  render_vk/     the Vulkan backend: device, frame, post, the ui pass (ui/'s draw list), output, read-back (namespace rvk)
   render_vk/vis/ the renderer's pipeline: one file per subsystem; vis.ctx owns the pass order (namespace rvk)
   shaders/       Slang sources; compiled to SPIR-V by slangc into shaders/spv/ (ignored)
   shaders/vis/   the pipeline's Slang: the material library, lighting, RT, GI, sky, terrain

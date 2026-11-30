@@ -1,8 +1,8 @@
 // ui_check: the system fonts the tests read, and the skip of a test that needs one this machine
-// lacks. A font is a file the platform has or does not: UI_FONT, UI_CJK_FONT and UI_ITALIC_FONT
-// name another one (a variable, because a machine has its fonts once for every run; an argument
+// lacks. A font is a file the platform has or does not: UI_FONT, UI_CJK_FONT, UI_ITALIC_FONT and
+// UI_OLDSTYLE_FONT name another one (a variable, because a machine has its fonts once for every run; an argument
 // is for what one run names, as the goldens' update). A test that needs a font gets its path from
-// `get_latin_font` (or `get_cjk_font`, `get_italic_font`), which skips the test with the reason
+// `get_latin_font` (or `get_cjk_font`, `get_italic_font`, `get_oldstyle_font`), which skips the test with the reason
 // when the file is not there, as `test::skip` does everywhere (spec section 20, rule 5):
 //
 //     ui/tests/fonts/main.ctx:412: skip: falls_back_to_a_cjk_face: no CJK font at C:/Windows/Fonts/msyh.ttc (set UI_CJK_FONT)
@@ -46,6 +46,11 @@ namespace ui_check {
     const ITALIC_WINDOWS: [1][]u8 = ["C:/Windows/Fonts/segoeuii.ttf"]
     const ITALIC_MACOS: [1][]u8 = ["/System/Library/Fonts/Supplemental/Arial Italic.ttf"]
     const ITALIC_LINUX: [2][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf", "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf"]
+    // Faces whose default figures are old-style (a '1' as high as an 'x', a '3' below the
+    // baseline) and which have the `lnum` and `tnum` features: Constantia, Georgia, EB Garamond.
+    const OLDSTYLE_WINDOWS: [1][]u8 = ["C:/Windows/Fonts/constan.ttf"]
+    const OLDSTYLE_MACOS: [1][]u8 = ["/System/Library/Fonts/Supplemental/Georgia.ttf"]
+    const OLDSTYLE_LINUX: [2][]u8 = ["/usr/share/fonts/opentype/ebgaramond/EBGaramond12-Regular.otf", "/usr/share/fonts/OTF/EBGaramond12-Regular.otf"]
 
     // The Latin face: UI_FONT, else the platform's.
     fn find_latin_font { mut fs: Fs, mut proc: Proc } -> Found {
@@ -63,6 +68,20 @@ namespace ui_check {
     fn find_italic_font { mut fs: Fs, mut proc: Proc } -> Found {
         let defaults = match target::OS { windows => { ITALIC_WINDOWS[..] } macos => { ITALIC_MACOS[..] } linux => { ITALIC_LINUX[..] } }
         return find_font{ &fs, &proc, variable = "UI_ITALIC_FONT", defaults }
+    }
+
+    // A face with old-style default figures and `lnum` and `tnum`: UI_OLDSTYLE_FONT, else the
+    // platform's.
+    fn find_oldstyle_font { mut fs: Fs, mut proc: Proc } -> Found {
+        let defaults = match target::OS { windows => { OLDSTYLE_WINDOWS[..] } macos => { OLDSTYLE_MACOS[..] } linux => { OLDSTYLE_LINUX[..] } }
+        return find_font{ &fs, &proc, variable = "UI_OLDSTYLE_FONT", defaults }
+    }
+
+    // The face with old-style figures' file; the running test is skipped when there is none.
+    fn get_oldstyle_font { mut t: Test, mut fs: Fs, mut proc: Proc } -> []u8 {
+        let found = find_oldstyle_font{ &fs, &proc }
+        if not found.found { skip_font{ &t, what = "no font with old-style figures at ", path = found.path, variable = "UI_OLDSTYLE_FONT" } }
+        return found.path
     }
 
     // The Latin face's file; the running test is skipped when there is none.

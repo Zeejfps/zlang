@@ -1,0 +1,4 @@
+// The field cache's test (tests/ui/cache.sh; OUT is replaced by it): the start, one settled shot of
+// the HUD (the location, the clock and the hint: field text and field shadows).
+step 2
+shot OUT

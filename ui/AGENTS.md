@@ -40,7 +40,8 @@ the pixels an element declared with that length gets:
 
 What follows from it, and what a reviewer checks:
 
-- No snapping anywhere: nothing rounds at emit or at staging, and nothing converts pixels back to
+- No snapping anywhere: nothing rounds at emit or at staging (but the edges of an element under a
+  transform, which emit maps to whole pixels by one rule, below), and nothing converts pixels back to
   logical units. If you find yourself writing `/ scale`, stop: the one place a widget divides by the
   scale is to turn a pixel drag into a change of a logical value it stores.
 - Ints and floats never mix implicitly, so most unit mistakes do not compile. The ones that do are
@@ -50,7 +51,10 @@ What follows from it, and what a reviewer checks:
   glyph table is magnified by size / height with every glyph put on whole pixels (`ui::lay_glyphs`),
   and only the pen inside a run is fractional. KOTOR text drawn through the framework does not
   reproduce `lib/gui`'s fractional sizes (the owner's decision, PLAN.md section 2.7): do not add a
-  path that keeps a text size or a glyph between pixels.
+  path that keeps a text size or a glyph between pixels. The one quad that is not whole pixels is a
+  distance-field glyph's: its field is scaled to the text's whole pixel size and put from the pixel
+  its pen rounds to, as a coverage glyph is, but its width and bearings are the field's times
+  size / field (PLAN.md section 2.7, "Distance fields").
 - Dots mean "may be cut". A single line marked `Overflow::ellipsis` with a FIT width is laid out as
   GROW capped at its own width: it gives room up when its row is short, shared alike with every
   other child that may (a stock label is one). Text that must never be cut (a status bar's counts)
@@ -65,6 +69,20 @@ What follows from it, and what a reviewer checks:
   `ceil_pixels`, `round_pixels` or the conversions above, which take NaN as 0 and hold what is out of
   range. Test the extremes: `i32` max, a negative size, a scale of 0 or NaN.
 - A test compares rectangles with `==`, never with a tolerance.
+- A 9-slice (`ui::Nine`, PLAN.md section 11.1) is image shapes only: no draw command, instance kind
+  or shader of its own. Its corners and tiles are lengths by the length rule (`ui::scale_nine`),
+  never a texel size rounded first; its pieces cover the rectangle exactly at any size and position;
+  a last tile is cut by its rectangle and its uv, never by a clip entry; and a frame comes in through
+  a call or a `Box`, never through the theme (a theme holds no images).
+- Animations read the frame's time only: a kept tween (`animate_f32`, `animate_color`) runs by the
+  sum of the frames' `dt` (`get_frame_time`), a sampled one (`ui::Tween`) by the time its caller
+  gives, and nothing in `ui/` reads a clock. Motion off (`set_motion`) puts every tween asked
+  through the Ui at its end, so a settled picture never depends on the frames before it.
+- A transform (`Box.transform`, PLAN.md section 11.2) is applied at emit only, never in the layout:
+  a rectangle's edges are mapped one by one to the nearest pixel (so what touched still touches),
+  a text's size stays a whole pixel size, borders and a nine's corners go by the length rule, radii
+  and lines scale exactly, and hit regions follow what is drawn. A transform of nothing emits the
+  same bytes as none: a change to emit keeps every golden.
 - A widget whose pixel sizes come from its own last width (a table's columns from last frame's
   `get_rect`) declares the part that holds them `take{ 1.0 }` of itself, not a fixed size: a part
   counts for nothing when its parent is fitted, so the widget follows its parent and is never held
@@ -120,11 +138,13 @@ program takes about 0.1 s.
 kotor/tools/ctxc test ui/tests/draw                    # stage 0: draw list, recorder, formatting, the unit conversions
 kotor/tools/ctxc test ui/tests/text                    # stage 1: fonts, measuring, wrapping, caret
 kotor/tools/ctxc test ui/tests/stage                   # stage 2: instances, atlas, batching; writes ui/out/stage-atlas.png
-kotor/tools/ctxc test ui/tests/fonts                   # stage 4: FreeType and HarfBuzz; UI_FONT, UI_CJK_FONT name the faces
+kotor/tools/ctxc test ui/tests/fonts                   # stage 4: FreeType and HarfBuzz; UI_FONT, UI_CJK_FONT, UI_OLDSTYLE_FONT name the faces
 kotor/tools/ctxc test ui/tests/layout                  # stages 5 and 6: the Ui, ids, the tree, layout, emit, the pixel properties
 kotor/tools/ctxc test ui/tests/input                   # stage 7: input, interaction, focus, state, nodes, the driver
 kotor/tools/ctxc test ui/tests/layers                  # stage 8: overlays, windows, modals, popups, tooltips, scroll regions
 kotor/tools/ctxc test ui/tests/widgets                 # stages 9 to 12: the stock widgets (basic.ctx, windows.ctx, data.ctx, keys.ctx)
+kotor/tools/ctxc test ui/tests/nine                    # 9-slice pictures (PLAN.md section 11.1): add_nine, Box.nine, the framed widgets
+kotor/tools/ctxc test ui/tests/tween                   # tweens (PLAN.md section 11.2): curves, sampled and kept tweens, motion off, Box.transform
 kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui (no window)
 kotor/tools/ctxc test ui/tests/shots                   # stages 3 and 4: pictures from the OpenGL backend in ui/out (UI_SHOTS_DIR); look at them
 kotor/tools/ctxc test ui/tests/widgets slider          # only the tests whose names contain `slider` (any number of filters)
@@ -132,7 +152,7 @@ kotor/tools/ctxc test ui/tests/widgets --list          # the tests, FILE:LINE: N
 kotor/tools/ctxc test ui/tests/draw -- --update-goldens   # rewrite the goldens after an intended change (any package; everything after `--` is the tests')
 kotor/tools/ctxc test ui/tests/widgets slider -- --update-goldens   # the goldens of the tests that match, only
 kotor/tools/ctxc test ui/tests/fonts --no-skips        # exit 1 if a test was skipped (a machine that must lack nothing)
-UI_FONT=C:/no/such.ttf kotor/tools/ctxc test ui/tests/fonts   # every test skipped, each with its reason: `17 run, 0 passed, 0 failed, 17 skipped`
+UI_FONT=C:/no/such.ttf UI_OLDSTYLE_FONT=C:/no/such.ttf kotor/tools/ctxc test ui/tests/fonts   # every test but the tags' skipped, each with its reason: `27 run, 1 passed, 0 failed, 26 skipped`
 kotor/tools/ctxc check ui/tests/widgets                # the front end alone: every error of the package, nothing built (about 3 s)
 kotor/tools/ctxc run ui/samples/demo_gl                # the gallery in a window
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Windows --theme light --scale 1.5 --shot ui/out/windows.png
@@ -147,7 +167,7 @@ ui/tools/check                                         # everything: the shader 
 ```
 
 demo_gl's options: `--font PATH` (default the platform's, `C:/Windows/Fonts/segoeui.ttf` on
-Windows), `--theme dark|light`, `--page TITLE` (a listed gallery page: Basic, Windows, Data),
+Windows), `--theme dark|light`, `--page TITLE` (a listed gallery page: Basic, Text, Windows, Data, Frames, Titles, Motion),
 `--scale S` (device pixels a logical unit; in a window, the monitor's scale times S), `--size WxH`
 (the surface in logical units, default 1040x720), `--script PATH` (drive the gallery with a
 script, then stop), `--frames N` (headless without a script: 2), `--headless` (an offscreen target
@@ -170,6 +190,21 @@ set, measured). Do not read a font file to hand its bytes to `add_face`, which c
 keeps the copy resident; that is for a font a program holds in memory anyway. While a face is alive
 its file is mapped (on Windows it cannot be written over); `release_face` or `close` unmaps it. The
 rules (path encoding, errors) are the comment at `add_face_file`.
+
+A face is coverage (hinted, rasterised at each size: small and ordinary text) or a distance field
+(`ui_fonts::add_sdf_face_file{ &lib, path, index, sdf = ui_fonts::SdfOpts{ .. } }`: each glyph made
+once, at `SdfOpts.pixels`, by FreeType's SDF render mode, and scaled to every size: titles, banners,
+text whose size or look animates). A program that wants both adds the file twice; both are shaped and
+measured alike, so the same text lays out the same in either. Only a field face's glyphs draw an
+outline and a glow: `TextStyle.effect` (logical units), `ui::paint_text_effect` and
+`ui::draw::add_text_effect` (pixels) take a `ui::TextEffect`, which may change every frame. The design
+and its limits are PLAN.md section 2.7, "Distance fields"; the gallery's Titles page shows it.
+
+A font may carry OpenType features: `ui_fonts::make_font_with{ &lib, &ui, face, features }` (or
+`describe_face_with` for a draw list) with `ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "lnum" }, .. }`
+(`value` 1 on, 0 off; at most `MAX_FEATURES`), for lining (`lnum`) or tabular (`tnum`) figures and
+the like. It is a style of the face, a handle of its own: its runs are cached apart from the face's,
+its sized variants and glyphs are the face's. A feature the face lacks changes nothing.
 
 **Tests.** A test is a `#test` fn (ctxlang spec section 20) in a package under `ui/tests/<name>/`,
 run by `ctxc test`, each in a process of its own. The runner prints one line a failure, at the
@@ -208,7 +243,8 @@ Writing one:
   lines need is `@require(&t, c)`, which ends the test.
 - A test that needs what a machine may lack (a font, an OpenGL window) skips itself with
   `test::skip{ &t, why }` once it finds it missing, from whatever fn finds out: `ui_check::get_latin_font`
-  and `get_cjk_font` (the fonts' paths, found by `UI_FONT`, `UI_CJK_FONT`, else the platform's) and
+  and `get_cjk_font`, `get_oldstyle_font` (the fonts' paths, found by `UI_FONT`, `UI_CJK_FONT`,
+  `UI_OLDSTYLE_FONT`, else the platform's) and
   `skip_without_gl_window` in `ui/tests/shots` do. The runner prints `FILE:LINE: skip: NAME: WHY` and
   counts it as skipped, and the test ends there, so a `return` follows `skip` where a path must end.
   A test that must not run at all is `#test{ skip = "why" }`. The font paths stay environment
@@ -238,13 +274,14 @@ are ignored in the compare, so a checkout with Windows line ends still matches.
 ui/
   AGENTS.md PLAN.md .gitignore     (.gitignore: /out/ and *.actual.txt)
   core/       namespace ui         values, draw list, numbers, fonts and text, the Ui, ids, tree, layout, emit
-    types.ctx   Rect (i32 pixels), Color, Uv, Sides (i32), RectStyle, Cmd, Clip, Region, FontDef, DrawList
-    draw.ctx    ui::draw: make, reset, add, add_clip, add_rect, add_image, add_line, add_text, add_host
+    types.ctx   Rect (i32 pixels), Color, Uv, Sides (i32), RectStyle, TextEffect, Cmd, Clip, Region, FontDef, DrawList
+    draw.ctx    ui::draw: make, reset, add, add_clip, add_rect, add_image, add_line, add_text, add_text_effect, add_host
     num.ctx     pick_min/max, clamp_f32, clamp_i32; the pixel helpers: MAX_PIXELS,
                 hold_pixels, add_pixels, sub_pixels, floor_pixels, ceil_pixels, round_pixels, hold_scale,
                 scale_length, scale_font_size, scale_position, take_fraction
     format.ctx  format_fixed (a runtime digit count, trimmed or not, over std's fmt), format_hex, format_color
-    font.ctx    the provider hook types, decode_char, get_font_scale; ui::draw: add_font, has_font, get_font, add_known_text
+    font.ctx    the provider hook types (GlyphBitmap: coverage or a distance field), decode_char, get_font_scale;
+                to_pixel_effect, fade_effect, has_effect_ink; ui::draw: add_font, has_font, get_font, add_known_text
     text.ctx    lay_glyphs, LineBox; ui::text: Cache, measure_text (i32, rounded up), sum_text, get_line_metrics,
                 wrap_text, fit_ellipsis, step_caret, locate_caret, pick_index, ceil_width, round_metrics
     ui.ctx      Ui, Capacity, Theme, Config, Stats, Problem, FrameInfo; make, begin_frame, end_frame; report_problem,
@@ -252,13 +289,24 @@ ui/
                 to_pixel_position, to_pixels_f32, to_font_size, to_pixel_sides, to_pixel_corners, get_scale);
                 the Ui as an @fmt sink (every spec), write_fixed (a runtime digit count), take_text
     id.ctx      Id, Scope, make_id, push_id, push_key, end; ui::id: the scope stack, write_path
-    tree.ctx    Box, Size, Place, Insets, TextStyle, Opts (logical units); fix, fix_pixels, take, place, place_pixels, inset;
-                begin_element, add_text, add_host_slot, paint_* (pixels); ui::tree: Element (pixels), Extent, open_element
+    tree.ctx    Box (its `nine` and `transform` too), Size, Place, Insets, TextStyle, Opts (logical units); fix, fix_pixels, take, place, place_pixels, inset;
+                begin_element, add_text, add_host_slot, paint_* (pixels, paint_text_effect among them); ui::tree:
+                Element (pixels), Extent, open_element
+    nine.ctx    9-slice pictures (PLAN.md section 11.1): Nine (logical), NineFill, NinePixels, scale_nine, to_nine_pixels,
+                get_nine_insets, paint_nine; ui::draw::add_nine (image pieces: exact cover, cut last tiles, culled to
+                the clip); ui::emit::put_nine (what Box.nine draws, faded by the opacity around it)
     layout.ctx  ui::layout: solve, position: the flow solver in integer pixels (fit, grow, fix, take, min and max,
                 alignment, wrapped text and dots); its rounding rules are the comment at its top
-    emit.ctx    Hit, get_rect; ui::emit: emit_frame (clips, opacity, hit regions; nothing is rounded here)
+    emit.ctx    Hit, get_rect; ui::emit: emit_frame (clips, opacity, transforms, hit regions; nothing is rounded here
+                but a transformed element's mapped edges)
+    ease.ctx    Ease, ease: the easing curves, total (exactly 0 and 1 at and past the ends, NaN the end)
+    tween.ctx   Offset, Tween, ColorTween, OffsetTween; ui::tween::sample_* (pure); sample_* through the Ui,
+                animate_f32, animate_color (kept under an id, dropped a frame after nobody asks), get_frame_time,
+                set_motion, has_motion; the kept tweens' subsystem (`ui.tween`)
+    transform.ctx Transform (logical), TransformPixels, tint_color, MAX_TRANSFORM_SCALE; ui::emit::Mapping and the
+                map_* calls emit draws through (the rules, PLAN.md section 11.2)
     host.ctx    Event (the pointer in device pixels), Key (a desktop's keys; `alt`: Alt alone), Shortcut, Cursor, Requests
-    input.ctx interact.ctx focus.ctx state.ctx nodes.ctx layers.ctx scroll.ctx
+    input.ctx interact.ctx focus.ctx state.ctx nodes.ctx layers.ctx scroll.ctx tween.ctx
                 one subsystem each: its state (a field of Ui) and make_state, reset_state, finish_frame
     input.ctx   push_event, get_pointer, get_time, is_released, take_key, get_keys, take_key_at, take_typed,
                 take_typed_before (typed text and strokes in the order they came), take_paste, set_cursor,
@@ -294,10 +342,15 @@ ui/
     table.ctx   begin_table, begin_table_row, next_cell, add_cell_text
     plot.ctx    add_plot
     color.ctx   add_color_edit
+    nine.ctx    NineLooks, begin_nine_panel, add_nine_button: widgets framed by a 9-slice, a frame a state
   samples/gallery/  namespace gallery  every widget, no main: gallery.ctx (the page switcher, the theme
                                    switch) and one page a file, page_basic.ctx, page_text.ctx,
-                                   page_windows.ctx, page_data.ctx, each with its LISTED flag; tour.txt
-                                   (a script through the basic page)
+                                   page_windows.ctx, page_data.ctx, page_frames.ctx (9-slices; the
+                                   program puts its frame picture in `frames.frame`), page_titles.ctx
+                                   (distance-field text in the host's `title_font`), page_motion.ctx
+                                   (tweens and transforms), each with its LISTED flag; tour.txt
+                                   (the motion page's banner mid-flight and at rest, then a script
+                                   through the basic page)
   samples/demo_gl/                 program: the gallery on OpenGL and SDL (options under Commands)
   samples/tasks/   namespace tasks program: a to-do list as ordinary desktop software (stage 13): app.ctx
                                    (the application, core and widgets only), main.ctx (the host: window,
@@ -306,8 +359,12 @@ ui/
                                    its canvas is the surface in device pixels
   fonts/      namespace ui_fonts   outline fonts: FreeType rasterises, HarfBuzz shapes; the TextProvider.
                                    A face comes from a file (add_face_file: HarfBuzz maps it, the program never
-                                   holds its bytes) or from bytes a program holds (add_face: copied)
-  shaders/    (GLSL)               ZGF's four shader pairs
+                                   holds its bytes) or from bytes a program holds (add_face: copied); a
+                                   distance-field face from add_sdf_face_file or add_sdf_face (SdfOpts);
+                                   a font with OpenType features from make_font_with, describe_face_with
+                                   (Feature, make_tag: a style of the face, its runs cached apart)
+  shaders/    (GLSL)               ZGF's four shader pairs; canvas_glyph has a distance-field branch, each part
+                                   of it marked `distance field (ui)`
   gl/         namespace ui_gl      the OpenGL 4.1 backend
     glsl/       shaders_glsl.ctx   the shaders' text (generated by tools/build_shaders), a directory of its own
                                    so kotor's renderer adds it without the backend (PLAN.md section 8.1)
@@ -318,13 +375,26 @@ ui/
   test/       namespace ui_test    make_test_font, Driver (the scripted host, which speaks device pixels:
                                    click, drag, tap_key, ...); the samples add it too, so nothing here takes a Test
     script.ctx  run_script: the text scripts demo_gl's --script runs (the commands are its top comment)
+    frame.ctx   make_frame_texels, get_frame_color, make_frame_nine: a 12 by 12 9-slice picture made in code
+                (the shots' and demo_gl's)
   tests/<name>/                    `#test` packages run by `ctxc test`: build.ctx, main.ctx, golden/*.txt
   tests/support/ namespace ui_check  what the tests share and no program adds: compare_golden, is_updating
                                    (`--update-goldens`), make_heap, has_wake (golden.ctx); make_path and
                                    make_out_path, the paths from a test's own directory (paths.ctx); the system
                                    fonts a test may need, found by path, not read, and the skip when one is missing
                                    (font.ctx)
-  tests/fonts/, tests/shots/       their tests skip themselves (`test::skip`) when the machine lacks a font or an OpenGL window
+  tests/nine/                      9-slices: main.ctx (add_nine on a bare list: goldens, the pixel properties,
+                                   the extremes) and ui.ctx (Box.nine, paint_nine, the framed widgets, opacity),
+                                   goldens golden/nine-draw-*, nine-ui-*; tests/shots/nine.ctx draws them on OpenGL
+                                   (nine-gl-1x.png, nine-gl-1.5x.png)
+  tests/tween/                     tweens: main.ctx (make_ui, the curves), ease.ctx (curves, sampled tweens),
+                                   kept.ctx (kept tweens and motion off on the driver's clock), transform.ctx
+                                   (Box.transform: goldens golden/tween-*, identity bytes, touching edges,
+                                   hits, tint, the extremes)
+  tests/fonts/, tests/shots/       their tests skip themselves (`test::skip`) when the machine lacks a font or an OpenGL window;
+                                   each has an sdf.ctx for distance-field faces (shots writes ui/out/sdf-gl.png);
+                                   fonts/features.ctx: OpenType features (lnum, tnum, the cache kept apart)
+  tests/stage/sdf.ctx              distance-field staging through a fake provider: goldens field-1x, field-1.5x
   tests/widgets/                   main.ctx (make_ui, make_driver, make_dump, write_frame, write_nodes, count_text)
                                    and a file of tests a stage: basic.ctx (9), field.ctx (10), windows.ctx (11), data.ctx
                                    (12), with goldens golden/basic-*, field-*, windows-*, data-*
@@ -332,8 +402,11 @@ ui/
   out/                             (ignored) screenshots
 ```
 
-`vulkan` and `samples/demo_vulkan` are specified, not built: the owner decided to build OpenGL only
-(PLAN.md sections 1.2 and 4.4). Backends and hosts are siblings of `core`, never children, because
+`vulkan` and `samples/demo_vulkan` are specified, not built here: the owner decided to build OpenGL only
+(PLAN.md sections 1.2 and 4.4). A Vulkan backend does exist outside `ui/`: the game engine's renderer
+draws a `Staged` in its own frame (`engine/render_vk/ui.ctx`, its shaders ported to Slang from
+`ui/shaders`), checked against `ui/gl` picture for picture by `engine/slice/tests/ui/backend.sh`;
+a change to `ui/shaders` or to the staged instances has to be made there too. Backends and hosts are siblings of `core`, never children, because
 `add_sources` adds a
 directory and everything below it; a program lists exactly the directories it needs. A sample
 (anything with a `fn main`) or a test (a `#test` fn, which every build of its files checks) must not
@@ -343,9 +416,12 @@ live under a directory another program adds.
 pixels) and the clip table. Radii run top-left, top-right, bottom-right, bottom-left; border widths and
 colours run top, right, bottom, left; colours are `RRGGBBAA`. What the list holds as whole pixels
 (rectangles, text positions and sizes, border widths, the frame's size) is written as an integer and
-cannot print a fraction; what it holds as a float (radii, a line's end points and width, uv, angles)
-has up to four digits after the point with trailing zeros dropped. Entry 0 of the clip table
-(the whole surface) is not listed. A list that dropped shapes ends with a `dropped N` line. The exact
+cannot print a fraction; what it holds as a float (radii, a line's end points and width, uv, angles,
+a text effect's lengths) has up to four digits after the point with trailing zeros dropped. Entry 0
+of the clip table (the whole surface) is not listed. A text's effect is written only where it is not
+the default, before the quoted text: `outline=W RRGGBBAA`, `glow=R RRGGBBAA at=X,Y`. In the dump of a
+Staged (`ui_rec::write_staged`) a distance-field glyph adds `field=F` and its outline and glow the
+same way (ARGB, canvas space); a coverage glyph's line is as it was. A list that dropped shapes ends with a `dropped N` line. The exact
 format is the comment at the top of `ui/record/dump.ctx`. A scene recorded at scale 1.5 is in pixels:
 a box declared 100 units wide is `150` in its golden.
 
@@ -360,10 +436,10 @@ a core stage does not edit it: each subsystem has one field of `Ui` and its own 
 `make_state` (called by `make`), `reset_state` (by `begin_frame`) and `finish_frame` (by `end_frame`).
 
 - `begin_frame` resets ids, tree, layout, emit, then input, interact, focus, state, nodes, layers,
-  scroll. `end_frame` closes open scopes, calls `layout::solve`, `scroll::settle_regions` (which may ask
+  scroll, tween. `end_frame` closes open scopes, calls `layout::solve`, `scroll::settle_regions` (which may ask
   for one more solve, or for `layout::position`), `layers::place_layers` (which may ask for
   `layout::position`), `emit::emit_frame`, and then `finish_frame` of nodes, interact, focus, state,
-  layers, scroll, input.
+  tween, layers, scroll, input.
 - What does not fit is `ui::report_drop{ &ui, kind }` (counted in `ui.stats.dropped`, its kind listed
   once a frame); misuse is `ui::report_problem{ &ui, kind, id }`. A test checks after every
   well-formed frame that `ui.stats.dropped` and `ui.stats.problems` are 0.

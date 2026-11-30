@@ -1,0 +1,23 @@
+// Frame pacing with the UI in its states (windowed, about 17 s): beside Mara with the prompt, a
+// dialogue open, the inventory open. Each `frames` segment prints its frame times.
+//   bash engine/slice/run.sh --size 1920x1080 --script engine/slice/tests/ui/pacing.script
+step 60
+near mara 2
+step 10
+face mara
+step 1
+frames prompt
+step 300
+frames end - -
+press e
+expect talking
+frames dialogue
+step 300
+frames end - -
+press 1
+step 30
+press tab
+expect inventory
+frames inventory
+step 300
+frames end - -

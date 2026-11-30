@@ -87,7 +87,7 @@ namespace rvk {
     }
 
     // The uniform block of `frame`. `width` x `height`: the size the scene is drawn at
-    // (find_render_size); `output_width` x `output_height`: the output's (post, HUD). `exposure`:
+    // (find_render_size); `output_width` x `output_height`: the output's (post). `exposure`:
     // Frame.exposure times eye adaptation's factor (vis/gi.ctx, adapt_exposure).
     fn build_globals { frame: render::Frame, width: u32, height: u32, output_width: u32, output_height: u32, exposure: f32 } -> Globals {
         let cam = frame.camera
@@ -175,6 +175,8 @@ namespace rvk {
         try plan_uploads{ &b, slot = b.frame_index }
         try activate_ready_groups{ &b }
         apply_texture_views{ &b, slot = b.frame_index }
+        // The UI's buffers and atlas texels (ui.ctx), here where the frame will be submitted.
+        try prepare_ui{ &b, slot = b.frame_index, staged = frame.ui }
         b.static_count = @as(u32, b.vis.stream.spaces[SPACE_STATIC_ROWS].top)
 
         // The tables.
@@ -214,7 +216,6 @@ namespace rvk {
             let o = cell_offset{ cam = frame.camera.pos, cx = cells.cx[i], cy = cells.cy[i] }
             gpu_cells[i] = v4{ x = o.x, y = o.y, z = o.z, w = 0.0 }
         }
-        let hud_vertices = build_hud{ items = frame.hud, out = hud_vertex_slice{ slot } }
         end_poses{ &b }
         try plan_skin_frame{ &b }
         try build_light_grid{ &b, frame, slot = b.frame_index }
@@ -234,10 +235,12 @@ namespace rvk {
         let t_post = begin_pass_time{ &b, cmd, name = "post" }
         record_post{ &b, cmd, slot }
         end_pass_time{ &b, cmd, scope = t_post }
-        if hud_vertices > 0 {
-            let t = begin_pass_time{ &b, cmd, name = "hud" }
-            record_hud{ &b, cmd, slot, vertex_count = hud_vertices }
-            end_pass_time{ &b, cmd, scope = t }
+        if frame.ui is some{ value = staged } {
+            if b.slots[b.frame_index].ui.drawn {
+                let t = begin_pass_time{ &b, cmd, name = "ui" }
+                record_ui{ &b, cmd, slot = b.frame_index, staged }
+                end_pass_time{ &b, cmd, scope = t }
+            }
         }
         let t_output = begin_pass_time{ &b, cmd, name = "output" }
         transition{

@@ -532,7 +532,7 @@ namespace far_scene {
             sun = render::Sun{ direction = math::vec3::normalize{ v = math::Vec3{ x = 0.55, y = -0.62, z = 0.32 } }, color = render::Color{ r = 1.0, g = 0.9, b = 0.8, a = 1.0 }, intensity = 4.0, .. },
             fog = render::Fog{ color = render::color_from_srgb{ r = 190, g = 196, b = 205 }, density = 0.0002, height_falloff = 0.004, base_height = 0.0 },
             atmosphere = render::Atmosphere{ aerial_scale = 2.0, .. },
-            exposure = 1.0, time, instances, lights = slice::empty(render::PointLight){}, hud = slice::empty(render::HudItem){}, ..
+            exposure = 1.0, time, instances, lights = slice::empty(render::PointLight){}, ..
         }
     }
 

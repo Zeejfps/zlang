@@ -69,6 +69,7 @@ namespace app {
 
     fn check_expect { mut io: Io, mem: Mem, world: game::World, sync: Sync, run: Runner, line: Line, words: [][]u8, scratch: *mut arena::Arena } -> ! {
         if try check_living_expect{ &io, world, run, line, words } { return }
+        if try check_ui_expect{ &io, world, run, line, words, scratch } { return }
         let what = words[1]
         let n = words.len
         if what == "toast" {

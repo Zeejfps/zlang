@@ -1,0 +1,272 @@
+// ui: tweens (plan section 11.2): a value that goes from one value to another over a time, eased
+// by a curve (ui/core/ease.ctx). Two kinds, for two kinds of program:
+//
+//  - A sampled tween (`Tween`, `ColorTween`, `OffsetTween`) is plain data: from, to, when it
+//    starts, how long it takes, a delay and a curve. `tween::sample_*` gives its value at a time
+//    and keeps nothing, so it is deterministic by construction: the same tween at the same time is
+//    the same value. It is what a program uses whose own data says when something began (a toast
+//    that carries the tick it was raised at). `ui::sample_*` is the same asked through a `Ui`,
+//    which answers the end when motion is off and asks for frames while the tween runs.
+//  - A kept tween (`animate_f32`, `animate_color`) keeps its state in the Ui under a widget's id:
+//    called every frame with a target, it moves its value toward the target over `duration`
+//    seconds. The first frame an id is asked for, it starts from `from` (or rests at the target
+//    when `from` is null); a target that changes starts a new tween from the value of the moment;
+//    an id that a frame does not ask for is dropped when that frame ends, so when it is asked for
+//    again it starts again from `from` (a panel shown again slides in again). While one is moving
+//    the frame asks to animate (`set_animating`), so an event-driven host keeps drawing, and stops
+//    once every one rests.
+//
+// Time is the frame's: a kept tween reads the sum of the frames' `dt` (`get_frame_time`), never a
+// clock, so a test steps it exactly and a picture depends on the frames' times alone. A sampled
+// tween reads the time it is given.
+//
+// Motion off (`set_motion{ on = false }`) puts every kept tween at its end at once and keeps them
+// there, and makes every tween asked through the Ui answer its end: nothing moves, so a settled
+// screenshot or a headless frame never depends on the frames before it. It is a tool's "reduced
+// motion" too. The old rate-based `animate` (ui/core/state.ctx) honours it as well.
+//
+// Totality: a time, a start or a delay that is not a number gives the end (the curve's rule); a
+// duration that is not a positive number is a jump at the start (after the delay); a value that is
+// not a number is 0; a colour channel that overshoots is held to 0..255. Nothing here panics.
+//
+// This file is also the kept tweens' subsystem: `ui.tween` is its state, with room for
+// `Capacity.states` tweens (they are per-id state); `make` builds it, `begin_frame` calls
+// `reset_state` and `end_frame` calls `finish_frame`, which drops the tweens the frame did not ask
+// for. A full table is reported as `ProblemKind::states_full`, and the tween that did not fit
+// answers its target.
+
+use std::{alloc, math as libm}
+
+namespace ui {
+    // A point or a move in logical units: a slide's offset.
+    struct Offset { x: f32 = 0.0, y: f32 = 0.0 }
+
+    // A sampled tween of a number: `from` until `start + delay`, then toward `to` over `duration`
+    // seconds by `ease`, and `to` from then on. Times are seconds of whatever clock the program
+    // samples it by (the Ui's frame time, or a game's own).
+    struct Tween { from: f32 = 0.0, to: f32 = 0.0, start: f64 = 0.0, duration: f32 = 0.0, delay: f32 = 0.0, ease: Ease = Ease::linear }
+
+    // The same for a colour (each channel, alpha too, straight; held to 0..255 where a curve
+    // overshoots) and for an offset (each axis; a curve may overshoot it).
+    struct ColorTween { from: Color = Color{ .. }, to: Color = Color{ .. }, start: f64 = 0.0, duration: f32 = 0.0, delay: f32 = 0.0, ease: Ease = Ease::linear }
+    struct OffsetTween { from: Offset = Offset{ .. }, to: Offset = Offset{ .. }, start: f64 = 0.0, duration: f32 = 0.0, delay: f32 = 0.0, ease: Ease = Ease::linear }
+
+    // ---- through the Ui
+
+    // The frame's time: the sum of every frame's `dt`, in seconds, at full precision (`get_time`
+    // is the same as an f32). What kept tweens run by, and what a sampled tween started from the
+    // Ui's clock is given.
+    fn get_frame_time { ui: Ui } -> f64 {
+        return ui.input.time
+    }
+
+    // Turns motion on or off (the rules are at the top of the file). Off, every kept tween is put
+    // at its end at once.
+    fn set_motion { mut ui: Ui, on: bool } {
+        ui.tween.motion = on
+        if on { return }
+        for &e in ui.tween.entries[..@as(usize, ui.tween.count)] { e.from = e.to }
+    }
+
+    // Whether motion is on (it is unless `set_motion` turned it off).
+    fn has_motion { ui: Ui } -> bool {
+        return ui.tween.motion
+    }
+
+    // `tween` at `at`, or its end when motion is off. While it has not reached its end (it waits
+    // out its delay or moves) the frame asks to animate.
+    fn sample_f32 { mut ui: Ui, tween: Tween, at: f64 } -> f32 {
+        if not ui.tween.motion { return tween::hold_value{ v = tween.to } }
+        if not tween::is_done{ start = tween.start, duration = tween.duration, delay = tween.delay, at } { set_animating{ &ui } }
+        return tween::sample_f32{ tween, at }
+    }
+
+    fn sample_color { mut ui: Ui, tween: ColorTween, at: f64 } -> Color {
+        if not ui.tween.motion { return tween.to }
+        if not tween::is_done{ start = tween.start, duration = tween.duration, delay = tween.delay, at } { set_animating{ &ui } }
+        return tween::sample_color{ tween, at }
+    }
+
+    fn sample_offset { mut ui: Ui, tween: OffsetTween, at: f64 } -> Offset {
+        if not ui.tween.motion { return Offset{ x = tween::hold_value{ v = tween.to.x }, y = tween::hold_value{ v = tween.to.y } } }
+        if not tween::is_done{ start = tween.start, duration = tween.duration, delay = tween.delay, at } { set_animating{ &ui } }
+        return tween::sample_offset{ tween, at }
+    }
+
+    // A number kept under `id` that moves toward `target` over `duration` seconds of frame time by
+    // `ease`: its value this frame. The first frame `id` is asked for it starts from `from`, or
+    // rests at `target` when `from` is null; a new target starts a new tween from where the value
+    // is. NO_ID keeps nothing and answers `target`. Two kept numbers of one widget take two ids
+    // (`make_id` of a part's name); a number and a colour may share one.
+    fn animate_f32 { mut ui: Ui, id: Id, target: f32, from: ?f32, duration: f32, ease: Ease } -> f32 {
+        let to = tween::hold_value{ v = target }
+        let mut start: ?[4]f32 = null
+        if let f = from { start = [tween::hold_value{ v = f }, 0.0, 0.0, 0.0] }
+        let v = tween::run_kept{ &ui, key = tween::get_key{ id, kind = "\x00tween_f32" }, target = [to, 0.0, 0.0, 0.0], from = start, duration, ease }
+        return v[0]
+    }
+
+    // A colour kept under `id` that moves toward `target` (each channel, alpha too), as
+    // `animate_f32` moves a number.
+    fn animate_color { mut ui: Ui, id: Id, target: Color, from: ?Color, duration: f32, ease: Ease } -> Color {
+        let mut start: ?[4]f32 = null
+        if let f = from { start = tween::split_color{ c = f } }
+        let v = tween::run_kept{ &ui, key = tween::get_key{ id, kind = "\x00tween_color" }, target = tween::split_color{ c = target }, from = start, duration, ease }
+        return tween::join_color{ v }
+    }
+
+    namespace tween {
+        // ---- sampled: pure
+
+        // How far through its time a tween is at `at`, eased: 0 before `start + delay`, 1 from
+        // `start + delay + duration` on, the curve between; 1 when any time is not a number. A
+        // duration that is not positive jumps to 1 at `start + delay`.
+        fn get_progress { start: f64, duration: f32, delay: f32, ease: Ease, at: f64 } -> f32 {
+            let wait = if delay == delay { @as(f64, delay) } else { 0.0 }
+            let since = at - start - wait
+            if not (since == since) { return 1.0 }
+            if not (duration > 0.0) { return if since >= 0.0 { 1.0 } else { 0.0 } }
+            return ui::ease{ curve = ease, t = @as(f32, since / @as(f64, duration)) }
+        }
+
+        // Whether a tween has reached its end at `at` (a time that is not a number has).
+        fn is_done { start: f64, duration: f32, delay: f32, at: f64 } -> bool {
+            let wait = if delay == delay { @as(f64, delay) } else { 0.0 }
+            let span = if duration > 0.0 { @as(f64, duration) } else { 0.0 }
+            let since = at - start - wait
+            return not (since < span)
+        }
+
+        // A value as tweens take it: NaN is 0.
+        fn hold_value { v: f32 } -> f32 {
+            return if v == v { v } else { 0.0 }
+        }
+
+        // From `a` toward `b` by `k`: exactly `a` at 0 and exactly `b` at 1. Made in f64, so two
+        // far values never make a NaN; the result may be an infinity where it overshoots past
+        // what an f32 holds.
+        fn mix_value { a: f32, b: f32, k: f32 } -> f32 {
+            if k == 0.0 { return a }
+            if k == 1.0 { return b }
+            return @as(f32, @as(f64, a) + (@as(f64, b) - @as(f64, a)) * @as(f64, k))
+        }
+
+        // A colour channel as a byte: the nearest, held to 0..255.
+        fn round_channel { v: f32 } -> u8 {
+            return @saturate(u8, libm::floorf{ x = v + 0.5 })
+        }
+
+        fn sample_f32 { tween: Tween, at: f64 } -> f32 {
+            let k = get_progress{ start = tween.start, duration = tween.duration, delay = tween.delay, ease = tween.ease, at }
+            return mix_value{ a = hold_value{ v = tween.from }, b = hold_value{ v = tween.to }, k }
+        }
+
+        fn sample_color { tween: ColorTween, at: f64 } -> Color {
+            let k = get_progress{ start = tween.start, duration = tween.duration, delay = tween.delay, ease = tween.ease, at }
+            return join_color{ v = mix_four{ a = split_color{ c = tween.from }, b = split_color{ c = tween.to }, k } }
+        }
+
+        fn sample_offset { tween: OffsetTween, at: f64 } -> Offset {
+            let k = get_progress{ start = tween.start, duration = tween.duration, delay = tween.delay, ease = tween.ease, at }
+            return Offset{
+                x = mix_value{ a = hold_value{ v = tween.from.x }, b = hold_value{ v = tween.to.x }, k },
+                y = mix_value{ a = hold_value{ v = tween.from.y }, b = hold_value{ v = tween.to.y }, k },
+            }
+        }
+
+        fn split_color { c: Color } -> [4]f32 {
+            return [@as(f32, c.r), @as(f32, c.g), @as(f32, c.b), @as(f32, c.a)]
+        }
+
+        fn join_color { v: [4]f32 } -> Color {
+            return Color{ r = round_channel{ v = v[0] }, g = round_channel{ v = v[1] }, b = round_channel{ v = v[2] }, a = round_channel{ v = v[3] } }
+        }
+
+        fn mix_four { a: [4]f32, b: [4]f32, k: f32 } -> [4]f32 {
+            return [mix_value{ a = a[0], b = b[0], k }, mix_value{ a = a[1], b = b[1], k }, mix_value{ a = a[2], b = b[2], k }, mix_value{ a = a[3], b = b[3], k }]
+        }
+
+        // ---- kept: the subsystem
+
+        // A kept tween: `from` toward `to` (up to four channels) from frame time `start` over
+        // `duration`; `seen` is the frame that last asked for it.
+        struct Entry { key: Id, from: [4]f32, to: [4]f32, start: f64, duration: f32, seen: u64 }
+
+        // The tweens are `entries[..count]`; `motion` is the switch.
+        struct State { entries: []mut Entry, count: u32, motion: bool }
+
+        fn make_state(S) { realloc: alloc::Fn(S), mut heap: S, cap: Capacity } -> !State {
+            let entries = try alloc::make(Entry, S){ realloc, &heap, count = @as(usize, cap.states) }
+            return State{ entries, count = 0, motion = true }
+        }
+
+        fn reset_state { mut ui: Ui } {}
+
+        // Drops every tween this frame did not ask for; the rest close up in their order.
+        fn finish_frame { mut ui: Ui } {
+            let mut left: usize = 0
+            for i in 0..@as(usize, ui.tween.count) {
+                let e = ui.tween.entries[i]
+                if e.seen != ui.frame { continue }
+                ui.tween.entries[left] = e
+                left = left + 1
+            }
+            ui.tween.count = @as(u32, left)
+        }
+
+        // The key a kind of kept tween of `id` is under: `id` hashed on with the kind's name, so a
+        // number and a colour of one id are two tweens. NO_ID stays NO_ID.
+        fn get_key { id: Id, kind: []u8 } -> Id {
+            if id == NO_ID { return NO_ID }
+            let h = hash_bytes{ seed = @as(u64, id), bytes = kind }
+            return @as(Id, if h == 0 { 1 } else { h })
+        }
+
+        fn find_kept { ui: Ui, key: Id } -> ?usize {
+            for e at i in ui.tween.entries[..@as(usize, ui.tween.count)] {
+                if e.key == key { return i }
+            }
+            return null
+        }
+
+        // The value of a kept tween at frame time `at`.
+        fn sample_kept { e: Entry, ease: Ease, at: f64 } -> [4]f32 {
+            let k = get_progress{ start = e.start, duration = e.duration, delay = 0.0, ease, at }
+            return mix_four{ a = e.from, b = e.to, k }
+        }
+
+        // One frame of a kept tween (the rules are at `animate_f32`).
+        fn run_kept { mut ui: Ui, key: Id, target: [4]f32, from: ?[4]f32, duration: f32, ease: Ease } -> [4]f32 {
+            if key == NO_ID { return target }
+            let now = ui.input.time
+            let mut at: usize = 0
+            if let found = find_kept{ ui, key } {
+                at = found
+                let e = ui.tween.entries[at]
+                if e.to != target {
+                    // A new target: a new tween from where the value is now.
+                    ui.tween.entries[at].from = sample_kept{ e, ease, at = now }
+                    ui.tween.entries[at].to = target
+                    ui.tween.entries[at].start = now
+                    ui.tween.entries[at].duration = duration
+                }
+            } else {
+                at = @as(usize, ui.tween.count)
+                if at >= ui.tween.entries.len {
+                    report_drop{ &ui, kind = ProblemKind::states_full }
+                    return target
+                }
+                ui.tween.entries[at] = Entry{ key, from = from ifnull target, to = target, start = now, duration, seen = ui.frame }
+                ui.tween.count = ui.tween.count + 1
+            }
+            ui.tween.entries[at].seen = ui.frame
+            if not ui.tween.motion {
+                ui.tween.entries[at].from = target
+                return target
+            }
+            let e = ui.tween.entries[at]
+            if e.from != e.to and not is_done{ start = e.start, duration = e.duration, delay = 0.0, at = now } { set_animating{ &ui } }
+            return sample_kept{ e, ease, at = now }
+        }
+    }
+}

@@ -1,8 +1,9 @@
 // ui_fonts: the part of HarfBuzz (hb.h, hb-ot.h; 2.8.2 or later) the font library calls: a blob over
-// the font's bytes or its file's mapping, a face and a font per size, one buffer, and hb_shape.
+// the font's bytes or its file's mapping, a face and a font per size, one buffer, and hb_shape (with
+// the OpenType features a font was made with).
 //
 // The extern fns are HarfBuzz's own, under their C names. Objects are opaque. The structs that
-// cross (hb_glyph_info_t, hb_glyph_position_t, hb_font_extents_t) are HarfBuzz's public ones, made
+// cross (hb_glyph_info_t, hb_glyph_position_t, hb_font_extents_t, hb_feature_t) are HarfBuzz's public ones, made
 // of 32-bit fields only, so their layout is the same on every platform. A HarfBuzz function never
 // fails with an error: one that cannot allocate returns an inert empty object, which the callers
 // detect (a blob of the wrong length, a face with no glyphs, a buffer whose allocation failed).
@@ -16,6 +17,12 @@ namespace ui_fonts {
     struct GlyphInfo { codepoint: u32, mask: u32, cluster: u32, var1: u32, var2: u32 }
     struct GlyphPosition { x_advance: i32, y_advance: i32, x_offset: i32, y_offset: i32, var: u32 }
     struct FontExtents { ascender: i32, descender: i32, line_gap: i32, reserved: [9]i32 }
+    // hb_feature_t: a feature's tag and value over the bytes [start, end) of the item; every font's
+    // features cover the whole text (0 to FEATURE_GLOBAL_END).
+    struct HbFeature { tag: u32, value: u32, start: u32, end: u32 }
+
+    // HB_FEATURE_GLOBAL_END: a feature's end that is past any text.
+    const FEATURE_GLOBAL_END: u32 = 0xFFFFFFFF
 
     // hb_memory_mode_t: DUPLICATE copies the bytes into memory HarfBuzz owns.
     const MEMORY_MODE_DUPLICATE: i32 = 0
@@ -51,7 +58,7 @@ namespace ui_fonts {
     extern fn hb_buffer_add_utf8 { mut fonts: Fonts, buffer: *mut HbBuffer, text: *u8, text_length: i32, item_offset: u32, item_length: i32 }
     extern fn hb_buffer_guess_segment_properties { mut fonts: Fonts, buffer: *mut HbBuffer }
     extern fn hb_buffer_set_direction { mut fonts: Fonts, buffer: *mut HbBuffer, direction: i32 }
-    extern fn hb_shape { mut fonts: Fonts, font: *mut HbFont, buffer: *mut HbBuffer, features: ?*u8, num_features: u32 }
+    extern fn hb_shape { mut fonts: Fonts, font: *mut HbFont, buffer: *mut HbBuffer, features: ?*HbFeature, num_features: u32 }
     extern fn hb_buffer_get_glyph_infos { mut fonts: Fonts, buffer: *mut HbBuffer, mut length: u32 } -> ?*GlyphInfo
     extern fn hb_buffer_get_glyph_positions { mut fonts: Fonts, buffer: *mut HbBuffer, mut length: u32 } -> ?*GlyphPosition
     extern fn hb_buffer_destroy { mut fonts: Fonts, buffer: *mut HbBuffer }

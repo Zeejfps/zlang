@@ -1,0 +1,20 @@
+// The quest-complete banner's motion (tests/ui/motion.sh, from tests/state_start.delta; OUT is
+// replaced by it): growing in (sampled from the toast's ticks, back_out), early and past its
+// size, each `shot_now` with a settled `shot` at the same tick beside it; `final.png` is the
+// settled shot motion.sh compares with a run of this script without every other shot.
+step 10
+face mara
+step 1
+press e
+expect talking
+step 30
+press 1
+expect quest lost_lantern 30
+step 2
+shot_now OUT/banner_early.png
+shot OUT/banner_early_rest.png
+step 13
+shot_now OUT/banner_over.png
+shot OUT/banner_over_rest.png
+step 10
+shot OUT/final.png

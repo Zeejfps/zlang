@@ -93,3 +93,14 @@ namespace app {
         }
     }
 }
+
+namespace app {
+    // What the UI's widgets did (gui::Actions) into the presses, exactly where the keys go: a
+    // choice pressed is the number key's `choice`, the inventory's button Tab's, a leave Esc's.
+    // The UI's only way into the game: the next tick's Input (engine/slice/UI_STATUS.md, Decisions).
+    fn add_actions { mut presses: Presses, actions: gui::Actions } {
+        if actions.choice != 0 { presses.choice = actions.choice }
+        if actions.toggle_inventory { presses.inventory = true }
+        if actions.back { presses.back = true }
+    }
+}

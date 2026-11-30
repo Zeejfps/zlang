@@ -11,37 +11,39 @@ Most important first, over the whole log.
 1. **424, 428, 462, 413, 378, 456 (139, 265 again)**: once the world streamed, settled shots stopped being pixel-identical from run to run. One cause was a write-after-write race in the renderer's upload pass that only synchronization validation could see (plain validation was clean); a residual of up to 19 levels on 0.27 % of pixels is still not found. Tables a shader reads must be ordered by content, never by arrival, and tests need sync validation.
 2. **463, 465 (388, 436 again)**: the first person to play the living world by hand, at 1920x1080, saw the terrain flicker between high and low detail all the time, and the start take 28 s: every streaming test had run at 1280x720, where the view's held set filled its budget exactly. The selection split a node only when its children were resident but the view held only what it drew, so the nodes it split through were evicted and reloaded, 82 000 times on a 3-minute tour. Tests must run at the sizes people play at, and a budget needs room to spare that a test measures.
 3. **452, 390, 394**: "wire streaming into the view" was one brief; three agents ran out of context on it (one resumed with a full context died without a report). Narrow briefs with one proof file and a written hand-over fixed it, two hours late.
-4. **453 (272 again), 355, 359, 377, 435, 447, 454, 458**: every agent built in one checkout: half-edited files broke others' builds, content changed between the two halves of a comparison, a shader rebuild killed running games (two hung unkillable), an agent killed others' runs by image name, and windowed timings were measured under three other programs' GPU load. Wants a worktree and a derived cache per agent, and a lock for timed runs.
-5. **448, 450**: the last streaming hitches were not streaming: one `vkAllocateMemory` per texture stalled a frame for 20 to 34 ms, and a big mesh was placed on the frame thread. The view's trace had to name each frame's slowest renderer call before anyone found them.
-6. **315, 340, 314, 364, 336**: tasks in ctxlang: a task handle can't live in the struct it serves, a capability reached through a struct lends the whole struct, a task per array element lends the whole array, and a builder thread's queue scanned inline never saw new jobs (suspected codegen). Every package with a worker hit one of them.
-7. **320**: PLAN's "async reads: IoRing" measured wrong for buffered files: IoRing's submit blocks 9 to 11 ms when the file is cached. A worker thread behind the seam took its place.
-8. **388, 323, 436**: the residency manager's first walks thrashed (14 035 loads for 1.5 km), then overshot its budget (a built asset grew after it was admitted; nothing was evictable under a small budget). Found only by measured walks with controls, not by unit tests.
-9. **461, 445, 446**: open at the end: two 23 ms frames on the windowed tour, traced on the last morning to ticks that plan four residents' paths at once (12:00 and 13:00), and one agent's report of silent start-up crashes that did not reproduce in 30 headless starts.
-10. **391, 343, 309**: the far terrain's colour was baked from a look-dev table, not from the textures the near ground uses, so near and far disagreed (11 levels mean) until an agent compared them side by side.
-11. **459, 393**: tests written for a still world met a living one: walkers crossed a TAA flicker test's view and a pop test's shot. Still-scene tests need a way to hold the actors.
-12. **308, 324, 327, 335, 366, 370, 397, 398, 404, 407, 411, 417, 430 (18 again)**: heredoc and sed edits broke on apostrophes, backslashes and `\n` in nearly every agent's work, thirteen more times; one emptied FRICTION.md mid-write.
-13. **371, 372, 403**: Box3D's sleep state is hidden state (loads and promotions disagreed with the run that went on until rest became data), its height-field triangles are not the terrain's bilinear surface, and a resting body's velocity is a signed zero.
-14. **255, 243**: the cabin was built without the Interior volume PLAN requires and nothing checked (no content rule, no leak check); GI leaked outdoor light and fog in, and fast turns flashed tinted probe tiles, found by a person play-testing, not by a test.
-15. **31**: seams between Box3D height fields: three tries failed; fixed only by patching Box3D.
-16. **30**: Box3D height fields are Y up; the rotated field made rays miss 127 in 200 and the character flicker between grounded and airborne.
-17. **195**: `smoothness` failed in the suite on every run since e7061e2e: Windows paces a fully covered window at its 15.6 ms timer tick, and later windows opened behind another app's maximized window. Scripted windowed runs now stay on top.
-18. **228, 243, 261, 260**: temporal passes were tested only on settled shots (move, stop, compare); none looked at a frame mid-turn. `shot_now` and the cabin-turn line test frames in motion; anything that accumulates needs a settle rule and a motion test.
-19. **272 (192, 218, 239, 247, 249, 250), 283, 290**: parallel renderer agents share one exe, one `run_all.sh`, one SPIR-V directory and seam files: locked exes, broken builds for an hour, the other's shaders and GPU load in measurements. `SLICE_EXE` and `SLICE_LOGS` now give each its own exe and logs; the checkout, the index, the content and the shot folders are still shared: another session's commit changed the cabin under a pixel-identity check, and another agent's staged renames sat in the index at commit time. Wants worktrees.
-20. **139, 265**: atomic-append order made results differ between runs: coplanar depth ties (0.2 % of pixels; a 10-bit meshlet key fixed it) and radiance-cache insertions racing (bimodal shots once TAA jittered; worked around, not found). PIPELINE.md named no tie-break for either.
-21. **185, 222, 271**: the rock set's occlusion was all zero and every test passed (0 is in range); it darkened the colour the slice was tuned with. The data tests pinned counts and weren't even run. Tests must check properties, not ranges or sizes.
-22. **38, 39, 82**: Vulkan typed by hand with no validation layers: wrong enum values, `s_type`s and hazards are silent.
-23. **199, 256, 223–226**: PLAN's one-sentence rules left the most open: the viewmodel (warp, lighting, shadows, motion vectors), portals (where they live, shape, open vs closed, state or definition), GI (clipmap sizes, cache contents, screen probes' prior, what a point at an opening uses).
-24. **40, 89**: frame pacing slipped for whole runs (fence-braked CPU), and after a stall wall deltas read near zero; present-wait and `render::pace_delta` fix the first, render reporting vblanks per present would fix the second.
-25. **88**: mouse look sampled on wall time while positions move on the game clock: 223 of 719 frames judder. DESIGN.md's Frame loop doesn't name the look's clock.
-26. **177**: a TLAS refit over rows that changed BLAS gave other shadows (up to 97 % of pixels) with no validation message.
-27. **248**: slangc's `int2 % int` gave unsigned remainders for negative components, silently; found only by a seam statistic.
-28. **237, 192**: a panic with the validation layer on left `slice_gi.exe` unkillable, holding the exe; the linker can't replace a running exe.
-29. **264**: jittered point-light shadow rays: no light size on the seam, and cm-scale occluders' penumbrae smeared under TAA; excluded after two attempts.
-30. **29, 113, 141, 150, 172, 193, 201, 238, 262, 275**: heredoc and sed edits broke on apostrophes, `\n` and mixed CRLF/LF in nearly every agent's step.
-31. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
-32. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
-33. **27, 96**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
-34. **21**: std lists panic on a size-0 type, the natural form of a tag component.
+4. **470, 504, 514**: the UI transition's first half tested UI steps by walking the world: briefs asked for the suite's lines, the playthrough and "the whole of run_all.sh", the baseline scripts walked to Mara, and one agent ran the world tests for a HUD port. The user stopped it twice in an hour, the second time by killing the runs. The rules that followed (short scripts that start at the spot, one short windowed check a step, the suite once at the end) cut a step's checks from tens of minutes to about a minute and lost nothing. One thing the short checks did not time: a distance-field glyph costs 10 ms to rasterise, and the first frame showing a text paid for it (107 ms at the start) until the pacing run at the end found it; glyphs are now warmed and cached as derived data.
+5. **483 to 490, 501, 505 to 509 (`ui/` met its first game)**: the library was complete for tools and lacked what a HUD needs: an anchor by any corner, a shadow for small text, line height and letter spacing, alignment by the letters, a framed button with content, a crossfade between frames, a public word on whether a text was cut. Each was worked around in `engine/slice/ui`; the list is the library's next work.
+6. **453 (272 again), 355, 359, 377, 435, 447, 454, 458**: every agent built in one checkout: half-edited files broke others' builds, content changed between the two halves of a comparison, a shader rebuild killed running games (two hung unkillable), an agent killed others' runs by image name, and windowed timings were measured under three other programs' GPU load. Wants a worktree and a derived cache per agent, and a lock for timed runs.
+7. **448, 392, 450**: the last streaming hitches were not streaming: one `vkAllocateMemory` per texture stalled a frame for 20 to 34 ms, and a big mesh was placed on the frame thread. The view's trace had to name each frame's slowest renderer call before anyone found them.
+8. **315, 340, 314, 364, 336**: tasks in ctxlang: a task handle can't live in the struct it serves, a capability reached through a struct lends the whole struct, a task per array element lends the whole array, and a builder thread's queue scanned inline never saw new jobs (suspected codegen). Every package with a worker hit one of them.
+9. **320**: PLAN's "async reads: IoRing" measured wrong for buffered files: IoRing's submit blocks 9 to 11 ms when the file is cached. A worker thread behind the seam took its place.
+10. **388, 323, 436**: the residency manager's first walks thrashed (14 035 loads for 1.5 km), then overshot its budget (a built asset grew after it was admitted; nothing was evictable under a small budget). Found only by measured walks with controls, not by unit tests.
+11. **461, 445, 446**: open at the end: two 23 ms frames on the windowed tour, traced on the last morning to ticks that plan four residents' paths at once (12:00 and 13:00), and one agent's report of silent start-up crashes that did not reproduce in 30 headless starts.
+12. **391, 343, 309**: the far terrain's colour was baked from a look-dev table, not from the textures the near ground uses, so near and far disagreed (11 levels mean) until an agent compared them side by side.
+13. **459, 393**: tests written for a still world met a living one: walkers crossed a TAA flicker test's view and a pop test's shot. Still-scene tests need a way to hold the actors.
+14. **308, 324, 327, 335, 366, 370, 397, 398, 404, 407, 411, 417, 430 (18 again)**: heredoc and sed edits broke on apostrophes, backslashes and `\n` in nearly every agent's work, thirteen more times; one emptied FRICTION.md mid-write.
+15. **371, 372, 403**: Box3D's sleep state is hidden state (loads and promotions disagreed with the run that went on until rest became data), its height-field triangles are not the terrain's bilinear surface, and a resting body's velocity is a signed zero.
+16. **255, 243**: the cabin was built without the Interior volume PLAN requires and nothing checked (no content rule, no leak check); GI leaked outdoor light and fog in, and fast turns flashed tinted probe tiles, found by a person play-testing, not by a test.
+17. **31**: seams between Box3D height fields: three tries failed; fixed only by patching Box3D.
+18. **30**: Box3D height fields are Y up; the rotated field made rays miss 127 in 200 and the character flicker between grounded and airborne.
+19. **195**: `smoothness` failed in the suite on every run since e7061e2e: Windows paces a fully covered window at its 15.6 ms timer tick, and later windows opened behind another app's maximized window. Scripted windowed runs now stay on top.
+20. **228, 243, 261, 260**: temporal passes were tested only on settled shots (move, stop, compare); none looked at a frame mid-turn. `shot_now` and the cabin-turn line test frames in motion; anything that accumulates needs a settle rule and a motion test.
+21. **272 (192, 218, 239, 247, 249, 250), 283, 290**: parallel renderer agents share one exe, one `run_all.sh`, one SPIR-V directory and seam files: locked exes, broken builds for an hour, the other's shaders and GPU load in measurements. `SLICE_EXE` and `SLICE_LOGS` now give each its own exe and logs; the checkout, the index, the content and the shot folders are still shared: another session's commit changed the cabin under a pixel-identity check, and another agent's staged renames sat in the index at commit time. Wants worktrees.
+22. **139, 265**: atomic-append order made results differ between runs: coplanar depth ties (0.2 % of pixels; a 10-bit meshlet key fixed it) and radiance-cache insertions racing (bimodal shots once TAA jittered; worked around, not found). PIPELINE.md named no tie-break for either.
+23. **185, 222, 271**: the rock set's occlusion was all zero and every test passed (0 is in range); it darkened the colour the slice was tuned with. The data tests pinned counts and weren't even run. Tests must check properties, not ranges or sizes.
+24. **38, 39, 82**: Vulkan typed by hand with no validation layers: wrong enum values, `s_type`s and hazards are silent.
+25. **199, 256, 223–226**: PLAN's one-sentence rules left the most open: the viewmodel (warp, lighting, shadows, motion vectors), portals (where they live, shape, open vs closed, state or definition), GI (clipmap sizes, cache contents, screen probes' prior, what a point at an opening uses).
+26. **40, 89**: frame pacing slipped for whole runs (fence-braked CPU), and after a stall wall deltas read near zero; present-wait and `render::pace_delta` fix the first, render reporting vblanks per present would fix the second.
+27. **88**: mouse look sampled on wall time while positions move on the game clock: 223 of 719 frames judder. DESIGN.md's Frame loop doesn't name the look's clock.
+28. **177**: a TLAS refit over rows that changed BLAS gave other shadows (up to 97 % of pixels) with no validation message.
+29. **248**: slangc's `int2 % int` gave unsigned remainders for negative components, silently; found only by a seam statistic.
+30. **237, 192**: a panic with the validation layer on left `slice_gi.exe` unkillable, holding the exe; the linker can't replace a running exe.
+31. **264**: jittered point-light shadow rays: no light size on the seam, and cm-scale occluders' penumbrae smeared under TAA; excluded after two attempts.
+32. **29, 113, 141, 150, 172, 193, 201, 238, 262, 275**: heredoc and sed edits broke on apostrophes, `\n` and mixed CRLF/LF in nearly every agent's step.
+33. **9**: `try` with a local heap is rejected; two agents restructured `main` around it.
+34. **10**: the literal-order check refuses two getters or two allocations in one literal; two agents hit it.
+35. **27, 96**: ctxc doesn't relink after a linked C archive changes: a fix looks like it did nothing.
+36. **21**: std lists panic on a size-0 type, the natural form of a tag component.
 
 ## By area
 
@@ -3243,3 +3245,351 @@ Topic-file entries up to these numbers are merged; append later ones as new numb
 - `world_texpool.md`: 4
 - `world_manager.md`: 10
 - `world_flicker.md`: 6
+
+
+# The UI transition (2026-11-30)
+
+The game's HUD moved onto `ui/` (UI_STATUS.md). Entries 469 to 517; sources are `friction/ui_*.md`.
+
+## 469. The worktree the manager's brief named did not exist
+- **Area:** process.
+- **What happened:** the brief said the work happens in `.claude/worktrees/ui` on branch `ui-transition`, with Slang copied in. The branch existed; the directory did not.
+- **Fix or workaround:** the manager made the worktree from the branch and copied Slang from the main checkout (read only there).
+- **Suggested real fix:** whoever writes a brief that names a worktree checks `git worktree list` first.
+- Source: manager.
+
+## 470. UI steps were tested by walking the world; the user stopped it
+- **Area:** process (testing).
+- **What happened:** the first briefs asked for the suite's HUD lines, the playthrough, the windowed playthrough and "the whole of run_all.sh if time allows"; the baseline scripts walked to Mara; `backend.sh` played the playthrough to show the game unchanged. One agent ran `run_all.sh`, `run_world.sh` and `view2.sh` for a HUD port. Hours of GPU time that said nothing about the UI. The user stopped it twice in one hour, the second time by killing the runs.
+- **Fix or workaround:** the user's testing rules (UI_STATUS.md, Testing rules): `ui/`'s tests, the gallery, short headless scripts that start at the spot (`--state`, `near`) and step a few hundred ticks, one short windowed check a step, the suite once at the end. The shot, pacing and dump scripts were rewritten to that shape (about 150 ticks, 17 s windowed), and every later brief carried the rules as hard rules.
+- **Suggested real fix:** a brief names the smallest check that can fail for the change, and the suite's owner (one run, at the end). README's Tests section should say which lines a UI, a renderer or a world change needs.
+- Source: manager.
+
+## 471. Three additions to `ui/` built in parallel met in the same four files
+- **Area:** `ui/` layout; process.
+- **What happened:** 9-slice, distance-field text and tweens were built in three worktrees. Each added a gallery page (`gallery.ctx`: the page struct, `PAGE_COUNT`, four `match`es), a line of `demo_gl/main.ctx`, and several lists in `ui/AGENTS.md`; tweens and distance fields both rewrote `emit.ctx`'s text emission. Two merges conflicted in 3 files each; the second needed new code (`map_effect`: a text's effect under a transform), which neither branch had and no test covered until a follow-up added three.
+- **Fix or workaround:** merged by hand, `ui/tools/check` after each merge.
+- **Suggested real fix:** the gallery's pages as a table one line a page (title, listed, show fn), so a page is added in its own file alone, as `gallery.ctx`'s comment already claims; when two features change one function, build them in sequence.
+- Source: manager.
+
+## 472. The escape inference blamed a generic copy three calls away
+- **Area:** ctxlang.
+- **What happened:** a generic `write_ui_instances(T)` copying a `[]mut T` into a mapped buffer was inferred to keep `items`, for every T (the instances hold no pointers). The error appeared in `render_vk/contract.ctx` as "`render::draw_frame`: its result may point into `frame`"; finding the function took probe lines, one a suspect.
+- **Fix or workaround:** the fn takes the instances as bytes and copies bytes (`render_vk/ui.ctx`).
+- **Suggested real fix:** judge a generic fn per instantiation, and name the innermost fn whose body makes the claim.
+- Source: ui_backend.md.
+
+## 473. ZGF's shape shader took a derivative after its discards
+- **Area:** `ui/` shaders.
+- **What happened:** the Vulkan pass against `ui/gl` differed by up to 54 levels in 4 to 5 pixels where a round-capped line crosses a rounded clip's corner: `canvas_shape.frag.glsl` took `fwidth(d)` after its clip discards, undefined in GLSL. Found only because a second backend drew the same list.
+- **Fix or workaround:** `fwidth` before the discards, in the GLSL and the Slang port; the scene's limit went from 64 levels to 4.
+- **Suggested real fix:** done. The fix moved 8 to 12 pixels of `ui/tests/shots`' conformance pictures and no check there noticed (entry 480).
+- Source: ui_backend.md.
+
+## 474. The same list is not the same pixels on Vulkan and OpenGL: one level on a few edge pixels
+- **Area:** Vulkan and OpenGL.
+- **What happened:** the gallery through the Vulkan pass differed from demo_gl's by 1 level in 1 to 8 antialiased line pixels a picture. No shader change removes it: a Vulkan framebuffer is top row first, so the same triangles are interpolated mirrored. Proving it took a throwaway build that drew the pass upside down and flipped the picture back (then all 16 were identical).
+- **Fix or workaround:** documented in PIPELINE.md (UI pass); the limit is 1 level on at most 0.001 % of pixels.
+- **Suggested real fix:** `ui/PLAN.md` 4.4 should say "the same colours, to 1 level on a mirrored raster's edge pixels".
+- Source: ui_backend.md.
+
+## 475. image_diff gives shares, not counts, and cannot crop
+- **Area:** tools.
+- **What happened:** 1 to 16 differing pixels of a million print as `0.000%` or `0.001%`, with no count and no positions; checking glyph stems needs a crop enlarged. Agents used Python with Pillow, or ffmpeg.
+- **Fix or workaround:** as said.
+- **Suggested real fix:** `image_diff` prints the count over the threshold and the first positions, and gains `--crop X,Y,W,H --zoom N --out FILE`.
+- Source: ui_backend.md, ui_hud.md.
+
+## 476. `python` under the engine scripts' PATH has no Pillow
+- **Area:** tools.
+- **What happened:** every engine script puts MSYS2's bin first on PATH, so `python` is MSYS2's, without PIL: a pixel script failed 16 times in one loop before the cause was seen; the manager met it too.
+- **Fix or workaround:** `/c/Python313/python` by path.
+- **Suggested real fix:** the README names the Python that has Pillow.
+- Source: ui_backend.md, manager.
+
+## 477. Heredocs, quotes and backslashes: six more times
+- **Area:** toolchain (12, 430, 466 again).
+- **What happened:** Python edits passed inline through the Bash tool broke on `\n` in an `@fmt` string, on apostrophes in ctxlang strings ("unexpected EOF while looking for matching"), on backquotes (run as commands) and on triple quotes; five agents, six times.
+- **Fix or workaround:** edit scripts written to a file and run by path, or the Edit tool.
+- **Suggested real fix:** none in the repository; briefs now say it.
+- Source: ui_backend.md, ui_hud.md, ui_sdf.md, ui_tween.md.
+
+## 478. The Vulkan bindings lacked instancing's rate and `vkFreeDescriptorSets`
+- **Area:** engine/vk.
+- **What happened:** the UI pass is the engine's first instanced vertex input and the first to give descriptor sets back.
+- **Fix or workaround:** `ui.ctx` declares the rate's value itself; each image slot keeps one descriptor set, reused by the slot's next image, so none is freed.
+- **Suggested real fix:** add both to `vk.ctx` when a second user needs them.
+- Source: ui_backend.md.
+
+## 479. A draw list cannot say "this text turned"
+- **Area:** `ui/` draw list.
+- **What happened:** a distance-field glow's offset is turned into the glyph's frame in the shader, which only a turned glyph tests; staging writes every glyph's angle 0.
+- **Fix or workaround:** the hosts (ui_demo, its GL twin, `ui/tests/shots/sdf.ctx`) turn the staged instances after staging.
+- **Suggested real fix:** an angle on the text command.
+- Source: ui_backend.md, ui_sdf.md.
+
+## 480. `ui/`'s pictures have no reference: a stale one read as 6412 wrong pixels, a real change read as none
+- **Area:** `ui/` tools.
+- **What happened:** `uispike --against ui/out/gallery-basic.png` reported 6412 of 748 800 pixels differing before any change: the picture was older than the gallery, and nothing rewrites it. And the shape shader's fix changed `ui/tests/shots`' conformance pictures (8 to 12 pixels, up to 83 levels) with `ui/tools/check` passing either way; seeing it took copying `ui/out` aside and comparing 27 pictures by hand.
+- **Fix or workaround:** rewrote the picture with demo_gl first; compared before and after by script.
+- **Suggested real fix:** `ui/tools/check` writes `gallery-basic.png` before uicompat; the shots test keeps a digest of its pictures.
+- Source: ui_backend.md.
+
+## 481. A magnified glyph table blurs
+- **Area:** `ui/` text.
+- **What happened:** render_demo's caption in the 8x8 table, registered once and drawn at 16, 24 and 32 px, came out smeared: a table glyph's quad is on whole pixels but the glyph shader samples the atlas linearly. The shot differed from the old HUD's in 2.6 % of its pixels.
+- **Fix or workaround:** the trial registers the table three times, its bits drawn 2, 3 and 4 texels a font pixel; the shot is then pixel-identical to the old HUD's.
+- **Suggested real fix:** a glyph table sampled nearest where its quad is a whole multiple of its texels, or a filter on `FontDef`.
+- Source: ui_backend.md.
+
+## 482. Removing one line left an unused import, an error
+- **Area:** ctxlang; briefs.
+- **What happened:** deleting the empty `hud =` line from `view/view.ctx` left `use std::slice` naming nothing; the brief allowed one line of that file.
+- **Fix or workaround:** the import removed too (what `ctxc check --fix` offers).
+- **Suggested real fix:** none in the compiler; a brief that removes a line allows its imports to follow.
+- Source: ui_backend.md.
+
+## 483. `ui::Place` puts an element by its top-left corner only
+- **Area:** `ui/` layout.
+- **What happened:** the quest panel sits at the top right and the dialogue at the bottom, each sized by its text; a placed element cannot be anchored by its right or bottom edge.
+- **Fix or workaround:** a screen-filling region a piece, with the margin as padding and an alignment (`gui::begin_region`).
+- **Suggested real fix:** a pivot on `Place`.
+- Source: ui_hud.md.
+
+## 484. No drop shadow for a coverage face
+- **Area:** `ui/` text.
+- **What happened:** text over the 3D scene needs a shadow; `TextEffect` works on distance-field faces only, and small text is sharper as coverage.
+- **Fix or workaround:** the text drawn twice (`gui::add_world_text`).
+- **Suggested real fix:** a shadow in `TextStyle` that staging draws for any face as a second glyph run.
+- Source: ui_hud.md, ui_style.md.
+
+## 485. No line spacing for wrapped text
+- **Area:** `ui/` text.
+- **What happened:** wrapped text uses the face's own line height; the old HUD's 1.5 could not be asked for.
+- **Fix or workaround:** none; the face's spacing was accepted.
+- **Suggested real fix:** `TextStyle.line_height` (the banner's two lines had to be placed by hand for the lack of it).
+- Source: ui_hud.md, ui_style.md.
+
+## 486. A text that tests can read takes four calls, and a numbered name a buffer
+- **Area:** `ui/` nodes and ids.
+- **What happened:** every HUD piece must be a node with a path and its text. A styled text that describes itself is an element, an id, a text and a `describe_text`; `inventory/item_3` is a name written by hand into a stack array.
+- **Fix or workaround:** written out a piece in `hud.ctx`; `write_name`.
+- **Suggested real fix:** a label that takes a `TextStyle` and records its text; `ui::make_id_fmt`.
+- Source: ui_hud.md.
+
+## 487. The font provider holds the library's address
+- **Area:** `ui_fonts`.
+- **What happened:** `get_provider` stores `*mut Library` in the `Ui`, so a struct that owns both cannot be returned by value: the provider would point at the old place.
+- **Fix or workaround:** the Screen is allocated once and never moved (`gui::make` returns `*mut Screen`).
+- **Suggested real fix:** `ui_fonts::open` returns an allocated `*mut Library`.
+- Source: ui_hud.md.
+
+## 488. `ui/`'s capacities are a desktop's, and its tests' literals pin the struct
+- **Area:** `ui/` capacity.
+- **What happened:** the defaults allocate a 16 MiB atlas store and room for 32 768 commands; a HUD draws 40 shapes. And the tests write `ui::Capacity{ ... }` without `..`, so a new field (a tween table) would break twelve packages.
+- **Fix or workaround:** `gui::make` sets both capacities by hand; kept tweens share `Capacity.states`.
+- **Suggested real fix:** a small preset; the tests' literals end in `..`.
+- Source: ui_hud.md, ui_tween.md.
+
+## 489. The `Ui`'s time is a sum of steps
+- **Area:** `ui/` frame.
+- **What happened:** the game's UI time is `(tick + alpha) x TICK`, which jumps back on a load; `FrameInfo` takes a `dt` the `Ui` adds up.
+- **Fix or workaround:** `draw_screen` gives the positive difference, 0 when the clock went back.
+- **Suggested real fix:** an absolute `FrameInfo.time` a host may give.
+- Source: ui_hud.md.
+
+## 490. No OpenType features through `ui_fonts`
+- **Area:** `ui_fonts`.
+- **What happened:** Alegreya Sans's default figures are old-style and proportional: the clock's width changes with its digits.
+- **Fix or workaround:** accepted; key caps have a minimum width.
+- **Suggested real fix:** features a font (`lnum`, `tnum`) passed to `hb_shape`.
+- Source: ui_hud.md.
+
+## 491. A bulk drop count can make a later `+ 1` panic
+- **Area:** `ui/` draw list.
+- **What happened:** `ui::draw::add_*` count a drop with `+ 1`, which panics at `u32` max; a tiled 9-slice that does not fit counts thousands at once.
+- **Fix or workaround:** `add_nine` holds its own count below 2^31.
+- **Suggested real fix:** every drop count saturates (`ui::add_count`).
+- Source: ui_nine.md.
+
+## 492. The gallery's signature is pinned by a tool outside `ui/`
+- **Area:** repository layout.
+- **What happened:** `kotor/tools/uispike` calls `gallery::make_gallery{ picture }`, so a new page's picture could not be a parameter.
+- **Fix or workaround:** a field the program assigns.
+- **Suggested real fix:** `make_gallery` takes a struct with defaults.
+- Source: ui_nine.md.
+
+## 493. Every element carries its 9-slice and its transform by value
+- **Area:** `ui/` tree.
+- **What happened:** `tree::Element` grew by about 90 bytes for `Box.nine` and 30 for `Box.transform`, framed or not.
+- **Fix or workaround:** none needed at 60 elements; not measured at tool sizes.
+- **Suggested real fix:** a per-frame table of decorations indexed from the element, if it shows in a profile.
+- Source: ui_nine.md, ui_tween.md.
+
+## 494. `ui/`'s test scripts cannot hover by path or see an element that is not a node
+- **Area:** `ui/test`.
+- **What happened:** a shot of a hovered frame needed `click` twice; the tour could not `expect` a banner that is a plain element.
+- **Fix or workaround:** as said; the game's runner has its own `ui hover PATH`.
+- **Suggested real fix:** `hover PATH` in `ui/test/script.ctx`; `expect` falls back to the hit region of the id made from the path.
+- Source: ui_nine.md, ui_tween.md.
+
+## 495. A union variant's field cannot have a default
+- **Area:** ctxlang.
+- **What happened:** `Cmd::text` gained `effect`; every site that builds one had to name it. Struct literals without `..` broke the same way when four structs gained defaulted fields.
+- **Fix or workaround:** each site edited.
+- **Suggested real fix:** defaults and `..` for variant fields; a style note: write `..` in literals of structs another package owns.
+- Source: ui_sdf.md.
+
+## 496. FreeType's SDF bitmap reports 255 grays
+- **Area:** FreeType.
+- **What happened:** the binding refused every distance field: coverage bitmaps report 256 grays, the `sdf` renderer 255, documented nowhere.
+- **Fix or workaround:** a field accepts 255 (`rasterize_glyph`, with a comment).
+- **Suggested real fix:** none here.
+- Source: ui_sdf.md.
+
+## 497. A passing test's output is dropped
+- **Area:** `ctxc test`.
+- **What happened:** measuring a tolerance (field against coverage, a shot's mean difference) meant making the test fail on purpose to see its numbers.
+- **Fix or workaround:** as said.
+- **Suggested real fix:** `ctxc test --show-output`.
+- Source: ui_sdf.md.
+
+## 498. `if let` is not an expression
+- **Area:** ctxlang.
+- **What happened:** turning a `?f32` into a `?[4]f32` needed a `let mut` and an `if let` statement.
+- **Fix or workaround:** as said.
+- **Suggested real fix:** `if let` as an expression, or a map on optionals.
+- Source: ui_tween.md.
+
+## 499. A helper process found WSL's bash
+- **Area:** tools (Windows).
+- **What happened:** a Python helper that broke the code once a property and ran `ctxc test` through `subprocess.run(['bash', ...])` got WSL's bash.
+- **Fix or workaround:** Git Bash by its path.
+- **Suggested real fix:** `ui/AGENTS.md` names the bash for scripts too.
+- Source: ui_tween.md.
+
+## 500. No HUD-free screenshots to mock UI art on, and Pillow's resize is not the GPU's sampler
+- **Area:** art tooling.
+- **What happened:** the art director's previews sit on the game's shots, which all carry the old HUD; a translucent panel lets old text show through. And `Image.resize` widens its filter when it shrinks, so a 9-slice minified to 1080 lines looks cleaner in a preview than on the GPU.
+- **Fix or workaround:** `preview.py` builds a clean plate from four shots and samples each piece itself, linearly at pixel centres.
+- **Suggested real fix:** take every comparison shot twice, with and without `--no-hud`.
+- Source: ui_art.md.
+
+## 501. No public query for "inside its panel" or "was this text cut"
+- **Area:** `ui/` nodes.
+- **What happened:** `expect ui_inside` and `expect ui_fits` need a node's panel and whether its text lost anything; a `ui::Node` has its rectangle only.
+- **Fix or workaround:** `app/ui_drive.ctx` reads the last frame's element tree and layout lines directly: the game is tied to `ui/`'s internals there.
+- **Suggested real fix:** `ui::get_node_parent` and a cut flag on the node.
+- Source: ui_drive.md.
+
+## 502. `ui_test::click` steps its own frames
+- **Area:** `ui/test`.
+- **What happened:** the driver's click runs `begin_frame`, `show`, `end_frame` itself; the game builds its frames through `gui::build_screen`.
+- **Fix or workaround:** its pieces reused (`find_center`, `move_pointer`, `push_button`) around the game's own frames.
+- **Suggested real fix:** `click` over a frame hook.
+- Source: ui_drive.md.
+
+## 503. A known-bad control is a run of its own, and bending one record is a copy of the content
+- **Area:** the slice's script runner and tests.
+- **What happened:** a failed script line ends the run, so every control in `drive.sh` is a copy of its script with one line changed; the over-long choice needed a 27 MB copy of the content.
+- **Fix or workaround:** as said; a headless run from the spot takes 0.3 s.
+- **Suggested real fix:** none needed at this cost; a `--content-overlay FILE` would save the copy.
+- Source: ui_drive.md.
+
+## 504. A windowed frame-time check read another session's load as a regression
+- **Area:** testing.
+- **What happened:** the first windowed check of the ported HUD showed 16 frames over 1.5x the average (the baseline: 0). Other sessions were building on the machine. Run back to back, the baseline exe had 2 slow frames and the new one none.
+- **Fix or workaround:** baseline and candidate run back to back when a frame-time number looks wrong.
+- **Suggested real fix:** the frames report could print the machine's load (other processes' CPU share) beside its numbers.
+- Source: manager.
+
+## 505. A framed button holds one label
+- **Area:** `ui/` 9-slice widgets.
+- **What happened:** a dialogue choice is a framed row with a key cap and a wrapped line; `add_nine_button` draws one label itself.
+- **Fix or workaround:** the row is a `ui::press` and an element with `Box.nine`, its content recorded inside, the state's frame picked by hand (`hud.ctx`, `add_choice`).
+- **Suggested real fix:** a scope form, `begin_nine_button`, whose content the caller records.
+- Source: ui_style.md.
+
+## 506. A frame cannot fade from one state's picture to the next
+- **Area:** `ui/` 9-slice and tweens.
+- **What happened:** a `Box` has one `nine`; a kept tween fades a tint, not a picture, so hover is a jump.
+- **Fix or workaround:** a placed child carries the hovered or pressed frame at the tween's opacity, under the row's content.
+- **Suggested real fix:** `NineLooks` with a fade time, crossfaded by the core under the element's id.
+- Source: ui_style.md.
+
+## 507. Motion off rests a tween at its end, which for a fade-out is "gone"
+- **Area:** `ui/` tweens.
+- **What happened:** the toast fades out before its row's `until`. Sampled through the `Ui` with motion off, the fade answers its end, 0: every settled shot and every headless test frame would hide a toast the World still shows.
+- **Fix or workaround:** the entrance goes through the `Ui` (motion off: shown); the fade-out through the pure `tween::sample_f32`, a function of tick + alpha in both modes.
+- **Suggested real fix:** a tween says what motion off rests it at, or `set_motion`'s doc names the two kinds: entrances and lifetimes.
+- Source: ui_style.md.
+
+## 508. Text is centred by its line box, not its letters
+- **Area:** `ui/` layout.
+- **What happened:** Alegreya's ascent is larger than its descent, so capitals centred by their line box sat 1.5 units high on a key cap; found by looking at enlarged crops.
+- **Fix or workaround:** 3 units of top padding on the cap and on the labels beside it.
+- **Suggested real fix:** alignment by cap height or baseline; a way to lay a line out by its ink.
+- Source: ui_style.md.
+
+## 509. No letter spacing
+- **Area:** `ui/` text.
+- **What happened:** the art's "W A S D" key cap is four letters spaced out.
+- **Fix or workaround:** the text has spaces; the node's text stays "WASD".
+- **Suggested real fix:** `TextStyle.tracking`.
+- Source: ui_style.md.
+
+## 510. A script cannot read a frame in motion
+- **Area:** the slice's script commands.
+- **What happened:** `ui list` and `expect ui*` build their frame with motion off, so a mid-flight rectangle cannot be read by path; `shot_now` is the only frame with motion.
+- **Fix or workaround:** `tests/ui/measure`, a small ctxlang tool over two PNGs (a panel's luminance profiles matched for shift and scale).
+- **Suggested real fix:** `shot_now` prints the frame's node rectangles beside the picture.
+- Source: ui_style.md.
+
+## 511. The brief's rule for the banner made the game open on "Quest complete: Arrival"
+- **Area:** brief; game content.
+- **What happened:** the manager's brief said a completion is a toast whose message is a `done` stage's. The intro quest is one done stage whose message is the start's guidance.
+- **Fix or workaround:** a completion is a done stage's message after a stage the quest was under way at (`game/hud.ctx`, `find_completed`); the agent said so instead of following the brief.
+- **Suggested real fix:** the quest records say which stage completes (`complete = true`), or the intro is a rule on the session, not a quest.
+- Source: ui_style.md.
+
+## 512. Every program reads its own 9-slice description
+- **Area:** `ui/` 9-slice.
+- **What happened:** nothing reads a `ui::Nine` from data: the game parses `frames.txt` itself (`art.ctx`, 60 lines).
+- **Fix or workaround:** as said.
+- **Suggested real fix:** a small `ui_art` package beside `ui/fonts` (not in `ui/core`, which stays file-free).
+- Source: ui_style.md.
+
+## 513. Small text needs a second face for a soft shadow, and every feature set is another font
+- **Area:** `ui/` fonts and effects.
+- **What happened:** an effect is a distance-field face's only, and body text is sharpest as coverage: the game adds the body face again as a field and draws labels twice (the field copy with a clear fill and its glow as the shadow, the coverage text over it; they register to 0 px across and 0.3 to 0.5 px down). Lining figures on key caps and tabular figures on the clock are further fonts: the game's font table went from 4 to 8 of 8 slots.
+- **Fix or workaround:** `gui::add_world_text`, `ui_fonts::make_font_with` a feature set.
+- **Suggested real fix:** a field twin a coverage face names for its effects; `TextStyle.features`.
+- Source: ui_style.md.
+
+## 514. A distance-field glyph costs 10 ms to rasterise, and the first frame that showed a text paid for it
+- **Area:** `ui/` fonts; the game's start.
+- **What happened:** FreeType's `sdf` renderer takes about 10 ms a glyph at 64 px with spread 16 (5 ms at 32 and 8). Once the soft shadow made every label's letters field glyphs, the first UI frame took 107 ms to build and the prompt, the dialogue and the inventory 16 to 30 ms each when they first opened. No test saw it: the shot scripts and `drive.sh` do not time frames, and the one windowed check of the restyle step was `drive.sh`'s 57 frames. The manager's pacing run at the end found it. Warming every glyph at start cost 1.86 s; the `bsdf` renderer is four times faster and made the banner's glow visibly fainter.
+- **Fix or workaround:** every glyph warmed when the Screen is made (`gui::warm_glyphs`), the fields kept as derived data (`out/derived/ui/fields.bin`, keyed by the font's bytes, the field's size and spread and the glyph; `tests/ui/cache.sh`): 1.88 s on the first run, 39 ms after; 0 glyphs rasterised in play.
+- **Suggested real fix:** `ui_fonts` owns the cache (any program with field text meets this), or fields are built offline as derived data, as PLAN says of MSDF. A restyle step's checks include the windowed pacing script.
+- Source: ui_style.md, manager.
+
+## 515. A glyph is not a character: warming by characters missed ligatures
+- **Area:** `ui/` fonts.
+- **What happened:** warming printable ASCII a character at a time still left glyphs to rasterise in play: Alegreya's `liga` makes `f.t` (in "Shift"), `f.f`, `f.l` by context.
+- **Fix or workaround:** the warm text is every ordered pair of printable ASCII.
+- **Suggested real fix:** a `ui_fonts` call that lists the glyphs a face's features can reach from a set of characters (HarfBuzz's substitute closure).
+- Source: ui_style.md.
+
+## 516. A settled shot depended on the frames before it, through the atlas's layout
+- **Area:** `ui/` staging; the shot rule.
+- **What happened:** `motion.sh`'s "settled shots" line failed after the soft shadow: the same frame differed by up to 3 levels in a few pixels when earlier frames had filled the atlas in another order. A field glyph is resampled, so where its texels lie changes the filter's rounding; coverage glyphs are copied texel for pixel.
+- **Fix or workaround:** the warm fills the atlas in one order at start.
+- **Suggested real fix:** none while every glyph is warmed. The line that caught it is the control PLAN's Testing asks for: it failed on a real change.
+- Source: ui_style.md.
+
+## 517. The baseline exe stopped running when its shader was deleted
+- **Area:** testing (272 again: one SPIR-V directory).
+- **What happened:** the exe built at the start for before-and-after numbers reads `engine/shaders/spv/` from the checkout; removing `hud.slang` removed its `hud.*.spv`, and `build.sh` deletes them again on every build. The baseline could not be run back to back with the final exe.
+- **Fix or workaround:** the two files compiled from the baseline commit's sources into the ignored folder before each baseline run.
+- **Suggested real fix:** an exe keeps its shaders beside it (copied at build, as `SDL2.dll` is), so an old build stays runnable.
+- Source: manager.

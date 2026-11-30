@@ -1,5 +1,6 @@
 // The demo's scene: heightfield terrain over four cells (two at cell x = -1) inside a ring of flat
-// grid cells, primitives and props on it, an emissive orb, two point lights, and the HUD.
+// grid cells, primitives and props on it, an emissive orb, two point lights, and the caption panel
+// (drawn through ui/).
 
 use std::{alloc, heap, math as libm}
 
@@ -188,38 +189,101 @@ namespace scene {
         ]
     }
 
-    // The HUD: a translucent panel with lines at three sizes, a crosshair, a centred caption.
-    fn build_hud { width: u32, height: u32, frames: u32, out: []mut render::HudItem } -> usize {
-        let w = @as(f32, width)
-        let h = @as(f32, height)
-        let white = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 }
-        let gold = render::color_from_srgb{ r = 255, g = 214, b = 120 }
-        let black = render::Color{ r = 0.0, g = 0.0, b = 0.0, a = 0.8 }
+    // The caption panel's fonts: font8x8's table at 2, 3 and 4 texels a font pixel, for its text
+    // at 16, 24 and 32 pixels (font8x8::make_font), registered in `list`. Null when the list's font
+    // table has no room for them.
+    struct PanelFonts { x2: ui::Font, x3: ui::Font, x4: ui::Font }
+
+    fn add_panel_fonts(S) { mut list: ui::DrawList, realloc: alloc::Fn(S), mut heap: S } -> !?PanelFonts {
+        let x2 = ui::draw::add_font{ &list, font = try font8x8::make_font(S){ realloc, &heap, magnify = 2 } } ifnull { return null }
+        let x3 = ui::draw::add_font{ &list, font = try font8x8::make_font(S){ realloc, &heap, magnify = 3 } } ifnull { return null }
+        let x4 = ui::draw::add_font{ &list, font = try font8x8::make_font(S){ realloc, &heap, magnify = 4 } } ifnull { return null }
+        return PanelFonts{ x2, x3, x4 }
+    }
+
+    // The font whose texels are the pixels of text at `size` (16, 24 or 32).
+    fn pick_font { fonts: PanelFonts, size: i32 } -> ui::Font {
+        return if size >= 32 { fonts.x4 } else if size >= 24 { fonts.x3 } else { fonts.x2 }
+    }
+
+    // The caption panel, drawn through ui/ (Frame.ui): a translucent panel with lines at three
+    // sizes, a crosshair, a centred caption, as ui::draw shapes on a bare draw list of `width` x
+    // `height` pixels. Its text is font8x8's table at 16, 24 and 32 pixels, each drawn texel for
+    // pixel. Colours are sRGB bytes with straight alpha.
+    fn build_panel { mut list: ui::DrawList, fonts: PanelFonts, width: u32, height: u32 } {
+        let w = @as(i32, width)
+        let h = @as(i32, height)
+        ui::draw::reset{ &list, width = w, height = h }
+        let white = ui::Color{ r = 255, g = 255, b = 255, a = 255 }
+        let gold = ui::Color{ r = 255, g = 214, b = 120, a = 255 }
+        let shadow = ui::Color{ r = 0, g = 0, b = 0, a = 204 }
         let title = "The Lost Lantern"
         let quest = "Quest: the old mine"
         let note = "Find Warden Mara's lantern.\nShadows: ray-traced."
         let caption = "Press E to pick up the lantern"
         // The panel at the top right, as wide as its widest line.
-        let pw = @max(@max(render::measure_text{ text = title, size = 32.0 }, render::measure_text{ text = quest, size = 24.0 }), render::measure_text{ text = note, size = 16.0 }) + 28.0
-        let ph = 32.0 + 10.0 + 24.0 + 10.0 + render::measure_text_height{ text = note, size = 16.0 } + 28.0
-        let px = w - pw - 16.0
-        let cw = render::measure_text{ text = caption, size = 24.0 }
-        let items: [9]render::HudItem = [
-            render::HudItem::rect{ x = px, y = 16.0, w = pw, h = ph, color = render::Color{ r = 0.0, g = 0.01, b = 0.03, a = 0.55 } },
-            render::HudItem::rect{ x = px, y = 16.0, w = pw, h = 3.0, color = gold },
-            render::HudItem::text_shadow{ x = px + 14.0, y = 30.0, size = 32.0, color = gold, shadow = black, text = title },
-            render::HudItem::text{ x = px + 14.0, y = 72.0, size = 24.0, color = white, text = quest },
-            render::HudItem::text{ x = px + 14.0, y = 106.0, size = 16.0, color = render::color_from_srgb{ r = 200, g = 210, b = 220 }, text = note },
-            // The crosshair: two bars.
-            render::HudItem::rect{ x = w * 0.5 - 10.0, y = h * 0.5 - 1.0, w = 20.0, h = 2.0, color = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 0.85 } },
-            render::HudItem::rect{ x = w * 0.5 - 1.0, y = h * 0.5 - 10.0, w = 2.0, h = 20.0, color = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 0.85 } },
-            render::HudItem::rect{ x = (w - cw) * 0.5 - 12.0, y = h - 72.0, w = cw + 24.0, h = 40.0, color = render::Color{ r = 0.0, g = 0.0, b = 0.0, a = 0.45 } },
-            render::HudItem::text_shadow{ x = (w - cw) * 0.5, y = h - 64.0, size = 24.0, color = white, shadow = black, text = caption },
-        ]
-        let mut n: usize = 0
-        for it in items {
-            if n < out.len { out[n] = it; n = n + 1 }
+        let pw = @max(@max(measure_width{ text = title, size = 32 }, measure_width{ text = quest, size = 24 }), measure_width{ text = note, size = 16 }) + 28
+        let ph = 32 + 10 + 24 + 10 + measure_height{ text = note, size = 16 } + 28
+        let px = w - pw - 16
+        let cw = measure_width{ text = caption, size = 24 }
+        add_box{ &list, x = px, y = 16, w = pw, h = ph, color = ui::Color{ r = 0, g = 25, b = 48, a = 140 } }
+        add_box{ &list, x = px, y = 16, w = pw, h = 3, color = gold }
+        add_lines{ &list, fonts, x = px + 14, y = 30, size = 32, color = gold, shadow, text = title }
+        add_lines{ &list, fonts, x = px + 14, y = 72, size = 24, color = white, shadow = null, text = quest }
+        add_lines{ &list, fonts, x = px + 14, y = 106, size = 16, color = ui::Color{ r = 200, g = 210, b = 220, a = 255 }, shadow = null, text = note }
+        // The crosshair: two bars.
+        let bar = ui::Color{ r = 255, g = 255, b = 255, a = 217 }
+        add_box{ &list, x = w / 2 - 10, y = h / 2 - 1, w = 20, h = 2, color = bar }
+        add_box{ &list, x = w / 2 - 1, y = h / 2 - 10, w = 2, h = 20, color = bar }
+        add_box{ &list, x = (w - cw) / 2 - 12, y = h - 72, w = cw + 24, h = 40, color = ui::Color{ r = 0, g = 0, b = 0, a = 115 } }
+        add_lines{ &list, fonts, x = (w - cw) / 2, y = h - 64, size = 24, color = white, shadow, text = caption }
+    }
+
+    fn add_box { mut list: ui::DrawList, x: i32, y: i32, w: i32, h: i32, color: ui::Color } {
+        ui::draw::add_rect{ &list, rect = ui::Rect{ x, y, w, h }, style = ui::RectStyle{ fill = color, .. }, clip = 0 }
+    }
+
+    // The table's lines are `size` pixels high and `size / 8 * 10` apart; every glyph is `size` wide.
+    fn find_line_step { size: i32 } -> i32 { return size / 8 * 10 }
+
+    // The width of `text`'s widest line at `size`, in pixels.
+    fn measure_width { text: []u8, size: i32 } -> i32 {
+        let mut widest: i32 = 0
+        let mut line: i32 = 0
+        for c in text {
+            if c == '\n' { line = 0 } else { line = line + 1 }
+            widest = @max(widest, line)
         }
-        return n
+        return widest * size
+    }
+
+    // The height of `text`'s lines at `size`, less the gap after the last.
+    fn measure_height { text: []u8, size: i32 } -> i32 {
+        let mut lines: i32 = 1
+        for c in text { if c == '\n' { lines = lines + 1 } }
+        return lines * find_line_step{ size } - (find_line_step{ size } - size)
+    }
+
+    // `text` from (x, y), a text command per line ('\n' starts the next); with `shadow`, the lines
+    // again under them in that colour, one font pixel (size / 8) down and right.
+    fn add_lines { mut list: ui::DrawList, fonts: PanelFonts, x: i32, y: i32, size: i32, color: ui::Color, shadow: ?ui::Color, text: []u8 } {
+        let font = pick_font{ fonts, size }
+        if let under = shadow {
+            add_line_texts{ &list, font, x = x + size / 8, y = y + size / 8, size, color = under, text }
+        }
+        add_line_texts{ &list, font, x, y, size, color, text }
+    }
+
+    fn add_line_texts { mut list: ui::DrawList, font: ui::Font, x: i32, y: i32, size: i32, color: ui::Color, text: []u8 } {
+        let mut start: usize = 0
+        let mut top = y
+        for c at i in text {
+            if c == '\n' {
+                ui::draw::add_text{ &list, font, size, x, y = top, text = text[start..i], color, clip = 0 }
+                start = i + 1
+                top = top + find_line_step{ size }
+            }
+        }
+        ui::draw::add_text{ &list, font, size, x, y = top, text = text[start..], color, clip = 0 }
     }
 }

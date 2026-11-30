@@ -22,8 +22,17 @@ namespace ui_stage {
         fill: u32, color_top: u32, color_right: u32, color_bottom: u32, color_left: u32,
         clip: u32,
     }
-    // canvas_glyph: i_rect, i_atlasUV (u, v, w, h), i_color, i_clipIndex, i_rotation.
-    struct GlyphInstance { x: f32, y: f32, w: f32, h: f32, u: f32, v: f32, uw: f32, vh: f32, color: u32, clip: u32, angle: f32 }
+    // canvas_glyph: i_rect, i_atlasUV (u, v, w, h), i_color, i_clipIndex, i_rotation, then a
+    // distance-field glyph's (plan section 2.7, "Distance fields"), all 0 for a coverage glyph:
+    // i_field (field, outline, glow), i_glowOffset (glow_x, glow_y), i_outlineColor, i_glowColor.
+    // `field` is how far the field reaches in pixels (a texel of 255 is that far inside, 0 that far
+    // outside) and is what marks a glyph a field; `outline` and `glow` are pixels, held to the
+    // reach; the glow's offset is canvas pixels (y up); the colours are packed as `color` is.
+    struct GlyphInstance {
+        x: f32, y: f32, w: f32, h: f32, u: f32, v: f32, uw: f32, vh: f32, color: u32, clip: u32, angle: f32,
+        field: f32 = 0.0, outline: f32 = 0.0, glow: f32 = 0.0, glow_x: f32 = 0.0, glow_y: f32 = 0.0,
+        outline_color: u32 = 0, glow_color: u32 = 0,
+    }
     // canvas_image: i_rect, i_srcUV (u, v, w, h), i_tint, i_clipIndex, i_rotation, i_cornerRadius (tl, tr, br, bl).
     struct ImageInstance {
         x: f32, y: f32, w: f32, h: f32, u: f32, v: f32, uw: f32, vh: f32, tint: u32, clip: u32, angle: f32,
@@ -105,8 +114,9 @@ namespace ui_stage {
     }
     // A glyph in the atlas. `owner` is the sized face of an outline glyph or the picture of a glyph
     // table; `glyph` is the glyph index, or a table glyph's texel rectangle. A glyph with no ink has
-    // w and h 0 and no room in the atlas.
-    struct Cached { owner: u64, glyph: u64, x: u32, y: u32, w: u32, h: u32, left: i32, top: i32, state: u8, outline: bool }
+    // w and h 0 and no room in the atlas. `field` and `spread` are a distance field's
+    // (`ui::GlyphBitmap`), 0 for coverage.
+    struct Cached { owner: u64, glyph: u64, x: u32, y: u32, w: u32, h: u32, left: i32, top: i32, state: u8, outline: bool, field: u32 = 0, spread: f32 = 0.0 }
     const SLOT_EMPTY: u8 = 0
     const SLOT_USED: u8 = 1
     const SLOT_GONE: u8 = 2

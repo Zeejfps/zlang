@@ -1,0 +1,177 @@
+// The easing curves and sampled tweens: pure functions, checked at exact points.
+
+use std::{Io, Test, io, math}
+
+// Every curve starts at exactly 0 and ends at exactly 1, holds there outside 0..1, and takes a
+// progress that is not a number as the end. It catches a curve whose formula misses its end by a
+// rounding (elastic_out's 2^-10 * sin(...) + 1 at 1 is not exactly 1), and one fed a progress
+// outside 0..1 (quad_in of -1 is 1, back_in of 2 is 13).
+#test
+fn ends_every_curve_on_0_and_1 { mut t: Test, mut io: Io } {
+    let nan = math::NAN_F32
+    let inf = math::INF_F32
+    let mut bad: u32 = 0
+    for c in CURVES {
+        let ok = ui::ease{ curve = c, t = 0.0 } == 0.0 and ui::ease{ curve = c, t = 1.0 } == 1.0
+            and ui::ease{ curve = c, t = -1.0 } == 0.0 and ui::ease{ curve = c, t = 2.0 } == 1.0
+            and ui::ease{ curve = c, t = 0.0 - inf } == 0.0 and ui::ease{ curve = c, t = inf } == 1.0
+            and ui::ease{ curve = c, t = nan } == 1.0
+            and ui::ease{ curve = c, t = 0.99999994 } <= 1.5 and ui::ease{ curve = c, t = 0.00000001 } >= -0.5
+        if not ok {
+            io::print_fmt{ &io, text = @fmt("wrong ends: {:?}\n", c) }
+            bad = bad + 1
+        }
+    }
+    // every curve's ends are exact, and so is what lies outside them
+    @expect(&t, bad == 0)
+}
+
+// The curves that never turn back rise at every step of a thousand and stay inside 0..1. It
+// catches an `in_out` whose second half is written from the wrong end (it would fall back to 0.5
+// at its middle) and an `out` that is an `in` (no different in this check alone, which is why the
+// next test pins middle values).
+#test
+fn rises_steadily_where_a_curve_never_turns_back { mut t: Test, mut io: Io } {
+    let steady: [7]ui::Ease = [
+        ui::Ease::linear, ui::Ease::quad_in, ui::Ease::quad_out, ui::Ease::quad_in_out,
+        ui::Ease::cubic_in, ui::Ease::cubic_out, ui::Ease::cubic_in_out,
+    ]
+    let mut bad: u32 = 0
+    for c in steady {
+        let mut last: f32 = 0.0
+        for i in 0..1001 {
+            let v = ui::ease{ curve = c, t = @as(f32, i) / 1000.0 }
+            if v < last or v < 0.0 or v > 1.0 {
+                if bad == 0 { io::print_fmt{ &io, text = @fmt("{:?} turns back or leaves 0..1 at step {}: {} after {}\n", c, i, v, last) } }
+                bad = bad + 1
+            }
+            last = v
+        }
+    }
+    // no step of a steady curve goes back or out of 0..1
+    @expect(&t, bad == 0)
+}
+
+// Middle values that are exact in binary. They catch an `in` and an `out` swapped, and an
+// `in_out` that is the plain curve.
+#test
+fn takes_the_middle_values_of_each_curve { mut t: Test } {
+    // half the time: linear half the way, quad_in a quarter, quad_out three quarters
+    @expect(&t, ui::ease{ curve = ui::Ease::linear, t = 0.5 } == 0.5)
+    @expect(&t, ui::ease{ curve = ui::Ease::quad_in, t = 0.5 } == 0.25)
+    @expect(&t, ui::ease{ curve = ui::Ease::quad_out, t = 0.5 } == 0.75)
+    // cubic_in an eighth, cubic_out seven eighths
+    @expect(&t, ui::ease{ curve = ui::Ease::cubic_in, t = 0.5 } == 0.125)
+    @expect(&t, ui::ease{ curve = ui::Ease::cubic_out, t = 0.5 } == 0.875)
+    // in_out: a quarter of the time is the `in` curve squeezed into half the time, three quarters
+    // the `out` one: 2 * 0.25^2, 1 - 0.5^2 / 2, 4 * 0.25^3, 1 - 0.5^3 / 2
+    @expect(&t, ui::ease{ curve = ui::Ease::quad_in_out, t = 0.25 } == 0.125)
+    @expect(&t, ui::ease{ curve = ui::Ease::quad_in_out, t = 0.75 } == 0.875)
+    @expect(&t, ui::ease{ curve = ui::Ease::cubic_in_out, t = 0.25 } == 0.0625)
+    @expect(&t, ui::ease{ curve = ui::Ease::cubic_in_out, t = 0.75 } == 0.9375)
+    // the in_out curves are half way at half the time
+    @expect(&t, ui::ease{ curve = ui::Ease::quad_in_out, t = 0.5 } == 0.5 and ui::ease{ curve = ui::Ease::cubic_in_out, t = 0.5 } == 0.5)
+}
+
+// The extremes of a curve over a thousand steps.
+struct Range { lo: f32, hi: f32, falls: bool }
+
+fn find_range { curve: ui::Ease } -> Range {
+    let mut r = Range{ lo = 0.0, hi = 0.0, falls = false }
+    let mut last: f32 = 0.0
+    for i in 0..1001 {
+        let v = ui::ease{ curve, t = @as(f32, i) / 1000.0 }
+        r.lo = @min(r.lo, v)
+        r.hi = @max(r.hi, v)
+        if v < last { r.falls = true }
+        last = v
+    }
+    return r
+}
+
+// back_out goes about 10 % past its end and back_in as far below its start; back_in_out both;
+// elastic_out swings past its end; bounce_out bounces (it falls back between landings) but never
+// past its end or below its start. It catches a back curve with no overshoot (its constant 0, a
+// cubic), the overshoot on the wrong side, and a bounce whose landings miss 1.
+#test
+fn overshoots_where_a_curve_should { mut t: Test, mut io: Io } {
+    let back_out = find_range{ curve = ui::Ease::back_out }
+    let back_in = find_range{ curve = ui::Ease::back_in }
+    let back_in_out = find_range{ curve = ui::Ease::back_in_out }
+    let elastic = find_range{ curve = ui::Ease::elastic_out }
+    let bounce = find_range{ curve = ui::Ease::bounce_out }
+    io::print_fmt{ &io, text = @fmt("back_out {} {}, back_in {} {}, back_in_out {} {}, elastic {} {}, bounce {} {}\n",
+        back_out.lo, back_out.hi, back_in.lo, back_in.hi, back_in_out.lo, back_in_out.hi, elastic.lo, elastic.hi, bounce.lo, bounce.hi) }
+    // back_out peaks near 1.1 and never goes below its start
+    @expect(&t, back_out.hi > 1.09 and back_out.hi < 1.11 and back_out.lo == 0.0)
+    // back_in dips near -0.1 first and never passes its end
+    @expect(&t, back_in.lo < -0.09 and back_in.lo > -0.11 and back_in.hi == 1.0)
+    // back_in_out does both, each by about as much
+    @expect(&t, back_in_out.lo < -0.09 and back_in_out.hi > 1.09)
+    // elastic_out swings well past its end on its first swing
+    @expect(&t, elastic.hi > 1.3 and elastic.falls)
+    // bounce_out falls back between landings and stays inside 0..1
+    @expect(&t, bounce.falls and bounce.lo == 0.0 and bounce.hi <= 1.0)
+    // its first landing is at 1 / 2.75 of the time, on the end
+    let landing = ui::ease{ curve = ui::Ease::bounce_out, t = 1.0 / 2.75 }
+    @expect(&t, landing > 0.9999 and landing <= 1.0)
+}
+
+// A sampled tween of a number at exact times: `from` until start + delay, then the curve over the
+// duration, then `to`. It catches a delay left out (at 2.375 it would be 17.5, not 15), a start
+// left out, a progress not held at the ends (100 s on would be far past 20), and a curve not
+// applied (quad_in half way is 12.5, not 15).
+#test
+fn samples_a_tween_at_exact_times { mut t: Test } {
+    let tw = ui::Tween{ from = 10.0, to = 20.0, start = 2.0, duration = 0.5, delay = 0.25, ease = ui::Ease::linear }
+    // before the start and through the delay it is `from`
+    @expect(&t, ui::tween::sample_f32{ tween = tw, at = 0.0 } == 10.0)
+    @expect(&t, ui::tween::sample_f32{ tween = tw, at = 2.25 } == 10.0)
+    // a quarter of the duration in, a quarter of the way; half way, half
+    @expect(&t, ui::tween::sample_f32{ tween = tw, at = 2.375 } == 12.5)
+    @expect(&t, ui::tween::sample_f32{ tween = tw, at = 2.5 } == 15.0)
+    // at the end and long after, exactly `to`
+    @expect(&t, ui::tween::sample_f32{ tween = tw, at = 2.75 } == 20.0)
+    @expect(&t, ui::tween::sample_f32{ tween = tw, at = 100.0 } == 20.0)
+    // eased: quad_in half way is a quarter of the way
+    let mut eased = tw
+    eased.ease = ui::Ease::quad_in
+    @expect(&t, ui::tween::sample_f32{ tween = eased, at = 2.5 } == 12.5)
+    // no duration: a jump at start + delay
+    let mut jump = tw
+    jump.duration = 0.0
+    @expect(&t, ui::tween::sample_f32{ tween = jump, at = 2.24 } == 10.0 and ui::tween::sample_f32{ tween = jump, at = 2.25 } == 20.0)
+    // a time that is not a number is the end; a `from` that is not one is 0
+    @expect(&t, ui::tween::sample_f32{ tween = tw, at = math::NAN } == 20.0)
+    let mut broken = tw
+    broken.from = math::NAN_F32
+    @expect(&t, ui::tween::sample_f32{ tween = broken, at = 0.0 } == 0.0)
+}
+
+// A colour tween mixes each channel, alpha too, to the nearest byte, and holds a channel to 0..255
+// where the curve overshoots. It catches a channel left out (alpha), truncation instead of rounding
+// (127.5 is 128), and an overshoot that wraps a byte or panics.
+#test
+fn samples_a_colour_tween_by_channel { mut t: Test } {
+    let tw = ui::ColorTween{ from = ui::Color{ r = 0, g = 0, b = 10, a = 255 }, to = ui::Color{ r = 255, g = 128, b = 10, a = 0 }, start = 0.0, duration = 1.0, delay = 0.0, ease = ui::Ease::linear }
+    // half way: 127.5 is 128, 64, 10 kept, alpha 127.5 is 128
+    @expect(&t, ui::tween::sample_color{ tween = tw, at = 0.5 } == ui::Color{ r = 128, g = 64, b = 10, a = 128 })
+    // the ends are exact
+    @expect(&t, ui::tween::sample_color{ tween = tw, at = 0.0 } == tw.from and ui::tween::sample_color{ tween = tw, at = 1.0 } == tw.to)
+    // back_out at 0.6 of the time is about 1.099 of the way: red held at 255 and alpha at 0, no
+    // wrap; green, with room above it, goes past its end to 141 (128 * 1.099)
+    let mut over = tw
+    over.ease = ui::Ease::back_out
+    let c = ui::tween::sample_color{ tween = over, at = 0.6 }
+    @expect(&t, c.r == 255 and c.a == 0 and c.g == 141 and c.b == 10)
+}
+
+// An offset tween moves each axis by the curve. It catches an axis left out or swapped.
+#test
+fn samples_an_offset_tween_by_axis { mut t: Test } {
+    let tw = ui::OffsetTween{ from = ui::Offset{ x = 0.0, y = -40.0 }, to = ui::Offset{ x = 8.0, y = 0.0 }, start = 1.0, duration = 1.0, delay = 0.0, ease = ui::Ease::cubic_out }
+    // half way, cubic_out is seven eighths of the way: 7 across, -5 down
+    @expect(&t, ui::tween::sample_offset{ tween = tw, at = 1.5 } == ui::Offset{ x = 7.0, y = -5.0 })
+    // before the start, `from`; after the end, `to`
+    @expect(&t, ui::tween::sample_offset{ tween = tw, at = 0.0 } == tw.from and ui::tween::sample_offset{ tween = tw, at = 3.0 } == tw.to)
+}

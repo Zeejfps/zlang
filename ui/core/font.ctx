@@ -23,10 +23,17 @@ namespace ui {
     // advances are in device pixels; inside a shaped run the advances and offsets are fractional,
     // which is what the staged level places glyphs from. `state` is the provider's own, opaque to
     // the core.
+    //
+    // A glyph's bitmap is 8-bit coverage at the size it was shaped at (`field` 0), or a signed
+    // distance field (plan section 2.7, "Distance fields"): `field` is then the pixel size it was
+    // made at, which may be any size, and `spread` how far it reaches, in pixels of that size: a
+    // texel is 128 on the outline and 128 * (distance / spread + 1) elsewhere, clamped to 0..255,
+    // more inside. A provider that makes fields names one sized face for a glyph at every size, so
+    // the staged level holds one field a glyph and scales it to each text's size.
     struct Opaque {}
     struct LineMetrics { height: f32 = 0.0, ascent: f32 = 0.0 }
     struct Shaped { glyph: u32 = 0, face: u32 = 0, x_offset: f32 = 0.0, y_offset: f32 = 0.0, x_advance: f32 = 0.0, cluster: u32 = 0 }
-    struct GlyphBitmap { pixels: []mut u8, width: u32, height: u32, left: i32, top: i32 }
+    struct GlyphBitmap { pixels: []mut u8, width: u32, height: u32, left: i32, top: i32, field: u32 = 0, spread: f32 = 0.0 }
     type MetricsFn = fn{ mut state: Opaque, handle: u32, pixels: u32 } -> LineMetrics
     type ShapeFn = fn{ mut state: Opaque, handle: u32, pixels: u32, text: []u8, out: []mut Shaped } -> usize
     type RasterFn = fn{ mut state: Opaque, face: u32, glyph: u32, mut out: GlyphBitmap } -> bool
@@ -136,5 +143,32 @@ namespace ui {
             }
             add_text{ &list, font, size, x, y, text, color, clip }
         }
+    }
+
+    // ---- text effects (TextEffect, types.ctx)
+
+    // `effect` in logical units as pixels at this frame's scale, each length scaled as a radius is
+    // (`to_pixels_f32`, not rounded): an outline, a glow and its offset are drawn by the distance
+    // field, which has no pixel grid.
+    fn to_pixel_effect { ui: Ui, effect: TextEffect } -> TextEffect {
+        return TextEffect{
+            outline = to_pixels_f32{ ui, length = effect.outline }, outline_color = effect.outline_color,
+            glow = to_pixels_f32{ ui, length = effect.glow }, glow_color = effect.glow_color,
+            glow_x = to_pixels_f32{ ui, length = effect.glow_x }, glow_y = to_pixels_f32{ ui, length = effect.glow_y },
+        }
+    }
+
+    // `effect` with its colours faded as a shape's are at `opacity`.
+    fn fade_effect { effect: TextEffect, opacity: f32 } -> TextEffect {
+        let mut faded = effect
+        faded.outline_color = emit::fade_color{ c = effect.outline_color, opacity }
+        faded.glow_color = emit::fade_color{ c = effect.glow_color, opacity }
+        return faded
+    }
+
+    // Whether `effect` draws anything: an outline with a width and a colour, or a glow with a colour
+    // (a glow of radius 0 is a hard shadow). Text whose fill is clear is drawn when this is true.
+    fn has_effect_ink { effect: TextEffect } -> bool {
+        return (effect.outline > 0.0 and effect.outline_color.a > 0) or effect.glow_color.a > 0
     }
 }

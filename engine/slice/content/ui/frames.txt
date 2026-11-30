@@ -1,0 +1,22 @@
+# The UI's 9-slice pictures (engine/slice/assets_src/ui/STYLE.md; made by make_art.py, never edited by hand).
+# One line a picture:
+#   name file left top right bottom texel edges center pad_left pad_top pad_right pad_bottom
+# left top right bottom: border widths in texels. texel: logical units a texel (1 unit = 1/720 of the
+# screen height). edges: stretch|tile. center: stretch|tile|none. pad_*: where the content (text, key
+# caps) starts, in logical units in from the picture's outer edge, for a nine drawn at this texel size.
+# Pictures are sRGB, straight alpha, sampled linearly. Every picture's outer few texels are its soft
+# shadow: the frame's visible edge is inside the rectangle (STYLE.md, Spacing).
+# Borders 0 0 0 0 are plain images drawn at their own size (width x height texels times texel).
+panel panel.png 56 56 56 56 0.5 stretch stretch 20 16 20 16
+toast toast.png 20 20 20 20 0.5 stretch stretch 14 10 14 10
+banner banner.png 84 78 84 78 0.5 stretch stretch 34 20 34 20
+choice_normal choice_normal.png 14 14 14 14 0.5 stretch stretch 8 4 8 4
+choice_hovered choice_hovered.png 14 14 14 14 0.5 stretch stretch 8 4 8 4
+choice_pressed choice_pressed.png 14 14 14 14 0.5 stretch stretch 8 4 8 4
+keycap keycap.png 14 12 14 16 0.5 stretch stretch 5 2 5 4
+divider divider.png 56 0 56 0 0.5 stretch stretch 0 0 0 0
+crosshair_dot crosshair_dot.png 0 0 0 0 0.5 stretch stretch 0 0 0 0
+reticle_tl reticle_tl.png 0 0 0 0 0.5 stretch stretch 0 0 0 0
+reticle_tr reticle_tr.png 0 0 0 0 0.5 stretch stretch 0 0 0 0
+reticle_bl reticle_bl.png 0 0 0 0 0.5 stretch stretch 0 0 0 0
+reticle_br reticle_br.png 0 0 0 0 0.5 stretch stretch 0 0 0 0

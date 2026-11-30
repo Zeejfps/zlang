@@ -150,8 +150,8 @@ fn take_shot {
     try utf8::push_fmt{ &b, text = @fmt("{}/{}.png", shots.out_dir, name) }
     let path: []u8 = try list::take{ list = &b.bytes }
     try render::save_screenshot{ &r, &fs, path }
-    io::print_fmt{ &io, text = @fmt("  {:<11} tick {:>5}  {} instances, {} lights, {} HUD items, exposure {:.2}  -> {}\n",
-        name, game::find_tick{ world = play.world }, frame.instances.len, frame.lights.len, frame.hud.len, frame.exposure, path) }
+    io::print_fmt{ &io, text = @fmt("  {:<11} tick {:>5}  {} instances, {} lights, exposure {:.2}  -> {}\n",
+        name, game::find_tick{ world = play.world }, frame.instances.len, frame.lights.len, frame.exposure, path) }
     arena::restore{ heap = &scratch, to = mark }
     shots.written = shots.written + 1
 }

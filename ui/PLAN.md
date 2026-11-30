@@ -79,7 +79,7 @@ Nothing in the repository was modified (`git status` is clean), and nothing was 
 | A font rasteriser or shaper written in ctxlang | FreeType and HarfBuzz do both, and ZGF uses them. |
 | Bidirectional reordering (ZGF's `Bidi.cs`) | No program in this plan shows right-to-left text. A line that is wholly right-to-left still shapes correctly, because HarfBuzz orders the run; a line that mixes directions is not reordered. The port would be `Bidi.cs` (371 lines) and `ShapeBidi` in the font package, plus caret mapping in the text field. |
 | Finding system fonts and fallbacks automatically (ZGF's `SystemFallbackFonts`) | The owner's rule is that the program loads the fonts it wants. The program registers its fallback fonts the same way, in the order to try them. |
-| Synthetic bold, OpenType feature selection | No widget asks for either. Bold is a bold face the program registers. |
+| Synthetic bold | No widget asks for it. Bold is a bold face the program registers. (OpenType features are selected per font: section 2.7, "Features".) |
 | Inline display of an IME composition | Committed text arrives and the OS candidate window is placed at the caret. Drawing the composition inside the field is a second editing path (its own caret and underline) with no program here that needs it. |
 | Docking, rich text and markdown, web view, multi-line editor, selectable text | No consumer: neither developer tools nor any KOTOR screen needs them. |
 | Blur shadows (ZGF's `DrawBoxShadow`) | A fifth instance kind: one more pipeline, instance buffer and upload in each GPU backend, one more kind for the batcher to interleave under every popup, and nothing kotor's renderer could draw. Popups and dialogs are set off by a border and a scrim. ZGF's shadow shader exists to port if the owner wants it. |
@@ -210,7 +210,7 @@ The plan keeps that structure, ports the shaders, and cuts the set where a cut h
 | `DrawBezier`, `DrawCubicBezier`, dashes, line gradients | not exposed | The code comes with the ported shape shader, but no widget draws them. |
 | `PushClip` as a table index, with the rounded clip | **both kept** | The ported shaders already test both in every kind; the rounded clip costs two more rows in the uniform block. ZGF's rule is kept too: one rounded level at a time. |
 | `PushOpacity` | **kept in the core** | Baked into colours at emit, as ZGF bakes it at staging. |
-| `PushTranslation`, `PushScale` | dropped | The core has no transforms. The shaders' edge-fading path for off-grid edges stays in the port, but nothing the core draws triggers it: rectangles, image shapes and every glyph of a glyph table (KOTOR's fonts included) are whole pixels, and the path is for unrotated quads only. |
+| `PushTranslation`, `PushScale` | dropped as stacks; an element's `Box.transform` (section 11.2) moves and scales a subtree at emit, onto whole-pixel rectangles | The core has no transform stack. The shaders' edge-fading path for off-grid edges stays in the port, but nothing the core draws triggers it: rectangles, image shapes and every glyph of a glyph table (KOTOR's fonts included) are whole pixels, and the path is for unrotated quads only. |
 | Z index and sort | dropped | The core emits in paint order, layer by layer. |
 | Overlap-aware batching, idle-frame skip | **kept** | The point of the level. |
 | Five instance kinds | **four** | `RectInstance`, `GlyphInstance`, `ImageInstance`, `ShapeInstance`, each with ZGF's fields in the order its shader reads them. |
@@ -691,8 +691,12 @@ namespace ui_stage {
         fill: u32, color_top: u32, color_right: u32, color_bottom: u32, color_left: u32,
         clip: u32,
     }
-    // canvas_glyph: i_rect, i_atlasUV (u, v, w, h), i_color, i_clipIndex, i_rotation.
-    struct GlyphInstance { x: f32, y: f32, w: f32, h: f32, u: f32, v: f32, uw: f32, vh: f32, color: u32, clip: u32, angle: f32 }
+    // canvas_glyph: i_rect, i_atlasUV (u, v, w, h), i_color, i_clipIndex, i_rotation; then a distance-field
+    // glyph's i_field (field, outline, glow), i_glowOffset, i_outlineColor, i_glowColor, all 0 for coverage (section 2.7).
+    struct GlyphInstance {
+        x: f32, y: f32, w: f32, h: f32, u: f32, v: f32, uw: f32, vh: f32, color: u32, clip: u32, angle: f32,
+        field: f32 = 0.0, outline: f32 = 0.0, glow: f32 = 0.0, glow_x: f32 = 0.0, glow_y: f32 = 0.0, outline_color: u32 = 0, glow_color: u32 = 0,
+    }
     // canvas_image: i_rect, i_srcUV (u, v, w, h), i_tint, i_clipIndex, i_rotation, i_cornerRadius (tl, tr, br, bl).
     struct ImageInstance {
         x: f32, y: f32, w: f32, h: f32, u: f32, v: f32, uw: f32, vh: f32, tint: u32, clip: u32, angle: f32,
@@ -811,6 +815,8 @@ Deliberate changes, each with its reason:
 | `canvas_rect.frag` flips `gl_FragCoord.y` under `#ifdef VULKAN` | Vulkan counts `gl_FragCoord.y` from the top; the shader assumes the bottom. | Same probe. |
 | Explicit `layout(location = N)` on the values passed from vertex to fragment shader | SPIR-V matches them by location. The probe relied on `glslc` numbering them in declaration order, which holds today but is fragile. | Design intent. |
 | Additive blend is a state of the draw | ZGF has one blend mode. kotor's art needs additive. No shader changes. | Design intent. |
+| `canvas_glyph` gains a distance-field branch (fill, outline and glow in one pass) and four instance attributes, each section marked `distance field (ui)` | Titles and banners whose size and glow animate (section 2.7, "Distance fields"). A glyph whose `field` is 0 takes the old path, unchanged. | `ui/tests/shots`: every coverage picture is the same, and `sdf.ctx` draws the new branch. |
+| `canvas_shape.frag` takes `fwidth(d)` before its clip discards (and a dash's gap is discarded with them, after it) | A derivative after a `discard` is undefined in GLSL: the quad's discarded neighbours have no `d`. The Vulkan port (Slang's `discard` is a demote) differed from ui/gl by up to 54 levels on 4 to 5 pixels where a round-capped line crosses a rounded clip's corner. | `engine/slice/tests/ui/backend.sh`, "scene against GL": those pixels now agree. Of the pictures `ui/tools/check` writes, only `conformance-gl` changed: 8 pixels at scale 1, 12 at 1.5, 8 at 2, each where a line's edge meets a round clip's (the butt line's four corners in the circle, the round-capped line at the rounded clip's corners); kotor's `uispike --against` still differs in 0 pixels. |
 | The shadow shader is not ported | Section 1.2. | |
 
 `ui/tools/build_shaders` (a script) validates each file as OpenGL GLSL, compiles it to SPIR-V with
@@ -893,6 +899,7 @@ namespace ui_fonts {
     fn add_face { mut lib: Library, data: []u8, index: u32 } -> !Face          // bytes the program holds, copied
     fn add_fallback { mut lib: Library, face: Face }                      // tried in this order when a face lacks a character
     fn make_font { mut lib: Library, mut ui: ui::Ui, face: Face } -> ?ui::Font     // registers FontKind::outline with the core
+    fn make_font_with { mut lib: Library, mut ui: ui::Ui, face: Face, features: []Feature } -> ?ui::Font   // the same, shaped with OpenType features
     fn get_provider { lib: *mut Library } -> ui::TextProvider
     fn release_face { mut lib: Library, face: Face }
     fn close { mut lib: Library }
@@ -908,7 +915,8 @@ namespace ui_fonts {
 | `ShapeWithFallback`: the line split into runs by which face covers each character (`FT_Get_Char_Index`), each run shaped by its face | The same, over the faces the program gave `add_fallback`. |
 | `ShapeBidi`, `Bidi.cs` | Excluded (section 1.2). |
 | `SystemFallbackFonts`, `SystemFonts/*` | Excluded (section 1.2). |
-| Emboldened variants, `FontFeatureSet` | Excluded (section 1.2). |
+| Emboldened variants | Excluded (section 1.2). |
+| `FontFeatureSet` | `make_font_with`: a font's features, given when it is made (below, "Features"). |
 | `GetMetrics`: ascender, descender, line height of the sized face | `metrics`. |
 
 - The core measures a run by shaping it and summing the advances, and rounds the sum up; a text field
@@ -925,6 +933,112 @@ namespace ui_fonts {
   of three C structs. Their offsets depend on the size of C's `long` (4 bytes on Windows, 8 elsewhere),
   so the mirrors are per platform, chosen in `build.ctx` as kotor chooses its backend directory. The
   probe's offsets came from a C program compiled against the installed headers.
+
+**Features.** A font may be made with OpenType features (`make_font_with`, `describe_face_with`;
+`Feature{ tag, value }`, `make_tag{ name = "lnum" }`, at most `MAX_FEATURES` a font): a game's key
+caps want lining figures (`lnum`) of a face whose default figures are old-style, a clock tabular
+ones (`tnum`). The font names a style of the face, a handle of its own (`MAX_STYLES` alive, the same
+face and features one style), and every run of its text, a fallback's too, goes to `hb_shape` with
+the features as `hb_feature_t`s over the whole text. The run cache keys a run by (sized face, style,
+text), so a face's text with and without features never share a run; the sized variants, and so the
+staged level's glyph cache, stay the face's, since a glyph id names one glyph whatever picked it. A
+font with no features is the face's own handle and shapes, hashes and caches exactly as before.
+`ui/tests/fonts/features.ctx` checks it on a face with old-style figures (`UI_OLDSTYLE_FONT`, else
+the platform's: Constantia on Windows).
+
+**Distance fields: the second provider.** Two kinds of outline face live side by side behind the one
+`TextProvider` seam. A **coverage** face (above) is hinted and rasterised at each size: the sharpest
+text below about 16 pixels, and what every widget uses. A **distance-field** (SDF) face is for large,
+animated, outlined or glowing text, a game's titles and banners: one atlas entry a glyph for every
+size. Its fields are FreeType's own (`FT_RENDER_MODE_SDF`, since 2.11): no new library.
+
+```
+namespace ui_fonts {
+    struct SdfOpts { pixels: u32 = 64, spread: u32 = 16 }       // the size a field is made at; its reach each side, in those pixels
+    fn add_sdf_face_file { mut lib: Library, path: []u8, index: u32, sdf: SdfOpts } -> !Face    // bad_field when out of range
+    fn add_sdf_face { mut lib: Library, data: []u8, index: u32, sdf: SdfOpts } -> !Face
+    fn is_sdf_face { lib: Library, face: Face } -> bool
+}
+namespace ui {
+    struct GlyphBitmap { pixels: []mut u8, width: u32, height: u32, left: i32, top: i32, field: u32 = 0, spread: f32 = 0.0 }
+    struct TextEffect {                                          // pixels in the list, logical units in a TextStyle
+        outline: f32 = 0.0, outline_color: Color = Color{ a = 0, .. },
+        glow: f32 = 0.0, glow_color: Color = Color{ a = 0, .. }, glow_x: f32 = 0.0, glow_y: f32 = 0.0,    // offset y down
+    }
+    // Cmd::text gains `effect: TextEffect`; TextStyle gains `effect` (default: none).
+    fn paint_text_effect { mut ui: Ui, font: Font, size: i32, x: i32, y: i32, text: []u8, color: Color, effect: TextEffect }
+    namespace draw { fn add_text_effect { mut list: DrawList, font: Font, size: i32, x: i32, y: i32, text: []u8, color: Color, clip: u16, effect: TextEffect } }
+}
+```
+
+- **The face.** A face added as a field is shaped by HarfBuzz and measured exactly as the same file
+  added as a coverage face: at the text's size, with the same sized variants, so the same text lays
+  out the same through either (`ui/tests/fonts/sdf.ctx` checks glyphs, advances, offsets, clusters,
+  line metrics and measured widths equal at 11 to 96 pixels). Only rasterising differs: a glyph of a
+  field face is loaded unhinted (`FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP`) at `SdfOpts.pixels` and
+  rendered with `FT_Render_Glyph(FT_RENDER_MODE_SDF)` after setting the `sdf` module's `spread`
+  property (one for the library, so it is set before each field). A `Shaped` of a field face names
+  the sized variant at `SdfOpts.pixels` whatever size it was shaped at, so the staged level's glyph
+  cache, keyed by (sized face, glyph) as before, holds one entry a glyph: the cache key needs no new
+  part. The ink differs from the hinted coverage glyph's by what hinting moves: measured on Segoe UI,
+  a field's distances are within 0.25 pixels of the bar the coverage bitmap of 'I' gives (mean 0.02),
+  and 'H' at 48 pixels has its ink edges within 0.41 pixels of the coverage glyph's (its top, hinted
+  onto a row).
+- **Where the "it is a field" flag travels: in the bitmap.** `rasterize` says what it made
+  (`GlyphBitmap.field`, the size; `spread`), the cache entry keeps it, and the staged glyph's `field`
+  (its reach in pixels, 0 for coverage) tells the shader. So it is a property of the glyph, not of the
+  font or the text: a field face's fallback faces stay coverage or fields as they were added, one text
+  mixes both, `FontDef` and the core are unchanged, and a provider that is not ui_fonts can make
+  fields by filling two fields of the bitmap.
+- **Where the look travels: in the text command.** `Cmd::text` carries a `TextEffect` (an outline:
+  width and colour; a glow or soft shadow: radius, colour, offset), so it is chosen per text and per
+  frame without registering another font, and animates by changing a number. Considered and refused:
+  the effect in the face or `FontDef` (a font a look, which cannot animate); a side table of effects
+  indexed from the command (a second table to size, fill and dump for a value the command has room
+  for: the image variant is larger, so `Cmd` did not grow). A union variant's field cannot have a
+  default, so the four places that build a `Cmd::text` name it (`TextEffect{ .. }`). Emit fades the
+  effect's colours with the element's opacity, and draws a text whose fill is clear when its effect
+  has ink. Coverage glyphs and glyph tables ignore the effect: they draw the fill alone.
+- **Staging.** A field made at `field` pixels is drawn at `k = size / field`: its quad is the
+  field's bitmap times k, its bearings times k, from the pixel the pen rounds to on the baseline, as a
+  coverage glyph's bitmap is put, so the two faces give a glyph the same origin. That quad is the one
+  not on whole pixels: the field is resampled, not shown texel for pixel. Its reach is `spread * k`
+  pixels, and the effect is held to it when staged (the outline first, then the glow's offset, then its
+  radius), so a glow fades out inside the quad and never ends at its edge. A text with an effect is
+  staged in two passes: first its field glyphs with the effect and a clear fill, then every glyph's
+  fill; one pass a glyph would draw a glyph's outline or glow over the fill of the glyph before it
+  wherever glyphs sit closer than their effect reaches. Fields share the one R8 atlas with coverage:
+  it is already linearly filtered, and a coverage glyph, put texel for pixel, samples the same.
+- **The instance and the shader.** `GlyphInstance` keeps its fields and order and gains `field`,
+  `outline`, `glow` (location 6, a vec3), `glow_x`, `glow_y` (7, a vec2: canvas pixels, y up),
+  `outline_color` (8) and `glow_color` (9), all 0 for a coverage glyph. The fragment shader's
+  distance-field branch, taken when `field > 0`: the distance in pixels is `(texel * 255 / 128 - 1) *
+  field`; the edge is one screen pixel wide whatever the scale or turn, its width the length of the
+  distance's screen-space derivative; fill over outline over glow, premultiplied in one pass, then
+  out as straight alpha, so the draw's blend is the coverage glyph's. The glow samples the field moved
+  by its offset (turned into the glyph's own frame in the vertex shader, so a shadow falls the same
+  way however the glyph is turned), held inside the glyph's own texels. The derivative is taken before
+  any discard. The coverage branch is unchanged, and every existing picture with it.
+- **Measured** (`ui/tests/shots/sdf.ctx`, Segoe UI, `ui/out/sdf-gl.png`): a field line against the
+  coverage line at the same size differs by a mean of 22.9, 19.2, 24.5 and 5.2 levels (of 255, over
+  the pixels either inks) at 16, 24, 48 and 96 pixels; at 48 most of it is hinting, which moves the
+  coverage glyphs' x-height and baseline onto rows. A control with the edge threshold 8 levels off
+  (0.75 pixels at 48) measures 54.4 and 58.1. The test asserts 32 at 48 and up.
+- **Limits.** Above about twice `SdfOpts.pixels` (128 pixels with the defaults) corners round off:
+  a field is a single distance, and bilinear filtering between texels cuts a sharp corner by about a
+  texel of the field. Below about 16 pixels a field is softer than hinted coverage, which is why small
+  text stays coverage. A feature thinner than a field texel is lost. An effect reaches no further than
+  `spread * size / pixels` (16 pixels at 64 with the defaults). The glows of neighbouring glyphs are
+  blended over each other, not merged, so where two overlap the glow is a little denser. FreeType's
+  `sdf` renderer cannot handle a self-intersecting contour (FreeType's own note at the `spread`
+  property): a font with overlapping contours, as some variable fonts have, can show artefacts there;
+  its `bsdf` renderer, which works from a coverage bitmap, would avoid them at some cost in accuracy,
+  and is not used because the faces this serves (static TrueType) measure as above with `sdf`.
+- **MSDF is not built.** A multi-channel field keeps corners sharp at any magnification, but FreeType
+  does not make one (it would be a new library, msdfgen, against the decision to use FreeType's own
+  fields), it needs a three-channel atlas where every glyph now shares one R8 atlas, and the corners
+  it saves are only lost past twice the field's size, beyond the 96-pixel titles this serves; a
+  larger `SdfOpts.pixels` buys the same for a title drawn larger.
 
 **Glyph tables (`bitmap`): games, and tests.**
 
@@ -1615,6 +1729,17 @@ same three things for its platform and uses none of this.
 - About 350 lines, written against SDL2's headers; kotor's `sdl.ctx` shows the binding style [read].
 
 ### 4.4 Vulkan (`ui/vulkan`, `ui_vk`): specified, not staged
+
+**Built since, outside `ui/`:** the game engine draws a `Staged` in its own Vulkan renderer
+(`engine/render_vk/ui.ctx`; the four shader pairs ported to Slang in `engine/shaders/ui_*.slang`;
+`engine/render_vk/PIPELINE.md`, UI pass), as section 8.1's kotor adapter does in OpenGL: a renderer that
+owns its frame takes the staged level, not a backend package. What that port measured, for whoever
+builds `ui/vulkan`: the same list gives the same colours as `ui/gl` to **1 level on a few antialiased
+edge pixels a picture** and no closer, because a Vulkan framebuffer is top row first and the same
+triangles are interpolated mirrored (drawn upside down and flipped back, 16 of 16 pictures were
+identical); and it found one real difference, `canvas_shape.frag` taking `fwidth` after its clip
+discards, which is fixed in the GLSL. `ui/vulkan` itself stays unbuilt: no program without a renderer
+of its own needs it.
 
 The owner decided to build OpenGL only ("can we just skip vulkan for now and only build opengl?"), so
 stage 14 is excluded from this plan: the Khronos validation layer is not installed on this machine (the
@@ -2434,6 +2559,227 @@ fixed in the language on its own branch, as kotor's rules require.
 | No default arguments | `Opts` with defaults and `..` forwarding [compiled]. | No: the workaround reads well. |
 | No clock without `Threads` | The host passes `dt`. | No: it is the right design for determinism. |
 | A build program cannot run a tool | The shader files are generated by a script and committed. | No: committed generated files have a precedent in `ctxlang/bootstrap`. |
+
+---
+
+## 11. Game UI additions
+
+What a game's HUD needs of the library beyond the stock widgets, added to `ui/` itself so the game
+and the tools share it. Each follows the units rule of section 2.0 and adds no draw command, no
+staged instance kind and no shader. 11.2 says how a transform's scale meets the units rule.
+
+### 11.1 9-slice pictures
+
+- **What it is.** A picture cut by four lines into four corners, four edges and a centre, drawn into
+  a rectangle of any size: the corners keep their size, the edges run along the sides (stretched, or
+  repeated as tiles) and the centre fills the rest (stretched, tiled, or not drawn). It is how a
+  game frame, a dialogue box or a framed button takes its look from art.
+- **Built on the image shape.** Every piece is one `Cmd::image` of a part of the picture, so the
+  staged level batches it with the other images of its texture and every backend draws it already.
+  A tiled edge is more pieces, each a whole tile or the last one cut; nothing new crosses the seam.
+- **Units.** `ui::Nine` is a declaration: the picture (`Region`, its size in texels), the four border
+  widths in texels (`left`, `top`, `right`, `bottom`), `texel` (logical units a texel), `edges` and
+  `center` (`NineFill`: `stretch`, `tile`, `none`) and a `tint`. `ui::scale_nine{ nine, scale }`
+  (`ui::to_nine_pixels{ ui, nine }` at the frame's scale) makes `NinePixels`: each corner's pixels
+  and a tile's pixels, each the length of its texels times `texel` by the length rule, so a 4-texel
+  corner at a unit a texel is 4, 5, 6, 7 and 8 pixels at scales 1 to 2, and the padding of the
+  same lengths (`ui::get_nine_insets`) is the same pixels. A frame's corners are one size at any
+  panel size and grow with the UI scale.
+- **The rules** (`ui::draw::add_nine`; the comment at the top of `ui/core/nine.ctx`):
+  - Every piece is a whole-pixel rectangle and the pieces cover the rectangle exactly: no gap, no
+    pixel drawn twice. A piece's size depends on the rectangle's size, never on its position.
+  - A rectangle narrower than its two corners shrinks them to their shares: the left (top) one gets
+    `ceil(w * left / (left + right))`, so of two alike the first gets the odd pixel, as the layout
+    gives a remainder to the first children. A shrunk corner is the whole corner, squeezed.
+  - Tiles are whole pixels from the corner they start at; the last one is cut short in its rectangle
+    and its uv alike, never by a clip-table entry (the table has 256, and a frame may have hundreds
+    of tiles). A tile size that is not positive stretches.
+  - A picture with no texels between two borders has no edge or centre that way, which are then
+    not drawn.
+  - No area, no texels, or a `texel` or scale that is not a positive number: nothing drawn. Every
+    number is held to `MAX_PIXELS` and sums are `i64`, so no `i32` extreme panics. Tiles wholly
+    outside the clip are not added, so a tiled rectangle larger than the surface costs what shows;
+    a full list counts every piece that did not fit.
+- **The API.**
+
+  ```
+  namespace ui {
+      enum NineFill: u8 { stretch, tile, none }
+      struct Nine { region: Region, left: i32, top: i32, right: i32, bottom: i32, texel: f32 = 1.0,
+                    edges: NineFill, center: NineFill, tint: Color }          // logical: texels and units a texel
+      struct NinePixels { nine: Nine, border: Sides, tile_w: i32, tile_h: i32 }   // pixels
+      fn scale_nine { nine: Nine, scale: f32 } -> NinePixels
+      fn to_nine_pixels { ui: Ui, nine: Nine } -> NinePixels
+      fn get_nine_insets { nine: Nine } -> Insets                             // a padding that clears the borders
+      namespace draw { fn add_nine { mut list: DrawList, rect: Rect, nine: NinePixels, clip: u16 } }
+      fn paint_nine { mut ui: Ui, rect: Rect, nine: NinePixels }              // in the open element's pixels
+      // Box gains `nine: ?Nine`: the element's background, over its fill and border
+      struct NineLooks { normal: Nine, hovered: ?Nine, pressed: ?Nine, disabled: ?Nine }
+      fn begin_nine_panel { mut ui: Ui, nine: Nine, opts: Opts } -> Scope
+      fn add_nine_button { mut ui: Ui, label: []u8, looks: NineLooks, opts: Opts } -> bool
+  }
+  ```
+
+- **Why this shape.**
+  - Two levels, as the rest of the library has: `draw::add_nine` on a bare list (a minimap pass, a
+    tool that draws without a `Ui`), and the element level for widgets.
+  - A nine is a decoration of a `Box`, as a fill and a border are: emit draws it over whatever size
+    the layout gives the element and fades its tint with the opacity of every element around it, so
+    no caller works out a rectangle and a framed panel fits its content. `merge_box` lays a caller's
+    nine over a widget's like any field. `paint_nine` is a leaf placed on exactly its pixels
+    (`place_pixels`) carrying the nine, so it is drawn in the order of the calls like a paint.
+  - Frames come through the call, not the theme: a theme is colours and metrics made in code
+    before a backend exists, a picture is an image a backend made at run time, and a theme field
+    would be one frame for every panel. A button needs a frame a state, which one `Box` cannot say,
+    hence `NineLooks`; a panel needs one, hence `begin_nine_panel{ nine }`. A state left null takes
+    another's (hovered the normal, pressed the hovered, disabled the normal dimmed to 96 / 255).
+  - Content padding is the frame's borders by default, given in `opts.box.padding` otherwise.
+  - Blend is alpha and pieces are not turned: a frame is drawn upright; a turned or additive piece
+    is `paint_image`.
+- **Files.** `ui/core/nine.ctx` (new), `ui/core/tree.ctx` (`Box.nine`, `Element.nine`, one line in
+  `make_element`), `ui/core/emit.ctx` (one line in `emit_element`), `ui/widgets/opts.ctx`
+  (`merge_box`), `ui/widgets/nine.ctx` (new), `ui/test/frame.ctx` (a frame picture made in code),
+  `ui/tests/nine/` (new package), `ui/tests/shots/nine.ctx`, `ui/samples/gallery/page_frames.ctx`,
+  `gallery.ctx`, `ui/samples/demo_gl/main.ctx`.
+- **Acceptance.** Goldens of `add_nine` (stretched, tiled with cut last tiles, shrunk, hollow) and of
+  a Ui scene (a framed panel, a framed button, a tiled panel under opacity, a `paint_nine`) at scales
+  1 and 1.5, each line checked by hand; `==` checks that the pieces cover every rectangle from 0 by
+  0 to 40 by 40 exactly at four scales and every fill, that the corners are fixed at every size,
+  that 64 positions draw the same pieces moved, the shrink rule, the cut tile's rectangle and uv,
+  the extremes, culling and drop counts, opacity, the button's state frames, and the padding; each
+  property was shown to fail against a broken implementation. `nine-gl-1x.png` and
+  `nine-gl-1.5x.png` from the OpenGL backend, checked by colour at known places and looked at; the
+  gallery's Frames page in both themes at scales 1 and 1.5.
+
+### 11.2 Tweens
+
+- **What it is.** A value that goes from one value to another over a time, eased by a curve, and
+  a way to draw an element and everything in it moved, scaled, faded and tinted by such values: a
+  toast that slides in, a dialogue panel that opens, a quest-complete banner that grows past its
+  size and settles, a flash. Three parts: the curves (`ui::ease`), tweens (sampled and kept), and
+  an element's transform (`Box.transform`), applied at emit.
+- **Built on what is there.** A transform maps the shapes emit already makes: rectangles, image
+  pieces, text, lines, nine pieces, host slots, clips and hit regions. Opacity is `Box.opacity`,
+  which emit already multiplied down the tree. No draw command, instance kind or shader is added,
+  and the layout never sees a transform: an element is laid out as declared and drawn moved.
+- **Two kinds of tween, for two kinds of program.**
+  - A *sampled* tween (`Tween`, `ColorTween`, `OffsetTween`) is plain data: from, to, a start time,
+    a duration, a delay and a curve. `ui::tween::sample_*{ tween, at }` is a pure function of it and
+    the time, so it is deterministic by construction. It is for a program whose own data says when
+    something began: the game's toasts carry the tick they were raised at. `ui::sample_*{ ui, tween,
+    at }` is the same through a Ui: it answers the end when motion is off, and asks for frames
+    (`set_animating`) until the tween's end has passed, its delay included.
+  - A *kept* tween (`animate_f32`, `animate_color`) keeps from, to, start and duration in the Ui
+    under a widget's id. The first frame an id is asked for it starts at `from` (or rests at the
+    target when `from` is null); a changed target starts a new tween from the value of that
+    moment; an id that a frame does not ask for is dropped when that frame ends. That last rule is
+    deliberate and differs from widget state's time to live: a kept tween is how something enters,
+    and an element that left and comes back enters again (a panel shown again slides in again),
+    where a scroll offset must survive a hidden tab. While one moves the frame asks to animate, so
+    an event-driven host (the tasks sample) keeps drawing, and stops once all rest.
+- **Time.** Kept tweens read the frame's time, the sum of the frames' `dt` (`ui::get_frame_time`,
+  an `f64`; `get_time` is the same as an `f32`), never a clock, so a test steps them exactly and a
+  picture depends on the frames' times alone. A sampled tween reads the time it is given.
+- **Motion off.** `ui::set_motion{ &ui, on = false }` puts every kept tween at its end at once and
+  keeps them there, makes every tween asked through the Ui answer its end, and puts the old
+  rate-based `animate` at its target. The game builds settled screenshots and headless test frames
+  with it, so a picture never depends on the frames before it; a tool's "reduced motion" is the
+  same switch.
+- **Units, and how scale meets them** (the decision; `ui/core/transform.ctx` has the rules).
+  - An offset is a position by the position rule (`to_pixel_position`), so a slide moves in whole
+    pixels, and a transform at scale 1 only moves its rectangles by whole pixels.
+  - Under a scale, each rectangle edge is mapped on its own to the nearest pixel, a half up
+    (`floor(v * scale + offset + 0.5)`), and a rectangle's size is the distance between its mapped
+    edges. Two shapes that shared an edge share it after the transform: a panel and its border,
+    the pieces of a nine, the children that filled a row. The alternative, a corner mapped and a
+    size scaled on its own, keeps a size from depending on a position, but opens a gap of a pixel
+    between neighbours at most scales (the test of 240 scales and offsets finds 168 frames with
+    one). The units rule's "a size never depends on a position" is kept at rest; it is given up
+    only while an element is scaled, where a pixel of wobble is not seen and a gap is.
+  - A text's size is the nearest whole pixel size to its size times the scale; a text that would
+    be below half a pixel is not drawn. Text stays on the one rule of section 2.0: no fractional
+    size reaches the shape list, and the staged level and the shaders are unchanged.
+  - Border widths and a nine's corners and tiles are lengths by the length rule (never 0 unless
+    0), alike on opposite sides; they are drawn inside rectangles whose edges are mapped, so they
+    leave no gap. Radii and a line's end points and width are `f32` and scale exactly.
+  - Hit regions and node rectangles are the mapped rectangles: what is seen is what is pressed,
+    and `get_rect` answers where an element is drawn.
+  - A tint multiplies every colour drawn under it, channel by channel, alpha too:
+    `(c * t + 127) / 255`, exact for white.
+  - A transform of exactly nothing (offset 0, scale 1, white) composes to a mapping that is
+    nothing, and emit takes the path it took before: every existing golden is the same to the
+    byte, and a test compares the bytes.
+- **Totality.** The curves are 0 at or before the start and exactly 1 at or after the end, and a
+  progress that is not a number is the end. A scale that is not a positive number is 0 (nothing
+  drawn, no hit area); a scale, alone or composed, is held to 16 (`MAX_TRANSFORM_SCALE`: a text is
+  shaped and rasterised at its size). Offsets are held to `MAX_PIXELS` when converted and mapped
+  edges again; a pivot is held to 0..1. A value that is not a number is 0, a colour channel that
+  overshoots is held to 0..255, and a full tween table answers the target and counts a drop.
+- **The API.**
+
+  ```
+  namespace ui {
+      enum Ease: u8 { linear, quad_in, quad_out, quad_in_out, cubic_in, cubic_out, cubic_in_out,
+                      back_in, back_out, back_in_out, bounce_out, elastic_out }
+      fn ease { curve: Ease, t: f32 } -> f32
+      struct Offset { x: f32, y: f32 }                                        // logical units
+      struct Tween { from: f32, to: f32, start: f64, duration: f32, delay: f32 = 0.0, ease: Ease = Ease::linear }
+      struct ColorTween { from: Color, to: Color, start: f64, duration: f32, delay: f32, ease: Ease }
+      struct OffsetTween { from: Offset, to: Offset, start: f64, duration: f32, delay: f32, ease: Ease }
+      namespace tween { fn sample_f32 { tween: Tween, at: f64 } -> f32       // pure; and sample_color,
+                        fn get_progress { start: f64, duration: f32, delay: f32, ease: Ease, at: f64 } -> f32 }  // sample_offset
+      fn sample_f32 { mut ui: Ui, tween: Tween, at: f64 } -> f32             // motion off: the end
+      fn sample_color { mut ui: Ui, tween: ColorTween, at: f64 } -> Color
+      fn sample_offset { mut ui: Ui, tween: OffsetTween, at: f64 } -> Offset
+      fn animate_f32 { mut ui: Ui, id: Id, target: f32, from: ?f32, duration: f32, ease: Ease } -> f32
+      fn animate_color { mut ui: Ui, id: Id, target: Color, from: ?Color, duration: f32, ease: Ease } -> Color
+      fn get_frame_time { ui: Ui } -> f64
+      fn set_motion { mut ui: Ui, on: bool }
+      fn has_motion { ui: Ui } -> bool
+      struct Transform { x: f32 = 0.0, y: f32 = 0.0, scale: f32 = 1.0, pivot_x: f32 = 0.5, pivot_y: f32 = 0.5,
+                         tint: Color = white }                                // Box gains `transform: ?Transform`
+      fn tint_color { c: Color, tint: Color } -> Color
+  }
+  ```
+
+- **Why this shape.**
+  - A transform is a decoration of a `Box`, as a nine and an opacity are, so `merge_box` lays a
+    caller's over a widget's and any stock widget can be moved, grown or flashed through
+    `opts.box` (the gallery's pulsing button is `add_button` with a transform). A push/pop stack
+    (ZGF's `PushTranslation`, `PushScale`) would be a second way to scope things beside the tree.
+  - Applied at emit, not in the layout: an entering panel must not push its neighbours about
+    while it slides, and a banner that grows past its size must not reflow the screen. A program
+    that wants its neighbours to move animates the `Box` sizes instead.
+  - One scale, not one each way: a text has one size and a radius one length, so a scale that
+    differed across and down could not be drawn by the shapes the list has. Excluded for that
+    reason, as is a turn (a rectangle and a text are upright in the shape list; a turned picture is
+    `paint_image`'s `angle`).
+  - Kept tweens have a table of their own (`ui.tween`), not the widget state table: they are
+    dropped a frame after they are not asked for, which the state table's time to live is not, and
+    an `f32` and a colour need from, to and a start each. The table has `Capacity.states` entries
+    (kept tweens are per-id state) because `Capacity` literals that name every field cannot take a
+    new one (friction, `engine/slice/friction/ui_tween.md`).
+  - A kept tween does not store its curve: the call gives it each frame, as a widget gives its
+    look each frame.
+- **Files.** `ui/core/ease.ctx`, `ui/core/tween.ctx` and `ui/core/transform.ctx` (new);
+  `ui/core/ui.ctx` (the `tween` field and its three calls), `ui/core/state.ctx` (`animate` honours
+  motion off), `ui/core/tree.ctx` (`Box.transform`, `Element.transform`, one line in
+  `make_element`), `ui/core/emit.ctx` (the `Mapping` in `Level`, and every shape and hit region
+  through it), `ui/widgets/opts.ctx` (`merge_box`); `ui/tests/tween/` (new package);
+  `ui/samples/gallery/page_motion.ctx` (new), `gallery.ctx`, `tour.txt`.
+- **Acceptance.** Every curve exact at its ends and outside them, steady where it never turns back,
+  over and under where it should, with exact middle values; sampled tweens of a number, a colour
+  and an offset at exact times (delay, jump, NaN, overshoot held); kept tweens stepped by the
+  driver's clock frame by frame (start, middle, end, no `from`, retarget half way, dropped and
+  seen again, a number and a colour on one id, NO_ID and a full table), motion off for kept,
+  sampled and `animate`, and `set_animating` asked while moving and not at rest; goldens of a
+  subtree moved, grown 1.5 times at UI scales 1 and 1.5, shrunk to 0.75, and faded and tinted,
+  each line checked by hand; the identity bytes at both scales; 240 scales and offsets with no gap
+  between neighbours and nine pieces that cover their panel; the position rule for offsets;
+  composition; hits and a press where the button is drawn; the tint on every kind of shape; the
+  extremes. Each property was shown to fail against a broken implementation (29 breaks). The
+  gallery's Motion page in both themes at scales 1 and 1.5, and the tour's shots
+  `ui/out/motion-mid.png` and `motion-rest.png`, looked at.
 
 ---
 

@@ -1,6 +1,6 @@
 // What every pass shares: the frame's uniform block, the instance and cell tables, the
 // projection, sRGB conversions and the height fog's coverage. The visibility passes' set
-// (vis/scene.slang) and the post and HUD passes' set (render_vk/pipelines.ctx) both bind them
+// (vis/scene.slang) and the post pass's set (render_vk/pipelines.ctx) both bind them
 // here. Layouts match engine/render_vk/frame.ctx (rvk::Globals, rvk::GpuInstance): float4s only,
 // so std140 and std430 agree with a plain C struct.
 
@@ -14,7 +14,7 @@ struct Globals {
     float4 fog_color;       // rgb, w density per meter at the base height
     float4 fog_params;      // x height falloff per meter, y base height (world z)
     float4 screen;          // the size the scene is drawn at: x width, y height, z 1/width, w 1/height
-    float4 output;          // the output's size (post, HUD): x width, y height, z 1/width, w 1/height;
+    float4 output;          // the output's size (post): x width, y height, z 1/width, w 1/height;
                             // `screen` is the scene's, smaller if an upscaler drew it smaller
 };
 
@@ -31,7 +31,7 @@ struct Instance {
 [[vk::binding(1, 0)]] StructuredBuffer<Instance> instances;
 [[vk::binding(2, 0)]] StructuredBuffer<float4> cells;
 [[vk::binding(3, 0)]] Texture2D<float4> hdr_image;
-[[vk::binding(6, 0)]] Texture2D<float> font_image;            // the HUD font atlas, coverage in r
+// Binding 6 held the removed HUD pass's font atlas: free, never reused (PIPELINE.md, Scene on the GPU).
 
 float3 rotate_by(float4 q, float3 v) {
     float3 t = 2.0 * cross(q.xyz, v);

@@ -6,6 +6,16 @@
 
 frames 2
 
+# The motion page (plan section 11.2): the banner scales in past its size and settles. One shot
+# mid-flight, one at rest; then back to the basic page, which the rest of the walk is through.
+click Motion
+click "Show banner"
+frames 4
+shot ui/out/motion-mid.png
+wait 1
+shot ui/out/motion-rest.png
+click Basic
+
 # Buttons count clicks; the one clicked has the focus.
 click Save
 click Save

@@ -1,0 +1,216 @@
+// The 9-slice through a Ui: `Box.nine` drawn by emit over whatever size the layout gives its
+// element, `paint_nine` in an element's coordinates, the framed panel and the framed button, and
+// opacity from the elements around a nine.
+//
+// The scene, in a column padded 10 with a gap of 6, in the tests' font at the dark theme's 14
+// units (a character 7 by 14 at scale 1):
+//
+//   - a framed panel (picture 6, corners of 4) holding the label "Hi": 14 by 14 padded by 4 each
+//     way, so 22 by 22, the label at the panel's corner plus 4;
+//   - a framed button "Go" (pictures 7, 8 and 9 by state): its label 14 by 14 padded by 4 is 22,
+//     under control_height (28), so 28 by 28 with the label centred, 7 in from each corner;
+//   - in a column whose opacity is `outer`, a framed panel of picture 10 tiled, 40 by 30 and of
+//     opacity `inner`: 30 pieces (corners, 4 tiles along the top and bottom, 3 down each side,
+//     4 by 3 in the centre, the last ones cut to 6);
+//   - an element 30 by 20 that paints picture 5 over (5, 5, 20, 10) of its own pixels.
+
+use std::{Fs, Io, Mem, Test, alloc, arena}
+
+fn make_framed { id: u32, edges: ui::NineFill, center: ui::NineFill } -> ui::Nine {
+    let mut n = make_even{ edges, center }
+    n.region.image.id = id
+    return n
+}
+
+fn make_looks {} -> ui::NineLooks {
+    return ui::NineLooks{
+        normal = make_framed{ id = 7, edges = ui::NineFill::stretch, center = ui::NineFill::stretch },
+        hovered = make_framed{ id = 8, edges = ui::NineFill::stretch, center = ui::NineFill::stretch },
+        pressed = make_framed{ id = 9, edges = ui::NineFill::stretch, center = ui::NineFill::stretch },
+        disabled = null,
+    }
+}
+
+struct Scene { enabled: bool, outer: f32, inner: f32, clicks: u32 }
+
+fn show_scene { mut ui: ui::Ui, mut s: Scene } {
+    let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ padding = ui::inset{ by = 10.0 }, gap = 6.0, .. } }
+    let panel = ui::begin_nine_panel{ &ui, nine = make_even{ edges = ui::NineFill::stretch, center = ui::NineFill::stretch }, opts = ui::Opts{ id = "panel", .. } }
+    ui::add_label{ &ui, text = "Hi", opts = ui::Opts{ .. } }
+    ui::end{ &ui, scope = panel }
+    if ui::add_nine_button{ &ui, label = "Go", looks = make_looks{}, opts = ui::Opts{ enabled = s.enabled, .. } } { s.clicks = s.clicks + 1 }
+    let around = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ opacity = s.outer, .. } }
+    let faded = ui::begin_nine_panel{ &ui, nine = make_framed{ id = 10, edges = ui::NineFill::tile, center = ui::NineFill::tile },
+        opts = ui::Opts{ id = "faded", box = ui::Box{ width = ui::fix{ size = 40.0 }, height = ui::fix{ size = 30.0 }, opacity = s.inner, .. }, .. } }
+    ui::end{ &ui, scope = faded }
+    ui::end{ &ui, scope = around }
+    let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 30.0 }, height = ui::fix{ size = 20.0 }, .. } }
+    let rect = ui::Rect{
+        x = ui::to_pixel_position{ ui, position = 5.0 }, y = ui::to_pixel_position{ ui, position = 5.0 },
+        w = ui::to_pixels{ ui, length = 20.0 }, h = ui::to_pixels{ ui, length = 10.0 },
+    }
+    let painted = ui::to_nine_pixels{ ui, nine = make_uneven{ edges = ui::NineFill::stretch, center = ui::NineFill::stretch } }
+    ui::paint_nine{ &ui, rect, nine = painted }
+    ui::end{ &ui, scope = el }
+    ui::end{ &ui, scope = col }
+}
+
+fn make_scene {} -> Scene {
+    return Scene{ enabled = true, outer = 1.0, inner = 1.0, clicks = 0 }
+}
+
+fn make_ui { mut heap: arena::Arena } -> !ui::Ui {
+    let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{
+        elements = 256, text = 4096, cmds = 256, clips = 16, hits = 64, states = 16, nodes = 32,
+        fonts = 2, scopes = 32, layers = 4, lines = 64, measures = 16, shaped = 16,
+    } }
+    gui.theme = ui::make_dark_theme{}
+    let def = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
+    if let font = ui::add_font{ ui = &gui, font = def } { gui.theme.font = font }
+    return gui
+}
+
+fn make_driver { mut heap: arena::Arena, scale: f32 } -> !ui_test::Driver {
+    return ui_test::make_driver{ realloc = arena::alloc, &heap, width = ui::round_pixels{ v = 120.0 * scale }, height = ui::round_pixels{ v = 160.0 * scale }, scale, dt = 0.125, clipboard = 16 }
+}
+
+// The image pieces of the last frame whose picture is `image`.
+fn count_pieces { ui: ui::Ui, image: u32 } -> u32 {
+    let mut n: u32 = 0
+    for i in 0..@as(usize, ui.draw.count) {
+        let p = get_piece{ cmd = ui.draw.cmds[i] } ifnull { continue }
+        if p.image == image { n = n + 1 }
+    }
+    return n
+}
+
+// The first image piece of the last frame whose picture is one of the button's (7, 8 or 9).
+fn find_button_piece { ui: ui::Ui } -> Piece {
+    for i in 0..@as(usize, ui.draw.count) {
+        let p = get_piece{ cmd = ui.draw.cmds[i] } ifnull { continue }
+        if p.image >= 7 and p.image <= 9 { return p }
+    }
+    return NO_PIECE
+}
+
+fn record_scene { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, scale: f32, name: []u8 } -> ! {
+    let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
+    let scratch = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
+    let mut sink = ui_rec::make_sink{ bytes = out }
+    let mut gui = try make_ui{ &heap }
+    let mut d = try make_driver{ &heap, scale }
+    let mut s = make_scene{}
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    try ui_rec::write_list{ &sink, list = &gui.draw }
+    // the dump fit its buffer
+    @expect(&t, sink.lost == 0)
+    @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name, actual = ui_rec::get_text{ sink }, scratch })
+    // every frame was clean: nothing dropped, no problem
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn frames_the_widgets_as_the_golden_at_scale_1 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try record_scene{ &io, &fs, &t, &heap, scale = 1.0, name = "nine-ui-1" }
+}
+
+#test
+fn frames_the_widgets_as_the_golden_at_scale_1_5 { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    try record_scene{ &io, &fs, &t, &heap, scale = 1.5, name = "nine-ui-1.5" }
+}
+
+// The opacity of every element around a nine multiplies into its tint: 0.5 inside 0.5 is a
+// quarter of 255, 64 (rounded); an opacity of 0 anywhere above it draws none of it. It catches a
+// nine emitted with its tint as declared, or faded by its own element's opacity alone.
+#test
+fn fades_a_nine_with_the_opacity_around_it { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut gui = try make_ui{ &heap }
+    let mut d = try make_driver{ &heap, scale = 1.0 }
+    let mut s = make_scene{}
+    s.outer = 0.5
+    s.inner = 0.5
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    // the faded panel is all its 30 pieces
+    @expect(&t, count_pieces{ ui = gui, image = 10 } == 30)
+    let mut faded: u32 = 0
+    for i in 0..@as(usize, gui.draw.count) {
+        let p = get_piece{ cmd = gui.draw.cmds[i] } ifnull { continue }
+        if p.image == 10 and p.tint == ui::Color{ r = 255, g = 255, b = 255, a = 64 } { faded = faded + 1 }
+    }
+    // every piece's alpha is 255 by 0.5 by 0.5
+    @expect(&t, faded == 30)
+    s.outer = 0.0
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    // under an opacity of 0 the nine draws nothing
+    @expect(&t, count_pieces{ ui = gui, image = 10 } == 0)
+    // the frames were clean
+    @expect(&t, d.unclean == 0)
+}
+
+// The framed button shows the frame of its state: 7 at rest, 8 hovered, 9 pressed, and 7 dimmed
+// to 96 / 255 of its alpha when it is not enabled; a click counts. It catches a button that
+// always shows its normal frame, and one that does not dim when it is disabled.
+#test
+fn frames_a_button_by_its_state { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut gui = try make_ui{ &heap }
+    let mut d = try make_driver{ &heap, scale = 1.0 }
+    let mut s = make_scene{}
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    @expect(&t, find_button_piece{ ui = gui }.image == 7)
+    let at = ui_test::find_center{ ui = gui, path = "Go" } ifnull {
+        // the button is a node
+        @expect(&t, false)
+        return
+    }
+    _ = ui_test::move_pointer{ ui = &gui, x = at.x, y = at.y }
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    @expect(&t, find_button_piece{ ui = gui }.image == 8)
+    _ = ui_test::push_button{ ui = &gui, button = 0, down = true, clicks = 1 }
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    @expect(&t, find_button_piece{ ui = gui }.image == 9)
+    _ = ui_test::push_button{ ui = &gui, button = 0, down = false, clicks = 1 }
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    // the press and release over it is a click
+    @expect(&t, s.clicks == 1)
+    s.enabled = false
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    let off = find_button_piece{ ui = gui }
+    @expect(&t, off.image == 7 and off.tint.a == 96)
+    @expect(&t, d.unclean == 0)
+}
+
+// At scale 1.5 the panel's content starts on the pixel its frame's corner ends on: the label's
+// line is at the top-left corner piece's right and bottom. It catches a padding from the theme
+// instead of the frame, and one converted by another rule than the corners.
+#test
+fn pads_the_content_by_the_frame { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut gui = try make_ui{ &heap }
+    let mut d = try make_driver{ &heap, scale = 1.5 }
+    let mut s = make_scene{}
+    ui_test::step_frame{ &d, ui = &gui, show = show_scene{ &s, _ } }
+    let mut corner = NO_PIECE
+    let mut label_x: i32 = -1
+    let mut label_y: i32 = -1
+    for i in 0..@as(usize, gui.draw.count) {
+        let cmd = gui.draw.cmds[i]
+        if cmd is text{ x, y } {
+            if label_x < 0 {
+                label_x = x
+                label_y = y
+            }
+        }
+        if corner.image == 0 {
+            if let p = get_piece{ cmd } { corner = p }
+        }
+    }
+    // the panel's first piece is its top-left corner, 6 pixels square at 1.5 (4 texels)
+    @expect(&t, corner.image == 6 and corner.rect.w == 6 and corner.rect.h == 6)
+    // the label starts where the corner ends
+    @expect(&t, label_x == corner.rect.x + corner.rect.w and label_y == corner.rect.y + corner.rect.h)
+}

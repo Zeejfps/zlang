@@ -1,0 +1,350 @@
+// The game's UI (namespace gui; README.md): a `Screen` owns a ui::Ui, the font library with the
+// game's three faces, and the staged draw list the renderer draws as `render::Frame.ui`. Each drawn
+// frame, `draw_screen` builds the HUD (hud.ctx) from `game::Hud` and the few things the old HUD
+// read beside it, and stages it; `build_screen` builds without staging (a script's frames). The
+// Screen needs no renderer: it draws no image of its own, and its glyphs go to the renderer
+// through the Staged's atlas.
+//
+// Input: the frame's pointer events (device pixels) go in through `View.events`; what the widgets
+// did comes out as `Actions`, which the shell turns into the next tick's `game::Input` exactly
+// where the keys go (UI_STATUS.md, Decisions). The UI never writes the World.
+//
+// Units (engine/slice/UI_STATUS.md, Decisions): a logical unit is 1/720 of the output's height,
+// `FrameInfo.scale = height / 720`, so the layout is the same at every size and the text sizes in
+// hud.ctx (even numbers of units) are whole pixels at 720, 1080 and 1440 lines.
+
+use std::{Clock, Fs, Mem, alloc, arena, clock, mem, slice}
+
+namespace gui {
+    // The faces (engine/third_party/alegreya-5026800, VERSIONS.md), from the repository's root, as
+    // the content is. The title face is added twice: as coverage (small caps labels, sharpest at
+    // small sizes) and as a distance field (titles: one field a glyph at every size, with the
+    // outline, glow and soft shadow of STYLE.md, Type).
+    const BODY_FONT: []u8 = "engine/third_party/alegreya-5026800/AlegreyaSans-Medium.ttf"
+    const BOLD_FONT: []u8 = "engine/third_party/alegreya-5026800/AlegreyaSans-Bold.ttf"
+    const TITLE_FONT: []u8 = "engine/third_party/alegreya-5026800/AlegreyaSC-Bold.ttf"
+
+    // The body face's field for the soft shadow under body text on the world (13 to 14 units): 32
+    // pixels with a spread of 8 reaches 8 x size / 32 pixels, 5 at 13 units and 1080 lines (the
+    // 64-pixel default's reach), where the shadow's offset and blur need 2.9; its glyphs cost a
+    // third of the default's to rasterise and a quarter of its atlas room.
+    const SHADOW_FIELD: ui_fonts::SdfOpts = ui_fonts::SdfOpts{ pixels = 32, spread = 8 }
+
+    // How much of a location's name the Screen remembers to see it change.
+    const PLACE_ROOM: usize = 64
+
+    // The output height one logical unit is a 720th of.
+    const LINES: f32 = 720.0
+    // Room for everything the Screen holds (the Ui's tables, the font library's, the Staged and its
+    // atlas): reserved, committed as the arena reaches it.
+    const ROOM: usize = 64 << 20
+
+    error no_room
+
+    // The fonts the HUD draws with: body text, emphasis, small-caps labels (coverage), titles
+    // (`field`: the title face as a distance field), key caps (`keys`: the bold face with lining
+    // figures, OpenType `lnum`: STYLE.md, Type; Alegreya's default figures are old-style), and the
+    // clock (`figures`: the body face with lining figures of one width, `lnum` and `tnum`, so
+    // "06:00" reads as a clock and its line keeps its width as the minutes turn). Under body text on
+    // the world its soft shadow is drawn by the body face as a distance field: `shadow`, and
+    // `shadow_figures` with the clock's features, so each registers with the text it is under.
+    struct Faces { body: ui::Font, bold: ui::Font, title: ui::Font, field: ui::Font, keys: ui::Font, figures: ui::Font, shadow: ui::Font, shadow_figures: ui::Font }
+
+    // One frame's CPU cost: building (widgets, layout, emit: begin_frame to end_frame) and staging,
+    // in nanoseconds, and what it came to; and the glyph atlas after it: its size, how many times
+    // it grew and how many glyphs were rasterised since the last warming (`warm_glyphs`), and the
+    // glyphs staging dropped since the Screen was made. In play the last three stay 0.
+    struct Sample {
+        build_ns: u64 = 0, stage_ns: u64 = 0, shapes: u32 = 0, glyphs: u32 = 0,
+        atlas_width: u32 = 0, atlas_height: u32 = 0, growths: u32 = 0, late: u64 = 0, dropped: u64 = 0,
+    }
+
+    // Samples added up (add_sample), for the averages print_cost writes; the atlas's numbers are
+    // the last sample's (they only grow).
+    struct Cost {
+        frames: u64 = 0, build_ns: u64 = 0, stage_ns: u64 = 0, shapes: u64 = 0, glyphs: u64 = 0,
+        atlas_width: u32 = 0, atlas_height: u32 = 0, growths: u32 = 0, late: u64 = 0, dropped: u64 = 0,
+    }
+
+    // The last warming (`warm_glyphs`): the output height it was for (0: none yet), the glyphs it
+    // rasterised (coverage and distance fields), the fields the field cache answered instead
+    // (fields.ctx), the time each part took in nanoseconds; and the atlas's
+    // version and the library's rasterised count right after it, which a frame's Sample counts from.
+    struct Warmth { height: u32 = 0, coverage: u64 = 0, fields: u64 = 0, cached: u64 = 0, coverage_ns: u64 = 0, fields_ns: u64 = 0, version: u32 = 0, rasterized: u64 = 0 }
+
+    struct Screen {
+        ui: ui::Ui,
+        lib: ui_fonts::Library,
+        staged: ui_stage::Staged,
+        faces: Faces,
+        art: Art,               // the 9-slice pictures (art.ctx), uploaded once there is a renderer
+        pages: []mut u8,        // what the Screen lives in, released by `free`
+        time: f64,              // the game time the Ui was last given (s)
+        last: Sample,           // the last frame's cost
+        unclean: u32,           // frames the Ui, its draw list or staging dropped something from, or reported a problem in
+        place: [64]u8,          // the location the last frame showed (its first PLACE_ROOM bytes), and its length
+        place_len: usize,
+        place_since: f64,       // the game time the location last changed: its announcement's start (view state)
+        warm: ui::DrawList,     // the text warm_glyphs stages, never drawn
+        pairs: []mut u8,        // every pair of printable ASCII characters, a space after each (fill_pairs)
+        warmth: Warmth,
+        dropped: u64,           // glyphs (and other shapes) staging dropped since `make`
+        fields: FieldCache,     // the distance fields as derived data (fields.ctx)
+    }
+
+    // What the widgets did this frame, for the next tick's game::Input: a dialogue choice pressed
+    // (its number, 0 none: `Input.choice`), the inventory's button pressed (`toggle_inventory`),
+    // a leave pressed (`back`). No widget sets `back`: the dialogue has no leave button in its look
+    // (Esc leaves), and adding one is the restyle's (UI_STATUS.md, step 7); the field is the place
+    // such a widget reports to.
+    struct Actions { choice: i32 = 0, toggle_inventory: bool = false, back: bool = false }
+
+    // A drawn frame: the staged list (`render::Frame.ui`, valid until the next build) and what its
+    // widgets did.
+    struct Drawn { staged: *ui_stage::Staged, actions: Actions }
+
+    // What a frame of the HUD is built from. `hud` is the view model (game::describe_hud); `toast`
+    // the session's Toast row, whose ticks time the toast's fade; `tick` and `alpha` the game clock
+    // (the frame's blend between the last tick and this one); `carrying` whether a light is carried
+    // (the hint goes compact); `notice` a line over the middle of the screen ("" for none: the
+    // shell's "Click to play"); `width` and `height` the output in pixels; `events` the pointer's
+    // events since the last frame (device pixels, `ui::Event`); `motion` whether tweens run (off:
+    // every tween at its end, `ui::set_motion`: a settled shot and a script's frames headless).
+    struct View {
+        hud: game::Hud,
+        toast: ?game::Toast = null,
+        tick: u64, alpha: f32,
+        carrying: bool = false,
+        notice: []u8 = "",
+        width: u32, height: u32,
+        events: []ui::Event = slice::empty(ui::Event){},
+        motion: bool = true,
+    }
+
+    // A Screen with the game's faces and the art of `content` (content/ui/frames.txt and its
+    // pictures, art.ctx), in memory of its own. Fails when a face's file is missing or FreeType
+    // refuses it, or the art can't be read.
+    fn make { mut fonts: ui_fonts::Fonts, mut fs: Fs, content: []u8, mut mem: Mem } -> !*mut Screen {
+        let pages = mem::reserve{ &mem, size = ROOM } ifnull { return no_room }
+        let mut heap = arena::new{ buf = pages }
+        let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ faces = 5, sizes = 64, .. } }
+        let mut gui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{
+            elements = 1024, text = 65536, cmds = 4096, clips = 32, hits = 256, states = 256, nodes = 256, fonts = 8, scopes = 64, layers = 8, lines = 512, ..
+        } }
+        let body_face = try ui_fonts::add_face_file{ &lib, path = BODY_FONT, index = 0 }
+        let body = ui_fonts::make_font{ &lib, ui = &gui, face = body_face } ifnull { return ui_fonts::closed }
+        let tabular: [2]ui_fonts::Feature = [ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "lnum" }, .. }, ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "tnum" }, .. }]
+        let figures = ui_fonts::make_font_with{ &lib, ui = &gui, face = body_face, features = tabular[..] } ifnull { return ui_fonts::closed }
+        let bold_face = try ui_fonts::add_face_file{ &lib, path = BOLD_FONT, index = 0 }
+        let bold = ui_fonts::make_font{ &lib, ui = &gui, face = bold_face } ifnull { return ui_fonts::closed }
+        let lining: [1]ui_fonts::Feature = [ui_fonts::Feature{ tag = ui_fonts::make_tag{ name = "lnum" }, .. }]
+        let keys = ui_fonts::make_font_with{ &lib, ui = &gui, face = bold_face, features = lining[..] } ifnull { return ui_fonts::closed }
+        let title = try add_face{ &lib, &gui, path = TITLE_FONT }
+        let field_face = try ui_fonts::add_sdf_face_file{ &lib, path = TITLE_FONT, index = 0, sdf = ui_fonts::SdfOpts{ .. } }
+        let field = ui_fonts::make_font{ &lib, ui = &gui, face = field_face } ifnull { return ui_fonts::closed }
+        let shadow_face = try ui_fonts::add_sdf_face_file{ &lib, path = BODY_FONT, index = 0, sdf = SHADOW_FIELD }
+        let shadow = ui_fonts::make_font{ &lib, ui = &gui, face = shadow_face } ifnull { return ui_fonts::closed }
+        let shadow_figures = ui_fonts::make_font_with{ &lib, ui = &gui, face = shadow_face, features = tabular[..] } ifnull { return ui_fonts::closed }
+        let mut fields = try make_field_cache{ &heap }
+        fields.faces = [field_face.id, shadow_face.id]
+        fields.fonts = [try find_font_key{ &fs, path = TITLE_FONT }, try find_font_key{ &fs, path = BODY_FONT }]
+        gui.theme.font = body
+        let art = try read_art{ &fs, content, heap = &heap }
+        // The atlas and the cache hold every glyph warm_glyphs warms, at two output heights, with
+        // room: they never grow or empty in play (README.md, Fonts and effects).
+        let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{
+            rects = 1024, glyphs = 4096, images = 1024, shapes = 64, draws = 512, passes = 4,
+            atlas_width = ATLAS_WIDTH, atlas_height = ATLAS_HEIGHT, atlas_max_height = ATLAS_HEIGHT, glyph_cache = 8192, ..
+        } }
+        // The warm list names the Ui's fonts by the same indexes (a list keeps its fonts across resets).
+        let mut warm = try ui::draw::make{ realloc = arena::alloc, &heap, cmds = 4, text = PAIRS_BYTES, clips = 1, fonts = 16 }
+        for i in 0..gui.draw.font_count {
+            let def = ui::draw::get_font{ list = gui.draw, font = ui::Font{ index = @trunc(u16, i) } } ifnull { break }
+            _ = ui::draw::add_font{ list = &warm, font = def }
+        }
+        let pairs = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = PAIRS_BYTES }
+        fill_pairs{ out = pairs }
+        let screen = try alloc::new(Screen, arena::Arena){ realloc = arena::alloc, &heap, value = Screen{
+            ui = gui, lib, staged, faces = Faces{ body, bold, title, field, keys, figures, shadow, shadow_figures }, art, pages, time = 0.0, last = Sample{ .. }, unclean = 0,
+            place = [0; 64], place_len = 0, place_since = -1000.0, warm, pairs, warmth = Warmth{ .. }, dropped = 0, fields,
+        } }
+        // The provider points at the library where it now lives.
+        ui::set_provider{ ui = &screen.ui, provider = ui_fonts::get_provider{ lib = &screen.lib } }
+        return screen
+    }
+
+    // A face from its file, registered with the Ui.
+    fn add_face { mut lib: ui_fonts::Library, mut gui: ui::Ui, path: []u8 } -> !ui::Font {
+        let face = try ui_fonts::add_face_file{ &lib, path, index = 0 }
+        return ui_fonts::make_font{ &lib, ui = &gui, face } ifnull { return ui_fonts::closed }
+    }
+
+    // Closes the font library (its files unmapped) and gives the Screen's memory back: nothing may
+    // use the Screen, or a Staged it returned, after.
+    fn free { screen: *mut Screen, mut mem: Mem } {
+        ui_fonts::close{ lib = &screen.lib }
+        let pages = screen.pages
+        mem::release{ &mem, pages }
+    }
+
+    // Builds the HUD for `view` and stages it: `staged` is `render::Frame.ui`, valid until the
+    // next call. The Ui's time is the game's, (tick + alpha) x TICK: a frame repeated at one game
+    // time (a settled shot) is the same frame. The cost is `screen.last`.
+    fn draw_screen { mut screen: Screen, mut clock: Clock, view: View } -> Drawn {
+        if view.height != screen.warmth.height { warm_glyphs{ &screen, &clock, width = view.width, height = view.height } }
+        let t0 = clock::read_monotonic{ &clock }
+        let before = screen.unclean
+        let actions = build_screen{ &screen, view }
+        let t1 = clock::read_monotonic{ &clock }
+        let provider = get_stage_provider{ screen = &screen }
+        ui_stage::stage{ out = &screen.staged, list = &screen.ui.draw, provider }
+        let t2 = clock::read_monotonic{ &clock }
+        let s = screen.ui.stats
+        if screen.staged.dropped != 0 and screen.unclean == before { screen.unclean = screen.unclean + 1 }
+        screen.dropped = screen.dropped + @as(u64, screen.staged.dropped)
+        screen.last = Sample{
+            build_ns = t1 - t0, stage_ns = t2 - t1, shapes = s.shapes, glyphs = screen.staged.glyph_count,
+            atlas_width = screen.staged.atlas.width, atlas_height = screen.staged.atlas.height,
+            growths = screen.staged.atlas.version - screen.warmth.version,
+            late = screen.lib.stats.rasterized - screen.warmth.rasterized, dropped = screen.dropped,
+        }
+        return Drawn{ staged = &screen.staged, actions }
+    }
+
+    // ---- warming the glyphs
+
+    // The atlas: 1024 texels across, 2048 rows from the start (2 MB), so it never grows. The warmed
+    // set takes 798 rows at 1080 lines and 881 at 1440 (the fields, 203 glyphs, are most of it);
+    // a second height adds its coverage glyphs, about 100 to 200 rows.
+    const ATLAS_WIDTH: u32 = 1024
+    const ATLAS_HEIGHT: u32 = 2048
+
+    // Every character the HUD's text can hold: the content's texts and the HUD's own are ASCII
+    // (checked), so printable ASCII. A glyph can also come from a pair of them: the faces' `liga`
+    // makes fi, fj and fl, and alternates of f before f, l or t (`f.t` in "Shift"), and of Q, of
+    // digits after a slash, by context. So the warm text is every ordered pair of the 95 printable
+    // characters, each followed by a space: every glyph one or two characters make.
+    const FIRST: u8 = 32
+    const PRINTABLE: usize = 95
+    const PAIRS_BYTES: usize = 95 * 95 * 3
+
+    fn fill_pairs { out: []mut u8 } {
+        let mut at: usize = 0
+        for a in 0..PRINTABLE {
+            for b in 0..PRINTABLE {
+                out[at] = FIRST + @trunc(u8, a)
+                out[at + 1] = FIRST + @trunc(u8, b)
+                out[at + 2] = ' '
+                at = at + 3
+            }
+        }
+    }
+
+    // A font and the text size (units) it is drawn at; a field font's size is any one, as its
+    // glyphs are one field at every size.
+    struct Warmed { font: ui::Font, size: f32 }
+
+    // Rasterises every glyph the HUD can show into the atlas, so no frame in play rasterises one
+    // (a distance-field glyph costs milliseconds): the pairs text in each font at each size hud.ctx
+    // draws it at, at this output height's scale, staged once as a list of its own that is never
+    // drawn. Called at the first frame and when the height changes (the scale, and so the pixel
+    // sizes, with it); glyphs of an earlier height stay cached. Its cost is `screen.warmth`.
+    fn warm_glyphs { mut screen: Screen, mut clock: Clock, width: u32, height: u32 } {
+        let lines = @max(height, 1)
+        let scale = @as(f32, lines) / LINES
+        let f = screen.faces
+        // Coverage at each size hud.ctx draws it at, then the distance fields once each.
+        let coverage: [10]Warmed = [
+            Warmed{ font = f.body, size = BODY }, Warmed{ font = f.body, size = ROW_TEXT }, Warmed{ font = f.body, size = OBJECTIVE },
+            Warmed{ font = f.body, size = SMALL }, Warmed{ font = f.body, size = HINT_SIZE },
+            Warmed{ font = f.figures, size = SMALL }, Warmed{ font = f.bold, size = ROW_TEXT },
+            Warmed{ font = f.keys, size = KEY_SIZE }, Warmed{ font = f.title, size = LABEL }, Warmed{ font = f.figures, size = HINT_SIZE },
+        ]
+        let fields: [3]Warmed = [Warmed{ font = f.field, size = TITLE }, Warmed{ font = f.shadow, size = HINT_SIZE }, Warmed{ font = f.shadow_figures, size = SMALL }]
+        let t0 = clock::read_monotonic{ &clock }
+        let before = screen.lib.stats
+        stage_warm{ &screen, fonts = coverage[..], width, lines, scale }
+        let t1 = clock::read_monotonic{ &clock }
+        let middle = screen.lib.stats
+        let hits = screen.fields.hits
+        stage_warm{ &screen, fonts = fields[..], width, lines, scale }
+        let t2 = clock::read_monotonic{ &clock }
+        let after = screen.lib.stats
+        screen.warmth = Warmth{
+            height = lines, coverage = middle.rasterized - before.rasterized, fields = after.fields - middle.fields, cached = screen.fields.hits - hits,
+            coverage_ns = t1 - t0, fields_ns = t2 - t1, version = screen.staged.atlas.version, rasterized = after.rasterized,
+        }
+    }
+
+    // The pairs text in each of `fonts` at its size at `scale`, each staged as a list of its own
+    // (the text has more glyphs than a frame's instances: those past them are dropped, after their
+    // glyphs were cached, which is all this is for; its drops are not the frames').
+    fn stage_warm { mut screen: Screen, fonts: []Warmed, width: u32, lines: u32, scale: f32 } {
+        for w in fonts {
+            ui::draw::reset{ list = &screen.warm, width = @as(i32, @max(width, 1)), height = @as(i32, lines) }
+            let size = ui::scale_font_size{ size = w.size, scale }
+            ui::draw::add_text{ list = &screen.warm, font = w.font, size, x = 0, y = 0, text = screen.pairs, color = TEXT, clip = 0 }
+            let provider = get_stage_provider{ screen = &screen }
+            ui_stage::stage{ out = &screen.staged, list = &screen.warm, provider }
+        }
+    }
+
+    // The atlas rows the packed glyphs reach (the skyline's highest), for a log.
+    fn find_atlas_rows { screen: Screen } -> u32 {
+        let mut top: u32 = 0
+        for i in 0..@as(usize, screen.staged.packer.node_count) { top = @max(top, screen.staged.packer.nodes[i].y) }
+        return top
+    }
+
+    // One frame of the HUD for `view`, not staged: its events pushed first, then the widgets,
+    // layout and emit. Its nodes are what `find_node` reads after. Returns what the widgets did.
+    fn build_screen { mut screen: Screen, view: View } -> Actions {
+        let now = (@as(f64, view.tick) + @as(f64, view.alpha)) * @as(f64, game::TICK)
+        // The Ui adds each frame's dt to its time: a load goes back in time, which is no step.
+        let dt = if now > screen.time { @as(f32, now - screen.time) } else { 0.0 }
+        screen.time = now
+        note_place{ &screen, location = view.hud.location, now }
+        for event in view.events { _ = ui::push_event{ ui = &screen.ui, event } }
+        let height = @max(view.height, 1)
+        ui::set_motion{ ui = &screen.ui, on = view.motion }
+        ui::begin_frame{ ui = &screen.ui, frame = ui::FrameInfo{
+            width = @as(i32, view.width), height = @as(i32, height), scale = @as(f32, height) / LINES, dt,
+        } }
+        let actions = show_hud{ ui = &screen.ui, faces = screen.faces, art = screen.art, view, place_since = screen.place_since, now }
+        ui::end_frame{ ui = &screen.ui }
+        _ = ui::take_requests{ ui = &screen.ui }
+        let s = screen.ui.stats
+        if s.dropped != 0 or s.problems != 0 or screen.ui.draw.dropped != 0 { screen.unclean = screen.unclean + 1 }
+        return actions
+    }
+
+    // Remembers the location the frame shows; a new one (or the first) starts its announcement now
+    // (hud.ctx, show_announcement). A time before the start (a load went back) starts it again.
+    fn note_place { mut screen: Screen, location: []u8, now: f64 } {
+        let n = @min(location.len, PLACE_ROOM)
+        let seen: []u8 = screen.place[..screen.place_len]
+        if seen != location[..n] or now < screen.place_since {
+            slice::copy(u8){ dst = screen.place[..n], src = location[..n] }
+            screen.place_len = n
+            screen.place_since = now
+        }
+    }
+
+    fn add_sample { mut cost: Cost, sample: Sample } {
+        cost.frames = cost.frames + 1
+        cost.build_ns = cost.build_ns + sample.build_ns
+        cost.stage_ns = cost.stage_ns + sample.stage_ns
+        cost.shapes = cost.shapes + @as(u64, sample.shapes)
+        cost.glyphs = cost.glyphs + @as(u64, sample.glyphs)
+        cost.atlas_width = sample.atlas_width
+        cost.atlas_height = sample.atlas_height
+        cost.growths = sample.growths
+        cost.late = sample.late
+        cost.dropped = sample.dropped
+    }
+
+    // The node of the last finished frame at `path` (README.md lists them); null when there is none.
+    fn find_node { screen: Screen, path: []u8 } -> ?ui::Node {
+        return ui::find_node{ ui = screen.ui, path }
+    }
+}

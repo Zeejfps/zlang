@@ -1,0 +1,717 @@
+// The HUD as ui/ widgets, in the look of assets_src/ui/STYLE.md: game::Hud's text on the art
+// director's 9-slice frames (art.ctx reads them from content/ui/frames.txt), every length in
+// logical units (a 720th of the output's height). Each piece is a region: an element out of the
+// flow that fills the screen (or a band of it) and aligns its content, so a panel's size comes
+// from its text and the layout puts it.
+//
+//   top-left     location, clock       top-centre  toast (or the banner)   top-right  quest tracker
+//   centre       crosshair, the prompt under it
+//   left         inventory (Tab)
+//   bottom       dialogue panel while talking, else the controls hint
+//   centre       the notice ("Click to play"), over everything
+//
+// Which frame where (STYLE.md, The pictures): the dialogue, the inventory and the quest tracker on
+// `panel`; the toast, the prompt and the notice on `toast`; dialogue choices on `choice_normal`,
+// `choice_hovered` and `choice_pressed`; every key on `keycap`; rules on `divider`; the crosshair
+// from `crosshair_dot` and the four `reticle_*` corners, tinted. Content starts at the picture's
+// pad (frames.txt); a picture's outer texels are its soft shadow, so its visible band is inside
+// the element's rectangle.
+//
+// Every piece is a node with a stable path and its text (README.md, Paths). Three kinds of piece
+// are buttons the pointer presses (`ui::press`, answered from the last frame's regions): the
+// dialogue's choices, the hint's "Tab items" and the inventory's "Tab"; what they did comes back
+// as `Actions`. Body text over the world (the clock, the hint's labels) is coverage, sharpest
+// small; its soft shadow is drawn under it by the same face as a distance field (`add_world_text`),
+// since an effect is a field face's only (README.md, Look).
+
+use std::{slice, math as libm}
+
+namespace gui {
+    // ---- sizes, logical units (STYLE.md, Type and Spacing)
+
+    const MARGIN: f32 = 20.0                // from the screen's edges
+    const BODY: f32 = 17.0                  // the dialogue's line and choices, the toast, the prompt
+    const ROW_TEXT: f32 = 16.0              // the inventory's rows
+    const OBJECTIVE: f32 = 15.0             // the quest's objective
+    const SMALL: f32 = 14.0                 // the clock
+    const HINT_SIZE: f32 = 13.0             // the controls hint's labels
+    const KEY_SIZE: f32 = 13.0              // a key cap's letters
+    // A key cap centres its letters' line box on its face, and the line box reaches further above the
+    // capitals than below them: its top pad grows by this so the capitals and the lining figures
+    // sit in the face's middle by their ink (STYLE.md, Type; measured: within a pixel at 1080 and
+    // 1440 lines, the face's lip below not counted).
+    const KEY_NUDGE: f32 = 1.5
+    const TITLE: f32 = 24.0                 // the speaker, "Inventory", the notice
+    const QUEST_TITLE: f32 = 21.0
+    const PLACE: f32 = 19.0                 // the location
+    const LABEL: f32 = 12.0                 // "QUEST", "QUEST COMPLETE"
+    const BANNER_TITLE: f32 = 30.0          // the banner's quest title
+    const BANNER_CENTRE: f32 = 150.0        // the banner's centre, down from the top
+    const BANNER_ROOM: f32 = 8.0            // the banner's room past its title, each side, beyond the pad
+    const BANNER_LABEL_TOP: f32 = 18.0      // the label's line box, down from the banner's top
+    const BANNER_TITLE_TOP: f32 = 25.0      // the title's
+    const SHADOW: f32 = 1.0                 // a soft shadow's offset, down
+    const SHADOW_BLUR: f32 = 0.9            // the soft shadow's blur
+    const QUEST_WIDTH: f32 = 300.0
+    const DIALOGUE_WIDTH: f32 = 860.0       // at most; less on a narrow screen
+    const INVENTORY_WIDTH: f32 = 300.0
+    const TOAST_CENTRE: f32 = 202.0         // the toast's centre, down from the top (28 %)
+    const PROMPT_BELOW: f32 = 54.0          // the prompt's centre under the screen's centre
+    const TOAST_SHARE: f32 = 0.6            // the toast's text wraps at this share of the screen's width
+    const CHOICE_OUT: f32 = 6.0             // a choice row reaches this far past the text column, each side
+    const DIVIDER_OUT: f32 = 4.0            // and a divider this far
+    const DIVIDER_HEIGHT: f32 = 8.0
+    const CHOICE_HEIGHT: f32 = 30.0         // a choice row, at least
+    const CHOICE_GAP: f32 = 3.0
+    const ROW_HEIGHT: f32 = 26.0            // an inventory row, at least
+    const RETICLE_OUT: f32 = 11.0           // the reticle corners' centres from the crosshair's
+
+    // ---- motion (README.md, Look): seconds and units. What the World timestamps (the toast's and
+    // the banner's ticks) is sampled from tick + alpha; what only the view knows (a panel opened,
+    // a choice under the pointer) is a kept tween under its id. Motion off (a settled shot, a
+    // script's frames headless) puts each entrance at its end.
+
+    const TOAST_IN: f32 = 0.25              // the toast fades in and slides down this long
+    const TOAST_SLIDE: f32 = 12.0           // from this far up
+    const TOAST_OUT: f32 = 0.75             // and fades out over the last of its time
+    const BANNER_IN: f32 = 0.5              // the banner grows past its size and settles (back_out)
+    const BANNER_FROM: f32 = 0.6            // from this share of its size
+    const BANNER_FADE: f32 = 0.2            // fading in this long
+    const BREATH: f32 = 1.8                 // its glow breathes once in this long
+    const BREATH_SWING: f32 = 0.04          // its alpha swings this far either side of GLOW_ALPHA (16 % to 24 %)
+    const OPEN_TIME: f32 = 0.22             // a panel opens (slides and fades in) this long
+    const OPEN_SLIDE: f32 = 16.0            // from this far down (the dialogue) or left (the inventory)
+    const HOVER_TIME: f32 = 0.12            // a choice's hovered frame and text colour come and go this long
+
+    // ---- colours (STYLE.md, Palette): sRGB bytes, straight alpha
+
+    const TEXT: ui::Color = ui::Color{ r = 242, g = 234, b = 219, a = 255 }        // #F2EADB
+    const DIM: ui::Color = ui::Color{ r = 185, g = 174, b = 154, a = 255 }         // #B9AE9A
+    const SUBLINE: ui::Color = ui::Color{ r = 222, g = 212, b = 194, a = 255 }     // #DED4C2, the clock
+    const ACCENT: ui::Color = ui::Color{ r = 240, g = 182, b = 92, a = 255 }       // #F0B65C
+    const TITLE_INK: ui::Color = ui::Color{ r = 246, g = 200, b = 120, a = 255 }   // #F6C878
+    const KEY_INK: ui::Color = ui::Color{ r = 43, g = 29, b = 18, a = 255 }        // #2B1D12, a key cap's letters
+    const CHOICE_TEXT: ui::Color = ui::Color{ r = 226, g = 218, b = 203, a = 255 } // a choice not under the pointer
+    const SHADOW_INK: ui::Color = ui::Color{ r = 11, g = 8, b = 6, a = 255 }       // #0B0806
+    const WHITE: ui::Color = ui::Color{ r = 255, g = 255, b = 255, a = 255 }
+
+    // `c` with its alpha times `k` (0 to 1).
+    fn fade { c: ui::Color, k: f32 } -> ui::Color {
+        return ui::Color{ r = c.r, g = c.g, b = c.b, a = @round_saturate(u8, @as(f32, c.a) * @clamp(k, 0.0, 1.0)) }
+    }
+
+    // The controls hint's keys and what they do; compact (a light carried in the right hand): the
+    // first five, from the left margin, clear of it. `HINT_CAPS` is what each cap shows.
+    const HINT_KEYS: [7][]u8 = ["WASD", "Shift", "Space", "E", "Tab", "F5", "F9"]
+    const HINT_CAPS: [7][]u8 = ["W A S D", "Shift", "Space", "E", "Tab", "F5", "F9"]
+    const HINT_LABELS: [7][]u8 = ["move", "run", "jump", "use", "items", "save", "load"]
+    const HINT_TEXT: []u8 = "WASD move  Shift run  Space jump  E use  Tab items  F5 save  F9 load"
+    const HINT_COMPACT: []u8 = "WASD move  Shift run  Space jump  E use  Tab items"
+    const CHOICE_NAMES: [9][]u8 = ["choice_1", "choice_2", "choice_3", "choice_4", "choice_5", "choice_6", "choice_7", "choice_8", "choice_9"]
+
+    // How the HUD's buttons are pressed: the left button, no keyboard focus (the keys are the
+    // game's, not the Ui's).
+    const PRESS: ui::PressOpts = ui::PressOpts{ focusable = false, .. }
+
+    // The node flags of a button: hovered is NODE_SELECTED, held NODE_PRESSED.
+    fn find_button_flags { it: ui::Interaction } -> u8 {
+        return (if it.hovered { ui::NODE_SELECTED } else { 0 }) | (if it.held { ui::NODE_PRESSED } else { 0 })
+    }
+
+    fn show_hud { mut ui: ui::Ui, faces: Faces, art: Art, view: View, place_since: f64, now: f64 } -> Actions {
+        let hud = view.hud
+        let mut actions = Actions{ .. }
+        show_announcement{ &ui, faces, location = hud.location, since = place_since, now }
+        let top = ui::push_id{ &ui, name = "hud" }
+        show_place{ &ui, faces, location = hud.location, clock = hud.clock }
+        show_quest{ &ui, faces, art, title = hud.quest_title, objective = hud.objective }
+        show_toast{ &ui, faces, art, view }
+        if not hud.talking {
+            show_crosshair{ &ui, art, on = hud.highlight != data::NONE }
+            show_prompt{ &ui, faces, art, text = hud.prompt }
+            if show_hint{ &ui, faces, art, compact = view.carrying } { actions.toggle_inventory = true }
+        }
+        ui::end{ &ui, scope = top }
+        if hud.talking { actions.choice = show_dialogue{ &ui, faces, art, speaker = hud.speaker, line = hud.line, choices = hud.choices } }
+        if hud.inventory_open { if show_inventory{ &ui, faces, art, lines = hud.inventory } { actions.toggle_inventory = true } }
+        if view.notice.len > 0 { show_notice{ &ui, faces, art, text = view.notice } }
+        return actions
+    }
+
+    // ---- the parts every piece is made of
+
+    // A region: out of the flow, the whole screen, its content aligned to a side and kept
+    // `padding` from the edges.
+    fn begin_region { mut ui: ui::Ui, align_x: ui::Align, align_y: ui::Align, padding: ui::Insets } -> ui::Scope {
+        return ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::GROW, height = ui::GROW, place = ui::Place{ .. }, padding, align_x, align_y, ..
+        } }
+    }
+
+    // A band across the screen, out of the flow, its content centred on a line `centre` units below
+    // the line at `anchor` of the screen's height (`reach` units each way are the band).
+    fn begin_band { mut ui: ui::Ui, anchor: f32, centre: f32, reach: f32 } -> ui::Scope {
+        return ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::take{ part = 1.0 }, height = ui::fix{ size = reach * 2.0 }, place = ui::Place{ anchor_y = anchor, y = centre - reach, .. },
+            align_x = ui::Align::center, align_y = ui::Align::center, ..
+        } }
+    }
+
+    // A title's style: the title face as a distance field at `size` in `color`, with a soft shadow
+    // `shadow` strong (0: none; STYLE.md, Effects: #0B0806, a unit down, blurred 0.9 units).
+    fn make_title_style { faces: Faces, size: f32, color: ui::Color, shadow: f32 } -> ui::TextStyle {
+        if shadow <= 0.0 { return ui::TextStyle{ font = faces.field, size, color, .. } }
+        return ui::TextStyle{ font = faces.field, size, color, effect = make_shadow{ strength = shadow }, .. }
+    }
+
+    // STYLE.md's soft shadow, `strength` its opacity: a glow of the shadow's colour moved down.
+    fn make_shadow { strength: f32 } -> ui::TextEffect {
+        return ui::TextEffect{ glow = SHADOW_BLUR, glow_color = fade{ c = SHADOW_INK, k = strength }, glow_y = SHADOW, .. }
+    }
+
+    // A divider (`divider`, a 3-slice at its own height) across a column, DIVIDER_OUT past the text
+    // column each side: `out` is how far the column's padding already reaches past the text.
+    fn add_divider { mut ui: ui::Ui, art: Art, out: f32, above: f32, below: f32 } {
+        let pad = out - DIVIDER_OUT
+        let band = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = pad, right = pad, top = above, bottom = below }, ..
+        } }
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = DIVIDER_HEIGHT }, nine = get_nine{ art, frame = Frame::divider }, ..
+        } }
+        ui::end{ &ui, scope = el }
+        ui::end{ &ui, scope = band }
+    }
+
+    // Room that takes what its row has spare.
+    fn add_spring { mut ui: ui::Ui } {
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = el }
+    }
+
+    // Text drawn straight over the world (STYLE.md, Effects): first its soft shadow, the same text
+    // in `shadow` (the text's face, with its features, as a distance field: shaped and measured as
+    // the coverage face is, so the two register) with a clear fill and the shadow as its glow, at
+    // the text's place; then the text, crisp, in its own coverage face.
+    fn add_world_text { mut ui: ui::Ui, text: []u8, style: ui::TextStyle, shadow: ui::Font } {
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ .. } }
+        let mut dark = style
+        dark.font = shadow
+        dark.color = ui::Color{ a = 0, .. }
+        dark.effect = make_shadow{ strength = @as(f32, (style.color ifnull TEXT).a) / 255.0 }
+        let under = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ .. }, .. } }
+        ui::add_text{ &ui, text, style = dark, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = under }
+        ui::add_text{ &ui, text, style, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = el }
+    }
+
+    // A key cap (`keycap`): the key's name in dark bold letters (lining figures) centred on its face, never taller
+    // than its picture and at least as wide; wider for a longer name. `id` makes it a hit region
+    // (a button's), NO_ID none.
+    fn add_key_cap { mut ui: ui::Ui, faces: Faces, art: Art, key: []u8, id: ui::Id } {
+        let p = get_picture{ art, frame = Frame::keycap }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::Size{ kind = ui::SizeKind::fit, min = @as(f32, p.nine.region.width) * p.nine.texel, .. },
+            height = ui::fix{ size = @as(f32, p.nine.region.height) * p.nine.texel },
+            padding = ui::Insets{ left = p.pad.left, top = p.pad.top + KEY_NUDGE, right = p.pad.right, bottom = p.pad.bottom }, align_x = ui::Align::center, align_y = ui::Align::center, nine = p.nine, ..
+        } }
+        ui::add_text{ &ui, text = key, style = ui::TextStyle{ font = faces.keys, size = KEY_SIZE, color = KEY_INK, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = el }
+    }
+
+    // ---- top-left: the place's name (a title over the world), the game time under it
+
+    fn show_place { mut ui: ui::Ui, faces: Faces, location: []u8, clock: []u8 } {
+        let region = begin_region{ &ui, align_x = ui::Align::start, align_y = ui::Align::start, padding = ui::inset{ by = MARGIN } }
+        if location.len > 0 {
+            let id = ui::make_id{ ui, name = "location" }
+            let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = location, style = make_title_style{ faces, size = PLACE, color = TITLE_INK, shadow = 1.0 }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = row }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = "location", value = 0.0, flags = 0, text = location }
+        }
+        if clock.len > 0 {
+            let id = ui::make_id{ ui, name = "clock" }
+            let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ .. } }
+            add_world_text{ &ui, text = clock, style = ui::TextStyle{ font = faces.figures, size = SMALL, color = SUBLINE, .. }, shadow = faces.shadow_figures }
+            ui::end{ &ui, scope = el }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = "clock", value = 0.0, flags = 0, text = clock }
+        }
+        ui::end{ &ui, scope = region }
+    }
+
+    // ---- top-centre, when the location changes: its name announced large, fading in, holding and
+    // fading out. View state (the Screen notes when the name changed), and motion: a frame built
+    // with motion off (a settled shot, a script's frames) has none, so it changes no settled
+    // picture and no node.
+
+    const ANNOUNCE_TIME: f32 = 3.5          // seconds from the change to gone
+    const ANNOUNCE_IN: f32 = 0.6            // fading in and settling
+    const ANNOUNCE_OUT: f32 = 0.9           // fading out, at the end
+    const ANNOUNCE_SIZE: f32 = 38.0         // twice the location's
+    const ANNOUNCE_CENTRE: f32 = 70.0       // its centre, down from the top
+    const ANNOUNCE_RISE: f32 = 6.0          // it settles from this far down
+
+    fn show_announcement { mut ui: ui::Ui, faces: Faces, location: []u8, since: f64, now: f64 } {
+        if location.len == 0 or not ui::has_motion{ ui } { return }
+        if now - since >= @as(f64, ANNOUNCE_TIME) { return }
+        let shown = ui::tween::sample_f32{ tween = ui::Tween{ from = 0.0, to = 1.0, start = since, duration = ANNOUNCE_IN, ease = ui::Ease::cubic_out, .. }, at = now }
+        let left = ui::tween::sample_f32{ tween = ui::Tween{ from = 1.0, to = 0.0, start = since + @as(f64, ANNOUNCE_TIME - ANNOUNCE_OUT), duration = ANNOUNCE_OUT, ease = ui::Ease::quad_in, .. }, at = now }
+        ui::set_animating{ &ui }
+        let band = begin_band{ &ui, anchor = 0.0, centre = ANNOUNCE_CENTRE, reach = ANNOUNCE_CENTRE }
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            opacity = shown * left, transform = ui::Transform{ y = (1.0 - shown) * ANNOUNCE_RISE, .. }, ..
+        } }
+        let mut style = make_title_style{ faces, size = ANNOUNCE_SIZE, color = TITLE_INK, shadow = 1.0 }
+        // The soft shadow grown with the size, so it reads over sky and sand alike.
+        style.effect.glow = SHADOW_BLUR * 2.0
+        style.effect.glow_y = SHADOW * 2.0
+        ui::add_text{ &ui, text = location, style, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = el }
+        ui::end{ &ui, scope = band }
+    }
+
+    // ---- top-right: the tracked quest on a panel: "QUEST", its title, its objective wrapped
+
+    fn show_quest { mut ui: ui::Ui, faces: Faces, art: Art, title: []u8, objective: []u8 } {
+        if title.len == 0 { return }
+        let p = get_picture{ art, frame = Frame::panel }
+        let region = begin_region{ &ui, align_x = ui::Align::end, align_y = ui::Align::start, padding = ui::inset{ by = MARGIN } }
+        let scope = ui::push_id{ &ui, name = "quest" }
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::fix{ size = QUEST_WIDTH }, padding = p.pad, gap = 2.0, nine = p.nine, ..
+        } }
+        ui::add_text{ &ui, text = "QUEST", style = ui::TextStyle{ font = faces.title, size = LABEL, color = ACCENT, .. }, box = ui::Box{ .. } }
+        let title_id = ui::make_id{ ui, name = "title" }
+        let t = ui::begin_element{ &ui, id = title_id, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ bottom = 4.0, .. }, .. } }
+        ui::add_text{ &ui, text = title, style = make_title_style{ faces, size = QUEST_TITLE, color = TITLE_INK, shadow = 0.6 }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = t }
+        ui::describe_text{ &ui, id = title_id, role = ui::Role::label, label = "title", value = 0.0, flags = 0, text = title }
+        let objective_id = ui::make_id{ ui, name = "objective" }
+        let o = ui::begin_element{ &ui, id = objective_id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = objective, style = ui::TextStyle{ font = faces.body, size = OBJECTIVE, color = TEXT, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = o }
+        ui::describe_text{ &ui, id = objective_id, role = ui::Role::label, label = "objective", value = 0.0, flags = 0, text = objective }
+        ui::end{ &ui, scope = panel }
+        ui::end{ &ui, scope = scope }
+        ui::end{ &ui, scope = region }
+    }
+
+    // ---- top-centre: the toast on its frame. It slides down and fades in from its row's `since`,
+    // and fades out before its `until`: sampled tweens of the game's time (tick + alpha), so a frame
+    // at one time is one picture. The entrance goes through the Ui (motion off: at its end); the
+    // fade-out does not, because it is the toast's own lifetime, not motion: a settled frame near
+    // the end shows it fading as the World says (`value` is the opacity).
+
+    // A toast's times in seconds of game time: when it began and ends, and now.
+    struct ToastTimes { since: f64, until: f64, now: f64 }
+
+    fn find_toast_times { toast: game::Toast, tick: u64, alpha: f32 } -> ToastTimes {
+        let s = @as(f64, game::TICK)
+        return ToastTimes{ since = @as(f64, toast.since) * s, until = @as(f64, toast.until) * s, now = (@as(f64, tick) + @as(f64, alpha)) * s }
+    }
+
+    // How far the toast has faded out, 1 (not yet) to 0 (gone): a pure function of the times.
+    fn find_toast_left { times: ToastTimes } -> f32 {
+        return ui::tween::sample_f32{ tween = ui::Tween{ from = 1.0, to = 0.0, start = times.until - @as(f64, TOAST_OUT), duration = TOAST_OUT, ease = ui::Ease::quad_in, .. }, at = times.now }
+    }
+
+    fn show_toast { mut ui: ui::Ui, faces: Faces, art: Art, view: View } {
+        let text = view.hud.toast
+        if text.len == 0 { return }
+        let toast = view.toast ifnull { return }
+        let times = find_toast_times{ toast, tick = view.tick, alpha = view.alpha }
+        if times.now >= times.until { return }
+        if view.hud.completed.len > 0 {
+            show_banner{ &ui, faces, art, text, title = view.hud.completed, times }
+            return
+        }
+        let shown = ui::sample_f32{ &ui, tween = ui::Tween{ from = 0.0, to = 1.0, start = times.since, duration = TOAST_IN, ease = ui::Ease::quad_out, .. }, at = times.now }
+        let slide = ui::sample_f32{ &ui, tween = ui::Tween{ from = -TOAST_SLIDE, to = 0.0, start = times.since, duration = TOAST_IN, ease = ui::Ease::cubic_out, .. }, at = times.now }
+        let k = shown * find_toast_left{ times }
+        if k <= 0.0 { return }
+        let p = get_picture{ art, frame = Frame::toast }
+        let screen_w = @as(f32, view.width) / ui::get_scale{ ui }
+        let band = begin_band{ &ui, anchor = 0.0, centre = TOAST_CENTRE, reach = TOAST_CENTRE }
+        let id = ui::make_id{ ui, name = "toast" }
+        let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{
+            padding = p.pad, nine = p.nine, opacity = k, transform = ui::Transform{ y = slide, .. }, ..
+        } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ font = faces.body, size = BODY, color = TEXT, wrap = true, align = ui::Align::center, .. },
+            box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::fit, max = screen_w * TOAST_SHARE, .. }, .. } }
+        ui::end{ &ui, scope = panel }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "toast", value = k, flags = 0, text }
+        ui::end{ &ui, scope = band }
+    }
+
+    // ---- top-centre, for a quest's completion: the `banner` plaque in place of the toast, "QUEST
+    // COMPLETE" small over the quest's title large (the field face, outlined and glowing: STYLE.md,
+    // Effects). Drawn at its picture's own height, never stretched down; its width follows the
+    // title. Its node is `hud/toast` with the toast's whole text. It grows from BANNER_FROM past
+    // its size and settles (back_out) as it fades in, and its glow breathes while it shows: all
+    // sampled from the toast's times, the breath only while motion is on (off: GLOW_ALPHA, still).
+
+    fn show_banner { mut ui: ui::Ui, faces: Faces, art: Art, text: []u8, title: []u8, times: ToastTimes } {
+        let shown = ui::sample_f32{ &ui, tween = ui::Tween{ from = 0.0, to = 1.0, start = times.since, duration = BANNER_FADE, ease = ui::Ease::quad_out, .. }, at = times.now }
+        let scale = ui::sample_f32{ &ui, tween = ui::Tween{ from = BANNER_FROM, to = 1.0, start = times.since, duration = BANNER_IN, ease = ui::Ease::back_out, .. }, at = times.now }
+        let k = shown * find_toast_left{ times }
+        if k <= 0.0 { return }
+        let mut breath: f32 = 0.0
+        if ui::has_motion{ ui } {
+            let phase = @as(f32, times.now - times.since) / BREATH
+            breath = libm::cosf{ x = phase * 6.2831855 }
+            ui::set_animating{ &ui }
+        }
+        let p = get_picture{ art, frame = Frame::banner }
+        let width = @as(f32, p.nine.region.width) * p.nine.texel
+        let height = @as(f32, p.nine.region.height) * p.nine.texel
+        let band = begin_band{ &ui, anchor = 0.0, centre = BANNER_CENTRE, reach = BANNER_CENTRE }
+        let id = ui::make_id{ ui, name = "toast" }
+        // The pads across. Down, the plaque is its picture's height whatever the text needs: the
+        // label sits under the top rule and the title's line from BANNER_TITLE_TOP, each placed
+        // by its line box (the title's ascent would push a flowed label up onto the rule).
+        let room = p.pad.left + BANNER_ROOM
+        let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{
+            width = ui::Size{ kind = ui::SizeKind::fit, min = width, .. }, height = ui::fix{ size = height },
+            padding = ui::Insets{ left = room, right = p.pad.right + BANNER_ROOM, top = BANNER_TITLE_TOP, .. },
+            align_x = ui::Align::center, nine = p.nine, opacity = k, transform = ui::Transform{ scale, .. }, ..
+        } }
+        let label = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::take{ part = 1.0 }, place = ui::Place{ y = BANNER_LABEL_TOP, .. }, align_x = ui::Align::center, ..
+        } }
+        ui::add_text{ &ui, text = "QUEST COMPLETE", style = ui::TextStyle{ font = faces.title, size = LABEL, color = ACCENT, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = label }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ font = faces.field, size = BANNER_TITLE, color = TITLE_INK, effect = make_banner_effect{ breath }, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = panel }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "toast", value = k, flags = 0, text }
+        ui::end{ &ui, scope = band }
+    }
+
+    // The banner title's look (STYLE.md, Effects): a 1-unit outline of the shadow's ink at 92 % and
+    // an amber glow (#F0B65C) GLOW_RADIUS of the size across at GLOW_ALPHA, its alpha moved by
+    // `breath` (-1 to 1) times BREATH_SWING: never above 25 %. A wider or stronger glow mixes with
+    // the dark plaque into a brown haze (STYLE.md: seen at 0.22 x size, 35 %).
+    const GLOW_RADIUS: f32 = 0.15
+    const GLOW_ALPHA: f32 = 0.2
+
+    fn make_banner_effect { breath: f32 } -> ui::TextEffect {
+        return ui::TextEffect{
+            outline = 1.0, outline_color = fade{ c = SHADOW_INK, k = 0.92 },
+            glow = BANNER_TITLE * GLOW_RADIUS, glow_color = fade{ c = ACCENT, k = GLOW_ALPHA + BREATH_SWING * @clamp(breath, -1.0, 1.0) }, ..
+        }
+    }
+
+    // ---- centre: the crosshair's dot, and on a target the four reticle corners, each picture at
+    // its own size, tinted white (idle) or accent (a target). The one piece placed in whole pixels
+    // from the screen's centre, so the dot is centred on it at every size.
+
+    fn show_crosshair { mut ui: ui::Ui, art: Art, on: bool } {
+        let cx = ui.info.width / 2
+        let cy = ui.info.height / 2
+        let dot = get_nine{ art, frame = Frame::crosshair_dot }
+        let corner = get_nine{ art, frame = Frame::reticle_tl }
+        let dot_w = ui::to_pixels{ ui, length = @as(f32, dot.region.width) * dot.texel }
+        let dot_h = ui::to_pixels{ ui, length = @as(f32, dot.region.height) * dot.texel }
+        let corner_w = ui::to_pixels{ ui, length = @as(f32, corner.region.width) * corner.texel }
+        let corner_h = ui::to_pixels{ ui, length = @as(f32, corner.region.height) * corner.texel }
+        let out = ui::to_pixels{ ui, length = RETICLE_OUT }
+        let half_w = out + corner_w
+        let half_h = out + corner_h
+        let tint = if on { ACCENT } else { WHITE }
+        let id = ui::make_id{ ui, name = "crosshair" }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::place_pixels{ rect = ui::Rect{ x = cx - half_w, y = cy - half_h, w = half_w * 2, h = half_h * 2 } } }
+        ui::paint_region{ &ui, rect = ui::Rect{ x = half_w - dot_w / 2, y = half_h - dot_h / 2, w = dot_w, h = dot_h }, region = dot.region, tint }
+        if on {
+            let frames: [4]Frame = [Frame::reticle_tl, Frame::reticle_tr, Frame::reticle_bl, Frame::reticle_br]
+            for f at i in frames {
+                let n = get_nine{ art, frame = f }
+                let x = if i % 2 == 0 { half_w - out } else { half_w + out }
+                let y = if i < 2 { half_h - out } else { half_h + out }
+                ui::paint_region{ &ui, rect = ui::Rect{ x = x - corner_w / 2, y = y - corner_h / 2, w = corner_w, h = corner_h }, region = n.region, tint }
+            }
+        }
+        ui::end{ &ui, scope = el }
+        ui::describe_text{ &ui, id, role = ui::Role::image, label = "crosshair", value = if on { 1.0 } else { 0.0 },
+            flags = if on { ui::NODE_SELECTED } else { 0 }, text = if on { "target" } else { "" } }
+    }
+
+    // ---- under the crosshair: "[E] Talk to Warden Mara", the key as a cap, on the toast's frame
+
+    struct KeyText { key: []u8, rest: []u8 }
+
+    // "[E] Talk to Mara" -> key "E", rest "Talk to Mara"; no brackets: no key.
+    fn split_key { text: []u8 } -> KeyText {
+        if text.len > 2 and text[0] == '[' {
+            for c at i in text {
+                if c != ']' { continue }
+                let mut rest = i + 1
+                while rest < text.len and text[rest] == ' ' { rest = rest + 1 }
+                return KeyText{ key = text[1..i], rest = text[rest..] }
+            }
+        }
+        return KeyText{ key = "", rest = text }
+    }
+
+    fn show_prompt { mut ui: ui::Ui, faces: Faces, art: Art, text: []u8 } {
+        if text.len == 0 { return }
+        let split = split_key{ text }
+        let p = get_picture{ art, frame = Frame::toast }
+        let band = begin_band{ &ui, anchor = 0.5, centre = PROMPT_BELOW, reach = PROMPT_BELOW }
+        let id = ui::make_id{ ui, name = "prompt" }
+        let panel = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            padding = p.pad, gap = 8.0, align_y = ui::Align::center, nine = p.nine, ..
+        } }
+        if split.key.len > 0 { add_key_cap{ &ui, faces, art, key = split.key, id = ui::NO_ID } }
+        ui::add_text{ &ui, text = split.rest, style = ui::TextStyle{ font = faces.body, size = BODY, color = TEXT, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = panel }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "prompt", value = 0.0, flags = 0, text }
+        ui::end{ &ui, scope = band }
+    }
+
+    // ---- bottom, while no dialogue is open: the controls, each key a cap with what it does beside
+    // it. "Tab items" is a button (`hud/hint/inventory`): pressed, it toggles the inventory as Tab
+    // does. True when it was pressed this frame.
+
+    // The hint's entry that is a button: Tab.
+    const HINT_INVENTORY: usize = 4
+
+    fn show_hint { mut ui: ui::Ui, faces: Faces, art: Art, compact: bool } -> bool {
+        let n: usize = if compact { 5 } else { 7 }
+        let region = begin_region{ &ui, align_x = if compact { ui::Align::start } else { ui::Align::center }, align_y = ui::Align::end, padding = ui::inset{ by = MARGIN } }
+        let id = ui::make_id{ ui, name = "hint" }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ gap = 18.0, align_y = ui::Align::center, .. } }
+        let scope = ui::push_id{ &ui, name = "hint" }
+        let mut pressed = false
+        for i in 0..n {
+            let button = i == HINT_INVENTORY
+            let pair_id = if button { ui::make_id{ ui, name = "inventory" } } else { ui::NO_ID }
+            let mut flags: u8 = 0
+            if button {
+                let it = ui::press{ &ui, id = pair_id, opts = PRESS }
+                pressed = it.clicked
+                flags = find_button_flags{ it }
+            }
+            let pair = ui::begin_element{ &ui, id = pair_id, axis = ui::Axis::row, box = ui::Box{ gap = 5.0, align_y = ui::Align::center, .. } }
+            add_key_cap{ &ui, faces, art, key = HINT_CAPS[i], id = ui::NO_ID }
+            // Nudged down as the cap's letters are, so the label sits on their line.
+            let label = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ top = KEY_NUDGE, .. }, .. } }
+            add_world_text{ &ui, text = HINT_LABELS[i], style = ui::TextStyle{ font = faces.body, size = HINT_SIZE, color = TEXT, .. }, shadow = faces.shadow }
+            ui::end{ &ui, scope = label }
+            ui::end{ &ui, scope = pair }
+            if button { ui::describe_text{ &ui, id = pair_id, role = ui::Role::button, label = "inventory", value = 0.0, flags, text = "Tab items" } }
+        }
+        ui::end{ &ui, scope = scope }
+        ui::end{ &ui, scope = row }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "hint", value = 0.0, flags = 0, text = if compact { HINT_COMPACT } else { HINT_TEXT } }
+        ui::end{ &ui, scope = region }
+        return pressed
+    }
+
+    // ---- bottom, while talking: the speaker, the line wrapped, a divider, then the choices, each
+    // a framed row with its number as a key cap
+
+    // "1. I'll bring it back." -> key "1", rest "I'll bring it back."
+    fn split_number { text: []u8 } -> KeyText {
+        for c at i in text {
+            if c >= '0' and c <= '9' { continue }
+            if c == '.' and i > 0 {
+                let mut rest = i + 1
+                while rest < text.len and text[rest] == ' ' { rest = rest + 1 }
+                return KeyText{ key = text[..i], rest = text[rest..] }
+            }
+            break
+        }
+        return KeyText{ key = "", rest = text }
+    }
+
+    // The number of the choice pressed this frame, 0 for none.
+    fn show_dialogue { mut ui: ui::Ui, faces: Faces, art: Art, speaker: []u8, line: []u8, choices: [][]u8 } -> i32 {
+        let screen_w = @as(f32, ui.info.width) / ui::get_scale{ ui }
+        let p = get_picture{ art, frame = Frame::panel }
+        let region = begin_region{ &ui, align_x = ui::Align::center, align_y = ui::Align::end, padding = ui::inset{ by = MARGIN } }
+        let scope = ui::push_id{ &ui, name = "dialogue" }
+        // Opening: it slides up and fades in, a kept tween (only the view knows when it opened).
+        let open = ui::animate_f32{ &ui, id = ui::make_id{ ui, name = "open" }, target = 1.0, from = 0.0, duration = OPEN_TIME, ease = ui::Ease::cubic_out }
+        // The panel's padding reaches CHOICE_OUT less far in than the pad, so the choice rows can;
+        // the text column keeps the pad with CHOICE_OUT of its own.
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::fix{ size = @min(DIALOGUE_WIDTH, screen_w - MARGIN * 2.0) },
+            padding = ui::Insets{ left = p.pad.left - CHOICE_OUT, top = p.pad.top, right = p.pad.right - CHOICE_OUT, bottom = p.pad.bottom },
+            nine = p.nine, opacity = open, transform = ui::Transform{ y = (1.0 - open) * OPEN_SLIDE, .. }, ..
+        } }
+        let text_pad = ui::Insets{ left = CHOICE_OUT, right = CHOICE_OUT, .. }
+        let speaker_id = ui::make_id{ ui, name = "speaker" }
+        let s = ui::begin_element{ &ui, id = speaker_id, axis = ui::Axis::row, box = ui::Box{ padding = text_pad, .. } }
+        ui::add_text{ &ui, text = speaker, style = make_title_style{ faces, size = TITLE, color = TITLE_INK, shadow = 0.6 }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = s }
+        ui::describe_text{ &ui, id = speaker_id, role = ui::Role::label, label = "speaker", value = 0.0, flags = 0, text = speaker }
+        let line_id = ui::make_id{ ui, name = "line" }
+        let l = ui::begin_element{ &ui, id = line_id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = CHOICE_OUT, right = CHOICE_OUT, top = 4.0, .. }, .. } }
+        ui::add_text{ &ui, text = line, style = ui::TextStyle{ font = faces.body, size = BODY, color = TEXT, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = l }
+        ui::describe_text{ &ui, id = line_id, role = ui::Role::label, label = "line", value = 0.0, flags = 0, text = line }
+        add_divider{ &ui, art, out = CHOICE_OUT, above = 8.0, below = 6.0 }
+        let rows = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = CHOICE_GAP, .. } }
+        let mut picked: i32 = 0
+        for c at i in choices {
+            if i >= CHOICE_NAMES.len { break }
+            let split = split_number{ text = c }
+            let id = ui::make_id{ ui, name = CHOICE_NAMES[i] }
+            let it = ui::press{ &ui, id, opts = PRESS }
+            if it.clicked { picked = @as(i32, i + 1) }
+            add_choice{ &ui, faces, art, id, it, key = split.key, text = split.rest }
+            ui::describe_text{ &ui, id, role = ui::Role::button, label = CHOICE_NAMES[i], value = @as(f32, i + 1), flags = find_button_flags{ it }, text = split.rest }
+        }
+        ui::end{ &ui, scope = rows }
+        ui::end{ &ui, scope = panel }
+        ui::end{ &ui, scope = scope }
+        ui::end{ &ui, scope = region }
+        return picked
+    }
+
+    // A choice's row on `choice_normal`, at least CHOICE_HEIGHT tall, the key cap at its left pad
+    // and the text wrapped beside it. Under the pointer `choice_hovered` fades in over it and the
+    // text brightens, and both fade back when it leaves (kept tweens under the row's id); held,
+    // `choice_pressed` is over it at once.
+    fn add_choice { mut ui: ui::Ui, faces: Faces, art: Art, id: ui::Id, it: ui::Interaction, key: []u8, text: []u8 } {
+        let normal = get_picture{ art, frame = Frame::choice_normal }
+        let hover = ui::animate_f32{ &ui, id, target = if it.hovered { 1.0 } else { 0.0 }, from = null, duration = HOVER_TIME, ease = ui::Ease::quad_out }
+        let color = ui::animate_color{ &ui, id, target = if it.hovered { TEXT } else { CHOICE_TEXT }, from = null, duration = HOVER_TIME, ease = ui::Ease::quad_out }
+        let held = it.held and it.hovered
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, min = CHOICE_HEIGHT, .. },
+            padding = normal.pad, gap = 9.0, align_y = ui::Align::center, nine = normal.nine, ..
+        } }
+        if held or hover > 0.0 {
+            // Placed, so out of the flow: its `take` is the row's whole size, padding included.
+            let over = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+                width = ui::take{ part = 1.0 }, height = ui::take{ part = 1.0 }, place = ui::Place{ .. },
+                nine = get_nine{ art, frame = if held { Frame::choice_pressed } else { Frame::choice_hovered } }, opacity = if held { 1.0 } else { hover }, ..
+            } }
+            ui::end{ &ui, scope = over }
+        }
+        if key.len > 0 { add_key_cap{ &ui, faces, art, key, id = ui::NO_ID } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ font = faces.body, size = BODY, color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = row }
+    }
+
+    // ---- left, centred (Tab): the inventory on a panel, a line a stack, counts right-aligned
+
+    // "Old coin x5" -> key "Old coin", rest "x5"; no count: rest "".
+    fn split_count { text: []u8 } -> KeyText {
+        let mut i = text.len
+        while i > 0 and text[i - 1] >= '0' and text[i - 1] <= '9' { i = i - 1 }
+        if i < text.len and i >= 2 and text[i - 1] == 'x' and text[i - 2] == ' ' {
+            return KeyText{ key = text[..i - 2], rest = text[i - 1..] }
+        }
+        return KeyText{ key = text, rest = "" }
+    }
+
+    // `prefix` and `n` in decimal, written into `out`: "item_12".
+    fn write_name { prefix: []u8, n: usize, out: []mut u8 } -> []u8 {
+        let mut digits: [20]u8 = [0; 20]
+        let mut count: usize = 0
+        let mut v = n
+        while true {
+            digits[count] = @trunc(u8, v % 10) + '0'
+            count = count + 1
+            v = v / 10
+            if v == 0 { break }
+        }
+        let len = prefix.len + count
+        if len > out.len { return prefix }
+        slice::copy(u8){ dst = out[..prefix.len], src = prefix }
+        for k in 0..count { out[prefix.len + k] = digits[count - 1 - k] }
+        return out[..len]
+    }
+
+    // An accent diamond, a stack's bullet: a square turned a quarter, `size` units across.
+    const BULLET: f32 = 7.0
+    const BULLET_REACH: f32 = 3.2           // from its centre to a point
+
+    fn add_bullet { mut ui: ui::Ui } {
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = BULLET }, height = ui::fix{ size = BULLET }, ..
+        } }
+        let side = @as(f32, ui::to_pixels{ ui, length = BULLET })
+        let c = side * 0.5
+        let reach = ui::to_pixels_f32{ ui, length = BULLET_REACH }
+        // A butt-capped line as long as it is wide is a square; along the diagonal, its points
+        // stand `reach` from the centre.
+        let d = reach * 0.5
+        ui::paint_line{ &ui, x0 = c - d, y0 = c - d, x1 = c + d, y1 = c + d, width = reach * 1.4142135, color = ACCENT, cap = ui::Cap::butt }
+        ui::end{ &ui, scope = el }
+    }
+
+    // "Tab" in the title row is the close button (`inventory/close`), a key cap. True when it was
+    // pressed.
+    fn show_inventory { mut ui: ui::Ui, faces: Faces, art: Art, lines: [][]u8 } -> bool {
+        let p = get_picture{ art, frame = Frame::panel }
+        let region = begin_region{ &ui, align_x = ui::Align::start, align_y = ui::Align::center, padding = ui::inset{ by = MARGIN } }
+        let scope = ui::push_id{ &ui, name = "inventory" }
+        // Opening: it slides in from the left and fades in, a kept tween.
+        let open = ui::animate_f32{ &ui, id = ui::make_id{ ui, name = "open" }, target = 1.0, from = 0.0, duration = OPEN_TIME, ease = ui::Ease::cubic_out }
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::fix{ size = INVENTORY_WIDTH },
+            padding = ui::Insets{ left = p.pad.left - DIVIDER_OUT, top = p.pad.top, right = p.pad.right - DIVIDER_OUT, bottom = p.pad.bottom },
+            nine = p.nine, opacity = open, transform = ui::Transform{ x = -(1.0 - open) * OPEN_SLIDE, .. }, ..
+        } }
+        let text_pad = ui::Insets{ left = DIVIDER_OUT, right = DIVIDER_OUT, .. }
+        let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = text_pad, align_y = ui::Align::center, .. } }
+        let title_id = ui::make_id{ ui, name = "title" }
+        let t = ui::begin_element{ &ui, id = title_id, axis = ui::Axis::row, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = "Inventory", style = make_title_style{ faces, size = TITLE, color = TITLE_INK, shadow = 0.6 }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = t }
+        ui::describe_text{ &ui, id = title_id, role = ui::Role::label, label = "title", value = 0.0, flags = 0, text = "Inventory" }
+        add_spring{ &ui }
+        let close_id = ui::make_id{ ui, name = "close" }
+        let it = ui::press{ &ui, id = close_id, opts = PRESS }
+        add_key_cap{ &ui, faces, art, key = "Tab", id = close_id }
+        ui::describe_text{ &ui, id = close_id, role = ui::Role::button, label = "close", value = 0.0, flags = find_button_flags{ it }, text = "Tab" }
+        ui::end{ &ui, scope = head }
+        add_divider{ &ui, art, out = DIVIDER_OUT, above = 4.0, below = 2.0 }
+        let row_box = ui::Box{ width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, min = ROW_HEIGHT, .. }, padding = text_pad, gap = 8.0, align_y = ui::Align::center, .. }
+        if lines.len == 0 {
+            let id = ui::make_id{ ui, name = "empty" }
+            let e = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = row_box }
+            ui::add_text{ &ui, text = "Nothing yet", style = ui::TextStyle{ font = faces.body, size = ROW_TEXT, color = DIM, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = e }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = "empty", value = 0.0, flags = 0, text = "Nothing yet" }
+        }
+        for line at i in lines {
+            let split = split_count{ text = line }
+            let mut room: [24]u8 = [0; 24]
+            let name = write_name{ prefix = "item_", n = i + 1, out = room[..] }
+            let id = ui::make_id{ ui, name }
+            let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = row_box }
+            add_bullet{ &ui }
+            ui::add_text{ &ui, text = split.key, style = ui::TextStyle{ font = faces.body, size = ROW_TEXT, color = TEXT, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            add_spring{ &ui }
+            if split.rest.len > 0 { ui::add_text{ &ui, text = split.rest, style = ui::TextStyle{ font = faces.bold, size = ROW_TEXT, color = ACCENT, .. }, box = ui::Box{ .. } } }
+            ui::end{ &ui, scope = row }
+            ui::describe_text{ &ui, id, role = ui::Role::label, label = name, value = 0.0, flags = 0, text = line }
+        }
+        ui::end{ &ui, scope = panel }
+        ui::end{ &ui, scope = scope }
+        ui::end{ &ui, scope = region }
+        return it.clicked
+    }
+
+    // ---- centre, over everything: the notice ("Click to play") on the toast's frame
+
+    fn show_notice { mut ui: ui::Ui, faces: Faces, art: Art, text: []u8 } {
+        let p = get_picture{ art, frame = Frame::toast }
+        let region = begin_region{ &ui, align_x = ui::Align::center, align_y = ui::Align::center, padding = ui::inset{ by = MARGIN } }
+        let scope = ui::push_id{ &ui, name = "notice" }
+        let id = ui::make_id{ ui, name = "click_to_play" }
+        let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{
+            padding = ui::Insets{ left = p.pad.left * 2.0, top = p.pad.top, right = p.pad.right * 2.0, bottom = p.pad.bottom }, nine = p.nine, ..
+        } }
+        ui::add_text{ &ui, text, style = make_title_style{ faces, size = TITLE, color = TEXT, shadow = 0.0 }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = panel }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "click_to_play", value = 0.0, flags = 0, text }
+        ui::end{ &ui, scope = scope }
+        ui::end{ &ui, scope = region }
+    }
+}

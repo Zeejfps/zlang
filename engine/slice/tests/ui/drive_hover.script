@@ -1,0 +1,10 @@
+// A hovered choice in a settled shot (tests/ui/drive.sh: at 1920x1080 and 2560x1440, validated),
+// beside the same dialogue unhovered; from tests/state_start.delta. OUT is replaced by drive.sh.
+step 10
+face mara
+step 1
+press e
+expect talking
+shot OUT/dialogue.png
+ui hover dialogue/choice_1
+shot OUT/dialogue_hover.png

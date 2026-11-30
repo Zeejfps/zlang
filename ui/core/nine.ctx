@@ -1,0 +1,279 @@
+// ui: 9-slice pictures (plan section 11.1). A nine is a picture cut by four lines into four
+// corners, four edges and a centre, drawn into a rectangle of any size: the corners keep their
+// size, the edges run along the rectangle's sides (stretched, or repeated as tiles) and the centre
+// fills what is left (stretched, tiled, or not drawn). It is a game frame's or a tool panel's
+// border taken from art instead of drawn as a rectangle.
+//
+// It is built on the image shape and nothing else: every piece is one `Cmd::image` of a part of
+// the picture, so the staged level, the shaders and every backend draw it as they draw any image.
+//
+// Units, by the rule of plan section 2.0:
+//
+//  - `Nine` is a declaration: the picture (`Region`, its size in texels), the four border widths
+//    in texels, and `texel`, how many logical units a texel is drawn at. So a frame's corners have
+//    one size at any panel size, and grow with the UI scale.
+//  - `NinePixels` is the same nine in device pixels at one scale (`scale_nine`, or `to_nine_pixels`
+//    at a Ui's scale): each corner's width and height, and the size of one tile along the edges
+//    and across the centre. Each is a length by the length rule (`scale_length`: the nearest pixel,
+//    never 0 unless 0), so a corner 4 texels wide drawn at 1 unit a texel is 4, 5, 6, 7 and 8
+//    pixels at scales 1, 1.25, 1.5, 1.75 and 2, and a padding of the same length (`get_nine_insets`)
+//    is the same number of pixels.
+//  - `draw::add_nine` and `paint_nine` take pixels: a `Rect` and a `NinePixels`.
+//
+// The rules a nine is drawn by (draw::add_nine), each tested in ui/tests/nine:
+//
+//  - Every piece is a whole-pixel rectangle, and the pieces cover the rectangle exactly: no pixel
+//    is left out and none is drawn twice. A piece's size depends on the rectangle's size, never on
+//    where it stands.
+//  - The corners are `border` pixels: the left column `border.left` wide, the top row
+//    `border.top` high, and so on. A rectangle narrower than its left and right corners together
+//    shrinks both, each to its share of the width: the left one gets ceil(w * left / (left +
+//    right)) and the right one the rest, so where the two are alike the left one gets the odd pixel
+//    (the layout gives a remainder to the first children too). The same down, the top one first. A
+//    shrunk corner is the whole corner of the picture, squeezed.
+//  - An edge or a centre that tiles repeats whole-pixel tiles of `tile_w` (along the top and the
+//    bottom, and across the centre) and `tile_h` (down the left and the right, and down the
+//    centre), from the corner it starts at. The last tile is cut short: its rectangle is the
+//    pixels left, and its uv is cut by the same fraction, so the picture is cut where the
+//    rectangle is and never squeezed. A tile size that is not positive stretches instead.
+//  - A picture with no texels between its left and right borders has no top or bottom edge and
+//    no centre to draw them from, so those are not drawn (and the same down).
+//  - Nothing is drawn for a rectangle with no area, a picture with no texels, or a nine whose
+//    `texel` or scale is not a positive number (`scale_nine` gives one with an empty region).
+//    Numbers are held to MAX_PIXELS and sums made in i64: no size, position or scale panics.
+//  - Tiles that lie wholly outside the clip are not added, so a tiled rectangle far larger than
+//    the surface costs what shows. When the list is full, every piece that does not fit is counted
+//    in `list.dropped`, which this holds at 2^31 - 1 so that a later drop cannot wrap it.
+
+namespace ui {
+    // How an edge or the centre fills its part of the rectangle: its part of the picture stretched
+    // over it, repeated as whole tiles, or not drawn.
+    enum NineFill: u8 { stretch, tile, none }
+
+    // A 9-slice picture, declared in logical units. `left`, `top`, `right` and `bottom` are the
+    // border widths in texels of `region` (each held inside the picture: none below 0, the two
+    // across no wider than it, the two down no taller). `texel` is logical units a texel: 1 draws
+    // the picture's corners at its texel size at scale 1. `edges` fills the four edges, `center`
+    // the centre; `tint` multiplies every piece.
+    struct Nine {
+        region: Region = Region{ .. },
+        left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0,
+        texel: f32 = 1.0,
+        edges: NineFill = NineFill::stretch,
+        center: NineFill = NineFill::stretch,
+        tint: Color = Color{ r = 255, g = 255, b = 255, .. },
+    }
+
+    // A nine in device pixels: `border` is each corner's size (the left and right columns' widths,
+    // the top and bottom rows' heights), `tile_w` and `tile_h` one tile of the middle column and
+    // row. `nine.texel` is not read: the pixels are already worked out.
+    struct NinePixels {
+        nine: Nine = Nine{ .. },
+        border: Sides = Sides{ .. },
+        tile_w: i32 = 0, tile_h: i32 = 0,
+    }
+
+    // A nine's borders held inside its picture, in texels, and the texels between them.
+    struct NineTexels { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0, mid_w: i32 = 0, mid_h: i32 = 0 }
+
+    fn hold_nine_texels { nine: Nine } -> NineTexels {
+        let w = pick_max_i32{ a = 0, b = nine.region.width }
+        let h = pick_max_i32{ a = 0, b = nine.region.height }
+        let left = clamp_i32{ v = nine.left, lo = 0, hi = w }
+        let right = clamp_i32{ v = nine.right, lo = 0, hi = w - left }
+        let top = clamp_i32{ v = nine.top, lo = 0, hi = h }
+        let bottom = clamp_i32{ v = nine.bottom, lo = 0, hi = h - top }
+        return NineTexels{ left, top, right, bottom, mid_w = w - left - right, mid_h = h - top - bottom }
+    }
+
+    // `nine` in device pixels at `scale` (device pixels a logical unit): every corner and tile a
+    // length of its texels times `texel`, by the length rule. A `texel` or a scale that is not a
+    // positive number (0, negative, NaN) gives a nine with an empty region, which draws nothing.
+    fn scale_nine { nine: Nine, scale: f32 } -> NinePixels {
+        if not (nine.texel > 0.0) or not (scale > 0.0) {
+            return NinePixels{ nine = Nine{ region = Region{ .. }, .. }, .. }
+        }
+        let t = hold_nine_texels{ nine }
+        let u = nine.texel
+        return NinePixels{
+            nine,
+            border = Sides{
+                top = scale_length{ length = @as(f32, t.top) * u, scale },
+                right = scale_length{ length = @as(f32, t.right) * u, scale },
+                bottom = scale_length{ length = @as(f32, t.bottom) * u, scale },
+                left = scale_length{ length = @as(f32, t.left) * u, scale },
+            },
+            tile_w = scale_length{ length = @as(f32, t.mid_w) * u, scale },
+            tile_h = scale_length{ length = @as(f32, t.mid_h) * u, scale },
+        }
+    }
+
+    // `nine` in device pixels at this frame's scale.
+    fn to_nine_pixels { ui: Ui, nine: Nine } -> NinePixels {
+        return scale_nine{ nine, scale = ui.scale }
+    }
+
+    // A nine's borders as logical lengths: a padding that keeps content off its corners and edges.
+    // The core converts a padding by the same rule as `scale_nine` a corner, so the content starts
+    // on the pixel the corner ends on. Nothing for a `texel` that is not a positive number.
+    fn get_nine_insets { nine: Nine } -> Insets {
+        if not (nine.texel > 0.0) { return Insets{ .. } }
+        let t = hold_nine_texels{ nine }
+        let u = nine.texel
+        return Insets{ left = @as(f32, t.left) * u, top = @as(f32, t.top) * u, right = @as(f32, t.right) * u, bottom = @as(f32, t.bottom) * u }
+    }
+
+    // A nine over `rect`, in the open element's coordinates (device pixels, as every paint). It is
+    // recorded as a leaf placed on exactly `rect` (`place_pixels`) that carries the nine, so it is
+    // drawn in the order of the calls, under its element's opacity and clip, and like a paint it
+    // takes no part in the layout. A nine as an element's background is `Box.nine` instead, which
+    // fits whatever size the layout gives the element.
+    fn paint_nine { mut ui: Ui, rect: Rect, nine: NinePixels } {
+        if not tree::can_record{ &ui } { return }
+        let mut e = tree::make_element{ ui, id = NO_ID, kind = tree::Kind::box, axis = Axis::row, box = place_pixels{ rect } }
+        e.nine = nine
+        _ = tree::add_element{ &ui, e }
+    }
+
+    // The corners across or down a rectangle `size` pixels long: `first` (left or top) and `last`,
+    // shrunk to their shares of `size` when the two do not fit, the first share rounded up.
+    struct NineSpan { first: i32, last: i32 }
+
+    fn split_nine_span { size: i32, first: i32, last: i32 } -> NineSpan {
+        let a = @as(i64, clamp_i32{ v = first, lo = 0, hi = MAX_PIXELS })
+        let b = @as(i64, clamp_i32{ v = last, lo = 0, hi = MAX_PIXELS })
+        let n = @as(i64, clamp_i32{ v = size, lo = 0, hi = MAX_PIXELS })
+        if a + b <= n { return NineSpan{ first = @as(i32, a), last = @as(i32, b) } }
+        // a + b > n >= 0, so the total is not 0; n * a is at most 10^18.
+        let total = a + b
+        let share = (n * a + total - 1) / total
+        return NineSpan{ first = @as(i32, share), last = @as(i32, n - share) }
+    }
+
+    // One of the three bands across (or down) a nine: where it starts in the rectangle, how long it
+    // is, the uv it shows, and whether it is the middle one.
+    struct NineBand { at: i32 = 0, size: i32 = 0, t0: f32 = 0.0, t1: f32 = 0.0, middle: bool = false }
+
+    fn get_nine_band { k: u32, size: i32, span: NineSpan, t0: f32, t_in: f32, t_out: f32, t1: f32 } -> NineBand {
+        if k == 0 { return NineBand{ at = 0, size = span.first, t0, t1 = t_in, middle = false } }
+        if k == 2 { return NineBand{ at = size - span.last, size = span.last, t0 = t_out, t1, middle = false } }
+        return NineBand{ at = span.first, size = size - span.first - span.last, t0 = t_in, t1 = t_out, middle = true }
+    }
+
+    // `a / b` rounded down, for `b` above 0.
+    fn divide_down { a: i64, b: i64 } -> i64 {
+        let q = a / b
+        return if a % b != 0 and a < 0 { q - 1 } else { q }
+    }
+
+    // `count + more` drops, held at 2^31 - 1.
+    fn hold_drops { count: u32, more: i64 } -> u32 {
+        let sum = @as(i64, count) + (if more > 0 { more } else { 0 })
+        return if sum > 2147483647 { 2147483647 } else { @as(u32, sum) }
+    }
+
+    namespace draw {
+        // `nine` over `rect` (device pixels), cut to the clip table's entry `clip`: up to nine
+        // pieces, more where an edge or the centre tiles, each an image shape. The rules are the
+        // comment at the top of this file.
+        fn add_nine { mut list: DrawList, rect: Rect, nine: NinePixels, clip: u16 } {
+            if not has_clip{ list, clip } {
+                list.dropped = hold_drops{ count = list.dropped, more = 1 }
+                return
+            }
+            let region = nine.nine.region
+            let w = clamp_i32{ v = rect.w, lo = 0, hi = MAX_PIXELS }
+            let h = clamp_i32{ v = rect.h, lo = 0, hi = MAX_PIXELS }
+            if w == 0 or h == 0 or region.width <= 0 or region.height <= 0 { return }
+            let t = hold_nine_texels{ nine = nine.nine }
+            let cols = split_nine_span{ size = w, first = nine.border.left, last = nine.border.right }
+            let rows = split_nine_span{ size = h, first = nine.border.top, last = nine.border.bottom }
+            let uv = region.uv
+            let du = (uv.u1 - uv.u0) / @as(f32, region.width)
+            let dv = (uv.v1 - uv.v0) / @as(f32, region.height)
+            let u_in = uv.u0 + du * @as(f32, t.left)
+            let u_out = uv.u1 - du * @as(f32, t.right)
+            let v_in = uv.v0 + dv * @as(f32, t.top)
+            let v_out = uv.v1 - dv * @as(f32, t.bottom)
+            let x = clamp_i32{ v = rect.x, lo = -MAX_PIXELS, hi = MAX_PIXELS }
+            let y = clamp_i32{ v = rect.y, lo = -MAX_PIXELS, hi = MAX_PIXELS }
+            for r in 0..3 {
+                let row = get_nine_band{ k = @as(u32, r), size = h, span = rows, t0 = uv.v0, t_in = v_in, t_out = v_out, t1 = uv.v1 }
+                if row.size <= 0 or (row.middle and t.mid_h == 0) { continue }
+                for c in 0..3 {
+                    let col = get_nine_band{ k = @as(u32, c), size = w, span = cols, t0 = uv.u0, t_in = u_in, t_out = u_out, t1 = uv.u1 }
+                    if col.size <= 0 or (col.middle and t.mid_w == 0) { continue }
+                    // A corner stretches; an edge or the centre fills as it is told.
+                    let fill = if row.middle and col.middle { nine.nine.center } else if row.middle or col.middle { nine.nine.edges } else { NineFill::stretch }
+                    if fill == NineFill::none { continue }
+                    let tiled = fill == NineFill::tile
+                    let tile_x = if tiled and col.middle { nine.tile_w } else { 0 }
+                    let tile_y = if tiled and row.middle { nine.tile_h } else { 0 }
+                    add_nine_tiles{ &list, x, y, col, row, tile_x, tile_y, image = region.image, tint = nine.nine.tint, clip }
+                }
+            }
+        }
+
+        // One piece of a nine: the band `col` across and `row` down, from the rectangle's corner
+        // (`x`, `y`), as tiles `tile_x` by `tile_y` pixels (0 or below: one tile the whole band),
+        // the last of each way cut short with its uv. Only the tiles that meet the clip's
+        // rectangle are added.
+        fn add_nine_tiles { mut list: DrawList, x: i32, y: i32, col: NineBand, row: NineBand, tile_x: i32, tile_y: i32, image: Image, tint: Color, clip: u16 } {
+            let tw = @as(i64, if tile_x > 0 { tile_x } else { col.size })
+            let th = @as(i64, if tile_y > 0 { tile_y } else { row.size })
+            let size_w = @as(i64, col.size)
+            let size_h = @as(i64, row.size)
+            let left = @as(i64, x) + @as(i64, col.at)
+            let top = @as(i64, y) + @as(i64, row.at)
+            let bound = list.clips[@as(usize, clip)].rect
+            if bound.w <= 0 or bound.h <= 0 { return }
+            // The tiles that meet the clip: from the one under its left edge to the one under its
+            // right, and the same down.
+            let first_c = pick_max_i64{ a = 0, b = divide_down{ a = @as(i64, bound.x) - left, b = tw } }
+            let last_c = pick_min_i64{ a = divide_down{ a = size_w - 1, b = tw }, b = divide_down{ a = @as(i64, bound.x) + @as(i64, bound.w) - 1 - left, b = tw } }
+            let first_r = pick_max_i64{ a = 0, b = divide_down{ a = @as(i64, bound.y) - top, b = th } }
+            let last_r = pick_min_i64{ a = divide_down{ a = size_h - 1, b = th }, b = divide_down{ a = @as(i64, bound.y) + @as(i64, bound.h) - 1 - top, b = th } }
+            if last_c < first_c or last_r < first_r { return }
+            let total = (last_r - first_r + 1) * (last_c - first_c + 1)
+            let mut done: i64 = 0
+            for i in first_r..last_r + 1 {
+                let off_y = i * th
+                let ph = pick_min_i64{ a = th, b = size_h - off_y }
+                let v1 = if ph == th { row.t1 } else { row.t0 + (row.t1 - row.t0) * (@as(f32, ph) / @as(f32, th)) }
+                for j in first_c..last_c + 1 {
+                    if @as(usize, list.count) >= list.cmds.len {
+                        list.dropped = hold_drops{ count = list.dropped, more = total - done }
+                        return
+                    }
+                    let off_x = j * tw
+                    let pw = pick_min_i64{ a = tw, b = size_w - off_x }
+                    let u1 = if pw == tw { col.t1 } else { col.t0 + (col.t1 - col.t0) * (@as(f32, pw) / @as(f32, tw)) }
+                    let piece = Rect{ x = hold_pixels{ v = left + off_x }, y = hold_pixels{ v = top + off_y }, w = @as(i32, pw), h = @as(i32, ph) }
+                    add{ &list, cmd = Cmd::image{
+                        rect = piece, image, uv = Uv{ u0 = col.t0, v0 = row.t0, u1, v1 }, tint,
+                        quarter = 0, angle = 0.0, radius = Corners{ .. }, blend = Blend::alpha, clip,
+                    } }
+                    done = done + 1
+                }
+            }
+        }
+
+        fn pick_min_i64 { a: i64, b: i64 } -> i64 { return if b < a { b } else { a } }
+        fn pick_max_i64 { a: i64, b: i64 } -> i64 { return if b > a { b } else { a } }
+    }
+
+    namespace emit {
+        // An element's nine over its rectangle, under `level`: its tint faded by the opacity so
+        // far, dropped and counted as one shape when the level's clip did not fit the table.
+        fn put_nine { mut ui: Ui, level: Level, rect: Rect, nine: NinePixels, opacity: f32 } {
+            let mut faded = nine
+            faded.nine.tint = fade_color{ c = nine.nine.tint, opacity }
+            if faded.nine.tint.a == 0 { return }
+            if level.lost {
+                ui.draw.dropped = add_count{ a = ui.draw.dropped, b = 1 }
+                return
+            }
+            draw::add_nine{ list = &ui.draw, rect, nine = faded, clip = level.clip }
+        }
+    }
+}

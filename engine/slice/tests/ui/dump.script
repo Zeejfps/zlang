@@ -1,0 +1,20 @@
+// The short determinism script: from tests/state_start.delta (by Mara, the lantern held): the
+// hand-over dialogue, its choice, the inventory, then every table dumped. About 100 ticks.
+//   bash engine/slice/run.sh --headless --state engine/slice/tests/state_start.delta --script engine/slice/tests/ui/dump.script
+// Two runs' dumps are byte-identical, with or without the shot line drawing the UI.
+step 10
+face mara
+step 1
+press e
+expect talking
+step 20
+shot engine/slice/out/ui/shots/dump_dialogue.png
+press 1
+expect quest lost_lantern 30
+step 20
+press tab
+step 20
+expect inventory
+press tab
+step 20
+dump engine/slice/out/ui/dump.rec

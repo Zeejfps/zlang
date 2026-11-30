@@ -1,0 +1,12 @@
+use std::{Build, build}
+
+// The 9-slice tests (plan section 11.1): draw::add_nine on a bare list, Box.nine and paint_nine
+// through a Ui, and the framed panel and button. How to run them: ui/AGENTS.md.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "ui_test_nine", root = "." }
+    build::add_sources{ &b, exe, dir = "../../core" }
+    build::add_sources{ &b, exe, dir = "../../widgets" }
+    build::add_sources{ &b, exe, dir = "../../record" }
+    build::add_sources{ &b, exe, dir = "../../test" }
+    build::add_sources{ &b, exe, dir = "../support" }
+}

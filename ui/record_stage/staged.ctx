@@ -9,8 +9,9 @@
 //   pass 0 draws 0+2 host 1 320,60 280x360
 //   draw 0 rect first=0 count=1
 //     rect 16,556 120x28 radius=4,4,0,0 border=1,1,0,1 fill=FF30343E colors=FF404552,FF404552,00000000,FF404552 clip=1
-//   draw 1 glyph first=0 count=1
+//   draw 1 glyph first=0 count=2
 //     glyph 24,562 8x16 uv=0.007813,0.015625,0.0625,0.25 color=FFE4E7ED clip=1 angle=0
+//     glyph 40.25,555.5 36x42 uv=0.1,0.015625,0.1875,0.65625 color=FFFFFFFF clip=1 angle=0 field=8 outline=2 FF202020 glow=4 80FFC040 at=0,-2
 //   draw 2 image first=0 count=1 img=3 blend=alpha
 //     image 10,558 32x32 uv=0,1,1,-1 tint=FFFFFFFF clip=0 angle=1.5708 radius=0,0,0,0
 //   draw 3 shape first=0 count=1
@@ -23,6 +24,9 @@
 // a clip is (left, bottom, right, top). The canvas is device pixels, one unit a pixel; a host's
 // rectangle is the list's (whole pixels, y down). The instances are floats: coordinates keep
 // four digits after the point and UVs six. A `dropped` line ends a Staged that dropped anything.
+// A distance-field glyph (its `field` not 0) adds `field=F`, then `outline=W ARGB` when its
+// outline is not 0 and `glow=R ARGB at=X,Y` (canvas pixels, y up) when its glow colour is not 0; a
+// coverage glyph's line is as it always was.
 
 use std::fmt
 
@@ -70,9 +74,20 @@ namespace ui_rec {
     }
 
     fn write_glyph_instance { mut sink: Sink, g: ui_stage::GlyphInstance } -> ! {
-        write_fmt{ &sink, text = @fmt("  glyph {} uv={},{},{},{} color={} clip={} angle={}\n", write_box{ x = g.x, y = g.y, w = g.w, h = g.h, _ },
+        write_fmt{ &sink, text = @fmt("  glyph {} uv={},{},{},{} color={} clip={} angle={}", write_box{ x = g.x, y = g.y, w = g.w, h = g.h, _ },
             write_uv{ v = g.u, _ }, write_uv{ v = g.v, _ }, write_uv{ v = g.uw, _ }, write_uv{ v = g.vh, _ },
             write_argb{ n = g.color, _ }, g.clip, write_number{ v = g.angle, _ }) }
+        if g.field != 0.0 {
+            write_fmt{ &sink, text = @fmt(" field={}", write_number{ v = g.field, _ }) }
+            if g.outline != 0.0 or g.outline_color != 0 {
+                write_fmt{ &sink, text = @fmt(" outline={} {}", write_number{ v = g.outline, _ }, write_argb{ n = g.outline_color, _ }) }
+            }
+            if g.glow_color != 0 or g.glow != 0.0 or g.glow_x != 0.0 or g.glow_y != 0.0 {
+                write_fmt{ &sink, text = @fmt(" glow={} {} at={},{}", write_number{ v = g.glow, _ }, write_argb{ n = g.glow_color, _ },
+                    write_number{ v = g.glow_x, _ }, write_number{ v = g.glow_y, _ }) }
+            }
+        }
+        write_bytes{ &sink, s = "\n" }
     }
 
     fn write_image_instance { mut sink: Sink, m: ui_stage::ImageInstance } -> ! {

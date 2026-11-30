@@ -1,0 +1,65 @@
+// ui_test: a 9-slice picture made in code, for the screenshot tests and the gallery's frames page
+// in demo_gl (no picture file is part of the framework). It is 12 by 12 texels with borders of 4,
+// so its middle is 4 texels each way, and every part has a colour of its own, so a picture of it
+// shows which part went where:
+//
+//   - the corners: red top left, green top right, blue bottom left, yellow bottom right, each with
+//     a white texel at the picture's outer corner (a corner turned or swapped shows);
+//   - the edges: stripes 2 texels wide across their length, two tones each (cyan along the top,
+//     magenta down the left, orange down the right, grey along the bottom), so a tiled edge shows
+//     its repeats and a stretched one two long bands;
+//   - the centre: a checker of 2-texel squares, light and dark.
+use std::alloc
+
+namespace ui_test {
+    const FRAME_TEXELS: i32 = 12
+    const FRAME_BORDER: i32 = 4
+
+    // The colour of the frame picture's texel (x, y), each 0 to 11.
+    fn get_frame_color { x: i32, y: i32 } -> ui::Color {
+        let left = x < FRAME_BORDER
+        let right = x >= FRAME_TEXELS - FRAME_BORDER
+        let top = y < FRAME_BORDER
+        let bottom = y >= FRAME_TEXELS - FRAME_BORDER
+        let outer = (x == 0 or x == FRAME_TEXELS - 1) and (y == 0 or y == FRAME_TEXELS - 1)
+        if outer { return ui::Color{ r = 255, g = 255, b = 255, .. } }
+        // Which of the two tones of an edge or the centre: 2-texel stripes from the middle's start.
+        let across = ((x - FRAME_BORDER) / 2) % 2 == 0
+        let down = ((y - FRAME_BORDER) / 2) % 2 == 0
+        if top and left { return ui::Color{ r = 220, g = 50, b = 50, .. } }
+        if top and right { return ui::Color{ r = 60, g = 200, b = 90, .. } }
+        if bottom and left { return ui::Color{ r = 60, g = 90, b = 230, .. } }
+        if bottom and right { return ui::Color{ r = 240, g = 210, b = 60, .. } }
+        if top { return if across { ui::Color{ r = 40, g = 190, b = 200, .. } } else { ui::Color{ r = 20, g = 100, b = 110, .. } } }
+        if bottom { return if across { ui::Color{ r = 190, g = 190, b = 190, .. } } else { ui::Color{ r = 110, g = 110, b = 110, .. } } }
+        if left { return if down { ui::Color{ r = 200, g = 60, b = 200, .. } } else { ui::Color{ r = 110, g = 30, b = 110, .. } } }
+        if right { return if down { ui::Color{ r = 240, g = 150, b = 50, .. } } else { ui::Color{ r = 140, g = 80, b = 20, .. } } }
+        return if across == down { ui::Color{ r = 200, g = 200, b = 200, .. } } else { ui::Color{ r = 80, g = 80, b = 90, .. } }
+    }
+
+    // The frame picture as RGBA bytes, a row at a time from the top, for a backend's create_image.
+    fn make_frame_texels(S) { realloc: alloc::Fn(S), mut heap: S } -> ![]mut u8 {
+        let n = @as(usize, FRAME_TEXELS)
+        let rgba = try alloc::make(u8, S){ realloc, &heap, count = n * n * 4 }
+        for y in 0..FRAME_TEXELS {
+            for x in 0..FRAME_TEXELS {
+                let c = get_frame_color{ x, y }
+                let at = (@as(usize, y) * n + @as(usize, x)) * 4
+                rgba[at] = c.r
+                rgba[at + 1] = c.g
+                rgba[at + 2] = c.b
+                rgba[at + 3] = c.a
+            }
+        }
+        return rgba
+    }
+
+    // The frame picture as a nine on `image`, drawn at a logical unit a texel.
+    fn make_frame_nine { image: ui::Image, edges: ui::NineFill, center: ui::NineFill } -> ui::Nine {
+        return ui::Nine{
+            region = ui::Region{ image, width = FRAME_TEXELS, height = FRAME_TEXELS, .. },
+            left = FRAME_BORDER, top = FRAME_BORDER, right = FRAME_BORDER, bottom = FRAME_BORDER,
+            texel = 1.0, edges, center, ..
+        }
+    }
+}

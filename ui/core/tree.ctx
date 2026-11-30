@@ -82,6 +82,10 @@ namespace ui {
     // or radius, not clipping, opaque, in the flow, a hit region that is exactly its rectangle.
     // `pixels` is a placement in device pixels: the element is out of the flow on exactly that
     // rectangle of the parent's own coordinates, whatever `width`, `height` and `place` say.
+    // `nine` is a 9-slice picture drawn over the whole rectangle, over the fill and the border
+    // (ui/core/nine.ctx): what a framed panel or button is. `transform` moves, scales and tints
+    // the element and everything in it where it is drawn, not where it is laid out
+    // (ui/core/transform.ctx): what a slide, a growing banner or a flash is.
     struct Box {
         width: ?Size = null, height: ?Size = null,
         padding: ?Insets = null, gap: ?f32 = null,
@@ -91,6 +95,8 @@ namespace ui {
         place: ?Place = null,
         pixels: ?Rect = null,
         hit_outset: ?Insets = null,
+        nine: ?Nine = null,
+        transform: ?Transform = null,
     }
 
     // The options a widget takes (plan section 3.3), in logical units: the name its id is made from
@@ -129,9 +135,12 @@ namespace ui {
     // that must never be cut are `clip`; marking both `ellipsis` cuts both. A stock label
     // (`add_label`) is `ellipsis`.
     enum Overflow: u8 { clip, ellipsis }
+    // `effect` is an outline and a glow in logical units (`TextEffect`), drawn by a distance-field
+    // face's glyphs only; the default is the plain fill.
     struct TextStyle {
         font: ?Font = null, size: ?f32 = null, color: ?Color = null,
         wrap: bool = false, align: Align = Align::start, overflow: Overflow = Overflow::clip,
+        effect: TextEffect = TextEffect{ .. },
     }
 
     // ---- recording
@@ -168,6 +177,7 @@ namespace ui {
         e.wrap = style.wrap
         e.overflow = style.overflow
         e.text_align = style.align
+        e.effect = to_pixel_effect{ ui, effect = style.effect }
         e.content_w = text::measure_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text }
         let metrics = text::get_line_metrics{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size }
         e.line_height = metrics.height
@@ -217,7 +227,19 @@ namespace ui {
             return
         }
         let span = keep_text{ &ui, text } ifnull { return }
-        tree::add_paint{ &ui, cmd = Cmd::text{ font, size, x, y, text = span, color, clip = 0 } }
+        tree::add_paint{ &ui, cmd = Cmd::text{ font, size, x, y, text = span, color, clip = 0, effect = TextEffect{ .. } } }
+    }
+
+    // paint_text with an outline and a glow (`TextEffect`, in pixels), drawn by a distance-field
+    // face's glyphs. An effect may change every frame.
+    fn paint_text_effect { mut ui: Ui, font: Font, size: i32, x: i32, y: i32, text: []u8, color: Color, effect: TextEffect } {
+        if not tree::can_record{ &ui } { return }
+        if not draw::has_font{ list = ui.draw, font } {
+            report_problem{ &ui, kind = ProblemKind::unknown_font, id = NO_ID }
+            return
+        }
+        let span = keep_text{ &ui, text } ifnull { return }
+        tree::add_paint{ &ui, cmd = Cmd::text{ font, size, x, y, text = span, color, clip = 0, effect } }
     }
 
     // A straight segment. Its end points and width are pixels and may be fractional: a line is
@@ -260,10 +282,13 @@ namespace ui {
             opacity: f32 = 1.0,
             hit_outset: Sides = Sides{ .. },
             style: RectStyle = RectStyle{ .. },         // its own decoration
+            nine: ?NinePixels = null,                   // and its 9-slice, over the style
+            transform: ?TransformPixels = null,         // how it and its content are drawn moved
             // kind text
             font: Font = Font{ .. }, text_size: i32 = 0, color: Color = Color{ .. },
             text: Span = Span{ .. },
             wrap: bool = false, overflow: Overflow = Overflow::clip, text_align: Align = Align::start,
+            effect: TextEffect = TextEffect{ .. },     // pixels
             line_height: i32 = 0,
             first_line: u32 = 0, line_count: u32 = 0,   // its lines in `ui.layout.lines`, set by the layout
             dots: bool = false,                         // its last line is followed by "..."
@@ -399,6 +424,8 @@ namespace ui {
                 e.height = Extent{ kind = SizeKind::fixed, value = clamp_i32{ v = r.h, lo = 0, hi = MAX_PIXELS }, .. }
             }
             e.hit_outset = to_pixel_sides{ ui, insets = box.hit_outset ifnull Insets{ .. } }
+            if let n = box.nine { e.nine = to_nine_pixels{ ui, nine = n } }
+            if let t = box.transform { e.transform = to_transform_pixels{ ui, transform = t } }
             return e
         }
 

@@ -6,7 +6,8 @@
 //             the atmosphere, GI, the deferred lighting, the transparents and TAA; they leave the
 //             frame's linear picture in `hdr` (RGBA16F)
 //   post      tonemap: `hdr` -> `ldr` (RGBA8 UNORM, sRGB-encoded values)
-//   hud       HUD rects and text, alpha-blended over `ldr`; skipped without HUD items
+//   ui        ui/'s staged draw list (Frame.ui) over `ldr` (ui.ctx; PIPELINE.md, UI pass); skipped
+//             without one
 //   output    windowed: blit `ldr` into the swapchain image and present; headless: nothing,
 //             `ldr` stays for read_pixels
 // Every pass renders offscreen; only `output` touches the swapchain.
@@ -23,9 +24,6 @@ namespace rvk {
     const HDR_FORMAT: i32 = vk::FORMAT_R16G16B16A16_SFLOAT
     const LDR_FORMAT: i32 = vk::FORMAT_R8G8B8A8_UNORM
     const DEPTH_FORMAT: i32 = vk::FORMAT_D32_SFLOAT
-    const MAX_HUD_QUADS: u32 = 16384
-    const FONT_WIDTH: u32 = 128                   // the font atlas: 16 x 8 glyph cells of 8 x 8
-    const FONT_HEIGHT: u32 = 64
 
     error too_many_meshes
     error no_frame_drawn
@@ -44,9 +42,9 @@ namespace rvk {
         globals: Buffer = Buffer{ .. },
         instances: Buffer = Buffer{ .. },
         cells: Buffer = Buffer{ .. },
-        hud: Buffer = Buffer{ .. },                // HudVertex[], 6 per quad
         set: u64 = 0,
         timer: PassClock = PassClock{ .. },        // this slot's frame's GPU timestamps (timing.ctx)
+        ui: UiSlot = UiSlot{ .. },                 // this slot's UI buffers and sets (ui.ctx)
     }
 
     struct Backend {
@@ -79,7 +77,6 @@ namespace rvk {
         cell_refs: [4096]u32,
         fault: render::Fault,
         vis: Vis,                                  // the visibility pipeline (vis/vis.ctx)
-        font: Image,
         descriptor_pool: u64,
         slots: [2]FrameSlot,
         frame_index: u32,
@@ -107,6 +104,7 @@ namespace rvk {
         material_count: u32,
         texture_count: u32,
         max_sway: f32,                             // the largest foliage sway of any material (m)
+        ui: UiPass,                                // the UI pass (ui.ctx)
     }
 
     // Opens the renderer: a window and swapchain unless headless, the device, the offscreen
@@ -153,12 +151,13 @@ namespace rvk {
                 taa = VisTaa{ on = config.aa != render::Aa::off, reference = config.aa == render::Aa::reference, reactive = config.reactive, .. },
                 stream = VisStream{ budget = @as(u64, @max(config.upload_budget ifnull UPLOAD_BUDGET_BYTES, 65536)), .. }, ..
             },
-            font = Image{ .. }, descriptor_pool = 0,
+            descriptor_pool = 0,
             slots = [FrameSlot{ .. }, FrameSlot{ .. }], frame_index = 0, frames_drawn = 0, swap_stale = false,
             clock = plat::start_clock{ sdl = &g }, present_id = 0,
             interval = 0.0, refresh = 0.0, frame_started = 0.0, frames_timed = 0, span_start = 0.0, span_frames = 0,
             timed_frames = 0, pass_times = [render::PassTime{ name = "", ms = 0.0 }; 32], pass_count = 0, pass_frame = 0,
             materials, material_slots, material_count = 1, texture_count = 1, max_sway = 0.0,
+            ui = UiPass{ images = slice::empty(UiImage){}, .. },
         }
         try setup{ &b, &fs, shader_dir = config.shader_dir }
         return b
@@ -189,10 +188,10 @@ namespace rvk {
         let host = vk::MEMORY_PROPERTY_HOST_VISIBLE | vk::MEMORY_PROPERTY_HOST_COHERENT
         b.staging = try create_buffer{ vkc = &g, d, size = STAGING_BYTES, usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
 
-        // The post and HUD passes' set (pipelines.ctx): Globals, `hdr`, the font.
+        // The post pass's set (pipelines.ctx): Globals, `hdr`.
         let sizes: [2]vk::DescriptorPoolSize = [
             vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, descriptor_count = FRAMES_IN_FLIGHT },
-            vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptor_count = FRAMES_IN_FLIGHT * 2 },
+            vk::DescriptorPoolSize{ kind = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptor_count = FRAMES_IN_FLIGHT },
         ]
         let pinfo = vk::DescriptorPoolCreateInfo{ max_sets = FRAMES_IN_FLIGHT, pool_size_count = 2, pool_sizes = &sizes[0], .. }
         try vk::check{ call = "vkCreateDescriptorPool", result = vk::vkCreateDescriptorPool{ vk = &g, device = d.device, create_info = &pinfo, allocator = null, pool = &b.descriptor_pool } }
@@ -207,54 +206,13 @@ namespace rvk {
             // The frame's instance rows: the tables pass copies them into the device's table.
             s.instances = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_INSTANCES) * @as(u64, @size_of(GpuInstance)), usage = vk::BUFFER_USAGE_TRANSFER_SRC, want = host, prefer = 0 }
             s.cells = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_CELLS) * 16, usage = vk::BUFFER_USAGE_STORAGE_BUFFER, want = host, prefer = 0 }
-            s.hud = try create_buffer{ vkc = &g, d, size = @as(u64, MAX_HUD_QUADS) * 6 * @as(u64, @size_of(HudVertex)), usage = vk::BUFFER_USAGE_VERTEX_BUFFER, want = host, prefer = 0 }
             let ainfo = vk::DescriptorSetAllocateInfo{ descriptor_pool = b.descriptor_pool, descriptor_set_count = 1, set_layouts = &b.pipes.set_layout, .. }
             try vk::check{ call = "vkAllocateDescriptorSets", result = vk::vkAllocateDescriptorSets{ vk = &g, device = d.device, allocate_info = &ainfo, sets = &s.set } }
         }
         try create_pass_clocks{ &b }
-        try create_font{ &b }
+        try create_ui_pass{ &b, &fs, dir = shader_dir }
         try create_vis{ &b, &fs, dir = shader_dir }
         try create_targets{ &b }
-    }
-
-    // The HUD font atlas: render::FONT8X8's 128 glyphs in a 16 x 8 grid of 8 x 8 cells, one byte
-    // per texel (255 inked). Cell 127 (DEL, blank in the font) is filled solid for rects.
-    fn create_font { mut b: Backend } -> ! {
-        let mut g = b.gpu
-        let d = &b.dev
-        b.font = try create_image{ vkc = &g, d, width = FONT_WIDTH, height = FONT_HEIGHT, format = vk::FORMAT_R8_UNORM,
-            usage = vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST, aspect = vk::IMAGE_ASPECT_COLOR, levels = 1 }
-        let texels = mapped_bytes{ b = b.staging }
-        for c in 0..128 {
-            let cx = (c % 16) * 8
-            let cy = (c / 16) * 8
-            for row in 0..8 {
-                let bits = render::FONT8X8[c * 8 + row]
-                for col in 0..8 {
-                    let inked = c == 127 or ((bits >> @as(u8, col)) & 1) != 0
-                    texels[(cy + row) * FONT_WIDTH + cx + col] = if inked { 255 } else { 0 }
-                }
-            }
-        }
-        let cmd = try begin_once{ vkc = &g, d }
-        transition{
-            vkc = &g, cmd, image = b.font.image, aspect = vk::IMAGE_ASPECT_COLOR,
-            old_layout = vk::IMAGE_LAYOUT_UNDEFINED, new_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            src_stage = vk::PIPELINE_STAGE_TOP_OF_PIPE, src_access = 0,
-            dst_stage = vk::PIPELINE_STAGE_TRANSFER, dst_access = vk::ACCESS_TRANSFER_WRITE,
-        }
-        let region = vk::BufferImageCopy{ image_extent = vk::Extent3D{ width = FONT_WIDTH, height = FONT_HEIGHT, depth = 1 }, .. }
-        vk::vkCmdCopyBufferToImage{
-            vk = &g, cmd, buffer = b.staging.buffer, image = b.font.image,
-            image_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count = 1, regions = &region,
-        }
-        transition{
-            vkc = &g, cmd, image = b.font.image, aspect = vk::IMAGE_ASPECT_COLOR,
-            old_layout = vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            src_stage = vk::PIPELINE_STAGE_TRANSFER, src_access = vk::ACCESS_TRANSFER_WRITE,
-            dst_stage = vk::PIPELINE_STAGE_FRAGMENT_SHADER, dst_access = vk::ACCESS_SHADER_READ,
-        }
-        try end_once{ vkc = &g, d }
     }
 
     // The offscreen targets at the current size, the read-back buffer, and the descriptor sets'
@@ -282,11 +240,9 @@ namespace rvk {
         for s in b.slots {
             let globals = vk::DescriptorBufferInfo{ buffer = s.globals.buffer, .. }
             let hdr = vk::DescriptorImageInfo{ image_view = b.hdr.view, image_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .. }
-            let font = vk::DescriptorImageInfo{ image_view = b.font.view, image_layout = vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .. }
-            let writes: [3]vk::WriteDescriptorSet = [
+            let writes: [2]vk::WriteDescriptorSet = [
                 vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 0, descriptor_type = vk::DESCRIPTOR_TYPE_UNIFORM_BUFFER, buffer_info = &globals, .. },
                 vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 3, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, image_info = &hdr, .. },
-                vk::WriteDescriptorSet{ dst_set = s.set, dst_binding = 6, descriptor_type = vk::DESCRIPTOR_TYPE_SAMPLED_IMAGE, image_info = &font, .. },
             ]
             vk::vkUpdateDescriptorSets{ vk = &g, device = d.device, write_count = BINDINGS, writes = &writes[0], copy_count = 0, copies = null }
         }
@@ -437,15 +393,14 @@ namespace rvk {
             destroy_buffer{ vkc = &g, d, b = s.globals }
             destroy_buffer{ vkc = &g, d, b = s.instances }
             destroy_buffer{ vkc = &g, d, b = s.cells }
-            destroy_buffer{ vkc = &g, d, b = s.hud }
             vk::vkDestroyFence{ vk = &g, device = d.device, fence = s.fence, allocator = null }
             vk::vkDestroySemaphore{ vk = &g, device = d.device, semaphore = s.acquired, allocator = null }
         }
         destroy_pass_clocks{ &b }
+        destroy_ui_pass{ &b }
         destroy_vis{ &b }
         vk::vkDestroyDescriptorPool{ vk = &g, device = d.device, pool = b.descriptor_pool, allocator = null }
         destroy_buffer{ vkc = &g, d, b = b.staging }
-        destroy_image{ vkc = &g, d, im = b.font }
         destroy_pipelines{ vkc = &g, d, p = b.pipes }
         destroy_swapchain{ vkc = &g, d, sc = b.swap }
         destroy_device{ vkc = &g, heap = &b.heap, d = &b.dev }

@@ -7,7 +7,8 @@
 # Builds Box3D if needed, compiles the shaders, builds the derived textures (texture_tool's cache),
 # the derived world and its manifests (terrain_tool, manifest_tool), the navigation cache (nav_tool),
 # builds the game to $SLICE_EXE (default engine/slice/out/slice.exe: one per person or agent, so
-# nobody replaces an exe another is running: FRICTION.md 272) and puts SDL2.dll beside it. Build
+# nobody replaces an exe another is running: FRICTION.md 272) and puts the MSYS2 DLLs it loads
+# (SDL2, FreeType, HarfBuzz and theirs) beside it. Build
 # output goes to stderr; the game's own output to stdout.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -43,5 +44,10 @@ kotor/tools/ctxc run engine/trials/manifest_tool >&2
 # about 1 s when up to date, a tile rebuilt where collision changed): the game streams its tiles.
 kotor/tools/ctxc run engine/trials/nav_tool -- build >&2
 kotor/tools/ctxc exe engine/slice -o "$exe" >&2
-[ -f "$out/SDL2.dll" ] || cp /g/Dev/msys64/mingw64/bin/SDL2.dll "$out/"
+# The DLLs the exe loads from MSYS2 (SDL2, FreeType and HarfBuzz for the UI, and theirs: zlib,
+# libpng, brotli, bzip2, graphite2, glib, ...), beside it, so it starts from a plain shell.
+mingw="/g/Dev/msys64/mingw64/bin"
+for dll in $(ldd "$exe" | awk '$3 ~ /^\/g\/Dev\/msys64\/mingw64\/bin\// { print $1 }'); do
+    [ "$out/$dll" -nt "$mingw/$dll" ] || cp "$mingw/$dll" "$out/"
+done
 exec "$exe" "$@"

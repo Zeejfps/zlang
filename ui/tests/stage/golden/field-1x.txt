@@ -1,0 +1,19 @@
+frame 200x120
+text 4,4 font=0 size=24 F0ECDCFF clip=0 "AB"
+text 4,36 font=0 size=24 F0ECDCFF clip=0 outline=2 141828FF "AB"
+text 4,68 font=0 size=24 F0ECDCFF clip=0 glow=2 FFBE3CA0 at=1,1 "AB"
+staged 200x120 revision 1
+atlas 128x64 version 0 dirty 1,1 51x30
+clip 0 0,0,200,120 round=0,0,0,0 radius=0
+pass 0 draws 0+1
+draw 0 glyph first=0 count=10
+  glyph -1.25,92 18x21.75 uv=0.007812,0.015625,0.1875,0.453125 color=FFF0ECDC clip=0 angle=0 field=6
+  glyph 10.75,92 18.75x22.5 uv=0.210938,0.015625,0.195312,0.46875 color=FFF0ECDC clip=0 angle=0 field=6
+  glyph -1.25,60 18x21.75 uv=0.007812,0.015625,0.1875,0.453125 color=00000000 clip=0 angle=0 field=6 outline=2 FF141828
+  glyph 10.75,60 18.75x22.5 uv=0.210938,0.015625,0.195312,0.46875 color=00000000 clip=0 angle=0 field=6 outline=2 FF141828
+  glyph -1.25,60 18x21.75 uv=0.007812,0.015625,0.1875,0.453125 color=FFF0ECDC clip=0 angle=0 field=6
+  glyph 10.75,60 18.75x22.5 uv=0.210938,0.015625,0.195312,0.46875 color=FFF0ECDC clip=0 angle=0 field=6
+  glyph -1.25,28 18x21.75 uv=0.007812,0.015625,0.1875,0.453125 color=00000000 clip=0 angle=0 field=6 glow=2 A0FFBE3C at=1,-1
+  glyph 10.75,28 18.75x22.5 uv=0.210938,0.015625,0.195312,0.46875 color=00000000 clip=0 angle=0 field=6 glow=2 A0FFBE3C at=1,-1
+  glyph -1.25,28 18x21.75 uv=0.007812,0.015625,0.1875,0.453125 color=FFF0ECDC clip=0 angle=0 field=6
+  glyph 10.75,28 18.75x22.5 uv=0.210938,0.015625,0.195312,0.46875 color=FFF0ECDC clip=0 angle=0 field=6

@@ -1,0 +1,173 @@
+// The HUD's art (assets_src/ui/STYLE.md): the 9-slice pictures `content/ui/frames.txt` lists,
+// read once when the Screen is made. frames.txt is the data: each line names a picture's file,
+// its borders in texels, the logical units a texel is drawn at, how its edges and centre fill, and
+// where content starts inside it (`pad_*`, logical units from the picture's outer edge). Nothing
+// of it is copied into code.
+//
+// The pictures are decoded (the repository's `png`) into the Screen's memory, each with its size
+// in texels, as `ui::Nine`s whose images have id 0: what a Screen without a renderer draws with
+// (headless, no GPU: a script's frames), so the layout is the same with and without one. When
+// there is a renderer, `upload_art` makes each a UI image (`render::create_ui_image`, linear
+// filter: STYLE.md, pictures are sampled linearly) and puts its id in the nine. The images are the
+// renderer's: `render::destroy` frees them.
+
+use std::{Fs, arena, fs, list, utf8}
+
+namespace gui {
+    // The pictures the HUD draws, as frames.txt names them (FRAME_NAMES, in this order).
+    enum Frame: u8 {
+        panel, toast, banner, choice_normal, choice_hovered, choice_pressed, keycap, divider,
+        crosshair_dot, reticle_tl, reticle_tr, reticle_bl, reticle_br,
+    }
+    const FRAME_COUNT: usize = 13
+    const FRAME_NAMES: [13][]u8 = [
+        "panel", "toast", "banner", "choice_normal", "choice_hovered", "choice_pressed", "keycap", "divider",
+        "crosshair_dot", "reticle_tl", "reticle_tr", "reticle_bl", "reticle_br",
+    ]
+
+    // frames.txt beside the content's other folders.
+    const FRAMES_FILE: []u8 = "/ui/frames.txt"
+
+    // One picture: its nine (the region's image id 0 until `upload_art`), where content starts
+    // inside it (logical units from its outer edge), its texels (sRGB, straight alpha, top row
+    // first) for the renderer, and whether frames.txt listed it.
+    struct Picture { nine: ui::Nine = ui::Nine{ .. }, pad: ui::Insets = ui::Insets{ .. }, rgba: []u8 = "", listed: bool = false }
+
+    struct Art { pictures: [13]Picture, uploaded: u32 }
+
+    error bad_frames{ line: usize, why: []u8 }      // a line of frames.txt that isn't 13 fields of the right kinds
+    error missing_frame{ name: []u8 }               // a picture the HUD draws that frames.txt doesn't list
+    error bad_picture{ name: []u8, why: []u8 }      // a picture that isn't 8-bit RGBA, or smaller than its borders
+
+    fn get_picture { art: Art, frame: Frame } -> Picture {
+        return art.pictures[@as(usize, frame)]
+    }
+
+    fn get_nine { art: Art, frame: Frame } -> ui::Nine {
+        return art.pictures[@as(usize, frame)].nine
+    }
+
+    // The pictures frames.txt in `content` lists, decoded into `heap`. Fails on a malformed line,
+    // a picture the HUD needs that isn't listed, or a file that is missing or isn't 8-bit RGBA.
+    fn read_art { mut fs: Fs, content: []u8, heap: *mut arena::Arena } -> !Art {
+        let mut art = Art{ pictures = [Picture{ .. }; 13], uploaded = 0 }
+        let path = try join_path{ heap, head = content, tail = FRAMES_FILE }
+        let text = try fs::read_all{ &fs, realloc = arena::alloc, heap, path }
+        let mut at: usize = 0
+        let mut line_no: usize = 0
+        while at < text.len {
+            let mut end = at
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            let line: []u8 = text[at..end]
+            at = end + 1
+            line_no = line_no + 1
+            let mut fields: [13][]u8 = [""; 13]
+            let count = split_fields{ line, out = &fields }
+            if count == 0 or fields[0][0] == '#' { continue }
+            if count != 13 { return bad_frames{ line = line_no, why = "expected 13 fields: name file left top right bottom texel edges center pad_left pad_top pad_right pad_bottom" } }
+            let frame = find_frame{ name = fields[0] } ifnull { continue }
+            let mut p = try read_picture{ &fs, heap, content, fields, line = line_no }
+            p.listed = true
+            art.pictures[frame] = p
+        }
+        for p at i in art.pictures {
+            if not p.listed { return missing_frame{ name = FRAME_NAMES[i] } }
+        }
+        return art
+    }
+
+    // The index of the picture named `name`, null for one the HUD doesn't draw.
+    fn find_frame { name: []u8 } -> ?usize {
+        for n at i in FRAME_NAMES { if n == name { return i } }
+        return null
+    }
+
+    // A line's fields, split at spaces and tabs (a carriage return dropped): how many there were,
+    // at most out's length (one more makes the count wrong, so the line is refused).
+    fn split_fields { line: []u8, mut out: [13][]u8 } -> usize {
+        let mut count: usize = 0
+        let mut i: usize = 0
+        while i < line.len {
+            let c = line[i]
+            if c == ' ' or c == '\t' or c == '\r' { i = i + 1; continue }
+            let start = i
+            while i < line.len and line[i] != ' ' and line[i] != '\t' and line[i] != '\r' { i = i + 1 }
+            if count == 13 { return 14 }
+            out[count] = line[start..i]
+            count = count + 1
+        }
+        return count
+    }
+
+    fn read_picture { mut fs: Fs, heap: *mut arena::Arena, content: []u8, fields: [13][]u8, line: usize } -> !Picture {
+        let name = fields[0]
+        let left = read_count{ s = fields[2] } ifnull { return bad_frames{ line, why = "left is not a whole number" } }
+        let top = read_count{ s = fields[3] } ifnull { return bad_frames{ line, why = "top is not a whole number" } }
+        let right = read_count{ s = fields[4] } ifnull { return bad_frames{ line, why = "right is not a whole number" } }
+        let bottom = read_count{ s = fields[5] } ifnull { return bad_frames{ line, why = "bottom is not a whole number" } }
+        let texel = read_length{ s = fields[6] } ifnull { return bad_frames{ line, why = "texel is not a positive number" } }
+        let edges = read_fill{ s = fields[7] } ifnull { return bad_frames{ line, why = "edges is not stretch or tile" } }
+        let center = read_fill{ s = fields[8] } ifnull { return bad_frames{ line, why = "center is not stretch, tile or none" } }
+        let mut pads: [4]f32 = [0.0; 4]
+        for k in 0..4 {
+            let v = utf8::parse_f32{ s = utf8::String{ bytes = fields[9 + k] } } ifnull { return bad_frames{ line, why = "a pad is not a number" } }
+            if not (v >= 0.0) { return bad_frames{ line, why = "a pad is negative" } }
+            pads[k] = v
+        }
+        let dir = try join_path{ heap, head = content, tail = "/ui/" }
+        let path = try join_path{ heap, head = dir, tail = fields[1] }
+        let bytes = try fs::read_all{ &fs, realloc = arena::alloc, heap, path }
+        let image = try png::decode(arena::Arena){ realloc = arena::alloc, heap, bytes }
+        if image.format != png::Format::rgba8 { return bad_picture{ name, why = "not 8-bit RGBA" } }
+        let w = @as(i32, image.width)
+        let h = @as(i32, image.height)
+        if left + right > w or top + bottom > h { return bad_picture{ name, why = "its borders are wider or taller than it" } }
+        return Picture{
+            nine = ui::Nine{
+                region = ui::Region{ image = ui::Image{ id = 0, width = w, height = h }, width = w, height = h, .. },
+                left, top, right, bottom, texel, edges, center, ..
+            },
+            pad = ui::Insets{ left = pads[0], top = pads[1], right = pads[2], bottom = pads[3] },
+            rgba = image.data, ..
+        }
+    }
+
+    fn read_count { s: []u8 } -> ?i32 {
+        let v = utf8::parse_i64{ s = utf8::String{ bytes = s } } ifnull { return null }
+        if v < 0 or v > 16384 { return null }
+        return @as(i32, v)
+    }
+
+    fn read_length { s: []u8 } -> ?f32 {
+        let v = utf8::parse_f32{ s = utf8::String{ bytes = s } } ifnull { return null }
+        if not (v > 0.0) { return null }
+        return v
+    }
+
+    fn read_fill { s: []u8 } -> ?ui::NineFill {
+        if s == "stretch" { return ui::NineFill::stretch }
+        if s == "tile" { return ui::NineFill::tile }
+        if s == "none" { return ui::NineFill::none }
+        return null
+    }
+
+    fn join_path { heap: *mut arena::Arena, head: []u8, tail: []u8 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = arena::alloc, heap }
+        try utf8::push_bytes{ &b, bytes = head }
+        try utf8::push_bytes{ &b, bytes = tail }
+        let out = try list::take{ list = &b.bytes }
+        return out
+    }
+
+    // Makes each picture a UI image of `r` (linear filter) and names it in its nine. Once: a second
+    // call does nothing.
+    fn upload_art { mut screen: Screen, mut r: render::Renderer } -> ! {
+        if screen.art.uploaded > 0 { return }
+        for &p in screen.art.pictures {
+            let region = p.nine.region
+            let image = try render::create_ui_image{ &r, width = @as(u32, region.width), height = @as(u32, region.height), rgba = p.rgba, filter = render::UiFilter::linear }
+            p.nine.region.image = image
+        }
+        screen.art.uploaded = @as(u32, FRAME_COUNT)
+    }
+}

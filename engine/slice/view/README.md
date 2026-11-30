@@ -2,7 +2,7 @@
 
 Render prep for the slice: game data → `render::Frame`. Namespace `view`. Reads the World, never writes it (DESIGN.md, Frame loop).
 
-Proof: `kotor/tools/ctxc run engine/trials/view_demo [-- --size WxH] [--only NAME]` plays the quest through game logic and a stand-in sync (no physics) and writes `engine/trials/view_demo/out/{start,outpost_wide,outpost,dialogue,quest,path,mine_mouth,corridor,chamber,inventory,return}.png` with the GLB models. The models in the game: `engine/slice/tests/gallery.script` (Gallery, below).
+Proof: `kotor/tools/ctxc run engine/trials/view_demo [-- --size WxH] [--only NAME]` plays the quest through game logic and a stand-in sync (no physics) and writes `engine/trials/view_demo/out/{start,outpost_wide,outpost,dialogue,quest,path,mine_mouth,corridor,chamber,inventory,return}.png` with the GLB models, the scene alone (the HUD is the shell's UI, engine/slice/ui, which view_demo doesn't build). The models in the game: `engine/slice/tests/gallery.script` (Gallery, below).
 
 ## Signatures (final; the shell codes against these)
 ```
@@ -15,10 +15,8 @@ fn free_assets { mut assets: Assets }
 struct Look { yaw: f32 = 0.0, pitch: f32 = 0.0 }   // radians not yet consumed by a tick, added to the player's
 fn build_frame { world: game::World, assets: Assets, land: terrain::Loaded, alpha: f32, look: Look,
                  size: render::Size, scratch: *mut arena::Arena } -> !render::Frame
-fn add_center_line { frame: render::Frame, world: game::World, message: data::Id, size: render::Size,
-                     scratch: *mut arena::Arena } -> !render::Frame   // the frame plus a message record's line mid-screen
 ```
-- `build_frame`'s slices (instances, lights, HUD items, wrapped text) live in `scratch`; text also points into the World's records. Draw the frame before resetting `scratch`.
+- `build_frame`'s slices (instances, lights, palettes, interiors) live in `scratch`. Draw the frame before resetting `scratch`.
 - `heap` must outlive the Assets (their lists keep a pointer to it). Meshes live as long as the renderer.
 - `load_assets` reads the World as loaded: call it once after `game::load_world`. `land` is unused by `build_frame` (kept in the contract: terrain data a frame may need).
 - **Statics are the renderer's:** `load_assets` hands `Assets.statics` (terrain cells, flagged `occluder`, scatter and the static entities) to `render::set_static_instances` once; `build_frame`'s instances are only what can move or change (entities, glows, faces, the carried light). Why: static instances are never rewritten (PLAN, Positions); the renderer keeps them on the GPU.
@@ -30,7 +28,6 @@ fn add_center_line { frame: render::Frame, world: game::World, message: data::Id
 - `model_stream.ctx`: models at a detail level through the view's model manager (Models stream, below); `bake/bake.ctx`: the model bake, LODs and the `.vmod` format, shared with engine/trials/lod_tool.
 - `models.ctx`: `Sources`, `LoadReport`, GLB models into meshes (node roles, sections), material records into `render::Material`, detail sets (KTX2) uploaded once.
 - `interior.ctx`: the interior factor (for the exposure); the Interior volumes, with their cuts, margins and portals, for the renderer's GI (`find_interiors`).
-- `hud.ctx`: the HUD layout.
 - `skin.ctx`: the rigs' skinned meshes, the skinned actors' visual poses and palettes, the probe (Skinned people).
 
 ## What a frame holds
@@ -44,7 +41,7 @@ fn add_center_line { frame: render::Frame, world: game::World, message: data::Id
 - **Sun, fog, exposure:** `terrain::make_look{}`'s (the sky is the renderer's `atmosphere`, its defaults; the sun's shadows are rays over the whole view).
 - **Interiors:** `Frame.interiors`: every Interior volume of the World (`find_interiors`) with its cuts, margin and portals; the renderer's GI lights each from its own probes and through its portals (render_vk/PIPELINE.md, GI).
 - **The interior exposure (kept):** the interior factor, smoothstep of the eye's distance to the Interior's nearest open passage (a portal whose lower edge is on the box's floor: the mine's mouth, the cabin's door) over 2.5 m, 1 without one, raises `Frame.exposure` from the look's 0.85 toward 3.2; the renderer's eye adaptation works on top of it (never darker, at most 8 times brighter: PIPELINE.md, GI, Exposure). Why kept: it is a look decision, not a stand-in for light the renderer can't compute, and without it every picture inside the mine and the cabin is darker. Whether eye adaptation alone should carry it is the look pass's to decide (RENDER_STATUS.md).
-- **HUD:** from `game::describe_hud` (and the Toast row for its timing).
+- **HUD:** none (`Frame.hud` empty): the shell's UI draws it (HUD layout, below).
 - `time` = (tick mod 36000 + alpha) × TICK.
 
 ## Models (models.ctx)
@@ -99,15 +96,7 @@ fn add_center_line { frame: render::Frame, world: game::World, message: data::Id
 - Flicker and the toast's fade use `tick + alpha`: pure functions of the clock.
 
 ## HUD layout
-- Sizes by output height in whole font scales: body `8·max(2, round(h/360))` px (16 at 720, 24 at 1080), small `8·max(2, s−1)`, titles one scale up. Margin `20·h/720`. Wrapped text: `wrap_text` (greedy, spaces → line breaks, by `measure_text`'s fixed advance), drawn a line at a time at 1.5 × the font size.
-- Colours: text (240, 234, 222), dim (178, 172, 160), accent (240, 182, 92), panels (14, 13, 12) at 72 % with a 2-unit accent top line and a thin 35 % accent border; text over the world has a drop shadow.
-- Top-left: accent bar + location (small). Top-right: quest panel, "QUEST" label, title (accent), objective wrapped to 340 units (small).
-- Top-centre at 25 % height: toast panel, fades in over 12 ticks and out over its last 45 (slides down 6 font px as it appears).
-- Centre: crosshair, a dot in a dark rim; on a target the dot turns accent and four accent corner brackets appear. Under it (+54 units): the prompt panel, `[E]` drawn as an accent key cap.
-- Bottom while talking: dialogue panel (≤ 880 units wide): speaker (title size, accent), the line wrapped, a divider, the choices with their numbers as key caps.
-- Bottom otherwise: controls hint `WASD move  Shift run  Space jump  E use  Tab items  F5 save  F9 load`, keys accent, labels dim, centred. While a light is carried (it hangs bottom-right): the first five only, from the left margin.
-- Centre, over everything, when the shell asks (`add_center_line`: the window has the focus but not the mouse): the message's text at title size in a panel, centred on the screen ("Click to play").
-- Left, centred (Tab): inventory panel 320 units wide, "Inventory" title, an accent bullet per line, counts (`x5`) right-aligned in accent; "Nothing yet" when empty.
+The HUD is no longer the view's: the shell's UI package, [engine/slice/ui](../ui/README.md) (namespace `gui`), builds it from `game::describe_hud` as `ui/` widgets with real text, and the renderer draws it as `render::Frame.ui`. Its layout, its sizes in units, its fonts and its node paths are that README's. `build_frame`'s `Frame.hud` is empty: the old HUD pass and `render::HudItem` stay in the renderer until UI_STATUS.md's step 5 removes them.
 
 ## Decisions
 - **Emissive split per level.** A mesh record becomes one lit mesh (parts with `emissive` 0) and one mesh per distinct emissive level. Why: `Instance.emissive` is per instance; one mesh per level keeps every part's authored glow exact (the campfire has three).

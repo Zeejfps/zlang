@@ -43,10 +43,25 @@ namespace ui {
     }
     enum Cap: u8 { round, butt, square }
 
+    // How a text is drawn round its fill (plan section 2.7, "Distance fields"): an outline
+    // `outline` wide outside the glyphs' edge, under the fill; and a glow, or a soft shadow, under
+    // both: `glow_color` fading out over `glow` from the outline's edge (the glyphs' edge without
+    // one), moved by (`glow_x`, `glow_y`), y down. A glow of radius 0 is a hard shadow. A colour
+    // with alpha 0 draws none, and the default draws neither: the plain fill. Lengths are pixels
+    // in the draw list and logical units in a `TextStyle`, fractional as radii are. Only the
+    // glyphs of a distance-field face have an outline or glow; coverage glyphs and glyph tables
+    // draw the fill alone. An effect reaches no further than the field does (`ui_fonts::SdfOpts`):
+    // what is wider is cut to it when the text is staged.
+    struct TextEffect {
+        outline: f32 = 0.0, outline_color: Color = Color{ a = 0, .. },
+        glow: f32 = 0.0, glow_color: Color = Color{ a = 0, .. },
+        glow_x: f32 = 0.0, glow_y: f32 = 0.0,
+    }
+
     union Cmd {
         rect{ rect: Rect, style: RectStyle, clip: u16 },
         image{ rect: Rect, image: Image, uv: Uv, tint: Color, quarter: u8, angle: f32, radius: Corners, blend: Blend, clip: u16 },
-        text{ font: Font, size: i32, x: i32, y: i32, text: Span, color: Color, clip: u16 },
+        text{ font: Font, size: i32, x: i32, y: i32, text: Span, color: Color, clip: u16, effect: TextEffect },
         line{ x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color, cap: Cap, clip: u16 },
         host{ slot: u32, rect: Rect },
     }

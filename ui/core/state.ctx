@@ -46,7 +46,8 @@ namespace ui {
     // A value that follows `target` at `rate` units a second of frame time and reaches it exactly:
     // the value for this frame. It starts at its first target. It is kept as widget state under an
     // id made from `id`, so a widget's own `load_state{ id }` is not touched. While it has not
-    // reached its target the frame asks for another (`Requests.animating`).
+    // reached its target the frame asks for another (`Requests.animating`). With motion off
+    // (`set_motion`) it is at its target at once.
     fn animate { mut ui: Ui, id: Id, target: f32, rate: f32 } -> f32 {
         if id == NO_ID { return target }
         let key = state::get_animation_id{ id }
@@ -55,7 +56,7 @@ namespace ui {
         let mut v = ui.state.entries[at].values.f[0]
         let dt = ui.info.dt
         let step = if rate > 0.0 and dt > 0.0 { rate * dt } else { 0.0 }
-        if fresh or not (v - v == 0.0) or not (step > 0.0) {
+        if fresh or not (v - v == 0.0) or not (step > 0.0) or not ui.tween.motion {
             v = target
         } else if v < target {
             v = pick_min_f32{ a = v + step, b = target }

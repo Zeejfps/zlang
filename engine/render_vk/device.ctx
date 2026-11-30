@@ -494,7 +494,7 @@ namespace rvk {
     }
 
     // One image layout transition, with the stages and accesses on each side, in 32-bit flags
-    // (the post, HUD and output passes' and the font's call sites): barrier.ctx's
+    // (the post, UI and output passes' call sites): barrier.ctx's
     // record_image_barrier does it.
     fn transition {
         mut vkc: vk::Vk, cmd: u64, image: u64, aspect: u32, old_layout: i32, new_layout: i32,

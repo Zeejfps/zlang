@@ -1,0 +1,326 @@
+// The distance fields' cache (README.md, Fonts and effects, "The field cache"): FreeType's `sdf`
+// renderer takes about 10 ms a glyph at 64 pixels and spread 16, and the HUD warms 226 of them,
+// so the field bitmaps are derived data (engine/PLAN.md, Assets): kept in a file under
+// engine/slice/out/derived/ui/, keyed by what a field depends on, built by the first run after a
+// font or a field's parameters change and copied, not rasterised, by every run after it.
+//
+// The Screen stages through a provider of its own (`get_stage_provider`): ui_fonts' metrics and
+// shaping as they are, and a rasterize that answers a distance-field glyph from the cache when it
+// has it, and rasterises (FreeType) and adds it when it does not. Coverage glyphs are not cached
+// (about 35 us each).
+//
+// The key of a field: a hash of the font file's bytes (FNV-1a 64 over all of them, and their
+// count), the field's pixel size and spread, and the glyph id; the file has a magic, a format
+// version and a checksum of everything before it. A file cut short, of another version, failing
+// its checksum, or holding an entry that does not fit, is ignored (the fields are rasterised and
+// the file rebuilt), never trusted. The file is rewritten, to a temporary name then renamed over
+// it, only when a field was added or one it held was not used (a field of an old font or of other
+// parameters): it keeps the fields this run used, so it never grows with stale ones.
+//
+// The file, little-endian:
+//   "UIFC", version u32, entries u32, data bytes u32
+//   entries x ENTRY_BYTES: font u64, size u64 (the font file's bytes), pixels u32, spread u32,
+//                          glyph u32, width u32, height u32, left i32, top i32, at u32 (into the data)
+//   the data (each field's bitmap, top row first, width bytes a row)
+//   checksum u64: FNV-1a 64 over everything before it
+
+use std::{Fs, alloc, arena, fs, slice}
+
+namespace gui {
+    const FIELD_CACHE_DIR: []u8 = "engine/slice/out/derived/ui"
+    const FIELD_CACHE: []u8 = "engine/slice/out/derived/ui/fields.bin"
+    const FIELD_CACHE_TEMP: []u8 = "engine/slice/out/derived/ui/fields.bin.tmp"
+    const FIELD_MAGIC: u32 = 0x43464955         // "UIFC"
+    const FIELD_VERSION: u32 = 1
+    const HEAD_BYTES: usize = 16
+    const ENTRY_BYTES: usize = 48
+    const TAIL_BYTES: usize = 8
+    const FIELD_ENTRIES: usize = 2048
+    const FIELD_DATA: usize = 4 << 20
+    const FILE_BYTES: usize = HEAD_BYTES + FIELD_ENTRIES * ENTRY_BYTES + FIELD_DATA + TAIL_BYTES
+
+    // A font file as a field's key names it: a hash of its bytes, and how many there are.
+    struct FontKey { hash: u64 = 0, size: u64 = 0 }
+
+    struct FieldEntry { font: FontKey, pixels: u32, spread: u32, glyph: u32, width: u32, height: u32, left: i32, top: i32, at: u32, used: bool = false }
+
+    // What the cache did since `make`: its file as read (`status`), fields it answered (`hits`),
+    // fields rasterised and added (`added`), and fields rasterised it had no room to keep.
+    enum CacheStatus: u8 { none, loaded, missing, unreadable, too_big, short, bad_magic, bad_version, bad_checksum, bad_entry }
+
+    struct FieldCache {
+        entries: []mut FieldEntry, count: u32,
+        data: []mut u8, used: u32,
+        file: []mut u8,                     // the file's bytes, read or to be written
+        faces: [2]u32, fonts: [2]FontKey,   // the field faces (their ids) and their font files' keys
+        status: CacheStatus = CacheStatus::none,
+        hits: u64 = 0, added: u64 = 0, unkept: u64 = 0,
+    }
+
+    fn make_field_cache { mut heap: arena::Arena } -> !FieldCache {
+        let entries = try alloc::make(FieldEntry, arena::Arena){ realloc = arena::alloc, &heap, count = FIELD_ENTRIES }
+        let data = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = FIELD_DATA }
+        let file = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = FILE_BYTES }
+        return FieldCache{ entries, count = 0, data, used = 0, file, faces = [0, 0], fonts = [FontKey{ .. }, FontKey{ .. }], .. }
+    }
+
+    // ---- the font files' keys
+
+    const FNV_START: u64 = 14695981039346656037
+    const FNV_PRIME: u64 = 1099511628211
+
+    fn hash_bytes { h: u64, bytes: []u8 } -> u64 {
+        let mut k = h
+        for b in bytes { k = (k ^ @as(u64, b)) *% FNV_PRIME }
+        return k
+    }
+
+    // The key of the font file at `path`: read in pieces, never whole in memory.
+    fn find_font_key { mut fs: Fs, path: []u8 } -> !FontKey {
+        let file = try fs::open{ &fs, path, mode = fs::Mode::read }
+        defer fs::close{ &fs, file } iferr {}
+        let mut piece: [16384]u8
+        let mut h = FNV_START
+        let mut size: u64 = 0
+        while true {
+            let n = try fs::read{ &fs, file, into = piece[..] }
+            if n == 0 { break }
+            h = hash_bytes{ h, bytes = piece[..n] }
+            size = size + @as(u64, n)
+        }
+        return FontKey{ hash = h, size }
+    }
+
+    // ---- the provider the Screen stages through
+
+    fn get_stage_provider { screen: *mut Screen } -> ui::TextProvider {
+        return ui::TextProvider{ state = @cast(*mut ui::Opaque, screen), metrics = provide_screen_metrics, shape = provide_screen_shape, rasterize = provide_screen_raster }
+    }
+
+    fn provide_screen_metrics { mut state: ui::Opaque, handle: u32, pixels: u32 } -> ui::LineMetrics {
+        let screen = @cast(*mut Screen, &state)
+        return ui_fonts::measure_line{ lib = &screen.lib, handle, pixels }
+    }
+
+    fn provide_screen_shape { mut state: ui::Opaque, handle: u32, pixels: u32, text: []u8, out: []mut ui::Shaped } -> usize {
+        let screen = @cast(*mut Screen, &state)
+        return ui_fonts::shape_text{ lib = &screen.lib, handle, pixels, text, out }
+    }
+
+    fn provide_screen_raster { mut state: ui::Opaque, face: u32, glyph: u32, mut out: ui::GlyphBitmap } -> bool {
+        let screen = @cast(*mut Screen, &state)
+        return rasterize_cached{ screen, face, glyph, &out }
+    }
+
+    // A field's key, or null for a glyph that is not a cached field: a coverage face's, a field
+    // face the cache has no font key for, or a field shaped at a size other than its field's.
+    struct FieldKey { font: FontKey, pixels: u32, spread: u32, glyph: u32 }
+
+    fn find_field_key { screen: Screen, face: u32, glyph: u32 } -> ?FieldKey {
+        let s = ui_fonts::find_size{ lib = screen.lib, id = face } ifnull { return null }
+        let owner = screen.lib.sizes[s].face
+        let f = ui_fonts::find_face{ lib = screen.lib, id = owner } ifnull { return null }
+        let slot = screen.lib.faces[f]
+        if slot.field == 0 or screen.lib.sizes[s].pixels != slot.field { return null }
+        for id at i in screen.fields.faces {
+            if id == owner and screen.fields.fonts[i].size > 0 {
+                return FieldKey{ font = screen.fields.fonts[i], pixels = slot.field, spread = slot.spread, glyph }
+            }
+        }
+        return null
+    }
+
+    // The entry of `key`, marked used, or null.
+    fn find_field { mut cache: FieldCache, key: FieldKey } -> ?FieldEntry {
+        for i in 0..@as(usize, cache.count) {
+            let e = cache.entries[i]
+            if e.glyph == key.glyph and e.font == key.font and e.pixels == key.pixels and e.spread == key.spread {
+                cache.entries[i].used = true
+                return e
+            }
+        }
+        return null
+    }
+
+    // The provider's rasterize through the cache: a cached field copied into `out` as ui_fonts
+    // would have rasterised it; a field it lacks rasterised and kept; anything else rasterised.
+    fn rasterize_cached { mut screen: Screen, face: u32, glyph: u32, mut out: ui::GlyphBitmap } -> bool {
+        if glyph == 0 { return ui_fonts::rasterize_glyph{ lib = &screen.lib, face, glyph, &out } }
+        let key = find_field_key{ screen, face, glyph } ifnull { return ui_fonts::rasterize_glyph{ lib = &screen.lib, face, glyph, &out } }
+        if let e = find_field{ cache = &screen.fields, key } {
+            let n = @as(usize, e.width) * @as(usize, e.height)
+            if n <= out.pixels.len {
+                let at = @as(usize, e.at)
+                slice::copy(u8){ dst = out.pixels[..n], src = screen.fields.data[at..at + n] }
+                out.width = e.width
+                out.height = e.height
+                out.left = e.left
+                out.top = e.top
+                out.field = e.pixels
+                out.spread = @as(f32, e.spread)
+                screen.fields.hits = screen.fields.hits + 1
+                return true
+            }
+        }
+        if not ui_fonts::rasterize_glyph{ lib = &screen.lib, face, glyph, &out } { return false }
+        keep_field{ cache = &screen.fields, key, bitmap = out }
+        return true
+    }
+
+    fn keep_field { mut cache: FieldCache, key: FieldKey, bitmap: ui::GlyphBitmap } {
+        let n = @as(usize, bitmap.width) * @as(usize, bitmap.height)
+        let at = @as(usize, cache.used)
+        if @as(usize, cache.count) >= cache.entries.len or at + n > cache.data.len or n > bitmap.pixels.len {
+            cache.unkept = cache.unkept + 1
+            return
+        }
+        slice::copy(u8){ dst = cache.data[at..at + n], src = bitmap.pixels[..n] }
+        cache.entries[@as(usize, cache.count)] = FieldEntry{
+            font = key.font, pixels = key.pixels, spread = key.spread, glyph = key.glyph,
+            width = bitmap.width, height = bitmap.height, left = bitmap.left, top = bitmap.top, at = @as(u32, at), used = true,
+        }
+        cache.count = cache.count + 1
+        cache.used = @as(u32, at + n)
+        cache.added = cache.added + 1
+    }
+
+    // ---- the file
+
+    fn put_u32 { out: []mut u8, at: usize, v: u32 } {
+        for k in 0..4 { out[at + k] = @trunc(u8, v >> @as(u32, k * 8)) }
+    }
+
+    fn put_u64 { out: []mut u8, at: usize, v: u64 } {
+        for k in 0..8 { out[at + k] = @trunc(u8, v >> @as(u64, k * 8)) }
+    }
+
+    fn get_u32 { b: []u8, at: usize } -> u32 {
+        let mut v: u32 = 0
+        for k in 0..4 { v = v | (@as(u32, b[at + k]) << @as(u32, k * 8)) }
+        return v
+    }
+
+    fn get_u64 { b: []u8, at: usize } -> u64 {
+        let mut v: u64 = 0
+        for k in 0..8 { v = v | (@as(u64, b[at + k]) << @as(u64, k * 8)) }
+        return v
+    }
+
+    // Reads the cache file into the cache's tables. Any fault leaves them empty and says which in
+    // `status`: the fields are then rasterised and the file rebuilt.
+    fn load_fields { mut screen: Screen, mut fs: Fs } {
+        screen.fields.count = 0
+        screen.fields.used = 0
+        screen.fields.status = read_field_file{ cache = &screen.fields, &fs }
+        if screen.fields.status != CacheStatus::loaded {
+            screen.fields.count = 0
+            screen.fields.used = 0
+        }
+    }
+
+    fn read_field_file { mut cache: FieldCache, mut fs: Fs } -> CacheStatus {
+        let size = fs::size{ &fs, path = FIELD_CACHE } iferr { return CacheStatus::missing }
+        if size > @as(u64, cache.file.len) { return CacheStatus::too_big }
+        let len = @as(usize, size)
+        if len < HEAD_BYTES + TAIL_BYTES { return CacheStatus::short }
+        let file = fs::open{ &fs, path = FIELD_CACHE, mode = fs::Mode::read } iferr { return CacheStatus::unreadable }
+        let mut got: usize = 0
+        while got < len {
+            let n = fs::read{ &fs, file, into = cache.file[got..len] } iferr {
+                fs::close{ &fs, file } iferr {}
+                return CacheStatus::unreadable
+            }
+            if n == 0 { break }
+            got = got + n
+        }
+        fs::close{ &fs, file } iferr {}
+        if got < len { return CacheStatus::short }
+        let b: []u8 = cache.file[..len]
+        if get_u32{ b, at = 0 } != FIELD_MAGIC { return CacheStatus::bad_magic }
+        if get_u32{ b, at = 4 } != FIELD_VERSION { return CacheStatus::bad_version }
+        let count = @as(usize, get_u32{ b, at = 8 })
+        let data = @as(usize, get_u32{ b, at = 12 })
+        if count > cache.entries.len or data > cache.data.len { return CacheStatus::bad_entry }
+        let body = HEAD_BYTES + count * ENTRY_BYTES + data
+        if len != body + TAIL_BYTES { return CacheStatus::short }
+        if get_u64{ b, at = body } != hash_bytes{ h = FNV_START, bytes = b[..body] } { return CacheStatus::bad_checksum }
+        let from = HEAD_BYTES + count * ENTRY_BYTES
+        for i in 0..count {
+            let at = HEAD_BYTES + i * ENTRY_BYTES
+            let e = FieldEntry{
+                font = FontKey{ hash = get_u64{ b, at }, size = get_u64{ b, at = at + 8 } },
+                pixels = get_u32{ b, at = at + 16 }, spread = get_u32{ b, at = at + 20 }, glyph = get_u32{ b, at = at + 24 },
+                width = get_u32{ b, at = at + 28 }, height = get_u32{ b, at = at + 32 },
+                left = @trunc(i32, get_u32{ b, at = at + 36 }), top = @trunc(i32, get_u32{ b, at = at + 40 }), at = get_u32{ b, at = at + 44 }, used = false,
+            }
+            let n = @as(u64, e.width) * @as(u64, e.height)
+            if @as(u64, e.at) + n > @as(u64, data) { return CacheStatus::bad_entry }
+            cache.entries[i] = e
+        }
+        slice::copy(u8){ dst = cache.data[..data], src = b[from..from + data] }
+        cache.count = @as(u32, count)
+        cache.used = @as(u32, data)
+        return CacheStatus::loaded
+    }
+
+    // Writes the fields this run used to the file when one was added or one it held went unused:
+    // to a temporary name, then renamed over it. True when it wrote.
+    fn save_fields { mut screen: Screen, mut fs: Fs } -> !bool {
+        let mut unused: usize = 0
+        for e in screen.fields.entries[..@as(usize, screen.fields.count)] { if not e.used { unused = unused + 1 } }
+        if screen.fields.added == 0 and unused == 0 { return false }
+        _ = fs::make_dir{ &fs, path = "engine/slice/out/derived" } iferr {}
+        _ = fs::make_dir{ &fs, path = FIELD_CACHE_DIR } iferr {}
+        let cache = screen.fields
+        let count = @as(usize, cache.count) - unused
+        let mut data: usize = 0
+        for e in cache.entries[..@as(usize, cache.count)] { if e.used { data = data + @as(usize, e.width) * @as(usize, e.height) } }
+        let body = HEAD_BYTES + count * ENTRY_BYTES + data
+        let b = cache.file
+        put_u32{ out = b, at = 0, v = FIELD_MAGIC }
+        put_u32{ out = b, at = 4, v = FIELD_VERSION }
+        put_u32{ out = b, at = 8, v = @as(u32, count) }
+        put_u32{ out = b, at = 12, v = @as(u32, data) }
+        let from = HEAD_BYTES + count * ENTRY_BYTES
+        let mut i: usize = 0
+        let mut put: usize = 0
+        for e in cache.entries[..@as(usize, cache.count)] {
+            if not e.used { continue }
+            let n = @as(usize, e.width) * @as(usize, e.height)
+            let src = @as(usize, e.at)
+            slice::copy(u8){ dst = b[from + put..from + put + n], src = cache.data[src..src + n] }
+            let at = HEAD_BYTES + i * ENTRY_BYTES
+            put_u64{ out = b, at, v = e.font.hash }
+            put_u64{ out = b, at = at + 8, v = e.font.size }
+            put_u32{ out = b, at = at + 16, v = e.pixels }
+            put_u32{ out = b, at = at + 20, v = e.spread }
+            put_u32{ out = b, at = at + 24, v = e.glyph }
+            put_u32{ out = b, at = at + 28, v = e.width }
+            put_u32{ out = b, at = at + 32, v = e.height }
+            put_u32{ out = b, at = at + 36, v = @trunc(u32, e.left) }
+            put_u32{ out = b, at = at + 40, v = @trunc(u32, e.top) }
+            put_u32{ out = b, at = at + 44, v = @as(u32, put) }
+            put = put + n
+            i = i + 1
+        }
+        put_u64{ out = b, at = body, v = hash_bytes{ h = FNV_START, bytes = b[..body] } }
+        _ = try fs::write_all{ &fs, path = FIELD_CACHE_TEMP, bytes = b[..body + TAIL_BYTES] }
+        try fs::rename{ &fs, from = FIELD_CACHE_TEMP, to = FIELD_CACHE }
+        return true
+    }
+
+    fn name_status { status: CacheStatus } -> []u8 {
+        return match status {
+            none => { "not read" }
+            loaded => { "read" }
+            missing => { "none yet" }
+            unreadable => { "unreadable, rebuilt" }
+            too_big => { "too big, rebuilt" }
+            short => { "cut short, rebuilt" }
+            bad_magic => { "not a field cache, rebuilt" }
+            bad_version => { "another version, rebuilt" }
+            bad_checksum => { "checksum wrong, rebuilt" }
+            bad_entry => { "an entry out of range, rebuilt" }
+        }
+    }
+}

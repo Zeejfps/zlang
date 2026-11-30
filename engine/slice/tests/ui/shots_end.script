@@ -1,0 +1,18 @@
+// The UI at the quest's end, from tests/state_start.delta (stage 20, the lantern held, by Mara):
+// the hand-over dialogue, the quest-complete notice, the inventory with its counts.
+//   bash engine/slice/run.sh --headless --size 1920x1080 --state engine/slice/tests/state_start.delta --script engine/slice/tests/ui/shots_end.script
+step 10
+face mara
+step 1
+press e
+expect talking
+step 30
+shot engine/slice/out/ui/shots/06_dialogue_return.png
+press 1
+expect quest lost_lantern 30
+step 20
+shot engine/slice/out/ui/shots/07_quest_complete.png
+press tab
+step 30
+expect inventory
+shot engine/slice/out/ui/shots/08_inventory.png
