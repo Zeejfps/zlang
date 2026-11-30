@@ -1,0 +1,848 @@
+// terrain_tool --check: the world's checks, on what --world wrote (engine/slice/tests/world/
+// terrain.sh runs them). Each prints `PASS name (numbers)` or `FAIL name (numbers)`, and each
+// also runs on a known-bad input every time, which must fail (PLAN.md, Testing): a check that
+// passes its control fails itself.
+//
+//   cells        every node tile of the index is there: 256 cells, 341 nodes, each file of the
+//                size its record says, KTX2 of the right format and size.   control: a cell gone
+//   seams        every shared edge of neighbouring tiles is the same samples (heights and
+//                materials), at every level.                   control: one tile's edge shifted a row
+//   subsample    every node's sample equals the finest grid's at its place (so a coarser level is
+//                an exact subsample of every finer one).       control: one coarse sample off by 1
+//   valley       the valley's heights within 1 cm of the committed tiles (content/terrain) inside
+//                its rim's foot, away from the road through the pass.   control: a 2 cm bump
+//   pads         every site's pad level within 1 cm.            control: a 5 cm bump on one pad
+//   roads        each road's centreline continuous (points at most 1 m apart, ends on its sites),
+//                its grade over 2 m within 15 degrees, across within 50; the graph connects the
+//                outpost to Redbrook with a choice at the crossroads; Redbrook 1 km or more from
+//                the outpost.                                  control: a centreline point 5 m up
+//   scatter      every cell's rules expanded (world::expand_scatter, the game's): no instance on
+//                a road (2 m clear of its edge) or a pad (2 m clear).   control: one on a road
+//   ring         the world's edge can't be reached on foot: a walker that stands on up to 52
+//                degrees, stepping 0.5 m, from Redbrook never reaches the outer 8 m (and does reach
+//                the outpost, through the pass).               control: an even ramp to the edge
+//   peak         the landmark peak, over 250 m, seen from the outpost over the valley's rim (the
+//                line from an eye 1.7 m over the pad to the summit clears the ground).
+//                                                              control: a 200 m wall on the way
+//
+//   terrain_tool --compare DIR_A DIR_B   every file of A byte-identical in B (two runs of the
+//                tool).                                        control: one byte flipped
+
+use std::{Clock, Fs, Io, Mem, alloc, arena, clock, fs, heap, math as libm, slice, utf8}
+
+namespace wcheck {
+    const SIDE: usize = 4097
+    const N: usize = 257
+    const GRADE_LIMIT: f32 = 0.2679          // tan 15 degrees
+    const CROSS_LIMIT: f32 = 1.1918          // tan 50 degrees
+    const VALLEY_TOLERANCE: f32 = 0.01
+    const PAD_TOLERANCE: f32 = 0.01
+    // Meters from a road's centreline the valley check leaves out: the road's bed, shoulders and
+    // the small cut and fill beside them on the valley floor.
+    const ROAD_CORRIDOR: f32 = 16.0
+
+    error bad_tile{ file: []u8, what: []u8 }
+
+    struct Tile { level: u32, nx: i32, ny: i32, cx: i32, cy: i32, heights: []mut u16, materials: []mut u8 }
+
+    struct World {
+        tiles: []mut Tile,
+        grid: []mut u16,                      // the finest heights, SIDE x SIDE from the south-west
+        mats: []mut u8,
+        min_z: f32,
+        max_z: f32,
+        files: usize,
+        bytes: usize,
+        bad_files: usize,                     // missing, the wrong size or format
+    }
+
+    // A line printed as PASS or FAIL: the real result and the control's.
+    fn report { mut io: Io, name: []u8, ok: bool, control_failed: bool, numbers: []u8 } -> bool {
+        let pass = ok and control_failed
+        _ = @fmt(&io, "{} {} ({}; control {})\n", if pass { "PASS" } else { "FAIL" }, name, numbers, if control_failed { "fails, as it must" } else { "PASSED: the check measures nothing" })
+        return pass
+    }
+
+    fn decode { w: World, v: u16 } -> f32 { return w.min_z + (w.max_z - w.min_z) * @as(f32, v) / 65535.0 }
+
+    // The heights at global sample coordinates (u, v) (fractional), bilinear.
+    fn sample_grid { w: World, grid: []u16, u: f32, v: f32 } -> f32 {
+        let uc = @clamp(u, 0.0, @as(f32, SIDE - 1) - 0.001)
+        let vc = @clamp(v, 0.0, @as(f32, SIDE - 1) - 0.001)
+        let i = @as(usize, uc)
+        let j = @as(usize, vc)
+        let tx = uc - @as(f32, i)
+        let ty = vc - @as(f32, j)
+        let a = decode{ w, v = grid[j * SIDE + i] }
+        let b = decode{ w, v = grid[j * SIDE + i + 1] }
+        let c = decode{ w, v = grid[(j + 1) * SIDE + i] }
+        let d = decode{ w, v = grid[(j + 1) * SIDE + i + 1] }
+        let s = a + (b - a) * tx
+        let n = c + (d - c) * tx
+        return s + (n - s) * ty
+    }
+
+    fn sample_at { w: World, grid: []u16, x: f32, y: f32 } -> f32 {
+        return sample_grid{ w, grid, u = (x + 1024.0) * 2.0, v = (y + 1024.0) * 2.0 }
+    }
+
+    // ---- loading
+
+    // One KTX2 file's single level, checked against `vk` and 257 x 257, into `into` (bytes).
+    fn read_tile_file { mut fs: Fs, mut heap: heap::Heap, path: []u8, vk: u32, texel: usize, expect_bytes: i64, into: []mut u8 } -> !bool {
+        let bytes = fs::read_all{ &fs, realloc = heap::alloc, &heap, path } iferr { return false }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = bytes, count = 0 }
+        if @as(i64, bytes.len) != expect_bytes { return false }
+        let t = ktx2::parse{ bytes } iferr { return false }
+        if t.vk_format != vk or t.width != 257 or t.height != 257 or t.level_count != 1 { return false }
+        let l = t.levels[0]
+        if l.length != N * N * texel { return false }
+        if into.len > 0 { slice::copy(u8){ dst = into, src = bytes[l.offset..l.offset + l.length] } }
+        return true
+    }
+
+    fn load_world { mut fs: Fs, mut heap: heap::Heap, recs: *mut arena::Arena, dir: []u8 } -> !World {
+        let mut path = utf8::builder{ realloc = heap::alloc, &heap }
+        defer utf8::free{ b = &path }
+        try @fmt(&path, "{}/world_terrain.rec", dir)
+        let text = try fs::read_all{ &fs, realloc = arena::alloc, heap = recs, path = utf8::view{ b = path }.bytes }
+        let mut set = data::new_record_set{ heap = recs }
+        try data::add_text{ &set, file = "world_terrain.rec", text }
+        let head = data::find_named{ set, name = "terrain_world" } ifnull { return bad_tile{ file = "world_terrain.rec", what = "no terrain_world record" } }
+        let mut count: usize = 0
+        for rec in data::all_records{ set } { if rec.kind == "terrain_node" { count = count + 1 } }
+        let tiles = try alloc::make(Tile, heap::Heap){ realloc = heap::alloc, &heap, count }
+        let grid = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, &heap, count = SIDE * SIDE }
+        let mats = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = SIDE * SIDE }
+        let raw = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = N * N * 2 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = raw, count = 0 }
+        let mut w = World{ tiles, grid, mats, min_z = try data::get_f32{ rec = head, field = "min_z" }, max_z = try data::get_f32{ rec = head, field = "max_z" }, files = 0, bytes = 0, bad_files = 0 }
+        let mut n: usize = 0
+        for rec in data::all_records{ set } {
+            if rec.kind != "terrain_node" { continue }
+            let level = @as(u32, try data::get_int{ rec, field = "level" })
+            let node = data::unpack_tuple{ v = try data::get_value{ rec, field = "node" }, count = 2 } ifnull { return bad_tile{ file = rec.name, what = "node" } }
+            let cell = data::unpack_tuple{ v = try data::get_value{ rec, field = "cell" }, count = 2 } ifnull { return bad_tile{ file = rec.name, what = "cell" } }
+            let heights = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, &heap, count = N * N }
+            let materials = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = N * N }
+            tiles[n] = Tile{
+                level, nx = @as(i32, data::unpack_int{ v = node[0] } ifnull 0), ny = @as(i32, data::unpack_int{ v = node[1] } ifnull 0),
+                cx = @as(i32, data::unpack_int{ v = cell[0] } ifnull 0), cy = @as(i32, data::unpack_int{ v = cell[1] } ifnull 0), heights, materials,
+            }
+            // heights, materials (read), blend (level 0) and far (checked).
+            let kinds: [4][]u8 = ["heights", "materials", "blend", "far"]
+            let vks: [4]u32 = [70, 9, 16, 43]
+            let texels: [4]usize = [2, 1, 2, 4]
+            for kind at k in kinds {
+                if k == 2 and level != 0 { continue }
+                let name = data::get_string{ rec, field = kind } iferr { w.bad_files = w.bad_files + 1; continue }
+                utf8::clear{ b = &path }
+                try @fmt(&path, "{}/{}", dir, name)
+                try @fmt(&path, "")
+                let mut size_field = utf8::builder{ realloc = heap::alloc, &heap }
+                defer utf8::free{ b = &size_field }
+                try @fmt(&size_field, "{}_bytes", kind)
+                let expect = try data::get_int{ rec, field = utf8::view{ b = size_field }.bytes }
+                let into = if k == 0 { raw[..N * N * 2] } else if k == 1 { materials } else { raw[..0] }
+                let ok = try read_tile_file{ &fs, &heap, path = utf8::view{ b = path }.bytes, vk = vks[k], texel = texels[k], expect_bytes = expect, into }
+                if not ok { w.bad_files = w.bad_files + 1; continue }
+                w.files = w.files + 1
+                w.bytes = w.bytes + @as(usize, expect)
+                if k == 0 {
+                    for t in 0..N * N { heights[t] = @as(u16, raw[t * 2]) | (@as(u16, raw[t * 2 + 1]) << 8) }
+                }
+            }
+            if level == 0 {
+                let gi0 = @as(usize, tiles[n].cx + 8) * 256
+                let gj0 = @as(usize, tiles[n].cy + 8) * 256
+                for j in 0..N {
+                    for i in 0..N {
+                        grid[(gj0 + j) * SIDE + gi0 + i] = heights[j * N + i]
+                        mats[(gj0 + j) * SIDE + gi0 + i] = materials[j * N + i]
+                    }
+                }
+            }
+            n = n + 1
+        }
+        return w
+    }
+
+    // ---- cells
+
+    // Level by level, how many nodes; the level-0 nodes must be the 256 cells, each once.
+    fn check_cells { tiles: []Tile } -> bool {
+        let want: [5]usize = [256, 64, 16, 4, 1]
+        let mut got: [5]usize = [0; 5]
+        let mut seen: [256]bool = [false; 256]
+        for t in tiles {
+            if t.level > 4 { return false }
+            got[t.level] = got[t.level] + 1
+            if t.level == 0 {
+                if t.cx < -8 or t.cx > 7 or t.cy < -8 or t.cy > 7 { return false }
+                let k = (t.cy + 8) * 16 + (t.cx + 8)
+                if seen[k] { return false }
+                seen[k] = true
+            }
+        }
+        return got == want
+    }
+
+    // ---- seams
+
+    fn find_tile { tiles: []Tile, level: u32, nx: i32, ny: i32 } -> ?usize {
+        for t at k in tiles {
+            if t.level == level and t.nx == nx and t.ny == ny { return k }
+        }
+        return null
+    }
+
+    // How many samples of shared edges differ between neighbouring tiles of a level.
+    fn count_seam_mismatches { tiles: []Tile } -> usize {
+        let mut bad: usize = 0
+        for t in tiles {
+            if find_tile{ tiles, level = t.level, nx = t.nx + 1, ny = t.ny } is some{ value = e } {
+                let o = tiles[e]
+                for j in 0..N {
+                    if t.heights[j * N + N - 1] != o.heights[j * N] or t.materials[j * N + N - 1] != o.materials[j * N] { bad = bad + 1 }
+                }
+            }
+            if find_tile{ tiles, level = t.level, nx = t.nx, ny = t.ny + 1 } is some{ value = e } {
+                let o = tiles[e]
+                for i in 0..N {
+                    if t.heights[(N - 1) * N + i] != o.heights[i] or t.materials[(N - 1) * N + i] != o.materials[i] { bad = bad + 1 }
+                }
+            }
+        }
+        return bad
+    }
+
+    // ---- subsample
+
+    fn count_subsample_mismatches { tiles: []Tile, grid: []u16, mats: []u8 } -> usize {
+        let mut bad: usize = 0
+        for t in tiles {
+            let stride = @as(usize, 1) << t.level
+            let gi0 = @as(usize, t.cx + 8) * 256
+            let gj0 = @as(usize, t.cy + 8) * 256
+            for j in 0..N {
+                for i in 0..N {
+                    let g = (gj0 + j * stride) * SIDE + gi0 + i * stride
+                    if t.heights[j * N + i] != grid[g] or t.materials[j * N + i] != mats[g] { bad = bad + 1 }
+                }
+            }
+        }
+        return bad
+    }
+
+    // ---- the valley
+
+    struct ValleyMeasure { compared: usize, corridor: usize, worst: f32, worst_x: f32 = 0.0, worst_y: f32 = 0.0, over: usize }
+
+    // `committed`: the four cells' committed heights (PNG rows north first) as decoded gray16,
+    // in the order (-1, -1), (0, -1), (-1, 0), (0, 0). `bump`: added to the world's height at
+    // world (bump_x, bump_y) (the control).
+    fn measure_valley { w: World, committed: []png::Decoded, lines: [][]mut valley::V2, bump: f32, bump_x: f32, bump_y: f32 } -> ValleyMeasure {
+        let mut m = ValleyMeasure{ compared = 0, corridor = 0, worst = 0.0, over = 0, .. }
+        for img at c in committed {
+            let cx = @as(i32, c % 2) - 1
+            let cy = @as(i32, c / 2) - 1
+            for j in 0..N {
+                for i in 0..N {
+                    let x = @as(f32, cx) * 128.0 + @as(f32, i) * 0.5
+                    let y = @as(f32, cy) * 128.0 + @as(f32, j) * 0.5
+                    if valley::measure_rim_depth{ seed = RIM_SEED, x, y } < RIM_FOOT { continue }
+                    if measure_line_distance{ lines, x, y } <= ROAD_CORRIDOR { m.corridor = m.corridor + 1; continue }
+                    let old = 80.0 * @as(f32, png::read_gray16{ image = img, x = @as(u32, i), y = @as(u32, N - 1 - j) }) / 65535.0
+                    let gi = @as(usize, cx + 8) * 256 + i
+                    let gj = @as(usize, cy + 8) * 256 + j
+                    let mut z = decode{ w, v = w.grid[gj * SIDE + gi] }
+                    if math::abs{ x = x - bump_x } < 0.25 and math::abs{ x = y - bump_y } < 0.25 { z = z + bump }
+                    let e = math::abs{ x = z - old }
+                    if e > m.worst { m.worst = e; m.worst_x = x; m.worst_y = y }
+                    if e > VALLEY_TOLERANCE { m.over = m.over + 1 }
+                    m.compared = m.compared + 1
+                }
+            }
+        }
+        return m
+    }
+
+    // Meters from (x, y) to the nearest point of any line.
+    fn measure_line_distance { lines: [][]mut valley::V2, x: f32, y: f32 } -> f32 {
+        let mut best: f32 = 1e9
+        for line in lines {
+            for k in 0..line.len - 1 {
+                let a = line[k]
+                let b = line[k + 1]
+                // Cheap reject: both ends far away.
+                let ax = a.x - x
+                let ay = a.y - y
+                if ax * ax + ay * ay > (best + 2.0) * (best + 2.0) and math::abs{ x = ax } > best + 2.0 { continue }
+                let ex = b.x - a.x
+                let ey = b.y - a.y
+                let len2 = @max(ex * ex + ey * ey, 0.000001)
+                let t = @clamp(((x - a.x) * ex + (y - a.y) * ey) / len2, 0.0, 1.0)
+                let qx = x - a.x - ex * t
+                let qy = y - a.y - ey * t
+                best = @min(best, libm::sqrtf{ x = qx * qx + qy * qy })
+            }
+        }
+        return best
+    }
+
+    // ---- pads
+
+    // The largest spread (max - min) of the stored heights over any site's pad; `bump` added at
+    // the first site's centre (the control).
+    fn measure_pads { w: World, sites: []roads::Site, bump: f32 } -> f32 {
+        let mut worst: f32 = 0.0
+        for s at n in sites {
+            let mut lo: f32 = 1e9
+            let mut hi: f32 = -1e9
+            let r = s.radius - 0.5
+            let i0 = @as(usize, (s.x - r + 1024.0) * 2.0)
+            let i1 = @as(usize, (s.x + r + 1024.0) * 2.0) + 1
+            let j0 = @as(usize, (s.y - r + 1024.0) * 2.0)
+            let j1 = @as(usize, (s.y + r + 1024.0) * 2.0) + 1
+            for j in j0..j1 + 1 {
+                for i in i0..i1 + 1 {
+                    let x = @as(f32, i) * 0.5 - 1024.0
+                    let y = @as(f32, j) * 0.5 - 1024.0
+                    let dx = x - s.x
+                    let dy = y - s.y
+                    if dx * dx + dy * dy > r * r { continue }
+                    let mut z = decode{ w, v = w.grid[j * SIDE + i] }
+                    if n == 0 and dx * dx + dy * dy < 0.3 { z = z + bump }
+                    lo = @min(lo, z)
+                    hi = @max(hi, z)
+                }
+            }
+            worst = @max(worst, hi - lo)
+        }
+        return worst
+    }
+
+    // ---- roads
+
+    struct RoadMeasure { steepest: f32, across: f32, gap: f32, ends_off: usize, length: f32 }
+
+    // The road's centreline on the stored terrain: the grade over each 2 m (points k and k + 2),
+    // across (the ground half a width either side), the largest gap between points, and whether
+    // its ends lie on its sites' pads. `lift` added to the height at point `lift_at` (control).
+    fn measure_road { w: World, line: []valley::V2, half_width: f32, from: roads::Site, to: roads::Site, lift: f32, lift_at: usize } -> RoadMeasure {
+        let mut m = RoadMeasure{ steepest = 0.0, across = 0.0, gap = 0.0, ends_off = 0, length = 0.0 }
+        let n = line.len
+        for k in 0..n {
+            if k > 0 {
+                let run = land::measure_run{ line, k }
+                m.gap = @max(m.gap, run)
+                m.length = m.length + run
+            }
+            if k + 2 < n {
+                let mut z0 = sample_at{ w, grid = w.grid, x = line[k].x, y = line[k].y }
+                let mut z2 = sample_at{ w, grid = w.grid, x = line[k + 2].x, y = line[k + 2].y }
+                if k == lift_at { z0 = z0 + lift }
+                if k + 2 == lift_at { z2 = z2 + lift }
+                let run = land::measure_run{ line, k = k + 1 } + land::measure_run{ line, k = k + 2 }
+                m.steepest = @max(m.steepest, math::abs{ x = z2 - z0 } / run)
+            }
+            if k > 0 and k + 1 < n {
+                let dx = line[k + 1].x - line[k - 1].x
+                let dy = line[k + 1].y - line[k - 1].y
+                let len = libm::sqrtf{ x = dx * dx + dy * dy }
+                let px = -dy / len * half_width
+                let py = dx / len * half_width
+                let zl = sample_at{ w, grid = w.grid, x = line[k].x + px, y = line[k].y + py }
+                let zr = sample_at{ w, grid = w.grid, x = line[k].x - px, y = line[k].y - py }
+                m.across = @max(m.across, math::abs{ x = zl - zr } / (2.0 * half_width))
+            }
+        }
+        let fx = line[0].x - from.x
+        let fy = line[0].y - from.y
+        if fx * fx + fy * fy > from.radius * from.radius { m.ends_off = m.ends_off + 1 }
+        let tx = line[n - 1].x - to.x
+        let ty = line[n - 1].y - to.y
+        if tx * tx + ty * ty > to.radius * to.radius { m.ends_off = m.ends_off + 1 }
+        return m
+    }
+
+    // Whether the roads join site `a` to site `b` (a walk over the graph), and the most roads at
+    // any one site.
+    fn is_connected { plan: roads::Plan, a: usize, b: usize } -> bool {
+        let mut reached: [64]bool = [false; 64]
+        if plan.sites.len > 64 { return false }
+        reached[a] = true
+        for _ in 0..plan.sites.len {
+            for r in plan.roads {
+                if reached[r.from] or reached[r.to] { reached[r.from] = true; reached[r.to] = true }
+            }
+        }
+        return reached[b]
+    }
+
+    fn count_most_roads { plan: roads::Plan } -> usize {
+        let mut most: usize = 0
+        for s at k in plan.sites {
+            let mut n: usize = 0
+            for r in plan.roads { if r.from == k or r.to == k { n = n + 1 } }
+            most = @max(most, n)
+        }
+        return most
+    }
+
+    // ---- scatter
+
+    fn read_list { rec: data::Record, field: []u8 } -> ![]data::Value {
+        if not data::has_field{ rec, field } { return slice::empty(data::Value){} }
+        return try data::get_list{ rec, field }
+    }
+
+    // A scatter record as a rule (engine/slice/terrain/load.ctx's reading, its lists in `recs`).
+    fn read_rule { recs: *mut arena::Arena, rec: data::Record } -> !world::ScatterRule {
+        let cell = data::unpack_tuple{ v = try data::get_value{ rec, field = "cell" }, count = 2 } ifnull { return bad_tile{ file = rec.name, what = "cell" } }
+        let exclude = try read_list{ rec, field = "exclude" }
+        let avoid = try read_list{ rec, field = "avoid" }
+        let dens = try read_list{ rec, field = "densities" }
+        let discs = try alloc::make(world::ExclusionDisc, arena::Arena){ realloc = arena::alloc, heap = recs, count = exclude.len }
+        let margins = try alloc::make(world::MaterialMargin, arena::Arena){ realloc = arena::alloc, heap = recs, count = avoid.len }
+        let densities = try alloc::make(world::MaterialDensity, arena::Arena){ realloc = arena::alloc, heap = recs, count = dens.len }
+        for v at i in exclude {
+            let b = data::unpack_block{ owner = rec, field = "exclude", v } ifnull { return bad_tile{ file = rec.name, what = "exclude" } }
+            discs[i] = world::ExclusionDisc{ center = try data::get_pos{ rec = b, field = "center" }, radius = try data::get_f32{ rec = b, field = "radius" } }
+        }
+        for v at i in avoid {
+            let b = data::unpack_block{ owner = rec, field = "avoid", v } ifnull { return bad_tile{ file = rec.name, what = "avoid" } }
+            margins[i] = world::MaterialMargin{ material = @as(u8, try data::get_int{ rec = b, field = "material" }), margin = try data::get_f32{ rec = b, field = "margin" } }
+        }
+        for v at i in dens {
+            let b = data::unpack_block{ owner = rec, field = "densities", v } ifnull { return bad_tile{ file = rec.name, what = "densities" } }
+            densities[i] = world::MaterialDensity{ material = @as(u8, try data::get_int{ rec = b, field = "material" }), density = try data::get_f32{ rec = b, field = "density" } }
+        }
+        return world::ScatterRule{
+            cx = @as(i32, data::unpack_int{ v = cell[0] } ifnull 0), cy = @as(i32, data::unpack_int{ v = cell[1] } ifnull 0),
+            count = @as(u32, try data::get_i32{ rec, field = "count" }), seed = @as(u64, try data::get_int{ rec, field = "seed" }),
+            min_slope = try data::get_f32_or{ rec, field = "min_slope", default = 0.0 },
+            max_slope = try data::get_f32_or{ rec, field = "max_slope", default = 90.0 },
+            min_z = try data::get_f32_or{ rec, field = "min_z", default = -100000.0 },
+            max_z = try data::get_f32_or{ rec, field = "max_z", default = 100000.0 },
+            min_scale = try data::get_f32_or{ rec, field = "min_scale", default = 1.0 },
+            max_scale = try data::get_f32_or{ rec, field = "max_scale", default = 1.0 },
+            spacing = try data::get_f32_or{ rec, field = "spacing", default = 0.0 },
+            density_low = try data::get_f32_or{ rec, field = "density_low", default = 1.0 },
+            density_z0 = try data::get_f32_or{ rec, field = "density_z0", default = 0.0 },
+            density_z1 = try data::get_f32_or{ rec, field = "density_z1", default = 0.0 },
+            densities, other_density = try data::get_f32_or{ rec, field = "other_density", default = 1.0 },
+            discs, avoid = margins,
+            attempts = @as(u32, try data::get_i32_or{ rec, field = "attempts", default = 64 }),
+        }
+    }
+
+    struct ScatterMeasure { instances: usize, off: usize, least: usize, most: usize, forest_least: usize, forest_cells: usize, nearest_road: f32, nearest_pad: f32 }
+
+    // Whether an instance at (x, y) sits on a road or a pad (2 m clear of each).
+    fn measure_clearance { lines: [][]mut valley::V2, plan: roads::Plan, x: f32, y: f32 } -> [2]f32 {
+        let road = measure_line_distance{ lines, x, y } - plan.roads[0].width * 0.5
+        let pad = land::measure_pad_distance{ sites = plan.sites, x, y }
+        return [road, pad]
+    }
+
+    // ---- the ring
+
+    // A flood fill from sample `start`: a step to a 4-neighbour is walkable when the height
+    // changes by at most 0.5 m x tan 52 degrees. Returns how many samples in the outer 8 m it
+    // reaches, and whether it reaches `goal`; `reached` counts all.
+    struct Flood { edge: usize, goal: bool, reached: usize }
+
+    fn flood { w: World, grid: []u16, start: usize, goal: usize, seen: []mut bool, queue: []mut u32 } -> Flood {
+        let step = @as(f32, 0.5 * 1.2799)
+        slice::fill(bool){ s = seen, v = false }
+        let mut head: usize = 0
+        let mut tail: usize = 0
+        seen[start] = true
+        queue[tail] = @as(u32, start)
+        tail = tail + 1
+        let mut f = Flood{ edge = 0, goal = false, reached = 0 }
+        let margin: usize = 16
+        while head < tail {
+            let k = @as(usize, queue[head])
+            head = head + 1
+            f.reached = f.reached + 1
+            let i = k % SIDE
+            let j = k / SIDE
+            if i < margin or j < margin or i >= SIDE - margin or j >= SIDE - margin { f.edge = f.edge + 1 }
+            if k == goal { f.goal = true }
+            let z = decode{ w, v = grid[k] }
+            let mut next: [4]usize = [k, k, k, k]
+            if i > 0 { next[0] = k - 1 }
+            if i + 1 < SIDE { next[1] = k + 1 }
+            if j > 0 { next[2] = k - SIDE }
+            if j + 1 < SIDE { next[3] = k + SIDE }
+            for o in next {
+                if o == k or seen[o] { continue }
+                if math::abs{ x = decode{ w, v = grid[o] } - z } <= step {
+                    seen[o] = true
+                    queue[tail] = @as(u32, o)
+                    tail = tail + 1
+                }
+            }
+        }
+        return f
+    }
+
+    fn index_of { x: f32, y: f32 } -> usize {
+        let i = @as(usize, (x + 1024.0) * 2.0 + 0.5)
+        let j = @as(usize, (y + 1024.0) * 2.0 + 0.5)
+        return j * SIDE + i
+    }
+
+    // ---- the peak
+
+    struct Sight { clear: bool, summit_x: f32, summit_y: f32, summit_z: f32, distance: f32, angle: f32, rim_angle: f32 }
+
+    // The highest sample within 450 m of (px, py), and whether the line from an eye 1.7 m over
+    // (ex, ey) to it clears the ground (sampled every meter, the last 10 m left out); `wall`:
+    // meters added to the ground at the line's middle (the control). `rim_angle`: the steepest
+    // angle up to the ground along the way, in degrees.
+    fn measure_sight { w: World, ex: f32, ey: f32, px: f32, py: f32, wall: f32 } -> Sight {
+        let mut best: u16 = 0
+        let mut bi: usize = 0
+        let mut bj: usize = 0
+        let i0 = @as(usize, (px - 450.0 + 1024.0) * 2.0)
+        let i1 = @as(usize, (px + 450.0 + 1024.0) * 2.0)
+        let j0 = @as(usize, (py - 450.0 + 1024.0) * 2.0)
+        let j1 = @as(usize, @min((py + 450.0 + 1024.0) * 2.0, @as(f32, SIDE - 1)))
+        for j in j0..j1 + 1 {
+            for i in i0..i1 + 1 {
+                if w.grid[j * SIDE + i] > best { best = w.grid[j * SIDE + i]; bi = i; bj = j }
+            }
+        }
+        let sx = @as(f32, bi) * 0.5 - 1024.0
+        let sy = @as(f32, bj) * 0.5 - 1024.0
+        let sz = decode{ w, v = best }
+        let ez = sample_at{ w, grid = w.grid, x = ex, y = ey } + 1.7
+        let dx = sx - ex
+        let dy = sy - ey
+        let d = libm::sqrtf{ x = dx * dx + dy * dy }
+        let steps = @as(usize, d)
+        let mut clear = true
+        let mut rim: f32 = -90.0
+        for k in 1..steps - 10 {
+            let t = @as(f32, k) / d
+            let mut g = sample_at{ w, grid = w.grid, x = ex + dx * t, y = ey + dy * t }
+            if k == steps / 2 { g = g + wall }
+            if g >= ez + (sz - ez) * t { clear = false }
+            rim = @max(rim, libm::atanf{ x = (g - ez) / (d * t) } * 57.29578)
+        }
+        return Sight{ clear, summit_x = sx, summit_y = sy, summit_z = sz, distance = d, angle = libm::atanf{ x = (sz - ez) / d } * 57.29578, rim_angle = rim }
+    }
+
+    // ---- all of them
+
+    fn run_checks { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, dir: []u8, roads_file: []u8, valley_dir: []u8 } -> !i32 {
+        let t0 = clock::read_monotonic{ &clock }
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 1 << 30 }
+        defer data::release_arena{ &mem, a = &recs }
+        let w = try load_world{ &fs, heap = &h, recs = &recs, dir }
+        let mut all = true
+        let mut line = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &line }
+
+        // cells
+        {
+            let ok = check_cells{ tiles = w.tiles } and w.bad_files == 0
+            let mut fewer = try alloc::make(Tile, heap::Heap){ realloc = heap::alloc, heap = &h, count = w.tiles.len - 1 }
+            defer _ = alloc::resize(Tile, heap::Heap){ realloc = heap::alloc, heap = &h, mem = fewer, count = 0 }
+            slice::copy(Tile){ dst = fewer[..5], src = w.tiles[..5] }
+            slice::copy(Tile){ dst = fewer[5..], src = w.tiles[6..] }
+            utf8::clear{ b = &line }
+            try @fmt(&line, "{} nodes, {} files, {} bytes, {} files bad", w.tiles.len, w.files, w.bytes, w.bad_files)
+            all = report{ &io, name = "world_terrain cells", ok, control_failed = not check_cells{ tiles = fewer }, numbers = utf8::view{ b = line }.bytes } and all
+        }
+        // seams
+        {
+            let bad = count_seam_mismatches{ tiles = w.tiles }
+            // The control: cell (0, 0)'s east column moved up a row.
+            let k = find_tile{ tiles = w.tiles, level = 0, nx = 8, ny = 8 } ifnull 0
+            let saved = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = N * N }
+            defer _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, heap = &h, mem = saved, count = 0 }
+            slice::copy(u16){ dst = saved, src = w.tiles[k].heights }
+            for j in 1..N { w.tiles[k].heights[j * N + N - 1] = saved[(j - 1) * N + N - 1] }
+            let control = count_seam_mismatches{ tiles = w.tiles }
+            slice::copy(u16){ dst = w.tiles[k].heights, src = saved }
+            utf8::clear{ b = &line }
+            try @fmt(&line, "{} edge samples differ at 5 levels; an edge shifted a row: {}", bad, control)
+            all = report{ &io, name = "world_terrain seams", ok = bad == 0, control_failed = control > 0, numbers = utf8::view{ b = line }.bytes } and all
+        }
+        // subsample
+        {
+            let bad = count_subsample_mismatches{ tiles = w.tiles, grid = w.grid, mats = w.mats }
+            let top = w.tiles.len - 1
+            w.tiles[top].heights[128 * N + 128] = w.tiles[top].heights[128 * N + 128] +% 1
+            let control = count_subsample_mismatches{ tiles = w.tiles, grid = w.grid, mats = w.mats }
+            w.tiles[top].heights[128 * N + 128] = w.tiles[top].heights[128 * N + 128] -% 1
+            utf8::clear{ b = &line }
+            try @fmt(&line, "{} samples of levels 1..4 differ from level 0's; one off by 1: {}", bad, control)
+            all = report{ &io, name = "world_terrain subsample", ok = bad == 0, control_failed = control > 0, numbers = utf8::view{ b = line }.bytes } and all
+        }
+
+        let text = try fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path = roads_file }
+        let plan = try roads::read_plan{ heap = &recs, file = roads_file, text }
+        let lines = try alloc::make([]mut valley::V2, arena::Arena){ realloc = arena::alloc, heap = &recs, count = plan.roads.len }
+        for r at n in plan.roads {
+            let most = land::count_trace{ points = r.points }
+            let curve = try alloc::make(valley::V2, arena::Arena){ realloc = arena::alloc, heap = &recs, count = most }
+            let out = try alloc::make(valley::V2, arena::Arena){ realloc = arena::alloc, heap = &recs, count = most * 2 }
+            lines[n] = out[..land::trace_road{ points = r.points, curve, out }]
+        }
+        let line_views: [][]mut valley::V2 = lines
+
+        // valley
+        {
+            let mut committed: [4]png::Decoded
+            let names: [4][]u8 = ["cell_-1_-1", "cell_0_-1", "cell_-1_0", "cell_0_0"]
+            for name at c in names {
+                utf8::clear{ b = &line }
+                try @fmt(&line, "{}/{}.heights.png", valley_dir, name)
+                let bytes = try fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path = utf8::view{ b = line }.bytes }
+                committed[c] = try png::decode(arena::Arena){ realloc = arena::alloc, heap = &recs, bytes }
+            }
+            let m = measure_valley{ w, committed = committed[..], lines = line_views, bump = 0.0, bump_x = 0.0, bump_y = 0.0 }
+            // The control: 2 cm on the valley floor at cell (0, 0) local (20, 70).
+            let c = measure_valley{ w, committed = committed[..], lines = line_views, bump = 0.02, bump_x = 20.0, bump_y = 70.0 }
+            utf8::clear{ b = &line }
+            try @fmt(&line, "{} samples inside the rim's foot, worst {:.4} m at ({:.1}, {:.1}) (limit {}), {} over; {} left out within {} m of a road; a 2 cm bump: worst {:.4}, {} over",
+                m.compared, m.worst, m.worst_x, m.worst_y, VALLEY_TOLERANCE, m.over, m.corridor, ROAD_CORRIDOR, c.worst, c.over)
+            all = report{ &io, name = "world_terrain valley", ok = m.over == 0 and m.compared > 100000, control_failed = c.over > 0, numbers = utf8::view{ b = line }.bytes } and all
+        }
+        // pads
+        {
+            let mut sites = plan.sites
+            for &s in sites { s.z = 0.0 }
+            let worst = measure_pads{ w, sites, bump = 0.0 }
+            let control = measure_pads{ w, sites, bump = 0.05 }
+            utf8::clear{ b = &line }
+            try @fmt(&line, "{} pads, largest spread {:.4} m (limit {}); a 5 cm bump: {:.4}", sites.len, worst, PAD_TOLERANCE, control)
+            all = report{ &io, name = "world_terrain pads", ok = worst <= PAD_TOLERANCE, control_failed = control > PAD_TOLERANCE, numbers = utf8::view{ b = line }.bytes } and all
+        }
+        // roads
+        {
+            let mut ok = true
+            let mut steepest: f32 = 0.0
+            let mut across: f32 = 0.0
+            let mut gap: f32 = 0.0
+            let mut ends_off: usize = 0
+            let mut total: f32 = 0.0
+            let mut control_steepest: f32 = 0.0
+            for r at n in plan.roads {
+                let m = measure_road{ w, line = lines[n], half_width = r.width * 0.5, from = plan.sites[r.from], to = plan.sites[r.to], lift = 0.0, lift_at = 0 }
+                steepest = @max(steepest, m.steepest)
+                across = @max(across, m.across)
+                gap = @max(gap, m.gap)
+                ends_off = ends_off + m.ends_off
+                total = total + m.length
+                _ = @fmt(&io, "  road {}: {:.0} m, grade over 2 m at most {:.3} ({:.1} degrees), across at most {:.3}\n", r.name, m.length, m.steepest, libm::atanf{ x = m.steepest } * 57.29578, m.across)
+                let c = measure_road{ w, line = lines[n], half_width = r.width * 0.5, from = plan.sites[r.from], to = plan.sites[r.to], lift = 5.0, lift_at = lines[n].len / 2 }
+                control_steepest = @max(control_steepest, c.steepest)
+            }
+            let outpost = roads::find_site{ sites = plan.sites, id = 0x8000 } ifnull 0
+            let redbrook = roads::find_site{ sites = plan.sites, id = 0x8001 } ifnull 0
+            let dx = plan.sites[redbrook].x - plan.sites[outpost].x
+            let dy = plan.sites[redbrook].y - plan.sites[outpost].y
+            let distance = libm::sqrtf{ x = dx * dx + dy * dy }
+            let connected = is_connected{ plan, a = outpost, b = redbrook }
+            let choice = count_most_roads{ plan }
+            ok = steepest <= GRADE_LIMIT and across <= CROSS_LIMIT and gap <= 1.001 and ends_off == 0 and distance >= 1000.0 and connected and choice >= 3
+            utf8::clear{ b = &line }
+            try @fmt(&line, "{} roads, {:.0} m; grade at most {:.3} (limit {}), across {:.3} (limit {}); points at most {:.3} m apart; {} ends off their pads; Redbrook {:.0} m from the outpost; connected {}; {} roads at the busiest site; a point 5 m up: grade {:.3}",
+                plan.roads.len, total, steepest, GRADE_LIMIT, across, CROSS_LIMIT, gap, ends_off, distance, connected, choice, control_steepest)
+            all = report{ &io, name = "world_terrain roads", ok, control_failed = control_steepest > GRADE_LIMIT, numbers = utf8::view{ b = line }.bytes } and all
+        }
+        // scatter
+        {
+            let t_scatter = clock::read_monotonic{ &clock }
+            let mut set = data::new_record_set{ heap = &recs }
+            utf8::clear{ b = &line }
+            try @fmt(&line, "{}/scatter_defs.rec", valley_dir)
+            let defs = try fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path = utf8::view{ b = line }.bytes }
+            try data::add_text{ &set, file = "scatter_defs.rec", text = defs }
+            for cy in -8..8 {
+                for cx in -8..8 {
+                    utf8::clear{ b = &line }
+                    try @fmt(&line, "{}/cell_{}_{}.scatter.rec", dir, cx, cy)
+                    let path = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &recs, count = utf8::view{ b = line }.bytes.len }
+                    slice::copy(u8){ dst = path, src = utf8::view{ b = line }.bytes }
+                    let rules_text = try fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path }
+                    try data::add_text{ &set, file = path, text = rules_text }
+                }
+            }
+            try data::resolve_names{ &set }
+            let fields = try alloc::make(world::Heightfield, heap::Heap){ realloc = heap::alloc, heap = &h, count = 9 }
+            defer _ = alloc::resize(world::Heightfield, heap::Heap){ realloc = heap::alloc, heap = &h, mem = fields, count = 0 }
+            let out = try alloc::make(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, heap = &h, count = 4096 }
+            defer _ = alloc::resize(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, heap = &h, mem = out, count = 0 }
+            let mut m = ScatterMeasure{ instances = 0, off = 0, least = 1000000, most = 0, forest_least = 1000000, forest_cells = 0, nearest_road = 1e9, nearest_pad = 1e9 }
+            let mut at: usize = 0
+            let mut cell_count: usize = 0
+            let mut cell_cx: i32 = 999
+            let mut cell_cy: i32 = 999
+            let mut terrain = world::Terrain{ fields = fields[..0] }
+            let mut placed: usize = 0
+            while true {
+                let rec = data::next_of_kind{ set, kind = "scatter", &at } ifnull { break }
+                let rule = try read_rule{ recs = &recs, rec }
+                if rule.cx != cell_cx or rule.cy != cell_cy {
+                    if cell_cx != 999 { tally_cell{ &m, w, cx = cell_cx, cy = cell_cy, count = cell_count } }
+                    cell_cx = rule.cx
+                    cell_cy = rule.cy
+                    cell_count = 0
+                    placed = 0
+                    // The cell and its neighbours: what expand_scatter reads near the cell's edges.
+                    let mut nf: usize = 0
+                    for dy in -1..2 {
+                        for dx in -1..2 {
+                            let k = find_tile{ tiles = w.tiles, level = 0, nx = rule.cx + dx + 8, ny = rule.cy + dy + 8 } ifnull { continue }
+                            fields[nf] = world::Heightfield{ cx = rule.cx + dx, cy = rule.cy + dy, min_z = w.min_z, max_z = w.max_z, heights = w.tiles[k].heights, materials = w.tiles[k].materials }
+                            nf = nf + 1
+                        }
+                    }
+                    terrain = world::Terrain{ fields = fields[..nf] }
+                }
+                let got = world::expand_scatter{ rule, terrain, placed = out[..placed], out = out[placed..] }
+                for inst in got {
+                    let x = @as(f32, inst.pos.cx) * 128.0 + inst.pos.x
+                    let y = @as(f32, inst.pos.cy) * 128.0 + inst.pos.y
+                    let c = measure_clearance{ lines = line_views, plan, x, y }
+                    m.nearest_road = @min(m.nearest_road, c[0])
+                    m.nearest_pad = @min(m.nearest_pad, c[1])
+                    if c[0] < 2.0 or c[1] < 2.0 { m.off = m.off + 1 }
+                }
+                placed = placed + got.len
+                cell_count = cell_count + got.len
+                m.instances = m.instances + got.len
+            }
+            if cell_cx != 999 { tally_cell{ &m, w, cx = cell_cx, cy = cell_cy, count = cell_count } }
+            // The control: an instance on the first road's middle point.
+            let mid = lines[0][lines[0].len / 2]
+            let c = measure_clearance{ lines = line_views, plan, x = mid.x, y = mid.y }
+            let control_off = c[0] < 2.0 or c[1] < 2.0
+            utf8::clear{ b = &line }
+            try @fmt(&line, "{} instances in 256 cells ({} to {} a cell; {} cells mostly forest, at least {} each); {} on a road or pad; nearest {:.1} m past a road's edge, {:.1} m past a pad's; {:.0} ms",
+                m.instances, m.least, m.most, m.forest_cells, m.forest_least, m.off, m.nearest_road, m.nearest_pad, read_ms{ &clock, since = t_scatter })
+            all = report{ &io, name = "world_terrain scatter", ok = m.off == 0 and m.instances > 0, control_failed = control_off, numbers = utf8::view{ b = line }.bytes } and all
+        }
+        // the ring
+        {
+            let seen = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = SIDE * SIDE }
+            defer _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap = &h, mem = seen, count = 0 }
+            let queue = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count = SIDE * SIDE }
+            defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = queue, count = 0 }
+            let outpost = roads::find_site{ sites = plan.sites, id = 0x8000 } ifnull 0
+            let redbrook = roads::find_site{ sites = plan.sites, id = 0x8001 } ifnull 0
+            let rb = plan.sites[redbrook]
+            let op = plan.sites[outpost]
+            let start = index_of{ x = rb.x, y = rb.y }
+            let goal = index_of{ x = op.x, y = op.y }
+            let real = flood{ w, grid = w.grid, start, goal, seen, queue }
+            // The control: a ramp 4 m wide from Redbrook east to the world's edge, rising evenly
+            // to the edge's height there (under 52 degrees: walkable).
+            let ramp = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = SIDE * SIDE }
+            defer _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, heap = &h, mem = ramp, count = 0 }
+            slice::copy(u16){ dst = ramp, src = w.grid }
+            let j_mid = start / SIDE
+            let i_start = start % SIDE
+            let z0 = decode{ w, v = w.grid[start] }
+            let z1 = decode{ w, v = w.grid[j_mid * SIDE + SIDE - 1] }
+            for j in j_mid - 4..j_mid + 5 {
+                for i in i_start..SIDE {
+                    let t = @as(f32, i - i_start) / @as(f32, SIDE - 1 - i_start)
+                    ramp[j * SIDE + i] = world::encode_height{ z = z0 + (z1 - z0) * t, min_z = w.min_z, max_z = w.max_z }
+                }
+            }
+            let ramp_grade = (z1 - z0) / (@as(f32, SIDE - 1 - i_start) * 0.5)
+            let control = flood{ w, grid = ramp, start, goal, seen, queue }
+            utf8::clear{ b = &line }
+            try @fmt(&line, "from Redbrook a walker reaches {:.1} % of the world, {} samples in the outer 8 m, the outpost {}; a ramp to the edge ({:.1} degrees): {} samples in the outer 8 m",
+                @as(f32, real.reached) * 100.0 / @as(f32, SIDE * SIDE), real.edge, if real.goal { "yes" } else { "no" }, libm::atanf{ x = ramp_grade } * 57.29578, control.edge)
+            all = report{ &io, name = "world_terrain ring", ok = real.edge == 0 and real.goal, control_failed = control.edge > 0, numbers = utf8::view{ b = line }.bytes } and all
+        }
+        // the peak, seen from the outpost over the valley's rim
+        {
+            let outpost = roads::find_site{ sites = plan.sites, id = 0x8000 } ifnull 0
+            let op = plan.sites[outpost]
+            let real = measure_sight{ w, ex = op.x, ey = op.y, px = land::PEAK_X, py = land::PEAK_Y, wall = 0.0 }
+            let control = measure_sight{ w, ex = op.x, ey = op.y, px = land::PEAK_X, py = land::PEAK_Y, wall = 200.0 }
+            utf8::clear{ b = &line }
+            try @fmt(&line, "summit {:.1} m at ({:.0}, {:.0}), {:.0} m from the outpost, {:.1} degrees up, the ground on the way at most {:.1} degrees up: seen {}; a 200 m wall on the way: seen {}",
+                real.summit_z, real.summit_x, real.summit_y, real.distance, real.angle, real.rim_angle, real.clear, control.clear)
+            all = report{ &io, name = "world_terrain peak", ok = real.clear and real.summit_z > 250.0, control_failed = not control.clear, numbers = utf8::view{ b = line }.bytes } and all
+        }
+        _ = @fmt(&io, "world_terrain checks: {:.0} ms\n", read_ms{ &clock, since = t0 })
+        return if all { 0 } else { 1 }
+    }
+
+    fn tally_cell { mut m: ScatterMeasure, w: World, cx: i32, cy: i32, count: usize } {
+        m.least = @min(m.least, count)
+        m.most = @max(m.most, count)
+        let gi0 = @as(usize, cx + 8) * 256
+        let gj0 = @as(usize, cy + 8) * 256
+        let mut forest: usize = 0
+        for j in gj0..gj0 + 256 {
+            for i in gi0..gi0 + 256 {
+                if w.mats[j * SIDE + i] == world::MATERIAL_FOREST { forest = forest + 1 }
+            }
+        }
+        if forest * 2 > 65536 {
+            m.forest_cells = m.forest_cells + 1
+            m.forest_least = @min(m.forest_least, count)
+        }
+    }
+
+    fn read_ms { mut clock: Clock, since: u64 } -> f64 {
+        return @as(f64, clock::read_monotonic{ &clock } - since) / 1000000.0
+    }
+
+    // ---- two runs
+
+    // How many files of `a` are missing from `b` or differ; `flip`: the control, one byte of
+    // the first file changed before comparing.
+    fn compare_dirs { mut fs: Fs, mut heap: heap::Heap, a: []u8, b: []u8, flip: bool } -> !usize {
+        let names = try fs::list{ &fs, realloc = heap::alloc, &heap, path = a }
+        defer fs::list_free(heap::Heap){ &heap, realloc = heap::alloc, names }
+        fs::sort{ names }
+        let mut pa = utf8::builder{ realloc = heap::alloc, &heap }
+        defer utf8::free{ b = &pa }
+        let mut pb = utf8::builder{ realloc = heap::alloc, &heap }
+        defer utf8::free{ b = &pb }
+        let mut differ: usize = 0
+        for name at k in names {
+            utf8::clear{ b = &pa }
+            utf8::clear{ b = &pb }
+            try @fmt(&pa, "{}/{}", a, name)
+            try @fmt(&pb, "{}/{}", b, name)
+            let x = try fs::read_all{ &fs, realloc = heap::alloc, &heap, path = utf8::view{ b = pa }.bytes }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = x, count = 0 }
+            let y = fs::read_all{ &fs, realloc = heap::alloc, &heap, path = utf8::view{ b = pb }.bytes } iferr { differ = differ + 1; continue }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = y, count = 0 }
+            if flip and k == 0 and x.len > 0 { x[x.len / 2] = x[x.len / 2] ^ 1 }
+            let xs: []u8 = x
+            let ys: []u8 = y
+            if xs != ys { differ = differ + 1 }
+        }
+        return differ
+    }
+
+    fn run_compare { mut io: Io, mut fs: Fs, mut mem: Mem, a: []u8, b: []u8 } -> !i32 {
+        let mut h = heap::new{ &mem }
+        let names = try fs::list{ &fs, realloc = heap::alloc, heap = &h, path = a }
+        let files = names.len
+        fs::list_free(heap::Heap){ heap = &h, realloc = heap::alloc, names }
+        let differ = try compare_dirs{ &fs, heap = &h, a, b, flip = false }
+        let control = try compare_dirs{ &fs, heap = &h, a, b, flip = true }
+        let mut line = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &line }
+        try @fmt(&line, "{} files of two runs compared, {} differ; one byte flipped: {} differ", files, differ, control)
+        let ok = report{ &io, name = "world_terrain deterministic", ok = differ == 0 and files > 1000, control_failed = control > 0, numbers = utf8::view{ b = line }.bytes }
+        return if ok { 0 } else { 1 }
+    }
+}

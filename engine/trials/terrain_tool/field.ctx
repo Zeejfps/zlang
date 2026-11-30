@@ -84,12 +84,16 @@ namespace valley {
             for i in 0..SIDE {
                 let x = locate_x{ i }
                 let y = locate_x{ i = j }
-                let n = amplitude * sample_noise{ seed, x, y, wavelength }
-                    + amplitude * 0.36 * sample_noise{ seed = seed + 1, x, y, wavelength = wavelength * 0.4 }
-                    + amplitude * 0.07 * sample_noise{ seed = seed + 2, x, y, wavelength = wavelength * 0.1 }
-                f.heights[j * SIDE + i] = base + n
+                f.heights[j * SIDE + i] = base + measure_base_noise{ seed, x, y, amplitude, wavelength }
             }
         }
+    }
+
+    // add_base_noise's noise at any (x, y): terrain_tool --world continues the valley past its square.
+    fn measure_base_noise { seed: u64, x: f32, y: f32, amplitude: f32, wavelength: f32 } -> f32 {
+        return amplitude * sample_noise{ seed, x, y, wavelength }
+            + amplitude * 0.36 * sample_noise{ seed = seed + 1, x, y, wavelength = wavelength * 0.4 }
+            + amplitude * 0.07 * sample_noise{ seed = seed + 2, x, y, wavelength = wavelength * 0.1 }
     }
 
     // Meters from (x, y) inward to the edge of the world's square, its corners rounded with
@@ -122,16 +126,21 @@ namespace valley {
             for i in 0..SIDE {
                 let x = locate_x{ i }
                 let y = locate_x{ i = j }
-                let d = measure_rim_depth{ seed, x, y }
-                let low = smoothstep{ e0 = foot, e1 = face, x = d }
-                let h = (lower + 2.0 * sample_noise{ seed = seed + 5, x, y, wavelength = 60.0 }) * low
-                    + band * (1.0 + 0.25 * sample_noise{ seed = seed + 1, x, y, wavelength = 45.0 }) * smoothstep{ e0 = face, e1 = ledge, x = d }
-                    + upper * (1.0 + 0.4 * sample_noise{ seed = seed + 2, x, y, wavelength = 55.0 }) * smoothstep{ e0 = ledge, e1 = 0.0, x = d }
-                    + 2.0 * sample_noise{ seed = seed + 6, x, y, wavelength = 14.0 } * smoothstep{ e0 = ledge, e1 = 0.0, x = d }
-                    + 0.5 * sample_noise{ seed = seed + 3, x, y, wavelength = 6.0 } * low
-                f.heights[j * SIDE + i] = f.heights[j * SIDE + i] + h
+                f.heights[j * SIDE + i] = f.heights[j * SIDE + i] + measure_rim{ seed, x, y, foot, face, ledge, lower, band, upper }
             }
         }
+    }
+
+    // add_rim's height at any (x, y); past the square (rim depth below 0) the crest goes on level,
+    // its noise with it: terrain_tool --world continues the valley so.
+    fn measure_rim { seed: u64, x: f32, y: f32, foot: f32, face: f32, ledge: f32, lower: f32, band: f32, upper: f32 } -> f32 {
+        let d = measure_rim_depth{ seed, x, y }
+        let low = smoothstep{ e0 = foot, e1 = face, x = d }
+        return (lower + 2.0 * sample_noise{ seed = seed + 5, x, y, wavelength = 60.0 }) * low
+            + band * (1.0 + 0.25 * sample_noise{ seed = seed + 1, x, y, wavelength = 45.0 }) * smoothstep{ e0 = face, e1 = ledge, x = d }
+            + upper * (1.0 + 0.4 * sample_noise{ seed = seed + 2, x, y, wavelength = 55.0 }) * smoothstep{ e0 = ledge, e1 = 0.0, x = d }
+            + 2.0 * sample_noise{ seed = seed + 6, x, y, wavelength = 14.0 } * smoothstep{ e0 = ledge, e1 = 0.0, x = d }
+            + 0.5 * sample_noise{ seed = seed + 3, x, y, wavelength = 6.0 } * low
     }
 
     // A hill along y = `center_y`: a ridge rising from `base` at `x_east` to base + `height` meters

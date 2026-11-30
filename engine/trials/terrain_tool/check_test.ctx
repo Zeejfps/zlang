@@ -1,0 +1,121 @@
+// Tests of the world tool's parts on small inputs, and of the generated world when given its
+// directory: `kotor/tools/ctxc test engine/trials/terrain_tool -- engine/slice/out/derived/terrain`
+// (engine/slice/tests/world/terrain.sh runs it so; without the directory that test skips).
+
+use std::{Clock, Fs, Io, Mem, Test, alloc, heap, test, utf8}
+
+namespace world_tool_tests {
+    #test
+    fn an_r16_tile_reads_back_through_ktx2 { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let texels = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 257 * 257 * 2 }
+        for k in 0..texels.len { texels[k] = @trunc(u8, k *% 31) }
+        let file = try tiles::write_ktx2(heap::Heap){ realloc = heap::alloc, heap = &h, kind = tiles::Kind::r16, width = 257, height = 257, texels }
+        let tex = try ktx2::parse{ bytes = file }
+        @expect(&t, tex.vk_format == 70)
+        @expect(&t, tex.width == 257)
+        @expect(&t, tex.level_count == 1)
+        @expect(&t, tex.levels[0].offset == tiles::measure_data_offset{ kind = tiles::Kind::r16 })
+        let back: []u8 = file[tex.levels[0].offset..tex.levels[0].offset + tex.levels[0].length]
+        let want: []u8 = texels
+        @expect(&t, back == want)
+        // The orientation key is there: rows from the south.
+        let mut found = false
+        let bytes: []u8 = file
+        for k in 0..bytes.len - 17 {
+            if bytes[k..k + 17] == "KTXorientation\x00ru" { found = true }
+        }
+        @expect(&t, found)
+    }
+
+    fn make_tile { level: u32, nx: i32, ny: i32, heights: []mut u16, materials: []mut u8 } -> wcheck::Tile {
+        return wcheck::Tile{ level, nx, ny, cx = nx - 8, cy = ny - 8, heights, materials }
+    }
+
+    #test
+    fn a_shifted_edge_is_a_seam { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let n = 257 * 257
+        let a = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = n }
+        let b = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count = n }
+        let ma = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = n }
+        let mb = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = n }
+        // One field cut in two: a's column 256 is b's column 0.
+        for j in 0..257 {
+            for i in 0..257 {
+                a[j * 257 + i] = @as(u16, i * 7 + j * 3)
+                b[j * 257 + i] = @as(u16, (i + 256) * 7 + j * 3)
+            }
+        }
+        let tiles: [2]wcheck::Tile = [make_tile{ level = 0, nx = 8, ny = 8, heights = a, materials = ma }, make_tile{ level = 0, nx = 9, ny = 8, heights = b, materials = mb }]
+        @expect(&t, wcheck::count_seam_mismatches{ tiles = tiles[..] } == 0)
+        b[100 * 257] = b[100 * 257] + 1
+        @expect(&t, wcheck::count_seam_mismatches{ tiles = tiles[..] } == 1)
+    }
+
+    #test
+    fn a_road_is_traced_in_even_steps_and_held_to_its_grade { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let points: [3]valley::V2 = [valley::V2{ x = 0.0, y = 0.0 }, valley::V2{ x = 40.0, y = 10.0 }, valley::V2{ x = 70.0, y = -5.0 }]
+        let most = land::count_trace{ points = points[..] }
+        let curve = try alloc::make(valley::V2, heap::Heap){ realloc = heap::alloc, heap = &h, count = most }
+        let line = try alloc::make(valley::V2, heap::Heap){ realloc = heap::alloc, heap = &h, count = most * 2 }
+        let n = land::trace_road{ points = points[..], curve, out = line }
+        @require(&t, n > 70)
+        let first = land::measure_run{ line = line[..n], k = 1 }
+        for k in 1..n {
+            let run = land::measure_run{ line = line[..n], k }
+            @expect(&t, run <= 1.0001)
+            @expect(&t, math::abs{ x = run - first } < 0.05)
+        }
+        // A spike 6 m high in a level profile, both ends held: no step past the grade after.
+        let profile = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = n }
+        let held = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap = &h, count = n }
+        profile[n / 2] = 6.0
+        held[0] = true
+        held[n - 1] = true
+        land::limit_grade{ line = line[..n], profile, held }
+        for k in 1..n {
+            @expect(&t, math::abs{ x = profile[k] - profile[k - 1] } <= land::ROAD_GRADE * land::measure_run{ line = line[..n], k } + 0.0001)
+        }
+        @expect(&t, profile[0] == 0.0)
+    }
+
+    #test
+    fn the_noise_has_no_lattice_lines { mut t: Test } {
+        // Gradient noise is 0 at every lattice point of its own (turned) lattice, but along the
+        // map's axes the turned lattice never lines up: samples along x = 0 aren't all 0.
+        let mut zeros: usize = 0
+        for k in 0..64 {
+            if math::abs{ x = land::noise{ seed = 3, x = 0.0, y = @as(f32, k) * 50.0, wavelength = 50.0 } } < 0.0001 { zeros = zeros + 1 }
+        }
+        @expect(&t, zeros < 4)
+        // And it stays in -1..1.
+        let mut most: f32 = 0.0
+        for k in 0..4096 {
+            most = @max(most, math::abs{ x = land::noise{ seed = 5, x = @as(f32, k % 64) * 7.3, y = @as(f32, k / 64) * 5.1, wavelength = 40.0 } })
+        }
+        @expect(&t, most <= 1.0)
+        @expect(&t, most > 0.5)
+    }
+
+    // The generated world's checks (check.ctx), each with its control.
+    #test
+    fn the_generated_world_passes_its_checks { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let args = test::args{ &t }
+        if args.len == 0 {
+            test::skip{ &t, why = "give the derived terrain's directory after -- (engine/slice/tests/world/terrain.sh does)" }
+            return
+        }
+        // The records and the valley's tiles, from this file's directory.
+        let mut h = heap::new{ &mem }
+        let mut roads_file = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &roads_file }
+        try @fmt(&roads_file, "{}/../../slice/content/world/roads.rec", test::dir{ &t })
+        let mut valley_dir = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &valley_dir }
+        try @fmt(&valley_dir, "{}/../../slice/content/terrain", test::dir{ &t })
+        let code = try wcheck::run_checks{ &io, &fs, &mem, &clock, dir = args[0], roads_file = utf8::view{ b = roads_file }.bytes, valley_dir = utf8::view{ b = valley_dir }.bytes }
+        @expect(&t, code == 0)
+    }
+}

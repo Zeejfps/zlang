@@ -1,0 +1,281 @@
+// terrain_tool --world: the 16 x 16-cell world's terrain as derived data (README.md beside this
+// file): the valley of build_valley inside the country of land.ctx, the roads and sites of
+// content/world/roads.rec carved in, cut into quadtree node tiles (tiles.ctx), scatter rules per
+// cell, the index record file, an overview picture and three close crops.
+//
+// The cache: `stamp.txt` holds the tool's version and a hash of the road records; a run whose
+// stamp matches (and whose index is there) writes nothing. `--force` rebuilds. Bump
+// WORLD_VERSION with every change to the tool's output.
+
+use std::{Clock, Fs, Io, Mem, alloc, arena, clock, fs, heap, utf8}
+
+namespace worldgen {
+    const WORLD_VERSION: u32 = 2
+    // The heights' stored range in every tile: 5.9 mm steps.
+    const MIN_Z: f32 = 0.0
+    const MAX_Z: f32 = 384.0
+    // The pass (land::notch_pass) where a road leaves the valley's square: a saddle in the rim,
+    // its floor 22 m under the crest there, 85 m to its rim.
+    const PASS_RADIUS: f32 = 85.0
+    const PASS_DEPTH: f32 = 22.0
+
+    struct Options { out: []u8, roads: []u8, force: bool }
+
+    // Creates `path` and each directory above it that is missing.
+    fn make_dirs { mut fs: Fs, path: []u8 } -> ! {
+        for k in 1..path.len + 1 {
+            if k == path.len or path[k] == '/' {
+                fs::make_dir{ &fs, path = path[..k] } iferr err{ error } {
+                    if not (error is fs::exists) { return error }
+                }
+            }
+        }
+    }
+
+    fn read_ms { mut clock: Clock, since: u64 } -> f64 {
+        return @as(f64, clock::read_monotonic{ &clock } - since) / 1000000.0
+    }
+
+    fn build_world { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, o: Options } -> !i32 {
+        let t0 = clock::read_monotonic{ &clock }
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 1 << 28 }
+        defer data::release_arena{ &mem, a = &recs }
+        let text = try fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path = o.roads }
+        let roads_hash = roads::hash_bytes{ bytes = text }
+        try make_dirs{ &fs, path = o.out }
+
+        let mut stamp = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &stamp }
+        try @fmt(&stamp, "terrain_tool world {}\nroads {:016x}\n", WORLD_VERSION, roads_hash)
+        let mut path = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &path }
+        if not o.force {
+            try @fmt(&path, "{}/stamp.txt", o.out)
+            let mut same = false
+            if fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path = utf8::view{ b = path }.bytes } is ok{ value = old } {
+                let old_text: []u8 = old
+                same = old_text == utf8::view{ b = stamp }.bytes
+            }
+            utf8::clear{ b = &path }
+            try @fmt(&path, "{}/world_terrain.rec", o.out)
+            let have_index = fs::size{ &fs, path = utf8::view{ b = path }.bytes } is ok
+            if have_index and same {
+                _ = @fmt(&io, "terrain_tool: world up to date in {} ({:.0} ms)\n", o.out, read_ms{ &clock, since = t0 })
+                return 0
+            }
+        }
+
+        let plan = try roads::read_plan{ heap = &recs, file = o.roads, text }
+        try clear_cache{ &fs, heap = &h, dir = o.out }
+        let t_valley = clock::read_monotonic{ &clock }
+        let mut v = try valley::make_field(heap::Heap){ realloc = heap::alloc, heap = &h }
+        let mut vline: [256]valley::V2
+        let mut vprofile: [256]f32
+        let layout = build_valley{ f = &v, line = &vline, profile = &vprofile }
+        let mut f = try land::make_field(heap::Heap){ realloc = heap::alloc, heap = &h }
+        defer land::free_field(heap::Heap){ realloc = heap::alloc, heap = &h, f }
+        land::compose_world{ &f, v }
+        let ms_compose = read_ms{ &clock, since = t_valley }
+
+        // The roads' centrelines; a pass where one crosses the valley's square.
+        let t_roads = clock::read_monotonic{ &clock }
+        let lines = try alloc::make([]mut valley::V2, arena::Arena){ realloc = arena::alloc, heap = &recs, count = plan.roads.len }
+        let profiles = try alloc::make([]mut f32, arena::Arena){ realloc = arena::alloc, heap = &recs, count = plan.roads.len }
+        for r at n in plan.roads {
+            let most = land::count_trace{ points = r.points }
+            let curve = try alloc::make(valley::V2, arena::Arena){ realloc = arena::alloc, heap = &recs, count = most }
+            let line = try alloc::make(valley::V2, arena::Arena){ realloc = arena::alloc, heap = &recs, count = most * 2 }
+            let count = land::trace_road{ points = r.points, curve, out = line }
+            lines[n] = line[..count]
+            for k in 1..count {
+                if land::is_in_valley{ x = line[k - 1].x, y = line[k - 1].y } != land::is_in_valley{ x = line[k].x, y = line[k].y } {
+                    let crest = land::sample_world{ f, x = line[k].x, y = line[k].y }
+                    land::notch_pass{ &f, x = line[k].x, y = line[k].y, radius = PASS_RADIUS, floor = crest - PASS_DEPTH }
+                    _ = @fmt(&io, "terrain_tool: pass where {} leaves the valley, ({:.1}, {:.1}) m\n", r.name, line[k].x, line[k].y)
+                }
+            }
+        }
+
+        // The pads' levels, measured on the ground as composed (the valley's pads are level).
+        for &s in plan.sites { s.z = land::measure_disc_mean{ f, x = s.x, y = s.y, radius = s.radius } }
+
+        for r at n in plan.roads {
+            let count = lines[n].len
+            let profile = try alloc::make(f32, arena::Arena){ realloc = arena::alloc, heap = &recs, count }
+            let ground = try alloc::make(f32, arena::Arena){ realloc = arena::alloc, heap = &recs, count }
+            let held = try alloc::make(bool, arena::Arena){ realloc = arena::alloc, heap = &recs, count }
+            land::shape_profile{ f, line = lines[n], sites = plan.sites, profile, ground, held }
+            land::carve_road{ &f, line = lines[n], profile, half_width = r.width * 0.5, sites = plan.sites }
+            profiles[n] = profile
+        }
+        for s in plan.sites {
+            if s.flatten { land::flatten_site{ &f, x = s.x, y = s.y, radius = s.radius, blend = s.blend, z = s.z } }
+        }
+        land::roughen_world{ &f, seed = land::SEED + 40, amplitude = 1.6, wavelength = 9.0, from_slope = 0.9, to_slope = 1.6 }
+        land::paint_world{ &f, v, sites = plan.sites, seed = land::SEED + 50, clear = 6.0 }
+        let ms_roads = read_ms{ &clock, since = t_roads }
+
+        // Quantize once: every tile reads this grid.
+        let t_tiles = clock::read_monotonic{ &clock }
+        let count = land::SIDE * land::SIDE
+        let q = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = &h, count }
+        defer _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, heap = &h, mem = q, count = 0 }
+        let mut lo: f32 = 1e9
+        let mut hi: f32 = -1e9
+        for z at k in f.heights {
+            lo = @min(lo, z)
+            hi = @max(hi, z)
+            q[k] = world::encode_height{ z, min_z = MIN_Z, max_z = MAX_Z }
+        }
+        if lo < MIN_Z or hi > MAX_Z { _ = @fmt(&io, "terrain_tool: warning: heights {} .. {} leave the range {} .. {}\n", lo, hi, MIN_Z, MAX_Z) }
+        let albedo = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count }
+        defer _ = alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = &h, mem = albedo, count = 0 }
+        tiles::paint_albedo{ f, out = albedo }
+        let mut srgb_to_linear: [256]f32
+        for c in 0..256 { srgb_to_linear[c] = tiles::decode_srgb{ v = @as(f32, c) } }
+
+        let mut index = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &index }
+        try tiles::write_index_head{ b = &index, min_z = MIN_Z, max_z = MAX_Z, roads_hash }
+        let totals = try tiles::write_nodes{ &fs, heap = &h, dir = o.out, q, f, albedo, srgb_to_linear = srgb_to_linear[..], min_z = MIN_Z, max_z = MAX_Z, &index }
+        utf8::clear{ b = &path }
+        try @fmt(&path, "{}/world_terrain.rec", o.out)
+        _ = try fs::write_all{ &fs, path = utf8::view{ b = path }.bytes, bytes = utf8::view{ b = index }.bytes }
+        let ms_tiles = read_ms{ &clock, since = t_tiles }
+
+        let t_scatter = clock::read_monotonic{ &clock }
+        let rules = try write_scatter{ &fs, heap = &h, dir = o.out, f, sites = plan.sites }
+        let ms_scatter = read_ms{ &clock, since = t_scatter }
+
+        let t_pictures = clock::read_monotonic{ &clock }
+        let views: [5]overview::View = [
+            overview::View{ x0 = -1024.0, y0 = -1024.0, meters = 2.0, size = 1024, marks = true },
+            overview::View{ x0 = 40.0, y0 = -60.0, meters = 0.5, size = 512, marks = false },        // the pass
+            overview::View{ x0 = 624.0, y0 = 624.0, meters = 0.5, size = 512, marks = false },       // Redbrook
+            overview::View{ x0 = 292.0, y0 = 130.0, meters = 0.5, size = 512, marks = false },       // the crossroads
+            overview::View{ x0 = 475.0, y0 = -286.0, meters = 0.5, size = 512, marks = false },      // the quarry
+        ]
+        let names: [5][]u8 = ["world_overview", "crop_pass", "crop_redbrook", "crop_crossroads", "crop_quarry"]
+        for view at k in views {
+            utf8::clear{ b = &path }
+            try @fmt(&path, "{}/{}.png", o.out, names[k])
+            try overview::draw_map{ &fs, heap = &h, path = utf8::view{ b = path }.bytes, view, f, albedo, srgb_to_linear = srgb_to_linear[..], lines, sites = plan.sites }
+        }
+        let ms_pictures = read_ms{ &clock, since = t_pictures }
+
+        utf8::clear{ b = &path }
+        try @fmt(&path, "{}/stamp.txt", o.out)
+        _ = try fs::write_all{ &fs, path = utf8::view{ b = path }.bytes, bytes = utf8::view{ b = stamp }.bytes }
+
+        // The report.
+        _ = @fmt(&io, "terrain_tool: world heights {:.2} .. {:.2} m (stored {} .. {}); valley outpost pad z {:.2}, mine pad z {:.2}\n", lo, hi, MIN_Z, MAX_Z, layout.outpost_z, layout.mine_z)
+        for s in plan.sites {
+            let p = roads::locate_pos{ x = s.x, y = s.y }
+            _ = @fmt(&io, "terrain_tool: site {} at cell ({}, {}) local ({:.1}, {:.1}) z {:.2}, radius {:.1}\n", s.name, p.cx, p.cy, p.x, p.y, s.z, s.radius)
+        }
+        let mut total: f32 = 0.0
+        for r at n in plan.roads {
+            let line = lines[n]
+            let mut length: f32 = 0.0
+            let mut steepest: f32 = 0.0
+            for k in 1..line.len {
+                let run = land::measure_run{ line, k }
+                length = length + run
+                if run > 0.0 { steepest = @max(steepest, math::abs{ x = profiles[n][k] - profiles[n][k - 1] } / run) }
+            }
+            total = total + length
+            _ = @fmt(&io, "terrain_tool: road {} {:.0} m, steepest grade {:.3}\n", r.name, length, steepest)
+        }
+        _ = @fmt(&io, "terrain_tool: roads {:.0} m in all\n", total)
+        _ = @fmt(&io, "terrain_tool: {} node tiles in {} files, {} bytes (levels 0..4: {} {} {} {} {}); {} scatter rules\n",
+            341, totals.files, totals.bytes, totals.by_level[0], totals.by_level[1], totals.by_level[2], totals.by_level[3], totals.by_level[4], rules)
+        _ = @fmt(&io, "terrain_tool: valley + compose {:.0} ms, roads + pads + paint {:.0} ms, tiles {:.0} ms, scatter {:.0} ms, pictures {:.0} ms; total {:.0} ms\n",
+            ms_compose, ms_roads, ms_tiles, ms_scatter, ms_pictures, read_ms{ &clock, since = t0 })
+        return 0
+    }
+
+    // Removes what an earlier run wrote (a renamed file would linger otherwise): the files this
+    // tool names in `dir` and nothing else.
+    fn clear_cache { mut fs: Fs, mut heap: heap::Heap, dir: []u8 } -> ! {
+        let names = try fs::list{ &fs, realloc = heap::alloc, &heap, path = dir }
+        defer fs::list_free(heap::Heap){ &heap, realloc = heap::alloc, names }
+        let mut path = utf8::builder{ realloc = heap::alloc, &heap }
+        defer utf8::free{ b = &path }
+        for name in names {
+            let ours = (data::ends_with{ s = name, suffix = ".ktx2" } and name.len > 5 and name[..5] == "node_")
+                or (data::ends_with{ s = name, suffix = ".scatter.rec" } and name.len > 5 and name[..5] == "cell_")
+                or (data::ends_with{ s = name, suffix = ".png" } and name.len > 5 and (name[..5] == "crop_" or name == "world_overview.png"))
+                or name == "world_terrain.rec" or name == "stamp.txt"
+            if not ours { continue }
+            utf8::clear{ b = &path }
+            try @fmt(&path, "{}/{}", dir, name)
+            try fs::remove{ &fs, path = utf8::view{ b = path }.bytes }
+        }
+    }
+
+    // Each cell's scatter rule file. The valley's four cells: build_valley's rules as they are
+    // (records::write_valley_rule, IDs #7100-#7117); the rest: records::write_world_cell_rules
+    // from the cell's ground (IDs #7400 up). Returns how many rules.
+    fn write_scatter { mut fs: Fs, mut heap: heap::Heap, dir: []u8, f: land::Field, sites: []roads::Site } -> !usize {
+        let mut text = utf8::builder{ realloc = heap::alloc, &heap }
+        defer utf8::free{ b = &text }
+        let mut path = utf8::builder{ realloc = heap::alloc, &heap }
+        defer utf8::free{ b = &path }
+        let mut clears: [16]records::Clear
+        let mut world_rule: u32 = 0x7400
+        let mut rules: usize = 0
+        for cy in land::CELL_MIN..land::CELL_MIN + land::CELL_COUNT {
+            for cx in land::CELL_MIN..land::CELL_MIN + land::CELL_COUNT {
+                utf8::clear{ b = &text }
+                try @fmt(&text, "// Generated by engine/trials/terrain_tool --world: the scatter rules of cell ({}, {}), placed at load by\n", cx, cy)
+                try @fmt(&text, "// world::expand_scatter in this file's order (engine/trials/terrain_tool/README.md, Scatter).\n\n")
+                if cx >= -1 and cx <= 0 and cy >= -1 and cy <= 0 {
+                    let kinds = records::make_valley_kinds{}
+                    let first = 0x7100 + @as(u32, (cy + 1) * 2 + (cx + 1)) * 6
+                    for k at n in kinds { try records::write_valley_rule{ b = &text, rule = first + @as(u32, n), k, cx, cy } }
+                } else {
+                    let x0 = @as(f32, cx) * world::CELL_SIZE
+                    let y0 = @as(f32, cy) * world::CELL_SIZE
+                    let mut nc: usize = 0
+                    for s in sites {
+                        // Sites whose pad and 4 m reach into the cell.
+                        let dx = @max(@max(x0 - s.x, s.x - (x0 + world::CELL_SIZE)), 0.0)
+                        let dy = @max(@max(y0 - s.y, s.y - (y0 + world::CELL_SIZE)), 0.0)
+                        if dx * dx + dy * dy < (s.radius + 4.0) * (s.radius + 4.0) and nc < clears.len {
+                            let p = roads::locate_pos{ x = s.x, y = s.y }
+                            clears[nc] = records::Clear{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, radius = s.radius, name = s.name }
+                            nc = nc + 1
+                        }
+                    }
+                    let stats = measure_cell{ f, cx, cy }
+                    try records::write_world_cell_rules{ b = &text, first = world_rule, cx, cy, stats, clears = clears[..nc] }
+                    world_rule = world_rule + 6
+                }
+                rules = rules + 6
+                utf8::clear{ b = &path }
+                try @fmt(&path, "{}/cell_{}_{}.scatter.rec", dir, cx, cy)
+                _ = try fs::write_all{ &fs, path = utf8::view{ b = path }.bytes, bytes = utf8::view{ b = text }.bytes }
+            }
+        }
+        return rules
+    }
+
+    fn measure_cell { f: land::Field, cx: i32, cy: i32 } -> records::CellStats {
+        let gi0 = @as(usize, cx - land::CELL_MIN) * 256
+        let gj0 = @as(usize, cy - land::CELL_MIN) * 256
+        let mut forest: f32 = 0.0
+        let mut rock: f32 = 0.0
+        let mut high: f32 = 0.0
+        for j in gj0..gj0 + 256 {
+            for i in gi0..gi0 + 256 {
+                let k = j * land::SIDE + i
+                if f.materials[k] == world::MATERIAL_FOREST { forest = forest + 1.0 }
+                if f.materials[k] == world::MATERIAL_ROCK { rock = rock + 1.0 }
+                if f.heights[k] > 120.0 { high = high + 1.0 }
+            }
+        }
+        let n: f32 = 65536.0
+        return records::CellStats{ forest = forest / n, rock = rock / n, high = high / n }
+    }
+}

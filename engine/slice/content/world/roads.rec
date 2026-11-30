@@ -1,0 +1,130 @@
+// The world graph's authored part (engine/PLAN.md, Navigation: "roads and settlements are
+// authored"; Terrain: "Edit layer: roads ... text records applied by derived data").
+// engine/trials/terrain_tool reads this file and carves the roads and the sites' pads into the
+// world's terrain (engine/slice/out/derived/terrain/); the navigation world graph reads the same
+// records. Hand-written.
+//
+// settlement: `title`, `center` (cell x, cell y, local x, y, z; z unused: the ground decides),
+//   `radius` (meters: the level pad), optional `flatten` (default true; false: the tool leaves
+//   the ground alone, the valley's outpost pad is the valley's own, engine/slice/terrain/README.md).
+// landmark: `title`, `center`, `radius`, as a settlement's.
+// Both take an optional `blend`: meters the pad blends into the ground around it (default 36 for a
+//   settlement, 14 for a landmark; short makes a steep cut into a slope).
+// road: `from` and `to` (a settlement or landmark), `width` (meters), `points` (way points as
+//   positions, from the `from` site to the `to` site): the tool runs a Catmull-Rom curve through
+//   them, its height the ground's smoothed and held to 11.3 degrees (tan = 0.2; the limit is 15).
+//
+// IDs: #8000-#80ff (#8000 settlements, #8010 landmarks, #8040 roads). Names start `settlement_`,
+// `landmark_`, `road_`.
+
+settlement #8000 settlement_outpost {
+    title = "The Outpost"
+    center = (0, 0, 40.0, 30.0, 0.0)
+    radius = 18.0
+    flatten = false
+}
+
+settlement #8001 settlement_redbrook {
+    title = "Redbrook"
+    center = (5, 5, 112.0, 112.0, 0.0)
+    radius = 34.0
+}
+
+landmark #8010 landmark_waystone {
+    title = "The Waystone"
+    center = (1, 0, 102.0, 78.0, 0.0)
+    radius = 8.0
+}
+
+landmark #8011 landmark_crossroads {
+    title = "The Crossroads"
+    center = (3, 2, 36.0, 2.0, 0.0)
+    radius = 10.0
+}
+
+landmark #8012 landmark_watchtower {
+    title = "The Old Watchtower"
+    center = (4, 3, 76.0, 108.0, 0.0)
+    radius = 8.0
+}
+
+landmark #8013 landmark_quarry {
+    title = "The Old Quarry"
+    center = (4, -2, 91.0, 98.0, 0.0)
+    radius = 12.0
+    blend = 4.0                 // cut into the hill's flank: a steep face
+}
+
+// Out of the valley: from the outpost pad's east edge north-east, climbing the rim's foot, through
+// the pass in the east rim (the tool lowers the rim where a road leaves the valley's square).
+road #8040 road_outpost_waystone {
+    from = @settlement_outpost
+    to = @landmark_waystone
+    width = 4.0
+    points = [
+        (0, 0, 57.5, 32.0, 0.0),
+        (0, 0, 74.0, 44.0, 0.0),
+        (0, 0, 92.0, 58.0, 0.0),
+        (0, 0, 110.0, 70.0, 0.0),
+        (1, 0, 0.0, 78.0, 0.0),
+        (1, 0, 22.0, 82.0, 0.0),
+        (1, 0, 50.0, 80.0, 0.0),
+        (1, 0, 77.0, 78.0, 0.0),
+        (1, 0, 102.0, 78.0, 0.0),
+    ]
+}
+
+road #8041 road_waystone_crossroads {
+    from = @landmark_waystone
+    to = @landmark_crossroads
+    width = 4.0
+    points = [
+        (1, 0, 102.0, 78.0, 0.0),
+        (2, 0, 6.0, 108.0, 0.0),
+        (2, 1, 46.0, 22.0, 0.0),
+        (2, 1, 89.0, 67.0, 0.0),
+        (3, 1, 1.0, 104.0, 0.0),
+        (3, 2, 36.0, 2.0, 0.0),
+    ]
+}
+
+road #8042 road_crossroads_watchtower {
+    from = @landmark_crossroads
+    to = @landmark_watchtower
+    width = 4.0
+    points = [
+        (3, 2, 36.0, 2.0, 0.0),
+        (3, 2, 81.0, 62.0, 0.0),
+        (3, 2, 126.0, 122.0, 0.0),
+        (4, 3, 40.0, 54.0, 0.0),
+        (4, 3, 76.0, 108.0, 0.0),
+    ]
+}
+
+road #8043 road_watchtower_redbrook {
+    from = @landmark_watchtower
+    to = @settlement_redbrook
+    width = 4.0
+    points = [
+        (4, 3, 76.0, 108.0, 0.0),
+        (4, 4, 113.0, 43.0, 0.0),
+        (5, 4, 25.0, 103.0, 0.0),
+        (5, 5, 65.0, 32.0, 0.0),
+        (5, 5, 112.0, 112.0, 0.0),
+    ]
+}
+
+// The branch: from the crossroads south to the old quarry.
+road #8044 road_crossroads_quarry {
+    from = @landmark_crossroads
+    to = @landmark_quarry
+    width = 4.0
+    points = [
+        (3, 2, 36.0, 2.0, 0.0),
+        (3, 1, 78.0, 77.0, 0.0),
+        (3, 1, 118.0, 7.0, 0.0),
+        (4, 0, 26.0, 45.0, 0.0),
+        (4, -1, 53.0, 73.0, 0.0),
+        (4, -2, 91.0, 98.0, 0.0),
+    ]
+}

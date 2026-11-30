@@ -1,0 +1,340 @@
+// The world's derived terrain files (README.md beside this file has every layout): quadtree node
+// tiles as KTX2 (uncompressed R16 heights, R8 materials, RG8 blend, RGBA8 sRGB far colour), and
+// the index record file world_terrain.rec.
+//
+// Level L's nodes are 2^L x 2^L cells each, 257 x 257 samples at 0.5 * 2^L m: level 0 is a cell,
+// level 4 the whole world. Every level's samples are the finest grid's samples at a stride of
+// 2^L, read from one quantized field, so a coarser node's sample is exactly the finer node's
+// sample at the same place (LOD borders agree, tested). Rows run from the south (row 0 is the
+// node's south edge, as world::Heightfield and phys::HeightField hold them, so a streamed byte
+// range copies straight in); the files say so with KTX2's standard `KTXorientation = "ru"`.
+
+use std::{Fs, alloc, fs, heap, math as libm, slice, utf8}
+
+namespace tiles {
+    const SAMPLES: usize = 257
+    const LEVELS: u32 = 5
+    // The record IDs: the world record, then the nodes level by level (341 of them).
+    const WORLD_ID: u32 = 0x7180
+    const NODE_ID: u32 = 0x7200
+
+    enum Kind: u8 { r16, r8, rg8, rgba8_srgb }
+
+    struct KindInfo { vk: u32, type_size: u32, bytes: u32, channels: u32, srgb: bool }
+
+    fn info_of { kind: Kind } -> KindInfo {
+        return match kind {
+            r16 => KindInfo{ vk = 70, type_size = 2, bytes = 2, channels = 1, srgb = false },
+            r8 => KindInfo{ vk = 9, type_size = 1, bytes = 1, channels = 1, srgb = false },
+            rg8 => KindInfo{ vk = 16, type_size = 1, bytes = 2, channels = 2, srgb = false },
+            rgba8_srgb => KindInfo{ vk = 43, type_size = 1, bytes = 4, channels = 4, srgb = true },
+        }
+    }
+
+    const ORIENTATION_KEY: []u8 = "KTXorientation"
+    const ORIENTATION_VALUE: []u8 = "ru"
+    const WRITER_KEY: []u8 = "KTXwriter"
+    const WRITER_VALUE: []u8 = "engine/trials/terrain_tool"
+    const IDENTIFIER: [12]u8 = [0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n']
+
+    fn align { n: usize, to: usize } -> usize { return (n + to - 1) / to * to }
+
+    fn put_u32 { out: []mut u8, at: usize, v: u32 } {
+        out[at] = @trunc(u8, v)
+        out[at + 1] = @trunc(u8, v >> 8)
+        out[at + 2] = @trunc(u8, v >> 16)
+        out[at + 3] = @trunc(u8, v >> 24)
+    }
+
+    fn put_u64 { out: []mut u8, at: usize, v: u64 } {
+        put_u32{ out, at, v = @trunc(u32, v) }
+        put_u32{ out, at = at + 4, v = @trunc(u32, v >> 32) }
+    }
+
+    // Where a file's image bytes start (the same for every file of a kind): the header, one
+    // level's index, the DFD and the key/value data, aligned to 4.
+    fn measure_data_offset { kind: Kind } -> usize {
+        let info = info_of{ kind }
+        let dfd_len = 28 + 16 * @as(usize, info.channels)
+        let kvd_len = align{ n = 4 + ORIENTATION_KEY.len + 1 + ORIENTATION_VALUE.len + 1, to = 4 } + align{ n = 4 + WRITER_KEY.len + 1 + WRITER_VALUE.len + 1, to = 4 }
+        return align{ n = 104 + dfd_len + kvd_len, to = 4 }
+    }
+
+    // A KTX 2.0 file of one uncompressed level (the format beside engine/base/ktx2.ctx's
+    // writer: that one has no R16 and writes no orientation; ktx2::parse reads these files).
+    fn write_ktx2(S) { realloc: alloc::Fn(S), mut heap: S, kind: Kind, width: u32, height: u32, texels: []u8 } -> ![]mut u8 {
+        let info = info_of{ kind }
+        if texels.len != @as(usize, width) * @as(usize, height) * @as(usize, info.bytes) { return ktx2::malformed{ why = "texels don't match the size" } }
+        let dfd_at: usize = 104
+        let dfd_len = 28 + 16 * @as(usize, info.channels)
+        let kvd_at = dfd_at + dfd_len
+        let data_at = measure_data_offset{ kind }
+        let kvd_len = data_at - kvd_at
+        let out = try alloc::make(u8, S){ realloc, &heap, count = data_at + texels.len }
+        slice::copy(u8){ dst = out[..12], src = IDENTIFIER[..] }
+        put_u32{ out, at = 12, v = info.vk }
+        put_u32{ out, at = 16, v = info.type_size }
+        put_u32{ out, at = 20, v = width }
+        put_u32{ out, at = 24, v = height }
+        put_u32{ out, at = 28, v = 0 }                         // depth
+        put_u32{ out, at = 32, v = 0 }                         // layers
+        put_u32{ out, at = 36, v = 1 }                         // faces
+        put_u32{ out, at = 40, v = 1 }                         // levels
+        put_u32{ out, at = 44, v = 0 }                         // supercompression: none
+        put_u32{ out, at = 48, v = @as(u32, dfd_at) }
+        put_u32{ out, at = 52, v = @as(u32, dfd_len) }
+        put_u32{ out, at = 56, v = @as(u32, kvd_at) }
+        put_u32{ out, at = 60, v = @as(u32, kvd_len) }
+        put_u64{ out, at = 80, v = @as(u64, data_at) }
+        put_u64{ out, at = 88, v = @as(u64, texels.len) }
+        put_u64{ out, at = 96, v = @as(u64, texels.len) }
+        // The DFD: its size, one basic descriptor block (Khronos Data Format, RGBSDA model).
+        put_u32{ out, at = dfd_at, v = @as(u32, dfd_len) }
+        put_u32{ out, at = dfd_at + 8, v = 2 | (@as(u32, dfd_len - 4) << 16) }
+        out[dfd_at + 12] = 1                                    // model: RGBSDA
+        out[dfd_at + 13] = 1                                    // primaries: BT.709
+        out[dfd_at + 14] = if info.srgb { 2 } else { 1 }        // transfer: sRGB or linear
+        out[dfd_at + 20] = @trunc(u8, info.bytes)               // bytesPlane0
+        let bits: u32 = if kind == Kind::r16 { 15 } else { 7 }
+        let upper: u32 = if kind == Kind::r16 { 65535 } else { 255 }
+        for c in 0..info.channels {
+            let at = dfd_at + 28 + 16 * @as(usize, c)
+            let channel: u32 = if c == 3 { (if info.srgb { 0x1F } else { 15 }) } else { c }
+            put_u32{ out, at, v = (c * 8) | (bits << 16) | (channel << 24) }
+            put_u32{ out, at = at + 12, v = upper }
+        }
+        // Key/value data, keys in byte order, each pair padded to 4.
+        let mut at = kvd_at
+        at = put_pair{ out, at, key = ORIENTATION_KEY, value = ORIENTATION_VALUE }
+        at = put_pair{ out, at, key = WRITER_KEY, value = WRITER_VALUE }
+        slice::copy(u8){ dst = out[data_at..], src = texels }
+        return out
+    }
+
+    fn put_pair { out: []mut u8, at: usize, key: []u8, value: []u8 } -> usize {
+        let n = key.len + 1 + value.len + 1
+        put_u32{ out, at, v = @as(u32, n) }
+        slice::copy(u8){ dst = out[at + 4..at + 4 + key.len], src = key }
+        slice::copy(u8){ dst = out[at + 5 + key.len..at + 5 + key.len + value.len], src = value }
+        return align{ n = at + 4 + n, to = 4 }
+    }
+
+    // ---- far colour (terrain/README.md, Look-dev: the material colours, sRGB)
+
+    struct Rgb { r: f32, g: f32, b: f32 }
+
+    fn mix_rgb { a: Rgb, b: Rgb, t: f32 } -> Rgb {
+        return Rgb{ r = a.r + (b.r - a.r) * t, g = a.g + (b.g - a.g) * t, b = a.b + (b.b - a.b) * t }
+    }
+
+    fn decode_srgb { v: f32 } -> f32 {
+        let x = v / 255.0
+        return if x <= 0.04045 { x / 12.92 } else { libm::powf{ x = (x + 0.055) / 1.055, y = 2.4 } }
+    }
+
+    fn encode_srgb { v: f32 } -> u8 {
+        let x = @clamp(v, 0.0, 1.0)
+        let s = if x <= 0.0031308 { x * 12.92 } else { 1.055 * libm::powf{ x = x, y = 1.0 / 2.4 } - 0.055 }
+        return @round_saturate(u8, s * 255.0)
+    }
+
+    // The material's colour at world (x, y), height h, as the near look paints it (sRGB 0..255):
+    // grass in dry and lush patches 16 m and 5 m across, rock in strata 1.5 m thick.
+    fn color_material { m: u8, x: f32, y: f32, h: f32 } -> Rgb {
+        if m == world::MATERIAL_GRASS {
+            let patch = valley::sample_noise{ seed = 11, x, y, wavelength = 16.0 } * 0.7 + valley::sample_noise{ seed = 12, x, y, wavelength = 5.0 } * 0.3
+            let other = if patch > 0.0 { Rgb{ r = 96.0, g = 100.0, b = 58.0 } } else { Rgb{ r = 48.0, g = 78.0, b = 40.0 } }
+            return mix_rgb{ a = Rgb{ r = 64.0, g = 92.0, b = 46.0 }, b = other, t = math::abs{ x = patch } * 0.8 }
+        }
+        if m == world::MATERIAL_ROCK {
+            let strata = valley::sample_noise{ seed = 15, x = h * 0.67, y = 0.0, wavelength = 1.0 }
+            return mix_rgb{ a = Rgb{ r = 92.0, g = 83.0, b = 72.0 }, b = Rgb{ r = 76.0, g = 76.0, b = 74.0 }, t = strata * 0.5 + 0.5 }
+        }
+        return match m {
+            world::MATERIAL_PATH => Rgb{ r = 94.0, g = 80.0, b = 64.0 },
+            world::MATERIAL_GRAVEL => Rgb{ r = 104.0, g = 98.0, b = 88.0 },
+            world::MATERIAL_FOREST => Rgb{ r = 50.0, g = 64.0, b = 36.0 },
+            else => Rgb{ r = 64.0, g = 92.0, b = 46.0 },
+        }
+    }
+
+    // Each finest sample's albedo, packed sRGB (r | g << 8 | b << 16 | 255 << 24): the first
+    // material and the second by its share; rock over ground past 38 degrees (full by 50), as the
+    // shader covers it, except on path and gravel.
+    fn paint_albedo { f: land::Field, out: []mut u32 } {
+        let n = land::SIDE
+        for j in 0..n {
+            for i in 0..n {
+                let k = j * n + i
+                let x = land::locate{ i }
+                let y = land::locate{ i = j }
+                let h = f.heights[k]
+                let m = f.materials[k]
+                let mut c = color_material{ m, x, y, h }
+                let s = @as(f32, f.share[k]) / 255.0
+                if s > 0.0 { c = mix_rgb{ a = c, b = color_material{ m = f.second[k], x, y, h }, t = s } }
+                if m != world::MATERIAL_PATH and m != world::MATERIAL_GRAVEL {
+                    let g = land::measure_gradient{ heights = f.heights, i, j }
+                    let up = 1.0 / libm::sqrtf{ x = 1.0 + g * g }
+                    let steep = valley::smoothstep{ e0 = 0.21, e1 = 0.36, x = 1.0 - up }
+                    if steep > 0.0 { c = mix_rgb{ a = c, b = color_material{ m = world::MATERIAL_ROCK, x, y, h }, t = steep } }
+                }
+                out[k] = @as(u32, @round_saturate(u8, c.r)) | (@as(u32, @round_saturate(u8, c.g)) << 8) | (@as(u32, @round_saturate(u8, c.b)) << 16) | (255 << 24)
+            }
+        }
+    }
+
+    // ---- node tiles
+
+    struct Totals { files: usize, bytes: usize, by_level: [5]usize }
+
+    fn name_coord { mut b: utf8::Builder(heap::Heap), c: i32 } -> ! {
+        if c < 0 { try @fmt(&b, "m{}", -c) } else { try @fmt(&b, "{}", c) }
+    }
+
+    // Writes every node tile into `dir` and its record into `index`. `q`: the quantized heights
+    // of the whole grid (land::SIDE squared); `albedo`: paint_albedo's.
+    fn write_nodes {
+        mut fs: Fs, mut heap: heap::Heap, dir: []u8, q: []u16, f: land::Field, albedo: []u32, srgb_to_linear: []f32,
+        min_z: f32, max_z: f32, mut index: utf8::Builder(heap::Heap),
+    } -> !Totals {
+        let n = SAMPLES
+        let heights = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = n * n * 2 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = heights, count = 0 }
+        let materials = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = n * n }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = materials, count = 0 }
+        let blend = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = n * n * 2 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = blend, count = 0 }
+        let far = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = n * n * 4 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = far, count = 0 }
+        let mut path = utf8::builder{ realloc = heap::alloc, &heap }
+        defer utf8::free{ b = &path }
+        let mut name = utf8::builder{ realloc = heap::alloc, &heap }
+        defer utf8::free{ b = &name }
+        let mut totals = Totals{ files = 0, bytes = 0, by_level = [0; 5] }
+        let mut id = NODE_ID
+        let span = land::SIDE - 1
+        for level in 0..LEVELS {
+            let stride = @as(usize, 1) << level
+            let side = @as(i32, 16) >> level
+            let half = stride / 2
+            for ny in 0..side {
+                for nx in 0..side {
+                    let gi0 = @as(usize, nx) * 256 * stride
+                    let gj0 = @as(usize, ny) * 256 * stride
+                    let cx0 = land::CELL_MIN + nx * (@as(i32, 1) << level)
+                    let cy0 = land::CELL_MIN + ny * (@as(i32, 1) << level)
+                    let mut lo: u16 = 65535
+                    let mut hi: u16 = 0
+                    for j in gj0..gj0 + 256 * stride + 1 {
+                        for i in gi0..gi0 + 256 * stride + 1 {
+                            let v = q[j * land::SIDE + i]
+                            lo = @min(lo, v)
+                            hi = @max(hi, v)
+                        }
+                    }
+                    for j in 0..n {
+                        for i in 0..n {
+                            let gi = gi0 + i * stride
+                            let gj = gj0 + j * stride
+                            let k = gj * land::SIDE + gi
+                            let v = q[k]
+                            heights[(j * n + i) * 2] = @trunc(u8, v)
+                            heights[(j * n + i) * 2 + 1] = @trunc(u8, v >> 8)
+                            materials[j * n + i] = f.materials[k]
+                            blend[(j * n + i) * 2] = f.second[k]
+                            blend[(j * n + i) * 2 + 1] = f.share[k]
+                            // Far colour: the albedo box-filtered over the sample's footprint
+                            // (stride + 1 samples a side, centred), averaged in linear light.
+                            let mut r: f32 = 0.0
+                            let mut g: f32 = 0.0
+                            let mut b: f32 = 0.0
+                            let mut count: f32 = 0.0
+                            let fi0 = if gi >= half { gi - half } else { 0 }
+                            let fj0 = if gj >= half { gj - half } else { 0 }
+                            let fi1 = @min(gi + half, span)
+                            let fj1 = @min(gj + half, span)
+                            for fj in fj0..fj1 + 1 {
+                                for fi in fi0..fi1 + 1 {
+                                    let c = albedo[fj * land::SIDE + fi]
+                                    r = r + srgb_to_linear[c & 255]
+                                    g = g + srgb_to_linear[(c >> 8) & 255]
+                                    b = b + srgb_to_linear[(c >> 16) & 255]
+                                    count = count + 1.0
+                                }
+                            }
+                            far[(j * n + i) * 4] = encode_srgb{ v = r / count }
+                            far[(j * n + i) * 4 + 1] = encode_srgb{ v = g / count }
+                            far[(j * n + i) * 4 + 2] = encode_srgb{ v = b / count }
+                            far[(j * n + i) * 4 + 3] = 255
+                        }
+                    }
+                    // Record names spell a minus `m` (names are identifiers); file names keep it, as
+                    // the valley's cell files do.
+                    try @fmt(&index, "terrain_node #{:x} terrain_node_{}_", id, level)
+                    try name_coord{ b = &index, c = cx0 }
+                    try @fmt(&index, "_")
+                    try name_coord{ b = &index, c = cy0 }
+                    try @fmt(&index, " {{\n")
+                    utf8::clear{ b = &name }
+                    try @fmt(&name, "node_{}_{}_{}", level, cx0, cy0)
+                    let base = utf8::view{ b = name }.bytes
+                    let zlo = min_z + (max_z - min_z) * @as(f32, lo) / 65535.0
+                    let zhi = min_z + (max_z - min_z) * @as(f32, hi) / 65535.0
+                    try @fmt(&index, "    level = {}\n    node = ({}, {})\n    cell = ({}, {})\n    cells = {}\n    spacing = {:.1}\n", level, nx, ny, cx0, cy0, @as(i32, 1) << level, 0.5 * @as(f32, stride))
+                    try @fmt(&index, "    min_z = {:.3}\n    max_z = {:.3}\n", zlo, zhi)
+                    let hb = try write_tile{ &fs, &heap, &path, dir, base, suffix = "heights", kind = Kind::r16, texels = heights }
+                    try @fmt(&index, "    heights = \"{}.heights.ktx2\"\n    heights_bytes = {}\n", base, hb)
+                    let mb = try write_tile{ &fs, &heap, &path, dir, base, suffix = "materials", kind = Kind::r8, texels = materials }
+                    try @fmt(&index, "    materials = \"{}.materials.ktx2\"\n    materials_bytes = {}\n", base, mb)
+                    let mut bb: usize = 0
+                    if level == 0 {
+                        bb = try write_tile{ &fs, &heap, &path, dir, base, suffix = "blend", kind = Kind::rg8, texels = blend }
+                        try @fmt(&index, "    blend = \"{}.blend.ktx2\"\n    blend_bytes = {}\n", base, bb)
+                    }
+                    let fb = try write_tile{ &fs, &heap, &path, dir, base, suffix = "far", kind = Kind::rgba8_srgb, texels = far }
+                    try @fmt(&index, "    far = \"{}.far.ktx2\"\n    far_bytes = {}\n", base, fb)
+                    if level == 0 {
+                        try @fmt(&index, "    scatter = \"cell_{}_{}.scatter.rec\"\n", cx0, cy0)
+                    }
+                    try @fmt(&index, "}}\n\n")
+                    let files: usize = if level == 0 { 4 } else { 3 }
+                    totals.files = totals.files + files
+                    totals.bytes = totals.bytes + hb + mb + bb + fb
+                    totals.by_level[level] = totals.by_level[level] + hb + mb + bb + fb
+                    id = id + 1
+                }
+            }
+        }
+        return totals
+    }
+
+    fn write_tile {
+        mut fs: Fs, mut heap: heap::Heap, mut path: utf8::Builder(heap::Heap), dir: []u8, base: []u8, suffix: []u8, kind: Kind, texels: []u8,
+    } -> !usize {
+        let file = try write_ktx2(heap::Heap){ realloc = heap::alloc, &heap, kind, width = 257, height = 257, texels }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = file, count = 0 }
+        utf8::clear{ b = &path }
+        try @fmt(&path, "{}/{}.{}.ktx2", dir, base, suffix)
+        _ = try fs::write_all{ &fs, path = utf8::view{ b = path }.bytes, bytes = file }
+        return file.len
+    }
+
+    // The index file's head: what it holds and the world record.
+    fn write_index_head { mut b: utf8::Builder(heap::Heap), min_z: f32, max_z: f32, roads_hash: u64 } -> ! {
+        try @fmt(&b, "// Generated by engine/trials/terrain_tool --world: don't edit (engine/trials/terrain_tool/README.md).\n//\n")
+        try @fmt(&b, "// terrain_world: the worldspace's cells and the heights' stored range. terrain_node: one per quadtree node\n")
+        try @fmt(&b, "// tile, level 0 (a cell, 0.5 m) to 4 (the world, 8 m); `node` counts from the world's south-west corner in\n")
+        try @fmt(&b, "// nodes of its level, `cell` is its south-west cell, `cells` its side; min_z/max_z its true height range\n")
+        try @fmt(&b, "// over the finest samples it covers. Files are KTX2, 257 x 257, one level, rows from the south\n")
+        try @fmt(&b, "// (KTXorientation \"ru\"), the image at byte terrain_world.<kind>_offset of each file. heights: R16_UNORM,\n")
+        try @fmt(&b, "// z = min_z + (max_z - min_z) * v / 65535 with terrain_world's range; materials: R8_UNORM material indices;\n")
+        try @fmt(&b, "// blend (level 0): RG8_UNORM, R the second material, G its share 0..255; far: R8G8B8A8_SRGB albedo.\n\n")
+        try @fmt(&b, "terrain_world #{:x} terrain_world {{\n", WORLD_ID)
+        try @fmt(&b, "    cells = ({}, {}, {}, {})\n", land::CELL_MIN, land::CELL_MIN, land::CELL_MIN + land::CELL_COUNT - 1, land::CELL_MIN + land::CELL_COUNT - 1)
+        try @fmt(&b, "    min_z = {:.1}\n    max_z = {:.1}\n    levels = {}\n    samples = {}\n", min_z, max_z, LEVELS, SAMPLES)
+        try @fmt(&b, "    heights_offset = {}\n    materials_offset = {}\n    blend_offset = {}\n    far_offset = {}\n",
+            measure_data_offset{ kind = Kind::r16 }, measure_data_offset{ kind = Kind::r8 }, measure_data_offset{ kind = Kind::rg8 }, measure_data_offset{ kind = Kind::rgba8_srgb })
+        try @fmt(&b, "    roads_hash = \"{:016x}\"\n}}\n\n", roads_hash)
+    }
+}

@@ -1,0 +1,106 @@
+// The world graph's authored records (engine/slice/content/world/roads.rec) as the tool carves
+// them: sites (settlements and landmarks, each a level pad) and roads (way points between two
+// sites). Positions become meters from the worldspace origin (cell (0, 0)'s south-west corner),
+// the tool's own coordinates.
+
+use std::{alloc, arena}
+
+namespace roads {
+    error bad_road{ id: data::Id, name: []u8, what: []u8 }
+
+    // How far each pad blends into the ground around it, by kind, unless the record says
+    // (`blend`). Why: a settlement's pad is large and sits on the country's slopes; its 36 m keeps
+    // the blend under 20 degrees on a 10-degree slope. A landmark's 8-12 m pad needs less. A
+    // quarry wants a face: a short blend into a hill is a steep cut.
+    const SETTLEMENT_BLEND: f32 = 36.0
+    const LANDMARK_BLEND: f32 = 14.0
+
+    struct Site {
+        id: data::Id,
+        name: []u8,
+        title: []u8,
+        settlement: bool,
+        x: f32,
+        y: f32,
+        radius: f32,
+        blend: f32,
+        flatten: bool,      // false: the ground is someone else's (the valley's outpost pad)
+        z: f32 = 0.0,       // the pad's level, once the tool has measured it
+    }
+
+    struct Road { id: data::Id, name: []u8, from: usize, to: usize, width: f32, points: []mut valley::V2 }
+
+    struct Plan { sites: []mut Site, roads: []mut Road }
+
+    fn locate_world { p: world::Pos } -> valley::V2 {
+        return valley::V2{ x = @as(f32, p.cx) * world::CELL_SIZE + p.x, y = @as(f32, p.cy) * world::CELL_SIZE + p.y }
+    }
+
+    // The world position (cell + local, z 0) of tool coordinates.
+    fn locate_pos { x: f32, y: f32 } -> world::Pos {
+        return world::normalize_pos{ p = world::Pos{ cx = 0, cy = 0, x, y, z = 0.0 } }
+    }
+
+    fn find_site { sites: []Site, id: data::Id } -> ?usize {
+        for s at k in sites {
+            if s.id == id { return k }
+        }
+        return null
+    }
+
+    // Reads the records of one file (`text`, which must outlive the plan, as everything else
+    // here lives in `heap`).
+    fn read_plan { heap: *mut arena::Arena, file: []u8, text: []u8 } -> !Plan {
+        let mut set = data::new_record_set{ heap }
+        try data::add_text{ &set, file, text }
+        try data::resolve_names{ &set }
+        let mut site_count: usize = 0
+        let mut road_count: usize = 0
+        for rec in data::all_records{ set } {
+            if rec.kind == "settlement" or rec.kind == "landmark" { site_count = site_count + 1 }
+            if rec.kind == "road" { road_count = road_count + 1 }
+        }
+        let sites = try alloc::make(Site, arena::Arena){ realloc = arena::alloc, heap, count = site_count }
+        let road_list = try alloc::make(Road, arena::Arena){ realloc = arena::alloc, heap, count = road_count }
+        let mut ns: usize = 0
+        for rec in data::all_records{ set } {
+            if rec.kind != "settlement" and rec.kind != "landmark" { continue }
+            let settlement = rec.kind == "settlement"
+            let center = locate_world{ p = try data::get_pos{ rec, field = "center" } }
+            let radius = try data::get_f32{ rec, field = "radius" }
+            if radius < 2.0 or radius > 100.0 { return bad_road{ id = rec.id, name = rec.name, what = "radius outside 2..100 m" } }
+            sites[ns] = Site{
+                id = rec.id, name = rec.name, title = try data::get_string_or{ rec, field = "title", default = rec.name }, settlement,
+                x = center.x, y = center.y, radius,
+                blend = try data::get_f32_or{ rec, field = "blend", default = if settlement { SETTLEMENT_BLEND } else { LANDMARK_BLEND } },
+                flatten = try data::get_bool_or{ rec, field = "flatten", default = true }, ..
+            }
+            ns = ns + 1
+        }
+        let mut nr: usize = 0
+        for rec in data::all_records{ set } {
+            if rec.kind != "road" { continue }
+            let from = find_site{ sites, id = try data::get_id{ rec, field = "from" } } ifnull { return bad_road{ id = rec.id, name = rec.name, what = "`from` names no settlement or landmark" } }
+            let to = find_site{ sites, id = try data::get_id{ rec, field = "to" } } ifnull { return bad_road{ id = rec.id, name = rec.name, what = "`to` names no settlement or landmark" } }
+            let width = try data::get_f32{ rec, field = "width" }
+            if width < 1.0 or width > 12.0 { return bad_road{ id = rec.id, name = rec.name, what = "width outside 1..12 m" } }
+            let items = try data::get_list{ rec, field = "points" }
+            if items.len < 2 { return bad_road{ id = rec.id, name = rec.name, what = "fewer than two points" } }
+            let points = try alloc::make(valley::V2, arena::Arena){ realloc = arena::alloc, heap, count = items.len }
+            for v at k in items {
+                let p = data::unpack_pos{ v } ifnull { return bad_road{ id = rec.id, name = rec.name, what = "a point that isn't a position" } }
+                points[k] = locate_world{ p }
+            }
+            road_list[nr] = Road{ id = rec.id, name = rec.name, from, to, width, points }
+            nr = nr + 1
+        }
+        return Plan{ sites, roads = road_list }
+    }
+
+    // FNV-1a over the bytes: the cache stamp's input hash.
+    fn hash_bytes { bytes: []u8 } -> u64 {
+        let mut h: u64 = 0xCBF29CE484222325
+        for b in bytes { h = (h ^ @as(u64, b)) *% 0x100000001B3 }
+        return h
+    }
+}

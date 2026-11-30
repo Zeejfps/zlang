@@ -1,0 +1,116 @@
+// Pictures of the world for a person or an agent without a renderer: the map seen from straight
+// above, north up, CPU-drawn. Shaded relief (the sun from the north-west, 40 degrees up, the
+// slopes doubled) over
+// the albedo (tiles::paint_albedo), contour lines every 20 m; with `marks`, the cell grid, the
+// roads and the sites drawn over it.
+
+use std::{Fs, alloc, heap, math as libm}
+
+namespace overview {
+    struct View {
+        x0: f32,                  // world meters of the picture's south-west corner
+        y0: f32,
+        meters: f32,              // per pixel
+        size: u32,                // pixels a side
+        marks: bool,
+    }
+
+    fn sample_albedo { albedo: []u32, srgb_to_linear: []f32, x: f32, y: f32 } -> tiles::Rgb {
+        let i = land::index_at{ x = x + 0.25 }
+        let j = land::index_at{ x = y + 0.25 }
+        let c = albedo[j * land::SIDE + i]
+        return tiles::Rgb{ r = srgb_to_linear[c & 255], g = srgb_to_linear[(c >> 8) & 255], b = srgb_to_linear[(c >> 16) & 255] }
+    }
+
+    fn draw_map {
+        mut fs: Fs, mut heap: heap::Heap, path: []u8, view: View, f: land::Field, albedo: []u32, srgb_to_linear: []f32,
+        lines: [][]mut valley::V2, sites: []roads::Site,
+    } -> ! {
+        let n = @as(usize, view.size)
+        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = n * n * 4 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = rgba, count = 0 }
+        let e = @max(view.meters, 1.0)
+        // The sun, toward it: north-west, 40 degrees up.
+        let lx: f32 = -0.5417
+        let ly: f32 = 0.5417
+        let lz: f32 = 0.6428
+        for py in 0..n {
+            for px in 0..n {
+                let x = view.x0 + (@as(f32, px) + 0.5) * view.meters
+                let y = view.y0 + (@as(f32, py) + 0.5) * view.meters
+                let h = land::sample_world{ f, x, y }
+                // Slopes doubled for the shading: gentle country reads at map scale.
+                let dx = (land::sample_world{ f, x = x + e, y } - land::sample_world{ f, x = x - e, y }) / e
+                let dy = (land::sample_world{ f, x, y = y + e } - land::sample_world{ f, x, y = y - e }) / e
+                let inv = 1.0 / libm::sqrtf{ x = dx * dx + dy * dy + 1.0 }
+                let shade = @max((-dx * lx - dy * ly + lz) * inv, 0.0)
+                let c = sample_albedo{ albedo, srgb_to_linear, x, y }
+                let mut light = 0.3 + 1.1 * shade
+                // Contours every 20 m: where the band changes within a pixel.
+                let band = libm::floorf{ x = h / 20.0 }
+                let hx = land::sample_world{ f, x = x + view.meters, y }
+                let hy = land::sample_world{ f, x, y = y + view.meters }
+                if libm::floorf{ x = hx / 20.0 } != band or libm::floorf{ x = hy / 20.0 } != band { light = light * 0.72 }
+                let mut r = tiles::encode_srgb{ v = c.r * light }
+                let mut g = tiles::encode_srgb{ v = c.g * light }
+                let mut b = tiles::encode_srgb{ v = c.b * light }
+                if view.marks {
+                    // The cell grid, faint.
+                    let gx = (x + 1024.0) / 128.0
+                    let gy = (y + 1024.0) / 128.0
+                    let fx = gx - libm::floorf{ x = gx }
+                    let fy = gy - libm::floorf{ x = gy }
+                    let w = view.meters / 128.0
+                    if fx < w or fy < w {
+                        r = @trunc(u8, (@as(u32, r) * 3) / 4)
+                        g = @trunc(u8, (@as(u32, g) * 3) / 4)
+                        b = @trunc(u8, (@as(u32, b) * 3) / 4)
+                    }
+                }
+                let at = (py * n + px) * 4
+                rgba[at] = r
+                rgba[at + 1] = g
+                rgba[at + 2] = b
+                rgba[at + 3] = 255
+            }
+        }
+        if view.marks {
+            for line in lines {
+                for k in 0..line.len {
+                    draw_disc{ rgba, view, x = line[k].x, y = line[k].y, radius = @max(1.0 * view.meters, 1.6), r = 196, g = 48, b = 32, ring = false }
+                }
+            }
+            for s in sites {
+                draw_disc{ rgba, view, x = s.x, y = s.y, radius = @max(s.radius, 4.0 * view.meters), r = 255, g = 255, b = 255, ring = true }
+                draw_disc{ rgba, view, x = s.x, y = s.y, radius = 2.0 * view.meters, r = 255, g = 255, b = 255, ring = false }
+            }
+        }
+        try png::save(heap::Heap){ &fs, realloc = heap::alloc, &heap, path, image = png::Image{ width = view.size, height = view.size, rgba }, alpha = false, bottom_up = true }
+    }
+
+    // A filled disc, or with `ring` its outline (1.5 px), in world meters.
+    fn draw_disc { rgba: []mut u8, view: View, x: f32, y: f32, radius: f32, r: u8, g: u8, b: u8, ring: bool } {
+        let n = @as(i64, view.size)
+        let cx = (x - view.x0) / view.meters
+        let cy = (y - view.y0) / view.meters
+        let rp = radius / view.meters
+        let lo_x = @as(i64, libm::floorf{ x = cx - rp - 2.0 })
+        let lo_y = @as(i64, libm::floorf{ x = cy - rp - 2.0 })
+        let hi_x = @as(i64, libm::floorf{ x = cx + rp + 2.0 })
+        let hi_y = @as(i64, libm::floorf{ x = cy + rp + 2.0 })
+        for py in @max(lo_y, 0)..@min(hi_y + 1, n) {
+            for px in @max(lo_x, 0)..@min(hi_x + 1, n) {
+                let dx = @as(f32, px) + 0.5 - cx
+                let dy = @as(f32, py) + 0.5 - cy
+                let d = libm::sqrtf{ x = dx * dx + dy * dy }
+                let inside = if ring { d <= rp and d >= rp - 1.5 } else { d <= rp }
+                if inside {
+                    let at = @as(usize, py * n + px) * 4
+                    rgba[at] = r
+                    rgba[at + 1] = g
+                    rgba[at + 2] = b
+                }
+            }
+        }
+    }
+}

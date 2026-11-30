@@ -1,0 +1,660 @@
+// The world's field: the 16 x 16 cells (cx, cy in -8..7, 2048 m square) as one 4097 x 4097 grid
+// at 0.5 m, so every shared tile edge is one sample and can't disagree. The commands that shape
+// it, in build_world's order (main.ctx):
+//
+//   compose_world     the country (rolling hills, ridges, the peak, the quarry's and the
+//                     watchtower's hills, the ring of mountains at the world's edge) around the
+//                     valley, which is pasted in exactly as build_valley makes it, its rim's crest
+//                     falling outward to the country
+//   carve_road        each road of content/world/roads.rec: a level bed, cut and fill banks
+//   flatten_site      each site's pad (not the outpost's: the valley made it)
+//   roughen_world     rock faces get ledges, outside the valley
+//   paint_world       materials and the index map's blend; the valley keeps its own paint
+//
+// Coordinates are meters from the worldspace origin (cell (0, 0)'s south-west corner): x, y in
+// -1024..1024; sample (i, j) is at (-1024 + i * 0.5, -1024 + j * 0.5). Only this tool uses these
+// f32 world coordinates; the data it writes is per tile.
+
+use std::{alloc, math as libm, slice}
+
+namespace land {
+    const SIDE: usize = 4097
+    const ORIGIN: f32 = -1024.0
+    const STEP: f32 = 0.5
+    const HALF_WORLD: f32 = 1024.0
+    const CELL_MIN: i32 = -8
+    const CELL_COUNT: i32 = 16
+    // The valley's 513 x 513 field (valley::Field) starts at this sample of ours: (-128 + 1024) / 0.5.
+    const VALLEY_AT: usize = 1792
+    const VALLEY_HALF: f32 = 128.0
+    const SEED: u64 = 0x8101
+    // The landmark peak's centre (measure_country).
+    const PEAK_X: f32 = -420.0
+    const PEAK_Y: f32 = 480.0
+
+    // Roads (carve_road): the centreline's grade limit (rise over run; 0.2 is 11.3 degrees, the
+    // test's limit 15), the banks' slopes, the shoulder kept at the road's height beside it, and
+    // how far a bank may reach from the centreline.
+    const ROAD_GRADE: f32 = 0.2
+    const CUT_SLOPE: f32 = 0.55
+    const FILL_SLOPE: f32 = 0.5
+    const ROAD_SHOULDER: f32 = 1.5
+    const ROAD_REACH: f32 = 80.0
+    const ROAD_WORN: f32 = 0.06
+    // Meters around a valley-made pad (flatten = false) that the valley's own blend covers.
+    const VALLEY_PAD_BLEND: f32 = 6.0
+
+    struct Field {
+        heights: []mut f32,
+        materials: []mut u8,
+        second: []mut u8,
+        share: []mut u8,
+        // Meters from each sample to the nearest road's edge (negative on the road); 1e9 away.
+        road_edge: []mut f32,
+        // Per road while it is carved: the distance to its centreline and the centreline's height
+        // at the nearest point. Also the scratch of roughen_world.
+        near_d: []mut f32,
+        near_z: []mut f32,
+    }
+
+    fn make_field(S) { realloc: alloc::Fn(S), mut heap: S } -> !Field {
+        let n = SIDE * SIDE
+        let heights = try alloc::make(f32, S){ realloc, &heap, count = n }
+        let materials = try alloc::make(u8, S){ realloc, &heap, count = n }
+        let second = try alloc::make(u8, S){ realloc, &heap, count = n }
+        let share = try alloc::make(u8, S){ realloc, &heap, count = n }
+        let road_edge = try alloc::make(f32, S){ realloc, &heap, count = n }
+        let near_d = try alloc::make(f32, S){ realloc, &heap, count = n }
+        let near_z = try alloc::make(f32, S){ realloc, &heap, count = n }
+        slice::fill(f32){ s = road_edge, v = 1e9 }
+        slice::fill(f32){ s = near_d, v = 1e9 }
+        return Field{ heights, materials, second, share, road_edge, near_d, near_z }
+    }
+
+    fn free_field(S) { realloc: alloc::Fn(S), mut heap: S, f: Field } {
+        _ = alloc::resize(f32, S){ realloc, &heap, mem = f.heights, count = 0 }
+        _ = alloc::resize(u8, S){ realloc, &heap, mem = f.materials, count = 0 }
+        _ = alloc::resize(u8, S){ realloc, &heap, mem = f.second, count = 0 }
+        _ = alloc::resize(u8, S){ realloc, &heap, mem = f.share, count = 0 }
+        _ = alloc::resize(f32, S){ realloc, &heap, mem = f.road_edge, count = 0 }
+        _ = alloc::resize(f32, S){ realloc, &heap, mem = f.near_d, count = 0 }
+        _ = alloc::resize(f32, S){ realloc, &heap, mem = f.near_z, count = 0 }
+    }
+
+    fn locate { i: usize } -> f32 { return ORIGIN + @as(f32, i) * STEP }
+
+    // The sample index at or below coordinate `x`, clamped to the grid.
+    fn index_at { x: f32 } -> usize {
+        return @as(usize, @clamp((x - ORIGIN) / STEP, 0.0, @as(f32, SIDE - 1)))
+    }
+
+    // ---- gradient noise (Perlin's, 2D): about -1..1, features about `wavelength` meters across.
+    // The lattice is turned by one of eight angles the seed picks, so octaves don't share axes and
+    // nothing lines up with the map's (value noise on an unturned lattice makes square groves and
+    // straight creases at this scale). Integer hashing and + - * only: the same bits everywhere.
+
+    const TURN_COS: [8]f32 = [1.0, 0.8660254, 0.5, 0.9396926, 0.1736482, 0.7660444, 0.3420201, 0.9848078]
+    const TURN_SIN: [8]f32 = [0.0, 0.5, 0.8660254, 0.3420201, 0.9848078, 0.6427876, 0.9396926, 0.1736482]
+    const GRADIENT_X: [16]f32 = [1.0, 0.9238795, 0.7071068, 0.3826834, 0.0, -0.3826834, -0.7071068, -0.9238795, -1.0, -0.9238795, -0.7071068, -0.3826834, 0.0, 0.3826834, 0.7071068, 0.9238795]
+    const GRADIENT_Y: [16]f32 = [0.0, 0.3826834, 0.7071068, 0.9238795, 1.0, 0.9238795, 0.7071068, 0.3826834, 0.0, -0.3826834, -0.7071068, -0.9238795, -1.0, -0.9238795, -0.7071068, -0.3826834]
+
+    fn hash_bits { seed: u64, ix: i64, iy: i64 } -> u64 {
+        let mut h = (@trunc(u64, ix) *% 0x9E3779B97F4A7C15) ^ (@trunc(u64, iy) *% 0xC2B2AE3D27D4EB4F) ^ (seed *% 0x165667B19E3779F9)
+        h = (h ^ (h >> 30)) *% 0xBF58476D1CE4E5B9
+        h = (h ^ (h >> 27)) *% 0x94D049BB133111EB
+        return h ^ (h >> 31)
+    }
+
+    fn sample_gradient { seed: u64, ix: i64, iy: i64, dx: f32, dy: f32 } -> f32 {
+        let k = hash_bits{ seed, ix, iy } >> 60
+        return GRADIENT_X[k] * dx + GRADIENT_Y[k] * dy
+    }
+
+    fn noise { seed: u64, x: f32, y: f32, wavelength: f32 } -> f32 {
+        let turn = seed % 8
+        let c = TURN_COS[turn]
+        let s = TURN_SIN[turn]
+        let u = (c * x - s * y) / wavelength + 1000.0
+        let v = (s * x + c * y) / wavelength + 1000.0
+        let fu = libm::floorf{ x = u }
+        let fv = libm::floorf{ x = v }
+        let ix = @as(i64, fu)
+        let iy = @as(i64, fv)
+        let tx = u - fu
+        let ty = v - fv
+        let a = sample_gradient{ seed, ix, iy, dx = tx, dy = ty }
+        let b = sample_gradient{ seed, ix = ix + 1, iy, dx = tx - 1.0, dy = ty }
+        let d = sample_gradient{ seed, ix, iy = iy + 1, dx = tx, dy = ty - 1.0 }
+        let e = sample_gradient{ seed, ix = ix + 1, iy = iy + 1, dx = tx - 1.0, dy = ty - 1.0 }
+        let ex = valley::ease{ t = tx }
+        let ey = valley::ease{ t = ty }
+        return 1.4 * lerp{ a = lerp{ a, b, t = ex }, b = lerp{ a = d, b = e, t = ex }, t = ey }
+    }
+
+    // 1 on the lines where the noise crosses 0, falling to 0 away from them: ridges, their crests
+    // rounded over a few meters (|n| softened), so no crease is one sample wide.
+    fn ridge { seed: u64, x: f32, y: f32, wavelength: f32 } -> f32 {
+        let n = noise{ seed, x, y, wavelength }
+        return @max(1.0 - libm::sqrtf{ x = n * n + 0.0004 }, 0.0)
+    }
+
+    fn smoothstep { e0: f32, e1: f32, x: f32 } -> f32 { return valley::smoothstep{ e0, e1, x } }
+
+    fn lerp { a: f32, b: f32, t: f32 } -> f32 { return a + (b - a) * t }
+
+    // The field's height at (x, y), bilinear.
+    fn sample_world { f: Field, x: f32, y: f32 } -> f32 {
+        let u = @clamp((x - ORIGIN) / STEP, 0.0, @as(f32, SIDE - 1) - 0.001)
+        let v = @clamp((y - ORIGIN) / STEP, 0.0, @as(f32, SIDE - 1) - 0.001)
+        let i = @as(usize, u)
+        let j = @as(usize, v)
+        let tx = u - @as(f32, i)
+        let ty = v - @as(f32, j)
+        let h = f.heights
+        let s = lerp{ a = h[j * SIDE + i], b = h[j * SIDE + i + 1], t = tx }
+        let n = lerp{ a = h[(j + 1) * SIDE + i], b = h[(j + 1) * SIDE + i + 1], t = tx }
+        return lerp{ a = s, b = n, t = ty }
+    }
+
+    // The slope at a sample as rise over run (central differences).
+    fn measure_gradient { heights: []f32, i: usize, j: usize } -> f32 {
+        let i0 = if i > 0 { i - 1 } else { i }
+        let i1 = @min(i + 1, SIDE - 1)
+        let j0 = if j > 0 { j - 1 } else { j }
+        let j1 = @min(j + 1, SIDE - 1)
+        let dx = (heights[j * SIDE + i1] - heights[j * SIDE + i0]) / (@as(f32, i1 - i0) * STEP)
+        let dy = (heights[j1 * SIDE + i] - heights[j0 * SIDE + i]) / (@as(f32, j1 - j0) * STEP)
+        return libm::sqrtf{ x = dx * dx + dy * dy }
+    }
+
+    // Meters from (x, y) outside the valley's square; 0 inside.
+    fn measure_valley_outside { x: f32, y: f32 } -> f32 {
+        let dx = @max(math::abs{ x } - VALLEY_HALF, 0.0)
+        let dy = @max(math::abs{ x = y } - VALLEY_HALF, 0.0)
+        return libm::sqrtf{ x = dx * dx + dy * dy }
+    }
+
+    fn is_in_valley { x: f32, y: f32 } -> bool {
+        return math::abs{ x } <= VALLEY_HALF and math::abs{ x = y } <= VALLEY_HALF
+    }
+
+    // ---- the country
+
+    // Meters in from the world's edge, its corners rounded, wobbled by noise (bays and spurs
+    // 600, 180 and 55 m across): the ring of mountains follows it.
+    fn measure_world_edge_depth { x: f32, y: f32 } -> f32 {
+        let corner: f32 = 220.0
+        let qx = math::abs{ x } - (HALF_WORLD - corner)
+        let qy = math::abs{ x = y } - (HALF_WORLD - corner)
+        let ox = @max(qx, 0.0)
+        let oy = @max(qy, 0.0)
+        let outside = libm::sqrtf{ x = ox * ox + oy * oy }
+        let inside = @min(@max(qx, qy), 0.0)
+        let raw = -(outside + inside - corner)
+        if raw > 360.0 { return raw }
+        return raw + 70.0 * noise{ seed = SEED + 10, x, y, wavelength = 600.0 } + 26.0 * noise{ seed = SEED + 11, x, y, wavelength = 180.0 } + 8.0 * noise{ seed = SEED + 17, x, y, wavelength = 55.0 }
+    }
+
+    // A round hill: `height` at (cx, cy), falling smoothly to 0 at `radius`.
+    fn measure_hill { x: f32, y: f32, cx: f32, cy: f32, radius: f32, height: f32 } -> f32 {
+        let dx = x - cx
+        let dy = y - cy
+        let d2 = dx * dx + dy * dy
+        if d2 >= radius * radius { return 0.0 }
+        let t = 1.0 - libm::sqrtf{ x = d2 } / radius
+        return height * t * t * (3.0 - 2.0 * t)
+    }
+
+    // The country's height at (x, y), before the valley and the roads.
+    fn measure_country { x: f32, y: f32 } -> f32 {
+        let base = 52.0 + 14.0 * noise{ seed = SEED, x, y, wavelength = 900.0 }
+        let hills = 36.0 * noise{ seed = SEED + 1, x, y, wavelength = 460.0 }
+            + 17.0 * noise{ seed = SEED + 2, x, y, wavelength = 200.0 }
+            + 7.0 * noise{ seed = SEED + 3, x, y, wavelength = 90.0 }
+            + 2.0 * noise{ seed = SEED + 4, x, y, wavelength = 36.0 }
+            + 0.7 * noise{ seed = SEED + 5, x, y, wavelength = 15.0 }
+            + 0.25 * noise{ seed = SEED + 16, x, y, wavelength = 6.0 }
+        // Ridges: sharp crests along the noise's zero lines, in some parts of the map.
+        let r = ridge{ seed = SEED + 6, x, y, wavelength = 520.0 }
+        let ridges = 55.0 * r * r * r * smoothstep{ e0 = -0.2, e1 = 0.4, x = noise{ seed = SEED + 7, x, y, wavelength = 1100.0 } }
+        let mut h = base + hills + ridges
+        // The lowland east of the valley, where the pass opens and the road starts out level.
+        h = h + measure_hill{ x, y, cx = 300.0, cy = 80.0, radius = 330.0, height = -26.0 }
+        // Low ground settles into flat meadows: below 18 m, a third of the depth.
+        if h < 18.0 { h = 18.0 - (18.0 - h) * 0.33 }
+        // The landmark peak, north-west of the valley: about 250 m above the country, steep
+        // near the top, its flanks cut by ridged spurs.
+        let px = x - PEAK_X
+        let py = y - PEAK_Y
+        let pd2 = px * px + py * py
+        if pd2 < 430.0 * 430.0 {
+            let t = 1.0 - libm::sqrtf{ x = pd2 } / 430.0
+            let spurs = 0.72 + 0.4 * ridge{ seed = SEED + 8, x, y, wavelength = 130.0 } + 0.08 * noise{ seed = SEED + 9, x, y, wavelength = 30.0 }
+            h = h + 235.0 * libm::powf{ x = t, y = 1.8 } * spurs
+        }
+        // The quarry's hill (its pad cuts into the north-west flank) and the watchtower's rise.
+        h = h + measure_hill{ x, y, cx = 650.0, cy = -215.0, radius = 190.0, height = 50.0 }
+        h = h + measure_hill{ x, y, cx = 598.0, cy = 500.0, radius = 120.0, height = 18.0 }
+        // The ring of mountains at the world's edge, in three tiers like the valley's rim: low
+        // foothills, a band of cliffs far over 50 degrees (the part that keeps the player in), an
+        // upper slope to a crest that rises and falls.
+        let d = measure_world_edge_depth{ x, y }
+        if d < 260.0 {
+            h = h + 22.0 * (1.0 + 0.4 * noise{ seed = SEED + 12, x, y, wavelength = 90.0 }) * smoothstep{ e0 = 220.0, e1 = 150.0, x = d }
+                + 120.0 * (1.0 + 0.2 * noise{ seed = SEED + 13, x, y, wavelength = 220.0 }) * smoothstep{ e0 = 150.0, e1 = 95.0, x = d }
+                + 65.0 * (1.0 + 0.45 * noise{ seed = SEED + 14, x, y, wavelength = 170.0 }) * smoothstep{ e0 = 95.0, e1 = 0.0, x = d }
+                + 14.0 * ridge{ seed = SEED + 15, x, y, wavelength = 70.0 } * smoothstep{ e0 = 150.0, e1 = 40.0, x = d }
+        }
+        return h
+    }
+
+    // The country everywhere, and the valley pasted into its square: inside it the valley's
+    // heights exactly; outside, the valley's ground and rim carried on (measure_valley_outline)
+    // and blended into the country over 120 m (give or take 30), with buttresses along the way.
+    fn compose_world { mut f: Field, v: valley::Field } {
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let x = locate{ i }
+                let y = locate{ i = j }
+                let k = j * SIDE + i
+                if is_in_valley{ x, y } {
+                    let vk = (j - VALLEY_AT) * valley::SIDE + (i - VALLEY_AT)
+                    f.heights[k] = v.heights[vk]
+                    continue
+                }
+                let ex = @clamp(x, -VALLEY_HALF, VALLEY_HALF)
+                let ey = @clamp(y, -VALLEY_HALF, VALLEY_HALF)
+                let country = measure_country{ x, y }
+                let dx = x - ex
+                let dy = y - ey
+                let dist = libm::sqrtf{ x = dx * dx + dy * dy }
+                if dist > 200.0 {
+                    f.heights[k] = country
+                    continue
+                }
+                // The valley's own ground and rim carried past its edge (its crest goes on level,
+                // its noise with it), corrected to meet its edge exactly within 16 m.
+                let edge = valley::sample_field{ f = v, x = ex, y = ey }
+                let carried = measure_valley_outline{ x, y } + (edge - measure_valley_outline{ x = ex, y = ey }) * smoothstep{ e0 = 16.0, e1 = 0.0, x = dist }
+                let width = 120.0 + 30.0 * noise{ seed = SEED + 30, x, y, wavelength = 170.0 }
+                let s = smoothstep{ e0 = 0.0, e1 = width, x = dist }
+                let buttress = (9.0 * noise{ seed = SEED + 31, x, y, wavelength = 45.0 } + 3.0 * noise{ seed = SEED + 32, x, y, wavelength = 14.0 }) * 4.0 * s * (1.0 - s)
+                f.heights[k] = lerp{ a = carried, b = country, t = s } + buttress
+            }
+        }
+    }
+
+    // The pass: a saddle cut down through the valley's rim where a road leaves its square. No
+    // ground near (x, y) stays above a surface level at `floor` within a quarter of `radius`,
+    // rising 0.5 m a meter beyond (27 degrees); low ground is left alone (nothing is dug).
+    // Inside the valley's square only the rim itself (rim depth under 40 m, fully under 28) is
+    // cut: its floor stays.
+    fn notch_pass { mut f: Field, x: f32, y: f32, radius: f32, floor: f32 } {
+        let i0 = index_at{ x = x - radius }
+        let i1 = index_at{ x = x + radius }
+        let j0 = index_at{ x = y - radius }
+        let j1 = index_at{ x = y + radius }
+        for j in j0..j1 + 1 {
+            for i in i0..i1 + 1 {
+                let px = locate{ i }
+                let py = locate{ i = j }
+                let dx = px - x
+                let dy = py - y
+                let d = libm::sqrtf{ x = dx * dx + dy * dy }
+                let mut w = smoothstep{ e0 = radius, e1 = radius * 0.8, x = d }
+                if is_in_valley{ x = px, y = py } {
+                    w = w * smoothstep{ e0 = 40.0, e1 = 28.0, x = valley::measure_rim_depth{ seed = RIM_SEED, x = px, y = py } }
+                }
+                let k = j * SIDE + i
+                let surface = floor + 0.5 * @max(d - radius * 0.25, 0.0)
+                f.heights[k] = lerp{ a = f.heights[k], b = @min(f.heights[k], surface), t = w }
+            }
+        }
+    }
+
+    // The mean height over a disc: the level a cut-and-fill pad there settles at.
+    fn measure_disc_mean { f: Field, x: f32, y: f32, radius: f32 } -> f32 {
+        let mut sum: f64 = 0.0
+        let mut n: f64 = 0.0
+        let i0 = index_at{ x = x - radius }
+        let i1 = index_at{ x = x + radius } + 1
+        let j0 = index_at{ x = y - radius }
+        let j1 = index_at{ x = y + radius } + 1
+        for j in j0..@min(j1, SIDE) {
+            for i in i0..@min(i1, SIDE) {
+                let dx = locate{ i } - x
+                let dy = locate{ i = j } - y
+                if dx * dx + dy * dy <= radius * radius {
+                    sum = sum + @as(f64, f.heights[j * SIDE + i])
+                    n = n + 1.0
+                }
+            }
+        }
+        return @as(f32, sum / @max(n, 1.0))
+    }
+
+    // Meters from (x, y) to the nearest site's pad edge (negative inside a pad).
+    fn measure_pad_distance { sites: []roads::Site, x: f32, y: f32 } -> f32 {
+        let mut best: f32 = 1e9
+        for s in sites {
+            let dx = x - s.x
+            let dy = y - s.y
+            best = @min(best, libm::sqrtf{ x = dx * dx + dy * dy } - s.radius)
+        }
+        return best
+    }
+
+    // ---- roads
+
+    // The most points `trace_road` makes for a road.
+    fn count_trace { points: []valley::V2 } -> usize {
+        let mut n: usize = 1
+        for k in 0..points.len - 1 {
+            let dx = points[k + 1].x - points[k].x
+            let dy = points[k + 1].y - points[k].y
+            n = n + @as(usize, libm::sqrtf{ x = dx * dx + dy * dy }) + 1
+        }
+        return n
+    }
+
+    // The road's centreline: a Catmull-Rom curve through its way points (`curve` is scratch for
+    // it), resampled to points evenly spaced along it, at most 1 m apart (so the grade limit
+    // and the smoothing see equal steps). Returns how many points of `out`.
+    fn trace_road { points: []valley::V2, curve: []mut valley::V2, out: []mut valley::V2 } -> usize {
+        let n = valley::trace_path{ points, out = curve }
+        let mut length: f32 = 0.0
+        for k in 1..n { length = length + measure_run{ line = curve[..n], k } }
+        let steps = @as(usize, libm::ceilf{ x = length })
+        let step = length / @as(f32, steps)
+        out[0] = curve[0]
+        let mut at: usize = 1                  // the curve's point ahead of us
+        let mut walked: f32 = 0.0              // curve length up to curve[at - 1]
+        for m in 1..steps {
+            let want = step * @as(f32, m)
+            while at < n - 1 and walked + measure_run{ line = curve[..n], k = at } < want {
+                walked = walked + measure_run{ line = curve[..n], k = at }
+                at = at + 1
+            }
+            let run = measure_run{ line = curve[..n], k = at }
+            let t = if run > 0.0 { @clamp((want - walked) / run, 0.0, 1.0) } else { 0.0 }
+            out[m] = valley::V2{ x = lerp{ a = curve[at - 1].x, b = curve[at].x, t }, y = lerp{ a = curve[at - 1].y, b = curve[at].y, t } }
+        }
+        out[steps] = curve[n - 1]
+        return steps + 1
+    }
+
+    // The centreline's heights (`profile`, one per line point): the ground under it smoothed
+    // over 15 m each way; held at a pad's level within a site's pad and blend; then no steeper
+    // than ROAD_GRADE between neighbours (the held points stay); then smoothed over 3 m each way
+    // and limited again (beside a held stretch the average steepens). `ground` is scratch of the
+    // line's length.
+    fn shape_profile { f: Field, line: []valley::V2, sites: []roads::Site, profile: []mut f32, ground: []mut f32, held: []mut bool } {
+        let n = line.len
+        for p at k in line { ground[k] = sample_world{ f, x = p.x, y = p.y } }
+        smooth_line{ src = ground, dst = profile, held, reach = 15, use_held = false }
+        for p at k in line {
+            held[k] = false
+            for s in sites {
+                let dx = p.x - s.x
+                let dy = p.y - s.y
+                let reach = s.radius + (if s.flatten { s.blend } else { VALLEY_PAD_BLEND })
+                if dx * dx + dy * dy <= reach * reach {
+                    profile[k] = s.z
+                    held[k] = true
+                }
+            }
+        }
+        limit_grade{ line, profile, held }
+        slice::copy(f32){ dst = ground[..n], src = profile[..n] }
+        smooth_line{ src = ground[..n], dst = profile, held, reach = 3, use_held = true }
+        limit_grade{ line, profile, held }
+    }
+
+    // No steeper than ROAD_GRADE between neighbouring points: forward and backward passes until
+    // nothing moves; held points stay.
+    fn limit_grade { line: []valley::V2, profile: []mut f32, held: []bool } {
+        let n = line.len
+        for _ in 0..200 {
+            let mut moved = false
+            for k in 1..n {
+                if held[k] { continue }
+                let run = measure_run{ line, k }
+                let lo = profile[k - 1] - ROAD_GRADE * run
+                let hi = profile[k - 1] + ROAD_GRADE * run
+                let z = @clamp(profile[k], lo, hi)
+                if z != profile[k] { profile[k] = z; moved = true }
+            }
+            let mut k = n - 1
+            while k > 0 {
+                k = k - 1
+                if held[k] { continue }
+                let run = measure_run{ line, k = k + 1 }
+                let lo = profile[k + 1] - ROAD_GRADE * run
+                let hi = profile[k + 1] + ROAD_GRADE * run
+                let z = @clamp(profile[k], lo, hi)
+                if z != profile[k] { profile[k] = z; moved = true }
+            }
+            if not moved { break }
+        }
+    }
+
+    // Meters from line point k - 1 to k.
+    fn measure_run { line: []valley::V2, k: usize } -> f32 {
+        let dx = line[k].x - line[k - 1].x
+        let dy = line[k].y - line[k - 1].y
+        return libm::sqrtf{ x = dx * dx + dy * dy }
+    }
+
+    // A moving average over `reach` points each way, the window shrunk evenly near the ends (so
+    // it stays symmetric); with `use_held`, held points keep their value.
+    fn smooth_line { src: []f32, dst: []mut f32, held: []bool, reach: usize, use_held: bool } {
+        let n = src.len
+        for k in 0..n {
+            if use_held and held[k] { dst[k] = src[k]; continue }
+            let w = @min(@min(reach, k), n - 1 - k)
+            let mut sum: f32 = 0.0
+            for m in k - w..k + w + 1 { sum = sum + src[m] }
+            dst[k] = sum / @as(f32, 2 * w + 1)
+        }
+    }
+
+    // Carves one road along `line` at heights `profile`: within the half width and the shoulder
+    // the ground takes the centreline's height (the road itself worn ROAD_WORN lower); beyond, it
+    // is clamped between a fill bank falling at FILL_SLOPE and a cut bank rising at CUT_SLOPE from
+    // the shoulder's edge, so the road runs on an embankment over a dip and in a cutting through a
+    // rise (the pass through the valley's rim is such a cutting). The ground inside a pad is left
+    // alone (the pad is flattened after, or is the valley's). Records road_edge for painting.
+    fn carve_road { mut f: Field, line: []valley::V2, profile: []f32, half_width: f32, sites: []roads::Site } {
+        let n = line.len
+        let reach = ROAD_REACH
+        let mut bx0: f32 = 1e9
+        let mut by0: f32 = 1e9
+        let mut bx1: f32 = -1e9
+        let mut by1: f32 = -1e9
+        for p in line {
+            bx0 = @min(bx0, p.x)
+            by0 = @min(by0, p.y)
+            bx1 = @max(bx1, p.x)
+            by1 = @max(by1, p.y)
+        }
+        let i0 = index_at{ x = bx0 - reach }
+        let i1 = index_at{ x = bx1 + reach }
+        let j0 = index_at{ x = by0 - reach }
+        let j1 = index_at{ x = by1 + reach }
+        for j in j0..j1 + 1 {
+            for i in i0..i1 + 1 { f.near_d[j * SIDE + i] = 1e9 }
+        }
+        for k in 0..n - 1 {
+            let a = line[k]
+            let b = line[k + 1]
+            let si0 = index_at{ x = @min(a.x, b.x) - reach }
+            let si1 = index_at{ x = @max(a.x, b.x) + reach }
+            let sj0 = index_at{ x = @min(a.y, b.y) - reach }
+            let sj1 = index_at{ x = @max(a.y, b.y) + reach }
+            let ex = b.x - a.x
+            let ey = b.y - a.y
+            let len2 = @max(ex * ex + ey * ey, 0.000001)
+            for j in sj0..sj1 + 1 {
+                let py = locate{ i = j } - a.y
+                for i in si0..si1 + 1 {
+                    let px = locate{ i } - a.x
+                    let t = @clamp((px * ex + py * ey) / len2, 0.0, 1.0)
+                    let qx = px - ex * t
+                    let qy = py - ey * t
+                    let d2 = qx * qx + qy * qy
+                    let at = j * SIDE + i
+                    if d2 < f.near_d[at] {
+                        f.near_d[at] = d2
+                        f.near_z[at] = lerp{ a = profile[k], b = profile[k + 1], t }
+                    }
+                }
+            }
+        }
+        for j in j0..j1 + 1 {
+            for i in i0..i1 + 1 {
+                let at = j * SIDE + i
+                if f.near_d[at] >= reach * reach { continue }
+                let d = libm::sqrtf{ x = f.near_d[at] }
+                f.road_edge[at] = @min(f.road_edge[at], d - half_width)
+                let x = locate{ i }
+                let y = locate{ i = j }
+                let pad = measure_pad_distance{ sites, x, y }
+                if pad < 0.0 { continue }
+                let r = f.near_z[at]
+                let h = f.heights[at]
+                if d <= half_width + ROAD_SHOULDER {
+                    let worn = ROAD_WORN * (1.0 - smoothstep{ e0 = half_width - 0.5, e1 = half_width + 0.5, x = d }) * smoothstep{ e0 = 0.0, e1 = 3.0, x = pad }
+                    f.heights[at] = r - worn
+                } else {
+                    // The banks wander by up to 3 m (noise 28 m across), so a deep cut isn't two planes.
+                    let e = d - half_width - ROAD_SHOULDER
+                    let wander = 3.0 * noise{ seed = SEED + 60, x, y, wavelength = 28.0 } * smoothstep{ e0 = 0.0, e1 = 8.0, x = e }
+                    f.heights[at] = @clamp(h, r - FILL_SLOPE * e + wander, r + CUT_SLOPE * e + wander)
+                }
+            }
+        }
+    }
+
+    // A level disc at height z, blended into the ground around it over `blend` meters.
+    fn flatten_site { mut f: Field, x: f32, y: f32, radius: f32, blend: f32, z: f32 } {
+        let reach = radius + blend
+        let i0 = index_at{ x = x - reach }
+        let i1 = index_at{ x = x + reach }
+        let j0 = index_at{ x = y - reach }
+        let j1 = index_at{ x = y + reach }
+        for j in j0..j1 + 1 {
+            for i in i0..i1 + 1 {
+                let dx = locate{ i } - x
+                let dy = locate{ i = j } - y
+                let d = libm::sqrtf{ x = dx * dx + dy * dy } - radius
+                let k = j * SIDE + i
+                f.heights[k] = lerp{ a = z, b = f.heights[k], t = smoothstep{ e0 = 0.0, e1 = blend, x = d } }
+            }
+        }
+    }
+
+    // Rough rock outside the valley: noise `amplitude` meters high where the slope (rise over
+    // run) is between `from_slope` and `to_slope`; level ground (pads, roads, banks under
+    // from_slope) is left exactly as it is. Fades in over the first 4 m outside the valley.
+    fn roughen_world { mut f: Field, seed: u64, amplitude: f32, wavelength: f32, from_slope: f32, to_slope: f32 } {
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let k = j * SIDE + i
+                let x = locate{ i }
+                let y = locate{ i = j }
+                let out = measure_valley_outside{ x, y }
+                let mut h = f.heights[k]
+                if out > 0.0 {
+                    let w = smoothstep{ e0 = from_slope, e1 = to_slope, x = measure_gradient{ heights = f.heights, i, j } } * smoothstep{ e0 = 0.0, e1 = 4.0, x = out }
+                    if w > 0.0 {
+                        h = h + w * amplitude * (noise{ seed, x, y, wavelength } + 0.5 * noise{ seed = seed + 1, x, y, wavelength = wavelength * 0.45 })
+                    }
+                }
+                f.near_z[k] = h
+            }
+        }
+        slice::copy(f32){ dst = f.heights, src = f.near_z }
+    }
+
+    // ---- paint
+
+    // Materials and the index map's blend (as the valley's paint_materials): grass; forest floor
+    // in the big woods (noise 520 m across) with clearings, thinning to none at the treeline
+    // (115..165 m) and on steep ground, none within `clear` meters of roads and pads; rock past
+    // 40 degrees, and past 24 degrees above 185 m; path on the roads; gravel on the pads. Inside
+    // the valley's square, where the ground is the valley's (within 2 cm), the valley's paint
+    // stays, with the new road and pads painted over it.
+    fn paint_world { mut f: Field, v: valley::Field, sites: []roads::Site, seed: u64, clear: f32 } {
+        let rock_slope: f32 = 0.839
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let k = j * SIDE + i
+                let x = locate{ i }
+                let y = locate{ i = j }
+                let h = f.heights[k]
+                let edge = f.road_edge[k]
+                let pad = measure_pad_distance{ sites, x, y }
+                let mut w: [5]f32 = [0.0, 0.0, 0.0, 0.0, 0.0]
+                let mut m = world::MATERIAL_GRASS
+                let mut kept = false
+                if is_in_valley{ x, y } {
+                    let vk = (j - VALLEY_AT) * valley::SIDE + (i - VALLEY_AT)
+                    if math::abs{ x = h - v.heights[vk] } < 0.02 {
+                        kept = true
+                        m = v.materials[vk]
+                        let s = @as(f32, v.share[vk]) / 255.0
+                        w[m] = 1.0 - s
+                        w[v.second[vk]] = w[v.second[vk]] + s
+                    }
+                }
+                if not kept {
+                    let gradient = measure_gradient{ heights = f.heights, i, j }
+                    // The big woods and the open country between them (noise 520 m across), the
+                    // edges ragged (160 m), groves and clearings within (26 m and 9 m).
+                    let woods = 1.1 * smoothstep{ e0 = -0.3, e1 = 0.3, x = noise{ seed = seed + 2, x, y, wavelength = 520.0 } } - 0.55 + 0.2 * noise{ seed = seed + 3, x, y, wavelength = 160.0 }
+                    let mut grove = 0.45 * noise{ seed, x, y, wavelength = 26.0 } + 0.2 * noise{ seed = seed + 1, x, y, wavelength = 9.0 } + woods + 0.12
+                    // Near the valley its own groves (valley::paint_materials's field, its rim's
+                    // bands carried past the square), giving way to the country's over 60 m.
+                    let out = measure_valley_outside{ x, y }
+                    if out < 60.0 {
+                        let d = valley::measure_rim_depth{ seed = RIM_SEED, x, y }
+                        let band = 0.6 * smoothstep{ e0 = 50.0, e1 = 40.0, x = d } * smoothstep{ e0 = 24.0, e1 = 28.0, x = d } + 0.6 * smoothstep{ e0 = 16.0, e1 = 12.0, x = d }
+                        let valley_grove = 0.6 * valley::sample_noise{ seed = VALLEY_PAINT_SEED, x, y, wavelength = 26.0 } + 0.25 * valley::sample_noise{ seed = VALLEY_PAINT_SEED + 1, x, y, wavelength = 9.0 } + band - 0.55
+                        grove = lerp{ a = valley_grove, b = grove, t = smoothstep{ e0 = 0.0, e1 = 60.0, x = out } }
+                    }
+                    grove = grove - 0.9 * smoothstep{ e0 = 115.0, e1 = 165.0, x = h } - 0.5 * smoothstep{ e0 = 0.55, e1 = 0.8, x = gradient }
+                    let near_distance = @min(edge, pad)
+                    if grove > 0.0 and near_distance >= clear { m = world::MATERIAL_FOREST }
+                    let alpine = smoothstep{ e0 = 175.0, e1 = 195.0, x = h }
+                    let rock_at = lerp{ a = rock_slope, b = 0.45, t = alpine }
+                    if gradient > rock_at { m = world::MATERIAL_ROCK }
+                    w[0] = 1.0
+                    paint_over{ &w, m = world::MATERIAL_FOREST, a = smoothstep{ e0 = -0.15, e1 = 0.15, x = grove } * smoothstep{ e0 = clear - 1.5, e1 = clear + 1.5, x = near_distance } }
+                    paint_over{ &w, m = world::MATERIAL_ROCK, a = smoothstep{ e0 = rock_at * 0.8, e1 = rock_at * 1.25, x = gradient } }
+                }
+                if edge <= 0.0 { m = world::MATERIAL_PATH }
+                if pad <= 0.0 { m = world::MATERIAL_GRAVEL }
+                paint_over{ &w, m = world::MATERIAL_PATH, a = smoothstep{ e0 = 1.0, e1 = -1.0, x = edge } }
+                paint_over{ &w, m = world::MATERIAL_GRAVEL, a = smoothstep{ e0 = 1.5, e1 = -1.5, x = pad } }
+                let mut second = m
+                let mut best: f32 = 0.0
+                for c in 0..5 {
+                    if @as(u8, c) != m and w[c] > best {
+                        best = w[c]
+                        second = @as(u8, c)
+                    }
+                }
+                let pair = w[m] + best
+                f.materials[k] = m
+                f.second[k] = second
+                f.share[k] = if best > 0.0 and pair > 0.0 { @round_saturate(u8, best / pair * 255.0) } else { 0 }
+            }
+        }
+    }
+
+    // Paints material `m` over the weights `w` with coverage `a`: the rest keep 1 - a of theirs.
+    fn paint_over { mut w: [5]f32, m: u8, a: f32 } {
+        for c in 0..5 { w[c] = w[c] * (1.0 - a) }
+        w[m] = w[m] + a
+    }
+}
