@@ -86,8 +86,10 @@ fi
 l=$(run list --state "$start" --script "$src/drive_list.script")
 list_of "$logs/list.log" > "$logs/dialogue_list.txt"
 list_of "$logs/inventory.log" > "$logs/inventory_list.txt"
-if [ "$l" = 0 ] && [ -s "$logs/dialogue_list.txt" ] && cmp -s "$logs/dialogue_list.txt" "$src/golden/dialogue_list.txt" \
-    && [ -s "$logs/inventory_list.txt" ] && ! cmp -s "$logs/inventory_list.txt" "$src/golden/dialogue_list.txt"; then
+# The golden as checked out (a Windows checkout may give it CRLF line ends), as LF.
+tr -d '\r' < "$src/golden/dialogue_list.txt" > "$logs/golden_dialogue_list.txt"
+if [ "$l" = 0 ] && [ -s "$logs/dialogue_list.txt" ] && cmp -s "$logs/dialogue_list.txt" "$logs/golden_dialogue_list.txt" \
+    && [ -s "$logs/inventory_list.txt" ] && ! cmp -s "$logs/inventory_list.txt" "$logs/golden_dialogue_list.txt"; then
     pass "ui drive list golden" "$(wc -l < "$logs/dialogue_list.txt") nodes equal to golden/dialogue_list.txt; control: the inventory's $(wc -l < "$logs/inventory_list.txt") nodes against it: FAIL"
 else
     fail "ui drive list golden" "$logs/list.log: exit $l; diff $logs/dialogue_list.txt $src/golden/dialogue_list.txt"

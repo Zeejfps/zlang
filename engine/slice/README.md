@@ -35,7 +35,8 @@ The slice's game: [GAME.md](GAME.md) is the spec, [DESIGN.md](DESIGN.md) the des
 | F5 / F9 | save / load `engine/slice/saves/quick.delta`; a toast says "Saved.", "Loaded.", "No save yet." or that the load failed |
 | F11 | fullscreen on / off |
 | F12 | screenshot to `engine/slice/out/shot_NNNN.png` |
-| click | captures the mouse; losing focus frees it. Gameplay input counts only while it is captured; until then "Click to play" shows mid-screen |
+| click | captures the mouse; losing focus frees it. Gameplay input counts only while it is captured (or a panel has it, below); until then "Click to play" shows mid-screen |
+| the pointer | while a dialogue or the inventory is open the mouse is the UI's: freed and shown, no mouse look; a choice highlights under it and a click picks it (as its number key does); "Tab items" in the hint and "Tab" in the inventory's title open and close the inventory. The keys still work. When the panel closes the mouse is captured again without a look jump. The UI's only way into the game is the next tick's Input, the fields the keys fill (engine/slice/ui/README.md, Actions) |
 
 ## Playing the quest
 - A toast at the start: someone is by the fire at the outpost. Walk north-east to it; talk to Warden Mara (E), accept (1). She turns to face you as you come near.
@@ -143,6 +144,12 @@ One per line; `//` starts a comment. Every tick a command runs is a real tick (l
 | `anim watch NAME`, `anim watched`, `anim bones NAME` | counts its pose cycles and the ground it covers from now; prints cycles × stride against the ground; its hit capsules now |
 | `aim NAME PART` | the player looks at the middle of NAME's capsule PART (a bone capsule, `proxy`, or `gap`: between the calves), at once |
 | `pace NAME M/S` | a route walker's speed from now (its Route restarted here) |
+| `ui press PATH` | presses the UI's widget at PATH as a pointer would (to its centre, the left button down, up, through the Ui's events, a UI frame after each), then one tick with what it did as its Input (a choice is `press N`'s input, the inventory's buttons `press tab`'s). Fails naming the path when no such widget is shown, when it is disabled, when it is not a button, when another widget covers its centre, or when the press did nothing |
+| `ui hover PATH` | the pointer to the widget's centre (a choice highlights; for a `shot`) |
+| `ui list [PREFIX]` | prints every node of the UI (or those whose path starts with PREFIX), one a line in the order they are drawn: `tick T: ui PATH ROLE [X Y W H] FLAGS "TEXT"`, the rectangle in pixels, the flags `selected` (under the pointer; the crosshair on a target), `pressed`, `disabled`; then their count and the size. How an agent finds the UI: paths in engine/slice/ui/README.md, Paths |
+| `ui text PATH` | prints the node's text |
+
+The `ui` commands and `expect ui*` build a UI frame from the World as it is (the last tick, the shot's alpha 1). The UI needs no renderer: headless they run without a GPU, at `--size` (default 1280x720), motion off (every tween at its end); in the window at its size, motion on. A PATH is a node's full path or a suffix naming one node (`ui::find_node`).
 
 `expect` (fails the script with the actual value):
 
@@ -174,6 +181,11 @@ One per line; `//` starts a comment. Every tick a command runs is a real tick (l
 | `anim_phase NAME TOL`, `anim_step PCT` | its pose phase within TOL cycles of the phase of data; the `anim watch`'s cycles × stride within PCT % of the ground covered |
 | `time HH:MM` | the game time's hour and minute |
 | `at_place NAME [M]` | the scheduled person stays at its entry's place, within M m (default 0.3) horizontally |
+| `ui PATH`, `no_ui PATH` | the UI shows / doesn't show a node at PATH |
+| `ui_text PATH TEXT` | its text is TEXT (the failure prints the actual text) |
+| `ui_count PREFIX N` | N nodes' paths start with PREFIX (`ui_count dialogue/choice 3`) |
+| `ui_inside PATH` | its rectangle has an area and lies inside the screen and inside the nearest panel around it (catches overflow) |
+| `ui_fits PATH` | every text in it shows whole: no dots, no lost lines, none wider than its room or spilling out of the widget |
 
 ## Tests
 - `bash engine/slice/tests/run_all.sh` (about 6 minutes before the living world's tests, most of it the renderer's lines and the windowed runs): every line PASS, else a non-zero exit. Logs in `engine/slice/out/tests/`. It ends by calling `tests/run_world.sh` (World tests, below).
@@ -186,6 +198,7 @@ One per line; `//` starts a comment. Every tick a command runs is a real tick (l
 - `saveload.script`: save in mid-air while running; while the crate stack falls; where the physics origin isn't the player's cell; standing on a crate (`Mover.ground` restored). Load; compare with the run that went on (Save and load).
 - `bark_after_load.script`: saved while the stack falls, the bark fires after a load at the same tick as without it.
 - `state.script` with `state_start.delta`: a playtest start state; the quest finishes in a few lines.
+- `tests/ui/drive.sh [--quick]` (about 15 s after the build; `--quick` leaves out its windowed run): the UI driven by widget path (`ui press`, `ui list`, `expect ui*`), short headless runs from `state_start.delta` or `near mara 2`: the quest's end by path (controls: a path not shown, a wrong text); the quest's start by path, its dump equal to `press 2`'s (control: `choice_1`'s differs); the inventory opened and closed by path (control: `expect ui inventory/title` while closed); `ui list` of the dialogue against `tests/ui/golden/dialogue_list.txt`, rectangles left out (control: the inventory's list); every dialogue and inventory node `ui_inside` and `ui_fits` at 1280x720, 1920x1080 and 2560x1440 (controls: 400x1080; a content copy with a 6600-byte choice and an over-long item name); determinism (two runs; `ui press` against `press 1`); no renderer made (no `view: models:` line); a hovered choice's settled shots at 1080 and 1440 lines, validated, in `engine/slice/out/ui/drive/`; windowed, its dump equal to the headless one. `SLICE_EXE` and `SLICE_LOGS` as for run_all.sh.
 - `places.script`: the ore cart is solid; the mine's mouth is clear; the sentinel follows out of the corridor and into the cabin; in and out through the cabin's door; Esc leaves a dialogue and closes the inventory; Mara's small talk again and again; F9 with no save, F5/F9 mid-dialogue and mid-air; F9 shows the save's own toast until its first tick shows "Loaded."
 - `feel.script`: walk and run speed, jump apex, standing on a slope, the rim, the border crossing.
 - `soak.script`: five fuzz seeds × 20 000 ticks, then 60 000 ticks idle: 157 620 ticks, 44 min of game time, in about 3 s.
