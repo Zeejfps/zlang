@@ -1,0 +1,20 @@
+use std::{Build, build}
+
+// manifest_tool: the cell manifests (PLAN.md, Assets: "each cell record lists the assets it
+// references (derived data)"; engine/slice/terrain/README.md, Streaming). README.md has the format.
+//
+//   kotor/tools/ctxc run engine/trials/manifest_tool -- [--force] [--content DIR] [--terrain DIR] [--textures DIR] [--out DIR]
+//   kotor/tools/ctxc run engine/trials/manifest_tool -- --check FILE [--content DIR] [--terrain DIR]
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "manifest_tool", root = "." }
+    build::add_sources{ &b, exe, dir = "../../data" }
+    build::add_sources{ &b, exe, dir = "../../base" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
+    build::add_sources{ &b, exe, dir = "../../world" }
+    build::add_sources{ &b, exe, dir = "../../gltf" }
+    build::add_sources{ &b, exe, dir = "../../meshopt" }
+    build::add_sources{ &b, exe, dir = "../../stream" }
+    build::lib_path{ &b, exe, path = "../../third_party/meshoptimizer-0.24/build" }
+    build::link{ &b, exe, lib = "meshopt" }
+    build::optimize{ &b, exe, level = 2 }
+}

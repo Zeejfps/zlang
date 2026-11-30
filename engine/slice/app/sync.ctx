@@ -2,19 +2,29 @@
 // to both `phys` and the game's tables. Per tick, between game::step_logic and
 // game::react_to_physics:
 //
-//   reconcile   Body rows gone (picked up) lose their physics body; new Body rows gain one
-//   requests    Teleport rows; the origin shift; Mover -> phys::move_character; Kinematic targets
+//   requests    Teleport rows; the origin shift
+//   ring        the collision ring follows the origin (stream.ctx): cells in and out, a stream
+//               wait when a cell isn't prepared
+//   reconcile   Body rows gone (picked up) lose their physics body; new Body rows gain one; a
+//               body whose cell is outside the ring is held out of physics
+//   moves       Mover -> phys::move_character; Kinematic targets
 //   step        phys::step
 //   write-back  read_moved -> Transform + Motion; the character -> Transform, Mover.velocity,
 //               Mover.grounded; contact begins -> World.contacts
 //
 // Bodies: an entity's body sits at its collision shape's centre (phys shapes are centred on the
 // body), so Transform (the entity's base) = body pose less the shape's `at` and `rot`. Fixed
-// entities and scatter are statics built once per physics world: boxes as anonymous static boxes,
-// capsules and spheres as fixed bodies with IDs from STATIC_ID_BASE (phys has no anonymous round
-// statics). A load (F9, `load`) builds the physics world anew from the data.
+// entities and scatter are statics of their cell, built when it enters the ring: boxes as
+// anonymous static boxes of the cell's group, capsules and spheres as fixed bodies with IDs from
+// the cell's STATIC_ID_BASE range (phys has no anonymous round statics). A load (F9, `load`)
+// builds the physics world anew from the data: the ring around the saved origin.
+//
+// Held out of physics (terrain/README.md, Streaming): a dynamic or kinematic entity whose Transform's
+// cell isn't in the ring has no body; its Transform and Motion stay as the last step wrote them,
+// and its body comes back (at them) on the first tick its cell is in the ring, in reconcile's
+// order. Stage 2's simulation levels replace the rule.
 
-use std::{alloc, heap, list, math as libm, slice}
+use std::{Clock, Fs, Io, fs, heap, list, math as libm, utf8}
 
 namespace app {
     error no_collision{ id: data::Id, collision: data::Id }
@@ -58,11 +68,15 @@ namespace app {
         physics: phys::Physics,
         pw: phys::World,
         heap: *mut heap::Heap,
+        clock: Clock,
+        fs: Fs,
+        // The terrain store (tiles, coarse levels) and the collision ring (stream.ctx).
+        land: terrain::Loaded,
+        ring: Ring,
         character: phys::Character,
         has_character: bool,
         // Dynamic and kinematic entities with a physics body, ascending.
         moving: list::List(data::Id, heap::Heap),
-        next_static: u64,
         // The next step is the first since the build: its contact begins are old pairs.
         fresh: bool,
         shifts: list::List(Shift, heap::Heap),
@@ -70,28 +84,54 @@ namespace app {
         // Physics worlds built from the data (1 at the start, + 1 a load): the window drops the
         // time a load took from its game clock.
         builds: u32,
+        // `speed K` (a script's): the player's wish times K, a test's fast traversal. The
+        // script's input, as its keys are: a replay of the script gives the same run.
+        speed: f32,
+        // Print stream waits and ring breaches (the log's `stream` lines).
+        log_waits: bool,
+        // --stream-trace FILE: one line a tick (stream.ctx, note_tick), written in pieces.
+        trace_on: bool,
+        trace: utf8::Builder(heap::Heap),
+        trace_file: ?fs::File,
     }
+
+    // What new_sync takes besides the world.
+    struct SyncConfig { log_waits: bool = true, trace_path: ?[]u8 = null }
 
     // ---- building
 
     // A physics world for the World's data: terrain, statics, bodies, the character. The origin
     // is the session's Origin row (a save's), else the player's cell; it is written back.
-    fn new_sync { physics: phys::Physics, heap: *mut heap::Heap, mut world: game::World, land: terrain::Loaded } -> !Sync {
+    fn new_sync {
+        mut io: Io, physics: phys::Physics, heap: *mut heap::Heap, clock: Clock, fs: Fs, mut world: game::World,
+        land: terrain::Loaded, ring: Ring, config: SyncConfig,
+    } -> !Sync {
         let origin = find_origin{ world }
         let mut s = Sync{
             physics,
             pw = phys::new_world{ physics, heap, origin_cx = origin.cx, origin_cy = origin.cy, workers = WORKERS },
-            heap,
+            heap, clock, fs, land, ring,
             character = phys::Character{ pos = origin, .. },
             has_character = false,
             moving = list::new(data::Id){ realloc = heap::alloc, heap },
-            next_static = STATIC_ID_BASE,
             fresh = true,
             shifts = list::new(Shift){ realloc = heap::alloc, heap },
             statics = 0,
             builds = 1,
+            speed = 1.0,
+            log_waits = config.log_waits,
+            trace_on = config.trace_path != null,
+            trace = utf8::builder(heap::Heap){ realloc = heap::alloc, heap },
+            trace_file = null,
         }
-        fill_physics{ sync = &s, world, land } iferr err{ error } {
+        if config.trace_path is some{ value = path } {
+            make_parent_dirs{ &s.fs, path }
+            s.trace_file = fs::open{ &s.fs, path, mode = fs::Mode::write } iferr err{ error } {
+                free_sync{ sync = &s }
+                return error
+            }
+        }
+        fill_physics{ &io, sync = &s, world } iferr err{ error } {
             free_sync{ sync = &s }
             return error
         }
@@ -99,24 +139,62 @@ namespace app {
         return s
     }
 
-    fn free_sync { mut sync: Sync } {
+    // Frees everything: the physics world first (it borrows the prepared height fields), then
+    // the jobs, the prepared cells, the held tiles, the store. A tile still referenced after
+    // that is a leak: the store's close names it (stream::leaked_references).
+    fn close_sync { mut sync: Sync } -> ! {
         phys::free_world{ w = &sync.pw }
+        list::clear{ list = &sync.ring.attached }
+        finish_jobs{ &sync } iferr {}
+        for p in list::items{ list = sync.ring.prepared } { free_prepared{ &sync, p } }
+        list::clear{ list = &sync.ring.prepared }
+        for h in list::items{ list = sync.ring.held } { terrain::release_tiles{ &sync.land, cx = h.cx, cy = h.cy } }
+        list::clear{ list = &sync.ring.held }
+        flush_trace{ &sync, all = true } iferr {}
+        if sync.trace_file is some{ value = f } { _ = fs::close{ &sync.fs, file = f } }
+        sync.trace_file = null
+        let closed = terrain::close_store{ &sync.land }
+        free_lists{ &sync }
+        return closed
+    }
+
+    // On an error before the run: as close_sync, without its leak check.
+    fn free_sync { mut sync: Sync } {
+        close_sync{ &sync } iferr {}
+    }
+
+    fn free_lists { mut sync: Sync } {
         list::free{ list = &sync.moving }
         list::free{ list = &sync.shifts }
+        list::free{ list = &sync.ring.attached }
+        list::free{ list = &sync.ring.prepared }
+        list::free{ list = &sync.ring.jobs }
+        list::free{ list = &sync.ring.held }
+        list::free{ list = &sync.ring.entered }
+        utf8::free(heap::Heap){ b = &sync.trace }
+    }
+
+    // The trace's text to its file once it passes 64 KiB (`all`: whatever there is).
+    fn flush_trace { mut sync: Sync, all: bool } -> ! {
+        let f = sync.trace_file ifnull { return }
+        let text = utf8::view(heap::Heap){ b = sync.trace }.bytes
+        if text.len == 0 or (not all and text.len < 65536) { return }
+        _ = try fs::write{ &sync.fs, file = f, bytes = text }
+        utf8::clear(heap::Heap){ b = &sync.trace }
     }
 
     // After a load: the physics world anew from the data (positions, rotations, velocities), the
-    // character reset to the player's Transform and Mover.
-    fn rebuild_sync { mut sync: Sync, mut world: game::World, land: terrain::Loaded } -> ! {
+    // ring around the saved origin, the character reset to the player's Transform and Mover.
+    fn rebuild_sync { mut io: Io, mut sync: Sync, mut world: game::World } -> ! {
         phys::free_world{ w = &sync.pw }
         list::clear{ list = &sync.moving }
+        list::clear{ list = &sync.ring.attached }
         let origin = find_origin{ world }
         sync.pw = phys::new_world{ physics = sync.physics, heap = sync.heap, origin_cx = origin.cx, origin_cy = origin.cy, workers = WORKERS }
-        sync.next_static = STATIC_ID_BASE
         sync.has_character = false
         sync.statics = 0
         sync.builds = sync.builds + 1
-        try fill_physics{ &sync, world, land }
+        try fill_physics{ &io, &sync, world }
         try write_origin{ sync, &world }
     }
 
@@ -140,27 +218,12 @@ namespace app {
         return world::Pos{ cx = t.pos.cx, cy = t.pos.cy, x = 0.0, y = 0.0, z = 0.0 }
     }
 
-    fn fill_physics { mut sync: Sync, world: game::World, land: terrain::Loaded } -> ! {
+    // The physics world for the data: the ring's cells (terrain, fixed entities, scatter: a
+    // stream wait for each not prepared), the moving bodies in them (ascending by ID: the same
+    // world builds the same Box3D world), the character.
+    fn fill_physics { mut io: Io, mut sync: Sync, world: game::World } -> ! {
         sync.fresh = true
-        // Terrain: one height field a cell; materials per square from the sample at its
-        // south-west corner (terrain README, File formats).
-        let cells: usize = 256
-        let squares = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = sync.heap, count = cells * cells }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = sync.heap, mem = squares, count = 0 }
-        for f in land.fields {
-            let mut materials: []u8 = slice::empty(u8){}
-            if f.materials.len == 257 * 257 {
-                for j in 0..cells {
-                    for i in 0..cells { squares[j * cells + i] = @min(f.materials[j * 257 + i], 4) }
-                }
-                materials = squares
-            }
-            try phys::add_heightfield{ w = &sync.pw, field = phys::HeightField{
-                cx = f.cx, cy = f.cy, heights = f.heights, min_z = f.min_z, max_z = f.max_z,
-                materials, surfaces = SURFACES[..], ..
-            } }
-        }
-        // Entities, ascending by ID (the same world builds the same Box3D world).
+        try update_ring{ &io, &sync, world, tick = game::find_tick{ world } }
         let ids = try data::sort_ids{ table = world.now.bodies }
         defer data::free_ids{ table = world.now.bodies, ids }
         for id in ids {
@@ -168,21 +231,33 @@ namespace app {
             let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
             let col = game::find_collision_def{ defs = world.defs, id = body.collision } ifnull { return no_collision{ id, collision = body.collision } }
             match col.body {
-                fixed => try add_statics{ &sync, pos = t.pos, rot = t.rot, scale = 1.0, col }
+                fixed => {}
                 character => {
                     if id == world.player { reset_character{ &sync, world, col } }
                 }
-                else => try add_moving{ &sync, world, id, t, col }
+                else => {
+                    if is_in_physics{ sync, pos = t.pos } { try add_moving{ &sync, world, id, t, col } }
+                }
             }
         }
-        // Scatter: static, yawed and scaled.
-        for p in land.placements {
-            let def = game::find_entity_def{ defs = world.defs, id = p.def } ifnull { continue }
-            if def.collision == data::NONE { continue }
-            let col = game::find_collision_def{ defs = world.defs, id = def.collision } ifnull { return no_collision{ id = p.def, collision = def.collision } }
-            let rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = p.instance.yaw }
-            try add_statics{ &sync, pos = p.instance.pos, rot, scale = p.instance.scale, col }
+        sync.ring.held_out = count_held_out{ sync, world }
+    }
+
+    // Whether `pos`'s cell is in the physics world (the ring, attached).
+    fn is_in_physics { sync: Sync, pos: world::Pos } -> bool {
+        let p = world::normalize_pos{ p = pos }
+        return is_attached{ ring = sync.ring, cx = p.cx, cy = p.cy }
+    }
+
+    // Dynamic and kinematic entities with a Body row and no body: held out of physics.
+    fn count_held_out { sync: Sync, world: game::World } -> u64 {
+        let mut n: u64 = 0
+        for id at i in data::view_ids{ table = world.now.bodies } {
+            if id == world.player or phys::has_body{ w = sync.pw, id = @as(u64, id) } { continue }
+            let col = game::find_collision_def{ defs = world.defs, id = data::view_rows{ table = world.now.bodies }[i].collision } ifnull { continue }
+            if col.body == game::BodyKind::dynamic or col.body == game::BodyKind::kinematic { n = n + 1 }
         }
+        return n
     }
 
     // A collision shape as phys's (centred), at `scale`. A capsule's size.z is its whole height.
@@ -198,21 +273,22 @@ namespace app {
         return phys::Shape::box{ half = math::vec3::scale{ v = size, s = 0.5 } }
     }
 
-    // Every shape of a static collision record at an entity's (or a scatter instance's) pose.
-    fn add_statics { mut sync: Sync, pos: world::Pos, rot: math::Quat, scale: f32, col: game::CollisionDef } -> ! {
+    // Every shape of a static collision record at an entity's (or a scatter instance's) pose, in
+    // a cell's statics: boxes in its `group`, round shapes as fixed bodies with IDs from `next`.
+    fn add_statics { mut sync: Sync, pos: world::Pos, rot: math::Quat, scale: f32, col: game::CollisionDef, group: u64, mut next: u64 } -> ! {
         let surface = phys::Surface{ friction = col.friction, restitution = col.restitution, material = 0 }
         for s in col.shapes {
             let at = world::offset_pos{ p = pos, d = math::quat::rotate{ q = rot, v = math::vec3::scale{ v = s.at, s = scale } } }
             let r = math::quat::normalize{ q = math::quat::mul{ a = rot, b = s.rot } }
             let shape = make_shape{ shape = s, scale }
             if shape is box{ half } {
-                try phys::add_static_box{ w = &sync.pw, pos = at, rot = r, half, surface }
+                try phys::add_static_box_in{ w = &sync.pw, group, pos = at, rot = r, half, surface }
             } else {
                 try phys::add_body{ w = &sync.pw, def = phys::BodyDef{
-                    id = sync.next_static, shape, kind = phys::BodyKind::fixed, pos = at, rot = r,
+                    id = next, shape, kind = phys::BodyKind::fixed, pos = at, rot = r,
                     friction = col.friction, restitution = col.restitution, ..
                 } }
-                sync.next_static = sync.next_static + 1
+                next = next + 1
             }
             sync.statics = sync.statics + 1
         }
@@ -280,14 +356,16 @@ namespace app {
     fn is_static_id { id: u64 } -> bool { return id >= STATIC_ID_BASE and id < data::RUNTIME_BIT }
 
     // The tick's physics: requests, one step, write-back (the file's header).
-    fn step_physics { mut sync: Sync, mut world: game::World } -> ! {
+    fn step_physics { mut io: Io, mut sync: Sync, mut world: game::World } -> ! {
         let tick = game::find_tick{ world }
-        try reconcile_bodies{ &sync, world }
         try apply_teleports{ &sync, &world }
         try follow_player{ &sync, &world, tick }
+        try update_ring{ &io, &sync, world, tick }
+        try reconcile_bodies{ &sync, world }
         if sync.has_character {
             if data::get_row{ table = world.now.movers, id = world.player } is some{ value = m } {
-                phys::move_character{ w = &sync.pw, c = &sync.character, wish_velocity = m.wish, jump = m.jump, dt = game::TICK }
+                let wish = math::vec3::scale{ v = m.wish, s = sync.speed }
+                phys::move_character{ w = &sync.pw, c = &sync.character, wish_velocity = wish, jump = m.jump, dt = game::TICK }
             }
         }
         for id at i in data::view_ids{ table = world.now.kinematics } {
@@ -311,13 +389,18 @@ namespace app {
         return col.shapes[0]
     }
 
-    // Bodies whose Body (or Transform) row went lose theirs; Body rows of moving kinds without one
-    // gain one. Fixed entities are statics built with the world; the character is the player.
+    // Bodies whose Body (or Transform) row went, or whose cell left the ring, lose theirs (held
+    // out: their rows stay); Body rows of moving kinds in the ring without one gain one, and their
+    // first step's contact begins are dropped. Fixed entities are their cells' statics; the
+    // character is the player.
     fn reconcile_bodies { mut sync: Sync, world: game::World } -> ! {
+        list::clear{ list = &sync.ring.entered }
         let items = list::items{ list = sync.moving }
         let mut kept: usize = 0
         for id in items {
-            if data::has_row{ table = world.now.bodies, id } and data::has_row{ table = world.now.transforms, id } {
+            let t = data::get_row{ table = world.now.transforms, id }
+            let inside = if t is some{ value = tr } { is_in_physics{ sync, pos = tr.pos } } else { false }
+            if data::has_row{ table = world.now.bodies, id } and inside {
                 items[kept] = id
                 kept = kept + 1
             } else {
@@ -325,14 +408,21 @@ namespace app {
             }
         }
         sync.moving.len = kept
+        let mut held_out: u64 = 0
         for id at i in data::view_ids{ table = world.now.bodies } {
             if id == world.player or phys::has_body{ w = sync.pw, id = @as(u64, id) } { continue }
             let body = data::view_rows{ table = world.now.bodies }[i]
             let col = game::find_collision_def{ defs = world.defs, id = body.collision } ifnull { continue }
             if col.body != game::BodyKind::dynamic and col.body != game::BodyKind::kinematic { continue }
             let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
+            if not is_in_physics{ sync, pos = t.pos } {
+                held_out = held_out + 1
+                continue
+            }
             try add_moving{ &sync, world, id, t, col }
+            try list::push{ list = &sync.ring.entered, item = @as(u64, id) }
         }
+        sync.ring.held_out = held_out
     }
 
     // Teleport requests: the entity is there before the step, at rest, and its PrevTransform too
@@ -413,10 +503,18 @@ namespace app {
         for e in phys::drain_events{ w = &sync.pw } {
             if e is contact_begin{ a, b, impulse } {
                 if first or impulse < CONTACT_MIN_IMPULSE { continue }
+                if is_entered{ ring = sync.ring, id = a } or is_entered{ ring = sync.ring, id = b } { continue }
                 let ea = if is_static_id{ id = a } { data::NONE } else { @as(data::Id, a) }
                 let eb = if is_static_id{ id = b } { data::NONE } else { @as(data::Id, b) }
                 try list::push{ list = &world.contacts, item = game::ContactEvent{ a = ea, b = eb, impulse } }
             }
         }
+    }
+}
+
+namespace app {
+    fn is_entered { ring: Ring, id: u64 } -> bool {
+        for e in list::items{ list = ring.entered } { if e == id { return true } }
+        return false
     }
 }

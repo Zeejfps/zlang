@@ -738,7 +738,7 @@ mkdir -p "$step7t"
 # rock and identical across cell borders, aprons included) and the picture checks' tool.
 tv=$bin/terrain_view.exe
 tcontent_ok=1
-kotor/tools/ctxc test engine/trials/terrain_view > "$logs/terrain_tests.log" 2>&1 || tcontent_ok=0
+kotor/tools/ctxc test engine/trials/terrain_view -- engine/slice/out/derived > "$logs/terrain_tests.log" 2>&1 || tcontent_ok=0
 kotor/tools/ctxc exe engine/trials/terrain_view -o "$tv" > "$logs/terrain_view_build.log" 2>&1 || tcontent_ok=0
 if [ $tcontent_ok = 1 ]; then
     echo "PASS terrain content ($(tail -1 "$logs/terrain_tests.log"))"

@@ -29,15 +29,16 @@ namespace world {
     const MATERIAL_FOREST: u8 = 4         // forest floor: needles and soil, where scatter puts its groves
     const MATERIAL_COUNT: u8 = 5
 
-    // One cell's terrain. Heights: z = min_z + (max_z - min_z) * h / 65535. The arrays are mutable for
-    // edit commands (PLAN.md, brushes are commands); whoever made them owns them.
+    // One cell's terrain. Heights: z = min_z + (max_z - min_z) * h / 65535. The arrays are read-only
+    // views: the game's store views streamed tile bytes in place (engine/slice/terrain/store.ctx); an
+    // edit command (PLAN.md, brushes are commands) edits its own copy. Whoever made them owns them.
     struct Heightfield {
         cx: i32,
         cy: i32,
         min_z: f32,
         max_z: f32,
-        heights: []mut u16,               // 257 x 257, [j * 257 + i]
-        materials: []mut u8,              // 257 x 257, [j * 257 + i]; empty: all grass
+        heights: []u16,                   // 257 x 257, [j * 257 + i]
+        materials: []u8,                  // 257 x 257, [j * 257 + i]; empty: all grass
     }
 
     // The loaded cells. Lookup is a linear scan: a cell index is excluded (reason: the slice has
@@ -153,6 +154,111 @@ namespace world {
         let gi = if g.tx >= 0.5 { g.gi + 1 } else { g.gi }
         let gj = if g.ty >= 0.5 { g.gj + 1 } else { g.gj }
         return read_sample_material{ terrain, gi, gj }
+    }
+
+    // ---- detail levels (PLAN.md, Terrain, Far LOD): coarse quadtree node tiles of the whole
+    // worldspace answer where no cell's own field is resident.
+
+    // A quadtree node's heights: 257 x 257 samples 0.5 x 2^level m apart from the south-west
+    // corner of cell (cx, cy), covering 2^level cells a side, rows from the south ([j * 257 + i]).
+    // Level 0 is one cell (a Heightfield's samples). Every level's samples are the finest grid's at
+    // a stride of 2^level, quantized over [min_z, max_z] as a Heightfield's.
+    struct NodeHeights { level: u8, cx: i32, cy: i32, min_z: f32, max_z: f32, heights: []u16 }
+
+    // A height and the detail it came from: 0 a cell's own field, L a level-L node; NO_DETAIL when
+    // nothing resident covers the place.
+    struct GroundSample { z: f32, level: u8 }
+    const NO_DETAIL: u8 = 255
+
+    // The ground under `pos` (its z ignored) at the finest detail resident: the cell's own field
+    // in `terrain` (bilinear, the same bits as sample_height), else the finest node of `nodes`
+    // that covers it (bilinear on its grid). A place outside every node is clamped to the nodes'
+    // nearest edge first (the world's edge repeated outward).
+    fn sample_best_height { terrain: Terrain, nodes: []NodeHeights, pos: Pos } -> GroundSample {
+        let p = normalize_pos{ p = pos }
+        if find_field{ terrain, cx = p.cx, cy = p.cy } is some{ value = k } {
+            return GroundSample{ z = sample_field_height{ field = terrain.fields[k], x = p.x, y = p.y }, level = 0 }
+        }
+        let mut best: ?usize = null
+        for nd at k in nodes {
+            let side = @as(i32, 1) << @as(i32, nd.level)
+            if p.cx < nd.cx or p.cx >= nd.cx + side or p.cy < nd.cy or p.cy >= nd.cy + side { continue }
+            if best is some{ value = b } { if nodes[b].level <= nd.level { continue } }
+            best = k
+        }
+        if best is some{ value = b } {
+            let nd = nodes[b]
+            let x = @as(f32, p.cx - nd.cx) * CELL_SIZE + p.x
+            let y = @as(f32, p.cy - nd.cy) * CELL_SIZE + p.y
+            return GroundSample{ z = sample_node_height{ node = nd, x, y }, level = nd.level }
+        }
+        // Outside every node: the coarsest node's nearest edge.
+        let mut top: ?usize = null
+        for nd at k in nodes {
+            if top is some{ value = t } { if nodes[t].level >= nd.level { continue } }
+            top = k
+        }
+        let t = top ifnull { return GroundSample{ z = 0.0, level = NO_DETAIL } }
+        let nd = nodes[t]
+        let span = @as(f32, @as(i32, 1) << @as(i32, nd.level)) * CELL_SIZE
+        let x = @clamp(@as(f32, p.cx - nd.cx) * CELL_SIZE + p.x, 0.0, span)
+        let y = @clamp(@as(f32, p.cy - nd.cy) * CELL_SIZE + p.y, 0.0, span)
+        return GroundSample{ z = sample_node_height{ node = nd, x, y }, level = nd.level }
+    }
+
+    // The surface's unit normal under `pos` at the finest detail resident there: central
+    // differences of sample_best_height half a meter each way (the same as sample_normal where the
+    // cells' own fields are resident).
+    fn sample_best_normal { terrain: Terrain, nodes: []NodeHeights, pos: Pos } -> math::Vec3 {
+        let e = TERRAIN_SPACING
+        let hx0 = sample_best_height{ terrain, nodes, pos = offset_pos{ p = pos, d = math::Vec3{ x = -e, y = 0.0, z = 0.0 } } }.z
+        let hx1 = sample_best_height{ terrain, nodes, pos = offset_pos{ p = pos, d = math::Vec3{ x = e, y = 0.0, z = 0.0 } } }.z
+        let hy0 = sample_best_height{ terrain, nodes, pos = offset_pos{ p = pos, d = math::Vec3{ x = 0.0, y = -e, z = 0.0 } } }.z
+        let hy1 = sample_best_height{ terrain, nodes, pos = offset_pos{ p = pos, d = math::Vec3{ x = 0.0, y = e, z = 0.0 } } }.z
+        return math::vec3::normalize{ v = math::Vec3{ x = (hx0 - hx1) / (2.0 * e), y = (hy0 - hy1) / (2.0 * e), z = 1.0 } }
+    }
+
+    // Bilinear inside one field: (x, y) local, 0 <= x, y < 128 (samples i..i+1 are the field's
+    // own). The same arithmetic as sample_height.
+    fn sample_field_height { field: Heightfield, x: f32, y: f32 } -> f32 {
+        let u = x / TERRAIN_SPACING
+        let v = y / TERRAIN_SPACING
+        let fu = libm::floorf{ x = u }
+        let fv = libm::floorf{ x = v }
+        let i = @clamp(@saturate(i64, fu), 0, TERRAIN_STEPS - 1)
+        let j = @clamp(@saturate(i64, fv), 0, TERRAIN_STEPS - 1)
+        let tx = u - fu
+        let ty = v - fv
+        let n = TERRAIN_STEPS + 1
+        let h00 = decode_height{ field, k = @as(usize, j * n + i) }
+        let h10 = decode_height{ field, k = @as(usize, j * n + i + 1) }
+        let h01 = decode_height{ field, k = @as(usize, (j + 1) * n + i) }
+        let h11 = decode_height{ field, k = @as(usize, (j + 1) * n + i + 1) }
+        let south = h00 + (h10 - h00) * tx
+        let north = h01 + (h11 - h01) * tx
+        return south + (north - south) * ty
+    }
+
+    // Bilinear on a node's grid: (x, y) meters from its south-west corner, inside it.
+    fn sample_node_height { node: NodeHeights, x: f32, y: f32 } -> f32 {
+        let spacing = TERRAIN_SPACING * @as(f32, @as(i32, 1) << @as(i32, node.level))
+        let u = x / spacing
+        let v = y / spacing
+        let fu = libm::floorf{ x = u }
+        let fv = libm::floorf{ x = v }
+        let i = @clamp(@saturate(i64, fu), 0, TERRAIN_STEPS - 1)
+        let j = @clamp(@saturate(i64, fv), 0, TERRAIN_STEPS - 1)
+        let tx = @clamp(u - @as(f32, i), 0.0, 1.0)
+        let ty = @clamp(v - @as(f32, j), 0.0, 1.0)
+        let n = TERRAIN_STEPS + 1
+        let range = node.max_z - node.min_z
+        let h00 = node.min_z + range * (@as(f32, node.heights[@as(usize, j * n + i)]) / 65535.0)
+        let h10 = node.min_z + range * (@as(f32, node.heights[@as(usize, j * n + i + 1)]) / 65535.0)
+        let h01 = node.min_z + range * (@as(f32, node.heights[@as(usize, (j + 1) * n + i)]) / 65535.0)
+        let h11 = node.min_z + range * (@as(f32, node.heights[@as(usize, (j + 1) * n + i + 1)]) / 65535.0)
+        let south = h00 + (h10 - h00) * tx
+        let north = h01 + (h11 - h01) * tx
+        return south + (north - south) * ty
     }
 
     // ---- scatter: trees and rocks as derived data (PLAN.md, Vegetation). A rule places up to

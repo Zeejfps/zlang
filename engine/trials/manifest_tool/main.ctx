@@ -1,0 +1,389 @@
+// manifest_tool: per cell, the assets it references, with their detail levels and byte sizes
+// (README.md). Build mode writes `OUT/manifests.rec` (one cell_manifest record a cell) and its
+// stamp (`OUT/manifests.stamp`: the inputs' XXH64 key, engine/stream's cache helpers); an
+// up-to-date stamp writes nothing. Check mode reads a manifests file and reports every content
+// error by record: an asset whose file is missing or shorter than it says, a placement or scatter
+// rule whose model isn't in its cell's manifest.
+
+use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, list, map, slice, utf8}
+
+// Bump with every change to the output for the same inputs (the cache's rule: code isn't hashed).
+const VERSION: u32 = 1
+
+struct Options {
+    content: []u8 = "engine/slice/content",
+    terrain: []u8 = "engine/slice/out/derived/terrain",
+    textures: []u8 = "engine/slice/out/derived/textures",
+    out: []u8 = "engine/slice/out/derived/manifests",
+    check: ?[]u8 = null,
+    force: bool = false,
+}
+
+error bad_args{ why: []u8 }
+error bad_input{ what: []u8 }
+
+fn parse_options { args: Args } -> !Options {
+    let mut o = Options{ .. }
+    let mut i: usize = 0
+    while i < args.len {
+        let a = args[i]
+        if a == "--force" {
+            o.force = true
+        } else if a == "--content" or a == "--terrain" or a == "--textures" or a == "--out" or a == "--check" {
+            if i + 1 >= args.len { return bad_args{ why = a } }
+            let v = args[i + 1]
+            i = i + 1
+            if a == "--content" { o.content = v }
+            else if a == "--terrain" { o.terrain = v }
+            else if a == "--textures" { o.textures = v }
+            else if a == "--out" { o.out = v }
+            else { o.check = v }
+        } else {
+            return bad_args{ why = "manifest_tool [--force] [--content DIR] [--terrain DIR] [--textures DIR] [--out DIR] | --check FILE [--content DIR] [--terrain DIR]" }
+        }
+        i = i + 1
+    }
+    return o
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> !i32 {
+    let o = parse_options{ args } iferr err{ error } {
+        let mut e = io::to_stderr{ &io }
+        _ = @fmt(&e, "manifest_tool: {}\n", error)
+        return 2
+    }
+    let mut recs = try data::reserve_arena{ &mem, size = 256 << 20 }
+    defer data::release_arena{ &mem, a = &recs }
+    let mut h = heap::new{ &mem }
+    let code = run{ &io, &fs, &h, &recs, o } iferr err{ error } {
+        let mut e = io::to_stderr{ &io }
+        _ = @fmt(&e, "manifest_tool: error: {}\n", error)
+        return 1
+    }
+    return code
+}
+
+// The inputs: every record, and the key their bytes make.
+struct Inputs { set: data::RecordSet, key: stream::Key }
+
+fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, o: Options } -> !i32 {
+    let inputs = try read_inputs{ &fs, &h, &recs, o }
+    if o.check is some{ value = path } {
+        return try check_manifests{ &io, &fs, &recs, set = inputs.set, path }
+    }
+    let output = try join{ &recs, a = o.out, b = "/manifests.rec" }
+    let stamp = try join{ &recs, a = o.out, b = "/manifests.stamp" }
+    if not o.force and stream::is_stamp_fresh{ &fs, stamp, output, key = inputs.key } {
+        _ = @fmt(&io, "manifest_tool: {} up to date\n", output)
+        return 0
+    }
+    fs::make_dir{ &fs, path = o.out } iferr {}
+    let mut b = utf8::builder{ realloc = arena::alloc, heap = &recs }
+    let counts = try write_manifests{ &fs, &h, &recs, &b, set = inputs.set, o }
+    try stream::publish_entry{ &fs, path = output, bytes = utf8::view{ b }.bytes }
+    try stream::write_stamp{ &fs, stamp, key = inputs.key }
+    _ = @fmt(&io, "manifest_tool: wrote {} ({} cells, {} assets: {} terrain tiles, {} models, {} textures)\n", output, counts.cells, counts.assets, counts.tiles, counts.models, counts.textures)
+    // The output checks itself: a build never leaves a manifest the game would refuse.
+    return try check_manifests{ &io, &fs, &recs, set = inputs.set, path = output }
+}
+
+fn join { mut recs: arena::Arena, a: []u8, b: []u8 } -> ![]u8 {
+    let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &recs, count = a.len + b.len }
+    slice::copy(u8){ dst = out[..a.len], src = a }
+    slice::copy(u8){ dst = out[a.len..], src = b }
+    return out
+}
+
+// Every .rec under `dir`, sorted, recursively.
+fn collect_recs { mut fs: Fs, mut recs: arena::Arena, dir: []u8, mut into: list::List([]u8, arena::Arena) } -> ! {
+    let names = try fs::list{ &fs, realloc = arena::alloc, heap = &recs, path = dir }
+    fs::sort{ names }
+    for name in names {
+        let path = try join{ &recs, a = dir, b = try join{ &recs, a = "/", b = name } }
+        if name.len > 4 and name[name.len - 4..] == ".rec" {
+            try list::push{ list = &into, item = path }
+        } else {
+            collect_recs{ &fs, &recs, dir = path, &into } iferr err{ error } {
+                if not (error is fs::not_directory) { return error }
+            }
+        }
+    }
+}
+
+// The records (content, the world's index, its scatter rules), the referenced models' bytes and
+// the textures directory's names and sizes, folded into the key in that order.
+fn read_inputs { mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, o: Options } -> !Inputs {
+    let mut set = data::new_record_set{ heap = &recs }
+    let mut key = stream::start_key{ tool = "manifest_tool", version = VERSION }
+    let mut files = list::new([]u8){ realloc = arena::alloc, heap = &recs }
+    try collect_recs{ &fs, &recs, dir = o.content, into = &files }
+    try list::push{ list = &files, item = try join{ &recs, a = o.terrain, b = "/world_terrain.rec" } }
+    for path in list::items{ list = files } {
+        let text = try fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path }
+        key = stream::add_bytes{ key, bytes = path }
+        key = stream::add_bytes{ key, bytes = text }
+        try data::add_text{ &set, file = path, text }
+    }
+    // The scatter files the index names.
+    let mut at: usize = 0
+    let mut scatter = list::new([]u8){ realloc = arena::alloc, heap = &recs }
+    while true {
+        let rec = data::next_of_kind{ set, kind = "terrain_node", &at } ifnull { break }
+        if not data::has_field{ rec, field = "scatter" } { continue }
+        try list::push{ list = &scatter, item = try join{ &recs, a = o.terrain, b = try join{ &recs, a = "/", b = try data::get_string{ rec, field = "scatter" } } } }
+    }
+    for path in list::items{ list = scatter } {
+        let text = try fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path }
+        key = stream::add_bytes{ key, bytes = text }
+        try data::add_text{ &set, file = path, text }
+    }
+    try data::resolve_names{ &set }
+    // Models: every mesh record's GLB.
+    at = 0
+    while true {
+        let rec = data::next_of_kind{ set, kind = "mesh", &at } ifnull { break }
+        let model = try data::get_string_or{ rec, field = "model", default = "" }
+        if model.len == 0 { continue }
+        let path = try make_model_path{ &recs, o, model }
+        let bytes = fs::read_all{ &fs, realloc = heap::alloc, heap = &h, path } iferr { return bad_input{ what = path } }
+        key = stream::add_bytes{ key, bytes }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
+    }
+    // Textures: names and sizes.
+    let names = fs::list{ &fs, realloc = arena::alloc, heap = &recs, path = o.textures } iferr { return bad_input{ what = o.textures } }
+    fs::sort{ names }
+    for name in names {
+        let path = try join{ &recs, a = o.textures, b = try join{ &recs, a = "/", b = name } }
+        key = stream::add_bytes{ key, bytes = name }
+        key = stream::add_u64{ key, value = fs::size{ &fs, path } iferr 0 }
+    }
+    return Inputs{ set, key }
+}
+
+fn make_model_path { mut recs: arena::Arena, o: Options, model: []u8 } -> ![]u8 {
+    return try join{ &recs, a = o.content, b = try join{ &recs, a = "/models/", b = model } }
+}
+
+struct Counts { cells: u32, assets: u32, tiles: u32, models: u32, textures: u32 }
+
+struct CellKey { cx: i32, cy: i32 }
+
+// A record's `cell = (cx, cy)`.
+fn read_cell { rec: data::Record } -> !CellKey {
+    let v = try data::get_value{ rec, field = "cell" }
+    let items = data::unpack_tuple{ v, count = 2 } ifnull { return bad_input{ what = "a cell isn't (cx, cy)" } }
+    let cx = data::unpack_int{ v = items[0] } ifnull { return bad_input{ what = "a cell isn't (cx, cy)" } }
+    let cy = data::unpack_int{ v = items[1] } ifnull { return bad_input{ what = "a cell isn't (cx, cy)" } }
+    return CellKey{ cx = @as(i32, cx), cy = @as(i32, cy) }
+}
+
+// The mesh record a definition draws with, if it has one with a model.
+fn find_model_mesh { set: data::RecordSet, def: data::Id } -> ?data::Record {
+    let d = data::find_record{ set, id = def } ifnull { return null }
+    let mesh = data::get_id_or{ rec = d, field = "mesh", default = data::NONE } iferr { return null }
+    if mesh == data::NONE { return null }
+    let m = data::find_record{ set, id = mesh } ifnull { return null }
+    let model = data::get_string_or{ rec = m, field = "model", default = "" } iferr { return null }
+    if model.len == 0 { return null }
+    return m
+}
+
+// Every cell's manifest into `b`.
+fn write_manifests { mut fs: Fs, mut h: heap::Heap, mut recs: arena::Arena, mut b: utf8::Builder(arena::Arena), set: data::RecordSet, o: Options } -> !Counts {
+    let mut first: usize = 0
+    let world = data::next_of_kind{ set, kind = "terrain_world", at = &first } ifnull { return bad_input{ what = "no terrain_world record: run the terrain tool (--world)" } }
+    let v = try data::get_value{ rec = world, field = "cells" }
+    let items = data::unpack_tuple{ v, count = 4 } ifnull { return bad_input{ what = "terrain_world.cells" } }
+    let min_cx = @as(i32, data::unpack_int{ v = items[0] } ifnull 0)
+    let min_cy = @as(i32, data::unpack_int{ v = items[1] } ifnull 0)
+    let max_cx = @as(i32, data::unpack_int{ v = items[2] } ifnull 0)
+    let max_cy = @as(i32, data::unpack_int{ v = items[3] } ifnull 0)
+    let offsets: [4]u64 = [
+        try data::get_u64{ rec = world, field = "heights_offset" }, try data::get_u64{ rec = world, field = "materials_offset" },
+        try data::get_u64{ rec = world, field = "blend_offset" }, try data::get_u64{ rec = world, field = "far_offset" },
+    ]
+    // The models' textures, by mesh record: each GLB's materials, their records' detail sets.
+    let mut model_textures = map::make(data::Id, []data::Id){ realloc = heap::alloc, heap = &h }
+    defer map::free{ m = &model_textures }
+    let mut at: usize = 0
+    while true {
+        let m = data::next_of_kind{ set, kind = "mesh", &at } ifnull { break }
+        let model = try data::get_string_or{ rec = m, field = "model", default = "" }
+        if model.len == 0 { continue }
+        let path = try make_model_path{ &recs, o, model }
+        let gm = try gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path }
+        let mut mats = list::new(data::Id){ realloc = arena::alloc, heap = &recs }
+        for g in gm.materials {
+            let name: []u8 = g.name
+            let mut k: usize = 0
+            while true {
+                let mr = data::next_of_kind{ set, kind = "material", at = &k } ifnull { break }
+                if (try data::get_string_or{ rec = mr, field = "name", default = "" }) != name { continue }
+                if (try data::get_string_or{ rec = mr, field = "detail", default = "" }).len == 0 { continue }
+                let mut seen = false
+                for x in list::items{ list = mats } { if x == mr.id { seen = true } }
+                if not seen { try list::push{ list = &mats, item = mr.id } }
+            }
+        }
+        gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model = gm }
+        try map::put{ m = &model_textures, key = m.id, value = list::items{ list = mats } }
+    }
+
+    try @fmt(&b, "// Generated by engine/trials/manifest_tool: don't edit (engine/trials/manifest_tool/README.md).\n")
+    try @fmt(&b, "//\n// cell_manifest: per cell, every asset it references at each detail level: its terrain tiles (level 0, and\n")
+    try @fmt(&b, "// the quadtree nodes above it at their level), the models of its placements and scatter, and their\n")
+    try @fmt(&b, "// materials' textures. `file` from the repository's root, `offset` and `bytes` the asset's range in it;\n")
+    try @fmt(&b, "// `class`: simulation (the game's collision ring requires it) or render.\n")
+    let mut c = Counts{ cells = 0, assets = 0, tiles = 0, models = 0, textures = 0 }
+    let mut index: u64 = 0
+    for cy in min_cy..max_cy + 1 {
+        for cx in min_cx..max_cx + 1 {
+            try @fmt(&b, "\ncell_manifest #{:x} cell_manifest_{}{}_{}{} {{\n    cell = ({}, {})\n    assets = [\n",
+                0xc000 + index, if cx < 0 { "m" } else { "" }, if cx < 0 { -cx } else { cx }, if cy < 0 { "m" } else { "" }, if cy < 0 { -cy } else { cy }, cx, cy)
+            index = index + 1
+            c.cells = c.cells + 1
+            // Terrain: the nodes over the cell, level 0 up.
+            at = 0
+            while true {
+                let n = data::next_of_kind{ set, kind = "terrain_node", &at } ifnull { break }
+                let level = try data::get_i32{ rec = n, field = "level" }
+                let cell = try read_cell{ rec = n }
+                let side = try data::get_i32{ rec = n, field = "cells" }
+                if cx < cell.cx or cx >= cell.cx + side or cy < cell.cy or cy >= cell.cy + side { continue }
+                let kinds: [4][]u8 = ["heights", "materials", "blend", "far"]
+                for kind at k in kinds {
+                    if not data::has_field{ rec = n, field = kind } { continue }
+                    let file = try data::get_string{ rec = n, field = kind }
+                    let mut bf = utf8::builder{ realloc = arena::alloc, heap = &recs }
+                    try @fmt(&bf, "{}_bytes", kind)
+                    let total = try data::get_u64{ rec = n, field = utf8::view{ b = bf }.bytes }
+                    // The simulation's tiles: level 0's heights and materials, and the coarse
+                    // heights it keeps resident (level 2 and up: engine/slice/terrain/store.ctx).
+                    let sim = (level == 0 and k < 2) or (level >= 2 and k == 0)
+                    try @fmt(&b, "        {{ kind = \"terrain_{}\", class = \"{}\", detail = {}, id = #{:x}, file = \"{}/{}\", offset = {}, bytes = {} }},\n",
+                        kind, if sim { "simulation" } else { "render" }, level, n.id, o.terrain, file, offsets[k], total - offsets[k])
+                    c.assets = c.assets + 1
+                    c.tiles = c.tiles + 1
+                }
+            }
+            // Models: the cell's placements and scatter rules, each mesh once; then their textures.
+            let mut meshes = list::new(data::Id){ realloc = arena::alloc, heap = &recs }
+            for rec in data::all_records{ set } {
+                let mut def = data::NONE
+                if rec.kind == "placement" and data::has_field{ rec, field = "pos" } {
+                    let p = world::normalize_pos{ p = try data::get_pos{ rec, field = "pos" } }
+                    if p.cx != cx or p.cy != cy { continue }
+                    def = try data::get_id{ rec, field = "def" }
+                } else if rec.kind == "scatter" {
+                    let cell = try read_cell{ rec }
+                    if cell.cx != cx or cell.cy != cy { continue }
+                    def = try data::get_id{ rec, field = "def" }
+                } else {
+                    continue
+                }
+                let m = find_model_mesh{ set, def } ifnull { continue }
+                let mut seen = false
+                for x in list::items{ list = meshes } { if x == m.id { seen = true } }
+                if not seen { try list::push{ list = &meshes, item = m.id } }
+            }
+            let mut mats = list::new(data::Id){ realloc = arena::alloc, heap = &recs }
+            for mid in list::items{ list = meshes } {
+                let m = data::find_record{ set, id = mid } ifnull { continue }
+                let model = try data::get_string{ rec = m, field = "model" }
+                let path = try make_model_path{ &recs, o, model }
+                let size = fs::size{ &fs, path } iferr 0
+                try @fmt(&b, "        {{ kind = \"model\", class = \"render\", detail = 0, id = #{:x}, file = \"{}\", offset = 0, bytes = {} }},\n", mid, path, size)
+                c.assets = c.assets + 1
+                c.models = c.models + 1
+                for t in map::get{ m = model_textures, key = mid } ifnull slice::empty(data::Id){} {
+                    let mut seen = false
+                    for x in list::items{ list = mats } { if x == t { seen = true } }
+                    if not seen { try list::push{ list = &mats, item = t } }
+                }
+            }
+            for mat in list::items{ list = mats } {
+                let mr = data::find_record{ set, id = mat } ifnull { continue }
+                let detail = try data::get_string{ rec = mr, field = "detail" }
+                let suffixes: [3][]u8 = ["color", "normal", "orm"]
+                for s in suffixes {
+                    let mut bp = utf8::builder{ realloc = arena::alloc, heap = &recs }
+                    try @fmt(&bp, "{}/{}_{}.ktx2", o.textures, detail, s)
+                    let path = utf8::view{ b = bp }.bytes
+                    let size = fs::size{ &fs, path } iferr 0
+                    try @fmt(&b, "        {{ kind = \"texture_{}\", class = \"render\", detail = 0, id = #{:x}, file = \"{}\", offset = 0, bytes = {} }},\n", s, mat, path, size)
+                    c.assets = c.assets + 1
+                    c.textures = c.textures + 1
+                }
+            }
+            try @fmt(&b, "    ]\n}}\n")
+        }
+    }
+    return c
+}
+
+// ---- checks (PLAN.md, Content checks: every content error names the record)
+
+// The manifests at `path` against the files and the content: each error printed by record;
+// returns 1 when there is one.
+fn check_manifests { mut io: Io, mut fs: Fs, mut recs: arena::Arena, set: data::RecordSet, path: []u8 } -> !i32 {
+    let mut mset = data::new_record_set{ heap = &recs }
+    let text = try fs::read_all{ &fs, realloc = arena::alloc, heap = &recs, path }
+    try data::add_text{ set = &mset, file = path, text }
+    try data::resolve_names{ set = &mset }
+    let mut errors: u32 = 0
+    let mut assets: u32 = 0
+    let mut cells = map::make(CellKey, data::Record){ realloc = arena::alloc, heap = &recs }
+    for m in data::all_records{ set = mset } {
+        if m.kind != "cell_manifest" { continue }
+        let cell = try read_cell{ rec = m }
+        try map::put{ m = &cells, key = cell, value = m }
+        for v in try data::get_list{ rec = m, field = "assets" } {
+            let b = data::unpack_block{ owner = m, field = "assets", v } ifnull { continue }
+            let file = try data::get_string{ rec = b, field = "file" }
+            let offset = try data::get_u64{ rec = b, field = "offset" }
+            let bytes = try data::get_u64{ rec = b, field = "bytes" }
+            assets = assets + 1
+            let size = fs::size{ &fs, path = file } iferr {
+                _ = @fmt(&io, "manifest_tool: content error: {} #{:x} {} ({}:{}): asset \"{}\" is missing\n", m.kind, m.id, m.name, m.file, m.line, file)
+                errors = errors + 1
+                continue
+            }
+            if bytes == 0 or offset + bytes > size {
+                _ = @fmt(&io, "manifest_tool: content error: {} #{:x} {} ({}:{}): asset \"{}\" is {} bytes, the manifest wants {} at {}\n", m.kind, m.id, m.name, m.file, m.line, file, size, bytes, offset)
+                errors = errors + 1
+            }
+        }
+    }
+    // Every placement's and scatter rule's model is in its cell's manifest.
+    let mut placed: u32 = 0
+    for rec in data::all_records{ set } {
+        let mut cell = CellKey{ cx = 0, cy = 0 }
+        if rec.kind == "placement" and data::has_field{ rec, field = "pos" } {
+            let p = world::normalize_pos{ p = try data::get_pos{ rec, field = "pos" } }
+            cell = CellKey{ cx = p.cx, cy = p.cy }
+        } else if rec.kind == "scatter" {
+            cell = try read_cell{ rec }
+        } else {
+            continue
+        }
+        let def = try data::get_id{ rec, field = "def" }
+        let mesh = find_model_mesh{ set, def } ifnull { continue }
+        placed = placed + 1
+        let m = map::get{ m = cells, key = cell } ifnull {
+            _ = @fmt(&io, "manifest_tool: content error: {} #{:x} {} ({}:{}): its cell ({}, {}) has no manifest\n", rec.kind, rec.id, rec.name, rec.file, rec.line, cell.cx, cell.cy)
+            errors = errors + 1
+            continue
+        }
+        let mut found = false
+        for v in try data::get_list{ rec = m, field = "assets" } {
+            let b = data::unpack_block{ owner = m, field = "assets", v } ifnull { continue }
+            if (try data::get_string{ rec = b, field = "kind" }) == "model" and (try data::get_id{ rec = b, field = "id" }) == mesh.id { found = true }
+        }
+        if not found {
+            _ = @fmt(&io, "manifest_tool: content error: {} #{:x} {} ({}:{}): its model {} isn't in cell ({}, {})'s manifest {}\n", rec.kind, rec.id, rec.name, rec.file, rec.line, mesh.name, cell.cx, cell.cy, m.name)
+            errors = errors + 1
+        }
+    }
+    _ = @fmt(&io, "manifest_tool: check {}: {} cells, {} assets, {} placed models; {} content errors\n", path, map::len{ m = cells }, assets, placed, errors)
+    return if errors > 0 { 1 } else { 0 }
+}

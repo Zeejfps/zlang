@@ -4,14 +4,28 @@
 // (17 min) standing still: tick time stable, props asleep, memory not growing.
 //   bash engine/slice/run.sh --headless --script engine/slice/tests/soak.script
 fuzz 1 20000
-// After the first seed Box3D's arrays (contacts, islands) have grown to their working size.
+// After the first seed Box3D's arrays (contacts, islands) have grown to their working size. The
+// fuzz streams the world (far goals, teleports): the leak bound compares two moments at the same
+// place, the outpost, each right after a load (the physics world built anew: Box3D's pools keep
+// the high water of the densest ring the fuzz walked into), less the stream's caches (`memory`),
+// which move with the player and are bounded by the budget (`expect under_budget`).
+teleport 0 0 30 20 ground
+step 600
+save engine/slice/out/fuzz/soak_outpost.delta
+load engine/slice/out/fuzz/soak_outpost.delta
 memory mark
 fuzz 2 20000
 fuzz 3 20000
 fuzz 4 20000
 fuzz 5 20000
+teleport 0 0 30 20 ground
+step 600
+save engine/slice/out/fuzz/soak_outpost.delta
+load engine/slice/out/fuzz/soak_outpost.delta
 memory
 expect memory_growth 5
+expect under_budget
+stream
 
 // Stand still at the outpost; let what the fuzz knocked over come to rest first.
 teleport 0 0 30 20 ground

@@ -1,16 +1,18 @@
-use std::{Args, Fs, Io, Mem, arena, heap, io, list, map, math as libm, slice}
+use std::{Args, Fs, Io, Mem, alloc, arena, heap, io, list, map, math as libm, slice, utf8}
 
-// The terrain viewer: loads the valley through engine/slice/terrain (the terrain and scatter
-// records and their PNGs), builds a mesh per cell and per scatter definition, and draws them with
+// The terrain viewer: loads the valley's four cells of the derived world through the game's
+// terrain store (engine/slice/terrain/store.ctx: tiles from the cell manifests, each cell's
+// scatter expanded with its neighbours), builds a mesh per cell and per scatter definition, and draws them with
 // the valley's look (terrain::make_look). Windowed it is a fly camera (WASD, mouse look, Space/C
 // up/down, Shift fast, Esc quits); headless it draws one frame and saves a PNG.
 //
-//   terrain_view [--headless] [--size WxH] [--frames N] [--shot FILE] [--view NAME] [--content DIR]
+//   terrain_view [--headless] [--size WxH] [--frames N] [--shot FILE] [--view NAME] [--content DIR] [--derived DIR]
 //
 // Views: overview (high above, looking down at an angle), start (the player start at eye height,
 // looking north-east at the outpost pad), mine (on the path 25 m east of the mine pad, looking
-// west at it), rim (on the south-east rim, looking along the valley). --content: the directory
-// of records (default engine/slice/content/terrain).
+// west at it), rim (on the south-east rim, looking along the valley). --content: the game's
+// records (default engine/slice/content); --derived: the derived cache (default
+// engine/slice/out/derived: its terrain/ and manifests/manifests.rec).
 //
 //   terrain_view --check-seam FILE | --check-stairs FILE CX CY R0 R1 TEXEL | --report-mip FILE
 //
@@ -19,7 +21,7 @@ use std::{Args, Fs, Io, Mem, arena, heap, io, list, map, math as libm, slice}
 error bad_args{ why: []u8 }
 error view_failed{ why: []u8 }
 
-struct Options { headless: bool, width: u32, height: u32, frames: ?u32, shot: ?[]u8, view: []u8, content: []u8, check: []u8 = "", check_file: []u8 = "", check_numbers: [5]f32 = [0.0; 5] }
+struct Options { headless: bool, width: u32, height: u32, frames: ?u32, shot: ?[]u8, view: []u8, content: []u8, derived: []u8 = "engine/slice/out/derived", check: []u8 = "", check_file: []u8 = "", check_numbers: [5]f32 = [0.0; 5] }
 
 // A decimal number: digits, an optional point and more digits.
 fn parse_f32 { s: []u8 } -> ?f32 {
@@ -50,7 +52,7 @@ fn parse_u32 { s: []u8 } -> ?u32 {
 }
 
 fn parse_options { args: Args } -> !Options {
-    let mut o = Options{ headless = false, width = 1280, height = 720, frames = null, shot = null, view = "overview", content = "engine/slice/content/terrain", .. }
+    let mut o = Options{ headless = false, width = 1280, height = 720, frames = null, shot = null, view = "overview", content = "engine/slice/content", .. }
     let mut i: usize = 0
     while i < args.len {
         let a = args[i]
@@ -65,7 +67,7 @@ fn parse_options { args: Args } -> !Options {
                 o.check_numbers[k - 1] = parse_f32{ s = args[i + 1 + k] } ifnull { return bad_args{ why = "--check-stairs FILE CX CY R0 R1 TEXEL: numbers" } }
             }
             i = i + wanted
-        } else if a == "--size" or a == "--frames" or a == "--shot" or a == "--view" or a == "--content" {
+        } else if a == "--size" or a == "--frames" or a == "--shot" or a == "--view" or a == "--content" or a == "--derived" {
             if i + 1 >= args.len { return bad_args{ why = "a flag without its value" } }
             let v = args[i + 1]
             i = i + 1
@@ -77,6 +79,8 @@ fn parse_options { args: Args } -> !Options {
                 o.view = v
             } else if a == "--content" {
                 o.content = v
+            } else if a == "--derived" {
+                o.derived = v
             } else {
                 let mut x: ?usize = null
                 for c at k in v { if c == 'x' and x == null { x = k } }
@@ -86,7 +90,7 @@ fn parse_options { args: Args } -> !Options {
                 if o.width == 0 or o.height == 0 { return bad_args{ why = "--size WxH" } }
             }
         } else {
-            return bad_args{ why = "unknown flag (terrain_view [--headless] [--size WxH] [--frames N] [--shot FILE] [--view overview|start|mine|rim] [--content DIR])" }
+            return bad_args{ why = "unknown flag (terrain_view [--headless] [--size WxH] [--frames N] [--shot FILE] [--view overview|start|mine|rim] [--content DIR] [--derived DIR])" }
         }
         i = i + 1
     }
@@ -179,18 +183,47 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut gpu: rend
     defer data::release_arena{ &mem, a = &recs }
     // Errors name records by bytes in the arena: report one before it is released.
     run{ &io, &fs, &mem, &sdl, gpu, &h, &recs, opts } iferr err{ error } {
-        io::eprint_fmt{ &io, text = @fmt("error: {}\n", error) }
+        let mut e = io::to_stderr{ &io }
+        _ = @fmt(&e, "error: {}\n", error)
         return 1
     }
     return 0
 }
 
 fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::Gpu, mut h: heap::Heap, mut recs: arena::Arena, opts: Options } -> ! {
-    let set = try data::load_records{ &fs, heap = &recs, dir = opts.content }
-    let loaded = try terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set }
-    defer terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded }
+    let mut b = utf8::builder{ realloc = arena::alloc, heap = &recs }
+    try @fmt(&b, "{}/terrain", opts.derived)
+    let derived: []u8 = try list::take{ list = &b.bytes }
+    let mut b2 = utf8::builder{ realloc = arena::alloc, heap = &recs }
+    try @fmt(&b2, "{}/manifests/manifests.rec", opts.derived)
+    let mpath: []u8 = try list::take{ list = &b2.bytes }
+    let set = try terrain::load_world_records{ &fs, heap = &recs, content = opts.content, derived }
+    let manifests = try terrain::load_manifests{ &fs, heap = &recs, path = mpath }
+    let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, value = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } } }
+    defer {
+        stream::close_reader{ reader }
+        alloc::free(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, p = reader }
+    }
+    let mut loaded = try terrain::open_store{ &fs, heap = &h, set, manifests, reader, config = terrain::StoreConfig{ .. } }
+    defer _ = terrain::close_store{ land = &loaded } iferr {}
+    // The valley's four cells, and each one's scatter (expanded with its neighbours).
+    let mut placements = list::new(terrain::Placement){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &placements }
+    for cy in -1..1 {
+        for cx in -1..1 {
+            try terrain::hold_tiles{ land = &loaded, cx, cy }
+            let got = try terrain::expand_cell_now{ land = &loaded, heap = &h, cx, cy }
+            for p in got { try list::push{ list = &placements, item = p } }
+            _ = alloc::resize(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap = &h, mem = got, count = 0 }
+        }
+    }
+    defer {
+        for cy in -1..1 {
+            for cx in -1..1 { terrain::release_tiles{ land = &loaded, cx, cy } }
+        }
+    }
     let t = loaded.terrain
-    io::print_fmt{ &io, text = @fmt("terrain_view: {} cells, {} scatter instances\n", t.fields.len, loaded.placements.len) }
+    _ = @fmt(&io, "terrain_view: {} cells, {} scatter instances\n", t.fields.len, list::items{ list = placements }.len)
 
     let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
         width = opts.width, height = opts.height, headless = opts.headless, title = "terrain_view", ..
@@ -214,7 +247,7 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::G
     defer list::free{ list = &meshes }
     let mut counts = map::make(data::Id, u32){ realloc = heap::alloc, heap = &h }
     defer map::free{ m = &counts }
-    for p in loaded.placements {
+    for p in list::items{ list = placements } {
         let mut found: ?render::MeshId = null
         for m in list::items{ list = meshes } { if m.def == p.def { found = m.mesh } }
         if found == null {
@@ -237,7 +270,7 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::G
     }
     for m in list::items{ list = meshes } {
         let rec = data::find_record{ set, id = m.def } ifnull { continue }
-        io::print_fmt{ &io, text = @fmt("terrain_view:   {} x {}\n", map::get{ m = counts, key = m.def } ifnull 0, rec.name) }
+        _ = @fmt(&io, "terrain_view:   {} x {}\n", map::get{ m = counts, key = m.def } ifnull 0, rec.name)
     }
 
     let mut fly = try pick_view{ terrain = t, view = opts.view }
@@ -271,6 +304,6 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, gpu: render::G
     }
     if opts.shot is some{ value = path } {
         try render::save_screenshot{ &r, &fs, path }
-        io::print_fmt{ &io, text = @fmt("terrain_view: wrote {} ({} view)\n", path, opts.view) }
+        _ = @fmt(&io, "terrain_view: wrote {} ({} view)\n", path, opts.view)
     }
 }

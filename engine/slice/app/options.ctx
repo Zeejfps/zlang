@@ -51,9 +51,24 @@ namespace app {
         // --no-reactive: TAA ignores the glass's reactive mask (render::Config.reactive; a test
         // reference).
         reactive: bool = true,
+        // Streaming (terrain/README.md, Streaming): the derived world's directory (--terrain) and the
+        // cell manifests (--manifests); the read seam's backend (--stream-io sync|async|
+        // scramble:SEED; --stream-delay N: scramble's most pumps a read is held); the simulation
+        // side's budget (--stream-budget-mb N); one line a tick (--stream-trace FILE); the
+        // controls: --no-prefetch (nothing ahead: every cell is waited for), --stream-nowait
+        // (ticks go on without a cell that isn't ready: what the determinism test must catch).
+        terrain: []u8 = "engine/slice/out/derived/terrain",
+        manifests: []u8 = "engine/slice/out/derived/manifests/manifests.rec",
+        stream_io: stream::Backend = stream::Backend::worker,
+        stream_seed: u64 = 1,
+        stream_delay: u32 = 6,
+        stream_budget: u64 = 25165824,
+        stream_trace: ?[]u8 = null,
+        prefetch: bool = true,
+        stream_wait: bool = true,
     }
 
-    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only|taa_history_weight|taa_disocclusion|jitter] [--aa off|taa|reference] [--no-reactive] [--no-occlusion] [--shadows ray|off] [--blas-budget N] [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N] [--gi-screen-rays N] [--gi-settle N]"
+    const USAGE: []u8 = "slice [--headless] [--fullscreen] [--size WxH] [--state FILE] [--script FILE] [--frames N] [--shot FILE] [--dump FILE] [--content DIR] [--frame-trace FILE] [--bench N] [--debug-view none|meshlets|instances|triangles|depth|phases|albedo|normals|roughness|metallic|emissive|motion|model|light_count|mip|reproject|sun_shadow|rt_primary|rt_depth_error|reactive|viewmodel|transparent_overdraw|gi|gi_probes|radiance_cache|screen_probes|gi_only|direct_only|taa_history_weight|taa_disocclusion|jitter] [--aa off|taa|reference] [--no-reactive] [--no-occlusion] [--shadows ray|off] [--blas-budget N] [--no-hud] [--gi on|off] [--gi-probe-rays N] [--gi-probe-period N] [--gi-screen-spacing N] [--gi-screen-rays N] [--gi-settle N] [--terrain DIR] [--manifests FILE] [--stream-io sync|async|scramble:SEED] [--stream-delay N] [--stream-budget-mb N] [--stream-trace FILE] [--no-prefetch] [--stream-nowait]"
 
     fn parse_u32 { s: []u8 } -> ?u32 {
         if s.len == 0 or s.len > 9 { return null }
@@ -89,6 +104,33 @@ namespace app {
                 }
             } else if a == "--no-reactive" {
                 o.reactive = false
+            } else if a == "--no-prefetch" {
+                o.prefetch = false
+            } else if a == "--stream-nowait" {
+                o.stream_wait = false
+            } else if a == "--stream-io" or a == "--stream-delay" or a == "--stream-budget-mb" or a == "--stream-trace" or a == "--terrain" or a == "--manifests" {
+                if i + 1 >= args.len { return bad_args{ why = a } }
+                let v = args[i + 1]
+                i = i + 1
+                if a == "--stream-io" {
+                    if v == "sync" { o.stream_io = stream::Backend::sync }
+                    else if v == "async" { o.stream_io = stream::Backend::worker }
+                    else if v.len > 9 and v[0..9] == "scramble:" {
+                        o.stream_io = stream::Backend::scrambled
+                        o.stream_seed = @as(u64, parse_u32{ s = v[9..] } ifnull { return bad_args{ why = "--stream-io sync|async|scramble:SEED" } })
+                    } else { return bad_args{ why = "--stream-io sync|async|scramble:SEED" } }
+                } else if a == "--stream-delay" {
+                    o.stream_delay = parse_u32{ s = v } ifnull { return bad_args{ why = "--stream-delay N" } }
+                } else if a == "--stream-budget-mb" {
+                    let mb = parse_u32{ s = v } ifnull { return bad_args{ why = "--stream-budget-mb N" } }
+                    o.stream_budget = @as(u64, mb) * 1048576
+                } else if a == "--stream-trace" {
+                    o.stream_trace = v
+                } else if a == "--terrain" {
+                    o.terrain = v
+                } else {
+                    o.manifests = v
+                }
 
             } else if a == "--aa" {
                 if i + 1 >= args.len { return bad_args{ why = a } }

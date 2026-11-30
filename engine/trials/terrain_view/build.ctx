@@ -1,15 +1,19 @@
 use std::{Build, build}
 
 // The terrain viewer: `kotor/tools/ctxc run engine/trials/terrain_view -- [--headless] [--view NAME]
-// [--shot FILE]` loads engine/slice/content/terrain through engine/slice/terrain and draws it;
-// `kotor/tools/ctxc test engine/trials/terrain_view` runs the tests of base (png), world (terrain
-// sampling, scatter) and slice/terrain (the generated content: seams, pads, rim, scatter).
+// [--shot FILE]` loads the valley's cells of the derived world (engine/slice/out/derived: run
+// engine/slice/run.sh, or the terrain and manifest tools, first) through engine/slice/terrain's
+// store and draws them; `kotor/tools/ctxc test engine/trials/terrain_view -- engine/slice/out/derived`
+// runs the tests of base (png), world (terrain sampling, scatter) and slice/terrain (the derived
+// valley: seams, pads, rim and pass, scatter in any order, the index map; skipped without the
+// directory).
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "terrain_view", root = "." }
     build::add_sources{ &b, exe, dir = "../../base" }
     build::add_sources{ &b, exe, dir = "../../../png" }
     build::add_sources{ &b, exe, dir = "../../world" }
     build::add_sources{ &b, exe, dir = "../../data" }
+    build::add_sources{ &b, exe, dir = "../../stream" }
     build::add_sources{ &b, exe, dir = "../../slice/terrain" }
     build::add_sources{ &b, exe, dir = "../../platform" }
     build::add_sources{ &b, exe, dir = "../../vk" }

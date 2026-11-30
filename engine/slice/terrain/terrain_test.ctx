@@ -1,20 +1,71 @@
-// The generated valley (engine/slice/content/terrain) against GAME.md's World layout, through the
-// loader: seams, pads, the floor, the rim (flood fills: what a walker can reach), the start, and
-// scatter. Regenerate the content with the terrain tool before running these after a change.
+// The valley's four cells of the derived world (engine/trials/terrain_tool --world), through the
+// game's store (store.ctx), against GAME.md's World layout: seams, pads, the floor, the rim (flood
+// fills: what a walker can reach; the pass the only way out), the start, scatter (the same in
+// any order of cells) and the index map. The derived directory comes after `--`:
+//   kotor/tools/ctxc test engine/trials/terrain_view -- engine/slice/out/derived
+// (its terrain/ and manifests/manifests.rec); without it they skip.
 
 use std::{Fs, Mem, Test, alloc, arena, heap, list, slice, test, utf8}
 
 namespace slice_terrain_tests {
-    // Everything a test needs, loaded: records in `recs`, the rest on the heap.
-    struct Valley { set: data::RecordSet, loaded: terrain::Loaded }
+    // Everything a test needs, loaded: records in `recs`, the rest on the heap; the valley's four
+    // cells held.
+    struct Valley { set: data::RecordSet, loaded: terrain::Loaded, reader: *mut stream::Reader }
 
-    fn load_valley { mut t: Test, mut fs: Fs, mut h: heap::Heap, recs: *mut arena::Arena } -> !Valley {
+    fn load_valley { mut t: Test, mut fs: Fs, mut h: heap::Heap, recs: *mut arena::Arena } -> !?Valley {
+        let args = test::args{ &t }
+        if args.len == 0 {
+            test::skip{ &t, why = "needs the derived directory after -- (engine/slice/out/derived)" }
+            return null
+        }
         let mut b = utf8::builder{ realloc = arena::alloc, heap = recs }
-        try utf8::push_fmt{ &b, text = @fmt("{}/../content/terrain", test::dir{ &t }) }
-        let dir: []u8 = try list::take{ list = &b.bytes }
-        let set = try data::load_records{ &fs, heap = recs, dir }
-        let loaded = try terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set }
-        return Valley{ set, loaded }
+        try @fmt(&b, "{}/../content", test::dir{ &t })
+        let content: []u8 = try list::take{ list = &b.bytes }
+        let mut b2 = utf8::builder{ realloc = arena::alloc, heap = recs }
+        try @fmt(&b2, "{}/terrain", args[0])
+        let derived: []u8 = try list::take{ list = &b2.bytes }
+        let mut b3 = utf8::builder{ realloc = arena::alloc, heap = recs }
+        try @fmt(&b3, "{}/manifests/manifests.rec", args[0])
+        let mpath: []u8 = try list::take{ list = &b3.bytes }
+        let set = try terrain::load_world_records{ &fs, heap = recs, content, derived }
+        let manifests = try terrain::load_manifests{ &fs, heap = recs, path = mpath }
+        let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, value = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } } }
+        let mut loaded = try terrain::open_store{ &fs, heap = &h, set, manifests, reader, config = terrain::StoreConfig{ .. } }
+        for cy in -1..1 {
+            for cx in -1..1 { try terrain::hold_tiles{ land = &loaded, cx, cy } }
+        }
+        return Valley{ set, loaded, reader }
+    }
+
+    fn free_valley { mut t: Test, mut h: heap::Heap, mut v: Valley } -> ! {
+        for cy in -1..1 {
+            for cx in -1..1 { terrain::release_tiles{ land = &v.loaded, cx, cy } }
+        }
+        let closed = terrain::close_store{ land = &v.loaded }
+        stream::close_reader{ reader = v.reader }
+        alloc::free(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, p = v.reader }
+        @expect(&t, closed is ok)
+    }
+
+    // Cell (cx, cy)'s scatter (store.ctx, expand_cell: the cell and its neighbours' tiles), in
+    // `out`; how many.
+    fn expand_one { mut h: heap::Heap, mut land: terrain::Loaded, cx: i32, cy: i32, out: []mut terrain::Placement } -> !usize {
+        let mut fields: [9]world::Heightfield
+        let mut n: usize = 0
+        for dy in -1..2 {
+            for dx in -1..2 {
+                if not terrain::is_in_world{ land, cx = cx + dx, cy = cy + dy } { continue }
+                fields[n] = try terrain::acquire_tiles{ &land, cx = cx + dx, cy = cy + dy }
+                n = n + 1
+            }
+        }
+        let rules = try terrain::read_cell_rules(heap::Heap){ realloc = heap::alloc, heap = &h, land, cx, cy }
+        let scratch = try alloc::make(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, heap = &h, count = out.len }
+        let got = terrain::expand_cell{ rules, terrain = world::Terrain{ fields = fields[..n] }, scratch, into = out }
+        _ = alloc::resize(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, heap = &h, mem = scratch, count = 0 }
+        terrain::free_cell_rules(heap::Heap){ realloc = heap::alloc, heap = &h, rules, done = rules.rules.len }
+        for k in 0..n { terrain::drop_tiles{ &land, cx = fields[k].cx, cy = fields[k].cy } }
+        return got
     }
 
     // The whole world as one 513 x 513 grid of heights, global sample (gi, gj) at
@@ -44,7 +95,7 @@ namespace slice_terrain_tests {
     fn the_cells_load_and_their_shared_edges_match { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let v = try load_valley{ &t, &fs, &h, recs = &recs }
+        let mut v = try load_valley{ &t, &fs, &h, recs = &recs } ifnull { return }
         let tr = v.loaded.terrain
         @require(&t, tr.fields.len == 4)
         let n: usize = 257
@@ -68,9 +119,9 @@ namespace slice_terrain_tests {
         @expect(&t, differ == 0)
         for f in tr.fields {
             @expect(&t, f.min_z == 0.0)
-            @expect(&t, f.max_z == 80.0)
+            @expect(&t, f.max_z == 384.0)
         }
-        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        try free_valley{ &t, &h, &v }
         data::release_arena{ &mem, a = &recs }
     }
 
@@ -78,7 +129,7 @@ namespace slice_terrain_tests {
     fn the_pads_are_flat_and_the_mine_sits_in_a_cutting { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let v = try load_valley{ &t, &fs, &h, recs = &recs }
+        let mut v = try load_valley{ &t, &fs, &h, recs = &recs } ifnull { return }
         let tr = v.loaded.terrain
         // Outpost pad: cell (0, 0) local (40, 30), radius 18.
         let mut lo: f32 = 1e9
@@ -122,7 +173,7 @@ namespace slice_terrain_tests {
         let east_hi = measure_max{ terrain = tr, x0 = -48.0, x1 = -40.0, y0 = 38.0, y1 = 50.0 }
         let east_lo = -measure_max_neg{ terrain = tr, x0 = -48.0, x1 = -40.0, y0 = 38.0, y1 = 50.0 }
         @expect(&t, east_hi <= pad + 1.5 and east_lo >= pad - 1.5)
-        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        try free_valley{ &t, &h, &v }
         data::release_arena{ &mem, a = &recs }
     }
 
@@ -165,7 +216,40 @@ namespace slice_terrain_tests {
     // Marks every sample reachable from `from` by steps between 4-neighbours that rise or fall at
     // most `max_step` meters onto samples whose normal's z is at least `min_up` (a slope limit; 0:
     // none). Returns how many.
-    fn flood { grid: []f32, terrain: world::Terrain, from: i64, max_step: f32, min_up: f32, seen: []mut u8, queue: []mut u32 } -> usize {
+    // The new road from the outpost to the pass (roads.rec, road_outpost_waystone's points in the
+    // valley), in meters from cell (0, 0)'s corner, and the pass where it leaves the valley.
+    const ROAD: [6][2]f32 = [[57.5, 32.0], [74.0, 44.0], [92.0, 58.0], [110.0, 70.0], [128.0, 78.0], [150.0, 82.0]]
+    const PASS_X: f32 = 128.0
+    const PASS_Y: f32 = 78.0
+
+    // Within 16 m of the new road's centreline: its bed, banks and cuts (terrain_tool's check
+    // leaves the same corridor out of the valley's comparison).
+    fn is_near_road { gi: i64, gj: i64 } -> bool {
+        let x = @as(f32, gi) * 0.5
+        let y = @as(f32, gj) * 0.5
+        for k in 0..5 {
+            let ax = ROAD[k][0]
+            let ay = ROAD[k][1]
+            let dx = ROAD[k + 1][0] - ax
+            let dy = ROAD[k + 1][1] - ay
+            let t = @clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0.0, 1.0)
+            let ex = ax + dx * t - x
+            let ey = ay + dy * t - y
+            if ex * ex + ey * ey < 16.0 * 16.0 { return true }
+        }
+        return false
+    }
+
+    // Within `r` m of the pass.
+    fn is_near_pass { gi: i64, gj: i64, r: f32 } -> bool {
+        let dx = @as(f32, gi) * 0.5 - PASS_X
+        let dy = @as(f32, gj) * 0.5 - PASS_Y
+        return dx * dx + dy * dy <= r * r
+    }
+
+    // `wall`: the pass closed (samples within 40 m of it are walls), so a walker leaves the
+    // valley only by climbing the rim.
+    fn flood { grid: []f32, terrain: world::Terrain, from: i64, max_step: f32, min_up: f32, wall: bool, seen: []mut u8, queue: []mut u32 } -> usize {
         slice::fill(u8){ s = seen, v = 0 }
         let mut head: usize = 0
         let mut tail: usize = 0
@@ -183,6 +267,7 @@ namespace slice_terrain_tests {
                 if ni < 0 or nj < 0 or ni >= SIDE or nj >= SIDE { continue }
                 let nk = nj * SIDE + ni
                 if seen[nk] != 0 { continue }
+                if wall and is_near_pass{ gi = ni - 256, gj = nj - 256, r = 40.0 } { continue }
                 if math::abs{ x = grid[nk] - grid[k] } > max_step { continue }
                 if min_up > 0.0 {
                     if world::sample_grid_normal{ terrain, gi = ni - 256, gj = nj - 256 }.z < min_up { continue }
@@ -196,10 +281,10 @@ namespace slice_terrain_tests {
     }
 
     #test
-    fn the_rim_cannot_be_climbed_and_the_floor_is_walkable { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+    fn the_rim_cannot_be_climbed_but_at_the_pass_and_the_floor_is_walkable { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let v = try load_valley{ &t, &fs, &h, recs = &recs }
+        let mut v = try load_valley{ &t, &fs, &h, recs = &recs } ifnull { return }
         let tr = v.loaded.terrain
         let grid = try read_grid(heap::Heap){ realloc = heap::alloc, heap = &h, terrain = tr }
         let seen = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, SIDE * SIDE) }
@@ -207,8 +292,9 @@ namespace slice_terrain_tests {
         let start = index_of{ x = 24.0, y = 12.0 }
 
         // A generous walker: stands on any surface up to 52 degrees (the controller's limit is 50;
-        // normal z >= cos 52 = 0.616) and takes steps up to 0.6 m. Never reaches the rim's crest.
-        _ = flood{ grid, terrain = tr, from = start, max_step = 0.6, min_up = 0.616, seen, queue }
+        // normal z >= cos 52 = 0.616) and takes steps up to 0.6 m. With the pass closed it never
+        // reaches the valley's outer 8 m (the rim can't be climbed); with it open it does.
+        _ = flood{ grid, terrain = tr, from = start, max_step = 0.6, min_up = 0.616, wall = true, seen, queue }
         let mut escaped: u32 = 0
         for j in 0..SIDE {
             for i in 0..SIDE {
@@ -216,10 +302,18 @@ namespace slice_terrain_tests {
             }
         }
         @expect(&t, escaped == 0)
+        _ = flood{ grid, terrain = tr, from = start, max_step = 0.6, min_up = 0.616, wall = false, seen, queue }
+        let mut through_pass: u32 = 0
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                if seen[j * SIDE + i] != 0 and measure_edge{ gi = i - 256, gj = j - 256 } < 8.0 { through_pass = through_pass + 1 }
+            }
+        }
+        @expect(&t, through_pass > 0)
 
         // A careful walker: surfaces under 40 degrees (normal z >= cos 40 = 0.766), steps under
         // 0.42 m. Reaches the floor everywhere, the pads, the mine's mouth and every path sample.
-        _ = flood{ grid, terrain = tr, from = start, max_step = 0.42, min_up = 0.766, seen, queue }
+        _ = flood{ grid, terrain = tr, from = start, max_step = 0.42, min_up = 0.766, wall = false, seen, queue }
         let mut floor_cut_off: u32 = 0
         let mut path_cut_off: u32 = 0
         let mut steep_floor: u32 = 0
@@ -232,7 +326,8 @@ namespace slice_terrain_tests {
                 let k = j * SIDE + i
                 if measure_edge{ gi, gj } > 50.0 and not is_spur{ gi, gj } {
                     if seen[k] == 0 { floor_cut_off = floor_cut_off + 1 }
-                    if world::sample_grid_normal{ terrain = tr, gi, gj }.z < 0.906 { steep_floor = steep_floor + 1 }   // 25 degrees
+                    // 25 degrees; not the new road's banks (up to 29 degrees, cut into the rim's foot).
+                    if world::sample_grid_normal{ terrain = tr, gi, gj }.z < 0.906 and not is_near_road{ gi, gj } { steep_floor = steep_floor + 1 }
                     low = @min(low, grid[k])
                     high = @max(high, grid[k])
                 }
@@ -261,7 +356,7 @@ namespace slice_terrain_tests {
         let mean = @as(f32, sum / count)
         @expect(&t, mean >= 45.0 and mean <= 60.0)
         @expect(&t, top <= 70.0)
-        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        try free_valley{ &t, &h, &v }
         data::release_arena{ &mem, a = &recs }
     }
 
@@ -269,7 +364,7 @@ namespace slice_terrain_tests {
     fn the_start_is_gentle_and_sees_the_outpost { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let v = try load_valley{ &t, &fs, &h, recs = &recs }
+        let mut v = try load_valley{ &t, &fs, &h, recs = &recs } ifnull { return }
         let tr = v.loaded.terrain
         let start = world::Pos{ cx = 0, cy = 0, x = 24.0, y = 12.0, z = 0.0 }
         @expect(&t, world::sample_normal{ terrain = tr, pos = start }.z >= 0.985)        // under 10 degrees
@@ -283,21 +378,45 @@ namespace slice_terrain_tests {
             if world::sample_height{ terrain = tr, pos = p } > eye + (target - eye) * s { blocked = blocked + 1 }
         }
         @expect(&t, blocked == 0)
-        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        try free_valley{ &t, &h, &v }
         data::release_arena{ &mem, a = &recs }
     }
 
     #test
-    fn scatter_is_the_same_each_load_and_keeps_off_the_ways { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+    // Each cell's scatter is the same expanded in either order of the cells (south-west first, or
+    // north-east first: a cell's instances depend on its own rules and tiles only), keeps off the
+    // path and the pads, and places 60..100 pines and 30..50 rocks in the valley.
+    fn scatter_is_the_same_in_any_order_and_keeps_off_the_ways { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let v = try load_valley{ &t, &fs, &h, recs = &recs }
-        let again = try terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set = v.set }
-        let ps = v.loaded.placements
-        @require(&t, ps.len == again.placements.len)
+        let mut v = try load_valley{ &t, &fs, &h, recs = &recs } ifnull { return }
+        let cap: usize = 400
+        let first = try alloc::make(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap = &h, count = 4 * cap }
+        let second = try alloc::make(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap = &h, count = 4 * cap }
+        let mut counts: [4]usize
+        let mut counts2: [4]usize
+        for k in 0..4 {
+            let cx = -1 + @as(i32, k % 2)
+            let cy = -1 + @as(i32, k / 2)
+            counts[k] = try expand_one{ &h, land = &v.loaded, cx, cy, out = first[k * cap..(k + 1) * cap] }
+        }
+        for r in 0..4 {
+            let k = 3 - r
+            let cx = -1 + @as(i32, k % 2)
+            let cy = -1 + @as(i32, k / 2)
+            counts2[k] = try expand_one{ &h, land = &v.loaded, cx, cy, out = second[k * cap..(k + 1) * cap] }
+        }
         let mut same = true
-        for p at i in ps { if p != again.placements[i] { same = false } }
+        for k in 0..4 {
+            if counts[k] != counts2[k] { same = false; continue }
+            for i in 0..counts[k] { if first[k * cap + i] != second[k * cap + i] { same = false } }
+        }
         @expect(&t, same)
+        let mut list_all = list::new(terrain::Placement){ realloc = heap::alloc, heap = &h }
+        for k in 0..4 {
+            for i in 0..counts[k] { try list::push{ list = &list_all, item = first[k * cap + i] } }
+        }
+        let ps = list::items{ list = list_all }
 
         let tr = v.loaded.terrain
         let mut pines: u32 = 0
@@ -334,8 +453,10 @@ namespace slice_terrain_tests {
         @expect(&t, broken == 0)
         @expect(&t, pines >= 60 and pines <= 100)
         @expect(&t, rocks >= 30 and rocks <= 50)
-        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = again }
-        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        list::free{ list = &list_all }
+        _ = alloc::resize(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap = &h, mem = first, count = 0 }
+        _ = alloc::resize(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap = &h, mem = second, count = 0 }
+        try free_valley{ &t, &h, &v }
         data::release_arena{ &mem, a = &recs }
     }
 
@@ -343,11 +464,13 @@ namespace slice_terrain_tests {
     fn every_scatter_definition_builds_a_mesh { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let v = try load_valley{ &t, &fs, &h, recs = &recs }
+        let mut v = try load_valley{ &t, &fs, &h, recs = &recs } ifnull { return }
         let mut at: usize = 0
         let mut built: u32 = 0
         while true {
             let rec = data::next_of_kind{ set = v.set, kind = "prop", &at } ifnull { break }
+            // The scatter's definitions (pine_*, rock_*): the content's other props aren't scatter.
+            if rec.name.len < 4 or (rec.name[..4] != "pine" and rec.name[..4] != "rock") { continue }
             let mesh = try terrain::build_def_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, set = v.set, def = rec.id }
             @expect(&t, mesh.vertices.len > 0 and mesh.indices.len % 3 == 0)
             let mut bad_index: u32 = 0
@@ -373,7 +496,7 @@ namespace slice_terrain_tests {
         @expect(&t, seams == 0)
         render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = mw }
         render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap = &h, mesh = me }
-        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        try free_valley{ &t, &h, &v }
         data::release_arena{ &mem, a = &recs }
     }
 
@@ -395,9 +518,10 @@ namespace slice_terrain_tests {
     fn the_index_map_is_smooth_and_continuous { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
-        let v = try load_valley{ &t, &fs, &h, recs = &recs }
+        let mut v = try load_valley{ &t, &fs, &h, recs = &recs } ifnull { return }
+        try terrain::read_view_blend{ &fs, land = &v.loaded }
         let l = v.loaded
-        @require(&t, l.blend.len == l.fields.len * 257 * 257)
+        @require(&t, l.blend.len == l.terrain.fields.len * 257 * 257)
         let mut shared: u32 = 0
         let mut same_second: u32 = 0
         let mut jumps: u32 = 0
@@ -414,7 +538,10 @@ namespace slice_terrain_tests {
                 let rocky = read_amount{ x = a, m = world::MATERIAL_ROCK } > 0 or read_amount{ x = b, m = world::MATERIAL_ROCK } > 0
                 for m in [a.first, a.second] {
                     let d = read_amount{ x = a, m } - read_amount{ x = b, m }
-                    if not rocky and (d > 192 or d < -192) { jumps = jumps + 1 }
+                    // Not on the new road's corridor (its path material is painted hard), nor the
+                    // valley's outer 8 m, where the world's paint meets the valley's
+                    // (friction/world_streaming.md: grass to forest floor in one sample there).
+                    if not rocky and not is_near_road{ gi, gj } and measure_edge{ gi, gj } > 8.0 and (d > 192 or d < -192) { jumps = jumps + 1 }
                 }
             }
         }
@@ -440,7 +567,7 @@ namespace slice_terrain_tests {
         @expect(&t, shared == 0)
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = mw, count = 0 }
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = me, count = 0 }
-        terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = v.loaded }
+        try free_valley{ &t, &h, &v }
         data::release_arena{ &mem, a = &recs }
     }
 
@@ -448,22 +575,23 @@ namespace slice_terrain_tests {
     fn bad_records_are_errors { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut recs = try data::reserve_arena{ &mem, size = 16 << 20 }
+        // No index: the store refuses, saying to run the terrain tool.
         let mut set = data::new_record_set{ heap = &recs }
-        try data::add_text{ &set, file = "nowhere/terrain.rec", text = "terrain #1 a { cell = (0, 0) heights = \"missing.png\" min_z = 0.0 max_z = 80.0 }" }
+        try data::add_text{ &set, file = "x.rec", text = "scatter #4 d { def = #9 cell = (0, 0) count = -2 seed = 1 }" }
         try data::resolve_names{ &set }
-        @expect(&t, terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set } is terrain::bad_image)
+        let manifests = data::new_record_set{ heap = &recs }
+        let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, value = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } } }
+        @expect(&t, terrain::open_store{ &fs, heap = &h, set, manifests, reader, config = terrain::StoreConfig{ .. } } is terrain::bad_world)
+        // A rule with a negative count, a cell that isn't two integers.
+        let rec = data::find_record{ set, id = 4 } ifnull { return }
+        @expect(&t, terrain::read_rule(heap::Heap){ realloc = heap::alloc, heap = &h, rec } is terrain::bad_record)
         let mut set2 = data::new_record_set{ heap = &recs }
-        try data::add_text{ set = &set2, file = "x.rec", text = "terrain #2 b { cell = (0, 0, 1) heights = \"a.png\" min_z = 0.0 max_z = 80.0 }" }
+        try data::add_text{ set = &set2, file = "x.rec", text = "scatter #5 e { def = #9 cell = (0, 0, 1) count = 2 seed = 1 }" }
         try data::resolve_names{ set = &set2 }
-        @expect(&t, terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set = set2 } is terrain::bad_record)
-        let mut set3 = data::new_record_set{ heap = &recs }
-        try data::add_text{ set = &set3, file = "x.rec", text = "terrain #3 c { cell = (0, 0) heights = \"a.png\" min_z = 5.0 max_z = 5.0 }" }
-        try data::resolve_names{ set = &set3 }
-        @expect(&t, terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set = set3 } is terrain::bad_record)
-        let mut set4 = data::new_record_set{ heap = &recs }
-        try data::add_text{ set = &set4, file = "x.rec", text = "scatter #4 d { def = #9 cell = (0, 0) count = -2 seed = 1 }" }
-        try data::resolve_names{ set = &set4 }
-        @expect(&t, terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set = set4 } is terrain::bad_record)
+        let rec2 = data::find_record{ set = set2, id = 5 } ifnull { return }
+        @expect(&t, terrain::read_cell{ rec = rec2 } is terrain::bad_record)
+        stream::close_reader{ reader }
+        alloc::free(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, p = reader }
         data::release_arena{ &mem, a = &recs }
     }
 }

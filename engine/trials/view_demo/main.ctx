@@ -1,4 +1,4 @@
-use std::{Args, Clock, Fs, Io, Mem, arena, fs, heap, io, list, utf8}
+use std::{Args, Clock, Fs, Io, Mem, alloc, arena, fs, heap, io, list, utf8}
 
 // The view's trial: proves engine/slice/view without physics. Loads the slice's content and the
 // valley's terrain, the world with the real ground, a headless renderer and view::load_assets;
@@ -84,11 +84,40 @@ fn run { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, gpu: render::Gp
     fs::make_dir{ &fs, path = out_dir } iferr err{ error } {
         if not (error is fs::exists) { return error }
     }
-    let set = try data::load_records{ &fs, heap = &recs, dir = "engine/slice/content/terrain" }
-    let land = try terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set }
-    defer terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = land }
+    // The valley's four cells of the derived world, through the game's terrain store
+    // (engine/slice/terrain/store.ctx; run engine/slice/run.sh or the terrain and manifest tools
+    // first): their tiles held, their scatter expanded, their blend read for the index maps.
+    let set = try terrain::load_world_records{ &fs, heap = &recs, content = "engine/slice/content", derived = "engine/slice/out/derived/terrain" }
+    let manifests = try terrain::load_manifests{ &fs, heap = &recs, path = "engine/slice/out/derived/manifests/manifests.rec" }
+    let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, value = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } } }
+    defer {
+        stream::close_reader{ reader }
+        alloc::free(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, p = reader }
+    }
+    let mut land = try terrain::open_store{ &fs, heap = &h, set, manifests, reader, config = terrain::StoreConfig{ .. } }
+    defer _ = terrain::close_store{ &land } iferr {}
+    let mut placed = list::new(terrain::Placement){ realloc = heap::alloc, heap = &h }
+    defer list::free{ list = &placed }
+    land.view_cells = try alloc::make(terrain::CellKey, heap::Heap){ realloc = heap::alloc, heap = &h, count = 4 }
+    for cy in -1..1 {
+        for cx in -1..1 {
+            try terrain::hold_tiles{ &land, cx, cy }
+            land.view_cells[@as(usize, (cy + 1) * 2 + cx + 1)] = terrain::CellKey{ cx, cy }
+            let got = try terrain::expand_cell_now{ &land, heap = &h, cx, cy }
+            for p in got { try list::push{ list = &placed, item = p } }
+            _ = alloc::resize(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap = &h, mem = got, count = 0 }
+        }
+    }
+    defer {
+        for cy in -1..1 {
+            for cx in -1..1 { terrain::release_tiles{ &land, cx, cy } }
+        }
+    }
+    land.placements = try alloc::make(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap = &h, count = list::items{ list = placed }.len }
+    for p at i in list::items{ list = placed } { land.placements[i] = p }
+    try terrain::read_view_blend{ &fs, &land }
     let mut play = stage::Play{
-        world = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = "engine/slice/content", ground = world::sample_height{ terrain = land.terrain, _ } },
+        world = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = "engine/slice/content", ground = terrain::measure_ground{ land, _ } },
         terrain = land.terrain,
     }
     defer game::free_world{ world = &play.world }

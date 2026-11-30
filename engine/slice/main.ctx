@@ -1,4 +1,4 @@
-use std::{Args, Clock, Fs, Io, Mem, heap, io}
+use std::{Args, Clock, Fs, Io, Mem, Threads, heap, io}
 
 // The Lost Lantern (engine/slice/GAME.md): the slice's game shell. Loads the records, the terrain
 // and the World, builds the physics world from the data, and runs the fixed-tick loop: windowed
@@ -9,9 +9,10 @@ use std::{Args, Clock, Fs, Io, Mem, heap, io}
 //
 // Run from the repository's root (shaders and content are found from there): engine/slice/run.sh
 // builds and runs it. README.md has the controls and the script commands.
-fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut gpu: render::Gpu, mut physics: phys::Physics, args: Args } -> !i32 {
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut gpu: render::Gpu, mut physics: phys::Physics, mut threads: Threads, args: Args } -> !i32 {
     let opts = app::parse_options{ args } iferr err{ error } {
-        io::eprint_fmt{ &io, text = @fmt("slice: {}\nusage: {}\n", error, app::USAGE) }
+        let mut e = io::to_stderr{ &io }
+        _ = @fmt(&e, "slice: {}\nusage: {}\n", error, app::USAGE)
         return 2
     }
     let mut h = heap::new{ &mem }
@@ -22,8 +23,9 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::
     let mut frames = try data::reserve_arena{ &mem, size = 64 << 20 }
     defer data::release_arena{ &mem, a = &frames }
     // Errors name records by bytes in the arenas: report one before they are released.
-    let code = app::run_game{ &io, &fs, &mem, &clock, &sdl, gpu, physics, &h, &recs, &scratch, &frames, opts } iferr err{ error } {
-        io::eprint_fmt{ &io, text = @fmt("slice: error: {}\n", error) }
+    let code = app::run_game{ &io, &fs, &mem, &clock, &sdl, gpu, physics, &threads, &h, &recs, &scratch, &frames, opts } iferr err{ error } {
+        let mut e = io::to_stderr{ &io }
+        _ = @fmt(&e, "slice: error: {}\n", error)
         return 1
     }
     return code

@@ -33,7 +33,10 @@ Box3D (namespace `b3`) and the physics seam the game calls (namespace `phys`). T
 | `new_world{ physics, heap, origin_cx, origin_cy, workers } -> World` | gravity −9.81 m/s² along Z; `workers` 1 steps on the caller's thread |
 | `free_world{ &w }` | frees Box3D's world and what phys owns |
 | `add_heightfield{ &w, field = HeightField{ cx, cy, heights, min_z, max_z, holes, materials, surfaces, seamless, .. } }` | 257² u16 heights, row-major from the south-west corner (sample (i, j) at x = i × 0.5, y = j × 0.5, index j × 257 + i); holes and materials per cell (256²); `seamless` (default on) for cells with neighbours; one field a cell |
-| `remove_heightfield{ &w, cx, cy }` | a cell streaming out |
+| `remove_heightfield{ &w, cx, cy }`, `has_heightfield{ w, cx, cy }` | a cell streaming out; data it made goes with it, data `attach_heightfield` lent goes back |
+| `build_heightfield{ physics, field, heights, cell_ids } -> BuiltField` | the slow part (about 10 ms at 257²) without a world, into the caller's scratch (`BUILD_HEIGHTS` f32, `BUILD_CELLS` u8): any thread may build while the world steps (Box3D's allocator counts atomically); the same field gives the same bytes anywhere. `free_heightfield{ physics, built }` |
+| `attach_heightfield{ &w, cx, cy, built, surfaces }` | a built field into a world, lent until `remove_heightfield` or `free_world` (the game's streamed cells: engine/slice/app/stream.ctx) |
+| `add_static_box_in{ &w, group, pos, rot, half, surface }`, `remove_static_group{ &w, group } -> usize`, `count_static_group{ w, group }` | anonymous static boxes of a group (a streamed cell's), removed together |
 | `add_static_box{ &w, pos, rot, half, surface }` | anonymous level geometry |
 | `add_static_mesh{ &w, pos, vertices, indices, surface }` | triangle soup, static only |
 | `add_body{ &w, def = BodyDef{ id, shape, kind, pos, rot, linear_velocity, angular_velocity, density, mass, friction, restitution, bullet } }` | `Shape`: `box{ half }`, `sphere{ radius }`, `capsule{ radius, half_height }` (along local Z), `hull{ points }`; `BodyKind`: `dynamic`, `kinematic`, `fixed`; `mass` > 0 overrides the density |

@@ -1,0 +1,180 @@
+// The whole world, streamed (engine/slice/terrain/README.md, Streaming): from the outpost through the pass
+// along the road to Redbrook (a walk, then a run), on at 30 m/s (`speed 4`, running) down the
+// quarry road, teleports to the world's four corners, the fast run back up the road to the pass,
+// then the quest finished as GAME.md has it: the mine's lantern back to Mara. Each segment's
+// stream waits and longest tick (`stream mark` .. `stream`); the run checks every tick that the
+// player stands on resident full-detail collision (app/stream.ctx, check_ground).
+//   bash engine/slice/tests/world/streaming.sh
+step 30
+expect grounded
+expect resident 0 0
+expect resident 1 1
+expect not_resident 2 0
+
+// ---- Mara gives the quest
+goto_pos 0 0 40.6 33.0 0.3
+step 20
+face mara
+step 1
+press e
+press 1
+expect quest lost_lantern 10
+// The leak bound's start: at Mara, right after a load (the physics world built anew).
+save engine/slice/out/streaming/walk_start.delta
+load engine/slice/out/streaming/walk_start.delta
+memory mark
+
+// ---- a walk (4.5 m/s) up the road through the pass to the waystone
+stream mark
+log segment walk
+goto_pos 0 0 57.5 32 2 2000
+goto_pos 0 0 74 44 2 2000
+goto_pos 0 0 92 58 2 2000
+goto_pos 0 0 110 70 2 2000
+goto_pos 1 0 0 78 2 2000
+goto_pos 1 0 22 82 2 2000
+goto_pos 1 0 50 80 2 2000
+goto_pos 1 0 77 78 2 2000
+goto_pos 1 0 102 78 3 2000
+expect resident 2 1
+stream
+expect stream_waits 0
+expect longest_tick 8
+
+// ---- a run (7.5 m/s) on to the crossroads, the watchtower and Redbrook
+stream mark
+log segment run
+hold shift
+goto_pos 2 0 6 108 2 3000
+goto_pos 2 1 46 22 2 3000
+goto_pos 2 1 89 67 2 3000
+goto_pos 3 1 1 104 2 3000
+goto_pos 3 2 36 2 2 3000
+goto_pos 3 2 81 62 2 3000
+goto_pos 3 2 126 122 2 3000
+goto_pos 4 3 40 54 2 3000
+goto_pos 4 3 76 108 2 3000
+goto_pos 4 4 113 43 2 3000
+goto_pos 5 4 25 103 2 3000
+goto_pos 5 5 65 32 2 3000
+goto_pos 5 5 108 106 2 3000
+release shift
+step 30
+expect at 5 5 112 112 12
+expect resident 5 5
+expect origin 5 5
+stream
+expect stream_waits 0
+expect longest_tick 8
+
+// ---- the fast traversal: 30 m/s down the road to the crossroads and the quarry
+stream mark
+log segment fast
+speed 4
+hold shift
+goto_pos 5 5 65 32 3 3000
+goto_pos 5 4 25 103 3 3000
+goto_pos 4 4 113 43 3 3000
+goto_pos 4 3 76 108 3 3000
+goto_pos 4 3 40 54 3 3000
+goto_pos 3 2 126 122 3 3000
+goto_pos 3 2 81 62 3 3000
+goto_pos 3 2 36 2 3 3000
+goto_pos 3 1 78 77 3 3000
+goto_pos 3 1 118 7 3 3000
+goto_pos 4 0 26 45 3 3000
+goto_pos 4 -1 53 73 3 3000
+goto_pos 4 -2 88 96 4 3000
+release shift
+speed 1
+step 30
+expect resident 4 -2
+stream
+expect longest_tick 8
+
+// ---- the world's corners, by teleport (each a cold ring: stream waits expected)
+stream mark
+log segment corners
+teleport -7 -7 64 64 ground
+step 60
+expect resident -7 -7
+expect origin -7 -7
+teleport 6 -7 64 64 ground
+step 60
+expect resident 6 -7
+teleport 6 6 64 64 ground
+step 60
+expect resident 6 6
+teleport -7 6 64 64 ground
+step 60
+expect resident -7 6
+stream
+
+// ---- back to the waystone, then 30 m/s back through the pass to the outpost
+teleport 1 0 102 78 ground
+step 60
+stream mark
+log segment fast_back
+speed 4
+hold shift
+goto_pos 1 0 77 78 3 3000
+goto_pos 1 0 50 80 3 3000
+goto_pos 1 0 22 82 3 3000
+goto_pos 1 0 0 78 3 3000
+goto_pos 0 0 110 70 3 3000
+goto_pos 0 0 92 58 3 3000
+goto_pos 0 0 74 44 3 3000
+goto_pos 0 0 57.5 32 3 3000
+release shift
+speed 1
+step 60
+stream
+expect longest_tick 8
+expect origin 0 0
+
+// ---- the quest, as GAME.md has it: the lantern from the mine, back to Mara
+hold shift
+goto_pos 0 0 20 32 1.0
+goto_pos 0 0 3 33 1.0
+goto_pos -1 0 110 36 1.0
+goto_pos -1 0 86 42 1.0
+goto_pos -1 0 77 44 0.5
+release shift
+goto_pos -1 0 66 44 0.5
+goto_pos -1 0 60 44 0.5
+goto_pos -1 0 47.2 46.2 0.3
+step 60
+face lantern
+press e
+expect quest lost_lantern 20
+expect has lantern
+goto_pos -1 0 66 44 0.5
+goto_pos -1 0 78 44 0.5
+hold shift
+goto_pos -1 0 86 42 1.0
+goto_pos -1 0 110 36 1.0
+goto_pos 0 0 3 33 1.0
+goto_pos 0 0 20 32 1.0
+release shift
+goto_pos 0 0 40.6 33.0 0.3
+step 60
+face mara
+step 1
+press e
+expect talking
+press 1
+expect quest lost_lantern 30
+expect lacks lantern
+press 1
+step 30
+expect not_talking
+
+// ---- the end: nothing grew while the world streamed by (the stream's caches aside), at Mara
+// again right after a load, as at the start
+stream
+expect under_budget
+expect no_collision 0
+save engine/slice/out/streaming/walk_end.delta
+load engine/slice/out/streaming/walk_end.delta
+memory
+expect memory_growth 5

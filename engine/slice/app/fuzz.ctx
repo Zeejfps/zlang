@@ -2,18 +2,20 @@
 //
 // fuzz: deterministic pseudo-random input (keys held for a while, turning toward a wandering
 // goal, jumps, E, dialogue choices, Esc, Tab), now and then a teleport to the goal and a save
-// followed by a load, through real ticks. After every tick the invariants hold or the script
-// fails naming the seed and the tick: the player's position finite, inside the four cells, not
-// more than 0.5 m below the terrain nor above the rim's crest + 5 m; every transform finite and
-// above z = -50.
+// followed by a load, through real ticks. Goals are the valley's places and the world's (the
+// pass, the road's landmarks, Redbrook, anywhere in the world): far ones are mostly reached by a
+// teleport, so the fuzz streams the world. After every tick the invariants hold or the script
+// fails naming the seed and the tick: the player's position finite, inside the world's cells, not
+// more than 0.5 m below the terrain at the finest detail resident nor above the world's highest
+// summit + 8 m; every transform finite and above z = -50.
 //
 // idle: N ticks standing still, timed (std clock), with the heap's live bytes before and after.
 
-use std::{Clock, Fs, Io, Mem, arena, clock, heap, math as libm, utf8, io}
+use std::{Clock, Fs, Io, Mem, arena, clock, heap, math as libm, utf8}
 
 namespace app {
-    // The highest the player may be: the rim's crest (62.6 m) + 5 m.
-    const FUZZ_MAX_Z: f32 = 68.0
+    // The highest the player may be: the world's highest summit (332.4 m) + 8 m.
+    const FUZZ_MAX_Z: f32 = 340.0
     const FUZZ_BELOW_TERRAIN: f32 = 0.5
     const FUZZ_LOWEST_Z: f32 = -50.0
 
@@ -33,7 +35,7 @@ namespace app {
         loads: u32,
         teleports: u32,
         talks: u32,
-        cells: u32,                 // bit per cell visited
+        cells: [4]u64,              // bit per cell visited, (cy + 8) * 16 + cx + 8
         lowest_gap: f32,
         lowest_at: world::Pos,
         highest: f32,
@@ -66,7 +68,7 @@ namespace app {
             seed = @as(u64, seed), rng = @as(u64, seed) *% 0x2545f4914f6cdd1d +% 1, ticks, k = 0,
             keys = Keys{ .. }, hold_left = 0, pitch_rate = 0.0,
             goal = find_player_pos{ world }, goal_left = 0, save_at = 700, load_at = 0xffffffff,
-            saves = 0, loads = 0, teleports = 0, talks = 0, cells = 0, lowest_gap = 1.0e9, lowest_at = find_player_pos{ world }, highest = -1.0e9,
+            saves = 0, loads = 0, teleports = 0, talks = 0, cells = [0, 0, 0, 0], lowest_gap = 1.0e9, lowest_at = find_player_pos{ world }, highest = -1.0e9,
             path = [0; 64], path_len = 0, trace_was = trace.on, started = clock::read_monotonic{ &clock },
         }
         let prefix: []u8 = "engine/slice/out/fuzz/seed_"
@@ -79,15 +81,23 @@ namespace app {
         f.path_len = prefix.len + num.len + suffix.len
         make_parent_dirs{ &fs, path = f.path[..f.path_len] }
         trace.on = false
-        io::print_fmt{ &io, text = @fmt("tick {}: fuzz seed {} for {} ticks (events not printed)\n", game::find_tick{ world }, seed, ticks) }
+        _ = @fmt(&io, "tick {}: fuzz seed {} for {} ticks (events not printed)\n", game::find_tick{ world }, seed, ticks)
         return f
     }
 
     // Where the fuzz wanders: places that matter (the outpost, the cabin, the crate stack, the
-    // border, the mine's mouth and chamber, the rim) or anywhere in the valley.
+    // border, the mine's mouth and chamber, the rim), anywhere in the valley, or far: the pass,
+    // the road's landmarks, Redbrook, anywhere in the world 2 cells in from its edge.
     fn pick_goal { mut rng: u64 } -> world::Pos {
-        let k = random_below{ state = &rng, n = 14 }
+        let k = random_below{ state = &rng, n = 22 }
         return match k {
+            14 => world::make_pos{ cx = 1, cy = 0, x = 4.0, y = 78.0, z = 0.0 },
+            15 => world::make_pos{ cx = 1, cy = 0, x = 102.0, y = 74.0, z = 0.0 },
+            16 => world::make_pos{ cx = 3, cy = 2, x = 36.0, y = 8.0, z = 0.0 },
+            17 => world::make_pos{ cx = 4, cy = 3, x = 70.0, y = 104.0, z = 0.0 },
+            18 => world::make_pos{ cx = 5, cy = 5, x = 104.0, y = 104.0, z = 0.0 },
+            19 => world::make_pos{ cx = 4, cy = -2, x = 86.0, y = 92.0, z = 0.0 },
+            20 | 21 => make_world_pos{ &rng },
             7 => world::make_pos{ cx = 0, cy = 0, x = 40.6, y = 33.0, z = 0.0 },
             8 => world::make_pos{ cx = -1, cy = 0, x = 47.2, y = 46.2, z = 0.0 },
             0 => world::make_pos{ cx = 0, cy = 0, x = 40.0, y = 30.0, z = 0.0 },
@@ -101,6 +111,18 @@ namespace app {
         }
     }
 
+    // Anywhere in the world 2 cells in from its edge (inside the ring of mountains).
+    fn make_world_pos { mut rng: u64 } -> world::Pos {
+        let x = 256.0 + 1536.0 * random_unit{ state = &rng }
+        let y = 256.0 + 1536.0 * random_unit{ state = &rng }
+        return world::make_pos{ cx = -8, cy = -8, x, y, z = 0.0 }
+    }
+
+    // Whether a goal is outside the valley's four cells (mostly reached by a teleport).
+    fn is_far_goal { p: world::Pos } -> bool {
+        return p.cx < -1 or p.cx > 0 or p.cy < -1 or p.cy > 0
+    }
+
     // Anywhere in the valley, 30 m in from its outer edge.
     fn make_valley_pos { mut rng: u64 } -> world::Pos {
         let x = 30.0 + 196.0 * random_unit{ state = &rng }
@@ -110,23 +132,25 @@ namespace app {
 
     fn fuzz_input {
         mut io: Io, mut fs: Fs, mut world: game::World, mut sync: Sync, mut trace: Trace, mut run: Runner,
-        land: terrain::Loaded, mut f: Fuzz, scratch: *mut arena::Arena,
+        mut f: Fuzz, scratch: *mut arena::Arena,
     } -> !?game::Input {
         if f.k >= f.ticks {
             trace.on = f.trace_was
             let mut cells: u32 = 0
-            for b in 0..4 { if (f.cells >> @as(u32, b)) & 1 != 0 { cells = cells + 1 } }
-            io::print_fmt{ &io, text = @fmt("tick {}: fuzz seed {} done: {} ticks, {} saves, {} loads, {} teleports, {} talks, {} cells, lowest gap {:.3} m, highest z {:.2} m\n",
-                game::find_tick{ world }, f.seed, f.ticks, f.saves, f.loads, f.teleports, f.talks, cells, f.lowest_gap, f.highest) }
-            io::print_fmt{ &io, text = @fmt("tick {}: fuzz seed {} lowest at ", game::find_tick{ world }, f.seed) }
-            print_pos{ &io, p = f.lowest_at }
-            let slope = world::sample_normal{ terrain = land.terrain, pos = f.lowest_at }
-            io::print_fmt{ &io, text = @fmt(" (terrain normal z {:.3})\n", slope.z) }
-            io::print_fmt{ &io, text = @fmt("tick {}: fuzz seed {} ends with quests", game::find_tick{ world }, f.seed) }
-            for id at i in data::view_ids{ table = world.now.quests } {
-                io::print_fmt{ &io, text = @fmt(" {} {} = {}", data::write_id{ id, _ }, find_name{ world, id }, data::view_rows{ table = world.now.quests }[i].stage) }
+            for w in f.cells {
+                for b in 0..64 { if (w >> @as(u64, b)) & 1 != 0 { cells = cells + 1 } }
             }
-            io::print_fmt{ &io, text = @fmt("; {} held, {} dormant\n", count_held_rows{ world }, data::count_rows{ table = world.now.dormant }) }
+            _ = @fmt(&io, "tick {}: fuzz seed {} done: {} ticks, {} saves, {} loads, {} teleports, {} talks, {} cells, lowest gap {:.3} m, highest z {:.2} m\n",
+                game::find_tick{ world }, f.seed, f.ticks, f.saves, f.loads, f.teleports, f.talks, cells, f.lowest_gap, f.highest)
+            _ = @fmt(&io, "tick {}: fuzz seed {} lowest at ", game::find_tick{ world }, f.seed)
+            print_pos{ &io, p = f.lowest_at }
+            let slope = terrain::sample_ground_normal{ land = sync.land, pos = f.lowest_at }
+            _ = @fmt(&io, " (terrain normal z {:.3})\n", slope.z)
+            _ = @fmt(&io, "tick {}: fuzz seed {} ends with quests", game::find_tick{ world }, f.seed)
+            for id at i in data::view_ids{ table = world.now.quests } {
+                _ = @fmt(&io, " {} {} = {}", id, find_name{ world, id }, data::view_rows{ table = world.now.quests }[i].stage)
+            }
+            _ = @fmt(&io, "; {} held, {} dormant\n", count_held_rows{ world }, data::count_rows{ table = world.now.dormant })
             return null
         }
         let path = f.path[..f.path_len]
@@ -137,15 +161,16 @@ namespace app {
             f.save_at = f.k + 1500 + random_below{ state = &f.rng, n = 1500 }
         }
         if f.k == f.load_at {
-            try load_game{ &io, &fs, &world, &sync, &trace, land, path, scratch }
+            try load_game{ &io, &fs, &world, &sync, &trace, path, scratch }
             f.loads = f.loads + 1
         }
         if f.goal_left == 0 {
             f.goal = pick_goal{ rng = &f.rng }
             f.goal_left = 300 + random_below{ state = &f.rng, n = 900 }
-            if random_below{ state = &f.rng, n = 100 } < 12 {
+            let chance: u32 = if is_far_goal{ p = f.goal } { 70 } else { 12 }
+            if random_below{ state = &f.rng, n = 100 } < chance {
                 let mut to = f.goal
-                to.z = world::sample_height{ terrain = land.terrain, pos = to } + 0.02
+                to.z = try terrain::sample_full_ground{ &sync.land, pos = to } + 0.02
                 try data::put_row{ table = &world.now.teleports, id = world.player, row = game::Teleport{ to } }
                 f.teleports = f.teleports + 1
             }
@@ -155,7 +180,7 @@ namespace app {
         // roofs, the mine's hill.
         if random_below{ state = &f.rng, n = 2500 } == 0 {
             let mut to = make_valley_pos{ rng = &f.rng }
-            to.z = world::sample_height{ terrain = land.terrain, pos = to } + 15.0 * random_unit{ state = &f.rng }
+            to.z = try terrain::sample_full_ground{ &sync.land, pos = to } + 15.0 * random_unit{ state = &f.rng }
             try data::put_row{ table = &world.now.teleports, id = world.player, row = game::Teleport{ to } }
             f.teleports = f.teleports + 1
         }
@@ -226,21 +251,24 @@ namespace app {
 
     // After each fuzz tick: the invariants (the file's header).
     fn check_invariants { mut io: Io, world: game::World, land: terrain::Loaded, run: Runner, mut f: Fuzz } -> ! {
+        let w = land.index
         if data::has_row{ table = world.now.talks, id = world.player } { f.talks = f.talks + 1 }
         let feet = find_player_pos{ world }
         let mut what: []u8 = ""
         let mut amount: f32 = 0.0
         if not is_finite_pos{ p = feet } {
             what = "the player's position isn't finite"
-        } else if feet.cx < -1 or feet.cx > 0 or feet.cy < -1 or feet.cy > 0 {
-            what = "the player left the four cells"
+        } else if feet.cx < w.min_cx or feet.cx > w.max_cx or feet.cy < w.min_cy or feet.cy > w.max_cy {
+            what = "the player left the world's cells"
         } else {
-            let gap = feet.z - world::sample_height{ terrain = land.terrain, pos = feet }
+            let ground = terrain::sample_ground{ land, pos = feet }
+            let gap = feet.z - ground.z
             if gap < f.lowest_gap { f.lowest_gap = gap; f.lowest_at = feet }
             f.highest = @max(f.highest, feet.z)
-            f.cells = f.cells | (@as(u32, 1) << @as(u32, (feet.cx + 1) + 2 * (feet.cy + 1)))
-            if gap < -FUZZ_BELOW_TERRAIN { what = "the player is below the terrain"; amount = gap }
-            else if feet.z > FUZZ_MAX_Z { what = "the player is above the rim's crest"; amount = feet.z }
+            let bit = @as(u64, (feet.cy - w.min_cy) * 16 + (feet.cx - w.min_cx))
+            if bit < 256 { f.cells[bit / 64] = f.cells[bit / 64] | (@as(u64, 1) << (bit % 64)) }
+            if gap < -FUZZ_BELOW_TERRAIN { what = if ground.level == 0 { "the player is below the terrain (full detail)" } else { "the player is below the terrain (coarse detail)" }; amount = gap }
+            else if feet.z > FUZZ_MAX_Z { what = "the player is above the world's highest summit"; amount = feet.z }
         }
         let mut culprit = world.player
         if what.len == 0 {
@@ -262,9 +290,9 @@ namespace app {
         }
         if what.len == 0 { return }
         say_where{ &io, run, line = run.line }
-        io::print_fmt{ &io, text = @fmt("fuzz seed {} step {} (tick {}): {} ({} {}, {:.3}) at ", f.seed, f.k, game::find_tick{ world }, what, data::write_id{ id = culprit, _ }, find_name{ world, id = culprit }, amount) }
+        _ = @fmt(&io, "fuzz seed {} step {} (tick {}): {} ({} {}, {:.3}) at ", f.seed, f.k, game::find_tick{ world }, what, culprit, find_name{ world, id = culprit }, amount)
         print_pos{ &io, p = feet }
-        io::print_fmt{ &io, text = @fmt("\n") }
+        _ = @fmt(&io, "\n")
         return script_failed{ line = run.line.number }
     }
 
@@ -303,8 +331,8 @@ namespace app {
                 max_ms = @as(f32, i.max_ms),
                 growth,
             }
-            io::print_fmt{ &io, text = @fmt("tick {}: idle {} ticks: tick {:.4} ms (first tenth) -> {:.4} ms (last tenth), max {:.3} ms; heap {} -> {} bytes ({:.3} %); scratch arena {} -> {} bytes; awake props {}\n",
-                game::find_tick{ world }, i.ticks, r.early_ms, r.late_ms, r.max_ms, i.start_bytes, bytes, growth, i.start_scratch, arena::mark{ heap = scratch.* }, count_awake_props{ sync }) }
+            _ = @fmt(&io, "tick {}: idle {} ticks: tick {:.4} ms (first tenth) -> {:.4} ms (last tenth), max {:.3} ms; heap {} -> {} bytes ({:.3} %); scratch arena {} -> {} bytes; awake props {}\n",
+                game::find_tick{ world }, i.ticks, r.early_ms, r.late_ms, r.max_ms, i.start_bytes, bytes, growth, i.start_scratch, arena::mark{ heap = scratch.* }, count_awake_props{ sync })
             run.idle = r
             return null
         }

@@ -1,0 +1,623 @@
+// The terrain store (README.md, Streaming): the derived world's resident cells, fed by
+// engine/stream. The simulation's tiles (a cell's level-0 heights and materials) are simulation
+// assets of one residency manager: `hold_tiles` requires them (a blocking read when they aren't in
+// memory: a stream wait), `release_tiles` lets them go to the manager's cache. The coarse quadtree
+// levels (COARSE_LEVEL and up) are pinned and always resident, so `sample_ground` answers anywhere
+// in the world, at the finest detail resident, and says which.
+//
+//   let mut land = try terrain::open_store{ &fs, heap = &h, set, manifests, reader, config }
+//   try terrain::hold_tiles{ &land, cx, cy }               // blocks when not in memory
+//   let g = terrain::sample_ground{ land, pos }            // g.z, g.level (0: the cell's own field)
+//   terrain::wish_tiles{ &land, cx, cy, distance }         // prefetch: a wish for the next update
+//   try terrain::update_store{ &land, others }             // the manager's update; `others`: bytes held elsewhere
+//   terrain::release_tiles{ &land, cx, cy }
+//   try terrain::close_store{ &land }                      // a tile still held is a leak (stream::leaked_references)
+//
+// Sources: the cell manifests (engine/trials/manifest_tool) give each tile's file, offset and
+// length; the index (world_terrain.rec, terrain_tool's) gives the nodes and the stored range.
+// The held tiles are the manager's bytes, viewed in place (little-endian u16 heights): nothing is
+// copied, and the views are good while the cell is held.
+
+use std::{Fs, alloc, arena, fs, heap, list, map, slice}
+
+namespace terrain {
+    // The derived world isn't there, or isn't what this loader reads.
+    error bad_world{ what: []u8 }
+    // A manifest record the store can't use, by ID and name.
+    error bad_manifest{ id: data::Id, name: []u8, what: []u8 }
+    // A cell outside the world, or one without its tiles in the manifests.
+    error no_cell{ cx: i32, cy: i32 }
+
+    // Asset kinds (stream::AssetKey.kind) of the manifests' entries.
+    const KIND_HEIGHTS: u16 = 1
+    const KIND_MATERIALS: u16 = 2
+    const KIND_BLEND: u16 = 3
+    const KIND_FAR: u16 = 4
+    const KIND_MODEL: u16 = 5
+    const KIND_TEXTURE: u16 = 6
+
+    // The coarsest levels stay resident (PLAN.md, Terrain, Far LOD): 2 (2 m samples, 16 nodes) up
+    // to the whole world (8 m, 1 node): 21 tiles, 2.8 MB. Why: a height anywhere at 2 m, for what
+    // asks outside the ring (the fuzz's far goals, a teleport's first guess), at the cost of 1.4 %
+    // of the world's level-0 bytes.
+    const COARSE_LEVEL: u8 = 2
+
+    struct StoreConfig {
+        budget: u64 = 25165824,            // 24 MiB: the residency manager's budget for everything simulation-side
+        trace: bool = false,               // the manager's own trace (one line per update)
+    }
+
+    // The world's index record (terrain_world).
+    struct WorldIndex {
+        min_cx: i32, min_cy: i32, max_cx: i32, max_cy: i32,
+        min_z: f32, max_z: f32,
+        blend_offset: u64,
+    }
+
+    struct CellKey { cx: i32, cy: i32 }
+    struct RuleRange { first: u32, count: u32 }
+
+    // A cell's simulation tiles in the manager, and its blend tile's place (the view's, read at
+    // load: read_view_blend).
+    struct CellAssets { heights: stream::AssetId, materials: stream::AssetId, blend: []u8 }
+
+    // A held cell: its tiles' assets. `fields` holds its Heightfield at the same index.
+    struct Held { cx: i32, cy: i32, heights: stream::AssetId, materials: stream::AssetId }
+
+    struct Loaded {
+        heap: *mut heap::Heap,
+        index: WorldIndex,
+        reader: *mut stream::Reader,           // the game's, shared with the view's manager
+        manager: stream::Manager,
+        manifest: stream::Manifest,
+        budget: u64,
+        cells: map::Map(CellKey, CellAssets, heap::Heap),
+        // Every cell's scatter rules, each cell's in its file's order (README.md, Scatter).
+        rules: list::List(data::Record, heap::Heap),
+        rule_ranges: map::Map(CellKey, RuleRange, heap::Heap),
+        held: list::List(Held, heap::Heap),
+        field_list: list::List(world::Heightfield, heap::Heap),
+        // The held cells' fields (views field_list): the simulation's full detail.
+        terrain: world::Terrain,
+        coarse: list::List(world::NodeHeights, heap::Heap),
+        coarse_ids: list::List(stream::AssetId, heap::Heap),
+        coarse_held: usize,                // of coarse_ids, required (and pinned) so far
+        // The scatter of the cells in physics when the view loaded (the view's, at load), and the
+        // blend of the held fields then, field k's at [k * 257 * 257] (read_view_blend).
+        placements: []mut Placement,
+        blend: []mut u16,
+        // The cells the view draws (the ring's when it loaded).
+        view_cells: []mut CellKey,
+        // Reports the manager sent: reads held past the budget, failed reads.
+        over_budget: u64,
+        failed: u64,
+    }
+
+    // ---- records
+
+    // The game's records: everything under `content`, then the derived world's index
+    // (`derived`/world_terrain.rec) and every level-0 node's scatter file beside it; names
+    // resolved over all of them (the rules name content's scatter definitions).
+    fn load_world_records { mut fs: Fs, heap: *mut arena::Arena, content: []u8, derived: []u8 } -> !data::RecordSet {
+        let mut set = data::new_record_set{ heap }
+        try data::add_dir{ &fs, &set, dir = content }
+        let index_path = try join_path{ heap, dir = derived, name = "world_terrain.rec" }
+        let text = fs::read_all{ &fs, realloc = arena::alloc, heap, path = index_path } iferr { return bad_world{ what = "no world_terrain.rec in the derived terrain directory: run the terrain tool (engine/trials/terrain_tool --world)" } }
+        try data::add_text{ &set, file = index_path, text }
+        let mut at: usize = 0
+        let mut files = list::new([]u8){ realloc = arena::alloc, heap }
+        while true {
+            let rec = data::next_of_kind{ set, kind = "terrain_node", &at } ifnull { break }
+            if try data::get_i32{ rec, field = "level" } != 0 or not data::has_field{ rec, field = "scatter" } { continue }
+            try list::push{ list = &files, item = try data::get_string{ rec, field = "scatter" } }
+        }
+        for name in list::items{ list = files } {
+            let path = try join_path{ heap, dir = derived, name }
+            let rules = try fs::read_all{ &fs, realloc = arena::alloc, heap, path }
+            try data::add_text{ &set, file = path, text = rules }
+        }
+        try data::resolve_names{ &set }
+        return set
+    }
+
+    // The cell manifests (engine/trials/manifest_tool's output), a set of their own.
+    fn load_manifests { mut fs: Fs, heap: *mut arena::Arena, path: []u8 } -> !data::RecordSet {
+        let mut set = data::new_record_set{ heap }
+        let text = fs::read_all{ &fs, realloc = arena::alloc, heap, path } iferr { return bad_world{ what = "no cell manifests: run the manifest tool (engine/trials/manifest_tool)" } }
+        try data::add_text{ &set, file = path, text }
+        try data::resolve_names{ &set }
+        return set
+    }
+
+    fn join_path { heap: *mut arena::Arena, dir: []u8, name: []u8 } -> ![]u8 {
+        let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap, count = dir.len + 1 + name.len }
+        slice::copy(u8){ dst = out[..dir.len], src = dir }
+        out[dir.len] = '/'
+        slice::copy(u8){ dst = out[dir.len + 1..], src = name }
+        return out
+    }
+
+    // ---- opening
+
+    // The store over the derived world: the index (terrain_world, terrain_node records), the
+    // scatter rules and the manifests (cell_manifest records, in their own set) of `set`; every
+    // cell's tiles declared, the coarse levels pinned and read (blocking: the load's).
+    fn open_store { mut fs: Fs, heap: *mut heap::Heap, set: data::RecordSet, manifests: data::RecordSet, reader: *mut stream::Reader, config: StoreConfig } -> !Loaded {
+        let mut first: usize = 0
+        let world_rec = data::next_of_kind{ set, kind = "terrain_world", at = &first } ifnull { return bad_world{ what = "no terrain_world record: run the terrain tool (engine/trials/terrain_tool --world)" } }
+        let index = try read_world_index{ rec = world_rec }
+        let mut land = Loaded{
+            heap, index, reader,
+            manager = stream::new_manager{ heap, config = stream::ManagerConfig{ budget = config.budget, trace = config.trace, name = "sim", .. } },
+            manifest = stream::new_manifest{ heap },
+            budget = config.budget,
+            cells = map::make(CellKey, CellAssets){ realloc = heap::alloc, heap },
+            rules = list::new(data::Record){ realloc = heap::alloc, heap },
+            rule_ranges = map::make(CellKey, RuleRange){ realloc = heap::alloc, heap },
+            held = list::new(Held){ realloc = heap::alloc, heap },
+            field_list = list::new(world::Heightfield){ realloc = heap::alloc, heap },
+            terrain = world::Terrain{ fields = slice::empty(world::Heightfield){} },
+            coarse = list::new(world::NodeHeights){ realloc = heap::alloc, heap },
+            coarse_ids = list::new(stream::AssetId){ realloc = heap::alloc, heap },
+            coarse_held = 0,
+            placements = slice::empty(Placement){},
+            blend = slice::empty(u16){},
+            view_cells = slice::empty(CellKey){},
+            over_budget = 0,
+            failed = 0,
+        }
+        fill_store{ &fs, &land, set, manifests } iferr err{ error } {
+            _ = close_store{ &land } iferr {}
+            return error
+        }
+        return land
+    }
+
+    fn read_world_index { rec: data::Record } -> !WorldIndex {
+        let v = try data::get_value{ rec, field = "cells" }
+        let bad = bad_world{ what = "terrain_world.cells must be (min_cx, min_cy, max_cx, max_cy)" }
+        let items = data::unpack_tuple{ v, count = 4 } ifnull { return bad }
+        let mut c: [4]i32
+        for k in 0..4 {
+            let n = data::unpack_int{ v = items[k] } ifnull { return bad }
+            if n < -100000 or n > 100000 { return bad }
+            c[k] = @as(i32, n)
+        }
+        let index = WorldIndex{
+            min_cx = c[0], min_cy = c[1], max_cx = c[2], max_cy = c[3],
+            min_z = try data::get_f32{ rec, field = "min_z" },
+            max_z = try data::get_f32{ rec, field = "max_z" },
+            blend_offset = try data::get_u64{ rec, field = "blend_offset" },
+        }
+        if index.max_cx < index.min_cx or index.max_cy < index.min_cy or not (index.max_z > index.min_z) { return bad }
+        if try data::get_i32{ rec, field = "samples" } != @as(i32, world::TERRAIN_SAMPLES) { return bad_world{ what = "terrain_world.samples must be 257" } }
+        return index
+    }
+
+    fn fill_store { mut fs: Fs, mut land: Loaded, set: data::RecordSet, manifests: data::RecordSet } -> ! {
+        try index_rules{ &land, set }
+        // Files the manifests name, opened once each.
+        let mut files = map::make([]u8, stream::FileId){ realloc = heap::alloc, heap = land.heap }
+        defer map::free{ m = &files }
+        let mut at: usize = 0
+        while true {
+            let rec = data::next_of_kind{ set = manifests, kind = "cell_manifest", &at } ifnull { break }
+            let cell = try read_cell{ rec }
+            if not is_in_world{ land, cx = cell.cx, cy = cell.cy } { return bad_manifest{ id = rec.id, name = rec.name, what = "its cell is outside the world" } }
+            let assets = try data::get_list{ rec, field = "assets" }
+            let mut ca = CellAssets{ heights = stream::AssetId{ index = 0xFFFFFFFF }, materials = stream::AssetId{ index = 0xFFFFFFFF }, blend = "" }
+            for v in assets {
+                let b = data::unpack_block{ owner = rec, field = "assets", v } ifnull { return bad_manifest{ id = rec.id, name = rec.name, what = "assets must be a list of blocks" } }
+                let kind = try data::get_string{ rec = b, field = "kind" }
+                let class = try data::get_string{ rec = b, field = "class" }
+                let detail = try data::get_i32{ rec = b, field = "detail" }
+                let file = try data::get_string{ rec = b, field = "file" }
+                let offset = try data::get_u64{ rec = b, field = "offset" }
+                let bytes = try data::get_u64{ rec = b, field = "bytes" }
+                let id = try data::get_id{ rec = b, field = "id" }
+                if kind == "terrain_blend" and detail == 0 { ca.blend = file }
+                if class != "simulation" { continue }
+                let k = if kind == "terrain_heights" { KIND_HEIGHTS } else if kind == "terrain_materials" { KIND_MATERIALS } else {
+                    return bad_manifest{ id = rec.id, name = rec.name, what = "a simulation asset is terrain_heights or terrain_materials" }
+                }
+                if detail < 0 or detail > @as(i32, stream::MOST_DETAIL) or bytes == 0 or bytes > 0xFFFFFFFF { return bad_manifest{ id = rec.id, name = rec.name, what = "an asset's detail or bytes are out of range" } }
+                let fid = map::get{ m = files, key = file } ifnull {
+                    let opened = stream::open_file{ reader = land.reader, path = file } iferr { return bad_manifest{ id = rec.id, name = rec.name, what = "it names a file that can't be opened (stale manifests: run engine/trials/manifest_tool)" } }
+                    try map::put{ m = &files, key = file, value = opened }
+                    opened
+                }
+                let key = stream::AssetKey{ kind = k, detail = @as(u8, detail), id = @as(u64, id) }
+                let source = stream::Source{ file = fid, offset, length = @as(u32, bytes) }
+                try stream::add_entry{ manifest = &land.manifest, cell = stream::CellId{ cx = cell.cx, cy = cell.cy }, entry = stream::Entry{ key, source, class = stream::Class::simulation } }
+                let asset = stream::find_asset{ m = land.manager, key } ifnull try stream::declare{ m = &land.manager, key, source, class = stream::Class::simulation }
+                if detail == 0 {
+                    if k == KIND_HEIGHTS { ca.heights = asset } else { ca.materials = asset }
+                } else if @as(u8, detail) >= COARSE_LEVEL and k == KIND_HEIGHTS {
+                    try add_coarse{ &land, set, node = id, asset }
+                }
+            }
+            if ca.heights.index == 0xFFFFFFFF or ca.materials.index == 0xFFFFFFFF { return bad_manifest{ id = rec.id, name = rec.name, what = "it has no level-0 terrain_heights and terrain_materials" } }
+            if map::has{ m = land.cells, key = CellKey{ cx = cell.cx, cy = cell.cy } } { return bad_manifest{ id = rec.id, name = rec.name, what = "a second manifest for its cell" } }
+            try map::put{ m = &land.cells, key = CellKey{ cx = cell.cx, cy = cell.cy }, value = ca }
+        }
+        try stream::finish_manifest{ manifest = &land.manifest }
+        let cells = (land.index.max_cx - land.index.min_cx + 1) * (land.index.max_cy - land.index.min_cy + 1)
+        if @as(i32, map::len{ m = land.cells }) != cells { return bad_world{ what = "the manifests don't cover every cell of the world (run engine/trials/manifest_tool)" } }
+        if list::items{ list = land.coarse }.len == 0 { return bad_world{ what = "the manifests name no coarse heights" } }
+        // The coarse levels: pinned, and read now.
+        for id at i in list::items{ list = land.coarse_ids } {
+            stream::pin{ m = &land.manager, id }
+            let bytes = try stream::require{ m = &land.manager, reader = land.reader, id }
+            land.coarse_held = i + 1
+            list::items{ list = land.coarse }[i].heights = view_u16{ bytes }
+        }
+    }
+
+    // The node record `node` (a terrain_node of COARSE_LEVEL or above), its heights pinned.
+    fn add_coarse { mut land: Loaded, set: data::RecordSet, node: data::Id, asset: stream::AssetId } -> ! {
+        for id in list::items{ list = land.coarse_ids } { if id == asset { return } }
+        let rec = data::find_record{ set, id = node } ifnull { return bad_world{ what = "a manifest names a node the index doesn't have" } }
+        let level = try data::get_i32{ rec, field = "level" }
+        let cell = try read_cell{ rec }
+        if level < 0 or level > 15 { return bad_record{ id = rec.id, name = rec.name, what = "level must be 0..15" } }
+        try list::push{ list = &land.coarse_ids, item = asset }
+        try list::push{ list = &land.coarse, item = world::NodeHeights{
+            level = @as(u8, level), cx = cell.cx, cy = cell.cy, min_z = land.index.min_z, max_z = land.index.max_z, heights = slice::empty(u16){},
+        } }
+    }
+
+    // Every scatter record, by cell; each cell's rules must be one run of records (one file).
+    fn index_rules { mut land: Loaded, set: data::RecordSet } -> ! {
+        let mut at: usize = 0
+        let mut last = CellKey{ cx = 0x7FFFFFFF, cy = 0 }
+        while true {
+            let rec = data::next_of_kind{ set, kind = "scatter", &at } ifnull { break }
+            let cell = try read_cell{ rec }
+            let key = CellKey{ cx = cell.cx, cy = cell.cy }
+            let n = @as(u32, list::items{ list = land.rules }.len)
+            try list::push{ list = &land.rules, item = rec }
+            if key == last {
+                let r = map::get{ m = land.rule_ranges, key } ifnull { return bad_record{ id = rec.id, name = rec.name, what = "scatter rules out of order" } }
+                try map::put{ m = &land.rule_ranges, key, value = RuleRange{ first = r.first, count = r.count + 1 } }
+                continue
+            }
+            if map::has{ m = land.rule_ranges, key } { return bad_record{ id = rec.id, name = rec.name, what = "a cell's scatter rules must be together, in one file" } }
+            try map::put{ m = &land.rule_ranges, key, value = RuleRange{ first = n, count = 1 } }
+            last = key
+        }
+    }
+
+    fn is_in_world { land: Loaded, cx: i32, cy: i32 } -> bool {
+        return cx >= land.index.min_cx and cx <= land.index.max_cx and cy >= land.index.min_cy and cy <= land.index.max_cy
+    }
+
+    // A tile's image bytes as u16 samples (little-endian, as the tiles store them and this
+    // machine reads them), in place. Unchecked: the manager's buffers come from the heap, aligned.
+    fn view_u16 { bytes: []u8 } -> []u16 {
+        return @slice(@cast(*u16, bytes.ptr), bytes.len / 2)
+    }
+
+    // ---- holding
+
+    // Cell (cx, cy)'s tiles, now: required from the manager (a blocking read, a stream wait, when
+    // they aren't in memory), its field in `terrain`. Holding a held cell does nothing.
+    fn hold_tiles { mut land: Loaded, cx: i32, cy: i32 } -> ! {
+        if is_holding{ land, cx, cy } { return }
+        let ca = map::get{ m = land.cells, key = CellKey{ cx, cy } } ifnull { return no_cell{ cx, cy } }
+        let hb = try stream::require{ m = &land.manager, reader = land.reader, id = ca.heights }
+        let mb = stream::require{ m = &land.manager, reader = land.reader, id = ca.materials } iferr err{ error } {
+            stream::release{ m = &land.manager, id = ca.heights }
+            return error
+        }
+        let n = @as(usize, world::TERRAIN_SAMPLES * world::TERRAIN_SAMPLES)
+        if hb.len != n * 2 or mb.len != n {
+            stream::release{ m = &land.manager, id = ca.heights }
+            stream::release{ m = &land.manager, id = ca.materials }
+            return bad_world{ what = "a tile's image isn't 257 x 257 (stale manifests)" }
+        }
+        try list::push{ list = &land.held, item = Held{ cx, cy, heights = ca.heights, materials = ca.materials } }
+        try list::push{ list = &land.field_list, item = world::Heightfield{
+            cx, cy, min_z = land.index.min_z, max_z = land.index.max_z, heights = view_u16{ bytes = hb }, materials = mb,
+        } }
+        land.terrain = world::Terrain{ fields = list::items{ list = land.field_list } }
+    }
+
+    // Lets cell (cx, cy)'s tiles go: the manager keeps them as cache until it needs the room.
+    fn release_tiles { mut land: Loaded, cx: i32, cy: i32 } {
+        let held = list::items{ list = land.held }
+        let fields = list::items{ list = land.field_list }
+        let mut kept: usize = 0
+        for h at i in held {
+            if h.cx == cx and h.cy == cy {
+                stream::release{ m = &land.manager, id = h.heights }
+                stream::release{ m = &land.manager, id = h.materials }
+                continue
+            }
+            held[kept] = h
+            fields[kept] = fields[i]
+            kept = kept + 1
+        }
+        land.held.len = kept
+        land.field_list.len = kept
+        land.terrain = world::Terrain{ fields = list::items{ list = land.field_list } }
+    }
+
+    // Cell (cx, cy)'s tiles for work beside the held cells (a reference each of its own, so the
+    // work's tiles stay while the ring lets them go): blocks when they aren't in memory.
+    // drop_tiles gives them back.
+    fn acquire_tiles { mut land: Loaded, cx: i32, cy: i32 } -> !world::Heightfield {
+        let ca = map::get{ m = land.cells, key = CellKey{ cx, cy } } ifnull { return no_cell{ cx, cy } }
+        let hb = try stream::require{ m = &land.manager, reader = land.reader, id = ca.heights }
+        let mb = stream::require{ m = &land.manager, reader = land.reader, id = ca.materials } iferr err{ error } {
+            stream::release{ m = &land.manager, id = ca.heights }
+            return error
+        }
+        return world::Heightfield{ cx, cy, min_z = land.index.min_z, max_z = land.index.max_z, heights = view_u16{ bytes = hb }, materials = mb }
+    }
+
+    fn drop_tiles { mut land: Loaded, cx: i32, cy: i32 } {
+        let ca = map::get{ m = land.cells, key = CellKey{ cx, cy } } ifnull { return }
+        stream::release{ m = &land.manager, id = ca.heights }
+        stream::release{ m = &land.manager, id = ca.materials }
+    }
+
+    fn is_holding { land: Loaded, cx: i32, cy: i32 } -> bool {
+        for h in list::items{ list = land.held } { if h.cx == cx and h.cy == cy { return true } }
+        return false
+    }
+
+    // Cell (cx, cy)'s field while it is held.
+    fn find_held_field { land: Loaded, cx: i32, cy: i32 } -> ?world::Heightfield {
+        let k = world::find_field{ terrain = land.terrain, cx, cy } ifnull { return null }
+        return land.terrain.fields[k]
+    }
+
+    // Whether both of the cell's tiles are in the manager's memory now (never waits). For
+    // scheduling work ahead only: what the simulation sees never depends on it.
+    fn are_tiles_in_memory { land: Loaded, cx: i32, cy: i32 } -> bool {
+        let ca = map::get{ m = land.cells, key = CellKey{ cx, cy } } ifnull { return false }
+        return stream::peek{ m = land.manager, id = ca.heights } != null and stream::peek{ m = land.manager, id = ca.materials } != null
+    }
+
+    // Whether both of the cell's tiles are asked for: in memory, or a read in flight.
+    fn are_tiles_requested { land: Loaded, cx: i32, cy: i32 } -> bool {
+        let ca = map::get{ m = land.cells, key = CellKey{ cx, cy } } ifnull { return false }
+        for id in [ca.heights, ca.materials] {
+            let s = stream::get_state{ m = land.manager, id }
+            if s == stream::State::absent or s == stream::State::evicting { return false }
+        }
+        return true
+    }
+
+    // A wish for cell (cx, cy)'s tiles in the next update, `distance` m from the player.
+    fn wish_tiles { mut land: Loaded, cx: i32, cy: i32, distance: f32 } {
+        let ca = map::get{ m = land.cells, key = CellKey{ cx, cy } } ifnull { return }
+        stream::prefetch{ m = &land.manager, id = ca.heights, distance, visible = false }
+        stream::prefetch{ m = &land.manager, id = ca.materials, distance, visible = false }
+    }
+
+    // The manager's update: reads harvested, the cache evicted to the budget less `others` (the
+    // bytes the simulation holds outside the manager: scatter, Box3D's), reads started. Its
+    // reports are counted: `over_budget` (held past the budget), `failed`.
+    fn update_store { mut land: Loaded, others: u64 } -> ! {
+        land.manager.config.budget = if others >= land.budget { 0 } else { land.budget - others }
+        try stream::update{ m = &land.manager, reader = land.reader }
+        while true {
+            let e = stream::next_event{ m = &land.manager } ifnull { break }
+            match e {
+                over_budget => { land.over_budget = land.over_budget + 1 }
+                failed => { land.failed = land.failed + 1 }
+                else => {}
+            }
+        }
+    }
+
+    // Bytes the manager holds: tiles in memory and reads in flight.
+    fn count_tile_bytes { land: Loaded } -> u64 { return stream::get_resident{ m = land.manager } }
+
+    // ---- sampling
+
+    // The ground under `pos` at the finest detail resident: a held cell's own field (level 0),
+    // else the finest coarse node (level 2 and up). world::sample_best_height.
+    fn sample_ground { land: Loaded, pos: world::Pos } -> world::GroundSample {
+        return world::sample_best_height{ terrain = land.terrain, nodes = list::items{ list = land.coarse }, pos }
+    }
+
+    // The ground under `pos` at full detail wherever it is: its cell's tiles read now when the
+    // store doesn't hold them (a blocking read: what a teleport to `ground` asks).
+    fn sample_full_ground { mut land: Loaded, pos: world::Pos } -> !f32 {
+        let p = world::normalize_pos{ p = pos }
+        if find_held_field{ land, cx = p.cx, cy = p.cy } is some{ value = f } { return world::sample_field_height{ field = f, x = p.x, y = p.y } }
+        if not is_in_world{ land, cx = p.cx, cy = p.cy } { return sample_ground{ land, pos }.z }
+        let f = try acquire_tiles{ &land, cx = p.cx, cy = p.cy }
+        let z = world::sample_field_height{ field = f, x = p.x, y = p.y }
+        drop_tiles{ &land, cx = p.cx, cy = p.cy }
+        return z
+    }
+
+    fn sample_ground_normal { land: Loaded, pos: world::Pos } -> math::Vec3 {
+        return world::sample_best_normal{ terrain = land.terrain, nodes = list::items{ list = land.coarse }, pos }
+    }
+
+    // ---- scatter
+
+    // Cell (cx, cy)'s scatter rules, in their file's order (empty for a cell with none).
+    fn find_cell_rules { land: Loaded, cx: i32, cy: i32 } -> []data::Record {
+        let r = map::get{ m = land.rule_ranges, key = CellKey{ cx, cy } } ifnull { return slice::empty(data::Record){} }
+        return list::items{ list = land.rules }[@as(usize, r.first)..@as(usize, r.first + r.count)]
+    }
+
+    // The most instances cell (cx, cy)'s rules can place (the sum of their counts).
+    fn count_cell_capacity { land: Loaded, cx: i32, cy: i32 } -> !usize {
+        let mut total: usize = 0
+        for rec in find_cell_rules{ land, cx, cy } {
+            let count = try data::get_i32{ rec, field = "count" }
+            if count > 0 { total = total + @as(usize, count) }
+        }
+        return total
+    }
+
+    // A cell's rules parsed for expand_cell (which may run on another thread): their lists in
+    // `heap`, free_cell_rules frees them.
+    struct CellRules { rules: []mut OwnedRule, defs: []mut data::Id, ids: []mut data::Id }
+
+    fn read_cell_rules(S) { realloc: alloc::Fn(S), mut heap: S, land: Loaded, cx: i32, cy: i32 } -> !CellRules {
+        let recs = find_cell_rules{ land, cx, cy }
+        let rules = try alloc::make(OwnedRule, S){ realloc, &heap, count = recs.len }
+        let defs = try alloc::make(data::Id, S){ realloc, &heap, count = recs.len }
+        let ids = try alloc::make(data::Id, S){ realloc, &heap, count = recs.len }
+        let out = CellRules{ rules, defs, ids }
+        let mut done: usize = 0
+        for rec at i in recs {
+            let def = data::get_id{ rec, field = "def" } iferr err{ error } {
+                free_cell_rules(S){ realloc, &heap, rules = out, done }
+                return error
+            }
+            out.rules[i] = read_rule(S){ realloc, &heap, rec } iferr err{ error } {
+                free_cell_rules(S){ realloc, &heap, rules = out, done }
+                return error
+            }
+            out.defs[i] = def
+            out.ids[i] = rec.id
+            done = done + 1
+        }
+        return out
+    }
+
+    fn free_cell_rules(S) { realloc: alloc::Fn(S), mut heap: S, rules: CellRules, done: usize } {
+        for r in rules.rules[..done] { free_rule(S){ realloc, &heap, owned = r } }
+        _ = alloc::resize(OwnedRule, S){ realloc, &heap, mem = rules.rules, count = 0 }
+        _ = alloc::resize(data::Id, S){ realloc, &heap, mem = rules.defs, count = 0 }
+        _ = alloc::resize(data::Id, S){ realloc, &heap, mem = rules.ids, count = 0 }
+    }
+
+    // A cell's scatter: its rules in order, each clear (`spacing`) of the cell's earlier
+    // instances only, over `terrain` (the cell and its neighbours: what expand_scatter reads near
+    // the cell's edges). Pure: the same rules and tiles give the same instances in any order of
+    // cells, on any thread (README.md, Streaming). `scratch` holds at least the rules' counts.
+    fn expand_cell { rules: CellRules, terrain: world::Terrain, scratch: []mut world::ScatterInstance, into: []mut Placement } -> usize {
+        let mut n: usize = 0
+        for r at i in rules.rules {
+            let placed: []world::ScatterInstance = scratch[..n]
+            let got = world::expand_scatter{ rule = r.rule, terrain, placed, out = scratch[n..] }
+            for inst in got {
+                if n >= into.len { return n }
+                into[n] = Placement{ def = rules.defs[i], rule = rules.ids[i], instance = inst }
+                n = n + 1
+            }
+        }
+        return n
+    }
+
+    // Cell (cx, cy)'s scatter now, on this thread: its and its neighbours' tiles acquired
+    // (blocking when not in memory), its rules expanded (expand_cell), the tiles dropped. In
+    // `heap`; the caller frees the slice. For tools and tests: the game prepares cells in jobs
+    // (app/stream.ctx).
+    fn expand_cell_now { mut land: Loaded, heap: *mut heap::Heap, cx: i32, cy: i32 } -> ![]mut Placement {
+        let mut fields: [9]world::Heightfield
+        let mut n: usize = 0
+        defer {
+            for k in 0..n { drop_tiles{ &land, cx = fields[k].cx, cy = fields[k].cy } }
+        }
+        for dy in -1..2 {
+            for dx in -1..2 {
+                if not is_in_world{ land, cx = cx + dx, cy = cy + dy } { continue }
+                fields[n] = try acquire_tiles{ &land, cx = cx + dx, cy = cy + dy }
+                n = n + 1
+            }
+        }
+        let capacity = try count_cell_capacity{ land, cx, cy }
+        let rules = try read_cell_rules(heap::Heap){ realloc = heap::alloc, heap, land, cx, cy }
+        defer free_cell_rules(heap::Heap){ realloc = heap::alloc, heap, rules, done = rules.rules.len }
+        let scratch = try alloc::make(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, heap, count = capacity }
+        defer _ = alloc::resize(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, heap, mem = scratch, count = 0 }
+        let out = try alloc::make(Placement, heap::Heap){ realloc = heap::alloc, heap, count = capacity }
+        let got = expand_cell{ rules, terrain = world::Terrain{ fields = fields[..n] }, scratch, into = out }
+        return try alloc::resize(Placement, heap::Heap){ realloc = heap::alloc, heap, mem = out, count = got }
+    }
+
+    // ---- on the ground, at load
+
+    // Holds every cell an `on_ground` record of `set` stands in (its `pos`), so the World's
+    // placements resolve from full detail (sample_ground: level 0); returns how many it holds
+    // now that it didn't before. Release them after the World is built (release_ground).
+    fn hold_ground_cells { mut land: Loaded, set: data::RecordSet, mut cells: list::List(CellKey, heap::Heap) } -> ! {
+        for rec in data::all_records{ set } {
+            if not (try data::get_bool_or{ rec, field = "on_ground", default = false }) { continue }
+            if not data::has_field{ rec, field = "pos" } { continue }
+            let p = world::normalize_pos{ p = try data::get_pos{ rec, field = "pos" } }
+            if not is_in_world{ land, cx = p.cx, cy = p.cy } { return bad_record{ id = rec.id, name = rec.name, what = "on_ground, outside the world's cells" } }
+            if is_holding{ land, cx = p.cx, cy = p.cy } { continue }
+            try hold_tiles{ &land, cx = p.cx, cy = p.cy }
+            try list::push{ list = &cells, item = CellKey{ cx = p.cx, cy = p.cy } }
+        }
+    }
+
+    // The World's `ground`: the terrain's height at full detail (the cells hold_ground_cells held).
+    fn measure_ground { land: Loaded, pos: world::Pos } -> f32 {
+        return sample_ground{ land, pos }.z
+    }
+
+    // ---- the view's, at load
+
+    // The blend tiles of the held fields, for the view's index maps (Loaded.blend, field k's at
+    // [k * 257 * 257]): read now, outside the manager (render data, read once).
+    fn read_view_blend { mut fs: Fs, mut land: Loaded } -> ! {
+        let n2 = @as(usize, world::TERRAIN_SAMPLES * world::TERRAIN_SAMPLES)
+        let fields = land.terrain.fields
+        if land.blend.len != 0 { _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, heap = land.heap, mem = land.blend, count = 0 } }
+        land.blend = try alloc::make(u16, heap::Heap){ realloc = heap::alloc, heap = land.heap, count = fields.len * n2 }
+        let rg = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = land.heap, count = n2 * 2 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = land.heap, mem = rg, count = 0 }
+        for f at k in fields {
+            let ca = map::get{ m = land.cells, key = CellKey{ cx = f.cx, cy = f.cy } } ifnull { continue }
+            if ca.blend.len == 0 { continue }
+            let file = try fs::open{ &fs, path = ca.blend, mode = fs::Mode::read }
+            defer _ = fs::close{ &fs, file }
+            let got = try fs::read_at{ &fs, file, offset = land.index.blend_offset, into = rg }
+            if got != rg.len { return bad_world{ what = "a blend tile is short" } }
+            for s in 0..n2 { land.blend[k * n2 + s] = (@as(u16, rg[s * 2]) << 8) | @as(u16, rg[s * 2 + 1]) }
+        }
+    }
+
+    // Whether the view draws cell (cx, cy): one of the ring's cells when it loaded.
+    fn is_view_cell { land: Loaded, cx: i32, cy: i32 } -> bool {
+        for c in land.view_cells { if c.cx == cx and c.cy == cy { return true } }
+        return false
+    }
+
+    // ---- closing
+
+    // Releases the coarse levels and closes the manager: a cell still held fails it
+    // (stream::leaked_references), after everything is freed.
+    fn close_store { mut land: Loaded } -> ! {
+        for id at i in list::items{ list = land.coarse_ids } {
+            stream::unpin{ m = &land.manager, id }
+            if i < land.coarse_held { stream::release{ m = &land.manager, id } }
+        }
+        land.coarse_held = 0
+        list::clear{ list = &land.coarse_ids }
+        list::clear{ list = &land.coarse }
+        land.terrain = world::Terrain{ fields = slice::empty(world::Heightfield){} }
+        let closed = stream::close_manager{ m = &land.manager, reader = land.reader }
+        free_store{ &land }
+        return closed
+    }
+
+    fn free_store { mut land: Loaded } {
+        stream::free_manifest{ manifest = &land.manifest }
+        map::free{ m = &land.cells }
+        list::free{ list = &land.rules }
+        map::free{ m = &land.rule_ranges }
+        list::free{ list = &land.held }
+        list::free{ list = &land.field_list }
+        list::free{ list = &land.coarse }
+        list::free{ list = &land.coarse_ids }
+        if land.placements.len != 0 { _ = alloc::resize(Placement, heap::Heap){ realloc = heap::alloc, heap = land.heap, mem = land.placements, count = 0 } }
+        if land.blend.len != 0 { _ = alloc::resize(u16, heap::Heap){ realloc = heap::alloc, heap = land.heap, mem = land.blend, count = 0 } }
+        if land.view_cells.len != 0 { _ = alloc::resize(CellKey, heap::Heap){ realloc = heap::alloc, heap = land.heap, mem = land.view_cells, count = 0 } }
+        land.view_cells = slice::empty(CellKey){}
+        land.placements = slice::empty(Placement){}
+        land.blend = slice::empty(u16){}
+    }
+}

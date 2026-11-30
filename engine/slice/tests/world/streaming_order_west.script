@@ -1,0 +1,26 @@
+// The scatter is the same whatever order cells stream in (engine/slice/terrain/README.md,
+// Streaming): the region around cell (3, 2) approached from the west, a cell a hop; then each of
+// its 3 x 3 cells' scatter (count and hash) and statics in physics; and three forest cells as
+// the slice's loader before streaming placed them (`chained`: spacing kept across cells, in the
+// order they were prepared): the control, which differs between the two approaches.
+//   bash engine/slice/tests/world/streaming.sh
+step 10
+teleport 1 2 64 64 ground
+step 30
+teleport 2 2 64 64 ground
+step 30
+teleport 3 2 64 64 ground
+step 30
+expect origin 3 2
+stream cell 2 1
+stream cell 3 1
+stream cell 4 1
+stream cell 2 2
+stream cell 3 2
+stream cell 4 2
+stream cell 2 3
+stream cell 3 3
+stream cell 4 3
+stream cell 2 3 chained
+stream cell 3 3 chained
+stream cell 4 3 chained

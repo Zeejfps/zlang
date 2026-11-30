@@ -1,0 +1,892 @@
+// The collision ring (terrain/README.md, Streaming; PLAN.md, Physics and data: "Collision for a wide ring
+// around the player is always resident. If collision isn't loaded yet, the simulation waits for
+// it rather than running without it").
+//
+// The ring is the 3 x 3 cells around the physics origin cell (the session's Origin row): height
+// fields, the cells' fixed entities and their scatter's collision. The origin follows the player
+// 16 m past its cell's border (sync.ctx, follow_player), so the ring changes only with simulation
+// state, a load rebuilds the same ring from the Origin row, and the player is always at least
+// 112 m inside it.
+//
+// Per tick, after the teleports and the origin shift (sync.ctx, step_physics):
+//   holds     the tiles of the 5 x 5 cells around the origin (a scatter needs its cell's
+//             neighbours): terrain::hold_tiles, which blocks on a read not in memory
+//   leaves    cells that left the ring: height field, statics, scatter out
+//   enters    cells that joined, in (cy, cx) order: their prepared physics attached; a cell not
+//             prepared yet is prepared now, on this thread (the tick waits: a `stream wait`)
+//   ahead     tiles wished for the cells around the player and its lead (velocity x 2 s); cells
+//             there prepared on the builder thread (scatter expanded, height field built), at most
+//             JOBS_IN_FLIGHT at once, once their tiles are in memory
+// Preparing is pure (the same tiles give the same scatter and the same Box3D bytes on any thread,
+// in any order), so whether a cell was prepared ahead or waited for changes no result, only
+// timing. Which cells are in physics depends on the origin alone.
+//
+// Bodies whose cell is outside the ring are held out of physics (sync.ctx, reconcile_bodies).
+
+use std::{Clock, Io, Mem, Threads, alloc, clock, condition, heap, list, math as libm, mutex, slice, task}
+
+namespace app {
+    error no_ground_collision{ tick: u64, cx: i32, cy: i32 }
+    error cell_failed{ cx: i32, cy: i32 }
+
+    // Cells each way of the origin cell that are in physics.
+    const RING: i32 = 1
+    // Tiles held each way of the origin cell: the ring and its neighbours (a cell's scatter reads
+    // its neighbours' tiles).
+    const HELD: i32 = 2
+    // The lead point: where the player will be in this many seconds at its velocity.
+    const LEAD_SECONDS: f32 = 2.0
+    // Cells prepared on the builder thread at once.
+    const JOBS_IN_FLIGHT: usize = 6
+    // A cell's round statics' IDs: STATIC_ID_BASE | its cell's bits << CELL_SHIFT | k.
+    const CELL_SHIFT: u64 = 20
+    // A scatter placement's bytes (terrain::Placement: two IDs, a Pos, yaw and scale).
+    const PLACEMENT_BYTES: u64 = 48
+    // Bytes a job may add before the next update (its height field, 337 KiB, and scatter), and
+    // what Box3D may allocate in a step (contacts): the budget's headroom (plan_ahead).
+    const JOB_RESERVE: u64 = 409600
+    const STEP_RESERVE: u64 = 524288
+    // The player's ground must have collision this far around the feet (past the capsule).
+    const GROUND_REACH: f32 = 4.0
+
+    struct CellAt { cx: i32, cy: i32 }
+
+    // A cell's physics, prepared: its scatter (in rule order) and its height field's Box3D data.
+    struct Prepared { cx: i32, cy: i32, placements: []mut terrain::Placement, built: phys::BuiltField }
+
+    // A cell in the physics world and the round statics it added (IDs first_static..+statics).
+    struct Attached { cx: i32, cy: i32, first_static: u64, statics: u64 }
+
+    const JOB_QUEUED: u8 = 1
+    const JOB_RUNNING: u8 = 2
+    const JOB_DONE: u8 = 3
+
+    // A cell to prepare: its tiles' fields (the cell and its neighbours), its rules, and room for
+    // what it makes. Run on the builder thread or here (run_job); it touches nothing else.
+    struct Job {
+        cx: i32,
+        cy: i32,
+        state: u8,
+        fields: [9]world::Heightfield,
+        field_count: usize,
+        tiles: [9]CellAt,                    // the cells whose tiles it holds (terrain::acquire_tiles)
+        rules: terrain::CellRules,
+        scratch: []mut world::ScatterInstance,
+        placements: []mut terrain::Placement,
+        count: usize,
+        heights: []mut f32,
+        cell_ids: []mut u8,
+        squares: []mut u8,
+        built: ?phys::BuiltField,
+        ns: u64,
+        expand_ns: u64,                      // of ns, the scatter's expansion
+    }
+
+    // What the builder thread and this one share (the reader's pattern: engine/stream/reader.ctx).
+    // Every field after `lock` is read and written under it.
+    struct Builder {
+        lock: mutex::Mutex,
+        wake: condition::Condition,
+        done: condition::Condition,
+        queue: [8]?*mut Job,
+        stop: bool,
+        workers: u32,
+        ran: u64,                            // jobs the builder thread ran
+    }
+
+    struct StreamStats {
+        wait_ticks: u64,                     // stream waits: ticks that needed what nobody asked for
+        catchup_ticks: u64,                  // ticks that blocked on work in flight (prefetched, not done)
+        wait_ms: f64,                        // the time ticks blocked, both kinds
+        longest_wait_ms: f64,
+        reads_waited: u64,                   // the manager's blocking reads
+        inline_builds: u64,                  // cells prepared on this thread (in a wait)
+        jobs: u64,                           // cells prepared on the builder thread
+        job_ms_most: f64,
+        expand_ms_most: f64,                 // of a job: the longest scatter expansion
+        build_ms_most: f64,                  // and the longest height field build
+        attaches: u64,
+        detaches: u64,
+        missing: u64,                        // ticks the player's ground had no collision (the no-wait control)
+        longest_tick_ms: f64,                // the longest tick, all of it
+        longest_tick: u64,
+        longest_work_ms: f64,                // the longest tick's own work: less its time blocked
+        longest_work_tick: u64,
+        ticks: u64,
+        peak_total: u64,                     // the most resident bytes, simulation-side
+        over_ticks: u64,                     // ticks over the budget
+    }
+
+    struct Ring {
+        builder: *mut Builder,
+        attached: list::List(Attached, heap::Heap),
+        prepared: list::List(Prepared, heap::Heap),
+        jobs: list::List(*mut Job, heap::Heap),
+        held: list::List(CellAt, heap::Heap),
+        // Bodies created this tick (re-entering the ring): their first step's contact begins are
+        // pairs already touching, not hits.
+        entered: list::List(u64, heap::Heap),
+        prefetch: bool,                      // --no-prefetch: nothing ahead (the waits' control)
+        wait: bool,                          // --stream-nowait: ticks go on without a cell (the determinism control)
+        budget: u64,
+        stats: StreamStats,
+        mark: StreamStats,                   // `stream mark`: a segment's start
+        // Bodies held out of physics after the last reconcile (sync.ctx).
+        held_out: u64,
+        // The longest tick's work since `stream mark` (its time less what it blocked on).
+        segment_longest_ms: f64,
+        segment_longest_tick: u64,
+        // This tick's time blocked on reads and builds (update_ring), and the longest work.
+        blocked_ns: u64,
+    }
+
+    fn zero_stats {} -> StreamStats {
+        return StreamStats{ wait_ticks = 0, catchup_ticks = 0, wait_ms = 0.0, longest_wait_ms = 0.0, reads_waited = 0, inline_builds = 0, jobs = 0, job_ms_most = 0.0, expand_ms_most = 0.0, build_ms_most = 0.0, attaches = 0, detaches = 0,
+            missing = 0, longest_tick_ms = 0.0, longest_tick = 0, longest_work_ms = 0.0, longest_work_tick = 0, ticks = 0, peak_total = 0, over_ticks = 0 }
+    }
+
+    fn new_ring { heap: *mut heap::Heap, builder: *mut Builder, prefetch: bool, wait: bool, budget: u64 } -> Ring {
+        return Ring{
+            builder,
+            attached = list::new(Attached){ realloc = heap::alloc, heap },
+            prepared = list::new(Prepared){ realloc = heap::alloc, heap },
+            jobs = list::new(*mut Job){ realloc = heap::alloc, heap },
+            held = list::new(CellAt){ realloc = heap::alloc, heap },
+            entered = list::new(u64){ realloc = heap::alloc, heap },
+            prefetch, wait, budget, stats = zero_stats{}, mark = zero_stats{}, held_out = 0, segment_longest_ms = 0.0, segment_longest_tick = 0, blocked_ns = 0,
+        }
+    }
+
+    // ---- the builder thread
+
+    fn new_builder { heap: *mut heap::Heap } -> !*mut Builder {
+        return try alloc::new(Builder, heap::Heap){ realloc = heap::alloc, heap, value = Builder{
+            lock = mutex::make{}, wake = condition::make{}, done = condition::make{}, queue = [null, null, null, null, null, null, null, null], stop = false, workers = 0, ran = 0,
+        } }
+    }
+
+    fn free_builder { heap: *mut heap::Heap, builder: *mut Builder } {
+        alloc::free(Builder, heap::Heap){ realloc = heap::alloc, heap, p = builder }
+    }
+
+    // Starts the builder thread. Without one (it failed to start), jobs run on this thread.
+    fn start_builder { mut physics: phys::Physics, mut threads: Threads, mut clock: Clock, builder: *mut Builder, mut task: task::Task(!) } -> ! {
+        let s = builder
+        mutex::lock{ mutex = &s.lock }
+        s.stop = false
+        s.workers = s.workers + 1
+        mutex::unlock{ mutex = &s.lock }
+        task::start_concurrent{ &threads, &task, run = run_builder{ &physics, &threads, &clock, shared = s, _ } } iferr err{ error } {
+            mutex::lock{ mutex = &s.lock }
+            s.workers = s.workers - 1
+            mutex::unlock{ mutex = &s.lock }
+            return error
+        }
+    }
+
+    // Asks the builder thread to stop after its job, and waits for it.
+    fn stop_builder { mut threads: Threads, builder: *mut Builder, mut task: task::Task(!) } {
+        let s = builder
+        mutex::lock{ mutex = &s.lock }
+        s.stop = true
+        condition::broadcast{ condition = &s.wake }
+        mutex::unlock{ mutex = &s.lock }
+        _ = task::wait{ &threads, &task }
+    }
+
+    fn run_builder { mut physics: phys::Physics, mut threads: Threads, mut clock: Clock, shared: *mut Builder } -> ! {
+        let s = shared
+        mutex::lock{ mutex = &s.lock }
+        defer {
+            s.workers = s.workers - 1
+            mutex::unlock{ mutex = &s.lock }
+        }
+        while true {
+            if s.stop { return }
+            if task::check_cancelled{ &threads } is err { return }
+            let job = take_queued_locked{ s } ifnull {
+                _ = condition::wait_for{ &threads, condition = &s.wake, mutex = &s.lock, nanoseconds = 20000000 }
+                continue
+            }
+            mutex::unlock{ mutex = &s.lock }
+            run_job{ physics, &clock, job }
+            mutex::lock{ mutex = &s.lock }
+            job.state = JOB_DONE
+            s.ran = s.ran + 1
+            condition::broadcast{ condition = &s.done }
+        }
+    }
+
+    // The oldest queued job, now running (under the lock).
+    fn take_queued_locked { s: *mut Builder } -> ?*mut Job {
+        for k in 0..s.queue.len {
+            if s.queue[k] is some{ value = j } {
+                if j.state == JOB_QUEUED {
+                    j.state = JOB_RUNNING
+                    return j
+                }
+            }
+        }
+        return null
+    }
+
+    // Prepares the job's cell: its scatter (terrain::expand_cell over the cell and its neighbours)
+    // and its height field's Box3D data (phys::build_heightfield). Only the job's memory: the same
+    // inputs give the same outputs on either thread.
+    fn run_job { physics: phys::Physics, mut clock: Clock, job: *mut Job } {
+        let t0 = clock::read_monotonic{ &clock }
+        let terrain = world::Terrain{ fields = job.fields[..job.field_count] }
+        job.count = terrain::expand_cell{ rules = job.rules, terrain, scratch = job.scratch, into = job.placements }
+        job.expand_ns = clock::read_monotonic{ &clock } - t0
+        let own = world::find_field{ terrain, cx = job.cx, cy = job.cy } ifnull { return }
+        let f = terrain.fields[own]
+        // Materials per square: the sample at its south-west corner (terrain/README.md).
+        let cells: usize = 256
+        for j in 0..cells {
+            for i in 0..cells { job.squares[j * cells + i] = @min(f.materials[j * 257 + i], 4) }
+        }
+        job.built = phys::build_heightfield{ physics, field = phys::HeightField{
+            cx = f.cx, cy = f.cy, heights = f.heights, min_z = f.min_z, max_z = f.max_z, materials = job.squares, surfaces = SURFACES[..], ..
+        }, heights = job.heights, cell_ids = job.cell_ids } iferr { return }
+        job.ns = clock::read_monotonic{ &clock } - t0
+    }
+
+    // ---- jobs, from this thread
+
+    // A job for cell (cx, cy): its tiles and its neighbours' acquired (blocking when not in
+    // memory), its rules read, its buffers made.
+    fn make_job { mut land: terrain::Loaded, heap: *mut heap::Heap, cx: i32, cy: i32 } -> !*mut Job {
+        let e = world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = slice::empty(u16){}, materials = slice::empty(u8){} }
+        let c = CellAt{ cx = 0, cy = 0 }
+        let job = try alloc::new(Job, heap::Heap){ realloc = heap::alloc, heap, value = Job{
+            cx, cy, state = 0, fields = [e, e, e, e, e, e, e, e, e], field_count = 0, tiles = [c, c, c, c, c, c, c, c, c],
+            rules = terrain::CellRules{ rules = slice::empty(terrain::OwnedRule){}, defs = slice::empty(data::Id){}, ids = slice::empty(data::Id){} },
+            scratch = slice::empty(world::ScatterInstance){}, placements = slice::empty(terrain::Placement){}, count = 0,
+            heights = slice::empty(f32){}, cell_ids = slice::empty(u8){}, squares = slice::empty(u8){}, built = null, ns = 0, expand_ns = 0,
+        } }
+        fill_job{ &land, heap, job } iferr err{ error } {
+            free_job{ &land, heap, job }
+            return error
+        }
+        return job
+    }
+
+    fn fill_job { mut land: terrain::Loaded, heap: *mut heap::Heap, job: *mut Job } -> ! {
+        for dy in -1..2 {
+            for dx in -1..2 {
+                let cx = job.cx + dx
+                let cy = job.cy + dy
+                if not terrain::is_in_world{ land, cx, cy } { continue }
+                let f = try terrain::acquire_tiles{ &land, cx, cy }
+                job.fields[job.field_count] = f
+                job.tiles[job.field_count] = CellAt{ cx, cy }
+                job.field_count = job.field_count + 1
+            }
+        }
+        job.rules = try terrain::read_cell_rules(heap::Heap){ realloc = heap::alloc, heap, land, cx = job.cx, cy = job.cy }
+        let capacity = try terrain::count_cell_capacity{ land, cx = job.cx, cy = job.cy }
+        job.scratch = try alloc::make(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, heap, count = capacity }
+        job.placements = try alloc::make(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap, count = capacity }
+        job.heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = phys::BUILD_HEIGHTS }
+        job.cell_ids = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = phys::BUILD_CELLS }
+        job.squares = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = phys::BUILD_CELLS }
+    }
+
+    // Frees a job's inputs and the job: its tiles go back to the store. Its outputs (placements,
+    // built) are the caller's: take_job takes them, drop_job_outputs frees them.
+    fn free_job { mut land: terrain::Loaded, heap: *mut heap::Heap, job: *mut Job } {
+        for i in 0..job.field_count { terrain::drop_tiles{ &land, cx = job.tiles[i].cx, cy = job.tiles[i].cy } }
+        terrain::free_cell_rules(heap::Heap){ realloc = heap::alloc, heap, rules = job.rules, done = job.rules.rules.len }
+        free_slice(world::ScatterInstance){ heap, s = job.scratch }
+        free_slice(f32){ heap, s = job.heights }
+        free_slice(u8){ heap, s = job.cell_ids }
+        free_slice(u8){ heap, s = job.squares }
+        alloc::free(Job, heap::Heap){ realloc = heap::alloc, heap, p = job }
+    }
+
+    fn free_slice(T) { heap: *mut heap::Heap, s: []mut T } {
+        if s.len != 0 { _ = alloc::resize(T, heap::Heap){ realloc = heap::alloc, heap, mem = s, count = 0 } }
+    }
+
+    // A finished job's outputs as the cell's Prepared (its placements trimmed), the job freed.
+    // Null when it failed (the cell is prepared again, here, when it is needed).
+    fn take_job { mut sync: Sync, job: *mut Job } -> ?Prepared {
+        let built = job.built
+        let mut placements = job.placements
+        job.placements = slice::empty(terrain::Placement){}
+        let cx = job.cx
+        let cy = job.cy
+        let count = job.count
+        let ns = job.ns
+        let expand_ms = @as(f64, job.expand_ns) / 1000000.0
+        free_job{ &sync.land, heap = sync.heap, job }
+        let b = built ifnull {
+            free_slice(terrain::Placement){ heap = sync.heap, s = placements }
+            return null
+        }
+        if count < placements.len {
+            placements = alloc::resize(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap = sync.heap, mem = placements, count } iferr { placements }
+        }
+        let ms = @as(f64, ns) / 1000000.0
+        sync.ring.stats.job_ms_most = @max(sync.ring.stats.job_ms_most, ms)
+        sync.ring.stats.expand_ms_most = @max(sync.ring.stats.expand_ms_most, expand_ms)
+        sync.ring.stats.build_ms_most = @max(sync.ring.stats.build_ms_most, ms - expand_ms)
+        return Prepared{ cx, cy, placements, built = b }
+    }
+
+    fn free_prepared { mut sync: Sync, p: Prepared } {
+        free_slice(terrain::Placement){ heap = sync.heap, s = p.placements }
+        phys::free_heightfield{ physics = sync.physics, built = p.built }
+    }
+
+    // Hands a job to the builder thread; with none running, runs it here.
+    fn submit_job { mut sync: Sync, job: *mut Job } -> ! {
+        let s = sync.ring.builder
+        mutex::lock{ mutex = &s.lock }
+        let mut slot: ?usize = null
+        for q at i in s.queue { if q == null and slot == null { slot = i } }
+        let running = s.workers > 0
+        if running {
+            if slot is some{ value = k } {
+                job.state = JOB_QUEUED
+                s.queue[k] = job
+                condition::signal{ condition = &s.wake }
+            }
+        }
+        mutex::unlock{ mutex = &s.lock }
+        if not running or slot == null {
+            run_job{ physics = sync.physics, &sync.clock, job }
+            job.state = JOB_DONE
+        }
+        try list::push{ list = &sync.ring.jobs, item = job }
+    }
+
+    // The job of cell (cx, cy) in flight, if any.
+    fn find_job { ring: Ring, cx: i32, cy: i32 } -> ?*mut Job {
+        for j in list::items{ list = ring.jobs } { if j.cx == cx and j.cy == cy { return j } }
+        return null
+    }
+
+    // Takes a job off the builder's queue (it ran, or this thread runs it).
+    fn unqueue_locked { s: *mut Builder, job: *mut Job } {
+        for k in 0..s.queue.len {
+            if s.queue[k] is some{ value = q } { if q == job { s.queue[k] = null } }
+        }
+    }
+
+    // Waits for the job: one the builder hasn't started runs here instead.
+    fn wait_job { mut sync: Sync, job: *mut Job } {
+        let s = sync.ring.builder
+        mutex::lock{ mutex = &s.lock }
+        if job.state == JOB_QUEUED {
+            job.state = JOB_RUNNING
+            unqueue_locked{ s, job }
+            mutex::unlock{ mutex = &s.lock }
+            run_job{ physics = sync.physics, &sync.clock, job }
+            mutex::lock{ mutex = &s.lock }
+            job.state = JOB_DONE
+        }
+        while job.state != JOB_DONE { condition::wait{ condition = &s.done, mutex = &s.lock } }
+        unqueue_locked{ s, job }
+        mutex::unlock{ mutex = &s.lock }
+    }
+
+    // Finished jobs become their cells' Prepared.
+    fn collect_jobs { mut sync: Sync } -> ! {
+        let s = sync.ring.builder
+        let mut i: usize = 0
+        while i < list::items{ list = sync.ring.jobs }.len {
+            let job = list::items{ list = sync.ring.jobs }[i]
+            mutex::lock{ mutex = &s.lock }
+            let done = job.state == JOB_DONE
+            if done { unqueue_locked{ s, job } }
+            mutex::unlock{ mutex = &s.lock }
+            if not done {
+                i = i + 1
+                continue
+            }
+            remove_job_at{ &sync.ring, i }
+            sync.ring.stats.jobs = sync.ring.stats.jobs + 1
+            if take_job{ &sync, job } is some{ value = p } { try list::push{ list = &sync.ring.prepared, item = p } }
+        }
+    }
+
+    fn remove_job_at { mut ring: Ring, i: usize } {
+        let items = list::items{ list = ring.jobs }
+        for k in i + 1..items.len { items[k - 1] = items[k] }
+        ring.jobs.len = items.len - 1
+    }
+
+    // Every job ended and freed (at a load and at the end): the builder may hold one.
+    fn finish_jobs { mut sync: Sync } -> ! {
+        for j in list::items{ list = sync.ring.jobs } { wait_job{ &sync, job = j } }
+        try collect_jobs{ &sync }
+    }
+
+    // ---- the ring
+
+    fn find_prepared { ring: Ring, cx: i32, cy: i32 } -> ?usize {
+        for p at i in list::items{ list = ring.prepared } { if p.cx == cx and p.cy == cy { return i } }
+        return null
+    }
+
+    fn is_attached { ring: Ring, cx: i32, cy: i32 } -> bool {
+        for a in list::items{ list = ring.attached } { if a.cx == cx and a.cy == cy { return true } }
+        return false
+    }
+
+    fn make_cell_group { cx: i32, cy: i32 } -> u64 {
+        return (@as(u64, @as(u32, cx + 32768)) << 16) | @as(u64, @as(u32, cy + 32768))
+    }
+
+    fn make_static_base { cx: i32, cy: i32 } -> u64 {
+        return STATIC_ID_BASE | (make_cell_group{ cx, cy } << CELL_SHIFT)
+    }
+
+    // Cell (cx, cy)'s physics: prepared, or its job waited for, or prepared now on this thread;
+    // null when the no-wait control goes on without it.
+    fn find_or_prepare { mut sync: Sync, cx: i32, cy: i32 } -> !?Prepared {
+        if find_prepared{ ring = sync.ring, cx, cy } is some{ value = i } { return list::items{ list = sync.ring.prepared }[i] }
+        if not sync.ring.wait { return null }
+        if find_job{ ring = sync.ring, cx, cy } is some{ value = job } {
+            wait_job{ &sync, job }
+            try collect_jobs{ &sync }
+            if find_prepared{ ring = sync.ring, cx, cy } is some{ value = i } { return list::items{ list = sync.ring.prepared }[i] }
+        }
+        let job = try make_job{ &sync.land, heap = sync.heap, cx, cy }
+        run_job{ physics = sync.physics, &sync.clock, job }
+        job.state = JOB_DONE
+        sync.ring.stats.inline_builds = sync.ring.stats.inline_builds + 1
+        let p = take_job{ &sync, job } ifnull { return cell_failed{ cx, cy } }
+        try list::push{ list = &sync.ring.prepared, item = p }
+        return p
+    }
+
+    // Cell (cx, cy) into the physics world: its height field, its fixed entities (ascending by
+    // ID) and its scatter's collision. Whether it went in (the no-wait control may go on without).
+    fn attach_cell { mut sync: Sync, world: game::World, cx: i32, cy: i32 } -> !bool {
+        let p = try find_or_prepare{ &sync, cx, cy } ifnull { return false }
+        try phys::attach_heightfield{ w = &sync.pw, cx, cy, built = p.built, surfaces = SURFACES[..] }
+        let group = make_cell_group{ cx, cy }
+        let first = make_static_base{ cx, cy }
+        let mut next = first
+        let ids = try data::sort_ids{ table = world.now.bodies }
+        defer data::free_ids{ table = world.now.bodies, ids }
+        for id in ids {
+            let body = data::get_row{ table = world.now.bodies, id } ifnull { continue }
+            let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
+            let pos = world::normalize_pos{ p = t.pos }
+            if pos.cx != cx or pos.cy != cy { continue }
+            let col = game::find_collision_def{ defs = world.defs, id = body.collision } ifnull { return no_collision{ id, collision = body.collision } }
+            if col.body == game::BodyKind::fixed { try add_statics{ &sync, pos = t.pos, rot = t.rot, scale = 1.0, col, group, &next } }
+        }
+        for pl in p.placements {
+            let def = game::find_entity_def{ defs = world.defs, id = pl.def } ifnull { continue }
+            if def.collision == data::NONE { continue }
+            let col = game::find_collision_def{ defs = world.defs, id = def.collision } ifnull { return no_collision{ id = pl.def, collision = def.collision } }
+            let rot = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = pl.instance.yaw }
+            try add_statics{ &sync, pos = pl.instance.pos, rot, scale = pl.instance.scale, col, group, &next }
+        }
+        try list::push{ list = &sync.ring.attached, item = Attached{ cx, cy, first_static = first, statics = next - first } }
+        sync.ring.stats.attaches = sync.ring.stats.attaches + 1
+        return true
+    }
+
+    // Cell `a` out of the physics world (its prepared data stays, for a return).
+    fn detach_cell { mut sync: Sync, a: Attached } -> ! {
+        try phys::remove_heightfield{ w = &sync.pw, cx = a.cx, cy = a.cy }
+        let boxes = phys::remove_static_group{ w = &sync.pw, group = make_cell_group{ cx = a.cx, cy = a.cy } }
+        for k in 0..a.statics {
+            let id = a.first_static + k
+            if phys::has_body{ w = sync.pw, id } { try phys::remove_body{ w = &sync.pw, id } }
+        }
+        sync.statics = sync.statics - @as(u32, boxes) - @as(u32, a.statics)
+        sync.ring.stats.detaches = sync.ring.stats.detaches + 1
+    }
+
+    // The ring's cells for origin (ox, oy), clipped to the world, in (cy, cx) order.
+    fn is_in_ring { sync: Sync, cx: i32, cy: i32, reach: i32 } -> bool {
+        let ox = sync.pw.origin_cx
+        let oy = sync.pw.origin_cy
+        return cx >= ox - reach and cx <= ox + reach and cy >= oy - reach and cy <= oy + reach and terrain::is_in_world{ land = sync.land, cx, cy }
+    }
+
+    // The tick's ring (the file's header): holds, leaves, enters, then the work ahead.
+    //
+    // A tick that needs a tile or a cell that nobody asked for before (not in memory, no read in
+    // flight, no job) is a `stream wait`: the prefetch missed it, and the read or the build starts
+    // in the tick (logged). A tick that blocks on work already in flight is a catch-up, counted
+    // apart: headless ticks run about a thousand times faster than real time, so prefetched work
+    // can still be running when it is needed; that is the headless speed, not the policy.
+    fn update_ring { mut io: Io, mut sync: Sync, world: game::World, tick: u64 } -> ! {
+        let t0 = clock::read_monotonic{ &sync.clock }
+        let waits_before = stream::get_stats{ m = sync.land.manager }.waits
+        let ox = sync.pw.origin_cx
+        let oy = sync.pw.origin_cy
+        let mut missed: u32 = 0
+        let mut caught_up: u32 = 0
+        // Holds: the tiles of the 5 x 5 around the origin.
+        for cy in oy - HELD..oy + HELD + 1 {
+            for cx in ox - HELD..ox + HELD + 1 {
+                if not terrain::is_in_world{ land = sync.land, cx, cy } or terrain::is_holding{ land = sync.land, cx, cy } { continue }
+                if not terrain::are_tiles_in_memory{ land = sync.land, cx, cy } {
+                    if terrain::are_tiles_requested{ land = sync.land, cx, cy } { caught_up = caught_up + 1 } else { missed = missed + 1 }
+                }
+                try terrain::hold_tiles{ &sync.land, cx, cy }
+                try list::push{ list = &sync.ring.held, item = CellAt{ cx, cy } }
+            }
+        }
+        // Leaves.
+        let mut i: usize = 0
+        while i < list::items{ list = sync.ring.attached }.len {
+            let a = list::items{ list = sync.ring.attached }[i]
+            if is_in_ring{ sync, cx = a.cx, cy = a.cy, reach = RING } {
+                i = i + 1
+                continue
+            }
+            try detach_cell{ &sync, a }
+            let items = list::items{ list = sync.ring.attached }
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            sync.ring.attached.len = items.len - 1
+        }
+        // Enters: a cell neither prepared nor in a job gets its job now, queued, so the builder
+        // thread and this one prepare the tick's cells together.
+        for cy in oy - RING..oy + RING + 1 {
+            for cx in ox - RING..ox + RING + 1 {
+                if not terrain::is_in_world{ land = sync.land, cx, cy } or is_attached{ ring = sync.ring, cx, cy } { continue }
+                if find_prepared{ ring = sync.ring, cx, cy } != null { continue }
+                if find_job{ ring = sync.ring, cx, cy } != null {
+                    caught_up = caught_up + 1
+                    continue
+                }
+                // No job yet: its tiles were classified by the holds above (a tile nobody asked
+                // for is a miss there); the job itself waits for them in memory, so it counts as
+                // work in flight.
+                caught_up = caught_up + 1
+                if sync.ring.wait {
+                    let job = try make_job{ &sync.land, heap = sync.heap, cx, cy }
+                    try submit_job{ &sync, job }
+                    sync.ring.stats.inline_builds = sync.ring.stats.inline_builds + 1
+                }
+            }
+        }
+        let mut missing_cells: u32 = 0
+        for cy in oy - RING..oy + RING + 1 {
+            for cx in ox - RING..ox + RING + 1 {
+                if not terrain::is_in_world{ land = sync.land, cx, cy } or is_attached{ ring = sync.ring, cx, cy } { continue }
+                if not try attach_cell{ &sync, world, cx, cy } { missing_cells = missing_cells + 1 }
+            }
+        }
+        // Releases: tiles outside the 5 x 5.
+        i = 0
+        while i < list::items{ list = sync.ring.held }.len {
+            let h = list::items{ list = sync.ring.held }[i]
+            if is_in_ring{ sync, cx = h.cx, cy = h.cy, reach = HELD } {
+                i = i + 1
+                continue
+            }
+            terrain::release_tiles{ &sync.land, cx = h.cx, cy = h.cy }
+            let items = list::items{ list = sync.ring.held }
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            sync.ring.held.len = items.len - 1
+        }
+        let reads = stream::get_stats{ m = sync.land.manager }.waits - waits_before
+        sync.ring.stats.reads_waited = sync.ring.stats.reads_waited + reads
+        sync.ring.blocked_ns = 0
+        if missed > 0 or caught_up > 0 or reads > 0 {
+            sync.ring.blocked_ns = clock::read_monotonic{ &sync.clock } - t0
+            let ms = @as(f64, sync.ring.blocked_ns) / 1000000.0
+            sync.ring.stats.wait_ms = sync.ring.stats.wait_ms + ms
+            sync.ring.stats.longest_wait_ms = @max(sync.ring.stats.longest_wait_ms, ms)
+            if missed > 0 {
+                sync.ring.stats.wait_ticks = sync.ring.stats.wait_ticks + 1
+                if sync.log_waits { _ = @fmt(&io, "tick {}: stream wait: ring at ({}, {}), {} tiles or cells nobody asked for, {} in flight, {} reads blocked, {:.1} ms\n", tick, ox, oy, missed, caught_up, reads, ms) }
+            } else {
+                sync.ring.stats.catchup_ticks = sync.ring.stats.catchup_ticks + 1
+            }
+        }
+        try check_ground{ &io, &sync, world, tick }
+        try plan_ahead{ &sync, world }
+    }
+
+    // The invariant: the player stands on resident full-detail collision (every cell within
+    // GROUND_REACH of the feet has its height field). Under the no-wait control a breach is
+    // counted and logged; otherwise it is an error.
+    fn check_ground { mut io: Io, mut sync: Sync, world: game::World, tick: u64 } -> ! {
+        let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return }
+        for k in 0..4 {
+            let dx: f32 = if k % 2 == 0 { -GROUND_REACH } else { GROUND_REACH }
+            let dy: f32 = if k < 2 { -GROUND_REACH } else { GROUND_REACH }
+            let p = world::offset_pos{ p = t.pos, d = math::Vec3{ x = dx, y = dy, z = 0.0 } }
+            if not terrain::is_in_world{ land = sync.land, cx = p.cx, cy = p.cy } { continue }
+            if phys::has_heightfield{ w = sync.pw, cx = p.cx, cy = p.cy } { continue }
+            sync.ring.stats.missing = sync.ring.stats.missing + 1
+            if sync.ring.wait { return no_ground_collision{ tick, cx = p.cx, cy = p.cy } }
+            if sync.log_waits { _ = @fmt(&io, "tick {}: stream: no collision under the player in cell ({}, {})\n", tick, p.cx, p.cy) }
+            return
+        }
+    }
+
+    // The work ahead (never what the simulation sees): tiles wished around the player and its
+    // lead point, cells there prepared on the builder thread, finished jobs collected, the
+    // manager's update, prepared cells far from everything freed.
+    fn plan_ahead { mut sync: Sync, world: game::World } -> ! {
+        let t = data::get_row{ table = world.now.transforms, id = world.player }
+        let mut here = world::Pos{ cx = sync.pw.origin_cx, cy = sync.pw.origin_cy, x = 64.0, y = 64.0, z = 0.0 }
+        if t is some{ value = tr } { here = world::normalize_pos{ p = tr.pos } }
+        let mut lead = here
+        if data::get_row{ table = world.now.movers, id = world.player } is some{ value = m } {
+            lead = world::offset_pos{ p = here, d = math::Vec3{ x = m.velocity.x * LEAD_SECONDS, y = m.velocity.y * LEAD_SECONDS, z = 0.0 } }
+        }
+        if sync.ring.prefetch {
+            // Tiles: the 5 x 5 around the player's cell and around the lead's.
+            for k in 0..2 {
+                let c = if k == 0 { here } else { lead }
+                for dy in -HELD..HELD + 1 {
+                    for dx in -HELD..HELD + 1 {
+                        let cx = c.cx + dx
+                        let cy = c.cy + dy
+                        if not terrain::is_in_world{ land = sync.land, cx, cy } { continue }
+                        terrain::wish_tiles{ &sync.land, cx, cy, distance = measure_to_cell{ p = here, cx, cy } }
+                    }
+                }
+            }
+            // Jobs: the 3 x 3 around each, nearest first, once its tiles are in memory.
+            while list::items{ list = sync.ring.jobs }.len < JOBS_IN_FLIGHT {
+                let mut best: ?CellAt = null
+                let mut best_d: f32 = 1.0e9
+                for k in 0..2 {
+                    let c = if k == 0 { here } else { lead }
+                    for dy in -RING..RING + 1 {
+                        for dx in -RING..RING + 1 {
+                            let cx = c.cx + dx
+                            let cy = c.cy + dy
+                            if not terrain::is_in_world{ land = sync.land, cx, cy } { continue }
+                            if find_prepared{ ring = sync.ring, cx, cy } != null or find_job{ ring = sync.ring, cx, cy } != null { continue }
+                            if not are_neighbours_in_memory{ sync, cx, cy } { continue }
+                            let d = measure_to_cell{ p = here, cx, cy }
+                            if d < best_d { best_d = d; best = CellAt{ cx, cy } }
+                        }
+                    }
+                }
+                let b = best ifnull { break }
+                let job = try make_job{ &sync.land, heap = sync.heap, cx = b.cx, cy = b.cy }
+                try submit_job{ &sync, job }
+            }
+        }
+        try collect_jobs{ &sync }
+        // Prepared cells kept: the ring, and the 3 x 3 around the player and around the lead (what
+        // is prepared ahead).
+        let mut i: usize = 0
+        while i < list::items{ list = sync.ring.prepared }.len {
+            let p = list::items{ list = sync.ring.prepared }[i]
+            let keep = is_attached{ ring = sync.ring, cx = p.cx, cy = p.cy }
+                or is_near_cell{ c = here, cx = p.cx, cy = p.cy, reach = RING } or is_near_cell{ c = lead, cx = p.cx, cy = p.cy, reach = RING }
+            if keep {
+                i = i + 1
+                continue
+            }
+            free_prepared{ &sync, p }
+            let items = list::items{ list = sync.ring.prepared }
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            sync.ring.prepared.len = items.len - 1
+        }
+        // The tiles' cache gets what the budget leaves: less the scatter and Box3D's bytes now,
+        // and what may appear before the next update (each job in flight's height field and
+        // scatter, Box3D's growth in a step), so the total stays under the budget every tick.
+        let reserve = @as(u64, list::items{ list = sync.ring.jobs }.len) * JOB_RESERVE + STEP_RESERVE
+        try terrain::update_store{ &sync.land, others = count_scatter_bytes{ ring = sync.ring } + count_collision_bytes{ &sync } + reserve }
+    }
+
+    fn is_near_cell { c: world::Pos, cx: i32, cy: i32, reach: i32 } -> bool {
+        return cx >= c.cx - reach and cx <= c.cx + reach and cy >= c.cy - reach and cy <= c.cy + reach
+    }
+
+    fn are_neighbours_requested { sync: Sync, cx: i32, cy: i32 } -> bool {
+        for dy in -1..2 {
+            for dx in -1..2 {
+                if not terrain::is_in_world{ land = sync.land, cx = cx + dx, cy = cy + dy } { continue }
+                if not terrain::are_tiles_requested{ land = sync.land, cx = cx + dx, cy = cy + dy } { return false }
+            }
+        }
+        return true
+    }
+
+    fn are_neighbours_in_memory { sync: Sync, cx: i32, cy: i32 } -> bool {
+        for dy in -1..2 {
+            for dx in -1..2 {
+                if not terrain::is_in_world{ land = sync.land, cx = cx + dx, cy = cy + dy } { continue }
+                if not terrain::are_tiles_in_memory{ land = sync.land, cx = cx + dx, cy = cy + dy } { return false }
+            }
+        }
+        return true
+    }
+
+    // Meters from `p` to cell (cx, cy)'s square (0 inside).
+    fn measure_to_cell { p: world::Pos, cx: i32, cy: i32 } -> f32 {
+        let rx = @as(f32, p.cx - cx) * world::CELL_SIZE + p.x
+        let ry = @as(f32, p.cy - cy) * world::CELL_SIZE + p.y
+        let dx = if rx < 0.0 { -rx } else if rx > world::CELL_SIZE { rx - world::CELL_SIZE } else { 0.0 }
+        let dy = if ry < 0.0 { -ry } else if ry > world::CELL_SIZE { ry - world::CELL_SIZE } else { 0.0 }
+        return libm::sqrtf{ x = dx * dx + dy * dy }
+    }
+
+    // ---- what is resident
+
+    fn count_scatter_bytes { ring: Ring } -> u64 {
+        let mut n: u64 = 0
+        for p in list::items{ list = ring.prepared } { n = n + @as(u64, p.placements.len) * PLACEMENT_BYTES }
+        return n
+    }
+
+    // Box3D's own bytes (height fields attached and prepared, statics, bodies, contacts).
+    fn count_collision_bytes { mut sync: Sync } -> u64 {
+        let n = phys::count_bytes{ w = &sync.pw }
+        return if n > 0 { @as(u64, n) } else { 0 }
+    }
+
+    // After each tick: its CPU time and the resident bytes into the stats and the trace.
+    fn note_tick { mut sync: Sync, world: game::World, ns: u64 } -> ! {
+        let tick = game::find_tick{ world }
+        let ms = @as(f64, ns) / 1000000.0
+        let blocked = @as(f64, @min(sync.ring.blocked_ns, ns)) / 1000000.0
+        let work = ms - blocked
+        sync.ring.stats.ticks = sync.ring.stats.ticks + 1
+        if ms > sync.ring.stats.longest_tick_ms { sync.ring.stats.longest_tick_ms = ms; sync.ring.stats.longest_tick = tick }
+        if work > sync.ring.stats.longest_work_ms { sync.ring.stats.longest_work_ms = work; sync.ring.stats.longest_work_tick = tick }
+        if work > sync.ring.segment_longest_ms { sync.ring.segment_longest_ms = work; sync.ring.segment_longest_tick = tick }
+        let tiles = terrain::count_tile_bytes{ land = sync.land }
+        let scatter = count_scatter_bytes{ ring = sync.ring }
+        let collision = count_collision_bytes{ &sync }
+        let total = tiles + scatter + collision
+        sync.ring.stats.peak_total = @max(sync.ring.stats.peak_total, total)
+        if total > sync.ring.budget { sync.ring.stats.over_ticks = sync.ring.stats.over_ticks + 1 }
+        let s = sync.ring.stats
+        if not sync.trace_on { return }
+        let ms_stats = stream::get_stats{ m = sync.land.manager }
+        let p = find_player_pos{ world }
+        try @fmt(&sync.trace, "tick {} cell {} {} origin {} {} tiles {} scatter {} collision {} total {} budget {} loads {} evictions {} waits {} wait_ticks {} catchup_ticks {} over {} attached {} prepared {} jobs {} held_out {} builder {} {} ms {:.3} blocked {:.3}\n",
+            tick, p.cx, p.cy, sync.pw.origin_cx, sync.pw.origin_cy, tiles, scatter, collision, total, sync.ring.budget,
+            ms_stats.loads, ms_stats.evictions, ms_stats.waits, s.wait_ticks, s.catchup_ticks, sync.land.over_budget, list::items{ list = sync.ring.attached }.len,
+            list::items{ list = sync.ring.prepared }.len, list::items{ list = sync.ring.jobs }.len, sync.ring.held_out, sync.ring.builder.workers, sync.ring.builder.ran, ms, blocked)
+    }
+
+    // `stream`: the stats since the start and since `stream mark`.
+    fn print_stream { mut io: Io, mut sync: Sync, world: game::World, mem: Mem } {
+        let s = sync.ring.stats
+        let m = sync.ring.mark
+        let ms = stream::get_stats{ m = sync.land.manager }
+        let live = heap::count_live{ mem }
+        let tiles = terrain::count_tile_bytes{ land = sync.land }
+        let scatter = count_scatter_bytes{ ring = sync.ring }
+        let collision = count_collision_bytes{ &sync }
+        _ = @fmt(&io, "tick {}: stream: origin ({}, {}), {} cells attached, {} prepared, {} held; resident {} (tiles {}, scatter {}, collision {}) of {} budget, peak {}, {} ticks over; loads {}, evictions {}, over-budget reports {}; stream waits {} ticks, catch-ups {} ticks ({} reads blocked, {} cells prepared on demand, {:.1} ms blocked, longest {:.1} ms); {} built ahead (longest {:.1} ms: scatter {:.1}, height field {:.1}); held out {}; no-collision ticks {}; longest tick {:.3} ms at tick {}, longest work {:.3} ms at tick {}; heap {} bytes (peak {})\n",
+            game::find_tick{ world }, sync.pw.origin_cx, sync.pw.origin_cy, list::items{ list = sync.ring.attached }.len, list::items{ list = sync.ring.prepared }.len,
+            list::items{ list = sync.ring.held }.len, tiles + scatter + collision, tiles, scatter, collision, sync.ring.budget, s.peak_total, s.over_ticks,
+            ms.loads, ms.evictions, sync.land.over_budget, s.wait_ticks, s.catchup_ticks, s.reads_waited, s.inline_builds, s.wait_ms, s.longest_wait_ms, s.jobs, s.job_ms_most, s.expand_ms_most, s.build_ms_most,
+            sync.ring.held_out, s.missing, s.longest_tick_ms, s.longest_tick, s.longest_work_ms, s.longest_work_tick, live.bytes, live.peak)
+        _ = @fmt(&io, "tick {}: stream since mark: {} ticks, {} stream waits, {} catch-ups, {} prepared on demand, longest work in a tick {:.3} ms at tick {}, {} no-collision ticks\n",
+            game::find_tick{ world }, s.ticks - m.ticks, s.wait_ticks - m.wait_ticks, s.catchup_ticks - m.catchup_ticks, s.inline_builds - m.inline_builds, sync.ring.segment_longest_ms, sync.ring.segment_longest_tick, s.missing - m.missing)
+    }
+}
+
+namespace app {
+    // `stream mark`: a segment starts (its waits, longest tick and missing ticks count from here).
+    fn mark_stream { mut sync: Sync } {
+        sync.ring.mark = sync.ring.stats
+        sync.ring.segment_longest_ms = 0.0
+        sync.ring.segment_longest_tick = 0
+    }
+}
+
+namespace app {
+    // The heap's live bytes and Box3D's, less the stream's caches: the tiles the manager holds,
+    // the prepared cells' scatter and Box3D data, the jobs' buffers. Those are bounded by the
+    // budget and move with the player; what is left growing is a leak (`memory`, memory_growth).
+    fn measure_memory { mem: Mem, mut sync: Sync } -> Memory {
+        let live = heap::count_live{ mem }.bytes
+        let box3d = phys::count_bytes{ w = &sync.pw }
+        let mut cache = terrain::count_tile_bytes{ land = sync.land } + count_scatter_bytes{ ring = sync.ring }
+        let mut fields: u64 = 0
+        for p in list::items{ list = sync.ring.prepared } { fields = fields + p.built.bytes }
+        for j in list::items{ list = sync.ring.jobs } {
+            cache = cache + @as(u64, j.heights.len) * 4 + @as(u64, j.cell_ids.len + j.squares.len) + @as(u64, j.placements.len + j.scratch.len) * PLACEMENT_BYTES
+        }
+        let heap_left = if @as(u64, live) > cache { @as(u64, live) - cache } else { 0 }
+        let box_left = if box3d > @as(i64, fields) { box3d - @as(i64, fields) } else { 0 }
+        return Memory{ heap = @as(usize, heap_left), box3d = box_left }
+    }
+}
+
+namespace app {
+    // `stream cell CX CY [chained]`: the cell's scatter as the ring prepared it, as a count and a
+    // hash of every placement (definition, rule, position, yaw, scale), and its statics in
+    // physics (boxes and round ones). `chained`: the order test's control, the slice's loader
+    // before streaming: every prepared cell expanded again in the order they were prepared, each
+    // rule kept `spacing` clear of every instance expanded before it, the cells' before included;
+    // then the cell's instances depend on which cells came first. The spacing is at least
+    // CHAINED_SPACING there: at the rules' own (4.5 m) the world's cells met no neighbour's
+    // instance near their edges in the test's region, and the control has to show the order.
+    fn print_cell { mut io: Io, mut sync: Sync, world: game::World, cx: i32, cy: i32, chained: bool } -> ! {
+        let tick = game::find_tick{ world }
+        let mut key = stream::start_key{ tool = "scatter", version = 1 }
+        if chained {
+            let mut capacity: usize = 0
+            for p in list::items{ list = sync.ring.prepared } { capacity = capacity + try terrain::count_cell_capacity{ land = sync.land, cx = p.cx, cy = p.cy } }
+            let all = try alloc::make(world::ScatterInstance, heap::Heap){ realloc = heap::alloc, heap = sync.heap, count = capacity }
+            defer free_slice(world::ScatterInstance){ heap = sync.heap, s = all }
+            let mut n: usize = 0
+            let mut found = false
+            for p in list::items{ list = sync.ring.prepared } {
+                let job = try make_job{ &sync.land, heap = sync.heap, cx = p.cx, cy = p.cy }
+                defer free_job{ &sync.land, heap = sync.heap, job }
+                let terrain = world::Terrain{ fields = job.fields[..job.field_count] }
+                let first = n
+                for r in job.rules.rules {
+                    let placed: []world::ScatterInstance = all[..n]
+                    let mut rule = r.rule
+                    rule.spacing = @max(rule.spacing, CHAINED_SPACING)
+                    let got = world::expand_scatter{ rule, terrain, placed, out = all[n..] }
+                    n = n + got.len
+                }
+                free_slice(terrain::Placement){ heap = sync.heap, s = job.placements }
+                job.placements = slice::empty(terrain::Placement){}
+                if p.cx == cx and p.cy == cy {
+                    for k in 0..n - first {
+                        let i = all[first + k]
+                        key = stream::add_u64{ key, value = (@as(u64, libm::f32_to_bits{ x = i.pos.x }) << 32) | @as(u64, libm::f32_to_bits{ x = i.pos.y }) }
+                    }
+                    _ = @fmt(&io, "tick {}: stream cell ({}, {}) chained after {} cells: {} placements, hash {:016x}\n", tick, cx, cy, find_prepared{ ring = sync.ring, cx, cy } ifnull 0, n - first, key.hash)
+                    found = true
+                    break
+                }
+            }
+            if not found { _ = @fmt(&io, "tick {}: stream cell ({}, {}) chained: not prepared\n", tick, cx, cy) }
+            return
+        }
+        let i = find_prepared{ ring = sync.ring, cx, cy } ifnull {
+            _ = @fmt(&io, "tick {}: stream cell ({}, {}): not prepared\n", tick, cx, cy)
+            return
+        }
+        let p = list::items{ list = sync.ring.prepared }[i]
+        for pl in p.placements { key = fold_placement{ key, p = pl } }
+        let mut statics: usize = 0
+        for a in list::items{ list = sync.ring.attached } {
+            if a.cx == cx and a.cy == cy { statics = @as(usize, a.statics) + phys::count_static_group{ w = sync.pw, group = make_cell_group{ cx, cy } } }
+        }
+        _ = @fmt(&io, "tick {}: stream cell ({}, {}): {} placements, hash {:016x}; {} statics in physics, height field {} bytes\n",
+            tick, cx, cy, p.placements.len, key.hash, statics, p.built.bytes)
+    }
+
+    const CHAINED_SPACING: f32 = 40.0
+
+    fn fold_placement { key: stream::Key, p: terrain::Placement } -> stream::Key {
+        let mut k = stream::add_u64{ key, value = @as(u64, p.def) }
+        k = stream::add_u64{ key = k, value = @as(u64, p.rule) }
+        let i = p.instance
+        k = stream::add_u64{ key = k, value = (@as(u64, @trunc(u32, i.pos.cx)) << 32) | @as(u64, @trunc(u32, i.pos.cy)) }
+        k = stream::add_u64{ key = k, value = (@as(u64, libm::f32_to_bits{ x = i.pos.x }) << 32) | @as(u64, libm::f32_to_bits{ x = i.pos.y }) }
+        k = stream::add_u64{ key = k, value = (@as(u64, libm::f32_to_bits{ x = i.pos.z }) << 32) | @as(u64, libm::f32_to_bits{ x = i.yaw }) }
+        return stream::add_u64{ key = k, value = @as(u64, libm::f32_to_bits{ x = i.scale }) }
+    }
+}

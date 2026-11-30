@@ -141,8 +141,11 @@ namespace phys {
     // Meshes Box3D only borrows: freed with the world.
     struct Owned { mesh: *b3::MeshData }
     struct Cell { cx: i32, cy: i32 }
-    // A cell's height field: its static body and the data its shape borrows.
-    struct Field { body: b3::BodyId, data: *mut b3::HeightFieldData }
+    // A cell's height field: its static body and the data its shape borrows; `owned`: the world
+    // made the data (add_heightfield) and destroys it, else its builder does (attach_heightfield).
+    struct Field { body: b3::BodyId, data: *mut b3::HeightFieldData, owned: bool }
+    // An anonymous static of a group (add_static_box_in): removed with its group.
+    struct Grouped { group: u64, body: b3::BodyId }
 
     struct World {
         physics: Physics,
@@ -155,6 +158,7 @@ namespace phys {
         // Box3D's body (b3::store_body_id) to its entity: every body, NO_ID for anonymous statics.
         owners: map::Map(u64, u64, heap::Heap),
         fields: map::Map(Cell, Field, heap::Heap),
+        grouped: list::List(Grouped, heap::Heap),
         owned: list::List(Owned, heap::Heap),
         moved: list::List(Moved, heap::Heap),
         events: list::List(Event, heap::Heap),
@@ -179,6 +183,7 @@ namespace phys {
             bodies = map::make(u64, Body){ realloc = heap::alloc, heap },
             owners = map::make(u64, u64){ realloc = heap::alloc, heap },
             fields = map::make(Cell, Field){ realloc = heap::alloc, heap },
+            grouped = list::new(Grouped){ realloc = heap::alloc, heap },
             owned = list::new(Owned){ realloc = heap::alloc, heap },
             moved = list::new(Moved){ realloc = heap::alloc, heap },
             events = list::new(Event){ realloc = heap::alloc, heap },
@@ -192,11 +197,12 @@ namespace phys {
         let mut cursor: usize = 0
         while true {
             let e = map::next{ m = w.fields, &cursor } ifnull { break }
-            b3::b3DestroyHeightField{ box3d = &w.physics, heightField = e.value.data }
+            if e.value.owned { b3::b3DestroyHeightField{ box3d = &w.physics, heightField = e.value.data } }
         }
         map::free{ m = &w.bodies }
         map::free{ m = &w.owners }
         map::free{ m = &w.fields }
+        list::free{ list = &w.grouped }
         list::free{ list = &w.owned }
         list::free{ list = &w.moved }
         list::free{ list = &w.events }
@@ -416,6 +422,38 @@ namespace phys {
         _ = try add_shape{ &w, body, def = &sd, shape = Shape::box{ half } }
     }
 
+    // As add_static_box, in `group` (a streamed cell's statics: remove_static_group takes them
+    // out together).
+    fn add_static_box_in { mut w: World, group: u64, pos: world::Pos, rot: math::Quat, half: math::Vec3, surface: Surface } -> ! {
+        let body = try add_anonymous_static{ &w, pos = to_frame{ w, p = pos }, rot = quat_to_b3{ q = math::quat::normalize{ q = rot } } }
+        let sd = static_shape_def{ surface }
+        _ = add_shape{ &w, body, def = &sd, shape = Shape::box{ half } } iferr err{ error } {
+            _ = map::remove{ m = &w.owners, key = b3::store_body_id{ id = body } }
+            b3::b3DestroyBody{ box3d = &w.physics, bodyId = body }
+            return error
+        }
+        try list::push{ list = &w.grouped, item = Grouped{ group, body } }
+    }
+
+    // Destroys every static add_static_box_in put in `group`; how many.
+    fn remove_static_group { mut w: World, group: u64 } -> usize {
+        let items = list::items{ list = w.grouped }
+        let mut kept: usize = 0
+        let mut removed: usize = 0
+        for g in items {
+            if g.group == group {
+                _ = map::remove{ m = &w.owners, key = b3::store_body_id{ id = g.body } }
+                b3::b3DestroyBody{ box3d = &w.physics, bodyId = g.body }
+                removed = removed + 1
+            } else {
+                items[kept] = g
+                kept = kept + 1
+            }
+        }
+        w.grouped.len = kept
+        return removed
+    }
+
     // Level geometry without an entity: a triangle soup, `vertices` relative to `pos`, three
     // indices per triangle, counter-clockwise seen from the solid side's outside.
     fn add_static_mesh { mut w: World, pos: world::Pos, vertices: []math::Vec3, indices: []u32, surface: Surface } -> ! {
@@ -447,11 +485,36 @@ namespace phys {
         _ = b3::b3CreateMeshShape{ box3d = &w.physics, bodyId = body, def = &sd, mesh, scale = b3::Vec3{ x = 1.0, y = 1.0, z = 1.0 } }
     }
 
+    // A height field's Box3D data, made without a world (build_heightfield): the slow part of a
+    // cell's terrain (about 9 ms at 257²). `bytes`: the size of Box3D's blob.
+    struct BuiltField { data: *mut b3::HeightFieldData, bytes: u64 }
+
+    // The scratch build_heightfield takes: 257 × 257 f32 heights and 256 × 256 cell materials.
+    const BUILD_HEIGHTS: usize = 66049
+    const BUILD_CELLS: usize = 65536
+
     // A cell's terrain. Box3D's field is a grid on its x/z plane, heights along y, which is our z
     // (to_b3); its z is our −y, so its row r (z = r × 0.5) lies at our y = 128 − r × 0.5: the body
     // sits at the cell's north-west corner and the rows are copied north to south (Box3D's row r is
     // our row 256 − r).
     fn add_heightfield { mut w: World, field: HeightField } -> ! {
+        if map::has{ m = w.fields, key = Cell{ cx = field.cx, cy = field.cy } } { return duplicate_cell{ cx = field.cx, cy = field.cy } }
+        let heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = BUILD_HEIGHTS }
+        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = heights, count = 0 }
+        let cell_ids = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = BUILD_CELLS }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = cell_ids, count = 0 }
+        let built = try build_heightfield{ physics = w.physics, field, heights, cell_ids }
+        put_heightfield{ &w, cx = field.cx, cy = field.cy, built, surfaces = field.surfaces, owned = true } iferr err{ error } {
+            free_heightfield{ physics = w.physics, built }
+            return error
+        }
+    }
+
+    // The Box3D data of `field` without a world, into the caller's scratch (BUILD_HEIGHTS f32,
+    // BUILD_CELLS u8). It touches no world: any thread may build while the world steps (Box3D's
+    // allocator counts atomically), and the same field gives the same bytes wherever it is built.
+    // attach_heightfield puts it in a world; free_heightfield frees it.
+    fn build_heightfield { physics: Physics, field: HeightField, heights: []mut f32, cell_ids: []mut u8 } -> !BuiltField {
         let n = @as(usize, FIELD_SAMPLES)
         let cells = n - 1
         if field.heights.len != n * n { return bad_heightfield{ why = "heights must be 257 x 257" } }
@@ -459,12 +522,7 @@ namespace phys {
         if field.materials.len != 0 and field.materials.len != cells * cells { return bad_heightfield{ why = "materials must be 256 x 256 or empty" } }
         if field.surfaces.len > 255 { return bad_heightfield{ why = "at most 255 surfaces" } }
         if not (field.max_z > field.min_z) { return bad_heightfield{ why = "max_z must be above min_z" } }
-        if map::has{ m = w.fields, key = Cell{ cx = field.cx, cy = field.cy } } { return duplicate_cell{ cx = field.cx, cy = field.cy } }
-
-        let heights = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = n * n }
-        defer _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = heights, count = 0 }
-        let cell_ids = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = cells * cells }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = cell_ids, count = 0 }
+        if heights.len < n * n or cell_ids.len < cells * cells { return bad_heightfield{ why = "the scratch is smaller than BUILD_HEIGHTS and BUILD_CELLS" } }
 
         // Box3D quantizes to 16 bits again over the same range, truncating: half a step up makes
         // it land on our value instead of one below.
@@ -498,40 +556,63 @@ namespace phys {
             globalMaximumHeight = field.max_z,
             clockwiseWinding = false,
         }
-        let data = b3::b3CreateHeightField{ box3d = &w.physics, data = &def } ifnull { return box3d_failed{ what = "b3CreateHeightField" } }
+        let mut p = physics
+        let data = b3::b3CreateHeightField{ box3d = &p, data = &def } ifnull { return box3d_failed{ what = "b3CreateHeightField" } }
         if field.seamless { mark_seamless{ data } }
+        return BuiltField{ data, bytes = @as(u64, data.byteCount) }
+    }
 
-        let corner = world::Pos{ cx = field.cx, cy = field.cy, x = 0.0, y = world::CELL_SIZE, z = 0.0 }
-        let body = add_anonymous_static{ &w, pos = to_frame{ w, p = corner }, rot = quat_to_b3{ q = math::quat::identity{} } } iferr err{ error } {
-            b3::b3DestroyHeightField{ box3d = &w.physics, heightField = data }
+    fn free_heightfield { physics: Physics, built: BuiltField } {
+        let mut p = physics
+        b3::b3DestroyHeightField{ box3d = &p, heightField = built.data }
+    }
+
+    // Cell (cx, cy)'s terrain from data build_heightfield made: the world borrows it until
+    // remove_heightfield (or free_world), and its builder frees it after. `surfaces`: as a
+    // HeightField's.
+    fn attach_heightfield { mut w: World, cx: i32, cy: i32, built: BuiltField, surfaces: []Surface } -> ! {
+        if surfaces.len > 255 { return bad_heightfield{ why = "at most 255 surfaces" } }
+        try put_heightfield{ &w, cx, cy, built, surfaces, owned = false }
+    }
+
+    fn put_heightfield { mut w: World, cx: i32, cy: i32, built: BuiltField, surfaces: []Surface, owned: bool } -> ! {
+        if map::has{ m = w.fields, key = Cell{ cx, cy } } { return duplicate_cell{ cx, cy } }
+        let corner = world::Pos{ cx, cy, x = 0.0, y = world::CELL_SIZE, z = 0.0 }
+        let body = try add_anonymous_static{ &w, pos = to_frame{ w, p = corner }, rot = quat_to_b3{ q = math::quat::identity{} } }
+        map::put{ m = &w.fields, key = Cell{ cx, cy }, value = Field{ body, data = built.data, owned } } iferr err{ error } {
+            _ = map::remove{ m = &w.owners, key = b3::store_body_id{ id = body } }
+            b3::b3DestroyBody{ box3d = &w.physics, bodyId = body }
             return error
         }
-        try map::put{ m = &w.fields, key = Cell{ cx = field.cx, cy = field.cy }, value = Field{ body, data } }
 
-        let mut surfaces: [255]b3::SurfaceMaterial
-        let count = if field.surfaces.len == 0 { 1 } else { field.surfaces.len }
+        let mut materials: [255]b3::SurfaceMaterial
+        let count = if surfaces.len == 0 { 1 } else { surfaces.len }
         for k in 0..count {
-            let s = if field.surfaces.len == 0 { Surface{ .. } } else { field.surfaces[k] }
+            let s = if surfaces.len == 0 { Surface{ .. } } else { surfaces[k] }
             let mut m = b3::b3DefaultSurfaceMaterial{}
             m.friction = s.friction
             m.restitution = s.restitution
             m.userMaterialId = s.material
-            surfaces[k] = m
+            materials[k] = m
         }
-        let mut sd = static_shape_def{ surface = if field.surfaces.len == 0 { Surface{ .. } } else { field.surfaces[0] } }
-        sd.materials = &surfaces[0]
+        let mut sd = static_shape_def{ surface = if surfaces.len == 0 { Surface{ .. } } else { surfaces[0] } }
+        sd.materials = &materials[0]
         sd.materialCount = @as(i32, count)
-        _ = b3::b3CreateHeightFieldShape{ box3d = &w.physics, bodyId = body, def = &sd, heightField = data }
+        _ = b3::b3CreateHeightFieldShape{ box3d = &w.physics, bodyId = body, def = &sd, heightField = built.data }
     }
 
-    // Removes cell (cx, cy)'s height field (a cell streaming out).
+    // Removes cell (cx, cy)'s height field (a cell streaming out). Data the world made goes with
+    // it; data attach_heightfield lent goes back to its builder.
     fn remove_heightfield { mut w: World, cx: i32, cy: i32 } -> ! {
         let f = map::remove{ m = &w.fields, key = Cell{ cx, cy } } ifnull { return unknown_cell{ cx, cy } }
         _ = map::remove{ m = &w.owners, key = b3::store_body_id{ id = f.body } }
         // The body first: its shape borrows the data.
         b3::b3DestroyBody{ box3d = &w.physics, bodyId = f.body }
-        b3::b3DestroyHeightField{ box3d = &w.physics, heightField = f.data }
+        if f.owned { b3::b3DestroyHeightField{ box3d = &w.physics, heightField = f.data } }
     }
+
+    // Whether cell (cx, cy) has a height field.
+    fn has_heightfield { w: World, cx: i32, cy: i32 } -> bool { return map::has{ m = w.fields, key = Cell{ cx, cy } } }
 
     // ---- sensors
     // A trigger volume for the entity `id`: a static box that reports what enters and leaves it.
@@ -786,4 +867,13 @@ namespace phys {
     fn count_awake { mut w: World } -> i32 { return b3::b3World_GetAwakeBodyCount{ box3d = &w.physics, worldId = w.id } }
     fn read_step_ms { mut w: World } -> f32 { return b3::b3World_GetProfile{ box3d = &w.physics, worldId = w.id }.step }
     fn count_bytes { mut w: World } -> i64 { return b3::b3GetByteCount{ box3d = &w.physics } }
+}
+
+namespace phys {
+    // How many statics add_static_box_in put in `group` (a streamed cell's boxes).
+    fn count_static_group { w: World, group: u64 } -> usize {
+        let mut n: usize = 0
+        for g in list::items{ list = w.grouped } { if g.group == group { n = n + 1 } }
+        return n
+    }
 }

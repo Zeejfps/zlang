@@ -11,7 +11,7 @@
 // in-memory form only. Positions are cell-local (DESIGN.md, Conventions): the package imports
 // std only, so `Place` mirrors world::Pos's horizontal part, converted at the seam.
 
-use std::{heap, list, map, math}
+use std::{heap, list, map, math as libm}
 
 namespace stream {
     struct CellId { cx: i32, cy: i32 }
@@ -123,7 +123,7 @@ namespace stream {
         let ry = @as(f32, cy - to.cy) * size + py
         let dx = if rx < 0.0 { -rx } else if rx > size { rx - size } else { 0.0 }
         let dy = if ry < 0.0 { -ry } else if ry > size { ry - size } else { 0.0 }
-        return math::sqrtf{ x = dx * dx + dy * dy }
+        return libm::sqrtf{ x = dx * dx + dy * dy }
     }
 
     // The wanted cells for the player at `place` moving at (velocity_x, velocity_y) m/s, given the
@@ -137,13 +137,13 @@ namespace stream {
         // The lead point, as an offset from the player.
         let mut lx = velocity_x * policy.lead_seconds
         let mut ly = velocity_y * policy.lead_seconds
-        let lead = math::sqrtf{ x = lx * lx + ly * ly }
+        let lead = libm::sqrtf{ x = lx * lx + ly * ly }
         if lead > policy.lead_most {
             lx = lx * policy.lead_most / lead
             ly = ly * policy.lead_most / lead
         }
         let size = policy.cell_size
-        let span = @as(i32, math::ceilf{ x = (reach + math::fabsf{ x = lx } + math::fabsf{ x = ly }) / size }) + 1
+        let span = @as(i32, libm::ceilf{ x = (reach + libm::fabsf{ x = lx } + libm::fabsf{ x = ly }) / size }) + 1
         let lo_x = @max(place.cx - span, policy.min_cell.cx)
         let hi_x = @min(place.cx + span, policy.max_cell.cx)
         let lo_y = @max(place.cy - span, policy.min_cell.cy)

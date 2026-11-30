@@ -2,7 +2,7 @@
 // script, --frames ticks, --shot, --dump) or windowed (the fixed-tick loop, input or the script,
 // render). One state machine (script.ctx, next_action) feeds both loops their ticks.
 
-use std::{Clock, Fs, Io, Mem, arena, fs, heap, list, slice, utf8, io}
+use std::{Clock, Fs, Io, Mem, Threads, alloc, arena, clock, fs, heap, io, list, slice, task, utf8}
 
 namespace app {
     // The renderer and the uploaded meshes, when there are any (windowed, or headless with shots).
@@ -32,32 +32,90 @@ namespace app {
     // (ENGINE_VALIDATE=1) reported errors; validation mode prints its counts once the renderer is
     // destroyed (its leak checks count too).
     fn run_game {
-        mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, gpu: render::Gpu, physics: phys::Physics,
+        mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, gpu: render::Gpu, physics: phys::Physics, mut threads: Threads,
         mut h: heap::Heap, mut recs: arena::Arena, mut scratch: arena::Arena, mut frames: arena::Arena, opts: Options,
     } -> !i32 {
-        let set = try data::load_records{ &fs, heap = &recs, dir = opts.content }
-        let land = try terrain::load_terrain(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, set }
-        defer terrain::free_terrain(heap::Heap){ realloc = heap::alloc, heap = &h, loaded = land }
-        let mut world = try game::build_world{ records = set, heap = &h, recs = &recs, ground = world::sample_height{ terrain = land.terrain, _ } }
+        let t_start = clock::read_monotonic{ &clock }
+        // Records: the content, the derived world's index and scatter rules; the cell manifests
+        // in a set of their own.
+        let set = try terrain::load_world_records{ &fs, heap = &recs, content = opts.content, derived = opts.terrain }
+        let manifests = try terrain::load_manifests{ &fs, heap = &recs, path = opts.manifests }
+        let t_records = clock::read_monotonic{ &clock }
+
+        // The read seam (engine/stream): a worker thread, or the tests' sync and scrambled backends.
+        let reader = try alloc::new(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, value = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{
+            backend = opts.stream_io, seed = opts.stream_seed, most_delay = opts.stream_delay, ..
+        } } }
+        defer {
+            stream::close_reader{ reader }
+            alloc::free(stream::Reader, heap::Heap){ realloc = heap::alloc, heap = &h, p = reader }
+        }
+        let mut io_worker: task::Task(!)
+        let mut io_started = false
+        if opts.stream_io == stream::Backend::worker {
+            io_started = true
+            stream::start_worker{ &fs, &threads, reader, task = &io_worker } iferr err{ error } {
+                _ = @fmt(&io, "slice: no I/O worker ({}): reads run in the tick\n", error)
+                io_started = false
+            }
+        }
+        defer if io_started { stream::stop_worker{ &threads, reader, task = &io_worker } }
+        // The builder thread: cells prepared ahead (stream.ctx).
+        let builder = try new_builder{ heap = &h }
+        defer free_builder{ heap = &h, builder }
+        let mut build_task: task::Task(!)
+        let mut build_physics = physics
+        let mut build_started = true
+        start_builder{ physics = &build_physics, &threads, &clock, builder, task = &build_task } iferr err{ error } {
+            _ = @fmt(&io, "slice: no builder thread ({}): cells are prepared in the tick\n", error)
+            build_started = false
+        }
+        defer if build_started { stop_builder{ &threads, builder, task = &build_task } }
+
+        // The terrain store: the manifests' tiles declared, the coarse levels read.
+        let mut land = try terrain::open_store{ &fs, heap = &h, set, manifests, reader, config = terrain::StoreConfig{ budget = opts.stream_budget, trace = false } }
+        let t_store = clock::read_monotonic{ &clock }
+        // The World: `on_ground` placements resolve from their cells' full-detail tiles.
+        let mut ground = list::new(terrain::CellKey){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &ground }
+        terrain::hold_ground_cells{ &land, set, cells = &ground } iferr err{ error } {
+            _ = terrain::close_store{ &land } iferr {}
+            return error
+        }
+        let built = game::build_world{ records = set, heap = &h, recs = &recs, ground = terrain::measure_ground{ land, _ } }
+        for c in list::items{ list = ground } { terrain::release_tiles{ &land, cx = c.cx, cy = c.cy } }
+        let mut world = built iferr err{ error } {
+            _ = terrain::close_store{ &land } iferr {}
+            return error
+        }
         defer game::free_world{ &world }
         if opts.state is some{ value = path } {
-            let report = try game::load_state{ &world, &fs, path, scratch = &scratch }
-            io::print_fmt{ &io, text = @fmt("slice: state {} (dropped {}, unused {})\n", path, report.dropped, report.unused) }
+            let report = game::load_state{ &world, &fs, path, scratch = &scratch } iferr err{ error } {
+                _ = terrain::close_store{ &land } iferr {}
+                return error
+            }
+            _ = @fmt(&io, "slice: state {} (dropped {}, unused {})\n", path, report.dropped, report.unused)
             print_dropped{ &io, world, report }
         }
-        let mut sync = try new_sync{ physics, heap = &h, &world, land }
-        defer free_sync{ &sync }
+        let t_world = clock::read_monotonic{ &clock }
+        let ring = new_ring{ heap = &h, builder, prefetch = opts.prefetch, wait = opts.stream_wait, budget = opts.stream_budget }
+        let mut sync = try new_sync{ &io, physics, heap = &h, clock, fs, &world, land, ring, config = SyncConfig{ log_waits = true, trace_path = opts.stream_trace } }
+        defer close_reporting{ &io, &sync }
+        let t_physics = clock::read_monotonic{ &clock }
         let mut trace = new_trace{ heap = &h }
         defer free_trace{ &trace }
         try watch_world{ &trace, world, sync }
-        io::print_fmt{ &io, text = @fmt("slice: {} records, {} entities, {} cells, {} scatter; physics: {} static shapes, {} moving bodies, origin ({}, {}); tick {}\n",
-            data::count_records{ set }, data::count_rows{ table = world.now.instances }, land.fields.len, land.placements.len,
-            sync.statics, sync.moving.len, sync.pw.origin_cx, sync.pw.origin_cy, game::find_tick{ world }) }
+        _ = @fmt(&io, "slice: {} records, {} entities, {} cells held, {} attached ({} scatter); physics: {} static shapes, {} moving bodies, {} held out, origin ({}, {}); tick {}\n",
+            data::count_records{ set }, data::count_rows{ table = world.now.instances }, sync.land.terrain.fields.len, list::items{ list = sync.ring.attached }.len,
+            terrain_view_count{ sync }, sync.statics, sync.moving.len, sync.ring.held_out, sync.pw.origin_cx, sync.pw.origin_cy, game::find_tick{ world })
+        _ = @fmt(&io, "slice: start-up {:.1} ms: records {:.1}, terrain store {:.1}, world {:.1}, physics ring {:.1} ({} reads waited)\n",
+            ms_between{ a = t_start, b = t_physics }, ms_between{ a = t_start, b = t_records }, ms_between{ a = t_records, b = t_store },
+            ms_between{ a = t_store, b = t_world }, ms_between{ a = t_world, b = t_physics }, stream::get_stats{ m = sync.land.manager }.waits)
 
         let mut run = if opts.script is some{ value = path } { try read_script{ &fs, path, heap = &recs } } else { new_runner{ file = "" } }
         defer free_runner{ &run }
         if opts.headless and not has_shots{ run } and opts.shot == null and opts.bench == null {
-            return try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, gfx = null, opts, &scratch, &frames }
+            return try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, gfx = null, opts, &scratch, &frames }
         }
         // A script drives the window: a test, nobody plays it, and some test it runs measures the
         // frames shown. On top, so no other window covers it whole: Windows slows a covered
@@ -68,10 +126,10 @@ namespace app {
             width = opts.width, height = opts.height, headless = opts.headless, title = TITLE, fullscreen = opts.fullscreen, on_top,
             debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, reactive = opts.reactive, ..
         } }
-        let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, land, &r, &h, opts, &scratch, &frames }
+        let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, &r, &h, opts, &scratch, &frames }
         render::destroy{ &r }
         let v = render::count_validation_errors{ r }
-        if v.on { io::print_fmt{ &io, text = @fmt("validation: {} errors, {} warnings\n", v.errors, v.warnings) } }
+        if v.on { _ = @fmt(&io, "validation: {} errors, {} warnings\n", v.errors, v.warnings) }
         let code = result iferr err{ error } { return error }
         if code == 0 and v.errors > 0 { return 3 }
         return code
@@ -80,35 +138,75 @@ namespace app {
     // The run with a renderer: its meshes uploaded, then the headless or the windowed loop.
     fn run_drawn {
         mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut world: game::World, mut sync: Sync, mut trace: Trace,
-        mut run: Runner, land: terrain::Loaded, mut r: render::Renderer, mut h: heap::Heap, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
+        mut run: Runner, mut r: render::Renderer, mut h: heap::Heap, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
     } -> !i32 {
-        // The records' GLB models (a record without one: its primitive parts).
+        // The records' GLB models (a record without one: its primitive parts). The view uploads
+        // once, the ring's cells as they are now: their blend tiles read for it, their scatter
+        // gathered (terrain/README.md, Streaming: view streaming is the view's next step).
+        try terrain::read_view_blend{ &fs, &sync.land }
+        try gather_view_scatter{ &sync }
         let sources = view::Sources{ content_dir = opts.content, .. }
-        let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world, land, sources, heap = &h }
+        let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world, land = sync.land, sources, heap = &h }
         defer view::free_assets{ &assets }
         let gfx = Gfx{ r = &r, assets = &assets, no_hud = opts.no_hud, headless = opts.headless }
         if opts.headless {
-            return try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, gfx, opts, &scratch, &frames }
+            return try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, gfx, opts, &scratch, &frames }
         }
-        return try run_window{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, land, gfx, opts, &scratch, &frames }
+        return try run_window{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, gfx, opts, &scratch, &frames }
+    }
+
+    fn ms_between { a: u64, b: u64 } -> f64 { return @as(f64, b - a) / 1000000.0 }
+
+    // Scatter instances the ring's attached cells have now.
+    fn terrain_view_count { sync: Sync } -> usize {
+        let mut n: usize = 0
+        for p in list::items{ list = sync.ring.prepared } { if is_attached{ ring = sync.ring, cx = p.cx, cy = p.cy } { n = n + p.placements.len } }
+        return n
+    }
+
+    // The attached cells' scatter into land.placements, the view's at load.
+    fn gather_view_scatter { mut sync: Sync } -> ! {
+        let cells = list::items{ list = sync.ring.attached }
+        if sync.land.view_cells.len != 0 { free_slice(terrain::CellKey){ heap = sync.heap, s = sync.land.view_cells } }
+        sync.land.view_cells = try alloc::make(terrain::CellKey, heap::Heap){ realloc = heap::alloc, heap = sync.heap, count = cells.len }
+        for a at i in cells { sync.land.view_cells[i] = terrain::CellKey{ cx = a.cx, cy = a.cy } }
+        let n = terrain_view_count{ sync }
+        if sync.land.placements.len != 0 { free_slice(terrain::Placement){ heap = sync.heap, s = sync.land.placements } }
+        sync.land.placements = try alloc::make(terrain::Placement, heap::Heap){ realloc = heap::alloc, heap = sync.heap, count = n }
+        let mut k: usize = 0
+        for a in list::items{ list = sync.ring.attached } {
+            let i = find_prepared{ ring = sync.ring, cx = a.cx, cy = a.cy } ifnull { continue }
+            for pl in list::items{ list = sync.ring.prepared }[i].placements {
+                sync.land.placements[k] = pl
+                k = k + 1
+            }
+        }
+    }
+
+    // close_sync at the end: a leak (a tile still referenced) is printed, the run's result kept.
+    fn close_reporting { mut io: Io, mut sync: Sync } {
+        close_sync{ &sync } iferr err{ error } {
+            let mut e = io::to_stderr{ &io }
+            _ = @fmt(&e, "slice: stream: {}\n", error)
+        }
     }
 
     // The script's next tick input, after any shots it asks for first; null when it ended. A
     // failed line has printed why: the caller ends with exit code 1.
     fn next_script_tick {
         mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut world: game::World, mut sync: Sync, mut trace: Trace,
-        mut run: Runner, land: terrain::Loaded, gfx: ?Gfx, mut scratch: arena::Arena, mut frames: arena::Arena,
+        mut run: Runner, gfx: ?Gfx, mut scratch: arena::Arena, mut frames: arena::Arena,
     } -> !?game::Input {
         while true {
-            let a = try next_action{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, scratch = &scratch }
+            let a = try next_action{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, scratch = &scratch }
             match a {
                 tick{ input } => { return input }
                 shot{ path, settle } => {
                     let g = gfx ifnull { return fail_line{ &io, run, line = run.line, what = "no renderer for a shot" } }
                     if settle {
-                        try take_shot{ &io, &fs, gfx = g, world, land, path, &frames }
+                        try take_shot{ &io, &fs, gfx = g, world, land = sync.land, path, &frames }
                     } else {
-                        try take_shot_now{ &io, &fs, gfx = g, world, land, path, &frames }
+                        try take_shot_now{ &io, &fs, gfx = g, world, land = sync.land, path, &frames }
                     }
                 }
                 done => { return null }
@@ -120,17 +218,17 @@ namespace app {
     // A script error that isn't an expect: say which line, then fail the run.
     fn report_script_error { mut io: Io, run: Runner, error: []u8 } {
         say_where{ &io, run, line = run.line }
-        io::print_fmt{ &io, text = @fmt("{} (line: {})\n", error, run.line.text) }
+        _ = @fmt(&io, "{} (line: {})\n", error, run.line.text)
     }
 
     fn run_headless {
         mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut world: game::World, mut sync: Sync, mut trace: Trace, mut run: Runner,
-        land: terrain::Loaded, gfx: ?Gfx, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
+        gfx: ?Gfx, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
     } -> !i32 {
         let mut extra = false
         while true {
-            let next = next_script_tick{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, gfx, &scratch, &frames } iferr err{ error } {
-                if not (error is script_failed) { io::print_fmt{ &io, text = @fmt("script {}:{}: {} (line: {})\n", run.file, run.line.number, error, run.line.text) } }
+            let next = next_script_tick{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, gfx, &scratch, &frames } iferr err{ error } {
+                if not (error is script_failed) { _ = @fmt(&io, "script {}:{}: {} (line: {})\n", run.file, run.line.number, error, run.line.text) }
                 return 1
             }
             if next is some{ value = input } {
@@ -145,16 +243,16 @@ namespace app {
         }
         if opts.bench is some{ value = n } {
             let g = gfx ifnull { return 1 }
-            try run_bench{ &io, gfx = g, world, land, count = n, &frames }
+            try run_bench{ &io, gfx = g, world, land = sync.land, count = n, &frames }
         }
         if opts.shot is some{ value = path } {
             let g = gfx ifnull { return 1 }
-            try take_shot{ &io, &fs, gfx = g, world, land, path, &frames }
+            try take_shot{ &io, &fs, gfx = g, world, land = sync.land, path, &frames }
         }
         if opts.dump is some{ value = path } {
             make_parent_dirs{ &fs, path }
             let lines = try game::dump_world{ world, &fs, path, scratch = &scratch }
-            io::print_fmt{ &io, text = @fmt("tick {}: dumped {} ({} lines)\n", game::find_tick{ world }, path, lines) }
+            _ = @fmt(&io, "tick {}: dumped {} ({} lines)\n", game::find_tick{ world }, path, lines)
         }
         return 0
     }
@@ -174,7 +272,7 @@ namespace app {
         try render::save_screenshot{ r = gfx.r, &fs, path }
         print_rt_stats{ &io, stats = render::read_stats{ r = gfx.r } }
         arena::reset{ heap = &frames }
-        io::print_fmt{ &io, text = @fmt("tick {}: shot {}\n", game::find_tick{ world }, path) }
+        _ = @fmt(&io, "tick {}: shot {}\n", game::find_tick{ world }, path)
     }
 
     // `shot_now`: the picture as the game shows it, unsettled (mid-turn, mid-walk: what temporal
@@ -190,7 +288,7 @@ namespace app {
             arena::reset{ heap = &frames }
         }
         try render::save_screenshot{ r = gfx.r, &fs, path }
-        io::print_fmt{ &io, text = @fmt("tick {}: shot {} (unsettled)\n", game::find_tick{ world }, path) }
+        _ = @fmt(&io, "tick {}: shot {} (unsettled)\n", game::find_tick{ world }, path)
     }
 
     // Frames of a bench whose GPU times aren't counted: the first draws (caches filling).
@@ -211,7 +309,7 @@ namespace app {
         _ = try render::read_pixels{ r = gfx.r }
         if count > BENCH_WARMUP { render::add_pass_times{ totals = &totals, times = render::read_pass_times{ r = gfx.r } } }
         arena::reset{ heap = &frames }
-        io::print_fmt{ &io, text = @fmt("slice: bench: {} frames drawn\n", count) }
+        _ = @fmt(&io, "slice: bench: {} frames drawn\n", count)
         print_pass_averages{ &io, totals, size }
         print_cull_stats{ &io, stats = render::read_stats{ r = gfx.r } }
     }
@@ -219,9 +317,9 @@ namespace app {
     // One line: each pass's average GPU time over the frames counted, the whole frame's last.
     fn print_pass_averages { mut io: Io, totals: render::PassTotals, size: render::Size } {
         if totals.frames == 0 { return }
-        io::print_fmt{ &io, text = @fmt("slice: GPU ms per pass at {}x{} over {} frames:", size.width, size.height, totals.frames) }
-        for i in 0..totals.count { io::print_fmt{ &io, text = @fmt(" {} {:.3}", totals.names[i], render::find_pass_average{ totals, i }) } }
-        io::print_fmt{ &io, text = @fmt("\n") }
+        _ = @fmt(&io, "slice: GPU ms per pass at {}x{} over {} frames:", size.width, size.height, totals.frames)
+        for i in 0..totals.count { _ = @fmt(&io, " {} {:.3}", totals.names[i], render::find_pass_average{ totals, i }) }
+        _ = @fmt(&io, "\n")
     }
 
     // The renderer's culling, light grid, RT scene and GI counts of the newest finished frame;
@@ -231,25 +329,25 @@ namespace app {
         let i = stats.instances
         let m = stats.meshlets
         let t = stats.triangles
-        io::print_fmt{ &io, text = @fmt("slice: culling (total, after instance culling, drawn in phase 1, phase 2): instances {} {} {} {}; meshlets {} {} {} {}; triangles {} {} {} {}\n",
+        _ = @fmt(&io, "slice: culling (total, after instance culling, drawn in phase 1, phase 2): instances {} {} {} {}; meshlets {} {} {} {}; triangles {} {} {} {}\n",
             i.total, i.after_instance_cull, i.phase1, i.phase2, m.total, m.after_instance_cull, m.phase1, m.phase2,
-            t.total, t.after_instance_cull, t.phase1, t.phase2) }
-        io::print_fmt{ &io, text = @fmt("slice: transparent meshlets drawn {}; light grid: {} lights, {} cell entries, built in {:.3} ms (CPU)\n",
-            stats.transparent_meshlets, stats.lights, stats.light_refs, stats.light_grid_ms) }
-        io::print_fmt{ &io, text = @fmt("slice: BLAS builds: {} triangles in {} frames, {:.3} ms of GPU time, the slowest frame {:.3} ms\n", stats.blas_triangles, stats.blas_build_frames, stats.blas_build_ms, stats.blas_build_ms_max) }
-        io::print_fmt{ &io, text = @fmt("slice: RT scene: {} BLAS built, {} queued, {:.2} MB of BLAS in a {:.0} MB pool ({:.2} MB given back by compaction), TLAS {:.2} MB, {} instances; rays: sun {}, lights {}, camera {}\n",
+            t.total, t.after_instance_cull, t.phase1, t.phase2)
+        _ = @fmt(&io, "slice: transparent meshlets drawn {}; light grid: {} lights, {} cell entries, built in {:.3} ms (CPU)\n",
+            stats.transparent_meshlets, stats.lights, stats.light_refs, stats.light_grid_ms)
+        _ = @fmt(&io, "slice: BLAS builds: {} triangles in {} frames, {:.3} ms of GPU time, the slowest frame {:.3} ms\n", stats.blas_triangles, stats.blas_build_frames, stats.blas_build_ms, stats.blas_build_ms_max)
+        _ = @fmt(&io, "slice: RT scene: {} BLAS built, {} queued, {:.2} MB of BLAS in a {:.0} MB pool ({:.2} MB given back by compaction), TLAS {:.2} MB, {} instances; rays: sun {}, lights {}, camera {}\n",
             stats.blas_built, stats.blas_queued, @as(f64, stats.blas_bytes) / 1048576.0, @as(f64, stats.blas_pool_bytes) / 1048576.0, @as(f64, stats.blas_compaction_saved) / 1048576.0,
-            @as(f64, stats.tlas_bytes) / 1048576.0, stats.tlas_instances, stats.sun_rays, stats.light_rays, stats.camera_rays) }
-        io::print_fmt{ &io, text = @fmt("slice: GI rays: world probes {}, screen probes {}, cache shadows {}, reflections {} ({} in all); {} world probes updated; radiance cache {} entries, {} requests turned away\n",
+            @as(f64, stats.tlas_bytes) / 1048576.0, stats.tlas_instances, stats.sun_rays, stats.light_rays, stats.camera_rays)
+        _ = @fmt(&io, "slice: GI rays: world probes {}, screen probes {}, cache shadows {}, reflections {} ({} in all); {} world probes updated; radiance cache {} entries, {} requests turned away\n",
             stats.gi_probe_rays, stats.gi_screen_rays, stats.gi_cache_rays, stats.gi_reflection_rays,
-            stats.gi_probe_rays + stats.gi_screen_rays + stats.gi_cache_rays + stats.gi_reflection_rays, stats.gi_probes_updated, stats.gi_cache_entries, stats.gi_cache_full) }
+            stats.gi_probe_rays + stats.gi_screen_rays + stats.gi_cache_rays + stats.gi_reflection_rays, stats.gi_probes_updated, stats.gi_cache_entries, stats.gi_cache_full)
     }
 
     // After a shot with the rt_depth_error view: how many of its pixels matched the raster depth.
     fn print_rt_stats { mut io: Io, stats: render::Stats } {
         if stats.depth_compared == 0 { return }
-        io::print_fmt{ &io, text = @fmt("slice: rt depth: {} of {} pixels compared match the raster depth ({:.3} %), {} left out\n",
-            stats.depth_matched, stats.depth_compared, 100.0 * @as(f64, stats.depth_matched) / @as(f64, stats.depth_compared), stats.depth_excluded) }
+        _ = @fmt(&io, "slice: rt depth: {} of {} pixels compared match the raster depth ({:.3} %), {} left out\n",
+            stats.depth_matched, stats.depth_compared, 100.0 * @as(f64, stats.depth_matched) / @as(f64, stats.depth_compared), stats.depth_excluded)
     }
 
     // ---- F5 / F9: the session record names their notices
@@ -267,11 +365,11 @@ namespace app {
         make_parent_dirs{ &fs, path }
         let mark = arena::mark{ heap = scratch.* }
         let lines = game::save_state{ world, &fs, path, scratch } iferr err{ error } {
-            io::print_fmt{ &io, text = @fmt("tick {}: save {} failed: {}\n", game::find_tick{ world }, path, error) }
+            _ = @fmt(&io, "tick {}: save {} failed: {}\n", game::find_tick{ world }, path, error)
             arena::restore{ heap = scratch, to = mark }
             return find_session_message{ world, field = "load_failed" }
         }
-        io::print_fmt{ &io, text = @fmt("tick {}: saved {} ({} lines)\n", game::find_tick{ world }, path, lines) }
+        _ = @fmt(&io, "tick {}: saved {} ({} lines)\n", game::find_tick{ world }, path, lines)
         return find_session_message{ world, field = "saved" }
     }
 
@@ -279,14 +377,14 @@ namespace app {
     // as it was. Returns the notice saying what happened, for the next tick's Input: the World
     // stays the save until then, and that tick's game logic shows it (replacing a toast the save
     // held: README.md, Decisions).
-    fn quick_load { mut io: Io, mut fs: Fs, mut world: game::World, mut sync: Sync, mut trace: Trace, land: terrain::Loaded, path: []u8, scratch: *mut arena::Arena } -> data::Id {
+    fn quick_load { mut io: Io, mut fs: Fs, mut world: game::World, mut sync: Sync, mut trace: Trace, path: []u8, scratch: *mut arena::Arena } -> data::Id {
         if fs::size{ &fs, path } is err {
-            io::print_fmt{ &io, text = @fmt("tick {}: no save yet ({})\n", game::find_tick{ world }, path) }
+            _ = @fmt(&io, "tick {}: no save yet ({})\n", game::find_tick{ world }, path)
             return find_session_message{ world, field = "no_save" }
         }
         let mark = arena::mark{ heap = scratch.* }
-        load_game{ &io, &fs, &world, &sync, &trace, land, path, scratch } iferr err{ error } {
-            io::print_fmt{ &io, text = @fmt("tick {}: load {} failed: {}\n", game::find_tick{ world }, path, error) }
+        load_game{ &io, &fs, &world, &sync, &trace, path, scratch } iferr err{ error } {
+            _ = @fmt(&io, "tick {}: load {} failed: {}\n", game::find_tick{ world }, path, error)
             arena::restore{ heap = scratch, to = mark }
             return find_session_message{ world, field = "load_failed" }
         }
@@ -323,7 +421,7 @@ namespace app {
     // path), and the program ends with it. --frame-trace and `frames` measure what frames show.
     fn run_window {
         mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut world: game::World, mut sync: Sync, mut trace: Trace,
-        mut run: Runner, land: terrain::Loaded, gfx: Gfx, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
+        mut run: Runner, gfx: Gfx, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
     } -> !i32 {
         let scripted = opts.script != null
         let tick_seconds = @as(f64, game::TICK)
@@ -391,14 +489,14 @@ namespace app {
             }
             if input.pressed[sdl::scan::F1 + 4] { presses.notice = quick_save{ &io, &fs, world, path = QUICK_SAVE, scratch = &scratch } }
             if input.pressed[sdl::scan::F1 + 8] {
-                presses.notice = quick_load{ &io, &fs, &world, &sync, &trace, land, path = QUICK_SAVE, scratch = &scratch }
+                presses.notice = quick_load{ &io, &fs, &world, &sync, &trace, path = QUICK_SAVE, scratch = &scratch }
                 acc = 0.0
             }
             if input.pressed[sdl::scan::F12] {
                 let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
-                try utf8::push_fmt{ &b, text = @fmt("{}/shot_{:04}.png", SHOT_DIR, shots) }
+                try @fmt(&b, "{}/shot_{:04}.png", SHOT_DIR, shots)
                 shots = shots + 1
-                try take_shot{ &io, &fs, gfx, world, land, path = utf8::view{ b }.bytes, &frames }
+                try take_shot{ &io, &fs, gfx, world, land = sync.land, path = utf8::view{ b }.bytes, &frames }
                 stalled = true
             }
             arena::reset{ heap = &scratch }
@@ -442,8 +540,8 @@ namespace app {
             while acc >= tick_seconds and ticks < MAX_CATCH_UP {
                 let mut tick_input = make_input{ keys, presses, yaw_delta = look_yaw, pitch_delta = look_pitch }
                 if scripted {
-                    let next = next_script_tick{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, land, gfx, &scratch, &frames } iferr err{ error } {
-                        if not (error is script_failed) { io::print_fmt{ &io, text = @fmt("script {}:{}: {} (line: {})\n", run.file, run.line.number, error, run.line.text) } }
+                    let next = next_script_tick{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, gfx, &scratch, &frames } iferr err{ error } {
+                        if not (error is script_failed) { _ = @fmt(&io, "script {}:{}: {} (line: {})\n", run.file, run.line.number, error, run.line.text) }
                         code = 1
                         break main
                     }
@@ -476,7 +574,7 @@ namespace app {
             let behind: f32 = if run.mouse_paced or wall <= 0.0 { 0.0 } else { @as(f32, @clamp(carry / wall, -1.0, 1.0)) }
             let look = view::Look{ yaw = look_yaw - turn_yaw * behind, pitch = look_pitch - kept_pitch * behind }
             let size = render::output_size{ r = gfx.r.* }
-            let mut frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha, look, size, scratch = &frames }
+            let mut frame = try view::build_frame{ world, assets = gfx.assets.*, land = sync.land, alpha, look, size, scratch = &frames }
             if gfx.no_hud { frame.hud = slice::empty(render::HudItem){} }
             // The window has the focus but not the mouse: the first click captures it, say so.
             if focused and not input.mouse_captured and not scripted {
@@ -522,29 +620,29 @@ namespace app {
             count = count + 1
         }
         let secs = plat::read_seconds{ &sdl, clock = start }
-        io::print_fmt{ &io, text = @fmt("slice: {} frames in {:.3} s, tick {}\n", count, secs, game::find_tick{ world }) }
+        _ = @fmt(&io, "slice: {} frames in {:.3} s, tick {}\n", count, secs, game::find_tick{ world })
         if stats.count > 0 {
             let average = stats.sum / @as(f64, stats.count)
             let mut over: u32 = 0
             for t in list::items{ list = times } { if t > 1.5 * average { over = over + 1 } }
-            io::print_fmt{ &io, text = @fmt("slice: frame time after {} warm-up frames: average {:.3} ms, max {:.3} ms (frame {}, {:.2}x average), min {:.3} ms (frame {}); {} frames over 1.5x average\n",
-                WARMUP, average * 1000.0, stats.max * 1000.0, stats.max_at, stats.max / average, stats.min * 1000.0, stats.min_at, over) }
-            io::print_fmt{ &io, text = @fmt("slice: game time per frame (paced) {:.3}..{:.3} ms, display interval {:.3} ms; longest parts: ticks {:.3} ms, building the frame {:.3} ms, draw_frame {:.3} ms\n",
-                stats.paced_min * 1000.0, stats.paced_max * 1000.0, render::frame_interval{ r = gfx.r.* } * 1000.0, stats.ticks * 1000.0, stats.build * 1000.0, stats.draw * 1000.0) }
+            _ = @fmt(&io, "slice: frame time after {} warm-up frames: average {:.3} ms, max {:.3} ms (frame {}, {:.2}x average), min {:.3} ms (frame {}); {} frames over 1.5x average\n",
+                WARMUP, average * 1000.0, stats.max * 1000.0, stats.max_at, stats.max / average, stats.min * 1000.0, stats.min_at, over)
+            _ = @fmt(&io, "slice: game time per frame (paced) {:.3}..{:.3} ms, display interval {:.3} ms; longest parts: ticks {:.3} ms, building the frame {:.3} ms, draw_frame {:.3} ms\n",
+                stats.paced_min * 1000.0, stats.paced_max * 1000.0, render::frame_interval{ r = gfx.r.* } * 1000.0, stats.ticks * 1000.0, stats.build * 1000.0, stats.draw * 1000.0)
             print_pass_averages{ &io, totals = gpu_times, size = render::output_size{ r = gfx.r.* } }
             print_cull_stats{ &io, stats = render::read_stats{ r = gfx.r } }
         }
         if ft.on {
             make_parent_dirs{ &fs, path = ft.path }
             try write_frame_trace{ &fs, &ft, heap = world.heap }
-            io::print_fmt{ &io, text = @fmt("slice: frame trace {} ({} frames)\n", ft.path, count) }
+            _ = @fmt(&io, "slice: frame trace {} ({} frames)\n", ft.path, count)
         }
         if code != 0 { return code }
-        if opts.shot is some{ value = path } { try take_shot{ &io, &fs, gfx, world, land, path, &frames } }
+        if opts.shot is some{ value = path } { try take_shot{ &io, &fs, gfx, world, land = sync.land, path, &frames } }
         if opts.dump is some{ value = path } {
             make_parent_dirs{ &fs, path }
             let lines = try game::dump_world{ world, &fs, path, scratch = &scratch }
-            io::print_fmt{ &io, text = @fmt("tick {}: dumped {} ({} lines)\n", game::find_tick{ world }, path, lines) }
+            _ = @fmt(&io, "tick {}: dumped {} ({} lines)\n", game::find_tick{ world }, path, lines)
         }
         return 0
     }

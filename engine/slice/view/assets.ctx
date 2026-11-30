@@ -104,6 +104,8 @@ namespace view {
         // terrain layer records, its vertex colours.
         let layered = try upload_terrain_layers{ &r, &fs, &lib, defs = world.defs, sources, report = &a.report, heap }
         for f at k in land.terrain.fields {
+            // The ring's cells at load (the store holds their neighbours too, for the edges).
+            if not terrain::is_view_cell{ land, cx = f.cx, cy = f.cy } { continue }
             let mesh = try terrain::build_cell_mesh(heap::Heap){ realloc = heap::alloc, heap, terrain = land.terrain, field = k }
             defer render::free_mesh_buffers(heap::Heap){ realloc = heap::alloc, heap, mesh }
             let mut data = render::view_mesh{ mesh }

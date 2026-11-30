@@ -1,0 +1,120 @@
+// Scatter rule records (README.md, File formats: scatter) and the errors of the terrain loader.
+// The store (store.ctx) parses a cell's rules with read_rule and expands them with
+// world::expand_scatter.
+
+use std::{alloc, slice}
+
+namespace terrain {
+    // A record the loader can't use: `what` says why.
+    error bad_record{ id: data::Id, name: []u8, what: []u8 }
+
+    // One expanded scatter instance: the definition it places (the rule's `def`), the rule.
+    struct Placement { def: data::Id, rule: data::Id, instance: world::ScatterInstance }
+
+    struct Cell { cx: i32, cy: i32 }
+
+    // `cell = (cx, cy)`.
+    fn read_cell { rec: data::Record } -> !Cell {
+        let v = try data::get_value{ rec, field = "cell" }
+        let bad = bad_record{ id = rec.id, name = rec.name, what = "cell must be (cx, cy), two integers" }
+        let items = data::unpack_tuple{ v, count = 2 } ifnull { return bad }
+        let cx = data::unpack_int{ v = items[0] } ifnull { return bad }
+        let cy = data::unpack_int{ v = items[1] } ifnull { return bad }
+        if cx < -1000000 or cx > 1000000 or cy < -1000000 or cy > 1000000 { return bad }
+        return Cell{ cx = @as(i32, cx), cy = @as(i32, cy) }
+    }
+
+
+    // ---- scatter
+
+    // A rule and the lists it views, which free_rule frees.
+    struct OwnedRule {
+        rule: world::ScatterRule,
+        discs: []mut world::ExclusionDisc,
+        margins: []mut world::MaterialMargin,
+        densities: []mut world::MaterialDensity,
+    }
+
+    // The scatter record as a rule.
+    fn read_rule(S) { realloc: alloc::Fn(S), mut heap: S, rec: data::Record } -> !OwnedRule {
+        let cell = try read_cell{ rec }
+        let count = try data::get_i32{ rec, field = "count" }
+        if count < 0 { return bad_record{ id = rec.id, name = rec.name, what = "count must be 0 or more" } }
+        let seed = try data::get_int{ rec, field = "seed" }
+        if seed < 0 { return bad_record{ id = rec.id, name = rec.name, what = "seed must be 0 or more" } }
+        let attempts = try data::get_i32_or{ rec, field = "attempts", default = 64 }
+        if attempts < 1 { return bad_record{ id = rec.id, name = rec.name, what = "attempts must be 1 or more" } }
+        let mut rule = world::ScatterRule{
+            cx = cell.cx, cy = cell.cy, count = @as(u32, count), seed = @as(u64, seed),
+            min_slope = try data::get_f32_or{ rec, field = "min_slope", default = 0.0 },
+            max_slope = try data::get_f32_or{ rec, field = "max_slope", default = 90.0 },
+            min_z = try data::get_f32_or{ rec, field = "min_z", default = -100000.0 },
+            max_z = try data::get_f32_or{ rec, field = "max_z", default = 100000.0 },
+            min_scale = try data::get_f32_or{ rec, field = "min_scale", default = 1.0 },
+            max_scale = try data::get_f32_or{ rec, field = "max_scale", default = 1.0 },
+            spacing = try data::get_f32_or{ rec, field = "spacing", default = 0.0 },
+            density_low = try data::get_f32_or{ rec, field = "density_low", default = 1.0 },
+            density_z0 = try data::get_f32_or{ rec, field = "density_z0", default = 0.0 },
+            density_z1 = try data::get_f32_or{ rec, field = "density_z1", default = 0.0 },
+            other_density = try data::get_f32_or{ rec, field = "other_density", default = 1.0 },
+            attempts = @as(u32, attempts),
+            ..
+        }
+        let exclude = try read_list{ rec, field = "exclude" }
+        let avoid = try read_list{ rec, field = "avoid" }
+        let dens = try read_list{ rec, field = "densities" }
+        let mut owned = OwnedRule{
+            rule,
+            discs = slice::empty(world::ExclusionDisc){},
+            margins = slice::empty(world::MaterialMargin){},
+            densities = slice::empty(world::MaterialDensity){},
+        }
+        fill_rule_lists(S){ realloc, &heap, rec, exclude, avoid, dens, &owned } iferr err{ error } {
+            free_rule(S){ realloc, &heap, owned }
+            return error
+        }
+        owned.rule.discs = owned.discs
+        owned.rule.avoid = owned.margins
+        owned.rule.densities = owned.densities
+        return owned
+    }
+
+    fn read_list { rec: data::Record, field: []u8 } -> ![]data::Value {
+        if not data::has_field{ rec, field } { return slice::empty(data::Value){} }
+        return try data::get_list{ rec, field }
+    }
+
+    fn read_material { rec: data::Record, b: data::Record } -> !u8 {
+        let m = try data::get_int{ rec = b, field = "material" }
+        if m < 0 or m > 254 { return bad_record{ id = rec.id, name = rec.name, what = "a material index is 0..254" } }
+        return @as(u8, m)
+    }
+
+    fn fill_rule_lists(S) {
+        realloc: alloc::Fn(S), mut heap: S, rec: data::Record,
+        exclude: []data::Value, avoid: []data::Value, dens: []data::Value, mut owned: OwnedRule,
+    } -> ! {
+        owned.discs = try alloc::make(world::ExclusionDisc, S){ realloc, &heap, count = exclude.len }
+        owned.margins = try alloc::make(world::MaterialMargin, S){ realloc, &heap, count = avoid.len }
+        owned.densities = try alloc::make(world::MaterialDensity, S){ realloc, &heap, count = dens.len }
+        for v at i in exclude {
+            let b = data::unpack_block{ owner = rec, field = "exclude", v } ifnull { return bad_record{ id = rec.id, name = rec.name, what = "exclude must be a list of { center, radius } blocks" } }
+            owned.discs[i] = world::ExclusionDisc{ center = try data::get_pos{ rec = b, field = "center" }, radius = try data::get_f32{ rec = b, field = "radius" } }
+        }
+        for v at i in avoid {
+            let b = data::unpack_block{ owner = rec, field = "avoid", v } ifnull { return bad_record{ id = rec.id, name = rec.name, what = "avoid must be a list of { material, margin } blocks" } }
+            owned.margins[i] = world::MaterialMargin{ material = try read_material{ rec, b }, margin = try data::get_f32{ rec = b, field = "margin" } }
+        }
+        for v at i in dens {
+            let b = data::unpack_block{ owner = rec, field = "densities", v } ifnull { return bad_record{ id = rec.id, name = rec.name, what = "densities must be a list of { material, density } blocks" } }
+            owned.densities[i] = world::MaterialDensity{ material = try read_material{ rec, b }, density = try data::get_f32{ rec = b, field = "density" } }
+        }
+    }
+
+    fn free_rule(S) { realloc: alloc::Fn(S), mut heap: S, owned: OwnedRule } {
+        _ = alloc::resize(world::ExclusionDisc, S){ realloc, &heap, mem = owned.discs, count = 0 }
+        _ = alloc::resize(world::MaterialMargin, S){ realloc, &heap, mem = owned.margins, count = 0 }
+        _ = alloc::resize(world::MaterialDensity, S){ realloc, &heap, mem = owned.densities, count = 0 }
+    }
+
+}

@@ -1,0 +1,40 @@
+// Save and load far from the valley (engine/slice/README.md, Save and load; app/stream.ctx): a
+// save in mid-air while running at Redbrook, the run going on 90 ticks (marked); then home to the
+// outpost, and the load: the ring must be rebuilt where the saved player is (the save's Origin
+// row), and 90 ticks on the state must match the mark, the player exactly.
+//   bash engine/slice/tests/world/streaming.sh
+step 30
+teleport 5 5 90 100 ground
+step 30
+expect origin 5 5
+look 45 0
+hold shift
+hold w
+step 30
+press space
+step 12
+probe
+save engine/slice/out/streaming/far_midair.delta
+step 90
+probe
+mark
+release w
+release shift
+teleport 0 0 30 20 ground
+step 30
+expect origin 0 0
+expect not_resident 5 5
+hold shift
+hold w
+load engine/slice/out/streaming/far_midair.delta
+expect origin 5 5
+expect resident 5 5
+expect resident 4 4
+probe
+step 90
+probe
+expect matches_mark 0.001 0.0
+release w
+release shift
+step 30
+dump engine/slice/out/streaming/far_saveload.dump
