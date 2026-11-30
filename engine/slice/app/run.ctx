@@ -152,7 +152,7 @@ namespace app {
         // terrain, scatter and static entities stream with the camera (view/stream.ctx), built on
         // the view's builder thread.
         let sources = view::Sources{ content_dir = opts.content, streamed = true, .. }
-        let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world, land = sync.land, sources, heap = &h }
+        let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world, land = sync.land, sources, manifests, heap = &h }
         defer view::free_assets{ &assets }
         let view_builder = try view::new_view_builder{ heap = &h }
         defer view::free_view_builder{ heap = &h, builder = view_builder }
@@ -177,20 +177,34 @@ namespace app {
         let vs = try view::open_view_stream{
             heap = &h, reader = sync.land.reader, builder = view_builder, set, manifests, land = sync.land, statics = list::items{ list = assets.statics }, entities = list::items{ list = assets.static_entities },
             config = view::ViewConfig{
-                budget = opts.view_budget, evict = opts.view_evict, inline_jobs = opts.view_inline, trace = opts.view_trace != null,
+                budget = opts.view_budget - @min(opts.model_budget, opts.view_budget / 4), evict = opts.view_evict, inline_jobs = opts.view_inline, trace = opts.view_trace != null,
                 near = opts.view_near, skirts = opts.view_skirts, scatter = opts.view_scatter, node_stride = opts.view_node_stride, max_error_px = opts.view_error, ..
             },
         }
         defer view::free_view_stream{ vs }
         assets.stream = vs
+        // The models' detail levels (view/model_stream.ctx): their slice of the one view budget.
+        let models = try view::open_model_stream{ heap = &h, reader = sync.land.reader, assets, manifests, config = view::ModelConfig{
+            budget = @min(opts.model_budget, opts.view_budget / 4), evict = opts.view_evict, fallback = opts.model_fallback, prefetch = opts.model_prefetch,
+            trace = opts.model_trace != null, force_level = opts.model_force_lod, force_model = opts.model_force_model, print_levels = opts.model_levels,
+        } }
+        defer view::free_model_stream{ ms = models }
+        assets.models = models
         let t_view = clock::read_monotonic{ &clock }
         let primed = try view::settle_view_stream{ &r, &clock, assets, world, land = sync.land, scratch = &frames, most = 4000 }
         view::reset_view_stats{ vs }
+        view::reset_model_stats{ assets }
         _ = @fmt(&io, "view: stream: {} frames until the start was whole, {:.1} ms; {} jobs; skirts {:.1} m\n",
             primed, @as(f64, clock::read_monotonic{ &clock } - t_view) / 1000000.0, vs.stats.jobs, vs.skirt)
         let gfx = Gfx{ r = &r, assets = &assets, no_hud = opts.no_hud, headless = opts.headless, cracks = opts.no_hud and opts.debug_view == render::DebugView::albedo }
         let result = run_drawn_loop{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, gfx, opts, &scratch, &frames }
         view::print_view_stats{ &io, vs = vs.* }
+        view::print_model_stats{ &io, assets }
+        if opts.model_trace is some{ value = path } {
+            make_parent_dirs{ &fs, path }
+            try view::write_model_trace{ &fs, assets, path }
+        }
+        try view::close_model_stream{ ms = models }
         if opts.view_trace is some{ value = path } {
             make_parent_dirs{ &fs, path }
             try view::write_view_trace{ &fs, vs = vs.*, path }
@@ -357,6 +371,7 @@ namespace app {
         // The albedo view without the HUD: its crack count (view_stream.sh's shots line).
         if gfx.cracks { _ = @fmt(&io, "tick {}: shot {}: {} crack pixels\n", game::find_tick{ world }, path, view::count_cracks{ px = try render::read_pixels{ r = gfx.r } }) }
         print_rt_stats{ &io, stats = render::read_stats{ r = gfx.r } }
+        view::print_model_levels{ &io, assets = gfx.assets.*, r = gfx.r.*, tick = game::find_tick{ world } }
         arena::reset{ heap = &frames }
         try view::print_skin_probe{ &io, &clock, assets = gfx.assets.*, world, land, alpha = 1.0, look = view::Look{ .. }, scratch = &frames }
         arena::reset{ heap = &frames }
@@ -393,17 +408,36 @@ namespace app {
         _ = try view::settle_view_stream{ r = gfx.r, &clock, assets = gfx.assets.*, world, land, scratch = &frames, most = 4000 }
         arena::reset{ heap = &frames }
         let size = render::output_size{ r = gfx.r.* }
-        let frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size, scratch = &frames }
         let mut totals = render::PassTotals{ .. }
+        // The frame thread's CPU a frame, as the window's loop spends it (no ticks: the state is
+        // the script's end): the view's streaming step, then the frame built (the visual poses in it).
+        let mut stream_ns: u64 = 0
+        let mut prep_ns: u64 = 0
+        let mut timed: u64 = 0
         for i in 0..count {
+            let c0 = clock::read_monotonic{ &clock }
+            try view::step_view_stream{ r = gfx.r, &clock, assets = gfx.assets.*, world, land, alpha = 1.0, look = view::Look{ .. } }
+            let c1 = clock::read_monotonic{ &clock }
+            arena::reset{ heap = &frames }
+            let frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size, scratch = &frames }
+            let c2 = clock::read_monotonic{ &clock }
             try render::draw_frame{ r = gfx.r, frame }
-            if i >= BENCH_WARMUP { render::add_pass_times{ totals = &totals, times = render::read_pass_times{ r = gfx.r } } }
+            if i >= BENCH_WARMUP {
+                render::add_pass_times{ totals = &totals, times = render::read_pass_times{ r = gfx.r } }
+                stream_ns = stream_ns + (c1 - c0)
+                prep_ns = prep_ns + (c2 - c1)
+                timed = timed + 1
+            }
         }
         // read_pixels waits for the GPU: the last frame's times are in.
         _ = try render::read_pixels{ r = gfx.r }
         if count > BENCH_WARMUP { render::add_pass_times{ totals = &totals, times = render::read_pass_times{ r = gfx.r } } }
         arena::reset{ heap = &frames }
         _ = @fmt(&io, "slice: bench: {} frames drawn\n", count)
+        if timed > 0 {
+            _ = @fmt(&io, "slice: bench CPU ms per frame over {} frames: view streaming {:.4}, view prep (build_frame, the visual poses in it) {:.4}\n",
+                timed, @as(f64, stream_ns) / @as(f64, timed) / 1000000.0, @as(f64, prep_ns) / @as(f64, timed) / 1000000.0)
+        }
         print_pass_averages{ &io, totals, size }
         print_cull_stats{ &io, stats = render::read_stats{ r = gfx.r } }
     }
@@ -683,7 +717,7 @@ namespace app {
                 run.frames_end = null
                 if seg_on {
                     seg_on = false
-                    if not report_segment{ &io, s = seg, max_step = e.max_step, max_turn = e.max_turn } {
+                    if not report_segment{ &io, s = seg, max_step = e.max_step, max_turn = e.max_turn, heap = world.heap } {
                         _ = fail_line{ &io, run, line = e.line, what = "more uneven frames than allowed" }
                         code = 1
                         break main
@@ -698,7 +732,7 @@ namespace app {
             if ft.on or seg_on {
                 let origin = ft.origin ifnull find_trace_origin{ world }
                 ft.origin = origin
-                let times = FrameTimes{ frame = count, raw, paced = dt, ticks, alpha, work = t1 - t0 }
+                let times = FrameTimes{ frame = count, raw, paced = dt, ticks, alpha, work = t1 - t0, build = t2 - t1 }
                 if ft.on { try write_trace_line{ &ft, times, shown = try find_shown{ world, land = sync.land, alpha, look, origin, track = run.track, size }, gpu = render::read_pass_times{ r = gfx.r } } }
                 if seg_on { try add_segment_frame{ s = &seg, times, shown = try find_shown{ world, land = sync.land, alpha, look, origin = seg.origin, track = run.track, size } } }
             }
@@ -706,6 +740,7 @@ namespace app {
             if finished { break }
             try render::draw_frame{ r = gfx.r, frame }
             let t3 = plat::read_seconds{ &sdl, clock = start }
+            if ft.on { note_trace_draw{ &ft, seconds = t3 - t2 } }
             if count > WARMUP {
                 render::add_pass_times{ totals = &gpu_times, times = render::read_pass_times{ r = gfx.r } }
                 stats.ticks = @max(stats.ticks, t1 - t0)

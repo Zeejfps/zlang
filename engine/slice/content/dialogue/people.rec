@@ -1,0 +1,186 @@
+// The living world's people (cells/living.rec, cells/world_levels.rec): each says hello, a line
+// about their work, and goodbye, so E on anyone opens a dialogue. There is no time-of-day condition
+// (game/defs.ctx, Cond: quest stage and held items only), so each has one greeting; the outpost's
+// two and Redbrook's guard answer the lantern quest's stage too. Mara's and the trader's are
+// mara.rec and living.rec's. Format: mara.rec's.
+//
+// IDs: dialogue #1610-#162f.
+
+// ---- the outpost
+
+dialogue #1610 dlg_outpost_cook {
+    quest = @lost_lantern
+    nodes = [
+        {
+            name = "hello_done"
+            greeting = true
+            when = { stage = 30 }
+            line = "The warden's lantern back on its hook. She'll talk about nothing else for a week."
+            choices = [ { text = "What's cooking?", next = "work" }, { text = "Goodbye." } ]
+        },
+        {
+            name = "hello"
+            greeting = true
+            line = "Morning. Pot's on, if you can wait for it. Mind the fire."
+            choices = [ { text = "What do you do here?", next = "work" }, { text = "Goodbye." } ]
+        },
+        {
+            name = "work"
+            line = "I feed the outpost. Barley, onions, whatever the carter brings up the road. Nobody complains twice."
+            choices = [ { text = "Goodbye." } ]
+        },
+    ]
+}
+
+dialogue #1611 dlg_outpost_scout {
+    quest = @lost_lantern
+    nodes = [
+        {
+            name = "hello_quest"
+            greeting = true
+            when = { stage_min = 10, stage_below = 30 }
+            line = "Going after the warden's lantern? The mine's west, into the hill. Take the lamps as your guide."
+            choices = [ { text = "What do you do here?", next = "work" }, { text = "Goodbye." } ]
+        },
+        {
+            name = "hello"
+            greeting = true
+            line = "Quiet on the pass so far. I like it quiet."
+            choices = [ { text = "What do you do here?", next = "work" }, { text = "Goodbye." } ]
+        },
+        {
+            name = "work"
+            line = "I watch the road. Who comes through the pass, who goes, and when the caravan's late."
+            choices = [ { text = "Goodbye." } ]
+        },
+    ]
+}
+
+// ---- Redbrook
+
+dialogue #1612 dlg_rb_farmer {
+    nodes = [
+        {
+            name = "hello"
+            greeting = true
+            line = "Welcome to Redbrook. Watch your boots, the barn's yard is all mud."
+            choices = [ { text = "What do you do here?", next = "work" }, { text = "Goodbye." } ]
+        },
+        {
+            name = "work"
+            line = "Barley on the south fields, hay in the barn. The caravan takes what we don't eat."
+            choices = [ { text = "Goodbye." } ]
+        },
+    ]
+}
+
+dialogue #1613 dlg_rb_baker {
+    nodes = [
+        {
+            name = "hello"
+            greeting = true
+            line = "Bread's on the stall. Fresh this morning, and so am I."
+            choices = [ { text = "What do you do here?", next = "work" }, { text = "Goodbye." } ]
+        },
+        {
+            name = "work"
+            line = "I bake for the village and sell what's left at the stall. Oswin buys the hard loaves for the road."
+            choices = [ { text = "Goodbye." } ]
+        },
+    ]
+}
+
+dialogue #1614 dlg_rb_drawer {
+    nodes = [
+        {
+            name = "hello"
+            greeting = true
+            line = "Thirsty? The well's the sweetest water this side of the hills."
+            choices = [ { text = "What do you do here?", next = "work" }, { text = "Goodbye." } ]
+        },
+        {
+            name = "work"
+            line = "I draw the water. Every house, every morning, and the fire's kettle at night."
+            choices = [ { text = "Goodbye." } ]
+        },
+    ]
+}
+
+dialogue #1615 dlg_rb_elder {
+    nodes = [
+        {
+            name = "hello"
+            greeting = true
+            line = "A stranger in the square. Sit, if your legs are as old as mine."
+            choices = [ { text = "What do you do here?", next = "work" }, { text = "Goodbye." } ]
+        },
+        {
+            name = "work"
+            line = "I remember things. Who owes whom, where the old road ran, when the mine still gave copper."
+            choices = [ { text = "Goodbye." } ]
+        },
+    ]
+}
+
+dialogue #1616 dlg_rb_guard {
+    quest = @lost_lantern
+    nodes = [
+        {
+            name = "hello"
+            greeting = true
+            line = "Halt. No, go on. You've an honest face, and Redbrook could use visitors."
+            choices = [ { text = "What do you do here?", next = "work" }, { text = "Goodbye." } ]
+        },
+        {
+            name = "work"
+            line = "I keep the square and the road in. Mostly I chase goats. The courier says the warden lost a lantern."
+            choices = [ { text = "Goodbye." } ]
+        },
+    ]
+}
+
+// ---- the road's people (npc_traveller, npc_local: one greeting for each kind)
+
+dialogue #1617 dlg_traveller {
+    nodes = [
+        {
+            name = "hello"
+            greeting = true
+            line = "Fine day for the road. Long, though."
+            choices = [ { text = "Where are you headed?", next = "work" }, { text = "Goodbye." } ]
+        },
+        {
+            name = "work"
+            line = "The outpost and back to the waystone, with letters and news. My feet know every stone."
+            choices = [ { text = "Goodbye." } ]
+        },
+    ]
+}
+
+dialogue #1618 dlg_local {
+    nodes = [
+        {
+            name = "hello"
+            greeting = true
+            line = "Hello there. Not many come this way."
+            choices = [ { text = "What do you do here?", next = "work" }, { text = "Goodbye." } ]
+        },
+        {
+            name = "work"
+            line = "This and that. I keep an eye on the hills, and the hills keep an eye on me."
+            choices = [ { text = "Goodbye." } ]
+        },
+    ]
+}
+
+// Villagers without a name of their own (npc_villager).
+dialogue #1619 dlg_villager {
+    nodes = [
+        {
+            name = "hello"
+            greeting = true
+            line = "Good day to you."
+            choices = [ { text = "Goodbye." } ]
+        },
+    ]
+}

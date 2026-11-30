@@ -92,7 +92,9 @@ namespace app {
     const MAX_TRACE_PASSES: u32 = 16
 
     // A line's GPU pass times, in the trace's pass order; below 0: none.
-    struct GpuRow { ms: [16]f32 }
+    // A line's GPU pass times, and its frame thread's build (the view's stream step and build_frame)
+    // and draw_frame times (ms; -1: not measured).
+    struct GpuRow { ms: [16]f32, build: f32 = -1.0, draw: f32 = -1.0 }
 
     struct FrameTrace {
         on: bool,
@@ -125,7 +127,7 @@ namespace app {
         defer utf8::free{ b = &out }
         try @fmt(&out, "# frame raw_ms paced_ms ticks alpha cam_x cam_y cam_z yaw_deg pitch_deg step_mm turn_deg cpu_ms fixed_sx fixed_sy fixed_ex fixed_ey fixed_ez moving_sx moving_sy moving_x moving_y moving_z")
         for i in 0..ft.pass_count { try @fmt(&out, " gpu_{}_ms", ft.pass_names[i]) }
-        try @fmt(&out, "\n")
+        try @fmt(&out, " build_ms draw_ms\n")
         let body = utf8::view{ b = ft.text }.bytes
         let rows = list::items{ list = ft.gpu }
         let mut start: usize = 0
@@ -135,6 +137,9 @@ namespace app {
                 try @fmt(&out, "{}", body[start..i])
                 for k in 0..ft.pass_count {
                     let ms = if line < rows.len { rows[line].ms[k] } else { -1.0 }
+                    if ms < 0.0 { try @fmt(&out, " -") } else { try @fmt(&out, " {:.4}", ms) }
+                }
+                for ms in [if line < rows.len { rows[line].build } else { -1.0 }, if line < rows.len { rows[line].draw } else { -1.0 }] {
                     if ms < 0.0 { try @fmt(&out, " -") } else { try @fmt(&out, " {:.4}", ms) }
                 }
                 try @fmt(&out, "\n")
@@ -151,10 +156,16 @@ namespace app {
         return find_player_pos{ world }
     }
 
-    struct FrameTimes { frame: u32, raw: f64, paced: f64, ticks: u32, alpha: f32, work: f64 }
+    struct FrameTimes { frame: u32, raw: f64, paced: f64, ticks: u32, alpha: f32, work: f64, build: f64 }
+
+    // The newest line's draw_frame time (it is drawn after its line is written).
+    fn note_trace_draw { mut ft: FrameTrace, seconds: f64 } {
+        if ft.gpu.len == 0 { return }
+        ft.gpu.items[ft.gpu.len - 1].draw = @as(f32, seconds * 1000.0)
+    }
 
     fn write_trace_line { mut ft: FrameTrace, times: FrameTimes, shown: Shown, gpu: render::PassTimes } -> ! {
-        let mut row = GpuRow{ ms = [-1.0; 16] }
+        let mut row = GpuRow{ ms = [-1.0; 16], build = @as(f32, times.build * 1000.0), .. }
         for p in gpu.passes[..gpu.count] {
             let mut at: ?u32 = null
             for i in 0..ft.pass_count { if at == null and ft.pass_names[i] == p.name { at = i } }

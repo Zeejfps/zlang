@@ -1,0 +1,7 @@
+// The bench at the crossroads with the caravan resting there (11:31 to 11:45) in view.
+wait 11:33
+near caravan_wagon 14
+step 30
+levels mark
+step 600
+levels

@@ -1,8 +1,8 @@
 // The art team's review scene (engine/slice/assets_src/REVIEWS.md): every approved asset placed on
 // the valley floor in cell (-1, -1), south-west of the outpost, 70 to 110 m from the quest path and
 // behind every playthrough view (the start looks north-east, the outpost shots south-east, the mine
-// shot west into the hill). Not the real settlements: the gameplay stage that builds Redbrook and the
-// caravan places the assets for real and removes this file. `pos` = (cell x, cell y, local x, y, z).
+// shot west into the hill). Not the real settlements, and not in the game: tests/world/art.sh adds this
+// file to a copy of the content for its review shots. `pos` = (cell x, cell y, local x, y, z).
 //
 // Rows: the caravan at y 96..104 (wagon, mule, goods), Redbrook's buildings and yard at y 62..90,
 // the road kit and the watchtower east of them (x 104..118).

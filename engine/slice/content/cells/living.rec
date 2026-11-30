@@ -19,6 +19,57 @@ npc #3100 npc_villager {
     mesh = @mesh_villager
     collision = @col_walker
     focus = (0.0, 0.0, 1.4)
+    dialogue = @dlg_villager
+}
+
+// The named villagers: the villager's mesh and rig, each with a title and a dialogue of its own
+// (content/dialogue/people.rec).
+npc #3108 npc_rb_farmer {
+    title = "Farmer Tam"
+    mesh = @mesh_villager
+    collision = @col_walker
+    focus = (0.0, 0.0, 1.4)
+    dialogue = @dlg_rb_farmer
+}
+
+npc #3109 npc_rb_baker {
+    title = "Baker Nell"
+    mesh = @mesh_villager
+    collision = @col_walker
+    focus = (0.0, 0.0, 1.4)
+    dialogue = @dlg_rb_baker
+}
+
+npc #310a npc_rb_drawer {
+    title = "Water-drawer Ada"
+    mesh = @mesh_villager
+    collision = @col_walker
+    focus = (0.0, 0.0, 1.4)
+    dialogue = @dlg_rb_drawer
+}
+
+npc #310b npc_rb_elder {
+    title = "Elder Bram"
+    mesh = @mesh_villager
+    collision = @col_walker
+    focus = (0.0, 0.0, 1.4)
+    dialogue = @dlg_rb_elder
+}
+
+npc #310c npc_outpost_cook {
+    title = "Cook Hale"
+    mesh = @mesh_villager
+    collision = @col_walker
+    focus = (0.0, 0.0, 1.4)
+    dialogue = @dlg_outpost_cook
+}
+
+npc #310d npc_outpost_scout {
+    title = "Scout Wren"
+    mesh = @mesh_villager
+    collision = @col_walker
+    focus = (0.0, 0.0, 1.4)
+    dialogue = @dlg_outpost_scout
 }
 
 npc #3101 npc_trader {
@@ -206,14 +257,14 @@ placement #3144 cairn_road { def = @fixture_cairn pos = (1, 0, 50.0, 84.5, 0.0) 
 // ---- people
 
 // Redbrook's four, each placed where its previous entry (sleep) put it at 06:00.
-placement #3150 rb_farmer { def = @npc_villager pos = (5, 5, 95.5, 126.0, 0.0) on_ground = true schedule = @schedule_rb_farmer speed = 1.3 }
-placement #3151 rb_baker { def = @npc_villager pos = (5, 5, 120.5, 98.0, 0.0) on_ground = true schedule = @schedule_rb_baker speed = 1.2 }
-placement #3152 rb_drawer { def = @npc_villager pos = (5, 5, 118.5, 126.0, 0.0) on_ground = true schedule = @schedule_rb_drawer speed = 1.4 }
-placement #3153 rb_elder { def = @npc_villager pos = (5, 5, 97.5, 100.0, 0.0) on_ground = true schedule = @schedule_rb_elder speed = 0.9 }
+placement #3150 rb_farmer { def = @npc_rb_farmer pos = (5, 5, 95.5, 126.0, 0.0) on_ground = true schedule = @schedule_rb_farmer speed = 1.3 }
+placement #3151 rb_baker { def = @npc_rb_baker pos = (5, 5, 120.5, 98.0, 0.0) on_ground = true schedule = @schedule_rb_baker speed = 1.2 }
+placement #3152 rb_drawer { def = @npc_rb_drawer pos = (5, 5, 118.5, 126.0, 0.0) on_ground = true schedule = @schedule_rb_drawer speed = 1.4 }
+placement #3153 rb_elder { def = @npc_rb_elder pos = (5, 5, 97.5, 100.0, 0.0) on_ground = true schedule = @schedule_rb_elder speed = 0.9 }
 
 // The outpost's two.
-placement #3154 outpost_cook { def = @npc_villager pos = (0, 0, 50.27, 39.93, 0.0) on_ground = true schedule = @schedule_outpost_cook speed = 1.2 }
-placement #3155 outpost_scout { def = @npc_villager pos = (0, 0, 49.95, 37.136, 0.0) on_ground = true schedule = @schedule_outpost_scout speed = 1.4 }
+placement #3154 outpost_cook { def = @npc_outpost_cook pos = (0, 0, 50.27, 39.93, 0.0) on_ground = true schedule = @schedule_outpost_cook speed = 1.2 }
+placement #3155 outpost_scout { def = @npc_outpost_scout pos = (0, 0, 49.95, 37.136, 0.0) on_ground = true schedule = @schedule_outpost_scout speed = 1.4 }
 
 // The caravan: the trader leads; the mule 2 m behind it, the wagon (its tongue to the mule) 6.3 m.
 placement #3160 caravan_trader { def = @npc_trader pos = (0, 0, 60.0, 28.0, 0.0) on_ground = true schedule = @schedule_caravan speed = 1.4 }

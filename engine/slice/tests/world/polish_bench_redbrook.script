@@ -1,0 +1,8 @@
+// The bench in Redbrook's square at 09:00, its residents at work.
+wait 08:59
+teleport 5 5 106 86 ground
+look 95 -3
+step 30
+levels mark
+step 600
+levels

@@ -1,0 +1,35 @@
+// The road's places (world/roads.rec's landmarks): a Territory over each, so the HUD names it. Each
+// box is centred on its landmark's pad, a little wider than the pad and its blend; between them the
+// HUD says the worldspace's title (world.rec), the country. Redbrook's is cells/living.rec's
+// territory_redbrook. Format: valley.rec's.
+//
+// IDs: volumes #1910-#191f.
+
+volume #1910 territory_waystone {
+    pos = (1, 0, 102.0, 78.0, 5.0)
+    on_ground = true
+    half = (16.0, 16.0, 20.0)
+    territory = { title = "The Waystone" }
+}
+
+volume #1911 territory_crossroads {
+    pos = (3, 2, 36.0, 2.0, 5.0)
+    on_ground = true
+    half = (20.0, 20.0, 20.0)
+    territory = { title = "The Crossroads" }
+}
+
+volume #1912 territory_watchtower {
+    pos = (4, 3, 76.0, 108.0, 5.0)
+    on_ground = true
+    half = (18.0, 18.0, 20.0)
+    territory = { title = "The Old Watchtower" }
+}
+
+// Cut into the hill's flank: the box is taller, the ground climbs 10 m and more across it.
+volume #1913 territory_quarry {
+    pos = (4, -2, 91.0, 98.0, 5.0)
+    on_ground = true
+    half = (20.0, 20.0, 30.0)
+    territory = { title = "The Old Quarry" }
+}

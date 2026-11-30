@@ -10,7 +10,8 @@ scenario #8111 scenario_rb_house_b_door { pos = (5, 5, 120.5, 98.0, 0.0) facing 
 scenario #8112 scenario_rb_house_c_door { pos = (5, 5, 118.5, 126.0, 0.0) facing = 0.0 actions = ["lean"] }
 scenario #8113 scenario_rb_house_d_door { pos = (5, 5, 97.5, 100.0, 0.0) facing = 3.1416 actions = ["lean"] }
 scenario #8114 scenario_rb_well { pos = (5, 5, 116.0, 116.0, 0.0) facing = 0.0 actions = ["lean"] }
-scenario #8115 scenario_rb_stall { pos = (5, 5, 98.0, 118.0, 0.0) facing = 0.0 actions = ["sell"] }
+// Under the stall's canopy, 0.8 m behind its counter (col_market_stall: local x 0.2 to 0.8), facing the square.
+scenario #8115 scenario_rb_stall { pos = (5, 5, 99.4, 118.0, 0.0) facing = 0.0 actions = ["sell"] }
 scenario #8116 scenario_rb_barn { pos = (5, 5, 122.0, 92.0, 0.0) facing = -1.5708 actions = ["lean"] }
 scenario #8117 scenario_rb_fire_west { pos = (5, 5, 120.2, 108.0, 0.0) facing = 0.0 actions = ["warm_hands"] }
 scenario #8118 scenario_rb_fire_east { pos = (5, 5, 123.8, 108.0, 0.0) facing = 3.1416 actions = ["warm_hands"] }

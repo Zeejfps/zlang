@@ -21,6 +21,7 @@ npc #3001 npc_traveller {
     mesh = @mesh_villager
     collision = @col_walker
     focus = (0.0, 0.0, 1.4)
+    dialogue = @dlg_traveller
 }
 
 npc #3002 npc_local {
@@ -28,6 +29,7 @@ npc #3002 npc_local {
     mesh = @mesh_villager
     collision = @col_walker
     focus = (0.0, 0.0, 1.4)
+    dialogue = @dlg_local
 }
 
 // Redbrook's guard: the guard's rig (content/defs/rigs.rec).
@@ -36,6 +38,7 @@ npc #3003 npc_guard {
     mesh = @mesh_guard
     collision = @col_walker
     focus = (0.0, 0.0, 1.4)
+    dialogue = @dlg_rb_guard
 }
 
 // ---- routes (way points; the navigation stage makes these from its graphs)

@@ -3,11 +3,11 @@
 # (a mesh record in content/defs/art_meshes.rec; the skinned NPCs in content/rigs/npc_*.glb take the
 # rig check only, as nothing in the game draws them yet),
 #   1. the technical check passes: engine/trials/asset_check on its model, every rule (PASS line);
-#   2. a validated in-game shot is written: the review scene (content/cells/art_review.rec, cell
-#      (-1,-1) south-west of the outpost) shot at each asset under the validation layer (0 errors,
-#      0 warnings), and the asset is visible in it: the shot differs from the same camera with the
-#      review placements removed (a copy of the content without art_review.rec, its own cell
-#      manifests) on more than 1 % of its pixels (gameplay distance, 10 to 30 m: 0.1 %, a signpost is a thin stroke there; far, 100 m and more: 0.02 %). Why a copy, not a --state of tombstones: the
+#   2. a validated in-game shot is written: the review scene (tests/world/art_review.rec, cell
+#      (-1,-1) south-west of the outpost; not in the game's content, so the valley in play has no
+#      review props) added to a copy of the content with its own cell manifests, shot at each asset
+#      under the validation layer (0 errors, 0 warnings), and the asset is visible in it: the shot
+#      differs from the same camera in the game's own content on more than 1 % of its pixels (gameplay distance, 10 to 30 m: 0.1 %, a signpost is a thin stroke there; far, 100 m and more: 0.02 %). Why a copy, not a --state of tombstones: the
 #      streamed world draws static placements from the cell manifests, which a delta's tombstones
 #      don't reach (the shots stayed identical).
 # Controls, every run: asset_check on an approved model with a 10x size record must fail `scale`;
@@ -25,7 +25,7 @@ mkdir -p "$logs" "$shots"
 check="$logs/asset_check.exe"
 diff_exe="$logs/image_diff.exe"
 meshes=engine/slice/content/defs/art_meshes.rec
-review=engine/slice/content/cells/art_review.rec
+review=engine/slice/tests/world/art_review.rec
 failed=0
 pass() { echo "PASS $1 ($2)"; }
 fail() { echo "FAIL $1 ($2)"; failed=1; }
@@ -156,14 +156,14 @@ if ! SLICE_EXE="$exe" SLICE_LOGS="${SLICE_LOGS:-engine/slice/out/tests}" bash en
     fi
 fi
 run_game() { ENGINE_VALIDATE=1 VK_ADD_LAYER_PATH="$(cygpath -w /g/Dev/msys64/mingw64/bin)" "$exe" --headless "$@"; }
-run_game --script "$script" > "$logs/review.log" 2>&1
+# The on run's content: a copy of the game's with the review placements, and its own cell manifests.
+on_content="$logs/content_on"
+rm -rf "$on_content" "$logs/manifests_on" "$logs/content_off" "$logs/manifests_off"
+cp -r engine/slice/content "$on_content"
+cp "$review" "$on_content/cells/art_review.rec"
+kotor/tools/ctxc run engine/trials/manifest_tool -- --content "$on_content" --out "$logs/manifests_on" > "$logs/manifests_on.log" 2>&1     || fail "art manifests with the review scene" "$logs/manifests_on.log"
+run_game --script "$script" --content "$on_content" --manifests "$logs/manifests_on/manifests.rec" > "$logs/review.log" 2>&1
 on_exit=$?
-# The off run's content: a copy without the review placements, and its own cell manifests.
-off_content="$logs/content_off"
-rm -rf "$off_content" "$logs/manifests_off"
-cp -r engine/slice/content "$off_content"
-rm -f "$off_content/cells/art_review.rec"
-kotor/tools/ctxc run engine/trials/manifest_tool -- --content "$off_content" --out "$logs/manifests_off" > "$logs/manifests_off.log" 2>&1     || fail "art manifests without the review scene" "$logs/manifests_off.log"
 validated() { grep -o "validation: [0-9]* errors, [0-9]* warnings" "$1" | tail -1; }
 loadline=$(grep -m1 -oE "view: models: [0-9]+ of [0-9]+ loaded, [0-9]+ triangles.*materials \([0-9]+ missing\)" "$logs/review.log" | sed -E 's/ \(LODs of [^)]*\)//')
 if [ $on_exit = 0 ] && [ "$(validated "$logs/review.log")" = "validation: 0 errors, 0 warnings" ] && grep -q "(0 missing)" <<< "$loadline"; then
@@ -171,10 +171,10 @@ if [ $on_exit = 0 ] && [ "$(validated "$logs/review.log")" = "validation: 0 erro
 else
     fail "art review scene" "$logs/review.log: exit $on_exit, $(validated "$logs/review.log"), $loadline"
 fi
-run_game --script "$script_off" --content "$off_content" --manifests "$logs/manifests_off/manifests.rec" > "$logs/review_off.log" 2>&1
+run_game --script "$script_off" > "$logs/review_off.log" 2>&1
 off_exit=$?
 if [ $off_exit = 0 ] && [ "$(validated "$logs/review_off.log")" = "validation: 0 errors, 0 warnings" ]; then
-    pass "art review scene removed" "the same cameras, the content without its $(grep -c "^placement" "$review") review placements, 0 errors, 0 warnings"
+    pass "art review scene removed" "the same cameras, the game's content without the $(grep -c "^placement" "$review") review placements, 0 errors, 0 warnings"
 else
     fail "art review scene removed" "$logs/review_off.log: exit $off_exit, $(validated "$logs/review_off.log")"
 fi

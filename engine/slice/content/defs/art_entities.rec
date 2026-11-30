@@ -1,5 +1,5 @@
 // The art team's definitions (STYLE.md, REVIEWS.md): one per approved model, for the review scene
-// (content/cells/art_review.rec) and for the gameplay stages that place them for real. Closed
+// (tests/world/art_review.rec) and for the gameplay stages that place them for real. Closed
 // buildings have solid collision and no Interior volume (PLAN: every enclosed walkable space is an
 // Interior; nothing here is walkable inside). Format: entities.rec's.
 //

@@ -1,0 +1,213 @@
+// The tour a player makes, start to finish (tests/world/polish.sh): from the outpost at 06:00, a
+// coin, Mara's quest accepted; the pass and the road at a run; the caravan met at the waystone, an
+// apple bought from Oswin for the coin; on to Redbrook past the crossroads and the watchtower; its
+// square walked past its residents, the baker talked to; back by the road, the mine, the lantern,
+// back to Mara. `frames` segments time the walking (windowed; nothing headless); the shots are
+// `shot_now` (the game as it shows, unsettled), each between segments, 30 ticks before the next one
+// begins, so its read-back is in none.
+// Shots go to engine/slice/out/polish/tour/ (polish.sh moves them for its headless runs).
+
+// ---- the outpost: a coin, then Mara
+step 30
+expect quest lost_lantern 0
+expect location The Valley
+goto coin_1 1.0
+face coin_1
+step 1
+press e
+step 2
+expect has item_coin 1
+goto_pos 0 0 40.6 33.0 0.3
+step 20
+face mara
+step 1
+expect location Warden's Outpost
+press e
+expect talking
+step 30
+shot_now engine/slice/out/polish/tour/01_mara.png
+press 1
+expect quest lost_lantern 10
+expect not_talking
+
+// ---- the valley and the pass at a run
+step 30
+frames valley
+hold shift
+goto_pos 0 0 57.5 32 2 3000
+goto_pos 0 0 74 44 2 3000
+goto_pos 0 0 92 58 2 3000
+goto_pos 0 0 110 70 2 3000
+expect location The Valley
+goto_pos 1 0 0 78 2 3000
+goto_pos 1 0 22 82 2 3000
+expect location The Hill Country
+goto_pos 1 0 50 80 2 3000
+goto_pos 1 0 77 78 2 3000
+goto_pos 1 0 98 76 2 3000
+release shift
+frames end
+expect location The Waystone
+step 30
+look 180 0
+step 30
+shot_now engine/slice/out/polish/tour/02_waystone.png
+
+// ---- the caravan: wait for it at the waystone, meet Oswin, buy an apple
+time
+wait 08:10
+time
+goto caravan_trader 2.5 3000
+face caravan_trader
+step 1
+press e
+step 2
+expect talking
+step 30
+shot_now engine/slice/out/polish/tour/03_caravan.png
+press 1
+step 2
+expect has item_apple 1
+expect lacks item_coin
+press 1
+step 2
+expect not_talking
+
+// ---- the road to Redbrook at a run: the crossroads, the watchtower
+step 30
+frames road_out
+hold shift
+goto_pos 1 0 102 78 3 3000
+goto_pos 2 0 6 108 2 3000
+goto_pos 2 1 46 22 2 3000
+goto_pos 2 1 89 67 2 3000
+goto_pos 3 1 1 104 2 3000
+goto_pos 3 2 36 2 2 3000
+expect location The Crossroads
+goto_pos 3 2 81 62 2 3000
+goto_pos 3 2 126 122 2 3000
+goto_pos 4 3 40 54 2 3000
+goto_pos 4 3 76 108 2 3000
+expect location The Old Watchtower
+goto_pos 4 4 113 43 2 3000
+goto_pos 5 4 25 103 2 3000
+goto_pos 5 5 65 32 2 3000
+goto_pos 5 5 90 90 2 3000
+release shift
+frames end
+expect location Redbrook
+step 30
+look 45 0
+step 30
+shot_now engine/slice/out/polish/tour/04_redbrook.png
+
+// ---- Redbrook's square, walked past its residents; the baker at the stall
+time
+step 30
+frames square
+goto_pos 5 5 100 100 1 3000
+goto_pos 5 5 120 100 1 3000
+goto_pos 5 5 120 116 1 3000
+goto_pos 5 5 104 116 1 3000
+frames end
+goto rb_baker 2.5 3000
+face rb_baker
+step 1
+press e
+step 2
+expect talking
+step 30
+shot_now engine/slice/out/polish/tour/05_baker.png
+press 1
+step 2
+expect talking
+press 1
+step 2
+expect not_talking
+
+// ---- back by the road at a run
+step 30
+frames road_back
+hold shift
+goto_pos 5 5 65 32 2 3000
+goto_pos 5 4 25 103 2 3000
+goto_pos 4 4 113 43 2 3000
+goto_pos 4 3 76 108 2 3000
+goto_pos 4 3 40 54 2 3000
+goto_pos 3 2 126 122 2 3000
+goto_pos 3 2 81 62 2 3000
+goto_pos 3 2 36 2 2 3000
+goto_pos 2 1 89 67 2 3000
+goto_pos 2 1 46 22 2 3000
+goto_pos 2 0 6 108 2 3000
+goto_pos 1 0 102 78 3 3000
+goto_pos 1 0 50 80 2 3000
+goto_pos 1 0 0 78 2 3000
+goto_pos 0 0 110 70 2 3000
+expect location The Valley
+goto_pos 0 0 92 58 2 3000
+goto_pos 0 0 74 44 2 3000
+release shift
+frames end
+step 20
+look 200 0
+step 30
+shot_now engine/slice/out/polish/tour/06_valley.png
+
+// ---- the mine and the lantern
+step 30
+frames mine
+hold shift
+goto_pos 0 0 57.5 32 2 3000
+goto_pos 0 0 20 32 1.0
+goto_pos 0 0 3 33 1.0
+goto_pos -1 0 110 36 1.0
+goto_pos -1 0 86 42 1.0
+goto_pos -1 0 77 44 0.5
+release shift
+goto_pos -1 0 66 44 0.5
+expect location The Old Mine
+goto_pos -1 0 60 44 0.5
+expect awake sentinel
+goto_pos -1 0 47.2 46.2 0.3
+frames end
+step 90
+face lantern
+step 30
+shot_now engine/slice/out/polish/tour/07_lantern.png
+face lantern
+step 1
+press e
+expect quest lost_lantern 20
+expect has item_lantern 1
+
+// ---- back to Mara
+step 30
+frames return
+goto_pos -1 0 66 44 0.5
+goto_pos -1 0 78 44 0.5
+expect location The Valley
+hold shift
+goto_pos -1 0 86 42 1.0
+goto_pos -1 0 110 36 1.0
+goto_pos 0 0 3 33 1.0
+goto_pos 0 0 20 32 1.0
+release shift
+goto_pos 0 0 40.6 33.0 0.3
+frames end
+expect location Warden's Outpost
+step 20
+face mara
+step 1
+press e
+expect talking
+step 30
+shot_now engine/slice/out/polish/tour/08_mara_return.png
+press 1
+expect quest lost_lantern 30
+expect lacks item_lantern
+expect has item_coin 5
+press 1
+step 2
+expect not_talking
+time

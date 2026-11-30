@@ -1,0 +1,8 @@
+// The bench on the watchtower hill, looking south-west over the country toward the road.
+step 30
+teleport 4 3 80 104 ground
+look 225 -6
+step 30
+levels mark
+step 600
+levels

@@ -5,7 +5,7 @@
 // content stays out of.
 
 worldspace #1 valley {
-    title = "The Valley"
+    title = "The Hill Country"
     cells = [ (-1, -1), (0, -1), (-1, 0), (0, 0) ]
 }
 

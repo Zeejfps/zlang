@@ -1,0 +1,7 @@
+// The bench at the outpost (polish.sh's bench; tests/world/polish.sh --bench): the start's view of
+// the outpost, 10 s of ticks timed (`levels`), then --bench draws the end state.
+step 30
+look 30 -4
+levels mark
+step 600
+levels
