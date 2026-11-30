@@ -1,0 +1,13 @@
+// Only a literal fills an `intlit` field, with one `-` at most (§18, Comptime fns, rule 2).
+namespace big {
+    struct Big { digits: []u8 }
+    #comptime
+    fn from_literal { n: intlit } -> Big { return Big{ digits = n.digits } }
+}
+const N: u64 = 5
+fn main {} {
+    _ = big::from_literal{ N }  //~ error at 28: `n` is an intlit, which only an integer or character literal fills, written in the call with one `-` at most: `N` is not one
+    _ = big::from_literal{ 2 + 3 }  //~ error at 30: `n` is an intlit, which only an integer or character literal fills, written in the call with one `-` at most: `2 + 3` is not one
+    _ = big::from_literal{ - -5 }  //~ error at 28: `n` is an intlit, which only an integer or character literal fills, written in the call with one `-` at most: `- -5` is not one
+    _ = big::from_literal{ 2.5 }  //~ error at 28: `n` is an intlit, which only an integer or character literal fills, written in the call with one `-` at most: `2.5` is not one
+}

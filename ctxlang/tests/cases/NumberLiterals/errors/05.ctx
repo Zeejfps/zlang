@@ -1,0 +1,4 @@
+// The names are the compiler's types, which no declaration takes (§10, Name lookup, rule 8).
+namespace intlit {}  //~ error at 11: namespace intlit: intlit is the compiler's type, so a declaration can't take its name; rename it
+struct floatlit {}  //~ error at 8: struct floatlit: floatlit is the compiler's type, so a declaration can't take its name; rename it
+fn main {} {}

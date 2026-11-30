@@ -71,6 +71,7 @@ program asks for one (spec §19).
 | `[N]T` | `struct { T a[N]; }` | Wrapped so arrays copy, assign and return as values. |
 | `[]T`, `s[i]`, `s[lo..hi]` | `struct { T *m_ptr; uint64_t m_len; }`; `ctx_idx`, `ctx_range` | Bounds checks panic. The runtime's C functions see it as `ctx_slice`. |
 | `strlit` | its bytes' `[]u8` | A literal's view points to a C string literal, whose NUL is the hidden zero. |
+| `intlit`, `floatlit` | a struct of their fields | Only a `#comptime` fn's field, so only the interpreter sees one. |
 | struct | C struct, same field order | Checked with `_Static_assert` on `sizeof` and `offsetof`. |
 | union, `?T` | `struct { uint32_t tag; union { … } p; }` | Tag at 0, payload at `align_up(4, payload align)`. `null` is tag 0. |
 | `?*T`, `?*mut T` | `T*` | `null` is 0. IR type `nptr`. |
@@ -743,9 +744,11 @@ The language's side is spec §18, Comptime fns, and §11, Literals. This is how 
 - **Computing** (`comptime_value`) waits for a program without errors, as consts that are run
   do (`evaluate`, after the consts), or for the first lowering or folding that needs the value,
   and keeps it in `ct_values`. `comptime::call` runs, for a fn that isn't generic and whose
-  every field is a `strlit` given a literal, the fn's own program (`lower::alone`, kept in
-  `ct_progs`) on the literals' bytes, with the value cached by fn and bytes (`ct_cache`), since
-  ctxc's own source makes a thousand such calls; for any other call, the call as a program of
+  every field is a `strlit`, an `intlit` or a `floatlit` given a literal, the fn's own program
+  (`lower::alone`, kept in `ct_progs`) on the literals (`on_literals`: a string's bytes, or a
+  number's exact digits, sign and power of ten from `check::number_literal`), with the value
+  cached by fn and literals (`ct_cache`), since ctxc's own source makes a thousand such calls;
+  for any other call, the call as a program of
   its own (`lower::alone_call`: a main that makes the call, `computing`, where every other
   `#comptime` call is the value it was computed to). The result is read back by the fn's
   result's type; a `!T`'s error is a compile error at the call (`unwrapped`). A call whose type
@@ -754,7 +757,8 @@ The language's side is spec §18, Comptime fns, and §11, Literals. This is how 
   literal's static view take it as known (`fold_node`, `is_known`); its derived set is empty.
 - **Literals** (`str_lit`) are a `strlit`, a `[N]u8`, a `cstr` (checked for a NUL; lowered as
   `Val::cstr`) or a `[]u8`. Where another type is expected, `named_literal` finds the
-  `#comptime` fns of one `strlit` field that give it, for the error's message and fixes alone,
+  `#comptime` fns of one `strlit` field that give it (or of an `intlit` or `floatlit` field, for
+  a number literal where a struct or union is expected), for the error's message and fixes alone,
   and names each as the file can (`call_name`: the shortest end of its path that names it there,
   or for std's, its namespace with the file's `use` added by `std_use_edit`); a multi-line
   literal goes on lines of its own (`wrap_literal`).

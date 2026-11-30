@@ -110,7 +110,8 @@ fn main { mut io: Io, mut mem: Mem } -> !i32 {        // capabilities come in th
 
 `i8..i64 u8..u64 usize f32 f64 bool`, `*T`/`*mut T` (never null), `?T` (optional; `?*T` is a
 nullable pointer), `[N]T` arrays (values, bounds-checked), `[]T`/`[]mut T` slices (`s.len`,
-`s.ptr`, `s[a..b]`), `!T` (value or error), `strlit`, `fn{C} -> R`, `&fn{C} -> R` (bound
+`s.ptr`, `s[a..b]`), `!T` (value or error), `strlit`, `intlit` and `floatlit` (below),
+`fn{C} -> R`, `&fn{C} -> R` (bound
 function: can't be stored in a struct or returned), `extern fn{C} -> R` (C function pointer),
 `enum E: u8 { ... }` (always with its integer type), `type Meters = distinct f64` (§12, Distinct
 types). Through a pointer, `p.x` is the field and `p.*` the value: no `->`, no `*p`.
@@ -390,8 +391,12 @@ error whose fix is that call, which `ctxc check --fix` writes, `use` and all. A 
 any UTF-8 text, `"café"` (a character literal stays one ASCII byte); a character that can't be
 seen or looks like a space (a bidi control, a zero-width space, U+00A0) is an error in a literal
 or a comment, and `\u{202E}` writes one; `\u{20AC}` is `€`, `\xNN` any byte (§11, Literals,
-rules 8, 10 and 11). A multi-line literal (GLSL) is lines that each start with `\\`, raw,
-joined with `\n` (§11, Literals, rule 9):
+rules 8, 10 and 11). A number literal is exact, whatever its size, where a `#comptime` fn's
+field is an `intlit` (`n.digits`, decimal, and `n.negative`; `0xFF` is `"255"`) or a `floatlit`
+(`x.digits` × 10^`x.exponent`, and `x.negative`; `19.99` is `"1999"`, -2), with one `-` at most
+and nothing but a literal: `u256::from_literal{ 115792089237316195423570985008687907853269984665640564039457584007913129639935 }`.
+They are the only places those two types go (§11, Literals, rules 1 and 2; §12). A multi-line
+literal (GLSL) is lines that each start with `\\`, raw, joined with `\n` (§11, Literals, rule 9):
 
 <!-- context:
 fn main {} {}
@@ -429,7 +434,7 @@ namespace units {
 }
 ```
 
-The compiler's types (`u8` ... `cstr`, `strlit`, `error`) are reserved: no namespace, struct or
+The compiler's types (`u8` ... `cstr`, `strlit`, `intlit`, `floatlit`, `error`) are reserved: no namespace, struct or
 other path declaration takes their names, and no struct takes an attribute's (`struct test` is
 an error; `namespace test` isn't). A fn, const or local still may (§10, Name lookup, rules 8
 and 9).

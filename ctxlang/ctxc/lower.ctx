@@ -781,7 +781,8 @@ namespace lower {
                 add_ir_field{ xs = &fs, f = ir::Field{ name = "len", ty = n, offset = 8 } }
                 return ir::Type::record{ name, size = 16, align = 8, fields = list::items{ list = fs }, untagged = false }
             }
-            record => {
+            // An intlit or a floatlit is the struct of its fields (§12).
+            record | intlit | floatlit => {
                 let offs = check::struct_offsets{ c = l.c, t }
                 if offs == null { @panic("lower: a struct without a layout") }
                 let name = type_name{ l, t }
@@ -2340,6 +2341,7 @@ namespace lower {
 
     fn node { mut l: Lower, e: syntax::Expr } -> ir::Expr {
         let t = T{ &l, t = check::type_of_expr{ c = l.c.*, e } }
+        if (t == types::INTLIT or t == types::FLOATLIT) and e.k is int | float { return number_lit{ &l, e, t } }
         match e.k {
             int{ negative, value } => {
                 let v = if value == null { 0 } else { value }
@@ -2587,6 +2589,26 @@ namespace lower {
         let pe = tid{ &l, t = types::ptr{ s = &l.c.ty, elem = slice_elem{ l, t }, mutable = false } }
         let a = mk{ ty = pa, k = ir::ExprKind::addr{ place = box{ l, e = place } } }
         return mk{ ty = pe, k = ir::ExprKind::cast{ e = box{ l, e = a } } }
+    }
+
+    // A number literal as an intlit or a floatlit, t (spec §12): the struct of its exact value,
+    // whose digits are a view of static bytes, as a string literal's are.
+    fn number_lit { mut l: Lower, e: syntax::Expr, t: Id } -> ir::Expr {
+        let v = check::number_literal{ c = l.c.*, e, t } ifnull { @panic("lower: a number literal an intlit or a floatlit can't be") }
+        let mut items = list::new(ir::Arg){ realloc = arena::alloc, heap = l.heap }
+        let digits = mk{ ty = tid{ &l, t = u8_slice{ &l } }, k = ir::ExprKind::sbytes{ bytes = v.digits } }
+        add_arg{ xs = &items, a = ir::Arg{ index = 0, value = digits } }
+        let mut next: u32 = 1
+        if t == types::FLOATLIT {
+            let x = v.exponent
+            let magnitude = if x < 0 { @as(u64, -@as(i64, x)) } else { @as(u64, x) }
+            let exponent = mk{ ty = tid{ &l, t = types::I32 }, k = ir::ExprKind::int{ negative = x < 0, value = magnitude } }
+            add_arg{ xs = &items, a = ir::Arg{ index = 1, value = exponent } }
+            next = 2
+        }
+        let negative = mk{ ty = tid{ &l, t = types::BOOL }, k = ir::ExprKind::boolean{ value = v.negative } }
+        add_arg{ xs = &items, a = ir::Arg{ index = next, value = negative } }
+        return mk{ ty = tid{ &l, t }, k = ir::ExprKind::record{ items = list::items{ list = items } } }
     }
 
     // A string literal: a [N]u8 array, a view of static bytes as a []u8 or a strlit, or a cstr

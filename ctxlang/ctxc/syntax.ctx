@@ -169,8 +169,12 @@ namespace syntax {
 
     union ExprKind {
         error,
-        int{ negative: bool, value: ?u64 },             // a char too; null if above u64
-        float{ negative: bool, value: f64 },            // negative only after folding `-`
+        // A number literal, with its token's text, which an `intlit` or `floatlit` takes
+        // whatever its size (lexer::int_digits). An int is a char too; value is null if the
+        // literal doesn't fit a u64, and a float's an infinity if it doesn't fit an f64: where
+        // a number is expected, the checker reports it. negative only after folding `-`.
+        int{ negative: bool, value: ?u64, text: []u8 },
+        float{ negative: bool, value: f64, text: []u8 },
         str{ bytes: []u8 },
         boolean{ value: bool },
         nil,

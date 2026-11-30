@@ -3,7 +3,8 @@
 //   let lexed = lexer::lex{ text, file = 0, &heap, &diags }
 //
 // Tokens carry byte-offset spans and no values: the parser reads a literal's value from its text
-// with int_value, float_value, char_value and str_value. Comments don't become tokens. Their
+// with int_value, float_value, char_value and str_value, and keeps a number's text, whose exact
+// value an `intlit` or `floatlit` takes (int_digits, float_digits). Comments don't become tokens. Their
 // spans go in a side list, for hover docs and folding ranges later.
 //
 // A problem becomes an error token and a diagnostic, and lexing goes on. An unterminated literal
@@ -795,6 +796,98 @@ namespace lexer {
             i = i + 1
         }
         return ascii::f64_parse{ text = utf8::view{ b }.bytes }
+    }
+
+    // A number literal's exact value, as an `intlit` or a `floatlit` gives it (spec §12): the
+    // magnitude's decimal digits, `digits` × 10^`exponent`. The digits have no leading zeros
+    // but one for zero; a float's trailing ones stay, as written. An exponent past what an i64
+    // holds saturates, which the checker reports as too large for an i32.
+    struct Digits { digits: []u8, exponent: i64 }
+
+    // An int or char token's value as decimal digits, however large: `0xFF_00` is "65280".
+    fn int_digits { mut heap: arena::Arena, text: []u8 } -> []u8 {
+        let mut base: u32 = 10
+        let mut i: usize = 0
+        if text[0] == '\'' {
+            let v = char_value{ text }
+            let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+            try! utf8::push_fmt{ &b, text = @fmt("{}", v) }
+            return utf8::view{ b }.bytes
+        }
+        if text.len > 2 and text[0] == '0' and (text[1] == 'x' or text[1] == 'X') {
+            base = 16
+            i = 2
+        } else if text.len > 2 and text[0] == '0' and (text[1] == 'b' or text[1] == 'B') {
+            base = 2
+            i = 2
+        }
+        // The value so far, a decimal digit a byte, least significant first.
+        let mut dec = list::new(u8){ realloc = arena::alloc, &heap }
+        while i < text.len {
+            let c = text[i]
+            i = i + 1
+            if c == '_' { continue }
+            let mut carry: u32 = if is_digit{ c } { c - '0' } else if c >= 'a' { c - 'a' + 10 } else { c - 'A' + 10 }
+            let ds = list::items{ list = dec }
+            for d at k in ds {
+                let v = @as(u32, d) * base + carry
+                ds[k] = @trunc(u8, v % 10)
+                carry = v / 10
+            }
+            while carry > 0 {
+                try! list::push{ list = &dec, item = @trunc(u8, carry % 10) }
+                carry = carry / 10
+            }
+        }
+        let ds = list::items{ list = dec }
+        let mut n = ds.len
+        while n > 0 and ds[n - 1] == 0 { n = n - 1 }
+        if n == 0 { return "0" }
+        let mut out = list::new(u8){ realloc = arena::alloc, &heap }
+        for k in 0..n { try! list::push{ list = &out, item = '0' + ds[n - 1 - k] } }
+        return list::items{ list = out }
+    }
+
+    // A float token's exact value, or an int or char token's, whose exponent is 0: `19.99` is
+    // "1999" × 10^-2, `2e3` "2" × 10^3 and `1.50` "150" × 10^-2.
+    fn float_digits { mut heap: arena::Arena, text: []u8 } -> Digits {
+        let hex = text.len > 1 and (text[1] == 'x' or text[1] == 'X')
+        let mut float = false
+        for c in text { if c == '.' or (not hex and (c == 'e' or c == 'E')) { float = true } }
+        if not float or text[0] == '\'' { return Digits{ digits = int_digits{ &heap, text }, exponent = 0 } }
+        let mut ds = list::new(u8){ realloc = arena::alloc, &heap }
+        let mut places: i64 = 0
+        let mut point = false
+        let mut i: usize = 0
+        while i < text.len and text[i] != 'e' and text[i] != 'E' {
+            let c = text[i]
+            i = i + 1
+            if c == '_' { continue }
+            if c == '.' {
+                point = true
+                continue
+            }
+            if point { places = places + 1 }
+            // A leading zero goes: a zero is "0" (below).
+            if ds.len == 0 and c == '0' { continue }
+            try! list::push{ list = &ds, item = c }
+        }
+        let mut exp: i64 = 0
+        if i < text.len {
+            i = i + 1
+            let mut neg = false
+            if text[i] == '+' or text[i] == '-' {
+                neg = text[i] == '-'
+                i = i + 1
+            }
+            while i < text.len {
+                if exp < 1000000000000 { exp = exp * 10 + @as(i64, text[i] - '0') }
+                i = i + 1
+            }
+            if neg { exp = -exp }
+        }
+        let digits: []u8 = if ds.len == 0 { "0" } else { list::items{ list = ds } }
+        return Digits{ digits, exponent = exp - places }
     }
 
     fn char_value { text: []u8 } -> u8 {

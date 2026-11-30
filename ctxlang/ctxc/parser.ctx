@@ -1111,7 +1111,7 @@ namespace parser {
         try! utf8::push_fmt{ &b, text = @fmt("{}= {} {} 1", before, raw{ p, span = place.span }, opt.bytes) }
         fix_span{ &p, span, text = utf8::view{ b }.bytes, safe = true, msg = utf8::from_literal{ "write the assignment" } }
         slipf{ &p, span, msg = @fmt("there is no `{}{}` in ctxlang: write `x = x {} 1`", opt.bytes, opt.bytes, opt.bytes) }
-        let value = made_expr{ &p, span, k = syntax::ExprKind::int{ negative = false, value = 1 } }
+        let value = made_expr{ &p, span, k = syntax::ExprKind::int{ negative = false, value = 1, text = "1" } }
         return syntax::StmtKind::assign{ place, value }
     }
 
@@ -2061,11 +2061,11 @@ namespace parser {
             // A literal takes the sign, unless it has one already.
             let mut folded = true
             match inner.k {
-                int{ negative, value } => {
-                    if negative { folded = false } else { inner.k = syntax::ExprKind::int{ negative = true, value } }
+                int{ negative, value, text } => {
+                    if negative { folded = false } else { inner.k = syntax::ExprKind::int{ negative = true, value, text } }
                 }
-                float{ negative, value } => {
-                    if negative { folded = false } else { inner.k = syntax::ExprKind::float{ negative = true, value } }
+                float{ negative, value, text } => {
+                    if negative { folded = false } else { inner.k = syntax::ExprKind::float{ negative = true, value, text } }
                 }
                 else => { folded = false }
             }
@@ -2466,10 +2466,10 @@ namespace parser {
         let mut e = syntax::ExprKind::error
         if k == tok::Kind::int or k == tok::Kind::char {
             skip{ &p }
-            e = syntax::ExprKind::int{ negative = false, value = lexer::int_value{ text = text_of{ p, t } } }
+            e = syntax::ExprKind::int{ negative = false, value = lexer::int_value{ text = text_of{ p, t } }, text = text_of{ p, t } }
         } else if k == tok::Kind::float {
             skip{ &p }
-            e = syntax::ExprKind::float{ negative = false, value = lexer::float_value{ heap = p.heap, text = text_of{ p, t } } }
+            e = syntax::ExprKind::float{ negative = false, value = lexer::float_value{ heap = p.heap, text = text_of{ p, t } }, text = text_of{ p, t } }
         } else if k == tok::Kind::str {
             skip{ &p }
             e = syntax::ExprKind::str{ bytes = lexer::str_value{ heap = p.heap, text = text_of{ p, t } } }

@@ -23,9 +23,9 @@
   For the same reason an attribute can't hold a `#comptime` call.
 - No extern fn runs while compiling but the C library's math functions (eval.ctx, `libm`). Float
   formatting and parsing are ctxc's own runtime's, so ctxc could call its copies too.
-- `intlit` (a number literal, as its digits, for a big-integer type) and `arraylit` (an array
-  literal's elements, for a list) follow `strlit` when something needs them, each a field type of
-  a `#comptime` fn with nothing else new; neither is designed.
+- `arraylit` (an array literal's elements, for a list) follows `strlit`, `intlit` and `floatlit`
+  when something needs it, a field type of a `#comptime` fn with nothing else new; it isn't
+  designed.
 - Each `#comptime` call runs in a fresh interpreter, but for the calls of literals that repeat
-  one already made (comptime.ctx, `on_strings`): ctxc's own source makes about a thousand calls
+  one already made (comptime.ctx, `on_literals`): ctxc's own source makes about a thousand calls
   of `utf8::from_literal`. A machine kept per fn, between runs, would save most of what is left.

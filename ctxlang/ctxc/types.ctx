@@ -2,8 +2,8 @@
 // layout, fields of a declared type) needs its declarations and lives in check.ctx.
 //
 // Types are interned in a Store: each distinct type has one Id, so two types are equal exactly
-// when their ids are. Ids for the error type, `no value`, `null`, the primitives and `strlit` are
-// fixed (the consts below); every other id comes from `intern`.
+// when their ids are. Ids for the error type, `no value`, `null`, the primitives, `strlit`,
+// `cstr`, `intlit` and `floatlit` are fixed (the consts below); every other id comes from `intern`.
 //
 // The error type stands for a type that couldn't be resolved. It is equal to itself only, but
 // the checker accepts it wherever a type is expected and reports nothing more about it, so one
@@ -32,6 +32,8 @@ namespace types {
     const BOOL: Id = 14
     const STRLIT: Id = 15
     const CSTR: Id = 16
+    const INTLIT: Id = 17
+    const FLOATLIT: Id = 18
 
     // A context field of a function type, in declaration order.
     struct Field { name: []u8, mutable: bool, ty: Id }
@@ -79,6 +81,12 @@ namespace types {
         // A string literal's type (§11): its bytes, `.bytes`, with the hidden zero after them.
         // Only a literal makes one. It is a []u8 in the IR.
         strlit,
+        // A number literal's types (§12), each only a `#comptime` fn's field's: its value,
+        // exact, as decimal digits. An intlit is `digits` and `negative`, a floatlit `digits`,
+        // `exponent` and `negative` (check::struct_fields). Only a literal makes one. Each is a
+        // struct of those fields in the IR.
+        intlit,
+        floatlit,
         // `type Name(G) = distinct T` (§12): a type of its own with base's representation. base
         // follows from decl and args; it is here so that what needs it doesn't need the checker.
         // Lowering sees base instead (Store.erased).
@@ -122,6 +130,8 @@ namespace types {
         }
         _ = intern{ &s, t = Type::strlit }
         _ = intern{ &s, t = Type::ptr{ elem = U8, mutable = false, c_string = true } }
+        _ = intern{ &s, t = Type::intlit }
+        _ = intern{ &s, t = Type::floatlit }
         return s
     }
 

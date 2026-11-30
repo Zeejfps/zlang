@@ -132,6 +132,8 @@ namespace check {
         anyerr,                         // `error`: the type of any error (§8, Errors)
         strlit,                         // a string literal's type (§11, Literals)
         cstr,                           // C's `const char *` (§18)
+        intlit,                         // a number literal's types (§12), for `#comptime` fns
+        floatlit,
         attr{ a: Attribute },           // an attribute the compiler declares
     }
 
@@ -161,6 +163,8 @@ namespace check {
         anyerr,
         strlit,
         cstr,
+        intlit,
+        floatlit,
         attr{ a: Attribute },
     }
 
@@ -340,6 +344,9 @@ namespace check {
         ct_cache:  map::Map([]u8, Val, Heap),         // a call's value, by its fn and its literals' bytes
         ct_progs:  map::Map(u32, ir::Program, Heap),  // a fn as a program of its own, for the calls of literals
         ct_lowering: list::List(u32, Heap),           // the fns being lowered so, for cycles
+        // The type of the `#comptime` fn's field being resolved, the one place an `intlit` or a
+        // `floatlit` may be written (§12); null elsewhere (lit_type).
+        lit_at:    ?source::Span = null,
         // A bare item (syntax::Item.bare), or a pun naming no field, that is the argument of a
         // `#comptime` fn of one field: the field's name, by the item value's key (item_name).
         bare_args: map::Map(u64, []u8, Heap),
@@ -822,6 +829,8 @@ namespace check {
         put_name{ &c, ns = UNIVERSE, values = false, name = "error", e = Entry::anyerr }
         put_name{ &c, ns = UNIVERSE, values = false, name = "strlit", e = Entry::strlit }
         put_name{ &c, ns = UNIVERSE, values = false, name = "cstr", e = Entry::cstr }
+        put_name{ &c, ns = UNIVERSE, values = false, name = "intlit", e = Entry::intlit }
+        put_name{ &c, ns = UNIVERSE, values = false, name = "floatlit", e = Entry::floatlit }
 
         put_name{ &c, ns = UNIVERSE, values = false, name = "comptime", e = Entry::attr{ a = Attribute::comptime } }
         put_name{ &c, ns = UNIVERSE, values = false, name = "start", e = Entry::attr{ a = Attribute::start } }
@@ -1129,7 +1138,7 @@ namespace check {
                 if not attrs { return false }
                 errorf{ &c, at = name.span, msg = @fmt("{} {}: {} is the compiler's attribute, so a struct can't take its name; rename it", kind, n.bytes, n.bytes) }
             }
-            prim | anyerr | strlit | cstr => {
+            prim | anyerr | strlit | cstr | intlit | floatlit => {
                 errorf{ &c, at = name.span, msg = @fmt("{} {}: {} is the compiler's type, so a declaration can't take its name; rename it", kind, n.bytes, n.bytes) }
             }
             else => { return false }
@@ -1895,7 +1904,7 @@ namespace check {
         let x = get_decl{ c, d }
         let sc = own_scope{ &c, d }
         if x.syn.k is func{ params, ret, from, external } {
-            let fields = context{ &c, params, sc }
+            let fields = context{ &c, params, sc, lit = marked_comptime{ c, x } }
             let mut r = types::VOID
             if ret != null { r = ret_type{ &c, te = ret, sc, owner = d } }
             let own = keeps_of{ &c, params, from, fields, decl = not external }
@@ -1968,6 +1977,26 @@ namespace check {
         return n
     }
 
+    // Whether declaration x is written with `#comptime`, before the attributes are applied.
+    fn marked_comptime { c: Checker, x: Decl } -> bool {
+        for a in x.syn.attrs {
+            if let w = compiler_attr{ c, a, ns = x.ns } { if w == Attribute::comptime { return true } }
+        }
+        return false
+    }
+
+    // An `intlit` or a `floatlit`, t, written at `at`: a `#comptime` fn's field's type, and
+    // nothing else's, not even a part of one (§12). Each exists only while compiling, so what
+    // could hold one when the program runs is an error.
+    fn lit_type { mut c: Checker, t: Id, at: source::Span } -> Id {
+        if let x = c.lit_at {
+            if x.file == at.file and x.start == at.start and x.end == at.end { return t }
+        }
+        let name = if t == types::INTLIT { "intlit" } else { "floatlit" }
+        errorf{ &c, at, msg = @fmt("{} is only the type of a `#comptime` fn's field, which a number literal fills while compiling: nothing holds one when the program runs", name) }
+        return types::ERROR
+    }
+
     // Whether t is a struct written with `#loan_holder`, before the attributes are applied.
     fn marked_holder { c: Checker, t: Id } -> bool {
         let record{ decl } = types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } else { return false }
@@ -2028,7 +2057,8 @@ namespace check {
     }
 
     // The fields of a context, `{ mut name: T, ... }`, of a function or a function type.
-    fn context { mut c: Checker, params: []syntax::Param, sc: Scope } -> []types::Field {
+    // lit: the fields are a `#comptime` fn's, which alone may be an `intlit` or a `floatlit`.
+    fn context { mut c: Checker, params: []syntax::Param, sc: Scope, lit: bool } -> []types::Field {
         let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
         let mut i: usize = 0
         while i < params.len {
@@ -2041,7 +2071,9 @@ namespace check {
                 }
                 k = k + 1
             }
+            if lit { c.lit_at = f.ty.span }
             let t = rtype{ &c, te = f.ty, sc, allow_bound = not f.mutable }
+            c.lit_at = null
             add_field{ xs = &out, f = types::Field{ name = f.name.text, mutable = f.mutable, ty = t } }
             i = i + 1
         }
@@ -4077,7 +4109,7 @@ namespace check {
                 return types::array{ s = &c.ty, n = @as(u64, len), elem = t }
             }
             func{ bound, params, ret, from, external, thread } => {
-                let fields = context{ &c, params, sc }
+                let fields = context{ &c, params, sc, lit = false }
                 let mut r = types::VOID
                 if ret != null { r = ret_type{ &c, te = ret.*, sc, owner = NONE } }
                 let keeps = keeps_of{ &c, params, from, fields, decl = false }
@@ -4364,6 +4396,14 @@ namespace check {
             strlit => {
                 if given > 0 { no_targs{ &c, what = "strlit", at } }
                 return types::STRLIT
+            }
+            intlit => {
+                if given > 0 { no_targs{ &c, what = "intlit", at } }
+                return lit_type{ &c, t = types::INTLIT, at }
+            }
+            floatlit => {
+                if given > 0 { no_targs{ &c, what = "floatlit", at } }
+                return lit_type{ &c, t = types::FLOATLIT, at }
             }
             cstr => {
                 if given > 0 { no_targs{ &c, what = "cstr", at } }
@@ -4783,7 +4823,7 @@ namespace check {
         // to a path.
         if ok and paths != null {
             let r = map::get{ m = get_space{ c, ns = UNIVERSE }.paths, key = given.text }
-            if r is prim | anyerr | strlit | cstr {
+            if r is prim | anyerr | strlit | cstr | intlit | floatlit {
                 errorf{ &c, at = given.span, msg = @fmt("`use {}` gives the name {}, the compiler's type, which nothing can take: give it another, with `as`", path, given.text) }
                 paths = null
             }
@@ -5267,7 +5307,7 @@ namespace check {
                     api_mismatch{ &c, a, d, restated, what = utf8::from_literal{ "its generic parameters that are error sets differ" } }
                     return
                 }
-                let fields = context{ &c, params, sc }
+                let fields = context{ &c, params, sc, lit = marked_comptime{ c, x } }
                 if let what = fields_differ{ &c, there = fields, here = y.fields, what = "context field" } {
                     api_mismatch{ &c, a, d, restated, what }
                     return
@@ -5966,6 +6006,8 @@ namespace check {
             anyerr => { record_ref{ &c, n, r = Ref::anyerr } }
             strlit => { record_ref{ &c, n, r = Ref::strlit } }
             cstr => { record_ref{ &c, n, r = Ref::cstr } }
+            intlit => { record_ref{ &c, n, r = Ref::intlit } }
+            floatlit => { record_ref{ &c, n, r = Ref::floatlit } }
             attr{ a } => { record_ref{ &c, n, r = Ref::attr{ a } } }
         }
     }
@@ -6081,6 +6123,8 @@ namespace check {
             void => { return utf8::push{ &b, s = utf8::from_literal{ "no value" } } }
             nil => { return utf8::push{ &b, s = utf8::from_literal{ "null" } } }
             strlit => { return utf8::push{ &b, s = utf8::from_literal{ "strlit" } } }
+            intlit => { return utf8::push{ &b, s = utf8::from_literal{ "intlit" } } }
+            floatlit => { return utf8::push{ &b, s = utf8::from_literal{ "floatlit" } } }
             prim{ p } => { return utf8::push{ &b, s = str{ s = types::PRIM_NAMES[@as(usize, p)] } } }
             cap{ decl } => { return utf8::push{ &b, s = str{ s = get_decl{ c, d = decl }.name.text } } }
             ptr{ elem, mutable, c_string } => {
@@ -11316,7 +11360,7 @@ namespace check {
         if t == types::NO_TYPE { return false }
         let x = types::prune{ s = c.ty, t }
         match types::get{ s = c.ty, id = x } {
-            ptr | slice | strlit | param => { return true }
+            ptr | slice | strlit | intlit | floatlit | param => { return true }
             func{ bound } => { return bound }
             opt{ elem } => { return holds_ptr{ &c, t = elem, seen, unknown } }
             array{ elem } => { return holds_ptr{ &c, t = elem, seen, unknown } }
@@ -14604,11 +14648,18 @@ namespace check {
     fn expr_kind { mut c: Checker, e: syntax::Expr, exp: Id } -> Id {
         match e.k {
             error => { return types::ERROR }
+            // A number literal is an intlit or a floatlit where one is expected, and never
+            // fitted to a type: its size is the `#comptime` fn's to judge (§11, Literals).
             int => {
+                let w = lit_wanted{ c, exp }
+                if w == types::INTLIT or w == types::FLOATLIT { return number_type{ &c, e, t = w } }
+                if named_literal{ &c, e, t = maker_wanted{ c, exp }, spelled = null } { return types::prune{ s = c.ty, t = exp } }
                 add_lit{ &c, e }
                 return types::fresh{ s = &c.ty, kind = types::VarKind::int }
             }
             float => {
+                if lit_wanted{ c, exp } == types::FLOATLIT { return number_type{ &c, e, t = types::FLOATLIT } }
+                if named_literal{ &c, e, t = maker_wanted{ c, exp }, spelled = null } { return types::prune{ s = c.ty, t = exp } }
                 add_lit{ &c, e }
                 return types::fresh{ s = &c.ty, kind = types::VarKind::float }
             }
@@ -14999,6 +15050,81 @@ namespace check {
         try! list::push{ list = &c.lits, item = e }
     }
 
+    // The expected type exp if it is an intlit or a floatlit, else NO_TYPE.
+    fn lit_wanted { c: Checker, exp: Id } -> Id {
+        if exp == types::NO_TYPE { return types::NO_TYPE }
+        let t = types::prune{ s = c.ty, t = exp }
+        if t == types::INTLIT or t == types::FLOATLIT { return t }
+        return types::NO_TYPE
+    }
+
+    // The expected type exp, or its T for a ?T, if a number literal can't be it, as a struct or
+    // a union can't, so that `#comptime` fns may make one of it (named_literal); else NO_TYPE.
+    fn maker_wanted { c: Checker, exp: Id } -> Id {
+        if exp == types::NO_TYPE { return types::NO_TYPE }
+        let mut t = types::prune{ s = c.ty, t = exp }
+        if types::get{ s = c.ty, id = t } is opt{ elem } { t = types::prune{ s = c.ty, t = elem } }
+        if types::get{ s = c.ty, id = types::undistinct{ s = c.ty, t } } is record | sum { return t }
+        return types::NO_TYPE
+    }
+
+    // Number literal e as an intlit or a floatlit, t (§12): the type, after reporting a
+    // floatlit's power of ten that its i32 `exponent` can't hold.
+    fn number_type { mut c: Checker, e: syntax::Expr, t: Id } -> Id {
+        _ = map::remove{ m = &c.lit_default, key = expr_key{ e } }
+        if number_literal{ c, e, t } == null {
+            errorf{ &c, at = expr_at{ e }, msg = @fmt("{}'s power of ten is too large for a floatlit, whose `exponent` is an i32", source_text{ c, span = e.span }) }
+        }
+        return t
+    }
+
+    // A number literal's exact value as an intlit or a floatlit, t, gives it (§12): its digits,
+    // normalized (lexer::float_digits), its power of ten, and its sign, which an intlit's zero
+    // doesn't have. Null if e is no number literal, or a floatlit's power of ten is past an i32.
+    struct NumberLit { digits: []u8, exponent: i32, negative: bool }
+
+    fn number_literal { c: Checker, e: syntax::Expr, t: Id } -> ?NumberLit {
+        let mut text: []u8 = ""
+        let mut negative = false
+        match e.k {
+            int{ negative = n, text = s } => {
+                text = s
+                negative = n
+            }
+            float{ negative = n, text = s } => {
+                text = s
+                negative = n
+            }
+            else => { return null }
+        }
+        if t == types::INTLIT {
+            let digits = lexer::int_digits{ heap = c.heap, text }
+            let zero = digits.len == 1 and digits[0] == '0'
+            return NumberLit{ digits, exponent = 0, negative = negative and not zero }
+        }
+        let x = lexer::float_digits{ heap = c.heap, text }
+        if x.exponent < -2147483648 or x.exponent > 2147483647 { return null }
+        return NumberLit{ digits = x.digits, exponent = @trunc(i32, x.exponent), negative }
+    }
+
+    // The argument e of field `name`, an intlit or a floatlit t (§18, Comptime fns, rule 2): a
+    // number literal of its kind, with one `-` at most, written in the call; in a `#comptime`
+    // fn's body, a value of type t too, a field of its own passed on. Nothing else fills one.
+    fn lit_arg { mut c: Checker, e: syntax::Expr, t: Id, name: []u8 } {
+        if e.k is int or (t == types::FLOATLIT and e.k is float) {
+            expect{ &c, e, t }
+            return
+        }
+        let at = expr{ &c, e, exp = types::NO_TYPE }
+        let pt = types::prune{ s = c.ty, t = at }
+        if pt == t or pt == types::ERROR {
+            coerce_node{ &c, e, at, t }
+            return
+        }
+        let kinds = if t == types::INTLIT { "an integer or character literal" } else { "a float or integer literal" }
+        errorf{ &c, at = expr_at{ e }, msg = @fmt("`{}` is {}, which only {} fills, written in the call with one `-` at most: `{}` is not one", name, a_type{ c, t }.bytes, kinds, source_text{ c, span = e.span }) }
+    }
+
     fn is_int { c: Checker, t: Id } -> bool {
         let x = types::prune{ s = c.ty, t }
         if x == types::ERROR { return true }
@@ -15113,16 +15239,27 @@ namespace check {
         error{ &c, at = expr_at{ e }, msg = utf8::from_literal{ "this literal spells characters past ASCII in `\\xNN` escapes, and a literal holds UTF-8: write the characters" } }
     }
 
-    // A string literal e where a t is expected that isn't one of the compiler's types a literal
-    // is (§11, Literals, rule 6): an error that names the `#comptime` fns of one `strlit` field
-    // that give a t, and the call of each as its fix, safe if there is one; false if there are
-    // none, and the literal is a []u8 that the type check reports. With `--fix`, the call holds
-    // the literal as `spelled` writes it, if it does.
+    // A literal e where a t is expected that isn't one of the compiler's types a literal is
+    // (§11, Literals, rules 1, 2 and 6): an error that names the `#comptime` fns of one field the
+    // literal fills, a `strlit` for a string literal, an `intlit` or a `floatlit` for an integer
+    // literal and a `floatlit` for a float literal, that give a t, and the call of each as its
+    // fix, safe if there is one; false if there are none, or t is NO_TYPE, and the type check
+    // reports the literal. With `--fix`, the call holds the literal as `spelled` writes it, if
+    // it does.
     fn named_literal { mut c: Checker, e: syntax::Expr, t: Id, spelled: ?[]u8 } -> bool {
+        if t == types::NO_TYPE { return false }
         let mut makers = list::new(u32){ realloc = arena::alloc, heap = c.heap }
         for d in list::items{ list = c.ct_fns } {
             let x = get_decl{ c, d }
-            if x.tparams.len > 0 or x.fields.len != 1 or x.fields[0].mutable or types::prune{ s = c.ty, t = x.fields[0].ty } != types::STRLIT { continue }
+            if x.tparams.len > 0 or x.fields.len != 1 or x.fields[0].mutable { continue }
+            let ft = types::prune{ s = c.ty, t = x.fields[0].ty }
+            let fills = match e.k {
+                str => { ft == types::STRLIT }
+                int => { ft == types::INTLIT or ft == types::FLOATLIT }
+                float => { ft == types::FLOATLIT }
+                else => { false }
+            }
+            if not fills { continue }
             if converts_to{ c, f = d } != t or not sees{ c, from = c.sc.from, scope = x.scope } { continue }
             push{ xs = &makers, n = d }
         }
@@ -15146,7 +15283,12 @@ namespace check {
             try! utf8::push{ b = &say, s = if k == 0 { utf8::from_literal{ "" } } else if k + 1 == ds.len { utf8::from_literal{ " or " } } else { utf8::from_literal{ ", " } } }
             try! utf8::push_fmt{ b = &say, text = @fmt("`{}{{ ... }}`", call.text) }
         }
-        errorf{ &c, at = expr_at{ e }, msg = @fmt("a string literal is a strlit, a []u8 or a cstr, not {}: write the `#comptime` call that makes one, {}", a_type{ c, t }.bytes, utf8::view{ b = say }.bytes) }
+        let is = match e.k {
+            str => { "a string literal is a strlit, a []u8 or a cstr" }
+            int => { "an integer literal is an integer, an intlit or a floatlit" }
+            else => { "a float literal is a float or a floatlit" }
+        }
+        errorf{ &c, at = expr_at{ e }, msg = @fmt("{}, not {}: write the `#comptime` call that makes one, {}", is, a_type{ c, t }.bytes, utf8::view{ b = say }.bytes) }
         return true
     }
 
@@ -16161,6 +16303,8 @@ namespace check {
                     let had = c.diags.errors
                     expect{ &c, e = it.value, t = f.ty }
                     if c.diags.errors == had { task_run{ &c, e = it.value } }
+                } else if lit_wanted{ c, exp = f.ty } != types::NO_TYPE {
+                    lit_arg{ &c, e = it.value, t = types::prune{ s = c.ty, t = f.ty }, name = f.name }
                 } else {
                     expect{ &c, e = it.value, t = f.ty }
                 }
@@ -17308,6 +17452,11 @@ namespace check {
                     return types::ptr{ s = &c.ty, elem, mutable }
                 }
             }
+            // A number literal's parts (§12), each a field of the record it is.
+            intlit | floatlit => {
+                put_access{ &c, e, a = Access::field }
+                return field_type{ &c, st = bt, e, name }
+            }
             // A literal's bytes, which like a slice's `.ptr` aren't a place: nothing replaces them.
             strlit => {
                 if slice::eq_bytes{ a = name.text, b = "bytes" } {
@@ -18118,7 +18267,7 @@ namespace check {
                 }
                 return false
             }
-            strlit => { return false }
+            strlit | intlit | floatlit => { return false }
             else => { return holds_ptr{ &c, t, seen, unknown = true } }
         }
     }
@@ -19230,8 +19379,19 @@ namespace check {
         match types::get{ s = c.ty, id = t } {
             record{ decl, args } => { return subst_fields{ &c, fields = get_decl{ c, d = decl }.fields, decl, args } }
             cap{ decl } => { return get_decl{ c, d = decl }.fields }
+            intlit | floatlit => { return lit_fields{ &c, t } }
             else => { return slice::empty(types::Field){} }
         }
+    }
+
+    // The fields of an `intlit` or a `floatlit`, t (§12): the value's magnitude in decimal
+    // digits, a floatlit's power of ten, and its sign.
+    fn lit_fields { mut c: Checker, t: Id } -> []types::Field {
+        let mut out = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
+        add_field{ xs = &out, f = types::Field{ name = "digits", mutable = false, ty = types::slice{ s = &c.ty, elem = types::U8, mutable = false } } }
+        if t == types::FLOATLIT { add_field{ xs = &out, f = types::Field{ name = "exponent", mutable = false, ty = types::I32 } } }
+        add_field{ xs = &out, f = types::Field{ name = "negative", mutable = false, ty = types::BOOL } }
+        return list::items{ list = out }
     }
 
     // A union's or optional's variants, with generic arguments in place, or an enum's.
@@ -19346,7 +19506,7 @@ namespace check {
                 if el.size != 0 and n > 18446744073709551615 / el.size { return null }
                 return Layout{ size = n * el.size, align = el.align }
             }
-            record => {
+            record | intlit | floatlit => {
                 let offs = struct_offsets{ &c, t }
                 if offs == null { return null }
                 return offs.layout

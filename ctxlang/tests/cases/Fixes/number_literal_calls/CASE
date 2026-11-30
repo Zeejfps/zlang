@@ -1,0 +1,47 @@
+// A number literal where a struct is expected is an error that names the `#comptime` fn of one
+// `intlit` or `floatlit` field that makes one, and its call is the fix, which `ctxc check --fix`
+// writes, the literal's `-` and all (§11, Literals, rules 1, 2 and 6; §21, rule 12).
+//# write a.ctx:
+//| use std::{Io, io}
+//|
+//| namespace big {
+//|     struct Big { digits: []u8, negative: bool }
+//|     #comptime
+//|     fn from_literal { n: intlit } -> Big { return Big{ digits = n.digits, negative = n.negative } }
+//| }
+//| namespace decimal {
+//|     struct Decimal { digits: []u8, exponent: i32 }
+//|     #comptime
+//|     fn from_literal { x: floatlit } -> Decimal { return Decimal{ digits = x.digits, exponent = x.exponent } }
+//| }
+//|
+//| fn main { mut io: Io } {
+//|     let x: big::Big = 12345678901234567890123
+//|     let y: ?big::Big = -5
+//|     let z: decimal::Decimal = 0.25
+//|     io::println_fmt{ &io, text = @fmt("{} {} {}", x.digits, z.digits, z.exponent) }
+//|     if let v = y { io::println_fmt{ &io, text = @fmt("{} {}", v.negative, v.digits) } }
+//| }
+//# $ ctxc check {dir}/a.ctx
+//# exit: 1
+//# stderr:
+//| {dir}/a.ctx:15:23: error: an integer literal is an integer, an intlit or a floatlit, not a big::Big: write the `#comptime` call that makes one, `big::from_literal{ ... }`
+//| {dir}/a.ctx:16:24: error: an integer literal is an integer, an intlit or a floatlit, not a big::Big: write the `#comptime` call that makes one, `big::from_literal{ ... }`
+//| {dir}/a.ctx:17:31: error: a float literal is a float or a floatlit, not a decimal::Decimal: write the `#comptime` call that makes one, `decimal::from_literal{ ... }`
+//| check: 3 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code; 3 of them have a fix that `ctxc check --fix` applies
+//# $ ctxc check --fix {dir}/a.ctx
+//# stderr:
+//| {dir}/a.ctx:15:23: fixed: write the call of `big::from_literal`
+//| -     let x: big::Big = 12345678901234567890123
+//| +     let x: big::Big = big::from_literal{ 12345678901234567890123 }
+//| {dir}/a.ctx:16:24: fixed: write the call of `big::from_literal`
+//| -     let y: ?big::Big = -5
+//| +     let y: ?big::Big = big::from_literal{ -5 }
+//| {dir}/a.ctx:17:31: fixed: write the call of `decimal::from_literal`
+//| -     let z: decimal::Decimal = 0.25
+//| +     let z: decimal::Decimal = decimal::from_literal{ 0.25 }
+//| check: no errors
+//# $ ctxc run {dir}/a.ctx
+//# stdout:
+//| 12345678901234567890123 25 -2
+//| true 5

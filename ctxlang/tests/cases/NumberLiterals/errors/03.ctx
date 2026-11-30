@@ -1,0 +1,12 @@
+// Only a float or integer literal fills a `floatlit` field (§18, Comptime fns, rule 2), and its
+// power of ten is an i32 (§12).
+namespace decimal {
+    struct Decimal { digits: []u8 }
+    #comptime
+    fn from_literal { x: floatlit } -> Decimal { return Decimal{ digits = x.digits } }
+}
+const HALF: f64 = 0.5
+fn main {} {
+    _ = decimal::from_literal{ HALF }  //~ error at 32: `x` is a floatlit, which only a float or integer literal fills, written in the call with one `-` at most: `HALF` is not one
+    _ = decimal::from_literal{ 1e99999999999 }  //~ error at 32: 1e99999999999's power of ten is too large for a floatlit, whose `exponent` is an i32
+}

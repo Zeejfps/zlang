@@ -1,0 +1,15 @@
+// An `intlit` or a `floatlit` is only a `#comptime` fn's field's type, and no part of one (§12;
+// §18, Comptime fns, rule 1).
+struct Holder { n: intlit }  //~ error at 20: intlit is only the type of a `#comptime` fn's field, which a number literal fills while compiling: nothing holds one when the program runs
+const C: floatlit = 1.5  //~ error at 10: floatlit is only the type of a `#comptime` fn's field, which a number literal fills while compiling: nothing holds one when the program runs
+fn plain { n: intlit } -> u8 { return 0 }  //~ error at 15: intlit is only the type of a `#comptime` fn's field, which a number literal fills while compiling: nothing holds one when the program runs
+#comptime
+fn nested { ns: []floatlit } -> u8 { return 0 }  //~ error at 19: floatlit is only the type of a `#comptime` fn's field, which a number literal fills while compiling: nothing holds one when the program runs
+#comptime
+fn result { s: strlit } -> intlit { return 0 }  //~ error at 28: intlit is only the type of a `#comptime` fn's field, which a number literal fills while compiling: nothing holds one when the program runs
+fn id(T) { x: T } -> u8 { return 0 }
+fn main {} {
+    let x: intlit = 5  //~ error at 12: intlit is only the type of a `#comptime` fn's field, which a number literal fills while compiling: nothing holds one when the program runs
+    let o: ?intlit = null  //~ error at 13: intlit is only the type of a `#comptime` fn's field, which a number literal fills while compiling: nothing holds one when the program runs
+    _ = id(intlit){ x = 5 }  //~ error at 12: intlit is only the type of a `#comptime` fn's field, which a number literal fills while compiling: nothing holds one when the program runs
+}

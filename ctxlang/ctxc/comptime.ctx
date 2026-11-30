@@ -2,8 +2,8 @@
 // initializer is lowered as a program of its own (lower::alone), run in the interpreter
 // (eval.ctx) without the externs `ctxc interp` emulates, and its result read back by the const's
 // type into a check::Val, the value folding would have computed. A call of a `#comptime` fn
-// (spec §18, Comptime fns) is computed the same way: its fn run on its literals' bytes, or the
-// call as a program of its own (lower::alone_call).
+// (spec §18, Comptime fns) is computed the same way: its fn run on its literals, or the call as
+// a program of its own (lower::alone_call).
 //
 //   let v = comptime::value{ &c, d, e }            // const d, whose initializer is e; null after an error
 //   let v = comptime::call{ &c, f, e }             // call e of `#comptime` fn f
@@ -12,7 +12,8 @@
 // an extern fn stops it. So do a panic, running out of fuel and too deep a recursion, each a
 // compile error at the initializer. A `#comptime` fn holds no capability either, so the same
 // holds, and its error result is a compile error at the call too. The result holds no pointer
-// but a []u8 or *u8 into a literal's bytes, which outlive compiling as the program's static data.
+// but a []u8 or *u8 into a literal's bytes, which outlive compiling as the program's static data:
+// a string literal's, or a number literal's digits, which an `intlit` or a `floatlit` views.
 
 use std::{alloc, arena, list, map, slice, utf8}
 
@@ -27,6 +28,11 @@ namespace comptime {
     // A result being read back: the machine that computed it, and what it is the value of, for
     // messages: "const `NAME`" or a `#comptime` fn's, "`NAME`".
     struct Reader { m: *mut eval::M, what: []u8, at: source::Span }
+
+    // A literal argument of a call of literals (call): ty is its field's type, a strlit, an
+    // intlit or a floatlit; bytes a string literal's bytes or a number literal's digits, with
+    // the number's power of ten and sign (check::number_literal).
+    struct Lit { ty: Id, bytes: []u8, exponent: i32, negative: bool }
 
     // Const d's value, computed by running its initializer e; null after reporting why it has
     // none. A const it needs is computed first, as lowering meets it.
@@ -50,9 +56,10 @@ namespace comptime {
     // The value of `#comptime` call e of fn f (§18, Comptime fns): f's result for its
     // arguments, or for a !T its value, since an error is a compile error at the call, printed
     // as @fmt prints one; a panic, too many steps or too deep a recursion are errors there too.
-    // A call whose arguments are all string literals, for a fn that isn't generic, runs f's
-    // own program on their bytes, and the same bytes give the same value; any other call is a
-    // program of its own that makes it (lower::alone_call). Null after reporting why it has none.
+    // A call whose arguments are all literals, a string literal for each strlit field and a
+    // number literal for each intlit or floatlit, for a fn that isn't generic, runs f's own
+    // program on them, and the same literals give the same value; any other call is a program
+    // of its own that makes it (lower::alone_call). Null after reporting why it has none.
     fn call { mut c: check::Checker, f: u32, e: syntax::Expr } -> ?check::Val {
         let x = check::get_decl{ c, d = f }
         let mut w = check::message{ c }
@@ -72,18 +79,20 @@ namespace comptime {
                 return null
             }
         }
-        let mut strings = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
+        let mut lits = list::new(Lit){ realloc = arena::alloc, heap = c.heap }
         if x.tparams.len == 0 {
             for fd in x.fields {
-                if types::prune{ s = c.ty, t = fd.ty } != types::STRLIT { break }
+                let ft = types::prune{ s = c.ty, t = fd.ty }
+                let had = lits.len
                 for it in items {
                     if not slice::eq_bytes{ a = check::item_name{ c, it }, b = fd.name } { continue }
-                    if it.value.k is str{ bytes } { try! list::push{ list = &strings, item = bytes } }
+                    if let l = literal_arg{ c, t = ft, e = it.value } { try! list::push{ list = &lits, item = l } }
                 }
+                if lits.len == had { break }
             }
         }
-        if strings.len == x.fields.len and x.tparams.len == 0 {
-            return on_strings{ &c, f, args = list::items{ list = strings }, at, what, failed = " failed while compiling:" }
+        if lits.len == x.fields.len and x.tparams.len == 0 {
+            return on_literals{ &c, f, args = list::items{ list = lits }, at, what, failed = " failed while compiling:" }
         }
         let p = lower::alone_call{ &c, e, d = f, targs } ifnull { return null }
         let mem = scratch{ &c, at, what } ifnull { return null }
@@ -97,22 +106,32 @@ namespace comptime {
         return unwrapped{ &c, &r, ty, a, failed = " failed while compiling:" }
     }
 
-    // Fn f's value for args, the bytes of its fields' string literals in their order, run on
-    // f's own program, which is lowered the first time a call needs it; the same bytes give
-    // the same value. failed is what the message of an error result says after `what`.
-    fn on_strings { mut c: check::Checker, f: u32, args: [][]u8, at: source::Span, what: []u8, failed: []u8 } -> ?check::Val {
+    // Expression e as the literal argument of a field of type t, if it is the literal the
+    // field takes (check::lit_arg): a string literal for a strlit, a number literal for an
+    // intlit or a floatlit. Null for anything else, which is a program of its own.
+    fn literal_arg { c: check::Checker, t: Id, e: syntax::Expr } -> ?Lit {
+        if t == types::STRLIT {
+            if e.k is str{ bytes } { return Lit{ ty = t, bytes, exponent = 0, negative = false } }
+            return null
+        }
+        if t != types::INTLIT and t != types::FLOATLIT { return null }
+        let n = check::number_literal{ c, e, t } ifnull { return null }
+        return Lit{ ty = t, bytes = n.digits, exponent = n.exponent, negative = n.negative }
+    }
+
+    // Fn f's value for args, its fields' literals in their order, run on f's own program,
+    // which is lowered the first time a call needs it; the same literals give the same value.
+    // failed is what the message of an error result says after `what`.
+    fn on_literals { mut c: check::Checker, f: u32, args: []Lit, at: source::Span, what: []u8, failed: []u8 } -> ?check::Val {
+        // The key: f, and each literal's kind, sign, power of ten and bytes.
         let mut kb = list::new(u8){ realloc = arena::alloc, heap = c.heap }
-        try! list::push{ list = &kb, item = @trunc(u8, f) }
-        try! list::push{ list = &kb, item = @trunc(u8, f >> 8) }
-        try! list::push{ list = &kb, item = @trunc(u8, f >> 16) }
-        try! list::push{ list = &kb, item = @trunc(u8, f >> 24) }
-        for bytes in args {
-            let n = bytes.len
-            try! list::push{ list = &kb, item = @trunc(u8, n) }
-            try! list::push{ list = &kb, item = @trunc(u8, n >> 8) }
-            try! list::push{ list = &kb, item = @trunc(u8, n >> 16) }
-            try! list::push{ list = &kb, item = @trunc(u8, n >> 24) }
-            for b in bytes { try! list::push{ list = &kb, item = b } }
+        put_u32{ &kb, n = f }
+        for a in args {
+            try! list::push{ list = &kb, item = if a.ty == types::STRLIT { 0 } else if a.ty == types::INTLIT { 1 } else { 2 } }
+            try! list::push{ list = &kb, item = if a.negative { 1 } else { 0 } }
+            put_u32{ &kb, n = @trunc(u32, a.exponent) }
+            put_u32{ &kb, n = @trunc(u32, a.bytes.len) }
+            for b in a.bytes { try! list::push{ list = &kb, item = b } }
         }
         let key = list::items{ list = kb }
         let known = map::get{ m = c.ct_cache, key }
@@ -122,16 +141,32 @@ namespace comptime {
         let mut heap = arena::new{ buf = mem }
         let name = check::get_decl{ c, d = f }.qual
         let mut m = eval::machine{ heap = &heap, p, name, emulate = false, fuel = c.fuel, stack = c.stack }
-        // Each field, a strlit: a view of the bytes in static data, with the hidden zero after them.
+        // Each field: a strlit is a view of the bytes in static data, with the hidden zero
+        // after them; an intlit or a floatlit the struct of its digits, viewed so, its power of
+        // ten and its sign (check::lit_fields).
         let mut views = list::new([]u8){ realloc = arena::alloc, heap = c.heap }
-        for bytes in args {
-            let s = eval::literal{ &m, bytes } iferr {
+        for a in args {
+            let s = eval::literal{ &m, bytes = a.bytes } iferr {
                 report{ &c, at, what, msg = utf8::from_literal{ "couldn't be computed while compiling: out of memory" } }
                 return null
             }
-            let arg = try! alloc::make(u8, Heap){ realloc = arena::alloc, heap = c.heap, count = 16 }
+            if a.ty == types::STRLIT {
+                let arg = try! alloc::make(u8, Heap){ realloc = arena::alloc, heap = c.heap, count = 16 }
+                eval::put_bits{ b = arg[..8], v = s }
+                eval::put_bits{ b = arg[8..], v = @as(u64, a.bytes.len) }
+                try! list::push{ list = &views, item = arg }
+                continue
+            }
+            let offs = check::struct_offsets{ &c, t = a.ty } ifnull { return null }
+            let arg = try! alloc::make(u8, Heap){ realloc = arena::alloc, heap = c.heap, count = @as(usize, offs.layout.size) }
             eval::put_bits{ b = arg[..8], v = s }
-            eval::put_bits{ b = arg[8..], v = @as(u64, bytes.len) }
+            eval::put_bits{ b = arg[8..16], v = @as(u64, a.bytes.len) }
+            if a.ty == types::FLOATLIT {
+                let x = @as(usize, offs.offs[1])
+                eval::put_bits{ b = arg[x..x + 4], v = @as(u64, @trunc(u32, a.exponent)) }
+            }
+            let neg = @as(usize, offs.offs[offs.offs.len - 1])
+            eval::put_bits{ b = arg[neg..neg + 1], v = if a.negative { 1 } else { 0 } }
             try! list::push{ list = &views, item = arg }
         }
         let out = eval::run{ &m, callee = p.main, args = list::items{ list = views } }
@@ -506,6 +541,14 @@ namespace comptime {
         let out = try! alloc::make(u8, Heap){ realloc = arena::alloc, heap = c.heap, count = bytes.len }
         slice::copy(u8){ dst = out, src = bytes }
         return out
+    }
+
+    // n's four bytes, least significant first, at the end of kb.
+    fn put_u32 { mut kb: list::List(u8, Heap), n: u32 } {
+        try! list::push{ list = &kb, item = @trunc(u8, n) }
+        try! list::push{ list = &kb, item = @trunc(u8, n >> 8) }
+        try! list::push{ list = &kb, item = @trunc(u8, n >> 16) }
+        try! list::push{ list = &kb, item = @trunc(u8, n >> 24) }
     }
 
     fn one { c: check::Checker, v: check::Val } -> []check::Val {

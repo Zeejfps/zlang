@@ -1,0 +1,101 @@
+// A `#comptime` fn of an `intlit` field makes a type of the program's own from an integer
+// literal of any size, written in any base, and one of a `floatlit` field from a float or
+// integer literal, exactly, never through an f64 (§11, Literals, rules 1 and 2; §12). Its
+// result may keep the digits, which are static. A field passed on to another `#comptime` fn,
+// a fn with another field and a generic fn run as programs of their own, and give the same.
+
+use std::{Io, io}
+
+namespace u256 {
+    // Eight 32-bit limbs, least significant first.
+    struct U256 { limbs: [8]u64 }
+    error negative
+    error too_large
+
+    #comptime
+    fn from_literal { n: intlit } -> !U256 {
+        if n.negative { return negative }
+        let mut limbs: [8]u64 = [0; 8]
+        for d in n.digits {
+            let mut carry = @as(u64, d - '0')
+            for i in 0..8 {
+                let v = limbs[i] * 10 + carry
+                limbs[i] = v & 0xFFFFFFFF
+                carry = v >> 32
+            }
+            if carry != 0 { return too_large }
+        }
+        return U256{ limbs }
+    }
+}
+
+namespace decimal {
+    // digits × 10^exponent, as the literal wrote it.
+    struct Decimal { digits: []u8, exponent: i32, negative: bool }
+
+    #comptime
+    fn from_literal { x: floatlit } -> Decimal {
+        return Decimal{ digits = x.digits, exponent = x.exponent, negative = x.negative }
+    }
+}
+
+namespace scaled {
+    struct Scaled { digits: []u8, scale: u64, negative: bool }
+
+    #comptime
+    fn make { n: intlit, scale: u64 } -> Scaled { return wrap{ n, scale } }
+
+    #comptime
+    fn wrap { n: intlit, scale: u64 } -> Scaled { return Scaled{ digits = n.digits, scale, negative = n.negative } }
+
+    #comptime
+    fn digits(T) { n: intlit, unit: T } -> []u8 { return n.digits }
+}
+
+const MAX: u256::U256 = u256::from_literal{ 115792089237316195423570985008687907853269984665640564039457584007913129639935 }
+const PRICE: decimal::Decimal = decimal::from_literal{ 19.99 }
+
+fn limbs { mut io: Io, x: u256::U256 } {
+    io::println_fmt{ &io, text = @fmt("{} {} {} {}", x.limbs[0], x.limbs[1], x.limbs[2], x.limbs[7]) }
+}
+
+fn show { mut io: Io, d: decimal::Decimal } {
+    io::println_fmt{ &io, text = @fmt("{}{} e{}", if d.negative { "-" } else { "" }, d.digits, d.exponent) }
+}
+
+fn main { mut io: Io } {
+    limbs{ &io, x = MAX }
+    limbs{ &io, x = u256::from_literal{ 18_446_744_073_709_551_616 } }
+    limbs{ &io, x = u256::from_literal{ 0xFF_00 } }
+    limbs{ &io, x = u256::from_literal{ 0b1010 } }
+    limbs{ &io, x = u256::from_literal{ 'a' } }
+    limbs{ &io, x = u256::from_literal{ 0 } }
+    show{ &io, d = PRICE }
+    show{ &io, d = decimal::from_literal{ 1.50 } }
+    show{ &io, d = decimal::from_literal{ 2e3 } }
+    show{ &io, d = decimal::from_literal{ 20 } }
+    show{ &io, d = decimal::from_literal{ -0.5 } }
+    show{ &io, d = decimal::from_literal{ 1e999 } }
+    show{ &io, d = decimal::from_literal{ 00.0100 } }
+    let s = scaled::make{ n = -42, scale = 3 }
+    let z = scaled::make{ n = -0, scale = 1 }
+    io::println_fmt{ &io, text = @fmt("{} {} {} {} {}", s.digits, s.scale, s.negative, z.digits, z.negative) }
+    io::println_fmt{ &io, text = @fmt("{}", scaled::digits(u8){ n = 99999999999999999999999, unit = 1 }) }
+}
+
+//# stdout:
+//| 4294967295 4294967295 4294967295 4294967295
+//| 0 0 1 0
+//| 65280 0 0 0
+//| 10 0 0 0
+//| 97 0 0 0
+//| 0 0 0 0
+//| 1999 e-2
+//| 150 e-2
+//| 2 e3
+//| 20 e0
+//| -5 e-1
+//| 1 e999
+//| 100 e-4
+//| 42 3 true 0 false
+//| 99999999999999999999999

@@ -1,0 +1,13 @@
+// An unsigned type's fn refuses a negative literal with an error of its own (§12, `intlit`).
+namespace u256 {
+    struct U256 { lo: u64 }
+    error negative
+    #comptime
+    fn from_literal { n: intlit } -> !U256 {
+        if n.negative { return negative }
+        return U256{ lo = @as(u64, n.digits.len) }
+    }
+}
+fn main {} {
+    _ = u256::from_literal{ -5 }  //~ error at 27: `u256::from_literal` failed while compiling: u256::negative
+}

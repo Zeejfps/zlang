@@ -1,0 +1,16 @@
+// A number literal is no struct: where one is expected, the error names the `#comptime` fns of
+// one `intlit` or `floatlit` field that make it (§11, Literals, rules 1 and 2). Without one, it
+// is the type error it was.
+namespace big {
+    struct Big { digits: []u8 }
+    struct Other { n: u8 }
+    #comptime
+    fn from_literal { n: intlit } -> Big { return Big{ digits = n.digits } }
+    #comptime
+    fn from_float { x: floatlit } -> !Big { return Big{ digits = x.digits } }
+}
+fn main {} {
+    let a: big::Big = 5  //~ error at 23: an integer literal is an integer, an intlit or a floatlit, not a big::Big: write the `#comptime` call that makes one, `big::from_literal{ ... }` or `big::from_float{ ... }`
+    let b: big::Big = -2.5  //~ error at 23: a float literal is a float or a floatlit, not a big::Big: write the `#comptime` call that makes one, `big::from_float{ ... }`
+    let c: big::Other = 5  //~ error at 25: expected big::Other, got {integer}
+}
