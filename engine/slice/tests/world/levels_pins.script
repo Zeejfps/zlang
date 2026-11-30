@@ -1,0 +1,34 @@
+// Pins (PLAN.md, Pins): Mara never drops below Data high wherever the player goes (her level_pin
+// record); a talk keeps her Full while the player is carried 120 m away by a teleport, and she
+// drops to Data high when it ends.
+//   bash engine/slice/tests/world/levels.sh
+step 2
+watch mara
+teleport -7 -7 64 64 ground
+step 60
+teleport 6 6 64 64 ground
+step 60
+teleport 6 -7 64 64 ground
+step 60
+teleport 5 5 112 112 ground
+step 60
+expect lowest data_high
+expect level mara data_high
+
+// ---- the talk
+teleport 0 0 40.6 33.0 ground
+step 30
+face mara
+step 1
+press e
+expect talking
+step 2
+expect level mara full
+teleport 0 0 120 120 ground
+step 60
+expect talking
+expect level mara full
+press esc
+step 2
+expect not_talking
+expect level mara data_high

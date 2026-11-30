@@ -56,6 +56,11 @@ namespace app {
             and data::equal_tables{ a = a.cooldowns, b = b.cooldowns }
             and data::equal_tables{ a = a.origins, b = b.origins }
             and data::equal_tables{ a = a.volumes, b = b.volumes }
+            and data::equal_tables{ a = a.levels, b = b.levels }
+            and data::equal_tables{ a = a.pins, b = b.pins }
+            and data::equal_tables{ a = a.routes, b = b.routes }
+            and data::equal_tables{ a = a.sights, b = b.sights }
+            and data::equal_tables{ a = a.discovered, b = b.discovered }
             and data::equal_tables{ a = a.tombstones, b = b.tombstones }
             and a.runtime_ids == b.runtime_ids
         return c
@@ -274,6 +279,57 @@ namespace app {
             }
             // The last tenth's mean tick time against the first tenth's (plus 0.02 ms of timer noise).
             if r.late_ms > r.early_ms * most + 0.02 { return fail_expect_f{ &io, run, line, actual = r.late_ms / @max(r.early_ms, 0.001) } }
+            return
+        }
+        if what == "level" {
+            if n != 4 { return fail_line{ &io, run, line, what = "usage: expect level NAME LEVEL" } }
+            let id = find_named{ world, name = words[2] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+            let want = find_level_named{ name = words[3] } ifnull { return fail_line{ &io, run, line, what = "LEVEL: full, coarse, data_high or data_low" } }
+            let l = data::get_row{ table = world.now.levels, id } ifnull { return fail_expect_t{ &io, run, line, actual = "no level" } }
+            if l.level != want { return fail_expect_t{ &io, run, line, actual = game::name_sim_level{ sim_level = l.level } } }
+            return
+        }
+        if what == "lowest" or what == "changes" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect lowest LEVEL | expect changes MAX (of the watched actor, since `watch`)" } }
+            if run.watch == data::NONE { return fail_line{ &io, run, line, what = "no `watch` yet" } }
+            if what == "lowest" {
+                let want = find_level_named{ name = words[2] } ifnull { return fail_line{ &io, run, line, what = "LEVEL: full, coarse, data_high or data_low" } }
+                if run.watch_worst > game::rank_level{ level = want } { return fail_expect_t{ &io, run, line, actual = game::name_sim_level{ sim_level = game::unrank_level{ rank = run.watch_worst } } } }
+                return
+            }
+            let most = parse_count{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "MAX is a count" } }
+            if run.watch_changes > most { return fail_expect_i{ &io, run, line, actual = @as(i32, run.watch_changes) } }
+            return
+        }
+        if what == "bodies_match" {
+            let want = count_wanting_bodies{ sync, world }
+            if sync.moving.len != want {
+                say_where{ &io, run, line }
+                _ = @fmt(&io, "expect failed: bodies_match ({} moving bodies, {} full or coarse dynamic and kinematic entities)\n", sync.moving.len, want)
+                return script_failed{ line = line.number }
+            }
+            return
+        }
+        if what == "promoted_ground" {
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: expect promoted_ground MAX (meters, the worst since `levels mark`)" } }
+            let most = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "MAX is a number" } }
+            if sync.levels.promoted == 0 { return fail_expect_t{ &io, run, line, actual = "no walker promoted" } }
+            if sync.levels.ground_worst > most { return fail_expect_f{ &io, run, line, actual = sync.levels.ground_worst } }
+            return
+        }
+        if what == "sight" {
+            if n < 3 or n > 4 { return fail_line{ &io, run, line, what = "usage: expect sight NAME|none [MAX]" } }
+            let max = if n == 4 { parse_f32{ s = words[3] } ifnull { return fail_line{ &io, run, line, what = "MAX is a number" } } } else { 600.0 }
+            let eye = game::describe_eye{ world } ifnull { return fail_line{ &io, run, line, what = "the player has no eye" } }
+            let mut s = sync
+            let hit = cast_sight{ sync = &s, world, from = eye.pos, dir = eye.forward, max }
+            let got = if hit is some{ value = h } { h.entity } else { data::NONE }
+            if words[2] == "none" {
+                if got != data::NONE { return fail_expect_t{ &io, run, line, actual = find_name{ world, id = got } } }
+                return
+            }
+            let want = find_named{ world, name = words[2] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+            if got != want { return fail_expect_t{ &io, run, line, actual = if got == data::NONE { if hit != null { "ground or scenery" } else { "nothing" } } else { find_name{ world, id = got } } } }
             return
         }
         return fail_line{ &io, run, line, what = "unknown expect" }

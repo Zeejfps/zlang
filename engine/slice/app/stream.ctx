@@ -21,7 +21,8 @@
 // in any order), so whether a cell was prepared ahead or waited for changes no result, only
 // timing. Which cells are in physics depends on the origin alone.
 //
-// Bodies whose cell is outside the ring are held out of physics (sync.ctx, reconcile_bodies).
+// Bodies exist only for full and coarse entities, which the levels keep inside this ring
+// (game/levels.ctx; sync.ctx, reconcile_bodies).
 
 use std::{Clock, Io, Mem, Threads, alloc, clock, condition, heap, list, math as libm, mutex, slice, task}
 
@@ -29,8 +30,9 @@ namespace app {
     error no_ground_collision{ tick: u64, cx: i32, cy: i32 }
     error cell_failed{ cx: i32, cy: i32 }
 
-    // Cells each way of the origin cell that are in physics.
-    const RING: i32 = 1
+    // Cells each way of the origin cell that are in physics: the game's level rule asks for
+    // bodies inside the same ring (game::PHYSICS_RING, game/levels.ctx).
+    const RING: i32 = game::PHYSICS_RING
     // Tiles held each way of the origin cell: the ring and its neighbours (a cell's scatter reads
     // its neighbours' tiles).
     const HELD: i32 = 2

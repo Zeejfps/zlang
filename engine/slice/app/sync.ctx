@@ -1,13 +1,18 @@
 // The physics sync (DESIGN.md, Physics seam; PLAN.md, Physics and data): the only code that talks
 // to both `phys` and the game's tables. Per tick, between game::step_logic and
-// game::react_to_physics:
+// game::react_to_physics, in two halves around the game's levels and actors (trace.ctx, run_tick):
 //
+//   prepare_physics
 //   requests    Teleport rows; the origin shift
 //   ring        the collision ring follows the origin (stream.ctx): cells in and out, a stream
 //               wait when a cell isn't prepared
-//   reconcile   Body rows gone (picked up) lose their physics body; new Body rows gain one; a
-//               body whose cell is outside the ring is held out of physics
-//   moves       Mover -> phys::move_character; Kinematic targets
+//   (game::pick_levels, game::step_actors)
+//   step_physics
+//   reconcile   bodies follow levels (game/levels.ctx): a dynamic or kinematic entity has a body
+//               exactly while its Level is full or coarse (and its Body and Transform rows are
+//               there); a Data-level one has none and data owns its Transform
+//   moves       Mover -> phys::move_character; Kinematic targets (a coarse walker's every
+//               COARSE_PERIOD ticks, as a velocity)
 //   step        phys::step
 //   write-back  read_moved -> Transform + Motion; the character -> Transform, Mover.velocity,
 //               Mover.grounded; contact begins -> World.contacts
@@ -19,10 +24,12 @@
 // the cell's STATIC_ID_BASE range (phys has no anonymous round statics). A load (F9, `load`)
 // builds the physics world anew from the data: the ring around the saved origin.
 //
-// Held out of physics (terrain/README.md, Streaming): a dynamic or kinematic entity whose Transform's
-// cell isn't in the ring has no body; its Transform and Motion stay as the last step wrote them,
-// and its body comes back (at them) on the first tick its cell is in the ring, in reconcile's
-// order. Stage 2's simulation levels replace the rule.
+// Level changes (PLAN.md, Physics and data): Data -> Coarse creates the body from the data (a
+// walker's Transform snapped to the ground by game::promote_actor; a prop asleep when its Motion
+// is zero, so a stack made body by body stays as it lay); Coarse -> Data destroys it, the last
+// step's write-back being the final state. The levels ask for a body only inside the physics ring
+// (game::is_in_physics_ring, from the same Origin row as the ring here): a full or coarse entity
+// whose cell isn't attached is an error (`level_outside_ring`), not a silent hold.
 
 use std::{Clock, Fs, Io, fs, heap, list, math as libm, utf8}
 
@@ -31,6 +38,30 @@ namespace app {
     // A dynamic or kinematic collision record with more than one shape: phys bodies take one
     // centred shape (README.md, The sync).
     error compound_body{ id: data::Id, collision: data::Id, shapes: usize }
+    // The levels asked for a body where collision isn't resident (the invariant game/levels.ctx
+    // keeps by construction).
+    error level_outside_ring{ id: data::Id, tick: u64, cx: i32, cy: i32 }
+
+    // A coarse prop moving slower than this (m/s, and rad/s) is put to sleep (game/levels.ctx).
+    const COARSE_SLEEP_SPEED: f32 = 0.3
+    const COARSE_SLEEP_SPIN: f32 = 0.5
+
+    // What the levels cost and did, for `levels` lines and expects (script.ctx): sums since the
+    // last `levels mark`, and the worst promoted walker's feet off the ground (physics' ground: a
+    // ray before its body is made).
+    struct LevelStats {
+        ticks: u64 = 0,
+        tick_ns: u64 = 0,
+        pick_ns: u64 = 0,
+        pick_ns_most: u64 = 0,
+        actors_ns: u64 = 0,
+        physics_ns: u64 = 0,
+        react_ns: u64 = 0,
+        promoted: u64 = 0,
+        ground_worst: f32 = 0.0,
+        ground_worst_id: data::Id = data::NONE,
+        changes: u64 = 0,
+    }
 
     // IDs of statics that are no entity (scatter trunks, round parts of fixtures). Authored IDs
     // are far below; runtime IDs have the top bit.
@@ -93,6 +124,7 @@ namespace app {
         trace_on: bool,
         trace: utf8::Builder(heap::Heap),
         trace_file: ?fs::File,
+        levels: LevelStats,
     }
 
     // What new_sync takes besides the world.
@@ -123,6 +155,7 @@ namespace app {
             trace_on = config.trace_path != null,
             trace = utf8::builder(heap::Heap){ realloc = heap::alloc, heap },
             trace_file = null,
+            levels = LevelStats{ .. },
         }
         if config.trace_path is some{ value = path } {
             make_parent_dirs{ &s.fs, path }
@@ -219,8 +252,8 @@ namespace app {
     }
 
     // The physics world for the data: the ring's cells (terrain, fixed entities, scatter: a
-    // stream wait for each not prepared), the moving bodies in them (ascending by ID: the same
-    // world builds the same Box3D world), the character.
+    // stream wait for each not prepared), the moving bodies of full and coarse entities
+    // (ascending by ID: the same world builds the same Box3D world), the character.
     fn fill_physics { mut io: Io, mut sync: Sync, world: game::World } -> ! {
         sync.fresh = true
         try update_ring{ &io, &sync, world, tick = game::find_tick{ world } }
@@ -236,11 +269,23 @@ namespace app {
                     if id == world.player { reset_character{ &sync, world, col } }
                 }
                 else => {
-                    if is_in_physics{ sync, pos = t.pos } { try add_moving{ &sync, world, id, t, col } }
+                    if wants_body{ sync, world, id, pos = t.pos } {
+                        try add_moving{ &sync, world, id, t, col }
+                        // A load (not the first build: authored props settle as they always
+                        // have) makes a still prop asleep, as the run that saved it had it.
+                        if sync.builds > 1 { try sleep_if_still{ &sync, world, id, col } }
+                    }
                 }
             }
         }
         sync.ring.held_out = count_held_out{ sync, world }
+    }
+
+    // Whether a dynamic or kinematic entity is to have a body: its Level is full or coarse (an
+    // entity without a Level row: while its cell is in the ring).
+    fn wants_body { sync: Sync, world: game::World, id: data::Id, pos: world::Pos } -> bool {
+        if data::get_row{ table = world.now.levels, id } is some{ value = l } { return game::has_body_level{ level = l.level } }
+        return is_in_physics{ sync, pos }
     }
 
     // Whether `pos`'s cell is in the physics world (the ring, attached).
@@ -249,7 +294,7 @@ namespace app {
         return is_attached{ ring = sync.ring, cx = p.cx, cy = p.cy }
     }
 
-    // Dynamic and kinematic entities with a Body row and no body: held out of physics.
+    // Dynamic and kinematic entities with a Body row and no body: at a Data level.
     fn count_held_out { sync: Sync, world: game::World } -> u64 {
         let mut n: u64 = 0
         for id at i in data::view_ids{ table = world.now.bodies } {
@@ -355,12 +400,17 @@ namespace app {
 
     fn is_static_id { id: u64 } -> bool { return id >= STATIC_ID_BASE and id < data::RUNTIME_BIT }
 
-    // The tick's physics: requests, one step, write-back (the file's header).
-    fn step_physics { mut io: Io, mut sync: Sync, mut world: game::World } -> ! {
+    // The tick's physics before the levels: requests, the origin, the ring (the file's header).
+    fn prepare_physics { mut io: Io, mut sync: Sync, mut world: game::World } -> ! {
         let tick = game::find_tick{ world }
         try apply_teleports{ &sync, &world }
         try follow_player{ &sync, &world, tick }
         try update_ring{ &io, &sync, world, tick }
+    }
+
+    // The rest: bodies to the levels, moves, one step, write-back (the file's header).
+    fn step_physics { mut io: Io, mut sync: Sync, mut world: game::World } -> ! {
+        let tick = game::find_tick{ world }
         try reconcile_bodies{ &sync, world }
         if sync.has_character {
             if data::get_row{ table = world.now.movers, id = world.player } is some{ value = m } {
@@ -373,11 +423,24 @@ namespace app {
             let target = data::view_rows{ table = world.now.kinematics }[i].target
             let shape = find_first_shape{ world, id } ifnull { continue }
             let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
-            let pose = find_body_pose{ t = game::Transform{ pos = target, rot = t.rot }, shape }
+            let rot = game::find_actor_facing{ world, id } ifnull t.rot
+            let pose = find_body_pose{ t = game::Transform{ pos = target, rot }, shape }
+            let level = (data::get_row{ table = world.now.levels, id } ifnull game::Level{ level = game::SimLevel::full }).level
+            if level == game::SimLevel::coarse {
+                // Coarse: every COARSE_PERIOD ticks the body is put at its target, at rest; between
+                // updates Box3D neither moves it nor updates its broadphase proxy. The sync writes
+                // the Transform it put it at (a teleport is no step's move).
+                if not game::is_due{ id, tick, period = game::COARSE_PERIOD } { continue }
+                try phys::teleport_body{ w = &sync.pw, id = @as(u64, id), pos = pose.pos, rot = pose.rot }
+                try phys::set_velocity{ w = &sync.pw, id = @as(u64, id), linear = math::vec3::zero{}, angular = math::vec3::zero{} }
+                if data::find_row{ table = world.now.transforms, id } is some{ value = tr } { tr.* = game::Transform{ pos = target, rot } }
+                continue
+            }
             try phys::set_kinematic_target{ w = &sync.pw, id = @as(u64, id), pos = pose.pos, rot = pose.rot }
         }
         try phys::step{ w = &sync.pw }
         write_back{ &sync, &world }
+        try sleep_coarse_props{ &sync, &world }
         if sync.has_character { write_character{ sync, &world } }
         try push_contacts{ &sync, &world, tick }
     }
@@ -389,18 +452,20 @@ namespace app {
         return col.shapes[0]
     }
 
-    // Bodies whose Body (or Transform) row went, or whose cell left the ring, lose theirs (held
-    // out: their rows stay); Body rows of moving kinds in the ring without one gain one, and their
-    // first step's contact begins are dropped. Fixed entities are their cells' statics; the
-    // character is the player.
+    // Bodies follow levels (the file's header): a body whose Body or Transform row went, or whose
+    // entity dropped to a Data level, is destroyed (the last write-back is its final state);
+    // Body rows of moving kinds at full or coarse without one gain one, and their first step's
+    // contact begins are dropped. Fixed entities are their cells' statics; the character is the
+    // player.
     fn reconcile_bodies { mut sync: Sync, world: game::World } -> ! {
         list::clear{ list = &sync.ring.entered }
+        let tick = game::find_tick{ world }
         let items = list::items{ list = sync.moving }
         let mut kept: usize = 0
         for id in items {
             let t = data::get_row{ table = world.now.transforms, id }
-            let inside = if t is some{ value = tr } { is_in_physics{ sync, pos = tr.pos } } else { false }
-            if data::has_row{ table = world.now.bodies, id } and inside {
+            let wanted = if t is some{ value = tr } { wants_body{ sync, world, id, pos = tr.pos } and is_in_physics{ sync, pos = tr.pos } } else { false }
+            if data::has_row{ table = world.now.bodies, id } and wanted {
                 items[kept] = id
                 kept = kept + 1
             } else {
@@ -415,14 +480,105 @@ namespace app {
             let col = game::find_collision_def{ defs = world.defs, id = body.collision } ifnull { continue }
             if col.body != game::BodyKind::dynamic and col.body != game::BodyKind::kinematic { continue }
             let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
-            if not is_in_physics{ sync, pos = t.pos } {
+            if not wants_body{ sync, world, id, pos = t.pos } {
                 held_out = held_out + 1
                 continue
             }
+            if not is_in_physics{ sync, pos = t.pos } {
+                let p = world::normalize_pos{ p = t.pos }
+                // Under --stream-nowait a cell may be missing: that control goes on without it.
+                if sync.ring.wait and data::has_row{ table = world.now.levels, id } { return level_outside_ring{ id, tick, cx = p.cx, cy = p.cy } }
+                held_out = held_out + 1
+                continue
+            }
+            if col.body == game::BodyKind::kinematic and game::is_walker{ world, id } { measure_promotion{ &sync, world, id, t } }
             try add_moving{ &sync, world, id, t, col }
             try list::push{ list = &sync.ring.entered, item = @as(u64, id) }
+            try sleep_if_still{ &sync, world, id, col }
         }
         sync.ring.held_out = held_out
+    }
+
+    // A dynamic body made from data whose Motion is zero starts asleep: it lies as the data says
+    // until something touches it (a stack made body by body, a prop a coarse sleep stopped: its
+    // save loads asleep as the run that went on has it).
+    fn sleep_if_still { mut sync: Sync, world: game::World, id: data::Id, col: game::CollisionDef } -> ! {
+        if col.body != game::BodyKind::dynamic { return }
+        let m = data::get_row{ table = world.now.motions, id } ifnull game::Motion{ .. }
+        if m.linear == math::vec3::zero{} and m.angular == math::vec3::zero{} { try phys::sleep_body{ w = &sync.pw, id = @as(u64, id) } }
+    }
+
+    // A walker about to get a body: how far its feet are from physics' ground under it (a ray
+    // down before its own body is there), into the level stats.
+    fn measure_promotion { mut sync: Sync, world: game::World, id: data::Id, t: game::Transform } {
+        let from = world::offset_pos{ p = t.pos, d = math::Vec3{ x = 0.0, y = 0.0, z = 2.0 } }
+        let hit = phys::cast_ray{ w = &sync.pw, from, dir = math::Vec3{ x = 0.0, y = 0.0, z = -1.0 }, max = 12.0 } ifnull { return }
+        let off = math::abs{ x = world::delta_pos{ a = t.pos, b = hit.pos }.z }
+        sync.levels.promoted = sync.levels.promoted + 1
+        if off > sync.levels.ground_worst or sync.levels.ground_worst_id == data::NONE {
+            sync.levels.ground_worst = off
+            sync.levels.ground_worst_id = id
+        }
+    }
+
+    // Coarse props slow enough stop and go to sleep now (a touch wakes them); their Motion is
+    // zero in the data too, so a save of them loads asleep (sleep_if_still).
+    fn sleep_coarse_props { mut sync: Sync, mut world: game::World } -> ! {
+        let zero = math::vec3::zero{}
+        for id in list::items{ list = sync.moving } {
+            let l = data::get_row{ table = world.now.levels, id } ifnull { continue }
+            if l.level != game::SimLevel::coarse { continue }
+            if data::has_row{ table = world.now.kinematics, id } { continue }
+            let m = data::find_row{ table = world.now.motions, id } ifnull { continue }
+            if math::vec3::length{ v = m.linear } >= COARSE_SLEEP_SPEED or math::vec3::length{ v = m.angular } >= COARSE_SLEEP_SPIN { continue }
+            let s = phys::read_body{ w = &sync.pw, id = @as(u64, id) } ifnull { continue }
+            if not s.awake { continue }
+            try phys::set_velocity{ w = &sync.pw, id = @as(u64, id), linear = zero, angular = zero }
+            try phys::sleep_body{ w = &sync.pw, id = @as(u64, id) }
+            m.linear = zero
+            m.angular = zero
+        }
+    }
+
+    // The ground as the physics height field has it, for a promoted walker's snap
+    // (game::promote_actor): a held cell's sample square split in Box3D's two triangles (along the
+    // diagonal from sample (i, j) to (i + 1, j + 1): found by measuring), not bilinear, so the feet land on the
+    // collision surface itself; elsewhere the store's best detail (no body is made there).
+    fn sample_collision_ground { land: terrain::Loaded, pos: world::Pos } -> world::GroundSample {
+        let p = world::normalize_pos{ p = pos }
+        let k = world::find_field{ terrain = land.terrain, cx = p.cx, cy = p.cy } ifnull { return terrain::sample_ground{ land, pos } }
+        let f = land.terrain.fields[k]
+        let u = p.x / world::TERRAIN_SPACING
+        let v = p.y / world::TERRAIN_SPACING
+        let i = @clamp(@saturate(i64, libm::floorf{ x = u }), 0, world::TERRAIN_STEPS - 1)
+        let j = @clamp(@saturate(i64, libm::floorf{ x = v }), 0, world::TERRAIN_STEPS - 1)
+        let tx = math::clamp{ x = u - @as(f32, i), lo = 0.0, hi = 1.0 }
+        let ty = math::clamp{ x = v - @as(f32, j), lo = 0.0, hi = 1.0 }
+        let n = world::TERRAIN_STEPS + 1
+        let h00 = world::decode_height{ field = f, k = @as(usize, j * n + i) }
+        let h10 = world::decode_height{ field = f, k = @as(usize, j * n + i + 1) }
+        let h01 = world::decode_height{ field = f, k = @as(usize, (j + 1) * n + i) }
+        let h11 = world::decode_height{ field = f, k = @as(usize, (j + 1) * n + i + 1) }
+        let z = if tx >= ty { h00 + (h10 - h00) * tx + (h11 - h10) * ty } else { h00 + (h01 - h00) * ty + (h11 - h01) * tx }
+        return world::GroundSample{ z, level = 0 }
+    }
+
+    // What a ray from the eye meets first: a Full or Coarse body, terrain or a static (physics),
+    // or a Data-level actor's hit proxy (game::cast_proxies). `entity` NONE: no entity (terrain,
+    // scatter); null: nothing within `max`.
+    struct SightHit { entity: data::Id, distance: f32, proxy: bool }
+
+    fn cast_sight { mut sync: Sync, world: game::World, from: world::Pos, dir: math::Vec3, max: f32 } -> ?SightHit {
+        let mut best: ?SightHit = null
+        if phys::cast_ray{ w = &sync.pw, from, dir, max } is some{ value = h } {
+            let entity = if h.id == phys::NO_ID or is_static_id{ id = h.id } { data::NONE } else { @as(data::Id, h.id) }
+            best = SightHit{ entity, distance = h.distance, proxy = false }
+        }
+        if game::cast_proxies{ world, from, dir, max } is some{ value = p } {
+            let nearer = if best is some{ value = b } { p.distance < b.distance } else { true }
+            if nearer { best = SightHit{ entity = p.id, distance = p.distance, proxy = true } }
+        }
+        return best
     }
 
     // Teleport requests: the entity is there before the step, at rest, and its PrevTransform too

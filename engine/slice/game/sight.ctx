@@ -1,0 +1,106 @@
+// Visible means hittable (PLAN.md, Simulation levels): a Data-level actor has no body, so rays
+// meet a hit proxy instead: one capsule from its collision record (around its first shape: the
+// shape's footprint as its radius, its height as its length, standing up). The shell joins this
+// with the physics ray (bodies of Full and Coarse actors, terrain, statics: app/sync.ctx,
+// cast_sight), nearest first. The actors come from the grid by cell: a ray reads the cells it
+// crosses and their neighbours (an actor moved since the grid was built stays within one).
+
+use std::math as libm
+
+namespace game {
+    struct ProxyHit { id: data::Id, distance: f32 }
+
+    // An actor's hit proxy, in meters from `from`: its axis from `a` to `b`, its radius.
+    struct Proxy { a: math::Vec3, b: math::Vec3, radius: f32 }
+
+    fn make_proxy { world: World, id: data::Id, from: world::Pos } -> ?Proxy {
+        let t = data::get_row{ table = world.now.transforms, id } ifnull { return null }
+        let col = find_actor_collision{ world, id } ifnull { return null }
+        if col.shapes.len == 0 { return null }
+        let s = col.shapes[0]
+        let radius = 0.5 * @max(s.size.x, s.size.y)
+        let half = @max(0.5 * s.size.z - radius, 0.0)
+        let c = world::delta_pos{ a = world::offset_pos{ p = t.pos, d = math::quat::rotate{ q = t.rot, v = s.at } }, b = from }
+        return Proxy{ a = math::Vec3{ x = c.x, y = c.y, z = c.z - half }, b = math::Vec3{ x = c.x, y = c.y, z = c.z + half }, radius }
+    }
+
+    // The distance along the unit ray from the origin to where it enters the capsule, or null.
+    fn cast_capsule { p: Proxy, dir: math::Vec3, max: f32 } -> ?f32 {
+        // The ray against the infinite cylinder, then the end spheres; the nearest entry.
+        let mut best: ?f32 = null
+        let axis = math::vec3::sub{ a = p.b, b = p.a }
+        let len = math::vec3::length{ v = axis }
+        if len > 1e-5 {
+            let u = math::vec3::scale{ v = axis, s = 1.0 / len }
+            let oa = math::vec3::negate{ v = p.a }
+            let dd = math::vec3::sub{ a = dir, b = math::vec3::scale{ v = u, s = math::vec3::dot{ a = dir, b = u } } }
+            let od = math::vec3::sub{ a = oa, b = math::vec3::scale{ v = u, s = math::vec3::dot{ a = oa, b = u } } }
+            let qa = math::vec3::dot{ a = dd, b = dd }
+            let qb = 2.0 * math::vec3::dot{ a = dd, b = od }
+            let qc = math::vec3::dot{ a = od, b = od } - p.radius * p.radius
+            let disc = qb * qb - 4.0 * qa * qc
+            if qa > 1e-9 and disc >= 0.0 {
+                let s = (-qb - libm::sqrtf{ x = disc }) / (2.0 * qa)
+                if s >= 0.0 and s <= max {
+                    let hit = math::vec3::scale{ v = dir, s }
+                    let h = math::vec3::dot{ a = math::vec3::sub{ a = hit, b = p.a }, b = u }
+                    if h >= 0.0 and h <= len { best = s }
+                }
+            }
+        }
+        for c in [p.a, p.b] {
+            let b = math::vec3::dot{ a = dir, b = c }
+            let cc = math::vec3::dot{ a = c, b = c } - p.radius * p.radius
+            let disc = b * b - cc
+            if disc < 0.0 { continue }
+            let s = b - libm::sqrtf{ x = disc }
+            if s < 0.0 or s > max { continue }
+            if best is some{ value = x } { if s >= x { continue } }
+            best = s
+        }
+        return best
+    }
+
+    // The nearest Data-level actor's proxy a ray from `from` along unit `dir` meets within `max`
+    // meters, or null. The lower ID wins a tie. LevelSwitches.proxies off: never (the control).
+    fn cast_proxies { world: World, from: world::Pos, dir: math::Vec3, max: f32 } -> ?ProxyHit {
+        if not world.switches.proxies { return null }
+        let g = world.grid
+        if g.w == 0 { return null }
+        let mut best: ?ProxyHit = null
+        // The cells the segment crosses, sampled every quarter cell, each with its neighbours;
+        // a cell is read once (the sampled cells come in order, so a short list of seen cells will do).
+        let mut seen: [64]i64 = [0; 64]
+        let mut seen_n: usize = 0
+        let steps = @as(i32, max / (0.25 * world::CELL_SIZE)) + 1
+        for k in 0..steps + 1 {
+            let along = @min(@as(f32, k) * 0.25 * world::CELL_SIZE, max)
+            let at = world::normalize_pos{ p = world::offset_pos{ p = from, d = math::vec3::scale{ v = dir, s = along } } }
+            for dy in -1..2 {
+                for dx in -1..2 {
+                    let cx = at.cx + dx
+                    let cy = at.cy + dy
+                    let key = (@as(i64, cx) + 1000000) * 4000000 + (@as(i64, cy) + 1000000)
+                    let mut was = false
+                    for s in seen[..seen_n] { if s == key { was = true } }
+                    if was { continue }
+                    if seen_n < 64 {
+                        seen[seen_n] = key
+                        seen_n = seen_n + 1
+                    }
+                    for e in view_grid_cell{ grid = g, cx, cy } {
+                        let lv = data::get_row{ table = world.now.levels, id = e.id } ifnull { continue }
+                        if has_body_level{ level = lv.level } { continue }
+                        let p = make_proxy{ world, id = e.id, from } ifnull { continue }
+                        let s = cast_capsule{ p, dir, max } ifnull { continue }
+                        if best is some{ value = b } {
+                            if s > b.distance or (s == b.distance and e.id > b.id) { continue }
+                        }
+                        best = ProxyHit{ id = e.id, distance = s }
+                    }
+                }
+            }
+        }
+        return best
+    }
+}

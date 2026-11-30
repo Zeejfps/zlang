@@ -48,24 +48,24 @@ namespace app {
     // What one presented frame shows.
     struct Shown { cam: Meters, yaw: f32, pitch: f32, fixed: ?Seen, moving: ?Seen }
 
-    // What a frame shows, from the same functions build_frame uses (view::find_view, blend_pos).
+    // What a frame shows, from the same functions build_frame uses (view::find_view, blend_pos,
+    // game::find_drawn_pose: a Data-level mover drawn along its route).
     fn find_shown {
-        world: game::World, alpha: f32, look: view::Look, origin: world::Pos, track: [2]data::Id, size: render::Size,
+        world: game::World, land: terrain::Loaded, alpha: f32, look: view::Look, origin: world::Pos, track: [2]data::Id, size: render::Size,
     } -> !Shown {
         let t = math::clamp{ x = alpha, lo = 0.0, hi = 1.0 }
         let eye = try view::find_view{ world, alpha = t, look }
         return Shown{
             cam = measure_meters{ p = eye.pos, from = origin }, yaw = eye.yaw, pitch = eye.pitch,
-            fixed = find_seen{ world, id = track[0], alpha = t, eye, origin, size },
-            moving = find_seen{ world, id = track[1], alpha = t, eye, origin, size },
+            fixed = find_seen{ world, land, id = track[0], alpha = t, eye, origin, size },
+            moving = find_seen{ world, land, id = track[1], alpha = t, eye, origin, size },
         }
     }
 
-    fn find_seen { world: game::World, id: data::Id, alpha: f32, eye: view::View, origin: world::Pos, size: render::Size } -> ?Seen {
+    fn find_seen { world: game::World, land: terrain::Loaded, id: data::Id, alpha: f32, eye: view::View, origin: world::Pos, size: render::Size } -> ?Seen {
         if id == data::NONE { return null }
-        let now = data::get_row{ table = world.now.transforms, id } ifnull { return null }
-        let prev = data::get_row{ table = world.prev, id } ifnull { now }
-        let pos = view::blend_pos{ a = prev.pos, b = now.pos, t = alpha }
+        let drawn = game::find_drawn_pose{ world, id, ground = terrain::sample_ground{ land, _ } } ifnull { return null }
+        let pos = view::blend_pos{ a = drawn.prev_pos, b = drawn.pos, t = alpha }
         let d = world::delta_pos{ a = pos, b = eye.pos }
         let v = math::quat::rotate{ q = math::quat::conjugate{ q = eye.rot }, v = d }
         let mut s = Seen{ at = measure_meters{ p = pos, from = origin }, eye = v, sx = 0.0, sy = 0.0, on_screen = false }

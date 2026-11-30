@@ -111,6 +111,41 @@ namespace game {
     #data::component{ kind = "origin" }
     struct Origin { cx: i32, cy: i32 }
 
+    // Simulation levels (PLAN.md, Simulation levels), best first: `full` and `coarse` have a
+    // physics body, `data_high` and `data_low` none (data simulation owns the position, at two
+    // rates). levels.ctx says what each means per kind of actor.
+    enum SimLevel: u8 { full, coarse, data_high, data_low }
+
+    // On every simulated actor (an NPC, a dynamic or kinematic prop, a pick-up): its level, picked
+    // by relevance each tick (levels.ctx, pick_levels); the sync makes and removes bodies to match.
+    #data::component{ kind = "level" }
+    struct Level { level: SimLevel }
+
+    // A minimum level (PLAN.md, Pins): a placement's `pin = "data_high"` (Mara). A running talk
+    // pins its NPC to `full` without a row: the Talk row is the state.
+    #data::component{ kind = "pin" }
+    struct Pin { min: SimLevel }
+
+    // Data-level movement (and Full and Coarse): along the `route` record `path`'s way points,
+    // `along` meters into leg `leg` (way point leg -> leg + 1), at `speed` m/s, as of tick `tick`.
+    // An update advances it by the ticks since `tick`, at any rate (actors.ctx). `done`: a route
+    // without `loop` reached its last way point (the `arrived` event).
+    #data::component{ kind = "route" }
+    struct Route { path: data::Id, leg: i32 = 0, along: f32 = 0.0, speed: f32 = 1.4, tick: u64 = 0, done: bool = false }
+
+    // On the player: what relevance reads of the view (PLAN.md, Simulation levels: on screen,
+    // within scope range). `fov` the horizontal field of view in degrees (the view's 63 degrees
+    // vertical at 16:9); `zoom` the scope's magnification (1: none): it narrows the view cone and
+    // lengthens the sight range by its factor.
+    #data::component{ kind = "sight" }
+    struct Sight { fov: f32 = 95.0, zoom: f32 = 1.0 }
+
+    // On a location (a settlement or landmark record): the player came within its radius, at
+    // `tick`. A `wake { discover = @location }` reads it.
+    #data::component{ kind = "discovered" }
+    #data::table{ name = "discovered" }
+    struct Discovered { tick: u64 = 0 }
+
     // ---- written by hand: what isn't a field-by-field codec
 
     // A dialogue node's key: FNV-1a 64 of its name, top bit cleared (it is written as an

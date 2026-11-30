@@ -29,6 +29,14 @@ namespace game {
         heap: *mut heap::Heap,
         player: data::Id,
         session: data::Id,                                  // holds Clock and Toast
+        // Transient, never saved: the level changes of this tick's pick (the log's), the actor
+        // grid (levels.ctx), the volume index (rebuilt when the volumes change: a load), a full
+        // relevance pass owed (after a load), the test switches.
+        level_changes: list::List(LevelChange, heap::Heap),
+        grid: ActorGrid,
+        volume_index: world::VolumeIndex,
+        levels_full_pass: bool,
+        switches: LevelSwitches,
     }
 
     // What a load did besides applying: stale changes dropped (their authored entities are gone;
@@ -64,18 +72,36 @@ namespace game {
             free_state{ state = &now }
             return no_session
         }
-        let base = copy_state{ state = now, heap } iferr err{ error } {
-            free_state{ state = &now }
-            return error
-        }
         let mut w = World{
-            now, base,
+            now, base = new_state{ heap },
             prev = data::new_table(Transform){ realloc = heap::alloc, heap },
             contacts = list::new(ContactEvent){ realloc = heap::alloc, heap },
             defs, records, heap, player, session,
+            level_changes = list::new(LevelChange){ realloc = heap::alloc, heap },
+            grid = new_actor_grid{ heap },
+            volume_index = world::new_volume_index{ heap },
+            levels_full_pass = true,
+            switches = LevelSwitches{ .. },
         }
-        try data::copy_rows{ dst = &w.prev, src = w.now.transforms }
+        finish_world{ &w, ground } iferr err{ error } {
+            free_world{ world = &w }
+            return error
+        }
         return w
+    }
+
+    // The World's levels as built (levels.ctx, initial), its volume index, then the baseline.
+    fn finish_world { mut w: World, ground: &fn{ pos: world::Pos } -> f32 } -> ! {
+        try world::build_volume_index{ index = &w.volume_index, volumes = data::view_rows{ table = w.now.volumes } }
+        try pick_levels_as{ world = &w, ground = measure_level_ground{ ground, _ }, initial = true }
+        free_state{ state = &w.base }
+        w.base = try copy_state{ state = w.now, heap = w.heap }
+        try data::copy_rows{ dst = &w.prev, src = w.now.transforms }
+    }
+
+    // build_world's ground as a sample at full detail (what `ground` gives).
+    fn measure_level_ground { ground: &fn{ pos: world::Pos } -> f32, pos: world::Pos } -> world::GroundSample {
+        return world::GroundSample{ z = ground{ pos }, level = 0 }
     }
 
     fn free_world { mut world: World } {
@@ -83,6 +109,9 @@ namespace game {
         free_state{ state = &world.base }
         data::free_table{ table = &world.prev }
         list::free{ list = &world.contacts }
+        list::free{ list = &world.level_changes }
+        free_actor_grid{ grid = &world.grid }
+        world::free_volume_index{ index = &world.volume_index }
     }
 
     fn find_player { state: State } -> ?data::Id {
@@ -143,10 +172,19 @@ namespace game {
                     let p = try read_player{ rec }
                     try data::put_row{ table = &state.players, id = rec.id, row = p }
                     try data::put_row{ table = &state.occupants, id = rec.id, row = Occupant{ interior = data::NONE, trigger = data::NONE, territory = data::NONE } }
+                    try data::put_row{ table = &state.sights, id = rec.id, row = Sight{ .. } }
                 }
                 if try data::get_bool_or{ rec, field = "dormant", default = false } {
                     try data::put_row{ table = &state.dormant, id = rec.id, row = Dormant{} }
                 }
+                try fill_actor{ &state, rec, def, defs, ground, &t }
+            } else if rec.kind == "level_pin" {
+                // `level_pin { target = @placement min = "LEVEL" }`: a pin kept apart from the
+                // placement's own record (README.md, Record kinds).
+                let target = try data::get_id{ rec, field = "target" }
+                let name = try data::get_string{ rec, field = "min" }
+                let min = find_sim_level{ name } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "min", what = "full, coarse, data_high or data_low" } }
+                try data::put_row{ table = &state.pins, id = target, row = Pin{ min } }
             } else if rec.kind == "volume" {
                 // Attached: after every placement (below).
                 if data::has_field{ rec, field = "attach" } { continue }
@@ -193,6 +231,39 @@ namespace game {
         }
         try read_cuts{ rec, center = box.center, &v }
         return v
+    }
+
+    // A simulated actor's rows (levels.ctx): Level (data_low until the World's first pick) for an
+    // NPC, prop or item with collision; Pin from `pin = "LEVEL"`; Route from `route = @route`
+    // (`speed` m/s, default 1.4; `start` meters along it, default 0), the Transform put at that
+    // point on the ground.
+    fn fill_actor { mut state: State, rec: data::Record, def: EntityDef, defs: Defs, ground: &fn{ pos: world::Pos } -> f32, mut t: Transform } -> ! {
+        if def.kind != DefKind::npc and def.kind != DefKind::prop and def.kind != DefKind::item { return }
+        if def.collision == data::NONE { return }
+        try data::put_row{ table = &state.levels, id = rec.id, row = Level{ level = SimLevel::data_low } }
+        if data::has_field{ rec, field = "pin" } {
+            let name = try data::get_string{ rec, field = "pin" }
+            let min = find_sim_level{ name } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "pin", what = "full, coarse, data_high or data_low" } }
+            try data::put_row{ table = &state.pins, id = rec.id, row = Pin{ min } }
+        }
+        if not data::has_field{ rec, field = "route" } { return }
+        let path = try data::get_id{ rec, field = "route" }
+        let route = find_route_def{ defs, id = path } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "route", what = "a route record" } }
+        let speed = try data::get_f32_or{ rec, field = "speed", default = 1.4 }
+        if not (speed > 0.0 and speed < 50.0) { return bad_field{ id = rec.id, name = rec.name, field = "speed", what = "meters a second, above 0 and below 50" } }
+        let start = try data::get_f32_or{ rec, field = "start", default = 0.0 }
+        if start < 0.0 { return bad_field{ id = rec.id, name = rec.name, field = "start", what = "meters along the route, 0 or more" } }
+        // `start` meters in: the route walked there at 1 m a tick-second from leg 0.
+        let mut r = Route{ path, speed = 1.0, .. }
+        advance_route{ def = route, r = &r, ticks = @as(i64, start * 60.0) }
+        r.speed = speed
+        r.done = false
+        try data::put_row{ table = &state.routes, id = rec.id, row = r }
+        let at = find_route_point{ def = route, leg = r.leg, along = r.along }
+        t.pos = world::Pos{ cx = at.cx, cy = at.cy, x = at.x, y = at.y, z = ground{ pos = at } }
+        t.rot = find_route_facing{ def = route, leg = r.leg }
+        try data::put_row{ table = &state.transforms, id = rec.id, row = t }
+        if data::find_row{ table = state.kinematics, id = rec.id } is some{ value = k } { k.target = t.pos }
     }
 
     // ---- saves
@@ -311,6 +382,9 @@ namespace game {
         world.now = fresh
         try data::copy_rows{ dst = &world.prev, src = world.now.transforms }
         list::clear{ list = &world.contacts }
+        list::clear{ list = &world.level_changes }
+        try world::build_volume_index{ index = &world.volume_index, volumes = data::view_rows{ table = world.now.volumes } }
+        world.levels_full_pass = true
         let mut report = LoadReport{ dropped = d.dropped.len, dropped_ids = [data::NONE; 8], unused = data::count_unused{ delta = d } }
         for id at i in list::items{ list = d.dropped } {
             if i < 8 { report.dropped_ids[i] = id }

@@ -370,6 +370,13 @@ namespace phys {
         b3::b3Body_SetAwake{ box3d = &w.physics, bodyId = b.body, awake = true }
     }
 
+    // Puts the body (and its island) to sleep until something touches it: the slice's Coarse
+    // props (engine/slice/game/levels.ctx).
+    fn sleep_body { mut w: World, id: u64 } -> ! {
+        let b = try find_body{ w, id }
+        b3::b3Body_SetAwake{ box3d = &w.physics, bodyId = b.body, awake = false }
+    }
+
     fn read_body { mut w: World, id: u64 } -> ?BodyState {
         let b = map::get{ m = w.bodies, key = id } ifnull { return null }
         return read_state{ &w, body = b.body }

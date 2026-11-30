@@ -1,0 +1,104 @@
+// Simulation levels in motion (engine/slice/game/levels.ctx; tests/world/levels.sh): the hermit
+// by the watchtower through every level and back as the player walks the road from the
+// crossroads to it and back, with the zoom (a far actor rises only while looked at through it),
+// the sight ray on a Data-level actor (its hit proxy) and a few degrees aside, pacing across the
+// full threshold (one change, not one per crossing), the bodies counted against the levels at
+// each stage. `watch` prints each change with its distance from the eye.
+//   bash engine/slice/tests/world/levels.sh
+step 2
+teleport 3 2 36 2 ground
+step 30
+watch hermit
+expect level hermit data_low
+expect bodies_match
+
+// ---- the zoom: 290 m away, looked at
+face hermit
+step 2
+expect level hermit data_low
+zoom 4
+step 2
+expect level hermit data_high
+zoom 1
+step 2
+expect level hermit data_low
+expect bodies_match
+
+// ---- up the road: data_high at 200 m
+log segment approach
+hold shift
+goto_pos 3 2 81 62 2 3000
+expect level hermit data_low
+goto_pos 3 2 126 122 2 3000
+release shift
+step 10
+expect level hermit data_high
+expect bodies_match
+
+// ---- visible means hittable: 138 m away at data_high, its hit proxy; 4 degrees aside, nothing
+face hermit
+step 2
+sight
+expect sight hermit
+// shot data_high
+turn 4 0
+step 1
+sight
+expect sight none
+turn -4 0
+step 1
+
+// ---- on: coarse at 80 m
+hold shift
+goto_pos 4 3 40 54 2 3000
+goto_pos 4 3 58 81 0.5 3000
+release shift
+step 10
+expect level hermit coarse
+expect bodies_match
+face hermit
+step 1
+// shot coarse
+
+// ---- pacing across the full threshold (30 m): 33.8 m to 26.2 m and back, five times
+log segment pace
+watch hermit
+goto_pos 4 3 62.68 88.02 0.4 3000
+goto_pos 4 3 58 81 0.4 3000
+goto_pos 4 3 62.68 88.02 0.4 3000
+goto_pos 4 3 58 81 0.4 3000
+goto_pos 4 3 62.68 88.02 0.4 3000
+goto_pos 4 3 58 81 0.4 3000
+goto_pos 4 3 62.68 88.02 0.4 3000
+goto_pos 4 3 58 81 0.4 3000
+goto_pos 4 3 62.68 88.02 0.4 3000
+goto_pos 4 3 58 81 0.4 3000
+step 10
+expect changes 1
+expect level hermit full
+expect bodies_match
+face hermit
+step 1
+// shot full
+
+// ---- to the hermit, then all the way back down the road
+log segment back
+goto_pos 4 3 76 108 2 3000
+expect level hermit full
+expect bodies_match
+watch hermit
+hold shift
+goto_pos 4 3 40 54 2 3000
+expect level hermit coarse
+expect bodies_match
+goto_pos 3 2 126 122 2 3000
+goto_pos 3 2 81 62 2 3000
+expect level hermit data_high
+expect bodies_match
+goto_pos 3 2 36 2 2 3000
+release shift
+step 10
+expect level hermit data_low
+expect changes 3
+expect bodies_match
+levels

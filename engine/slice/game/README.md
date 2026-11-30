@@ -11,13 +11,17 @@ Proof:
 game::step_logic{ &w, input }      clear contacts; PrevTransform = Transform; clock + 1; expire toast;
                                    look; inventory toggle; dialogue choice (talking) or movement wish
                                    + interaction (not talking); followers' Kinematic targets
-shell: apply Teleport rows, Mover wish/jump, Kinematic targets -> physics step
+shell: apply Teleport rows, the origin shift, the collision ring (app/sync.ctx, prepare_physics)
+game::pick_levels{ &w, ground }    every actor's level by relevance and pins (levels.ctx); promotions snapped
+game::step_actors{ &w, ground }    routes advanced at each level's rate; Data-level Transforms (actors.ctx)
+shell: bodies follow levels; Mover wish/jump, Kinematic targets -> physics step
 shell: write back Transform, Motion, Mover.velocity/grounded/ground, the session's Origin; push contacts to w.contacts
-game::react_to_physics{ &w }       volumes at the player (Occupant), wake records on Trigger entry,
-                                   barks from contacts, quest rules
+game::react_to_physics{ &w }       volumes at the player (Occupant), Trigger-entry wakes, barks, quest
+                                   rules, discovered locations, the other wakes
 render prep: describe_hud, collect_drawables, collect_lights, find_interior, describe_eye (read only)
 ```
-- Fixed tick 1/60 s (`game::TICK`). Both fns are plain functions of the World and the Input: no wall clock, no hash-order iteration.
+- Fixed tick 1/60 s (`game::TICK`). Every fn is a plain function of the World, the Input and `ground`: no wall clock, no hash-order iteration.
+- `ground: &fn{ pos } -> world::GroundSample` answers from memory: the shell passes the held fields' collision surface, else the store's best detail (app/sync.ctx, sample_collision_ground). The set of held fields depends on the Origin row alone, so the answers are deterministic.
 
 ## Shell-facing functions
 ```
@@ -36,6 +40,12 @@ fn collect_lights { world: World, heap: *mut arena::Arena } -> ![]Light
 fn find_interior { world: World, pos: world::Pos } -> ?Interior
 fn find_target { world: World } -> ?data::Id                       // what the crosshair is on
 fn find_tick { world: World } -> u64
+fn pick_levels { mut world: World, ground } -> !                   // levels.ctx
+fn step_actors { mut world: World, ground } -> !                   // actors.ctx
+fn find_drawn_pose { world: World, id: data::Id, ground } -> ?DrawnPose   // what render prep draws
+fn cast_proxies { world: World, from: world::Pos, dir: math::Vec3, max: f32 } -> ?ProxyHit   // sight.ctx
+fn find_actor_facing { world: World, id: data::Id } -> ?math::Quat // a route walker's heading (the sync turns its body)
+fn is_due { id: data::Id, tick: u64, period: u64 } -> bool         // a level's update tick, staggered by ID
 fn find_entity_def / find_mesh_def / find_collision_def { defs: Defs, id: data::Id } -> ?EntityDef / ?MeshDef / ?CollisionDef
 fn find_material { defs: Defs, name: []u8 } -> ?MaterialDef        // by GLB material name
 fn find_material_def { defs: Defs, id: data::Id } -> ?MaterialDef
@@ -56,7 +66,7 @@ fn apply_delta_text { mut world: World, file: []u8, text: []u8, heap: *mut arena
 
 ## World
 - `now: State`, `base: State` (as loaded: what saves diff against), `prev` and `contacts` (transient), `defs: Defs`, `records: data::RecordSet`, `heap`, `player: data::Id`, `session: data::Id` (the record holding Clock and Toast).
-- **Transient** (never saved, never in the baseline): `prev: data::Table(Transform)` (PrevTransform) and `contacts: list::List(ContactEvent)`.
+- **Transient** (never saved, never in the baseline): `prev: data::Table(Transform)` (PrevTransform), `contacts: list::List(ContactEvent)`, `level_changes` (this tick's, for the log), `grid` (actors by cell, levels.ctx), `volume_index` (rebuilt at build and every load), `levels_full_pass`, `switches` (a script's test switches: `levels ...`).
 - `State`: one `data::Table` per component, `tombstones`, `runtime_ids`. Generated, with new/free/copy/equal/diff/apply/dump/destroy over every table (Components are declared once, below). `state.ctx` keeps `SCHEMA`, `wrong_schema` and `copy_state`.
 
 ## Components are declared once
@@ -96,11 +106,16 @@ Hand-written, and why:
 - `Toast { kind: ToastKind, subject: data::Id, count: i32, since, until: u64 }` `toast`, on the session: logic. `message` names a message record; `picked_up`, `received`, `handed_over` an item definition.
 - `Cooldown { until: u64 }` `cooldown`, on a bark record: logic.
 - `Origin { cx, cy: i32 }` `origin`, on the session: the **shell's sync** (the physics frame's origin cell, written at each build and origin shift; a load builds physics there).
+- `Level { level: SimLevel }` `level` (`full`, `coarse`, `data_high`, `data_low`): load (an NPC, prop or item with collision; the World's first pick sets it); **pick_levels**. The sync makes a dynamic or kinematic body exactly while it is full or coarse.
+- `Pin { min: SimLevel }` `pin`: load (`pin = "LEVEL"` on a placement, or a `level_pin` record); a script's `unpin`.
+- `Route { path, leg, along, speed, tick, done }` `route`: load (`route = @route`); **step_actors** (every level), pick_levels (caught up on promotion), a wake (its tick set to now).
+- `Sight { fov, zoom }` `sight`, on the player: load (95 degrees, 1); a script's `zoom`.
+- `Discovered { tick }` `discovered` (table `discovered`), on a settlement or landmark record: react_to_physics, once, when the player is within its radius.
 - `world::Volume { center, half, rot, properties: u32, cuts, cut_count }` `volume`: load. Properties as empty blocks in saves (`trigger = {}`); `cuts` only when it has some (the box's frame).
 
 ## Queries for render prep and the sync
 - `Eye { pos (feet + eye height), yaw, pitch, forward }`.
-- `Drawable { id, mesh, pos, rot, prev_pos, prev_rot, emissive }`: every entity with a Transform and a mesh. `emissive` is 0 while dormant (the sentinel glows only awake), 1 otherwise; multiply the parts' `emissive`. Held items have no Transform: not drawn. The player has no mesh.
+- `Drawable { id, mesh, pos, rot, prev_pos, prev_rot, emissive }`: every entity with a Transform and a mesh. `emissive` is 0 while dormant (the sentinel glows only awake), 1 otherwise; multiply the parts' `emissive`. Held items have no Transform: not drawn. The player has no mesh. An awake Data-level actor on a route is drawn where its route puts it this tick and last (find_drawn_pose), z on `ground`: it moves every frame between its slower updates.
 - `Light { id, pos, prev_pos, color, radius, intensity }`: definition `light` at the entity's transform; none while dormant (lantern, sentinel, campfire, lamp posts; a held lantern has none).
 - `Interior { volume, title }`: the innermost Interior volume at a position; the view measures its interior factor from it, and the renderer lights its inside by GI through `Frame.interiors`.
 - Physics: walk `w.now.bodies` (Transform + `find_collision_def{ defs = w.defs, id = body.collision }`). `BodyKind::fixed` (`"static"` in records), `dynamic`, `kinematic`, `character` (the player: a character controller fed by Mover, capsule from `col_player`, numbers in `w.defs.player`).
@@ -136,7 +151,28 @@ Hand-written, and why:
 - `dialogue { quest nodes = [ { name line greeting when choices = [ { text when effects next } ] } ] }`. `next` names a node; none ends. At most 4 choices.
 - Condition block `when = { quest stage stage_min stage_below has lacks }`: all given tests hold. `quest` defaults to the quest record's / dialogue's. `has`/`lacks` name item definitions in the player's inventory.
 - Effect blocks `{ set_stage = N }`, `{ give = @item count }`, `{ take = @item count }`, `{ toast = @message }`; `quest` as above.
-- `wake { target enter who }`; `bark { volume min_impulse message cooldown }`; `message { text }`.
+- `wake { target ... }` with exactly one trigger: `enter = @volume who = @player` (a Trigger volume entered), `discover = @location` (a settlement or landmark discovered), `quest = @quest stage = N` (the stage reached or passed), `at = { day hour minute }` (the clock reaches it: 1 game minute = 60 ticks), `after = @entity event = "woken" | "picked_up" | "arrived"`. `bark { volume min_impulse message cooldown }`; `message { text }`.
+- `placement` adds `pin = "LEVEL"`, `route = @route`, `speed` (m/s, default 1.4), `start` (meters along the route, default 0: the Transform starts there, on the ground).
+- `route { points = [(cx, cy, x, y, z), ...] loop }`: at least 2 way points, z unused (the ground decides); `loop` closes the last to the first. `level_pin { target min }`: a Pin row on `target`.
+- `settlement` and `landmark` (content/world/roads.rec): `center` and `radius` make them locations to discover.
+
+## Simulation levels (levels.ctx, actors.ctx, sight.ctx)
+| Kind | full | coarse | data_high, data_low |
+|------|------|--------|---------------------|
+| walker (kinematic NPC; a Route walks it) | kinematic capsule, moved to its route point every tick on the collision ground | the same capsule, put at its route point every 4 ticks (staggered), at rest between: Box3D neither integrates it nor moves its broadphase proxy; drawn along its route | no body; the route advanced every 6 / 60 ticks (staggered by ID) by the ticks elapsed; z the ground at the best resident detail; drawn along its route |
+| prop, pick-up (dynamic) | dynamic body | the same body, put to sleep (Motion zeroed) once under 0.3 m/s; a touch wakes it | no body, its last pose (nothing moves a prop in data) |
+| follower (the sentinel) | kinematic body (as before) | counts as full | no body; moves to its follow target every tick |
+| fixed NPC (Mara) | her cell's static capsule, whatever her level | the same | the same while her cell is attached; the hit proxy when it isn't |
+- **Relevance**, from data only: distance eye to actor, up at 30 / 80 / 200 m (full, coarse, data_high), down at 40 / 100 / 240 m; on screen within the sight range (120 m times the zoom; the cone the Sight's half field of view over the zoom; kept to 1.2 times the range and 5 degrees wider) at least data_high; the player's Interior volume (Occupant) shared: at least coarse. Pins and a running talk (full) set floors.
+- **The ring rule:** full and coarse only in the 3 x 3 cells around the Origin row (PHYSICS_RING, the sync's ring). Coarse's down threshold (100 m) is inside the 112 m the player always has to the ring's edge, so only pins and Interiors meet the rule: they clip to data_high.
+- **Promotion** (data to coarse or full): a walker's route caught up to now, its Transform put there on the collision surface (the shell's `ground`), PrevTransform and Kinematic target with it. A body made from data with zero Motion starts asleep.
+- **Rates:** coarse every 4 ticks, data_high every 6, data_low every 60, each staggered by ID (`is_due`); a Route update advances by the ticks since its own tick, so every rate reaches the same place (levels.sh: 0.4 mm apart after a minute).
+- **Visible means hittable:** cast_proxies tests a ray against each Data-level actor's capsule (its first collision shape's footprint and height), the cells along the ray and their neighbours; the shell's cast_sight joins it with the physics ray.
+- **The grid:** actors by cell, rebuilt every 30 ticks or when the Level table's size changes; a far cell (past every rule's reach + 30 m) whose actors are all data_low is skipped whole.
+
+## Activation (logic.ctx, run_wakes)
+- A wake record's trigger is checked every react while its target sleeps (Trigger entry is an event of update_occupancy's); `wake_entity` removes Dormant once and starts the target's route clock now (no catch-up: no clock ran while dormant).
+- Dormant actors run no clock: no route updates, no follower moves. Their level is still picked (they are drawn and hit), which never changes their other rows.
 
 ## Decisions
 - **Pickup removes Transform, Body and Motion; Contained marks the holder.** Why: a held item has no place of its own; render and the sync need no "held" check, and no stale transform lingers in saves.
@@ -159,10 +195,17 @@ Hand-written, and why:
 
 - **A mesh's `model` is an asset name, not a path.** Why: one GLB per asset in one flat directory (PLAN, File formats); a release archive maps the same name to an entry; records don't change when the content directory moves.
 - **Material records match GLB materials by name and carry no textures of their own beyond a shared detail set.** Why: the models' albedo is vertex colour (assets_src); a shared set of names (assets_src/README.md, Materials) covers every model, so one record retunes every use.
+- **Levels are picked mid-tick, after the sync's ring update and before the step.** Why: the ring rule reads this tick's Origin row, a promotion snaps to tiles the ring holds, and the reconcile that follows makes the bodies in the same tick (no tick with a level and no body).
+- **Coarse walkers are put on their routes every 4 ticks, at rest between, and drawn along their routes.** Why: a kinematic body moving at a velocity costs Box3D as much at 4 ticks as at 1 (its proxy moves every step); one at rest between teleports costs a quarter of its broadphase work and none of the walker's per-tick logic (200 walkers: physics 0.130 to 0.095 ms a tick, levels.sh, tick cost). Its 23 cm steps don't show: render prep draws it along the route.
+- **Coarse props sleep at 0.3 m/s, and "asleep" is zero Motion.** Why: a body asleep is free to Box3D; making rest data lets a load and a promotion make the same sleeping body (friction/world_levels.md 2).
+- **Data-level walkers are drawn along their routes, not from their Transforms.** Why: the Transform moves every 6 or 60 ticks; the route is deterministic, so drawing it at the frame's time is exact and smooth (levels.sh, frames).
+- **Routes are records; the Route row is a place on one.** Why: components hold no lists; a place (leg, meters, tick) advances to the same spot at any rate.
+- **Mara's pin is a `level_pin` record beside the valley's content.** Why: the valley's quest content stays untouched; `pin = ` on a placement does the same for new content.
 - **Materials are definitions, not state.** Why: never change at run time; dumps and saves hold state tables only, so they are unchanged.
 
 ## Out of scope
 - Dropping items: GAME.md's controls have no drop key. Reason: nothing calls it; adding the Body back on drop is the inverse of `pick_up`.
-- Quest-stage, location and date wake triggers: only Trigger entry by the player. Reason: the slice has one wake record.
-- Compound volume shapes and a spatial index. Reason: GAME.md, four volumes, each a box or a box cut by planes.
+- Compound volume shapes. Reason: no volume needs two pieces (GAME.md, Volumes; world_levels.rec).
+- Routes planned at run time: nothing plans at run time in this stage (the navigation stage's graphs make route records or way-point rows; friction/world_levels.md 4).
+- Terrain beyond the physics ring doesn't block the sight ray: only the ring's height fields are in physics; a proxy far beyond a hill is hit. Reason: no data-side height-field ray yet; the view draws such an actor anyway.
 - Portals opening or closing at run time (state rows, saved): no door in the slice opens or closes (GAME.md); `open` is authored.

@@ -10,14 +10,17 @@
 // Portals (PLAN.md, Volumes): an opening on a volume's boundary, `Portal`. They are the game's
 // data beside the volume (game::VolumeDef.portals); the type and its geometry are here.
 //
-// Point query: a linear scan over the volumes given. A spatial index is excluded: the slice has
-// four volumes (GAME.md, Volumes).
+// Point query: `find_innermost` scans the volumes given; `find_innermost_in` asks a
+// `VolumeIndex` (PLAN.md, Volumes: "point queries use a spatial index per worldspace"): per cell,
+// the volumes whose bounding box touches it, in the slice's order, so a query reads one cell's
+// list and gives the same answer as the scan. Why per cell: positions are already cell-relative,
+// a volume touches a few cells, and a cell's list stays short however many volumes the world has.
 //
 // Overlap: each property kind resolves on its own, and the innermost volume wins, which is the
 // smallest by volume among those that contain the point and have that property. Equal volumes:
 // the first in the slice given.
 
-use std::math as libm
+use std::{heap, list, map, math as libm}
 
 namespace world {
     // The property kinds of PLAN.md's table. A volume holds a set of them (`properties`, one bit
@@ -137,6 +140,124 @@ namespace world {
         let mut best: ?usize = null
         let mut best_size: f32 = 0.0
         for v at i in volumes {
+            if not has_property{ v, property } or not contains_point{ v, p } { continue }
+            let size = measure_volume{ v }
+            if best == null or size < best_size {
+                best = i
+                best_size = size
+            }
+        }
+        return best
+    }
+
+    // ---- the spatial index
+
+    struct VolumeCell { cx: i32, cy: i32 }
+    struct CellRange { first: u32, count: u32 }
+
+    // Per cell, the indices (into the slice it was built from) of the volumes whose bounding box
+    // touches the cell, ascending: `entries[first..first + count]`. `volumes`: the slice's length
+    // when built (a query against another slice is refused: it scans instead).
+    struct VolumeIndex {
+        cells: map::Map(VolumeCell, CellRange, heap::Heap),
+        entries: list::List(u32, heap::Heap),
+        volumes: usize,
+    }
+
+    fn new_volume_index { heap: *mut heap::Heap } -> VolumeIndex {
+        return VolumeIndex{
+            cells = map::make(VolumeCell, CellRange){ realloc = heap::alloc, heap },
+            entries = list::new(u32){ realloc = heap::alloc, heap },
+            volumes = 0,
+        }
+    }
+
+    fn free_volume_index { mut index: VolumeIndex } {
+        map::free{ m = &index.cells }
+        list::free{ list = &index.entries }
+    }
+
+    // The cells the volume's world bounding box touches: (min cx, min cy, max cx, max cy).
+    fn find_volume_cells { v: Volume } -> [4]i32 {
+        let ax = math::quat::rotate{ q = v.rot, v = math::Vec3{ x = v.half.x, y = 0.0, z = 0.0 } }
+        let ay = math::quat::rotate{ q = v.rot, v = math::Vec3{ x = 0.0, y = v.half.y, z = 0.0 } }
+        let az = math::quat::rotate{ q = v.rot, v = math::Vec3{ x = 0.0, y = 0.0, z = v.half.z } }
+        let ex = math::abs{ x = ax.x } + math::abs{ x = ay.x } + math::abs{ x = az.x }
+        let ey = math::abs{ x = ax.y } + math::abs{ x = ay.y } + math::abs{ x = az.y }
+        let lo = normalize_pos{ p = offset_pos{ p = v.center, d = math::Vec3{ x = -ex, y = -ey, z = 0.0 } } }
+        let hi = normalize_pos{ p = offset_pos{ p = v.center, d = math::Vec3{ x = ex, y = ey, z = 0.0 } } }
+        return [lo.cx, lo.cy, hi.cx, hi.cy]
+    }
+
+    // The index of `volumes`, built anew (what it held is dropped). Volumes without a property
+    // are left out: no query asks for them.
+    fn build_volume_index { mut index: VolumeIndex, volumes: []Volume } -> ! {
+        map::clear{ m = &index.cells }
+        list::clear{ list = &index.entries }
+        index.volumes = 0
+        // Count per cell, then give each cell its range, then fill in ascending volume order.
+        for v in volumes {
+            if v.properties == 0 { continue }
+            let c = find_volume_cells{ v }
+            for cy in c[1]..c[3] + 1 {
+                for cx in c[0]..c[2] + 1 {
+                    let key = VolumeCell{ cx, cy }
+                    let r = map::get{ m = index.cells, key } ifnull CellRange{ first = 0, count = 0 }
+                    try map::put{ m = &index.cells, key, value = CellRange{ first = 0, count = r.count + 1 } }
+                }
+            }
+        }
+        let mut total: u32 = 0
+        for v in volumes {
+            if v.properties == 0 { continue }
+            let c = find_volume_cells{ v }
+            for cy in c[1]..c[3] + 1 {
+                for cx in c[0]..c[2] + 1 {
+                    let key = VolumeCell{ cx, cy }
+                    let r = map::get{ m = index.cells, key } ifnull { continue }
+                    // first == 0 and count > 0 marks "no range yet": ranges are given in the order
+                    // cells are first met, each starting at the running total + 1 (shifted back below).
+                    if r.first == 0 {
+                        try map::put{ m = &index.cells, key, value = CellRange{ first = total + 1, count = r.count } }
+                        total = total + r.count
+                    }
+                }
+            }
+        }
+        try list::reserve{ list = &index.entries, extra = @as(usize, total) }
+        for _ in 0..total { try list::push{ list = &index.entries, item = 0 } }
+        let entries = list::items{ list = index.entries }
+        // Fill: a cell's cursor is first + how many it holds so far; `count` counts up again.
+        let mut filled = map::make(VolumeCell, u32){ realloc = index.cells.realloc, heap = index.cells.heap }
+        defer map::free{ m = &filled }
+        for v at i in volumes {
+            if v.properties == 0 { continue }
+            let c = find_volume_cells{ v }
+            for cy in c[1]..c[3] + 1 {
+                for cx in c[0]..c[2] + 1 {
+                    let key = VolumeCell{ cx, cy }
+                    let r = map::get{ m = index.cells, key } ifnull { continue }
+                    let k = map::get{ m = filled, key } ifnull 0
+                    entries[@as(usize, r.first - 1 + k)] = @as(u32, i)
+                    try map::put{ m = &filled, key, value = k + 1 }
+                }
+            }
+        }
+        index.volumes = volumes.len
+    }
+
+    // find_innermost through the index: the same answer, reading only p's cell's volumes. An
+    // index built from another slice (a different length) scans instead.
+    fn find_innermost_in { volumes: []Volume, index: VolumeIndex, property: Property, p: Pos } -> ?usize {
+        if index.volumes != volumes.len { return find_innermost{ volumes, property, p } }
+        let q = normalize_pos{ p }
+        let r = map::get{ m = index.cells, key = VolumeCell{ cx = q.cx, cy = q.cy } } ifnull { return null }
+        let entries = list::items{ list = index.entries }
+        let mut best: ?usize = null
+        let mut best_size: f32 = 0.0
+        for k in 0..r.count {
+            let i = @as(usize, entries[@as(usize, r.first - 1 + k)])
+            let v = volumes[i]
             if not has_property{ v, property } or not contains_point{ v, p } { continue }
             let size = measure_volume{ v }
             if best == null or size < best_size {

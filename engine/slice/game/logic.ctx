@@ -84,6 +84,8 @@ namespace game {
         try update_occupancy{ &world }
         try run_barks{ &world }
         try run_quest_rules{ &world }
+        try discover_locations{ &world }
+        try run_wakes{ &world }
     }
 
     // ---- look and movement
@@ -170,6 +172,7 @@ namespace game {
         _ = data::remove_row{ table = &world.now.motions, id = item }
         _ = data::remove_row{ table = &world.now.kinematics, id = item }
         _ = data::remove_row{ table = &world.now.teleports, id = item }
+        _ = data::remove_row{ table = &world.now.levels, id = item }
         _ = data::remove_row{ table = &world.prev, id = item }
         let held = if def.stackable { find_held_stack{ world, owner = world.player, def = def.id } } else { null }
         if held is some{ value = stack } {
@@ -293,17 +296,66 @@ namespace game {
         if now != old { try data::put_row{ table = &world.now.occupants, id = world.player, row = now } }
         if now.trigger != data::NONE and now.trigger != old.trigger {
             for wake in list::items{ list = world.defs.wakes } {
-                if wake.enter == now.trigger and wake.who == world.player {
-                    _ = data::remove_row{ table = &world.now.dormant, id = wake.target }
+                if wake.kind == WakeKind::enter and wake.enter == now.trigger and wake.who == world.player {
+                    try wake_entity{ &world, id = wake.target }
                 }
             }
         }
     }
 
-    // The ID of the innermost volume with `property` containing p, or NONE.
+    // The ID of the innermost volume with `property` containing p, or NONE (through the volume
+    // index: world::find_innermost_in).
     fn find_volume_at { world: World, property: world::Property, p: world::Pos } -> data::Id {
-        let at = world::find_innermost{ volumes = data::view_rows{ table = world.now.volumes }, property, p } ifnull { return data::NONE }
+        let at = world::find_innermost_in{ volumes = data::view_rows{ table = world.now.volumes }, index = world.volume_index, property, p } ifnull { return data::NONE }
         return data::view_ids{ table = world.now.volumes }[at]
+    }
+
+    // ---- activation (PLAN.md, Activation)
+
+    // Wakes `id`: one way (nothing adds Dormant back). Waking reads the world as it is now: its
+    // route's clock starts now, the dormant time is not caught up (no clock ran).
+    fn wake_entity { mut world: World, id: data::Id } -> ! {
+        if not data::remove_row{ table = &world.now.dormant, id } { return }
+        if data::find_row{ table = world.now.routes, id } is some{ value = r } { r.tick = find_tick{ world } }
+    }
+
+    // Locations the player is within the radius of (horizontally) are discovered, once.
+    fn discover_locations { mut world: World } -> ! {
+        let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return }
+        for loc in list::items{ list = world.defs.locations } {
+            if data::has_row{ table = world.now.discovered, id = loc.id } { continue }
+            let d = world::delta_pos{ a = t.pos, b = loc.center }
+            if d.x * d.x + d.y * d.y > loc.radius * loc.radius { continue }
+            try data::put_row{ table = &world.now.discovered, id = loc.id, row = Discovered{ tick = find_tick{ world } } }
+        }
+    }
+
+    // Each wake record whose target still sleeps and whose trigger holds now wakes it (Trigger
+    // entry is an event of update_occupancy's; the rest are states, checked every react).
+    fn run_wakes { mut world: World } -> ! {
+        let tick = find_tick{ world }
+        for wake in list::items{ list = world.defs.wakes } {
+            if wake.kind == WakeKind::enter { continue }
+            if not data::has_row{ table = world.now.dormant, id = wake.target } { continue }
+            let holds = match wake.kind {
+                enter => false,
+                discover => data::has_row{ table = world.now.discovered, id = wake.location },
+                quest => (data::get_row{ table = world.now.quests, id = wake.quest } ifnull Quest{ stage = 0 }).stage >= wake.stage,
+                time => tick >= wake.tick,
+                event => has_event{ world, id = wake.entity, event = wake.event },
+            }
+            if holds { try wake_entity{ &world, id = wake.target } }
+        }
+    }
+
+    // Whether entity `id` has had `event`: woken (awake now), picked up (held, or gone from the
+    // world after it was: a stack merged into another), arrived (its route's end reached).
+    fn has_event { world: World, id: data::Id, event: EntityEvent } -> bool {
+        return match event {
+            woken => not data::has_row{ table = world.now.dormant, id },
+            picked_up => data::has_row{ table = world.now.contained, id } or not data::has_row{ table = world.now.instances, id },
+            arrived => (data::get_row{ table = world.now.routes, id } ifnull Route{ path = data::NONE, .. }).done,
+        }
     }
 
     // Whether `id` is a prop whose position is inside the volume.

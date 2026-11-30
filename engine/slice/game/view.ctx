@@ -24,17 +24,18 @@ namespace game {
     }
 
     // Every entity with a Transform whose definition has a mesh, in table order. A held item has
-    // no Transform, so it is not drawn. The array lives in `heap`.
-    fn collect_drawables { world: World, heap: *mut arena::Arena } -> ![]Drawable {
+    // no Transform, so it is not drawn. An awake Data-level actor on a route is drawn where its
+    // route puts it (actors.ctx, find_drawn_pose: smooth between its slower updates), on `ground`.
+    // The array lives in `heap`.
+    fn collect_drawables { world: World, heap: *mut arena::Arena, ground: &fn{ pos: world::Pos } -> world::GroundSample } -> ![]Drawable {
         let mut out = list::new(Drawable){ realloc = arena::alloc, heap }
-        for id at i in data::view_ids{ table = world.now.transforms } {
-            let t = data::view_rows{ table = world.now.transforms }[i]
+        for id in data::view_ids{ table = world.now.transforms } {
             let inst = data::get_row{ table = world.now.instances, id } ifnull { continue }
             let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
             if def.mesh == data::NONE { continue }
-            let prev = data::get_row{ table = world.prev, id } ifnull { t }
+            let p = find_drawn_pose{ world, id, ground } ifnull { continue }
             let emissive: f32 = if data::has_row{ table = world.now.dormant, id } { 0.0 } else { 1.0 }
-            try list::push{ list = &out, item = Drawable{ id, mesh = def.mesh, pos = t.pos, rot = t.rot, prev_pos = prev.pos, prev_rot = prev.rot, emissive } }
+            try list::push{ list = &out, item = Drawable{ id, mesh = def.mesh, pos = p.pos, rot = p.rot, prev_pos = p.prev_pos, prev_rot = p.prev_rot, emissive } }
         }
         let items = try list::take{ list = &out }
         return items

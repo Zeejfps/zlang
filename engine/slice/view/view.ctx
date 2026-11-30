@@ -19,7 +19,11 @@ namespace view {
     // Vertical field of view: 63 degrees, about 95 degrees across at 16:9.
     const FOV_Y: f32 = 1.1
     const NEAR: f32 = 0.08
-    const FAR: f32 = 1600.0
+    // To the horizon: the world's diagonal is 2.9 km (stream.ctx draws its far terrain).
+    const FAR: f32 = 4000.0
+    // Point lights within this of the eye (a far settlement's lamps don't light the near ground,
+    // and the light grid holds 1024): the farthest light in the slice's content reaches 14 m.
+    const LIGHT_RANGE: f32 = 400.0
     // Frame.exposure deep inside an Interior, blended from the look's by the interior factor
     // (interior.ctx). The renderer's eye adaptation works on top of it (never darker, at most 8
     // times brighter: render_vk/PIPELINE.md, GI, Exposure). Kept as a look decision for the look
@@ -67,8 +71,10 @@ namespace view {
         let mut lights = list::new(render::PointLight){ realloc = arena::alloc, heap = scratch }
         // The statics (terrain, scatter, static entities) are the renderer's already (load_assets).
         try list::reserve{ list = &instances, extra = 256 }
-        try add_drawables{ world, assets, alpha = t, tick, viewer = eye.pos, &instances, scratch }
-        try add_lights{ world, alpha = t, tick, &lights, scratch }
+        try add_drawables{ world, assets, land, alpha = t, tick, viewer = eye.pos, &instances, scratch }
+        try add_lights{ world, alpha = t, tick, eye = eye.pos, &lights, scratch }
+        // The streamed terrain: far nodes and near cells (stream.ctx: update_view_stream ran).
+        if assets.stream is some{ value = vs } { for x in list::items{ list = vs.instances } { try list::push{ list = &instances, item = x } } }
         try add_carried{ world, assets, eye, tick, alpha = t, &instances, &lights }
         let hud = try build_hud{ world, alpha = t, size, carrying = find_carried{ world } != null, scratch }
 
@@ -134,10 +140,10 @@ namespace view {
     // entity's glows draw unlit-dark (dimmed, no glow). A static entity's lit mesh is the
     // renderer's already (load_assets).
     fn add_drawables {
-        world: game::World, assets: Assets, alpha: f32, tick: u64, viewer: world::Pos,
+        world: game::World, assets: Assets, land: terrain::Loaded, alpha: f32, tick: u64, viewer: world::Pos,
         mut instances: list::List(render::Instance, arena::Arena), scratch: *mut arena::Arena,
     } -> ! {
-        let drawables = try game::collect_drawables{ world, heap = scratch }
+        let drawables = try game::collect_drawables{ world, heap = scratch, ground = terrain::sample_ground{ land, _ } }
         for d in drawables {
             let dm = find_def_mesh{ assets, mesh_def = d.mesh } ifnull { continue }
             let pos = blend_pos{ a = d.prev_pos, b = d.pos, t = alpha }
@@ -227,8 +233,10 @@ namespace view {
 
     // Every light the data has (game::collect_lights), interpolated, colour linear, flames
     // flickering.
-    fn add_lights { world: game::World, alpha: f32, tick: u64, mut lights: list::List(render::PointLight, arena::Arena), scratch: *mut arena::Arena } -> ! {
+    fn add_lights { world: game::World, alpha: f32, tick: u64, eye: world::Pos, mut lights: list::List(render::PointLight, arena::Arena), scratch: *mut arena::Arena } -> ! {
         for l in try game::collect_lights{ world, heap = scratch } {
+            let away = world::delta_pos{ a = l.pos, b = eye }
+            if math::vec3::length{ v = away } > LIGHT_RANGE { continue }
             try list::push{ list = &lights, item = render::PointLight{
                 pos = blend_pos{ a = l.prev_pos, b = l.pos, t = alpha },
                 color = make_light_color{ c = l.color },

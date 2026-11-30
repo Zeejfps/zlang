@@ -1,4 +1,4 @@
-use std::{Args, Fs, Io, Mem, arena, fs, heap, io, list, math as libm, utf8}
+use std::{Args, Clock, Fs, Io, Mem, arena, fs, heap, io, list, math as libm, utf8}
 
 // The game-logic trial: "The Lost Lantern" played at data level, through game::Input and a
 // stand-in sync (play.ctx), with no window, GPU or physics. Two routes:
@@ -10,11 +10,24 @@ use std::{Args, Fs, Io, Mem, arena, fs, heap, io, list, math as libm, utf8}
 //   B: the lantern first, then Mara: the quest completes from stage 0.
 //
 //   kotor/tools/ctxc run engine/trials/game_logic [-- DIR CONTENT]
+//   kotor/tools/ctxc run engine/trials/game_logic -- bench [CONTENT]     (bench.ctx: the levels' costs)
 //
 // DIR is the trial's directory (default engine/trials/game_logic, run from the repository's
 // root), CONTENT the records (default engine/slice/content). DIR/out gets midway.delta,
 // playthrough.delta and dump.txt. Exits 0 only if every expectation holds.
-fn main { mut io: Io, mut mem: Mem, mut fs: Fs, args: Args } -> !i32 {
+fn main { mut io: Io, mut mem: Mem, mut fs: Fs, mut clock: Clock, args: Args } -> !i32 {
+    if args.len > 0 and args[0] == "bench" {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 256 << 20 }
+        defer data::release_arena{ &mem, a = &recs }
+        let content: []u8 = if args.len > 1 { args[1] } else { "engine/slice/content" }
+        trial::run_bench{ &io, &fs, &clock, &h, &recs, content } iferr err{ error } {
+            let mut e = io::to_stderr{ &io }
+            _ = @fmt(&e, "FAIL: {}\n", error)
+            return 1
+        }
+        return 0
+    }
     let root: []u8 = if args.len > 0 { args[0] } else { "engine/trials/game_logic" }
     let content: []u8 = if args.len > 1 { args[1] } else { "engine/slice/content" }
     let mut h = heap::new{ &mem }

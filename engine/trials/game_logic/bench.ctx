@@ -1,0 +1,156 @@
+// The levels' data-side costs, without a window or physics (tests/world/levels.sh, "levels bench"):
+//
+//   kotor/tools/ctxc run engine/trials/game_logic -- bench [CONTENT]
+//
+// volumes    2 000 random boxes over the 16 x 16 world: the point query by scan
+//            (world::find_innermost) against the index (world::find_innermost_in), 100 000
+//            queries, half of them inside some box; the answers must be equal. Control: one box
+//            moved after the index was built: the stale index answers differently.
+// relevance  the game's world plus 5 000 actors spread over every cell, the player walking 600
+//            ticks: game::pick_levels' mean and worst time a tick, and with every pass a full one
+//            (the far cells not skipped).
+
+use std::{Clock, Fs, Io, arena, clock, heap, list}
+
+namespace trial {
+    fn next_bench { mut s: u64 } -> u64 {
+        s = s ^ ((s & 0x0007ffffffffffff) << 13)
+        s = s ^ (s >> 7)
+        s = s ^ ((s & 0x00007fffffffffff) << 17)
+        return s
+    }
+
+    fn bench_unit { mut s: u64 } -> f32 { return @as(f32, next_bench{ &s } >> 40) / 16777216.0 }
+
+    fn bench_pos { mut s: u64, z_most: f32 } -> world::Pos {
+        let cx = @as(i32, next_bench{ &s } % 16) - 8
+        let cy = @as(i32, next_bench{ &s } % 16) - 8
+        let x = bench_unit{ &s } * 128.0
+        let y = bench_unit{ &s } * 128.0
+        let z = bench_unit{ &s } * z_most
+        return world::Pos{ cx, cy, x, y, z }
+    }
+
+    fn sample_flat_ground { pos: world::Pos } -> world::GroundSample { return world::GroundSample{ z = GROUND_Z, level = 0 } }
+
+    fn run_bench { mut io: Io, mut fs: Fs, mut clock: Clock, mut h: heap::Heap, mut recs: arena::Arena, content: []u8 } -> ! {
+        try bench_volumes{ &io, &clock, &h }
+        try bench_relevance{ &io, &fs, &clock, &h, &recs, content }
+    }
+
+    fn bench_volumes { mut io: Io, mut clock: Clock, mut h: heap::Heap } -> ! {
+        let mut s: u64 = 0x9e3779b97f4a7c15
+        let mut volumes = list::new(world::Volume){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &volumes }
+        let up = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }
+        for _ in 0..2000 {
+            let props = if next_bench{ &s } % 2 == 0 { world::make_property_bit{ property = world::Property::trigger } } else { world::make_property_bit{ property = world::Property::territory } | world::make_property_bit{ property = world::Property::trigger } }
+            let center = bench_pos{ &s, z_most = 100.0 }
+            let hx = 2.0 + 28.0 * bench_unit{ &s }
+            let hy = 2.0 + 28.0 * bench_unit{ &s }
+            let hz = 5.0 + 35.0 * bench_unit{ &s }
+            let angle = 6.2831853 * bench_unit{ &s }
+            try list::push{ list = &volumes, item = world::Volume{
+                center, half = math::Vec3{ x = hx, y = hy, z = hz },
+                rot = math::quat::from_axis_angle{ axis = up, angle }, properties = props, ..
+            } }
+        }
+        let vs = list::items{ list = volumes }
+        let mut index = world::new_volume_index{ heap = &h }
+        defer world::free_volume_index{ index = &index }
+        let t0 = clock::read_monotonic{ &clock }
+        try world::build_volume_index{ &index, volumes = vs }
+        let build_ns = clock::read_monotonic{ &clock } - t0
+        // The queries: half anywhere, half near a box's centre (inside it, mostly).
+        let n: usize = 100000
+        let mut points = list::new(world::Pos){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &points }
+        for k in 0..n {
+            if k % 2 == 0 { try list::push{ list = &points, item = bench_pos{ &s, z_most = 100.0 } } } else {
+                let v = vs[@as(usize, next_bench{ &s } % 2000)]
+                let dx = (bench_unit{ &s } - 0.5) * v.half.x
+                let dy = (bench_unit{ &s } - 0.5) * v.half.y
+                try list::push{ list = &points, item = world::offset_pos{ p = v.center, d = math::Vec3{ x = dx, y = dy, z = 0.0 } } }
+            }
+        }
+        let ps = list::items{ list = points }
+        let mut by_scan = list::new(i64){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &by_scan }
+        let t1 = clock::read_monotonic{ &clock }
+        for p in ps {
+            let at = world::find_innermost{ volumes = vs, property = world::Property::trigger, p } ifnull { try list::push{ list = &by_scan, item = -1 }; continue }
+            try list::push{ list = &by_scan, item = @as(i64, at) }
+        }
+        let t2 = clock::read_monotonic{ &clock }
+        let mut differ: usize = 0
+        let mut hits: usize = 0
+        let scan = list::items{ list = by_scan }
+        for p at k in ps {
+            let at: i64 = if world::find_innermost_in{ volumes = vs, index, property = world::Property::trigger, p } is some{ value = i } { @as(i64, i) } else { -1 }
+            if at != scan[k] { differ = differ + 1 }
+            if at >= 0 { hits = hits + 1 }
+        }
+        let t3 = clock::read_monotonic{ &clock }
+        // The control: the box of the first query that hit moves 300 m east (into cells its index
+        // entries don't cover); the index doesn't know.
+        let mut moved: usize = 0
+        for k in 0..n { if scan[k] >= 0 { moved = @as(usize, scan[k]); break } }
+        vs[moved].center = world::normalize_pos{ p = world::offset_pos{ p = vs[moved].center, d = math::Vec3{ x = 300.0, y = 0.0, z = 0.0 } } }
+        let mut stale: usize = 0
+        for k in 0..n + 100 {
+            // The queries, and 100 more about the moved box's new place.
+            let p = if k < n { ps[k] } else {
+                let dx = (bench_unit{ &s } - 0.5) * vs[moved].half.x
+                let dy = (bench_unit{ &s } - 0.5) * vs[moved].half.y
+                world::offset_pos{ p = vs[moved].center, d = math::Vec3{ x = dx, y = dy, z = 0.0 } }
+            }
+            let a = world::find_innermost{ volumes = vs, property = world::Property::trigger, p }
+            let b = world::find_innermost_in{ volumes = vs, index, property = world::Property::trigger, p }
+            if a != b { stale = stale + 1 }
+        }
+        let scan_us = @as(f64, t2 - t1) / 1000.0 / @as(f64, n)
+        let index_us = @as(f64, t3 - t2) / 1000.0 / @as(f64, n)
+        _ = @fmt(&io, "bench volumes: 2000 volumes, {} queries ({} inside a trigger): scan {:.3} us, index {:.4} us a query ({:.0} x), index built in {:.2} ms, {} answers differ\n",
+            n, hits, scan_us, index_us, scan_us / @max(index_us, 0.00001), @as(f64, build_ns) / 1000000.0, differ)
+        if stale > 0 { _ = @fmt(&io, "bench control: the stale index differs on {} queries after one box moved\n", stale) }
+        if differ != 0 { return check_failed{ what = "the index answers as the scan does" } }
+        if stale == 0 { return check_failed{ what = "the control: a stale index answers differently" } }
+    }
+
+    fn bench_relevance { mut io: Io, mut fs: Fs, mut clock: Clock, mut h: heap::Heap, mut recs: arena::Arena, content: []u8 } -> ! {
+        let mut w = try game::load_world{ &fs, heap = &h, recs = &recs, content_dir = content, ground = measure_flat_ground }
+        defer game::free_world{ world = &w }
+        let def = try find_named{ world = w, name = "npc_local" }
+        let mut s: u64 = 0x1234567887654321
+        for _ in 0..5000 {
+            let id = data::make_runtime_id{ counter = &w.now.runtime_ids }
+            let mut p = bench_pos{ &s, z_most = 0.0 }
+            p.z = GROUND_Z
+            try data::put_row{ table = &w.now.instances, id, row = game::Instance{ def } }
+            try data::put_row{ table = &w.now.transforms, id, row = game::Transform{ pos = p, .. } }
+            try data::put_row{ table = &w.now.levels, id, row = game::Level{ level = game::SimLevel::data_low } }
+        }
+        let actors = data::count_rows{ table = w.now.levels }
+        let mut ns = [@as(u64, 0); 2]
+        let mut most = [@as(u64, 0); 2]
+        for pass in 0..2 {
+            w.switches.forced = if pass == 1 { game::SimLevel::data_low } else { null }
+            for _ in 0..600 {
+                if data::find_row{ table = w.now.transforms, id = w.player } is some{ value = t } {
+                    t.pos = world::normalize_pos{ p = world::offset_pos{ p = t.pos, d = math::Vec3{ x = 0.075, y = 0.05, z = 0.0 } } }
+                }
+                let t0 = clock::read_monotonic{ &clock }
+                try game::pick_levels{ world = &w, ground = sample_flat_ground }
+                let d = clock::read_monotonic{ &clock } - t0
+                ns[pass] = ns[pass] + d
+                most[pass] = @max(most[pass], d)
+            }
+        }
+        let mut per: [4]u64 = [0; 4]
+        w.switches.forced = null
+        try game::pick_levels{ world = &w, ground = sample_flat_ground }
+        for l in data::view_rows{ table = w.now.levels } { per[@as(usize, game::rank_level{ level = l.level })] = per[@as(usize, game::rank_level{ level = l.level })] + 1 }
+        _ = @fmt(&io, "bench relevance: {} actors, the player walking 600 ticks: pick {:.1} us a tick (worst {:.1}); every pass a full one: {:.1} us (worst {:.1}); now full {} coarse {} data_high {} data_low {}\n",
+            actors, @as(f64, ns[0]) / 600000.0, @as(f64, most[0]) / 1000.0, @as(f64, ns[1]) / 600000.0, @as(f64, most[1]) / 1000.0, per[0], per[1], per[2], per[3])
+    }
+}

@@ -1,0 +1,160 @@
+// Actors on the move, at every level (PLAN.md, Simulation levels: Data-level movement follows a
+// graph with terrain height; WORLD_DESIGN.md, Simulation levels):
+//
+//   per tick, after pick_levels:  try game::step_actors{ &w, ground }
+//
+// A Route (schema.ctx) is a place along a route record's way points as of a tick. An actor's
+// update advances it by the ticks since then, so it reaches the same place at any rate (to float
+// rounding: the levels test states it): full every tick, coarse every COARSE_PERIOD ticks,
+// data_high every HIGH_PERIOD, data_low every LOW_PERIOD, each staggered by ID. What the update
+// writes depends on the level (one writer: physics owns a body's Transform):
+//   full      the Kinematic target: the route point now, on the ground (the sync moves the body
+//             there in the step)
+//   coarse    the same, every COARSE_PERIOD ticks (the sync puts the body there at rest)
+//   data      the Transform: the route point now, z the ground at the best detail resident
+// Render prep draws a walker on a route at coarse and data levels along its route (find_drawn_pose):
+// smooth between the updates.
+// Dormant actors run no clock: no update, the Route's tick stays; waking sets it to now.
+// Followers at a Data level move to their follow target every tick (the target moves with the
+// player every tick; there is one follower).
+
+use std::math as libm
+
+namespace game {
+    // ---- routes
+
+    // Leg k's ends: way point k and k + 1 (the first again after the last, on a loop).
+    fn find_leg_ends { def: RouteDef, leg: i32 } -> [2]world::Pos {
+        let n = def.points.len
+        let k = @as(usize, leg)
+        return [def.points[k], def.points[(k + 1) % n]]
+    }
+
+    // The point `along` meters into leg `leg` (z 0: the ground decides).
+    fn find_route_point { def: RouteDef, leg: i32, along: f32 } -> world::Pos {
+        let ends = find_leg_ends{ def, leg }
+        let d = world::delta_pos{ a = ends[1], b = ends[0] }
+        let len = def.lengths[@as(usize, leg)]
+        let t = math::clamp{ x = along / len, lo = 0.0, hi = 1.0 }
+        let p = world::offset_pos{ p = ends[0], d = math::Vec3{ x = d.x * t, y = d.y * t, z = 0.0 } }
+        return world::Pos{ cx = p.cx, cy = p.cy, x = p.x, y = p.y, z = 0.0 }
+    }
+
+    // Facing along leg `leg` (+X turned to the leg's direction about Z).
+    fn find_route_facing { def: RouteDef, leg: i32 } -> math::Quat {
+        let ends = find_leg_ends{ def, leg }
+        let d = world::delta_pos{ a = ends[1], b = ends[0] }
+        return math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }, angle = libm::atan2f{ y = d.y, x = d.x } }
+    }
+
+    // Moves `r` `ticks` ticks along (back for a negative count) at its speed: whole legs crossed,
+    // a loop wraps, a route without one stops at its ends (`done` at the last way point).
+    fn advance_route { def: RouteDef, mut r: Route, ticks: i64 } {
+        if ticks == 0 or r.done { return }
+        let legs = @as(i32, def.lengths.len)
+        if r.leg < 0 or r.leg >= legs { r.leg = 0 }
+        r.along = r.along + @as(f32, @as(f64, r.speed) * @as(f64, ticks) / 60.0)
+        while r.along > def.lengths[@as(usize, r.leg)] {
+            r.along = r.along - def.lengths[@as(usize, r.leg)]
+            r.leg = r.leg + 1
+            if r.leg >= legs {
+                if def.closed { r.leg = 0 } else {
+                    r.leg = legs - 1
+                    r.along = def.lengths[@as(usize, r.leg)]
+                    r.done = true
+                    return
+                }
+            }
+        }
+        while r.along < 0.0 {
+            r.leg = r.leg - 1
+            if r.leg < 0 {
+                if def.closed { r.leg = legs - 1 } else {
+                    r.leg = 0
+                    r.along = 0.0
+                    return
+                }
+            }
+            r.along = r.along + def.lengths[@as(usize, r.leg)]
+        }
+    }
+
+    // Where the actor's route puts it `ticks` ticks after its Route's tick, and facing which way.
+    struct RoutePose { pos: world::Pos, rot: math::Quat }
+
+    fn find_route_pose { world: World, r: Route, ticks: i64 } -> ?RoutePose {
+        let def = find_route_def{ defs = world.defs, id = r.path } ifnull { return null }
+        let mut s = r
+        advance_route{ def, r = &s, ticks }
+        return RoutePose{ pos = find_route_point{ def, leg = s.leg, along = s.along }, rot = find_route_facing{ def, leg = s.leg } }
+    }
+
+    // The way a walker on a route faces now (the sync turns its body so), or null.
+    fn find_actor_facing { world: World, id: data::Id } -> ?math::Quat {
+        let r = data::get_row{ table = world.now.routes, id } ifnull { return null }
+        let def = find_route_def{ defs = world.defs, id = r.path } ifnull { return null }
+        return find_route_facing{ def, leg = r.leg }
+    }
+
+    // ---- the tick
+
+    // Every awake actor due this tick (the file's header).
+    fn step_actors { mut world: World, ground: &fn{ pos: world::Pos } -> world::GroundSample } -> ! {
+        let tick = find_tick{ world }
+        // In the Level table's order: whether an actor is due needs only its ID and level, so the
+        // many not due this tick cost no lookup.
+        for id at i in data::view_ids{ table = world.now.levels } {
+            let level = data::view_rows{ table = world.now.levels }[i].level
+            if not is_due{ id, tick, period = find_period{ level } } { continue }
+            let r = data::find_row{ table = world.now.routes, id } ifnull { continue }
+            if data::has_row{ table = world.now.dormant, id } { continue }
+            let def = find_route_def{ defs = world.defs, id = r.path } ifnull { continue }
+            advance_route{ def, r, ticks = @as(i64, tick) - @as(i64, r.tick) }
+            r.tick = tick
+            let mut at = find_route_point{ def, leg = r.leg, along = r.along }
+            at.z = ground{ pos = at }.z
+            if has_body_level{ level } {
+                if data::find_row{ table = world.now.kinematics, id } is some{ value = k } { k.target = at }
+            } else {
+                if data::find_row{ table = world.now.transforms, id } is some{ value = t } {
+                    t.pos = at
+                    t.rot = find_route_facing{ def, leg = r.leg }
+                }
+            }
+        }
+        // Followers at a Data level: their Transform is data's.
+        for id at i in data::view_ids{ table = world.now.followers } {
+            if data::has_row{ table = world.now.dormant, id } { continue }
+            let level = (data::get_row{ table = world.now.levels, id } ifnull Level{ level = SimLevel::full }).level
+            if has_body_level{ level } { continue }
+            let k = data::get_row{ table = world.now.kinematics, id } ifnull { continue }
+            if data::find_row{ table = world.now.transforms, id } is some{ value = t } { t.pos = k.target }
+        }
+    }
+
+    // ---- drawing (read only)
+
+    // How render prep draws an actor this tick: its pose now and a tick ago (render blends them by
+    // alpha). An awake coarse or Data-level actor on a route is drawn where its route puts it at
+    // those ticks (it moves smoothly between its slower updates: PLAN.md, Visibility); z from
+    // `ground`. Any other is its Transform and PrevTransform. Null: no Transform.
+    struct DrawnPose { pos: world::Pos, rot: math::Quat, prev_pos: world::Pos, prev_rot: math::Quat }
+
+    fn find_drawn_pose { world: World, id: data::Id, ground: &fn{ pos: world::Pos } -> world::GroundSample } -> ?DrawnPose {
+        let t = data::get_row{ table = world.now.transforms, id } ifnull { return null }
+        let prev = data::get_row{ table = world.prev, id } ifnull { t }
+        let plain = DrawnPose{ pos = t.pos, rot = t.rot, prev_pos = prev.pos, prev_rot = prev.rot }
+        if not world.switches.smooth { return plain }
+        let r = data::get_row{ table = world.now.routes, id } ifnull { return plain }
+        let level = (data::get_row{ table = world.now.levels, id } ifnull Level{ level = SimLevel::data_low }).level
+        if level == SimLevel::full or data::has_row{ table = world.now.dormant, id } { return plain }
+        let since = @as(i64, find_tick{ world }) - @as(i64, r.tick)
+        let now = find_route_pose{ world, r, ticks = since } ifnull { return plain }
+        let before = find_route_pose{ world, r, ticks = since - 1 } ifnull { return plain }
+        let mut a = now.pos
+        let mut b = before.pos
+        a.z = ground{ pos = a }.z
+        b.z = ground{ pos = b }.z
+        return DrawnPose{ pos = a, rot = now.rot, prev_pos = b, prev_rot = before.rot }
+    }
+}

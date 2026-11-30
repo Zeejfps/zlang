@@ -129,8 +129,30 @@ namespace game {
 
     struct QuestDef { id: data::Id, title: []u8, stages: []StageDef, rules: []RuleDef }
 
-    // `target` loses Dormant when `who` enters the Trigger volume `enter`.
-    struct WakeDef { id: data::Id, target: data::Id, enter: data::Id, who: data::Id }
+    // A wake trigger's kind (PLAN.md, Activation): `who` enters the Trigger volume `enter`; the
+    // player discovers the location `location`; quest `quest` reaches `stage` or past it; the
+    // clock reaches `tick` (a game date: `at = { day hour minute }`, 1 game minute = 60 ticks);
+    // entity `entity` has `event` (woken, picked up, arrived at its route's end).
+    enum WakeKind: u8 { enter, discover, quest, time, event }
+    enum EntityEvent: u8 { woken, picked_up, arrived }
+
+    // `target` loses Dormant, once, when the trigger holds (logic.ctx, run_wakes).
+    struct WakeDef {
+        id: data::Id, target: data::Id, kind: WakeKind,
+        enter: data::Id = data::NONE, who: data::Id = data::NONE,
+        location: data::Id = data::NONE,
+        quest: data::Id = data::NONE, stage: i32 = 0,
+        tick: u64 = 0,
+        entity: data::Id = data::NONE, event: EntityEvent = EntityEvent::woken,
+    }
+
+    // A `route` record: way points (positions; z unused: the ground decides) and, with `loop`, the
+    // leg from the last back to the first. `lengths[k]`: leg k's horizontal length (meters).
+    struct RouteDef { id: data::Id, points: []world::Pos, lengths: []f32, closed: bool }
+
+    // A place the player can discover: a `settlement` or `landmark` record (content/world/
+    // roads.rec), its `center` and `radius`.
+    struct LocationDef { id: data::Id, title: []u8, center: world::Pos, radius: f32 }
 
     // A hit of at least `min_impulse` (N s) on a prop inside `volume` shows `message`, at most
     // once per `cooldown` ticks.
@@ -152,7 +174,7 @@ namespace game {
 
     struct MessageDef { id: data::Id, text: []u8 }
 
-    enum DefTable: u8 { entity, mesh, collision, dialogue, quest, wake, bark, volume, message, material, terrain_layer }
+    enum DefTable: u8 { entity, mesh, collision, dialogue, quest, wake, bark, volume, message, material, terrain_layer, route, location }
 
     struct DefRef { table: DefTable, at: u32 }
 
@@ -168,6 +190,8 @@ namespace game {
         messages: list::List(MessageDef, arena::Arena),
         materials: list::List(MaterialDef, arena::Arena),
         terrain_layers: list::List(TerrainLayerDef, arena::Arena),
+        routes: list::List(RouteDef, arena::Arena),
+        locations: list::List(LocationDef, arena::Arena),
         by_id: map::Map(data::Id, DefRef, arena::Arena),
         player: PlayerDef,
         world_title: []u8,
@@ -213,6 +237,11 @@ namespace game {
         return defs.volumes.items[at]
     }
 
+    fn find_route_def { defs: Defs, id: data::Id } -> ?RouteDef {
+        let at = find_ref{ defs, id, table = DefTable::route } ifnull { return null }
+        return defs.routes.items[at]
+    }
+
     fn find_message { defs: Defs, id: data::Id } -> []u8 {
         let at = find_ref{ defs, id, table = DefTable::message } ifnull { return "" }
         return defs.messages.items[at].text
@@ -233,6 +262,8 @@ namespace game {
             messages = list::new(MessageDef){ realloc = arena::alloc, heap },
             materials = list::new(MaterialDef){ realloc = arena::alloc, heap },
             terrain_layers = list::new(TerrainLayerDef){ realloc = arena::alloc, heap },
+            routes = list::new(RouteDef){ realloc = arena::alloc, heap },
+            locations = list::new(LocationDef){ realloc = arena::alloc, heap },
             by_id = map::make(data::Id, DefRef){ realloc = arena::alloc, heap },
             player = make_default_player_def{},
             world_title = "",
@@ -260,12 +291,7 @@ namespace game {
                 try add_ref{ &defs, id = rec.id, table = DefTable::quest, at = defs.quests.len }
                 try list::push{ list = &defs.quests, item = def }
             } else if rec.kind == "wake" {
-                let def = WakeDef{
-                    id = rec.id,
-                    target = try data::get_id{ rec, field = "target" },
-                    enter = try data::get_id{ rec, field = "enter" },
-                    who = try data::get_id{ rec, field = "who" },
-                }
+                let def = try read_wake_def{ rec }
                 try add_ref{ &defs, id = rec.id, table = DefTable::wake, at = defs.wakes.len }
                 try list::push{ list = &defs.wakes, item = def }
             } else if rec.kind == "bark" {
@@ -304,9 +330,82 @@ namespace game {
                 try list::push{ list = &defs.terrain_layers, item = def }
             } else if rec.kind == "worldspace" {
                 defs.world_title = try data::get_string_or{ rec, field = "title", default = rec.name }
+            } else if rec.kind == "route" {
+                let def = try read_route_def{ rec, heap }
+                try add_ref{ &defs, id = rec.id, table = DefTable::route, at = defs.routes.len }
+                try list::push{ list = &defs.routes, item = def }
+            } else if rec.kind == "settlement" or rec.kind == "landmark" {
+                let def = LocationDef{
+                    id = rec.id,
+                    title = try data::get_string_or{ rec, field = "title", default = rec.name },
+                    center = try data::get_pos{ rec, field = "center" },
+                    radius = try data::get_f32{ rec, field = "radius" },
+                }
+                try add_ref{ &defs, id = rec.id, table = DefTable::location, at = defs.locations.len }
+                try list::push{ list = &defs.locations, item = def }
             }
         }
         return defs
+    }
+
+    // A wake record: `target` and exactly one trigger: `enter` (with `who`), `discover`, `quest`
+    // (with `stage`), `at = { day hour minute }`, or `after` (with `event`).
+    fn read_wake_def { rec: data::Record } -> !WakeDef {
+        let target = try data::get_id{ rec, field = "target" }
+        let what = "exactly one trigger: enter (and who), discover, quest (and stage), at { day hour minute }, after (and event)"
+        let mut n: i32 = 0
+        for f in ["enter", "discover", "quest", "at", "after"] { if data::has_field{ rec, field = f } { n = n + 1 } }
+        if n != 1 { return bad_field{ id = rec.id, name = rec.name, field = "target", what } }
+        if data::has_field{ rec, field = "enter" } {
+            return WakeDef{ id = rec.id, target, kind = WakeKind::enter, enter = try data::get_id{ rec, field = "enter" }, who = try data::get_id{ rec, field = "who" }, .. }
+        }
+        if data::has_field{ rec, field = "discover" } {
+            return WakeDef{ id = rec.id, target, kind = WakeKind::discover, location = try data::get_id{ rec, field = "discover" }, .. }
+        }
+        if data::has_field{ rec, field = "quest" } {
+            return WakeDef{ id = rec.id, target, kind = WakeKind::quest, quest = try data::get_id{ rec, field = "quest" }, stage = try data::get_i32{ rec, field = "stage" }, .. }
+        }
+        if data::has_field{ rec, field = "at" } {
+            let b = try data::get_block{ rec, field = "at" }
+            let day = try data::get_int_or{ rec = b, field = "day", default = 0 }
+            let hour = try data::get_int_or{ rec = b, field = "hour", default = 0 }
+            let minute = try data::get_int_or{ rec = b, field = "minute", default = 0 }
+            if day < 0 or hour < 0 or hour > 23 or minute < 0 or minute > 59 {
+                return bad_field{ id = rec.id, name = rec.name, field = "at", what = "day 0 or more, hour 0..23, minute 0..59" }
+            }
+            let tick = (((day * 24 + hour) * 60 + minute) * GAME_MINUTE_TICKS)
+            return WakeDef{ id = rec.id, target, kind = WakeKind::time, tick = @as(u64, tick), .. }
+        }
+        let name = try data::get_string{ rec, field = "event" }
+        let event = if name == "woken" { EntityEvent::woken } else if name == "picked_up" { EntityEvent::picked_up } else if name == "arrived" { EntityEvent::arrived } else {
+            return bad_field{ id = rec.id, name = rec.name, field = "event", what = "\"woken\", \"picked_up\" or \"arrived\"" }
+        }
+        return WakeDef{ id = rec.id, target, kind = WakeKind::event, entity = try data::get_id{ rec, field = "after" }, event, .. }
+    }
+
+    // Ticks in a game minute (WORLD_DESIGN.md, The world: 1 game minute = 1 second).
+    const GAME_MINUTE_TICKS: i64 = 60
+
+    // A route record: `points = [(cx, cy, x, y, z), ...]`, at least two, `loop` (default false).
+    fn read_route_def { rec: data::Record, heap: *mut arena::Arena } -> !RouteDef {
+        let items = try data::get_list{ rec, field = "points" }
+        let what = "a list of at least 2 positions (cx, cy, x, y, z), no two in a row the same"
+        if items.len < 2 { return bad_field{ id = rec.id, name = rec.name, field = "points", what } }
+        let points = try alloc::make(world::Pos, arena::Arena){ realloc = arena::alloc, heap, count = items.len }
+        for item at i in items {
+            points[i] = world::normalize_pos{ p = data::unpack_pos{ v = item } ifnull { return bad_field{ id = rec.id, name = rec.name, field = "points", what } } }
+        }
+        let closed = try data::get_bool_or{ rec, field = "loop", default = false }
+        let legs = if closed { items.len } else { items.len - 1 }
+        let lengths = try alloc::make(f32, arena::Arena){ realloc = arena::alloc, heap, count = legs }
+        for k in 0..legs {
+            let a = points[k]
+            let b = points[(k + 1) % items.len]
+            let d = world::delta_pos{ a = b, b = a }
+            lengths[k] = math::vec3::length{ v = math::Vec3{ x = d.x, y = d.y, z = 0.0 } }
+            if lengths[k] < 0.01 { return bad_field{ id = rec.id, name = rec.name, field = "points", what } }
+        }
+        return RouteDef{ id = rec.id, points, lengths, closed }
     }
 
     fn add_ref { mut defs: Defs, id: data::Id, table: DefTable, at: usize } -> ! {

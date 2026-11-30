@@ -1,0 +1,8 @@
+// Rate independence (game/actors.ctx): the ranger circles its 10 m ring by the crossroads for one
+// game minute; levels.sh runs this with the player placed so the ranger is at Full, Data high or
+// Data low throughout (the PLACE line), and compares where each run's route puts it.
+//   bash engine/slice/tests/world/levels.sh
+step 1
+PLACE
+step 3600
+actor ranger

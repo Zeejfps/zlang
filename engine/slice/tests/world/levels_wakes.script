@@ -1,0 +1,79 @@
+// Wake triggers, one of each kind (PLAN.md, Activation; content/cells/world_levels.rec): a game
+// time (the night watch at minute 2), a quest stage (the courier when Mara gives the quest),
+// another entity's events (the Redbrook guard when the courier arrives, the mine's echo when the
+// sentinel wakes, the outpost helper when the lantern is picked up), the player entering a Trigger
+// volume (the waystone's keeper) and discovering a location (the crossroads' trader). levels.sh
+// checks each wakes at its trigger's tick, once, and that the one whose quest stage never comes
+// stays dormant.
+//   bash engine/slice/tests/world/levels.sh
+step 30
+expect dormant night_watch
+step 100
+expect awake night_watch
+
+// ---- Mara gives the quest: the courier sets off for the waystone
+goto_pos 0 0 40.6 33.0 0.3
+step 20
+face mara
+step 1
+press e
+press 1
+expect quest lost_lantern 10
+step 2
+expect awake courier
+expect dormant redbrook_guard
+
+// ---- up the road to the waystone, behind the courier; onto the waystone's pad
+hold shift
+goto_pos 0 0 57.5 32 2 2000
+goto_pos 0 0 74 44 2 2000
+goto_pos 0 0 92 58 2 2000
+goto_pos 0 0 110 70 2 2000
+goto_pos 1 0 0 78 2 2000
+goto_pos 1 0 22 82 2 2000
+goto_pos 1 0 50 80 2 2000
+goto_pos 1 0 77 78 2 2000
+release shift
+step 1500
+expect awake redbrook_guard
+expect dormant waystone_keeper
+goto_pos 1 0 102 79 1 2000
+step 2
+expect awake waystone_keeper
+
+// ---- the crossroads, discovered
+expect dormant crossroads_trader
+teleport 3 2 36 24 ground
+step 30
+expect dormant crossroads_trader
+goto_pos 3 2 36 4 1 2000
+step 2
+expect awake crossroads_trader
+
+// ---- the mine: the sentinel wakes (and the echo after it), the lantern picked up (and the helper)
+teleport 0 0 20 32 ground
+step 30
+expect dormant mine_echo
+expect dormant outpost_helper
+hold shift
+goto_pos 0 0 3 33 1.0
+goto_pos -1 0 110 36 1.0
+goto_pos -1 0 86 42 1.0
+goto_pos -1 0 77 44 0.5
+release shift
+goto_pos -1 0 66 44 0.5
+goto_pos -1 0 60 44 0.5
+goto_pos -1 0 47.2 46.2 0.3
+step 60
+expect awake sentinel
+expect awake mine_echo
+expect dormant outpost_helper
+face lantern
+press e
+expect has lantern
+step 2
+expect awake outpost_helper
+
+// ---- the trigger that never holds
+step 600
+expect dormant never_wakes

@@ -1,0 +1,112 @@
+use std::{Fs, Mem, Test, heap}
+
+namespace game_tests {
+    fn sample_test_ground { pos: world::Pos } -> world::GroundSample { return world::GroundSample{ z = 12.0, level = 0 } }
+
+    // A route advanced one tick at a time, six at a time and sixty at a time ends at the same place
+    // (game::advance_route: the rate independence the Data levels rest on), across legs and the
+    // loop's wrap; and back again for a negative count.
+    #test
+    fn a_route_reaches_the_same_place_at_any_rate { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let def = game::find_route_def{ defs = world.defs, id = find_id{ world, name = "route_crossroads_ring" } } ifnull { @expect(&t, false); return }
+        let start = game::Route{ path = def.id, speed = 1.4, .. }
+        let mut ends: [3]world::Pos
+        for step at k in [@as(i64, 1), 6, 60] {
+            let mut r = start
+            let mut done: i64 = 0
+            while done < 7200 {
+                game::advance_route{ def, &r, ticks = step }
+                done = done + step
+            }
+            ends[k] = game::find_route_point{ def, leg = r.leg, along = r.along }
+        }
+        @expect(&t, world::measure_distance{ a = ends[0], b = ends[1] } < 0.005)
+        @expect(&t, world::measure_distance{ a = ends[0], b = ends[2] } < 0.005)
+        // Two minutes at 1.4 m/s on a 61 m ring: past the wrap, not at the start.
+        @expect(&t, world::measure_distance{ a = ends[0], b = def.points[0] } > 1.0)
+        let mut back = start
+        game::advance_route{ def, r = &back, ticks = 600 }
+        game::advance_route{ def, r = &back, ticks = -600 }
+        @expect(&t, world::measure_distance{ a = game::find_route_point{ def, leg = back.leg, along = back.along }, b = def.points[0] } < 0.001)
+    }
+
+    // Each level's updates fall on every tick of its period equally often (staggered by ID), and an
+    // actor is due exactly once a period.
+    #test
+    fn updates_are_staggered_by_id { mut t: Test } {
+        let mut per: [60]u32 = [0; 60]
+        for i in 0..6000 { per[@as(usize, game::stagger_tick{ id = @as(data::Id, 0x4000 + i), period = 60 })] = per[@as(usize, game::stagger_tick{ id = @as(data::Id, 0x4000 + i), period = 60 })] + 1 }
+        let mut lo: u32 = 6000
+        let mut hi: u32 = 0
+        for n in per { lo = @min(lo, n); hi = @max(hi, n) }
+        @expect(&t, lo >= 60 and hi <= 140)
+        let mut due: u32 = 0
+        for tick in 0..60 { if game::is_due{ id = @as(data::Id, 0x3051), tick = @as(u64, tick), period = 60 } { due = due + 1 } }
+        @expect(&t, due == 1)
+    }
+
+    // The margin: an actor rises at the up distance and stays until the down one; with the margin
+    // at 0 both are one distance.
+    #test
+    fn levels_rise_and_fall_at_their_margins { mut t: Test } {
+        @expect(&t, game::rank_distance{ d = 31.0, keep = false, margin = 1.0 } == 1)
+        @expect(&t, game::rank_distance{ d = 31.0, keep = true, margin = 1.0 } == 0)
+        @expect(&t, game::rank_distance{ d = 41.0, keep = true, margin = 1.0 } == 1)
+        @expect(&t, game::rank_distance{ d = 31.0, keep = true, margin = 0.0 } == 1)
+        @expect(&t, game::rank_distance{ d = 239.0, keep = true, margin = 1.0 } == 2)
+        @expect(&t, game::rank_distance{ d = 239.0, keep = false, margin = 1.0 } == 3)
+    }
+
+    // The World as built: the player at the outpost gets the outpost's props at full, the mine's at
+    // a Data level; Mara's pin holds wherever the player stands; every wake starts dormant.
+    #test
+    fn the_world_starts_at_its_levels { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let level_of = find_level
+        @expect(&t, level_of{ world, name = "crate_1" } == game::SimLevel::full)
+        @expect(&t, level_of{ world, name = "lantern" } != game::SimLevel::full)
+        @expect(&t, level_of{ world, name = "hermit" } == game::SimLevel::data_low)
+        // The player far away: Mara stays data_high (her pin), the crates drop.
+        let p = data::find_row{ table = world.now.transforms, id = world.player } ifnull { @expect(&t, false); return }
+        p.pos = world::make_pos{ cx = 5, cy = 5, x = 100.0, y = 100.0, z = 12.0 }
+        try game::pick_levels{ &world, ground = sample_test_ground }
+        @expect(&t, level_of{ world, name = "mara" } == game::SimLevel::data_high)
+        @expect(&t, level_of{ world, name = "crate_1" } == game::SimLevel::data_low)
+        @expect(&t, world.level_changes.len > 0)
+    }
+
+    // Same Interior volume: an actor in the player's Interior is at least coarse whatever its
+    // distance (within 240 m). The mine's Interior made 600 m wide holds the outpost too: the
+    // lantern 110 m away rises from data_high to coarse; outside it (Occupant empty) it doesn't.
+    #test
+    fn an_interior_shared_with_the_player_lifts_to_coarse { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut recs = try data::reserve_arena{ &mem, size = 64 << 20 }
+        let mut world = load_test_world{ &t, &fs, heap = &h, recs = &recs }
+        defer game::free_world{ world = &world }
+        let mine = find_id{ world, name = "mine_interior" }
+        let lantern = find_id{ world, name = "lantern" }
+        let p = data::find_row{ table = world.now.transforms, id = world.player } ifnull { @expect(&t, false); return }
+        p.pos = world::make_pos{ cx = 0, cy = 0, x = 60.0, y = 30.0, z = 12.0 }
+        try game::pick_levels{ &world, ground = sample_test_ground }
+        @expect(&t, find_level{ world, name = "lantern" } == game::SimLevel::data_high)
+        let v = data::find_row{ table = world.now.volumes, id = mine } ifnull { @expect(&t, false); return }
+        v.half = math::Vec3{ x = 300.0, y = 300.0, z = 300.0 }
+        try world::build_volume_index{ index = &world.volume_index, volumes = data::view_rows{ table = world.now.volumes } }
+        try data::put_row{ table = &world.now.occupants, id = world.player, row = game::Occupant{ interior = mine, trigger = data::NONE, territory = data::NONE } }
+        try game::pick_levels{ &world, ground = sample_test_ground }
+        @expect(&t, find_level{ world, name = "lantern" } == game::SimLevel::coarse)
+        @expect(&t, data::get_row{ table = world.now.transforms, id = lantern } != null)
+    }
+
+    fn find_level { world: game::World, name: []u8 } -> game::SimLevel {
+        return (data::get_row{ table = world.now.levels, id = find_id{ world, name } } ifnull game::Level{ level = game::SimLevel::data_low }).level
+    }
+}

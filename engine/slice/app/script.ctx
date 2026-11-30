@@ -85,6 +85,12 @@ namespace app {
         frames_end: ?FramesEnd,
         // `quick_save`/`quick_load`: the notice for the next tick's Input, whatever command runs it.
         notice: data::Id,
+        // `watch NAME`: an actor's level followed every tick (game/levels.ctx): its worst level
+        // (rank) and its changes since.
+        watch: data::Id,
+        watch_last: game::SimLevel,
+        watch_worst: u8,
+        watch_changes: u32,
     }
 
     // ---- reading
@@ -113,6 +119,7 @@ namespace app {
             file, lines = slice::empty(Line){}, at = 0, line = Line{ number = 0, text = "" }, active = Active::none, ticked = false,
             keys = Keys{ .. }, look_yaw = 0.0, look_pitch = 0.0, mark = null, measure = null, idle = null, memory_mark = null,
             mouse_yaw = 0.0, mouse_pitch = 0.0, mouse_paced = false, track = [data::NONE, data::NONE], frames_begin = null, frames_end = null, notice = data::NONE,
+            watch = data::NONE, watch_last = game::SimLevel::data_low, watch_worst = 0, watch_changes = 0,
         }
     }
 
@@ -315,6 +322,18 @@ namespace app {
         mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut world: game::World, mut sync: Sync, mut trace: Trace,
         mut run: Runner, scratch: *mut arena::Arena,
     } -> ! {
+        if run.watch != data::NONE {
+            if data::get_row{ table = world.now.levels, id = run.watch } is some{ value = l } {
+                if l.level != run.watch_last {
+                    run.watch_changes = run.watch_changes + 1
+                    let d = if data::get_row{ table = world.now.transforms, id = run.watch } is some{ value = t } { world::measure_distance{ a = t.pos, b = find_eye_pos{ world } } } else { 0.0 }
+                    _ = @fmt(&io, "tick {}: watched {} {} -> {} at {:.2} m from the eye\n", game::find_tick{ world }, find_name{ world, id = run.watch },
+                        game::name_sim_level{ sim_level = run.watch_last }, game::name_sim_level{ sim_level = l.level }, d)
+                }
+                run.watch_last = l.level
+                run.watch_worst = @max(run.watch_worst, game::rank_level{ level = l.level })
+            }
+        }
         match run.active {
             once{ input, used, teleport } => {
                 if teleport {
@@ -498,6 +517,22 @@ namespace app {
             run.active = Active::walk{ w = start_walk{ target = world::make_pos{ cx, cy, x, y, z = 0.0 }, distance, timeout } }
             return Outcome::next
         }
+        if cmd == "near" {
+            // near NAME D: the player teleported D m south of the entity, on the full-detail
+            // ground, looking at it (a test's way to an actor wherever its route took it).
+            if n != 3 { return fail_line{ &io, run, line, what = "usage: near NAME DISTANCE" } }
+            let id = find_named{ world, name = words[1] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+            let t = data::get_row{ table = world.now.transforms, id } ifnull { return fail_line{ &io, run, line, what = "near: it has no Transform" } }
+            let d = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "DISTANCE is a number" } }
+            let mut to = world::normalize_pos{ p = world::offset_pos{ p = t.pos, d = math::Vec3{ x = 0.0, y = -d, z = 0.0 } } }
+            to.z = try terrain::sample_full_ground{ &sync.land, pos = to } + 0.02
+            try data::put_row{ table = &world.now.teleports, id = world.player, row = game::Teleport{ to } }
+            let p = data::get_row{ table = world.now.players, id = world.player } ifnull { return fail_line{ &io, run, line, what = "the player has no Player row" } }
+            run.look_yaw = game::wrap_angle{ a = 0.5 * math::PI - p.yaw }
+            run.look_pitch = -p.pitch
+            run.active = Active::once{ input = take_input{ &run, keys = run.keys, presses = Presses{ .. } }, used = false, teleport = true }
+            return Outcome::next
+        }
         if cmd == "teleport" {
             if n != 6 { return fail_line{ &io, run, line, what = "usage: teleport CX CY X Y Z (Z: meters, or `ground`)" } }
             let cx = parse_i32{ s = words[1] } ifnull { return fail_line{ &io, run, line, what = "CX is an integer" } }
@@ -627,12 +662,162 @@ namespace app {
             run.active = Active::idle{ i = start_idle{ mem, &clock, ticks = count, scratch } }
             return Outcome::next
         }
+        if cmd == "zoom" {
+            if n != 2 { return fail_line{ &io, run, line, what = "usage: zoom K (the player's Sight zoom: 1 none)" } }
+            let k = parse_f32{ s = words[1] } ifnull { return fail_line{ &io, run, line, what = "K is a number" } }
+            if not (k >= 1.0 and k <= 20.0) { return fail_line{ &io, run, line, what = "K is 1 to 20" } }
+            let s = data::get_row{ table = world.now.sights, id = world.player } ifnull game::Sight{ .. }
+            try data::put_row{ table = &world.now.sights, id = world.player, row = game::Sight{ fov = s.fov, zoom = k } }
+            _ = @fmt(&io, "tick {}: zoom x{}\n", tick, k)
+            return Outcome::next
+        }
+        if cmd == "levels" or cmd == "unpin" or cmd == "watch" or cmd == "actor" or cmd == "sight" {
+            try run_levels_line{ &io, &world, &sync, &run, line, words = words[..n] }
+            return Outcome::next
+        }
         if cmd == "expect" {
             if n < 2 { return fail_line{ &io, run, line, what = "usage: expect WHAT ..." } }
             try check_expect{ &io, mem, world, sync, run, line, words = words[..n], scratch }
             return Outcome::next
         }
         return fail_line{ &io, run, line, what = "unknown command" }
+    }
+
+    // ---- levels (game/levels.ctx)
+
+    fn find_level_named { name: []u8 } -> ?game::SimLevel { return game::find_sim_level{ name } }
+
+    // The levels' commands:
+    //   levels                 counts per level, moving bodies, and since `levels mark`: mean tick
+    //                          (less blocking), pick, actors, physics and react times, promotions
+    //                          and the worst promoted walker's feet off the ground, level changes
+    //   levels mark            starts those sums anew
+    //   levels margin K        every margin times K (0: none: the flip-flop control)
+    //   levels snap on|off     promoted walkers snapped to the ground (off: the ground control)
+    //   levels proxies on|off  Data-level actors' hit proxies (off: the hit control)
+    //   levels smooth on|off   Data-level movers drawn along their routes (off: at their Transforms)
+    //   levels ring on|off     the ring rule (off: its control; the sync fails on a body outside)
+    //   levels force LEVEL|auto  every actor at LEVEL (the cost measurements), the ring still holding
+    //   unpin NAME             removes the actor's Pin row (the pin control)
+    //   watch NAME             follows the actor's level every tick (expect lowest, expect changes)
+    //   actor NAME             its level, Transform and route (the route caught up to now)
+    //   sight [MAX]            what the player's sight ray meets within MAX m (default 600)
+    fn run_levels_line { mut io: Io, mut world: game::World, mut sync: Sync, mut run: Runner, line: Line, words: [][]u8 } -> ! {
+        let n = words.len
+        let cmd = words[0]
+        let tick = game::find_tick{ world }
+        if cmd == "levels" {
+            if n == 1 {
+                print_levels{ &io, world, sync }
+                return
+            }
+            if n == 2 and words[1] == "mark" {
+                sync.levels = LevelStats{ .. }
+                _ = @fmt(&io, "tick {}: levels marked\n", tick)
+                return
+            }
+            if n == 3 and words[1] == "margin" {
+                let k = parse_f32{ s = words[2] } ifnull { return fail_line{ &io, run, line, what = "K is a number" } }
+                if not (k >= 0.0 and k <= 4.0) { return fail_line{ &io, run, line, what = "K is 0 to 4" } }
+                world.switches.margin = k
+                _ = @fmt(&io, "tick {}: levels margin x{}\n", tick, k)
+                return
+            }
+            if n == 3 and (words[1] == "snap" or words[1] == "proxies" or words[1] == "smooth" or words[1] == "ring") and (words[2] == "on" or words[2] == "off") {
+                if words[1] == "snap" { world.switches.snap = words[2] == "on" }
+                else if words[1] == "proxies" { world.switches.proxies = words[2] == "on" }
+                else if words[1] == "ring" { world.switches.ring = words[2] == "on" }
+                else { world.switches.smooth = words[2] == "on" }
+                _ = @fmt(&io, "tick {}: levels {} {}\n", tick, words[1], words[2])
+                return
+            }
+            if n == 3 and words[1] == "force" {
+                if words[2] == "auto" { world.switches.forced = null } else {
+                    world.switches.forced = find_level_named{ name = words[2] } ifnull { return fail_line{ &io, run, line, what = "LEVEL: full, coarse, data_high, data_low or auto" } }
+                }
+                _ = @fmt(&io, "tick {}: levels force {}\n", tick, words[2])
+                return
+            }
+            return fail_line{ &io, run, line, what = "usage: levels | levels mark | levels margin K | levels snap|proxies|smooth|ring on|off | levels force LEVEL|auto" }
+        }
+        if cmd == "sight" {
+            let max = if n == 2 { parse_f32{ s = words[1] } ifnull { return fail_line{ &io, run, line, what = "MAX is a number" } } } else { 600.0 }
+            let eye = game::describe_eye{ world } ifnull { return fail_line{ &io, run, line, what = "the player has no eye" } }
+            if cast_sight{ &sync, world, from = eye.pos, dir = eye.forward, max } is some{ value = h } {
+                if h.entity == data::NONE {
+                    _ = @fmt(&io, "tick {}: sight: ground or scenery at {:.2} m\n", tick, h.distance)
+                } else {
+                    let l = data::get_row{ table = world.now.levels, id = h.entity }
+                    let level: []u8 = if l is some{ value = x } { game::name_sim_level{ sim_level = x.level } } else { "no level" }
+                    _ = @fmt(&io, "tick {}: sight: {} {} ({}, {}) at {:.2} m\n", tick, h.entity, find_name{ world, id = h.entity }, level, if h.proxy { "its hit proxy" } else { "its body" }, h.distance)
+                }
+            } else {
+                _ = @fmt(&io, "tick {}: sight: nothing within {} m\n", tick, max)
+            }
+            return
+        }
+        if n != 2 { return fail_line{ &io, run, line, what = "usage: unpin|watch|actor NAME" } }
+        let id = find_named{ world, name = words[1] } ifnull { return fail_line{ &io, run, line, what = "no record of that name" } }
+        if cmd == "unpin" {
+            _ = data::remove_row{ table = &world.now.pins, id }
+            _ = @fmt(&io, "tick {}: unpinned {} {}\n", tick, id, words[1])
+            return
+        }
+        if cmd == "watch" {
+            let l = data::get_row{ table = world.now.levels, id } ifnull { return fail_line{ &io, run, line, what = "it has no Level" } }
+            run.watch = id
+            run.watch_last = l.level
+            run.watch_worst = game::rank_level{ level = l.level }
+            run.watch_changes = 0
+            _ = @fmt(&io, "tick {}: watching {} {} at {}\n", tick, id, words[1], game::name_sim_level{ sim_level = l.level })
+            return
+        }
+        // actor
+        let l = data::get_row{ table = world.now.levels, id }
+        _ = @fmt(&io, "tick {}: actor {} {}: {}", tick, id, words[1], if l is some{ value = x } { game::name_sim_level{ sim_level = x.level } } else { "no level" })
+        if data::has_row{ table = world.now.dormant, id } { _ = @fmt(&io, " dormant") }
+        if data::get_row{ table = world.now.transforms, id } is some{ value = t } {
+            _ = @fmt(&io, " at ({}, {}, {:.4}, {:.4}, {:.4})", t.pos.cx, t.pos.cy, t.pos.x, t.pos.y, t.pos.z)
+            _ = @fmt(&io, " {:.1} m away", world::measure_distance{ a = t.pos, b = find_player_pos{ world } })
+        }
+        if data::get_row{ table = world.now.routes, id } is some{ value = r } {
+            _ = @fmt(&io, "; route leg {} along {:.4} as of tick {}", r.leg, r.along, r.tick)
+            if game::find_route_pose{ world, r, ticks = @as(i64, tick) - @as(i64, r.tick) } is some{ value = p } {
+                _ = @fmt(&io, ", now at ({}, {}, {:.4}, {:.4})", p.pos.cx, p.pos.cy, p.pos.x, p.pos.y)
+            }
+            if r.done { _ = @fmt(&io, ", arrived") }
+        }
+        _ = @fmt(&io, "; body {}\n", phys::has_body{ w = sync.pw, id = @as(u64, id) })
+    }
+
+    fn find_eye_pos { world: game::World } -> world::Pos {
+        let eye = game::describe_eye{ world } ifnull { return find_player_pos{ world } }
+        return eye.pos
+    }
+
+    // Actors per level, moving bodies, and the sums since `levels mark`.
+    fn print_levels { mut io: Io, world: game::World, sync: Sync } {
+        let mut per: [4]u64 = [0; 4]
+        for l in data::view_rows{ table = world.now.levels } { per[@as(usize, game::rank_level{ level = l.level })] = per[@as(usize, game::rank_level{ level = l.level })] + 1 }
+        let s = sync.levels
+        let k = @as(f64, @max(s.ticks, 1))
+        _ = @fmt(&io, "tick {}: levels: full {} coarse {} data_high {} data_low {}; moving bodies {} ({} want one); {} ticks: tick {:.4} ms, pick {:.2} us (most {:.2}), actors {:.2} us, physics {:.4} ms, react {:.2} us; {} promoted walkers, worst feet {:.4} m off the ground ({} {}); {} level changes\n",
+            game::find_tick{ world }, per[0], per[1], per[2], per[3], sync.moving.len, count_wanting_bodies{ sync, world }, s.ticks,
+            @as(f64, s.tick_ns) / k / 1000000.0, @as(f64, s.pick_ns) / k / 1000.0, @as(f64, s.pick_ns_most) / 1000.0, @as(f64, s.actors_ns) / k / 1000.0,
+            @as(f64, s.physics_ns) / k / 1000000.0, @as(f64, s.react_ns) / k / 1000.0, s.promoted, s.ground_worst, s.ground_worst_id, find_name{ world, id = s.ground_worst_id }, s.changes)
+    }
+
+    // Dynamic and kinematic entities (Body and Transform rows) whose level is full or coarse.
+    fn count_wanting_bodies { sync: Sync, world: game::World } -> usize {
+        let mut n: usize = 0
+        for id at i in data::view_ids{ table = world.now.bodies } {
+            if id == world.player { continue }
+            let col = game::find_collision_def{ defs = world.defs, id = data::view_rows{ table = world.now.bodies }[i].collision } ifnull { continue }
+            if col.body != game::BodyKind::dynamic and col.body != game::BodyKind::kinematic { continue }
+            let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
+            if wants_body{ sync, world, id, pos = t.pos } { n = n + 1 }
+        }
+        return n
     }
 
     // Loads a save or state file: the world from the delta, then physics anew from the data.

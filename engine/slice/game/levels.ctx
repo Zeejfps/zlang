@@ -1,0 +1,421 @@
+// Simulation levels (PLAN.md, Simulation levels; WORLD_DESIGN.md, Simulation levels): each tick
+// every actor's level is picked by relevance, with a margin, from simulation state alone (positions,
+// the player's look and Sight row, the Interior volumes, the physics origin as data); pins set a
+// floor. The sync then makes and removes bodies to match (app/sync.ctx, reconcile_bodies).
+//
+//   per tick, after the sync's ring update:  try game::pick_levels{ &w, ground }
+//
+// What each level means per kind of actor (README.md, Simulation levels):
+//   walker (a kinematic NPC; with a Route it walks)   full: kinematic capsule moved to its route
+//       point every tick; coarse: the same capsule put at its route point every COARSE_PERIOD
+//       ticks, at rest between (Box3D neither integrates it nor moves its broadphase proxy then;
+//       no per-tick logic or ground sample); data: no body, the route advanced every HIGH_PERIOD
+//       or LOW_PERIOD ticks. Coarse and data walkers on routes are drawn along them.
+//   prop or pick-up (dynamic)   full: dynamic body; coarse: the same body, created asleep when it
+//       comes from data and put to sleep as soon as it is slow (it still falls and collides when
+//       touched); data: no body, its last pose kept (nothing moves a prop in data: high and low
+//       are the same)
+//   follower (the sentinel)   full or data (coarse counts as full: a follower stays within a few
+//       metres of the player); at data it moves to its follow target every tick, through walls
+//   fixed NPC (Mara)   its capsule is a static of its cell whatever its level (the cell's
+//       collision); the level decides talk and the hit proxy
+//
+// The ring rule: full and coarse need the actor's cell in the physics ring, the 3 x 3 cells around
+// the Origin row (app/stream.ctx builds the same ring from the same row). Distance alone never
+// asks for more than data_high past COARSE_DOWN = 100 m, and the player is always at least 112 m
+// inside the ring, so only pins and Interiors meet the rule; there it clips to data_high.
+
+use std::{heap, list, math as libm}
+
+namespace game {
+    // Distances (meters, eye to actor): up at the first, down at the second (the margin).
+    const FULL_UP: f32 = 30.0
+    const FULL_DOWN: f32 = 40.0
+    const COARSE_UP: f32 = 80.0
+    const COARSE_DOWN: f32 = 100.0
+    const HIGH_UP: f32 = 200.0
+    const HIGH_DOWN: f32 = 240.0
+    // On screen and within sight: at least data_high (visible means drawn smoothly and hittable).
+    // The sight range is SIGHT_RANGE times the zoom (a scope's reach), kept to SIGHT_KEEP times
+    // that; the cone is the Sight's half field of view narrowed by the zoom, kept CONE_MARGIN wider.
+    const SIGHT_RANGE: f32 = 120.0
+    const SIGHT_KEEP: f32 = 1.2
+    const CONE_MARGIN: f32 = 0.08726646           // 5 degrees
+    // Cells each way of the origin cell in physics (app/stream.ctx's ring is this).
+    const PHYSICS_RING: i32 = 1
+    // Update periods in ticks (staggered by ID: stagger_tick).
+    const COARSE_PERIOD: u64 = 4
+    const HIGH_PERIOD: u64 = 6
+    const LOW_PERIOD: u64 = 60
+
+    // Test switches (a script's `levels ...`, never saved): `margin` scales every margin (0: up
+    // and down at the same distance: the flip-flop control); `snap` off keeps a promoted walker's
+    // data z (the ground control); `proxies` off hides Data-level actors from rays (the hit
+    // control); `forced` gives every actor one level (the cost measurements), the ring rule still
+    // holding; `smooth` off draws Data-level movers at their Transforms (the per-frame step's
+    // control: they jump at each update); `ring` off drops the ring rule (its control: the sync
+    // then meets a full actor outside the ring and fails).
+    struct LevelSwitches { margin: f32 = 1.0, snap: bool = true, proxies: bool = true, forced: ?SimLevel = null, smooth: bool = true, ring: bool = true }
+
+    // A level change this tick, for the log (transient: World.level_changes).
+    struct LevelChange { id: data::Id, from: SimLevel, to: SimLevel }
+
+    // ---- the actor grid: actors bucketed by cell (relevance culls far cells; rays read a few)
+
+    // An actor in the grid: its ID, where it was when the grid was built, and its row in the
+    // Level table then (checked against the ID before use: a removal moves rows).
+    struct GridEntry { id: data::Id, pos: world::Pos, row: u32 }
+
+    // The grid is rebuilt every GRID_PERIOD ticks (and when the Level table's size changes, after
+    // a load, a force): an actor moves less than GRID_SLACK meters between builds (50 m/s at most,
+    // game/world.ctx fill_actor), so a cell is "far" when its nearest point is past every rule's
+    // reach plus that. Why not every tick: the build reads every actor's Transform (a hash lookup
+    // each: 5 000 of them cost more than the pick itself).
+    const GRID_PERIOD: u64 = 30
+    const GRID_SLACK: f32 = 30.0
+
+    // Dense over the actors' bounding cells: cell (cx, cy)'s entries are
+    // entries[starts[k]..starts[k + 1]], k = (cy - min_cy) * w + (cx - min_cx); `low[k]`: every
+    // actor of cell k was data_low when the cell was last looked at (a far cell that is skips
+    // whole).
+    struct ActorGrid {
+        min_cx: i32, min_cy: i32, w: i32, h: i32,
+        starts: list::List(u32, heap::Heap),
+        entries: list::List(GridEntry, heap::Heap),
+        scratch: list::List(GridEntry, heap::Heap),
+        low: list::List(bool, heap::Heap),
+        built: u64,
+        rows: usize,
+    }
+
+    fn new_actor_grid { heap: *mut heap::Heap } -> ActorGrid {
+        return ActorGrid{
+            min_cx = 0, min_cy = 0, w = 0, h = 0,
+            starts = list::new(u32){ realloc = heap::alloc, heap },
+            entries = list::new(GridEntry){ realloc = heap::alloc, heap },
+            scratch = list::new(GridEntry){ realloc = heap::alloc, heap },
+            low = list::new(bool){ realloc = heap::alloc, heap },
+            built = 0,
+            rows = 0,
+        }
+    }
+
+    fn free_actor_grid { mut grid: ActorGrid } {
+        list::free{ list = &grid.starts }
+        list::free{ list = &grid.entries }
+        list::free{ list = &grid.scratch }
+        list::free{ list = &grid.low }
+    }
+
+    // Every actor with a Level and a Transform, by cell (counting sort: O(actors + cells)).
+    fn build_actor_grid { mut world: World } -> ! {
+        let g = &world.grid
+        g.built = find_tick{ world }
+        g.rows = data::count_rows{ table = world.now.levels }
+        list::clear{ list = &g.scratch }
+        let mut lo_x: i32 = 0
+        let mut lo_y: i32 = 0
+        let mut hi_x: i32 = -1
+        let mut hi_y: i32 = -1
+        for id at i in data::view_ids{ table = world.now.levels } {
+            let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
+            let p = world::normalize_pos{ p = t.pos }
+            if hi_x < lo_x {
+                lo_x = p.cx; hi_x = p.cx; lo_y = p.cy; hi_y = p.cy
+            } else {
+                lo_x = @min(lo_x, p.cx); hi_x = @max(hi_x, p.cx); lo_y = @min(lo_y, p.cy); hi_y = @max(hi_y, p.cy)
+            }
+            try list::push{ list = &g.scratch, item = GridEntry{ id, pos = p, row = @as(u32, i) } }
+        }
+        g.min_cx = lo_x
+        g.min_cy = lo_y
+        g.w = if hi_x < lo_x { 0 } else { hi_x - lo_x + 1 }
+        g.h = if hi_x < lo_x { 0 } else { hi_y - lo_y + 1 }
+        let cells = @as(usize, g.w * g.h)
+        list::clear{ list = &g.starts }
+        try list::reserve{ list = &g.starts, extra = cells + 1 }
+        for _ in 0..cells + 1 { try list::push{ list = &g.starts, item = 0 } }
+        let starts = list::items{ list = g.starts }
+        let items = list::items{ list = g.scratch }
+        for e in items { let k = find_grid_cell{ grid = g.*, cx = e.pos.cx, cy = e.pos.cy } + 1
+            starts[k] = starts[k] + 1 }
+        for k in 0..cells { starts[k + 1] = starts[k + 1] + starts[k] }
+        list::clear{ list = &g.entries }
+        try list::reserve{ list = &g.entries, extra = items.len }
+        for _ in 0..items.len { try list::push{ list = &g.entries, item = items[0] } }
+        let out = list::items{ list = g.entries }
+        // Fill: starts[k] counts up as cell k fills, then is set back from its neighbour.
+        for e in items {
+            let k = find_grid_cell{ grid = g.*, cx = e.pos.cx, cy = e.pos.cy }
+            out[@as(usize, starts[k])] = e
+            starts[k] = starts[k] + 1
+        }
+        let mut k = cells
+        while k > 0 {
+            starts[k] = starts[k - 1]
+            k = k - 1
+        }
+        starts[0] = 0
+        // No cell is known all data_low yet: each is looked at once.
+        list::clear{ list = &g.low }
+        try list::reserve{ list = &g.low, extra = cells }
+        for _ in 0..cells { try list::push{ list = &g.low, item = false } }
+    }
+
+    // The actor's Level row through its grid entry (the row the grid saw, if the ID still has it).
+    fn find_entry_level { world: World, e: GridEntry } -> ?*mut Level {
+        let ids = data::view_ids{ table = world.now.levels }
+        if @as(usize, e.row) < ids.len and ids[@as(usize, e.row)] == e.id { return &data::view_rows{ table = world.now.levels }[@as(usize, e.row)] }
+        return data::find_row{ table = world.now.levels, id = e.id }
+    }
+
+    fn find_grid_cell { grid: ActorGrid, cx: i32, cy: i32 } -> usize {
+        return @as(usize, (cy - grid.min_cy) * grid.w + (cx - grid.min_cx))
+    }
+
+    // Cell (cx, cy)'s entries (none outside the grid).
+    fn view_grid_cell { grid: ActorGrid, cx: i32, cy: i32 } -> []GridEntry {
+        if cx < grid.min_cx or cy < grid.min_cy or cx >= grid.min_cx + grid.w or cy >= grid.min_cy + grid.h { return list::items{ list = grid.entries }[0..0] }
+        let k = find_grid_cell{ grid, cx, cy }
+        let starts = list::items{ list = grid.starts }
+        return list::items{ list = grid.entries }[@as(usize, starts[k])..@as(usize, starts[k + 1])]
+    }
+
+    // ---- levels as ranks: full 0 (best) .. data_low 3
+
+    fn rank_level { level: SimLevel } -> u8 { return @as(u8, level) }
+    fn unrank_level { rank: u8 } -> SimLevel { return @as(SimLevel, @min(rank, 3)) }
+
+    fn has_body_level { level: SimLevel } -> bool { return level == SimLevel::full or level == SimLevel::coarse }
+
+    // The update period of an actor at a level, and whether `tick` is its update tick: staggered
+    // by ID so a period's actors spread over its ticks (deterministic: the ID alone).
+    fn find_period { level: SimLevel } -> u64 {
+        return match level {
+            full => 1,
+            coarse => COARSE_PERIOD,
+            data_high => HIGH_PERIOD,
+            data_low => LOW_PERIOD,
+        }
+    }
+
+    fn stagger_tick { id: data::Id, period: u64 } -> u64 {
+        let h = @as(u64, id) *% 0x9e3779b97f4a7c15
+        return (h >> 33) % period
+    }
+
+    fn is_due { id: data::Id, tick: u64, period: u64 } -> bool {
+        if period <= 1 { return true }
+        return (tick + stagger_tick{ id, period }) % period == 0
+    }
+
+    // The physics origin cell as data: the session's Origin row, else the player's cell (the
+    // sync's rule, app/sync.ctx find_origin).
+    fn find_origin_cell { world: World } -> world::Pos {
+        if data::get_row{ table = world.now.origins, id = world.session } is some{ value = o } {
+            return world::Pos{ cx = o.cx, cy = o.cy, x = 0.0, y = 0.0, z = 0.0 }
+        }
+        let t = data::get_row{ table = world.now.transforms, id = world.player } ifnull { return world::Pos{ cx = 0, cy = 0, x = 0.0, y = 0.0, z = 0.0 } }
+        let p = world::normalize_pos{ p = t.pos }
+        return world::Pos{ cx = p.cx, cy = p.cy, x = 0.0, y = 0.0, z = 0.0 }
+    }
+
+    fn is_in_physics_ring { origin: world::Pos, pos: world::Pos } -> bool {
+        let p = world::normalize_pos{ p = pos }
+        return p.cx >= origin.cx - PHYSICS_RING and p.cx <= origin.cx + PHYSICS_RING and p.cy >= origin.cy - PHYSICS_RING and p.cy <= origin.cy + PHYSICS_RING
+    }
+
+    // The actor's collision record, or null (none, or no definition).
+    fn find_actor_collision { world: World, id: data::Id } -> ?CollisionDef {
+        let inst = data::get_row{ table = world.now.instances, id } ifnull { return null }
+        let def = find_entity_def{ defs = world.defs, id = inst.def } ifnull { return null }
+        if def.collision == data::NONE { return null }
+        return find_collision_def{ defs = world.defs, id = def.collision }
+    }
+
+    // A walker: a kinematic NPC that isn't a follower (it may stand still without a Route).
+    fn is_walker { world: World, id: data::Id } -> bool {
+        if data::has_row{ table = world.now.followers, id } { return false }
+        let col = find_actor_collision{ world, id } ifnull { return false }
+        return col.body == BodyKind::kinematic
+    }
+
+    // ---- relevance
+
+    // What relevance sees of the player this tick.
+    struct Viewer {
+        eye: world::Pos, forward: math::Vec3,
+        cone_up: f32, cone_keep: f32,               // half angles (radians)
+        range_up: f32, range_keep: f32,             // sight range (meters)
+        interior: data::Id,
+        talk_npc: data::Id,
+        origin: world::Pos,
+        margin: f32,
+    }
+
+    fn make_viewer { world: World } -> ?Viewer {
+        let eye = describe_eye{ world } ifnull { return null }
+        let sight = data::get_row{ table = world.now.sights, id = world.player } ifnull Sight{ fov = 95.0, zoom = 1.0 }
+        let zoom = @max(sight.zoom, 0.01)
+        let half = 0.5 * sight.fov * DEGREE
+        let cone = libm::atanf{ x = libm::tanf{ x = math::clamp{ x = half, lo = 0.01, hi = 1.5 } } / zoom }
+        let occ = data::get_row{ table = world.now.occupants, id = world.player } ifnull Occupant{ interior = data::NONE, trigger = data::NONE, territory = data::NONE }
+        let talk = data::get_row{ table = world.now.talks, id = world.player }
+        let margin = world.switches.margin
+        return Viewer{
+            eye = eye.pos, forward = eye.forward,
+            cone_up = cone, cone_keep = cone + margin * CONE_MARGIN,
+            range_up = SIGHT_RANGE * zoom, range_keep = SIGHT_RANGE * zoom * (1.0 + margin * (SIGHT_KEEP - 1.0)),
+            interior = occ.interior,
+            talk_npc = if talk is some{ value = tk } { tk.npc } else { data::NONE },
+            origin = find_origin_cell{ world },
+            margin,
+        }
+    }
+
+    // The level a distance asks for: `keep` false gives the up thresholds (what an actor rises
+    // to), true the down ones (what it may stay at).
+    fn rank_distance { d: f32, keep: bool, margin: f32 } -> u8 {
+        let m = if keep { margin } else { 0.0 }
+        if d <= FULL_UP + m * (FULL_DOWN - FULL_UP) { return 0 }
+        if d <= COARSE_UP + m * (COARSE_DOWN - COARSE_UP) { return 1 }
+        if d <= HIGH_UP + m * (HIGH_DOWN - HIGH_UP) { return 2 }
+        return 3
+    }
+
+    // The farthest any rule reaches (meters): past it in every direction, distance and sight
+    // both ask for data_low.
+    fn find_reach { v: Viewer } -> f32 {
+        return @max(HIGH_UP + v.margin * (HIGH_DOWN - HIGH_UP), v.range_keep)
+    }
+
+    // An actor's (rise, keep) ranks from distance, sight and the Interior it shares with the player.
+    struct Ranks { rise: u8, keep: u8 }
+
+    fn rank_relevance { world: World, v: Viewer, id: data::Id, pos: world::Pos } -> Ranks {
+        let d = world::delta_pos{ a = pos, b = v.eye }
+        let dist = math::vec3::length{ v = d }
+        let mut r = Ranks{ rise = rank_distance{ d = dist, keep = false, margin = v.margin }, keep = rank_distance{ d = dist, keep = true, margin = v.margin } }
+        if r.keep > 2 or r.rise > 2 {
+            let cosine = if dist > 0.001 { math::vec3::dot{ a = d, b = v.forward } / dist } else { 1.0 }
+            let angle = libm::acosf{ x = math::clamp{ x = cosine, lo = -1.0, hi = 1.0 } }
+            if angle <= v.cone_up and dist <= v.range_up { r.rise = @min(r.rise, 2) }
+            if angle <= v.cone_keep and dist <= v.range_keep { r.keep = @min(r.keep, 2) }
+        }
+        if v.interior != data::NONE and r.keep > 1 and dist <= HIGH_DOWN {
+            let probe = world::offset_pos{ p = pos, d = math::Vec3{ x = 0.0, y = 0.0, z = 0.5 } }
+            if find_volume_at{ world, property = world::Property::interior, p = probe } == v.interior {
+                r.rise = @min(r.rise, 1)
+                r.keep = @min(r.keep, 1)
+            }
+        }
+        return r
+    }
+
+    // Every actor's level this tick (the file's header). `initial`: the World as built: levels
+    // from nothing (each rises to what the up thresholds give), no events, no snapping (authored
+    // positions are on the ground already).
+    fn pick_levels { mut world: World, ground: &fn{ pos: world::Pos } -> world::GroundSample } -> ! {
+        try pick_levels_as{ &world, ground, initial = false }
+    }
+
+    fn pick_levels_as { mut world: World, ground: &fn{ pos: world::Pos } -> world::GroundSample, initial: bool } -> ! {
+        list::clear{ list = &world.level_changes }
+        let full_pass = initial or world.levels_full_pass or world.switches.forced != null
+        world.levels_full_pass = false
+        let tick = find_tick{ world }
+        if full_pass or world.grid.w == 0 or tick >= world.grid.built + GRID_PERIOD or tick < world.grid.built or world.grid.rows != data::count_rows{ table = world.now.levels } {
+            try build_actor_grid{ &world }
+        }
+        let v = make_viewer{ world } ifnull { return }
+        let reach = find_reach{ v } + GRID_SLACK
+        let g = world.grid
+        let low = list::items{ list = g.low }
+        let eye = world::normalize_pos{ p = v.eye }
+        for cy in g.min_cy..g.min_cy + g.h {
+            for cx in g.min_cx..g.min_cx + g.w {
+                let k = find_grid_cell{ grid = g, cx, cy }
+                // The cell's nearest point to the eye, horizontally.
+                let fx = @as(f32, cx - eye.cx) * world::CELL_SIZE
+                let fy = @as(f32, cy - eye.cy) * world::CELL_SIZE
+                let nx = math::clamp{ x = eye.x, lo = fx, hi = fx + world::CELL_SIZE } - eye.x
+                let ny = math::clamp{ x = eye.y, lo = fy, hi = fy + world::CELL_SIZE } - eye.y
+                let far = libm::sqrtf{ x = nx * nx + ny * ny } > reach and not full_pass
+                // A far cell whose actors are all data_low stays so: no rule reaches it, and a pin
+                // would have kept its actor above data_low already (a load runs a full pass).
+                if far and low[k] { continue }
+                let mut all_low = true
+                for e in view_grid_cell{ grid = g, cx, cy } {
+                    let lr = find_entry_level{ world, e } ifnull { continue }
+                    let cur = lr.level
+                    if far and cur == SimLevel::data_low and e.id != v.talk_npc { continue }
+                    let pos = (data::get_row{ table = world.now.transforms, id = e.id } ifnull { continue }).pos
+                    let next = pick_actor_level{ world, v, id = e.id, pos, cur = if initial { SimLevel::data_low } else { cur } }
+                    if next != SimLevel::data_low { all_low = false }
+                    if next == cur and not initial { continue }
+                    lr.level = next
+                    if initial { continue }
+                    try list::push{ list = &world.level_changes, item = LevelChange{ id = e.id, from = cur, to = next } }
+                    if not has_body_level{ level = cur } and has_body_level{ level = next } { try promote_actor{ &world, id = e.id, ground } }
+                }
+                low[k] = all_low
+            }
+        }
+    }
+
+    // One actor's next level from `cur`: relevance, pins, its kind, the ring.
+    fn pick_actor_level { world: World, v: Viewer, id: data::Id, pos: world::Pos, cur: SimLevel } -> SimLevel {
+        let mut r = rank_relevance{ world, v, id, pos }
+        if data::get_row{ table = world.now.pins, id } is some{ value = pin } {
+            r.rise = @min(r.rise, rank_level{ level = pin.min })
+            r.keep = @min(r.keep, rank_level{ level = pin.min })
+        }
+        if id == v.talk_npc {
+            r.rise = 0
+            r.keep = 0
+        }
+        if world.switches.forced is some{ value = f } {
+            r.rise = rank_level{ level = f }
+            r.keep = r.rise
+        }
+        // A follower has no coarse: it counts as full.
+        if data::has_row{ table = world.now.followers, id } {
+            if r.rise == 1 { r.rise = 0 }
+            if r.keep == 1 { r.keep = 0 }
+        }
+        // The ring: a body only where collision is resident.
+        if world.switches.ring and not is_in_physics_ring{ origin = v.origin, pos } {
+            r.rise = @max(r.rise, 2)
+            r.keep = @max(r.keep, 2)
+        }
+        let c = rank_level{ level = cur }
+        let next = if c > r.rise { r.rise } else if c < r.keep { r.keep } else { c }
+        return unrank_level{ rank = next }
+    }
+
+    // Data -> coarse or full (PLAN.md, Navigation: snap on promotion): a walker's route is caught
+    // up to now and its Transform put there, on the full-detail ground (resident: the actor is in
+    // the ring, whose tiles are held); PrevTransform and the Kinematic target with it (no smear,
+    // no sweep). A prop keeps the pose physics last gave it; a follower its hover.
+    fn promote_actor { mut world: World, id: data::Id, ground: &fn{ pos: world::Pos } -> world::GroundSample } -> ! {
+        if not is_walker{ world, id } { return }
+        let t = data::find_row{ table = world.now.transforms, id } ifnull { return }
+        let tick = find_tick{ world }
+        let mut pos = t.pos
+        if not data::has_row{ table = world.now.dormant, id } {
+            if data::find_row{ table = world.now.routes, id } is some{ value = r } {
+                if find_route_def{ defs = world.defs, id = r.path } is some{ value = def } {
+                    advance_route{ def, r, ticks = @as(i64, tick) - @as(i64, r.tick) }
+                    r.tick = tick
+                    let at = find_route_point{ def, leg = r.leg, along = r.along }
+                    pos = world::Pos{ cx = at.cx, cy = at.cy, x = at.x, y = at.y, z = pos.z }
+                    t.rot = find_route_facing{ def, leg = r.leg }
+                }
+            }
+        }
+        if world.switches.snap { pos.z = ground{ pos }.z }
+        t.pos = pos
+        if data::find_row{ table = world.prev, id } is some{ value = p } { p.* = t.* }
+        if data::find_row{ table = world.now.kinematics, id } is some{ value = k } { k.target = pos }
+    }
+}

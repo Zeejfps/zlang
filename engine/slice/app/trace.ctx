@@ -17,6 +17,8 @@ namespace app {
     struct Trace {
         stages: list::List(Stage, heap::Heap),
         dormant: list::List(data::Id, heap::Heap),
+        discovered: list::List(data::Id, heap::Heap),
+        arrived: list::List(data::Id, heap::Heap),
         held: list::List(Held, heap::Heap),
         occupant: game::Occupant,
         talk: ?game::Talk,
@@ -30,6 +32,8 @@ namespace app {
         return Trace{
             stages = list::new(Stage){ realloc = heap::alloc, heap },
             dormant = list::new(data::Id){ realloc = heap::alloc, heap },
+            discovered = list::new(data::Id){ realloc = heap::alloc, heap },
+            arrived = list::new(data::Id){ realloc = heap::alloc, heap },
             held = list::new(Held){ realloc = heap::alloc, heap },
             occupant = game::Occupant{ interior = data::NONE, trigger = data::NONE, territory = data::NONE },
             talk = null,
@@ -42,16 +46,38 @@ namespace app {
     fn free_trace { mut trace: Trace } {
         list::free{ list = &trace.stages }
         list::free{ list = &trace.dormant }
+        list::free{ list = &trace.discovered }
+        list::free{ list = &trace.arrived }
         list::free{ list = &trace.held }
     }
 
-    // One fixed tick: logic, the physics sync, reactions; then the trace.
+    // One fixed tick: logic; the physics requests, origin and ring; the levels (game/levels.ctx)
+    // and the actors' moves (game/actors.ctx), which read the ground the ring holds (the collision
+    // surface where it is held: sync.ctx, sample_collision_ground); bodies to the levels, the
+    // step; reactions; then the trace. The levels' parts are timed (`levels`).
     fn run_tick { mut io: Io, mut world: game::World, mut sync: Sync, mut trace: Trace, input: game::Input, scratch: *mut arena::Arena } -> ! {
         let t0 = clock::read_monotonic{ &sync.clock }
         try game::step_logic{ &world, input }
+        try prepare_physics{ &io, &sync, &world }
+        let t1 = clock::read_monotonic{ &sync.clock }
+        try game::pick_levels{ &world, ground = sample_collision_ground{ sync.land, _ } }
+        let t2 = clock::read_monotonic{ &sync.clock }
+        try game::step_actors{ &world, ground = sample_collision_ground{ sync.land, _ } }
+        let t3 = clock::read_monotonic{ &sync.clock }
         try step_physics{ &io, &sync, &world }
+        let t4 = clock::read_monotonic{ &sync.clock }
         try game::react_to_physics{ &world }
-        let ns = clock::read_monotonic{ &sync.clock } - t0
+        let t5 = clock::read_monotonic{ &sync.clock }
+        let ns = t5 - t0
+        let s = &sync.levels
+        s.ticks = s.ticks + 1
+        s.tick_ns = s.tick_ns + (ns - sync.ring.blocked_ns)
+        s.pick_ns = s.pick_ns + (t2 - t1)
+        s.pick_ns_most = @max(s.pick_ns_most, t2 - t1)
+        s.actors_ns = s.actors_ns + (t3 - t2)
+        s.physics_ns = s.physics_ns + (t4 - t3)
+        s.react_ns = s.react_ns + (t5 - t4)
+        s.changes = s.changes + @as(u64, world.level_changes.len)
         try report_changes{ &io, &trace, world, sync, scratch }
         try note_tick{ &sync, world, ns }
         try flush_trace{ &sync, all = false }
@@ -65,6 +91,12 @@ namespace app {
         }
         list::clear{ list = &trace.dormant }
         for id in data::view_ids{ table = world.now.dormant } { try list::push{ list = &trace.dormant, item = id } }
+        list::clear{ list = &trace.discovered }
+        for id in data::view_ids{ table = world.now.discovered } { try list::push{ list = &trace.discovered, item = id } }
+        list::clear{ list = &trace.arrived }
+        for id at i in data::view_ids{ table = world.now.routes } {
+            if data::view_rows{ table = world.now.routes }[i].done { try list::push{ list = &trace.arrived, item = id } }
+        }
         list::clear{ list = &trace.held }
         for id at i in data::view_ids{ table = world.now.contained } {
             if data::view_rows{ table = world.now.contained }[i].owner != world.player { continue }
@@ -116,6 +148,25 @@ namespace app {
             if stage != before and on {
                 _ = @fmt(&io, "tick {}: quest {} {} stage {} -> {}\n", tick, id, find_name{ world, id }, before, stage)
             }
+        }
+        // Level changes (game/levels.ctx), in the pick's order.
+        if on {
+            for c in list::items{ list = world.level_changes } {
+                _ = @fmt(&io, "tick {}: level {} {} {} -> {}\n", tick, c.id, find_name{ world, id = c.id }, game::name_sim_level{ sim_level = c.from }, game::name_sim_level{ sim_level = c.to })
+            }
+        }
+        // Discoveries.
+        for id at i in data::view_ids{ table = world.now.discovered } {
+            let mut seen = false
+            for d in list::items{ list = trace.discovered } { if d == id { seen = true } }
+            if not seen and on { _ = @fmt(&io, "tick {}: discovered {} {}\n", tick, id, find_name{ world, id }) }
+        }
+        // Arrivals: routes that reached their ends.
+        for id at i in data::view_ids{ table = world.now.routes } {
+            if not data::view_rows{ table = world.now.routes }[i].done { continue }
+            let mut seen = false
+            for d in list::items{ list = trace.arrived } { if d == id { seen = true } }
+            if not seen and on { _ = @fmt(&io, "tick {}: arrived {} {}\n", tick, id, find_name{ world, id }) }
         }
         // Wakes.
         for id in list::items{ list = trace.dormant } {

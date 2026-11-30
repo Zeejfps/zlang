@@ -124,9 +124,10 @@ namespace app {
         let on_top = opts.script != null and not opts.headless
         let mut r = try render::create{ gpu, &fs, &mem, config = render::Config{
             width = opts.width, height = opts.height, headless = opts.headless, title = TITLE, fullscreen = opts.fullscreen, on_top,
-            debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, reactive = opts.reactive, ..
+            debug_view = opts.debug_view, occlusion = opts.occlusion, shadows = opts.shadows, blas_budget = opts.blas_budget, gi = opts.gi, aa = opts.aa, reactive = opts.reactive,
+            upload_budget = opts.upload_budget, ..
         } }
-        let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, &r, &h, opts, &scratch, &frames }
+        let result = run_drawn{ &io, &fs, mem, &clock, &sdl, &threads, &world, &sync, &trace, &run, &r, &h, opts, set, manifests, &scratch, &frames }
         render::destroy{ &r }
         let v = render::count_validation_errors{ r }
         if v.on { _ = @fmt(&io, "validation: {} errors, {} warnings\n", v.errors, v.warnings) }
@@ -137,18 +138,64 @@ namespace app {
 
     // The run with a renderer: its meshes uploaded, then the headless or the windowed loop.
     fn run_drawn {
-        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut world: game::World, mut sync: Sync, mut trace: Trace,
-        mut run: Runner, mut r: render::Renderer, mut h: heap::Heap, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
+        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut threads: Threads, mut world: game::World, mut sync: Sync, mut trace: Trace,
+        mut run: Runner, mut r: render::Renderer, mut h: heap::Heap, opts: Options, set: data::RecordSet, manifests: data::RecordSet,
+        mut scratch: arena::Arena, mut frames: arena::Arena,
     } -> !i32 {
-        // The records' GLB models (a record without one: its primitive parts). The view uploads
-        // once, the ring's cells as they are now: their blend tiles read for it, their scatter
-        // gathered (terrain/README.md, Streaming: view streaming is the view's next step).
-        try terrain::read_view_blend{ &fs, &sync.land }
-        try gather_view_scatter{ &sync }
-        let sources = view::Sources{ content_dir = opts.content, .. }
+        // The records' GLB models (a record without one: its primitive parts), loaded once; the
+        // terrain, scatter and static entities stream with the camera (view/stream.ctx), built on
+        // the view's builder thread.
+        let sources = view::Sources{ content_dir = opts.content, streamed = true, .. }
         let mut assets = try view::load_assets{ &r, &fs, &io, &clock, world, land = sync.land, sources, heap = &h }
         defer view::free_assets{ &assets }
+        let view_builder = try view::new_view_builder{ heap = &h }
+        defer view::free_view_builder{ heap = &h, builder = view_builder }
+        // Two builder threads: a near cell's 100 ms job doesn't hold the far nodes' up.
+        let mut view_task: task::Task(!)
+        let mut view_task2: task::Task(!)
+        let mut view_mem = mem
+        let mut view_mem2 = mem
+        let mut view_started = not opts.view_inline
+        let mut view_started2 = not opts.view_inline
+        if view_started {
+            view::start_view_builder{ mem = &view_mem, &threads, &clock, builder = view_builder, task = &view_task } iferr err{ error } {
+                _ = @fmt(&io, "slice: no view builder thread ({}): the view's jobs run in the frame\n", error)
+                view_started = false
+            }
+        }
+        if view_started2 {
+            view::start_view_builder{ mem = &view_mem2, &threads, &clock, builder = view_builder, task = &view_task2 } iferr { view_started2 = false }
+        }
+        defer if view_started { view::stop_view_builder{ &threads, builder = view_builder, task = &view_task } }
+        defer if view_started2 { view::stop_view_builder{ &threads, builder = view_builder, task = &view_task2 } }
+        let vs = try view::open_view_stream{
+            heap = &h, reader = sync.land.reader, builder = view_builder, set, manifests, land = sync.land, statics = list::items{ list = assets.statics },
+            config = view::ViewConfig{
+                budget = opts.view_budget, evict = opts.view_evict, inline_jobs = opts.view_inline, trace = opts.view_trace != null,
+                near = opts.view_near, skirts = opts.view_skirts, node_stride = opts.view_node_stride, max_error_px = opts.view_error, ..
+            },
+        }
+        defer view::free_view_stream{ vs }
+        assets.stream = vs
+        let t_view = clock::read_monotonic{ &clock }
+        let primed = try view::settle_view_stream{ &r, &clock, assets, world, land = sync.land, scratch = &frames, most = 4000 }
+        _ = @fmt(&io, "view: stream: {} frames until the start was whole, {:.1} ms; {} jobs; skirts {:.1} m\n",
+            primed, @as(f64, clock::read_monotonic{ &clock } - t_view) / 1000000.0, vs.stats.jobs, vs.skirt)
         let gfx = Gfx{ r = &r, assets = &assets, no_hud = opts.no_hud, headless = opts.headless }
+        let result = run_drawn_loop{ &io, &fs, mem, &clock, &sdl, &world, &sync, &trace, &run, gfx, opts, &scratch, &frames }
+        view::print_view_stats{ &io, vs = vs.* }
+        if opts.view_trace is some{ value = path } {
+            make_parent_dirs{ &fs, path }
+            try view::write_view_trace{ &fs, vs = vs.*, path }
+        }
+        try view::close_view_stream{ vs, &r, &clock }
+        return result
+    }
+
+    fn run_drawn_loop {
+        mut io: Io, mut fs: Fs, mem: Mem, mut clock: Clock, mut sdl: sdl::Sdl, mut world: game::World, mut sync: Sync, mut trace: Trace,
+        mut run: Runner, gfx: Gfx, opts: Options, mut scratch: arena::Arena, mut frames: arena::Arena,
+    } -> !i32 {
         if opts.headless {
             return try run_headless{ &io, &fs, mem, &clock, &world, &sync, &trace, &run, gfx, opts, &scratch, &frames }
         }
@@ -156,6 +203,29 @@ namespace app {
     }
 
     fn ms_between { a: u64, b: u64 } -> f64 { return @as(f64, b - a) / 1000000.0 }
+
+    // The median of the frame times (a sorted copy).
+    fn find_median_time { times: []f64, heap: *mut heap::Heap } -> f64 {
+        if times.len == 0 { return 0.0 }
+        let xs = alloc::make(f64, heap::Heap){ realloc = heap::alloc, heap, count = times.len } iferr { return 0.0 }
+        defer _ = alloc::resize(f64, heap::Heap){ realloc = heap::alloc, heap, mem = xs, count = 0 }
+        slice::copy(f64){ dst = xs, src = times }
+        // Shell sort: a few thousand frames.
+        let mut gap = xs.len / 2
+        while gap > 0 {
+            for i in gap..xs.len {
+                let v = xs[i]
+                let mut j = i
+                while j >= gap and xs[j - gap] > v {
+                    xs[j] = xs[j - gap]
+                    j = j - gap
+                }
+                xs[j] = v
+            }
+            gap = gap / 2
+        }
+        return xs[xs.len / 2]
+    }
 
     // Scatter instances the ring's attached cells have now.
     fn terrain_view_count { sync: Sync } -> usize {
@@ -204,9 +274,9 @@ namespace app {
                 shot{ path, settle } => {
                     let g = gfx ifnull { return fail_line{ &io, run, line = run.line, what = "no renderer for a shot" } }
                     if settle {
-                        try take_shot{ &io, &fs, gfx = g, world, land = sync.land, path, &frames }
+                        try take_shot{ &io, &fs, &clock, gfx = g, world, land = sync.land, path, &frames }
                     } else {
-                        try take_shot_now{ &io, &fs, gfx = g, world, land = sync.land, path, &frames }
+                        try take_shot_now{ &io, &fs, &clock, gfx = g, world, land = sync.land, path, &frames }
                     }
                 }
                 done => { return null }
@@ -243,11 +313,11 @@ namespace app {
         }
         if opts.bench is some{ value = n } {
             let g = gfx ifnull { return 1 }
-            try run_bench{ &io, gfx = g, world, land = sync.land, count = n, &frames }
+            try run_bench{ &io, &clock, gfx = g, world, land = sync.land, count = n, &frames }
         }
         if opts.shot is some{ value = path } {
             let g = gfx ifnull { return 1 }
-            try take_shot{ &io, &fs, gfx = g, world, land = sync.land, path, &frames }
+            try take_shot{ &io, &fs, &clock, gfx = g, world, land = sync.land, path, &frames }
         }
         if opts.dump is some{ value = path } {
             make_parent_dirs{ &fs, path }
@@ -258,8 +328,12 @@ namespace app {
     }
 
     // Draws the World now (no interpolation) and saves it as a PNG.
-    fn take_shot { mut io: Io, mut fs: Fs, gfx: Gfx, world: game::World, land: terrain::Loaded, path: []u8, mut frames: arena::Arena } -> ! {
+    fn take_shot { mut io: Io, mut fs: Fs, mut clock: Clock, gfx: Gfx, world: game::World, land: terrain::Loaded, path: []u8, mut frames: arena::Arena } -> ! {
         make_parent_dirs{ &fs, path }
+        arena::reset{ heap = &frames }
+        // Everything the view streams here in (view/stream.ctx): a shot doesn't depend on what
+        // had arrived before it.
+        _ = try view::settle_view_stream{ r = gfx.r, &clock, assets = gfx.assets.*, world, land, scratch = &frames, most = 4000 }
         arena::reset{ heap = &frames }
         let mut frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
         if gfx.no_hud { frame.hud = slice::empty(render::HudItem){} }
@@ -278,10 +352,11 @@ namespace app {
     // `shot_now`: the picture as the game shows it, unsettled (mid-turn, mid-walk: what temporal
     // passes do while things move). Windowed, the frame last presented; headless (no frame drawn
     // but for shots), one frame drawn now from the running state.
-    fn take_shot_now { mut io: Io, mut fs: Fs, gfx: Gfx, world: game::World, land: terrain::Loaded, path: []u8, mut frames: arena::Arena } -> ! {
+    fn take_shot_now { mut io: Io, mut fs: Fs, mut clock: Clock, gfx: Gfx, world: game::World, land: terrain::Loaded, path: []u8, mut frames: arena::Arena } -> ! {
         make_parent_dirs{ &fs, path }
         if gfx.headless {
             arena::reset{ heap = &frames }
+            try view::step_view_stream{ r = gfx.r, &clock, assets = gfx.assets.*, world, land, alpha = 1.0, look = view::Look{ .. } }
             let mut frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
             if gfx.no_hud { frame.hud = slice::empty(render::HudItem){} }
             try render::draw_frame{ r = gfx.r, frame }
@@ -296,7 +371,9 @@ namespace app {
 
     // --bench N: draws the World as it is now N times (no ticks between) and prints each pass's
     // average GPU time; a timing sample without a window, at --size.
-    fn run_bench { mut io: Io, gfx: Gfx, world: game::World, land: terrain::Loaded, count: u32, mut frames: arena::Arena } -> ! {
+    fn run_bench { mut io: Io, mut clock: Clock, gfx: Gfx, world: game::World, land: terrain::Loaded, count: u32, mut frames: arena::Arena } -> ! {
+        arena::reset{ heap = &frames }
+        _ = try view::settle_view_stream{ r = gfx.r, &clock, assets = gfx.assets.*, world, land, scratch = &frames, most = 4000 }
         arena::reset{ heap = &frames }
         let size = render::output_size{ r = gfx.r.* }
         let frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size, scratch = &frames }
@@ -496,7 +573,7 @@ namespace app {
                 let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
                 try @fmt(&b, "{}/shot_{:04}.png", SHOT_DIR, shots)
                 shots = shots + 1
-                try take_shot{ &io, &fs, gfx, world, land = sync.land, path = utf8::view{ b }.bytes, &frames }
+                try take_shot{ &io, &fs, &clock, gfx, world, land = sync.land, path = utf8::view{ b }.bytes, &frames }
                 stalled = true
             }
             arena::reset{ heap = &scratch }
@@ -574,6 +651,7 @@ namespace app {
             let behind: f32 = if run.mouse_paced or wall <= 0.0 { 0.0 } else { @as(f32, @clamp(carry / wall, -1.0, 1.0)) }
             let look = view::Look{ yaw = look_yaw - turn_yaw * behind, pitch = look_pitch - kept_pitch * behind }
             let size = render::output_size{ r = gfx.r.* }
+            try view::step_view_stream{ r = gfx.r, &clock, assets = gfx.assets.*, world, land = sync.land, alpha, look }
             let mut frame = try view::build_frame{ world, assets = gfx.assets.*, land = sync.land, alpha, look, size, scratch = &frames }
             if gfx.no_hud { frame.hud = slice::empty(render::HudItem){} }
             // The window has the focus but not the mouse: the first click captures it, say so.
@@ -604,8 +682,8 @@ namespace app {
                 let origin = ft.origin ifnull find_trace_origin{ world }
                 ft.origin = origin
                 let times = FrameTimes{ frame = count, raw, paced = dt, ticks, alpha, work = t1 - t0 }
-                if ft.on { try write_trace_line{ &ft, times, shown = try find_shown{ world, alpha, look, origin, track = run.track, size }, gpu = render::read_pass_times{ r = gfx.r } } }
-                if seg_on { try add_segment_frame{ s = &seg, times, shown = try find_shown{ world, alpha, look, origin = seg.origin, track = run.track, size } } }
+                if ft.on { try write_trace_line{ &ft, times, shown = try find_shown{ world, land = sync.land, alpha, look, origin, track = run.track, size }, gpu = render::read_pass_times{ r = gfx.r } } }
+                if seg_on { try add_segment_frame{ s = &seg, times, shown = try find_shown{ world, land = sync.land, alpha, look, origin = seg.origin, track = run.track, size } } }
             }
             // The script ended during this frame's ticks: its last segment is reported, nothing drawn.
             if finished { break }
@@ -625,8 +703,13 @@ namespace app {
             let average = stats.sum / @as(f64, stats.count)
             let mut over: u32 = 0
             for t in list::items{ list = times } { if t > 1.5 * average { over = over + 1 } }
+            let median = find_median_time{ times = list::items{ list = times }, heap = world.heap }
+            let mut over_median: u32 = 0
+            for t in list::items{ list = times } { if t > 1.5 * median { over_median = over_median + 1 } }
             _ = @fmt(&io, "slice: frame time after {} warm-up frames: average {:.3} ms, max {:.3} ms (frame {}, {:.2}x average), min {:.3} ms (frame {}); {} frames over 1.5x average\n",
                 WARMUP, average * 1000.0, stats.max * 1000.0, stats.max_at, stats.max / average, stats.min * 1000.0, stats.min_at, over)
+            _ = @fmt(&io, "slice: frame time median {:.3} ms, worst {:.3} ms ({:.2}x the median), {} frames over 1.5x the median\n",
+                median * 1000.0, stats.max * 1000.0, stats.max / @max(median, 0.000001), over_median)
             _ = @fmt(&io, "slice: game time per frame (paced) {:.3}..{:.3} ms, display interval {:.3} ms; longest parts: ticks {:.3} ms, building the frame {:.3} ms, draw_frame {:.3} ms\n",
                 stats.paced_min * 1000.0, stats.paced_max * 1000.0, render::frame_interval{ r = gfx.r.* } * 1000.0, stats.ticks * 1000.0, stats.build * 1000.0, stats.draw * 1000.0)
             print_pass_averages{ &io, totals = gpu_times, size = render::output_size{ r = gfx.r.* } }
@@ -638,7 +721,7 @@ namespace app {
             _ = @fmt(&io, "slice: frame trace {} ({} frames)\n", ft.path, count)
         }
         if code != 0 { return code }
-        if opts.shot is some{ value = path } { try take_shot{ &io, &fs, gfx, world, land = sync.land, path, &frames } }
+        if opts.shot is some{ value = path } { try take_shot{ &io, &fs, &clock, gfx, world, land = sync.land, path, &frames } }
         if opts.dump is some{ value = path } {
             make_parent_dirs{ &fs, path }
             let lines = try game::dump_world{ world, &fs, path, scratch = &scratch }

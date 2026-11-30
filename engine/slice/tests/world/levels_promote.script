@@ -1,0 +1,24 @@
+// A walker promoted from Data low stands on the physics ground (game::promote_actor's snap):
+// the carter walks the outpost road while the player is in Redbrook, 1 km away (Data low: its z
+// from the coarse terrain, updated once a second), then the player appears beside it: the body is
+// made on the collision surface (measured by a ray before the body is there). The same for the
+// ranger on the slope by the crossroads.
+//   bash engine/slice/tests/world/levels.sh
+step 2
+teleport 5 5 112 112 ground
+step 600
+expect level carter data_low
+levels mark
+near carter 12
+step 2
+expect level carter full
+expect bodies_match
+teleport -6 -6 64 64 ground
+step 600
+expect level ranger data_low
+near ranger 12
+step 2
+expect level ranger full
+expect bodies_match
+levels
+expect promoted_ground 0.02

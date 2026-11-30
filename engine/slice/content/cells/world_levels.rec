@@ -1,0 +1,160 @@
+// The living world's first actors (engine/slice/game/levels.ctx, actors.ctx; tests/world/levels.sh):
+// people along the road and at the sites, one walking a route between the outpost and the
+// waystone, props at the sites, and dormant people each woken by another kind of trigger. People
+// use Mara's model until the art team's humanoids arrive (assets_src/npcs). The valley's quest
+// content is untouched: Mara's pin is a `level_pin` record here.
+//
+// IDs: #3000-#30ff. Definitions #300x, routes #301x, volumes #302x, wakes #303x, pins #304x,
+// placements #3050 on.
+
+// ---- definitions
+
+// A walking person: a kinematic capsule (logic moves it, physics follows: PLAN.md, Kinematic bodies).
+collision #3000 col_walker {
+    mesh = @mesh_mara
+    body = "kinematic"
+    shapes = [ { shape = "capsule", size = (0.6, 0.6, 1.8), at = (0.0, 0.0, 0.9) } ]
+}
+
+npc #3001 npc_traveller {
+    title = "Traveller"
+    mesh = @mesh_mara
+    collision = @col_walker
+    focus = (0.0, 0.0, 1.4)
+}
+
+npc #3002 npc_local {
+    title = "Local"
+    mesh = @mesh_mara
+    collision = @col_walker
+    focus = (0.0, 0.0, 1.4)
+}
+
+// ---- routes (way points; the navigation stage makes these from its graphs)
+
+// The road from the outpost through the pass to the waystone and back, 3 m north of its centre
+// line (people keep to the side: the player walks the middle).
+route #3010 route_outpost_waystone {
+    points = [
+        (0, 0, 57.5, 35.0, 0.0),
+        (0, 0, 74.0, 47.0, 0.0),
+        (0, 0, 92.0, 61.0, 0.0),
+        (0, 0, 110.0, 73.0, 0.0),
+        (1, 0, 0.0, 81.0, 0.0),
+        (1, 0, 22.0, 85.0, 0.0),
+        (1, 0, 50.0, 83.0, 0.0),
+        (1, 0, 77.0, 81.0, 0.0),
+        (1, 0, 99.0, 81.0, 0.0),
+        (1, 0, 77.0, 82.0, 0.0),
+        (1, 0, 50.0, 84.0, 0.0),
+        (1, 0, 22.0, 86.0, 0.0),
+        (1, 0, 0.0, 82.0, 0.0),
+        (0, 0, 110.0, 74.0, 0.0),
+        (0, 0, 92.0, 62.0, 0.0),
+        (0, 0, 74.0, 48.0, 0.0),
+    ]
+    loop = true
+}
+
+// A ring of 10 m radius south-east of the crossroads (the rate-independence walk).
+route #3011 route_crossroads_ring {
+    points = [
+        (3, 2, 70.0, 30.0, 0.0),
+        (3, 2, 67.07, 37.07, 0.0),
+        (3, 2, 60.0, 40.0, 0.0),
+        (3, 2, 52.93, 37.07, 0.0),
+        (3, 2, 50.0, 30.0, 0.0),
+        (3, 2, 52.93, 22.93, 0.0),
+        (3, 2, 60.0, 20.0, 0.0),
+        (3, 2, 67.07, 22.93, 0.0),
+    ]
+    loop = true
+}
+
+// The courier's errand: the outpost to the waystone, once (it arrives).
+route #3012 route_courier {
+    points = [
+        (0, 0, 48.0, 27.0, 0.0),
+        (0, 0, 57.5, 29.0, 0.0),
+        (0, 0, 74.0, 41.0, 0.0),
+        (0, 0, 92.0, 55.0, 0.0),
+        (0, 0, 110.0, 67.0, 0.0),
+        (1, 0, 0.0, 75.0, 0.0),
+        (1, 0, 22.0, 79.0, 0.0),
+        (1, 0, 50.0, 77.0, 0.0),
+        (1, 0, 77.0, 75.0, 0.0),
+        (1, 0, 96.0, 74.0, 0.0),
+    ]
+}
+
+// Pacing by the waystone and in Redbrook's square.
+route #3013 route_waystone_pace {
+    points = [ (1, 0, 106.0, 70.0, 0.0), (1, 0, 114.0, 70.0, 0.0) ]
+    loop = true
+}
+
+route #3014 route_redbrook_square {
+    points = [ (5, 5, 100.0, 100.0, 0.0), (5, 5, 120.0, 100.0, 0.0), (5, 5, 120.0, 118.0, 0.0), (5, 5, 100.0, 118.0, 0.0) ]
+    loop = true
+}
+
+// ---- volumes
+
+// Stepping onto the waystone's pad wakes its keeper.
+volume #3020 waystone_trigger {
+    pos = (1, 0, 102.0, 78.0, 1.0)
+    half = (5.0, 5.0, 3.0)
+    on_ground = true
+    trigger = {}
+}
+
+// ---- wakes: one of each kind (PLAN.md, Activation), and one that never holds
+
+wake #3030 wake_keeper { target = @waystone_keeper enter = @waystone_trigger who = @player }
+wake #3031 wake_trader { target = @crossroads_trader discover = @landmark_crossroads }
+wake #3032 wake_courier { target = @courier quest = @lost_lantern stage = 10 }
+wake #3033 wake_night_watch { target = @night_watch at = { day = 0 hour = 0 minute = 2 } }
+wake #3034 wake_guard { target = @redbrook_guard after = @courier event = "arrived" }
+wake #3035 wake_echo { target = @mine_echo after = @sentinel event = "woken" }
+wake #3036 wake_helper { target = @outpost_helper after = @lantern event = "picked_up" }
+// The control: the quest has no stage 99.
+wake #3037 wake_never { target = @never_wakes quest = @lost_lantern stage = 99 }
+
+// ---- pins
+
+// Mara gives the quest: she stays at least Data high wherever the player goes (PLAN.md, Pins).
+level_pin #3040 pin_mara { target = @mara min = "data_high" }
+
+// ---- placements
+
+// Walks the road between the outpost and the waystone, all day.
+placement #3050 carter { def = @npc_traveller pos = (0, 0, 57.5, 35.0, 0.0) route = @route_outpost_waystone speed = 1.4 }
+
+// Circles south-east of the crossroads.
+placement #3051 ranger { def = @npc_local pos = (3, 2, 70.0, 30.0, 0.0) route = @route_crossroads_ring speed = 1.4 }
+
+// Stands by the watchtower, beside the road (the levels walk's NPC).
+placement #3052 hermit { def = @npc_local pos = (4, 3, 86.0, 100.0, 0.0) on_ground = true rot = (0.7071, 0.0, 0.0, -0.7071) }
+
+// Paces Redbrook's square.
+placement #3053 redbrook_baker { def = @npc_local pos = (5, 5, 100.0, 100.0, 0.0) route = @route_redbrook_square speed = 1.1 }
+
+// Dormant until their triggers.
+placement #3054 waystone_keeper { def = @npc_local pos = (1, 0, 106.0, 70.0, 0.0) route = @route_waystone_pace speed = 1.0 dormant = true }
+placement #3055 crossroads_trader { def = @npc_local pos = (3, 2, 30.0, 8.0, 0.0) on_ground = true dormant = true }
+placement #3056 courier { def = @npc_traveller pos = (0, 0, 48.0, 27.0, 0.0) route = @route_courier speed = 4.0 dormant = true }
+placement #3057 night_watch { def = @npc_local pos = (4, 3, 70.0, 104.0, 0.0) on_ground = true dormant = true }
+placement #3058 redbrook_guard { def = @npc_local pos = (5, 5, 96.0, 112.0, 0.0) on_ground = true dormant = true }
+placement #3059 mine_echo { def = @npc_local pos = (-1, 0, 100.0, 18.0, 0.0) on_ground = true dormant = true }
+placement #305a outpost_helper { def = @npc_local pos = (0, 0, 52.0, 18.0, 0.0) on_ground = true dormant = true }
+placement #305b never_wakes { def = @npc_local pos = (4, 3, 80.0, 100.0, 0.0) on_ground = true dormant = true }
+
+// Props at the sites: crates and barrels at the waystone and in Redbrook.
+placement #3060 waystone_crate_1 { def = @prop_crate pos = (1, 0, 108.0, 84.0, 0.0) on_ground = true }
+placement #3061 waystone_crate_2 { def = @prop_crate pos = (1, 0, 108.9, 84.0, 0.0) on_ground = true }
+placement #3062 waystone_barrel { def = @prop_barrel pos = (1, 0, 107.0, 85.4, 0.0) on_ground = true }
+placement #3063 redbrook_crate_1 { def = @prop_crate pos = (5, 5, 104.0, 124.0, 0.0) on_ground = true }
+placement #3064 redbrook_crate_2 { def = @prop_crate pos = (5, 5, 104.0, 124.9, 0.0) on_ground = true }
+placement #3065 redbrook_barrel_1 { def = @prop_barrel pos = (5, 5, 106.0, 124.0, 0.0) on_ground = true }
+placement #3066 redbrook_barrel_2 { def = @prop_barrel pos = (5, 5, 106.7, 124.5, 0.0) on_ground = true }
+placement #3067 watchtower_crate { def = @prop_crate pos = (4, 3, 34.0, 50.0, 0.0) on_ground = true }
