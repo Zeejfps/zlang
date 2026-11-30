@@ -94,10 +94,12 @@ namespace view {
         scatter_wanted: bool = false,
         group: ?render::StaticGroupId = null,
         group_lod: u8 = 255,
+        statics_key: u64 = 0,                      // the live static entities its group holds (XOR of their IDs)
     }
 
-    // A static entity's instance, by its cell (drawn in the cell's group).
-    struct CellStatic { cell: u32, inst: render::Instance }
+    // A static entity's instance, by its cell (drawn in the cell's group while the entity is in
+    // the tables now: a destroyed static isn't drawn).
+    struct CellStatic { cell: u32, entity: data::Id, inst: render::Instance }
 
     // Per frame, for the trace and the checks.
     struct ViewStats {
@@ -123,6 +125,14 @@ namespace view {
         groups: u32 = 0,
         scatter_instances: u64 = 0,
         peak: u64 = 0,
+        // Camera cuts (the eye 100 m or more from the last frame's): frames until the view was
+        // settled again (is_view_settled), the most of any cut, and frames with a hole meanwhile.
+        cuts: u32 = 0,
+        cut_frames: u32 = 0,                       // of the cut in progress (0: none)
+        cut_start_ns: u64 = 0,
+        cut_frames_most: u32 = 0,
+        cut_ms_most: f64 = 0.0,
+        cut_holes: u64 = 0,
     }
 
     struct ViewStream {
@@ -147,6 +157,7 @@ namespace view {
         high: []mut f32,
         ready: []mut bool,
         near: []mut bool,
+        static_keys: []mut u64,                    // by cell, this frame: find_statics_keys
         drawn: []mut render::TerrainNode,
         waiting: []mut render::TerrainNode,
         selection: render::TerrainSelection,
@@ -169,7 +180,7 @@ namespace view {
     // static entities taken from `assets` (their cells' groups), the kept levels asked for.
     fn open_view_stream {
         heap: *mut heap::Heap, reader: *mut stream::Reader, builder: *mut ViewBuilder, set: data::RecordSet, manifests: data::RecordSet,
-        land: terrain::Loaded, statics: []render::Instance, config: ViewConfig,
+        land: terrain::Loaded, statics: []render::Instance, entities: []data::Id, config: ViewConfig,
     } -> !*mut ViewStream {
         let idx = land.index
         let side = idx.max_cx - idx.min_cx + 1
@@ -192,6 +203,7 @@ namespace view {
             high = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
             ready = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
             near = try alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = cell_count },
+            static_keys = try alloc::make(u64, heap::Heap){ realloc = heap::alloc, heap, count = cell_count },
             drawn = try alloc::make(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
             waiting = try alloc::make(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap, count = node_count },
             selection = render::TerrainSelection{ .. },
@@ -203,9 +215,9 @@ namespace view {
         } }
         try fill_view_stream{ vs, set, manifests }
         vs.skirt = if config.skirts { 2.0 * try measure_coarse_error{ land, heap } + 1.0 } else { 0.0 }
-        for s in statics {
+        for s at i in statics {
             let k = find_cell_index{ vs = vs.*, cx = s.pos.cx, cy = s.pos.cy } ifnull { continue }
-            try list::push{ list = &vs.statics, item = CellStatic{ cell = k, inst = s } }
+            try list::push{ list = &vs.statics, item = CellStatic{ cell = k, entity = entities[i], inst = s } }
         }
         if config.trace {
             try @fmt(&vs.trace, "frame,tick,camera_cx,camera_cy,view_resident,view_peak,view_budget,gpu_mesh,gpu_texture,gpu_blas,gpu_static,gpu_total,nodes_drawn,near_drawn,waiting,jobs,groups,upload_bytes,update_ms,over_budget,evictions\n")

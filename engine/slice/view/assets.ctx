@@ -112,7 +112,10 @@ namespace view {
         // Streamed (stream.ctx): the terrain, the scatter and the static entities' cells come and
         // go with the camera; only the static entities are listed here, for the stream's groups.
         if sources.streamed {
-            try add_static_entities{ &a, world }
+            // From the baseline (every authored static placement): the stream's groups leave out
+            // those the tables have destroyed now (a delta's tombstones, a load), and take them
+            // back when a load restores them (stream_update.ctx, update_cell_groups).
+            try add_static_entities{ &a, world, state = world.base }
             return
         }
         for f at k in land.terrain.fields {
@@ -152,7 +155,7 @@ namespace view {
         }
         // Static entities that never change are the renderer's too: their glows (flicker, light
         // state) stay in the frame.
-        try add_static_entities{ &a, world }
+        try add_static_entities{ &a, world, state = world.now }
         // The renderer keeps them: build_frame's instances are only what can move or change.
         try render::set_static_instances{ &r, instances = list::items{ list = a.statics } }
     }
@@ -176,13 +179,13 @@ namespace view {
     // Static entities (collision `static`: physics never moves them) whose picture never
     // changes: their lit mesh becomes a static instance, an occluder when big. Not an NPC that
     // turns to the viewer, nor a mesh with a face node.
-    fn add_static_entities { mut a: Assets, world: game::World } -> ! {
-        for id at i in data::view_ids{ table = world.now.bodies } {
-            let body = data::view_rows{ table = world.now.bodies }[i]
+    fn add_static_entities { mut a: Assets, world: game::World, state: game::State } -> ! {
+        for id at i in data::view_ids{ table = state.bodies } {
+            let body = data::view_rows{ table = state.bodies }[i]
             let col = game::find_collision_def{ defs = world.defs, id = body.collision } ifnull { continue }
             if col.body != game::BodyKind::fixed { continue }
-            let t = data::get_row{ table = world.now.transforms, id } ifnull { continue }
-            let inst = data::get_row{ table = world.now.instances, id } ifnull { continue }
+            let t = data::get_row{ table = state.transforms, id } ifnull { continue }
+            let inst = data::get_row{ table = state.instances, id } ifnull { continue }
             let def = game::find_entity_def{ defs = world.defs, id = inst.def } ifnull { continue }
             if def.kind == game::DefKind::npc and def.dialogue != data::NONE { continue }
             let dm = find_def_mesh{ assets = a, mesh_def = def.mesh } ifnull { continue }

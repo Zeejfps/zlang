@@ -106,6 +106,7 @@ namespace view {
         let mut hud = Hud{ items = list::new(render::HudItem){ realloc = arena::alloc, heap = scratch }, ui = make_ui{ size } }
         try list::reserve{ list = &hud.items, extra = 96 }
         try put_location{ &hud, text = model.location }
+        try put_clock{ &hud, text = model.clock }
         try put_quest{ &hud, title = model.quest_title, objective = model.objective, scratch }
         try put_toast{ &hud, world, text = model.toast, alpha, scratch }
         if model.talking {
@@ -154,6 +155,14 @@ namespace view {
         let scale = @as(f32, render::text_scale{ size = ui.small })
         try put{ &hud, item = render::HudItem::rect{ x = ui.pad, y = ui.pad - scale, w = scale * 2.0, h = ui.small + scale * 2.0, color = accent_color{} } }
         try put_text{ &hud, x = ui.pad + scale * 6.0, y = ui.pad, size = ui.small, color = text_color{}, text }
+    }
+
+    // Top-left, under the place: the game time ("Day 1, 06:00").
+    fn put_clock { mut hud: Hud, text: []u8 } -> ! {
+        if text.len == 0 { return }
+        let ui = hud.ui
+        let scale = @as(f32, render::text_scale{ size = ui.small })
+        try put_text{ &hud, x = ui.pad + scale * 6.0, y = ui.pad + ui.small + scale * 4.0, size = ui.small, color = text_color{}, text }
     }
 
     // Top-right: the quest's title in the accent colour and its objective, wrapped, on a panel.

@@ -59,6 +59,11 @@ namespace view {
         eye: world::Pos, fov_y: f32, height_px: u32,
     } -> ! {
         let t0 = clock::read_monotonic{ &clock }
+        if vs.frame > 0 and math::vec3::length{ v = world::delta_pos{ a = eye, b = vs.eye } } >= 100.0 {
+            vs.stats.cuts = vs.stats.cuts + 1
+            vs.stats.cut_frames = 1
+            vs.stats.cut_start_ns = t0
+        }
         vs.frame = vs.frame + 1
         vs.camera_cx = eye.cx
         vs.camera_cy = eye.cy
@@ -74,6 +79,16 @@ namespace view {
         if vs.frame % 8 == 0 { account_view_nodes{ &vs, r } }
         try update_cell_groups{ &vs, &r, assets, world }
         try select_view_nodes{ &vs, r, eye, fov_y, height_px }
+        if vs.stats.cut_frames > 0 {
+            if vs.stats.unready_drawn > 0 and vs.stats.unready_drawn == vs.selection.drawn { vs.stats.cut_holes = vs.stats.cut_holes + 1 }
+            if is_view_settled{ vs, r } {
+                vs.stats.cut_frames_most = @max(vs.stats.cut_frames_most, vs.stats.cut_frames)
+                vs.stats.cut_ms_most = @max(vs.stats.cut_ms_most, @as(f64, clock::read_monotonic{ &clock } - vs.stats.cut_start_ns) / 1000000.0)
+                vs.stats.cut_frames = 0
+            } else {
+                vs.stats.cut_frames = vs.stats.cut_frames + 1
+            }
+        }
         let ms = @as(f64, clock::read_monotonic{ &clock } - t0) / 1000000.0
         vs.stats.update_ms = ms
         vs.stats.update_ms_most = @max(vs.stats.update_ms_most, ms)
@@ -487,6 +502,7 @@ namespace view {
 
     fn update_cell_groups { mut vs: ViewStream, mut r: render::Renderer, assets: Assets, world: game::World } -> ! {
         let mut groups: u32 = 0
+        find_statics_keys{ &vs, world }
         for i in 0..vs.cells.len {
             let ci = @as(u32, i)
             let d = find_ring{ vs, ci }
@@ -502,7 +518,8 @@ namespace view {
             if not c.scatter_done { continue }
             let lod = find_scatter_lod{ d } + (if d == SCATTER_RING { 4 } else { 0 })   // 4 and up: thinned
             groups = groups + 1
-            if c.group != null and c.group_lod == lod { continue }
+            let key = vs.static_keys[i]
+            if c.group != null and c.group_lod == lod and c.statics_key == key { continue }
             list::clear{ list = &vs.group_items }
             for p in c.scatter {
                 if lod >= 4 and ((libm::f32_to_bits{ x = p.instance.yaw } >> 9) & 1) != 0 { continue }
@@ -517,7 +534,7 @@ namespace view {
                     tint = render::Color{ r = shade, g = shade, b = shade, a = 1.0 }, emissive = dm.lit_emissive, ..
                 } }
             }
-            for s in list::items{ list = vs.statics } { if s.cell == ci { try list::push{ list = &vs.group_items, item = s.inst } } }
+            for s in list::items{ list = vs.statics } { if s.cell == ci and is_static_live{ world, entity = s.entity } { try list::push{ list = &vs.group_items, item = s.inst } } }
             let items = list::items{ list = vs.group_items }
             if c.group is some{ value = g } {
                 try render::replace_static_group{ &r, group = g, instances = items }
@@ -525,8 +542,24 @@ namespace view {
                 vs.cells[i].group = try render::add_static_group{ &r, instances = items }
             }
             vs.cells[i].group_lod = lod
+            vs.cells[i].statics_key = key
         }
         vs.stats.groups = groups
+    }
+
+    // A static entity is drawn while the tables have it now: a delta's tombstone or a load that
+    // destroyed it takes it out of its cell's group, a load that restores it puts it back.
+    fn is_static_live { world: game::World, entity: data::Id } -> bool {
+        return data::get_row{ table = world.now.instances, id = entity } != null
+    }
+
+    // Each cell's live static entities as one key (XOR of their IDs' hashes): a group whose key
+    // changed is rebuilt.
+    fn find_statics_keys { mut vs: ViewStream, world: game::World } {
+        for i in 0..vs.static_keys.len { vs.static_keys[i] = 0 }
+        for s in list::items{ list = vs.statics } {
+            if is_static_live{ world, entity = s.entity } { vs.static_keys[s.cell] = vs.static_keys[s.cell] ^ (@as(u64, s.entity) *% 0x9E3779B97F4A7C15) }
+        }
     }
 
     // The mesh for detail `lod` (0..3): the finest LOD the model has at or below it.
@@ -563,7 +596,10 @@ namespace view {
         let mut near_wanted: u32 = 0
         for i in 0..vs.cells.len {
             let d = find_ring{ vs, ci = @as(u32, i) }
-            vs.near[i] = is_near_kept{ vs, ci = @as(u32, i) } and is_near_ready{ vs, r, ci = i }
+            // Drawn within NEAR_RING only, a pure function of the eye: a cell kept past it (the
+            // margin, is_near_kept) waits unseen, so a picture doesn't depend on where the
+            // camera was before (the shot rule; friction/world_view_stream.md 2).
+            vs.near[i] = d <= NEAR_RING and is_near_ready{ vs, r, ci = i }
             if vs.config.near and d <= NEAR_RING and not vs.near[i] { near_wanted = near_wanted + 1 }
         }
         let view = render::TerrainLodView{ eye, fov_y, height_px, max_error_px = vs.config.max_error_px }
@@ -630,6 +666,25 @@ namespace view {
         return true
     }
 
+    // Why the view isn't settled (a shot that waited `most` frames says so).
+    fn print_unsettled { mut io: Io, vs: ViewStream, r: render::Renderer } {
+        let mut near_missing: u32 = 0
+        let mut scatter_missing: u32 = 0
+        let mut groups_missing: u32 = 0
+        let mut groups_unready: u32 = 0
+        for c at i in vs.cells {
+            let d = find_ring{ vs, ci = @as(u32, i) }
+            if vs.config.near and d <= NEAR_RING and not vs.near[i] { near_missing = near_missing + 1 }
+            if d <= SCATTER_RING {
+                if not c.scatter_done { scatter_missing = scatter_missing + 1 }
+                else if c.group is some{ value = g } { if not render::is_static_group_ready{ r, group = g } { groups_unready = groups_unready + 1 } }
+                else { groups_missing = groups_missing + 1 }
+            }
+        }
+        _ = @fmt(&io, "view: not settled: nodes waiting {}, unready drawn {}, jobs {}, near cells missing {}, scatter missing {}, groups missing {}, groups not ready {}, RT scene ready {}\n",
+            vs.selection.waiting, vs.stats.unready_drawn, count_jobs{ vs }, near_missing, scatter_missing, groups_missing, groups_unready, render::is_scene_ready{ r })
+    }
+
     // ---- the game's calls
 
     // update_view_stream for the frame build_frame is about to make (the same eye).
@@ -665,6 +720,16 @@ namespace view {
         _ = @fmt(&io, "view: stream: {} frames; peak {} of {} B budget ({} over-budget reports); {} loads, {} evictions; {} jobs (longest {:.1} ms: near cell {:.1}, node {:.1}, scatter {:.1}); update longest {:.2} ms; frames drawing a coarser level for want of one not ready {}, frames with a hole {}\n",
             s.frames, ms.peak, vs.config.budget, s.over_budget, ms.loads, ms.evictions, s.jobs, s.job_ms_most, s.near_ms_most, s.node_ms_most, s.scatter_ms_most,
             s.update_ms_most, s.coarse_frames, s.hole_frames)
+        _ = @fmt(&io, "view: cuts {}: settled again within {} frames, {:.1} ms at most; frames with a hole after a cut {}\n", s.cuts, s.cut_frames_most, s.cut_ms_most, s.cut_holes)
+    }
+
+    // The start is primed (settle_view_stream before the first frame shown): the per-run counts
+    // start here, so the coarse levels' first arrival isn't counted as frames with a hole.
+    fn reset_view_stats { mut vs: ViewStream } {
+        vs.stats.coarse_frames = 0
+        vs.stats.hole_frames = 0
+        vs.stats.cuts = 0
+        vs.stats.cut_frames = 0
     }
 
     // ---- the trace (--view-trace FILE): one line a frame
@@ -705,6 +770,7 @@ namespace view {
         _ = alloc::resize(f32, heap::Heap){ realloc = heap::alloc, heap, mem = vs.high, count = 0 }
         _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap, mem = vs.ready, count = 0 }
         _ = alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap, mem = vs.near, count = 0 }
+        _ = alloc::resize(u64, heap::Heap){ realloc = heap::alloc, heap, mem = vs.static_keys, count = 0 }
         _ = alloc::resize(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap, mem = vs.drawn, count = 0 }
         _ = alloc::resize(render::TerrainNode, heap::Heap){ realloc = heap::alloc, heap, mem = vs.waiting, count = 0 }
         map::free{ m = &vs.refs }

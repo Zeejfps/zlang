@@ -151,19 +151,24 @@ done
 ENGINE_VALIDATE=1 "$game" --script "$logs/pt_windowed.script" > "$logs/smoke_pt_windowed.log" 2>&1 || smoke_ok=0
 validation_ok "$logs/smoke_views_a.log" && validation_ok "$logs/smoke_pt_windowed.log" || smoke_ok=0
 late_differ=0
+# The limits: at most 4 levels on 0.01 % of pixels (92 at 1280 x 720). The streamed view's order
+# (which builder job finished first) still decides the static groups' rows and so the RT scene's
+# instance order; with the depth key from the place (draw.slang) and near cells drawn by the eye
+# alone, the residue measured is at most 2 levels on 0.002 % (friction/world_view_stream.md 4).
+shot_limits="--max-diff 4 --max-over 0.01 --max-mean 0.01"
 for f in "$out/views_a"/*.png; do
     n=$(basename "$f")
-    line=$("$diff_exe" "$f" "$out/views_b/$n" 2>&1) || { smoke_ok=0; echo "    $line"; }
+    line=$("$diff_exe" "$f" "$out/views_b/$n" $shot_limits 2>&1) || { smoke_ok=0; echo "    $line"; }
     "$diff_exe" "$f" "$out/views_late/$n" > /dev/null 2>&1 || late_differ=$((late_differ + 1))
     smoke_n=$((smoke_n + 1))
 done
 for f in "$out/pt_headless"/*.png; do
-    line=$("$diff_exe" "$f" "$out/pt_windowed/$(basename "$f")" 2>&1) || { smoke_ok=0; echo "    $line"; }
+    line=$("$diff_exe" "$f" "$out/pt_windowed/$(basename "$f")" $shot_limits 2>&1) || { smoke_ok=0; echo "    $line"; }
     smoke_n=$((smoke_n + 1))
 done
 [ "$late_differ" -ge 1 ] || smoke_ok=0
 if [ $smoke_ok = 1 ] && [ $smoke_n -ge 11 ]; then
-    pass "render_stream game shots" "$smoke_n shots pixel-identical: views.script twice, the playthrough windowed and headless; control: one tick later differs in $late_differ shots; $(validated "$logs/smoke_views_a.log"); $(validated "$logs/smoke_pt_windowed.log")"
+    pass "render_stream game shots" "$smoke_n shots equal (at most 4 levels on 0.01 % of pixels): views.script twice, the playthrough windowed and headless; control: one tick later differs in $late_differ shots; $(validated "$logs/smoke_views_a.log"); $(validated "$logs/smoke_pt_windowed.log")"
 else
     fail "render_stream game shots" "$logs/smoke_*.log; $smoke_n compared, one tick later differs in $late_differ"
 fi

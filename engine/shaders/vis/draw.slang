@@ -131,7 +131,10 @@ bool is_cut_away(uint material, float2 uv, float2 uv_dx, float2 uv_dy, float3 re
 // collides somewhere with that noise; so the depth is cut to its upper 22 bits, one step down
 // (at most 2^-13 relative: 1.2 mm at 10 m, and only farther, so early depth rejection still works
 // and the pyramid stays conservative), and its low 10 bits hold the meshlet's key: 1023 - k,
-// k = (the meshlet's index in its mesh + 61 * its instance) mod 1024. Depths then compare as
+// k = (the meshlet's index in its mesh + its instance's place key + 61 * its mesh's triangle
+// count) mod 1024 (instance_info.w: a hash of its cell and position, render_vk/vis/scene.ctx's
+// hash_instance_place; the triangle count parts two meshes at one place, a model's lit mesh and
+// its glow; not the row, which depends on the order things streamed in). Depths then compare as
 // (depth, key) pairs: a tie needs the same 22 bits and the same k; within a meshlet, ties follow
 // primitive order, which is fixed. Done here, after the rasterizer's clipping and coverage.
 [shader("fragment")]
@@ -144,8 +147,9 @@ FragmentOut fs_main(float4 pos : SV_Position, uint id : SV_PrimitiveID, float2 u
     if (is_cut_away(meshlets[entry.y].material, uv, uv_dx, uv_dy, rel, rel_dx, rel_dy, color, entry.x)) {
         discard;
     }
-    uint local = entry.y - meshes[instance_info[entry.x].x].first_meshlet;
-    uint k = (local + entry.x * 61) & 1023;
+    VisMesh mesh = meshes[instance_info[entry.x].x];
+    uint local = entry.y - mesh.first_meshlet;
+    uint k = (local + instance_info[entry.x].w + mesh.triangle_count * 61) & 1023;
     uint bits = asuint(pos.z);
     FragmentOut o;
     o.id = id;

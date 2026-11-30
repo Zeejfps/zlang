@@ -1,0 +1,51 @@
+// The view streaming in motion, windowed (tests/world/view_stream.sh, hitches and budget): from the
+// outpost through the pass along the road to Redbrook, running (7.5 m/s), then the fast traversal
+// (30 m/s, `speed 4`) back down the road to the outpost. The view's trace (--view-trace) holds
+// the GPU memory curve; the frame times are the run's own line (run.ctx).
+step 30
+memory mark
+hold shift
+goto_pos 0 0 57.5 32 2 3000
+goto_pos 0 0 74 44 2 3000
+goto_pos 0 0 92 58 2 3000
+goto_pos 0 0 110 70 2 3000
+goto_pos 1 0 0 78 2 3000
+goto_pos 1 0 22 82 2 3000
+goto_pos 1 0 50 80 2 3000
+goto_pos 1 0 77 78 2 3000
+goto_pos 1 0 102 78 3 3000
+goto_pos 2 0 6 108 2 3000
+goto_pos 2 1 46 22 2 3000
+goto_pos 2 1 89 67 2 3000
+goto_pos 3 1 1 104 2 3000
+goto_pos 3 2 36 2 2 3000
+goto_pos 3 2 81 62 2 3000
+goto_pos 3 2 126 122 2 3000
+goto_pos 4 3 40 54 2 3000
+goto_pos 4 3 76 108 2 3000
+goto_pos 4 4 113 43 2 3000
+goto_pos 5 4 25 103 2 3000
+goto_pos 5 5 65 32 2 3000
+goto_pos 5 5 108 106 2 3000
+log segment fast
+speed 4
+goto_pos 5 5 65 32 3 3000
+goto_pos 5 4 25 103 3 3000
+goto_pos 4 4 113 43 3 3000
+goto_pos 4 3 76 108 3 3000
+goto_pos 4 3 40 54 3 3000
+goto_pos 3 2 126 122 3 3000
+goto_pos 3 2 81 62 3 3000
+goto_pos 3 2 36 2 3 3000
+goto_pos 2 1 89 67 3 3000
+goto_pos 2 1 46 22 3 3000
+goto_pos 2 0 6 108 3 3000
+goto_pos 1 0 102 78 3 3000
+goto_pos 1 0 50 80 3 3000
+goto_pos 1 0 0 78 3 3000
+goto_pos 0 0 92 58 3 3000
+goto_pos 0 0 57.5 32 3 3000
+release shift
+speed 1
+goto_pos 0 0 40.6 33.0 0.5 2000
+step 120

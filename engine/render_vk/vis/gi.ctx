@@ -25,7 +25,10 @@
 use std::{Fs, math as libm}
 
 namespace rvk {
-    const GI_CACHE_SLOTS: u32 = 262144
+    // 1 M slots (was 256 K): with the world drawn to the horizon the cache overflowed and which
+    // requests were turned away followed the GPU threads' order: the same shot twice differed on
+    // 0.59 % of pixels (friction/world_view_stream.md 5); at 1 M, 0.001 %. About 100 MB.
+    const GI_CACHE_SLOTS: u32 = 1048576
     const GI_CACHE_ACCUM_WORDS: u32 = 8
     const GI_MAX_CLIP_PROBES: u32 = 65536
     const GI_MAX_INTERIOR_PROBES: u32 = 16384

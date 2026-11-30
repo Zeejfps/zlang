@@ -548,6 +548,21 @@ namespace rvk {
         let mut flags: u32 = if inst.occluder { INSTANCE_OCCLUDER } else { 0 }
         if inst.viewmodel { flags = flags | INSTANCE_VIEWMODEL }
         if inst.hidden { flags = flags | INSTANCE_HIDDEN }
-        return [inst.mesh.index, flags, 0, 0]
+        return [inst.mesh.index, flags, 0, hash_instance_place{ inst }]
+    }
+
+    // The depth key's instance part (draw.slang, fs_main): a hash of where the instance is (its
+    // cell and local position's bits), not of its row. Why: rows are allocated as static groups and
+    // streamed meshes come and go, so a key from the row made a shot depend on the order things
+    // streamed in (friction/world_render.md 6, world_view_stream.md 2); a place is the same in
+    // every run.
+    fn hash_instance_place { inst: render::Instance } -> u32 {
+        let words: [5]u32 = [@as(u32, @as(i64, inst.pos.cx) + 2147483648), @as(u32, @as(i64, inst.pos.cy) + 2147483648), libm::f32_to_bits{ x = inst.pos.x }, libm::f32_to_bits{ x = inst.pos.y }, libm::f32_to_bits{ x = inst.pos.z }]
+        let mut h: u32 = 2166136261
+        for w in words {
+            h = (h ^ w) *% 16777619
+            h = h ^ (h >> 15)
+        }
+        return h
     }
 }
