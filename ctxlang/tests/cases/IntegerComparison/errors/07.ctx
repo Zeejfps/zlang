@@ -1,0 +1,2 @@
+fn f { n: i32 } -> bool { return @as(bool, n) }  //~ error at 34: @as needs a numeric target type, got bool
+fn main {} {}

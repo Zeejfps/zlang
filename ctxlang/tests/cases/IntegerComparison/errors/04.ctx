@@ -1,0 +1,3 @@
+enum Kind: u8 { ident, number }
+fn f { k: Kind, n: u8 } -> bool { return k == n }  //~ error at 44: cannot compare Kind with u8
+fn main {} {}

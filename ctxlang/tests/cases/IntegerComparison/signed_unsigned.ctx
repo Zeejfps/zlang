@@ -1,0 +1,80 @@
+// Two integers of any types compare by their values (spec §11, Expressions, rule 1): a signed
+// one below 0 is below every unsigned one, at the extremes too. Each pair of types and every
+// operator is checked against the values' signs and magnitudes, compiled and interpreted.
+
+use std::{Io, io}
+
+// a's sign and magnitude against b's: -1, 0 or 1.
+fn order { an: bool, am: u64, bn: bool, bm: u64 } -> i32 {
+    if an != bn { return if an { -1 } else { 1 } }
+    if am == bm { return 0 }
+    let less = if an { am > bm } else { am < bm }
+    return if less { -1 } else { 1 }
+}
+
+fn mag { v: i64 } -> u64 {
+    if v < 0 { return @as(u64, -(v + 1)) + 1 }
+    return @as(u64, v)
+}
+
+// One line for a pair whose six comparisons don't agree with order.
+fn verify { mut io: Io, mut bad: u32, what: []u8, at: u32, r: i32, got: [6]bool } {
+    let want = [r < 0, r <= 0, r > 0, r >= 0, r == 0, r != 0]
+    if got != want {
+        bad = bad + 1
+        io::print_fmt{ &io, text = @fmt("{}: pair {} wrong\n", what, at) }
+    }
+}
+
+fn main { mut io: Io } {
+    let is: [5]i64 = [-9223372036854775808, -1, 0, 1, 9223372036854775807]
+    let us: [6]u64 = [0, 1, 2, 9223372036854775807, 9223372036854775808, 18446744073709551615]
+    let i32s: [5]i32 = [-2147483648, -1, 0, 1, 2147483647]
+    let u32s: [5]u32 = [0, 1, 2147483647, 2147483648, 4294967295]
+    let i8s: [4]i8 = [-128, -1, 0, 127]
+    let u8s: [4]u8 = [0, 127, 128, 255]
+    let mut bad: u32 = 0
+    let mut pairs: u32 = 0
+    for a in is {
+        for b in us {
+            let r = order{ an = a < 0, am = mag{ v = a }, bn = false, bm = b }
+            verify{ &io, &bad, what = "i64 u64", at = pairs, r, got = [a < b, a <= b, a > b, a >= b, a == b, a != b] }
+            verify{ &io, &bad, what = "u64 i64", at = pairs, r = -r, got = [b < a, b <= a, b > a, b >= a, b == a, b != a] }
+            let z = @as(usize, b)
+            verify{ &io, &bad, what = "i64 usize", at = pairs, r, got = [a < z, a <= z, a > z, a >= z, a == z, a != z] }
+            verify{ &io, &bad, what = "usize i64", at = pairs, r = -r, got = [z < a, z <= a, z > a, z >= a, z == a, z != a] }
+            pairs = pairs + 4
+        }
+    }
+    for a in i32s {
+        for b in u32s {
+            let r = order{ an = a < 0, am = mag{ v = a }, bn = false, bm = b }
+            verify{ &io, &bad, what = "i32 u32", at = pairs, r, got = [a < b, a <= b, a > b, a >= b, a == b, a != b] }
+            verify{ &io, &bad, what = "u32 i32", at = pairs, r = -r, got = [b < a, b <= a, b > a, b >= a, b == a, b != a] }
+            pairs = pairs + 2
+        }
+    }
+    for a in i8s {
+        for b in us {
+            let r = order{ an = a < 0, am = mag{ v = a }, bn = false, bm = b }
+            verify{ &io, &bad, what = "i8 u64", at = pairs, r, got = [a < b, a <= b, a > b, a >= b, a == b, a != b] }
+            verify{ &io, &bad, what = "u64 i8", at = pairs, r = -r, got = [b < a, b <= a, b > a, b >= a, b == a, b != a] }
+            pairs = pairs + 2
+        }
+        for b in u8s {
+            let r = order{ an = a < 0, am = mag{ v = a }, bn = false, bm = b }
+            verify{ &io, &bad, what = "i8 u8", at = pairs, r, got = [a < b, a <= b, a > b, a >= b, a == b, a != b] }
+            pairs = pairs + 1
+        }
+    }
+    io::print_fmt{ &io, text = @fmt("{} pairs, {} wrong\n", pairs, bad) }
+    let m1: i32 = -1
+    let top: u32 = 4294967295
+    let n: i64 = -1
+    let len: usize = 3
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", m1 == top, m1 < top, n < len, len > n) }
+}
+
+//# stdout:
+//| 234 pairs, 0 wrong
+//| false true true true

@@ -131,8 +131,13 @@ types). Through a pointer, `p.x` is the field and `p.*` the value: no `->`, no `
 - No implicit int→float or signed↔unsigned (§11, Widening): `@as(u32, n)` (to an integer:
   panics if the value doesn't fit), `@as(f32, x)` (to a float: never panics, rounds, and an
   `f64` too big for `f32` gives `inf`), `@trunc(u8, n)` (low bits), `@cast(*T, p)` for
-  pointers. `@as(_, x)` takes the type from the context. A `bool` isn't a number:
-  `if b { 1 } else { 0 }`.
+  pointers. `@as(_, x)` takes the type from the context. A `bool` isn't a number, but
+  `@as(u32, b)` is 0 or 1 (to an integer type only), so a count is `n + @as(usize, x > lo)`.
+- Two integers of any types compare by value (§11, Expressions, rule 1): `i < xs.len` for an
+  `i64` `i` needs no `@as`, and is true where `i` is -1, as an `i64` -1 is below every `u64`.
+  Arithmetic on them still needs one type, which `@as` chooses. A literal takes the other
+  operand's type, and a const's name converts as one, so `n < -1` for a `u64` `n` is an error,
+  and so is `k == gl::LINEAR` for an `i8` `k` and a `u32` 9729.
 - A `mut` drops, and a `cstr` becomes a `*u8`, at any level whose outer levels are all
   read-only (§11, Widening, rule 2): `[]mut []mut u8` passes as `[][]u8` or `[][]mut u8`,
   `![]mut u8` as `![]u8` (so `return list::take{ ... }` in a fn returning `![]u8`), `[]cstr` as
@@ -659,7 +664,7 @@ Type errors, where the fix is a choice:
 | Written | ctxc says | Write |
 |---|---|---|
 | `a + b` with a `u32` and an `i32`, `n * 2.0` with an `i32` | incompatible types: u32 and i32 | `@as(i32, a) + b`, `@as(f64, n) * 2.0` (§11, Widening) |
-| `@as(i32, flag)` with a `bool` | @as converts numbers only | `if flag { 1 } else { 0 }` |
+| `@as(f32, flag)` with a `bool` | @as converts a bool to an integer type, 0 or 1, not to f32 | `@as(f32, @as(i32, flag))` |
 | `let x = f{}` then `x + 1`, `f` returning `!i32` or `?i32` | incompatible types: !i32 and {integer} | `try f{}`, `f{} iferr { ... }`, `f{} ifnull 0` (§8) |
 | `next: *Node = null` | expected *Node, got null | `next: ?*Node` (§12) |
 | `let n = 0` then `n = 1` or `&n` | cannot assign to `n`: it is read-only | `let mut n = 0` |

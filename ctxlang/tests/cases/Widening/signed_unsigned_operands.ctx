@@ -1,3 +1,8 @@
-use std::Io
+use std::{Io, io}
 
-fn main { mut io: Io } { let a: i32 = 1; let b: u32 = 2; let c = a < b }  //~ error at 68: cannot compare i32 with u32
+// Neither of i32 and u32 widens to the other: arithmetic is an error (Basics/mixed_types), but a
+// comparison compares their values (§11, Expressions, rule 1).
+fn main { mut io: Io } { let a: i32 = -1; let b: u32 = 2; io::print_fmt{ &io, text = @fmt("{}\n", a < b) } }
+
+//# stdout:
+//| true

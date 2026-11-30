@@ -2936,6 +2936,7 @@ namespace lower {
         if cmp != null {
             let lt = T{ &l, t = check::type_of_expr{ c = l.c.*, e = a } }
             let rt = T{ &l, t = check::type_of_expr{ c = l.c.*, e = b } }
+            if ints_apart{ l, a = lt, b = rt } { return mixed_cmp{ &l, op = cmp, a, b, sa = lt, sb = rt, t } }
             let common = if prims_widen{ &l, a = lt, b = rt } { rt } else { lt }
             let ty = tid{ &l, t }
             let x = conv{ &l, e = a, to = common }
@@ -3034,6 +3035,59 @@ namespace lower {
     // Whether prim a widens to prim b (ctxi's widens, on two operands of a comparison).
     fn prims_widen { mut l: Lower, a: Id, b: Id } -> bool {
         return types::widens{ s = &l.c.ty, a, b }
+    }
+
+    // Whether a and b are integer types neither of which widens to the other: one signed and
+    // the other unsigned, as `i32` and `u32` or `i64` and `usize`.
+    fn ints_apart { l: Lower, a: Id, b: Id } -> bool {
+        let x = types::prune{ s = l.c.ty, t = a }
+        let y = types::prune{ s = l.c.ty, t = b }
+        if x == y or not types::is_int{ s = l.c.ty, t = x } or not types::is_int{ s = l.c.ty, t = y } { return false }
+        return not types::widens{ s = &l.c.ty, a = x, b = y } and not types::widens{ s = &l.c.ty, a = y, b = x }
+    }
+
+    // Integers a and b, of types sa and sb that ints_apart, compared by their values (spec
+    // §11, Expressions, rule 1). With the unsigned one below 64 bits both widen to an i64.
+    // Otherwise each is held in a temporary, a's first: a signed value below 0 decides the
+    // comparison, and one at 0 or above compares with the other as a u64.
+    fn mixed_cmp { mut l: Lower, op: ir::CmpOp, a: syntax::Expr, b: syntax::Expr, sa: Id, sb: Id, t: Id } -> ir::Expr {
+        let ty = tid{ &l, t }
+        let pa = types::prim_of{ s = l.c.ty, t = types::prune{ s = l.c.ty, t = sa } } ifnull { @panic("lower: a mixed comparison of a non-integer") }
+        let pb = types::prim_of{ s = l.c.ty, t = types::prune{ s = l.c.ty, t = sb } } ifnull { @panic("lower: a mixed comparison of a non-integer") }
+        let left_signed = types::signed{ p = pa }
+        let unsigned = if left_signed { pb } else { pa }
+        if not (unsigned is u64 | usize) {
+            let wide = types::prim{ p = types::Prim::i64 }
+            let x = conv{ &l, e = a, to = wide }
+            let y = conv{ &l, e = b, to = wide }
+            return mk{ ty, k = ir::ExprKind::cmp{ op, a = box{ l, e = x }, b = box{ l, e = y } } }
+        }
+        let xa = ex{ &l, e = a }
+        let xb = ex{ &l, e = b }
+        let ta = temp{ &l, ty = xa.ty }
+        let tb = temp{ &l, ty = xb.ty }
+        let va = slot_ex{ ty = xa.ty, slot = ta }
+        let vb = slot_ex{ ty = xb.ty, slot = tb }
+        let below = compared{ &l, op = ir::CmpOp::lt, a = if left_signed { va } else { vb }, b = int_lit{ &l, t = if left_signed { sa } else { sb }, n = 0 } }
+        let ua = as_u64{ &l, x = va, p = pa }
+        let ub = as_u64{ &l, x = vb, p = pb }
+        let rest = compared{ &l, op, a = ua, b = ub }
+        // A signed value below 0 is less than every unsigned one.
+        let holds = if left_signed { op is lt | le | ne } else { op is gt | ge | ne }
+        let r = if holds {
+            mk{ ty, k = ir::ExprKind::lor{ a = box{ l, e = below }, b = box{ l, e = rest } } }
+        } else {
+            mk{ ty, k = ir::ExprKind::land{ a = box{ l, e = mk{ ty, k = ir::ExprKind::lnot{ e = box{ l, e = below } } } }, b = box{ l, e = rest } } }
+        }
+        return held{ l, slot = ta, init = xa, body = held{ l, slot = tb, init = xb, body = r } }
+    }
+
+    // x, an integer of prim p at 0 or above, as a u64.
+    fn as_u64 { mut l: Lower, x: ir::Expr, p: types::Prim } -> ir::Expr {
+        if p is u64 { return x }
+        let ty = tid{ &l, t = types::prim{ p = types::Prim::u64 } }
+        if p is usize { return mk{ ty, k = ir::ExprKind::widen{ e = box{ l, e = x } } } }
+        return mk{ ty, k = ir::ExprKind::trunc{ e = box{ l, e = x } } }
     }
 
     fn cmp_op { op: tok::Kind } -> ?ir::CmpOp {
@@ -3302,6 +3356,13 @@ namespace lower {
         }
         if slice::eq_bytes{ a = name, b = "as" } {
             let src = T{ &l, t = check::type_of_expr{ c = l.c.*, e = args[0] } }
+            if types::prune{ s = l.c.ty, t = src } == types::BOOL {
+                // `false` is 0 and `true` 1 (§13).
+                let ty = tid{ &l, t }
+                let x = ex{ &l, e = args[0] }
+                let one = int_lit{ &l, t, n = 1 }
+                return either{ l, ty, c = x, then = one, els = int_lit{ &l, t, n = 0 } }
+            }
             if get{ l, t } is enumeration{ decl } { return to_enum{ &l, e, arg = args[0], src, t, decl } }
             if get{ l, t = src } is enumeration{ decl } {
                 let base = check::get_decl{ c = l.c.*, d = decl }.ty

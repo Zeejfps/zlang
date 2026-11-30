@@ -1,0 +1,2 @@
+fn f { a: i32, b: u32 } -> i32 { return @min(a, b) }  //~ error at 41: @min needs two numbers of one type, got i32 and u32: convert one with @as
+fn main {} {}

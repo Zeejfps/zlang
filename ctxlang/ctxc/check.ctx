@@ -8101,6 +8101,8 @@ namespace check {
             bnot{ e = x } => { return cover{ &c, e = x.*, region } }
             builtin{ name, args } => {
                 if not (slice::eq_bytes{ a = name.text, b = "as" } or slice::eq_bytes{ a = name.text, b = "round" }) or args.len != 1 { return 0 }
+                // A bool's 0 or 1 fits every integer type.
+                if types::prune{ s = c.ty, t = type_of_expr{ c, e = args[0] } } == types::BOOL { return 0 }
                 try! map::put{ m = &c.traps, key = expr_key{ e }, value = region }
                 return 1 + cover{ &c, e = args[0], region }
             }
@@ -16888,7 +16890,8 @@ namespace check {
             // A ?T compares by its value with a T or another ?T (§11, Expressions, rule 5).
             let lo = opt_payload{ c, t = lt }
             let ro = opt_payload{ c, t = rt }
-            let t = operand_type{ &c, lt = lo ifnull lt, rt = ro ifnull rt, a, b }
+            // Two integers compare by their values, whatever their types (rule 1).
+            let t = if lo == null and ro == null { compared_type{ &c, lt, rt, a, b } ifnull { return types::BOOL } } else { operand_type{ &c, lt = lo ifnull lt, rt = ro ifnull rt, a, b } }
             if t == types::NO_TYPE {
                 cannot_compare{ &c, lt, rt, at }
                 return types::BOOL
@@ -16905,7 +16908,7 @@ namespace check {
         if op == tok::Kind::lt or op == tok::Kind::le or op == tok::Kind::gt or op == tok::Kind::ge {
             let lt = expr{ &c, e = a, exp = types::NO_TYPE }
             let rt = expr{ &c, e = b, exp = lt }
-            let t = operand_type{ &c, lt, rt, a, b }
+            let t = compared_type{ &c, lt, rt, a, b } ifnull { return types::BOOL }
             if t == types::NO_TYPE {
                 cannot_compare{ &c, lt, rt, at }
             } else if types::get{ s = c.ty, id = op_type{ c, t } } is param {
@@ -17263,6 +17266,28 @@ namespace check {
             strict = true
         }
         return types::NO_TYPE
+    }
+
+    // The type two compared operands are compared in, as operand_type's; or null for two
+    // integers neither of whose types widens to the other's, as an `i32` and a `u32`, which a
+    // comparison takes as they are and compares by their values (§11, Expressions, rule 1).
+    // A folded const's name converts as a literal of its value would, or is the error that it
+    // doesn't fit (§11, Widening, rule 7), so that a const and a literal compare alike.
+    fn compared_type { mut c: Checker, lt: Id, rt: Id, a: syntax::Expr, b: syntax::Expr } -> ?Id {
+        let pl = types::prune{ s = c.ty, t = lt }
+        let pr = types::prune{ s = c.ty, t = rt }
+        let ints = pl != pr and types::is_int{ s = c.ty, t = pl } and types::is_int{ s = c.ty, t = pr }
+        if ints and not types::widens{ s = &c.ty, a = pl, b = pr } and not types::widens{ s = &c.ty, a = pr, b = pl } {
+            if not folded_name{ &c, e = b, at = rt, t = lt } and not folded_name{ &c, e = a, at = lt, t = rt } { return null }
+        }
+        return operand_type{ &c, lt, rt, a, b }
+    }
+
+    // Whether e is a const's name that const_as converts or reports, of type at where a t is
+    // wanted: one whose value is folded, or may be while consts are still being checked.
+    fn folded_name { mut c: Checker, e: syntax::Expr, at: Id, t: Id } -> bool {
+        let x = const_probe{ &c, e, at, t } ifnull { return false }
+        return not c.consts_done or map::has{ m = c.foldable, key = x.d }
     }
 
     fn fix { mut c: Checker, n: u32, by: syntax::Expr } {
@@ -17694,6 +17719,13 @@ namespace check {
                 if opaque_here{ &c, t = src, at = expr_at{ e = x }, what = utf8::from_literal{ "looked into with @as" } } { return tt }
                 if not is_int{ c, t = tt } {
                     errorf{ &c, at, msg = @fmt("@as converts an enum to an integer type, not {}", tstr{ c, t = tt }.bytes) }
+                }
+                return tt
+            }
+            if types::prune{ s = c.ty, t = src } == types::BOOL {
+                // `false` is 0 and `true` 1, in an integer type (§13).
+                if not types::is_int{ s = c.ty, t = types::prune{ s = c.ty, t = tt } } {
+                    errorf{ &c, at, msg = @fmt("@as converts a bool to an integer type, 0 or 1, not to {}", tstr{ c, t = tt }.bytes) }
                 }
                 return tt
             }

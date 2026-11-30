@@ -1,0 +1,2 @@
+fn f { b: bool, n: i32 } -> bool { return b == n }  //~ error at 45: cannot compare bool with i32
+fn main {} {}

@@ -1,0 +1,2 @@
+fn f { b: bool } -> i32 { return b + 1 }  //~ error at 36: operands of `+` have incompatible types: bool and {integer}; convert one with @as
+fn main {} {}

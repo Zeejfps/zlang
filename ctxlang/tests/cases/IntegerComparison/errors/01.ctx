@@ -1,0 +1,2 @@
+fn f { a: i64, n: usize } -> i64 { return a - n }  //~ error at 45: operands of `-` have incompatible types: i64 and usize; convert one with @as
+fn main {} {}

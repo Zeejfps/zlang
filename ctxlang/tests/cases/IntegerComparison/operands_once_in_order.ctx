@@ -1,0 +1,42 @@
+// A comparison of a signed and an unsigned integer evaluates each operand once, left to right,
+// as any comparison does. A folded const's name converts as a literal of its value would (spec
+// §11, Widening, rule 7), also in a folded const; one computed by running code compares by value.
+
+use std::{Io, io}
+
+const NEG: i32 = -1
+const SEVEN: u32 = 7
+const FOLDED: bool = NEG < SEVEN                // SEVEN converts to an i32, folded while compiling
+fn top {} -> u64 { return 18446744073709551615 }
+const RUN: u64 = top{}                          // not folded: compared by value
+
+fn signed { mut io: Io, mut n: u32, v: i64 } -> i64 {
+    n = n + 1
+    io::print_fmt{ &io, text = @fmt("signed {}\n", v) }
+    return v
+}
+
+fn unsigned { mut io: Io, mut n: u32, v: u64 } -> u64 {
+    n = n + 1
+    io::print_fmt{ &io, text = @fmt("unsigned {}\n", v) }
+    return v
+}
+
+fn main { mut io: Io } {
+    let mut n: u32 = 0
+    let a = signed{ &io, &n, v = -5 } < unsigned{ &io, &n, v = 3 }
+    let b = unsigned{ &io, &n, v = 3 } >= signed{ &io, &n, v = 7 }
+    io::print_fmt{ &io, text = @fmt("{} {} {}\n", a, b, n) }
+    let x: i32 = 9729
+    let k: i8 = 7
+    let m: i64 = -1
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", FOLDED, x > SEVEN, k == SEVEN, m < RUN) }
+}
+
+//# stdout:
+//| signed -5
+//| unsigned 3
+//| unsigned 3
+//| signed 7
+//| true false 4
+//| true true true true

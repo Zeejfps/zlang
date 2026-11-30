@@ -1,0 +1,2 @@
+fn f { b: bool } -> f64 { return @as(f64, b) }  //~ error at 34: @as converts a bool to an integer type, 0 or 1, not to f64
+fn main {} {}

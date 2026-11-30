@@ -49,13 +49,16 @@ as the write-ups gave them.
     `put_*` don't clash, and whose state is in a capability whose statics only it reaches.
     Choosing single files remains. *Hit by 5:* engine (2), dialog (2), models, rules, script.
 
-7. **Signed and unsigned integers don't mix.** Game data is signed (-1 for none, modifiers) and
-    lengths and counts are `usize`, and neither widens to the other: a `usize` going into an
-    `i64` payload is `@as(i64, f)`. `@as(i64, b)` refuses a `bool`, so counting is `if b { 1 }
-    else { 0 }`. *Partly:* an index takes any integer type with its bounds check (spec §12,
-    Arrays, rule 1), and a const's name converts where its value fits (§11, Widening, rule 7),
-    which were most of the sites. *Hit by 4:* glspike (11), rules (about 150, and about 60
-    bools), walk (84), video.
+7. **Signed and unsigned integers don't mix in arithmetic.** Game data is signed (-1 for none,
+    modifiers) and lengths and counts are `usize`, and neither widens to the other: a `usize`
+    going into an `i64` payload is `@as(i64, f)`. That stays by design: a sum or a stored value
+    needs one type, every choice of one loses values, and `@as` says which. *Partly:* an index
+    takes any integer type with its bounds check (spec §12, Arrays, rule 1), a const's name
+    converts where its value fits (§11, Widening, rule 7), two integers of any types compare by
+    value (§11, Expressions, rule 1: 464 `@as(usize, i) < xs.len` casts, which panic on -1, can
+    go), and `@as(T, b)` gives a `bool`'s 0 or 1 (§13: 192 `if b { 1 } else { 0 }` can). Left:
+    pointer offsets (about 9 sites) and `@abs` (about 14), too few to change the language for.
+    *Hit by 4:* glspike (11), rules (about 150, and about 60 bools), walk (84), video.
 
 
 

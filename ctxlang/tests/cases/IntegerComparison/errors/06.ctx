@@ -1,0 +1,2 @@
+fn f { x: f64, n: i32 } -> bool { return x < n }  //~ error at 44: cannot compare f64 with i32
+fn main {} {}

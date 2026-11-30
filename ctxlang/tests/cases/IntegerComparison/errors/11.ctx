@@ -1,0 +1,3 @@
+const BIG: u32 = 4000000000
+fn f { x: i32 } -> bool { return x < BIG }  //~ error at 38: expected i32, got u32: `BIG` is 4000000000, which doesn't fit i32
+fn main {} {}

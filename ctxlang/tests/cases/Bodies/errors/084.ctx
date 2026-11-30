@@ -1,4 +1,4 @@
 fn f {} {
-    let n = @as(i32, true)  //~ error at 22: @as converts numbers only
+    let n = @as(f32, true)  //~ error at 13: @as converts a bool to an integer type, 0 or 1, not to f32
 }
 fn main {} {}

@@ -1,0 +1,29 @@
+// `@as(T, b)` gives 0 for `false` and 1 for `true`, in any integer type (spec §13): a count of
+// what holds is a sum of them.
+
+use std::{Io, io}
+
+fn count { xs: []i32, over: i32 } -> usize {
+    let mut n: usize = 0
+    for x in xs { n = n + @as(usize, x > over) }
+    return n
+}
+
+fn main { mut io: Io } {
+    let t = true
+    let f = false
+    let a = @as(u8, t)
+    let b = @as(i8, f)
+    let c = @as(i32, t)
+    let d = @as(u64, t)
+    let e: i64 = @as(_, t)
+    let g = @as(usize, f)
+    io::print_fmt{ &io, text = @fmt("{} {} {} {} {} {}\n", a, b, c, d, e, g) }
+    io::print_fmt{ &io, text = @fmt("{}\n", count{ xs = [3, 9, -2, 12, 5], over = 4 }) }
+    io::print_fmt{ &io, text = @fmt("{}\n", -@as(i64, c > 0) * 7) }
+}
+
+//# stdout:
+//| 1 0 1 1 1 0
+//| 3
+//| -7
