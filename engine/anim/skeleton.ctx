@@ -1,0 +1,192 @@
+// anim: skeletons and mesh bindings. Bones are found by name, sorted parents first; a skeleton
+// is built from plain slices (names, parents, rest pose, inverse bind matrices) so any loader can
+// fill it: engine/gltf's Skin and Part give them directly (README.md, Loading).
+
+use std::{alloc, slice}
+
+namespace anim {
+    // Fixed-size pose arrays (PoseState's offsets, the evaluation scratch) hold this many bones.
+    // RIG.md's humanoid has 27.
+    const MAX_BONES: usize = 32
+
+    // A bone's transform relative to its parent: translation, rotation, scale.
+    struct Xform { t: math::Vec3, r: math::Quat, s: math::Vec3 }
+
+    // A name the skeleton lacks: a clip's channel, a mesh's joint, the gameplay list, a rig bone.
+    error unknown_bone{ name: []u8, asset: []u8 }
+    error bad_skeleton{ why: []u8 }
+
+    struct Skeleton {
+        names: []mut []mut u8,
+        // The parent's index, -1 for a root; always lower than the bone's own (parents first).
+        parents: []mut i16,
+        rest: []mut Xform,
+        // Model space to the bone's space in the rest pose (the skeleton file's skin).
+        inverse_bind: []mut math::Mat4,
+        // 0, 1, ... n - 1: "every bone" for the jobs that take a bone list.
+        all: []mut u16,
+        // The gameplay pose's bones (RIG.md: 18), ascending, and what evaluating them needs: those
+        // and their ancestors, ascending (parents first).
+        gameplay: []mut u16,
+        gameplay_closure: []mut u16,
+    }
+
+    fn release(T, S) { realloc: alloc::Fn(S), mut heap: S, s: []mut T } {
+        if s.len > 0 { _ = alloc::resize(T, S){ realloc, &heap, mem = s, count = 0 } }
+    }
+
+    fn copy_bytes(S) { realloc: alloc::Fn(S), mut heap: S, s: []u8 } -> ![]mut u8 {
+        if s.len == 0 { return slice::empty(u8){} }
+        let out = try alloc::make(u8, S){ realloc, &heap, count = s.len }
+        slice::copy(u8){ dst = out, src = s }
+        return out
+    }
+
+    // `names`, `parents` (indices into the same slices), `rest` and `inverse_bind` describe the
+    // bones in any order; `gameplay` is RIG.md's comma-separated list of the gameplay bones.
+    fn make_skeleton(S) { realloc: alloc::Fn(S), mut heap: S, names: [][]u8, parents: []?u32, rest: []Xform, inverse_bind: []math::Mat4, gameplay: []u8 } -> !Skeleton {
+        let n = names.len
+        if n == 0 or n > MAX_BONES { return bad_skeleton{ why = "no bones, or more than MAX_BONES (32)" } }
+        if parents.len != n or rest.len != n or inverse_bind.len != n { return bad_skeleton{ why = "names, parents, rest and inverse_bind of different lengths" } }
+        // Depth of each bone; a parent chain longer than n is a cycle.
+        let mut depth: [32]u32
+        for i in 0..n {
+            let mut d: u32 = 0
+            let mut at = parents[i]
+            while at is some{ value } {
+                if value >= @as(u32, n) { return bad_skeleton{ why = "a parent index past the bones" } }
+                d = d + 1
+                if d > @as(u32, n) { return bad_skeleton{ why = "a cycle in the parents" } }
+                at = parents[value]
+            }
+            depth[i] = d
+            for j in 0..i {
+                if names[j] == names[i] { return unknown_bone{ name = names[i], asset = "two bones with this name" } }
+            }
+        }
+        // Parents first: by depth, then input order (stable).
+        let mut order: [32]u32
+        let mut new_index: [32]u32
+        let mut k: usize = 0
+        for d in 0..@as(u32, n) {
+            for i in 0..n {
+                if depth[i] == d {
+                    order[k] = @as(u32, i)
+                    new_index[i] = @as(u32, k)
+                    k = k + 1
+                }
+            }
+        }
+        let mut sk = Skeleton{
+            names = try alloc::make([]mut u8, S){ realloc, &heap, count = n },
+            parents = slice::empty(i16){}, rest = slice::empty(Xform){}, inverse_bind = slice::empty(math::Mat4){},
+            all = slice::empty(u16){}, gameplay = slice::empty(u16){}, gameplay_closure = slice::empty(u16){},
+        }
+        fill_skeleton(S){ realloc, &heap, names, parents, rest, inverse_bind, gameplay, order = order[..n], new_index = new_index[..n], sk = &sk } iferr err{ error } {
+            free_skeleton(S){ realloc, &heap, skeleton = sk }
+            return error
+        }
+        return sk
+    }
+
+    fn fill_skeleton(S) { realloc: alloc::Fn(S), mut heap: S, names: [][]u8, parents: []?u32, rest: []Xform, inverse_bind: []math::Mat4, gameplay: []u8, order: []u32, new_index: []u32, mut sk: Skeleton } -> ! {
+        let n = names.len
+        for o at i in order { sk.names[i] = try copy_bytes(S){ realloc, &heap, s = names[o] } }
+        sk.parents = try alloc::make(i16, S){ realloc, &heap, count = n }
+        sk.rest = try alloc::make(Xform, S){ realloc, &heap, count = n }
+        sk.inverse_bind = try alloc::make(math::Mat4, S){ realloc, &heap, count = n }
+        sk.all = try alloc::make(u16, S){ realloc, &heap, count = n }
+        for o at i in order {
+            sk.parents[i] = match parents[o] { null => -1, some{ value } => @as(i16, new_index[value]) }
+            sk.rest[i] = rest[o]
+            sk.inverse_bind[i] = inverse_bind[o]
+            sk.all[i] = @as(u16, i)
+        }
+        // The gameplay bones, by name.
+        let mut marked: [32]bool
+        let mut count: usize = 0
+        let mut from: usize = 0
+        for i in 0..gameplay.len + 1 {
+            if i == gameplay.len or gameplay[i] == ',' {
+                let name = gameplay[from..i]
+                from = i + 1
+                if name.len == 0 { continue }
+                let b = find_bone{ skeleton = sk, name } ifnull { return unknown_bone{ name, asset = "the gameplay bone list" } }
+                if not marked[b] { count = count + 1 }
+                marked[b] = true
+            }
+        }
+        sk.gameplay = try alloc::make(u16, S){ realloc, &heap, count }
+        let mut closure: [32]bool = marked
+        let mut g: usize = 0
+        for i in 0..n {
+            if marked[i] {
+                sk.gameplay[g] = @as(u16, i)
+                g = g + 1
+            }
+        }
+        // Ancestors: children come after parents, so one pass from the last bone down suffices.
+        let mut i = n
+        while i > 0 {
+            i = i - 1
+            if closure[i] and sk.parents[i] >= 0 { closure[sk.parents[i]] = true }
+        }
+        let mut c: usize = 0
+        for x in closure[..n] { if x { c = c + 1 } }
+        sk.gameplay_closure = try alloc::make(u16, S){ realloc, &heap, count = c }
+        c = 0
+        for x at j in closure[..n] {
+            if x {
+                sk.gameplay_closure[c] = @as(u16, j)
+                c = c + 1
+            }
+        }
+    }
+
+    fn free_skeleton(S) { realloc: alloc::Fn(S), mut heap: S, skeleton: Skeleton } {
+        for s in skeleton.names { release(u8, S){ realloc, &heap, s } }
+        release([]mut u8, S){ realloc, &heap, s = skeleton.names }
+        release(i16, S){ realloc, &heap, s = skeleton.parents }
+        release(Xform, S){ realloc, &heap, s = skeleton.rest }
+        release(math::Mat4, S){ realloc, &heap, s = skeleton.inverse_bind }
+        release(u16, S){ realloc, &heap, s = skeleton.all }
+        release(u16, S){ realloc, &heap, s = skeleton.gameplay }
+        release(u16, S){ realloc, &heap, s = skeleton.gameplay_closure }
+    }
+
+    fn find_bone { skeleton: Skeleton, name: []u8 } -> ?u16 {
+        for s at i in skeleton.names {
+            let v: []u8 = s
+            if v == name { return @as(u16, i) }
+        }
+        return null
+    }
+
+    fn bone_count { skeleton: Skeleton } -> usize { return skeleton.names.len }
+
+    // A skinned mesh bound to a skeleton: for each of the mesh's joints (its JOINTS_0 indices),
+    // the skeleton's bone and the mesh's inverse bind matrix.
+    struct Binding { bones: []mut u16, inverse_bind: []mut math::Mat4 }
+
+    fn bind_mesh(S) { realloc: alloc::Fn(S), mut heap: S, skeleton: Skeleton, joint_names: [][]u8, inverse_bind: []math::Mat4, asset: []u8 } -> !Binding {
+        if joint_names.len != inverse_bind.len { return bad_skeleton{ why = "a mesh's joint names and inverse bind matrices of different lengths" } }
+        for name in joint_names {
+            if find_bone{ skeleton, name } == null { return unknown_bone{ name, asset } }
+        }
+        let bones = try alloc::make(u16, S){ realloc, &heap, count = joint_names.len }
+        let ibm = alloc::make(math::Mat4, S){ realloc, &heap, count = joint_names.len } iferr err{ error } {
+            release(u16, S){ realloc, &heap, s = bones }
+            return error
+        }
+        for name at i in joint_names {
+            bones[i] = find_bone{ skeleton, name } ifnull 0
+            ibm[i] = inverse_bind[i]
+        }
+        return Binding{ bones, inverse_bind = ibm }
+    }
+
+    fn free_binding(S) { realloc: alloc::Fn(S), mut heap: S, binding: Binding } {
+        release(u16, S){ realloc, &heap, s = binding.bones }
+        release(math::Mat4, S){ realloc, &heap, s = binding.inverse_bind }
+    }
+}

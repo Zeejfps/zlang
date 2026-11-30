@@ -1,0 +1,28 @@
+// Animation graphs (engine/anim, graph.ctx: a GraphDesc each). The game's record codec fills an
+// anim::GraphDesc from one of these (engine/anim/README.md, The anim_graph record); nothing else
+// reads them yet (part 2 wires them to NPCs).
+//   skeleton: the rig's skeleton file; clips: its clip sets (content/ relative).
+//   params: the inputs the game sets each tick, in PoseState.params order; speed: the one that is
+//     the actor's ground speed (clips with a `speed` play at it over theirs: no foot slide).
+//   states: a clip, or a 1D blend space (`param`, `points` ascending in `at`).
+//   transitions: from ("" any) to, when `param` is `above` or `below` a value; `blend` seconds of
+//     inertialization.
+//
+// IDs: anim graphs #9600-#960f.
+
+anim_graph #9600 graph_humanoid_locomotion {
+    skeleton = "rigs/humanoid.glb"
+    clips = [ "rigs/humanoid_locomotion.glb" ]
+    params = [ "speed" ]
+    speed = "speed"
+    start = "idle"
+    states = [
+        { name = "idle", clip = "idle" },
+        // Idle fades into the walk up to 0.6 m/s; from there the walk alone, at speed / 1.2.
+        { name = "move", param = "speed", points = [ { at = 0.0, clip = "idle" }, { at = 0.6, clip = "walk" } ] },
+    ]
+    transitions = [
+        { from = "idle", to = "move", param = "speed", above = 0.05, blend = 0.25 },
+        { from = "move", to = "idle", param = "speed", below = 0.02, blend = 0.3 },
+    ]
+}

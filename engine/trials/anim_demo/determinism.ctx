@@ -1,0 +1,63 @@
+// Determinism: the gameplay pose stepped 10 000 ticks through a script of speed changes, its
+// state dumped every 100 ticks (every field's bits). `visual` evaluates the visual pose between
+// each pair of ticks (rendering); `feedback` is the control: it writes the visual pose's
+// interpolated time back into the state, as a renderer must never do.
+
+use std::{Fs, Io, fs, heap, math as libm, utf8}
+
+namespace demo {
+    fn bits { x: f32 } -> u32 { return libm::f32_to_bits{ x } }
+
+    fn write_state { mut b: utf8::Builder(heap::Heap), tick: u32, s: anim::PoseState } -> ! {
+        try @fmt(&b, "tick {} state {} phase {:08x} blend {:08x} elapsed {:08x} switches {} params", tick, s.state, bits{ x = s.phase }, bits{ x = s.blend }, bits{ x = s.elapsed }, s.switches)
+        for p in s.params { try @fmt(&b, " {:08x}", bits{ x = p }) }
+        let mut h: u32 = 2166136261
+        for o in s.offsets {
+            let xs: [6]f32 = [o.t.x, o.t.y, o.t.z, o.r.x, o.r.y, o.r.z]
+            for x in xs { h = (h ^ bits{ x }) *% 16777619 }
+        }
+        try @fmt(&b, " offsets {:08x}\n", h)
+    }
+
+    // The speed script: a new speed every 200 to 700 ticks from a fixed LCG, among standing,
+    // creeping, walking and hurrying.
+    const SPEEDS: [8]f32 = [0.0, 1.4, 0.3, 2.0, 0.0, 1.0, 0.01, 1.2]
+
+    fn run_determinism { mut io: Io, mut fs: Fs, mut h: heap::Heap, l: Loaded, out: []u8, mode: []u8 } -> ! {
+        let rig = l.rig
+        let visual = mode == "visual" or mode == "feedback"
+        let feedback = mode == "feedback"
+        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &b }
+        let mut s = anim::start_pose{ rig }
+        let mut rng: u32 = 12345
+        let mut next_change: u32 = 0
+        let mut speed: f32 = 0.0
+        let mut model: [32]math::Mat4
+        let mut footsteps: u32 = 0
+        let look: ?math::Vec3 = math::Vec3{ x = 2.0, y = 1.0, z = 1.6 }
+        for tick in 0..10000 {
+            let t = @as(u32, tick)
+            if t == next_change {
+                rng = rng *% 1664525 +% 1013904223
+                speed = SPEEDS[(rng >> 8) % 8]
+                next_change = t + 200 + (rng >> 16) % 500
+            }
+            let before = s
+            s.params[0] = speed
+            let fired = anim::step_gameplay_pose{ rig, state = &s, dt = 1.0 / 60.0 }
+            footsteps = footsteps + fired.count
+            if visual {
+                _ = anim::evaluate_visual_pose{ rig, a = before, b = s, alpha = 0.5, root = math::mat4::identity{}, ground = side_slope, look, ik = true, out = model[..] }
+                if feedback {
+                    let between = anim::interpolate_state{ a = before, b = s, alpha = 0.5 }
+                    if between is some{ value } { s.phase = value.phase }
+                }
+            }
+            if t % 100 == 99 { try write_state{ &b, tick = t, s } }
+        }
+        try @fmt(&b, "footsteps {}\n", footsteps)
+        _ = try fs::write_all{ &fs, path = out, bytes = utf8::view{ b }.bytes }
+        _ = @fmt(&io, "INFO determinism {} ({} ticks, {} switches, {} footsteps) -> {}\n", if mode.len > 0 { mode } else { "plain" }, 10000, s.switches, footsteps, out)
+    }
+}

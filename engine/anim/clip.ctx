@@ -1,0 +1,178 @@
+// anim: clips. A clip is every bone's transform on a fixed 30 Hz grid (RIG.md: keyed on every
+// frame from 0), stored frame-major in three arrays (translations, rotations, scales), so
+// sampling reads two contiguous runs and never searches. Tracks keyed elsewhere are resampled
+// onto the grid when the clip is made.
+
+use std::{alloc, math as libm, slice}
+
+namespace anim {
+    // RIG.md's key rate.
+    const RATE: f32 = 30.0
+
+    enum Path: u8 { translation, rotation, scale }
+
+    // One animated property of one bone, as a loader gives it: key times (seconds, increasing)
+    // and values (translation and scale in xyz; rotation a quaternion x, y, z, w).
+    struct Track { bone: []u8, path: Path, step: bool, times: []f32, values: []math::Vec4 }
+
+    enum Foot: u8 { none, left, right }
+
+    // A clip annotation (RIG.md, Clip extras): a footstep at a heel strike, a hit window's ends.
+    struct Event { time: f32, name: []u8, foot: Foot }
+
+    // From the clip's extras.
+    struct ClipInfo { looping: bool, speed: f32 = 0.0, stride: f32 = 0.0, root_motion: bool = false }
+
+    error bad_clip{ clip: []u8, why: []u8 }
+
+    struct Clip {
+        name: []mut u8,
+        bones: u32,
+        // Keys per bone, on the grid at k / RATE; the last key's time is `duration`.
+        frames: u32,
+        duration: f32,
+        info: ClipInfo,
+        translations: []mut math::Vec3,
+        rotations: []mut math::Quat,
+        scales: []mut math::Vec3,
+        // Per bone: 1 translation, 2 rotation, 4 scale keyed STEP (no interpolation between keys).
+        steps: []mut u8,
+        events: []mut ClipEvent,
+    }
+
+    // An Event as a clip keeps it (its own copy of the name).
+    struct ClipEvent { time: f32, name: []mut u8, foot: Foot }
+
+    fn make_clip(S) { realloc: alloc::Fn(S), mut heap: S, skeleton: Skeleton, name: []u8, duration: f32, info: ClipInfo, tracks: []Track, events: []Event } -> !Clip {
+        let n = skeleton.names.len
+        for tr in tracks {
+            if find_bone{ skeleton, name = tr.bone } == null { return unknown_bone{ name = tr.bone, asset = name } }
+            if tr.times.len == 0 or tr.times.len != tr.values.len { return bad_clip{ clip = name, why = "a track without keys, or with times and values of different counts" } }
+        }
+        if duration < 0.0 or duration > 3600.0 { return bad_clip{ clip = name, why = "a length below 0 or over an hour" } }
+        let frames = @round(u32, duration * RATE) + 1
+        let mut c = Clip{
+            name = try copy_bytes(S){ realloc, &heap, s = name }, bones = @as(u32, n), frames, duration, info,
+            translations = slice::empty(math::Vec3){}, rotations = slice::empty(math::Quat){}, scales = slice::empty(math::Vec3){},
+            steps = slice::empty(u8){}, events = slice::empty(ClipEvent){},
+        }
+        fill_clip(S){ realloc, &heap, skeleton, tracks, events, c = &c } iferr err{ error } {
+            free_clip(S){ realloc, &heap, clip = c }
+            return error
+        }
+        return c
+    }
+
+    fn fill_clip(S) { realloc: alloc::Fn(S), mut heap: S, skeleton: Skeleton, tracks: []Track, events: []Event, mut c: Clip } -> ! {
+        let n = @as(usize, c.bones)
+        let keys = n * @as(usize, c.frames)
+        c.translations = try alloc::make(math::Vec3, S){ realloc, &heap, count = keys }
+        c.rotations = try alloc::make(math::Quat, S){ realloc, &heap, count = keys }
+        c.scales = try alloc::make(math::Vec3, S){ realloc, &heap, count = keys }
+        c.steps = try alloc::make(u8, S){ realloc, &heap, count = n }
+        for f in 0..@as(usize, c.frames) {
+            for b in 0..n {
+                c.translations[f * n + b] = skeleton.rest[b].t
+                c.rotations[f * n + b] = skeleton.rest[b].r
+                c.scales[f * n + b] = skeleton.rest[b].s
+            }
+        }
+        for tr in tracks {
+            let b = @as(usize, find_bone{ skeleton, name = tr.bone } ifnull 0)
+            if tr.step { c.steps[b] = c.steps[b] | (match tr.path { translation => 1, rotation => 2, scale => 4 }) }
+            for f in 0..@as(usize, c.frames) {
+                let v = sample_track{ track = tr, time = @as(f32, f) / RATE }
+                match tr.path {
+                    translation => { c.translations[f * n + b] = math::Vec3{ x = v.x, y = v.y, z = v.z } }
+                    rotation => {
+                        let mut q = math::quat::normalize{ q = math::Quat{ w = v.w, x = v.x, y = v.y, z = v.z } }
+                        // One hemisphere along the track, so neighbouring keys interpolate the short way.
+                        if f > 0 and math::quat::dot{ a = q, b = c.rotations[(f - 1) * n + b] } < 0.0 { q = math::Quat{ w = -q.w, x = -q.x, y = -q.y, z = -q.z } }
+                        c.rotations[f * n + b] = q
+                    }
+                    scale => { c.scales[f * n + b] = math::Vec3{ x = v.x, y = v.y, z = v.z } }
+                }
+            }
+        }
+        if events.len > 0 {
+            c.events = try alloc::make(ClipEvent, S){ realloc, &heap, count = events.len }
+            for e at i in events {
+                if e.time < 0.0 or e.time > c.duration { return bad_clip{ clip = c.name, why = "an event outside the clip's length" } }
+                c.events[i] = ClipEvent{ time = e.time, name = try copy_bytes(S){ realloc, &heap, s = e.name }, foot = e.foot }
+            }
+        }
+    }
+
+    // A track's value at `time`: its keys interpolated (or held, for STEP), clamped at its ends.
+    // A key on the grid (within 1e-4 s) is taken as it is.
+    fn sample_track { track: Track, time: f32 } -> math::Vec4 {
+        let ts = track.times
+        let last = ts.len - 1
+        if time <= ts[0] + 0.0001 { return track.values[0] }
+        if time >= ts[last] - 0.0001 { return track.values[last] }
+        // The last key at or before `time`.
+        let mut lo: usize = 0
+        let mut hi: usize = last
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2
+            if ts[mid] <= time { lo = mid } else { hi = mid }
+        }
+        if math::abs{ x = ts[hi] - time } < 0.0001 { return track.values[hi] }
+        if math::abs{ x = ts[lo] - time } < 0.0001 or track.step { return track.values[lo] }
+        let w = (time - ts[lo]) / (ts[hi] - ts[lo])
+        let a = track.values[lo]
+        let b = track.values[hi]
+        if track.path == Path::rotation {
+            let q = math::quat::nlerp{ a = math::Quat{ w = a.w, x = a.x, y = a.y, z = a.z }, b = math::Quat{ w = b.w, x = b.x, y = b.y, z = b.z }, t = w }
+            return math::Vec4{ x = q.x, y = q.y, z = q.z, w = q.w }
+        }
+        return math::vec4::lerp{ a, b, t = w }
+    }
+
+    fn free_clip(S) { realloc: alloc::Fn(S), mut heap: S, clip: Clip } {
+        release(u8, S){ realloc, &heap, s = clip.name }
+        release(math::Vec3, S){ realloc, &heap, s = clip.translations }
+        release(math::Quat, S){ realloc, &heap, s = clip.rotations }
+        release(math::Vec3, S){ realloc, &heap, s = clip.scales }
+        release(u8, S){ realloc, &heap, s = clip.steps }
+        for e in clip.events { release(u8, S){ realloc, &heap, s = e.name } }
+        release(ClipEvent, S){ realloc, &heap, s = clip.events }
+    }
+
+    // The bytes a clip's keys take (the uncompressed form: 40 bytes a bone a frame).
+    fn measure_clip { clip: Clip } -> usize {
+        return clip.translations.len * 12 + clip.rotations.len * 16 + clip.scales.len * 12 + clip.steps.len
+    }
+
+    // `time` on the clip: wrapped into [0, duration) for a looping clip, clamped otherwise.
+    fn wrap_time { clip: Clip, time: f32 } -> f32 {
+        if clip.duration <= 0.0 { return 0.0 }
+        if clip.info.looping {
+            let t = time - libm::floorf{ x = time / clip.duration } * clip.duration
+            return if t >= clip.duration or t < 0.0 { 0.0 } else { t }
+        }
+        return @clamp(time, 0.0, clip.duration)
+    }
+
+    fn sample_bone { clip: Clip, f0: usize, f1: usize, w: f32, b: usize } -> Xform {
+        let n = @as(usize, clip.bones)
+        let i0 = f0 * n + b
+        let i1 = f1 * n + b
+        let steps = clip.steps[b]
+        return Xform{
+            t = if steps & 1 != 0 { clip.translations[i0] } else { math::vec3::lerp{ a = clip.translations[i0], b = clip.translations[i1], t = w } },
+            r = if steps & 2 != 0 { clip.rotations[i0] } else { math::quat::nlerp{ a = clip.rotations[i0], b = clip.rotations[i1], t = w } },
+            s = if steps & 4 != 0 { clip.scales[i0] } else { math::vec3::lerp{ a = clip.scales[i0], b = clip.scales[i1], t = w } },
+        }
+    }
+
+    // The clip at `time` (wrapped or clamped) into `out` (indexed by bone), for the bones listed.
+    fn sample_clip { clip: Clip, time: f32, bones: []u16, out: []mut Xform } {
+        let f = wrap_time{ clip, time } * RATE
+        let last = @as(usize, clip.frames) - 1
+        let f0 = @min(@as(usize, libm::floorf{ x = f }), last)
+        let f1 = @min(f0 + 1, last)
+        let w = f - @as(f32, f0)
+        for b in bones { out[b] = sample_bone{ clip, f0, f1, w, b = @as(usize, b) } }
+    }
+}

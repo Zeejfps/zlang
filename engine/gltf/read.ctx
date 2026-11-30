@@ -11,7 +11,7 @@ namespace gltf {
     error malformed{ list: []u8, index: u32, key: []u8, why: []u8 }
     // Valid glTF outside the engine's subset.
     error outside_subset{ list: []u8, index: u32, what: []u8 }
-    // Skins, animations, morph targets, joints and weights.
+    // Morph targets and their weights.
     error no_animation_runtime{ list: []u8, index: u32, what: []u8, why: []u8 }
     // EXT_meshopt_compression and MSFT_lod.
     error release_only{ extension: []u8, why: []u8 }
@@ -25,7 +25,7 @@ namespace gltf {
     // A buffer other than the GLB's BIN chunk.
     error external_buffer{ buffer: u32 }
 
-    const NO_ANIMATION: []u8 = "outside the slice's subset: no animation runtime exists"
+    const NO_ANIMATION: []u8 = "outside the subset: morph targets have no runtime (RIG.md: skinning only)"
     const RELEASE_ONLY: []u8 = "release-only extension; the derived-data step that writes them does not exist"
 
     // Extensions the subset takes.
@@ -226,13 +226,6 @@ namespace gltf {
         return quantized
     }
 
-    // A root array that must be absent or empty.
-    fn refuse_animation_list { doc: json::Doc, key: []u8 } -> ! {
-        let v = json::member{ doc, object = json::ROOT, key } ifnull { return }
-        if doc.nodes[v].kind == json::Kind::array and doc.nodes[v].count == 0 { return }
-        return no_animation_runtime{ list = "", index = 0, what = key, why = NO_ANIMATION }
-    }
-
     // ---- the model
 
     fn parse_model(S) { realloc: alloc::Fn(S), mut heap: S, bytes: []u8 } -> !Model {
@@ -252,8 +245,6 @@ namespace gltf {
         _ = try check_extension_list{ doc, key = "extensionsUsed" }
         let quantized = try check_extension_list{ doc, key = "extensionsRequired" }
         try check_extensions{ doc, object = json::ROOT, allowed = [LIGHTS], list = "", index = 0 }
-        try refuse_animation_list{ doc, key = "animations" }
-        try refuse_animation_list{ doc, key = "skins" }
 
         let accessors = try index_array(S){ realloc, &heap, doc, object = json::ROOT, key = "accessors", list = "" }
         defer release(u32, S){ realloc, &heap, s = accessors }
@@ -293,7 +284,7 @@ namespace gltf {
         let r = Reader{ doc, bin, quantized, accessors, buffer_views, meshes, materials, textures, images, samplers, nodes, lights }
         let mut model = Model{
             parts = slice::empty(Part){}, meshes = slice::empty(Mesh){}, materials = slice::empty(Material){},
-            textures = slice::empty(Texture){}, lights = slice::empty(Light){},
+            textures = slice::empty(Texture){}, lights = slice::empty(Light){}, ..
         }
         fill_model(S){ realloc, &heap, r, &model } iferr err{ error } {
             free_model(S){ realloc, &heap, model }
@@ -311,7 +302,20 @@ namespace gltf {
         for l at i in r.lights { try read_light(S){ realloc, &heap, r, object = l, index = @as(u32, i), out = &model.lights[i] } }
         if r.meshes.len > 0 { model.meshes = try alloc::make(Mesh, S){ realloc, &heap, count = r.meshes.len } }
         for m at i in r.meshes { try read_mesh(S){ realloc, &heap, r, object = m, index = @as(u32, i), out = &model.meshes[i] } }
-        try read_scene(S){ realloc, &heap, r, model = &model }
+        let skins = try index_array(S){ realloc, &heap, doc = r.doc, object = json::ROOT, key = "skins", list = "" }
+        defer release(u32, S){ realloc, &heap, s = skins }
+        let animations = try index_array(S){ realloc, &heap, doc = r.doc, object = json::ROOT, key = "animations", list = "" }
+        defer release(u32, S){ realloc, &heap, s = animations }
+        // Each node's part, or NO_PART for a node outside the default scene.
+        let part_of_node = try alloc::make(u32, S){ realloc, &heap, count = @max(r.nodes.len, 1) }
+        defer release(u32, S){ realloc, &heap, s = part_of_node }
+        for &x in part_of_node { x = NO_PART }
+        try read_scene(S){ realloc, &heap, r, skin_count = @as(u32, skins.len), part_of_node, model = &model }
+        if skins.len > 0 { model.skins = try alloc::make(Skin, S){ realloc, &heap, count = skins.len } }
+        for k at i in skins { try read_skin(S){ realloc, &heap, r, object = k, index = @as(u32, i), part_of_node, out = &model.skins[i] } }
+        try check_skinned_parts{ model }
+        if animations.len > 0 { model.animations = try alloc::make(Animation, S){ realloc, &heap, count = animations.len } }
+        for a at i in animations { try read_animation(S){ realloc, &heap, r, object = a, index = @as(u32, i), part_of_node, out = &model.animations[i] } }
     }
 
     // ---- textures
@@ -558,7 +562,7 @@ namespace gltf {
 
     struct Visit { node: u32, parent: ?u32 }
 
-    fn read_scene(S) { realloc: alloc::Fn(S), mut heap: S, r: Reader, mut model: Model } -> ! {
+    fn read_scene(S) { realloc: alloc::Fn(S), mut heap: S, r: Reader, skin_count: u32, part_of_node: []mut u32, mut model: Model } -> ! {
         let doc = r.doc
         let scenes = json::member{ doc, object = json::ROOT, key = "scenes" } ifnull {
             return malformed{ list = "", index = 0, key = "scenes", why = "no scene (the subset loads the default scene)" }
@@ -605,15 +609,21 @@ namespace gltf {
             let object = r.nodes[v.node]
             let index = v.node
             try check_extensions{ doc, object, allowed = [LIGHTS], list = "nodes", index }
-            if json::member{ doc, object, key = "skin" } != null { return no_animation_runtime{ list = "nodes", index, what = "a skin", why = NO_ANIMATION } }
             if json::member{ doc, object, key = "weights" } != null { return no_animation_runtime{ list = "nodes", index, what = "morph target weights", why = NO_ANIMATION } }
             let local = try local_transform{ doc, object, index }
+            part_of_node[v.node] = @as(u32, k)
             world[k] = match v.parent { null => local, some{ value } => math::mat4::mul{ a = world[value], b = local } }
             let p = &model.parts[k]
             p.name = try get_string(S){ realloc, &heap, doc, object, key = "name", list = "nodes", index }
             p.parent = v.parent
             p.transform = transform_to_engine{ m = world[k] }
             p.mirrored = determinant3{ m = world[k] } < 0.0
+            p.local = try read_local_trs{ doc, object, index }
+            let skin = try get_index{ doc, object, key = "skin", list = "nodes", index }
+            if skin != null {
+                if skin >= skin_count { return malformed{ list = "nodes", index, key = "skin", why = "no such skin" } }
+            }
+            p.skin = skin
             let mesh = try get_index{ doc, object, key = "mesh", list = "nodes", index }
             if mesh != null {
                 if mesh >= @as(u32, r.meshes.len) { return malformed{ list = "nodes", index, key = "mesh", why = "no such mesh" } }

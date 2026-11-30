@@ -1,0 +1,220 @@
+// gltf: skins, skinned parts and animations (RIG.md's subset: LINEAR and STEP keys on
+// translation, rotation and scale; no morph targets, no CUBICSPLINE).
+
+use std::{alloc, math as libm, slice}
+
+namespace gltf {
+    // A node outside the default scene has no part.
+    const NO_PART: u32 = 0xFFFFFFFF
+
+    // glTF TRS to engine axes: C·T·R·S·C⁻¹ is (C·T·C⁻¹)(C·R·C⁻¹)(C·S·C⁻¹): the translation and the
+    // rotation's axis turn like vectors; the scale's y and z swap.
+    fn trs_to_engine { t: [3]f32, q: [4]f32, s: [3]f32 } -> Trs {
+        let axis = to_engine{ v = math::Vec3{ x = q[0], y = q[1], z = q[2] } }
+        return Trs{
+            t = to_engine{ v = math::Vec3{ x = t[0], y = t[1], z = t[2] } },
+            r = math::quat::normalize{ q = math::Quat{ w = q[3], x = axis.x, y = axis.y, z = axis.z } },
+            s = math::Vec3{ x = s[0], y = s[2], z = s[1] },
+        }
+    }
+
+    // A node's transform relative to its parent as TRS in engine axes; a `matrix` node's is
+    // decomposed (no shear: glTF requires animated nodes to use TRS, and only those need it).
+    fn read_local_trs { doc: json::Doc, object: u32, index: u32 } -> !Trs {
+        let mut m: [16]f32
+        if try get_numbers{ doc, object, key = "matrix", list = "nodes", index, out = m[..] } {
+            return decompose{ m = transform_to_engine{ m = math::Mat4{ m } } }
+        }
+        let mut t: [3]f32 = [0.0, 0.0, 0.0]
+        let mut q: [4]f32 = [0.0, 0.0, 0.0, 1.0]
+        let mut s: [3]f32 = [1.0, 1.0, 1.0]
+        _ = try get_numbers{ doc, object, key = "translation", list = "nodes", index, out = t[..] }
+        _ = try get_numbers{ doc, object, key = "rotation", list = "nodes", index, out = q[..] }
+        _ = try get_numbers{ doc, object, key = "scale", list = "nodes", index, out = s[..] }
+        return trs_to_engine{ t, q, s }
+    }
+
+    fn decompose { m: math::Mat4 } -> Trs {
+        let a = m.m
+        let mut sx = libm::sqrtf{ x = a[0] * a[0] + a[1] * a[1] + a[2] * a[2] }
+        let sy = libm::sqrtf{ x = a[4] * a[4] + a[5] * a[5] + a[6] * a[6] }
+        let sz = libm::sqrtf{ x = a[8] * a[8] + a[9] * a[9] + a[10] * a[10] }
+        if determinant3{ m } < 0.0 { sx = -sx }
+        let fx = if sx != 0.0 { 1.0 / sx } else { 0.0 }
+        let fy = if sy != 0.0 { 1.0 / sy } else { 0.0 }
+        let fz = if sz != 0.0 { 1.0 / sz } else { 0.0 }
+        let r = math::Mat3{ m = [a[0] * fx, a[1] * fx, a[2] * fx, a[4] * fy, a[5] * fy, a[6] * fy, a[8] * fz, a[9] * fz, a[10] * fz] }
+        return Trs{
+            t = math::Vec3{ x = a[12], y = a[13], z = a[14] },
+            r = math::quat::normalize{ q = math::quat::from_mat3{ r } },
+            s = math::Vec3{ x = sx, y = sy, z = sz },
+        }
+    }
+
+    // ---- skins
+
+    fn read_skin(S) { realloc: alloc::Fn(S), mut heap: S, r: Reader, object: u32, index: u32, part_of_node: []u32, mut out: Skin } -> ! {
+        let doc = r.doc
+        try check_extensions{ doc, object, allowed = [], list = "skins", index }
+        out.name = try get_string(S){ realloc, &heap, doc, object, key = "name", list = "skins", index }
+        let joints = json::member{ doc, object, key = "joints" } ifnull { return malformed{ list = "skins", index, key = "joints", why = "missing" } }
+        if doc.nodes[joints].kind != json::Kind::array or doc.nodes[joints].count == 0 {
+            return malformed{ list = "skins", index, key = "joints", why = "not a non-empty array" }
+        }
+        let n = @as(usize, doc.nodes[joints].count)
+        out.joints = try alloc::make(u32, S){ realloc, &heap, count = n }
+        let mut e = json::first{ at = joints }
+        for i in 0..n {
+            let v = doc.nodes[e]
+            if v.kind != json::Kind::number or v.number < 0.0 or v.number >= @as(f64, r.nodes.len) or v.number != @as(f64, @as(u32, v.number)) {
+                return malformed{ list = "skins", index, key = "joints", why = "not a node's index" }
+            }
+            let part = part_of_node[@as(u32, v.number)]
+            if part == NO_PART { return outside_subset{ list = "skins", index, what = "a joint outside the default scene" } }
+            for y in out.joints[..i] {
+                if y == part { return malformed{ list = "skins", index, key = "joints", why = "a joint listed twice" } }
+            }
+            out.joints[i] = part
+            e = json::after{ doc, at = e, in_object = false }
+        }
+        out.inverse_bind = try alloc::make(math::Mat4, S){ realloc, &heap, count = n }
+        let given = try get_index{ doc, object, key = "inverseBindMatrices", list = "skins", index }
+        if given == null {
+            // glTF: identity matrices where none are given.
+            for &x in out.inverse_bind { x = math::mat4::identity{} }
+            return
+        }
+        let a = try open_matrix_accessor{ r, index = given }
+        if a.count != n { return malformed{ list = "skins", index, key = "inverseBindMatrices", why = "a count other than the joints'" } }
+        for &x at i in out.inverse_bind {
+            let mut m: [16]f32
+            for &c at k in m { c = component{ a, i, k } }
+            x = transform_to_engine{ m = math::Mat4{ m } }
+        }
+    }
+
+    // Every part with a skin has a mesh whose primitives all carry joints within the skin, and
+    // every primitive with joints is drawn by a part with a skin.
+    fn check_skinned_parts { model: Model } -> ! {
+        for p at i in model.parts {
+            if p.mesh is some{ value = mesh } {
+                for q in model.meshes[mesh].primitives {
+                    if p.skin is some{ value } {
+                        if q.joints.len == 0 { return malformed{ list = "meshes", index = mesh, key = "attributes", why = "a primitive without JOINTS_0 on a node with a skin" } }
+                        let count = model.skins[value].joints.len
+                        for j in q.joints {
+                            for k in j {
+                                if @as(usize, k) >= count { return malformed{ list = "meshes", index = mesh, key = "JOINTS_0", why = "a joint index past the skin's joints" } }
+                            }
+                        }
+                    } else if q.joints.len > 0 {
+                        return malformed{ list = "meshes", index = mesh, key = "JOINTS_0", why = "a skinned primitive on a node without a skin" }
+                    }
+                }
+            } else if p.skin != null {
+                return malformed{ list = "nodes", index = @as(u32, i), key = "skin", why = "a skin on a node without a mesh" }
+            }
+        }
+    }
+
+    // ---- animations
+
+    fn read_animation(S) { realloc: alloc::Fn(S), mut heap: S, r: Reader, object: u32, index: u32, part_of_node: []u32, mut out: Animation } -> ! {
+        let doc = r.doc
+        try check_extensions{ doc, object, allowed = [], list = "animations", index }
+        out.name = try get_string(S){ realloc, &heap, doc, object, key = "name", list = "animations", index }
+        if json::member{ doc, object, key = "extras" } is some{ value } {
+            let text = json::raw{ doc, at = value }
+            out.extras = try alloc::make(u8, S){ realloc, &heap, count = text.len }
+            slice::copy(u8){ dst = out.extras, src = text }
+        }
+        let samplers = json::member{ doc, object, key = "samplers" } ifnull { return malformed{ list = "animations", index, key = "samplers", why = "missing" } }
+        if doc.nodes[samplers].kind != json::Kind::array { return malformed{ list = "animations", index, key = "samplers", why = "not an array" } }
+        let channels = json::member{ doc, object, key = "channels" } ifnull { return malformed{ list = "animations", index, key = "channels", why = "missing" } }
+        if doc.nodes[channels].kind != json::Kind::array or doc.nodes[channels].count == 0 {
+            return malformed{ list = "animations", index, key = "channels", why = "not a non-empty array" }
+        }
+        out.channels = try alloc::make(Channel, S){ realloc, &heap, count = @as(usize, doc.nodes[channels].count) }
+        let mut e = json::first{ at = channels }
+        for i in 0..out.channels.len {
+            if doc.nodes[e].kind != json::Kind::object { return malformed{ list = "animations", index, key = "channels", why = "an element is not an object" } }
+            try read_channel(S){ realloc, &heap, r, object = e, samplers, index, part_of_node, out = &out.channels[i] }
+            let c = out.channels[i]
+            for d in out.channels[..i] {
+                if d.part == c.part and d.path == c.path { return malformed{ list = "animations", index, key = "channels", why = "two channels with one target" } }
+            }
+            out.duration = @max(out.duration, c.times[c.times.len - 1])
+            e = json::after{ doc, at = e, in_object = false }
+        }
+    }
+
+    fn read_channel(S) { realloc: alloc::Fn(S), mut heap: S, r: Reader, object: u32, samplers: u32, index: u32, part_of_node: []u32, mut out: Channel } -> ! {
+        let doc = r.doc
+        try check_extensions{ doc, object, allowed = [], list = "animations", index }
+        let target = try get_object{ doc, object, key = "target", list = "animations", index } ifnull {
+            return malformed{ list = "animations", index, key = "target", why = "missing" }
+        }
+        try check_extensions{ doc, object = target, allowed = [], list = "animations", index }
+        let node = try get_index{ doc, object = target, key = "node", list = "animations", index } ifnull {
+            return outside_subset{ list = "animations", index, what = "a channel without a target node" }
+        }
+        if node >= @as(u32, r.nodes.len) { return malformed{ list = "animations", index, key = "node", why = "no such node" } }
+        out.part = part_of_node[node]
+        if out.part == NO_PART { return outside_subset{ list = "animations", index, what = "a channel on a node outside the default scene" } }
+        let path = json::member{ doc, object = target, key = "path" } ifnull { return malformed{ list = "animations", index, key = "path", why = "missing" } }
+        let mut components: usize = 3
+        if json::string_equals{ doc, at = path, text = "translation" } { out.path = Path::translation }
+        else if json::string_equals{ doc, at = path, text = "rotation" } {
+            out.path = Path::rotation
+            components = 4
+        }
+        else if json::string_equals{ doc, at = path, text = "scale" } { out.path = Path::scale }
+        else if json::string_equals{ doc, at = path, text = "weights" } { return no_animation_runtime{ list = "animations", index, what = "morph target weights", why = NO_ANIMATION } }
+        else { return malformed{ list = "animations", index, key = "path", why = "not translation, rotation, scale or weights" } }
+
+        let which = try require_index{ doc, object, key = "sampler", list = "animations", index }
+        if which >= doc.nodes[samplers].count { return malformed{ list = "animations", index, key = "sampler", why = "no such sampler" } }
+        let mut sampler = json::first{ at = samplers }
+        for _ in 0..which { sampler = json::after{ doc, at = sampler, in_object = false } }
+        if doc.nodes[sampler].kind != json::Kind::object { return malformed{ list = "animations", index, key = "samplers", why = "an element is not an object" } }
+        try check_extensions{ doc, object = sampler, allowed = [], list = "animations", index }
+        out.interpolation = Interpolation::linear
+        if json::member{ doc, object = sampler, key = "interpolation" } is some{ value = at } {
+            if json::string_equals{ doc, at, text = "STEP" } { out.interpolation = Interpolation::step }
+            else if json::string_equals{ doc, at, text = "CUBICSPLINE" } {
+                return outside_subset{ list = "animations", index, what = "CUBICSPLINE keys (RIG.md keys every frame at 30 Hz, LINEAR)" }
+            }
+            else if not json::string_equals{ doc, at, text = "LINEAR" } { return malformed{ list = "animations", index, key = "interpolation", why = "not LINEAR, STEP or CUBICSPLINE" } }
+        }
+        let input = try require_index{ doc, object = sampler, key = "input", list = "animations", index }
+        let output = try require_index{ doc, object = sampler, key = "output", list = "animations", index }
+        let ia = try open_accessor{ r, index = input }
+        if ia.components != 1 or ia.component_type != FLOAT or ia.normalized { return malformed{ list = "accessors", index = input, key = "input", why = "key times that are not a SCALAR of floats" } }
+        let oa = try open_accessor{ r, index = output }
+        let bit = type_bit{ a = oa }
+        let allowed = if out.path == Path::rotation { F32 | I8N | U8N | I16N | U16N } else { F32 }
+        if oa.components != components or bit & allowed == 0 { return malformed{ list = "accessors", index = output, key = "output", why = "values of the wrong type for the channel's path" } }
+        if oa.count != ia.count { return malformed{ list = "animations", index, key = "output", why = "a value count other than the key count" } }
+        out.times = try alloc::make(f32, S){ realloc, &heap, count = ia.count }
+        for i in 0..ia.count {
+            let t = component{ a = ia, i, k = 0 }
+            if t < 0.0 or (i > 0 and t <= out.times[i - 1]) { return malformed{ list = "accessors", index = input, key = "input", why = "key times that are negative or not increasing" } }
+            out.times[i] = t
+        }
+        out.values = try alloc::make(math::Vec4, S){ realloc, &heap, count = oa.count }
+        for &v at i in out.values {
+            match out.path {
+                rotation => {
+                    let q = math::quat::normalize{ q = math::Quat{ w = component{ a = oa, i, k = 3 }, x = component{ a = oa, i, k = 0 }, y = component{ a = oa, i, k = 1 }, z = component{ a = oa, i, k = 2 } } }
+                    let axis = to_engine{ v = math::Vec3{ x = q.x, y = q.y, z = q.z } }
+                    v = math::Vec4{ x = axis.x, y = axis.y, z = axis.z, w = q.w }
+                }
+                translation => {
+                    let t = to_engine{ v = math::Vec3{ x = component{ a = oa, i, k = 0 }, y = component{ a = oa, i, k = 1 }, z = component{ a = oa, i, k = 2 } } }
+                    v = math::Vec4{ x = t.x, y = t.y, z = t.z, w = 0.0 }
+                }
+                scale => { v = math::Vec4{ x = component{ a = oa, i, k = 0 }, y = component{ a = oa, i, k = 2 }, z = component{ a = oa, i, k = 1 }, w = 0.0 } }
+            }
+        }
+    }
+}

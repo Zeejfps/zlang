@@ -397,28 +397,62 @@ namespace glb_tests {
     }
 
     #test
-    fn animation_data_is_refused { mut t: Test, mut mem: Mem } -> ! {
+    fn skins_and_animations_are_checked { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
+        // A skin without inverse bind matrices: glTF's identity.
         let r1 = with_extra{ &h, extra = "\"skins\":[{\"joints\":[0]}]," }
-        @expect(&t, fail{ r = r1 } == Failure{ name = "no_animation_runtime", detail = "skins", .. })
+        @expect(&t, fail{ r = r1 } == Failure{ name = "ok", .. })
+        if r1 is ok{ value } {
+            @expect(&t, value.skins.len == 1)
+            @expect(&t, value.skins[0].joints[0] == 0)
+            @expect(&t, value.skins[0].inverse_bind[0] == math::mat4::identity{})
+        }
         drop{ &h, r = r1 }
-        let r2 = with_extra{ &h, extra = "\"animations\":[{\"channels\":[],\"samplers\":[]}]," }
-        @expect(&t, r2 is gltf::no_animation_runtime)
+        let r2 = with_extra{ &h, extra = "\"skins\":[{\"joints\":[3]}]," }
+        @expect(&t, fail{ r = r2 } == Failure{ name = "malformed", list = "skins", index = 0, detail = "joints" })
         drop{ &h, r = r2 }
-        let head3: []u8 =
+        let r3 = with_extra{ &h, extra = "\"animations\":[{\"channels\":[],\"samplers\":[]}]," }
+        @expect(&t, fail{ r = r3 } == Failure{ name = "malformed", list = "animations", index = 0, detail = "channels" })
+        drop{ &h, r = r3 }
+        let r4 = with_extra{ &h, extra = "\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}],\"samplers\":[{\"input\":0,\"output\":0,\"interpolation\":\"CUBICSPLINE\"}]}]," }
+        @expect(&t, fail{ r = r4 } == Failure{ name = "outside_subset", list = "animations", index = 0, detail = "CUBICSPLINE keys (RIG.md keys every frame at 30 Hz, LINEAR)" })
+        drop{ &h, r = r4 }
+        let r5 = with_extra{ &h, extra = "\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"weights\"}}],\"samplers\":[{\"input\":0,\"output\":0}]}]," }
+        @expect(&t, fail{ r = r5 } == Failure{ name = "no_animation_runtime", list = "animations", index = 0, detail = "morph target weights" })
+        drop{ &h, r = r5 }
+        // Key times must be a SCALAR: accessor 0 is the triangle's VEC3.
+        let r6 = with_extra{ &h, extra = "\"animations\":[{\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}],\"samplers\":[{\"input\":0,\"output\":0}]}]," }
+        @expect(&t, fail{ r = r6 } == Failure{ name = "malformed", list = "accessors", index = 0, detail = "input" })
+        drop{ &h, r = r6 }
+        let head7: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":0}]}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let r3 = fails_with_head{ &h, head = head3 }
-        @expect(&t, fail{ r = r3 } == Failure{ name = "no_animation_runtime", list = "meshes", index = 0, detail = "morph targets" })
-        drop{ &h, r = r3 }
-        let head4: []u8 =
+        let r7 = fails_with_head{ &h, head = head7 }
+        @expect(&t, fail{ r = r7 } == Failure{ name = "no_animation_runtime", list = "meshes", index = 0, detail = "morph targets" })
+        drop{ &h, r = r7 }
+        let head8: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             \\"meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":0}}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let r4 = fails_with_head{ &h, head = head4 }
-        @expect(&t, r4 is gltf::no_animation_runtime)
-        drop{ &h, r = r4 }
+        let r8 = fails_with_head{ &h, head = head8 }
+        @expect(&t, fail{ r = r8 } == Failure{ name = "malformed", list = "meshes", index = 0, detail = "attributes" })
+        drop{ &h, r = r8 }
+        let head9: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_1":0}}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        let r9 = fails_with_head{ &h, head = head9 }
+        @expect(&t, r9 is gltf::outside_subset)
+        drop{ &h, r = r9 }
+        // A skin on a node: its mesh must be skinned.
+        let head10: []u8 =
+            \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"skin":0}],"skins":[{"joints":[0]}],
+            \\"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+        let r10 = fails_with_head{ &h, head = head10 }
+        @expect(&t, fail{ r = r10 } == Failure{ name = "malformed", list = "meshes", index = 0, detail = "attributes" })
+        drop{ &h, r = r10 }
     }
 
     #test
@@ -507,7 +541,7 @@ namespace glb_tests {
         let before = heap::count_live{ mem }
         // Materials and textures are built before the mesh fails.
         let r = with_extra{ &h, extra = "\"materials\":[{\"name\":\"m\"}],\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.png\"}],\"skins\":[{}]," }
-        @expect(&t, r is gltf::no_animation_runtime)
+        @expect(&t, r is gltf::malformed)
         let head: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"name":"n"}],
             \\"materials":[{"name":"m"}],"textures":[{"source":0}],"images":[{"uri":"a.png"}],

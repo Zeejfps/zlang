@@ -1,0 +1,198 @@
+// Loader proofs: the skeleton's bones equal RIG.md's table, the clip set's clips and extras,
+// every rig file (the reference figure and the four NPCs) repeats the skeleton and binds to it.
+
+use std::{Fs, Io, heap}
+
+namespace demo {
+    // RIG.md's 27 joints: name, parent ("" for the root), rest head (engine axes; sockets
+    // "5 cm along the hand" are not checked for position: z = -1).
+    struct Joint { name: []u8, parent: []u8, x: f32, y: f32, z: f32 }
+
+    const JOINTS: [27]Joint = [
+        Joint{ name = "root", parent = "", x = 0.0, y = 0.0, z = 0.0 },
+        Joint{ name = "pelvis", parent = "root", x = 0.0, y = 0.0, z = 0.95 },
+        Joint{ name = "spine_01", parent = "pelvis", x = 0.0, y = 0.0, z = 1.05 },
+        Joint{ name = "spine_02", parent = "spine_01", x = 0.0, y = 0.0, z = 1.17 },
+        Joint{ name = "chest", parent = "spine_02", x = 0.0, y = 0.0, z = 1.30 },
+        Joint{ name = "neck", parent = "chest", x = 0.0, y = 0.0, z = 1.50 },
+        Joint{ name = "head", parent = "neck", x = 0.0, y = 0.0, z = 1.58 },
+        Joint{ name = "clavicle_l", parent = "chest", x = 0.0, y = 0.03, z = 1.45 },
+        Joint{ name = "clavicle_r", parent = "chest", x = 0.0, y = -0.03, z = 1.45 },
+        Joint{ name = "upper_arm_l", parent = "clavicle_l", x = 0.0, y = 0.18, z = 1.45 },
+        Joint{ name = "upper_arm_r", parent = "clavicle_r", x = 0.0, y = -0.18, z = 1.45 },
+        Joint{ name = "lower_arm_l", parent = "upper_arm_l", x = 0.0, y = 0.378, z = 1.252 },
+        Joint{ name = "lower_arm_r", parent = "upper_arm_r", x = 0.0, y = -0.378, z = 1.252 },
+        Joint{ name = "hand_l", parent = "lower_arm_l", x = 0.0, y = 0.562, z = 1.068 },
+        Joint{ name = "hand_r", parent = "lower_arm_r", x = 0.0, y = -0.562, z = 1.068 },
+        Joint{ name = "thigh_l", parent = "pelvis", x = 0.0, y = 0.10, z = 0.92 },
+        Joint{ name = "thigh_r", parent = "pelvis", x = 0.0, y = -0.10, z = 0.92 },
+        Joint{ name = "calf_l", parent = "thigh_l", x = 0.0, y = 0.10, z = 0.50 },
+        Joint{ name = "calf_r", parent = "thigh_r", x = 0.0, y = -0.10, z = 0.50 },
+        Joint{ name = "foot_l", parent = "calf_l", x = 0.0, y = 0.10, z = 0.08 },
+        Joint{ name = "foot_r", parent = "calf_r", x = 0.0, y = -0.10, z = 0.08 },
+        Joint{ name = "toe_l", parent = "foot_l", x = 0.13, y = 0.10, z = 0.02 },
+        Joint{ name = "toe_r", parent = "foot_r", x = 0.13, y = -0.10, z = 0.02 },
+        Joint{ name = "socket_hand_r", parent = "hand_r", x = 0.0, y = 0.0, z = -1.0 },
+        Joint{ name = "socket_hand_l", parent = "hand_l", x = 0.0, y = 0.0, z = -1.0 },
+        Joint{ name = "socket_head", parent = "head", x = 0.0, y = 0.0, z = 1.80 },
+        Joint{ name = "socket_back", parent = "chest", x = -0.13, y = 0.0, z = 1.38 },
+    ]
+
+    fn parent_name { skeleton: anim::Skeleton, bone: u16 } -> []u8 {
+        let p = skeleton.parents[bone]
+        return if p < 0 { "" } else { skeleton.names[p] }
+    }
+
+    fn matrix_distance { a: math::Mat4, b: math::Mat4 } -> f32 {
+        let mut d: f32 = 0.0
+        for x at i in a.m { d = @max(d, math::abs{ x = x - b.m[i] }) }
+        return d
+    }
+
+    fn xform_distance { a: anim::Xform, b: anim::Xform } -> f32 {
+        let dt = math::vec3::distance{ a = a.t, b = b.t }
+        let dr = 1.0 - math::abs{ x = math::quat::dot{ a = a.r, b = b.r } }
+        let ds = math::vec3::distance{ a = a.s, b = b.s }
+        return @max(@max(dt, dr), ds)
+    }
+
+    fn rest_model { skeleton: anim::Skeleton, out: []mut math::Mat4 } {
+        anim::compute_model{ skeleton, locals = skeleton.rest, bones = skeleton.all, out }
+    }
+
+    // How far `other`'s skeleton is from `base`'s: rest transforms and inverse binds, by name;
+    // the bone count or a name differing is a big number.
+    fn compare_skeletons { base: anim::Skeleton, other: anim::Skeleton } -> f32 {
+        if other.names.len != base.names.len { return 1000.0 }
+        let mut d: f32 = 0.0
+        for name at i in other.names {
+            let b = anim::find_bone{ skeleton = base, name } ifnull { return 1000.0 }
+            if parent_name{ skeleton = other, bone = @as(u16, i) } != parent_name{ skeleton = base, bone = b } { return 1000.0 }
+            d = @max(d, xform_distance{ a = other.rest[i], b = base.rest[b] })
+            d = @max(d, matrix_distance{ a = other.inverse_bind[i], b = base.inverse_bind[b] })
+        }
+        return d
+    }
+
+    fn check_loader { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, l: Loaded, rigs: []u8 } -> ! {
+        let sk = l.skeleton
+        // Names, parents and rest heads against RIG.md's table.
+        let mut names_ok = sk.names.len == 27
+        let mut worst: f32 = 0.0
+        let mut model: [32]math::Mat4
+        rest_model{ skeleton = sk, out = model[..] }
+        for j in JOINTS {
+            let b = anim::find_bone{ skeleton = sk, name = j.name } ifnull {
+                names_ok = false
+                continue
+            }
+            if parent_name{ skeleton = sk, bone = b } != j.parent { names_ok = false }
+            if j.z >= 0.0 {
+                let p = math::mat4::get_translation{ m = model[b] }
+                worst = @max(worst, math::vec3::distance{ a = p, b = math::Vec3{ x = j.x, y = j.y, z = j.z } })
+            }
+        }
+        // The inverse binds undo the rest pose.
+        let mut bind: f32 = 0.0
+        for i in 0..sk.names.len { bind = @max(bind, matrix_distance{ a = math::mat4::mul{ a = model[i], b = sk.inverse_bind[i] }, b = math::mat4::identity{} }) }
+        let mut sorted = true
+        for p at i in sk.parents { if @as(i64, p) >= @as(i64, i) { sorted = false } }
+        _ = @fmt(&io, "{} loader_skeleton (bones {}, names and parents as RIG.md {}, parents first {}, gameplay bones {}, rest heads off RIG.md by {:.6} m, rest x inverse bind off identity by {:.6})\n",
+            verdict{ &r, ok = names_ok and sorted and sk.gameplay.len == 18 and worst < 0.001 and bind < 0.0001 }, sk.names.len, names_ok, sorted, sk.gameplay.len, worst, bind)
+
+        // Joint axes in engine axes (C·M·C⁻¹, as RIG.md says to convert): which local axis runs
+        // along each bone to its first child. RIG.md says +Y; the converted frames carry it in +Z
+        // (glTF's local +Y turns into engine +Z with the rest), so engine/anim derives its knee
+        // and head axes from the rest pose instead of naming a local axis.
+        let mut along_z: usize = 0
+        let mut along_y: usize = 0
+        let mut bones_with_child: usize = 0
+        for i in 0..sk.names.len {
+            let mut child: i64 = -1
+            for p at k in sk.parents {
+                if child < 0 and @as(i64, p) == @as(i64, i) { child = @as(i64, k) }
+            }
+            if child < 0 { continue }
+            let d = math::vec3::sub{ a = math::mat4::get_translation{ m = model[child] }, b = math::mat4::get_translation{ m = model[i] } }
+            if math::vec3::length{ v = d } < 0.001 { continue }
+            bones_with_child = bones_with_child + 1
+            let dir = math::vec3::normalize{ v = d }
+            let z = math::vec3::normalize{ v = math::mat4::transform_dir{ m = model[i], v = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 } } }
+            let y = math::vec3::normalize{ v = math::mat4::transform_dir{ m = model[i], v = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 } } }
+            if math::vec3::dot{ a = z, b = dir } > 0.999 { along_z = along_z + 1 }
+            if math::vec3::dot{ a = y, b = dir } > 0.999 { along_y = along_y + 1 }
+        }
+        _ = @fmt(&io, "INFO loader_axes (engine axes: of {} joints with a child, local +Z runs along the bone on {}, +Y on {}; RIG.md's +Y holds in Blender's bone frame)\n", bones_with_child, along_z, along_y)
+
+        // The clip set.
+        let clip_sk = try rigload::make_skeleton{ &h, model = l.clips_model, path = "humanoid_locomotion.glb" }
+        defer anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = clip_sk }
+        let same = compare_skeletons{ base = sk, other = clip_sk }
+        let mut idle_ok = false
+        let mut walk_ok = false
+        for c in l.clips {
+            let name: []u8 = c.name
+            if name == "idle" { idle_ok = c.frames == 61 and math::abs{ x = c.duration - 2.0 } < 0.001 and c.info.looping and c.info.speed == 0.0 }
+            if name == "walk" {
+                walk_ok = c.frames == 31 and math::abs{ x = c.duration - 1.0 } < 0.001 and c.info.looping and math::abs{ x = c.info.speed - 1.2 } < 0.001
+                    and math::abs{ x = c.info.stride - 1.2 } < 0.001 and c.events.len == 2
+                if walk_ok {
+                    let e0: []u8 = c.events[0].name
+                    walk_ok = e0 == "footstep" and c.events[0].foot == anim::Foot::left and c.events[0].time == 0.0
+                        and c.events[1].foot == anim::Foot::right and math::abs{ x = c.events[1].time - 0.5 } < 0.001
+                }
+            }
+        }
+        _ = @fmt(&io, "{} loader_clips (clips {}, idle 61 keys 2.0 s loop {}, walk 31 keys 1.0 s 1.2 m/s footsteps l 0.0 r 0.5 {}, skeleton off humanoid.glb by {:.7})\n",
+            verdict{ &r, ok = l.clips.len == 2 and idle_ok and walk_ok and same < 0.0001 }, l.clips.len, idle_ok, walk_ok, same)
+
+        // Every skinned rig file: loads, repeats the skeleton, binds, weights as RIG.md says.
+        let files: [5][]u8 = ["rig_reference.glb", "npc_villager.glb", "npc_trader.glb", "npc_guard.glb", "npc_mara.glb"]
+        for f in files {
+            try check_mesh_file{ &io, &fs, &h, &r, skeleton = sk, rigs, name = f }
+        }
+    }
+
+    fn check_mesh_file { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, skeleton: anim::Skeleton, rigs: []u8, name: []u8 } -> ! {
+        let model = load_file{ &fs, &h, rigs, name } iferr err{ error } {
+            _ = @fmt(&io, "{} loader_mesh {} (load failed: {})\n", verdict{ &r, ok = false }, name, error)
+            return
+        }
+        defer rigload::free_model{ &h, model }
+        let sk = rigload::make_skeleton{ &h, model, path = name } iferr err{ error } {
+            _ = @fmt(&io, "{} loader_mesh {} (skeleton: {})\n", verdict{ &r, ok = false }, name, error)
+            return
+        }
+        defer anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = sk }
+        let off = compare_skeletons{ base = skeleton, other = sk }
+        let binding = rigload::bind_mesh{ &h, model, skeleton, asset = name } iferr err{ error } {
+            _ = @fmt(&io, "{} loader_mesh {} (binding: {})\n", verdict{ &r, ok = false }, name, error)
+            return
+        }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding }
+        // Weights: sum to 1, none on root or a socket.
+        let mut vertices: usize = 0
+        let mut triangles: usize = 0
+        let mut worst_sum: f32 = 0.0
+        let mut on_forbidden: usize = 0
+        for p in model.parts {
+            let mesh = p.mesh ifnull { continue }
+            for q in model.meshes[mesh].primitives {
+                vertices = vertices + q.positions.len
+                triangles = triangles + q.indices.len / 3
+                for j at v in q.joints {
+                    let w = q.weights[v]
+                    worst_sum = @max(worst_sum, math::abs{ x = w.x + w.y + w.z + w.w - 1.0 })
+                    let ws: [4]f32 = [w.x, w.y, w.z, w.w]
+                    for k in 0..4 {
+                        if ws[k] == 0.0 { continue }
+                        let bone: []u8 = skeleton.names[binding.bones[j[k]]]
+                        if bone == "root" or (bone.len > 7 and bone[..7] == "socket_") { on_forbidden = on_forbidden + 1 }
+                    }
+                }
+            }
+        }
+        _ = @fmt(&io, "{} loader_mesh {} (vertices {}, triangles {}, joints {}, skeleton off humanoid.glb by {:.7}, worst weight sum error {:.6}, weights on root or sockets {})\n",
+            verdict{ &r, ok = off < 0.0001 and worst_sum < 0.001 and on_forbidden == 0 and triangles <= 12000 and vertices > 0 }, name, vertices, triangles, binding.bones.len, off, worst_sum, on_forbidden)
+    }
+}

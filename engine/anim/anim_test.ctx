@@ -1,0 +1,162 @@
+// engine/anim's own tests on a hand-made three-bone leg (no files): skeleton order and names,
+// clip binding errors, the jobs, two-bone IK, and a graph's switch inertialized.
+// `kotor/tools/ctxc test engine/trials/anim_demo anim_tests` runs them.
+
+use std::{Mem, Test, heap, slice}
+
+namespace anim_tests {
+    fn xf { x: f32, y: f32, z: f32 } -> anim::Xform {
+        return anim::Xform{ t = math::Vec3{ x, y, z }, r = math::quat::identity{}, s = math::vec3::splat{ s = 1.0 } }
+    }
+
+    // hip (0, 0, 1) -> knee 0.5 below -> ankle 0.5 below, listed children first.
+    fn make_leg { mut h: heap::Heap, gameplay: []u8 } -> !anim::Skeleton {
+        let names: [3][]u8 = ["ankle", "knee", "hip"]
+        let parents: [3]?u32 = [1, 2, null]
+        let rest: [3]anim::Xform = [xf{ x = 0.0, y = 0.0, z = -0.5 }, xf{ x = 0.0, y = 0.0, z = -0.5 }, xf{ x = 0.0, y = 0.0, z = 1.0 }]
+        let ibm: [3]math::Mat4 = [math::mat4::identity{}, math::mat4::identity{}, math::mat4::identity{}]
+        return anim::make_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, names = names[..], parents = parents[..], rest = rest[..], inverse_bind = ibm[..], gameplay }
+    }
+
+    fn free_leg { mut h: heap::Heap, sk: anim::Skeleton } { anim::free_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = sk } }
+
+    #test
+    fn bones_sort_parents_first_and_names_bind { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let sk = try make_leg{ &h, gameplay = "ankle" }
+        defer free_leg{ &h, sk }
+        let names: [3][]u8 = [sk.names[0], sk.names[1], sk.names[2]]
+        @expect(&t, names[0] == "hip" and names[1] == "knee" and names[2] == "ankle")
+        @expect(&t, sk.parents[0] == -1 and sk.parents[1] == 0 and sk.parents[2] == 1)
+        // The gameplay bone and its ancestors.
+        @expect(&t, sk.gameplay.len == 1 and sk.gameplay[0] == 2 and sk.gameplay_closure.len == 3)
+        // A gameplay list, a clip and a mesh naming a bone the skeleton lacks: errors naming it.
+        let bad = make_leg{ &h, gameplay = "ankle,tail" }
+        @expect(&t, bad is anim::unknown_bone{ name } and name == "tail")
+        if bad is ok{ value } { free_leg{ &h, sk = value } }
+        let times: [1]f32 = [0.0]
+        let values: [1]math::Vec4 = [math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 0.0 }]
+        let tracks: [1]anim::Track = [anim::Track{ bone = "tail", path = anim::Path::translation, step = false, times = times[..], values = values[..] }]
+        let clip = anim::make_clip(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = sk, name = "wag", duration = 1.0, info = anim::ClipInfo{ looping = true, .. }, tracks = tracks[..], events = slice::empty(anim::Event){} }
+        @expect(&t, clip is anim::unknown_bone{ name, asset } and name == "tail" and asset == "wag")
+        if clip is ok{ value } { anim::free_clip(heap::Heap){ realloc = heap::alloc, heap = &h, clip = value } }
+        let joints: [2][]u8 = ["hip", "tail"]
+        let ibm: [2]math::Mat4 = [math::mat4::identity{}, math::mat4::identity{}]
+        let b = anim::bind_mesh(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = sk, joint_names = joints[..], inverse_bind = ibm[..], asset = "mesh" }
+        @expect(&t, b is anim::unknown_bone{ name } and name == "tail")
+        if b is ok{ value } { anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = value } }
+    }
+
+    #test
+    fn additive_layers_round_trip { mut t: Test } {
+        let all: [2]u16 = [0, 1]
+        let reference: [2]anim::Xform = [xf{ x = 0.0, y = 0.0, z = 1.0 }, xf{ x = 0.0, y = 0.0, z = -0.5 }]
+        let mut pose = reference
+        pose[1].r = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 }, angle = 0.7 }
+        pose[0].t = math::Vec3{ x = 0.1, y = 0.0, z = 0.9 }
+        let mut delta: [2]anim::Xform
+        anim::make_additive{ pose = pose[..], reference = reference[..], bones = all[..], out = delta[..] }
+        let mut back: [2]anim::Xform
+        anim::add_additive{ base = reference[..], delta = delta[..], weight = 1.0, bones = all[..], out = back[..] }
+        @expect(&t, math::vec3::distance{ a = back[0].t, b = pose[0].t } < 0.00001)
+        @expect(&t, math::abs{ x = math::quat::dot{ a = back[1].r, b = pose[1].r } } > 0.99999)
+        // Half the layer: half the angle.
+        anim::add_additive{ base = reference[..], delta = delta[..], weight = 0.5, bones = all[..], out = back[..] }
+        let half = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 }, angle = 0.35 }
+        @expect(&t, math::abs{ x = math::quat::dot{ a = back[1].r, b = half } } > 0.9999)
+        // A mask of 0 keeps the first pose; 1 takes the second.
+        let mask: [2]f32 = [0.0, 1.0]
+        let mut mixed: [2]anim::Xform
+        anim::blend_poses_masked{ a = reference[..], b = pose[..], weight = 1.0, mask = mask[..], bones = all[..], out = mixed[..] }
+        @expect(&t, mixed[0].t == reference[0].t and math::abs{ x = math::quat::dot{ a = mixed[1].r, b = pose[1].r } } > 0.99999)
+    }
+
+    #test
+    fn two_bone_ik_reaches_and_bends_forward { mut t: Test } {
+        let a = math::Vec3{ x = 0.0, y = 0.0, z = 1.0 }
+        let b = math::Vec3{ x = 0.0, y = 0.0, z = 0.5 }
+        let c = math::Vec3{ x = 0.0, y = 0.0, z = 0.0 }
+        // A straight leg, the target 20 cm up and 10 cm ahead; the knee bends about -Y (forward).
+        let target = math::Vec3{ x = 0.1, y = 0.0, z = 0.2 }
+        let s = anim::solve_two_bone{ a, b, c, target, axis = math::Vec3{ x = 0.0, y = -1.0, z = 0.0 } }
+        let knee = math::vec3::add{ a, b = math::quat::rotate{ q = s.root, v = math::vec3::sub{ a = b, b = a } } }
+        let foot = math::vec3::add{ a = knee, b = math::quat::rotate{ q = s.mid, v = math::vec3::sub{ a = c, b } } }
+        @expect(&t, math::vec3::distance{ a = foot, b = target } < 0.0001)
+        @expect(&t, math::abs{ x = math::vec3::distance{ a, b = knee } - 0.5 } < 0.0001)
+        // Forward of the hip-ankle line.
+        @expect(&t, knee.x > math::vec3::lerp{ a, b = target, t = 0.5 }.x)
+        // Out of reach: straightened toward it.
+        let far = anim::solve_two_bone{ a, b, c, target = math::Vec3{ x = 2.0, y = 0.0, z = 1.0 }, axis = math::Vec3{ x = 0.0, y = -1.0, z = 0.0 } }
+        let reach = math::vec3::add{ a, b = math::quat::rotate{ q = far.root, v = math::vec3::sub{ a = b, b = a } } }
+        @expect(&t, reach.x > 0.49 and math::abs{ x = reach.z - 1.0 } < 0.01)
+    }
+
+    // Two clips on the leg: `stand` holds the knee straight, `kneel` bends it 90 degrees.
+    fn make_clips { mut h: heap::Heap, sk: anim::Skeleton, out: []mut anim::Clip } -> ! {
+        let times: [2]f32 = [0.0, 1.0]
+        let straight: [2]math::Vec4 = [math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 1.0 }, math::Vec4{ x = 0.0, y = 0.0, z = 0.0, w = 1.0 }]
+        let q = math::quat::from_axis_angle{ axis = math::Vec3{ x = 0.0, y = -1.0, z = 0.0 }, angle = 1.5 }
+        let bent: [2]math::Vec4 = [math::Vec4{ x = q.x, y = q.y, z = q.z, w = q.w }, math::Vec4{ x = q.x, y = q.y, z = q.z, w = q.w }]
+        let a: [1]anim::Track = [anim::Track{ bone = "knee", path = anim::Path::rotation, step = false, times = times[..], values = straight[..] }]
+        let b: [1]anim::Track = [anim::Track{ bone = "knee", path = anim::Path::rotation, step = false, times = times[..], values = bent[..] }]
+        let none = slice::empty(anim::Event){}
+        out[0] = try! anim::make_clip(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = sk, name = "stand", duration = 1.0, info = anim::ClipInfo{ looping = true, .. }, tracks = a[..], events = none }
+        out[1] = try! anim::make_clip(heap::Heap){ realloc = heap::alloc, heap = &h, skeleton = sk, name = "kneel", duration = 1.0, info = anim::ClipInfo{ looping = true, .. }, tracks = b[..], events = none }
+    }
+
+    fn largest_jump { rig: anim::Rig } -> f32 {
+        let mut s = anim::start_pose{ rig }
+        let mut most: f32 = 0.0
+        let mut prev: [3]anim::Xform
+        let mut now: [3]anim::Xform
+        for tick in 0..60 {
+            s.params[0] = if tick < 10 { 0.0 } else { 1.0 }
+            _ = anim::step_gameplay_pose{ rig, state = &s, dt = 1.0 / 60.0 }
+            anim::evaluate_locals{ rig, state = s, bones = rig.skeleton.all, out = now[..] }
+            if tick > 0 { most = @max(most, 1.0 - math::abs{ x = math::quat::dot{ a = now[1].r, b = prev[1].r } }) }
+            prev = now
+        }
+        return most
+    }
+
+    #test
+    fn a_switch_is_inertialized_and_the_state_is_plain_data { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let names: [3][]u8 = ["hip", "knee", "ankle"]
+        let parents: [3]?u32 = [null, 0, 1]
+        let rest: [3]anim::Xform = [xf{ x = 0.0, y = 0.0, z = 1.0 }, xf{ x = 0.0, y = 0.0, z = -0.5 }, xf{ x = 0.0, y = 0.0, z = -0.5 }]
+        let ibm: [3]math::Mat4 = [math::mat4::identity{}, math::mat4::identity{}, math::mat4::identity{}]
+        let sk = try anim::make_skeleton(heap::Heap){ realloc = heap::alloc, heap = &h, names = names[..], parents = parents[..], rest = rest[..], inverse_bind = ibm[..], gameplay = "knee" }
+        defer free_leg{ &h, sk }
+        let mut clips: [2]anim::Clip
+        try make_clips{ &h, sk, out = clips[..] }
+        defer for c in clips { anim::free_clip(heap::Heap){ realloc = heap::alloc, heap = &h, clip = c } }
+        let params: [1][]u8 = ["down"]
+        let states: [2]anim::StateDesc = [
+            anim::StateDesc{ name = "up", clip = "stand", param = "", points = slice::empty(anim::PointDesc){} },
+            anim::StateDesc{ name = "down", clip = "kneel", param = "", points = slice::empty(anim::PointDesc){} },
+        ]
+        let transitions: [1]anim::TransitionDesc = [anim::TransitionDesc{ from = "up", to = "down", param = "down", compare = anim::Compare::above, value = 0.5, blend = 0.3 }]
+        let desc = anim::GraphDesc{ params = params[..], speed = "", start = "up", states = states[..], transitions = transitions[..] }
+        let mut graph = try! anim::bind_graph{ desc, clips = clips[..] }
+        // The rig's body bones are RIG.md's; this leg has none, so the rig is put together here.
+        let mut rig = anim::Rig{ skeleton = sk, clips = clips[..], graph, body = anim::Body{ pelvis = 0, head = 0, legs = [anim::Leg{ thigh = 0, calf = 1, foot = 2, toe = 2, knee_axis = math::vec3::zero{} }; 2], ankle_height = 0.0, max_drop = 0.0, max_look = 0.0, head_forward = math::vec3::zero{} } }
+        let smooth = largest_jump{ rig }
+        rig.graph.transitions[0].blend = 0.0
+        let plain = largest_jump{ rig }
+        // Measured as 1 - |dot|: the plain switch turns the knee 1.5 rad in a tick (0.27); the
+        // inertialized one at most about 0.16 rad a tick (0.003).
+        @expect(&t, plain > 0.2)
+        @expect(&t, smooth < 0.01)
+        // Unknown names in a description are errors naming them.
+        let bad_states: [1]anim::StateDesc = [anim::StateDesc{ name = "up", clip = "sit", param = "", points = slice::empty(anim::PointDesc){} }]
+        let bad = anim::bind_graph{ desc = anim::GraphDesc{ params = params[..], speed = "", start = "up", states = bad_states[..], transitions = slice::empty(anim::TransitionDesc){} }, clips = clips[..] }
+        @expect(&t, bad is anim::bad_graph{ why, name } and name == "sit")
+        // Plain data: a copy is equal, a step makes it differ.
+        let a = anim::start_pose{ rig }
+        let mut b = a
+        @expect(&t, a == b)
+        _ = anim::step_gameplay_pose{ rig, state = &b, dt = 1.0 / 60.0 }
+        @expect(&t, a != b)
+    }
+}

@@ -1,0 +1,386 @@
+// anim: the graph and the two poses. A graph is data: states that play a clip or a 1D blend
+// space over a parameter, transitions with a condition on a parameter and a blend time, bound
+// from a GraphDesc (a record's fields: README.md, The anim_graph record). Transitions
+// inertialize: the pose offset at the switch decays over the blend time; the old state is
+// never evaluated again.
+//
+// The gameplay pose's whole state is a PoseState: numbers and enums only, equal by `==`, so it
+// lives in a component, saves and dumps. step_gameplay_pose advances it at the fixed tick;
+// evaluate_gameplay_bones reads the gameplay bones from it; evaluate_visual_pose draws the full
+// skeleton between two ticks and never writes it.
+
+use std::math as libm
+
+namespace anim {
+    const MAX_PARAMS: usize = 4
+    const MAX_POINTS: usize = 4
+    const MAX_STATES: usize = 16
+    const MAX_TRANSITIONS: usize = 32
+
+    enum Compare: u8 { above, below }
+
+    // ---- the description (what a record holds)
+
+    struct PointDesc { at: f32, clip: []u8 }
+
+    // `clip` names a clip, or `param` and `points` a 1D blend space (points ascending in `at`).
+    struct StateDesc { name: []u8, clip: []u8, param: []u8, points: []PointDesc }
+
+    // From state `from` ("" is any state but `to`) to `to` when `param` is above or below
+    // `value`; the switch blends over `blend` seconds.
+    struct TransitionDesc { from: []u8, to: []u8, param: []u8, compare: Compare, value: f32, blend: f32 }
+
+    // `params` name the inputs the game sets (PoseState.params, in this order); `speed` names the
+    // one that is the actor's ground speed: a clip with a `speed` plays at that speed over its
+    // own, so planted feet don't slide ("" plays every clip at its own rate).
+    struct GraphDesc { params: [][]u8, speed: []u8, start: []u8, states: []StateDesc, transitions: []TransitionDesc }
+
+    error bad_graph{ why: []u8, name: []u8 }
+
+    // ---- the bound graph: fixed-size, indices only
+
+    struct Point { at: f32, clip: u16 }
+    struct GraphState { points: [4]Point, count: u8, param: u8, looping: bool }
+    struct Transition { from: i16, to: u16, param: u8, compare: Compare, value: f32, blend: f32 }
+
+    struct Graph {
+        states: [16]GraphState,
+        state_count: u16,
+        transitions: [32]Transition,
+        transition_count: u16,
+        params: u8,
+        // The ground-speed parameter, -1 for none.
+        speed: i16,
+        start: u16,
+        // Rate matching on (the proofs turn it off for their control).
+        match_speed: bool,
+    }
+
+    // Everything the poses need, built once per rig and shared by every actor on it.
+    struct Rig { skeleton: Skeleton, clips: []Clip, graph: Graph, body: Body }
+
+    fn find_name { names: [][]u8, name: []u8 } -> ?usize {
+        for n at i in names {
+            if n == name { return i }
+        }
+        return null
+    }
+
+    fn find_clip { clips: []Clip, name: []u8 } -> !u16 {
+        for c at i in clips {
+            let n: []u8 = c.name
+            if n == name { return @as(u16, i) }
+        }
+        return bad_graph{ why = "no clip of this name", name }
+    }
+
+    fn find_state { desc: GraphDesc, name: []u8 } -> !u16 {
+        for s at i in desc.states {
+            if s.name == name { return @as(u16, i) }
+        }
+        return bad_graph{ why = "no state of this name", name }
+    }
+
+    fn find_param { desc: GraphDesc, name: []u8 } -> !u8 {
+        let i = find_name{ names = desc.params, name } ifnull { return bad_graph{ why = "no parameter of this name", name } }
+        return @as(u8, i)
+    }
+
+    fn bind_graph { desc: GraphDesc, clips: []Clip } -> !Graph {
+        if desc.params.len > MAX_PARAMS { return bad_graph{ why = "more than MAX_PARAMS (4) parameters", name = "" } }
+        if desc.states.len == 0 or desc.states.len > MAX_STATES { return bad_graph{ why = "no states, or more than MAX_STATES (16)", name = "" } }
+        if desc.transitions.len > MAX_TRANSITIONS { return bad_graph{ why = "more than MAX_TRANSITIONS (32)", name = "" } }
+        let mut g: Graph
+        g.params = @as(u8, desc.params.len)
+        g.speed = -1
+        if desc.speed.len > 0 { g.speed = @as(i16, try find_param{ desc, name = desc.speed }) }
+        g.start = try find_state{ desc, name = desc.start }
+        g.match_speed = true
+        g.state_count = @as(u16, desc.states.len)
+        for s at i in desc.states {
+            for t in desc.states[..i] {
+                if t.name == s.name { return bad_graph{ why = "two states of this name", name = s.name } }
+            }
+            let st = &g.states[i]
+            if s.points.len == 0 {
+                st.points[0] = Point{ at = 0.0, clip = try find_clip{ clips, name = s.clip } }
+                st.count = 1
+            } else {
+                if s.clip.len > 0 { return bad_graph{ why = "a state with both a clip and blend points", name = s.name } }
+                if s.points.len > MAX_POINTS { return bad_graph{ why = "more than MAX_POINTS (4) blend points", name = s.name } }
+                st.param = try find_param{ desc, name = s.param }
+                for p at k in s.points {
+                    if k > 0 and p.at <= s.points[k - 1].at { return bad_graph{ why = "blend points not ascending", name = s.name } }
+                    st.points[k] = Point{ at = p.at, clip = try find_clip{ clips, name = p.clip } }
+                }
+                st.count = @as(u8, s.points.len)
+            }
+            st.looping = clips[st.points[0].clip].info.looping
+        }
+        g.transition_count = @as(u16, desc.transitions.len)
+        for t at i in desc.transitions {
+            let from: i16 = if t.from.len == 0 { -1 } else { @as(i16, try find_state{ desc, name = t.from }) }
+            if t.blend < 0.0 { return bad_graph{ why = "a negative blend time", name = t.to }}
+            g.transitions[i] = Transition{ from, to = try find_state{ desc, name = t.to }, param = try find_param{ desc, name = t.param }, compare = t.compare, value = t.value, blend = t.blend }
+        }
+        return g
+    }
+
+    fn make_rig { skeleton: Skeleton, clips: []Clip, desc: GraphDesc } -> !Rig {
+        for c in clips {
+            if @as(usize, c.bones) != skeleton.names.len { return bad_graph{ why = "a clip made for another skeleton", name = c.name } }
+        }
+        return Rig{ skeleton, clips, graph = try bind_graph{ desc, clips }, body = try find_body{ skeleton } }
+    }
+
+    // ---- the gameplay pose's state
+
+    // An inertialization offset: what the pose at the switch had over the new state's pose
+    // (translation, and rotation as a rotation vector), decaying to 0 over the blend time.
+    struct Offset { t: math::Vec3, r: math::Vec3 }
+
+    struct PoseState {
+        state: u16,
+        // Normalized time in the state's motion: [0, 1), wrapping for a looping state.
+        phase: f32,
+        // Set by the game before each step (GraphDesc.params' order).
+        params: [4]f32,
+        // The running transition's blend time (0: none) and the time since its switch.
+        blend: f32,
+        elapsed: f32,
+        // Transitions taken so far: the visual pose tells "same motion" from "switched" by it.
+        switches: u32,
+        offsets: [32]Offset,
+    }
+
+    fn start_pose { rig: Rig } -> PoseState {
+        let mut s: PoseState
+        s.state = rig.graph.start
+        return s
+    }
+
+    // Each blend point's weight at the state's parameter.
+    fn weigh_points { st: GraphState, params: [4]f32 } -> [4]f32 {
+        let mut w: [4]f32 = [0.0, 0.0, 0.0, 0.0]
+        let n = @as(usize, st.count)
+        if n == 1 {
+            w[0] = 1.0
+            return w
+        }
+        let v = params[st.param]
+        if v <= st.points[0].at {
+            w[0] = 1.0
+            return w
+        }
+        for k in 0..n - 1 {
+            let lo = st.points[k].at
+            let hi = st.points[k + 1].at
+            if v < hi {
+                let t = (v - lo) / (hi - lo)
+                w[k] = 1.0 - t
+                w[k + 1] = t
+                return w
+            }
+        }
+        w[n - 1] = 1.0
+        return w
+    }
+
+    // Cycles a second: each clip's weight times its rate over its length. A clip with a speed
+    // plays at the ground speed over it (rate matching), the others at 1.
+    fn measure_phase_rate { rig: Rig, state: PoseState } -> f32 {
+        let st = rig.graph.states[state.state]
+        let w = weigh_points{ st, params = state.params }
+        let mut rate: f32 = 0.0
+        for k in 0..@as(usize, st.count) {
+            if w[k] == 0.0 { continue }
+            let c = rig.clips[st.points[k].clip]
+            if c.duration <= 0.0 { continue }
+            let mut r: f32 = 1.0
+            if rig.graph.match_speed and rig.graph.speed >= 0 and c.info.speed > 0.0 { r = state.params[rig.graph.speed] / c.info.speed }
+            rate = rate + w[k] * r / c.duration
+        }
+        return rate
+    }
+
+    // 1 at the switch to 0 at the blend's end, flat at both ends (a quintic).
+    fn decay { x: f32 } -> f32 {
+        let t = @clamp(x, 0.0, 1.0)
+        return 1.0 - t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+    }
+
+    // The state's local pose for `bones`: its blend points sampled at its phase, blended by
+    // weight, then the running transition's offsets.
+    fn evaluate_locals { rig: Rig, state: PoseState, bones: []u16, out: []mut Xform } {
+        let st = rig.graph.states[state.state]
+        let w = weigh_points{ st, params = state.params }
+        let mut sum: f32 = 0.0
+        let mut tmp: [32]Xform
+        for k in 0..@as(usize, st.count) {
+            if w[k] == 0.0 { continue }
+            let c = rig.clips[st.points[k].clip]
+            if sum == 0.0 {
+                sample_clip{ clip = c, time = state.phase * c.duration, bones, out }
+            } else {
+                sample_clip{ clip = c, time = state.phase * c.duration, bones, out = tmp[..] }
+                blend_poses{ a = out, b = tmp[..], weight = w[k] / (sum + w[k]), bones, out }
+            }
+            sum = sum + w[k]
+        }
+        if state.blend > 0.0 {
+            let k = decay{ x = state.elapsed / state.blend }
+            for b in bones {
+                let o = state.offsets[b]
+                out[b].t = math::vec3::add_scaled{ a = out[b].t, b = o.t, s = k }
+                out[b].r = math::quat::normalize{ q = math::quat::mul{ a = exp_quat{ v = math::vec3::scale{ v = o.r, s = k } }, b = out[b].r } }
+            }
+        }
+    }
+
+    // Events a step fired: index into rig.clips and into that clip's events.
+    struct Fired { count: u32, clips: [4]u16, events: [4]u16 }
+
+    fn collect_events { rig: Rig, state: PoseState, from: f32, to: f32, wrapped: bool, mut fired: Fired } {
+        let st = rig.graph.states[state.state]
+        let w = weigh_points{ st, params = state.params }
+        // The heaviest point's clip speaks for the state.
+        let mut best: usize = 0
+        for k in 0..@as(usize, st.count) {
+            if w[k] > w[best] { best = k }
+        }
+        let c = rig.clips[st.points[best].clip]
+        if c.duration <= 0.0 { return }
+        for e at i in c.events {
+            let p = e.time / c.duration
+            let hit = if wrapped { p >= from or p < to } else { p >= from and p < to }
+            if hit and fired.count < 4 {
+                fired.clips[fired.count] = st.points[best].clip
+                fired.events[fired.count] = @as(u16, i)
+                fired.count = fired.count + 1
+            }
+        }
+    }
+
+    // One fixed tick: takes the first transition whose condition holds (inertializing it), then
+    // advances the phase by `dt` at the state's rate. Deterministic: reads only `state` and the
+    // rig. Samples the clips only on a switch (both poses, every bone, for the offsets).
+    fn step_gameplay_pose { rig: Rig, mut state: PoseState, dt: f32 } -> Fired {
+        let g = rig.graph
+        for i in 0..@as(usize, g.transition_count) {
+            let tr = g.transitions[i]
+            if tr.to == state.state { continue }
+            if tr.from >= 0 and @as(u16, tr.from) != state.state { continue }
+            let v = state.params[tr.param]
+            let holds = match tr.compare { above => v > tr.value, below => v < tr.value }
+            if not holds { continue }
+            switch_state{ rig, &state, to = tr.to, blend = tr.blend }
+            break
+        }
+        let mut fired: Fired
+        let from = state.phase
+        let rate = measure_phase_rate{ rig, state }
+        let mut to = from + rate * dt
+        let mut wrapped = false
+        if g.states[state.state].looping {
+            if to >= 1.0 {
+                to = to - libm::floorf{ x = to }
+                wrapped = true
+            }
+        } else {
+            to = @min(to, 1.0)
+        }
+        collect_events{ rig, state, from, to, wrapped, &fired }
+        state.phase = to
+        if state.blend > 0.0 {
+            state.elapsed = state.elapsed + dt
+            if state.elapsed >= state.blend {
+                state.blend = 0.0
+                state.elapsed = 0.0
+                for &o in state.offsets { o = Offset{ t = math::vec3::zero{}, r = math::vec3::zero{} } }
+            }
+        }
+        return fired
+    }
+
+    fn switch_state { rig: Rig, mut state: PoseState, to: u16, blend: f32 } {
+        let bones = rig.skeleton.all
+        let mut before: [32]Xform
+        evaluate_locals{ rig, state, bones, out = before[..] }
+        state.state = to
+        state.phase = 0.0
+        state.blend = 0.0
+        state.elapsed = 0.0
+        state.switches = state.switches +% 1
+        for &o in state.offsets { o = Offset{ t = math::vec3::zero{}, r = math::vec3::zero{} } }
+        if blend <= 0.0 { return }
+        let mut after: [32]Xform
+        evaluate_locals{ rig, state, bones, out = after[..] }
+        for b in bones {
+            state.offsets[b] = Offset{
+                t = math::vec3::sub{ a = before[b].t, b = after[b].t },
+                r = log_quat{ q = math::quat::mul{ a = before[b].r, b = math::quat::conjugate{ q = after[b].r } } },
+            }
+        }
+        state.blend = blend
+    }
+
+    // The gameplay bones' model matrices (Skeleton.gameplay's order) at a tick: only those bones
+    // and their ancestors are sampled.
+    fn evaluate_gameplay_bones { rig: Rig, state: PoseState, out: []mut math::Mat4 } {
+        let mut locals: [32]Xform
+        let mut model: [32]math::Mat4
+        let bones = rig.skeleton.gameplay_closure
+        evaluate_locals{ rig, state, bones, out = locals[..] }
+        compute_model{ skeleton = rig.skeleton, locals = locals[..], bones, out = model[..] }
+        for b at i in rig.skeleton.gameplay { out[i] = model[b] }
+    }
+
+    // The state between two ticks: one motion (same state, no switch between) lerped by `alpha`,
+    // or null when a switch lies between them.
+    fn interpolate_state { a: PoseState, b: PoseState, alpha: f32 } -> ?PoseState {
+        if a.switches != b.switches or a.state != b.state { return null }
+        let mut s = b
+        let mut d = b.phase - a.phase
+        if d < -0.5 { d = d + 1.0 }
+        let p = a.phase + d * alpha
+        s.phase = p - libm::floorf{ x = p }
+        for &x at i in s.params { x = math::lerp{ a = a.params[i], b = b.params[i], t = alpha } }
+        if a.blend > 0.0 and b.blend == 0.0 {
+            // The transition ended in between: its offsets run out at the end.
+            s.blend = a.blend
+            s.offsets = a.offsets
+            s.elapsed = math::lerp{ a = a.elapsed, b = a.blend, t = alpha }
+        } else {
+            s.elapsed = math::lerp{ a = a.elapsed, b = b.elapsed, t = alpha }
+        }
+        return s
+    }
+
+    // The visual pose: every bone, between tick states `a` and `b` at `alpha`, with feet planted
+    // on `ground` (world height at x, y) and the head toward `look` (world), when `ik`. `root`
+    // is the actor's model to world (upright). Model matrices into `out`. A pure function: it
+    // writes neither state.
+    fn evaluate_visual_pose { rig: Rig, a: PoseState, b: PoseState, alpha: f32, root: math::Mat4, ground: &fn{ x: f32, y: f32 } -> f32, look: ?math::Vec3, ik: bool, out: []mut math::Mat4 } -> Placement {
+        let sk = rig.skeleton
+        let mut locals: [32]Xform
+        let s = interpolate_state{ a, b, alpha }
+        if s is some{ value } {
+            evaluate_locals{ rig, state = value, bones = sk.all, out = locals[..] }
+        } else {
+            let mut other: [32]Xform
+            evaluate_locals{ rig, state = a, bones = sk.all, out = locals[..] }
+            evaluate_locals{ rig, state = b, bones = sk.all, out = other[..] }
+            blend_poses{ a = locals[..], b = other[..], weight = alpha, bones = sk.all, out = locals[..] }
+        }
+        let mut placed = Placement{ pelvis_drop = 0.0, targets = [math::vec3::zero{}, math::vec3::zero{}] }
+        if ik {
+            placed = place_feet{ skeleton = sk, body = rig.body, locals = locals[..], root, ground }
+            if look is some{ value } {
+                let target = math::mat4::transform_point{ m = math::mat4::inverse_affine{ m = root }, p = value }
+                _ = look_at{ skeleton = sk, body = rig.body, locals = locals[..], target }
+            }
+        }
+        compute_model{ skeleton = sk, locals = locals[..], bones = sk.all, out }
+        return placed
+    }
+}

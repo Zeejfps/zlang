@@ -1,0 +1,137 @@
+// anim: the pose jobs (ozz-animation's split): blend, additive layers, local to model,
+// skinning matrices. Each takes a bone list (Skeleton.all, gameplay_closure, ...) and writes
+// only those bones of arrays indexed by bone.
+
+use std::math as libm
+
+namespace anim {
+    fn identity_xform {} -> Xform {
+        return Xform{ t = math::vec3::zero{}, r = math::quat::identity{}, s = math::vec3::splat{ s = 1.0 } }
+    }
+
+    fn compose_xform { x: Xform } -> math::Mat4 { return math::mat4::compose{ t = x.t, r = x.r, s = x.s } }
+
+    // a toward b by `weight` (0 is a, 1 is b).
+    fn blend_xform { a: Xform, b: Xform, weight: f32 } -> Xform {
+        return Xform{
+            t = math::vec3::lerp{ a = a.t, b = b.t, t = weight },
+            r = math::quat::nlerp{ a = a.r, b = b.r, t = weight },
+            s = math::vec3::lerp{ a = a.s, b = b.s, t = weight },
+        }
+    }
+
+    fn blend_poses { a: []Xform, b: []Xform, weight: f32, bones: []u16, out: []mut Xform } {
+        for i in bones { out[i] = blend_xform{ a = a[i], b = b[i], weight } }
+    }
+
+    // Masked: each bone blends by `weight` times its mask entry (0 keeps a: an upper-body layer
+    // has 1 on the spine and arms, 0 on the legs).
+    fn blend_poses_masked { a: []Xform, b: []Xform, weight: f32, mask: []f32, bones: []u16, out: []mut Xform } {
+        for i in bones { out[i] = blend_xform{ a = a[i], b = b[i], weight = weight * mask[i] } }
+    }
+
+    // An additive layer's delta: what takes `reference` to `pose` (translation difference,
+    // rotation reference⁻¹·pose, scale ratio).
+    fn make_additive { pose: []Xform, reference: []Xform, bones: []u16, out: []mut Xform } {
+        for i in bones {
+            let p = pose[i]
+            let r = reference[i]
+            out[i] = Xform{
+                t = math::vec3::sub{ a = p.t, b = r.t },
+                r = math::quat::normalize{ q = math::quat::mul{ a = math::quat::conjugate{ q = r.r }, b = p.r } },
+                s = math::Vec3{ x = p.s.x / r.s.x, y = p.s.y / r.s.y, z = p.s.z / r.s.z },
+            }
+        }
+    }
+
+    // `base` with `delta` (from make_additive) applied at `weight`.
+    fn add_additive { base: []Xform, delta: []Xform, weight: f32, bones: []u16, out: []mut Xform } {
+        for i in bones {
+            let b = base[i]
+            let d = delta[i]
+            let q = math::quat::nlerp{ a = math::quat::identity{}, b = d.r, t = weight }
+            out[i] = Xform{
+                t = math::vec3::add_scaled{ a = b.t, b = d.t, s = weight },
+                r = math::quat::normalize{ q = math::quat::mul{ a = b.r, b = q } },
+                s = math::vec3::mul{ a = b.s, b = math::vec3::lerp{ a = math::vec3::splat{ s = 1.0 }, b = d.s, t = weight } },
+            }
+        }
+    }
+
+    // Local to model space. `bones` ascending and holding every listed bone's parent.
+    fn compute_model { skeleton: Skeleton, locals: []Xform, bones: []u16, out: []mut math::Mat4 } {
+        for i in bones {
+            let m = compose_xform{ x = locals[i] }
+            let p = skeleton.parents[i]
+            out[i] = if p < 0 { m } else { math::mat4::mul{ a = out[p], b = m } }
+        }
+    }
+
+    // The matrix palette a skinning pass reads: for each of the mesh's joints, its bone's model
+    // matrix times the mesh's inverse bind matrix.
+    fn compute_skinning { model: []math::Mat4, binding: Binding, out: []mut math::Mat4 } {
+        for b at j in binding.bones { out[j] = math::mat4::mul{ a = model[b], b = binding.inverse_bind[j] } }
+    }
+
+    // One vertex skinned on the CPU (the proofs and pictures; the game skins in a compute pass).
+    fn skin_point { palette: []math::Mat4, joints: [4]u16, weights: math::Vec4, p: math::Vec3 } -> math::Vec3 {
+        let w: [4]f32 = [weights.x, weights.y, weights.z, weights.w]
+        let mut out = math::vec3::zero{}
+        for k in 0..4 {
+            if w[k] != 0.0 { out = math::vec3::add_scaled{ a = out, b = math::mat4::transform_point{ m = palette[joints[k]], p }, s = w[k] } }
+        }
+        return out
+    }
+
+    // ---- rotation helpers
+
+    // The rotation vector (axis times angle) of a unit quaternion, the short way round.
+    fn log_quat { q: math::Quat } -> math::Vec3 {
+        let mut a = q
+        if a.w < 0.0 { a = math::Quat{ w = -a.w, x = -a.x, y = -a.y, z = -a.z } }
+        let s = libm::sqrtf{ x = a.x * a.x + a.y * a.y + a.z * a.z }
+        if s < 0.0000001 { return math::Vec3{ x = 2.0 * a.x, y = 2.0 * a.y, z = 2.0 * a.z } }
+        let angle = 2.0 * libm::atan2f{ y = s, x = a.w }
+        return math::vec3::scale{ v = math::Vec3{ x = a.x, y = a.y, z = a.z }, s = angle / s }
+    }
+
+    fn exp_quat { v: math::Vec3 } -> math::Quat {
+        let angle = math::vec3::length{ v }
+        if angle < 0.0000001 { return math::quat::normalize{ q = math::Quat{ w = 1.0, x = v.x * 0.5, y = v.y * 0.5, z = v.z * 0.5 } } }
+        return math::quat::from_axis_angle{ axis = v, angle }
+    }
+
+    // The shortest rotation taking direction `from` to direction `to` (both non-zero).
+    fn rotate_between { from: math::Vec3, to: math::Vec3 } -> math::Quat {
+        let a = math::vec3::normalize{ v = from }
+        let b = math::vec3::normalize{ v = to }
+        let d = math::vec3::dot{ a, b }
+        if d > 0.9999999 { return math::quat::identity{} }
+        if d < -0.9999999 {
+            let mut axis = math::vec3::cross{ a, b = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } }
+            if math::vec3::length_sq{ v = axis } < 0.000001 { axis = math::vec3::cross{ a, b = math::Vec3{ x = 0.0, y = 1.0, z = 0.0 } } }
+            return math::quat::from_axis_angle{ axis, angle = math::PI }
+        }
+        let c = math::vec3::cross{ a, b }
+        return math::quat::normalize{ q = math::Quat{ w = 1.0 + d, x = c.x, y = c.y, z = c.z } }
+    }
+
+    // A bone's rotation in model space (scales are 1 in RIG.md's skeletons, so rotations compose
+    // alone).
+    fn model_rotation { skeleton: Skeleton, locals: []Xform, bone: u16 } -> math::Quat {
+        let mut q = locals[bone].r
+        let mut p = skeleton.parents[bone]
+        while p >= 0 {
+            q = math::quat::mul{ a = locals[p].r, b = q }
+            p = skeleton.parents[p]
+        }
+        return q
+    }
+
+    // Sets a bone's local rotation so its model rotation is `q`.
+    fn set_model_rotation { skeleton: Skeleton, locals: []mut Xform, bone: u16, q: math::Quat } {
+        let p = skeleton.parents[bone]
+        let parent = if p < 0 { math::quat::identity{} } else { model_rotation{ skeleton, locals, bone = @as(u16, p) } }
+        locals[bone].r = math::quat::normalize{ q = math::quat::mul{ a = math::quat::conjugate{ q = parent }, b = q } }
+    }
+}

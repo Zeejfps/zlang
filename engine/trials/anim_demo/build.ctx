@@ -1,0 +1,16 @@
+use std::{Build, build}
+
+// The animation trial: `kotor/tools/ctxc run engine/trials/anim_demo -- COMMAND ...` loads the
+// rig files of engine/slice/content/rigs through engine/gltf, builds engine/anim's skeleton,
+// clips and graph from them, and proves the runtime (README.md beside engine/anim, Proofs);
+// `kotor/tools/ctxc test engine/trials/anim_demo` runs the #test fns of engine/anim and here.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "anim_demo", root = "." }
+    build::add_sources{ &b, exe, dir = "../../anim" }
+    build::add_sources{ &b, exe, dir = "../../gltf" }
+    build::add_sources{ &b, exe, dir = "../../base" }
+    build::add_sources{ &b, exe, dir = "../../data" }
+    build::add_sources{ &b, exe, dir = "../../world" }
+    build::add_sources{ &b, exe, dir = "../../../png" }
+    build::optimize{ &b, exe, level = 2 }
+}

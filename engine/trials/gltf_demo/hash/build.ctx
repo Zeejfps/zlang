@@ -1,0 +1,12 @@
+use std::{Build, build}
+
+// Hashes every model the loader reads, field by field, with only the Model fields the loader had
+// before skins: anim.sh builds it against today's engine/gltf and against the loader before
+// skins and animations (git show), and compares the lines (every existing model loads
+// identically).
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "gltf_hash", root = "." }
+    build::add_sources{ &b, exe, dir = "../../../gltf" }
+    build::add_sources{ &b, exe, dir = "../../../base" }
+    build::add_sources{ &b, exe, dir = "../../../../png" }
+}

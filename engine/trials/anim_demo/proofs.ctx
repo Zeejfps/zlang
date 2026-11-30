@@ -1,0 +1,304 @@
+// The runtime's proofs: sampling, skinning, inertialization, foot IK, foot slide, timing and
+// memory. Each prints its PASS or FAIL line with the numbers, its control's included.
+
+use std::{Clock, Io, clock, math as libm}
+
+namespace demo {
+    // ---- grounds (world height at x, y)
+
+    fn flat_ground { x: f32, y: f32 } -> f32 { return 0.0 }
+    // Falls 0.3 m a metre to the right (-Y): a side slope, 17 degrees.
+    fn side_slope { x: f32, y: f32 } -> f32 { return 0.3 * y }
+    // A 12 cm step under the left foot (+Y).
+    fn step_ground { x: f32, y: f32 } -> f32 { return if y > 0.0 { 0.12 } else { 0.0 } }
+
+    fn upright { x: f32, y: f32, z: f32 } -> math::Mat4 { return math::mat4::translation{ t = math::Vec3{ x, y, z } } }
+
+    fn gameplay_slot { skeleton: anim::Skeleton, name: []u8 } -> usize {
+        let b = anim::find_bone{ skeleton, name } ifnull 0
+        for g at i in skeleton.gameplay {
+            if g == b { return i }
+        }
+        return 0
+    }
+
+    // ---- sampling: a clip at its key times equals the file's keys
+
+    fn check_sampling { mut io: Io, mut r: Report, l: Loaded } {
+        let sk = l.skeleton
+        let mut worst: f32 = 0.0
+        let mut keys: usize = 0
+        let mut pose: [32]anim::Xform
+        for a in l.clips_model.animations {
+            let mut clip = l.clips[0]
+            for c in l.clips {
+                let n: []u8 = c.name
+                let m: []u8 = a.name
+                if n == m { clip = c }
+            }
+            for ch in a.channels {
+                let bone = anim::find_bone{ skeleton = sk, name = l.clips_model.parts[ch.part].name } ifnull 0
+                for t at k in ch.times {
+                    anim::sample_clip{ clip, time = t, bones = sk.all, out = pose[..] }
+                    let v = ch.values[k]
+                    let x = pose[bone]
+                    let e = match ch.path {
+                        translation => math::vec3::distance{ a = x.t, b = math::Vec3{ x = v.x, y = v.y, z = v.z } },
+                        rotation => 1.0 - math::abs{ x = math::quat::dot{ a = x.r, b = math::Quat{ w = v.w, x = v.x, y = v.y, z = v.z } } },
+                        scale => math::vec3::distance{ a = x.s, b = math::Vec3{ x = v.x, y = v.y, z = v.z } },
+                    }
+                    worst = @max(worst, e)
+                    keys = keys + 1
+                }
+            }
+        }
+        _ = @fmt(&io, "{} sample_at_keys ({} keys of 2 clips, worst error {:.8}; bound 0.00001)\n", verdict{ &r, ok = worst < 0.00001 and keys > 0 }, keys, worst)
+    }
+
+    // ---- skinning
+
+    fn skin_error { model: gltf::Model, palette: []math::Mat4 } -> f32 {
+        let mut worst: f32 = 0.0
+        for p in model.parts {
+            let mesh = p.mesh ifnull { continue }
+            for q in model.meshes[mesh].primitives {
+                for v at i in q.positions {
+                    let s = anim::skin_point{ palette, joints = q.joints[i], weights = q.weights[i], p = v }
+                    worst = @max(worst, math::vec3::distance{ a = s, b = v })
+                }
+            }
+        }
+        return worst
+    }
+
+    fn rodrigues { v: math::Vec3, k: math::Vec3, angle: f32 } -> math::Vec3 {
+        let c = libm::cosf{ x = angle }
+        let s = libm::sinf{ x = angle }
+        let kv = math::vec3::cross{ a = k, b = v }
+        let kd = math::vec3::dot{ a = k, b = v }
+        return math::Vec3{
+            x = v.x * c + kv.x * s + k.x * kd * (1.0 - c),
+            y = v.y * c + kv.y * s + k.y * kd * (1.0 - c),
+            z = v.z * c + kv.z * s + k.z * kd * (1.0 - c),
+        }
+    }
+
+    fn check_skinning { mut io: Io, mut r: Report, l: Loaded } {
+        let sk = l.skeleton
+        let mut model: [32]math::Mat4
+        let mut palette: [32]math::Mat4
+        rest_model{ skeleton = sk, out = model[..] }
+        anim::compute_skinning{ model = model[..], binding = l.binding, out = palette[..] }
+        let rest = skin_error{ model = l.reference, palette = palette[..] }
+        // Control: the inverse binds dropped (the palette is the model matrices alone).
+        let mut bare: [32]math::Mat4
+        for b at j in l.binding.bones { bare[j] = model[b] }
+        let control = skin_error{ model = l.reference, palette = bare[..l.binding.bones.len] }
+        _ = @fmt(&io, "{} skin_rest_equals_mesh (max vertex error {:.7} m, bound 0.0001; control without inverse binds {:.3} m: {})\n",
+            verdict{ &r, ok = rest < 0.0001 and control >= 0.0001 }, rest, control, if control >= 0.0001 { "fails the bound" } else { "PASSES: the check measures nothing" })
+
+        // A known pose: lower_arm_l turned 90 degrees about its own X. RIG.md by hand: the elbow
+        // at (0, 0.378, 1.252), the bone toward the hand at (0, 0.562, 1.068) is its +Y, its +Z
+        // points front (+X), so its X is Y x Z. A vertex turns about that axis through the elbow
+        // by the weight it has on lower_arm_l and the bones below it (hand_l, socket_hand_l), and
+        // stays by the rest: three vertices with at least half their weight on lower_arm_l.
+        // through the elbow.
+        let angle = math::PI * 0.5
+        let mut locals: [32]anim::Xform
+        for x at i in sk.rest { locals[i] = x }
+        let arm = anim::find_bone{ skeleton = sk, name = "lower_arm_l" } ifnull 0
+        locals[arm].r = math::quat::mul{ a = sk.rest[arm].r, b = math::quat::from_axis_angle{ axis = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 }, angle } }
+        anim::compute_model{ skeleton = sk, locals = locals[..], bones = sk.all, out = model[..] }
+        anim::compute_skinning{ model = model[..], binding = l.binding, out = palette[..] }
+        let elbow = math::Vec3{ x = 0.0, y = 0.378, z = 1.252 }
+        let dir = math::vec3::normalize{ v = math::Vec3{ x = 0.0, y = 0.184, z = -0.184 } }
+        let axis = math::vec3::normalize{ v = math::vec3::cross{ a = dir, b = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } } }
+        let mut found: usize = 0
+        let mut worst: f32 = 0.0
+        let mut moved: [32]bool
+        for b at j in l.binding.bones {
+            let name: []u8 = sk.names[b]
+            moved[j] = name == "lower_arm_l" or name == "hand_l" or name == "socket_hand_l"
+        }
+        for p in l.reference.parts {
+            let mesh = p.mesh ifnull { continue }
+            for q in l.reference.meshes[mesh].primitives {
+                for v at i in q.positions {
+                    if found >= 3 { break }
+                    let jw = q.joints[i]
+                    let w = q.weights[i]
+                    let ws: [4]f32 = [w.x, w.y, w.z, w.w]
+                    let mut on: f32 = 0.0
+                    for k in 0..4 { if l.binding.bones[jw[k]] == arm { on = on + ws[k] } }
+                    if on < 0.5 { continue }
+                    let turned = math::vec3::add{ a = elbow, b = rodrigues{ v = math::vec3::sub{ a = v, b = elbow }, k = axis, angle } }
+                    let mut hand = math::vec3::zero{}
+                    for k in 0..4 { hand = math::vec3::add_scaled{ a = hand, b = if moved[jw[k]] { turned } else { v }, s = ws[k] } }
+                    let skinned = anim::skin_point{ palette = palette[..], joints = jw, weights = w, p = v }
+                    worst = @max(worst, math::vec3::distance{ a = hand, b = skinned })
+                    found = found + 1
+                }
+            }
+        }
+        _ = @fmt(&io, "{} skin_known_pose ({} vertices at least half on lower_arm_l, turned 90 degrees: skinned off hand-computed by {:.6} m, bound 0.001)\n",
+            verdict{ &r, ok = found == 3 and worst < 0.001 }, found, worst)
+    }
+
+    // ---- inertialization
+
+    // The largest jump of any bone between consecutive ticks over a transition from idle to a
+    // 1.4 m/s walk at tick 60 (ticks 55 to 90), and over steady walking (ticks 150 to 210).
+    struct Jumps { transition: f32, steady: f32 }
+
+    fn measure_jumps { rig: anim::Rig } -> Jumps {
+        let sk = rig.skeleton
+        let mut s = anim::start_pose{ rig }
+        let mut prev: [32]math::Mat4
+        let mut now: [32]math::Mat4
+        let mut j = Jumps{ transition = 0.0, steady = 0.0 }
+        for tick in 0..210 {
+            s.params[0] = if tick < 60 { 0.0 } else { 1.4 }
+            _ = anim::step_gameplay_pose{ rig, state = &s, dt = 1.0 / 60.0 }
+            _ = anim::evaluate_visual_pose{ rig, a = s, b = s, alpha = 0.0, root = math::mat4::identity{}, ground = flat_ground, look = null, ik = false, out = now[..] }
+            let mut most: f32 = 0.0
+            for b in sk.all { most = @max(most, math::vec3::distance{ a = math::mat4::get_translation{ m = now[b] }, b = math::mat4::get_translation{ m = prev[b] } }) }
+            if tick >= 55 and tick < 90 { j.transition = @max(j.transition, most) }
+            if tick >= 150 { j.steady = @max(j.steady, most) }
+            prev = now
+        }
+        return j
+    }
+
+    fn check_inertialization { mut io: Io, mut r: Report, l: Loaded } {
+        let smooth = measure_jumps{ rig = l.rig }
+        let mut plain = l.rig
+        for &t in plain.graph.transitions { t.blend = 0.0 }
+        let control = measure_jumps{ rig = plain }
+        // Bound: a transition moves no bone further in a tick than steady walking does, plus 5 mm.
+        let bound = smooth.steady + 0.005
+        _ = @fmt(&io, "{} inertialization (largest bone jump a tick over idle -> walk {:.4} m; steady walk {:.4} m; bound {:.4} m; control plain switch {:.4} m: {})\n",
+            verdict{ &r, ok = smooth.transition <= bound and control.transition > bound }, smooth.transition, smooth.steady, bound, control.transition,
+            if control.transition > bound { "exceeds the bound" } else { "PASSES: the check measures nothing" })
+    }
+
+    // ---- foot IK
+
+    struct Feet { error: f32, knees_forward: bool, drop: f32 }
+
+    fn measure_feet { rig: anim::Rig, root: math::Mat4, ground: &fn{ x: f32, y: f32 } -> f32, ik: bool } -> Feet {
+        let sk = rig.skeleton
+        let s = anim::start_pose{ rig }
+        let mut model: [32]math::Mat4
+        let placed = anim::evaluate_visual_pose{ rig, a = s, b = s, alpha = 0.0, root, ground, look = null, ik, out = model[..] }
+        let mut f = Feet{ error = 0.0, knees_forward = true, drop = placed.pelvis_drop }
+        let forward = math::mat4::transform_dir{ m = root, v = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } }
+        for leg in rig.body.legs {
+            let ankle = math::mat4::transform_point{ m = root, p = math::mat4::get_translation{ m = model[leg.foot] } }
+            let knee = math::mat4::transform_point{ m = root, p = math::mat4::get_translation{ m = model[leg.calf] } }
+            let hip = math::mat4::transform_point{ m = root, p = math::mat4::get_translation{ m = model[leg.thigh] } }
+            f.error = @max(f.error, math::abs{ x = ankle.z - rig.body.ankle_height - ground{ x = ankle.x, y = ankle.y } })
+            let mid = math::vec3::lerp{ a = hip, b = ankle, t = 0.5 }
+            if math::vec3::dot{ a = math::vec3::sub{ a = knee, b = mid }, b = forward } <= 0.0 { f.knees_forward = false }
+        }
+        return f
+    }
+
+    fn check_feet { mut io: Io, mut r: Report, l: Loaded } {
+        let cases: [3][]u8 = ["side_slope", "step_up_left", "step_down_right"]
+        for name at i in cases {
+            let root = if i == 2 { upright{ x = 0.0, y = 0.0, z = 0.12 } } else { upright{ x = 0.0, y = 0.0, z = 0.0 } }
+            let ground: &fn{ x: f32, y: f32 } -> f32 = if i == 0 { side_slope } else { step_ground }
+            let with = measure_feet{ rig = l.rig, root, ground, ik = true }
+            let without = measure_feet{ rig = l.rig, root, ground, ik = false }
+            _ = @fmt(&io, "{} foot_ik {} (ankle off the ground {:.4} m, bound 0.01; knees forward {}; pelvis drop {:.3} m; control without IK {:.4} m: {})\n",
+                verdict{ &r, ok = with.error < 0.01 and with.knees_forward and without.error >= 0.01 }, name, with.error, with.knees_forward, with.drop, without.error,
+                if without.error >= 0.01 { "fails the bound" } else { "PASSES: the check measures nothing" })
+        }
+    }
+
+    // ---- foot slide
+
+    // The planted foot's ground speed (m/s), largest over 2 s of walking at `speed` after the
+    // transition settles: the actor moves +X at `speed`; a foot is planted while its ankle is
+    // within 5 mm of its lowest.
+    fn measure_slide { rig: anim::Rig, speed: f32 } -> f32 {
+        let sk = rig.skeleton
+        let feet: [2]usize = [gameplay_slot{ skeleton = sk, name = "foot_l" }, gameplay_slot{ skeleton = sk, name = "foot_r" }]
+        let mut s = anim::start_pose{ rig }
+        let mut bones: [32]math::Mat4
+        let mut prev: [2]math::Vec3
+        let mut prev_low: [2]bool = [false, false]
+        let mut worst: f32 = 0.0
+        let dt: f32 = 1.0 / 60.0
+        for tick in 0..240 {
+            s.params[0] = speed
+            _ = anim::step_gameplay_pose{ rig, state = &s, dt }
+            anim::evaluate_gameplay_bones{ rig, state = s, out = bones[..] }
+            let x = speed * dt * @as(f32, tick)
+            for slot at k in feet {
+                let m = math::mat4::get_translation{ m = bones[slot] }
+                let w = math::Vec3{ x = m.x + x, y = m.y, z = m.z }
+                let low = m.z < rig.body.ankle_height + 0.001
+                if tick >= 120 and low and prev_low[k] {
+                    worst = @max(worst, math::vec3::length{ v = math::Vec3{ x = w.x - prev[k].x, y = w.y - prev[k].y, z = 0.0 } } / dt)
+                }
+                prev[k] = w
+                prev_low[k] = low
+            }
+        }
+        return worst
+    }
+
+    fn check_slide { mut io: Io, mut r: Report, l: Loaded } {
+        let speeds: [3]f32 = [1.0, 1.4, 2.0]
+        let mut off = l.rig
+        off.graph.match_speed = false
+        for v in speeds {
+            let slide = measure_slide{ rig = l.rig, speed = v }
+            let control = measure_slide{ rig = off, speed = v }
+            _ = @fmt(&io, "{} foot_slide at {:.1} m/s (planted foot {:.4} m/s, bound 0.05; control without rate matching {:.4} m/s: {})\n",
+                verdict{ &r, ok = slide < 0.05 and control >= 0.05 }, v, slide, control, if control >= 0.05 { "fails the bound" } else { "PASSES: the check measures nothing" })
+        }
+    }
+
+    // ---- timing and memory
+
+    fn check_numbers { mut io: Io, mut clock: Clock, mut r: Report, l: Loaded } {
+        let rig = l.rig
+        let n: u32 = 20000
+        let mut s = anim::start_pose{ rig }
+        let mut bones: [32]math::Mat4
+        let mut sink: f32 = 0.0
+        let t0 = clock::read_monotonic{ &clock }
+        for i in 0..n {
+            s.params[0] = if (i / 300) % 2 == 0 { 1.4 } else { 0.0 }
+            _ = anim::step_gameplay_pose{ rig, state = &s, dt = 1.0 / 60.0 }
+            anim::evaluate_gameplay_bones{ rig, state = s, out = bones[..] }
+            sink = sink + bones[0].m[12]
+        }
+        let t1 = clock::read_monotonic{ &clock }
+        let mut model: [32]math::Mat4
+        let mut a = anim::start_pose{ rig }
+        a.params[0] = 1.4
+        for _ in 0..30 { _ = anim::step_gameplay_pose{ rig, state = &a, dt = 1.0 / 60.0 } }
+        let mut b = a
+        _ = anim::step_gameplay_pose{ rig, state = &b, dt = 1.0 / 60.0 }
+        let look: ?math::Vec3 = math::Vec3{ x = 3.0, y = 1.0, z = 1.6 }
+        let t2 = clock::read_monotonic{ &clock }
+        for i in 0..n {
+            let p = anim::evaluate_visual_pose{ rig, a, b, alpha = @as(f32, i % 16) / 16.0, root = math::mat4::identity{}, ground = side_slope, look, ik = true, out = model[..] }
+            sink = sink + p.pelvis_drop
+        }
+        let t3 = clock::read_monotonic{ &clock }
+        let gameplay_us = @as(f64, t1 - t0) / 1000.0 / @as(f64, n)
+        let visual_us = @as(f64, t3 - t2) / 1000.0 / @as(f64, n)
+        _ = @fmt(&io, "{} timing (gameplay pose step + {} bones {:.2} us an actor a tick; visual pose 27 bones + foot IK + look-at {:.2} us an actor a frame; -O2, one thread; checksum {:.1})\n",
+            verdict{ &r, ok = gameplay_us < 50.0 and visual_us < 200.0 }, rig.skeleton.gameplay.len, gameplay_us, visual_us, sink)
+        let mut total: usize = 0
+        for c in rig.clips {
+            _ = @fmt(&io, "INFO clip_memory {} ({} bones x {} keys: {} bytes uncompressed)\n", c.name, c.bones, c.frames, anim::measure_clip{ clip = c })
+            total = total + anim::measure_clip{ clip = c }
+        }
+        _ = @fmt(&io, "INFO clip_memory total {} bytes; pose state {} bytes an actor\n", total, @size_of(anim::PoseState))
+    }
+}

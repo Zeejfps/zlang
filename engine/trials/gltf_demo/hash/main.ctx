@@ -1,0 +1,112 @@
+use std::{Args, Fs, Io, Mem, heap, math as libm}
+
+// gltf_hash FILE.glb ...: one line a file, its counts and an FNV-1a hash of every field the
+// loader filled before skins (parts, meshes, materials, textures, lights), or its error.
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
+    let mut h = heap::new{ &mem }
+    for path in args {
+        let model = gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path } iferr err{ error } {
+            _ = @fmt(&io, "{} error {}\n", path, error)
+            continue
+        }
+        let mut x = hash::Hash{ h = 14695981039346656037 }
+        hash::hash_model{ &x, model }
+        let mut vertices: usize = 0
+        for m in model.meshes { for p in m.primitives { vertices = vertices + p.positions.len } }
+        _ = @fmt(&io, "{} parts {} meshes {} materials {} textures {} lights {} vertices {} hash {:016x}\n", path, model.parts.len, model.meshes.len, model.materials.len, model.textures.len, model.lights.len, vertices, x.h)
+        gltf::free_model(heap::Heap){ realloc = heap::alloc, heap = &h, model }
+    }
+    return 0
+}
+
+namespace hash {
+    struct Hash { h: u64 }
+
+    fn mix { mut x: Hash, v: u64 } {
+        for k in 0..8 { x.h = (x.h ^ ((v >> @as(u64, k * 8)) & 255)) *% 1099511628211 }
+    }
+    fn mix_f { mut x: Hash, f: f32 } { mix{ &x, v = @as(u64, libm::f32_to_bits{ x = f }) } }
+    fn mix_bytes { mut x: Hash, s: []u8 } {
+        mix{ &x, v = @as(u64, s.len) }
+        for c in s { mix{ &x, v = @as(u64, c) } }
+    }
+    fn mix_opt { mut x: Hash, v: ?u32 } { mix{ &x, v = match v { null => 0xFFFFFFFFFF, some{ value } => @as(u64, value) } } }
+    fn mix_v3 { mut x: Hash, v: math::Vec3 } {
+        mix_f{ &x, f = v.x }
+        mix_f{ &x, f = v.y }
+        mix_f{ &x, f = v.z }
+    }
+    fn mix_v4 { mut x: Hash, v: math::Vec4 } {
+        mix_v3{ &x, v = math::vec4::xyz{ v } }
+        mix_f{ &x, f = v.w }
+    }
+    fn mix_tex { mut x: Hash, t: ?gltf::TextureRef } {
+        if t is some{ value } {
+            mix{ &x, v = @as(u64, value.texture) }
+            mix_f{ &x, f = value.scale }
+        } else { mix{ &x, v = 0xEEEEEEEE } }
+    }
+    fn mix_bool { mut x: Hash, b: bool } { mix{ &x, v = if b { 1 } else { 0 } } }
+
+    fn hash_model { mut x: Hash, model: gltf::Model } {
+        for p in model.parts {
+            mix_bytes{ &x, s = p.name }
+            mix_opt{ &x, v = p.parent }
+            for f in p.transform.m { mix_f{ &x, f } }
+            mix_bool{ &x, b = p.mirrored }
+            mix_opt{ &x, v = p.mesh }
+            mix_opt{ &x, v = p.light }
+            mix_bytes{ &x, s = p.extras }
+        }
+        for m in model.meshes {
+            mix_bytes{ &x, s = m.name }
+            for p in m.primitives {
+                for v in p.positions { mix_v3{ &x, v } }
+                for v in p.normals { mix_v3{ &x, v } }
+                mix_bool{ &x, b = p.flat_normals }
+                for v in p.uvs {
+                    mix_f{ &x, f = v.x }
+                    mix_f{ &x, f = v.y }
+                }
+                for v in p.colors { mix_v4{ &x, v } }
+                for v in p.tangents { mix_v4{ &x, v } }
+                for i in p.indices { mix{ &x, v = @as(u64, i) } }
+                mix_opt{ &x, v = p.material }
+                mix_v3{ &x, v = p.bounds.min }
+                mix_v3{ &x, v = p.bounds.max }
+            }
+        }
+        for m in model.materials {
+            mix_bytes{ &x, s = m.name }
+            mix_v4{ &x, v = m.base_color }
+            mix_tex{ &x, t = m.base_color_texture }
+            mix_f{ &x, f = m.metallic }
+            mix_f{ &x, f = m.roughness }
+            mix_tex{ &x, t = m.metallic_roughness_texture }
+            mix_tex{ &x, t = m.normal_texture }
+            mix_tex{ &x, t = m.occlusion_texture }
+            mix_v3{ &x, v = m.emissive }
+            mix_f{ &x, f = m.emissive_strength }
+            mix_tex{ &x, t = m.emissive_texture }
+            mix{ &x, v = @as(u64, @as(u8, m.alpha_mode)) }
+            mix_f{ &x, f = m.alpha_cutoff }
+            mix_bool{ &x, b = m.double_sided }
+        }
+        for t in model.textures {
+            mix_bytes{ &x, s = t.uri }
+            mix{ &x, v = @as(u64, @as(u8, t.kind)) }
+            let s = t.sampler
+            let e: [5]u8 = [@as(u8, s.mag), @as(u8, s.min), @as(u8, s.mip), @as(u8, s.wrap_u), @as(u8, s.wrap_v)]
+            for v in e { mix{ &x, v = @as(u64, v) } }
+        }
+        for l in model.lights {
+            mix_bytes{ &x, s = l.name }
+            mix{ &x, v = @as(u64, @as(u8, l.kind)) }
+            mix_v3{ &x, v = l.color }
+            mix_f{ &x, f = l.intensity }
+            mix_f{ &x, f = l.range }
+            mix_f{ &x, f = l.inner_cone }
+            mix_f{ &x, f = l.outer_cone }
+        }
+    }
+}

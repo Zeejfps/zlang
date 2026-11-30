@@ -51,6 +51,21 @@ namespace gltf {
     }
 
     fn open_accessor { r: Reader, index: u32 } -> !Accessor {
+        return open_shaped_accessor{ r, index, matrices = false }
+    }
+
+    // A MAT4 accessor (a skin's inverse bind matrices): 16 components an element, column-major.
+    fn open_matrix_accessor { r: Reader, index: u32 } -> !Accessor {
+        let a = try open_shaped_accessor{ r, index, matrices = true }
+        if a.components != 16 or a.component_type != FLOAT {
+            return malformed{ list = "accessors", index, key = "type", why = "inverse bind matrices that are not MAT4 of floats" }
+        }
+        return a
+    }
+
+    // `matrices`: MAT4 is taken (as 16 components); otherwise matrix accessors are outside the
+    // subset (no mesh attribute has one).
+    fn open_shaped_accessor { r: Reader, index: u32, matrices: bool } -> !Accessor {
         let doc = r.doc
         if index >= @as(u32, r.accessors.len) { return malformed{ list = "accessors", index, key = "", why = "no such accessor" } }
         let object = r.accessors[index]
@@ -69,6 +84,7 @@ namespace gltf {
         else if json::string_equals{ doc, at = kind, text = "VEC2" } { components = 2 }
         else if json::string_equals{ doc, at = kind, text = "VEC3" } { components = 3 }
         else if json::string_equals{ doc, at = kind, text = "VEC4" } { components = 4 }
+        else if matrices and json::string_equals{ doc, at = kind, text = "MAT4" } { components = 16 }
         else if json::string_equals{ doc, at = kind, text = "MAT2" } or json::string_equals{ doc, at = kind, text = "MAT3" } or json::string_equals{ doc, at = kind, text = "MAT4" } {
             return outside_subset{ list = "accessors", index, what = "a matrix accessor (no attribute of the subset has one)" }
         }
@@ -188,6 +204,8 @@ namespace gltf {
         let mut tangent: ?u32 = null
         let mut uv: ?u32 = null
         let mut color: ?u32 = null
+        let mut joints: ?u32 = null
+        let mut weights: ?u32 = null
         let mut k = json::first{ at = attrs }
         for _ in 0..doc.nodes[attrs].count {
             let v = doc.nodes[k + 1]
@@ -201,12 +219,14 @@ namespace gltf {
             else if json::string_equals{ doc, at = k, text = "TANGENT" } { tangent = a }
             else if json::string_equals{ doc, at = k, text = "TEXCOORD_0" } { uv = a }
             else if json::string_equals{ doc, at = k, text = "COLOR_0" } { color = a }
+            else if json::string_equals{ doc, at = k, text = "JOINTS_0" } { joints = a }
+            else if json::string_equals{ doc, at = k, text = "WEIGHTS_0" } { weights = a }
             else if starts{ s = raw, prefix = "JOINTS_" } or starts{ s = raw, prefix = "WEIGHTS_" } {
-                return no_animation_runtime{ list = "meshes", index = mesh, what = "JOINTS_n or WEIGHTS_n (skinning)", why = NO_ANIMATION }
+                return outside_subset{ list = "meshes", index = mesh, what = "a second joint or weight set (JOINTS_1, WEIGHTS_1 and up: RIG.md allows 4 influences a vertex)" }
             }
             else if starts{ s = raw, prefix = "TEXCOORD_" } { return outside_subset{ list = "meshes", index = mesh, what = "a second UV set (TEXCOORD_1 and up)" } }
             else if starts{ s = raw, prefix = "COLOR_" } { return outside_subset{ list = "meshes", index = mesh, what = "a second colour set (COLOR_1 and up)" } }
-            else { return outside_subset{ list = "meshes", index = mesh, what = "an attribute other than POSITION, NORMAL, TANGENT, TEXCOORD_0 and COLOR_0" } }
+            else { return outside_subset{ list = "meshes", index = mesh, what = "an attribute other than POSITION, NORMAL, TANGENT, TEXCOORD_0, COLOR_0, JOINTS_0 and WEIGHTS_0" } }
             k = json::after{ doc, at = k, in_object = true }
         }
 
@@ -233,7 +253,16 @@ namespace gltf {
             let a = try open_attribute{ r, index = color ifnull 0, name = "COLOR_0", components = 4, rgb_or_rgba = true, core = F32 | U8N | U16N, quantized = 0, mesh }
             ca = a
         }
-        for a in [na, ta, ua, ca] {
+        if (joints == null) != (weights == null) { return malformed{ list = "meshes", index = mesh, key = "attributes", why = "JOINTS_0 without WEIGHTS_0, or WEIGHTS_0 without JOINTS_0" } }
+        let mut ja: ?Accessor = null
+        let mut wa: ?Accessor = null
+        if joints != null {
+            let a = try open_attribute{ r, index = joints ifnull 0, name = "JOINTS_0", components = 4, rgb_or_rgba = false, core = U8 | U16, quantized = 0, mesh }
+            ja = a
+            let b = try open_attribute{ r, index = weights ifnull 0, name = "WEIGHTS_0", components = 4, rgb_or_rgba = false, core = F32 | U8N | U16N, quantized = 0, mesh }
+            wa = b
+        }
+        for a in [na, ta, ua, ca, ja, wa] {
             if a is some{ value } {
                 if value.count != n { return malformed{ list = "meshes", index = mesh, key = "attributes", why = "attributes of different counts" } }
             }
@@ -287,6 +316,20 @@ namespace gltf {
                 p = math::Vec4{ x = component{ a = value, i, k = 0 }, y = component{ a = value, i, k = 1 }, z = component{ a = value, i, k = 2 }, w = alpha }
             }
         }
+        if ja is some{ value } {
+            out.joints = try alloc::make([4]u16, S){ realloc, &heap, count = n }
+            for &p at i in out.joints {
+                for k in 0..4 { p[k] = @as(u16, component{ a = value, i, k }) }
+            }
+        }
+        if wa is some{ value } {
+            out.weights = try alloc::make(math::Vec4, S){ realloc, &heap, count = n }
+            for &p at i in out.weights {
+                p = math::Vec4{ x = component{ a = value, i, k = 0 }, y = component{ a = value, i, k = 1 }, z = component{ a = value, i, k = 2 }, w = component{ a = value, i, k = 3 } }
+                let sum = p.x + p.y + p.z + p.w
+                if sum < 0.99 or sum > 1.01 { return malformed{ list = "meshes", index = mesh, key = "WEIGHTS_0", why = "a vertex whose weights don't sum to 1 (within 0.01)" } }
+            }
+        }
         if na == null { try make_flat_normals(S){ realloc, &heap, p = &out } }
 
         let material = try get_index{ doc, object, key = "material", list = "meshes", index = mesh }
@@ -329,6 +372,16 @@ namespace gltf {
             for &x at i in colors { x = p.colors[p.indices[i]] }
             release(math::Vec4, S){ realloc, &heap, s = p.colors }
             p.colors = colors
+        }
+        if p.joints.len > 0 {
+            let joints = try alloc::make([4]u16, S){ realloc, &heap, count = m }
+            for &x at i in joints { x = p.joints[p.indices[i]] }
+            release([4]u16, S){ realloc, &heap, s = p.joints }
+            p.joints = joints
+            let weights = try alloc::make(math::Vec4, S){ realloc, &heap, count = m }
+            for &x at i in weights { x = p.weights[p.indices[i]] }
+            release(math::Vec4, S){ realloc, &heap, s = p.weights }
+            p.weights = weights
         }
         p.normals = try alloc::make(math::Vec3, S){ realloc, &heap, count = m }
         let mut t: usize = 0

@@ -28,7 +28,41 @@ namespace gltf {
         light: ?u32,
         // The node's `extras`, as raw JSON text (empty if none): game data in a model.
         extras: []mut u8,
+        // Node to parent, engine axes, as translation, rotation and scale (a `matrix` node's
+        // decomposed): a joint's rest pose, what an animation channel replaces.
+        local: Trs = Trs{ t = math::Vec3{ x = 0.0, y = 0.0, z = 0.0 }, r = math::Quat{ w = 1.0, x = 0.0, y = 0.0, z = 0.0 }, s = math::Vec3{ x = 1.0, y = 1.0, z = 1.0 } },
+        // Index in Model.skins: the part draws its mesh skinned by that skin (its own transform
+        // is then ignored, as glTF says).
+        skin: ?u32 = null,
     }
+
+    struct Trs { t: math::Vec3, r: math::Quat, s: math::Vec3 }
+
+    // A skin: the joints a skinned primitive's `joints` index, and each joint's inverse bind
+    // matrix (model space to the joint's space at bind time), engine axes.
+    struct Skin {
+        name: []mut u8,
+        // Model.parts indices, in the skin's own joint order (what `Primitive.joints` counts in).
+        joints: []mut u32,
+        inverse_bind: []mut math::Mat4,
+    }
+
+    enum Path: u8 { translation, rotation, scale }
+    enum Interpolation: u8 { linear, step }
+
+    // One animated property of one part: keys at `times` (seconds, increasing), `values` in
+    // engine axes: translation and scale in xyz (w 0), rotation a quaternion (x, y, z, w).
+    struct Channel {
+        part: u32,
+        path: Path,
+        interpolation: Interpolation,
+        times: []mut f32,
+        values: []mut math::Vec4,
+    }
+
+    // An animation: its channels, its length (the latest key), its `extras` as raw JSON text
+    // (clip data: loop, speed, stride, events; RIG.md).
+    struct Animation { name: []mut u8, channels: []mut Channel, duration: f32, extras: []mut u8 }
 
     struct Mesh { name: []mut u8, primitives: []mut Primitive }
 
@@ -49,6 +83,10 @@ namespace gltf {
         material: ?u32,
         // Of the positions, in the mesh's own space (engine axes).
         bounds: math::Aabb,
+        // Skinning (JOINTS_0, WEIGHTS_0): up to 4 joints a vertex, indices into its part's
+        // Skin.joints, and their weights (summing to 1). Empty for a rigid primitive.
+        joints: []mut [4]u16 = slice::empty([4]u16){},
+        weights: []mut math::Vec4 = slice::empty(math::Vec4){},
     }
 
     enum AlphaMode: u8 { opaque, mask, blend }
@@ -111,6 +149,8 @@ namespace gltf {
         materials: []mut Material,
         textures: []mut Texture,
         lights: []mut Light,
+        skins: []mut Skin = slice::empty(Skin){},
+        animations: []mut Animation = slice::empty(Animation){},
     }
 
     fn release(T, S) { realloc: alloc::Fn(S), mut heap: S, s: []mut T } {
@@ -136,6 +176,22 @@ namespace gltf {
         release(Texture, S){ realloc, &heap, s = model.textures }
         for l in model.lights { release(u8, S){ realloc, &heap, s = l.name } }
         release(Light, S){ realloc, &heap, s = model.lights }
+        for k in model.skins {
+            release(u8, S){ realloc, &heap, s = k.name }
+            release(u32, S){ realloc, &heap, s = k.joints }
+            release(math::Mat4, S){ realloc, &heap, s = k.inverse_bind }
+        }
+        release(Skin, S){ realloc, &heap, s = model.skins }
+        for a in model.animations {
+            release(u8, S){ realloc, &heap, s = a.name }
+            release(u8, S){ realloc, &heap, s = a.extras }
+            for c in a.channels {
+                release(f32, S){ realloc, &heap, s = c.times }
+                release(math::Vec4, S){ realloc, &heap, s = c.values }
+            }
+            release(Channel, S){ realloc, &heap, s = a.channels }
+        }
+        release(Animation, S){ realloc, &heap, s = model.animations }
     }
 
     fn free_primitive(S) { realloc: alloc::Fn(S), mut heap: S, p: Primitive } {
@@ -145,6 +201,8 @@ namespace gltf {
         release(math::Vec4, S){ realloc, &heap, s = p.colors }
         release(math::Vec4, S){ realloc, &heap, s = p.tangents }
         release(u32, S){ realloc, &heap, s = p.indices }
+        release([4]u16, S){ realloc, &heap, s = p.joints }
+        release(math::Vec4, S){ realloc, &heap, s = p.weights }
     }
 
     // Reads and parses the GLB at `path`.

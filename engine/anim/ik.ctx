@@ -1,0 +1,181 @@
+// anim: inverse kinematics for the visual pose: a two-bone solver, foot placement on a ground
+// function (the ankle target, the knee bend, the pelvis drop) and a head look-at. Never in the
+// gameplay pose (PLAN: no IK there).
+
+use std::math as libm
+
+namespace anim {
+    // `knee_axis`: in the thigh's own frame, the axis the knee bends forward about (the figure's
+    // right at rest).
+    struct Leg { thigh: u16, calf: u16, foot: u16, toe: u16, knee_axis: math::Vec3 }
+
+    // The bones IK and look-at drive, found by RIG.md's names, and the foot's measures.
+    struct Body {
+        pelvis: u16,
+        head: u16,
+        legs: [2]Leg,
+        // RIG.md: the ankle stands 0.08 m above the sole.
+        ankle_height: f32,
+        // The longest the pelvis drops to let a foot reach lower ground.
+        max_drop: f32,
+        // The most the head turns toward a look target.
+        max_look: f32,
+        // In the head's own frame, the way the face looks (the figure's front, +X, at rest).
+        head_forward: math::Vec3,
+    }
+
+    fn find_named { skeleton: Skeleton, name: []u8 } -> !u16 {
+        return find_bone{ skeleton, name } ifnull { return unknown_bone{ name, asset = "the body rig (RIG.md's names)" } }
+    }
+
+    // A model-space direction at rest in `bone`'s own frame.
+    fn rest_local_axis { skeleton: Skeleton, bone: u16, model: math::Vec3 } -> math::Vec3 {
+        let q = model_rotation{ skeleton, locals = skeleton.rest, bone }
+        return math::quat::rotate{ q = math::quat::conjugate{ q }, v = model }
+    }
+
+    fn find_leg { skeleton: Skeleton, thigh: []u8, calf: []u8, foot: []u8, toe: []u8 } -> !Leg {
+        let t = try find_named{ skeleton, name = thigh }
+        return Leg{
+            thigh = t, calf = try find_named{ skeleton, name = calf }, foot = try find_named{ skeleton, name = foot }, toe = try find_named{ skeleton, name = toe },
+            knee_axis = rest_local_axis{ skeleton, bone = t, model = math::Vec3{ x = 0.0, y = -1.0, z = 0.0 } },
+        }
+    }
+
+    // The axes come from the rest pose (RIG.md: the figure faces +X), not from a named local
+    // axis: engine axes carry glTF's joint frames turned (README.md, Joint axes).
+    fn find_body { skeleton: Skeleton } -> !Body {
+        let head = try find_named{ skeleton, name = "head" }
+        return Body{
+            pelvis = try find_named{ skeleton, name = "pelvis" },
+            head,
+            legs = [
+                try find_leg{ skeleton, thigh = "thigh_l", calf = "calf_l", foot = "foot_l", toe = "toe_l" },
+                try find_leg{ skeleton, thigh = "thigh_r", calf = "calf_r", foot = "foot_r", toe = "toe_r" },
+            ],
+            ankle_height = 0.08,
+            max_drop = 0.35,
+            max_look = 1.2,
+            head_forward = rest_local_axis{ skeleton, bone = head, model = math::Vec3{ x = 1.0, y = 0.0, z = 0.0 } },
+        }
+    }
+
+    // A bone's model matrix, walking its parents (for the few bones IK reads between edits).
+    fn model_matrix { skeleton: Skeleton, locals: []Xform, bone: u16 } -> math::Mat4 {
+        let mut chain: [32]u16
+        let mut n: usize = 0
+        let mut b = @as(i16, bone)
+        while b >= 0 {
+            chain[n] = @as(u16, b)
+            n = n + 1
+            b = skeleton.parents[b]
+        }
+        let mut m = math::mat4::identity{}
+        while n > 0 {
+            n = n - 1
+            m = math::mat4::mul{ a = m, b = compose_xform{ x = locals[chain[n]] } }
+        }
+        return m
+    }
+
+    fn model_position { skeleton: Skeleton, locals: []Xform, bone: u16 } -> math::Vec3 {
+        return math::mat4::get_translation{ m = model_matrix{ skeleton, locals, bone } }
+    }
+
+    // Model-space rotations for a chain a → b → c (positions) so c reaches `target`: the middle
+    // joint bends about `axis` (model space; a knee's: Leg.knee_axis turned by its thigh) by the
+    // law of cosines, then the root
+    // swings the chain onto the target. A target out of reach straightens the chain toward it.
+    // New model rotations: root' = root · old root, mid' = mid · old mid.
+    struct TwoBone { root: math::Quat, mid: math::Quat }
+
+    fn solve_two_bone { a: math::Vec3, b: math::Vec3, c: math::Vec3, target: math::Vec3, axis: math::Vec3 } -> TwoBone {
+        let u = math::vec3::sub{ a, b }
+        let v = math::vec3::sub{ a = c, b }
+        let lab = math::vec3::length{ v = u }
+        let lcb = math::vec3::length{ v }
+        let reach = lab + lcb
+        let lat = @clamp(math::vec3::distance{ a, b = target }, reach * 0.001, reach * 0.9999)
+        // The bend's axis: the chain's own plane, turned to agree with `axis`; along `axis`
+        // (made square to the upper bone) when the chain is straight.
+        let mut n = math::vec3::cross{ a = u, b = v }
+        if math::vec3::length{ v = n } > 0.001 * lab * lcb {
+            n = math::vec3::normalize{ v = n }
+            if math::vec3::dot{ a = n, b = axis } < 0.0 { n = math::vec3::negate{ v = n } }
+        } else {
+            let uh = math::vec3::normalize{ v = u }
+            n = math::vec3::normalize{ v = math::vec3::add_scaled{ a = axis, b = uh, s = -math::vec3::dot{ a = axis, b = uh } } }
+        }
+        // Signed interior angle at b now, and the one that puts c at `lat` from a.
+        let theta0 = libm::atan2f{ y = math::vec3::dot{ a = n, b = math::vec3::cross{ a = u, b = v } }, x = math::vec3::dot{ a = u, b = v } }
+        let cos1 = @clamp((lab * lab + lcb * lcb - lat * lat) / (2.0 * lab * lcb), -1.0, 1.0)
+        let theta1 = libm::acosf{ x = cos1 }
+        let bend = math::quat::from_axis_angle{ axis = n, angle = theta1 - theta0 }
+        let c1 = math::vec3::add{ a = b, b = math::quat::rotate{ q = bend, v } }
+        let swing = rotate_between{ from = math::vec3::sub{ a = c1, b = a }, to = math::vec3::sub{ a = target, b = a } }
+        return TwoBone{ root = swing, mid = math::quat::normalize{ q = math::quat::mul{ a = swing, b = bend } } }
+    }
+
+    // What foot placement did, for the proofs: the pelvis drop (metres, <= 0) and each ankle's
+    // target (world).
+    struct Placement { pelvis_drop: f32, targets: [2]math::Vec3 }
+
+    // Plants the feet on `ground` (world height at x, y): each ankle's target is the ground under
+    // it plus the ankle height plus how high the clip lifts it; the pelvis drops as far as the
+    // lower foot needs (at most body.max_drop), then each leg is solved by two-bone IK with the
+    // knee bending forward, and the foot keeps its model rotation. `root` is model to world (an
+    // upright actor: its Z is world up).
+    fn place_feet { skeleton: Skeleton, body: Body, locals: []mut Xform, root: math::Mat4, ground: &fn{ x: f32, y: f32 } -> f32 } -> Placement {
+        let mut targets: [2]math::Vec3
+        let mut need: [2]f32
+        for leg at i in body.legs {
+            let ankle = model_position{ skeleton, locals, bone = leg.foot }
+            let lift = @max(ankle.z - body.ankle_height, 0.0)
+            let w = math::mat4::transform_point{ m = root, p = ankle }
+            let g = ground{ x = w.x, y = w.y }
+            targets[i] = math::Vec3{ x = w.x, y = w.y, z = g + body.ankle_height + lift }
+            need[i] = targets[i].z - w.z
+        }
+        let drop = @clamp(@min(@min(need[0], need[1]), 0.0), -body.max_drop, 0.0)
+        if drop != 0.0 {
+            let p = skeleton.parents[body.pelvis]
+            let parent = if p < 0 { math::quat::identity{} } else { model_rotation{ skeleton, locals, bone = @as(u16, p) } }
+            let d = math::quat::rotate{ q = math::quat::conjugate{ q = parent }, v = math::Vec3{ x = 0.0, y = 0.0, z = drop } }
+            locals[body.pelvis].t = math::vec3::add{ a = locals[body.pelvis].t, b = d }
+        }
+        let to_model = math::mat4::inverse_affine{ m = root }
+        for leg at i in body.legs {
+            let thigh = model_matrix{ skeleton, locals, bone = leg.thigh }
+            let thigh_r = model_rotation{ skeleton, locals, bone = leg.thigh }
+            let calf_r = model_rotation{ skeleton, locals, bone = leg.calf }
+            let foot_r = model_rotation{ skeleton, locals, bone = leg.foot }
+            let s = solve_two_bone{
+                a = math::mat4::get_translation{ m = thigh },
+                b = model_position{ skeleton, locals, bone = leg.calf },
+                c = model_position{ skeleton, locals, bone = leg.foot },
+                target = math::mat4::transform_point{ m = to_model, p = targets[i] },
+                axis = math::quat::rotate{ q = thigh_r, v = leg.knee_axis },
+            }
+            set_model_rotation{ skeleton, locals, bone = leg.thigh, q = math::quat::mul{ a = s.root, b = thigh_r } }
+            set_model_rotation{ skeleton, locals, bone = leg.calf, q = math::quat::mul{ a = s.mid, b = calf_r } }
+            set_model_rotation{ skeleton, locals, bone = leg.foot, q = foot_r }
+        }
+        return Placement{ pelvis_drop = drop, targets }
+    }
+
+    // Turns the head toward `target` (model space) by at most body.max_look radians. Returns the
+    // angle turned.
+    fn look_at { skeleton: Skeleton, body: Body, locals: []mut Xform, target: math::Vec3 } -> f32 {
+        let q = model_rotation{ skeleton, locals, bone = body.head }
+        let at = model_position{ skeleton, locals, bone = body.head }
+        let forward = math::quat::rotate{ q, v = body.head_forward }
+        let want = math::vec3::sub{ a = target, b = at }
+        if math::vec3::length{ v = want } < 0.001 { return 0.0 }
+        let axis = math::vec3::cross{ a = forward, b = want }
+        if math::vec3::length{ v = axis } < 0.000001 { return 0.0 }
+        let angle = @min(libm::acosf{ x = @clamp(math::vec3::dot{ a = forward, b = math::vec3::normalize{ v = want } }, -1.0, 1.0) }, body.max_look)
+        let turn = math::quat::from_axis_angle{ axis, angle }
+        set_model_rotation{ skeleton, locals, bone = body.head, q = math::quat::mul{ a = turn, b = q } }
+        return angle
+    }
+}

@@ -1,0 +1,170 @@
+// Pictures without the renderer: a CPU triangle and line rasterizer draws the skinned figure
+// (flat shaded, vertex colours) with its skeleton over it, orthographic, one panel a pose.
+
+use std::{Fs, Io, alloc, heap, math as libm}
+
+namespace demo {
+    const PANEL_W: u32 = 220
+    const PANEL_H: u32 = 340
+    // Pixels a metre.
+    const SCALE: f32 = 160.0
+
+    struct Canvas { w: u32, h: u32, rgba: []mut u8, depth: []mut f32 }
+
+    // Model point to canvas (x, y, depth) in panel `panel`: `front` looks along -X at the
+    // figure's face (its left on the right), otherwise from its right side (+X to the right).
+    fn project { p: math::Vec3, panel: u32, front: bool } -> math::Vec3 {
+        let ox = @as(f32, panel * PANEL_W) + @as(f32, PANEL_W) * 0.5
+        let oy = @as(f32, PANEL_H) - 24.0
+        if front { return math::Vec3{ x = ox + p.y * SCALE, y = oy - p.z * SCALE, z = -p.x } }
+        return math::Vec3{ x = ox + p.x * SCALE, y = oy - p.z * SCALE, z = p.y }
+    }
+
+    fn put { mut c: Canvas, x: i32, y: i32, color: [3]u8 } {
+        if x < 0 or y < 0 or x >= @as(i32, c.w) or y >= @as(i32, c.h) { return }
+        let at = (@as(usize, y) * @as(usize, c.w) + @as(usize, x)) * 4
+        c.rgba[at] = color[0]
+        c.rgba[at + 1] = color[1]
+        c.rgba[at + 2] = color[2]
+        c.rgba[at + 3] = 255
+    }
+
+    fn fill_triangle { mut c: Canvas, a: math::Vec3, b: math::Vec3, d: math::Vec3, color: [3]u8 } {
+        let area = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x)
+        if math::abs{ x = area } < 0.0001 { return }
+        let x0 = @max(@as(i32, libm::floorf{ x = @min(a.x, @min(b.x, d.x)) }), 0)
+        let x1 = @min(@as(i32, libm::floorf{ x = @max(a.x, @max(b.x, d.x)) }) + 1, @as(i32, c.w) - 1)
+        let y0 = @max(@as(i32, libm::floorf{ x = @min(a.y, @min(b.y, d.y)) }), 0)
+        let y1 = @min(@as(i32, libm::floorf{ x = @max(a.y, @max(b.y, d.y)) }) + 1, @as(i32, c.h) - 1)
+        if x0 > x1 or y0 > y1 { return }
+        for y in y0..y1 + 1 {
+            for x in x0..x1 + 1 {
+                let px = @as(f32, x) + 0.5
+                let py = @as(f32, y) + 0.5
+                let w0 = ((b.x - px) * (d.y - py) - (b.y - py) * (d.x - px)) / area
+                let w1 = ((d.x - px) * (a.y - py) - (d.y - py) * (a.x - px)) / area
+                let w2 = 1.0 - w0 - w1
+                if w0 < 0.0 or w1 < 0.0 or w2 < 0.0 { continue }
+                let z = w0 * a.z + w1 * b.z + w2 * d.z
+                let at = @as(usize, y) * @as(usize, c.w) + @as(usize, x)
+                if z >= c.depth[at] { continue }
+                c.depth[at] = z
+                put{ &c, x, y, color }
+            }
+        }
+    }
+
+    fn draw_line { mut c: Canvas, a: math::Vec3, b: math::Vec3, color: [3]u8 } {
+        let n = @as(i32, @max(math::abs{ x = b.x - a.x }, math::abs{ x = b.y - a.y })) + 1
+        for i in 0..n + 1 {
+            let t = @as(f32, i) / @as(f32, n)
+            put{ &c, x = @as(i32, a.x + (b.x - a.x) * t), y = @as(i32, a.y + (b.y - a.y) * t), color }
+        }
+    }
+
+    fn shade { v: f32 } -> u8 { return @round_saturate(u8, libm::powf{ x = @clamp(v, 0.0, 1.0), y = 1.0 / 2.2 } * 255.0) }
+
+    // The skinned mesh of `model` at the pose `bones` (model matrices), and its skeleton.
+    fn draw_figure { mut c: Canvas, model: gltf::Model, binding: anim::Binding, skeleton: anim::Skeleton, bones: []math::Mat4, root: math::Mat4, panel: u32, front: bool } {
+        let mut palette: [32]math::Mat4
+        anim::compute_skinning{ model = bones, binding, out = palette[..] }
+        for j in 0..binding.bones.len { palette[j] = math::mat4::mul{ a = root, b = palette[j] } }
+        let light = math::vec3::normalize{ v = math::Vec3{ x = 0.5, y = -0.6, z = 0.7 } }
+        for p in model.parts {
+            let mesh = p.mesh ifnull { continue }
+            for q in model.meshes[mesh].primitives {
+                let mut t: usize = 0
+                while t + 2 < q.indices.len {
+                    let mut s: [3]math::Vec3
+                    let mut col = math::vec3::zero{}
+                    for k in 0..3 {
+                        let i = q.indices[t + k]
+                        s[k] = anim::skin_point{ palette = palette[..binding.bones.len], joints = q.joints[i], weights = q.weights[i], p = q.positions[i] }
+                        if q.colors.len > 0 { col = math::vec3::add_scaled{ a = col, b = math::vec4::xyz{ v = q.colors[i] }, s = 1.0 / 3.0 } } else { col = math::vec3::splat{ s = 0.7 } }
+                    }
+                    t = t + 3
+                    let n = math::vec3::normalize{ v = math::vec3::cross{ a = math::vec3::sub{ a = s[1], b = s[0] }, b = math::vec3::sub{ a = s[2], b = s[0] } } }
+                    let lit = 0.3 + 0.7 * math::abs{ x = math::vec3::dot{ a = n, b = light } }
+                    let color: [3]u8 = [shade{ v = col.x * lit }, shade{ v = col.y * lit }, shade{ v = col.z * lit }]
+                    fill_triangle{ &c, a = project{ p = s[0], panel, front }, b = project{ p = s[1], panel, front }, d = project{ p = s[2], panel, front }, color }
+                }
+            }
+        }
+        for b in skeleton.all {
+            let pa = skeleton.parents[b]
+            if pa < 0 { continue }
+            let a = math::mat4::transform_point{ m = root, p = math::mat4::get_translation{ m = bones[pa] } }
+            let e = math::mat4::transform_point{ m = root, p = math::mat4::get_translation{ m = bones[b] } }
+            draw_line{ &c, a = project{ p = a, panel, front }, b = project{ p = e, panel, front }, color = [230, 30, 30] }
+        }
+    }
+
+    fn draw_ground { mut c: Canvas, panel: u32, front: bool, ground: &fn{ x: f32, y: f32 } -> f32 } {
+        for i in 0..@as(i32, PANEL_W) {
+            let m = (@as(f32, i) - @as(f32, PANEL_W) * 0.5) / SCALE
+            let p = if front { math::Vec3{ x = 0.0, y = m, z = ground{ x = 0.0, y = m } } } else { math::Vec3{ x = m, y = 0.0, z = ground{ x = m, y = 0.0 } } }
+            let s = project{ p, panel, front }
+            for y in @as(i32, s.y)..@as(i32, PANEL_H) { put{ &c, x = @as(i32, panel * PANEL_W) + i, y, color = [120, 140, 110] } }
+        }
+    }
+
+    // A state `ticks` ticks after the start with `speed` from tick `from`.
+    fn run_ticks { rig: anim::Rig, ticks: u32, from: u32, speed: f32 } -> anim::PoseState {
+        let mut s = anim::start_pose{ rig }
+        for t in 0..ticks {
+            s.params[0] = if t >= from { speed } else { 0.0 }
+            _ = anim::step_gameplay_pose{ rig, state = &s, dt = 1.0 / 60.0 }
+        }
+        return s
+    }
+
+    fn draw_pictures { mut io: Io, mut fs: Fs, mut h: heap::Heap, l: Loaded, rigs: []u8, out: []u8 } -> ! {
+        let panels: u32 = 9
+        let w = PANEL_W * panels
+        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, w * PANEL_H * 4) }
+        let mut c = Canvas{ w, h = PANEL_H, rgba, depth = try alloc::make(f32, heap::Heap){ realloc = heap::alloc, heap = &h, count = @as(usize, w * PANEL_H) } }
+        defer gltf::release(u8, heap::Heap){ realloc = heap::alloc, heap = &h, s = c.rgba }
+        defer gltf::release(f32, heap::Heap){ realloc = heap::alloc, heap = &h, s = c.depth }
+        for &d in c.depth { d = 1000000.0 }
+        for i in 0..@as(usize, w * PANEL_H) {
+            c.rgba[i * 4] = 205
+            c.rgba[i * 4 + 1] = 215
+            c.rgba[i * 4 + 2] = 228
+            c.rgba[i * 4 + 3] = 255
+        }
+        let rig = l.rig
+        let mara = try load_file{ &fs, &h, rigs, name = "npc_mara.glb" }
+        defer rigload::free_model{ &h, model = mara }
+        let mara_binding = try rigload::bind_mesh{ &h, model = mara, skeleton = l.skeleton, asset = "npc_mara.glb" }
+        defer anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = &h, binding = mara_binding }
+        let mut bones: [32]math::Mat4
+        let id = math::mat4::identity{}
+        // Idle at 0 s and 1 s; walk (1.2 m/s, settled) at phases 0, 0.25, 0.5, 0.75; 0.1 s into
+        // the idle -> walk transition; Mara walking; feet planted on a step (front view).
+        let poses: [7]anim::PoseState = [
+            run_ticks{ rig, ticks = 1, from = 0, speed = 0.0 },
+            run_ticks{ rig, ticks = 60, from = 0, speed = 0.0 },
+            run_ticks{ rig, ticks = 120, from = 0, speed = 1.2 },
+            run_ticks{ rig, ticks = 135, from = 0, speed = 1.2 },
+            run_ticks{ rig, ticks = 150, from = 0, speed = 1.2 },
+            run_ticks{ rig, ticks = 165, from = 0, speed = 1.2 },
+            run_ticks{ rig, ticks = 66, from = 60, speed = 1.4 },
+        ]
+        for s at i in poses {
+            _ = anim::evaluate_visual_pose{ rig, a = s, b = s, alpha = 0.0, root = id, ground = flat_ground, look = null, ik = false, out = bones[..] }
+            draw_ground{ &c, panel = @as(u32, i), front = false, ground = flat_ground }
+            draw_figure{ &c, model = l.reference, binding = l.binding, skeleton = l.skeleton, bones = bones[..], root = id, panel = @as(u32, i), front = false }
+        }
+        _ = anim::evaluate_visual_pose{ rig, a = poses[3], b = poses[3], alpha = 0.0, root = id, ground = flat_ground, look = null, ik = false, out = bones[..] }
+        draw_ground{ &c, panel = 7, front = false, ground = flat_ground }
+        draw_figure{ &c, model = mara, binding = mara_binding, skeleton = l.skeleton, bones = bones[..], root = id, panel = 7, front = false }
+        let root = upright{ x = 0.0, y = 0.0, z = 0.12 }
+        _ = anim::evaluate_visual_pose{ rig, a = poses[0], b = poses[0], alpha = 0.0, root, ground = step_ground, look = math::Vec3{ x = 2.0, y = 1.5, z = 1.2 }, ik = true, out = bones[..] }
+        draw_ground{ &c, panel = 8, front = true, ground = step_ground }
+        draw_figure{ &c, model = l.reference, binding = l.binding, skeleton = l.skeleton, bones = bones[..], root, panel = 8, front = true }
+        let path = try join{ &h, dir = out, name = "anim_poses.png" }
+        defer release_bytes{ &h, s = path }
+        try png::save(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path, image = png::Image{ width = w, height = PANEL_H, rgba = c.rgba }, alpha = false, bottom_up = false }
+        _ = @fmt(&io, "INFO picture {} (idle 0 s, idle 1 s, walk phases 0, 0.25, 0.5, 0.75, 0.1 s into idle -> walk, npc_mara walking, front: feet on a 12 cm step with look-at)\n", path)
+    }
+}
