@@ -27,13 +27,6 @@ as the write-ups gave them.
    (about 25), hud (about 40), chargen (4), minigames (about 46), rules (about 40), screens (about
    15), script (8), video (8).
 
-3. **A sink of the program's own needs a writer per exact type** (a `u16` hole had none), and
-   every `@fmt` onto the console needs `_ =` though its writers can't fail (35 in the spike).
-   (The rest of this entry is fixed: a hole takes a spec, `{:<16}`, `{:08x}`, `{:.3}`, so the
-   wrapper types and their writers are gone, and an f32's 100.0 prints as `100.0`.) *Hit by
-   5:* glspike (35), engine (2), audio (3 writers), data (1), script (about 15, and six
-   writers).
-
 5. **Sources come by directory, and a directory is one flat namespace.** `build::add_sources`
     takes a directory and `build::exe` one without its subdirectories, so a tool can't pick one
     file (the dialog panels and lip sync moved to directories of their own), and one half-written
@@ -187,10 +180,6 @@ as the write-ups gave them.
     to 4,000 requests a second. Written: a journal of the program's own, a shared buffer under
     a mutex that one writer task writes out (serve/src/access.ctx, about 90 lines). A std
     writer that tasks share, written out by line, would say it. *Hit by 1:* serve.
-
-45. **A type's `@fmt` writer reaches one sink.** `net::Address` has writers into a
-    `utf8::Builder` only, so printing one to an `Io` or an `io::Stderr` goes through a builder
-    over an arena first (serve/src/run.ctx). *Hit by 1:* serve.
 
 46. **An error doesn't become a `?error` in one step.** `failure = error`, for an inferred
     set's error and a `failure: ?error`, and `failure = net::reset`, are errors: a set converts

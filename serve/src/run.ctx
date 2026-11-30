@@ -17,12 +17,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut net: Net, mut threads: Threa
         return 1
     }
     let listener = net::listen{ &net, address = options.address, backlog = 0 } iferr err{ error } {
-        // Address's writer is a Builder's only (docs/todo/friction.md, 45).
-        let mut buf: [128]u8
-        let mut heap = arena::new{ buf = buf[..] }
-        let mut b = utf8::builder(arena::Arena){ realloc = arena::alloc, &heap }
-        _ = utf8::push_fmt{ &b, text = @fmt("{}", net::push_address{ address = options.address, _ }) }
-        io::eprint_fmt{ &io, text = @fmt("serve: can't listen on {}: {}\n", utf8::view{ b }.bytes, error) }
+        io::eprint_fmt{ &io, text = @fmt("serve: can't listen on {}: {}\n", net::push_address{ address = options.address, _ }, error) }
         return 1
     }
     defer net::close_listener{ &net, listener }
