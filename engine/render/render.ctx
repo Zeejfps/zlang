@@ -283,51 +283,6 @@ namespace render {
     // so they stay in front of whatever the camera touches.
     struct Viewmodel { fov_y: f32 = 0.8727, depth_scale: f32 = 0.22 }
 
-    // HUD items, drawn over the finished frame in order (before Frame.ui), in output pixels from its top-left
-    // corner (output_size gives the size). Colours blend by their alpha. Text is the built-in
-    // 8x8 font (font8x8.ctx) at `size` pixels high, rounded to a whole multiple of 8 (16, 24, 32
-    // look crispest); `x, y` is the top-left of its first line, and '\n' starts a new line.
-    // `text_shadow` draws a drop shadow of colour `shadow` one glyph pixel down and right.
-    union HudItem {
-        rect{ x: f32, y: f32, w: f32, h: f32, color: Color },
-        text{ x: f32, y: f32, size: f32, color: Color, text: []u8 },
-        text_shadow{ x: f32, y: f32, size: f32, color: Color, shadow: Color, text: []u8 },
-    }
-
-    // ---- text metrics (the built-in font)
-
-    const GLYPH_SIZE: u32 = 8
-
-    // How many screen pixels one font pixel covers at text `size` (pixels high): at least 1.
-    fn text_scale { size: f32 } -> u32 {
-        let s = @round_saturate(u32, size / @as(f32, GLYPH_SIZE))
-        return @max(s, 1)
-    }
-
-    // The distance from one line's top to the next's, in pixels.
-    fn line_height { size: f32 } -> f32 { return @as(f32, text_scale{ size } * (GLYPH_SIZE + 2)) }
-
-    // The width in pixels of `text`'s widest line at `size`: to centre, right-align or wrap.
-    fn measure_text { text: []u8, size: f32 } -> f32 {
-        let advance = text_scale{ size } * GLYPH_SIZE
-        let mut widest: u32 = 0
-        let mut line: u32 = 0
-        for c in text {
-            if c == '\n' { line = 0 } else { line = line + 1 }
-            widest = @max(widest, line)
-        }
-        return @as(f32, widest * advance)
-    }
-
-    // The height in pixels of `text` at `size`: its lines times line_height, less the gap after
-    // the last.
-    fn measure_text_height { text: []u8, size: f32 } -> f32 {
-        let mut lines: u32 = 1
-        for c in text { if c == '\n' { lines = lines + 1 } }
-        let scale = text_scale{ size }
-        return @as(f32, lines * scale * (GLYPH_SIZE + 2) - scale * 2)
-    }
-
     // Everything one frame draws. The renderer keeps nothing of it after draw_frame returns.
     struct Frame {
         camera: Camera,
@@ -339,7 +294,6 @@ namespace render {
         time: f32 = 0.0,                           // seconds, for animated shading
         instances: []Instance,
         lights: []PointLight,                      // all of them (at most 1024: render_vk/vis/lights.ctx)
-        hud: []HudItem,
         viewmodel: Viewmodel = Viewmodel{ .. },    // how viewmodel instances are drawn
         atmosphere: Atmosphere = Atmosphere{ .. }, // the sky, the sun's colour, the aerial perspective and the sky light
         // The frame's Interior volumes (at most MAX_INTERIORS; GI gives each its own probe
@@ -348,9 +302,9 @@ namespace render {
         // The skinned instances' palettes, each instance's a run (Instance.palette_first, _count).
         palettes: []math::Mat4 = slice::empty(math::Mat4){},
         // The UI (render_vk/PIPELINE.md, UI pass): ui/'s staged draw list (ui/PLAN.md section 2.6,
-        // `ui_stage::stage` of the frame's ui::DrawList), drawn over the finished frame after the
-        // HUD items, never jittered or tonemapped. Its canvas is output pixels from the top-left
-        // corner (output_size), as the HUD's. Its images are this renderer's (create_ui_image).
+        // `ui_stage::stage` of the frame's ui::DrawList), drawn over the finished frame, never
+        // jittered or tonemapped: the only overlay. Its canvas is output pixels from the top-left
+        // corner (output_size). Its images are this renderer's (create_ui_image).
         // The renderer reads it during draw_frame only; uploads are skipped while its `revision`
         // is the one a frame slot already holds. Null: no UI.
         ui: ?*ui_stage::Staged = null,

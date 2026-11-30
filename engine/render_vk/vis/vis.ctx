@@ -39,13 +39,13 @@
 //             `hdr`; its alpha into the reactive mask; then the control words (statistics, ray
 //             counts) into the slot's read-back buffer
 //   exposure  eye adaptation's histogram of the finished picture (gi.ctx)
-// The post, HUD and output passes after them (frame.ctx, hud.ctx) have their own set
-// (pipelines.ctx).
+// The post, UI and output passes after them (frame.ctx, ui.ctx) have their own sets
+// (pipelines.ctx, ui.ctx).
 //
 // One descriptor set layout for every visibility pass (a set per frame in flight); 0-2 are
-// common.slang's bindings (shaders/vis/scene.slang). 3-6 are unused here: 3 and 6 are the post
-// and HUD set's, 4 and 5 held the removed forward renderer's shadow atlas; the live bindings
-// keep their numbers (PIPELINE.md, Scene on the GPU).
+// common.slang's bindings (shaders/vis/scene.slang). 3-6 are unused here: 3 is the post set's,
+// 4 and 5 held the removed forward renderer's shadow atlas, 6 the removed HUD pass's font atlas;
+// the live bindings keep their numbers (PIPELINE.md, Scene on the GPU).
 //   0  uniform   Globals (frame.ctx; the frame slot's)     19  sampled  the ID target
 //   1  storage   instances (scene.ctx; GpuInstance[])      20  sampled  depth
 //   2  storage   cell offsets (the frame slot's)           21  sampled  the pyramid, every level

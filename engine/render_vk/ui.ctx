@@ -1,5 +1,5 @@
 // The UI pass (PIPELINE.md, UI pass): ui/'s staged draw list (render::Frame.ui, a
-// ui_stage::Staged; ui/PLAN.md section 2.6) drawn over `ldr` after the tonemap and the HUD, before
+// ui_stage::Staged; ui/PLAN.md section 2.6) drawn over `ldr` after the tonemap, before
 // output. It does with a Staged what PLAN 2.6 lists, as ui/gl/device.ctx (the OpenGL backend) does:
 //
 //   - uploads skipped while a frame slot already holds the Staged's `revision` (each slot has its
@@ -616,7 +616,7 @@ namespace rvk {
             }
             stats.atlas_bytes = @as(u64, c.w) * @as(u64, c.h)
         }
-        // What the tonemap and the HUD wrote, then blending reads and writes it.
+        // What the tonemap wrote, then blending reads and writes it.
         transition{
             vkc = &g, cmd, image = b.ldr.image, aspect = vk::IMAGE_ASPECT_COLOR,
             old_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, new_layout = vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

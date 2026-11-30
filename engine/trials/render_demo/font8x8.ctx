@@ -1,9 +1,60 @@
-// The glyphs of font8x8_basic (Daniel Hepper, public domain; from the IBM VGA fonts via Marcel
-// Sondaar, public domain): engine/third_party/font8x8-8e279d2/font8x8_basic.h, U+0000 to U+007F,
-// converted to a ctxlang table. Glyph c is bytes c*8 .. c*8+8, one byte per row from the top;
-// bit 0 of a byte is the row's leftmost pixel.
-namespace render {
-    const FONT8X8: [1024]u8 = [
+// render_demo's own font, test data of the trial: the glyphs of font8x8_basic (Daniel Hepper, public
+// domain; from the IBM VGA fonts via Marcel Sondaar, public domain), from
+// engine/third_party/font8x8-8e279d2/font8x8_basic.h, U+0000 to U+007F, converted to a ctxlang table.
+// Glyph c is bytes c*8 .. c*8+8, one byte per row from the top; bit 0 of a byte is the row's
+// leftmost pixel. Two things read it: the caption panel's text (scene.ctx), the table registered
+// with ui/ as bitmap glyph tables (make_font: no font file, no FreeType), and the glyph texture of
+// the materials scene (textures.ctx), whose motion-vector limits were measured on this pattern.
+
+use std::alloc
+
+namespace font8x8 {
+    const FIRST: u32 = 32                         // the printable characters, 32 to 126
+    const COUNT: usize = 95
+
+    // The table as a ui glyph table whose pixels the program supplies (`image.id` 0), each font
+    // pixel `magnify` x `magnify` texels: a 16 x 8 grid of cells 8 * magnify texels square as
+    // coverage bytes (255 inked), glyph c in cell c. Font units are those texels (a glyph, its
+    // advance and the line all 8 * magnify), so text at size 8 * magnify draws texel for pixel:
+    // ui/'s glyph shader samples a table glyph drawn larger with linear filtering, which blurs
+    // a magnified 8 x 8 cell, so each size the panel uses is its own table. The glyphs and the
+    // coverage are allocated from `heap` once: they must live as long as the draw list naming them.
+    fn make_font(S) { realloc: alloc::Fn(S), mut heap: S, magnify: usize } -> !ui::FontDef {
+        let m = @max(magnify, 1)
+        let cell = 8 * m
+        let width = 16 * cell
+        let height = 8 * cell
+        let glyphs = try alloc::make(ui::Glyph, S){ realloc, &heap, count = COUNT }
+        let pixels = try alloc::make(u8, S){ realloc, &heap, count = width * height }
+        for c in 0..128 {
+            let cx = (c % 16) * cell
+            let cy = (c / 16) * cell
+            for y in 0..cell {
+                let bits = BITS[c * 8 + y / m]
+                for x in 0..cell {
+                    pixels[(cy + y) * width + cx + x] = if ((bits >> @as(u8, x / m)) & 1) != 0 { 255 } else { 0 }
+                }
+            }
+        }
+        let fw = @as(f32, width)
+        let fh = @as(f32, height)
+        let size = @as(f32, cell)
+        for i in 0..COUNT {
+            let c = i + @as(usize, FIRST)
+            let u = @as(f32, (c % 16) * cell)
+            let v = @as(f32, (c / 16) * cell)
+            glyphs[i] = ui::Glyph{
+                uv = ui::Uv{ u0 = u / fw, v0 = v / fh, u1 = (u + size) / fw, v1 = (v + size) / fh },
+                width = size, height = size, left = 0.0, top = 0.0, advance = size,
+            }
+        }
+        return ui::FontDef{
+            kind = ui::FontKind::bitmap{ image = ui::Image{ .. }, glyphs, first = FIRST, pixels, pixels_width = @as(u32, width), pixels_height = @as(u32, height) },
+            encoding = ui::Encoding::bytes, height = size, ascent = size - @as(f32, m),
+        }
+    }
+
+    const BITS: [1024]u8 = [
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,   // U+0000 (nul)
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,   // U+0001
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,   // U+0002
