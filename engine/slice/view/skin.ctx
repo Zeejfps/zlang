@@ -1,0 +1,463 @@
+// Skinned people (README.md, Skinned people): each rig record's skinned mesh loaded once and
+// kept for the run, and per frame every drawable actor with a rig posed from its Anim rows
+// (engine/anim's visual pose: foot IK on the ground, look-at toward the viewer), its palette in
+// Frame.palettes and one skinned Instance. Reads the World, never writes it: the gameplay pose
+// is the game's (game/anim.ctx); a Coarse row between its updates and a Data-level actor's pose
+// are worked out here on copies.
+//
+//   load:  a.skins = try load_skins{ &r, &fs, &io, &clock, &lib, world, sources, heap }   (assets.ctx)
+//   frame: add_skinned{ .. } for each chosen drawable (view.ctx, add_drawables)
+//   tests: ask_skin_probe, then build_frame, then print_skin_probe (app/run.ctx, shots)
+
+use std::{Clock, Fs, Io, alloc, arena, clock, heap, list, math as libm}
+
+namespace view {
+    // A rig record's skinned mesh, uploaded once (always needed: the people are few and on
+    // screen all the time: PLAN's "always-needed assets"), and its joints bound to the rig's
+    // skeleton.
+    struct RigMesh { rig: data::Id, mesh: render::MeshId, binding: anim::Binding, joints: u32, triangles: u32 }
+
+    // What a probed frame measured for one skinned actor (print_skin_probe prints it).
+    struct SkinRecord {
+        id: data::Id,
+        level: game::SimLevel,
+        // The bones' screen box and the actor's origin on screen, in pixels.
+        box: [4]f32,
+        anchor: [2]f32,
+        // Each ankle's height over the ground under it less the ankle height (m): with foot IK,
+        // and the same pose evaluated without it (the control).
+        gap: [2]f32,
+        gap_off: [2]f32,
+        // Degrees between the head's forward and the way to the viewer's eye: with look-at, and
+        // without it (the control); -1 when the actor isn't looking at the viewer.
+        head: f32,
+        head_off: f32,
+        // The ankles where they are drawn.
+        feet: [2]world::Pos,
+    }
+
+    struct Skins {
+        heap: *mut heap::Heap,
+        meshes: list::List(RigMesh, heap::Heap),
+        // The probe (tests): build_frame measures every skinned actor while it is on.
+        probe: bool = false,
+        records: list::List(SkinRecord, heap::Heap),
+        skinned: u32 = 0,
+        capped: u32 = 0,
+        palette_count: u32 = 0,
+    }
+
+    // The most actors posed and skinned a frame, nearest the eye first; the rest draw their mesh
+    // record's rigid model. Why 64: the renderer's skinned vertex buffer holds 121 of the slice's
+    // 8 264-vertex figures, and the visual pose costs 3 us an actor (0.2 ms for 64).
+    const SKIN_CAP: usize = 64
+    // Instance id of an actor's skinned mesh: entity x 64 + SKIN_ID (view.ctx, add_mesh).
+    const SKIN_ID: u64 = 41
+    // An actor whose feet are this far off the terrain stands on a floor (a building's, the
+    // mine's): its feet are planted flat at its own height.
+    const FLOOR_GAP: f32 = 0.15
+    // Where an actor looks when nobody pulls its attention: ahead, at eye height.
+    const LOOK_AHEAD: f32 = 4.0
+    const EYE_HEIGHT: f32 = 1.6
+    const MAX_BONES: usize = 32
+
+    // ---- load
+
+    // Every loaded rig's skinned mesh (its record's `mesh`) uploaded skinned, its materials by
+    // name through the material records (models.ctx, find_model_material), its skin bound to the
+    // rig's skeleton. Null when no rig is loaded (a World built from text). Prints one line.
+    fn load_skins {
+        mut r: render::Renderer, mut fs: Fs, mut io: Io, mut clock: Clock, mut lib: Library, world: game::World,
+        sources: Sources, mut report: LoadReport, heap: *mut heap::Heap,
+    } -> !?*mut Skins {
+        if world.animation.rigs.len == 0 { return null }
+        let t0 = clock::read_monotonic{ &clock }
+        let skins = try alloc::new(Skins, heap::Heap){ realloc = heap::alloc, heap, value = Skins{
+            heap,
+            meshes = list::new(RigMesh){ realloc = heap::alloc, heap },
+            records = list::new(SkinRecord){ realloc = heap::alloc, heap }, ..
+        } }
+        let mut triangles: u32 = 0
+        for lr in list::items{ list = world.animation.rigs } {
+            let def = game::find_rig_def{ defs = world.defs, id = lr.id } ifnull { continue }
+            let rm = load_rig_mesh{ &r, &fs, &io, &lib, defs = world.defs, rig = lr.rig, id = lr.id, file = def.mesh, sources, &report, heap } iferr err{ error } {
+                free_skins{ skins }
+                return error
+            }
+            triangles = triangles + rm.triangles
+            list::push{ list = &skins.meshes, item = rm } iferr err{ error } {
+                free_skins{ skins }
+                return error
+            }
+        }
+        _ = @fmt(&io, "view: rigs: {} skinned meshes, {} triangles, kept for the run; load {:.1} ms\n", skins.meshes.len, triangles, elapsed_ms{ &clock, since = t0 })
+        return skins
+    }
+
+    fn free_skins { skins: *mut Skins } {
+        let h = skins.heap
+        for m in list::items{ list = skins.meshes } { anim::free_binding(heap::Heap){ realloc = heap::alloc, heap = h, binding = m.binding } }
+        list::free{ list = &skins.meshes }
+        list::free{ list = &skins.records }
+        alloc::free(Skins, heap::Heap){ realloc = heap::alloc, heap = h, p = skins }
+    }
+
+    // One skinned GLB: its skinned parts' primitives as one mesh, a section per primitive (its
+    // material record's material), vertices in the skin's bind space.
+    fn load_rig_mesh {
+        mut r: render::Renderer, mut fs: Fs, mut io: Io, mut lib: Library, defs: game::Defs, rig: anim::Rig, id: data::Id, file: []u8,
+        sources: Sources, mut report: LoadReport, heap: *mut heap::Heap,
+    } -> !RigMesh {
+        let path = try make_path{ dir = sources.content_dir, name = file, suffix = "", heap }
+        defer free_bytes{ heap, s = path }
+        let model = try gltf::load_model(heap::Heap){ &fs, realloc = heap::alloc, heap, path }
+        defer gltf::free_model(heap::Heap){ realloc = heap::alloc, heap, model }
+        if model.skins.len == 0 { return missing_skin{ rig = id } }
+        let skin = model.skins[0]
+        let names = try alloc::make([]u8, heap::Heap){ realloc = heap::alloc, heap, count = skin.joints.len }
+        defer anim::release([]u8, heap::Heap){ realloc = heap::alloc, heap, s = names }
+        for p at i in skin.joints { names[i] = model.parts[p].name }
+        let binding = try anim::bind_mesh(heap::Heap){ realloc = heap::alloc, heap, skeleton = rig.skeleton, joint_names = names, inverse_bind = skin.inverse_bind, asset = file }
+        let mut ok = false
+        defer if not ok { anim::free_binding(heap::Heap){ realloc = heap::alloc, heap, binding } }
+
+        let mut vertices = list::new(render::Vertex){ realloc = heap::alloc, heap }
+        defer list::free{ list = &vertices }
+        let mut uvs = list::new(math::Vec2){ realloc = heap::alloc, heap }
+        defer list::free{ list = &uvs }
+        let mut joints = list::new([4]u16){ realloc = heap::alloc, heap }
+        defer list::free{ list = &joints }
+        let mut weights = list::new(math::Vec4){ realloc = heap::alloc, heap }
+        defer list::free{ list = &weights }
+        let mut indices = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &indices }
+        let mut sections = list::new(render::MeshSection){ realloc = heap::alloc, heap }
+        defer list::free{ list = &sections }
+        for part in model.parts {
+            if part.skin == null { continue }
+            let mi = part.mesh ifnull { continue }
+            for q in model.meshes[mi].primitives {
+                if q.joints.len != q.positions.len or q.weights.len != q.positions.len { return missing_skin{ rig = id } }
+                let base = @as(u32, vertices.len)
+                let first = @as(u32, indices.len)
+                for pos at k in q.positions {
+                    let c = if q.colors.len > k { q.colors[k] } else { math::Vec4{ x = 1.0, y = 1.0, z = 1.0, w = 1.0 } }
+                    let n = if q.normals.len > k { q.normals[k] } else { math::Vec3{ x = 0.0, y = 0.0, z = 1.0 } }
+                    try list::push{ list = &vertices, item = render::Vertex{ pos, normal = n, color = render::Rgba8{
+                        r = encode_byte{ x = c.x }, g = encode_byte{ x = c.y }, b = encode_byte{ x = c.z }, a = @round_saturate(u8, c.w * 255.0),
+                    } } }
+                    try list::push{ list = &uvs, item = if q.uvs.len > k { q.uvs[k] } else { math::Vec2{ x = 0.0, y = 0.0 } } }
+                    try list::push{ list = &joints, item = q.joints[k] }
+                    try list::push{ list = &weights, item = q.weights[k] }
+                }
+                for x in q.indices { try list::push{ list = &indices, item = base + x } }
+                let mut material = render::DEFAULT_MATERIAL
+                if q.material is some{ value } {
+                    material = try find_model_material{ &r, &fs, &io, &lib, defs, model = file, g = model.materials[value], sources, &report, heap }
+                }
+                try list::push{ list = &sections, item = render::MeshSection{ first_index = first, index_count = @as(u32, q.indices.len), material } }
+            }
+        }
+        if indices.len == 0 { return missing_skin{ rig = id } }
+        let data = render::MeshData{
+            vertices = list::items{ list = vertices }, indices = list::items{ list = indices },
+            uvs = list::items{ list = uvs }, sections = list::items{ list = sections },
+        }
+        let mesh = try render::upload_skinned_mesh{ &r, mesh = data, skin = render::SkinData{ joints = list::items{ list = joints }, weights = list::items{ list = weights } } }
+        ok = true
+        return RigMesh{ rig = id, mesh, binding, joints = @as(u32, skin.joints.len), triangles = @as(u32, indices.len / 3) }
+    }
+
+    // A rig record's mesh has no skin, or a skinned primitive lacks joints or weights.
+    error missing_skin{ rig: data::Id }
+
+    fn find_rig_mesh { skins: *mut Skins, rig: data::Id } -> ?RigMesh {
+        for m in list::items{ list = skins.meshes } {
+            if m.rig == rig { return m }
+        }
+        return null
+    }
+
+    // The rig an entity is drawn with: its mesh record's (NONE for none).
+    fn find_drawn_rig { world: game::World, mesh: data::Id } -> data::Id {
+        let def = game::find_mesh_def{ defs = world.defs, id = mesh } ifnull { return data::NONE }
+        return def.rig
+    }
+
+    // ---- choosing
+
+    // Which drawables are drawn skinned: those with a rig mesh loaded, the SKIN_CAP nearest the
+    // viewer. In `scratch`; every entry false without skins.
+    fn choose_skinned { world: game::World, assets: Assets, drawables: []game::Drawable, viewer: world::Pos, scratch: *mut arena::Arena } -> ![]mut bool {
+        let chosen = try alloc::make(bool, arena::Arena){ realloc = arena::alloc, heap = scratch, count = drawables.len }
+        for &c in chosen { c = false }
+        let skins = assets.skins ifnull { return chosen }
+        skins.skinned = 0
+        skins.capped = 0
+        // The nearest SKIN_CAP, kept sorted by distance (insertion).
+        let mut near: [64]f32
+        let mut at: [64]usize
+        let mut n: usize = 0
+        for d at i in drawables {
+            let rig = find_drawn_rig{ world, mesh = d.mesh }
+            if rig == data::NONE or find_rig_mesh{ skins, rig } == null { continue }
+            let v = world::delta_pos{ a = d.pos, b = viewer }
+            let dist = math::vec3::length{ v }
+            if n == SKIN_CAP and dist >= near[n - 1] {
+                skins.capped = skins.capped + 1
+                continue
+            }
+            if n == SKIN_CAP { skins.capped = skins.capped + 1 } else { n = n + 1 }
+            let mut k = n - 1
+            while k > 0 and near[k - 1] > dist {
+                near[k] = near[k - 1]
+                at[k] = at[k - 1]
+                k = k - 1
+            }
+            near[k] = dist
+            at[k] = i
+        }
+        for k in 0..n { chosen[at[k]] = true }
+        skins.skinned = @as(u32, n)
+        return chosen
+    }
+
+    // ---- the pose
+
+    // The two tick states the visual pose blends by alpha, from the rows (never written):
+    //   Full, Coarse  last tick's row and this tick's; a row not stepped this tick (Coarse steps
+    //                 every 4th) advanced on a copy by the ticks since it was (anim's own step)
+    //   Data levels   (rows reduced: phase 0) the state for its ground speed at the phase of data
+    //                 (game::find_data_phase, promotion's): walked metres over the stride, or
+    //                 the clock; so a far walker's legs move with the ground it covers
+    //   dormant       its row, still
+    struct TickPoses { a: anim::PoseState, b: anim::PoseState }
+
+    fn find_tick_poses { world: game::World, rig: anim::Rig, id: data::Id, tick: u64 } -> TickPoses {
+        let row = data::get_row{ table = world.now.anims, id }
+        let before = if tick > 0 { tick - 1 } else { 0 }
+        if row is some{ value = now } {
+            if data::has_row{ table = world.now.dormant, id } { return TickPoses{ a = now.pose, b = now.pose } }
+            if game::has_body_level{ level = game::find_anim_level{ world, id } } {
+                let prev = data::get_row{ table = world.animation.prev, id } ifnull now
+                let first = if prev.rig == now.rig { prev } else { now }
+                return TickPoses{ a = advance_pose{ rig, row = first, tick = before }, b = advance_pose{ rig, row = now, tick } }
+            }
+            return find_data_poses{ world, rig, id, pose = now.pose, tick }
+        }
+        return find_data_poses{ world, rig, id, pose = anim::start_pose{ rig }, tick }
+    }
+
+    // The row's pose at `tick`: as it is when stepped then (or later), else stepped on a copy.
+    fn advance_pose { rig: anim::Rig, row: game::Anim, tick: u64 } -> anim::PoseState {
+        if row.tick >= tick { return row.pose }
+        let mut p = row.pose
+        _ = anim::step_gameplay_pose{ rig, state = &p, dt = @as(f32, tick - row.tick) / 60.0 }
+        return p
+    }
+
+    fn find_data_poses { world: game::World, rig: anim::Rig, id: data::Id, pose: anim::PoseState, tick: u64 } -> TickPoses {
+        let speed = game::find_ground_speed{ world, id, tick, ticks = 1 }
+        let mut b = game::reduce_pose{ rig, pose, speed }
+        b.switches = pose.switches
+        let mut a = b
+        b.phase = game::find_data_phase{ world, id, rig, pose = b, speed, tick }
+        a.phase = game::find_data_phase{ world, id, rig, pose = a, speed, tick = if tick > 0 { tick - 1 } else { 0 } }
+        return TickPoses{ a, b }
+    }
+
+    // The ground under (x, y) metres from `origin` (world axes), as a height over the origin:
+    // the terrain store's finest resident (full detail near the player). On a floor the feet are
+    // planted flat at the actor's own height. Floors of buildings aren't sampled: the view has no
+    // collision (physics owns it), and the slice's floors are flat.
+    fn find_local_ground { land: terrain::Loaded, origin: world::Pos, floor: bool, x: f32, y: f32 } -> f32 {
+        if floor { return 0.0 }
+        let p = world::offset_pos{ p = origin, d = math::Vec3{ x, y, z = 0.0 } }
+        return terrain::sample_ground{ land, pos = p }.z - origin.z
+    }
+
+    fn is_on_floor { land: terrain::Loaded, pos: world::Pos } -> bool {
+        return libm::fabsf{ x = terrain::sample_ground{ land, pos }.z - pos.z } > FLOOR_GAP
+    }
+
+    // Where the camera is, for the probe's screen positions.
+    struct SkinCamera { pos: world::Pos, rot: math::Quat, fov_y: f32, width: f32, height: f32 }
+
+    // Draws one actor skinned: its visual pose rooted at `pos` turned by `body`, its palette
+    // appended to `palettes`, its Instance. False when it can't be (no rig mesh, no rig): the
+    // caller draws it rigid.
+    fn add_skinned {
+        world: game::World, assets: Assets, land: terrain::Loaded, d: game::Drawable, pos: world::Pos, body: math::Quat,
+        attention: f32, viewer: world::Pos, alpha: f32, tick: u64, cam: SkinCamera,
+        mut instances: list::List(render::Instance, arena::Arena), mut palettes: list::List(math::Mat4, arena::Arena),
+    } -> !bool {
+        let skins = assets.skins ifnull { return false }
+        let rig_id = find_drawn_rig{ world, mesh = d.mesh }
+        let rm = find_rig_mesh{ skins, rig = rig_id } ifnull { return false }
+        let rig = game::find_anim_rig{ world, rig = rig_id } ifnull { return false }
+        let n = rig.skeleton.all.len
+        if n > MAX_BONES { return false }
+        let mut model: [32]math::Mat4
+        let poses = find_tick_poses{ world, rig, id = d.id, tick }
+        let root = math::mat4::rotation{ q = body }
+        let floor = is_on_floor{ land, pos }
+        let look = find_look_target{ pos, body, viewer, attention }
+        _ = anim::evaluate_visual_pose{ rig, a = poses.a, b = poses.b, alpha, root, ground = find_local_ground{ land, origin = pos, floor, _ }, look, ik = true, out = model[..n] }
+        let j = @as(usize, rm.joints)
+        let at = palettes.len
+        try list::reserve{ list = &palettes, extra = j }
+        for _ in 0..j { try list::push{ list = &palettes, item = math::mat4::identity{} } }
+        anim::compute_skinning{ model = model[..n], binding = rm.binding, out = list::items{ list = palettes }[at..at + j] }
+        try list::push{ list = &instances, item = render::Instance{
+            mesh = rm.mesh, pos, rot = body, scale = math::vec3::splat{ s = 1.0 }, tint = WHITE, emissive = 1.0,
+            id = @as(u64, d.id) *% 64 + SKIN_ID, palette_first = @as(u32, at), palette_count = rm.joints, ..
+        } }
+        skins.palette_count = @as(u32, palettes.len)
+        if skins.probe {
+            try probe_actor{ world, skins, land, rig, poses, d, pos, body, root, floor, look, viewer, alpha, cam, model = model[..n] }
+        }
+        return true
+    }
+
+    // The head's target (world axes, metres from the actor's origin): the viewer's eye as its
+    // attention rises (find_attention: an NPC with a dialogue within 6 m, view.ctx), blended from
+    // straight ahead; null when nothing pulls it (the clip's own head).
+    fn find_look_target { pos: world::Pos, body: math::Quat, viewer: world::Pos, attention: f32 } -> ?math::Vec3 {
+        if attention <= 0.0 { return null }
+        let ahead = math::vec3::add{ a = math::quat::rotate{ q = body, v = math::Vec3{ x = LOOK_AHEAD, y = 0.0, z = 0.0 } }, b = math::Vec3{ x = 0.0, y = 0.0, z = EYE_HEIGHT } }
+        let eye = world::delta_pos{ a = viewer, b = pos }
+        return math::vec3::lerp{ a = ahead, b = eye, t = attention }
+    }
+
+    // ---- the probe (tests: tests/world/anim_view.sh)
+
+    // The next build_frame measures every skinned actor (SkinRecord); print_skin_probe prints
+    // and clears.
+    fn ask_skin_probe { assets: Assets } {
+        let skins = assets.skins ifnull { return }
+        skins.probe = true
+        list::clear{ list = &skins.records }
+    }
+
+    fn probe_actor {
+        world: game::World, skins: *mut Skins, land: terrain::Loaded, rig: anim::Rig, poses: TickPoses, d: game::Drawable,
+        pos: world::Pos, body: math::Quat, root: math::Mat4, floor: bool, look: ?math::Vec3, viewer: world::Pos, alpha: f32,
+        cam: SkinCamera, model: []math::Mat4,
+    } -> ! {
+        let n = model.len
+        let mut rec = SkinRecord{
+            id = d.id, level = game::find_anim_level{ world, id = d.id },
+            box = [1.0e9, 1.0e9, -1.0e9, -1.0e9], anchor = [0.0, 0.0], gap = [0.0, 0.0], gap_off = [0.0, 0.0],
+            head = -1.0, head_off = -1.0, feet = [pos, pos],
+        }
+        for m in model {
+            let s = project_point{ cam, p = world::offset_pos{ p = pos, d = math::mat4::transform_point{ m = root, p = math::mat4::get_translation{ m } } } }
+            rec.box[0] = @min(rec.box[0], s[0])
+            rec.box[1] = @min(rec.box[1], s[1])
+            rec.box[2] = @max(rec.box[2], s[0])
+            rec.box[3] = @max(rec.box[3], s[1])
+        }
+        rec.anchor = project_point{ cam, p = pos }
+        let ground = find_local_ground{ land, origin = pos, floor, _ }
+        rec.gap = measure_gaps{ rig, root, model, ground }
+        for k in 0..2 {
+            let ankle = math::mat4::transform_point{ m = root, p = math::mat4::get_translation{ m = model[rig.body.legs[k].foot] } }
+            rec.feet[k] = world::offset_pos{ p = pos, d = ankle }
+        }
+        // The controls: the same pose without foot IK (nor look-at), and without look-at.
+        let mut other: [32]math::Mat4
+        _ = anim::evaluate_visual_pose{ rig, a = poses.a, b = poses.b, alpha, root, ground, look = null, ik = false, out = other[..n] }
+        rec.gap_off = measure_gaps{ rig, root, model = other[..n], ground }
+        if look != null {
+            let eye = world::delta_pos{ a = viewer, b = pos }
+            rec.head = measure_head_angle{ rig, root, model, eye }
+            _ = anim::evaluate_visual_pose{ rig, a = poses.a, b = poses.b, alpha, root, ground, look = null, ik = true, out = other[..n] }
+            rec.head_off = measure_head_angle{ rig, root, model = other[..n], eye }
+        }
+        try list::push{ list = &skins.records, item = rec }
+    }
+
+    // Each ankle's height over the ground under it, less the ankle's own height over the sole.
+    fn measure_gaps { rig: anim::Rig, root: math::Mat4, model: []math::Mat4, ground: &fn{ x: f32, y: f32 } -> f32 } -> [2]f32 {
+        let mut out: [2]f32 = [0.0, 0.0]
+        for k in 0..2 {
+            let a = math::mat4::transform_point{ m = root, p = math::mat4::get_translation{ m = model[rig.body.legs[k].foot] } }
+            out[k] = a.z - rig.body.ankle_height - ground{ x = a.x, y = a.y }
+        }
+        return out
+    }
+
+    // Degrees between the head's forward (its frame's body.head_forward) and the way from the
+    // head to `eye` (both in world axes about the actor's origin).
+    fn measure_head_angle { rig: anim::Rig, root: math::Mat4, model: []math::Mat4, eye: math::Vec3 } -> f32 {
+        let m = math::mat4::mul{ a = root, b = model[rig.body.head] }
+        let forward = math::vec3::normalize{ v = math::mat4::transform_dir{ m, v = rig.body.head_forward } }
+        let want = math::vec3::normalize{ v = math::vec3::sub{ a = eye, b = math::mat4::get_translation{ m } } }
+        return math::degrees{ radians = libm::acosf{ x = @clamp(math::vec3::dot{ a = forward, b = want }, -1.0, 1.0) } }
+    }
+
+    // A world position in pixels (x right, y down) through the camera (render::look_rotation's
+    // frame: right +X, forward +Y, up +Z).
+    fn project_point { cam: SkinCamera, p: world::Pos } -> [2]f32 {
+        let d = world::delta_pos{ a = p, b = cam.pos }
+        let local = math::quat::rotate{ q = math::quat::conjugate{ q = cam.rot }, v = d }
+        let depth = @max(local.y, 0.001)
+        let t = libm::tanf{ x = 0.5 * cam.fov_y }
+        let aspect = cam.width / cam.height
+        let x = local.x / depth / (t * aspect)
+        let y = local.z / depth / t
+        return [(x + 1.0) * 0.5 * cam.width, (1.0 - y) * 0.5 * cam.height]
+    }
+
+    // One line per skinned actor the probed frame measured, and the frame's counts; then the
+    // CPU cost of the frame's animation work (choose, pose, skin), timed over `repeat` runs.
+    fn print_skin_probe {
+        mut io: Io, mut clock: Clock, assets: Assets, world: game::World, land: terrain::Loaded, alpha: f32, look: Look,
+        scratch: *mut arena::Arena,
+    } -> ! {
+        let skins = assets.skins ifnull { return }
+        skins.probe = false
+        if skins.skinned == 0 { return }
+        let tick = game::find_tick{ world }
+        for rec in list::items{ list = skins.records } {
+            _ = @fmt(&io, "anim_view: tick {} {} {}: box {:.1} {:.1} {:.1} {:.1} anchor {:.1} {:.1} gap {:.4} {:.4} ik_off {:.4} {:.4} head {:.2} look_off {:.2} feet",
+                tick, rec.id, game::name_sim_level{ sim_level = rec.level }, rec.box[0], rec.box[1], rec.box[2], rec.box[3], rec.anchor[0], rec.anchor[1],
+                rec.gap[0], rec.gap[1], rec.gap_off[0], rec.gap_off[1], rec.head, rec.head_off)
+            for f in rec.feet { _ = @fmt(&io, " {} {} {:.4} {:.4} {:.4}", f.cx, f.cy, f.x, f.y, f.z) }
+            _ = @fmt(&io, "\n")
+        }
+        let repeat: u32 = 50
+        let t0 = clock::read_monotonic{ &clock }
+        for _ in 0..repeat {
+            let mark = arena::mark{ heap = scratch.* }
+            _ = try time_skin_work{ world, assets, land, alpha, look, scratch }
+            arena::restore{ heap = scratch, to = mark }
+        }
+        let us = @as(f64, clock::read_monotonic{ &clock } - t0) / 1000.0 / @as(f64, repeat)
+        _ = @fmt(&io, "anim_view: tick {}: {} skinned, {} capped (rigid), {} palette matrices; animation work {:.1} us a frame\n",
+            tick, skins.skinned, skins.capped, skins.palette_count, us)
+        list::clear{ list = &skins.records }
+    }
+
+    // The view's animation work for one frame, as build_frame does it: choosing, the visual
+    // poses and the palettes (instances and palettes into `scratch`).
+    fn time_skin_work { world: game::World, assets: Assets, land: terrain::Loaded, alpha: f32, look: Look, scratch: *mut arena::Arena } -> !usize {
+        let eye = try find_view{ world, alpha, look }
+        let drawables = try game::collect_drawables{ world, heap = scratch, ground = terrain::sample_ground{ land, _ } }
+        let chosen = try choose_skinned{ world, assets, drawables, viewer = eye.pos, scratch }
+        let mut instances = list::new(render::Instance){ realloc = arena::alloc, heap = scratch }
+        let mut palettes = list::new(math::Mat4){ realloc = arena::alloc, heap = scratch }
+        let cam = SkinCamera{ pos = eye.pos, rot = eye.rot, fov_y = FOV_Y, width = 1.0, height = 1.0 }
+        let tick = game::find_tick{ world }
+        for d at i in drawables {
+            if not chosen[i] { continue }
+            let pos = blend_pos{ a = d.prev_pos, b = d.pos, t = alpha }
+            let rot = math::quat::nlerp{ a = d.prev_rot, b = d.rot, t = alpha }
+            let dm = find_def_mesh{ assets, mesh_def = d.mesh } ifnull { continue }
+            let pose = find_pose{ world, dm, id = d.id, pos, rot, viewer = eye.pos }
+            let attention = find_attention{ world, id = d.id, pos, viewer = eye.pos }
+            _ = try add_skinned{ world, assets, land, d, pos, body = pose.body, attention, viewer = eye.pos, alpha, tick, cam, &instances, &palettes }
+        }
+        return instances.len
+    }
+}

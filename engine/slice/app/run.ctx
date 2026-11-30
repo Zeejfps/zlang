@@ -343,6 +343,8 @@ namespace app {
         let settled = try view::settle_view_stream{ r = gfx.r, &clock, assets = gfx.assets.*, world, land, scratch = &frames, most = 4000 }
         if settled >= 4000 { if gfx.assets.stream is some{ value = vs } { view::print_unsettled{ &io, vs = vs.*, r = gfx.r.* } } }
         arena::reset{ heap = &frames }
+        // The skinned actors' measures (view/skin.ctx): printed with the shot.
+        view::ask_skin_probe{ assets = gfx.assets.* }
         let mut frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
         if gfx.no_hud { frame.hud = slice::empty(render::HudItem){} }
         try render::draw_frame{ r = gfx.r, frame }
@@ -350,14 +352,13 @@ namespace app {
         while not render::is_scene_ready{ r = gfx.r.* } { try render::draw_frame{ r = gfx.r, frame } }
         // GI accumulates over frames: settled from a fixed start, a shot doesn't depend on what
         // was drawn before it (render_vk/PIPELINE.md, GI: the shot rule).
-        for _ in 0..8 { try render::draw_frame{ r = gfx.r, frame } }
         try render::settle{ r = gfx.r, frame }
         try render::save_screenshot{ r = gfx.r, &fs, path }
-        let dbg = render::read_stats{ r = gfx.r }
-        _ = @fmt(&io, "gi_det: view frames {}; tlas {} instances; cache {} entries, {} full\n", settled, dbg.tlas_instances, dbg.gi_cache_entries, dbg.gi_cache_full)
         // The albedo view without the HUD: its crack count (view_stream.sh's shots line).
         if gfx.cracks { _ = @fmt(&io, "tick {}: shot {}: {} crack pixels\n", game::find_tick{ world }, path, view::count_cracks{ px = try render::read_pixels{ r = gfx.r } }) }
         print_rt_stats{ &io, stats = render::read_stats{ r = gfx.r } }
+        arena::reset{ heap = &frames }
+        try view::print_skin_probe{ &io, &clock, assets = gfx.assets.*, world, land, alpha = 1.0, look = view::Look{ .. }, scratch = &frames }
         arena::reset{ heap = &frames }
         _ = @fmt(&io, "tick {}: shot {}\n", game::find_tick{ world }, path)
     }
@@ -370,9 +371,12 @@ namespace app {
         if gfx.headless {
             arena::reset{ heap = &frames }
             try view::step_view_stream{ r = gfx.r, &clock, assets = gfx.assets.*, world, land, alpha = 1.0, look = view::Look{ .. } }
+            view::ask_skin_probe{ assets = gfx.assets.* }
             let mut frame = try view::build_frame{ world, assets = gfx.assets.*, land, alpha = 1.0, look = view::Look{ .. }, size = render::output_size{ r = gfx.r.* }, scratch = &frames }
             if gfx.no_hud { frame.hud = slice::empty(render::HudItem){} }
             try render::draw_frame{ r = gfx.r, frame }
+            arena::reset{ heap = &frames }
+            try view::print_skin_probe{ &io, &clock, assets = gfx.assets.*, world, land, alpha = 1.0, look = view::Look{ .. }, scratch = &frames }
             arena::reset{ heap = &frames }
         }
         try render::save_screenshot{ r = gfx.r, &fs, path }

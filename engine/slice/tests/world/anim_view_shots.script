@@ -1,0 +1,75 @@
+// NPCs walking and idling (tests/world/anim_view.sh), every shot drawn as the game draws it (shot_now,
+// after 5 frames of history): a Redbrook resident walking to the fire at noon, one idling at the well,
+// Warden Mara by the outpost's fire; then talking to the caravan's trader on the road (his head
+// turns to the player's eye: the probe's `head` against `look_off`). OUT is the shots' folder.
+wait 12:04
+teleport 5 5 112.5 97.0 ground
+step 60
+face rb_farmer
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/walker.png
+step 1
+teleport 5 5 110.5 112.0 ground
+step 60
+face rb_drawer
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/idler.png
+step 1
+teleport 0 0 45.0 28.6 ground
+step 60
+face mara
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/mara.png
+step 1
+wait 13:25
+teleport 3 2 127.6 120.8 ground
+wait 13:27
+face caravan_trader
+step 1
+press e
+step 2
+expect talking
+step 20
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/warm.png
+step 1
+shot_now OUT/talk.png
+step 1
+dump OUT/shots.dump

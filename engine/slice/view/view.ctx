@@ -69,9 +69,11 @@ namespace view {
         let interior = find_interior_factor{ world, pos = eye.pos }
         let mut instances = list::new(render::Instance){ realloc = arena::alloc, heap = scratch }
         let mut lights = list::new(render::PointLight){ realloc = arena::alloc, heap = scratch }
+        let mut palettes = list::new(math::Mat4){ realloc = arena::alloc, heap = scratch }
         // The statics (terrain, scatter, static entities) are the renderer's already (load_assets).
         try list::reserve{ list = &instances, extra = 256 }
-        try add_drawables{ world, assets, land, alpha = t, tick, viewer = eye.pos, &instances, scratch }
+        let cam = SkinCamera{ pos = eye.pos, rot = eye.rot, fov_y = FOV_Y, width = @as(f32, size.width), height = @as(f32, size.height) }
+        try add_drawables{ world, assets, land, alpha = t, tick, viewer = eye.pos, cam, &instances, &palettes, scratch }
         try add_lights{ world, alpha = t, tick, eye = eye.pos, &lights, scratch }
         // The streamed terrain: far nodes and near cells (stream.ctx: update_view_stream ran).
         if assets.stream is some{ value = vs } { for x in list::items{ list = vs.instances } { try list::push{ list = &instances, item = x } } }
@@ -85,6 +87,7 @@ namespace view {
             time = (@as(f32, tick % 36000) + t) * game::TICK,
             instances = try list::take{ list = &instances },
             lights = try list::take{ list = &lights },
+            palettes = try list::take{ list = &palettes },
             hud,
             viewmodel = render::Viewmodel{ fov_y = VIEWMODEL_FOV_Y, depth_scale = VIEWMODEL_DEPTH },
             interiors = try find_interiors{ world, scratch },
@@ -138,16 +141,22 @@ namespace view {
 
     // Every Drawable, interpolated: a lit instance, one per glow and a model's face. A dormant
     // entity's glows draw unlit-dark (dimmed, no glow). A static entity's lit mesh is the
-    // renderer's already (load_assets).
+    // renderer's already (load_assets). An actor with a rig, among the nearest SKIN_CAP, is drawn
+    // skinned instead (skin.ctx): its body turned as find_pose turns it, its head by look-at.
     fn add_drawables {
-        world: game::World, assets: Assets, land: terrain::Loaded, alpha: f32, tick: u64, viewer: world::Pos,
-        mut instances: list::List(render::Instance, arena::Arena), scratch: *mut arena::Arena,
+        world: game::World, assets: Assets, land: terrain::Loaded, alpha: f32, tick: u64, viewer: world::Pos, cam: SkinCamera,
+        mut instances: list::List(render::Instance, arena::Arena), mut palettes: list::List(math::Mat4, arena::Arena), scratch: *mut arena::Arena,
     } -> ! {
         let drawables = try game::collect_drawables{ world, heap = scratch, ground = terrain::sample_ground{ land, _ } }
-        for d in drawables {
+        let chosen = try choose_skinned{ world, assets, drawables, viewer, scratch }
+        for d at i in drawables {
             let dm = find_def_mesh{ assets, mesh_def = d.mesh } ifnull { continue }
             let pos = blend_pos{ a = d.prev_pos, b = d.pos, t = alpha }
             let pose = find_pose{ world, dm, id = d.id, pos, rot = math::quat::nlerp{ a = d.prev_rot, b = d.rot, t = alpha }, viewer }
+            if chosen[i] {
+                let attention = find_attention{ world, id = d.id, pos, viewer }
+                if try add_skinned{ world, assets, land, d, pos, body = pose.body, attention, viewer, alpha, tick, cam, &instances, &palettes } { continue }
+            }
             let glow = d.emissive * find_flicker{ world, id = d.id, tick, alpha }
             let lit = not is_static_entity{ assets, entity = d.id }
             try add_mesh{ assets, dm, entity = d.id, pos, pose, glow, lit, &instances }

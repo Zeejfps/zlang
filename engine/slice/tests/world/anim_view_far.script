@@ -1,0 +1,42 @@
+// A Data-level walker far off (tests/world/anim_view.sh): the caravan's trader on the road seen across the
+// valley from the hill to its north-west, 148 m off (Data high: its row isn't stepped; the view poses it from data), a frame every tick for 14
+// ticks (a quarter stride apart: frames 0 and 13), then the plate once the caravan has gone by.
+wait 13:19
+teleport 3 3 2.0 74.0 ground
+wait 13:21
+face caravan_trader
+step 1
+shot OUT/far_settled.png
+actor caravan_trader
+shot_now OUT/far_00.png
+step 1
+shot_now OUT/far_01.png
+step 1
+shot_now OUT/far_02.png
+step 1
+shot_now OUT/far_03.png
+step 1
+shot_now OUT/far_04.png
+step 1
+shot_now OUT/far_05.png
+step 1
+shot_now OUT/far_06.png
+step 1
+shot_now OUT/far_07.png
+step 1
+shot_now OUT/far_08.png
+step 1
+shot_now OUT/far_09.png
+step 1
+shot_now OUT/far_10.png
+step 1
+shot_now OUT/far_11.png
+step 1
+shot_now OUT/far_12.png
+step 1
+shot_now OUT/far_13.png
+step 1
+actor caravan_trader
+step 1500
+shot_now OUT/far_plate.png
+dump OUT/far.dump

@@ -47,6 +47,8 @@ namespace view {
         // The view's streaming (stream.ctx), when the world streams: its instances (far nodes,
         // near cells) go into every frame.
         stream: ?*mut ViewStream = null,
+        // The rigs' skinned meshes (skin.ctx), loaded with the models and kept for the run.
+        skins: ?*mut Skins = null,
     }
 
     error missing_mesh{ def: data::Id, mesh: data::Id }
@@ -66,6 +68,7 @@ namespace view {
             static_entities = list::new(data::Id){ realloc = heap::alloc, heap },
             report = LoadReport{ .. },
             stream = null,
+            skins = null,
         }
         fill_assets{ &r, &fs, &io, &clock, &a, world, land, sources, heap } iferr err{ error } {
             free_assets{ assets = &a }
@@ -83,6 +86,7 @@ namespace view {
         list::free{ list = &assets.glows }
         list::free{ list = &assets.statics }
         list::free{ list = &assets.static_entities }
+        if assets.skins is some{ value } { free_skins{ skins = value } }
     }
 
     fn fill_assets {
@@ -105,6 +109,7 @@ namespace view {
                 try upload_def_mesh{ &r, &a, def = m, heap }
             }
         }
+        a.skins = try load_skins{ &r, &fs, &io, &clock, &lib, world, sources, report = &a.report, heap }
         // Terrain: one mesh per cell, drawn at the cell's south-west corner, in the terrain
         // shading model (its layers, the cell's index map, UVs in cell-local meters); with no
         // terrain layer records, its vertex colours.
