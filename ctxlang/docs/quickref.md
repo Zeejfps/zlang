@@ -73,6 +73,11 @@ fn main { mut io: Io, mut mem: Mem } -> !i32 {        // capabilities come in th
   `rng = &g.rng` and `w.heap` is `heap = w.heap`, in calls, binds and literals (§3, rule 6).
   What doesn't end in a field's name (`xs[i]`, `p.*`, `f{}`, `a.n + 1`, `gl::LINEAR`) needs
   `name =`. A trailing `..` fills the rest from same-named locals (§3, rule 7).
+- **One name per type, so calls pun.** Within a package a value of a type has one name, as a
+  field and as the locals that feed it: the type's own (`heap`, `panel`, `routine`), unless the
+  package has settled on another (KOTOR's Gui is `g`). Then `gui::set_visible{ &g, panel, tag,
+  visible }` needs no `name =`. Two of a type are named by their roles, as is a field that names
+  one (`src`/`dst`, `id = target`): those are written out, by design.
 - **Struct literals name every field** (§7), but a field may declare a default, and a literal
   ending in `..` takes the fields it leaves out from theirs: `Stats{ str = 10, .. }` for
   `struct Stats { str: i32, speed: f32 = 1.0, target: ?*T = null }`. Without `..` every field is
@@ -307,7 +312,7 @@ let p = try alloc::new(Point, arena::Arena){ realloc = arena::alloc, &heap, valu
 
 - An allocator is a function, `alloc::Fn(S)`, over state `S` the caller holds (§14, rule 3).
   std has two: the arena, and the heap, the platform's general-purpose allocator
-  (`let mut h = heap::new{ &mem }`, then `realloc = heap::alloc, heap = &h`), whose blocks any
+  (`let mut heap = heap::new{ &mem }`, then `realloc = heap::alloc, &heap`), whose blocks any
   `Heap` frees, from any thread: each task makes its own. `heap::count_live{ mem }` reads the
   process-wide bytes, blocks and peak bytes live, for a leak check around some work.
 - Lists and maps keep a pointer to their allocator state: the state must outlive them.

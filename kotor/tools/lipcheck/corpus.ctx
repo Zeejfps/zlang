@@ -19,11 +19,11 @@ fn wants_lip { kind: u16 } -> bool {
 
 // Every LIP copy in the install (lips/*.mod, 18,206 of them) must parse, begin and end at rest,
 // and give a finite pose at a few times on every head that can talk, first head at every key.
-fn corpus_check { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut rep: Report, opts: Options, hs: []Head } -> ! {
-    let st = try alloc::new(CorpusStats, heap::Heap){ realloc = heap::alloc, heap = &h, value = CorpusStats{
+fn corpus_check { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut rep: Report, opts: Options, hs: []Head } -> ! {
+    let st = try alloc::new(CorpusStats, heap::Heap){ realloc = heap::alloc, &heap, value = CorpusStats{
         copies = 0, parse_failed = 0, not_rest = 0, applies = 0, nan = 0, first_bad = [resref::empty{}, resref::empty{}, resref::empty{}], bad_count = 0,
     } }
-    let totals = try corpus::each{ &fs, h = &h, game = opts.game, want = wants_lip, visit = visit_lip{ st, hs, _ } }
+    let totals = try corpus::each{ &fs, h = &heap, game = opts.game, want = wants_lip, visit = visit_lip{ st, hs, _ } }
     io::print_fmt{ &io, text = @fmt("corpus: {} archives, {} LIP copies, {} applies on {} heads\n", totals.archives, st.copies, st.applies, hs.len) }
     expect{ &io, &rep, ok = st.parse_failed == 0, head = "all", what = "every LIP copy parses (failures)", value = @as(f32, st.parse_failed) }
     expect{ &io, &rep, ok = st.not_rest == 0, head = "all", what = "every LIP starts and ends at (0, rest) / (length, rest) (violations)", value = @as(f32, st.not_rest) }
@@ -104,10 +104,10 @@ fn visit_lip { st: *mut CorpusStats, hs: []Head, copy: corpus::Copy, data: []u8 
 
 // ---- which models can talk
 
-fn load_table { mut fs: Fs, mut h: heap::Heap, rm: res::Manager, name: []u8 } -> !twoda::Table {
-    let loaded = try res::load{ &fs, rm, name, kind = restype::Type::twoda, realloc = heap::alloc, heap = &h }
+fn load_table { mut fs: Fs, mut heap: heap::Heap, rm: res::Manager, name: []u8 } -> !twoda::Table {
+    let loaded = try res::load{ &fs, rm, name, kind = restype::Type::twoda, realloc = heap::alloc, &heap }
     let data = loaded ifnull { return no_table{ name } }
-    return try twoda::parse{ data, realloc = heap::alloc, heap = &h }
+    return try twoda::parse{ data, realloc = heap::alloc, &heap }
 }
 
 fn cell { t: twoda::Table, row: usize, column: []u8 } -> []u8 {
@@ -122,10 +122,10 @@ struct Survey {
 // Every model appearance.2da shows a creature with: the head of each B-type body (from
 // heads.2da's `normalhead` row) and the single model of the other types (`modela` for F, else
 // `race`), each looked up for a `talk` animation along its supermodel chain.
-fn survey { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut cache: mdl_cache::Cache, rm: res::Manager } -> ! {
-    let app = try load_table{ &fs, &h, rm, name = "appearance" }
-    let heads = try load_table{ &fs, &h, rm, name = "heads" }
-    let mut seen = list::new([]u8, heap::Heap){ realloc = heap::alloc, heap = &h }
+fn survey { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut cache: mdl_cache::Cache, rm: res::Manager } -> ! {
+    let app = try load_table{ &fs, &heap, rm, name = "appearance" }
+    let heads = try load_table{ &fs, &heap, rm, name = "heads" }
+    let mut seen = list::new([]u8, heap::Heap){ realloc = heap::alloc, &heap }
     let mut st = Survey{ heads_with = 0, heads_without = 0, bodies_with = 0, bodies_without = 0, missing = 0 }
     let mut lines: u32 = 0
     io::print_fmt{ &io, text = @fmt("survey: models without a talk animation along their chain (label of the first appearance row using them)\n") }

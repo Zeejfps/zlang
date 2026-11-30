@@ -80,11 +80,11 @@ namespace rt_time {
     // upward (1000 ms, 60 s, 60 min; whole days from the hours), and the time only moves forward:
     // without a day carried, a time earlier than now means tomorrow.
     fn set_time { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::SetTime
-        let hour = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let minute = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let second = try nwarg::int{ &vm, routine = r, argc, i = 2 }
-        let ms = try nwarg::int{ &vm, routine = r, argc, i = 3 }
+        let routine = nwscript::SetTime
+        let hour = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let minute = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let second = try nwarg::int{ &vm, routine, argc, i = 2 }
+        let ms = try nwarg::int{ &vm, routine, argc, i = 3 }
         if hour < 0 or minute < 0 or second < 0 or ms < 0 { return }
         move_clock{ c = &w.clock, hour = @as(i64, hour), minute = @as(i64, minute), second = @as(i64, second), ms = @as(i64, ms) }
     }

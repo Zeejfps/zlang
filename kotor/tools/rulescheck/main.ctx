@@ -27,27 +27,27 @@ struct Options {
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     let opts = parse_args{ &io, args }
     if opts.bad { return 2 }
-    let mut h = heap::new{ &mem }
-    let mut rm = res::open{ &fs, heap = &h, game = opts.game } iferr err{ error } {
+    let mut heap = heap::new{ &mem }
+    let mut rm = res::open{ &fs, &heap, game = opts.game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("rulescheck: can't open the game at {}: {}\n", opts.game, error) }
         io::flush{ &io }
         return 1
     }
     defer res::close{ &fs, &rm }
     let mut tables: rules::Tables
-    rules::load_tables{ &fs, rm, heap = &h, out = &tables } iferr err{ error } {
+    rules::load_tables{ &fs, rm, &heap, out = &tables } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("rulescheck: loading the tables: {}\n", error) }
         io::flush{ &io }
         return 1
     }
-    defer rules::free_tables{ out = &tables, heap = &h }
+    defer rules::free_tables{ out = &tables, &heap }
     let mut r = check::Report{ .. }
     if opts.examples { check::run_examples{ &io, &r, tables = &tables } }
-    if opts.census { check::run_census{ &io, &fs, heap = &h, &r, tables = &tables, game = opts.game } }
-    if opts.saved { check::run_saved{ &io, &fs, heap = &h, &r, tables = &tables, game = opts.game } }
-    if opts.items { check::run_items{ &io, &fs, &r, heap = &h, rm, tables = &tables } }
-    if opts.combat { check::run_combat{ &io, &fs, &r, heap = &h, tables = &tables, game = opts.game } }
-    if opts.progress { check::run_progress{ &io, &fs, &r, heap = &h, rm, tables = &tables } }
+    if opts.census { check::run_census{ &io, &fs, &heap, &r, tables = &tables, game = opts.game } }
+    if opts.saved { check::run_saved{ &io, &fs, &heap, &r, tables = &tables, game = opts.game } }
+    if opts.items { check::run_items{ &io, &fs, &r, &heap, rm, tables = &tables } }
+    if opts.combat { check::run_combat{ &io, &fs, &r, &heap, tables = &tables, game = opts.game } }
+    if opts.progress { check::run_progress{ &io, &fs, &r, &heap, rm, tables = &tables } }
     return check::summarize{ &io, title = "rulescheck", r }
 }
 

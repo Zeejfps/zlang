@@ -57,9 +57,9 @@ namespace frontend {
         }
         if fe.scene != null {
             // The 3D scene stands in for the panel's still picture and its backdrop fill.
-            let p = top_panel{ &fe }
-            gui::set_visible{ &g, panel = p, tag = "LBL_3DVIEW", visible = false }
-            gui::set_background{ &g, panel = p, on = false }
+            let panel = top_panel{ &fe }
+            gui::set_visible{ &g, panel, tag = "LBL_3DVIEW", visible = false }
+            gui::set_background{ &g, panel, on = false }
         }
     }
 

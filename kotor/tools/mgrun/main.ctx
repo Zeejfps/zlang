@@ -41,8 +41,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     }
     let pages = mem::pages{ &mem, size = 268435456 } ifnull { return 1 }
     let mut arena_ = arena::new{ buf = pages }
-    let mut h = heap::new{ &mem }
-    run{ &io, &fs, &h, keep = &arena_, game, module, area, speed, steer, seconds, all, gunner } iferr err{ error } {
+    let mut heap = heap::new{ &mem }
+    run{ &io, &fs, &heap, keep = &arena_, game, module, area, speed, steer, seconds, all, gunner } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("mgrun: {}\n", error) }
         io::flush{ &io }
         return 1
@@ -75,18 +75,18 @@ fn number { s: []u8 } -> f32 {
 }
 
 fn run {
-    mut io: Io, mut fs: Fs, mut h: heap::Heap, mut keep: arena::Arena, game: []u8, module: []u8, area: []u8,
+    mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut keep: arena::Arena, game: []u8, module: []u8, area: []u8,
     speed: f32, steer: f32, seconds: f32, all: bool, gunner: bool,
 } -> ! {
-    let mut rm = try res::open{ &fs, heap = &h, game }
+    let mut rm = try res::open{ &fs, &heap, game }
     defer res::close{ &fs, &rm }
     try res::mount_module{ &fs, &rm, name = module, save = "" }
-    let are_bytes = try res::load{ &fs, rm, name = area, kind = restype::Type::are, realloc = heap::alloc, heap = &h } ifnull { return error_missing{ what = "ARE" } }
-    let doc = try gff::parse{ data = are_bytes, realloc = heap::alloc, heap = &h }
-    let found = try mg::read_are{ doc, realloc = heap::alloc, heap = &h }
+    let are_bytes = try res::load{ &fs, rm, name = area, kind = restype::Type::are, realloc = heap::alloc, &heap } ifnull { return error_missing{ what = "ARE" } }
+    let doc = try gff::parse{ data = are_bytes, realloc = heap::alloc, &heap }
+    let found = try mg::read_are{ doc, realloc = heap::alloc, &heap }
     let setup = found ifnull { return error_missing{ what = "MiniGame" } }
-    let area_ptr = try alloc::new(mg::Area, heap::Heap){ realloc = heap::alloc, heap = &h, value = setup }
-    let lyt_bytes = try res::load{ &fs, rm, name = area, kind = restype::Type::lyt, realloc = heap::alloc, heap = &h } ifnull { return error_missing{ what = "LYT" } }
+    let area_ptr = try alloc::new(mg::Area, heap::Heap){ realloc = heap::alloc, &heap, value = setup }
+    let lyt_bytes = try res::load{ &fs, rm, name = area, kind = restype::Type::lyt, realloc = heap::alloc, &heap } ifnull { return error_missing{ what = "LYT" } }
     let layout = try lyt::parse(arena::Arena){ data = lyt_bytes, realloc = arena::alloc, heap = &keep }
     let mut models = mdl_cache::new{ rm, keep = &keep }
     let lookup = mdl_cache::get{ fs = &fs, cache = &models, _ }

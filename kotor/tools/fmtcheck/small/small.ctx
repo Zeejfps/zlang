@@ -307,8 +307,8 @@ namespace fmt_small {
 
     // Fetches every StrRef of dialog.tlk, counts the flag combinations, texts and sounds tlk.md
     // reports, and checks the lookup rules at the edges. Returns how many failures.
-    fn check_tlk { mut io: Io, mut fs: Fs, mut h: heap::Heap, game: []u8, verbose: bool } -> u64 {
-        let found = res::find_in{ &fs, h = &h, dir = game, name = "dialog.tlk" } iferr err{ error } {
+    fn check_tlk { mut io: Io, mut fs: Fs, mut heap: heap::Heap, game: []u8, verbose: bool } -> u64 {
+        let found = res::find_in{ &fs, h = &heap, dir = game, name = "dialog.tlk" } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("tlk FAIL: looking for dialog.tlk: {}\n", error) }
             return 1
         }
@@ -316,12 +316,12 @@ namespace fmt_small {
             io::print_fmt{ &io, text = @fmt("tlk FAIL: no dialog.tlk in {}\n", game) }
             return 1
         }
-        defer res::free_bytes{ h = &h, b = path }
-        let t = tlk::load{ &fs, realloc = heap::alloc, heap = &h, path } iferr err{ error } {
+        defer res::free_bytes{ h = &heap, b = path }
+        let t = tlk::load{ &fs, realloc = heap::alloc, &heap, path } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("tlk FAIL {}: {}\n", path, error) }
             return 1
         }
-        defer tlk::free{ t, realloc = heap::alloc, heap = &h }
+        defer tlk::free{ t, realloc = heap::alloc, &heap }
 
         let mut failed: u64 = 0
         let mut full: u64 = 0           // flags 0x0007

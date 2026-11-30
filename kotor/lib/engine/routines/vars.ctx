@@ -18,9 +18,9 @@ namespace rt_vars {
 
     // int GetLocalBoolean(object oObject, int nIndex)
     fn get_local_boolean { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetLocalBoolean
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let index = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::GetLocalBoolean
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let index = try nwarg::int{ &vm, routine, argc, i = 1 }
         let mut v = false
         let o = world::object{ w = &w, id }
         if o != null { v = obj::local_bool{ l = o.locals, index } }
@@ -29,19 +29,19 @@ namespace rt_vars {
 
     // void SetLocalBoolean(object oObject, int nIndex, int nValue)
     fn set_local_boolean { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::SetLocalBoolean
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let index = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let value = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::SetLocalBoolean
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let index = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let value = try nwarg::int{ &vm, routine, argc, i = 2 }
         let o = world::object{ w = &w, id } ifnull { return }
         obj::set_local_bool{ l = &o.locals, index, value = value != 0 }
     }
 
     // int GetLocalNumber(object oObject, int nIndex)
     fn get_local_number { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetLocalNumber
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let index = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::GetLocalNumber
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let index = try nwarg::int{ &vm, routine, argc, i = 1 }
         let mut v: i32 = 0
         let o = world::object{ w = &w, id }
         if o != null { v = obj::local_number{ l = o.locals, index } }
@@ -50,10 +50,10 @@ namespace rt_vars {
 
     // void SetLocalNumber(object oObject, int nIndex, int nValue)
     fn set_local_number { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::SetLocalNumber
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let index = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let value = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::SetLocalNumber
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let index = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let value = try nwarg::int{ &vm, routine, argc, i = 2 }
         let o = world::object{ w = &w, id } ifnull { return }
         obj::set_local_number{ l = &o.locals, index, value }
     }

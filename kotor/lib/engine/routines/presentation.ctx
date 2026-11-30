@@ -258,11 +258,11 @@ namespace rt_pres {
 
     // void SetLightsaberPowered(object oCreature, int bOverride, int bPowered = TRUE, int bShowTransition = FALSE)
     fn set_lightsaber_powered { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::SetLightsaberPowered
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let forced = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let powered = try nwarg::int{ &vm, routine = r, argc, i = 2 }
-        let transition = try nwarg::int{ &vm, routine = r, argc, i = 3 }
+        let routine = nwscript::SetLightsaberPowered
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let forced = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let powered = try nwarg::int{ &vm, routine, argc, i = 2 }
+        let transition = try nwarg::int{ &vm, routine, argc, i = 3 }
         if not world::is_valid{ w = &w, id } { return }
         outbox::post{ out = &w.out, note = outbox::Note::lightsaber{ id, forced = forced != 0, powered = powered != 0, transition = transition != 0 } }
     }
@@ -300,9 +300,9 @@ namespace rt_pres {
     // void PlayVisualAreaEffect(int nEffectID, location lTarget): a visualeffects.2da row plays at the
     // point; the presentation does it (the effect list on objects covers only effects on objects).
     fn play_visual_area_effect { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::PlayVisualAreaEffect
-        let effect = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let h = try nwarg::engine{ &vm, routine = r, argc, i = 1, kind = nwvm::EngineType::location }
+        let routine = nwscript::PlayVisualAreaEffect
+        let effect = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let h = try nwarg::engine{ &vm, routine, argc, i = 1, kind = nwvm::EngineType::location }
         let l = values::location{ s = &w.values, handle = h }
         outbox::post{ out = &w.out, note = outbox::Note::area_effect{ effect, position = l.position, area = l.area } }
     }
@@ -320,9 +320,9 @@ namespace rt_pres {
     // void QueueMovie(string sMovie, int bSkippable): the queue is the presentation's; the note says
     // what to add to it, PlayMovieQueue's that it should play.
     fn queue_movie { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::QueueMovie
-        let name = try nwarg::string{ &vm, routine = r, argc, i = 0 }
-        let skippable = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::QueueMovie
+        let name = try nwarg::string{ &vm, routine, argc, i = 0 }
+        let skippable = try nwarg::int{ &vm, routine, argc, i = 1 }
         outbox::post{ out = &w.out, note = outbox::Note::queue_movie{ name = resref::truncate{ name }, skippable = skippable != 0 } }
     }
 
@@ -341,9 +341,9 @@ namespace rt_pres {
     // void DisplayFeedBackText(object oCreature, int nTextConstant): feedbacktext.2da, 0 Resisted
     // (36847), 1 Immune (36848), 2 Saved (36849), as a feedback line (the HUD's log).
     fn display_feedback_text { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::DisplayFeedBackText
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let row = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::DisplayFeedBackText
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let row = try nwarg::int{ &vm, routine, argc, i = 1 }
         if not world::is_valid{ w = &w, id } or row < 0 or row > 2 { return }
         let strref = @as(u32, 36847 + row)
         outbox::post{ out = &w.out, note = outbox::Note::feedback{ strref, text = outbox::keep_text{ out = &w.out, s = "" } } }

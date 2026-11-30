@@ -12,53 +12,53 @@ use std::{Fs, Io, alloc, fs, heap, slice, io}
 namespace archive_check {
     struct Stats { archives: u32, identical: u32, masked: u32, saves: u32, saves_identical: u32, failed: u32 }
 
-    fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, game: []u8, verbose: bool } -> u64 {
+    fn run { mut io: Io, mut fs: Fs, mut heap: heap::Heap, game: []u8, verbose: bool } -> u64 {
         let mut st = Stats{ archives = 0, identical = 0, masked = 0, saves = 0, saves_identical = 0, failed = 0 }
         let dirs = ["texturepacks", "lips", "modules"]
         let mut d: usize = 0
         while d < dirs.len {
-            let dir = res::find_in{ &fs, h = &h, dir = game, name = dirs[d] } iferr { null }
+            let dir = res::find_in{ &fs, h = &heap, dir = game, name = dirs[d] } iferr { null }
             d = d + 1
             if dir == null { continue }
-            defer res::free_bytes{ h = &h, b = dir }
-            let names = corpus::list_dir{ &fs, h = &h, dir } iferr { continue }
-            defer corpus::free_names{ h = &h, names }
+            defer res::free_bytes{ h = &heap, b = dir }
+            let names = corpus::list_dir{ &fs, h = &heap, dir } iferr { continue }
+            defer corpus::free_names{ h = &heap, names }
             let mut i: usize = 0
             while i < names.spans.len {
                 let n = corpus::name_at{ names, i }
                 i = i + 1
                 if ci::ends_with{ s = n, suffix = ".erf" } or ci::ends_with{ s = n, suffix = ".mod" } or ci::ends_with{ s = n, suffix = ".sav" } {
-                    let p = path::join{ realloc = heap::alloc, heap = &h, dir, name = n } iferr { continue }
-                    defer res::free_bytes{ h = &h, b = p }
-                    check_file{ &io, &fs, &h, &st, path = p, save = false, verbose }
+                    let p = path::join{ realloc = heap::alloc, &heap, dir, name = n } iferr { continue }
+                    defer res::free_bytes{ h = &heap, b = p }
+                    check_file{ &io, &fs, &heap, &st, path = p, save = false, verbose }
                 }
             }
         }
-        let patch = res::find_in{ &fs, h = &h, dir = game, name = "patch.erf" } iferr { null }
+        let patch = res::find_in{ &fs, h = &heap, dir = game, name = "patch.erf" } iferr { null }
         if patch != null {
-            defer res::free_bytes{ h = &h, b = patch }
-            check_file{ &io, &fs, &h, &st, path = patch, save = false, verbose }
+            defer res::free_bytes{ h = &heap, b = patch }
+            check_file{ &io, &fs, &heap, &st, path = patch, save = false, verbose }
         }
-        let saves = res::find_in{ &fs, h = &h, dir = game, name = "saves" } iferr { null }
+        let saves = res::find_in{ &fs, h = &heap, dir = game, name = "saves" } iferr { null }
         if saves != null {
-            defer res::free_bytes{ h = &h, b = saves }
-            let slots = corpus::list_dir{ &fs, h = &h, dir = saves } iferr { return 1 }
-            defer corpus::free_names{ h = &h, names = slots }
+            defer res::free_bytes{ h = &heap, b = saves }
+            let slots = corpus::list_dir{ &fs, h = &heap, dir = saves } iferr { return 1 }
+            defer corpus::free_names{ h = &heap, names = slots }
             let mut i: usize = 0
             while i < slots.spans.len {
-                let slot = path::join{ realloc = heap::alloc, heap = &h, dir = saves, name = corpus::name_at{ names = slots, i } } iferr { return 1 }
+                let slot = path::join{ realloc = heap::alloc, &heap, dir = saves, name = corpus::name_at{ names = slots, i } } iferr { return 1 }
                 i = i + 1
-                defer res::free_bytes{ h = &h, b = slot }
-                let files = corpus::list_dir{ &fs, h = &h, dir = slot } iferr { continue }
-                defer corpus::free_names{ h = &h, names = files }
+                defer res::free_bytes{ h = &heap, b = slot }
+                let files = corpus::list_dir{ &fs, h = &heap, dir = slot } iferr { continue }
+                defer corpus::free_names{ h = &heap, names = files }
                 let mut k: usize = 0
                 while k < files.spans.len {
                     let f = corpus::name_at{ names = files, i = k }
                     k = k + 1
                     if not ci::ends_with{ s = f, suffix = ".sav" } { continue }
-                    let p = path::join{ realloc = heap::alloc, heap = &h, dir = slot, name = f } iferr { continue }
-                    defer res::free_bytes{ h = &h, b = p }
-                    check_file{ &io, &fs, &h, &st, path = p, save = true, verbose }
+                    let p = path::join{ realloc = heap::alloc, &heap, dir = slot, name = f } iferr { continue }
+                    defer res::free_bytes{ h = &heap, b = p }
+                    check_file{ &io, &fs, &heap, &st, path = p, save = true, verbose }
                 }
             }
         }
@@ -67,23 +67,23 @@ namespace archive_check {
         return st.failed
     }
 
-    fn check_file { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut st: Stats, path: []u8, save: bool, verbose: bool } {
+    fn check_file { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut st: Stats, path: []u8, save: bool, verbose: bool } {
         if save {
             // Saves are small: read whole, rebuilt whole, and so are the module states inside.
-            let data = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path } iferr err{ error } {
+            let data = fs::read_all{ &fs, &heap, realloc = heap::alloc, path } iferr err{ error } {
                 st.failed = st.failed + 1
                 io::print_fmt{ &io, text = @fmt("erf FAIL {}: {}\n", path, error) }
                 return
             }
-            defer res::free_bytes{ h = &h, b = data }
-            check_whole{ &io, &h, &st, data, what = path }
-            let members = erf::parse{ data, realloc = heap::alloc, heap = &h } iferr { return }
-            defer _ = alloc::resize(res::Member, heap::Heap){ realloc = heap::alloc, heap = &h, mem = members, count = 0 }
+            defer res::free_bytes{ h = &heap, b = data }
+            check_whole{ &io, &heap, &st, data, what = path }
+            let members = erf::parse{ data, realloc = heap::alloc, &heap } iferr { return }
+            defer _ = alloc::resize(res::Member, heap::Heap){ realloc = heap::alloc, &heap, mem = members, count = 0 }
             let mut i: usize = 0
             while i < members.len {
                 let m = members[i]
                 i = i + 1
-                if m.kind == @as(u16, restype::Type::sav) { check_whole{ &io, &h, &st, data = data[m.offset..m.offset + m.size], what = path } }
+                if m.kind == @as(u16, restype::Type::sav) { check_whole{ &io, &heap, &st, data = data[m.offset..m.offset + m.size], what = path } }
             }
             return
         }
@@ -105,28 +105,28 @@ namespace archive_check {
             io::print_fmt{ &io, text = @fmt("erf FAIL {}: index past the end\n", path) }
             return
         }
-        let index = res::read_block{ &fs, h = &h, file, offset = 0, len = n } iferr { return }
-        defer res::free_bytes{ h = &h, b = index }
-        compare{ &io, &h, &st, data = index, total = size, what = path, whole = false }
+        let index = res::read_block{ &fs, h = &heap, file, offset = 0, len = n } iferr { return }
+        defer res::free_bytes{ h = &heap, b = index }
+        compare{ &io, &heap, &st, data = index, total = size, what = path, whole = false }
     }
 
-    fn check_whole { mut io: Io, mut h: heap::Heap, mut st: Stats, data: []u8, what: []u8 } {
+    fn check_whole { mut io: Io, mut heap: heap::Heap, mut st: Stats, data: []u8, what: []u8 } {
         st.saves = st.saves + 1
         let before = st.identical
-        compare{ &io, &h, &st, data, total = @trunc(u32, data.len), what, whole = true }
+        compare{ &io, &heap, &st, data, total = @trunc(u32, data.len), what, whole = true }
         if st.identical > before { st.saves_identical = st.saves_identical + 1 }
     }
 
     // Rebuilds the archive whose first bytes are `data` (all of it with `whole`) and `total` bytes
     // long, and counts how it compares.
-    fn compare { mut io: Io, mut h: heap::Heap, mut st: Stats, data: []u8, total: u32, what: []u8, whole: bool } {
+    fn compare { mut io: Io, mut heap: heap::Heap, mut st: Stats, data: []u8, total: u32, what: []u8, whole: bool } {
         st.archives = st.archives + 1
         let hd = erf::parse_header{ data } iferr { return }
         let n = @as(usize, hd.count)
-        let entries = alloc::make(erf::Entry, heap::Heap){ realloc = heap::alloc, heap = &h, count = n } iferr { return }
-        defer _ = alloc::resize(erf::Entry, heap::Heap){ realloc = heap::alloc, heap = &h, mem = entries, count = 0 }
-        let mut members = alloc::make(erf::NewMember, heap::Heap){ realloc = heap::alloc, heap = &h, count = n } iferr { return }
-        defer _ = alloc::resize(erf::NewMember, heap::Heap){ realloc = heap::alloc, heap = &h, mem = members, count = 0 }
+        let entries = alloc::make(erf::Entry, heap::Heap){ realloc = heap::alloc, &heap, count = n } iferr { return }
+        defer _ = alloc::resize(erf::Entry, heap::Heap){ realloc = heap::alloc, &heap, mem = entries, count = 0 }
+        let mut members = alloc::make(erf::NewMember, heap::Heap){ realloc = heap::alloc, &heap, count = n } iferr { return }
+        defer _ = alloc::resize(erf::NewMember, heap::Heap){ realloc = heap::alloc, &heap, mem = members, count = 0 }
         let mut i: usize = 0
         while i < n {
             let k = @as(usize, hd.keys_at) + erf::KEY * i
@@ -141,19 +141,19 @@ namespace archive_check {
             i = i + 1
         }
         let built = if whole {
-            erf::write{ realloc = heap::alloc, heap = &h, sig = hd.sig, members, year = hd.build_year, day = hd.build_day } iferr err{ error } {
+            erf::write{ realloc = heap::alloc, &heap, sig = hd.sig, members, year = hd.build_year, day = hd.build_day } iferr err{ error } {
                 st.failed = st.failed + 1
                 io::print_fmt{ &io, text = @fmt("erf FAIL {}: {}\n", what, error) }
                 return
             }
         } else {
-            erf::write_index{ realloc = heap::alloc, heap = &h, sig = hd.sig, entries, year = hd.build_year, day = hd.build_day } iferr err{ error } {
+            erf::write_index{ realloc = heap::alloc, &heap, sig = hd.sig, entries, year = hd.build_year, day = hd.build_day } iferr err{ error } {
                 st.failed = st.failed + 1
                 io::print_fmt{ &io, text = @fmt("erf FAIL {}: {}\n", what, error) }
                 return
             }
         }
-        defer res::free_bytes{ h = &h, b = built }
+        defer res::free_bytes{ h = &heap, b = built }
         let mut size: u64 = erf::index_size{ n }
         i = 0
         while i < n {

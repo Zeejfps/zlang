@@ -36,7 +36,7 @@ namespace test_combat {
         }
         if ci::eq{ a = cmd, b = "clicktag" } {
             let tag = text::first_word{ s = args }
-            let ps = list::items{ list = ui.gui.panels }
+            let ps = list::items{ list = ui.g.panels }
             let mut i = ps.len
             while i > 0 {
                 i = i - 1
@@ -68,7 +68,7 @@ namespace test_combat {
                 if l.entries[e].id == id { l.selected = e }
                 e = e + 1
             }
-            hud::refresh_slot{ h = &ui.hud, g = &ui.gui, &w, &dev, k }
+            hud::refresh_slot{ h = &ui.hud, &ui.g, &w, &dev, k }
             return true
         }
         if ci::eq{ a = cmd, b = "fight" } {
@@ -278,8 +278,8 @@ namespace test_combat {
 
     // A left click at a point of the GUI's space, as the window would deliver it.
     fn click_ui { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, x: i32, y: i32 } {
-        let wx = @as(i32, @as(f32, x) * ui.gui.scale)
-        let wy = @as(i32, @as(f32, y) * ui.gui.scale)
+        let wx = @as(i32, @as(f32, x) * ui.g.scale)
+        let wy = @as(i32, @as(f32, y) * ui.g.scale)
         ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_motion{ x = wx, y = wy, dx = 0, dy = 0, buttons = 0 } }
         ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_button{ down = true, button = sdl::BUTTON_LEFT, clicks = 1, x = wx, y = wy } }
         ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_button{ down = false, button = sdl::BUTTON_LEFT, clicks = 1, x = wx, y = wy } }
@@ -309,7 +309,7 @@ namespace test_combat {
         let mut buf: [16]u8
         let mut n: usize = 0
         while n < 4 {
-            if let qc = gui::find_control{ g = &ui.gui, panel = ui.hud.panel, tag = hud::tag_n{ into = buf[..], prefix = "LBL_QUEUE", n } } {
+            if let qc = gui::find_control{ &ui.g, panel = ui.hud.panel, tag = hud::tag_n{ into = buf[..], prefix = "LBL_QUEUE", n } } {
                 if qc.flags & gui::F_VISIBLE != 0 and ui.hud.combat { icons = icons + 1 }
             }
             n = n + 1

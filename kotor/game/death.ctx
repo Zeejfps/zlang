@@ -55,7 +55,7 @@ namespace death {
     // A new world (a load) while the sequence ran: it is over, the box closes and the HUD returns.
     fn abort { mut d: Death, mut ui: ingame::Ingame, mut w: world::World } {
         if not d.active { return }
-        msgbox::close{ g = &ui.gui, b = &d.box }
+        msgbox::close{ &ui.g, b = &d.box }
         ingame::set_hud_hidden{ &ui, hidden = false }
         ingame::set_wiping{ &ui, on = false }
         w.clock.speed = 1.0
@@ -70,7 +70,7 @@ namespace death {
         ingame::set_wiping{ &ui, on = true }
         if ui.menu != ingame::NO_MENU { ingame::close_menu{ &ui, &w } }
         ingame::set_hud_hidden{ &ui, hidden = true }
-        d.box = msgbox::show_strref{ g = &ui.gui, &w, &dev, strref = STRREF, cancel = false, what = 0, item = 0 }
+        d.box = msgbox::show_strref{ &ui.g, &w, &dev, strref = STRREF, cancel = false, what = 0, item = 0 }
         outbox::post{ out = &w.out, note = outbox::Note::fade{ out = true, wait = FADE_WAIT, length = FADE_LENGTH, color = math::vec3::zero{} } }
         if w.log.combat {
             world::prefix{ &w }
@@ -138,7 +138,7 @@ namespace death {
     fn after_ui { mut d: Death, mut ui: ingame::Ingame, mut w: world::World, fade_running: bool } {
         if not d.active or d.ended { return }
         ingame::set_hud_hidden{ &ui, hidden = true }
-        let events = gui::take_events{ g = &ui.gui }
+        let events = gui::take_events{ &ui.g }
         let mut i: usize = 0
         while i < events.len {
             // The box has one button: Escape answers it too.
@@ -148,7 +148,7 @@ namespace death {
         if fade_running { d.fade_seen = true }
         if d.fade_seen and not fade_running { d.ended = true }
         if d.ended {
-            msgbox::close{ g = &ui.gui, b = &d.box }
+            msgbox::close{ &ui.g, b = &d.box }
             if w.log.combat {
                 world::prefix{ &w }
                 io::print_fmt{ io = &w.io, text = @fmt("party wipe over after {} s: to the main menu\n", d.elapsed) }

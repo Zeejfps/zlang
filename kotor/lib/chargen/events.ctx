@@ -53,7 +53,7 @@ namespace chargen {
     // ---- class selection
 
     // "Male Scout": the gender word and the class name, joined.
-    fn show_class_name { st: *mut State, mut g: gui::Gui, p: u32, slot: i32 } -> ! {
+    fn show_class_name { st: *mut State, mut g: gui::Gui, panel: u32, slot: i32 } -> ! {
         let s = @as(usize, slot)
         let gender = try gui::tlk_text{ &g, strref = if SLOT_GENDER[s] == 1 { 647 } else { 646 } }
         defer gui::free_string{ &g, s = gender }
@@ -63,16 +63,16 @@ namespace chargen {
         let mut n = frontend::copy_into{ dst = buf[..], src = gender }
         n = n + frontend::copy_into{ dst = buf[n..], src = " " }
         n = n + frontend::copy_into{ dst = buf[n..], src = class }
-        try gui::set_text{ &g, panel = p, tag = "LBL_CLASS", text = buf[..n] }
-        try gui::set_strref{ &g, panel = p, tag = "LBL_DESC", strref = SLOT_DESC[s] }
+        try gui::set_text{ &g, panel, tag = "LBL_CLASS", text = buf[..n] }
+        try gui::set_strref{ &g, panel, tag = "LBL_DESC", strref = SLOT_DESC[s] }
     }
 
     fn class_event { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, ev: gui::Event } -> Outcome {
-        let p = ev.panel
+        let panel = ev.panel
         if ev.kind == gui::EventKind::cancel { return Outcome::cancelled }
         let slot = slot_of{ tag = ev.tag }
         if ev.kind == gui::EventKind::hilight and slot >= 0 {
-            show_class_name{ st, &g, p, slot } iferr {}
+            show_class_name{ st, &g, panel, slot } iferr {}
         } else if ev.kind == gui::EventKind::activate {
             if tag_is{ ev, tag = "BTN_BACK" } { return Outcome::cancelled }
             if slot >= 0 { choose_slot{ st, &g, &fs, &dev, slot } iferr {} }
@@ -88,10 +88,10 @@ namespace chargen {
     const SLOT_SMALL_TOP: i32 = 128
     const SLOT_TAG: [SLOTS][]u8 = ["BTN_SEL1", "BTN_SEL2", "BTN_SEL3", "BTN_SEL4", "BTN_SEL5", "BTN_SEL6"]
 
-    fn animate_slots { st: *mut State, mut g: gui::Gui, p: u32, dt: f32 } {
+    fn animate_slots { st: *mut State, mut g: gui::Gui, panel: u32, dt: f32 } {
         let mut i: usize = 0
         while i < SLOTS {
-            animate_slot{ st, &g, p, slot = i, dt }
+            animate_slot{ st, &g, panel, slot = i, dt }
             i = i + 1
         }
     }
@@ -99,10 +99,10 @@ namespace chargen {
     // A change of hilight starts a timer of a quarter second for every whole ten pixels to go
     // (none when less is left, so the next frame snaps); then the button is at 40 pixels a second
     // from the end it left until the time is out, when it snaps to the target.
-    fn animate_slot { st: *mut State, mut g: gui::Gui, p: u32, slot: usize, dt: f32 } {
-        let e = gui::control_extent{ &g, panel = p, tag = SLOT_TAG[slot] } ifnull { return }
+    fn animate_slot { st: *mut State, mut g: gui::Gui, panel: u32, slot: usize, dt: f32 } {
+        let e = gui::control_extent{ &g, panel, tag = SLOT_TAG[slot] } ifnull { return }
         let top = @as(i32, e.y)
-        let large = gui::is_hilighted{ &g, panel = p, tag = SLOT_TAG[slot] }
+        let large = gui::is_hilighted{ &g, panel, tag = SLOT_TAG[slot] }
         let target = if large { SLOT_LARGE_TOP } else { SLOT_SMALL_TOP }
         let to_go = if large { top - target } else { target - top }
         if to_go <= 0 {
@@ -128,8 +128,8 @@ namespace chargen {
         }
         let step = next - top
         if step == 0 { return }
-        move_edges{ &g, panel = p, tag = SLOT_TAG[slot], step }
-        move_edges{ &g, panel = p, tag = MODEL_TAG[slot], step }
+        move_edges{ &g, panel, tag = SLOT_TAG[slot], step }
+        move_edges{ &g, panel, tag = MODEL_TAG[slot], step }
     }
 
     // `step` > 0 shrinks the control, < 0 grows it, about its centre.
@@ -159,11 +159,11 @@ namespace chargen {
     // ---- quick or custom
 
     fn choice_event { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, ev: gui::Event } -> Outcome {
-        let p = ev.panel
+        let panel = ev.panel
         if ev.kind == gui::EventKind::cancel { leave_summary{ st, &g }; return Outcome::running }
         if ev.kind == gui::EventKind::hilight {
-            if tag_is{ ev, tag = "QUICK_CHAR_BTN" } { set_description{ &g, panel = p, tag = "LB_DESC", strref = 241 } iferr {} }
-            if tag_is{ ev, tag = "CUST_CHAR_BTN" } { set_description{ &g, panel = p, tag = "LB_DESC", strref = 242 } iferr {} }
+            if tag_is{ ev, tag = "QUICK_CHAR_BTN" } { set_description{ &g, panel, tag = "LB_DESC", strref = 241 } iferr {} }
+            if tag_is{ ev, tag = "CUST_CHAR_BTN" } { set_description{ &g, panel, tag = "LB_DESC", strref = 242 } iferr {} }
         } else if ev.kind == gui::EventKind::activate {
             if tag_is{ ev, tag = "BTN_BACK" } { leave_summary{ st, &g }; return Outcome::running }
             if tag_is{ ev, tag = "QUICK_CHAR_BTN" } { show_step_panel{ st, &g, &fs, &dev, screen = SCR_QUICK } iferr {} }
@@ -186,7 +186,7 @@ namespace chargen {
         let main = panel_of_screen{ st, screen = SCR_MAIN }
         if screen == SCR_QUICK {
             quick_build{ st }
-            refresh_summary{ st, &g, p = main } iferr {}
+            refresh_summary{ st, &g, panel = main } iferr {}
         }
         try open_screen{ st, &g, &fs, &dev, screen }
     }
@@ -198,7 +198,7 @@ namespace chargen {
     // the pointer never touches), its number (`LBL_NUMk`) and its name (`BTN_STEPNAMEk`): the current
     // step's circle is hilighted and its number and name are selectable in the hilight colour; every
     // other step's are neither, their text dim.
-    fn bind_steps { st: *mut State, mut g: gui::Gui, p: u32, screen: u32 } {
+    fn bind_steps { st: *mut State, mut g: gui::Gui, panel: u32, screen: u32 } {
         let count: i32 = if screen == SCR_QUICK { 3 } else { 6 }
         let mut k: i32 = 0
         while k < count {
@@ -207,30 +207,30 @@ namespace chargen {
             let mut circle: [8]u8
             let nc = frontend::copy_into{ dst = circle[..], src = "LBL_" }
             circle[nc] = digit
-            gui::set_click_through{ &g, panel = p, tag = circle[..nc + 1], through = true }
-            gui::set_hilighted{ &g, panel = p, tag = circle[..nc + 1], on = current }
+            gui::set_click_through{ &g, panel, tag = circle[..nc + 1], through = true }
+            gui::set_hilighted{ &g, panel, tag = circle[..nc + 1], on = current }
             let mut number: [12]u8
             let nn = frontend::copy_into{ dst = number[..], src = "LBL_NUM" }
             number[nn] = digit
-            show_step_text{ &g, p, tag = number[..nn + 1], current }
+            show_step_text{ &g, panel, tag = number[..nn + 1], current }
             let mut name: [16]u8
             let n = frontend::copy_into{ dst = name[..], src = "BTN_STEPNAME" }
             name[n] = digit
-            show_step_text{ &g, p, tag = name[..n + 1], current }
+            show_step_text{ &g, panel, tag = name[..n + 1], current }
             k = k + 1
         }
-        gui::set_enabled{ &g, panel = p, tag = "BTN_BACK", enabled = st.step > 0 }
+        gui::set_enabled{ &g, panel, tag = "BTN_BACK", enabled = st.step > 0 }
     }
 
     // A step's number or name: selectable in the hilight colour when it is the current step, else
     // not selectable, which dims its text (SetSelectable, vtable slot 34).
-    fn show_step_text { mut g: gui::Gui, p: u32, tag: []u8, current: bool } {
+    fn show_step_text { mut g: gui::Gui, panel: u32, tag: []u8, current: bool } {
         if current {
-            gui::set_enabled{ &g, panel = p, tag, enabled = true }
-            gui::set_text_color{ &g, panel = p, tag, color = gui::color_hilight{} }
+            gui::set_enabled{ &g, panel, tag, enabled = true }
+            gui::set_text_color{ &g, panel, tag, color = gui::color_hilight{} }
         } else {
-            gui::set_text_color{ &g, panel = p, tag, color = gui::color_menu{} }
-            gui::set_enabled{ &g, panel = p, tag, enabled = false }
+            gui::set_text_color{ &g, panel, tag, color = gui::color_menu{} }
+            gui::set_enabled{ &g, panel, tag, enabled = false }
         }
     }
 
@@ -238,7 +238,7 @@ namespace chargen {
     fn finish_step { st: *mut State, mut g: gui::Gui, to: i32 } {
         st.step = to
         let screen = top_screen{ st }
-        if screen == SCR_QUICK or screen == SCR_CUSTOM { bind_steps{ st, &g, p = top_panel{ st }, screen } }
+        if screen == SCR_QUICK or screen == SCR_CUSTOM { bind_steps{ st, &g, panel = top_panel{ st }, screen } }
     }
 
     fn steps_event { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, ev: gui::Event, screen: u32 } -> Outcome {
@@ -295,7 +295,7 @@ namespace chargen {
         st.ch.skill_points = 0
         st.ch.nfeats = 0
         let main = panel_of_screen{ st, screen = SCR_MAIN }
-        if main != 0 { clear_summary{ &g, p = main } }
+        if main != 0 { clear_summary{ &g, panel = main } }
     }
 
     // The answer to a message box.
@@ -318,19 +318,19 @@ namespace chargen {
     // ---- the five steps
 
     fn portrait_event { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, ev: gui::Event } -> Outcome {
-        let p = ev.panel
+        let panel = ev.panel
         if ev.kind == gui::EventKind::cancel { leave_portrait{ st, &g, &fs, &dev }; return Outcome::running }
         if ev.kind == gui::EventKind::arrow and (ev.value == ARROW_LEFT or ev.value == ARROW_RIGHT) {
-            step_portrait{ st, &g, &fs, &dev, p, delta = if ev.value == ARROW_LEFT { -1 } else { 1 } }
+            step_portrait{ st, &g, &fs, &dev, panel, delta = if ev.value == ARROW_LEFT { -1 } else { 1 } }
         }
         if ev.kind != gui::EventKind::activate { return Outcome::running }
-        if tag_is{ ev, tag = "BTN_ARRL" } { step_portrait{ st, &g, &fs, &dev, p, delta = -1 } }
-        if tag_is{ ev, tag = "BTN_ARRR" } { step_portrait{ st, &g, &fs, &dev, p, delta = 1 } }
+        if tag_is{ ev, tag = "BTN_ARRL" } { step_portrait{ st, &g, &fs, &dev, panel, delta = -1 } }
+        if tag_is{ ev, tag = "BTN_ARRR" } { step_portrait{ st, &g, &fs, &dev, panel, delta = 1 } }
         if tag_is{ ev, tag = "BTN_BACK" } { leave_portrait{ st, &g, &fs, &dev } }
         if tag_is{ ev, tag = "BTN_ACCEPT" } {
             close_top{ st, &g }
             let main = panel_of_screen{ st, screen = SCR_MAIN }
-            show_portrait_picture{ st, &g, &fs, &dev, p = main, tag = "PORTRAIT_LBL", row = st.ch.portrait }
+            show_portrait_picture{ st, &g, &fs, &dev, panel = main, tag = "PORTRAIT_LBL", row = st.ch.portrait }
             refresh_views{ st, &g, &fs, &dev }
             finish_step{ st, &g, to = 1 }
         }
@@ -344,19 +344,19 @@ namespace chargen {
     }
 
     fn name_event { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, ev: gui::Event } -> Outcome {
-        let p = ev.panel
+        let panel = ev.panel
         if ev.kind == gui::EventKind::cancel { close_top{ st, &g }; return Outcome::running }
         let accepted = ev.kind == gui::EventKind::text_accepted or (ev.kind == gui::EventKind::activate and tag_is{ ev, tag = "END_BTN" })
         if accepted {
-            let ok = accept_name{ st, &g, &fs, &dev, p } iferr { false }
+            let ok = accept_name{ st, &g, &fs, &dev, panel } iferr { false }
             if ok {
                 close_top{ st, &g }
                 finish_step{ st, &g, to = if st.mode == 1 { 2 } else { 5 } }
             }
         } else if ev.kind == gui::EventKind::activate {
             if tag_is{ ev, tag = "BTN_RANDOM" } {
-                random_name_into_box{ st, &g, &fs, p } iferr {}
-                gui::set_focus{ &g, panel = p, tag = "NAME_BOX_EDIT" }
+                random_name_into_box{ st, &g, &fs, panel } iferr {}
+                gui::set_focus{ &g, panel, tag = "NAME_BOX_EDIT" }
             }
             if tag_is{ ev, tag = "BTN_BACK" } { close_top{ st, &g } }
         }
@@ -364,28 +364,28 @@ namespace chargen {
     }
 
     fn abilities_event { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, ev: gui::Event } -> Outcome {
-        let p = ev.panel
+        let panel = ev.panel
         if ev.kind == gui::EventKind::cancel { leave_abilities{ st, &g }; return Outcome::running }
         let row = ability_row_of{ tag = ev.tag }
         if ev.kind == gui::EventKind::arrow and (ev.value == ARROW_LEFT or ev.value == ARROW_RIGHT) {
             // the arrow keys are the focused row's minus and plus (0x3f, 0x40)
-            if ev.value == ARROW_LEFT { lower_ability{ st, &g, &fs, &dev, p, row = st.ab_focus } iferr {} } else { raise_ability{ st, &g, &fs, &dev, p, row = st.ab_focus } iferr {} }
+            if ev.value == ARROW_LEFT { lower_ability{ st, &g, &fs, &dev, panel, row = st.ab_focus } iferr {} } else { raise_ability{ st, &g, &fs, &dev, panel, row = st.ab_focus } iferr {} }
         }
         if ev.kind == gui::EventKind::hilight and row >= 0 {
-            focus_ability{ st, &g, p, row = @as(usize, row) }
+            focus_ability{ st, &g, panel, row = @as(usize, row) }
         } else if ev.kind == gui::EventKind::activate {
             if row >= 0 and slice::eq_bytes{ a = ev.tag[4..], b = "PLUS_BTN" } {
-                raise_ability{ st, &g, &fs, &dev, p, row = @as(usize, row) } iferr {}
+                raise_ability{ st, &g, &fs, &dev, panel, row = @as(usize, row) } iferr {}
             } else if row >= 0 and slice::eq_bytes{ a = ev.tag[4..], b = "MINUS_BTN" } {
-                lower_ability{ st, &g, &fs, &dev, p, row = @as(usize, row) } iferr {}
+                lower_ability{ st, &g, &fs, &dev, panel, row = @as(usize, row) } iferr {}
             } else if tag_is{ ev, tag = "BTN_RECOMMENDED" } {
-                recommend_abilities{ st, &g, p } iferr {}
+                recommend_abilities{ st, &g, panel } iferr {}
             } else if tag_is{ ev, tag = "BTN_ACCEPT" } {
                 let ok = accept_abilities{ st, &g, &fs, &dev } iferr { false }
                 if ok {
                     close_top{ st, &g }
                     let main = panel_of_screen{ st, screen = SCR_MAIN }
-                    refresh_summary{ st, &g, p = main } iferr {}
+                    refresh_summary{ st, &g, panel = main } iferr {}
                     finish_step{ st, &g, to = 2 }
                 }
             } else if tag_is{ ev, tag = "BTN_BACK" } {
@@ -401,21 +401,21 @@ namespace chargen {
     }
 
     fn skills_event { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, ev: gui::Event } -> Outcome {
-        let p = ev.panel
+        let panel = ev.panel
         if ev.kind == gui::EventKind::cancel { close_top{ st, &g }; return Outcome::running }
         let row = skill_row_of{ tag = ev.tag }
         if ev.kind == gui::EventKind::arrow and (ev.value == ARROW_LEFT or ev.value == ARROW_RIGHT) {
-            if ev.value == ARROW_LEFT { lower_skill{ st, &g, p, row = st.sk_focus } iferr {} } else { raise_skill{ st, &g, &fs, &dev, p, row = st.sk_focus } iferr {} }
+            if ev.value == ARROW_LEFT { lower_skill{ st, &g, panel, row = st.sk_focus } iferr {} } else { raise_skill{ st, &g, &fs, &dev, panel, row = st.sk_focus } iferr {} }
         }
         if ev.kind == gui::EventKind::hilight and row >= 0 {
-            focus_skill{ st, &g, p, row = @as(usize, row) }
+            focus_skill{ st, &g, panel, row = @as(usize, row) }
         } else if ev.kind == gui::EventKind::activate {
             if row >= 0 and slice::eq_bytes{ a = ev.tag[4..], b = "PLUS_BTN" } {
-                raise_skill{ st, &g, &fs, &dev, p, row = @as(usize, row) } iferr {}
+                raise_skill{ st, &g, &fs, &dev, panel, row = @as(usize, row) } iferr {}
             } else if row >= 0 and slice::eq_bytes{ a = ev.tag[4..], b = "MINUS_BTN" } {
-                lower_skill{ st, &g, p, row = @as(usize, row) } iferr {}
+                lower_skill{ st, &g, panel, row = @as(usize, row) } iferr {}
             } else if tag_is{ ev, tag = "BTN_RECOMMENDED" } {
-                recommend_skills{ st, &g, p } iferr {}
+                recommend_skills{ st, &g, panel } iferr {}
             } else if tag_is{ ev, tag = "BTN_ACCEPT" } {
                 let ok = accept_skills{ st, &g, &fs, &dev, confirmed = false } iferr { false }
                 if ok {
@@ -431,25 +431,25 @@ namespace chargen {
     }
 
     fn feats_event { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, ev: gui::Event } -> Outcome {
-        let p = ev.panel
+        let panel = ev.panel
         if ev.kind == gui::EventKind::cancel { close_top{ st, &g }; return Outcome::running }
         if ev.kind == gui::EventKind::row_selected {
             st.fsel = feat_index{ st, feat = ev.user }
-            show_feat{ st, &g, p } iferr {}
+            show_feat{ st, &g, panel } iferr {}
         } else if ev.kind == gui::EventKind::row_activated {
             st.fsel = feat_index{ st, feat = ev.user }
-            toggle_feat{ st, &g, &fs, &dev, p } iferr {}
+            toggle_feat{ st, &g, &fs, &dev, panel } iferr {}
         } else if ev.kind == gui::EventKind::cell_enter {
             // Enter picks or drops the focused cell's feat, whichever control has the focus (0x006f4680:
             // GUI sound 0, then 0x006f3c20 as a press on the cell); the focused control has it next.
             gui::play_sound{ &g, n = 0 }
             st.fsel = feat_index{ st, feat = ev.user }
-            toggle_feat{ st, &g, &fs, &dev, p } iferr {}
+            toggle_feat{ st, &g, &fs, &dev, panel } iferr {}
         } else if ev.kind == gui::EventKind::activate {
             if tag_is{ ev, tag = "BTN_SELECT" } {
-                toggle_feat{ st, &g, &fs, &dev, p } iferr {}
+                toggle_feat{ st, &g, &fs, &dev, panel } iferr {}
             } else if tag_is{ ev, tag = "BTN_RECOMMENDED" } {
-                recommend_feats{ st, &g, p } iferr {}
+                recommend_feats{ st, &g, panel } iferr {}
             } else if tag_is{ ev, tag = "BTN_ACCEPT" } {
                 let ok = accept_feats{ st, &g, &fs, &dev } iferr { false }
                 if ok {

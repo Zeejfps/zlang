@@ -4,10 +4,10 @@
 // prototype's defaults (nwscript::PARAMS), as the game fills them:
 //
 //   fn action_move_to_object { mut world: World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-//       let r = nwscript::ActionMoveToObject
-//       let target = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-//       let run = try nwarg::int{ &vm, routine = r, argc, i = 1 }        // bRun=FALSE if not passed
-//       let range = try nwarg::float{ &vm, routine = r, argc, i = 2 }    // fRange=1.0f
+//       let routine = nwscript::ActionMoveToObject
+//       let target = try nwarg::object{ &vm, routine, argc, i = 0 }
+//       let run = try nwarg::int{ &vm, routine, argc, i = 1 }        // bRun=FALSE if not passed
+//       let range = try nwarg::float{ &vm, routine, argc, i = 2 }    // fRange=1.0f
 //       ...
 //   }
 //

@@ -49,7 +49,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         io::eprintln{ &io, s = utf8::from_literal{ "usage: gffdump [--game DIR] [--module NAME] [--save PATH] NAME.EXT|FILE..." } }
         return 2
     }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let mut rm_opened = false
     let mut rm: ?res::Manager = null
     let mut failed: i32 = 0
@@ -59,7 +59,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         k = k + 1
         let from_disk = fs::size{ &fs, path = name } is ok
         let data = if from_disk {
-            fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = name } iferr err{ error } {
+            fs::read_all{ &fs, &heap, realloc = heap::alloc, path = name } iferr err{ error } {
                 io::print_fmt{ &io, text = @fmt("gffdump: {}: {}\n", name, error) }
                 failed = 1
                 continue
@@ -67,7 +67,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         } else {
             if not rm_opened {
                 rm_opened = true
-                let mut m = res::open{ &fs, heap = &h, game } iferr err{ error } {
+                let mut m = res::open{ &fs, &heap, game } iferr err{ error } {
                     io::print_fmt{ &io, text = @fmt("gffdump: can't open the game at {}: {}\n", game, error) }
                     io::flush{ &io }
                     return 1
@@ -92,7 +92,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
                 failed = 1
                 continue
             }
-            let found = res::load{ &fs, rm = r, name = name[..dot], kind, realloc = heap::alloc, heap = &h } iferr err{ error } {
+            let found = res::load{ &fs, rm = r, name = name[..dot], kind, realloc = heap::alloc, &heap } iferr err{ error } {
                 io::print_fmt{ &io, text = @fmt("gffdump: {}: {}\n", name, error) }
                 failed = 1
                 continue
@@ -103,13 +103,13 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
                 continue
             }
         }
-        defer res::free_bytes{ h = &h, b = data }
-        let doc = gff::parse{ data, realloc = heap::alloc, heap = &h } iferr err{ error } {
+        defer res::free_bytes{ h = &heap, b = data }
+        let doc = gff::parse{ data, realloc = heap::alloc, &heap } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("gffdump: {}: not a GFF: {}\n", name, error) }
             failed = 1
             continue
         }
-        defer gff::free{ doc, realloc = heap::alloc, heap = &h }
+        defer gff::free{ doc, realloc = heap::alloc, &heap }
         if n > 1 { io::print_fmt{ &io, text = @fmt("== {}\n", name) } }
         io::print_fmt{ &io, text = @fmt("'{}' V3.2 (struct 0 id 0x{})\n", doc.tag[..], out::hex{ n = gff::struct_id{ doc, s = gff::ROOT }, _ }) }
         dump_struct{ &io, doc, s = gff::ROOT, depth = 1 }

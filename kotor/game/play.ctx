@@ -152,7 +152,7 @@ namespace play {
         let ui = try ingame::make{ &w, &dev, mixer, scratch = texture_scratch, width = @as(i32, screen_now.width), height = @as(i32, screen_now.height), settings = opts.settings, gui_scale = disp.live.gui_scale }
         // A hidden run's input scripts are written for the default keys, whatever the player bound; --settings asks for the file's.
         if opts.headless and not opts.settings_given { ingame::use_default_keys{ ui } }
-        ambience::tune_gui{ g = &ui.gui, m = mixer, w = &w, bias = amb.bias }
+        ambience::tune_gui{ &ui.g, m = mixer, w = &w, bias = amb.bias }
         if let fe = ingame::options_front{ ui } {
             fe.settings = disp.live
             display::tell{ d = &disp, fe }
@@ -256,7 +256,7 @@ namespace play {
                     handle_scripted_vfx{ &w, &test_camera, word = s.word, rest = s.rest } or
                     test_body_hit{ &w, p = ui.hud.projector, word = s.word } or
                     display::handle_scripted{ d = &disp, word = s.word, rest = s.rest } or
-                    dlgview::handle_scripted{ v = &dview, w = &w, g = &ui.gui, word = s.word, rest = s.rest } or
+                    dlgview::handle_scripted{ v = &dview, w = &w, &ui.g, word = s.word, rest = s.rest } or
                     ingame::handle_scripted{ ui, &w, &dev, word = s.word, rest = s.rest }    // HOOK(ingame)
                 if not handled {
                     io::print_fmt{ io = &w.io, text = @fmt("kotor: input script: no command '{}' in the line '{} {} {}'\n", s.word, s.frame, s.word, s.rest) }
@@ -286,7 +286,7 @@ namespace play {
             sc.emitters_on = disp.applied.emitters      // the Emitters option: the world's emitters too (lib/scene/emitters.ctx)
             // Another texture pack: the area's textures are loaded again from it, as a load does (the world stays).
             if reload_scene and w.transition == null {
-                dlgview::leave{ v = &dview, w = &w, sc = &sc, g = &ui.gui }
+                dlgview::leave{ v = &dview, w = &w, sc = &sc, &ui.g }
                 ambience::stop_area{ a = &amb }
                 scene::release{ &sc, &dev }
                 arena::reset{ heap = &scene_arena }
@@ -325,7 +325,7 @@ namespace play {
                     show_for_save{ ld, &w, &dev, &sdl, &frame, opts, folder }
                     // As a transition: no conversation survives the world it ran in.
                     dlg::abort{ &w, &vm }
-                    dlgview::leave{ v = &dview, w = &w, sc = &sc, g = &ui.gui }
+                    dlgview::leave{ v = &dview, w = &w, sc = &sc, &ui.g }
                     ambience::stop_area{ a = &amb }
                     _ = ambience::set_mode{ a = &amb, mode = ambience::MODE_PLAY }
                     scene::release{ &sc, &dev }
@@ -404,7 +404,7 @@ namespace play {
                     last = sdl::counter{ &sdl }
                 }
                 mg_mouse.reverse_y = ingame::reverse_minigame_y{ ui }    // HOOK(ingame)
-                let leaving = try mg_game::frame{ &sdl, &w, &vm, &dev, &frame, &sc, stage = &mg_stage, &amb, mixer, adev, silent, rate, opts, keys, mouse = &mg_mouse, dt, frame_no, shot_heap = &scene_arena, dview = &dview, g = &ui.gui, disp = &disp }
+                let leaving = try mg_game::frame{ &sdl, &w, &vm, &dev, &frame, &sc, stage = &mg_stage, &amb, mixer, adev, silent, rate, opts, keys, mouse = &mg_mouse, dt, frame_no, shot_heap = &scene_arena, dview = &dview, &ui.g, disp = &disp }
                 if not leaving { continue }
             }
             // 3-6. The world. The party wipe's slow motion sets the game speed first (gameloop.md 6.6).
@@ -446,7 +446,7 @@ namespace play {
                 loading::step{ l = ld, &w, &dev, &sdl, &frame, opts, percent = 3 }
                 // A conversation doesn't cross a module change (its objects go).
                 dlg::abort{ &w, &vm }
-                dlgview::leave{ v = &dview, w = &w, sc = &sc, g = &ui.gui }
+                dlgview::leave{ v = &dview, w = &w, sc = &sc, &ui.g }
                 ambience::stop_area{ a = &amb }
                 scene::release{ &sc, &dev }
                 arena::reset{ heap = &scene_arena }
@@ -485,7 +485,7 @@ namespace play {
             while n < notes.len {
                 ambience::take{ a = &amb, &w, note = notes[n] }
                 ingame::take{ ui, &w, note = notes[n] }    // HOOK(ingame)
-                dlgview::take_note{ v = &dview, w = &w, g = &ui.gui, dev = &dev, note = notes[n] }
+                dlgview::take_note{ v = &dview, w = &w, &ui.g, dev = &dev, note = notes[n] }
                 vfx::take{ v = &vx, &sc, &w, &dev, note = notes[n] }
                 cam::take_note{ c = &camera, w = &w, note = notes[n] }
                 if let asked = pz_game::request_of{ note = notes[n] } { pazaak_asked = asked }
@@ -529,7 +529,7 @@ namespace play {
             if w.arrival > 0 { camera.started = false }
             // The dialogue layer's fade, bars and bark clocks take the skipped ticks' time too: a script's fade after a conversation ran 8
             // times too slowly under --speed 8 (a 2 s fade-in still black 15 s later in the pictures).
-            dlgview::pre_sync{ v = &dview, w = &w, sc = &sc, dev = &dev, g = &ui.gui, dt = w.clock.dt + owed_clock_dt }
+            dlgview::pre_sync{ v = &dview, w = &w, sc = &sc, dev = &dev, &ui.g, dt = w.clock.dt + owed_clock_dt }
             scene::sync{ &sc, &w, &dev, dt = w.clock.dt }
             vfx::update{ v = &vx, &sc, &w, &dev, dt = w.clock.dt }
             dlgview::post_sync{ v = &dview, w = &w, sc = &sc, dt = w.clock.dt }
@@ -700,7 +700,7 @@ namespace play {
                 dlgview::draw{ v = &dview, frame = &frame }
                 ingame::draw{ ui, &w, &dev, &frame }    // HOOK(ingame)
                 if disp.applied.fx_timing { fxhud::draw{ h = &fxh, &w, &dev, &frame } }
-                devui::draw{ o = &dui, &w, &dev, &sdl, &frame, on = disp.applied.fx_timing, scale = ui.gui.scale, dt }
+                devui::draw{ o = &dui, &w, &dev, &sdl, &frame, on = disp.applied.fx_timing, scale = ui.g.scale, dt }
                 gpu::submit{ &dev, frame = &frame } iferr err{ error } {
                     io::print_fmt{ io = &w.io, text = @fmt("kotor: submit failed: {}\n", error) }
                     return 1
@@ -796,7 +796,7 @@ namespace play {
         // next pass (the original unloads the module, destroys the server and shows the menu: gameloop.md 6.6).
         io::print_fmt{ io = &w.io, text = @fmt("to the main menu\n") }
         dlg::abort{ &w, &vm }
-        dlgview::leave{ v = &dview, w = &w, sc = &sc, g = &ui.gui }
+        dlgview::leave{ v = &dview, w = &w, sc = &sc, &ui.g }
         ambience::stop_area{ a = &amb }
         mix::stop_all{ m = mixer, group = null, fade = 0.5 }
         scene::release{ &sc, &dev }
@@ -1008,7 +1008,7 @@ namespace play {
     fn relayout_ui { mut w: world::World, mut dev: gpu::Device, ui: *mut ingame::Ingame, mut dview: dlgview::View, disp: *display::Display } {
         ingame::set_gui_scale{ ui, scale = disp.applied.gui_scale }
         ingame::relayout{ ui, &w, &dev, width = @as(i32, disp.render.width), height = @as(i32, disp.render.height) }
-        dlgpanel::resize{ p = &dview.panels, g = &ui.gui, fs = &w.fs, &dev }
+        dlgpanel::resize{ p = &dview.panels, &ui.g, fs = &w.fs, &dev }
     }
 
     // The device agrees with new settings: the interface follows what changed, and the option screens show what is true.
@@ -1019,7 +1019,7 @@ namespace play {
         if let fe = ingame::options_front{ ui } {
             fe.settings.window_mode = disp.applied.window_mode     // Alt+Enter's, or the panel's own as corrected
             display::tell{ d = &disp, fe }
-            frontend::refresh_display_texts{ fe, g = &ui.gui }
+            frontend::refresh_display_texts{ fe, &ui.g }
         }
     }
 
@@ -1070,7 +1070,7 @@ namespace play {
                 }
             }
             if devui::handle_event{ o = &dui, ev = e } { continue }    // the developer overlay's window, while it is up
-            if dlgview::handle_event{ v = &dview, g = &ui.gui, ev = e, scale_x = 1.0, scale_y = 1.0 } { continue }
+            if dlgview::handle_event{ v = &dview, &ui.g, ev = e, scale_x = 1.0, scale_y = 1.0 } { continue }
             if ingame::handle_event{ ui, &w, &dev, ev = e, scale_x = 1.0, scale_y = 1.0 } { continue }    // HOOK(ingame)
             match e {
                 quit | close => { quit = true }

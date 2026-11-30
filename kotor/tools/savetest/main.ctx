@@ -29,17 +29,17 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         }
         i = i + 1
     }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let module_pages = mem::pages{ &mem, size = 67108864 } ifnull { return 1 }
     let scratch_pages = mem::pages{ &mem, size = 33554432 } ifnull { return 1 }
     let mut module_arena = arena::new{ buf = module_pages }
     let mut scratch = arena::new{ buf = scratch_pages }
-    let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
+    let mut rm = res::open{ &fs, &heap, game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("savetest: no game data at {}: {}\n", game, error) }
         io::flush{ &io }
         return 1
     }
-    let failures = run{ &io, &fs, &h, &rm, &module_arena, &scratch, save_dir, out_dir } iferr err{ error } {
+    let failures = run{ &io, &fs, &heap, &rm, &module_arena, &scratch, save_dir, out_dir } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("savetest: failed: {}\n", error) }
         io::flush{ &io }
         return 1
@@ -49,16 +49,16 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
 }
 
 fn run {
-    mut io: Io, mut fs: Fs, mut h: heap::Heap, mut rm: res::Manager, mut module_arena: arena::Arena,
+    mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut rm: res::Manager, mut module_arena: arena::Arena,
     mut scratch: arena::Arena, save_dir: []u8, out_dir: []u8,
 } -> !u32 {
-    let w = try world::make{ fs, io, heap = &h, rm = &rm, module_arena = &module_arena, scratch = &scratch, seed = 1, saves = out_dir }
+    let w = try world::make{ fs, io, &heap, rm = &rm, module_arena = &module_arena, scratch = &scratch, seed = 1, saves = out_dir }
     fs::make_dir{ &fs, path = out_dir } iferr {}
     let mut r = Report{ checks = 0, failures = 0 }
-    try test_info{ &io, &fs, &h, &r, save_dir, out_dir }
-    try test_globals{ &io, &fs, &h, &r, w, save_dir, out_dir }
-    try test_party{ &io, &fs, &h, &r, w, save_dir, out_dir }
-    try test_screenshot{ &io, &fs, &h, &r, save_dir, out_dir }
+    try test_info{ &io, &fs, &heap, &r, save_dir, out_dir }
+    try test_globals{ &io, &fs, &heap, &r, w, save_dir, out_dir }
+    try test_party{ &io, &fs, &heap, &r, w, save_dir, out_dir }
+    try test_screenshot{ &io, &fs, &heap, &r, save_dir, out_dir }
     test_clock{ &io, &r, w }
     io::print_fmt{ &io, text = @fmt("savetest: {} checks, {} failed\n", r.checks, r.failures) }
     return r.failures
@@ -91,13 +91,13 @@ fn check { mut io: Io, mut r: Report, ok: bool, what: []u8 } {
     }
 }
 
-fn read_file { mut fs: Fs, mut h: heap::Heap, dir: []u8, name: []u8 } -> !alloc::Bytes {
-    let path = try path::join(heap::Heap){ realloc = heap::alloc, heap = &h, dir, name }
-    return try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path }
+fn read_file { mut fs: Fs, mut heap: heap::Heap, dir: []u8, name: []u8 } -> !alloc::Bytes {
+    let path = try path::join(heap::Heap){ realloc = heap::alloc, &heap, dir, name }
+    return try fs::read_all{ &fs, &heap, realloc = heap::alloc, path }
 }
 
-fn write_file { mut fs: Fs, mut h: heap::Heap, dir: []u8, name: []u8, bytes: []u8 } -> ! {
-    let path = try path::join(heap::Heap){ realloc = heap::alloc, heap = &h, dir, name }
+fn write_file { mut fs: Fs, mut heap: heap::Heap, dir: []u8, name: []u8, bytes: []u8 } -> ! {
+    let path = try path::join(heap::Heap){ realloc = heap::alloc, &heap, dir, name }
     _ = try fs::write_all{ &fs, path, bytes }
 }
 
@@ -237,9 +237,9 @@ fn same_info { a: save::Info, b: save::Info } -> bool {
     return true
 }
 
-fn test_info { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, save_dir: []u8, out_dir: []u8 } -> ! {
-    let data = try read_file{ &fs, &h, dir = save_dir, name = "savenfo.res" }
-    let doc = try gff::parse{ data, realloc = heap::alloc, heap = &h }
+fn test_info { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut r: Report, save_dir: []u8, out_dir: []u8 } -> ! {
+    let data = try read_file{ &fs, &heap, dir = save_dir, name = "savenfo.res" }
+    let doc = try gff::parse{ data, realloc = heap::alloc, &heap }
     let info = save::read_info{ doc = &doc }
     io::print_fmt{ &io, text = @fmt("savenfo: \"{}\" module {} played {}s name \"{}\" portraits {} hints {} {}\n", info.area_name, info.last_module, info.time_played, info.save_name, info.portrait_count, info.gameplay_hint, info.story_hint) }
     // The install's saves are the player's own and change as they play, so the expected values
@@ -248,8 +248,8 @@ fn test_info { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, save_di
     let root = gff::ROOT
     check{ &io, &r, ok = info.area_name.len > 0 and slice::eq_bytes{ a = info.area_name, b = gff::get_string{ doc, s = root, label = "AREANAME" } ifnull "" }, what = "info: area name" }
     check{ &io, &r, ok = info.last_module.len > 0 and slice::eq_bytes{ a = info.last_module, b = gff::get_string{ doc, s = root, label = "LASTMODULE" } ifnull "" }, what = "info: last module" }
-    let party_data = try read_file{ &fs, &h, dir = save_dir, name = "PARTYTABLE.res" }
-    let party_doc = try gff::parse{ data = party_data, realloc = heap::alloc, heap = &h }
+    let party_data = try read_file{ &fs, &heap, dir = save_dir, name = "PARTYTABLE.res" }
+    let party_doc = try gff::parse{ data = party_data, realloc = heap::alloc, &heap }
     let played = gff::get_dword{ doc = party_doc, s = root, label = "PT_PLAYEDSECONDS" } ifnull 0
     check{ &io, &r, ok = info.time_played > 0 and info.time_played == (gff::get_dword{ doc, s = root, label = "TIMEPLAYED" } ifnull 0) and info.time_played == played, what = "info: time played (TIMEPLAYED, as PT_PLAYEDSECONDS)" }
     check{ &io, &r, ok = slice::eq_bytes{ a = info.save_name, b = gff::get_string{ doc, s = root, label = "SAVEGAMENAME" } ifnull "" }, what = "info: save name" }
@@ -266,9 +266,9 @@ fn test_info { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, save_di
     check{ &io, &r, ok = info.cheat_used == ((gff::get_byte{ doc, s = root, label = "CHEATUSED" } ifnull 0) != 0) and info.autosave == ((gff::get_byte{ doc, s = root, label = "PCAUTOSAVE" } ifnull 0) != 0), what = "info: flags" }
     check{ &io, &r, ok = info.gameplay_hint == (gff::get_byte{ doc, s = root, label = "GAMEPLAYHINT" } ifnull 255) and info.story_hint == (gff::get_byte{ doc, s = root, label = "STORYHINT" } ifnull 255), what = "info: the load screen's hint counters" }
 
-    let bytes = try save::write_info{ realloc = heap::alloc, heap = &h, info }
-    try write_file{ &fs, &h, dir = out_dir, name = "savenfo.res", bytes }
-    let doc2 = try gff::parse{ data = bytes, realloc = heap::alloc, heap = &h }
+    let bytes = try save::write_info{ realloc = heap::alloc, &heap, info }
+    try write_file{ &fs, &heap, dir = out_dir, name = "savenfo.res", bytes }
+    let doc2 = try gff::parse{ data = bytes, realloc = heap::alloc, &heap }
     check{ &io, &r, ok = same_info{ a = info, b = save::read_info{ doc = &doc2 } }, what = "info: round trip" }
     check{ &io, &r, ok = same_shape{ a = &doc, b = &doc2 }, what = "info: same fields as the install's, in order" }
     let mut shown: u32 = 0
@@ -281,8 +281,8 @@ fn test_info { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, save_di
     auto.autosave = true
     auto.save_name = ""
     auto.cheat_used = true
-    let bytes3 = try save::write_info{ realloc = heap::alloc, heap = &h, info = auto }
-    let doc3 = try gff::parse{ data = bytes3, realloc = heap::alloc, heap = &h }
+    let bytes3 = try save::write_info{ realloc = heap::alloc, &heap, info = auto }
+    let doc3 = try gff::parse{ data = bytes3, realloc = heap::alloc, &heap }
     check{ &io, &r, ok = same_info{ a = auto, b = save::read_info{ doc = &doc3 } }, what = "info: autosave round trip" }
     check{ &io, &r, ok = gff::get_string{ doc = doc3, s = gff::ROOT, label = "SAVEGAMENAME" } == null, what = "info: autosave has no SAVEGAMENAME" }
 }
@@ -391,9 +391,9 @@ fn locations_and_strings_differing { g: *globals::Globals, doc: *gff::Doc } -> u
     return bad
 }
 
-fn test_globals { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut w: world::World, save_dir: []u8, out_dir: []u8 } -> ! {
-    let data = try read_file{ &fs, &h, dir = save_dir, name = "GLOBALVARS.res" }
-    let doc = try gff::parse{ data, realloc = heap::alloc, heap = &h }
+fn test_globals { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut r: Report, mut w: world::World, save_dir: []u8, out_dir: []u8 } -> ! {
+    let data = try read_file{ &fs, &heap, dir = save_dir, name = "GLOBALVARS.res" }
+    let doc = try gff::parse{ data, realloc = heap::alloc, &heap }
     let g = &w.globals
     let all = list::items{ list = g.all }
     let n_bool = save::count_globals{ all, kind = globals::Type::boolean }
@@ -431,8 +431,8 @@ fn test_globals { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut 
 
     // Written straight back, the file is the install's: the same names in the same order, the
     // same packed bytes and location floats, and the same GFF layout.
-    let back = try save::write_globals{ realloc = heap::alloc, heap = &h, g }
-    let back_doc = try gff::parse{ data = back, realloc = heap::alloc, heap = &h }
+    let back = try save::write_globals{ realloc = heap::alloc, &heap, g }
+    let back_doc = try gff::parse{ data = back, realloc = heap::alloc, &heap }
     let mut shown: u32 = 0
     let differing = count_differences{ &io, a = &doc, sa = gff::ROOT, b = &back_doc, sb = gff::ROOT, parent = "globals", skip = slice::empty([]u8){}, &shown }
     io::print_fmt{ &io, text = @fmt("globals: written back, {} fields differ from the install's\n", differing) }
@@ -460,9 +460,9 @@ fn test_globals { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut 
     globals::set_location{ g, name = l0.name, value = values::Location{ position = math::Vec3{ x = 1.0, y = 2.0, z = 3.0 }, facing = 90.0, area = obj::INVALID } }
     globals::set_location{ g, name = l1.name, value = values::Location{ position = math::Vec3{ x = 4.5, y = -6.0, z = 7.25 }, facing = 270.0, area = obj::INVALID } }
 
-    let bytes = try save::write_globals{ realloc = heap::alloc, heap = &h, g }
-    try write_file{ &fs, &h, dir = out_dir, name = "GLOBALVARS.res", bytes }
-    let doc2 = try gff::parse{ data = bytes, realloc = heap::alloc, heap = &h }
+    let bytes = try save::write_globals{ realloc = heap::alloc, &heap, g }
+    try write_file{ &fs, &heap, dir = out_dir, name = "GLOBALVARS.res", bytes }
+    let doc2 = try gff::parse{ data = bytes, realloc = heap::alloc, &heap }
     io::print_fmt{ &io, text = @fmt("globals: wrote {} bytes (the install's file is {})\n", bytes.len, data.len) }
     check{ &io, &r, ok = same_shape{ a = &doc, b = &doc2 }, what = "globals: same fields as the install's, in order" }
     check{ &io, &r, ok = list_len{ doc = &doc2, s = gff::ROOT, label = "CatBoolean" } == n_bool and list_len{ doc = &doc2, s = gff::ROOT, label = "CatNumber" } == n_number
@@ -505,7 +505,7 @@ fn test_globals { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut 
     }
 
     // Back into a fresh catalogue: every value as it was.
-    let mut g2 = try globals::make{ heap = &h, table = w.tables.globalcat }
+    let mut g2 = try globals::make{ &heap, table = w.tables.globalcat }
     try save::read_globals{ g = &g2, doc = &doc2 }
     let bad = globals_differing{ a = g, b = &g2 }
     check{ &io, &r, ok = bad == 0, what = "globals: round trip" }
@@ -545,9 +545,9 @@ fn party_matches { w: *world::World, doc: *gff::Doc } -> bool {
     return w.party.saved_leader == leader
 }
 
-fn test_party { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut w: world::World, save_dir: []u8, out_dir: []u8 } -> ! {
-    let data = try read_file{ &fs, &h, dir = save_dir, name = "PARTYTABLE.res" }
-    let doc = try gff::parse{ data, realloc = heap::alloc, heap = &h }
+fn test_party { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut r: Report, mut w: world::World, save_dir: []u8, out_dir: []u8 } -> ! {
+    let data = try read_file{ &fs, &heap, dir = save_dir, name = "PARTYTABLE.res" }
+    let doc = try gff::parse{ data, realloc = heap::alloc, &heap }
     try save::read_party_table{ &w, doc = &doc }
     io::print_fmt{ &io, text = @fmt("party: gold {} solo {} member slots {} leader slot {}\n", w.party.gold, w.party.solo, w.party.saved_count, w.party.saved_leader) }
     check{ &io, &r, ok = party_matches{ w = &w, doc = &doc }, what = "party: read the install's table" }
@@ -571,9 +571,9 @@ fn test_party { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut w:
         }
         m = m + 1
     }
-    let bytes = try save::write_party_table{ realloc = heap::alloc, heap = &h, w = &w, played_seconds = played }
-    try write_file{ &fs, &h, dir = out_dir, name = "PARTYTABLE.res", bytes }
-    let doc2 = try gff::parse{ data = bytes, realloc = heap::alloc, heap = &h }
+    let bytes = try save::write_party_table{ realloc = heap::alloc, &heap, w = &w, played_seconds = played }
+    try write_file{ &fs, &heap, dir = out_dir, name = "PARTYTABLE.res", bytes }
+    let doc2 = try gff::parse{ data = bytes, realloc = heap::alloc, &heap }
     io::print_fmt{ &io, text = @fmt("party: wrote {} bytes (the install's file is {}, with its message logs)\n", bytes.len, data.len) }
     check{ &io, &r, ok = same_shape{ a = &doc, b = &doc2 }, what = "party: same fields as the install's, in order" }
     let items = twoda::rows{ t = w.tables.baseitems }
@@ -624,8 +624,8 @@ fn test_party { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut w:
     _ = party::add{ &w, id = 0x7F000103 }
     _ = party::add{ &w, id = 0x7F000105 }
     _ = party::add{ &w, id = pc }
-    let bytes2 = try save::write_party_table{ realloc = heap::alloc, heap = &h, w = &w, played_seconds = 7 }
-    let doc3 = try gff::parse{ data = bytes2, realloc = heap::alloc, heap = &h }
+    let bytes2 = try save::write_party_table{ realloc = heap::alloc, &heap, w = &w, played_seconds = 7 }
+    let doc3 = try gff::parse{ data = bytes2, realloc = heap::alloc, &heap }
     w.party = party::Party{ .. }
     try save::read_party_table{ &w, doc = &doc3 }
     check{ &io, &r, ok = w.party.gold == 12345 and w.party.xp_pool == -3 and w.party.solo and w.party.available[3] and w.party.available[5] and not w.party.available[0], what = "party: second table, purse and availability" }
@@ -635,13 +635,13 @@ fn test_party { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, mut w:
 
 // ---- Screen.tga
 
-fn test_screenshot { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, save_dir: []u8, out_dir: []u8 } -> ! {
+fn test_screenshot { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut r: Report, save_dir: []u8, out_dir: []u8 } -> ! {
     // The install's own thumbnail, as the screen the game would have read: thumbnailing it at its
     // own size has to give it back.
-    let orig = try read_file{ &fs, &h, dir = save_dir, name = "Screen.tga" }
+    let orig = try read_file{ &fs, &heap, dir = save_dir, name = "Screen.tga" }
     check{ &io, &r, ok = orig.len == 18 + 256 * 256 * 3, what = "screenshot: the install's Screen.tga is 18 + 256 * 256 * 3 bytes" }
     if orig.len == 18 + 256 * 256 * 3 {
-        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 256 * 256 * 4 }
+        let rgba = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = 256 * 256 * 4 }
         let mut row: usize = 0
         while row < 256 {
             let mut x: usize = 0
@@ -656,8 +656,8 @@ fn test_screenshot { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, s
             }
             row = row + 1
         }
-        let tga = try save::write_screenshot{ realloc = heap::alloc, heap = &h, rgba, width = 256, height = 256 }
-        try write_file{ &fs, &h, dir = out_dir, name = "Screen.tga", bytes = tga }
+        let tga = try save::write_screenshot{ realloc = heap::alloc, &heap, rgba, width = 256, height = 256 }
+        try write_file{ &fs, &heap, dir = out_dir, name = "Screen.tga", bytes = tga }
         check{ &io, &r, ok = tga.len == orig.len and slice::eq_bytes{ a = tga[..18], b = orig[..18] }, what = "screenshot: header is the install's" }
         check{ &io, &r, ok = slice::eq_bytes{ a = tga, b = orig }, what = "screenshot: 256 x 256 in, the install's file out, byte for byte" }
     }
@@ -666,7 +666,7 @@ fn test_screenshot { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, s
     // bottom right; the file runs bottom up.
     let sw: u32 = 1280
     let sh: u32 = 720
-    let screen = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 1280 * 720 * 4 }
+    let screen = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = 1280 * 720 * 4 }
     let mut y: usize = 0
     while y < 720 {
         let mut x: usize = 0
@@ -682,7 +682,7 @@ fn test_screenshot { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, s
         }
         y = y + 1
     }
-    let tga = try save::write_screenshot{ realloc = heap::alloc, heap = &h, rgba = screen, width = sw, height = sh }
+    let tga = try save::write_screenshot{ realloc = heap::alloc, &heap, rgba = screen, width = sw, height = sh }
     // Pixel (x, y) of the thumbnail, from the top, as blue, green, red.
     let top_left = 18 + ((255 - 10) * 256 + 10) * 3
     let top_right = 18 + ((255 - 10) * 256 + 245) * 3
@@ -693,13 +693,13 @@ fn test_screenshot { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut r: Report, s
     check{ &io, &r, ok = tga[top_right] == 0 and tga[top_right + 1] == 255 and tga[top_right + 2] == 0, what = "screenshot: top right is green" }
     check{ &io, &r, ok = tga[bottom_left] == 255 and tga[bottom_left + 1] == 0 and tga[bottom_left + 2] == 0, what = "screenshot: bottom left is blue" }
     check{ &io, &r, ok = tga[bottom_right] == 255 and tga[bottom_right + 1] == 255 and tga[bottom_right + 2] == 255, what = "screenshot: bottom right is white" }
-    try write_file{ &fs, &h, dir = out_dir, name = "Screen_wide.tga", bytes = tga }
+    try write_file{ &fs, &heap, dir = out_dir, name = "Screen_wide.tga", bytes = tga }
 
     // A screen smaller than the thumbnail is stretched, and nothing is read out of range.
     let tiny = [10, 20, 30, 255, 40, 50, 60, 255]
-    let up = try save::write_screenshot{ realloc = heap::alloc, heap = &h, rgba = tiny[..], width = 2, height = 1 }
+    let up = try save::write_screenshot{ realloc = heap::alloc, &heap, rgba = tiny[..], width = 2, height = 1 }
     check{ &io, &r, ok = up.len == 18 + 256 * 256 * 3 and up[18] == 30 and up[18 + 255 * 3] == 60, what = "screenshot: a 2 x 1 screen is stretched" }
-    let bad = match save::write_screenshot{ realloc = heap::alloc, heap = &h, rgba = tiny[..], width = 4, height = 4 } {
+    let bad = match save::write_screenshot{ realloc = heap::alloc, &heap, rgba = tiny[..], width = 4, height = 4 } {
         ok => { false }
         save::bad_screenshot => { true }
         else => { false }

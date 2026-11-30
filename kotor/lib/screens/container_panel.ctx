@@ -74,18 +74,18 @@ namespace container_panel {
 
     // The title and the rows of the list on show.
     fn fill { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device } -> ! {
-        let p = s.panel
+        let panel = s.panel
         if s.giving {
-            try gui::set_strref{ &g, panel = p, tag = "LBL_MESSAGE", strref = STR_PLACE_ITEMS }
+            try gui::set_strref{ &g, panel, tag = "LBL_MESSAGE", strref = STR_PLACE_ITEMS }
         } else {
-            try gui::set_text{ &g, panel = p, tag = "LBL_MESSAGE", text = hud::name_of{ w = &w, id = s.placeable } }
+            try gui::set_text{ &g, panel, tag = "LBL_MESSAGE", text = hud::name_of{ w = &w, id = s.placeable } }
         }
-        gui::set_enabled{ &g, panel = p, tag = "BTN_OK", enabled = not s.giving }
-        gui::set_text_color{ &g, panel = p, tag = "BTN_OK", color = if s.giving { gui::color_disabled{} } else { gui::color_menu{} } }
-        gui::list_clear{ &g, panel = p, tag = "LB_ITEMS" }
+        gui::set_enabled{ &g, panel, tag = "BTN_OK", enabled = not s.giving }
+        gui::set_text_color{ &g, panel, tag = "BTN_OK", color = if s.giving { gui::color_disabled{} } else { gui::color_menu{} } }
+        gui::list_clear{ &g, panel, tag = "LB_ITEMS" }
         // The container's own rows are inert (no row handler); the give rows are buttons.
-        gui::set_inert_rows{ &g, panel = p, tag = "LB_ITEMS", inert = not s.giving }
-        if s.giving { gui::set_click_rows{ &g, panel = p, tag = "LB_ITEMS" } }
+        gui::set_inert_rows{ &g, panel, tag = "LB_ITEMS", inert = not s.giving }
+        if s.giving { gui::set_click_rows{ &g, panel, tag = "LB_ITEMS" } }
         let source: []u32 = if s.giving { list::items{ list = w.bag } } else { held{ w = &w, placeable = s.placeable } }
         let mut k: usize = 0
         while k < source.len {
@@ -94,9 +94,9 @@ namespace container_panel {
             if not world::is_valid{ w = &w, id } { continue }
             // ShowGiveItems 0x006b8410 leaves the plot items out.
             if s.giving and (if let o = world::object{ w = &w, id } { o.plot } else { true }) { continue }
-            _ = try items::add_row{ &g, &w, &dev, panel = p, tag = "LB_ITEMS", id, equipped = false, rows = items::ENTRY }
+            _ = try items::add_row{ &g, &w, &dev, panel, tag = "LB_ITEMS", id, equipped = false, rows = items::ENTRY }
         }
-        if s.giving and gui::list_count{ &g, panel = p, tag = "LB_ITEMS" } > 0 { gui::list_select{ &g, panel = p, tag = "LB_ITEMS", row = 0 } }
+        if s.giving and gui::list_count{ &g, panel, tag = "LB_ITEMS" } > 0 { gui::list_select{ &g, panel, tag = "LB_ITEMS", row = 0 } }
     }
 
     fn held { w: *world::World, placeable: u32 } -> []u32 {

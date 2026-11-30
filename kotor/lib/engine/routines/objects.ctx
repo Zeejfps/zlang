@@ -180,11 +180,11 @@ namespace rt_obj {
 
     // void DestroyObject(object oDestroy, float fDelay = 0.0, int bNoFade = FALSE, float fDelayUntilFade = 0.0)
     fn destroy_object { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::DestroyObject
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let delay = try nwarg::float{ &vm, routine = r, argc, i = 1 }
-        if argc > 2 { _ = try nwarg::int{ &vm, routine = r, argc, i = 2 } }
-        if argc > 3 { _ = try nwarg::float{ &vm, routine = r, argc, i = 3 } }
+        let routine = nwscript::DestroyObject
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let delay = try nwarg::float{ &vm, routine, argc, i = 1 }
+        if argc > 2 { _ = try nwarg::int{ &vm, routine, argc, i = 2 } }
+        if argc > 3 { _ = try nwarg::float{ &vm, routine, argc, i = 3 } }
         let o = world::object{ w = &w, id } ifnull { return }
         if o.kind == obj::Kind::module or o.kind == obj::Kind::area { return }
         // The party table lets go of a companion's slot at once (ClearNPCObjectId, 0x0052ff20), long before the event
@@ -199,11 +199,11 @@ namespace rt_obj {
 
     // object CreateObject(int nObjectType, string sTemplate, location lLocation, int bUseAppearAnimation = FALSE)
     fn create_object { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::CreateObject
-        let kind_constant = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let template = try nwarg::string{ &vm, routine = r, argc, i = 1 }
-        let h = try nwarg::engine{ &vm, routine = r, argc, i = 2, kind = nwvm::EngineType::location }
-        if argc > 3 { _ = try nwarg::int{ &vm, routine = r, argc, i = 3 } }
+        let routine = nwscript::CreateObject
+        let kind_constant = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let template = try nwarg::string{ &vm, routine, argc, i = 1 }
+        let h = try nwarg::engine{ &vm, routine, argc, i = 2, kind = nwvm::EngineType::location }
+        if argc > 3 { _ = try nwarg::int{ &vm, routine, argc, i = 3 } }
         let l = values::location{ s = &w.values, handle = h }
         let kind = kind_of_type{ t = kind_constant } ifnull {
             return try nwvm::push_object{ &vm, id = obj::INVALID }
@@ -238,10 +238,10 @@ namespace rt_obj {
 
     // object GetNearestObjectByTag(string sTag, object oTarget = OBJECT_SELF, int nNth = 1)
     fn get_nearest_object_by_tag { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetNearestObjectByTag
-        let tag = try nwarg::string{ &vm, routine = r, argc, i = 0 }
-        let target = try nwarg::object{ &vm, routine = r, argc, i = 1 }
-        let nth = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::GetNearestObjectByTag
+        let tag = try nwarg::string{ &vm, routine, argc, i = 0 }
+        let target = try nwarg::object{ &vm, routine, argc, i = 1 }
+        let nth = try nwarg::int{ &vm, routine, argc, i = 2 }
         let from = world::object{ w = &w, id = target } ifnull {
             return try nwvm::push_object{ &vm, id = obj::INVALID }
         }
@@ -478,10 +478,10 @@ namespace rt_obj {
 
     // object GetNearestObject(int nObjectType = OBJECT_TYPE_ALL, object oTarget = OBJECT_SELF, int nNth = 1)
     fn get_nearest_object { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetNearestObject
-        let filter = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let target = try nwarg::object{ &vm, routine = r, argc, i = 1 }
-        let nth = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::GetNearestObject
+        let filter = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let target = try nwarg::object{ &vm, routine, argc, i = 1 }
+        let nth = try nwarg::int{ &vm, routine, argc, i = 2 }
         let from = world::object{ w = &w, id = target } ifnull {
             return try nwvm::push_object{ &vm, id = obj::INVALID }
         }
@@ -491,10 +491,10 @@ namespace rt_obj {
 
     // object GetNearestObjectToLocation(int nObjectType, location lLocation, int nNth = 1)
     fn get_nearest_object_to_location { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetNearestObjectToLocation
-        let filter = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let h = try nwarg::engine{ &vm, routine = r, argc, i = 1, kind = nwvm::EngineType::location }
-        let nth = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::GetNearestObjectToLocation
+        let filter = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let h = try nwarg::engine{ &vm, routine, argc, i = 1, kind = nwvm::EngineType::location }
+        let nth = try nwarg::int{ &vm, routine, argc, i = 2 }
         let l = values::location{ s = &w.values, handle = h }
         let area = if world::is_valid{ w = &w, id = l.area } { l.area } else { w.area }
         try nwvm::push_object{ &vm, id = nth_nearest{ w = &w, area, at = l.position, skip = obj::INVALID, filter, nth } }

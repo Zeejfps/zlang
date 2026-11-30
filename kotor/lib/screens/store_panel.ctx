@@ -115,12 +115,12 @@ namespace store_panel {
 
     // Everything that depends on the page: titles, which list shows, the rows.
     fn fill_page { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device } -> ! {
-        let p = s.panel
-        try gui::set_strref{ &g, panel = p, tag = "LBL_BUYSELL", strref = if s.selling { STR_SELL } else { STR_BUY } }
-        try gui::set_strref{ &g, panel = p, tag = "BTN_Accept", strref = if s.selling { STR_SELL } else { STR_BUY } }
-        try gui::set_strref{ &g, panel = p, tag = "BTN_Examine", strref = if s.selling { STR_SHOW_BUY_LIST } else { STR_SHOW_SELL_LIST } }
-        gui::set_visible{ &g, panel = p, tag = "LB_SHOPITEMS", visible = not s.selling }
-        gui::set_visible{ &g, panel = p, tag = "LB_INVITEMS", visible = s.selling }
+        let panel = s.panel
+        try gui::set_strref{ &g, panel, tag = "LBL_BUYSELL", strref = if s.selling { STR_SELL } else { STR_BUY } }
+        try gui::set_strref{ &g, panel, tag = "BTN_Accept", strref = if s.selling { STR_SELL } else { STR_BUY } }
+        try gui::set_strref{ &g, panel, tag = "BTN_Examine", strref = if s.selling { STR_SHOW_BUY_LIST } else { STR_SHOW_SELL_LIST } }
+        gui::set_visible{ &g, panel, tag = "LB_SHOPITEMS", visible = not s.selling }
+        gui::set_visible{ &g, panel, tag = "LB_INVITEMS", visible = s.selling }
         try fill_credits{ &s, &g, &w }
         try fill_list{ &s, &g, &w, &dev }
     }
@@ -139,22 +139,22 @@ namespace store_panel {
     // The rows: the stock (or the party's bag), grouped by the base item's StorePanelSort and in
     // list order inside a group, plot items left out (FillStoreItems / FillPlayerItems).
     fn fill_list { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device } -> ! {
-        let p = s.panel
+        let panel = s.panel
         let tag = list_tag{ selling = s.selling }
-        gui::list_clear{ &g, panel = p, tag }
+        gui::list_clear{ &g, panel, tag }
         let mut order: [512]u32
         let n = collect{ &s, &w, into = order[..] }
         let mut select: i32 = 0
         let mut k: usize = 0
         while k < n {
-            let row = try items::add_row{ &g, &w, &dev, panel = p, tag, id = order[k], equipped = false, rows = items::ENTRY }
+            let row = try items::add_row{ &g, &w, &dev, panel, tag, id = order[k], equipped = false, rows = items::ENTRY }
             if order[k] == s.picked { select = row }
             k = k + 1
         }
         if n == 0 {
             return try pick{ &s, &g, &w, user = 0 }
         }
-        gui::list_select{ &g, panel = p, tag, row = select }
+        gui::list_select{ &g, panel, tag, row = select }
         try pick{ &s, &g, &w, user = @as(i64, order[@as(usize, select)]) }
     }
 
@@ -195,26 +195,26 @@ namespace store_panel {
 
     // A row was chosen: its description, its price for this page and how many there are.
     fn pick { mut s: State, mut g: gui::Gui, mut w: world::World, user: i64 } -> ! {
-        let p = s.panel
+        let panel = s.panel
         let id = if user > 0 { @as(u32, user) } else { obj::INVALID }
         s.picked = id
-        try items::show_description{ &g, &w, panel = p, tag = "LB_DESCRIPTION", id = if id == obj::INVALID { 0 } else { id } }
+        try items::show_description{ &g, &w, panel, tag = "LB_DESCRIPTION", id = if id == obj::INVALID { 0 } else { id } }
         if id == obj::INVALID {
-            try gui::set_text{ &g, panel = p, tag = "LBL_COST_VALUE", text = "" }
-            return try gui::set_text{ &g, panel = p, tag = "LBL_STOCK_VALUE", text = "" }
+            try gui::set_text{ &g, panel, tag = "LBL_COST_VALUE", text = "" }
+            return try gui::set_text{ &g, panel, tag = "LBL_STOCK_VALUE", text = "" }
         }
         let mut b = items::new_text{ w = &w }
         defer list::free{ list = &b.bytes }
         let price = if s.selling { store::sell_price{ w = &w, store = s.store, item = id } } else { store::buy_price{ w = &w, store = s.store, item = id } }
         try utf8::push_fmt{ &b, text = @fmt("{}", price) }
-        try gui::set_text{ &g, panel = p, tag = "LBL_COST_VALUE", text = utf8::view{ b }.bytes }
+        try gui::set_text{ &g, panel, tag = "LBL_COST_VALUE", text = utf8::view{ b }.bytes }
         list::clear{ list = &b.bytes }
         let it = items::item_of{ w = &w, id } ifnull { return }
         if not s.selling and it.infinite {
-            try gui::set_strref{ &g, panel = p, tag = "LBL_STOCK_VALUE", strref = STR_INFINITE }
+            try gui::set_strref{ &g, panel, tag = "LBL_STOCK_VALUE", strref = STR_INFINITE }
         } else {
             try utf8::push_fmt{ &b, text = @fmt("{}", it.stack) }
-            try gui::set_text{ &g, panel = p, tag = "LBL_STOCK_VALUE", text = utf8::view{ b }.bytes }
+            try gui::set_text{ &g, panel, tag = "LBL_STOCK_VALUE", text = utf8::view{ b }.bytes }
         }
     }
 

@@ -110,20 +110,20 @@ namespace frontend {
     }
 
     // Lays the panel out (once: Set Default binds it again) and shows the settings.
-    fn bind_enhanced { mut fe: Front, mut g: gui::Gui, p: u32 } -> ! {
-        if not gui::has_control{ &g, panel = p, tag = FX_TAGS[0] } {
+    fn bind_enhanced { mut fe: Front, mut g: gui::Gui, panel: u32 } -> ! {
+        if not gui::has_control{ &g, panel, tag = FX_TAGS[0] } {
             // One column of rows where the original has six, the description pane where it was.
             let mut r: usize = 0
             while r < FX_ROWS {
                 let y = 88 + (41 * @as(i32, r)) / 2
                 // The row is 218 wide, arrow to arrow (the original's is 198): the longest label, "Lightmaps: Original", is 176
                 // pixels, which leaves 21 either side, as the original's buttons leave (17 to 25).
-                _ = try gui::clone_control{ &g, panel = p, from = "BTN_ANTIALIASLEFT", tag = FX_LEFT[r], x = 50, y }
-                _ = try gui::clone_control{ &g, panel = p, from = "BTN_ANTIALIAS", tag = FX_TAGS[r], x = 70, y }
-                _ = try gui::clone_control{ &g, panel = p, from = "BTN_ANTIALIASRIGHT", tag = FX_RIGHT[r], x = 288, y }
-                gui::set_extent{ &g, panel = p, tag = FX_LEFT[r], x = 50, y, w = 20, h = 20 }
-                gui::set_extent{ &g, panel = p, tag = FX_TAGS[r], x = 70, y, w = 218, h = 20 }
-                gui::set_extent{ &g, panel = p, tag = FX_RIGHT[r], x = 288, y, w = 20, h = 20 }
+                _ = try gui::clone_control{ &g, panel, from = "BTN_ANTIALIASLEFT", tag = FX_LEFT[r], x = 50, y }
+                _ = try gui::clone_control{ &g, panel, from = "BTN_ANTIALIAS", tag = FX_TAGS[r], x = 70, y }
+                _ = try gui::clone_control{ &g, panel, from = "BTN_ANTIALIASRIGHT", tag = FX_RIGHT[r], x = 288, y }
+                gui::set_extent{ &g, panel, tag = FX_LEFT[r], x = 50, y, w = 20, h = 20 }
+                gui::set_extent{ &g, panel, tag = FX_TAGS[r], x = 70, y, w = 218, h = 20 }
+                gui::set_extent{ &g, panel, tag = FX_RIGHT[r], x = 288, y, w = 20, h = 20 }
                 r = r + 1
             }
             let originals = [
@@ -132,19 +132,19 @@ namespace frontend {
             ]
             let mut k: usize = 0
             while k < 12 {
-                gui::set_visible{ &g, panel = p, tag = originals[k], visible = false }
+                gui::set_visible{ &g, panel, tag = originals[k], visible = false }
                 k = k + 1
             }
-            try gui::set_text{ &g, panel = p, tag = "LBL_TITLE", text = "Enhanced Graphics Options" }
+            try gui::set_text{ &g, panel, tag = "LBL_TITLE", text = "Enhanced Graphics Options" }
         }
-        try sync_enhanced{ &fe, &g, p }
+        try sync_enhanced{ &fe, &g, panel }
     }
 
-    fn sync_enhanced { mut fe: Front, mut g: gui::Gui, p: u32 } -> ! {
+    fn sync_enhanced { mut fe: Front, mut g: gui::Gui, panel: u32 } -> ! {
         let mut buf: [40]u8
         let mut r: usize = 0
         while r < FX_ROWS {
-            try gui::set_text{ &g, panel = p, tag = FX_TAGS[r], text = fx_row_text{ s = fe.settings, row = r, into = buf[..] } }
+            try gui::set_text{ &g, panel, tag = FX_TAGS[r], text = fx_row_text{ s = fe.settings, row = r, into = buf[..] } }
             r = r + 1
         }
     }
@@ -163,12 +163,12 @@ namespace frontend {
     }
 
     // A click on the panel: the row's option turns one step, and applies.
-    fn enhanced_click { mut fe: Front, mut g: gui::Gui, p: u32, tag: []u8 } -> ! {
+    fn enhanced_click { mut fe: Front, mut g: gui::Gui, panel: u32, tag: []u8 } -> ! {
         let hit = fx_hit{ tag } ifnull { return }
         let count = fx_levels{ row = hit.row }
         fx_set{ s = &fe.settings, row = hit.row, v = cycle{ v = fx_get{ s = fe.settings, row = hit.row }, count, step = hit.step } }
         fe.display_pending = true
-        try sync_enhanced{ &fe, &g, p }
+        try sync_enhanced{ &fe, &g, panel }
     }
 
     fn enhanced_description { tag: []u8 } -> ?[]u8 {

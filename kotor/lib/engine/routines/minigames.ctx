@@ -16,12 +16,12 @@ namespace rt_mg {
     // object oOpponent = OBJECT_INVALID). The wager can't be more than the party has: when the gold is
     // no more than the limit, the gold is the limit, as the original clamps it.
     fn play_pazaak { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::PlayPazaak
-        let deck = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let script = try nwarg::string{ &vm, routine = r, argc, i = 1 }
-        let wager = try nwarg::int{ &vm, routine = r, argc, i = 2 }
-        let tutorial = try nwarg::int{ &vm, routine = r, argc, i = 3 }
-        let opponent = try nwarg::object{ &vm, routine = r, argc, i = 4 }
+        let routine = nwscript::PlayPazaak
+        let deck = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let script = try nwarg::string{ &vm, routine, argc, i = 1 }
+        let wager = try nwarg::int{ &vm, routine, argc, i = 2 }
+        let tutorial = try nwarg::int{ &vm, routine, argc, i = 3 }
+        let opponent = try nwarg::object{ &vm, routine, argc, i = 4 }
         let mut limit = wager
         if limit > 0 and w.party.gold <= limit { limit = w.party.gold }
         outbox::post{ out = &w.out, note = outbox::Note::pazaak{

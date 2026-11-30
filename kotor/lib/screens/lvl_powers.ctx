@@ -123,12 +123,12 @@ namespace lvl {
     // or "Remove Power" (38455 / 38456, a space, 42488), dim for a known or unreachable power.
     fn show_power { mut s: State, mut g: gui::Gui, mut w: world::World } -> ! {
         if s.psel < 0 or @as(usize, s.psel) >= s.pcount { return }
-        let p = s.step
+        let panel = s.step
         let pr = s.prows[@as(usize, s.psel)]
         let row = rules::get_spell{ tables = w.rules, row = pr.id } ifnull { return }
-        try gui::set_strref{ &g, panel = p, tag = "LBL_POWER", strref = @as(u32, row.name) }
+        try gui::set_strref{ &g, panel, tag = "LBL_POWER", strref = @as(u32, row.name) }
         let desc = twoda::get_int{ t = w.tables.spells, row = @as(usize, pr.id), column = "spelldesc" } ifnull 0
-        try chargen::set_description{ &g, panel = p, tag = "LB_DESC", strref = @as(u32, desc) }
+        try chargen::set_description{ &g, panel, tag = "LB_DESC", strref = @as(u32, desc) }
         let remove = pr.state == FS_CHOSEN or pr.state == FS_KNOWN
         let verb = try gui::tlk_text{ &g, strref = if remove { 38456 } else { 38455 } }
         defer gui::free_string{ &g, s = verb }
@@ -138,8 +138,8 @@ namespace lvl {
         let mut n = frontend::copy_into{ dst = buf[..], src = verb }
         n = n + frontend::copy_into{ dst = buf[n..], src = " " }
         n = n + frontend::copy_into{ dst = buf[n..], src = noun }
-        try gui::set_text{ &g, panel = p, tag = "SELECT_BTN", text = buf[..n] }
-        gui::set_text_color{ &g, panel = p, tag = "SELECT_BTN", color = if pr.state == FS_SELECTABLE or pr.state == FS_CHOSEN { gui::color_menu{} } else { gui::color_disabled{} } }
+        try gui::set_text{ &g, panel, tag = "SELECT_BTN", text = buf[..n] }
+        gui::set_text_color{ &g, panel, tag = "SELECT_BTN", color = if pr.state == FS_SELECTABLE or pr.state == FS_CHOSEN { gui::color_menu{} } else { gui::color_disabled{} } }
     }
 
     // Adds or removes the focused power, with the original's refusals (0x006f2030).

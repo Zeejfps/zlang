@@ -45,13 +45,13 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         io::flush{ &io }
         return if failed == 0 { 0 } else { 1 }
     }
-    let mut h = heap::new{ &mem }
-    let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
+    let mut heap = heap::new{ &mem }
+    let mut rm = res::open{ &fs, &heap, game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("pazaaksim: can't open the game at {}: {}\n", game, error) }
         io::flush{ &io }
         return 1
     }
-    let loaded = res::load{ &fs, rm, name = "pazaakdecks", kind = restype::Type::twoda, realloc = heap::alloc, heap = &h } iferr err{ error } {
+    let loaded = res::load{ &fs, rm, name = "pazaakdecks", kind = restype::Type::twoda, realloc = heap::alloc, &heap } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("pazaaksim: pazaakdecks: {}\n", error) }
         io::flush{ &io }
         return 1
@@ -61,7 +61,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         io::flush{ &io }
         return 1
     }
-    let table = twoda::parse{ data = bytes, realloc = heap::alloc, heap = &h } iferr err{ error } {
+    let table = twoda::parse{ data = bytes, realloc = heap::alloc, &heap } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("pazaaksim: pazaakdecks: {}\n", error) }
         io::flush{ &io }
         return 1

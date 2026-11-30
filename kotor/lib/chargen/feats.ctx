@@ -80,7 +80,7 @@ namespace chargen {
         }
     }
 
-    fn open_feats { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, p: u32 } -> ! {
+    fn open_feats { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, panel: u32 } -> ! {
         reset_scratch{ st }
         st.fgranted = rules::grant_class_feats{ tables = st.tables, c = st.scratch, class = st.ch.class, class_level = 1 }
         st.fnchosen = 0
@@ -90,37 +90,37 @@ namespace chargen {
         let n = build_feat_chains{ tables = st.tables, class = st.ch.class, c = st.scratch, regular = counts.general > 0 or counts.bonus == 0, bonus = counts.bonus > 0, out = &chains }
         rows_from_chains{ st, chains = chains[..n] }
         refresh_feat_states{ st }
-        try fill_chain_cells{ &g, &fs, &dev, panel = p, tag = "LB_FEATS", t = st.data.feat.t, column = "icon", chains = chains[..n] }
+        try fill_chain_cells{ &g, &fs, &dev, panel, tag = "LB_FEATS", t = st.data.feat.t, column = "icon", chains = chains[..n] }
         // The focus starts on the first row's first cell.
         st.fsel = if st.fcount > 0 { 0 } else { -1 }
-        if st.fsel >= 0 { _ = gui::list_focus_cell{ &g, panel = p, tag = "LB_FEATS", user = @as(i64, st.frows[0].feat) } }
-        restyle_feat_cells{ st, &g, p }
-        try refresh_feat_counts{ st, &g, p }
-        try show_feat{ st, &g, p }
-        gui::set_focus{ &g, panel = p, tag = "LB_FEATS" }
+        if st.fsel >= 0 { _ = gui::list_focus_cell{ &g, panel, tag = "LB_FEATS", user = @as(i64, st.frows[0].feat) } }
+        restyle_feat_cells{ st, &g, panel }
+        try refresh_feat_counts{ st, &g, panel }
+        try show_feat{ st, &g, panel }
+        gui::set_focus{ &g, panel, tag = "LB_FEATS" }
     }
 
     // Each cell's look from its feat's state.
-    fn restyle_feat_cells { st: *mut State, mut g: gui::Gui, p: u32 } {
+    fn restyle_feat_cells { st: *mut State, mut g: gui::Gui, panel: u32 } {
         let mut i: usize = 0
         while i < st.fcount {
-            gui::list_set_cell_style{ &g, panel = p, tag = "LB_FEATS", user = @as(i64, st.frows[i].feat), style = feat_cell_style{ state = st.frows[i].state } }
+            gui::list_set_cell_style{ &g, panel, tag = "LB_FEATS", user = @as(i64, st.frows[i].feat), style = feat_cell_style{ state = st.frows[i].state } }
             i = i + 1
         }
     }
 
-    fn refresh_feat_counts { st: *mut State, mut g: gui::Gui, p: u32 } -> ! {
-        try set_number{ &g, panel = p, tag = "STD_REMAINING_SELECTIONS_LBL", n = st.fpicks }
+    fn refresh_feat_counts { st: *mut State, mut g: gui::Gui, panel: u32 } -> ! {
+        try set_number{ &g, panel, tag = "STD_REMAINING_SELECTIONS_LBL", n = st.fpicks }
     }
 
     // The selected row's name, description and what the Add button says.
-    fn show_feat { st: *mut State, mut g: gui::Gui, p: u32 } -> ! {
+    fn show_feat { st: *mut State, mut g: gui::Gui, panel: u32 } -> ! {
         if st.fsel < 0 or @as(usize, st.fsel) >= st.fcount { return }
         let fr = st.frows[@as(usize, st.fsel)]
         let name_row = rules::get_feat{ tables = st.tables, row = fr.feat } ifnull { return }
-        try gui::set_strref{ &g, panel = p, tag = "LBL_NAME", strref = @as(u32, name_row.name) }
+        try gui::set_strref{ &g, panel, tag = "LBL_NAME", strref = @as(u32, name_row.name) }
         let desc = twoda::get_int{ t = st.data.feat.t, row = @as(usize, fr.feat), column = "description" } ifnull 0
-        try set_description{ &g, panel = p, tag = "LB_DESC", strref = @as(u32, desc) }
+        try set_description{ &g, panel, tag = "LB_DESC", strref = @as(u32, desc) }
         let remove = fr.state == FS_CHOSEN or fr.state == FS_GRANTED
         let verb = try gui::tlk_text{ &g, strref = if remove { 38456 } else { 38455 } }
         defer gui::free_string{ &g, s = verb }
@@ -130,12 +130,12 @@ namespace chargen {
         let mut n = frontend::copy_into{ dst = buf[..], src = verb }
         n = n + frontend::copy_into{ dst = buf[n..], src = " " }
         n = n + frontend::copy_into{ dst = buf[n..], src = noun }
-        try gui::set_text{ &g, panel = p, tag = "BTN_SELECT", text = buf[..n] }
-        gui::set_text_color{ &g, panel = p, tag = "BTN_SELECT", color = if fr.state == FS_SELECTABLE or fr.state == FS_CHOSEN { gui::color_menu{} } else { gui::color_disabled{} } }
+        try gui::set_text{ &g, panel, tag = "BTN_SELECT", text = buf[..n] }
+        gui::set_text_color{ &g, panel, tag = "BTN_SELECT", color = if fr.state == FS_SELECTABLE or fr.state == FS_CHOSEN { gui::color_menu{} } else { gui::color_disabled{} } }
     }
 
     // Add or remove the selected row's feat, with the original's messages.
-    fn toggle_feat { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, p: u32 } -> ! {
+    fn toggle_feat { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, panel: u32 } -> ! {
         if st.fsel < 0 or @as(usize, st.fsel) >= st.fcount { return }
         let i = @as(usize, st.fsel)
         let fr = st.frows[i]
@@ -158,9 +158,9 @@ namespace chargen {
             drop_chosen{ st, feat = fr.feat }
         }
         refresh_feat_states{ st }
-        restyle_feat_cells{ st, &g, p }
-        try refresh_feat_counts{ st, &g, p }
-        try show_feat{ st, &g, p }
+        restyle_feat_cells{ st, &g, panel }
+        try refresh_feat_counts{ st, &g, panel }
+        try show_feat{ st, &g, panel }
     }
 
     // Removes a pick and every pick that needed it.
@@ -203,7 +203,7 @@ namespace chargen {
     }
 
     // The class's recommended feats in place of the picks (the same ones Quick Character takes).
-    fn recommend_feats { st: *mut State, mut g: gui::Gui, p: u32 } -> ! {
+    fn recommend_feats { st: *mut State, mut g: gui::Gui, panel: u32 } -> ! {
         let mut rec: rules::LevelRecord
         reset_scratch{ st }
         if not rules::prepare_auto_level{ tables = st.tables, c = st.scratch, class = st.ch.class, rec = &rec } { return }
@@ -220,9 +220,9 @@ namespace chargen {
             i = i + 1
         }
         refresh_feat_states{ st }
-        restyle_feat_cells{ st, &g, p }
-        try refresh_feat_counts{ st, &g, p }
-        try show_feat{ st, &g, p }
+        restyle_feat_cells{ st, &g, panel }
+        try refresh_feat_counts{ st, &g, panel }
+        try show_feat{ st, &g, panel }
     }
 
     // Takes the picks; refused while picks remain and something could still be chosen.

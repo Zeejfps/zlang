@@ -19,30 +19,30 @@ namespace lvl {
     }
 
     fn refresh_skills { mut s: State, mut g: gui::Gui, mut w: world::World } -> ! {
-        let p = s.step
+        let panel = s.step
         let mut r: usize = 0
         while r < SKILLS {
-            try chargen::set_number{ &g, panel = p, tag = chargen::SK_POINTS_TAG[r], n = skill_total{ s = &s, w = &w, row = r } }
+            try chargen::set_number{ &g, panel, tag = chargen::SK_POINTS_TAG[r], n = skill_total{ s = &s, w = &w, row = r } }
             let usable = s.opts.skills[r].usable
             let mut b1: [24]u8
             // The original hides plus at the cap and on a row the creature may not use, and minus
             // at the rank the panel opened with; running out of points leaves them showing.
-            gui::set_visible{ &g, panel = p, tag = chargen::skill_tag{ into = b1[..], row = r, suffix = "_PLUS_BTN" }, visible = usable and skill_total{ s = &s, w = &w, row = r } < s.opts.skills[r].max_rank }
+            gui::set_visible{ &g, panel, tag = chargen::skill_tag{ into = b1[..], row = r, suffix = "_PLUS_BTN" }, visible = usable and skill_total{ s = &s, w = &w, row = r } < s.opts.skills[r].max_rank }
             let mut b2: [24]u8
-            gui::set_visible{ &g, panel = p, tag = chargen::skill_tag{ into = b2[..], row = r, suffix = "_MINUS_BTN" }, visible = s.sk[r] > 0 }
+            gui::set_visible{ &g, panel, tag = chargen::skill_tag{ into = b2[..], row = r, suffix = "_MINUS_BTN" }, visible = s.sk[r] > 0 }
             r = r + 1
         }
-        try chargen::set_number{ &g, panel = p, tag = "REMAINING_SELECTIONS_LBL", n = s.sk_points }
+        try chargen::set_number{ &g, panel, tag = "REMAINING_SELECTIONS_LBL", n = s.sk_points }
         try show_skill_focus{ &s, &g }
     }
 
     fn show_skill_focus { mut s: State, mut g: gui::Gui } -> ! {
-        let p = s.step
+        let panel = s.step
         let r = s.sk_focus
         let cost = s.opts.skills[r].cost
-        try gui::set_strref{ &g, panel = p, tag = "CLASSSKL_LBL", strref = if cost == 1 { 38152 } else { 38153 } }
-        try chargen::set_number{ &g, panel = p, tag = "COST_POINTS_LBL", n = cost }
-        try chargen::set_description{ &g, panel = p, tag = "LB_DESC", strref = chargen::SK_DESC[r] }
+        try gui::set_strref{ &g, panel, tag = "CLASSSKL_LBL", strref = if cost == 1 { 38152 } else { 38153 } }
+        try chargen::set_number{ &g, panel, tag = "COST_POINTS_LBL", n = cost }
+        try chargen::set_description{ &g, panel, tag = "LB_DESC", strref = chargen::SK_DESC[r] }
     }
 
     fn skills_event { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device, ev: gui::Event } -> ! {

@@ -44,9 +44,9 @@ namespace frontend {
 
     // Builds the entries from keymap.2da and the bindings now (0x006ed930, 0x006ed610, 0x006ec7d0), and shows
     // the Movement page.
-    fn open_keymap { mut fe: Front, mut g: gui::Gui, mut fs: Fs, p: u32 } -> ! {
+    fn open_keymap { mut fe: Front, mut g: gui::Gui, mut fs: Fs, panel: u32 } -> ! {
         let k = &fe.keys
-        k.panel = p
+        k.panel = panel
         k.page = 0
         k.waiting = -1
         k.count = 0
@@ -70,8 +70,8 @@ namespace frontend {
             add_entry{ k, t, slot = slot_of{ row, part = 0 }, now }
             row = row + 1
         }
-        gui::set_click_rows{ &g, panel = p, tag = KEY_LIST }
-        show_filter{ &g, p, page = 0 }
+        gui::set_click_rows{ &g, panel, tag = KEY_LIST }
+        show_filter{ &g, panel, page = 0 }
         try fill_keymap{ &fe, &g }
     }
 
@@ -115,11 +115,11 @@ namespace frontend {
     }
 
     // The filter buttons: the shown page's text in the hilight yellow, the others' in the menu blue (0x006ed390).
-    fn show_filter { mut g: gui::Gui, p: u32, page: i32 } {
+    fn show_filter { mut g: gui::Gui, panel: u32, page: i32 } {
         let tags = ["BTN_Filter_Move", "BTN_Filter_Game", "BTN_Filter_Mini"]
         let mut i: usize = 0
         while i < 3 {
-            gui::set_text_color{ &g, panel = p, tag = tags[i], color = if @as(i32, i) == page { gui::color_hilight{} } else { gui::color_menu{} } }
+            gui::set_text_color{ &g, panel, tag = tags[i], color = if @as(i32, i) == page { gui::color_hilight{} } else { gui::color_menu{} } }
             i = i + 1
         }
     }
@@ -127,8 +127,8 @@ namespace frontend {
     // The list: the page's entries by SortPos, a tie in the entries' order (0x006ecfd0).
     fn fill_keymap { mut fe: Front, mut g: gui::Gui } -> ! {
         let k = &fe.keys
-        let p = k.panel
-        gui::list_clear{ &g, panel = p, tag = KEY_LIST }
+        let panel = k.panel
+        gui::list_clear{ &g, panel, tag = KEY_LIST }
         let mut taken = [false; 80]
         while true {
             let mut best: i32 = -1
@@ -140,34 +140,34 @@ namespace frontend {
             }
             if best < 0 { break }
             taken[@as(usize, best)] = true
-            try add_row{ k, &g, p, at = @as(usize, best) }
+            try add_row{ k, &g, panel, at = @as(usize, best) }
         }
     }
 
-    fn add_row { k: *KeyScreen, mut g: gui::Gui, p: u32, at: usize } -> ! {
+    fn add_row { k: *KeyScreen, mut g: gui::Gui, panel: u32, at: usize } -> ! {
         let e = k.entries[at]
         let name = try gui::tlk_text{ &g, strref = e.strref }
         defer gui::free_string{ &g, s = name }
-        let r = try gui::list_add{ &g, panel = p, tag = KEY_LIST, text = name, user = @as(i64, at) }
-        try show_key{ k, &g, p, r, at }
+        let r = try gui::list_add{ &g, panel, tag = KEY_LIST, text = name, user = @as(i64, at) }
+        try show_key{ k, &g, panel, r, at }
     }
 
     // A row's key and look: the key's name ("None Set" for none), magenta when changed, grey when locked,
     // yellow and pulsing while it waits for a key.
-    fn show_key { k: *KeyScreen, mut g: gui::Gui, p: u32, r: i32, at: usize } -> ! {
+    fn show_key { k: *KeyScreen, mut g: gui::Gui, panel: u32, r: i32, at: usize } -> ! {
         let e = k.entries[at]
         let plain = if e.pending > 0 and e.pending < CODE_COUNT { plain_key_name{ code = e.pending } } else { "" }
         if plain.len > 0 {
-            try gui::list_set_aside{ &g, panel = p, tag = KEY_LIST, row = r, text = plain }
+            try gui::list_set_aside{ &g, panel, tag = KEY_LIST, row = r, text = plain }
         } else {
             let strref = if e.pending > 0 and e.pending < CODE_COUNT and k.names[@as(usize, e.pending)] != 0 { k.names[@as(usize, e.pending)] } else { STRREF_NONE_SET }
             let key = try gui::tlk_text{ &g, strref }
             defer gui::free_string{ &g, s = key }
-            try gui::list_set_aside{ &g, panel = p, tag = KEY_LIST, row = r, text = key }
+            try gui::list_set_aside{ &g, panel, tag = KEY_LIST, row = r, text = key }
         }
         let frame = if k.waiting == @as(i32, at) { gui::FRAME_WAITING } else if e.locked { gui::FRAME_LOCKED } else if e.changed { gui::FRAME_MARKED } else { gui::FRAME_FILE }
-        gui::list_set_frame{ &g, panel = p, tag = KEY_LIST, row = r, frame }
-        gui::list_set_enabled{ &g, panel = p, tag = KEY_LIST, row = r, enabled = not e.locked }
+        gui::list_set_frame{ &g, panel, tag = KEY_LIST, row = r, frame }
+        gui::list_set_enabled{ &g, panel, tag = KEY_LIST, row = r, enabled = not e.locked }
     }
 
     // The keymap screen's events: a row clicked waits for a key, the filters, Default, Accept, Cancel.
@@ -184,7 +184,7 @@ namespace frontend {
         if page >= 0 {
             fe.keys.page = page
             fe.keys.waiting = -1
-            show_filter{ &g, p = fe.keys.panel, page }
+            show_filter{ &g, panel = fe.keys.panel, page }
             fill_keymap{ &fe, &g } iferr {}
             return
         }

@@ -149,7 +149,7 @@ fn run {
         check_synthetic{ &io, &rep, hs }
     }
     if wants{ opts, what = "sheet" } { print_keys{ &io, track = &track } }
-    if wants{ opts, what = "survey" } { try survey{ &io, &fs, &h, &cache, rm } }
+    if wants{ opts, what = "survey" } { try survey{ &io, &fs, heap = &h, &cache, rm } }
     if wants{ opts, what = "mapping" } or wants{ opts, what = "sheet" } {
         // Not `try`: the error could hold addresses of locals here (track), which the escape check refuses.
         render_all{ &io, &fs, &sdl, &heap, &h, tex_scratch, rm, opts, hs, track = &track } iferr err{ error } {
@@ -162,7 +162,7 @@ fn run {
             rep.failed = rep.failed + 1
         }
     }
-    if wants{ opts, what = "corpus" } { try corpus_check{ &io, &fs, &h, &rep, opts, hs } }
+    if wants{ opts, what = "corpus" } { try corpus_check{ &io, &fs, heap = &h, &rep, opts, hs } }
 }
 
 // Loads a head and finds `talk` along its supermodel chain.

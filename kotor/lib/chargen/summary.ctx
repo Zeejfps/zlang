@@ -19,50 +19,50 @@ namespace chargen {
         "LBL_DEF", "LBL_VIT", "NEW_FORT_LBL", "NEW_REFL_LBL", "NEW_WILL_LBL",
     ]
 
-    fn bind_main { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, p: u32 } -> ! {
+    fn bind_main { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, panel: u32 } -> ! {
         let mut i: usize = 0
         while i < 16 {
-            gui::set_visible{ &g, panel = p, tag = UNMADE[i], visible = false }
+            gui::set_visible{ &g, panel, tag = UNMADE[i], visible = false }
             i = i + 1
         }
-        try gui::set_text{ &g, panel = p, tag = "LBL_NAME", text = "" }
+        try gui::set_text{ &g, panel, tag = "LBL_NAME", text = "" }
         let name = try gui::tlk_text{ &g, strref = @as(u32, st.tables.classes[@as(usize, st.ch.class)].name) }
         defer gui::free_string{ &g, s = name }
-        try gui::set_text{ &g, panel = p, tag = "LBL_CLASS", text = name }
-        clear_summary{ &g, p }
-        show_portrait_picture{ st, &g, &fs, &dev, p, tag = "PORTRAIT_LBL", row = st.ch.portrait }
+        try gui::set_text{ &g, panel, tag = "LBL_CLASS", text = name }
+        clear_summary{ &g, panel }
+        show_portrait_picture{ st, &g, &fs, &dev, panel, tag = "PORTRAIT_LBL", row = st.ch.portrait }
     }
 
     // Blanks the eleven value labels.
-    fn clear_summary { mut g: gui::Gui, p: u32 } {
+    fn clear_summary { mut g: gui::Gui, panel: u32 } {
         let mut i: usize = 0
         while i < 11 {
-            gui::set_text{ &g, panel = p, tag = VALUE_LABELS[i], text = "" } iferr {}
+            gui::set_text{ &g, panel, tag = VALUE_LABELS[i], text = "" } iferr {}
             i = i + 1
         }
     }
 
     // Writes the scores, defense, vitality and saves of the class's first level.
-    fn refresh_summary { st: *mut State, mut g: gui::Gui, p: u32 } -> ! {
+    fn refresh_summary { st: *mut State, mut g: gui::Gui, panel: u32 } -> ! {
         let row = rules::get_class{ tables = st.tables, row = st.ch.class } ifnull { return }
         let mut i: usize = 0
         while i < 6 {
-            try set_number{ &g, panel = p, tag = AB_LABEL[i], n = st.ch.abil[AB_LABEL_STAT[i]] }
+            try set_number{ &g, panel, tag = AB_LABEL[i], n = st.ch.abil[AB_LABEL_STAT[i]] }
             i = i + 1
         }
         let dex = modifier_of{ score = st.ch.abil[1] }
         let con = modifier_of{ score = st.ch.abil[2] }
         let wis = modifier_of{ score = st.ch.abil[4] }
-        try set_number{ &g, panel = p, tag = "LBL_DEF", n = 10 + dex + row.ac_bonus[1] }
-        try set_number{ &g, panel = p, tag = "LBL_VIT", n = row.hit_die + con }
-        try set_number{ &g, panel = p, tag = "NEW_FORT_LBL", n = con + row.fort[0] }
-        try set_number{ &g, panel = p, tag = "NEW_REFL_LBL", n = dex + row.refl[0] }
-        try set_number{ &g, panel = p, tag = "NEW_WILL_LBL", n = wis + row.will[0] }
+        try set_number{ &g, panel, tag = "LBL_DEF", n = 10 + dex + row.ac_bonus[1] }
+        try set_number{ &g, panel, tag = "LBL_VIT", n = row.hit_die + con }
+        try set_number{ &g, panel, tag = "NEW_FORT_LBL", n = con + row.fort[0] }
+        try set_number{ &g, panel, tag = "NEW_REFL_LBL", n = dex + row.refl[0] }
+        try set_number{ &g, panel, tag = "NEW_WILL_LBL", n = wis + row.will[0] }
     }
 
     fn show_main_name { st: *mut State, mut g: gui::Gui } {
-        let p = panel_of_screen{ st, screen = SCR_MAIN }
-        if p == 0 { return }
-        gui::set_text{ &g, panel = p, tag = "LBL_NAME", text = st.ch.name[..st.ch.name_len] } iferr {}
+        let panel = panel_of_screen{ st, screen = SCR_MAIN }
+        if panel == 0 { return }
+        gui::set_text{ &g, panel, tag = "LBL_NAME", text = st.ch.name[..st.ch.name_len] } iferr {}
     }
 }

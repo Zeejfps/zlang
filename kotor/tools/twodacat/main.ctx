@@ -10,8 +10,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     let mut game: []u8 = DEFAULT_GAME
     let mut from: usize = 0
     let mut to: usize = 100000
-    let mut h = heap::new{ &mem }
-    let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
+    let mut heap = heap::new{ &mem }
+    let mut rm = res::open{ &fs, &heap, game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("twodacat: can't open the game: {}\n", error) }
         io::flush{ &io }
         return 1
@@ -30,11 +30,11 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
             // dialog.tlk strings: --str 41938 32132 ...
             i = i + 1
             while i < args.len and args[i].len > 0 and args[i][0] >= '0' and args[i][0] <= '9' {
-                show_string{ &io, &fs, &h, n = @as(u32, text::scan_decimal{ s = args[i] }) }
+                show_string{ &io, &fs, &heap, n = @as(u32, text::scan_decimal{ s = args[i] }) }
                 i = i + 1
             }
         } else {
-            show{ &io, &fs, &h, rm, name = a, from, to }
+            show{ &io, &fs, &heap, rm, name = a, from, to }
             i = i + 1
         }
     }
@@ -42,8 +42,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     return 0
 }
 
-fn show_string { mut io: Io, mut fs: Fs, mut h: heap::Heap, n: u32 } {
-    let table = tlk::load{ &fs, realloc = heap::alloc, heap = &h, path = "F:/Steam/steamapps/common/swkotor/dialog.tlk" } iferr err{ error } {
+fn show_string { mut io: Io, mut fs: Fs, mut heap: heap::Heap, n: u32 } {
+    let table = tlk::load{ &fs, realloc = heap::alloc, &heap, path = "F:/Steam/steamapps/common/swkotor/dialog.tlk" } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("dialog.tlk: {}\n", error) }
         return
     }
@@ -51,8 +51,8 @@ fn show_string { mut io: Io, mut fs: Fs, mut h: heap::Heap, n: u32 } {
     io::print_fmt{ &io, text = @fmt("{}\t{}\n", n, text) }
 }
 
-fn show { mut io: Io, mut fs: Fs, mut h: heap::Heap, rm: res::Manager, name: []u8, from: usize, to: usize } {
-    let data = res::load{ &fs, rm, name, kind = restype::Type::twoda, realloc = heap::alloc, heap = &h } iferr err{ error } {
+fn show { mut io: Io, mut fs: Fs, mut heap: heap::Heap, rm: res::Manager, name: []u8, from: usize, to: usize } {
+    let data = res::load{ &fs, rm, name, kind = restype::Type::twoda, realloc = heap::alloc, &heap } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("{}: {}\n", name, error) }
         return
     }
@@ -60,7 +60,7 @@ fn show { mut io: Io, mut fs: Fs, mut h: heap::Heap, rm: res::Manager, name: []u
         io::print_fmt{ &io, text = @fmt("{}: not found\n", name) }
         return
     }
-    let t = twoda::parse{ data, realloc = heap::alloc, heap = &h } iferr err{ error } {
+    let t = twoda::parse{ data, realloc = heap::alloc, &heap } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("{}: {}\n", name, error) }
         return
     }

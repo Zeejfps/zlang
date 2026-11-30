@@ -106,9 +106,9 @@ fn no_memory { mut io: Io } -> i32 {
 fn one { mut io: Io, mut fs: Fs, mut mem: Mem, mut work: arena::Arena, opts: Options } -> i32 {
     let mut t = utf8::builder{ realloc = arena::alloc, heap = &work }
     let mut why = utf8::builder{ realloc = arena::alloc, heap = &work }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let data = fs::read_all{ &fs, heap = &work, realloc = arena::alloc, path = opts.path } iferr {
-        lookup{ &fs, &h, &work, opts } ifnull {
+        lookup{ &fs, &heap, &work, opts } ifnull {
             return complain{ &io, path = opts.path, what = "no such file or NCS resource" }
         }
     }
@@ -123,10 +123,10 @@ fn one { mut io: Io, mut fs: Fs, mut mem: Mem, mut work: arena::Arena, opts: Opt
 }
 
 // The NCS resource `opts.path` names (with or without .ncs), as the game's search finds it.
-fn lookup { mut fs: Fs, mut h: heap::Heap, mut work: arena::Arena, opts: Options } -> ?alloc::Bytes {
+fn lookup { mut fs: Fs, mut heap: heap::Heap, mut work: arena::Arena, opts: Options } -> ?alloc::Bytes {
     let p = opts.path
     let name = if p.len > 4 and slice::eq_bytes{ a = p[p.len - 4..], b = ".ncs" } { p[..p.len - 4] } else { p }
-    let mut rm = res::open{ &fs, heap = &h, game = opts.game } iferr { return null }
+    let mut rm = res::open{ &fs, &heap, game = opts.game } iferr { return null }
     defer res::close{ &fs, &rm }
     if opts.module.len > 0 { res::mount_module{ &fs, &rm, name = opts.module, save = "" } iferr { return null } }
     return res::load{ &fs, rm, name, kind = restype::Type::ncs, realloc = arena::alloc, heap = &work } iferr { null }
@@ -203,7 +203,7 @@ fn entry { mut fs: Fs, mut work: arena::Arena, mut t: Text, dir: []u8, name: []u
 // Returns the number of `; ERROR` lines at its end. If `data` doesn't decode, it writes nothing to
 // `t`, says why in `why`, as ncsdis.py's NcsError does, and returns null.
 fn disassemble { mut t: Text, mut why: Text, mut heap: arena::Arena, data: []u8, names: bool, raw: bool } -> !?u32 {
-    let mut instrs = list::new(ncs::Raw){ realloc = arena::alloc, heap = &heap }
+    let mut instrs = list::new(ncs::Raw){ realloc = arena::alloc, &heap }
     let mut at: u32 = 0
     decode_all{ data, &instrs, &at } iferr err{ error } {
         match error {

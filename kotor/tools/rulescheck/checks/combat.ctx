@@ -71,12 +71,12 @@ namespace check {
         expect_eq{ &io, &r, name, got = @as(i64, got), want = @as(i64, want) }
     }
 
-    fn cb_modifier { tables: *rules::Tables, a: *rules::Creature, d: *rules::Creature, sit: *rules::AttackSituation, idx: i32, feat: i32 } -> rules::AttackModifier {
-        return rules::attack_modifier{ tables, atk = a, def = d, sit, attack_index = idx, combat_feat = feat }
+    fn cb_modifier { tables: *rules::Tables, a: *rules::Creature, def: *rules::Creature, sit: *rules::AttackSituation, idx: i32, feat: i32 } -> rules::AttackModifier {
+        return rules::attack_modifier{ tables, atk = a, def, sit, attack_index = idx, combat_feat = feat }
     }
 
-    fn cb_defense { tables: *rules::Tables, d: *rules::Creature, a: *rules::Creature, sit: *rules::AttackSituation } -> rules::DefenseBreakdown {
-        return rules::defense_versus{ tables, def = d, atk = a, sit, attack_index = 0, combat_feat = 0, touch = false }
+    fn cb_defense { tables: *rules::Tables, def: *rules::Creature, a: *rules::Creature, sit: *rules::AttackSituation } -> rules::DefenseBreakdown {
+        return rules::defense_versus{ tables, def, atk = a, sit, attack_index = 0, combat_feat = 0, touch = false }
     }
 
     // The first seed whose first two d20 draws are d1 and something in lo2..hi2.
@@ -216,50 +216,50 @@ namespace check {
     // ---- attack modifier (4.2)
 
     fn cb_test_modifier { mut io: Io, mut r: Report, tables: *rules::Tables } {
-        let mut d: rules::Creature
-        cb_fighter{ tables, c = &d, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
+        let mut def: rules::Creature
+        cb_fighter{ tables, c = &def, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         let mut sit = rules::AttackSituation{ .. }
         let mut a: rules::Creature
         cb_fighter{ tables, c = &a, class = rules::cls::SOLDIER, level = 1, strength = 16, dexterity = 10 }
         cb_wield{ tables, c = &a, mask = rules::slot::RIGHT, base_item = 8 }
-        let m0 = cb_modifier{ tables, a = &a, d = &d, &sit, idx = 0, feat = 0 }
+        let m0 = cb_modifier{ tables, a = &a, &def, &sit, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "modifier: level 1 soldier STR 16 BAB", got = m0.bab, want = 1 }
         cb_eq{ &io, &r, name = "modifier: level 1 soldier STR 16 total", got = m0.total, want = 4 }
         cb_eq{ &io, &r, name = "modifier: lightsaber, STR higher: STR part", got = m0.str_mod, want = 3 }
         cb_eq{ &io, &r, name = "modifier: lightsaber, STR higher: no DEX part", got = m0.dex_mod, want = 0 }
         // Weapon Focus (Lightsaber, feat 36) +1
         cb_feat{ c = &a, feat = 36 }
-        cb_eq{ &io, &r, name = "modifier: Weapon Focus", got = cb_modifier{ tables, a = &a, d = &d, &sit, idx = 0, feat = 0 }.total, want = 5 }
+        cb_eq{ &io, &r, name = "modifier: Weapon Focus", got = cb_modifier{ tables, a = &a, &def, &sit, idx = 0, feat = 0 }.total, want = 5 }
         // an attack effect with no hand applies; one made for the off-hand does not
         cb_effect{ tables, c = &a, e = rules::fx::make_attack_increase{ amount = 3, hand = 0 } }
-        cb_eq{ &io, &r, name = "modifier: attack increase", got = cb_modifier{ tables, a = &a, d = &d, &sit, idx = 0, feat = 0 }.effects, want = 3 }
+        cb_eq{ &io, &r, name = "modifier: attack increase", got = cb_modifier{ tables, a = &a, &def, &sit, idx = 0, feat = 0 }.effects, want = 3 }
         cb_effect{ tables, c = &a, e = rules::fx::make_attack_increase{ amount = 2, hand = 2 } }
-        cb_eq{ &io, &r, name = "modifier: off-hand effect ignored on-hand", got = cb_modifier{ tables, a = &a, d = &d, &sit, idx = 0, feat = 0 }.effects, want = 3 }
+        cb_eq{ &io, &r, name = "modifier: off-hand effect ignored on-hand", got = cb_modifier{ tables, a = &a, &def, &sit, idx = 0, feat = 0 }.effects, want = 3 }
         // entangled and slowed creatures carry flat penalties
         a.stats.attack_misc = -2
-        cb_eq{ &io, &r, name = "modifier: state penalties", got = cb_modifier{ tables, a = &a, d = &d, &sit, idx = 0, feat = 0 }.effects, want = 1 }
+        cb_eq{ &io, &r, name = "modifier: state penalties", got = cb_modifier{ tables, a = &a, &def, &sit, idx = 0, feat = 0 }.effects, want = 1 }
 
         // a lightsaber uses DEX when it is the better modifier; other melee weapons never do
         let mut f: rules::Creature
         cb_fighter{ tables, c = &f, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 16 }
         cb_wield{ tables, c = &f, mask = rules::slot::RIGHT, base_item = 8 }
-        let f0 = cb_modifier{ tables, a = &f, d = &d, &sit, idx = 0, feat = 0 }
+        let f0 = cb_modifier{ tables, a = &f, &def, &sit, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "modifier: lightsaber DEX 16 total", got = f0.total, want = 4 }
         cb_eq{ &io, &r, name = "modifier: lightsaber DEX part", got = f0.dex_mod, want = 3 }
         cb_wield{ tables, c = &f, mask = rules::slot::RIGHT, base_item = 2 }
-        cb_eq{ &io, &r, name = "modifier: long sword never uses DEX", got = cb_modifier{ tables, a = &f, d = &d, &sit, idx = 0, feat = 0 }.total, want = 1 }
+        cb_eq{ &io, &r, name = "modifier: long sword never uses DEX", got = cb_modifier{ tables, a = &f, &def, &sit, idx = 0, feat = 0 }.total, want = 1 }
         // a debilitated attacker's positive DEX counts as 0
         cb_wield{ tables, c = &f, mask = rules::slot::RIGHT, base_item = 8 }
         f.stats.state = rules::fx::STATE_STUNNED
-        cb_eq{ &io, &r, name = "modifier: debilitated DEX", got = cb_modifier{ tables, a = &f, d = &d, &sit, idx = 0, feat = 0 }.total, want = 1 }
+        cb_eq{ &io, &r, name = "modifier: debilitated DEX", got = cb_modifier{ tables, a = &f, &def, &sit, idx = 0, feat = 0 }.total, want = 1 }
 
         // dual wielding: -6 on-hand (-4 against a light off-hand weapon), -10 off-hand, and the feats
         let mut w: rules::Creature
         cb_fighter{ tables, c = &w, class = rules::cls::SOLDIER, level = 1, strength = 16, dexterity = 10 }
         cb_wield{ tables, c = &w, mask = rules::slot::RIGHT, base_item = 8 }
         cb_wield{ tables, c = &w, mask = rules::slot::LEFT, base_item = 10 }
-        let w0 = cb_modifier{ tables, a = &w, d = &d, &sit, idx = 0, feat = 0 }
-        let w1 = cb_modifier{ tables, a = &w, d = &d, &sit, idx = 1, feat = 0 }
+        let w0 = cb_modifier{ tables, a = &w, &def, &sit, idx = 0, feat = 0 }
+        let w1 = cb_modifier{ tables, a = &w, &def, &sit, idx = 1, feat = 0 }
         cb_eq{ &io, &r, name = "dual: on-hand base", got = w0.dual_base, want = -6 }
         cb_eq{ &io, &r, name = "dual: on-hand light bonus", got = w0.dual_light, want = 2 }
         cb_eq{ &io, &r, name = "dual: on-hand total", got = w0.total, want = 0 }
@@ -267,24 +267,24 @@ namespace check {
         cb_eq{ &io, &r, name = "dual: off-hand total", got = w1.total, want = -6 }
         expect_true{ &io, &r, name = "dual: off-hand flag", cond = w1.off_hand and not w0.off_hand }
         cb_feat{ c = &w, feat = rules::feat::TWO_WEAPON_FIGHTING }
-        cb_eq{ &io, &r, name = "dual: TWF on-hand unchanged", got = cb_modifier{ tables, a = &w, d = &d, &sit, idx = 0, feat = 0 }.total, want = 0 }
-        cb_eq{ &io, &r, name = "dual: TWF off-hand", got = cb_modifier{ tables, a = &w, d = &d, &sit, idx = 1, feat = 0 }.total, want = -2 }
+        cb_eq{ &io, &r, name = "dual: TWF on-hand unchanged", got = cb_modifier{ tables, a = &w, &def, &sit, idx = 0, feat = 0 }.total, want = 0 }
+        cb_eq{ &io, &r, name = "dual: TWF off-hand", got = cb_modifier{ tables, a = &w, &def, &sit, idx = 1, feat = 0 }.total, want = -2 }
         cb_feat{ c = &w, feat = rules::feat::TWO_WEAPON_ADVANCED }
-        cb_eq{ &io, &r, name = "dual: Advanced on-hand", got = cb_modifier{ tables, a = &w, d = &d, &sit, idx = 0, feat = 0 }.total, want = 2 }
-        cb_eq{ &io, &r, name = "dual: Advanced off-hand", got = cb_modifier{ tables, a = &w, d = &d, &sit, idx = 1, feat = 0 }.total, want = 0 }
+        cb_eq{ &io, &r, name = "dual: Advanced on-hand", got = cb_modifier{ tables, a = &w, &def, &sit, idx = 0, feat = 0 }.total, want = 2 }
+        cb_eq{ &io, &r, name = "dual: Advanced off-hand", got = cb_modifier{ tables, a = &w, &def, &sit, idx = 1, feat = 0 }.total, want = 0 }
         cb_feat{ c = &w, feat = rules::feat::TWO_WEAPON_MASTERY }
-        cb_eq{ &io, &r, name = "dual: Mastery on-hand", got = cb_modifier{ tables, a = &w, d = &d, &sit, idx = 0, feat = 0 }.total, want = 4 }
-        cb_eq{ &io, &r, name = "dual: Mastery off-hand", got = cb_modifier{ tables, a = &w, d = &d, &sit, idx = 1, feat = 0 }.total, want = 2 }
+        cb_eq{ &io, &r, name = "dual: Mastery on-hand", got = cb_modifier{ tables, a = &w, &def, &sit, idx = 0, feat = 0 }.total, want = 4 }
+        cb_eq{ &io, &r, name = "dual: Mastery off-hand", got = cb_modifier{ tables, a = &w, &def, &sit, idx = 1, feat = 0 }.total, want = 2 }
         // a left weapon of the creature's own size is not light: -6 on-hand
         cb_wield{ tables, c = &w, mask = rules::slot::LEFT, base_item = 2 }
         w.feats = [0; 8]
-        cb_eq{ &io, &r, name = "dual: same-size off-hand weapon", got = cb_modifier{ tables, a = &w, d = &d, &sit, idx = 0, feat = 0 }.total, want = -2 }
+        cb_eq{ &io, &r, name = "dual: same-size off-hand weapon", got = cb_modifier{ tables, a = &w, &def, &sit, idx = 0, feat = 0 }.total, want = -2 }
         // a double-bladed lightsaber alone: -6 + 2 on-hand, -10 off-hand
         let mut db: rules::Creature
         cb_fighter{ tables, c = &db, class = rules::cls::SOLDIER, level = 1, strength = 16, dexterity = 10 }
         cb_wield{ tables, c = &db, mask = rules::slot::RIGHT, base_item = 9 }
-        cb_eq{ &io, &r, name = "double blade: on-hand", got = cb_modifier{ tables, a = &db, d = &d, &sit, idx = 0, feat = 0 }.total, want = 0 }
-        cb_eq{ &io, &r, name = "double blade: off-hand", got = cb_modifier{ tables, a = &db, d = &d, &sit, idx = 1, feat = 0 }.total, want = -6 }
+        cb_eq{ &io, &r, name = "double blade: on-hand", got = cb_modifier{ tables, a = &db, &def, &sit, idx = 0, feat = 0 }.total, want = 0 }
+        cb_eq{ &io, &r, name = "double blade: off-hand", got = cb_modifier{ tables, a = &db, &def, &sit, idx = 1, feat = 0 }.total, want = -6 }
 
         // combat feats: the special-attack to-hit and the extra attack
         let mut s: rules::Creature
@@ -295,56 +295,56 @@ namespace check {
         cb_feat{ c = &s, feat = rules::feat::IMPROVED_FLURRY }
         cb_feat{ c = &s, feat = rules::feat::WHIRLWIND_ATTACK }
         cb_feat{ c = &s, feat = rules::feat::CRITICAL_STRIKE }
-        cb_eq{ &io, &r, name = "feat: Flurry -4", got = cb_modifier{ tables, a = &s, d = &d, &sit, idx = 0, feat = rules::feat::FLURRY }.total, want = 0 }
-        cb_eq{ &io, &r, name = "feat: Flurry applies to its second attack", got = cb_modifier{ tables, a = &s, d = &d, &sit, idx = 1, feat = rules::feat::FLURRY }.total, want = 0 }
-        cb_eq{ &io, &r, name = "feat: Improved Flurry -2", got = cb_modifier{ tables, a = &s, d = &d, &sit, idx = 0, feat = rules::feat::IMPROVED_FLURRY }.total, want = 2 }
-        cb_eq{ &io, &r, name = "feat: Master Flurry -1", got = cb_modifier{ tables, a = &s, d = &d, &sit, idx = 0, feat = rules::feat::WHIRLWIND_ATTACK }.total, want = 3 }
-        cb_eq{ &io, &r, name = "feat: Power Attack -3", got = cb_modifier{ tables, a = &s, d = &d, &sit, idx = 0, feat = rules::feat::POWER_ATTACK }.total, want = 1 }
-        cb_eq{ &io, &r, name = "feat: Critical Strike 0", got = cb_modifier{ tables, a = &s, d = &d, &sit, idx = 0, feat = rules::feat::CRITICAL_STRIKE }.total, want = 4 }
-        cb_eq{ &io, &r, name = "feat: a feat not owned counts as none", got = cb_modifier{ tables, a = &s, d = &d, &sit, idx = 0, feat = rules::feat::RAPID_SHOT }.total, want = 4 }
+        cb_eq{ &io, &r, name = "feat: Flurry -4", got = cb_modifier{ tables, a = &s, &def, &sit, idx = 0, feat = rules::feat::FLURRY }.total, want = 0 }
+        cb_eq{ &io, &r, name = "feat: Flurry applies to its second attack", got = cb_modifier{ tables, a = &s, &def, &sit, idx = 1, feat = rules::feat::FLURRY }.total, want = 0 }
+        cb_eq{ &io, &r, name = "feat: Improved Flurry -2", got = cb_modifier{ tables, a = &s, &def, &sit, idx = 0, feat = rules::feat::IMPROVED_FLURRY }.total, want = 2 }
+        cb_eq{ &io, &r, name = "feat: Master Flurry -1", got = cb_modifier{ tables, a = &s, &def, &sit, idx = 0, feat = rules::feat::WHIRLWIND_ATTACK }.total, want = 3 }
+        cb_eq{ &io, &r, name = "feat: Power Attack -3", got = cb_modifier{ tables, a = &s, &def, &sit, idx = 0, feat = rules::feat::POWER_ATTACK }.total, want = 1 }
+        cb_eq{ &io, &r, name = "feat: Critical Strike 0", got = cb_modifier{ tables, a = &s, &def, &sit, idx = 0, feat = rules::feat::CRITICAL_STRIKE }.total, want = 4 }
+        cb_eq{ &io, &r, name = "feat: a feat not owned counts as none", got = cb_modifier{ tables, a = &s, &def, &sit, idx = 0, feat = rules::feat::RAPID_SHOT }.total, want = 4 }
     }
 
     fn cb_test_modifier_ranged { mut io: Io, mut r: Report, tables: *rules::Tables } {
-        let mut d: rules::Creature
-        cb_fighter{ tables, c = &d, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
+        let mut def: rules::Creature
+        cb_fighter{ tables, c = &def, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         let mut sit = rules::AttackSituation{ .. }
         // a level 1 soldier, DEX 14, blaster pistol, Rapid Shot: BAB 1, -4, +10 close range, +2 DEX
         let mut b: rules::Creature
         cb_fighter{ tables, c = &b, class = rules::cls::SOLDIER, level = 1, strength = 16, dexterity = 14 }
         cb_wield{ tables, c = &b, mask = rules::slot::RIGHT, base_item = 12 }
         cb_feat{ c = &b, feat = rules::feat::RAPID_SHOT }
-        let b1 = cb_modifier{ tables, a = &b, d = &d, &sit, idx = 0, feat = rules::feat::RAPID_SHOT }
+        let b1 = cb_modifier{ tables, a = &b, &def, &sit, idx = 0, feat = rules::feat::RAPID_SHOT }
         cb_eq{ &io, &r, name = "ranged: Rapid Shot close range total", got = b1.total, want = 9 }
         cb_eq{ &io, &r, name = "ranged: close range term", got = b1.close_range, want = 10 }
         cb_eq{ &io, &r, name = "ranged: DEX not STR", got = b1.dex_mod, want = 2 }
         cb_eq{ &io, &r, name = "ranged: no STR", got = b1.str_mod, want = 0 }
         sit.dist2 = 25.0
-        cb_eq{ &io, &r, name = "ranged: exactly 5 m is close", got = cb_modifier{ tables, a = &b, d = &d, &sit, idx = 0, feat = rules::feat::RAPID_SHOT }.close_range, want = 10 }
+        cb_eq{ &io, &r, name = "ranged: exactly 5 m is close", got = cb_modifier{ tables, a = &b, &def, &sit, idx = 0, feat = rules::feat::RAPID_SHOT }.close_range, want = 10 }
         sit.dist2 = 25.5
-        cb_eq{ &io, &r, name = "ranged: beyond 5 m", got = cb_modifier{ tables, a = &b, d = &d, &sit, idx = 0, feat = rules::feat::RAPID_SHOT }.total, want = -1 }
+        cb_eq{ &io, &r, name = "ranged: beyond 5 m", got = cb_modifier{ tables, a = &b, &def, &sit, idx = 0, feat = rules::feat::RAPID_SHOT }.total, want = -1 }
         sit.dist2 = 4.0
         sit.target_object = true
-        cb_eq{ &io, &r, name = "ranged: a door gets no close-range bonus", got = cb_modifier{ tables, a = &b, d = &d, &sit, idx = 0, feat = 0 }.close_range, want = 0 }
+        cb_eq{ &io, &r, name = "ranged: a door gets no close-range bonus", got = cb_modifier{ tables, a = &b, &def, &sit, idx = 0, feat = 0 }.close_range, want = 0 }
         sit.target_object = false
         // Dueling with a pistol and an empty left hand: +1, Master +3
         cb_feat{ c = &b, feat = rules::feat::DUELING }
-        cb_eq{ &io, &r, name = "dueling: pistol +1", got = cb_modifier{ tables, a = &b, d = &d, &sit, idx = 0, feat = 0 }.dueling, want = 1 }
+        cb_eq{ &io, &r, name = "dueling: pistol +1", got = cb_modifier{ tables, a = &b, &def, &sit, idx = 0, feat = 0 }.dueling, want = 1 }
         cb_feat{ c = &b, feat = rules::feat::MASTER_DUELING }
-        cb_eq{ &io, &r, name = "dueling: master +3", got = cb_modifier{ tables, a = &b, d = &d, &sit, idx = 0, feat = 0 }.dueling, want = 3 }
+        cb_eq{ &io, &r, name = "dueling: master +3", got = cb_modifier{ tables, a = &b, &def, &sit, idx = 0, feat = 0 }.dueling, want = 3 }
         // a rifle (wield 5) gets no Dueling bonus
         cb_wield{ tables, c = &b, mask = rules::slot::RIGHT, base_item = 20 }
-        cb_eq{ &io, &r, name = "dueling: rifle none", got = cb_modifier{ tables, a = &b, d = &d, &sit, idx = 0, feat = 0 }.dueling, want = 0 }
+        cb_eq{ &io, &r, name = "dueling: rifle none", got = cb_modifier{ tables, a = &b, &def, &sit, idx = 0, feat = 0 }.dueling, want = 0 }
 
         // melee against a target holding a ranged weapon: +10
         let mut a: rules::Creature
         cb_fighter{ tables, c = &a, class = rules::cls::SOLDIER, level = 1, strength = 16, dexterity = 10 }
         cb_wield{ tables, c = &a, mask = rules::slot::RIGHT, base_item = 8 }
-        cb_eq{ &io, &r, name = "melee vs ranged: plain target", got = cb_modifier{ tables, a = &a, d = &d, &sit, idx = 0, feat = 0 }.melee_vs_ranged, want = 0 }
-        cb_wield{ tables, c = &d, mask = rules::slot::RIGHT, base_item = 12 }
-        cb_eq{ &io, &r, name = "melee vs ranged: +10", got = cb_modifier{ tables, a = &a, d = &d, &sit, idx = 0, feat = 0 }.melee_vs_ranged, want = 10 }
-        cb_eq{ &io, &r, name = "melee vs ranged: total", got = cb_modifier{ tables, a = &a, d = &d, &sit, idx = 0, feat = 0 }.total, want = 14 }
+        cb_eq{ &io, &r, name = "melee vs ranged: plain target", got = cb_modifier{ tables, a = &a, &def, &sit, idx = 0, feat = 0 }.melee_vs_ranged, want = 0 }
+        cb_wield{ tables, c = &def, mask = rules::slot::RIGHT, base_item = 12 }
+        cb_eq{ &io, &r, name = "melee vs ranged: +10", got = cb_modifier{ tables, a = &a, &def, &sit, idx = 0, feat = 0 }.melee_vs_ranged, want = 10 }
+        cb_eq{ &io, &r, name = "melee vs ranged: total", got = cb_modifier{ tables, a = &a, &def, &sit, idx = 0, feat = 0 }.total, want = 14 }
         sit.target_object = true
-        cb_eq{ &io, &r, name = "melee vs ranged: not against a door", got = cb_modifier{ tables, a = &a, d = &d, &sit, idx = 0, feat = 0 }.melee_vs_ranged, want = 0 }
+        cb_eq{ &io, &r, name = "melee vs ranged: not against a door", got = cb_modifier{ tables, a = &a, &def, &sit, idx = 0, feat = 0 }.melee_vs_ranged, want = 0 }
     }
 
     // ---- defense (5)
@@ -356,48 +356,48 @@ namespace check {
         // a level 6 Jedi Guardian: 10 + 4 (acbonus column JDG, row 6) + DEX 14 (+2)
         let mut g: rules::Creature
         cb_fighter{ tables, c = &g, class = rules::cls::JEDI_GUARDIAN, level = 6, strength = 10, dexterity = 14 }
-        let g0 = cb_defense{ tables, d = &g, a = &a, &sit }
+        let g0 = cb_defense{ tables, def = &g, a = &a, &sit }
         cb_eq{ &io, &r, name = "defense: level 6 guardian class bonus", got = g0.class_bonus, want = 4 }
         cb_eq{ &io, &r, name = "defense: level 6 guardian total", got = g0.total, want = 16 }
         let mut s1: rules::Creature
         cb_fighter{ tables, c = &s1, class = rules::cls::SCOUNDREL, level = 12, strength = 10, dexterity = 10 }
-        cb_eq{ &io, &r, name = "defense: level 12 scoundrel", got = cb_defense{ tables, d = &s1, a = &a, &sit }.total, want = 16 }
+        cb_eq{ &io, &r, name = "defense: level 12 scoundrel", got = cb_defense{ tables, def = &s1, a = &a, &sit }.total, want = 16 }
         let mut s2: rules::Creature
         cb_fighter{ tables, c = &s2, class = rules::cls::SOLDIER, level = 20, strength = 10, dexterity = 10 }
-        cb_eq{ &io, &r, name = "defense: soldiers get no class bonus", got = cb_defense{ tables, d = &s2, a = &a, &sit }.total, want = 10 }
+        cb_eq{ &io, &r, name = "defense: soldiers get no class bonus", got = cb_defense{ tables, def = &s2, a = &a, &sit }.total, want = 10 }
 
         // armour: base AC 4 with a DEX cap of 5; robes have BaseAC 0 and no cap
         let mut ar: rules::Creature
         cb_fighter{ tables, c = &ar, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 24 }
-        cb_eq{ &io, &r, name = "defense: DEX 24 unarmoured", got = cb_defense{ tables, d = &ar, a = &a, &sit }.total, want = 17 }
+        cb_eq{ &io, &r, name = "defense: DEX 24 unarmoured", got = cb_defense{ tables, def = &ar, a = &a, &sit }.total, want = 17 }
         cb_wield{ tables, c = &ar, mask = rules::slot::BODY, base_item = 38 }
-        let ar1 = cb_defense{ tables, d = &ar, a = &a, &sit }
+        let ar1 = cb_defense{ tables, def = &ar, a = &a, &sit }
         cb_eq{ &io, &r, name = "defense: armour 4 capped DEX +5", got = ar1.total, want = 19 }
         cb_eq{ &io, &r, name = "defense: armour piece", got = ar1.armour, want = 4 }
         cb_wield{ tables, c = &ar, mask = rules::slot::BODY, base_item = 35 }
-        cb_eq{ &io, &r, name = "defense: robe has no DEX cap", got = cb_defense{ tables, d = &ar, a = &a, &sit }.total, want = 17 }
+        cb_eq{ &io, &r, name = "defense: robe has no DEX cap", got = cb_defense{ tables, def = &ar, a = &a, &sit }.total, want = 17 }
 
         // natural armour counts, but not against a touch attack
         let mut nat: rules::Creature
         cb_fighter{ tables, c = &nat, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         nat.natural_ac = 2
         rules::recompute{ tables, c = &nat }
-        cb_eq{ &io, &r, name = "defense: natural armour", got = cb_defense{ tables, d = &nat, a = &a, &sit }.total, want = 12 }
+        cb_eq{ &io, &r, name = "defense: natural armour", got = cb_defense{ tables, def = &nat, a = &a, &sit }.total, want = 12 }
         cb_eq{ &io, &r, name = "defense: touch skips natural armour", got = rules::defense_versus{ tables, def = &nat, atk = &a, sit = &sit, attack_index = 0, combat_feat = 0, touch = true }.total, want = 10 }
 
         // dodge, the hidden attacker, the unaware defender, a negative DEX
         let mut dg: rules::Creature
         cb_fighter{ tables, c = &dg, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 14 }
         cb_effect{ tables, c = &dg, e = rules::fx::make_ac_increase{ amount = 2, mod_type = 0 } }
-        cb_eq{ &io, &r, name = "defense: dodge and DEX", got = cb_defense{ tables, d = &dg, a = &a, &sit }.total, want = 14 }
+        cb_eq{ &io, &r, name = "defense: dodge and DEX", got = cb_defense{ tables, def = &dg, a = &a, &sit }.total, want = 14 }
         let mut hid: rules::Creature
         cb_fighter{ tables, c = &hid, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         cb_effect{ tables, c = &hid, e = rules::fx::make_invisibility{ invisibility_type = 1 } }
-        let h1 = cb_defense{ tables, d = &dg, a = &hid, &sit }
+        let h1 = cb_defense{ tables, def = &dg, a = &hid, &sit }
         expect_true{ &io, &r, name = "defense: hidden attacker flag", cond = h1.hidden }
         cb_eq{ &io, &r, name = "defense: hidden attacker gets no dodge or DEX", got = h1.total, want = 10 }
         dg.stats.vision = 1 | 4
-        cb_eq{ &io, &r, name = "defense: see-invisible defender", got = cb_defense{ tables, d = &dg, a = &hid, &sit }.total, want = 14 }
+        cb_eq{ &io, &r, name = "defense: see-invisible defender", got = cb_defense{ tables, def = &dg, a = &hid, &sit }.total, want = 14 }
         dg.stats.vision = 0
         // the effects set the engine's bits: see invisible 1, ultravision 2, true seeing 4 (the bit
         // that spots a hider, stealth.md)
@@ -408,16 +408,16 @@ namespace check {
         cb_effect{ tables, c = &vz, e = rules::fx::make_effect{ kind = rules::fx::TRUE_SEEING } }
         cb_eq{ &io, &r, name = "vision: true seeing adds bit 4", got = vz.stats.vision, want = 5 }
         sit.defender_sees = false
-        cb_eq{ &io, &r, name = "defense: unaware defender", got = cb_defense{ tables, d = &dg, a = &a, &sit }.total, want = 10 }
+        cb_eq{ &io, &r, name = "defense: unaware defender", got = cb_defense{ tables, def = &dg, a = &a, &sit }.total, want = 10 }
         sit.defender_sees = true
         let mut ng: rules::Creature
         cb_fighter{ tables, c = &ng, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 6 }
-        cb_eq{ &io, &r, name = "defense: negative DEX", got = cb_defense{ tables, d = &ng, a = &a, &sit }.total, want = 8 }
-        cb_eq{ &io, &r, name = "defense: negative DEX against a hidden attacker", got = cb_defense{ tables, d = &ng, a = &hid, &sit }.total, want = 8 }
+        cb_eq{ &io, &r, name = "defense: negative DEX", got = cb_defense{ tables, def = &ng, a = &a, &sit }.total, want = 8 }
+        cb_eq{ &io, &r, name = "defense: negative DEX against a hidden attacker", got = cb_defense{ tables, def = &ng, a = &hid, &sit }.total, want = 8 }
 
         // debilitated: DEX counts only below 0, the dodge stays, -4
         dg.stats.state = rules::fx::STATE_SLEEP
-        let h2 = cb_defense{ tables, d = &dg, a = &a, &sit }
+        let h2 = cb_defense{ tables, def = &dg, a = &a, &sit }
         cb_eq{ &io, &r, name = "defense: debilitated", got = h2.total, want = 8 }
         cb_eq{ &io, &r, name = "defense: debilitated piece", got = h2.debilitated, want = -4 }
 
@@ -426,15 +426,15 @@ namespace check {
         cb_fighter{ tables, c = &du, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         cb_wield{ tables, c = &du, mask = rules::slot::RIGHT, base_item = 8 }
         cb_feat{ c = &du, feat = rules::feat::MASTER_DUELING }
-        cb_eq{ &io, &r, name = "defense: Master Dueling", got = cb_defense{ tables, d = &du, a = &a, &sit }.total, want = 13 }
+        cb_eq{ &io, &r, name = "defense: Master Dueling", got = cb_defense{ tables, def = &du, a = &a, &sit }.total, want = 13 }
         let mut vs: rules::Creature
         cb_fighter{ tables, c = &vs, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         let mut e = rules::fx::make_ac{ kind = rules::fx::AC_INCREASE, amount = 3, mod_type = 0, types = rules::fx::AC_ALL_A }
         e.ints[2] = rules::race::DROID
         cb_effect{ tables, c = &vs, e }
-        cb_eq{ &io, &r, name = "defense: bonus versus droids, human attacker", got = cb_defense{ tables, d = &vs, a = &a, &sit }.total, want = 10 }
+        cb_eq{ &io, &r, name = "defense: bonus versus droids, human attacker", got = cb_defense{ tables, def = &vs, a = &a, &sit }.total, want = 10 }
         a.race = rules::race::DROID
-        cb_eq{ &io, &r, name = "defense: bonus versus droids, droid attacker", got = cb_defense{ tables, d = &vs, a = &a, &sit }.total, want = 13 }
+        cb_eq{ &io, &r, name = "defense: bonus versus droids, droid attacker", got = cb_defense{ tables, def = &vs, a = &a, &sit }.total, want = 13 }
         a.race = rules::race::HUMAN
         // quirk (5.4): the same bonus made by a script carries 0x2007, which the versus pass never
         // admits, and its race keeps it out of the stats: it never counts
@@ -442,19 +442,19 @@ namespace check {
         e2.ints[2] = rules::race::DROID
         cb_effect{ tables, c = &vs, e = e2 }
         a.race = rules::race::DROID
-        cb_eq{ &io, &r, name = "defense: a script AC effect versus a race never counts", got = cb_defense{ tables, d = &vs, a = &a, &sit }.total, want = 13 }
+        cb_eq{ &io, &r, name = "defense: a script AC effect versus a race never counts", got = cb_defense{ tables, def = &vs, a = &a, &sit }.total, want = 13 }
         // quirk (5.4): a matching shield-type AC decrease is added, on non-touch attacks only
         let mut sd: rules::Creature
         cb_fighter{ tables, c = &sd, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         let mut es = rules::fx::make_ac{ kind = rules::fx::AC_DECREASE, amount = 3, mod_type = 3, types = rules::fx::AC_ALL_A }
         es.ints[2] = rules::race::DROID
         cb_effect{ tables, c = &sd, e = es }
-        let sd1 = cb_defense{ tables, d = &sd, a = &a, &sit }
+        let sd1 = cb_defense{ tables, def = &sd, a = &a, &sit }
         cb_eq{ &io, &r, name = "defense: a shield-type AC decrease versus droids adds", got = sd1.total, want = 13 }
         cb_eq{ &io, &r, name = "defense: ... as the versus shield piece", got = sd1.versus_shield, want = 3 }
         cb_eq{ &io, &r, name = "defense: ... but not on a touch attack", got = rules::defense_versus{ tables, def = &sd, atk = &a, sit = &sit, attack_index = 0, combat_feat = 0, touch = true }.total, want = 10 }
         a.race = rules::race::HUMAN
-        cb_eq{ &io, &r, name = "defense: ... nor against a human", got = cb_defense{ tables, d = &sd, a = &a, &sit }.total, want = 10 }
+        cb_eq{ &io, &r, name = "defense: ... nor against a human", got = cb_defense{ tables, def = &sd, a = &a, &sit }.total, want = 10 }
 
         // an alignment group: the attacker's good-evil axis 80 is light (2), 20 is dark (3)
         let mut al: rules::Creature
@@ -464,9 +464,9 @@ namespace check {
         cb_effect{ tables, c = &al, e = ea }
         a.race = rules::race::HUMAN
         a.good_evil = 80
-        cb_eq{ &io, &r, name = "defense: versus dark attackers, light attacker", got = cb_defense{ tables, d = &al, a = &a, &sit }.total, want = 10 }
+        cb_eq{ &io, &r, name = "defense: versus dark attackers, light attacker", got = cb_defense{ tables, def = &al, a = &a, &sit }.total, want = 10 }
         a.good_evil = 20
-        cb_eq{ &io, &r, name = "defense: versus dark attackers, dark attacker", got = cb_defense{ tables, d = &al, a = &a, &sit }.total, want = 14 }
+        cb_eq{ &io, &r, name = "defense: versus dark attackers, dark attacker", got = cb_defense{ tables, def = &al, a = &a, &sit }.total, want = 14 }
 
         // the exe's damage-type filter compares 1, 2, 4 with the weapon's DamageFlags as 0, 1, 2:
         // an unarmed attacker (flags 1) meets the "2" filter, a lightsaber (4096) meets none
@@ -479,8 +479,8 @@ namespace check {
         cb_wield{ tables, c = &sab, mask = rules::slot::RIGHT, base_item = 8 }
         // quirk (5.2/5.4): the apply handler ignores the filter, so the bonus is in the stats for
         // every attacker and counts a second time in the versus pass when the weapon matches
-        cb_eq{ &io, &r, name = "defense: damage-type filter, unarmed attacker counts twice", got = cb_defense{ tables, d = &df, a = &a, &sit }.total, want = 16 }
-        cb_eq{ &io, &r, name = "defense: damage-type filter, lightsaber attacker counts once", got = cb_defense{ tables, d = &df, a = &sab, &sit }.total, want = 13 }
+        cb_eq{ &io, &r, name = "defense: damage-type filter, unarmed attacker counts twice", got = cb_defense{ tables, def = &df, a = &a, &sit }.total, want = 16 }
+        cb_eq{ &io, &r, name = "defense: damage-type filter, lightsaber attacker counts once", got = cb_defense{ tables, def = &df, a = &sab, &sit }.total, want = 13 }
 
         // quirk (5.4): a touch attack skips the armour, but keeps the armour and shield effect
         // bonuses (not their penalties)
@@ -490,7 +490,7 @@ namespace check {
         cb_effect{ tables, c = &tch, e = rules::fx::make_ac{ kind = rules::fx::AC_INCREASE, amount = 2, mod_type = 2, types = rules::fx::AC_ALL_A } }
         cb_effect{ tables, c = &tch, e = rules::fx::make_ac{ kind = rules::fx::AC_INCREASE, amount = 1, mod_type = 3, types = rules::fx::AC_ALL_A } }
         cb_effect{ tables, c = &tch, e = rules::fx::make_ac{ kind = rules::fx::AC_DECREASE, amount = 1, mod_type = 2, types = rules::fx::AC_ALL_A } }
-        cb_eq{ &io, &r, name = "defense: armour 4 + armour effects 2 - 1 + shield 1", got = cb_defense{ tables, d = &tch, a = &a, &sit }.total, want = 16 }
+        cb_eq{ &io, &r, name = "defense: armour 4 + armour effects 2 - 1 + shield 1", got = cb_defense{ tables, def = &tch, a = &a, &sit }.total, want = 16 }
         cb_eq{ &io, &r, name = "defense: touch keeps the armour and shield bonuses", got = rules::defense_versus{ tables, def = &tch, atk = &a, sit = &sit, attack_index = 0, combat_feat = 0, touch = true }.total, want = 13 }
     }
 
@@ -523,34 +523,34 @@ namespace check {
     }
 
     fn cb_test_sneak { mut io: Io, mut r: Report, tables: *rules::Tables } {
-        let mut d: rules::Creature
-        cb_fighter{ tables, c = &d, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
+        let mut def: rules::Creature
+        cb_fighter{ tables, c = &def, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         let mut a: rules::Creature
         cb_fighter{ tables, c = &a, class = rules::cls::SCOUNDREL, level = 1, strength = 10, dexterity = 10 }
         cb_wield{ tables, c = &a, mask = rules::slot::RIGHT, base_item = 4 }
         let mut sit = rules::AttackSituation{ .. }
         sit.defender_sees = false
-        expect_true{ &io, &r, name = "sneak: needs the feat", cond = not rules::sneak_attack_eligible{ tables, atk = &a, def = &d, sit = &sit }.eligible }
+        expect_true{ &io, &r, name = "sneak: needs the feat", cond = not rules::sneak_attack_eligible{ tables, atk = &a, &def, sit = &sit }.eligible }
         cb_feat{ c = &a, feat = rules::feat::SNEAK_ATTACK_1 }
-        expect_true{ &io, &r, name = "sneak: melee against an unaware defender", cond = rules::sneak_attack_eligible{ tables, atk = &a, def = &d, sit = &sit }.eligible }
+        expect_true{ &io, &r, name = "sneak: melee against an unaware defender", cond = rules::sneak_attack_eligible{ tables, atk = &a, &def, sit = &sit }.eligible }
         sit.defender_sees = true
-        expect_true{ &io, &r, name = "sneak: a defender that sees and faces the attacker", cond = not rules::sneak_attack_eligible{ tables, atk = &a, def = &d, sit = &sit }.eligible }
+        expect_true{ &io, &r, name = "sneak: a defender that sees and faces the attacker", cond = not rules::sneak_attack_eligible{ tables, atk = &a, &def, sit = &sit }.eligible }
         sit.facing_cos = 0.5
-        expect_true{ &io, &r, name = "sneak: from outside the front cone", cond = rules::sneak_attack_eligible{ tables, atk = &a, def = &d, sit = &sit }.eligible }
+        expect_true{ &io, &r, name = "sneak: from outside the front cone", cond = rules::sneak_attack_eligible{ tables, atk = &a, &def, sit = &sit }.eligible }
         sit.facing_cos = 0.707
-        expect_true{ &io, &r, name = "sneak: exactly on the cone edge is not behind", cond = not rules::sneak_attack_eligible{ tables, atk = &a, def = &d, sit = &sit }.eligible }
+        expect_true{ &io, &r, name = "sneak: exactly on the cone edge is not behind", cond = not rules::sneak_attack_eligible{ tables, atk = &a, &def, sit = &sit }.eligible }
         sit.facing_cos = 1.0
-        d.stats.state = rules::fx::STATE_PARALYZED
-        expect_true{ &io, &r, name = "sneak: a debilitated defender", cond = rules::sneak_attack_eligible{ tables, atk = &a, def = &d, sit = &sit }.eligible }
-        d.stats.state = 0
+        def.stats.state = rules::fx::STATE_PARALYZED
+        expect_true{ &io, &r, name = "sneak: a debilitated defender", cond = rules::sneak_attack_eligible{ tables, atk = &a, &def, sit = &sit }.eligible }
+        def.stats.state = 0
         // immunity (on the unaware path only)
         sit.defender_sees = false
-        cb_effect{ tables, c = &d, e = rules::fx::make_immunity{ immunity = rules::imm::SNEAK_ATTACK } }
-        let im = rules::sneak_attack_eligible{ tables, atk = &a, def = &d, sit = &sit }
+        cb_effect{ tables, c = &def, e = rules::fx::make_immunity{ immunity = rules::imm::SNEAK_ATTACK } }
+        let im = rules::sneak_attack_eligible{ tables, atk = &a, &def, sit = &sit }
         expect_true{ &io, &r, name = "sneak: immune defender", cond = im.immune and not im.eligible }
         sit.defender_sees = true
         sit.facing_cos = 0.0
-        expect_true{ &io, &r, name = "sneak: the cone path ignores immunity", cond = rules::sneak_attack_eligible{ tables, atk = &a, def = &d, sit = &sit }.eligible }
+        expect_true{ &io, &r, name = "sneak: the cone path ignores immunity", cond = rules::sneak_attack_eligible{ tables, atk = &a, &def, sit = &sit }.eligible }
         // ranged: beyond 10 m an unaware defender is checked by the cone
         let mut b: rules::Creature
         cb_fighter{ tables, c = &b, class = rules::cls::SCOUNDREL, level = 1, strength = 10, dexterity = 10 }
@@ -580,13 +580,13 @@ namespace check {
         let mut a: rules::Creature
         cb_fighter{ tables, c = &a, class = rules::cls::SOLDIER, level = 1, strength = 16, dexterity = 10 }
         cb_wield{ tables, c = &a, mask = rules::slot::RIGHT, base_item = 8 }
-        let mut d: rules::Creature
-        cb_fighter{ tables, c = &d, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
+        let mut def: rules::Creature
+        cb_fighter{ tables, c = &def, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         let sit = rules::AttackSituation{ .. }
 
         // natural 1: a miss whatever the modifier
         let s1 = cb_find_seed{ d1 = 1, lo2 = 1, hi2 = 20 }
-        let r1 = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s1, idx = 0, feat = 0 }
+        let r1 = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s1, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: natural 1 is a miss", got = r1.result, want = rules::outcome::MISS }
         expect_true{ &io, &r, name = "roll: natural 1 flagged", cond = r1.natural_1 }
         cb_eq{ &io, &r, name = "roll: natural 1 missed by", got = r1.missed_by, want = 5 }
@@ -594,38 +594,38 @@ namespace check {
         cb_eq{ &io, &r, name = "roll: defense recorded", got = r1.defense.total, want = 10 }
         // 5 + 4 = 9 misses by one, 6 + 4 = 10 hits
         let s5 = cb_find_seed{ d1 = 5, lo2 = 1, hi2 = 20 }
-        let r5 = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s5, idx = 0, feat = 0 }
+        let r5 = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s5, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: 9 against 10 misses", got = r5.result, want = rules::outcome::MISS }
         cb_eq{ &io, &r, name = "roll: missed by one", got = r5.missed_by, want = 1 }
         let s6 = cb_find_seed{ d1 = 6, lo2 = 1, hi2 = 20 }
-        let r6 = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s6, idx = 0, feat = 0 }
+        let r6 = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s6, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: 10 against 10 hits", got = r6.result, want = rules::outcome::HIT }
         // 18 is no threat (19 and 20 are), 19 and 20 threaten and are confirmed by a second d20 + 4 >= 10
         let s18 = cb_find_seed{ d1 = 18, lo2 = 1, hi2 = 20 }
-        let r18 = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s18, idx = 0, feat = 0 }
+        let r18 = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s18, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: 18 is a plain hit", got = r18.result, want = rules::outcome::HIT }
         expect_true{ &io, &r, name = "roll: 18 no threat", cond = not r18.threat }
         cb_eq{ &io, &r, name = "roll: threat range", got = r18.threat_range, want = 19 }
         let s19 = cb_find_seed{ d1 = 19, lo2 = 6, hi2 = 20 }
-        let r19 = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s19, idx = 0, feat = 0 }
+        let r19 = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s19, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: confirmed 19 is critical", got = r19.result, want = rules::outcome::CRITICAL }
         cb_eq{ &io, &r, name = "roll: critical multiplier", got = r19.multiplier, want = 2 }
         expect_true{ &io, &r, name = "roll: confirmed flags", cond = r19.threat and r19.confirmed }
         let s19b = cb_find_seed{ d1 = 19, lo2 = 1, hi2 = 5 }
-        let r19b = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s19b, idx = 0, feat = 0 }
+        let r19b = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s19b, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: unconfirmed threat is a hit", got = r19b.result, want = rules::outcome::HIT }
         expect_true{ &io, &r, name = "roll: threat, not confirmed", cond = r19b.threat and not r19b.confirmed }
         let s20 = cb_find_seed{ d1 = 20, lo2 = 6, hi2 = 20 }
-        let r20 = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s20, idx = 0, feat = 0 }
+        let r20 = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s20, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: natural 20 confirmed", got = r20.result, want = rules::outcome::CRITICAL }
         expect_true{ &io, &r, name = "roll: natural 20 flagged", cond = r20.natural_20 }
         // Critical Strike widens the threat to 17
         cb_feat{ c = &a, feat = rules::feat::CRITICAL_STRIKE }
         let s17 = cb_find_seed{ d1 = 17, lo2 = 6, hi2 = 20 }
-        let r17 = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s17, idx = 0, feat = rules::feat::CRITICAL_STRIKE }
+        let r17 = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s17, idx = 0, feat = rules::feat::CRITICAL_STRIKE }
         cb_eq{ &io, &r, name = "roll: Critical Strike threat 17", got = r17.result, want = rules::outcome::CRITICAL }
         cb_eq{ &io, &r, name = "roll: Critical Strike threat range", got = r17.threat_range, want = 17 }
-        let r17n = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s17, idx = 0, feat = 0 }
+        let r17n = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s17, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: 17 without the feat", got = r17n.result, want = rules::outcome::HIT }
         // a natural 20 hits whatever the defense; the confirmation does not
         let mut tough: rules::Creature
@@ -638,38 +638,38 @@ namespace check {
         let t18 = cb_attack{ tables, atk = &a, def = &tough, sit = &sit, seed = s18, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: 18 + 4 against 40", got = t18.result, want = rules::outcome::MISS }
         // immunity to critical hits turns the critical into a plain hit
-        cb_effect{ tables, c = &d, e = rules::fx::make_immunity{ immunity = rules::imm::CRITICAL_HIT } }
-        let ri = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s20, idx = 0, feat = 0 }
+        cb_effect{ tables, c = &def, e = rules::fx::make_immunity{ immunity = rules::imm::CRITICAL_HIT } }
+        let ri = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s20, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: critical immunity", got = ri.result, want = rules::outcome::HIT }
         expect_true{ &io, &r, name = "roll: critical immunity flagged", cond = ri.crit_immune and ri.confirmed }
         // assured hit
         a.stats.assured_hit = true
-        let ra = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s1, idx = 0, feat = 0 }
+        let ra = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s1, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: assured hit beats a natural 1", got = ra.result, want = rules::outcome::HIT }
         a.stats.assured_hit = false
         // a door: defense 0, only a natural 1 misses
         let mut door = rules::AttackSituation{ .. }
         door.target_object = true
-        let rd = cb_attack{ tables, atk = &a, def = &d, sit = &door, seed = s5, idx = 0, feat = 0 }
+        let rd = cb_attack{ tables, atk = &a, &def, sit = &door, seed = s5, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: door defense", got = rd.defense.total, want = 0 }
         cb_eq{ &io, &r, name = "roll: door is hit", got = rd.result, want = rules::outcome::HIT }
-        let rd1 = cb_attack{ tables, atk = &a, def = &d, sit = &door, seed = s1, idx = 0, feat = 0 }
+        let rd1 = cb_attack{ tables, atk = &a, &def, sit = &door, seed = s1, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: door natural 1", got = rd1.result, want = rules::outcome::MISS }
         // a forced result from a cutscene
         let mut forced = rules::AttackSituation{ .. }
         forced.forced = true
         forced.forced_result = rules::outcome::MISS
-        cb_eq{ &io, &r, name = "roll: forced miss", got = cb_attack{ tables, atk = &a, def = &d, sit = &forced, seed = s20, idx = 0, feat = 0 }.result, want = rules::outcome::MISS }
+        cb_eq{ &io, &r, name = "roll: forced miss", got = cb_attack{ tables, atk = &a, &def, sit = &forced, seed = s20, idx = 0, feat = 0 }.result, want = rules::outcome::MISS }
         // coup de grace: a melee attack on a sleeping level 1 creature that no one controls
-        d.stats.state = rules::fx::STATE_SLEEP
-        let rc = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s1, idx = 0, feat = 0 }
+        def.stats.state = rules::fx::STATE_SLEEP
+        let rc = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s1, idx = 0, feat = 0 }
         cb_eq{ &io, &r, name = "roll: coup de grace", got = rc.result, want = rules::outcome::AUTOMATIC_HIT }
         cb_eq{ &io, &r, name = "roll: coup de grace shows 20", got = rc.d20, want = 20 }
-        d.party = true
-        cb_eq{ &io, &r, name = "roll: no coup de grace on a party member", got = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s1, idx = 0, feat = 0 }.result, want = rules::outcome::MISS }
-        d.party = false
-        d.stats.level = 5
-        cb_eq{ &io, &r, name = "roll: no coup de grace at level 5", got = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed = s1, idx = 0, feat = 0 }.result, want = rules::outcome::MISS }
+        def.party = true
+        cb_eq{ &io, &r, name = "roll: no coup de grace on a party member", got = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s1, idx = 0, feat = 0 }.result, want = rules::outcome::MISS }
+        def.party = false
+        def.stats.level = 5
+        cb_eq{ &io, &r, name = "roll: no coup de grace at level 5", got = cb_attack{ tables, atk = &a, &def, sit = &sit, seed = s1, idx = 0, feat = 0 }.result, want = rules::outcome::MISS }
         // the same seed is the same roll; the draws come in the engine's order (d20, then the confirmation d20)
         let mut fresh: rules::Creature
         cb_fighter{ tables, c = &fresh, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
@@ -691,8 +691,8 @@ namespace check {
         cb_wield{ tables, c = &g, mask = rules::slot::RIGHT, base_item = 8 }
         cb_feat{ c = &g, feat = rules::feat::MASTER_JEDI_DEFENSE }
         let mut sit = rules::AttackSituation{ .. }
-        cb_eq{ &io, &r, name = "deflect: shooter modifier", got = cb_modifier{ tables, a = &b, d = &g, sit = &sit, idx = 0, feat = 0 }.total, want = 13 }
-        cb_eq{ &io, &r, name = "deflect: defender defense", got = cb_defense{ tables, d = &g, a = &b, sit = &sit }.total, want = 12 }
+        cb_eq{ &io, &r, name = "deflect: shooter modifier", got = cb_modifier{ tables, a = &b, def = &g, sit = &sit, idx = 0, feat = 0 }.total, want = 13 }
+        cb_eq{ &io, &r, name = "deflect: defender defense", got = cb_defense{ tables, def = &g, a = &b, sit = &sit }.total, want = 12 }
         // x = the shot's d20, y = the deflection d20: deflect = y + 6 + BAB 1 against x + 13
         let s_knock = cb_find_seed{ d1 = 5, lo2 = 15, hi2 = 15 }          // 22 against 18: knocked away
         let s_back = cb_find_seed{ d1 = 2, lo2 = 20, hi2 = 20 }           // 27 against 15: six over, sent back
@@ -777,13 +777,13 @@ namespace check {
     fn cb_dmg { tables: *rules::Tables, atk: *rules::Creature, mut def: rules::Creature, sit: *rules::AttackSituation, seed: u32, idx: i32, feat: i32, critical: bool, sneak: bool, simulate: bool } -> rules::DamageRoll {
         let mut g = rules::seed_rng{ seed }
         let mut ev: rules::Events
-        return rules::roll_damage{ tables, rng = &g, atk, def = &def, ev = &ev, sit, attack_index = idx, combat_feat = feat, critical, sneak, simulate }
+        return rules::roll_damage{ tables, rng = &g, atk, &def, ev = &ev, sit, attack_index = idx, combat_feat = feat, critical, sneak, simulate }
     }
 
     // Shorthand: an ordinary damage roll.
     fn cb_hit { tables: *rules::Tables, atk: *rules::Creature, mut def: rules::Creature, seed: u32, critical: bool } -> rules::DamageRoll {
         let sit = rules::AttackSituation{ .. }
-        return cb_dmg{ tables, atk, def = &def, sit = &sit, seed, idx = 0, feat = 0, critical, sneak = false, simulate = false }
+        return cb_dmg{ tables, atk, &def, sit = &sit, seed, idx = 0, feat = 0, critical, sneak = false, simulate = false }
     }
 
     // Sum of `n` dice of `sides` sides drawn the way the engine does, after `skip` draws of a seed.
@@ -798,14 +798,14 @@ namespace check {
     }
 
     fn cb_test_damage { mut io: Io, mut r: Report, tables: *rules::Tables } {
-        let mut d: rules::Creature
-        cb_fighter{ tables, c = &d, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
+        let mut def: rules::Creature
+        cb_fighter{ tables, c = &def, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         let sit = rules::AttackSituation{ .. }
         let mut a: rules::Creature
         cb_fighter{ tables, c = &a, class = rules::cls::SOLDIER, level = 1, strength = 16, dexterity = 10 }
         cb_wield{ tables, c = &a, mask = rules::slot::RIGHT, base_item = 8 }
         // 2d8 + STR 3; the dice are the first two draws of the seed
-        let x = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }
+        let x = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }
         cb_eq{ &io, &r, name = "damage: 2d8 draws", got = x.dice, want = cb_expected_dice{ seed = 777, skip = 0, n = 2, sides = 8 } }
         cb_eq{ &io, &r, name = "damage: total = dice + STR", got = x.total, want = x.dice + 3 }
         cb_eq{ &io, &r, name = "damage: dice count", got = x.dice_count, want = 2 }
@@ -814,26 +814,26 @@ namespace check {
         cb_eq{ &io, &r, name = "damage: blaster slot", got = x.weapon_slot, want = 12 }
         cb_eq{ &io, &r, name = "damage: the slot holds it all", got = x.slots[12], want = x.total }
         // a critical rolls the dice twice and doubles the bonuses
-        let c = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = true }
+        let c = cb_hit{ tables, atk = &a, &def, seed = 777, critical = true }
         cb_eq{ &io, &r, name = "damage: critical dice are 4d8 from one stream", got = c.dice, want = cb_expected_dice{ seed = 777, skip = 0, n = 4, sides = 8 } }
         cb_eq{ &io, &r, name = "damage: critical total", got = c.total, want = c.dice + 6 }
         cb_eq{ &io, &r, name = "damage: critical multiplier", got = c.multiplier, want = 2 }
         // Weapon Specialization (feat 50 for lightsabers) +2, doubled on a critical
         cb_feat{ c = &a, feat = 50 }
-        cb_eq{ &io, &r, name = "damage: specialization", got = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }.total, want = x.dice + 5 }
-        cb_eq{ &io, &r, name = "damage: specialization on a critical", got = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = true }.total, want = c.dice + 10 }
+        cb_eq{ &io, &r, name = "damage: specialization", got = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }.total, want = x.dice + 5 }
+        cb_eq{ &io, &r, name = "damage: specialization on a critical", got = cb_hit{ tables, atk = &a, &def, seed = 777, critical = true }.total, want = c.dice + 10 }
         // Power Attack +5, Improved +8, Master +10; the feat counts only if known
-        let pa = cb_dmg{ tables, atk = &a, def = &d, sit = &sit, seed = 777, idx = 0, feat = rules::feat::POWER_ATTACK, critical = false, sneak = false, simulate = false }
+        let pa = cb_dmg{ tables, atk = &a, &def, sit = &sit, seed = 777, idx = 0, feat = rules::feat::POWER_ATTACK, critical = false, sneak = false, simulate = false }
         cb_eq{ &io, &r, name = "damage: Power Attack not known", got = pa.special_bonus, want = 0 }
         cb_feat{ c = &a, feat = rules::feat::POWER_ATTACK }
         cb_feat{ c = &a, feat = rules::feat::IMPROVED_POWER_ATTACK }
         cb_feat{ c = &a, feat = rules::feat::MASTER_POWER_ATTACK }
-        let pb = cb_dmg{ tables, atk = &a, def = &d, sit = &sit, seed = 777, idx = 0, feat = rules::feat::POWER_ATTACK, critical = false, sneak = false, simulate = false }
+        let pb = cb_dmg{ tables, atk = &a, &def, sit = &sit, seed = 777, idx = 0, feat = rules::feat::POWER_ATTACK, critical = false, sneak = false, simulate = false }
         cb_eq{ &io, &r, name = "damage: Power Attack", got = pb.special_bonus, want = 5 }
         cb_eq{ &io, &r, name = "damage: Power Attack total", got = pb.total, want = x.dice + 3 + 2 + 5 }
-        let pc = cb_dmg{ tables, atk = &a, def = &d, sit = &sit, seed = 777, idx = 0, feat = rules::feat::IMPROVED_POWER_ATTACK, critical = false, sneak = false, simulate = false }
+        let pc = cb_dmg{ tables, atk = &a, &def, sit = &sit, seed = 777, idx = 0, feat = rules::feat::IMPROVED_POWER_ATTACK, critical = false, sneak = false, simulate = false }
         cb_eq{ &io, &r, name = "damage: Improved Power Attack", got = pc.special_bonus, want = 8 }
-        let pd = cb_dmg{ tables, atk = &a, def = &d, sit = &sit, seed = 777, idx = 0, feat = rules::feat::MASTER_POWER_ATTACK, critical = false, sneak = false, simulate = false }
+        let pd = cb_dmg{ tables, atk = &a, &def, sit = &sit, seed = 777, idx = 0, feat = rules::feat::MASTER_POWER_ATTACK, critical = false, sneak = false, simulate = false }
         cb_eq{ &io, &r, name = "damage: Master Power Attack", got = pd.special_bonus, want = 10 }
 
         // sneak attack: Sneak Attack 4 is 4d6, added once whatever the multiplier
@@ -841,13 +841,13 @@ namespace check {
         cb_fighter{ tables, c = &sn, class = rules::cls::SCOUNDREL, level = 1, strength = 10, dexterity = 10 }
         cb_wield{ tables, c = &sn, mask = rules::slot::RIGHT, base_item = 4 }
         cb_feat{ c = &sn, feat = rules::feat::SNEAK_ATTACK_1 + 3 }
-        let n0 = cb_hit{ tables, atk = &sn, def = &d, seed = 31, critical = false }
+        let n0 = cb_hit{ tables, atk = &sn, &def, seed = 31, critical = false }
         cb_eq{ &io, &r, name = "sneak: no sneak dice without the flag", got = n0.sneak, want = 0 }
-        let n1 = cb_dmg{ tables, atk = &sn, def = &d, sit = &sit, seed = 31, idx = 0, feat = 0, critical = false, sneak = true, simulate = false }
+        let n1 = cb_dmg{ tables, atk = &sn, &def, sit = &sit, seed = 31, idx = 0, feat = 0, critical = false, sneak = true, simulate = false }
         cb_eq{ &io, &r, name = "sneak: 4d6", got = n1.sneak_dice, want = 4 }
         cb_eq{ &io, &r, name = "sneak: the draws follow the weapon dice", got = n1.sneak, want = cb_expected_dice{ seed = 31, skip = 1, n = 4, sides = 6 } }
         cb_eq{ &io, &r, name = "sneak: total", got = n1.total, want = n1.dice + n1.sneak }
-        let n2 = cb_dmg{ tables, atk = &sn, def = &d, sit = &sit, seed = 31, idx = 0, feat = 0, critical = true, sneak = true, simulate = false }
+        let n2 = cb_dmg{ tables, atk = &sn, &def, sit = &sit, seed = 31, idx = 0, feat = 0, critical = true, sneak = true, simulate = false }
         cb_eq{ &io, &r, name = "sneak: not multiplied by a critical", got = n2.sneak_dice, want = 4 }
         cb_eq{ &io, &r, name = "sneak: critical total", got = n2.total, want = n2.dice + n2.sneak }
         expect_true{ &io, &r, name = "sneak: 4d6 range", cond = n2.sneak >= 4 and n2.sneak <= 24 }
@@ -857,62 +857,62 @@ namespace check {
         cb_fighter{ tables, c = &mc, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         cb_wield{ tables, c = &mc, mask = rules::slot::RIGHT, base_item = 8 }
         cb_prop{ tables, c = &mc, mask = rules::slot::RIGHT, name = 49, subtype = 0, cost = 8, param1_value = 0 }
-        let m0 = cb_hit{ tables, atk = &mc, def = &d, seed = 5, critical = false }
+        let m0 = cb_hit{ tables, atk = &mc, &def, seed = 5, critical = false }
         cb_eq{ &io, &r, name = "massive: none without a critical", got = m0.massive, want = 0 }
-        let m1 = cb_hit{ tables, atk = &mc, def = &d, seed = 5, critical = true }
+        let m1 = cb_hit{ tables, atk = &mc, &def, seed = 5, critical = true }
         cb_eq{ &io, &r, name = "massive: 1d8 after the four weapon dice", got = m1.massive, want = cb_expected_dice{ seed = 5, skip = 4, n = 1, sides = 8 } }
         cb_eq{ &io, &r, name = "massive: total", got = m1.total, want = m1.dice + m1.massive }
         let mut mf: rules::Creature
         cb_fighter{ tables, c = &mf, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         cb_wield{ tables, c = &mf, mask = rules::slot::RIGHT, base_item = 8 }
         cb_prop{ tables, c = &mf, mask = rules::slot::RIGHT, name = 49, subtype = 0, cost = 3, param1_value = 0 }
-        cb_eq{ &io, &r, name = "massive: a flat row", got = cb_hit{ tables, atk = &mf, def = &d, seed = 5, critical = true }.massive, want = 3 }
+        cb_eq{ &io, &r, name = "massive: a flat row", got = cb_hit{ tables, atk = &mf, &def, seed = 5, critical = true }.massive, want = 3 }
 
         // DamageNone (31): only the bonuses are left, at least 1
         let mut dn: rules::Creature
         cb_fighter{ tables, c = &dn, class = rules::cls::SOLDIER, level = 1, strength = 16, dexterity = 10 }
         cb_wield{ tables, c = &dn, mask = rules::slot::RIGHT, base_item = 8 }
         cb_prop{ tables, c = &dn, mask = rules::slot::RIGHT, name = 31, subtype = 0, cost = 0, param1_value = 0 }
-        cb_eq{ &io, &r, name = "damage none: bonuses only", got = cb_hit{ tables, atk = &dn, def = &d, seed = 5, critical = false }.total, want = 3 }
+        cb_eq{ &io, &r, name = "damage none: bonuses only", got = cb_hit{ tables, atk = &dn, &def, seed = 5, critical = false }.total, want = 3 }
         dn.abil[0] = 6
         rules::recompute{ tables, c = &dn }
-        cb_eq{ &io, &r, name = "damage none: at least 1", got = cb_hit{ tables, atk = &dn, def = &d, seed = 5, critical = false }.total, want = 1 }
+        cb_eq{ &io, &r, name = "damage none: at least 1", got = cb_hit{ tables, atk = &dn, &def, seed = 5, critical = false }.total, want = 1 }
 
         // unarmed: 1d1 for medium creatures, 1d2 for small ones; gauntlets are unarmed too
         let mut u: rules::Creature
         cb_fighter{ tables, c = &u, class = rules::cls::SOLDIER, level = 1, strength = 14, dexterity = 10 }
-        let u0 = cb_hit{ tables, atk = &u, def = &d, seed = 9, critical = false }
+        let u0 = cb_hit{ tables, atk = &u, &def, seed = 9, critical = false }
         expect_true{ &io, &r, name = "unarmed: flagged", cond = u0.unarmed }
         cb_eq{ &io, &r, name = "unarmed: 1 + STR 2", got = u0.total, want = 3 }
         cb_eq{ &io, &r, name = "unarmed: bludgeoning slot", got = u0.weapon_slot, want = 0 }
-        cb_eq{ &io, &r, name = "unarmed: critical", got = cb_hit{ tables, atk = &u, def = &d, seed = 9, critical = true }.total, want = 2 + 4 }
+        cb_eq{ &io, &r, name = "unarmed: critical", got = cb_hit{ tables, atk = &u, &def, seed = 9, critical = true }.total, want = 2 + 4 }
         u.stats.size = 2
-        let u1 = cb_hit{ tables, atk = &u, def = &d, seed = 9, critical = false }
+        let u1 = cb_hit{ tables, atk = &u, &def, seed = 9, critical = false }
         cb_eq{ &io, &r, name = "unarmed small: 1d2 draw", got = u1.dice, want = cb_expected_dice{ seed = 9, skip = 0, n = 1, sides = 2 } }
         cb_wield{ tables, c = &u, mask = rules::slot::HANDS, base_item = 45 }
-        expect_true{ &io, &r, name = "unarmed: gauntlets", cond = cb_hit{ tables, atk = &u, def = &d, seed = 9, critical = false }.unarmed }
+        expect_true{ &io, &r, name = "unarmed: gauntlets", cond = cb_hit{ tables, atk = &u, &def, seed = 9, critical = false }.unarmed }
         let mut weak: rules::Creature
         cb_fighter{ tables, c = &weak, class = rules::cls::SOLDIER, level = 1, strength = 6, dexterity = 10 }
-        cb_eq{ &io, &r, name = "unarmed: at least 1", got = cb_hit{ tables, atk = &weak, def = &d, seed = 9, critical = false }.total, want = 1 }
+        cb_eq{ &io, &r, name = "unarmed: at least 1", got = cb_hit{ tables, atk = &weak, &def, seed = 9, critical = false }.total, want = 1 }
 
         // creature weapons: Monster damage (51), 2d6 for iprp_monstcost row 9
         let mut cw: rules::Creature
         cb_fighter{ tables, c = &cw, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         cb_wield{ tables, c = &cw, mask = rules::slot::CREATURE_L, base_item = 81 }
         cb_prop{ tables, c = &cw, mask = rules::slot::CREATURE_L, name = 51, subtype = 0, cost = 9, param1_value = 0 }
-        let w0 = cb_hit{ tables, atk = &cw, def = &d, seed = 11, critical = false }
+        let w0 = cb_hit{ tables, atk = &cw, &def, seed = 11, critical = false }
         cb_eq{ &io, &r, name = "creature weapon: 2d6", got = w0.dice, want = cb_expected_dice{ seed = 11, skip = 0, n = 2, sides = 6 } }
         cb_eq{ &io, &r, name = "creature weapon: type 3", got = w0.weapon_type, want = 3 }
         let mut cw2: rules::Creature
         cb_fighter{ tables, c = &cw2, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         cb_wield{ tables, c = &cw2, mask = rules::slot::CREATURE_L, base_item = 81 }
-        cb_eq{ &io, &r, name = "creature weapon: no property, no dice", got = cb_hit{ tables, atk = &cw2, def = &d, seed = 11, critical = false }.total, want = 1 }
+        cb_eq{ &io, &r, name = "creature weapon: no property, no dice", got = cb_hit{ tables, atk = &cw2, &def, seed = 11, critical = false }.total, want = 1 }
 
         // ranged: no STR bonus, the pistol's 1d6
         let mut b: rules::Creature
         cb_fighter{ tables, c = &b, class = rules::cls::SOLDIER, level = 1, strength = 16, dexterity = 14 }
         cb_wield{ tables, c = &b, mask = rules::slot::RIGHT, base_item = 12 }
-        let b0 = cb_hit{ tables, atk = &b, def = &d, seed = 13, critical = false }
+        let b0 = cb_hit{ tables, atk = &b, &def, seed = 13, critical = false }
         cb_eq{ &io, &r, name = "ranged damage: 1d6, no STR", got = b0.total, want = cb_expected_dice{ seed = 13, skip = 0, n = 1, sides = 6 } }
 
         // an off-hand attack deals the left weapon's dice
@@ -920,10 +920,10 @@ namespace check {
         cb_fighter{ tables, c = &w, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         cb_wield{ tables, c = &w, mask = rules::slot::RIGHT, base_item = 2 }
         cb_wield{ tables, c = &w, mask = rules::slot::LEFT, base_item = 10 }
-        let o0 = cb_dmg{ tables, atk = &w, def = &d, sit = &sit, seed = 17, idx = 1, feat = 0, critical = false, sneak = false, simulate = false }
+        let o0 = cb_dmg{ tables, atk = &w, &def, sit = &sit, seed = 17, idx = 1, feat = 0, critical = false, sneak = false, simulate = false }
         cb_eq{ &io, &r, name = "off-hand: the short lightsaber's d6", got = o0.dice_sides, want = 6 }
         expect_true{ &io, &r, name = "off-hand: flagged", cond = o0.off_hand }
-        let o1 = cb_hit{ tables, atk = &w, def = &d, seed = 17, critical = false }
+        let o1 = cb_hit{ tables, atk = &w, &def, seed = 17, critical = false }
         cb_eq{ &io, &r, name = "on-hand: the long sword's d12", got = o1.dice_sides, want = 12 }
 
         // a cutscene attack deals what it says; a plot target takes nothing
@@ -931,16 +931,16 @@ namespace check {
         f.forced = true
         f.forced_result = rules::outcome::HIT
         f.forced_damage = 7
-        let fd = cb_dmg{ tables, atk = &a, def = &d, sit = &f, seed = 777, idx = 0, feat = 0, critical = false, sneak = false, simulate = false }
+        let fd = cb_dmg{ tables, atk = &a, &def, sit = &f, seed = 777, idx = 0, feat = 0, critical = false, sneak = false, simulate = false }
         cb_eq{ &io, &r, name = "damage: forced amount", got = fd.total, want = 7 }
         cb_eq{ &io, &r, name = "damage: forced amount in the weapon slot", got = fd.slots[12], want = 7 }
-        d.plot = true
-        cb_eq{ &io, &r, name = "damage: plot", got = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }.total, want = 0 }
-        d.plot = false
+        def.plot = true
+        cb_eq{ &io, &r, name = "damage: plot", got = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }.total, want = 0 }
+        def.plot = false
         let mut door = rules::AttackSituation{ .. }
         door.target_object = true
         door.target_plot = true
-        cb_eq{ &io, &r, name = "damage: a plot door", got = cb_dmg{ tables, atk = &a, def = &d, sit = &door, seed = 777, idx = 0, feat = 0, critical = false, sneak = false, simulate = false }.total, want = 0 }
+        cb_eq{ &io, &r, name = "damage: a plot door", got = cb_dmg{ tables, atk = &a, &def, sit = &door, seed = 777, idx = 0, feat = 0, critical = false, sneak = false, simulate = false }.total, want = 0 }
     }
 
     fn cb_clear_effects { tables: *rules::Tables, mut c: rules::Creature } {
@@ -954,20 +954,20 @@ namespace check {
         let mut a: rules::Creature
         cb_fighter{ tables, c = &a, class = rules::cls::SOLDIER, level = 1, strength = 16, dexterity = 10 }
         cb_wield{ tables, c = &a, mask = rules::slot::RIGHT, base_item = 8 }
-        let mut d: rules::Creature
-        cb_fighter{ tables, c = &d, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
-        let raw = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }.weapon_raw
+        let mut def: rules::Creature
+        cb_fighter{ tables, c = &def, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
+        let raw = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }.weapon_raw
         // immunity: a share of the damage, at least 1
-        cb_effect{ tables, c = &d, e = rules::fx::make_damage_immunity_increase{ types = rules::dmg::BLASTER, percent = 50 } }
-        let im = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }
+        cb_effect{ tables, c = &def, e = rules::fx::make_damage_immunity_increase{ types = rules::dmg::BLASTER, percent = 50 } }
+        let im = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }
         cb_eq{ &io, &r, name = "immunity: unmitigated damage", got = im.weapon_raw, want = raw }
         cb_eq{ &io, &r, name = "immunity: absorbed", got = im.absorbed_immunity, want = raw * 50 / 100 }
         cb_eq{ &io, &r, name = "immunity: what is left", got = im.weapon_damage, want = raw - raw * 50 / 100 }
         cb_eq{ &io, &r, name = "immunity: the total", got = im.total, want = raw - raw * 50 / 100 }
         // resistance after immunity
-        cb_effect{ tables, c = &d, e = rules::fx::make_damage_resistance{ types = rules::dmg::BLASTER, amount = 3, limit = 0 } }
+        cb_effect{ tables, c = &def, e = rules::fx::make_damage_resistance{ types = rules::dmg::BLASTER, amount = 3, limit = 0 } }
         let left = raw - raw * 50 / 100 - 3
-        cb_eq{ &io, &r, name = "resistance: after immunity", got = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }.weapon_damage, want = if left < 0 { 0 } else { left } }
+        cb_eq{ &io, &r, name = "resistance: after immunity", got = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }.weapon_damage, want = if left < 0 { 0 } else { left } }
         // a limited resistance counts down by the whole damage when rolled for real and is left alone
         // by a preview; one that the damage exceeds absorbs what is left of its limit and goes
         let mut lim: rules::Creature
@@ -1075,18 +1075,18 @@ namespace check {
         let mut m: rules::Creature
         cb_fighter{ tables, c = &m, class = rules::cls::SOLDIER, level = 1, strength = 14, dexterity = 10 }
         cb_wield{ tables, c = &m, mask = rules::slot::RIGHT, base_item = 8 }
-        let mut d: rules::Creature
-        cb_fighter{ tables, c = &d, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
+        let mut def: rules::Creature
+        cb_fighter{ tables, c = &def, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         let sit = rules::AttackSituation{ .. }
         // a natural 1 always misses
         let miss = cb_find_seed{ d1 = 1, lo2 = 1, hi2 = 20 }
-        cb_eq{ &io, &r, name = "shield: a miss without a shield", got = cb_attack{ tables, atk = &b, def = &d, sit = &sit, seed = miss, idx = 0, feat = 0 }.result, want = rules::outcome::MISS }
+        cb_eq{ &io, &r, name = "shield: a miss without a shield", got = cb_attack{ tables, atk = &b, &def, sit = &sit, seed = miss, idx = 0, feat = 0 }.result, want = rules::outcome::MISS }
         // row 0 is no shield to the shot code
-        let mut z = d
+        let mut z = def
         cb_shield{ tables, c = &z, row = 0, id = 100 }
         cb_eq{ &io, &r, name = "shield: row 0 does not stop a missed bolt", got = cb_attack{ tables, atk = &b, def = &z, sit = &sit, seed = miss, idx = 0, feat = 0 }.result, want = rules::outcome::MISS }
         // a worn shield absorbs it: result 10, no damage
-        let mut s = d
+        let mut s = def
         cb_shield{ tables, c = &s, row = 6, id = 101 }
         // the aura and resistance children are the wearer's own (OnApplyForceShield)
         let mut kids = 0
@@ -1106,11 +1106,11 @@ namespace check {
         j.down = true
         cb_eq{ &io, &r, name = "shield: ... unless he is down", got = cb_attack{ tables, atk = &b, def = &j, sit = &sit, seed = miss, idx = 0, feat = 0 }.result, want = rules::outcome::SHIELD }
         // the engine can also say so in the situation (a creature it knows to be shielded)
-        cb_check_told_shield{ &io, &r, tables, b = &b, d = &d, miss }
+        cb_check_told_shield{ &io, &r, tables, b = &b, &def, miss }
 
         // a hit meets the shield in the damage roll: blaster damage is absorbed and the points run down
-        let raw = cb_hit{ tables, atk = &b, def = &d, seed = 777, critical = false }.weapon_raw
-        let mut h = d
+        let raw = cb_hit{ tables, atk = &b, &def, seed = 777, critical = false }.weapon_raw
+        let mut h = def
         cb_shield{ tables, c = &h, row = 6, id = 102 }
         let dealt = cb_hit{ tables, atk = &b, def = &h, seed = 777, critical = false }
         if raw < 20 {
@@ -1122,10 +1122,10 @@ namespace check {
         }
     }
 
-    fn cb_check_told_shield { mut io: Io, mut r: Report, tables: *rules::Tables, b: *rules::Creature, d: *rules::Creature, miss: u32 } {
+    fn cb_check_told_shield { mut io: Io, mut r: Report, tables: *rules::Tables, b: *rules::Creature, def: *rules::Creature, miss: u32 } {
         let mut told = rules::AttackSituation{ .. }
         told.shield_absorbs = true
-        cb_eq{ &io, &r, name = "shield: the situation's word counts", got = cb_attack{ tables, atk = b, def = d, sit = &told, seed = miss, idx = 0, feat = 0 }.result, want = rules::outcome::SHIELD }
+        cb_eq{ &io, &r, name = "shield: the situation's word counts", got = cb_attack{ tables, atk = b, def, sit = &told, seed = miss, idx = 0, feat = 0 }.result, want = rules::outcome::SHIELD }
     }
 
     // ---- effect damage bonuses (rules.md 1.7)
@@ -1138,29 +1138,29 @@ namespace check {
     }
 
     fn cb_test_effect_damage { mut io: Io, mut r: Report, tables: *rules::Tables } {
-        let mut d: rules::Creature
-        cb_fighter{ tables, c = &d, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
+        let mut def: rules::Creature
+        cb_fighter{ tables, c = &def, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         let mut a: rules::Creature
         cb_fighter{ tables, c = &a, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         cb_wield{ tables, c = &a, mask = rules::slot::RIGHT, base_item = 8 }
-        let w = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }.weapon_damage
-        let wc = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = true }.weapon_damage
+        let w = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }.weapon_damage
+        let wc = cb_hit{ tables, atk = &a, &def, seed = 777, critical = true }.weapon_damage
         // a flat bonus made for the on-hand weapon, in the weapon's damage type
         cb_effect{ tables, c = &a, e = cb_damage_effect{ amount = 3, types = rules::dmg::BLASTER, hand = 1, spell = -1, decrease = false } }
-        let x = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }
+        let x = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }
         cb_eq{ &io, &r, name = "effect damage: flat", got = x.effect_plus, want = 3 }
         cb_eq{ &io, &r, name = "effect damage: total", got = x.total, want = w + 3 }
         cb_eq{ &io, &r, name = "effect damage: in the blaster slot", got = x.slots[12], want = w + 3 }
         // a flat row (1-5) is added once on a critical; only dice rows are rolled per multiplier (6.2)
-        cb_eq{ &io, &r, name = "effect damage: flat, once on a critical", got = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = true }.effect_plus, want = 3 }
+        cb_eq{ &io, &r, name = "effect damage: flat, once on a critical", got = cb_hit{ tables, atk = &a, &def, seed = 777, critical = true }.effect_plus, want = 3 }
         // made for the off-hand it does not apply to an on-hand attack
         cb_clear_effects{ tables, c = &a }
         cb_effect{ tables, c = &a, e = cb_damage_effect{ amount = 3, types = rules::dmg::BLASTER, hand = 2, spell = -1, decrease = false } }
-        cb_eq{ &io, &r, name = "effect damage: other hand", got = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }.effect_plus, want = 0 }
+        cb_eq{ &io, &r, name = "effect damage: other hand", got = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }.effect_plus, want = 0 }
         // another damage type goes to its own slot
         cb_clear_effects{ tables, c = &a }
         cb_effect{ tables, c = &a, e = cb_damage_effect{ amount = 3, types = rules::dmg::FIRE, hand = 0, spell = -1, decrease = false } }
-        let fx1 = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }
+        let fx1 = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }
         cb_eq{ &io, &r, name = "effect damage: fire slot", got = fx1.slots[8], want = 3 }
         cb_eq{ &io, &r, name = "effect damage: weapon slot untouched", got = fx1.slots[12], want = w }
         let dfx = rules::make_damage_effects{ roll = &fx1, creator = CB_ATTACKER }
@@ -1174,33 +1174,33 @@ namespace check {
         // a die: iprp_damagecost row 7 is 1d6, rolled after the weapon dice
         cb_clear_effects{ tables, c = &a }
         cb_effect{ tables, c = &a, e = cb_damage_effect{ amount = 7, types = rules::dmg::BLASTER, hand = 1, spell = -1, decrease = false } }
-        let dx = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }
+        let dx = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }
         cb_eq{ &io, &r, name = "effect damage: 1d6 draw", got = dx.effect_plus, want = cb_expected_dice{ seed = 777, skip = 2, n = 1, sides = 6 } }
-        let dc = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = true }
+        let dc = cb_hit{ tables, atk = &a, &def, seed = 777, critical = true }
         cb_eq{ &io, &r, name = "effect damage: 2d6 over a critical", got = dc.effect_plus, want = cb_expected_dice{ seed = 777, skip = 4, n = 2, sides = 6 } }
         cb_eq{ &io, &r, name = "effect damage: critical total", got = dc.total, want = wc + dc.effect_plus }
         // spell effects of one spell for the same types: the better counts
         cb_clear_effects{ tables, c = &a }
         cb_effect{ tables, c = &a, e = cb_damage_effect{ amount = 3, types = rules::dmg::BLASTER, hand = 0, spell = 5, decrease = false } }
         cb_effect{ tables, c = &a, e = cb_damage_effect{ amount = 5, types = rules::dmg::BLASTER, hand = 0, spell = 5, decrease = false } }
-        cb_eq{ &io, &r, name = "effect damage: one spell, the better row", got = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }.effect_plus, want = 5 }
+        cb_eq{ &io, &r, name = "effect damage: one spell, the better row", got = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }.effect_plus, want = 5 }
         cb_clear_effects{ tables, c = &a }
         cb_effect{ tables, c = &a, e = cb_damage_effect{ amount = 3, types = rules::dmg::BLASTER, hand = 0, spell = 5, decrease = false } }
         cb_effect{ tables, c = &a, e = cb_damage_effect{ amount = 5, types = rules::dmg::BLASTER, hand = 0, spell = 6, decrease = false } }
-        cb_eq{ &io, &r, name = "effect damage: two spells add", got = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }.effect_plus, want = 8 }
+        cb_eq{ &io, &r, name = "effect damage: two spells add", got = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }.effect_plus, want = 8 }
         cb_clear_effects{ tables, c = &a }
         cb_effect{ tables, c = &a, e = cb_damage_effect{ amount = 3, types = rules::dmg::BLASTER, hand = 0, spell = -1, decrease = false } }
         cb_effect{ tables, c = &a, e = cb_damage_effect{ amount = 5, types = rules::dmg::BLASTER, hand = 0, spell = -1, decrease = false } }
-        cb_eq{ &io, &r, name = "effect damage: no spell, no grouping", got = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }.effect_plus, want = 8 }
+        cb_eq{ &io, &r, name = "effect damage: no spell, no grouping", got = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }.effect_plus, want = 8 }
         // decreases
         cb_clear_effects{ tables, c = &a }
         cb_effect{ tables, c = &a, e = cb_damage_effect{ amount = 2, types = rules::dmg::BLASTER, hand = 0, spell = -1, decrease = true } }
-        let dd = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }
+        let dd = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }
         cb_eq{ &io, &r, name = "effect damage: decrease", got = dd.effect_minus, want = 2 }
         cb_eq{ &io, &r, name = "effect damage: decrease total", got = dd.total, want = w - 2 }
         cb_clear_effects{ tables, c = &a }
         cb_effect{ tables, c = &a, e = cb_damage_effect{ amount = 4, types = rules::dmg::BLASTER, hand = 1, spell = -1, decrease = true } }
-        cb_eq{ &io, &r, name = "effect damage: hand decrease", got = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }.effect_minus, want = 4 }
+        cb_eq{ &io, &r, name = "effect damage: hand decrease", got = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }.effect_minus, want = 4 }
         // the caps: twelve bonuses of 5 make 36
         cb_clear_effects{ tables, c = &a }
         let mut k = 0
@@ -1208,7 +1208,7 @@ namespace check {
             cb_effect{ tables, c = &a, e = cb_damage_effect{ amount = 5, types = rules::dmg::BLASTER, hand = 0, spell = -1, decrease = false } }
             k = k + 1
         }
-        let cap = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }
+        let cap = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }
         cb_eq{ &io, &r, name = "effect damage: cap", got = cap.effect_plus, want = 36 }
         cb_eq{ &io, &r, name = "effect damage: cap total", got = cap.total, want = w + 36 }
         // a bonus versus a race
@@ -1216,9 +1216,9 @@ namespace check {
         let mut vs = cb_damage_effect{ amount = 3, types = rules::dmg::BLASTER, hand = 0, spell = -1, decrease = false }
         vs.ints[2] = rules::race::DROID
         cb_effect{ tables, c = &a, e = vs }
-        cb_eq{ &io, &r, name = "effect damage: versus droids, human target", got = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }.effect_plus, want = 0 }
-        d.race = rules::race::DROID
-        cb_eq{ &io, &r, name = "effect damage: versus droids, droid target", got = cb_hit{ tables, atk = &a, def = &d, seed = 777, critical = false }.effect_plus, want = 3 }
+        cb_eq{ &io, &r, name = "effect damage: versus droids, human target", got = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }.effect_plus, want = 0 }
+        def.race = rules::race::DROID
+        cb_eq{ &io, &r, name = "effect damage: versus droids, droid target", got = cb_hit{ tables, atk = &a, &def, seed = 777, critical = false }.effect_plus, want = 3 }
     }
 
     // ---- difficulty scaling (6.1)
@@ -1257,15 +1257,15 @@ namespace check {
         let mut a: rules::Creature
         cb_fighter{ tables, c = &a, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         cb_wield{ tables, c = &a, mask = rules::slot::RIGHT, base_item = 8 }
-        let mut d: rules::Creature
-        cb_fighter{ tables, c = &d, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
-        let plain = cb_hit{ tables = &t2, atk = &a, def = &d, seed = 321, critical = false }
+        let mut def: rules::Creature
+        cb_fighter{ tables, c = &def, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
+        let plain = cb_hit{ tables = &t2, atk = &a, &def, seed = 321, critical = false }
         cb_eq{ &io, &r, name = "difficulty: nobody is the PC", got = plain.pc_percent, want = 100 }
         let raw = cb_expected_dice{ seed = 321, skip = 0, n = 2, sides = 8 }
         cb_eq{ &io, &r, name = "difficulty: nobody is the PC, dice", got = plain.dice, want = raw }
         a.is_pc = true
         t2.settings.difficulty = 0
-        let easy = cb_hit{ tables = &t2, atk = &a, def = &d, seed = 321, critical = false }
+        let easy = cb_hit{ tables = &t2, atk = &a, &def, seed = 321, critical = false }
         cb_eq{ &io, &r, name = "difficulty: PC on easy, percent", got = easy.pc_percent, want = 50 }
         let mut p = rules::seed_rng{ seed = 321 }
         _ = rules::roll_dice{ rng = &p, count = 2, sides = 8 }
@@ -1273,14 +1273,14 @@ namespace check {
         let ve = ((dr % 50 + 50) * 16) / 100 + raw
         cb_eq{ &io, &r, name = "difficulty: PC on easy, dice", got = easy.dice, want = if ve < 16 { ve } else { 16 } }
         t2.settings.difficulty = 1
-        cb_eq{ &io, &r, name = "difficulty: PC on normal", got = cb_hit{ tables = &t2, atk = &a, def = &d, seed = 321, critical = false }.dice, want = raw }
+        cb_eq{ &io, &r, name = "difficulty: PC on normal", got = cb_hit{ tables = &t2, atk = &a, &def, seed = 321, critical = false }.dice, want = raw }
         a.is_pc = false
-        d.is_pc = true
+        def.is_pc = true
         t2.settings.difficulty = 0
-        let ne = cb_hit{ tables = &t2, atk = &a, def = &d, seed = 321, critical = false }
+        let ne = cb_hit{ tables = &t2, atk = &a, &def, seed = 321, critical = false }
         cb_eq{ &io, &r, name = "difficulty: NPC against the PC on easy", got = ne.dice, want = if raw - 8 < 1 { 1 } else { raw - 8 } }
         t2.settings.difficulty = 1
-        cb_eq{ &io, &r, name = "difficulty: NPC against the PC on normal", got = cb_hit{ tables = &t2, atk = &a, def = &d, seed = 321, critical = false }.dice, want = raw }
+        cb_eq{ &io, &r, name = "difficulty: NPC against the PC on normal", got = cb_hit{ tables = &t2, atk = &a, &def, seed = 321, critical = false }.dice, want = raw }
     }
 
     // ---- resolve_attack: the combat feats' effects, the stun, on-hit properties, coup de grace
@@ -1288,7 +1288,7 @@ namespace check {
     fn cb_resolve { tables: *rules::Tables, atk: *rules::Creature, mut def: rules::Creature, sit: *rules::AttackSituation, seed: u32, idx: i32, feat: i32 } -> rules::AttackResolution {
         let mut g = rules::seed_rng{ seed }
         let mut ev: rules::Events
-        return rules::resolve_attack{ tables, rng = &g, atk, def = &def, ev = &ev, sit, attack_index = idx, combat_feat = feat, simulate = false }
+        return rules::resolve_attack{ tables, rng = &g, atk, &def, ev = &ev, sit, attack_index = idx, combat_feat = feat, simulate = false }
     }
 
     fn cb_flag { b: bool } -> i32 {
@@ -1297,12 +1297,12 @@ namespace check {
 
     // The first effect of a kind a resolved attack makes (a blank invalid effect when none).
     fn cb_resolved_effect { tables: *rules::Tables, atk: *rules::Creature, mut def: rules::Creature, sit: *rules::AttackSituation, seed: u32, idx: i32, feat: i32, kind: i32, to_attacker: bool } -> rules::Effect {
-        let res = cb_resolve{ tables, atk, def = &def, sit, seed, idx, feat }
+        let res = cb_resolve{ tables, atk, &def, sit, seed, idx, feat }
         return cb_find_effect{ fxs = &res.effects, kind, to_attacker }
     }
 
     fn cb_resolved_count { tables: *rules::Tables, atk: *rules::Creature, mut def: rules::Creature, sit: *rules::AttackSituation, seed: u32, idx: i32, feat: i32, kind: i32, to_attacker: bool } -> i32 {
-        let res = cb_resolve{ tables, atk, def = &def, sit, seed, idx, feat }
+        let res = cb_resolve{ tables, atk, &def, sit, seed, idx, feat }
         return cb_effects_of{ fxs = &res.effects, kind, to_attacker }
     }
 
@@ -1310,9 +1310,9 @@ namespace check {
         let mut sit = rules::AttackSituation{ .. }
         sit.attacker_id = CB_ATTACKER
         // the defender cannot pass a save: -20 to all of them
-        let mut d: rules::Creature
-        cb_fighter{ tables, c = &d, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
-        cb_effect{ tables, c = &d, e = rules::fx::make_save_decrease{ amount = 20, which = rules::save::ALL, save_type = 0 } }
+        let mut def: rules::Creature
+        cb_fighter{ tables, c = &def, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
+        cb_effect{ tables, c = &def, e = rules::fx::make_save_decrease{ amount = 20, which = rules::save::ALL, save_type = 0 } }
         let mut a: rules::Creature
         cb_fighter{ tables, c = &a, class = rules::cls::SOLDIER, level = 1, strength = 16, dexterity = 10 }
         cb_wield{ tables, c = &a, mask = rules::slot::RIGHT, base_item = 8 }
@@ -1325,14 +1325,14 @@ namespace check {
         let s_miss = cb_find_seed{ d1 = 1, lo2 = 1, hi2 = 20 }
 
         // a plain hit makes no effects; a miss does no damage
-        let p0 = cb_resolve{ tables, atk = &a, def = &d, sit = &sit, seed = s_hit, idx = 0, feat = 0 }
+        let p0 = cb_resolve{ tables, atk = &a, &def, sit = &sit, seed = s_hit, idx = 0, feat = 0 }
         expect_true{ &io, &r, name = "resolve: plain hit", cond = p0.hit and p0.damage.total > 0 }
         cb_eq{ &io, &r, name = "resolve: plain hit, no effects", got = p0.effects.len, want = 0 }
-        let p1 = cb_resolve{ tables, atk = &a, def = &d, sit = &sit, seed = s_miss, idx = 0, feat = 0 }
+        let p1 = cb_resolve{ tables, atk = &a, &def, sit = &sit, seed = s_miss, idx = 0, feat = 0 }
         expect_true{ &io, &r, name = "resolve: miss", cond = not p1.hit and p1.damage.total == 0 }
 
         // Critical Strike: -5 dodge for 3 s on the attacker, then the stun after the Fortitude save
-        let cs = cb_resolve{ tables, atk = &a, def = &d, sit = &sit, seed = s_hit, idx = 0, feat = rules::feat::CRITICAL_STRIKE }
+        let cs = cb_resolve{ tables, atk = &a, &def, sit = &sit, seed = s_hit, idx = 0, feat = rules::feat::CRITICAL_STRIKE }
         let pen = cb_find_effect{ fxs = &cs.effects, kind = rules::fx::AC_DECREASE, to_attacker = true }
         cb_eq{ &io, &r, name = "Critical Strike: penalty", got = pen.ints[1], want = 5 }
         cb_eq{ &io, &r, name = "Critical Strike: penalty is dodge", got = pen.ints[0], want = 0 }
@@ -1347,10 +1347,10 @@ namespace check {
         cb_eq{ &io, &r, name = "Critical Strike: stun state", got = stun.ints[0], want = rules::fx::STATE_STUNNED }
         cb_eq{ &io, &r, name = "Critical Strike: stun lasts", got = @as(i32, stun.duration), want = 6 }
         // only the first attack of the round carries it
-        let cs1 = cb_resolve{ tables, atk = &a, def = &d, sit = &sit, seed = s_hit, idx = 1, feat = rules::feat::CRITICAL_STRIKE }
+        let cs1 = cb_resolve{ tables, atk = &a, &def, sit = &sit, seed = s_hit, idx = 1, feat = rules::feat::CRITICAL_STRIKE }
         cb_eq{ &io, &r, name = "Critical Strike: second attack has no effects", got = cs1.effects.len, want = 0 }
         // a miss still costs the attacker its guard, but there is no stun
-        let cm = cb_resolve{ tables, atk = &a, def = &d, sit = &sit, seed = s_miss, idx = 0, feat = rules::feat::CRITICAL_STRIKE }
+        let cm = cb_resolve{ tables, atk = &a, &def, sit = &sit, seed = s_miss, idx = 0, feat = rules::feat::CRITICAL_STRIKE }
         cb_eq{ &io, &r, name = "Critical Strike: miss, penalty", got = cb_effects_of{ fxs = &cm.effects, kind = rules::fx::AC_DECREASE, to_attacker = true }, want = 1 }
         expect_true{ &io, &r, name = "Critical Strike: miss, no save", cond = not cm.stun_tried }
         // a defender immune to stun
@@ -1360,16 +1360,16 @@ namespace check {
         let ci = cb_resolve{ tables, atk = &a, def = &im, sit = &sit, seed = s_hit, idx = 0, feat = rules::feat::CRITICAL_STRIKE }
         expect_true{ &io, &r, name = "Critical Strike: immune defender is not asked to save", cond = not ci.stun_tried }
         // the Flurry line costs 4, 2 and 1 and makes no stun
-        let fl = cb_resolve{ tables, atk = &a, def = &d, sit = &sit, seed = s_hit, idx = 0, feat = rules::feat::FLURRY }
+        let fl = cb_resolve{ tables, atk = &a, &def, sit = &sit, seed = s_hit, idx = 0, feat = rules::feat::FLURRY }
         cb_eq{ &io, &r, name = "Flurry: penalty", got = cb_find_effect{ fxs = &fl.effects, kind = rules::fx::AC_DECREASE, to_attacker = true }.ints[1], want = 4 }
         cb_eq{ &io, &r, name = "Flurry: no stun", got = cb_effects_of{ fxs = &fl.effects, kind = rules::fx::SETSTATE, to_attacker = false }, want = 0 }
-        cb_eq{ &io, &r, name = "Improved Flurry: penalty", got = cb_resolved_effect{ tables, atk = &a, def = &d, sit = &sit, seed = s_hit, idx = 0, feat = rules::feat::IMPROVED_FLURRY, kind = rules::fx::AC_DECREASE, to_attacker = true }.ints[1], want = 2 }
-        cb_eq{ &io, &r, name = "Master Flurry: penalty", got = cb_resolved_effect{ tables, atk = &a, def = &d, sit = &sit, seed = s_hit, idx = 0, feat = rules::feat::WHIRLWIND_ATTACK, kind = rules::fx::AC_DECREASE, to_attacker = true }.ints[1], want = 1 }
-        cb_eq{ &io, &r, name = "Power Attack: no effects", got = cb_resolve{ tables, atk = &a, def = &d, sit = &sit, seed = s_hit, idx = 0, feat = rules::feat::POWER_ATTACK }.effects.len, want = 0 }
+        cb_eq{ &io, &r, name = "Improved Flurry: penalty", got = cb_resolved_effect{ tables, atk = &a, &def, sit = &sit, seed = s_hit, idx = 0, feat = rules::feat::IMPROVED_FLURRY, kind = rules::fx::AC_DECREASE, to_attacker = true }.ints[1], want = 2 }
+        cb_eq{ &io, &r, name = "Master Flurry: penalty", got = cb_resolved_effect{ tables, atk = &a, &def, sit = &sit, seed = s_hit, idx = 0, feat = rules::feat::WHIRLWIND_ATTACK, kind = rules::fx::AC_DECREASE, to_attacker = true }.ints[1], want = 1 }
+        cb_eq{ &io, &r, name = "Power Attack: no effects", got = cb_resolve{ tables, atk = &a, &def, sit = &sit, seed = s_hit, idx = 0, feat = rules::feat::POWER_ATTACK }.effects.len, want = 0 }
 
-        cb_check_resolve_ranged{ &io, &r, tables, d = &d }
-        cb_check_resolve_onhit{ &io, &r, tables, d = &d }
-        cb_check_resolve_misc{ &io, &r, tables, d = &d }
+        cb_check_resolve_ranged{ &io, &r, tables, d = &def }
+        cb_check_resolve_onhit{ &io, &r, tables, d = &def }
+        cb_check_resolve_misc{ &io, &r, tables, d = &def }
     }
 
     fn cb_check_resolve_ranged { mut io: Io, mut r: Report, tables: *rules::Tables, d: *rules::Creature } {
@@ -1531,8 +1531,8 @@ namespace check {
         let mut a: rules::Creature
         cb_fighter{ tables, c = &a, class = rules::cls::SOLDIER, level = 1, strength = 16, dexterity = 10 }
         cb_wield{ tables, c = &a, mask = rules::slot::RIGHT, base_item = 8 }
-        let mut d: rules::Creature
-        cb_fighter{ tables, c = &d, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
+        let mut def: rules::Creature
+        cb_fighter{ tables, c = &def, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         let mut tough: rules::Creature
         cb_fighter{ tables, c = &tough, class = rules::cls::SOLDIER, level = 1, strength = 10, dexterity = 10 }
         tough.natural_ac = 30
@@ -1553,13 +1553,13 @@ namespace check {
         let mut i = 0
         while i < n {
             let seed = cb_next_seed{ master = &master }
-            let x = cb_attack{ tables, atk = &a, def = &d, sit = &sit, seed, idx = 0, feat = 0 }
+            let x = cb_attack{ tables, atk = &a, &def, sit = &sit, seed, idx = 0, feat = 0 }
             if rules::is_hit_result{ result = x.result } { hits = hits + 1 }
             if x.result == rules::outcome::CRITICAL { crits = crits + 1 }
             if x.threat { threats = threats + 1 }
             if x.natural_1 { ones = ones + 1 }
             if rules::is_hit_result{ result = cb_attack{ tables, atk = &a, def = &tough, sit = &sit, seed, idx = 0, feat = 0 }.result } { hits_tough = hits_tough + 1 }
-            if rules::is_hit_result{ result = cb_attack{ tables, atk = &a, def = &d, sit = &door, seed, idx = 0, feat = 0 }.result } { hits_door = hits_door + 1 }
+            if rules::is_hit_result{ result = cb_attack{ tables, atk = &a, &def, sit = &door, seed, idx = 0, feat = 0 }.result } { hits_door = hits_door + 1 }
             i = i + 1
         }
         io::print_fmt{ &io, text = @fmt("combat: {} fights: hits {} crits {} threats {} natural 1s {} (per 1000); defense 40: {}; door: {}\n",
@@ -1581,9 +1581,9 @@ namespace check {
         let mut sum_crit = 0
         let mut k = 0
         while k < 40000 {
-            sum = sum + rules::roll_damage{ tables, rng = &g, atk = &a2, def = &d, ev = &ev, sit = &sit, attack_index = 0, combat_feat = 0, critical = false, sneak = false, simulate = true }.total
+            sum = sum + rules::roll_damage{ tables, rng = &g, atk = &a2, &def, ev = &ev, sit = &sit, attack_index = 0, combat_feat = 0, critical = false, sneak = false, simulate = true }.total
             if k < 20000 {
-                sum_crit = sum_crit + rules::roll_damage{ tables, rng = &g, atk = &a2, def = &d, ev = &ev, sit = &sit, attack_index = 0, combat_feat = 0, critical = true, sneak = false, simulate = true }.total
+                sum_crit = sum_crit + rules::roll_damage{ tables, rng = &g, atk = &a2, &def, ev = &ev, sit = &sit, attack_index = 0, combat_feat = 0, critical = true, sneak = false, simulate = true }.total
             }
             k = k + 1
         }
@@ -1598,7 +1598,7 @@ namespace check {
         let mut su = 0
         k = 0
         while k < 20000 {
-            su = su + rules::roll_damage{ tables, rng = &g, atk = &u, def = &d, ev = &ev, sit = &sit, attack_index = 0, combat_feat = 0, critical = false, sneak = false, simulate = true }.total
+            su = su + rules::roll_damage{ tables, rng = &g, atk = &u, &def, ev = &ev, sit = &sit, attack_index = 0, combat_feat = 0, critical = false, sneak = false, simulate = true }.total
             k = k + 1
         }
         cb_between{ &io, &r, name = "stats: mean of an unarmed 1d2 x100", got = su / 200, lo = 148, hi = 152 }
@@ -1610,15 +1610,15 @@ namespace check {
         let mut se = 0
         k = 0
         while k < 20000 {
-            se = se + rules::roll_damage{ tables = &t2, rng = &g, atk = &a2, def = &d, ev = &ev, sit = &sit, attack_index = 0, combat_feat = 0, critical = false, sneak = false, simulate = true }.total
+            se = se + rules::roll_damage{ tables = &t2, rng = &g, atk = &a2, &def, ev = &ev, sit = &sit, attack_index = 0, combat_feat = 0, critical = false, sneak = false, simulate = true }.total
             k = k + 1
         }
         a2.is_pc = false
-        d.is_pc = true
+        def.is_pc = true
         let mut sn = 0
         k = 0
         while k < 20000 {
-            sn = sn + rules::roll_damage{ tables = &t2, rng = &g, atk = &a2, def = &d, ev = &ev, sit = &sit, attack_index = 0, combat_feat = 0, critical = false, sneak = false, simulate = true }.total
+            sn = sn + rules::roll_damage{ tables = &t2, rng = &g, atk = &a2, &def, ev = &ev, sit = &sit, attack_index = 0, combat_feat = 0, critical = false, sneak = false, simulate = true }.total
             k = k + 1
         }
         io::print_fmt{ &io, text = @fmt("combat: easy, PC attacking x100 {}, NPC attacking the PC x100 {}\n", se / 200, sn / 200) }
@@ -1708,11 +1708,11 @@ namespace check {
     // Every copy of every UTC in the install (modules and saved games included, like the creature
     // census) as an attacker against a medium-armour dummy and as a defender against it.
     fn cb_census { mut io: Io, mut fs: Fs, mut r: Report, mut heap: heap::Heap, tables: *rules::Tables, game: []u8 } {
-        let buf = alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &heap, count = 8 * 1024 * 1024 } iferr err{ error } {
+        let buf = alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = 8 * 1024 * 1024 } iferr err{ error } {
             fail{ &io, &r, name = "combat census: no memory for the scratch arena", detail = 0 }
             return
         }
-        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &heap, mem = buf, count = 0 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = buf, count = 0 }
         let mut scratch = arena::new{ buf }
         // the dummy: a level 5 soldier with natural armour 5, defense 15
         let mut dummy: rules::Creature

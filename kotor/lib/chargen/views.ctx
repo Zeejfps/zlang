@@ -130,7 +130,7 @@ namespace chargen {
     }
 
     fn update { st: *mut State, mut g: gui::Gui, dt: f32 } {
-        if top_screen{ st } == SCR_CLASS { animate_slots{ st, &g, p = top_panel{ st }, dt } }
+        if top_screen{ st } == SCR_CLASS { animate_slots{ st, &g, panel = top_panel{ st }, dt } }
         let mut i: usize = 0
         while i < VIEWS {
             let p = st.views.pv[i]
@@ -158,10 +158,10 @@ namespace chargen {
         if st.msg_panel != 0 { return }
         let top = top_screen{ st }
         if top == SCR_CLASS {
-            let p = top_panel{ st }
+            let panel = top_panel{ st }
             let mut i: usize = 0
             while i < SLOTS {
-                draw_preview{ st, &g, &frame, target, which = i, panel = p, tag = MODEL_TAG[i] }
+                draw_preview{ st, &g, &frame, target, which = i, panel, tag = MODEL_TAG[i] }
                 i = i + 1
             }
         } else if top == SCR_PORTRAIT {

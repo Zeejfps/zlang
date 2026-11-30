@@ -262,9 +262,9 @@ namespace rt_fx {
 
     // effect EffectRegenerate(int nAmount, float fIntervalSeconds)
     fn effect_regenerate { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::EffectRegenerate
-        let amount = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let seconds = try nwarg::float{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::EffectRegenerate
+        let amount = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let seconds = try nwarg::float{ &vm, routine, argc, i = 1 }
         try push_new{ &w, &vm, e = rules::fx::make_regenerate{ amount, seconds } }
     }
 
@@ -276,11 +276,11 @@ namespace rt_fx {
 
     // effect EffectBeam(int nBeamVisualEffect, object oEffector, int nBodyPart, int bMissEffect = FALSE)
     fn effect_beam { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::EffectBeam
-        let beam = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let effector = try nwarg::object{ &vm, routine = r, argc, i = 1 }
-        let part = try nwarg::int{ &vm, routine = r, argc, i = 2 }
-        let miss = try nwarg::int{ &vm, routine = r, argc, i = 3 }
+        let routine = nwscript::EffectBeam
+        let beam = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let effector = try nwarg::object{ &vm, routine, argc, i = 1 }
+        let part = try nwarg::int{ &vm, routine, argc, i = 2 }
+        let miss = try nwarg::int{ &vm, routine, argc, i = 3 }
         try push_new{ &w, &vm, e = rules::fx::make_beam{ beam_vfx = beam, effector, body_part = part, miss = miss != 0 } }
     }
 
@@ -288,27 +288,27 @@ namespace rt_fx {
     // string sOnExitScript = ""): the area-effect objects are not made, so the scripts' names are
     // not kept (the rules hold script handles as opaque numbers).
     fn effect_area { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::EffectAreaOfEffect
-        let id = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        _ = try nwarg::string{ &vm, routine = r, argc, i = 1 }
-        _ = try nwarg::string{ &vm, routine = r, argc, i = 2 }
-        _ = try nwarg::string{ &vm, routine = r, argc, i = 3 }
+        let routine = nwscript::EffectAreaOfEffect
+        let id = try nwarg::int{ &vm, routine, argc, i = 0 }
+        _ = try nwarg::string{ &vm, routine, argc, i = 1 }
+        _ = try nwarg::string{ &vm, routine, argc, i = 2 }
+        _ = try nwarg::string{ &vm, routine, argc, i = 3 }
         try push_new{ &w, &vm, e = rules::fx::make_area_of_effect{ vfx_persistent = id, on_enter = 0, heartbeat = 0, on_exit = 0 } }
     }
 
     // effect EffectForceJump(object oTarget, int nAdvanced = 0)
     fn effect_force_jump { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::EffectForceJump
-        let target = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let advanced = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::EffectForceJump
+        let target = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let advanced = try nwarg::int{ &vm, routine, argc, i = 1 }
         try push_new{ &w, &vm, e = rules::fx::make_force_jump{ target, advanced = advanced != 0 } }
     }
 
     // effect EffectForcePushTargeted(location lCentre, int nIgnoreTestDirectLine = 0)
     fn effect_force_push_targeted { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::EffectForcePushTargeted
-        let h = try nwarg::engine{ &vm, routine = r, argc, i = 0, kind = nwvm::EngineType::location }
-        let ignore = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::EffectForcePushTargeted
+        let h = try nwarg::engine{ &vm, routine, argc, i = 0, kind = nwvm::EngineType::location }
+        let ignore = try nwarg::int{ &vm, routine, argc, i = 1 }
         let l = values::location{ s = &w.values, handle = h }
         try push_new{ &w, &vm, e = rules::fx::make_force_push_targeted{ x = l.position.x, y = l.position.y, z = l.position.z, ignore_line_test = ignore != 0 } }
     }
@@ -316,11 +316,11 @@ namespace rt_fx {
     // effect EffectLightsaberThrow(object oTarget1, object oTarget2 = OBJECT_INVALID,
     // object oTarget3 = OBJECT_INVALID, int nAdvancedDamage = 0)
     fn effect_lightsaber_throw { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::EffectLightsaberThrow
-        let t1 = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let t2 = try nwarg::object{ &vm, routine = r, argc, i = 1 }
-        let t3 = try nwarg::object{ &vm, routine = r, argc, i = 2 }
-        let advanced = try nwarg::int{ &vm, routine = r, argc, i = 3 }
+        let routine = nwscript::EffectLightsaberThrow
+        let t1 = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let t2 = try nwarg::object{ &vm, routine, argc, i = 1 }
+        let t3 = try nwarg::object{ &vm, routine, argc, i = 2 }
+        let advanced = try nwarg::int{ &vm, routine, argc, i = 3 }
         try push_new{ &w, &vm, e = rules::fx::make_lightsaber_throw{ target1 = t1, target2 = t2, target3 = t3, advanced = advanced != 0 } }
     }
 
@@ -333,9 +333,9 @@ namespace rt_fx {
     // effect EffectLinkEffects(effect eChildEffect, effect eParentEffect): the leaves of both
     // under one new id.
     fn link_effects { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::EffectLinkEffects
-        let child = try nwarg::engine{ &vm, routine = r, argc, i = 0, kind = nwvm::EngineType::effect }
-        let parent = try nwarg::engine{ &vm, routine = r, argc, i = 1, kind = nwvm::EngineType::effect }
+        let routine = nwscript::EffectLinkEffects
+        let child = try nwarg::engine{ &vm, routine, argc, i = 0, kind = nwvm::EngineType::effect }
+        let parent = try nwarg::engine{ &vm, routine, argc, i = 1, kind = nwvm::EngineType::effect }
         let mut g = rules::fx::link_groups{
             child = values::effect{ s = &w.values, handle = child },
             parent = values::effect{ s = &w.values, handle = parent },
@@ -406,9 +406,9 @@ namespace rt_fx {
     // effect SetEffectIcon(effect eEffect, int nIcon): the same effect with an icon leaf linked
     // to it (the rules show an ICON effect's row while the effect lasts).
     fn set_effect_icon { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::SetEffectIcon
-        let h = try nwarg::engine{ &vm, routine = r, argc, i = 0, kind = nwvm::EngineType::effect }
-        let icon = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::SetEffectIcon
+        let h = try nwarg::engine{ &vm, routine, argc, i = 0, kind = nwvm::EngineType::effect }
+        let icon = try nwarg::int{ &vm, routine, argc, i = 1 }
         let g = values::effect{ s = &w.values, handle = h }
         if g.len < 1 {
             return try push_group{ &w, &vm, g }
@@ -501,9 +501,9 @@ namespace rt_fx {
     // int GetHasSpellEffect(int nSpell, object oObject = OBJECT_SELF): an effect made by the
     // spell, among the creature's.
     fn get_has_spell_effect { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetHasSpellEffect
-        let spell = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::GetHasSpellEffect
+        let spell = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let id = try nwarg::object{ &vm, routine, argc, i = 1 }
         let mut found = 0
         if spell >= 0 {
             if let f = fighter_of{ &w, id } {
@@ -538,10 +538,10 @@ namespace rt_fx {
     // int GetIsImmune(object oCreature, int nImmunityType, object oVersus = OBJECT_INVALID): an
     // immunity effect for the type (or for all), against that party.
     fn get_is_immune { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetIsImmune
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let kind = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let versus = try nwarg::object{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::GetIsImmune
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let kind = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let versus = try nwarg::object{ &vm, routine, argc, i = 2 }
         let mut immune = 0
         if let f = fighter_of{ &w, id } {
             let mut vs = rules::Versus{ .. }
@@ -554,9 +554,9 @@ namespace rt_fx {
     // int GetIsLinkImmune(object oTarget, effect eEffect): the target is immune to some leaf of
     // the effect (the gameeffects.2da rows and the immunity effects).
     fn get_is_link_immune { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetIsLinkImmune
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let h = try nwarg::engine{ &vm, routine = r, argc, i = 1, kind = nwvm::EngineType::effect }
+        let routine = nwscript::GetIsLinkImmune
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let h = try nwarg::engine{ &vm, routine, argc, i = 1, kind = nwvm::EngineType::effect }
         let g = values::effect{ s = &w.values, handle = h }
         let mut immune = 0
         if let f = fighter_of{ &w, id } {
@@ -573,9 +573,9 @@ namespace rt_fx {
     // it (they share the id) leave the creature. An effect without an id (the engine's own)
     // can't be named, so it stays.
     fn remove_effect { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::RemoveEffect
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let h = try nwarg::engine{ &vm, routine = r, argc, i = 1, kind = nwvm::EngineType::effect }
+        let routine = nwscript::RemoveEffect
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let h = try nwarg::engine{ &vm, routine, argc, i = 1, kind = nwvm::EngineType::effect }
         let g = values::effect{ s = &w.values, handle = h }
         if g.len < 1 or g.items[0].id == 0 { return }
         let o = world::object{ w = &w, id } ifnull { return }
@@ -615,11 +615,11 @@ namespace rt_fx {
 
     // void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration = 0.0)
     fn apply_effect_to_object { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ApplyEffectToObject
-        let duration_type = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let h = try nwarg::engine{ &vm, routine = r, argc, i = 1, kind = nwvm::EngineType::effect }
-        let target = try nwarg::object{ &vm, routine = r, argc, i = 2 }
-        let seconds = try nwarg::float{ &vm, routine = r, argc, i = 3 }
+        let routine = nwscript::ApplyEffectToObject
+        let duration_type = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let h = try nwarg::engine{ &vm, routine, argc, i = 1, kind = nwvm::EngineType::effect }
+        let target = try nwarg::object{ &vm, routine, argc, i = 2 }
+        let seconds = try nwarg::float{ &vm, routine, argc, i = 3 }
         let mut g = values::effect{ s = &w.values, handle = h }
         if g.len < 1 { return }
         let o = world::object{ w = &w, id = target } ifnull { return }
@@ -660,11 +660,11 @@ namespace rt_fx {
     // the effects that happen at a place (explosions, beams, area effects) are presentation or
     // area objects, neither of which is kept; nothing is applied.
     fn apply_effect_at_location { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ApplyEffectAtLocation
-        _ = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let h = try nwarg::engine{ &vm, routine = r, argc, i = 1, kind = nwvm::EngineType::effect }
-        let lh = try nwarg::engine{ &vm, routine = r, argc, i = 2, kind = nwvm::EngineType::location }
-        _ = try nwarg::float{ &vm, routine = r, argc, i = 3 }
+        let routine = nwscript::ApplyEffectAtLocation
+        _ = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let h = try nwarg::engine{ &vm, routine, argc, i = 1, kind = nwvm::EngineType::effect }
+        let lh = try nwarg::engine{ &vm, routine, argc, i = 2, kind = nwvm::EngineType::location }
+        _ = try nwarg::float{ &vm, routine, argc, i = 3 }
         // A visual effect among the leaves plays at the place (a grenade's blast, a scorch mark).
         let g = values::effect{ s = &w.values, handle = h }
         let l = values::location{ s = &w.values, handle = lh }

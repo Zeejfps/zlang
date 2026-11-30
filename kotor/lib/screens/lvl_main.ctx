@@ -84,16 +84,16 @@ namespace lvl {
     // The fixed parts of maincg in level-up mode: the title, name, class, portrait, and the
     // old/new columns the character generation hides.
     fn bind_main { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device } -> ! {
-        let p = s.main
-        try gui::set_strref{ &g, panel = p, tag = "MAIN_TITLE_LBL", strref = STR_LEVEL_UP }
-        try gui::set_text{ &g, panel = p, tag = "LBL_NAME", text = hud::name_of{ w = &w, id = s.who } }
+        let panel = s.main
+        try gui::set_strref{ &g, panel, tag = "MAIN_TITLE_LBL", strref = STR_LEVEL_UP }
+        try gui::set_text{ &g, panel, tag = "LBL_NAME", text = hud::name_of{ w = &w, id = s.who } }
         let row = rules::get_class{ tables = w.rules, row = s.class } ifnull { return }
-        try gui::set_strref{ &g, panel = p, tag = "LBL_CLASS", strref = @as(u32, row.name) }
-        items::show_portrait{ &g, &w, &dev, panel = p, tag = "PORTRAIT_LBL", who = s.who }
+        try gui::set_strref{ &g, panel, tag = "LBL_CLASS", strref = @as(u32, row.name) }
+        items::show_portrait{ &g, &w, &dev, panel, tag = "PORTRAIT_LBL", who = s.who }
         // The value labels of the character generation share the vitality and defense boxes with
         // the new-value labels here.
-        gui::set_visible{ &g, panel = p, tag = "LBL_VIT", visible = false }
-        gui::set_visible{ &g, panel = p, tag = "LBL_DEF", visible = false }
+        gui::set_visible{ &g, panel, tag = "LBL_VIT", visible = false }
+        gui::set_visible{ &g, panel, tag = "LBL_DEF", visible = false }
     }
 
     // The ability scores, level, vitality, defense and saves: the creature now, and with the level
@@ -112,23 +112,23 @@ namespace lvl {
         let mut trial = f.c
         _ = rules::apply_level_up{ tables = w.rules, c = &trial, rec = s.rec, alive = true }
         let after = numbers_of{ w = &w, c = &trial }
-        let p = s.main
-        try chargen::set_number{ &g, panel = p, tag = "LBL_LEVEL_VAL", n = after.level }
+        let panel = s.main
+        try chargen::set_number{ &g, panel, tag = "LBL_LEVEL_VAL", n = after.level }
         let mut r: usize = 0
         while r < 6 {
-            try chargen::set_number{ &g, panel = p, tag = AB_LABEL[r], n = after.abil[chargen::AB_LABEL_STAT[r]] }
+            try chargen::set_number{ &g, panel, tag = AB_LABEL[r], n = after.abil[chargen::AB_LABEL_STAT[r]] }
             r = r + 1
         }
-        try chargen::set_number{ &g, panel = p, tag = "OLD_VIT_LBL", n = before.hp }
-        try chargen::set_number{ &g, panel = p, tag = "NEW_VIT_LBL", n = after.hp }
-        try chargen::set_number{ &g, panel = p, tag = "OLD_DEF_LBL", n = before.defense }
-        try chargen::set_number{ &g, panel = p, tag = "NEW_DEF_LBL", n = after.defense }
-        try chargen::set_number{ &g, panel = p, tag = "OLD_FORT_LBL", n = before.save[0] }
-        try chargen::set_number{ &g, panel = p, tag = "NEW_FORT_LBL", n = after.save[0] }
-        try chargen::set_number{ &g, panel = p, tag = "OLD_REFL_LBL", n = before.save[1] }
-        try chargen::set_number{ &g, panel = p, tag = "NEW_REFL_LBL", n = after.save[1] }
-        try chargen::set_number{ &g, panel = p, tag = "OLD_WILL_LBL", n = before.save[2] }
-        try chargen::set_number{ &g, panel = p, tag = "NEW_WILL_LBL", n = after.save[2] }
+        try chargen::set_number{ &g, panel, tag = "OLD_VIT_LBL", n = before.hp }
+        try chargen::set_number{ &g, panel, tag = "NEW_VIT_LBL", n = after.hp }
+        try chargen::set_number{ &g, panel, tag = "OLD_DEF_LBL", n = before.defense }
+        try chargen::set_number{ &g, panel, tag = "NEW_DEF_LBL", n = after.defense }
+        try chargen::set_number{ &g, panel, tag = "OLD_FORT_LBL", n = before.save[0] }
+        try chargen::set_number{ &g, panel, tag = "NEW_FORT_LBL", n = after.save[0] }
+        try chargen::set_number{ &g, panel, tag = "OLD_REFL_LBL", n = before.save[1] }
+        try chargen::set_number{ &g, panel, tag = "NEW_REFL_LBL", n = after.save[1] }
+        try chargen::set_number{ &g, panel, tag = "OLD_WILL_LBL", n = before.save[2] }
+        try chargen::set_number{ &g, panel, tag = "NEW_WILL_LBL", n = after.save[2] }
     }
 
     // The steps list: a step is open to take when it is needed, not done, and every needed step

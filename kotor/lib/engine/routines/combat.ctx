@@ -84,9 +84,9 @@ namespace rt_combat {
     // void ActionAttack(object oAttackee, int bPassive = FALSE): the attack action is queued;
     // the rules' handler does the fighting.
     fn action_attack { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ActionAttack
-        let target = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let passive = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::ActionAttack
+        let target = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let passive = try nwarg::int{ &vm, routine, argc, i = 1 }
         if not world::is_valid{ w = &w, id = target } { return }
         let mut a = actions::make{ kind = actions::Kind::attack_object }
         a.params[0] = actions::Param::object{ id = target }
@@ -267,9 +267,9 @@ namespace rt_combat {
     // void ActionEquipMostDamagingMelee(object oVersus = OBJECT_INVALID, int bOffHand = FALSE):
     // at once; the opponent does not change the choice here.
     fn action_equip_melee { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ActionEquipMostDamagingMelee
-        _ = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let off_hand = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::ActionEquipMostDamagingMelee
+        _ = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let off_hand = try nwarg::int{ &vm, routine, argc, i = 1 }
         _ = equip_most_damaging{ &w, me = nwvm::self_object{ vm }, want = MELEE, off_hand = off_hand != 0 }
     }
 
@@ -491,10 +491,10 @@ namespace rt_combat {
     // original re-picks the point while the threat stays closer than the range; here it is one
     // walk).
     fn action_move_away_from_object { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ActionMoveAwayFromObject
-        let from = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let run = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let range = try nwarg::float{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::ActionMoveAwayFromObject
+        let from = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let run = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let range = try nwarg::float{ &vm, routine, argc, i = 2 }
         let me = nwvm::self_object{ vm }
         let t = world::object{ w = &w, id = from } ifnull { return }
         let o = world::object{ w = &w, id = me } ifnull { return }

@@ -94,24 +94,24 @@ namespace galaxy {
 
     // The selected planet's name, description and model, and Travel.
     fn show_planet { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device } -> ! {
-        let p = s.panel
-        gui::set_text{ &g, panel = p, tag = "3D_PlanetModel", text = "" } iferr {}
-        gui::set_enabled{ &g, panel = p, tag = "BTN_ACCEPT", enabled = s.selected >= 0 }
-        gui::set_text_color{ &g, panel = p, tag = "BTN_ACCEPT", color = if s.selected >= 0 { gui::color_menu{} } else { gui::color_disabled{} } }
+        let panel = s.panel
+        gui::set_text{ &g, panel, tag = "3D_PlanetModel", text = "" } iferr {}
+        gui::set_enabled{ &g, panel, tag = "BTN_ACCEPT", enabled = s.selected >= 0 }
+        gui::set_text_color{ &g, panel, tag = "BTN_ACCEPT", color = if s.selected >= 0 { gui::color_menu{} } else { gui::color_disabled{} } }
         if s.selected < 0 {
-            try gui::set_text{ &g, panel = p, tag = "LBL_PLANETNAME", text = "" }
-            return try gui::set_text{ &g, panel = p, tag = "LBL_DESC", text = "" }
+            try gui::set_text{ &g, panel, tag = "LBL_PLANETNAME", text = "" }
+            return try gui::set_text{ &g, panel, tag = "LBL_DESC", text = "" }
         }
         let row = @as(usize, s.selected)
         let name = twoda::get_int{ t = s.table, row, column = "name" } ifnull 0
         let desc = twoda::get_int{ t = s.table, row, column = "description" } ifnull 0
-        try gui::set_strref{ &g, panel = p, tag = "LBL_PLANETNAME", strref = @as(u32, name) }
+        try gui::set_strref{ &g, panel, tag = "LBL_PLANETNAME", strref = @as(u32, name) }
         if desc > 0 {
-            try gui::set_strref{ &g, panel = p, tag = "LBL_DESC", strref = @as(u32, desc) }
+            try gui::set_strref{ &g, panel, tag = "LBL_DESC", strref = @as(u32, desc) }
         } else {
-            try gui::set_text{ &g, panel = p, tag = "LBL_DESC", text = "" }
+            try gui::set_text{ &g, panel, tag = "LBL_DESC", text = "" }
         }
-        gui::set_focus{ &g, panel = p, tag = tag_of{ s = &s, row = s.selected } }
+        gui::set_focus{ &g, panel, tag = tag_of{ s = &s, row = s.selected } }
         if let v = s.view {
             let model = twoda::get_string{ t = s.table, row, column = "model" } ifnull ""
             galview::set_planet{ v, &w, &g, &dev, model = if slice::eq_bytes{ a = model, b = "****" } { "" } else { model } }

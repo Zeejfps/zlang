@@ -95,9 +95,9 @@ namespace ingame {
 
     fn play_summary_sounds { mut ui: Ingame } {
         let f = ui.summary.flags
-        if (f & SUM_SOUND_LEVEL) != 0 { gui::play_sound{ g = &ui.gui, n = 12 } }
-        if (f & SUM_SOUND_QUEST) != 0 { gui::play_sound{ g = &ui.gui, n = 13 } }
-        if (f & SUM_SOUND_DONE) != 0 { gui::play_sound{ g = &ui.gui, n = 14 } }
+        if (f & SUM_SOUND_LEVEL) != 0 { gui::play_sound{ &ui.g, n = 12 } }
+        if (f & SUM_SOUND_QUEST) != 0 { gui::play_sound{ &ui.g, n = 13 } }
+        if (f & SUM_SOUND_DONE) != 0 { gui::play_sound{ &ui.g, n = 14 } }
     }
 
     // Once a frame, after the HUD: the icons' and the portraits' sound events, then the client's delay
@@ -116,7 +116,7 @@ namespace ingame {
         }
         let news = (ui.summary.flags & (SUM_PANEL | SUM_NEWS)) != 0
         let free = not w.conversation.active and not w.conversation.hold and ui.menu == NO_MENU and not ui.hud_hidden
-            and not gui::is_modal_open{ g = &ui.gui } and not screens::is_open{ s = &ui.screens } and not partysel_panel::is_open{ s = &ui.menus.partysel }
+            and not gui::is_modal_open{ &ui.g } and not screens::is_open{ s = &ui.screens } and not partysel_panel::is_open{ s = &ui.menus.partysel }
             and w.transition == null and w.arrival == 0 and not fade_busy and not ui.wiping
         if not news or not free {
             ui.summary.delay = 0.0
@@ -162,7 +162,7 @@ namespace ingame {
     // descriptions start 150 wide and every row's widens by 20 (to 450 at most) until its text fits one line,
     // the width carrying on to the rows below. The panel fits around them and OK sits under the last.
     fn open_summary { mut ui: Ingame, mut w: world::World, mut dev: gpu::Device } {
-        let g = &ui.gui
+        let g = &ui.g
         let id = gui::open{ g, fs = &w.fs, &dev, name = "statussummary", mode = gui::Mode::dialog, modal = true } iferr err{ error } {
             world::prefix{ &w }
             io::print_fmt{ io = &w.io, text = @fmt("kotor: status summary: {}\n", error) }
@@ -265,7 +265,7 @@ namespace ingame {
                 at = at + 1
             }
         }
-        gui::set_text{ g = &ui.gui, panel, tag, text = utf8::view{ b = ui.text }.bytes } iferr {}
+        gui::set_text{ &ui.g, panel, tag, text = utf8::view{ b = ui.text }.bytes } iferr {}
     }
 
     // OK, Enter or Escape (HandleInputEvent 0x00625ac0, BTN_OK's OnButtonAccept): the click sound, the panel
@@ -274,9 +274,9 @@ namespace ingame {
         if ui.summary.panel == 0 or ev.panel != ui.summary.panel { return }
         let done = ev.kind == gui::EventKind::cancel or (ev.kind == gui::EventKind::activate and slice::eq_bytes{ a = ev.tag, b = "BTN_OK" })
         if not done { return }
-        gui::close{ g = &ui.gui, id = ui.summary.panel }
+        gui::close{ &ui.g, id = ui.summary.panel }
         ui.summary.panel = 0
-        gui::play_sound{ g = &ui.gui, n = 0 }
+        gui::play_sound{ &ui.g, n = 0 }
         if not ui.summary.was_paused { clock::set_pause{ c = &w.clock, bit = clock::PAUSE_PLAYER, on = false } }
     }
 }

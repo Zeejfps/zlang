@@ -15,7 +15,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     let mut t = Tally{ run = 0, failed = 0 }
     // What std's heap held before the checks: they must give back all they take.
     let start = heap::count_live{ mem }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let pages = mem::pages{ &mem, size = 16777216 } ifnull { return 1 }
     let mut scratch = arena::new{ buf = pages }
     check_gff_builder{ &io, &t, &scratch }
@@ -26,7 +26,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     arena::reset{ heap = &scratch }
     check_vis{ &io, &t, &scratch }
     arena::reset{ heap = &scratch }
-    check_real_tables{ &io, &fs, &t, &h, &scratch, game }
+    check_real_tables{ &io, &fs, &t, &heap, &scratch, game }
     let left = heap::count_live{ mem }.bytes -% start.bytes
     io::print_fmt{ &io, text = @fmt("fmttest: {} checks, {} failed; heap {} bytes live\n", t.run, t.failed, left) }
     io::flush{ &io }
@@ -183,8 +183,8 @@ fn check_malformed { mut io: Io, mut t: Tally, mut scratch: arena::Arena } {
 }
 
 // Values docs/formats/2da.md and resources.md give for the shipped tables.
-fn check_real_tables { mut io: Io, mut fs: Fs, mut t: Tally, mut h: heap::Heap, mut scratch: arena::Arena, game: []u8 } {
-    let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
+fn check_real_tables { mut io: Io, mut fs: Fs, mut t: Tally, mut heap: heap::Heap, mut scratch: arena::Arena, game: []u8 } {
+    let mut rm = res::open{ &fs, &heap, game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("FAIL: res::open: {}\n", error) }
         t.failed = t.failed + 1
         return

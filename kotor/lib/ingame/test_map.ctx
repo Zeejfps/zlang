@@ -50,7 +50,7 @@ namespace test_map {
                 k = k + 1
                 if m != null { io::print_fmt{ io = &w.io, text = @fmt("member at {} {} {}\n", m.position.x, m.position.y, m.position.z) } }
             }
-            let info = hud::load_map{ g = &ui.gui, &w, &dev, area = w.area }
+            let info = hud::load_map{ &ui.g, &w, &dev, area = w.area }
             if info.present {
                 let at = hud::map_point{ info, x = lo.position.x, y = lo.position.y }
                 io::print_fmt{ io = &w.io, text = @fmt("map picture {} x {}, leader at {} {} (axis {})\n", info.picture.w, info.picture.h, at.x, at.y, info.axis) }

@@ -140,8 +140,8 @@ What the quick reference leaves to the program, as the game does it.
 
 - **Code to imitate:** `lib/formats/`, `lib/res/`, `lib/mdl/`, `tools/resls/main.ctx`.
 - **Memory:** the game's general heap is std's `heap`, over the platform's allocator:
-  `let mut h = heap::new{ &mem }`, then `realloc = heap::alloc, heap = &h` wherever std takes an
-  allocator (`list::new(u32){ realloc = heap::alloc, heap = &h }`). Arenas as std has them.
+  `let mut heap = heap::new{ &mem }`, then `realloc = heap::alloc, &heap` wherever std takes an
+  allocator (`list::new(u32){ realloc = heap::alloc, &heap }`). Arenas as std has them.
 - **`math` is the game's** (`lib/base/math.ctx`: vectors, matrices, quaternions). libm and the
   float-bits fns are std's: a file that calls them has `use std::{..., math as libm}` and writes
   `libm::sqrtf`, `libm::f32_from_bits` (a `use std::math` would collide with the game's `math`).

@@ -20,8 +20,18 @@ as the write-ups gave them.
    makes callers name their value `p`. *Partly:* a place's last name puns (`&g.rng` fills `rng`,
    `w.d` fills `d`: spec §3, rule 6), which was most of it, and the error says what to write
    ("`next` has no field `movie`: write `m = &movie`", from the fields nothing supplies), and
-   `ctxc check --fix` applies it (80510973), so each fix is mechanical. A std convention (name a
-   builder `b`) shrinks the rest. *Hit by 12:* ctxc
+   `ctxc check --fix` applies it (80510973), so each fix is mechanical. A scan of the `field = x`
+   items left (about 68,000) split them: about 25% are utility fns' slot names,
+   about 50% role names, written out by design (`id = who`, `got = ...`, `src`/`dst`), and about
+   25% one type with two names in one package (`panel = p`, `heap = h`). The quick reference's
+   convention, one name per type in a package, and KOTOR's renames (a panel is `panel`, a routine
+   `routine`, `Ingame`'s Gui `g`, rulescheck's defender `def`, the tools' heap `heap`) cut that
+   last part. Left: the role names, which `--fix` writes; renames that wait for the
+   `ui-transition` branch to merge, since it changes the same files: `ui = &gui` in ui/tests
+   (about 2,400), ctxc's `t = ty`, `e = x` and `d = decl` (about 840), and render_vk's `vk`/`vkc
+   = g` and `d = dev` (about 500); and in the engine `heap = h`, `m = manager` and `p = pos`.
+   KOTOR's tools that hold an arena named `heap` beside the heap keep `heap = &h` (two
+   allocators). *Hit by 12:* ctxc
    (about 30, and
    `mutex::lock{ &shared.lock }`), engine (about 40), data (about 40), dialog (about 36), gui
    (about 25), hud (about 40), chargen (4), minigames (about 46), rules (about 40), screens (about

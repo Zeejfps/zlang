@@ -42,12 +42,12 @@ namespace rt_mod {
     // (gameloop.md 5.1, 5.3), and the movies queued to play during the load. An empty module
     // name asks for nothing.
     fn start_new_module { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::StartNewModule
-        let name = try nwarg::string{ &vm, routine = r, argc, i = 0 }
-        let waypoint = try nwarg::string{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::StartNewModule
+        let name = try nwarg::string{ &vm, routine, argc, i = 0 }
+        let waypoint = try nwarg::string{ &vm, routine, argc, i = 1 }
         let mut k: usize = 0
         while k < 6 {
-            let movie = try nwarg::string{ &vm, routine = r, argc, i = 2 + k }
+            let movie = try nwarg::string{ &vm, routine, argc, i = 2 + k }
             if name.len > 0 and movie.len > 0 and not (w.transition != null and film_posted{ w = &w, name = movie }) {
                 outbox::post{ out = &w.out, note = outbox::Note::movie{ name = resref::truncate{ name = movie } } }
             }
@@ -84,20 +84,20 @@ namespace rt_mod {
     // void SetReturnStrref(int bShow, int srStringRef = 0, int srReturnQueryStrRef = 0): the
     // "return to the ship" prompt of a module's exit; nothing shows it yet.
     fn set_return_strref { mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::SetReturnStrref
-        _ = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        _ = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        _ = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::SetReturnStrref
+        _ = try nwarg::int{ &vm, routine, argc, i = 0 }
+        _ = try nwarg::int{ &vm, routine, argc, i = 1 }
+        _ = try nwarg::int{ &vm, routine, argc, i = 2 }
     }
 
     // The quests are the world's journal (engine/journal.ctx); rt_misc::set_quest_state moves one on and pays the step's XP.
 
     // void AddJournalQuestEntry(string szPlotID, int nState, int bAllowOverrideHigher = FALSE)
     fn add_journal_quest_entry { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::AddJournalQuestEntry
-        let plot = try nwarg::string{ &vm, routine = r, argc, i = 0 }
-        let state = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let allow_lower = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::AddJournalQuestEntry
+        let plot = try nwarg::string{ &vm, routine, argc, i = 0 }
+        let state = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let allow_lower = try nwarg::int{ &vm, routine, argc, i = 2 }
         let changed = rt_misc::set_quest_state{ &w, tag = plot, state, allow_lower = allow_lower != 0, xp_icon = false }
         if w.log.scripts {
             world::prefix{ &w }
@@ -130,11 +130,11 @@ namespace rt_mod {
 
     // void AurPostString(string sString, int nX, int nY, float fLife): debug text on the screen.
     fn aur_post_string { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::AurPostString
-        let s = try nwarg::string{ &vm, routine = r, argc, i = 0 }
-        let x = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let y = try nwarg::int{ &vm, routine = r, argc, i = 2 }
-        let life = try nwarg::float{ &vm, routine = r, argc, i = 3 }
+        let routine = nwscript::AurPostString
+        let s = try nwarg::string{ &vm, routine, argc, i = 0 }
+        let x = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let y = try nwarg::int{ &vm, routine, argc, i = 2 }
+        let life = try nwarg::float{ &vm, routine, argc, i = 3 }
         let text = outbox::keep_text{ out = &w.out, s }
         outbox::post{ out = &w.out, note = outbox::Note::post_string{ text, x, y, life } }
     }
@@ -144,10 +144,10 @@ namespace rt_mod {
     // slots; when it closes the exit script runs with no caller (scripts::run, self OBJECT_INVALID),
     // and rt_party::bring_member / dismiss_member apply the choice.
     fn show_party_selection_gui { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ShowPartySelectionGUI
-        let exit = try nwarg::string{ &vm, routine = r, argc, i = 0 }
-        let force1 = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let force2 = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::ShowPartySelectionGUI
+        let exit = try nwarg::string{ &vm, routine, argc, i = 0 }
+        let force1 = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let force2 = try nwarg::int{ &vm, routine, argc, i = 2 }
         outbox::post{ out = &w.out, note = outbox::Note::party_selection{ exit_script = resref::truncate{ name = exit }, force1, force2 } }
     }
 }

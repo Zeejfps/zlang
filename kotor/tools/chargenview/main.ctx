@@ -67,8 +67,8 @@ fn run {
     let mut rm = try res::open{ &fs, heap = &h, game = opts.game }
     defer res::close{ &fs, &rm }
     let mut models = mdl_cache::new{ rm, keep = &heap }
-    let appearance_2da = try load_table{ &fs, &h, rm, name = "appearance" }
-    let heads_2da = try load_table{ &fs, &h, rm, name = "heads" }
+    let appearance_2da = try load_table{ &fs, heap = &h, rm, name = "appearance" }
+    let heads_2da = try load_table{ &fs, heap = &h, rm, name = "heads" }
 
     try sdl::init{ &sdl, flags = sdl::INIT_VIDEO | sdl::INIT_EVENTS }
     defer sdl::quit{ &sdl }
@@ -133,9 +133,9 @@ fn shoot {
     try save_crop{ &io, &fs, &dev, &heap, dir = opts.out, name, width = opts.size.width, height = opts.size.height }
 }
 
-fn load_table { mut fs: Fs, mut h: heap::Heap, rm: res::Manager, name: []u8 } -> !twoda::Table {
-    let bytes = try res::load{ &fs, rm, name, kind = restype::Type::twoda, realloc = heap::alloc, heap = &h } ifnull { return no_table }
-    return twoda::parse{ data = bytes, realloc = heap::alloc, heap = &h }
+fn load_table { mut fs: Fs, mut heap: heap::Heap, rm: res::Manager, name: []u8 } -> !twoda::Table {
+    let bytes = try res::load{ &fs, rm, name, kind = restype::Type::twoda, realloc = heap::alloc, &heap } ifnull { return no_table }
+    return twoda::parse{ data = bytes, realloc = heap::alloc, &heap }
 }
 
 // KIND_APPEARANCE[_hHEAD][_tDEGREES].png

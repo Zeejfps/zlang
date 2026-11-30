@@ -141,17 +141,17 @@ namespace rt_party {
 
     // int AddAvailableNPCByObject(int nNPC, object oCreature)
     fn add_available_by_object { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::AddAvailableNPCByObject
-        let n = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::AddAvailableNPCByObject
+        let n = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let id = try nwarg::object{ &vm, routine, argc, i = 1 }
         try nwvm::push_int{ &vm, v = flag{ b = make_available_from{ &w, n, id } } }
     }
 
     // int AddAvailableNPCByTemplate(int nNPC, string sTemplate): the UTC has to exist.
     fn add_available_by_template { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::AddAvailableNPCByTemplate
-        let n = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let template = try nwarg::string{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::AddAvailableNPCByTemplate
+        let n = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let template = try nwarg::string{ &vm, routine, argc, i = 1 }
         let mut ok = false
         if party::valid_slot{ n } and template.len > 0 and not w.party.available[@as(usize, n)] {
             let found = world::read_gff{ &w, name = template, kind = restype::Type::utc } iferr { null }
@@ -315,9 +315,9 @@ namespace rt_party {
     // void SetAvailableNPCId(int nNPC, object oidNPC): links a creature that already exists (one
     // of the module's) to an available slot.
     fn set_available_npc_id { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::SetAvailableNPCId
-        let n = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::SetAvailableNPCId
+        let n = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let id = try nwarg::object{ &vm, routine, argc, i = 1 }
         if not party::valid_slot{ n } or not w.party.available[@as(usize, n)] { return }
         let o = world::object{ w = &w, id } ifnull { return }
         if obj::creature{ o } == null { return }
@@ -390,9 +390,9 @@ namespace rt_party {
 
     // object SpawnAvailableNPC(int nNPC, location lPosition)
     fn spawn_available_npc { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::SpawnAvailableNPC
-        let n = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let h = try nwarg::engine{ &vm, routine = r, argc, i = 1, kind = nwvm::EngineType::location }
+        let routine = nwscript::SpawnAvailableNPC
+        let n = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let h = try nwarg::engine{ &vm, routine, argc, i = 1, kind = nwvm::EngineType::location }
         let l = values::location{ s = &w.values, handle = h }
         try nwvm::push_object{ &vm, id = spawn_available{ &w, n, l } }
     }
@@ -441,9 +441,9 @@ namespace rt_party {
 
     // int AddPartyMember(int nNPC, object oCreature)
     fn add_party_member { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::AddPartyMember
-        let n = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::AddPartyMember
+        let n = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let id = try nwarg::object{ &vm, routine, argc, i = 1 }
         try nwvm::push_int{ &vm, v = flag{ b = join_party{ &w, n, id } } }
     }
 

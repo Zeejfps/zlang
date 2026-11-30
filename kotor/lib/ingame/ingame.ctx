@@ -1,7 +1,7 @@
 // The in-game interface (docs/design/hud.md): one Gui for everything that draws over a running
 // module. It owns the HUD, the menu bar and the menu panels; the game loop gives it events and
 // the world each frame and asks it to draw. Other systems that put panels on the screen
-// (dialogue) use `ui.gui` and its stack.
+// (dialogue) use `ui.g` and its stack.
 //
 //   let ui = try ingame::make{ &w, &dev, mixer, scratch, width, height }       // after the module is entered
 //   ingame::begin_frame{ ui }                                                  // top of the frame
@@ -16,7 +16,7 @@ namespace ingame {
     struct Ingame {
         heap: *mut heap::Heap,
         cache: *mut material::Cache,        // the GUI's textures: panels, portraits, icons
-        gui: gui::Gui,                      // shared with whoever else shows panels in game
+        g: gui::Gui,                        // shared with whoever else shows panels in game
         hud: hud::Hud,
         selfs: selfslots::State = selfslots::State{ .. }, // the HUD's four self action slots
         text: utf8::Builder(heap::Heap),    // scratch for formatted text
@@ -99,7 +99,7 @@ namespace ingame {
         h.floating.enabled = saved.floating_numbers
         w.tut.on = saved.tutorial_popups
         let ui = Ingame{
-            heap = w.heap, cache, gui = g, hud = h,
+            heap = w.heap, cache, g, hud = h,
             text = utf8::Builder(heap::Heap){ bytes = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap } },
             width, height, gui_scale, menus = Menus{ .. },
             mouse_look = saved.mouse_look, mouse_sens = saved.mouse_sensitivity, reverse_buttons = saved.reverse_buttons, reverse_minigame_y = saved.reverse_minigame_y,
@@ -116,7 +116,7 @@ namespace ingame {
         options_panel::set_config{ s = &p.menus.options, path = settings }
         // The option screens' state exists from the start, so the engine can tell it what the display offers.
         try options_panel::make_front{ s = &p.menus.options, &w }
-        hud::set_tooltips{ h = &p.hud, g = &p.gui, &w, text = &p.text }
+        hud::set_tooltips{ h = &p.hud, &p.g, &w, text = &p.text }
         return p
     }
 
@@ -133,7 +133,7 @@ namespace ingame {
 
     // Closes every panel and frees the interface (a module change makes a new one).
     fn free { mut ui: Ingame, mut dev: gpu::Device } {
-        gui::free{ g = &ui.gui }
+        gui::free{ &ui.g }
         screens::free{ s = &ui.screens, heap = ui.heap }
         list::free{ list = &ui.text.bytes }
         material::free_cache{ cache = ui.cache, &dev }
@@ -156,29 +156,29 @@ namespace ingame {
         if width < 320 or height < 240 { return }
         ui.width = width
         ui.height = height
-        gui::set_screen{ g = &ui.gui, fs = &w.fs, &dev, width, height, scale = ui.gui_scale }
+        gui::set_screen{ &ui.g, fs = &w.fs, &dev, width, height, scale = ui.gui_scale }
         let was_hidden = ui.hud_hidden
-        hud::close{ h = &ui.hud, g = &ui.gui, &dev }
-        let h = hud::open{ g = &ui.gui, &w, &dev } iferr err{ error } {
+        hud::close{ h = &ui.hud, &ui.g, &dev }
+        let h = hud::open{ &ui.g, &w, &dev } iferr err{ error } {
             io::print_fmt{ io = &w.io, text = @fmt("kotor: HUD: {}\n", error) }
             return
         }
         ui.hud = h
         ui.selfs = selfslots::State{ .. }
-        hud::set_tooltips{ h = &ui.hud, g = &ui.gui, &w, text = &ui.text }
+        hud::set_tooltips{ h = &ui.hud, &ui.g, &w, text = &ui.text }
         set_hud_hidden{ &ui, hidden = was_hidden }
     }
 
     // Hides or shows the HUD (a conversation covers the screen with its own panels).
     fn set_hud_hidden { mut ui: Ingame, hidden: bool } {
         ui.hud_hidden = hidden
-        hud::set_hidden{ h = &ui.hud, g = &ui.gui, hidden }
+        hud::set_hidden{ h = &ui.hud, &ui.g, hidden }
     }
 
     // Whether the world should not be picked or clicked: a menu or modal panel is up, or the HUD
     // is hidden.
     fn is_blocked { mut ui: Ingame } -> bool {
-        return ui.menu != NO_MENU or ui.hud_hidden or gui::is_modal_open{ g = &ui.gui } or screens::is_open{ s = &ui.screens }
+        return ui.menu != NO_MENU or ui.hud_hidden or gui::is_modal_open{ &ui.g } or screens::is_open{ s = &ui.screens }
     }
 
     // Whether the UI is in the middle of something (--speed lets an idle UI skip ticks, not this one).
@@ -259,7 +259,7 @@ namespace ingame {
         // (a full-screen panel) would otherwise take every key.
         if ev is key{ down, repeat, keycode } {
             // The key remapping screen waits for a key: it takes the next one, whatever it is bound to.
-            if down and options_panel::capture_key{ s = &ui.menus.options, g = &ui.gui, keycode } { return true }
+            if down and options_panel::capture_key{ s = &ui.menus.options, &ui.g, keycode } { return true }
             let km = ui.keys
             if frontend::key_is{ km, slot = frontend::ACT_ALT_LEFT, keycode } or frontend::key_is{ km, slot = frontend::ACT_ALT_RIGHT, keycode } {
                 ui.shift_held = down
@@ -267,7 +267,7 @@ namespace ingame {
             }
             if frontend::key_is{ km, slot = frontend::ACT_LOOK_LEFT, keycode } or frontend::key_is{ km, slot = frontend::ACT_LOOK_RIGHT, keycode } { ui.ctrl_held = down }
             // ToolTips (T, action 225): while it is held the tooltip delay is 0 (SetTooltipKeyHeld 0x005f4be0).
-            if frontend::key_is{ km, slot = frontend::ACT_TOOLTIPS, keycode } { gui::set_tooltip_key{ g = &ui.gui, held = down } }
+            if frontend::key_is{ km, slot = frontend::ACT_TOOLTIPS, keycode } { gui::set_tooltip_key{ &ui.g, held = down } }
             if down and not repeat {
                 if handle_key{ &ui, &w, &dev, keycode } { return true }
             }
@@ -276,14 +276,14 @@ namespace ingame {
             resize{ &ui, &w, &dev, width, height }
             return false
         }
-        if gui::handle_event{ g = &ui.gui, ev, scale_x, scale_y } { return true }
+        if gui::handle_event{ &ui.g, ev, scale_x, scale_y } { return true }
         if is_blocked{ &ui } { return false }
         // Past the GUI: the pointer on the world's objects.
         if ev is mouse_button{ down, button, x, y } {
             if button != sdl::BUTTON_LEFT or ui.looking { return false }
-            let ux = gui::to_ui{ v = x, s = scale_x, scale = ui.gui.scale }
-            let uy = gui::to_ui{ v = y, s = scale_y, scale = ui.gui.scale }
-            return hud::world_click{ h = &ui.hud, g = &ui.gui, &w, x = ux, y = uy, down }
+            let ux = gui::to_ui{ v = x, s = scale_x, scale = ui.g.scale }
+            let uy = gui::to_ui{ v = y, s = scale_y, scale = ui.g.scale }
+            return hud::world_click{ h = &ui.hud, &ui.g, &w, x = ux, y = uy, down }
         }
         return false
     }
@@ -304,7 +304,7 @@ namespace ingame {
         if frontend::key_is{ km, slot = frontend::ACT_FREELOOK, keycode } {
             if ui.freelook {
                 ui.freelook = false
-            } else if not ui.hud_hidden and ui.menu == NO_MENU and not gui::is_modal_open{ g = &ui.gui } and not clock_paused_by_player{ w = &w } {
+            } else if not ui.hud_hidden and ui.menu == NO_MENU and not gui::is_modal_open{ &ui.g } and not clock_paused_by_player{ w = &w } {
                 let lead = world::object{ w = &w, id = party::leader{ w = &w } }
                 if lead != null and lead.actions.len == 0 { ui.freelook = true }
             }
@@ -318,7 +318,7 @@ namespace ingame {
             if only_ends or menu_key >= 0 or is_escape or is_pause_key {
                 ui.freelook = false
                 set_hud_hidden{ &ui, hidden = w.conversation.active }
-                if is_tab { gui::play_sound{ g = &ui.gui, n = 6 } }
+                if is_tab { gui::play_sound{ &ui.g, n = 6 } }
                 if only_ends { return true }
             }
         }
@@ -331,14 +331,14 @@ namespace ingame {
                 return true
             }
             let lead = party::leader{ w = &w }
-            if lead != obj::INVALID and hud::is_down{ w = &w, id = lead } and not ui.hud_hidden and not gui::is_modal_open{ g = &ui.gui } {
+            if lead != obj::INVALID and hud::is_down{ w = &w, id = lead } and not ui.hud_hidden and not gui::is_modal_open{ &ui.g } {
                 if is_escape and not msgbox::is_open{ b = ui.notice_box } {
-                    ui.notice_box = msgbox::show_strref{ g = &ui.gui, &w, &dev, strref = 42628, cancel = false, what = 0, item = 0 }
+                    ui.notice_box = msgbox::show_strref{ &ui.g, &w, &dev, strref = 42628, cancel = false, what = 0, item = 0 }
                 }
                 return true
             }
         }
-        if ui.hud_hidden or gui::is_modal_open{ g = &ui.gui } { return false }
+        if ui.hud_hidden or gui::is_modal_open{ &ui.g } { return false }
         if is_escape {
             // A panel in a sub-mode (the equipment's slot selection) takes Escape as its Cancel.
             if ui.menu != NO_MENU and panel_escape{ &ui, &w, &dev } { return true }
@@ -362,7 +362,7 @@ namespace ingame {
             if cycle_leader{ &w } {
                 if ui.menu != NO_MENU { fill_panel{ &ui, &w, &dev, n = ui.menu, panel = ui.menu_panel } }
             }
-            gui::play_sound{ g = &ui.gui, n = 6 }
+            gui::play_sound{ &ui.g, n = 6 }
             return true
         }
         if ui.menu != NO_MENU {
@@ -390,10 +390,10 @@ namespace ingame {
             // The target block's three slots (keymap.2da: TargetLeft/Middle/RightAct).
             let k = @as(usize, target_slot)
             if ui.shift_held {
-                hud::cycle_slot{ h = &ui.hud, g = &ui.gui, &w, &dev, k, forward = true }
+                hud::cycle_slot{ h = &ui.hud, &ui.g, &w, &dev, k, forward = true }
                 return true
             }
-            return hud::use_slot{ h = &ui.hud, g = &ui.gui, &w, k }
+            return hud::use_slot{ h = &ui.hud, &ui.g, &w, k }
         }
         let self_slot = if frontend::key_is{ km, slot = frontend::ACT_SELF_POWER, keycode } { 0 }
             else if frontend::key_is{ km, slot = frontend::ACT_SELF_MEDICAL, keycode } { 1 }
@@ -403,9 +403,9 @@ namespace ingame {
             // The four self slots: 4 friendly powers, 5 medical items, 6 other items, 7 mines.
             let k = @as(usize, self_slot)
             if ui.shift_held {
-                selfslots::cycle{ s = &ui.selfs, g = &ui.gui, &w, &dev, panel = ui.hud.panel, k, forward = true }
+                selfslots::cycle{ s = &ui.selfs, &ui.g, &w, &dev, panel = ui.hud.panel, k, forward = true }
             } else {
-                selfslots::use_slot{ s = &ui.selfs, g = &ui.gui, &w, panel = ui.hud.panel, k, alternate = false }
+                selfslots::use_slot{ s = &ui.selfs, &ui.g, &w, panel = ui.hud.panel, k, alternate = false }
             }
             return true
         }
@@ -413,7 +413,7 @@ namespace ingame {
             // Pausing offers the pause's tutorial, which takes the place of GUI sound 6 (HandleInputAction 0xe0).
             let pausing = not clock_paused_by_player{ w = &w }
             set_player_pause{ &ui, &w, &dev, on = pausing }
-            if not pausing or not world::offer_plain_tutorial{ &w, id = world::TUT_PAUSE } { gui::play_sound{ g = &ui.gui, n = 6 } }
+            if not pausing or not world::offer_plain_tutorial{ &w, id = world::TUT_PAUSE } { gui::play_sound{ &ui.g, n = 6 } }
             return true
         }
         if frontend::key_is{ km, slot = frontend::ACT_PARTY_ACTIVE, keycode } {
@@ -448,7 +448,7 @@ namespace ingame {
     // (SetMode 0x006c24a0 picks 37889 on, 37890 for stealth, 37891 off, 37892 off ending stealth).
     fn ask_solo { mut ui: Ingame, mut w: world::World, mut dev: gpu::Device, for_stealth: bool } {
         if w.party.count < 2 or w.conversation.active or hud::is_down{ w = &w, id = party::leader{ w = &w } } or msgbox::is_open{ b = ui.solo_box } {
-            gui::play_sound{ g = &ui.gui, n = 2 }
+            gui::play_sound{ &ui.g, n = 2 }
             return
         }
         if not clock_paused_by_player{ w = &w } {
@@ -458,7 +458,7 @@ namespace ingame {
         let mut strref: u32 = if w.party.solo { 37891 } else { 37889 }
         if for_stealth { strref = 37890 }
         else if w.party.solo and stealth::is_on{ w = &w, id = party::leader{ w = &w } } { strref = 37892 }
-        ui.solo_box = msgbox::show_strref{ g = &ui.gui, &w, &dev, strref, cancel = true, what = if for_stealth { SOLO_FOR_STEALTH } else { 0 }, item = 0 }
+        ui.solo_box = msgbox::show_strref{ &ui.g, &w, &dev, strref, cancel = true, what = if for_stealth { SOLO_FOR_STEALTH } else { 0 }, item = 0 }
     }
 
     // The box's answer: OK flips solo mode (off takes the party out of stealth) and, asked for stealth,
@@ -477,7 +477,7 @@ namespace ingame {
 
     // The box goes, and the game runs on again if it paused it.
     fn close_solo { mut ui: Ingame, mut w: world::World, mut dev: gpu::Device } {
-        msgbox::close{ g = &ui.gui, b = &ui.solo_box }
+        msgbox::close{ &ui.g, b = &ui.solo_box }
         ui.solo_box = msgbox::Box{ .. }
         if ui.solo_pause { set_player_pause{ &ui, &w, &dev, on = false } }
         ui.solo_pause = false
@@ -485,7 +485,7 @@ namespace ingame {
 
     // The start of a frame: what the panels said last frame has been seen by now.
     fn begin_frame { mut ui: Ingame } {
-        gui::clear_events{ g = &ui.gui }
+        gui::clear_events{ &ui.g }
     }
 
     // Text the game wants shown (docs/design/engine.md, the outbox): feedback goes to the log and
@@ -511,7 +511,7 @@ namespace ingame {
                 if said.len > 0 { hud::log_add{ log = &w.messages, text = said, kind } }
             }
             floating_text{ object, kind, amount } => {
-                hud::add_float{ h = &ui.hud, g = &ui.gui, &w, object, kind, amount }
+                hud::add_float{ h = &ui.hud, &ui.g, &w, object, kind, amount }
             }
             else => {}
         }
@@ -534,10 +534,10 @@ namespace ingame {
     fn camera_input { mut ui: Ingame } -> CameraInput {
         let held = ui.ctrl_held or ui.right_held
         // Free look hides the HUD itself, so that does not count as the interface being in the way.
-        let usable = not (ui.menu != NO_MENU or gui::is_modal_open{ g = &ui.gui } or screens::is_open{ s = &ui.screens } or (ui.hud_hidden and not ui.freelook))
+        let usable = not (ui.menu != NO_MENU or gui::is_modal_open{ &ui.g } or screens::is_open{ s = &ui.screens } or (ui.hud_hidden and not ui.freelook))
         let looking = usable and (ui.freelook or (if ui.mouse_look { not held } else { held }))
         ui.looking = looking
-        gui::set_cursor_visible{ g = &ui.gui, visible = not looking }
+        gui::set_cursor_visible{ &ui.g, visible = not looking }
         let counts = ui.look_x
         let counts_y = ui.look_y
         ui.look_x = 0
@@ -554,8 +554,8 @@ namespace ingame {
         let mut edge: f32 = 0.0
         if usable and not looking {
             let margin: i32 = if ui.width / 1000 > 2 { ui.width / 1000 } else { 2 }
-            if ui.gui.mouse_x <= margin { edge = 1.0 }
-            else if ui.gui.mouse_x >= ui.width - margin { edge = -1.0 }
+            if ui.g.mouse_x <= margin { edge = 1.0 }
+            else if ui.g.mouse_x >= ui.width - margin { edge = -1.0 }
         }
         return CameraInput{ yaw_degrees = yaw, pitch_degrees = pitch, edge, looking, freelook = ui.freelook and usable, look_input = input }
     }
@@ -602,28 +602,28 @@ namespace ingame {
     // The player's pause (Space, the HUD's toggle): the clock stops and a banner says so.
     fn set_player_pause { mut ui: Ingame, mut w: world::World, mut dev: gpu::Device, on: bool } {
         clock::set_pause{ c = &w.clock, bit = clock::PAUSE_PLAYER, on }
-        gui::set_checked{ g = &ui.gui, panel = ui.hud.panel, tag = "TB_PAUSE", on }
+        gui::set_checked{ &ui.g, panel = ui.hud.panel, tag = "TB_PAUSE", on }
         if on and ui.pause_panel == 0 and ui.menu == NO_MENU {
-            let p = gui::open{ g = &ui.gui, fs = &w.fs, &dev, name = "pause", mode = gui::Mode::placed, modal = false } iferr { 0 }
-            ui.pause_panel = p
-            let pp = gui::find_panel{ g = &ui.gui, id = p } ifnull { return }
-            pp.x = (ui.gui.ui_w - pp.w) / 2
-            pp.y = ui.gui.ui_h / 6
-            gui::place{ g = &ui.gui, p = pp }
-            set_banner_reason{ &ui, &w, p, reason = ui.pause_reason }
+            let panel = gui::open{ &ui.g, fs = &w.fs, &dev, name = "pause", mode = gui::Mode::placed, modal = false } iferr { 0 }
+            ui.pause_panel = panel
+            let pp = gui::find_panel{ &ui.g, id = panel } ifnull { return }
+            pp.x = (ui.g.ui_w - pp.w) / 2
+            pp.y = ui.g.ui_h / 6
+            gui::place{ &ui.g, p = pp }
+            set_banner_reason{ &ui, &w, panel, reason = ui.pause_reason }
             ui.pause_reason = REASON_PAUSED
         } else if not on and ui.pause_panel != 0 {
-            gui::close{ g = &ui.gui, id = ui.pause_panel }
+            gui::close{ &ui.g, id = ui.pause_panel }
             ui.pause_panel = 0
         }
         if not on { ui.auto_paused = false }
     }
 
     // The banner's text (CSWGuiPause::SetReason 0x006c00c0).
-    fn set_banner_reason { mut ui: Ingame, mut w: world::World, p: u32, reason: u32 } {
-        let pp = gui::find_panel{ g = &ui.gui, id = p } ifnull { return }
+    fn set_banner_reason { mut ui: Ingame, mut w: world::World, panel: u32, reason: u32 } {
+        let pp = gui::find_panel{ &ui.g, id = panel } ifnull { return }
         if reason == REASON_PAUSED {
-            gui::set_strref{ g = &ui.gui, panel = p, tag = "LBL_PAUSEREASON", strref = reason } iferr {}
+            gui::set_strref{ &ui.g, panel, tag = "LBL_PAUSEREASON", strref = reason } iferr {}
         } else {
             // An automatic pause says why, and its text carries the instruction itself, so the panel's own
             // "press the pause button" line goes and the box grows to hold the text (CSWGuiPause::SetReason);
@@ -641,11 +641,11 @@ namespace ingame {
                     at = at + 1
                 }
             }
-            gui::set_text{ g = &ui.gui, panel = p, tag = "LBL_PAUSEREASON", text = utf8::view{ b = ui.text }.bytes } iferr {}
-            gui::set_visible{ g = &ui.gui, panel = p, tag = "LBL_PRESS", visible = false }
-            let reason_label = gui::find_control{ g = &ui.gui, panel = p, tag = "LBL_PAUSEREASON" }
+            gui::set_text{ &ui.g, panel, tag = "LBL_PAUSEREASON", text = utf8::view{ b = ui.text }.bytes } iferr {}
+            gui::set_visible{ &ui.g, panel, tag = "LBL_PRESS", visible = false }
+            let reason_label = gui::find_control{ &ui.g, panel, tag = "LBL_PAUSEREASON" }
             if reason_label != null { reason_label.h = 80 }
-            let button = gui::find_control{ g = &ui.gui, panel = p, tag = "BTN_UNPAUSE" }
+            let button = gui::find_control{ &ui.g, panel, tag = "BTN_UNPAUSE" }
             if button != null { button.h = 86 }
             pp.h = 90
         }
@@ -728,7 +728,7 @@ namespace ingame {
     // One frame after the world's: the GUI's clocks, the HUD from the world, then what the panels
     // said.
     fn update { mut ui: Ingame, mut w: world::World, mut dev: gpu::Device, sc: scene::Scene, camera: cam::Camera, dt: f32 } {
-        gui::update{ g = &ui.gui, dt }
+        gui::update{ &ui.g, dt }
         bot::step{ b = &ui.bot, &w }
         hud::log_tick{ log = &w.messages, dt }
         if let st = options_panel::settings{ s = &ui.menus.options } {
@@ -774,7 +774,7 @@ namespace ingame {
         // "Action added to queue." and the game stays paused (SetPauseState(1, 10) from 0x00689610 / 0x0068ad60).
         if ui.hud.queued_banner or ui.selfs.queued {
             if ui.auto_paused and ui.pause_panel != 0 {
-                set_banner_reason{ &ui, &w, p = ui.pause_panel, reason = REASON_QUEUED }
+                set_banner_reason{ &ui, &w, panel = ui.pause_panel, reason = REASON_QUEUED }
                 if w.log.objects {
                     world::prefix{ &w }
                     io::print_fmt{ io = &w.io, text = @fmt("pause banner: {}\n", REASON_QUEUED) }
@@ -786,14 +786,14 @@ namespace ingame {
         ui.hud.auto_paused = ui.auto_paused
         // The self slots' refusal borrows the combat message bar's label.
         ui.hud.label_lent = ui.selfs.message > 0.0
-        hud::update{ h = &ui.hud, g = &ui.gui, &w, &dev, text = &ui.text, camera, aspect, blocked = is_blocked{ &ui }, dt }
+        hud::update{ h = &ui.hud, &ui.g, &w, &dev, text = &ui.text, camera, aspect, blocked = is_blocked{ &ui }, dt }
         // The auto-target's picks that turn the camera (an enemy coming into sight, a pick in combat mode) go the way Q and E do.
         if ui.hud.swing_to != obj::INVALID {
             ui.turn_to = ui.hud.swing_to
             ui.hud.swing_to = obj::INVALID
         }
-        selfslots::update{ s = &ui.selfs, g = &ui.gui, &w, &dev, panel = ui.hud.panel, dt }
-        let events = gui::take_events{ g = &ui.gui }
+        selfslots::update{ s = &ui.selfs, &ui.g, &w, &dev, panel = ui.hud.panel, dt }
+        let events = gui::take_events{ &ui.g }
         let mut i: usize = 0
         while i < events.len {
             let ev = events[i]
@@ -802,7 +802,7 @@ namespace ingame {
             answer_solo{ &ui, &w, &dev, ev }
             summary_event{ &ui, &w, ev }
             if msgbox::answer{ b = ui.notice_box, ev } != msgbox::Answer::none {
-                msgbox::close{ g = &ui.gui, b = &ui.notice_box }
+                msgbox::close{ &ui.g, b = &ui.notice_box }
                 ui.notice_box = msgbox::Box{ .. }
             }
             if ev.panel == ui.hud.panel { hud_event{ &ui, &w, &dev, ev } }
@@ -813,7 +813,7 @@ namespace ingame {
         update_summary{ &ui, &w, &dev, fade_busy = ui.fade_busy, frame_dt = ui.frame_dt, dt }
         // The pause banner follows the clock (a script or the toggle can change it).
         if ui.pause_panel != 0 and not clock_paused_by_player{ w = &w } {
-            gui::close{ g = &ui.gui, id = ui.pause_panel }
+            gui::close{ &ui.g, id = ui.pause_panel }
             ui.pause_panel = 0
         }
         // A menu: its events (the list was taken above; the bar and panel ids tell which are its).
@@ -826,23 +826,23 @@ namespace ingame {
         // The store, loot, level-up, workbench and galaxy map panels (lib/screens): one asked for
         // by a script closes the menu first.
         if screens::is_waiting{ s = &ui.screens } and ui.menu != NO_MENU { close_menu{ &ui, &w } }
-        screens::update{ s = &ui.screens, g = &ui.gui, &w, &dev, events, dt }
+        screens::update{ s = &ui.screens, &ui.g, &w, &dev, events, dt }
         // A tutorial offered this frame opens its box (MainLoop, after the input).
         update_tutorial{ &ui, &w, &dev }
         // Every panel has seen its events: an arrow a cell list took goes on to the focused control now,
         // so the description scrolls in the frame the new cell shows.
-        gui::pass_keys{ g = &ui.gui }
+        gui::pass_keys{ &ui.g }
         // The sheet's 3D character goes with the sheet (closing a menu has no device to give it back with).
         if ui.menu != MENU_CHARACTER { character_panel::drop_view{ s = &ui.menus.character, &dev } }
         // The party selection screen (a script's ShowPartySelectionGUI), once the conversation that asked is over.
-        if ui.psel_wait and not w.conversation.active and not gui::is_modal_open{ g = &ui.gui } {
+        if ui.psel_wait and not w.conversation.active and not gui::is_modal_open{ &ui.g } {
             ui.psel_wait = false
             if ui.menu != NO_MENU { close_menu{ &ui, &w } }
-            partysel_panel::open_modal{ s = &ui.menus.partysel, g = &ui.gui, &w, &dev, force1 = ui.psel_force1, force2 = ui.psel_force2, from_script = true, exit_script = ui.psel_exit } iferr err{ error } {
+            partysel_panel::open_modal{ s = &ui.menus.partysel, &ui.g, &w, &dev, force1 = ui.psel_force1, force2 = ui.psel_force2, from_script = true, exit_script = ui.psel_exit } iferr err{ error } {
                 io::print_fmt{ io = &w.io, text = @fmt("kotor: party selection: {}\n", error) }
             }
         }
-        partysel_panel::update{ s = &ui.menus.partysel, g = &ui.gui, &w, &dev, dt }
+        partysel_panel::update{ s = &ui.menus.partysel, &ui.g, &w, &dev, dt }
         // The party selection screen stops the world while it is up, even when a script opened it with
         // no menu behind it (the bot walked 20,000 frames under it).
         let selecting = partysel_panel::is_open{ s = &ui.menus.partysel }
@@ -857,7 +857,7 @@ namespace ingame {
         // world behind it).
         if ui.bot.party and partysel_panel::is_open{ s = &ui.menus.partysel } {
             ui.bot.party_wait = ui.bot.party_wait + 1
-            if ui.bot.party_wait % 20 == 0 { partysel_panel::auto_accept{ s = &ui.menus.partysel, g = &ui.gui, &w, &dev } }
+            if ui.bot.party_wait % 20 == 0 { partysel_panel::auto_accept{ s = &ui.menus.partysel, &ui.g, &w, &dev } }
         } else {
             ui.bot.party_wait = 0
         }
@@ -881,9 +881,9 @@ namespace ingame {
     // What the HUD's own controls ask for: a menu, the pause toggle, a party portrait, the target
     // block's slots.
     fn hud_event { mut ui: Ingame, mut w: world::World, mut dev: gpu::Device, ev: gui::Event } {
-        if selfslots::event{ s = &ui.selfs, g = &ui.gui, &w, &dev, panel = ui.hud.panel, ev, alternate = ui.hud.alternate } { return }
-        if hud::block_event{ h = &ui.hud, g = &ui.gui, &w, &dev, ev } { return }
-        if hud::combat_event{ h = &ui.hud, g = &ui.gui, &w, ev } { return }
+        if selfslots::event{ s = &ui.selfs, &ui.g, &w, &dev, panel = ui.hud.panel, ev, alternate = ui.hud.alternate } { return }
+        if hud::block_event{ h = &ui.hud, &ui.g, &w, &dev, ev } { return }
+        if hud::combat_event{ h = &ui.hud, &ui.g, &w, ev } { return }
         if ev.kind == gui::EventKind::activate {
             let n = menu_of_tag{ tag = ev.tag }
             if n >= 0 {
@@ -913,26 +913,26 @@ namespace ingame {
 
     // Adds the interface to the frame: the HUD's own render targets, then the panels.
     fn draw { mut ui: Ingame, mut w: world::World, mut dev: gpu::Device, mut frame: render::Frame } {
-        if ui.menu == NO_MENU and not ui.hud_hidden { hud::draw{ h = &ui.hud, g = &ui.gui, &w, &dev, &frame, log = &w.messages } }
+        if ui.menu == NO_MENU and not ui.hud_hidden { hud::draw{ h = &ui.hud, &ui.g, &w, &dev, &frame, log = &w.messages } }
         // A menu that draws into a render target before the panels (the map's picture with its arrows).
-        if ui.menu == MENU_MAP { map_panel::draw{ s = &ui.menus.map, g = &ui.gui, &w, &dev, &frame, panel = ui.menu_panel } }
-        gui::draw_backdrop_pass{ g = &ui.gui, &frame }
-        screens::draw_views{ s = &ui.screens, g = &ui.gui, &frame, target = gpu::screen_size{ dev } }
+        if ui.menu == MENU_MAP { map_panel::draw{ s = &ui.menus.map, &ui.g, &w, &dev, &frame, panel = ui.menu_panel } }
+        gui::draw_backdrop_pass{ &ui.g, &frame }
+        screens::draw_views{ s = &ui.screens, &ui.g, &frame, target = gpu::screen_size{ dev } }
         // The sheet's 3D character stands where LBL_3DCHAR is in the file: the controls after it
         // (the alignment bar, the level-up buttons) go over it. Not under a modal panel (the AI
         // style panel), which would come before the held-back controls.
         if ui.menu == MENU_CHARACTER {
-            let shown = not gui::is_modal_open{ g = &ui.gui } and character_panel::has_view{ s = &ui.menus.character }
-            gui::set_overlay_after{ g = &ui.gui, panel = ui.menu_panel, tag = if shown { "LBL_3DCHAR" } else { "" } }
+            let shown = not gui::is_modal_open{ &ui.g } and character_panel::has_view{ s = &ui.menus.character }
+            gui::set_overlay_after{ &ui.g, panel = ui.menu_panel, tag = if shown { "LBL_3DCHAR" } else { "" } }
             if shown {
-                gui::draw_panels_under_views{ g = &ui.gui, &frame }
-                character_panel::draw_view{ s = &ui.menus.character, g = &ui.gui, &frame, target = gpu::screen_size{ dev }, panel = ui.menu_panel }
-                gui::draw_overlay{ g = &ui.gui, &frame }
-                screens::draw_over{ s = &ui.screens, g = &ui.gui, &frame, target = gpu::screen_size{ dev } }
+                gui::draw_panels_under_views{ &ui.g, &frame }
+                character_panel::draw_view{ s = &ui.menus.character, &ui.g, &frame, target = gpu::screen_size{ dev }, panel = ui.menu_panel }
+                gui::draw_overlay{ &ui.g, &frame }
+                screens::draw_over{ s = &ui.screens, &ui.g, &frame, target = gpu::screen_size{ dev } }
                 return
             }
         }
-        gui::draw_panels{ g = &ui.gui, &frame }
-        screens::draw_over{ s = &ui.screens, g = &ui.gui, &frame, target = gpu::screen_size{ dev } }
+        gui::draw_panels{ &ui.g, &frame }
+        screens::draw_over{ s = &ui.screens, &ui.g, &frame, target = gpu::screen_size{ dev } }
     }
 }

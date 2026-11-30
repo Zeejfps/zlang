@@ -20,9 +20,9 @@ fn check { mut io: Io, mut r: Report, what: []u8, got: i32, want: i32 } {
     }
 }
 
-fn table { mut fs: Fs, h: *mut heap::Heap, rm: res::Manager, name: []u8 } -> !twoda::Table {
-    let bytes = try res::load{ &fs, rm, name, kind = restype::Type::twoda, realloc = heap::alloc, heap = h } ifnull { return verify_failed{ bad = 1 } }
-    return try twoda::parse{ data = bytes, realloc = heap::alloc, heap = &h.* }
+fn table { mut fs: Fs, heap: *mut heap::Heap, rm: res::Manager, name: []u8 } -> !twoda::Table {
+    let bytes = try res::load{ &fs, rm, name, kind = restype::Type::twoda, realloc = heap::alloc, heap } ifnull { return verify_failed{ bad = 1 } }
+    return try twoda::parse{ data = bytes, realloc = heap::alloc, heap = &heap.* }
 }
 
 fn num { t: twoda::Table, row: usize, col: []u8 } -> i32 {
@@ -45,26 +45,26 @@ fn buy_cost { score: i32 } -> i32 {
     return total
 }
 
-fn verify_player { mut io: Io, mut fs: Fs, h: *mut heap::Heap, rm: res::Manager, path: []u8, quick: bool } -> !i32 {
+fn verify_player { mut io: Io, mut fs: Fs, heap: *mut heap::Heap, rm: res::Manager, path: []u8, quick: bool } -> !i32 {
     io::print_fmt{ &io, text = @fmt("verify {}\n", path) }
-    let bytes = try fs::read_all(heap::Heap){ fs = &fs, heap = h, realloc = heap::alloc, path }
-    let doc = try gff::parse{ data = bytes, realloc = heap::alloc, heap = &h.* }
+    let bytes = try fs::read_all(heap::Heap){ fs = &fs, heap, realloc = heap::alloc, path }
+    let doc = try gff::parse{ data = bytes, realloc = heap::alloc, heap = &heap.* }
     let mut tables: rules::Tables
-    try rules::load_tables{ &fs, rm, heap = &h.*, out = &tables }
+    try rules::load_tables{ &fs, rm, heap = &heap.*, out = &tables }
     let mut c: rules::Creature
     rules::read_creature{ tables = &tables, doc = &doc, s = gff::ROOT, out = &c }
     let mut r = Report{ ok = 0, bad = 0 }
 
     let class = c.classes[0].class
     let cx = @as(usize, class)
-    let classes = try table{ &fs, h, rm, name = "classes" }
-    let skills = try table{ &fs, h, rm, name = "skills" }
-    let feats = try table{ &fs, h, rm, name = "feat" }
-    let featgain = try table{ &fs, h, rm, name = "featgain" }
-    let acbonus = try table{ &fs, h, rm, name = "acbonus" }
-    let portraits = try table{ &fs, h, rm, name = "portraits" }
-    let atk = try table{ &fs, h, rm, name = twoda::get_string{ t = classes, row = cx, column = "attackbonustable" } ifnull "" }
-    let saves = try table{ &fs, h, rm, name = twoda::get_string{ t = classes, row = cx, column = "savingthrowtable" } ifnull "" }
+    let classes = try table{ &fs, heap, rm, name = "classes" }
+    let skills = try table{ &fs, heap, rm, name = "skills" }
+    let feats = try table{ &fs, heap, rm, name = "feat" }
+    let featgain = try table{ &fs, heap, rm, name = "featgain" }
+    let acbonus = try table{ &fs, heap, rm, name = "acbonus" }
+    let portraits = try table{ &fs, heap, rm, name = "portraits" }
+    let atk = try table{ &fs, heap, rm, name = twoda::get_string{ t = classes, row = cx, column = "attackbonustable" } ifnull "" }
+    let saves = try table{ &fs, heap, rm, name = twoda::get_string{ t = classes, row = cx, column = "savingthrowtable" } ifnull "" }
     let skill_code = twoda::get_string{ t = classes, row = cx, column = "skillstable" } ifnull ""
     let feat_code = twoda::get_string{ t = classes, row = cx, column = "featstable" } ifnull ""
     let gain_code = twoda::get_string{ t = classes, row = cx, column = "featgain" } ifnull ""

@@ -77,8 +77,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     let scratch_mem = mem::pages{ &mem, size = 1073741824 } ifnull { return out_of_memory{ &io } }
     let mut keep = arena::new{ buf = keep_mem }
     let mut scratch = arena::new{ buf = scratch_mem }
-    let mut h = heap::new{ &mem }
-    let ok = run{ &io, &fs, &h, &keep, &scratch, opts } iferr err{ error } {
+    let mut heap = heap::new{ &mem }
+    let ok = run{ &io, &fs, &heap, &keep, &scratch, opts } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("mdlcheck: {}\n", error) }
         io::flush{ &io }
         return 1
@@ -92,7 +92,7 @@ fn out_of_memory { mut io: Io } -> i32 {
     return 1
 }
 
-fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut keep: Heap, mut scratch: Heap, opts: Options } -> !bool {
+fn run { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut keep: Heap, mut scratch: Heap, opts: Options } -> !bool {
     let mut st = State{
         r = Report{
             failures = map::new([]u8, Class, Heap){ realloc = arena::alloc, heap = &keep, hash = map::hash_bytes, eq = slice::eq_bytes },
@@ -113,7 +113,7 @@ fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut keep: Heap, mut scratch:
     if opts.extract.len > 0 {
         try run_extract{ &io, &fs, &keep, &scratch, opts, &st }
     } else {
-        try run_install{ &io, &fs, &h, &keep, &scratch, opts, &st }
+        try run_install{ &io, &fs, &heap, &keep, &scratch, opts, &st }
     }
 
     check_links{ r = &st.r, summaries = list::items{ list = st.summaries }, referenced = list::items{ list = st.referenced } }
@@ -136,22 +136,22 @@ fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut keep: Heap, mut scratch:
         let summary = if opts.extract.len > 0 {
             try walkcheck::run_extract{ &io, &fs, heap = &scratch, dir = opts.extract }
         } else {
-            try check_walkmeshes{ &io, &fs, &h, &scratch, game = opts.game }
+            try check_walkmeshes{ &io, &fs, &heap, &scratch, game = opts.game }
         }
         walk_ok = summary.surprises == 0
     }
     return st.all_parsed and walk_ok
 }
 
-fn check_walkmeshes { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut scratch: Heap, game: []u8 } -> !walkcheck::Summary {
-    let mut rm = try res::open{ &fs, heap = &h, game }
+fn check_walkmeshes { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut scratch: Heap, game: []u8 } -> !walkcheck::Summary {
+    let mut rm = try res::open{ &fs, &heap, game }
     defer res::close{ &fs, &rm }
     return try walkcheck::run_install{ &io, &fs, heap = &scratch, rm }
 }
 
 // Every model the engine's search finds, with the MDX it finds for it.
-fn run_install { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut keep: Heap, mut scratch: Heap, opts: Options, mut st: State } -> ! {
-    let mut rm = try res::open{ &fs, heap = &h, game = opts.game }
+fn run_install { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut keep: Heap, mut scratch: Heap, opts: Options, mut st: State } -> ! {
+    let mut rm = try res::open{ &fs, &heap, game = opts.game }
     defer res::close{ &fs, &rm }
     let found = try res::list_type{ rm, kind = restype::Type::mdl, realloc = arena::alloc, heap = &keep }
     let mut i: usize = 0

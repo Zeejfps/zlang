@@ -53,8 +53,8 @@ namespace test_traps {
             io::print_fmt{ io = &w.io, text = @fmt("ui obj {}: behind the camera\n", id) }
             return
         }
-        let wx = @as(i32, (b.x0 + b.x1) / 2.0 * ui.gui.scale)
-        let wy = @as(i32, (b.y0 + b.y1) / 2.0 * ui.gui.scale)
+        let wx = @as(i32, (b.x0 + b.x1) / 2.0 * ui.g.scale)
+        let wy = @as(i32, (b.y0 + b.y1) / 2.0 * ui.g.scale)
         io::print_fmt{ io = &w.io, text = @fmt("ui obj {} ({}) at {} {}\n", id, o.tag, wx, wy) }
         ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_motion{ x = wx, y = wy, dx = 0, dy = 0, buttons = 0 } }
         if click {

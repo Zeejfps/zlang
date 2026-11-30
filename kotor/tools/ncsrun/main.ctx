@@ -308,8 +308,8 @@ fn from_game {
     mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut vm: nwvm::Vm, mut work: arena::Arena,
     mut keep: arena::Arena, mut report: Report, mut stub: nwstub::Stub, opts: Options,
 } -> i32 {
-    let mut h = heap::new{ &mem }
-    let mut rm = res::open{ &fs, heap = &h, game = opts.game } iferr err{ error } {
+    let mut heap = heap::new{ &mem }
+    let mut rm = res::open{ &fs, &heap, game = opts.game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("ncsrun: can't open the game at {}: {}\n", opts.game, error) }
         return 1
     }
@@ -318,7 +318,7 @@ fn from_game {
 
     // The global search's scripts, then each module's: modules/ holds <m>.rim and <m>_s.rim, or
     // <m>.mod.
-    from_search{ &io, &fs, &sdl, &vm, &work, &report, &seen, &h, rm, &stub, opts, module = false } iferr { return out_of_memory{ &io } }
+    from_search{ &io, &fs, &sdl, &vm, &work, &report, &seen, &heap, rm, &stub, opts, module = false } iferr { return out_of_memory{ &io } }
     let names = fs::list{ &fs, heap = &keep, realloc = arena::alloc, path = rm.dirs.modules } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("ncsrun: {}: {}\n", rm.dirs.modules, error) }
         return 1
@@ -336,7 +336,7 @@ fn from_game {
             io::print_fmt{ &io, text = @fmt("ncsrun: can't mount module {}: {}\n", module, error) }
             continue
         }
-        from_search{ &io, &fs, &sdl, &vm, &work, &report, &seen, &h, rm, &stub, opts, module = true } iferr { return out_of_memory{ &io } }
+        from_search{ &io, &fs, &sdl, &vm, &work, &report, &seen, &heap, rm, &stub, opts, module = true } iferr { return out_of_memory{ &io } }
     }
     res::unmount_module{ &fs, &rm }
     return 0
@@ -363,11 +363,11 @@ fn ascii_eq { a: []u8, b: []u8 } -> bool {
 // The scripts the search finds now: with `module`, only those in the module's own archives.
 fn from_search {
     mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut vm: nwvm::Vm, mut work: arena::Arena, mut report: Report,
-    mut seen: map::Map(u64, u8, arena::Arena), mut h: heap::Heap, rm: res::Manager, mut stub: nwstub::Stub,
+    mut seen: map::Map(u64, u8, arena::Arena), mut heap: heap::Heap, rm: res::Manager, mut stub: nwstub::Stub,
     opts: Options, module: bool,
 } -> ! {
-    let found = try res::list_type{ rm, kind = restype::Type::ncs, realloc = heap::alloc, heap = &h }
-    defer _ = alloc::resize(res::Found, heap::Heap){ realloc = heap::alloc, heap = &h, mem = found, count = 0 }
+    let found = try res::list_type{ rm, kind = restype::Type::ncs, realloc = heap::alloc, &heap }
+    defer _ = alloc::resize(res::Found, heap::Heap){ realloc = heap::alloc, &heap, mem = found, count = 0 }
     let mut i: usize = 0
     while i < found.len {
         let f = found[i]

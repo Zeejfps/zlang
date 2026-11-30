@@ -375,9 +375,9 @@ namespace rt_talent {
     // spell is known (or carried by an item) and payable, a feat is had, a skill has ranks or may
     // be used untrained; not by a dying creature.
     fn get_creature_has_talent { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetCreatureHasTalent
-        let h = try nwarg::engine{ &vm, routine = r, argc, i = 0, kind = nwvm::EngineType::talent }
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::GetCreatureHasTalent
+        let h = try nwarg::engine{ &vm, routine, argc, i = 0, kind = nwvm::EngineType::talent }
+        let id = try nwarg::object{ &vm, routine, argc, i = 1 }
         let t = values::talent{ s = &w.values, handle = h }
         let has = has_talent{ &w, id, t }
         if w.log.routines {
@@ -523,9 +523,9 @@ namespace rt_talent {
 
     // void ActionUseFeat(int nFeat, object oTarget)
     fn action_use_feat { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ActionUseFeat
-        let feat = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let target = try nwarg::object{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::ActionUseFeat
+        let feat = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let target = try nwarg::object{ &vm, routine, argc, i = 1 }
         let mut t = values::Talent{ .. }
         t.kind = nwconst::TALENT_TYPE_FEAT
         t.id = feat

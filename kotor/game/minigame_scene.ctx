@@ -491,13 +491,13 @@ namespace mg_game {
         mix::set_group_paused{ m = mixer, group = mix::Group::music, paused = on }
         if stage.relative_mouse { sdl::set_relative_mouse{ &sdl, on = not on } iferr {} }
         if on and stage.pause_panel == 0 {
-            let p = gui::open{ &g, fs = &w.fs, &dev, name = "pause", mode = gui::Mode::placed, modal = false } iferr { 0 }
-            stage.pause_panel = p
-            let pp = gui::find_panel{ &g, id = p } ifnull { return }
+            let panel = gui::open{ &g, fs = &w.fs, &dev, name = "pause", mode = gui::Mode::placed, modal = false } iferr { 0 }
+            stage.pause_panel = panel
+            let pp = gui::find_panel{ &g, id = panel } ifnull { return }
             pp.x = (g.ui_w - pp.w) / 2
             pp.y = g.ui_h / 6
             gui::place{ &g, p = pp }
-            gui::set_strref{ &g, panel = p, tag = "LBL_PAUSEREASON", strref = ingame::REASON_PAUSED } iferr {}
+            gui::set_strref{ &g, panel, tag = "LBL_PAUSEREASON", strref = ingame::REASON_PAUSED } iferr {}
         } else if not on and stage.pause_panel != 0 {
             gui::close{ &g, id = stage.pause_panel }
             stage.pause_panel = 0

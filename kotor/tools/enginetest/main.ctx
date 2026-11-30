@@ -31,17 +31,17 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         }
         i = i + 1
     }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let module_pages = mem::pages{ &mem, size = 268435456 } ifnull { return 1 }
     let scratch_pages = mem::pages{ &mem, size = 134217728 } ifnull { return 1 }
     let mut module_arena = arena::new{ buf = module_pages }
     let mut scratch = arena::new{ buf = scratch_pages }
-    let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
+    let mut rm = res::open{ &fs, &heap, game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("enginetest: no game data at {}: {}\n", game, error) }
         io::flush{ &io }
         return 1
     }
-    run{ &io, &fs, &h, &rm, &module_arena, &scratch, module, game, frames, dt, log, report, seed, replies } iferr err{ error } {
+    run{ &io, &fs, &heap, &rm, &module_arena, &scratch, module, game, frames, dt, log, report, seed, replies } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("enginetest: failed: {}\n", error) }
         io::flush{ &io }
         return 1
@@ -51,16 +51,16 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
 }
 
 fn run {
-    mut io: Io, mut fs: Fs, mut h: heap::Heap, mut rm: res::Manager, mut module_arena: arena::Arena,
+    mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut rm: res::Manager, mut module_arena: arena::Arena,
     mut scratch: arena::Arena, module: []u8, game: []u8, frames: u64, dt: f32, log: []u8, report: bool, seed: u32,
     replies: []u8,
 } -> ! {
-    let w = try world::make{ fs, io, heap = &h, rm = &rm, module_arena = &module_arena, scratch = &scratch, seed, saves = "kotor/out/saves-test" }
-    try walkmap::load_materials{ m = &w.walk, heap = &h, table = w.tables.surfacemat }
+    let w = try world::make{ fs, io, &heap, rm = &rm, module_arena = &module_arena, scratch = &scratch, seed, saves = "kotor/out/saves-test" }
+    try walkmap::load_materials{ m = &w.walk, &heap, table = w.tables.surfacemat }
     elog::enable{ l = &w.log, list = log }
-    let tlk_path = try path::join(heap::Heap){ realloc = heap::alloc, heap = &h, dir = game, name = "dialog.tlk" }
-    w.tlk = tlk::load(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = tlk_path } iferr null
-    let mut vm = try nwvm::new(heap::Heap){ realloc = heap::alloc, heap = &h, limits = nwvm::LIMITS }
+    let tlk_path = try path::join(heap::Heap){ realloc = heap::alloc, &heap, dir = game, name = "dialog.tlk" }
+    w.tlk = tlk::load(heap::Heap){ &fs, realloc = heap::alloc, &heap, path = tlk_path } iferr null
+    let mut vm = try nwvm::new(heap::Heap){ realloc = heap::alloc, &heap, limits = nwvm::LIMITS }
     try modload::enter{ w, name = module }
     arena::reset{ heap = &scratch }
     let mut frame: u64 = 0

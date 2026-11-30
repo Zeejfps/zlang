@@ -223,9 +223,9 @@ namespace rt_crea {
 
     // int GetAbilityScore(object oCreature, int nAbilityType): 0 STR .. 5 CHA, with the effects.
     fn get_ability_score { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetAbilityScore
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let kind = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::GetAbilityScore
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let kind = try nwarg::int{ &vm, routine, argc, i = 1 }
         let c = creature_of{ w = &w, id } ifnull {
             return try nwvm::push_int{ &vm, v = 0 }
         }
@@ -240,9 +240,9 @@ namespace rt_crea {
 
     // int GetAbilityModifier(int nAbility, object oCreature = OBJECT_SELF)
     fn get_ability_modifier { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetAbilityModifier
-        let kind = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::GetAbilityModifier
+        let kind = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let id = try nwarg::object{ &vm, routine, argc, i = 1 }
         let c = creature_of{ w = &w, id } ifnull {
             return try nwvm::push_int{ &vm, v = 0 }
         }
@@ -336,12 +336,12 @@ namespace rt_crea {
     //     object oSaveVersus = OBJECT_SELF): a passed reflex save halves the damage, an immune
     // target takes none (KOTOR has no evasion feat).
     fn get_reflex_adjusted_damage { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetReflexAdjustedDamage
-        let damage = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 1 }
-        let dc = try nwarg::int{ &vm, routine = r, argc, i = 2 }
-        let save_type = try nwarg::int{ &vm, routine = r, argc, i = 3 }
-        let versus = try nwarg::object{ &vm, routine = r, argc, i = 4 }
+        let routine = nwscript::GetReflexAdjustedDamage
+        let damage = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let id = try nwarg::object{ &vm, routine, argc, i = 1 }
+        let dc = try nwarg::int{ &vm, routine, argc, i = 2 }
+        let save_type = try nwarg::int{ &vm, routine, argc, i = 3 }
+        let versus = try nwarg::object{ &vm, routine, argc, i = 4 }
         let result = roll_save{ &w, id, which = rules::save::REFLEX, dc, save_type, versus, me = nwvm::self_object{ vm } }
         try nwvm::push_int{ &vm, v = if result == 1 { damage / 2 } else if result == 2 { 0 } else { damage } }
     }
@@ -369,9 +369,9 @@ namespace rt_crea {
     // int ResistForce(object oSource, object oTarget): TRUE when the target's Force resistance or a
     // spell immunity turned the caster's power (the script's current spell) away (rules.md 3.6).
     fn resist_force { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ResistForce
-        let source = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let target = try nwarg::object{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::ResistForce
+        let source = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let target = try nwarg::object{ &vm, routine, argc, i = 1 }
         let tf = fighter_of{ w = &w, id = target } ifnull {
             return try nwvm::push_int{ &vm, v = 0 }
         }
@@ -432,10 +432,10 @@ namespace rt_crea {
     // void SetIsDestroyable(int bDestroyable, int bRaiseable = TRUE, int bSelectableWhenDead = FALSE):
     // about OBJECT_SELF; recorded for the death handling (HOOK(rules)).
     fn set_is_destroyable { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::SetIsDestroyable
-        let destroyable = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let raiseable = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let selectable = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::SetIsDestroyable
+        let destroyable = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let raiseable = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let selectable = try nwarg::int{ &vm, routine, argc, i = 2 }
         let c = creature_of{ w = &w, id = nwvm::self_object{ vm } } ifnull { return }
         c.destroyable = destroyable != 0
         c.raiseable = raiseable != 0
@@ -484,9 +484,9 @@ namespace rt_crea {
 
     // void ChangeToStandardFaction(object oCreatureToChange, int nStandardFaction)
     fn change_to_standard_faction { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ChangeToStandardFaction
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let faction = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::ChangeToStandardFaction
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let faction = try nwarg::int{ &vm, routine, argc, i = 1 }
         let o = world::object{ w = &w, id } ifnull { return }
         if obj::creature{ o } == null or faction < 0 or faction >= @as(i32, STANDARD_FACTIONS) { return }
         o.faction = @as(u32, faction)
@@ -494,9 +494,9 @@ namespace rt_crea {
 
     // int GetFactionEqual(object oFirstObject, object oSecondObject = OBJECT_SELF)
     fn get_faction_equal { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetFactionEqual
-        let a = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let b = try nwarg::object{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::GetFactionEqual
+        let a = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let b = try nwarg::object{ &vm, routine, argc, i = 1 }
         let oa = world::object{ w = &w, id = a } ifnull {
             return try nwvm::push_int{ &vm, v = 0 }
         }
@@ -530,9 +530,9 @@ namespace rt_crea {
     // are no personal standings here, so it is the faction row, as GetIsEnemy reads it), -1 when
     // either is not there.
     fn get_faction_average_reputation { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetFactionAverageReputation
-        let source = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let target = try nwarg::object{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::GetFactionAverageReputation
+        let source = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let target = try nwarg::object{ &vm, routine, argc, i = 1 }
         let os = world::object{ w = &w, id = source } ifnull {
             return try nwvm::push_int{ &vm, v = -1 }
         }
@@ -559,9 +559,9 @@ namespace rt_crea {
     // of level 0 from GetClassByPosition and GetLevelByClass until it has a level. Nothing happens for
     // an unknown class, a class it has, or a third slot (LevelUp's limit, rules.md).
     fn add_multi_class { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::AddMultiClass
-        let class = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::AddMultiClass
+        let class = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let id = try nwarg::object{ &vm, routine, argc, i = 1 }
         let c = creature_of{ w = &w, id } ifnull { return }
         let f = c.fighter ifnull { return }
         if rules::get_class{ tables = w.rules, row = class } == null { return }
@@ -578,9 +578,9 @@ namespace rt_crea {
     // normalhead). The row is kept on the creature (head); scene/visual.ctx builds a head from the
     // appearance only so far and should prefer a head of 0 or more.
     fn duplicate_head_appearance { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::DuplicateHeadAppearance
-        let change = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let match_with = try nwarg::object{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::DuplicateHeadAppearance
+        let change = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let match_with = try nwarg::object{ &vm, routine, argc, i = 1 }
         let a = creature_of{ w = &w, id = change } ifnull { return }
         let b = creature_of{ w = &w, id = match_with } ifnull { return }
         a.head = if b.head >= 0 { b.head }
@@ -593,10 +593,10 @@ namespace rt_crea {
     // creature (up to four patterns; one already there takes the new number). Nothing says what
     // was heard yet, so it only records.
     fn set_listen_pattern { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::SetListenPattern
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let pattern = try nwarg::string{ &vm, routine = r, argc, i = 1 }
-        let number = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::SetListenPattern
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let pattern = try nwarg::string{ &vm, routine, argc, i = 1 }
+        let number = try nwarg::int{ &vm, routine, argc, i = 2 }
         let c = creature_of{ w = &w, id } ifnull { return }
         let n = if pattern.len < 32 { pattern.len } else { 32 }
         let mut slot: usize = @as(usize, c.listen_count)
@@ -645,10 +645,10 @@ namespace rt_crea {
     // void AdjustAlignment(object oSubject, int nAlignment, int nShift): good is 100, evil 0.
     // Light shifts up, dark down, neutral towards 50 and no further.
     fn adjust_alignment { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::AdjustAlignment
-        let id = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let alignment = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let shift = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::AdjustAlignment
+        let id = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let alignment = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let shift = try nwarg::int{ &vm, routine, argc, i = 2 }
         let c = creature_of{ w = &w, id } ifnull { return }
         let now = good_evil_of{ c }
         let mut v = now
@@ -802,15 +802,15 @@ namespace rt_crea {
     //     int nSecondCriteriaValue = -1, int nThirdCriteriaType = -1, int nThirdCriteriaValue = -1)
     // The nth nearest creature (other than oTarget) in oTarget's area meeting every criterion.
     fn get_nearest_creature { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetNearestCreature
-        let t1 = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let v1 = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let target = try nwarg::object{ &vm, routine = r, argc, i = 2 }
-        let nth = try nwarg::int{ &vm, routine = r, argc, i = 3 }
-        let t2 = try nwarg::int{ &vm, routine = r, argc, i = 4 }
-        let v2 = try nwarg::int{ &vm, routine = r, argc, i = 5 }
-        let t3 = try nwarg::int{ &vm, routine = r, argc, i = 6 }
-        let v3 = try nwarg::int{ &vm, routine = r, argc, i = 7 }
+        let routine = nwscript::GetNearestCreature
+        let t1 = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let v1 = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let target = try nwarg::object{ &vm, routine, argc, i = 2 }
+        let nth = try nwarg::int{ &vm, routine, argc, i = 3 }
+        let t2 = try nwarg::int{ &vm, routine, argc, i = 4 }
+        let v2 = try nwarg::int{ &vm, routine, argc, i = 5 }
+        let t3 = try nwarg::int{ &vm, routine, argc, i = 6 }
+        let v3 = try nwarg::int{ &vm, routine, argc, i = 7 }
         let from = world::object{ w = &w, id = target } ifnull {
             return try nwvm::push_object{ &vm, id = obj::INVALID }
         }

@@ -434,8 +434,8 @@ namespace cine {
             r = r + 1
         }
         let body = list::items{ list = text }
-        let slot = gui::font_slot{ g = &ui.gui, fs = &w.fs, &dev, name = "fnt_credits" }
-        let font = gui::font_of{ g = &ui.gui, slot }
+        let slot = gui::font_slot{ &ui.g, fs = &w.fs, &dev, name = "fnt_credits" }
+        let font = gui::font_of{ &ui.g, slot }
         let lines = count_lines{ text = body }
         // The music of the credits, once through.
         let song = res::load{ fs = &w.fs, rm = w.rm.*, name = "credits", kind = restype::Type::wav, realloc = heap::alloc, heap = w.heap } iferr { null }

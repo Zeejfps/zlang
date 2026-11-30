@@ -38,8 +38,8 @@ struct Options {
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     let opts = parse_args{ &io, args }
     if opts.bad { return 2 }
-    let mut h = heap::new{ &mem }
-    let mut rm = res::open{ &fs, heap = &h, game = opts.game } iferr err{ error } {
+    let mut heap = heap::new{ &mem }
+    let mut rm = res::open{ &fs, &heap, game = opts.game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("resls: can't open the game at {}: {}\n", opts.game, error) }
         io::flush{ &io }
         return 1
@@ -58,9 +58,9 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     } else if opts.texture.len > 0 {
         show_texture{ &io, rm, name = opts.texture }
     } else if opts.get {
-        get{ &io, &fs, &h, rm, opts, args }
+        get{ &io, &fs, &heap, rm, opts, args }
     } else {
-        list{ &io, &fs, &h, rm, opts }
+        list{ &io, &fs, &heap, rm, opts }
     }
     io::flush{ &io }
     return code
@@ -135,18 +135,18 @@ fn owner_name { o: res::Owner } -> []u8 {
     return match o { game => { "game  " } module => { "module" } packs => { "packs " } }
 }
 
-fn list { mut io: Io, mut fs: Fs, mut h: heap::Heap, rm: res::Manager, opts: Options } -> i32 {
+fn list { mut io: Io, mut fs: Fs, mut heap: heap::Heap, rm: res::Manager, opts: Options } -> i32 {
     let mut shown: usize = 0
     let mut t: usize = 0
     while t < restype::COUNT {
         let kind = @as(restype::Type, restype::TABLE[t].id)
         t = t + 1
         if opts.kind != null and opts.kind != kind { continue }
-        let found = res::list_type{ rm, kind, realloc = heap::alloc, heap = &h } iferr err{ error } {
+        let found = res::list_type{ rm, kind, realloc = heap::alloc, &heap } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("resls: {}\n", error) }
             return 1
         }
-        defer _ = alloc::resize(res::Found, heap::Heap){ realloc = heap::alloc, heap = &h, mem = found, count = 0 }
+        defer _ = alloc::resize(res::Found, heap::Heap){ realloc = heap::alloc, &heap, mem = found, count = 0 }
         let mut i: usize = 0
         while i < found.len {
             let f = found[i]
@@ -156,12 +156,12 @@ fn list { mut io: Io, mut fs: Fs, mut h: heap::Heap, rm: res::Manager, opts: Opt
             io::print_fmt{ &io, text = @fmt("{}.{}\t{}\t{}\t{}", resref::write{ r = f.name, _ }, restype::ext{ t = kind }, f.loc.size, res::class_name{ class = f.loc.class }, res::source_path{ rm, loc = f.loc }) }
             if file.len > 0 { io::print_fmt{ &io, text = @fmt(":{}", file) } }
             if opts.crc {
-                let data = res::read{ &fs, rm, loc = f.loc, realloc = heap::alloc, heap = &h } iferr err{ error } {
+                let data = res::read{ &fs, rm, loc = f.loc, realloc = heap::alloc, &heap } iferr err{ error } {
                     io::print_fmt{ &io, text = @fmt("\tERROR {}\n", error) }
                     continue
                 }
                 io::print_fmt{ &io, text = @fmt("\t{}", out::hex{ n = crc32::update{ crc = 0, bytes = data }, _ }) }
-                _ = heap::alloc{ heap = &h, mem = data, new = 0, align = 1 }
+                _ = heap::alloc{ &heap, mem = data, new = 0, align = 1 }
             }
             io::print_fmt{ &io, text = @fmt("\n") }
             shown = shown + 1
@@ -171,7 +171,7 @@ fn list { mut io: Io, mut fs: Fs, mut h: heap::Heap, rm: res::Manager, opts: Opt
     return 0
 }
 
-fn get { mut io: Io, mut fs: Fs, mut h: heap::Heap, rm: res::Manager, opts: Options, args: Args } -> i32 {
+fn get { mut io: Io, mut fs: Fs, mut heap: heap::Heap, rm: res::Manager, opts: Options, args: Args } -> i32 {
     let mut failed: i32 = 0
     let mut i = opts.first_name
     while i < args.len and args[i].len > 0 and args[i][0] != '-' {
@@ -187,7 +187,7 @@ fn get { mut io: Io, mut fs: Fs, mut h: heap::Heap, rm: res::Manager, opts: Opti
             failed = 1
             continue
         }
-        let data = res::load{ &fs, rm, name = full[..dot], kind, realloc = heap::alloc, heap = &h } iferr err{ error } {
+        let data = res::load{ &fs, rm, name = full[..dot], kind, realloc = heap::alloc, &heap } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("resls: {}: {}\n", full, error) }
             failed = 1
             continue
@@ -197,7 +197,7 @@ fn get { mut io: Io, mut fs: Fs, mut h: heap::Heap, rm: res::Manager, opts: Opti
             failed = 1
             continue
         }
-        defer _ = heap::alloc{ heap = &h, mem = data, new = 0, align = 1 }
+        defer _ = heap::alloc{ &heap, mem = data, new = 0, align = 1 }
         let out = if opts.out.len > 0 { opts.out } else { full }
         _ = fs::write_all{ &fs, path = out, bytes = data } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("resls: writing {}: {}\n", out, error) }

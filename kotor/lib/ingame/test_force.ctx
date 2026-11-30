@@ -81,8 +81,8 @@ namespace test_force {
             // so a script cannot name their pixels): the same mouse events as `ui click X Y`.
             let mut words = text::words{ s = args }
             let tag = text::next_word{ &words } ifnull { return true }
-            let p = gui::find_panel{ g = &ui.gui, id = ui.hud.panel } ifnull { return true }
-            let c = gui::find_control{ g = &ui.gui, panel = ui.hud.panel, tag } ifnull {
+            let p = gui::find_panel{ &ui.g, id = ui.hud.panel } ifnull { return true }
+            let c = gui::find_control{ &ui.g, panel = ui.hud.panel, tag } ifnull {
                 io::print_fmt{ io = &w.io, text = @fmt("fclick: no control {}\n", tag) }
                 return true
             }

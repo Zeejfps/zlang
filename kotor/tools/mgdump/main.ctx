@@ -27,32 +27,32 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
             i = i + 1
         }
     }
-    let mut h = heap::new{ &mem }
-    let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
+    let mut heap = heap::new{ &mem }
+    let mut rm = res::open{ &fs, &heap, game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("mgdump: can't open the game at {}: {}\n", game, error) }
         io::flush{ &io }
         return 1
     }
     let mut failed: i32 = 0
     if n >= 2 {
-        failed = dump{ &io, &fs, &rm, &h, module = names[0], area = names[1], all }
+        failed = dump{ &io, &fs, &rm, &heap, module = names[0], area = names[1], all }
     } else {
-        failed = failed + dump{ &io, &fs, &rm, &h, module = "tar_m03mg", area = "m03mg", all }
-        failed = failed + dump{ &io, &fs, &rm, &h, module = "tat_m17mg", area = "m17mg", all }
-        failed = failed + dump{ &io, &fs, &rm, &h, module = "manm26mg", area = "m26mg", all }
-        failed = failed + dump{ &io, &fs, &rm, &h, module = "M12ab", area = "m12ab", all }
+        failed = failed + dump{ &io, &fs, &rm, &heap, module = "tar_m03mg", area = "m03mg", all }
+        failed = failed + dump{ &io, &fs, &rm, &heap, module = "tat_m17mg", area = "m17mg", all }
+        failed = failed + dump{ &io, &fs, &rm, &heap, module = "manm26mg", area = "m26mg", all }
+        failed = failed + dump{ &io, &fs, &rm, &heap, module = "M12ab", area = "m12ab", all }
     }
     res::close{ &fs, &rm }
     io::flush{ &io }
     return if failed == 0 { 0 } else { 1 }
 }
 
-fn dump { mut io: Io, mut fs: Fs, mut rm: res::Manager, mut h: heap::Heap, module: []u8, area: []u8, all: bool } -> i32 {
+fn dump { mut io: Io, mut fs: Fs, mut rm: res::Manager, mut heap: heap::Heap, module: []u8, area: []u8, all: bool } -> i32 {
     res::mount_module{ &fs, &rm, name = module, save = "" } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("{}: can't mount: {}\n", module, error) }
         return 1
     }
-    let loaded = res::load{ &fs, rm, name = area, kind = restype::Type::are, realloc = heap::alloc, heap = &h } iferr err{ error } {
+    let loaded = res::load{ &fs, rm, name = area, kind = restype::Type::are, realloc = heap::alloc, &heap } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("{}: {}\n", area, error) }
         return 1
     }
@@ -60,11 +60,11 @@ fn dump { mut io: Io, mut fs: Fs, mut rm: res::Manager, mut h: heap::Heap, modul
         io::print_fmt{ &io, text = @fmt("{}: no such ARE\n", area) }
         return 1
     }
-    let doc = gff::parse{ data = bytes, realloc = heap::alloc, heap = &h } iferr err{ error } {
+    let doc = gff::parse{ data = bytes, realloc = heap::alloc, &heap } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("{}: not a GFF: {}\n", area, error) }
         return 1
     }
-    let found = mg::read_are{ doc, realloc = heap::alloc, heap = &h } iferr err{ error } {
+    let found = mg::read_are{ doc, realloc = heap::alloc, &heap } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("{}: {}\n", area, error) }
         return 1
     }
@@ -79,9 +79,9 @@ fn dump { mut io: Io, mut fs: Fs, mut rm: res::Manager, mut h: heap::Heap, modul
     if a.mouse.present { io::print_fmt{ &io, text = @fmt("  mouse axes {} {} flips {} {}\n", a.mouse.axis_x, a.mouse.axis_y, a.mouse.flip_x, a.mouse.flip_y) } }
     show_follower{ &io, who = "player", f = a.player }
     io::print_fmt{ &io, text = @fmt("  {} enemies, {} obstacles", a.enemies.len, a.obstacles.len) }
-    let lyt_bytes = res::load{ &fs, rm, name = area, kind = restype::Type::lyt, realloc = heap::alloc, heap = &h } iferr { null }
+    let lyt_bytes = res::load{ &fs, rm, name = area, kind = restype::Type::lyt, realloc = heap::alloc, &heap } iferr { null }
     if lyt_bytes != null {
-        let l = lyt::parse{ data = lyt_bytes, realloc = heap::alloc, heap = &h } iferr { return 1 }
+        let l = lyt::parse{ data = lyt_bytes, realloc = heap::alloc, &heap } iferr { return 1 }
         io::print_fmt{ &io, text = @fmt("; the LYT has {} tracks and {} obstacles", l.tracks.len, l.obstacles.len) }
     }
     io::print_fmt{ &io, text = @fmt("\n") }

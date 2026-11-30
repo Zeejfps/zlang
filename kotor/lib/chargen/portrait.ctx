@@ -57,13 +57,13 @@ namespace chargen {
     }
 
     // Puts the portrait picture in a label, sized to the label.
-    fn show_portrait_picture { st: *State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, p: u32, tag: []u8, row: i32 } {
-        let r = gui::control_rect{ &g, panel = p, tag } ifnull { return }
+    fn show_portrait_picture { st: *State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, panel: u32, tag: []u8, row: i32 } {
+        let r = gui::control_rect{ &g, panel, tag } ifnull { return }
         let img = gui::resolve_img{ &g, &fs, &dev, name = portrait_resref{ d = &st.data, row } }
-        if img.ok { gui::set_picture{ &g, panel = p, tag, texture = img.tex, w = r.w, h = r.h } } else { gui::clear_picture{ &g, panel = p, tag } }
+        if img.ok { gui::set_picture{ &g, panel, tag, texture = img.tex, w = r.w, h = r.h } } else { gui::clear_picture{ &g, panel, tag } }
     }
 
-    fn open_portrait { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, p: u32 } {
+    fn open_portrait { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, panel: u32 } {
         st.pcount = list_portraits{ d = &st.data, gender = st.ch.gender, into = st.plist[..] }
         st.pidx = 0
         let mut i: usize = 0
@@ -73,29 +73,29 @@ namespace chargen {
         }
         st.portrait_before = st.ch.portrait
         st.appearance_before = st.ch.appearance
-        show_portrait_picture{ st, &g, &fs, &dev, p, tag = "LBL_PORTRAIT", row = st.ch.portrait }
+        show_portrait_picture{ st, &g, &fs, &dev, panel, tag = "LBL_PORTRAIT", row = st.ch.portrait }
         // LBL_HEAD is the file's first control and the 3D head is drawn over the panel: the portrait
         // picture, the bevels, the arrows and the buttons come after it and must cover it.
-        gui::set_overlay_after{ &g, panel = p, tag = "LBL_HEAD" }
-        gui::set_focus{ &g, panel = p, tag = "BTN_ARRR" }
-        gui::set_key_events{ &g, panel = p, on = true }      // left and right arrows: the previous and next portrait
+        gui::set_overlay_after{ &g, panel, tag = "LBL_HEAD" }
+        gui::set_focus{ &g, panel, tag = "BTN_ARRR" }
+        gui::set_key_events{ &g, panel, on = true }      // left and right arrows: the previous and next portrait
     }
 
     // Left or right, wrapping; the body follows at once.
-    fn step_portrait { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, p: u32, delta: i32 } {
+    fn step_portrait { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, panel: u32, delta: i32 } {
         if st.pcount == 0 { return }
         let n = @as(i32, st.pcount)
         let mut i = @as(i32, st.pidx) + delta
         if i < 0 { i = n - 1 }
         if i >= n { i = 0 }
         st.pidx = @as(usize, i)
-        set_portrait{ st, &g, &fs, &dev, p, row = st.plist[st.pidx] }
+        set_portrait{ st, &g, &fs, &dev, panel, row = st.plist[st.pidx] }
     }
 
-    fn set_portrait { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, p: u32, row: i32 } {
+    fn set_portrait { st: *mut State, mut g: gui::Gui, mut fs: Fs, mut dev: gpu::Device, panel: u32, row: i32 } {
         st.ch.portrait = row
         st.ch.appearance = portrait_appearance{ d = &st.data, row, class = st.ch.class }
-        show_portrait_picture{ st, &g, &fs, &dev, p, tag = "LBL_PORTRAIT", row }
+        show_portrait_picture{ st, &g, &fs, &dev, panel, tag = "LBL_PORTRAIT", row }
         refresh_views{ st, &g, &fs, &dev }
     }
 

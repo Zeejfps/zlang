@@ -165,7 +165,7 @@ namespace test_items {
     // (of its row `row`, when a list box and row >= 0), and clicks when asked. The events are the
     // platform's own (motion, then the button), so the hit test is the panels'.
     fn point_at { mut ui: ingame::Ingame, mut w: world::World, mut dev: gpu::Device, tag: []u8, row: i32, like: []u8, click: bool, print: bool } {
-        let ps = list::items{ list = ui.gui.panels }
+        let ps = list::items{ list = ui.g.panels }
         let mut i: usize = ps.len
         while i > 0 {
             i = i - 1
@@ -191,8 +191,8 @@ namespace test_items {
             }
             if row >= 0 {
                 // A row below the box's edge is scrolled into view first (as the player's wheel or keys would).
-                if gui::row_rect{ g = &ui.gui, panel = p.id, tag, row } == null { gui::list_select{ g = &ui.gui, panel = p.id, tag, row } }
-                let r = gui::row_rect{ g = &ui.gui, panel = p.id, tag, row } ifnull {
+                if gui::row_rect{ &ui.g, panel = p.id, tag, row } == null { gui::list_select{ &ui.g, panel = p.id, tag, row } }
+                let r = gui::row_rect{ &ui.g, panel = p.id, tag, row } ifnull {
                     io::print_fmt{ io = &w.io, text = @fmt("ctl: {} row {} is not visible\n", tag, row) }
                     return
                 }
@@ -203,8 +203,8 @@ namespace test_items {
                 io::print_fmt{ io = &w.io, text = @fmt("ctl: {} in {} at {} {} size {} {} centre {} {} visible {} enabled {} rows {} text '{}' colour {} {} {}\n", tag, resref::bytes{ r = &p.name }, p.sx + c.x, p.sy + c.y, c.w, c.h, x, y, (c.flags & gui::F_VISIBLE) != 0, (c.flags & gui::F_ENABLED) != 0, c.row_count, c.text.text, c.text.color.r, c.text.color.g, c.text.color.b) }
                 return
             }
-            let wx = @as(i32, @as(f32, x) * ui.gui.scale)
-            let wy = @as(i32, @as(f32, y) * ui.gui.scale)
+            let wx = @as(i32, @as(f32, x) * ui.g.scale)
+            let wy = @as(i32, @as(f32, y) * ui.g.scale)
             ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_motion{ x = wx, y = wy, dx = 0, dy = 0, buttons = 0 } }
             if click {
                 ingame::send{ &ui, &w, &dev, ev = sdl::Event::mouse_button{ down = true, button = sdl::BUTTON_LEFT, clicks = 1, x = wx, y = wy } }

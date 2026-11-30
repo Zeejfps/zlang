@@ -287,28 +287,28 @@ namespace ups {
     // The category's items, the one named `show` (when it is listed) selected, else the first
     // (ReturnItem 0x006c5e90 selects and scrolls to the item that came back from the bench).
     fn fill_items { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device, show: u32 } -> ! {
-        let p = s.list
-        gui::list_clear{ &g, panel = p, tag = "LB_ITEMS" }
+        let panel = s.list
+        gui::list_clear{ &g, panel, tag = "LB_ITEMS" }
         _ = collect{ &s, w = &w, category = s.category }
         let mut k: usize = 0
         let mut pick: usize = 0
         while k < s.nlisted {
             let l = s.listed[k]
-            _ = try items::add_row{ &g, &w, &dev, panel = p, tag = "LB_ITEMS", id = l.item, equipped = l.owner != obj::INVALID, rows = items::ENTRY }
+            _ = try items::add_row{ &g, &w, &dev, panel, tag = "LB_ITEMS", id = l.item, equipped = l.owner != obj::INVALID, rows = items::ENTRY }
             if l.item == show { pick = k }
             k = k + 1
         }
         if s.nlisted > 0 {
-            gui::list_select{ &g, panel = p, tag = "LB_ITEMS", row = @as(i32, pick) }
-            try items::show_description{ &g, &w, panel = p, tag = "LB_DESCRIPTION", id = s.listed[pick].item }
+            gui::list_select{ &g, panel, tag = "LB_ITEMS", row = @as(i32, pick) }
+            try items::show_description{ &g, &w, panel, tag = "LB_DESCRIPTION", id = s.listed[pick].item }
         } else {
-            try items::show_description{ &g, &w, panel = p, tag = "LB_DESCRIPTION", id = 0 }
+            try items::show_description{ &g, &w, panel, tag = "LB_DESCRIPTION", id = 0 }
         }
-        gui::set_enabled{ &g, panel = p, tag = "BTN_UPGRADEITEM", enabled = s.nlisted > 0 }
+        gui::set_enabled{ &g, panel, tag = "BTN_UPGRADEITEM", enabled = s.nlisted > 0 }
     }
 
     fn items_event { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device, ev: gui::Event } -> ! {
-        let p = s.list
+        let panel = s.list
         if ev.kind == gui::EventKind::cancel {
             gui::close{ &g, id = s.list }
             s.list = 0
@@ -316,7 +316,7 @@ namespace ups {
             return
         }
         if ev.kind == gui::EventKind::row_selected or ev.kind == gui::EventKind::row_hover {
-            try items::show_description{ &g, &w, panel = p, tag = "LB_DESCRIPTION", id = if ev.user > 0 { @as(u32, ev.user) } else { 0 } }
+            try items::show_description{ &g, &w, panel, tag = "LB_DESCRIPTION", id = if ev.user > 0 { @as(u32, ev.user) } else { 0 } }
         } else if ev.kind == gui::EventKind::row_activated {
             try pick_row{ &s, &g, &w, &dev, row = ev.row }
         } else if ev.kind == gui::EventKind::activate {
@@ -325,7 +325,7 @@ namespace ups {
                 s.list = 0
                 s.mode = MODE_CATEGORIES
             } else if slice::eq_bytes{ a = ev.tag, b = "BTN_UPGRADEITEM" } {
-                try pick_row{ &s, &g, &w, &dev, row = gui::list_selected{ &g, panel = p, tag = "LB_ITEMS" } }
+                try pick_row{ &s, &g, &w, &dev, row = gui::list_selected{ &g, panel, tag = "LB_ITEMS" } }
             }
         }
     }
@@ -485,11 +485,11 @@ namespace ups {
 
     // The picture of a slot: what is installed, else what would fit, dimmed when the party has none.
     fn show_slot { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device, k: usize } {
-        let p = s.bench
+        let panel = s.bench
         let slot = s.slots[k]
         let lbl = slot_label{ s = &s, k }
-        gui::set_visible{ &g, panel = p, tag = lbl, visible = true }
-        gui::set_visible{ &g, panel = p, tag = slot_button{ s = &s, k }, visible = true }
+        gui::set_visible{ &g, panel, tag = lbl, visible = true }
+        gui::set_visible{ &g, panel, tag = slot_button{ s = &s, k }, visible = true }
         let mut preview: u32 = obj::INVALID
         let mut generic = ""
         let mut dim = false
@@ -512,8 +512,8 @@ namespace ups {
             generic = "i_powerc"
         }
         let img = if preview != obj::INVALID { items::icon_of{ &g, &w, &dev, id = preview } } else { gui::resolve_img{ &g, fs = &w.fs, &dev, name = generic } }
-        if img.ok { gui::set_picture{ &g, panel = p, tag = lbl, texture = img.tex, w = img.w, h = img.h } } else { gui::clear_picture{ &g, panel = p, tag = lbl } }
-        if let c = gui::find_control{ &g, panel = p, tag = lbl } {
+        if img.ok { gui::set_picture{ &g, panel, tag = lbl, texture = img.tex, w = img.w, h = img.h } } else { gui::clear_picture{ &g, panel, tag = lbl } }
+        if let c = gui::find_control{ &g, panel, tag = lbl } {
             c.border.tinted = dim
             c.border.color = render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 0.25 }
         }
@@ -552,28 +552,28 @@ namespace ups {
     // upgrade adds in the box on the left (the count beside the caption is emptied).
     fn describe_slot { mut s: State, mut g: gui::Gui, mut w: world::World, k: usize } -> ! {
         let slot = s.slots[k]
-        let p = s.bench
+        let panel = s.bench
         if s.lightsaber {
             let it = slot_item{ &s, &w, k }
             let name = if it != obj::INVALID { items::name_of{ w = &w, id = it } } else if slot.kind == KIND_COLOUR { world::string_by_strref{ w = &w, strref = STR_COLOUR_CRYSTAL } } else { world::string_by_strref{ w = &w, strref = STR_POWER_CRYSTAL } }
-            return try gui::set_text{ &g, panel = p, tag = "LBL_LSSLOTNAME", text = name }
+            return try gui::set_text{ &g, panel, tag = "LBL_LSSLOTNAME", text = name }
         }
         let strref: u32 = if slot.type_ >= 1 and slot.type_ <= 9 { SLOT_NAME_STR[@as(usize, slot.type_)] } else { 0 }
-        try gui::set_text{ &g, panel = p, tag = "LBL_SLOTNAME", text = if strref != 0 { world::string_by_strref{ w = &w, strref } } else { "" } }
-        try gui::set_text{ &g, panel = p, tag = "LBL_UPGRADES", text = world::string_by_strref{ w = &w, strref = STR_UPGRADES } }
+        try gui::set_text{ &g, panel, tag = "LBL_SLOTNAME", text = if strref != 0 { world::string_by_strref{ w = &w, strref } } else { "" } }
+        try gui::set_text{ &g, panel, tag = "LBL_UPGRADES", text = world::string_by_strref{ w = &w, strref = STR_UPGRADES } }
         // The count box: how many of the slot's upgrade the party holds (asm 0x006c3d43-0x006c3d88).
-        try chargen::set_number{ &g, panel = p, tag = "LBL_UPGRADE_COUNT", n = if slot.fixed >= 0 { held_count{ s = &s, w = &w, row = @as(usize, slot.fixed) } } else { 0 } }
+        try chargen::set_number{ &g, panel, tag = "LBL_UPGRADE_COUNT", n = if slot.fixed >= 0 { held_count{ s = &s, w = &w, row = @as(usize, slot.fixed) } } else { 0 } }
         let mut b = items::new_text{ w = &w }
         defer list::free{ list = &b.bytes }
         if slot.fixed >= 0 { try slot_property_text{ &s, &w, &b, row = slot.fixed } }
-        try gui::set_text{ &g, panel = p, tag = "LBL_PROPERTY", text = utf8::view{ b }.bytes }
+        try gui::set_text{ &g, panel, tag = "LBL_PROPERTY", text = utf8::view{ b }.bytes }
     }
 
     // The bench's controls for the item, its slots and the description of the item. In the crystal
     // list (FUN_006c2f80, selection mode) the picture of the item, the names, Assemble and the
     // slots give way to the list and the description pane stays.
     fn fill_bench { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device } -> ! {
-        let p = s.bench
+        let panel = s.bench
         assign_slots{ &s }
         refresh_view{ &s, &g, &w, &dev }
         let ls = s.lightsaber
@@ -582,28 +582,28 @@ namespace ups {
         let layout_other = ["LB_DESC", "LBL_DESCBG", "3D_MODEL", "LBL_SLOTNAME", "LBL_UPGRADES", "LBL_UPGRADE_COUNT", "LBL_PROPERTY"]
         let mut i: usize = 0
         while i < 4 {
-            gui::set_visible{ &g, panel = p, tag = layout_ls[i], visible = ls and (i < 2 or not pick) }
+            gui::set_visible{ &g, panel, tag = layout_ls[i], visible = ls and (i < 2 or not pick) }
             i = i + 1
         }
         i = 0
         while i < 7 {
-            gui::set_visible{ &g, panel = p, tag = layout_other[i], visible = not ls and (i < 2 or not pick) }
+            gui::set_visible{ &g, panel, tag = layout_other[i], visible = not ls and (i < 2 or not pick) }
             i = i + 1
         }
-        gui::set_visible{ &g, panel = p, tag = "BTN_ASSEMBLE", visible = not pick }
+        gui::set_visible{ &g, panel, tag = "BTN_ASSEMBLE", visible = not pick }
         i = 0
         while i < 3 {
-            gui::set_visible{ &g, panel = p, tag = SLOT_LABEL3[i], visible = false }
-            gui::set_visible{ &g, panel = p, tag = SLOT_BTN3[i], visible = false }
+            gui::set_visible{ &g, panel, tag = SLOT_LABEL3[i], visible = false }
+            gui::set_visible{ &g, panel, tag = SLOT_BTN3[i], visible = false }
             i = i + 1
         }
         i = 0
         while i < 4 {
-            gui::set_visible{ &g, panel = p, tag = SLOT_LABEL4[i], visible = false }
-            gui::set_visible{ &g, panel = p, tag = SLOT_BTN4[i], visible = false }
+            gui::set_visible{ &g, panel, tag = SLOT_LABEL4[i], visible = false }
+            gui::set_visible{ &g, panel, tag = SLOT_BTN4[i], visible = false }
             i = i + 1
         }
-        gui::set_visible{ &g, panel = p, tag = "LB_ITEMS", visible = pick }
+        gui::set_visible{ &g, panel, tag = "LB_ITEMS", visible = pick }
         if pick {
             return try fill_choices{ &s, &g, &w, &dev }
         }
@@ -613,7 +613,7 @@ namespace ups {
             k = k + 1
         }
         try describe_slot{ &s, &g, &w, k = s.hot_slot }
-        try items::show_description{ &g, &w, panel = p, tag = desc_tag{ s = &s }, id = s.item }
+        try items::show_description{ &g, &w, panel, tag = desc_tag{ s = &s }, id = s.item }
     }
 
     // ---- choosing a crystal for a lightsaber slot
@@ -662,21 +662,21 @@ namespace ups {
     }
 
     fn fill_choices { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device } -> ! {
-        let p = s.bench
-        gui::list_clear{ &g, panel = p, tag = "LB_ITEMS" }
+        let panel = s.bench
+        gui::list_clear{ &g, panel, tag = "LB_ITEMS" }
         let mut k: usize = 0
         while k < s.nchoices {
             let it = choice_item{ &s, &w, index = k }
             if it == obj::INVALID {
-                _ = try items::add_none_row{ &g, &w, &dev, panel = p, tag = "LB_ITEMS" }
+                _ = try items::add_none_row{ &g, &w, &dev, panel, tag = "LB_ITEMS" }
             } else {
-                let r = try gui::list_add{ &g, panel = p, tag = "LB_ITEMS", text = items::name_of{ w = &w, id = it }, user = @as(i64, k) }
-                gui::list_set_frame{ &g, panel = p, tag = "LB_ITEMS", row = r, frame = gui::FRAME_ITEM }
-                items::dress_row{ &g, &w, &dev, panel = p, tag = "LB_ITEMS", row = r, id = it }
+                let r = try gui::list_add{ &g, panel, tag = "LB_ITEMS", text = items::name_of{ w = &w, id = it }, user = @as(i64, k) }
+                gui::list_set_frame{ &g, panel, tag = "LB_ITEMS", row = r, frame = gui::FRAME_ITEM }
+                items::dress_row{ &g, &w, &dev, panel, tag = "LB_ITEMS", row = r, id = it }
             }
             k = k + 1
         }
-        gui::list_select{ &g, panel = p, tag = "LB_ITEMS", row = 0 }
+        gui::list_select{ &g, panel, tag = "LB_ITEMS", row = 0 }
         try describe_choice{ &s, &g, &w, index = 0 }
     }
 

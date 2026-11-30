@@ -45,17 +45,17 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         io::eprintln{ &io, s = utf8::from_literal{ "dlgsweep: --module or --list-global" } }
         return 2
     }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let module_pages = mem::pages{ &mem, size = 268435456 } ifnull { return 1 }
     let scratch_pages = mem::pages{ &mem, size = 134217728 } ifnull { return 1 }
     let mut module_arena = arena::new{ buf = module_pages }
     let mut scratch = arena::new{ buf = scratch_pages }
-    let mut rm = res::open{ &fs, heap = &h, game = o.game } iferr err{ error } {
+    let mut rm = res::open{ &fs, &heap, game = o.game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("dlgsweep: no game data at {}: {}\n", o.game, error) }
         io::flush{ &io }
         return 1
     }
-    run{ &io, &fs, &h, &rm, &module_arena, &scratch, o } iferr err{ error } {
+    run{ &io, &fs, &heap, &rm, &module_arena, &scratch, o } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("dlgsweep: failed: {}\n", error) }
         io::flush{ &io }
         return 1
@@ -64,12 +64,12 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     return 0
 }
 
-fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut rm: res::Manager, mut module_arena: arena::Arena, mut scratch: arena::Arena, o: Options } -> ! {
+fn run { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut rm: res::Manager, mut module_arena: arena::Arena, mut scratch: arena::Arena, o: Options } -> ! {
     // Its own saves directory: the game-in-progress file is written beside the saves.
-    let w = try world::make{ fs, io, heap = &h, rm = &rm, module_arena = &module_arena, scratch = &scratch, seed = 1, saves = "kotor/out/dlgsweep-saves" }
-    try walkmap::load_materials{ m = &w.walk, heap = &h, table = w.tables.surfacemat }
-    let tlk_path = try path::join(heap::Heap){ realloc = heap::alloc, heap = &h, dir = o.game, name = "dialog.tlk" }
-    w.tlk = tlk::load(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = tlk_path } iferr null
+    let w = try world::make{ fs, io, &heap, rm = &rm, module_arena = &module_arena, scratch = &scratch, seed = 1, saves = "kotor/out/dlgsweep-saves" }
+    try walkmap::load_materials{ m = &w.walk, &heap, table = w.tables.surfacemat }
+    let tlk_path = try path::join(heap::Heap){ realloc = heap::alloc, &heap, dir = o.game, name = "dialog.tlk" }
+    w.tlk = tlk::load(heap::Heap){ &fs, realloc = heap::alloc, &heap, path = tlk_path } iferr null
     if o.list_global {
         let found = try res::list_type(arena::Arena){ rm = w.rm.*, kind = restype::Type::dlg, realloc = arena::alloc, heap = w.scratch }
         let mut i: usize = 0
@@ -79,18 +79,18 @@ fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut rm: res::Manager, mut mo
         }
         return
     }
-    let mut vm = try nwvm::new(heap::Heap){ realloc = heap::alloc, heap = &h, limits = nwvm::LIMITS }
+    let mut vm = try nwvm::new(heap::Heap){ realloc = heap::alloc, &heap, limits = nwvm::LIMITS }
     try modload::enter{ w, name = o.module }
     arena::reset{ heap = &scratch }
     settle{ w, &vm, frames = o.settle }
     io::print_fmt{ io = &w.io, text = @fmt("MODULE {} {} objects\n", o.module, w.objects.all.len) }
 
     // The dialogues to sweep.
-    let mut names = list::new(resref::ResRef, heap::Heap){ realloc = heap::alloc, heap = &h }
+    let mut names = list::new(resref::ResRef, heap::Heap){ realloc = heap::alloc, &heap }
     if o.one.len > 0 {
         try add_name{ &names, name = resref::truncate{ name = o.one } }
     } else if o.file.len > 0 {
-        let bytes = try fs::read_all(heap::Heap){ fs = &w.fs, heap = &h, realloc = heap::alloc, path = o.file }
+        let bytes = try fs::read_all(heap::Heap){ fs = &w.fs, &heap, realloc = heap::alloc, path = o.file }
         let mut lines = text::Lines{ data = bytes, pos = 0 }
         while true {
             let line = text::next_line{ &lines } ifnull { break }
@@ -100,7 +100,7 @@ fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut rm: res::Manager, mut mo
         }
     } else {
         // The module's own archive.
-        let found = try res::list_type(heap::Heap){ rm = w.rm.*, kind = restype::Type::dlg, realloc = heap::alloc, heap = &h }
+        let found = try res::list_type(heap::Heap){ rm = w.rm.*, kind = restype::Type::dlg, realloc = heap::alloc, &heap }
         let mut i: usize = 0
         while i < found.len {
             if found[i].loc.class == res::Class::rim or found[i].loc.class == res::Class::erf1 or found[i].loc.class == res::Class::erf2 {

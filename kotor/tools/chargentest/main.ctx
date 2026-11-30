@@ -136,7 +136,7 @@ fn run {
             while c4 < arg.len and arg[c4] != ':' { c4 = c4 + 1 }
             if c4 < arg.len { try gui::set_tooltip{ &g, panel = current_panel{ &fe }, tag = arg[..c4], text = arg[c4 + 1..] } }
         } else if slice::eq_bytes{ a = name, b = "verify" } or slice::eq_bytes{ a = name, b = "verifyquick" } {
-            failed = failed + (try verify_player{ &io, &fs, h = &h, rm, path = arg, quick = name.len > 6 })
+            failed = failed + (try verify_player{ &io, &fs, heap = &h, rm, path = arg, quick = name.len > 6 })
         } else if slice::eq_bytes{ a = name, b = "slots" } {
             // Prints what class selection built for each slot: class, gender, portrait, body and head.
             let cg = fe.cg

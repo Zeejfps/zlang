@@ -329,7 +329,7 @@ namespace pazaak {
     // ---- the side deck
 
     fn refresh_setup { mut s: Session, mut g: gui::Gui } {
-        let p = s.setup
+        let panel = s.setup
         let mut t1: [16]u8 = [0; 16]
         let mut t2: [16]u8 = [0; 16]
         let mut t3: [16]u8 = [0; 16]
@@ -339,16 +339,16 @@ namespace pazaak {
             let l = tag_of{ into = t2[..], prefix = "LBL_AVAIL", a = c / 6, b = c % 6, two = true }
             let nn = tag_of{ into = t3[..], prefix = "LBL_AVAILNUM", a = c / 6, b = c % 6, two = true }
             let have = s.owned[c] > 0
-            gui::set_visible{ &g, panel = p, tag = b, visible = have }
-            gui::set_visible{ &g, panel = p, tag = l, visible = have }
-            gui::set_visible{ &g, panel = p, tag = nn, visible = have }
+            gui::set_visible{ &g, panel, tag = b, visible = have }
+            gui::set_visible{ &g, panel, tag = l, visible = have }
+            gui::set_visible{ &g, panel, tag = nn, visible = have }
             if have {
-                set_number{ &g, panel = p, tag = nn, n = s.left[c] }
-                gui::set_enabled{ &g, panel = p, tag = b, enabled = s.left[c] > 0 }
+                set_number{ &g, panel, tag = nn, n = s.left[c] }
+                gui::set_enabled{ &g, panel, tag = b, enabled = s.left[c] > 0 }
                 let dim = s.left[c] == 0
                 let tint = if dim { render::Color{ r = 0.0, g = 0.33, b = 0.49, a = 1.0 } } else { render::Color{ r = 1.0, g = 1.0, b = 1.0, a = 1.0 } }
-                gui::set_text_color{ &g, panel = p, tag = l, color = tint }
-                gui::set_text_color{ &g, panel = p, tag = nn, color = tint }
+                gui::set_text_color{ &g, panel, tag = l, color = tint }
+                gui::set_text_color{ &g, panel, tag = nn, color = tint }
             }
             c = c + 1
         }
@@ -360,18 +360,18 @@ namespace pazaak {
             let id = s.chosen[slot]
             if id < 0 {
                 full = false
-                gui::clear_picture{ &g, panel = p, tag = b }
-                set_label{ &g, panel = p, tag = l, text = "" }
+                gui::clear_picture{ &g, panel, tag = b }
+                set_label{ &g, panel, tag = l, text = "" }
             } else {
-                show_card{ &s, &g, panel = p, button = b, label = l, c = make_card{ id }, hidden = false, hand = true, hide = false }
+                show_card{ &s, &g, panel, button = b, label = l, c = make_card{ id }, hidden = false, hand = true, hide = false }
             }
             slot = slot + 1
         }
-        gui::set_enabled{ &g, panel = p, tag = "BTN_ATEXT", enabled = full }
+        gui::set_enabled{ &g, panel, tag = "BTN_ATEXT", enabled = full }
         // Add card / Remove card, by what the pointer or keys rest on
         let on_chosen = s.focus_group == 2
-        gui::set_enabled{ &g, panel = p, tag = "BTN_YTEXT", enabled = s.focus_group != 0 }
-        gui::set_strref{ &g, panel = p, tag = "BTN_YTEXT", strref = if on_chosen { 38602 } else { 38601 } } iferr {}
+        gui::set_enabled{ &g, panel, tag = "BTN_YTEXT", enabled = s.focus_group != 0 }
+        gui::set_strref{ &g, panel, tag = "BTN_YTEXT", strref = if on_chosen { 38602 } else { 38601 } } iferr {}
     }
 
     // Moves available card `c` into the first free slot of the deck.

@@ -43,9 +43,9 @@ namespace rt_dlg {
 
     // int BeginConversation(string sResRef = "", object oObjectToDialog = OBJECT_INVALID)
     fn begin_conversation { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::BeginConversation
-        let name = try nwarg::string{ &vm, routine = r, argc, i = 0 }
-        let other = try nwarg::object{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::BeginConversation
+        let name = try nwarg::string{ &vm, routine, argc, i = 0 }
+        let other = try nwarg::object{ &vm, routine, argc, i = 1 }
         let me = self_of{ vm = &vm }
         let ok = dlg::begin{ &w, &vm, self = me, name, other_arg = other }
         try nwvm::push_int{ &vm, v = if ok { 1 } else { 0 } }

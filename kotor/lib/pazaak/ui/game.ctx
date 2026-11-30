@@ -66,7 +66,7 @@ namespace pazaak {
 
     // Puts the match on the table: both sides' cards, totals, sets, whose turn, what may be pressed.
     fn refresh_game { mut s: Session, mut g: gui::Gui } {
-        let p = s.game
+        let panel = s.game
         let m = s.m
         let mut t1: [24]u8 = [0; 24]
         let mut t2: [24]u8 = [0; 24]
@@ -74,10 +74,10 @@ namespace pazaak {
         while i < TABLE_SIZE {
             let b = tag_of{ into = t1[..], prefix = "BTN_PLR", a = i, b = 0, two = false }
             let l = tag_of{ into = t2[..], prefix = "LBL_PLR", a = i, b = 0, two = false }
-            show_card{ &s, &g, panel = p, button = b, label = l, c = m.g.player.table[i], hidden = false, hand = false, hide = false }
+            show_card{ &s, &g, panel, button = b, label = l, c = m.g.player.table[i], hidden = false, hand = false, hide = false }
             let nb = tag_of{ into = t1[..], prefix = "BTN_NPC", a = i, b = 0, two = false }
             let nl = tag_of{ into = t2[..], prefix = "LBL_NPC", a = i, b = 0, two = false }
-            show_card{ &s, &g, panel = p, button = nb, label = nl, c = m.g.opponent.table[i], hidden = false, hand = false, hide = false }
+            show_card{ &s, &g, panel, button = nb, label = nl, c = m.g.opponent.table[i], hidden = false, hand = false, hide = false }
             i = i + 1
         }
         let mut any_flip = false
@@ -86,45 +86,45 @@ namespace pazaak {
             let b = tag_of{ into = t1[..], prefix = "BTN_PLRSIDE", a = i, b = 0, two = false }
             let l = tag_of{ into = t2[..], prefix = "LBL_PLRSIDE", a = i, b = 0, two = false }
             let c = m.g.player.hand[i]
-            show_card{ &s, &g, panel = p, button = b, label = l, c, hidden = false, hand = true, hide = true }
+            show_card{ &s, &g, panel, button = b, label = l, c, hidden = false, hand = true, hide = true }
             // Never disabled, as the original's: a right-click flips it whoever's turn it is, and
             // play_card refuses it out of turn.
-            gui::set_enabled{ &g, panel = p, tag = b, enabled = is_card{ c } }
+            gui::set_enabled{ &g, panel, tag = b, enabled = is_card{ c } }
             let fb = tag_of{ into = t1[..], prefix = "BTN_FLIP", a = i, b = 0, two = false }
             let flips = is_flip_card{ c }
-            gui::set_visible{ &g, panel = p, tag = fb, visible = flips }
+            gui::set_visible{ &g, panel, tag = fb, visible = flips }
             if flips { any_flip = true }
             let nb = tag_of{ into = t1[..], prefix = "BTN_NPCSIDE", a = i, b = 0, two = false }
             let nl = tag_of{ into = t2[..], prefix = "LBL_NPCSIDE", a = i, b = 0, two = false }
-            show_card{ &s, &g, panel = p, button = nb, label = nl, c = m.g.opponent.hand[i], hidden = true, hand = true, hide = true }
+            show_card{ &s, &g, panel, button = nb, label = nl, c = m.g.opponent.hand[i], hidden = true, hand = true, hide = true }
             i = i + 1
         }
-        gui::set_visible{ &g, panel = p, tag = "LBL_FLIPICON", visible = any_flip }
-        gui::set_visible{ &g, panel = p, tag = "LBL_FLIPLEGEND", visible = any_flip }
-        set_number{ &g, panel = p, tag = "LBL_PLRTOTAL", n = total_of{ s = m.g.player } }
-        set_number{ &g, panel = p, tag = "LBL_NPCTOTAL", n = total_of{ s = m.g.opponent } }
+        gui::set_visible{ &g, panel, tag = "LBL_FLIPICON", visible = any_flip }
+        gui::set_visible{ &g, panel, tag = "LBL_FLIPLEGEND", visible = any_flip }
+        set_number{ &g, panel, tag = "LBL_PLRTOTAL", n = total_of{ s = m.g.player } }
+        set_number{ &g, panel, tag = "LBL_NPCTOTAL", n = total_of{ s = m.g.opponent } }
         let win = s.imgs[IMG_WIN]
         let mut k: usize = 0
         while k < 3 {
             let pb = tag_of{ into = t1[..], prefix = "LBL_PLRSCORE", a = k, b = 0, two = false }
             let nb = tag_of{ into = t2[..], prefix = "LBL_NPCSCORE", a = k, b = 0, two = false }
             if @as(i32, k) < m.g.player.sets and win.ok {
-                gui::set_picture{ &g, panel = p, tag = pb, texture = win.tex, w = win.w, h = win.h }
+                gui::set_picture{ &g, panel, tag = pb, texture = win.tex, w = win.w, h = win.h }
             } else {
-                gui::clear_picture{ &g, panel = p, tag = pb }
+                gui::clear_picture{ &g, panel, tag = pb }
             }
             if @as(i32, k) < m.g.opponent.sets and win.ok {
-                gui::set_picture{ &g, panel = p, tag = nb, texture = win.tex, w = win.w, h = win.h }
+                gui::set_picture{ &g, panel, tag = nb, texture = win.tex, w = win.w, h = win.h }
             } else {
-                gui::clear_picture{ &g, panel = p, tag = nb }
+                gui::clear_picture{ &g, panel, tag = nb }
             }
             k = k + 1
         }
         let mine = turn_of{ m } == Who::player
-        gui::set_visible{ &g, panel = p, tag = "LBL_PLRTURN", visible = mine }
-        gui::set_visible{ &g, panel = p, tag = "LBL_NPCTURN", visible = not mine }
-        gui::set_enabled{ &g, panel = p, tag = "BTN_XTEXT", enabled = can_choose{ m } }
-        gui::set_enabled{ &g, panel = p, tag = "BTN_YTEXT", enabled = can_choose{ m } }
+        gui::set_visible{ &g, panel, tag = "LBL_PLRTURN", visible = mine }
+        gui::set_visible{ &g, panel, tag = "LBL_NPCTURN", visible = not mine }
+        gui::set_enabled{ &g, panel, tag = "BTN_XTEXT", enabled = can_choose{ m } }
+        gui::set_enabled{ &g, panel, tag = "BTN_YTEXT", enabled = can_choose{ m } }
         s.drawn = game_sig{ m }
     }
 

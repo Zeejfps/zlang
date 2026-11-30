@@ -164,12 +164,12 @@ namespace lvl {
     // The selected row's name and description, and what the Add button says.
     fn show_feat { mut s: State, mut g: gui::Gui, mut w: world::World } -> ! {
         if s.fsel < 0 or @as(usize, s.fsel) >= s.fcount { return }
-        let p = s.step
+        let panel = s.step
         let fr = s.frows[@as(usize, s.fsel)]
         let name_row = rules::get_feat{ tables = w.rules, row = fr.id } ifnull { return }
-        try gui::set_strref{ &g, panel = p, tag = "LBL_NAME", strref = @as(u32, name_row.name) }
+        try gui::set_strref{ &g, panel, tag = "LBL_NAME", strref = @as(u32, name_row.name) }
         let desc = twoda::get_int{ t = s.feat_table, row = @as(usize, fr.id), column = "description" } ifnull 0
-        try chargen::set_description{ &g, panel = p, tag = "LB_DESC", strref = @as(u32, desc) }
+        try chargen::set_description{ &g, panel, tag = "LB_DESC", strref = @as(u32, desc) }
         let remove = fr.state == FS_CHOSEN or fr.state == FS_GRANTED or fr.state == FS_KNOWN
         let verb = try gui::tlk_text{ &g, strref = if remove { 38456 } else { 38455 } }
         defer gui::free_string{ &g, s = verb }
@@ -179,8 +179,8 @@ namespace lvl {
         let mut n = frontend::copy_into{ dst = buf[..], src = verb }
         n = n + frontend::copy_into{ dst = buf[n..], src = " " }
         n = n + frontend::copy_into{ dst = buf[n..], src = noun }
-        try gui::set_text{ &g, panel = p, tag = "BTN_SELECT", text = buf[..n] }
-        gui::set_text_color{ &g, panel = p, tag = "BTN_SELECT", color = if fr.state == FS_SELECTABLE or fr.state == FS_CHOSEN { gui::color_menu{} } else { gui::color_disabled{} } }
+        try gui::set_text{ &g, panel, tag = "BTN_SELECT", text = buf[..n] }
+        gui::set_text_color{ &g, panel, tag = "BTN_SELECT", color = if fr.state == FS_SELECTABLE or fr.state == FS_CHOSEN { gui::color_menu{} } else { gui::color_disabled{} } }
     }
 
     // Adds or removes the selected row's feat, with the original's messages.

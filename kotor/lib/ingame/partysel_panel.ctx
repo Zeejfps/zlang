@@ -154,7 +154,7 @@ namespace partysel_panel {
 
     // Sets every slot's portrait, "not available" cover and check box, and the labels.
     fn fill { mut s: State, mut g: gui::Gui, mut w: world::World, mut dev: gpu::Device } {
-        let p = s.panel
+        let panel = s.panel
         let mut buf: [24]u8
         let mut n: usize = 0
         while n < SLOTS {
@@ -163,22 +163,22 @@ namespace partysel_panel {
             if avail {
                 let info = slot_info{ &w, n }
                 let img = gui::resolve_img{ &g, fs = &w.fs, &dev, name = info.portrait }
-                if img.ok { gui::set_picture{ &g, panel = p, tag = tag_char, texture = img.tex, w = img.w, h = img.h } }
-                else { gui::clear_picture{ &g, panel = p, tag = tag_char } }
+                if img.ok { gui::set_picture{ &g, panel, tag = tag_char, texture = img.tex, w = img.w, h = img.h } }
+                else { gui::clear_picture{ &g, panel, tag = tag_char } }
             } else {
-                gui::clear_picture{ &g, panel = p, tag = tag_char }
+                gui::clear_picture{ &g, panel, tag = tag_char }
             }
-            gui::set_visible{ &g, panel = p, tag = hud::tag_n{ into = buf[..], prefix = "LBL_NA", n }, visible = not avail }
+            gui::set_visible{ &g, panel, tag = hud::tag_n{ into = buf[..], prefix = "LBL_NA", n }, visible = not avail }
             // The file gives a picked slot the same white frame as the others (the original marks
             // it in code, not traced): ours turns yellow, the menus' highlight colour.
-            let c = gui::find_control{ &g, panel = p, tag = hud::tag_n{ into = buf[..], prefix = "BTN_NPC", n } }
+            let c = gui::find_control{ &g, panel, tag = hud::tag_n{ into = buf[..], prefix = "BTN_NPC", n } }
             if c != null {
                 c.selected.color = gui::color_hilight{}
                 c.selected.tinted = true
                 c.hilight_selected.color = gui::color_hilight{}
                 c.hilight_selected.tinted = true
             }
-            gui::set_checked{ &g, panel = p, tag = hud::tag_n{ into = buf[..], prefix = "BTN_NPC", n }, on = s.selected[n] }
+            gui::set_checked{ &g, panel, tag = hud::tag_n{ into = buf[..], prefix = "BTN_NPC", n }, on = s.selected[n] }
             n = n + 1
         }
         show_counts{ &s, &g }
@@ -196,17 +196,17 @@ namespace partysel_panel {
 
     // The name and level of the slot under the pointer.
     fn show_hilit { mut s: State, mut g: gui::Gui, mut w: world::World } {
-        let p = s.panel
+        let panel = s.panel
         if s.hilit < 0 or not slot_available{ w = &w, n = @as(usize, s.hilit) } {
-            gui::set_text{ &g, panel = p, tag = "LBL_NPC_NAME", text = "" } iferr {}
-            gui::set_text{ &g, panel = p, tag = "LBL_NPC_LEVEL", text = "" } iferr {}
+            gui::set_text{ &g, panel, tag = "LBL_NPC_NAME", text = "" } iferr {}
+            gui::set_text{ &g, panel, tag = "LBL_NPC_LEVEL", text = "" } iferr {}
             return
         }
         let info = slot_info{ &w, n = @as(usize, s.hilit) }
         let mut buf: [24]u8
-        gui::set_text{ &g, panel = p, tag = "LBL_NPC_NAME", text = info.name } iferr {}
+        gui::set_text{ &g, panel, tag = "LBL_NPC_NAME", text = info.name } iferr {}
         // PLACEHOLDER: the original's label text for the level is not known; "Level N".
-        gui::set_text{ &g, panel = p, tag = "LBL_NPC_LEVEL", text = hud::tag_n{ into = buf[..], prefix = "Level ", n = @as(usize, info.level) } } iferr {}
+        gui::set_text{ &g, panel, tag = "LBL_NPC_LEVEL", text = hud::tag_n{ into = buf[..], prefix = "Level ", n = @as(usize, info.level) } } iferr {}
     }
 
     // Puts the panel on the screen. `force1` and `force2` are NPC slots (or -1) that must be in

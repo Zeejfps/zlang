@@ -161,18 +161,18 @@ namespace rt_core {
 
     // string GetStringLeft(string sString, int nCount): the first nCount characters.
     fn get_string_left { mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetStringLeft
-        let s = try nwarg::string{ &vm, routine = r, argc, i = 0 }
-        let n = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::GetStringLeft
+        let s = try nwarg::string{ &vm, routine, argc, i = 0 }
+        let n = try nwarg::int{ &vm, routine, argc, i = 1 }
         let take = count_within{ n, len = s.len }
         try nwvm::push_string{ &vm, s = s[..take] }
     }
 
     // string GetStringRight(string sString, int nCount): the last nCount characters.
     fn get_string_right { mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetStringRight
-        let s = try nwarg::string{ &vm, routine = r, argc, i = 0 }
-        let n = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::GetStringRight
+        let s = try nwarg::string{ &vm, routine, argc, i = 0 }
+        let n = try nwarg::int{ &vm, routine, argc, i = 1 }
         let take = count_within{ n, len = s.len }
         try nwvm::push_string{ &vm, s = s[s.len - take..] }
     }
@@ -180,10 +180,10 @@ namespace rt_core {
     // string GetSubString(string sString, int nStart, int nCount): "" when nStart is outside the
     // string or nCount is 0; a negative nCount takes the rest.
     fn get_sub_string { mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetSubString
-        let s = try nwarg::string{ &vm, routine = r, argc, i = 0 }
-        let start = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let count = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::GetSubString
+        let s = try nwarg::string{ &vm, routine, argc, i = 0 }
+        let start = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let count = try nwarg::int{ &vm, routine, argc, i = 2 }
         if start < 0 or @as(usize, start) >= s.len or count == 0 {
             return try nwvm::push_string{ &vm, s = "" }
         }
@@ -196,9 +196,9 @@ namespace rt_core {
     // int FindSubString(string sString, string sSubString): the first position, case sensitive;
     // -1 for none, and for an empty string or substring.
     fn find_sub_string { mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::FindSubString
-        let s = try nwarg::string{ &vm, routine = r, argc, i = 0 }
-        let sub = try nwarg::string{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::FindSubString
+        let s = try nwarg::string{ &vm, routine, argc, i = 0 }
+        let sub = try nwarg::string{ &vm, routine, argc, i = 1 }
         let mut found: i32 = -1
         if s.len > 0 and sub.len > 0 and sub.len <= s.len {
             let last = s.len - sub.len
@@ -246,10 +246,10 @@ namespace rt_core {
     // before character nPosition. Unchanged when sString is empty or nPosition is not inside
     // sDestination (appending at its end is not allowed).
     fn insert_string { mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::InsertString
-        let dest = try nwarg::string{ &vm, routine = r, argc, i = 0 }
-        let ins = try nwarg::string{ &vm, routine = r, argc, i = 1 }
-        let pos = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::InsertString
+        let dest = try nwarg::string{ &vm, routine, argc, i = 0 }
+        let ins = try nwarg::string{ &vm, routine, argc, i = 1 }
+        let pos = try nwarg::int{ &vm, routine, argc, i = 2 }
         if ins.len == 0 or pos < 0 or @as(usize, pos) >= dest.len {
             return try nwvm::push_string{ &vm, s = dest }
         }
@@ -424,10 +424,10 @@ namespace rt_core {
 
     // string FloatToString(float fFloat, int nWidth = 18, int nDecimals = 9)
     fn float_to_string { mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::FloatToString
-        let f = try nwarg::float{ &vm, routine = r, argc, i = 0 }
-        let width = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let decimals = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::FloatToString
+        let f = try nwarg::float{ &vm, routine, argc, i = 0 }
+        let width = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let decimals = try nwarg::int{ &vm, routine, argc, i = 2 }
         let mut buf: [96]u8
         let mut len = format_fixed{ into = buf[..], f, width, decimals }.len
         if FLOAT_TEXT_NEWLINE {
@@ -439,10 +439,10 @@ namespace rt_core {
 
     // void PrintFloat(float fFloat, int nWidth = 18, int nDecimals = 9): to the log.
     fn print_float { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::PrintFloat
-        let f = try nwarg::float{ &vm, routine = r, argc, i = 0 }
-        let width = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let decimals = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::PrintFloat
+        let f = try nwarg::float{ &vm, routine, argc, i = 0 }
+        let width = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let decimals = try nwarg::int{ &vm, routine, argc, i = 2 }
         if w.log.scripts {
             let mut buf: [96]u8
             let text = format_fixed{ into = buf[..], f, width, decimals }
@@ -462,9 +462,9 @@ namespace rt_core {
 
     // void PrintVector(vector vVector, int bPrepend): likewise.
     fn print_vector { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::PrintVector
-        let v = try nwarg::vector{ &vm, routine = r, argc, i = 0 }
-        let prepend = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::PrintVector
+        let v = try nwarg::vector{ &vm, routine, argc, i = 0 }
+        let prepend = try nwarg::int{ &vm, routine, argc, i = 1 }
         if w.log.scripts {
             world::prefix{ &w }
             let head = if prepend != 0 { "PRINTVECTOR:" } else { "" }
@@ -520,9 +520,9 @@ namespace rt_core {
 
     // float pow(float fValue, float fExponent): 0 for 0 raised to a negative power.
     fn pow { mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::pow
-        let base = try nwarg::float{ &vm, routine = r, argc, i = 0 }
-        let exponent = try nwarg::float{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::pow
+        let base = try nwarg::float{ &vm, routine, argc, i = 0 }
+        let exponent = try nwarg::float{ &vm, routine, argc, i = 1 }
         let mut y: f64 = 0.0
         if base != 0.0 or exponent >= 0.0 { y = libm::pow{ x = @as(f64, base), y = @as(f64, exponent) } }
         try nwvm::push_float{ &vm, v = to_f32{ x = y } }
@@ -573,10 +573,10 @@ namespace rt_core {
 
     // vector Vector(float x = 0.0, float y = 0.0, float z = 0.0)
     fn make_vector { mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::Vector
-        let x = try nwarg::float{ &vm, routine = r, argc, i = 0 }
-        let y = try nwarg::float{ &vm, routine = r, argc, i = 1 }
-        let z = try nwarg::float{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::Vector
+        let x = try nwarg::float{ &vm, routine, argc, i = 0 }
+        let y = try nwarg::float{ &vm, routine, argc, i = 1 }
+        let z = try nwarg::float{ &vm, routine, argc, i = 2 }
         try nwvm::push_vector{ &vm, v = nwvm::Vector{ x, y, z } }
     }
 

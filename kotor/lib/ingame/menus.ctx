@@ -84,25 +84,25 @@ namespace ingame {
     // Puts menu `n` on the screen with the tab bar over it, or switches to it when another is open.
     // Refused during a conversation or while a modal panel is up.
     fn open_menu { mut ui: Ingame, mut w: world::World, mut dev: gpu::Device, n: i32 } {
-        if n < 0 or n >= MENU_COUNT or gui::is_modal_open{ g = &ui.gui } { return }
+        if n < 0 or n >= MENU_COUNT or gui::is_modal_open{ &ui.g } { return }
         if ui.menu == n { return }
         if ui.menu != NO_MENU {
             close_panels{ &ui, &w }
         } else {
-            gui::play_sound{ g = &ui.gui, n = 4 }
+            gui::play_sound{ &ui.g, n = 4 }
         }
-        let panel = gui::open{ g = &ui.gui, fs = &w.fs, &dev, name = menu_file{ n }, mode = gui::Mode::full_screen, modal = false } iferr err{ error } {
+        let panel = gui::open{ &ui.g, fs = &w.fs, &dev, name = menu_file{ n }, mode = gui::Mode::full_screen, modal = false } iferr err{ error } {
             io::print_fmt{ io = &w.io, text = @fmt("kotor: menu {}: {}\n", menu_file{ n }, error) }
             return
         }
-        gui::set_backdrop{ g = &ui.gui, fs = &w.fs, &dev, panel, kind = if n == MENU_MAP { 3 } else { 0 } }
-        let bar = gui::open{ g = &ui.gui, fs = &w.fs, &dev, name = "top", mode = gui::Mode::placed, modal = false } iferr { 0 }
+        gui::set_backdrop{ &ui.g, fs = &w.fs, &dev, panel, kind = if n == MENU_MAP { 3 } else { 0 } }
+        let bar = gui::open{ &ui.g, fs = &w.fs, &dev, name = "top", mode = gui::Mode::placed, modal = false } iferr { 0 }
         ui.menu = n
         w.last_menu = n
         ui.menu_panel = panel
         ui.top_panel = bar
         place_bar{ &ui, panel = bar }
-        gui::set_focus{ g = &ui.gui, panel = bar, tag = TAB_TAGS[@as(usize, n)] }
+        gui::set_focus{ &ui.g, panel = bar, tag = TAB_TAGS[@as(usize, n)] }
         fill_panel{ &ui, &w, &dev, n, panel }
         // Menus pause the game (gameloop.md 6): the clock stops, the world still ticks.
         clock::set_pause{ c = &w.clock, bit = clock::PAUSE_MENU, on = true }
@@ -113,10 +113,10 @@ namespace ingame {
 
     // Centres the tab bar at the top of the screen.
     fn place_bar { mut ui: Ingame, panel: u32 } {
-        let p = gui::find_panel{ g = &ui.gui, id = panel } ifnull { return }
-        p.x = (ui.gui.ui_w - p.w) / 2
+        let p = gui::find_panel{ &ui.g, id = panel } ifnull { return }
+        p.x = (ui.g.ui_w - p.w) / 2
         p.y = 0
-        gui::place{ g = &ui.gui, p }
+        gui::place{ &ui.g, p }
     }
 
     // Closes the open menu and its bar and gives the game back its clock.
@@ -125,13 +125,13 @@ namespace ingame {
         close_panels{ &ui, &w }
         ui.menu = NO_MENU
         clock::set_pause{ c = &w.clock, bit = clock::PAUSE_MENU, on = false }
-        gui::play_sound{ g = &ui.gui, n = 5 }
+        gui::play_sound{ &ui.g, n = 5 }
     }
 
     fn close_panels { mut ui: Ingame, mut w: world::World } {
         panel_close{ &ui, &w, n = ui.menu, panel = ui.menu_panel }
-        gui::close{ g = &ui.gui, id = ui.menu_panel }
-        gui::close{ g = &ui.gui, id = ui.top_panel }
+        gui::close{ &ui.g, id = ui.menu_panel }
+        gui::close{ &ui.g, id = ui.top_panel }
         ui.menu_panel = 0
         ui.top_panel = 0
     }
@@ -139,54 +139,54 @@ namespace ingame {
     // ---- the panel modules
 
     fn fill_panel { mut ui: Ingame, mut w: world::World, mut dev: gpu::Device, n: i32, panel: u32 } {
-        fill_change_buttons{ g = &ui.gui, &w, &dev, panel }
+        fill_change_buttons{ &ui.g, &w, &dev, panel }
         panel_open{ &ui, &w, &dev, n, panel } iferr err{ error } {
             io::print_fmt{ io = &w.io, text = @fmt("kotor: opening menu {}: {}\n", n, error) }
         }
     }
 
     fn panel_open { mut ui: Ingame, mut w: world::World, mut dev: gpu::Device, n: i32, panel: u32 } -> ! {
-        if n == MENU_EQUIP { try equip_panel::open{ s = &ui.menus.equip, g = &ui.gui, &w, &dev, panel } }
-        else if n == MENU_INVENTORY { try inventory_panel::open{ s = &ui.menus.inventory, g = &ui.gui, &w, &dev, panel } }
-        else if n == MENU_CHARACTER { try character_panel::open{ s = &ui.menus.character, g = &ui.gui, &w, &dev, panel } }
-        else if n == MENU_ABILITIES { try abilities_panel::open{ s = &ui.menus.abilities, g = &ui.gui, &w, &dev, panel } }
-        else if n == MENU_MESSAGES { try messages_panel::open{ s = &ui.menus.messages, g = &ui.gui, &w, &dev, panel, log = &w.messages } }
-        else if n == MENU_JOURNAL { try journal_panel::open{ s = &ui.menus.journal, g = &ui.gui, &w, &dev, panel } }
-        else if n == MENU_MAP { try map_panel::open{ s = &ui.menus.map, g = &ui.gui, &w, &dev, panel } }
-        else { try options_panel::open{ s = &ui.menus.options, g = &ui.gui, &w, &dev, panel } }
+        if n == MENU_EQUIP { try equip_panel::open{ s = &ui.menus.equip, &ui.g, &w, &dev, panel } }
+        else if n == MENU_INVENTORY { try inventory_panel::open{ s = &ui.menus.inventory, &ui.g, &w, &dev, panel } }
+        else if n == MENU_CHARACTER { try character_panel::open{ s = &ui.menus.character, &ui.g, &w, &dev, panel } }
+        else if n == MENU_ABILITIES { try abilities_panel::open{ s = &ui.menus.abilities, &ui.g, &w, &dev, panel } }
+        else if n == MENU_MESSAGES { try messages_panel::open{ s = &ui.menus.messages, &ui.g, &w, &dev, panel, log = &w.messages } }
+        else if n == MENU_JOURNAL { try journal_panel::open{ s = &ui.menus.journal, &ui.g, &w, &dev, panel } }
+        else if n == MENU_MAP { try map_panel::open{ s = &ui.menus.map, &ui.g, &w, &dev, panel } }
+        else { try options_panel::open{ s = &ui.menus.options, &ui.g, &w, &dev, panel } }
     }
 
     fn panel_update { mut ui: Ingame, mut w: world::World, mut dev: gpu::Device, n: i32, panel: u32, dt: f32 } {
-        if n == MENU_EQUIP { equip_panel::update{ s = &ui.menus.equip, g = &ui.gui, &w, &dev, panel, dt } }
-        else if n == MENU_INVENTORY { inventory_panel::update{ s = &ui.menus.inventory, g = &ui.gui, &w, &dev, panel, dt } }
-        else if n == MENU_CHARACTER { character_panel::update{ s = &ui.menus.character, g = &ui.gui, &w, &dev, panel, dt } }
-        else if n == MENU_ABILITIES { abilities_panel::update{ s = &ui.menus.abilities, g = &ui.gui, &w, &dev, panel, dt } }
-        else if n == MENU_MESSAGES { messages_panel::update{ s = &ui.menus.messages, g = &ui.gui, &w, &dev, panel, dt, log = &w.messages } }
-        else if n == MENU_JOURNAL { journal_panel::update{ s = &ui.menus.journal, g = &ui.gui, &w, &dev, panel, dt } }
-        else if n == MENU_MAP { map_panel::update{ s = &ui.menus.map, g = &ui.gui, &w, &dev, panel, dt } }
-        else { options_panel::update{ s = &ui.menus.options, g = &ui.gui, &w, &dev, panel, dt } }
+        if n == MENU_EQUIP { equip_panel::update{ s = &ui.menus.equip, &ui.g, &w, &dev, panel, dt } }
+        else if n == MENU_INVENTORY { inventory_panel::update{ s = &ui.menus.inventory, &ui.g, &w, &dev, panel, dt } }
+        else if n == MENU_CHARACTER { character_panel::update{ s = &ui.menus.character, &ui.g, &w, &dev, panel, dt } }
+        else if n == MENU_ABILITIES { abilities_panel::update{ s = &ui.menus.abilities, &ui.g, &w, &dev, panel, dt } }
+        else if n == MENU_MESSAGES { messages_panel::update{ s = &ui.menus.messages, &ui.g, &w, &dev, panel, dt, log = &w.messages } }
+        else if n == MENU_JOURNAL { journal_panel::update{ s = &ui.menus.journal, &ui.g, &w, &dev, panel, dt } }
+        else if n == MENU_MAP { map_panel::update{ s = &ui.menus.map, &ui.g, &w, &dev, panel, dt } }
+        else { options_panel::update{ s = &ui.menus.options, &ui.g, &w, &dev, panel, dt } }
     }
 
     fn panel_event { mut ui: Ingame, mut w: world::World, mut dev: gpu::Device, n: i32, panel: u32, ev: gui::Event } -> bool {
-        if n == MENU_EQUIP { return equip_panel::on_event{ s = &ui.menus.equip, g = &ui.gui, &w, &dev, panel, ev } }
-        if n == MENU_INVENTORY { return inventory_panel::on_event{ s = &ui.menus.inventory, g = &ui.gui, &w, &dev, panel, ev } }
-        if n == MENU_CHARACTER { return character_panel::on_event{ s = &ui.menus.character, g = &ui.gui, &w, &dev, panel, ev } }
-        if n == MENU_ABILITIES { return abilities_panel::on_event{ s = &ui.menus.abilities, g = &ui.gui, &w, &dev, panel, ev } }
-        if n == MENU_MESSAGES { return messages_panel::on_event{ s = &ui.menus.messages, g = &ui.gui, &w, &dev, panel, ev, log = &w.messages } }
-        if n == MENU_JOURNAL { return journal_panel::on_event{ s = &ui.menus.journal, g = &ui.gui, &w, &dev, panel, ev } }
-        if n == MENU_MAP { return map_panel::on_event{ s = &ui.menus.map, g = &ui.gui, &w, &dev, panel, ev } }
-        return options_panel::on_event{ s = &ui.menus.options, g = &ui.gui, &w, &dev, panel, ev }
+        if n == MENU_EQUIP { return equip_panel::on_event{ s = &ui.menus.equip, &ui.g, &w, &dev, panel, ev } }
+        if n == MENU_INVENTORY { return inventory_panel::on_event{ s = &ui.menus.inventory, &ui.g, &w, &dev, panel, ev } }
+        if n == MENU_CHARACTER { return character_panel::on_event{ s = &ui.menus.character, &ui.g, &w, &dev, panel, ev } }
+        if n == MENU_ABILITIES { return abilities_panel::on_event{ s = &ui.menus.abilities, &ui.g, &w, &dev, panel, ev } }
+        if n == MENU_MESSAGES { return messages_panel::on_event{ s = &ui.menus.messages, &ui.g, &w, &dev, panel, ev, log = &w.messages } }
+        if n == MENU_JOURNAL { return journal_panel::on_event{ s = &ui.menus.journal, &ui.g, &w, &dev, panel, ev } }
+        if n == MENU_MAP { return map_panel::on_event{ s = &ui.menus.map, &ui.g, &w, &dev, panel, ev } }
+        return options_panel::on_event{ s = &ui.menus.options, &ui.g, &w, &dev, panel, ev }
     }
 
     fn panel_close { mut ui: Ingame, mut w: world::World, n: i32, panel: u32 } {
-        if n == MENU_EQUIP { equip_panel::close{ s = &ui.menus.equip, g = &ui.gui, &w, panel } }
-        else if n == MENU_INVENTORY { inventory_panel::close{ s = &ui.menus.inventory, g = &ui.gui, &w, panel } }
-        else if n == MENU_CHARACTER { character_panel::close{ s = &ui.menus.character, g = &ui.gui, &w, panel } }
-        else if n == MENU_ABILITIES { abilities_panel::close{ s = &ui.menus.abilities, g = &ui.gui, &w, panel } }
-        else if n == MENU_MESSAGES { messages_panel::close{ s = &ui.menus.messages, g = &ui.gui, &w, panel } }
-        else if n == MENU_JOURNAL { journal_panel::close{ s = &ui.menus.journal, g = &ui.gui, &w, panel } }
-        else if n == MENU_MAP { map_panel::close{ s = &ui.menus.map, g = &ui.gui, &w, panel } }
-        else { options_panel::close{ s = &ui.menus.options, g = &ui.gui, &w, panel } }
+        if n == MENU_EQUIP { equip_panel::close{ s = &ui.menus.equip, &ui.g, &w, panel } }
+        else if n == MENU_INVENTORY { inventory_panel::close{ s = &ui.menus.inventory, &ui.g, &w, panel } }
+        else if n == MENU_CHARACTER { character_panel::close{ s = &ui.menus.character, &ui.g, &w, panel } }
+        else if n == MENU_ABILITIES { abilities_panel::close{ s = &ui.menus.abilities, &ui.g, &w, panel } }
+        else if n == MENU_MESSAGES { messages_panel::close{ s = &ui.menus.messages, &ui.g, &w, panel } }
+        else if n == MENU_JOURNAL { journal_panel::close{ s = &ui.menus.journal, &ui.g, &w, panel } }
+        else if n == MENU_MAP { map_panel::close{ s = &ui.menus.map, &ui.g, &w, panel } }
+        else { options_panel::close{ s = &ui.menus.options, &ui.g, &w, panel } }
     }
 
     // Escape offered to the open panel first: true when it was a Cancel inside the panel (the

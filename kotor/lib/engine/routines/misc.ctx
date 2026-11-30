@@ -291,10 +291,10 @@ namespace rt_misc {
     // void AdjustReputation(object oTarget, object oSourceFactionMember, int nAdjustment): how the
     // source's faction feels about the target's, by nAdjustment, kept within 0..100.
     fn adjust_reputation { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::AdjustReputation
-        let target = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let source = try nwarg::object{ &vm, routine = r, argc, i = 1 }
-        let by = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::AdjustReputation
+        let target = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let source = try nwarg::object{ &vm, routine, argc, i = 1 }
+        let by = try nwarg::int{ &vm, routine, argc, i = 2 }
         let t = world::object{ w = &w, id = target } ifnull { return }
         let s = world::object{ w = &w, id = source } ifnull { return }
         let cell = standing_cell{ w = &w, from = s.faction, toward = t.faction } ifnull { return }
@@ -305,9 +305,9 @@ namespace rt_misc {
     // void ChangeFactionByFaction(int nFactionFrom, int nFactionTo): every creature of the caller's
     // area in the first faction joins the second (the original also stirs up perception).
     fn change_faction_by_faction { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ChangeFactionByFaction
-        let from = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let to = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::ChangeFactionByFaction
+        let from = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let to = try nwarg::int{ &vm, routine, argc, i = 1 }
         if from < 0 or to < 0 { return }
         let me = world::object{ w = &w, id = nwvm::self_object{ vm } }
         let area = if me != null and me.area != obj::INVALID { me.area } else { w.area }
@@ -601,10 +601,10 @@ namespace rt_misc {
     // object CreateItemOnFloor(string sTemplate, location lLocation, int bUseAppearAnimation = FALSE):
     // an item lying in the area at the spot.
     fn create_item_on_floor { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::CreateItemOnFloor
-        let template = try nwarg::string{ &vm, routine = r, argc, i = 0 }
-        let h = try nwarg::engine{ &vm, routine = r, argc, i = 1, kind = nwvm::EngineType::location }
-        _ = try nwarg::int{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::CreateItemOnFloor
+        let template = try nwarg::string{ &vm, routine, argc, i = 0 }
+        let h = try nwarg::engine{ &vm, routine, argc, i = 1, kind = nwvm::EngineType::location }
+        _ = try nwarg::int{ &vm, routine, argc, i = 2 }
         let l = values::location{ s = &w.values, handle = h }
         let id = tmpl::spawn_item{ &w, template, possessor = obj::INVALID } iferr err{ error } {
             world::prefix{ &w }
@@ -720,11 +720,11 @@ namespace rt_misc {
     // designer's own combat round: the caller turns to the target, plays the attack animation row
     // and, at its hit time, the target takes the given result and damage (a forced attack roll).
     fn cutscene_attack { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::CutsceneAttack
-        let target = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let animation = try nwarg::int{ &vm, routine = r, argc, i = 1 }
-        let result = try nwarg::int{ &vm, routine = r, argc, i = 2 }
-        let damage = try nwarg::int{ &vm, routine = r, argc, i = 3 }
+        let routine = nwscript::CutsceneAttack
+        let target = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let animation = try nwarg::int{ &vm, routine, argc, i = 1 }
+        let result = try nwarg::int{ &vm, routine, argc, i = 2 }
+        let damage = try nwarg::int{ &vm, routine, argc, i = 3 }
         let me = nwvm::self_object{ vm }
         if w.log.actions {
             world::prefix{ &w }
@@ -779,11 +779,11 @@ namespace rt_misc {
     // void OpenStore(object oStore, object oPC, int nBonusMarkUp = 0, int nBonusMarkDown = 0): the
     // bonuses are clamped to -100..100; the HUD opens the panel on the note.
     fn open_store { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::OpenStore
-        let store = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let customer = try nwarg::object{ &vm, routine = r, argc, i = 1 }
-        let up = try nwarg::int{ &vm, routine = r, argc, i = 2 }
-        let down = try nwarg::int{ &vm, routine = r, argc, i = 3 }
+        let routine = nwscript::OpenStore
+        let store = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let customer = try nwarg::object{ &vm, routine, argc, i = 1 }
+        let up = try nwarg::int{ &vm, routine, argc, i = 2 }
+        let down = try nwarg::int{ &vm, routine, argc, i = 3 }
         let o = world::object{ w = &w, id = store } ifnull { return }
         if o.kind != obj::Kind::store { return }
         let markup = if up < -100 { -100 } else if up > 100 { 100 } else { up }

@@ -28,13 +28,13 @@ struct Twoda { copies: u32, failed: u32, cells: u64, nul_separated: u32, empty: 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     let opts = parse_args{ &io, args }
     if opts.bad { return 2 }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let pages = mem::pages{ &mem, size = 268435456 } ifnull {
         io::eprintln{ &io, s = utf8::from_literal{ "fmtcheck: out of memory" } }
         return 1
     }
     let mut scratch = arena::new{ buf = pages }
-    let st = alloc::new(Stats, heap::Heap){ realloc = heap::alloc, heap = &h, value = Stats{
+    let st = alloc::new(Stats, heap::Heap){ realloc = heap::alloc, &heap, value = Stats{
         census = [0; 65536],
         twoda = Twoda{ copies = 0, failed = 0, cells = 0, nul_separated = 0, empty = 0, sum = 0 },
         gff = gff_check::new_stats{},
@@ -47,7 +47,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
 
     if opts.census or opts.twoda or opts.gff or opts.small {
         let totals = corpus::each{
-            &fs, h = &h, game = opts.game,
+            &fs, h = &heap, game = opts.game,
             want = wanted{ opts, st, _ },
             visit = visit{ &io, st, &scratch, opts, _ },
         } iferr err{ error } {
@@ -68,10 +68,10 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     if opts.gff { failures = failures + gff_check::report{ &io, st = st.gff, verbose = opts.verbose } }
     if opts.small {
         failures = failures + fmt_small::report{ &io, st = st.small }
-        failures = failures + fmt_small::check_tlk{ &io, &fs, &h, game = opts.game, verbose = opts.verbose }
+        failures = failures + fmt_small::check_tlk{ &io, &fs, &heap, game = opts.game, verbose = opts.verbose }
     }
-    if opts.res { failures = failures + check_modules{ &io, &fs, &h, game = opts.game, verbose = opts.verbose } }
-    if opts.erf { failures = failures + archive_check::run{ &io, &fs, &h, game = opts.game, verbose = opts.verbose } }
+    if opts.res { failures = failures + check_modules{ &io, &fs, &heap, game = opts.game, verbose = opts.verbose } }
+    if opts.erf { failures = failures + archive_check::run{ &io, &fs, &heap, game = opts.game, verbose = opts.verbose } }
     io::print_fmt{ &io, text = @fmt("fmtcheck: {} failures\n", failures) }
     io::flush{ &io }
     return if failures == 0 { 0 } else { 1 }
@@ -207,17 +207,17 @@ fn check_twoda { mut io: Io, t: *mut Twoda, mut scratch: arena::Arena, copy: cor
 // Mounts and unmounts every module in modules/, checking that each mount finds the module's
 // .ifo and that std's heap returns to the same live bytes afterwards (no leak across hours of
 // module changes). This program has one thread, so the process-wide count is this work's.
-fn check_modules { mut io: Io, mut fs: Fs, mut h: heap::Heap, game: []u8, verbose: bool } -> u64 {
-    let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
+fn check_modules { mut io: Io, mut fs: Fs, mut heap: heap::Heap, game: []u8, verbose: bool } -> u64 {
+    let mut rm = res::open{ &fs, &heap, game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("res FAIL: open: {}\n", error) }
         return 1
     }
     defer res::close{ &fs, &rm }
-    let names = corpus::list_dir{ &fs, h = &h, dir = rm.dirs.modules } iferr err{ error } {
+    let names = corpus::list_dir{ &fs, h = &heap, dir = rm.dirs.modules } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("res FAIL: listing modules: {}\n", error) }
         return 1
     }
-    defer corpus::free_names{ h = &h, names }
+    defer corpus::free_names{ h = &heap, names }
     // The first mount grows the source list once; after that every unmount must leave the heap
     // exactly where the first one did.
     let mut base: ?usize = null
@@ -240,7 +240,7 @@ fn check_modules { mut io: Io, mut fs: Fs, mut h: heap::Heap, game: []u8, verbos
             failed = failed + 1
         }
         res::unmount_module{ &fs, &rm }
-        let live = heap::count_live{ mem = h.mem }.bytes
+        let live = heap::count_live{ mem = heap.mem }.bytes
         let expected = base ifnull live
         base = expected
         if live != expected {
@@ -248,7 +248,7 @@ fn check_modules { mut io: Io, mut fs: Fs, mut h: heap::Heap, game: []u8, verbos
             failed = failed + 1
         }
     }
-    let counts = heap::count_live{ mem = h.mem }
+    let counts = heap::count_live{ mem = heap.mem }
     io::print_fmt{ &io, text = @fmt("res: {} modules mounted and unmounted, {} failures; heap {} bytes live, peak {}\n", mounted, failed, counts.bytes, counts.peak) }
     return failed
 }

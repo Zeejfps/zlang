@@ -48,17 +48,17 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
         }
         i = i + 1
     }
-    let mut h = heap::new{ &mem }
+    let mut heap = heap::new{ &mem }
     let module_pages = mem::pages{ &mem, size = 268435456 } ifnull { return 1 }
     let scratch_pages = mem::pages{ &mem, size = 134217728 } ifnull { return 1 }
     let mut module_arena = arena::new{ buf = module_pages }
     let mut scratch = arena::new{ buf = scratch_pages }
-    let mut rm = res::open{ &fs, heap = &h, game } iferr err{ error } {
+    let mut rm = res::open{ &fs, &heap, game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("dlgcheck: no game data at {}: {}\n", game, error) }
         io::flush{ &io }
         return 1
     }
-    run{ &io, &fs, &h, &rm, &module_arena, &scratch, game, only } iferr err{ error } {
+    run{ &io, &fs, &heap, &rm, &module_arena, &scratch, game, only } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("dlgcheck: failed: {}\n", error) }
         io::flush{ &io }
         return 1
@@ -67,20 +67,20 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     return 0
 }
 
-fn run { mut io: Io, mut fs: Fs, mut h: heap::Heap, mut rm: res::Manager, mut module_arena: arena::Arena, mut scratch: arena::Arena, game: []u8, only: []u8 } -> ! {
-    let w = try world::make{ fs, io, heap = &h, rm = &rm, module_arena = &module_arena, scratch = &scratch, seed = 1, saves = "kotor/out/saves-test" }
-    let tlk_path = try path::join(heap::Heap){ realloc = heap::alloc, heap = &h, dir = game, name = "dialog.tlk" }
-    w.tlk = tlk::load(heap::Heap){ &fs, realloc = heap::alloc, heap = &h, path = tlk_path } iferr null
-    let mut seen = map::new(u64, u8, heap::Heap){ realloc = heap::alloc, heap = &h, hash = map::hash_u64, eq = map::eq_u64 }
+fn run { mut io: Io, mut fs: Fs, mut heap: heap::Heap, mut rm: res::Manager, mut module_arena: arena::Arena, mut scratch: arena::Arena, game: []u8, only: []u8 } -> ! {
+    let w = try world::make{ fs, io, &heap, rm = &rm, module_arena = &module_arena, scratch = &scratch, seed = 1, saves = "kotor/out/saves-test" }
+    let tlk_path = try path::join(heap::Heap){ realloc = heap::alloc, &heap, dir = game, name = "dialog.tlk" }
+    w.tlk = tlk::load(heap::Heap){ &fs, realloc = heap::alloc, &heap, path = tlk_path } iferr null
+    let mut seen = map::new(u64, u8, heap::Heap){ realloc = heap::alloc, &heap, hash = map::hash_u64, eq = map::eq_u64 }
     let mut t = Totals{
         dialogs = 0, failed = 0, types = [0; 3], animated = 0, entries = 0, replies = 0, links = 0, starting = 0, one_liners = 0, mixed = 0,
         scripts = 0, scripts_missing = 0, sounds = 0, sounds_missing = 0, texts = 0, texts_missing = 0, voiced = 0, explicit_delay = 0, angles = [0; 8],
     }
     if only.len == 0 {
         try check_all{ w, module = "", &seen, &t }
-        let dir = try path::join(heap::Heap){ realloc = heap::alloc, heap = &h, dir = game, name = "modules" }
-        let names = try fs::list{ &fs, heap = &h, realloc = heap::alloc, path = dir }
-        defer fs::list_free{ heap = &h, realloc = heap::alloc, names }
+        let dir = try path::join(heap::Heap){ realloc = heap::alloc, &heap, dir = game, name = "modules" }
+        let names = try fs::list{ &fs, &heap, realloc = heap::alloc, path = dir }
+        defer fs::list_free{ &heap, realloc = heap::alloc, names }
         let mut i: usize = 0
         while i < names.len {
             let n = names[i]

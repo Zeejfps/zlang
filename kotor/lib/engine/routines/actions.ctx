@@ -61,10 +61,10 @@ namespace rt_act {
 
     // void ActionPlayAnimation(int nAnimation, float fSpeed = 1.0, float fDurationSeconds = 0.0)
     fn action_play_animation { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ActionPlayAnimation
-        let constant = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let speed = try nwarg::float{ &vm, routine = r, argc, i = 1 }
-        let duration = try nwarg::float{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::ActionPlayAnimation
+        let constant = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let speed = try nwarg::float{ &vm, routine, argc, i = 1 }
+        let duration = try nwarg::float{ &vm, routine, argc, i = 2 }
         let me = self_of{ vm = &vm }
         let o = world::object{ w = &w, id = me } ifnull { return }
         let id = animname::from_script{ constant, kind = o.kind }
@@ -83,10 +83,10 @@ namespace rt_act {
     // void PlayAnimation(int nAnimation, float fSpeed = 1.0, float fSeconds = 0.0): at once, as the
     // front of the queue (ours: the original plays it on the object directly).
     fn play_animation { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::PlayAnimation
-        let constant = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let speed = try nwarg::float{ &vm, routine = r, argc, i = 1 }
-        let seconds = try nwarg::float{ &vm, routine = r, argc, i = 2 }
+        let routine = nwscript::PlayAnimation
+        let constant = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let speed = try nwarg::float{ &vm, routine, argc, i = 1 }
+        let seconds = try nwarg::float{ &vm, routine, argc, i = 2 }
         let me = self_of{ vm = &vm }
         let o = world::object{ w = &w, id = me } ifnull { return }
         let id = animname::from_script{ constant, kind = o.kind }
@@ -193,9 +193,9 @@ namespace rt_act {
     // void ActionForceFollowObject(object oFollow, float fFollowDistance = 0.0): queues even on a
     // non-commandable object (actions.md 1.6).
     fn force_follow { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ActionForceFollowObject
-        let target = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let dist = try nwarg::float{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::ActionForceFollowObject
+        let target = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let dist = try nwarg::float{ &vm, routine, argc, i = 1 }
         let mut a = actions::make{ kind = actions::Kind::follow }
         a.params[0] = actions::Param::object{ id = target }
         a.params[1] = actions::Param::float{ v = dist }
@@ -206,15 +206,15 @@ namespace rt_act {
     //   int bPrivateConversation = FALSE, int nConversationType = 0, int bIgnoreStartRange = FALSE,
     //   string sNameObjectToIgnore1..6 = "", int bUseLeader = FALSE)
     fn action_start_conversation { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ActionStartConversation
-        let with = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let dialog = try nwarg::string{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::ActionStartConversation
+        let with = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let dialog = try nwarg::string{ &vm, routine, argc, i = 1 }
         let mut i: usize = 2
-        let count = @as(usize, nwscript::ROUTINES[@as(usize, r)].count)
+        let count = @as(usize, nwscript::ROUTINES[@as(usize, routine)].count)
         while i < count {
-            match nwscript::PARAMS[@as(usize, nwscript::ROUTINES[@as(usize, r)].first) + i].kind {
-                int => { _ = try nwarg::int{ &vm, routine = r, argc, i } }
-                string => { _ = try nwarg::string{ &vm, routine = r, argc, i } }
+            match nwscript::PARAMS[@as(usize, nwscript::ROUTINES[@as(usize, routine)].first) + i].kind {
+                int => { _ = try nwarg::int{ &vm, routine, argc, i } }
+                string => { _ = try nwarg::string{ &vm, routine, argc, i } }
                 else => {}
             }
             i = i + 1
@@ -258,9 +258,9 @@ namespace rt_act {
 
     // int GetIsDoorActionPossible(object oTargetDoor, int nDoorAction), by the caller.
     fn get_is_door_action_possible { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::GetIsDoorActionPossible
-        let door = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let action = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::GetIsDoorActionPossible
+        let door = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let action = try nwarg::int{ &vm, routine, argc, i = 1 }
         let yes = door_possible{ &w, who = self_of{ vm = &vm }, door, action }
         try nwvm::push_int{ &vm, v = if yes { 1 } else { 0 } }
     }
@@ -269,9 +269,9 @@ namespace rt_act {
     // the door (combat.md 6.6 breaks it open), unlock is a Security check at once (as ActionUnlockObject
     // is here: the original walks there first); what is not possible does nothing.
     fn do_door_action { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::DoDoorAction
-        let door = try nwarg::object{ &vm, routine = r, argc, i = 0 }
-        let action = try nwarg::int{ &vm, routine = r, argc, i = 1 }
+        let routine = nwscript::DoDoorAction
+        let door = try nwarg::object{ &vm, routine, argc, i = 0 }
+        let action = try nwarg::int{ &vm, routine, argc, i = 1 }
         let me = self_of{ vm = &vm }
         if not door_possible{ &w, who = me, door, action } { return }
         if action == DOOR_UNLOCK {
@@ -359,11 +359,11 @@ namespace rt_act {
     // trap that is not disarmable: AddTrapActions 0x004f9da0). Treat Injury queues HEAL with the item
     // (0x004f0900; heal below); the rest are not usable on a target.
     fn action_use_skill { mut w: world::World, mut vm: nwvm::Vm, argc: u8 } -> ! {
-        let r = nwscript::ActionUseSkill
-        let skill = try nwarg::int{ &vm, routine = r, argc, i = 0 }
-        let target = try nwarg::object{ &vm, routine = r, argc, i = 1 }
-        let sub = try nwarg::int{ &vm, routine = r, argc, i = 2 }
-        let item = try nwarg::object{ &vm, routine = r, argc, i = 3 }
+        let routine = nwscript::ActionUseSkill
+        let skill = try nwarg::int{ &vm, routine, argc, i = 0 }
+        let target = try nwarg::object{ &vm, routine, argc, i = 1 }
+        let sub = try nwarg::int{ &vm, routine, argc, i = 2 }
+        let item = try nwarg::object{ &vm, routine, argc, i = 3 }
         let me = self_of{ vm = &vm }
         let o = world::object{ w = &w, id = me } ifnull { return }
         if not o.commandable { return }

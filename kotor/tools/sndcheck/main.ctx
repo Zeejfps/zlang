@@ -87,8 +87,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut sdl: sdl::Sd
             walk{ &io, &fs, &proc, &sdl, &c, &walk_heap, &file_heap, stream, opts, dir }
             i = i + 1
         }
-        let mut h = heap::new{ &mem }
-        check_archives{ &io, &fs, &proc, &sdl, &c, &h, &file_heap, stream, opts } iferr err{ error } {
+        let mut heap = heap::new{ &mem }
+        check_archives{ &io, &fs, &proc, &sdl, &c, &heap, &file_heap, stream, opts } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("FAIL the resource manager: {}\n", error) }
             c.failed = c.failed + 1
         }
@@ -161,12 +161,12 @@ fn walk {
 // searches are walked above).
 fn check_archives {
     mut io: Io, mut fs: Fs, mut proc: Proc, mut sdl: sdl::Sdl, mut c: Check,
-    mut h: heap::Heap, mut file_heap: arena::Arena, stream: *mut snd::Stream, opts: Options,
+    mut heap: heap::Heap, mut file_heap: arena::Arena, stream: *mut snd::Stream, opts: Options,
 } -> ! {
-    let mut rm = try res::open{ &fs, heap = &h, game = opts.game }
+    let mut rm = try res::open{ &fs, &heap, game = opts.game }
     defer res::close{ &fs, &rm }
-    let found = try res::list_type{ rm, kind = restype::Type::wav, realloc = heap::alloc, heap = &h }
-    defer _ = alloc::resize(res::Found, heap::Heap){ realloc = heap::alloc, heap = &h, mem = found, count = 0 }
+    let found = try res::list_type{ rm, kind = restype::Type::wav, realloc = heap::alloc, &heap }
+    defer _ = alloc::resize(res::Found, heap::Heap){ realloc = heap::alloc, &heap, mem = found, count = 0 }
     let mut i: usize = 0
     while i < found.len {
         let f = found[i]
