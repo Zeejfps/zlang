@@ -1,11 +1,11 @@
 # Living world: status
 
-The overnight build on branch `living-world` (from `game_engine` at 97156a65). Contract: [WORLD_DESIGN.md](WORLD_DESIGN.md). Plan: [../PLAN.md](../PLAN.md). The slice it extends: [STATUS.md](STATUS.md). How to run and play: [README.md](README.md). The audit against the plan: [CONFORMANCE.md](CONFORMANCE.md), "The living world". Friction: [FRICTION.md](FRICTION.md) 306 to 461.
+The overnight build on branch `living-world` (from `game_engine` at 97156a65). Contract: [WORLD_DESIGN.md](WORLD_DESIGN.md). Plan: [../PLAN.md](../PLAN.md). The slice it extends: [STATUS.md](STATUS.md). How to run and play: [README.md](README.md). The audit against the plan: [CONFORMANCE.md](CONFORMANCE.md), "The living world". Friction: [FRICTION.md](FRICTION.md) 306 to 462.
 
 ## State
 - **The game is a streamed 2 km world** (16×16 cells) with two settlements, a road between them, people who keep hours and walk on skeletons, and a caravan that is where its timetable says. Mara's quest completes, from 06:00 and from 20:00.
 - **Not done by anyone:** playing it by hand. A scripted tour plays it in a window start to finish (`tests/world/polish_tour.script`).
-- **The suite:** the first full run with the GPU free: 286 PASS and 20 failing lines over ten causes, each fixed or recorded below; the second run is recorded here when it ends.
+- **The suite:** the final run with the GPU to itself (`out/suite_final.txt`): **299 PASS, 2 failing lines**: `polish.sh`'s windowed tour (the two slow frames: Open) and `render_stream.sh`'s game shots, whose bound of 4 levels the determinism residual exceeded in that run; that line now uses the settled bound and passes run again alone. The run before it: 286 PASS and 20 failing lines over ten causes, each fixed or recorded below.
 
 ## Stages
 | # | Stage | State | Verified by |
@@ -22,7 +22,7 @@ The overnight build on branch `living-world` (from `game_engine` at 97156a65). C
 ## Proofs the brief asked for
 - **A scripted walk across the whole world with no crash:** `streaming.sh` "walk": outpost, pass, Redbrook, the far corners, back to Mara, the quest completed after; 15 473 ticks, every tick on resident full-detail collision.
 - **Memory under budget, as a measured curve:** simulation data peak 24.6 MB of a 24 MiB budget (`--stream-trace`); the view's terrain 268 434 855 of 268 435 456 bytes and models 33 547 816 of 33 554 432 (`--view-trace`, the curve in `out/road_trace.csv`). Controls: a small budget and eviction off both fail.
-- **Frame-time spikes while crossing cells, with a limit:** windowed 1280x720, the road run and the fast traversal, 26 585 frames: median 6.995 ms, worst 9.39 ms, 0 over 1.5x the median (limits: worst 2x, 0.5 % over 1.5x). Simulation ticks: a tick's own work at most 0.76 ms at a run; 0 stream waits at a walk, a run and 30 m/s.
+- **Frame-time spikes while crossing cells, with a limit:** windowed 1280x720, the road run and the fast traversal, 26 585 frames: median 6.995 ms, worst 9.39 ms, 0 over 1.5x the median (limits: worst 2x, 0.5 % over 1.5x). Simulation ticks: a tick's own work at most 2.9 ms with the whole living world in (limit 8; 0.76 ms before people, navigation and animation); 0 stream waits at a walk, a run and 30 m/s.
 - **Two runs give identical dumps:** under sync, async and scrambled read orders, with and without a renderer, for the world walk, the levels walk, the caravan, the interception, the animation runs and the tour.
 - **An NPC through all the levels and back; level changes logged:** `levels.sh` "walk".
 - **Path tests between far points, a snap test, a negative control:** `nav.sh` "road", "cross", "snap", "sealed", "island", "checker".
@@ -39,7 +39,7 @@ The overnight build on branch `living-world` (from `game_engine` at 97156a65). C
 | Redbrook's square at 09:00 | 3.50 ms | 5.70 ms | 0.024 ms | 0.22 ms | 0.09 ms |
 | The watchtower hill | 2.85 ms | 5.21 ms | 0.020 ms | 0.19 ms | 0.07 ms |
 - Windowed at 1280x720 the game holds the display's 144 Hz: median frame 6.5 to 7.0 ms on every measured run.
-- The tour, windowed, 48 071 frames in six segments: medians 6.52 to 6.55 ms; worst 9.1 to 9.2 ms in four segments; **one frame of 22.8 ms in each of two segments** (Open).
+- The tour, windowed, 48 071 frames in six segments: medians 6.52 to 6.55 ms; worst 9.1 to 9.3 ms in four segments; **one frame of 23 ms in each of two segments**, after a 22 ms tick that plans four paths (Open).
 
 ### Stage by stage
 - **Terrain:** 256 cells, 341 quadtree node tiles, 1279 KTX2 files, 191.8 MB; full build 13 s, 37 ms up to date; heights 12.6 to 332.4 m; the valley within 3.4 mm of the old tiles away from the new road; roads 1504 m, steepest 11.5 degrees; Redbrook 1014 m from the outpost; 16 144 scatter instances. Near against far ground colour: mean 1.8 to 2.0 levels (it was 11 to 14 before the far colour was baked from the layers' textures).
@@ -82,7 +82,8 @@ The overnight build on branch `living-world` (from `game_engine` at 97156a65). C
 
 ## Open (defects, stated plainly)
 - **Shot determinism has a residual.** Settled shots with GI differ between runs by up to 19 levels on up to 0.27 % of pixels (most shots by nothing). The cause is not found: `friction/world_gi_det.md` 5 lists the candidates; a patch that orders TLAS rows by content changed nothing measurable and is not in the tree. Dumps are exact.
-- **Two slow frames on the tour.** `polish.sh`'s windowed tour line fails: of 48 071 frames, one of 22.8 ms late on the road back and one on the way into the mine, in both measured runs; ticks, view build and draw account for 4.5 ms of each. The same walk run alone has none.
+- **Under heavy GPU load the residual is not small.** One agent, running two determinism runs at once beside two windowed games, measured settled playthrough shots differing by 10 to 178 levels on 70 to 97 % of pixels, with identical dumps and unchanged content (`friction/world_gi_det.md` 6: what was ruled out). Something in a frame follows GPU timing. The suite's shot lines hold only with the GPU to itself, which is how the final runs were made.
+- **Two slow frames on the tour.** `polish.sh`'s windowed tour line fails: of 48 071 frames, one of 22.8 to 23.0 ms late on the road back and one on the way into the mine, the same two frames (51 839 and 60 478) in all three measured runs, so a game event and not noise; the same walk run alone, at another hour, has none. **Cause, found at the end:** the frame before each slow one ran a tick of 22.1 ms (the frame trace's `cpu_ms`): ticks 21 600 and 25 200, 12:00 and 13:00 game time, where four residents' schedules change at once and their paths are planned on the tick, about 5.5 ms a path. Not fixed: planning must move off the tick or be spread over ticks without changing arrival ticks.
 - **A report of silent start-up crashes** (one agent: "about one run in four, with an empty log", while other agents were rebuilding shaders under running games). 30 headless starts and every run of the final suite: none. Not reproduced, not explained.
 - **TAA's edge flicker share** on tree edges measures 0.60 at the test's new view (0.61 to 0.69 at three others); the old view measured 0.54 to 0.56. Whether tree LODs changed it is not traced; the line's limit is 0.65.
 - **The mountain ring behind Redbrook reads as a grey wall**; the valley still looks square from above. Look, not function.
@@ -107,7 +108,7 @@ The overnight build on branch `living-world` (from `game_engine` at 97156a65). C
 
 ## What's next
 - Find the determinism residual (order TLAS rows and every shader-read table by content; run sync validation in the suite).
-- Trace the tour's two slow frames (a frame-trace column for what is outside ticks, build and draw).
+- Plan schedule paths off the tick (the tour's two 22 ms ticks at 12:00 and 13:00).
 - Texture mip streaming and far forests (the two seam changes named above).
 - The sky on the game clock, with its own look and tests.
 - Play it by hand.

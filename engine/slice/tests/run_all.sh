@@ -223,7 +223,7 @@ else
     failed=1
 fi
 if [ $det_ok = 1 ] && [ "$det_n" -ge 7 ]; then
-    echo "PASS shot determinism ($det_n shots of two runs pixel-identical; $(validated "$logs/playthrough_2.log"))"
+    echo "PASS shot determinism ($det_n shots of two runs equal within the settled bound; $(validated "$logs/playthrough_2.log"))"
 else
     echo "FAIL shot determinism ($logs/playthrough_2.log; image_diff lines above)"
     failed=1
@@ -300,7 +300,7 @@ for pair in "$pv:$pn" "$vo:$vn"; do
     done
 done
 if [ $cull_ok = 1 ] && [ $compared -ge 11 ]; then
-    echo "PASS culling is conservative ($compared shots pixel-identical with and without --no-occlusion; validated)"
+    echo "PASS culling is conservative ($compared shots equal within the settled bound with and without --no-occlusion; validated)"
 else
     echo "FAIL culling is conservative ($compared compared; logs $logs/playthrough_noocc.log, views*.log)"
     failed=1
@@ -588,7 +588,7 @@ done
 "$exe" --headless --blas-budget 2048 --bench 60 > "$logs/rt_budget_bench.log" 2>&1 || budget_ok=0
 budget_frames=$(grep -o "BLAS builds: [0-9]* triangles in [0-9]* frames" "$logs/rt_budget_bench.log")
 if [ $budget_ok = 1 ] && [ $budget_n -ge 7 ]; then
-    echo "PASS budgeted BLAS builds ($budget_n shots with --blas-budget 2048 pixel-identical to the default budget's; validated; bench: $budget_frames)"
+    echo "PASS budgeted BLAS builds ($budget_n shots with --blas-budget 2048 equal to the default budget's within the settled bound; validated; bench: $budget_frames)"
 else
     echo "FAIL budgeted BLAS builds ($logs/rt_budget.log, rt_budget_bench.log; image_diff lines above)"
     failed=1

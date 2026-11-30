@@ -8,14 +8,14 @@ Entry form: **Area** · what happened · fix or workaround (where it lives) · s
 
 Most important first, over the whole log.
 
-1. **424, 428, 413, 378, 456 (139, 265 again)**: once the world streamed, settled shots stopped being pixel-identical from run to run. One cause was a write-after-write race in the renderer's upload pass that only synchronization validation could see (plain validation was clean); a residual of up to 19 levels on 0.27 % of pixels is still not found. Tables a shader reads must be ordered by content, never by arrival, and tests need sync validation.
+1. **424, 428, 462, 413, 378, 456 (139, 265 again)**: once the world streamed, settled shots stopped being pixel-identical from run to run. One cause was a write-after-write race in the renderer's upload pass that only synchronization validation could see (plain validation was clean); a residual of up to 19 levels on 0.27 % of pixels is still not found. Tables a shader reads must be ordered by content, never by arrival, and tests need sync validation.
 2. **452, 390, 394**: "wire streaming into the view" was one brief; three agents ran out of context on it (one resumed with a full context died without a report). Narrow briefs with one proof file and a written hand-over fixed it, two hours late.
 3. **453 (272 again), 355, 359, 377, 435, 447, 454, 458**: every agent built in one checkout: half-edited files broke others' builds, content changed between the two halves of a comparison, a shader rebuild killed running games (two hung unkillable), an agent killed others' runs by image name, and windowed timings were measured under three other programs' GPU load. Wants a worktree and a derived cache per agent, and a lock for timed runs.
 4. **448, 392, 450**: the last streaming hitches were not streaming: one `vkAllocateMemory` per texture stalled a frame for 20 to 34 ms, and a big mesh was placed on the frame thread. The view's trace had to name each frame's slowest renderer call before anyone found them.
 5. **315, 340, 314, 364, 336**: tasks in ctxlang: a task handle can't live in the struct it serves, a capability reached through a struct lends the whole struct, a task per array element lends the whole array, and a builder thread's queue scanned inline never saw new jobs (suspected codegen). Every package with a worker hit one of them.
 6. **320**: PLAN's "async reads: IoRing" measured wrong for buffered files: IoRing's submit blocks 9 to 11 ms when the file is cached. A worker thread behind the seam took its place.
 7. **388, 323, 436**: the residency manager's first walks thrashed (14 035 loads for 1.5 km), then overshot its budget (a built asset grew after it was admitted; nothing was evictable under a small budget). Found only by measured walks with controls, not by unit tests.
-8. **461, 445, 446**: open at the end: two 22.8 ms frames on the windowed tour that no measured part of the frame accounts for, and one agent's report of silent start-up crashes that did not reproduce in 30 headless starts.
+8. **461, 445, 446**: open at the end: two 23 ms frames on the windowed tour, traced on the last morning to ticks that plan four residents' paths at once (12:00 and 13:00), and one agent's report of silent start-up crashes that did not reproduce in 30 headless starts.
 9. **391, 343, 309**: the far terrain's colour was baked from a look-dev table, not from the textures the near ground uses, so near and far disagreed (11 levels mean) until an agent compared them side by side.
 10. **459, 393**: tests written for a still world met a living one: walkers crossed a TAA flicker test's view and a pop test's shot. Still-scene tests need a way to hold the actors.
 11. **308, 324, 327, 335, 366, 370, 397, 398, 404, 407, 411, 417, 430 (18 again)**: heredoc and sed edits broke on apostrophes, backslashes and `\n` in nearly every agent's work, thirteen more times; one emptied FRICTION.md mid-write.
@@ -61,9 +61,9 @@ Most important first, over the whole log.
 | Codex | 3 | 127, 357, 361 |
 | FSR | 1 | 268 |
 | assets | 20 | 128, 170, 185, 188, 190, 191, 222, 252, 259, 284, 343, 348, 354, 360, 386, 391, 405, 418, 444, 451 |
-| plan | 226 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220, 223–235, 239, 240, 242–245, 247, 249–251, 253, 255–258, 260, 261, 263–267, 269–272, 273, 274, 277, 278, 280, 281, 283, 287, 288, 290, 295, 296, 302–304, 309–313, 320, 323, 325, 326, 329–332, 334, 339, 341, 342, 344, 349, 350, 358, 367–369, 373–376, 378–385, 387–390, 392, 393, 399–403, 408, 410, 412–415, 420, 422, 423, 425–428, 431–434, 436–439, 441–443, 445, 446, 450, 452, 456, 459–461 |
+| plan | 227 | 42–80, 87, 88, 91, 105, 106, 112, 117, 122, 123, 136, 139, 142–144, 149, 151, 153–156, 159, 160, 165–169, 171, 174, 176, 177, 180–183, 186, 187, 194, 199, 200, 203–207, 210–217, 220, 223–235, 239, 240, 242–245, 247, 249–251, 253, 255–258, 260, 261, 263–267, 269–272, 273, 274, 277, 278, 280, 281, 283, 287, 288, 290, 295, 296, 302–304, 309–313, 320, 323, 325, 326, 329–332, 334, 339, 341, 342, 344, 349, 350, 358, 367–369, 373–376, 378–385, 387–390, 392, 393, 399–403, 408, 410, 412–415, 420, 422, 423, 425–428, 431–434, 436–439, 441–443, 445, 446, 450, 452, 456, 459–461, 462 |
 
-Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–272 (render pipeline) sit together in their own section, in topic-file order. Entries 273–290 (the forward renderer's removal) follow it. Entries 291–305 (components declared once) follow those. Entries 306–461 (the living world: streaming, levels, navigation, the art team, animation) follow in topic-file order.
+Entries naming two areas sit under the first. Entries 1–3 are the manager's and keep their numbers. Entries 92–272 (render pipeline) sit together in their own section, in topic-file order. Entries 273–290 (the forward renderer's removal) follow it. Entries 291–305 (components declared once) follow those. Entries 306–462 (the living world: streaming, levels, navigation, the art team, animation) follow in topic-file order.
 
 # ctxlang
 
@@ -3281,16 +3281,21 @@ Entries 92–272, from the pipeline topic files in merge order; areas are mixed 
 - **Suggested real fix:** the check requires every level the LOD tool built for the model.
 - Source: world_manager.md 9.
 
-## 461. Two slow frames on the tour, cause not traced
+## 461. Two slow frames on the tour: four paths planned in one tick
 - **Area:** plan (Testing).
 - **What happened:** the windowed tour (48 071 frames, median 6.5 ms) has two frames of 22.8 ms, one late on the road back and one on the way into the mine, in both measured runs; ticks, view build and draw_frame account for 4.5 ms of each. A separate windowed run of the same walk back into the valley and into the mine, without the rest of the tour, has none (worst 9.1 ms).
-- **Fix or workaround:** none; `polish.sh`'s tour line fails on it and says which frames.
-- **Suggested real fix:** the frame trace gains a column for everything outside ticks, build and draw (events, the script runner, the log's writes, pacing), so the next run names the part.
+- **Found at the end:** the test's message printed the slow frame's own tick time (0.09 ms); the tick that cost the time ran in the frame before (`cpu_ms` 22.1 in the frame trace). They are ticks 21 600 and 25 200: 12:00 and 13:00, where four residents' schedules change and four paths are planned on the tick.
+- **Fix or workaround:** none; `polish.sh`'s tour line fails on it.
+- **Suggested real fix:** plan paths off the tick (a planner task whose result is applied at a fixed later tick, so dumps stay equal), or spread schedule changes over ticks by ID; a slow-frame report prints the previous frame's tick time too.
 - Source: world_manager.md 10.
+
+## 462. Under heavy GPU load settled shots differ over most of the picture
+- **Area:** plan (GI, determinism). **What happened (second pass, open):** under heavy GPU load (two gi_det.sh runs at once plus view2's two windowed games) settled playthrough shots differ between runs far more than item 5's residual: every shot, max 10 to 178 levels, 70 to 97 % of pixels (base 02_outpost_mara: mean 4.0, regional 10 to 20 levels in its left third, not noise); the far shots (Redbrook, crossroads) differ by 30 levels on 0.022 % in some runs. Simulation is identical (final.dump byte-equal) and no content changed under the runs (derived data untouched since the build). Ruled out: synchronization validation over the far shots (fix exe, 0 SYNC-HAZARD, 0 errors); exposure (adapt_exposure reads the slot whose fence was waited: deterministic); the radiance cache's insert against lookup (a new slot reads normal.w = 0, the same as a miss; sums are integer atomics; eviction clears the entry; only a full bucket is order-dependent); hash keys fed by rows (none: rows only index tables, `self_instance` compares). Tried: TLAS static rows sorted by place, mesh content and transform (groups.ctx write_static_rt_rows, heap sort): no measurable change under the same load (play 10 / 71 to 83 %, far 30 / 0.022 %): reverted, not proven. Not found in the time box: what in a frame follows GPU timing this strongly; next candidates: something read before its fence (a host read of a buffer the GPU still writes under load: stats, read-backs, culling feedback used by the view's LOD or the stream's priorities), the depth key's 10-bit collisions (k mod 1024, ties then follow the atomic visible-list order), the transparent sort's tie on the instance row. **Fix or workaround:** none. **Suggested real fix:** run gi_det.sh on a free GPU against itself, and with `--gi off` and `--aa off` under load, to split GI, TAA and raster; then GPU-assisted validation on a loaded run.
+- Source: world_gi_det.md 6.
 
 # Merged up to
 
-Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 462.
+Topic-file entries up to these numbers are merged; append later ones as new numbered entries from 463.
 
 - `box3d.md`: 10
 - `components.md`: 14
@@ -3333,7 +3338,7 @@ Topic-file entries up to these numbers are merged; append later ones as new numb
 - `world_skin.md`: 5
 - `world_anim_game.md`: 6
 - `world_anim_view.md`: 4
-- `world_gi_det.md`: 5
+- `world_gi_det.md`: 6
 - `world_view2.md`: 8
 - `world_polish.md`: 11
 - `world_texpool.md`: 4

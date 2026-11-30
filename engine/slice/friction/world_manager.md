@@ -56,8 +56,9 @@ Entry form: **Area** · what happened · fix or workaround · suggested real fix
 - **Fix or workaround:** the control now removes every level, and fails as it must.
 - **Suggested real fix:** the check requires every level the LOD tool built for the model.
 
-## 10. Two slow frames on the tour, cause not traced
+## 10. Two slow frames on the tour: four paths planned in one tick
 - **Area:** plan (Testing).
 - **What happened:** the windowed tour (48 071 frames, median 6.5 ms) has two frames of 22.8 ms, one late on the road back and one on the way into the mine, in both measured runs; ticks, view build and draw_frame account for 4.5 ms of each. A separate windowed run of the same walk back into the valley and into the mine, without the rest of the tour, has none (worst 9.1 ms).
-- **Fix or workaround:** none; `polish.sh`'s tour line fails on it and says which frames.
-- **Suggested real fix:** the frame trace gains a column for everything outside ticks, build and draw (events, the script runner, the log's writes, pacing), so the next run names the part.
+- **Found at the end:** the test's message printed the slow frame's own tick time (0.09 ms); the tick that cost the time ran in the frame before (`cpu_ms` 22.1 in the frame trace). They are ticks 21 600 and 25 200: 12:00 and 13:00, where four residents' schedules change and four paths are planned on the tick.
+- **Fix or workaround:** none; `polish.sh`'s tour line fails on it.
+- **Suggested real fix:** plan paths off the tick (a planner task whose result is applied at a fixed later tick, so dumps stay equal), or spread schedule changes over ticks by ID; a slow-frame report prints the previous frame's tick time too.
