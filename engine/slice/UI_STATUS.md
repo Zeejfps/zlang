@@ -13,6 +13,7 @@ The game and the engine stop using their own 8×8-font HUD and use the repositor
 | 5 | The slice's whole UI on `ui/` widgets with real text; the old HUD pass, the HUD items and `font8x8.ctx` removed | not started |
 | 6 | Script commands that drive the UI by widget path and assert on it; tests with known-bad controls | not started |
 | 7 | Restyle: 9-slice frames, tweens on toasts, dialogue and the quest banner, SDF titles | not started |
+| 7a | UI art and style (an Opus art director; Python scripts, no Codex run needed) | **art done, reviewed out of the game** (merge `d55c29fa`): `assets_src/ui/STYLE.md`, `make_art.py` (deterministic), 13 pictures and `content/ui/frames.txt` (26 KB): panel, toast, banner, choice in three states, keycap, divider, crosshair set; previews composited on the before shots looked at by the manager. In-game review: after step 7 |
 | 8 | Measure (UI cost, pacing, both sizes), the suite under validation, docs, friction | not started |
 
 ## Decisions
