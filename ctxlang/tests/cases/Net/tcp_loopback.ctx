@@ -2,7 +2,8 @@
 // system picks, an accept task that echoes, and the client sending 1 MiB from a task while it
 // receives the echo, at once: more than the sockets' buffers hold, so each `send` waits for the
 // other side to read. The echo shuts its sending side down once the client has, and the
-// client's receive then returns 0. The addresses each end sees are the other's. A port that
+// client's receive then returns 0. The addresses each end sees are the other's, asked while
+// connected. A port that
 // nothing listens on refuses, and a port listened on can't be listened on again. Then IPv6 on
 // ::1, whose line says `echoed`, or that the host has no IPv6 (listen gives
 // unsupported_address or address_unavailable); anything else exits with 9.
@@ -68,6 +69,10 @@ fn echo_both_ways { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads
     task::start_concurrent{ &threads, task = &server, run = echo_one{ &net, listener, seen = &seen, _ } } iferr { return 2 }
     let client = net::connect{ &net, address = at } iferr { return 3 }
     defer net::close{ &net, socket = client }
+    // Asked while connected: once both sides have shut down, Linux and macOS no longer know the
+    // peer (getpeername gives ENOTCONN), where Windows still does.
+    let mine = net::local_address{ &net, socket = client } iferr { return 9 }
+    let theirs = net::peer_address{ &net, socket = client } iferr { return 9 }
 
     let out = mem::pages{ &mem, size = SIZE } ifnull { return 4 }
     let back = mem::pages{ &mem, size = SIZE } ifnull { return 4 }
@@ -95,8 +100,6 @@ fn echo_both_ways { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads
     if got != SIZE or not slice::eq_bytes{ a = out, b = back } { return 8 }
     _ = @fmt(&io, "echoed {} bytes both ways at once\n", got)
 
-    let mine = net::local_address{ &net, socket = client } iferr { return 9 }
-    let theirs = net::peer_address{ &net, socket = client } iferr { return 9 }
     _ = @fmt(&io, "the server saw the client's address: {}\n", same{ a = seen.peer, b = mine })
     _ = @fmt(&io, "the client saw the listener's address: {}\n", same{ a = theirs, b = at } and same{ a = seen.local, b = at })
     return 0

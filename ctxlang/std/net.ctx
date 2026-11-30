@@ -269,7 +269,9 @@ namespace std {
             return try os::tcp_get_address{ &net, socket = listener.id, peer = false }
         }
 
-        // The other end's address.
+        // The other end's address. Ask while connected: once the connection has ended (both sides
+        // shut down, or the peer reset it), Linux and macOS fail with closed, where Windows still
+        // answers.
         fn peer_address { mut net: Net, socket: Socket } -> !Address {
             return try os::tcp_get_address{ &net, socket = socket.id, peer = true }
         }
