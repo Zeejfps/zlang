@@ -1,0 +1,99 @@
+// stream_demo: engine/stream proven on a synthetic world.
+//
+//   world                     writes the 16 x 16-cell world (once; a stamp keeps it)
+//   walk [options]            the scripted walk (walk.ctx); one line of key=value results
+//       --backend sync|worker|scrambled  --seed N  --delay PUMPS  --workers N  --speed M/S  --route short|long
+//       --budget MIB  --sim-budget MIB  --no-evict  --no-bounds  --peek  --trace FILE  --no-verify
+//   refs [--leak]             reference counts under budget pressure (checks.ctx)
+//   reads [--off-by-one]      async reads against synchronous ones (checks.ctx)
+//   bench                     throughput, latency, update cost (bench.ctx)
+//
+// Every command takes --dir DIR (default engine/slice/out/stream). engine/slice/tests/world/stream.sh
+// runs them all and judges each line, with its control.
+
+use std::{Args, Clock, Fs, Io, Mem, Threads, utf8}
+
+fn find_flag { args: Args, name: []u8 } -> bool {
+    for a in args { if a == name { return true } }
+    return false
+}
+
+fn find_value { args: Args, name: []u8 } -> ?[]u8 {
+    for a at i in args { if a == name and i + 1 < args.len { return args[i + 1] } }
+    return null
+}
+
+fn parse_number { s: []u8 } -> ?u64 {
+    return utf8::parse_u64{ s = utf8::of{ chars = s } }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, args: Args } -> !i32 {
+    if args.len == 0 {
+        _ = @fmt(&io, "usage: stream_demo world|walk|refs|reads|bench [options]\n")
+        return 2
+    }
+    let base = find_value{ args, name = "--dir" } ifnull "engine/slice/out/stream"
+    let mut hb = std::heap::new{ &mem }
+    let mut b = utf8::builder(std::heap::Heap){ realloc = std::heap::alloc, heap = &hb }
+    defer utf8::free(std::heap::Heap){ &b }
+    try @fmt(&b, "{}/world", base)
+    let dir = utf8::view(std::heap::Heap){ b }.bytes
+    let command = args[0]
+    if command == "world" {
+        let wrote = try demo::write_world{ &io, &fs, heap = &hb, dir }
+        if not wrote { _ = @fmt(&io, "world: up to date in {}\n", dir) }
+        return 0
+    }
+    if command == "walk" {
+        _ = try demo::write_world{ &io, &fs, heap = &hb, dir }
+        let mut o = demo::WalkOptions{ dir, .. }
+        if find_value{ args, name = "--backend" } is some{ value } {
+            if value == "worker" { o.backend = stream::Backend::worker }
+            else if value == "scrambled" { o.backend = stream::Backend::scrambled }
+            else if value == "sync" { o.backend = stream::Backend::sync }
+            else { _ = @fmt(&io, "unknown backend {}\n", value); return 2 }
+        }
+        if find_value{ args, name = "--seed" } is some{ value } { o.seed = parse_number{ s = value } ifnull 1 }
+        if find_value{ args, name = "--delay" } is some{ value } { o.delay = @as(u32, parse_number{ s = value } ifnull 120) }
+        if find_value{ args, name = "--workers" } is some{ value } { o.workers = @as(u32, parse_number{ s = value } ifnull 1) }
+        if find_value{ args, name = "--speed" } is some{ value } { o.speed = @as(f32, parse_number{ s = value } ifnull 2) }
+        if find_value{ args, name = "--route" } is some{ value } { if value == "long" { o.route = demo::Route::long } }
+        if find_value{ args, name = "--budget" } is some{ value } { o.budget = (parse_number{ s = value } ifnull 48) << 20 }
+        if find_value{ args, name = "--sim-budget" } is some{ value } { o.sim_budget = (parse_number{ s = value } ifnull 4) << 20 }
+        if find_value{ args, name = "--trace" } is some{ value } { o.trace = value }
+        o.evict = not find_flag{ args, name = "--no-evict" }
+        o.bounded = not find_flag{ args, name = "--no-bounds" }
+        o.peek = find_flag{ args, name = "--peek" }
+        o.verify = not find_flag{ args, name = "--no-verify" }
+        let r = try demo::run_walk{ &io, &fs, &mem, &threads, &clock, opts = o }
+        let backend = match o.backend { worker => "worker", sync => "sync", scrambled => "scrambled" }
+        _ = @fmt(&io, "walk backend={} seed={} speed={} ticks={} sim_hash={:016x} peak={} budget={} sim_peak={} sim_budget={} over={} handed_most={} handover_bound={} issued_most={} waits={} sim_loads={} loads={} evictions={} sim_evictions={} reads={} read_mib={} corrupt={} missing={} leaks={} wall_ms={} update_us_mean={} update_us_most={}\n",
+            backend, o.seed, o.speed, r.ticks, r.sim_hash, r.peak, o.budget, r.sim_peak, o.sim_budget, r.over, r.handed_most, o.handover_bytes,
+            r.issued_most, r.waits, r.sim_loads, r.loads, r.evictions, r.sim_evictions, r.reads, r.read_bytes >> 20, r.corrupt, r.missing, r.leaks,
+            r.wall_ms, r.update_us_total / @max(r.ticks, 1), r.update_us_most)
+        return 0
+    }
+    if command == "refs" {
+        let r = try demo::run_refs{ &fs, &mem, dir = base, leak = find_flag{ args, name = "--leak" } }
+        _ = @fmt(&io, "refs survived={} pressure_evictions={} evicted_after_release={} reloaded_equal={} leaks={} leak_key={}:{} closed={}\n",
+            r.survived, r.pressure_evictions, r.evicted_after_release, r.reloaded_equal, r.leaks, r.leak_kind, r.leak_id, r.closed)
+        return 0
+    }
+    if command == "bench" {
+        try bench::run_bench{ &io, &fs, &mem, &threads, &clock, dir = base }
+        return 0
+    }
+    if command == "reads" {
+        let mut backend = stream::Backend::worker
+        if find_value{ args, name = "--backend" } is some{ value } {
+            if value == "scrambled" { backend = stream::Backend::scrambled } else if value == "sync" { backend = stream::Backend::sync }
+        }
+        let r = try demo::run_reads{ &fs, &mem, &threads, dir = base, backend, off_by_one = find_flag{ args, name = "--off-by-one" } }
+        let name = match backend { worker => "worker", sync => "sync", scrambled => "scrambled" }
+        _ = @fmt(&io, "reads backend={} count={} equal={} mismatched={} eof_spanning={} eof_errors={} exact_end={} other_errors={}\n",
+            name, r.count, r.equal, r.mismatched, r.eof_spanning, r.eof_errors, r.exact_end, r.other_errors)
+        return 0
+    }
+    _ = @fmt(&io, "unknown command {}\n", command)
+    return 2
+}

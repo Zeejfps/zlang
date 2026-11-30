@@ -1,0 +1,226 @@
+// The synthetic world: 16 x 16 cells (cx, cy in -8..7, WORLD_DESIGN.md), one file per cell
+// holding its assets back to back at 4 KiB boundaries (PLAN: "Disk order follows the world"),
+// and common.bin with the pinned assets. Every byte is a function of its asset key, so any read
+// can be checked against the generator.
+//
+// Per cell, sizes jittered up to -10 % by a hash of the cell:
+//   collision (simulation) 256 KiB;  terrain 1 MiB / 256 KiB / 100 KiB (details 0, 1, 2);
+//   model 2 MiB / 512 KiB in half the cells;  texture 4 MiB / 1 MiB / 256 KiB in an eighth.
+// About 3.4 MiB a cell, 880 MiB in all; written once, then kept while the stamp's key holds.
+
+use std::{Fs, Io, alloc, fs, heap, utf8}
+
+namespace demo {
+    const KIND_COLLISION: u16 = 1
+    const KIND_TERRAIN: u16 = 2
+    const KIND_MODEL: u16 = 3
+    const KIND_TEXTURE: u16 = 4
+    const KIND_COMMON: u16 = 5
+
+    const MIN_CELL: i32 = -8
+    const MAX_CELL: i32 = 7
+    const ALIGN: u64 = 4096
+    const WORLD_VERSION: u32 = 1
+
+    struct Spec { kind: u16, detail: u8, size: u32 }
+    struct CellSpecs { items: [9]Spec, count: usize }
+
+    fn mix64 { x: u64 } -> u64 {
+        let mut z = x +% 0x9E3779B97F4A7C15
+        z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) *% 0x94D049BB133111EB
+        return z ^ (z >> 31)
+    }
+
+    fn cell_number { cx: i32, cy: i32 } -> u64 {
+        return @as(u64, (cy - MIN_CELL) * 16 + (cx - MIN_CELL))
+    }
+
+    // `size` less up to 10 %, by `h`, a multiple of 8.
+    fn jitter { size: u32, h: u64 } -> u32 {
+        let cut = @as(u32, h % @as(u64, size / 10 + 1))
+        return (size - cut) / 8 * 8
+    }
+
+    fn list_cell_specs { cx: i32, cy: i32 } -> CellSpecs {
+        let h = mix64{ x = cell_number{ cx, cy } +% 0x51ED }
+        let mut s: CellSpecs
+        s.count = 0
+        s.items[s.count] = Spec{ kind = KIND_COLLISION, detail = 0, size = jitter{ size = 262144, h = h >> 3 } }
+        s.count = s.count + 1
+        s.items[s.count] = Spec{ kind = KIND_TERRAIN, detail = 0, size = jitter{ size = 1048576, h = h >> 7 } }
+        s.count = s.count + 1
+        s.items[s.count] = Spec{ kind = KIND_TERRAIN, detail = 1, size = jitter{ size = 262144, h = h >> 11 } }
+        s.count = s.count + 1
+        s.items[s.count] = Spec{ kind = KIND_TERRAIN, detail = 2, size = 102400 }
+        s.count = s.count + 1
+        if h % 2 == 0 {
+            s.items[s.count] = Spec{ kind = KIND_MODEL, detail = 0, size = jitter{ size = 2097152, h = h >> 13 } }
+            s.count = s.count + 1
+            s.items[s.count] = Spec{ kind = KIND_MODEL, detail = 1, size = jitter{ size = 524288, h = h >> 17 } }
+            s.count = s.count + 1
+        }
+        if (h >> 20) % 8 == 0 {
+            s.items[s.count] = Spec{ kind = KIND_TEXTURE, detail = 0, size = 4194304 }
+            s.count = s.count + 1
+            s.items[s.count] = Spec{ kind = KIND_TEXTURE, detail = 1, size = 1048576 }
+            s.count = s.count + 1
+            s.items[s.count] = Spec{ kind = KIND_TEXTURE, detail = 2, size = 262144 }
+            s.count = s.count + 1
+        }
+        return s
+    }
+
+    // The always-loaded assets (PLAN: "player, UI, common props"): ids 0, 1, 2.
+    fn list_common_specs {} -> [3]Spec {
+        return [
+            Spec{ kind = KIND_COMMON, detail = 0, size = 2097152 },
+            Spec{ kind = KIND_COMMON, detail = 0, size = 1048576 },
+            Spec{ kind = KIND_COMMON, detail = 0, size = 3145728 },
+        ]
+    }
+
+    // Byte i of the asset with `key`.
+    fn fill_asset { key: stream::AssetKey, into: []mut u8 } {
+        let seed = mix64{ x = (@as(u64, key.kind) << 56) ^ (@as(u64, key.detail) << 48) ^ key.id }
+        let words = into.len / 8
+        let w = std::slice::cast(u8, u64){ s = into[0..words * 8] }
+        for &x at i in w { x = mix64{ x = seed ^ @as(u64, i) } }
+        for i in words * 8..into.len { into[i] = @trunc(u8, mix64{ x = seed ^ @as(u64, i) }) }
+    }
+
+    fn align_up { n: u64 } -> u64 { return (n + ALIGN - 1) / ALIGN * ALIGN }
+
+    fn make_cell_path { dir: []u8, cx: i32, cy: i32, mut b: utf8::Builder(heap::Heap) } -> ![]u8 {
+        utf8::clear(heap::Heap){ &b }
+        try @fmt(&b, "{}/cell_{}_{}.bin", dir, cx, cy)
+        return utf8::view(heap::Heap){ b }.bytes
+    }
+
+    // The world's cache key: every spec of every cell, and the generator's version.
+    fn key_world {} -> stream::Key {
+        let mut k = stream::start_key{ tool = "stream_demo_world", version = WORLD_VERSION }
+        for cy in MIN_CELL..MAX_CELL + 1 {
+            for cx in MIN_CELL..MAX_CELL + 1 {
+                let s = list_cell_specs{ cx, cy }
+                for i in 0..s.count {
+                    k = stream::add_u64{ key = k, value = (@as(u64, s.items[i].kind) << 40) | (@as(u64, s.items[i].detail) << 32) | @as(u64, s.items[i].size) }
+                }
+            }
+        }
+        return k
+    }
+
+    // Writes the world into `dir` unless its stamp says it is there: whether it wrote.
+    fn write_world { mut io: Io, mut fs: Fs, heap: *mut heap::Heap, dir: []u8 } -> !bool {
+        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap }
+        defer utf8::free(heap::Heap){ &b }
+        let mut sb = utf8::builder(heap::Heap){ realloc = heap::alloc, heap }
+        defer utf8::free(heap::Heap){ b = &sb }
+        try @fmt(&sb, "{}/world.key", dir)
+        let stamp = utf8::view(heap::Heap){ b = sb }.bytes
+        let key = key_world{}
+        let last = try make_cell_path{ dir, cx = MAX_CELL, cy = MAX_CELL, &b }
+        if stream::is_stamp_fresh{ &fs, stamp, output = last, key } { return false }
+        try make_dirs{ &fs, path = dir }
+        let buf = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = 16 << 20 }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = buf, count = 0 }
+        let mut total: u64 = 0
+        for cy in MIN_CELL..MAX_CELL + 1 {
+            for cx in MIN_CELL..MAX_CELL + 1 {
+                let s = list_cell_specs{ cx, cy }
+                let mut at: u64 = 0
+                for i in 0..s.count {
+                    at = align_up{ n = at }
+                    let sp = s.items[i]
+                    let n = @as(u64, sp.size)
+                    for &z in buf[@as(usize, at)..@as(usize, at + n)] { z = 0 }
+                    fill_asset{ key = stream::AssetKey{ kind = sp.kind, detail = sp.detail, id = cell_number{ cx, cy } }, into = buf[@as(usize, at)..@as(usize, at + n)] }
+                    // Padding before the next asset is zero.
+                    let next = align_up{ n = at + n }
+                    for &z in buf[@as(usize, at + n)..@as(usize, next)] { z = 0 }
+                    at = at + n
+                }
+                let path = try make_cell_path{ dir, cx, cy, &b }
+                _ = try fs::write_all{ &fs, path, bytes = buf[0..@as(usize, at)] }
+                total = total + at
+            }
+        }
+        let common = list_common_specs{}
+        let mut at: u64 = 0
+        for sp at i in common {
+            at = align_up{ n = at }
+            let n = @as(u64, sp.size)
+            fill_asset{ key = stream::AssetKey{ kind = sp.kind, detail = 0, id = @as(u64, i) }, into = buf[@as(usize, at)..@as(usize, at + n)] }
+            let next = align_up{ n = at + n }
+            for &z in buf[@as(usize, at + n)..@as(usize, next)] { z = 0 }
+            at = at + n
+        }
+        utf8::clear(heap::Heap){ &b }
+        try @fmt(&b, "{}/common.bin", dir)
+        _ = try fs::write_all{ &fs, path = utf8::view(heap::Heap){ b }.bytes, bytes = buf[0..@as(usize, at)] }
+        try stream::write_stamp{ &fs, stamp, key }
+        _ = @fmt(&io, "world: wrote {} MiB in {} cell files to {}\n", (total + at) >> 20, 256, dir)
+        return true
+    }
+
+    fn make_dirs { mut fs: Fs, path: []u8 } -> ! {
+        for c at i in path {
+            if c == '/' and i > 0 { _ = fs::make_dir{ &fs, path = path[0..i] } iferr {} }
+        }
+        _ = fs::make_dir{ &fs, path } iferr {}
+    }
+
+    // The world as the streamer sees it: every cell's file opened in the reader, its assets in
+    // the manifest, the common assets' sources.
+    struct World {
+        manifest: stream::Manifest,
+        common: [3]stream::Entry,
+    }
+
+    fn load_world { mut reader: stream::Reader, heap: *mut heap::Heap, dir: []u8 } -> !World {
+        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap }
+        defer utf8::free(heap::Heap){ &b }
+        let mut mf = stream::new_manifest{ heap }
+        for cy in MIN_CELL..MAX_CELL + 1 {
+            for cx in MIN_CELL..MAX_CELL + 1 {
+                let path = try make_cell_path{ dir, cx, cy, &b }
+                let file = try stream::open_file{ &reader, path }
+                let s = list_cell_specs{ cx, cy }
+                let mut at: u64 = 0
+                for i in 0..s.count {
+                    at = align_up{ n = at }
+                    let sp = s.items[i]
+                    let class = if sp.kind == KIND_COLLISION { stream::Class::simulation } else { stream::Class::render }
+                    try stream::add_entry{ manifest = &mf, cell = stream::CellId{ cx, cy }, entry = stream::Entry{
+                        key = stream::AssetKey{ kind = sp.kind, detail = sp.detail, id = cell_number{ cx, cy } },
+                        source = stream::Source{ file, offset = at, length = sp.size }, class } }
+                    at = at + @as(u64, sp.size)
+                }
+            }
+        }
+        try stream::finish_manifest{ manifest = &mf }
+        utf8::clear(heap::Heap){ &b }
+        try @fmt(&b, "{}/common.bin", dir)
+        let cfile = try stream::open_file{ &reader, path = utf8::view(heap::Heap){ b }.bytes }
+        let specs = list_common_specs{}
+        let mut common: [3]stream::Entry
+        let mut at: u64 = 0
+        for sp at i in specs {
+            at = align_up{ n = at }
+            common[i] = stream::Entry{ key = stream::AssetKey{ kind = KIND_COMMON, detail = 0, id = @as(u64, i) },
+                source = stream::Source{ file = cfile, offset = at, length = sp.size }, class = stream::Class::render }
+            at = at + @as(u64, sp.size)
+        }
+        return World{ manifest = mf, common }
+    }
+
+    // Whether `bytes` are the generator's for `key`: the check every handed-over asset passes.
+    fn is_asset_intact { key: stream::AssetKey, bytes: []u8, scratch: []mut u8 } -> bool {
+        if scratch.len < bytes.len { return false }
+        let s = scratch[0..bytes.len]
+        fill_asset{ key, into = s }
+        let v: []u8 = s
+        return v == bytes
+    }
+}

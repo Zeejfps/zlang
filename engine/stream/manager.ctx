@@ -1,0 +1,632 @@
+// stream: the residency manager (PLAN.md, Assets: "counts users per asset, keeps memory in
+// budget, evicts unused, prioritizes by distance and visibility").
+//
+//   let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 64 << 20, .. } }
+//   let id = try stream::declare{ &m, key, source, class = stream::Class::render }
+//   stream::acquire{ &m, id }                              // a user: never evicted while it holds it
+//   stream::prefetch{ &m, id, distance = 180.0, visible = false }   // a wish, renewed every update
+//   try stream::update{ &m, &reader }                      // bounded: reads started, reads handed over
+//   while true {
+//       let e = stream::next_event{ &m } ifnull { break }
+//       match e { loaded{ id, key, bytes } => { ...build; stream::confirm_resident{ &m, id, resident_bytes, keep_bytes } }
+//                 evict{ id, key } => { ...free the payload }  over_budget{ .. } => { ...drop detail }  failed{ .. } => {} }
+//   }
+//   let bytes = try stream::require{ &m, &reader, id }    // simulation data: blocks until it is in memory
+//   stream::release{ &m, id }
+//
+// The unit is an asset at a detail level (AssetKey). The manager owns each asset's file bytes from
+// its read until its eviction; the owner turns them into its payload (a height field, a GPU mesh)
+// and frees that on `evict`. Events are drained after every update: a `loaded` event's bytes stay
+// good while the owner holds a reference, or until the asset is evicted.
+//
+// Two classes (WORLD_DESIGN.md, Streaming):
+// - render: arrives when it arrives (`loaded` events); evicted unreferenced under budget pressure.
+// - simulation: never an event. The simulation gets its bytes from `require`, which blocks on the
+//   read (a `stream wait`) when they aren't in memory, so what it sees depends only on what it
+//   required and released, never on I/O timing. Prefetching one only warms it.
+
+use std::{alloc, heap, list, map, utf8}
+
+namespace stream {
+    struct AssetKey { kind: u16, detail: u8, id: u64 }
+    struct AssetId { index: u32 }
+    struct Source { file: FileId, offset: u64, length: u32 }
+
+    enum Class: u8 { render, simulation }
+    enum State: u8 { absent, reading, loaded, resident, evicting }
+
+    // Detail levels are 0 (full) to MOST_DETAIL (coarsest).
+    const MOST_DETAIL: u8 = 7
+
+    struct ManagerConfig {
+        budget: u64,
+        issue_bytes: u64 = 8388608,     // the most bytes of reads started in one update
+        issue_count: u32 = 32,          // the most reads started in one update
+        handover_bytes: u64 = 8388608,  // the most bytes handed to the owner in one update (at least one asset)
+        handover_count: u32 = 32,       // the most assets handed over in one update
+        in_flight_most: u32 = 64,       // the most reads in flight at once
+        evict: bool = true,             // the controls turn it off
+        prefetch_margin: f32 = 32.0,    // a wish evicts another wish only this many metres farther:
+                                        // when wishes pass the budget, the frontier doesn't thrash
+        trace: bool = false,            // one line per update into the trace
+        name: []u8 = "stream",          // the trace lines' first word
+    }
+
+    union Event {
+        loaded{ id: AssetId, key: AssetKey, bytes: []u8 },
+        evict{ id: AssetId, key: AssetKey },
+        over_budget{ resident: u64, budget: u64, needed: u64, key: AssetKey },
+        failed{ id: AssetId, key: AssetKey, why: ReadError },
+    }
+
+    struct ManagerStats {
+        peak: u64,                      // the most resident bytes
+        loads: u64,                     // reads finished
+        evictions: u64,
+        waits: u64,                     // require calls that blocked on a read
+        wait_bytes: u64,
+        over_budget: u64,               // reads started for referenced assets with no room
+        failed: u64,
+        handed_most: u64,               // the most bytes handed over in one update
+        issued_most: u64,               // the most bytes of reads started in one update
+        handed_last: u64,
+        issued_last: u64,
+    }
+
+    error unknown_asset{ index: u32 }
+    error leaked_references{ count: u32, key: AssetKey, refs: u32 }
+    error key_declared_twice{ key: AssetKey }
+
+    struct Asset {
+        key: AssetKey,
+        source: Source,
+        class: Class,
+        state: State,
+        refs: u32,
+        pinned: bool,
+        wanted_at: u64,                 // prefetched for updates up to this one
+        queued: bool,                   // in the manager's queue
+        distance: f32,
+        visible: bool,
+        last_used: u64,
+        accounted: u64,                 // bytes it counts toward `resident` now
+        bytes: []mut u8,                // its file bytes, while it has them
+        ticket: Ticket,
+        completed: bool,                // read, not handed over yet
+        event_pending: bool,            // its `loaded` event isn't drained yet: not evictable
+        queue_order: u64,
+    }
+
+    struct Candidate { value: u64, index: u32 }
+
+    struct Manager {
+        heap: *mut heap::Heap,
+        config: ManagerConfig,
+        assets: list::List(Asset, heap::Heap),
+        index: map::Map(AssetKey, u32, heap::Heap),
+        queue: list::List(u32, heap::Heap),         // assets that want a read
+        reading: list::List(u32, heap::Heap),       // reads in flight
+        completed: list::List(u32, heap::Heap),     // reads done, in completion order, from completed_head
+        completed_head: usize,
+        events: list::List(Event, heap::Heap),
+        events_head: usize,
+        victims: list::List(Candidate, heap::Heap), // this update's eviction order, from victims_head
+        victims_head: usize,
+        victims_update: u64,
+        resident: u64,
+        update: u64,
+        queue_count: u64,
+        stats: ManagerStats,
+        trace: utf8::Builder(heap::Heap),
+    }
+
+    fn new_manager { heap: *mut heap::Heap, config: ManagerConfig } -> Manager {
+        return Manager{
+            heap, config,
+            assets = list::new(Asset){ realloc = heap::alloc, heap },
+            index = map::make(AssetKey, u32){ realloc = heap::alloc, heap },
+            queue = list::new(u32){ realloc = heap::alloc, heap },
+            reading = list::new(u32){ realloc = heap::alloc, heap },
+            completed = list::new(u32){ realloc = heap::alloc, heap },
+            completed_head = 0,
+            events = list::new(Event){ realloc = heap::alloc, heap },
+            events_head = 0,
+            victims = list::new(Candidate){ realloc = heap::alloc, heap },
+            victims_head = 0,
+            victims_update = 0,
+            resident = 0,
+            update = 0,
+            queue_count = 0,
+            stats = ManagerStats{ peak = 0, loads = 0, evictions = 0, waits = 0, wait_bytes = 0, over_budget = 0, failed = 0,
+                handed_most = 0, issued_most = 0, handed_last = 0, issued_last = 0 },
+            trace = utf8::builder(heap::Heap){ realloc = heap::alloc, heap },
+        }
+    }
+
+    // Declares an asset: its key, where its bytes are, and its class. Declaring a key again with
+    // the same source gives the same id.
+    fn declare { mut m: Manager, key: AssetKey, source: Source, class: Class } -> !AssetId {
+        if map::get{ m = m.index, key } is some{ value } {
+            let a = list::at{ list = m.assets, i = @as(usize, value) }
+            if a.source != source or a.class != class { return key_declared_twice{ key } }
+            return AssetId{ index = value }
+        }
+        let index = @as(u32, list::items{ list = m.assets }.len)
+        try list::push{ list = &m.assets, item = Asset{
+            key, source, class, state = State::absent, refs = 0, pinned = false, wanted_at = 0, queued = false,
+            distance = 0.0, visible = false, last_used = 0, accounted = 0, bytes = slice_empty{}, ticket = Ticket{ slot = 0, generation = 0 },
+            completed = false, event_pending = false, queue_order = 0,
+        } }
+        try map::put{ m = &m.index, key, value = index }
+        return AssetId{ index }
+    }
+
+    fn slice_empty {} -> []mut u8 { return std::slice::empty(u8){} }
+
+    fn find_asset { m: Manager, key: AssetKey } -> ?AssetId {
+        let i = map::get{ m = m.index, key } ifnull { return null }
+        return AssetId{ index = i }
+    }
+
+    fn count_assets { m: Manager } -> usize { return list::items{ list = m.assets }.len }
+
+    fn get_asset { m: Manager, id: AssetId } -> *mut Asset {
+        return list::at{ list = m.assets, i = @as(usize, id.index) }
+    }
+
+    fn get_state { m: Manager, id: AssetId } -> State { return get_asset{ m, id }.state }
+    fn get_refs { m: Manager, id: AssetId } -> u32 { return get_asset{ m, id }.refs }
+    fn get_key { m: Manager, id: AssetId } -> AssetKey { return get_asset{ m, id }.key }
+    fn get_resident { m: Manager } -> u64 { return m.resident }
+    fn get_stats { m: Manager } -> ManagerStats { return m.stats }
+
+    // A user of the asset: it loads (render: a `loaded` event), and isn't evicted until released.
+    fn acquire { mut m: Manager, id: AssetId } {
+        let a = get_asset{ m, id }
+        a.refs = a.refs + 1
+        a.last_used = m.update
+        enqueue{ &m, index = id.index }
+    }
+
+    fn release { mut m: Manager, id: AssetId } {
+        let a = get_asset{ m, id }
+        if a.refs == 0 { @panic("stream::release of an asset no one holds") }
+        a.refs = a.refs - 1
+        a.last_used = m.update
+    }
+
+    // Always loaded until unpinned (PLAN: "always-needed assets stay loaded").
+    fn pin { mut m: Manager, id: AssetId } {
+        let a = get_asset{ m, id }
+        a.pinned = true
+        enqueue{ &m, index = id.index }
+    }
+
+    fn unpin { mut m: Manager, id: AssetId } {
+        get_asset{ m, id }.pinned = false
+    }
+
+    // A wish for the next update: load it if the budget allows, below every referenced asset.
+    // Renewed before each update it is still wanted; one not renewed is just cache.
+    fn prefetch { mut m: Manager, id: AssetId, distance: f32, visible: bool } {
+        let a = get_asset{ m, id }
+        a.wanted_at = m.update + 1
+        a.distance = distance
+        a.visible = visible
+        enqueue{ &m, index = id.index }
+    }
+
+    // The owner's view of how much an asset matters: nearer and visible first.
+    fn set_priority { mut m: Manager, id: AssetId, distance: f32, visible: bool } {
+        let a = get_asset{ m, id }
+        a.distance = distance
+        a.visible = visible
+    }
+
+    // The owner's payload is built: `resident_bytes` is what it holds (a GPU mesh's size), and
+    // `keep_bytes` false frees the file bytes.
+    fn confirm_resident { mut m: Manager, id: AssetId, resident_bytes: u64, keep_bytes: bool } {
+        let a = get_asset{ m, id }
+        if a.state != State::loaded and a.state != State::resident { return }
+        let mut now = resident_bytes
+        if keep_bytes { now = now + @as(u64, a.bytes.len) } else { free_bytes{ &m, a } }
+        m.resident = m.resident - a.accounted + now
+        a.accounted = now
+        a.state = State::resident
+        note_peak{ &m }
+    }
+
+    // The finest detail of (kind, id) the owner can draw now: loaded or resident.
+    fn find_best_detail { m: Manager, kind: u16, id: u64 } -> ?u8 {
+        for d in 0..MOST_DETAIL + 1 {
+            let i = map::get{ m = m.index, key = AssetKey{ kind, detail = d, id } } ifnull { continue }
+            let s = list::at{ list = m.assets, i = @as(usize, i) }.state
+            if s == State::loaded or s == State::resident { return d }
+        }
+        return null
+    }
+
+    fn next_event { mut m: Manager } -> ?Event {
+        let all = list::items{ list = m.events }
+        if m.events_head >= all.len {
+            list::clear{ list = &m.events }
+            m.events_head = 0
+            return null
+        }
+        let e = all[m.events_head]
+        m.events_head = m.events_head + 1
+        match e {
+            loaded{ id } => { get_asset{ m, id }.event_pending = false }
+            evict{ id } => {
+                let a = get_asset{ m, id }
+                if a.state == State::evicting { a.state = State::absent }
+            }
+            else => {}
+        }
+        return e
+    }
+
+    // ---- simulation data
+
+    // The asset's bytes, now: acquires it, and when they aren't in memory starts or finds the
+    // read and blocks on it (a stream wait). Release it when the simulation is done with it.
+    fn require { mut m: Manager, mut reader: Reader, id: AssetId } -> ![]u8 {
+        let a = get_asset{ m, id }
+        a.refs = a.refs + 1
+        a.last_used = m.update
+        if a.state == State::loaded or a.state == State::resident { return a.bytes }
+        if a.state == State::absent or a.state == State::evicting {
+            if not try start_read{ &m, &reader, index = id.index, hard = true, urgent = true } {
+                @panic("stream::require: the reader's reserved slots are all taken")
+            }
+        }
+        if not a.completed {
+            m.stats.waits = m.stats.waits + 1
+            m.stats.wait_bytes = m.stats.wait_bytes + @as(u64, a.source.length)
+            let r = stream::wait{ &reader, ticket = a.ticket }
+            a.completed = true
+            if r is err{ error } {
+                fail_read{ &m, a, why = error }
+                return error
+            }
+        }
+        a.completed = false
+        m.stats.loads = m.stats.loads + 1
+        a.state = State::resident
+        return a.bytes
+    }
+
+    // The file bytes if the manager holds them, without waiting: null while reading, after an
+    // eviction, or once the owner let them go (confirm_resident, keep_bytes false). What a
+    // simulation must never use (the determinism control does).
+    fn peek { m: Manager, id: AssetId } -> ?[]u8 {
+        let a = get_asset{ m, id }
+        if (a.state == State::loaded or a.state == State::resident) and a.bytes.len == @as(usize, a.source.length) { return a.bytes }
+        return null
+    }
+
+    // ---- the update
+
+    // One step: harvests finished reads, hands over at most the configured bytes and count,
+    // evicts down to the budget, and starts at most the configured reads, most valuable first.
+    fn update { mut m: Manager, mut reader: Reader } -> ! {
+        m.update = m.update + 1
+        pump{ &reader }
+        harvest{ &m, &reader }
+        hand_over{ &m }
+        if m.config.evict and m.resident > m.config.budget {
+            _ = make_room{ &m, need = 0, limit = 0xFFFFFFFFFFFFFFFF }
+        }
+        try issue{ &m, &reader }
+        note_peak{ &m }
+        if m.config.trace { try write_trace_line{ &m } }
+    }
+
+    fn harvest { mut m: Manager, mut reader: Reader } {
+        let all = list::items{ list = m.reading }
+        let mut keep: usize = 0
+        for index in all {
+            let a = list::at{ list = m.assets, i = @as(usize, index) }
+            if a.state != State::reading or a.completed { continue }
+            let st = take{ &reader, ticket = a.ticket } iferr {
+                all[keep] = index
+                keep = keep + 1
+                continue
+            }
+            match st {
+                pending => {
+                    all[keep] = index
+                    keep = keep + 1
+                }
+                done{ result } => {
+                    if result is err{ error } {
+                        fail_read{ &m, a, why = error }
+                    } else {
+                        a.completed = true
+                        _ = list::push{ list = &m.completed, item = index } iferr {}
+                    }
+                }
+            }
+        }
+        truncate_list{ list = &m.reading, len = keep }
+    }
+
+    fn hand_over { mut m: Manager } {
+        let all = list::items{ list = m.completed }
+        let mut bytes: u64 = 0
+        let mut count: u32 = 0
+        while m.completed_head < all.len {
+            let index = all[m.completed_head]
+            let a = list::at{ list = m.assets, i = @as(usize, index) }
+            if a.state != State::reading or not a.completed {
+                m.completed_head = m.completed_head + 1
+                continue
+            }
+            let n = @as(u64, a.bytes.len)
+            if count >= m.config.handover_count { break }
+            if count > 0 and bytes + n > m.config.handover_bytes { break }
+            m.completed_head = m.completed_head + 1
+            a.completed = false
+            bytes = bytes + n
+            count = count + 1
+            m.stats.loads = m.stats.loads + 1
+            if a.class == Class::simulation {
+                a.state = State::resident
+            } else {
+                a.state = State::loaded
+                a.event_pending = true
+                _ = list::push{ list = &m.events, item = Event::loaded{ id = AssetId{ index }, key = a.key, bytes = a.bytes } } iferr {}
+            }
+        }
+        if m.completed_head >= all.len {
+            list::clear{ list = &m.completed }
+            m.completed_head = 0
+        }
+        m.stats.handed_last = bytes
+        m.stats.handed_most = @max(m.stats.handed_most, bytes)
+    }
+
+    fn issue { mut m: Manager, mut reader: Reader } -> ! {
+        // The queue, most valuable first: held assets, then visible, then near, then oldest.
+        let q = list::items{ list = m.queue }
+        let mut cands = list::new(Candidate){ realloc = heap::alloc, heap = m.heap }
+        defer list::free{ list = &cands }
+        let mut keep: usize = 0
+        for index in q {
+            let a = list::at{ list = m.assets, i = @as(usize, index) }
+            let wants = a.refs > 0 or a.pinned or a.wanted_at >= m.update
+            if not wants or (a.state != State::absent and a.state != State::evicting) {
+                a.queued = false
+                continue
+            }
+            q[keep] = index
+            keep = keep + 1
+            try list::push{ list = &cands, item = Candidate{ value = value_to_load{ a = a.*, update = m.update }, index } }
+        }
+        truncate_list{ list = &m.queue, len = keep }
+        let c = list::items{ list = cands }
+        sort_candidates{ items = c }
+        let mut bytes: u64 = 0
+        let mut count: u32 = 0
+        // Bounded by the update's share, the manager's reads in flight, and the reader's room.
+        let flying = @as(u32, list::items{ list = m.reading }.len)
+        let room = if flying >= m.config.in_flight_most { 0 } else { m.config.in_flight_most - flying }
+        let most = @min(@min(m.config.issue_count, room), if c.len > 0 { count_free{ &reader } } else { 0 })
+        let mut i = c.len
+        while i > 0 {
+            i = i - 1
+            if count >= most { break }
+            let a = list::at{ list = m.assets, i = @as(usize, c[i].index) }
+            let n = @as(u64, a.source.length)
+            if count > 0 and bytes + n > m.config.issue_bytes { break }
+            let hard = a.refs > 0 or a.pinned
+            if not hard and m.resident + n > m.config.budget {
+                // A wish: only into room that less valuable cache can give.
+                let mut bar = a.*
+                bar.distance = a.distance + m.config.prefetch_margin
+                if not make_room{ &m, need = n, limit = value_to_keep{ a = bar, update = m.update } } { continue }
+            }
+            if not try start_read{ &m, &reader, index = c[i].index, hard, urgent = false } { break }
+            bytes = bytes + n
+            count = count + 1
+        }
+        m.stats.issued_last = bytes
+        m.stats.issued_most = @max(m.stats.issued_most, bytes)
+    }
+
+    // Allocates the asset's buffer and starts its read, making room first. A held asset with no
+    // room is read anyway, and reported. Whether it started: false when the reader's queue is
+    // full (a later update starts it).
+    fn start_read { mut m: Manager, mut reader: Reader, index: u32, hard: bool, urgent: bool } -> !bool {
+        let a = list::at{ list = m.assets, i = @as(usize, index) }
+        let n = @as(u64, a.source.length)
+        let over = m.resident + n > m.config.budget and not make_room{ &m, need = n, limit = 0xFFFFFFFFFFFFFFFF }
+        a.bytes = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = m.heap, count = @as(usize, a.source.length) }
+        a.ticket = submit_any{ &reader, file = a.source.file, offset = a.source.offset, into = a.bytes, user = @as(u64, index), urgent } iferr err{ error } {
+            free_bytes{ &m, a }
+            if error is queue_full { return false }
+            return error
+        }
+        if over and hard {
+            m.stats.over_budget = m.stats.over_budget + 1
+            try list::push{ list = &m.events, item = Event::over_budget{ resident = m.resident, budget = m.config.budget, needed = n, key = a.key } }
+        }
+        a.state = State::reading
+        a.completed = false
+        a.accounted = n
+        m.resident = m.resident + n
+        note_peak{ &m }
+        try list::push{ list = &m.reading, item = index }
+        return true
+    }
+
+    fn fail_read { mut m: Manager, a: *mut Asset, why: ReadError } {
+        m.stats.failed = m.stats.failed + 1
+        free_bytes{ &m, a }
+        m.resident = m.resident - a.accounted
+        a.accounted = 0
+        a.state = State::absent
+        a.completed = false
+        let index = index_of{ m, a }
+        _ = list::push{ list = &m.events, item = Event::failed{ id = AssetId{ index }, key = a.key, why } } iferr {}
+    }
+
+    fn index_of { m: Manager, a: *mut Asset } -> u32 {
+        return map::get{ m = m.index, key = a.key } ifnull 0
+    }
+
+    // Evicts unreferenced assets, least valuable first, until `need` more bytes fit the budget;
+    // only those less valuable than `limit`. Whether they fit.
+    fn make_room { mut m: Manager, need: u64, limit: u64 } -> bool {
+        if m.resident + need <= m.config.budget { return true }
+        if not m.config.evict { return false }
+        if m.victims_update != m.update {
+            // This update's order, made once: values don't change inside an update.
+            list::clear{ list = &m.victims }
+            m.victims_head = 0
+            m.victims_update = m.update
+            for &a at i in list::items{ list = m.assets } {
+                if evictable{ a = a } {
+                    _ = list::push{ list = &m.victims, item = Candidate{ value = value_to_keep{ a, update = m.update }, index = @as(u32, i) } } iferr {}
+                }
+            }
+            sort_candidates{ items = list::items{ list = m.victims } }
+        }
+        let v = list::items{ list = m.victims }
+        // All or nothing: evicting part of what is needed would free room some other read takes,
+        // and the next update would evict again (a wish evicting a wish, every other update).
+        let mut free: u64 = 0
+        let mut k = m.victims_head
+        while m.resident - free + need > m.config.budget {
+            if k >= v.len or v[k].value >= limit { return false }
+            let a = list::at{ list = m.assets, i = @as(usize, v[k].index) }
+            if evictable{ a = a.* } { free = free + a.accounted }
+            k = k + 1
+        }
+        while m.resident + need > m.config.budget and m.victims_head < v.len {
+            let c = v[m.victims_head]
+            m.victims_head = m.victims_head + 1
+            let a = list::at{ list = m.assets, i = @as(usize, c.index) }
+            if not evictable{ a = a.* } { continue }
+            evict_asset{ &m, a, index = c.index }
+        }
+        return m.resident + need <= m.config.budget
+    }
+
+    fn evictable { a: Asset } -> bool {
+        return a.refs == 0 and not a.pinned and not a.event_pending and (a.state == State::loaded or a.state == State::resident)
+    }
+
+    fn evict_asset { mut m: Manager, a: *mut Asset, index: u32 } {
+        free_bytes{ &m, a }
+        m.resident = m.resident - a.accounted
+        a.accounted = 0
+        m.stats.evictions = m.stats.evictions + 1
+        if a.class == Class::simulation {
+            a.state = State::absent
+        } else {
+            a.state = State::evicting
+            _ = list::push{ list = &m.events, item = Event::evict{ id = AssetId{ index }, key = a.key } } iferr {}
+        }
+    }
+
+    fn free_bytes { mut m: Manager, a: *mut Asset } {
+        if a.bytes.len > 0 {
+            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = m.heap, mem = a.bytes, count = 0 }
+        }
+        a.bytes = slice_empty{}
+    }
+
+    fn enqueue { mut m: Manager, index: u32 } {
+        let a = list::at{ list = m.assets, i = @as(usize, index) }
+        if a.queued { return }
+        if a.state != State::absent and a.state != State::evicting { return }
+        a.queued = true
+        m.queue_count = m.queue_count + 1
+        a.queue_order = m.queue_count
+        _ = list::push{ list = &m.queue, item = index } iferr { a.queued = false }
+    }
+
+    fn note_peak { mut m: Manager } {
+        m.stats.peak = @max(m.stats.peak, m.resident)
+    }
+
+    // A distance as 30 bits, nearer larger: 1/16 m steps to 67 km.
+    fn quantize_nearness { distance: f32 } -> u64 {
+        let d = @clamp(distance * 16.0, 0.0, 1073741823.0)
+        return 1073741823 - @as(u64, d)
+    }
+
+    // To keep (eviction order, smaller goes first): wanted, visible, near, recently used.
+    fn value_to_keep { a: Asset, update: u64 } -> u64 {
+        let wanted: u64 = if a.wanted_at >= update { 1 } else { 0 }
+        let visible: u64 = if a.visible { 1 } else { 0 }
+        return (wanted << 63) | (visible << 62) | (quantize_nearness{ distance = a.distance } << 32) | (a.last_used & 0xFFFFFFFF)
+    }
+
+    // To load (larger first): held, visible, near, queued earlier.
+    fn value_to_load { a: Asset, update: u64 } -> u64 {
+        let hard: u64 = if a.refs > 0 or a.pinned { 1 } else { 0 }
+        let visible: u64 = if a.visible { 1 } else { 0 }
+        return (hard << 63) | (visible << 62) | (quantize_nearness{ distance = a.distance } << 32) | (0xFFFFFFFF - (a.queue_order & 0xFFFFFFFF))
+    }
+
+    // Ascending by value, then index: the same order on every run.
+    fn sort_candidates { items: []mut Candidate } {
+        sort_by(Candidate){ items, before = is_before }
+    }
+
+    fn is_before { a: Candidate, b: Candidate } -> bool {
+        return a.value < b.value or (a.value == b.value and a.index < b.index)
+    }
+
+    fn truncate_list(T) { mut list: list::List(T, heap::Heap), len: usize } {
+        while list::items{ list }.len > len { _ = list::pop{ &list } }
+    }
+
+    fn write_trace_line { mut m: Manager } -> ! {
+        let mut reading: u32 = 0
+        for index in list::items{ list = m.reading } { reading = reading + 1 }
+        try @fmt(&m.trace, "{} update {} resident {} peak {} budget {} reading {} handed {} issued {} loads {} evictions {} waits {} over {}\n",
+            m.config.name, m.update, m.resident, m.stats.peak, m.config.budget, reading, m.stats.handed_last, m.stats.issued_last,
+            m.stats.loads, m.stats.evictions, m.stats.waits, m.stats.over_budget)
+    }
+
+    // The trace so far: one line per update (ManagerConfig.trace).
+    fn get_trace { m: Manager } -> []u8 { return utf8::view(heap::Heap){ b = m.trace }.bytes }
+
+    // Assets someone still holds: a leak at shutdown. Pins aren't counted.
+    fn count_leaks { m: Manager } -> u32 {
+        let mut n: u32 = 0
+        for &a in list::items{ list = m.assets } { if a.refs > 0 { n = n + 1 } }
+        return n
+    }
+
+    // Cancels reads in flight and frees everything. Fails with leaked_references, naming one,
+    // when an asset is still held: a user that never released.
+    fn close_manager { mut m: Manager, mut reader: Reader } -> ! {
+        let mut leaked: u32 = 0
+        let mut first = AssetKey{ kind = 0, detail = 0, id = 0 }
+        let mut first_refs: u32 = 0
+        for &a in list::items{ list = m.assets } {
+            if a.state == State::reading and not a.completed { cancel{ &reader, ticket = a.ticket } }
+            if a.state == State::reading and a.completed { _ = take{ &reader, ticket = a.ticket } iferr {} }
+            if a.refs > 0 {
+                if leaked == 0 { first = a.key; first_refs = a.refs }
+                leaked = leaked + 1
+            }
+            if a.bytes.len > 0 { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = m.heap, mem = a.bytes, count = 0 } }
+            a.bytes = slice_empty{}
+        }
+        list::free{ list = &m.assets }
+        map::free{ m = &m.index }
+        list::free{ list = &m.queue }
+        list::free{ list = &m.reading }
+        list::free{ list = &m.completed }
+        list::free{ list = &m.events }
+        list::free{ list = &m.victims }
+        utf8::free(heap::Heap){ b = &m.trace }
+        m.resident = 0
+        if leaked > 0 { return leaked_references{ count = leaked, key = first, refs = first_refs } }
+    }
+}

@@ -1,0 +1,287 @@
+// The numbers: each backend's throughput and latency, cold and warm; IoRing's for the decision
+// (engine/stream/README.md, Why); one manager update's cost with 5000 assets.
+//
+// Cold: before each cold run the file is rewritten with FILE_FLAG_NO_BUFFERING |
+// FILE_FLAG_WRITE_THROUGH, which leaves none of its pages in the system cache, so the next read
+// goes to the disk. Windows only: the IoRing probe and the cold rewrite are this program's
+// externs, never engine/stream's.
+
+use std::{Clock, Fs, Io, Mem, Threads, alloc, clock, fs, heap, task, thread, utf8}
+
+namespace bench {
+    extern fn CreateFileW { mut fs: Fs, name: *u16, access: u32, share: u32, security: ?*u8, disposition: u32, flags: u32, template: u64 } -> u64
+    extern fn CloseHandle { mut fs: Fs, handle: u64 } -> i32
+    extern fn WriteFile { mut fs: Fs, file: u64, buf: *u8, count: u32, mut done: u32, overlapped: ?*u8 } -> i32
+    extern fn GetModuleHandleW { mut fs: Fs, name: *u16 } -> ?*u8
+    extern fn GetProcAddress { mut fs: Fs, module: *u8, name: cstr } -> ?*u8
+
+    struct CreateFlags { required: u32, advisory: u32 }
+    struct HandleRef { kind: u32, handle: u64 }
+    struct BufferRef { kind: u32, address: *mut u8 }
+    struct Cqe { user: u64, result: i32, information: u64 }
+    struct Caps { max_version: u32, max_sq: u32, max_cq: u32, features: u32 }
+
+    // kernelbase's IoRing, looked up at run time: a Windows without it gives null.
+    capability IoRing {
+        query: extern fn{ caps: *mut Caps } -> i32,
+        create: extern fn{ version: u32, flags: CreateFlags, sq: u32, cq: u32, ring: *mut u64 } -> i32,
+        close: extern fn{ ring: u64 } -> i32,
+        submit: extern fn{ ring: u64, wait: u32, ms: u32, submitted: ?*mut u32 } -> i32,
+        pop: extern fn{ ring: u64, cqe: *mut Cqe } -> i32,
+        build_read: extern fn{ ring: u64, file: HandleRef, buffer: BufferRef, count: u32, offset: u64, user: u64, flags: u32 } -> i32,
+    }
+
+    const GENERIC_READ: u32 = 0x80000000
+    const GENERIC_WRITE: u32 = 0x40000000
+    const OPEN_EXISTING: u32 = 3
+    const FLAG_OVERLAPPED: u32 = 0x40000000
+    const FLAG_UNCACHED_WRITE: u32 = 0xA0000080          // NO_BUFFERING | WRITE_THROUGH | NORMAL
+    const MIB: usize = 1048576
+
+    fn widen { s: []u8, out: []mut u16 } -> *u16 {
+        for c at i in s { out[i] = @as(u16, c) }
+        out[s.len] = 0
+        return out.ptr
+    }
+
+    fn load_ioring { mut fs: Fs } -> ?IoRing {
+        let mut name: [32]u16
+        let m = GetModuleHandleW{ &fs, name = widen{ s = "kernelbase.dll", out = name[..] } } ifnull { return null }
+        let q = GetProcAddress{ &fs, module = m, name = "QueryIoRingCapabilities" } ifnull { return null }
+        let c = GetProcAddress{ &fs, module = m, name = "CreateIoRing" } ifnull { return null }
+        let x = GetProcAddress{ &fs, module = m, name = "CloseIoRing" } ifnull { return null }
+        let s = GetProcAddress{ &fs, module = m, name = "SubmitIoRing" } ifnull { return null }
+        let p = GetProcAddress{ &fs, module = m, name = "PopIoRingCompletion" } ifnull { return null }
+        let b = GetProcAddress{ &fs, module = m, name = "BuildIoRingReadFile" } ifnull { return null }
+        return IoRing{ query = @cast(_, q), create = @cast(_, c), close = @cast(_, x), submit = @cast(_, s), pop = @cast(_, p), build_read = @cast(_, b) }
+    }
+
+    // Rewrites `data` to `path` so that no page of it stays in the system cache.
+    fn make_cold { mut fs: Fs, path: []u8, data: []u8 } {
+        let mut wname: [512]u16
+        let f = CreateFileW{ &fs, name = widen{ s = path, out = wname[..] }, access = GENERIC_WRITE, share = 7, security = null, disposition = OPEN_EXISTING, flags = FLAG_UNCACHED_WRITE, template = 0 }
+        let mut done: u32 = 0
+        let chunks = data.len / MIB
+        for i in 0..chunks { _ = WriteFile{ &fs, file = f, buf = data.ptr + i * MIB, count = @as(u32, MIB), done = &done, overlapped = null } }
+        _ = CloseHandle{ &fs, handle = f }
+    }
+
+    struct IoNumbers { mib_s: u64, submit_us: u64, total_ms: u64, latency_mean_us: u64, latency_most_us: u64, equal: bool }
+
+    fn now { mut clock: Clock } -> u64 { return clock::read_monotonic{ &clock } }
+
+    // 64 reads of 1 MiB, then 32 lone reads of 256 KiB, through a reader with `workers`.
+    fn measure_reader { mut fs: Fs, mut threads: Threads, mut clock: Clock, heap: *mut heap::Heap, path: []u8, data: []u8, out: []mut u8, backend: stream::Backend, workers: u32, cold: bool } -> !IoNumbers {
+        let mut reader = try stream::open_reader{ &fs, heap, config = stream::ReaderConfig{ backend, depth = 64, .. } }
+        let mut w0: task::Task(!)
+        let mut w1: task::Task(!)
+        if workers > 0 { try stream::start_worker{ &fs, &threads, &reader, task = &w0 } }
+        if workers > 1 { try stream::start_worker{ &fs, &threads, &reader, task = &w1 } }
+        if cold { make_cold{ &fs, path, data } }
+        let file = try stream::open_file{ &reader, path }
+        for &b in out { b = 0 }
+        let done = try alloc::make(stream::Completion, heap::Heap){ realloc = heap::alloc, heap, count = 64 }
+        let t0 = now{ &clock }
+        for i in 0..64 {
+            _ = try stream::submit_read{ &reader, file, offset = @as(u64, i * MIB), into = out[i * MIB..(i + 1) * MIB], user = @as(u64, i) }
+        }
+        let t1 = now{ &clock }
+        let mut got: usize = 0
+        while got < 64 {
+            got = got + stream::poll{ &reader, into = done }
+            if got < 64 { thread::yield_now{ &threads } }
+        }
+        let t2 = now{ &clock }
+        let v: []u8 = out
+        let equal = v == data
+        if cold { make_cold{ &fs, path, data } }
+        let mut lat_total: u64 = 0
+        let mut lat_most: u64 = 0
+        for i in 0..32 {
+            let at = (i * 1993 * 1024) % (60 * MIB)
+            let s0 = now{ &clock }
+            _ = try stream::submit_read{ &reader, file, offset = @as(u64, at), into = out[0..262144], user = 0 }
+            while stream::poll{ &reader, into = done[0..1] } == 0 { thread::yield_now{ &threads } }
+            let l = (now{ &clock } - s0) / 1000
+            lat_total = lat_total + l
+            lat_most = @max(lat_most, l)
+        }
+        if workers > 0 { stream::stop_worker{ &threads, &reader, task = &w0 } }
+        if workers > 1 { stream::stop_worker{ &threads, &reader, task = &w1 } }
+        stream::close_reader{ &reader }
+        _ = alloc::resize(stream::Completion, heap::Heap){ realloc = heap::alloc, heap, mem = done, count = 0 }
+        let total = @max(t2 - t0, 1)
+        return IoNumbers{ mib_s = 64 * 1000000000 / total, submit_us = (t1 - t0) / 1000, total_ms = total / 1000000,
+            latency_mean_us = lat_total / 32, latency_most_us = lat_most, equal }
+    }
+
+    // The same through IoRing on a buffered, overlapped handle (the decision's other side).
+    fn measure_ioring { mut fs: Fs, mut threads: Threads, mut clock: Clock, path: []u8, data: []u8, out: []mut u8, cold: bool } -> ?IoNumbers {
+        let mut api = load_ioring{ &fs } ifnull { return null }
+        let mut caps: Caps
+        if api.query{ caps = &caps } != 0 { return null }
+        let mut ring: u64 = 0
+        if api.create{ version = caps.max_version, flags = CreateFlags{ required = 0, advisory = 0 }, sq = 128, cq = 256, ring = &ring } != 0 { return null }
+        if cold { make_cold{ &fs, path, data } }
+        let mut wname: [512]u16
+        let f = CreateFileW{ &fs, name = widen{ s = path, out = wname[..] }, access = GENERIC_READ, share = 7, security = null, disposition = OPEN_EXISTING, flags = FLAG_OVERLAPPED | 0x80, template = 0 }
+        for &b in out { b = 0 }
+        let t0 = now{ &clock }
+        for i in 0..64 {
+            _ = api.build_read{ ring, file = HandleRef{ kind = 0, handle = f }, buffer = BufferRef{ kind = 0, address = out.ptr + i * MIB }, count = @as(u32, MIB), offset = @as(u64, i * MIB), user = @as(u64, i), flags = 0 }
+        }
+        _ = api.submit{ ring, wait = 0, ms = 0, submitted = null }
+        let t1 = now{ &clock }
+        let mut got: u32 = 0
+        while got < 64 {
+            let mut cqe: Cqe
+            if api.pop{ ring, cqe = &cqe } == 0 { got = got + 1 } else { _ = api.submit{ ring, wait = 1, ms = 1000, submitted = null } }
+        }
+        let t2 = now{ &clock }
+        let v: []u8 = out
+        let equal = v == data
+        if cold {
+            _ = CloseHandle{ &fs, handle = f }
+            make_cold{ &fs, path, data }
+        }
+        let g = if cold { CreateFileW{ &fs, name = widen{ s = path, out = wname[..] }, access = GENERIC_READ, share = 7, security = null, disposition = OPEN_EXISTING, flags = FLAG_OVERLAPPED | 0x80, template = 0 } } else { f }
+        let mut lat_total: u64 = 0
+        let mut lat_most: u64 = 0
+        for i in 0..32 {
+            let at = (i * 1993 * 1024) % (60 * MIB)
+            let s0 = now{ &clock }
+            _ = api.build_read{ ring, file = HandleRef{ kind = 0, handle = g }, buffer = BufferRef{ kind = 0, address = out.ptr }, count = 262144, offset = @as(u64, at), user = 0, flags = 0 }
+            _ = api.submit{ ring, wait = 0, ms = 0, submitted = null }
+            while true {
+                let mut cqe: Cqe
+                if api.pop{ ring, cqe = &cqe } == 0 { break }
+                thread::yield_now{ &threads }
+            }
+            let l = (now{ &clock } - s0) / 1000
+            lat_total = lat_total + l
+            lat_most = @max(lat_most, l)
+        }
+        _ = CloseHandle{ &fs, handle = g }
+        _ = api.close{ ring }
+        let total = @max(t2 - t0, 1)
+        return IoNumbers{ mib_s = 64 * 1000000000 / total, submit_us = (t1 - t0) / 1000, total_ms = total / 1000000,
+            latency_mean_us = lat_total / 32, latency_most_us = lat_most, equal }
+    }
+
+    struct UpdateNumbers { assets: u32, held: u32, wishes: u32, steady_ns_mean: u64, steady_us_most: u64, wishes_ns_mean: u64, churn_ns_mean: u64, churn_us_most: u64, churn_evictions: u64 }
+
+    // One manager, 5000 assets of 12 KiB. Steady: 300 held and loaded, 300 wishes renewed each
+    // update, nothing to read. Churn: a budget of 2 MiB, 5 assets let go and 5 new held each
+    // update (reads, evictions, and the victims' order over all 5000 rebuilt).
+    fn measure_update { mut fs: Fs, mut threads: Threads, mut clock: Clock, heap: *mut heap::Heap, path: []u8 } -> !UpdateNumbers {
+        let mut reader = try stream::open_reader{ &fs, heap, config = stream::ReaderConfig{ backend = stream::Backend::worker, .. } }
+        let mut w0: task::Task(!)
+        try stream::start_worker{ &fs, &threads, &reader, task = &w0 }
+        let file = try stream::open_file{ &reader, path }
+        let size: u32 = 12288
+        let count: u32 = 5000
+        let mut m = stream::new_manager{ heap, config = stream::ManagerConfig{ budget = 64 << 20, .. } }
+        for i in 0..count {
+            _ = try stream::declare{ &m, key = stream::AssetKey{ kind = 1, detail = 0, id = @as(u64, i) },
+                source = stream::Source{ file, offset = @as(u64, i) * @as(u64, size), length = size }, class = stream::Class::render }
+        }
+        for i in 0..300 { stream::acquire{ &m, id = stream::AssetId{ index = i } } }
+        for i in 300..600 { stream::prefetch{ &m, id = stream::AssetId{ index = i }, distance = @as(f32, i), visible = false } }
+        // Load them all.
+        for _ in 0..2000 {
+            for i in 300..600 { stream::prefetch{ &m, id = stream::AssetId{ index = i }, distance = @as(f32, i), visible = false } }
+            try stream::update{ &m, &reader }
+            drain{ &m }
+            if stream::get_stats{ m }.loads >= 600 { break }
+            thread::yield_now{ &threads }
+        }
+        let mut n = UpdateNumbers{ assets = count, held = 300, wishes = 300, steady_ns_mean = 0, steady_us_most = 0, wishes_ns_mean = 0, churn_ns_mean = 0, churn_us_most = 0, churn_evictions = 0 }
+        let mut total: u64 = 0
+        let mut wish_total: u64 = 0
+        for _ in 0..2000 {
+            let w0t = now{ &clock }
+            for i in 300..600 { stream::prefetch{ &m, id = stream::AssetId{ index = i }, distance = @as(f32, i), visible = false } }
+            let t0 = now{ &clock }
+            try stream::update{ &m, &reader }
+            let t1 = now{ &clock }
+            drain{ &m }
+            wish_total = wish_total + (t0 - w0t)
+            total = total + (t1 - t0)
+            n.steady_us_most = @max(n.steady_us_most, (t1 - t0) / 1000)
+        }
+        n.steady_ns_mean = total / 2000
+        n.wishes_ns_mean = wish_total / 2000
+        for i in 0..300 { stream::release{ &m, id = stream::AssetId{ index = i } } }
+        try stream::close_manager{ &m, &reader }
+        // Churn.
+        let mut c = stream::new_manager{ heap, config = stream::ManagerConfig{ budget = 2 << 20, .. } }
+        for i in 0..count {
+            _ = try stream::declare{ m = &c, key = stream::AssetKey{ kind = 1, detail = 0, id = @as(u64, i) },
+                source = stream::Source{ file, offset = @as(u64, i) * @as(u64, size), length = size }, class = stream::Class::render }
+        }
+        for i in 0..100 { stream::acquire{ m = &c, id = stream::AssetId{ index = i } } }
+        total = 0
+        let rounds: u32 = 900
+        for k in 0..rounds {
+            for j in 0..5 {
+                stream::release{ m = &c, id = stream::AssetId{ index = k * 5 + j } }
+                stream::acquire{ m = &c, id = stream::AssetId{ index = k * 5 + j + 100 } }
+            }
+            let t0 = now{ &clock }
+            try stream::update{ m = &c, &reader }
+            let t1 = now{ &clock }
+            drain{ m = &c }
+            total = total + (t1 - t0)
+            n.churn_us_most = @max(n.churn_us_most, (t1 - t0) / 1000)
+        }
+        n.churn_ns_mean = total / @as(u64, rounds)
+        n.churn_evictions = stream::get_stats{ m = c }.evictions
+        for k in rounds * 5..rounds * 5 + 100 { stream::release{ m = &c, id = stream::AssetId{ index = k } } }
+        try stream::close_manager{ m = &c, &reader }
+        stream::stop_worker{ &threads, &reader, task = &w0 }
+        stream::close_reader{ &reader }
+        return n
+    }
+
+    fn drain { mut m: stream::Manager } {
+        while true {
+            let e = stream::next_event{ &m } ifnull { break }
+            if e is loaded{ id } { stream::confirm_resident{ &m, id, resident_bytes = 0, keep_bytes = true } }
+        }
+    }
+
+    fn run_bench { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, dir: []u8 } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        defer utf8::free(heap::Heap){ &b }
+        try demo::make_dirs{ &fs, path = dir }
+        let path = try demo::make_path{ dir, name = "bench.bin", &b }
+        let data = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 64 * MIB }
+        demo::fill_asset{ key = stream::AssetKey{ kind = 11, detail = 0, id = 0 }, into = data }
+        _ = try fs::write_all{ &fs, path, bytes = data }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 64 * MIB }
+        for cold in [false, true] {
+            let cache = if cold { "cold" } else { "warm" }
+            for k in 0..3 {
+                let backend = if k == 0 { stream::Backend::sync } else { stream::Backend::worker }
+                let workers: u32 = if k == 0 { 0 } else { @as(u32, k) }
+                let name = match k { 0 => "sync", 1 => "worker1", else => "worker2" }
+                // Warm runs read once first, so the file is in the cache.
+                if not cold { _ = try measure_reader{ &fs, &threads, &clock, heap = &h, path, data, out, backend, workers, cold } }
+                let r = try measure_reader{ &fs, &threads, &clock, heap = &h, path, data, out, backend, workers, cold }
+                _ = @fmt(&io, "bench io backend={} cache={} mib_s={} submit_us={} total_ms={} latency_us_mean={} latency_us_most={} equal={}\n",
+                    name, cache, r.mib_s, r.submit_us, r.total_ms, r.latency_mean_us, r.latency_most_us, r.equal)
+            }
+            if not cold { _ = measure_ioring{ &fs, &threads, &clock, path, data, out, cold } }
+            if measure_ioring{ &fs, &threads, &clock, path, data, out, cold } is some{ value } {
+                _ = @fmt(&io, "bench io backend=ioring cache={} mib_s={} submit_us={} total_ms={} latency_us_mean={} latency_us_most={} equal={}\n",
+                    cache, value.mib_s, value.submit_us, value.total_ms, value.latency_mean_us, value.latency_most_us, value.equal)
+            } else {
+                _ = @fmt(&io, "bench io backend=ioring cache={} unavailable\n", cache)
+            }
+        }
+        let u = try measure_update{ &fs, &threads, &clock, heap = &h, path }
+        _ = @fmt(&io, "bench update assets={} held={} wishes={} steady_ns_mean={} steady_us_most={} wishes_ns_mean={} churn_ns_mean={} churn_us_most={} churn_evictions={}\n",
+            u.assets, u.held, u.wishes, u.steady_ns_mean, u.steady_us_most, u.wishes_ns_mean, u.churn_ns_mean, u.churn_us_most, u.churn_evictions)
+    }
+}

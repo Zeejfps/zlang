@@ -1,0 +1,178 @@
+// stream: the derived-data cache's keys (PLAN.md, Assets: "one cache, keyed by content hash").
+//
+//   let mut k = stream::start_key{ tool = "terrain", version = 3 }
+//   k = stream::add_bytes{ key = k, bytes = commands }          // every input's bytes
+//   k = stream::add_u64{ key = k, value = @as(u64, level) }     // and every number that changes the output
+//   let path = try stream::make_entry_path(S){ realloc, heap, root = "engine/slice/out/derived", kind = "terrain", key = k, ext = "bin" }
+//   if not stream::is_entry_present{ &fs, path } { ...build, then stream::publish_entry{ &fs, path, bytes } }
+//
+// Two ways to know an entry is fresh:
+// - **Content-addressed** (the default): the key is in the entry's name, so an entry that exists
+//   is fresh, and two inputs never share a file. Old entries are garbage, never wrong.
+// - **Named** (an output whose name others read, as texture_tool's KTX2 files): a stamp file beside
+//   it, NAME.key, holds the key as 16 hex digits; fresh when the stamp holds the current key and
+//   the output exists (is_stamp_fresh, write_stamp).
+//
+// The hash is XXH64 (Yann Collet's, the reference's test vectors in cache_test.ctx): 8 bytes a
+// step, about 10 GB/s at -O2, where texture_tool's FNV-1a goes a byte a step.
+
+use std::{Fs, alloc, fs, utf8}
+
+namespace stream {
+    const P1: u64 = 0x9E3779B185EBCA87
+    const P2: u64 = 0xC2B2AE3D27D4EB4F
+    const P3: u64 = 0x165667B19E3779F9
+    const P4: u64 = 0x85EBCA77C2B2AE63
+    const P5: u64 = 0x27D4EB2F165667C5
+
+    fn rotate_left { x: u64, r: u64 } -> u64 {
+        return (x <<% r) | (x >> (64 - r))
+    }
+
+    fn read_u64_le { b: []u8, at: usize } -> u64 {
+        let s = b[at..at + 8]
+        return @as(u64, s[0]) | (@as(u64, s[1]) << 8) | (@as(u64, s[2]) << 16) | (@as(u64, s[3]) << 24)
+            | (@as(u64, s[4]) << 32) | (@as(u64, s[5]) << 40) | (@as(u64, s[6]) << 48) | (@as(u64, s[7]) <<% 56)
+    }
+
+    fn read_u32_le { b: []u8, at: usize } -> u64 {
+        let s = b[at..at + 4]
+        return @as(u64, s[0]) | (@as(u64, s[1]) << 8) | (@as(u64, s[2]) << 16) | (@as(u64, s[3]) << 24)
+    }
+
+    fn mix_round { acc: u64, input: u64 } -> u64 {
+        let a = acc +% input *% P2
+        return rotate_left{ x = a, r = 31 } *% P1
+    }
+
+    fn merge_round { acc: u64, value: u64 } -> u64 {
+        let a = acc ^ mix_round{ acc = 0, input = value }
+        return a *% P1 +% P4
+    }
+
+    // XXH64 of `bytes` with `seed`.
+    fn hash_bytes { bytes: []u8, seed: u64 } -> u64 {
+        let n = bytes.len
+        let mut at: usize = 0
+        let mut h: u64 = 0
+        if n >= 32 {
+            let mut acc1 = seed +% P1 +% P2
+            let mut acc2 = seed +% P2
+            let mut acc3 = seed
+            let mut acc4 = seed -% P1
+            while at + 32 <= n {
+                acc1 = mix_round{ acc = acc1, input = read_u64_le{ b = bytes, at } }
+                acc2 = mix_round{ acc = acc2, input = read_u64_le{ b = bytes, at = at + 8 } }
+                acc3 = mix_round{ acc = acc3, input = read_u64_le{ b = bytes, at = at + 16 } }
+                acc4 = mix_round{ acc = acc4, input = read_u64_le{ b = bytes, at = at + 24 } }
+                at = at + 32
+            }
+            h = rotate_left{ x = acc1, r = 1 } +% rotate_left{ x = acc2, r = 7 } +% rotate_left{ x = acc3, r = 12 } +% rotate_left{ x = acc4, r = 18 }
+            h = merge_round{ acc = h, value = acc1 }
+            h = merge_round{ acc = h, value = acc2 }
+            h = merge_round{ acc = h, value = acc3 }
+            h = merge_round{ acc = h, value = acc4 }
+        } else {
+            h = seed +% P5
+        }
+        h = h +% @as(u64, n)
+        while at + 8 <= n {
+            h = h ^ mix_round{ acc = 0, input = read_u64_le{ b = bytes, at } }
+            h = rotate_left{ x = h, r = 27 } *% P1 +% P4
+            at = at + 8
+        }
+        if at + 4 <= n {
+            h = h ^ (read_u32_le{ b = bytes, at } *% P1)
+            h = rotate_left{ x = h, r = 23 } *% P2 +% P3
+            at = at + 4
+        }
+        while at < n {
+            h = h ^ (@as(u64, bytes[at]) *% P5)
+            h = rotate_left{ x = h, r = 11 } *% P1
+            at = at + 1
+        }
+        h = h ^ (h >> 33)
+        h = h *% P2
+        h = h ^ (h >> 29)
+        h = h *% P3
+        h = h ^ (h >> 32)
+        return h
+    }
+
+    // A cache key: a hash that each input folds into, in order.
+    struct Key { hash: u64 }
+
+    // A key for `tool` at `version`: bump the version when the tool's output changes for the same
+    // inputs (texture_tool's rule: code isn't hashed).
+    fn start_key { tool: []u8, version: u32 } -> Key {
+        return add_u64{ key = Key{ hash = hash_bytes{ bytes = tool, seed = 0 } }, value = @as(u64, version) }
+    }
+
+    fn add_bytes { key: Key, bytes: []u8 } -> Key {
+        return Key{ hash = hash_bytes{ bytes, seed = key.hash } }
+    }
+
+    fn add_u64 { key: Key, value: u64 } -> Key {
+        let mut b: [8]u8
+        for i in 0..8 { b[i] = @trunc(u8, value >> (@as(u64, i) * 8)) }
+        return Key{ hash = hash_bytes{ bytes = b[..], seed = key.hash } }
+    }
+
+    // ROOT/KIND/KEY.EXT, KEY as 16 lowercase hex digits: a content-addressed entry.
+    fn make_entry_path(S) { realloc: alloc::Fn(S), heap: *mut S, root: []u8, kind: []u8, key: Key, ext: []u8 } -> !alloc::Bytes {
+        let mut b = utf8::builder(S){ realloc, heap }
+        defer utf8::free(S){ &b }
+        try @fmt(&b, "{}/{}/{:016x}.{}", root, kind, key.hash, ext)
+        let v = utf8::view(S){ b }.bytes
+        let out = try alloc::make(u8, S){ realloc, heap, count = v.len }
+        for c at i in v { out[i] = c }
+        return out
+    }
+
+    // Whether a content-addressed entry exists, and so is fresh.
+    fn is_entry_present { mut fs: Fs, path: []u8 } -> bool {
+        return fs::size{ &fs, path } is ok
+    }
+
+    // Writes `bytes` to PATH.tmp, then renames it over `path`: no reader sees half an entry, and
+    // a build that dies leaves no entry that looks fresh.
+    fn publish_entry { mut fs: Fs, path: []u8, bytes: []u8 } -> ! {
+        let mut tmp: [1024]u8
+        if path.len + 4 > tmp.len { return path_too_long{ len = path.len } }
+        for c at i in path { tmp[i] = c }
+        for c at i in ".tmp" { tmp[path.len + i] = c }
+        let t = tmp[0..path.len + 4]
+        _ = try fs::write_all{ &fs, path = t, bytes }
+        try fs::rename{ &fs, from = t, to = path }
+    }
+
+    error path_too_long{ len: usize }
+
+    // The key as 16 hex digits.
+    fn format_key { key: Key, into: *mut [16]u8 } {
+        let digits = "0123456789abcdef"
+        for i in 0..16 {
+            into.*[i] = digits[@as(usize, (key.hash >> (@as(u64, 15 - i) * 4)) & 15)]
+        }
+    }
+
+    // A named output's stamp: STAMP holds the key it was built from. Fresh when it does and
+    // `output` exists.
+    fn is_stamp_fresh { mut fs: Fs, stamp: []u8, output: []u8, key: Key } -> bool {
+        let mut want: [16]u8
+        format_key{ key, into = &want }
+        let mut have: [17]u8
+        let file = fs::open{ &fs, path = stamp, mode = fs::Mode::read } iferr { return false }
+        defer _ = fs::close{ &fs, file }
+        let n = fs::read_at{ &fs, file, offset = 0, into = have[..] } iferr { return false }
+        if n != 16 or have[0..16] != want[..] { return false }
+        return is_entry_present{ &fs, path = output }
+    }
+
+    // Writes the stamp after the output is complete, so a stamp never names a half-built output.
+    fn write_stamp { mut fs: Fs, stamp: []u8, key: Key } -> ! {
+        let mut text: [16]u8
+        format_key{ key, into = &text }
+        try publish_entry{ &fs, path = stamp, bytes = text[..] }
+    }
+}

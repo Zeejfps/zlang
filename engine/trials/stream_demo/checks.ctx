@@ -1,0 +1,219 @@
+// The reference-count check and the async-against-sync read check.
+//
+// refs: 24 assets of 1 MiB in one file, a budget of 8 MiB. Asset A is held while each other asset
+// is held, loaded and let go in turn (pressure: evictions every step); A must stay, with its
+// bytes. Released, the same pressure must evict it; held again, it reloads with equal bytes.
+// Shutdown finds no reference left. `--leak` holds one more asset and never lets go: shutdown must
+// name it.
+//
+// reads: 600 reads at seeded offsets and lengths in a 5 MiB + 777-byte file, through a backend,
+// each compared with the same bytes read synchronously (fs::read_all); reads spanning the end
+// must fail with past_end, and reads ending exactly at the end must succeed. `--off-by-one`
+// compares against the synchronous bytes one further on: every comparison must then fail.
+
+use std::{Fs, Mem, Threads, alloc, fs, heap, task, utf8}
+
+namespace demo {
+    const KIND_TEST: u16 = 9
+
+    fn make_path { dir: []u8, name: []u8, mut b: utf8::Builder(heap::Heap) } -> ![]u8 {
+        utf8::clear(heap::Heap){ &b }
+        try @fmt(&b, "{}/{}", dir, name)
+        return utf8::view(heap::Heap){ b }.bytes
+    }
+
+    // A file of `count` assets of `size` bytes, asset i at i * size, its bytes the generator's.
+    fn write_test_file { mut fs: Fs, heap: *mut heap::Heap, path: []u8, count: usize, size: usize, kind: u16 } -> ! {
+        let buf = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = count * size }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = buf, count = 0 }
+        for i in 0..count {
+            fill_asset{ key = stream::AssetKey{ kind, detail = 0, id = @as(u64, i) }, into = buf[i * size..(i + 1) * size] }
+        }
+        _ = try fs::write_all{ &fs, path, bytes = buf }
+    }
+
+    struct RefsResult { survived: bool, pressure_evictions: u64, evicted_after_release: bool, reloaded_equal: bool, leaks: u32, leak_kind: u16, leak_id: u64, closed: bool }
+
+    // Updates until `id` is in memory, draining and confirming each event: whether it got there.
+    fn load_now { mut m: stream::Manager, mut reader: stream::Reader, id: stream::AssetId, scratch: []mut u8 } -> !bool {
+        for _ in 0..100 {
+            try stream::update{ &m, &reader }
+            while true {
+                let e = stream::next_event{ &m } ifnull { break }
+                if e is loaded{ id = got, key, bytes } {
+                    if not is_asset_intact{ key, bytes, scratch } { return false }
+                    stream::confirm_resident{ &m, id = got, resident_bytes = 0, keep_bytes = true }
+                }
+            }
+            let s = stream::get_state{ m, id }
+            if s == stream::State::resident { return true }
+        }
+        return false
+    }
+
+    fn is_held_state { s: stream::State } -> bool {
+        return s == stream::State::loaded or s == stream::State::resident
+    }
+
+    fn run_refs { mut fs: Fs, mut mem: Mem, dir: []u8, leak: bool } -> !RefsResult {
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        defer utf8::free(heap::Heap){ &b }
+        try make_dirs{ &fs, path = dir }
+        let path = try make_path{ dir, name = "refs.bin", &b }
+        let size: usize = 1048576
+        try write_test_file{ &fs, heap = &h, path, count = 24, size, kind = KIND_TEST }
+        let scratch = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = size }
+        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let file = try stream::open_file{ &reader, path }
+        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 8 * size, .. } }
+        let mut ids: [24]stream::AssetId
+        for i in 0..24 {
+            ids[i] = try stream::declare{ &m, key = stream::AssetKey{ kind = KIND_TEST, detail = 0, id = @as(u64, i) },
+                source = stream::Source{ file, offset = @as(u64, i * size), length = @as(u32, size) }, class = stream::Class::render }
+        }
+        let mut r = RefsResult{ survived = true, pressure_evictions = 0, evicted_after_release = false, reloaded_equal = false, leaks = 0, leak_kind = 0, leak_id = 0, closed = false }
+        let a = ids[0]
+        stream::acquire{ &m, id = a }
+        if not try load_now{ &m, &reader, id = a, scratch } { return r }
+        let first = stream::hash_bytes{ bytes = stream::peek{ m, id = a } ifnull slice_bytes{}, seed = 0 }
+        // Pressure while A is held.
+        let before = stream::get_stats{ m }.evictions
+        for i in 1..24 {
+            stream::acquire{ &m, id = ids[i] }
+            if not try load_now{ &m, &reader, id = ids[i], scratch } { r.survived = false }
+            stream::release{ &m, id = ids[i] }
+            if not is_held_state{ s = stream::get_state{ m, id = a } } { r.survived = false }
+        }
+        r.pressure_evictions = stream::get_stats{ m }.evictions - before
+        let still = stream::peek{ m, id = a } ifnull slice_bytes{}
+        if not is_asset_intact{ key = stream::get_key{ m, id = a }, bytes = still, scratch } { r.survived = false }
+        // Released: the same pressure takes it.
+        stream::release{ &m, id = a }
+        for i in 1..24 {
+            stream::acquire{ &m, id = ids[i] }
+            _ = try load_now{ &m, &reader, id = ids[i], scratch }
+            stream::release{ &m, id = ids[i] }
+        }
+        let s = stream::get_state{ m, id = a }
+        r.evicted_after_release = s == stream::State::absent or s == stream::State::evicting
+        // Back: it reloads, the same bytes.
+        stream::acquire{ &m, id = a }
+        if try load_now{ &m, &reader, id = a, scratch } {
+            let again = stream::peek{ m, id = a } ifnull slice_bytes{}
+            r.reloaded_equal = stream::hash_bytes{ bytes = again, seed = 0 } == first and is_asset_intact{ key = stream::get_key{ m, id = a }, bytes = again, scratch }
+        }
+        stream::release{ &m, id = a }
+        if leak { stream::acquire{ &m, id = ids[5] } }
+        r.leaks = stream::count_leaks{ m }
+        stream::close_manager{ &m, &reader } iferr err{ error } {
+            if error is stream::leaked_references{ count, key } {
+                r.leak_kind = key.kind
+                r.leak_id = key.id
+            }
+        }
+        stream::close_reader{ &reader }
+        r.closed = true
+        return r
+    }
+
+    fn slice_bytes {} -> []u8 { return std::slice::empty(u8){} }
+
+    struct ReadsResult { count: u32, equal: u32, mismatched: u32, eof_spanning: u32, eof_errors: u32, exact_end: u32, other_errors: u32 }
+
+    fn run_reads { mut fs: Fs, mut mem: Mem, mut threads: Threads, dir: []u8, backend: stream::Backend, off_by_one: bool } -> !ReadsResult {
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+        defer utf8::free(heap::Heap){ &b }
+        try make_dirs{ &fs, path = dir }
+        let path = try make_path{ dir, name = "reads.bin", &b }
+        let size: usize = 5 * 1048576 + 777
+        try write_test_file{ &fs, heap = &h, path, count = 1, size, kind = KIND_TEST + 1 }
+        // The synchronous truth: the whole file, read the plain way.
+        let truth = try fs::read_all(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path }
+        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend, seed = 7, most_delay = 9, depth = 64, .. } }
+        let mut w0: task::Task(!)
+        let mut w1: task::Task(!)
+        if backend == stream::Backend::worker {
+            try stream::start_worker{ &fs, &threads, &reader, task = &w0 }
+            try stream::start_worker{ &fs, &threads, &reader, task = &w1 }
+        }
+        let file = try stream::open_file{ &reader, path }
+        let mut r = ReadsResult{ count = 0, equal = 0, mismatched = 0, eof_spanning = 0, eof_errors = 0, exact_end = 0, other_errors = 0 }
+        let mut rng: u64 = 0x5EED
+        let mut bufs: [32][]mut u8
+        let mut tickets: [32]stream::Ticket
+        let mut offsets: [32]u64
+        let mut used: [32]bool
+        for k in 0..32 {
+            bufs[k] = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 2097152 }
+            used[k] = false
+        }
+        let done = try alloc::make(stream::Completion, heap::Heap){ realloc = heap::alloc, heap = &h, count = 32 }
+        for _ in 0..20 {
+            // 30 reads a round: about one in eight spans the end, one in ten ends exactly there.
+            let mut n: usize = 0
+            for k in 0..30 {
+                let pick = stream::next_random{ &rng }
+                let mut length = @as(usize, stream::next_random{ &rng } % 2097152)
+                let mut offset = @as(usize, stream::next_random{ &rng } % @as(u64, size))
+                if pick % 8 == 0 {
+                    // Spans the end: starts before it, ends past it.
+                    length = 2 + @as(usize, stream::next_random{ &rng } % 1000000)
+                    offset = size - length / 2
+                } else if pick % 10 == 1 {
+                    offset = size - @min(length, size)
+                } else if offset + length > size {
+                    length = size - offset
+                }
+                r.count = r.count + 1
+                let spans = offset + length > size
+                if spans { r.eof_spanning = r.eof_spanning + 1 }
+                if offset + length == size { r.exact_end = r.exact_end + 1 }
+                let t = stream::submit_read{ &reader, file, offset = @as(u64, offset), into = bufs[k][0..length], user = @as(u64, k) } iferr err{ error } {
+                    if spans and error is stream::past_end { r.eof_errors = r.eof_errors + 1 } else { r.other_errors = r.other_errors + 1 }
+                    continue
+                }
+                if spans { r.other_errors = r.other_errors + 1 }
+                tickets[k] = t
+                offsets[k] = @as(u64, offset)
+                used[k] = true
+                n = n + 1
+            }
+            // Half by poll, the rest by wait: both paths.
+            let mut got: usize = 0
+            let mut spins: u32 = 0
+            while got < n / 2 and spins < 1000000 {
+                let c = stream::poll{ &reader, into = done }
+                for i in 0..c {
+                    let k = @as(usize, done[i].user)
+                    match done[i].result {
+                        ok{ value } => { check_read{ r = &r, truth, got = bufs[k][0..value], offset = offsets[k], off_by_one } }
+                        err => { r.other_errors = r.other_errors + 1 }
+                    }
+                    used[k] = false
+                    got = got + 1
+                }
+                spins = spins + 1
+            }
+            for k in 0..30 {
+                if not used[k] { continue }
+                let value = stream::wait{ &reader, ticket = tickets[k] } iferr { r.other_errors = r.other_errors + 1; used[k] = false; continue }
+                check_read{ r = &r, truth, got = bufs[k][0..value], offset = offsets[k], off_by_one }
+                used[k] = false
+            }
+        }
+        if backend == stream::Backend::worker {
+            stream::stop_worker{ &threads, &reader, task = &w0 }
+            stream::stop_worker{ &threads, &reader, task = &w1 }
+        }
+        stream::close_reader{ &reader }
+        return r
+    }
+
+    fn check_read { r: *mut ReadsResult, truth: []u8, got: []u8, offset: u64, off_by_one: bool } {
+        let o = @as(usize, offset) + if off_by_one { 1 } else { 0 }
+        if got.len == 0 { r.equal = r.equal + 1; return }
+        if o + got.len > truth.len or truth[o..o + got.len] != got { r.mismatched = r.mismatched + 1 } else { r.equal = r.equal + 1 }
+    }
+}

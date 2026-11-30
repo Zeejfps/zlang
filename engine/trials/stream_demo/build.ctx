@@ -1,0 +1,10 @@
+use std::{Build, build}
+
+// The streaming core's proof: `kotor/tools/ctxc run engine/trials/stream_demo -- COMMAND`.
+// Commands and checks: engine/stream/README.md; engine/slice/tests/world/stream.sh runs them all.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "stream_demo", root = "." }
+    build::add_sources{ &b, exe, dir = "../../stream" }
+    build::optimize{ &b, exe, level = 2 }
+    build::trace_calls{ &b, exe, on = true }
+}

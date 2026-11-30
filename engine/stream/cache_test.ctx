@@ -1,0 +1,81 @@
+use std::{Fs, Test, fs, test}
+
+namespace stream_tests {
+    // A scratch directory for a test's files: engine/slice/out/stream/unit (git-ignored), from
+    // the test's own directory.
+    fn make_scratch_path { mut fs: Fs, mut t: Test, name: []u8, into: *mut [512]u8 } -> []u8 {
+        let base = test::dir{ &t }
+        let mid = "/../slice/out/stream/unit"
+        let mut n: usize = 0
+        for c in base { into.*[n] = c; n = n + 1 }
+        for c in mid { into.*[n] = c; n = n + 1 }
+        let dir_end = n
+        // Each level, since make_dir makes one.
+        for i in 0..dir_end {
+            if into.*[i] == '/' and i > base.len { _ = fs::make_dir{ &fs, path = into.*[0..i] } iferr {} }
+        }
+        _ = fs::make_dir{ &fs, path = into.*[0..dir_end] } iferr {}
+        into.*[n] = '/'
+        n = n + 1
+        for c in name { into.*[n] = c; n = n + 1 }
+        return into.*[0..n]
+    }
+
+    #test
+    fn xxh64_matches_the_reference_vectors { mut t: Test } {
+        @expect(&t, stream::hash_bytes{ bytes = "", seed = 0 } == 0xEF46DB3751D8E999)
+        @expect(&t, stream::hash_bytes{ bytes = "a", seed = 0 } == 0xD24EC4F1A98C6E5B)
+        @expect(&t, stream::hash_bytes{ bytes = "abc", seed = 0 } == 0x44BC2CF5AD770999)
+        @expect(&t, stream::hash_bytes{ bytes = "Nobody inspects the spammish repetition", seed = 0 } == 0xFBCEA83C8A378BF1)
+        @expect(&t, stream::hash_bytes{ bytes = "abc", seed = 1 } == 0xBEA9CA8199328908)
+        let mut b: [768]u8
+        for i in 0..768 { b[i] = @trunc(u8, i) }
+        @expect(&t, stream::hash_bytes{ bytes = b[..], seed = 0 } == 0x8E03C838C596036F)
+    }
+
+    #test
+    fn a_key_changes_with_every_input { mut t: Test } {
+        let base = stream::add_u64{ key = stream::add_bytes{ key = stream::start_key{ tool = "terrain", version = 3 }, bytes = "hills" }, value = 7 }
+        let again = stream::add_u64{ key = stream::add_bytes{ key = stream::start_key{ tool = "terrain", version = 3 }, bytes = "hills" }, value = 7 }
+        @expect(&t, base == again)
+        @expect(&t, base != stream::add_u64{ key = stream::add_bytes{ key = stream::start_key{ tool = "terrain", version = 4 }, bytes = "hills" }, value = 7 })
+        @expect(&t, base != stream::add_u64{ key = stream::add_bytes{ key = stream::start_key{ tool = "nav", version = 3 }, bytes = "hills" }, value = 7 })
+        @expect(&t, base != stream::add_u64{ key = stream::add_bytes{ key = stream::start_key{ tool = "terrain", version = 3 }, bytes = "hillz" }, value = 7 })
+        @expect(&t, base != stream::add_u64{ key = stream::add_bytes{ key = stream::start_key{ tool = "terrain", version = 3 }, bytes = "hills" }, value = 8 })
+        // The order of inputs matters: (a, b) is not (b, a).
+        let ab = stream::add_bytes{ key = stream::add_bytes{ key = stream::start_key{ tool = "t", version = 1 }, bytes = "a" }, bytes = "b" }
+        let ba = stream::add_bytes{ key = stream::add_bytes{ key = stream::start_key{ tool = "t", version = 1 }, bytes = "b" }, bytes = "a" }
+        @expect(&t, ab != ba)
+        let mut hex: [16]u8
+        stream::format_key{ key = stream::Key{ hash = 0x0123456789ABCDEF }, into = &hex }
+        let v: []u8 = hex[..]
+        @expect(&t, v == "0123456789abcdef")
+    }
+
+    #test
+    fn a_stamp_is_fresh_only_for_its_key_and_output { mut t: Test, mut fs: Fs } -> ! {
+        let mut sp: [512]u8
+        let mut op: [512]u8
+        let stamp = make_scratch_path{ &fs, &t, name = "cache_test.key", into = &sp }
+        let output = make_scratch_path{ &fs, &t, name = "cache_test.bin", into = &op }
+        _ = fs::remove{ &fs, path = stamp } iferr {}
+        _ = fs::remove{ &fs, path = output } iferr {}
+        let key = stream::start_key{ tool = "cache_test", version = 1 }
+        @expect(&t, not stream::is_stamp_fresh{ &fs, stamp, output, key })
+        try stream::publish_entry{ &fs, path = output, bytes = "built" }
+        @expect(&t, not stream::is_stamp_fresh{ &fs, stamp, output, key })
+        try stream::write_stamp{ &fs, stamp, key }
+        @expect(&t, stream::is_stamp_fresh{ &fs, stamp, output, key })
+        @expect(&t, not stream::is_stamp_fresh{ &fs, stamp, output, key = stream::start_key{ tool = "cache_test", version = 2 } })
+        try fs::remove{ &fs, path = output }
+        @expect(&t, not stream::is_stamp_fresh{ &fs, stamp, output, key })
+    }
+
+    #test
+    fn an_entry_path_names_its_key { mut t: Test, mut mem: std::Mem } -> ! {
+        let mut h = std::heap::new{ &mem }
+        let p = try stream::make_entry_path(std::heap::Heap){ realloc = std::heap::alloc, heap = &h, root = "out/derived", kind = "terrain", key = stream::Key{ hash = 0xABC }, ext = "bin" }
+        let v: []u8 = p
+        @expect(&t, v == "out/derived/terrain/0000000000000abc.bin")
+    }
+}

@@ -1,0 +1,177 @@
+// stream: cell manifests and the prefetch policy (PLAN.md, Assets: "each cell record lists the
+// assets it references (derived data). The streamer prefetches ahead of the player").
+//
+//   let mut mf = stream::new_manifest{ heap = &h }
+//   try stream::add_entry{ &mf, cell, entry = stream::Entry{ key, source, class } }   // per asset level, any order
+//   try stream::finish_manifest{ &mf }                     // sorts and indexes: then read it
+//   try stream::plan_cells{ policy, place, velocity_x, velocity_y, previous, into = &plan }
+//   for w in list::items{ list = plan } { try stream::pick_entries{ manifest = mf, cell = w.cell, detail = w.detail, into = &picked } }
+//
+// The integrator reads each cell record's asset list into add_entry; the manifest is the
+// in-memory form only. Positions are cell-local (DESIGN.md, Conventions): the package imports
+// std only, so `Place` mirrors world::Pos's horizontal part, converted at the seam.
+
+use std::{heap, list, map, math}
+
+namespace stream {
+    struct CellId { cx: i32, cy: i32 }
+    struct Entry { key: AssetKey, source: Source, class: Class }
+    struct CellEntry { cell: CellId, entry: Entry, order: u32 }
+    struct CellRange { first: u32, count: u32 }
+
+    struct Manifest {
+        entries: list::List(CellEntry, heap::Heap),
+        cells: map::Map(CellId, CellRange, heap::Heap),
+        finished: bool,
+    }
+
+    error manifest_not_finished
+    error manifest_finished
+
+    fn new_manifest { heap: *mut heap::Heap } -> Manifest {
+        return Manifest{
+            entries = list::new(CellEntry){ realloc = heap::alloc, heap },
+            cells = map::make(CellId, CellRange){ realloc = heap::alloc, heap },
+            finished = false,
+        }
+    }
+
+    // One asset at one detail level that `cell` references.
+    fn add_entry { mut manifest: Manifest, cell: CellId, entry: Entry } -> ! {
+        if manifest.finished { return manifest_finished }
+        let order = @as(u32, list::items{ list = manifest.entries }.len)
+        try list::push{ list = &manifest.entries, item = CellEntry{ cell, entry, order } }
+    }
+
+    // Sorts the entries by cell, kind, id and detail, and indexes the cells.
+    fn finish_manifest { mut manifest: Manifest } -> ! {
+        let all = list::items{ list = manifest.entries }
+        sort_by(CellEntry){ items = all, before = is_entry_before }
+        let mut i: usize = 0
+        while i < all.len {
+            let mut j = i
+            while j < all.len and all[j].cell == all[i].cell { j = j + 1 }
+            try map::put{ m = &manifest.cells, key = all[i].cell, value = CellRange{ first = @as(u32, i), count = @as(u32, j - i) } }
+            i = j
+        }
+        manifest.finished = true
+    }
+
+    fn is_entry_before { a: CellEntry, b: CellEntry } -> bool {
+        if a.cell.cy != b.cell.cy { return a.cell.cy < b.cell.cy }
+        if a.cell.cx != b.cell.cx { return a.cell.cx < b.cell.cx }
+        if a.entry.key.kind != b.entry.key.kind { return a.entry.key.kind < b.entry.key.kind }
+        if a.entry.key.id != b.entry.key.id { return a.entry.key.id < b.entry.key.id }
+        if a.entry.key.detail != b.entry.key.detail { return a.entry.key.detail < b.entry.key.detail }
+        return a.order < b.order
+    }
+
+    // Every entry of `cell`, by kind, id and detail; empty for a cell with none.
+    fn get_cell_entries { manifest: Manifest, cell: CellId } -> ![]CellEntry {
+        if not manifest.finished { return manifest_not_finished }
+        let r = map::get{ m = manifest.cells, key = cell } ifnull { return std::slice::empty(CellEntry){} }
+        return list::items{ list = manifest.entries }[@as(usize, r.first)..@as(usize, r.first + r.count)]
+    }
+
+    // For each asset of `cell`, the level to load at `detail`: its finest level at or coarser than
+    // `detail`. An asset with no level that coarse isn't wanted there (too far for it: a far cell
+    // never loads full detail).
+    fn pick_entries { manifest: Manifest, cell: CellId, detail: u8, mut into: list::List(Entry, heap::Heap) } -> ! {
+        let es = try get_cell_entries{ manifest, cell }
+        let mut i: usize = 0
+        while i < es.len {
+            let mut j = i
+            let mut picked: ?Entry = null
+            while j < es.len and es[j].entry.key.kind == es[i].entry.key.kind and es[j].entry.key.id == es[i].entry.key.id {
+                if picked == null and es[j].entry.key.detail >= detail { picked = es[j].entry }
+                j = j + 1
+            }
+            if picked is some{ value } { try list::push{ list = &into, item = value } }
+            i = j
+        }
+    }
+
+    fn free_manifest { mut manifest: Manifest } {
+        list::free{ list = &manifest.entries }
+        map::free{ m = &manifest.cells }
+    }
+
+    // ---- prefetch policy
+
+    // A horizontal position: a cell and metres inside it, 0 <= x, y < cell size.
+    struct Place { cx: i32, cy: i32, x: f32, y: f32 }
+
+    // Which cells are wanted at which detail. Detail d is wanted within rings[d] metres of the
+    // player or of where it will be in lead_seconds (at most lead_most metres ahead); a 0 ends the
+    // rings. A cell keeps a detail until it is `hysteresis` metres past that ring, so walking along
+    // a border doesn't thrash.
+    struct Policy {
+        cell_size: f32 = 128.0,
+        rings: [4]f32 = [128.0, 256.0, 384.0, 0.0],
+        hysteresis: f32 = 32.0,
+        lead_seconds: f32 = 3.0,
+        lead_most: f32 = 256.0,
+        min_cell: CellId = CellId{ cx = -8, cy = -8 },
+        max_cell: CellId = CellId{ cx = 7, cy = 7 },
+    }
+
+    struct WantedCell { cell: CellId, detail: u8, distance: f32 }
+
+    // Distance in metres from the point (cell c, offset px, py) to cell `to`'s square.
+    fn measure_to_cell { size: f32, cx: i32, cy: i32, px: f32, py: f32, to: CellId } -> f32 {
+        let rx = @as(f32, cx - to.cx) * size + px
+        let ry = @as(f32, cy - to.cy) * size + py
+        let dx = if rx < 0.0 { -rx } else if rx > size { rx - size } else { 0.0 }
+        let dy = if ry < 0.0 { -ry } else if ry > size { ry - size } else { 0.0 }
+        return math::sqrtf{ x = dx * dx + dy * dy }
+    }
+
+    // The wanted cells for the player at `place` moving at (velocity_x, velocity_y) m/s, given the
+    // previous plan (for hysteresis), into `into` (cleared first), by detail, distance and cell.
+    fn plan_cells { policy: Policy, place: Place, velocity_x: f32, velocity_y: f32, previous: []WantedCell, mut into: list::List(WantedCell, heap::Heap) } -> ! {
+        list::clear{ list = &into }
+        let mut rings: usize = 0
+        while rings < policy.rings.len and policy.rings[rings] > 0.0 { rings = rings + 1 }
+        if rings == 0 { return }
+        let reach = policy.rings[rings - 1] + policy.hysteresis
+        // The lead point, as an offset from the player.
+        let mut lx = velocity_x * policy.lead_seconds
+        let mut ly = velocity_y * policy.lead_seconds
+        let lead = math::sqrtf{ x = lx * lx + ly * ly }
+        if lead > policy.lead_most {
+            lx = lx * policy.lead_most / lead
+            ly = ly * policy.lead_most / lead
+        }
+        let size = policy.cell_size
+        let span = @as(i32, math::ceilf{ x = (reach + math::fabsf{ x = lx } + math::fabsf{ x = ly }) / size }) + 1
+        let lo_x = @max(place.cx - span, policy.min_cell.cx)
+        let hi_x = @min(place.cx + span, policy.max_cell.cx)
+        let lo_y = @max(place.cy - span, policy.min_cell.cy)
+        let hi_y = @min(place.cy + span, policy.max_cell.cy)
+        if lo_x > hi_x or lo_y > hi_y { return }
+        for cy in lo_y..hi_y + 1 {
+            for cx in lo_x..hi_x + 1 {
+                let cell = CellId{ cx, cy }
+                let here = measure_to_cell{ size, cx = place.cx, cy = place.cy, px = place.x, py = place.y, to = cell }
+                let ahead = measure_to_cell{ size, cx = place.cx, cy = place.cy, px = place.x + lx, py = place.y + ly, to = cell }
+                let d = @min(here, ahead)
+                let mut was: usize = 255
+                for w in previous { if w.cell == cell { was = @as(usize, w.detail) } }
+                let mut found: ?u8 = null
+                for k in 0..rings {
+                    let limit = if k >= was { policy.rings[k] + policy.hysteresis } else { policy.rings[k] }
+                    if d <= limit { found = @as(u8, k); break }
+                }
+                if found is some{ value } { try list::push{ list = &into, item = WantedCell{ cell, detail = value, distance = here } } }
+            }
+        }
+        sort_by(WantedCell){ items = list::items{ list = into }, before = is_wanted_before }
+    }
+
+    fn is_wanted_before { a: WantedCell, b: WantedCell } -> bool {
+        if a.detail != b.detail { return a.detail < b.detail }
+        if a.distance != b.distance { return a.distance < b.distance }
+        if a.cell.cy != b.cell.cy { return a.cell.cy < b.cell.cy }
+        return a.cell.cx < b.cell.cx
+    }
+}

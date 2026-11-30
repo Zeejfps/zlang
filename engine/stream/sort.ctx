@@ -1,0 +1,37 @@
+// stream: a heap sort over a caller's order, for the manager's queues and the manifests. In
+// place, no memory, O(n log n): the same order on every run for the same input (`before` must
+// be a strict order that ties nothing it needs apart).
+
+namespace stream {
+    fn sort_by(T) { items: []mut T, before: fn{ a: T, b: T } -> bool } {
+        let n = items.len
+        if n < 2 { return }
+        let mut start = n / 2
+        while start > 0 {
+            start = start - 1
+            sift_down(T){ items, root = start, end = n, before }
+        }
+        let mut end = n
+        while end > 1 {
+            end = end - 1
+            let t = items[0]
+            items[0] = items[end]
+            items[end] = t
+            sift_down(T){ items, root = 0, end, before }
+        }
+    }
+
+    fn sift_down(T) { items: []mut T, root: usize, end: usize, before: fn{ a: T, b: T } -> bool } {
+        let mut r = root
+        while true {
+            let mut child = r * 2 + 1
+            if child >= end { return }
+            if child + 1 < end and before{ a = items[child], b = items[child + 1] } { child = child + 1 }
+            if not before{ a = items[r], b = items[child] } { return }
+            let t = items[r]
+            items[r] = items[child]
+            items[child] = t
+            r = child
+        }
+    }
+}

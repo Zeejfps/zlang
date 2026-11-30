@@ -1,0 +1,447 @@
+// stream: the async read seam (PLAN.md, Assets: "Async reads behind one seam").
+//
+//   let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::worker, .. } }
+//   let mut worker: task::Task(!)                          // the owner's local: a handle lives in no struct
+//   try stream::start_worker{ &fs, &threads, &reader, task = &worker }
+//   let file = try stream::open_file{ &reader, path }
+//   let t = try stream::submit_read{ &reader, file, offset, into = buf, user = 7 }
+//   let n = stream::poll{ &reader, into = done[..] }       // never blocks
+//   let got = try stream::wait{ &reader, ticket = t }      // blocks: the simulation's "wait for collision"
+//   stream::stop_worker{ &threads, &reader, task = &worker }
+//   stream::close_reader{ &reader }
+//
+// Backends, one seam (README.md, Why):
+// - `worker`: tasks (std task) doing blocking fs::read_at; the frame thread only queues.
+// - `sync`: the read happens in submit_read; poll reports it.
+// - `scrambled`: a test backend. Each completion is held back 0..most_delay pumps, picked by a
+//   seeded generator, and released in shuffled order; the read happens at release. Under it the
+//   order and timing of completions differ by seed, and nothing else does.
+//
+// A request's buffer is the reader's to write until its ticket is reported (poll, wait, take)
+// or cancelled: the caller keeps it alive and unread until then.
+
+use std::{Fs, Threads, alloc, condition, fs, heap, list, mutex, task}
+
+namespace stream {
+    enum Backend: u8 { worker, sync, scrambled }
+
+    struct ReaderConfig {
+        backend: Backend = Backend::worker,
+        seed: u64 = 1,                  // scrambled: the generator's seed
+        most_delay: u32 = 6,            // scrambled: a completion waits at most this many pumps
+        depth: u32 = 256,               // the most requests at once (queued, reading or unreported)
+    }
+
+    struct FileId { index: u32 }
+    struct Ticket { slot: u32, generation: u32 }
+
+    error past_end{ offset: u64, length: u64, size: u64 }   // the read spans the file's end
+    error short_read{ got: u64, want: u64 }                 // the file shrank under the read
+    error queue_full{ depth: u32 }
+    error bad_ticket                                        // reported, cancelled, or never issued
+    error bad_file{ index: u32 }
+
+    // What a read gives: its length, or why not.
+    type ReadError = error(past_end, short_read, fs::Error, ..)
+
+    struct Completion { ticket: Ticket, user: u64, result: ReadError!usize }
+
+    // What `take` sees of a ticket.
+    union Status { pending, done{ result: ReadError!usize } }
+
+    const FREE: u8 = 0
+    const QUEUED: u8 = 1        // submitted, not read yet
+    const READING: u8 = 2       // a worker reads it
+    const DONE: u8 = 3          // read, not reported
+    const CANCELLING: u8 = 4    // cancelled while a worker reads it: freed when the read ends
+
+    struct Request {
+        state: u8,
+        generation: u32,
+        file: fs::File,
+        offset: u64,
+        into: []mut u8,
+        user: u64,
+        seq: u64,               // submit order
+        done_seq: u64,          // completion order
+        release: u64,           // scrambled: the pump that releases it
+        result: ReadError!usize,
+    }
+
+    struct OpenFile { file: fs::File, size: u64 }
+
+    // What the reader and its workers share: fixed at open, so a pointer to it stays good while
+    // workers run. Every field after `lock` is read and written under it.
+    struct Shared {
+        lock: mutex::Mutex,
+        wake: condition::Condition,         // a request was queued, or stop was asked
+        done: condition::Condition,         // a request was read
+        slots: []mut Request,
+        stop: bool,
+        workers: u32,                       // running
+        next_seq: u64,
+        next_done: u64,
+        queued: u32,
+    }
+
+    struct Stats {
+        submitted: u64,
+        completed: u64,
+        bytes: u64,
+        cancelled: u64,
+        waits: u64,                         // wait calls that had to block
+    }
+
+    struct Reader {
+        fs: Fs,
+        heap: *mut heap::Heap,
+        config: ReaderConfig,
+        shared: *mut Shared,
+        files: list::List(OpenFile, heap::Heap),
+        rng: u64,
+        pumps: u64,
+        stats: Stats,
+    }
+
+    fn open_reader { mut fs: Fs, heap: *mut heap::Heap, config: ReaderConfig } -> !Reader {
+        let depth = @max(config.depth, 1) + RESERVED
+        let slots = try alloc::make(Request, heap::Heap){ realloc = heap::alloc, heap, count = @as(usize, depth) }
+        let shared = try alloc::new(Shared, heap::Heap){ realloc = heap::alloc, heap, value = Shared{
+            lock = mutex::make{}, wake = condition::make{}, done = condition::make{}, slots, stop = false,
+            workers = 0, next_seq = 1, next_done = 1, queued = 0,
+        } }
+        return Reader{
+            fs, heap, config, shared,
+            files = list::new(OpenFile){ realloc = heap::alloc, heap },
+            rng = config.seed *% 0x9E3779B97F4A7C15 | 1,
+            pumps = 0,
+            stats = Stats{ submitted = 0, completed = 0, bytes = 0, cancelled = 0, waits = 0 },
+        }
+    }
+
+    // Drops what is outstanding, closes the files and frees the reader. Stop its workers first
+    // (stop_worker): a reader with running workers panics here.
+    fn close_reader { mut reader: Reader } {
+        let s = reader.shared
+        mutex::lock{ mutex = &s.lock }
+        let running = s.workers
+        mutex::unlock{ mutex = &s.lock }
+        if running != 0 { @panic("stream::close_reader with workers running: stop_worker first") }
+        for f in list::items{ list = reader.files } { _ = fs::close{ &reader.fs, file = f.file } }
+        list::free{ list = &reader.files }
+        _ = alloc::resize(Request, heap::Heap){ realloc = heap::alloc, heap = reader.heap, mem = s.slots, count = 0 }
+        alloc::free(Shared, heap::Heap){ realloc = heap::alloc, heap = reader.heap, p = s }
+    }
+
+    fn open_file { mut reader: Reader, path: []u8 } -> !FileId {
+        let size = try fs::size{ &reader.fs, path }
+        let file = try fs::open{ &reader.fs, path, mode = fs::Mode::read }
+        let index = @as(u32, list::items{ list = reader.files }.len)
+        try list::push{ list = &reader.files, item = OpenFile{ file, size } }
+        return FileId{ index }
+    }
+
+    fn get_file_size { reader: Reader, file: FileId } -> !u64 {
+        let f = list::get{ list = reader.files, i = @as(usize, file.index) } ifnull { return bad_file{ index = file.index } }
+        return f.size
+    }
+
+    // Starts a read of into.len bytes at `offset`. A read that would pass the file's end fails
+    // here, with past_end, and reads nothing; one past `depth` requests fails with queue_full.
+    fn submit_read { mut reader: Reader, file: FileId, offset: u64, into: []mut u8, user: u64 } -> !Ticket {
+        return submit_any{ &reader, file, offset, into, user, urgent = false }
+    }
+
+    // As submit_read, for a caller about to wait on it (a simulation's require): it may take one
+    // of RESERVED slots past `depth`, so a full queue of prefetches never refuses it.
+    fn submit_urgent_read { mut reader: Reader, file: FileId, offset: u64, into: []mut u8, user: u64 } -> !Ticket {
+        return submit_any{ &reader, file, offset, into, user, urgent = true }
+    }
+
+    const RESERVED: u32 = 16
+
+    // Slots a submit_read would find free now.
+    fn count_free { mut reader: Reader } -> u32 {
+        let s = reader.shared
+        mutex::lock{ mutex = &s.lock }
+        defer mutex::unlock{ mutex = &s.lock }
+        let mut used: u32 = 0
+        for &r in s.slots { if r.state != FREE { used = used + 1 } }
+        let depth = @as(u32, s.slots.len) - RESERVED
+        return if used >= depth { 0 } else { depth - used }
+    }
+
+    fn submit_any { mut reader: Reader, file: FileId, offset: u64, into: []mut u8, user: u64, urgent: bool } -> !Ticket {
+        let f = list::get{ list = reader.files, i = @as(usize, file.index) } ifnull { return bad_file{ index = file.index } }
+        let length = @as(u64, into.len)
+        if offset > f.size or length > f.size - offset { return past_end{ offset, length, size = f.size } }
+        let s = reader.shared
+        mutex::lock{ mutex = &s.lock }
+        let mut found: ?u32 = null
+        let mut used: u32 = 0
+        for &r at i in s.slots {
+            if r.state != FREE { used = used + 1 } else if found == null { found = @as(u32, i) }
+        }
+        let depth = @as(u32, s.slots.len) - RESERVED
+        if found == null or (not urgent and used >= depth) {
+            mutex::unlock{ mutex = &s.lock }
+            return queue_full{ depth }
+        }
+        let slot = found ifnull { return queue_full{ depth } }
+        let r = &s.slots[slot]
+        r.generation = r.generation +% 1
+        r.file = f.file
+        r.offset = offset
+        r.into = into
+        r.user = user
+        r.seq = s.next_seq
+        s.next_seq = s.next_seq + 1
+        r.result = 0
+        r.state = QUEUED
+        s.queued = s.queued + 1
+        let ticket = Ticket{ slot, generation = r.generation }
+        match reader.config.backend {
+            worker => { condition::signal{ condition = &s.wake } }
+            sync => { read_locked{ &reader.fs, s, slot } }
+            scrambled => { r.release = reader.pumps + next_random{ &reader.rng } % (@as(u64, reader.config.most_delay) + 1) }
+        }
+        mutex::unlock{ mutex = &s.lock }
+        reader.stats.submitted = reader.stats.submitted + 1
+        return ticket
+    }
+
+    // Moves the backend along without blocking: scrambled releases what is due, in shuffled
+    // order; a worker backend with no worker running reads what is queued here. poll pumps.
+    fn pump { mut reader: Reader } {
+        let s = reader.shared
+        mutex::lock{ mutex = &s.lock }
+        reader.pumps = reader.pumps + 1
+        match reader.config.backend {
+            worker => {
+                if s.workers == 0 {
+                    while read_oldest_locked{ &reader.fs, s } {}
+                }
+            }
+            sync => {}
+            scrambled => {
+                // Due requests, read in an order the generator shuffles.
+                let mut due: [64]u32
+                let mut n: usize = 0
+                for &r at i in s.slots {
+                    if r.state == QUEUED and r.release <= reader.pumps and n < due.len {
+                        due[n] = @as(u32, i)
+                        n = n + 1
+                    }
+                }
+                let mut k = n
+                while k > 1 {
+                    let j = @as(usize, next_random{ &reader.rng } % @as(u64, k))
+                    k = k - 1
+                    let t = due[k]
+                    due[k] = due[j]
+                    due[j] = t
+                }
+                for i in 0..n { read_locked{ &reader.fs, s, slot = due[i] } }
+            }
+        }
+        mutex::unlock{ mutex = &s.lock }
+    }
+
+    // Reports finished requests, oldest completion first, without blocking: at most into.len.
+    fn poll { mut reader: Reader, into: []mut Completion } -> usize {
+        pump{ &reader }
+        let s = reader.shared
+        mutex::lock{ mutex = &s.lock }
+        let mut n: usize = 0
+        while n < into.len {
+            let mut best: ?u32 = null
+            let mut best_done: u64 = 0
+            for &r at i in s.slots {
+                if r.state == DONE and (best == null or r.done_seq < best_done) {
+                    best = @as(u32, i)
+                    best_done = r.done_seq
+                }
+            }
+            let slot = best ifnull { break }
+            let r = &s.slots[slot]
+            into[n] = Completion{ ticket = Ticket{ slot, generation = r.generation }, user = r.user, result = r.result }
+            release_locked{ &reader.stats, r }
+            n = n + 1
+        }
+        mutex::unlock{ mutex = &s.lock }
+        return n
+    }
+
+    // A ticket's state without blocking; done reports it (the ticket is then spent).
+    fn take { mut reader: Reader, ticket: Ticket } -> !Status {
+        let s = reader.shared
+        mutex::lock{ mutex = &s.lock }
+        defer mutex::unlock{ mutex = &s.lock }
+        let r = try find_locked{ s, ticket }
+        if r.state != DONE { return Status::pending }
+        let result = r.result
+        release_locked{ &reader.stats, r }
+        return Status::done{ result }
+    }
+
+    // Blocks until the ticket's read ends, and reports it.
+    fn wait { mut reader: Reader, ticket: Ticket } -> ReadError!usize {
+        let s = reader.shared
+        mutex::lock{ mutex = &s.lock }
+        defer mutex::unlock{ mutex = &s.lock }
+        let r = find_locked{ s, ticket } iferr { @panic("stream::wait on a spent ticket") }
+        if r.state != DONE {
+            reader.stats.waits = reader.stats.waits + 1
+            // No one else will read it: a queued request is read here, now, whatever the backend.
+            if r.state == QUEUED { read_locked{ &reader.fs, s, slot = ticket.slot } }
+            while r.state != DONE { condition::wait{ condition = &s.done, mutex = &s.lock } }
+        }
+        let result = r.result
+        release_locked{ &reader.stats, r }
+        return result
+    }
+
+    // Forgets a ticket. Once cancel returns, nothing writes its buffer: a read a worker has
+    // started is waited for.
+    fn cancel { mut reader: Reader, ticket: Ticket } {
+        let s = reader.shared
+        mutex::lock{ mutex = &s.lock }
+        defer mutex::unlock{ mutex = &s.lock }
+        let r = find_locked{ s, ticket } iferr { return }
+        reader.stats.cancelled = reader.stats.cancelled + 1
+        if r.state == QUEUED { s.queued = s.queued - 1 }
+        if r.state == READING {
+            r.state = CANCELLING
+            while r.state == CANCELLING { condition::wait{ condition = &s.done, mutex = &s.lock } }
+            return
+        }
+        r.state = FREE
+    }
+
+    // Requests queued, being read or read and not reported.
+    fn count_outstanding { mut reader: Reader } -> u32 {
+        let s = reader.shared
+        mutex::lock{ mutex = &s.lock }
+        defer mutex::unlock{ mutex = &s.lock }
+        let mut n: u32 = 0
+        for &r in s.slots { if r.state != FREE { n = n + 1 } }
+        return n
+    }
+
+    // ---- workers
+
+    // Starts a worker task on the owner's handle: each worker reads one request at a time, oldest
+    // first. Several workers give the device several reads at once. On its own thread or not at
+    // all (start_concurrent: a worker run in place would never return); a worker backend with no
+    // worker reads in pump.
+    fn start_worker { mut fs: Fs, mut threads: Threads, mut reader: Reader, mut task: task::Task(!) } -> ! {
+        let s = reader.shared
+        mutex::lock{ mutex = &s.lock }
+        s.stop = false
+        s.workers = s.workers + 1
+        mutex::unlock{ mutex = &s.lock }
+        task::start_concurrent{ &threads, &task, run = run_worker{ &fs, &threads, shared = s, _ } } iferr err{ error } {
+            mutex::lock{ mutex = &s.lock }
+            s.workers = s.workers - 1
+            mutex::unlock{ mutex = &s.lock }
+            return error
+        }
+    }
+
+    // Asks every worker to stop after its read, and waits for this one.
+    fn stop_worker { mut threads: Threads, mut reader: Reader, mut task: task::Task(!) } {
+        let s = reader.shared
+        mutex::lock{ mutex = &s.lock }
+        s.stop = true
+        condition::broadcast{ condition = &s.wake }
+        mutex::unlock{ mutex = &s.lock }
+        _ = task::wait{ &threads, &task }
+    }
+
+    // A worker's loop. It also ends when its task is cancelled, as the handle's scope end does.
+    fn run_worker { mut fs: Fs, mut threads: Threads, shared: *mut Shared } -> ! {
+        let s = shared
+        mutex::lock{ mutex = &s.lock }
+        defer {
+            s.workers = s.workers - 1
+            mutex::unlock{ mutex = &s.lock }
+        }
+        while true {
+            if s.stop { return }
+            if task::check_cancelled{ &threads } is err { return }
+            if not read_oldest_locked{ &fs, s } {
+                _ = condition::wait_for{ &threads, condition = &s.wake, mutex = &s.lock, nanoseconds = 20000000 }
+            }
+        }
+    }
+
+    // ---- under the lock
+
+    fn find_locked { s: *mut Shared, ticket: Ticket } -> !*mut Request {
+        if ticket.slot >= @as(u32, s.slots.len) { return bad_ticket }
+        let r = &s.slots[ticket.slot]
+        if r.generation != ticket.generation or r.state == FREE or r.state == CANCELLING { return bad_ticket }
+        return r
+    }
+
+    fn release_locked { mut stats: Stats, r: *mut Request } {
+        stats.completed = stats.completed + 1
+        if r.result is ok{ value } { stats.bytes = stats.bytes + @as(u64, value) }
+        r.state = FREE
+    }
+
+    // Reads the oldest queued request, unlocking around the read: whether there was one.
+    fn read_oldest_locked { mut fs: Fs, s: *mut Shared } -> bool {
+        let mut best: ?u32 = null
+        let mut best_seq: u64 = 0
+        for &r at i in s.slots {
+            if r.state == QUEUED and (best == null or r.seq < best_seq) {
+                best = @as(u32, i)
+                best_seq = r.seq
+            }
+        }
+        let slot = best ifnull { return false }
+        read_locked{ &fs, s, slot }
+        return true
+    }
+
+    // Reads a queued request on the calling thread. Called with the lock held; unlocks around the
+    // read itself, while the request is READING, so other threads go on.
+    fn read_locked { mut fs: Fs, s: *mut Shared, slot: u32 } {
+        let r = &s.slots[slot]
+        if r.state != QUEUED { return }
+        r.state = READING
+        s.queued = s.queued - 1
+        let file = r.file
+        let offset = r.offset
+        let into = r.into
+        mutex::unlock{ mutex = &s.lock }
+        let result = read_exact{ &fs, file, offset, into }
+        mutex::lock{ mutex = &s.lock }
+        if r.state == CANCELLING {
+            r.state = FREE
+        } else {
+            r.result = result
+            r.done_seq = s.next_done
+            s.next_done = s.next_done + 1
+            r.state = DONE
+        }
+        condition::broadcast{ condition = &s.done }
+    }
+
+    fn read_exact { mut fs: Fs, file: fs::File, offset: u64, into: []mut u8 } -> ReadError!usize {
+        let got = try fs::read_at{ &fs, file, offset, into }
+        if got != into.len { return short_read{ got = @as(u64, got), want = @as(u64, into.len) } }
+        return got
+    }
+
+    // xorshift64*: the scrambled backend's generator.
+    fn next_random { mut rng: u64 } -> u64 {
+        let mut x = rng
+        x = x ^ (x >> 12)
+        x = x ^ (x <<% 25)
+        x = x ^ (x >> 27)
+        rng = x
+        return x *% 0x2545F4914F6CDD1D
+    }
+}

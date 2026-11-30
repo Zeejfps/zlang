@@ -1,0 +1,270 @@
+use std::{Fs, Mem, Test, alloc, fs, heap}
+
+namespace stream_tests {
+    const UNIT: u32 = 65536
+
+    // A file of `count` assets of UNIT bytes; byte j of asset i is (i * 31 + j) mod 251.
+    fn write_assets { mut fs: Fs, mut t: Test, heap: *mut heap::Heap, name: []u8, count: u32, into: *mut [512]u8 } -> ![]u8 {
+        let path = make_scratch_path{ &fs, &t, name, into }
+        let n = @as(usize, count) * @as(usize, UNIT)
+        let buf = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = n }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = buf, count = 0 }
+        for &b at j in buf { b = @trunc(u8, ((j / @as(usize, UNIT)) * 31 + j % @as(usize, UNIT)) % 251) }
+        _ = try fs::write_all{ &fs, path, bytes = buf }
+        return path
+    }
+
+    fn declare_assets { mut m: stream::Manager, file: stream::FileId, count: u32, kind: u16, detail: u8, class: stream::Class } -> !stream::AssetId {
+        let mut first = stream::AssetId{ index = 0 }
+        for i in 0..count {
+            let id = try stream::declare{ &m, key = stream::AssetKey{ kind, detail, id = @as(u64, i) },
+                source = stream::Source{ file, offset = @as(u64, i) * @as(u64, UNIT), length = UNIT }, class }
+            if i == 0 { first = id }
+        }
+        return first
+    }
+
+    fn drain_all { mut m: stream::Manager } -> u32 {
+        let mut over: u32 = 0
+        while true {
+            let e = stream::next_event{ &m } ifnull { break }
+            match e {
+                loaded{ id } => { stream::confirm_resident{ &m, id, resident_bytes = 0, keep_bytes = true } }
+                over_budget => { over = over + 1 }
+                else => {}
+            }
+        }
+        return over
+    }
+
+    #test
+    fn held_assets_past_the_budget_are_reported_not_refused { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut p: [512]u8
+        let path = try write_assets{ &fs, &t, heap = &h, name = "manager_over.bin", count = 8, into = &p }
+        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let file = try stream::open_file{ &reader, path }
+        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 4 * @as(u64, UNIT), .. } }
+        _ = try declare_assets{ &m, file, count = 8, kind = 1, detail = 0, class = stream::Class::render }
+        for i in 0..6 { stream::acquire{ &m, id = stream::AssetId{ index = i } } }
+        let mut over: u32 = 0
+        for _ in 0..4 {
+            try stream::update{ &m, &reader }
+            over = over + drain_all{ &m }
+        }
+        @expect(&t, over == 2)
+        @expect(&t, stream::get_stats{ m }.over_budget == 2)
+        for i in 0..6 { @expect(&t, stream::get_state{ m, id = stream::AssetId{ index = i } } == stream::State::resident) }
+        // Let go of all: the next update evicts down to the budget.
+        for i in 0..6 { stream::release{ &m, id = stream::AssetId{ index = i } } }
+        try stream::update{ &m, &reader }
+        _ = drain_all{ &m }
+        @expect(&t, stream::get_resident{ m } <= 4 * @as(u64, UNIT))
+        try stream::close_manager{ &m, &reader }
+        stream::close_reader{ &reader }
+    }
+
+    #test
+    fn the_best_detail_is_the_finest_in_memory { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut p: [512]u8
+        let path = try write_assets{ &fs, &t, heap = &h, name = "manager_detail.bin", count = 3, into = &p }
+        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let file = try stream::open_file{ &reader, path }
+        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 1 << 20, .. } }
+        let mut ids: [3]stream::AssetId
+        for d in 0..3 {
+            ids[d] = try stream::declare{ &m, key = stream::AssetKey{ kind = 2, detail = @as(u8, d), id = 77 },
+                source = stream::Source{ file, offset = @as(u64, d) * @as(u64, UNIT), length = UNIT }, class = stream::Class::render }
+        }
+        @expect(&t, stream::find_best_detail{ m, kind = 2, id = 77 } == null)
+        stream::acquire{ &m, id = ids[2] }
+        try stream::update{ &m, &reader }
+        try stream::update{ &m, &reader }
+        _ = drain_all{ &m }
+        @expect(&t, stream::find_best_detail{ m, kind = 2, id = 77 } == 2)
+        stream::acquire{ &m, id = ids[0] }
+        try stream::update{ &m, &reader }
+        try stream::update{ &m, &reader }
+        _ = drain_all{ &m }
+        @expect(&t, stream::find_best_detail{ m, kind = 2, id = 77 } == 0)
+        stream::release{ &m, id = ids[0] }
+        stream::release{ &m, id = ids[2] }
+        try stream::close_manager{ &m, &reader }
+        stream::close_reader{ &reader }
+    }
+
+    #test
+    fn require_waits_once_and_gets_the_bytes { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut p: [512]u8
+        let path = try write_assets{ &fs, &t, heap = &h, name = "manager_require.bin", count = 4, into = &p }
+        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::scrambled, seed = 3, most_delay = 50, .. } }
+        let file = try stream::open_file{ &reader, path }
+        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 1 << 20, .. } }
+        _ = try declare_assets{ &m, file, count = 4, kind = 1, detail = 0, class = stream::Class::simulation }
+        let id = stream::AssetId{ index = 3 }
+        let b = try stream::require{ &m, &reader, id }
+        @require(&t, b.len == @as(usize, UNIT))
+        @expect(&t, b[0] == @trunc(u8, (3 * 31) % 251))
+        @expect(&t, b[1000] == @trunc(u8, (3 * 31 + 1000) % 251))
+        @expect(&t, stream::get_stats{ m }.waits == 1)
+        _ = try stream::require{ &m, &reader, id }
+        @expect(&t, stream::get_stats{ m }.waits == 1)
+        @expect(&t, stream::get_refs{ m, id } == 2)
+        // A simulation asset never makes an event.
+        try stream::update{ &m, &reader }
+        @expect(&t, stream::next_event{ &m } == null)
+        stream::release{ &m, id }
+        stream::release{ &m, id }
+        try stream::close_manager{ &m, &reader }
+        stream::close_reader{ &reader }
+    }
+
+    #test
+    fn handover_stays_inside_its_bound { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut p: [512]u8
+        let path = try write_assets{ &fs, &t, heap = &h, name = "manager_bound.bin", count = 10, into = &p }
+        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let file = try stream::open_file{ &reader, path }
+        let bound = 2 * @as(u64, UNIT) + 100
+        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 1 << 20, handover_bytes = bound, .. } }
+        _ = try declare_assets{ &m, file, count = 10, kind = 1, detail = 0, class = stream::Class::render }
+        for i in 0..10 { stream::acquire{ &m, id = stream::AssetId{ index = i } } }
+        for _ in 0..8 {
+            try stream::update{ &m, &reader }
+            _ = drain_all{ &m }
+            @expect(&t, stream::get_stats{ m }.handed_last <= bound)
+        }
+        @expect(&t, stream::get_stats{ m }.loads == 10)
+        @expect(&t, stream::get_stats{ m }.handed_most == 2 * @as(u64, UNIT))
+        for i in 0..10 { stream::release{ &m, id = stream::AssetId{ index = i } } }
+        try stream::close_manager{ &m, &reader }
+        stream::close_reader{ &reader }
+    }
+
+    #test
+    fn shutdown_names_a_reference_never_released { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut p: [512]u8
+        let path = try write_assets{ &fs, &t, heap = &h, name = "manager_leak.bin", count = 2, into = &p }
+        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let file = try stream::open_file{ &reader, path }
+        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 1 << 20, .. } }
+        _ = try declare_assets{ &m, file, count = 2, kind = 4, detail = 0, class = stream::Class::render }
+        stream::acquire{ &m, id = stream::AssetId{ index = 1 } }
+        try stream::update{ &m, &reader }
+        @expect(&t, stream::count_leaks{ m } == 1)
+        let r = stream::close_manager{ &m, &reader }
+        let mut leaked: u32 = 0
+        if r is stream::leaked_references{ count } { leaked = count }
+        @expect(&t, leaked == 1)
+        stream::close_reader{ &reader }
+    }
+
+    #test
+    fn a_read_past_the_end_fails_and_reads_nothing { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut p: [512]u8
+        let path = try write_assets{ &fs, &t, heap = &h, name = "reader_end.bin", count = 1, into = &p }
+        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let file = try stream::open_file{ &reader, path }
+        let buf = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 100 }
+        let mut size: u64 = 0
+        if stream::submit_read{ &reader, file, offset = @as(u64, UNIT) - 50, into = buf, user = 0 } is stream::past_end{ size = s } { size = s }
+        @expect(&t, size == 65536)
+        @expect(&t, stream::submit_read{ &reader, file, offset = @as(u64, UNIT) + 1, into = buf[0..0], user = 0 } is stream::past_end)
+        let tk = try stream::submit_read{ &reader, file, offset = @as(u64, UNIT) - 100, into = buf, user = 0 }
+        @expect(&t, try stream::wait{ &reader, ticket = tk } == 100)
+        @expect(&t, stream::count_outstanding{ &reader } == 0)
+        stream::close_reader{ &reader }
+    }
+}
+
+namespace stream_tests {
+    #test
+    fn a_cancelled_ticket_is_never_reported { mut t: Test, mut fs: Fs, mut mem: Mem, mut threads: std::Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut p: [512]u8
+        let path = try write_assets{ &fs, &t, heap = &h, name = "reader_cancel.bin", count = 8, into = &p }
+        let bufs = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 8 * @as(usize, UNIT) }
+        let done = try alloc::make(stream::Completion, heap::Heap){ realloc = heap::alloc, heap = &h, count = 8 }
+        // Scrambled: queued requests, one cancelled before its release.
+        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::scrambled, seed = 5, most_delay = 4, .. } }
+        let file = try stream::open_file{ &reader, path }
+        let mut tickets: [3]stream::Ticket
+        for i in 0..3 {
+            tickets[i] = try stream::submit_read{ &reader, file, offset = @as(u64, i) * @as(u64, UNIT), into = bufs[i * @as(usize, UNIT)..(i + 1) * @as(usize, UNIT)], user = @as(u64, i) }
+        }
+        stream::cancel{ &reader, ticket = tickets[1] }
+        let mut got: usize = 0
+        let mut saw_cancelled = false
+        for _ in 0..20 {
+            let n = stream::poll{ &reader, into = done[got..] }
+            for i in got..got + n { if done[i].user == 1 { saw_cancelled = true } }
+            got = got + n
+        }
+        @expect(&t, got == 2)
+        @expect(&t, not saw_cancelled)
+        @expect(&t, stream::take{ &reader, ticket = tickets[1] } is stream::bad_ticket)
+        @expect(&t, bufs[@as(usize, UNIT) + 5] == 0)
+        @expect(&t, stream::count_outstanding{ &reader } == 0)
+        stream::close_reader{ &reader }
+        // A worker: cancels race its reads; after cancel returns nothing is outstanding for it,
+        // and every read not cancelled is right.
+        let mut wr = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::worker, .. } }
+        let mut w: std::task::Task(!)
+        try stream::start_worker{ &fs, &threads, reader = &wr, task = &w }
+        let wf = try stream::open_file{ reader = &wr, path }
+        let mut wt: [8]stream::Ticket
+        for i in 0..8 {
+            wt[i] = try stream::submit_read{ reader = &wr, file = wf, offset = @as(u64, i) * @as(u64, UNIT), into = bufs[i * @as(usize, UNIT)..(i + 1) * @as(usize, UNIT)], user = @as(u64, i) }
+        }
+        for i in 0..8 { if i % 2 == 1 { stream::cancel{ reader = &wr, ticket = wt[i] } } }
+        for i in 0..8 {
+            if i % 2 == 1 { continue }
+            @expect(&t, try stream::wait{ reader = &wr, ticket = wt[i] } == @as(usize, UNIT))
+            @expect(&t, bufs[i * @as(usize, UNIT) + 7] == @trunc(u8, (i * 31 + 7) % 251))
+        }
+        @expect(&t, stream::count_outstanding{ reader = &wr } == 0)
+        stream::stop_worker{ &threads, reader = &wr, task = &w }
+        stream::close_reader{ reader = &wr }
+    }
+
+    #test
+    fn the_owners_resident_size_counts_against_the_budget { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut p: [512]u8
+        let path = try write_assets{ &fs, &t, heap = &h, name = "manager_owner_size.bin", count = 4, into = &p }
+        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let file = try stream::open_file{ &reader, path }
+        let mut m = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = 5 * @as(u64, UNIT), .. } }
+        _ = try declare_assets{ &m, file, count = 4, kind = 1, detail = 0, class = stream::Class::render }
+        let a = stream::AssetId{ index = 0 }
+        stream::acquire{ &m, id = a }
+        try stream::update{ &m, &reader }
+        try stream::update{ &m, &reader }
+        // The owner's payload (a GPU mesh, say) is three times the file's bytes, which it frees.
+        while true {
+            let e = stream::next_event{ &m } ifnull { break }
+            if e is loaded{ id } { stream::confirm_resident{ &m, id, resident_bytes = 3 * @as(u64, UNIT), keep_bytes = false } }
+        }
+        @expect(&t, stream::get_resident{ m } == 3 * @as(u64, UNIT))
+        @expect(&t, stream::peek{ m, id = a } == null)
+        @expect(&t, stream::find_best_detail{ m, kind = 1, id = 0 } == 0)
+        // Released, then pressure from three more: the 3-unit payload is the one to go.
+        stream::release{ &m, id = a }
+        for i in 1..4 { stream::acquire{ &m, id = stream::AssetId{ index = i } } }
+        for _ in 0..3 {
+            try stream::update{ &m, &reader }
+            _ = drain_all{ &m }
+        }
+        @expect(&t, stream::get_resident{ m } <= 5 * @as(u64, UNIT))
+        @expect(&t, stream::get_state{ m, id = a } == stream::State::absent)
+        for i in 1..4 { @expect(&t, stream::get_state{ m, id = stream::AssetId{ index = i } } == stream::State::resident) }
+        for i in 1..4 { stream::release{ &m, id = stream::AssetId{ index = i } } }
+        try stream::close_manager{ &m, &reader }
+        stream::close_reader{ &reader }
+    }
+}

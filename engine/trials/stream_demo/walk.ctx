@@ -1,0 +1,343 @@
+// The scripted walk: a player crosses the synthetic world on a route, at walking or vehicle
+// speed, with two residency managers on one reader, as the game will have them:
+// - `sim` (simulation data): each cell's collision asset within 128 m is required every tick
+//   it is wanted (a blocking read when it isn't in memory), released when it isn't; the ring
+//   within 256 m ahead is prefetched, which only warms it.
+// - `view` (render data): the cells within 128 m (detail 0) are held, as a view holds what it
+//   draws; the lead's cells and the outer rings (details 1, 2) are prefetched at their distance and visibility; the
+//   three common assets are pinned. Every handed-over asset's bytes are checked against the
+//   generator.
+//
+// The simulation's state each tick is the held collision cells (decided by position alone),
+// their contents' hashes, and a ground sample read from the player's own cell: folded into one
+// hash per run, which no completion order may change (WORLD_DESIGN.md, Determinism).
+
+use std::{Clock, Fs, Io, Mem, Threads, alloc, clock, fs, heap, list, math, task, utf8}
+
+namespace demo {
+    enum Route: u8 { short, long }
+
+    struct WalkOptions {
+        backend: stream::Backend = stream::Backend::sync,
+        seed: u64 = 1,
+        delay: u32 = 120,                   // scrambled: the most pumps a completion is held (2 a tick)
+        speed: f32 = 1.5,
+        route: Route = Route::short,
+        budget: u64 = 50331648,             // 48 MiB for the view
+        sim_budget: u64 = 4194304,          // 4 MiB for collision
+        evict: bool = true,
+        bounded: bool = true,
+        issue_bytes: u64 = 8388608,
+        handover_bytes: u64 = 6291456,      // 6 MiB: above the largest asset (4 MiB)
+        peek: bool = false,                 // the control: ticks go on without waiting
+        workers: u32 = 1,
+        trace: []u8 = "",
+        dir: []u8 = "",
+        verify: bool = true,
+    }
+
+    struct WalkResult {
+        ticks: u64,
+        sim_hash: u64,
+        peak: u64,
+        sim_peak: u64,
+        over: u64,
+        handed_most: u64,
+        issued_most: u64,
+        waits: u64,
+        sim_loads: u64,
+        loads: u64,
+        evictions: u64,
+        sim_evictions: u64,
+        corrupt: u64,
+        missing: u64,                       // ticks a held cell had no bytes (only the control)
+        reads: u64,
+        read_bytes: u64,
+        wall_ms: u64,
+        update_us_most: u64,
+        update_us_total: u64,
+        leaks: u32,
+    }
+
+    struct Held { cell: stream::CellId, id: stream::AssetId, hash: u64, seen: bool }
+
+    // The route's corners in metres from cell (0, 0)'s corner.
+    fn list_route { route: Route } -> [6][2]f64 {
+        return match route {
+            short => [[-400.0, -400.0], [400.0, -100.0], [-100.0, 400.0], [-100.0, 400.0], [-100.0, 400.0], [-100.0, 400.0]],
+            long => [[-900.0, -900.0], [900.0, -900.0], [900.0, 0.0], [-900.0, 0.0], [-900.0, 900.0], [900.0, 900.0]],
+        }
+    }
+
+    fn measure_route { route: Route } -> f64 {
+        let r = list_route{ route }
+        let mut total: f64 = 0.0
+        for i in 1..6 {
+            let dx = r[i][0] - r[i - 1][0]
+            let dy = r[i][1] - r[i - 1][1]
+            total = total + math::sqrt{ x = dx * dx + dy * dy }
+        }
+        return total
+    }
+
+    // Where the walker is `d` metres along the route, and its unit direction.
+    fn place_on_route { route: Route, d: f64 } -> [4]f64 {
+        let r = list_route{ route }
+        let mut left = d
+        for i in 1..6 {
+            let dx = r[i][0] - r[i - 1][0]
+            let dy = r[i][1] - r[i - 1][1]
+            let len = math::sqrt{ x = dx * dx + dy * dy }
+            if len <= 0.0 { continue }
+            if left <= len or i == 5 {
+                let t = @min(left / len, 1.0)
+                return [r[i - 1][0] + dx * t, r[i - 1][1] + dy * t, dx / len, dy / len]
+            }
+            left = left - len
+        }
+        return [r[0][0], r[0][1], 0.0, 0.0]
+    }
+
+    fn to_place { x: f64, y: f64 } -> stream::Place {
+        let cx = @as(i32, math::floor{ x = x / 128.0 })
+        let cy = @as(i32, math::floor{ x = y / 128.0 })
+        return stream::Place{ cx, cy, x = @as(f32, x - @as(f64, cx) * 128.0), y = @as(f32, y - @as(f64, cy) * 128.0) }
+    }
+
+    fn fold { h: u64, v: u64 } -> u64 {
+        return mix64{ x = h ^ v } +% 0x9E37
+    }
+
+    fn run_walk { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, opts: WalkOptions } -> !WalkResult {
+        let mut h = heap::new{ &mem }
+        let mut reader = try stream::open_reader{ &fs, heap = &h, config = stream::ReaderConfig{ backend = opts.backend, seed = opts.seed, most_delay = opts.delay, .. } }
+        let mut w0: task::Task(!)
+        let mut w1: task::Task(!)
+        if opts.backend == stream::Backend::worker {
+            try stream::start_worker{ &fs, &threads, &reader, task = &w0 }
+            if opts.workers > 1 { try stream::start_worker{ &fs, &threads, &reader, task = &w1 } }
+        }
+        let world = try load_world{ &reader, heap = &h, dir = opts.dir }
+        let huge: u64 = 1 << 40
+        let mut view = stream::new_manager{ heap = &h, config = stream::ManagerConfig{
+            budget = opts.budget, evict = opts.evict, trace = opts.trace.len > 0, name = "view",
+            issue_bytes = if opts.bounded { opts.issue_bytes } else { huge },
+            issue_count = if opts.bounded { 32 } else { 100000 },
+            handover_bytes = if opts.bounded { opts.handover_bytes } else { huge },
+            handover_count = if opts.bounded { 32 } else { 100000 }, ..
+        } }
+        let mut sim = stream::new_manager{ heap = &h, config = stream::ManagerConfig{ budget = opts.sim_budget, evict = opts.evict, trace = opts.trace.len > 0, name = "sim", .. } }
+        // Every manifest entry into its class's manager.
+        for e in list::items{ list = world.manifest.entries } {
+            if e.entry.class == stream::Class::simulation {
+                _ = try stream::declare{ m = &sim, key = e.entry.key, source = e.entry.source, class = e.entry.class }
+            } else {
+                _ = try stream::declare{ m = &view, key = e.entry.key, source = e.entry.source, class = e.entry.class }
+            }
+        }
+        let mut pinned: [3]stream::AssetId
+        for c at i in world.common {
+            pinned[i] = try stream::declare{ m = &view, key = c.key, source = c.source, class = c.class }
+            stream::pin{ m = &view, id = pinned[i] }
+        }
+
+        let view_policy = stream::Policy{ .. }
+        let sim_policy = stream::Policy{ rings = [128.0, 0.0, 0.0, 0.0], lead_seconds = 0.0, .. }
+        let warm_policy = stream::Policy{ rings = [256.0, 0.0, 0.0, 0.0], .. }
+        let mut view_plan = list::new(stream::WantedCell){ realloc = heap::alloc, heap = &h }
+        let mut view_prev = list::new(stream::WantedCell){ realloc = heap::alloc, heap = &h }
+        let mut sim_plan = list::new(stream::WantedCell){ realloc = heap::alloc, heap = &h }
+        let mut sim_prev = list::new(stream::WantedCell){ realloc = heap::alloc, heap = &h }
+        let mut warm_plan = list::new(stream::WantedCell){ realloc = heap::alloc, heap = &h }
+        let mut picked = list::new(stream::Entry){ realloc = heap::alloc, heap = &h }
+        let mut wishes = list::new(stream::AssetId){ realloc = heap::alloc, heap = &h }
+        let mut wish_distance = list::new(f32){ realloc = heap::alloc, heap = &h }
+        let mut wish_visible = list::new(bool){ realloc = heap::alloc, heap = &h }
+        let mut near = list::new(stream::AssetId){ realloc = heap::alloc, heap = &h }
+        let mut near_next = list::new(stream::AssetId){ realloc = heap::alloc, heap = &h }
+        let mut held = list::new(Held){ realloc = heap::alloc, heap = &h }
+        let mut held_next = list::new(Held){ realloc = heap::alloc, heap = &h }
+        let marks = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count = stream::count_assets{ m = view } }
+        let scratch = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 4194304 }
+
+        let mut r = WalkResult{ ticks = 0, sim_hash = 0xC0FFEE, peak = 0, sim_peak = 0, over = 0, handed_most = 0, issued_most = 0, waits = 0,
+            sim_loads = 0, loads = 0, evictions = 0, sim_evictions = 0, corrupt = 0, missing = 0, reads = 0, read_bytes = 0, wall_ms = 0,
+            update_us_most = 0, update_us_total = 0, leaks = 0 }
+        let length = measure_route{ route = opts.route }
+        let ticks = @as(u64, length / @as(f64, opts.speed) * 60.0) + 1
+        let start = clock::read_monotonic{ &clock }
+        for tick in 0..ticks {
+            let at = place_on_route{ route = opts.route, d = @as(f64, tick) / 60.0 * @as(f64, opts.speed) }
+            let place = to_place{ x = at[0], y = at[1] }
+            let vx = @as(f32, at[2]) * opts.speed
+            let vy = @as(f32, at[3]) * opts.speed
+
+            // ---- the view: every 4 ticks a new plan; wishes renewed every tick
+            if tick % 4 == 0 {
+                try stream::plan_cells{ policy = view_policy, place, velocity_x = vx, velocity_y = vy, previous = list::items{ list = view_prev }, into = &view_plan }
+                list::clear{ list = &view_prev }
+                for w in list::items{ list = view_plan } { try list::push{ list = &view_prev, item = w } }
+                list::clear{ list = &wishes }
+                list::clear{ list = &wish_distance }
+                list::clear{ list = &wish_visible }
+                list::clear{ list = &near_next }
+                let stamp = @as(u32, tick / 4 + 1)
+                for w in list::items{ list = view_plan } {
+                    list::clear{ list = &picked }
+                    try stream::pick_entries{ manifest = world.manifest, cell = w.cell, detail = w.detail, into = &picked }
+                    // In front of the walker, or close: visible.
+                    let ccx = (@as(f32, w.cell.cx - place.cx) + 0.5) * 128.0 - place.x
+                    let ccy = (@as(f32, w.cell.cy - place.cy) + 0.5) * 128.0 - place.y
+                    let visible = w.distance < 64.0 or ccx * @as(f32, at[2]) + ccy * @as(f32, at[3]) > 0.0
+                    for e in list::items{ list = picked } {
+                        let id = stream::find_asset{ m = view, key = e.key } ifnull { continue }
+                        // Held: what is near now (the view draws it). Cells only the lead reaches are wishes.
+                        if w.detail == 0 and w.distance <= view_policy.rings[0] {
+                            if marks[id.index] == 0 { stream::acquire{ m = &view, id } }
+                            marks[id.index] = stamp
+                            try list::push{ list = &near_next, item = id }
+                        }
+                        try list::push{ list = &wishes, item = id }
+                        try list::push{ list = &wish_distance, item = w.distance }
+                        try list::push{ list = &wish_visible, item = visible }
+                    }
+                }
+                for id in list::items{ list = near } {
+                    if marks[id.index] != stamp {
+                        marks[id.index] = 0
+                        stream::release{ m = &view, id }
+                    }
+                }
+                list::clear{ list = &near }
+                for id in list::items{ list = near_next } { try list::push{ list = &near, item = id } }
+            }
+            let wd = list::items{ list = wish_distance }
+            let wv = list::items{ list = wish_visible }
+            for id at i in list::items{ list = wishes } {
+                stream::prefetch{ m = &view, id, distance = wd[i], visible = wv[i] }
+                stream::set_priority{ m = &view, id, distance = wd[i], visible = wv[i] }
+            }
+
+            // ---- the simulation: collision within 128 m, by position alone
+            try stream::plan_cells{ policy = sim_policy, place, velocity_x = 0.0, velocity_y = 0.0, previous = list::items{ list = sim_prev }, into = &sim_plan }
+            list::clear{ list = &sim_prev }
+            for w in list::items{ list = sim_plan } { try list::push{ list = &sim_prev, item = w } }
+            list::clear{ list = &held_next }
+            for w in list::items{ list = sim_plan } {
+                let key = stream::AssetKey{ kind = KIND_COLLISION, detail = 0, id = cell_number{ cx = w.cell.cx, cy = w.cell.cy } }
+                let id = stream::find_asset{ m = sim, key } ifnull { continue }
+                let mut found: ?Held = null
+                for x in list::items{ list = held } { if x.id == id { found = x } }
+                if found is some{ value } {
+                    try list::push{ list = &held_next, item = value }
+                } else {
+                    if opts.peek { stream::acquire{ m = &sim, id } } else { _ = try stream::require{ m = &sim, &reader, id } }
+                    try list::push{ list = &held_next, item = Held{ cell = w.cell, id, hash = 0, seen = false } }
+                }
+            }
+            for x in list::items{ list = held } {
+                let mut still = false
+                for y in list::items{ list = held_next } { if y.id == x.id { still = true } }
+                if not still { stream::release{ m = &sim, id = x.id } }
+            }
+            list::clear{ list = &held }
+            for x in list::items{ list = held_next } { try list::push{ list = &held, item = x } }
+            // Warm the ring ahead: prefetches the simulation never reads.
+            try stream::plan_cells{ policy = warm_policy, place, velocity_x = vx, velocity_y = vy, previous = slice_none{}, into = &warm_plan }
+            for w in list::items{ list = warm_plan } {
+                let key = stream::AssetKey{ kind = KIND_COLLISION, detail = 0, id = cell_number{ cx = w.cell.cx, cy = w.cell.cy } }
+                let id = stream::find_asset{ m = sim, key } ifnull { continue }
+                stream::prefetch{ m = &sim, id, distance = w.distance, visible = false }
+            }
+
+            // ---- the tick's simulation state
+            r.sim_hash = fold{ h = r.sim_hash, v = tick }
+            for &x in list::items{ list = held } {
+                let bytes = stream::peek{ m = sim, id = x.id } ifnull {
+                    r.missing = r.missing + 1
+                    r.sim_hash = fold{ h = r.sim_hash, v = 0xDEAD }
+                    continue
+                }
+                if not x.seen {
+                    x.hash = stream::hash_bytes{ bytes, seed = 0 }
+                    x.seen = true
+                }
+                r.sim_hash = fold{ h = r.sim_hash, v = (@as(u64, @trunc(u32, x.cell.cx)) << 32) | @as(u64, @trunc(u32, x.cell.cy)) }
+                r.sim_hash = fold{ h = r.sim_hash, v = x.hash }
+                if x.cell.cx == place.cx and x.cell.cy == place.cy {
+                    // The ground under the player: one byte of its cell's collision, by position.
+                    let i = (@as(usize, place.y * 4.0) * 512 + @as(usize, place.x * 4.0)) % bytes.len
+                    r.sim_hash = fold{ h = r.sim_hash, v = @as(u64, bytes[i]) }
+                }
+            }
+
+            // ---- the managers' updates, then their events
+            try stream::update{ m = &sim, &reader }
+            let t0 = clock::read_monotonic{ &clock }
+            try stream::update{ m = &view, &reader }
+            let us = (clock::read_monotonic{ &clock } - t0) / 1000
+            r.update_us_most = @max(r.update_us_most, us)
+            r.update_us_total = r.update_us_total + us
+            while true {
+                let e = stream::next_event{ m = &view } ifnull { break }
+                match e {
+                    loaded{ id, key, bytes } => {
+                        if opts.verify and not is_asset_intact{ key, bytes, scratch } { r.corrupt = r.corrupt + 1 }
+                        stream::confirm_resident{ m = &view, id, resident_bytes = 0, keep_bytes = true }
+                    }
+                    evict => {}
+                    over_budget => { r.over = r.over + 1 }
+                    failed => { r.corrupt = r.corrupt + 1 }
+                }
+            }
+            while true {
+                let e = stream::next_event{ m = &sim } ifnull { break }
+                match e { over_budget => { r.over = r.over + 1 } failed => { r.corrupt = r.corrupt + 1 } else => {} }
+            }
+            r.ticks = r.ticks + 1
+        }
+        r.wall_ms = (clock::read_monotonic{ &clock } - start) / 1000000
+
+        // Collision bytes the simulation saw are the generator's.
+        for x in list::items{ list = held } {
+            let bytes = stream::peek{ m = sim, id = x.id } ifnull { continue }
+            if not is_asset_intact{ key = stream::get_key{ m = sim, id = x.id }, bytes, scratch } { r.corrupt = r.corrupt + 1 }
+        }
+
+        // Shutdown: every user lets go, and the managers find no leak.
+        for x in list::items{ list = held } { stream::release{ m = &sim, id = x.id } }
+        for id in list::items{ list = near } { stream::release{ m = &view, id } }
+        for id in pinned { stream::unpin{ m = &view, id } }
+        let vs = stream::get_stats{ m = view }
+        let ss = stream::get_stats{ m = sim }
+        r.peak = vs.peak
+        r.sim_peak = ss.peak
+        r.handed_most = vs.handed_most
+        r.issued_most = vs.issued_most
+        r.waits = ss.waits
+        r.sim_loads = ss.loads
+        r.loads = vs.loads
+        r.evictions = vs.evictions
+        r.sim_evictions = ss.evictions
+        r.reads = reader.stats.completed
+        r.read_bytes = reader.stats.bytes
+        if opts.trace.len > 0 {
+            let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, heap = &h }
+            defer utf8::free(heap::Heap){ &b }
+            try utf8::push_bytes(heap::Heap){ &b, s = stream::get_trace{ m = view } }
+            try utf8::push_bytes(heap::Heap){ &b, s = stream::get_trace{ m = sim } }
+            _ = try fs::write_all{ &fs, path = opts.trace, bytes = utf8::view(heap::Heap){ b }.bytes }
+        }
+        r.leaks = stream::count_leaks{ m = view } + stream::count_leaks{ m = sim }
+        try stream::close_manager{ m = &view, &reader }
+        try stream::close_manager{ m = &sim, &reader }
+        if opts.backend == stream::Backend::worker {
+            stream::stop_worker{ &threads, &reader, task = &w0 }
+            if opts.workers > 1 { stream::stop_worker{ &threads, &reader, task = &w1 } }
+        }
+        stream::close_reader{ &reader }
+        return r
+    }
+
+    fn slice_none {} -> []stream::WantedCell { return std::slice::empty(stream::WantedCell){} }
+}

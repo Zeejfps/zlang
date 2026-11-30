@@ -1,0 +1,123 @@
+use std::{Mem, Test, heap, list}
+
+namespace stream_tests {
+    fn make_entry { kind: u16, detail: u8, id: u64 } -> stream::Entry {
+        return stream::Entry{ key = stream::AssetKey{ kind, detail, id }, source = stream::Source{ file = stream::FileId{ index = 0 }, offset = 0, length = 1 }, class = stream::Class::render }
+    }
+
+    fn find_cell { plan: []stream::WantedCell, cx: i32, cy: i32 } -> ?stream::WantedCell {
+        for w in plan { if w.cell.cx == cx and w.cell.cy == cy { return w } }
+        return null
+    }
+
+    #test
+    fn a_far_cell_never_loads_full_detail { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mf = stream::new_manifest{ heap = &h }
+        defer stream::free_manifest{ manifest = &mf }
+        let c = stream::CellId{ cx = 2, cy = -3 }
+        // Out of order on purpose: finish sorts.
+        try stream::add_entry{ manifest = &mf, cell = c, entry = make_entry{ kind = 3, detail = 1, id = 9 } }
+        try stream::add_entry{ manifest = &mf, cell = c, entry = make_entry{ kind = 2, detail = 2, id = 9 } }
+        try stream::add_entry{ manifest = &mf, cell = c, entry = make_entry{ kind = 2, detail = 0, id = 9 } }
+        try stream::add_entry{ manifest = &mf, cell = stream::CellId{ cx = 0, cy = 0 }, entry = make_entry{ kind = 2, detail = 0, id = 1 } }
+        try stream::add_entry{ manifest = &mf, cell = c, entry = make_entry{ kind = 3, detail = 0, id = 9 } }
+        try stream::add_entry{ manifest = &mf, cell = c, entry = make_entry{ kind = 2, detail = 1, id = 9 } }
+        try stream::add_entry{ manifest = &mf, cell = c, entry = make_entry{ kind = 1, detail = 0, id = 9 } }
+        try stream::finish_manifest{ manifest = &mf }
+        @expect(&t, try stream::get_cell_entries{ manifest = mf, cell = c }.len == 6)
+        @expect(&t, try stream::get_cell_entries{ manifest = mf, cell = stream::CellId{ cx = 5, cy = 5 } }.len == 0)
+        let mut picked = list::new(stream::Entry){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &picked }
+        try stream::pick_entries{ manifest = mf, cell = c, detail = 0, into = &picked }
+        let p0 = list::items{ list = picked }
+        @require(&t, p0.len == 3)
+        @expect(&t, p0[0].key == stream::AssetKey{ kind = 1, detail = 0, id = 9 })
+        @expect(&t, p0[1].key == stream::AssetKey{ kind = 2, detail = 0, id = 9 })
+        @expect(&t, p0[2].key == stream::AssetKey{ kind = 3, detail = 0, id = 9 })
+        list::clear{ list = &picked }
+        try stream::pick_entries{ manifest = mf, cell = c, detail = 1, into = &picked }
+        let p1 = list::items{ list = picked }
+        @require(&t, p1.len == 2)
+        @expect(&t, p1[0].key == stream::AssetKey{ kind = 2, detail = 1, id = 9 })
+        @expect(&t, p1[1].key == stream::AssetKey{ kind = 3, detail = 1, id = 9 })
+        list::clear{ list = &picked }
+        try stream::pick_entries{ manifest = mf, cell = c, detail = 2, into = &picked }
+        let p2 = list::items{ list = picked }
+        @require(&t, p2.len == 1)
+        @expect(&t, p2[0].key == stream::AssetKey{ kind = 2, detail = 2, id = 9 })
+    }
+
+    #test
+    fn rings_give_detail_by_distance { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut plan = list::new(stream::WantedCell){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &plan }
+        let none = std::slice::empty(stream::WantedCell){}
+        try stream::plan_cells{ policy = stream::Policy{ .. }, place = stream::Place{ cx = 0, cy = 0, x = 64.0, y = 64.0 }, velocity_x = 0.0, velocity_y = 0.0, previous = none, into = &plan }
+        let p = list::items{ list = plan }
+        @expect(&t, (find_cell{ plan = p, cx = 0, cy = 0 } ifnull stream::WantedCell{ cell = stream::CellId{ cx = 0, cy = 0 }, detail = 9, distance = 0.0 }).detail == 0)
+        @expect(&t, (find_cell{ plan = p, cx = 1, cy = 0 } ifnull stream::WantedCell{ cell = stream::CellId{ cx = 0, cy = 0 }, detail = 9, distance = 0.0 }).detail == 0)
+        @expect(&t, (find_cell{ plan = p, cx = 2, cy = 0 } ifnull stream::WantedCell{ cell = stream::CellId{ cx = 0, cy = 0 }, detail = 9, distance = 0.0 }).detail == 1)
+        @expect(&t, (find_cell{ plan = p, cx = 3, cy = 0 } ifnull stream::WantedCell{ cell = stream::CellId{ cx = 0, cy = 0 }, detail = 9, distance = 0.0 }).detail == 2)
+        @expect(&t, find_cell{ plan = p, cx = 4, cy = 0 } == null)
+        // Sorted: detail, then distance.
+        for i in 1..p.len { @expect(&t, p[i - 1].detail < p[i].detail or (p[i - 1].detail == p[i].detail and p[i - 1].distance <= p[i].distance)) }
+        // The world's edge: nothing west of -8.
+        try stream::plan_cells{ policy = stream::Policy{ .. }, place = stream::Place{ cx = -8, cy = 0, x = 10.0, y = 64.0 }, velocity_x = 0.0, velocity_y = 0.0, previous = none, into = &plan }
+        for w in list::items{ list = plan } { @expect(&t, w.cell.cx >= -8) }
+    }
+
+    #test
+    fn hysteresis_keeps_a_detail_past_its_ring { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut plan = list::new(stream::WantedCell){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &plan }
+        let none = std::slice::empty(stream::WantedCell){}
+        // 140 m from cell (2, 0)'s west edge: past the 128 m ring, inside its 32 m hysteresis.
+        let place = stream::Place{ cx = 0, cy = 0, x = 116.0, y = 64.0 }
+        try stream::plan_cells{ policy = stream::Policy{ .. }, place, velocity_x = 0.0, velocity_y = 0.0, previous = none, into = &plan }
+        let fresh = find_cell{ plan = list::items{ list = plan }, cx = 2, cy = 0 } ifnull { @expect(&t, false); return }
+        @expect(&t, fresh.detail == 1)
+        let mut was: [1]stream::WantedCell
+        was[0] = stream::WantedCell{ cell = stream::CellId{ cx = 2, cy = 0 }, detail = 0, distance = 100.0 }
+        try stream::plan_cells{ policy = stream::Policy{ .. }, place, velocity_x = 0.0, velocity_y = 0.0, previous = was[..], into = &plan }
+        let kept = find_cell{ plan = list::items{ list = plan }, cx = 2, cy = 0 } ifnull { @expect(&t, false); return }
+        @expect(&t, kept.detail == 0)
+        // Past the hysteresis too: it drops.
+        try stream::plan_cells{ policy = stream::Policy{ .. }, place = stream::Place{ cx = 0, cy = 0, x = 90.0, y = 64.0 }, velocity_x = 0.0, velocity_y = 0.0, previous = was[..], into = &plan }
+        let dropped = find_cell{ plan = list::items{ list = plan }, cx = 2, cy = 0 } ifnull { @expect(&t, false); return }
+        @expect(&t, dropped.detail == 1)
+    }
+
+    #test
+    fn the_lead_reaches_ahead_of_travel { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut plan = list::new(stream::WantedCell){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &plan }
+        let none = std::slice::empty(stream::WantedCell){}
+        let place = stream::Place{ cx = 0, cy = 0, x = 64.0, y = 64.0 }
+        // 25 m/s east, 3 s: the lead point is 75 m east; cell (3, 0) is 245 m from it.
+        try stream::plan_cells{ policy = stream::Policy{ .. }, place, velocity_x = 25.0, velocity_y = 0.0, previous = none, into = &plan }
+        let east = find_cell{ plan = list::items{ list = plan }, cx = 3, cy = 0 } ifnull { @expect(&t, false); return }
+        let west = find_cell{ plan = list::items{ list = plan }, cx = -3, cy = 0 } ifnull { @expect(&t, false); return }
+        @expect(&t, east.detail == 1)
+        @expect(&t, west.detail == 2)
+        @expect(&t, find_cell{ plan = list::items{ list = plan }, cx = 4, cy = 0 } != null)
+        @expect(&t, find_cell{ plan = list::items{ list = plan }, cx = -4, cy = 0 } == null)
+    }
+
+    fn is_less { a: u32, b: u32 } -> bool { return a < b }
+
+    #test
+    fn sort_by_orders_any_input { mut t: Test } {
+        let mut xs: [37]u32
+        let mut x: u64 = 12345
+        for i in 0..37 {
+            x = stream::next_random{ rng = &x }
+            xs[i] = @trunc(u32, x % 50)
+        }
+        stream::sort_by(u32){ items = xs[..], before = is_less }
+        for i in 1..37 { @expect(&t, xs[i - 1] <= xs[i]) }
+    }
+}
